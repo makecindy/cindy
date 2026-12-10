@@ -107,6 +107,7 @@ import { getImMaker } from '../im/shared/runtimePorts.js';
 import { createFeishuGroupTurnPermissionPolicy } from '../im/feishu/permissionPolicy.js';
 import { createSharedTaskGuestMemoryTurnPolicy } from '../im/shared/channelToolPolicy.js';
 import { withBlockedSharedGuestMemory } from '../maker-host/sharedGuestMemoryGuard.js';
+import { withSharedGuestTurn } from '../maker-host/sharedGuestTurnRegistry.js';
 import {
   SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE,
   SharedMemoryScrubBlockedError,
@@ -502,12 +503,33 @@ export interface MakerSendTransaction {
   hydrateActiveOrcaSession(sessionId: string, createOpts: CreateOpts): Promise<boolean>;
 }
 
-export function liveSharedClaudeNativeId(session: Pick<MakerSendTransactionSession,
+export function liveSharedNativeId(session: Pick<MakerSendTransactionSession,
   'agentKind' | 'agentDeviceId' | 'remoteHostId' | 'sdkSessionId'>): string | undefined {
   const id = session.sdkSessionId;
-  return session.agentKind === 'claude-code' && !session.remoteHostId
+  return !session.remoteHostId
     && isProviderShareAgentDeviceId(session.agentDeviceId) && id && id !== '<pending>' && id !== '<failed>'
     ? id : undefined;
+}
+
+export function liveSharedClaudeNativeId(session: Pick<MakerSendTransactionSession,
+  'agentKind' | 'agentDeviceId' | 'remoteHostId' | 'sdkSessionId'>): string | undefined {
+  return session.agentKind === 'claude-code' ? liveSharedNativeId(session) : undefined;
+}
+
+export function isSubscriptionAccountUnavailableError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const info = (error as { info?: { code?: unknown; message?: unknown } }).info;
+  if (info && typeof info === 'object') {
+    if (info.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE') return true;
+    if (typeof info.message === 'string' && info.message.startsWith('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]')) return true;
+  }
+  if (error instanceof Error) {
+    const code = (error as { code?: unknown }).code;
+    if (code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE') return true;
+    if (error.message.startsWith('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]')) return true;
+    if (error.cause !== undefined && error.cause !== error) return isSubscriptionAccountUnavailableError(error.cause);
+  }
+  return false;
 }
 
 type ResolveSessionResult =
@@ -1519,6 +1541,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     recovery?: SharedReconnectRecovery,
     retryHandoff?: { full: string; forRetry: string },
     closingRetry = false,
+    alreadyPersistedUserMessage = false,
   ): Promise<DesktopMakerSendResult> {
       const retryGeneration = requestedSendOpts[LOCAL_ACP_STARTUP_RETRY_GENERATION];
       const retryCurrent = () => sessionRuntimeGenerationMatches(sessionId, retryGeneration);
@@ -1586,7 +1609,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       let cleanupAfterAcceptance: (() => void) | undefined;
       let cleanupBeforeAcceptance: (() => void | Promise<void>) | undefined;
       let cleanupLocalMaterialization: (() => void | Promise<void>) | undefined;
-      let userMessagePersisted = !!recovery;
+      let userMessagePersisted = !!recovery || alreadyPersistedUserMessage;
       let providerDispatchStarted = false;
       let sendAccepted = false;
       let cancelCardReply: (() => void) | undefined;
@@ -2032,7 +2055,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const userPromptPreviewClientIds: string[] = [];
       const reconnectInput = requestedSendOpts.reconnectRecovery;
       const capturedLiveQuota = reconnectInput?.liveQuota;
-      const liveQuotaNativeId = capturedLiveQuota?.session === sess && capturedLiveQuota.nativeId === liveSharedClaudeNativeId(sess)
+      const liveQuotaNativeId = capturedLiveQuota?.session === sess && capturedLiveQuota.nativeId === liveSharedNativeId(sess)
         ? capturedLiveQuota.nativeId : undefined;
       let reconnect: CapturedSharedReconnectRecovery | undefined;
       if (!recovery && createOpts && persistUserMessage && reconnectInput && reconnectInput.canCapture?.(sess) !== false) {
@@ -2104,6 +2127,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             return withImTurnPermissions({ session: imSession, policy }, dispatch);
           }
           if (persistUserMessage?.sharedTaskAuthor) {
+            const guestDispatch = withSharedGuestTurn(sess, dispatch);
             const tpCap = sess.capabilities?.turnPermissionPolicy;
             const currentMode = sess.stablePermissionModeState?.mode;
             const canDowngradeBypass = currentMode === 'bypassPermissions'
@@ -2120,10 +2144,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             ) {
               return withImTurnPermissions(
                 { session: sess as unknown as Session, policy: createSharedTaskGuestMemoryTurnPolicy() },
-                dispatch,
+                guestDispatch,
               );
             }
-            return withBlockedSharedGuestMemory(sess, dispatch);
+            return withBlockedSharedGuestMemory(sess, guestDispatch);
           }
           return withTelegramQuestionPolicy(so[TELEGRAM_QUESTION_ORIGIN], sess, dispatch);
         };
@@ -2240,7 +2264,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                   : additionalPersistRows.length > 0
                     ? readDesktopQueueSendContext(row, so)?.rawChannelText
                     : trustedUserText;
-                if (!recovery) persistUserMessage.onPersisting?.();
+                if (!recovery && !alreadyPersistedUserMessage) persistUserMessage.onPersisting?.();
                 if (!persistUserMessage.botTaskCoordination) {
                   deps.previewUserPrompt?.(sess, persistUserMessage.content, {
                     source: 'maker_send:onPersisting',
@@ -2251,7 +2275,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                   userPromptPreviewClientIds.push(userPromptPreviewClientId);
                 }
                 try {
-                  if (!recovery) {
+                  if (!recovery && !alreadyPersistedUserMessage) {
                     const dispatchRoute = deps.readDispatchRoute?.(
                       sess,
                       (persistUserMessage.origin ?? so.origin)?.kind === 'scheduler',
@@ -2459,8 +2483,27 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             latestSession !== sess ||
             isClosingOrClosedSession(latestSession) ||
             latestSession.getStatus?.() === 'error');
-        if (canRebuildClosedSession) {
-          deps.log.info('send: active session began closing before dispatch; rebuilding once', { sessionId });
+        const hasValidNativeId = Boolean(sess.sdkSessionId && sess.sdkSessionId !== '<pending>' && sess.sdkSessionId !== '<failed>');
+        const canRebuildUnavailableRemoteWithoutNative =
+          !recovery &&
+          !closingRetry &&
+          Boolean(createOpts) &&
+          Boolean(sess.agentDeviceId) &&
+          !sess.remoteHostId &&
+          !hasValidNativeId &&
+          !sendAccepted &&
+          !requestedSendOpts.signal?.aborted &&
+          sendEvidence?.failure?.kind !== 'unconfirmed' &&
+          isSubscriptionAccountUnavailableError(err) &&
+          latestSession === sess &&
+          !sess.isTurnRunning();
+        if (canRebuildClosedSession || canRebuildUnavailableRemoteWithoutNative) {
+          deps.log.info(
+            canRebuildUnavailableRemoteWithoutNative
+              ? 'send: remote session without native id hit unavailable account; rebuilding once'
+              : 'send: active session began closing before dispatch; rebuilding once',
+            { sessionId },
+          );
           if (userPromptPreviewSessionId && userPromptPreviewClientId) {
             for (const clientId of userPromptPreviewClientIds) deps.rollbackUserPromptPreview?.(
               userPromptPreviewSessionId,
@@ -2471,30 +2514,37 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           if (directPreDispatchHookStarted) {
             deps.onUndispatchedDirectUserTurn?.(sessionId);
           }
+          if (canRebuildUnavailableRemoteWithoutNative) {
+            requestedSendOpts.onUndispatchedRetry?.();
+            await deps.closeSessionIfCurrent(sessionId).catch(() => undefined);
+          }
           disposeReconnect();
-          const rebuilt = await rebuildClosingOrErrorSession(
-            sessionId,
-            createOpts,
-            requestedSendOpts.signal,
-            'closing-retry',
-            async () => {
-              await rewindPersistedUserMessageAfterClearIfStale();
-              await cleanupRejectedMaterialization();
-            },
-            scheduledDispatch,
-          );
-          if (rebuilt.kind === 'failure') return rebuilt.result;
-          return dispatch(
-            rebuilt.session,
-            message,
-            requestedSendOpts,
-            sessionId,
-            createOpts,
-            dispatchProductTurn,
-            undefined,
-            retryHandoff,
-            true,
-          );
+          if (!canRebuildUnavailableRemoteWithoutNative || deps.getSession(sessionId) !== sess) {
+            const rebuilt = await rebuildClosingOrErrorSession(
+              sessionId,
+              createOpts,
+              requestedSendOpts.signal,
+              'closing-retry',
+              async () => {
+                await rewindPersistedUserMessageAfterClearIfStale();
+                await cleanupRejectedMaterialization();
+              },
+              scheduledDispatch,
+            );
+            if (rebuilt.kind === 'failure') return rebuilt.result;
+            return dispatch(
+              rebuilt.session,
+              message,
+              requestedSendOpts,
+              sessionId,
+              createOpts,
+              dispatchProductTurn,
+              undefined,
+              retryHandoff,
+              true,
+              userMessagePersisted,
+            );
+          }
         }
         if (!sendAccepted) {
           await rewindPersistedUserMessageAfterClearIfStale();

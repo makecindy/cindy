@@ -457,6 +457,8 @@
     "connectionFailed": "共有サービスまたはホストのコンピューターに接続できません。ネットワークを確認して再試行してください。",
     "requestTimedOut": "リクエストがタイムアウトしました。ネットワークとホストのコンピューターの接続を確認して再試行してください。",
     "retry": "操作を完了できませんでした。しばらくしてから再試行してください。解決しない場合は共有タスクを開き直してください。",
+    "hostRemoteControlOff": "ホストのパソコンでリモート操作が無効になっているため、この共有タスクを今は開けません。ホストのパソコンの「設定 → リモート接続」でリモート操作を有効にしてから、もう一度お試しください。",
+    "hostControlOffHere": "このパソコンでは、ホストのパソコンの操作が無効になっています。「設定 → リモート接続」で操作を再度許可してから、もう一度お試しください。",
     "upgrade": "共有にはクライアントとサーバーの更新が必要です。",
     "open": "共有を開始",
     "host": "ホスト",
@@ -505,7 +507,11 @@
     "managementIntro": "開始した共有と参加した共有を管理します。",
     "returnToTasks": "タスク一覧に戻る",
     "closeAllLabel": "すべての共有を停止",
-    "closeAllDescription": "すべてのゲストがアクセスできなくなります。タスクの履歴は保持されます。"
+    "closeAllDescription": "すべてのゲストがアクセスできなくなります。タスクの履歴は保持されます。",
+    "guestDelegation": "ゲストがほかのタスクに作業を依頼できるようにする",
+    "guestDelegationHint": "オンにすると、共有タスクでゲストが送ったメッセージを処理するときも、Agent がこのパソコンで新しいタスクを作成したり、このパソコンやほかのデバイス上の既存のタスクにメッセージを送ったりできます。このパソコンから共有したタスクにのみ適用されます。自分で送ったメッセージとスケジュールされたタスクには影響しません。",
+    "guestDelegationSaveError": "保存できませんでした。もう一度お試しください。",
+    "guestDelegationLoadError": "この設定を読み込めませんでした。もう一度お試しください。"
   },
   "providerShare": {
     "officialRelayNote": "Agent-Net の共有は招待で指定されたリレーを使用します。旧方式の共有は引き続き Cindy リレーを使用します。",
@@ -1207,7 +1213,7 @@
       "scrollHint": "選択範囲内を上下にスクロールするか、自動スクロールを選択してください",
       "recordHint": "プレビューに描いた注釈は録画に含まれます。",
       "format": "形式",
-      "videoFormat": "動画 (WebM)",
+      "videoFormat": "動画 (MP4)",
       "prepareHint": "開始を押すと3秒後に録画します。",
       "countdown": "{{count}}秒後に録画開始",
       "systemAudio": "スピーカー",
@@ -5015,7 +5021,14 @@
           "writeFailed": "実行先を保存できませんでした。もう一度お試しください。"
         },
         "sameAccountConnections": "このアカウントの保存済み接続",
-        "sameAccountConnectionsHint": "同じアカウントは1つにまとめて表示されます。接続を選ぶと管理対象の設定が切り替わります。既存のタスクの接続は変わりません。"
+        "sameAccountConnectionsHint": "同じアカウントは1つにまとめて表示されます。接続を選ぶと管理対象の設定が切り替わります。既存のタスクの接続は変わりません。",
+        "googleAiPlan": {
+          "title": "Google AI Pro / Ultra 毎月の API クレジット",
+          "description": "個人プランでは AI Studio で毎月 $10（Pro）または $40–$100（Ultra）の API クレジットを受け取れ、残高は Google Cloud Billing で確認できます。",
+          "viewBilling": "請求と残高を確認",
+          "openAntigravity": "Antigravity を開く",
+          "connectAntigravity": "Antigravity サブスクリプションに接続"
+        }
       },
       "detect": {
         "groupLabel": "このデバイスで検出",
@@ -5124,7 +5137,48 @@
           "signInWithGoogle": "Google アカウントでログイン",
           "addAnotherAccount": "別の Google アカウントでログイン",
           "signingInHint": "開いたブラウザーウィンドウで Google ログインを完了してください。",
-          "cliSetupHint": "下でローカルの Antigravity CLI をインストールすると、自動で Google ログインへ進みます。"
+          "cliSetupHint": "下でローカルの Antigravity CLI をインストールすると、自動で Google ログインへ進みます。",
+          "planSubtitle": "Google AI Pro / Ultra サブスクリプションの接続方法を選択します。",
+          "pathGroupLabel": "Google AI サブスクリプション接続方法",
+          "recommendedBadge": "推奨",
+          "perMonth": "/ 月",
+          "pathAntigravity": {
+            "title": "Antigravity プラグイン",
+            "desc": "Google AI サブスクリプションの週次クォータを複数アカウントプールで直接利用します。",
+            "point1": "より高い週次クォータ · 7日ごとの再認証不要",
+            "point2": "Web 検索と画像生成に対応"
+          },
+          "pathApiCredits": {
+            "title": "毎月の API クレジット",
+            "desc": "Pro / Ultra 付属の毎月クレジットを有料 API key に適用し、内蔵エンジン全体で利用します。",
+            "point1": "Pro $10 · Ultra $40 / $100（毎月）",
+            "point2": "CLI インストール不要 · すべての内蔵エンジンで利用可能"
+          },
+          "setupSteps": {
+            "plugin": "公式プラグインをインストール",
+            "cli": "ローカル CLI を確認",
+            "signIn": "Google でログイン"
+          },
+          "creditsTier": {
+            "pro": "Google AI Pro",
+            "ultra5x": "AI Ultra (5x)",
+            "ultra20x": "AI Ultra (20x)"
+          },
+          "creditsSteps": {
+            "claimTitle": "AI Studio で毎月の Google Cloud クレジットを受け取る",
+            "claimDesc": "Cloud Billing アカウントを連携します（Prepay は最低 $5 から有効化、各クレジットは 12 か月有効で優先消費されます）。",
+            "keyTitle": "有料の Gemini API key を作成またはコピー",
+            "keyDesc": "同じ課金アカウントに紐づくプロジェクトの API key を使用します。",
+            "connectTitle": "Cindy に API key を入力",
+            "connectDesc": "Pi・Claude Code・Codex で Gemini 4、画像生成、検索をそのまま利用できます。"
+          },
+          "claimCreditsAction": "毎月のクレジットを受け取る",
+          "continueApiKey": "API key の入力へ進む"
+        },
+        "googleGeminiApi": {
+          "planHintTitle": "Google AI Pro / Ultra をお持ちですか？",
+          "planHintDesc": "個人向け Pro には毎月 $10、Ultra には毎月 $40 / $100 の Gemini API クレジットが含まれます（各 12 か月有効）。有料 API key を入力するとすべての内蔵エンジンで利用できます。",
+          "switchToAntigravity": "Antigravity プラグインを使う"
         }
       },
       "local": {
@@ -16161,7 +16215,14 @@
           "earlierSteps_one": "… それ以前の {{count}} 件は省略しています",
           "earlierSteps_other": "… それ以前の {{count}} 件は省略しています",
           "recordTitle_one": "経過記録 · {{count}} 件 · {{elapsed}}",
-          "recordTitle_other": "経過記録 · {{count}} 件 · {{elapsed}}"
+          "recordTitle_other": "経過記録 · {{count}} 件 · {{elapsed}}",
+          "planOmittedBefore_one": "… 前の {{count}} 件を省略",
+          "planOmittedBefore_other": "… 前の {{count}} 件を省略",
+          "planOmittedAfter_one": "… 残り {{count}} 件を省略",
+          "planOmittedAfter_other": "… 残り {{count}} 件を省略",
+          "planRecordTitle": "経過記録 · {{completed}}/{{total}} · {{elapsed}}",
+          "recordTitleWithPlan_one": "経過記録 · {{completed}}/{{total}} · {{count}} 件 · {{elapsed}}",
+          "recordTitleWithPlan_other": "経過記録 · {{completed}}/{{total}} · {{count}} 件 · {{elapsed}}"
         },
         "images": {
           "notSent_one": "{{count}} 枚の画像を添付ファイルとして送信できませんでした。",
@@ -17392,6 +17453,7 @@
       "inputNotSupported": "このコンピューターでは、このタスクにこの種類のメッセージを送信できません。",
       "taskClearedBeforeSend": "タスクはクリア済みか、クリア中です。メッセージはこの端末に保存されています。",
       "invalidInput": "内容が無効なため、コンピューターはメッセージを受け付けませんでした。",
+      "maintenanceRetry": "ホストはメンテナンスの準備中です。下書きは保持されています。しばらくしてから再試行してください。",
       "profileInUseByDesktop": "このデータは単独で起動している Cindy デスクトップアプリが使用中です。アプリを終了してから、もう一度送信してください。",
       "other": "この操作は完了しませんでした。しばらくしてからもう一度お試しください。",
       "deleteConfirmTitle": "このメッセージを削除しますか？",
@@ -18488,6 +18550,7 @@
       "credentialSwitchBusy": "他の Codex タスクが実行中のため、このタスクで選択したプロバイダーへまだ切り替えられません（共有 Codex プロセスの再起動が必要です）。他のタスクの終了後に「再試行」を押してください。",
       "accountBoundaryPending": "Cindy がアカウント状態を切り替え中のため、まだこのタスクを開始できません。少し待ってから「再試行」を押してください。繰り返し表示される場合は Cindy を再起動してください。",
       "codexThreadStale": "Codex の認証モードが切り替わりました。このタスクは続行できません。新しいタスクを開始してください。",
+      "codexStartupAuthBlocked": "モデルの提供元で認証が必要なため、Codex を起動できませんでした。メッセージはまだ送信されていません。このタスクにモデルを提供しているコンピューターまたはサービスで認証を復旧してから、再試行してください。",
       "codexTaskLoginDisconnected": "このタスクで使用する Codex の接続が解除されています。ChatGPT に再度ログインしてから、もう一度お試しください。",
       "codexSharedAuthLinkUnavailable": "このコンピューターでは Codex にログイン済みですが、このタスクはそのログイン情報を読み取れません。そのログイン情報へのリンクを作成できないためです（Windows の標準アカウントでは通常作成できません）。このコンピューターで {{appName}} がリンクを作成できる権限があるか確認してください（Windows では管理者として一度実行するか、開発者モードを有効にしてください）。その後「再試行」を押してください。「ChatGPT に再ログイン」を押して、Cindy がこのタスク用に独自のログイン情報を使うようにすることもできます。",
       "codexResumeNotReady": "Codex は現在このタスクを再開できません。しばらくしてからもう一度お試しください。",
@@ -20230,6 +20293,7 @@
         "custom": "プロジェクト行をドラッグ"
       },
       "filterCreatorsHeading": "仲間",
+      "showTeammateTasks": "仲間のタスクを表示",
       "filterCreatorsAny": "すべて",
       "hideHeading": "非表示",
       "hideOptions": {
@@ -22460,6 +22524,9 @@
       "singlePrompt": "次の停止している自動化を調査し、根本原因と利用可能な解決策を特定してください。\n\n自動化: {{name}}\n{{details}}\n\nまず利用可能な自動化・サブスクリプション利用量・プロバイダー・ログのツールで現状と代替案を確認してください。設定変更・モデル切替・再実行は行わず、原因と推奨案を簡潔な選択肢で提示し、私が確認してから実行してください。",
       "multiPrompt_other": "次の {{count}} 件の停止している自動化を調査し、共通原因と個別の状態、利用可能な解決策をまとめてください。\n\n{{details}}\n\nまず利用可能な自動化・サブスクリプション利用量・プロバイダー・ログのツールで現状と代替案を確認してください。設定変更・モデル切替・再実行は行わず、原因と推奨案を簡潔な選択肢で提示し、私が確認してから実行してください。"
     },
+    "groupRunPending": "実行に成功しました。グループへの送信は確認待ちです。実行したコンピューターで自動化の詳細を開いてください。",
+    "groupRunHistory": "グループへの送信が確認待ちのため、結果が実行履歴に保存されています。確認は次回以降の実行に適用されます。",
+    "groupConfirmOnDevice": "{{device}} でこの自動化を開き、グループと送信者を確認してください。",
     "groupConfirm": "確認して今後の結果をグループ「{{name}}」へ送信",
     "groupUnavailable": "結果はこの端末に保存されました。グループ接続とメンバー権限を確認してください。",
     "groupConfirmChanged": "スケジュールまたはグループ設定が変更されました。詳細を開き直して確認してください。",
@@ -26758,6 +26825,8 @@
     "refresh": "利用枠を更新"
   },
   "subscriptionAccounts": {
+    "readingUsage": "残りの割り当てを取得中…",
+    "usageTimedOut": "残りの割り当ての取得がタイムアウトしました",
     "refreshUsage": "残りの利用枠を更新",
     "managementUnavailable": "このウィンドウではサブスクリプションアカウントを管理できません。",
     "pluginLoginTimeout": "ログインがタイムアウトしました。もう一度ログインしてください。",
@@ -26960,7 +27029,7 @@
       },
       "rotate": {
         "title": "交代で",
-        "hint": "新しいタスクごとに次のソースへ切り替え、負担を均等にします。"
+        "hint": "タスクごとに次のソースへ切り替え、負担を均等にします。"
       },
       "cheapest": {
         "title": "最も安く",
@@ -26976,7 +27045,7 @@
       },
       "weighted": {
         "title": "比率で配分",
-        "hint": "新しいタスクを各ソースの比率に応じて交互に配分します。使えないソースは今回参加しません。"
+        "hint": "タスクを各ソースの比率に応じて交互に配分します。使えないソースは今回参加しません。"
       }
     },
     "picker": {
@@ -27079,7 +27148,7 @@
       "billingRecovery": "残高不足です。接続テストに成功すると再開します",
       "quotaResetOn": "利用枠を使い切りました。{{time}} にリセットされます",
       "quotaResetTime": "利用枠を使い切りました。{{time}} にリセットされます",
-      "weightHint": "比率で配分するとき、数値が大きいほど多くの新しいタスクを割り振ります。1–1000。",
+      "weightHint": "比率で配分するとき、数値が大きいほど多くのタスクを割り振ります。1–1000。",
       "sources": "使えるソース",
       "sourcesEmpty": "異なるモデルを一緒に入れられます · 実際に使ったものはタスクに表示されます · 下から接続済みのモデルを追加",
       "sourcesEmptyMerged": "ソースはまだありません。下から接続済みのプロバイダーを追加してください。",
@@ -27093,6 +27162,8 @@
       "notConnected": "未接続",
       "remove": "このルートから外す",
       "useSource": "このルートで {{name}} を使う",
+      "sourceOffHint": "オフにすると、新しいタスクでは使われなくなります。使用中のタスクは中断されず、次のメッセージから自動的にほかのソースに切り替わります。",
+      "sourceOffHintNoAlternative": "今はほかに代わりになるソースがありません。オフにすると、使用中のタスクはひとまずこのソースを使い続け、ほかのソースが使えるようになったら自動的に切り替わります。新しいタスクでは最初に選んだモデルが使われます。",
       "try": {
         "title": "試してみる",
         "hint": "今新しいタスクを始めるとどのソースを使うかを確認します。メッセージは送信されず、クォータも消費しません。",
@@ -27114,7 +27185,7 @@
       "exceptions": {
         "title": "例外",
         "hint": "選び方より先に、上から順に確認します。",
-        "empty": "例外はまだありません。新しいタスクはすべて上の選び方に従います。",
+        "empty": "例外はまだありません。タスクはすべて上の選び方に従います。",
         "imageRule": "メッセージに画像があるときは、画像を扱えるソースだけを使う",
         "hoursRule": "{{from}}–{{to}} は「{{name}}」を使う",
         "hoursRuleDays": "{{days}} {{from}}–{{to}} は「{{name}}」を使う",
@@ -27235,6 +27306,7 @@
     },
     "turnSwitch": {
       "preflightUnavailable": "現在のソースが利用不可または上限のため、送信前に自動で切り替えました",
+      "sourceDisabled": "スマートルーティングで {{source}} をオフにしたため、自動でソースを切り替えました",
       "imageInput": "画像が含まれているため、画像対応ソースへ自動で切り替えました",
       "cacheExpired": "しばらく間が空いたため、ルートに沿ってソースを選び直しました"
     },
