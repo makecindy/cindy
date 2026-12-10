@@ -341,6 +341,69 @@ describe('useSyncedComposerDraft', () => {
     expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({ text: 'initial text', revision: 3 });
   });
 
+  it.each(['retained writer', 'unmounted writer'] as const)(
+    'keeps an edit queued across another same-session writer and a matching stale GET (%s)', async (mode) => {
+      const deviceId = 'mac-mini';
+      const sessionKey = 'shared-text-write';
+      const draft = (text: string, revision: number) => ({ sessionKey, text, revision, updatedAt: revision * 1000, attachments: [] });
+      const initial = draft('queued edit', 1);
+      let resolveGet!: (value: unknown) => void;
+      let resolveWrite!: (value: unknown) => void;
+      const writes: Array<{ text: string; baseRevision?: number }> = [];
+      const composers = Array.from({ length: 2 }, () => ({ text: '', result: undefined as UseSyncedComposerDraftResult | undefined }));
+      function Composer({ index }: { index: number }) {
+        const state = composers[index];
+        const invoke = async (_deviceId: string, channel: string, args: unknown[]) => {
+          if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+            return index === 0
+              ? { sessionKey, revision: 1, draft: initial }
+              : new Promise(resolve => { resolveGet = resolve; });
+          }
+          const { text, baseRevision } = args[0] as { text: string; baseRevision?: number };
+          writes.push({ text, baseRevision });
+          if (index === 0) return new Promise(resolve => { resolveWrite = resolve; });
+          return { applied: true, revision: 3, draft: draft(text, 3) };
+        };
+        state.result = useSyncedComposerDraft({
+          deviceId, sessionKey, connected: true, invoke: invoke as RemoteInvoke,
+          getCurrentText: () => state.text, getCurrentAttachments: () => [],
+          onApplyRemoteText: (text) => { state.text = text; },
+          onApplyRemoteAttachments: () => {}, onRemoteCleared: () => { state.text = ''; },
+        });
+        return null;
+      }
+      const render = (showWriter: boolean) => act(() => root.render(<>
+        {showWriter && <Composer key="writer" index={0} />}
+        <Composer key="retained" index={1} />
+      </>));
+      render(true);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      composers[0].text = 'older write';
+      composers[0].result!.syncText(composers[0].text);
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      expect(writes).toEqual([{ text: 'older write', baseRevision: 1 }]);
+      if (mode === 'unmounted writer') render(false);
+
+      composers[1].text = 'queued edit';
+      composers[1].result!.syncText(composers[1].text);
+      await act(async () => { resolveGet({ sessionKey, revision: 1, draft: initial }); });
+      expect.soft(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBe(true);
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      expect(writes).toHaveLength(1);
+
+      const older = draft('older write', 2);
+      if (mode === 'retained writer') {
+        act(() => emitPush(deviceId, { sessionKey, op: 'setText', draft: older, revision: 2, updatedAt: 2000 }));
+        expect.soft(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({ text: 'queued edit', dirtyText: true });
+      }
+      expect.soft(composers[1].text).toBe('queued edit');
+      await act(async () => { resolveWrite({ applied: true, revision: 2, draft: older }); });
+      expect(writes).toEqual([{ text: 'older write', baseRevision: 1 }, { text: 'queued edit', baseRevision: 2 }]);
+      expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({ text: 'queued edit', revision: 3 });
+      expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBeUndefined();
+    },
+  );
+
   it.each(['receipt first', 'peer first'])('accepts a peer draft across an empty no-op without a matching push (%s)', async (order) => {
     const deviceId = 'mac-mini';
     const sessionKey = 'empty-no-op';
