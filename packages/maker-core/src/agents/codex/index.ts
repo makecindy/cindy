@@ -4261,6 +4261,7 @@ assertRouteCurrent();
         data: {
           type: 'codex/usage_receipt',
           ...(isSubagent ? { isSubagent: true } : {}),
+          ...(isSubagent && turnId ? { rootTurnId: turnId } : {}),
           usage,
         },
       });
@@ -8317,6 +8318,9 @@ assertRouteCurrent();
     let upstreamIdleTimer: ReturnType<typeof setTimeout> | null = null;
     let upstreamIdleLastEventType: string | null = null;
     let upstreamIdleLastEventAt = 0;
+    const reconnectSleepGate = this.deps.codexReconnectSleepGate?.(opts);
+    const reconnectWatchdogNow = reconnectSleepGate?.now ?? Date.now;
+    let unsubscribeReconnectAwake: (() => void) | undefined;
     let reconnectStallTimer: ReturnType<typeof setTimeout> | null = null;
     let reconnectStallTurnId: string | null = null;
     let reconnectStallTurnGeneration = 0;
@@ -8338,11 +8342,12 @@ assertRouteCurrent();
       timer: ReturnType<typeof setTimeout> | null,
       remainingMs: number,
       sliceStartedAt: number,
+      now = Date.now,
     ): number | null {
       if (!timer && remainingMs <= 0) return null;
       if (!timer || sliceStartedAt <= 0 || remainingMs <= 0) return Math.max(0, remainingMs);
       const slice = Math.min(remainingMs, CODEX_UPSTREAM_IDLE_SLICE_MS);
-      const elapsed = Math.max(0, Date.now() - sliceStartedAt);
+      const elapsed = Math.max(0, now() - sliceStartedAt);
       if (elapsed > slice + CODEX_UPSTREAM_IDLE_SUSPEND_GAP_MS) return remainingMs;
       return Math.max(0, remainingMs - elapsed);
     }
@@ -8355,6 +8360,8 @@ assertRouteCurrent();
       upstreamIdleSliceStartedAt = 0;
     }
     function clearReconnectStall(): void {
+      unsubscribeReconnectAwake?.();
+      unsubscribeReconnectAwake = undefined;
       if (reconnectStallTimer) {
         clearTimeout(reconnectStallTimer);
         reconnectStallTimer = null;
@@ -8510,16 +8517,28 @@ assertRouteCurrent();
       );
     }
 
+    function deferReconnectStallUntilAwake(): boolean {
+      if (unsubscribeReconnectAwake) return true;
+      if (!reconnectSleepGate?.hold()) return false;
+      unsubscribeReconnectAwake = reconnectSleepGate.subscribeAwake(() => {
+        unsubscribeReconnectAwake?.();
+        unsubscribeReconnectAwake = undefined;
+        armReconnectStallSlice();
+      });
+      return true;
+    }
+
     function armReconnectStallSlice(): void {
       if (!isReconnectStallCurrent() || reconnectStallRemainingMs <= 0) {
         clearReconnectStall();
         return;
       }
+      if (deferReconnectStallUntilAwake()) return;
       const slice = Math.min(reconnectStallRemainingMs, CODEX_UPSTREAM_IDLE_SLICE_MS);
-      reconnectStallSliceStartedAt = Date.now();
+      reconnectStallSliceStartedAt = reconnectWatchdogNow();
       reconnectStallTimer = setTimeout(() => {
         reconnectStallTimer = null;
-        const elapsed = Date.now() - reconnectStallSliceStartedAt;
+        const elapsed = reconnectWatchdogNow() - reconnectStallSliceStartedAt;
         if (elapsed > slice + CODEX_UPSTREAM_IDLE_SUSPEND_GAP_MS) {
           log.info('codex reconnect watchdog skipped a suspended slice', {
             threadId,
@@ -8536,6 +8555,10 @@ assertRouteCurrent();
         }
         if (!isReconnectStallCurrent()) {
           clearReconnectStall();
+          return;
+        }
+        if (deferReconnectStallUntilAwake()) {
+          reconnectStallRemainingMs = 1;
           return;
         }
         const stalledThreadId = threadId;
@@ -8615,6 +8638,7 @@ assertRouteCurrent();
             reconnectStallTimer,
             reconnectStallRemainingMs,
             reconnectStallSliceStartedAt,
+            reconnectWatchdogNow,
           ) ?? reconnectStallRemainingMs;
         if (reconnectStallTimer) {
           clearTimeout(reconnectStallTimer);
@@ -13494,6 +13518,7 @@ assertRouteCurrent();
               reconnectStallTimer,
               reconnectStallRemainingMs,
               reconnectStallSliceStartedAt,
+              reconnectWatchdogNow,
             )
           : null;
         const reconnectGenerationAtStop = reconnectStallTurnGeneration;

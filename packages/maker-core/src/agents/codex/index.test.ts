@@ -2617,6 +2617,11 @@ describe('CodexAgent permissions', () => {
     const sending = handle.send({ type: 'user', content: 'hello' });
     await waitForExpectation(() => expect(host.request.mock.calls.some(([m]) => m === Method.TurnStart)).toBe(true));
     handlers.turnStarted!({ threadId: 'start-thread-id', turn: { id: 'turn-1' } });
+    handlers.itemStarted!({ threadId: 'start-thread-id', turnId: 'turn-1', item: {
+      id: 'spawn-item', type: 'collabAgentToolCall', tool: 'spawnAgent',
+      senderThreadId: 'start-thread-id', receiverThreadIds: ['child-usage'],
+      status: 'inProgress', agentsStates: [],
+    } });
     handlers.descendantThreadStarted!({ thread: { id: 'child-usage', parentThreadId: 'start-thread-id', model: childModel } });
     handlers.descendantNotification!('child-usage', 'turn/started', {
       threadId: 'child-usage', turn: { id: 'child-turn' },
@@ -2631,6 +2636,7 @@ describe('CodexAgent permissions', () => {
       (e.data as { type?: string }).type === 'codex/usage_receipt')).toBe(true));
     const receipt = events.find(e => e.type === 'account_usage' &&
       (e.data as { type?: string }).type === 'codex/usage_receipt');
+    expect(receipt?.data).toMatchObject({ isSubagent: true, rootTurnId: 'turn-1' });
     expect((receipt?.data as { usage: { segments: unknown[] } }).usage.segments)
       .toEqual([expect.objectContaining({ model: expectedModel, requestModel: childModel, priceVariant: 'priority', modelConfirmed: true })]);
     handlers.turnCompleted!({ threadId: 'start-thread-id', turn: { id: 'turn-1', status: 'completed' } });
@@ -33708,6 +33714,51 @@ describe('CodexAgent reconnect-stall watchdog', () => {
       ]);
       await handle.close();
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['enforce', 'shadow'] as const)('accounts for sleep in the reconnect watchdog only in %s', async mode => {
+    vi.useFakeTimers();
+    const enforcing = mode === 'enforce';
+    let sleptAt: number | undefined;
+    let sleptMs = 0;
+    let onAwake: (() => void) | undefined;
+    const hold = vi.fn(() => enforcing && sleptAt !== undefined);
+    const agent = new CodexAgent(createDeps({}, {
+      codexReconnectSleepGate: () => ({
+        now: () => enforcing ? (sleptAt ?? Date.now()) - sleptMs : Date.now(),
+        hold,
+        subscribeAwake: listener => { onAwake = listener; return () => { onAwake = undefined; }; },
+      }),
+    }));
+    const { host, handle, handlers, seen } = await startReconnectTurn(agent, 'sleep-reconnect-watchdog');
+    try {
+      emitReconnect(handlers, 1);
+      await vi.advanceTimersByTimeAsync(40_000);
+      sleptAt = Date.now();
+      await vi.advanceTimersByTimeAsync(4 * 60_000);
+      if (enforcing) {
+        expect(handle.isTurnRunning?.()).toBe(true);
+        expect(host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt)).toBe(false);
+        expect(onAwake).toBeDefined();
+        sleptMs = Date.now() - sleptAt;
+        sleptAt = undefined;
+        onAwake?.();
+        expect(onAwake).toBeUndefined();
+        await vi.advanceTimersByTimeAsync(79_999);
+        expect(handle.isTurnRunning?.()).toBe(true);
+        await vi.advanceTimersByTimeAsync(1);
+      } else {
+        expect(onAwake).toBeUndefined();
+        expect(hold).toHaveBeenCalled();
+      }
+      expect(seen).toContainEqual(expect.objectContaining({
+        type: 'error', data: expect.objectContaining({ reason: 'codex_reconnect_stalled', isTerminal: true }),
+      }));
+      expect(handle.isTurnRunning?.()).toBe(false);
+    } finally {
+      await handle.close();
       vi.useRealTimers();
     }
   });

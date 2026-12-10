@@ -5,7 +5,7 @@
   "name": "cindy-desktop-linux",
   "documentNamespace": "https://cindy.app/spdx/desktop-linux/6c32024fe356fc02282ad28aa82278b64a86289ce0948d1ebb3b26603041b818",
   "creationInfo": {
-    "created": "2026-12-10T07:22:32Z",
+    "created": "2026-12-10T08:53:25Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
