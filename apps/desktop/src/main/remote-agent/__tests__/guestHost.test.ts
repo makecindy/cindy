@@ -292,6 +292,9 @@ describe('remote decisions authorization and relay', () => {
     const run = vi.fn(async () => outcome);
     const invoke = vi.fn(async ([request]) => {
       if (request.op === 'caps') return { version: 1, maxRuns: 8, uploadChunkBytes: 1024, maxPayloadBytes: 8192, decisions: true };
+      if (request.action === 'list') {
+        return { models: [{ id: 'gpt-6-luna', providerId: 'member-openai', name: 'GPT-6 Luna', modelName: 'GPT-6 Luna', subscription: true }] };
+      }
       if (request.action === 'start') return { accepted: true };
       if (request.action === 'release') return {};
       return { state: 'complete', model: 'gpt-6-luna', providerId: 'member-openai', answers: outcome.answers };
@@ -320,6 +323,53 @@ describe('remote decisions authorization and relay', () => {
       expect(run).not.toHaveBeenCalled();
       memberAllowed = false;
       await expect(host.handle(GUEST, read)).rejects.toThrow();
+    } finally {
+      await host.dispose();
+    }
+  });
+
+  it('excludes ineligible local and remote group members and routes to a member that lists the decision model', async () => {
+    const run = vi.fn(async () => outcome);
+    const invokeIneligible = vi.fn(async ([request]) => {
+      if (request.op === 'caps') return { version: 1, maxRuns: 8, uploadChunkBytes: 1024, maxPayloadBytes: 8192, decisions: true };
+      if (request.action === 'list') return { models: [{ id: 'other-model', providerId: 'member-ineligible', name: 'Other', modelName: 'Other', subscription: true }] };
+      throw new Error('ineligible member must not receive start');
+    });
+    const invokeEligible = vi.fn(async ([request]) => {
+      if (request.op === 'caps') return { version: 1, maxRuns: 8, uploadChunkBytes: 1024, maxPayloadBytes: 8192, decisions: true };
+      if (request.action === 'list') return { models: [{ id: 'gpt-6-luna', providerId: 'member-eligible', name: 'GPT-6 Luna', modelName: 'GPT-6 Luna', subscription: false }] };
+      if (request.action === 'start') return { accepted: true };
+      if (request.action === 'release') return {};
+      return { state: 'complete', model: 'gpt-6-luna', providerId: 'member-eligible', answers: outcome.answers };
+    });
+    const plan = vi.fn(async ({ exclude }: { exclude?: ReadonlySet<string> }) => {
+      if (!exclude?.has('local')) return { kind: 'local' as const };
+      if (!exclude.has('member-a')) {
+        return { kind: 'member' as const, sameAccount: true, memberKey: 'member-a', agentDeviceId: 'dev-a', providerId: 'member-ineligible' };
+      }
+      return { kind: 'member' as const, sameAccount: true, memberKey: 'member-b', agentDeviceId: 'dev-b', providerId: 'member-eligible' };
+    });
+    const groupRelay: NonNullable<Parameters<typeof createRemoteAgentHost>[0]['groupRelay']> = {
+      plan,
+      connect: deviceId => ({ invoke: deviceId === 'dev-a' ? invokeIneligible : invokeEligible, poller: {} as never }),
+      noteStartFailure: () => false,
+      noteRunFailure: () => false,
+      trackRun: () => ({ setRunning() {}, release() {} }),
+      async forget() {},
+    };
+    const host = makeHost([], {
+      decisions: {
+        decisions: { list: async () => [], supportsLocalModel: () => false, run },
+        groupRelay,
+        decisionMemberAllowed: () => true,
+      },
+    });
+    try {
+      await expect(host.handle(GUEST, start)).resolves.toEqual({ accepted: true });
+      await vi.waitFor(async () => expect(await host.handle(GUEST, read)).toMatchObject({ state: 'complete', providerId: 'openai' }));
+      expect(run).not.toHaveBeenCalled();
+      expect(invokeIneligible).not.toHaveBeenCalledWith([expect.objectContaining({ action: 'start' })]);
+      expect(invokeEligible).toHaveBeenCalledWith([expect.objectContaining({ op: 'decisions', action: 'start', providerId: 'member-eligible', model: 'gpt-6-luna' })]);
     } finally {
       await host.dispose();
     }

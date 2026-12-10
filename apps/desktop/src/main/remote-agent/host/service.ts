@@ -1226,6 +1226,11 @@ export function installRemoteAgentHost(options: {
         }
         return merged;
       },
+      supportsLocalModel: (providerId, model) => listHostedDecisionModels({
+        isGuest: true,
+        guestProviderId: providerId,
+        isAllowed: () => true,
+      }).some(item => item.id === model),
       run: (request, assertAllowed, signal, onUsage) => runHostedDecision({ ...request, assertAllowed, signal, onUsage }),
     },
     decisionMemberAllowed: (providerId, member, reshareKey) => {

@@ -6,7 +6,7 @@ import type { GeneratedImageUpstream } from '../../cindy-media/generatedImageJou
 import { createSharedImageJobs } from '../../cindy-media/sharedImageJobs.js';
 import { generateSharedImage, type SharedImageStart } from '../../cindy-media/sharedImageClient.js';
 import { createRemoteDecisionJobs, type RemoteDecisionOutcome, type RemoteDecisionUsage } from '../../cindy-evaluate/remoteDecisionJobs.js';
-import { runRemoteHostedDecision, type RemoteHostedDecisionModel } from '../../cindy-evaluate/remoteDecisionClient.js';
+import { listRemoteHostedDecisions, runRemoteHostedDecision, type RemoteHostedDecisionModel } from '../../cindy-evaluate/remoteDecisionClient.js';
 import { isMemberBudgetPaused } from '../../../shared/providerShareBudget.js';
 import { remoteAgentStartupTiming } from '../startupTiming';
 import { RemoteTurnTerminalOwnership, startsRemoteProductTurn } from '../turnLifecycle';
@@ -224,6 +224,7 @@ export interface RemoteAgentHostDeps {
   decisions?: {
     list(controller: string, isGuest: boolean, isAllowed: (providerId: string, model: string) => boolean,
       options?: { relay?: string; reshareKey?: string }): Promise<RemoteHostedDecisionModel[]> | RemoteHostedDecisionModel[];
+    supportsLocalModel?(providerId: string, model: string): boolean;
     run(request: { providerId: string; model: string; questions: Record<string, unknown>; state: unknown },
       assertAllowed: () => void, signal: AbortSignal,
       onUsage?: (usage: RemoteDecisionUsage) => void): Promise<RemoteDecisionOutcome>;
@@ -4402,13 +4403,33 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             try {
               assertRoute();
               if (plan?.kind !== 'member') {
+                if (plan?.kind === 'local' && decisions.supportsLocalModel
+                  && !decisions.supportsLocalModel(request.providerId, request.model)) {
+                  if (exclude.has(PROVIDER_GROUP_LOCAL_MEMBER_KEY)) fail('REMOTE_AGENT_UNAVAILABLE', 'no computer can run this decision request');
+                  exclude.add(PROVIDER_GROUP_LOCAL_MEMBER_KEY);
+                  continue;
+                }
                 assertResultRoute = assertRoute;
                 plan?.load?.setRunning(true);
                 return await runLocalDecision(assertRoute);
               }
               const { invoke } = groupRelay.connect(plan.agentDeviceId);
+              const forwardedRelay = relayKeyFor(controller);
               const supportsDecisions = await RemoteAgentRunClient.caps(invoke).then(caps => caps.decisions === true, () => false);
-              if (!supportsDecisions) {
+              const memberModels = supportsDecisions
+                ? await listRemoteHostedDecisions(command => {
+                  assertRoute();
+                  return invoke([command]);
+                }, {
+                  relay: forwardedRelay,
+                  ...(plan.sameAccount ? {} : { reshareKey }),
+                }).catch(() => null)
+                : null;
+              signal.throwIfAborted();
+              assertRoute();
+              const offersDecisionModel = memberModels !== null
+                && memberModels.some(item => item.providerId === plan.providerId && item.id === request.model);
+              if (!offersDecisionModel) {
                 if (exclude.has(plan.memberKey)) fail('REMOTE_AGENT_UNAVAILABLE', 'no computer can run this decision request');
                 exclude.add(plan.memberKey);
                 continue;
@@ -4416,7 +4437,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               plan.load?.setRunning(true);
               assertResultRoute = assertRoute;
               const forwardedRequestId = relayDecisionRequestIdFor(controller, request.requestId);
-              const forwardedRelay = relayKeyFor(controller);
               const outcome = await runRemoteHostedDecision(command => {
                 if (command.action === 'release') {
                   if (!deps.isOwnerCurrent(owner)) failProviderNotAllowed();
