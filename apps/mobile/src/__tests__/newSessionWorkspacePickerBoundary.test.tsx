@@ -259,6 +259,7 @@ vi.mock('@/device-link/DeviceLinkContext', () => {
   return {
     useDeviceLink: () => link,
     subscribeRemoteProjectAliasesChanged: () => () => {},
+    subscribeRemoteComposerDraftChanged: () => () => {},
   };
 });
 vi.mock('@/session/NewTaskSelectionSheet', () => ({
