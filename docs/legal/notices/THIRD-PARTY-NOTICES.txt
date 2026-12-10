@@ -6326,7 +6326,7 @@ SECTION 2: npm packages (1738 packages)
 - @mermaid-js/parser@1.2.0 — MIT — https://github.com/mermaid-js/mermaid
 - @mixmark-io/domino@2.2.0 — BSD-2-Clause — https://github.com/mixmark-io/domino
 - @modelcontextprotocol/ext-apps@1.7.5 — MIT — https://github.com/modelcontextprotocol/ext-apps
-- @modelcontextprotocol/sdk@1.29.0 — MIT — https://github.com/modelcontextprotocol/typescript-sdk
+- @modelcontextprotocol/sdk@1.32.2 — MIT — https://github.com/modelcontextprotocol/typescript-sdk
 - @monogrid/gainmap-js@3.4.0 — MIT — https://github.com/MONOGRID/gainmap-js
 - @mozilla/readability@0.6.0 — Apache-2.0 — https://github.com/mozilla/readability
 - @napi-rs/canvas@0.1.100 — MIT — https://github.com/Brooooooklyn/canvas
@@ -33700,7 +33700,7 @@ CC-BY-4.0. See https://creativecommons.org/licenses/by/4.0/legalcode for
 the full license text.
 
 ------------------------------------------------------------------------------
-[198] Applies to: npm:@modelcontextprotocol/sdk@1.29.0
+[198] Applies to: npm:@modelcontextprotocol/sdk@1.32.2
 ------------------------------------------------------------------------------
 MIT License
 
