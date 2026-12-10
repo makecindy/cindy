@@ -58,6 +58,10 @@ export async function ensureBotWorkspaceDir(
   assertWritable?: () => void,
 ): Promise<string> {
   await migrateLegacyBotProfileFolder(userDataDir, legacyUserDataDir, botId, assertWritable);
+  return provisionBotWorkspace(userDataDir, botId, assertWritable);
+}
+
+async function provisionBotWorkspace(userDataDir: string, botId: string, assertWritable?: () => void): Promise<string> {
   const workspace = path.join(botProfileDir(userDataDir, botId), 'workspace');
   const existing = await fs.lstat(workspace).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return null;
@@ -368,13 +372,27 @@ export async function migrateLegacyBotProfileFolder(
   const source = botProfileDir(legacyUserDataDir, botId);
   const target = botProfileDir(ownerRoot, botId);
   const receipt = path.join(target, BOT_HOME_RECEIPT);
-  if (await fs.lstat(receipt).catch(missingLegacyPath)) return false;
+  const previous = await profileSkillReceipt(target);
+  if (previous === 'settled' || (previous === 'separate' && await entry(path.join(target, BOT_SKILL_HOME_RECEIPT)))) return false;
   try {
     await fs.access(source);
   } catch {
     return false;
   }
   if (await claimLegacyOwner(source, ownerRoot, assertWritable) !== 'current') return false;
+  if (!await entry(path.join(target, BOT_SKILL_HOME_RECEIPT)) && BOT_SKILL_SLOTS.some(slot => isRealSkillSlot(source, slot))) {
+    const admission = captureBotSkillMigrationAdmission(ownerRoot);
+    const check = () => { assertWritable?.(); admission.assertWritable(); };
+    await migrateHostBotSkillHomeExclusively({
+      ownerRoot, profileRoot: legacyUserDataDir, botId, ownerId: admission.ownerId, assertWritable: check,
+      verifyBot: () => admission.verifyBot(botId), readProjectMode: () => admission.readProjectMode(botId),
+    }, true);
+    check();
+    if (!await entry(path.join(target, BOT_SKILL_HOME_RECEIPT))) {
+      throw new BotSkillMigrationAdmissionError('MIGRATION_WORKSPACE_UNAVAILABLE');
+    }
+  }
+  if (previous === 'separate') return false;
   assertWritable?.();
   await fs.mkdir(path.dirname(target), { recursive: true });
   const staging = `${target}.migrating-${process.pid}-${(writeSeq += 1)}`;
@@ -557,7 +575,7 @@ export function isRealSkillSlot(home: string, slot: string): boolean {
 }
 
 async function mergeLegacySkillSlots(
-  source: string, home: string, assertWritable: () => void, projectMode?: boolean, workspace?: string,
+  source: string, home: string, assertWritable: () => void, pendingSlugs: Set<string>, projectMode?: boolean, workspace?: string,
 ): Promise<{ changed: boolean; deferredForWorkspace: boolean }> {
   if (!isRealLegacyDirectory(home)) return { changed: false, deferredForWorkspace: false };
   let changed = false;
@@ -569,6 +587,11 @@ async function mergeLegacySkillSlots(
       ? slot : projectMode ? PROJECT_SKILLS_SLOT : 'skills';
     for (const entry of await fs.readdir(incoming, { withFileTypes: true })) {
       if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+      const slug = entry.name.toLowerCase();
+      if (pendingSlugs.has(slug)) {
+        deferredForWorkspace = true;
+        continue;
+      }
       const occupied = () => {
         if (isBotSkillTouched(home, entry.name, workspace)) {
           logBotSkillMigrationConflict(incoming, entry.name);
@@ -584,7 +607,10 @@ async function mergeLegacySkillSlots(
       assertWritable();
       const [targetRoot, targetRelative] = botSkillSlot(home, targetSlot, workspace);
       if (!isRealLegacyDirectory(targetRoot)) {
-        if (projectMode && targetSlot === PROJECT_SKILLS_SLOT) deferredForWorkspace = true;
+        if (projectMode && targetSlot === PROJECT_SKILLS_SLOT) {
+          pendingSlugs.add(slug);
+          deferredForWorkspace = true;
+        }
         continue;
       }
       let cursor = targetRoot;
@@ -631,10 +657,13 @@ export async function readLegacyBotSkillHomes(ownerRoot: string, profileRoot: st
 
 async function migrateHostBotSkillHome(
   ownerRoot: string, profileRoot: string, botId: string, projectMode: boolean | undefined, assertWritable: () => void, workspace?: string,
+  beforeProfileImport = false,
 ): Promise<boolean> {
   const home = botProfileDir(ownerRoot, botId);
   let changed = false;
+  const pendingSlugs = new Set<string>();
   for (const { directory: source, receipt, requiresClaim, homeSource } of legacySkillSources(ownerRoot, profileRoot, botId)) {
+    if (beforeProfileImport && !homeSource) break;
     if (await fs.lstat(receipt).catch(missingLegacyPath)) continue;
     const profileReceipt = homeSource ? await profileSkillReceipt(home) : 'absent';
     if (profileReceipt === 'settled') continue;
@@ -652,8 +681,8 @@ async function migrateHostBotSkillHome(
           continue;
         }
       }
-      const preserveHomeSlots = profileReceipt === 'separate' && projectMode === false;
-      const { changed: imported, deferredForWorkspace } = await mergeLegacySkillSlots(source, home, assertWritable,
+      const preserveHomeSlots = homeSource && (beforeProfileImport || profileReceipt === 'separate') && projectMode === false;
+      const { changed: imported, deferredForWorkspace } = await mergeLegacySkillSlots(source, home, assertWritable, pendingSlugs,
         preserveHomeSlots ? undefined : projectMode, workspace);
       changed ||= imported;
       if (!homeSource && !await importLegacySkillPlugin(source, home, assertWritable)) continue;
@@ -795,7 +824,7 @@ async function hasPendingLegacySkillSource(ownerRoot: string, profileRoot: strin
   return false;
 }
 
-export async function migrateHostBotSkillHomeExclusively(scope: BotSkillMigrationScope): Promise<boolean> {
+export async function migrateHostBotSkillHomeExclusively(scope: BotSkillMigrationScope, beforeProfileImport = false): Promise<boolean> {
   const { ownerRoot, profileRoot, ownerId, botId, assertWritable, verifyBot } = scope;
   if (!(await hasPendingLegacySkillSource(ownerRoot, profileRoot, botId))) return false;
   const home = botProfileDir(ownerRoot, botId);
@@ -820,10 +849,22 @@ export async function migrateHostBotSkillHomeExclusively(scope: BotSkillMigratio
     await assertBotHome(ownerRoot, botId);
     await verifyBot();
     const projectMode = await scope.readProjectMode();
+    if (beforeProfileImport && projectMode) {
+      const current = await captureWorkspaceResources(ownerRoot, botId);
+      if (!await entry(current.directory)) {
+        checkTarget();
+        current.assertCurrent();
+        if (isRealSkillSlot(botProfileDir(profileRoot, botId), 'workspace')) {
+          await fs.mkdir(current.directory, { recursive: true });
+        } else {
+          await provisionBotWorkspace(ownerRoot, botId, checkTarget);
+        }
+      }
+    }
     const workspace = projectMode ? await captureWorkspaceResources(ownerRoot, botId) : undefined;
     const checkPlacement = () => { checkTarget(); workspace?.assertCurrent(); };
     checkPlacement();
-    return migrateHostBotSkillHome(ownerRoot, profileRoot, botId, projectMode, checkPlacement, workspace?.directory);
+    return migrateHostBotSkillHome(ownerRoot, profileRoot, botId, projectMode, checkPlacement, workspace?.directory, beforeProfileImport);
   });
 }
 
