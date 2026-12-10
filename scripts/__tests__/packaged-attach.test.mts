@@ -3,6 +3,7 @@ import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { closeAttachedWindow, PendingDesktop } from '../packaged-attach/pending-desktop.ts';
 import { request } from 'node:https';
+import { realpathSync } from 'node:fs';
 import { mkdtemp, readdir, readFile, realpath, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,6 +17,7 @@ import { readEventFrames, spawnWithHostLog } from '../packaged-attach/host.mts';
 import { checkCounts, countReplies, Latch, replyText, taskInput } from '../packaged-attach/latch.mts';
 import { assertRunAllowed, claimRunDir, EXIT, exitCodeOf, settleExit, until, writeJsonAtomic } from '../packaged-attach/run-dir.mts';
 import { checkHostIdentity, checkRetainedMessages, checkStaleSubscription, checkWriterFiles, compareSnapshot, privateTerminalExit, triggerPrivateTerminal, windowCoverage, writerDescendants } from '../packaged-attach/window-checks.ts';
+import { listProcesses, readProcessIdentity } from '../../apps/host/scripts/host-package-launch.ts';
 import { isolatedEnv } from '../shared/packaged-env.mts';
 
 async function withTemp(run: (dir: string) => Promise<void>) {
@@ -562,4 +564,88 @@ test('the CLI loader imports the complete window driver without starting either 
   await promisify(execFile)(process.execPath, ['--import', 'tsx', '--input-type=module', '-e',
     "import {serveDriver} from './scripts/packaged-attach/daemon.mts'; if (typeof serveDriver !== 'function') process.exit(1)"],
   { cwd: fileURLToPath(new URL('../..', import.meta.url)), env: { ...process.env, CINDY_TEST_HEADLESS_ONLY: '1' }, timeout: 20_000 });
+});
+
+test('process identity and process tree queries track live Node children and clear after exit', { timeout: 15000 }, async () => {
+  const child = spawn(process.execPath, ['-e', "process.send('ready');process.on('message', () => {})"], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+  const closed = new Promise<void>(resolve => { child.once('close', () => resolve()); });
+  try {
+    const [ready] = await once(child, 'message');
+    assert.equal(ready, 'ready');
+    const first = readProcessIdentity(child.pid!);
+    const second = readProcessIdentity(child.pid!);
+    assert.ok(first && second);
+    const normalize = (file: string) => process.platform === 'win32' ? realpathSync(file).toLowerCase() : realpathSync(file);
+    assert.equal(normalize(first.executable), normalize(process.execPath));
+    assert.equal(first.parent, process.pid);
+    assert.ok(first.started.length > 0);
+    assert.equal(second.started, first.started);
+    const rows = listProcesses();
+    const row = rows.find(entry => entry.pid === child.pid);
+    assert.ok(row && row.parent === process.pid);
+    assert.ok(writerDescendants(process.pid, rows).includes(child.pid!));
+    assert.equal(readProcessIdentity(999_999_999), null);
+    child.kill('SIGKILL');
+    await closed;
+    assert.equal(readProcessIdentity(child.pid!), null);
+    assert.equal(listProcesses().some(entry => entry.pid === child.pid), false);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await closed;
+  }
+});
+
+test('zombie processes are excluded from process identity and process tree queries', { skip: process.platform === 'win32', timeout: 15000 }, async () => {
+  const python = process.platform === 'darwin' ? '/usr/bin/python3' : 'python3';
+  const script = [
+    'import os, sys',
+    'r, w = os.pipe()',
+    'pid = os.fork()',
+    'if pid == 0:',
+    '  os.close(r)',
+    '  os._exit(0)',
+    'os.close(w)',
+    'os.read(r, 1)',
+    'os.close(r)',
+    'print(pid, flush=True)',
+    'sys.stdin.read()',
+    'os.waitpid(pid, 0)',
+  ].join('\n');
+  const helper = spawn(python, ['-I', '-c', script], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const closed = new Promise<void>(resolve => { helper.once('close', () => resolve()); helper.once('error', () => resolve()); });
+  try {
+    let stdout = '';
+    const zombiePid = await new Promise<number>((resolve, reject) => {
+      helper.once('error', reject);
+      helper.stdout.setEncoding('utf8');
+      helper.stdout.on('data', chunk => {
+        stdout += chunk;
+        const line = stdout.split('\n')[0]?.trim();
+        if (stdout.includes('\n') && line) resolve(Number(line));
+      });
+    });
+    assert.ok(Number.isSafeInteger(zombiePid) && zombiePid > 0);
+    assert.ok(readProcessIdentity(helper.pid!));
+    await until('zombie status', Date.now() + 3000, () => readProcessIdentity(zombiePid) === null ? true : undefined, 10);
+    assert.equal(readProcessIdentity(zombiePid), null);
+    assert.equal(listProcesses().some(entry => entry.pid === zombiePid), false);
+    assert.ok(readProcessIdentity(helper.pid!));
+  } finally {
+    helper.stdin.end();
+    await closed;
+  }
+});
+
+test('macOS process identity fails closed on EPERM while process tree includes system and user processes', { skip: process.platform !== 'darwin', timeout: 15000 }, () => {
+  if (process.getuid?.() !== 0) {
+    assert.throws(() => readProcessIdentity(1), (error: unknown) =>
+      (error as NodeJS.ErrnoException)?.code === 'EPERM' && /EPERM/.test(String(error)));
+  }
+  assert.equal(readProcessIdentity(999_999_999), null);
+  assert.equal(readProcessIdentity(0x80000000), null);
+  const rows = listProcesses();
+  const init = rows.find(entry => entry.pid === 1);
+  assert.ok(init && init.parent === 0 && init.name.length > 0);
+  const self = rows.find(entry => entry.pid === process.pid);
+  assert.ok(self && self.parent === process.ppid && self.name.length > 0);
 });

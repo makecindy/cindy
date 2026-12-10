@@ -11,7 +11,7 @@ import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
 import { closeAttachedWindow, closeBrowser, type PendingDesktop } from './pending-desktop.ts';
 import { chromium } from 'playwright-core';
 import { verifyDesktopPackage } from '../../apps/desktop/scripts/desktop-package-ci.mts';
-import { readProcessIdentity } from '../../apps/host/scripts/host-package-launch.ts';
+import { listProcesses, readProcessIdentity } from '../../apps/host/scripts/host-package-launch.ts';
 import { handoffElectronArgs } from '../shared/desktop-handoff-test.mjs';
 import { checkWriterFiles, writerDescendants } from './window-checks.ts';
 import { appendTimeline, assertRunAllowed, fail, until } from './run-dir.mts';
@@ -34,20 +34,6 @@ export async function prepareWindow(output: string, runDir: string, commit: stri
     .catch(() => fail('artifact', 'Desktop package verification failed'));
   if (pkg.index.region !== region) fail('artifact', 'Host and Desktop package regions differ');
   return pkg;
-}
-
-function processes() {
-  if (process.platform === 'win32') {
-    const json = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-      'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name | ConvertTo-Json -Compress'], { encoding: 'utf8', timeout: 15_000 });
-    return (JSON.parse(json) as { ProcessId: number; ParentProcessId: number; Name: string }[])
-      .map(p => ({ pid: p.ProcessId, parent: p.ParentProcessId, name: p.Name }));
-  }
-  return execFileSync('ps', ['-axo', 'pid=,ppid=,comm='], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 })
-    .split('\n').flatMap(line => {
-      const m = /^\s*(\d+)\s+(\d+)\s+(.+)$/.exec(line);
-      return m ? [{ pid: Number(m[1]), parent: Number(m[2]), name: m[3] }] : [];
-    });
 }
 
 export async function launchWindow(pkg: Awaited<ReturnType<typeof prepareWindow>>, runDir: string, env: NodeJS.ProcessEnv,
@@ -115,7 +101,7 @@ export async function launchWindow(pkg: Awaited<ReturnType<typeof prepareWindow>
       await appendTimeline(runDir, { event: 'attached', ...receipt });
       return { receipt, page, alive: () => child.exitCode === null && child.signalCode === null, async writers(dbPrefix: string) {
         checkWriterFiles([...observed, ...await readdir(profile)], dbPrefix);
-        const writers = writerDescendants(pid, processes());
+        const writers = writerDescendants(pid, listProcesses());
         await appendTimeline(runDir, { event: 'desktop-writer-check', desktopPid: pid, writerPids: writers });
         assert.deepEqual(writers, [], 'A9 Desktop started another writer');
       }, close() {
