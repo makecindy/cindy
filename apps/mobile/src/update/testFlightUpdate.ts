@@ -1,4 +1,5 @@
 import type { ManualUpdateCheckOutcome } from './manualUpdateCheck';
+import type { ForcedUpdateTarget } from './forcedUpdateStore';
 import {
   isTestFlightBuildDismissed,
   pickHigherBuildNumber,
@@ -49,6 +50,18 @@ export interface TestFlightUpdateTarget {
   nativeShellChanged?: boolean;
   testflightUrl: string;
   releaseNotes?: string;
+}
+
+export function toForcedTestFlightTarget(target: TestFlightUpdateTarget): ForcedUpdateTarget {
+  return {
+    version: target.formalVersion ?? target.tfVersion,
+    runtimeVersion: target.runtimeVersion ?? '',
+    installUrl: target.testflightUrl,
+    itmsUrl: '',
+    releaseNotes: target.releaseNotes,
+    source: 'testflight',
+    buildNumber: target.buildNumber,
+  };
 }
 
 export interface TestFlightUpdateEvaluation {

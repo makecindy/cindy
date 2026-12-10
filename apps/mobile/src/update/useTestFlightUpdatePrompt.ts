@@ -12,7 +12,7 @@ import {
   REVIEW_MODE,
 } from '@/config/env';
 import type { BundleUpdateCheckOutcome } from './manualUpdateCheck';
-import { enterForcedUpdate, type ForcedUpdateTarget } from './forcedUpdateStore';
+import { enterForcedUpdate } from './forcedUpdateStore';
 import { mobileUpdateNoticeStore } from './mobileUpdateNoticeStore';
 import {
   createTestFlightUpdateCoordinator,
@@ -21,6 +21,7 @@ import {
   fetchTestFlightRelease,
   shouldCheckTestFlightUpdate,
   TESTFLIGHT_FALLBACK_URL,
+  toForcedTestFlightTarget,
   type TestFlightUpdateTarget,
 } from './testFlightUpdate';
 import {
@@ -30,18 +31,6 @@ import {
 import { testFlightUpdateStore } from './testFlightUpdateStore';
 
 let sharedCoordinator: ReturnType<typeof createTestFlightUpdateCoordinator> | null = null;
-
-export function toForcedTestFlightTarget(target: TestFlightUpdateTarget): ForcedUpdateTarget {
-  return {
-    version: target.formalVersion ?? target.tfVersion,
-    runtimeVersion: target.runtimeVersion ?? '',
-    installUrl: target.testflightUrl,
-    itmsUrl: '',
-    releaseNotes: target.releaseNotes,
-    source: 'testflight',
-    buildNumber: target.buildNumber,
-  };
-}
 
 export function dismissTestFlightUpdate(buildNumber?: string): void {
   const targetBuild = buildNumber ?? testFlightUpdateStore.getSnapshot().available?.buildNumber;
