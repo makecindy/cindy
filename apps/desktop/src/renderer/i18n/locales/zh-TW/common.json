@@ -23892,8 +23892,7 @@
         "state-unavailable": "無法確認使用中的團隊或剩餘名額。",
         "capacity": "已達團隊人數上限。",
         "first-member-failed": "第一位成員未建立。",
-        "first-member-uncertain": "第一位成員的建立結果待核實。",
-        "permission-conflict": "這批建立作業可能變更預設權限。請為這位成員選擇權限後再試一次。"
+        "first-member-uncertain": "第一位成員的建立結果待核實。"
       }
     },
     "teamView": {
@@ -23917,6 +23916,7 @@
       "startsImmediately": "立即開始",
       "companionUnavailable": "夥伴暫時無法使用",
       "invalidMember": "請檢查標示的成員設定。",
+      "permissionConflict": "這位成員的權限會受同批其他成員的選擇影響，請明確選擇權限。",
       "limitsUnavailable": "暫時無法讀取團隊人數上限。",
       "hardLimit": "已達 {{count}} 人上限。",
       "lead": "Lead · {{name}}",

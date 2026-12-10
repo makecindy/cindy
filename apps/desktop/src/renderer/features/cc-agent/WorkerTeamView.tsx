@@ -62,6 +62,7 @@ export interface WorkerTeamViewProps {
   restoreMember: (seed: WorkerTeamMemberSeed) => WorkerDraftValues;
   changeRole: (draft: WorkerDraftValues, role: string) => WorkerDraftValues;
   validateMember: (draft: WorkerDraftValues, id: string) => boolean;
+  memberError?: (id: string) => string | undefined;
   modelLabel: (draft: WorkerDraftValues, id: string) => string | undefined;
   Editor: ComponentType<WorkerTeamEditorProps>;
   onSubmit: (members: readonly WorkerMemberDraft[]) => void;
@@ -76,11 +77,12 @@ interface TeamMemberCard {
   model?: string;
   companion: SelectableCompanion | null;
   valid: boolean;
+  error?: string;
 }
 
 export function WorkerTeamView({
   open, onClose, lead, draft, onDraftChange, devices, roles, companions, limits,
-  restoreMember, changeRole, validateMember, modelLabel, Editor, onSubmit, title, headerControls,
+  restoreMember, changeRole, validateMember, memberError, modelLabel, Editor, onSubmit, title, headerControls,
   prepareAllMembers = false,
 }: WorkerTeamViewProps) {
   const { t } = useTranslation();
@@ -126,6 +128,7 @@ export function WorkerTeamView({
       model: modelLabel(values, member.id),
       companion,
       valid: validDraft && available && companionAvailable,
+      error: memberError?.(member.id),
     };
   });
   const selected = cards.find(({ member }) => member.id === selectedId);
@@ -135,7 +138,7 @@ export function WorkerTeamView({
   const softLimit = limits?.softLimit;
   const aboveSoftLimit = softLimit !== undefined && total > softLimit;
   const invalidMember = cards.some((card) => !card.valid);
-  const canSubmit = limits !== null && count > 0 && total <= limits.hardLimit && !invalidMember;
+  const canSubmit = limits !== null && count > 0 && total <= limits.hardLimit && !invalidMember && !cards.some(card => card.error);
   const latestView = useRef({ draft, limits, canSubmit, open, onSubmit, validateMember });
   latestView.current = { draft, limits, canSubmit, open, onSubmit, validateMember };
   const canAdd = fitsTeamSize(limits, count + 1);
@@ -270,7 +273,7 @@ export function WorkerTeamView({
         type="button"
         aria-pressed={selectedId === card.member.id}
         aria-label={card.name || t('orca.teamView.invalidMember')}
-        aria-describedby={card.valid ? undefined : `${card.member.id}-error`}
+        aria-describedby={card.valid && !card.error ? undefined : `${card.member.id}-error`}
         className={cn(
           'grid w-full gap-1 rounded-lg border p-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
           selectedId === card.member.id
@@ -283,14 +286,15 @@ export function WorkerTeamView({
         <span className="flex min-w-0 items-center gap-1.5 pr-8 text-13 font-medium">
           <TeamMemberAvatar companion={card.companion} />
           <span title={card.companion ? card.name : undefined} className={cn('min-w-0', card.companion ? '[overflow-wrap:anywhere]' : 'truncate')}>{card.name}</span>
-          {!card.valid && <TriangleAlert size={13} className="shrink-0 text-[var(--warning-fg)]" aria-hidden />}
+          {(!card.valid || card.error) && <TriangleAlert size={13} className="shrink-0 text-[var(--warning-fg)]" aria-hidden />}
         </span>
         {card.model && <span className="truncate text-11 text-[var(--text-secondary)]">{card.model}</span>}
         {card.member.values.initialTask.trim() && (
           <span className="text-11 text-[var(--text-secondary)]">{t('orca.teamView.startsImmediately')}</span>
         )}
       </button>
-      {!card.valid && <span id={`${card.member.id}-error`} className="sr-only">{t('orca.teamView.invalidMember')}</span>}
+      {card.error ? <p id={`${card.member.id}-error`} role="status" className="mt-1 break-words text-12 text-[var(--warning-fg)]">{card.error}</p>
+        : !card.valid && <span id={`${card.member.id}-error`} className="sr-only">{t('orca.teamView.invalidMember')}</span>}
       {count > 1 && (
         <Button
           type="button"

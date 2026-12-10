@@ -21,7 +21,6 @@ export type { OrcaActiveTeamCreationState } from './orcaMemberCreationState';
 export interface OrcaQueuedMember {
   id: string;
   form: CreateWorkerForm;
-  permissionConflict?: true;
 }
 
 type StopReason = 'owner-changed' | 'team-changed' | 'device-unavailable' | 'stopped';
@@ -29,7 +28,6 @@ type MemberBlockReason = StopReason | 'access-revoked' | 'state-unavailable';
 type NotStartedReason = StopReason
   | 'state-unavailable'
   | 'capacity'
-  | 'permission-conflict'
   | 'first-member-failed'
   | 'first-member-uncertain';
 
@@ -73,8 +71,7 @@ export type OrcaMemberCreationQueueInput = {
 
 export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInput) {
   const owner = getDataOwnerGeneration();
-  const members = input.members.map(member => ({ ...member, form: { ...member.form } }));
-  const firstBlocked = input.enableFirst && members[0]?.permissionConflict;
+  const members = input.members.map(({ id, form }) => ({ id, form: { ...form } }));
   let leadDeviceId = input.leadDeviceId ?? getStickySessionDeviceId(input.leadSessionId);
   const executionDevice = (index: number) => members[index].form.executionDeviceId ?? leadDeviceId;
   const memberDevices = (index: number) => [executionDevice(index), members[index].form.agentDeviceId];
@@ -85,12 +82,7 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
   let snapshot: OrcaMemberCreationQueueSnapshot = {
     status: 'idle',
     leadSessionId: input.leadSessionId,
-    members: members.map(({ id, permissionConflict }) => ({
-      id,
-      label: null,
-      progress: permissionConflict ? { status: 'not-started', reason: 'permission-conflict' }
-        : firstBlocked ? { status: 'not-started', reason: 'first-member-failed' } : { status: 'pending' },
-    })),
+    members: members.map(({ id }) => ({ id, label: null, progress: { status: 'pending' } })),
     reconciliation: null,
   };
   let active: Promise<OrcaMemberCreationQueueSnapshot> | null = null;
@@ -455,8 +447,7 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
     canEditFailedEnable() {
       if (!input.enableFirst || snapshot.status !== 'finished' || stopReason || !isDataOwnerGenerationCurrent(owner)) return false;
       const [first, ...rest] = snapshot.members;
-      if (first?.progress.status === 'not-created'
-        || (first?.progress.status === 'not-started' && first.progress.reason === 'permission-conflict')) {
+      if (first?.progress.status === 'not-created') {
         return rest.every(({ progress }) => progress.status === 'not-started');
       }
       return snapshot.members.length > 0 && snapshot.members.every(({ progress }) =>

@@ -23892,8 +23892,7 @@
         "state-unavailable": "アクティブなチームまたは空き枠を確認できませんでした。",
         "capacity": "メンバー数の上限に達しました。",
         "first-member-failed": "最初のメンバーは作成されませんでした。",
-        "first-member-uncertain": "最初のメンバーの結果を確認できません。",
-        "permission-conflict": "この一括作成で既定の権限が変わることがあります。このメンバーの権限を選んでから、もう一度作成してください。"
+        "first-member-uncertain": "最初のメンバーの結果を確認できません。"
       }
     },
     "teamView": {
@@ -23917,6 +23916,7 @@
       "startsImmediately": "すぐに開始",
       "companionUnavailable": "仲間は利用できません",
       "invalidMember": "マークされたメンバーの設定を確認してください。",
+      "permissionConflict": "同じチームのほかのメンバーの権限設定が、このメンバーの権限に影響することがあります。このメンバーの権限を選択してください。",
       "limitsUnavailable": "チームの上限を取得できません。",
       "hardLimit": "チームの上限（{{count}} 人）に達しました。",
       "lead": "Lead · {{name}}",

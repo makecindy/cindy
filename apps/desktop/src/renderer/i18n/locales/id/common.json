@@ -23992,8 +23992,7 @@
         "state-unavailable": "Tim aktif atau kapasitas tidak dapat dipastikan.",
         "capacity": "Tim telah mencapai batas jumlah anggota.",
         "first-member-failed": "Anggota pertama tidak dibuat.",
-        "first-member-uncertain": "Hasil pembuatan anggota pertama belum pasti.",
-        "permission-conflict": "Pembuatan tim ini dapat mengubah izin bawaan. Pilih izin untuk anggota ini, lalu coba lagi."
+        "first-member-uncertain": "Hasil pembuatan anggota pertama belum pasti."
       }
     },
     "teamView": {
@@ -24017,6 +24016,7 @@
       "startsImmediately": "Mulai segera",
       "companionUnavailable": "Rekan tidak tersedia",
       "invalidMember": "Periksa pengaturan anggota yang ditandai.",
+      "permissionConflict": "Izin yang dipilih untuk anggota lain dalam tim ini dapat mengubah izin anggota ini. Pilih izin untuk anggota ini.",
       "limitsUnavailable": "Batas anggota tim tidak tersedia.",
       "hardLimit": "Batas tim tercapai ({{count}}).",
       "lead": "Lead · {{name}}",

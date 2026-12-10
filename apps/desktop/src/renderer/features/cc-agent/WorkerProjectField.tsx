@@ -39,6 +39,7 @@ export function useWorkerProjectSelection(
     deviceId?: string;
     active?: boolean;
     windows?: boolean;
+    keepExplicitCurrentProject?: boolean;
     draft?: { value: WorkerProjectDraft; onChange: Dispatch<SetStateAction<WorkerProjectDraft>> };
     readBaseContext?: () => Promise<WorkerProjectContext>;
   } = {},
@@ -206,7 +207,7 @@ export function useWorkerProjectSelection(
       const current = context?.inherited.baseRepo ?? context?.recordedDirectory;
       const target = source === 'dialogue'
         ? { dialogue: true } as const
-        : source !== 'browse' && sameDir(value, current) ? undefined : { directory: value };
+        : !options.keepExplicitCurrentProject && source !== 'browse' && sameDir(value, current) ? undefined : { directory: value };
       setDraft({ ...EMPTY_WORKER_PROJECT_DRAFT, target });
     },
     fields: (dialogueSelected ? { workerDialogue: true } : context

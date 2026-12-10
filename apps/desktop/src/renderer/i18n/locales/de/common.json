@@ -24030,8 +24030,7 @@
         "state-unavailable": "Aktives Team oder freie Plätze konnten nicht bestätigt werden.",
         "capacity": "Das Team hat die maximale Mitgliederzahl erreicht.",
         "first-member-failed": "Das erste Mitglied wurde nicht erstellt.",
-        "first-member-uncertain": "Das Ergebnis für das erste Mitglied ist ungewiss.",
-        "permission-conflict": "Dieser Auftrag kann die Standardberechtigung ändern. Wähle die Berechtigung für dieses Mitglied aus und versuche es erneut."
+        "first-member-uncertain": "Das Ergebnis für das erste Mitglied ist ungewiss."
       }
     },
     "teamView": {
@@ -24055,6 +24054,7 @@
       "startsImmediately": "Startet sofort",
       "companionUnavailable": "Begleiter nicht verfügbar",
       "invalidMember": "Prüfe die Einstellungen des markierten Mitglieds.",
+      "permissionConflict": "Die Auswahl für andere Mitglieder in diesem Team kann diese Berechtigung ändern. Wähle die Berechtigung für dieses Mitglied aus.",
       "limitsUnavailable": "Die Teamgrenze ist nicht verfügbar.",
       "hardLimit": "Teamgrenze erreicht ({{count}}).",
       "lead": "Lead · {{name}}",

@@ -239,7 +239,8 @@ export interface CreateWorkerPopoverProps {
 interface PreparedTeamMember {
   values: WorkerDraftValues;
   modelLabel?: string;
-  effectiveLocalWorkingDir?: string;
+  explicitLocalWorkingDir?: string;
+  workerPermissionMode?: OrcaWorkerPermissionMode;
   sharedDefaultPermission?: OrcaWorkerPermissionMode;
   makeRequest: (initialTask: string) => CreateWorkerForm;
   remember: (initialTask: string) => void;
@@ -336,6 +337,7 @@ function CreateWorkerPopoverForm({
   const [teamDraft, setTeamDraft] = useState<WorkerTeamDraft>(EMPTY_TEAM);
   const [teamLimits, setTeamLimits] = useState<WorkerTeamLimits | null>(null);
   const [preparedMembers, setPreparedMembers] = useState<ReadonlyMap<string, PreparedTeamMember>>(() => new Map());
+  const [showPermissionConflicts, setShowPermissionConflicts] = useState(false);
   const teamAvailable = Boolean(teamEnable && leadSessionId && !leadDeviceId && !sshRemote
     && typeof window !== 'undefined' && !window.electronAPI?.hostClientMode && isOrcaTeamModeEnabled());
   const showTeam = teamAvailable && teamSelected;
@@ -373,10 +375,12 @@ function CreateWorkerPopoverForm({
     if (open && teamAvailable && editDraft) {
       setTeamDraft(editDraft);
       setTeamSelected(true);
+      setShowPermissionConflicts(false);
     } else if (!open || !teamAvailable) {
       setTeamSelected(false);
       setTeamDraft(EMPTY_TEAM);
       setPreparedMembers(new Map());
+      setShowPermissionConflicts(false);
     }
   }, [editDraft, open, owner, teamAvailable]);
   useEffect(() => {
@@ -634,6 +638,7 @@ function CreateWorkerPopoverForm({
     active: projectTargetEnabled,
     draft: { value: draft.project, onChange: setProjectDraft },
     readBaseContext: teamMember?.context.readBaseContext ?? (teamAvailable ? readTeamBaseContext : undefined),
+    keepExplicitCurrentProject: Boolean(teamMember?.context.props.companionLaunchContext),
     windows: leadComputer?.platform === 'win32',
   });
   const projectCapabilityBlocked = !!leadDeviceId && projectTargetEnabled && ((!projectEnabled && project.explicitSelection) || (project.dialogueSelected && !dialogueAllowed));
@@ -1858,7 +1863,8 @@ function CreateWorkerPopoverForm({
 
   const preparedMemberId = teamMember?.member.id;
   const reportTeamMember = teamMember?.context.report;
-  const effectiveLocalWorkingDir = projectEnabled && !project.dialogueSelected ? project.context?.selected.directory : undefined;
+  const explicitLocalWorkingDir = projectEnabled && draft.project.target && 'directory' in draft.project.target
+    ? project.context?.selected.directory : undefined;
   const sharedDefaultPermission = supportsWorkerPermissionModeSelection && followingPermission && !leadDefaultsFullAccess
     ? effectivePermission : undefined;
   useLayoutEffect(() => {
@@ -1866,11 +1872,12 @@ function CreateWorkerPopoverForm({
     reportTeamMember(preparedMemberId, canCreate ? {
       values: draft,
       modelLabel: activePluginEngine?.modelId ?? currentModel?.displayName ?? (model || undefined),
-      effectiveLocalWorkingDir,
+      explicitLocalWorkingDir,
+      workerPermissionMode: rememberedPermission,
       sharedDefaultPermission,
       makeRequest: makeWorkerRequest,
       remember: rememberSubmission,
-      fingerprint: JSON.stringify([makeWorkerRequest(initialTask), effectiveLocalWorkingDir, sharedDefaultPermission]),
+      fingerprint: JSON.stringify([makeWorkerRequest(initialTask), explicitLocalWorkingDir, sharedDefaultPermission]),
     } : null);
   });
   useEffect(() => () => {
@@ -2183,6 +2190,15 @@ function CreateWorkerPopoverForm({
     return prepared && Object.keys(prepared.values).every((key) => key === 'initialTask'
       || prepared.values[key as keyof WorkerDraftValues] === values[key as keyof WorkerDraftValues]) ? prepared : null;
   };
+  const preparedTeam = teamDraft.members.map(({ id, values }) => preparedFor(values, id));
+  const permissionWrites = preparedTeam.flatMap(entry => entry?.workerPermissionMode ? [entry.workerPermissionMode] : []);
+  const originalPermission = permissionState ? permissionState.override : workerPermissionOverride(prefs, owner.dataOwnerId);
+  const needsPermissionSnapshot = (mode: OrcaWorkerPermissionMode | undefined): mode is OrcaWorkerPermissionMode =>
+    mode !== undefined && permissionWrites.some(written => written !== mode);
+  const permissionConflicts = new Set(teamDraft.members.flatMap(({ id }, index) => {
+    const mode = preparedTeam[index]?.sharedDefaultPermission;
+    return needsPermissionSnapshot(mode) && mode !== originalPermission && !permissionWrites.includes(mode) ? [id] : [];
+  }));
   const teamDevices: WorkerTeamDevice[] = showTeam ? executionDevices.map(device => {
     const linked = linkedDevices?.find(item => item.deviceId === device.deviceId);
     return { ...device, online: linked ? linked.online && linked.remoteControlEnabled && linked.controlEnabled : device.supported };
@@ -2339,41 +2355,36 @@ function CreateWorkerPopoverForm({
           changeRole={changeTeamMemberRole}
           validateMember={(values, id) => Boolean(preparedFor(values, id))}
           modelLabel={(values, id) => preparedFor(values, id)?.modelLabel}
+          memberError={id => showPermissionConflicts && permissionConflicts.has(id) ? t('orca.teamView.permissionConflict') : undefined}
           Editor={TeamWorkerEditor}
           prepareAllMembers
           title={resolvedTitle}
           headerControls={(afterVoice) => <OrcaTeamModeSwitch team onChange={(next) => afterVoice(() => setTeamSelected(next))} />}
           onSubmit={(members) => {
             if (!isOrcaTeamModeEnabled() || !isDataOwnerGenerationCurrent(owner) || submittingRef.current) return;
+            if (permissionConflicts.size > 0) {
+              setShowPermissionConflicts(true);
+              return;
+            }
             const prepared = members.map(({ id, values }) => ({ id, values, entry: preparedFor(values, id) }));
             if (prepared.some(({ entry }) => !entry)) return;
             const requests = prepared.flatMap(({ id, values, entry }) => entry ? [{
-              id, form: entry.makeRequest(values.initialTask), effectiveLocalWorkingDir: entry.effectiveLocalWorkingDir,
-              sharedDefaultPermission: entry.sharedDefaultPermission, permissionChosen: values.permissionChosen,
+              id, form: entry.makeRequest(values.initialTask), explicitLocalWorkingDir: entry.explicitLocalWorkingDir,
+              sharedDefaultPermission: entry.sharedDefaultPermission,
             }] : []);
-            const originalPermission = permissionState ? permissionState.override : workerPermissionOverride(prefs, owner.dataOwnerId);
-            const permissionWrites = requests.flatMap(({ form }) => form.workerPermissionMode ? [form.workerPermissionMode] : []);
-            const chosenPermissions = requests.flatMap(({ form, permissionChosen }) =>
-              permissionChosen && form.workerPermissionMode ? [form.workerPermissionMode] : []);
             const first = requests[0]?.form;
             const companionLeadDirectory = companionLaunchContext && !first?.executionDeviceId ? first?.workingDir : undefined;
-            const queued: OrcaQueuedMember[] = requests.map(({ id, form, effectiveLocalWorkingDir, sharedDefaultPermission }, index) => {
-              const needsOriginalDirectory = index > 0 && companionLeadDirectory && effectiveLocalWorkingDir
-                && effectiveLocalWorkingDir !== companionLeadDirectory
-                && form.workingDir === undefined && !form.workerDialogue && !form.executionDeviceId;
-              const request = needsOriginalDirectory ? { ...form, workingDir: effectiveLocalWorkingDir } : form;
-              if (!sharedDefaultPermission || !permissionWrites.some(mode => mode !== sharedDefaultPermission)) {
-                return { id, form: request };
-              }
-              if (sharedDefaultPermission !== originalPermission && !chosenPermissions.includes(sharedDefaultPermission)) {
-                return { id, form: request, permissionConflict: true };
-              }
-              return { id, form: { ...request, workerPermissionMode: sharedDefaultPermission } };
+            const queued: OrcaQueuedMember[] = requests.map(({ id, form, explicitLocalWorkingDir, sharedDefaultPermission }, index) => {
+              const request = index > 0 && companionLeadDirectory && !form.workerDialogue && !form.executionDeviceId
+                ? { ...form, workingDir: explicitLocalWorkingDir } : form;
+              return {
+                id,
+                form: needsPermissionSnapshot(sharedDefaultPermission)
+                  ? { ...request, workerPermissionMode: sharedDefaultPermission } : request,
+              };
             });
-            if (teamEnable.onSubmit(queued, { ...teamDraft, members }) && !queued[0]?.permissionConflict) {
-              for (const [index, { entry, values }] of prepared.entries()) {
-                if (!queued[index]?.permissionConflict) entry?.remember(values.initialTask);
-              }
+            if (teamEnable.onSubmit(queued, { ...teamDraft, members })) {
+              for (const { entry, values } of prepared) entry?.remember(values.initialTask);
             }
           }}
         />

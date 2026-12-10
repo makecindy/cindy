@@ -24028,8 +24028,7 @@
         "state-unavailable": "The active team or capacity could not be confirmed.",
         "capacity": "The team reached its member limit.",
         "first-member-failed": "The first member was not created.",
-        "first-member-uncertain": "The first member’s result is uncertain.",
-        "permission-conflict": "This batch can change the default permission. Choose a permission for this member and try again."
+        "first-member-uncertain": "The first member’s result is uncertain."
       }
     },
     "teamView": {
@@ -24053,6 +24052,7 @@
       "startsImmediately": "Starts immediately",
       "companionUnavailable": "Buddy unavailable",
       "invalidMember": "Check the highlighted member’s settings.",
+      "permissionConflict": "Permissions chosen for other members in this batch can change this member’s permission. Choose a permission for this member.",
       "limitsUnavailable": "Team limits are unavailable.",
       "hardLimit": "Team limit reached ({{count}}).",
       "lead": "Lead · {{name}}",

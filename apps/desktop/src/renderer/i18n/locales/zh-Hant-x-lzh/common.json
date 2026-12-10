@@ -23892,8 +23892,7 @@
         "state-unavailable": "團隊或餘額未能核明。",
         "capacity": "員額已滿。",
         "first-member-failed": "首員未置。",
-        "first-member-uncertain": "首員之結果待核。",
-        "permission-conflict": "此批或變預設權限。請擇此員權限後再試。"
+        "first-member-uncertain": "首員之結果待核。"
       }
     },
     "teamView": {
@@ -23917,6 +23916,7 @@
       "startsImmediately": "即行",
       "companionUnavailable": "同伴暫不可用",
       "invalidMember": "請察所標之成員設定。",
+      "permissionConflict": "此員權限或受同批他員所擇影響，請明擇其權限。",
       "limitsUnavailable": "暫不可知人數之限。",
       "hardLimit": "已至 {{count}} 員之限。",
       "lead": "Lead · {{name}}",

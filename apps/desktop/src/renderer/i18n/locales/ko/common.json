@@ -23892,8 +23892,7 @@
         "state-unavailable": "활성 팀 또는 남은 자리를 확인할 수 없습니다.",
         "capacity": "팀이 멤버 수 한도에 도달했습니다.",
         "first-member-failed": "첫 번째 멤버를 생성하지 못했습니다.",
-        "first-member-uncertain": "첫 번째 멤버의 결과를 확인할 수 없습니다.",
-        "permission-conflict": "이번 일괄 생성으로 기본 권한이 바뀔 수 있습니다. 이 멤버의 권한을 선택한 후 다시 시도하세요."
+        "first-member-uncertain": "첫 번째 멤버의 결과를 확인할 수 없습니다."
       }
     },
     "teamView": {
@@ -23917,6 +23916,7 @@
       "startsImmediately": "즉시 시작",
       "companionUnavailable": "동반자를 사용할 수 없음",
       "invalidMember": "표시된 구성원의 설정을 확인하세요.",
+      "permissionConflict": "같은 팀의 다른 멤버에게 선택한 권한이 이 멤버의 권한에 영향을 줄 수 있습니다. 이 멤버의 권한을 선택하세요.",
       "limitsUnavailable": "팀 인원 제한을 가져올 수 없습니다.",
       "hardLimit": "팀 인원 한도인 {{count}}명에 도달했습니다.",
       "lead": "Lead · {{name}}",

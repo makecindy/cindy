@@ -48,6 +48,7 @@ import {
   CreateWorkerPopover,
   isAbsoluteRemoteDir,
   parseExecutionDevices,
+  type CreateWorkerForm,
 } from '../CreateWorkerPopover';
 import { OrcaTeamEnableDialog, useOrcaTeamEnableRun } from '../OrcaTeamEnableDialog';
 import { orcaTeamEnableRuns } from '../orcaTeamEnableRun';
@@ -692,7 +693,7 @@ describe('CreateWorkerPopover', () => {
 
   it.each([
     'all follow', 'all follow a Full access Lead', 'mixed with a Full access Lead',
-    'snapshot on enable', 'snapshot on append', 'block append', 'block enable and edit',
+    'snapshot on enable', 'snapshot on append', 'conflict on a later member', 'conflict on the first member',
   ] as const)('preserves the permissions shown in team setup (%s)', async scenario => {
     const owner = 'team-permission-owner';
     setDataOwnerGeneration(owner);
@@ -762,7 +763,7 @@ describe('CreateWorkerPopover', () => {
       await user.click(permission());
       expect(permission().dataset.mode).toBe('auto');
     };
-    if (scenario === 'snapshot on enable' || scenario === 'block enable and edit') {
+    if (scenario === 'snapshot on enable' || scenario === 'conflict on the first member') {
       await selectAuto('reviewer');
     } else if (!scenario.startsWith('all follow')) {
       await selectAuto('developer');
@@ -779,27 +780,28 @@ describe('CreateWorkerPopover', () => {
       const start = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.start' });
       await waitFor(() => expect(start.disabled).toBe(false));
       await user.click(start);
-      await screen.findByRole('button', { name: 'orca.teamProgress.done' });
     };
-    await submit();
-
-    if (scenario.startsWith('block')) {
-      expect(screen.getByText('orca.teamProgress.reason.permission-conflict')).toBeTruthy();
+    if (scenario.startsWith('conflict')) {
+      const initialPrefs = localStorage.getItem('workerCreationPrefs');
+      await submit();
+      const conflict = await screen.findByText('orca.teamView.permissionConflict');
+      const role = scenario === 'conflict on the first member' ? 'developer' : 'reviewer';
+      const card = screen.getByRole('button', { name: `orca.createWorker.templates.${role}.name` });
+      expect(card.getAttribute('aria-describedby')).toBe(conflict.id);
+      expect(screen.queryByText('orca.teamProgress.title')).toBeNull();
+      expect(enableOrca).not.toHaveBeenCalled();
       expect(createWorker).not.toHaveBeenCalled();
-      if (scenario === 'block append') {
-        expect(created).toEqual([{ label: 'developer', actual: 'auto' }]);
-        expect(currentPreference()).toBe('auto');
-      } else {
-        expect(enableOrca).not.toHaveBeenCalled();
-        expect(currentPreference()).toBeNull();
-        await user.click(screen.getByRole('button', { name: 'orca.teamProgress.edit' }));
-        await selectAuto('developer');
-        await submit();
-        expect(created).toEqual([{ label: 'developer', actual: 'auto' }, { label: 'reviewer', actual: 'auto' }]);
-      }
+      expect(localStorage.getItem('workerCreationPrefs')).toBe(initialPrefs);
+      await selectAuto(role);
+      expect(screen.queryByText('orca.teamView.permissionConflict')).toBeNull();
+      await submit();
+      await screen.findByRole('button', { name: 'orca.teamProgress.done' });
+      expect(created).toEqual([{ label: 'developer', actual: 'auto' }, { label: 'reviewer', actual: 'auto' }]);
       return;
     }
 
+    await submit();
+    await screen.findByRole('button', { name: 'orca.teamProgress.done' });
     const enableOptions = enableOrca.mock.calls[0]?.[1];
     const reviewerOptions = createWorker.mock.calls.find(([request]) => request.label === 'reviewer')?.[0];
     expect(enableOptions?.workerPermissionMode).toBe(scenario === 'snapshot on enable' ? 'bypassPermissions'
@@ -825,7 +827,10 @@ describe('CreateWorkerPopover', () => {
     'default task', 'adopted draft', 'existing attachment', 'draft edited', 'attachment added',
     'browser comment', 'composer quote', 'background', 'background refresh failed', 'not dispatched',
     'queued instruction', 'unknown delivery', 'missing outcome', 'two views',
-    'sidebar tab hidden', 'unrelated session', 'hidden before receipt', 'first member changes project',
+    'sidebar tab hidden', 'unrelated session', 'hidden before receipt',
+    'first member changes project with a default reviewer directory',
+    'first member changes project with an inferred reviewer directory',
+    'first member changes project with an explicit reviewer directory',
   ] as const)(
     'finishes a companion team without losing an unsent draft or taking over the route (%s)', async scenario => {
       const source = 'companion-team-source';
@@ -851,19 +856,23 @@ describe('CreateWorkerPopover', () => {
       const firstWrite = Promise.withResolvers<string>();
       const releaseFirst = Promise.withResolvers<void>();
       const onFirstCreated = vi.fn();
-      const firstRequest = vi.fn();
+      const firstRequest = vi.fn<(form: CreateWorkerForm) => void>();
       const listSessions = vi.fn(async () => {
         if (scenario === 'background refresh failed') throw new Error('Session list unavailable');
         return [];
       });
       const actualLead = 'companion-team-lead';
-      const changesProject = scenario === 'first member changes project';
+      const changesProject = scenario.startsWith('first member changes project');
+      const explicitReviewerDirectory = scenario === 'first member changes project with an explicit reviewer directory';
+      const sourceRecordedDirectory = scenario === 'first member changes project with an inferred reviewer directory' ? '/source-session' : '/repo-b';
       const gitProject = (directory: string) => ({
         directory, baseRepo: directory, branch: 'main', exists: true, dirty: false, isWorktree: false,
       });
       const sourceProject = gitProject('/repo-b');
-      const createWorker = vi.fn(async (_request: { leadSessionId: string; workingDir?: string }) => {
+      let reviewerWorkingDir: string | undefined;
+      const createWorker = vi.fn(async (request: { leadSessionId: string; workingDir?: string }) => {
         if (scenario === 'two views') throw new Error('[DEVICE_LINK_TIMEOUT] No creation reply');
+        reviewerWorkingDir = request.workingDir ?? firstRequest.mock.calls[0]?.[0].workingDir;
         return { workerId: 'second-worker', workerSessionId: 'second-worker-session', dispatched: false };
       });
       const queued = scenario === 'queued instruction';
@@ -885,7 +894,10 @@ describe('CreateWorkerPopover', () => {
           getCollaborationSettings: async () => ({ workerHardLimit: 5, workerSoftLimit: 3 }),
           projectContext: async (_leadId: string, directory?: string) => directory
             ? gitProject(directory)
-            : { recordedDirectory: '/repo-b', inherited: sourceProject, selected: sourceProject, dialogue: false, projects: [] },
+            : {
+                recordedDirectory: sourceRecordedDirectory, inherited: sourceProject, selected: sourceProject, dialogue: false,
+                projects: [{ path: '/repo-b', name: 'Source project B', description: '', missing: false }],
+              },
           listWorkersByLeads: async () => ({
             [source]: [],
             [actualLead]: [{
@@ -973,6 +985,14 @@ describe('CreateWorkerPopover', () => {
       if (scenario !== 'default task') {
         fireEvent.change(screen.getByRole('textbox', { name: 'orca.createWorker.companionGoalLabel' }), { target: { value: initialTask } });
       }
+      if (explicitReviewerDirectory) {
+        await user.click(screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' }));
+        const settings = screen.getByRole('button', { name: /orca\.createWorker\.moreSettings/ });
+        if (settings.getAttribute('aria-expanded') === 'false') await user.click(settings);
+        await user.click(await screen.findByRole('button', { name: 'orca.workerProject.current' }));
+        await user.click(await screen.findByRole('button', { name: 'Source project B' }));
+        await waitFor(() => expect((start as HTMLButtonElement).disabled).toBe(false));
+      }
       await user.click(start);
       expect(await firstWrite.promise).toBe(initialTask);
       if (scenario === 'draft edited') saveDraft(source, { text: plainTextToTiptapDoc('A newer draft'), attachments: [] });
@@ -990,9 +1010,10 @@ describe('CreateWorkerPopover', () => {
       await act(async () => { releaseFirst.resolve(); });
       if (changesProject) {
         expect(firstRequest).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ workingDir: '/repo-a' }));
-        await waitFor(() => expect(createWorker).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-          leadSessionId: actualLead, workingDir: '/repo-b',
-        })));
+        await waitFor(() => expect(createWorker).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ leadSessionId: actualLead })));
+        if (explicitReviewerDirectory) expect(createWorker.mock.calls[0]?.[0].workingDir).toBe('/repo-b');
+        else expect(createWorker.mock.calls[0]?.[0]).not.toHaveProperty('workingDir');
+        expect(reviewerWorkingDir).toBe(explicitReviewerDirectory ? '/repo-b' : '/repo-a');
       }
       if (scenario === 'two views') {
         await screen.findByText('orca.teamProgress.status.uncertain');

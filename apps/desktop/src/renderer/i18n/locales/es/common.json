@@ -24303,8 +24303,7 @@
         "state-unavailable": "No se pudo confirmar el equipo activo o las plazas disponibles.",
         "capacity": "El equipo alcanzó el límite de miembros.",
         "first-member-failed": "No se creó el primer miembro.",
-        "first-member-uncertain": "El resultado del primer miembro es incierto.",
-        "permission-conflict": "Este lote puede cambiar el permiso predeterminado. Elige un permiso para este miembro e inténtalo de nuevo."
+        "first-member-uncertain": "El resultado del primer miembro es incierto."
       }
     },
     "teamView": {
@@ -24330,6 +24329,7 @@
       "startsImmediately": "Empieza de inmediato",
       "companionUnavailable": "Amigo no disponible",
       "invalidMember": "Revisa la configuración del miembro marcado.",
+      "permissionConflict": "Los permisos elegidos para otros miembros de este lote pueden cambiar el permiso de este miembro. Elige un permiso para este miembro.",
       "limitsUnavailable": "El límite de miembros no está disponible.",
       "hardLimit": "Se alcanzó el límite del equipo ({{count}}).",
       "lead": "Lead · {{name}}",
