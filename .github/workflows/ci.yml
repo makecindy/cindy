@@ -195,6 +195,7 @@ jobs:
         env:
           XDT_MIGRATION_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || 'origin/main' }}
         run: |
+          git lfs pull --include="apps/desktop/native/sqlite-vec/linux-x64/vec0.so" --exclude=""
           pnpm --filter desktop db:validate
           pnpm --filter desktop exec node --import tsx --test scripts/migration-schema.test.mts
 
@@ -839,7 +840,7 @@ jobs:
         working-directory: apps/host
         run: node --import tsx --import ./src/loaders/register-raw.mjs scripts/provider-config.e2e.mjs
       - name: Build Windows process job addon for Host acceptance
-        if: runner.os == 'Windows' && matrix.shard == 2
+        if: runner.os == 'Windows' && matrix.shard == 3
         env:
           RUSTUP_TOOLCHAIN: stable
         run: |
