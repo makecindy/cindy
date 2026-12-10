@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-mobile-ios",
-  "documentNamespace": "https://cindy.app/spdx/mobile-ios/f1619416f1019c228643b560dde58f0c0fb75f0af9daef506793535a5f8abea1",
+  "documentNamespace": "https://cindy.app/spdx/mobile-ios/fd1a04a83cd8ad2c1570903e4738963078d1f634ef743746ad3506244707d7ef",
   "creationInfo": {
-    "created": "2026-12-10T13:56:41Z",
+    "created": "2026-12-10T15:12:58Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -3486,8 +3486,8 @@
     },
     {
       "name": "baseline-browser-mapping",
-      "SPDXID": "SPDXRef-Package-2f96ea77f41fe597",
-      "versionInfo": "2.10.43",
+      "SPDXID": "SPDXRef-Package-454ef5880ae7a205",
+      "versionInfo": "2.11.43",
       "downloadLocation": "https://github.com/web-platform-dx/baseline-browser-mapping",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",
@@ -3497,7 +3497,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/baseline-browser-mapping@2.10.43"
+          "referenceLocator": "pkg:npm/baseline-browser-mapping@2.11.43"
         }
       ]
     },
@@ -3639,8 +3639,8 @@
     },
     {
       "name": "browserslist",
-      "SPDXID": "SPDXRef-Package-e246c769f086cb5c",
-      "versionInfo": "4.28.6",
+      "SPDXID": "SPDXRef-Package-af1cc123b3db610c",
+      "versionInfo": "4.29.6",
       "downloadLocation": "https://github.com/browserslist/browserslist",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -3650,7 +3650,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/browserslist@4.28.6"
+          "referenceLocator": "pkg:npm/browserslist@4.29.6"
         }
       ]
     },
@@ -3724,8 +3724,8 @@
     },
     {
       "name": "caniuse-lite",
-      "SPDXID": "SPDXRef-Package-8d317473ef906289",
-      "versionInfo": "1.0.30001805",
+      "SPDXID": "SPDXRef-Package-b98dde82c8eeb679",
+      "versionInfo": "1.0.30001832",
       "downloadLocation": "https://github.com/browserslist/caniuse-lite",
       "filesAnalyzed": false,
       "licenseConcluded": "CC-BY-4.0",
@@ -3735,7 +3735,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/caniuse-lite@1.0.30001805"
+          "referenceLocator": "pkg:npm/caniuse-lite@1.0.30001832"
         }
       ]
     },
@@ -4506,8 +4506,8 @@
     },
     {
       "name": "electron-to-chromium",
-      "SPDXID": "SPDXRef-Package-660495136cc8bc79",
-      "versionInfo": "1.5.392",
+      "SPDXID": "SPDXRef-Package-e280bb15d4980c6f",
+      "versionInfo": "1.5.504",
       "downloadLocation": "https://github.com/Kilian/electron-to-chromium",
       "filesAnalyzed": false,
       "licenseConcluded": "ISC",
@@ -4517,7 +4517,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/electron-to-chromium@1.5.392"
+          "referenceLocator": "pkg:npm/electron-to-chromium@1.5.504"
         }
       ]
     },
@@ -7668,8 +7668,8 @@
     },
     {
       "name": "node-releases",
-      "SPDXID": "SPDXRef-Package-980deded9a1e5096",
-      "versionInfo": "2.0.51",
+      "SPDXID": "SPDXRef-Package-6d687fa6f169c82b",
+      "versionInfo": "2.0.67",
       "downloadLocation": "https://github.com/chicoxyzzy/node-releases",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -7679,7 +7679,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/node-releases@2.0.51"
+          "referenceLocator": "pkg:npm/node-releases@2.0.67"
         }
       ]
     },
@@ -9861,8 +9861,8 @@
     },
     {
       "name": "update-browserslist-db",
-      "SPDXID": "SPDXRef-Package-13ccb0e4cf1e29a6",
-      "versionInfo": "1.2.3",
+      "SPDXID": "SPDXRef-Package-c65faf8bad2787e2",
+      "versionInfo": "1.4.0",
       "downloadLocation": "https://github.com/browserslist/update-db",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -9872,7 +9872,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/update-browserslist-db@1.2.3"
+          "referenceLocator": "pkg:npm/update-browserslist-db@1.4.0"
         }
       ]
     },
@@ -10150,8 +10150,8 @@
     },
     {
       "name": "ws",
-      "SPDXID": "SPDXRef-Package-5f48e991035acb0c",
-      "versionInfo": "7.5.12",
+      "SPDXID": "SPDXRef-Package-121cd80b2baa2417",
+      "versionInfo": "7.5.14",
       "downloadLocation": "https://github.com/websockets/ws",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -10161,14 +10161,14 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/ws@7.5.12"
+          "referenceLocator": "pkg:npm/ws@7.5.14"
         }
       ]
     },
     {
       "name": "ws",
-      "SPDXID": "SPDXRef-Package-05524ea3041487f6",
-      "versionInfo": "8.21.1",
+      "SPDXID": "SPDXRef-Package-80902e61378e91a1",
+      "versionInfo": "8.23.1",
       "downloadLocation": "https://github.com/websockets/ws",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -10178,7 +10178,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/ws@8.21.1"
+          "referenceLocator": "pkg:npm/ws@8.23.1"
         }
       ]
     },
@@ -11397,7 +11397,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-2f96ea77f41fe597"
+      "relatedSpdxElement": "SPDXRef-Package-454ef5880ae7a205"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -11442,7 +11442,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-e246c769f086cb5c"
+      "relatedSpdxElement": "SPDXRef-Package-af1cc123b3db610c"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -11467,7 +11467,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-8d317473ef906289"
+      "relatedSpdxElement": "SPDXRef-Package-b98dde82c8eeb679"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -11697,7 +11697,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-660495136cc8bc79"
+      "relatedSpdxElement": "SPDXRef-Package-e280bb15d4980c6f"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -12627,7 +12627,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-980deded9a1e5096"
+      "relatedSpdxElement": "SPDXRef-Package-6d687fa6f169c82b"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -13272,7 +13272,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-13ccb0e4cf1e29a6"
+      "relatedSpdxElement": "SPDXRef-Package-c65faf8bad2787e2"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -13357,12 +13357,12 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-5f48e991035acb0c"
+      "relatedSpdxElement": "SPDXRef-Package-121cd80b2baa2417"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-05524ea3041487f6"
+      "relatedSpdxElement": "SPDXRef-Package-80902e61378e91a1"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

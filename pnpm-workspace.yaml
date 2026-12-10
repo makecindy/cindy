@@ -36,6 +36,10 @@ overrides:
   shell-quote@^1.0.0: ^1.11.0
   cross-spawn@^6.0.0: ^6.0.10
   cross-spawn@^7.0.0: ^7.1.2
+  ws@^7.0.0: ^7.5.14
+  ws@^8.0.0: ^8.23.0
+  browserslist: ^4.28.7
+  image-size: ^2.0.3
 patchedDependencies:
   "@earendil-works/pi-ai@0.85.1": dependency-patches/@earendil-works__pi-ai@0.85.1.patch
   "@discordjs/ws@1.2.3": dependency-patches/@discordjs__ws@1.2.3.patch
