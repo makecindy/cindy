@@ -6,6 +6,8 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "Main conversation plugins",
+    "companionDelegationPayloadTitle": "Delegated session plugins",
+    "companionDelegationPayloadDescription": "Allow selected plugins to read and optimize model requests in sessions this Buddy delegates.",
     "companionPayloadDescription": "Allow selected plugins to read and edit model request content for this Buddy’s main conversation when using a supported model connection on this computer.",
     "save": "Save",
     "promptUnsupported": "This Pi execution location does not support system prompt fragments.",

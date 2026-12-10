@@ -238,7 +238,13 @@ it('keeps companion grants on same-source updates and rotates them on source rol
   await runtimePreferences.setCompanionPayloadPlugin('buddy', from, true, () => {});
   await runtimePreferences.setCompanionPayloadPlugin('buddy', 'other-plugin', true, () => {});
   const readGrant = () => runtimePreferences.readCompanionPayloadGrants('buddy')[from];
+  const readDelegationGrant = () => runtimePreferences.readCompanionPayloadGrants('buddy', 'delegations')[from];
+  expect(readDelegationGrant()).toBeUndefined();
+  await runtimePreferences.setCompanionPayloadPlugin('buddy', from, true, () => {}, 'delegations');
   const originalGrant = readGrant();
+  const originalDelegationGrant = readDelegationGrant();
+  expect(originalDelegationGrant).toBeDefined();
+  expect(originalDelegationGrant).not.toBe(originalGrant);
   const otherGrant = runtimePreferences.readCompanionPayloadGrants('buddy')['other-plugin'];
   expect(originalGrant).toBeDefined();
   const expectedInstalledApproval = () =>
@@ -248,6 +254,7 @@ it('keeps companion grants on same-source updates and rotates them on source rol
     .toMatchObject({ ghost: { manifest: { version: '1.1.0' } } });
   expect(relocate).not.toHaveBeenCalled();
   expect(readGrant()).toBe(originalGrant);
+  expect(readDelegationGrant()).toBe(originalDelegationGrant);
 
   const retained = createToolResultRetention();
   const token = 'a'.repeat(16);
@@ -260,6 +267,7 @@ it('keeps companion grants on same-source updates and rotates them on source rol
   const failure = await manager.update(replacement, { namespace: 'acme', sourceStateArchiveId: archive,
     expectedInstalledApproval: expectedInstalledApproval(), beforePackageCommit: () => {
       expect(readGrant()).toBeUndefined();
+      expect(readDelegationGrant()).toBeUndefined();
       throw new Error('update failed before commit');
     } });
   expect(failure).toMatchObject({ rejection: { reason: 'update failed before commit' } });
@@ -268,11 +276,14 @@ it('keeps companion grants on same-source updates and rotates them on source rol
   const restoredGrant = readGrant();
   expect(restoredGrant).toBeDefined();
   expect(restoredGrant).not.toBe(originalGrant);
+  expect(readDelegationGrant()).toBeDefined();
+  expect(readDelegationGrant()).not.toBe(originalDelegationGrant);
   expect(await retained.companionReader(alias)?.isCurrent()).toBe(false);
 
   expect(await manager.update(replacement, { namespace: 'acme', sourceStateArchiveId: archive,
     expectedInstalledApproval: expectedInstalledApproval() })).toMatchObject({ ghost: { manifest: { version: '2.0.0' } } });
   expect(readGrant()).toBeUndefined();
+  expect(readDelegationGrant()).toBeUndefined();
   expect(runtimePreferences.readCompanionPayloadGrants('buddy')['other-plugin']).toBe(otherGrant);
 });
 

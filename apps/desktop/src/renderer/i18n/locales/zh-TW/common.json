@@ -6,6 +6,8 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "主對話插件",
+    "companionDelegationPayloadTitle": "委派任務插件",
+    "companionDelegationPayloadDescription": "允許選取的插件讀取並最佳化此夥伴委派的任務所傳送的模型請求。",
     "companionPayloadDescription": "使用本機支援的模型連線時，允許所選插件讀取並改寫此夥伴主對話的模型請求正文。",
     "save": "儲存",
     "promptUnsupported": "目前 Pi 執行位置不支援系統提示詞片段。",
