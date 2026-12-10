@@ -1570,12 +1570,24 @@ it('defers local tools and resource reads, pauses poll reads, and executes each 
   expect(f.methods.callTool).toHaveBeenCalledOnce();
 });
 
-it('retains at most two plugins desktop-wide and evicts the least recently interacted with across windows', async () => {
-  const { host, viewId } = await fixture('renderer:1', true, undefined, { uninitialized: true });
+it.each([false, true])('evicts the least recently interacted with when a third window retains a view (window hidden=%s)', async windowHidden => {
+  const hiddenCallers = new Set<string>();
+  const { host, viewId } = await fixture('renderer:1', true, undefined, {
+    uninitialized: true,
+    localPluginEnvironment: caller => ({
+      read: () => {
+        const visible = !hiddenCallers.has(caller);
+        return { region: 'global', window: { visible, focused: visible } };
+      },
+      subscribe: () => () => {},
+    }),
+  });
+  vi.useFakeTimers();
   const offscreenSince = Date.now() - 100;
   const retain = async (caller: string, id: string, since: number, interaction: number) => {
-    await host.setSuspended(caller, 'task', id, true);
-    return { evict: host.waitForRetentionRelease(caller, 'task', id, since, false, interaction) };
+    if (windowHidden) hiddenCallers.add(caller);
+    await host.setSuspended(caller, 'task', id, true, windowHidden);
+    return { evict: host.waitForRetentionRelease(caller, 'task', id, since, windowHidden, interaction) };
   };
   const first = await retain('renderer:1', viewId, offscreenSince, offscreenSince - 10);
   const second = await host.open('renderer:2', 'task', 'card', {});
@@ -1583,6 +1595,7 @@ it('retains at most two plugins desktop-wide and evicts the least recently inter
   const third = await host.open('renderer:3', 'task', 'card', {});
   const recent = await retain('renderer:3', third.viewId, offscreenSince + 2, offscreenSince - 1);
   await expect(idle.evict).resolves.toBe(true);
+  hiddenCallers.delete('renderer:1');
   await host.setSuspended('renderer:1', 'task', viewId, false);
   await expect(first.evict).resolves.toBe(false);
   await host.releaseCaller('renderer:3');
