@@ -8,6 +8,7 @@ import {
   COMPOSER_DRAFT_NEW_SESSION_KEY,
   COMPOSER_DRAFT_UNSUPPORTED_PEER_TTL_MS,
   buildAttachmentOssRef,
+  type ComposerDraftAttachment,
   type ComposerDraftChangedEvent,
 } from '@cindy/device-link';
 
@@ -957,17 +958,20 @@ describe('useSyncedComposerDraft', () => {
     expect(hostDraft.text).toBe('A');
   });
 
-  it.each(['same-device push', 'same-device GET', 'peer push'] as const)(
+  it.each(['same-device push', 'same-device GET', 'peer push', 'same-device push then attachment', 'peer push then attachment'] as const)(
     'reconciles a failed edit with a higher revision from a %s', async (incoming) => {
       const deviceId = 'mac-mini';
       const localDeviceId = 'mobile';
       const sessionKey = 'failed-edit-late-record';
       const initial = { sessionKey, text: 'initial', revision: 1, updatedAt: 1000, attachments: [] };
-      const sourceDeviceId = incoming === 'peer push' ? 'other-mobile' : localDeviceId;
+      const isPeer = incoming.startsWith('peer');
+      const withAttachment = incoming.endsWith('attachment');
+      const sourceDeviceId = isPeer ? 'other-mobile' : localDeviceId;
       const older = { ...initial, text: 'A1', revision: 2, updatedAt: 2000 };
       const writes: Array<{ text: string; baseRevision: number }> = [];
       let hostDraft = initial;
       let recovered = false;
+      let settleSecondWrite!: (result: unknown) => void;
       let text = initial.text;
       let resolveInitialGet!: (draft: typeof older & { sourceDeviceId: string }) => void;
       const initialGet = new Promise<typeof older & { sourceDeviceId: string }>((resolve) => {
@@ -982,9 +986,10 @@ describe('useSyncedComposerDraft', () => {
         const write = args[0] as { text: string; baseRevision: number };
         writes.push({ text: write.text, baseRevision: write.baseRevision });
         if (write.text === 'A1') hostDraft = older;
+        if (withAttachment && writes.length === 2) return new Promise<unknown>(resolve => { settleSecondWrite = resolve; });
         if (!recovered) return null;
-        hostDraft = { ...hostDraft, text: write.text, revision: 3 };
-        return { applied: true, revision: 3, draft: hostDraft };
+        hostDraft = { ...hostDraft, text: write.text, revision: hostDraft.revision + 1 };
+        return { applied: true, revision: hostDraft.revision, draft: hostDraft };
       };
       const hook = mountHook({
         deviceId, localDeviceId, sessionKey, connected: true, invoke: invoke as RemoteInvoke,
@@ -1008,16 +1013,21 @@ describe('useSyncedComposerDraft', () => {
         }
       });
 
-      const isPeer = incoming === 'peer push';
+      const observedRevision = withAttachment ? 3 : 2;
+      if (withAttachment) {
+        hostDraft = { ...older, revision: 3, updatedAt: 3000 };
+        act(() => emitPush(deviceId, { sessionKey, op: 'addAttachment', draft: hostDraft, revision: 3, updatedAt: 3000, sourceDeviceId: 'other-mobile' }));
+        await act(async () => { settleSecondWrite(null); });
+      }
       expect(text).toBe(isPeer ? 'A1' : 'A2');
-      expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({ text, revision: 2 });
+      expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({ text, revision: observedRevision });
       expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBe(isPeer ? undefined : true);
 
       recovered = true;
       hook.rerender({ connected: false });
       hook.rerender({ connected: true });
       await act(async () => { await vi.advanceTimersByTimeAsync(500); });
-      expect(writes.slice(2)).toEqual(isPeer ? [] : [{ text: 'A2', baseRevision: 2 }]);
+      expect(writes.slice(2)).toEqual(isPeer ? [] : [{ text: 'A2', baseRevision: observedRevision }]);
       expect(hostDraft.text).toBe(isPeer ? 'A1' : 'A2');
       expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBeUndefined();
     },
@@ -1181,11 +1191,13 @@ describe('useSyncedComposerDraft', () => {
     expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBeUndefined();
   });
 
-  it.each(['receipt first', 'peer first'])('settles a shared text receipt after its writer unmounts (%s)', async order => {
+  it.each(['receipt first', 'peer first', 'peer then attachment receipt'])('settles a shared text receipt after its writer unmounts (%s)', async order => {
     const deviceId = 'mac-mini';
     const sessionKey = 'unmounted-receipt';
-    const draft = (text: string, revision: number) => ({ sessionKey, text, revision, updatedAt: revision * 1000, attachments: [] });
-    let hostDraft = draft('initial', 1);
+    const draft = (text: string, revision: number, attachments: ComposerDraftAttachment[] = []) => ({ sessionKey, text, revision, updatedAt: revision * 1000, attachments });
+    const withAttachment = order === 'peer then attachment receipt';
+    const attachment: ComposerDraftAttachment = { id: 'file', name: 'image.png', mimeType: 'image/png', size: 123, ext: '.png', category: 'image', addedAt: 4000 };
+    let hostDraft = draft('initial', withAttachment ? 2 : 1);
     const writes: Array<{ text: string; baseRevision?: number }> = [];
     let resolveWrite!: (value: unknown) => void;
     const composers = Array.from({ length: 2 }, () => ({ text: '', result: undefined as UseSyncedComposerDraftResult | undefined }));
@@ -1193,7 +1205,11 @@ describe('useSyncedComposerDraft', () => {
       const state = composers[index];
       const invoke = async (_deviceId: string, channel: string, args: unknown[]) => {
         if (channel === COMPOSER_DRAFT_GET_CHANNEL) return { sessionKey, revision: hostDraft.revision, draft: hostDraft };
-        const { text, baseRevision } = args[0] as { text: string; baseRevision?: number };
+        const { op, text, baseRevision } = args[0] as { op: string; text: string; baseRevision?: number };
+        if (op === 'addAttachment') {
+          hostDraft = draft('B', 4, [attachment]);
+          return { applied: true, revision: 4, draft: hostDraft };
+        }
         writes.push({ text, baseRevision });
         if (index === 0) return new Promise(resolve => { resolveWrite = resolve; });
         hostDraft = draft(text, hostDraft.revision + 1);
@@ -1216,15 +1232,21 @@ describe('useSyncedComposerDraft', () => {
     composers[0].text = 'A';
     composers[0].result!.syncText('A');
     await act(async () => { await vi.advanceTimersByTimeAsync(500); });
-    expect(writes).toEqual([{ text: 'A', baseRevision: 1 }]);
+    expect(writes).toEqual([{ text: 'A', baseRevision: withAttachment ? 2 : 1 }]);
     render(false);
     hostDraft = draft('B', 3);
-    if (order === 'peer first') act(() => emitPush(deviceId, { sessionKey, op: 'setText', draft: hostDraft, revision: 3, updatedAt: 3000 }));
+    if (order !== 'receipt first') act(() => emitPush(deviceId, { sessionKey, op: 'setText', draft: hostDraft, revision: 3, updatedAt: 3000 }));
+    if (withAttachment) {
+      const path = buildAttachmentOssRef({ ossKey: 'uploads/image.png', mimeType: attachment.mimeType, originalName: attachment.name, size: attachment.size, sha256: 'f'.repeat(64) });
+      await act(async () => { composers[1].result!.syncUploadedAttachment({ ...attachment, path, url: path, category: 'image' }); });
+      expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({ text: 'A', revision: 4, attachments: [attachment], dirtyText: true });
+    }
     await act(async () => { resolveWrite({ applied: true, revision: 2, draft: draft('A', 2) }); });
     if (order === 'receipt first') act(() => emitPush(deviceId, { sessionKey, op: 'setText', draft: hostDraft, revision: 3, updatedAt: 3000 }));
     expect.soft(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBeUndefined();
     expect(writes).toHaveLength(1);
-    expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({ text: 'B', revision: 3 });
+    expect(composers[1].text).toBe('B');
+    expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({ text: 'B', revision: withAttachment ? 4 : 3, attachments: withAttachment ? [attachment] : [] });
   });
 
   it.each([
