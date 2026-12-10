@@ -1415,7 +1415,23 @@ describe('restorable local task action delivery authorization', () => {
     expect(taskActionInputEditGuard('target-task', { ...queued, text: 'Edited body' })).toBeUndefined();
   });
 
-  it('preserves delivery callbacks when wrapping a live guard', async () => {
+  it('preserves delivery callbacks when rebuilding a task-action guard', async () => {
+    const onSettled = vi.fn(async () => {});
+    const onRecordedDispatchRejected = vi.fn();
+    const queued = input();
+    const guard = Object.assign(async () => {}, { onSettled, onRecordedDispatchRejected });
+    bindTaskActionInput('target', queued, guard);
+
+    const rebuilt = taskActionInputGuard('target', queued)!;
+    await settleTaskActionInput(queued);
+    notifyRecordedTaskActionDispatchRejected(queued);
+    await rebuilt();
+
+    expect(onSettled).toHaveBeenCalledOnce();
+    expect(onRecordedDispatchRejected).toHaveBeenCalledOnce();
+  });
+
+  it('preserves delivery callbacks when copying a live guard', async () => {
     const onSettled = vi.fn(async () => {});
     const onRecordedDispatchRejected = vi.fn();
     const source = Object.assign(async () => {}, { onSettled, onRecordedDispatchRejected });

@@ -694,7 +694,10 @@ export function taskActionInputGuard(
 ): TaskActionDeliveryGuard | undefined {
   const guard = (item as GuardedInput)[TASK_ACTION_INPUT_GUARD];
   if (guard) {
-    const wrapped: TaskActionDeliveryGuard = () => guard(target, item);
+    const wrapped = copyTaskActionDeliveryCallbacks(
+      (() => guard(target, item)) as TaskActionDeliveryGuard,
+      guard as unknown as TaskActionDeliveryGuard,
+    );
     const bound = (item as GuardedInput)[LOCAL_TASK_ACTION_INPUT_AUTH];
     if (
       bound
