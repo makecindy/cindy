@@ -28,7 +28,7 @@ export function attachPersonalCards(im: FeishuIM, id: string | undefined, bindin
   const patch = async (row: CardRecord, save: () => Promise<void>) => {
     if (!current(row) || !row.statusPatch) return;
     const card = renderFeishuCard(row.card, row.cardId, row.revision, false, row.submissions.filter(s => s.once).map(s => s.action),
-      { text: '已提交', i18n: { en_us: 'Submitted' } }, im.getShareBaseUrl?.() ?? null);
+      { text: '已提交', i18n: { en_us: 'Submitted' } });
     await im.callApi({ method: 'PUT', path: '/open-apis/cardkit/v1/cards/' + encodeURIComponent(row.entityId!), data: {
       card: { type: 'card_json', data: JSON.stringify(card) }, ...row.statusPatch,
     } });
@@ -140,7 +140,6 @@ export async function runFeishuCard(input: CardInput, session: FeishuBotHostSess
           bindingId(im, c.id) !== row.route.bindingId) throw new Error('CARD_ROUTE_CHANGED');
     };
     return operateTaskCard(session.sessionId, { route: row.route, requestId: row.requestId, assertCurrent: check,
-      shareBaseUrl: () => im.getShareBaseUrl?.() ?? null,
       apply: (state, req, save) => applyCardKit(im, { chatId: row.chatId! }, state, req, save, check,
         state.submissions.filter(s => s.once).map(s => s.action), state.sequence) }, input);
   }
@@ -160,7 +159,6 @@ export async function runFeishuCard(input: CardInput, session: FeishuBotHostSess
   const route = { channel: 'personal' as const, scopeId, respondent, ownerOpenId: ownerId, bindingId: grant,
     companion, group: scope.chatKind === 'group', conversation: scope.laneUserId };
   return operateTaskCard(session.sessionId, { route, requestId: scope.inputClientId ?? session.sessionId, assertCurrent,
-    shareBaseUrl: () => im.getShareBaseUrl?.() ?? null,
     groupMemberOpenId: scope.chatKind === 'group' && !scope.requesterIsOwner ? respondent : undefined,
     apply: (state, req, save) => applyCardKit(im, { chatId: scope.chatId,
       ...(scope.threadId ? { replyTo: scope.triggerMessageId, thread: true } : {}) },

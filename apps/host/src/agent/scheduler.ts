@@ -77,6 +77,7 @@ type TaskPorts = Pick<SchedulerRunnerRuntime,
   | 'isSessionInTurn' | 'noteSilentStopUserSend' | 'onSilentStopSettled' | 'agentHandoffPending'>;
 
 export interface HostSchedulerPorts extends TaskPorts {
+  maintenance?: { readonly closed: boolean };
   profileHold(): ProfileHold | null;
   profileHoldGeneration?(): number;
   workingDirectory: HostWorkingDirectoryRecoveryPorts;
@@ -467,13 +468,14 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         importingCompanionAutomation.exit(() =>
           fireProviders.exit(() =>
             runOutsideDeviceLinkInvokeContext(work)))),
-    canTick: () => !stopping && !ports.profileHold(),
+    canTick: () => !stopping && !ports.profileHold() && !ports.maintenance?.closed,
     wrapRunner: runner => {
       const assertOwner = captureScheduledOwnerGuard();
       const guarded = guardTeammateProject(runner);
       return withQuietRunArchive({
         async fire(schedule, ctx) {
           return fireProviders.run({}, async () => {
+            if (ports.maintenance?.closed) return { sessionId: '', deferred: true, deferRetryMs: 15_000, deferReason: 'maintenance' };
             if (ports.profileHold()) return { sessionId: '', deferred: true, deferRetryMs: 60_000, deferReason: 'profile-held' };
             try { return await guarded.fire(schedule, ctx); }
             catch (error) {
@@ -778,6 +780,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
       });
     },
     beginStop() { stopping = true; },
+    maintenanceActiveCount: () => host.getSchedulerIfInitialized()?.listInflightRunIds().length ?? null,
     hasRunningRuns(): Promise<boolean> {
       return readUpdateRelaunchScheduleBusy(host.getScheduleStorageIfInitialized());
     },

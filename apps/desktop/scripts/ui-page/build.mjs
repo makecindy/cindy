@@ -247,6 +247,7 @@ const common = (definition, plugins, overlay) => ({
     'import.meta.env.DEV': 'false',
     'import.meta.env.MODE': '"production"',
     'import.meta.env.VITE_CINDY_AUTH_REGION': JSON.stringify(definition.authRegion ?? 'global'),
+    'import.meta.env.VITE_CINDY_ORCA_TEAM_MODE': definition.orcaTeamMode ? '"1"' : 'undefined',
     'process.env.NODE_ENV': '"production"',
   },
   logLevel: 'silent',

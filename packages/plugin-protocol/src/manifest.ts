@@ -9,6 +9,7 @@ import { parseGhostFileOpener, type GhostFileOpenerDecl } from './pluginFileOpen
 import { parseGhostSystemPromptFragments, type GhostSystemPromptFragment } from './runtimeContext.js';
 import { GHOST_LOCALES, type GhostLocale } from './locales.js';
 import { validateGhostReadmeDeclaration } from './readme.js';
+import { GHOST_COMPOSER_STATE_TOPIC } from './composerState.js';
 export { GHOST_LOCALES, type GhostLocale } from './locales.js';
 
 export const GHOST_MANIFEST_FILE = 'ghost.json';
@@ -254,7 +255,7 @@ export interface GhostCindyNeeds {
   oneshotModel?: string;
 }
 
-export const GHOST_SUBSCRIBE_TOPICS = ['turn', 'session', 'activity', 'message', 'task-state', 'tool-execution', 'native-recovery'] as const;
+export const GHOST_SUBSCRIBE_TOPICS = ['turn', 'session', 'activity', 'message', 'task-state', 'tool-execution', 'native-recovery', GHOST_COMPOSER_STATE_TOPIC] as const;
 export type GhostSubscribeTopic = (typeof GHOST_SUBSCRIBE_TOPICS)[number];
 
 export const GHOST_SUBSCRIBE_HOOKS = ['will-user-message', 'will-assistant-message'] as const;

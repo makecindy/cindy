@@ -1,6 +1,6 @@
 import { HomeReadingRow } from './HomeReadingRow';
 import { HiddenChatGroups } from './HiddenChatGroups';
-import { TEAMMATE_AVATAR, resolveTeammateStatus } from '@cindy/maker-shared/teammate-status';
+import { TEAMMATE_AVATAR, mergeTeammateTaskStatus, resolveTeammateStatus } from '@cindy/maker-shared/teammate-status';
 import { TeammateStatusDot } from './TeammateStatusDot';
 import { useTeammateStatus, useRosterActivities, teammateAttention } from './useTeammateStatus';
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from 'react';
@@ -41,7 +41,6 @@ import { useTeammateEntries, useTeammateRowRenderer, type TeammateListEntry } fr
 import { cloudCompanionRoute } from './teammateNavigation';
 import { taskTeammateKey } from './teammateTaskSource';
 import {
-  mergeMobileTeammateStatus,
   mobileSessionIdentityKey,
   type MobileTeammateTasksSummary,
 } from './teammateWorkspaceTasks';
@@ -405,8 +404,9 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
       ? entries.flatMap(entry => {
           if (entry.kind === 'group') {
             const summary = activeTasksByGroup?.get(entry.row.item.ref.id);
-            return (summary?.sidebarTasks ?? [])
-              .filter(({ session }) => !session.pinnedAt)
+            const owned = [...(summary?.allTasks ?? []), ...(summary?.sidebarTasks ?? [])];
+            return owned
+              .filter(({ session }) => session.status !== 'archived' && session.status !== 'deleted' && !session.pinnedAt)
               .map(({ session }) => mobileSessionIdentityKey(session));
           }
           const tmKey = teammateKeyForRow(entry.row);
@@ -617,7 +617,7 @@ function useAttentionSummary(
       ? activeTasksByTeammate.get(teammateKeyForRow(row))
       : undefined;
     if (summary && summary.awaitingCount > 0) return { unread, waiting: true, errorLabel: '' };
-    const hasError = (online && (row.item.display.teammateActivity?.phase === 'error' || activities.get(row.key) === 'error'))
+    const hasError = (kind !== 'group' && online && (row.item.display.teammateActivity?.phase === 'error' || activities.get(row.key) === 'error'))
       || Boolean(summary && summary.errorCount > 0);
     errorLabel ||= attention || (hasError ? t('devices.companions.avatarStatus.error') : '');
   }
@@ -667,7 +667,7 @@ const BotStripCell = memo(function BotStripCell({ deviceId, botId, title, lastRe
   const unread = useSyncExternalStore(subscribeRemoteResourceCache, readUnread);
   const baseStatus = useTeammateStatus({ sessionId, deviceId, activities: activityPhase ? [{ phase: activityPhase }] : [],
     online: connected, quietOffline: quiet, working, failed, unread });
-  const status = mergeMobileTeammateStatus(baseStatus, taskSummary);
+  const status = mergeTeammateTaskStatus(baseStatus, taskSummary);
   const avatar = useMemo(() => avatarKind === undefined ? undefined : {
     kind: avatarKind, value: avatarValue ?? '', fallbackText: avatarFallback ?? '', color: avatarColor,
   }, [avatarKind, avatarValue, avatarFallback, avatarColor]);
@@ -702,7 +702,9 @@ function GroupStripCell({ entry, online, connected, quiet, onPress }: StripCellP
     ? (mainUnread ? row.chatUnread.count : row.chatUnread.threadCount) > 0 : mainUnread;
   const group = entry.kind === 'group';
   const working = !group && online && !!display.generation;
-  const activity = group && display.teammateActivity?.phase === 'running' ? undefined : display.teammateActivity;
+  const activity = group && (display.teammateActivity?.phase === 'running' || display.teammateActivity?.phase === 'error')
+    ? undefined
+    : display.teammateActivity;
   const status = resolveTeammateStatus({ online, unread, working, activities: [activity] });
   const dimmed = group ? !online : connected === false && !quiet;
   const offline = dimmed ? t('devices.resources.hostOffline') : '';

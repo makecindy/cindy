@@ -1377,6 +1377,17 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         renewTimer = setTimeout(tick, Math.max(1, phase));
         renewTimer.unref?.();
       }
+      if (handle.requiresModelSwitchRebuild) {
+        const requiresModelSwitchRebuild = handle.requiresModelSwitchRebuild.bind(handle);
+        handle.requiresModelSwitchRebuild = (model, options) => serializeAuthorization(async () => {
+          assertLeaseAlive();
+          if (stopped || !permissionCurrent()) {
+            throw new Error('[REMOTE_AGENT_UNAVAILABLE] shared task authorization has ended');
+          }
+          if (model !== authorizedModel) return true;
+          return requiresModelSwitchRebuild(model, options);
+        });
+      }
       if (handle.setModel) {
         const setModel = handle.setModel.bind(handle);
         handle.setModel = (model, options) => serializeAuthorization(async () => {

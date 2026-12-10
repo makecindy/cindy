@@ -1207,7 +1207,7 @@
       "scrollHint": "于所选范围内上下卷动，亦可点「自卷」",
       "recordHint": "于先览上绘标注，标注将现于录像中。",
       "format": "式",
-      "videoFormat": "影 (WebM)",
+      "videoFormat": "影 (MP4)",
       "prepareHint": "点始之后倒数 3 秒。",
       "countdown": "{{count}} 秒后始录",
       "systemAudio": "扬声器",
@@ -1361,6 +1361,7 @@
     "omarchyMenu": "Omarchy",
     "reconnecting": "方重连…",
     "connectionTimeout": "连接逾时。请察网络及机是否在线，而后重连。",
+    "lockScreenServiceRequired": "目标 Windows 机今已锁屏，且「锁屏操控」未启（Cindy 更新或重启后须重授权）。请先于本机解锁，并于 Cindy「规制 → 远程连接 → 远程桌面 → 锁屏操控」中重授权后再连。",
     "connectionBusy": "已有他设备连此远程桌面。请先于彼设备退出远程桌面，再试连之。",
     "takeoverConnection": "接掌连接",
     "connectionBusyTakeover": "已有他设备连此远程桌面。接管之后，前一设备将断。",
@@ -5021,7 +5022,14 @@
           "writeFailed": "运处未能存，请再试。"
         },
         "sameAccountConnections": "此账号已存之连线",
-        "sameAccountConnectionsHint": "同一账号仅列一项。择连线则切换所管设定；既有任务仍循原连线。"
+        "sameAccountConnectionsHint": "同一账号仅列一项。择连线则切换所管设定；既有任务仍循原连线。",
+        "googleAiPlan": {
+          "title": "Google AI Pro / Ultra 月度 API 筹",
+          "description": "个人订阅月可于 AI Studio 领 $10（Pro）或 $40–$100（Ultra）API 筹，余款可于 Google Cloud Billing 察看。",
+          "viewBilling": "察看账目与余款",
+          "openAntigravity": "察看 Antigravity",
+          "connectAntigravity": "通 Antigravity 订阅"
+        }
       },
       "detect": {
         "groupLabel": "察得此机 CLI",
@@ -5130,7 +5138,48 @@
           "signInWithGoogle": "以 Google 名籍登录",
           "addAnotherAccount": "登录他个 Google 名籍",
           "signingInHint": "请于所启浏览器视窗竟 Google 登录。",
-          "cliSetupHint": "于下安装本机 Antigravity CLI 后，将自进 Google 登录。"
+          "cliSetupHint": "于下安装本机 Antigravity CLI 后，将自进 Google 登录。",
+          "planSubtitle": "择合于君 Google AI Pro / Ultra 订阅之通途。",
+          "pathGroupLabel": "Google AI 订阅通途",
+          "recommendedBadge": "荐用",
+          "perMonth": "/ 月",
+          "pathAntigravity": {
+            "title": "Antigravity 法器",
+            "desc": "直用 Google AI 订阅周限额，兼持多籍调度。",
+            "point1": "周限额更丰 · 免七日复连",
+            "point2": "兼得联网检索与绘图"
+          },
+          "pathApiCredits": {
+            "title": "月度 API 筹",
+            "desc": "领 Pro / Ultra 所附月筹，系付费 API key 以直通内置引擎。",
+            "point1": "Pro $10 · Ultra $40 / $100 每月",
+            "point2": "无须装 CLI · 遍通诸内置引擎"
+          },
+          "setupSteps": {
+            "plugin": "安装官方法器",
+            "cli": "查验本机 CLI",
+            "signIn": "以 Google 名籍登录"
+          },
+          "creditsTier": {
+            "pro": "Google AI Pro",
+            "ultra5x": "AI Ultra (5x)",
+            "ultra20x": "AI Ultra (20x)"
+          },
+          "creditsSteps": {
+            "claimTitle": "赴 Google AI Studio 领月度 API 筹",
+            "claimDesc": "系以 Cloud Billing 计费之籍（Prepay 至少 $5 启之，每笔效期十二月且先抵）。",
+            "keyTitle": "立或录付费 Gemini API key",
+            "keyDesc": "取同一所系计费工程下之 API key。",
+            "connectTitle": "归 Cindy 填录 API key",
+            "connectDesc": "即可于 Pi、Claude Code、Codex 用 Gemini 4，兼行绘图与检索。"
+          },
+          "claimCreditsAction": "领取月筹",
+          "continueApiKey": "续填 API key"
+        },
+        "googleGeminiApi": {
+          "planHintTitle": "已有 Google AI Pro / Ultra 订阅乎？",
+          "planHintDesc": "个人 Pro 月含 $10、Ultra 月含 $40 / $100 Gemini API 筹（每笔效期十二月）；填付费 API key 即直通诸内置引擎。",
+          "switchToAntigravity": "改用 Antigravity 法器"
         }
       },
       "local": {
@@ -10219,6 +10268,8 @@
         "subscribeToolExecutionDetail": "收工具之名、输入、结果与过误；惟观之，不改其行。",
         "subscribeNativeRecovery": "原生复行之事",
         "subscribeNativeRecoveryDetail": "收重试、压缩上下文及任务止息之状态。",
+        "subscribeComposerState": "受输入之稿",
+        "subscribeComposerStateDetail": "收当前本机任务未发之稿、所附之目、待行之设与上下文 token 之数。",
         "subscribeTaskState": "差事状态",
         "subscribeTaskStateDetail": "收差事运行、候答、完毕、归档及隐显之变。",
         "subscribeActivity": "旁听 AI 何时思之、何时候君",
@@ -10354,6 +10405,7 @@
             "composer_toolbar": "输入框工具栏",
             "session_header": "任务标题栏",
             "statusbar": "状态栏",
+            "statusbar_trailing": "状态栏之右",
             "message_actions": "消息操作栏",
             "message_menu": "消息更多菜单",
             "turn_footer": "回复底部",
@@ -10547,7 +10599,9 @@
         "browserActivated": "已择此扩展",
         "browserActivationFailed": "未能择此扩展，请启扩展并确认切换。",
         "automationHostSelect": "以此机独掌「{{name}}」之自动事务乎？",
+        "automationHostSelectOther": "以「{{device}}」独掌「{{name}}」之自动事务乎？",
         "automationHostClear": "撤此机所掌「{{name}}」之自动事务乎？",
+        "automationHostClearCurrent": "撤「{{name}}」今之自动事务主机乎？",
         "browserSwitchTitle": "切换浏览器扩展连接？",
         "browserSwitchMessage": "以「{{name}}」承此连接？",
         "browserSwitchDetail": "实例：{{instance}}\n注册名：{{host}}\n将替今之注册，扩展转连此法器。",
@@ -14759,12 +14813,7 @@
       },
       "failureHint": {
         "title": "复语未遂",
-        "one": "{{name}} 未克作复",
-        "oneAnonymous": "一语未复",
-        "many_one": "{{count}} 语未复",
-        "many_other": "{{count}} 语未复",
-        "inlineMany": "{{names}} 等 {{count}} 同伴未克作复",
-        "dismissAll": "尽释"
+        "inlineMany": "{{names}} 等 {{count}} 同伴未克作复"
       },
       "topicCard": {
         "replyTopic": "续议此题",
@@ -16166,7 +16215,14 @@
           "earlierSteps_one": "… 前此 {{count}} 项未列",
           "earlierSteps_other": "… 前此 {{count}} 项未列",
           "recordTitle_one": "行迹 · {{count}} 项 · {{elapsed}}",
-          "recordTitle_other": "行迹 · {{count}} 项 · {{elapsed}}"
+          "recordTitle_other": "行迹 · {{count}} 项 · {{elapsed}}",
+          "planOmittedBefore_one": "… 前尚有 {{count}} 项",
+          "planOmittedBefore_other": "… 前尚有 {{count}} 项",
+          "planOmittedAfter_one": "… 后尚有 {{count}} 项",
+          "planOmittedAfter_other": "… 后尚有 {{count}} 项",
+          "planRecordTitle": "行迹 · {{completed}}/{{total}} · {{elapsed}}",
+          "recordTitleWithPlan_one": "行迹 · {{completed}}/{{total}} · {{count}} 项 · {{elapsed}}",
+          "recordTitleWithPlan_other": "行迹 · {{completed}}/{{total}} · {{count}} 项 · {{elapsed}}"
         },
         "images": {
           "notSent_one": "有 {{count}} 图未能附而遣之。",
@@ -17397,6 +17453,7 @@
       "inputNotSupported": "此机尚不能向此差事传此类之讯。",
       "taskClearedBeforeSend": "差事已清或方清，讯犹存于此机。",
       "invalidInput": "此讯有误，此机未收。",
+      "maintenanceRetry": "Cindy 后台服务将修，稿已留存，请稍后再试。",
       "profileInUseByDesktop": "此资料为独行之 Cindy 电脑端所用。先退其程，再传讯。",
       "other": "此操作未毕。请稍后再试。",
       "deleteConfirmTitle": "删此讯？",
@@ -18758,6 +18815,24 @@
       "zoomOut": "小之",
       "zoomIn": "大之",
       "close": "阖"
+    },
+    "svg": {
+      "viewSource": "观原码",
+      "viewImage": "观图",
+      "copy": "录之",
+      "copied": "已录",
+      "viewOriginal": "观原图",
+      "lossyHint": "间有未显之效，可观原图",
+      "unsupported": "不能示为图",
+      "background": "底色",
+      "backgroundLight": "素",
+      "backgroundDark": "玄",
+      "backgroundChecker": "棋格",
+      "fit": "合于窗",
+      "actualSize": "1:1",
+      "download": "取之",
+      "zoomIn": "大之",
+      "zoomOut": "小之"
     },
     "lightbox": {
       "pathCopied": "路径已录",
@@ -20236,6 +20311,7 @@
         "custom": "拖案列"
       },
       "filterCreatorsHeading": "同伴",
+      "showTeammateTasks": "示同伴之务",
       "filterCreatorsAny": "全",
       "hideHeading": "隐",
       "hideOptions": {
@@ -20594,7 +20670,15 @@
       "deepLink": {
         "copied": "链接已录",
         "copyFailed": "录之未成，请亲手录之",
-        "projectNotFound": "寻所对之案不得，或已封存，或不在此机"
+        "projectNotFound": "寻所对之案不得，或已封存，或不在此机",
+        "pluginNotFound": "未装法器「{{plugin}}」，请先往法器页装之",
+        "pluginAmbiguous": "同名法器「{{plugin}}」有数具，请往法器页择其一",
+        "pluginUnavailable": "法器「{{name}}」今不可用，请先往法器页察之",
+        "pluginNeedsSetup": "法器「{{name}}」尚未设妥，请先往法器页设之",
+        "replaceDraftTitle": "易今新差事之草稿乎？",
+        "replaceDraftDescription": "新差事输入框尚有未发之辞，欲以外部链接之问易之乎？",
+        "replaceDraftConfirm": "易之",
+        "replaceDraftCancel": "留原稿"
       },
       "railUnreadHint": "有新讯待答",
       "railNav": {
@@ -23855,6 +23939,46 @@
     }
   },
   "orca": {
+    "teamMode": {
+      "label": "协同之式",
+      "single": "单人",
+      "team": "团队",
+      "newHint": "新用：一举布众员于数机"
+    },
+    "teamProgress": {
+      "title": "组队之进",
+      "summary": "共 {{total}} 员，已置 {{created}} 员",
+      "initialInstructionNotSent": "首务未发",
+      "initialInstructionUnconfirmed": "首务是否已发待核",
+      "rosterCandidate": "名册中有同名者：{{name}}",
+      "retry": "再试",
+      "retryFailed": "再试未置之员",
+      "reconcile": "核名册",
+      "edit": "修团队",
+      "background": "退居后台续办",
+      "done": "毕",
+      "softLimitExceeded": "员额已逾所荐。",
+      "rosterUnavailable": "暂不能核名册。",
+      "noCandidates": "名册无同名者。",
+      "status": {
+        "pending": "候办",
+        "creating": "正置",
+        "created": "已置",
+        "not-created": "未置",
+        "uncertain": "待核",
+        "not-started": "未始"
+      },
+      "reason": {
+        "owner-changed": "账号已易。",
+        "team-changed": "当前团队已易。",
+        "device-unavailable": "机器之访问权限已易。",
+        "stopped": "已停止组队。",
+        "state-unavailable": "团队或余额未能核明。",
+        "capacity": "员额已满。",
+        "first-member-failed": "首员未置。",
+        "first-member-uncertain": "首员之结果待核。"
+      }
+    },
     "teamView": {
       "templates": "通用范式",
       "developmentReview": "营造与审阅",
@@ -23876,6 +24000,7 @@
       "startsImmediately": "即行",
       "companionUnavailable": "同伴暂不可用",
       "invalidMember": "请察所标之成员设置。",
+      "permissionConflict": "此员权限或受同批他员所择影响，请明择其权限。",
       "limitsUnavailable": "暂不可知人数之限。",
       "hardLimit": "已至 {{count}} 员之限。",
       "lead": "Lead · {{name}}",
@@ -26767,6 +26892,8 @@
     "refresh": "更新额度"
   },
   "subscriptionAccounts": {
+    "readingUsage": "正查余额…",
+    "usageTimedOut": "查余额逾时",
     "refreshUsage": "更新余额",
     "managementUnavailable": "此窗暂不可管理订阅之账号。",
     "pluginLoginTimeout": "登录逾时，请重试。",
@@ -26949,7 +27076,9 @@
     "invalid": "此 Cindy 卷无效或已损坏，请重新取得",
     "failed": "此卷未能纳入，请再试",
     "themeInstalled": "主题已入列，请于外观规制中选用",
-    "refreshFailed": "主题已装入，清单未能更新，请于外观规制中重新整理"
+    "refreshFailed": "主题已装入，清单未能更新，请于外观规制中重新整理",
+    "installInCindy": "纳于 Cindy",
+    "packageReadyHint": "Cindy 法器或主题卷，可径直纳之"
   },
   "modelGroups": {
     "title": "智能路由",
