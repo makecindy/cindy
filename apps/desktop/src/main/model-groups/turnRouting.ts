@@ -351,10 +351,12 @@ export async function evaluateModelGroupBeforeSend(
         ? await deps.pickWithRouteState(pickInput)
         : { pick: pickModelGroupCandidate(route, eligibleFacts, { now, needsImage: pickInput.needsImage }) })
       : null;
-    const picked = stateful ? usablePick(stateful.pick) : null;
-    if (!stateful || !picked) return { action: 'keep', reason: 'no-alternative' };
+    const selected = stateful && stateful.pick.index !== null ? stateful.pick.trace[stateful.pick.index] : undefined;
+    if (!stateful || !selected || ('limitedUntilMs' in selected && selected.why !== 'creditsFallback')) {
+      return { action: 'keep', reason: 'no-alternative' };
+    }
     const traceSourceName = currentTrace?.sourceName;
-    return switchTo('source-disabled', picked, {
+    return switchTo('source-disabled', stateful.pick, {
       fromSource: traceSourceName && traceSourceName !== current.providerId ? traceSourceName : target.groupName,
       ...(stateful.decisionId ? { decisionId: stateful.decisionId } : {}),
     });
