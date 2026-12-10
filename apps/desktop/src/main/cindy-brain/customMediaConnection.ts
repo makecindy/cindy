@@ -48,7 +48,6 @@ export function customMediaMember(provider: Provider, model: ProviderMediaModel,
   return provider.models[agent]?.find(candidate => candidate.id === model.id && (candidate.mode === model.mode ||
     (model.mode === 'image_generation' && (candidate.mode === 'chat' || candidate.mode === 'responses' || candidate.mode === undefined) &&
       candidate.modalities?.output.includes('text') && candidate.modalities.output.includes('image') &&
-      model.modalities?.output.includes('text') && model.modalities.output.includes('image') &&
       (isOfficialOpenRouterModelsEndpoint(route?.modelsUrl) || isOfficialOpenRouterModelsEndpoint(route?.upstream)))));
 }
 

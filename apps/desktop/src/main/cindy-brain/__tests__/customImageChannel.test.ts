@@ -114,6 +114,20 @@ describe('standalone custom OpenAI Images', () => {
       MODEL, 'image', { guideDriven: true, agent: 'pi' })).not.toBeNull();
     expect(mediaGuideScope(source, { providerId: source.id, modelId: MODEL, agent: 'pi' })).not.toBeNull();
   });
+  it.each([undefined, 'chat', 'responses'] as const)('matches a dual-output Pi source when merged image modalities are image-only, mode %s', mode => {
+    const source = buildUserProvider({ id: 'openrouter-test', name: 'OpenRouter', auth: { method: 'apiKey' }, runtimes: {
+      'claude-code': { baseUrl: 'https://openrouter.ai/api', models: [{ id: MODEL, name: 'Image', mode: 'image_generation',
+        modalities: { input: ['text'], output: ['image'] } }] },
+      pi: { baseUrl: 'https://openrouter.ai/api/v1', models: [{ id: MODEL, name: 'Dual', mode,
+        modalities: { input: ['text'], output: ['text', 'image'] } }] },
+    } });
+    const media = source.imageModels![0]!;
+    expect(media.modalities?.output).toEqual(['image']);
+    expect(customMediaAgents(source, media)).toEqual(expect.arrayContaining(['claude-code', 'pi']));
+    expect(resolveCustomMediaConnection({ getProvider: () => source, readApiKey: () => 'test-key', isOwnerBoundaryPending: () => false },
+      MODEL, 'image', { guideDriven: true, agent: 'pi' })).not.toBeNull();
+    expect(mediaGuideScope(source, { providerId: source.id, modelId: MODEL, agent: 'pi' })).not.toBeNull();
+  });
   it.each(['chat', 'responses'] as const)('retains the %s image projection through catalog metadata', mode => {
     const source = buildUserProvider({ id: 'openrouter-test', name: 'OpenRouter', auth: { method: 'apiKey' }, runtimes: {
       'claude-code': { baseUrl: 'https://openrouter.ai/api', models: [{ id: MODEL, name: 'Dual', mode,
