@@ -94,7 +94,7 @@ describe('BotGroupThreadHint failure locate pill', () => {
     const { rerender } = render(
       <BotGroupThreadHint
         threads={[]}
-        openRootId={null}
+        openRootId="root-1"
         onOpen={vi.fn()}
         failures={[single]}
         onLocateFailure={onLocate}

@@ -262,10 +262,7 @@ export function BotGroupThreadHint({
     }
   }, [onRetryMentionRead, dismissal.readError, scope]);
 
-  const activeFailures = useMemo(
-    () => failures.filter(alert => !openRootId || alert.threadRootId !== openRootId),
-    [failures, openRootId],
-  );
+  const activeFailures = failures;
   const hinted = useMemo(() => botGroupHintThreads(threads, openRootId), [threads, openRootId]);
   const unread = useMemo(
     () => mentions.filter(entry => !dismissal.mentions.has(entry.messageId)),
