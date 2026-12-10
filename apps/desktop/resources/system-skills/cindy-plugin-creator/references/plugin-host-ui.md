@@ -58,6 +58,7 @@ Desktop 本机、同账号另一台电脑和手机都在当前查看端导航，
 原生按钮可额外声明 `presentation:"popover"`，在入口旁打开同一插件交互视图资源；缺省仍打开侧栏页签。
 仅适用于 `composer.header/composer.toolbar/session.header/statusbar/statusbar.trailing/workdir.menu/message.actions/turn.footer` 的页面按钮；
 正文位置与更多菜单保持各自承载方式。页面在弹层打开后才加载，关闭、入口离开视口或区域隐藏即释放。
+弹层也按[首屏超时与重试](plugin-interactive-pages.md#首屏超时与重试)实现，加载和重试留在弹层内，关闭时取消未完成的读取。
 弹层方式在安装/更新时随声明展示，不需要为入口单独授权。例：
 `{"id":"quick","title":"快捷面板","position":"composer.toolbar","view":"board","presentation":"popover"}`。
 
@@ -217,6 +218,8 @@ await app.callServerTool({ name: 'cindy.ui.draft', arguments: {
 
 `statusbar` 等原生控件位置支持 `button`、`select` 和 `status`。需要点击打开页面或调用工具时，
 声明 `kind:"button"` 并指定 `view` 或 `tool`；示例的底部「示例已就绪」按钮会打开当前任务页。
+空闲时既无内容也无需保留手动入口的控件可用 `visible: false` 隐藏。用[按需状态更新](plugin-host-ui-sdk.md#原生小控件按需更新)
+在有值时发布 `visible: true`，清空后恢复隐藏，减少空态占位。
 
 状态栏按钮默认使用与工作目录标签一致的 12 号字。`fontSize` 可设为数字 12、13 或 14，其他值沿用默认字号。
 

@@ -157,6 +157,29 @@ it.each(['onerror', 'onblocked'])('does not load an App when storage deletion si
   await result;
   expect(replace).not.toHaveBeenCalled();
 });
+it('reports an outdated Android WebView without opening the page when IndexedDB cannot list databases', async () => {
+  const view = await prepareMcpAppNativeDocument(document, 'native-key');
+  try {
+    const root = 'file:///cache/mcp-apps/' + '01'.repeat(24);
+    const probe = state.files.get(root + '/1')!.split('<script>')[1].split('</script>')[0];
+    const postMessage = vi.fn();
+    const indexedDB = { deleteDatabase: vi.fn() };
+    const replace = vi.fn();
+    new Script(probe).runInNewContext({ indexedDB, window: { ReactNativeWebView: { postMessage } } });
+    expect(postMessage).toHaveBeenCalledExactlyOnceWith(JSON.stringify({
+      key: 'native-key',
+      message: { jsonrpc: '2.0', method: 'ui/notifications/sandbox-webview-update-required' },
+    }));
+
+    const bootstrap = state.files.get(root + '/2')!.split('<script>')[1].split('</script>')[0];
+    await new Script(bootstrap).runInNewContext({
+      indexedDB, localStorage: { clear() {} }, sessionStorage: { clear() {} }, location: { replace },
+    });
+    expect(replace).not.toHaveBeenCalled();
+  } finally {
+    await view.close();
+  }
+});
 it.each([1, 2])(
   "reclaims every attempted server and the private cache when start %s fails",
   async (failed) => {

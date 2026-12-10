@@ -37,15 +37,19 @@ const focused = cindy?.window?.focused ?? false;
 将返回的 nextOffset 和 revision 用于后续读取，直到 nextOffset 为 null，再拼接各 chunk 并 JSON.parse。
 完整文档不截断；读取期间版本变化会拒绝旧 revision，应重新从 0 读取。仅实际读取时序列化，关闭页面释放缓存。
 
+以下片段展示上下文和能力探测，页面的失败反馈与重试按[首屏超时与重试](plugin-interactive-pages.md#首屏超时与重试)接入。
+
 ```js
 import { App } from '@modelcontextprotocol/ext-apps';
 const app = new App({ name: '工作台', version: '1.0.0' }, {}, { autoResize: true });
 app.onhostcontextchanged = () => render(app.getHostContext());
 app.onteardown = async () => ({});
-await app.connect();
+await app.connect(undefined, { timeout: 10_000, maxTotalTimeout: 10_000 });
 render(app.getHostContext());
 if (app.getHostContext()?.cindy?.capabilities?.includes('draft')) {
-  await app.callServerTool({ name: 'cindy.ui.draft', arguments: { mode: 'append', text: '追加内容' } });
+  await app.callServerTool({ name: 'cindy.ui.draft', arguments: { mode: 'read', offset: 0 } }, {
+    timeout: 10_000, maxTotalTimeout: 10_000
+  });
 }
 ```
 
@@ -124,6 +128,7 @@ await publish();
 省略字段恢复声明默认值，不能改变工具、静态参数、页面或权限。
 需求消息含本插件的 `{id,sessionId,clientId?}`。传 `target:{sessionId,clientId?}` 精确更新对象，
 省略 target 则更新该入口的实际消费者。需求不携带正文，不唤醒休眠插件，也不新增轮询或心跳。
+多窗、分屏以最近一条 `ui-consumers` 的 `consumers` 活跃集合为准。按目标更新需要展示状态的窗口和任务，勿用单个聚焦任务覆盖所有消费者。
 消息和回合插槽随原消息区域进入、离开视口登记和释放状态需求，窗口隐藏时也释放；更多菜单中的入口仅在菜单打开时登记。
 每个窗口最多订阅 512 个不同的原生状态目标（插件、入口、任务、消息的组合），按已挂载且活跃入口的登记顺序截取。
 超出上限的入口仍按清单默认值显示、可以点击，但暂不接收实时状态；前面的入口离屏、隐藏或卸载释放需求后，后续入口自动补位。

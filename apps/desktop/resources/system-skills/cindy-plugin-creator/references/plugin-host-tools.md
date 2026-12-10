@@ -17,7 +17,7 @@
 | --- | --- | --- |
 | `settings.read` | `settings.list_provider_share_members` | `providerId?`、`device?` |
 | `settings.read` | `settings.get_provider_share_model_access` | `providerId`、`memberId`、`device?` |
-| `usage.read` | `usage.get_subscription_usage` | `providerId?`，只读执行电脑 |
+| `usage.read` | `usage.get_subscription_usage` | `providerId?`、`device?` |
 | `usage.read` | `usage.get_provider_usage_history` | `providerId`、`device?` |
 | `usage.read` | `usage.get_provider_group` | `providerId`、`device?` |
 
@@ -29,7 +29,7 @@
 返回 `METHOD_NOT_FOUND`。异机失败不退回本机，也不自动改用模型执行。
 
 读取不启动 Agent，不消耗模型 token；原读取自身的本地、CLI 或网络成本仍存在。
-额度沿用 [`get_subscription_usage`](plugin-host-tool-operations.md#读取订阅用量) 的本机白名单投影，保留已知 `plan.type` / `plan.tier` 套餐字段；
+额度沿用[订阅用量](plugin-host-tool-operations.md#读取订阅用量)的白名单投影，保留已知 `plan.type` / `plan.tier` 套餐字段；
 用量和组状态保留原完整性标记与可见的成员／设备信息，组自动名称沿原投影去订阅身份。
 不返回订阅登录邮箱、账号目录、内部身份指纹或凭证；账号切换和异机旧端行为沿同一宿主处理器。
 额度分配、费用、停止线、到线暂停、定时恢复、看板和提醒由插件决定，宿主不增加这些策略。
@@ -46,7 +46,7 @@
 | `control` | `cindy_helper` | 任务运行、改名、移动、标签写入与项目管理 |
 | `handoff` | `cindy_helper` | 工具目录中归属此组的协作能力 |
 | `settings` | `cindy_helper` | 应用设置与运行配置，包括普通任务的应用默认模型 |
-| `usage` | `cindy_helper`、`model-prices` | 只读本机覆盖价、订阅配额、任务额度、已记录用量与供应商组状态。任务额度可包含已授权的同账号电脑与分享供应商 |
+| `usage` | `cindy_helper`、`model-prices`、`provider-info` | [订阅用量、任务额度、已记录用量与供应商组状态](#供应商用量与组状态)、[本机覆盖价](#模型参考价查询)与[供应商路由详情](#查询供应商路由详情)，只读 |
 | `scheduler` | `cindy_scheduler` | 定时任务管理 |
 | `terminal` | `cindy_helper` | 宿主管理的命令、交互终端与后台作业 |
 | `files` | `cindy_helper` | 授权目录的文件操作与监听；调用 `file_request` |
@@ -127,8 +127,8 @@ const page = await cindy.host.call('model-prices', 'quote', {
 
 同一 `providerId + modelId` 在不同引擎下可能有不同价目，因此每条报价带 `agents`：只列这份价目
 在其下已确认的引擎（`claude-code` / `codex`，来自目录的 route 维度），`pi` 表示引擎无关解析
-（按 provider/模型路由，不限引擎档）。各引擎价目一致时合并为一条并列出全部引擎；价目不同则分别
-成条，按客户端手上的引擎自选，不把其中一个引擎的价格当成通用的。
+（按 provider/模型路由，不传引擎）。相同价目合并标签，不同价目分别成条。先在同一 provider 和模型
+中找 `agents` 包含当前引擎的报价，缺失时取带 `pi` 的通用价，两者都没有则显示未知。
 
 匹配大小写不敏感，支持 `provider/model` 写法：先按原名查，未命中时只剥最外一层前缀再查
 （`vendor/glm-5.4` → `glm-5.4`；`a/b/c` → `b/c`，不会削成尾段 `c`）。provider 前缀命中时优先
@@ -292,12 +292,22 @@ Node Host 的插件 computer 调用与未装配的 scheduler、SSH 和文档服�
 
 ## 供应商用量与组状态
 
+按要回答的问题选择宿主入口。
+
+| 想知道什么 | 选哪个工具 | 怎么读结果 |
+| --- | --- | --- |
+| 一台电脑上已连接的 Claude / Codex 订阅账号用了多少 | [`get_subscription_usage({providerId?,device?})`](plugin-host-tool-operations.md#读取订阅用量) | 按账号返回套餐与用量窗口。支持本机或同账号已授权电脑。`resetsAt` 是秒，`updatedAt` 是毫秒，两者都可能为 `null`。 |
+| 这个任务当前实际执行来源还剩多少额度 | [`get_session_quota({sessionId})`](#读取任务额度) | 由宿主解析本机、同账号已授权电脑或获准的分享来源。返回可确认的窗口或余额，时间统一为毫秒。 |
+| 某个模型的公开参考价是多少 | [`model-prices` 的 `quote`](#模型参考价查询) | 独立只读通道，无需 `usage` 声明。按 provider 和模型先找引擎价，再回落到 `pi` 标签的通用价。 |
+| 指定供应商或待发线路按什么计费，还有多少可确认的额度 | [`provider-info` 的 `inspect`](#查询供应商路由详情) | 需要 `usage`，读取线路的计费方式、套餐及额度缓存，时间统一为毫秒。 |
+
 声明 `agent.hostTools:["usage"]` 的插件与 Agent 调用同一宿主只读处理器，不需要当前任务或伪造 sessionId。
 不声明 `usage` 的旧插件权限不变；manifest 新增 `usage` 声明走既有整体安装确认。
 已声明且获整体安装批准的 `usage` 插件可调用该组内的读取，宿主新增组内工具不触发补批、分项批准或逐次确认。
-`usage` 安装说明覆盖本机订阅配额、已记录的按日/型号用量与估算费用、供应商组配置/状态和
-可见成员/设备标识、名称与头像；后两类读取含同账号已授权的其它电脑，不代表跨账号读取。
-仅声明 `settings` 不允许调用下面两个读取。订阅额度使用已有的 `get_subscription_usage`，字段与本机范围见下文「读取订阅用量」。
+`usage` 也涵盖按日/型号记录的用量和估算费用，以及供应商组配置/状态和可见成员/设备信息。
+跨电脑读取仍限同账号已授权设备。以下读取须声明 `usage`，独立于 `settings`。
+
+### 读取供应商历史用量与组状态
 
 ```js
 await cindy.host.call('cindy_helper', 'get_provider_usage_history', {
@@ -331,10 +341,10 @@ memberId/displayName/avatarUrl 和批准状态。分享来的电脑仍沿原匿�
 ### 读取任务额度
 
 声明 `agent.hostTools: ["usage"]` 后可调用 `cindy.host.call('cindy_helper', 'get_session_quota', { sessionId })`。
-宿主仅在当前 Cindy 账号的任务库中定位该 ID，根据实际执行路线查找额度。调用无需 `history`。
-本机和同账号电脑返回可确认归属的订阅账号额度；分享来源沿用「允许查看剩余额度」。
-现有分享数据无法确认多账号或供应商组具体归属时，返回 `{ok:true,status:'unavailable'}`。
-任务不存在、无可用额度或读不到执行端时也返回该状态，插件应清除上一次读数。
+宿主在当前 Cindy 账号的任务库中定位该 ID，按当前生效路由查找绑定账号的额度。调用无需 `history`，也无需传设备参数。
+本机和同账号电脑返回可确认归属的订阅账号额度。分享来源沿用「允许查看剩余额度」，当前接入 `xd` 分享的单账户余额或不限额。
+任务不存在、无可确认的额度或读不到执行端时，返回 `{ok:true,status:'unavailable'}`，插件应清除该任务的旧读数。
+SSH 执行、插件引擎及跨机订阅任务尚无原生会话时也返回该状态。
 
 可用读数包含 `status`（`available`、`stale` 或 `unlimited`）、`source`（`local`、`device`、`shared`），
 以及已知的 `windows`、`balance` 和 `updatedAt`。时间是 Unix 毫秒。窗口包含类型、已用百分比、时长、
