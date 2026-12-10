@@ -1067,7 +1067,7 @@ function CCAgentSessionContent({
     setRightSidebarAvailable?: (available: boolean) => void;
     setRightSidebarSessionId?: (
       sessionId: string | null,
-      opts?: { initialCollapsed?: boolean; writeInitialCollapsedRecord?: boolean },
+      opts?: { initialCollapsed?: boolean; writeInitialCollapsedRecord?: boolean; subagentsAvailable?: boolean; partnerScope?: boolean },
     ) => void;
     setRightSidebarWorkdir?: (
       workdir: string,
@@ -6427,6 +6427,7 @@ function CCAgentSessionContent({
         subagentsAvailable={session ? (session.agentKind === 'pi' && !session.remoteHostId) || subagentRunsPresent : undefined}
         initialCollapsed={shouldFirstFrameRevealOrcaWorkers ? false : undefined}
         writeInitialCollapsedRecord={shouldFirstFrameRevealOrcaWorkers}
+        partnerScope={Boolean(botChatIdentity)}
         setAvailable={setRightSidebarAvailable}
         setSessionId={setRightSidebarSessionId}
         setWorkdir={setRightSidebarWorkdir}
