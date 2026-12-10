@@ -1161,7 +1161,21 @@ export function installRemoteAgentHost(options: {
       else if (!peer) recordDeviceUsage(controller, sample, 'relay');
     },
     recordOwnerUsage: (controller, sample) => recordDeviceUsage(controller, sample, 'device'),
-    groupRelay,
+    groupRelay: {
+      ...groupRelay,
+      async canSwitchMemberAccount({ member, relay, sessionId, model }) {
+        const self = getSelfDeviceId();
+        if (!self || !member.sameAccount) return false;
+        const reply = await remoteBackgroundInvoke(member.agentDeviceId, SUBSCRIPTION_ACCOUNTS_CHANNEL, [{
+          action: 'session', providerId: 'anthropic', routeProviderId: member.providerId,
+          sessionId: hostSessionIdFor(`${self}\0relay:${relay}`, sessionId), model,
+        }]);
+        const view = reply.ok ? parseSubscriptionSessionAccountView(reply.result, 'anthropic') : null;
+        return view?.state === 'bound' && view.routeProviderId === member.providerId
+          && view.account.blocked === true && view.account.switchAvailable === true
+          && (!view.replacementProviderId || view.replacementProviderId === member.providerId);
+      },
+    },
     generateSharedImage: generateSharedSubscriptionImage,
     sharedImageMemberAllowed: (providerId, member, reshareKey) => {
       const current = readProviderGroup(providerId)?.members.find(candidate => candidate.key === member.memberKey);
