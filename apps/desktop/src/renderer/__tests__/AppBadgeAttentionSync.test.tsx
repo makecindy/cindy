@@ -59,6 +59,7 @@ vi.mock('@/contexts/dataOwnerGeneration', () => ({
     stamp.dataOwnerId === state.owner.dataOwnerId && stamp.ownerGeneration === state.owner.generation,
   isDataOwnerGenerationCurrent: (owner: typeof state.owner) =>
     owner.dataOwnerId === state.owner.dataOwnerId && owner.generation === state.owner.generation,
+  subscribeDataOwnerGeneration: () => () => {},
 }));
 vi.mock('@/lib/sessionStartingStore', () => ({ useStartingSessionIds: () => state.starting }));
 vi.mock('@/lib/sessionBackgroundActivityStore', () => ({
@@ -587,7 +588,7 @@ it('excludes hidden task-created done sessions in inbox mode while preserving aw
   expect(navigation.result.current).toEqual({ tasks: 5, teammates: 0 });
 });
 
-it('excludes hidden IM, teammate, and snoozed inbox tasks from the badge while keeping pinned sessions', () => {
+it('excludes hidden IM, narrowed creator, and snoozed inbox tasks from the badge while keeping default teammate and pinned sessions', () => {
   vi.stubGlobal('electronAPI', { platform: 'darwin', notificationSetAppAttentionCount: state.publish });
   state.sessions = [
     { id: 'ordinary', status: 'active', workingDir: '/repo', projectDir: '/repo', workspaceKind: 'project' },
@@ -626,12 +627,17 @@ it('excludes hidden IM, teammate, and snoozed inbox tasks from the badge while k
   });
 
   render(<AppBadgeAttentionSync />);
-  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 2 }));
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 3 }));
 
   act(() => {
     persistHideIm(false, 'inbox');
   });
-  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 3 }));
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 4 }));
+
+  act(() => {
+    persistCreators(['other-bot'], state.owner.dataOwnerId, 'inbox');
+  });
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 1 }));
 
   act(() => {
     persistCreators('all', state.owner.dataOwnerId, 'inbox');

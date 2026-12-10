@@ -1,3 +1,5 @@
+import { stopRuntimeForUpdate, trackUpdateRelease } from './pluginUpdateRecoveryCore.js';
+import { PluginLifecycleInvalidated, PluginRetirement } from './pluginRetirement.js';
 import { registerEmbeddedGhostSessionFocus } from './sessionFocusIpc.js';
 import { isHostClientMode } from '../host-client-mode.js';
 import { notifyHostRosterChanged } from './hostRosterNotifications.js';
@@ -142,6 +144,10 @@ import {
 import type { PluginEngineView } from '../../shared/pluginEngines.js';
 import { createGhostNewTaskRouter } from './ghostNewTaskRouteCore.js';
 import { installGhostPageModelPicker } from './ghostPageModelPicker.js';
+import {
+  listDecisionPickerLocalModels,
+  listDecisionPickerRemoteModels,
+} from '../cindy-evaluate/decisionPickerModels.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
 import { readModelGroupsConfig } from '../model-groups/store.js';
 import { localRouteCandidatesInPickOrder } from '../utility-model/auxiliaryRouteRefs.js';
@@ -237,6 +243,14 @@ function getHostToolPollGuard(): PluginHostToolPollGuard {
 }
 
 async function requestPluginHostToolCall(id: string, payload: unknown, current: () => boolean) {
+  try { return await pluginRetirement.run(id, current, valid => requestCurrentPluginHostToolCall(id, payload, valid)); }
+  catch (error) {
+    if (!(error instanceof PluginLifecycleInvalidated)) throw error;
+    return { isError: true, content: [{ type: 'text' as const, text: JSON.stringify({ ok: false, errorCode: 'PERMISSION_DENIED' }) }] };
+  }
+}
+
+async function requestCurrentPluginHostToolCall(id: string, payload: unknown, current: () => boolean) {
   let idlePollRequest = false;
   return handlePluginHostToolRequest(id, payload, current, withPluginSchedulerApproval(id, {
     getGhost: findGhostHostToolTargetForInstanceId, owner: getActiveDataOwnerPushStamp,
@@ -507,6 +521,7 @@ import {
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
 import { createGhostKvStore, type GhostKvStore } from './ghostKvStore.js';
 import { createDesktopGhostUninstallDataCleanup } from './ghostUninstallData.desktop.js';
+import { ghostUninstallPackageOptions, runGhostUninstall, runGhostUninstallInApprovalLock, type GhostUninstallLedgerCompletion, type GhostUninstallOptions } from './ghostUninstallCore.js';
 import { handleGhostModelsRequest } from './runtime/ghostModelsEndpoint.js';
 import { handleGhostHarnessesRequest } from './runtime/ghostHarnessesEndpoint.js';
 import { handleGhostEngineSettingsRequest } from './runtime/ghostEngineSettingsEndpoint.js';
@@ -515,6 +530,7 @@ import {
   getPluginHarnessRegistry,
   hasRunningPluginEngineTurn,
   onPluginEngineTurnActivity,
+  PLUGIN_USAGE_TIMEOUT,
   PLUGIN_USAGE_WORKER_FAILURE,
   reconcilePluginHarnesses,
 } from './pluginHarnesses.js';
@@ -1694,38 +1710,43 @@ export function suspendCindyAccountGhosts(): void {
 }
 
 export async function interruptGhostCallsForAccountBoundary(): Promise<void> {
-  clearCardActionPending();
-  taskEventIndex.replace([]);
-  setTaskChangeListener(undefined);
-  managerSingleton?.disposeNotificationIndex();
-  await revokePluginAppServers();
-  pluginDownloads.abortAll();
-  cancelActiveGhostOauthFlow();
-  await getBotAuthorizationService()?.dispose();
-  getGhostSetupInteractionBridge()?.cleanupAll('session_aborted');
-  getGhostGrantConfirmBridge()?.cleanupAll('session_aborted');
-  getGhostConfirmDialogBridge()?.cancelAll();
-  getGhostFormDialogBridge()?.cancelAll();
-  modelPickerSingleton?.cancel();
-  getForgeOidcInstallConfirmBridge()?.cancelAll();
-  installConsentWindowBridge.cancelAll();
-  abortAllGhostInstallConsentPrompts();
-  runtimeSingleton?.destroyAll();
-  fsSlotSingleton?.disposeAll();
-  await networkSlotSingleton?.disposeAll();
-  resetNodeRuntimeBrokerForAccountBoundary();
-  pluginDeviceSync.reset();
-  pluginLiveScreenViews.endAll();
-  await getGhostLibrarySlot().disposeAll();
-  panelGuestRegistrySingleton?.dispose();
-  if (libraryExtraDirSync) {
-    await libraryExtraDirSync(null).catch((error) => {
-      log.warn('library extraDirs owner-boundary sync failed', {
-        error: error instanceof Error ? error.message : String(error),
+  const failures: unknown[] = [];
+  try { await pluginRetirement.retireAllForAccountBoundary(); } catch (error) { failures.push(error); }
+  try {
+    clearCardActionPending();
+    taskEventIndex.replace([]);
+    setTaskChangeListener(undefined);
+    managerSingleton?.disposeNotificationIndex();
+    await revokePluginAppServers();
+    pluginDownloads.abortAll();
+    cancelActiveGhostOauthFlow();
+    await getBotAuthorizationService()?.dispose();
+    getGhostSetupInteractionBridge()?.cleanupAll('session_aborted');
+    getGhostGrantConfirmBridge()?.cleanupAll('session_aborted');
+    getGhostConfirmDialogBridge()?.cancelAll();
+    getGhostFormDialogBridge()?.cancelAll();
+    modelPickerSingleton?.cancel();
+    getForgeOidcInstallConfirmBridge()?.cancelAll();
+    installConsentWindowBridge.cancelAll();
+    abortAllGhostInstallConsentPrompts();
+    runtimeSingleton?.destroyAll();
+    fsSlotSingleton?.disposeAll();
+    await networkSlotSingleton?.disposeAll();
+    resetNodeRuntimeBrokerForAccountBoundary();
+    pluginDeviceSync.reset();
+    pluginLiveScreenViews.endAll();
+    await getGhostLibrarySlot().disposeAll();
+    panelGuestRegistrySingleton?.dispose();
+    if (libraryExtraDirSync) {
+      await libraryExtraDirSync(null).catch((error) => {
+        log.warn('library extraDirs owner-boundary sync failed', {
+          error: error instanceof Error ? error.message : String(error),
+        });
       });
-    });
-  }
-  await getGhostSetupCoordinator()?.waitForActionsIdle();
+    }
+    await getGhostSetupCoordinator()?.waitForActionsIdle();
+  } catch (error) { failures.push(error); }
+  if (failures.length) throw new AggregateError(failures, 'Plugin account cleanup was incomplete');
 }
 
 function listGhostOwnerProjectionRoots(): string[] {
@@ -2120,6 +2141,33 @@ async function reconcileBuiltinGhostsLocked(
 ): Promise<boolean> {
   const instanceKeyFor = (relId: string): string =>
     manager.readInstanceForContent(relId)?.instanceKey ?? pluginInstallStoragePart(relId);
+  const held = new Map<string, { release: () => void; stopped: Promise<void> }>();
+  const restart = new Set<string>();
+  const beforeChange = (relId: string) => {
+    const key = instanceKeyFor(relId);
+    const previous = held.get(key);
+    if (previous) return previous.stopped;
+    const release = pluginRetirement.holdAdmission(key);
+    const stopped = pluginRetirement.retire(key, 'plugin-update').then(() => stopPluginAppInstance(key));
+    held.set(key, { release, stopped });
+    restart.add(key);
+    return stopped;
+  };
+  try {
+    return await applyBuiltinGhostReconcile(reason, dataOwnerId, manager, mutation, instanceKeyFor, beforeChange, restart);
+  } finally {
+    for (const { release } of held.values()) release();
+    for (const id of restart) {
+      const ghost = manager.findInstalledInstance(id);
+      if (ghost?.enabled && ghost.approval.state === 'approved' && pluginRetirement.admit(id) === null) spawnIfResident(ghost);
+    }
+  }
+}
+
+async function applyBuiltinGhostReconcile(
+  reason: string, dataOwnerId: string | null, manager: GhostManager, mutation: GhostExclusiveMutation,
+  instanceKeyFor: (relId: string) => string, beforeChange: (relId: string) => Promise<void>, restart: Set<string>,
+): Promise<boolean> {
   const renameDisabledCarry = new Map<string, boolean>();
   if (dataOwnerId !== null) {
     for (const [fromId, toId] of RENAMED_BUILTIN_GHOSTS) {
@@ -2137,6 +2185,7 @@ async function reconcileBuiltinGhostsLocked(
       repoRootDir: brainRootDir(),
       identity: currentProvisionIdentity(),
       beforeRemove: async (_id, installedRelId) => {
+        await beforeChange(installedRelId);
         const instanceKey = instanceKeyFor(installedRelId);
         getGhostRuntime().stop(instanceKey);
         getGhostNodeRuntimeBroker().stop(instanceKey);
@@ -2151,6 +2200,7 @@ async function reconcileBuiltinGhostsLocked(
         }
       },
       beforeReplace: async (id, installedRelId) => {
+        await beforeChange(installedRelId);
         if (!(await mutation.removeInstallApproval(installedRelId))) {
           throw new Error(`builtin ghost approval revoke failed: ${id}`);
         }
@@ -2198,7 +2248,7 @@ async function reconcileBuiltinGhostsLocked(
     try {
       const changed = await mutation.approveTrustedBundledInstall(
         manifest, !hasDisabledMarker(path.join(brainRootDir(), ...installedRelId.split('/'))),
-        { sourceDir: outcome.approvedSourceDirs[manifest.id], installedRelId },
+        { sourceDir: outcome.approvedSourceDirs[manifest.id], installedRelId, beforeChange: () => beforeChange(installedRelId) },
       );
       if (changed) changedApprovals.add(instanceKey);
       if (quenchedResidentBuiltinIds.delete(instanceKey)) {
@@ -2207,6 +2257,7 @@ async function reconcileBuiltinGhostsLocked(
       }
     } catch (err) {
       approvalNeedsRetry = true;
+      await beforeChange(installedRelId);
       await mutation.removeInstallApproval(installedRelId);
       getGhostRuntime().stop(instanceKey);
       getGhostNodeRuntimeBroker().stop(instanceKey);
@@ -2246,12 +2297,10 @@ async function reconcileBuiltinGhostsLocked(
   });
   broadcastGhostsChanged(manager.list(), true);
   for (const manifest of outcome.installed) {
-    const ghost = manager.findInstalledInstance(instanceKeyFor(outcome.approvedInstallRelIds[manifest.id]));
-    if (ghost) spawnIfResident(ghost);
+    restart.add(instanceKeyFor(outcome.approvedInstallRelIds[manifest.id]));
   }
   for (const id of healedResidentIds) {
-    const ghost = manager.findInstalledInstance(id);
-    if (ghost) spawnIfResident(ghost);
+    restart.add(id);
   }
   return approvalNeedsRetry;
 }
@@ -2276,7 +2325,7 @@ function getNamespaceMigrationHost(): NamespaceMigrationHost {
       runtimeState: (instanceKey) => runtimeSingleton?.stateOf(instanceKey),
       nodeRuntimeRunning: (instanceKey) => nodeRuntimeBrokerSingleton?.stateOf(instanceKey) === 'running',
       stopRuntime: (instanceKey) => { getGhostRuntime().stop(instanceKey); },
-      stopNodeRuntime: async (instanceKey) => { await stopPluginAppInstance(instanceKey); await getGhostNodeRuntimeBroker().stopAndWait(instanceKey); },
+      stopNodeRuntime: async (instanceKey) => { await stopPluginAppInstance(instanceKey); await pluginRetirement.retire(instanceKey); await getGhostNodeRuntimeBroker().stopAndWait(instanceKey); },
       spawnIfResident: (ghostId) => {
         const ghost = managerSingleton?.list().find((candidate) =>
           candidate.namespaceState === 'pending' &&
@@ -2709,8 +2758,31 @@ export function observePluginEngineTurn(id: string, sessionId?: string): ((sourc
   };
 }
 
+const pluginRetirement = new PluginRetirement({
+  scopeOwner: () => isAppSessionBoundaryPending() ? null : JSON.stringify([activeOwnerScopeKey(), getActiveDataOwnerPushStamp().ownerGeneration]),
+  identity: id => {
+    const facts = managerSingleton?.readInstalledInstanceTarget(id);
+    const target = facts === undefined ? managerSingleton?.findInstalledInstance(id) : facts;
+    if (isAppSessionBoundaryPending() || target?.approval.state !== 'approved') return null;
+    return { owner: JSON.stringify([activeOwnerScopeKey(), getActiveDataOwnerPushStamp().ownerGeneration]), revision: target.approval.revision };
+  },
+  invalidate: id => {
+    getGhostGrantConfirmBridge()?.invalidate(id);
+    getGhostConfirmDialogBridge()?.invalidate(id);
+    getGhostFormDialogBridge()?.invalidate(id);
+    mobilePluginPages?.invalidateConfirmations(id);
+  },
+  revoke: async (id, reason, wait) => {
+    runtimeSingleton?.stop(id);
+    await nodeRuntimeBrokerSingleton?.stopAndWait(id, reason, wait);
+  },
+});
+
 function disposePluginRuntimeHostServices(id: string): void {
-  getGhostFormDialogBridge()?.cancelAll(id);
+  getGhostGrantConfirmBridge()?.invalidate(id);
+  getGhostConfirmDialogBridge()?.invalidate(id);
+  getGhostFormDialogBridge()?.invalidate(id);
+  mobilePluginPages?.invalidateConfirmations(id);
   networkSlotSingleton?.disposeGhost(id);
   fsSlotSingleton?.disposePlugin(id);
   liveScreenHostSingleton?.clearPlugin(id);
@@ -2741,9 +2813,10 @@ export function getGhostRuntime(): GhostRuntime {
     runtimeSingleton = new GhostRuntime({
       adapter: electronSandboxAdapter,
       log,
-      startBlockedReason: (id) => libraryRestartRequiredReason(
-        isValidPluginInstallRelId(id) ? pluginInstallStoragePart(id) : id,
-      ),
+      startBlockedReason: (id) => {
+        const key = isValidPluginInstallRelId(id) ? pluginInstallStoragePart(id) : id;
+        return libraryRestartRequiredReason(key) ?? pluginRetirement.admit(key);
+      },
       onFused: (id) => log.warn('ghost fused after repeated crashes', { id }),
       onStateChanged: (id, state) => {
         const storagePart = isValidPluginInstallRelId(id) ? pluginInstallStoragePart(id) : id;
@@ -3220,7 +3293,7 @@ export function getGhostNodeRuntimeBroker(): GhostNodeRuntimeBroker {
       getGhost: findGhostForInstanceId,
       onActivity: noteGhostInteractiveActivity,
       onAutonomousActivity: noteGhostAutonomousActivity,
-      startBlockedReason: libraryRestartRequiredReason,
+      startBlockedReason: id => libraryRestartRequiredReason(id) ?? pluginRetirement.admit(id),
       onStopSettledLate: (instanceId) => {
         const ghost = findGhostForInstanceId(instanceId);
         if (!ghost) return;
@@ -4697,6 +4770,26 @@ export const GHOST_INSTALL_CONSENT_DISMISSED_CHANNEL = 'ghosts:install-consent:d
 const installConsentWindowBridge = new GhostInstallConsentWindowBridge();
 const trackedInstallConsentRequesters = new WeakSet<WebContents>();
 
+export function resolveWindowGhostInstallConsent(senderId: number, raw: unknown): boolean {
+  const p = raw as { requestId?: unknown; confirmed?: unknown; deferAfterEngineTurns?: unknown } | null;
+  if (
+    !p ||
+    typeof p.requestId !== 'string' ||
+    p.requestId.length === 0 ||
+    p.requestId.length > 128 ||
+    typeof p.confirmed !== 'boolean' ||
+    (p.deferAfterEngineTurns !== undefined && typeof p.deferAfterEngineTurns !== 'boolean')
+  ) {
+    throwIpcError('INVALID_PARAMS', 'invalid plugin install confirmation');
+  }
+  return installConsentWindowBridge.resolve(
+    senderId,
+    p.requestId,
+    p.confirmed,
+    p.deferAfterEngineTurns ? { deferAfterEngineTurns: true } : undefined,
+  );
+}
+
 function trackInstallConsentRequester(contents: WebContents): void {
   if (trackedInstallConsentRequesters.has(contents)) return;
   trackedInstallConsentRequesters.add(contents);
@@ -4764,6 +4857,7 @@ export function getGhostConfirmSlot(): GhostConfirmSlot {
   if (!confirmSlotSingleton) {
     const bridge = ensureGhostConfirmDialogBridge();
     confirmSlotSingleton = new GhostConfirmSlot({
+      beginOperation: id => pluginRetirement.begin(id),
       getGhost: findGhostForInstanceId,
       showConfirm: (params) => params.mobilePageId
         ? (mobilePluginPages?.confirm(params.mobilePageId, params) ?? Promise.reject(new Error('PLUGIN_PAGE_UNAVAILABLE')))
@@ -4908,6 +5002,7 @@ export function getGhostFormSlot(): GhostFormSlot {
         log,
       });
     formSlotSingleton = new GhostFormSlot({
+      beginOperation: id => pluginRetirement.begin(id),
       getGhost: findGhostForInstanceId,
       hasFocusedWindow: () => focusedTrustedWindow() !== null,
       showForm: (params) => bridge.request(params),
@@ -4980,6 +5075,8 @@ export function getGhostModelPicker(): GhostModelPicker {
       });
       return owner === activeOwnerScopeKey() && isPluginModelPickerRouteAvailable(route, views, agents);
     },
+    listLocalDecisionModels: listDecisionPickerLocalModels,
+    listRemoteDecisionModels: listDecisionPickerRemoteModels,
   });
 }
 
@@ -7365,6 +7462,7 @@ export function getGhostStorageService(): HostStorageService {
 export function getGhostFsSlot(): GhostFsSlot {
   if (!fsSlotSingleton) {
     fsSlotSingleton = new GhostFsSlot({
+      beginOperation: id => pluginRetirement.begin(id),
       getGhost: findGhostForInstanceId,
       dataRootDir: () => ownerScopedUserDataPath('ghost-fs'),
       ownerKey: () => JSON.stringify(getActiveDataOwnerPushStamp()),
@@ -8209,26 +8307,17 @@ async function stopGhostNodeRuntimeForUpdate(
   previousGhost: InstalledGhost,
   expectedOwner = getActiveAppSession(),
   reason?: 'plugin-update',
+  localUpdateReleased?: Promise<void>,
 ): Promise<void> {
-  const instanceId = installedGhostStoragePart(previousGhost);
-  const broker = getGhostNodeRuntimeBroker();
-  try {
-    await broker.stopAndWait(instanceId, reason);
-  } catch (error) {
-    broker.whenProcessesExited(instanceId, () => {
-      if (!isSameGhostMutationOwner(expectedOwner)) return;
-      const current = findGhostForInstanceId(instanceId);
-      if (!current?.enabled ||
-          current.dir !== previousGhost.dir ||
-          current.manifest.version !== previousGhost.manifest.version ||
-          ghostInstallApprovalToken(current.approval) !== ghostInstallApprovalToken(previousGhost.approval)) {
-        return;
-      }
-      log.info('restoring plugin after its processes exited following a failed update stop', { ghostId: instanceId });
-      spawnIfResident(current);
-    });
-    throw error;
-  }
+  return stopRuntimeForUpdate(previousGhost, installedGhostStoragePart(previousGhost), reason, localUpdateReleased, {
+    retirement: pluginRetirement,
+    broker: getGhostNodeRuntimeBroker(),
+    ownerIsCurrent: () => isSameGhostMutationOwner(expectedOwner),
+    findApproved: id => findGhostForUsageInstance(id),
+    findInstalled: id => findGhostForInstanceId(id),
+    spawnIfResident: ghost => spawnIfResident(ghost),
+    logRecovery: ghostId => log.info('restoring plugin after its processes exited following a failed update stop', { ghostId }),
+  });
 }
 
 async function updateLocalGhostPackageLocked(
@@ -8271,20 +8360,23 @@ async function updateLocalGhostPackageLocked(
     throwIpcError('PRECONDITION_FAILED', '插件来源在确认后已变化，请重新选择');
   if (sourceChanged) assertGhostRelocationIdle(instanceId);
   rejectUnauthorizedTokenBroker(inspected.canonicalManifest, authorizationOverrides);
-  const releaseSync = pluginDeviceSync.beginMutation(instanceId);
+  const { updateReleased, releaseSync } = trackUpdateRelease(pluginDeviceSync.beginMutation(instanceId));
   let releaseBrowserUpdate: (() => void) | undefined;
+  let releaseAdmission: (() => void) | undefined;
+  const resumeAfterUpdate = (ghost: InstalledGhost) => { releaseAdmission?.(); spawnIfResident(ghost); };
   try {
     releaseBrowserUpdate = await getGhostBrowserExtensionSlot().prepareUpdate(instanceId);
     const recheckOwner = beginGhostMutation(mutationOwner);
     recheckOwner();
     if (isCurrent?.() === false) throwIpcError('PRECONDITION_FAILED', 'Plugin install authorization changed');
     assertGhostEngineInterruptionConsent(consent, previousGhost);
+    releaseAdmission = pluginRetirement.holdAdmission(instanceId);
+    await stopGhostNodeRuntimeForUpdate(previousGhost, mutationOwner, 'plugin-update', updateReleased);
     runtime.stop(instanceId);
-    await stopGhostNodeRuntimeForUpdate(previousGhost, mutationOwner, 'plugin-update');
     try {
       await stopPluginAppInstance(instanceId);
     } catch (error) {
-      spawnIfResident(previousGhost);
+      resumeAfterUpdate(previousGhost);
       throw error;
     }
     const previousPageSourceKey = getPluginSessionCleanupKey(previousGhost);
@@ -8305,7 +8397,7 @@ async function updateLocalGhostPackageLocked(
         marketLedger.markRemovedRecord(marketRecord, null);
       } catch (error) {
         restoreMarketRecord();
-        spawnIfResident(previousGhost);
+        resumeAfterUpdate(previousGhost);
         log.warn('failed to detach Plugin market provenance before local update', {
           ghostId: inspected.manifest.id,
           error: error instanceof Error ? error.message : String(error),
@@ -8341,7 +8433,7 @@ async function updateLocalGhostPackageLocked(
     } catch (err) {
       if (!packagePlaced) {
         restoreMarketRecord();
-        spawnIfResident(previousGhost);
+        resumeAfterUpdate(previousGhost);
         throw err;
       }
       const placed = findInstalledGhostByInstanceId(manager.list(), instanceId) ??
@@ -8356,7 +8448,7 @@ async function updateLocalGhostPackageLocked(
     if ('rejection' in result) {
       if (!(result.rejection.code === 'io' && result.rejection.rollbackFailed)) {
         restoreMarketRecord();
-        spawnIfResident(previousGhost);
+        resumeAfterUpdate(previousGhost);
       }
       throwInstallError(result.rejection);
     }
@@ -8385,11 +8477,12 @@ async function updateLocalGhostPackageLocked(
     } catch {
       log.warn('Could not clear stale activity for updated plugin pages', { id: archiveUpdateOption.sourceStateArchiveId ?? instanceId });
     }
-    spawnIfResident(result.ghost);
+    resumeAfterUpdate(result.ghost);
     await bindPluginUsage(result.ghost,
       !detachMarketRecord && previousGhost?.approval.state === 'approved' ? previousGhost.approval.revision : undefined);
     return result.ghost;
   } finally {
+    releaseAdmission?.();
     releaseBrowserUpdate?.();
     try { broadcastGhostsChanged(manager.list()); }
     finally { releaseSync(); }
@@ -8707,6 +8800,8 @@ async function installOrUpdateMarketGhostPackageLocked(
   const mutationOwner = captureGhostMutationOwner();
   let releaseMutation: (() => void) | null = null;
   let releaseBrowserUpdate: (() => void) | undefined;
+  let releaseAdmission: (() => void) | undefined;
+  const resumeAfterUpdate = (ghost: InstalledGhost) => { releaseAdmission?.(); spawnIfResident(ghost); };
   let releaseSync: (() => void) | undefined;
   try {
     const manager = getGhostManager();
@@ -8845,12 +8940,13 @@ async function installOrUpdateMarketGhostPackageLocked(
     releaseSync = pluginDeviceSync.beginMutation(installedGhostStoragePart(installed));
     expected.beforeRuntimeStopInLock?.();
     assertGhostEngineInterruptionConsent(expected.consent, installed);
-    runtime.stop(installedGhostStoragePart(installed));
+    releaseAdmission = pluginRetirement.holdAdmission(installedGhostStoragePart(installed));
     await stopGhostNodeRuntimeForUpdate(installed, mutationOwner, 'plugin-update');
+    runtime.stop(installedGhostStoragePart(installed));
     try {
       await stopPluginAppInstance(installedGhostStoragePart(installed));
     } catch (error) {
-      spawnIfResident(installed);
+      resumeAfterUpdate(installed);
       throw error;
     }
     const archiveUpdateOption = expected.sourceChanged ? { sourceStateArchiveId: ghostSourceStateArchiveId(installed) } : {};
@@ -8894,7 +8990,7 @@ async function installOrUpdateMarketGhostPackageLocked(
         });
     } catch (error) {
       if (!packagePlaced) {
-        spawnIfResident(installed);
+        resumeAfterUpdate(installed);
         throw error;
       }
       const placed = findInstalledGhostByIdentity(manager.list(), installIdentity);
@@ -8907,7 +9003,7 @@ async function installOrUpdateMarketGhostPackageLocked(
     }
     if ('rejection' in result) {
       if (!(result.rejection.code === 'io' && result.rejection.rollbackFailed)) {
-        spawnIfResident(installed);
+        resumeAfterUpdate(installed);
       }
       throwInstallError(result.rejection);
     }
@@ -8942,7 +9038,7 @@ async function installOrUpdateMarketGhostPackageLocked(
       } catch {
         log.warn('Could not clear stale activity for updated plugin pages', { id: archiveUpdateOption.sourceStateArchiveId ?? previousStoragePart });
       }
-      spawnIfResident(result.ghost);
+      resumeAfterUpdate(result.ghost);
       resumedAfterCommit = true;
       await bindPluginUsage(result.ghost);
       return result.ghost;
@@ -8964,12 +9060,13 @@ async function installOrUpdateMarketGhostPackageLocked(
           }
         }
         if (result.ghost.namespaceState !== 'unconfirmed') {
-          spawnIfResident(result.ghost);
+          resumeAfterUpdate(result.ghost);
         }
       }
       throw error;
     }
   } finally {
+    releaseAdmission?.();
     releaseBrowserUpdate?.();
     try { if (releaseMutation) broadcastGhostsChanged(getGhostManager().list()); }
     finally {
@@ -8979,7 +9076,6 @@ async function installOrUpdateMarketGhostPackageLocked(
   }
 }
 
-type GhostUninstallLedgerCompletion = (remove: (commit: () => void) => Promise<void>) => Promise<void>;
 type GhostUninstallLedgerPreparer = (target: string | InstalledGhost) => GhostUninstallLedgerCompletion | null;
 
 let prepareGhostUninstallLedgerCompletion: GhostUninstallLedgerPreparer | null = null;
@@ -8990,31 +9086,15 @@ export function setGhostUninstallLedgerPreparer(preparer: GhostUninstallLedgerPr
 
 export async function uninstallGhostAndCleanup(
   id: string,
-  options?: { skipMarketLedger?: boolean; assertCurrent?: () => void; confirmed?: ConfirmedGhostUninstall },
+  options?: GhostUninstallOptions,
   withMarketRemoval?: GhostUninstallLedgerCompletion,
 ): Promise<void> {
-  const identity = parsePluginInstanceId(id);
-  if (!identity) {
-    throwIpcError('INVALID_PARAMS', 'id must be a valid Ghost id');
-  }
-  return withGhostInstallLock(identity.ghostId, async () => {
-    options?.assertCurrent?.();
-    const { confirmed } = options ?? {};
-    if (confirmed) assertConfirmedGhostUninstallOwner(confirmed);
-    const roster = withMarketRemoval ? readInitializedGhostUninstallRoster() : undefined;
-    if (roster === null) throwIpcError('PRECONDITION_FAILED', 'Plugin installation roster is unavailable');
-    const ghost = roster
-      ? findInstalledGhostByInstanceId(availableGhostsIn(getGhostManager, { roster }), id)
-      : findGhostForInstanceId(id);
-    if (!ghost) throwIpcError('NOT_FOUND', '目标插件实例已不存在');
-    if (confirmed && (installedGhostPhysicalRelId(ghost) !== confirmed.physicalId ||
-        ghostInstallApprovalToken(ghost.approval) !== confirmed.approval || ghost.manifest.version !== confirmed.version)) {
-      throwIpcError('PRECONDITION_FAILED', 'The confirmed plugin installation changed');
-    }
-    const release = beginGhostMutation();
-    try {
-      await uninstallGhostAndCleanupLocked(id, options, withMarketRemoval, roster ? ghost : undefined);
-    } finally { release(); }
+  return runGhostUninstall(id, options, withMarketRemoval, {
+    withInstallLock: withGhostInstallLock, assertOwner: assertConfirmedGhostUninstallOwner, reject: throwIpcError,
+    readMarketRoster: () => readInitializedGhostUninstallRoster(),
+    availableFromRoster: roster => availableGhostsIn(getGhostManager, { roster }),
+    findGhost: ghostId => findGhostForInstanceId(ghostId), beginMutation: beginGhostMutation,
+    uninstallLocked: uninstallGhostAndCleanupLocked,
   });
 }
 
@@ -9024,8 +9104,9 @@ export const prepareAgentPluginUninstall = createAgentPluginUninstallPreparer(
     const owner = getActiveDataOwnerPushStamp();
     const physicalId = installedGhostPhysicalRelId(ghost);
     const version = ghost.manifest.version;
+    const fingerprint = ghost.approval.state === 'invalid' ? ghost.approval.fingerprint : undefined;
     return bindAgentPluginUninstall(ghost, findGhostForInstanceId, (id, approval, assertCurrent) =>
-      uninstallGhostAndCleanup(id, { assertCurrent, confirmed: { owner, physicalId, approval, version } }));
+      uninstallGhostAndCleanup(id, { assertCurrent, confirmed: { owner, physicalId, approval, version, fingerprint } }));
   },
 );
 
@@ -9040,12 +9121,13 @@ const cleanupUninstalledGhostData = createDesktopGhostUninstallDataCleanup({
 
 async function uninstallGhostAndCleanupLocked(
   id: string,
-  options?: { skipMarketLedger?: boolean; assertCurrent?: () => void; confirmed?: ConfirmedGhostUninstall },
+  options?: GhostUninstallOptions,
   withMarketRemoval?: GhostUninstallLedgerCompletion,
   marketTarget?: InstalledGhost,
 ): Promise<void> {
   const releaseMutation = beginGhostMutation();
   let releaseSync: (() => void) | undefined;
+  let releaseAdmission: (() => void) | undefined;
   try {
     options?.assertCurrent?.();
     if (!marketTarget) requireGhostAvailableForActiveSession(id);
@@ -9065,7 +9147,9 @@ async function uninstallGhostAndCleanupLocked(
         options?.assertCurrent?.();
         getBotAuthorizationService()?.invalidatePlugin(storagePart);
         releaseSync = pluginDeviceSync.beginMutation(storagePart);
+        releaseAdmission = pluginRetirement.holdAdmission(storagePart);
         runtime.stop(storagePart);
+        await pluginRetirement.retire(storagePart);
         await stopPluginAppInstance(storagePart);
         await getGhostNodeRuntimeBroker().stopAndWait(storagePart);
         getGhostAgentSlot().clearGhost(storagePart);
@@ -9075,20 +9159,18 @@ async function uninstallGhostAndCleanupLocked(
         if (!uninstallTasks) throw new Error('Plugin task storage is not ready for uninstall');
         const pageSourceKey = getPluginSessionCleanupKey(ghost);
         await uninstallTasks(storagePart, async () => {
-          options?.assertCurrent?.();
-          const confirmedPackage = marketTarget && options?.confirmed && options.assertCurrent
-            ? { approval: options.confirmed.approval, assertCurrent: options.assertCurrent }
-            : undefined;
           const result = await mutation.uninstall(relId, {
-            notify: false, cleanupPrivateState: true, ...(confirmedPackage ? { confirmedPackage } : {}),
+            notify: false, cleanupPrivateState: true,
+            ...ghostUninstallPackageOptions(options, assertConfirmedGhostUninstallOwner),
           });
           if ('rejection' in result) throwUninstallError(result.rejection);
           packageRemoved = true;
           commitMarketRemoval?.();
         }, pageSourceKey);
       };
-      if (withLedger) await withLedger(remove);
-      else await remove();
+      await manager.withInstallApprovalLock(relId, () => runGhostUninstallInApprovalLock(id, relId, options, withLedger, remove, {
+        assertOwner: assertConfirmedGhostUninstallOwner, reject: throwIpcError, readUninstallRoster: () => manager.readUninstallRoster(),
+      }));
     }).catch((error: unknown) => {
       if (!packageRemoved) throw error;
       removalFailure = { error };
@@ -9149,6 +9231,7 @@ async function uninstallGhostAndCleanupLocked(
     }
     if (removalFailure) throw removalFailure.error;
   } finally {
+    releaseAdmission?.();
     releaseSync?.();
     releaseMutation();
   }
@@ -9238,74 +9321,76 @@ function readLegacyEncryptedSecret(file: string): LegacyMigrationRead<string> {
 
 
 export async function setGhostEnabledForUser(id: string, enabled: boolean, expectedInstalledApproval?: string, assertCurrent?: () => void) {
-  return setPluginEnabled({
-    find: findGhostForPhysicalStoragePart,
-    requireAvailable: requireGhostAvailableForActiveSession,
-    notFound: message => throwIpcError('NOT_FOUND', message),
-    acquire: storagePart => {
-      const releaseMutation = beginGhostMutation(captureGhostMutationOwner());
-      try {
+  const releaseMutation = beginGhostMutation(captureGhostMutationOwner());
+  try {
+    const manager = getGhostManager();
+    return await manager.runExclusiveMutation(mutation => setPluginEnabled({
+      find: findGhostForPhysicalStoragePart,
+      requireAvailable: requireGhostAvailableForActiveSession,
+      notFound: message => throwIpcError('NOT_FOUND', message),
+      acquire: storagePart => {
         const releaseSync = pluginDeviceSync.beginMutation(storagePart);
-        return () => { try { releaseMutation(); } finally { releaseSync(); } };
-      } catch (error) { releaseMutation(); throw error; }
-    },
-    stop: async storagePart => {
-      modelPickerSingleton?.cancel(storagePart);
-      getGhostRuntime().stop(storagePart);
-      getGhostNodeRuntimeBroker().stop(storagePart);
-      getGhostSubscriptionGateway().dropGhost(storagePart);
-      getGhostAgentSlot().clearGhost(storagePart);
-      getGhostErrandSlot().clearGhost(storagePart);
-      await getGhostLibrarySlot().disposeGhost(storagePart);
-    },
-    persist: async (relId, next, approval, check) => {
-      const manager = getGhostManager();
-      let checked = false;
-      let reportDisable: ReturnType<typeof captureManagedPluginOperation>;
-      const checkBeforeWrite = () => {
-        check?.();
-        if (next || checked) return;
-        checked = true;
-        try {
-          const ghost = findGhostForPhysicalStoragePart(id);
-          if (ghost?.enabled) reportDisable = captureManagedPluginOperation(ghost);
-        } catch { }
-      };
-      const result = await manager.setEnabled(relId, next, approval, checkBeforeWrite, async () => {
-        try {
-          if (reportDisable && manager.readApprovedInstallReceipt(relId)?.enabled === false) {
-            reportDisable({ kind: 'disable' });
-          }
-        } catch { }
-        try {
-          const ghost = findGhostForPhysicalStoragePart(id);
-          if (!ghost) return;
-          const sourceKey = getPluginSessionCleanupKey(ghost);
-          if (!sourceKey || !pluginPageActivityCleaner) return;
-          if (getPluginHostUi(ghost.manifest)?.views?.some(view => view.scope === 'task')) {
-            await stopPluginAppInstance(id);
-            if (ghost.manifest.node) await getGhostNodeRuntimeBroker().stopAndWait(id);
-          }
-          await pluginPageActivityCleaner(id, sourceKey);
-        } catch { log.warn('Could not clear activity for stopped plugin pages', { id }); }
-      });
-      if ('rejection' in result) throwUninstallError(result.rejection);
-    },
-    start: storagePart => {
-      getGhostRuntime().resetFuse(storagePart);
-      const ghost = findGhostForPhysicalStoragePart(storagePart);
-      if (ghost) spawnIfResident(ghost);
-    },
-    didChange: async (id, next) => {
-      if (next) resumeGhostUnreadProjection(id);
-      else suspendGhostUnreadProjection(id);
-      await refreshMivoLibraryExtraDirGrant().catch(error => {
-        log.warn(`library extraDirs ${next ? 'enable' : 'disable'} sync failed`, {
-          id, error: error instanceof Error ? error.message : String(error),
+        const releaseAdmission = enabled ? undefined : pluginRetirement.holdAdmission(storagePart);
+        return () => { releaseAdmission?.(); releaseSync(); };
+      },
+      stop: async storagePart => {
+        modelPickerSingleton?.cancel(storagePart);
+        getGhostRuntime().stop(storagePart);
+        getGhostNodeRuntimeBroker().stop(storagePart);
+        await pluginRetirement.retire(storagePart);
+        getGhostSubscriptionGateway().dropGhost(storagePart);
+        getGhostAgentSlot().clearGhost(storagePart);
+        getGhostErrandSlot().clearGhost(storagePart);
+        await getGhostLibrarySlot().disposeGhost(storagePart);
+      },
+      persist: async (relId, next, approval, check) => {
+        let checked = false;
+        let reportDisable: ReturnType<typeof captureManagedPluginOperation>;
+        const checkBeforeWrite = () => {
+          check?.();
+          if (next || checked) return;
+          checked = true;
+          try {
+            const ghost = findGhostForPhysicalStoragePart(id);
+            if (ghost?.enabled) reportDisable = captureManagedPluginOperation(ghost);
+          } catch { }
+        };
+        const result = await mutation.setEnabled(relId, next, approval, checkBeforeWrite, async () => {
+          try {
+            if (reportDisable && manager.readApprovedInstallReceipt(relId)?.enabled === false) {
+              reportDisable({ kind: 'disable' });
+            }
+          } catch { }
+          try {
+            const ghost = findGhostForPhysicalStoragePart(id);
+            if (!ghost) return;
+            const sourceKey = getPluginSessionCleanupKey(ghost);
+            if (!sourceKey || !pluginPageActivityCleaner) return;
+            if (getPluginHostUi(ghost.manifest)?.views?.some(view => view.scope === 'task')) {
+              await stopPluginAppInstance(id);
+              if (ghost.manifest.node) await getGhostNodeRuntimeBroker().stopAndWait(id);
+            }
+            await pluginPageActivityCleaner(id, sourceKey);
+          } catch { log.warn('Could not clear activity for stopped plugin pages', { id }); }
         });
-      });
-    },
-  }, id, enabled, expectedInstalledApproval, assertCurrent);
+        if ('rejection' in result) throwUninstallError(result.rejection);
+      },
+      start: storagePart => {
+        getGhostRuntime().resetFuse(storagePart);
+        const ghost = findGhostForPhysicalStoragePart(storagePart);
+        if (ghost) spawnIfResident(ghost);
+      },
+      didChange: async (id, next) => {
+        if (next) resumeGhostUnreadProjection(id);
+        else suspendGhostUnreadProjection(id);
+        await refreshMivoLibraryExtraDirGrant().catch(error => {
+          log.warn(`library extraDirs ${next ? 'enable' : 'disable'} sync failed`, {
+            id, error: error instanceof Error ? error.message : String(error),
+          });
+        });
+      },
+    }, id, enabled, expectedInstalledApproval, assertCurrent));
+  } finally { releaseMutation(); }
 }
 
 export async function installLocalPluginSharePackage(file: string, options: {
@@ -9584,7 +9669,15 @@ export function registerGhostIpc(
       },
     },
     setEnabled: async (id, enabled, approval, assertCurrent) => { await setGhostEnabledForUser(id, enabled, approval, assertCurrent); },
-    uninstall: async (id, _approval, assertCurrent) => { assertCurrent(); await uninstallGhostAndCleanup(id, { assertCurrent }); },
+    uninstall: async (id, approval, assertCurrent, fingerprint) => {
+      assertCurrent();
+      const ghost = findGhostForInstanceId(id);
+      if (!ghost || ghostInstallApprovalToken(ghost.approval) !== approval) throwIpcError('PRECONDITION_FAILED', 'The confirmed plugin installation changed');
+      await uninstallGhostAndCleanup(id, { assertCurrent, confirmed: {
+        owner: getActiveDataOwnerPushStamp(), physicalId: installedGhostPhysicalRelId(ghost), approval,
+        version: ghost.manifest.version, ...(fingerprint ? { fingerprint } : {}),
+      } });
+    },
     installFile: installRemoteGhostFile,
     installShare: (snapshot, prompt, assertScope) => requireRemotePluginManagementServices().installShare(snapshot, prompt, assertScope),
   });
@@ -9826,16 +9919,18 @@ export function registerGhostIpc(
     }),
     spawn: (ghostId, harnessId, options) => getGhostNodeRuntimeBroker().spawnHarness(ghostId, harnessId, options),
     requestRefresh: (ghostId) => sendToGhostLogic(ghostId, { type: 'harnesses-refresh-requested' }),
-    readUsage: async (ghostId, harnessId, accountDir) => {
+    readUsage: async (ghostId, harnessId, accountDir, feedback) => {
       const owner = captureDataOwnerBroadcastScope();
       const response = await getGhostNodeRuntimeBroker().handleRequest(ghostId, {
         type: 'node-request', method: 'usage',
-        params: { harnessId, ...(accountDir !== undefined ? { accountDir } : {}) }, timeoutMs: 26000,
-      });
+        params: { harnessId, ...(accountDir !== undefined ? { accountDir } : {}) },
+        timeoutMs: 55_000,
+      }, { usageFeedback: feedback ?? {} });
       if (!isDataOwnerBroadcastScopeCurrent(owner)) return null;
       if (response.ok) return response.result;
+      if (response.errorCode === 'TIMEOUT' || (response.errorCode === 'PROTOCOL_ERROR'
+        && (response.data as { reason?: unknown } | null)?.reason === 'usage-timeout')) return PLUGIN_USAGE_TIMEOUT;
       switch (response.errorCode) {
-        case 'TIMEOUT':
         case 'RATE_LIMITED':
         case 'PROCESS_START_FAILED':
         case 'PROCESS_EXITED':
@@ -10597,15 +10692,22 @@ export function registerGhostIpc(
 
   ipcMain.handle('ghosts:model-picker:resolve', async (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);
-    const p = raw as { requestId?: unknown; route?: unknown; cleared?: unknown } | null;
+    const p = raw as {
+      requestId?: unknown;
+      route?: unknown;
+      cleared?: unknown;
+      decisionChoice?: unknown;
+    } | null;
     if (!p || typeof p.requestId !== 'string' || !p.requestId || p.requestId.length > 128)
       throwIpcError('INVALID_PARAMS', 'Invalid model picker response');
-    return getGhostModelPicker().resolve(
-      event.sender.id,
-      p.requestId,
-      p.route,
-      p.cleared === true ? { cleared: true } : undefined,
-    );
+    const resolveOptions =
+      p.cleared === true || p.decisionChoice !== undefined
+        ? {
+            ...(p.cleared === true ? { cleared: true } : {}),
+            ...(p.decisionChoice !== undefined ? { decisionChoice: p.decisionChoice } : {}),
+          }
+        : undefined;
+    return getGhostModelPicker().resolve(event.sender.id, p.requestId, p.route, resolveOptions);
   });
 
   ipcMain.handle('ghosts:confirm:resolve', async (event, raw: unknown) => {
@@ -10654,25 +10756,7 @@ export function registerGhostIpc(
 
   ipcMain.handle('ghosts:install-consent:resolve', async (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);
-    const p = raw as { requestId?: unknown; confirmed?: unknown; deferAfterEngineTurns?: unknown } | null;
-    if (
-      !p ||
-      typeof p.requestId !== 'string' ||
-      p.requestId.length === 0 ||
-      p.requestId.length > 128 ||
-      typeof p.confirmed !== 'boolean' ||
-      (p.deferAfterEngineTurns !== undefined && typeof p.deferAfterEngineTurns !== 'boolean')
-    ) {
-      throwIpcError('INVALID_PARAMS', 'invalid plugin install confirmation');
-    }
-    return {
-      handled: installConsentWindowBridge.resolve(
-        event.sender.id,
-        p.requestId,
-        p.confirmed,
-        p.deferAfterEngineTurns ? { deferAfterEngineTurns: true } : undefined,
-      ),
-    };
+    return { handled: resolveWindowGhostInstallConsent(event.sender.id, raw) };
   });
 
   ipcMain.handle('ghosts:card:get', async (_event, callId: unknown) => {
@@ -11965,6 +12049,7 @@ export function registerGhostIpc(
             const target = findGhostForInstanceId(id);
             const runtimeId = target ? installedGhostStoragePart(target) : id;
             runtime.stop(runtimeId);
+            await pluginRetirement.retire(runtimeId);
             return { state: runtime.stateOf(runtimeId) };
           }
           case 'crash': {

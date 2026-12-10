@@ -1,3 +1,4 @@
+import { PLUGIN_RETIREMENT_TIMEOUT_MS } from './cindy-brain/pluginRetirement.js';
 import { createOrcaMemberRefresh, deliverOrcaMemberRead } from './orcaMemberReadCore.js';
 import { deliverPluginRead, isAccountScopedPluginRead } from './plugin-usage/historyDelivery.js';
 import { runHostSkillhubUninstallRequest, runNativeSkillUninstall } from './skillhub/nativeTrash.js';
@@ -676,7 +677,7 @@ import {
   installWindowResponsivenessDiagnostics,
 } from './powerWakeDiagnostics';
 import { onPowerMonitorEvent } from './powerMonitorHub.js';
-import { installSleepAware } from './sleepAware.js';
+import { installSleepAware, resolveSleepAwareMode, subscribeSleepState } from './sleepAware.js';
 import {
   broadcastVoiceInputPowerState,
   installVoiceInputPowerRelease,
@@ -791,7 +792,12 @@ import {
 import * as usageReporting from './product-token-usage/reporting.js';
 import { initAnalyticsSettingsService, noteAuthColdStartState, onAnalyticsPermissionChange } from './analyticsSettingsService';
 import { initCrashDiagnosisService } from './crash-diagnosis';
-import { initLogUploadService, scheduleStartupBackfill } from './log-upload';
+import {
+  initLogUploadService,
+  initStructuredDiagnosticsService,
+  noteStructuredDiagnosticsAuthSettled,
+  scheduleStartupBackfill,
+} from './log-upload';
 import { initPerformanceTraceService } from './performance-trace';
 import { createOpenLogsMenuItem, openLogsDirectory, openSubagentRunsDirectory } from './logSupport';
 import { sidebarWindowExpansion } from './sidebarWindowExpansion';
@@ -849,6 +855,8 @@ import {
 } from './remote-daemon-bridge/index.desktop.js';
 import { createViewerUpgradeResumeAttempt } from './remote-daemon-bridge/viewerUpgradeResume.js';
 import { configureSharedImageAccess } from './cindy-media/sharedImageCatalog.js';
+import { configureRemoteDecisionsAccess } from './cindy-evaluate/remoteDecisions.js';
+import { listWorkerAgentLocations } from './maker-ipc/workerAgentLocations.js';
 import { closeSharedTasksBeforeLogout } from './device-link/sharedTaskRuntime.js';
 import { closeSharedTasksBeforeAccountHandover } from './device-link/sharedTaskAccountBoundary.js';
 import { registerSharedTaskIpc } from './device-link/sharedTaskIpc.js';
@@ -1064,6 +1072,7 @@ import {
   reconcileScheduledNetworkRecoveryWaits,
   snapshotPendingAutoResumesForQuit,
   notifyNetworkRecoveryConnectivityChange,
+  notifyNetworkRecoverySleepHeld,
   notifyNetworkRecoveryRemoteDeviceOnline,
   runStartupInterruptedAutoResumeForActiveOwner,
   cancelStartupInterruptedAutoResume,
@@ -1370,6 +1379,7 @@ import {
 } from '../shared/windowBehavior.js';
 import { getDesktopCommandRegistry, registerBuiltinDesktopCommands } from './commands/index.js';
 import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands.js';
+import { registerAtContextListIpc } from './maker-ipc/atContextListIpc.js';
 import { registerChatDisplayCacheIpc } from './maker-ipc/chatDisplayCacheIpc.js';
 import { registerClientDesktopCommands } from './commands/clientIpc.js';
 import { registerRemoteCmdIpc } from './commands/remoteCmdIpc.js';
@@ -1476,6 +1486,7 @@ import {
   pluginLiveScreenViews,
   openFileWithPluginFileOpener,
   peekLivePluginHarnessPids,
+  resolveWindowGhostInstallConsent,
 } from './cindy-brain/index.js';
 import { createCodexImageAuthAcquirer, setCodexImageAuthBinding } from './cindy-brain/codexImageAuthBinding.js';
 import { configureMailAttachmentHost } from './cindy-brain/mailAttachmentUpload.js';
@@ -1729,6 +1740,7 @@ function installHostClientMode(): boolean {
     readOwnerStamp: () => isAppSessionBoundaryPending() ? null : projectWindowOwnerStamp(),
     relaunchActivity: relaunchActivityPolicy,
     deferChannels: negotiatedChannels,
+    resolveLocalPluginInstallConsent: resolveWindowGhostInstallConsent,
     authorizePluginApproval: (event, channel, args) => {
       if (!isTrustedAppRendererEvent(event)) return false;
       if (channel === 'ghosts:request-task-approval') return true;
@@ -1804,23 +1816,24 @@ function installHostClientMode(): boolean {
     },
     proxy: ipcProxy,
     async invoke(event, entry, args, document) {
-      if (entry.channel === 'ghosts:handoff-folder') {
-        if (!isGhostInstanceId(args[0])) throwIpcError('INVALID_PARAMS', '非法插件 id');
-        return handoffFolders.folder(event.sender, args[0], args[1], args[2] === true,
-          (key, identity) => ipcProxy.invoke(entry, [args[0], key, identity], document));
-      }
       if (isAccountScopedPluginRead(entry.channel)) {
         return deliverPluginRead(document.signal, () =>
           isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending ? null : projectWindowOwnerStamp(),
         () => ipcProxy.invoke(entry, args, document));
+      }
+      if (entry.channel === 'ghosts:handoff-folder') {
+        if (!isGhostInstanceId(args[0])) throwIpcError('INVALID_PARAMS', '非法插件 id');
+        return handoffFolders.folder(event.sender, args[0], args[1], args[2] === true,
+          (key, identity) => ipcProxy.invoke(entry, [args[0], key, identity], document));
       }
       if (entry.channel === SET_PINNED_CARD_SUMMARIES_CHANNEL) {
         pinnedCardMode.remember(args[0]);
         return ipcProxy.invoke(entry, args, document);
       }
       if (entry.channel === 'local-db:orca-workflows:get-by-worker-session'
+        || entry.channel === 'local-db:orca-workflows:get-by-lead'
         || entry.channel === 'local-db:orca-workflows:list-workers-by-lead' || entry.channel === 'local-db:orca-workflows:list-workers-by-leads') {
-        if (entry.channel !== 'local-db:orca-workflows:get-by-worker-session') {
+        if (entry.channel === 'local-db:orca-workflows:list-workers-by-lead' || entry.channel === 'local-db:orca-workflows:list-workers-by-leads') {
           const { sender } = event;
           memberRefresh.observeListRead(args[0], document.signal, (leads, owner) => {
             if (!sender.isDestroyed() && isTrustedAppRendererWindow(BrowserWindow.fromWebContents(sender))) {
@@ -2100,6 +2113,7 @@ function installHostClientMode(): boolean {
       if (!win.isDestroyed()) win.webContents.send(channel, ...args);
     }
   };
+  let connectedInstance = delegation.instanceId;
   let hostConnectionState: HostConnectionState | null = null;
   const refreshWindowBindings = (disconnected = false) => {
     for (const win of BrowserWindow.getAllWindows()) {
@@ -2154,6 +2168,7 @@ function installHostClientMode(): boolean {
       const finishRosterAttach = rosterSync.beginAttach(eventClient, signal);
       const auth = await eventClient.request('/api/auth/state', null, signal) as authManager.AuthState;
       if (!signal.aborted) {
+        connectedInstance = instanceId;
         const ownerWillChange = !matchesHostIpcOwnerStamp(auth, projectWindowOwnerStamp());
         await applyHostAuthStateImpl(auth);
         if (signal.aborted) return;
@@ -2175,8 +2190,8 @@ function installHostClientMode(): boolean {
       }
       const wasConnected = hostConnectionState?.status === 'connected';
       const recovered = state.recovery > (hostConnectionState?.recovery ?? 0);
-      hostConnectionState = state;
-      sendToAllWindows('host-client:connection', state);
+      hostConnectionState = { ...state, instanceId: connectedInstance };
+      sendToAllWindows('host-client:connection', hostConnectionState);
       if (state.status === 'connected' && recovered && state.reason !== 'initial' && !isAppSessionBoundaryPending()) {
         hostTerminalClient.recover();
       }
@@ -2364,6 +2379,10 @@ function installHostClientMode(): boolean {
         .catch(() => console.warn('[host-platform] owner transition unavailable'));
     },
     broadcast: (payload) => {
+      if (payload && typeof payload === 'object' && 'type' in payload && payload.type === 'error' && 'ownerStamp' in payload) {
+        sendStampedSessionEvent(MAKER_PUSH.EVENT, payload, payload.ownerStamp);
+        return;
+      }
       sendToAllWindows(MAKER_PUSH.EVENT, payload);
     },
     onSettingsChanged: (domain, value) => {
@@ -2403,11 +2422,13 @@ function installHostClientMode(): boolean {
       }
     },
     onMessageCreated: (event: any) => {
+      const payload = { sessionId: event?.sessionId, message: event?.message };
       if (event?.sessionAction === true) {
-        sendStampedSessionEvent('local-db:messages:created', { sessionId: event.sessionId, message: event.message }, event.ownerStamp);
+        sendStampedSessionEvent('local-db:messages:created', payload, event.ownerStamp);
         return;
       }
-      sendToAllWindows('local-db:messages:created', { sessionId: event?.sessionId, message: event?.message });
+      if (isDataOwnerPushStamp(event?.ownerStamp)) sendToAllWindows('local-db:messages:created', payload, event.ownerStamp);
+      else sendToAllWindows('local-db:messages:created', payload);
     },
     onMessageDeleted: event => sendToAllWindows('local-db:messages:deleted', event),
     onErrorPersisted: event => sendToAllWindows('local-db:session:error-persisted', event),
@@ -2929,15 +2950,15 @@ async function ensureLifecycleDbClient(userId: string) {
 
 const AUTH_BOUNDARY_WAIT_TIMEOUT_MS = 10_000;
 
-async function withAuthBoundaryTimeout<T>(label: string, task: () => Promise<T>): Promise<T> {
+async function withAuthBoundaryTimeout<T>(label: string, task: () => Promise<T>, timeoutMs = AUTH_BOUNDARY_WAIT_TIMEOUT_MS): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | null = null;
   try {
     return await Promise.race([
       task(),
       new Promise<T>((_resolve, reject) => {
         timer = setTimeout(() => {
-          reject(new Error(`${label} timed out after ${AUTH_BOUNDARY_WAIT_TIMEOUT_MS}ms`));
-        }, AUTH_BOUNDARY_WAIT_TIMEOUT_MS);
+          reject(new Error(`${label} timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
         timer.unref?.();
       }),
     ]);
@@ -2958,7 +2979,8 @@ async function teardownGhostProjectionBoundary(reason: string): Promise<void> {
   };
 
   await run('interruptGhostCallsForAccountBoundary', () =>
-    withAuthBoundaryTimeout('interrupt Ghost calls', interruptGhostCallsForAccountBoundary),
+    withAuthBoundaryTimeout('interrupt Ghost calls', interruptGhostCallsForAccountBoundary,
+      PLUGIN_RETIREMENT_TIMEOUT_MS + AUTH_BOUNDARY_WAIT_TIMEOUT_MS),
   );
   await run('waitForGhostMutations', () =>
     withAuthBoundaryTimeout('wait for Ghost mutations', waitForGhostMutations),
@@ -4138,9 +4160,13 @@ ipcMain.handle('app-locale:set-classical-style', (_event, style: unknown): { ok:
 ipcMain.handle('app-menu:set-locale', (_event, locale: unknown): { ok: true } => {
   const previousLocale = currentApplicationMenuLocale;
   const previousResolvedLocale = getResolvedMainLocale();
-  currentApplicationMenuLocale = resolveApplicationMenuLocale(
+  const nextLocale = resolveApplicationMenuLocale(
     typeof locale === 'string' ? locale : null,
   );
+  if (previousLocale === nextLocale && previousResolvedLocale === nextLocale) {
+    return { ok: true };
+  }
+  currentApplicationMenuLocale = nextLocale;
   setSelectionContextMenuLocale(currentApplicationMenuLocale);
   setMainLocale(currentApplicationMenuLocale);
   setRegionScreenshotLocale(currentApplicationMenuLocale);
@@ -7207,7 +7233,8 @@ const registerIpcHandlers = () => {
       };
       syncHostMirrorOwner?.(state);
       markAuthMilestone(state);
-      void (pendingCompletion as Promise<authManager.AuthState> | null)?.then((completed) => { syncHostMirrorOwner?.(completed); markAuthMilestone(completed); }, () => undefined);
+      if (!pendingCompletion) noteStructuredDiagnosticsAuthSettled();
+      void (pendingCompletion as Promise<authManager.AuthState> | null)?.then((completed) => { syncHostMirrorOwner?.(completed); markAuthMilestone(completed); }, () => undefined).finally(() => noteStructuredDiagnosticsAuthSettled());
       authManager.requestStableOwnerPostCommit('auth-initialize');
       if (!app.isPackaged || isCindyVersionLaunchPending()) {
         recordDesktopDevAuthStartupResult(state, pendingCompletion, () =>
@@ -7221,6 +7248,7 @@ const registerIpcHandlers = () => {
       }
       return state;
     } catch (err) {
+      noteStructuredDiagnosticsAuthSettled();
       if (!app.isPackaged) {
         markDesktopDevStartupFailed(
           'AUTH_INIT_FAILED',
@@ -7480,6 +7508,7 @@ const registerIpcHandlers = () => {
     if (makerIpcsRegistered) return;
     if (hostClientMode) {
       makerIpcsRegistered = true;
+      registerAtContextListIpc(() => isAppSessionBoundaryPending() ? null : projectWindowOwnerStamp());
       registerChatDisplayCacheIpc(projectWindowOwnerStamp);
       registerClientDesktopCommands(ipcMain, () =>
         isAppSessionBoundaryPending() ? null : projectWindowOwnerStamp());
@@ -10105,8 +10134,11 @@ app.on('ready', async () => {
   }
 
   const sleepAwareLog = createLogger('sleep-aware');
+  const sleepAwareMode = resolveSleepAwareMode(process.platform, process.env.XDT_SLEEP_AWARE_MODE);
+  sleepAwareLog.info('mode configured', { mode: sleepAwareMode });
   const stopSleepAware = installSleepAware({
     platform: process.platform,
+    mode: sleepAwareMode,
     subscribe: (event, listener) => onPowerMonitorEvent(event, listener),
     now: Date.now,
     getSystemIdleTime: () => powerMonitor.getSystemIdleTime(),
@@ -10117,7 +10149,14 @@ app.on('ready', async () => {
     },
     log: (message, fields) => sleepAwareLog.info(message, fields),
   });
-  onQuit('sleep-aware', stopSleepAware, 'sync');
+  const stopSleepWake = subscribeSleepState(state => {
+    if (state === 'asleep') notifyNetworkRecoverySleepHeld();
+    if (state === 'awake' && sleepAwareMode === 'enforce') {
+      notifyNetworkRecoveryConnectivityChange('system-resume');
+      notifyGoalConnectivityRecovered();
+    }
+  });
+  onQuit('sleep-aware', () => { stopSleepWake(); stopSleepAware(); }, 'sync');
 
   configureRsbBrowserWebAuthn();
 
@@ -10704,6 +10743,7 @@ app.on('ready', async () => {
     report: usageReporting.reportTokenUsage,
   });
   initLogUploadService();
+  initStructuredDiagnosticsService();
   initCrashDiagnosisService();
   initPerformanceTraceService(() => mainWindowRef);
   if (getActiveAppSession().mode === 'local') {
@@ -10818,6 +10858,16 @@ app.on('ready', async () => {
   registerProviderShareIpc();
   configureSharedImageAccess({
     getReceivedShares, findReceivedShare, invoke: remoteBackgroundInvoke,
+    captureOwner: () => {
+      const owner = activeOwnerScopeKey();
+      return () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner;
+    },
+  });
+  configureRemoteDecisionsAccess({
+    listLocations: listWorkerAgentLocations,
+    findReceivedShare,
+    readDisableOverrides: readModelDisableOverrides,
+    invoke: remoteBackgroundInvoke,
     captureOwner: () => {
       const owner = activeOwnerScopeKey();
       return () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner;

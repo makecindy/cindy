@@ -54,6 +54,9 @@ export default {
     'health-worktree-missing': {
       about: 'Paused worktree cleanup whose Git data was lost names the cause instead of asking to retry',
     },
+    'health-worktree-locked': {
+      about: 'Paused worktree cleanup blocked by a Git lock file names the cause and recovery guidance',
+    },
     'health-automation-quota': {
       about: 'Blocked automations surface shared subscription quota cause, earliest reset time, and one-click Resolve with AI action',
     },
@@ -119,6 +122,13 @@ export default {
       await strip.waitFor();
       await strip.getByText(await ui.t('ccAgent.sidebar.inbox.health.worktreeRecycleMissingDesc')).waitFor();
       await ui.capture('health-worktree-missing');
+      return;
+    }
+    if (ui.case === 'health-worktree-locked') {
+      const strip = page.getByTestId('inbox-environment-health');
+      await strip.waitFor();
+      await strip.getByText(await ui.t('ccAgent.sidebar.inbox.health.worktreeRecycleLockedDesc')).waitFor();
+      await ui.capture('health-worktree-locked');
       return;
     }
     if (ui.case === 'health-worktree') {

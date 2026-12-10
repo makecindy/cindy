@@ -1,0 +1,31 @@
+import type { TFunction } from 'i18next';
+import type { SubscriptionAccountView } from '../../../shared/subscriptionAccounts';
+
+export interface CreditsBackup {
+  unlimited: boolean;
+  balance: number;
+}
+
+export function creditsBackupOf(account: Pick<SubscriptionAccountView, 'paused' | 'apiKey' | 'usage'> | null | undefined): CreditsBackup | null {
+  const credits = account && !account.paused && !account.apiKey ? account.usage?.codex?.credits : null;
+  if (!credits) return null;
+  if (credits.unlimited) return { unlimited: true, balance: 0 };
+  const balance = Number(credits.balance?.trim().replace(/,/g, '') || Number.NaN);
+  return credits.hasCredits && Number.isFinite(balance) && balance > 0 ? { unlimited: false, balance } : null;
+}
+
+export function mergeCreditsBackups(items: Iterable<CreditsBackup>): CreditsBackup | null {
+  let merged: CreditsBackup | null = null;
+  for (const item of items) {
+    merged = merged
+      ? { unlimited: merged.unlimited || item.unlimited, balance: merged.balance + item.balance }
+      : { ...item };
+  }
+  return merged;
+}
+
+export function creditsBackupText(backup: CreditsBackup, left: number, t: TFunction, locale: string | undefined): string {
+  if (backup.unlimited) return t('modelGroups.overview.balance.creditsUnlimited', { left });
+  const credits = new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 }).format(backup.balance);
+  return t('modelGroups.overview.balance.creditsLeft', { left, credits });
+}

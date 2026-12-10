@@ -121,13 +121,14 @@ export function useSidebarVisibilityContext(
     void filterRevision;
     void snoozeTick;
     const ownerId = ownerStamp.dataOwnerId;
+    const storedCreators = normalizeTaskCreators(loadCreators(ownerId, taskListMode), creatorOptions);
     return {
       rules: {
         mode: taskListMode,
         hideAutomations: loadHideAutomations(taskListMode),
         hideIm: loadHideIm(taskListMode),
         hideTaskCreated,
-        creators: normalizeTaskCreators(loadCreators(ownerId, taskListMode), creatorOptions),
+        creators: storedCreators === 'none' ? 'all' : storedCreators,
         projects: loadProjects(ownerId, taskListMode),
         vendor: loadVendor(taskListMode),
         lastActivity: loadLastActivity(taskListMode),

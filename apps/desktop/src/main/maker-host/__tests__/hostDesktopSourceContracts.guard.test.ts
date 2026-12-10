@@ -125,6 +125,13 @@ function replyScopeWiringProblem(source: string): string | null {
   return null;
 }
 
+it('checks account-scoped plugin reads before any other window dispatch', () => {
+  const dispatch = between(read(path.join(desktopMain, 'bootstrap-electron.ts')), 'const routed = registerHostIpcProxies({', 'admit: {');
+  expect(dispatch.replace(/\s+/g, '')).toContain('asyncinvoke(event,entry,args,document){if(isAccountScopedPluginRead(entry.channel)){'
+    + 'returndeliverPluginRead(document.signal,()=>isAppSessionBoundaryPending()||authManager.getAuthState().ownerBoundaryPending'
+    + '?null:projectWindowOwnerStamp(),()=>ipcProxy.invoke(entry,args,document));}');
+});
+
 describe('Host main.ts wiring', () => {
   it('leaves worktree reconciliation to the profile monitor after input release', () => {
     const main = read(path.join(hostSrc, 'main.ts'));
