@@ -550,7 +550,7 @@ it('explains a mixed subscription pool failure in the mobile queue', async () =>
     onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
   expect(host.textContent).toContain('当前模型的订阅额度已达上限');
   expect(host.textContent).toContain(new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(until));
-  expect(host.textContent).toContain('另有订阅账号已登出');
+  expect(host.textContent).toContain('另有订阅账号已退出登录');
   expect(host.textContent).not.toContain('LAZY_CREATE_FAILED');
 });
 

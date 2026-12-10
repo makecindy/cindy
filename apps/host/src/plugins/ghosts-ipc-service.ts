@@ -24,7 +24,7 @@ import {
 } from '../../../desktop/src/shared/ghostComposer.js';
 import type { HomePluginRecommendationsSnapshot } from '../../../desktop/src/shared/homePluginRecommendations.js';
 import {
-  installedGhostStoragePart,
+  findInstalledGhostByInstanceId, installedGhostStoragePart, resolvePluginInstanceQuery,
   isGhostInstanceId,
 } from '../../../desktop/src/shared/pluginIdentity.js';
 import {
@@ -91,6 +91,8 @@ import {
   createGhostPrimarySessionFocusTracker,
   resolveGhostPrimarySessionId,
 } from '../../../desktop/src/main/cindy-brain/subscriptionGateway.js';
+import { listPluginBackgroundTasks } from '../../../desktop/src/main/maker-ipc/pluginHiddenTasks.js';
+import type { HostIpcHandlerContext } from '../ipc-bindings/index.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { getTeamByWorkerSession } from '../../../desktop/src/main/localDb/orcaTeamStore.js';
 import { getSessionRowSnapshot } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
@@ -122,6 +124,7 @@ export interface GhostMirrorsSnapshot {
 
 export interface HostGhostsIpcServiceDeps {
   getPlugins(): PluginRuntime | null;
+  getMaker(): { getSession(id: string): { isTurnRunning(): boolean } | undefined | null } | null;
   getOwnerId(): string | null;
   getProvisionIdentity(): ProvisionIdentity | null;
   getBuiltinGhostsDir(): string;
@@ -396,6 +399,28 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
       setPluginTaskConfigValidator(async () => {
         throw new Error('模型服务尚未就绪，请稍后重试');
       });
+    },
+
+    listBackgroundTasks(id: unknown, { owner, registerReplyCheck }: Pick<HostIpcHandlerContext, 'owner' | 'registerReplyCheck'>) {
+      const runtime = requireRuntime();
+      const database = getCurrentDbClientSnapshot();
+      const maker = deps.getMaker();
+      if (!maker || !database || database.userId !== owner.dataOwnerId || runtime.ownerId !== owner.dataOwnerId) {
+        throwIpcError('PRECONDITION_FAILED', 'Plugin task runtime is unavailable');
+      }
+      const current = () => deps.isOwnerCurrent(owner) && !deps.isOwnerBoundaryPending() && runtime.current()
+        && database === getCurrentDbClientSnapshot() && maker === deps.getMaker();
+      registerReplyCheck?.(current);
+      return listPluginBackgroundTasks({
+        currentDb: () => current() ? database.client : null,
+        isInstalled(pluginId) {
+          const { ghosts } = runtime.manager.readOnlyRoster();
+          const exact = findInstalledGhostByInstanceId(ghosts, pluginId);
+          return exact ? runtime.isAvailableForSessionReadOnly(installedGhostStoragePart(exact), ghosts)
+            : resolvePluginInstanceQuery(runtime.availableGhostsReadOnly({ roster: ghosts }), pluginId).status === 'unique';
+        },
+        isRunning: taskId => maker.getSession(taskId)?.isTurnRunning() === true,
+      }, id);
     },
 
     async activateBrowser(id: string, owner: HostIpcOwnerStamp, signal?: AbortSignal): Promise<{ ok: boolean }> {

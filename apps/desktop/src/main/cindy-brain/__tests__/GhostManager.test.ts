@@ -753,6 +753,81 @@ describe('GhostManager · 存量插件一次性迁移(§5 升级无感)', () => 
     expect(result).not.toHaveProperty('ghost.companionsCapabilityApproved');
   });
 
+  it('keeps approval when a navigation SVG is added and falls back after file damage', async () => {
+    const mainView = { html: 'view.html', icon: 'globe' };
+    const manifest = { ...goodManifest(), slots: ['tool', 'main-view'], mainView };
+    const files = { 'main.js': '', 'view.html': '' };
+    await manager.install(await makeCindy('original.cindy', manifest, files));
+    const [original] = manager.list();
+    const source = '<svg width="8" height="8"><metadata>export</metadata><circle r="3"/></svg>';
+    const update = await makeCindy('update.cindy', { ...manifest, version: '1.0.1', mainView: { ...mainView, navIcon: 'nav.svg' } },
+      { ...files, 'nav.svg': source });
+    const updated = await manager.update(update, { expectedInstalledApproval: ghostInstallApprovalToken(original.approval) });
+    if (!('ghost' in updated)) throw new Error(JSON.stringify(updated));
+    const [ghost] = manager.list();
+    expect(ghost.approval.state).toBe('approved');
+    expect(Buffer.from(ghost.navIconDataUrl!.split(',')[1], 'base64').toString()).not.toContain('metadata');
+    expect(ghost.navIconStaticDataUrl).toBeUndefined();
+    const svgFile = path.join(ghost.dir, 'nav.svg');
+    expect(fs.readFileSync(svgFile, 'utf8')).toBe(source);
+    const open = vi.spyOn(fs, 'openSync');
+    expect(manager.list()[0].navIconDataUrl).toBe(ghost.navIconDataUrl);
+    expect(open.mock.calls.filter(([file]) => String(file).endsWith('nav.svg'))).toHaveLength(0);
+    open.mockRestore();
+    const motion = '<svg viewBox="0 0 24 24"><style>@keyframes pulse{to{opacity:.4}}.mark{animation:pulse 1s infinite!important}</style><circle class="mark" r="8" fill="#3b82f6"/></svg>';
+    fs.writeFileSync(svgFile, motion);
+    const animated = manager.list()[0];
+    const decode = (url: string) => url.startsWith('data:image/svg+xml;base64,')
+      ? Buffer.from(url.split(',')[1], 'base64').toString()
+      : decodeURIComponent(url.slice('data:image/svg+xml,'.length));
+    const playback = decode(animated.navIconDataUrl!);
+    expect(playback).toContain('@keyframes pulse');
+    expect(playback).toContain('animation:pulse 1s 1!important');
+    expect(animated.navIconPlaybackDurationMs).toBe(1000);
+    const paused = decode(animated.navIconStaticDataUrl!);
+    expect(paused).not.toContain('@keyframes');
+    expect(paused).toContain('animation:none!important');
+    expect(paused).toContain('fill="#3b82f6"');
+    expect(manager.list()[0].navIconStaticDataUrl).toBe(animated.navIconStaticDataUrl);
+    expect(fs.readFileSync(svgFile, 'utf8')).toBe(motion);
+    const dynamic = motion.replace('pulse 1s', 'pulse var(--d)').replace('@keyframes pulse', ':root{--d:1s}@keyframes pulse');
+    fs.writeFileSync(svgFile, dynamic);
+    const variableMotion = manager.list()[0];
+    expect(decode(variableMotion.navIconStaticDataUrl!)).not.toContain('@keyframes');
+    expect(variableMotion.navIconDataUrl).toBe(variableMotion.navIconStaticDataUrl);
+    expect(variableMotion.navIconPlaybackDurationMs).toBeUndefined();
+    const mixedSelectors = motion.replace('.mark{animation:pulse 1s infinite!important}',
+      '.mark{animation-name:pulse;animation-iteration-count:infinite}svg .mark{animation-duration:1s}');
+    fs.writeFileSync(svgFile, mixedSelectors);
+    const mixedMotion = manager.list()[0];
+    expect(decode(mixedMotion.navIconDataUrl!)).toContain('svg .mark{animation-duration:1s}');
+    expect(decode(mixedMotion.navIconDataUrl!)).toContain('animation-iteration-count:1');
+    expect(mixedMotion.navIconPlaybackDurationMs).toBe(1000);
+    expect(decode(mixedMotion.navIconStaticDataUrl!)).not.toContain('@keyframes');
+    expect(decode(mixedMotion.navIconStaticDataUrl!)).toContain('animation:none!important');
+    const multiple = motion.replace('pulse 1s infinite!important', 'pulse 1s steps(2, end) 5, pulse 0.5s 0.2s infinite')
+      .replace('r="8"', 'r="8" style="animation-iteration-count:3, .5!important;animation-delay:125ms, -100ms"');
+    fs.writeFileSync(svgFile, multiple);
+    const multiMotion = manager.list()[0];
+    expect(decode(multiMotion.navIconDataUrl!)).toContain('pulse 1s steps(2, end) 1, pulse 0.5s 0.2s 1');
+    expect(decode(multiMotion.navIconDataUrl!)).toContain('animation-iteration-count:1, .5!important');
+    expect(decode(multiMotion.navIconStaticDataUrl!)).toContain('animation-iteration-count:3, .5!important');
+    expect(multiMotion.navIconPlaybackDurationMs).toBe(1200);
+    const unusedKeyframes = motion.replace('.mark{animation:pulse 1s infinite!important}', '.mark{animation:none;animation-duration:1s}');
+    fs.writeFileSync(svgFile, unusedKeyframes);
+    expect(manager.list()[0].navIconStaticDataUrl).toBeUndefined();
+    const escapedMotion = motion.replace('@keyframes pulse', '@k\\65 yframes pulse');
+    fs.writeFileSync(svgFile, escapedMotion);
+    const escaped = manager.list()[0];
+    expect(decode(escaped.navIconDataUrl!)).not.toContain('keyframes');
+    expect(decode(escaped.navIconDataUrl!)).not.toContain('\\');
+    expect(escaped.navIconStaticDataUrl).toBeUndefined();
+    fs.writeFileSync(svgFile, '<svg/>');
+    expect(manager.list()[0]).not.toHaveProperty('navIconDataUrl');
+    expect(manager.list()[0]).not.toHaveProperty('navIconStaticDataUrl');
+    expect(manager.list()[0].approval.state).toBe('approved');
+  });
+
   it('enables installed Host tool declarations through update and reinstall without group grants', async () => {
     const manifest = { ...goodManifest(), slots: ['tool', 'agent'], agent: { hostTools: ['history', 'control'] } };
     const pkg = await makeCindy('host-tools.cindy', manifest, { 'main.js': '// plugin' });

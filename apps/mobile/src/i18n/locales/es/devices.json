@@ -35,7 +35,7 @@
     "notFound": "Este dispositivo ya no está en tu cuenta.",
     "deleteDevice": "Eliminar dispositivo",
     "deleteTitle": "¿Eliminar {{name}}?",
-    "deleteMessage": "Elimina este dispositivo de tu cuenta y desconecta el acceso remoto. Se conservan sus sesiones y archivos. Toca «Volver a unirse» en ese dispositivo para recuperarlo.",
+    "deleteMessage": "Elimina este dispositivo de tu cuenta y desconecta el acceso remoto. Se conservan sus tareas y archivos. Toca «Volver a unirse» en ese dispositivo para recuperarlo.",
     "deleteFailed": "No se pudo eliminar el dispositivo.",
     "deleteOnline": "Este servidor aún no admite eliminar dispositivos en línea. Vuelve a intentarlo cuando se actualice el servicio.",
     "deleteRejectedWhileOffline": "No se pudo eliminar el dispositivo: el servidor todavía lo incluye como en línea, aunque aquí se muestra como fuera de línea.",
@@ -239,9 +239,9 @@
     "emptyCopy": "Esta computadora aún no ha proporcionado ningún elemento aquí.",
     "loadFailed": "No se pudieron cargar estos elementos",
     "noHosts": "No hay ninguna computadora compatible disponible.",
-    "noConversation": "Este elemento no tiene ninguna sesión que abrir por ahora.",
-    "openFailed": "No se pudo abrir la sesión",
-    "resolving": "Abriendo la última sesión…",
+    "noConversation": "Este elemento no tiene ninguna tarea que abrir por ahora.",
+    "openFailed": "No se pudo abrir la tarea",
+    "resolving": "Abriendo la última tarea…",
     "retry": "Reintentar",
     "hostCount": "{{count}} computadoras",
     "stale": "Estos elementos pueden estar desactualizados. No se puede actualizar."
@@ -295,7 +295,7 @@
       "filterWithCount": "{{label}} {{count}}",
       "controlsSummary": "{{filter}} · Agrupado por {{group}}",
       "automation": "Automatización",
-      "sessionCount": "{{count}} sesiones",
+      "sessionCount": "{{count}} tareas",
       "messageCount": "{{count}} mensajes",
       "status": {
         "archived": "Archivado",
@@ -310,32 +310,32 @@
         "running": "En ejecución"
       },
       "context": {
-        "matchingTasks": "{{count}} sesiones coincidentes",
-        "tasks": "{{count}} sesiones",
-        "noMatchingTasks": "No hay sesiones coincidentes",
+        "matchingTasks": "{{count}} tareas coincidentes",
+        "tasks": "{{count}} tareas",
+        "noMatchingTasks": "No hay tareas coincidentes",
         "noResults": "No hay resultados para este filtro",
         "rows": " · {{count}} filas",
         "detail": "{{result}}{{rows}} · {{filter}} · Agrupado por {{group}}",
         "searchResults": "Resultados de la búsqueda",
         "title": {
-          "active": "Sesiones activas",
-          "waiting": "Sesiones pendientes",
-          "automation": "Sesiones de automatización",
-          "archived": "Sesiones archivadas",
-          "all": "Todas las sesiones"
+          "active": "Tareas activas",
+          "waiting": "Tareas pendientes",
+          "automation": "Tareas de automatización",
+          "archived": "Tareas archivadas",
+          "all": "Todas las tareas"
         },
         "hint": {
           "search": "La búsqueda incluye títulos, rutas de proyectos, modelos, nombres de automatización y vistas previas de mensajes.",
-          "active": "Abre una sesión para seguir controlándola o mantén presionada una para seleccionar varias sesiones.",
+          "active": "Abre una tarea para seguir controlándola o mantén presionada una para seleccionar varias tareas.",
           "waiting": "Aquí aparecen permisos, revisiones de planes y preguntas que necesitan confirmación en tu teléfono.",
-          "automation": "Las sesiones de automatización están agrupadas por tarea; expande un grupo para abrir una ejecución individual.",
-          "archived": "Mantén presionada una sesión archivada para desarchivarla o eliminarla de forma masiva.",
-          "all": "Las sesiones activas, archivadas y de automatización se muestran juntas para una búsqueda rápida."
+          "automation": "Las tareas de automatización están agrupadas por tarea; expande un grupo para abrir una ejecución individual.",
+          "archived": "Mantén presionada una tarea archivada para desarchivarla o eliminarla de forma masiva.",
+          "all": "Las tareas activas, archivadas y de automatización se muestran juntas para una búsqueda rápida."
         }
       },
       "empty": {
         "search": {
-          "title": "No hay sesiones coincidentes",
+          "title": "No hay tareas coincidentes",
           "copy": "Prueba con otro título, ruta de proyecto, modelo o palabra clave de mensaje."
         },
         "waiting": {
@@ -343,16 +343,16 @@
           "copy": "Aquí aparecerán solicitudes de permiso, revisiones de planes y preguntas."
         },
         "automation": {
-          "title": "Sin sesiones de automatización",
-          "copy": "Las sesiones creadas por automatizaciones se agruparán aquí después de una ejecución."
+          "title": "Sin tareas de automatización",
+          "copy": "Las tareas creadas por automatizaciones se agruparán aquí después de una ejecución."
         },
         "archived": {
-          "title": "No hay sesiones archivadas",
-          "copy": "Mantén presionada una sesión para archivarla o eliminarla de forma masiva."
+          "title": "No hay tareas archivadas",
+          "copy": "Mantén presionada una tarea para archivarla o eliminarla de forma masiva."
         },
         "active": {
-          "title": "No hay sesiones activas en esta computadora",
-          "copy": "Crea o continúa una sesión en tu computadora y aparecerá aquí."
+          "title": "No hay tareas activas en esta computadora",
+          "copy": "Crea o continúa una tarea en tu computadora y aparecerá aquí."
         }
       },
       "time": {
@@ -386,23 +386,23 @@
       "empty": {
         "search": {
           "title": "No hay coincidencias",
-          "copy": "Prueba con otro nombre de proyecto, título de sesión, nombre de computadora o palabra clave de mensaje."
+          "copy": "Prueba con otro nombre de proyecto, título de tarea, nombre de computadora o palabra clave de mensaje."
         },
         "waiting": {
           "title": "No hay solicitudes pendientes",
           "copy": "Aquí aparecerán solicitudes de permiso, revisiones de planes y preguntas."
         },
         "automation": {
-          "title": "Sin sesiones de automatización",
-          "copy": "Las sesiones creadas por automatizaciones se agruparán aquí por proyecto."
+          "title": "Sin tareas de automatización",
+          "copy": "Las tareas creadas por automatizaciones se agruparán aquí por proyecto."
         },
         "archived": {
-          "title": "No hay sesiones archivadas",
-          "copy": "Cambia a Todo o Activo para seguir explorando tus proyectos y sesiones actuales."
+          "title": "No hay tareas archivadas",
+          "copy": "Cambia a Todo o Activo para seguir explorando tus proyectos y tareas actuales."
         },
         "noSession": {
-          "title": "Aún no hay sesiones",
-          "copy": "Crea o continúa una sesión en tu computadora y su proyecto aparecerá aquí."
+          "title": "Aún no hay tareas",
+          "copy": "Crea o continúa una tarea en tu computadora y su proyecto aparecerá aquí."
         }
       },
       "noDevice": {
@@ -432,9 +432,9 @@
         "restore": "Desarchivar",
         "unpin": "Desfijar"
       },
-      "title": "{{action}} {{count}} sesiones",
-      "description": "Aplicar {{action}} a las {{count}} sesiones seleccionadas.",
-      "descriptionWithSkipped": "Aplicar {{action}} a las {{count}} sesiones seleccionadas; se omitirán {{skippedCount}} sesiones no aplicables."
+      "title": "{{action}} {{count}} tareas",
+      "description": "Aplicar {{action}} a las {{count}} tareas seleccionadas.",
+      "descriptionWithSkipped": "Aplicar {{action}} a las {{count}} tareas seleccionadas; se omitirán {{skippedCount}} tareas no aplicables."
     }
   },
   "list": {
@@ -450,11 +450,11 @@
       "title": "¿Lejos de tu computadora?\nTodavía puedes empezar.",
       "copy": "Pídele a Cindy que trabaje en tu computadora y consulta el progreso desde tu teléfono.",
       "footerTitle": "¿En qué puede ayudar tu computadora a continuación?",
-      "footerCopy": "Inicia una nueva sesión y sigue su progreso aquí.",
-      "newTask": "Nueva sesión",
+      "footerCopy": "Inicia una nueva tarea y sigue su progreso aquí.",
+      "newTask": "Nueva tarea",
       "tryThese": "Prueba una nueva tarea",
       "shuffle": "Mostrar más ideas",
-      "syncHint": "Las sesiones iniciadas en tu computadora también aparecerán aquí.",
+      "syncHint": "Las tareas iniciadas en tu computadora también aparecerán aquí.",
       "items": {
         "findFile": {
           "label": "Encuentra un archivo en tu computadora",
@@ -489,17 +489,17 @@
       }
     },
     "thisComputer": "Este dispositivo",
-    "allConversations": "Todas las sesiones",
+    "allConversations": "Todas las tareas",
     "syncFailed": "Error de sincronización",
     "requestFailed": "Solicitud fallida",
     "loading": "Cargando dispositivos disponibles",
-    "untitled": "Sesión sin título",
+    "untitled": "Tarea sin título",
     "connection": {
       "connecting": "Conectando",
       "disconnected": "Desconectado"
     },
     "error": {
-      "sessionDeviceNotFound": "No se encuentra el dispositivo al que pertenece esta sesión. Vuelve a sincronizar e inténtalo de nuevo.",
+      "sessionDeviceNotFound": "No se encuentra el dispositivo al que pertenece esta tarea. Vuelve a sincronizar e inténtalo de nuevo.",
       "taskDeviceNotFound": "No se encuentra el dispositivo al que pertenece esta tarea. Vuelve a sincronizar e inténtalo de nuevo.",
       "noDevice": "No hay ningún dispositivo disponible. Activa el control remoto en la computadora y vuelve a sincronizar."
     },
@@ -508,11 +508,11 @@
       "cacheSaveFailedDetail": "Comprueba el almacenamiento disponible en tu teléfono. Puedes continuar en línea, pero es posible que parte del contenido no esté disponible sin conexión.",
       "actionFailed": "La acción falló",
       "renameFailed": "Error al cambiar el nombre",
-      "deleteTitle": "¿Eliminar sesión?",
+      "deleteTitle": "¿Eliminar tarea?",
       "deleteMessage": "Esto eliminará «{{title}}» y no se puede deshacer."
     },
     "a11y": {
-      "selectScope": "Seleccionar alcance de sesión",
+      "selectScope": "Seleccionar alcance de tarea",
       "openMenu": "Abrir menú",
       "closeMenu": "Cerrar menú",
       "openDisplaySettings": "Abrir configuración de pantalla",
@@ -521,15 +521,15 @@
       "openSettings": "Abrir configuración",
       "syncing": "Sincronizando",
       "sync": "Sincronizar de nuevo",
-      "pinnedConversations": "{{count}} sesiones fijadas",
-      "newRemoteConversation": "Nueva sesión",
+      "pinnedConversations": "{{count}} tareas fijadas",
+      "newRemoteConversation": "Nueva tarea",
       "renameDevice": "Cambiar el nombre de {{label}}",
       "project": "Proyecto {{title}}",
       "dialogue": "Conversación",
       "automation": "Automatizaciones",
-      "openAutomationLatest": "Abrir la última sesión de la automatización {{title}}",
+      "openAutomationLatest": "Abrir la última tarea de la automatización {{title}}",
       "automationTask": "Automatización {{title}}",
-      "openConversation": "Abrir sesión {{title}}",
+      "openConversation": "Abrir tarea {{title}}",
       "followedBy": ", atendido por {{names}}",
       "collapse": "Contraer {{title}}",
       "expand": "Expandir {{title}}",
@@ -552,7 +552,7 @@
       "add": "Iniciar sesión en otra cuenta",
       "syncFailed": "La información de la cuenta no se pudo actualizar",
       "runningTitle": "¿Cambiar de cuenta?",
-      "runningMessage": "Algunas sesiones aún están en ejecución. Continuarán en tu computadora, pero este teléfono dejará de recibirlas y controlarlas cuando cambies de cuenta.",
+      "runningMessage": "Algunas tareas aún están en ejecución. Continuarán en tu computadora, pero este teléfono dejará de recibirlas y controlarlas cuando cambies de cuenta.",
       "switchConfirm": "Continuar"
     },
     "menu": {
@@ -705,7 +705,7 @@
       "sortByHeading": "Ordenar por",
       "groupHint": {
         "device": "Nivel exterior",
-        "dialogue": "Sesiones sin proyecto",
+        "dialogue": "Tareas sin proyecto",
         "automation": "Ejecuciones de automatizaciones",
         "im": "Tareas de canales de IM"
       },
@@ -727,7 +727,7 @@
         "im": "Tareas de IM"
       },
       "taskInfoSection": {
-        "identity": "Identificadores de la sesión",
+        "identity": "Identificadores de la tarea",
         "meta": "Detalles a la derecha · en el orden en que los eliges"
       },
       "groupIm": "IM",
@@ -785,17 +785,17 @@
     "renameSession": {
       "aiAction": "Renombrar con IA",
       "aiGenerate": "Generar con IA",
-      "title": "Renombrar sesión",
-      "placeholder": "Título de la sesión",
-      "savingA11y": "Guardando título de la sesión",
-      "saveA11y": "Guardar título de sesión"
+      "title": "Renombrar tarea",
+      "placeholder": "Título de la tarea",
+      "savingA11y": "Guardando título de la tarea",
+      "saveA11y": "Guardar título de tarea"
     },
     "revoked": {
       "title": "Acceso revocado",
       "body": "“{{deviceName}}” revocó el acceso remoto de este dispositivo. Vuelve a autorizarlo en la configuración de {{appName}} en esa computadora y luego toca “Reintentar acceso”.",
       "retry": "Reintentar acceso"
     },
-    "viewAllConversations": "Ver las {{count}} sesiones",
+    "viewAllConversations": "Ver las {{count}} tareas",
     "viewAllRuns": "Ver las {{count}} ejecuciones",
     "preview": {
       "needAttention": "{{count}} necesitan atención",
@@ -813,27 +813,27 @@
       "manageSection": "Gestión del proyecto",
       "projectTitle": "¿Archivar todas las tareas de «{{name}}»?",
       "archiveTitle": "¿Archivar todas las tareas?",
-      "unarchiveTitle": "Restaurar todas las sesiones archivadas",
+      "unarchiveTitle": "Restaurar todas las tareas archivadas",
       "archiveConfirm": "Archivar todo",
       "unarchiveConfirm": "Restaurar todo",
       "archiveDescription": "Se archivarán {{count}} tareas de «{{name}}».",
       "archiveDescriptionWithSkip": "Se archivarán {{count}} tareas de «{{name}}» ({{skip}} se conservarán).",
-      "unarchiveDescription": "¿Restaurar {{count}} sesiones archivadas de este proyecto? Saldrán de la lista de Archivadas y volverán a Activas.",
+      "unarchiveDescription": "¿Restaurar {{count}} tareas archivadas de este proyecto? Saldrán de la lista de Archivadas y volverán a Activas.",
       "skipRunning": "{{count}} en ejecución",
       "skipPinned": "{{count}} fijadas",
       "skipAttached": "{{count}} vinculadas a IM",
       "skipSeparator": ", ",
       "dirtyWorktreeWarning": "{{count}} worktree(s) tienen cambios sin confirmar que se guardarán como instantáneas al archivar.",
-      "allPinnedOrRunning": "Todas las sesiones de este proyecto están fijadas o en ejecución; no hay nada que archivar",
-      "allPinned": "Todas las sesiones de este proyecto están fijadas; no se archivará ninguna",
-      "allRunning": "Todas las sesiones de este proyecto están en ejecución; detenlas antes de archivarlas",
-      "archiveEmpty": "No hay sesiones para archivar en este proyecto",
-      "unarchiveEmpty": "No hay sesiones archivadas para restaurar en este proyecto",
+      "allPinnedOrRunning": "Todas las tareas de este proyecto están fijadas o en ejecución; no hay nada que archivar",
+      "allPinned": "Todas las tareas de este proyecto están fijadas; no se archivará ninguna",
+      "allRunning": "Todas las tareas de este proyecto están en ejecución; detenlas antes de archivarlas",
+      "archiveEmpty": "No hay tareas para archivar en este proyecto",
+      "unarchiveEmpty": "No hay tareas archivadas para restaurar en este proyecto",
       "archivePartialFailure": "Se archivaron {{ok}}; fallaron {{fail}}. Inténtalo de nuevo",
       "unarchivePartialFailure": "Se restauraron {{ok}}; fallaron {{fail}}. Inténtalo de nuevo",
       "previewFailed": "No se pudieron consultar las tareas del proyecto. Inténtalo de nuevo.",
       "unsupported": "Este equipo necesita una versión más reciente de Cindy para archivar proyectos completos.",
-      "skippedNotice": "Se omitieron {{skip}} sesiones"
+      "skippedNotice": "Se omitieron {{skip}} tareas"
     }
   },
   "detail": {
@@ -843,7 +843,7 @@
       "automation": "Automatización",
       "archived": "Archivado",
       "all": "Todo",
-      "a11y": "Filtrar sesiones {{label}}"
+      "a11y": "Filtrar tareas {{label}}"
     },
     "group": {
       "project": "Proyecto",
@@ -855,13 +855,13 @@
       "active": "Activo",
       "waiting": "Pendiente",
       "automation": "Automatización",
-      "activeA11y": "Filtrar sesiones activas",
-      "waitingA11y": "Filtrar sesiones pendientes",
-      "automationA11y": "Filtrar sesiones de automatización"
+      "activeA11y": "Filtrar tareas activas",
+      "waitingA11y": "Filtrar tareas pendientes",
+      "automationA11y": "Filtrar tareas de automatización"
     },
     "search": {
-      "openA11y": "Buscar sesiones remotas",
-      "closeA11y": "Cerrar búsqueda de sesión remota",
+      "openA11y": "Buscar tareas remotas",
+      "closeA11y": "Cerrar búsqueda de tarea remota",
       "label": "Buscar",
       "placeholder": "Buscar en títulos o contenido…",
       "clearA11y": "Borrar búsqueda",
@@ -870,15 +870,15 @@
       "close": "Cerrar"
     },
     "filters": {
-      "collapseA11y": "Contraer filtros de sesión",
-      "expandA11y": "Expandir filtros de sesión",
+      "collapseA11y": "Contraer filtros de tarea",
+      "expandA11y": "Expandir filtros de tarea",
       "label": "Filtrar"
     },
     "selection": {
-      "count": "{{count}} sesiones seleccionadas",
+      "count": "{{count}} tareas seleccionadas",
       "canAct": "Acciones disponibles",
       "cannotAct": "No hay acciones disponibles",
-      "clearA11y": "Borrar selección de sesión"
+      "clearA11y": "Borrar selección de tarea"
     },
     "bulk": {
       "pinning": "Fijando",
@@ -886,38 +886,38 @@
       "archiving": "Archivando",
       "restoring": "Desarchivando",
       "deleting": "Eliminando",
-      "pinA11y": "Fijar sesiones seleccionadas",
-      "unpinA11y": "Desfijar sesiones seleccionadas",
-      "archiveA11y": "Archivar sesiones seleccionadas",
-      "restoreA11y": "Desarchivar sesiones seleccionadas",
-      "deleteA11y": "Eliminar sesiones seleccionadas",
+      "pinA11y": "Fijar tareas seleccionadas",
+      "unpinA11y": "Desfijar tareas seleccionadas",
+      "archiveA11y": "Archivar tareas seleccionadas",
+      "restoreA11y": "Desarchivar tareas seleccionadas",
+      "deleteA11y": "Eliminar tareas seleccionadas",
       "cancelA11y": "Cancelar acción masiva",
       "partialFailure": "Se procesaron {{done}}; {{failed}} fallaron (se restauraron, puedes volver a intentarlo).",
-      "noArchivable": "No hay sesiones activas archivables en la selección.",
-      "noPinnable": "No hay sesiones activas que se puedan fijar en la selección.",
-      "noRestorable": "No hay sesiones archivadas en la selección.",
-      "noUnpinnable": "No hay sesiones fijadas en la selección.",
-      "noDeletable": "No hay sesiones eliminables en la selección.",
-      "noneModifiable": "Ninguna de las sesiones seleccionadas se puede cambiar."
+      "noArchivable": "No hay tareas activas archivables en la selección.",
+      "noPinnable": "No hay tareas activas que se puedan fijar en la selección.",
+      "noRestorable": "No hay tareas archivadas en la selección.",
+      "noUnpinnable": "No hay tareas fijadas en la selección.",
+      "noDeletable": "No hay tareas eliminables en la selección.",
+      "noneModifiable": "Ninguna de las tareas seleccionadas se puede cambiar."
     },
     "automationScope": {
       "eyebrow": "Automatización",
       "title": "Automatización",
-      "emptyCopy": "Después de que se ejecuta la tarea, la sesión de cada ejecución aparece aquí.",
+      "emptyCopy": "Después de que se ejecuta la tarea, la tarea de cada ejecución aparece aquí.",
       "emptyTitle": "Esta tarea aún no tiene historial de ejecución"
     },
     "projectScope": {
       "eyebrow": "Proyecto",
-      "emptyCopy": "Inicia una nueva sesión en este proyecto.",
-      "emptyTitle": "Este proyecto aún no tiene sesiones"
+      "emptyCopy": "Inicia una nueva tarea en este proyecto.",
+      "emptyTitle": "Este proyecto aún no tiene tareas"
     },
     "subtitle": {
-      "deviceActive": "{{deviceName}} · {{count}} sesiones activas",
-      "activeAndProjects": "{{count}} sesiones activas · {{projects}} proyectos"
+      "deviceActive": "{{deviceName}} · {{count}} tareas activas",
+      "activeAndProjects": "{{count}} tareas activas · {{projects}} proyectos"
     },
     "row": {
       "a11yAutomationGroup": "Grupo de automatización {{title}}",
-      "a11ySession": "Sesión {{title}}",
+      "a11ySession": "Tarea {{title}}",
       "a11yCollapse": "Contraer {{title}}",
       "a11yExpand": "Expandir {{title}}",
       "collapse": "Contraer",
@@ -926,13 +926,13 @@
     "badge": {
       "waiting": "Pendiente {{count}}",
       "automationPrefix": "Automatización",
-      "sessionCount": "{{count}} sesiones",
+      "sessionCount": "{{count}} tareas",
       "aggregate": "Agrupados",
       "running": "En ejecución",
       "unread": "Sin leer {{count}}"
     },
     "child": {
-      "openA11y": "Abrir sesión de automatización {{title}}"
+      "openA11y": "Abrir tarea de automatización {{title}}"
     },
     "viewAllRuns": "Ver las {{count}} ejecuciones"
   },
@@ -1106,7 +1106,7 @@
     "deleteReceiptMissing": "No llegó la confirmación. Es posible que el amigo ya se haya eliminado.",
     "deleteCheckList": "Vuelve a la lista y actualízala. Comprueba si el amigo aún aparece antes de volver a intentarlo.",
     "artifactsEmpty": "Aún no hay artefactos. Pídele a tu amigo que cree algo.",
-    "openSourceTask": "Abrir sesión de origen",
+    "openSourceTask": "Abrir tarea de origen",
     "modelFollowsDefault": "Usar la cadena de modelos predeterminada",
     "modelOverride": "Usa la cadena de modelos propia de este amigo",
     "modelsUnavailable": "No hay modelos disponibles. Revisa la configuración de modelos de este amigo en tu computadora y actualiza la vista.",
@@ -1281,10 +1281,10 @@
     "sendUnreachable": "Tu mensaje no ha llegado a la computadora principal “{{device}}”; puede que esté desconectado. Puedes continuar en otra computadora."
   },
   "sessionImport": {
-    "search": "Buscar sesiones o carpetas",
+    "search": "Buscar tareas o carpetas",
     "rescan": "Buscar de nuevo",
-    "emptyDescription": "Cindy puede importar sesiones de estas herramientas. Cuando hayas utilizado alguna, vuelve a buscar aquí.",
-    "noMatch": "No hay sesiones coincidentes",
+    "emptyDescription": "Cindy puede importar tareas de estas herramientas. Cuando hayas utilizado alguna, vuelve a buscar aquí.",
+    "noMatch": "No hay tareas coincidentes",
     "dialogue": "Conversación",
     "archived": "Archivada",
     "unsupported": "Formato aún no compatible",
@@ -1307,46 +1307,46 @@
     "queued": "En espera",
     "copy": "Copiando el historial original",
     "verify": "Comprobando que se pueda continuar",
-    "groupTasks_one": "{{count}} sesión",
+    "groupTasks_one": "{{count}} tarea",
     "selected_one": "{{count}} seleccionada · {{size}}",
-    "importCount_one": "Importar {{count}} sesión",
-    "progressTitle_one": "Importando {{count}} sesión",
+    "importCount_one": "Importar {{count}} tarea",
+    "progressTitle_one": "Importando {{count}} tarea",
     "messages_one": "Guardando {{count}} mensaje",
-    "resultTitle_one": "{{count}} sesión importada",
+    "resultTitle_one": "{{count}} tarea importada",
     "sumReady_one": "{{count}} lista para continuar",
     "sumAction_one": "{{count}} requiere tu atención",
     "sumFailed_one": "{{count}} fallida",
-    "groupTasks_other": "{{count}} sesiones",
+    "groupTasks_other": "{{count}} tareas",
     "selected_other": "{{count}} seleccionadas · {{size}}",
-    "importCount_other": "Importar {{count}} sesiones",
-    "progressTitle_other": "Importando {{count}} sesiones",
+    "importCount_other": "Importar {{count}} tareas",
+    "progressTitle_other": "Importando {{count}} tareas",
     "messages_other": "Guardando {{count}} mensajes",
-    "resultTitle_other": "{{count}} sesiones importadas",
+    "resultTitle_other": "{{count}} tareas importadas",
     "sumReady_other": "{{count}} listas para continuar",
     "sumAction_other": "{{count}} requieren tu atención",
     "sumFailed_other": "{{count}} fallidas",
     "entry": "Importar de otras herramientas",
-    "found_one": "Se encontró {{count}} sesión en {{device}}",
-    "found_other": "Se encontraron {{count}} sesiones en {{device}}",
-    "scanning": "Buscando sesiones en la computadora…",
-    "loadFailed": "No se pudieron leer las sesiones de la computadora. Inténtalo de nuevo.",
-    "emptyTitle": "No hay sesiones que importar en la computadora",
-    "confirmBody_one": "Se importará {{count}} sesión y se ocuparán hasta {{size}} de espacio en disco. La importación continúa en segundo plano en la computadora; puedes detenerla cuando quieras. Toca de nuevo para empezar.",
-    "confirmBody_other": "Se importarán {{count}} sesiones y se ocuparán hasta {{size}} de espacio en disco. La importación continúa en segundo plano en la computadora; puedes detenerla cuando quieras. Toca de nuevo para empezar.",
+    "found_one": "Se encontró {{count}} tarea en {{device}}",
+    "found_other": "Se encontraron {{count}} tareas en {{device}}",
+    "scanning": "Buscando tareas en la computadora…",
+    "loadFailed": "No se pudieron leer las tareas de la computadora. Inténtalo de nuevo.",
+    "emptyTitle": "No hay tareas que importar en la computadora",
+    "confirmBody_one": "Se importará {{count}} tarea y se ocuparán hasta {{size}} de espacio en disco. La importación continúa en segundo plano en la computadora; puedes detenerla cuando quieras. Toca de nuevo para empezar.",
+    "confirmBody_other": "Se importarán {{count}} tareas y se ocuparán hasta {{size}} de espacio en disco. La importación continúa en segundo plano en la computadora; puedes detenerla cuando quieras. Toca de nuevo para empezar.",
     "background": "Puedes cerrar este panel. La importación continúa en la computadora.",
     "missingDir": "La carpeta original ya no existe. Elige una carpeta en la computadora para continuar.",
     "title": "Importar de otras herramientas",
-    "groupTasks_many": "{{count}} sesiones",
+    "groupTasks_many": "{{count}} tareas",
     "selected_many": "{{count}} seleccionadas · {{size}}",
-    "importCount_many": "Importar {{count}} sesiones",
-    "progressTitle_many": "Importando {{count}} sesiones",
+    "importCount_many": "Importar {{count}} tareas",
+    "progressTitle_many": "Importando {{count}} tareas",
     "messages_many": "Guardando {{count}} mensajes",
-    "resultTitle_many": "{{count}} sesiones importadas",
+    "resultTitle_many": "{{count}} tareas importadas",
     "sumReady_many": "{{count}} listas para continuar",
     "sumAction_many": "{{count}} requieren tu atención",
     "sumFailed_many": "{{count}} fallidas",
-    "found_many": "Se encontraron {{count}} sesiones en {{device}}",
-    "confirmBody_many": "Se importarán {{count}} sesiones y se ocuparán hasta {{size}} de espacio en disco. La importación continúa en segundo plano en el ordenador; puedes detenerla cuando quieras. Toca de nuevo para empezar."
+    "found_many": "Se encontraron {{count}} tareas en {{device}}",
+    "confirmBody_many": "Se importarán {{count}} tareas y se ocuparán hasta {{size}} de espacio en disco. La importación continúa en segundo plano en el ordenador; puedes detenerla cuando quieras. Toca de nuevo para empezar."
   },
   "liveActivity": {
     "waitingForUpdate": "Esperando actualización"

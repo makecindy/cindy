@@ -54,11 +54,13 @@ import {
   guardDrizzleWriteSession,
   noteScheduleMutationAccepted,
   noteScheduledRunPersisted,
+  runOutsideScheduleCallContext,
   runWithScheduleWriteGuard,
   createScheduleBackgroundInterval,
   throwIfScheduleCallAborted,
   waitForSchedulerReady,
 } from './scheduler-call-context.js';
+import { runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { getHostNewTaskDraftSelection } from './remote-draft-preferences.js';
 import { createHostQuietRunArchive } from './scheduler-quiet-archive.js';
 import { acquireSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
@@ -460,6 +462,11 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     },
     isPassive: () => false,
     createBackgroundInterval: createScheduleBackgroundInterval,
+    runInBackground: work =>
+      runOutsideScheduleCallContext(() =>
+        importingCompanionAutomation.exit(() =>
+          fireProviders.exit(() =>
+            runOutsideDeviceLinkInvokeContext(work)))),
     canTick: () => !stopping && !ports.profileHold(),
     wrapRunner: runner => {
       const assertOwner = captureScheduledOwnerGuard();

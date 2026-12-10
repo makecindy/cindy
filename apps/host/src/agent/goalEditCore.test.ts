@@ -269,3 +269,43 @@ test('a refused real done fences edits and duplicate events until its accounting
   assert.deepEqual([f.read().objective, f.read().status, f.read().turnsUsed, f.read().tokensUsed, f.history().length],
     ['after repair', 'budgetLimited', 4, 18, 1]);
 });
+
+
+for (const timeout of [false, true]) {
+  test('goal edit waits for the observed terminal ' + (timeout ? 'up to the reply deadline' : 'through persistence'), async t => {
+    const f = await fixture(t);
+    const committed = Promise.withResolvers<void>();
+    const releaseEdit = Promise.withResolvers<void>();
+    const durable = Promise.withResolvers<void>();
+    let settled: Promise<void> | undefined;
+    const deps = f.controller['deps'];
+    deps.commitEdit = async (input, _assertCurrent, noteCommitted) => {
+      const result = f.edit(input.normalized, input.expected);
+      noteCommitted();
+      committed.resolve();
+      await releaseEdit.promise;
+      return result;
+    };
+    deps.afterTurnPersistence = (reservation, finish) => {
+      settled = reservation.settled.then(() => durable.promise).then(finish);
+    };
+    if (timeout) t.mock.timers.enable({ apis: ['setTimeout'] });
+    const reply = f.controller.updateGoal('task', { objective: 'edited' });
+    await committed.promise;
+    f.done();
+    releaseEdit.resolve();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    try {
+      if (timeout) {
+        t.mock.timers.tick(10_000);
+        await assert.rejects(reply, /edit committed.*refresh/i);
+      }
+    } finally {
+      durable.resolve();
+      await settled;
+    }
+    if (!timeout) assert.equal((await reply)?.turnsUsed, 4);
+    assert.equal(f.read().turnsUsed, 4);
+    assert.equal(f.history().length, 1);
+  });
+}

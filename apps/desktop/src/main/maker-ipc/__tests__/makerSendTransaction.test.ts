@@ -1466,7 +1466,7 @@ describe('maker SEND transaction', () => {
     const consumedAtOpen: Array<string | undefined> = [];
     vi.mocked(deps.bootstrapSession).mockImplementation(async (_opts, assertCurrent, opening) => {
       assertCurrent?.();
-      opening?.offer();
+      opening?.offer?.();
       expect(service.claimGuestStartSwitch(session.id)).toBe(true);
       consumedAtOpen.push(guestSwitch.takeForOpen(session.id));
       guestSwitch.release(session.id);
@@ -2861,7 +2861,7 @@ describe('maker SEND transaction', () => {
     onTestFinished(() => factory.mockRestore());
     const normalizer = createAttachmentNormalizer({
       getTempDir: () => root, getTaskLocation: async () => 'local', imageCacheStore: createImageCacheStore(() => root),
-      cindyMediaBlobStore: blobs, cindyMediaLedger: { removeRefById: vi.fn(), deleteZeroRefBlobRecord: vi.fn() },
+      cindyMediaBlobStore: blobs, cindyMediaLedger: { removeRefById: vi.fn() },
       ingestMedia: vi.fn(), isRemoteAttachmentRef, parseRemoteAttachmentRef, materializeRemoteAttachment: fetchFile, removeRemote: release,
     });
     const { deps, session } = createDeps({ materializeDirectSendOssAttachments: normalizer.materializeDirectSendOssAttachments,
