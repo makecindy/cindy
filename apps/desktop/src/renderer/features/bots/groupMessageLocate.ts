@@ -16,7 +16,7 @@ export function groupMessageBounds(row: HTMLElement): { top: number; bottom: num
 
 export function locateGroupMessage(scroller: HTMLElement, target: HTMLElement): boolean {
   const row = target.closest<HTMLElement>('[data-bot-group-message-id]');
-  const overlay = row?.querySelector<HTMLElement>('[data-group-locate-highlight]');
+  let overlay = row?.querySelector<HTMLElement>('[data-group-locate-highlight]');
   if (!row || !overlay || !scroller.contains(row)) return false;
   activeFlashes.get(scroller)?.();
   const bounds = groupMessageBounds(row);
@@ -42,10 +42,55 @@ export function locateGroupMessage(scroller: HTMLElement, target: HTMLElement): 
     scroller.append(spacer);
   }
   scroller.scrollTop = Math.max(0, center + leading);
+  let frame = 0;
+  let passes = 0;
+  const stopCorrection = () => { cancelAnimationFrame(frame); frame = 0; };
+  const correct = () => {
+    const current = [...scroller.querySelectorAll<HTMLElement>('[data-bot-group-message-id]')]
+      .find(element => element.dataset.botGroupMessageId === row.dataset.botGroupMessageId);
+    const currentOverlay = current?.querySelector<HTMLElement>('[data-group-locate-highlight]');
+    if (!current || !currentOverlay || !overlay) {
+      if (++passes < 8) frame = requestAnimationFrame(correct);
+      return;
+    }
+    if (currentOverlay !== overlay) { overlay.hidden = true; overlay = currentOverlay; }
+    const measured = groupMessageBounds(current);
+    overlay.style.top = `${measured.top - current.getBoundingClientRect().top - PADDING}px`;
+    overlay.style.height = `${measured.bottom - measured.top + PADDING * 2}px`;
+    overlay.hidden = false;
+    const offset = () => {
+      const actual = groupMessageBounds(current);
+      const viewport = scroller.getBoundingClientRect();
+      return scroller.scrollTop + (actual.top + actual.bottom) / 2
+        - viewport.top - scroller.clientTop - scroller.clientHeight / 2;
+    };
+    let wanted = offset();
+    if (wanted < -0.5) {
+      const extra = -wanted;
+      const oldHeight = spacer.parentElement === scroller && spacer === scroller.firstElementChild ? spacer.offsetHeight : 0;
+      spacer.style.height = `${Math.ceil(oldHeight + extra)}px`;
+      scroller.prepend(spacer);
+      wanted = offset();
+    } else if (wanted > scroller.scrollHeight - scroller.clientHeight + 0.5) {
+      const extra = wanted - Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+      const oldHeight = spacer.parentElement === scroller && spacer === scroller.lastElementChild ? spacer.offsetHeight : 0;
+      spacer.style.height = `${Math.ceil(oldHeight + extra)}px`;
+      scroller.append(spacer);
+      wanted = offset();
+    }
+    if (Math.abs(wanted - scroller.scrollTop) > 0.5) scroller.scrollTop = Math.max(0, wanted);
+    if (++passes < 8) frame = requestAnimationFrame(correct);
+  };
+  frame = requestAnimationFrame(correct);
+  scroller.addEventListener('pointerdown', stopCorrection, { once: true });
+  scroller.addEventListener('wheel', stopCorrection, { once: true });
   let timer: ReturnType<typeof setTimeout>;
   const release = () => {
     clearTimeout(timer);
-    overlay.hidden = true;
+    stopCorrection();
+    scroller.removeEventListener('pointerdown', stopCorrection);
+    scroller.removeEventListener('wheel', stopCorrection);
+    if (overlay) overlay.hidden = true;
     spacer.remove();
     if (activeFlashes.get(scroller) === release) activeFlashes.delete(scroller);
   };

@@ -13,6 +13,7 @@ export default {
   cases: {
     default: { about: 'Two consecutive new mentions while drafting; locate the continued bubble from the bottom hint', data: { maskEnabled: false, history: 1, mentionOnly: true } },
     history: { about: 'Locate a new original using the unread list after scrolling away', data: { maskEnabled: false, history: 30, mentionOnly: true } },
+    'history-first': { about: 'Locate the first original near the start of a long group without losing the vertical center', data: { maskEnabled: false, history: 32, mentionOnly: true, first: true } },
     single: { about: 'A short group with just one Nana message, highlighting author, avatar, time and body', data: { maskEnabled: false, history: 0, single: true } },
   },
   async check(page, ui) {
@@ -38,12 +39,14 @@ export default {
     };
     const request = page.getByRole('button', { name: '模拟 @ 我', exact: true });
     if (!ui.data.single) for (let index = 0; index <= ui.data.history; index++) await request.click();
-    const messageId = ui.data.single ? 'single-nana' : `incoming-${11 + ui.data.history}`;
+    const messageId = ui.data.single ? 'single-nana' : `incoming-${ui.data.first ? 11 : 11 + ui.data.history}`;
     const target = page.locator(`[data-bot-group-message-id="${messageId}"]`);
+    if (ui.data.first) await timeline.evaluate(element => { element.scrollTop = 0; });
     await target.waitFor();
     await page.bringToFront();
-    await timeline.evaluate(element => { element.scrollTop = element.scrollHeight; });
+    if (!ui.data.first) await timeline.evaluate(element => { element.scrollTop = element.scrollHeight; });
     const before = await target.locator('[data-group-locate-part]').last().boundingBox();
+    if (ui.data.first) await timeline.evaluate(element => { element.scrollTop = element.scrollHeight; });
     const dot = page.getByTestId('bot-group-mentions-unread-dot');
     await dot.waitFor();
     if (ui.case === 'default') {
@@ -56,6 +59,15 @@ export default {
       await page.locator(`[data-mention-message="${messageId}"]`).click();
     }
     await target.locator('[data-group-locate-highlight]').waitFor({ state: 'visible' });
+    await page.waitForFunction(id => {
+      const row = [...document.querySelectorAll('[data-bot-group-message-id]')].find(element => element.getAttribute('data-bot-group-message-id') === id);
+      const scroller = row?.closest('[data-testid="bot-group-timeline"]');
+      if (!row || !scroller) return false;
+      const parts = [...row.querySelectorAll('[data-group-locate-part]')].map(part => part.getBoundingClientRect()).filter(rect => rect.width > 0 && rect.height > 0);
+      if (!parts.length) return false;
+      const center = (Math.min(...parts.map(rect => rect.top)) + Math.max(...parts.map(rect => rect.bottom))) / 2;
+      return Math.abs(center - (scroller.getBoundingClientRect().top + scroller.clientTop + scroller.clientHeight / 2)) <= 2;
+    }, messageId, { timeout: 1000 });
     const measurement = await target.evaluate(element => {
       const parts = [...element.querySelectorAll('[data-group-locate-part]')].filter(part => part.getClientRects().length > 0)
         .map(part => part.getBoundingClientRect()).filter(rect => rect.width > 0 && rect.height > 0);
@@ -70,7 +82,7 @@ export default {
     });
     assert.ok(Math.abs(measurement.topPadding - 4) <= 1 && Math.abs(measurement.bottomPadding - 4) <= 1, JSON.stringify(measurement));
     assert.ok(Math.abs(measurement.centerDelta) <= 2, JSON.stringify(measurement));
-    assert.equal(measurement.parts, ui.data.single ? 3 : 1, 'the highlighted region must include the visible author header only when it exists');
+    assert.equal(measurement.parts, ui.data.single || ui.data.first ? 3 : 1, 'the highlighted region must include the visible author header only when it exists');
     assert.ok(Math.abs(measurement.x - before.x) <= 1 && Math.abs(measurement.width - before.width) <= 1, JSON.stringify({ before, measurement }));
     await sameGeometry();
     await ui.capture(`centered-${measurement.parts}-parts`);
