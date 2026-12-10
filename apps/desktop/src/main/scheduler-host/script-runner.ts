@@ -19,7 +19,7 @@ import { TASK_MOVING_DEFER_REASON } from '@cindy/maker-scheduler';
 import { sessions } from '../localDb/schema';
 import { readTaskMoveStateSafely, taskMoveInputMessage } from '../task-migration/moveFence';
 import { buildSkipResultText, executePreRunHook, formatPreRunHookFailure } from './pre-run-hook';
-import { buildPreRunHookPayload } from './pre-run-hook-protocol.js';
+import { buildPreRunHookPayload, isPreRunHookAborted } from './pre-run-hook-protocol.js';
 import { remapMissingPluginSkillProjection, type PluginSkillProjectionRemapTarget } from './hookCommandCore';
 import { withPreRunHookDiagnosis, type DiagnosePreRunHookFailure } from './pre-run-hook-diagnosis';
 import { capAppend, ownProcess, assertSchedulerProcessScopeOpen, type ProcessCompletion } from './proc-util';
@@ -264,7 +264,7 @@ export class ScriptScheduleRunner {
       }), effectiveHookCommand, this.deps.diagnosePreRunHookFailure);
       const hookOutcome = await ctx.onPreRunHookCompleted?.(hook);
       hookState.preRunHookResult = hook;
-      if (hook.aborted || ctx.signal.aborted) {
+      if (isPreRunHookAborted(hook, ctx.signal)) {
         this.deps.logger.info?.('[script-runner] pre-run hook aborted by pause/delete', {
           scheduleId: schedule.id,
           runId: ctx.runId,

@@ -1,4 +1,4 @@
-import type { FireContext, Schedule } from '@cindy/maker-scheduler';
+import type { FireContext, PreRunHookRunResult, Schedule } from '@cindy/maker-scheduler';
 
 export const PRE_RUN_HOOK_SKIP_EXIT_CODE = 2;
 
@@ -11,6 +11,10 @@ export interface PreRunHookStdinPayload extends Pick<FireContext, 'runId' | 'fir
   workingDir?: string;
   lastFinishedAt?: number;
   webhookHealthy?: boolean;
+}
+
+export function isPreRunHookAborted(hook: Pick<PreRunHookRunResult, 'status' | 'aborted'>, signal: AbortSignal): boolean {
+  return hook.status === 'aborted' || hook.aborted || signal.aborted;
 }
 
 export function buildPreRunHookPayload(

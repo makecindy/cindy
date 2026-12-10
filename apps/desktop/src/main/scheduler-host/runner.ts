@@ -112,7 +112,7 @@ import type { SchedulerDrizzleDb } from './storage.desktop';
 import { backfillSessionMeta } from './runners/_shared';
 import { canDeferScheduledFire, skippedInvalidatedProjectFire } from './fireAdmissionCore';
 import { buildSkipResultText, executePreRunHook, formatPreRunHookFailure } from './pre-run-hook';
-import { buildPreRunHookPayload } from './pre-run-hook-protocol.js';
+import { buildPreRunHookPayload, isPreRunHookAborted } from './pre-run-hook-protocol.js';
 import { remapMissingPluginSkillProjection, type PluginSkillProjectionRemapTarget } from './hookCommandCore';
 import { withPreRunHookDiagnosis, type DiagnosePreRunHookFailure } from './pre-run-hook-diagnosis';
 import { beginHeadlessGhostSetupTurn } from '../mcp-integrations/ghostSetupInteractionSurface.js';
@@ -1223,7 +1223,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         stdinPayload: buildPreRunHookPayload(schedule, ctx, effectiveHookCwd, webhookHealthy),
       }), effectiveHookCommand, this.deps.diagnosePreRunHookFailure);
       const hookOutcome = await ctx.onPreRunHookCompleted?.(hook);
-      if (hook.status === 'aborted' || ctx.signal.aborted) {
+      if (isPreRunHookAborted(hook, ctx.signal)) {
         this.deps.logger.info?.('[runner] pre-run hook aborted by pause/delete', {
           scheduleId: schedule.id,
           runId: ctx.runId,

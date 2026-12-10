@@ -290,13 +290,15 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
     );
   });
 
-  it('hook 被 pause/delete abort → fire 抛错(engine 记 aborted),不走 skip 留痕', async () => {
+  it.each([
+    { status: 'aborted', decision: 'block', aborted: true },
+    { status: 'aborted', decision: 'skip', aborted: false },
+    { status: 'skipped', decision: 'skip', aborted: true },
+  ])('hook cancellation takes precedence over decision: %j', async (outcome) => {
     mocks.executePreRunHook.mockResolvedValue({
-      status: 'aborted',
-      decision: 'block',
+      ...outcome,
       exitCode: null,
       timedOut: false,
-      aborted: true,
       spawnError: undefined,
       durationMs: 300,
       stdout: '',
@@ -304,11 +306,12 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
       stdoutTruncated: false,
       stderrTruncated: false,
     });
-    const { runner } = createRunner(vi.fn(async () => null) as never);
+    const { runner, maker } = createRunner(vi.fn(async () => null) as never);
 
     await expect(
       runner.fire(baseSchedule({ workingDir: '/repo/project' }), createFireContext()),
     ).rejects.toThrow(/aborted/i);
+    expect(maker.createSession).not.toHaveBeenCalled();
   });
 
   it('hook 异常会持久化结果并在创建 session 前阻止执行', async () => {

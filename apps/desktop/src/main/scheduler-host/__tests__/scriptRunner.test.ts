@@ -337,6 +337,29 @@ describe('ScriptScheduleRunner', () => {
     expect(executePreRunHookMock).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    { status: 'aborted', decision: 'block', aborted: true },
+    { status: 'aborted', decision: 'skip', aborted: false },
+    { status: 'skipped', decision: 'skip', aborted: true },
+  ])('hook cancellation takes precedence over decision: %j', async (outcome) => {
+    executePreRunHookMock.mockResolvedValue({
+      ...outcome,
+      exitCode: null,
+      timedOut: false,
+      durationMs: 5,
+      stdout: '',
+      stderr: '',
+      stdoutTruncated: false,
+      stderrTruncated: false,
+    });
+    const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {} });
+    await expect(runner.fire(
+      { ...schedule(), preRunHook: { command: 'node check.mjs' } },
+      { runId: 'run-aborted-hook', firedAt: 1, signal: new AbortController().signal },
+    )).rejects.toThrow('fire aborted during pre-run hook');
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
   it('services host calls and returns the terminal summary without an agent session', async () => {
     const child = childProcess();
     spawnMock.mockReturnValue(child);

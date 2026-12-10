@@ -1,5 +1,11 @@
 # Executor lifecycle invariants
 
+## Scope and necessity
+
+Evaluate PR1 against the user-visible needs that main cannot already satisfy. Existing native agent background work, one-shot automation, task-bound scheduled turns and the input queue are independent evidence that an additional universal executor is not a product requirement by itself. For a workload already covered by main, the minimum additional execution code is zero. Requiring a continuously live script is a separate requirement from requesting a nonblocking result; the former must not be inferred from the latter.
+
+Measure reduction against the merge-base diff, separating production/configuration, tests, generated files and documentation. The `98e0f1ecef3` diff contained 15,182 insertions and 655 deletions across 116 files, including 997 new lines in `background-commands.ts` and 2,098 across the resident runner, supervisor, process, lease and state-store modules. The current design is not evidence of a minimal implementation. First establish which requirements are already covered by main, which are truly new and which can be dropped by an explicit product decision. Do not measure success by moving lines between modules or removing required tests. A claim of orders-of-magnitude reduction requires comparable behavior and evidence, not merely fewer new files.
+
 ## Background commands
 
 In `apps/desktop/src/main/maker-host/background-commands.ts`:
