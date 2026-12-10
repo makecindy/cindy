@@ -22522,6 +22522,9 @@
       "multiPrompt_one": "Untersuche diese blockierte Automatisierung, ermittle die Ursache und verfügbare Lösungen:\n\n{{details}}\n\nPrüfe zuerst den aktuellen Stand und verfügbare Alternativen mit den Werkzeugen für Automatisierungen, Abo-Nutzung, Anbieter und Protokolle. Gib eine klare Diagnose mit kurzen Optionen zur Bestätigung, bevor du Einstellungen änderst, Modellrouten wechselst oder die Automatisierung neu startest.",
       "multiPrompt_other": "Untersuche diese {{count}} blockierten Automatisierungen, fasse gemeinsame sowie einzelne Ursachen zusammen und ermittle verfügbare Lösungen:\n\n{{details}}\n\nPrüfe zuerst den aktuellen Stand und verfügbare Alternativen mit den Werkzeugen für Automatisierungen, Abo-Nutzung, Anbieter und Protokolle. Gib eine klare Diagnose mit kurzen Optionen zur Bestätigung, bevor du Einstellungen änderst, Modellrouten wechselst oder sie neu startest."
     },
+    "groupRunPending": "Ausführung erfolgreich. Der Gruppenversand muss bestätigt werden. Öffne die Automatisierung auf dem ausführenden Computer.",
+    "groupRunHistory": "Ein Ergebnis blieb im Verlauf, weil der Gruppenversand bestätigt werden musste. Die Bestätigung gilt für künftige Ausführungen.",
+    "groupConfirmOnDevice": "Öffne diese Automatisierung auf {{device}}, um Gruppe und Absender zu prüfen.",
     "groupConfirm": "Künftige Ergebnisse an {{name}} senden",
     "groupUnavailable": "Die Ergebnisse bleiben auf diesem Computer. Prüfe die Gruppenverbindung und den Mitgliederzugriff.",
     "groupConfirmChanged": "Die Automatisierung oder ihre Gruppenverknüpfung wurde geändert. Öffne die Details erneut, um sie zu bestätigen.",

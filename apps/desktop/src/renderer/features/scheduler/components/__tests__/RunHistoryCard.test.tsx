@@ -109,6 +109,30 @@ describe('RunHistoryPane diagnosis ownership', () => {
     <MemoryRouter><RunHistoryPane schedule={value} {...actions} /></MemoryRouter>
   );
 
+  it('recovers a missing delivery preview from this schedule’s run history without rerunning it', async () => {
+    history.runsScheduleId = 'schedule-a';
+    history.runs = [{
+      id: 'unposted', scheduleId: 'schedule-a', status: 'success', firedAt: 1, finishedAt: 2,
+      resultText: 'fixture output', groupNeedsConfirmation: true,
+    }];
+    const preview = vi.fn().mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ state: 'confirm', name: 'Fixture room', token: 'preview-token' })
+      .mockResolvedValueOnce({ state: 'authorized', name: 'Fixture room' });
+    const original = window.electronAPI;
+    vi.stubGlobal('electronAPI', { ...original, maker: { ...original?.maker, schedule: { ...original?.maker?.schedule, groupDelivery: preview } } });
+    try {
+      render(pane(schedule('schedule-a', 'target-a')));
+      expect(screen.getByText('scheduler.groupRunHistory')).toBeTruthy();
+      fireEvent.click(await screen.findByRole('button', { name: 'scheduler.devicePicker.retry' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'scheduler.groupConfirm Fixture room' }));
+      await screen.findByText('scheduler.groupDeliveryBadge Fixture room');
+      expect(preview).toHaveBeenLastCalledWith('schedule-a', 'preview-token');
+      expect(actions.onRunNow).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each([undefined, 'recorded-task'])(
     'keeps retained run identity when switching schedules (recorded task: %s)',
     (sessionId) => {

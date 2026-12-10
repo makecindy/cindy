@@ -22778,6 +22778,9 @@
       "multiPrompt_one": "Investigue esta automatização bloqueada, descubra a causa raiz e identifique soluções disponíveis:\n\n{{details}}\n\nUse primeiro as ferramentas de automatização, utilização de subscrição, fornecedores e registos para verificar o estado atual e alternativas disponíveis. Apresente um diagnóstico claro e opções breves para confirmar num só passo antes de alterar definições, trocar de modelo ou executá-las novamente.",
       "multiPrompt_other": "Investigue estas {{count}} automatizações bloqueadas, resuma as causas comuns e individuais e identifique soluções disponíveis:\n\n{{details}}\n\nUse primeiro as ferramentas de automatização, utilização de subscrição, fornecedores e registos para verificar o estado atual e alternativas disponíveis. Apresente um diagnóstico claro e opções breves para confirmar num só passo antes de alterar definições, trocar de modelo ou executá-las novamente."
     },
+    "groupRunPending": "Execução concluída. O envio para o grupo aguarda confirmação. Abra a automatização no computador que a executou.",
+    "groupRunHistory": "Um resultado ficou no histórico a aguardar a confirmação de envio para o grupo. A confirmação aplica-se às próximas execuções.",
+    "groupConfirmOnDevice": "Abra esta automatização em {{device}} para verificar o grupo e o remetente.",
     "groupConfirm": "Enviar os próximos resultados para {{name}}",
     "groupUnavailable": "Os resultados ficam neste computador. Verifique a ligação e o acesso ao grupo.",
     "groupConfirmChanged": "A automatização ou a ligação ao grupo mudou. Volte a abrir os detalhes para confirmar o envio.",
