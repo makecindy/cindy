@@ -38,8 +38,10 @@ async function listenerGone(base: string) {
     await once(socket, 'connect', { signal: AbortSignal.timeout(3000) });
     return undefined;
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== 'ECONNREFUSED') throw e;
-    return true;
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === 'ECONNREFUSED') return true;
+    if (code === 'ECONNRESET' || code === 'ABORT_ERR') return undefined;
+    throw e;
   } finally { socket.destroy(); }
 }
 
