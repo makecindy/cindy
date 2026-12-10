@@ -20,6 +20,7 @@ import {
   type OrcaTeamFavoriteWriteResult,
 } from '@/state/orcaTeamFavorites';
 import { cn } from '@/lib/utils';
+import { CURRENT_CINDY_REGION } from '../../../shared/brandRegion';
 import type { WorkerFavoriteProjectIssue, WorkerMemberDraft } from './workerFormDraft';
 import {
   canUseWorkerTeamFavorites,
@@ -58,7 +59,9 @@ export function useWorkerTeamFavorites({
   const draftScope = context && owner.dataOwnerId !== null ? JSON.stringify([
     context.leadSessionId, context.leadHostDeviceId, owner.generation, owner.dataOwnerId,
   ]) : null;
-  const scope = open && canUseWorkerTeamFavorites(context) ? draftScope : null;
+  const enabled = (import.meta.env.DEV || CURRENT_CINDY_REGION === 'dev')
+    && import.meta.env.VITE_CINDY_ORCA_TEAM_MODE === '1';
+  const scope = enabled && open && canUseWorkerTeamFavorites(context) ? draftScope : null;
   const [list, setList] = useState<{ scope: string; entries: OrcaTeamFavorite[] }>();
   const [selection, setSelection] = useState<Selection>();
   const [scratch, setScratch] = useState<FavoriteDraft>();
@@ -260,6 +263,7 @@ export function useWorkerTeamFavorites({
   };
 
   return {
+    enabled,
     available: !!scope,
     entries,
     scratch: scope && list?.scope === scope ? scratch : undefined,

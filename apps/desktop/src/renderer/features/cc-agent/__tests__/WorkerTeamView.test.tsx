@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { useState } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Tooltip } from '@/components/ui/tooltip';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { listOrcaTeamFavorites, saveOrcaTeamFavorite, type OrcaTeamFavoriteMember } from '@/state/orcaTeamFavorites';
@@ -24,6 +24,11 @@ const localFavoriteContext = {
   leadIsOnCurrentComputer: true,
   capabilities: { supportsOrcaWorkerProject: true, supportsOrcaWorkerDialogue: true },
 } satisfies WorkerTeamFavoritesContext;
+
+vi.mock('../../../../shared/brandRegion', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../../shared/brandRegion')>(),
+  CURRENT_CINDY_REGION: 'cn',
+}));
 
 vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
@@ -143,6 +148,7 @@ afterEach(() => {
   setDataOwnerGeneration(null);
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   recognition.clear();
   refiningAfterStop.clear();
 });
@@ -267,6 +273,28 @@ async function makeFavorite(name: string, workingDir?: string, settings?: Partia
 }
 
 describe('team favorites', () => {
+  beforeEach(() => {
+    vi.stubEnv('DEV', true);
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
+  });
+
+  it.each([
+    { dev: false, flag: '1' },
+    { dev: true, flag: undefined },
+  ])('hides favorites in dev=$dev with flag=$flag even when the host supports them', async ({ dev, flag }) => {
+    vi.stubEnv('DEV', dev);
+    vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', flag);
+    setUpFavoriteStorage();
+    await makeFavorite('Existing favorite');
+    openFavorites();
+
+    expect(screen.queryByText('Existing favorite')).toBeNull();
+    expect(screen.queryByText('orca.teamView.favorites.title')).toBeNull();
+    expect(screen.queryByText('orca.teamView.favorites.unavailable')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'orca.teamView.favorites.save' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'orca.teamView.start 2' })).toBeTruthy();
+  });
+
   it.each([[undefined], ['low']] as const)('keeps ACP effort %s independent of the previous built-in effort', (effort) => {
     const saved = snapshotWorkerTeamMember({
       ...createWorkerDraft(false),

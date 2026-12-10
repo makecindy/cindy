@@ -497,7 +497,7 @@ export function WorkerTeamView({
             </header>
             <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] min-[1080px]:grid-cols-[170px_minmax(0,1fr)] min-[1080px]:grid-rows-[minmax(0,1fr)]">
               <nav aria-label={t('orca.teamView.favorites.navigation')} className="hidden min-h-0 min-w-0 overflow-y-auto border-r border-[var(--border-default)] p-3 min-[1080px]:block">
-                {favoriteRows}
+                {favorites.enabled && favoriteRows}
                 <h2 className="mb-2 mt-4 px-1 text-12 font-medium text-[var(--text-secondary)]">{t('orca.teamView.templates')}</h2>
                 <div className="grid gap-1">
                   {WORKER_TEAM_TEMPLATES.map((template) => (
@@ -530,7 +530,7 @@ export function WorkerTeamView({
                   }))}
                   onValueChange={applyTemplate}
                 />
-                {favorites.available ? <Popover open={favoritesMenuOpen} onOpenChange={setFavoritesMenuOpen}>
+                {favorites.enabled && (favorites.available ? <Popover open={favoritesMenuOpen} onOpenChange={setFavoritesMenuOpen}>
                   <PopoverTrigger asChild>
                     <Button size="sm" variant="secondary" tone="quiet">
                       {t('orca.teamView.favorites.title')}<ChevronDown size={14} aria-hidden />
@@ -539,7 +539,7 @@ export function WorkerTeamView({
                   <PopoverContent align="start" collisionPadding={8} className={TEAM_POPOVER_CLASS} onEscapeKeyDown={preventCompositionEscape}>
                     {favoriteRows}
                   </PopoverContent>
-                </Popover> : <p className="text-12 text-[var(--text-secondary)]">{t('orca.teamView.favorites.unavailable')}</p>}
+                </Popover> : <p className="text-12 text-[var(--text-secondary)]">{t('orca.teamView.favorites.unavailable')}</p>)}
               </div>
               <div className="grid min-h-0 min-w-0 grid-cols-1 grid-rows-[max-content_max-content] overflow-y-auto min-[720px]:grid-cols-[minmax(0,1fr)_minmax(265px,304px)] min-[720px]:grid-rows-[minmax(0,1fr)] min-[720px]:overflow-hidden min-[1080px]:grid-cols-[minmax(0,1fr)_340px]">
                 <div
