@@ -66,7 +66,7 @@ function mergeBufferedDraftRecord(
       textOrigin: incomingOrigin ?? (incoming.record.text === prev.record.text ? previousOrigin : null),
     };
   }
-  if (incoming.record.revision === prev.record.revision && incomingOrigin && !previousOrigin) {
+  if (incoming.record.revision === prev.record.revision && incoming.op === 'setText' && incomingOrigin && !previousOrigin) {
     return incoming;
   }
   return prev;
@@ -130,6 +130,7 @@ interface PendingClearFlight {
 interface PendingDraftText {
   text: string;
   updatedAt: number;
+  acceptedRevision?: number;
 }
 
 interface LocalDraftScope {
@@ -519,6 +520,7 @@ export function useSyncedComposerDraft(
     const unsettledClear = hasUnsettledLocalDraftClear(scope);
     if (res && scope.textEdit === submitted && (unsettledClear ||
       isDraftTextReceiptBehindClear(res, baseRevision, clearRevision))) {
+      if (res.applied) submitted.acceptedRevision = res.revision;
       scope.handoffEdit = submitted;
       if (!unsettledClear) {
         notifyLocalComposerScope({
@@ -697,7 +699,8 @@ export function useSyncedComposerDraft(
       }
       revisionRef.current = Math.max(revisionRef.current, record.revision);
       const failedEdit = scope.failedEdit;
-      const retiredFailedEdit = retireFailedDraftText(scope, incoming, optionsRef.current.localDeviceId);
+      const retiredFailedEdit = scope.latestRemote.record.revision === record.revision &&
+        retireFailedDraftText(scope, scope.latestRemote, optionsRef.current.localDeviceId);
       if (retiredFailedEdit && pendingTextRef.current === failedEdit) pendingTextRef.current = null;
       const localPending = getPendingText(targetDeviceId, targetSessionKey);
       const sharedEdit = localDraftScopes.get(localDraftScopeKey(targetDeviceId, targetSessionKey))?.textEdit;
@@ -894,13 +897,33 @@ export function useSyncedComposerDraft(
         return Promise.resolve({ ok: true });
       }
       const { clear, scope } = pending;
-      const finishSuperseded = (current: PendingClearFlight | null, revision?: number) => {
+      const finishSuperseded = (current: PendingClearFlight | null, revision?: number, conflict?: ComposerDraftRecord) => {
         if (revision !== undefined) recordSharedClear(scope, revision);
+        const replay = conflict && mergeBufferedDraftRecord(scope.latestRemote, { record: conflict, op: 'hydrate' });
+        if (replay) scope.latestRemote = replay;
         if (current) {
           if (revision !== undefined) current.latestClearRevision = Math.max(current.latestClearRevision ?? 0, revision);
+          if (replay) current.latestBuffered = mergeBufferedDraftRecord(current.latestBuffered, replay);
         } else if (revision !== undefined || !scope.outstanding) {
+          const cached = readSyncedComposerDraftSync(targetDeviceId, targetSessionKey);
+          const acceptedRevision = scope.textEdit?.acceptedRevision;
+          if (replay && !scope.outstanding && cached?.dirtyText && acceptedRevision !== undefined &&
+            acceptedRevision > (scope.clearRevision ?? 0) &&
+            replay.record.revision >= Math.max(cached.revision, acceptedRevision)) {
+            delete scope.handoffEdit;
+            forgetLocalDraftTextEdit(targetDeviceId, targetSessionKey);
+            const { record } = replay;
+            writeSyncedComposerDraft(targetDeviceId, targetSessionKey, {
+              ...cached, text: record.text, attachments: record.attachments, revision: record.revision,
+              updatedAt: record.updatedAt, dirtyText: undefined,
+            }, { immediate: true });
+            notifyLocalComposerScope({
+              type: 'text-write-finished', owner, deviceId: targetDeviceId, sessionKey: targetSessionKey,
+              revision: record.revision, replay,
+            });
+            return { ok: true };
+          }
           if (revision !== undefined) {
-            const cached = readSyncedComposerDraftSync(targetDeviceId, targetSessionKey);
             if (cached?.dirtyText && cached.revision < revision) {
               writeSyncedComposerDraft(targetDeviceId, targetSessionKey, { ...cached, revision }, { immediate: true });
             }
@@ -939,7 +962,7 @@ export function useSyncedComposerDraft(
           const currentPending = getPendingClearFlight(targetDeviceId, targetSessionKey);
           const confirmed = Boolean(res && (res.applied || (res.draft === null && res.clearedAt !== undefined)));
           if (currentPending !== pending) {
-            return finishSuperseded(currentPending, confirmed ? res?.revision : undefined);
+            return finishSuperseded(currentPending, confirmed ? res?.revision : undefined, !confirmed ? res?.draft ?? undefined : undefined);
           }
           if (!res) {
             if (unsupportedDraftSyncDevices.has(targetDeviceId)) {
@@ -1123,6 +1146,7 @@ export function useSyncedComposerDraft(
           const attachments = res.draft?.attachments ?? cachedHostAttachmentsRef.current;
           const confirmedAt = res.draft?.updatedAt ?? updatedAt;
           if (remainingPending?.text === text && !canConfirmDraftText(targetDeviceId, targetSessionKey, text)) {
+            if (res.applied && remainingPending === submittedPending) remainingPending.acceptedRevision = res.revision;
             if (!deferred || deferred.revision <= res.revision) {
               deferredRemoteTextRef.current = { sessionKey: targetSessionKey, revision: res.revision, updatedAt: confirmedAt, text, attachments };
             }
@@ -1546,6 +1570,8 @@ export function useSyncedComposerDraft(
 
       if (unsupportedDraftSyncDevices.has(deviceId)) return;
       const clearEpochAtGet = clearEpochRef.current;
+      const scopeKey = localDraftScopeKey(deviceId, sessionKey);
+      const editAtGet = localDraftScopes.get(scopeKey)?.textEdit;
       try {
         const raw = await optionsRef.current.invoke(
           deviceId,
@@ -1563,7 +1589,9 @@ export function useSyncedComposerDraft(
         const parsed = parseComposerDraftGetResult(raw);
         if (!parsed) return;
         if (parsed.draft) {
-          applyRecord(deviceId, sessionKey, parsed.draft, 'hydrate');
+          const currentEdit = localDraftScopes.get(scopeKey)?.textEdit;
+          applyRecord(deviceId, sessionKey, parsed.draft, 'hydrate',
+            currentEdit && currentEdit !== editAtGet ? { textOrigin: null } : undefined);
         } else {
           if (parsed.revision < revisionRef.current) return;
           const alreadyEmptyAtClear = parsed.clearedAt !== undefined &&

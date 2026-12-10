@@ -933,16 +933,21 @@ describe('useSyncedComposerDraft', () => {
     expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBeUndefined();
   });
 
-  it('preserves a failed edit across an equal-revision hydration snapshot', async () => {
+  it.each(['cached', 'cold'] as const)('preserves a failed edit across an older hydration snapshot (%s)', async (cache) => {
     const deviceId = 'mac-mini';
     const sessionKey = 'failed-edit-older-hydration';
-    writeSyncedComposerDraft(deviceId, sessionKey, {
+    if (cache === 'cached') writeSyncedComposerDraft(deviceId, sessionKey, {
       deviceId, sessionKey, text: 'A', attachments: [], revision: 1, updatedAt: 1000, dirtyText: true,
     }, { immediate: true });
     const writes: string[] = [];
     let hostDraft = { sessionKey, text: 'old host', revision: 1, updatedAt: 1000, attachments: [] };
+    let resolveGet!: (draft: typeof hostDraft) => void;
+    const firstGet = new Promise<typeof hostDraft>(resolve => { resolveGet = resolve; });
     const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
-      if (channel === COMPOSER_DRAFT_GET_CHANNEL) return { sessionKey, revision: 1, draft: hostDraft };
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        const draft = cache === 'cold' && writes.length < 2 ? await firstGet : hostDraft;
+        return { sessionKey, revision: draft.revision, draft };
+      }
       const { text } = args[0] as { text: string };
       writes.push(text);
       if (writes.length === 1) return null;
@@ -955,7 +960,13 @@ describe('useSyncedComposerDraft', () => {
       onApplyRemoteText: () => {}, onApplyRemoteAttachments: () => {}, onRemoteCleared: () => {},
     });
 
+    if (cache === 'cold') {
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      act(() => hook.current.syncText('A'));
+    }
     await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    resolveGet(hostDraft);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(writes).toEqual(['A']);
     expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({ text: 'A', dirtyText: true });
 
@@ -966,14 +977,15 @@ describe('useSyncedComposerDraft', () => {
     expect(hostDraft.text).toBe('A');
   });
 
-  it.each(['same-device push', 'same-device GET', 'peer push', 'same-device push then attachment', 'peer push then attachment'] as const)(
+  it.each(['same-device push', 'same-device GET', 'peer push', 'same-device push then attachment', 'peer push then attachment', 'same-device push then attachment and GET'] as const)(
     'reconciles a failed edit with a higher revision from a %s', async (incoming) => {
       const deviceId = 'mac-mini';
       const localDeviceId = 'mobile';
       const sessionKey = 'failed-edit-late-record';
       const initial = { sessionKey, text: 'initial', revision: 1, updatedAt: 1000, attachments: [] };
       const isPeer = incoming.startsWith('peer');
-      const withAttachment = incoming.endsWith('attachment');
+      const withAttachment = incoming.includes('attachment');
+      const delayedGet = incoming.endsWith('GET');
       const sourceDeviceId = isPeer ? 'other-mobile' : localDeviceId;
       const older = { ...initial, text: 'A1', revision: 2, updatedAt: 2000 };
       const writes: Array<{ text: string; baseRevision: number }> = [];
@@ -988,7 +1000,7 @@ describe('useSyncedComposerDraft', () => {
       writeSyncedComposerDraft(deviceId, sessionKey, { ...initial, deviceId }, { immediate: true });
       const invoke = async (_deviceId: string, channel: string, args: unknown[]) => {
         if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
-          const draft = incoming === 'same-device GET' && !recovered ? await initialGet : hostDraft;
+          const draft = delayedGet && !recovered ? await initialGet : hostDraft;
           return { sessionKey, revision: draft.revision, draft };
         }
         const write = args[0] as { text: string; baseRevision: number };
@@ -1026,6 +1038,9 @@ describe('useSyncedComposerDraft', () => {
         hostDraft = { ...older, revision: 3, updatedAt: 3000 };
         act(() => emitPush(deviceId, { sessionKey, op: 'addAttachment', draft: hostDraft, revision: 3, updatedAt: 3000, sourceDeviceId: 'other-mobile' }));
         await act(async () => { settleSecondWrite(null); });
+        if (delayedGet) {
+          await act(async () => { resolveInitialGet({ ...hostDraft, sourceDeviceId: 'other-mobile' }); });
+        }
       }
       expect(text).toBe(isPeer ? 'A1' : 'A2');
       expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({ text, revision: observedRevision });
@@ -3149,6 +3164,25 @@ describe('useSyncedComposerDraft', () => {
       expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)?.dirtyText).toBeUndefined();
     },
   );
+
+  it.each(['mounted', 'unmounted'] as const)('keeps newer peer text when a superseded clear conflicts (%s)', async (writer) => {
+    const race = mountSentDraftRace('mobile', true);
+    await race.beginClear();
+    await race.beginClear();
+    race.type('NEXT');
+    await race.resolve({ applied: true, revision: 2, draft: null, clearedAt: 2000 }, 1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    if (writer === 'unmounted') race.hook.rerender({ sessionKey: 'other' });
+    await race.resolveText({ applied: true, revision: 3, draft: race.draft(3, 'NEXT') });
+    if (writer === 'mounted') race.push(4, 'peer draft', 'peer');
+    await race.resolve({ applied: false, revision: 4, draft: race.draft(4, 'peer draft') }, 0);
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+
+    expect(race.invoke.mock.calls.filter(call => call[1] === COMPOSER_DRAFT_MUTATE_CHANNEL)).toHaveLength(3);
+    expect(race.text()).toBe(writer === 'mounted' ? 'peer draft' : 'other task draft');
+    expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)).toMatchObject({ text: 'peer draft', revision: 4 });
+    expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)?.dirtyText).toBeUndefined();
+  });
 
   it('keeps the superseded clear revision with a queued edit while its session is closed', async () => {
     const race = mountSentDraftRace('mobile', false, 0);
