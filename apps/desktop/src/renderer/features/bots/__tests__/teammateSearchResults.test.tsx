@@ -89,7 +89,7 @@ describe('teammates in the sidebar-wide search', () => {
     }
   });
 
-  it.each(['local-only', 'offline restart', 'capability loss', 'remote capability loss', 'remote offline restart'])('finds the verified Cindy and the legacy Cindy in their own folders (%s)', mode => {
+  it.each(['local-only', 'offline restart', 'capability loss', 'remote capability loss', 'remote offline restart', 'remote directory expiry'])('finds the verified Cindy and the legacy Cindy in their own folders (%s)', mode => {
     const owner = 'cindy-search-owner';
     const key = 'sidebar.teammateOrganization.v1.owner.' + owner;
     const remoteHome = mode.startsWith('remote ');
@@ -134,6 +134,14 @@ describe('teammates in the sidebar-wide search', () => {
         mocks.authoritativeDevices = false;
         view = renderSearch();
         checkLocal();
+      }
+      if (mode === 'remote directory expiry') {
+        const beforeExpiry = localStorage.getItem(key);
+        mocks.devices = [];
+        mocks.authoritativeDevices = false;
+        view.rerender({ query: 'Documents' });
+        checkLocal();
+        expect(localStorage.getItem(key)).toBe(beforeExpiry);
       }
       view.rerender({ query: 'Personal' });
       expect.soft(view.result.current.map(match => [match.route, match.detail])).toEqual([

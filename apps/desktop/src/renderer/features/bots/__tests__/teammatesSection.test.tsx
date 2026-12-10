@@ -44,7 +44,7 @@ const mocks = vi.hoisted(() => ({
   profiles: [] as unknown[],
   running: new Map<string, { isRunning: boolean }>(),
   remoteBots: [] as import('../remoteBotRoster').RemoteBot[],
-  devices: [] as Array<{ deviceId: string; name: string; isSelf: boolean; controlEnabled?: boolean; remoteControlEnabled?: boolean }>,
+  devices: [] as Array<{ deviceId: string; name: string; isSelf: boolean; controlEnabled?: boolean; remoteControlEnabled?: boolean }> | null,
   authoritativeDevices: true,
   health: new Map<string, string>(),
   unread: {} as Record<string, number>,
@@ -804,12 +804,13 @@ describe('one Cindy entry across devices', () => {
     }
 
     mocks.authoritativeDevices = false;
+    mocks.devices = null;
     view.rerender(<TeammatesSection />);
-    expect(Boolean(row('Peer Helper').closest(pinRegion))).toBe(!hasServerDeviceId);
-    mocks.authoritativeDevices = true;
-    view.rerender(<TeammatesSection />);
+    expect.soft(row('Peer Helper').closest(pinRegion)).toBeTruthy();
+    expect.soft(localStorage.getItem(storageKey)).toBe(before);
     act(() => revokedDevicesStore.markRevoked('peer'));
     expect(row('Peer Helper').closest(pinRegion)).toBeNull();
+    mocks.authoritativeDevices = true;
     mocks.devices = [newPeer];
     act(() => revokedDevicesStore.clearAll());
     mocks.remoteBots = [...mocks.remoteBots, remote('new-peer', 'New Peer', { id: 'helper', name: 'Other Helper' })];
