@@ -4,7 +4,7 @@ import { open, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { releaseLauncher, verifyPackagedHost } from '../../apps/host/scripts/host-package-launch.ts';
 import { readHostEndpoint, readHostProcessStatus, requestHostStop } from '../../apps/host/src/control.mjs';
-import { fail, until } from './run-dir.mts';
+import { DriverError, fail, until } from './run-dir.mts';
 
 export type HostRun = { child: ChildProcess; pid: number; instanceId: string; baseUrl: string; token: string; started: string; exit: Promise<number | null> };
 type Endpoint = { pid: number; instanceId: string; baseUrl: string };
@@ -51,14 +51,69 @@ export async function startHost(root: string, profile: string, env: NodeJS.Proce
   }
 }
 
-export async function stopHost(profile: string, host: HostRun, deadline: number) {
-  if (host.child.exitCode === null) {
-    const reply = await requestHostStop(profile).catch(() => null);
-    if (!reply?.stopping) fail('cleanup', 'Host refused the managed stop');
+function isPidAlive(pid: number) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
   }
-  const code = await Promise.race([host.exit, until('the Host to exit', deadline, () => (host.child.exitCode === null ? undefined : host.child.exitCode))]);
+}
+
+function describeHostStopState(
+  profile: string,
+  host: Pick<HostRun, 'child' | 'pid'>,
+  getEndpoint: (dir: string) => Endpoint | null,
+  checkPidAlive: (pid: number) => boolean,
+) {
+  const endpointPresent = (() => {
+    try { return Boolean(getEndpoint(profile)); } catch { return 'unreadable'; }
+  })();
+  const pidAlive = (() => {
+    try { return checkPidAlive(host.pid); } catch { return 'unknown'; }
+  })();
+  return `exitCode=${host.child.exitCode} signal=${host.child.signalCode} endpointPresent=${endpointPresent} pid=${host.pid} pidAlive=${pidAlive}`;
+}
+
+export type StopHostDeps = {
+  requestStop?: (profile: string) => Promise<{ stopping?: boolean } | null>;
+  readEndpoint?: (profile: string) => Endpoint | null;
+  isPidAlive?: (pid: number) => boolean;
+};
+
+export async function stopHost(profile: string, host: HostRun, deadline: number, deps: StopHostDeps = {}) {
+  const requestStop = deps.requestStop ?? requestHostStop;
+  const getEndpoint = deps.readEndpoint ?? readEndpoint;
+  const checkPidAlive = deps.isPidAlive ?? isPidAlive;
+  if (host.child.exitCode === null) {
+    const reply = await requestStop(profile).catch(() => null);
+    if (!reply?.stopping) fail('cleanup', `Host refused the managed stop (${describeHostStopState(profile, host, getEndpoint, checkPidAlive)})`);
+  }
+  let exited = false;
+  let exitCode: number | null = host.child.exitCode;
+  const exitPromise = host.exit.then(code => { exited = true; exitCode = code; return code; });
+  exitPromise.catch(() => { exited = true; });
+  let code: number | null;
+  try {
+    code = await Promise.race([
+      exitPromise,
+      until('the Host to exit', deadline, () => (exited ? exitCode : host.child.exitCode !== null ? host.child.exitCode : undefined)),
+    ]);
+  } catch (error) {
+    if (error instanceof DriverError && error.kind === 'deadline') {
+      fail('deadline', `${error.message} (${describeHostStopState(profile, host, getEndpoint, checkPidAlive)})`);
+    }
+    throw error;
+  }
   if (code !== 0) fail('cleanup', `Host exited with ${code}`);
-  await until('the Host endpoint to be released', deadline, () => (readEndpoint(profile) ? undefined : true));
+  try {
+    await until('the Host endpoint to be released', deadline, () => (getEndpoint(profile) ? undefined : true));
+  } catch (error) {
+    if (error instanceof DriverError && error.kind === 'deadline') {
+      fail('deadline', `${error.message} (${describeHostStopState(profile, host, getEndpoint, checkPidAlive)})`);
+    }
+    throw error;
+  }
 }
 
 export type Reply = { status: number; body: any };

@@ -13,10 +13,10 @@ import { promisify } from 'node:util';
 import { pickArchive } from '../packaged-attach/artifacts.mts';
 import { parseDriverArgs } from '../packaged-attach/driver.mts';
 import { latestTurn, startAuthFixture, startModelFixture, writeEndpointManifest, writeFakeSecretTool } from '../packaged-attach/fixtures.mts';
-import { readEventFrames, spawnWithHostLog } from '../packaged-attach/host.mts';
+import { readEventFrames, spawnWithHostLog, stopHost, type HostRun } from '../packaged-attach/host.mts';
 import { checkCounts, countReplies, Latch, replyText, taskInput } from '../packaged-attach/latch.mts';
 import { assertRunAllowed, claimRunDir, EXIT, exitCodeOf, settleExit, until, writeJsonAtomic } from '../packaged-attach/run-dir.mts';
-import { checkHostIdentity, checkRetainedMessages, checkStaleSubscription, checkWriterFiles, compareSnapshot, isPackagedMainRendererUrl, privateTerminalExit, samePath, triggerPrivateTerminal, windowCoverage, writerDescendants } from '../packaged-attach/window-checks.ts';
+import { checkHostIdentity, checkRetainedMessages, checkStaleSubscription, checkWriterFiles, CLEANUP_GRACE_MS, cleanupDeadline, compareSnapshot, desktopPackageDest, isPackagedMainRendererUrl, privateTerminalExit, samePath, triggerPrivateTerminal, windowCoverage, writerDescendants } from '../packaged-attach/window-checks.ts';
 import { listProcesses, parsePosixProcessList, readProcessIdentity } from '../../apps/host/scripts/host-package-launch.ts';
 import { isolatedEnv } from '../shared/packaged-env.mts';
 
@@ -354,6 +354,122 @@ test('packaged main renderer URL matches verified app.asar entry across platform
   assert.ok(!isPackagedMainRendererUrl('file:///d:/a/_temp/desktop%20package%201/cindy-desktop-0.0.1-win32-x64-global/main_window/index.html', winResources, 'win32'));
   assert.ok(!isPackagedMainRendererUrl('file:///e:/a/_temp/desktop%20package%201/cindy-desktop-0.0.1-win32-x64-global/resources/app.asar/.vite/renderer/main_window/index.html', winResources, 'win32'));
   assert.ok(!isPackagedMainRendererUrl('file:///d:/a/_temp/desktop%20package%201/cindy-desktop-0.0.1-win32-x64-global/resources/app.asar/.vite/renderer/other/index.html', winResources, 'win32'));
+});
+
+test('macOS unpacks Desktop under runDir/Applications to satisfy isInApplicationsFolder and still matches app.asar', async () => {
+  assert.equal(desktopPackageDest('/tmp/window-run', 'darwin'), '/tmp/window-run/Applications');
+  assert.equal(desktopPackageDest('/tmp/window-run', 'linux'), '/tmp/window-run/desktop-package');
+  assert.equal(desktopPackageDest('D:\\a\\window-run', 'win32'), 'D:\\a\\window-run\\desktop-package');
+
+  await withTemp(async runDir => {
+    const dest = desktopPackageDest(runDir, 'darwin');
+    assert.equal(path.dirname(dest), runDir);
+    assert.equal(path.basename(dest), 'Applications');
+    const appBundle = path.join(dest, 'desktop package 1', 'cindy-desktop-0.0.1-darwin-arm64-global', 'Cindy.app');
+    const resources = path.join(appBundle, 'Contents', 'Resources');
+    await mkdir(resources, { recursive: true });
+    await writeFile(path.join(resources, 'app.asar'), 'asar');
+    const resolvedBundle = await realpath(appBundle);
+    assert.ok(resolvedBundle.split(path.sep).includes('Applications'));
+    const entryUrl = pathToFileURL(path.join(resources, 'app.asar', '.vite', 'renderer', 'main_window', 'index.html')).href;
+    assert.ok(isPackagedMainRendererUrl(entryUrl, resources));
+    assert.ok(isPackagedMainRendererUrl(`${entryUrl}#/session/1`, resources));
+    assert.ok(!isPackagedMainRendererUrl(`${entryUrl}?view=overlay`, resources));
+  });
+});
+
+test('cleanup deadline grants a bounded grace window after main deadline expiry without shortening active runs', async () => {
+  const now = 1_700_000_000_000;
+  assert.equal(CLEANUP_GRACE_MS, 30_000);
+  assert.equal(cleanupDeadline(now - 5_000, now), now + CLEANUP_GRACE_MS);
+  assert.equal(cleanupDeadline(now + 100, now), now + CLEANUP_GRACE_MS);
+  assert.equal(cleanupDeadline(now + 120_000, now), now + 120_000);
+
+  const child = spawn(process.execPath, ['-e', "process.send('ready');process.on('message', () => setTimeout(() => process.exit(0), 150))"], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+  const exit = new Promise<number | null>((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', resolve);
+  });
+  const closed = new Promise<void>(resolve => { child.once('close', () => resolve()); });
+  try {
+    const [ready] = await once(child, 'message');
+    assert.equal(ready, 'ready');
+    const expiredDeadline = Date.now() - 10_000;
+    const stopDeadline = cleanupDeadline(expiredDeadline);
+    let cdpClosed = 0;
+    const receipt = await closeAttachedWindow({
+      pid: child.pid!,
+      child,
+      exit,
+      closed,
+      requestQuit: async () => { child.send('quit'); },
+      browser: { close: async () => { cdpClosed++; } },
+      quitTimeoutMs: Math.max(1, stopDeadline - Date.now()),
+      browserCloseMs: Math.min(DEFAULT_BROWSER_CLOSE_MS, Math.max(2000, stopDeadline - Date.now())),
+    });
+    assert.deepEqual(receipt, { desktopPid: child.pid!, exited: true });
+    assert.equal(cdpClosed, 1);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await closed;
+  }
+});
+
+test('stopHost reports exit code, endpoint presence, and PID liveness on timeout while keeping strict exit assertions', async () => {
+  const makeHost = (exitCode: number | null, exit: Promise<number | null>, pid = 4242): HostRun => ({
+    child: { exitCode, signalCode: null } as HostRun['child'],
+    pid,
+    instanceId: 'inst-1',
+    baseUrl: 'http://127.0.0.1:1',
+    token: 'tok',
+    started: 'now',
+    exit,
+  });
+
+  await assert.rejects(
+    stopHost('/tmp/profile', makeHost(null, new Promise(() => {}), 4242), Date.now() + 20, {
+      requestStop: async () => ({ stopping: true }),
+      readEndpoint: () => null,
+      isPidAlive: () => true,
+    }),
+    (error: unknown) => exitCodeOf(error) === EXIT.deadline &&
+      /Timed out waiting for the Host to exit \(exitCode=null signal=null endpointPresent=false pid=4242 pidAlive=true\)/.test(String(error)),
+  );
+
+  await assert.rejects(
+    stopHost('/tmp/profile', makeHost(0, Promise.resolve(0), 4243), Date.now() + 20, {
+      requestStop: async () => ({ stopping: true }),
+      readEndpoint: () => ({ pid: 4243, instanceId: 'inst-1', baseUrl: 'http://127.0.0.1:1' }),
+      isPidAlive: () => false,
+    }),
+    (error: unknown) => exitCodeOf(error) === EXIT.deadline &&
+      /Timed out waiting for the Host endpoint to be released \(exitCode=0 signal=null endpointPresent=true pid=4243 pidAlive=false\)/.test(String(error)),
+  );
+
+  await assert.rejects(
+    stopHost('/tmp/profile', makeHost(null, new Promise(() => {}), 4244), Date.now() + 20, {
+      requestStop: async () => null,
+      readEndpoint: () => null,
+      isPidAlive: () => true,
+    }),
+    (error: unknown) => exitCodeOf(error) === EXIT.cleanup &&
+      /Host refused the managed stop \(exitCode=null signal=null endpointPresent=false pid=4244 pidAlive=true\)/.test(String(error)),
+  );
+
+  await assert.rejects(
+    stopHost('/tmp/profile', makeHost(1, Promise.resolve(1), 4245), Date.now() + 20, {
+      requestStop: async () => ({ stopping: true }),
+      readEndpoint: () => null,
+      isPidAlive: () => false,
+    }),
+    (error: unknown) => exitCodeOf(error) === EXIT.cleanup && /Host exited with 1/.test(String(error)),
+  );
+
+  await stopHost('/tmp/profile', makeHost(0, Promise.resolve(0), 4246), Date.now() + 200, {
+    requestStop: async () => ({ stopping: true }),
+    readEndpoint: () => null,
+    isPidAlive: () => false,
+  });
 });
 
 test('an early EOF on the stale subscription cannot authorize the private terminal trigger', async () => {

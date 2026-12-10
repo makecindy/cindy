@@ -21,6 +21,16 @@ export function samePath(actual: string, expected: string, platform: NodeJS.Plat
 }
 
 const PACKAGED_MAIN_RENDERER_SEGMENTS = ['.vite', 'renderer', 'main_window', 'index.html'] as const;
+export const CLEANUP_GRACE_MS = 30_000;
+
+export function cleanupDeadline(deadline: number, now = Date.now(), graceMs = CLEANUP_GRACE_MS) {
+  return Math.max(deadline, now + graceMs);
+}
+
+export function desktopPackageDest(runDir: string, platform: NodeJS.Platform = process.platform) {
+  const pathApi = platform === 'win32' ? path.win32 : path.posix;
+  return pathApi.join(runDir, platform === 'darwin' ? 'Applications' : 'desktop-package');
+}
 
 export function isPackagedMainRendererUrl(
   rawUrl: string,

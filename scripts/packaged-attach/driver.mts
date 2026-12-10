@@ -51,7 +51,8 @@ async function control(runDir: string, input: Record<string, string | undefined>
         } catch (error) { reject(error); }
       });
     });
-    req.setTimeout(Math.max(30_000, (driver.deadline ?? Date.now() + 3_600_000) - Date.now() + 10_000), () => req.destroy(new DriverError('deadline', 'Driver control deadline expired')));
+    const minTimeoutMs = input.op === 'stop' ? 120_000 : 30_000;
+    req.setTimeout(Math.max(minTimeoutMs, (driver.deadline ?? Date.now() + 3_600_000) - Date.now() + 10_000), () => req.destroy(new DriverError('deadline', 'Driver control deadline expired')));
     req.once('error', error => reject(error instanceof DriverError ? error : new DriverError('cleanup', 'The driver control port is gone')));
     req.end(JSON.stringify(input));
   });

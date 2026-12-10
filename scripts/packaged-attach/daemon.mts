@@ -14,6 +14,7 @@ import { startAuthFixture, startModelFixture, writeEndpointManifest, writeFakeSe
 import { hostCall, readStatus, startHost, stopHost, type HostRun } from './host.mts';
 import { countReplies, Latch, LATCH_EVENTS, taskInput, type LatchEventName } from './latch.mts';
 import { collectWindowLogs, launchWindow, prepareWindow, windowPreflight, type PackagedWindow } from './window.ts';
+import { cleanupDeadline } from './window-checks.ts';
 import { PendingDesktop } from './pending-desktop.ts';
 import { runWindowScenario } from './window-scenario.ts';
 import { appendTimeline, fail, failureKind, until, writeJsonAtomic } from './run-dir.mts';
@@ -90,12 +91,12 @@ export async function serveDriver(options: ServeOptions) {
       return attached;
     }),
     get: () => liveWindow() ?? fail('usage', 'No attached Desktop'),
-    close: () => serialized(async () => {
+    close: (closeDeadline?: number) => serialized(async () => {
       await pending.reap();
       const current = attached;
       if (!current) return { exited: true };
       try {
-        return await current.close();
+        return await current.close(closeDeadline);
       } finally {
         if (!current.alive()) attached = undefined;
       }
@@ -184,8 +185,8 @@ export async function serveDriver(options: ServeOptions) {
       await hostCall(host, '/api/input/set-interaction-lock', { sessionId: session, lockId: WAIT_LOCK, locked: false }, 'cleanup').catch(() => {});
     }
     await pending.stop().catch(error => problems.push((error as Error).message));
-    await windows.close().catch(error => problems.push((error as Error).message));
-    await stopHost(dir('profile'), host, deadline).catch(error => problems.push((error as Error).message));
+    await windows.close(cleanupDeadline(deadline)).catch(error => problems.push((error as Error).message));
+    await stopHost(dir('profile'), host, cleanupDeadline(deadline)).catch(error => problems.push((error as Error).message));
     if (desktop) await collectWindowLogs(options.runDir, host.baseUrl).catch(() => problems.push('Window evidence collection failed'));
     await writes;
     await writeJsonAtomic(dir('status-after.json'), { runId, latch: latch.snapshot(), backgroundRequests: model.background(),

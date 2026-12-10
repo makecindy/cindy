@@ -12,7 +12,7 @@ import { chromium } from 'playwright-core';
 import { verifyDesktopPackage } from '../../apps/desktop/scripts/desktop-package-ci.mts';
 import { listProcesses, readProcessIdentity } from '../../apps/host/scripts/host-package-launch.ts';
 import { handoffElectronArgs } from '../shared/desktop-handoff-test.mjs';
-import { checkWriterFiles, isPackagedMainRendererUrl, samePath, writerDescendants } from './window-checks.ts';
+import { checkWriterFiles, desktopPackageDest, isPackagedMainRendererUrl, samePath, writerDescendants } from './window-checks.ts';
 import { appendTimeline, assertRunAllowed, fail, until } from './run-dir.mts';
 
 export function windowPreflight(env: NodeJS.ProcessEnv) {
@@ -27,7 +27,7 @@ export function windowPreflight(env: NodeJS.ProcessEnv) {
 }
 
 export async function prepareWindow(output: string, runDir: string, commit: string, region: string) {
-  const dest = path.join(runDir, 'desktop-package');
+  const dest = desktopPackageDest(runDir);
   await mkdir(dest);
   const pkg = await verifyDesktopPackage(output, dest, { commit, target: process.platform + '-' + process.arch })
     .catch(() => fail('artifact', 'Desktop package verification failed'));
@@ -98,7 +98,7 @@ export async function launchWindow(pkg: Awaited<ReturnType<typeof prepareWindow>
         const writers = writerDescendants(pid, listProcesses(pid));
         await appendTimeline(runDir, { event: 'desktop-writer-check', desktopPid: pid, writerPids: writers });
         assert.deepEqual(writers, [], 'A9 Desktop started another writer');
-      }, close() {
+      }, close(closeDeadline = deadline) {
         return closeAttachedWindow({
           pid,
           child,
@@ -106,8 +106,8 @@ export async function launchWindow(pkg: Awaited<ReturnType<typeof prepareWindow>
           closed,
           requestQuit: () => page.evaluate(mac => window.electronAPI.windowClose(mac ? undefined : 'quit'), process.platform === 'darwin'),
           browser,
-          quitTimeoutMs: Math.max(1, deadline - Date.now()),
-          browserCloseMs: Math.min(DEFAULT_BROWSER_CLOSE_MS, Math.max(2000, deadline - Date.now())),
+          quitTimeoutMs: Math.max(1, closeDeadline - Date.now()),
+          browserCloseMs: Math.min(DEFAULT_BROWSER_CLOSE_MS, Math.max(2000, closeDeadline - Date.now())),
           onCleanExit: async () => {
             checkWriterFiles([...observed, ...await readdir(profile)], BRAND_IDENTITY.dbFilePrefix);
             await appendTimeline(runDir, { event: 'desktop-exited', desktopPid: pid });
