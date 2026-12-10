@@ -3,7 +3,7 @@ import { getColdStartScope, putColdStartValue } from './mobileColdStartCache';
 import { homeDeviceRosterPublisher, type HomeDeviceRosterState } from './homeDeviceRosterPublisher';
 import { buildRecentWorkspaceOptions } from './newSession';
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
-import { useWallpaper, WallpaperContext, wallpaperRaisedFill, wallpaperReadingSurface, withReadingWallpaper, type WallpaperScope } from '@/theme/wallpaper';
+import { useWallpaper, WallpaperContext, wallpaperReadingSurface, withReadingWallpaper, type WallpaperScope } from '@/theme/wallpaper';
 import { useOrcaQuestionRows } from './orcaQuestionRows';
 import { ProjectPickerIcon } from './ProjectPickerIcon';
 import { ProjectSettingsSheet } from './ProjectSettingsSheet';
@@ -113,6 +113,13 @@ import type { TFunction } from 'i18next';
 import { useAuth } from '@/auth/AuthContext';
 import { dismissStackToRoot } from '@/utils/navigationReset';
 import { HomeTeammatesSection, useHomeTeammatesSectionContext } from './HomeTeammatesSection';
+import {
+  HomeActiveSelectionContext,
+  isSessionRowActive,
+  resolveSidebarActiveFill,
+  useHomeActiveSelection,
+  type HomeActiveSelection,
+} from './HomeActiveSelectionContext';
 import {
   createMobileTeammateKeyResolver,
   collectMobileOrcaLeadFollowingKeys,
@@ -571,6 +578,9 @@ export interface MobileHomeProps {
   active?: boolean;
   width?: number;
   currentSessionId?: string;
+  currentDeviceId?: string;
+  currentBotId?: string;
+  currentGroupId?: string;
   newSessionInSystemBar?: boolean;
   newSessionInHeader?: boolean;
   onSelectSession?: (item: RemoteSessionListItem) => void;
@@ -578,7 +588,6 @@ export interface MobileHomeProps {
   newSessionActionRef?: MutableRefObject<(() => void) | null>;
   sessionRemovalBridgeRef?: MutableRefObject<SidebarSessionRemovalBridge>;
 }
-const ActiveHomeSession = createContext<string | undefined>(undefined);
 const OrcaLeadRunningSessions = createContext<ReadonlySet<string>>(new Set());
 export const HomeListViewportContext = createContext<{
   scrollY: SharedValue<number>;
@@ -600,13 +609,22 @@ function useHomeFilterClock(enabled: boolean): number {
 export function MobileHome(props: MobileHomeProps) {
   const screenFocused = useIsFocused();
   const { accountGeneration } = useAuth();
+  const activeSelection = useMemo<HomeActiveSelection>(
+    () => ({
+      sessionId: props.currentSessionId || undefined,
+      deviceId: props.currentDeviceId || undefined,
+      botId: props.currentBotId || undefined,
+      groupId: props.currentGroupId || undefined,
+    }),
+    [props.currentSessionId, props.currentDeviceId, props.currentBotId, props.currentGroupId],
+  );
   return <AnimationVisibilityProvider visible={screenFocused && props.active !== false}>
     <RemoteSessionStoreSubscriptionGate enabled={screenFocused}>
-      <ActiveHomeSession.Provider value={props.currentSessionId}>
+      <HomeActiveSelectionContext.Provider value={activeSelection}>
         <HomeRosterProvider key={accountGeneration}>
           <HomeScreenContent {...props} />
         </HomeRosterProvider>
-      </ActiveHomeSession.Provider>
+      </HomeActiveSelectionContext.Provider>
     </RemoteSessionStoreSubscriptionGate>
   </AnimationVisibilityProvider>;
 }
@@ -620,7 +638,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const residentList = useResidentHomeList(embedded);
   const teammatesSectionContext = useHomeTeammatesSectionContext();
   const [teammatesRefreshKey, setTeammatesRefreshKey] = useState(0);
-  const activeHomeSession = useContext(ActiveHomeSession);
+  const activeHomeSelection = useHomeActiveSelection();
   const rememberTask = rememberRecentTask;
   const viewSession = getHomeViewSession();
   const [restoredView] = useState(() => viewSession.has('preferencesHydrated'));
@@ -4966,14 +4984,14 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       {residentList.enabled ? (
         <ResidentHomeList focused={screenFocused && active} top={chromeHeight}
           left={embedded ? 0 : edgePadding.paddingLeft} right={embedded ? 0 : edgePadding.paddingRight}>
-          <ActiveHomeSession.Provider value={activeHomeSession}>
+          <HomeActiveSelectionContext.Provider value={activeHomeSelection}>
               <View pointerEvents="box-none" style={{ flex: 1, paddingLeft: embedded ? 0 : edgePadding.paddingLeft, paddingRight: embedded ? 0 : edgePadding.paddingRight }}>
                 {homeListNode}
               </View>
               <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, { top: -chromeHeight }]}>
                 {homeListOverlays}
               </View>
-          </ActiveHomeSession.Provider>
+          </HomeActiveSelectionContext.Provider>
         </ResidentHomeList>
       ) : <>{homeListNode}{homeListOverlays}</>}
 
@@ -6404,12 +6422,11 @@ function HomeSessionRowInner({
   testID: string;
   titleTestIDPrefix?: string;
 }) {
-  const activeSessionId = useContext(ActiveHomeSession);
-  const active = item.session.id === activeSessionId || !!(activeSessionId && item.automationGroup?.sessionIds.includes(activeSessionId));
+  const activeSelection = useHomeActiveSelection();
   const prepareDisclosure = useDisclosurePrepare();
   const styles = useHomeStyles();
   const { colors, mode } = useTheme();
-  const { selected: wallpaper, appearance: paperAppearance } = useWallpaper();
+  const wallpaperChoice = useWallpaper();
   const { t, i18n } = useTranslation();
   const latestItem = latestMobileSessionRow(item);
   const followers = useTaskFollowers(latestItem.session);
@@ -6441,6 +6458,13 @@ function HomeSessionRowInner({
     || item.liveActivity?.attention === true;
   const group = onToggleAutomationGroup ? item.automationGroup : undefined;
   const groupExpanded = !!group && !!expandedAutomationGroups?.includes(group.key);
+  const active = isSessionRowActive(activeSelection, {
+    sessionId: item.session.id,
+    deviceId: (item.session as RemoteSession).deviceLinkDeviceId,
+    source: item.session.source,
+    automationGroupSessionIds: group?.sessionIds,
+    automationGroupExpanded: groupExpanded,
+  });
   const groupChevronVisible = !!group && !selectionMode;
   const { status: rightStatus, target: statusTarget } = resolveMobileSessionRowStatus(item, sessionIsRunning, groupExpanded);
   const showDraftIndicator = readBooleanField(item.session, 'hasDraft')
@@ -6571,7 +6595,7 @@ function HomeSessionRowInner({
         rowStyle={styles.sessionListRow}
         style={({ pressed }) => [
           pinnedView === 'card' && styles.pinnedCard,
-          active && { backgroundColor: wallpaper === 'none' ? colors.surfaceChip : wallpaperRaisedFill(colors.surfaceChip, mode, paperAppearance) },
+          active && { backgroundColor: resolveSidebarActiveFill(colors, mode, wallpaperChoice) },
           !showPreviewLine && styles.sessionListRowSingleLine,
           pressed && !dragging && styles.pressed,
           dragging && styles.projectRowDragging,

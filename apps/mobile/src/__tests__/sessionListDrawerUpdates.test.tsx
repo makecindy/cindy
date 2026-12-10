@@ -962,9 +962,10 @@ describe('shared Home drawer host', () => {
     expect(props.onClose).toHaveBeenCalledOnce();
   });
   it('keeps Home mounted while changing task, width, or drawer presentation', async () => {
-    await act(async () => root.render(<SessionListDrawer {...props} persistent />));
-    await act(async () => root.render(<SessionListDrawer {...props} currentSessionId="s2" width={360} persistent={false} />));
-    expect(native.home).toMatchObject({ width: 360, currentSessionId: 's2' });
+    await act(async () => root.render(<SessionListDrawer {...props} currentDeviceId="mac-1" currentBotId="cindy" persistent />));
+    expect(native.home).toMatchObject({ currentSessionId: 's1', currentDeviceId: 'mac-1', currentBotId: 'cindy' });
+    await act(async () => root.render(<SessionListDrawer {...props} currentSessionId="s2" currentDeviceId="mac-2" currentGroupId="g1" width={360} persistent={false} />));
+    expect(native.home).toMatchObject({ width: 360, currentSessionId: 's2', currentDeviceId: 'mac-2', currentGroupId: 'g1' });
     expect(native.mounts).toBe(1); expect(native.unmounts).toBe(0);
   });
   it('collapses a persistent column without a modal exit or a leftover scrim', async () => {
