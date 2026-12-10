@@ -8,6 +8,17 @@ export const DELIVERY_RECEIPT_FILE_CAP = 20;
 export const DELIVERY_RECEIPT_OUTPUT_CAP = 10;
 export const DELIVERY_RECEIPT_COMMAND_CAP = 3;
 export const DELIVERY_RECEIPT_MESSAGE_LIMIT = 100;
+export const DELIVERY_RECEIPT_PR_STATUS_BATCH = 10;
+
+export function prStatusBatches<T>(queries: readonly T[], size = DELIVERY_RECEIPT_PR_STATUS_BATCH): T[][] {
+  if (queries.length === 0) return [];
+  const limit = size > 0 ? size : queries.length;
+  const batches: T[][] = [];
+  for (let offset = 0; offset < queries.length; offset += limit) {
+    batches.push(queries.slice(offset, offset + limit));
+  }
+  return batches;
+}
 
 export function receiptMessagesMayBeTruncated(
   count: number,
@@ -324,20 +335,21 @@ function validatedProcessMediaText(content: unknown): string | undefined {
   return readToolProcessMedia(encoded).length > 0 ? record.text : undefined;
 }
 
-function commandResultText(content: unknown): string | undefined {
+function commandResultText(content: unknown): { text: string; media: boolean } | undefined {
   if (typeof content === 'string') {
     const trimmed = content.trim();
     if (trimmed.startsWith('{')) {
       try {
         const unwrapped = validatedProcessMediaText(JSON.parse(content));
-        if (unwrapped !== undefined) return unwrapped;
+        if (unwrapped !== undefined) return { text: unwrapped, media: true };
       } catch {
-        return content;
+        return { text: content, media: false };
       }
     }
-    return content;
+    return { text: content, media: false };
   }
-  return validatedProcessMediaText(content);
+  const media = validatedProcessMediaText(content);
+  return media === undefined ? undefined : { text: media, media: true };
 }
 
 function commandOutcomeOf(content: unknown): string | undefined {
@@ -352,9 +364,12 @@ function commandOutcomeOf(content: unknown): string | undefined {
   }
   const text = commandResultText(content);
   if (text === undefined) return undefined;
+  const openedHostError = text.media
+    && text.text.trim().startsWith('<tool_use_error>')
+    && !text.text.trim().endsWith('</tool_use_error>');
   return judgeCommandOutcome({
-    isError: persistedFailureDiagnostics(text)?.isError,
-    text,
+    isError: openedHostError || persistedFailureDiagnostics(text.text)?.isError,
+    text: text.text,
   });
 }
 

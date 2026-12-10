@@ -1,6 +1,7 @@
 import { prStatusQuery, type PrStatusResult } from '@cindy/maker-shared';
 import {
   buildDeliveryReceipt,
+  prStatusBatches,
   projectReceiptChangeSets,
   receiptMessagesMayBeTruncated,
   type DeliveryReceipt,
@@ -79,12 +80,18 @@ async function readReceiptFacts(session: Session, stillCurrent: () => boolean): 
   const activeRefs = refs.filter((ref) => ref.removedAt == null);
   let pullRequests: DeliveryReceiptPullRequest[] = [];
   if (activeRefs.length > 0) {
-    if (!stillCurrent()) return null;
-    const statuses: PrStatusResult[] | null = await window.electronAPI.gitContext
-      .getPrStatuses(activeRefs.map(prStatusQuery), { waitForFresh: true })
-      .catch(() => null);
+    const statuses: Array<PrStatusResult | null> = [];
+    for (const batch of prStatusBatches(activeRefs.map(prStatusQuery))) {
+      if (!stillCurrent()) return null;
+      const fetched: PrStatusResult[] | null = await window.electronAPI.gitContext
+        .getPrStatuses(batch, { waitForFresh: true })
+        .catch(() => null);
+      statuses.push(...(fetched && fetched.length === batch.length
+        ? fetched
+        : batch.map(() => null)));
+    }
     pullRequests = activeRefs.map((ref, index): DeliveryReceiptPullRequest => {
-      const status = statuses?.[index];
+      const status = statuses[index];
       if (!status?.ok) return { url: ref.url, status: 'unknown', checks: null };
       return { url: status.htmlUrl || ref.url, status: 'ok', checks: status.checks ?? null };
     });

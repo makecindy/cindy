@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest';
 import {
   buildDeliveryReceipt,
   judgeCommandOutcome,
+  prStatusBatches,
   projectReceiptChangeSets,
   receiptMessagesMayBeTruncated,
   resolveDeliveryReceiptPath,
 } from '../deliveryReceipt.js';
+import { withToolProcessMedia } from '../toolProcessMedia.js';
 
 describe('buildDeliveryReceipt', () => {
   it('keeps the changed file and the failed command exit code', () => {
@@ -453,6 +455,42 @@ describe('buildDeliveryReceipt', () => {
     expect(unvalidatedMedia.verification.items).toEqual([
       { command: 'print-json', outcome: '', failed: false },
     ]);
+    const longFailure = `<tool_use_error>${'x'.repeat(9000)}</tool_use_error>`;
+    const truncatedMedia = JSON.parse(withToolProcessMedia(longFailure, [
+      { kind: 'image', url: 'https://example.com/a.png' },
+    ])) as { text: string };
+    expect(truncatedMedia.text.startsWith('<tool_use_error>')).toBe(true);
+    expect(truncatedMedia.text.endsWith('</tool_use_error>')).toBe(false);
+    const truncated = buildDeliveryReceipt({
+      title: 'Report',
+      messages: [
+        {
+          role: 'tool_use',
+          toolUseId: 't7',
+          content: { toolName: 'exec', toolUseId: 't7', input: { command: 'false' } },
+        },
+        { role: 'tool_result', toolUseId: 't7', content: truncatedMedia },
+      ],
+    });
+    expect(truncated.verification.items).toEqual([
+      { command: 'false', outcome: 'failed', failed: true },
+    ]);
+    const plainPrefix = buildDeliveryReceipt({
+      title: 'Report',
+      messages: [
+        {
+          role: 'tool_use',
+          toolUseId: 't8',
+          content: { toolName: 'exec', toolUseId: 't8', input: { command: 'print-json' } },
+        },
+        { role: 'tool_result', toolUseId: 't8', content: '<tool_use_error>printed' },
+      ],
+    });
+    expect(plainPrefix.verification.items).toEqual([
+      { command: 'print-json', outcome: '', failed: false },
+    ]);
+    expect(prStatusBatches(Array.from({ length: 11 }, (_, index) => index)).map((batch) => batch.length))
+      .toEqual([10, 1]);
     expect(receiptMessagesMayBeTruncated(100)).toBe(true);
     expect(receiptMessagesMayBeTruncated(99)).toBe(false);
     const unreadHistory = buildDeliveryReceipt({
