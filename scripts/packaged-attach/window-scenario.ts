@@ -9,7 +9,7 @@ import { completeWhileClosed } from './window-task-latch.ts';
 import { providerConfig, type Control, type DriverSummary } from './contract.mts';
 import { hostApi, hostCall, readEndpoint, readEventFrames } from './host.mts';
 import { checkCounts, countReplies } from './latch.mts';
-import { checkRetainedMessages, checkStaleSubscription, compareSnapshot, privateTerminalExit, triggerPrivateTerminal, windowCoverage } from './window-checks.ts';
+import { assertSignedOutEventsRejected, checkRetainedMessages, checkStaleSubscription, compareSnapshot, privateTerminalExit, triggerPrivateTerminal, windowCoverage } from './window-checks.ts';
 import type { Message, Renderer } from './renderer.ts';
 import { until, writeJsonAtomic } from './run-dir.mts';
 import { checkWindowLog, type PackagedWindow } from './window.ts';
@@ -139,6 +139,7 @@ export async function runWindowScenario(runDir: string, summary: DriverSummary, 
   assert.equal(initial.host.instanceId, summary.hostInstance);
   const mac = process.platform === 'darwin';
   const page = (await windows.open()).page;
+  if (mac) await assertSignedOutEventsRejected(host, summary.hostInstance, deadline, HOST_INSTANCE_HEADER);
   const view = await page.evaluate(() => window.electronAPI.authInitialize());
   const auth = await hostCall(host, '/api/auth/state', null, 'A1');
   assert.equal(view.dataOwnerId, auth.dataOwnerId, 'A1 renderer and Host owners');

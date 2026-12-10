@@ -201,7 +201,7 @@ export function readProcessIdentity(pid: number): ProcessIdentity | null {
     return { executable: row.ExecutablePath, parent: row.ParentProcessId, started: row.CreationDate };
   }
   if (darwin) {
-    return runDarwinLibproc<ProcessIdentity | null>(['identity', String(pid)], 5_000, 1024 * 1024);
+    return runDarwinLibproc<ProcessIdentity | null>(['identity', String(pid)], 15_000, 1024 * 1024);
   }
   let output: string;
   try {

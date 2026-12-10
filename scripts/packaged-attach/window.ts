@@ -12,7 +12,7 @@ import { chromium } from 'playwright-core';
 import { verifyDesktopPackage } from '../../apps/desktop/scripts/desktop-package-ci.mts';
 import { listProcesses, readProcessIdentity } from '../../apps/host/scripts/host-package-launch.ts';
 import { handoffElectronArgs } from '../shared/desktop-handoff-test.mjs';
-import { checkWriterFiles, desktopLaunchPlatformOptions, desktopPackageDest, formatDesktopAttachmentExit, formatDesktopWindowEvidence, isPackagedMainRendererUrl, parseDesktopWindowEvidence, samePath, writerDescendants, type AttachmentStage } from './window-checks.ts';
+import { checkWriterFiles, desktopLaunchPlatformOptions, desktopPackageDest, formatDesktopAttachmentExit, formatDesktopWindowEvidence, isExpectedHostConnection, isPackagedMainRendererUrl, parseDesktopWindowEvidence, samePath, waitForAttachmentStage, writerDescendants, type AttachmentStage } from './window-checks.ts';
 import { appendTimeline, assertRunAllowed, fail, until } from './run-dir.mts';
 
 export function windowPreflight(env: NodeJS.ProcessEnv) {
@@ -36,7 +36,7 @@ export async function prepareWindow(output: string, runDir: string, commit: stri
 }
 
 export async function launchWindow(pkg: Awaited<ReturnType<typeof prepareWindow>>, runDir: string, env: NodeJS.ProcessEnv,
-  host: { baseUrl: string; instanceId: string }, deadline: number, pending: PendingDesktop) {
+  host: { baseUrl: string; instanceId: string }, deadline: number, pending: PendingDesktop, signedOut = false) {
   windowPreflight(process.env);
   const profile = path.join(runDir, 'desktop-profile');
   await mkdir(profile, { recursive: true });
@@ -97,14 +97,38 @@ export async function launchWindow(pkg: Awaited<ReturnType<typeof prepareWindow>
       assert.ok(identity && samePath(identity.executable, pkg.executable), 'A1 verified Desktop executable');
       const page = await running('main-renderer', until('packaged main renderer', deadline, () =>
         browser.contexts().flatMap(c => c.pages()).find(page => isPackagedMainRendererUrl(page.url(), pkg.resources))));
-      await page.waitForFunction(() => !!window.electronAPI?.hostClientMode, undefined, { timeout: Math.max(1, deadline - Date.now()) });
+      await running('preload-ready', waitForAttachmentStage('preload-ready', 'preload hostClientMode', deadline, timeout =>
+        page.waitForFunction(() => !!window.electronAPI?.hostClientMode, undefined, { timeout })));
       await page.evaluate(() => {
         window.attachEvents = [];
         window.electronAPI.terminal.onExit(event => { window.attachTerminalExit = event.id; });
         window.electronAPI.hostConnection.onStateChanged(state => { window.attachConnection = state; });
         window.electronAPI.localDb.messages.onCreated(e => window.attachEvents.push({ type: 'message_created', sessionId: e.sessionId }));
       });
-      await page.waitForFunction(() => window.attachConnection?.status === 'connected' && window.attachConnection.connection > 0 && window.attachConnection.reason !== 'legacy', undefined, { timeout: Math.max(1, deadline - Date.now()) });
+      const connectionHandle = await running('host-connection', waitForAttachmentStage(
+        'host-connection',
+        signedOut ? 'signed-out Host connection state' : 'Host event stream handshake',
+        deadline,
+        timeout => page.waitForFunction(
+          ({ expectedInstanceId, signedOut: isSignedOut }) => {
+            const state = window.attachConnection;
+            if (!state) return false;
+            if (!isSignedOut) {
+              return state.status === 'connected' && state.connection > 0 && state.reason !== 'legacy' ? state : false;
+            }
+            return expectedInstanceId
+              && state.instanceId === expectedInstanceId
+              && state.connection > 0
+              && state.status !== 'authorization-required'
+              ? state
+              : false;
+          },
+          { expectedInstanceId: host.instanceId, signedOut },
+          { timeout },
+        ),
+      ));
+      const connectionState = await connectionHandle.jsonValue().finally(() => connectionHandle.dispose().catch(() => {}));
+      assert.ok(connectionState && isExpectedHostConnection(connectionState, host.instanceId, signedOut), 'A1 unexpected Host connection state');
       const receipt = { desktopPid: pid, started: identity.started, version: pkg.index.version, exe: pkg.index.entry.executable, cdpPort: port };
       await appendTimeline(runDir, { event: 'attached', ...receipt });
       return { receipt, page, alive: () => child.exitCode === null && child.signalCode === null, async writers(dbPrefix: string) {

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { closeAttachedWindow, closeBrowser, DEFAULT_BROWSER_CLOSE_MS, PendingDesktop, readBrowserProcessPid } from '../packaged-attach/pending-desktop.ts';
 import { request } from 'node:https';
 import { realpathSync } from 'node:fs';
@@ -16,7 +18,7 @@ import { latestTurn, startAuthFixture, startModelFixture, writeEndpointManifest,
 import { readEventFrames, spawnWithHostLog, stopHost, type HostRun } from '../packaged-attach/host.mts';
 import { checkCounts, countReplies, Latch, replyText, taskInput } from '../packaged-attach/latch.mts';
 import { assertRunAllowed, claimRunDir, EXIT, exitCodeOf, settleExit, until, writeJsonAtomic } from '../packaged-attach/run-dir.mts';
-import { checkHostIdentity, checkRetainedMessages, checkStaleSubscription, checkWriterFiles, CLEANUP_GRACE_MS, cleanupDeadline, compareSnapshot, desktopLaunchPlatformOptions, desktopPackageDest, formatDesktopAttachmentExit, formatDesktopWindowEvidence, isPackagedMainRendererUrl, parseDesktopWindowEvidence, privateTerminalExit, samePath, triggerPrivateTerminal, windowCoverage, writerDescendants } from '../packaged-attach/window-checks.ts';
+import { assertSignedOutEventsRejected, checkHostIdentity, checkRetainedMessages, checkStaleSubscription, checkWriterFiles, CLEANUP_GRACE_MS, cleanupDeadline, compareSnapshot, desktopLaunchPlatformOptions, desktopPackageDest, formatDesktopAttachmentExit, formatDesktopWindowEvidence, isExpectedHostConnection, isPackagedMainRendererUrl, parseDesktopWindowEvidence, privateTerminalExit, samePath, triggerPrivateTerminal, waitForAttachmentStage, windowCoverage, writerDescendants } from '../packaged-attach/window-checks.ts';
 import { listProcesses, parsePosixProcessList, readProcessIdentity } from '../../apps/host/scripts/host-package-launch.ts';
 import { isolatedEnv } from '../shared/packaged-env.mts';
 
@@ -925,13 +927,130 @@ test('browser PID lookup detaches its CDP session on success and error, and CDP 
     exitCodeOf(error) === EXIT.cleanup && /Timed out closing Desktop CDP connection/.test(String(error)));
 });
 
-test('a handshake without a business push is partial coverage on macOS', () => {
+test('signed-out macOS reports only A1 and A7 without claiming an A2 handshake', () => {
   assert.deepEqual(windowCoverage(true), {
-    passed: ['A1', 'A7'], partial: ['A2-handshake'], manual: ['A2', 'A3', 'A4', 'A5', 'A6', 'A8', 'A9'],
+    passed: ['A1', 'A7'], partial: [], manual: ['A2', 'A3', 'A4', 'A5', 'A6', 'A8', 'A9'],
   });
   assert.deepEqual(windowCoverage(false), {
     passed: ['A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8', 'A9'], partial: [], manual: [],
   });
+});
+
+test('isExpectedHostConnection enforces A2 handshake when signed in and pinned instance state when signed out', () => {
+  assert.equal(isExpectedHostConnection({ status: 'connected', connection: 1, reason: 'initial' }, 'inst-1', false), true);
+  assert.equal(isExpectedHostConnection({ status: 'connected', connection: 2 }, 'inst-1', false), true);
+  assert.equal(isExpectedHostConnection(undefined, 'inst-1', false), false);
+  assert.equal(isExpectedHostConnection(null, 'inst-1', false), false);
+  assert.equal(isExpectedHostConnection({ status: 'connected', connection: 1, reason: 'legacy' }, 'inst-1', false), false);
+  assert.equal(isExpectedHostConnection({ status: 'connected', connection: 0, reason: 'initial' }, 'inst-1', false), false);
+  assert.equal(isExpectedHostConnection({ status: 'disconnected', connection: 1, instanceId: 'inst-1' }, 'inst-1', false), false);
+  assert.equal(isExpectedHostConnection({ status: 'connecting', connection: 1, instanceId: 'inst-1' }, 'inst-1', false), false);
+  assert.equal(isExpectedHostConnection({ status: 'authorization-required', connection: 1, instanceId: 'inst-1' }, 'inst-1', false), false);
+
+  assert.equal(isExpectedHostConnection({ status: 'connecting', connection: 1, instanceId: 'inst-1' }, 'inst-1', true), true);
+  assert.equal(isExpectedHostConnection({ status: 'disconnected', connection: 2, instanceId: 'inst-1' }, 'inst-1', true), true);
+  assert.equal(isExpectedHostConnection({ status: 'connected', connection: 1, instanceId: 'inst-1' }, 'inst-1', true), true);
+  assert.equal(isExpectedHostConnection(undefined, 'inst-1', true), false);
+  assert.equal(isExpectedHostConnection(null, 'inst-1', true), false);
+  assert.equal(isExpectedHostConnection({ status: 'disconnected', connection: 1, instanceId: 'other' }, 'inst-1', true), false);
+  assert.equal(isExpectedHostConnection({ status: 'disconnected', connection: 1 }, 'inst-1', true), false);
+  assert.equal(isExpectedHostConnection({ status: 'disconnected', connection: 1, instanceId: '' }, '', true), false);
+  assert.equal(isExpectedHostConnection({ status: 'disconnected', connection: 0, instanceId: 'inst-1' }, 'inst-1', true), false);
+  assert.equal(isExpectedHostConnection({ status: 'authorization-required', connection: 1, instanceId: 'inst-1' }, 'inst-1', true), false);
+});
+
+test('waitForAttachmentStage classifies Playwright wait timeouts as deadline errors with stage context', async () => {
+  assert.equal(
+    formatDesktopAttachmentExit('preload-ready', { code: 1, signal: null }),
+    'A1 Desktop exited during attachment (preload-ready, code=1, signal=null)',
+  );
+  assert.equal(
+    formatDesktopAttachmentExit('host-connection', { code: null, signal: 'SIGTERM' }),
+    'A1 Desktop exited during attachment (host-connection, code=null, signal=SIGTERM)',
+  );
+
+  let observedTimeout = 0;
+  const okValue = await waitForAttachmentStage('preload-ready', 'preload hostClientMode', Date.now() + 5000, async timeout => {
+    observedTimeout = timeout;
+    return 'ready';
+  });
+  assert.equal(okValue, 'ready');
+  assert.ok(observedTimeout > 0);
+
+  let calledWhenExpired = 0;
+  await assert.rejects(
+    waitForAttachmentStage('preload-ready', 'preload hostClientMode', Date.now() - 1, async () => {
+      calledWhenExpired++;
+      return 'late';
+    }),
+    (error: unknown) => exitCodeOf(error) === EXIT.deadline && /preload-ready/.test(String(error)),
+  );
+  assert.equal(calledWhenExpired, 0);
+
+  const timeoutByName = new Error('wait timed out');
+  timeoutByName.name = 'TimeoutError';
+  await assert.rejects(
+    waitForAttachmentStage('preload-ready', 'preload hostClientMode', Date.now() + 5000, () => Promise.reject(timeoutByName)),
+    (error: unknown) => exitCodeOf(error) === EXIT.deadline && /preload hostClientMode \(preload-ready\)/.test(String(error)),
+  );
+
+  await assert.rejects(
+    waitForAttachmentStage('host-connection', 'signed-out Host connection state', Date.now() + 5000, () =>
+      Promise.reject(new Error('page.waitForFunction: Timeout 490626ms exceeded.'))),
+    (error: unknown) => exitCodeOf(error) === EXIT.deadline && /signed-out Host connection state \(host-connection\)/.test(String(error)),
+  );
+
+  await assert.rejects(
+    waitForAttachmentStage('host-connection', 'signed-out Host connection state', Date.now() + 5000, () =>
+      Promise.reject(new Error('Target page, context or browser has been closed'))),
+    (error: unknown) => exitCodeOf(error) === EXIT.crash && /Target page/.test(String(error)),
+  );
+});
+
+test('assertSignedOutEventsRejected verifies 409 owner_runtime_unavailable on GET /events?protocol=2', async () => {
+  let replyStatus = 409;
+  let replyBody = JSON.stringify({ error: 'owner_runtime_unavailable' });
+  let seen: { method?: string; url?: string; auth?: string; instance?: string } = {};
+  const server = createServer((req, res) => {
+    seen = {
+      method: req.method,
+      url: req.url,
+      auth: req.headers.authorization,
+      instance: req.headers['x-cindy-host-instance'] as string | undefined,
+    };
+    res.writeHead(replyStatus, { 'content-type': 'application/json' }).end(replyBody);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const host = { baseUrl, token: 'tok-signed-out' };
+  try {
+    await assertSignedOutEventsRejected(host, 'inst-mac', Date.now() + 5000);
+    assert.deepEqual(seen, {
+      method: 'GET',
+      url: '/events?protocol=2',
+      auth: 'Bearer tok-signed-out',
+      instance: 'inst-mac',
+    });
+
+    replyStatus = 200;
+    replyBody = JSON.stringify({ ok: true });
+    await assert.rejects(assertSignedOutEventsRejected(host, 'inst-mac', Date.now() + 5000), /expected 409/);
+
+    replyStatus = 401;
+    replyBody = JSON.stringify({ error: 'unauthorized' });
+    await assert.rejects(assertSignedOutEventsRejected(host, 'inst-mac', Date.now() + 5000), /expected 409/);
+
+    replyStatus = 409;
+    replyBody = JSON.stringify({ error: 'host_instance_changed' });
+    await assert.rejects(assertSignedOutEventsRejected(host, 'inst-mac', Date.now() + 5000), /owner_runtime_unavailable/);
+
+    replyStatus = 409;
+    replyBody = 'not-json';
+    await assert.rejects(assertSignedOutEventsRejected(host, 'inst-mac', Date.now() + 5000), /owner_runtime_unavailable/);
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
 });
 
 test('writer detection covers transient owner DB sidecars and nested Desktop children', () => {

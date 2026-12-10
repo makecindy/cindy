@@ -68,7 +68,8 @@ export async function serveDriver(options: ServeOptions) {
   for (const key of ['CINDY_HOST_OWNER', 'XDT_USER_DATA_DIR', 'XDT_USER_DATA_DIR_EPOCH', 'XDT_ISOLATED', 'XDT_ISOLATED_NAME',
     'GITHUB_TOKEN', 'GH_TOKEN', 'NODE_DEBUG', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR']) delete (env as NodeJS.ProcessEnv)[key];
   if (process.platform === 'win32') Object.assign(env, { APPDATA: path.join(home, 'Roaming'), LOCALAPPDATA: path.join(home, 'Local') });
-  const launch = () => startHost(pkg.root, dir('profile'), env, dir('host.log'), deadline, process.platform === 'darwin');
+  const signedOut = process.platform === 'darwin';
+  const launch = () => startHost(pkg.root, dir('profile'), env, dir('host.log'), deadline, signedOut);
   let host: HostRun = await launch();
   await writeJsonAtomic(dir('status-before.json'), await readStatus(dir('profile')));
   const locks = new Set<string>();
@@ -87,7 +88,7 @@ export async function serveDriver(options: ServeOptions) {
   const windows = {
     open: () => serialized(async () => {
       if (!desktop) return fail('usage', 'start needs --desktop for window commands');
-      attached = liveWindow() ?? await launchWindow(desktop, options.runDir, env, host, deadline, pending);
+      attached = liveWindow() ?? await launchWindow(desktop, options.runDir, env, host, deadline, pending, signedOut);
       return attached;
     }),
     get: () => liveWindow() ?? fail('usage', 'No attached Desktop'),

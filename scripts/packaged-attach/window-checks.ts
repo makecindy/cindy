@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { until } from './run-dir.mts';
-import type { Message, Projection } from './renderer.ts';
+import { fail, until } from './run-dir.mts';
+import type { HostConnectionSnapshot, Message, Projection } from './renderer.ts';
 
 export function samePath(actual: string, expected: string, platform: NodeJS.Platform = process.platform) {
   const isWin = platform === 'win32';
@@ -45,7 +45,47 @@ export function desktopLaunchPlatformOptions(
   return { args: [], env: {} };
 }
 
-export type AttachmentStage = 'cdp' | 'main-renderer';
+export type AttachmentStage = 'cdp' | 'main-renderer' | 'preload-ready' | 'host-connection';
+
+export function isExpectedHostConnection(
+  state: HostConnectionSnapshot | null | undefined,
+  expectedInstanceId: string,
+  signedOut: boolean,
+): boolean {
+  if (!state) return false;
+  if (!signedOut) {
+    return state.status === 'connected' && state.connection > 0 && state.reason !== 'legacy';
+  }
+  return Boolean(
+    expectedInstanceId
+    && state.instanceId === expectedInstanceId
+    && state.connection > 0
+    && state.status !== 'authorization-required',
+  );
+}
+
+export async function waitForAttachmentStage<T>(
+  stage: Extract<AttachmentStage, 'preload-ready' | 'host-connection'>,
+  label: string,
+  deadline: number,
+  wait: (timeoutMs: number) => Promise<T>,
+): Promise<T> {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) {
+    fail('deadline', `Timed out waiting for ${label} (${stage})`);
+  }
+  try {
+    return await wait(remaining);
+  } catch (error) {
+    if (
+      error instanceof Error
+      && (error.name === 'TimeoutError' || /Timeout \d+ms exceeded/i.test(error.message))
+    ) {
+      fail('deadline', `Timed out waiting for ${label} (${stage})`);
+    }
+    throw error;
+  }
+}
 
 export function formatDesktopAttachmentExit(
   stage: AttachmentStage | undefined,
@@ -266,8 +306,30 @@ export async function triggerPrivateTerminal(current: StreamState, stale: Stream
   return seq;
 }
 
+export async function assertSignedOutEventsRejected(
+  host: { baseUrl: string; token: string },
+  instanceId: string,
+  deadline: number,
+  instanceHeader = 'x-cindy-host-instance',
+) {
+  const response = await fetch(host.baseUrl + '/events?protocol=2', {
+    method: 'GET',
+    headers: {
+      authorization: 'Bearer ' + host.token,
+      [instanceHeader]: instanceId,
+    },
+    redirect: 'error',
+    signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
+  });
+  const text = await response.text();
+  assert.equal(response.status, 409, `A1 signed-out Host /events expected 409, got ${response.status}`);
+  let body: { error?: unknown } | null = null;
+  try { body = text ? JSON.parse(text) as { error?: unknown } : null; } catch {}
+  assert.equal(body?.error, 'owner_runtime_unavailable', 'A1 signed-out Host /events must report owner_runtime_unavailable');
+}
+
 export function windowCoverage(signedOut: boolean) {
-  if (signedOut) return { passed: ['A1', 'A7'], partial: ['A2-handshake'], manual: ['A2', 'A3', 'A4', 'A5', 'A6', 'A8', 'A9'] };
+  if (signedOut) return { passed: ['A1', 'A7'], partial: [], manual: ['A2', 'A3', 'A4', 'A5', 'A6', 'A8', 'A9'] };
   return { passed: ['A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8', 'A9'], partial: [], manual: [] };
 }
 

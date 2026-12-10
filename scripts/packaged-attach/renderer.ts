@@ -2,13 +2,14 @@ export type Message = { id: string | number; clientId?: string; role: string; co
 export type Projection = { pendingQueue: { clientId: string }[] };
 export type TaskEvent = { type: string; sessionId?: string };
 export type AuthView = { canEnterApp: boolean; dataOwnerId: string | null };
+export type HostConnectionSnapshot = { instanceId?: string; status: string; connection: number; reason?: string };
 export interface Renderer {
-  attachConnection?: { status: string; connection: number; reason?: string };
+  attachConnection?: HostConnectionSnapshot;
   attachTerminalExit?: string;
   attachEvents: TaskEvent[];
   electronAPI: {
     hostClientMode: boolean;
-    hostConnection: { onStateChanged(cb: (state: { status: string; connection: number; reason?: string }) => void): void };
+    hostConnection: { onStateChanged(cb: (state: HostConnectionSnapshot) => void): void };
     authInitialize(): Promise<AuthView>;
     windowClose(action?: 'quit'): void;
     terminal: {
