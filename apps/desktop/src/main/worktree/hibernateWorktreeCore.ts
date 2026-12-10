@@ -380,7 +380,15 @@ async function verifySparseCheckoutRulesFile(
     );
   }
   const expected = expectedConeSparseCheckoutLines(sparseProfile.sparsePaths, ignoreCase);
-  const actual = new Set(ignoreCase ? lines.map(foldGitPathCase) : lines);
+  const canonicalLines = ignoreCase ? lines.map(foldGitPathCase) : lines;
+  const actual = new Set(canonicalLines);
+  if (actual.size !== canonicalLines.length) {
+    return fail(
+      "WORKTREE_UNSUPPORTED_STATE",
+      "uncaptured-git-state",
+      "Worktree info/sparse-checkout contains duplicate rules and would be rewritten on restore.",
+    );
+  }
   if (actual.size !== expected.size || [...actual].some((line) => !expected.has(line))) {
     return fail(
       "WORKTREE_UNSUPPORTED_STATE",

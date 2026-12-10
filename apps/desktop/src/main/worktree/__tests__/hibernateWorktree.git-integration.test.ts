@@ -1386,5 +1386,12 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     const customRulesRes = await runHibernate(customRulesMeta);
     expect(customRulesRes).toMatchObject({ ok: false, code: 'WORKTREE_UNSUPPORTED_STATE', reason: 'uncaptured-git-state' });
     expect(await fs.access(customRulesMeta.path).then(() => true, () => false)).toBe(true);
+
+    const duplicateRulesMeta = await mkSparse('sparse-duplicate-rules');
+    const duplicateRulesPath = git(duplicateRulesMeta.path, 'rev-parse', '--path-format=absolute', '--git-path', 'info/sparse-checkout');
+    await fs.appendFile(duplicateRulesPath, '/docs/\n');
+    const duplicateRulesRes = await runHibernate(duplicateRulesMeta);
+    expect(duplicateRulesRes).toMatchObject({ ok: false, code: 'WORKTREE_UNSUPPORTED_STATE', reason: 'uncaptured-git-state' });
+    expect(await fs.access(duplicateRulesMeta.path).then(() => true, () => false)).toBe(true);
   });
 });
