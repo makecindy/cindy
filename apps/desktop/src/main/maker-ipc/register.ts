@@ -658,7 +658,7 @@ import {
 import { snapshotSessionBackgroundTasks } from './sessionBackgroundTasksSnapshot.js';
 import { registerAtContextListIpc } from './atContextListIpc.js';
 import { listAtResourceProjectRoots } from './atResourceProjectRoots.js';
-import { readAtContextUsage, scanAtResourceCatalog } from './atResourcesCore.js';
+import { readAtContextUsage, scanAtResourceCatalog, withManagedWorktreeAtResourceRoots } from './atResourcesCore.js';
 import * as imageCacheStore from '../imageCacheStore.desktop.js';
 import * as cindyChatAttachments from '../cindy-media/chatAttachments.js';
 import { materializeSshRemoteMedia } from '../file-browser/ssh-media.js';
@@ -1307,6 +1307,7 @@ import { checkWorktreeBaseRefArg } from '../worktree/sourceRef.js';
 import { isInSystemTemporaryDirectory } from '../worktree/temporaryLocation.js';
 import { handoffSourceResolvers } from './handoffSourceResolvers.js';
 import {
+  ensureAttachedWorktreeReadyForSession,
   getManagedWorktreeReadinessForSession,
   setWorktreeFreshStartListener,
   WorktreeManager as worktreeManager,
@@ -9715,13 +9716,31 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   ipcMain.handle(
     MAKER_INVOKE.SCAN_AT_RESOURCES,
     (event, kind: unknown, params: unknown) => {
-      if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
       const remote = isDeviceLinkInvoke();
+      if (!remote) assertTrustedAppRendererEvent(event);
       const owner = captureDataOwnerBroadcastScope();
       const check = () => {
         if (isAppSessionBoundaryPending() || !isDataOwnerBroadcastScopeCurrent(owner)) throwIpcError('OWNER_CHANGED', 'Account changed');
       };
-      return scanAtResourceCatalog(kind, params, listAtResourceProjectRoots, check,
+      const ownerId = owner.ownerStamp?.dataOwnerId;
+      const database = remote ? null : getCurrentDbClientSnapshot();
+      const registeredRoots = ownerId && database?.userId === ownerId
+        ? withManagedWorktreeAtResourceRoots(listAtResourceProjectRoots, {
+          profileDir: app.getPath('userData'),
+          ownerId,
+          check: () => {
+            check();
+            assertTrustedAppRendererEvent(event);
+            if (getCurrentDbClientSnapshot() !== database) throwIpcError('OWNER_CHANGED', 'Account database changed');
+          },
+          readSession: async (id) => {
+            const [row] = await database.client.drizzle.select({ id: sessions.id, status: sessions.status })
+              .from(sessions).where(eq(sessions.id, id)).limit(1);
+            return row ?? null;
+          },
+        })
+        : listAtResourceProjectRoots;
+      return scanAtResourceCatalog(kind, params, registeredRoots, check,
         remote ? undefined : (root, assertCurrent) => prepareAtResourceSkillLinks(JSON.stringify(owner), root, assertCurrent,
           warning => log.warn('shared project skill link warning', { warning })));
     },
@@ -27379,7 +27398,8 @@ const checkWorkDirExists = createWorkingDirectoryPreflight({
   isCindyMakeWorktreePath: isCindyMakeManagedWorktreePath,
   assertCindyMakeWorkspace,
   getManagedWorktreeBasePath,
-  getManagedWorktreeReadinessForSession,
+  getManagedWorktreeReadinessForSession: (sessionId, dir) => getManagedWorktreeReadinessForSession(sessionId, dir),
+  ensureAttachedWorktreeReadyForSession: (sessionId, dir) => ensureAttachedWorktreeReadyForSession(sessionId, dir),
   findSimilarDirOnDisk,
   listActiveSessions: () => getMaker().listActiveSessions(),
   emitWorkDirMissingError,
