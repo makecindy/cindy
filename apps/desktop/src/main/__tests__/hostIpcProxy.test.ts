@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({ fromWebContents: vi.fn() }));
 vi.mock('electron', () => ({ BrowserWindow: { fromWebContents: mocks.fromWebContents } }));
 
 import {
-  HOST_IPC_CONTRACT_HEADER, HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_ENTRIES, HOST_IPC_MANIFEST_TIMEOUT_MS, findHostIpcEntry, hostIpcFingerprint, type HostIpcEntry,
+  HOST_IPC_CONTRACT_HEADER, HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_ENTRIES, HOST_IPC_MANIFEST_TIMEOUT_MS, checkHostIpcArgs, findHostIpcEntry, hostIpcFingerprint, type HostIpcEntry,
 } from '@cindy/maker-shared/host-ipc-registry';
 
 import { registerEmbeddedGhostSessionFocus } from '../cindy-brain/sessionFocusIpc';
@@ -164,6 +164,27 @@ async function startHalfOpenHost(entry: HostIpcEntry = ENTRY, fingerprint = FING
 const rejection = (code: string): Reply => ({ status: 409, body: { ok: false, error: { code, message: code } } });
 
 describe('host IPC proxy', () => {
+  it('forwards composer predictions and cancellations under the strict Host contract without renderer materials', async () => {
+    const { host, proxy } = fakeHost();
+    const entry = findHostIpcEntry('maker:predict-prompt')!;
+    host.offered.set(entry.channel, hostIpcFingerprint(entry));
+    const prediction = { sessionId: 'session-1', agentKind: 'codex', turnGen: 2, completionRevision: 3 };
+    const request = { ...prediction, messages: [{ role: 'user', content: 'hello' }], workingDir: '/repo' };
+    const cancellation = { sessionId: 'session-1', completionRevision: 3, cancel: true };
+    const client = proxy();
+    for (const [input, expected] of [[request, prediction], [{ ...request, cacheOnly: true }, { ...prediction, cacheOnly: true }], [cancellation, cancellation]]) {
+      host.replies.push(({ body }) => {
+        expect(checkHostIpcArgs(entry, body.args)).toBeNull();
+        expect(body.args).toEqual([expected]);
+        return { status: 200, body: { ok: true, result: { prompt: null } } };
+      });
+      await expect(client.invoke(entry, [input])).resolves.toEqual({ prompt: null });
+    }
+    expect(request.messages).toEqual([{ role: 'user', content: 'hello' }]);
+    expect(request.workingDir).toBe('/repo');
+    expect(host.ipc).toHaveLength(3);
+  });
+
   it.each(['maker:create-session', 'maker:persist-turn-error-deferred'])(
     'session lifecycle negotiation rejects unavailable %s before dispatch', async channel => {
       const entry = findHostIpcEntry(channel)!;

@@ -180,6 +180,10 @@ vi.mock('../../remote-agent/host/limitsStore.js', () => ({
 vi.mock('../../remote-agent/host/providerAccess', () => ({ createGuestProviderRouteBinder: () => vi.fn() }));
 vi.mock('../../remote-agent/host/transcripts', () => ({}));
 vi.mock('../../cindy-media/generatedImageStorage', () => ({}));
+vi.mock('../../cindy-evaluate/remoteDecisionHost.js', () => ({
+  listHostedDecisionModels: () => [],
+  runHostedDecision: vi.fn(),
+}));
 vi.mock('../../goal-host/usageLimit.js', () => ({}));
 vi.mock('../../maker-host/createDesktopProviderService.js', () => ({}));
 vi.mock('../../maker-host/session-provider-store.js', () => ({
