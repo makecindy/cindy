@@ -637,17 +637,20 @@ test('SkillHub grants on a device with a fixed zero inode', async t => {
   configureUserDataDir(path.join(root, 'profile'));
   configureAppDataDir(path.join(root, 'app-data'));
   const project = path.join(root, 'project');
+  const linkedProject = path.join(root, 'linked-project');
   const commands = path.join(project, '.claude', 'commands');
   let skill = path.join(project, '.claude', 'skills', 'original');
   fs.mkdirSync(commands, { recursive: true });
   fs.mkdirSync(skill, { recursive: true });
+  fs.symlinkSync(project, linkedProject, process.platform === 'win32' ? 'junction' : 'dir');
   const files = ['first.md', 'other.md'].map(name => path.join(commands, name));
   for (const file of [...files, path.join(skill, 'SKILL.md')]) fs.writeFileSync(file, 'Original');
   for (const method of ['statSync', 'lstatSync']) {
     const native = fs[method];
     t.mock.method(fs, method, (file, options) => {
       const stat = native(file, options);
-      if (stat && options?.bigint && typeof file === 'string' && file.startsWith(project + path.sep)) {
+      if (stat && options?.bigint && typeof file === 'string'
+        && [project, linkedProject].some(dir => file.startsWith(dir + path.sep))) {
         stat.dev = 37n;
         stat.ino = 0n;
       }
@@ -755,6 +758,39 @@ test('SkillHub grants on a device with a fixed zero inode', async t => {
       assert.equal((await write(b, target, 'Rescanned destination')).success, true);
     });
   }
+
+  await t.test('rename revokes both destination spellings under a linked ancestor', async t => {
+    const source = skill;
+    const linkedSource = path.join(linkedProject, path.relative(project, source));
+    const name = 'linked-destination';
+    const destination = path.join(path.dirname(source), name);
+    const linkedDestination = path.join(path.dirname(linkedSource), name);
+    const target = path.join(destination, 'SKILL.md');
+    const linkedTarget = path.join(linkedDestination, 'SKILL.md');
+    fs.mkdirSync(destination);
+    fs.writeFileSync(target, 'Previously scanned');
+    extraSkills = [destination];
+    await scan(b);
+    assert.equal((await service.readGrant(b, target)).access.grantedRoot, destination);
+    fs.renameSync(destination, destination + '-retired');
+    extraSkills = [];
+    skill = linkedSource;
+    const realpath = fs.realpathSync;
+    t.mock.method(fs, 'realpathSync', (value, ...args) => value === linkedSource ? linkedSource : realpath(value, ...args));
+    const listing = await scan(a);
+    assert.ok(listing.skills.some(item => item.absolutePath === linkedSource));
+    assert.deepEqual(await service.renameSkill(a, { absolutePath: linkedSource, newName: name }),
+      { success: true, newAbsolutePath: linkedDestination });
+    skill = destination;
+    const bytes = fs.readFileSync(target);
+    for (const file of [target, linkedTarget]) {
+      await assert.rejects(service.readGrant(b, file), denied);
+      await assert.rejects(write(b, file, 'Stale document'), denied);
+      assert.deepEqual(fs.readFileSync(file), bytes);
+    }
+    await scan(b);
+    assert.equal((await write(b, target, 'Rescanned destination')).success, true);
+  });
 
   await t.test('a disconnected save still consumes the other document’s grant', async t => {
     await scan(a);

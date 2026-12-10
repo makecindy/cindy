@@ -700,21 +700,30 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
   function renamedGrantScope(record: SkillScanGrants['records'][number], snapshots: ReadonlySet<SkillScanGrants>,
     destination: string) {
     const roots = new Set([record.skill.absolutePath]);
-    const [, , ino] = identityParts(record.physicalIdentity);
+    const [oldRealPath, , ino] = identityParts(record.physicalIdentity);
     const revokeDestination = !hasDistinguishableIdentity(ino);
-    const atDestination = (value: string) => {
-      if (!revokeDestination) return false;
-      if (isPathWithin(destination, value)) return true;
-      const folded = path.resolve(destination).toLowerCase();
+    const destinations = new Set<string>();
+    if (revokeDestination) {
+      roots.add(oldRealPath);
+      destinations.add(path.resolve(destination));
+      try { destinations.add(fs.realpathSync.native(destination)); }
+      catch { destinations.add(path.join(path.dirname(oldRealPath), path.basename(destination))); }
+    }
+    const matchesDestination = (root: string, value: string) => {
+      if (isPathWithin(root, value)) return true;
+      const folded = root.toLowerCase();
       let ancestor = path.resolve(value);
       if (!isPathWithin(folded, ancestor.toLowerCase())) return false;
       while (ancestor.toLowerCase() !== folded) ancestor = path.dirname(ancestor);
-      try { return fs.realpathSync.native(ancestor) === fs.realpathSync.native(destination); }
+      try { return fs.realpathSync.native(ancestor) === fs.realpathSync.native(root); }
       catch { return true; }
     };
+    const destinationRoots = [...destinations];
+    const atDestination = (value: string) => destinationRoots.some(root => matchesDestination(root, value));
     for (const snapshot of snapshots) {
       for (const item of snapshot.records) {
-        if (item.physicalIdentity !== record.physicalIdentity && !atDestination(item.skill.absolutePath)) continue;
+        if (item.physicalIdentity !== record.physicalIdentity && !atDestination(item.skill.absolutePath)
+          && !(revokeDestination && atDestination(identityParts(item.physicalIdentity)[0]))) continue;
         roots.add(item.skill.absolutePath);
         roots.add(item.skill.discoveredPath);
         for (const source of item.skill.discoveryPaths ?? []) roots.add(source);
