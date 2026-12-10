@@ -2945,8 +2945,9 @@ export class AgentInputCoordinator {
         referenceContexts,
       );
       const deliveryGuard = taskActionInputGuard(sessionId, item);
+      const appSourceGuard = queuedAppMessageGuard(item);
       const appMessageGuard = combineInputGuards(
-        queuedAppMessageGuard(item),
+        appSourceGuard,
         steersStoredQueueItem && deliveryGuard ? async () => {
           try {
             await deliveryGuard();
@@ -3016,7 +3017,7 @@ export class AgentInputCoordinator {
           ? { expectedTurnGeneration: opts.expectedTurnGeneration }
           : {}),
         ...(item.fromMobileClient ? { fromMobileClient: true } : {}),
-        [DEVICE_INPUT_ORIGIN]: queuedDeviceInputOrigin(item),
+        [DEVICE_INPUT_ORIGIN]: appSourceGuard || deliveryGuard ? 'unknown' : queuedDeviceInputOrigin(item),
         ...(item.uiLanguage ? { uiLanguage: item.uiLanguage } : {}),
         ...(item.classicalStyle ? { classicalStyle: item.classicalStyle } : {}),
         ...(item.voiceDictation === true ? {

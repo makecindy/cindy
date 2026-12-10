@@ -91,6 +91,7 @@ describe('注入接线(源码级守卫)', () => {
 
 describe('排队 / 插入两条路径的接线(源码级守卫)', () => {
   const register = readFileSync(resolve(process.cwd(), 'src/main/maker-ipc/register.ts'), 'utf8');
+  const question = readFileSync(resolve(process.cwd(), 'src/main/maker-ipc/asyncQuestionInput.ts'), 'utf8');
   const coordinator = readFileSync(
     resolve(process.cwd(), 'src/main/maker-ipc/agent-input-coordinator.ts'),
     'utf8',
@@ -106,14 +107,17 @@ describe('排队 / 插入两条路径的接线(源码级守卫)', () => {
 
   it('enqueue 与 steer 两个 IPC 边界都盖章,编辑时按编辑者重新盖章', () => {
     const stamps = register.match(/stampMobileClientOrigin\(/g) ?? [];
-    expect(stamps.length).toBe(4);
+    expect(stamps.length).toBe(3);
+    expect(question).toContain('stampMobileClientOrigin(item, isMobileControllerInvoke())');
     expect(register.match(/stampQueuedEditProvenance\(sid, updated, remote, editor, previous\)/g)?.length).toBe(2);
     expect(register).toContain('isMobileControllerInvoke(),');
   });
 
   it('device-link provenance is stamped at both queue input boundaries', () => {
     const stamps = register.match(/stampTrustedDeviceLinkQueuedOrigin\(/g) ?? [];
-    expect(stamps.length).toBe(4);
+    expect(stamps.length).toBe(3);
+    expect(question).toContain('stampTrustedDeviceLinkQueuedOrigin(');
+    expect(register).toContain('!isDeviceLinkInvoke() && isTrustedAppRendererEvent(event)');
     expect(register).toContain('deviceLinkInvoke,');
     expect(register.match(/deviceLinkInvoke,\r?\n\s+readDeviceLinkInvokeSourceDevice\(\),/g)?.length).toBe(2);
   });

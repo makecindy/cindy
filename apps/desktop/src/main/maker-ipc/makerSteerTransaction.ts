@@ -207,7 +207,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
     const steerDevice = readWireSourceDevice(so.sourceDevice);
     const steerAllowsEnvironmentNotes = shouldPrependMobileClientPromptNote(normalized, sess.agentKind);
     const deviceInput = so[DEVICE_INPUT_ORIGIN] !== 'unknown' && isDeviceInputSource({ ...so, origin: so.sourceOrigin }) && !so[FORWARDED_REQUEST_RECEIPT]
-      && !so[AUTO_REVIEW_DELEGATED_CONTINUATION] && !so[MCP_APP_MESSAGE_GUARD];
+      && !so[AUTO_REVIEW_DELEGATED_CONTINUATION] && (!so[MCP_APP_MESSAGE_GUARD] || so[DEVICE_INPUT_ORIGIN] !== undefined);
     const steerNote = steerAllowsEnvironmentNotes && deviceInput
       ? buildClientEnvironmentNote({
           device: steerDevice,

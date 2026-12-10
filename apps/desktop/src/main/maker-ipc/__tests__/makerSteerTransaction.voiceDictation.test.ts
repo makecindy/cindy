@@ -3,6 +3,10 @@ import { VOICE_DICTATION_INPUT_NOTE } from '@cindy/maker-shared/message-source';
 import { createMakerSteerTransaction, type MakerSteerTransactionDeps } from '../makerSteerTransaction.js';
 import { createWireNoteMemory } from '../wireNoteMemory.js';
 import { stampLocalRendererInput } from '../mobileClientPromptNote.js';
+import { AgentInputCoordinator } from '../agent-input-coordinator.js';
+import { createAsyncQuestionInputDispatcher, submitIpcQuestionAnswer } from '../asyncQuestionInput.js';
+import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
+import type { Session } from '@cindy/maker-core';
 
 function setup(agentKind = 'codex') {
   const session = {
@@ -34,7 +38,7 @@ function setup(agentKind = 'codex') {
     publishUiSessionIntervention: () => undefined,
     log: { info: () => undefined, warn: () => undefined, debug: () => undefined },
   };
-  return { session, steer: createMakerSteerTransaction(deps) };
+  return { session, deps, steer: createMakerSteerTransaction(deps) };
 }
 
 const steeredAt = (session: ReturnType<typeof setup>['session'], index: number) =>
@@ -84,6 +88,51 @@ describe('voice dictation note on steered input', () => {
     expect(steeredAt(session, 3)).toContain('切回本机');
     expect(steeredAt(session, 4)).toBe('next');
     expect(steeredAt(session, 5)).toBe(String(steeredAt(session, 0)).replace('phone', 'again'));
+  });
+
+  it('uses the answering device for guarded question steers and commits only delivered transitions', async () => {
+    const { session, deps } = setup();
+    const prepare = vi.fn(deps.prepareUserMessageForAgent);
+    const steer = createMakerSteerTransaction({ ...deps, prepareUserMessageForAgent: prepare });
+    let signal = new AbortController();
+    const queue = new AgentInputCoordinator({
+      isTurnRunning: () => true, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+      getTurnSessionIdentity: () => session, getTurnGeneration: session.getTurnGeneration,
+      getSdkSessionId: async () => undefined, emitProjection: vi.fn(), touchUserSend: async () => {},
+      sendToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(), steerToAgent: steer,
+    });
+    const dispatch = createAsyncQuestionInputDispatcher({
+      maker: { getSession: () => session, getSessionMeta: async () => ({}) } as never,
+      inputCoordinator: queue, noteAsyncQuestionReplyClientId() {},
+      buildSessionControlInputItem: async ({ clientId, message, persistedContent }) => ({
+        clientId, text: message, persistedContent, workingDir: '/', model: 'model', effort: 'medium', permissionMode: 'default',
+        chatMessage: { clientId, content: persistedContent, role: 'user', createdAt: new Date(0).toISOString() },
+        createOpts: { agentKind: 'codex', model: 'model', workingDir: '/' },
+      }),
+    });
+    const runtime = Object.assign(session, { submitAsyncQuestionAnswer: async (requestId: string) => {
+      await dispatch(session as unknown as Session, requestId, signal.signal, requestId, requestId, null);
+      return true;
+    } }) as unknown as Session;
+    const answer = (id: string, renderer: boolean) => submitIpcQuestionAnswer(runtime, id, { kind: 'ask_user_question', answers: {} }, renderer);
+    const phone = (id: string) => runDeviceLinkInvokeContext({ channel: 'maker:resolve-interaction', controllerDeviceId: 'phone', controllerPlatform: 'ios' }, () => answer(id, false));
+    await answer('desktop-first', true);
+    prepare.mockImplementationOnce(async (_id, message) => { signal.abort(); return message as never; });
+    await expect(phone('stale-phone')).rejects.toThrow('Question session changed');
+    signal = new AbortController();
+    await phone('phone-first');
+    await phone('phone-again');
+    await answer('unknown', false);
+    await answer('desktop-return', true);
+    await answer('desktop-again', true);
+    const payloads = session.steer.mock.calls.map((_, index) => JSON.stringify(steeredAt(session, index)));
+    expect(payloads).toHaveLength(6);
+    expect(payloads[0]).not.toContain('[客户端说明]');
+    expect(payloads[1]).toContain('手机 (device_id: phone)');
+    expect(payloads[2]).not.toContain('[客户端说明]');
+    expect(payloads[3]).not.toContain('切回本机');
+    expect(payloads[4]).toContain('切回本机');
+    expect(payloads[5]).not.toContain('切回本机');
   });
 
   it('reports back only when the note was really prepended', async () => {
