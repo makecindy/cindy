@@ -182,6 +182,9 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     sql.exec(`CREATE TABLE "${name}" (${columns.join(',')})`);
   }
   sql.exec(`CREATE TABLE im_bindings (target_session_id TEXT);
+    CREATE UNIQUE INDEX agent_input_queue_snapshots_session_idx ON agent_input_queue_snapshots (session_id);
+    CREATE UNIQUE INDEX task_inbox_ingress_key_idx ON agent_input_queue_snapshots (source, message_id);
+    CREATE UNIQUE INDEX task_inbox_receipt_idx ON agent_input_queue_snapshots (target_session_id, target_client_id);
     CREATE UNIQUE INDEX active_team ON orca_teams (lead_session_id) WHERE status = 'active';
     CREATE UNIQUE INDEX worker_session ON orca_workers (session_id);
     CREATE UNIQUE INDEX message_client ON messages (session_id, client_id);`);
