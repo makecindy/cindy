@@ -8,6 +8,7 @@ import { getPluginToolUi } from '@cindy/plugin-protocol';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { sharedPluginConnection, type AppServerConfig } from '../../mcp-apps/connection.js';
 import { McpAppsHost, appServerRevision, type McpAppResourceBinding } from '../../mcp-apps/host.js';
+import { handleMcpAppOperation } from '../../mcp-apps/operations.js';
 import { validateGhostManifest, validateNormalizedGhostManifest, type InstalledGhost } from '../../../shared/ghost.js';
 import {
   findInstalledGhostByInstanceId,
@@ -317,6 +318,79 @@ it('reads a 4 MiB plugin page and rejects an oversized resource', async () => {
     await expect(client.readResource({ uri: 'ui://form' })).rejects.toThrow('MCP_APP_RESOURCE_UNAVAILABLE');
   } finally {
     await client.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+it.each([false, true])('gates a local-only resource from every remote open (assets=%s)', async multipleFiles => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'plugin-local-view-'));
+  const f = fixture();
+  f.ghost.dir = dir;
+  const resourceUri = 'ui://form';
+  const file = multipleFiles ? 'ui/form.html' : 'form.html';
+  const html = '<p>Open on the execution computer</p>';
+  f.ghost.manifest.mcpApps = { ui: {
+    resources: [
+      { uri: resourceUri, file, localOnly: true, ...(multipleFiles && { assetRoot: 'ui' }) },
+      { uri: 'ui://summary', file: 'summary.html' },
+    ],
+    tools: { open: { resourceUri } },
+  } };
+  f.refresh();
+  const config = readAppServer(pluginAppServerId(f.ghost))!;
+  const owner = {};
+  const serverRevision = appServerRevision(config);
+  const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
+    owner: () => owner, config: readAppServer,
+    readCard: async () => ({ version: 1, serverId: config.id, serverRevision, resourceUri,
+      tool: { name: 'open', description: 'Open', inputSchema: { type: 'object' } },
+      arguments: {}, result: { content: [] } }),
+    writeCard: async () => {}, authorizeTool: async () => {}, sendMessage: async () => {},
+  });
+  const binding: McpAppResourceBinding = {
+    config, id: 'named', title: 'Named', serverId: config.id, serverRevision, resourceUri,
+    assertCurrent: async () => config.plugin!.assertCurrent(),
+  };
+  vi.stubEnv('CINDY_ENABLE_VIEW_PACKAGES', '1');
+  try {
+    for (const caller of ['device:desktop', 'device:phone']) {
+      for (const preference of [{}, { viewPackage: 1 }]) {
+        await expect(handleMcpAppOperation(host, caller, 'task', { op: 'open', clientId: 'card', ...preference },
+          undefined, undefined, undefined, true)).rejects.toThrow('MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY');
+        await expect(handleMcpAppOperation(host, caller, 'task', { op: 'open-session', ...preference },
+          undefined, async () => binding, undefined, true)).rejects.toThrow('MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY');
+      }
+      await expect(host.openResource(caller, null, binding, {})).rejects.toThrow('MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY');
+    }
+    expect(state.reads).toBe(0);
+
+    await fs.mkdir(path.dirname(path.join(dir, file)), { recursive: true });
+    await fs.writeFile(path.join(dir, file), html);
+    await fs.writeFile(path.join(dir, 'summary.html'), '<p>Summary</p>');
+    state.realFiles = true;
+    const supply = vi.fn();
+    for (const input of [
+      { op: 'open', clientId: 'card' },
+      { op: 'open-session' },
+      { op: 'open-resource', source: { instanceId: 'planner', viewId: 'named' } },
+    ]) {
+      const sessionId = input.op === 'open-resource' ? null : 'task';
+      await expect(handleMcpAppOperation(host, 'renderer:1', sessionId, input,
+        { resource: async () => binding, supply }, async () => binding))
+        .resolves.toMatchObject({ transport: 'sandbox' });
+    }
+    expect(supply).toHaveBeenCalledTimes(3);
+    for (const [document] of supply.mock.calls) {
+      expect(document.html).toBe(html);
+      expect(document).not.toHaveProperty('viewPackage');
+    }
+    await expect(handleMcpAppOperation(host, 'device:phone', 'task', { op: 'open-session' },
+      undefined, async () => ({ ...binding, id: 'summary', resourceUri: 'ui://summary' }), undefined, true))
+      .resolves.toMatchObject({ html: '<p>Summary</p>' });
+  } finally {
+    vi.unstubAllEnvs();
+    await host.reset();
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
