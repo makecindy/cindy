@@ -108,7 +108,7 @@ import {
   useMenuPanel,
   withMenuLabels,
 } from '@/components/ui/menu-row';
-import { ModelSourceUsageProvider } from './ModelSourceDetails';
+import { ModelSourceUsageProvider, type PickerBalanceSource } from './ModelSourceDetails';
 import { ModelPoolQuotaSummary } from './ModelPoolQuota';
 import type { ProviderGroupUsageOf, ProviderUsageScope } from './useProviderWeeklyQuota';
 import {
@@ -985,8 +985,9 @@ function UnifiedModelPanelContent({
 
   const resolvePluginFavorite = useMemo(() => {
     if (!pluginEngines || selectionPolicy === 'official') return undefined;
-    return (item: ModelFavoriteItem): ResolvedPluginEngineFavorite | null =>
+    return (item: ModelFavoriteItem, { localOnly = false } = {}): ResolvedPluginEngineFavorite | null =>
       resolvePluginEngineFavorite(item, pluginEngines.engines, {
+        localOnly,
         homeDeviceId: favoritesHomeDeviceId,
         sharedFavoriteSources,
         running: pluginEngines.running,
@@ -1000,7 +1001,7 @@ function UnifiedModelPanelContent({
   const routeAllPluginFavorite = useMemo(() => {
     if (routeSub !== ROUTE_ALL || !resolvePluginFavorite || mergedPluginEngines.length === 0) return undefined;
     return (item: ModelFavoriteItem): ResolvedPluginEngineFavorite | null => {
-      const resolved = resolvePluginFavorite(item);
+      const resolved = resolvePluginFavorite(item, { localOnly: true });
       return resolved && mergedPluginEngines.some((engine) => isSamePluginEngineChoice(engine, resolved.engine))
         ? resolved
         : null;
@@ -1167,6 +1168,25 @@ function UnifiedModelPanelContent({
       .map((section) => ({ ...section, rows: section.rows.filter((row) => !row.pluginEngine && modelBrand({ id: row.entry.modelId })?.key === activeBrand) }))
       .filter((section) => section.rows.length > 0);
   }, [hiddenShown, listedSections, hiddenSections, activeBrand]);
+
+  const favoriteBalanceSources = useMemo(() => {
+    const sources: PickerBalanceSource[] = [];
+    const seen = new Map<string, Set<string>>();
+    for (const section of sections) {
+      for (const row of section.rows) {
+        const deviceId = row.agentDeviceId;
+        if (!deviceId || row.unavailable) continue;
+        const providerId = row.entry.providerId;
+        const provider = remoteGroups?.find(group => group.deviceId === deviceId)?.providers.find(item => item.id === providerId);
+        if (!provider || seen.get(deviceId)?.has(providerId)) continue;
+        const deviceProviders = seen.get(deviceId) ?? new Set<string>();
+        deviceProviders.add(providerId);
+        seen.set(deviceId, deviceProviders);
+        sources.push({ provider, deviceId, group: providerGroupUsage?.(deviceId, providerId) });
+      }
+    }
+    return sources;
+  }, [sections, remoteGroups, providerGroupUsage]);
 
   const closeFlyout = useCallback(() => {
     setFlyAnchor(null);
@@ -2688,6 +2708,7 @@ function UnifiedModelPanelContent({
     <ModelSourceUsageProvider
       providers={providers}
       scope={providerUsage}
+      favoriteBalanceSources={favoriteBalanceSources}
       {...(providerGroupUsage
         ? {
             groupUsageOf: (providerId: string) =>
