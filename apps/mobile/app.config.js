@@ -251,6 +251,7 @@ module.exports = (context = {}) => {
     }
     regional = { ...builtInRegional, iosBundleIdentifier, androidPackage };
   }
+  const universalLinkHost = usesLocalRegionConfig ? null : builtInRegional.universalLinkHost;
   const regionGoogle = regionBuildConfig?.google;
   const regionTapdb = regionBuildConfig?.tapdb;
   resolveAppStoreId(region);
@@ -264,12 +265,12 @@ module.exports = (context = {}) => {
       ...baseConfig.ios,
       bundleIdentifier: regional.iosBundleIdentifier,
       usesAppleSignIn: true,
-      ...(regional.universalLinkHost
+      ...(universalLinkHost && regional.iosBundleIdentifier === builtInRegional.iosBundleIdentifier
         ? {
             associatedDomains: [
               ...new Set([
                 ...(baseConfig.ios?.associatedDomains || []),
-                `applinks:${regional.universalLinkHost}`,
+                `applinks:${universalLinkHost}`,
               ]),
             ],
           }
@@ -278,7 +279,7 @@ module.exports = (context = {}) => {
     android: {
       ...baseConfig.android,
       package: regional.androidPackage,
-      ...(regional.universalLinkHost
+      ...(universalLinkHost && regional.androidPackage === builtInRegional.androidPackage
         ? {
             intentFilters: [
               ...(baseConfig.android?.intentFilters || []),
@@ -288,7 +289,7 @@ module.exports = (context = {}) => {
                 data: [
                   {
                     scheme: 'https',
-                    host: regional.universalLinkHost,
+                    host: universalLinkHost,
                     pathPrefix: '/app/login',
                   },
                 ],

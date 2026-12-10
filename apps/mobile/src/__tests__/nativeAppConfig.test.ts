@@ -196,6 +196,46 @@ describe('mobile native app config', () => {
     }));
   });
 
+  it.each([
+    { iosBundleId: 'com.local.cindycn', androidPackage: 'com.xd.cindycn', iosLink: false, androidLink: true },
+    { iosBundleId: 'com.xd.cindycn', androidPackage: 'com.local.cindycn', iosLink: true, androidLink: false },
+    { iosBundleId: 'com.local.cindycn', androidPackage: 'com.local.cindycn', iosLink: false, androidLink: false },
+  ])('only adds official login links for matching self-host platform identities ($iosBundleId / $androidPackage)', ({ iosBundleId, androidPackage, iosLink, androidLink }) => {
+    const appJson = JSON.parse(
+      readFileSync(resolve(process.cwd(), 'app.json'), 'utf8'),
+    );
+    const buildConfig = require(resolve(process.cwd(), 'app.config.js'));
+    const configDir = mkdtempSync(join(tmpdir(), 'cindy-selfhost-login-links-'));
+    temporaryDirs.push(configDir);
+    const regionsPath = join(configDir, 'regions.json');
+    writeFileSync(regionsPath, JSON.stringify({
+      cn: { iosBundleId, androidPackage, tapdb: { clientId: 'json-id', clientToken: 'json-token' } },
+    }));
+    process.env.CINDY_SELF_HOST_REGIONS_FILE = regionsPath;
+    process.env.EXPO_PUBLIC_XDT_OTA_SELFHOST = '1';
+    const existingIntent = { action: 'VIEW', data: [{ scheme: 'cindycn' }], category: ['DEFAULT'] };
+
+    const config = buildConfig({
+      config: {
+        ...appJson.expo,
+        ios: { ...appJson.expo.ios, associatedDomains: ['applinks:existing.example.com'] },
+        android: { ...appJson.expo.android, intentFilters: [existingIntent] },
+      },
+    });
+
+    expect(config.ios.associatedDomains).toEqual([
+      'applinks:existing.example.com',
+      ...(iosLink ? ['applinks:cindy.cn'] : []),
+    ]);
+    expect(config.android.intentFilters).toEqual([
+      existingIntent,
+      ...(androidLink ? [expect.objectContaining({
+        autoVerify: true,
+        data: [{ scheme: 'https', host: 'cindy.cn', pathPrefix: '/app/login' }],
+      })] : []),
+    ]);
+  });
+
   it('injects the peer manifest URL into Metro without adding it to the Expo fingerprint', () => {
     const appJson = JSON.parse(
       readFileSync(resolve(process.cwd(), 'app.json'), 'utf8'),
@@ -334,6 +374,11 @@ describe('mobile native app config', () => {
     const selfHostedGlobal = buildConfig({ config: appJson.expo });
     expect(selfHostedGlobal.ios.bundleIdentifier).toBe('com.xd.cindy');
     expect(selfHostedGlobal.android.package).toBe('com.xd.cindy');
+    expect(selfHostedGlobal.ios.associatedDomains).toContain('applinks:cindy.app');
+    expect(selfHostedGlobal.android.intentFilters).toContainEqual(expect.objectContaining({
+      autoVerify: true,
+      data: [{ scheme: 'https', host: 'cindy.app', pathPrefix: '/app/login' }],
+    }));
     expect(selfHostedGlobal.android.permissions).toContain('android.permission.REQUEST_INSTALL_PACKAGES');
     expect(selfHostedGlobal.extra.cindy.tapdb.region).toBe('global');
     expect(selfHostedGlobal.extra.cindy.google).toEqual({
@@ -430,6 +475,8 @@ describe('mobile native app config', () => {
 
     const cn = buildConfig({ config: appJson.expo });
     expect(cn.ios.bundleIdentifier).toBe('com.local.cindycn');
+    expect(cn.ios).not.toHaveProperty('associatedDomains');
+    expect(cn.android).not.toHaveProperty('intentFilters');
     expect(cn.extra.cindy.regionConfigSource).toBe('self-host-regions');
     expect(cn.extra.cindy.tapdb.clientId).toBe('cn-json-id');
     expect(cn.extra.cindy).not.toHaveProperty('google');
@@ -527,6 +574,8 @@ describe('mobile native app config', () => {
     const cn = buildConfig({ config: appJson.expo });
     expect(cn.ios.bundleIdentifier).toBe('com.xd.cindycn');
     expect(cn.android.package).toBe('com.xd.cindycn');
+    expect(cn.ios).not.toHaveProperty('associatedDomains');
+    expect(cn.android).not.toHaveProperty('intentFilters');
     expect(cn.extra.cindy.regionConfigSource).toBe('self-host-regions');
     expect(cn.extra.cindy).not.toHaveProperty('tapdb');
     expect(cn.extra.cindy).not.toHaveProperty('google');
