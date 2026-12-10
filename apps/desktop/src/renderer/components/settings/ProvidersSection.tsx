@@ -3895,7 +3895,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
               <div ref={routingPaneRef} id="settings-panel-model-groups" data-testid="provider-routing-pane" className="min-h-0 min-w-0 flex-1 overflow-y-auto px-5 py-5">
                 <Suspense fallback={<div role="status" className="py-1 text-13 leading-[1.5] text-[var(--text-secondary)]">{t('ccAgent.common.loading')}</div>}>
                   <ModelGroupsSection scrollRef={routingPaneRef} focusProvider={routingFocus} focusRoute={routingRouteFocus}
-                    focusBuddyDevice={routingBuddyFocus} providerOpener={providerOpener} />
+                    focusBuddyDevice={routingBuddyFocus} providerOpener={providerOpener} taskRouteIndex={taskRouteIndex} />
                 </Suspense>
               </div>
             </Activity>

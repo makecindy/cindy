@@ -2077,6 +2077,13 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       ownerRoot: ownerScopedPath(dataDir, ownerId), maker: telegramGraph.maker, input: inputQueue,
       selection: runtimeSelection, autoReview: telegramGraph.autoReview, interactions,
       feishuCompanions: hostFeishuCompanionPorts(() => companionAssembly),
+      shareBaseUrl: () => {
+        try {
+          return readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').shareBaseUrl;
+        } catch {
+          return null;
+        }
+      },
       isCurrent: telegramCurrent,
       taskDefaults: { owner: getActiveDataOwnerPushStamp, read: (signal, register) => platformClient?.readImTaskDefaults(signal, register) },
       onStatusInvalidated: provider => {
@@ -3261,6 +3268,7 @@ function runtimeCreatePorts(): HostRuntimeSessionCreatePorts {
 }
 
 const hostAssemblyContext = createHostAssemblyContext({
+  groupMessageEditor: () => groupEntry,
   titlePrompt: hostAutoTitle,
   profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable, goal: hostGoal,
   billing: {

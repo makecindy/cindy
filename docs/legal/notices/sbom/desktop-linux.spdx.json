@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-linux",
-  "documentNamespace": "https://cindy.app/spdx/desktop-linux/751540230f2f97171bc1b7c65bc3c4f9cb3ff1c2c93d5fdab0e62c136b38ee12",
+  "documentNamespace": "https://cindy.app/spdx/desktop-linux/70fb68342690168be835f75b0e9cbd20c07318d92112e91fc8d4a26a177900e0",
   "creationInfo": {
-    "created": "2026-12-10T05:16:41Z",
+    "created": "2026-12-10T09:49:23Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -5390,8 +5390,8 @@
     },
     {
       "name": "brace-expansion",
-      "SPDXID": "SPDXRef-Package-3a4b46a93421a532",
-      "versionInfo": "1.1.16",
+      "SPDXID": "SPDXRef-Package-64a9d5a734f224ad",
+      "versionInfo": "1.1.22",
       "downloadLocation": "https://github.com/juliangruber/brace-expansion",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -5401,14 +5401,14 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/brace-expansion@1.1.16"
+          "referenceLocator": "pkg:npm/brace-expansion@1.1.22"
         }
       ]
     },
     {
       "name": "brace-expansion",
-      "SPDXID": "SPDXRef-Package-eaaa93c51184f79c",
-      "versionInfo": "2.1.2",
+      "SPDXID": "SPDXRef-Package-a33f36abccc4f565",
+      "versionInfo": "2.1.8",
       "downloadLocation": "https://github.com/juliangruber/brace-expansion",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -5418,7 +5418,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/brace-expansion@2.1.2"
+          "referenceLocator": "pkg:npm/brace-expansion@2.1.8"
         }
       ]
     },
@@ -8144,8 +8144,8 @@
     },
     {
       "name": "fast-uri",
-      "SPDXID": "SPDXRef-Package-300f8b013996e2d6",
-      "versionInfo": "3.1.4",
+      "SPDXID": "SPDXRef-Package-3b253c4b62579aad",
+      "versionInfo": "3.1.9",
       "downloadLocation": "https://github.com/fastify/fast-uri",
       "filesAnalyzed": false,
       "licenseConcluded": "BSD-3-Clause",
@@ -8155,7 +8155,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/fast-uri@3.1.4"
+          "referenceLocator": "pkg:npm/fast-uri@3.1.9"
         }
       ]
     },
@@ -18027,12 +18027,12 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-3a4b46a93421a532"
+      "relatedSpdxElement": "SPDXRef-Package-64a9d5a734f224ad"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-eaaa93c51184f79c"
+      "relatedSpdxElement": "SPDXRef-Package-a33f36abccc4f565"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -18837,7 +18837,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-300f8b013996e2d6"
+      "relatedSpdxElement": "SPDXRef-Package-3b253c4b62579aad"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

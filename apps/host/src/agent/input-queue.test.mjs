@@ -1052,6 +1052,9 @@ test('direct maker:send rejects a stale clear boundary and stamps the current in
     );
     assert.equal(h.maker.getSession('direct-send'), null);
 
+    for (const options of [{ reviewMode: true }, { reviewReadPaths: ['/fixture'] }, { source: 'review' }])
+      await assert.rejects(h.queue.send('direct-send', 'untrusted input', options, {}), /private review/);
+    assert.equal(h.maker.getSession('direct-send'), null);
     const stamp = await h.queue.assertRemoteInputControlBoundary('direct-send', { expectedClearBoundaryMs: 100 });
     const sendOpts = attachMainOwnedInputBoundary({ expectedClearBoundaryMs: 100 }, stamp);
     await h.queue.send('direct-send', 'fresh input', {}, sendOpts);
@@ -8979,16 +8982,18 @@ for (const [agentKind, cold] of [['codex', false], ['codex', true], ['pi', false
   });
 }
 
-test('move: a Claude task in a turn keeps its handle and executor turn', { timeout: 30_000 }, async t => {
+function realClaudeQueue(t) {
   const handles = [];
   const agent = {
     capabilities: Object.fromEntries(['switchModel', 'effort', 'setPermissionModeMidSession', 'rewind', 'memory']
       .map(key => [key, { supported: false, reason: 'not-implemented' }]).concat([['permissionModes', []]])),
     startSession: async opts => {
-      const handle = { id: `native-move-${handles.length}`, agentKind: 'claude-code', model: opts.model, closed: false,
+      const output = Promise.withResolvers(), closed = Promise.withResolvers();
+      const handle = { id: `native-claude-${handles.length}`, agentKind: 'claude-code', model: opts.model, closed: false,
         sent: 0, send: async () => { handle.sent += 1; }, steer: async () => {}, abort: async () => {},
-        close: async () => { handle.closed = true; },
-        events: async function* () { await new Promise(() => {}); },
+        close: async () => { handle.closed = true; closed.resolve(); },
+        deliver: text => output.resolve({ type: 'text', source: 'claude-code', data: { text } }),
+        events: async function* () { const event = await Promise.race([output.promise, closed.promise]); if (event) yield event; await closed.promise; },
         getUsageSnapshot: () => undefined, setInteractionResolver: () => {} };
       handles.push(handle);
       return handle;
@@ -9008,6 +9013,27 @@ test('move: a Claude task in a turn keeps its handle and executor turn', { timeo
   const maker = new Maker({ agents: { 'claude-code': agent }, storage, logger: silent });
   t.after(() => maker.shutdown());
   const h = createHarness({ getMaker: () => maker });
+  return { maker, h, handles };
+}
+
+test('Worker archive settles a real partially delivered Session and preserves its queued input', async t => {
+  const { h, handles } = realClaudeQueue(t);
+  const id = 'archive-partial';
+  await h.queue.enqueue(id, { clientId: 'started', text: 'long work' });
+  await waitFor(() => handles[0]?.sent === 1);
+  handles[0].deliver('Partial Worker output');
+  await waitFor(() => h.events.some(e => e.type === 'text'));
+  await h.queue.enqueue(id, { clientId: 'queued', text: 'later' });
+  await h.queue.archiveWorkerRuntime(id, 'orca-archive', () => {});
+  await h.queue.drainHistories();
+  assert.deepEqual(h.persisted.filter(row => row.role === 'error').map(row => row.content.reason),
+    ['orca_worker_archived_mid_turn']);
+  assert.equal(handles[0].sent, 1);
+  assert.equal(h.queue.hasPendingQueuedWork(id), true);
+});
+
+test('move: a Claude task in a turn keeps its handle and executor turn', { timeout: 30_000 }, async t => {
+  const { maker, h, handles } = realClaudeQueue(t);
   await h.queue.enqueue('move-claude-turn', { clientId: 'c1', text: 'long work', model: 'stored-model' });
   await waitFor(() => handles[0]?.sent === 1);
   assert.equal(h.queue.isTurnRunning('move-claude-turn'), true);

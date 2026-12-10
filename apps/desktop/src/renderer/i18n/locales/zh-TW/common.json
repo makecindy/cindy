@@ -457,6 +457,8 @@
     "connectionFailed": "無法連接共享服務或房主電腦，請檢查網路後重試",
     "requestTimedOut": "請求逾時，請檢查網路和房主電腦的連線後重試",
     "retry": "操作未完成，請稍後重試；若仍失敗，請重新開啟共享任務",
+    "hostRemoteControlOff": "房主電腦已關閉遠端控制，暫時打不開這個共享任務。請在房主電腦的「設定 → 遠端連線」中開啟遠端控制後再試。",
+    "hostControlOffHere": "這台電腦已關閉對房主電腦的控制。請在「設定 → 遠端連線」中重新允許控制這台房主電腦後再試。",
     "upgrade": "共享任務需要更新客戶端與伺服器。",
     "open": "開啟共享",
     "host": "房主",
@@ -505,7 +507,11 @@
     "managementIntro": "管理你發起和加入的共享。",
     "returnToTasks": "返回任務清單",
     "closeAllLabel": "取消全部共享",
-    "closeAllDescription": "所有訪客將無法繼續存取，任務記錄保留。"
+    "closeAllDescription": "所有訪客將無法繼續存取，任務記錄保留。",
+    "guestDelegation": "允許訪客委派工作到其他任務",
+    "guestDelegationHint": "開啟後，處理訪客在共享任務裡傳的訊息時，Agent 也能在這台電腦上新建任務，或傳訊息給你在這台電腦和其他裝置上的既有任務。只對這台電腦上發起的共享生效；你自己傳的訊息和排程任務不受影響。",
+    "guestDelegationSaveError": "儲存失敗，請重試。",
+    "guestDelegationLoadError": "無法讀取這項設定，請重試。"
   },
   "providerShare": {
     "officialRelayNote": "Agent-Net 分享使用邀請指定的中繼；舊版分享仍經 Cindy 官方中繼。",
@@ -4176,6 +4182,7 @@
         },
         "close": "關閉",
         "title": "正在使用 {{provider}} 的任務",
+        "routeTitle": "這條路由裡正在用 {{provider}} 的任務",
         "total_other": "共 {{count}} 個",
         "menu": "正在使用的任務",
         "activeGroup_other": "活躍中 <qty>{{count}}</qty>",
@@ -14698,6 +14705,26 @@
           "topicPostPermissionAllHint": "所有群成員都可以發布新話題。",
           "topicPostPermissionManagersHint": "僅群主和管理員可發布新話題；其他成員仍可在已有話題內回覆。",
           "replyModeTopicAllNote": "話題模式下，無 @ 自動回覆僅對新話題首帖生效；話題內追問仍需 @ 或引用夥伴。"
+        },
+        "edit": {
+          "bannerTitle": "編輯訊息",
+          "placeholder": "編輯訊息…",
+          "save": "儲存",
+          "cancel": "取消",
+          "edited": "已編輯",
+          "activeWorkWarning": "儲存將中止目前任務並依新內容重新執行",
+          "conflictNotice": "這則訊息已在其他裝置修改。",
+          "reloadLatest": "載入最新",
+          "overwrite": "覆蓋儲存",
+          "deleted": "原訊息已刪除，無法儲存編輯。",
+          "notEditable": "這則訊息不支援編輯。",
+          "tooLong": "編輯內容過長，請精簡後再儲存。",
+          "empty": "訊息內容不能為空。",
+          "attachmentsUnsupported": "編輯訊息時暫不支援修改附件。",
+          "rerunPending": "編輯已儲存，但原任務仍在停止中，若未自動重跑請稍後重試",
+          "activeWorkStopOnly": "儲存將中止目前任務，不會自動重跑",
+          "rerunBlockedByPlan": "編輯已儲存，但群內仍有進行中的安排或分工，未自動重跑",
+          "rerunFailed": "編輯已儲存，但無法自動重新執行原任務。"
         }
       },
       "lifecycle": {
@@ -17895,7 +17922,7 @@
       "guideLocalDesc": "想接著你電腦上還沒上傳的改動繼續往下做時選它。",
       "guideProHint": "熟悉 Git 的開發者可在同步狀態列點「技術詳情」隨時查看提交計數與執行命令。",
       "worktreeOneOffDesc": "僅本次任務新建副本，不改此專案的預設開關",
-      "worktreeExistingDesc": "本次將直接進入已有 worktree，不新建副本",
+      "worktreeExistingDesc": "開啟後改為新建副本，不再進入原目錄",
       "oneOffBadge": "僅本次",
       "oneOffDefaultUnchanged": "預設開關未變",
       "setAsDefault": "設為預設",
@@ -17904,11 +17931,10 @@
       "compareExistingNote": "進入原目錄接著改，保留未提交改動",
       "compareIsolatedNote": "另建獨立副本，多任務互不干擾",
       "pillExisting": "已有 worktree",
-      "pillNew": "新建 worktree",
+      "pillNew": "worktree",
       "pillOneOff": "本次 worktree",
-      "exitExistingAria": "退出 worktree，回到主目錄",
-      "exitNewAria": "關閉新建 worktree，回到主目錄",
-      "exitOneOffAria": "取消本次 worktree，回到主目錄",
+      "existingActiveTitle": "目前進入已有 worktree",
+      "returnToMainAction": "回到主目錄",
       "tooltipExisting": "將直接進入已有 worktree（{{path}}）",
       "tooltipOneOff": "僅本次任務新建 worktree，不影響此專案預設開關",
       "dirtySourceTitle": "該分支在已有 worktree 裡有 {{count}} 個未提交改動",
@@ -18466,6 +18492,7 @@
       "credentialSwitchBusy": "Codex 正在其他任務中執行，暫時無法按本任務選擇的模型來源切換（需要重啟共享的 Codex 背景處理程序）。等它結束後點「重試」即可。",
       "accountBoundaryPending": "Cindy 正在切換帳號狀態，暫時無法開始這個任務。稍等片刻後點「重試」；如果一直出現，請重新啟動 Cindy。",
       "codexThreadStale": "Codex 驗證模式已切換，目前任務無法繼續 —— 請新建任務以套用。",
+      "codexStartupAuthBlocked": "模型來源缺少授權，Codex 無法啟動。原訊息尚未送出。請在為此任務提供模型的電腦或服務上恢復授權，然後重試。",
       "codexTaskLoginDisconnected": "此任務使用的 Codex 登入已中斷。請重新登入 ChatGPT，然後重試。",
       "codexSharedAuthLinkUnavailable": "本機的 Codex 已經登入，但這個任務讀不到那份登入：指向它的連結建立不出來（Windows 上通常是一般權限建立不了）。請確認這台電腦上的 {{appName}} 有權限建立連結（Windows 上可以用系統管理員身分執行一次，或開啟開發人員模式），然後點「重試」。也可以點「重新登入 ChatGPT」，讓 Cindy 用自己的一份登入來跑這個任務。",
       "codexResumeNotReady": "Codex 暫時無法恢復這個任務，請稍後重試",
@@ -22439,6 +22466,9 @@
       "singlePrompt": "請幫我排查下面這條執行受阻的自動化，查明完整原因與目前可用的解決選項：\n\n自動化：{{name}}\n{{details}}\n\n請先用可用的自動化、訂閱用量、模型供應商和日誌工具核查現狀以及目前有餘量的替代方案；先給出清晰結論和建議，再用簡短選項讓我一步確認後再修改自動化設定、切換模型來源或重新執行。",
       "multiPrompt_other": "請幫我排查下面這 {{count}} 項執行受阻的自動化，彙整共同原因與各自狀態，並查明目前可用的解決選項：\n\n{{details}}\n\n請先用可用的自動化、訂閱用量、模型供應商和日誌工具核查現狀以及目前有餘量的替代方案；先給出清晰結論和建議，再用簡短選項讓我一步確認後再修改自動化設定、切換模型來源或重新執行。"
     },
+    "groupRunPending": "計畫已執行成功，群組傳送待確認。請在執行電腦的自動化詳情中查看。",
+    "groupRunHistory": "有一次執行的結果因等待群組傳送確認而保留在紀錄中。確認僅適用於之後的執行。",
+    "groupConfirmOnDevice": "請在「{{device}}」上開啟此計畫的自動化詳情，核對群組和傳送身分。",
     "groupConfirm": "確認後，將此計畫的結果發到群組「{{name}}」",
     "groupUnavailable": "結果保留在這台電腦。請檢查群組連線、群內身分與成員狀態。",
     "groupConfirmChanged": "計畫或連結的群組已變更，請重新開啟詳情確認。",
@@ -23712,6 +23742,7 @@
       "turnFailed": "任務執行失敗（模型未返回錯誤詳情），請重試。",
       "sessionInterrupted": "任務意外中斷，本輪未確認完成，請先核對已有結果。",
       "sessionClosedMidTurn": "任務已關閉，本輪未確認完成，請先核對已有結果。",
+      "orcaWorkerArchivedMidTurn": "Orca Lead 在本輪結束前要求歸檔此 Worker，請核對已完成的工作。",
       "sendFailed": "傳送失敗：{{message}}",
       "steerNoActiveTurn": "當前沒有正在執行的任務，無法插話",
       "steerRequiresRestart": "插話功能需要重啟桌面端後生效；這條訊息未被清空",
@@ -26937,7 +26968,7 @@
       },
       "rotate": {
         "title": "輪流",
-        "hint": "每個新任務換下一個來源，平均分擔。"
+        "hint": "每個任務換下一個來源，平均分擔。"
       },
       "cheapest": {
         "title": "最省錢",
@@ -26953,7 +26984,7 @@
       },
       "weighted": {
         "title": "按比例分配",
-        "hint": "新任務按各來源設定的比例交錯分配；用不了的來源這次不參與。"
+        "hint": "任務按各來源設定的比例交錯分配；用不了的來源這次不參與。"
       }
     },
     "picker": {
@@ -27056,7 +27087,7 @@
       "billingRecovery": "餘額不足，測試連線成功後恢復",
       "quotaResetOn": "配額用完，{{time}} 重設",
       "quotaResetTime": "配額用完，{{time}} 重設",
-      "weightHint": "按比例分配時，比例數值越大分到的新任務越多，1–1000。",
+      "weightHint": "按比例分配時，比例數值越大分到的任務越多，1–1000。",
       "sources": "可以用的來源",
       "sourcesEmpty": "可以放不同的模型 · 實際呼叫了哪個會顯示在任務裡 · 從下面加入已經連線的模型",
       "sourcesEmptyMerged": "還沒有來源。從下面加入已經連線的供應商。",
@@ -27070,6 +27101,8 @@
       "notConnected": "沒有連線",
       "remove": "移出這個路由",
       "useSource": "讓這個路由使用 {{name}}",
+      "sourceOffHint": "關掉後，新任務不再用它；正在用它的任務不會被打斷，從下一則訊息起自動換到別的來源。",
+      "sourceOffHintNoAlternative": "現在沒有別的來源能接替它。關掉後，正在用它的任務會先繼續用它，等有別的來源可用了再自動換走；新任務會用你原來選的模型。",
       "try": {
         "title": "試一下",
         "hint": "看看現在開新任務會用誰。不傳訊息，不花配額。",
@@ -27091,7 +27124,7 @@
       "exceptions": {
         "title": "例外",
         "hint": "按選法挑之前先看這些情況，從上到下。",
-        "empty": "還沒有例外，每個新任務都按上面的選法挑。",
+        "empty": "還沒有例外，每個任務都按上面的選法挑。",
         "imageRule": "訊息裡有圖片時，只用能看圖的來源",
         "hoursRule": "{{from}}–{{to}} 改走「{{name}}」",
         "hoursRuleDays": "{{days}} {{from}}–{{to}} 改走「{{name}}」",
@@ -27208,6 +27241,7 @@
     },
     "turnSwitch": {
       "preflightUnavailable": "目前來源暫不可用或配額已滿，傳送前自動切換",
+      "sourceDisabled": "你在智慧路由裡關掉了 {{source}}，已自動換來源",
       "imageInput": "本輪包含圖片，自動切換至支援視覺的來源",
       "cacheExpired": "任務隔了較久才繼續，依路由重新挑選來源"
     },
