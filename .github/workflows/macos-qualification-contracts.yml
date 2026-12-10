@@ -5,6 +5,17 @@ on:
       - 'apps/host/app.cindy.host.plist'
       - 'apps/host/scripts/build.mjs'
       - 'apps/host/src/runtime-layout.mjs'
+      - 'apps/host/src/agent/profile-*.ts'
+      - 'apps/host/src/agent/input-queue.mjs'
+      - 'apps/host/src/runtime-lock.ts'
+      - 'apps/host/src/server.mjs'
+      - 'apps/host/src/control.mjs'
+      - 'apps/host/src/auth-fetch.mjs'
+      - 'apps/host/src/outbound-proxy.ts'
+      - 'apps/desktop/src/main/localDb/**'
+      - 'apps/desktop/src/main/host-delegation.ts'
+      - 'apps/desktop/src/main/host-client-mode.ts'
+      - 'apps/desktop/native/sqlite-vec/**'
       - 'apps/host/src/credentials/**'
       - 'apps/host/src/auth/**'
       - 'apps/host/src/agent/claude-auth.mjs'
@@ -42,6 +53,8 @@ jobs:
       XDT_SKIP_AGENT_BIN_INSTALL: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          lfs: true
       - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
