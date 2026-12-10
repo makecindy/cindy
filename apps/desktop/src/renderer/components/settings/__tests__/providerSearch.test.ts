@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { BUNDLED_CATALOG, presetDisplayName, type ProviderView } from '@cindy/model-providers';
 import { matchProviderChoices, providerSearchChoices } from '../providerSearch';
+import { isGoogleGeminiApiProvider } from '../GoogleAiPlanBanner';
 
 const presets = BUNDLED_CATALOG.presets ?? [];
 describe('provider name search', () => {
@@ -87,6 +88,21 @@ it('includes Google Gemini subscription search target only when local official p
   const choices = providerSearchChoices([], presets, 'en', 'Ollama', 'llama.cpp', {}, true);
   const matchByGemini = matchProviderChoices(choices, 'gemini').find(p => p.key === 'google-gemini-subscription');
   const matchByAgy = matchProviderChoices(choices, 'antigravity').find(p => p.key === 'google-gemini-subscription');
+  const matchByUltra = matchProviderChoices(choices, 'Google AI Ultra').find(p => p.key === 'google-gemini-subscription');
+  const matchByCredits = matchProviderChoices(choices, 'API credits').find(p => p.key === 'google-gemini-subscription');
   expect(matchByGemini?.target).toEqual({ kind: 'google-gemini-subscription' });
+  expect(matchByGemini?.metaKey).toBe('wizard.metaOAuthOrApi');
   expect(matchByAgy?.target).toEqual({ kind: 'google-gemini-subscription' });
+  expect(matchByUltra?.target).toEqual({ kind: 'google-gemini-subscription' });
+  expect(matchByCredits?.target).toEqual({ kind: 'google-gemini-subscription' });
+});
+
+it.each([
+  [{ id: 'google-gemini-api', auth: { method: 'apiKey' }, routing: {} }, true],
+  [{ id: 'gemini-abc123', auth: { method: 'apiKey' }, routing: { pi: { catalogPresetId: 'google-gemini-api', upstream: 'https://example.com', authStrategy: 'api-key' } } }, true],
+  [{ id: 'custom-google', auth: { method: 'apiKey' }, routing: { pi: { upstream: 'https://generativelanguage.googleapis.com/v1beta/openai', authStrategy: 'api-key' } } }, true],
+  [{ id: 'google-gemini-api', auth: { method: 'oauth' }, routing: {} }, false],
+  [{ id: 'openai-api', auth: { method: 'apiKey' }, routing: { pi: { upstream: 'https://api.openai.com/v1', authStrategy: 'api-key' } } }, false],
+] as const)('identifies Google Gemini API connections accurately (%o)', (provider, expected) => {
+  expect(isGoogleGeminiApiProvider(provider as unknown as ProviderView)).toBe(expected);
 });

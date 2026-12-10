@@ -2961,7 +2961,7 @@ it('offers one Google Gemini API setup and saves a shared key with all chat mode
   expect(screen.queryByText('Google Gemini', { exact: true })).toBeNull();
   fireEvent.click(row);
   expect(await screen.findByText('settings.providers.wizard.geminiImageKeyNote')).toBeTruthy();
-  fireEvent.change(await screen.findByPlaceholderText('sk-…'), { target: { value: 'fake-gemini-key' } });
+  fireEvent.change(await screen.findByPlaceholderText('AIza…'), { target: { value: 'fake-gemini-key' } });
   fireEvent.click(screen.getByText('settings.providers.wizard.next'));
   const finish = await screen.findByRole('button', { name: 'settings.providers.wizard.finish' });
   await waitFor(() => expect(finish.hasAttribute('disabled')).toBe(false));
@@ -3108,6 +3108,12 @@ describe('AddProviderWizard — Google Gemini subscription', () => {
     expect(screen.getByRole('button', { name: /Google Gemini/ })).toBeTruthy();
 
     fireEvent.click(geminiRow);
+    expect(install).not.toHaveBeenCalled();
+
+    const initialInstallBtn = await screen.findByRole('button', {
+      name: 'settings.providers.wizard.googleGeminiSubscription.installAction',
+    });
+    fireEvent.click(initialInstallBtn);
     await waitFor(() => expect(install).toHaveBeenCalledTimes(1));
     expect(install).toHaveBeenCalledWith('market-agy-1', {
       expectedReleaseId: 'rel-0.7.2',
@@ -3292,9 +3298,48 @@ describe('AddProviderWizard — Google Gemini subscription', () => {
     resolveLogin({ providerId: ANTIGRAVITY_ENGINE_PROVIDER, configured: true, strategy: 'expiring', accounts: [] });
 
     fireEvent.click(await screen.findByRole('button', { name: /Google Gemini.*settings\.providers\.wizard\.metaOAuth/ }));
-    const useApiKey = await screen.findByRole('button', { name: 'settings.providers.wizard.useApiKey' });
-    fireEvent.click(useApiKey);
+    const openExternal = vi.fn().mockResolvedValue({ success: true });
+    Object.assign(window.electronAPI, { openExternal });
+
+    const creditsRadio = await screen.findByTestId('google-gemini-path-api-credits');
+    fireEvent.click(creditsRadio);
+    const creditsPanel = await screen.findByTestId('google-ai-monthly-credits-panel');
+    expect(within(creditsPanel).getByText('$10')).toBeTruthy();
+    expect(within(creditsPanel).getByText('$40')).toBeTruthy();
+    expect(within(creditsPanel).getByText('$100')).toBeTruthy();
+
+    fireEvent.click(
+      within(creditsPanel).getByRole('button', {
+        name: 'settings.providers.wizard.googleGeminiSubscription.claimCreditsAction',
+      }),
+    );
+    expect(openExternal).toHaveBeenCalledWith(
+      'https://aistudio.google.com/docs/google-ai-plans#claim-api-credits',
+    );
+
+    fireEvent.click(
+      within(creditsPanel).getByRole('button', {
+        name: 'settings.providers.wizard.googleGeminiSubscription.continueApiKey',
+      }),
+    );
     expect(await screen.findByText('settings.providers.wizard.geminiImageKeyNote')).toBeTruthy();
+    expect(screen.getByTestId('google-gemini-api-plan-hint')).toBeTruthy();
+    expect(screen.getByPlaceholderText('AIza…')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.back' }));
+    expect(await screen.findByTestId('google-ai-monthly-credits-panel')).toBeTruthy();
+
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'settings.providers.wizard.googleGeminiSubscription.continueApiKey',
+      }),
+    );
+    fireEvent.click(
+      await screen.findByRole('button', {
+        name: 'settings.providers.wizard.googleGeminiApi.switchToAntigravity',
+      }),
+    );
+    expect(await screen.findByTestId('google-gemini-antigravity-panel')).toBeTruthy();
   });
 
   it.each(['ready', 'signed-out'] as const)('defaults to a standalone provider when the existing Google account is %s', async (status) => {
