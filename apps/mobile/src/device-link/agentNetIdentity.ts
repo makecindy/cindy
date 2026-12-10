@@ -12,6 +12,7 @@ import { MobileAgentNetEngine, type NativeAgentNetOptions } from './agentNetNati
 import { verifyMobileAgentNetCertificate, verifyMobileAgentNetDelegation } from './agentNetProtocol';
 import { completeSelfHostedAgentNetMembership } from './selfHostedRelay';
 import { getActiveSelfHostedRelay, getSelfHostedRelayRouteGeneration } from './selfHostedRelayRouting';
+import { clearMobileAgentNetMediaRoutes, mobileAgentNetMediaRoute } from './agentNetMediaRouteStore';
 
 export interface MobileAgentNetEnrollmentOptions {
   deviceId: string;
@@ -48,6 +49,7 @@ export function currentMobileAgentNetModeIdentity(): typeof modeIdentity {
 }
 export async function clearMobileAgentNetIdentity(): Promise<void> {
   const previous = cached; cached = null; modeIdentity = null;
+  clearMobileAgentNetMediaRoutes();
   await previous?.dispose();
 }
 function officialSlot(owner: MobileAuthOwnerGeneration, base: string): string {
@@ -139,6 +141,7 @@ function prepared(scope: string, base: string, signer: MobileAgentNetEngine, nat
     assertCurrent: guard, verifyCertificate: verifyMobileAgentNetCertificate, verifyDelegation: verifyMobileAgentNetDelegation,
     sha256: value => toBase64Url(sha256(value)), md5: value => md5(value), createWebSocket: binarySocket, ownerPinnedHttp: privateHttp,
     relayUdpEnabled: () => getMobileAgentNetPreferences().enabled,
+    mediaRoute: mobileAgentNetMediaRoute(base),
   });
   if (existing) existing.replaceCredentials(signer, certificate);
   return { scope, api, signer, seed: native.seed, context: native.context, legacySigning: native.legacySigning === true,

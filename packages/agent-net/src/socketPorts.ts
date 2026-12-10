@@ -25,6 +25,7 @@ export interface SocketClient {
   connect(): Promise<SocketUplink>;
   directory?(signal?: AbortSignal): Promise<DeviceView[]>;
   directorySnapshot?(signal?: AbortSignal): Promise<{ devices: DeviceView[]; delegations?: Delegation[] }>;
+  resetMediaRoutes?(): void;
 }
 export interface SocketDiscovery { start(): void; updatePort?(port: number): void; close(): void; }
 export interface PeerRule {

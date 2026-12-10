@@ -1466,7 +1466,7 @@ describe('maker SEND transaction', () => {
     const consumedAtOpen: Array<string | undefined> = [];
     vi.mocked(deps.bootstrapSession).mockImplementation(async (_opts, assertCurrent, opening) => {
       assertCurrent?.();
-      opening?.offer();
+      opening?.offer?.();
       expect(service.claimGuestStartSwitch(session.id)).toBe(true);
       consumedAtOpen.push(guestSwitch.takeForOpen(session.id));
       guestSwitch.release(session.id);
@@ -2861,7 +2861,7 @@ describe('maker SEND transaction', () => {
     onTestFinished(() => factory.mockRestore());
     const normalizer = createAttachmentNormalizer({
       getTempDir: () => root, getTaskLocation: async () => 'local', imageCacheStore: createImageCacheStore(() => root),
-      cindyMediaBlobStore: blobs, cindyMediaLedger: { removeRefById: vi.fn(), deleteZeroRefBlobRecord: vi.fn() },
+      cindyMediaBlobStore: blobs, cindyMediaLedger: { removeRefById: vi.fn() },
       ingestMedia: vi.fn(), isRemoteAttachmentRef, parseRemoteAttachmentRef, materializeRemoteAttachment: fetchFile, removeRemote: release,
     });
     const { deps, session } = createDeps({ materializeDirectSendOssAttachments: normalizer.materializeDirectSendOssAttachments,
@@ -3788,6 +3788,67 @@ describe('maker SEND transaction', () => {
     await transaction.sendToAgentAccepted('session-1', 'next');
     expect(deps.bootstrapSession).toHaveBeenCalledOnce();
     expect(current!.send).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([false, true])('threads preferFallbackOnMissing to checkWorkDirExists for scheduled sends (live runtime: %s)', async (live) => {
+    const original = path.resolve('/projects/removed-external-worktree');
+    const fallback = path.resolve('/owned/dialogues/worktree-recovery/sched-key');
+    const mkdir = vi.fn();
+    const recovery = createWorkingDirectoryRecovery({
+      stat: vi.fn(async (dir) => {
+        if (path.resolve(dir) === original) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+        return { isDirectory: () => true };
+      }),
+      mkdir,
+    }, async () => fallback);
+    let current = live ? createSession({ workDir: original }) : undefined;
+    const persisted = { workingDir: original, resumeSessionId: 'native-history', model: 'gpt-6-astra' };
+    const checkWorkDirExists = vi.fn(async (
+      id: string,
+      dir: string | undefined | null,
+      _agentKind: unknown,
+      _remoteHostId?: string | null,
+      opts?: { suppressMissingBroadcast?: boolean; preferFallbackOnMissing?: boolean },
+    ) => {
+      if (recovery.isFallback(id, dir!)) return recovery.recover(id, dir!);
+      return recovery.recover(
+        id,
+        dir!,
+        undefined,
+        [],
+        opts?.preferFallbackOnMissing ? 'missing-directory' : 'ordinary',
+      );
+    });
+    const { deps } = createDeps({
+      getSession: () => current,
+      readSessionWorkingDirFromDb: async () => persisted.workingDir,
+      readWorkingDirectoryRecoveryCreateOpts: async () => ({ agentKind: 'codex', ...persisted }),
+      checkWorkDirExists,
+      resolveRecoveredWorkingDir: (id, dir) => recovery.resolve(id, dir),
+      peekWorkingDirectoryRecoveryNote: (id, dir) => recovery.peek(id, dir),
+      consumeWorkingDirectoryRecoveryNote: (id, note) => recovery.consume(id, note),
+      bootstrapSession: vi.fn(async (opts) => {
+        current = createSession({ workDir: opts.workingDir });
+        return { session: current, didInjectOrcaInstructions: false, didInjectProjectContext: false };
+      }),
+    });
+    const transaction = createMakerSendTransaction(deps);
+    await expect(transaction.sendToAgentAccepted(
+      'session-1',
+      'scheduled check',
+      { agentKind: 'codex', ...persisted },
+      { origin: { kind: 'scheduler', scheduleId: 'sched-1', scheduleName: 'pr follow', runId: 'run-1' } },
+    )).resolves.toMatchObject({ accepted: true });
+    expect(checkWorkDirExists).toHaveBeenCalledWith(
+      'session-1',
+      original,
+      'codex',
+      live ? null : undefined,
+      expect.objectContaining({ preferFallbackOnMissing: true }),
+    );
+    expect(mkdir).not.toHaveBeenCalled();
+    expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({ workingDir: fallback }));
+    expect(current!.send).toHaveBeenCalledWith(expect.stringContaining('does not exist on disk'), expect.anything());
   });
 
   it('keeps the old runtime when Bot resource preflight fails, then resumes normally after repair', async () => {

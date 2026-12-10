@@ -12,11 +12,11 @@ Memory lets the agents carry context across your conversations — facts about y
 
 **The "Cindy" switch (default ON):**
 
-- Turning **Cindy** on enables **Cindy memory**, a shared memory for ordinary tasks — Claude Code, Codex, Pi, and plugin ACP agents draw on the same memory.
+- Turning **Cindy** on enables **Cindy memory**, a shared memory for ordinary sessions — Claude Code, Codex, Pi, and plugin ACP agents draw on the same memory.
 - Cindy memory has two kinds:
   - **About you** — things about you that hold everywhere (how to address you, your language, general preferences and corrections). It applies in **every project**, and buddies can also read and update it.
-  - **Per project** — things that belong to one project (decisions, constraints, where to find references). There is one memory per **repository** — tasks started in any subfolder, worktree, or submodule of the same repository share it — or, outside a repository, per **folder**. Projects on an SSH host are kept per host and remote path.
-- A task that isn't tied to a project (a one-off conversation) only uses the About you memory. Orca collaboration Workers can read memory but don't write to long-term memory directly.
+  - **Per project** — things that belong to one project (decisions, constraints, where to find references). There is one memory per **repository** — sessions started in any subfolder, worktree, or submodule of the same repository share it — or, outside a repository, per **folder**. Projects on an SSH host are kept per host and remote path.
+- A session that isn't tied to a project (a one-off conversation) only uses the About you memory. Orca collaboration Workers can read memory but don't write to long-term memory directly.
 - While Cindy is on, the built-in (native) memories of Claude Code and Codex aren't used, and their rows are **not shown** — there is nothing else to set.
 
 **Per-agent native memory (shown only when the Cindy switch is OFF):**
@@ -31,17 +31,17 @@ Memory lets the agents carry context across your conversations — facts about y
 - Pick what to look at in the selector at the top: **About you** first, then each project that has memories (folder name, with its path — and the host for SSH projects — and the number of memories).
 - Memories are grouped as About you / Your preferences / Projects / References, each with its title and first lines. Use the search box to find one.
 - Click a memory to read it in full. **Edit** changes its title or content and saves automatically; **Delete** removes it after a confirmation.
-- If a task updated the same memory after you opened it, your edit isn't written over it: you're shown the latest content and choose **Use latest** or **Keep my changes**.
+- If a session updated the same memory after you opened it, your edit isn't written over it: you're shown the latest content and choose **Use latest** or **Keep my changes**.
 - This page also works while the Cindy switch is off — saved memories can still be viewed, edited and deleted.
-- Edits and deletions are picked up by the next agent session; a task that is already running keeps the memory list it started with.
+- Edits and deletions are picked up by the next agent session; a session that is already running keeps the memory list it started with.
 
 **Memory read and saved notes under a reply:**
 
 - **Remembered: …** — appears under a reply when that turn saved or updated a memory.
 - **Read N memories** — a collapsed grey line that appears under a reply when that turn read saved memories; click it to expand the titles and scopes.
-- Click a saved or read memory item to **open it right inside the conversation** — view the full content, edit it, or delete it without leaving the task (on local desktop tasks, you can also jump straight to **Saved Memories**).
-- This works on **this computer**, across **your own linked computers (remote control)**, and in the **mobile app**, reading and updating the memory stored on the computer running that task. If that computer runs an older version of Cindy, the panel prompts you to update it.
-- In a **shared task** (as a guest), memory notes are shown as plain text and cannot be opened; account-level "About you" memory titles are stripped from shared conversations, and guest turns require the account holder's confirmation before accessing memory tools.
+- Click a saved or read memory item to **open it right inside the conversation** — view the full content, edit it, or delete it without leaving the session (on local desktop sessions, you can also jump straight to **Saved Memories**).
+- This works on **this computer**, across **your own linked computers (remote control)**, and in the **mobile app**, reading and updating the memory stored on the computer running that session. If that computer runs an older version of Cindy, the panel prompts you to update it.
+- In a **shared session** (as a guest), memory notes are shown as plain text and cannot be opened; account-level "About you" memory titles are stripped from shared conversations, and guest turns require the account holder's confirmation before accessing memory tools.
 
 **Clearing memories:**
 
@@ -56,12 +56,12 @@ Memory lets the agents carry context across your conversations — facts about y
 
 **What memory is, what it isn't:**
 
-- It's the agents' **long-term memory across tasks** — notes about you and your projects.
-- It's **not** the chat history of a task (that is always saved with the task).
+- It's the agents' **long-term memory across sessions** — notes about you and your projects.
+- It's **not** the chat history of a session (that is always saved with the session).
 - It's **not** your custom instructions in Personalization (those are standing instructions you write; memory is what the agents record).
 - To make the agent remember something specific, just tell it in the chat (for example "remember that we use pnpm in this repo").
 
 **Notes:**
 
-- After changing a memory switch you usually need to **start a new task** for it to take effect; running tasks keep the setting they started with (running Codex tasks switch after their current turn finishes).
-- Memory and these switches belong to your signed-in account on each computer. Memory is stored locally on the computer where the task runs and doesn't automatically sync across computers, though you can view and edit a linked computer's memories from your other devices.
+- After changing a memory switch you usually need to **start a new session** for it to take effect; running sessions keep the setting they started with (running Codex sessions switch after their current turn finishes).
+- Memory and these switches belong to your signed-in account on each computer. Memory is stored locally on the computer where the session runs and doesn't automatically sync across computers, though you can view and edit a linked computer's memories from your other devices.
