@@ -4137,6 +4137,7 @@
         },
         "close": "閉じる",
         "title": "{{provider}} を使用中のタスク",
+        "routeTitle": "このルートで {{provider}} を使用中のタスク",
         "total_other": "計 {{count}} 件",
         "menu": "使用中のタスク",
         "activeGroup_other": "アクティブ <qty>{{count}}</qty> 件",

@@ -196,7 +196,7 @@ export function ProviderTasksDialog({ provider, providerName, providerCatalog = 
       }} className="modal-panel fixed left-1/2 top-1/2 z-modal-raised flex max-h-[min(640px,85vh)] w-[min(620px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden">
         <div className="flex shrink-0 items-start gap-3 px-5 py-4">
           <div className="min-w-0 flex-1">
-            <Dialog.Title className="text-15 font-medium leading-[1.333] text-[var(--text-primary)]">{t(`${key}.title`, { provider: providerName ?? (provider ? providerDisplayName(provider, t) : '') })}</Dialog.Title>
+            <Dialog.Title className="text-15 font-medium leading-[1.333] text-[var(--text-primary)]">{t(routeScoped ? `${key}.routeTitle` : `${key}.title`, { provider: providerName ?? (provider ? providerDisplayName(provider, t) : '') })}</Dialog.Title>
             <Dialog.Description className="mt-1 flex items-center gap-1 text-12 leading-[1.333] text-[var(--text-tertiary)]">
               {summary.status !== 'idle' && <><TaskStatusLabel summary={summary} /><span aria-hidden>·</span></>}
               <span>{summary.truncated ? t(`${key}.totalAtLeast`, { amount: summary.total }) : t(`${key}.total`, { count: summary.total })}</span>

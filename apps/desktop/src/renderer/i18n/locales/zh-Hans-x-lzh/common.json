@@ -4137,6 +4137,7 @@
         },
         "close": "阖",
         "title": "方用 {{provider}} 之差事",
+        "routeTitle": "此路由中方用 {{provider}} 之差事",
         "total_other": "凡 {{count}} 件",
         "menu": "在用之差事",
         "activeGroup_other": "方动 <qty>{{count}}</qty>",

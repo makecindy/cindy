@@ -4183,6 +4183,7 @@
         },
         "close": "Tutup",
         "title": "Tugas yang menggunakan {{provider}}",
+        "routeTitle": "Tugas di rute ini yang menggunakan {{provider}}",
         "total_other": "Total {{count}}",
         "menu": "Tugas yang menggunakan",
         "activeGroup_other": "Aktif (<qty>{{count}}</qty>)",

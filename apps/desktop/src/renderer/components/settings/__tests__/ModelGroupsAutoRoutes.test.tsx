@@ -1240,7 +1240,8 @@ it.each(['rename', 'autoSwitch', 'sourceSwitch'] as const)('keeps whole-provider
 
 it('shows and moves only sessions managed by this automatic route, using the supplier panel attribution', async () => {
   const provider = (id: string) => ({
-    id, name: id, agents: ['codex'], models: {}, connected: true, remoteInvocationEnabled: true,
+    id, name: id, agents: ['codex'], connected: true, remoteInvocationEnabled: true,
+    models: { codex: [{ id: 'gpt-6.2-sol', name: 'Catalog model for ' + id }] },
   }) as ProviderView;
   const local = provider('local');
   const remote = provider('remote');
@@ -1297,8 +1298,15 @@ it('shows and moves only sessions managed by this automatic route, using the sup
   const props = { config: { routes: [] }, options, taskRouteIndex, save: async () => true, onBack: () => undefined };
   const pill = (row: number) => within(document.querySelector(`[data-source-route-member="${row}"]`) as HTMLElement);
   const useCount = (count: number) => `settings.providers.tasksInUse.tip:${count}`;
-  function SupplierPanelDialog() {
-    const { rows, summary } = useProviderTasksInUse(providerTaskKey(null, local.id), [local], taskRouteIndex);
+  const managedTaskDetails = (dialog: HTMLElement) => {
+    const row = within(dialog).getByText('Managed child').closest<HTMLElement>('.provider-task-row')!;
+    return {
+      status: within(row).getByText(/^settings\.providers\.tasksInUse\.status\./).textContent,
+      modelName: within(row).getByTitle('gpt-6.2-sol').textContent,
+    };
+  };
+  function SupplierPanelDialog({ deviceId = null, provider = local }: { deviceId?: string | null; provider?: ProviderView }) {
+    const { rows, summary } = useProviderTasksInUse(providerTaskKey(deviceId, provider.id), taskRouteIndex.local, taskRouteIndex);
     return <ProviderTasksDialog rows={rows} summary={summary} onClose={() => undefined} returnFocus={{ current: null }} />;
   }
   try {
@@ -1309,6 +1317,7 @@ it('shows and moves only sessions managed by this automatic route, using the sup
     for (const row of [3, 4]) expect(pill(row).queryByRole('button', { name: useCount(1) })).toBeNull();
     fireEvent.click(localPill);
     const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('heading', { name: 'settings.providers.tasksInUse.routeTitle' })).toBeTruthy();
     expect(within(dialog).getByText('Managed child')).toBeTruthy();
     for (const title of ['Selected directly', 'Other route', 'Detached from routing', 'Remote route with same ID']) {
       expect(within(dialog).queryByText(title)).toBeNull();
@@ -1324,9 +1333,14 @@ it('shows and moves only sessions managed by this automatic route, using the sup
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(pill(0).queryByRole('button', { name: useCount(1) })).toBeNull();
     fireEvent.click(await pill(1).findByRole('button', { name: useCount(2) }));
-    expect(within(await screen.findByRole('dialog')).getByText('Managed child')).toBeTruthy();
+    const routeDetails = managedTaskDetails(await screen.findByRole('dialog'));
+    expect(routeDetails).toEqual({ status: 'settings.providers.tasksInUse.status.idle', modelName: 'Catalog model for remote' });
     view.rerender(<MemoryRouter><SourceRouteDetail {...props} route={{ ...route, auto: undefined }} /></MemoryRouter>);
     expect(pill(1).queryByRole('button', { name: useCount(2) })).toBeNull();
+    view.rerender(<MemoryRouter><SupplierPanelDialog deviceId="other-computer" provider={remote} /></MemoryRouter>);
+    const remoteProviderDialog = await screen.findByRole('dialog');
+    expect(within(remoteProviderDialog).getByRole('heading', { name: 'settings.providers.tasksInUse.title' })).toBeTruthy();
+    expect(managedTaskDetails(remoteProviderDialog)).toEqual(routeDetails);
     view.rerender(<MemoryRouter><SupplierPanelDialog /></MemoryRouter>);
     const providerDialog = await screen.findByRole('dialog');
     expect(within(providerDialog).getByText('Selected directly')).toBeTruthy();

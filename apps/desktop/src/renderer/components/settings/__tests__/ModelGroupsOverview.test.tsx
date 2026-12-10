@@ -16,7 +16,10 @@ const i18nValue = {
   t: (key: string, values?: { count?: number }) => key === 'modelGroups.sourceCount' ? `${key}:${values?.count}` : key,
   i18n: { language: 'en' },
 };
-vi.mock('react-i18next', () => ({ useTranslation: () => i18nValue }));
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-i18next')>()),
+  useTranslation: () => i18nValue,
+}));
 vi.mock('@/lib/logger', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
 const pickerSelections = new Map<string, Parameters<NonNullable<ModelSelectorProps['onUnifiedSelect']>>[0]>();
 vi.mock('@/components/new-chat/ModelSelector', () => ({

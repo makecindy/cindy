@@ -4253,6 +4253,7 @@
         },
         "close": "Fermer",
         "title": "Tâches utilisant {{provider}}",
+        "routeTitle": "Tâches de cette route utilisant {{provider}}",
         "total_many": "{{count}} au total",
         "total_one": "{{count}} au total",
         "total_other": "{{count}} au total",
