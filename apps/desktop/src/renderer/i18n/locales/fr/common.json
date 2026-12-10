@@ -19090,6 +19090,24 @@
       "zoomIn": "Zoom avant",
       "close": "Fermer"
     },
+    "svg": {
+      "viewSource": "Voir la source",
+      "viewImage": "Voir l'image",
+      "copy": "Copier",
+      "copied": "Copié",
+      "viewOriginal": "Voir l'original",
+      "lossyHint": "Certains effets ne sont pas affichés. Voir l'original.",
+      "unsupported": "Impossible d'afficher comme image",
+      "background": "Arrière-plan",
+      "backgroundLight": "Clair",
+      "backgroundDark": "Sombre",
+      "backgroundChecker": "Damier",
+      "fit": "Ajuster à la fenêtre",
+      "actualSize": "1:1",
+      "download": "Télécharger",
+      "zoomIn": "Zoom avant",
+      "zoomOut": "Zoom arrière"
+    },
     "lightbox": {
       "pathCopied": "Chemin copié",
       "copied": "Copié",
@@ -24330,6 +24348,46 @@
     }
   },
   "orca": {
+    "teamMode": {
+      "label": "Mode de collaboration",
+      "single": "Individuel",
+      "team": "Équipe",
+      "newHint": "Nouveau : répartissez plusieurs membres sur différents ordinateurs"
+    },
+    "teamProgress": {
+      "title": "Progression de la création de l’équipe",
+      "summary": "{{created}} membres créés sur {{total}}",
+      "initialInstructionNotSent": "La première tâche n’a pas été envoyée",
+      "initialInstructionUnconfirmed": "L’envoi de la première tâche n’a pas pu être confirmé",
+      "rosterCandidate": "Même nom dans la liste : {{name}}",
+      "retry": "Réessayer",
+      "retryFailed": "Réessayer les membres en échec",
+      "reconcile": "Vérifier la liste",
+      "edit": "Modifier l’équipe",
+      "background": "Continuer en arrière-plan",
+      "done": "Terminé",
+      "softLimitExceeded": "L’équipe dépasse la taille recommandée.",
+      "rosterUnavailable": "La liste des membres n’a pas pu être confirmée.",
+      "noCandidates": "Aucun membre portant le même nom n’a été trouvé.",
+      "status": {
+        "pending": "En attente",
+        "creating": "Création en cours",
+        "created": "Créé",
+        "not-created": "Non créé",
+        "uncertain": "Incertain",
+        "not-started": "Non démarré"
+      },
+      "reason": {
+        "owner-changed": "Le compte a changé.",
+        "team-changed": "L’équipe active a changé.",
+        "device-unavailable": "L’accès à l’ordinateur a changé.",
+        "stopped": "La création a été arrêtée.",
+        "state-unavailable": "L’équipe active ou les places restantes n’ont pas pu être confirmées.",
+        "capacity": "L’équipe a atteint le nombre maximal de membres.",
+        "first-member-failed": "Le premier membre n’a pas été créé.",
+        "first-member-uncertain": "Le résultat du premier membre est incertain."
+      }
+    },
     "teamView": {
       "templates": "Modèles d’équipe",
       "developmentReview": "Développement + revue",
@@ -24353,6 +24411,7 @@
       "startsImmediately": "Démarre immédiatement",
       "companionUnavailable": "Ami indisponible",
       "invalidMember": "Vérifiez les paramètres du membre signalé.",
+      "permissionConflict": "Les autorisations choisies pour les autres membres de ce lot peuvent modifier celle de ce membre. Choisissez son autorisation.",
       "limitsUnavailable": "La limite de membres est indisponible.",
       "hardLimit": "Limite de l’équipe atteinte ({{count}}).",
       "lead": "Lead · {{name}}",

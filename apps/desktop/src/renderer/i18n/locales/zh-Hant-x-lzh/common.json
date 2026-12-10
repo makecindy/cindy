@@ -18819,6 +18819,24 @@
       "zoomIn": "大之",
       "close": "闔"
     },
+    "svg": {
+      "viewSource": "觀原碼",
+      "viewImage": "觀圖",
+      "copy": "錄之",
+      "copied": "已錄",
+      "viewOriginal": "觀原圖",
+      "lossyHint": "間有未顯之效，可觀原圖",
+      "unsupported": "不能示為圖",
+      "background": "底色",
+      "backgroundLight": "素",
+      "backgroundDark": "玄",
+      "backgroundChecker": "棋格",
+      "fit": "合於窗",
+      "actualSize": "1:1",
+      "download": "取之",
+      "zoomIn": "大之",
+      "zoomOut": "小之"
+    },
     "lightbox": {
       "pathCopied": "路徑已錄",
       "copied": "已錄",
@@ -23916,6 +23934,46 @@
     }
   },
   "orca": {
+    "teamMode": {
+      "label": "協同之式",
+      "single": "單人",
+      "team": "團隊",
+      "newHint": "新用：一舉布眾員於數機"
+    },
+    "teamProgress": {
+      "title": "組隊之進",
+      "summary": "共 {{total}} 員，已置 {{created}} 員",
+      "initialInstructionNotSent": "首務未發",
+      "initialInstructionUnconfirmed": "首務是否已發待核",
+      "rosterCandidate": "名冊中有同名者：{{name}}",
+      "retry": "再試",
+      "retryFailed": "再試未置之員",
+      "reconcile": "核名冊",
+      "edit": "修團隊",
+      "background": "退居背景續辦",
+      "done": "畢",
+      "softLimitExceeded": "員額已逾所薦。",
+      "rosterUnavailable": "暫不能核名冊。",
+      "noCandidates": "名冊無同名者。",
+      "status": {
+        "pending": "候辦",
+        "creating": "正置",
+        "created": "已置",
+        "not-created": "未置",
+        "uncertain": "待核",
+        "not-started": "未始"
+      },
+      "reason": {
+        "owner-changed": "帳號已易。",
+        "team-changed": "當前團隊已易。",
+        "device-unavailable": "機器之存取權限已易。",
+        "stopped": "已停止組隊。",
+        "state-unavailable": "團隊或餘額未能核明。",
+        "capacity": "員額已滿。",
+        "first-member-failed": "首員未置。",
+        "first-member-uncertain": "首員之結果待核。"
+      }
+    },
     "teamView": {
       "templates": "通用範式",
       "developmentReview": "營造與審閱",
@@ -23937,6 +23995,7 @@
       "startsImmediately": "即行",
       "companionUnavailable": "同伴暫不可用",
       "invalidMember": "請察所標之成員設定。",
+      "permissionConflict": "此員權限或受同批他員所擇影響，請明擇其權限。",
       "limitsUnavailable": "暫不可知人數之限。",
       "hardLimit": "已至 {{count}} 員之限。",
       "lead": "Lead · {{name}}",

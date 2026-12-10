@@ -18827,6 +18827,24 @@
       "zoomIn": "放大",
       "close": "關閉"
     },
+    "svg": {
+      "viewSource": "檢視原始碼",
+      "viewImage": "檢視圖片",
+      "copy": "複製",
+      "copied": "已複製",
+      "viewOriginal": "查看原圖",
+      "lossyHint": "部分效果未顯示，可查看原圖",
+      "unsupported": "無法顯示為圖片",
+      "background": "背景",
+      "backgroundLight": "淺色",
+      "backgroundDark": "深色",
+      "backgroundChecker": "棋盤格",
+      "fit": "符合視窗",
+      "actualSize": "1:1",
+      "download": "下載",
+      "zoomIn": "放大",
+      "zoomOut": "縮小"
+    },
     "lightbox": {
       "pathCopied": "路徑已複製",
       "copied": "已複製",
@@ -23916,6 +23934,46 @@
     }
   },
   "orca": {
+    "teamMode": {
+      "label": "協同方式",
+      "single": "單個",
+      "team": "團隊",
+      "newHint": "新功能：一次編排多位成員，分到多台電腦"
+    },
+    "teamProgress": {
+      "title": "團隊建立進度",
+      "summary": "已建立 {{created}} 位，共 {{total}} 位",
+      "initialInstructionNotSent": "首項任務尚未派發",
+      "initialInstructionUnconfirmed": "首項任務是否派發尚未確認",
+      "rosterCandidate": "名單中有同名成員：{{name}}",
+      "retry": "重試",
+      "retryFailed": "重試未建立的成員",
+      "reconcile": "核對名單",
+      "edit": "編輯團隊",
+      "background": "在背景繼續",
+      "done": "完成",
+      "softLimitExceeded": "團隊人數已超過建議上限。",
+      "rosterUnavailable": "暫時無法核對名單。",
+      "noCandidates": "名單中未找到同名成員。",
+      "status": {
+        "pending": "排隊中",
+        "creating": "建立中",
+        "created": "已建立",
+        "not-created": "未建立",
+        "uncertain": "待核實",
+        "not-started": "未開始"
+      },
+      "reason": {
+        "owner-changed": "帳號已切換。",
+        "team-changed": "使用中的團隊已變更。",
+        "device-unavailable": "電腦的存取權限已變更。",
+        "stopped": "建立已停止。",
+        "state-unavailable": "無法確認使用中的團隊或剩餘名額。",
+        "capacity": "已達團隊人數上限。",
+        "first-member-failed": "第一位成員未建立。",
+        "first-member-uncertain": "第一位成員的建立結果待核實。"
+      }
+    },
     "teamView": {
       "templates": "通用範本",
       "developmentReview": "開發 + 審查",
@@ -23937,6 +23995,7 @@
       "startsImmediately": "立即開始",
       "companionUnavailable": "夥伴暫時無法使用",
       "invalidMember": "請檢查標示的成員設定。",
+      "permissionConflict": "這位成員的權限會受同批其他成員的選擇影響，請明確選擇權限。",
       "limitsUnavailable": "暫時無法讀取團隊人數上限。",
       "hardLimit": "已達 {{count}} 人上限。",
       "lead": "Lead · {{name}}",

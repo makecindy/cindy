@@ -18828,6 +18828,24 @@
       "zoomIn": "拡大",
       "close": "閉じる"
     },
+    "svg": {
+      "viewSource": "ソースを表示",
+      "viewImage": "画像を表示",
+      "copy": "コピー",
+      "copied": "コピー済み",
+      "viewOriginal": "元の画像を表示",
+      "lossyHint": "一部の効果は表示されていません。元の画像で確認できます",
+      "unsupported": "画像として表示できません",
+      "background": "背景",
+      "backgroundLight": "ライト",
+      "backgroundDark": "ダーク",
+      "backgroundChecker": "市松模様",
+      "fit": "ウインドウに合わせる",
+      "actualSize": "1:1",
+      "download": "ダウンロード",
+      "zoomIn": "拡大",
+      "zoomOut": "縮小"
+    },
     "lightbox": {
       "pathCopied": "パスをコピーしました",
       "copied": "コピーしました",
@@ -23916,6 +23934,46 @@
     }
   },
   "orca": {
+    "teamMode": {
+      "label": "コラボレーションモード",
+      "single": "単独",
+      "team": "チーム",
+      "newHint": "新機能：複数のメンバーを複数のコンピューターに配置できます"
+    },
+    "teamProgress": {
+      "title": "チーム作成の進行状況",
+      "summary": "{{total}} 人中 {{created}} 人を作成しました",
+      "initialInstructionNotSent": "最初のタスクは送信されませんでした",
+      "initialInstructionUnconfirmed": "最初のタスクが送信されたか確認できません",
+      "rosterCandidate": "メンバー一覧に同名のメンバーがいます：{{name}}",
+      "retry": "再試行",
+      "retryFailed": "作成できなかったメンバーを再試行",
+      "reconcile": "メンバー一覧を確認",
+      "edit": "チームを編集",
+      "background": "バックグラウンドで続行",
+      "done": "完了",
+      "softLimitExceeded": "チームの人数が推奨上限を超えています。",
+      "rosterUnavailable": "メンバー一覧を確認できませんでした。",
+      "noCandidates": "同名のメンバーは見つかりませんでした。",
+      "status": {
+        "pending": "待機中",
+        "creating": "作成中",
+        "created": "作成済み",
+        "not-created": "未作成",
+        "uncertain": "確認待ち",
+        "not-started": "未開始"
+      },
+      "reason": {
+        "owner-changed": "アカウントが切り替わりました。",
+        "team-changed": "アクティブなチームが変更されました。",
+        "device-unavailable": "コンピューターへのアクセス権が変更されました。",
+        "stopped": "作成を停止しました。",
+        "state-unavailable": "アクティブなチームまたは空き枠を確認できませんでした。",
+        "capacity": "メンバー数の上限に達しました。",
+        "first-member-failed": "最初のメンバーは作成されませんでした。",
+        "first-member-uncertain": "最初のメンバーの結果を確認できません。"
+      }
+    },
     "teamView": {
       "templates": "共通テンプレート",
       "developmentReview": "開発とレビュー",
@@ -23937,6 +23995,7 @@
       "startsImmediately": "すぐに開始",
       "companionUnavailable": "仲間は利用できません",
       "invalidMember": "マークされたメンバーの設定を確認してください。",
+      "permissionConflict": "同じチームのほかのメンバーの権限設定が、このメンバーの権限に影響することがあります。このメンバーの権限を選択してください。",
       "limitsUnavailable": "チームの上限を取得できません。",
       "hardLimit": "チームの上限（{{count}} 人）に達しました。",
       "lead": "Lead · {{name}}",
