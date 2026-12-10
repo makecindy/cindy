@@ -420,7 +420,8 @@ import { MAKER_INVOKE } from '../../maker-ipc/channels.js';
 import type { IpcHandler } from '../../maker-ipc/ipcHandlerRegistry.js';
 import { registerMakerSessionSendHandler } from '../../maker-ipc/sessionSendHandler.js';
 import { registerStopSessionBackgroundTasksHandler } from '../../maker-ipc/stopSessionBackgroundTasksHandler.js';
-import { registerSharedAccountStopAll, sharedAccountHandoffProbe, sharedAccountRegisterWiring, sharedAccountSendTransaction, sharedAccountSessionTool } from '../../remote-agent/__tests__/poolHarness.js';
+import { registerSharedAccountStopAll, sharedAccountHandoffProbe, sharedAccountRegisterWiring, sharedAccountSendTransaction, sharedAccountSessionTool, writeSharedAccountBoundary } from '../../remote-agent/__tests__/poolHarness.js';
+import type { MessageWriteBody, MessageWriteOptions } from '../../localDb/messageWrite.js';
 import { createContextOverflowRollover } from '../../maker-ipc/contextOverflowRollover.js';
 import { acceptSessionRuntimeMutation, applySessionRuntimeOverrideForStart, clearAllSessionRuntimeControlStates } from '../../maker-ipc/sessionRuntimeControl.js';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../../maker-ipc/agent-input-coordinator.js';
@@ -1660,6 +1661,7 @@ describe('accepted subscription route handoff before queued dispatch', () => {
           const createOpts = { agentKind: 'claude-code' as const, workingDir: row.workingDir,
             model: row.model, permissionMode: 'bypassPermissions' as const, orcaRole: 'worker' as const };
           const dispatcher = createOrcaInterAgentDispatcher({
+            planOrcaRosterNote: async () => null,
             createId: () => 'head-once', getSessionMeta: async () => createOpts,
             getSessionRowSnapshot: async () => ({ title: null, status: 'active', userSendAt: null }),
             getLiveSession: () => live, hasSavedModelChoice: async () => false,
@@ -8403,7 +8405,7 @@ describe('shared subscription recovery through controller and account allocation
     const realSendTransport = notWritten || originalAckTimeout || timeoutReturned;
     const originalReconnectSucceeds = boundary.startsWith('original-');
     const targetKind = boundary === 'codex-target' ? 'codex' : boundary === 'pi-target' ? 'pi' : 'claude-code';
-    const directFailure = targetKind !== 'claude-code' || boundary === 'ssh-sender';
+    const directFailure = targetKind !== 'claude-code';
     const releaseFailedHead = notWritten || originalRejected || cancelBeforeWrite || (phase === 'session-reconnect' && [
       'late-revoke', 'late-owner-change', 'late-generation-change', 'close-failed', 'close-not-closed',
       'replacement-start-failed', 'replacement-send-rejected',
@@ -8794,11 +8796,14 @@ describe('shared subscription recovery through controller and account allocation
             }
           });
         };
-        const insertBoundary = vi.fn(async (_id: string, _body: unknown, options: { beforePublish(): Promise<void> }) => {
-          await options.beforePublish();
-          if (boundary === 'boundary-write-failed') throw new Error('Synthetic handoff write failure');
-          return { id: 'boundary' };
-        });
+        const insertBoundary = vi.fn(async (_id: string, body: MessageWriteBody, options: MessageWriteOptions) =>
+          writeSharedAccountBoundary({ ...row, clearedAt: null }, body, {
+            ...options,
+            beforePublish: async () => {
+              await options.beforePublish?.();
+              if (boundary === 'boundary-write-failed') throw new Error('Synthetic handoff write failure');
+            },
+          }));
         const history = () => [
           { role: 'user', content: 'Keep the codeword PINEAPPLE-42.', createdAt: 1 },
           { role: 'assistant', content: 'Previous work is complete; continue remaining work.', createdAt: 2 },
@@ -9122,19 +9127,30 @@ describe('shared subscription recovery through controller and account allocation
               expect(guestSwitch.hasOffer(task)).toBe(true);
               return;
             }
-            if (boundary === 'connected-idle' || boundary === 'cold-target') {
-              expect(receipt, JSON.stringify(receipt)).toMatchObject({
-                ok: true, wake_kind: boundary === 'cold-target' ? 'resumed' : 'already-active',
-              });
-              expect(receipt).not.toHaveProperty('queued_message_id');
-              expect(send).not.toHaveBeenCalled();
+            expect(receipt, JSON.stringify(receipt)).toMatchObject({ ok: true, wake_kind: 'queued', queued_message_id: 'after-idle' });
+            if (boundary === 'connected-idle' || boundary === 'cold-target' || boundary === 'ssh-sender') {
+              await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+              const dispatched = send.mock.results[0].value;
+              if (boundary === 'ssh-sender') {
+                await expect(dispatched).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LIMITED');
+                await vi.waitFor(() => expect(persistedError).toHaveBeenCalledExactlyOnceWith(task, expect.stringContaining('SUBSCRIPTION_ACCOUNT_LIMITED')));
+                expect(send.mock.calls[0][3].reconnectRecovery).toBeUndefined();
+                expect(session.hasReclaimedSharedRun()).toBe(true);
+                expect(guestSwitch.hasOffer(task)).toBe(true);
+                expect(sendCalls).toBe(1);
+                expect(received).toHaveLength(1);
+              } else {
+                await expect(dispatched).resolves.toMatchObject({ dispatched: true });
+                expect(sendCalls).toBe(2);
+                expect(received.at(-1)).toMatchObject({ content: expect.stringContaining('Continue.') });
+                expect(opens).toHaveLength(boundary === 'cold-target' ? 2 : 1);
+                if (boundary === 'cold-target') expect(opens[1].options.resumeSessionId).toBe(oldNative);
+              }
+              expect(coordinator.getProjection(task).pendingQueue).toEqual([]);
               expect(persisted).toEqual(['after-idle']);
-              expect(sendCalls).toBe(2);
-              expect(opens).toHaveLength(boundary === 'cold-target' ? 2 : 1);
               expect(insertBoundary).not.toHaveBeenCalled();
               return;
             }
-            expect(receipt, JSON.stringify(receipt)).toMatchObject({ ok: true, wake_kind: 'queued', queued_message_id: 'after-idle' });
           }
           if (boundary === 'host-quit-offline') {
             attach(session);
@@ -9171,7 +9187,7 @@ describe('shared subscription recovery through controller and account allocation
             });
             nextToolClientId = 'after-online';
             await expect(sendTool(task, 'Send after the executor returns.')).resolves.toMatchObject({
-              ok: true, wake_kind: 'already-active',
+              ok: true, wake_kind: 'queued', queued_message_id: 'after-online',
             });
             const drained = () => {
               expect(coordinator.getProjection(task).pendingQueue.map(item => item.clientId)).toEqual([]);

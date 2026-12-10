@@ -21,11 +21,14 @@ import { makerBackgroundTaskControlAssembly } from './maker-background-task-cont
 import { makerChatEmbeddingAssembly } from './maker-chat-embedding.js';
 import { makerCollaborationSettingsFamily } from './maker-collaboration-settings.js';
 import { makerGoalAssembly } from './maker-goal.js';
+import { makerInputEditAssembly } from './maker-input-edit.js';
 import { makerMessageTurnAssembly } from './maker-message-turn.js';
 import { makerProjectAutomationAssembly } from './maker-project-automation.js';
 import { makerProviderAuthFamily } from './maker-provider-auth.js';
+import { makerSessionLifecycleFamily } from './maker-session-lifecycle.js';
 import { makerSessionStopAssembly } from './maker-session-stop.js';
 import { makerSubscriptionPoolFamily } from './maker-subscription-pool.js';
+import { makerTitlePromptAssembly } from './maker-title-prompt.js';
 import { mediaPlanAssembly } from './media-plan.js';
 import { orcaWorkerIndexAssembly } from './orca-worker-index.js';
 import { ownerLocationResetAssembly } from './owner-location-resets.js';
@@ -57,11 +60,14 @@ const families = [
   makerChatEmbeddingAssembly,
   makerCollaborationSettingsFamily,
   makerGoalAssembly,
+  makerInputEditAssembly,
   makerMessageTurnAssembly,
   makerProjectAutomationAssembly,
   makerProviderAuthFamily,
+  makerSessionLifecycleFamily,
   makerSessionStopAssembly,
   makerSubscriptionPoolFamily,
+  makerTitlePromptAssembly,
   mediaPlanAssembly,
   orcaWorkerIndexAssembly,
   ownerLocationResetAssembly,

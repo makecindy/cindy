@@ -10,6 +10,7 @@ import { McpAppsHost, appServerRevision } from '../host.js';
 import { handleMcpAppOperation, mcpAppOperationSchema } from '../operations.js';
 import { createPluginAppTransport, pluginAppTool } from '../pluginServer.js';
 import { buildViewPackage, viewPackageReplyGuard } from '../viewPackage.js';
+import { unpackRemoteViewPackage } from '../remoteViewPackage.js';
 
 const html = '<!doctype html><script type="module" src="界面.mjs"></script>';
 const page = { uri: 'ui://fixture/form', file: 'web/nested/page.html', assetRoot: 'web' };
@@ -63,7 +64,6 @@ function fixture(dir: string, multipleFiles = true) {
     readCard: async () => ({ version: 1, serverId: config.id, serverRevision: appServerRevision(config),
       resourceUri: page.uri, tool: pluginAppTool('fixture', tools[0]!, ui), arguments: {} }),
     writeCard: async () => {}, sendMessage: async () => {}, authorizeTool: async () => {},
-    localPluginEnvironment: () => undefined,
   });
   hosts.push(host);
   return {
@@ -106,6 +106,11 @@ it('serves a standard tar.gz only to the negotiated viewer and invalidates queue
   const compressed = Buffer.concat(blocks);
   expect(createHash('sha256').update(compressed).digest('hex')).toBe(info.sha256);
   await expect(unpackPaths(compressed)).resolves.toEqual(['nested/page.html', 'nested/界面.mjs']);
+  const received = await unpackRemoteViewPackage(info, compressed);
+  expect(received.html).toBe(html);
+  expect([...received.files.keys()]).toEqual(['nested/界面.mjs']);
+  await expect(unpackRemoteViewPackage({ ...info, sha256: 'f'.repeat(64) }, compressed)).rejects.toThrow('MCP_APP_INVALID_VIEW_PACKAGE');
+  await expect(unpackRemoteViewPackage({ ...info, entry: 'nested/.hidden.html' }, compressed)).rejects.toThrow('MCP_APP_INVALID_VIEW_PACKAGE');
   revoke();
   expect(guard?.()).toBe(false);
   await expect(invoke({ op: 'package-ready', viewId: document.viewId, ticket: info.ticket })).rejects.toThrow();
