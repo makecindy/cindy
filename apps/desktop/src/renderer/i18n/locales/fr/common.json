@@ -27893,7 +27893,7 @@
     "ciNone": "Aucune pull request",
     "unknown": "Inconnu",
     "more": "{{count}} de plus",
-    "conversationOnly": "Cette session ne contient que la conversation. Rien n’a été modifié ni produit.",
+    "conversationOnly": "Cette tâche ne contient que la conversation. Rien n’a été modifié ni produit.",
     "outcome": {
       "failed": "Échec",
       "testsFailed": "Tests échoués",

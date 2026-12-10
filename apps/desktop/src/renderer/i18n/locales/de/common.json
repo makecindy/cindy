@@ -27567,7 +27567,7 @@
     "ciNone": "Kein Pull Request",
     "unknown": "Unbekannt",
     "more": "{{count}} weitere",
-    "conversationOnly": "Diese Sitzung enthält nur das Gespräch. Es wurde nichts geändert oder erzeugt.",
+    "conversationOnly": "Diese Aufgabe enthält nur das Gespräch. Es wurde nichts geändert oder erzeugt.",
     "outcome": {
       "failed": "Fehlgeschlagen",
       "testsFailed": "Tests fehlgeschlagen",

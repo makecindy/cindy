@@ -27894,7 +27894,7 @@
     "ciNone": "Sem pull request",
     "unknown": "Desconhecido",
     "more": "mais {{count}}",
-    "conversationOnly": "Esta sessão só tem a conversa. Nada foi alterado nem produzido.",
+    "conversationOnly": "Esta tarefa só tem a conversa. Nada foi alterado nem produzido.",
     "outcome": {
       "failed": "Falhou",
       "testsFailed": "Testes falharam",

@@ -27565,7 +27565,7 @@
     "ciNone": "No pull request",
     "unknown": "Unknown",
     "more": "{{count}} more",
-    "conversationOnly": "This task only has the conversation. Nothing was changed or produced.",
+    "conversationOnly": "This Session only has the conversation. Nothing was changed or produced.",
     "outcome": {
       "failed": "Failed",
       "testsFailed": "Tests failed",

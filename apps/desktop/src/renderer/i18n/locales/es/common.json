@@ -27893,7 +27893,7 @@
     "ciNone": "Sin pull request",
     "unknown": "Desconocido",
     "more": "{{count}} más",
-    "conversationOnly": "Esta sesión solo tiene conversación. No hubo cambios ni archivos producidos.",
+    "conversationOnly": "Esta tarea solo tiene conversación. No hubo cambios ni archivos producidos.",
     "outcome": {
       "failed": "Error",
       "testsFailed": "Tests fallidos",
