@@ -409,6 +409,7 @@ export class GhostInstallReceiptStore {
     const root = this.rootDir();
     const receiptPath = this.receiptPath(id, root);
     let cacheKey: string | undefined;
+    let sawFile = false;
     const useScratch = !syncReceiptScratchInUse;
     if (useScratch) syncReceiptScratchInUse = true;
     try {
@@ -417,9 +418,11 @@ export class GhostInstallReceiptStore {
       }
       if (fingerprintInvalid) {
         const kind = classifyCleanupEntrySync(receiptPath);
-        if (kind !== 'file' && kind !== 'missing') {
+        if (kind === 'missing') return { state: 'missing' };
+        if (kind !== 'file') {
           return { state: 'unreadable', reason: 'receipt path is not a regular file' };
         }
+        sawFile = true;
       }
       const realRoot = fs.realpathSync(root);
       cacheKey = `${realRoot}\0${id}`;
@@ -427,13 +430,22 @@ export class GhostInstallReceiptStore {
         containWithin: realRoot,
         ...(useScratch ? { acquireBuffer: acquireSyncReceiptScratchBuffer } : {}),
       });
-      if (read) observeFile?.(receiptPath, read.stat);
-      return fingerprintInvalid ? this.parseReceiptRead(id, receiptPath, read, cacheKey) :
-        this.parseReceiptBytes(id, read?.bytes ?? null, cacheKey);
+      if (!read) {
+        if (fingerprintInvalid && classifyCleanupEntrySync(receiptPath) !== 'file') {
+          return { state: 'unreadable', reason: 'receipt path is not a regular file' };
+        }
+        return this.parseReceiptBytes(id, null, cacheKey);
+      }
+      observeFile?.(receiptPath, read.stat);
+      return fingerprintInvalid
+        ? this.parseReceiptRead(id, receiptPath, read, cacheKey)
+        : this.parseReceiptBytes(id, read.bytes, cacheKey);
     } catch (error) {
       if (cacheKey) evictParsedReceipt(cacheKey);
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        return { state: 'missing' };
+        return sawFile
+          ? { state: 'unreadable', reason: 'receipt changed while reading' }
+          : { state: 'missing' };
       }
       return {
         state: 'unreadable',
@@ -513,17 +525,6 @@ export class GhostInstallReceiptStore {
     options.assertCurrent?.();
     fs.mkdirSync(root, { recursive: true });
     this.assertPathParentSync(receiptFile, true);
-    if (validated.receipt.enabled || options.requireSkillSnapshot !== false) {
-      try {
-        await this.ensureSkillSnapshot(receipt, relId, options.skillSourceDir, options.assertCurrent);
-      } catch (error) {
-        if (options.requireSkillSnapshot !== false) throw error;
-      }
-    }
-    options.assertCurrent?.();
-    if (!this.hasMigrationLedger()) {
-      await this.ensureMigrationMarker(relId);
-    }
     const target = receiptFile;
     const temp = path.join(
       root,
@@ -534,20 +535,30 @@ export class GhostInstallReceiptStore {
       manifest: ghostManifestToAuthorFormat(validated.receipt.manifest),
     };
     try {
-      options.assertCurrent?.();
-      await fs.promises.writeFile(temp, `${JSON.stringify(persistedReceipt, null, 2)}\n`, {
-        encoding: 'utf8',
-        flag: 'wx',
-        mode: 0o600,
-      });
       await withApprovalLock(root, relId, async () => {
+        options.assertCurrent?.();
+        if (validated.receipt.enabled || options.requireSkillSnapshot !== false) {
+          try {
+            await this.ensureSkillSnapshot(receipt, relId, options.skillSourceDir, options.assertCurrent);
+          } catch (error) {
+            if (options.requireSkillSnapshot !== false) throw error;
+          }
+        }
+        options.assertCurrent?.();
+        if (!this.hasMigrationLedger()) {
+          await this.ensureMigrationMarker(relId);
+        }
+        options.assertCurrent?.();
+        await fs.promises.writeFile(temp, `${JSON.stringify(persistedReceipt, null, 2)}\n`, {
+          encoding: 'utf8',
+          flag: 'wx',
+          mode: 0o600,
+        });
         if (options.assertCurrent) {
           options.assertCurrent();
           fs.renameSync(temp, target);
         } else await fs.promises.rename(temp, target);
       });
-    } catch (error) {
-      throw error;
     } finally {
       await fs.promises.rm(temp, { force: true }).catch(() => undefined);
     }
@@ -575,20 +586,23 @@ export class GhostInstallReceiptStore {
         this.removeSync(id);
       });
     }
-    const receiptPath = this.receiptPath(id);
-    if (!this.assertPathParentSync(receiptPath)) return;
-    const receiptKind = await classifyCleanupEntry(receiptPath);
-    if (receiptKind === 'missing') {
-    } else if (receiptKind !== 'file') {
-      throw new Error(`ghost receipt path is not a regular file: ${receiptPath}`);
-    } else {
-      await fs.promises.rm(receiptPath, { force: true });
-      try {
-        evictParsedReceipt(`${await fs.promises.realpath(this.rootDir())}\0${id}`);
-      } catch {
+    const root = this.rootDir();
+    return withApprovalLock(root, id, async () => {
+      const receiptPath = this.receiptPath(id);
+      if (!this.assertPathParentSync(receiptPath)) return;
+      const receiptKind = await classifyCleanupEntry(receiptPath);
+      if (receiptKind === 'missing') {
+      } else if (receiptKind !== 'file') {
+        throw new Error(`ghost receipt path is not a regular file: ${receiptPath}`);
+      } else {
+        await fs.promises.rm(receiptPath, { force: true });
+        try {
+          evictParsedReceipt(`${await fs.promises.realpath(this.rootDir())}\0${id}`);
+        } catch {
+        }
       }
-    }
-    await this.removeSkillSnapshots(id);
+      await this.removeSkillSnapshots(id);
+    });
   }
 
   private async removeSkillSnapshots(id: string, revision?: string, assertCurrent?: () => void): Promise<void> {

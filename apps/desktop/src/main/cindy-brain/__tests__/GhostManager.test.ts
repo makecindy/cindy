@@ -4956,6 +4956,90 @@ describe('GhostManager · uninstall', () => {
     }
   });
 
+  it.skipIf(!canLinkFile)('retains a legacy journal when its receipt turns into a dangling symlink before the read', async () => {
+    const cindy = await makeCindy('legacy-race.cindy', goodManifest());
+    const installed = await manager.install(cindy);
+    if (!('ghost' in installed)) throw new Error('expected installation');
+    const relId = installedGhostPhysicalRelId(installed.ghost);
+    const store = new GhostInstallReceiptStore(() => manager.approvalStateRoot());
+    const receipt = path.join(manager.approvalStateRoot(), relId + '.json');
+    const trashId = crypto.randomUUID();
+    const trashDir = path.join(path.dirname(installed.ghost.dir), '.cindy-uninstall-' + trashId);
+    fs.renameSync(installed.ghost.dir, trashDir);
+    const markerPath = store.pendingMutationPath(relId);
+    fs.mkdirSync(path.dirname(markerPath), { recursive: true });
+    fs.writeFileSync(markerPath, JSON.stringify({ version: 2, id: relId, kind: 'uninstall', trashId,
+      privateStateStoragePart: installedGhostStoragePart(installed.ghost), builtinTombstone: true }));
+    const tombstone = vi.fn();
+    const cleanup = vi.fn(async () => true);
+    const actualOpen = fs.openSync as (...args: unknown[]) => number;
+    const noFollow = fs.constants.O_NOFOLLOW;
+    let raced = false;
+    const open = vi.spyOn(fs, 'openSync').mockImplementation(((target: fs.PathLike, flags: unknown, ...rest: unknown[]) => {
+      if (!raced && target === receipt) {
+        raced = true;
+        fs.unlinkSync(receipt);
+        fs.symlinkSync(path.join(workDir, 'missing-receipt-target'), receipt, 'file');
+        return actualOpen(target, typeof flags === 'number' && noFollow ? flags & ~noFollow : flags, ...rest);
+      }
+      return actualOpen(target, flags, ...rest);
+    }) as typeof fs.openSync);
+    const recovered = new GhostManager({ getRootDir: () => rootDir, recordBuiltinTombstone: tombstone,
+      onUninstallSourceState: cleanup, isTrustedBundledId: () => true });
+    try {
+      await recovered.retryInterruptedMutationsAfterDbReady();
+      expect(fs.existsSync(trashDir)).toBe(true);
+      expect(fs.lstatSync(receipt).isSymbolicLink()).toBe(true);
+      expect(store.readPendingMutationSync(relId).state).toBe('valid');
+      expect(tombstone).not.toHaveBeenCalled();
+      expect(cleanup).not.toHaveBeenCalled();
+      expect(store.readForRecovery(relId, undefined, true).state).toBe('unreadable');
+    } finally {
+      open.mockRestore();
+      recovered.disposeNotificationIndex();
+    }
+  });
+  it.skipIf(!canLinkFile)('retains a legacy journal when its receipt is a dangling symlink without O_NOFOLLOW', async () => {
+    const cindy = await makeCindy('legacy-dangling.cindy', goodManifest());
+    const installed = await manager.install(cindy);
+    if (!('ghost' in installed)) throw new Error('expected installation');
+    const relId = installedGhostPhysicalRelId(installed.ghost);
+    const store = new GhostInstallReceiptStore(() => manager.approvalStateRoot());
+    const receipt = path.join(manager.approvalStateRoot(), relId + '.json');
+    const trashId = crypto.randomUUID();
+    const trashDir = path.join(path.dirname(installed.ghost.dir), '.cindy-uninstall-' + trashId);
+    fs.renameSync(installed.ghost.dir, trashDir);
+    fs.unlinkSync(receipt);
+    fs.symlinkSync(path.join(workDir, 'missing-receipt-target'), receipt, 'file');
+    const markerPath = store.pendingMutationPath(relId);
+    fs.mkdirSync(path.dirname(markerPath), { recursive: true });
+    fs.writeFileSync(markerPath, JSON.stringify({ version: 2, id: relId, kind: 'uninstall', trashId }));
+    const tombstone = vi.fn();
+    const cleanup = vi.fn(async () => true);
+    const actualOpen = fs.openSync as (...args: unknown[]) => number;
+    const noFollow = fs.constants.O_NOFOLLOW;
+    const open = vi.spyOn(fs, 'openSync').mockImplementation(((target: fs.PathLike, flags: unknown, ...rest: unknown[]) => {
+      if (target === receipt && typeof flags === 'number' && noFollow) {
+        return actualOpen(target, flags & ~noFollow, ...rest);
+      }
+      return actualOpen(target, flags, ...rest);
+    }) as typeof fs.openSync);
+    const recovered = new GhostManager({ getRootDir: () => rootDir, recordBuiltinTombstone: tombstone,
+      onUninstallSourceState: cleanup, isTrustedBundledId: () => true });
+    try {
+      await recovered.retryInterruptedMutationsAfterDbReady();
+      expect(fs.existsSync(trashDir)).toBe(true);
+      expect(fs.lstatSync(receipt).isSymbolicLink()).toBe(true);
+      expect(store.readPendingMutationSync(relId).state).toBe('valid');
+      expect(tombstone).not.toHaveBeenCalled();
+      expect(cleanup).not.toHaveBeenCalled();
+      expect(store.readForRecovery(relId, undefined, true).state).toBe('unreadable');
+    } finally {
+      open.mockRestore();
+      recovered.disposeNotificationIndex();
+    }
+  });
+
   it('finishes a legacy uninstall journal with private state and trash before reinstall', async () => {
     const cleanup = vi.fn(async () => true);
     const tombstone = vi.fn();
