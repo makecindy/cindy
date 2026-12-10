@@ -2765,8 +2765,8 @@ SECTION 2: npm packages (948 packages)
 - body-parser@2.3.0 — MIT — https://github.com/expressjs/body-parser
 - bonjour-service@1.4.4 — MIT — https://github.com/onlxltd/bonjour-service
 - bowser@2.14.1 — MIT — https://github.com/bowser-js/bowser
-- brace-expansion@1.1.16 — MIT — https://github.com/juliangruber/brace-expansion
-- brace-expansion@2.1.2 — MIT — https://github.com/juliangruber/brace-expansion
+- brace-expansion@1.1.22 — MIT — https://github.com/juliangruber/brace-expansion
+- brace-expansion@2.1.8 — MIT — https://github.com/juliangruber/brace-expansion
 - buffer@5.7.1 — MIT — https://github.com/feross/buffer
 - buffer-crc32@0.2.13 — MIT — https://github.com/brianloveswords/buffer-crc32
 - buffer-equal-constant-time@1.0.1 — BSD-3-Clause — https://github.com/goinstant/buffer-equal-constant-time
@@ -8765,7 +8765,7 @@ programs and associated documentation files created by the
 Original Author, when distributed with the Software.
 
 ------------------------------------------------------------------------------
-[100] Applies to: npm:brace-expansion@1.1.16, npm:brace-expansion@2.1.2
+[100] Applies to: npm:brace-expansion@1.1.22, npm:brace-expansion@2.1.8
 ------------------------------------------------------------------------------
 MIT License
 
