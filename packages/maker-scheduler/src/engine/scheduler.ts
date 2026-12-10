@@ -148,6 +148,25 @@ type PreparedDispatch =
 
 type DispatchResult = { runId: string; deferred?: boolean; silenced?: boolean };
 
+function initialDispatchRun(
+  schedule: Schedule,
+  runId: string,
+  firedAt: number,
+  triggerSource?: ScheduleRun['triggerSource'],
+  mrObservation?: ScheduleRun['mrObservation'],
+): ScheduleRun {
+  return {
+    id: runId,
+    scheduleId: schedule.id,
+    firedAt,
+    status: 'running',
+    costAttribution: schedule.executionMode === 'script' ? 'zero' : 'unavailable',
+    heartbeatAt: firedAt,
+    ...(triggerSource ? { triggerSource } : {}),
+    ...(triggerSource === 'pr-status' && mrObservation ? { mrObservation } : {}),
+  };
+}
+
 const WEBHOOK_EVENT_NAME = /^[A-Za-z0-9_.:-]{1,100}$/;
 
 const WEBHOOK_MAX_RUNS_LIMIT = 1_000;
@@ -956,8 +975,8 @@ export class Scheduler extends EventEmitter {
       return;
     }
     due.sort((a, b) => (a.nextFireAt ?? 0) - (b.nextFireAt ?? 0));
-    let remainingExecSlots = Math.max(0, this.effectiveMaxConcurrentRuns() - this.countSlotsInUse());
-    let remainingPrecheckSlots = Math.max(0, this.maxConcurrentPrechecks - this.countPrechecksInUse());
+    let remainingExecSlots = this.availableAdmissionSlots(false);
+    let remainingPrecheckSlots = this.availableAdmissionSlots(true);
     const toFire: Schedule[] = [];
     const gatedSchedules: Schedule[] = [];
     const pendingScheduleIds = new Set([...this.inflightAttempts.values()].map((attempt) => attempt.scheduleId));
@@ -1451,19 +1470,9 @@ export class Scheduler extends EventEmitter {
     }
     this.updateInflightAttempt(runId, 'persisting', schedule);
     const firedAt = this.clock.now();
-    const initialRun: ScheduleRun = {
-      id: runId,
-      scheduleId: schedule.id,
-      firedAt,
-      ...(schedule.prTrigger || schedulePrTriggers(schedule).length > 0
-        ? { triggerSource: 'pr-check' as const }
-        : {}),
-      status: 'running',
-      costAttribution: schedule.executionMode === 'script' ? 'zero' : 'unavailable',
-      heartbeatAt: firedAt,
-    };
+    const triggerSource = schedule.prTrigger || schedulePrTriggers(schedule).length > 0 ? 'pr-check' : undefined;
     try {
-      await this.storage.insertRun(initialRun);
+      await this.storage.insertRun(initialDispatchRun(schedule, runId, firedAt, triggerSource));
     } catch (err) {
       this.logger?.error?.('insertRun failed', err);
       return;
@@ -2105,7 +2114,7 @@ export class Scheduler extends EventEmitter {
       if (!current) throw new Error(`Schedule not found: ${id}`);
       loaded = current;
       precheckOnly = this.usesPrecheckPool(current);
-      if (precheckOnly ? !this.hasFreePrecheckSlot() : !this.hasFreeSlot()) return { runId, deferred: true };
+      if (!(this.availableAdmissionSlots(precheckOnly) > 0)) return { runId, deferred: true };
     }
     this.beginInflightAttempt({
       scheduleId: id,
@@ -2183,19 +2192,10 @@ export class Scheduler extends EventEmitter {
     if (enterPrecheck && attempt) attempt.precheckOnly = true;
     this.updateInflightAttempt(runId, 'persisting', schedule, recovery?.sessionId);
     const firedAt = recovery?.firedAt ?? this.clock.now();
-    const initialRun: ScheduleRun = {
-      id: runId,
-      scheduleId: schedule.id,
-      firedAt,
-      status: 'running',
-      costAttribution: schedule.executionMode === 'script' ? 'zero' : 'unavailable',
-      heartbeatAt: firedAt,
-      ...(options?.webhook ? { triggerSource: 'webhook' as const } : options?.trigger?.source === 'pr-status' ? { triggerSource: 'pr-status' as const } : {}),
-    };
-    if (initialRun.triggerSource === 'pr-status' && options?.mrObservation) {
-      initialRun.mrObservation = options.mrObservation;
+    if (!recovery) {
+      const triggerSource = options?.webhook ? 'webhook' : options?.trigger?.source === 'pr-status' ? 'pr-status' : undefined;
+      await this.storage.insertRun(initialDispatchRun(schedule, runId, firedAt, triggerSource, options?.mrObservation));
     }
-    if (!recovery) await this.storage.insertRun(initialRun);
     if (!recovery && options?.onRunCreated) {
       try {
         await options.onRunCreated();
@@ -2871,11 +2871,17 @@ export class Scheduler extends EventEmitter {
   }
 
   hasFreeSlot(): boolean {
-    return this.countSlotsInUse() < this.effectiveMaxConcurrentRuns();
+    return this.availableAdmissionSlots(false) > 0;
   }
 
   hasFreePrecheckSlot(): boolean {
-    return this.countPrechecksInUse() < this.maxConcurrentPrechecks;
+    return this.availableAdmissionSlots(true) > 0;
+  }
+
+  private availableAdmissionSlots(precheckOnly: boolean): number {
+    return Math.max(0, precheckOnly
+      ? this.maxConcurrentPrechecks - this.countPrechecksInUse()
+      : this.effectiveMaxConcurrentRuns() - this.countSlotsInUse());
   }
 
   private normalPrNextCheckAt(schedule: Schedule, now: number): number {
@@ -3711,7 +3717,7 @@ export class Scheduler extends EventEmitter {
         this.emitRuntimeState();
         return true;
       }
-      if (this.countSlotsInUse() >= this.effectiveMaxConcurrentRuns()) {
+      if (!this.hasFreeSlot()) {
         this.logger?.info?.('scheduler: queued run cannot reclaim a slot, caller must stand down', {
           schedulerInstanceId: this.schedulerInstanceId,
           processId: this.processId,
@@ -3767,7 +3773,7 @@ export class Scheduler extends EventEmitter {
     if (!attempt) return true;
     if (attempt.phase !== 'precheck' && !attempt.precheckOnly) return true;
     if (attempt.phase === 'cancelling' || attempt.phase === 'finalizing') return false;
-    if (!attempt.bypassExecutionSlotGate && this.countSlotsInUse() >= this.effectiveMaxConcurrentRuns()) {
+    if (!attempt.bypassExecutionSlotGate && !this.hasFreeSlot()) {
       if (attempt.phase === 'precheck') {
         this.transitionAttempt(attempt, 'cancelling', 'acquireExecutionSlot-full');
       }

@@ -9735,6 +9735,86 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     }
   });
 
+  it.each([
+    { pool: 'agent', first: 'timed' },
+    { pool: 'precheck', first: 'timed' },
+    { pool: 'agent', first: 'event' },
+    { pool: 'precheck', first: 'event' },
+  ])('shares $pool admission between timed and external runs before persistence ($first first)', async ({ pool, first }) => {
+    const h = makeHarness({ maxConcurrentRuns: 1, maxConcurrentPrechecks: 1 });
+    const input = { ...baseInput, ...(pool === 'precheck' ? { preRunHook: { command: 'gate' } } : {}) };
+    const a = await h.scheduler.create(input);
+    const b = await h.scheduler.create(input);
+    h.clock.setTo(a.nextFireAt! + 1);
+    const insertStarted = Promise.withResolvers<void>();
+    const insertGate = Promise.withResolvers<void>();
+    const insertRun = h.storage.insertRun.bind(h.storage);
+    vi.spyOn(h.storage, 'insertRun').mockImplementationOnce(async (run) => {
+      insertStarted.resolve();
+      await insertGate.promise;
+      return insertRun(run);
+    });
+    const webhook = { events: [{ deliveryId: 'mixed', event: 'push', receivedAt: h.clock.now() }], omitted: 0 };
+    const dispatch = (id: string) => h.scheduler.dispatchEvent(id, { kind: 'webhook', webhook });
+    const pending = first === 'timed' ? h.scheduler.tick() : dispatch(a.id);
+    try {
+      await insertStarted.promise;
+      const snapshot = h.scheduler.getRuntimeSnapshot();
+      expect(snapshot.slotsInUse).toBe(pool === 'agent' ? 1 : 0);
+      expect(snapshot.prechecksInUse).toBe(pool === 'precheck' ? 1 : 0);
+      expect(await dispatch(a.id)).toMatchObject({ deferred: true });
+      expect(await dispatch(b.id)).toMatchObject({ deferred: true });
+      await h.scheduler.tick();
+      expect(h.runner.fire).not.toHaveBeenCalled();
+      expect(h.storage.runs.size).toBe(0);
+      insertGate.resolve();
+      await pending;
+      expect(h.runner.fire).toHaveBeenCalledTimes(1);
+      expect(await h.storage.listRuns(a.id)).toHaveLength(1);
+      expect(await h.storage.listRuns(b.id)).toHaveLength(0);
+      await h.scheduler.tick();
+      if (first === 'event') {
+        expect(await h.storage.listRuns(a.id)).toHaveLength(2);
+        await h.scheduler.tick();
+      }
+      expect(await h.storage.listRuns(b.id)).toHaveLength(1);
+    } finally {
+      insertGate.resolve();
+      await pending;
+      await h.scheduler.stop();
+    }
+  });
+
+  it.each(['timed', 'event'] as const)('rejects cross-source duplicate admission with spare slots (%s first)', async (first) => {
+    const h = makeHarness({ maxConcurrentRuns: 2 });
+    const schedule = await h.scheduler.create(baseInput);
+    h.clock.setTo(schedule.nextFireAt! + 1);
+    const gate = Promise.withResolvers<void>();
+    const insert = h.storage.insertRun.bind(h.storage);
+    const spy = vi.spyOn(h.storage, 'insertRun').mockImplementationOnce(async (run) => {
+      await gate.promise;
+      return insert(run);
+    });
+    const webhook = { events: [{ deliveryId: 'duplicate', event: 'push', receivedAt: h.clock.now() }], omitted: 0 };
+    const dispatch = () => h.scheduler.dispatchEvent(schedule.id, { kind: 'webhook', webhook });
+    const pending = first === 'timed' ? h.scheduler.tick() : dispatch();
+    try {
+      await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
+      expect(h.scheduler.hasFreeSlot()).toBe(true);
+      if (first === 'timed') expect(await dispatch()).toMatchObject({ deferred: true });
+      else await h.scheduler.tick();
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(h.runner.fire).not.toHaveBeenCalled();
+      gate.resolve();
+      await pending;
+      expect(await h.storage.listRuns(schedule.id)).toHaveLength(1);
+    } finally {
+      gate.resolve();
+      await pending;
+      await h.scheduler.stop();
+    }
+  });
+
   it.each([false, true] as const)('preserves manual runNow bypass on precheck promotion when Agent pool is full (passive=%s)', async (passive) => {
     const blockerStarted = Promise.withResolvers<void>();
     const blockerGate = Promise.withResolvers<void>();
