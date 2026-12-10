@@ -3,6 +3,7 @@ export const EVALUATION_GUIDE: Record<'decisions' | 'rerank', readonly string[]>
     'answers 以问题 ID 为键，一次调用的多道问题共用同一份 state。noul：noul 是「成立」的概率（0–1）。choice：choice 是概率最高的选项 ID，probabilities 是各选项的概率。',
     'score：score 是等级序号（从 0 开始，对应 criteria 数组位置）按概率加权的平均值，三个等级时在 0–2 之间；它不是百分制，通常也不是整数。各等级的概率见 probabilities，序号含义见 legend。',
     'box：box 的 left、top、right、bottom 是相对图片宽和高的 0–1 比例，不是像素。',
+    'source=cindy 的模型使用 Cindy AI 额度。source=own 的模型来自用户自己的供应商（subscription=true 为订阅），不使用 Cindy AI 额度，estimated_cost 为 null；概率由该文本模型按题目估计，不支持图片和 box，单次最多 40 题。',
   ],
   rerank: [
     'results 不含原文：index 是文本在 documents 中的下标（从 0 开始），relevance_score 越高越相关。',

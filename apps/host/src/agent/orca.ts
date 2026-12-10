@@ -19,7 +19,7 @@ import { listQueuedOrcaReportSessionIds } from '../../../desktop/src/main/localD
 import { isManagedDialogueWorkspace } from '../../../desktop/src/main/localDb/dialogueWorkspace.js';
 import { getSessionRowSnapshotStrict } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
 import * as store from '../../../desktop/src/main/localDb/orcaTeamStore.js';
-import { createOrcaRemoteWorkers } from '../../../desktop/src/main/maker-ipc/orcaRemoteWorkers.js';
+import { createOrcaRemoteWorkers, type OrcaRemoteWorkersDeps } from '../../../desktop/src/main/maker-ipc/orcaRemoteWorkers.js';
 import { createOrcaRemoteWorkerBridge } from '../../../desktop/src/main/maker-ipc/orcaRemoteWorkerBridge.js';
 import { ORCA_EXECUTION_DEVICES_CHANNEL, ORCA_REMOTE_WORKER_OPEN_CHANNEL, ORCA_WORKER_PERMISSION_PREFERENCE, type InvokeResultPayload } from '@cindy/device-link';
 import { messages, orcaWorkers, sessions } from '../../../desktop/src/main/localDb/schema.js';
@@ -85,6 +85,8 @@ import { getNewMakerWorktreeBranchPreference } from './worktree-branch-preferenc
 import type { createHostRuntimeSelection } from './runtime-selection.js';
 import type { createHostModelGroups } from './model-groups.js';
 
+import { createWorkerChangePublisher } from './orcaWorkerIndex.js';
+
 const log = createLogger('host-orca');
 type InputQueue = ReturnType<typeof createInputQueue>;
 type Row = NonNullable<Awaited<ReturnType<typeof getSessionRowSnapshotStrict>>>;
@@ -104,7 +106,7 @@ interface HostOrcaPorts {
   admitPluginEngine: NonNullable<CreatePorts['admitPluginEngineWorker']>;
   selfDeviceId(): string | null;
   remoteInvoke(deviceId: string, channel: string, args: unknown[], assertRequestCurrent?: () => void): Promise<InvokeResultPayload>;
-  listDevices(): Promise<{ devices: import('../../../desktop/src/shared/deviceLinkIpc.js').DeviceLinkDeviceView[] }>;
+  listDevices: OrcaRemoteWorkersDeps['listDevices'];
   hasConfirmationChannel(sessionId: string): boolean;
   confirmationTimeoutMs?: number;
   t(key: string): string;
@@ -146,8 +148,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
     return value;
   }
   const coordinator = () => ports.input.orcaCoordinator() as import('../../../desktop/src/main/maker-ipc/agent-input-coordinator.js').AgentInputCoordinator;
-  const publishWorkerChanged = (leadSessionId: string) =>
-    ports.publish({ type: 'orca_worker_changed', sessionId: leadSessionId, leadSessionId });
+  const publishWorkerChanged = createWorkerChangePublisher(current, ports.publish);
   const publishCreated = (sessionId: string) => ports.publish({ type: 'session_created', sessionId });
   const confirm = new OrcaWorkerPermissionConfirmBridge({
     timeoutMs: ports.confirmationTimeoutMs,
@@ -291,6 +292,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
   const resolveAttachment = createGhostAttachmentResolver(hostBlobStore, createImageCacheStore(() => ports.profileDir));
   let restoredReportAcceptance: Parameters<typeof createOrcaInterAgentDispatcher>[0]['prepareRestoredReportAcceptance'];
   const dispatcher = createOrcaInterAgentDispatcher({
+    planOrcaRosterNote: id => store.orcaTeamRosterNotes.plan(id),
     directWorkerRecovery: {
       getInputAbortSignal: id => coordinator().getInputAbortSignal(id),
       tagDirectWorkerCreateOpts: (id, createOpts) => ports.input.tagDirectWorkerCreateOpts(id, createOpts),
@@ -944,6 +946,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
     return seeded;
   }
   return {
+    publishWorkerChanged,
     initialize, register, team, createWorker, dispatcher, workerReportQueue, admitLead, assertWorkerOptions, switchFocus, endTeam,
     remoteWorkers, seedWorkerPermissionMode,
     selfDeviceId: ports.selfDeviceId,
@@ -1070,6 +1073,16 @@ export function createHostOrca(ports: HostOrcaPorts) {
     detach(id: string) {
       cancelTeamStarts(id);
       clearOrcaMcpHydrated(id);
+    },
+    captureDetach(id: string) {
+      const scope = pendingTeamStarts.get(id);
+      const cleanup = confirm.captureCleanupForSession(id, 'session_closed');
+      return () => {
+        if (!current() || pendingTeamStarts.get(id) !== scope) return;
+        pendingTeamStarts.delete(id);
+        cleanup();
+        clearOrcaMcpHydrated(id);
+      };
     },
     async close() {
       for (const id of pendingTeamStarts.keys()) cancelTeamStarts(id);

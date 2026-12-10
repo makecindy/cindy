@@ -705,7 +705,11 @@ export type BotGroupErrorVariant =
   | 'hostNotReady'
   | 'planOpen'
   | 'planClosed'
-  | 'quoteUnavailable';
+  | 'quoteUnavailable'
+  | 'topicPostForbidden'
+  | 'threadShareForbidden'
+  | 'topicRootDeleted'
+  | 'messageDeleteForbidden';
 
 const ERROR_VARIANTS: ReadonlyMap<string, BotGroupErrorVariant> = new Map<BotGroupErrorCode, BotGroupErrorVariant>([
   ['INVALID_ATTACHMENT', 'invalidAttachment'],
@@ -733,6 +737,10 @@ const ERROR_VARIANTS: ReadonlyMap<string, BotGroupErrorVariant> = new Map<BotGro
   ['PLAN_CLOSED', 'planClosed'],
   ['TURN_ALREADY_STARTED', 'turnAlreadyStarted'],
   ['QUOTE_UNAVAILABLE', 'quoteUnavailable'],
+  ['TOPIC_POST_FORBIDDEN', 'topicPostForbidden'],
+  ['THREAD_SHARE_FORBIDDEN', 'threadShareForbidden'],
+  ['TOPIC_ROOT_DELETED', 'topicRootDeleted'],
+  ['MESSAGE_DELETE_FORBIDDEN', 'messageDeleteForbidden'],
 ]);
 
 export function botGroupErrorVariant(errorCode: BotGroupErrorCode | null | undefined): BotGroupErrorVariant | null {

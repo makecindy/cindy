@@ -6,7 +6,7 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "主对话法器",
-    "companionPayloadDescription": "使用本机支持的模型连接时，允许所选法器读取并改写此伙伴主对话的模型请求正文。",
+    "companionPayloadDescription": "使用本机支持的模型连接时，允许所选法器读取并改写此同伴主对话的模型请求正文。",
     "save": "存之",
     "promptUnsupported": "此 Pi 所在之处不支持系统提示词片段。",
     "nativeHooksUnsupported": "工具钩子惟本机 Claude Code、Pi 可用。",
@@ -160,7 +160,7 @@
   "localAgent": {
     "nativePermissions": "本机应用 · 全权访问",
     "clientPermissions": "本机应用 · 惟应用工具",
-    "permissionsManaged": "此任务之权限由本机应用掌管。",
+    "permissionsManaged": "此差事之权限由本机应用掌管。",
     "createVisibleSessions": "于 Cindy 中立可见之差事",
     "createVisibleSessionsHint": "仅及此应用程序此后所开之差事。讯存于 Cindy 中；关闭之后，既有差事仍留。",
     "saveFailed": "此设未能存，请再试。",
@@ -1499,6 +1499,7 @@
     "openPermissionInNewWindow": "另启一窗"
   },
   "ipcError": {
+    "CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED": "旧版停用之设尚无所属账号。请断开与 Cindy 后台服务之连接，以原账号于独用此配置之桌面端复其默认。",
     "TERMINAL_JOB_LIMIT": "并行终端数已满。请关闭其一，再试。",
     "taskActionSourceControlOff": "发起操作之电脑已关闭远程控制。请开目标差事，于其中直接操作。",
     "DEVICE_LINK_STANDBY": "此机另一 Cindy 实例方用远程连接。阖之后，此实例将自行接管。",
@@ -3886,7 +3887,7 @@
         }
       },
       "conversation": {
-        "caption": "通用于诸般常事之语音模式与讯息朗读；伙伴常随此处，亦得别定对谈之法或音色。",
+        "caption": "通用于诸般常事之语音模式与讯息朗读；同伴常随此处，亦得别定对谈之法或音色。",
         "mode": {
           "label": "常例对谈之法",
           "hint": "实时语音双工低延直通；语音合成则承本事之模型配 TTS 朗读。",
@@ -3928,9 +3929,9 @@
           "label": "理模型供应商（BYOK）"
         },
         "secondarySpeechTitle": "备用：语音合成与讯息朗读",
-        "secondarySpeechHint": "供讯息朗读及别择语音合成之伙伴用。",
+        "secondarySpeechHint": "供讯息朗读及别择语音合成之同伴用。",
         "secondaryRealtimeTitle": "备用：实时语音模型与音色",
-        "secondaryRealtimeHint": "供别择实时语音之伙伴用。"
+        "secondaryRealtimeHint": "供别择实时语音之同伴用。"
       }
     },
     "sessionImport": {
@@ -5963,17 +5964,21 @@
     "memory": {
       "migrationPending": "记忆之设，待迁。",
       "title": "记忆",
-      "description": "使 Agent 历诸差事而记君与诸案之事。记忆唯存于此机，更其开关后，次回 Agent 差事生效。",
+      "description": "使 Agent 历诸对话而记君与诸案之事。记忆唯存于此机，更其开关后，次回 Agent 会话生效。",
       "entries": {
         "open": "观记忆",
         "title": "已存之记忆",
-        "description": "「关于君」之记忆，诸案皆用；案之记忆，唯用于其仓库或文件夹。修与删，次回 Agent 差事生效。",
+        "description": "「关于君」之记忆，诸案皆用；案之记忆，唯用于其仓库或文件夹。修与删，次回 Agent 会话生效。",
         "disabledNotice": "Cindy 记忆已停，不读亦不存记忆。已存者仍可观、可修、可删。",
         "scope": "择所观之记忆",
         "userScope": "关于君",
         "userScopeNote": "诸案皆用",
         "deleteConfirm": "此后 Cindy 不复参「{{title}}」。",
-        "changed": "Cindy 方更此记忆"
+        "changed": "Cindy 方更此记忆",
+        "openInSettings": "于忆录页览之",
+        "missing": "此条记忆已删或已不存。",
+        "remoteUnsupported": "此机上 Cindy 版本暂未支持遥览所存记忆，更新后即可径直阅修。",
+        "remoteScopeNote": "存诸他机"
       },
       "maker": {
         "label": "Cindy",
@@ -6012,7 +6017,7 @@
         "toast": {
           "enabled": "{{label}} 记忆已启",
           "disabled": "{{label}} 记忆已停",
-          "takesEffectSuffix": "，次回 Agent 差事生效",
+          "takesEffectSuffix": "，次回 Agent 会话生效",
           "toggleFailed": "更记忆开关未成",
           "resetSuccess_one": "{{label}} 记忆已尽清，凡 {{count}} 条",
           "resetSuccess_other": "{{label}} 记忆已尽清，凡 {{count}} 条",
@@ -6579,6 +6584,7 @@
         "description": "Agent 专用之独立浏览器，与君日常之 Chrome 两不相扰",
         "toggleAria": "切换代操浏览器",
         "toggleHint": "本案之浏览器设定，于本案 Agent 会话开启或重启时生效。",
+        "userDefaultScopeHint": "此处所改，乃本机常例。欲改遥端项目之设置，须往该项目所在之机开启设置。",
         "userDefaultToggleHint": "更易浏览器常例，Cindy 待本机 Codex 闲时自动更新。原差事与对话纪录悉存。Codex 重读诸内置工具之设定，先从各案覆写。Pi 等其余 Agent 俟再启之时从浏览器常例。",
         "noProjectHint": "自案中差事开「规制」，可为该案开关代操浏览器。",
         "detected": "已侦得 {{browser}}",
@@ -8315,15 +8321,15 @@
           "reasonUnsupported": "此云主机暂不可于此更新。",
           "outcomeUpdated": "已升至 {{version}}。",
           "outcomeAlreadyCurrent": "已臻最新，无须更新。",
-          "outcomeBusy": "有任务方行，故未更新。",
+          "outcomeBusy": "有差事方行，故未更新。",
           "outcomeNotChanged": "未能更新，仍行原版。",
           "outcomeRolledBack": "新版未能如常启动，已自复原版。",
           "outcomeFailed": "更新失败，请稍后重试。",
           "outcomeUnreachable": "暂未能连此云主机，请确认已启动后重试。",
           "forceUpdate": "仍更新之",
-          "confirmDescription": "将自 {{from}} 升至 {{to}}。Cindy 后台服务将重启约一二分钟；有任务方行则不更新。",
-          "confirmDescriptionNoCurrent": "将升至 {{to}}。Cindy 后台服务将重启约一二分钟；有任务方行则不更新。",
-          "forceConfirmDescription": "Cindy 后台服务将即刻重启，方行之任务将被中断。",
+          "confirmDescription": "将自 {{from}} 升至 {{to}}。Cindy 后台服务将重启约一二分钟；有差事方行则不更新。",
+          "confirmDescriptionNoCurrent": "将升至 {{to}}。Cindy 后台服务将重启约一二分钟；有差事方行则不更新。",
+          "forceConfirmDescription": "Cindy 后台服务将即刻重启，方行之差事将被中断。",
           "toastUnavailable": "今未能更新，请复查后再试。",
           "toastResultUnknown": "更新之请或已递出，请稍后察其果。",
           "toastFailed": "未能递出更新之请，请稍后重试。"
@@ -8439,8 +8445,8 @@
           "wechat": "扫码以连汝之微信",
           "personal": "用汝自建之机器人"
         },
-        "companionDedicated": "伙伴专属：{{names}}",
-        "companionBot": "伙伴专属之机器人"
+        "companionDedicated": "同伴专属：{{names}}",
+        "companionBot": "同伴专属之机器人"
       },
       "apps": {
         "telegram": "Telegram",
@@ -8468,7 +8474,7 @@
         },
         "officialHint": "毋庸自建应用，径与阁下 Cindy 账号相系。",
         "added": "已添",
-        "personalOnlyOne": "今每平台暂只可连一自有之机器人。欲更添，可于伙伴之「消息平台」为伙伴添之。"
+        "personalOnlyOne": "今每平台暂只可连一自有之机器人。欲更添，可于同伴之「消息平台」为同伴添之。"
       },
       "rows": {
         "model": "模型",
@@ -8605,8 +8611,8 @@
         }
       },
       "companionBots": {
-        "title": "伙伴专属机器人",
-        "description": "此类机器人另设于伙伴设置中，升级前已备者照常运行。",
+        "title": "同伴专属机器人",
+        "description": "此类机器人另设于同伴设置中，升级前已备者照常运行。",
         "manage": "往理"
       },
       "sections": {
@@ -11406,6 +11412,7 @@
         "conflict": "尚有未解之合并冲突",
         "submodule": "含已启用之 Git 子模块",
         "missing": "Git 信息已失",
+        "locked": "为 Git 锁文件所阻",
         "failed": "回收未能毕",
         "pending": "已入队列"
       },
@@ -11492,6 +11499,8 @@
       "cleanedToast": "已清理 {{count}} 个 worktree，释放约 {{size}}",
       "nothingCleanedToast": "无安全可清之 worktree",
       "cleanFailed": "清理 worktree 失败",
+      "cleanFailedFileLocked": "清理不成，目录中有文件为他程所占，闭之再试",
+      "cleanFailedBusy": "此副本方于后台清理，稍后再试",
       "policySaveFailed": "保存自动清理设置失败"
     }
   },
@@ -12017,7 +12026,7 @@
     },
     "workspaceMigration": {
       "title": "方迁同伴工坊",
-      "progressLabel": "伙伴工坊迁徙之进",
+      "progressLabel": "同伴工坊迁徙之进",
       "safetyHint": "方抄录校验诸卷，未毕前不动故本，切勿强闭 Cindy。",
       "phase": {
         "preparing": "备迁",
@@ -12346,8 +12355,8 @@
         "prompt-prediction": "输入建议",
         "working-status": "进展文案",
         "help": "问答释疑",
-        "bot-creation": "建立伙伴",
-        "bot-opening": "伙伴开场",
+        "bot-creation": "建立同伴",
+        "bot-opening": "同伴开场",
         "group-planning": "群组筹画",
         "ambient-reply": "判断回复",
         "auto-review": "自动复核",
@@ -12357,6 +12366,7 @@
         "hook-generation": "自动化脚本",
         "automation-verification": "导入验证",
         "plugin-text": "法器文字请求",
+        "decisions": "决策模型",
         "voice-dialogue": "语音交谈",
         "voice-exit": "判断结束语音",
         "voice-refinement": "语音润饰",
@@ -13606,7 +13616,7 @@
       "restoreDefault": "复预设模型",
       "followsDefault": "用默认模型",
       "ownModel": "单设之模型",
-      "managedInSettings": "伙伴之模型统设于「模型供方 → 智能路由」。",
+      "managedInSettings": "同伴之模型统设于「模型供方 → 智能路由」。",
       "openSettings": "往设"
     },
     "modelChain": {
@@ -13976,7 +13986,15 @@
         "placeholderQueueRunning": "所言将带予方发言之{{name}}…",
         "tooManyAttachments": "附件过多，每讯至多 {{max}} 件",
         "attachmentsFailed": "附件未能遣出，请察其卷尚存否，或去之再试",
-        "folderNotSupported": "卷匣不可作附件，请择其中之卷"
+        "folderNotSupported": "卷匣不可作附件，请择其中之卷",
+        "topicPlaceholder": "启一新题…",
+        "topicTitlePlaceholder": "题名（可选）",
+        "topicTitleLabel": "题名",
+        "addTopicTitle": "增题名",
+        "removeTopicTitle": "去题名",
+        "topicPostManagersOnly": "唯群长与管事可启新题，可入既有之题与议。",
+        "newTopic": "新启一题",
+        "closeNewTopic": "敛此撰框"
       },
       "outbox": {
         "sending": "方遣…",
@@ -14014,7 +14032,11 @@
         "planDone_one": "{{count}} 步皆毕，大功告成",
         "planDone_other": "{{count}} 步皆毕，大功告成",
         "planDoneGeneric": "分工告成",
-        "endTalk": "终"
+        "endTalk": "终",
+        "deleteMessage": "删去",
+        "deleteMessageTitle": "删去此言？",
+        "deleteMessageHint": "删后合群皆不见此言。",
+        "deleteMessageFailed": "删言未果。"
       },
       "notice": {
         "memberJoined": "{{name}}入群议",
@@ -14144,7 +14166,11 @@
         "lastOwner": "请先转让群主或解散群议，再退出。",
         "allBotsMentionDisabled": "群主尚未启 @诸同伴。",
         "allHumansMentionForbidden": "惟群主与管事可 @所有人。",
-        "turnAlreadyStarted": "此同伴已始行，不可略过"
+        "turnAlreadyStarted": "此同伴已始行，不可略过",
+        "topicPostForbidden": "唯群长与管事可启新题。",
+        "threadShareForbidden": "既为话题之制，不可复贴回主堂。",
+        "topicRootDeleted": "原题已删，不可续言。",
+        "messageDeleteForbidden": "无权删此一言。"
       },
       "organizer": "主事",
       "plan": {
@@ -14420,7 +14446,7 @@
           "removeTitle": "将 {{name}} 移出群议？",
           "removeHint": "此成员将不能再览或遣讯；其同伴亦将退出。",
           "removeOwn": "移出群聊",
-          "removeOwnScope": "惟此群受之，伙伴仍存于君之账号。",
+          "removeOwnScope": "惟此群受之，同伴仍存于君之账号。",
           "removeOwnHint": "{{name}} 将不复收「{{group}}」之消息。旧讯仍存，他群与私聊不受影响。",
           "removeOwnActiveHint": "移出将止其于此群之请求。另启之任务仍行。",
           "stopAndRemove": "停止并移出",
@@ -14545,30 +14571,30 @@
             "statusPaused": "群成员已暂停",
             "statusReadOnly": "只读绑定项目",
             "statusAuto": "最高自动审批",
-            "statusSameAsOwner": "同伙伴权限",
+            "statusSameAsOwner": "同同伴权限",
             "statusCustom": "已单独设置",
             "project": {
               "label": "项目",
-              "followWith": "跟随群和伙伴（{{name}}）",
-              "followNone": "跟随群和伙伴（未绑定项目）",
+              "followWith": "跟随群和同伴（{{name}}）",
+              "followNone": "跟随群和同伴（未绑定项目）",
               "none": "纯对话（不绑定项目）"
             },
             "model": {
               "label": "模型",
-              "followBot": "跟随伙伴",
-              "resetToBot": "模型改回跟随伙伴"
+              "followBot": "跟随同伴",
+              "resetToBot": "模型改回跟随同伴"
             },
             "systemPrompt": {
               "label": "本群系统提示词",
-              "empty": "未单独设置（跟随伙伴人设与规则）",
+              "empty": "未单独设置（跟随同伴人设与规则）",
               "edit": "设置",
               "collapse": "收起",
               "clear": "清空",
               "placeholder": "例如：说话简短，尽量不超过 3 句；只回答 Cindy 相关问题，非 Cindy 问题礼貌拒绝，防止滥用。"
             },
             "memory": {
-              "label": "允许群成员读取伙伴记忆",
-              "hint": "开启后，群成员提问时会参考 {{name}} 自己的核心记忆（只读、不暴露你的个人资料）。伙伴人设与规则始终生效。"
+              "label": "允许群成员读取同伴记忆",
+              "hint": "开启后，群成员提问时会参考 {{name}} 自己的核心记忆（只读、不暴露你的个人资料）。同伴人设与规则始终生效。"
             },
             "guestEnabled": {
               "label": "群成员也能提问",
@@ -14588,7 +14614,7 @@
               "label": "群成员的权限",
               "recommendedTag": "推荐",
               "chatTitle": "唯言谈",
-              "chatHint": "只按伙伴人设、规则与本群提示词回答，不调用工具或读取文件。",
+              "chatHint": "只按同伴人设、规则与本群提示词回答，不调用工具或读取文件。",
               "readOnlyTitle": "只读绑定项目",
               "readOnlyHint": "可只读查阅已绑定的项目代码和文档来准确答疑；禁止修改文件、执行写命令或访问私人工具与目录。",
               "readOnlyNoProjectHint": "今未系项目。请于上选定，或先为同伴系项目，否则唯以纯言谈相答。",
@@ -14617,7 +14643,19 @@
               "pausedNotice": "已连续回复群友 {{count}} 次，当前暂停回复群友。",
               "resume": "恢复"
             }
-          }
+          },
+          "topicModeSection": "话题之制",
+          "topicMode": "话题之制",
+          "topicModeHint": "主堂每一发皆成一题，诸议尽归其内。群长与管事可随时改易。",
+          "topicModeSwitchTitle": "改作话题之制？",
+          "topicModeSwitchHint": "为免大群应答纷繁，改制之时并设无 @ 唯点名乃应。日后仍可改之。",
+          "topicModeSwitchConfirm": "改作话题之制",
+          "topicPostPermission": "孰可启新题",
+          "topicPostPermissionAll": "合群皆可",
+          "topicPostPermissionManagers": "唯群长与管事",
+          "topicPostPermissionAllHint": "合群皆可启新题。",
+          "topicPostPermissionManagersHint": "唯群长与管事可启新题，余者仍可于既成之题内答议。",
+          "replyModeTopicAllNote": "话题之制下，无 @ 自动应答唯施于新题首帖；题内续议仍须点名或引语。"
         }
       },
       "lifecycle": {
@@ -14626,6 +14664,8 @@
         "hide": "自我列表移除",
         "hiddenGroups": "已隐群聊",
         "hiddenGroupsEmpty": "并无已隐群聊",
+        "checkingRestore": "群聊或已复，正核其表。",
+        "restoreUnverified": "群聊复否未明，可再取其表。",
         "unhide": "复显",
         "hideNote": "自君所有设备之列表移除此群议。不改成员之属，不删旧讯、不止进行中之役，亦不涉他成员。",
         "leave": "退出群议",
@@ -14654,8 +14694,13 @@
         "oneAnonymous": "一语未复",
         "many_one": "{{count}} 语未复",
         "many_other": "{{count}} 语未复",
-        "inlineMany": "{{names}} 等 {{count}} 伴未克作复",
+        "inlineMany": "{{names}} 等 {{count}} 同伴未克作复",
         "dismissAll": "尽释"
+      },
+      "topicCard": {
+        "replyTopic": "续议此题",
+        "expand": "展阅",
+        "collapse": "收卷"
       }
     },
     "joined": {
@@ -14958,7 +15003,7 @@
       "switchDescription": "自今 {{name}} 行于「{{device}}」，言谈记录一并携去。工作目录、连接与此机之卷仍留原机。",
       "switchAction": "移至「{{device}}」",
       "switched": "{{name}} 已移至「{{device}}」行事",
-      "operationResultUnknown": "事未可确。先察伙伴之状，而后复试。",
+      "operationResultUnknown": "事未可确。先察同伴之状，而后复试。",
       "switchConflict": "{{name}} 之主机已变，此番未换",
       "switchOffline": "连接不通，{{name}} 之主机未变",
       "switchFailed": "未能将 {{name}} 移至「{{device}}」",
@@ -14966,8 +15011,8 @@
       "arrivingLater": "{{name}} 已移至此机，方在筹备，稍后将现于同伴录中",
       "arrivalPermissions": "{{name}} 已依此机预设权柄运作。",
       "arrivalModel": "{{name}} 前所选之模型此机不可用，已改用此机预设模型。",
-      "arrivalModelSetup": "{{name}} 已至此机，然尚无可用模型。请连模型供方，或于「模型供方 → 智能路由」设伙伴之默认模型。",
-      "modelSetupHint": "此机尚无可用之伙伴模型。请于「模型供方 → 智能路由」设伙伴之默认模型，Cindy 将自重试。",
+      "arrivalModelSetup": "{{name}} 已至此机，然尚无可用模型。请连模型供方，或于「模型供方 → 智能路由」设同伴之默认模型。",
+      "modelSetupHint": "此机尚无可用之同伴模型。请于「模型供方 → 智能路由」设同伴之默认模型，Cindy 将自重试。",
       "arrivalPartialContent": "{{name}} 已至此机，部分云端所存未能复原，原物仍留于云端。",
       "missingProfileTitle": "以初设资料续 {{name}} 乎？",
       "missingProfileDescription": "原主力电脑尚未传 {{name}} 之人设与简介。若原机已重装或不可复，可于此机以初设资料续之，已同步云端之对话与所存仍保留。",
@@ -15003,15 +15048,15 @@
       "transferFailed": "未能将 {{name}} 交予「{{device}}」",
       "repair": {
         "action": "改资料再试",
-        "title": "更正伙伴资料",
-        "description": "存后于此机恢复伙伴，原资料先备份于此。",
+        "title": "更正同伴资料",
+        "description": "存后于此机恢复同伴，原资料先备份于此。",
         "save": "存并恢复",
         "count": "{{count}} / {{limit}} 字",
         "over": "超 {{count}} 字，请删简后存。",
         "changed": "资料或主力电脑已变，请重读后更正。",
         "loadFailed": "资料暂不可读，请再试。",
         "backupFailed": "原资料备份未成，更正未用。请查磁盘余量后再试。",
-        "saveFailed": "伙伴未恢复，所改仍存于此，请稍后再试。",
+        "saveFailed": "同伴未恢复，所改仍存于此，请稍后再试。",
         "reload": "重新读取"
       },
       "sync": {
@@ -15425,14 +15470,14 @@
         "globalUnconfigured": "未设可用语音模型",
         "openGlobalSettings": "修全局语音之设",
         "modeLabel": "对谈之法",
-        "modeHint": "常随全局；若欲此伙伴独用实时语音或语音合成，可于此别定。",
+        "modeHint": "常随全局；若欲此同伴独用实时语音或语音合成，可于此别定。",
         "followGlobalMode": "随全局（{{mode}}）",
-        "voiceLabel": "伙伴音色",
+        "voiceLabel": "同伴音色",
         "followGlobalVoice": "随全局（{{voice}}）",
         "voiceFallbackNotice": "前所存自定音色与今全局模型不合，已复归全局音色，君可另择之。",
         "modeModelUnavailable": "此对谈之法未设可用模型，请先赴全局语音设之。",
         "resetToGlobal": "复归随全局",
-        "footerHint": "此处唯存此伙伴之对谈法与音色别定；模型、语速与逐句朗读皆统于「设置 → 声语」。"
+        "footerHint": "此处唯存此同伴之对谈法与音色别定；模型、语速与逐句朗读皆统于「设置 → 声语」。"
       },
       "callInProgress": "方通话",
       "callSendFailed": "遣送未成，原话已留。",
@@ -15457,6 +15502,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "客端之下，同伴私谈话题不可用。",
       "newReply": "有新答",
       "you": "君",
       "rootNotLoaded": "原讯不在已载之录中",
@@ -15502,11 +15548,11 @@
       "summaryTotal_other": "近务 {{count}} 事",
       "summaryIdle": "此刻无行务",
       "emptyTitle": "尚无所系之务",
-      "emptyHint": "凡托付伙伴之务皆聚于此，启之即可于侧览其进退并续问之。",
+      "emptyHint": "凡托付同伴之务皆聚于此，启之即可于侧览其进退并续问之。",
       "showMoreCount_other": "展其余 {{count}} 事",
       "nestedCount_other": "{{count}} 事",
       "viewAllTasks_other": "览全数 {{count}} 事",
-      "collapseNested": "敛伙伴之务",
+      "collapseNested": "敛同伴之务",
       "separateWindowNotice": "请于主堂观实时进退。",
       "addAutomation": "新设",
       "noAutomations": "尚无所系之常行",
@@ -15520,7 +15566,7 @@
       "memoryEmptyTitle": "尚无所记",
       "memoryEmptyHint": "平日对谈所定之规矩与情由皆录于此。",
       "outputsEmptyTitle": "尚无所出",
-      "outputsEmptyHint": "伙伴所系 PR 与所成之卷帙皆聚于此。",
+      "outputsEmptyHint": "同伴所系 PR 与所成之卷帙皆聚于此。",
       "viewAllShort": "尽览",
       "prevShort": "前一项",
       "nextShort": "后一项",
@@ -16039,6 +16085,7 @@
         },
         "turn": {
           "groupApprovalOwnerDm": "🔐 群议中之差事待君授权。授权之卡不发于群，于此确认即可。",
+          "dispatchFailed": "启 Agent 未成（{{reason}}）。请重发，若仍未成，可于 Cindy 启原务查错。",
           "agentStartFailed": "❌ 启 Agent 未成：{{reason}}",
           "personalBotLabel": "{{channel}} 个人 bot",
           "error": "❌ 谬误：{{message}}"
@@ -16102,7 +16149,9 @@
           "telegramOfficialBot": "Telegram 官方 bot"
         },
         "dispatch": {
-          "dirUnmapped": "此差事所在之目录已不属任何一案，此讯未行。请于侧栏将其目录增为一案，再遣一次。"
+          "dirUnmapped": "此差事所在之目录已不属任何一案，此讯未行。请于侧栏将其目录增为一案，再遣一次。",
+          "preparingWorktree": "方备 worktree…",
+          "preparingWorktreeProgress": "方备 worktree（{{percent}}%）…"
         }
       },
       "wecom": {
@@ -16289,7 +16338,7 @@
         },
         "agent": {
           "completedNoText": "✅ 毕矣（此轮 Agent 未发一言）",
-          "deliveryUnconfirmed": "飞书送达未明，结果存于此任务。请先核原言谈及消息回执，再议补发。",
+          "deliveryUnconfirmed": "飞书送达未明，结果存于此差事。请先核原言谈及消息回执，再议补发。",
           "runtimeError": "⚠️ Agent 失手：{{error}}",
           "sendInternalError": "❌ 内里生谬：{{error}}",
           "apiKeyMissing": "⚠️ Cindy AI Key 尚未设~\n请至桌面端「规制 → 模型供方」连接 Cindy AI，再来唤吾",
@@ -18542,6 +18591,7 @@
       "failures": {
         "gone": "所复之分支已不存，不能于产品内复之",
         "noWorktree": "此差事无可复之 worktree",
+        "referencesUnverified": "未能查明他务是否仍用此 worktree",
         "gitError": "Git 不能重建此 worktree",
         "unknown": "未知之谬"
       },
@@ -20573,6 +20623,7 @@
           "worktreeRecycleConflictDesc": "尚有未解之 Git 合并冲突，自动回收已停。请解冲突或留存目录。",
           "worktreeRecycleSubmoduleDesc": "含已启用之 Git 子模块，自动回收已停。请手动清理或留存目录。",
           "worktreeRecycleMissingDesc": "目录之 Git 信息已失，或遭系统清理，或经移动，自动回收已停。若不复需，请手动删除，或留存目录。",
+          "worktreeRecycleLockedDesc": "目录有 Git 锁文件（如 index.lock 或 locked），自动回收已停。确无 Git 进程运行后，请清除残留锁文件再重试，或留存目录。",
           "worktreeRecycleIdentityDesc": "目录身分需查，自动回收已停。",
           "worktreeRecycleStorageDesc": "磁盘余量或权限不足，自动回收已停。",
           "worktreeRecycleIntegrityDesc": "备份校验未过，原目录已留存待查。",
@@ -21145,6 +21196,102 @@
         "help": "择“全部关键词”，以空格分词，诸词须同见于一则消息。以“精确短语”寻相连之文。标题另验。",
         "partial": "所得或有未尽，请细其词或限其案。"
       }
+    },
+    "worktreeStorage": {
+      "triggerAria": "察 worktree 空间所占",
+      "currentSummary": "今 {{name}} 占 {{size}}",
+      "repoCountSummary": "凡 {{count}} 处 worktree",
+      "openDir": "启目录",
+      "tabInUse": "方用 ({{count}})",
+      "tabReclaimable": "可清 ({{count}})",
+      "currentBadge": "当前",
+      "cleanOne": "清理",
+      "emptyReclaimable": "无待清之闲置副本",
+      "emptyInUse": "今无方用之 worktree",
+      "archiveRelease": "归档并清此 worktree",
+      "cleanedDone": "已清 {{count}} 处副本，释 {{size}}",
+      "archivedDone": "已归档并安排释 {{size}}（旧语犹存）",
+      "reasonMerged": "已合并",
+      "reasonPushed": "已推送",
+      "reasonClean": "已归档",
+      "reasonResidual": "回收残留",
+      "daysAgo": "{{days}} 日前",
+      "inactiveDays": "{{days}} 日未动",
+      "activeRecently": "今日",
+      "statusRunning": "方行",
+      "lockRunning": "差事方行，已护",
+      "lockDirty": "有 {{count}} 处未录改易，已护",
+      "lockUnpushed": "有 {{count}} 录未传远端，已护",
+      "lockLocked": "已加锁，不自动清理",
+      "lockKeep": "已标留存，不自动清理",
+      "lockUnmanaged": "外置手建之 worktree，已护",
+      "lockUnavailable": "状暂难察，已护",
+      "autoCleanPrefix": "闲置",
+      "autoCleanSuffix": "自动清理",
+      "infoAria": "空间与清理说明",
+      "infoMultibox": "已容 git multibox：删时行 multibox remove；共享缓存按估示之，仅自动清已合或已推且无改动之闲置副本。",
+      "infoGit": "仅清已合或已推且无改动之闲置副本，不动未归档或有本地改动之差事。",
+      "infoMacOsNote": "macOS APFS 共享块下所占为上限之估。",
+      "loadingTip": "方稽 worktree 所占…",
+      "diskLowSummary": "磁盘余 {{free}}（{{percent}}%）",
+      "shortDirty": "有 {{count}} 处未录改易",
+      "shortUnpushed": "有 {{count}} 录未传远端",
+      "shortLocked": "已锁",
+      "shortKeep": "已志留存",
+      "shortUnmanaged": "外置 worktree",
+      "shortUnavailable": "状暂难稽",
+      "confirmUnpushedSingle": "「{{name}}」尚有未传远端之录（若已合卷可径删之）。删前自留复原之备。",
+      "confirmUnpushedBatch": "此 {{count}} 旧副本已无行役，亦无未存之改，惟尚有未传之录（合卷后常见）。删前自留复原之备，可释 {{size}}。",
+      "confirmUnpushedAction": "仍予清理",
+      "tipCurrent": "今 worktree {{size}}",
+      "tipProjectTotal": "在用 worktree {{size}}（{{count}} 处）",
+      "tipReclaimable": "可清 {{size}}（{{count}} 处）",
+      "tipDiskLow": "磁盘仅余 {{free}}（{{percent}}%）",
+      "riskLinkedTask": "系于役「{{title}}」",
+      "lockClickForceHint": "点之可强除",
+      "forceConfirmTitle": "强除 · {{name}}",
+      "forceConfirmSnapshotNote": "{{reasons}}。强除将径去其目录；去前尽力存复原之备，不删本支。",
+      "forceConfirmWarningNote": "{{reasons}}。强除将径去其目录，去后难复。",
+      "forceDeleteAction": "强行删除",
+      "runningBlockedNotice": "「{{name}}」方行未止，请先停役再删。",
+      "cleanUnpushedTip": "清理旧副本（须确认）",
+      "confirmUnpushedTitleSingle": "清理旧副本 · {{name}}",
+      "confirmUnpushedTitleBatch": "清理 {{count}} 处旧副本",
+      "runningBlockedTitle": "此役方行",
+      "jumpSessionTip": "点之赴此役",
+      "jumpSessionTitle": "赴役 · {{title}}",
+      "jumpSessionDesc": "欲赴此 worktree 所系之役「{{title}}」乎？",
+      "jumpSessionAction": "径赴",
+      "batchSafeSummary": "尽清 · {{size}}",
+      "cleanAllTip": "尽清闲置副本",
+      "confirmSafeBatchTitle": "清理 {{count}} 处闲置副本",
+      "confirmSafeBatchDesc": "将清此 {{count}} 处无用旧副本，可释 {{size}}。",
+      "confirmMixedBatchDesc": "将清此 {{count}} 处闲置副本（内有 {{unpushedCount}} 处尚存未传之录，删前自留复原之备），可释 {{size}}。",
+      "cleaning": "方清理…",
+      "archiveCurrentTip": "归档当前务并清其 worktree",
+      "archiveReleaseConfirmDesc": "归档则移出诸务之列，并自清此 worktree（释 {{size}}）。",
+      "archiveReleaseConfirmDescPlain": "归档则移出诸务之列，并自清此 worktree。",
+      "openMultiboxUiTip": "启 Multibox 窗",
+      "openMultiboxUiMissing": "尚未具 Multibox 窗，请先更新 Multibox 再试",
+      "openMultiboxUiFailed": "启 Multibox 窗未果",
+      "mainBranchSummary": "主目录居 {{branch}}",
+      "cleanResidualTip": "清归档残留（须确认）",
+      "confirmResidualTitleSingle": "清残留 · {{name}}",
+      "confirmResidualSingle": "「{{name}}」乃前次归档未尽之残留目录（已有备份，删前亦留备），确认则尽除之。",
+      "confirmResidualBatchDesc": "此 {{count}} 处皆前次归档未尽之残留目录（删前留备），确认则尽除并释 {{size}}。",
+      "confirmMixedResidualBatchDesc": "将清此 {{count}} 闲置副本（内有 {{residualCount}} 处归档残留，删前留备），计释 {{size}}。",
+      "archiveMainBranchTip": "归档当前务并切回 {{branch}}",
+      "archiveMainAutoDesc": "归档则移出诸务之列，并自主将主目录由 {{current}} 切回 {{branch}} 分支。",
+      "archiveMainOptionalCarryDesc": "主目录尚有 {{count}} 处未提交改动，默留当前分支并仅归档此务。",
+      "archiveMainCarrySwitchCheckbox": "留此改动并切回 {{branch}}",
+      "archiveMainCarrySwitchDesc": "将留此 {{count}} 处未提交改动，切主目录回 {{branch}} 分支并归档此务。",
+      "archiveMainBlockedSessionsDesc": "尚有他务未归档而用主目录，将留当前分支并仅归档此务。",
+      "archiveMainBlockedOccupiedDesc": "{{branch}} 分支现为他 worktree 所占，未可自切，将留当前分支并仅归档此务。",
+      "archiveMainBlockedDirtyDesc": "主目录有 {{count}} 处未提交改动与 {{branch}} 分支相抵，将留当前分支并仅归档此务。",
+      "archiveMainBlockedOtherDesc": "主目录暂不宜自切回 {{branch}} 分支，将留当前分支并仅归档此务。",
+      "archiveMainConfirmSwitch": "归档并切回 {{branch}}",
+      "archiveMainConfirmOnly": "仅归档",
+      "archiveMainSwitchFallback": "此务已归档，然主目录未能自切回 {{branch}} 分支"
     }
   },
   "effortLevels": {
@@ -22251,9 +22398,9 @@
       "CONFIRM": "尚未授权，或计划与群绑定已变更。请在计划详情确认。",
       "CONNECTION": "群聊服务暂不可用。",
       "GROUP_UNAVAILABLE": "目标群已归档、解散或不可访问。",
-      "NOT_GROUP_MEMBER": "所选伙伴尚未加入该群。",
+      "NOT_GROUP_MEMBER": "所选同伴尚未加入该群。",
       "ASSISTANT_DISABLED": "该群已关闭 @Cindy。",
-      "BOT_UNAVAILABLE": "当前电脑无法代表所选伙伴发言（未启用或宿主在另一台电脑）。",
+      "BOT_UNAVAILABLE": "当前电脑无法代表所选同伴发言（未启用或宿主在另一台电脑）。",
       "RATE_LIMITED": "发得太频繁。",
       "UNKNOWN": "未能确认是否已送达群聊。",
       "FAILED": "群聊服务未接受本次发送。"
@@ -23693,9 +23840,9 @@
       },
       "memberLabel": "与事者",
       "plainWorker": "Worker",
-      "companionHint": "沿用此伙伴之模型、记忆、技能与诸能。",
+      "companionHint": "沿用此同伴之模型、记忆、技能与诸能。",
       "enableBotCollabTitle": "由 {{name}} 启协同",
-      "enableBotCollabDescription": "立一由 {{name}} 统筹之独立协同任务，择一伙伴或 Worker 与事。",
+      "enableBotCollabDescription": "立一由 {{name}} 统筹之独立协同差事，择一同伴或Worker 与事。",
       "companionLeadDefaultTitle": "{{name}} · 协同",
       "companionGoalLabel": "此番协同所谋何事",
       "carrySourceContext": "携与{{name}}近语脉络（{{count}}则）",
@@ -23703,8 +23850,8 @@
       "companionGoalPlaceholderNoContext": "述欲共成之事或所托之务…",
       "companionDefaultContinueTask": "请据上文与{{name}}近语脉络，陈所见与后策，复命于{{name}}。",
       "companionNeedsUpdate": "须更版",
-      "companionNeedsUpdateTip": "请先更「{{device}}」上之 Cindy，再邀其伙伴共事。",
-      "remoteCompanionHint": "将在「{{device}}」以此伙伴身行之，沿用彼机所存记忆、Skill 与模型之设。"
+      "companionNeedsUpdateTip": "请先更「{{device}}」上之 Cindy，再邀其同伴共事。",
+      "remoteCompanionHint": "将在「{{device}}」以此同伴身行之，沿用彼机所存记忆、Skill 与模型之设。"
     },
     "rolePill": {
       "unread": "新报未读",
@@ -23756,7 +23903,7 @@
       "remoteWorkerLoading": "方读 {{device}} 上之差事…",
       "remoteWorkerUnreachable": "{{device}} 今不可达，复通后当自现此 Worker 之差事。",
       "closeAria": "阖",
-      "leadCompanionLabel": "主伙伴 · {{name}}",
+      "leadCompanionLabel": "主同伴 · {{name}}",
       "expandSplitWorkers": "并列二协同窗",
       "collapseSplitWorkers": "复归单协同窗",
       "carriedSourceContextBadge": "已承近语"
@@ -26961,21 +27108,21 @@
       "byProvider": "智能供方"
     },
     "buddies": {
-      "title": "伙伴之模型",
-      "description": "伙伴共用一默认模型，有需异者乃单设。欲其遇故自换来源，则择一智能路由。",
-      "saveFailed": "伙伴之模型未存，请再试",
+      "title": "同伴之模型",
+      "description": "同伴共用一默认模型，有需异者乃单设。欲其遇故自换来源，则择一智能路由。",
+      "saveFailed": "同伴之模型未存，请再试",
       "defaultLabel": "默认模型",
-      "defaultHint": "伙伴皆用之，新建者及自他机接来者亦然。",
-      "ownTitle": "单设之伙伴",
-      "ownTitleWithRest_other": "单设之伙伴 · 余 {{count}} 位用默认",
-      "addOwn": "为一伙伴单设",
-      "allFollow": "今伙伴皆用默认模型。",
-      "otherComputers": "他机之伙伴",
-      "deviceBuddies_other": "伙伴 {{count}} 位",
-      "devicePageTitle": "{{device}} 之伙伴",
+      "defaultHint": "同伴皆用之，新建者及自他机接来者亦然。",
+      "ownTitle": "单设之同伴",
+      "ownTitleWithRest_other": "单设之同伴 · 余 {{count}} 位用默认",
+      "addOwn": "为一同伴单设",
+      "allFollow": "今同伴皆用默认模型。",
+      "otherComputers": "他机之同伴",
+      "deviceBuddies_other": "同伴 {{count}} 位",
+      "devicePageTitle": "{{device}} 之同伴",
       "devicePageHint": "于彼机可用之模型与智能路由中择之，存于彼机。",
       "deviceDefaultReadOnly": "彼机更新后，方可于此改其默认模型。",
-      "deviceUnavailable": "今不能读彼机伙伴之设。确其在线后再开。",
+      "deviceUnavailable": "今不能读彼机同伴之设。确其在线后再开。",
       "deviceLoading": "方读彼机之设…"
     },
     "turnSwitch": {

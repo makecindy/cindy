@@ -40,13 +40,17 @@ export function createHomeTaskContentPredicate(filters: HomeContentFilters, nowM
   const cutoff = filters.lastActivity === 'all'
     ? null
     : nowMs - LAST_ACTIVITY_DAYS[filters.lastActivity] * DAY_MS;
-  return (row: HomeTaskFilterRow, teammateKey: () => string | undefined) => {
+  return (
+    row: HomeTaskFilterRow,
+    teammateKey: () => string | undefined,
+    isGroupAssistant?: () => boolean,
+  ) => {
     const { session, lastActivityAt } = row;
     if (filters.hideAutomations && isAutomationHiddenSidebarSession(session)) return false;
     if (filters.hideIm && isImSidebarSession(session)) return false;
     if (filters.hideTaskCreated && isTaskCreatedSession(session) && !isTaskCreatedRowWaitingOrError(row)) return false;
     if (filters.teammates === 'none') {
-      if (teammateKey()) return false;
+      if (teammateKey() || session.createdBySession?.groupId || isGroupAssistant?.()) return false;
     } else if (filters.teammates && filters.teammates !== 'all'
       && !filters.teammates.includes(teammateKey() ?? '')) return false;
     if (!matchesPluginSessionSource(session, filters.plugins)) return false;
@@ -69,7 +73,11 @@ export function createHomeContentFilter(
     && (!filters.plugins || filters.plugins === 'all')
   ) return null;
   const matches = createHomeTaskContentPredicate(filters, nowMs);
-  const keep = (item: RemoteSessionListItem) => matches(item, () => filters.teammateKey?.(item));
+  const keep = (item: RemoteSessionListItem) => matches(
+    item,
+    () => filters.teammateKey?.(item),
+    () => filters.isGroupAssistantSession?.(item) === true,
+  );
   let translate: ReturnType<typeof createSessionListTranslator> | null = null;
   return (item) => {
     const group = item.automationGroup;

@@ -56,8 +56,14 @@ const BACKGROUND_INVOKE_CHANNELS = new Set([
   SSH_ACCESS_CHANNEL,
 ]);
 
+export function isViewPackageBlockRequest(channel: string | undefined, args?: readonly unknown[]): boolean {
+  const operation = args?.[1];
+  return channel === 'maker:mcp-apps:v1' && !!operation && typeof operation === 'object' &&
+    'op' in operation && operation.op === 'package-read';
+}
+
 export function isBackgroundInvoke(channel: string, args?: readonly unknown[]): boolean {
-  if (BACKGROUND_INVOKE_CHANNELS.has(channel)) return true;
+  if (BACKGROUND_INVOKE_CHANNELS.has(channel) || isViewPackageBlockRequest(channel, args)) return true;
   if (channel === REMOTE_DESKTOP_CHANNEL) {
     const request = args?.[0];
     if (!request || typeof request !== 'object' || Array.isArray(request)) return false;

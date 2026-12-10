@@ -18,6 +18,7 @@ import { app, BrowserWindow, dialog, ipcMain } from 'electron';
 import type { OpenDialogOptions } from 'electron';
 import { and, desc, eq, gt, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 
+import { isHostClientMode } from '../../host-client-mode.js';
 import { getDbClient, tryGetDbClient } from '../client/current';
 import { flushAssistantSamplingMetadata } from '../../messagePersistBroadcaster.desktop.js';
 import { notifyAgentIslandCompanionChanged } from '../agentIslandSessionPatch.js';
@@ -98,7 +99,7 @@ import {
 import { syncBotLanePermission, syncBotLinkedLanePermissions, syncBotPermissionsByBotId } from '../../maker-ipc/botPermissionSync.js';
 import { withSessionPermissionChange } from '../../maker-ipc/sessionPermissionChange.js';
 import { withBotPermissionChangeForBot } from '../../maker-ipc/botPermissionDispatch.js';
-import { broadcastSessionPatched, restoreArchivedSessionForSend } from './sessions.js';
+import { broadcastSessionPatched } from './sessions.js';
 
 import { generateBotCreationDraft, readBotCreationDraft, generateBotCreationAvatar } from '../../maker-ipc/botCreationDraft.js';
 import { botInvitationProgress, type BotInvitationProgress } from '../../../shared/botInvitation.js';
@@ -218,9 +219,8 @@ export function ensureBotGroupLaneSession(input: BotGroupLaneInput, registeredPr
 export { findBotChannelLaneSession, type EnsureBotChannelLaneResult } from './botChannelLaneCore.js';
 const channelLanes = createBotChannelLanes({
   captureOwner: captureBotOperationOwner, primaryRoute: config => readEffectiveBotPrimaryRoute(config),
-  restore: id => restoreArchivedSessionForSend(id), syncLane: syncBotLanePermission,
+  syncLane: syncBotLanePermission,
   syncLinked: syncBotLinkedLanePermissions, created: emitSessionCreated,
-  onDeletedArchive: id => log.warn('archived bot lane was deleted before it resumed; starting a new one', { sessionId: id }),
 });
 export const ensureBotChannelLaneSession = channelLanes.ensure;
 
@@ -1257,7 +1257,10 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
 
   ipcMain.handle('local-db:bots:dm-thread:ensure', async (event, raw: unknown) => {
     const remote = isDeviceLinkInvoke();
-    if (!remote) assertTrustedAppRendererEvent(event);
+    if (!remote) {
+      assertTrustedAppRendererEvent(event);
+      if (isHostClientMode()) throwIpcError('UNSUPPORTED_CAPABILITY', 'Creating or reopening a topic requires the buddy’s permission writer');
+    }
     const body = requireObject(raw, 'body');
     const botId = readText(body.botId, 'botId', 128, true);
     if (remote && await readRemoteBotSessionAccess(botId, 'bot') !== 'visible') throwIpcError('NOT_FOUND', 'Bot 不存在');
@@ -1270,7 +1273,10 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
   });
   ipcMain.handle('local-db:bots:dm-thread:list', async (event, raw: unknown) => {
     const remote = isDeviceLinkInvoke();
-    if (!remote) assertTrustedAppRendererEvent(event);
+    if (!remote) {
+      assertTrustedAppRendererEvent(event);
+      if (isHostClientMode()) throwIpcError('UNSUPPORTED_CAPABILITY', 'Listing topics requires the writer for pending message settlements');
+    }
     const body = requireObject(raw, 'body');
     const botId = readText(body.botId, 'botId', 128, true);
     if (remote && await readRemoteBotSessionAccess(botId, 'bot') !== 'visible') throwIpcError('NOT_FOUND', 'Bot 不存在');

@@ -17,6 +17,7 @@ import { desktopAgentNetRtcRuntime } from './directLink.js';
 import { readRelaySecrets, writeRelaySecrets, relayDataPath, readRelayConfig } from './selfHostedRelayConfig.js';
 import * as authManager from '../authManager.js';
 import { currentOfficialAgentNetClient, ensureOfficialAgentNetClient, officialAgentNetBase, officialAgentNetSlot, officialAgentNetStatementIdentity, outgoingOfficialAgentNetClient } from './agentNetOfficial.js';
+import { desktopAgentNetMediaRoute, resetDesktopAgentNetMediaRoutes } from './agentNetMediaRouteStore.js';
 import { evaluateTransportStatement, type TransportStatementRejectReason } from './agentNetTransportStatement.js';
 import { deviceName } from './deviceName.js';
 import { authorizeAgentNetSharingRequest, prepareAgentNetSharingPrimary } from './agentNetSharingPolicy.js';
@@ -137,6 +138,7 @@ function relayChanged(): void {
   }
 }
 export function agentNetNetworkChanged(): void {
+  resetDesktopAgentNetMediaRoutes();
   current?.networkChanged?.();
   for (const socket of scopedSockets) socket.networkChanged?.();
 }
@@ -754,6 +756,7 @@ export function outgoingAgentNetClientForRelay(relayId: string, baseUrl: string)
   return new AgentNetClient(baseUrl, decodeIdentity(secrets), stored.certificate, stored.rootPublicKey, undefined, {
     ownerPinnedHttp: true, fetch: outboundFetch,
     createWebSocket: (url, options) => openLinkWebSocket('agent-net', url, options),
+    mediaRoute: desktopAgentNetMediaRoute(baseUrl),
   });
 }
 export function currentAgentNetClient(): AgentNetClient | null {

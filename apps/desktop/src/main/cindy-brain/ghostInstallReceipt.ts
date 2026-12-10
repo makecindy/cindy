@@ -261,7 +261,7 @@ export type GhostPendingMutation =
       sourceStateArchiveId?: string;
       simulatorPreviousRelId?: string;
     }
-  | { kind: 'uninstall'; builtinTombstone?: boolean; privateStateStoragePart?: string };
+  | { kind: 'uninstall'; builtinTombstone?: boolean; privateStateStoragePart?: string; trashId?: string };
 
 function validUninstallStoragePart(id: string, value: unknown): value is string {
   const target = parsePluginInstallRelId(id);
@@ -520,11 +520,17 @@ export class GhostInstallReceiptStore {
     await this.pruneStaleSkillSnapshots(receipt);
   }
 
-  async remove(id: string): Promise<void> {
+  async remove(id: string, expectedApproval?: string): Promise<void> {
     const receiptPath = this.receiptPath(id);
     if (!this.assertPathParentSync(receiptPath)) return;
     const receiptKind = await classifyCleanupEntry(receiptPath);
-    if (receiptKind === 'missing') {
+    let revision: string | undefined;
+    if (expectedApproval !== undefined) {
+      const current = this.readForRecovery(id);
+      if (current.state !== 'approved' || 'approved:' + current.receipt.revision !== expectedApproval) return;
+      revision = current.receipt.revision;
+      this.removeSync(id);
+    } else if (receiptKind === 'missing') {
     } else if (receiptKind !== 'file') {
       throw new Error(`ghost receipt path is not a regular file: ${receiptPath}`);
     } else {
@@ -536,7 +542,8 @@ export class GhostInstallReceiptStore {
     }
     const snapshotPath = await this.assertManagedSnapshotParent(id, { createMissing: false });
     if (!snapshotPath) return;
-    const parentDir = path.dirname(snapshotPath);
+    if (revision && await classifyCleanupEntry(path.join(snapshotPath, revision)) === 'missing') return;
+    const parentDir = revision ? snapshotPath : path.dirname(snapshotPath);
     const parentStats = await fs.promises.lstat(parentDir, { bigint: true });
     await this.mutateSnapshot({
       parentDir,
@@ -546,7 +553,7 @@ export class GhostInstallReceiptStore {
         ino: parentStats.ino,
       },
       operation: 'remove',
-      targetName: id.split('/').at(-1)!,
+      targetName: revision ?? id.split('/').at(-1)!,
     });
   }
 
@@ -811,6 +818,9 @@ export class GhostInstallReceiptStore {
   }
 
   async writePendingMutation(id: string, entry: GhostPendingMutation): Promise<void> {
+    if (entry.kind === 'uninstall' && entry.trashId !== undefined && !isRevision(entry.trashId)) {
+      throw new Error('journal uninstall trash identity is invalid');
+    }
     if (entry.kind === 'uninstall' && entry.privateStateStoragePart !== undefined &&
         !validUninstallStoragePart(id, entry.privateStateStoragePart)) {
       throw new Error('journal uninstall storage identity is invalid');
@@ -828,8 +838,9 @@ export class GhostInstallReceiptStore {
       root,
       `.pending-${id.replaceAll('/', '.')}-${process.pid}-${crypto.randomBytes(6).toString('hex')}.tmp`,
     );
+    const version = entry.kind === 'uninstall' && entry.trashId !== undefined ? 2 : 1;
     try {
-      await fs.promises.writeFile(temp, `${JSON.stringify({ version: 1, id, ...entry })}\n`, {
+      await fs.promises.writeFile(temp, `${JSON.stringify({ version, id, ...entry })}\n`, {
         encoding: 'utf8',
         flag: 'wx',
         mode: 0o600,
@@ -886,7 +897,9 @@ export class GhostInstallReceiptStore {
       return { state: 'invalid', reason: 'journal must be an object' };
     }
     raw = parsed as Record<string, unknown>;
-    if (raw.version !== 1 || raw.id !== id) {
+    const trashId = raw.trashId;
+    const detachedUninstall = raw.kind === 'uninstall' && typeof trashId === 'string' && isRevision(trashId);
+    if (raw.version !== (detachedUninstall ? 2 : 1) || raw.id !== id || (trashId !== undefined && !detachedUninstall)) {
       return { state: 'invalid', reason: 'journal version/id mismatch' };
     }
     if (raw.kind === 'uninstall') {
@@ -903,6 +916,7 @@ export class GhostInstallReceiptStore {
           kind: 'uninstall',
           ...(raw.builtinTombstone === true ? { builtinTombstone: true } : {}),
           ...(part !== undefined ? { privateStateStoragePart: part } : {}),
+          ...(detachedUninstall ? { trashId } : {}),
         },
       };
     }
@@ -990,9 +1004,10 @@ export class GhostInstallReceiptStore {
     return { state: 'invalid', reason: 'journal kind/backupDirName is invalid' };
   }
 
-  listPendingMutationIdsSync(): GhostPendingMutationListResult {
+  listPendingMutationIdsSync(observeDirectory?: (dir: string) => void): GhostPendingMutationListResult {
     let names: string[];
     try {
+      observeDirectory?.(this.rootDir());
       names = fs.readdirSync(this.rootDir());
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
@@ -1013,11 +1028,13 @@ export class GhostInstallReceiptStore {
     }
     try {
       const nsRoot = path.join(this.rootDir(), PLUGIN_NS_INSTALL_ROOT);
+      observeDirectory?.(nsRoot);
       if (this.assertPathParentSync(path.join(nsRoot, '.pending-scan'))) {
         for (const nsEntry of fs.readdirSync(nsRoot, { withFileTypes: true })) {
           if (!nsEntry.isDirectory() && !nsEntry.isSymbolicLink()) continue;
           const parent = path.join(nsRoot, nsEntry.name);
           if (!this.assertPathParentSync(path.join(parent, '.pending-scan'))) continue;
+          observeDirectory?.(parent);
           for (const name of fs.readdirSync(parent)) {
             if (!name.startsWith('.pending-') || !name.endsWith('.json')) continue;
             const ghostId = name.slice('.pending-'.length, -'.json'.length);
