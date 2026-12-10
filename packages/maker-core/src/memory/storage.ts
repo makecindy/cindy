@@ -269,6 +269,13 @@ export class MemoryStorage {
     return records;
   }
 
+  async readCoreMemory(): Promise<MemoryRecord | null> {
+    if (!this.nativeFileEdits) return null;
+    const record = await this.readRecord(INDEX_FILENAME);
+    if (!record?.body.trim() || record.body.includes(LEGACY_EMPTY_INDEX_MARKER)) return null;
+    return record;
+  }
+
   async read(filename: string, opts?: { allowSeparatorFallback?: boolean }): Promise<MemoryRecord> {
     this.assertSafeFilename(filename);
     const rec = await this.readRecord(filename);

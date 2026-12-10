@@ -253,14 +253,20 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
       scheduleRefresh(owner);
     },
     async list(botId: string, rawQuery?: unknown): Promise<BotMemorySummary[]> {
-      const { store } = await storeOf(botId);
+      const { store, owner } = await storeOf(botId);
       const query = typeof rawQuery === 'string' ? rawQuery.trim().slice(0, 200) : '';
       try {
+        const core = owner.scopeKey ? await store.readCoreMemory() : null;
+        const coreSummary = core ? toSummary(core) : null;
         if (!query) {
-          return (await store.list()).flatMap((record) => toSummary(record) ?? []).sort(byNewest);
+          const entries = (await store.list()).flatMap((record) => toSummary(record) ?? []);
+          if (coreSummary) entries.push(coreSummary);
+          return entries.sort(byNewest);
         }
-        const hits = await store.search(query, { limit: SEARCH_LIMIT, excludeTypes: ['digest'] });
         const entries: BotMemorySummary[] = [];
+        if (core && coreSummary && [core.frontmatter.title, core.frontmatter.description, core.body]
+          .some(value => value.toLowerCase().includes(query.toLowerCase()))) entries.push(coreSummary);
+        const hits = await store.search(query, { limit: SEARCH_LIMIT - entries.length, excludeTypes: ['digest'] });
         for (const hit of hits) {
           if (!isBotMemoryType(hit.type)) continue;
           const record = await store.read(hit.filename).catch((error: unknown) => {

@@ -1,11 +1,15 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   DEFAULT_MEMORY_CONFIG,
+  loadMemoryContext,
+  MakerMemoryManager,
   MemoryStorage,
+  type Logger,
   type MakerMemoryStore,
   type SearchHit,
 } from '@cindy/maker-core';
@@ -46,6 +50,7 @@ afterEach(async () => {
 function setup(options: { bot?: { canonicalSessionId: string | null; scopeKey?: string } | null } = {}) {
   const store = {
     list: () => storage.list(),
+    readCoreMemory: () => storage.readCoreMemory(),
     read: (filename: string) => storage.read(filename),
     write: (opts: Parameters<MemoryStorage['write']>[0]) => storage.write(opts),
     update: (...args: Parameters<MemoryStorage['update']>) => storage.update(...args),
@@ -92,6 +97,53 @@ describe('bot memory service', () => {
     const classic = setup();
     await classic.service.list('bot-1');
     expect(classic.getStore).toHaveBeenCalledWith('bot:bot-1');
+  });
+
+  it('shows saved V2 core-only memory that is loaded in a new session, without displaying the V1 derived index or an empty core', async () => {
+    const v2Workspace = path.join(dir, 'v2', 'workspace');
+    const emptyWorkspace = path.join(dir, 'empty', 'workspace');
+    const v2Dir = path.join(v2Workspace, '.cindy', 'memory');
+    const emptyDir = path.join(emptyWorkspace, '.cindy', 'memory');
+    await fs.mkdir(v2Dir, { recursive: true });
+    const core = '# Core memory\n- Synthetic preference: reply with violet-pineapple.';
+    await fs.writeFile(path.join(v2Dir, 'MEMORY.md'), core);
+    const logger: Logger = {
+      trace: () => {}, debug: () => {}, info: () => {}, warn: () => {}, error: () => {}, fatal: () => {}, child: () => logger,
+    };
+    for (const emptyCore of [null, '   \n', '_(empty — no memories saved yet for this workdir)_']) {
+      if (emptyCore !== null) await fs.writeFile(path.join(emptyDir, 'MEMORY.md'), emptyCore);
+      const manager = new MakerMemoryManager({
+        basePath: dir,
+        sqliteFactory: file => new Database(file),
+        agents: {},
+        logger,
+        initialEnabled: true,
+        resolveStorageDir: scope => scope === 'bot:classic' ? dir : scope === v2Workspace ? v2Dir : scope === emptyWorkspace ? emptyDir : null,
+      });
+      try {
+        const service = createBotMemoryService({
+          readBot: async botId => ({
+            canonicalSessionId: null,
+            ...(botId === 'classic' ? {} : { scopeKey: botId === 'v2' ? v2Workspace : emptyWorkspace }),
+          }),
+          getStore: scope => manager.getStore(scope),
+          requestRefresh: vi.fn(),
+        });
+        expect((await loadMemoryContext({ scopeKey: v2Workspace, manager })).index).toContain(core);
+        expect((await service.list('classic')).map(record => record.filename)).toEqual(['feedback_verify-before-claiming.md']);
+        expect(await service.list('empty')).toEqual([]);
+        expect(await service.list('v2')).toEqual([expect.objectContaining({
+          filename: 'MEMORY.md', title: 'Core memory', preview: 'Core memory Synthetic preference: reply with violet-pineapple.',
+        })]);
+        expect(await service.read('v2', 'MEMORY.md')).toMatchObject({ body: core });
+        expect(await service.list('v2', 'VIOLET-PINEAPPLE')).toEqual([expect.objectContaining({ filename: 'MEMORY.md' })]);
+        expect(await service.list('v2', 'unrelated')).toEqual([]);
+        expect(await service.list('empty')).toEqual([]);
+        expect(await fs.readFile(path.join(v2Dir, 'MEMORY.md'), 'utf8')).toBe(core);
+      } finally {
+        manager.dispose();
+      }
+    }
   });
 
   it('searches through the store and skips internal or vanished hits', async () => {
