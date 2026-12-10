@@ -859,6 +859,23 @@ it.each(['light', 'dark'])('keeps saved text and requests a phone update on old 
   expect(container.querySelector('[data-testid="mcp-webview"]')).toBeNull();
 });
 
+it('only accepts the WebView update notice from the bound native proxy and closes the card', async () => {
+  const close = vi.fn(async () => {});
+  state.prepare.mockResolvedValue({ ...nativeDocument, close });
+  await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="card" title="App" fallbackText="Saved text" />));
+  const notice = (key: string) => act(async () => state.props.onMessage({ nativeEvent: { data: JSON.stringify({
+    key, message: { jsonrpc: '2.0', method: 'ui/notifications/sandbox-webview-update-required' },
+  }) } }));
+  await notice('wrong-view-key');
+  expect(container.textContent).not.toContain('mcpApps.webViewUpdateRequired');
+  expect(close).not.toHaveBeenCalled();
+  await notice(state.prepare.mock.calls[0][1]);
+  expect(container.textContent).toContain('mcpApps.webViewUpdateRequired');
+  expect(container.textContent).toContain('Saved text');
+  expect(container.querySelector('[data-slot]')).toBeNull();
+  expect(close).toHaveBeenCalledOnce();
+});
+
 it('hosts four independently bound visible cards without sharing bridge keys', async () => {
   await act(async () => render(<>{Array.from({ length: 4 }, (_, index) =>
     <McpAppCard key={index} deviceId="device" sessionId="task" clientId={String(index)} title="App" />)}</>));

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { Folder, ChevronDown, MessageCircle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -19,6 +19,7 @@ import {
   type WorkerProjectContext,
   type WorkerWorktreeRequest,
 } from '../../../shared/orca-worker-project';
+import { EMPTY_WORKER_PROJECT_DRAFT, type WorkerProjectDraft } from './workerFormDraft';
 
 const basename = (value: string) =>
   value
@@ -34,17 +35,27 @@ export function useWorkerProjectSelection(
   open: boolean,
   leadSessionId: string | undefined,
   enabled: boolean,
-  options: { deviceId?: string; active?: boolean; windows?: boolean } = {},
+  options: {
+    deviceId?: string;
+    active?: boolean;
+    windows?: boolean;
+    draft?: { value: WorkerProjectDraft; onChange: Dispatch<SetStateAction<WorkerProjectDraft>> };
+  } = {},
 ) {
   const { deviceId, active = enabled, windows = false } = options;
   const owner = getDataOwnerGeneration();
   const baseScope = JSON.stringify([open, leadSessionId, deviceId, owner]);
   const scope = JSON.stringify([baseScope, active]);
-  const [target, setTarget] = useState<{ scope: string; directory?: string; dialogue?: true }>();
-  const dialogueSelected = target?.scope === scope && target.dialogue === true;
-  const directory = target?.scope === scope ? target.directory : undefined;
-  const [checked, setChecked] = useState(false);
-  const [sourceBranch, setSourceBranch] = useState('');
+  const latestSelectionScope = useRef(scope);
+  latestSelectionScope.current = scope;
+  const [localDraft, setLocalDraft] = useState(EMPTY_WORKER_PROJECT_DRAFT);
+  const draft = options.draft?.value ?? localDraft;
+  const setDraft = options.draft?.onChange ?? setLocalDraft;
+  const draftScope = useRef(scope);
+  const currentDraft = draftScope.current === scope ? draft : EMPTY_WORKER_PROJECT_DRAFT;
+  const { target, worktreeChecked: checked, sourceBranch } = currentDraft;
+  const dialogueSelected = !!target && 'dialogue' in target;
+  const directory = target && 'directory' in target ? target.directory : undefined;
   const [retry, setRetry] = useState(0);
   const baseSnapshot = useRef<{ scope: string; context: WorkerProjectContext } | undefined>(
     undefined,
@@ -64,12 +75,13 @@ export function useWorkerProjectSelection(
     return () => { rejection.active = false; };
   }, [rejection]);
   useEffect(() => {
-    setTarget(undefined);
-    setChecked(false);
-    setSourceBranch('');
+    if (draftScope.current !== scope) {
+      draftScope.current = scope;
+      setDraft(EMPTY_WORKER_PROJECT_DRAFT);
+    }
     setSnapshot(undefined);
     if (baseSnapshot.current?.scope !== baseScope || !open || (!deviceId && !active)) baseSnapshot.current = undefined;
-  }, [scope, baseScope, open, active, deviceId]);
+  }, [scope, baseScope, open, active, deviceId, setDraft]);
   useEffect(() => {
     if (deviceId && active && !enabled) baseSnapshot.current = undefined;
   }, [deviceId, active, enabled]);
@@ -143,11 +155,7 @@ export function useWorkerProjectSelection(
   const sameProject = !dialogueSelected && !!context && sameDir(context.selected.directory, context.inherited.directory);
   const explicitSelection = active && (directory !== undefined || checked || dialogueSelected);
   const failed = enabled && snapshot?.key === key && snapshot.failed;
-  const useDefault = () => {
-    setTarget({ scope });
-    setChecked(false);
-    setSourceBranch('');
-  };
+  const useDefault = () => setDraft(EMPTY_WORKER_PROJECT_DRAFT);
   const canWorktree =
     !dialogueSelected && !!context?.selected.exists &&
     !!context.selected.baseRepo &&
@@ -167,9 +175,9 @@ export function useWorkerProjectSelection(
     sameProject,
     canWorktree,
     checked,
-    setChecked,
+    setChecked: (worktreeChecked: boolean) => setDraft((current) => ({ ...current, worktreeChecked })),
     branch,
-    setSourceBranch,
+    setSourceBranch: (sourceBranch: string) => setDraft((current) => ({ ...current, sourceBranch })),
     failed,
     explicitSelection,
     scope,
@@ -193,12 +201,12 @@ export function useWorkerProjectSelection(
     ready: dialogueSelected || (!!context?.selected.exists && (!checked || (canWorktree && !!branch)))
       || (!!deviceId && failed === true && !explicitSelection),
     select: (value: string, source: FolderPickerSelectSource = 'project') => {
+      if (latestSelectionScope.current !== scope || !isDataOwnerGenerationCurrent(owner)) return;
       const current = context?.inherited.baseRepo ?? context?.recordedDirectory;
-      setTarget(source === 'dialogue'
-        ? { scope, dialogue: true }
-        : { scope, directory: source !== 'browse' && sameDir(value, current) ? undefined : value });
-      setChecked(false);
-      setSourceBranch('');
+      const target = source === 'dialogue'
+        ? { dialogue: true } as const
+        : source !== 'browse' && sameDir(value, current) ? undefined : { directory: value };
+      setDraft({ ...EMPTY_WORKER_PROJECT_DRAFT, target });
     },
     fields: (dialogueSelected ? { workerDialogue: true } : context
       ? {

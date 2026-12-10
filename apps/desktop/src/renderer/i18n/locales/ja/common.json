@@ -26974,6 +26974,7 @@
       "invalidKey": "API キーが無効です",
       "temporarilyUnavailable": "一時的に利用できません",
       "billingRecovery": "残高不足です。接続テストに成功すると再開します",
+      "quotaResetOn": "利用枠を使い切りました。{{time}} にリセットされます",
       "quotaResetTime": "利用枠を使い切りました。{{time}} にリセットされます",
       "weightHint": "比率で配分するとき、数値が大きいほど多くの新しいタスクを割り振ります。1–1000。",
       "sources": "使えるソース",
@@ -27062,7 +27063,9 @@
         "paygNote": "従量課金のため、サブスクリプションのクォータはありません",
         "unreadable": "クォータを読み取れません",
         "off": "使用していません",
-        "memberNote": "{{name}}：{{note}}"
+        "memberNote": "{{name}}：{{note}}",
+        "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsUnlimited": "{{left}}% · credits 無制限"
       },
       "recentTitle": "最近の選択",
       "recentEmpty": "ルートを使ったタスクはまだありません。",

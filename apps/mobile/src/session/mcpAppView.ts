@@ -15,7 +15,7 @@ export interface McpAppViewState {
   height: number;
   focus?: { top: number; bottom: number };
   filesUnavailable?: boolean;
-  error?: ReturnType<typeof mcpAppFailureKey> | 'mcpApps.mobileUpdateRequired' | 'mcpApps.pluginRevoked';
+  error?: ReturnType<typeof mcpAppFailureKey> | 'mcpApps.mobileUpdateRequired' | 'mcpApps.webViewUpdateRequired' | 'mcpApps.pluginRevoked';
 }
 type Invoke = (device: string, channel: string, args: unknown[], options?: { noResultCache?: boolean; preSend?: () => void }) => Promise<unknown>;
 
@@ -279,6 +279,10 @@ export class McpAppView {
     try {
       const envelope = JSON.parse(data) as { key?: string; message: AppRpc };
       if (envelope.key !== this.bridgeKey) return;
+      if (envelope.message.method === 'ui/notifications/sandbox-webview-update-required') {
+        this.fail(new Error('MCP_APP_WEBVIEW_UPDATE_REQUIRED'));
+        return;
+      }
       if (envelope.message.method === 'ui/notifications/cindy-mobile-focus') {
         if (this.closing) return;
         const rect = envelope.message.params;
@@ -301,6 +305,11 @@ export class McpAppView {
   fail(error: unknown): void {
     if (this.closing) return;
     if (/MCP_APP_FILES_LOCAL_ONLY/.test(String(error))) { this.localFilesUnavailable(); return; }
+    if (/MCP_APP_WEBVIEW_UPDATE_REQUIRED/.test(String(error))) {
+      this.update({ loading: false, ready: undefined, error: 'mcpApps.webViewUpdateRequired' });
+      void this.close();
+      return;
+    }
     this.update({ loading: false, ready: undefined, error: /MCP_APP_NATIVE_UPDATE_REQUIRED/.test(String(error))
       ? 'mcpApps.mobileUpdateRequired' : this.isPlugin && /MCP_PLUGIN_UNAVAILABLE|MCP_APP_SERVER_CHANGED|MCP_APP_VIEW_UNAVAILABLE/.test(String(error))
         ? 'mcpApps.pluginRevoked' : mcpAppFailureKey(error) });

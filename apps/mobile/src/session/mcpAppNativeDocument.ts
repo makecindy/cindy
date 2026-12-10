@@ -187,6 +187,17 @@ export const MCP_APP_STORAGE_BOOTSTRAP = `<!doctype html><meta charset="utf-8"><
 })().catch(()=>{});
 </script>`;
 
+function androidStorageSupportProbe(bridgeKey: string): string {
+  const key = JSON.stringify(bridgeKey).replace(/</g, '\\u003c');
+  return `<script>
+if (typeof indexedDB === 'undefined' || typeof indexedDB.databases !== 'function') {
+  window.ReactNativeWebView.postMessage(JSON.stringify({
+    key:${key},message:{jsonrpc:'2.0',method:'ui/notifications/sandbox-webview-update-required'}
+  }));
+}
+</script>`;
+}
+
 export async function prepareMcpAppNativeDocument(
   document: McpAppDocument,
   bridgeKey: string,
@@ -290,7 +301,10 @@ export async function prepareMcpAppNativeDocument(
     const resourceOrigin = new URL(resourceUrl).origin;
     const proxy = new File(directory, "1");
     proxy.create();
-    proxy.writeSync(mcpAppSandboxDocument(bridgeKey, resourceUrl));
+    const proxyHtml = mcpAppSandboxDocument(bridgeKey, resourceUrl);
+    proxy.writeSync(Platform.OS === 'android'
+      ? proxyHtml.replace('<body>', `<body>${androidStorageSupportProbe(bridgeKey)}`)
+      : proxyHtml);
     const csp = `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src ${resourceOrigin}; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`;
     started.push(proxyToken);
     const proxyUrl = await start(root, "proxy.html", proxyToken, csp, [
