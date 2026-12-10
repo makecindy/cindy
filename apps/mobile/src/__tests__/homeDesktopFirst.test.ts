@@ -16,6 +16,7 @@ import { isTaskSuggestionsSyncPending } from '@/session/useRemoteTaskSuggestions
 import { renderToStaticMarkup } from 'react-dom/server';
 import { HomeRemoteDeviceIcon } from '@/session/HomeRemoteDeviceIcon';
 import { lightColors } from '@/theme/tokens';
+import { createHomeHydrateRerunTracker } from '@/session/homeDeviceSync';
 
 vi.mock('react-native', () => ({
   View: ({ children, testID }: { children?: ReactNode; testID?: string }) =>
@@ -822,7 +823,7 @@ describe('mobile home desktop-first surface', () => {
     expect(source).toContain('isCurrentHomeSyncTarget(device.deviceId, expectedHomeSyncGeneration)');
     expect(source).toContain('homeHydrateInFlightByDeviceRef');
     expect(source).toContain('existing.homeSyncGeneration === expectedHomeSyncGeneration');
-    expect(source).toContain('if (options.trailingIfInFlight) existing.rerunRequested = true;');
+    expect(source).toContain('if (options.trailingIfInFlight) entry.rerunRequested = true;');
     expect(source).toContain('trailingIfInFlight: true');
     expect(source).toContain('captureDeviceSessionListMutationEpoch(');
     expect(source).toContain('isDeviceSessionListMutationEpochCurrent(');
@@ -893,7 +894,7 @@ describe('mobile home desktop-first surface', () => {
     expect(source).toContain('setScheduleIndex(new Map());');
 
     expect(source).toContain('const accountGenerationAtStart = accountGeneration;');
-    expect(source).toContain('hydrateDeviceSessions(item.device, accountGenerationAtStart)');
+    expect(source).toContain('hydrateDeviceSessions(item.device, accountGenerationAtStart, {');
     expect(source).toContain('homeAccountGenerationRef.current !== expectedAccountGeneration');
     expect(source).toContain('return { failure: null, offline: false, superseded: true };');
     expect(source).toContain('if (syncInFlightRef.current !== task) return;');
@@ -1174,15 +1175,88 @@ describe('Home list sync wiring', () => {
     expect(bindings.invoke).not.toHaveBeenCalled();
   });
 
+  it.each(['direct', 'timer', 'trailing', 'external', 'scope', 'account', 'roster', 'failure', 'exhausted'] as const)(
+    'handles a pending explicit Home refresh after a mutation (%s)', async (mode) => {
+      vi.useFakeTimers();
+      try {
+        const start = source.indexOf('const hydrateDeviceSessions = useCallback(');
+        const end = source.indexOf('const probeRevokedDeviceAccess', start);
+        const code = ts.transpileModule(source.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+        const device = { deviceId: 'mac' };
+        const success = { failure: null, offline: false, superseded: false, sessionIds: ['fresh'] };
+        const again = { failure: null, offline: false, superseded: true, needsRerun: true };
+        const failure = { failure: { deviceId: 'mac', error: 'offline' }, offline: true, superseded: false };
+        let finish!: (result: typeof again | typeof success) => void;
+        const first = new Promise<typeof again | typeof success>((resolve) => { finish = resolve; });
+        const hydrateDeviceSessionsOnce = vi.fn().mockReturnValueOnce(first)
+          .mockResolvedValueOnce(mode === 'failure' ? failure : mode === 'exhausted' ? again : success)
+          .mockResolvedValue(mode === 'exhausted' ? again : success);
+        const homeSyncGenerationByDeviceRef = { current: new Map([['mac', 1]]) };
+        const rosterVersionRef = { current: 4 };
+        const homeAccountGenerationRef = { current: 9 };
+        const refreshDeviceScheduleIndex = vi.fn();
+        const scheduleIndexDeferRegistryRef = { current: { schedule: vi.fn() } };
+        const bindings = {
+          useCallback: (fn: unknown) => fn, accountGeneration: 9,
+          homeAccountGenerationRef, rosterVersionRef,
+          homeListFilterRef: { current: 'active' }, requestedListFilter: 'active',
+          homeSyncGenerationByDeviceRef,
+          isCurrentHomeSyncTarget: (id: string, generation: number) => homeSyncGenerationByDeviceRef.current.get(id) === generation,
+          homeHydrateRerunTrackerRef: { current: createHomeHydrateRerunTracker([600, 1500]) },
+          homeHydrateInFlightByDeviceRef: { current: new Map() }, hydrateDeviceSessionsRef: { current: null },
+          homeListFreshnessRef: { current: { invalidate: vi.fn() } }, syncInFlightRef: { current: null },
+          hydrateDeviceSessionsOnce, updateDeviceConnectionState: vi.fn(),
+          refreshDeviceScheduleIndex, markHomeScheduleIndexDirty: vi.fn(), scheduleIndexDeferRegistryRef,
+          remoteSessionStore: { getSessions: () => [{ id: 'fresh', deviceLinkDeviceId: 'mac' }, { id: 'other', deviceLinkDeviceId: 'other' }] },
+        };
+        const hydrate = new Function(...Object.keys(bindings), code + '; return hydrateDeviceSessions;')(...Object.values(bindings));
+        void hydrate(device);
+        void hydrate(device, 9, { explicitScheduleRefreshRosterVersion: 4 });
+        if (mode === 'trailing') void hydrate(device, 9, { trailingIfInFlight: true });
+        expect(hydrateDeviceSessionsOnce).toHaveBeenCalledTimes(1);
+        finish(mode === 'direct' ? success : again);
+        await vi.advanceTimersByTimeAsync(0);
+        if (mode !== 'direct' && mode !== 'trailing') expect(refreshDeviceScheduleIndex).not.toHaveBeenCalled();
+        if (mode === 'external') void hydrate(device);
+        if (mode === 'scope') homeSyncGenerationByDeviceRef.current.set('mac', 2);
+        if (mode === 'account') homeAccountGenerationRef.current = 10;
+        if (mode === 'roster') rosterVersionRef.current = 5;
+        await vi.advanceTimersByTimeAsync(2200);
+        if (mode === 'scope' || mode === 'account' || mode === 'exhausted' || mode === 'failure') {
+          expect(refreshDeviceScheduleIndex).not.toHaveBeenCalled();
+          expect(hydrateDeviceSessionsOnce).toHaveBeenCalledTimes(mode === 'exhausted' ? 3 : mode === 'failure' ? 2 : 1);
+          if (mode === 'failure') {
+            await hydrate(device);
+            expect(refreshDeviceScheduleIndex).not.toHaveBeenCalled();
+            expect(scheduleIndexDeferRegistryRef.current.schedule).toHaveBeenCalledTimes(1);
+          }
+        } else if (mode === 'roster') {
+          expect(refreshDeviceScheduleIndex).not.toHaveBeenCalled();
+          expect(scheduleIndexDeferRegistryRef.current.schedule).toHaveBeenCalledTimes(1);
+        } else {
+          expect(refreshDeviceScheduleIndex).toHaveBeenCalledExactlyOnceWith('mac', ['fresh'], {
+            accountGeneration: 9, homeSyncGeneration: 1, explicitRefresh: true,
+          });
+          expect(hydrateDeviceSessionsOnce).toHaveBeenCalledTimes(mode === 'direct' ? 1 : 2);
+          expect(scheduleIndexDeferRegistryRef.current.schedule).not.toHaveBeenCalled();
+          await hydrate(device);
+          expect(refreshDeviceScheduleIndex).toHaveBeenCalledTimes(1);
+          expect(scheduleIndexDeferRegistryRef.current.schedule).toHaveBeenCalledTimes(1);
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('keeps automation badge refreshes pending until one is applied', () => {
     const refresh = source.slice(source.indexOf('const refreshDeviceScheduleIndex = useCallback('), source.indexOf('const hydrateDeviceSessionsOnce = useCallback('));
     expect(refresh.indexOf('const pendingSeq = markHomeScheduleIndexDirty(deviceId);'))
       .toBeLessThan(refresh.indexOf("if (!screenFocusedRef.current || AppState.currentState !== 'active') return;"));
     const apply = refresh.slice(refresh.indexOf('setScheduleIndex((current) => replaceSessionScheduleIndexEntries('));
     expect(apply).toMatch(/if \(homeScheduleIndexDirtyRef\.current\.get\(deviceId\) === pendingSeq\) \{\s*homeScheduleIndexDirtyRef\.current\.delete\(deviceId\);/);
-    const hydrate = source.slice(source.indexOf('const hydrateDeviceSessionsOnce = useCallback('), source.indexOf('const hydrateDeviceSessions = useCallback('));
-    expect(hydrate.indexOf('markHomeScheduleIndexDirty(device.deviceId);'))
-      .toBeLessThan(hydrate.indexOf('scheduleIndexDeferRegistryRef.current.schedule(device.deviceId'));
+    const hydrate = source.slice(source.indexOf('const hydrateDeviceSessionsOnce = useCallback('), source.indexOf('const probeRevokedDeviceAccess'));
+    expect(hydrate).toMatch(/markHomeScheduleIndexDirty\(deviceId\);\s*scheduleIndexDeferRegistryRef\.current\.schedule\(deviceId/);
     expect(hydrate).toMatch(/nextSessions\.length >= LIST_LIMIT\s*\? remoteSessionStore\.captureDeviceSessionListMembershipEpoch\(device\.deviceId\)/);
     expect(refresh).toContain('run: (task) => homeDeviceSyncLimiterRef.current.run(task)');
     expect(refresh).toContain('explicitRefresh: options?.explicitRefresh');
@@ -1190,8 +1264,7 @@ describe('Home list sync wiring', () => {
     expect(pullRefresh).toMatch(/validatedHomeCollectionsRef\.current = \{ key: '', at: new Map\(\) \};\s*setHomeCollectionsRefreshNonce\(\(nonce\) => nonce \+ 1\);\s*const completion = loadHome\(\{ visible: true, explicitScheduleRefresh: true \}\)/);
     const load = source.slice(source.indexOf('const loadHome = useCallback('), source.indexOf('const homeRoster = teammatesSectionContext.shared;'));
     expect(load).toContain('explicitScheduleRefresh: options.explicitScheduleRefresh || syncQueuedRef.current?.explicitScheduleRefresh');
-    expect(load).toMatch(/const result = await hydrateDeviceSessions\(item.device, accountGenerationAtStart\);\s*if \(options.explicitScheduleRefresh/);
-    expect(load).toMatch(/refreshDeviceScheduleIndex\(deviceId, sessionIds, \{[^}]*explicitRefresh: true/);
+    expect(load).toMatch(/hydrateDeviceSessions\(item\.device, accountGenerationAtStart, \{\s*explicitScheduleRefreshRosterVersion: options\.explicitScheduleRefresh \? rosterVersionAtStart : undefined/);
   });
 
   it('marks a device stale whenever its list asks for a reseed, even while Home is covered', () => {

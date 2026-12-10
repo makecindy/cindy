@@ -546,20 +546,28 @@ type HydrateDeviceSessionsResult = {
   needsRerun?: boolean;
   offline: boolean;
   superseded: boolean;
+  sessionIds?: readonly string[];
+};
+
+type HydrateDeviceSessionsOptions = {
+  trailingIfInFlight?: boolean;
+  mutationRerun?: boolean;
+  explicitScheduleRefreshRosterVersion?: number;
 };
 
 type HomeHydrateInFlightEntry = {
   accountGeneration: number;
   device: DeviceView;
   homeSyncGeneration: number;
-  promise: Promise<HydrateDeviceSessionsResult>;
+  promise: Promise<HydrateDeviceSessionsResult> | null;
   rerunRequested: boolean;
+  explicitScheduleRefreshRosterVersion?: number;
 };
 
 type HydrateDeviceSessions = (
   device: DeviceView,
   expectedAccountGeneration?: number,
-  options?: { trailingIfInFlight?: boolean; mutationRerun?: boolean },
+  options?: HydrateDeviceSessionsOptions,
 ) => Promise<HydrateDeviceSessionsResult>;
 
 class HomeSyncScopeSupersededError extends Error {
@@ -1093,6 +1101,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const advanceHomeSyncGeneration = useCallback((deviceId: string) => {
     const next = (homeSyncGenerationByDeviceRef.current.get(deviceId) ?? 0) + 1;
     homeSyncGenerationByDeviceRef.current.set(deviceId, next);
+    homeHydrateInFlightByDeviceRef.current.delete(deviceId);
+    homeHydrateRerunTrackerRef.current.cancel(deviceId);
     offlineReplayReadyDevicesRef.current.delete(deviceId);
     return next;
   }, []);
@@ -1109,7 +1119,6 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
 
     for (const deviceId of diff.release) {
       advanceHomeSyncGeneration(deviceId);
-      homeHydrateRerunTrackerRef.current.cancel(deviceId);
       homeListFreshnessRef.current.invalidate(deviceId);
       releaseHomeListOwner(deviceId);
     }
@@ -1474,20 +1483,6 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           );
         }
       });
-      markHomeScheduleIndexDirty(device.deviceId);
-      scheduleIndexDeferRegistryRef.current.schedule(device.deviceId, () => {
-        void (async () => {
-          while (syncInFlightRef.current) await syncInFlightRef.current;
-          if (
-            homeAccountGenerationRef.current !== expectedAccountGeneration
-            || !isCurrentHomeSyncTarget(device.deviceId, expectedHomeSyncGeneration)
-          ) return;
-          refreshDeviceScheduleIndex(device.deviceId, nextSessions.map((session) => session.id), {
-            accountGeneration: expectedAccountGeneration,
-            homeSyncGeneration: expectedHomeSyncGeneration,
-          });
-        })();
-      });
       homeListFreshnessRef.current.markFresh(
         device.deviceId,
         freshnessToken,
@@ -1506,7 +1501,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         expectedHomeSyncGeneration,
       );
       scheduleHomeListSnapshotPersist(homeCacheUserId, () => remoteSessionStore.getSessions());
-      return { failure: null, offline: false, superseded: false };
+      return { failure: null, offline: false, superseded: false, sessionIds: nextSessions.map((session) => session.id) };
     } catch (err) {
       if (
         err instanceof HomeSyncScopeSupersededError
@@ -1525,96 +1520,102 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         superseded: false,
       };
     }
-  }, 'foreground'), [HOME_LIST_SUBSCRIPTION_OWNER, homeCacheUserId, invoke, isCurrentHomeSyncTarget, markDeviceOffline, markHomeScheduleIndexDirty, refreshDeviceScheduleIndex, requestedListFilter, subscribe, triggerOfflineInboxReplayForDevice, updateDeviceConnectionState]);
+  }, 'foreground'), [HOME_LIST_SUBSCRIPTION_OWNER, homeCacheUserId, invoke, isCurrentHomeSyncTarget, markDeviceOffline, requestedListFilter, subscribe, triggerOfflineInboxReplayForDevice, updateDeviceConnectionState]);
 
   const hydrateDeviceSessions = useCallback((
     device: DeviceView,
     expectedAccountGeneration = accountGeneration,
-    options: { trailingIfInFlight?: boolean; mutationRerun?: boolean } = {},
+    options: HydrateDeviceSessionsOptions = {},
   ): Promise<HydrateDeviceSessionsResult> => {
-    const expectedHomeSyncGeneration = homeSyncGenerationByDeviceRef.current.get(device.deviceId);
+    const { deviceId } = device;
+    const expectedHomeSyncGeneration = homeSyncGenerationByDeviceRef.current.get(deviceId);
     if (
       expectedHomeSyncGeneration === undefined
       || homeListFilterRef.current !== requestedListFilter
       || homeAccountGenerationRef.current !== expectedAccountGeneration
-      || !isCurrentHomeSyncTarget(device.deviceId, expectedHomeSyncGeneration)
+      || !isCurrentHomeSyncTarget(deviceId, expectedHomeSyncGeneration)
     ) {
       return Promise.resolve({ failure: null, offline: false, superseded: true });
     }
 
-    if (!options.mutationRerun) {
-      homeHydrateRerunTrackerRef.current.onExternalStart(device.deviceId);
-    }
+    const entries = homeHydrateInFlightByDeviceRef.current;
+    const tracker = homeHydrateRerunTrackerRef.current;
+    if (!options.mutationRerun) tracker.onExternalStart(deviceId);
 
-    const existing = homeHydrateInFlightByDeviceRef.current.get(device.deviceId);
-    if (
-      existing
+    const existing = entries.get(deviceId);
+    const entry: HomeHydrateInFlightEntry = existing
       && existing.accountGeneration === expectedAccountGeneration
       && existing.homeSyncGeneration === expectedHomeSyncGeneration
-    ) {
-      existing.device = device;
-      if (options.trailingIfInFlight) existing.rerunRequested = true;
-      return existing.promise;
+      ? existing
+      : { accountGeneration: expectedAccountGeneration, device, homeSyncGeneration: expectedHomeSyncGeneration, promise: null, rerunRequested: false };
+    entry.device = device;
+    if (options.explicitScheduleRefreshRosterVersion === rosterVersionRef.current) {
+      entry.explicitScheduleRefreshRosterVersion = options.explicitScheduleRefreshRosterVersion;
+    }
+    if (entry.promise) {
+      if (options.trailingIfInFlight) entry.rerunRequested = true;
+      return entry.promise;
     }
 
     updateDeviceConnectionState(device.deviceId, 'syncing');
-    const promise = hydrateDeviceSessionsOnce(
-      device,
-      expectedAccountGeneration,
-      expectedHomeSyncGeneration,
-    );
-    const entry: HomeHydrateInFlightEntry = {
-      accountGeneration: expectedAccountGeneration,
-      device,
-      homeSyncGeneration: expectedHomeSyncGeneration,
-      promise,
-      rerunRequested: false,
-    };
-    homeHydrateInFlightByDeviceRef.current.set(device.deviceId, entry);
-    const settle = (needsRerun: boolean) => {
-      if (homeHydrateInFlightByDeviceRef.current.get(device.deviceId) !== entry) return;
-      homeHydrateInFlightByDeviceRef.current.delete(device.deviceId);
-      if (
-        !needsRerun
-        && !entry.rerunRequested
-      ) {
-        homeHydrateRerunTrackerRef.current.onSettled(device.deviceId);
+    const promise = hydrateDeviceSessionsOnce(device, expectedAccountGeneration, expectedHomeSyncGeneration);
+    entry.promise = promise;
+    entries.set(deviceId, entry);
+    const isCurrent = () => homeAccountGenerationRef.current === expectedAccountGeneration
+      && isCurrentHomeSyncTarget(deviceId, expectedHomeSyncGeneration);
+    const settle = (result?: HydrateDeviceSessionsResult) => {
+      if (entries.get(deviceId) !== entry) return;
+      if (!isCurrent()) {
+        entries.delete(deviceId);
+        tracker.cancel(deviceId);
         return;
       }
-      if (
-        homeAccountGenerationRef.current !== entry.accountGeneration
-        || !isCurrentHomeSyncTarget(device.deviceId, entry.homeSyncGeneration)
-      ) {
-        homeHydrateRerunTrackerRef.current.cancel(device.deviceId);
-        return;
+      entry.promise = null;
+      const explicitRefresh = entry.explicitScheduleRefreshRosterVersion === rosterVersionRef.current;
+      if (!result?.needsRerun) entry.explicitScheduleRefreshRosterVersion = undefined;
+      if (result?.sessionIds) {
+        const { sessionIds } = result;
+        const scope = { accountGeneration: expectedAccountGeneration, homeSyncGeneration: expectedHomeSyncGeneration };
+        if (explicitRefresh) {
+          const currentSessionIds = remoteSessionStore.getSessions()
+            .filter((session) => session.deviceLinkDeviceId === deviceId)
+            .map((session) => session.id);
+          refreshDeviceScheduleIndex(deviceId, currentSessionIds, { ...scope, explicitRefresh: true });
+        } else {
+          markHomeScheduleIndexDirty(deviceId);
+          scheduleIndexDeferRegistryRef.current.schedule(deviceId, () => {
+            void (async () => {
+              while (syncInFlightRef.current) await syncInFlightRef.current;
+              if (isCurrent()) refreshDeviceScheduleIndex(deviceId, sessionIds, scope);
+            })();
+          });
+        }
       }
       if (entry.rerunRequested) {
-        void hydrateDeviceSessionsRef.current(entry.device, entry.accountGeneration);
+        entry.rerunRequested = false;
+        void hydrateDeviceSessionsRef.current(entry.device, expectedAccountGeneration);
         return;
       }
-      const scheduled = homeHydrateRerunTrackerRef.current.scheduleMutationRerun(
-        device.deviceId,
-        () => {
-          if (
-            homeAccountGenerationRef.current !== entry.accountGeneration
-            || !isCurrentHomeSyncTarget(device.deviceId, entry.homeSyncGeneration)
-          ) return;
-          void hydrateDeviceSessionsRef.current(entry.device, entry.accountGeneration, {
-            mutationRerun: true,
-          });
-        },
-      );
-      if (!scheduled) {
-        homeListFreshnessRef.current.invalidate(device.deviceId);
-        updateDeviceConnectionState(device.deviceId, 'idle');
+      if (result?.needsRerun) {
+        const scheduled = tracker.scheduleMutationRerun(deviceId, () => {
+          if (entries.get(deviceId) !== entry) return;
+          if (!isCurrent()) {
+            entries.delete(deviceId);
+            tracker.cancel(deviceId);
+            return;
+          }
+          void hydrateDeviceSessionsRef.current(entry.device, expectedAccountGeneration, { mutationRerun: true });
+        });
+        if (scheduled) return;
+        homeListFreshnessRef.current.invalidate(deviceId);
+        updateDeviceConnectionState(deviceId, 'idle');
       }
+      entries.delete(deviceId);
+      tracker.onSettled(deviceId);
     };
-    void promise.then(
-      (result) => settle(result.needsRerun === true),
-      () => settle(false),
-    );
+    void promise.then(settle, () => settle());
     return promise;
-  }, [accountGeneration, hydrateDeviceSessionsOnce, isCurrentHomeSyncTarget, requestedListFilter, updateDeviceConnectionState]);
+  }, [accountGeneration, hydrateDeviceSessionsOnce, isCurrentHomeSyncTarget, markHomeScheduleIndexDirty, refreshDeviceScheduleIndex, requestedListFilter, updateDeviceConnectionState]);
   hydrateDeviceSessionsRef.current = hydrateDeviceSessions;
 
   const probeRevokedDeviceAccess = useCallback(async (
@@ -1772,19 +1773,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       const offlineDeviceIds = new Set<string>();
       const hydrateResults = await runHomeDeviceSyncBatch(syncRows, async (item) => {
         const deviceId = item.device.deviceId;
-        const homeSyncGeneration = homeSyncGenerationByDeviceRef.current.get(deviceId);
-        const result = await hydrateDeviceSessions(item.device, accountGenerationAtStart);
-        if (options.explicitScheduleRefresh && !result.superseded && !result.failure && !result.offline
-          && homeSyncGeneration !== undefined && rosterVersionRef.current === rosterVersionAtStart) {
-          const sessionIds = remoteSessionStore.getSessions()
-            .filter((session) => session.deviceLinkDeviceId === deviceId)
-            .map((session) => session.id);
-          refreshDeviceScheduleIndex(deviceId, sessionIds, {
-            accountGeneration: accountGenerationAtStart,
-            homeSyncGeneration,
-            explicitRefresh: true,
-          });
-        }
+        const result = await hydrateDeviceSessions(item.device, accountGenerationAtStart, {
+          explicitScheduleRefreshRosterVersion: options.explicitScheduleRefresh ? rosterVersionAtStart : undefined,
+        });
         return { deviceId, result };
       }, HOME_DEVICE_HYDRATE_CONCURRENCY);
       for (const { deviceId, result } of hydrateResults) {
@@ -1860,7 +1851,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       if (visible && homeAccountGenerationRef.current === accountGenerationAtStart) setRefreshing(false);
     });
   }, [HOME_LIST_SUBSCRIPTION_OWNER, accountGeneration, armDirectoryBudget, clearDirectoryBudget, readDeviceList, deviceIdentityCacheReady,
-    homeCacheUserId, hydrateDeviceSessions, reconcileDeviceViews, reconcileHomeDeviceSyncScope, refreshDeviceScheduleIndex,
+    homeCacheUserId, hydrateDeviceSessions, reconcileDeviceViews, reconcileHomeDeviceSyncScope,
     revokedDevices, softInvalidateDeviceMirror]);
   const [homeCollectionsRefreshNonce, setHomeCollectionsRefreshNonce] = useState(0);
   const validatedHomeCollectionsRef = useRef<{ key: string; at: Map<string, number> }>({

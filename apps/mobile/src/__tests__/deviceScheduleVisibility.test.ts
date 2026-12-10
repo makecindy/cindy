@@ -73,7 +73,8 @@ it.each(['blur', 'background'] as const)('reloads a cancelled first index after 
   expect(list).toHaveBeenCalledTimes(1);
 });
 
-it.each([false, true])('consumes pull-refresh intent only in the current list scope (superseded=%s)', async (superseded) => {
+it.each(['current', 'scope changed', 'mutation reseed'] as const)('consumes pull-refresh intent only on a current list result (%s)', async (mode) => {
+  const superseded = mode === 'scope changed';
   vi.useFakeTimers();
   let queued: Promise<unknown> | undefined;
   try {
@@ -86,6 +87,9 @@ it.each([false, true])('consumes pull-refresh intent only in the current list sc
     let finishList!: (rows: unknown[]) => void;
     const list = new Promise<unknown[]>(resolve => { finishList = resolve; });
     const invoke = vi.fn().mockReturnValueOnce(list).mockResolvedValue([]);
+    let mutationEpoch = 0;
+    let reseed: () => void = () => {};
+    const requestReseed = vi.fn(() => reseed());
     const setScheduleIndex = vi.fn();
     const loads: ReturnType<typeof loadSharedSessionScheduleIndex>[] = [];
     const bindings = {
@@ -103,8 +107,9 @@ it.each([false, true])('consumes pull-refresh intent only in the current list sc
       subscribe: async () => undefined, isCurrentSessionScheduleIndex,
       readTeammateTasks: ({ sessions }: { sessions: unknown[] }) => sessions,
       remoteSessionStore: {
-        captureDeviceSessionListMutationEpoch: () => 0, isDeviceSessionListMutationEpochCurrent: () => true,
-        getHomeSessions: () => [], setDeviceSessions: vi.fn(),
+        captureDeviceSessionListMutationEpoch: () => mutationEpoch,
+        isDeviceSessionListMutationEpochCurrent: (_deviceId: string, epoch: number) => epoch === mutationEpoch,
+        getHomeSessions: () => [], setDeviceSessions: vi.fn(), requestReseed,
       },
       remoteScheduleEventStore: { clearDeviceMirrorInvalidation: vi.fn() },
       invalidateOfflineScheduleIndexFailureFor: vi.fn(), setLoading: vi.fn(), setError: vi.fn(),
@@ -117,17 +122,21 @@ it.each([false, true])('consumes pull-refresh intent only in the current list sc
     expect(syncEnd).toBeGreaterThan(syncStart);
     const body = screenText.slice(syncStart, syncEnd);
     const { loadSessions, refreshSessions } = new Function(...Object.keys(bindings), ts.transpile(`${body}\nreturn { loadSessions, refreshSessions };`))(...Object.values(bindings));
+    reseed = () => { void loadSessions(); };
     const refreshed = refreshSessions();
     await Promise.resolve();
     expect(invoke).toHaveBeenCalledTimes(1);
-    void loadSessions();
+    if (mode === 'current') void loadSessions();
     noteScheduleEventInIndexCache(deviceId, { invalidate: true, sessionId: 'task', scheduleListChanged: false });
     queued = loadSharedSessionScheduleIndex(deviceId, maker, undefined, { includeHistory: true });
     void queued.catch(() => undefined);
     expect(listSides).toHaveBeenCalledTimes(1);
     if (superseded) listQueryScopeRef.current = { ...listQueryScope, filter: 'archived' };
+    if (mode === 'mutation reseed') mutationEpoch += 1;
     finishList([]);
     await refreshed;
+    expect(requestReseed).toHaveBeenCalledTimes(mode === 'mutation reseed' ? 1 : 0);
+    if (mode === 'mutation reseed') expect(invoke).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(0);
     expect(listSides).toHaveBeenCalledTimes(superseded ? 1 : 2);
     if (superseded) expect(setScheduleIndex).not.toHaveBeenCalled();
