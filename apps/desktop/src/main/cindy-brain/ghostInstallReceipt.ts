@@ -1,10 +1,12 @@
+import { acquireApprovalLockSync, withApprovalLock } from './ghostApprovalLock.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  readBoundedFileNoFollow,
+  readBoundedFileNoFollowWithStat,
   readBoundedFileNoFollowSync,
   readBoundedFileNoFollowSyncWithStat,
+  type BoundedFileRead,
 } from '../utils/readBoundedFile.js';
 import { isValidPluginNamespace, isValidPluginResourceId } from '@cindy/plugin-protocol';
 import { validSimulatorMigration } from '../../shared/simulatorIdentityMigration.js';
@@ -33,6 +35,7 @@ import {
   isGhostRuntimeControlPoint,
   ghostManifestToAuthorFormat,
   isValidGhostId,
+  isGhostInstallApprovalToken,
   validateGhostManifestLocaleResource,
   validateNormalizedGhostManifest,
   type GhostManifest,
@@ -226,13 +229,21 @@ export interface GhostInstallReceipt {
 export type GhostInstallReceiptReadResult =
   | { state: 'approved'; receipt: GhostInstallReceipt }
   | { state: 'legacy-unapproved' }
-  | { state: 'invalid'; reason: string };
+  | { state: 'invalid'; reason: string; fingerprint?: string };
 
 export type GhostInstallReceiptRecoveryReadResult =
   | { state: 'approved'; receipt: GhostInstallReceipt }
   | { state: 'missing' }
-  | { state: 'invalid'; reason: string }
+  | Extract<GhostInstallReceiptReadResult, { state: 'invalid' }>
   | { state: 'unreadable'; reason: string };
+
+export function matchesUninstallApproval(
+  current: GhostInstallReceiptRecoveryReadResult, approval?: string, fingerprint?: string, allowMissing = true,
+): boolean {
+  if (current.state === 'missing') return allowMissing;
+  if (current.state === 'approved') return approval === 'approved:' + current.receipt.revision;
+  return current.state === 'invalid' && approval === 'invalid' && fingerprint !== undefined && current.fingerprint === fingerprint;
+}
 
 export interface GhostLegacyMigrationLedger {
   version: 1;
@@ -261,7 +272,11 @@ export type GhostPendingMutation =
       sourceStateArchiveId?: string;
       simulatorPreviousRelId?: string;
     }
-  | { kind: 'uninstall'; builtinTombstone?: boolean; privateStateStoragePart?: string; trashId?: string };
+  | { kind: 'uninstall'; builtinTombstone?: boolean; privateStateStoragePart?: string; trashId?: string; approval?: string; approvalFingerprint?: string };
+
+function validUninstallApprovalFingerprint(approval: unknown, fingerprint: unknown): fingerprint is string {
+  return approval === 'invalid' && typeof fingerprint === 'string' && /^[a-f0-9]{64}$/.test(fingerprint);
+}
 
 function validUninstallStoragePart(id: string, value: unknown): value is string {
   const target = parsePluginInstallRelId(id);
@@ -324,16 +339,16 @@ export class GhostInstallReceiptStore {
   }
 
   read(id: string, observeFile?: (file: string, stat: fs.BigIntStats) => void): GhostInstallReceiptReadResult {
-    const result = this.readForRecovery(id, observeFile);
+    const result = this.readForRecovery(id, observeFile, true);
     if (result.state === 'approved') return result;
     if (result.state === 'missing') return { state: 'legacy-unapproved' };
-    return { state: 'invalid', reason: result.reason };
+    return result.state === 'invalid' ? result : { state: 'invalid', reason: result.reason };
   }
 
   async readAsync(id: string): Promise<GhostInstallReceiptReadResult> {
     const root = this.rootDir();
     const receiptPath = this.receiptPath(id, root);
-    let bytes: Buffer | null;
+    let read: BoundedFileRead | null;
     let cacheKey: string | undefined;
     try {
       let parent = root;
@@ -345,21 +360,22 @@ export class GhostInstallReceiptStore {
       }
       const realRoot = await fs.promises.realpath(root);
       cacheKey = `${realRoot}\0${id}`;
-      bytes = await readBoundedFileNoFollow(receiptPath, MAX_RECEIPT_BYTES, {
+      read = await readBoundedFileNoFollowWithStat(receiptPath, MAX_RECEIPT_BYTES, {
         nonBlocking: true,
         containWithin: realRoot,
       });
+      return this.parseReceiptRead(id, receiptPath, read, cacheKey);
     } catch (error) {
       if (cacheKey) evictParsedReceipt(cacheKey);
       return (error as NodeJS.ErrnoException).code === 'ENOENT'
         ? { state: 'legacy-unapproved' }
         : { state: 'invalid', reason: error instanceof Error ? error.message : String(error) };
     }
-    return this.parseReceiptBytes(id, bytes, cacheKey);
   }
 
   captureLegacyFirstPartyEligibilitySync(id: string, expectedRevision: string): void {
     const identity = parsePluginInstallRelId(id);
+    using lock = acquireApprovalLockSync(this.rootDir(), id);
     const read = this.readForRecovery(id);
     if (!identity || identity.namespace !== null || read.state !== 'approved' ||
         read.receipt.revision !== expectedRevision || hasDeliveryNamespace(read.receipt)) {
@@ -388,15 +404,25 @@ export class GhostInstallReceiptStore {
   readForRecovery(
     id: string,
     observeFile?: (file: string, stat: fs.BigIntStats) => void,
+    fingerprintInvalid = false,
   ): GhostInstallReceiptRecoveryReadResult {
     const root = this.rootDir();
     const receiptPath = this.receiptPath(id, root);
     let cacheKey: string | undefined;
+    let sawFile = false;
     const useScratch = !syncReceiptScratchInUse;
     if (useScratch) syncReceiptScratchInUse = true;
     try {
       if (!this.assertPathParentSync(receiptPath, false, root)) {
         return { state: 'missing' };
+      }
+      if (fingerprintInvalid) {
+        const kind = classifyCleanupEntrySync(receiptPath);
+        if (kind === 'missing') return { state: 'missing' };
+        if (kind !== 'file') {
+          return { state: 'unreadable', reason: 'receipt path is not a regular file' };
+        }
+        sawFile = true;
       }
       const realRoot = fs.realpathSync(root);
       cacheKey = `${realRoot}\0${id}`;
@@ -404,12 +430,22 @@ export class GhostInstallReceiptStore {
         containWithin: realRoot,
         ...(useScratch ? { acquireBuffer: acquireSyncReceiptScratchBuffer } : {}),
       });
-      if (read) observeFile?.(receiptPath, read.stat);
-      return this.parseReceiptBytes(id, read?.bytes ?? null, cacheKey);
+      if (!read) {
+        if (fingerprintInvalid && classifyCleanupEntrySync(receiptPath) !== 'file') {
+          return { state: 'unreadable', reason: 'receipt path is not a regular file' };
+        }
+        return this.parseReceiptBytes(id, null, cacheKey);
+      }
+      observeFile?.(receiptPath, read.stat);
+      return fingerprintInvalid
+        ? this.parseReceiptRead(id, receiptPath, read, cacheKey)
+        : this.parseReceiptBytes(id, read.bytes, cacheKey);
     } catch (error) {
       if (cacheKey) evictParsedReceipt(cacheKey);
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        return { state: 'missing' };
+        return sawFile
+          ? { state: 'unreadable', reason: 'receipt changed while reading' }
+          : { state: 'missing' };
       }
       return {
         state: 'unreadable',
@@ -418,6 +454,16 @@ export class GhostInstallReceiptStore {
     } finally {
       if (useScratch) syncReceiptScratchInUse = false;
     }
+  }
+
+  private parseReceiptRead(id: string, file: string, read: BoundedFileRead | null, cacheKey?: string) {
+    const parsed = this.parseReceiptBytes(id, read?.bytes ?? null, cacheKey);
+    if (parsed.state !== 'invalid' || !read) return parsed;
+    const stat = fs.lstatSync(file, { bigint: true });
+    const { dev, ino, size, mtimeNs, ctimeNs } = read.stat;
+    if (!stat.isFile() || !dev || !ino || stat.dev !== dev || stat.ino !== ino || stat.size !== size ||
+        stat.mtimeNs !== mtimeNs || stat.ctimeNs !== ctimeNs) return parsed;
+    return { ...parsed, fingerprint: crypto.createHash('sha256').update([dev, ino, size, ''].join(':')).update(read.bytes).digest('hex') };
   }
 
   private parseReceiptBytes(
@@ -479,17 +525,6 @@ export class GhostInstallReceiptStore {
     options.assertCurrent?.();
     fs.mkdirSync(root, { recursive: true });
     this.assertPathParentSync(receiptFile, true);
-    if (validated.receipt.enabled || options.requireSkillSnapshot !== false) {
-      try {
-        await this.ensureSkillSnapshot(receipt, relId, options.skillSourceDir, options.assertCurrent);
-      } catch (error) {
-        if (options.requireSkillSnapshot !== false) throw error;
-      }
-    }
-    options.assertCurrent?.();
-    if (!this.hasMigrationLedger()) {
-      await this.ensureMigrationMarker(relId);
-    }
     const target = receiptFile;
     const temp = path.join(
       root,
@@ -500,47 +535,78 @@ export class GhostInstallReceiptStore {
       manifest: ghostManifestToAuthorFormat(validated.receipt.manifest),
     };
     try {
-      options.assertCurrent?.();
-      await fs.promises.writeFile(temp, `${JSON.stringify(persistedReceipt, null, 2)}\n`, {
-        encoding: 'utf8',
-        flag: 'wx',
-        mode: 0o600,
+      await withApprovalLock(root, relId, async () => {
+        options.assertCurrent?.();
+        if (validated.receipt.enabled || options.requireSkillSnapshot !== false) {
+          try {
+            await this.ensureSkillSnapshot(receipt, relId, options.skillSourceDir, options.assertCurrent);
+          } catch (error) {
+            if (options.requireSkillSnapshot !== false) throw error;
+          }
+        }
+        options.assertCurrent?.();
+        if (!this.hasMigrationLedger()) {
+          await this.ensureMigrationMarker(relId);
+        }
+        options.assertCurrent?.();
+        await fs.promises.writeFile(temp, `${JSON.stringify(persistedReceipt, null, 2)}\n`, {
+          encoding: 'utf8',
+          flag: 'wx',
+          mode: 0o600,
+        });
+        if (options.assertCurrent) {
+          options.assertCurrent();
+          fs.renameSync(temp, target);
+        } else await fs.promises.rename(temp, target);
       });
-      if (options.assertCurrent) {
-        options.assertCurrent();
-        fs.renameSync(temp, target);
-      } else {
-        await fs.promises.rename(temp, target);
-      }
-    } catch (error) {
-      throw error;
     } finally {
       await fs.promises.rm(temp, { force: true }).catch(() => undefined);
     }
     await this.pruneStaleSkillSnapshots(receipt);
   }
 
-  async remove(id: string, expectedApproval?: string): Promise<void> {
-    const receiptPath = this.receiptPath(id);
-    if (!this.assertPathParentSync(receiptPath)) return;
-    const receiptKind = await classifyCleanupEntry(receiptPath);
-    let revision: string | undefined;
+  async remove(id: string, expectedApproval?: string, fingerprint?: string): Promise<void> {
     if (expectedApproval !== undefined) {
-      const current = this.readForRecovery(id);
-      if (current.state !== 'approved' || 'approved:' + current.receipt.revision !== expectedApproval) return;
-      revision = current.receipt.revision;
-      this.removeSync(id);
-    } else if (receiptKind === 'missing') {
-    } else if (receiptKind !== 'file') {
-      throw new Error(`ghost receipt path is not a regular file: ${receiptPath}`);
-    } else {
-      await fs.promises.rm(receiptPath, { force: true });
-      try {
-        evictParsedReceipt(`${await fs.promises.realpath(this.rootDir())}\0${id}`);
-      } catch {
-      }
+      const root = this.rootDir();
+      return withApprovalLock(root, id, async () => {
+        const readCurrent = () => {
+          if (this.rootDir() !== root) throw new Error('Plugin approval root changed');
+          const current = this.readForRecovery(id, undefined, true);
+          const confirmed = expectedApproval.startsWith('approved:') || expectedApproval === 'invalid';
+          if (!matchesUninstallApproval(current, expectedApproval, fingerprint, !confirmed)) {
+            throw new Error('Cannot identify the installed approval');
+          }
+          return current;
+        };
+        const current = readCurrent();
+        if (current.state === 'missing') return;
+        const assertCurrent = () => { readCurrent(); };
+        await this.removeSkillSnapshots(id, current.state === 'approved' ? current.receipt.revision : undefined, assertCurrent);
+        assertCurrent();
+        this.removeSync(id);
+      });
     }
-    const snapshotPath = await this.assertManagedSnapshotParent(id, { createMissing: false });
+    const root = this.rootDir();
+    return withApprovalLock(root, id, async () => {
+      const receiptPath = this.receiptPath(id);
+      if (!this.assertPathParentSync(receiptPath)) return;
+      const receiptKind = await classifyCleanupEntry(receiptPath);
+      if (receiptKind === 'missing') {
+      } else if (receiptKind !== 'file') {
+        throw new Error(`ghost receipt path is not a regular file: ${receiptPath}`);
+      } else {
+        await fs.promises.rm(receiptPath, { force: true });
+        try {
+          evictParsedReceipt(`${await fs.promises.realpath(this.rootDir())}\0${id}`);
+        } catch {
+        }
+      }
+      await this.removeSkillSnapshots(id);
+    });
+  }
+
+  private async removeSkillSnapshots(id: string, revision?: string, assertCurrent?: () => void): Promise<void> {
+    const snapshotPath = await this.assertManagedSnapshotParent(id, { createMissing: false, assertCurrent });
     if (!snapshotPath) return;
     if (revision && await classifyCleanupEntry(path.join(snapshotPath, revision)) === 'missing') return;
     const parentDir = revision ? snapshotPath : path.dirname(snapshotPath);
@@ -554,7 +620,7 @@ export class GhostInstallReceiptStore {
       },
       operation: 'remove',
       targetName: revision ?? id.split('/').at(-1)!,
-    });
+    }, assertCurrent);
   }
 
   removeSync(id: string): void {
@@ -818,6 +884,10 @@ export class GhostInstallReceiptStore {
   }
 
   async writePendingMutation(id: string, entry: GhostPendingMutation): Promise<void> {
+    if (entry.kind === 'uninstall' && entry.approvalFingerprint !== undefined &&
+        !validUninstallApprovalFingerprint(entry.approval, entry.approvalFingerprint)) {
+      throw new Error('journal uninstall approval fingerprint is invalid');
+    }
     if (entry.kind === 'uninstall' && entry.trashId !== undefined && !isRevision(entry.trashId)) {
       throw new Error('journal uninstall trash identity is invalid');
     }
@@ -838,6 +908,12 @@ export class GhostInstallReceiptStore {
       root,
       `.pending-${id.replaceAll('/', '.')}-${process.pid}-${crypto.randomBytes(6).toString('hex')}.tmp`,
     );
+    if (entry.kind === 'uninstall' && entry.approval === undefined) {
+      const current = this.readForRecovery(id, undefined, true);
+      if (current.state === 'unreadable') throw new Error('Cannot identify the installed approval');
+      entry = { ...entry, approval: current.state === 'approved' ? 'approved:' + current.receipt.revision :
+        current.state === 'missing' ? 'legacy-unapproved' : current.state };
+    }
     const version = entry.kind === 'uninstall' && entry.trashId !== undefined ? 2 : 1;
     try {
       await fs.promises.writeFile(temp, `${JSON.stringify({ version, id, ...entry })}\n`, {
@@ -906,6 +982,13 @@ export class GhostInstallReceiptStore {
       if (raw.builtinTombstone !== undefined && typeof raw.builtinTombstone !== 'boolean') {
         return { state: 'invalid', reason: 'journal builtinTombstone is invalid' };
       }
+      if (raw.approval !== undefined && !isGhostInstallApprovalToken(raw.approval)) {
+        return { state: 'invalid', reason: 'journal uninstall approval is invalid' };
+      }
+      const fingerprint = raw.approvalFingerprint;
+      if (fingerprint !== undefined && !validUninstallApprovalFingerprint(raw.approval, fingerprint)) {
+        return { state: 'invalid', reason: 'journal uninstall approval fingerprint is invalid' };
+      }
       const part = raw.privateStateStoragePart;
       if (part !== undefined && !validUninstallStoragePart(id, part)) {
         return { state: 'invalid', reason: 'journal uninstall storage identity is invalid' };
@@ -917,6 +1000,8 @@ export class GhostInstallReceiptStore {
           ...(raw.builtinTombstone === true ? { builtinTombstone: true } : {}),
           ...(part !== undefined ? { privateStateStoragePart: part } : {}),
           ...(detachedUninstall ? { trashId } : {}),
+          ...(typeof raw.approval === 'string' ? { approval: raw.approval } : {}),
+          ...(fingerprint !== undefined ? { approvalFingerprint: fingerprint } : {}),
         },
       };
     }

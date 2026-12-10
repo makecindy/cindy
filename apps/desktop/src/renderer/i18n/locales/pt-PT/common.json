@@ -1237,7 +1237,7 @@
       "scrollHint": "Desloque para cima ou para baixo na seleção ou escolha Deslocamento automático.",
       "recordHint": "Desenhe na pré-visualização para anotar a gravação.",
       "format": "Formato",
-      "videoFormat": "Vídeo (WebM)",
+      "videoFormat": "Vídeo (MP4)",
       "prepareHint": "Começa após uma contagem decrescente de 3 segundos.",
       "countdown": "A gravação começa em {{count}}",
       "systemAudio": "Altifalante",
@@ -16453,7 +16453,17 @@
           "earlierSteps_many": "… {{count}} passos anteriores não apresentados",
           "recordTitle_one": "Registo de atividade · {{count}} passo · {{elapsed}}",
           "recordTitle_other": "Registo de atividade · {{count}} passos · {{elapsed}}",
-          "recordTitle_many": "Registo de atividade · {{count}} passos · {{elapsed}}"
+          "recordTitle_many": "Registo de atividade · {{count}} passos · {{elapsed}}",
+          "planOmittedBefore_one": "… {{count}} passo anterior oculto",
+          "planOmittedBefore_other": "… {{count}} passos anteriores ocultos",
+          "planOmittedBefore_many": "… {{count}} passos anteriores ocultos",
+          "planOmittedAfter_one": "… {{count}} passo seguinte oculto",
+          "planOmittedAfter_other": "… {{count}} passos seguintes ocultos",
+          "planOmittedAfter_many": "… {{count}} passos seguintes ocultos",
+          "planRecordTitle": "Registo de atividade · {{completed}}/{{total}} · {{elapsed}}",
+          "recordTitleWithPlan_one": "Registo de atividade · {{completed}}/{{total}} · {{count}} passo · {{elapsed}}",
+          "recordTitleWithPlan_other": "Registo de atividade · {{completed}}/{{total}} · {{count}} passos · {{elapsed}}",
+          "recordTitleWithPlan_many": "Registo de atividade · {{completed}}/{{total}} · {{count}} passos · {{elapsed}}"
         },
         "images": {
           "notSent_one": "Não foi possível enviar {{count}} imagem como anexo.",
@@ -17690,6 +17700,7 @@
       "inputNotSupported": "Este computador não permite enviar este tipo de mensagem para a tarefa.",
       "taskClearedBeforeSend": "A tarefa foi limpa ou está a ser limpa. A mensagem continua guardada neste dispositivo.",
       "invalidInput": "O computador rejeitou a mensagem porque o conteúdo é inválido.",
+      "maintenanceRetry": "O anfitrião está a preparar a manutenção. O rascunho foi guardado. Tente novamente mais tarde.",
       "profileInUseByDesktop": "Estes dados estão a ser usados pela aplicação de computador da Cindy, que está a ser executada sozinha. Fecha-a e envia novamente.",
       "other": "Esta ação não foi concluída. Tente novamente dentro de momentos.",
       "deleteConfirmTitle": "Eliminar esta mensagem?",
@@ -20612,6 +20623,7 @@
         "custom": "Arraste as linhas"
       },
       "filterCreatorsHeading": "Amigos",
+      "showTeammateTasks": "Mostrar tarefas de amigos",
       "filterCreatorsAny": "Todas",
       "hideHeading": "Ocultar",
       "hideOptions": {
@@ -27288,6 +27300,8 @@
     "refresh": "Atualizar quota"
   },
   "subscriptionAccounts": {
+    "readingUsage": "A consultar a quota restante…",
+    "usageTimedOut": "O tempo para consultar a quota expirou",
     "refreshUsage": "Atualizar quota restante",
     "managementUnavailable": "Não é possível gerir contas de subscrição nesta janela.",
     "pluginLoginTimeout": "O tempo para iniciar sessão expirou. Tente novamente.",
