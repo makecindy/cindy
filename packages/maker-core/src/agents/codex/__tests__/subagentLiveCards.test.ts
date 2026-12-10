@@ -1299,4 +1299,38 @@ describe('createSubagentLiveCardTracker', () => {
     expect(tracker.size).toBe(0);
     expect(tracker.handleDescendantNotification('t-child', 'item/started', toolItem('x-1'))).toBeNull();
   });
+
+  it('reopens tracked cards and recovers untracked cards on followup_task sendInput', () => {
+    const tracker = createSubagentLiveCardTracker({ now: () => 1_000 });
+    tracker.noteSpawnItem(v2SpawnItem('card-1', 't-child', '/root/tester'));
+    tracker.handleDescendantNotification('t-child', 'turn/completed', { turn: { status: 'failed' } });
+    expect(tracker.getRunningChildThreadIds()).toEqual([]);
+
+    const reopened = tracker.noteFollowupItem({
+      type: 'collabAgentToolCall',
+      id: 'followup-1',
+      tool: 'sendInput',
+      status: 'inProgress',
+      receiverThreadIds: ['t-child'],
+    }, 'started');
+    expect(reopened).toHaveLength(1);
+    expect(reopened[0]).toMatchObject({ taskId: 'card-1', status: 'running' });
+    expect(tracker.getRunningChildThreadIds()).toEqual(['t-child']);
+    expect(tracker.getCardThreadIds('card-1')).toEqual(['t-child']);
+    expect(tracker.isRecoveredFollowupCard('card-1')).toBe(false);
+
+    tracker.clear();
+    const recovered = tracker.noteFollowupItem({
+      type: 'collabAgentToolCall',
+      id: 'followup-2',
+      tool: 'sendInput',
+      status: 'inProgress',
+      receiverThreadIds: ['t-reopened'],
+    }, 'started');
+    expect(recovered).toHaveLength(1);
+    expect(recovered[0]).toMatchObject({ taskId: 't-reopened', status: 'running' });
+    expect(tracker.isRecoveredFollowupCard('t-reopened')).toBe(true);
+    expect(tracker.getCardThreadIds('t-reopened')).toEqual(['t-reopened']);
+    expect(tracker.getRunningChildThreadIds()).toEqual(['t-reopened']);
+  });
 });

@@ -573,19 +573,34 @@ export async function persistSubagentTaskUpdate(
   }
   const existingProviderRunIds = existing ? parseStringArray(existing.providerRunIds) : [];
   const isPiDurable = update.provider === 'pi' && update.taskType === 'pi_subagent';
+  const codexResumed = Boolean(
+    update.provider === 'codex'
+    && existing
+    && terminal(existing.status)
+    && update.status === 'running',
+  );
+  const codexTerminalRefresh = Boolean(
+    update.provider === 'codex'
+    && observation.kind === 'terminal'
+    && existing
+    && terminal(existing.status)
+    && existing.endedAt !== null
+    && updatedAt > existing.endedAt,
+  );
   const resumed = Boolean(update.provider === 'acp' && observation.kind === 'spawn' && update.status === 'running' && existing && terminal(existing.status)) || Boolean(
     isPiDurable
     && existing
     && terminal(existing.status)
     && observation.kind === 'spawn'
     && incomingProviderRunIds.some((id) => !existingProviderRunIds.includes(id)),
-  );
+  ) || codexResumed;
+  const resetUsageOnResume = resumed && !codexResumed;
   const startedAt = existing?.startedAt ?? finiteTime(update.createdAt, updatedAt);
   const status = mergeStatus(
     existing?.status,
     update.status,
     update.provider,
-    resumed,
+    resumed || codexTerminalRefresh,
     isPiDurableAuthority(update),
   );
   const aliases = mergeUnique(
@@ -593,8 +608,12 @@ export async function persistSubagentTaskUpdate(
     incomingIdentityAliases,
     MAX_ALIAS_COUNT,
   );
-  const trackerChildren = source === 'codex' && existing?.parentToolUseId === observation.parentToolUseId &&
-    existing && update.provider === 'codex' ? (data as Record<string, unknown>).subagentTranscriptChildren : undefined;
+  const trackerChildren = source === 'codex'
+    && (!observation.parentToolUseId || existing?.parentToolUseId === observation.parentToolUseId)
+    && existing
+    && update.provider === 'codex'
+    ? (data as Record<string, unknown>).subagentTranscriptChildren
+    : undefined;
   const providerRunIds = mergeUnique(
     existingProviderRunIds,
     Array.isArray(trackerChildren)
@@ -636,10 +655,10 @@ export async function persistSubagentTaskUpdate(
       existing?.reasoningEffort ??
       null,
     totalTokens:
-      boundedNumber(update.usage?.totalTokens) ?? (resumed ? null : existing?.totalTokens ?? null),
-    toolUses: boundedNumber(update.usage?.toolUses) ?? (resumed ? null : existing?.toolUses ?? null),
+      boundedNumber(update.usage?.totalTokens) ?? (resetUsageOnResume ? null : existing?.totalTokens ?? null),
+    toolUses: boundedNumber(update.usage?.toolUses) ?? (resetUsageOnResume ? null : existing?.toolUses ?? null),
     durationMs:
-      boundedNumber(update.usage?.durationMs) ?? (resumed ? null : existing?.durationMs ?? null),
+      boundedNumber(update.usage?.durationMs) ?? (resetUsageOnResume ? null : existing?.durationMs ?? null),
     costUsd: isPiDurable
       ? boundedCost(update.usage?.costUsd) ?? (resumed ? null : existing?.costUsd ?? null)
       : existing?.costUsd ?? null,
@@ -650,7 +669,9 @@ export async function persistSubagentTaskUpdate(
       : returnedResultValues(undefined, false, existing)),
     startedAt,
     updatedAt: Math.max(existing?.updatedAt ?? 0, updatedAt),
-    endedAt: terminal(status) ? (resumed ? updatedAt : existing?.endedAt ?? updatedAt) : null,
+    endedAt: terminal(status)
+      ? (resumed || codexTerminalRefresh ? updatedAt : existing?.endedAt ?? updatedAt)
+      : null,
   };
 
   if (existing) {

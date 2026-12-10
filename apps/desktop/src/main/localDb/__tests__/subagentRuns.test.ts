@@ -1427,6 +1427,124 @@ describe('durable Subagent runs', () => {
     });
   });
 
+  it('reopens Codex runs across followup_task, refreshes endedAt, and appends transcript via child alias', async () => {
+    insertMessage('codex-followup-spawn-msg', 'tool_use', '{}', 'codex-followup-spawn', 900);
+    const spawned = await persistSubagentTaskUpdate(
+      'session-1',
+      observed(
+        {
+          provider: 'codex',
+          taskId: 'codex-followup-spawn',
+          parentToolUseId: 'codex-followup-spawn',
+          status: 'running',
+          title: 'tester',
+          updatedAt: '1970-01-01T00:00:01.000Z',
+        },
+        { providerRunIds: ['codex-followup-child'] },
+      ),
+      'codex',
+    );
+    await persistSubagentTaskUpdate(
+      'session-1',
+      observed(
+        {
+          provider: 'codex',
+          taskId: 'codex-followup-spawn',
+          parentToolUseId: 'codex-followup-spawn',
+          status: 'failed',
+          summary: 'First attempt failed',
+          updatedAt: '1970-01-01T00:00:02.000Z',
+        },
+        { kind: 'terminal' },
+      ),
+      'codex',
+    );
+    expect(await getSubagentRunDetail('session-1', 'codex', spawned!.runId)).toMatchObject({
+      status: 'failed',
+      summary: 'First attempt failed',
+      endedAt: 2_000,
+    });
+
+    await persistSubagentTaskUpdate(
+      'session-1',
+      {
+        provider: 'codex',
+        taskId: 'codex-followup-child',
+        status: 'running',
+        subagentObservation: {
+          kind: 'progress',
+          logicalSubagentId: 'codex-followup-child',
+          identityAliases: ['codex-followup-child'],
+        },
+        subagentTranscript: [
+          {
+            id: 'codex-followup-child/msg-2/end',
+            childId: 'codex-followup-child',
+            role: 'subagent',
+            content: 'Rerunning suite',
+            occurredAt: 3_000,
+          },
+        ],
+        subagentTranscriptChildren: ['codex-followup-child'],
+        updatedAt: '1970-01-01T00:00:03.000Z',
+      },
+      'codex',
+    );
+    const reopened = await getSubagentRunDetail('session-1', 'codex', spawned!.runId);
+    expect(reopened).toMatchObject({
+      status: 'running',
+      parentToolUseId: 'codex-followup-spawn',
+    });
+    expect(reopened?.endedAt).toBeUndefined();
+    expect(reopened?.summary).toBeUndefined();
+    expect(reopened?.activity.at(-1)?.kind).toBe('resumed');
+
+    await persistSubagentTaskUpdate(
+      'session-1',
+      {
+        provider: 'codex',
+        taskId: 'codex-followup-child',
+        status: 'completed',
+        summary: 'All checks passed',
+        subagentObservation: {
+          kind: 'terminal',
+          logicalSubagentId: 'codex-followup-child',
+          identityAliases: ['codex-followup-child'],
+        },
+        subagentTranscript: [
+          {
+            id: 'codex-followup-child/msg-3/end',
+            childId: 'codex-followup-child',
+            role: 'subagent',
+            content: 'All checks passed',
+            occurredAt: 5_000,
+          },
+        ],
+        subagentTranscriptChildren: ['codex-followup-child'],
+        updatedAt: '1970-01-01T00:00:05.000Z',
+      },
+      'codex',
+    );
+    expect(await getSubagentRunDetail('session-1', 'codex', spawned!.runId)).toMatchObject({
+      status: 'completed',
+      summary: 'All checks passed',
+      endedAt: 5_000,
+      parentToolUseId: 'codex-followup-spawn',
+    });
+    const transcript = await createSubagentReadService({
+      getUserDataDir: () => '',
+      activeOwnerScopeKey: () => 'owner',
+    }).transcript({
+      sessionId: 'session-1',
+      provider: 'codex',
+      runIdOrAlias: spawned!.runId,
+    });
+    expect(transcript.entries.map((entry) => entry.content)).toEqual([
+      'Rerunning suite',
+      'All checks passed',
+    ]);
+  });
+
   function insertMessage(
     id: string,
     role: 'tool_use' | 'tool_result',

@@ -38399,3 +38399,230 @@ describe('Codex startup memory preparation overlap', () => {
     },
   );
 });
+
+describe('Codex native subagent idle wake continuation', () => {
+  async function setupWakeSession() {
+    let turnSeq = 0;
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent, (method) => {
+      if (method === Method.TurnStart) {
+        turnSeq += 1;
+        return { turn: { id: `turn-${turnSeq}`, status: 'inProgress' } };
+      }
+      if (method === Method.ThreadBackgroundTerminalsList) {
+        return { data: [], nextCursor: null };
+      }
+      return undefined;
+    });
+    const handle = await agent.startSession({
+      sessionId: 'subagent-wake-session',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    const events: AgentEvent[] = [];
+    void (async () => {
+      for await (const event of handle.events()) events.push(event);
+    })();
+    return { agent, host, handle, events };
+  }
+
+  function turnStartInputs(host: ReturnType<typeof installFakeHost>): string[] {
+    return host.request.mock.calls
+      .filter(([method]) => method === Method.TurnStart)
+      .map(([, params]) => {
+        const input = (params as { input?: Array<{ text?: string }> } | undefined)?.input;
+        return Array.isArray(input) ? input.map((part) => part.text ?? '').join('\n') : '';
+      });
+  }
+
+  it('wakes an idle parent after a 250ms debounce and coalesces concurrent child completions', async () => {
+    vi.useFakeTimers();
+    const { agent, host, handle, events } = await setupWakeSession();
+    try {
+      await handle.send({ type: 'user', content: 'Run tests and review in subagents' });
+      const h = host.getThreadHandlers()!;
+      h.turnStarted!({ threadId: handle.id, turn: { id: 'turn-1', status: 'inProgress' } });
+      h.itemStarted!({
+        threadId: handle.id,
+        turnId: 'turn-1',
+        item: {
+          type: 'subAgentActivity',
+          id: 'spawn-1',
+          kind: 'started',
+          agentThreadId: 'child-1',
+          agentPath: '/root/tester',
+        } as never,
+      });
+      h.itemStarted!({
+        threadId: handle.id,
+        turnId: 'turn-1',
+        item: {
+          type: 'subAgentActivity',
+          id: 'spawn-2',
+          kind: 'started',
+          agentThreadId: 'child-2',
+          agentPath: '/root/reviewer',
+        } as never,
+      });
+      h.itemStarted!({
+        threadId: handle.id,
+        turnId: 'turn-1',
+        item: {
+          type: 'subAgentActivity',
+          id: 'spawn-3',
+          kind: 'started',
+          agentThreadId: 'child-3',
+          agentPath: '/root/linter',
+        } as never,
+      });
+      h.turnCompleted!({ threadId: handle.id, turn: { id: 'turn-1', status: 'completed' } });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(handle.isTurnRunning?.()).toBe(false);
+      await expect(handle.hasLiveBackgroundWork!()).resolves.toBe(true);
+      const firstDone = events.find((event) => event.type === 'done');
+      expect(firstDone?.turnContinuationId).toBeUndefined();
+
+      h.descendantNotification!('child-1', 'turn/completed', { turn: { id: 'c1-t1', status: 'completed' } });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(turnStartInputs(host)).toHaveLength(1);
+
+      h.descendantNotification!('child-2', 'turn/completed', { turn: { id: 'c2-t1', status: 'failed' } });
+      await vi.advanceTimersByTimeAsync(249);
+      expect(turnStartInputs(host)).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(turnStartInputs(host)).toHaveLength(2);
+      const wakePrompt = turnStartInputs(host)[1]!;
+      expect(wakePrompt).toContain('[CODEX_SUBAGENT_WAKE_CONTINUATION]');
+      expect(wakePrompt).toContain('tester (child-1): completed');
+      expect(wakePrompt).toContain('reviewer (child-2): failed');
+      expect(wakePrompt).toContain('linter (child-3)');
+      expect(events.some((event) => (
+        event.type === 'status'
+        && (event.data as { isRunning?: unknown; providerInitiatedTurn?: unknown } | null)?.isRunning === true
+        && (event.data as { providerInitiatedTurn?: unknown } | null)?.providerInitiatedTurn === true
+      ))).toBe(true);
+
+      h.turnStarted!({ threadId: handle.id, turn: { id: 'turn-2', status: 'inProgress' } });
+      h.turnCompleted!({ threadId: handle.id, turn: { id: 'turn-2', status: 'completed' } });
+      await vi.advanceTimersByTimeAsync(0);
+
+      h.descendantNotification!('child-3', 'turn/completed', { turn: { id: 'c3-t1', status: 'completed' } });
+      await vi.advanceTimersByTimeAsync(250);
+      expect(turnStartInputs(host)).toHaveLength(3);
+      expect(turnStartInputs(host)[2]).toContain('linter (child-3): completed');
+    } finally {
+      await handle.close();
+      await agent.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels pending subagent wake on user send or abort and ignores grandchild completions', async () => {
+    vi.useFakeTimers();
+    const { agent, host, handle } = await setupWakeSession();
+    try {
+      await handle.send({ type: 'user', content: 'Spawn parent worker' });
+      const h = host.getThreadHandlers()!;
+      h.turnStarted!({ threadId: handle.id, turn: { id: 'turn-1', status: 'inProgress' } });
+      h.itemStarted!({
+        threadId: handle.id,
+        turnId: 'turn-1',
+        item: {
+          type: 'subAgentActivity',
+          id: 'spawn-parent',
+          kind: 'started',
+          agentThreadId: 'child-parent',
+          agentPath: '/root/worker',
+        } as never,
+      });
+      h.descendantNotification!('child-parent', 'item/started', {
+        turnId: 'cp-t1',
+        item: {
+          type: 'subAgentActivity',
+          id: 'spawn-grandchild',
+          kind: 'started',
+          agentThreadId: 'grandchild-1',
+          agentPath: '/root/worker/sub',
+        },
+      });
+      h.turnCompleted!({ threadId: handle.id, turn: { id: 'turn-1', status: 'completed' } });
+      await vi.advanceTimersByTimeAsync(0);
+
+      h.descendantNotification!('grandchild-1', 'turn/completed', { turn: { id: 'gc-t1', status: 'completed' } });
+      await vi.advanceTimersByTimeAsync(300);
+      expect(turnStartInputs(host)).toHaveLength(1);
+
+      await handle.send({ type: 'user', content: 'Never mind, do something else' });
+      h.turnStarted!({ threadId: handle.id, turn: { id: 'turn-2', status: 'inProgress' } });
+      h.turnCompleted!({ threadId: handle.id, turn: { id: 'turn-2', status: 'completed' } });
+      await vi.advanceTimersByTimeAsync(0);
+
+      await handle.abort();
+      h.descendantNotification!('child-parent', 'turn/completed', { turn: { id: 'cp-t1', status: 'completed' } });
+      await vi.advanceTimersByTimeAsync(300);
+      expect(turnStartInputs(host)).toHaveLength(2);
+    } finally {
+      await handle.close();
+      await agent.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('re-registers lineage on followup_task sendInput and wakes idle parent when followup completes', async () => {
+    vi.useFakeTimers();
+    const { agent, host, handle, events } = await setupWakeSession();
+    try {
+      await handle.send({ type: 'user', content: 'Continue existing child via followup_task' });
+      const h = host.getThreadHandlers()!;
+      h.turnStarted!({ threadId: handle.id, turn: { id: 'turn-1', status: 'inProgress' } });
+      h.itemStarted!({
+        threadId: handle.id,
+        turnId: 'turn-1',
+        item: {
+          type: 'collabAgentToolCall',
+          id: 'followup-call-1',
+          tool: 'sendInput',
+          status: 'inProgress',
+          senderThreadId: handle.id,
+          receiverThreadIds: ['existing-child-thread'],
+          prompt: 'Re-run unit tests',
+          agentsStates: {},
+        },
+      });
+      expect(host.registerDescendantLineage).toHaveBeenCalledWith('existing-child-thread', handle.id);
+      h.turnCompleted!({ threadId: handle.id, turn: { id: 'turn-1', status: 'completed' } });
+      await vi.advanceTimersByTimeAsync(0);
+
+      const followupUpdate = events.find((event) => (
+        event.type === 'agent_task_update'
+        && (event.data as { taskId?: string } | null)?.taskId === 'existing-child-thread'
+      ));
+      expect(followupUpdate).toMatchObject({
+        type: 'agent_task_update',
+        data: {
+          taskId: 'existing-child-thread',
+          status: 'running',
+          subagentObservation: {
+            kind: 'progress',
+            logicalSubagentId: 'existing-child-thread',
+            identityAliases: ['existing-child-thread'],
+          },
+        },
+      });
+      expect((followupUpdate?.data as { parentToolUseId?: unknown } | undefined)?.parentToolUseId).toBeUndefined();
+
+      h.descendantNotification!('existing-child-thread', 'turn/completed', {
+        turn: { id: 'followup-child-turn', status: 'completed' },
+      });
+      await vi.advanceTimersByTimeAsync(250);
+      expect(turnStartInputs(host)).toHaveLength(2);
+      expect(turnStartInputs(host)[1]).toContain('existing-child-thread: completed');
+    } finally {
+      await handle.close();
+      await agent.dispose();
+      vi.useRealTimers();
+    }
+  });
+});

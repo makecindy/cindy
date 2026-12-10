@@ -12,7 +12,10 @@ import { formatWaitDuration, isLikelyInternalThreadId } from '@cindy/maker-share
 
 import { stripTerminalControlSequences } from '../shared/terminal-output.js';
 import { displayCommandForCommandExecution } from './command-display.js';
-import { readCodexSubagentSpawnRegistration } from './translator.js';
+import {
+  readCodexSubagentFollowupTargets,
+  readCodexSubagentSpawnRegistration,
+} from './translator.js';
 
 export type SubagentLiveCardStatus = 'running' | 'completed' | 'failed' | 'stopped';
 export type SubagentSpawnItemPhase = 'started' | 'updated' | 'completed';
@@ -43,6 +46,10 @@ export interface SubagentLiveCardTracker {
     inheritedModel?: string,
     phase?: SubagentSpawnItemPhase,
   ): SubagentLiveCardUpdate | null;
+  noteFollowupItem(
+    item: unknown,
+    phase?: SubagentSpawnItemPhase,
+  ): SubagentLiveCardUpdate[];
   noteDescendantThread(
     childThreadId: string,
     parentThreadId: string,
@@ -58,6 +65,9 @@ export interface SubagentLiveCardTracker {
   drainRunningForShutdown(): SubagentLiveCardUpdate[];
   resolveCollabTargets(receiverThreadIds?: readonly string[]): ResolvedCollabTargets;
   getThreadModel(threadId: string): { model: string; confirmed: boolean } | undefined;
+  getRunningChildThreadIds(): string[];
+  getCardThreadIds(taskId: string): string[];
+  isRecoveredFollowupCard(taskId: string): boolean;
   clear(): void;
   readonly size: number;
   readonly hasRunning: boolean;
@@ -516,6 +526,7 @@ interface TrackedCard {
   recentActivities: TrackedRecentActivity[];
   threads: Map<string, ThreadState>;
   spawnFailed: boolean;
+  recoveredFollowup?: boolean;
 }
 
 interface PendingNotification {
@@ -1062,6 +1073,77 @@ export function createSubagentLiveCardTracker(opts: {
       return replayed ? snapshot(card) : null;
     },
 
+    noteFollowupItem(
+      item: unknown,
+      phase: SubagentSpawnItemPhase = 'started',
+    ): SubagentLiveCardUpdate[] {
+      const followup = readCodexSubagentFollowupTargets(item);
+      if (!followup || followup.failed) return [];
+      const states = phase === 'completed'
+        ? (item as { agentsStates?: unknown }).agentsStates
+        : undefined;
+      const stateByThread = states && typeof states === 'object' && !Array.isArray(states)
+        ? states as Record<string, unknown>
+        : undefined;
+      const touchedCards = new Map<string, TrackedCard>();
+      const seenThreads = new Set<string>();
+      for (const childThreadId of followup.childThreadIds) {
+        if (seenThreads.has(childThreadId)) continue;
+        seenThreads.add(childThreadId);
+        const terminal = stateByThread
+          ? agentStateTerminalStatus(stateByThread[childThreadId])
+          : undefined;
+        const existingTaskId = taskIdByThread.get(childThreadId);
+        if (existingTaskId !== undefined) {
+          const card = cards.get(existingTaskId);
+          const thread = card?.threads.get(childThreadId);
+          if (!card || !thread) continue;
+          let changed = false;
+          if (terminal && terminal !== 'running') {
+            if (thread.status !== terminal) {
+              thread.status = terminal;
+              changed = true;
+            }
+          } else if (phase !== 'completed' || spawnItemHasRunningAgentState(item)) {
+            if (card.spawnFailed) {
+              card.spawnFailed = false;
+              changed = true;
+            }
+            if (thread.spawnFailed) {
+              thread.spawnFailed = false;
+              changed = true;
+            }
+            if (thread.status !== 'running') {
+              thread.status = 'running';
+              changed = true;
+            }
+          }
+          if (changed) touchedCards.set(card.taskId, card);
+          continue;
+        }
+        const card: TrackedCard = {
+          taskId: childThreadId,
+          startedAt: earliestSeen([childThreadId]),
+          toolUses: 0,
+          pendingTranscript: [],
+          countedItemIds: new Set<string>(),
+          recentActivities: [],
+          threads: new Map<string, ThreadState>(),
+          spawnFailed: false,
+          recoveredFollowup: true,
+        };
+        pruneCards();
+        cards.set(card.taskId, card);
+        attachThread(card, childThreadId, new Set<string>());
+        const thread = card.threads.get(childThreadId);
+        if (thread && terminal && terminal !== 'running') {
+          thread.status = terminal;
+        }
+        touchedCards.set(card.taskId, card);
+      }
+      return [...touchedCards.values()].map((card) => snapshot(card));
+    },
+
     noteDescendantThread(
       childThreadId: string,
       parentThreadId: string,
@@ -1249,6 +1331,29 @@ export function createSubagentLiveCardTracker(opts: {
         };
       }
       return undefined;
+    },
+
+    getRunningChildThreadIds(): string[] {
+      const running: string[] = [];
+      for (const card of cards.values()) {
+        if (card.spawnFailed) continue;
+        for (const [childThreadId, thread] of card.threads) {
+          if (childThreadId !== '__shutdown__' && thread.status === 'running' && !thread.spawnFailed) {
+            running.push(childThreadId);
+          }
+        }
+      }
+      return running;
+    },
+
+    getCardThreadIds(taskId: string): string[] {
+      const card = cards.get(taskId);
+      if (!card) return [];
+      return [...card.threads.keys()].filter((childThreadId) => childThreadId !== '__shutdown__');
+    },
+
+    isRecoveredFollowupCard(taskId: string): boolean {
+      return cards.get(taskId)?.recoveredFollowup === true;
     },
 
     clear(): void {

@@ -1936,6 +1936,29 @@ describe('Session provider-initiated turns (harness wake-ups)', () => {
     await session.close();
   });
 
+  it('announces Codex providerInitiatedTurn wake status after a completed turn', async () => {
+    const h = createControllableHandle({ agentKind: 'codex' });
+    const session = makeSession(h.handle, 'codex');
+    const { order, wakes } = observe(session);
+
+    await session.send('run tests in a subagent');
+    await h.emit({ type: 'text', data: { text: 'started' } }, { keepRunning: true });
+    await h.emit({ type: 'done', data: {} });
+    expect(wakes).toEqual([]);
+
+    h.setTurnRunning(true);
+    await h.emit(
+      { type: 'status', source: 'codex', data: { status: 'Thinking', isRunning: true, providerInitiatedTurn: true } },
+      { keepRunning: true },
+    );
+    expect(wakes).toEqual([1]);
+
+    await h.emit({ type: 'text', data: { text: 'subagent finished' } }, { keepRunning: true });
+    await h.emit({ type: 'done', data: {} });
+    expect(order.slice(order.indexOf('wake'))).toEqual(['wake', 'status', 'text', 'done']);
+    await session.close();
+  });
+
   it('adds a wire-only steer note, keeping attachments and raw review intent intact', async () => {
     const h = createControllableHandle({ agentKind: 'claude-code' });
     const session = makeSteerableSession(h.handle);

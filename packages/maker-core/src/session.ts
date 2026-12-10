@@ -2450,7 +2450,7 @@ export class Session {
     isBackgroundEvent: boolean,
     isCurrentGeneration: boolean,
   ): boolean {
-    const providerStart = event.source === 'claude-code' && event.type === 'status' &&
+    const providerStart = (event.source === 'claude-code' || event.source === 'codex') && event.type === 'status' &&
       (event.data as { isRunning?: unknown; providerInitiatedTurn?: unknown } | null)?.isRunning === true &&
       (event.data as { providerInitiatedTurn?: unknown } | null)?.providerInitiatedTurn === true;
     if (isBackgroundEvent || !isCurrentGeneration || (!providerStart && !this.isNewTurnProgressEvent(event))) return false;

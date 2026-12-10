@@ -227,6 +227,7 @@ import {
   translatePlanUpdatedNotification,
   extractRolloutUpdatePlanFunctionCallEvent,
   finalizeCodexCitationText,
+  readCodexSubagentFollowupTargets,
   readCodexSubagentSpawnRegistration,
   type CodexRuntimeState,
 } from './translator.js';
@@ -976,14 +977,56 @@ const CODEX_AUTO_REVIEW_INTENT = Symbol('codexAutoReviewIntent');
 const CODEX_YIELD_CONTINUATION = Symbol('codexYieldContinuation');
 const CODEX_INTERNAL_CONTINUATION = Symbol('codexInternalContinuation');
 const CODEX_INTERACTION_CONTINUATION = Symbol('codexInteractionContinuation');
+const CODEX_SUBAGENT_WAKE_CONTINUATION = Symbol('codexSubagentWakeContinuation');
 const YIELD_CONTINUATION_MAX_ATTEMPTS = 2;
+const SUBAGENT_WAKE_DEBOUNCE_MS = 250;
 type CodexInternalSendOptions = SendOptions & {
   [CODEX_INHERITED_CAPABILITY_SELECTION]?: string;
   [CODEX_AUTO_REVIEW_INTENT]?: AutoReviewUserIntent;
   [CODEX_YIELD_CONTINUATION]?: number;
   [CODEX_INTERNAL_CONTINUATION]?: true;
   [CODEX_INTERACTION_CONTINUATION]?: true;
+  [CODEX_SUBAGENT_WAKE_CONTINUATION]?: true;
 };
+type SubagentWakeTerminalStatus = 'completed' | 'failed' | 'stopped';
+type SubagentWakeTerminalOutcome = {
+  threadId: string;
+  status: SubagentWakeTerminalStatus;
+  name?: string;
+};
+type PendingSubagentWake = {
+  armedAtTurnId: string;
+  watchedThreadIds: Set<string>;
+  completedChildren: Map<string, SubagentWakeTerminalOutcome>;
+  permissionPolicy: TurnPermissionPolicy | null;
+  capabilitySelectionText: string;
+  autoReviewIntent: AutoReviewUserIntent | undefined;
+  debounceTimer: ReturnType<typeof setTimeout> | null;
+};
+function formatSubagentWakeContinuationPrompt(
+  completed: readonly SubagentWakeTerminalOutcome[],
+  stillRunning: readonly { threadId: string; name?: string }[],
+): string {
+  const finishedLines = completed.map((child) => {
+    const label = child.name ? `${child.name} (${child.threadId})` : child.threadId;
+    return `- ${label}: ${child.status}`;
+  });
+  const runningLines = stillRunning.map((child) => (
+    child.name ? `- ${child.name} (${child.threadId})` : `- ${child.threadId}`
+  ));
+  const sections = [
+    '[CODEX_SUBAGENT_WAKE_CONTINUATION]',
+    'The following in-process subagent(s) finished after your previous turn ended:',
+    ...finishedLines,
+  ];
+  if (runningLines.length > 0) {
+    sections.push('Still running subagent(s):', ...runningLines);
+  }
+  sections.push(
+    'Inspect the completed subagent result(s) (for example via `wait_agent`), continue the user request, and report the outcome clearly. If you also need results from any still-running subagent before replying, wait for them in this turn using `wait_agent`.',
+  );
+  return sections.join('\n');
+}
 type InteractionContinuationClaim = {
   id: number;
   state: 'awaiting' | 'active' | 'cancelled';
@@ -5669,6 +5712,8 @@ assertRouteCurrent();
       update: SubagentLiveCardUpdate,
       lifecycle: Pick<AgentEvent, 'turnScope' | 'backgroundTurnStartedAt'> = {},
     ): void => {
+      const cardThreadIds = subagentLiveCards.getCardThreadIds(update.taskId);
+      const recoveredFollowup = subagentLiveCards.isRecoveredFollowupCard(update.taskId);
       emittingDescendantUpdate = true;
       try {
         eventQueue.push({
@@ -5676,12 +5721,13 @@ assertRouteCurrent();
         data: {
           provider: 'codex',
           taskId: update.taskId,
-          parentToolUseId: update.taskId,
+          ...(!recoveredFollowup ? { parentToolUseId: update.taskId } : {}),
           status: update.status,
           subagentObservation: {
             kind: update.status === 'running' ? 'progress' : 'terminal',
             logicalSubagentId: update.taskId,
-            parentToolUseId: update.taskId,
+            ...(!recoveredFollowup ? { parentToolUseId: update.taskId } : {}),
+            ...(cardThreadIds.length > 0 ? { identityAliases: cardThreadIds } : {}),
           },
           ...(update.subagentTranscript ? {
             subagentTranscript: update.subagentTranscript,
@@ -5704,6 +5750,145 @@ assertRouteCurrent();
       } finally {
         emittingDescendantUpdate = false;
       }
+    };
+
+    let pendingSubagentWake: PendingSubagentWake | null = null;
+    let subagentWakeInFlight = false;
+    let subagentWakeAbort: AbortController | null = null;
+
+    const cancelPendingSubagentWake = (reason: string): void => {
+      if (pendingSubagentWake) {
+        if (pendingSubagentWake.debounceTimer) {
+          clearTimeout(pendingSubagentWake.debounceTimer);
+          pendingSubagentWake.debounceTimer = null;
+        }
+        log.debug('cancelled pending Codex subagent wake', {
+          threadId,
+          reason,
+          armedAtTurnId: pendingSubagentWake.armedAtTurnId,
+          remainingWatched: pendingSubagentWake.watchedThreadIds.size,
+          completedCount: pendingSubagentWake.completedChildren.size,
+        });
+        pendingSubagentWake = null;
+      }
+      if (subagentWakeAbort) {
+        subagentWakeAbort.abort();
+        subagentWakeAbort = null;
+      }
+    };
+
+    const runningDirectChildThreadIds = (): string[] =>
+      subagentLiveCards
+        .getRunningChildThreadIds()
+        .filter((childId) => descendantParentThreadByThreadId.get(childId) === threadId);
+
+    const armPendingSubagentWake = (
+      originTurnId: string,
+      permissionPolicy: TurnPermissionPolicy | null,
+      capabilitySelectionText: string,
+      autoReviewIntent: AutoReviewUserIntent | undefined,
+    ): void => {
+      const watched = runningDirectChildThreadIds();
+      if (watched.length === 0) return;
+      if (pendingSubagentWake?.debounceTimer) {
+        clearTimeout(pendingSubagentWake.debounceTimer);
+      }
+      pendingSubagentWake = {
+        armedAtTurnId: originTurnId,
+        watchedThreadIds: new Set(watched),
+        completedChildren: new Map(),
+        permissionPolicy,
+        capabilitySelectionText,
+        autoReviewIntent,
+        debounceTimer: null,
+      };
+      log.debug('armed Codex idle subagent wake watcher', {
+        threadId,
+        originTurnId,
+        watchedThreadIds: watched,
+      });
+    };
+
+    async function flushPendingSubagentWake(wake: PendingSubagentWake): Promise<void> {
+      if (pendingSubagentWake !== wake) return;
+      if (
+        closed
+        || subagentWakeInFlight
+        || isTurnInFlight
+        || isTurnStartPending
+        || manualCompact !== null
+        || yieldContinuationInFlight
+        || activeYieldContinuationClaim() != null
+        || interactionContinuation != null
+        || overloadRetryPending()
+      ) {
+        pendingSubagentWake = null;
+        return;
+      }
+      const completed = [...wake.completedChildren.values()];
+      pendingSubagentWake = null;
+      if (completed.length === 0) return;
+      const completedIds = new Set(completed.map((child) => child.threadId));
+      const remainingIds = runningDirectChildThreadIds().filter((id) => !completedIds.has(id));
+      const resolvedRunning = subagentLiveCards.resolveCollabTargets(remainingIds);
+      const stillRunning = remainingIds.map((id) => {
+        const name = resolvedRunning.namesByThreadId.get(id);
+        return name ? { threadId: id, name } : { threadId: id };
+      });
+      subagentWakeInFlight = true;
+      const abort = new AbortController();
+      subagentWakeAbort = abort;
+      const sendOptions: CodexInternalSendOptions = {
+        [CODEX_INTERNAL_CONTINUATION]: true,
+        [CODEX_SUBAGENT_WAKE_CONTINUATION]: true,
+        signal: abort.signal,
+        ...(wake.permissionPolicy ? { turnPermissionPolicy: wake.permissionPolicy } : {}),
+        ...(wake.capabilitySelectionText
+          ? { [CODEX_INHERITED_CAPABILITY_SELECTION]: wake.capabilitySelectionText }
+          : {}),
+        ...(wake.autoReviewIntent
+          ? { [CODEX_AUTO_REVIEW_INTENT]: wake.autoReviewIntent }
+          : {}),
+      };
+      try {
+        await handle.send(
+          { type: 'user', content: formatSubagentWakeContinuationPrompt(completed, stillRunning) },
+          sendOptions,
+        );
+      } catch (error) {
+        if (!abort.signal.aborted && !closed) {
+          log.warn('Codex subagent wake continuation failed to start', {
+            threadId,
+            error: String(error),
+          });
+        }
+      } finally {
+        if (subagentWakeAbort === abort) subagentWakeAbort = null;
+        subagentWakeInFlight = false;
+      }
+    }
+
+    const noteWatchedSubagentTerminal = (
+      childThreadId: string,
+      status: SubagentWakeTerminalStatus,
+    ): void => {
+      const wake = pendingSubagentWake;
+      if (!wake || !wake.watchedThreadIds.has(childThreadId)) return;
+      wake.watchedThreadIds.delete(childThreadId);
+      const name = subagentLiveCards
+        .resolveCollabTargets([childThreadId])
+        .namesByThreadId.get(childThreadId);
+      wake.completedChildren.set(childThreadId, {
+        threadId: childThreadId,
+        status,
+        ...(name ? { name } : {}),
+      });
+      if (wake.debounceTimer) clearTimeout(wake.debounceTimer);
+      wake.debounceTimer = setTimeout(() => {
+        wake.debounceTimer = null;
+        void flushPendingSubagentWake(wake);
+      }, SUBAGENT_WAKE_DEBOUNCE_MS);
+      (wake.debounceTimer as unknown as { unref?: () => void }).unref?.();
     };
 
     const registerDescendantThreadRouting = (
@@ -5745,11 +5930,18 @@ assertRouteCurrent();
 
     const reserveSubagentSpawnLineage = (item: unknown): string[] => {
       const registration = readCodexSubagentSpawnRegistration(item);
-      if (!registration) return [];
-      for (const childThreadId of registration.childThreadIds) {
+      if (registration) {
+        for (const childThreadId of registration.childThreadIds) {
+          reserveDescendantThreadRouting(childThreadId, threadId);
+        }
+        return registration.childThreadIds;
+      }
+      const followup = readCodexSubagentFollowupTargets(item);
+      if (!followup || followup.failed) return [];
+      for (const childThreadId of followup.childThreadIds) {
         reserveDescendantThreadRouting(childThreadId, threadId);
       }
-      return registration.childThreadIds;
+      return followup.childThreadIds;
     };
 
     const registerSubagentSpawnLineage = (item: unknown, rootTurnId: string): boolean => {
@@ -5759,6 +5951,19 @@ assertRouteCurrent();
         registerDescendantThreadRouting(childThreadId, threadId, rootTurnId);
       }
       return true;
+    };
+
+    const noteSubagentFollowupItem = (
+      item: unknown,
+      rootTurnId: string,
+      phase: SubagentSpawnItemPhase,
+    ): SubagentLiveCardUpdate[] => {
+      const followup = readCodexSubagentFollowupTargets(item);
+      if (!followup || followup.failed) return [];
+      for (const childThreadId of followup.childThreadIds) {
+        registerDescendantThreadRouting(childThreadId, threadId, rootTurnId);
+      }
+      return subagentLiveCards.noteFollowupItem(item, phase);
     };
 
     const pendingSpawnLineageByTurn = new Map<string, Set<string>>();
@@ -5832,6 +6037,26 @@ assertRouteCurrent();
                 replayedNested,
                 descendantUpdateLifecycle(grandChildThreadId),
               );
+            }
+          }
+        } else {
+          const nestedFollowup = readCodexSubagentFollowupTargets(record?.item);
+          if (nestedFollowup && !nestedFollowup.failed) {
+            for (const grandChildThreadId of nestedFollowup.childThreadIds) {
+              registerDescendantThreadRouting(grandChildThreadId, childThreadId);
+              const replayedNested = subagentLiveCards.noteDescendantThread(
+                grandChildThreadId,
+                childThreadId,
+                undefined,
+                false,
+                true,
+              );
+              if (replayedNested) {
+                emitSubagentCardUpdate(
+                  replayedNested,
+                  descendantUpdateLifecycle(grandChildThreadId),
+                );
+              }
             }
           }
         }
@@ -5967,15 +6192,26 @@ assertRouteCurrent();
         const status = record?.turn && typeof record.turn === 'object'
           ? (record.turn as Record<string, unknown>).status
           : undefined;
-        if (turnId && status !== 'inProgress') {
+        if (status !== 'inProgress') {
+          if (turnId) {
+            terminalDescendantTurnIds.add(turnId);
+            capabilitySelectionTextByTurnId.delete(turnId);
+            clearActiveToolContextsForTurn(turnId);
+          }
+          const terminalStatus: SubagentWakeTerminalStatus = status === 'failed'
+            ? 'failed'
+            : status === 'interrupted'
+              ? 'stopped'
+              : 'completed';
+          noteWatchedSubagentTerminal(childThreadId, terminalStatus);
+        }
+      } else if (method === 'error' && record?.willRetry !== true) {
+        if (turnId) {
           terminalDescendantTurnIds.add(turnId);
           capabilitySelectionTextByTurnId.delete(turnId);
           clearActiveToolContextsForTurn(turnId);
         }
-      } else if (method === 'error' && turnId && record?.willRetry !== true) {
-        terminalDescendantTurnIds.add(turnId);
-        capabilitySelectionTextByTurnId.delete(turnId);
-        clearActiveToolContextsForTurn(turnId);
+        noteWatchedSubagentTerminal(childThreadId, 'failed');
       }
     };
 
@@ -10924,6 +11160,7 @@ assertRouteCurrent();
       );
 
       if (turn.status === 'failed' || turn.status === 'interrupted') {
+        cancelPendingSubagentWake(`turn_${turn.status}`);
         proposedPlanText = null;
         planCycleActive = false;
         currentTurnPlanModeActive = false;
@@ -11019,6 +11256,7 @@ assertRouteCurrent();
         yieldClaim.capabilitySelectionText = completedCapabilitySelectionText;
         yieldClaim.autoReviewIntent = currentAutoReviewIntent;
       }
+      let planReviewTriggered = false;
       if (!suppressSuccessfulYieldBoundary && yieldClaim?.state !== 'awaiting') {
         const livePlan = proposedPlanText?.trim() || null;
         proposedPlanText = null;
@@ -11029,6 +11267,7 @@ assertRouteCurrent();
           : (existingYieldClaim?.deferredPlanCapabilitySelectionText || completedCapabilitySelectionText);
         if (planCycleActive && (completedTurnWasPlanMode || deferredPlan)) {
           if (planForReview) {
+            planReviewTriggered = true;
             void runPlanReviewFlow(planForReview, planReviewTurnId, planCapabilitySelection);
           } else {
             planCycleActive = false;
@@ -11095,6 +11334,17 @@ assertRouteCurrent();
         }
         proposedPlanText = null;
         void startYieldContinuation(yieldClaim);
+      } else if (
+        !suppressSuccessfulYieldBoundary
+        && !interactionContinuation
+        && !planReviewTriggered
+      ) {
+        armPendingSubagentWake(
+          turn.id,
+          activeTurnPermissionPolicy,
+          completedCapabilitySelectionText,
+          currentAutoReviewIntent,
+        );
       }
       flushInteractionIdleWaiters();
       flushDeferredTerminalTurnCompletionsIfIdle();
@@ -11564,10 +11814,12 @@ assertRouteCurrent();
           pendingToolCount: pendingToolItemIds.size,
         });
         if (!hadPendingWork) {
+          cancelPendingSubagentWake('app-server force-retired');
           log.info('idle Codex session invalidated by forced host retirement', { threadId });
           eventQueue.end();
           return;
         }
+        cancelPendingSubagentWake('app-server force-retired');
         discardYieldContinuationClaims('app-server force-retired');
 
         markInFlightStartsTerminallySettled();
@@ -11970,6 +12222,9 @@ assertRouteCurrent();
           params.turnId,
           'started',
         );
+        const replayedFollowupUpdates = replayedSubagentUpdate
+          ? []
+          : noteSubagentFollowupItem(translatedItem, params.turnId, 'started');
         translateItemNotification('started', translatedParams, eventQueue, {
           rt: translatorRt,
           log,
@@ -11979,6 +12234,7 @@ assertRouteCurrent();
             subagentLiveCards.resolveCollabTargets(receiverThreadIds),
         });
         if (replayedSubagentUpdate) emitSubagentCardUpdate(replayedSubagentUpdate);
+        for (const followupUpdate of replayedFollowupUpdates) emitSubagentCardUpdate(followupUpdate);
       },
       itemUpdated: (params) => {
         const reservedChildThreadIds = reserveSubagentSpawnLineage(params.item);
@@ -12012,6 +12268,9 @@ assertRouteCurrent();
           params.turnId,
           'updated',
         );
+        const replayedFollowupUpdatesOnUpdated = replayedSubagentUpdateOnUpdated
+          ? []
+          : noteSubagentFollowupItem(translatedItem, params.turnId, 'updated');
         translateItemNotification('updated', translatedParams, eventQueue, {
           rt: translatorRt,
           log,
@@ -12022,6 +12281,9 @@ assertRouteCurrent();
         if (translatedItem.type === 'agentMessage' || translatedItem.type === 'reasoning') maybePushUsageRefresh();
         if (replayedSubagentUpdateOnUpdated) {
           emitSubagentCardUpdate(replayedSubagentUpdateOnUpdated);
+        }
+        for (const followupUpdate of replayedFollowupUpdatesOnUpdated) {
+          emitSubagentCardUpdate(followupUpdate);
         }
       },
       itemCompleted: (params) => {
@@ -12082,6 +12344,9 @@ assertRouteCurrent();
           params.turnId,
           'completed',
         );
+        const replayedFollowupUpdatesOnCompleted = replayedSubagentUpdateOnCompleted
+          ? []
+          : noteSubagentFollowupItem(translatedItem, params.turnId, 'completed');
         const itemEventQueue = collabTerminalEventQueue(params.turnId, isLateCollabTerminal);
         const denialKey = approvalDenialKey(params.threadId, params.turnId, params.item.id);
         const approvalDenialReason = approvalDenials.get(denialKey)?.reason;
@@ -12113,6 +12378,18 @@ assertRouteCurrent();
                 : {},
             );
           }
+        }
+        for (const followupUpdate of replayedFollowupUpdatesOnCompleted) {
+          emitSubagentCardUpdate(
+            followupUpdate,
+            isLateCollabTerminal
+              ? {
+                turnScope: 'background',
+                backgroundTurnStartedAt:
+                  turnOriginByTurnId.get(params.turnId)?.startedAtMs ?? 0,
+              }
+              : {},
+          );
         }
         if (isTurnInFlight && !isLateCollabTerminal) pushStatus('Generating...');
       },
@@ -12287,6 +12564,7 @@ assertRouteCurrent();
           terminalDescendantTurnIds.clear();
           submittedUserInputByTurn.clear();
           clearAllPendingUserInputInteractions();
+          cancelPendingSubagentWake('transport error');
           cancelActiveYieldContinuation('transport error');
         }
         if (!isTransportError && shouldIgnoreStaleTurnEvent(params.turnId)) return;
@@ -12619,6 +12897,7 @@ assertRouteCurrent();
       descendantUsageStateByThread.clear();
       for (const update of subagentLiveCards.drainRunningForShutdown()) emitSubagentCardUpdate(update);
       subagentLiveCards.clear();
+      cancelPendingSubagentWake('session closed');
       discardYieldContinuationClaims('session closed');
       abandonBufferedTurns('session closed');
       abandonPendingCapabilitySteers();
@@ -12724,6 +13003,7 @@ assertRouteCurrent();
           throw new Error('Cannot change the tool policy while a Codex turn is active.');
         }
         if (yieldAttempt == null && internalOpts?.[CODEX_INTERNAL_CONTINUATION] !== true) {
+          cancelPendingSubagentWake('new send');
           cancelActiveYieldContinuation('new send');
           yieldContinuationProductFailed = false;
         }
@@ -12770,6 +13050,9 @@ assertRouteCurrent();
             status: turnStartPick.text,
             ...liveUsageSnapshot(),
             isRunning: true,
+            ...(internalOpts?.[CODEX_SUBAGENT_WAKE_CONTINUATION]
+              ? { providerInitiatedTurn: true }
+              : {}),
           },
           source: 'codex',
         });
@@ -13395,6 +13678,7 @@ assertRouteCurrent();
       },
 
       async requestGracefulStop(stopOpts) {
+        cancelPendingSubagentWake('graceful stop');
         if (!currentTurnId && interactionContinuation) {
           await handle.abort();
           return;
@@ -13504,6 +13788,7 @@ assertRouteCurrent();
       },
 
       async abort() {
+        cancelPendingSubagentWake('aborted');
         const pendingHelperRecovery = mcpRecoveryPending;
         mcpRecoveryAbort?.abort();
         if (pendingHelperRecovery) await pendingHelperRecovery.catch(() => {});
@@ -13985,6 +14270,7 @@ assertRouteCurrent();
         }
         assertCurrentHost('thread/compact/start');
         resubscribeAfterTransportErrorIfNeeded();
+        cancelPendingSubagentWake('manual compact');
         discardOverloadRetry('manual compact');
         compactionStormTracker.reset();
         usageTracker.beginTurn();
@@ -14017,7 +14303,7 @@ assertRouteCurrent();
 
       async hasLiveBackgroundWork() {
         if (closed) return false;
-        if (subagentLiveCards.hasRunning) return true;
+        if (subagentLiveCards.hasRunning || pendingSubagentWake !== null || subagentWakeInFlight) return true;
         if (yieldedExecCellsByTurnId.size > 0 || interactionContinuation !== null) return true;
         for (const claim of yieldContinuationClaims.values()) if (!claim.settled || claim.pendingBoundaryEvents > 0) return true;
         for (const claim of interactionContinuationClaims.values()) if (!claim.settled || claim.pendingBoundaryEvents > 0) return true;
@@ -14035,6 +14321,7 @@ assertRouteCurrent();
         return manualCompact !== null || isTurnInFlight
           || overloadRetryPending()
           || yieldContinuationInFlight
+          || subagentWakeInFlight
           || activeYieldContinuationClaim() != null
           || interactionContinuation != null;
       },
