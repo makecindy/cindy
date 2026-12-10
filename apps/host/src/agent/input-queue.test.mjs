@@ -597,6 +597,48 @@ test('an undispatched Goal turn settles its start marker after the caller discon
   await executor.close('goal');
 });
 
+for (const writerLocked of [false, true]) {
+  const reason = writerLocked ? 'start marker hits SQLite writer lock' : 'undispatched reservation is cancelled';
+  test(`IM turn keeps late background history and writes no end marker when ${reason}`, async t => {
+    ensureUnitOwner();
+    const maker = createFakeMaker();
+    const id = 'undispatched-im';
+    const session = await maker.createSession({ id, agentKind: 'codex' });
+    const history = [];
+    let endWrites = 0;
+    let releases = 0;
+    const executor = createTurnExecutor({
+      getMaker: () => maker, assertCurrent() {}, isCurrent: () => true, isStoppingRuntime: () => false,
+      hub: { publish() {} }, persistMessage: async (_id, row) => { history.push(row); return row; },
+      onPersistenceError: (_id, error) => { throw new Error(error); }, onTerminal() {},
+      async markStarted(_id, _check, _markerWritten, _deferMarker, failOnWriterLock) {
+        assert.equal(failOnWriterLock, writerLocked);
+        session.emit({ type: 'tool_use', turnScope: 'background',
+          data: { toolUseId: 'child', toolName: 'collab:spawnAgent', input: {} } });
+        if (writerLocked) throw Object.assign(new Error('synthetic writer lock'), { code: 'SQLITE_BUSY' });
+      },
+      async markEnded() { endWrites++; }, onImReservationReleased() { releases++; },
+    });
+    let closed = false;
+    t.after(() => { if (!closed) return executor.close(id); });
+    const started = executor.beginHostTurn(id, () => {}, undefined, undefined, () => {}, writerLocked);
+    if (writerLocked) await assert.rejects(started, { code: 'SQLITE_BUSY' });
+    else await (await started)();
+    assert.equal(executor.isRunning(id), false);
+    assert.equal(executor.isSettling(id), false);
+    assert.equal(releases, writerLocked ? 0 : 1);
+    session.emit({ type: 'done', data: {} });
+    session.emit({ type: 'tool_result_full', turnScope: 'background',
+      data: { toolUseId: 'child', fullText: 'complete background output' } });
+    session.emit({ type: 'tool_result', turnScope: 'background',
+      data: { toolUseIds: ['child'], summary: 'background summary' } });
+    await executor.close(id);
+    closed = true;
+    assert.equal(endWrites, 0);
+    assert.deepEqual(history.filter(row => row.role === 'tool_result').map(row => row.content), ['complete background output']);
+  });
+}
+
 test('Host turn status pushes carry an opaque host runtime and the turn sequence', async t => {
   const h = createHarness();
   t.after(() => h.queue.dispose());
@@ -10700,6 +10742,44 @@ test('releasing a queued IM reservation ends only a dispatched turn', async t =>
     assert.deepEqual(ended, dispatched ? [session.id] : []);
   }
 });
+
+for (const writerLocked of [true, false]) {
+  const reason = writerLocked ? 'a SQLite writer lock refuses the start marker' : 'the reservation is cancelled';
+  test('resuming the input queue does not end an undispatched IM turn after ' + reason, async t => {
+    t = lifoCleanup(t);
+    const database = await recoveryDatabase(t);
+    const id = 'im-recovery-marker';
+    await database.createTask(id);
+    const startedAt = getSessionInterruptionBootAt() - 10_000;
+    if (writerLocked) database.db.prepare('UPDATE sessions SET active_turn_started_at = ? WHERE id = ?').run(startedAt, id);
+    database.db.exec('CREATE TABLE end_marker_writes (session_id TEXT);'
+      + 'CREATE TRIGGER observe_end_marker AFTER UPDATE OF last_turn_ended_at ON sessions '
+      + 'BEGIN INSERT INTO end_marker_writes VALUES (NEW.id); END;');
+    const h = createHarness({
+      markStarted: markSessionTurnStartedDurable,
+      async markEnded(sessionId, at) { markSessionTurnEnded(sessionId, at); await drainSessionActiveTurnWrites(sessionId); },
+    });
+    t.after(() => h.queue.dispose());
+    await h.maker.createSession({ id, agentKind: 'claude-code', workingDir: database.root });
+    const pending = () => listInterruptedPendingRows({ sessionId: id });
+    const expectedPending = writerLocked ? [{ sessionId: id, startedAt }] : [];
+    assert.deepEqual(await pending(), expectedPending);
+    const reserve = () => h.queue.beginImTurnUnderSendLock(id, () => {}, () => {}, writerLocked);
+    if (writerLocked) {
+      const writer = new Database(database.db.name, { fileMustExist: true });
+      try {
+        writer.exec('BEGIN IMMEDIATE');
+        await assert.rejects(reserve(), { code: 'SQLITE_BUSY' });
+      } finally { writer.close(); }
+    } else {
+      await (await reserve())();
+    }
+    await h.queue.resume(id, { resumeExecution: false });
+    const { endedAt } = database.db.prepare('SELECT last_turn_ended_at AS endedAt FROM sessions WHERE id = ?').get(id);
+    const { writes } = database.db.prepare('SELECT COUNT(*) AS writes FROM end_marker_writes WHERE session_id = ?').get(id);
+    assert.deepEqual({ endedAt, writes, pending: await pending() }, { endedAt: null, writes: 0, pending: expectedPending });
+  });
+}
 
 test('maintenance refuses an MCP card after the first boundary read spans a fence', async t => {
   const maintenance = createMaintenanceDrain(idleMaintenanceSources(), () => {});

@@ -226,7 +226,7 @@ export function createTurnExecutor(deps) {
   async function retryHistoryWrites(id, history, turn) {
     await history.retryFailedWrites();
     if (turn) turn.persistenceError = null;
-    if (!turn?.terminal || turn.interruptedByShutdown) return;
+    if (!turn?.terminal || turn.endedAt === undefined || turn.interruptedByShutdown) return;
     if (turn.assertMarkerCurrent) {
       if (turn.withdrawnOnBoundary || turn.exclusiveEndDurable || turns.get(id) !== turn || deps.isProfileHeld?.()) return;
       await markExclusiveTurnEnded(id, turn);
@@ -1548,6 +1548,13 @@ export function createTurnExecutor(deps) {
       turns.get(id)?.learnTerminal?.resolve(false);
       turns.get(id)?.learnEnd?.resolve(false);
       turns.set(id, turn);
+      const releaseUndispatched = () => {
+        const history = historyFor(id);
+        history.preserveTurnPersistStateForBackground(id);
+        history.resetTurnPersistState(id);
+        turn.running = false;
+        turn.terminal = true;
+      };
       const abandon = async (dispatched = false) => {
         if (turns.get(id) !== turn || turn.session !== session
           || (!assertAdmission && turn.generation !== generation)) return;
@@ -1559,8 +1566,7 @@ export function createTurnExecutor(deps) {
           return;
         }
         if (markerWritten && !dispatched) {
-          historyFor(id).resetTurnPersistState(id);
-          turns.delete(id);
+          releaseUndispatched();
           deps.onImReservationReleased?.(id);
           return;
         }
@@ -1586,7 +1592,7 @@ export function createTurnExecutor(deps) {
       try { await turn.preparing; }
       catch (error) {
         if (pendingExclusiveTurns.get(id) === turn) await abandon();
-        else turn.running = false;
+        else if (turns.get(id) === turn) releaseUndispatched();
         throw error;
       }
       return abandon;
