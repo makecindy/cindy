@@ -1,12 +1,14 @@
+import { stampTrustedDesktopQueuedOrigin } from '../../../maker-ipc/queuedInputOrigin';
+import { messageCreateToRow } from '../../mapper';
 import { formatQuotesForSend } from '@cindy/maker-shared/chat-quotes';
 import { currentAutoReviewResourceIntent } from '../../../maker-ipc/autoReviewUserIntent';
+import { buildNativeContextReset } from '../../../maker-orchestration/rewind';
+import { withSharedSessionResumeRecovery } from '../../../maker-ipc/sharedSessionResumeRecovery';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
 
-import { buildNativeContextReset } from '../../../maker-orchestration/rewind';
-import { withSharedSessionResumeRecovery } from '../../../maker-ipc/sharedSessionResumeRecovery';
 import { buildHandoff, buildHandoffText, buildUserReplayHandoff, estimateHandoffTokens } from '../../../maker-ipc/agentHandoff';
 import { createAgentHandoffPending } from '../../../maker-ipc/agentHandoffPending';
 import { commitContextRebuildWithPorts } from '../../contextRebuildPersistence';
@@ -775,294 +777,6 @@ describe('local-db:messages:list cursor', () => {
     }
   });
 
-  it.each([5, 7, 8, 2000, null])('keeps suppressed refusal boundaries across replayed model switches (window %s)', async limit => {
-    const sqlite = createDb();
-    try {
-      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
-      const put = (id: string, role: string, content: unknown, at: number, sessionId = 's1') =>
-        add.run(id, id, sessionId, role, typeof content === 'string' ? content : JSON.stringify(content), at);
-      put('normal-user', 'user', 'Keep the completed diagnosis.', 1);
-      put('normal-answer', 'assistant', 'Completed diagnosis.', 2);
-      put('normal-plan', 'plan_review', { status: 'approved', plan: 'Keep the approved normal plan.' }, 2);
-      put('question-reply:answered:old:copy', 'user', 'Earlier answered receipt.', 2);
-      put('a', 'user', 'Original request.', 3);
-      put('refused-plan', 'plan_review', { status: 'approved', plan: 'Refused plan output.' }, 3);
-      put('partial-a', 'assistant', 'Suppressed A partial output.', 4);
-      put('switch-a', 'agent_switch', { fromAgentKind: 'cc', toAgentKind: 'codex', refusedTurnClientId: 'a' }, 5);
-      put('b', 'user', 'Retry original request.', 6);
-      put('partial-b', 'assistant', 'Suppressed B partial output.', 7);
-      put('switch-b', 'agent_switch', { fromAgentKind: 'codex', toAgentKind: 'pi', refusedTurnClientId: 'b' }, 8);
-      put('c', 'user', 'Continue the request.', 9);
-      put('normal-c', 'assistant', 'Successful C response.', 10);
-      put('thinking', 'thinking', 'Private reasoning.', 10);
-      put('foreign-switch', 'agent_switch', { refusedTurnClientId: 'normal-user' }, 11, 'other');
-      const read = () => readAgentHandoffHistoryPage('s1', { limit, role: 'replay', detectTruncation: true });
-      const page = await read();
-      expect(page.complete).toBe(limit === null || limit >= 13);
-      const text = buildHandoffText(page.messages, { fromLabel: 'Pi', toLabel: 'Claude Code' });
-      if (page.complete) expect(text).toContain('Completed diagnosis.');
-      expect(text).toContain('Keep the approved normal plan.');
-      expect(text).toContain('Retry original request.');
-      expect(text).toContain('Continue the request.');
-      expect(text).toContain('Successful C response.');
-      expect(text).not.toMatch(/Suppressed [AB] partial output|Refused plan output|Private reasoning|foreign-switch/);
-      expect(text).toContain('Original request.');
-      const retry = buildUserReplayHandoff(page.messages, { fromLabel: 'Pi', toLabel: 'Claude Code' }, 'a');
-      expect(retry?.text).toContain('Keep the approved normal plan.');
-      expect(retry?.text).not.toMatch(/Original request\.|Suppressed [AB] partial output|Refused plan output/);
-      expect(page.messages.filter(row => row.role === 'agent_switch').map(row => row.clientId))
-        .toEqual(['switch-a', 'switch-b']);
-      expect((await listMessagesForAgentHandoff('s1', null, undefined, 'user')).map(row => row.clientId))
-        .toEqual(['normal-user', 'question-reply:answered:old:copy', 'a', 'b', 'c']);
-      const after = await readAgentHandoffHistoryPage('s1', {
-        limit, role: 'replay', after: { createdAt: 3, rowid: Number.MAX_SAFE_INTEGER },
-      });
-      expect(after.messages.some(row => row.clientId === 'a')).toBe(false);
-      expect(buildHandoffText(after.messages, { fromLabel: 'Pi', toLabel: 'Claude Code' }))
-        .not.toMatch(/Suppressed [AB] partial output|Refused plan output/);
-      sqlite.prepare("UPDATE messages SET rewind_at = 20 WHERE id = 'switch-b'").run();
-      expect((await read()).messages.filter(row => row.role === 'agent_switch').map(row => row.clientId))
-        .toEqual(['switch-a']);
-      sqlite.prepare("INSERT INTO sessions (id, cleared_at) VALUES ('s1', 5)").run();
-      expect((await read()).messages.some(row => row.role === 'agent_switch')).toBe(false);
-    } finally {
-      sqlite.close();
-    }
-  });
-
-  it.each(['full', 'delta'] as const)('preserves earlier decisions in a truncated retry handoff (%s)', async mode => {
-    const sqlite = createDb();
-    try {
-      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
-      add.run('plan', 'plan', 's1', 'plan_review', JSON.stringify({ status: 'approved', plan: 'Keep the earlier approved plan.' }), 1);
-      add.run('a', 'a', 's1', 'user', 'Original retry request.', 2);
-      for (let i = 0; i < 2001; i++) add.run('t' + i, 't' + i, 's1', 'tool_result', '"Failed tool fragment"', i + 3);
-      add.run('partial', 'partial', 's1', 'assistant', 'Refused partial output.', 2004);
-      add.run('switch', 'switch', 's1', 'agent_switch', JSON.stringify({ refusedTurnClientId: 'a' }), 2005);
-      const page = await readAgentHandoffHistoryPage('s1', { limit: 2000, role: 'replay', detectTruncation: true });
-      expect(page.complete).toBe(false);
-      const options = { fromLabel: 'Pi', toLabel: 'Claude Code', mode, workStateMessages: page.messages };
-      expect(buildHandoffText(page.messages, options)).toContain('Keep the earlier approved plan.');
-      const retry = buildUserReplayHandoff(page.messages, options, 'a');
-      expect(retry?.userClientId).toBe('a');
-      expect(retry?.text).toContain('Keep the earlier approved plan.');
-      expect(retry?.text).not.toMatch(/Original retry request|Refused partial output|Failed tool fragment/);
-    } finally {
-      sqlite.close();
-    }
-  });
-
-  it('cleans a refused replacement after an ordinary relocation without a second user row', async () => {
-    const sqlite = createDb();
-    try {
-      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
-      add.run('u', 'u', 's1', 'user', 'Keep the original request.', 1);
-      add.run('move', 'move', 's1', 'agent_switch', JSON.stringify({ fromAgentKind: 'cc', toAgentKind: 'codex' }), 2);
-      add.run('partial', 'partial', 's1', 'assistant', 'Rejected relocation output.', 3);
-      const page = await readAgentHandoffHistoryPage('s1', { limit: 2000, role: 'replay' });
-      const options = { fromLabel: 'A', toLabel: 'B', stripAfterRefusedUserClientId: 'u' };
-      expect(buildHandoffText(page.messages, options)).not.toContain('Rejected relocation output.');
-      expect(buildHandoffText(page.messages, options)).toContain('Keep the original request.');
-      expect(buildUserReplayHandoff(page.messages, options, 'u')?.text).not.toContain('Rejected relocation output.');
-    } finally {
-      sqlite.close();
-    }
-  });
-
-  it('retains the real current input across a tool-heavy replay with an older refusal anchor', async () => {
-    const sqlite = createDb();
-    try {
-      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
-      add.run('plan', 'plan', 's1', 'plan_review', JSON.stringify({ status: 'approved', plan: 'Keep the old normal decision.' }), 0);
-      add.run('old', 'old', 's1', 'user', 'Old refused request.', 1);
-      add.run('switch', 'switch', 's1', 'agent_switch', JSON.stringify({ refusedTurnClientId: 'old' }), 1);
-      add.run('current', 'current', 's1', 'user', 'Current request must survive.', 1);
-      for (let i = 0; i < 2001; i++) add.run('t' + i, 't' + i, 's1', 'tool_result', '"Current progress"', 1);
-      const read = async () => (await readAgentHandoffHistoryPage('s1', { limit: 2000, role: 'replay' })).messages;
-      expect((await read()).filter(row => row.role === 'user').map(row => row.clientId)).toEqual(['old']);
-      const commitRebuild = vi.fn();
-      const replayUserMessage = vi.fn(async () => ({ accepted: true }));
-      const recovery = createContextOverflowRollover({
-        getSessionRow: async () => ({ status: 'active', source: 'desktop', agentKind: 'codex', remoteHostId: null, clearedAt: null }),
-        listMessages: read, listReplayMessages: read,
-        findLatestUser: findLatestUserMessageForRebuild,
-        findLatestRebuildMeta: async () => null,
-        getLiveSession: () => null,
-        closeSession: async () => undefined,
-        drainPersistQueue: async () => undefined,
-        commitRebuild, replayUserMessage,
-        setPendingHandoff: () => undefined,
-        withCloseSuppressed: async (_sessionId, fn) => fn(),
-        log: { info: () => undefined, warn: () => undefined },
-      });
-      recovery.claim('s1');
-      expect(await recovery.tryRecover('s1', { reason: 'codex_history_oversized' })).toBe(true);
-      expect(commitRebuild).toHaveBeenCalledWith('s1', expect.stringContaining('Current request must survive.'),
-        expect.objectContaining({ sourceUserClientId: 'current' }), expect.any(AbortSignal));
-      expect(commitRebuild).toHaveBeenCalledWith('s1', expect.stringContaining('Current progress'),
-        expect.any(Object), expect.any(AbortSignal));
-      expect(replayUserMessage).toHaveBeenCalledWith('s1', expect.any(String), undefined,
-        expect.objectContaining({ sourceUserContent: 'Current request must survive.', sourceUserClientId: 'current',
-          sourceCapabilitySelectionText: 'Current request must survive.' }));
-    } finally { sqlite.close(); }
-  });
-
-  it('does not count a replayed relocation switch as overflow side effects', async () => {
-    const sqlite = createDb();
-    try {
-      insertCostMessage(sqlite, { id: 'user', role: 'user', createdAt: 1 });
-      sqlite.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES ('switch', 'switch', 's1', 'agent_switch', '{}', 2), ('error', 'error', 's1', 'error', '{}', 3)").run();
-      const page = await readAgentHandoffHistoryPage('s1', { limit: 2000, role: 'replay' });
-      expect(page.messages.map(row => row.role)).toEqual(['user', 'agent_switch', 'error']);
-      expect(planContextOverflowRollover(page.messages)).toMatchObject({ action: 'rebuild', sourceUserClientId: 'user' });
-      expect(planContextOverflowRollover([...page.messages, {
-        clientId: 'output', role: 'assistant', content: 'Actual output', createdAt: 4,
-      }])).toEqual({ action: 'stop', reason: 'has-side-effects' });
-    } finally { sqlite.close(); }
-  });
-
-  it.each([2000, null])('preserves a supplemental plan while deleting a refused user and rebuilding again (window %s)', async limit => {
-    const sqlite = createDb();
-    try {
-      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
-      add.run('normal-user', 'normal-user', 's1', 'user', 'Keep normal history before deletion.', 0);
-      add.run('plan', 'plan', 's1', 'plan_review', JSON.stringify({ status: 'approved', plan: 'Keep the earlier deletion plan.' }), 1);
-      add.run('a', 'a', 's1', 'user', 'Deleted refused request.', 2);
-      for (let i = 0; i < 2001; i++) add.run('t' + i, 't' + i, 's1', 'tool_result', '"Refused deleted tool output"', i + 3);
-      add.run('partial', 'partial', 's1', 'assistant', 'Refused deleted partial.', 2004);
-      add.run('switch', 'switch', 's1', 'agent_switch', JSON.stringify({ refusedTurnClientId: 'a' }), 2005);
-      const read = () => readAgentHandoffHistoryPage('s1', { limit, role: 'replay' });
-      let committedHandoff = '';
-      const deps: MessageDeleteHandlerDeps = {
-        getSessionRow: async () => ({ status: 'active', agentKind: 'cc' }),
-        getMessage: async () => ({ id: 'a', role: 'user', deletedClientIds: ['a'] }),
-        listMessagesForContext: async () => (await read()).messages,
-        getLiveSession: () => null,
-        hasBackgroundActivity: () => false,
-        closeSession: async () => undefined,
-        drainPersistQueue: async () => undefined,
-        commitDeletion: async (sessionId, deletedClientIds, handoff) => {
-          committedHandoff = handoff;
-          sqlite.prepare("UPDATE messages SET role = 'message_tombstone', content = 'null', tool_use_id = NULL, agent_meta = NULL, agent_kind = NULL, rewind_at = 3000 WHERE id = 'a'").run();
-          return { sessionId, deletedClientIds, subagentRunIds: [], updatedAt: 3000, preview: null };
-        },
-        setPendingHandoff: () => undefined,
-        onCommitted: () => undefined,
-        withCloseSuppressed: async (_sessionId, fn) => fn(),
-        log: { info: () => undefined },
-      };
-      await performMessageDeletion(deps, { sessionId: 's1', clientId: 'a' });
-      const subsequent = await read();
-      const rebuilt = buildHandoffText(subsequent.messages, { fromLabel: 'A', toLabel: 'B' });
-      for (const text of [committedHandoff, rebuilt]) {
-        expect(text).toContain('Keep the earlier deletion plan.');
-        expect(text).not.toMatch(/Deleted refused request|Refused deleted partial|Refused deleted tool output/);
-      }
-      expect(subsequent.messages.some(row => row.clientId === 'a')).toBe(false);
-    } finally {
-      sqlite.close();
-    }
-  });
-
-  it.each(['rewound', 'deleted'] as const)('preserves earlier plans in unfiltered handoffs after a refused user is %s', async state => {
-    const sqlite = createDb();
-    try {
-      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
-      add.run('plan', 'plan', 's1', 'plan_review', JSON.stringify({ status: 'approved', plan: 'Keep the promotion plan.' }), 1);
-      add.run('a', 'a', 's1', 'user', 'Excluded refused request.', 2);
-      add.run('partial', 'partial', 's1', 'assistant', 'Refused promotion fragment.', 3);
-      add.run('switch', 'switch', 's1', 'agent_switch', JSON.stringify({ refusedTurnClientId: 'a' }), 4);
-      add.run('retry', 'retry', 's1', 'user', 'Current promotion request.', 5);
-      add.run('answer', 'answer', 's1', 'assistant', 'Successful promotion response.', 6);
-      sqlite.prepare("UPDATE messages SET rewind_at = 10 WHERE id = 'a'").run();
-      if (state === 'deleted') sqlite.prepare("UPDATE messages SET role = 'message_tombstone', content = 'null' WHERE id = 'a'").run();
-      const rows = await listMessagesForAgentHandoff('s1', 400);
-      const text = buildHandoffText(rows, { fromLabel: 'Cindy', toLabel: 'Cindy' });
-      expect(text).toContain('Keep the promotion plan.');
-      expect(text).toContain('Current promotion request.');
-      expect(text).toContain('Successful promotion response.');
-      expect(text).not.toMatch(/Excluded refused request|Refused promotion fragment/);
-      expect(rows.map(row => row.clientId)).toEqual(['plan', 'partial', 'switch', 'retry', 'answer']);
-      expect(rows.find(row => row.clientId === 'switch')?.refusedTurnStart).toEqual({ createdAt: 2, rowid: 2 });
-    } finally { sqlite.close(); }
-  });
-
-  it.each([false, true])('cleans repeated refused attempts sharing one user without discarding later success (sealed %s)', async sealed => {
-    const sqlite = createDb();
-    try {
-      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
-      add.run('normal', 'normal', 's1', 'plan_review', JSON.stringify({ status: 'approved', plan: 'Keep the normal retry plan.' }), 1);
-      add.run('u', 'u', 's1', 'user', 'Original shared request.', 2);
-      add.run('partial-a', 'partial-a', 's1', 'assistant', 'Repeated refused output A.', 3);
-      add.run('switch-a', 'switch-a', 's1', 'agent_switch', JSON.stringify({ refusedTurnClientId: 'u' }), 4);
-      add.run('partial-b', 'partial-b', 's1', 'assistant', 'Repeated refused output B.', 5);
-      if (sealed) add.run('switch-b', 'switch-b', 's1', 'agent_switch', JSON.stringify({ refusedTurnClientId: 'u' }), 6);
-      const rows = await listMessagesForAgentHandoff('s1', 2000, undefined, 'replay');
-      const opts = { fromLabel: 'A', toLabel: 'B', stripAfterRefusedUserClientId: 'u' };
-      for (const text of [buildHandoffText(rows, opts),
-        buildHandoffText(rows, { ...opts, mode: 'delta', deltaWatermarkCreatedAt: 4, workStateMessages: rows }),
-        buildUserReplayHandoff(rows, opts, 'u')?.text]) {
-        expect(text).not.toMatch(/Repeated refused output [AB]/);
-      }
-      expect(buildHandoffText(rows, opts)).toContain('Original shared request.');
-      expect(buildHandoffText(rows, opts)).toContain('Keep the normal retry plan.');
-      if (sealed) {
-        add.run('success', 'success', 's1', 'assistant', 'Successful shared retry.', 7);
-        const after = await listMessagesForAgentHandoff('s1', 2000, undefined, 'replay');
-        const text = buildHandoffText(after, { fromLabel: 'A', toLabel: 'B' });
-        expect(text).toContain('Successful shared retry.');
-        expect(text).not.toMatch(/Repeated refused output [AB]/);
-      }
-    } finally { sqlite.close(); }
-  });
-
-  it.each(['ordinary', 'refusal'] as const)('reserves the supplemental decision quota under many %s switches', async kind => {
-    const sqlite = createDb();
-    try {
-      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
-      add.run('normal', 'normal', 's1', 'plan_review', JSON.stringify({ status: 'approved', plan: 'Keep the crowded normal plan.' }), 1);
-      for (let i = 0; i < 198; i++) add.run('p' + i, 'p' + i, 's1', 'plan_review', JSON.stringify({ status: 'approved', plan: 'Earlier normal decision ' + i }), 1);
-      add.run('u', 'u', 's1', 'user', 'Keep this request.', 2);
-      add.run('failed-plan', 'failed-plan', 's1', 'plan_review', JSON.stringify({ status: 'approved', plan: 'Crowded failed plan.' }), 3);
-      for (let i = 0; i < 201; i++) add.run('s' + i, 's' + i, 's1', 'agent_switch', JSON.stringify(kind === 'refusal' ? { refusedTurnClientId: 'u' } : {}), i + 4);
-      add.run('current', 'current', 's1', 'user', 'Current crowded request.', 206);
-      for (let i = 0; i < 2001; i++) add.run('t' + i, 't' + i, 's1', 'tool_result', '"Current crowded progress"', i + 207);
-      const page = await readAgentHandoffHistoryPage('s1', { limit: 2000, role: 'replay' });
-      const text = buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B' });
-      expect(page.messages.filter(row => row.role === 'plan_review')).toHaveLength(200);
-      expect(text).toContain('Keep the crowded normal plan.');
-      if (kind === 'refusal') expect(text).not.toContain('Crowded failed plan.');
-      else expect(text).toContain('Crowded failed plan.');
-      expect(page.messages.filter(row => row.role === 'agent_switch').length).toBeLessThanOrEqual(2);
-    } finally { sqlite.close(); }
-  });
-
-  it('batches supplemental boundaries without correlated session scans in tool-heavy history', async () => {
-    const statements: string[] = [];
-    let capture = false;
-    const sqlite = createDb(statement => { if (capture) statements.push(statement); });
-    try {
-      sqlite.exec(`CREATE UNIQUE INDEX uniq_messages_session_client ON messages(session_id, client_id);
-        CREATE INDEX idx_messages_session_created ON messages(session_id, created_at);
-        CREATE INDEX idx_messages_created_at ON messages(created_at, id);
-        CREATE INDEX idx_messages_rewind_at ON messages(rewind_at);
-        CREATE INDEX idx_messages_active_error_tail ON messages(session_id, created_at) WHERE role = 'error' AND rewind_at IS NULL;
-        WITH RECURSIVE plans(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM plans WHERE n < 199)
-        INSERT INTO messages (id, client_id, session_id, role, content, created_at)
-        SELECT 'plan-' || n, 'plan-' || n, 's1', 'plan_review', '{"status":"approved","plan":"Keep the long-lived plan."}', n FROM plans;
-        WITH RECURSIVE tools(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM tools WHERE n < 49999)
-        INSERT INTO messages (id, client_id, session_id, role, content, created_at)
-        SELECT 'tool-' || n, 'tool-' || n, 's1', 'tool_result', '"Normal progress"', n + 200 FROM tools`);
-      capture = true;
-      const page = await readAgentHandoffHistoryPage('s1', { limit: 2000, role: 'replay' });
-      capture = false;
-      expect(page.messages.filter(row => row.role === 'plan_review')).toHaveLength(200);
-      expect(buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B' })).toContain('Keep the long-lived plan.');
-      const plans = statements.flatMap(statement => sqlite.prepare('EXPLAIN QUERY PLAN ' + statement).all() as Array<{ detail: string }>);
-      expect(plans.map(row => row.detail).join('\n')).not.toContain('CORRELATED SCALAR SUBQUERY');
-    } finally { sqlite.close(); }
-  });
-
   it('keeps a quoted desktop correction without querying for an older request', async () => {
     const sqlite = createDb();
     try {
@@ -1141,6 +855,144 @@ describe('local-db:messages:list cursor', () => {
     } finally { sqlite.close(); }
   });
 
+  it('seeks into the session index for each batch of receipts and errors', async () => {
+    async function measure(count: number) {
+      const statements: string[] = [];
+      const sqlite = createDb(query => { if (typeof query === 'string') statements.push(query); });
+      try {
+        sqlite.exec(
+          "CREATE INDEX idx_messages_session_created ON messages(session_id, created_at);" +
+          "CREATE INDEX idx_messages_rewind_at ON messages(rewind_at);" +
+          "CREATE INDEX idx_messages_created_at ON messages(created_at, id);" +
+          "CREATE INDEX idx_messages_active_error_tail ON messages(session_id, created_at) WHERE role = 'error' AND rewind_at IS NULL;"
+        );
+        const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+        sqlite.transaction(() => {
+          add.run('old', 'old', 'user', 'Keep labels.', 1, JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Keep labels.' }));
+          add.run('card', 'card', 'ask_user', '{"status":"answered","question":"Which?","reply":"Blue."}', 1,
+            JSON.stringify({ autoReviewUserText: { text: 'Blue.', acceptedAt: 5 } }));
+          for (let index = 0; index < count; index++) add.run('e' + index, 'e' + index, 'error', 'timeout', index < count / 2 ? 2 : 3, null);
+          for (let index = 0; index < 2000; index++) add.run('t' + index, 't' + index, 'tool_result', 'ok', 4, null);
+        })();
+        statements.length = 0;
+        const page = await readReplayHistoryPage('s1');
+        expect(page.messages.some(row => row.clientId === 'old')).toBe(true);
+        const batches = statements.filter(query => query.startsWith('select') && (query.includes('and json_valid("messages"."agent_meta")') || query.includes(`"messages"."role" = 'error'`)));
+        let visits = 0;
+        sqlite.function('count_visit', () => { visits++; return 1; });
+        const plans = new Set<string>();
+        for (const query of batches) {
+          const plan = sqlite.prepare('EXPLAIN QUERY PLAN ' + query).all() as { detail: string }[];
+          for (const row of plan) plans.add(row.detail);
+          sqlite.prepare(query.replace(' where ', ' where count_visit() AND ')).all();
+        }
+        return { visits, batches: batches.length, plans: [...plans] };
+      } finally { sqlite.close(); }
+    }
+    const small = await measure(512);
+    const large = await measure(1024);
+    expect(small.visits).toBeGreaterThanOrEqual(1024);
+    expect(large.visits).toBeLessThan(small.visits * 2.2);
+    for (const { plans, batches } of [small, large]) {
+      expect(batches).toBeGreaterThan(10);
+      expect(plans.join(' ')).toContain('created_at=? AND rowid<?');
+      expect(plans.join(' ')).toContain('created_at<?');
+      expect(plans.join(' ')).not.toMatch(/SCAN messages|TEMP B-TREE/);
+    }
+  });
+
+  it('retains decisions accepted before the replay page alongside a later direct input', async () => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const receipt = (text: string) => JSON.stringify({ autoReviewUserText: { text, acceptedAt: 2 } });
+      sqlite.transaction(() => {
+        add.run('old', 'old', 'user', 'Old request.', 1, JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Old request.' }));
+        add.run('question', 'question', 'ask_user', JSON.stringify({ status: 'answered', question: 'Which tree?', reply: 'Only staging.' }), 1, receipt('Only staging.'));
+        add.run('plan', 'plan', 'plan_review', JSON.stringify({ status: 'approved', plan: 'Keep the backups.' }), 1, receipt('Keep the backups.'));
+        for (let index = 0; index < 2000; index++) add.run('tool-' + index, 'tool-' + index, 'tool_result', 'ok', 3, null);
+        add.run('direct', 'direct', 'user', 'Latest input.', 4, JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Latest input.' }));
+      })();
+      const prepare = vi.spyOn(sqlite, 'prepare');
+      const page = await readAgentHandoffHistoryPage('s1', { role: 'replay', limit: 2000 });
+      const handoff = buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B', sqlTruncated: !page.complete });
+      expect(handoff).toContain('Latest input.');
+      expect(handoff).not.toContain('Old request.');
+      expect(handoff.match(/Only staging[.]/g)).toHaveLength(1);
+      expect(handoff.match(/Keep the backups[.]/g)).toHaveLength(1);
+      expect(prepare.mock.calls.some(([query]) => query.includes('and json_valid("messages"."agent_meta")'))).toBe(false);
+      add.run('stop', 'stop', 'error', '{"reason":"provider-safety-refusal"}', 2, null);
+      const stopped = await readReplayHistoryPage('s1');
+      const afterRefusal = buildHandoffText(stopped.messages, { fromLabel: 'A', toLabel: 'B', sqlTruncated: !stopped.complete });
+      expect(afterRefusal).toContain('Latest input.');
+      expect(afterRefusal).not.toMatch(/Only staging|Keep the backups/);
+    } finally { sqlite.close(); }
+  });
+
+  it.each([true, false])('verifies off-page acceptance receipts when rewinding (same-ms receipts: %s)', async valid => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const direct = (text: string, at: number) => add.run(text, text, 'user', text, at,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: text }));
+      const card = (id: string, role: 'ask_user' | 'plan_review', meta: string | null) => add.run(id, id, role,
+        JSON.stringify(role === 'ask_user' ? { status: 'answered', question: 'Where?', reply: id } : { status: 'approved', plan: id }), 10, meta);
+      const receipt = (text: string, acceptedAt: number | string) => JSON.stringify({ autoReviewUserText: { text, acceptedAt } });
+      sqlite.transaction(() => {
+        direct('Obsolete request.', 1);
+        if (valid) {
+          card('Use staging.', 'ask_user', receipt('Use staging.', 10));
+          card('Keep backups.', 'plan_review', receipt('Keep backups.', 10));
+        } else {
+          card('Missing receipt.', 'ask_user', null);
+          card('Invalid timestamp.', 'plan_review', receipt('Invalid timestamp.', '10'));
+          card('At cutoff.', 'ask_user', receipt('At cutoff.', 40));
+          card('After cutoff.', 'plan_review', receipt('After cutoff.', 41));
+        }
+        for (let index = 0; index < 2000; index++) add.run('tool-' + index, 'tool-' + index, 'tool_result', 'ok', 20, null);
+        direct('Current request.', 30);
+      })();
+      const prepare = vi.spyOn(sqlite, 'prepare');
+      const page = await readReplayHistoryPage('s1', { createdAt: 40, rowid: 1 });
+      expect(page.complete).toBe(false);
+      const handoff = buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B', sqlTruncated: !page.complete });
+      expect(handoff).toContain('Current request.');
+      expect(handoff).not.toMatch(/Obsolete request|Missing receipt|Invalid timestamp|At cutoff|After cutoff/);
+      expect(handoff.match(/Use staging[.]/g) ?? []).toHaveLength(valid ? 1 : 0);
+      expect(handoff.match(/Keep backups[.]/g) ?? []).toHaveLength(valid ? 1 : 0);
+      expect(prepare.mock.calls.some(([query]) => query.includes('and json_valid("messages"."agent_meta")'))).toBe(false);
+      expect(prepare.mock.calls).toHaveLength(valid ? 6 : 3);
+    } finally { sqlite.close(); }
+  });
+
+  it('pairs only the delivered off-page answer alongside the current input at rewind', async () => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const direct = (id: string, text: string, at: number) => add.run(id, id, 'user', text, at,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: text }));
+      sqlite.transaction(() => {
+        direct('old', 'Obsolete request.', 1);
+        for (const [id, reply] of [['colors', 'Alphabetically.'], ['other', 'Unrelated answer.']]) {
+          add.run(id, id, 'ask_user', JSON.stringify({ status: 'answered', requestId: id, question: 'How to sort?', reply }), 10, null);
+        }
+        add.run('plan', 'plan', 'plan_review', JSON.stringify({ status: 'approved', plan: 'Unverified plan.' }), 10, null);
+        for (let index = 0; index < 2000; index++) add.run('tool-' + index, 'tool-' + index, 'tool_result', 'ok', 20, null);
+        direct('current', 'Current request.', 30);
+        direct('question-reply:answered:colors:a', 'Delivery envelope.', 31);
+      })();
+      const prepare = vi.spyOn(sqlite, 'prepare');
+      const page = await readReplayHistoryPage('s1', { createdAt: 40, rowid: 1 });
+      expect(page.complete).toBe(false);
+      const handoff = buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B', sqlTruncated: !page.complete });
+      expect(handoff.match(/Alphabetically[.]/g) ?? []).toHaveLength(1);
+      expect(handoff.match(/Current request[.]/g) ?? []).toHaveLength(1);
+      expect(handoff).not.toMatch(/Unverified plan|Unrelated answer|Obsolete request|Delivery envelope/);
+      expect(page.messages.some(row => row.clientId === 'plan' || row.clientId === 'other')).toBe(false);
+      expect(prepare.mock.calls.some(([query]) => query.includes('and json_valid("messages"."agent_meta")'))).toBe(false);
+    } finally { sqlite.close(); }
+  });
+
   it('restores blocking question and plan decisions by acceptance time without a delivery row', async () => {
     const sqlite = createDb();
     try {
@@ -1209,7 +1061,7 @@ describe('local-db:messages:list cursor', () => {
       const prepare = vi.spyOn(sqlite, 'prepare');
       const page = await readReplayHistoryPage('s1');
       expect(page.complete).toBe(false);
-      expect(prepare.mock.calls).toHaveLength(4);
+      expect(prepare.mock.calls).toHaveLength(withDirectInput ? 7 : 4);
       const handoff = buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B' });
       expect(handoff.match(/Alphabetically[.]/g)).toHaveLength(1);
       expect(handoff.includes('Keep the labels.')).toBe(withDirectInput);
@@ -1345,7 +1197,7 @@ describe('local-db:messages:list cursor', () => {
       const ports = { getMaker: () => ({ getSessionMeta: vi.fn(), getSession: vi.fn(), closeSession: vi.fn() }),
         resolveHandoffWindow: vi.fn(), setLastAssistantTranscriptUuid: vi.fn() };
       const reset = await buildNativeContextReset(ports, 's1', { agentKind: 'codex', targetCreatedAt: 2, targetRowid: Number(boundary.lastInsertRowid) });
-      expect(prepare.mock.calls).toHaveLength(toolCount === 1999 ? 2 : 5);
+      expect(prepare.mock.calls).toHaveLength(toolCount === 1999 ? 2 : 6);
       const marker = JSON.parse(reset.markerContent);
       const coverage = toolCount === 1999 ? 'complete' : 'condensed';
       expect(marker.handoffCoverage).toBe(coverage);
@@ -1367,6 +1219,377 @@ describe('local-db:messages:list cursor', () => {
           commit, setPending: vi.fn(), publish: vi.fn(),
         });
       expect(commit).toHaveBeenCalledWith('s1', expect.stringContaining(rule), expect.objectContaining({ handoffCoverage: coverage }));
+    } finally { sqlite.close(); }
+  });
+
+  it.each(['refused', 'ordinary', 'verified', 'queue', 'cancel', 'revise', 'late-revise', 'untrusted', 'unknown-session', 'foreign', 'missing', 'legacy', 'cleared', 'rewind', 'deleted'])('isolated replay: %s', async scenario => {
+    const sqlite = createDb();
+    try {
+      sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1')").run();
+      const insert = sqlite.prepare("INSERT INTO messages(id,client_id,session_id,role,content,agent_meta,created_at) VALUES(?,?,'s1',?,?,?,?)");
+      const put = (id: string, role: string, content: unknown, meta: unknown = null, at = 10) => insert.run(id, id, role,
+        typeof content === 'string' ? content : JSON.stringify(content), meta && JSON.stringify(meta), at);
+      const queued = (id: string, author: string) => {
+        const text = formatQuotesForSend([{ text: 'Referenced.' }], author);
+        const persistedContent = JSON.stringify({ text, quotesEncoded: true, files: [], images: [] });
+        const item = stampTrustedDesktopQueuedOrigin({ clientId: id, persistedContent, text } as Parameters<typeof stampTrustedDesktopQueuedOrigin>[0], false);
+        expect(String(item.autoReviewUserText).trim()).toBe(author);
+        const agentMeta = { delivery: 'turn' as const, autoReviewUserText: item.autoReviewUserText, agentFacingWireContent: 'Only a projection.' };
+        const row = messageCreateToRow(id, 's1', { role: 'user', clientId: id, content: persistedContent, agentMeta }, 10);
+        insert.run(id, id, row.role, row.content, row.agentMeta, row.createdAt);
+      };
+      const corrected = scenario === 'refused' || scenario === 'ordinary';
+      if (corrected) put('prior', 'plan_review', { status: 'approved', plan: 'Prior restriction.' }, { autoReviewUserText: { text: 'Prior restriction.', acceptedAt: 10 } });
+      const legacy = ['legacy','unknown-session','foreign','cancel','revise','missing'].includes(scenario);
+      if (scenario === 'late-revise') put('decision', 'plan_review', { status: 'pending' }, null, 9);
+      const old = put('old', 'user', 'Use old labels.', legacy ? null : scenario === 'untrusted' ? { voiceCall: true } : { delivery: 'turn', autoReviewUserText: 'Use old labels.' });
+      if (corrected) put('inner', 'plan_review', { status: 'approved', plan: 'Rejected fragment.' }, { autoReviewUserText: { text: 'Rejected fragment.', acceptedAt: 10 } });
+      if (scenario === 'missing') {
+        put('restriction', 'ask_user', { status: 'answered', question: 'Which?', reply: 'Only blue.' });
+        for (let index = 0; index < 201; index++) put('timeout-' + index, 'error', 'network timeout');
+      }
+      if (scenario !== 'verified' && !corrected) put('anchor', 'plan_review', { status: 'approved', plan: 'Inside old turn.' });
+      put('switch', 'agent_switch', scenario === 'ordinary' ? {} : { refusedTurnClientId: 'old' });
+      if (scenario === 'queue') queued('new', 'Use new labels.');
+      if (scenario === 'cancel' || scenario === 'revise' || scenario === 'late-revise') {
+        if (scenario !== 'late-revise') put('decision', 'plan_review', { status: 'pending' });
+        await updateMessageContent('s1', 'decision', { status: scenario === 'cancel' ? 'cancelled' : 'revised', plan: 'Revised constraint.', feedback: 'Choose B.' }, { text: 'Choose B.', acceptedAt: 25 });
+      }
+      if (scenario === 'unknown-session') sqlite.exec(`DELETE FROM sessions WHERE id='s1'`);
+      if (scenario === 'foreign') sqlite.exec(`UPDATE messages SET session_id='other' WHERE client_id='old'`);
+      if (scenario === 'cleared') sqlite.exec("UPDATE sessions SET cleared_at=10");
+      if (scenario === 'rewind') sqlite.exec("UPDATE messages SET rewind_at=25 WHERE client_id='old'");
+      if (scenario === 'deleted') sqlite.exec("UPDATE messages SET role='message_tombstone',content='null',rewind_at=25 WHERE client_id='old'");
+      sqlite.transaction(() => {
+        for (let index = 0; index < 1999; index++) put('tool-' + index, 'tool_result', 'ok', null, 20);
+        put('work', 'tool_use', { toolName: 'Bash', input: { command: 'echo allowed-summary' } }, null, 20);
+      })();
+      if (corrected) {
+        queued('new', 'Use new labels.');
+        sqlite.exec("UPDATE messages SET created_at=30 WHERE client_id='new'");
+      }
+      const prepare = vi.spyOn(sqlite, 'prepare');
+      const page = await readReplayHistoryPage('s1');
+      const options = { fromLabel: 'A', toLabel: 'B', sqlTruncated: !page.complete, workStateMessages: page.messages };
+      const result = buildHandoff(page.messages, options);
+      const text = result.handoff;
+      expect(text).toContain('== Work ledger');
+      expect(text).toContain('echo allowed-summary');
+      if (scenario !== 'cleared') {
+        expect(page.complete).toBe(false);
+        expect(result.handoffCoverage).toBe('condensed');
+        expect(text).toContain('Some records omitted');
+      }
+      if (corrected) {
+        expect(prepare.mock.calls.some(([query]) => query.includes('and json_valid("messages"."agent_meta")'))).toBe(false);
+        expect(text.match(/Prior restriction[.]/g)).toHaveLength(1);
+        expect(text.includes('Rejected fragment.')).toBe(scenario === 'ordinary');
+      }
+      if (corrected || scenario === 'queue') expect(text).toContain('Use new labels.');
+      if (scenario === 'revise' || scenario === 'late-revise') expect(text.match(/Choose B[.]/g)).toHaveLength(1);
+      if (scenario === 'cancel') expect(text).toContain('cancelled');
+      if (scenario === 'refused' || scenario === 'verified') {
+        expect(page.messages.find(row => row.clientId === 'switch')?.refusedTurnStart).toEqual({ createdAt: 10, rowid: Number(old.lastInsertRowid) });
+      }
+      if (scenario === 'verified' || scenario === 'legacy') {
+        expect(text).toContain('Use old labels.');
+        const retry = buildUserReplayHandoff(page.messages, options, 'old');
+        expect(retry?.userClientId).toBe('old');
+        expect(retry?.text).not.toContain('Use old labels.');
+        if (scenario === 'legacy') expect(planContextOverflowRollover(page.messages, null, true)).toEqual({ action: 'stop', reason: 'no-user' });
+      } else expect(text).not.toContain('Use old labels.');
+      expect(text).not.toContain('Only a projection.');
+    } finally { sqlite.close(); }
+  });
+
+  it.each([5, 7, 8, 2000, null])('keeps suppressed refusal boundaries across replayed model switches (window %s)', async limit => {
+    const sqlite = createDb();
+    try {
+      sqlite.exec("INSERT INTO sessions (id, source) VALUES ('s1', 'desktop')");
+      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+      const put = (id: string, role: string, content: unknown, at: number, sessionId = 's1') =>
+        add.run(id, id, sessionId, role, typeof content === 'string' ? content : JSON.stringify(content), at);
+      put('normal-user', 'user', 'Keep the completed diagnosis.', 1);
+      put('normal-answer', 'assistant', 'Completed diagnosis.', 2);
+      put('normal-plan', 'plan_review', { status: 'approved', plan: 'Keep the approved normal plan.' }, 2);
+      put('question-reply:answered:old:copy', 'user', 'Earlier answered receipt.', 2);
+      put('a', 'user', 'Original request.', 3);
+      put('refused-plan', 'plan_review', { status: 'approved', plan: 'Refused plan output.' }, 3);
+      put('partial-a', 'assistant', 'Suppressed A partial output.', 4);
+      put('switch-a', 'agent_switch', { fromAgentKind: 'cc', toAgentKind: 'codex', refusedTurnClientId: 'a' }, 5);
+      put('b', 'user', 'Retry original request.', 6);
+      put('partial-b', 'assistant', 'Suppressed B partial output.', 7);
+      put('switch-b', 'agent_switch', { fromAgentKind: 'codex', toAgentKind: 'pi', refusedTurnClientId: 'b' }, 8);
+      put('c', 'user', 'Continue the request.', 9);
+      put('normal-c', 'assistant', 'Successful C response.', 10);
+      put('thinking', 'thinking', 'Private reasoning.', 10);
+      put('foreign-switch', 'agent_switch', { refusedTurnClientId: 'normal-user' }, 11, 'other');
+      const read = () => readAgentHandoffHistoryPage('s1', { limit, role: 'replay', detectTruncation: true });
+      const page = await read();
+      expect(page.complete).toBe(limit === null || limit >= 13);
+      const text = buildHandoffText(page.messages, { fromLabel: 'Pi', toLabel: 'Claude Code' });
+      if (page.complete) expect(text).toContain('Completed diagnosis.');
+      expect(text).toContain('Keep the approved normal plan.');
+      expect(text).toContain('Retry original request.');
+      expect(text).toContain('Continue the request.');
+      expect(text).toContain('Successful C response.');
+      expect(text).not.toMatch(/Suppressed [AB] partial output|Refused plan output|Private reasoning|foreign-switch/);
+      expect(text).toContain('Original request.');
+      const retry = buildUserReplayHandoff(page.messages, { fromLabel: 'Pi', toLabel: 'Claude Code' }, 'a');
+      expect(retry?.text).toContain('Keep the approved normal plan.');
+      expect(retry?.text).not.toMatch(/Original request\.|Suppressed [AB] partial output|Refused plan output/);
+      expect(page.messages.filter(row => row.role === 'agent_switch').map(row => row.clientId))
+        .toEqual(['switch-a', 'switch-b']);
+      expect((await listMessagesForAgentHandoff('s1', null, undefined, 'user')).map(row => row.clientId))
+        .toEqual(['normal-user', 'question-reply:answered:old:copy', 'a', 'b', 'c']);
+      const after = await readAgentHandoffHistoryPage('s1', {
+        limit, role: 'replay', after: { createdAt: 3, rowid: Number.MAX_SAFE_INTEGER },
+      });
+      expect(after.messages.some(row => row.clientId === 'a')).toBe(false);
+      expect(buildHandoffText(after.messages, { fromLabel: 'Pi', toLabel: 'Claude Code' }))
+        .not.toMatch(/Suppressed [AB] partial output|Refused plan output/);
+      sqlite.prepare("UPDATE messages SET rewind_at = 20 WHERE id = 'switch-b'").run();
+      expect((await read()).messages.filter(row => row.role === 'agent_switch').map(row => row.clientId))
+        .toEqual(['switch-a']);
+      sqlite.prepare("UPDATE sessions SET cleared_at = 5 WHERE id = 's1'").run();
+      expect((await read()).messages.some(row => row.role === 'agent_switch')).toBe(false);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it.each(['full', 'delta'] as const)('preserves earlier decisions in a truncated retry handoff (%s)', async mode => {
+    const sqlite = createDb();
+    try {
+      sqlite.exec("INSERT INTO sessions (id, source) VALUES ('s1', 'desktop')");
+      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+      add.run('plan', 'plan', 's1', 'plan_review', JSON.stringify({ status: 'approved', plan: 'Keep the earlier approved plan.' }), 1);
+      add.run('a', 'a', 's1', 'user', 'Original retry request.', 2);
+      for (let i = 0; i < 2001; i++) add.run('t' + i, 't' + i, 's1', 'tool_result', '"Failed tool fragment"', i + 3);
+      add.run('partial', 'partial', 's1', 'assistant', 'Refused partial output.', 2004);
+      add.run('switch', 'switch', 's1', 'agent_switch', JSON.stringify({ refusedTurnClientId: 'a' }), 2005);
+      const page = await readAgentHandoffHistoryPage('s1', { limit: 2000, role: 'replay', detectTruncation: true });
+      expect(page.complete).toBe(false);
+      const options = { fromLabel: 'Pi', toLabel: 'Claude Code', mode, workStateMessages: page.messages };
+      expect(buildHandoffText(page.messages, options)).toContain('Keep the earlier approved plan.');
+      const retry = buildUserReplayHandoff(page.messages, options, 'a');
+      expect(retry?.userClientId).toBe('a');
+      expect(retry?.text).toContain('Keep the earlier approved plan.');
+      expect(retry?.text).not.toMatch(/Original retry request|Refused partial output|Failed tool fragment/);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('cleans a refused replacement after an ordinary relocation without a second user row', async () => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+      add.run('u', 'u', 's1', 'user', 'Keep the original request.', 1);
+      add.run('move', 'move', 's1', 'agent_switch', JSON.stringify({ fromAgentKind: 'cc', toAgentKind: 'codex' }), 2);
+      add.run('partial', 'partial', 's1', 'assistant', 'Rejected relocation output.', 3);
+      const page = await readAgentHandoffHistoryPage('s1', { limit: 2000, role: 'replay' });
+      const options = { fromLabel: 'A', toLabel: 'B', stripAfterRefusedUserClientId: 'u' };
+      expect(buildHandoffText(page.messages, options)).not.toContain('Rejected relocation output.');
+      expect(buildHandoffText(page.messages, options)).toContain('Keep the original request.');
+      expect(buildUserReplayHandoff(page.messages, options, 'u')?.text).not.toContain('Rejected relocation output.');
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('retains the real current input across a tool-heavy replay with an older refusal anchor', async () => {
+    const sqlite = createDb();
+    try {
+      sqlite.exec("INSERT INTO sessions (id, source) VALUES ('s1', 'desktop')");
+      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+      add.run('plan', 'plan', 's1', 'plan_review', JSON.stringify({ status: 'approved', plan: 'Keep the old normal decision.' }), 0);
+      add.run('old', 'old', 's1', 'user', 'Old refused request.', 1);
+      add.run('switch', 'switch', 's1', 'agent_switch', JSON.stringify({ refusedTurnClientId: 'old' }), 1);
+      add.run('current', 'current', 's1', 'user', 'Current request must survive.', 1);
+      for (let i = 0; i < 2001; i++) add.run('t' + i, 't' + i, 's1', 'tool_result', '"Current progress"', 1);
+      const read = async () => (await readAgentHandoffHistoryPage('s1', { limit: 2000, role: 'replay' })).messages;
+      expect((await read()).filter(row => row.role === 'user').map(row => row.clientId)).toEqual(['old']);
+      const commitRebuild = vi.fn();
+      const replayUserMessage = vi.fn(async () => ({ accepted: true }));
+      const recovery = createContextOverflowRollover({
+        getSessionRow: async () => ({ status: 'active', source: 'desktop', agentKind: 'codex', remoteHostId: null, clearedAt: null }),
+        listMessages: read, listReplayMessages: () => readReplayHistoryPage('s1'),
+        findLatestUser: findLatestUserMessageForRebuild,
+        findLatestRebuildMeta: async () => null,
+        getLiveSession: () => null,
+        closeSession: async () => undefined,
+        drainPersistQueue: async () => undefined,
+        commitRebuild, replayUserMessage,
+        setPendingHandoff: () => undefined,
+        withCloseSuppressed: async (_sessionId, fn) => fn(),
+        log: { info: () => undefined, warn: () => undefined },
+      });
+      recovery.claim('s1');
+      expect(await recovery.tryRecover('s1', { reason: 'codex_history_oversized' })).toBe(true);
+      expect(commitRebuild).toHaveBeenCalledWith('s1', expect.stringContaining('Current request must survive.'),
+        expect.objectContaining({ sourceUserClientId: 'current' }), expect.any(AbortSignal));
+      expect(commitRebuild).toHaveBeenCalledWith('s1', expect.stringContaining('Current progress'),
+        expect.any(Object), expect.any(AbortSignal));
+      expect(replayUserMessage).toHaveBeenCalledWith('s1', expect.any(String), undefined,
+        expect.objectContaining({ sourceUserContent: 'Current request must survive.', sourceUserClientId: 'current',
+          sourceCapabilitySelectionText: 'Current request must survive.' }));
+    } finally { sqlite.close(); }
+  });
+
+  it('does not count a replayed relocation switch as overflow side effects', async () => {
+    const sqlite = createDb();
+    try {
+      insertCostMessage(sqlite, { id: 'user', role: 'user', createdAt: 1 });
+      sqlite.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES ('switch', 'switch', 's1', 'agent_switch', '{}', 2), ('error', 'error', 's1', 'error', '{}', 3)").run();
+      const page = await readAgentHandoffHistoryPage('s1', { limit: 2000, role: 'replay' });
+      expect(page.messages.map(row => row.role)).toEqual(['user', 'agent_switch', 'error']);
+      expect(planContextOverflowRollover(page.messages)).toMatchObject({ action: 'rebuild', sourceUserClientId: 'user' });
+      expect(planContextOverflowRollover([...page.messages, {
+        clientId: 'output', role: 'assistant', content: 'Actual output', createdAt: 4,
+      }])).toEqual({ action: 'stop', reason: 'has-side-effects' });
+    } finally { sqlite.close(); }
+  });
+
+  it.each([2000, null])('preserves a supplemental plan while deleting a refused user and rebuilding again (window %s)', async limit => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+      add.run('normal-user', 'normal-user', 's1', 'user', 'Keep normal history before deletion.', 0);
+      add.run('plan', 'plan', 's1', 'plan_review', JSON.stringify({ status: 'approved', plan: 'Keep the earlier deletion plan.' }), 1);
+      add.run('a', 'a', 's1', 'user', 'Deleted refused request.', 2);
+      for (let i = 0; i < 2001; i++) add.run('t' + i, 't' + i, 's1', 'tool_result', '"Refused deleted tool output"', i + 3);
+      add.run('partial', 'partial', 's1', 'assistant', 'Refused deleted partial.', 2004);
+      add.run('switch', 'switch', 's1', 'agent_switch', JSON.stringify({ refusedTurnClientId: 'a' }), 2005);
+      const read = () => readAgentHandoffHistoryPage('s1', { limit, role: 'replay' });
+      let committedHandoff = '';
+      const deps: MessageDeleteHandlerDeps = {
+        getSessionRow: async () => ({ status: 'active', agentKind: 'cc' }),
+        getMessage: async () => ({ id: 'a', role: 'user', deletedClientIds: ['a'] }),
+        listMessagesForContext: read,
+        getLiveSession: () => null,
+        hasBackgroundActivity: () => false,
+        closeSession: async () => undefined,
+        drainPersistQueue: async () => undefined,
+        commitDeletion: async (sessionId, deletedClientIds, handoff) => {
+          committedHandoff = handoff;
+          sqlite.prepare("UPDATE messages SET role = 'message_tombstone', content = 'null', tool_use_id = NULL, agent_meta = NULL, agent_kind = NULL, rewind_at = 3000 WHERE id = 'a'").run();
+          return { sessionId, deletedClientIds, subagentRunIds: [], updatedAt: 3000, preview: null };
+        },
+        setPendingHandoff: () => undefined,
+        onCommitted: () => undefined,
+        withCloseSuppressed: async (_sessionId, fn) => fn(),
+        log: { info: () => undefined },
+      };
+      await performMessageDeletion(deps, { sessionId: 's1', clientId: 'a' });
+      const subsequent = await read();
+      const rebuilt = buildHandoffText(subsequent.messages, { fromLabel: 'A', toLabel: 'B' });
+      for (const text of [committedHandoff, rebuilt]) {
+        expect(text).toContain('Keep the earlier deletion plan.');
+        expect(text).not.toMatch(/Deleted refused request|Refused deleted partial|Refused deleted tool output/);
+      }
+      expect(subsequent.messages.some(row => row.clientId === 'a')).toBe(false);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it.each(['rewound', 'deleted'] as const)('preserves earlier plans in unfiltered handoffs after a refused user is %s', async state => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+      add.run('plan', 'plan', 's1', 'plan_review', JSON.stringify({ status: 'approved', plan: 'Keep the promotion plan.' }), 1);
+      add.run('a', 'a', 's1', 'user', 'Excluded refused request.', 2);
+      add.run('partial', 'partial', 's1', 'assistant', 'Refused promotion fragment.', 3);
+      add.run('switch', 'switch', 's1', 'agent_switch', JSON.stringify({ refusedTurnClientId: 'a' }), 4);
+      add.run('retry', 'retry', 's1', 'user', 'Current promotion request.', 5);
+      add.run('answer', 'answer', 's1', 'assistant', 'Successful promotion response.', 6);
+      sqlite.prepare("UPDATE messages SET rewind_at = 10 WHERE id = 'a'").run();
+      if (state === 'deleted') sqlite.prepare("UPDATE messages SET role = 'message_tombstone', content = 'null' WHERE id = 'a'").run();
+      const rows = await listMessagesForAgentHandoff('s1', 400);
+      const text = buildHandoffText(rows, { fromLabel: 'Cindy', toLabel: 'Cindy' });
+      expect(text).toContain('Keep the promotion plan.');
+      expect(text).toContain('Current promotion request.');
+      expect(text).toContain('Successful promotion response.');
+      expect(text).not.toMatch(/Excluded refused request|Refused promotion fragment/);
+      expect(rows.map(row => row.clientId)).toEqual(['plan', 'partial', 'switch', 'retry', 'answer']);
+      expect(rows.find(row => row.clientId === 'switch')?.refusedTurnStart).toEqual({ createdAt: 2, rowid: 2 });
+    } finally { sqlite.close(); }
+  });
+
+  it.each([false, true])('cleans repeated refused attempts sharing one user without discarding later success (sealed %s)', async sealed => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+      add.run('normal', 'normal', 's1', 'plan_review', JSON.stringify({ status: 'approved', plan: 'Keep the normal retry plan.' }), 1);
+      add.run('u', 'u', 's1', 'user', 'Original shared request.', 2);
+      add.run('partial-a', 'partial-a', 's1', 'assistant', 'Repeated refused output A.', 3);
+      add.run('switch-a', 'switch-a', 's1', 'agent_switch', JSON.stringify({ refusedTurnClientId: 'u' }), 4);
+      add.run('partial-b', 'partial-b', 's1', 'assistant', 'Repeated refused output B.', 5);
+      if (sealed) add.run('switch-b', 'switch-b', 's1', 'agent_switch', JSON.stringify({ refusedTurnClientId: 'u' }), 6);
+      const rows = await listMessagesForAgentHandoff('s1', 2000, undefined, 'replay');
+      const opts = { fromLabel: 'A', toLabel: 'B', stripAfterRefusedUserClientId: 'u' };
+      for (const text of [buildHandoffText(rows, opts),
+        buildHandoffText(rows, { ...opts, mode: 'delta', deltaWatermarkCreatedAt: 4, workStateMessages: rows }),
+        buildUserReplayHandoff(rows, opts, 'u')?.text]) {
+        expect(text).not.toMatch(/Repeated refused output [AB]/);
+      }
+      expect(buildHandoffText(rows, opts)).toContain('Original shared request.');
+      expect(buildHandoffText(rows, opts)).toContain('Keep the normal retry plan.');
+      if (sealed) {
+        add.run('success', 'success', 's1', 'assistant', 'Successful shared retry.', 7);
+        const after = await listMessagesForAgentHandoff('s1', 2000, undefined, 'replay');
+        const text = buildHandoffText(after, { fromLabel: 'A', toLabel: 'B' });
+        expect(text).toContain('Successful shared retry.');
+        expect(text).not.toMatch(/Repeated refused output [AB]/);
+      }
+    } finally { sqlite.close(); }
+  });
+
+  it.each(['ordinary', 'refusal'] as const)('reserves the supplemental decision quota under many %s switches', async kind => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+      add.run('normal', 'normal', 's1', 'plan_review', JSON.stringify({ status: 'approved', plan: 'Keep the crowded normal plan.' }), 1);
+      for (let i = 0; i < 198; i++) add.run('p' + i, 'p' + i, 's1', 'plan_review', JSON.stringify({ status: 'approved', plan: 'Earlier normal decision ' + i }), 1);
+      add.run('u', 'u', 's1', 'user', 'Keep this request.', 2);
+      add.run('failed-plan', 'failed-plan', 's1', 'plan_review', JSON.stringify({ status: 'approved', plan: 'Crowded failed plan.' }), 3);
+      for (let i = 0; i < 201; i++) add.run('s' + i, 's' + i, 's1', 'agent_switch', JSON.stringify(kind === 'refusal' ? { refusedTurnClientId: 'u' } : {}), i + 4);
+      add.run('current', 'current', 's1', 'user', 'Current crowded request.', 206);
+      for (let i = 0; i < 2001; i++) add.run('t' + i, 't' + i, 's1', 'tool_result', '"Current crowded progress"', i + 207);
+      const page = await readAgentHandoffHistoryPage('s1', { limit: 2000, role: 'replay' });
+      const text = buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B' });
+      expect(page.messages.filter(row => row.role === 'plan_review')).toHaveLength(200);
+      expect(text).toContain('Keep the crowded normal plan.');
+      if (kind === 'refusal') expect(text).not.toContain('Crowded failed plan.');
+      else expect(text).toContain('Crowded failed plan.');
+      expect(page.messages.filter(row => row.role === 'agent_switch').length).toBeLessThanOrEqual(2);
+    } finally { sqlite.close(); }
+  });
+
+  it('batches supplemental boundaries without correlated session scans in tool-heavy history', async () => {
+    const statements: string[] = [];
+    let capture = false;
+    const sqlite = createDb(statement => { if (capture) statements.push(statement); });
+    try {
+      sqlite.exec(`CREATE UNIQUE INDEX uniq_messages_session_client ON messages(session_id, client_id);
+        CREATE INDEX idx_messages_session_created ON messages(session_id, created_at);
+        CREATE INDEX idx_messages_created_at ON messages(created_at, id);
+        CREATE INDEX idx_messages_rewind_at ON messages(rewind_at);
+        CREATE INDEX idx_messages_active_error_tail ON messages(session_id, created_at) WHERE role = 'error' AND rewind_at IS NULL;
+        WITH RECURSIVE plans(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM plans WHERE n < 199)
+        INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+        SELECT 'plan-' || n, 'plan-' || n, 's1', 'plan_review', '{"status":"approved","plan":"Keep the long-lived plan."}', n FROM plans;
+        WITH RECURSIVE tools(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM tools WHERE n < 49999)
+        INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+        SELECT 'tool-' || n, 'tool-' || n, 's1', 'tool_result', '"Normal progress"', n + 200 FROM tools`);
+      capture = true;
+      const page = await readAgentHandoffHistoryPage('s1', { limit: 2000, role: 'replay' });
+      capture = false;
+      expect(page.messages.filter(row => row.role === 'plan_review')).toHaveLength(200);
+      expect(buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B' })).toContain('Keep the long-lived plan.');
+      const plans = statements.flatMap(statement => sqlite.prepare('EXPLAIN QUERY PLAN ' + statement).all() as Array<{ detail: string }>);
+      expect(plans.map(row => row.detail).join('\n')).not.toContain('CORRELATED SCALAR SUBQUERY');
     } finally { sqlite.close(); }
   });
 
