@@ -139,6 +139,7 @@ function makeHandlers(overrides?: {
   queueTexts?: string[];
   snapshotPayloads?: string[];
   registeredDraftUrls?: string[];
+  getRegisteredDraftUrls?: () => string[];
   openLegacyImagesDir?: () => Promise<boolean>;
   clearLegacyImagesDir?: () => Promise<void>;
   openChatAttachmentsDir?: () => Promise<boolean>;
@@ -150,7 +151,7 @@ function makeHandlers(overrides?: {
   return createStorageIpcHandlers({
     getQueueScanTexts: () => overrides?.queueTexts ?? [],
     loadSnapshotPayloads: async () => overrides?.snapshotPayloads ?? [],
-    getRegisteredDraftUrls: () => overrides?.registeredDraftUrls ?? [],
+    getRegisteredDraftUrls: overrides?.getRegisteredDraftUrls ?? (() => overrides?.registeredDraftUrls ?? []),
     db,
     legacyRootDir: legacyRoot,
     openLegacyImagesDir: overrides?.openLegacyImagesDir ?? (async () => false),
@@ -205,6 +206,43 @@ describe('stats(占用总览)', () => {
 });
 
 describe('scan(清理预检:三个暂存区保护贯通)', () => {
+  it.each([
+    ['no active account', 'Outbox requires an account'],
+    ['account boundary pending', 'Account boundary is changing'],
+    ['corrupt outbox file', 'Unexpected end of JSON input'],
+  ] as const)('continues storage operations in a protected mode for %s', async (state, _message) => {
+    const { createDesktopRemoteOutboxStore } = await import('../../maker-host/remoteOutboxStoreCore.js');
+    const dir = path.join(tmpUserData, 'owners', state.replaceAll(' ', '-'));
+    const file = path.join(dir, 'desktop-remote-outbox.json');
+    if (state === 'corrupt outbox file') {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(file, '{');
+    }
+    const store = createDesktopRemoteOutboxStore({
+      resolveOwnerScope: () => 'owner-a',
+      resolveFilePath: () => {
+        if (state === 'no active account') throw new Error('Outbox requires an account');
+        return file;
+      },
+      isBoundaryPending: () => state === 'account boundary pending',
+    });
+    const doomed = await seedBlob('protected-' + state, { aged: true });
+    const handlers = makeHandlers({ getRegisteredDraftUrls: () => store.getAllProtectedMediaUrlsSync() });
+    const scan = await handlers.scan({ draftUrls: [] });
+    try {
+      expect(scan).toMatchObject({ success: true, protectionComplete: false, zeroRef: { hashes: [doomed.hash] } });
+      const cleanup = await handlers.cleanup({
+        draftUrls: [], zeroRefHashes: [doomed.hash], evictCacheHashes: [],
+        deadDirNames: [], cleanTmpFiles: false,
+      });
+      expect(cleanup.protectionComplete).toBe(false);
+      expect(cleanup.zeroRef).toEqual({ deleted: 0, freedBytes: 0, skipped: 1 });
+      expect(await ledger.getBlobInfo(doomed.hash, db)).not.toBeNull();
+    } finally {
+      fs.rmSync(path.join(tmpUserData, 'owners'), { recursive: true, force: true });
+    }
+  });
+
   it('草稿 URL / 内存队列 / 快照 payload 里的指纹全部被保护', async () => {
     const doomed = await seedBlob('scan-doomed', { aged: true });
     const inDraft = await seedBlob('scan-draft', { aged: true });
