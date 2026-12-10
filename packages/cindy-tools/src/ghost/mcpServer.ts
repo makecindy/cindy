@@ -148,7 +148,7 @@ const D_EVALUATION_MODELS = "先用 action=list_models 查可用模型，结果�
 const D_DECISIONS = [
   "调用决策模型，对 state 中的材料回答是否题、单选、等级评分和图片框选，只返回概率、选项、分数或坐标，不生成文字或理由。",
   "仅在用户明确要求使用决策模型，或需要把概率、分数作为数据交付（例如给一批材料逐条打标签、写入表格）时使用。其他判断由 Agent 自己完成，包括用户直接提出的问题，以及工作中的理解意图、选择做法、检查结果对不对、决定下一步；不要把这些判断交给本工具，也不要先调用本工具再根据分数决定。",
-  D_EVALUATION_BILLING,
+  "Cindy AI 的决策模型（source=cindy）每次调用都会使用用户的 Cindy AI 额度，结果附带估算费用 estimated_cost（缺少价格时为 null）；请求超时或返回 outcomeKnown=false 时不要自动重提，以免重复扣费。source=own 的模型走用户自己的供应商，不使用 Cindy AI 额度。",
   D_EVALUATION_MODELS,
   "图片放在 state 顶层数组的 image_url.url，传受管地址或本机路径，不要自行转 Base64。",
 ].join("\n");
@@ -1520,6 +1520,8 @@ export function createCindyGhostsMcpServer(
     {
       action: z.enum(["list_models", "request"]),
       ...evaluationModelFields,
+      include_remote: z.boolean().optional().describe("list_models 时传 true，同时列出同账号其他在线电脑和分享供应商的可用决策模型"),
+      agent_device_id: z.string().max(128).optional().describe("使用远程供应商时，传入 list_models 返回的 agent_device_id"),
       questions: z.record(z.string(), z.object({
         type: z.enum(["noul", "choice", "score", "box"]).describe("noul 是否题；choice 单选；score 按等级打分；box 在图片中框出目标，需要图片且仅部分模型支持"),
         instructions: z.string().describe("这道题要判断的内容"),
@@ -1528,7 +1530,9 @@ export function createCindyGhostsMcpServer(
       state: z.unknown().optional().describe("request 必填的判断材料：字符串、对象或数组。图片仅放在顶层数组的 {type:'image_url',image_url:{url:'本机路径或受管地址'}} 中"),
     },
     async ({ action, ...input }, extra) => callEvaluation(
-      action === "list_models" ? { action, api: "decisions" } : { action: "decisions", ...input },
+      action === "list_models"
+        ? { action, api: "decisions", ...(input.include_remote === true ? { include_remote: true } : {}) }
+        : { action: "decisions", ...input },
       extra.signal,
     ),
   );

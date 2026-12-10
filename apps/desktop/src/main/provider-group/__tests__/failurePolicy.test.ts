@@ -220,6 +220,11 @@ describe('decideProviderGroupFailure — any computer would fail the same way (s
 });
 
 describe('decideProviderGroupFailure — not that computer’s problem (stay)', () => {
+  it('keeps the provider when the Orca Lead archived the Worker', () => {
+    expect(decideProviderGroupFailure({ message: `${SESSION_CLOSED_MID_TURN_MESSAGE} (Orca Lead requested Worker archive)`,
+      reason: 'orca_worker_archived_mid_turn' }, 'run')).toEqual(stay('local'));
+  });
+
   it('this computer closed the running session itself (Library sync, setting change, …)', () => {
     expect(decideProviderGroupFailure({ message: SESSION_CLOSED_MID_TURN_MESSAGE, reason: 'session_event_loop_crashed' }, 'run'))
       .toEqual(stay('local'));

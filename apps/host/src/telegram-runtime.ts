@@ -88,6 +88,7 @@ interface HostTelegramRuntimePorts extends Pick<HostTelegramPorts,
   official?: OfficialTelegramPorts;
   onStatusInvalidated?(provider: 'telegram' | 'feishu' | 'discord'): void;
   feishuCompanions?: FeishuCompanionPorts;
+  shareBaseUrl?: () => string | null | undefined;
   createFeishuIm?: HostFeishuPorts['createIm'];
   discordMakeRequest?: HostDiscordPorts['makeRequest'];
 }
@@ -241,9 +242,16 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
       isSessionInTurn: id => input.isTurnRunning(id) || maker.getSession(id)?.isTurnRunning() === true,
     },
     persistUserMessage: persistence,
-    recordStartupError(id, message, requestId) {
+    persistDispatchError: (id, content) => {
+      const clientId = createId();
+      return writeBehind(id, 'im-dispatch-error', async () => {
+        await ports.createMessage(id, { clientId, role: 'error', content: { ...content, diagnosticOnly: true } },
+          { beforePublish: async () => assertCurrent(), shouldBroadcast: ports.isCurrent });
+      });
+    },
+    recordStartupError(id, message, requestId, category) {
       assertCurrent();
-      input.recordStartupError(id, message, requestId);
+      input.recordStartupError(id, message, requestId, category);
     },
     readAutoReviewHistory: id => input.readAutoReviewHistory(id),
     enqueueDurableWrite: writeBehind,

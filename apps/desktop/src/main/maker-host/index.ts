@@ -111,7 +111,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { makerStartupGate } from './startup-gate.js';
 import { cleanupSessionTempAttachments } from '../maker-ipc/normalizeAttachments.desktop.js';
 import { resolveGhostFsSessionSnapshot } from '../maker-ipc/ghostFsSessionSnapshot.js';
-import { ghostNativeRecoveryObserver, ghostToolLifecycleControl } from '../cindy-brain/index.js';
+import { ghostNativeRecoveryObserver, ghostToolLifecycleControl, listAvailableGhostsForAuthorization } from '../cindy-brain/index.js';
 import { HOST_CONFIRM_TIMEOUT_MS } from '../maker-ipc/hostConfirmTiming.js';
 import { getActiveInteractionRoute, requestHostInteraction } from '../maker-ipc/interactionRouter.js';
 import { setAgentAppUpdateSessionHost } from '../agent-app-update/index.js';
@@ -290,6 +290,7 @@ import {
   getRipgrepBinaryPath,
 } from './runtime-configs.js';
 import { createDeviceAgentStarter } from '../remote-agent/controller/service.js';
+import { createSleepTimeoutGate, isLocalSleepExecution } from '../sleepAware.js';
 import type { RemoteExecBackgroundContinuation } from '../remote-agent/controller/backgroundJobWakeup.js';
 import {
   clearPluginEngineBackgroundActivity,
@@ -346,6 +347,7 @@ import {
   setCodexSubagentOAuthReader,
   registerComposed as registerCodexProxyComposed,
   registerChildThread as registerCodexProxyChildThread,
+  registerReviewerRouteContext as registerCodexReviewerRouteContext,
   setCodexAppliedCustomProviderRoutes,
   unregister as unregisterCodexProxyPrompt,
 } from './codex-proxy-host.desktop.js';
@@ -478,7 +480,7 @@ import {
 } from './shared-global-skills.js';
 import { followReferenceModelPricingAfterProviderChange } from '../usage/referenceModelPricing.js';
 import {
-  DESKTOP_CAPABILITY_ROUTING_POLICY,
+  desktopCapabilityRoutingPolicyFor,
   withHostSuppressedSkillPaths,
 } from './capability-routing.js';
 import {
@@ -1383,7 +1385,14 @@ export function getMaker(): Maker {
       resolveCcDebugFile: resolveSessionCcDebugFile,
       trackCcDebugFile: trackSessionCcDebugFile,
       mcpProviders: claudeMcpProviders,
-      capabilityRouting: DESKTOP_CAPABILITY_ROUTING_POLICY,
+      get capabilityRouting() {
+        return desktopCapabilityRoutingPolicyFor(
+          listAvailableGhostsForAuthorization().map((ghost) => ({
+            id: ghost.manifest.id,
+            enabled: ghost.enabled,
+          })),
+        );
+      },
       makerMemory: makerMemoryManager,
       getRemoteAgentFileOps: (remoteHostId) => {
         const remoteHost = getRemoteSshPool().get(remoteHostId);
@@ -1572,6 +1581,8 @@ export function getMaker(): Maker {
       getDisabledRuntimePluginIds: (workingDir) => getPluginRegistry().getDisabledRuntimePluginIds(workingDir),
     });
     const codexAgent = new CodexAgent({
+      codexReconnectSleepGate: createOpts => isLocalSleepExecution({ createOpts }, getSelfDeviceId())
+        ? createSleepTimeoutGate('codex-reconnect-watchdog') : undefined,
       nativeRecoveryObserver: ghostNativeRecoveryObserver,
       resolveSessionEnvironment: resolveCompanionRuntimeEnvironment,
       getDisabledSkillPaths: readRuntimeDisabledSkillPaths,
@@ -1756,6 +1767,9 @@ export function getMaker(): Maker {
       armCodexHttpRecovery,
       registerCodexChildThreadForParent: ({ parentThreadId, childThreadId }) => {
         registerCodexProxyChildThread(parentThreadId, childThreadId);
+      },
+      registerCodexReviewerRouteContext: ({ sessionId, threadId, model }) => {
+        registerCodexReviewerRouteContext(sessionId, threadId, model);
       },
       getMcpToolApprovalPolicy: getDesktopMcpToolApprovalPolicy,
       getMcpToolApprovalEvidence: getDesktopMcpToolApprovalEvidence,
@@ -2414,7 +2428,7 @@ export function getMaker(): Maker {
             pendingBotRuntimeSnapshots.set(sessionId, botRuntimeSnapshot);
           }
           let ranAsyncPostLinkPrep = Boolean(botRuntimeSnapshot);
-          if (!createOpts.agentDeviceId && !createOpts.remoteHostId && !createOpts.botRuntimeProfile && isGroupCindyTask(sessionId)) {
+          if (!createOpts.remoteHostId && !createOpts.botRuntimeProfile && isGroupCindyTask(sessionId)) {
             ranAsyncPostLinkPrep = true;
             const mount = await collectGroupCollaborationSkillMount(app.getPath('userData')).catch((error) => {
               desktopMakerLogger.warn('Group collaboration Skill not mounted', { error: String(error) });

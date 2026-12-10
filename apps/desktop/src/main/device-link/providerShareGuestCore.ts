@@ -92,6 +92,7 @@ export interface ProviderShareGuestSession {
   readonly pending: Map<string, ProviderShareGuestPendingRequest>;
   current(): boolean;
   active(): boolean;
+  refreshMembership(): Promise<void>;
   settled(state: ProviderShareRequestState, preview: ProviderShareLinkPreview | null): void;
   shareOfMember(memberId: string): string | null;
   noteLeft(shareId: string | null, memberId: string): void;
@@ -494,6 +495,12 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
     return run;
   }
 
+  async function refreshReceivedSharesAfterCurrent(reason: string, rt = runtime): Promise<void> {
+    if (!rt || !current(rt)) return;
+    if (rt.refreshing) await rt.refreshing;
+    if (current(rt)) await refreshReceivedShares(reason);
+  }
+
   let lastAccessFailureRefreshAt = 0;
 
   function markProviderShareAccessFailure(refusedShareId?: string): void {
@@ -541,6 +548,7 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
       pending: rt.pending,
       current: () => current(rt),
       active: () => runtime === rt && !rt.stopped,
+      refreshMembership: () => refreshReceivedSharesAfterCurrent('already-member', rt),
       settled: (state, preview) => rt.events.settled(state, preview),
       shareOfMember: memberId => [...rt.knownMembers].find(([, member]) => member === memberId)?.[0] ?? null,
       noteLeft(shareId, memberId) {
@@ -565,6 +573,7 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
     resolveRemoteAgentTarget,
     stopProviderShareGuest,
     refreshReceivedShares,
+    refreshReceivedSharesAfterCurrent: (reason: string) => refreshReceivedSharesAfterCurrent(reason),
 
     onProviderShareReceivedChanged(listener: (changed: boolean) => void): () => void {
       receivedListeners.add(listener);

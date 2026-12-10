@@ -4,6 +4,7 @@ import {
   getScheduledRelaunchBlockReason,
   nextScheduledRelaunchAtMs,
   SCHEDULED_RELAUNCH_MAX_CHECK_GAP_MS,
+  sleptDuringScheduledRelaunchCountdown,
   stepScheduledRelaunch,
   type ScheduledRelaunchReadinessInput,
 } from '../updateScheduledRelaunch';
@@ -143,6 +144,18 @@ describe('stepScheduledRelaunch', () => {
     const beforeThree = stepScheduledRelaunch(staleFromOldZone, EVERY_DAY, at(2, 59) + 45_000);
     expect(beforeThree.arm?.dueAtMs).toBe(at(3));
     expect(stepScheduledRelaunch(beforeThree.arm, EVERY_DAY, at(3) + 15_000).decision).toBe('fire');
+  });
+});
+
+describe('sleptDuringScheduledRelaunchCountdown', () => {
+  it('treats a countdown that took about a minute of real time as continuous', () => {
+    expect(sleptDuringScheduledRelaunchCountdown(at(3), at(3) + 60_000)).toBe(false);
+    expect(sleptDuringScheduledRelaunchCountdown(at(3), at(3) + 85_000)).toBe(false);
+  });
+
+  it('detects that the computer went back to sleep before the countdown finished', () => {
+    expect(sleptDuringScheduledRelaunchCountdown(at(3), at(3) + 95_000)).toBe(true);
+    expect(sleptDuringScheduledRelaunchCountdown(at(3), at(8, 30))).toBe(true);
   });
 });
 
