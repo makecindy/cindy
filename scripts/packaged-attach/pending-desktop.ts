@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import type { ChildProcess } from 'node:child_process';
 import { DriverError, fail } from './run-dir.mts';
+import { formatDesktopAttachmentExit, type AttachmentStage } from './window-checks.ts';
 
 export type ReapTimeouts = { termMs?: number; killMs?: number };
 export type ReapableChild = Pick<ChildProcess, 'pid' | 'exitCode' | 'signalCode' | 'kill'> & Partial<Pick<ChildProcess, 'once' | 'off'>>;
@@ -143,17 +144,37 @@ export class PendingDesktop {
   private stopping = false;
   private pending?: { child: ChildProcess; closed: Promise<void> };
 
-  async attach<T>(launch: () => ChildProcess, connect: (child: ChildProcess) => Promise<T>) {
+  async attach<T>(
+    launch: () => ChildProcess,
+    connect: (child: ChildProcess, setStage: (stage: AttachmentStage) => void) => Promise<T>,
+  ) {
     if (this.stopping) fail('cleanup', 'Driver has stopped accepting Desktop attachments');
     if (this.pending) fail('cleanup', 'Previous Desktop attachment still owns a child');
     const child = launch();
-    const closed = new Promise<void>(resolve => child.once('close', () => resolve()));
+    let stage: AttachmentStage | undefined;
+    let closeInfo: { code: number | null; signal: NodeJS.Signals | null } = { code: null, signal: null };
+    const closed = new Promise<void>(resolve => child.once('close', (code, signal) => {
+      closeInfo = { code, signal };
+      resolve();
+    }));
     this.pending = { child, closed };
+    let active = true;
+    const exited = closed
+      .then(() => new Promise<void>(resolve => setImmediate(resolve)))
+      .then(() => active
+        ? fail('assertion', formatDesktopAttachmentExit(stage, closeInfo))
+        : new Promise<never>(() => {}));
+    exited.catch(() => {});
     try {
-      const attached = await Promise.race([connect(child), closed.then(() => fail('assertion', 'A1 Desktop exited during attachment'))]);
+      const attached = await Promise.race([
+        connect(child, next => { stage = next; }),
+        exited,
+      ]);
+      active = false;
       this.pending = undefined;
       return attached;
     } catch (error) {
+      active = false;
       await this.reap().catch(reapError => {
         if (error instanceof Error && error.cause === undefined) error.cause = reapError;
       });

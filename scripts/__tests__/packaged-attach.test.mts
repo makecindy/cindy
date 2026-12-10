@@ -16,7 +16,7 @@ import { latestTurn, startAuthFixture, startModelFixture, writeEndpointManifest,
 import { readEventFrames, spawnWithHostLog, stopHost, type HostRun } from '../packaged-attach/host.mts';
 import { checkCounts, countReplies, Latch, replyText, taskInput } from '../packaged-attach/latch.mts';
 import { assertRunAllowed, claimRunDir, EXIT, exitCodeOf, settleExit, until, writeJsonAtomic } from '../packaged-attach/run-dir.mts';
-import { checkHostIdentity, checkRetainedMessages, checkStaleSubscription, checkWriterFiles, CLEANUP_GRACE_MS, cleanupDeadline, compareSnapshot, desktopPackageDest, isPackagedMainRendererUrl, privateTerminalExit, samePath, triggerPrivateTerminal, windowCoverage, writerDescendants } from '../packaged-attach/window-checks.ts';
+import { checkHostIdentity, checkRetainedMessages, checkStaleSubscription, checkWriterFiles, CLEANUP_GRACE_MS, cleanupDeadline, compareSnapshot, desktopLaunchPlatformOptions, desktopPackageDest, formatDesktopAttachmentExit, formatDesktopWindowEvidence, isPackagedMainRendererUrl, parseDesktopWindowEvidence, privateTerminalExit, samePath, triggerPrivateTerminal, windowCoverage, writerDescendants } from '../packaged-attach/window-checks.ts';
 import { listProcesses, parsePosixProcessList, readProcessIdentity } from '../../apps/host/scripts/host-package-launch.ts';
 import { isolatedEnv } from '../shared/packaged-env.mts';
 
@@ -470,6 +470,170 @@ test('stopHost reports exit code, endpoint presence, and PID liveness on timeout
     readEndpoint: () => null,
     isPidAlive: () => false,
   });
+});
+
+test('desktopLaunchPlatformOptions disables Chromium nested sandbox only on Linux or outer-sandboxed macOS', () => {
+  assert.deepEqual(desktopLaunchPlatformOptions('linux', {}), {
+    args: ['--password-store=basic', '--no-sandbox'],
+    env: {},
+  });
+  assert.deepEqual(desktopLaunchPlatformOptions('darwin', { CINDY_PACKAGED_ATTACH_OUTER_SANDBOX: '1' }), {
+    args: ['--no-sandbox'],
+    env: { ELECTRON_DISABLE_SANDBOX: '1' },
+  });
+  assert.deepEqual(desktopLaunchPlatformOptions('darwin', {}), { args: [], env: {} });
+  assert.deepEqual(desktopLaunchPlatformOptions('darwin', { CINDY_PACKAGED_ATTACH_OUTER_SANDBOX: '0' }), { args: [], env: {} });
+  assert.deepEqual(desktopLaunchPlatformOptions('win32', { CINDY_PACKAGED_ATTACH_OUTER_SANDBOX: '1' }), { args: [], env: {} });
+  assert.deepEqual(desktopLaunchPlatformOptions('win32', {}), { args: [], env: {} });
+  const env = isolatedEnv('/h', { PATH: '/bin', CINDY_PACKAGED_ATTACH_OUTER_SANDBOX: '1' });
+  assert.equal(env.CINDY_PACKAGED_ATTACH_OUTER_SANDBOX, '1');
+});
+
+test('A1 attachment exit formatting includes stage, exit code, and signal while keeping assertion exit code', async () => {
+  assert.equal(
+    formatDesktopAttachmentExit('cdp', { code: 1, signal: null }),
+    'A1 Desktop exited during attachment (cdp, code=1, signal=null)',
+  );
+  assert.equal(
+    formatDesktopAttachmentExit('main-renderer', { code: null, signal: 'SIGKILL' }),
+    'A1 Desktop exited during attachment (main-renderer, code=null, signal=SIGKILL)',
+  );
+  assert.equal(
+    formatDesktopAttachmentExit(undefined, { code: 7, signal: null }),
+    'A1 Desktop exited during attachment (code=7, signal=null)',
+  );
+
+  const pending = new PendingDesktop();
+  const child = spawn(process.execPath, ['-e', 'process.exit(7)'], { stdio: 'ignore' });
+  await assert.rejects(
+    pending.attach(() => child, () => new Promise<never>(() => {})),
+    (error: unknown) => exitCodeOf(error) === EXIT.assertion &&
+      /A1 Desktop exited during attachment \(code=7, signal=null\)/.test(String(error)),
+  );
+
+  const staged = new PendingDesktop();
+  const stagedChild = spawn(process.execPath, ['-e', 'process.exit(1)'], { stdio: 'ignore' });
+  await assert.rejects(
+    staged.attach(() => stagedChild, async proc => {
+      const closeInfo = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(resolve =>
+        proc.once('close', (code, signal) => resolve({ code, signal })));
+      const running = async <T,>(work: Promise<T>) => Promise.race([
+        work,
+        closeInfo.then(info => {
+          throw new assert.AssertionError({ message: formatDesktopAttachmentExit('cdp', info) });
+        }),
+      ]);
+      await running(new Promise<never>(() => {}));
+    }),
+    (error: unknown) => exitCodeOf(error) === EXIT.assertion &&
+      /A1 Desktop exited during attachment \(cdp, code=1, signal=null\)/.test(String(error)),
+  );
+
+  const cleanupStaged = new PendingDesktop();
+  const cleanupChild = spawn(process.execPath, ['-e', 'process.exit(2)'], { stdio: 'ignore' });
+  let releaseCleanup!: () => void;
+  const cleanupGate = new Promise<void>(resolve => { releaseCleanup = resolve; });
+  try {
+    await assert.rejects(
+      cleanupStaged.attach(() => cleanupChild, async (proc, setStage) => {
+        setStage('main-renderer');
+        const closeInfo = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(resolve =>
+          proc.once('close', (code, signal) => resolve({ code, signal })));
+        try {
+          await Promise.race([
+            new Promise<never>(() => {}),
+            closeInfo.then(info => {
+              throw new assert.AssertionError({ message: formatDesktopAttachmentExit('main-renderer', info) });
+            }),
+          ]);
+        } catch (error) {
+          await cleanupGate;
+          throw error;
+        }
+      }),
+      (error: unknown) => exitCodeOf(error) === EXIT.assertion &&
+        /A1 Desktop exited during attachment \(main-renderer, code=2, signal=null\)/.test(String(error)),
+    );
+  } finally {
+    releaseCleanup();
+  }
+});
+
+test('desktop window evidence parsing records whitelisted lifecycle signals and never leaks raw logs or secrets', () => {
+  const baseUrl = 'http://127.0.0.1:43210';
+  const clean = parseDesktopWindowEvidence(
+    [
+      'client mode: delegating to http://127.0.0.1:43210',
+      'staying on the pinned instance',
+      'milestone main-window-created t+420ms',
+      'webview guest render-process-gone (isolated, no shutdown): reason=crashed exitCode=1',
+      'before-quit received',
+    ].join('\n'),
+    '',
+    baseUrl,
+  );
+  assert.deepEqual(clean, {
+    attached: true,
+    refused: true,
+    localWriter: false,
+    mainWindowCreated: true,
+    renderProcessGone: false,
+    renderProcessGoneReason: 'none',
+    uncaughtException: false,
+    beforeQuit: true,
+    singleInstanceRejected: false,
+    moveToApplicationsFailed: false,
+    authRecoveryRelaunch: false,
+    sandboxApplyDenied: false,
+  });
+  const cleanText = formatDesktopWindowEvidence(clean);
+  assert.equal(cleanText.split('\n')[0], 'attached=true pinnedRefusal=true localWriter=false');
+  assert.ok(cleanText.includes('mainWindowCreated=true renderProcessGone=false renderProcessGoneReason=none'));
+
+  const secret = 'sk-super-secret-token-9876543210';
+  const secretPath = '/Users/private-dev/SecretFolder/token.json';
+  const failed = parseDesktopWindowEvidence(
+    [
+      `client mode: delegating to ${baseUrl} token=${secret}`,
+      `milestone main-window-created t+510ms path=${secretPath}`,
+      `render-process-gone: reason=crashed exitCode=11 detail=${secret}`,
+      `uncaughtException — shutting down ${secret}`,
+      'before-quit received',
+      `SINGLE_INSTANCE_OWNED ${secretPath}`,
+      `[main] moveToApplicationsFolder failed: ${secretPath}`,
+      `[auth-credential-recovery] relaunching ${secret}`,
+    ].join('\n'),
+    `sandbox-exec: sandbox_apply: Operation not permitted ${secretPath} ${secret}`,
+    baseUrl,
+  );
+  assert.deepEqual(failed, {
+    attached: true,
+    refused: false,
+    localWriter: false,
+    mainWindowCreated: true,
+    renderProcessGone: true,
+    renderProcessGoneReason: 'crashed',
+    uncaughtException: true,
+    beforeQuit: true,
+    singleInstanceRejected: true,
+    moveToApplicationsFailed: true,
+    authRecoveryRelaunch: true,
+    sandboxApplyDenied: true,
+  });
+  const failedText = formatDesktopWindowEvidence(failed);
+  assert.ok(!failedText.includes(secret));
+  assert.ok(!failedText.includes(secretPath));
+  assert.ok(failedText.includes('renderProcessGone=true renderProcessGoneReason=crashed'));
+  assert.ok(failedText.includes('sandboxApplyDenied=true'));
+
+  const unknownReason = parseDesktopWindowEvidence(
+    `render-process-gone: reason=${secret} exitCode=1`,
+    '',
+    baseUrl,
+  );
+  assert.equal(unknownReason.renderProcessGone, true);
+  assert.equal(unknownReason.renderProcessGoneReason, 'unknown');
+  assert.ok(!formatDesktopWindowEvidence(unknownReason).includes(secret));
 });
 
 test('an early EOF on the stale subscription cannot authorize the private terminal trigger', async () => {

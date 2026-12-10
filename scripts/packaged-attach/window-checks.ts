@@ -32,6 +32,125 @@ export function desktopPackageDest(runDir: string, platform: NodeJS.Platform = p
   return pathApi.join(runDir, platform === 'darwin' ? 'Applications' : 'desktop-package');
 }
 
+export function desktopLaunchPlatformOptions(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): { args: string[]; env: Record<string, string> } {
+  if (platform === 'linux') {
+    return { args: ['--password-store=basic', '--no-sandbox'], env: {} };
+  }
+  if (platform === 'darwin' && env.CINDY_PACKAGED_ATTACH_OUTER_SANDBOX === '1') {
+    return { args: ['--no-sandbox'], env: { ELECTRON_DISABLE_SANDBOX: '1' } };
+  }
+  return { args: [], env: {} };
+}
+
+export type AttachmentStage = 'cdp' | 'main-renderer';
+
+export function formatDesktopAttachmentExit(
+  stage: AttachmentStage | undefined,
+  exit: { code: number | null; signal: NodeJS.Signals | null },
+) {
+  return stage
+    ? `A1 Desktop exited during attachment (${stage}, code=${exit.code}, signal=${exit.signal})`
+    : `A1 Desktop exited during attachment (code=${exit.code}, signal=${exit.signal})`;
+}
+
+const RENDER_PROCESS_GONE_REASONS = new Set([
+  'clean-exit',
+  'abnormal-exit',
+  'killed',
+  'crashed',
+  'oom',
+  'launch-failed',
+  'integrity-failure',
+  'memory-eviction',
+] as const);
+
+export type RenderProcessGoneReason =
+  | 'none'
+  | 'unknown'
+  | 'clean-exit'
+  | 'abnormal-exit'
+  | 'killed'
+  | 'crashed'
+  | 'oom'
+  | 'launch-failed'
+  | 'integrity-failure'
+  | 'memory-eviction';
+
+export type DesktopWindowEvidence = {
+  attached: boolean;
+  refused: boolean;
+  localWriter: boolean;
+  mainWindowCreated: boolean;
+  renderProcessGone: boolean;
+  renderProcessGoneReason: RenderProcessGoneReason;
+  uncaughtException: boolean;
+  beforeQuit: boolean;
+  singleInstanceRejected: boolean;
+  moveToApplicationsFailed: boolean;
+  authRecoveryRelaunch: boolean;
+  sandboxApplyDenied: boolean;
+};
+
+export function parseDesktopWindowEvidence(
+  mainLogs: string,
+  desktopLog: string,
+  baseUrl: string,
+): DesktopWindowEvidence {
+  const combined = desktopLog ? `${mainLogs}\n${desktopLog}` : mainLogs;
+  const attached = mainLogs.includes('client mode: delegating to ' + baseUrl);
+  const refused = mainLogs.includes('staying on the pinned instance');
+  const localWriter = mainLogs.includes('localDb.ensureReady.ok') || mainLogs.includes('main-side _db released after worker takeover');
+  const mainWindowCreated = mainLogs.includes('milestone main-window-created');
+  const goneMatch = /\brender-process-gone:\s*reason=([^\s]+)/.exec(combined)
+    ?? /\bbeginShutdown\b[^\n]*\breason=render-process-gone:([^\s]+)/.exec(combined);
+  const renderProcessGone = Boolean(goneMatch);
+  const rawReason = goneMatch?.[1];
+  const renderProcessGoneReason: RenderProcessGoneReason = !renderProcessGone
+    ? 'none'
+    : (rawReason && (RENDER_PROCESS_GONE_REASONS as ReadonlySet<string>).has(rawReason)
+      ? rawReason as RenderProcessGoneReason
+      : 'unknown');
+  const uncaughtException =
+    combined.includes('uncaughtException — shutting down')
+    || /\bbeginShutdown\b[^\n]*\breason=uncaughtException\b/.test(combined)
+    || combined.includes('Uncaught Exception');
+  const beforeQuit = combined.includes('before-quit received');
+  const singleInstanceRejected =
+    combined.includes('SINGLE_INSTANCE_OWNED')
+    || combined.includes('single-instance lock scope');
+  const moveToApplicationsFailed = combined.includes('moveToApplicationsFolder failed');
+  const authRecoveryRelaunch = /auth-credential-recovery[^\n]*\brelaunch(?:ing|-failed)\b/.test(combined);
+  const sandboxApplyDenied =
+    /sandbox_apply[^\n]*Operation not permitted/i.test(combined)
+    || /sandbox_init[^\n]*Operation not permitted/i.test(combined)
+    || /Failed to initialize sandbox/i.test(combined)
+    || /SeatbeltExecServer[^\n]*(?:sandbox|Operation not permitted)/i.test(combined);
+  return {
+    attached,
+    refused,
+    localWriter,
+    mainWindowCreated,
+    renderProcessGone,
+    renderProcessGoneReason,
+    uncaughtException,
+    beforeQuit,
+    singleInstanceRejected,
+    moveToApplicationsFailed,
+    authRecoveryRelaunch,
+    sandboxApplyDenied,
+  };
+}
+
+export function formatDesktopWindowEvidence(evidence: DesktopWindowEvidence) {
+  return [
+    `attached=${evidence.attached} pinnedRefusal=${evidence.refused} localWriter=${evidence.localWriter}`,
+    `mainWindowCreated=${evidence.mainWindowCreated} renderProcessGone=${evidence.renderProcessGone} renderProcessGoneReason=${evidence.renderProcessGoneReason} uncaughtException=${evidence.uncaughtException} beforeQuit=${evidence.beforeQuit} singleInstanceRejected=${evidence.singleInstanceRejected} moveToApplicationsFailed=${evidence.moveToApplicationsFailed} authRecoveryRelaunch=${evidence.authRecoveryRelaunch} sandboxApplyDenied=${evidence.sandboxApplyDenied}`,
+  ].join('\n') + '\n';
+}
+
 export function isPackagedMainRendererUrl(
   rawUrl: string,
   resourcesDir: string,

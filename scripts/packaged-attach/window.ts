@@ -12,7 +12,7 @@ import { chromium } from 'playwright-core';
 import { verifyDesktopPackage } from '../../apps/desktop/scripts/desktop-package-ci.mts';
 import { listProcesses, readProcessIdentity } from '../../apps/host/scripts/host-package-launch.ts';
 import { handoffElectronArgs } from '../shared/desktop-handoff-test.mjs';
-import { checkWriterFiles, desktopPackageDest, isPackagedMainRendererUrl, samePath, writerDescendants } from './window-checks.ts';
+import { checkWriterFiles, desktopLaunchPlatformOptions, desktopPackageDest, formatDesktopAttachmentExit, formatDesktopWindowEvidence, isPackagedMainRendererUrl, parseDesktopWindowEvidence, samePath, writerDescendants, type AttachmentStage } from './window-checks.ts';
 import { appendTimeline, assertRunAllowed, fail, until } from './run-dir.mts';
 
 export function windowPreflight(env: NodeJS.ProcessEnv) {
@@ -49,24 +49,38 @@ export async function launchWindow(pkg: Awaited<ReturnType<typeof prepareWindow>
   const observed = new Set<string>();
   const watcher = watch(profile, (_evt, name) => { if (name) observed.add(String(name)); });
   const log = openSync(path.join(runDir, 'desktop.log'), 'a', 0o600);
+  const platformLaunch = desktopLaunchPlatformOptions(process.platform, env);
   try {
     return await pending.attach(() => spawn(pkg.executable, ['--no-protocol-registration', '--enable-logging=stderr', '--remote-debugging-port=' + port, '--remote-debugging-address=127.0.0.1',
         '--proxy-server=http://127.0.0.1:9', '--proxy-bypass-list=localhost;127.0.0.1;[::1]',
-        ...(process.platform === 'linux' ? ['--password-store=basic', '--no-sandbox'] : []), ...handoffElectronArgs(profile, randomUUID())],
-      { env: { ...env, CINDY_HOST_API: host.baseUrl, CINDY_HOST_INSTANCE: host.instanceId }, cwd: profile, stdio: ['ignore', log, log] }), connect);
+        ...platformLaunch.args, ...handoffElectronArgs(profile, randomUUID())],
+      { env: { ...env, ...platformLaunch.env, CINDY_HOST_API: host.baseUrl, CINDY_HOST_INSTANCE: host.instanceId }, cwd: profile, stdio: ['ignore', log, log] }), connect);
   } catch (error) {
     watcher.close();
     throw error;
   } finally { closeSync(log); }
 
-  async function connect(child: ReturnType<typeof spawn>) {
+  async function connect(child: ReturnType<typeof spawn>, setStage: (stage: AttachmentStage) => void) {
     child.once('close', () => watcher.close());
     const closed = new Promise<void>(resolve => child.once('close', () => resolve()));
-    const exit = new Promise<number | null>((resolve, reject) => { child.once('error', reject); child.once('close', resolve); });
+    const closeInfo = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', (code, signal) => resolve({ code, signal }));
+    });
+    closeInfo.catch(() => {});
+    const exit = closeInfo.then(info => info.code);
     exit.catch(() => {});
-    const running = async <T,>(work: Promise<T>) => Promise.race([work, exit.then(() => fail('assertion', 'A1 Desktop exited during attachment'))]);
-    const url = await running(until('loopback window debugging endpoint', deadline, async () => {
-      if (child.exitCode !== null || child.signalCode !== null) fail('assertion', 'Desktop exited before CDP was ready');
+    const running = async <T,>(stage: AttachmentStage, work: Promise<T>) => {
+      setStage(stage);
+      return Promise.race([
+        work,
+        closeInfo.then(info => fail('assertion', formatDesktopAttachmentExit(stage, info))),
+      ]);
+    };
+    const url = await running('cdp', until('loopback window debugging endpoint', deadline, async () => {
+      if (child.exitCode !== null || child.signalCode !== null) {
+        fail('assertion', formatDesktopAttachmentExit('cdp', { code: child.exitCode, signal: child.signalCode }));
+      }
       const base = '127.0.0.1:' + port;
       const version = await fetch('http://' + base + '/json/version', { redirect: 'error', signal: AbortSignal.timeout(1000) }).catch(() => undefined);
       if (!version?.ok) return undefined;
@@ -81,7 +95,7 @@ export async function launchWindow(pkg: Awaited<ReturnType<typeof prepareWindow>
       assert.ok(pid && pid === child.pid, 'A1 CDP belongs to the launched Desktop');
       const identity = readProcessIdentity(pid);
       assert.ok(identity && samePath(identity.executable, pkg.executable), 'A1 verified Desktop executable');
-      const page = await running(until('packaged main renderer', deadline, () =>
+      const page = await running('main-renderer', until('packaged main renderer', deadline, () =>
         browser.contexts().flatMap(c => c.pages()).find(page => isPackagedMainRendererUrl(page.url(), pkg.resources))));
       await page.waitForFunction(() => !!window.electronAPI?.hostClientMode, undefined, { timeout: Math.max(1, deadline - Date.now()) });
       await page.evaluate(() => {
@@ -125,14 +139,13 @@ export async function collectWindowLogs(runDir: string, baseUrl: string) {
   const logs = path.join(runDir, 'desktop-profile', 'logs');
   const files = (await readdir(logs).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return []; throw error; })).filter(name => /^main-.*\.log$/.test(name));
   const lines = (await Promise.all(files.map(name => readFile(path.join(logs, name), 'utf8')))).join('\n');
-  const attached = lines.includes('client mode: delegating to ' + baseUrl);
-  const refused = lines.includes('staying on the pinned instance');
-  const localWriter = lines.includes('localDb.ensureReady.ok') || lines.includes('main-side _db released after worker takeover');
-  await writeFile(path.join(runDir, 'desktop.evidence.log'), `attached=${attached} pinnedRefusal=${refused} localWriter=${localWriter}\n`);
+  const desktopLog = await readFile(path.join(runDir, 'desktop.log'), 'utf8').catch(() => '');
+  const evidence = parseDesktopWindowEvidence(lines, desktopLog, baseUrl);
+  await writeFile(path.join(runDir, 'desktop.evidence.log'), formatDesktopWindowEvidence(evidence));
   const hostLog = await readFile(path.join(runDir, 'host.log'), 'utf8');
   const listening = hostLog.includes('cindy-host listening on ' + baseUrl);
   await writeFile(path.join(runDir, 'host.evidence.log'), `listeningOnExpectedLoopback=${listening}\n`);
-  return { listening, attached, refused, localWriter };
+  return { listening, ...evidence };
 }
 
 export async function checkWindowLog(runDir: string, baseUrl: string) {

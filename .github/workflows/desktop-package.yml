@@ -278,7 +278,7 @@ jobs:
             fi
             exit "$rc"
           else
-            /usr/bin/sandbox-exec -p '(version 1)(allow default)(deny mach-lookup (global-name "com.apple.securityd") (global-name "com.apple.securityd.xpc"))(deny process-exec (literal "/usr/bin/security") (literal "/usr/bin/codesign") (literal "/usr/bin/productsign") (literal "/bin/launchctl"))' "${args[@]}"
+            CINDY_PACKAGED_ATTACH_OUTER_SANDBOX=1 /usr/bin/sandbox-exec -p '(version 1)(allow default)(deny mach-lookup (global-name "com.apple.securityd") (global-name "com.apple.securityd.xpc"))(deny process-exec (literal "/usr/bin/security") (literal "/usr/bin/codesign") (literal "/usr/bin/productsign") (literal "/bin/launchctl"))' "${args[@]}"
           fi
       - if: ${{ !cancelled() && steps.window.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
