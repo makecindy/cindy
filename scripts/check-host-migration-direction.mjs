@@ -261,7 +261,7 @@ function exportedFunctions(sf, name) {
 }
 
 const WINDOW_INTERACTION_NAME = /^(confirm|prompt|ask|pick|choose|show)[A-Z]|(InWindow|Dialog)$/;
-const escapeRe = (text) => text.replace(/[$]/g, '\\$');
+const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const windowExports = new Map();
 function isWindowText(ctx, fileRel, fileSf, text) {
   if (WINDOW_API.test(text)) return true;
