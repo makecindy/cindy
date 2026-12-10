@@ -410,4 +410,84 @@ describe('mobile PortableAgentNetClient direct media acceleration and nativeMedi
     await f2.api.putMediaChunk(c3.id, 5, Buffer.from('world'));
     expect(f2.calls.filter(c => c.includes('storage'))).toEqual(['POST storage.example.test/obj-1']);
   });
+
+  it('preserves relay upload fallback when primary is unreachable and accelerate returns 403, and falls back on preferred accelerate mid-body stall', async () => {
+    const fRelay1 = createPortableAccelerateFixture({
+      directUploadPrimaryCutoffMs: () => 50,
+      onStorage: (kind) => {
+        if (kind === 'primary') throw new TypeError('primary unreachable');
+        return new Response('AccessDenied', { status: 403 });
+      },
+    });
+    const c1 = await fRelay1.api.createMedia('peer', 5);
+    await expect(fRelay1.api.putMediaChunk(c1.id, 0, Buffer.from('hello'))).resolves.toEqual({ received: 5, complete: true });
+    expect(fRelay1.calls.filter(c => c.includes('storage'))).toEqual([
+      'POST storage.example.test/obj-1',
+      'POST storage-acc.example.test/obj-1',
+    ]);
+    expect(fRelay1.calls.filter(c => c.startsWith('PUT '))).toEqual(['PUT relay.example.test/api/agent-net/media/obj-1']);
+    expect(fRelay1.stored.get('obj-1')?.toString('utf8')).toBe('hello');
+
+    let refuseAcc = false;
+    const fRelay2 = createPortableAccelerateFixture({
+      directUploadPrimaryCutoffMs: () => 50,
+      onStorage: (kind) => {
+        if (kind === 'primary') throw new TypeError('primary unreachable');
+        if (refuseAcc) return new Response('AccessDenied', { status: 403 });
+        return undefined;
+      },
+    });
+    const warm = await fRelay2.api.createMedia('peer', 5);
+    await fRelay2.api.putMediaChunk(warm.id, 0, Buffer.from('hello'));
+    refuseAcc = true;
+    fRelay2.calls.length = 0;
+    const c2 = await fRelay2.api.createMedia('peer', 10);
+    await expect(fRelay2.api.putMediaChunk(c2.id, 5, Buffer.from('world'))).resolves.toEqual({ received: 10, complete: true });
+    expect(fRelay2.calls.filter(c => c.includes('storage'))).toEqual([
+      'POST storage-acc.example.test/obj-1',
+      'POST storage.example.test/obj-1',
+    ]);
+    expect(fRelay2.calls.filter(c => c.startsWith('PUT '))).toEqual(['PUT relay.example.test/api/agent-net/media/obj-1']);
+    expect(fRelay2.stored.get('obj-1')?.toString('utf8')).toBe('helloworld');
+
+    let blockPrimaryRead = true;
+    let stallAccelerateRead = false;
+    const fRead = createPortableAccelerateFixture({
+      directReadHedgeDelayMs: 25,
+      directReadHeaderTimeoutMs: 120,
+      directReadBodyTimeoutMs: 80,
+      onStorage: (kind, _url, init, stored) => {
+        if (kind === 'primary' && blockPrimaryRead) throw new TypeError('primary blocked');
+        if (kind === 'accelerate' && init.method !== 'POST' && stallAccelerateRead) {
+          const object = stored.get('obj-1')!;
+          const [, start, end] = /^bytes=(\d+)-(\d+)$/.exec((init.headers as Record<string, string>).range)!.map(Number);
+          const slice = object.subarray(start, end + 1);
+          const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new Uint8Array(slice.subarray(0, 2)));
+            },
+          });
+          return new Response(body, { status: 206, headers: { 'content-range': `bytes ${start}-${end}/${object.length}` } });
+        }
+        return undefined;
+      },
+    });
+    fRead.stored.set('obj-1', Buffer.from('helloworld'));
+    await expect(fRead.api.withMediaResponse('obj-1', 'bytes=0-4', r => r.text())).resolves.toBe('hello');
+
+    blockPrimaryRead = false;
+    stallAccelerateRead = true;
+    fRead.calls.length = 0;
+    await expect(fRead.api.withMediaResponse('obj-1', 'bytes=5-9', r => r.text())).resolves.toBe('world');
+    expect(fRead.calls.filter(c => c.includes('storage'))).toEqual([
+      'GET storage-acc.example.test/obj-1',
+      'GET storage.example.test/obj-1',
+    ]);
+
+    fRead.calls.length = 0;
+    await expect(fRead.api.withMediaResponse('obj-1', 'bytes=0-4', r => r.text())).resolves.toBe('hello');
+    expect(fRead.calls.filter(c => c.includes('storage'))).toEqual([
+      'GET storage.example.test/obj-1',
+    ]);
+  });
 });

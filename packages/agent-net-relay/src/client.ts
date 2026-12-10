@@ -145,6 +145,10 @@ type DirectReadOutcome =
   | { kind: 'refused'; response: Response }
   | { kind: 'httpError'; status: number }
   | { kind: 'unreachable' };
+type DirectReadBodyFallback = {
+  target: DirectMediaRequest;
+  role: 'accelerate' | 'primary';
+};
 type DirectUploadOutcome =
   | { ok: true; elapsedMs: number }
   | { ok: false; rejected?: number; unreachable: boolean; retryable: boolean };
@@ -388,18 +392,20 @@ export class AgentNetClient {
       : useAccelerateFirst
         ? fallbackTimeoutMs
         : primaryCutoffMs;
-    let outcome = await this.sendDirectUpload(firstTarget, body, firstTimeoutMs, signal);
+    const firstOutcome = await this.sendDirectUpload(firstTarget, body, firstTimeoutMs, signal);
     let result = await this.request<{ received: number; complete: boolean }>('POST', resource + '/commit', undefined, { signal });
     if (result.received === offset + body.length) {
       if (useAccelerateFirst) this.mediaRoute.noteAccelerateHealthy();
-      else this.mediaRoute.notePrimaryUploadOutcome(body.length, outcome.ok ? outcome.elapsedMs : 0, !!grant.accelerate);
+      else this.mediaRoute.notePrimaryUploadOutcome(body.length, firstOutcome.ok ? firstOutcome.elapsedMs : 0, !!grant.accelerate);
       if (result.complete) this.directUploads.delete(id);
       return result;
     }
-    if (result.received === offset && grant.accelerate && !outcome.ok && (useAccelerateFirst || outcome.retryable)) {
+    let primaryOutcome: DirectUploadOutcome | undefined = useAccelerateFirst ? undefined : firstOutcome;
+    if (result.received === offset && grant.accelerate && !firstOutcome.ok && (useAccelerateFirst || firstOutcome.retryable)) {
       const secondTarget = useAccelerateFirst ? grant.request : grant.accelerate;
       if (useAccelerateFirst) this.mediaRoute.clearAccelerate();
-      outcome = await this.sendDirectUpload(secondTarget, body, fallbackTimeoutMs, signal);
+      const secondOutcome = await this.sendDirectUpload(secondTarget, body, fallbackTimeoutMs, signal);
+      if (useAccelerateFirst) primaryOutcome = secondOutcome;
       result = await this.request<{ received: number; complete: boolean }>('POST', resource + '/commit', undefined, { signal });
       if (result.received === offset + body.length) {
         if (useAccelerateFirst) this.mediaRoute.notePrimaryHealthy();
@@ -408,11 +414,12 @@ export class AgentNetClient {
         return result;
       }
     }
-    if (!outcome.ok && outcome.unreachable && result.received === offset) {
+    const finalOutcome = primaryOutcome ?? firstOutcome;
+    if (!finalOutcome.ok && finalOutcome.unreachable && result.received === offset) {
       this.directUploads.delete(id); this.directUnreachable();
       return this.putMediaChunk(id, offset, body, signal);
     }
-    const rejected = !outcome.ok ? outcome.rejected : undefined;
+    const rejected = !finalOutcome.ok ? finalOutcome.rejected : undefined;
     if (result.received !== offset + body.length) throw new AgentNetClientError(rejected ?? 0, rejected ? 'MEDIA_STORAGE_REJECTED' : 'MEDIA_OFFSET_MISMATCH');
     if (result.complete) this.directUploads.delete(id);
     return result;
@@ -467,15 +474,15 @@ export class AgentNetClient {
     startedAt: number,
     idleTimeoutMs: number,
     callerSignal: AbortSignal | undefined,
-    spliceAccelerate: DirectMediaRequest | undefined,
+    bodyFallback: DirectReadBodyFallback | undefined,
   ): Response {
-    const bounds = spliceAccelerate ? parseResponseByteBounds(response) : undefined;
+    const bounds = bodyFallback ? parseResponseByteBounds(response) : undefined;
     let activeReader: ReadableStreamDefaultReader<Uint8Array> | null = initialReader;
     let activeAbort = initialAbort;
     let pendingFirst: Uint8Array | null = firstChunk;
     let delivered = 0;
     let switched = false;
-    const fetchRemainingAccelerate = async (fromOffset: number): Promise<ReadableStreamDefaultReader<Uint8Array>> => {
+    const fetchRemainingFallback = async (fromOffset: number): Promise<ReadableStreamDefaultReader<Uint8Array>> => {
       const rangeHeader = bounds?.expectedEnd !== undefined
         ? `bytes=${fromOffset}-${bounds.expectedEnd}`
         : `bytes=${fromOffset}-`;
@@ -483,14 +490,17 @@ export class AgentNetClient {
       const timer = setTimeout(() => nextAbort.abort(), idleTimeoutMs); unrefTimer(timer);
       try {
         const fetchSignal = callerSignal ? AbortSignal.any([callerSignal, nextAbort.signal]) : nextAbort.signal;
-        const res = await (this.transport.fetch ?? fetch)(spliceAccelerate!.url, {
-          method: spliceAccelerate!.method,
-          headers: { ...spliceAccelerate!.headers, range: rangeHeader },
+        const res = await (this.transport.fetch ?? fetch)(bodyFallback!.target.url, {
+          method: bodyFallback!.target.method,
+          headers: { ...bodyFallback!.target.headers, range: rangeHeader },
           redirect: 'error',
           signal: fetchSignal,
         });
-        const contentRange = res.headers.get('content-range') ?? '';
-        if (res.status !== 206 || !res.body || !contentRange.startsWith(`bytes ${fromOffset}-`)) {
+        const contentRange = (res.headers.get('content-range') ?? '').trim();
+        const expectedPrefix = bounds?.expectedEnd !== undefined
+          ? `bytes ${fromOffset}-${bounds.expectedEnd}/`
+          : `bytes ${fromOffset}-`;
+        if (res.status !== 206 || !res.body || !contentRange.startsWith(expectedPrefix)) {
           await res.body?.cancel().catch(() => undefined);
           nextAbort.abort();
           throw new AgentNetClientError(res.status, 'MEDIA_STORAGE_READ_FAILED');
@@ -529,15 +539,17 @@ export class AgentNetClient {
             await activeReader.cancel().catch(() => undefined);
             activeReader = null;
             activeAbort.abort();
-            if (!switched && spliceAccelerate && bounds && !callerSignal?.aborted) {
+            if (!switched && bodyFallback && bounds && !callerSignal?.aborted) {
               switched = true;
-              this.mediaRoute.preferAccelerate();
+              if (bodyFallback.role === 'accelerate') this.mediaRoute.preferAccelerate();
+              else this.mediaRoute.clearAccelerate();
               const nextOffset = bounds.baseOffset + delivered;
               if (bounds.expectedEnd !== undefined && nextOffset > bounds.expectedEnd) {
                 controller.close();
                 return;
               }
-              activeReader = await fetchRemainingAccelerate(nextOffset);
+              activeReader = await fetchRemainingFallback(nextOffset);
+              if (bodyFallback.role === 'primary') this.mediaRoute.notePrimaryHealthy();
               continue;
             }
             throw error;
@@ -545,7 +557,7 @@ export class AgentNetClient {
           clearTimeout(idleTimer);
           if (next.done) {
             activeReader = null;
-            if (!switched && spliceAccelerate && isSlowDirectUpload(delivered, Math.max(0, this.nowMs() - startedAt))) {
+            if (!switched && bodyFallback?.role === 'accelerate' && isSlowDirectUpload(delivered, Math.max(0, this.nowMs() - startedAt))) {
               this.mediaRoute.preferAccelerate();
             }
             controller.close();
@@ -573,7 +585,7 @@ export class AgentNetClient {
     range: string | undefined,
     signal: AbortSignal | undefined,
     timeoutMs: number,
-    options: { awaitFirstChunk?: boolean; callerSignal?: AbortSignal; spliceAccelerate?: DirectMediaRequest } = {},
+    options: { awaitFirstChunk?: boolean; callerSignal?: AbortSignal; bodyFallback?: DirectReadBodyFallback } = {},
   ): Promise<DirectReadOutcome> {
     const callerSignal = options.callerSignal ?? signal;
     const deadline = new AbortController();
@@ -621,7 +633,7 @@ export class AgentNetClient {
       }
       return {
         kind: 'ok',
-        response: this.wrapDirectReadResponse(response, first.value, reader, deadline, startedAt, timeoutMs, callerSignal, options.spliceAccelerate),
+        response: this.wrapDirectReadResponse(response, first.value, reader, deadline, startedAt, timeoutMs, callerSignal, options.bodyFallback),
       };
     } finally {
       clearTimeout(timer);
@@ -643,7 +655,11 @@ export class AgentNetClient {
       return undefined;
     }
     if (this.mediaRoute.prefersAccelerate()) {
-      const first = await this.fetchDirectRead(grant.accelerate, range, signal, timeoutMs, { awaitFirstChunk: true, callerSignal: signal });
+      const first = await this.fetchDirectRead(grant.accelerate, range, signal, timeoutMs, {
+        awaitFirstChunk: true,
+        callerSignal: signal,
+        bodyFallback: { target: grant.request, role: 'primary' },
+      });
       if (first.kind === 'ok') { this.mediaRoute.noteAccelerateHealthy(); return first.response; }
       if (first.kind === 'refused') await first.response.body?.cancel().catch(() => undefined);
       this.mediaRoute.clearAccelerate();
@@ -728,7 +744,11 @@ export class AgentNetClient {
         accelerateStarted = true;
         if (hedgeTimer !== undefined) { clearTimeout(hedgeTimer); hedgeTimer = undefined; }
         const accelerateSignal = signal ? AbortSignal.any([signal, accelerateController.signal]) : accelerateController.signal;
-        void this.fetchDirectRead(accelerate, range, accelerateSignal, timeoutMs, { awaitFirstChunk: true, callerSignal: signal }).then((outcome) => {
+        void this.fetchDirectRead(accelerate, range, accelerateSignal, timeoutMs, {
+          awaitFirstChunk: true,
+          callerSignal: signal,
+          bodyFallback: { target: primary, role: 'primary' },
+        }).then((outcome) => {
           if (settled) {
             if (outcome.kind === 'ok' || outcome.kind === 'refused') void outcome.response.body?.cancel().catch(() => undefined);
             return;
@@ -755,7 +775,7 @@ export class AgentNetClient {
       void this.fetchDirectRead(primary, range, primarySignal, timeoutMs, {
         awaitFirstChunk: true,
         callerSignal: signal,
-        spliceAccelerate: accelerate,
+        bodyFallback: { target: accelerate, role: 'accelerate' },
       }).then((outcome) => {
         if (settled) {
           if (outcome.kind === 'ok' || outcome.kind === 'refused') void outcome.response.body?.cancel().catch(() => undefined);

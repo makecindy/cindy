@@ -416,20 +416,22 @@ export class PortableAgentNetClient implements SocketClient {
       : useAccelerateFirst
         ? fallbackTimeoutMs
         : primaryCutoffMs;
-    let attempt = await this.sendDirectUpload(firstTarget, body, firstTimeoutMs, signal);
+    const firstAttempt = await this.sendDirectUpload(firstTarget, body, firstTimeoutMs, signal);
     guard();
     let result = await this.request<ChunkReceipt>('POST', resource + '/commit', undefined, { signal, assertCurrent: guard });
     guard();
     if (result.received === offset + body.length) {
       if (useAccelerateFirst) this.mediaRoute.noteAccelerateHealthy();
-      else this.mediaRoute.notePrimaryUploadOutcome(body.length, attempt.ok ? attempt.elapsedMs : 0, !!grant.accelerate);
+      else this.mediaRoute.notePrimaryUploadOutcome(body.length, firstAttempt.ok ? firstAttempt.elapsedMs : 0, !!grant.accelerate);
       if (result.complete) this.directUploads.delete(id);
       return result;
     }
-    if (result.received === offset && grant.accelerate && !attempt.ok && (useAccelerateFirst || attempt.retryable)) {
+    let primaryAttempt: DirectUploadAttempt | undefined = useAccelerateFirst ? undefined : firstAttempt;
+    if (result.received === offset && grant.accelerate && !firstAttempt.ok && (useAccelerateFirst || firstAttempt.retryable)) {
       const secondTarget = useAccelerateFirst ? grant.request : grant.accelerate;
       if (useAccelerateFirst) this.mediaRoute.clearAccelerate();
-      attempt = await this.sendDirectUpload(secondTarget, body, fallbackTimeoutMs, signal);
+      const secondAttempt = await this.sendDirectUpload(secondTarget, body, fallbackTimeoutMs, signal);
+      if (useAccelerateFirst) primaryAttempt = secondAttempt;
       guard();
       result = await this.request<ChunkReceipt>('POST', resource + '/commit', undefined, { signal, assertCurrent: guard });
       guard();
@@ -440,11 +442,12 @@ export class PortableAgentNetClient implements SocketClient {
         return result;
       }
     }
-    if (!attempt.ok && attempt.unreachable && result.received === offset) {
+    const finalAttempt = primaryAttempt ?? firstAttempt;
+    if (!finalAttempt.ok && finalAttempt.unreachable && result.received === offset) {
       this.directUploads.delete(id); this.directUnreachable();
       return STORAGE_UNREACHABLE;
     }
-    const rejected = !attempt.ok ? attempt.rejected : undefined;
+    const rejected = !finalAttempt.ok ? finalAttempt.rejected : undefined;
     if (result.received === offset && (rejected?.status === 429 || rejected?.status === 503)) return rejected;
     if (result.received !== offset + body.length) throw rejected ?? new PortableAgentNetClientError(0, 'MEDIA_OFFSET_MISMATCH');
     if (result.complete) this.directUploads.delete(id);
@@ -743,8 +746,18 @@ export class PortableAgentNetClient implements SocketClient {
       if (raced.outcome.kind === 'unreachable') return STORAGE_UNREACHABLE;
       if (raced.outcome.kind === 'httpError') throw new PortableAgentNetClientError(raced.outcome.status, 'MEDIA_STORAGE_READ_FAILED');
       if (raced.viaAccelerate) {
-        this.mediaRoute.preferAccelerate();
-        return (await this.consumeDirectRead(raced.outcome.response, raced.controller!, consume, signal)).value;
+        try {
+          const consumed = await this.consumeDirectRead(raced.outcome.response, raced.controller!, consume, signal);
+          this.mediaRoute.preferAccelerate();
+          return consumed.value;
+        } catch (error) {
+          if (signal?.aborted || isNonRetryableReadError(error)) throw error;
+          this.mediaRoute.clearAccelerate();
+          const fallback = await consumeTarget(grant.request);
+          if (fallback === refused || fallback === STORAGE_UNREACHABLE) return fallback;
+          this.mediaRoute.notePrimaryHealthy();
+          return fallback.value;
+        }
       }
       try {
         const consumed = await this.consumeDirectRead(raced.outcome.response, raced.controller!, consume, signal);
