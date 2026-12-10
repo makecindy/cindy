@@ -22853,6 +22853,9 @@
       "multiPrompt_one": "Examinez cette automatisation bloquée, trouvez la cause racine et identifiez les solutions disponibles :\n\n{{details}}\n\nVérifiez d’abord l’état actuel et les alternatives disponibles à l’aide des outils d’automatisation, d’utilisation d’abonnement, de fournisseur et de journaux. Présentez un diagnostic clair et des options concises à confirmer en une étape avant de modifier la configuration, changer de modèle ou relancer l’automatisation.",
       "multiPrompt_other": "Examinez ces {{count}} automatisations bloquées, résumez les causes communes et individuelles et identifiez les solutions disponibles :\n\n{{details}}\n\nVérifiez d’abord l’état actuel et les alternatives disponibles à l’aide des outils d’automatisation, d’utilisation d’abonnement, de fournisseur et de journaux. Présentez un diagnostic clair et des options concises à confirmer en une étape avant de modifier la configuration, changer de modèle ou les relancer."
     },
+    "groupRunPending": "Exécution réussie. L’envoi au groupe attend une confirmation. Ouvrez l’automatisation sur l’ordinateur qui l’a exécutée.",
+    "groupRunHistory": "Un résultat est resté dans l’historique en attente de confirmation de l’envoi au groupe. La confirmation vaut pour les prochaines exécutions.",
+    "groupConfirmOnDevice": "Ouvrez cette automatisation sur {{device}} pour vérifier le groupe et l’expéditeur.",
     "groupConfirm": "Envoyer les prochains résultats à {{name}}",
     "groupUnavailable": "Les résultats restent sur cet ordinateur. Vérifiez la connexion au groupe et les droits d’accès.",
     "groupConfirmChanged": "L’automatisation ou son groupe a changé. Rouvrez les détails pour confirmer l’envoi.",

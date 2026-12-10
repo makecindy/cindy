@@ -22595,6 +22595,9 @@
       "multiPrompt_one": "Investigate this blocked automation, find the root cause, and identify available fixes:\n\n{{details}}\n\nUse the available automation, subscription usage, provider, and log tools to check current status and healthy alternatives first. Present a clear diagnosis and recommended options so I can confirm in one step before you change automation settings, switch model routes, or re-run it.",
       "multiPrompt_other": "Investigate these {{count}} blocked automations, summarize shared and individual causes, and identify available fixes:\n\n{{details}}\n\nUse the available automation, subscription usage, provider, and log tools to check current status and healthy alternatives first. Present a clear diagnosis and recommended options so I can confirm in one step before you change automation settings, switch model routes, or re-run them."
     },
+    "groupRunPending": "Run succeeded. Group delivery needs confirmation. Open the automation on its computer.",
+    "groupRunHistory": "A result stayed in run history pending group delivery confirmation. Confirmation applies to future runs.",
+    "groupConfirmOnDevice": "Open this automation on {{device}} to check the group and sender.",
     "groupConfirm": "Confirm sending future results to {{name}}",
     "groupUnavailable": "Results stay on this computer. Check the Cindy group connection and member access.",
     "groupConfirmChanged": "The plan or its group binding changed. Reopen details to confirm.",
