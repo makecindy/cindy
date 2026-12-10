@@ -141,7 +141,7 @@ export function ImBotSection({
   targetApp?: ImBotSettingsApp | null;
   onConsumeTarget?: () => void;
 }) {
-  const { mode, dataOwnerId } = useAuth();
+  const { mode, dataOwnerId, isInitializing, ownerBoundaryPending } = useAuth();
   return (
     <ImBotPages
       key={`${mode}:${dataOwnerId ?? 'none'}`}
@@ -149,6 +149,8 @@ export function ImBotSection({
       targetGroup={targetGroup}
       targetApp={targetApp}
       onConsumeTarget={onConsumeTarget}
+      isInitializing={isInitializing}
+      ownerBoundaryPending={ownerBoundaryPending}
     />
   );
 }
@@ -158,11 +160,15 @@ function ImBotPages({
   targetGroup,
   targetApp,
   onConsumeTarget,
+  isInitializing,
+  ownerBoundaryPending,
 }: {
   cindyGroupAvailable: boolean;
   targetGroup: ImBotSettingsGroup | null;
   targetApp: ImBotSettingsApp | null;
   onConsumeTarget?: () => void;
+  isInitializing: boolean;
+  ownerBoundaryPending: boolean;
 }) {
   const { t } = useTranslation();
   const { entry, activation } = useSettingsSearchNavigation();
@@ -230,11 +236,12 @@ function ImBotPages({
   }, [entry, activation]);
 
   useLayoutEffect(() => {
+    if (isInitializing || ownerBoundaryPending) return;
     const target = navForDeepLink(targetApp, targetGroup, cindyGroupAvailable);
     if (!target) return;
     setNav(target);
     onConsumeTarget?.();
-  }, [targetApp, targetGroup, cindyGroupAvailable, onConsumeTarget]);
+  }, [targetApp, targetGroup, cindyGroupAvailable, onConsumeTarget, isInitializing, ownerBoundaryPending]);
 
   useEffect(() => {
     if (!nav || nav.app === 'projects' || nav.page !== 'official') return;

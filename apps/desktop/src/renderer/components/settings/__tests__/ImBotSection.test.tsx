@@ -8,7 +8,12 @@ import { SettingsEscapeHarness } from './SettingsEscapeHarness';
 import { SettingsSearchNavigationContext } from '../SettingsSearchNavigation';
 import imBotSearch from '../ImBotSection.settings-search';
 
-const authState = vi.hoisted(() => ({ mode: 'cloud' as 'signed-out' | 'local' | 'cloud' }));
+const authState = vi.hoisted(() => ({
+  mode: 'cloud' as 'signed-out' | 'local' | 'cloud',
+  dataOwnerId: 'owner-1' as string | null,
+  isInitializing: false,
+  ownerBoundaryPending: false,
+}));
 const officialFeishuVisible = vi.hoisted(() => ({ value: true }));
 const officialShows = vi.hoisted(() => [] as unknown[]);
 const wechatState = vi.hoisted(() => ({ configured: false }));
@@ -24,7 +29,13 @@ const registrationBegin = vi.hoisted(() =>
 );
 
 vi.mock('@/contexts/AuthContext', () => ({
-  useAuth: () => ({ mode: authState.mode, dataOwnerId: 'owner-1', user: null }),
+  useAuth: () => ({
+    mode: authState.mode,
+    dataOwnerId: authState.dataOwnerId,
+    isInitializing: authState.isInitializing,
+    ownerBoundaryPending: authState.ownerBoundaryPending,
+    user: null,
+  }),
 }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -110,6 +121,9 @@ describe('ImBotSection', () => {
       },
     });
     authState.mode = 'cloud';
+    authState.dataOwnerId = 'owner-1';
+    authState.isInitializing = false;
+    authState.ownerBoundaryPending = false;
     officialFeishuVisible.value = true;
     officialShows.length = 0;
     telegramState.configured = true;
@@ -296,6 +310,32 @@ describe('ImBotSection', () => {
     fireEvent.click(backButton());
     expect(screen.queryByTestId('official-feishu')).toBeNull();
     expect(screen.getByText('settings.imBot.bots.emptyTitle')).toBeTruthy();
+  });
+
+  it('keeps a deep-link target until the account boundary is ready', async () => {
+    const onConsumeTarget = vi.fn();
+    authState.dataOwnerId = null;
+    authState.isInitializing = true;
+    const view = render(
+      <SettingsSearchNavigationContext.Provider value={{ entry: null, activation: 0 }}>
+        <ImBotSection targetGroup="cindy" targetApp="feishu" onConsumeTarget={onConsumeTarget} />
+      </SettingsSearchNavigationContext.Provider>,
+    );
+
+    expect(screen.getByTestId('official-feishu')).toBeTruthy();
+    expect(onConsumeTarget).not.toHaveBeenCalled();
+
+    authState.dataOwnerId = 'owner-1';
+    authState.isInitializing = false;
+    view.rerender(
+      <SettingsSearchNavigationContext.Provider value={{ entry: null, activation: 0 }}>
+        <ImBotSection targetGroup="cindy" targetApp="feishu" onConsumeTarget={onConsumeTarget} />
+      </SettingsSearchNavigationContext.Provider>,
+    );
+    await act(async () => {});
+
+    expect(screen.getByTestId('official-feishu')).toBeTruthy();
+    expect(onConsumeTarget).toHaveBeenCalledTimes(1);
   });
 
   it('falls back to the Feishu platform page when official Feishu is unavailable for the deep-link target', async () => {
