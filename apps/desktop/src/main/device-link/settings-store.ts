@@ -28,6 +28,7 @@ export interface DeviceLinkSettings {
   lastKnownDeviceNames: Record<string, string>;
   peerPathPreferences?: Record<string, 'direct' | 'relay'>;
   sshAccessEnabled?: boolean;
+  sharedTaskGuestDelegation?: boolean;
 }
 export interface DeviceLinkSettingsStorePorts {
 getUserDataDir: () => string;
@@ -48,6 +49,7 @@ function inspectDeviceLinkSettings() {
       wolTrustedProxyDeviceIdsByAccount: (value) =>
         isSettingsObject(value) && Object.values(value).every((list) => isSettingStringList(list)),
       sshAccessEnabled: isSettingBoolean,
+      sharedTaskGuestDelegation: isSettingBoolean,
       revokedControllers: isSettingStringList, disabledControlDeviceIds: isSettingStringList,
       lastKnownDeviceNames: (value) => isSettingsObject(value) && Object.values(value).every((name) => typeof name === 'string'),
     }),
@@ -92,6 +94,7 @@ function normalize(raw: unknown): DeviceLinkSettings {
     lastKnownDeviceNames: normalizeDeviceNameMap(r.lastKnownDeviceNames),
     ...optional('peerPathPreferences', normalizePeerPathPreferences(r.peerPathPreferences)),
     ...(typeof r.sshAccessEnabled === 'boolean' ? { sshAccessEnabled: r.sshAccessEnabled } : {}),
+    ...(r.sharedTaskGuestDelegation === true ? { sharedTaskGuestDelegation: true } : {}),
   };
 }
 

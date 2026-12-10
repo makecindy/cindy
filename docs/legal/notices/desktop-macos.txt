@@ -2765,8 +2765,8 @@ SECTION 2: npm packages (948 packages)
 - body-parser@2.3.0 — MIT — https://github.com/expressjs/body-parser
 - bonjour-service@1.4.4 — MIT — https://github.com/onlxltd/bonjour-service
 - bowser@2.14.1 — MIT — https://github.com/bowser-js/bowser
-- brace-expansion@1.1.16 — MIT — https://github.com/juliangruber/brace-expansion
-- brace-expansion@2.1.2 — MIT — https://github.com/juliangruber/brace-expansion
+- brace-expansion@1.1.22 — MIT — https://github.com/juliangruber/brace-expansion
+- brace-expansion@2.1.8 — MIT — https://github.com/juliangruber/brace-expansion
 - buffer@5.7.1 — MIT — https://github.com/feross/buffer
 - buffer-crc32@0.2.13 — MIT — https://github.com/brianloveswords/buffer-crc32
 - buffer-equal-constant-time@1.0.1 — BSD-3-Clause — https://github.com/goinstant/buffer-equal-constant-time
@@ -2817,7 +2817,7 @@ SECTION 2: npm packages (948 packages)
 - crc-32@1.2.2 — Apache-2.0 — https://github.com/SheetJS/js-crc32
 - crc32-stream@4.0.3 — MIT — https://github.com/archiverjs/node-crc32-stream
 - crelt@1.0.7 — MIT — https://code.haverbeke.berlin/marijn/crelt
-- cross-spawn@7.0.6 — MIT — https://github.com/moxystudio/node-cross-spawn
+- cross-spawn@7.1.2 — MIT — https://github.com/moxystudio/node-cross-spawn
 - crypt@0.0.2 — BSD-3-Clause — https://github.com/pvorb/node-crypt
 - cytoscape@3.34.0 — MIT — https://github.com/cytoscape/cytoscape.js
 - cytoscape-cose-bilkent@4.1.0 — MIT — https://github.com/cytoscape/cytoscape.js-cose-bilkent
@@ -8765,7 +8765,7 @@ programs and associated documentation files created by the
 Original Author, when distributed with the Software.
 
 ------------------------------------------------------------------------------
-[100] Applies to: npm:brace-expansion@1.1.16, npm:brace-expansion@2.1.2
+[100] Applies to: npm:brace-expansion@1.1.22, npm:brace-expansion@2.1.8
 ------------------------------------------------------------------------------
 MIT License
 
@@ -9930,7 +9930,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[132] Applies to: npm:cross-spawn@7.0.6
+[132] Applies to: npm:cross-spawn@7.1.2
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 

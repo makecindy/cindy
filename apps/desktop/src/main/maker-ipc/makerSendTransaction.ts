@@ -107,6 +107,7 @@ import { getImMaker } from '../im/shared/runtimePorts.js';
 import { createFeishuGroupTurnPermissionPolicy } from '../im/feishu/permissionPolicy.js';
 import { createSharedTaskGuestMemoryTurnPolicy } from '../im/shared/channelToolPolicy.js';
 import { withBlockedSharedGuestMemory } from '../maker-host/sharedGuestMemoryGuard.js';
+import { withSharedGuestTurn } from '../maker-host/sharedGuestTurnRegistry.js';
 import {
   SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE,
   SharedMemoryScrubBlockedError,
@@ -2108,6 +2109,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             return withImTurnPermissions({ session: imSession, policy }, dispatch);
           }
           if (persistUserMessage?.sharedTaskAuthor) {
+            const guestDispatch = withSharedGuestTurn(sess, dispatch);
             const tpCap = sess.capabilities?.turnPermissionPolicy;
             const currentMode = sess.stablePermissionModeState?.mode;
             const canDowngradeBypass = currentMode === 'bypassPermissions'
@@ -2124,10 +2126,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             ) {
               return withImTurnPermissions(
                 { session: sess as unknown as Session, policy: createSharedTaskGuestMemoryTurnPolicy() },
-                dispatch,
+                guestDispatch,
               );
             }
-            return withBlockedSharedGuestMemory(sess, dispatch);
+            return withBlockedSharedGuestMemory(sess, guestDispatch);
           }
           return withTelegramQuestionPolicy(so[TELEGRAM_QUESTION_ORIGIN], sess, dispatch);
         };
