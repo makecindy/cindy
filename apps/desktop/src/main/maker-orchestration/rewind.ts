@@ -8,7 +8,7 @@ import { scheduleNativeHistoryBackupCleanup } from '../remote-agent/controller/n
 import { assertTaskActionCurrent, runTaskActionRewindBoundary } from '../maker-ipc/taskActionAuthorization.js';
 import { sessions, messages } from '../localDb/schema';
 import { sessionToCamel } from '../localDb/mapper';
-import { listMessagesForAgentHandoff } from '../localDb/agentHandoffHistory.js';
+import { readReplayHistoryPage } from '../localDb/agentHandoffHistory.js';
 import type { MessageDeletedPayload } from '../localDb/ipc/messages.js';
 import {
   captureDataOwnerBroadcastScope,
@@ -796,12 +796,12 @@ async function loadCodexRewindNativeBoundary(
     : { sdkSessionId, expectedClearedAt: clearedAt };
 }
 
-async function buildNativeContextReset(
+export async function buildNativeContextReset(
   ports: RewindOrchestrationPorts,
   sessionId: string,
   ctx: Pick<RewindContext, 'targetCreatedAt' | 'targetRowid' | 'agentKind'>,
 ): Promise<NonNullable<RewindCommitArgs['nativeContextReset']>> {
-  const kept = await listMessagesForAgentHandoff(sessionId, 2000, undefined, 'replay', {
+  const { messages: kept, complete } = await readReplayHistoryPage(sessionId, {
     createdAt: ctx.targetCreatedAt, rowid: ctx.targetRowid,
   });
   const label =
@@ -812,10 +812,10 @@ async function buildNativeContextReset(
         : ctx.agentKind === 'acp'
           ? 'the plugin engine'
           : 'Claude Code';
-  const hasUserHistory = kept.some((message) => message.role === 'user');
-  const route = hasUserHistory ? await ports.getMaker().getSessionMeta(sessionId) : null;
+  const needsReplay = !complete || kept.some((message) => message.role === 'user');
+  const route = needsReplay ? await ports.getMaker().getSessionMeta(sessionId) : null;
   let targetContextWindow: number | null = null;
-  if (hasUserHistory) {
+  if (needsReplay) {
     if (ctx.agentKind === 'acp') {
       const [row] = await getDbClient()
         .drizzle.select({ contextWindow: sessions.contextWindow })
@@ -827,11 +827,12 @@ async function buildNativeContextReset(
       targetContextWindow = await ports.resolveHandoffWindow(sessionId, { ...route, providerId: route.providerId ?? null });
     }
   }
-  const replay = hasUserHistory ? buildHandoff(kept, {
+  const replay = needsReplay ? buildHandoff(kept, {
         fromLabel: label,
         toLabel: label,
         targetContextWindow,
         sessionId,
+        sqlTruncated: !complete,
         reason: 'message-rewind',
       })
     : { handoff: '' };

@@ -13,7 +13,7 @@ function fixture() {
     providerId: 'provider', model: 'model', clearedAt: null, effort: null, fastMode: false } as const;
   const deps: SharedSessionResumeRecoveryDeps = {
     assertCurrent: vi.fn(), readGeneration: vi.fn(() => 0), getSessionRow: vi.fn(async () => row),
-    listMessages: vi.fn(async () => [{ role: 'user', content: 'Keep the original requirements', createdAt: 1 }]),
+    listMessages: vi.fn(async () => ({ messages: [{ role: 'user', content: 'Keep the original requirements', createdAt: 1 }], complete: true })),
     commit: vi.fn(async () => ({ updatedAt: 2 })), setPending: vi.fn(), publish: vi.fn(),
   };
   return { options, deps, row };
@@ -91,7 +91,7 @@ describe('shared session ownership resume recovery', () => {
     vi.mocked(deps.listMessages).mockImplementation(async () => {
       if (change === 'history') vi.mocked(deps.readGeneration).mockReturnValue(1);
       else vi.mocked(deps.assertCurrent).mockImplementation(() => { throw new Error(change); });
-      return [];
+      return { messages: [], complete: true };
     });
     const start = vi.fn(async () => { throw rejection(); });
     await expect(withSharedSessionResumeRecovery(options, start, deps)).rejects.toThrow();

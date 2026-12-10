@@ -3,6 +3,8 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
 
+import { buildNativeContextReset } from '../../../maker-orchestration/rewind';
+import { withSharedSessionResumeRecovery } from '../../../maker-ipc/sharedSessionResumeRecovery';
 import { buildHandoffText } from '../../../maker-ipc/agentHandoff';
 import { messages, sessions } from '../../schema';
 import * as taskImages from '../../../cindy-media/taskImageDelivery';
@@ -111,6 +113,7 @@ import {
   findPendingAgentHandoff,
   listMessagesForAgentHandoff,
   readAgentHandoffHistoryPage,
+  readReplayHistoryPage,
   readAutoReviewHistoryPage,
   findForkParentSessionId,
   findPendingForkOrigin,
@@ -457,6 +460,133 @@ describe('local-db:messages:list cursor', () => {
     } finally {
       sqlite.close();
     }
+  });
+
+  it('does not backfill when a truncated page already contains a visible direct owner input', async () => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, ?, ?, ?, ?, ?)');
+      sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1')").run();
+      add.run('old', 'old', 's1', 1, 'user', 'Old instruction.', JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Old instruction.' }));
+      sqlite.transaction(() => {
+        for (let index = 0; index < 2001; index++) add.run('tool-' + index, 'tool-' + index, 's1', 2, 'tool_result', '"ok"', null);
+      })();
+      add.run('new', 'new', 's1', 3, 'user', 'New instruction.', JSON.stringify({ delivery: 'turn', autoReviewUserText: 'New instruction.' }));
+      const prepare = vi.spyOn(sqlite, 'prepare');
+      const page = await readReplayHistoryPage('s1');
+      expect(page.complete).toBe(false);
+      expect(page.messages.some(message => message.clientId === 'new')).toBe(true);
+      expect(page.messages.some(message => message.clientId === 'old')).toBe(false);
+      expect(prepare.mock.calls).toHaveLength(2);
+      const handoff = buildHandoffText(page.messages, {
+        fromLabel: 'Codex', toLabel: 'Codex', sessionId: 's1', reason: 'message-rewind', targetContextWindow: null,
+      });
+      expect(handoff).toContain('New instruction.');
+      expect(handoff).not.toContain('Old instruction.');
+    } finally { sqlite.close(); }
+  });
+
+  it('filters an invalid voice-call row before selecting the older direct owner receipt', async () => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, ?, ?, ?, ?, ?)');
+      sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1')").run();
+      add.run('legal', 'legal', 's1', 1, 'user', 'Allowed instruction.', JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Allowed instruction.' }));
+      add.run('voice', 'voice', 's1', 1, 'user', 'Voice instruction.', JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Voice instruction.', voiceCall: true }));
+      sqlite.transaction(() => {
+        for (let index = 0; index < 32; index++) {
+          const id = 'unrecognized-' + index;
+          add.run(id, id, 's1', 1, 'user', 'Unverified instruction.', JSON.stringify({
+            delivery: 'turn', autoReviewUserText: 'Unverified instruction.', unknownSource: true,
+          }));
+        }
+        for (let index = 0; index < 2001; index++) add.run('tool-' + index, 'tool-' + index, 's1', 2, 'tool_result', '"ok"', null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      expect(page.complete).toBe(false);
+      expect(page.messages.map(message => message.clientId)).toContain('legal');
+      expect(page.messages.map(message => message.clientId)).not.toContain('voice');
+      const handoff = buildHandoffText(page.messages, {
+        fromLabel: 'Codex', toLabel: 'Codex', sessionId: 's1', reason: 'message-rewind', targetContextWindow: null,
+      });
+      expect(handoff).toContain('Allowed instruction.');
+      expect(handoff).not.toMatch(/Voice instruction|Unverified instruction/);
+    } finally { sqlite.close(); }
+  });
+
+  it.each([
+    ['error', { message: 'Network request timed out' }, true],
+    ['error', { reason: 'provider-safety-refusal' }, false],
+    ['plan_review', { status: 'cancelled' }, false],
+  ] as const)('distinguishes receipt boundaries for %s %j', async (role, content, retained) => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', 1, ?, ?, ?)");
+      const instruction = 'Use the previous filenames.';
+      sqlite.transaction(() => {
+        add.run('receipt', 'receipt', 'user', instruction, JSON.stringify({ delivery: 'turn', autoReviewUserText: instruction }));
+        add.run('decision', 'decision', role, JSON.stringify(content), null);
+        for (let index = 0; index < 201; index++) add.run('timeout-' + index, 'timeout-' + index, 'error', 'network timeout', null);
+        for (let index = 0; index < 2000; index++) add.run('tool-' + index, 'tool-' + index, 'tool_result', 'ok', null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      expect(page.complete).toBe(false);
+      expect(page.messages.some(row => row.clientId === 'receipt')).toBe(retained);
+      expect(buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B' }).includes(instruction)).toBe(retained);
+    } finally { sqlite.close(); }
+  });
+
+  it.each([1999, 2000, 2001])('preserves direct input across rewind and resume with %i tool rows', async toolCount => {
+    const sqlite = createDb();
+    try {
+      const rule = 'Keep the original filenames.';
+      const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, ?, ?, ?, ?, ?)');
+      sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1'), ('other')").run();
+      const user = (id: string, text: string, session = 's1', at = 1, meta = JSON.stringify({ delivery: 'turn', autoReviewUserText: text })) =>
+        add.run(id, id, session, at, 'user', text, meta);
+      if (toolCount >= 2000) user('obsolete', 'Obsolete permission.');
+      user('rule', rule);
+      if (toolCount >= 2000) {
+        user('foreign', 'Foreign input.', 'other');
+        user('rewound', 'Removed input.');
+        sqlite.prepare("UPDATE messages SET rewind_at = 2 WHERE id = 'rewound'").run();
+        for (const marker of [{ origin: { kind: 'orca' } }, { sharedTaskAuthor: {} }, { imSource: {} }, { autoResume: true }]) {
+          const text = 'Excluded ' + JSON.stringify(marker);
+          user(text, text, 's1', 1, JSON.stringify({ ...marker, delivery: 'turn', autoReviewUserText: text }));
+        }
+        user('bad', 'Malformed input.', 's1', 1, '{');
+      }
+      sqlite.transaction(() => {
+        for (let index = 0; index < toolCount; index++) add.run('t' + index, 't' + index, 's1', 2, 'tool_result', '"ok"', '{"parentToolUseId":"subagent:hidden"}');
+      })();
+      const boundary = user('target', 'Future input.', 's1', 2);
+      const prepare = vi.spyOn(sqlite, 'prepare');
+      const ports = { getMaker: () => ({ getSessionMeta: vi.fn(), getSession: vi.fn(), closeSession: vi.fn() }),
+        resolveHandoffWindow: vi.fn(), setLastAssistantTranscriptUuid: vi.fn() };
+      const reset = await buildNativeContextReset(ports, 's1', { agentKind: 'codex', targetCreatedAt: 2, targetRowid: Number(boundary.lastInsertRowid) });
+      expect(prepare.mock.calls).toHaveLength(toolCount === 1999 ? 2 : 4);
+      const marker = JSON.parse(reset.markerContent);
+      const coverage = toolCount === 1999 ? 'complete' : 'condensed';
+      expect(marker.handoffCoverage).toBe(coverage);
+      expect(marker.handoff).toContain(rule);
+      expect(marker.handoff).not.toMatch(/Obsolete permission|Foreign input|Future input|Removed input|Malformed input|Excluded/);
+      expect(marker.handoff.includes('Some records omitted')).toBe(toolCount >= 2000);
+      if (toolCount === 1999) {
+        expect(marker.handoff).toBe(buildHandoffText([{ role: 'user', clientId: 'rule', content: rule, createdAt: 1 }], {
+          fromLabel: 'Codex', toLabel: 'Codex', sessionId: 's1', reason: 'message-rewind', targetContextWindow: null,
+        }));
+      }
+      sqlite.prepare("UPDATE messages SET rewind_at = 3 WHERE id = 'target'").run();
+      const commit = vi.fn(async () => ({ updatedAt: 2 }));
+      const route = { agentKind: 'codex', model: 'model', agentDeviceId: 'share:provider', providerId: 'provider' } as const;
+      await withSharedSessionResumeRecovery({ ...route, id: 's1', workingDir: '/task', resumeSessionId: 'old' },
+        vi.fn().mockRejectedValueOnce(new Error('[REMOTE_AGENT_INVALID] this conversation cannot be resumed on this computer')).mockResolvedValue('opened'), {
+          assertCurrent: vi.fn(), readGeneration: () => 0, listMessages: readReplayHistoryPage,
+          getSessionRow: async () => ({ ...route, sdkSessionId: 'old', status: 'active', clearedAt: null }),
+          commit, setPending: vi.fn(), publish: vi.fn(),
+        });
+      expect(commit).toHaveBeenCalledWith('s1', expect.stringContaining(rule), expect.objectContaining({ handoffCoverage: coverage }));
+    } finally { sqlite.close(); }
   });
 
   it('detects omitted authority before filtering markers and pages replay before the rewind target', async () => {
