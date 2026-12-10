@@ -555,6 +555,14 @@ function loadPackageTool(): { execute: (...args: any[]) => Promise<any> } {
 }
 
 describe('cindy-bridge extension source', () => {
+  it('reports which control request a steered input belongs to, without changing the cache key', () => {
+    const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+    expect(source).toContain('CINDY_CONTROL_REQUEST_ID');
+    expect(source).toContain('controlRequestMarker.tag(');
+    expect(source.indexOf('const tagged = controlRequestMarker.tag('))
+      .toBeGreaterThan(source.lastIndexOf('installCindyCacheRecovery(pi)'));
+  });
+
   it.each(['failed', 'timed-out', 'unknown', 'cancelled'] as const)(
     'keeps %s diagnostics in the final Pi tool error and permits a later retry', async (outcome) => {
       const tool = loadPackageTool();

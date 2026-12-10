@@ -25,6 +25,7 @@ import { shellInputRedirectionParserSource } from "../shared/shell-input-redirec
 import { PI_SUBAGENT_TOOL_NAME } from "@cindy/maker-shared/agent-task";
 import { CINDY_SUBAGENT_TOOL_NAME } from "./cindy-subagent-source.js";
 import { PI_NATIVE_SUBAGENT_CALL_ENTRY, piRetryActiveBranch } from "./session-tree.js";
+import { createControlRequestMarker } from "./control-request-marker.js";
 
 const SHELL_INPUT_REDIRECTION_PARSER_SOURCE = shellInputRedirectionParserSource();
 const CREDENTIAL_WORD_BOUNDARY = '\u0001';
@@ -217,6 +218,7 @@ const projectPiPackageCommandDiagnostic = ${projectPiPackageCommandDiagnostic.to
 const projectPiManagedCommandFailure = ${projectPiManagedCommandFailure.toString()};
 const projectPiRequestDiagnostics = ${projectPiRequestDiagnostics.toString()};
 const macPiOpenCommand = ${macPiOpenCommand.toString()};
+const controlRequestMarker = ${createControlRequestMarker.toString()}();
 
 // Pi 的模型鉴权、localhost proxy 与 MCP bearer 需要留在父进程 env 供 runtime
 // 按请求解析，但绝不能继承进 LLM 可调用的 bash 子进程。名单由 host 按本次会话
@@ -5171,6 +5173,22 @@ export default async function cindyBridge(piApi: any) {
   });
   const mcpGateway = new CindyMcpGateway();
   const cacheRecovery = installCindyCacheRecovery(pi);
+  // A steer / follow_up reaches the child with a trailing marker carrying its
+  // request id. Take the marker off the finalized user message and report the
+  // id on it, so the runner can tell this echo from an independent input with
+  // the same words.
+  //
+  // The marker never reaches the model: Pi builds the provider payload from
+  // the finalized message, so the marker is gone before the request is built,
+  // and the session stores the message without it as well.
+  //
+  // This handler is registered after the cache recovery on purpose. The cache
+  // key it computes must stay the one the runner's tracker saw on the child
+  // event, so it has to read the message before the marker is taken off.
+  pi.on('message_end', (event: any) => {
+    const tagged = controlRequestMarker.tag(event && event.message);
+    return tagged ? { message: tagged } : undefined;
+  });
   const nativeProviderAdapters = await registerCindyNativeProviderAdapters(pi, cacheRecovery);
   // bash 隔离 home 经 resolveBashPackageHome 解析(首次加载读删 + 防篡改 stash,
   // 扩展重载(#3070)经双重验证取回,而不是拿到 undefined 让 bash 永久 fail-closed)。
