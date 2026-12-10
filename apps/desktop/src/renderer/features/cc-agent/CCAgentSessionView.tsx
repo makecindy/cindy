@@ -5644,9 +5644,6 @@ function CCAgentSessionContent({
     if (creationPreview) remoteProjectsStore.setCreationPreview({ ...creationPreview, dispatching: true });
     const handoffOwner = getDataOwnerGeneration();
     const hasNewTaskTeam = Boolean(pending.newTaskTeam || pending.remoteCollab?.team);
-    const markLeadInputAccepted = () => {
-      if (isDataOwnerGenerationCurrent(handoffOwner)) orcaTeamEnableRuns.noteLeadInputSent(sessionId);
-    };
     void (async () => {
       let sentFirstMessage = false;
       let deferredUiAssignment = pending.deferredUiAssignment;
@@ -5746,6 +5743,7 @@ function CCAgentSessionContent({
             : undefined;
         const followStartGeneration = readSendFollowCancelGeneration(sessionId);
         requestFollowLatest(sessionId, followStartGeneration);
+        const acceptTeamLeadInput = hasNewTaskTeam ? orcaTeamEnableRuns.captureLeadInputAcceptance(sessionId) : undefined;
         const delivered = await deliverRecoverableHandoff(sessionId, () =>
           sendMessage(
             pendingText,
@@ -5755,14 +5753,14 @@ function CCAgentSessionContent({
             workingDir,
             pending.files,
             pending.mentions,
-            (hasNewTaskTeam && remoteDeviceId) || creationPreview || pending.vendorOptions ||
+            (acceptTeamLeadInput && remoteDeviceId) || creationPreview || pending.vendorOptions ||
               pending.quotesEncoded ||
               pending.voiceDictation ||
               pendingAgentReferences?.length ||
               pendingPastedTextRanges?.length ||
               pendingSlashCommandRanges !== undefined
               ? {
-                  ...(hasNewTaskTeam && remoteDeviceId ? { onRemoteAccepted: markLeadInputAccepted } : {}),
+                  ...(acceptTeamLeadInput && remoteDeviceId ? { onRemoteAccepted: acceptTeamLeadInput } : {}),
                   ...(creationPreview ? { firstMessageIdentity: { clientId: creationPreview.message.clientId, createdAt: creationPreview.row.createdAt } } : {}),
                   ...(pending.vendorOptions ? { vendorOptions: pending.vendorOptions } : {}),
                   ...(pending.quotesEncoded ? { quotesEncoded: true } : {}),
@@ -5784,7 +5782,7 @@ function CCAgentSessionContent({
         sentFirstMessage = delivered;
         if (delivered) {
           if (hasNewTaskTeam) {
-            if (!remoteDeviceId) markLeadInputAccepted();
+            if (!remoteDeviceId) acceptTeamLeadInput?.();
           } else void dispatchDeferredUiAssignment(sessionId, deferredUiAssignment).catch((err) => {
             log.error('deferred Worker assignment after first message failed', err);
             toast.error(t('newChat.collaboration.assignmentFailed'));
@@ -5867,6 +5865,7 @@ function CCAgentSessionContent({
             });
           }
         }
+        const acceptTeamLeadInput = pendingGoal.remoteCollab?.team ? orcaTeamEnableRuns.captureLeadInputAcceptance(sessionId) : undefined;
         const delivered = await deliverRecoverableHandoff(sessionId, async () => {
           await goalApiFor(sessionId).setGoal({
             sessionId,
@@ -5877,7 +5876,7 @@ function CCAgentSessionContent({
         });
         if (delivered) {
           if (pendingGoal.remoteCollab?.team) {
-            if (isDataOwnerGenerationCurrent(handoffOwner)) orcaTeamEnableRuns.noteLeadInputSent(sessionId);
+            acceptTeamLeadInput?.();
           } else void dispatchDeferredUiAssignment(sessionId, deferredUiAssignment).catch((err) => {
             log.error('deferred Worker assignment after goal failed', err);
             toast.error(t('newChat.collaboration.assignmentFailed'));

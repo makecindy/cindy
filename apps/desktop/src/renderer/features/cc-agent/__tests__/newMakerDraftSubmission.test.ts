@@ -554,7 +554,8 @@ async function submit(options: {
     ? { ...options.collab, team: followNewTaskTeamHost(team, target) } : options.collab;
   const noteLeadInputSent = vi.fn();
   const environment = {
-    startNewTaskTeam, teamNeedsReview, setCreateWorkerOpen: vi.fn(), orcaTeamEnableRuns: { noteLeadInputSent },
+    startNewTaskTeam, teamNeedsReview, setCreateWorkerOpen: vi.fn(),
+    orcaTeamEnableRuns: { noteLeadInputSent, captureLeadInputAcceptance: (id: string) => () => noteLeadInputSent(id) },
     checkDraftBranchBeforeStart, activeDraftPage, extractIpcError,
     setWtExistingWorktree,
     resolveTaskWorktreeName, getWorktreeModelNamingEnabled: () => options.modelNaming ?? false,
@@ -968,7 +969,7 @@ describe('new-task team submission', () => {
       pendingConsumedRef: { current: false }, consumePending: () => pending,
       getDataOwnerGeneration: () => 1, isDataOwnerGenerationCurrent: () => true,
       setRemoteHandoffPreparing: (preparing: boolean) => { if (!preparing) finished.resolve(); },
-      startNewTaskTeam: startTeam, orcaTeamEnableRuns: { noteLeadInputSent },
+      startNewTaskTeam: startTeam, orcaTeamEnableRuns: { captureLeadInputAcceptance: () => noteLeadInputSent },
       revealOrcaWorkersTab: async () => undefined, log: { warn: vi.fn(), error: errors },
       deliverRecoverableHandoff: async (_id: string, deliver: () => Promise<boolean>) => deliver(),
       sendMessage: send, dispatchDeferredUiAssignment: vi.fn(), startReviewOnDevice: startReview,

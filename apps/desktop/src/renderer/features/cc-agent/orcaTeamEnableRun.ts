@@ -220,13 +220,17 @@ export const orcaTeamEnableRuns = {
     state.pendingNewTaskView = false;
     publish({ ...snapshot, viewing: { run, viewId } });
   },
-  noteLeadInputSent(leadSessionId: string) {
+  captureLeadInputAcceptance(leadSessionId: string): (() => void) | undefined {
+    const owner = getDataOwnerGeneration();
     const run = snapshot.runs.find(item => item.sourceSessionId === leadSessionId && runState.get(item)?.newTask);
     const state = run && runState.get(run);
-    if (!state || state.leadInputSent) return;
-    state.leadInputSent = true;
-    state.onLeadInputSent?.();
-    publish({ ...snapshot });
+    if (!run || !state) return;
+    return () => {
+      if (state.leadInputSent || !isDataOwnerGenerationCurrent(owner)) return;
+      state.leadInputSent = true;
+      state.onLeadInputSent?.();
+      if (runState.get(run) === state) publish({ ...snapshot });
+    };
   },
   hasSentLeadInput(run: TeamEnableRun) {
     return runState.get(run)?.leadInputSent === true;

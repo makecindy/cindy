@@ -67,7 +67,7 @@ describe('Orca team enable progress', () => {
     orcaTeamEnableRuns.presentNewTaskRun(leadId, viewId);
     expect(orcaTeamEnableRuns.getSnapshot().viewing?.run).toBe(run);
     expect(orcaTeamEnableRuns.hasSentLeadInput(run)).toBe(false);
-    orcaTeamEnableRuns.noteLeadInputSent(leadId);
+    orcaTeamEnableRuns.captureLeadInputAcceptance(leadId)!();
     expect(orcaTeamEnableRuns.hasSentLeadInput(run)).toBe(true);
     await run.queue.start();
     expect(createWorker).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ leadSessionId: leadId }));
@@ -95,7 +95,7 @@ describe('Orca team enable progress', () => {
     const run = orcaTeamEnableRuns.getSnapshot().runs.find(item => item.sourceSessionId === leadId)!;
     await run.queue.start();
     expect(run.queue.getSnapshot().members[0].progress.status).toBe('not-created');
-    orcaTeamEnableRuns.noteLeadInputSent(leadId);
+    orcaTeamEnableRuns.captureLeadInputAcceptance(leadId)!();
     expect(dispatchOrcaUiAssignment).not.toHaveBeenCalled();
 
     await run.queue.retry(['first']);
@@ -104,6 +104,32 @@ describe('Orca team enable progress', () => {
     expect(enableOrca).toHaveBeenLastCalledWith(leadId, expect.objectContaining({ deferDelegateTask: true }));
     expect(dispatchOrcaUiAssignment).toHaveBeenCalledExactlyOnceWith(
       leadId, 'first-session', 'Review the changes', 55, false,
+    );
+  });
+
+  it('dispatches the assignment when the Lead acceptance outlasts its finished progress panel', async () => {
+    hostCreation();
+    const leadId = 'new-task-dismiss';
+    const enableOrca = vi.fn(async () => ({ ...firstCreated(leadId), dispatched: false, uiAssignmentSnapshotBeforeMs: 55 }));
+    const dispatchOrcaUiAssignment = vi.fn(async () => {});
+    Object.assign(window.electronAPI, { maker: { enableOrca, dispatchOrcaUiAssignment } });
+    vi.spyOn(creationState, 'readOrcaActiveTeamCreationState').mockResolvedValue(noTeam);
+    await startNewTaskTeam(leadId, {
+      version: 1, draft, members: [{ id: 'first', form: { ...form, initialTask: 'Review the changes' } }],
+    }, 'First note to Lead');
+    const run = orcaTeamEnableRuns.getSnapshot().runs.find(item => item.sourceSessionId === leadId)!;
+    const acceptLeadInput = orcaTeamEnableRuns.captureLeadInputAcceptance(leadId)!;
+    await run.queue.start();
+    orcaTeamEnableRuns.presentNewTaskRun(leadId, viewId);
+    await orcaTeamEnableRuns.complete(run, viewId);
+    expect(orcaTeamEnableRuns.getSnapshot().runs).not.toContain(run);
+    expect(dispatchOrcaUiAssignment).not.toHaveBeenCalled();
+
+    acceptLeadInput();
+    acceptLeadInput();
+
+    expect(dispatchOrcaUiAssignment).toHaveBeenCalledExactlyOnceWith(
+      leadId, 'first-session', 'Review the changes', 55, true,
     );
   });
 
@@ -118,7 +144,7 @@ describe('Orca team enable progress', () => {
     expect(await startNewTaskTeam(leadId, { version: 1, draft, members }, 'First note to Lead')).toBeUndefined();
     const run = orcaTeamEnableRuns.getSnapshot().runs.find(item => item.sourceSessionId === leadId)!;
     orcaTeamEnableRuns.presentNewTaskRun(leadId, viewId);
-    orcaTeamEnableRuns.noteLeadInputSent(leadId);
+    orcaTeamEnableRuns.captureLeadInputAcceptance(leadId)!();
     expect(orcaTeamEnableRuns.getSnapshot().viewing?.run).toBe(run);
     expect(run.queue.getSnapshot().members[0].progress.status).toBe('uncertain');
     expect(orcaTeamEnableRuns.hasSentLeadInput(run)).toBe(true);

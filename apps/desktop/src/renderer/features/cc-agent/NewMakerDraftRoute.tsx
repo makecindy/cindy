@@ -7456,6 +7456,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   await prepareModelGroup(newSession.id);
                   if (!isCurrentDataOwner()) return;
                 }
+                const acceptTeamLeadInput = shouldEnableCollab && effectiveCollab.team
+                  ? orcaTeamEnableRuns.captureLeadInputAcceptance(newSession.id) : undefined;
                 const accepted = await makerChatStore.sendMessage(
                   newSession.id,
                   dispatchedMessage,
@@ -7481,7 +7483,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   },
                 );
                 if (accepted) {
-                  if (effectiveCollab.team && shouldEnableCollab) orcaTeamEnableRuns.noteLeadInputSent(newSession.id);
+                  acceptTeamLeadInput?.();
                   opts?.onAccepted?.();
                   writePluginRouteNote(newSession.id);
                   if (!shouldEnableCollab || !effectiveCollab.team) void dispatchDeferredUiAssignment(newSession.id, deferredUiAssignment).catch(
@@ -7923,6 +7925,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               if (!ranges) return undefined;
               return rebaseInlineRangesAfterSlashCommandRewrite(ranges, message, dispatchedMessage);
             };
+            const acceptTeamLeadInput = shouldEnableCollab && effectiveCollab.team
+              ? orcaTeamEnableRuns.captureLeadInputAcceptance(newSession.id) : undefined;
             const sendPromise = makerChatStore.sendMessage(
               newSession.id,
               dispatchedMessage,
@@ -7951,7 +7955,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             void sendPromise.then(
               (accepted) => {
                 if (accepted) {
-                  if (effectiveCollab.team && shouldEnableCollab) orcaTeamEnableRuns.noteLeadInputSent(newSession.id);
+                  acceptTeamLeadInput?.();
                   opts?.onAccepted?.();
                   writePluginRouteNote(newSession.id);
                   if (!shouldEnableCollab || !effectiveCollab.team) void dispatchDeferredUiAssignment(newSession.id, deferredUiAssignment).catch(
@@ -8778,8 +8782,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           await bindModelGroupSession(newSession.id, goalModelGroup, modelGroupRoute.route, ...(goalRouteTaskEffort ? [{ taskEffort: true, taskEffortLevel: goalRouteTaskEffort }] : []));
         }
         try {
+          const acceptTeamLeadInput = shouldEnableCollab && effectiveCollab.team
+            ? orcaTeamEnableRuns.captureLeadInputAcceptance(newSession.id) : undefined;
           await window.electronAPI.maker.setGoal({ sessionId: newSession.id, objective, limits });
-          if (shouldEnableCollab && effectiveCollab.team) orcaTeamEnableRuns.noteLeadInputSent(newSession.id);
+          acceptTeamLeadInput?.();
           writePluginModelRouteNote(newSession.id, pluginRoute);
           writeModelGroupRouteNote(newSession.id, modelGroupRoute, keptModelNameForGroupNote(goalBaseRoute.persistedAgentKind, goalBaseRoute.providerId, goalBaseRoute.model), t, i18n.resolvedLanguage ?? i18n.language, modelGroupLocationName);
           if (goalModelGroup && goalModelGroupOwner) commitDeviceModelGroupDecision(goalModelGroupOwner, modelGroupRoute);
