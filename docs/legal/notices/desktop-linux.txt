@@ -2708,7 +2708,7 @@ SECTION 2: npm packages (948 packages)
 - internmap@1.0.1 — ISC — https://github.com/mbostock/internmap
 - internmap@2.0.3 — ISC — https://github.com/mbostock/internmap
 - invert-kv@3.0.1 — MIT — https://github.com/sindresorhus/invert-kv
-- ip-address@10.2.0 — MIT — https://github.com/beaugunderson/ip-address
+- ip-address@10.7.7 — MIT — https://github.com/beaugunderson/ip-address
 - ipaddr.js@1.9.1 — MIT — https://github.com/whitequark/ipaddr.js
 - ipaddr.js@2.4.0 — MIT — https://github.com/whitequark/ipaddr.js
 - is-alphabetical@2.0.1 — MIT — https://github.com/wooorm/is-alphabetical
@@ -13733,7 +13733,7 @@ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 
 ------------------------------------------------------------------------------
-[254] Applies to: npm:ip-address@10.2.0
+[254] Applies to: npm:ip-address@10.7.7
 ------------------------------------------------------------------------------
 Copyright (C) 2011 by Beau Gunderson
 
