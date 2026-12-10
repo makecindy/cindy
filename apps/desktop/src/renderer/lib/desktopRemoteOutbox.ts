@@ -5,6 +5,14 @@ import type {
   DesktopRemoteOutboxMessagePayload,
   DesktopRemoteOutboxMessageRecord,
 } from '../../main/maker-host/remoteOutboxStoreCore';
+import {
+  DESKTOP_REMOTE_OUTBOX_MAX_CLIENT_ID_LENGTH,
+  DESKTOP_REMOTE_OUTBOX_MAX_DEVICE_ID_LENGTH,
+  DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH,
+  isValidDesktopRemoteOutboxClientId,
+  isValidDesktopRemoteOutboxSessionId,
+  normalizeDesktopRemoteOutboxId,
+} from '../../shared/desktopRemoteOutboxContract';
 import type { AttachedFile, FileCategory } from '@/lib/fileTypes';
 import { createLogger } from '@/lib/logger';
 
@@ -18,10 +26,14 @@ export interface DesktopRemoteOutboxHandlers {
 
 const pendingCreations = new Map<string, DesktopRemoteOutboxCreationRecord>();
 const creationWaiters = new Map<string, Set<() => void>>();
-const persistedMessagesById = new Map<string, DesktopRemoteOutboxMessageRecord>();
+const persistedMessagesByKey = new Map<string, DesktopRemoteOutboxMessageRecord>();
 let handlers: DesktopRemoteOutboxHandlers = {};
 let nextLocalSeq = 1;
 let hydratedOwnerId: string | null | undefined;
+let hydrationState: 'idle' | 'hydrating' | 'hydrated' = 'idle';
+let hydrationEpoch = 0;
+let removedMessagesDuringHydration: Set<string> | null = null;
+let removedSessionsDuringHydration: Set<string> | null = null;
 
 export function isRemoteOutboxPersistenceAvailable(): boolean {
   return typeof window !== 'undefined' && Boolean(window.electronAPI?.remoteOutbox);
@@ -108,6 +120,57 @@ function messageRecordId(clientId: string): string {
   return `message:${clientId}`;
 }
 
+function messageRecordKey(sessionId: string, clientId: string): string {
+  return `${sessionId}\u0000${clientId}`;
+}
+
+export function isDesktopRemoteOutboxHydrated(): boolean {
+  return hydrationState === 'hydrated';
+}
+
+export function hasPersistedRemoteOutboxMessage(sessionId: string, clientId: string): boolean {
+  const normalizedSessionId = normalizeDesktopRemoteOutboxId(
+    sessionId,
+    DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH,
+  );
+  const normalizedClientId = normalizeDesktopRemoteOutboxId(
+    clientId,
+    DESKTOP_REMOTE_OUTBOX_MAX_CLIENT_ID_LENGTH,
+  );
+  if (!normalizedSessionId || !normalizedClientId) return false;
+  return persistedMessagesByKey.has(messageRecordKey(normalizedSessionId, normalizedClientId));
+}
+
+export function hasPersistedRemoteOutboxSession(sessionId: string): boolean {
+  const normalizedSessionId = normalizeDesktopRemoteOutboxId(
+    sessionId,
+    DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH,
+  );
+  if (!normalizedSessionId) return false;
+  if (pendingCreations.has(normalizedSessionId) || pendingCreations.has(sessionId)) return true;
+  const sessionKeyPrefix = `${normalizedSessionId}\u0000`;
+  for (const key of persistedMessagesByKey.keys()) {
+    if (key.startsWith(sessionKeyPrefix)) return true;
+  }
+  return false;
+}
+
+export function trackPersistedRemoteOutboxMessage(record: DesktopRemoteOutboxMessageRecord): void {
+  const normalizedSessionId = normalizeDesktopRemoteOutboxId(
+    record.sessionId,
+    DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH,
+  );
+  const normalizedClientId = normalizeDesktopRemoteOutboxId(
+    record.clientId,
+    DESKTOP_REMOTE_OUTBOX_MAX_CLIENT_ID_LENGTH,
+  );
+  if (!normalizedSessionId || !normalizedClientId) return;
+  const key = messageRecordKey(normalizedSessionId, normalizedClientId);
+  if (!persistedMessagesByKey.has(key)) {
+    persistedMessagesByKey.set(key, record);
+  }
+}
+
 function wakeWaitersForSession(sessionId: string): void {
   const set = creationWaiters.get(sessionId);
   if (!set) return;
@@ -169,7 +232,11 @@ export function recordPendingRemoteCreation(input: {
     ...(input.hostCreateStarted || existing?.hostCreateStarted ? { hostCreateStarted: true } : {}),
   };
   pendingCreations.set(input.sessionId, record);
-  if (isRemoteOutboxPersistenceAvailable()) {
+  if (
+    isRemoteOutboxPersistenceAvailable() &&
+    isValidDesktopRemoteOutboxSessionId(input.sessionId) &&
+    isValidDesktopRemoteOutboxClientId(input.clientId)
+  ) {
     void window.electronAPI!.remoteOutbox!.upsert(record).catch((err) => {
       log.warn('remote outbox upsert creation failed', err);
     });
@@ -265,9 +332,17 @@ export function completePendingRemoteCreation(sessionId: string): void {
   const existing = pendingCreations.get(sessionId);
   const existed = pendingCreations.delete(sessionId);
   wakeWaitersForSession(sessionId);
-  if (isRemoteOutboxPersistenceAvailable() && existing) {
+  const normalizedSessionId = normalizeDesktopRemoteOutboxId(
+    sessionId,
+    DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH,
+  );
+  const normalizedClientId = normalizeDesktopRemoteOutboxId(
+    existing?.clientId,
+    DESKTOP_REMOTE_OUTBOX_MAX_CLIENT_ID_LENGTH,
+  );
+  if (isRemoteOutboxPersistenceAvailable() && normalizedSessionId && normalizedClientId) {
     void window.electronAPI!.remoteOutbox!
-      .remove({ sessionId, clientId: existing.clientId, kind: 'creation' })
+      .remove({ sessionId: normalizedSessionId, clientId: normalizedClientId, kind: 'creation' })
       .catch((err) => {
         log.warn('remote outbox remove creation failed', err);
       });
@@ -281,9 +356,17 @@ export function failPendingRemoteCreation(sessionId: string): void {
   const existing = pendingCreations.get(sessionId);
   pendingCreations.delete(sessionId);
   wakeWaitersForSession(sessionId);
-  if (isRemoteOutboxPersistenceAvailable() && existing) {
+  const normalizedSessionId = normalizeDesktopRemoteOutboxId(
+    sessionId,
+    DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH,
+  );
+  const normalizedClientId = normalizeDesktopRemoteOutboxId(
+    existing?.clientId,
+    DESKTOP_REMOTE_OUTBOX_MAX_CLIENT_ID_LENGTH,
+  );
+  if (isRemoteOutboxPersistenceAvailable() && normalizedSessionId && normalizedClientId) {
     void window.electronAPI!.remoteOutbox!
-      .remove({ sessionId, clientId: existing.clientId, kind: 'creation' })
+      .remove({ sessionId: normalizedSessionId, clientId: normalizedClientId, kind: 'creation' })
       .catch((err) => {
         log.warn('remote outbox fail creation remove failed', err);
       });
@@ -326,15 +409,28 @@ export function persistRemoteOutboxMessage(input: {
   expectedClearBoundaryMs?: number | null;
 }): void {
   if (!isRemoteOutboxPersistenceAvailable()) return;
+  const deviceId = normalizeDesktopRemoteOutboxId(
+    input.deviceId,
+    DESKTOP_REMOTE_OUTBOX_MAX_DEVICE_ID_LENGTH,
+  );
+  const sessionId = normalizeDesktopRemoteOutboxId(
+    input.sessionId,
+    DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH,
+  );
+  const clientId = normalizeDesktopRemoteOutboxId(
+    input.clientId,
+    DESKTOP_REMOTE_OUTBOX_MAX_CLIENT_ID_LENGTH,
+  );
+  if (!deviceId || !sessionId || !clientId) return;
   const now = Date.now();
-  const id = messageRecordId(input.clientId);
-  const existing = persistedMessagesById.get(id);
+  const key = messageRecordKey(sessionId, clientId);
+  const existing = persistedMessagesByKey.get(key);
   const record: DesktopRemoteOutboxMessageRecord = {
     kind: 'message',
-    id,
-    deviceId: input.deviceId,
-    sessionId: input.sessionId,
-    clientId: input.clientId,
+    id: existing?.id ?? messageRecordId(clientId),
+    deviceId,
+    sessionId,
+    clientId,
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
     localSeq: existing?.localSeq ?? allocSeq(),
@@ -345,7 +441,7 @@ export function persistRemoteOutboxMessage(input: {
       ? { expectedClearBoundaryMs: input.expectedClearBoundaryMs }
       : {}),
   };
-  persistedMessagesById.set(id, record);
+  persistedMessagesByKey.set(key, record);
   void window.electronAPI!.remoteOutbox!.upsert(record).catch((err) => {
     log.warn('remote outbox upsert message failed', err);
   });
@@ -356,9 +452,18 @@ export function updateRemoteOutboxMessageAttachments(
   clientId: string,
   files?: readonly AttachedFile[],
 ): void {
-  const id = messageRecordId(clientId);
-  const existing = persistedMessagesById.get(id);
-  if (!existing || existing.sessionId !== sessionId) return;
+  const normalizedSessionId = normalizeDesktopRemoteOutboxId(
+    sessionId,
+    DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH,
+  );
+  const normalizedClientId = normalizeDesktopRemoteOutboxId(
+    clientId,
+    DESKTOP_REMOTE_OUTBOX_MAX_CLIENT_ID_LENGTH,
+  );
+  if (!normalizedSessionId || !normalizedClientId) return;
+  const key = messageRecordKey(normalizedSessionId, normalizedClientId);
+  const existing = persistedMessagesByKey.get(key);
+  if (!existing) return;
   const attachments = toOutboxAttachments(files);
   const nextQueued: DesktopRemoteOutboxMessagePayload = {
     ...existing.queued,
@@ -373,7 +478,7 @@ export function updateRemoteOutboxMessageAttachments(
     updatedAt: Date.now(),
     queued: nextQueued,
   };
-  persistedMessagesById.set(id, updated);
+  persistedMessagesByKey.set(key, updated);
   if (!isRemoteOutboxPersistenceAvailable()) return;
   void window.electronAPI!.remoteOutbox!.upsert(updated).catch((err) => {
     log.warn('remote outbox update message attachments failed', err);
@@ -381,24 +486,56 @@ export function updateRemoteOutboxMessageAttachments(
 }
 
 export function removeRemoteOutboxMessage(sessionId: string, clientId: string): void {
-  const id = messageRecordId(clientId);
-  persistedMessagesById.delete(id);
+  const normalizedSessionId = normalizeDesktopRemoteOutboxId(
+    sessionId,
+    DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH,
+  );
+  const normalizedClientId = normalizeDesktopRemoteOutboxId(
+    clientId,
+    DESKTOP_REMOTE_OUTBOX_MAX_CLIENT_ID_LENGTH,
+  );
+  if (!normalizedSessionId || !normalizedClientId) return;
+  const key = messageRecordKey(normalizedSessionId, normalizedClientId);
+  const existed = persistedMessagesByKey.delete(key);
+  if (hydrationState === 'hydrating') {
+    removedMessagesDuringHydration?.add(key);
+  }
   if (!isRemoteOutboxPersistenceAvailable()) return;
+  if (!existed && (hydrationState === 'hydrated' || hydratedOwnerId === null)) return;
   void window.electronAPI!.remoteOutbox!
-    .remove({ sessionId, clientId, kind: 'message' })
+    .remove({ sessionId: normalizedSessionId, clientId: normalizedClientId, kind: 'message' })
     .catch((err) => {
       log.warn('remote outbox remove message failed', err);
     });
 }
 
 export function removeRemoteOutboxSession(sessionId: string): void {
-  pendingCreations.delete(sessionId);
-  wakeWaitersForSession(sessionId);
-  for (const [id, rec] of persistedMessagesById) {
-    if (rec.sessionId === sessionId) persistedMessagesById.delete(id);
+  const normalizedSessionId = normalizeDesktopRemoteOutboxId(
+    sessionId,
+    DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH,
+  );
+  if (!normalizedSessionId) return;
+  let existed = pendingCreations.delete(normalizedSessionId);
+  if (sessionId !== normalizedSessionId && pendingCreations.delete(sessionId)) {
+    existed = true;
+  }
+  wakeWaitersForSession(normalizedSessionId);
+  if (sessionId !== normalizedSessionId) {
+    wakeWaitersForSession(sessionId);
+  }
+  const sessionKeyPrefix = `${normalizedSessionId}\u0000`;
+  for (const key of [...persistedMessagesByKey.keys()]) {
+    if (key.startsWith(sessionKeyPrefix)) {
+      persistedMessagesByKey.delete(key);
+      existed = true;
+    }
+  }
+  if (hydrationState === 'hydrating') {
+    removedSessionsDuringHydration?.add(normalizedSessionId);
   }
   if (!isRemoteOutboxPersistenceAvailable()) return;
-  void window.electronAPI!.remoteOutbox!.removeSession(sessionId).catch((err) => {
+  if (!existed && (hydrationState === 'hydrated' || hydratedOwnerId === null)) return;
+  void window.electronAPI!.remoteOutbox!.removeSession(normalizedSessionId).catch((err) => {
     log.warn('remote outbox remove session failed', err);
   });
 }
@@ -413,16 +550,31 @@ export function notifyRemoteOutboxReconnect(deviceId?: string): void {
 
 export async function hydrateDesktopRemoteOutbox(ownerId: string | null): Promise<void> {
   if (!ownerId || !isRemoteOutboxPersistenceAvailable()) {
+    hydrationEpoch += 1;
     hydratedOwnerId = ownerId;
+    hydrationState = 'idle';
+    removedMessagesDuringHydration = null;
+    removedSessionsDuringHydration = null;
     return;
   }
-  if (hydratedOwnerId === ownerId) return;
+  if (
+    hydratedOwnerId === ownerId &&
+    (hydrationState === 'hydrating' || hydrationState === 'hydrated')
+  ) {
+    return;
+  }
+  const epoch = ++hydrationEpoch;
   hydratedOwnerId = ownerId;
+  hydrationState = 'hydrating';
+  const removedMessages = new Set<string>();
+  const removedSessions = new Set<string>();
+  removedMessagesDuringHydration = removedMessages;
+  removedSessionsDuringHydration = removedSessions;
   pendingCreations.clear();
-  persistedMessagesById.clear();
+  persistedMessagesByKey.clear();
   try {
     const listed = await window.electronAPI!.remoteOutbox!.list();
-    if (hydratedOwnerId !== ownerId) return;
+    if (epoch !== hydrationEpoch || hydratedOwnerId !== ownerId) return;
     const records = [...listed].sort((a, b) => a.localSeq - b.localSeq);
     for (const rec of records) {
       if (rec.localSeq >= nextLocalSeq) nextLocalSeq = rec.localSeq + 1;
@@ -435,25 +587,68 @@ export async function hydrateDesktopRemoteOutbox(ownerId: string | null): Promis
       (rec): rec is DesktopRemoteOutboxMessageRecord => rec.kind === 'message',
     );
     for (const creation of creations) {
-      pendingCreations.set(creation.sessionId, creation);
+      const normalizedSessionId = normalizeDesktopRemoteOutboxId(
+        creation.sessionId,
+        DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH,
+      );
+      if (
+        !normalizedSessionId ||
+        removedSessions.has(normalizedSessionId) ||
+        pendingCreations.has(normalizedSessionId)
+      ) {
+        continue;
+      }
+      pendingCreations.set(normalizedSessionId, creation);
       handlers.onRehydrateCreation?.(creation);
     }
     for (const msg of messages) {
-      persistedMessagesById.set(msg.id, msg);
+      const normalizedSessionId = normalizeDesktopRemoteOutboxId(
+        msg.sessionId,
+        DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH,
+      );
+      const normalizedClientId = normalizeDesktopRemoteOutboxId(
+        msg.clientId,
+        DESKTOP_REMOTE_OUTBOX_MAX_CLIENT_ID_LENGTH,
+      );
+      if (!normalizedSessionId || !normalizedClientId) continue;
+      const key = messageRecordKey(normalizedSessionId, normalizedClientId);
+      if (
+        removedSessions.has(normalizedSessionId) ||
+        removedMessages.has(key) ||
+        persistedMessagesByKey.has(key)
+      ) {
+        continue;
+      }
+      persistedMessagesByKey.set(key, msg);
       handlers.onRehydrateMessage?.(msg);
     }
+    if (epoch === hydrationEpoch && hydratedOwnerId === ownerId) {
+      hydrationState = 'hydrated';
+      removedMessagesDuringHydration = null;
+      removedSessionsDuringHydration = null;
+    }
   } catch (err) {
+    if (epoch === hydrationEpoch && hydratedOwnerId === ownerId) {
+      hydrationState = 'idle';
+      hydratedOwnerId = undefined;
+      removedMessagesDuringHydration = null;
+      removedSessionsDuringHydration = null;
+    }
     log.warn('desktop remote outbox hydration failed', err);
   }
 }
 
 export function clearDesktopRemoteOutboxRuntimeState(): void {
+  hydrationEpoch += 1;
   for (const sessionId of [...pendingCreations.keys()]) {
     pendingCreations.delete(sessionId);
     wakeWaitersForSession(sessionId);
   }
-  persistedMessagesById.clear();
+  persistedMessagesByKey.clear();
   hydratedOwnerId = undefined;
+  hydrationState = 'idle';
+  removedMessagesDuringHydration = null;
+  removedSessionsDuringHydration = null;
 }
 
 export function resetDesktopRemoteOutboxForTest(): void {

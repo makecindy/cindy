@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DesktopRemoteOutboxRecord } from '../../main/maker-host/remoteOutboxStoreCore';
 import {
+  clearDesktopRemoteOutboxRuntimeState,
   completePendingRemoteCreation,
   getPendingRemoteCreation,
   hasPendingRemoteCreation,
@@ -10,6 +11,8 @@ import {
   persistRemoteOutboxMessage,
   recordPendingRemoteCreation,
   registerDesktopRemoteOutboxHandlers,
+  removeRemoteOutboxMessage,
+  removeRemoteOutboxSession,
   resetDesktopRemoteOutboxForTest,
 } from '@/lib/desktopRemoteOutbox';
 import {
@@ -685,5 +688,267 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
       setRuntimeSpy.mockRestore();
       sendSpy.mockRestore();
     }
+  });
+
+  it('skips remove IPC for empty or over-limit identifiers even before hydration', () => {
+    const longAsyncAnswerId = `question-reply:answered:async-question:${'a'.repeat(36)}:${'b'.repeat(64)}`;
+    expect(longAsyncAnswerId.length).toBeGreaterThan(128);
+
+    removeRemoteOutboxMessage('sess-1', '');
+    removeRemoteOutboxMessage('sess-1', '   ');
+    removeRemoteOutboxMessage('   ', 'client-1');
+    removeRemoteOutboxMessage('sess-1', longAsyncAnswerId);
+    removeRemoteOutboxMessage('s'.repeat(161), 'client-1');
+    removeRemoteOutboxSession('');
+    removeRemoteOutboxSession('   ');
+    removeRemoteOutboxSession('s'.repeat(161));
+
+    expect(removeMock).not.toHaveBeenCalled();
+    expect(removeSessionMock).not.toHaveBeenCalled();
+  });
+
+  it('gates message and session remove IPC by membership after hydration, including legacy composite disk ids', async () => {
+    storedRecords.push({
+      kind: 'message',
+      id: 'message:sess-disk:c-disk',
+      deviceId: 'mac-mini',
+      sessionId: 'sess-disk',
+      clientId: 'c-disk',
+      createdAt: 1000,
+      updatedAt: 1000,
+      localSeq: 1,
+      deliveryMode: 'queue',
+      state: 'queued',
+      queued: {
+        clientId: 'c-disk',
+        content: 'offline persisted',
+        createdAt: '2026-12-09T00:00:00.000Z',
+      },
+    });
+
+    await hydrateDesktopRemoteOutbox('owner-1');
+    removeMock.mockClear();
+    removeSessionMock.mockClear();
+
+    removeRemoteOutboxMessage('sess-other', 'never-persisted');
+    removeRemoteOutboxMessage('sess-disk', 'wrong-client');
+    removeRemoteOutboxSession('sess-other');
+    expect(removeMock).not.toHaveBeenCalled();
+    expect(removeSessionMock).not.toHaveBeenCalled();
+
+    removeRemoteOutboxMessage('sess-disk', 'c-disk');
+    expect(removeMock).toHaveBeenCalledTimes(1);
+    expect(removeMock).toHaveBeenCalledWith({
+      sessionId: 'sess-disk',
+      clientId: 'c-disk',
+      kind: 'message',
+    });
+
+    removeRemoteOutboxMessage('sess-disk', 'c-disk');
+    expect(removeMock).toHaveBeenCalledTimes(1);
+
+    persistRemoteOutboxMessage({
+      deviceId: 'mac-mini',
+      sessionId: 'sess-live',
+      clientId: 'c-live',
+      deliveryMode: 'queue',
+      queued: {
+        clientId: 'c-live',
+        content: 'live queued',
+        createdAt: '2026-12-09T00:00:01.000Z',
+      },
+    });
+    removeRemoteOutboxSession('sess-live');
+    expect(removeSessionMock).toHaveBeenCalledTimes(1);
+    expect(removeSessionMock).toHaveBeenCalledWith('sess-live');
+
+    removeRemoteOutboxSession('sess-live');
+    expect(removeSessionMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows pre-hydration valid removes and prevents stale hydration list from resurrecting removed records', async () => {
+    const diskRecord: DesktopRemoteOutboxRecord = {
+      kind: 'message',
+      id: 'message:sess-race:c-race',
+      deviceId: 'mac-mini',
+      sessionId: 'sess-race',
+      clientId: 'c-race',
+      createdAt: 1000,
+      updatedAt: 1000,
+      localSeq: 1,
+      deliveryMode: 'queue',
+      state: 'queued',
+      queued: {
+        clientId: 'c-race',
+        content: 'confirmed while hydrating',
+        createdAt: '2026-12-09T00:00:00.000Z',
+      },
+    };
+    storedRecords.push(diskRecord);
+
+    let resolveList!: (records: DesktopRemoteOutboxRecord[]) => void;
+    listMock.mockImplementationOnce(
+      () =>
+        new Promise<DesktopRemoteOutboxRecord[]>((resolve) => {
+          resolveList = resolve;
+        }),
+    );
+
+    const rehydrated: string[] = [];
+    registerDesktopRemoteOutboxHandlers({
+      onRehydrateMessage: (rec) => rehydrated.push(rec.clientId),
+    });
+
+    const hydratePromise = hydrateDesktopRemoteOutbox('owner-1');
+    removeRemoteOutboxMessage('sess-race', 'c-race');
+    expect(removeMock).toHaveBeenCalledTimes(1);
+
+    resolveList([diskRecord]);
+    await hydratePromise;
+
+    expect(rehydrated).toEqual([]);
+    removeRemoteOutboxMessage('sess-race', 'c-race');
+    expect(removeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('retains session hydration tombstones across new sends and creations until hydration finishes', async () => {
+    const staleMessage: DesktopRemoteOutboxRecord = {
+      kind: 'message',
+      id: 'message:sess-clear-race:c-old',
+      deviceId: 'mac-mini',
+      sessionId: 'sess-clear-race',
+      clientId: 'c-old',
+      createdAt: 1000,
+      updatedAt: 1000,
+      localSeq: 1,
+      deliveryMode: 'queue',
+      state: 'queued',
+      queued: {
+        clientId: 'c-old',
+        content: 'cleared before snapshot resolved',
+        createdAt: '2026-12-09T00:00:00.000Z',
+      },
+    };
+    const staleCreation: DesktopRemoteOutboxRecord = {
+      kind: 'creation',
+      id: 'creation:sess-create-race',
+      deviceId: 'mac-mini',
+      deviceName: 'Mac mini',
+      sessionId: 'sess-create-race',
+      clientId: 'c-create-old',
+      createdAt: 1000,
+      updatedAt: 1000,
+      localSeq: 2,
+      state: 'queued',
+      title: 'Old creation',
+      createArgs: { id: 'sess-create-race', agentKind: 'claude-code', workingDir: '/repo' },
+      firstMessage: {
+        clientId: 'c-create-old',
+        content: 'old creation',
+        createdAt: '2026-12-09T00:00:00.000Z',
+      },
+    };
+    const staleCreationFollowUp: DesktopRemoteOutboxRecord = {
+      kind: 'message',
+      id: 'message:sess-create-race:c-create-followup-old',
+      deviceId: 'mac-mini',
+      sessionId: 'sess-create-race',
+      clientId: 'c-create-followup-old',
+      createdAt: 1001,
+      updatedAt: 1001,
+      localSeq: 3,
+      deliveryMode: 'queue',
+      state: 'queued',
+      queued: {
+        clientId: 'c-create-followup-old',
+        content: 'stale follow-up for cleared creation session',
+        createdAt: '2026-12-09T00:00:01.000Z',
+      },
+    };
+
+    let resolveList!: (records: DesktopRemoteOutboxRecord[]) => void;
+    listMock.mockImplementationOnce(
+      () =>
+        new Promise<DesktopRemoteOutboxRecord[]>((resolve) => {
+          resolveList = resolve;
+        }),
+    );
+
+    const rehydratedMessages: string[] = [];
+    const rehydratedCreations: string[] = [];
+    registerDesktopRemoteOutboxHandlers({
+      onRehydrateMessage: (rec) => rehydratedMessages.push(rec.clientId),
+      onRehydrateCreation: (rec) => rehydratedCreations.push(rec.clientId),
+    });
+
+    const hydratePromise = hydrateDesktopRemoteOutbox('owner-1');
+    removeRemoteOutboxSession('sess-clear-race');
+    persistRemoteOutboxMessage({
+      deviceId: 'mac-mini',
+      sessionId: 'sess-clear-race',
+      clientId: 'c-new',
+      deliveryMode: 'queue',
+      queued: {
+        clientId: 'c-new',
+        content: 'new message after clear',
+        createdAt: '2026-12-09T00:00:05.000Z',
+      },
+    });
+    removeRemoteOutboxSession('sess-create-race');
+    recordPendingRemoteCreation({
+      deviceId: 'mac-mini',
+      deviceName: 'Mac mini',
+      sessionId: 'sess-create-race',
+      clientId: 'c-create-new',
+      title: 'New creation',
+      createArgs: { id: 'sess-create-race', agentKind: 'claude-code', workingDir: '/repo' },
+      firstMessage: {
+        clientId: 'c-create-new',
+        content: 'new creation',
+        createdAt: '2026-12-09T00:00:05.000Z',
+      },
+    });
+
+    resolveList([staleMessage, staleCreation, staleCreationFollowUp]);
+    await hydratePromise;
+
+    expect(rehydratedMessages).toEqual([]);
+    expect(rehydratedCreations).toEqual([]);
+    expect(getPendingRemoteCreation('sess-create-race')?.clientId).toBe('c-create-new');
+
+    removeMock.mockClear();
+    removeRemoteOutboxMessage('sess-clear-race', 'c-old');
+    removeRemoteOutboxMessage('sess-create-race', 'c-create-followup-old');
+    expect(removeMock).not.toHaveBeenCalled();
+
+    removeRemoteOutboxMessage('sess-clear-race', 'c-new');
+    expect(removeMock).toHaveBeenCalledTimes(1);
+    expect(removeMock).toHaveBeenCalledWith({
+      sessionId: 'sess-clear-race',
+      clientId: 'c-new',
+      kind: 'message',
+    });
+  });
+
+  it('retries hydration after failure and suppresses untracked removes while signed out', async () => {
+    listMock.mockRejectedValueOnce(new Error('transient read error'));
+    await hydrateDesktopRemoteOutbox('owner-1');
+
+    removeRemoteOutboxMessage('sess-unhydrated', 'c-valid');
+    expect(removeMock).toHaveBeenCalledTimes(1);
+
+    removeMock.mockClear();
+    await hydrateDesktopRemoteOutbox('owner-1');
+    expect(listMock).toHaveBeenCalledTimes(2);
+
+    removeRemoteOutboxMessage('sess-unhydrated', 'c-valid');
+    expect(removeMock).not.toHaveBeenCalled();
+
+    clearDesktopRemoteOutboxRuntimeState();
+    await hydrateDesktopRemoteOutbox(null);
+    removeRemoteOutboxMessage('sess-signed-out', 'c-valid');
+    removeRemoteOutboxSession('sess-signed-out');
+    expect(removeMock).not.toHaveBeenCalled();
+    expect(removeSessionMock).not.toHaveBeenCalled();
   });
 });
