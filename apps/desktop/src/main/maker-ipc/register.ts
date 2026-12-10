@@ -23678,8 +23678,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   };
 
   const inputCoordinator: AgentInputCoordinator = new AgentInputCoordinator({
-    discardTransientInbox: () => remoteExecBackgroundWakes.clear(),
     sendToSessionHint: confirmedSendToSessionHint,
+    discardTransientInbox: () => remoteExecBackgroundWakes.clear(),
     sessionReadHint: confirmedSessionReadHint,
     workerInputs,
     sendToAgent: async (sessionId, message, createOpts, sendOpts) => {

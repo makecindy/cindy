@@ -1215,9 +1215,13 @@ export function createInputQueue(deps) {
             await input.onQueued?.(clientId);
             assertLive();
             pausedBeforeWrite = pauseForWrite(id);
-            await coordinator.enqueueDurably(id, prepared.item, () => { assertLive(); return true; }, () => {
+            await coordinator.ensureQueueRestored(id);
+            assertLive();
+            await coordinator.enqueueAndFlushSnapshot(id, prepared.item, undefined, undefined, () => {
               if (prepared.ownerId) attachmentOwnership.activateCurrentOwner(id, clientId, prepared.ownerId);
             });
+            assertLive();
+            if (!coordinator.hasPendingQueueItem(id, clientId)) throw new Error('Group input was cancelled');
             await attachmentOwnership.markDurable(id, clientId, prepared.ownerId ?? undefined);
             accepted = true;
             return { ok: true, targetSessionId: id, wakeKind: 'queued' };
