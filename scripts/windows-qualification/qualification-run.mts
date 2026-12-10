@@ -1,10 +1,10 @@
 import { release, stopHost, portClosed, until, type Holder, type Host, type Endpoint } from './recovery.mts';
 import { verifyPackagedHost } from '../../apps/host/scripts/host-package-launch.ts';
 import { execFileSync, spawn } from 'node:child_process';
-import { lstat, mkdir, readFile, readdir, realpath, rename, rmdir, unlink, writeFile } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rmdir, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { realpathSync } from 'node:fs';
+import { constants, realpathSync } from 'node:fs';
 import { auditPackages, auditPe, check, digest, fileArgs, powershell } from './package-checks.ts';
 import { probeHelper } from './ntfs-helper.ts';
 import { windowsInstallKey } from '../../apps/desktop/src/main/windowsInstallationVersion.ts';
@@ -16,10 +16,14 @@ type Index = { candidate: Candidate; version: string; key: string; setup: string
   hostFiles: Record<string,string>; producer: Candidate; artifactId:string; entries: Entry[]; policy: Parameters<typeof auditPe>[2] };
 type PeRow = { area:string; sha256:string; inventory:boolean; signatures:{index:number; fingerprint:string; timestamp:string}[] };
 type LockEvidence = { status: string; source?: string; sourceErrorCode?: number; targetOutcome?: string | null; targetErrorCode?: number | null;
-  oldHandle?: string; differentParent?: string; crossVolume?: string };
+  oldHandle?: string; differentParent?: string; crossVolume?: string; reason?: string };
 type Journal = State & { owner: Identity; profile: string | null; input: string; hash: string; runId: string; owned?: ProcessId;
   stopAccepted?:boolean; lockId?:string; holder?:Holder; host?:Host; released?:Outcome; stopped?:Outcome; candidate?: Candidate; trust?: PeRow[]; locks?: ReturnType<typeof lockRow>[]; lifecycle?: Outcome; auth?: ReturnType<typeof authResults>;
-  cleanup?: Outcome; failed?: boolean; plan?: Record<string, string>; cleaning?: boolean; clean?: boolean; installId?: string };
+  cleanup?: Outcome; failed?: boolean; failureReason?: string; plan?: Record<string, string>; cleaning?: boolean; clean?: boolean; installId?: string };
+const nativeFailureReasons = new Set(['foreign-writer','registration-changed','installer-changed','installer-failed','interactive-desktop-required']);
+const failureReasons = new Set([...nativeFailureReasons,'native-operation-failed','artifact-mismatch','uninstall-left-residue',
+  'installation-incomplete','reinstall-incomplete','cleanup-incomplete','changed-cleanup-plan','lock-probe-failed','observation-mismatch']);
+const failureReason = (reason: unknown) => typeof reason === 'string' && failureReasons.has(reason) ? reason : 'qualification-failed';
 const isHash = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
 const asRow = (v: unknown): Outcome => v === 'passed' || v === 'failed' ? v : 'blocked';
 const json = async <T,>(file: string): Promise<T> => JSON.parse(await readFile(file, 'utf8'));
@@ -80,7 +84,8 @@ export function lockRow(area: string, l: LockEvidence) {
   const targetOutcome = outcome === 'denied' || outcome === 'replaced' || outcome === 'failed' ? outcome : null;
   return { area:area === 'host' ? 'host' : 'installed', status:asRow(targetOutcome === 'failed' ? 'failed' : !targetOutcome && l.status === 'passed' ? 'blocked' : l.status),
     source:l.sourceErrorCode === 32 ? 'passed' : asRow(l.source),targetOutcome,targetDenied:targetOutcome === 'denied',targetErrorCode:Number.isSafeInteger(l.targetErrorCode) ? l.targetErrorCode : null,
-    oldHandle:asRow(l.oldHandle),differentParent:asRow(l.differentParent),crossVolume:asRow(l.crossVolume) };
+    oldHandle:asRow(l.oldHandle),differentParent:asRow(l.differentParent),crossVolume:asRow(l.crossVolume),
+    ...(l.reason === 'second-ntfs-volume-missing' ? { reason:l.reason } : {}) };
 }
 export async function report(dir: string, s?: Journal) {
   const c = s?.candidate, auth = authResults(s?.auth ?? {});
@@ -99,7 +104,8 @@ export async function report(dir: string, s?: Journal) {
     release:asRow(s?.released), managedStop:asRow(s?.stopped), lifecycle: asRow(s?.lifecycle), beforeReinstall: asRow(s?.intermediate), reinstall: s?.phase === 'reinstalled' ? 'passed' : 'blocked',
     ...auth, cleanup: asRow(s?.cleanup) };
   const code = s?.failed ? 1 : overall(Object.values(rows));
-  const qualification = { status: ['passed','failed','blocked'][code], rows, reinstallCount: s?.reinstallCount ?? 0 };
+  const qualification = { status: ['passed','failed','blocked'][code], rows, reinstallCount: s?.reinstallCount ?? 0,
+    ...(s?.failed ? { reason:failureReason(s.failureReason) } : {}) };
   const values = [c ? { commit: c.commit, region: c.region, hostSha256: c.host, run: c.runId, attempt: c.attempt, lifecycle: rows.lifecycle } : { status:'blocked' },
     { status: rows.authenticode, files: pe }, null, auth, { status: rows.cleanup }, qualification];
   for (const [i, name] of files.entries()) await put(path.join(dir,name), (i === 2 ?
@@ -130,11 +136,17 @@ export async function execute(action: string, runId: string, probe?: (op:string)
     if (!await exists(file) || !expected) throw new Waiting();
     check(isHash(expected) && await id(file) && await digest(file) === expected, 'artifact-mismatch');
   }
-  function native<T>(op: string, binaryHash?: string): T {
+  function native<T>(op: string, binaryHash?: string, uninstallCopy?: string): T {
     if (probe) return probe(op) as T;
-    const query = { op, work, hostDir:path.join(input,'host'), install, setup, exe, uninstaller, key:index.key, version:index.version, sid:s?.owner.sid, holder:s?.holder, owned:s?.owned, driver:process.pid, binaryHash };
-    const out = execFileSync(powershell(), fileArgs('run-ownership.ps1'), { input:JSON.stringify(query), encoding:'utf8',
-      stdio:['pipe','pipe','pipe'], windowsHide:true, timeout:300000 });
+    const query = { op, work, hostDir:path.join(input,'host'), install, setup, exe, uninstaller, uninstallCopy, key:index.key, version:index.version, sid:s?.owner.sid, holder:s?.holder, owned:s?.owned, driver:process.pid, binaryHash };
+    let out: string;
+    try {
+      out = execFileSync(powershell(), fileArgs('run-ownership.ps1'), { input:JSON.stringify(query), encoding:'utf8',
+        stdio:['pipe','pipe','pipe'], windowsHide:true, timeout:300000 });
+    } catch (error) {
+      const reason = (error as { stderr?: string }).stderr?.trim();
+      throw Error(reason && nativeFailureReasons.has(reason) ? reason : 'native-operation-failed');
+    }
     return JSON.parse(out.replace(/^\uFEFF/,''));
   }
   async function snapshot(): Promise<Snapshot & {interactive:boolean}> {
@@ -165,7 +177,16 @@ export async function execute(action: string, runId: string, probe?: (op:string)
     await auditPe(f,list[0],index.policy,sdk()); return list[0].sha256;
   };
   function sdk() { const f = process.env.CINDY_QUALIFICATION_SIGNTOOL; check(f,'missing-sdk'); return f; }
-  async function removeInstall() { const j = state(); await ready(); native('uninstall',await signed('uninstaller',uninstaller)); if (!await exists(install)) delete j.installId; await save(); }
+  async function removeInstall() {
+    const j = state(); await ready();
+    const hash = await signed('uninstaller',uninstaller);
+    const scratch = await mkdtemp(path.join(root,'uninstall-')), copy = path.join(scratch,path.basename(uninstaller));
+    await copyFile(uninstaller,copy,constants.COPYFILE_EXCL);
+    await ready(); native('uninstall',hash,copy);
+    await unlink(copy); await rmdir(scratch);
+    if (!await exists(install)) delete j.installId;
+    await save();
+  }
   async function qualify() {
     const j = state(); j.installId = (await id(install))!; await save();
     const roots = { setup, installed:install, update:path.join(input,'update'), host:path.join(input,'host') };
@@ -310,7 +331,12 @@ export async function execute(action: string, runId: string, probe?: (op:string)
   try { await finish(run,async () => { if (s) await save(); result = await report(reports,s); }); }
   catch (e) {
     if (!(e instanceof Waiting)) {
-      try { if (s) { s.failed = true; if (action.startsWith('Cleanup') || action === 'VerifyClean') s.cleanup = 'failed'; await save(); }
+      try { if (s) {
+        const cause = e instanceof AggregateError ? e.cause : e;
+        s.failed = true; s.failureReason = failureReason(cause instanceof Error ? cause.message : undefined);
+        if (action.startsWith('Cleanup') || action === 'VerifyClean') s.cleanup = 'failed';
+        await save();
+      }
       await report(reports,s); } catch (secondary) { throw new AggregateError([e,secondary], 'evidence-failed', {cause:e}); } throw e;
     }
     return result === 1 ? 1 : 2;

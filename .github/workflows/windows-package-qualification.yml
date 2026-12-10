@@ -61,8 +61,26 @@ jobs:
         run: |
           $driver = './scripts/windows-qualification/qualify.ps1'
           $env:CINDY_QUALIFICATION_SIGNTOOL = (Get-ChildItem "${env:ProgramFiles(x86)}/Windows Kits/10/bin/*/x64/signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1).FullName
-          & $driver -Action Run -RunId $env:QUALIFICATION_ID -IndexSha256 $env:INDEX_DIGEST -InputDirectory "$env:RUNNER_TEMP/package-inputs"
-          if ($LASTEXITCODE -eq 1) { exit 1 }
+          $first = Get-Volume -FilePath $env:LOCALAPPDATA
+          $env:CINDY_QUALIFICATION_SECOND_VOLUME = $null
+          foreach ($volume in Get-Volume | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixed' -and $_.FileSystemType -eq 'NTFS' -and $_.UniqueId -and $_.UniqueId -ne $first.UniqueId }) {
+            $root = '{0}:\' -f $volume.DriveLetter
+            if ((Get-Item -LiteralPath $root -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+            $scratch = Join-Path $root "CindyQualification-$([guid]::NewGuid())"
+            if (New-Item -Path $scratch -ItemType Directory -ErrorAction SilentlyContinue) {
+              $env:CINDY_QUALIFICATION_SECOND_VOLUME = $scratch
+              break
+            }
+          }
+          try {
+            & $driver -Action Run -RunId $env:QUALIFICATION_ID -IndexSha256 $env:INDEX_DIGEST -InputDirectory "$env:RUNNER_TEMP/package-inputs"
+            $runCode = $LASTEXITCODE
+          } finally {
+            if ($env:CINDY_QUALIFICATION_SECOND_VOLUME) {
+              [IO.Directory]::Delete($env:CINDY_QUALIFICATION_SECOND_VOLUME, $false)
+            }
+          }
+          if ($runCode -eq 1) { exit 1 }
           $report = Join-Path $env:LOCALAPPDATA "CindyQualification/$env:QUALIFICATION_ID/reports/qualification.json"
           $s = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
           if ($s.rows.reinstall -ne 'passed') { exit 2 }

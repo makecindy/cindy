@@ -152,17 +152,33 @@ test('专用窗口退出设置、待验清理和历史回执', async t => {
   });
   await t.test('缺索引仍导出已有候选回执',async () => {
     await writeFile(journal,JSON.stringify({...state,candidate,lifecycle:'passed'})); assert.equal(await action('Export'),2);
-    await rm(file); assert.equal(await action('Export'),2);
-    assert.equal(JSON.parse(await readFile(path.join(root,'reports','candidate.json'),'utf8')).hostSha256,candidate.host);
+    const report = (name:string) => readFile(path.join(root,'reports',name),'utf8');
+    const foreignWriter = () => execute('Status',run,() => ({sid:'test',interactive:false,writers:[{pid:17,birth:'other'}],registry:'absent'}));
+    await assert.rejects(foreignWriter(),/foreign-writer/);
+    assert.equal(JSON.parse(await readFile(journal,'utf8')).failureReason,'foreign-writer');
+    assert.equal(JSON.parse(await report('qualification.json')).reason,'foreign-writer');
+    const failed = JSON.parse(await readFile(journal,'utf8'));
+    await writeFile(journal,JSON.stringify({...failed,failureReason:keep}));
+    await rm(file); assert.equal(await action('Export'),1);
+    assert.equal(JSON.parse(await report('qualification.json')).reason,'qualification-failed');
+    assert.ok(!(await report('qualification.json')).includes(keep));
+    assert.equal(JSON.parse(await report('candidate.json')).hostSha256,candidate.host);
   });
 });
 test('工作流运行两组合同',async () => {
   const read = (f:string) => readFile(new URL(f,import.meta.url),'utf8');
   assert.match(JSON.parse(await read('../../package.json')).scripts['test:windows-package-checks'],/qualification-contract.test.ts .*qualification-run.test.mts/);
-  assert.match(await read('../../.github/workflows/windows-package-qualification.yml'),/run: pnpm test:windows-package-checks/);
+  const workflow = await read('../../.github/workflows/windows-package-qualification.yml');
+  assert.match(workflow,/run: pnpm test:windows-package-checks/);
+  assert.match(workflow,/Get-Volume -FilePath \$env:LOCALAPPDATA/);
+  assert.match(workflow,/\$_.DriveType -eq 'Fixed' -and \$_.FileSystemType -eq 'NTFS'.*\$_.UniqueId -ne \$first.UniqueId/);
+  assert.match(workflow,/\$env:CINDY_QUALIFICATION_SECOND_VOLUME = \$scratch/);
 });
 test('写者筛选限于本轮安装及目录',async () => {
   const ps = await readFile(new URL('run-ownership.ps1',import.meta.url),'utf8'); assert.doesNotMatch(ps,/\$p\.Name -eq 'Cindy.exe'/i); assert.match(ps,/\$p\.ExecutablePath -eq \$q\.setup/);
+  assert.match(ps,/\$binary = if \(\$installing\) \{ \$q\.setup \} else \{ \$q\.uninstallCopy \}/);
+  assert.match(ps,/\/S \/currentuser _\?='\+\$q\.install/);
+  assert.match(ps,/Get-FileHash -LiteralPath \$binary[\s\S]*Start-Process -FilePath \$binary -ArgumentList \$argsLine -Wait -PassThru/);
 });
 
 test('锁回执保留目标实测三态，缺证据的历史绿灯回到待验', () => {
@@ -170,4 +186,7 @@ test('锁回执保留目标实测三态，缺证据的历史绿灯回到待验',
     const row = lockRow('host',{status:'passed',sourceErrorCode:32,targetOutcome:outcome,targetErrorCode:code});
     assert.deepEqual([row.status,row.source,row.targetOutcome,row.targetDenied,row.targetErrorCode],[status,'passed',outcome,outcome === 'denied',code]);
   }
+  const blocked = lockRow('host',{status:'blocked',crossVolume:'blocked',reason:'second-ntfs-volume-missing'});
+  assert.equal(lockRow('host',blocked).reason,'second-ntfs-volume-missing');
+  assert.equal(lockRow('host',{status:'blocked',reason:'C:\\private\\volume'}).reason,undefined);
 });

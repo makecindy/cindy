@@ -59,7 +59,9 @@ export async function installation(s: State, ports: Ports) {
   if (s.phase === 'removing') {
     const n = await ports.read();
     s.intermediate = !n.exe && !n.uninstaller && n.registry === 'absent' && n.profile !== null ? 'passed' : 'failed';
-    await ports.save(s); assert.equal(s.intermediate, 'passed', 'uninstall-left-residue'); await phase('removed');
+    await ports.save(s);
+    if (s.intermediate === 'failed') throw Error('uninstall-left-residue');
+    await phase('removed');
   }
   if (s.phase === 'removed') {
     const n = await ports.read(); assert.ok(s.intermediate === 'passed' && !n.exe && !n.uninstaller && n.registry === 'absent' && n.profile);

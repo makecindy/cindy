@@ -87,10 +87,10 @@ try {
         if (-not $interactive) { throw 'interactive-desktop-required' }
         $installing = $q.op -eq 'install'
         if (($installing -and $reg -ne 'absent') -or (-not $installing -and $reg -ne 'ours')) { throw 'registration-changed' }
-        $binary = if ($installing) { $q.setup } else { $q.uninstaller }
+        $binary = if ($installing) { $q.setup } else { $q.uninstallCopy }
         Inspect-Path $binary
         if ((Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash -ne $q.binaryHash) { throw 'installer-changed' }
-        $argsLine = if ($installing) { '/S /currentuser /D='+$q.install } else { '/S /currentuser' }
+        $argsLine = if ($installing) { '/S /currentuser /D='+$q.install } else { '/S /currentuser _?='+$q.install }
         $p = Start-Process -FilePath $binary -ArgumentList $argsLine -Wait -PassThru
         if ($p.ExitCode -ne 0) { throw 'installer-failed' }
     } elseif ($q.op -eq 'launch') {
@@ -106,4 +106,9 @@ try {
         exit 0
     } else { throw 'unknown-action' }
     '{}'
-} catch { [Console]::Error.WriteLine('Windows qualification ownership or native operation failed'); exit 1 }
+} catch {
+    $reason = $_.Exception.Message
+    if ($reason -cnotin @('foreign-writer','registration-changed','installer-changed','installer-failed','interactive-desktop-required')) { $reason = 'native-operation-failed' }
+    [Console]::Error.WriteLine($reason)
+    exit 1
+}
