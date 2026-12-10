@@ -300,6 +300,7 @@ import {
   parseMobileMarkdownIncremental,
   rememberMobileMarkdownDocument,
   parseMobileMarkdownInlines,
+  svgFenceBlocksAsCode,
   type MobileMarkdownParseResult,
   type MobileMarkdownBlock,
   type MobileMarkdownBlockGroup,
@@ -6730,6 +6731,7 @@ function MarkdownBodyBase({
   pinContentWidth = false,
   selectable: selectionAllowed,
   streaming,
+  svgPreview = true,
   text,
 }: {
   androidTableSelection?: boolean;
@@ -6748,6 +6750,7 @@ function MarkdownBodyBase({
   codeCopyEnabled?: boolean;
   selectable?: boolean;
   streaming?: boolean;
+  svgPreview?: boolean;
   text: string;
 }) {
   const { colors, mode } = useTheme();
@@ -6811,7 +6814,11 @@ function MarkdownBodyBase({
   useEffect(() => {
     if (!streaming && !markdownParse.cached) rememberMobileMarkdownDocument(text, markdownParse.result);
   }, [markdownParse, streaming, text]);
-  const blocks = markdownParse.result.blocks;
+  const parsedBlocks = markdownParse.result.blocks;
+  const blocks = useMemo(
+    () => (svgPreview ? parsedBlocks : svgFenceBlocksAsCode(parsedBlocks)),
+    [parsedBlocks, svgPreview],
+  );
   const measureTableBootstrap = Platform.OS === 'android' && androidTableSelection;
   const tableCandidate = measureTableBootstrap && selectionAllowed === true && !streaming
     && blocks.some(block => block.type === 'table') && supportsTableMessageDocument(blocks);
@@ -10894,7 +10901,7 @@ export function MarkdownBody(props: Parameters<typeof MarkdownBodyBase>[0]) {
     ? (
           <RichAnswer renderMedia={renderMedia} resolveImageUrl={resolveImageUrl} loadImage={loadImage} key={part.key} source={part.source} complete={part.complete || !props.streaming}
         stateKey={`${origin?.deviceId ?? ''}:${origin?.sessionId ?? ''}:${props.richStateKey ?? props.markdownImageCacheKey ?? instanceKey}:${part.key}`}
-        renderMarkdown={(text, id, visible) => withVisibility(<MarkdownBodyBase {...nativeProps} text={text} markdownImageCacheKey={`${props.markdownImageCacheKey}:${part.key}:${id}`} />, visible)} />
+        renderMarkdown={(text, id, visible) => withVisibility(<MarkdownBodyBase {...nativeProps} svgPreview={false} text={text} markdownImageCacheKey={`${props.markdownImageCacheKey}:${part.key}:${id}`} />, visible)} />
         ) : (
           <MarkdownBodyBase {...nativeProps} key={part.key} text={part.source} streaming={!part.complete && props.streaming} />),
       )}</View>

@@ -655,7 +655,7 @@ function renderBlock(block: MobileMarkdownBlock, ctx: RenderContext): string {
     case 'code':
       return `<pre><code>${highlightCodeHtml(block.text, block.language)}</code></pre>`;
     case 'svg':
-      return `<pre><code>${highlightCodeHtml(block.text, 'svg')}</code></pre>`;
+      return `<pre><code>${highlightCodeHtml(block.text, block.language)}</code></pre>`;
     case 'mermaid': {
       const repaired = repairMermaidSource(block.text);
       const repairedAttribute = repaired === block.text

@@ -141,6 +141,11 @@ export default {
   real: 'MarkdownRenderer, MarkdownSvgBlock, svgToRichVector, RichVectorSvg, SvgOriginalLightbox, streaming reveal, translations and theme',
   notCovered:
     'Full application, model streaming transport, OS clipboard readback, file save dialog and mobile native rendering. Clipboard writes are captured at navigator.clipboard.',
+  stubs: {
+    'src/renderer/contexts/AuthContext': {
+      partial: 'export const useAuth = () => ({ user: { id: "chat-svg-block-fixture" } }); export const useOptionalAuthDeviceId = () => undefined;',
+    },
+  },
   cases: {
     default: { about: 'A closed fence draws natively; one button switches between image and source; copy and view original', data: { source: flowchart } },
     streaming: { about: 'An open fence shows source while streaming and draws once it closes', data: { source: flowchart, streaming: true } },
@@ -151,6 +156,7 @@ export default {
     'current-color': { about: 'A currentColor icon follows the theme text color with no canvas', data: { source: icon } },
     'color-scheme': { about: 'prefers-color-scheme rules pick the light or dark colors with no canvas', data: { source: scheme } },
     legend: { about: 'Original colors stay, including each colored tspan of a legend line', data: { source: legend } },
+    'cindy-ui-code': { about: 'A cindy-ui code node with language svg stays a plain code block next to a previewed svg fence', data: { source: flowchart, cindyUi: true } },
   },
   async check(page, ui) {
     await captureClipboard(page);
@@ -185,6 +191,16 @@ export default {
       return;
     }
     await drawing(page).waitFor();
+    if (ui.case === 'cindy-ui-code') {
+      assert.equal(await page.locator('[data-chat-svg-block]').count(), 1, 'only the reply fence becomes a picture');
+      assert.equal(await page.locator('svg[data-chat-rich-svg]').count(), 1, 'the cindy-ui code node is not drawn');
+      const plain = page.locator('pre:not([data-chat-svg-block] pre) code.language-svg');
+      assert.equal(await plain.count(), 1, 'the cindy-ui code node stays a code block');
+      assert.equal(await plain.textContent(), ui.data.source + '\n');
+      await plain.scrollIntoViewIfNeeded();
+      await ui.capture('cindy-ui-code');
+      return;
+    }
     if (ui.case === 'current-color' || ui.case === 'color-scheme') {
       assert.equal(await canvas(page).count(), 0, 'a day and night svg has no canvas');
       if (ui.case === 'current-color') {

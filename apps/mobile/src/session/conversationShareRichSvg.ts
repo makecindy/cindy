@@ -223,7 +223,7 @@ export function layoutConversationShareRichBody(
     ) {
       const top = cursor;
       const runs =
-        value.type === "code"
+        value.type === "code" || value.type === "svg"
           ? tokenizeCode(value.text, value.language).map((token) => ({
               text: token.text,
               color:

@@ -50,7 +50,7 @@ export type MobileMarkdownBlock =
   | { type: 'list_item'; key: string; srcLine?: number; ordered: boolean; marker: string; depth?: number; checked?: boolean; inlines: MobileMarkdownInline[] }
   | { type: 'table'; key: string; srcLine?: number; header: MobileMarkdownInline[][]; rows: MobileMarkdownTableRow[] }
   | { type: 'mermaid'; key: string; srcLine?: number; text: string }
-  | { type: 'svg'; key: string; srcLine?: number; text: string }
+  | { type: 'svg'; key: string; srcLine?: number; language?: string; text: string }
   | { type: 'math'; key: string; srcLine?: number; text: string }
   | { type: 'carousel'; key: string; srcLine?: number; slides: MobileMarkdownBlock[][]; raw: string }
   | { type: 'code'; key: string; srcLine?: number; language?: string; text: string };
@@ -1076,6 +1076,7 @@ function buildCodeBlock(
       type: 'svg',
       key: `svg:${code.start + lineOffset}:${blockIndex}`,
       ...(withSrc ? { srcLine: code.start + lineOffset } : {}),
+      language: normalized.language,
       text,
     };
   }
@@ -1105,6 +1106,16 @@ function buildCodeBlock(
     language: normalized.language,
     text,
   };
+}
+
+export function svgFenceBlocksAsCode(blocks: MobileMarkdownBlock[]): MobileMarkdownBlock[] {
+  if (!blocks.some(block => block.type === 'svg' || block.type === 'carousel')) return blocks;
+  return blocks.map((block): MobileMarkdownBlock => {
+    if (block.type === 'carousel') return { ...block, slides: block.slides.map(svgFenceBlocksAsCode) };
+    if (block.type !== 'svg') return block;
+    const { language, key, ...rest } = block;
+    return { ...rest, type: 'code', key: key.replace(/^svg:/, 'code:'), language, text: block.text };
+  });
 }
 
 function normalizeCodeFencePayload(code: CodeFenceState): { language?: string; lines: string[] } {

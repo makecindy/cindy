@@ -203,3 +203,52 @@ describe('MarkdownRenderer svg fences', () => {
     expect(drawing(container)).toBeNull();
   });
 });
+
+describe('cindy-ui answers keep their own svg handling', () => {
+  const cindyUi = (...ops: object[]) =>
+    `\`\`\`cindy-ui\n${ops.map((op, index) => JSON.stringify({ ...(index === 0 ? { version: 1 } : {}), seq: index + 1, ...op })).join('\n')}\n\`\`\`\n`;
+
+  it('renders a code node with language svg as a plain code block', () => {
+    const content = cindyUi({ op: 'create', id: 'c', kind: 'code', props: { language: 'svg', text: FLOWCHART } });
+    const { container } = render(<MarkdownRenderer workingDir="" content={content} renderRichAnswers />);
+    expect(container.querySelector('[data-chat-svg-block]')).toBeNull();
+    expect(drawing(container)).toBeNull();
+    expect(container.querySelector('pre code.language-svg')?.textContent).toBe(`${FLOWCHART}\n`);
+    expect(screen.getByLabelText('chat.markdownRenderer.copyCode')).toBeTruthy();
+  });
+
+  it('still previews an svg fence in the reply around the cindy-ui block', () => {
+    const content = `\`\`\`svg\n${FLOWCHART}\n\`\`\`\n\n${cindyUi({ op: 'create', id: 'c', kind: 'code', props: { language: 'svg', text: FLOWCHART } })}`;
+    const { container } = render(<MarkdownRenderer workingDir="" content={content} renderRichAnswers />);
+    expect(container.querySelectorAll('[data-chat-svg-block]')).toHaveLength(1);
+    expect(container.querySelector('.rich-answer-body pre code.language-svg')?.textContent).toBe(`${FLOWCHART}\n`);
+  });
+
+  it('draws the svg component with palette colors only', () => {
+    const content = cindyUi({
+      op: 'create',
+      id: 'v',
+      kind: 'svg',
+      props: {
+        viewBox: '0 0 100 60',
+        alt: 'bars',
+        shapes: [
+          { type: 'rect', x: 10, y: 30, width: 15, height: 25, fill: 'success' },
+          { type: 'rect', x: 40, y: 10, width: 15, height: 45, fill: '#ff0000', stroke: 'primary' },
+          { type: 'text', x: 5, y: 10, text: 'Q1', fill: 'secondary' },
+        ],
+      },
+    });
+    const { container } = render(<MarkdownRenderer workingDir="" content={content} renderRichAnswers />);
+    expect(container.querySelector('[data-svg-canvas]')).toBeNull();
+    const svg = drawing(container)!;
+    expect(svg.getAttribute('role')).toBe('img');
+    expect(svg.getAttribute('aria-label')).toBe('bars');
+    expect(svg.getAttribute('viewBox')).toBe('0 0 100 60');
+    expect(svg.getAttribute('style')).toBe('width: 100%; height: auto; display: block; fill: currentcolor;');
+    const [first, second] = Array.from(svg.querySelectorAll('rect'));
+    expect(first.getAttribute('style')).toBe('fill: var(--status-success);');
+    expect(second.getAttribute('style')).toBe('stroke: var(--text-primary);');
+    expect(svg.querySelector('text')?.outerHTML).toBe('<text x="5" y="10" style="fill: var(--text-secondary);">Q1</text>');
+  });
+});

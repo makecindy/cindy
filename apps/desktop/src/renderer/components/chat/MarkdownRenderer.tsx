@@ -292,6 +292,7 @@ interface MarkdownRendererProps {
   remoteMediaOrigin?: RemoteMediaOrigin;
   enableDocumentGallery?: boolean;
   insideCarousel?: boolean;
+  svgPreview?: boolean;
   onPreviewOpenChange?: (open: boolean) => void;
 }
 
@@ -400,11 +401,6 @@ const baseComponents: Components = {
         .props.children;
       const raw = nodeToText(codeChildren);
       return <MarkdownMermaidBlock raw={raw} />;
-    }
-    if (isSvgCodeChild(firstChild)) {
-      const codeChildren = (firstChild as { props: { children?: ReactNode } })
-        .props.children;
-      return <MarkdownSvgBlock raw={nodeToText(codeChildren)} />;
     }
 
     return <CodeBlockPre {...props}>{children}</CodeBlockPre>;
@@ -1489,14 +1485,15 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
   remoteMediaOrigin: remoteMediaOriginProp,
   enableDocumentGallery = false,
   insideCarousel = false,
+  svgPreview = true,
   gallerySection,
   onPreviewOpenChange,
 }: MarkdownRendererProps) {
   const embeddedMediaStreaming = mediaStreaming ?? isStreaming;
   const throttledContent = content;
   const openSvgBody = useMemo(
-    () => (isStreaming ? openTrailingSvgFenceBody(throttledContent) : null),
-    [isStreaming, throttledContent],
+    () => (svgPreview && isStreaming ? openTrailingSvgFenceBody(throttledContent) : null),
+    [svgPreview, isStreaming, throttledContent],
   );
   const openSvgBodyRef = useRef<string | null>(null);
   openSvgBodyRef.current = openSvgBody;
@@ -1617,6 +1614,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
                       : undefined
                   }
                   insideCarousel
+                  svgPreview={svgPreview}
                   onPreviewOpenChange={onPreviewOpenChange}
                 />
               )}
@@ -1628,7 +1626,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
           const raw = nodeToText(codeChildren);
           return <MarkdownMermaidBlock raw={raw} streaming={isStreaming} />;
         }
-        if (isSvgCodeChild(firstChild)) {
+        if (svgPreview && isSvgCodeChild(firstChild)) {
           const codeChildren = (firstChild as { props: { children?: ReactNode } }).props.children;
           const raw = nodeToText(codeChildren);
           const openBody = svgFenceOpen ? openSvgBodyRef.current : null;
@@ -1849,6 +1847,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
       sessionFileCtx.localConfirmed,
       remoteDeviceImageText,
       svgFenceOpen,
+      svgPreview,
     ],
   );
   const markdownRootRef = useRef<HTMLDivElement>(null);
@@ -1957,6 +1956,6 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(incoming: Markdow
   return <div className="rich-answer-body">{parts.map(part => part.kind === 'rich'
     ? <RichAnswer renderMedia={renderMediaFor(part.key)} resolveImage={(raw, render) => resolveMediaFor(raw, 'image', render)} key={part.key} source={part.source} complete={part.complete || !props.isStreaming}
         stateKey={`${props.streamFadeKey ?? instanceKey}:${part.key}`}
-        renderMarkdown={(content, id) => <MarkdownRendererBase {...props} content={content} streamFadeKey={`${props.streamFadeKey}:${part.key}:${id}`} gallerySection={section(part.key, id)} />} />
+        renderMarkdown={(content, id) => <MarkdownRendererBase {...props} svgPreview={false} content={content} streamFadeKey={`${props.streamFadeKey}:${part.key}:${id}`} gallerySection={section(part.key, id)} />} />
     : <MarkdownRendererBase {...props} key={part.key} content={part.source} isStreaming={!part.complete && props.isStreaming} mediaStreaming={props.isStreaming ?? false} streamFadeKey={`${props.streamFadeKey}:${part.key}`} gallerySection={section(part.key)} />)}</div>;
 });
