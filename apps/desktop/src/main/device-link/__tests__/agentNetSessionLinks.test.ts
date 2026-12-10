@@ -2410,6 +2410,9 @@ describe('AgentNetSessionLinks', () => {
       expect(seenCloses).toEqual(['b-controller:transport-timeout', 'b-controller:user']);
       expect(siblingCloses).toEqual(seenCloses);
 
+      emit('message', JSON.stringify({ v: 1, kind: 'link-close', src: 'b-controller', payload: { reason: 'transport-timeout' } }));
+      expect(seenCloses).toEqual(['b-controller:transport-timeout', 'b-controller:user']);
+
       emit('message', JSON.stringify({ v: 1, kind: 'link-close', src: 'b-controller', payload: { reason: 'user' } }));
       expect(seenCloses).toEqual(['b-controller:transport-timeout', 'b-controller:user']);
       expect(siblingCloses).toEqual(seenCloses);
@@ -2419,6 +2422,36 @@ describe('AgentNetSessionLinks', () => {
       links.controller.stop();
       vi.useRealTimers();
     }
+  });
+
+  it('forwards a session offline while a legacy open is still in flight', async () => {
+    const { links } = pair();
+    answerOnSession(links.host);
+    const routes = new Set<(change: { deviceId: string; state: 'ready' | 'recovering' | 'offline'; connectionEpoch: number; linkGeneration: number }) => void>();
+    const target = {
+      onPresenceChanged: () => () => {},
+      onFrame: () => () => {},
+      onPeerTransportReset: () => () => {},
+      onPeerRouteStateChanged: (cb: (change: { deviceId: string; state: 'ready' | 'recovering' | 'offline'; connectionEpoch: number; linkGeneration: number }) => void) => {
+        routes.add(cb);
+        return () => routes.delete(cb);
+      },
+      onPeerStreamAccepted: () => () => {},
+      onInboundPeerReleased: () => () => {},
+      openLink: vi.fn(() => new Promise(() => {})),
+      isLinkReady: () => false,
+      needsLinkRecovery: () => false,
+      hasPendingRequestsTo: () => false,
+      getReliableSendQueueDepth: () => 0,
+      getPeerLinkGeneration: () => 1,
+      connectionFor: () => target,
+    } as unknown as DeviceLinkClient;
+    const client = routeSessionPeers(target, links.host);
+    const states: string[] = [];
+    client.onPeerRouteStateChanged((change) => states.push(change.state));
+    void client.openLink('a-host', openPayload);
+    for (const cb of routes) cb({ deviceId: 'a-host', state: 'offline', connectionEpoch: 1, linkGeneration: 1 });
+    expect(states).toEqual(['offline']);
   });
 
   it('gives cold-start relay peers the full relay sessionWait window and does not release early before connectedAt is recorded', async () => {
