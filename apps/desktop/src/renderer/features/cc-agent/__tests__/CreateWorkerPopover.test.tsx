@@ -625,6 +625,7 @@ describe('CreateWorkerPopover', () => {
   it.each([
     'default task', 'adopted draft', 'existing attachment', 'draft edited', 'attachment added',
     'browser comment', 'composer quote', 'background', 'background refresh failed', 'not dispatched',
+    'queued instruction', 'unknown delivery', 'missing outcome',
   ] as const)(
     'finishes a companion team without losing an unsent draft or taking over the route (%s)', async scenario => {
       const source = 'companion-team-source';
@@ -655,6 +656,17 @@ describe('CreateWorkerPopover', () => {
         return [];
       });
       const actualLead = 'companion-team-lead';
+      const queued = scenario === 'queued instruction';
+      const rejected = scenario === 'not dispatched';
+      const unknown = scenario === 'unknown delivery';
+      const dispatchOutcome = queued
+        ? { kind: 'session-dispatch', source: 'test', dispatched: true, wakeKind: 'queued' } as const
+        : rejected || unknown
+          ? {
+              kind: 'host-send', source: 'test', context: 'test', accepted: false,
+              code: rejected ? 'SEND_FAILED' : 'DELIVERY_UNKNOWN', message: 'First instruction was not confirmed',
+            } as const
+          : undefined;
       (window as unknown as { electronAPI: unknown }).electronAPI = {
         workerPrefsOwnerScopeKey,
         maker: { listAvailableAgents: async () => ['codex'] },
@@ -695,7 +707,9 @@ describe('CreateWorkerPopover', () => {
             await releaseFirst.promise;
             return {
               status: 'created', leadSessionId: actualLead, label, workerId: 'first-worker',
-              workerSessionId: 'first-worker-session', dispatched: scenario !== 'not dispatched',
+              workerSessionId: 'first-worker-session',
+              dispatched: !queued && !rejected && !unknown && scenario !== 'missing outcome',
+              dispatchOutcome,
             };
           }}
           onFirstCreated={onFirstCreated}
@@ -728,6 +742,11 @@ describe('CreateWorkerPopover', () => {
         expect(onFirstCreated).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({ leadSessionId: actualLead }),
           expect.objectContaining({ initialTask }),
+        );
+        expect(screen.getAllByText('orca.teamProgress.status.created').length).toBeGreaterThan(0);
+        expect(Boolean(screen.queryByText('orca.teamProgress.initialInstructionNotSent'))).toBe(rejected);
+        expect(Boolean(screen.queryByText('orca.teamProgress.initialInstructionUnconfirmed'))).toBe(
+          unknown || scenario === 'missing outcome',
         );
       }
       expect(getDraft(source)).toEqual(scenario === 'adopted draft' ? undefined : expectedDraft);

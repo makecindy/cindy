@@ -53,6 +53,10 @@ export function OrcaTeamEnableProgress({ run, onBackground, onDone, onEdit }: {
                 const { form } = members[index];
                 const failure = progress.status === 'not-created' || progress.status === 'uncertain';
                 const candidate = snapshot.reconciliation?.find(match => match.memberId === id);
+                const outcome = progress.status === 'created' ? progress.dispatchOutcome : undefined;
+                const accepted = outcome?.kind === 'session-dispatch' && outcome.dispatched;
+                const rejected = outcome?.kind === 'host-send' && outcome.code !== 'DELIVERY_UNKNOWN'
+                  || outcome?.kind === 'session-dispatch' && !outcome.dispatched;
                 return (
                   <li key={id} className="flex min-w-0 flex-wrap items-start justify-between gap-2 py-3">
                     <div className="min-w-0 flex-1">
@@ -63,9 +67,9 @@ export function OrcaTeamEnableProgress({ run, onBackground, onDone, onEdit }: {
                       {failure && <p className="mt-1 break-words text-12 text-[var(--warning-fg)]">
                         {getWorkerCreationErrorMessage(progress.error.cause, t, form, Boolean(form.executionDeviceId))}
                       </p>}
-                      {progress.status === 'created' && form.initialTask && progress.dispatched !== true && (
+                      {progress.status === 'created' && form.initialTask && progress.dispatched !== true && !accepted && (
                         <p className="mt-1 text-12 text-[var(--warning-fg)]">
-                          {t(progress.dispatched === false ? 'orca.teamProgress.initialInstructionNotSent' : 'orca.teamProgress.initialInstructionUnconfirmed')}
+                          {t(rejected ? 'orca.teamProgress.initialInstructionNotSent' : 'orca.teamProgress.initialInstructionUnconfirmed')}
                         </p>
                       )}
                       {progress.status === 'not-started' && (
