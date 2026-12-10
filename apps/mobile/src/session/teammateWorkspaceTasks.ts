@@ -348,8 +348,8 @@ export function groupHomeTeammateTasks(input: {
   for (const [groupId, list] of sessionsByGroupId) {
     const summary = classifyMobileTeammateTasks(list, signals, nowMs, { groupAssistant: true });
     byGroupId.set(groupId, summary);
-    for (const item of summary.sidebarTasks) {
-      if (!item.session.pinnedAt) {
+    for (const item of summary.allTasks) {
+      if (item.session.status === 'active' && !item.session.pinnedAt) {
         claimedSessionKeys.add(mobileSessionIdentityKey(item.session));
       }
     }

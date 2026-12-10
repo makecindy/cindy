@@ -1,0 +1,225 @@
+import { describe, expect, it, vi } from 'vitest';
+import { createGroupAssistantTasks } from '../groupAssistantTask.js';
+import {
+  collectGroupAssistantSessionIds,
+  findAssistantSessionRoomId,
+} from '../groupAssistantSessionIdsCore.js';
+import type {
+  ChatAssistantSessionRecord,
+  ChatLiveTaskCardRecord,
+  ChatPendingTaskCardRecord,
+  ChatPrivateTaskReturnRecord,
+} from '../chatServerWorkspaces.js';
+
+describe('createGroupAssistantTasks session history retention', () => {
+  it('preserves previous sessionIds across projectDir switches, deduplicates, and caps history at 50', async () => {
+    let stored: Record<string, ChatAssistantSessionRecord> = {};
+    let dir = '/repo/0';
+    let counter = 0;
+    const tasks = createGroupAssistantTasks({
+      current: () => true,
+      store: () => ({
+        read: () => ({ ...stored }),
+        save: (value) => { stored = value; },
+      }),
+      folders: {
+        forWork: vi.fn(async () => ({ auto: false, dir, continueConversation: false })),
+        registered: vi.fn(async () => true),
+      },
+      groupChannel: () => 'Group',
+      ensureSession: vi.fn(async ({ sessionId }) => ({
+        ok: true as const,
+        sessionId: sessionId ?? `group-sess-${++counter}`,
+        created: !sessionId,
+      })),
+    });
+
+    const first = await tasks.forRequest({ id: 'room-1', name: 'Dev Group' }, () => true);
+    expect(first.sessionId).toBe('group-sess-1');
+    expect(first.sessionChanged).toBe(true);
+
+    const sameDir = await tasks.forRequest({ id: 'room-1', name: 'Dev Group' }, () => true);
+    expect(sameDir.sessionId).toBe('group-sess-1');
+    expect(sameDir.sessionChanged).toBeUndefined();
+
+    dir = '/repo/1';
+    const second = await tasks.forRequest({ id: 'room-1', name: 'Dev Group' }, () => true);
+    expect(second.sessionId).toBe('group-sess-2');
+    expect(second.sessionChanged).toBe(true);
+    expect(stored['room-1']?.previousSessionIds).toEqual(['group-sess-1']);
+
+    for (let i = 2; i <= 55; i += 1) {
+      dir = `/repo/${i}`;
+      await tasks.forRequest({ id: 'room-1', name: 'Dev Group' }, () => true);
+    }
+    expect(stored['room-1']?.sessionId).toBe('group-sess-56');
+    expect(stored['room-1']?.previousSessionIds).toHaveLength(50);
+    expect(stored['room-1']?.previousSessionIds?.[0]).toBe('group-sess-55');
+    expect(stored['room-1']?.previousSessionIds?.includes('group-sess-56')).toBe(false);
+  });
+});
+
+describe('collectGroupAssistantSessionIds', () => {
+  const ROOM_A = '00000000-0000-4000-8000-000000000001';
+  const ROOM_B = '00000000-0000-4000-8000-000000000002';
+  const ASSISTANT = '00000000-0000-4000-8000-000000000010';
+  const PARTNER = '00000000-0000-4000-8000-000000000020';
+
+  it('collects current, thread, previous, committed card, pending card, and private opener sessions while excluding local partners', () => {
+    const assistants: Record<string, ChatAssistantSessionRecord> = {
+      [ROOM_A]: {
+        sessionId: 'main-current',
+        resolved: true,
+        projectDir: '/repo/b',
+        previousSessionIds: ['main-prev'],
+      },
+      [`${ROOM_A}:thread:t1`]: {
+        sessionId: 'thread-current',
+        resolved: true,
+        projectDir: '/repo/b',
+        previousSessionIds: ['thread-prev'],
+      },
+      [ROOM_B]: {
+        sessionId: 'other-room-main',
+        resolved: true,
+        projectDir: '/repo/other',
+      },
+    };
+    const cards: Record<string, ChatLiveTaskCardRecord> = {
+      c1: {
+        roomId: ROOM_A,
+        botId: ASSISTANT,
+        requesterId: null,
+        taskId: 'card-local',
+        deviceId: 'dev-self',
+        title: 'Local card',
+        requesterName: 'Owner',
+        botName: 'Cindy',
+        state: 'running',
+        threadRootId: null,
+        revision: 1,
+        createdAt: 1,
+      },
+      c2: {
+        roomId: ROOM_A,
+        botId: ASSISTANT,
+        requesterId: null,
+        taskId: 'card-remote',
+        deviceId: 'dev-other',
+        title: 'Remote card',
+        requesterName: 'Owner',
+        botName: 'Cindy',
+        state: 'running',
+        threadRootId: null,
+        revision: 1,
+        createdAt: 1,
+      },
+      c3: {
+        roomId: ROOM_A,
+        botId: PARTNER,
+        requesterId: null,
+        taskId: 'partner-card',
+        openerTaskId: 'main-current',
+        deviceId: 'dev-self',
+        title: 'Partner card',
+        requesterName: 'Owner',
+        botName: 'Mimi',
+        state: 'running',
+        threadRootId: null,
+        revision: 1,
+        createdAt: 1,
+      },
+    };
+    const pending: Record<string, ChatPendingTaskCardRecord> = {
+      p1: {
+        taskId: 'pending-child',
+        openerTaskId: 'main-prev',
+        deviceId: 'dev-self',
+        createdAt: 1,
+        target: { roomId: ROOM_A, botId: ASSISTANT, requesterId: null },
+        turns: [],
+        answers: [],
+      },
+      p2: {
+        taskId: 'pending-remote',
+        openerTaskId: 'main-current',
+        deviceId: 'dev-other',
+        createdAt: 1,
+        target: null,
+        reply: {
+          roomId: ROOM_A,
+          botId: ASSISTANT,
+          requesterId: null,
+          threadRootId: null,
+          taskId: 'pending-remote',
+          deviceId: 'dev-other',
+          title: 'Pending remote',
+          requesterName: 'Owner',
+          botName: 'Cindy',
+          state: 'running',
+          executionId: 'exec-1',
+          epoch: 1,
+        },
+        turns: [],
+        answers: [],
+      },
+      pPartner: {
+        taskId: 'pending-partner',
+        openerTaskId: 'partner-lane',
+        deviceId: 'dev-self',
+        createdAt: 1,
+        target: { roomId: ROOM_A, botId: PARTNER, requesterId: null },
+        turns: [],
+        answers: [],
+      },
+    };
+    const privateOpeners: Record<string, ChatPrivateTaskReturnRecord> = {
+      'private-silent': {
+        openerTaskId: 'thread-prev',
+        deviceId: 'dev-self',
+        createdAt: 1,
+        target: { roomId: ROOM_A, botId: ASSISTANT, requesterId: null },
+      },
+      'private-other-room': {
+        openerTaskId: 'other-room-main',
+        deviceId: 'dev-self',
+        createdAt: 1,
+        target: { roomId: ROOM_B, botId: ASSISTANT, requesterId: null },
+      },
+    };
+
+    const result = collectGroupAssistantSessionIds({
+      roomId: ROOM_A,
+      assistantActorId: ASSISTANT,
+      selfDeviceId: 'dev-self',
+      isLocalBot: (botId) => botId === PARTNER,
+      readAssistantSessions: () => assistants,
+      readTaskCards: () => cards,
+      readPendingCards: () => pending,
+      readPrivateOpeners: () => privateOpeners,
+    });
+
+    expect(result).toEqual([
+      'card-local',
+      'dev-other::card-remote',
+      'dev-other::pending-remote',
+      'main-current',
+      'main-prev',
+      'pending-child',
+      'private-silent',
+      'thread-current',
+      'thread-prev',
+    ]);
+  });
+
+  it('matches both active and previous assistant sessions in findAssistantSessionRoomId', () => {
+    const records: Record<string, ChatAssistantSessionRecord> = {
+      [ROOM_A]: { sessionId: 'main-2', projectDir: '/repo/b', previousSessionIds: ['main-1'] },
+      [`${ROOM_B}:thread:t9`]: { sessionId: 'thread-2', projectDir: null, previousSessionIds: ['thread-1'] },
+    };
+    expect(findAssistantSessionRoomId(records, 'main-2')).toBe(ROOM_A);
+    expect(findAssistantSessionRoomId(records, 'main-1')).toBe(ROOM_A);
+    expect(findAssistantSessionRoomId(records, 'thread-1')).toBe(ROOM_B);
+    expect(findAssistantSessionRoomId(records, 'unknown')).toBeUndefined();
+  });
+});

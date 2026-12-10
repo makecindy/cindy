@@ -1,4 +1,5 @@
 import { hiddenChatGroupsAction, runHiddenChatGroups } from './hiddenChatGroupsCore.js';
+import { collectGroupAssistantSessionIds } from './groupAssistantSessionIdsCore.js';
 import { importGroupPlans } from './chatGroupImportPlans.js';
 import type { BotGroupGetOptions } from '@cindy/maker-shared/botGroupChat';
 import {
@@ -2747,33 +2748,17 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   const executionPorts = desktopChatExecutionPorts(deps, config.baseUrl, () => selfId, current);
   function assistantSessionIdsForRoom(roomId: string): string[] {
     if (!current()) return [];
-    const ids = new Set<string>();
-    const threadPrefix = `${roomId}:thread:`;
-    try {
-      const assistants = executionPorts.assistantSessionStore().read();
-      for (const [key, record] of Object.entries(assistants)) {
-        if ((key === roomId || key.startsWith(threadPrefix)) && record.sessionId) {
-          ids.add(record.sessionId);
-        }
-      }
-    } catch {
-    }
-    try {
-      const cards = executionPorts.taskCardStore().read();
-      for (const card of Object.values(cards)) {
-        if (card.roomId !== roomId || !card.taskId) continue;
-        const isAssistantCard =
-          (assistantActorId !== null && card.botId === assistantActorId)
-          || (!localBot(card.botId) && Boolean(card.openerTaskId && ids.has(card.openerTaskId)));
-        if (!isAssistantCard) continue;
-        const qualified = card.deviceId && card.deviceId !== selfDeviceId
-          ? `${card.deviceId}::${card.taskId}`
-          : card.taskId;
-        ids.add(qualified);
-      }
-    } catch {
-    }
-    return [...ids].sort().slice(0, 200);
+    const cards = executionPorts.taskCardStore();
+    return collectGroupAssistantSessionIds({
+      roomId,
+      assistantActorId,
+      selfDeviceId,
+      isLocalBot: (botId) => Boolean(localBot(botId)),
+      readAssistantSessions: () => executionPorts.assistantSessionStore().read(),
+      readTaskCards: () => cards.read(),
+      readPendingCards: () => cards.readPendingCards(),
+      readPrivateOpeners: () => cards.readPrivateOpeners(),
+    });
   }
   const executionCore = createChatExecutionCore({
     ...executionPorts,

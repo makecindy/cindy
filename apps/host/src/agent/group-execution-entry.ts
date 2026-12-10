@@ -12,6 +12,10 @@ import type { BotGroupChatServiceDeps } from '../../../desktop/src/main/maker-ip
 import { chatGroupFailure } from '../../../desktop/src/main/maker-ipc/chatServerErrors.js';
 import { chatId, type ChatMe, type ChatRequest, type Snapshot, type createChatGroupProjection } from '../../../desktop/src/main/maker-ipc/chatServerGroupCore.js';
 import { createGroupProjectFolders } from '../../../desktop/src/main/maker-ipc/groupProjectFolder.js';
+import {
+  collectGroupAssistantSessionIds,
+  findAssistantSessionRoomId,
+} from '../../../desktop/src/main/maker-ipc/groupAssistantSessionIdsCore.js';
 import type { createHostGroupExecutionLocal } from './group-execution-local.js';
 import { createHostGroupExecutor } from './group-executor.js';
 import type { createHostGroupChanges } from './group-changes.js';
@@ -124,13 +128,23 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
     settleLaneTurn: executor.core.settleLaneTurn,
     isTaskCardOpener: executor.core.isTaskCardOpener,
     assistantSessions: () => local.assistantSessionStore().read(),
+    assistantSessionIdsForRoom(roomId: string): string[] {
+      if (!current()) return [];
+      const cards = local.taskCardStore();
+      return collectGroupAssistantSessionIds({
+        roomId,
+        assistantActorId: assistant,
+        selfDeviceId: deviceId,
+        isLocalBot: (botId) => Boolean(localBot(botId)),
+        readAssistantSessions: () => local.assistantSessionStore().read(),
+        readTaskCards: () => cards.read(),
+        readPendingCards: () => cards.readPendingCards(),
+        readPrivateOpeners: () => cards.readPrivateOpeners(),
+      });
+    },
     defaultGroupForSession(sessionId: string): string | undefined {
-      for (const [key, record] of Object.entries(local.assistantSessionStore().read())) {
-        if (record.sessionId === sessionId) {
-          const roomId = key.split(':thread:')[0] ?? '';
-          if (chatId.safeParse(roomId).success) return roomId;
-        }
-      }
+      const assistantRoomId = findAssistantSessionRoomId(local.assistantSessionStore().read(), sessionId);
+      if (assistantRoomId && chatId.safeParse(assistantRoomId).success) return assistantRoomId;
       const rooms = new Set<string>();
       for (const card of Object.values(local.taskCardStore().read())) {
         if (card.deviceId === null && card.taskId === sessionId && chatId.safeParse(card.roomId).success) {

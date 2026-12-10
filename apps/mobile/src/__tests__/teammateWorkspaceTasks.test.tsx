@@ -522,11 +522,48 @@ describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
     expect(grouped.claimedSessionKeys.has('mac-1:partner-snoozed')).toBe(true);
     expect(grouped.claimedSessionKeys.has('mac-1:partner-pinned')).toBe(false);
     expect(groupSummary?.snoozed.map(({ session }) => session.id)).toEqual(['group-cindy-snoozed']);
-    expect(grouped.claimedSessionKeys.has('mac-1:group-cindy-snoozed')).toBe(false);
+    expect(grouped.claimedSessionKeys.has('mac-1:group-cindy-snoozed')).toBe(true);
     expect(grouped.claimedSessionKeys.has('mac-1:group-cindy-handled')).toBe(false);
     const expired = classifyAt(Date.parse('2026-12-06T18:00:00Z'));
     expect(expired.byGroupId.get('group-1')?.sidebarTasks.map(({ session }) => session.id)).toContain('group-cindy-snoozed');
     expect(expired.claimedSessionKeys.has('mac-1:group-cindy-snoozed')).toBe(true);
+
+    const groupSilent = makeSession({
+      id: 'group-cindy-silent',
+      title: 'Silent Group Task',
+      workingDir: '/Users/dev/muted-app',
+      projectDir: '/Users/dev/muted-app',
+      taskTeammate: undefined,
+      userSendAt: '2026-12-06T09:56:00Z',
+      createdBySession: { kind: 'session', sessionId: 'group-cindy-main', groupId: 'group-1' },
+    });
+    const groupPinned = makeSession({
+      id: 'group-cindy-pinned',
+      title: 'Pinned Group Task',
+      workingDir: '/Users/dev/app',
+      projectDir: '/Users/dev/app',
+      taskTeammate: undefined,
+      pinnedAt: '2026-12-06T09:00:00Z',
+      createdBySession: { kind: 'session', sessionId: 'group-cindy-main', groupId: 'group-1' },
+    });
+    const mutedGrouped = groupHomeTeammateTasks({
+      sessions: [groupMain, groupSilent, groupPinned],
+      teammates: [teammateRow],
+      groups: [groupRow],
+      cloudIds: new Set(),
+      cindyIds: new Set(),
+      signals: {
+        runningSessionIds: new Set(),
+        getLiveActivity: (sessionId) =>
+          sessionId === 'group-cindy-silent'
+            ? { sessionId, phase: 'completed', compactDetail: '', attention: false, turnInboxPolicy: 'silent' }
+            : null,
+      },
+      nowMs: now,
+    });
+    expect(mutedGrouped.byGroupId.get('group-1')?.sidebarTasks.map((t) => t.session.id)).toEqual(['group-cindy-main']);
+    expect(mutedGrouped.claimedSessionKeys.has('mac-1:group-cindy-silent')).toBe(true);
+    expect(mutedGrouped.claimedSessionKeys.has('mac-1:group-cindy-pinned')).toBe(false);
     expect(grouped.groupAssistantSessionKeys.has('mac-1:group-cindy-main')).toBe(true);
     expect(grouped.groupAssistantSessionKeys.has('mac-1:group-cindy-child')).toBe(true);
     expect(grouped.groupAssistantSessionKeys.has('mac-1:group-cindy-snoozed')).toBe(true);

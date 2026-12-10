@@ -56,10 +56,12 @@ function desktopGroupSummary(
   capabilities: ReturnType<typeof chatGroupCapabilities>,
   snapshot: Snapshot,
   mainChat: readonly Message[],
+  assistantSessionIds?: readonly string[],
 ) {
   const { avatarUrl: _avatarUrl, supportsGroupAvatar: _supportsGroupAvatar, ...summary } = projection.summary(snapshot, false, capabilities, mainChat);
   return {
     ...summary,
+    ...(assistantSessionIds?.length ? { assistantSessionIds: [...assistantSessionIds] } : {}),
     ...(inactiveRoom(snapshot.room) ? {
       archived: true, canInvite: false, serverUnread: undefined,
       teammateActivity: teammateChatActivity({
@@ -513,10 +515,12 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     const mainChat = summaryOnly || page.length === MAX_MESSAGES ? await mainChatForPreview(request, s, page) : page;
     if (!current()) throw new Error('OWNER_CHANGED');
     if (!summaryOnly && !writeAuthority.getStore()) changes?.watchRoom(person.self, id, s.cursor);
+    const assistantIds = execution?.current() ? execution.assistantSessionIdsForRoom(id) : [];
     return {
       ...projection.summary(s, false, summaryOnly || includeExecution
         ? { ...person.capabilities, groupAssistant: person.assistant !== null }
         : person.capabilities, mainChat),
+      ...(assistantIds.length ? { assistantSessionIds: assistantIds } : {}),
       ...(!summaryOnly ? projection.readPosition(s) : {}),
       projectDir: null, speakingBotIds: [], planningBotId: null, openPlan: null,
       messages, hasMoreBefore: !summaryOnly && page.length === MAX_MESSAGES,
@@ -595,7 +599,10 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
         const mainChat = await mainChatForPreview(read, snapshot);
         const cursor = inactiveRoom(snapshot.room) ? null : snapshot.cursor;
         if (cursor !== null && !/^\d+$/.test(cursor)) throw new Error('INVALID_CHAT_RESPONSE');
-        return { summary: desktopGroupSummary(projection, desktopCapabilities, snapshot, mainChat), cursor };
+        const assistantIds = inactiveRoom(snapshot.room) || !execution?.current()
+          ? []
+          : execution.assistantSessionIdsForRoom(room.id);
+        return { summary: desktopGroupSummary(projection, desktopCapabilities, snapshot, mainChat, assistantIds), cursor };
       }));
     const deferred = desktopRateLimit;
     if (deferred?.current() && now() < deferred.retryAt) throw new ChatResponseError('RATE_LIMITED', 429, deferred.retryAt);

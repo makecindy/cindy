@@ -419,8 +419,10 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     const returnTarget = { roomId: execution.conversation_id, botId: execution.bot_id, requesterId };
     if (visibility === 'owner-only') {
       if (task.resumed) void taskCards.sync(true);
-      else if (!task.deviceId || task.deviceId === ports.selfDeviceId)
+      else if (!task.deviceId || task.deviceId === ports.selfDeviceId) {
         taskCards.trackPrivateOpener(task.taskId, run.sessionId, task.deviceId ?? ports.selfDeviceId ?? null, returnTarget);
+        changed(execution.conversation_id);
+      }
       run.startedTasks = [...(run.startedTasks ?? []), {
         taskId: task.taskId,
         deviceId: task.deviceId ?? ports.selfDeviceId ?? null,
@@ -453,6 +455,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       ...returnTarget, executionId: execution.id, epoch: execution.epoch, contextSeq: execution.context_seq, threadRootId: replyThread,
       taskId, deviceId, title, requesterName, botName, state: 'running',
     });
+    changed(execution.conversation_id);
     if (existing) {
       Object.assign(existing, nextEntry);
       return;
@@ -779,6 +782,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       const task = await assistantTasks.forRequest(s.room, () => running.get(execution.id) === run && !run.settlement, threadRootId,
         source.authorId === ports.selfId && !source.maskAttribution ? requestRepository(bodyText(source)) : null, titleSubject);
       if (!live()) throw new Error('STALE_EXECUTOR');
+      if (task.sessionChanged) changed(roomId);
       const sessionId = task.sessionId;
       const scope = threadRootId ?? 'main';
       const { heading, background, visibleBackground, attachmentSources, rootTitleText } = await assistantRequestBackground(s, source, sessionId, task.delivered[scope], quotes, threadRootId ?? null);
