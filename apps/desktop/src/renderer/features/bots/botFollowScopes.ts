@@ -179,7 +179,12 @@ export function parseQualifiedSessionRef(
   return { deviceId: defaultDeviceId, sessionId: rawId };
 }
 
-export function useTaskCreatorIndex(): ReadonlyMap<string, ReadonlySet<string>> {
+export function partnerChatOriginKey(botId: string, sessionId: string, deviceId?: string | null): string {
+  const source = parseQualifiedSessionRef(sessionId, deviceId ?? undefined);
+  return JSON.stringify(['partner-chat', source.deviceId ?? null, botId, source.sessionId]);
+}
+
+export function useTaskCreatorIndex(localDeviceId?: string | null): ReadonlyMap<string, ReadonlySet<string>> {
   const scopes = useBotFollowScopes();
   const profiles = useBotProfiles();
   const remote = useRemoteBots();
@@ -209,6 +214,17 @@ export function useTaskCreatorIndex(): ReadonlyMap<string, ReadonlySet<string>> 
       idSet.add(fKey);
       byBotId.set(bot.id, idSet);
     }
+    for (const bot of profiles) {
+      const owner = new Set([filterKey(bot)]);
+      for (const chat of bot.sessions ?? []) {
+        if (chat.role !== 'canonical' && chat.role !== 'thread') continue;
+        index.set(partnerChatOriginKey(bot.id, chat.id), owner);
+        if (localDeviceId) index.set(partnerChatOriginKey(bot.id, chat.id, localDeviceId), owner);
+      }
+    }
+    for (const bot of remote) {
+      if (bot.sessionId) index.set(partnerChatOriginKey(bot.id, bot.sessionId, bot.deviceId), new Set([filterKey(bot)]));
+    }
     for (const [id, keys] of byBotId) {
       if (keys.size === 1) {
         index.set(`creator-id:${id}`, keys);
@@ -233,7 +249,7 @@ export function useTaskCreatorIndex(): ReadonlyMap<string, ReadonlySet<string>> 
       }
     }
     return index;
-  }, [scopes, profiles, remote, cloud, cindyIds, groups]);
+  }, [scopes, profiles, remote, cloud, cindyIds, groups, localDeviceId]);
 }
 
 function taskCreatorSessionKey(id: string, deviceId?: string): string {

@@ -733,8 +733,8 @@ export function collectGroupAssistantSessions(
   return result;
 }
 
-export function useTaskCreatorIndexWithGroupTasks(sessions: readonly Session[]) {
-  const index = useTaskCreatorIndex();
+export function useTaskCreatorIndexWithGroupTasks(sessions: readonly Session[], localDeviceId?: string | null) {
+  const index = useTaskCreatorIndex(localDeviceId);
   const { groups } = useBotGroupList();
   return useMemo(
     () => withGroupAssistantSessions(index, collectGroupAssistantSessions(sessions, groups, index)),

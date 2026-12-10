@@ -1,4 +1,4 @@
-import { withGroupAssistantSessions } from '@/features/bots/botFollowScopes';
+import { partnerChatOriginKey } from '@/features/bots/botFollowScopes';
 import { groupSessions } from '../projectGrouping';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -75,21 +75,25 @@ describe('partner tasks in sidebar project groups', () => {
   });
   const dialogue = makeSession({ id: 'conversation', workspaceKind: 'dialogue' });
   const otherDevice = { ...dialogue, deviceLinkDeviceId: 'other-host' };
-  const groupTask = makeSession({ id: 'group-owned' });
+  const groupTask = makeSession({ id: 'group-owned', createdBySession: { kind: 'session', sessionId: 'group', groupId: 'group' } });
+  const groupPartner = { ...partner, id: 'group-partner', createdBySession: { ...partner.createdBySession!, sessionId: 'group-lane' } };
+  const draft = { ...partner, id: 'draft', userSendAt: null };
+  const wrongHost = { ...partner, id: 'wrong-host', deviceLinkDeviceId: 'another-host' };
   const pinned = makeSession({ id: 'pinned', pinnedAt: '2026-11-26T10:00:00.000Z' });
   const ordinary = makeSession({ id: 'ordinary' });
-  const nested = new Set([partner, dialogue, groupTask, pinned].map(sessionRowKey));
-  const creators = withGroupAssistantSessions(emptyCreators, new Map([['group', [groupTask]]]));
+  const nested = new Set([partner, dialogue, groupTask, pinned, groupPartner, draft, wrongHost].map(sessionRowKey));
+  const creators = new Map([[partnerChatOriginKey('buddy', 'buddy-chat', 'host'), new Set(['buddy'])]]);
 
   it.each(['/project/P', '/project/Q'])('opens the delegated task from its current project %s', projectDir => {
     const current = { ...partner, projectDir };
-    const inputs = [current, ordinary, dialogue, otherDevice, groupTask, pinned];
+    const inputs = [current, ordinary, dialogue, otherDevice, groupTask, pinned, groupPartner, draft, wrongHost];
     const groups = groupSessions(omitNestedSidebarTasks(inputs, nested, 'tasks', creators));
     expect(groups.projects.map(project => [project.workingDir, project.sessions.map(sessionRowKey)]))
       .toEqual(expect.arrayContaining([[projectDir, [sessionRowKey(current)]], ['/repo', [sessionRowKey(ordinary)]]]));
     expect(groups.projects).toHaveLength(2);
     expect(groups.dialogues).toEqual([otherDevice]);
     expect(groups.pinned).toEqual([pinned]);
+    expect(groups.unclassified).toEqual([]);
   });
 
   it('keeps delegated and group-owned tasks in their existing inbox sections', () => {

@@ -1627,7 +1627,8 @@ function ExpandedView({
     [scopedSidebarSessions, hiddenProjectKeys, projectKeyScope],
   );
 
-  const taskCreatorIndex = useTaskCreatorIndexWithGroupTasks(projectAliasMembers);
+  const selfDeviceId = useOptionalAuthDeviceId();
+  const taskCreatorIndex = useTaskCreatorIndexWithGroupTasks(projectAliasMembers, selfDeviceId);
   const { hideAutomations, hideIm, hideTaskCreated, creators, lastActivity } = filter;
   const [nestedTaskKeys, setNestedTaskKeys] = useState<ReadonlySet<string>>(() => new Set());
   const updateNestedTaskKeys = useCallback((next: ReadonlySet<string>) => {
@@ -1834,7 +1835,6 @@ function ExpandedView({
 
   const pendingFocus = usePendingProjectFocus();
   const initialRemoteCatalogsLoading = useInitialRemoteRecentWorkdirsLoading();
-  const selfDeviceId = useOptionalAuthDeviceId();
   const isLoadingSessions = sessionsHook.isLoading;
   useEffect(() => {
     if (!pendingFocus) return;
