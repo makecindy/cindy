@@ -7,6 +7,7 @@ import {
   abandonIncomingShareBatch,
   consumeIncomingShareBatch,
   deleteIncomingSharedFiles,
+  hasIncomingShareImagePayload,
   incomingShareText,
   selectIncomingShareUploadCandidates,
   useIncomingShareBatchForDestination,
@@ -34,9 +35,10 @@ export function useIncomingShareComposer(options: {
   const batch = useIncomingShareBatchForDestination(options.destination);
   const focused = useIsFocused();
   const auth = useAuth();
-  const { enabled: sendOriginalImages } = useSendOriginalImagesPreference();
-  const sendOriginalImagesRef = useRef(sendOriginalImages);
-  sendOriginalImagesRef.current = sendOriginalImages;
+  const {
+    ready: originalImagePreferenceReady,
+    enabled: sendOriginalImages,
+  } = useSendOriginalImagesPreference();
   const { t } = useTranslation();
   const translateRef = useRef(t); translateRef.current = t;
   const latest = useRef(options); latest.current = options;
@@ -71,11 +73,12 @@ export function useIncomingShareComposer(options: {
     const targetDestinations = typeof target.destination === 'string' ? [target.destination] : target.destination;
     if (!focused || !target.ready || !batch || !batch.destination || !targetDestinations.includes(batch.destination)
       || !auth.isAuthenticated || getMobileAuthOwner().accountId !== auth.user?.id) return;
+    if (hasIncomingShareImagePayload(batch.payloads) && !originalImagePreferenceReady) return;
     if (batch.newSessionDevice && selectedDeviceId !== batch.newSessionDevice.deviceId) {
       selectDevice?.(batch.newSessionDevice);
       return;
     }
-    const selection = selectIncomingShareUploadCandidates(batch.payloads, { original: sendOriginalImagesRef.current });
+    const selection = selectIncomingShareUploadCandidates(batch.payloads, { original: sendOriginalImages });
     if (target.attachmentsSupported === false && selection.candidates.length > 0) {
       target.onError(translate('composer.upload.noFileRead'));
       return;
@@ -105,5 +108,5 @@ export function useIncomingShareComposer(options: {
     })), { token: auth.getAccessToken() });
     if (selection.rejectedUris.length) void deleteIncomingSharedFiles(selection.rejectedUris).catch(() => undefined);
     target.onError(selection.rejectedUris.length ? translate('composer.upload.noFileRead') : null);
-  }, [auth, batch, destinationKey, focused, options.ready, options.attachmentsSupported, options.attachmentCount, pendingCount, selectedDeviceId, selectDevice]);
+  }, [auth, batch, destinationKey, focused, options.ready, options.attachmentsSupported, options.attachmentCount, originalImagePreferenceReady, pendingCount, selectDevice, selectedDeviceId, sendOriginalImages]);
 }

@@ -4,7 +4,13 @@ import { useCallback, useEffect, useSyncExternalStore } from 'react';
 const STORAGE_KEY = 'cindy.mobile.send-original-images.v1';
 const DEFAULT_ENABLED = false;
 
-let snapshot = DEFAULT_ENABLED;
+export interface SendOriginalImagesPreference {
+  ready: boolean;
+  enabled: boolean;
+}
+
+const initial: SendOriginalImagesPreference = { ready: false, enabled: DEFAULT_ENABLED };
+let state: SendOriginalImagesPreference = initial;
 let loaded: Promise<boolean> | undefined;
 let revision = 0;
 let writes = Promise.resolve();
@@ -22,7 +28,15 @@ export function subscribeSendOriginalImagesPreference(listener: () => void): () 
 }
 
 export function getSendOriginalImagesPreference(): boolean {
-  return snapshot;
+  return state.enabled;
+}
+
+export function isSendOriginalImagesPreferenceReady(): boolean {
+  return state.ready;
+}
+
+export function getSendOriginalImagesPreferenceSnapshot(): SendOriginalImagesPreference {
+  return state;
 }
 
 export function loadSendOriginalImagesPreference(): Promise<boolean> {
@@ -30,14 +44,20 @@ export function loadSendOriginalImagesPreference(): Promise<boolean> {
     const startedAt = revision;
     loaded = AsyncStorage.getItem(STORAGE_KEY)
       .then((raw) => {
-        if (startedAt !== revision) return snapshot;
-        snapshot = raw === '1';
+        if (startedAt !== revision) return state.enabled;
+        state = { ready: true, enabled: raw === '1' };
         notify();
-        return snapshot;
+        return state.enabled;
       })
       .catch(() => {
-        if (startedAt === revision) loaded = undefined;
-        return snapshot;
+        if (startedAt === revision) {
+          loaded = undefined;
+          if (!state.ready) {
+            state = { ready: true, enabled: state.enabled };
+            notify();
+          }
+        }
+        return state.enabled;
       });
   }
   return loaded;
@@ -45,7 +65,7 @@ export function loadSendOriginalImagesPreference(): Promise<boolean> {
 
 export function saveSendOriginalImagesPreference(enabled: boolean): Promise<void> {
   revision += 1;
-  snapshot = enabled;
+  state = { ready: true, enabled };
   loaded = Promise.resolve(enabled);
   notify();
   const write = writes
@@ -56,25 +76,26 @@ export function saveSendOriginalImagesPreference(enabled: boolean): Promise<void
 }
 
 export function useSendOriginalImagesPreference(): {
+  ready: boolean;
   enabled: boolean;
   setEnabled: (enabled: boolean) => void;
 } {
   useEffect(() => {
     void loadSendOriginalImagesPreference();
   }, []);
-  const enabled = useSyncExternalStore(
+  const { ready, enabled } = useSyncExternalStore(
     subscribeSendOriginalImagesPreference,
-    getSendOriginalImagesPreference,
-    getSendOriginalImagesPreference,
+    getSendOriginalImagesPreferenceSnapshot,
+    getSendOriginalImagesPreferenceSnapshot,
   );
   const setEnabled = useCallback((next: boolean) => {
     void saveSendOriginalImagesPreference(next);
   }, []);
-  return { enabled, setEnabled };
+  return { ready, enabled, setEnabled };
 }
 
 export function resetSendOriginalImagesPreferenceForTests(): void {
-  snapshot = DEFAULT_ENABLED;
+  state = initial;
   loaded = undefined;
   revision = 0;
   writes = Promise.resolve();

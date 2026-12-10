@@ -16,7 +16,11 @@ import {
 } from '@/session/attachments';
 import { assertMobileImageSize, buildMobileImageAttachmentCandidate } from '@/session/mobileImageAttachment';
 import { preprocessMobileImageForUpload } from '@/session/mobileImagePreprocess';
-import { loadSendOriginalImagesPreference } from '@/session/originalImagePreference';
+import {
+  getSendOriginalImagesPreference,
+  isSendOriginalImagesPreferenceReady,
+  loadSendOriginalImagesPreference,
+} from '@/session/originalImagePreference';
 import {
   createMobileLocalAttachmentUploadController,
   isCameraUnavailableOnSimulator,
@@ -545,11 +549,9 @@ export function useMobileLocalAttachments(
       return;
     }
     try {
-      const sendOriginal = await loadSendOriginalImagesPreference();
-      if (!isAttachmentScopeActive()) {
-        void cleanupPastedImageLocalUris(ownedUris);
-        return;
-      }
+      const initialOriginal = isSendOriginalImagesPreferenceReady()
+        ? getSendOriginalImagesPreference()
+        : undefined;
       const acceptedUris = uris.slice(0, claimed.remainingSlots);
       const rejectedUris = uris.slice(claimed.remainingSlots).filter(isComposerPastedImageUri);
       if (rejectedUris.length > 0) void cleanupPastedImageLocalUris(rejectedUris);
@@ -565,14 +567,16 @@ export function useMobileLocalAttachments(
           name: buildPastedImageFileName(index, classified.ext),
           size: 0,
           mimeType: mimeTypeForPastedImageExt(classified.ext),
-          ...(sendOriginal ? { skipPreprocess: true } : {}),
+          ...(initialOriginal ? { skipPreprocess: true } : {}),
           resolve: async () => {
+            const sendOriginal = initialOriginal ?? await loadSendOriginalImagesPreference();
             const resolved = await resolvePastedImageAsset(uri, index, { original: sendOriginal });
             const converted = resolved.uri !== uri;
             return {
               uri: resolved.uri,
               name: resolved.fileName,
               mimeType: resolved.mimeType,
+              ...(sendOriginal ? { skipPreprocess: true } : {}),
               ...(ownsLocalFile || converted ? { alreadySnapshotted: true } : {}),
             };
           },

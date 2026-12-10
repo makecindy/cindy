@@ -5,8 +5,22 @@ import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { useIncomingShareComposer } from '@/session/useIncomingShareComposer';
 import { __resetIncomingShareForTest, currentIncomingShareBatch, discardIncomingShareBatch, receiveIncomingShare, stageIncomingShareBatch, selectIncomingShareDestination, incomingShareBatchId, incomingShareDestination } from '@/session/incomingShare';
 import { setMobileAuthOwner, __testing as ownerTesting } from '@/auth/authOwnerGeneration';
+import {
+  loadSendOriginalImagesPreference,
+  resetSendOriginalImagesPreferenceForTests,
+} from '@/session/originalImagePreference';
 import type { ResolvedSharePayload } from 'expo-sharing';
-const h = vi.hoisted(() => ({ focused: true, auth: { isAuthenticated: true, user: { id: 'a' }, getAccessToken: async () => 'token' } }));
+const h = vi.hoisted(() => ({
+  focused: true,
+  auth: { isAuthenticated: true, user: { id: 'a' }, getAccessToken: async () => 'token' },
+  asyncStorageGetItem: vi.fn<() => Promise<string | null>>(async () => null),
+}));
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: {
+    getItem: () => h.asyncStorageGetItem(),
+    setItem: vi.fn(async () => undefined),
+  },
+}));
 vi.mock('expo-router', () => ({ useIsFocused: () => h.focused }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => h.auth }));
 vi.mock('react-i18next', async importOriginal => ({ ...await importOriginal<typeof import('react-i18next')>(), useTranslation: () => ({ t: (key: string) => key }) }));
@@ -24,9 +38,12 @@ function Composer({ destination = 'chosen', ready = true, count = 0, attachments
   useIncomingShareComposer({ destination, ready, attachmentsSupported, deviceSelection, canonicalRedirect, attachmentCount: count, appendText, enqueueUploads, onError, getPendingUploadCount: () => 0 });
   return null;
 }
-beforeEach(() => {
+beforeEach(async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   ownerTesting.reset(); setMobileAuthOwner('a'); __resetIncomingShareForTest();
+  resetSendOriginalImagesPreferenceForTests();
+  h.asyncStorageGetItem.mockReset().mockResolvedValue(null);
+  await loadSendOriginalImagesPreference();
   h.focused = true; vi.clearAllMocks(); root = createRoot(document.createElement('div'));
 });
 afterEach(() => { act(() => root.unmount()); __resetIncomingShareForTest(); });
@@ -260,4 +277,67 @@ it('abandons an unclaimed share when switching tasks in place or unmounting', ()
   act(() => root.unmount());
   expect(discardThird).toHaveBeenCalledOnce();
   root = createRoot(document.createElement('div'));
+});
+
+it('waits for original-image preference hydration before consuming a cold-start image share', async () => {
+  resetSendOriginalImagesPreferenceForTests();
+  let resolvePref!: (value: string | null) => void;
+  h.asyncStorageGetItem.mockReturnValueOnce(new Promise((resolve) => { resolvePref = resolve; }));
+  const photo: ResolvedSharePayload = {
+    value: 'file:///share/shot.png',
+    shareType: 'image',
+    contentUri: 'file:///share/shot.png',
+    contentType: 'image',
+    contentMimeType: 'image/png',
+    originalName: 'shot.png',
+    contentSize: 2_000_000,
+  };
+  const ack = vi.fn();
+  const batch = stageIncomingShareBatch([photo], ack, 'cold-image')!;
+  selectIncomingShareDestination(batch.id, 'chosen');
+
+  act(() => root.render(<Composer />));
+  expect(ack).not.toHaveBeenCalled();
+  expect(enqueueUploads).not.toHaveBeenCalled();
+
+  await act(async () => {
+    resolvePref('1');
+    await Promise.resolve();
+  });
+  expect(ack).toHaveBeenCalledOnce();
+  expect(enqueueUploads).toHaveBeenCalledWith(
+    [expect.objectContaining({ name: 'shot.png', skipPreprocess: true })],
+    expect.anything(),
+  );
+});
+
+it('still consumes an image share with default compression when original-image storage read fails', async () => {
+  resetSendOriginalImagesPreferenceForTests();
+  let rejectPref!: (err: Error) => void;
+  h.asyncStorageGetItem.mockReturnValueOnce(new Promise((_resolve, reject) => { rejectPref = reject; }));
+  const photo: ResolvedSharePayload = {
+    value: 'file:///share/shot.png',
+    shareType: 'image',
+    contentUri: 'file:///share/shot.png',
+    contentType: 'image',
+    contentMimeType: 'image/png',
+    originalName: 'shot.png',
+    contentSize: 2_000_000,
+  };
+  const ack = vi.fn();
+  const batch = stageIncomingShareBatch([photo], ack, 'cold-image-err')!;
+  selectIncomingShareDestination(batch.id, 'chosen');
+
+  act(() => root.render(<Composer />));
+  expect(ack).not.toHaveBeenCalled();
+
+  await act(async () => {
+    rejectPref(new Error('storage offline'));
+    await Promise.resolve();
+  });
+  expect(ack).toHaveBeenCalledOnce();
+  expect(enqueueUploads).toHaveBeenCalledWith(
+    [expect.not.objectContaining({ skipPreprocess: true })],
+    expect.anything(),
+  );
 });

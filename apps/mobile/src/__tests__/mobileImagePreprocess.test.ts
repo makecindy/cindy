@@ -6,9 +6,11 @@ import {
   MOBILE_IMAGE_UPLOAD_MAX_LONG_EDGE,
   MOBILE_IMAGE_UPLOAD_SKIP_BYTES,
   detectPngAlphaFromBytes,
+  detectPngHeaderFromBytes,
   planMobileImageUploadPreprocess,
   preprocessMobileImageForUpload,
   probePngHasAlpha,
+  probePngHeader,
   renameForMobileImagePreprocess,
 } from '@/session/mobileImagePreprocess';
 
@@ -372,5 +374,65 @@ describe('detectPngAlphaFromBytes & probePngHasAlpha', () => {
     await expect(probePngHasAlpha('file:///photos/unreadable.png', {
       openFile: () => { throw new Error('EACCES'); },
     })).resolves.toBeNull();
+  });
+
+  it('含 acTL 的动态 PNG(APNG)在前缀探测与大块寻址探测两条路径均识别为动画并跳过重编码', async () => {
+    const rgbApng = buildTestPng(2, [{ type: 'acTL', length: 8 }, { type: 'fcTL', length: 26 }, { type: 'IDAT', length: 4 }]);
+    const rgbaApng = buildTestPng(6, [{ type: 'acTL', length: 8 }, { type: 'IDAT', length: 4 }]);
+    const trnsThenApng = buildTestPng(2, [{ type: 'tRNS', length: 6 }, { type: 'acTL', length: 8 }, { type: 'IDAT', length: 4 }]);
+    expect(detectPngHeaderFromBytes(rgbApng)).toEqual({ animated: true, hasAlpha: null });
+    expect(detectPngHeaderFromBytes(rgbaApng)).toEqual({ animated: true, hasAlpha: null });
+    expect(detectPngHeaderFromBytes(trnsThenApng)).toEqual({ animated: true, hasAlpha: null });
+
+    const iccApng = buildTestPng(2, [{ type: 'iCCP', length: 8192 }, { type: 'acTL', length: 8 }, { type: 'IDAT', length: 4 }]);
+    const close = vi.fn();
+    let offset = 0;
+    const seekHandle = {
+      get offset() { return offset; },
+      set offset(next: number | null) { offset = next ?? 0; },
+      readBytes: vi.fn(async (length: number) => iccApng.slice(offset, offset + length)),
+      close,
+    };
+    await expect(probePngHeader('file:///photos/icc-apng.png', { openFile: () => seekHandle })).resolves.toEqual({
+      animated: true,
+      hasAlpha: null,
+    });
+    expect(close).toHaveBeenCalledOnce();
+
+    const run = vi.fn();
+    const out = await preprocessMobileImageForUpload({
+      uri: 'file:///photos/anim.png',
+      name: 'anim.png',
+      mimeType: 'image/png',
+      size: 2_500_000,
+      width: 1200,
+      height: 1200,
+    }, {
+      probePngHeader: async () => detectPngHeaderFromBytes(rgbApng),
+      run,
+      statSize: vi.fn(),
+    });
+    expect(run).not.toHaveBeenCalled();
+    expect(out).toEqual({
+      uri: 'file:///photos/anim.png',
+      name: 'anim.png',
+      mimeType: 'image/png',
+      size: 2_500_000,
+    });
+
+    const oversizedOut = await preprocessMobileImageForUpload({
+      uri: 'file:///photos/anim-big.png',
+      name: 'anim-big.png',
+      mimeType: 'image/png',
+      size: 3_000_000,
+      width: 3000,
+      height: 2000,
+    }, {
+      probePngHeader: async () => detectPngHeaderFromBytes(rgbaApng),
+      run,
+      statSize: vi.fn(),
+    });
+    expect(run).not.toHaveBeenCalled();
+    expect(oversizedOut.uri).toBe('file:///photos/anim-big.png');
   });
 });

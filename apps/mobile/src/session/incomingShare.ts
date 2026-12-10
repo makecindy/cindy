@@ -693,6 +693,21 @@ function replaceImageExtension(name: string): string {
   return ext ? `${name.slice(0, -ext.length)}.jpg` : `${name}.jpg`;
 }
 
+export function hasIncomingShareImagePayload(payloads: readonly ResolvedSharePayload[]): boolean {
+  for (const payload of payloads) {
+    if (!isFilePayload(payload)) continue;
+    const uri = payload.contentUri?.trim()
+      || (payload.shareType === 'file' || payload.shareType === 'image'
+        ? payload.value.trim()
+        : '');
+    if (!uri || !uri.startsWith('file://')) continue;
+    if (payload.contentType === 'image' || payload.shareType === 'image') return true;
+    const name = payload.originalName?.trim() || basenameFromUri(uri);
+    if (name && categorizeMobileAttachment(name) === 'image') return true;
+  }
+  return false;
+}
+
 export function selectIncomingShareUploadCandidates(
   payloads: readonly ResolvedSharePayload[],
   options?: { original?: boolean },

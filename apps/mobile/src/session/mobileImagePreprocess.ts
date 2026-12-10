@@ -50,9 +50,15 @@ const PNG_FALLBACK_PREFIX_BYTES = 65536;
 const PNG_MAX_HEADER_CHUNKS = 64;
 const PNG_MAX_HEADER_SCAN_BYTES = 2 * 1024 * 1024;
 const CHUNK_IHDR = 0x49484452;
+const CHUNK_ACTL = 0x6163544c;
 const CHUNK_TRNS = 0x74524e53;
 const CHUNK_IDAT = 0x49444154;
 const CHUNK_IEND = 0x49454e44;
+
+export interface MobilePngHeaderInfo {
+  animated: boolean;
+  hasAlpha: boolean | null;
+}
 
 export interface MobilePngAlphaProbeHandle {
   offset: number | null;
@@ -66,10 +72,10 @@ export interface MobilePngAlphaProbeDeps {
 }
 
 type PngPrefixInspection =
-  | { status: 'alpha' }
-  | { status: 'opaque' }
+  | { status: 'animated' }
+  | { status: 'static'; hasAlpha: boolean | null }
   | { status: 'invalid' }
-  | { status: 'continue'; nextOffset: number; chunksScanned: number };
+  | { status: 'continue'; nextOffset: number; chunksScanned: number; hasAlpha: boolean | null };
 
 function readUint32BE(bytes: Uint8Array, offset: number): number {
   return (
@@ -90,16 +96,20 @@ function inspectPngPrefix(bytes: Uint8Array): PngPrefixInspection {
   if (readUint32BE(bytes, PNG_IHDR_OFFSET + 4) !== CHUNK_IHDR) return { status: 'invalid' };
 
   const colorType = bytes[PNG_COLOR_TYPE_OFFSET];
-  if (colorType === 4 || colorType === 6) return { status: 'alpha' };
-  if (colorType !== 0 && colorType !== 2) return { status: 'invalid' };
+  let hasAlpha: boolean | null = colorType === 4 || colorType === 6
+    ? true
+    : colorType === 0 || colorType === 2
+      ? false
+      : null;
 
   let offset = PNG_FIRST_CHUNK_AFTER_IHDR;
   let chunksScanned = 0;
   while (offset + 8 <= bytes.byteLength && chunksScanned < PNG_MAX_HEADER_CHUNKS) {
     const length = readUint32BE(bytes, offset);
     const type = readUint32BE(bytes, offset + 4);
-    if (type === CHUNK_TRNS) return { status: 'alpha' };
-    if (type === CHUNK_IDAT || type === CHUNK_IEND) return { status: 'opaque' };
+    if (type === CHUNK_ACTL) return { status: 'animated' };
+    if (type === CHUNK_TRNS) hasAlpha = true;
+    if (type === CHUNK_IDAT || type === CHUNK_IEND) return { status: 'static', hasAlpha };
     if (length > PNG_MAX_CHUNK_LENGTH) return { status: 'invalid' };
     const nextOffset = offset + 12 + length;
     if (nextOffset <= offset || nextOffset > PNG_MAX_HEADER_SCAN_BYTES) return { status: 'invalid' };
@@ -109,20 +119,26 @@ function inspectPngPrefix(bytes: Uint8Array): PngPrefixInspection {
   if (chunksScanned >= PNG_MAX_HEADER_CHUNKS || offset > PNG_MAX_HEADER_SCAN_BYTES) {
     return { status: 'invalid' };
   }
-  return { status: 'continue', nextOffset: offset, chunksScanned };
+  return { status: 'continue', nextOffset: offset, chunksScanned, hasAlpha };
 }
 
-export function detectPngAlphaFromBytes(bytes: Uint8Array): boolean | null {
+export function detectPngHeaderFromBytes(bytes: Uint8Array): MobilePngHeaderInfo | null {
   const result = inspectPngPrefix(bytes);
-  if (result.status === 'alpha') return true;
-  if (result.status === 'opaque') return false;
+  if (result.status === 'animated') return { animated: true, hasAlpha: null };
+  if (result.status === 'static') return { animated: false, hasAlpha: result.hasAlpha };
   return null;
 }
 
-export async function probePngHasAlpha(
+export function detectPngAlphaFromBytes(bytes: Uint8Array): boolean | null {
+  const header = detectPngHeaderFromBytes(bytes);
+  if (!header || header.animated) return null;
+  return header.hasAlpha;
+}
+
+export async function probePngHeader(
   uri: string,
   deps: MobilePngAlphaProbeDeps = {},
-): Promise<boolean | null> {
+): Promise<MobilePngHeaderInfo | null> {
   try {
     if (!deps.readPrefixBytes && (deps.openFile || uri.startsWith('file://'))) {
       const handle = deps.openFile
@@ -132,20 +148,22 @@ export async function probePngHasAlpha(
         handle.offset = 0;
         const prefix = await handle.readBytes(PNG_HEADER_INITIAL_BYTES);
         const inspected = inspectPngPrefix(prefix);
-        if (inspected.status === 'alpha') return true;
-        if (inspected.status === 'opaque') return false;
+        if (inspected.status === 'animated') return { animated: true, hasAlpha: null };
+        if (inspected.status === 'static') return { animated: false, hasAlpha: inspected.hasAlpha };
         if (inspected.status === 'invalid') return null;
 
         let offset = inspected.nextOffset;
         let chunksScanned = inspected.chunksScanned;
+        let hasAlpha = inspected.hasAlpha;
         while (chunksScanned < PNG_MAX_HEADER_CHUNKS && offset <= PNG_MAX_HEADER_SCAN_BYTES) {
           handle.offset = offset;
           const header = await handle.readBytes(8);
           if (header.byteLength < 8) return null;
           const length = readUint32BE(header, 0);
           const type = readUint32BE(header, 4);
-          if (type === CHUNK_TRNS) return true;
-          if (type === CHUNK_IDAT || type === CHUNK_IEND) return false;
+          if (type === CHUNK_ACTL) return { animated: true, hasAlpha: null };
+          if (type === CHUNK_TRNS) hasAlpha = true;
+          if (type === CHUNK_IDAT || type === CHUNK_IEND) return { animated: false, hasAlpha };
           if (length > PNG_MAX_CHUNK_LENGTH) return null;
           const nextOffset = offset + 12 + length;
           if (nextOffset <= offset || nextOffset > PNG_MAX_HEADER_SCAN_BYTES) return null;
@@ -163,10 +181,19 @@ export async function probePngHasAlpha(
     const bytes = deps.readPrefixBytes
       ? await deps.readPrefixBytes(uri, PNG_FALLBACK_PREFIX_BYTES)
       : await readPngPrefixBase64Native(uri, PNG_FALLBACK_PREFIX_BYTES);
-    return detectPngAlphaFromBytes(bytes);
+    return detectPngHeaderFromBytes(bytes);
   } catch {
     return null;
   }
+}
+
+export async function probePngHasAlpha(
+  uri: string,
+  deps: MobilePngAlphaProbeDeps = {},
+): Promise<boolean | null> {
+  const header = await probePngHeader(uri, deps);
+  if (!header || header.animated) return null;
+  return header.hasAlpha;
 }
 
 export function planMobileImageLongEdgeResize(
@@ -183,10 +210,12 @@ export function planMobileImageLongEdgeResize(
 export function planMobileImageUploadPreprocess(
   input: Pick<MobileImagePreprocessInput, 'mimeType' | 'size' | 'width' | 'height'> & {
     pngHasAlpha?: boolean | null;
+    pngAnimated?: boolean;
   },
 ): MobileImagePreprocessPlan | null {
   const mime = (input.mimeType ?? '').trim().toLowerCase();
   if (mime === 'image/gif') return null;
+  if (mime === 'image/png' && input.pngAnimated === true) return null;
   if (input.size > MOBILE_IMAGE_PREPROCESS_MAX_BYTES) return null;
 
   const resize = planMobileImageLongEdgeResize(input.width, input.height);
@@ -234,6 +263,7 @@ export type MobileImageManipulateRunner = (
 export interface MobileImagePreprocessDeps {
   run?: MobileImageManipulateRunner;
   statSize?: (uri: string) => Promise<number>;
+  probePngHeader?: (uri: string) => Promise<MobilePngHeaderInfo | null>;
   probePngHasAlpha?: (uri: string) => Promise<boolean | null>;
 }
 
@@ -254,10 +284,18 @@ export async function preprocessMobileImageForUpload(
       input.size > MOBILE_IMAGE_UPLOAD_SKIP_BYTES
       || planMobileImageLongEdgeResize(input.width, input.height) !== null
     );
-  const pngHasAlpha = shouldProbePng
-    ? await (deps.probePngHasAlpha ?? probePngHasAlpha)(input.uri)
+  const pngHeader = shouldProbePng
+    ? deps.probePngHeader
+      ? await deps.probePngHeader(input.uri)
+      : deps.probePngHasAlpha
+        ? { animated: false, hasAlpha: await deps.probePngHasAlpha(input.uri) }
+        : await probePngHeader(input.uri)
     : undefined;
-  const plan = planMobileImageUploadPreprocess({ ...input, pngHasAlpha });
+  const plan = planMobileImageUploadPreprocess({
+    ...input,
+    pngHasAlpha: pngHeader?.hasAlpha,
+    pngAnimated: pngHeader?.animated,
+  });
   if (!plan) return original;
   let generatedUri: string | undefined;
   try {
