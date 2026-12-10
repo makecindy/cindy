@@ -25,6 +25,11 @@ import { gitExec, GitExecError } from './gitExec';
 import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
 import { runWithLowPriorityGit } from './gitPriority';
 import {
+  CONSECUTIVE_STATUS_TIMEOUT_LIMIT,
+  createConsecutiveTimeoutBreaker,
+  type ConsecutiveTimeoutBreaker,
+} from './gitProbeBreaker';
+import {
   hasLiveSessionReference,
   loadLiveSessionPathKeys,
   type LiveSessionPathKeys,
@@ -70,7 +75,11 @@ const AUTO_CLEANUP_REPO_CONCURRENCY = 1;
 const AUTO_CLEANUP_MAX_CONCURRENT_GIT = 2;
 const MAX_OVERVIEW_REPOS = 24;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
-const GIT_READ_OPTS = { timeoutMs: 5_000, extraEnv: { LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0' } };
+const GIT_READ_OPTS = {
+  timeoutMs: 5_000,
+  disableFsMonitor: true,
+  extraEnv: { LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0' },
+};
 const GIT_LISTING_READ_OPTS = { ...GIT_READ_OPTS, maxBuffer: GIT_LISTING_MAX_BUFFER };
 const LOCKED_REMOVAL_ERRNO_CODES = new Set(['EBUSY', 'EPERM', 'EACCES', 'ENOTEMPTY']);
 const LOCKED_REMOVAL_STDERR_PATTERN =
@@ -618,8 +627,9 @@ async function readCleanupDirtyFiles(
   checkActiveGitOp: (worktreePath: string) => Promise<boolean>,
   managed: boolean,
   protectUninspectable = false,
+  timeoutBreaker?: ConsecutiveTimeoutBreaker,
 ): Promise<number | null> {
-  try {
+  const inspect = async (): Promise<number> => {
     const statusRes = await exec(
       ['status', '--porcelain=v1', '-z', '--untracked-files=normal', '--ignore-submodules=none'],
       worktreePath,
@@ -632,6 +642,12 @@ async function readCleanupDirtyFiles(
       ...GIT_LISTING_READ_OPTS, repairSafeDirectory: false,
     }, exec)) return 1;
     return 0;
+  };
+  try {
+    if (!timeoutBreaker) return await inspect();
+    const outcome = await timeoutBreaker.run(inspect);
+    if (outcome.skipped) return protectUninspectable ? null : 1;
+    return outcome.value;
   } catch {
     return protectUninspectable ? null : 1;
   }
@@ -882,6 +898,10 @@ async function inspectCleanupCandidates(
     defaultRefPromise ??= resolveFallbackDefaultRef(exec, physicalRepo, deps?.readDefaultRef);
     return defaultRefPromise;
   };
+  const dirtyProbeBreaker =
+    targetKey === undefined
+      ? createConsecutiveTimeoutBreaker(CONSECUTIVE_STATUS_TIMEOUT_LIMIT)
+      : undefined;
 
   const items = await mapBounded(deduped, probeConcurrency, async (entry): Promise<WorktreeCleanupCandidate> => {
     let dirExists = false;
@@ -988,11 +1008,21 @@ async function inspectCleanupCandidates(
       if (statIdleDays < autoCleanupMinIdleDays) {
         return buildCandidate({ category: 'caution', sizeEst: null, idleDays: statIdleDays });
       }
+      if (dirtyProbeBreaker?.trySkip()) {
+        return buildCandidate({ category: 'caution', sizeEst: null, dirtyFiles: 1 });
+      }
       const idleDays = await computeIdleDays(entry.physical, exec, nowMs, statMtimeMs);
       if (idleDays < autoCleanupMinIdleDays) {
         return buildCandidate({ category: 'caution', sizeEst: null, idleDays });
       }
-      const dirtyFiles = await readCleanupDirtyFiles(entry.physical, exec, checkActiveGitOp, managed);
+      const dirtyFiles = await readCleanupDirtyFiles(
+        entry.physical,
+        exec,
+        checkActiveGitOp,
+        managed,
+        false,
+        dirtyProbeBreaker,
+      );
       if (dirtyFiles === null || dirtyFiles > 0) {
         return buildCandidate({ category: 'caution', sizeEst: null, dirtyFiles: dirtyFiles ?? 0, idleDays });
       }
@@ -1016,7 +1046,14 @@ async function inspectCleanupCandidates(
     let merged = false;
     let unpushedCommits = 0;
     if (dirExists && !missingGitLink) {
-      const inspectedDirtyFiles = await readCleanupDirtyFiles(entry.physical, exec, checkActiveGitOp, managed, deps?.protectUninspectable);
+      const inspectedDirtyFiles = await readCleanupDirtyFiles(
+        entry.physical,
+        exec,
+        checkActiveGitOp,
+        managed,
+        deps?.protectUninspectable,
+        dirtyProbeBreaker,
+      );
       if (inspectedDirtyFiles === null) {
         const sizeEst = targetKey !== undefined || skipAllDiskSize || skipProtectedDiskSize
           ? null : await estimateDisk(entry.physical);
@@ -1076,6 +1113,13 @@ async function inspectCleanupCandidates(
       idleDays,
     });
   });
+
+  if (dirtyProbeBreaker && dirtyProbeBreaker.skippedCount > 0) {
+    log.info('idle worktree status probe circuit tripped for scan; failing closed for remaining entries', {
+      timeoutCount: dirtyProbeBreaker.timeoutCount,
+      skippedCount: dirtyProbeBreaker.skippedCount,
+    });
+  }
 
   const order: Record<WorktreeCleanupCandidate['category'], number> = {
     safe: 0,

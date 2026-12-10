@@ -41,6 +41,7 @@ export type DbTxName =
   | 'toolResults.compactSession'
   | 'session.agentSwitchFallback'
   | 'context.rebuild'
+  | 'goal.edit'
   | 'message.insert'
   | 'message.updateContent'
   | 'reviewStart.receipt'
@@ -1282,6 +1283,7 @@ export type DbTxArgsByName = {
   'toolResults.compactSession': CompactSessionToolResultsArgs;
   'session.agentSwitchFallback': SessionAgentSwitchFallbackArgs;
   'context.rebuild': ContextRebuildArgs;
+  'goal.edit': import('../../worker/opHandlers/goalEditTx.js').GoalEditArgs;
   'message.insert': MessageInsertArgs;
   'message.updateContent': MessageUpdateContentArgs;
   'reviewStart.receipt': ReviewStartTransaction;
@@ -1402,6 +1404,7 @@ export type DbTxResultByName = {
   'toolResults.compactSession': CompactSessionToolResultsResult;
   'session.agentSwitchFallback': undefined;
   'context.rebuild': undefined;
+  'goal.edit': import('../../../goal-host/goalEditCore.js').CommittedGoalEdit;
   'message.insert': { changes: number };
   'message.updateContent': { changes: number };
   'reviewStart.receipt': ReviewStartReceipt | null;

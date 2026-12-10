@@ -379,6 +379,7 @@ const EXTENDED_INVOKE_CHANNELS: readonly string[] = [
   'desktop-cmd:run',
   'worktree:detect-cwd',
   'worktree:list-branches',
+  'worktree:list-sparse-profiles',
   'worktree:checkout',
   'worktree:branch-sync-status',
   'worktree:sync-branch',
