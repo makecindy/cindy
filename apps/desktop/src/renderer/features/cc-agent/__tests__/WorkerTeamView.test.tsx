@@ -544,6 +544,40 @@ describe('team favorites', () => {
     expect(tasksSubmitted(submit)).toEqual([['second', 'Check the patch.']]);
   });
 
+  it.each(['navigation', 'footer'])('keeps the parked setup and its task when removing the active favorite from the %s', async (location) => {
+    setUpFavoriteStorage();
+    await makeFavorite('Release review', undefined, { role: 'tester' });
+    const { submit } = openFavorites();
+    const nav = screen.getByRole('navigation');
+    const canvas = within(screen.getByTestId('worker-team-canvas'));
+    fireEvent.click(canvas.getAllByRole('button', { name: 'orca.teamView.removeMember' })[0]);
+    await act(async () => fireEvent.click(within(nav).getByRole('button', { name: 'Release review' })));
+
+    const container = location === 'navigation' ? nav : screen.getByRole('dialog').querySelector('footer')!;
+    await act(async () => fireEvent.click(within(container).getByRole('button', { name: 'orca.teamView.favorites.removeNamed' })));
+    expect(listOrcaTeamFavorites(ownerId)).toEqual([]);
+    expect(canvas.getByRole('button', { name: 'orca.createWorker.templates.tester.name' })).not.toBeNull();
+    const parked = within(nav).getByRole('button', { name: 'orca.teamView.favorites.new' });
+    expect(parked.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(parked);
+    fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.start 1' }));
+    expect(tasksSubmitted(submit)).toEqual([['second', 'Check the patch.']]);
+  });
+
+  it('keeps the current team editable after removing a favorite with no parked setup', async () => {
+    setUpFavoriteStorage();
+    await makeFavorite('Release review', undefined, { role: 'tester' });
+    const { submit } = openFavorites();
+    const nav = within(screen.getByRole('navigation'));
+    await act(async () => fireEvent.click(nav.getByRole('button', { name: 'Release review' })));
+    await act(async () => fireEvent.click(nav.getByRole('button', { name: 'orca.teamView.favorites.removeNamed' })));
+
+    expect(listOrcaTeamFavorites(ownerId)).toEqual([]);
+    expect(nav.getByRole('button', { name: 'orca.teamView.favorites.new' }).getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.start 1' }));
+    expect(submit.mock.calls[0][0].map(({ values }) => values.selectedRole)).toEqual(['tester']);
+  });
+
   it.each([
     { branch: 'release', valid: true },
     { branch: 'gone', valid: false },

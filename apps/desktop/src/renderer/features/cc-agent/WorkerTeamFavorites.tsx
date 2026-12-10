@@ -95,13 +95,13 @@ export function useWorkerTeamFavorites({
     };
   }, [scope, owner.dataOwnerId]);
 
-  const matched = !scope ? undefined : selection?.signature === signature
-    ? entries.find(({ id }) => id === selection.favoriteId)
+  const matchesSelection = selection?.signature === signature;
+  const matched = !scope ? undefined : matchesSelection
+    ? entries.find(({ id }) => id === selection?.favoriteId)
     : entries.find(({ members: saved }) => teamSignature(saved.map((item, index) => ({
       id: String(index), values: restoreWorkerTeamFavoriteMember(item),
     }))) === signature);
-  const matchesTemplate = selection?.favoriteId === null && selection.signature === signature;
-  const changed = !!scope && baseline?.scope === scope && members.length > 0 && !matched && !matchesTemplate
+  const changed = !!scope && baseline?.scope === scope && members.length > 0 && !matched && !matchesSelection
     && (scratch?.editing === true || signature !== baseline.signature);
 
   useEffect(() => {
@@ -111,10 +111,10 @@ export function useWorkerTeamFavorites({
         ? previous : { members, editing: true });
     } else {
       setScratch((previous) => previous?.editing
-        ? matched || matchesTemplate ? undefined : { ...previous, editing: false }
+        ? matched || matchesSelection ? undefined : { ...previous, editing: false }
         : previous);
     }
-  }, [scope, changed, members, matched, matchesTemplate]);
+  }, [scope, changed, members, matched, matchesSelection]);
 
   const isCurrent = () => scope !== null && latest.current.scope === scope && isDataOwnerGenerationCurrent(owner);
 
@@ -243,8 +243,12 @@ export function useWorkerTeamFavorites({
         return false;
       }
       if (name === undefined && matched?.id === id) {
-        setSelection(undefined);
-        setScratch({ members: latest.current.members, editing: true });
+        if (scratch && !scratch.editing) {
+          setSelection({ favoriteId: null, signature });
+        } else {
+          setSelection(undefined);
+          setScratch({ members: latest.current.members, editing: true });
+        }
       }
       return true;
     } finally {
