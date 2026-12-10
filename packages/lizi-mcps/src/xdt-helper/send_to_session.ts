@@ -85,6 +85,7 @@ export type SendToSessionCallback = (params: {
     | "HOST_NOT_READY"
     | "TASK_MOVED"
     | "TASK_MOVING"
+    | "PERMISSION_DENIED"
   > & { recoverySessionId?: string; movedTo?: TaskMovedReceipt } & ReplyAccessReceipt
 >;
 
@@ -194,6 +195,7 @@ const describeSendToSession = (supportsRemote: boolean, supportsShared: boolean)
     "- 目标在另一台电脑:target_session_id 传 deviceId::sessionId(history 类目 list_sessions 用 device 参数查到的 id 就是这个形式),消息经远程控制通道发给那台电脑上的既有任务,对方显示来自本任务。要求对方电脑在线并已开启远程控制。",
   ] : []),
   "- 不传 target_session_id → create:新建任务并发送首条消息，可用 title 指定简短标题。本机 Agent / model / effort / Fast 缺省继承当前任务；device 指向另一台电脑时采用那台电脑的新任务默认。返回 wake_kind=created、target_session_id、sessionUrl（可直接引用给用户）、project_path、实际 working_dir，以及 provider_device_id(模型实际由哪台电脑提供；local = 任务所在电脑自己)；后续消息用返回的 id。",
+  "【派活写清回传】新建任务派活时，在 message 里写清要不要结果、什么时候回来、结果交给谁（本任务、另一个任务或 IM 聊天）；拿不准时写「做完或需要你决定时再回来，不用汇报进度」。派出任务的状态用 history/list_dispatched_tasks 查看，不必让它定时汇报。",
   "【任务链接】本机与跨电脑投递/新建成功时回执附带 sessionUrl（含所属电脑，支持桌面与手机打开）；回复用户提及该任务时直接写成 [任务标题](sessionUrl)，不要只贴裸 target_session_id。",
   "【静默投递(silent)】传 silent=true 可把目标任务的这一轮预设为静默：静默完成后不发完成通知/不响铃/不亮未读绿点/不顶置列表，且不因本条静默消息放进收件箱「待处理」（新建静默任务完成后若无人介入且无未提交 worktree 改动会自动归档进「已处理」；已稍后处理的任务不会被打断）。目标轮内若发现需要用户关注，可调用 control/notify_current_turn 恢复提醒；失败或需要用户交互时仍照常提醒。共享任务暂不支持 silent=true。",
   "【项目】本机省略 project_path 时继承来源任务的项目。远程创建不继承来源电脑的路径；省略项目时按目标 working_dir 匹配已有项目，否则创建不绑项目的任务。list_projects(device) 查询目标电脑项目。来源本来不绑项目时：working_dir 在某个已登记且可见的项目里，就归到最近的那个项目（回执 project_note 会说明）；否则新任务也不绑项目。无法可靠确定来源归属时明确失败。也可显式复用 get_current_session_id.project_path；跨项目用 control/list_projects 选择已有项目。传 project_path:null 明确创建不绑项目的任务。临时目录、仓库子目录、worktree 都不会变成新项目。确需新增或恢复项目时，单独调用 create_project。",

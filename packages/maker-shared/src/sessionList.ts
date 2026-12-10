@@ -23,6 +23,7 @@ export function compareSessionListStrings(left: string, right: string): number {
 }
 
 export interface RemoteSessionListSessionLike extends SessionInterruptionState {
+  archivedSchedule?: { id: string; name: string } | null;
   pluginSession?: import('./mcpApps.js').PluginSessionSource;
   pluginPageActivityPhase?: RemoteSessionLiveActivityPhase | 'idle';
   snoozedUntil?: string | null;
@@ -820,7 +821,7 @@ function projectTitle(workingDir: string): string {
 
 const SCHEDULE_PREFIX = '[Schedule] ';
 
-function isAutomationGeneratedSession(session: RemoteSession): boolean {
+export function isAutomationGeneratedSession(session: Pick<RemoteSession, 'source' | 'title'>): boolean {
   return session.source === 'scheduler'
     || (typeof session.title === 'string' && session.title.startsWith(SCHEDULE_PREFIX));
 }
@@ -843,9 +844,10 @@ function automationDisplayTitle(session: RemoteSession): string {
 function fallbackScheduleInfo(session: RemoteSession): RemoteSessionScheduleInfo | null {
   if (!isAutomationGeneratedSession(session)) return null;
   const title = automationDisplayTitle(session) || '自动化';
+  const archivedSchedule = session.status === 'archived' ? session.archivedSchedule : undefined;
   return {
-    scheduleId: '',
-    scheduleName: title,
+    scheduleId: archivedSchedule?.id ?? '',
+    scheduleName: archivedSchedule?.name ?? title,
     allSchedulesStopped: false,
     unreadRunIds: [],
     unreadCount: 0,

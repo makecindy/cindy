@@ -1,4 +1,4 @@
-import { isPluginGroupProviderId } from '../../shared/pluginGroupIdentity.js';
+import { isPluginGroupProviderId, isPluginGroupSwitchMemberKey } from '../../shared/pluginGroupIdentity.js';
 import { DEFAULT_ROUTE_STRATEGY, knownRouteStrategy } from '../../shared/routeStrategy.js';
 import type { ProviderView } from '@cindy/model-providers';
 import { getProviderRouteCredentialRevision, isProviderRouteMutationInProgress } from '../maker-host/provider-route.js';
@@ -119,7 +119,7 @@ export function parseProviderGroupCommand(raw: unknown): ProviderGroupCommand {
       if (typeof value.enabled !== 'boolean') throwIpcError('INVALID_PARAMS', 'enabled must be boolean');
       return { action: 'rebalance-preference', sessionId, enabled: value.enabled };
     }
-    if (typeof value.memberKey !== 'string' || !MEMBER_KEY_PATTERN.test(value.memberKey) || typeof value.remember !== 'boolean') {
+    if (typeof value.memberKey !== 'string' || (!MEMBER_KEY_PATTERN.test(value.memberKey) && !(value.remember === false && value.clientId === undefined && isPluginGroupSwitchMemberKey(value.memberKey))) || typeof value.remember !== 'boolean') {
       throwIpcError('INVALID_PARAMS', 'memberKey and remember required');
     }
     if (value.clientId !== undefined && (typeof value.clientId !== 'string' || !SESSION_ID_PATTERN.test(value.clientId))) {

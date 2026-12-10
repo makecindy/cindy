@@ -342,6 +342,53 @@ describe('feishu outbound lane routing', () => {
     expect(larkMocks.create).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])('blocks proactive topic delivery after revocation during anchor lookup (plain=%s)', async (plain) => {
+    let revoked = false;
+    larkMocks.list.mockImplementationOnce(async () => {
+      revoked = true;
+      return { code: 0, data: { items: [{ message_id: 'om_saved', thread_id: 'omt_t1', chat_id: 'oc_group1' }] } };
+    });
+    await expect(outbound.sendProactiveText('g/oc_group1/omt_t1', 'message', {
+      plain,
+      assertCurrent: () => { if (revoked) throw new Error('CALLER_CHANGED'); },
+    })).rejects.toThrow(/before message POST/);
+    expect(larkMocks.list).toHaveBeenCalledOnce();
+    expect(larkMocks.create).not.toHaveBeenCalled();
+    expect(larkMocks.reply).not.toHaveBeenCalled();
+  });
+
+  it.each(['direct', 'group', 'topic', 'reply'] as const)('sends the same Markdown v2 table to %s', async (destination) => {
+    const table = '| Name | Value |\n| --- | --- |\n| A | 1 |';
+    const lane = destination === 'direct' ? 'ou_owner' : destination === 'topic' ? 'g/oc_group1/omt_t1' : 'g/oc_group1';
+    const inTopic = destination === 'topic';
+    const explicitReply = destination === 'reply';
+    if (inTopic) {
+      larkMocks.list.mockResolvedValueOnce({ code: 0, data: { items: [
+        { message_id: 'om_saved', thread_id: 'omt_t1', chat_id: 'oc_group1' },
+      ] } });
+    }
+    const assertCurrent = vi.fn();
+    await outbound.sendProactiveText(lane, table, {
+      plain: false,
+      ...(explicitReply ? { replyToMessageId: 'om_saved' } : {}),
+      assertCurrent,
+    });
+    const posted = inTopic || explicitReply ? larkMocks.reply : larkMocks.create;
+    expect(posted).toHaveBeenCalledOnce();
+    const request = posted.mock.calls[0]![0] as { data: { msg_type: string; content: string } };
+    expect(request.data.msg_type).toBe('interactive');
+    expect(JSON.parse(request.data.content)).toMatchObject({
+      schema: '2.0', body: { elements: [{ tag: 'markdown', content: table }] },
+    });
+    expect(assertCurrent).toHaveBeenCalledTimes(2);
+    if (inTopic || explicitReply) {
+      expect(posted).toHaveBeenCalledWith(expect.objectContaining({ path: { message_id: 'om_saved' } }));
+      expect(larkMocks.create).not.toHaveBeenCalled();
+    } else {
+      expect(larkMocks.reply).not.toHaveBeenCalled();
+    }
+  });
+
   it('keeps a newer inbound anchor when history lookup finishes', async () => {
     larkMocks.list.mockImplementationOnce(async () => {
       outbound.pushReplyAnchor('g/oc_group1/omt_t1', 'om_live');

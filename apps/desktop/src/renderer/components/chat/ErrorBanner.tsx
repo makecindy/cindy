@@ -79,6 +79,8 @@ import { isPiImageInputUnsupportedError } from '../../../shared/inputError';
 import type { ToolLoopErrorDetails } from '@cindy/maker-core';
 import type { ErrorDiagnosisSource } from '@/lib/errorDiagnosisPrompt';
 
+export interface ErrorRecoverySwitchOffer { label: string; onSwitch: () => Promise<boolean> }
+
 interface ErrorBannerProps {
   onReselectFailedModel?: () => void;
   onChooseComputer?: () => void;
@@ -92,6 +94,7 @@ interface ErrorBannerProps {
   getRecoveryClientId?: () => string | null;
   queuedSendRecovery?: boolean;
   inputNotDispatched?: boolean;
+  failedLocalCodexProviderId?: string;
   onContinueAfterError?: () => Promise<void>;
   onCancel?: () => void;
   dismissOnEscape?: boolean;
@@ -99,7 +102,8 @@ interface ErrorBannerProps {
   usageLimitWait?: { resumeAt: number } | null;
   networkRecoveryWait?: { expiresAt: number; reason?: 'network' | 'remote-device' } | null;
   onCancelUsageLimitWait?: () => void;
-  modelGroupSwitch?: { label: string; onSwitch: () => Promise<boolean> } | null;
+  modelGroupSwitch?: ErrorRecoverySwitchOffer | null;
+  providerGroupSwitch?: ErrorRecoverySwitchOffer | null;
   usageLimitRecovery?: UsageLimitRecoveryHint | null;
   agentKind?: 'cc' | 'codex' | 'pi' | 'acp';
   agentDeviceId?: string | null;
@@ -155,6 +159,7 @@ export function ErrorBanner({
   getRecoveryClientId,
   queuedSendRecovery,
   inputNotDispatched = false,
+  failedLocalCodexProviderId,
   onContinueAfterError,
   onCancel,
   dismissOnEscape = false,
@@ -164,6 +169,7 @@ export function ErrorBanner({
   onCancelUsageLimitWait,
   usageLimitRecovery,
   modelGroupSwitch,
+  providerGroupSwitch,
   agentKind,
   remoteHostId,
   agentDeviceId,
@@ -306,6 +312,11 @@ export function ErrorBanner({
     /\bcodex not authenticated: user_disconnected\b/.test(error);
   const canReloginLocalCodex =
     isLocalAuthSession && (isCodexSharedAuthLinkUnavailable || isDefaultCodexDisconnected);
+  const codexStartupAuthBlocked = agentKind === 'codex' && inputNotDispatched && !isRecoverable
+    && error === 'LAZY_CREATE_FAILED: codex not authenticated: no_oauth';
+  const localStartupAuthProvider = codexStartupAuthBlocked && isLocalAuthSession
+    && failedLocalCodexProviderId === normalizedProviderId && normalizedProviderId === authProviderId && hasExplicitOpenAiProvider
+    ? normalizedProviderId : null;
   const isOpenAiAuthFailure = isOpenAiConnectionExpired || isCodexLocalOAuthAuthMissing;
   const {
     state: openAiAuthState,
@@ -466,19 +477,22 @@ export function ErrorBanner({
       setRetrying(false);
     }
   };
-  const [switchingModelGroupSource, setSwitchingModelGroupSource] = useState(false);
-  const handleModelGroupSwitch = async () => {
-    if (!modelGroupSwitch || switchingModelGroupSource || retryInFlight.current) return;
+  const recoverySwitch = providerGroupSwitch ?? modelGroupSwitch;
+  const [switchingRecoverySource, setSwitchingRecoverySource] = useState(false);
+  const handleRecoverySwitch = async () => {
+    if (!recoverySwitch || switchingRecoverySource || retryInFlight.current) return;
     const capturedRecoveryClientId = getRecoveryClientId ? getRecoveryClientId() : undefined;
-    setSwitchingModelGroupSource(true);
+    retryInFlight.current = true;
+    setSwitchingRecoverySource(true);
     let switched = false;
     try {
-      switched = await modelGroupSwitch.onSwitch();
+      switched = await recoverySwitch.onSwitch();
     } catch {
     } finally {
-      setSwitchingModelGroupSource(false);
+      retryInFlight.current = false;
+      setSwitchingRecoverySource(false);
     }
-    if (switched) await handleRetry(capturedRecoveryClientId);
+    if (switched && !providerGroupSwitch) await handleRetry(capturedRecoveryClientId);
   };
   const [switchingClaudeSubscription, setSwitchingClaudeSubscription] = useState(false);
   useEffect(() => {
@@ -551,6 +565,8 @@ export function ErrorBanner({
     displayError = t('chat.errorBanner.codexAppServerRetired');
   } else if (isCodexThreadStale) {
     displayError = t('chat.errorBanner.codexThreadStale');
+  } else if (codexStartupAuthBlocked) {
+    displayError = t('chat.errorBanner.codexStartupAuthBlocked');
   } else if (isDefaultCodexDisconnected) {
     displayError = t('chat.errorBanner.codexTaskLoginDisconnected');
   } else if (isCodexSharedAuthLinkUnavailable) {
@@ -728,7 +744,10 @@ export function ErrorBanner({
     } else {
       if (canRetryQueueHead && agentKind === 'codex' && isLocalAuthSession
         && !localizedReasonError && preconditionMessage === undefined) {
-        displayError = t('newChat.pendingQueue.queued');
+        const hasInvalidMcpTransport = /\binvalid configuration:\s*invalid transport\s+in `mcp_servers\.[^`\r\n]+`/i.test(error)
+          || /\bfailed to load configuration:[^\r\n]+[/\\]\.codex[/\\]config\.toml:\d+:\d+:\s*invalid transport\b/i.test(error);
+        displayError = t(hasInvalidMcpTransport
+          ? 'chat.errorBanner.messageNotSent' : 'newChat.pendingQueue.queued');
         showQueuedSendRecovery = true;
       } else {
         displayError = localizedReasonError ?? t(inputNotDispatched && !isRecoverable
@@ -748,6 +767,7 @@ export function ErrorBanner({
     explain = undefined;
   }
   const canShowErrorDetails =
+    codexStartupAuthBlocked ||
     isReconnectStalled ||
     piCloudContextRecovery ||
     certificateFailure ||
@@ -960,6 +980,9 @@ export function ErrorBanner({
           {isCodexLocalOAuthAuthMissing && !isOpenAiConnectionExpired && !openAiConnectionRecoveredSinceError && (
             <OpenAiConnectionSettingsAction providerId={authProviderId ?? 'openai'} />
           )}
+          {localStartupAuthProvider && (
+            <OpenAiConnectionSettingsAction providerId={localStartupAuthProvider} />
+          )}
           {canReloginLocalCodex && (
             <Button
               size="sm"
@@ -1072,26 +1095,26 @@ export function ErrorBanner({
               {t('chat.errorBanner.usageLimitAutoContinueCancel')}
             </Button>
           )}
-          {modelGroupSwitch && retryAction && (
+          {recoverySwitch && (providerGroupSwitch || retryAction) && (
             <Button
               size="sm"
               compact
               type="button"
               className="min-w-0 max-w-full shrink"
               disabled={forkStripEncryptedRunning || retrying}
-              loading={switchingModelGroupSource}
-              onClick={() => void handleModelGroupSwitch()}
-              title={modelGroupSwitch.label}
+              loading={switchingRecoverySource}
+              onClick={() => void handleRecoverySwitch()}
+              title={recoverySwitch.label}
             >
               <ArrowRightLeft size={12} className="shrink-0" />
-              <span className="min-w-0 truncate">{modelGroupSwitch.label}</span>
+              <span className="min-w-0 truncate">{recoverySwitch.label}</span>
             </Button>
           )}
           {retryAction && (
             <Button
               size="sm"
               compact
-              disabled={forkStripEncryptedRunning}
+              disabled={forkStripEncryptedRunning || switchingRecoverySource}
               loading={retrying}
               onClick={() => void handleRetry()}
               title={t(isReconnectStalled ? 'chat.errorBanner.silentStopContinueTitle' : 'chat.errorBanner.retryTitle')}

@@ -1,4 +1,8 @@
+import type { SharedLiveQuotaRejection } from '../remote-agent/controller/proxyHandle.js';
+import type { PlanOrcaRosterNote } from './orcaTeamRosterNote.js';
+import { readKnownOrcaSessionRole } from './orcaMcpHydrationCache.js';
 import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON } from '@cindy/maker-shared/error-redaction';
+import { getSessionRuntimeGeneration, sessionRuntimeGenerationMatches } from './sessionRuntimeControl.js';
 import { QUEUED_TURN_BATCH, QUEUED_TURN_BATCH_ATTEMPT, type QueuedTurnBatchAttempt } from './queuedTurnBatch.js';
 import { QUEUED_MESSAGE_PROJECTION, type QueuedMessageProjection } from './queuedMessageProjection.js';
 import { CodexAccountReadDeferred } from '../subscription-accounts/accountServiceError.js';
@@ -53,13 +57,14 @@ import { workdirDiagnosticContext, workdirDiagnosticErrorCode, workdirDiagnostic
 
 import {
   createHostSendFailure,
-  HOST_STARTUP_ERROR_REASON,
+  HOST_STARTUP_ERROR_REASON, LOCAL_ACP_STARTUP_RETRY_GENERATION,
   type DesktopMakerSendResult,
   toCompatibleMakerSendResult,
   toDesktopSessionDispatchOutcome,
 } from '../maker-host/send-outcome.js';
 import { isCredentialModeSwitchBusyError } from '../maker-host/codex-credential-switch.js';
 import { ProviderGroupUsageLimitError } from '../provider-group/failurePolicy.js';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import type { SharedReconnectSendEvidence } from '../remote-agent/controller/proxyHandle.js';
 import { routinePermissionSnapshot } from '../maker-host/routinePermission.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -102,6 +107,7 @@ import { getImMaker } from '../im/shared/runtimePorts.js';
 import { createFeishuGroupTurnPermissionPolicy } from '../im/feishu/permissionPolicy.js';
 import { createSharedTaskGuestMemoryTurnPolicy } from '../im/shared/channelToolPolicy.js';
 import { withBlockedSharedGuestMemory } from '../maker-host/sharedGuestMemoryGuard.js';
+import { withSharedGuestTurn } from '../maker-host/sharedGuestTurnRegistry.js';
 import {
   SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE,
   SharedMemoryScrubBlockedError,
@@ -172,6 +178,7 @@ type IpcUserMessage =
 
 
 type MakerSendOptions = {
+  [LOCAL_ACP_STARTUP_RETRY_GENERATION]?: number;
   readonly [QUEUED_MESSAGE_PROJECTION]?: QueuedMessageProjection;
   feishuGuestScope?: AgentInputQueuedMessage['feishuGuestScope'];
   [FEISHU_CARD_REPLY]?: AgentInputQueuedMessage['feishuCardReply'];
@@ -180,8 +187,11 @@ type MakerSendOptions = {
   readonly [HOST_WAKE_ROUTE]?: HostWakeRoute;
   onRuntimePreparation?: () => void;
   reconnectRecovery?: {
+    liveQuota?: CapturedLiveQuotaRecovery;
+    retryLiveQuota?<T>(rejection: SharedLiveQuotaRejection, signal: AbortSignal, retry: () => Promise<T>): Promise<T>;
     canCapture?(session: object): boolean;
     onUndispatchedFailure?(): void;
+    liveQuotaOnly?: true;
     signal: AbortSignal;
     schedulerRunSignal?: AbortSignal;
     isCurrent(): boolean;
@@ -276,10 +286,12 @@ function isSessionUnavailableError(err: unknown): boolean {
 
 export interface MakerSendTransactionSession {
   readonly agentDeviceId?: string | null;
+  readonly sdkSessionId?: string;
   readonly capabilities?: Session['capabilities'];
   readonly stablePermissionModeState?: Session['stablePermissionModeState'];
   readonly stablePlanModeState?: Session['stablePlanModeState'];
   readonly sendToSessionHint?: AgentSendToSessionHint;
+  readonly sendToSessionInitiatorId?: string;
   readSendToSessionHint?(): Promise<AgentSendToSessionHint | undefined>;
   readonly sessionReadHint?: AgentSessionReadHint;
   hostStartupPreferences?: CreateOpts['hostStartupPreferences'];
@@ -304,7 +316,24 @@ export interface MakerSendTransactionLog {
   warn(message: string, fields?: Record<string, unknown>): void;
 }
 
+export interface CapturedSharedReconnectRecovery {
+  signal: AbortSignal;
+  ownerSignal?: AbortSignal;
+  isCurrent(): boolean;
+  close(): Promise<boolean>;
+  captureOffer<T>(send: () => Promise<T>, evidence?: SharedReconnectSendEvidence, replacement?: boolean): Promise<T>;
+  takeOffer(error: unknown): (() => void) | undefined;
+  dispose(): void;
+}
+
+export interface CapturedLiveQuotaRecovery {
+  session: MakerSendTransactionSession;
+  nativeId: string;
+  recovery: CapturedSharedReconnectRecovery;
+}
+
 export interface MakerSendTransactionDeps {
+  planOrcaRosterNote: PlanOrcaRosterNote;
   readDispatchRoute?(session: MakerSendTransactionSession, scheduled: boolean): import('@cindy/maker-shared/message-source').MessageDispatchRoute | undefined;
   onUserProviderDispatch?(sessionId: string): void;
   onManualPiDispatch?(sessionId: string): void;
@@ -334,7 +363,7 @@ export interface MakerSendTransactionDeps {
     workingDir: string | undefined | null,
     agentKind: EngineKind | undefined,
     remoteHostId?: string | null,
-    opts?: { suppressMissingBroadcast?: boolean },
+    opts?: { suppressMissingBroadcast?: boolean; preferFallbackOnMissing?: boolean },
   ): Promise<boolean>;
   resolveRecoveredWorkingDir?(sessionId: string, workingDir: string): string;
   isPersistedWorktreeFallback?(workingDir: string): boolean;
@@ -354,14 +383,7 @@ export interface MakerSendTransactionDeps {
     didInjectOrcaInstructions: boolean;
     didInjectProjectContext: boolean;
   }>;
-  captureSharedReconnectRecovery?(session: MakerSendTransactionSession): {
-    signal: AbortSignal;
-    isCurrent(): boolean;
-    close(): Promise<boolean>;
-    captureOffer<T>(send: () => Promise<T>, evidence?: SharedReconnectSendEvidence, replacement?: boolean): Promise<T>;
-    takeOffer(error: unknown): (() => void) | undefined;
-    dispose(): void;
-  } | undefined;
+  captureSharedReconnectRecovery?(session: MakerSendTransactionSession): CapturedSharedReconnectRecovery | undefined;
   onSharedReconnectClaimed?(sessionId: string, clientId: string): void;
   onSharedReconnectFailed?(sessionId: string, runId: string, error: unknown, stopped?: true): void;
   onSharedReconnectFinished?(sessionId: string, clientId: string): void;
@@ -481,6 +503,35 @@ export interface MakerSendTransaction {
   hydrateActiveOrcaSession(sessionId: string, createOpts: CreateOpts): Promise<boolean>;
 }
 
+export function liveSharedNativeId(session: Pick<MakerSendTransactionSession,
+  'agentKind' | 'agentDeviceId' | 'remoteHostId' | 'sdkSessionId'>): string | undefined {
+  const id = session.sdkSessionId;
+  return !session.remoteHostId
+    && isProviderShareAgentDeviceId(session.agentDeviceId) && id && id !== '<pending>' && id !== '<failed>'
+    ? id : undefined;
+}
+
+export function liveSharedClaudeNativeId(session: Pick<MakerSendTransactionSession,
+  'agentKind' | 'agentDeviceId' | 'remoteHostId' | 'sdkSessionId'>): string | undefined {
+  return session.agentKind === 'claude-code' ? liveSharedNativeId(session) : undefined;
+}
+
+export function isSubscriptionAccountUnavailableError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const info = (error as { info?: { code?: unknown; message?: unknown } }).info;
+  if (info && typeof info === 'object') {
+    if (info.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE') return true;
+    if (typeof info.message === 'string' && info.message.startsWith('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]')) return true;
+  }
+  if (error instanceof Error) {
+    const code = (error as { code?: unknown }).code;
+    if (code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE') return true;
+    if (error.message.startsWith('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]')) return true;
+    if (error.cause !== undefined && error.cause !== error) return isSubscriptionAccountUnavailableError(error.cause);
+  }
+  return false;
+}
+
 type ResolveSessionResult =
   | { kind: 'session'; session: MakerSendTransactionSession }
   | { kind: 'failure'; result: DesktopMakerSendResult };
@@ -500,7 +551,9 @@ export interface SharedReconnectRecovery {
     evidence: SharedReconnectSendEvidence;
     run<T>(send: () => Promise<T>): Promise<T>;
   };
-  offer(): void;
+  offer?(): void;
+  liveQuotaNativeId?: string;
+  undispatchedClientIds?: ReadonlySet<string>;
   assertCurrent(): void;
 }
 
@@ -642,6 +695,10 @@ export function containsManagedAttachment(value: unknown): boolean {
   );
 }
 
+function supersededAcpRetry() {
+  return toCompatibleMakerSendResult(createHostSendFailure('LAZY_CREATE_FAILED', 'Session route changed before ACP startup retry'));
+}
+
 function byokRelayRevokedStartup(error: unknown, code: 'LAZY_CREATE_FAILED' | 'REHYDRATE_FAILED') {
   if (!(error instanceof AgentStartupStoppedError) && !(error instanceof AgentStartupCleanupPendingError)) return;
   const cause = error.cause;
@@ -714,7 +771,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
   async function ensureWorkDirWithDbFallback(
     sessionId: string,
     createOpts: CreateOpts,
-    opts?: { preferDbWorkingDir?: boolean },
+    opts?: { preferDbWorkingDir?: boolean; preferFallbackOnMissing?: boolean },
   ): Promise<boolean> {
     const dbDir = await deps.readSessionWorkingDirFromDb(sessionId).catch((error) => {
       deps.workdirDiagnostics?.warn('workdir DB lookup failed', {
@@ -763,13 +820,22 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       dbDirectoryRef: workdirDiagnosticId(fallbackDir),
       sameNormalizedDirectory: normalizeWorkingDirForStorage(fallbackDir) === normalizeWorkingDirForStorage(createOpts.workingDir),
     });
-    const ok = fallbackDir
+    const preferFallbackOnMissing = opts?.preferFallbackOnMissing === true;
+    const primaryCheckOpts = fallbackDir
+      ? {
+          suppressMissingBroadcast: true,
+          ...(preferFallbackOnMissing ? { preferFallbackOnMissing: true } : {}),
+        }
+      : preferFallbackOnMissing
+        ? { preferFallbackOnMissing: true }
+        : undefined;
+    const ok = primaryCheckOpts
       ? await deps.checkWorkDirExists(
           sessionId,
           createOpts.workingDir,
           createOpts.agentKind,
           createOpts.remoteHostId,
-          { suppressMissingBroadcast: true },
+          primaryCheckOpts,
         )
       : await deps.checkWorkDirExists(
           sessionId,
@@ -784,12 +850,20 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       return true;
     }
     if (!fallbackDir) return false;
-    const okDb = await deps.checkWorkDirExists(
-      sessionId,
-      fallbackDir,
-      createOpts.agentKind,
-      createOpts.remoteHostId,
-    );
+    const okDb = preferFallbackOnMissing
+      ? await deps.checkWorkDirExists(
+          sessionId,
+          fallbackDir,
+          createOpts.agentKind,
+          createOpts.remoteHostId,
+          { preferFallbackOnMissing: true },
+        )
+      : await deps.checkWorkDirExists(
+          sessionId,
+          fallbackDir,
+          createOpts.agentKind,
+          createOpts.remoteHostId,
+        );
     if (!okDb) return false;
     deps.log.info('send: adopted DB working_dir over stale caller createOpts', {
       sessionId,
@@ -842,8 +916,13 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     createOpts: CreateOpts,
     fromDeviceLinkClient: boolean,
     reason: 'orca' | 'workdir' = 'orca',
+    preferFallbackOnMissing = false,
   ): Promise<ResolveSessionResult> {
-    const okRehydrate = await ensureWorkDirWithDbFallback(sessionId, createOpts);
+    const okRehydrate = await ensureWorkDirWithDbFallback(
+      sessionId,
+      createOpts,
+      preferFallbackOnMissing ? { preferFallbackOnMissing: true } : undefined,
+    );
     if (!okRehydrate) {
       return {
         kind: 'failure',
@@ -958,6 +1037,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     sess: MakerSendTransactionSession,
     createOpts: CreateOpts,
     fromDeviceLinkClient: boolean,
+    preferFallbackOnMissing = false,
   ): Promise<ResolveSessionResult | null> {
     const sessionId = sess.id;
     if (deps.isOrcaMcpHydrated(sessionId)) return null;
@@ -974,7 +1054,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       });
       return null;
     }
-    return rehydrateActiveSession(sessionId, co, fromDeviceLinkClient);
+    return rehydrateActiveSession(sessionId, co, fromDeviceLinkClient, 'orca', preferFallbackOnMissing);
   }
 
   async function lazyCreateSession(
@@ -982,9 +1062,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     createOpts: CreateOpts,
     assertStartupCurrent?: () => void,
     recovery?: SharedReconnectRecovery,
+    preferFallbackOnMissing = false,
   ): Promise<ResolveSessionResult> {
+    const runtimeGeneration = createOpts.agentKind === 'acp' ? getSessionRuntimeGeneration(sessionId) : undefined;
     const okLazy = await ensureWorkDirWithDbFallback(sessionId, createOpts, {
       preferDbWorkingDir: true,
+      ...(preferFallbackOnMissing ? { preferFallbackOnMissing: true } : {}),
     });
     if (!okLazy) {
       return {
@@ -1028,6 +1111,14 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const revoked = byokRelayRevokedStartup(startupError, 'LAZY_CREATE_FAILED');
       if (revoked) return { kind: 'failure', result: revoked };
       const err = startupError instanceof AgentStartupStoppedError ? startupError.cause : startupError;
+      if (startupError instanceof AgentStartupStoppedError && runtimeGeneration !== undefined && createOpts.agentKind === 'acp'
+        && !createOpts.remoteHostId && (!createOpts.agentDeviceId || createOpts.agentDeviceId === 'local')
+        && err instanceof AcpConnectionClosedError && err.info.reason === 'peer-exited'
+        && !err.info.hostStopReason && err.info.startupFailure === 'shared-service-timeout') {
+        const outcome = createHostSendFailure('LAZY_CREATE_FAILED', err.message);
+        Object.defineProperty(outcome, LOCAL_ACP_STARTUP_RETRY_GENERATION, { value: runtimeGeneration });
+        return { kind: 'failure', result: toCompatibleMakerSendResult(outcome) };
+      }
       if (startupError instanceof AgentStartupStoppedError && err instanceof CodexAccountReadDeferred) {
         return { kind: 'failure', result: toCompatibleMakerSendResult(
           createHostSendFailure('LAZY_CREATE_FAILED', err.message, { accountReadRetryAt: err.retryAt }),
@@ -1090,6 +1181,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     signal: AbortSignal | undefined,
     contextSuffix: string,
     beforeStart?: () => Promise<void>,
+    preferFallbackOnMissing = false,
   ): Promise<ResolveSessionResult> {
     return deps.withRehydrateCloseSuppressed(sessionId, async () => {
       await beforeStart?.();
@@ -1107,7 +1199,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       }
       const co = deps.buildCreateOptsWithStderr({ ...(createOpts as CreateOpts), id: sessionId });
       await deps.reconcileCreateOptsWithDb?.(sessionId, co);
-      return lazyCreateSession(sessionId, co);
+      return lazyCreateSession(sessionId, co, undefined, undefined, preferFallbackOnMissing);
     });
   }
 
@@ -1183,6 +1275,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const nextInputChars = (typeof nextInput === 'string' ? nextInput : extractPlainText(nextInput)).length;
       const hasImages = messageContainsImage(message, requestedSendOpts.persistUserMessage?.content);
       const isAutoResume = requestedSendOpts.persistUserMessage?.autoResume === true;
+      if (!sessionRuntimeGenerationMatches(sessionId, requestedSendOpts[LOCAL_ACP_STARTUP_RETRY_GENERATION])) return supersededAcpRetry();
       try {
         await deps.applyPendingAgentSwitch?.(
           sessionId,
@@ -1295,6 +1388,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           createOpts,
           requestedSendOpts.signal,
           'before-closing-rebuild',
+          undefined,
+          scheduled,
         );
         if (rebuilt.kind === 'failure') return rebuilt.result;
         return dispatch(
@@ -1327,12 +1422,17 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           dbDirectoryRef: workdirDiagnosticId(fallbackDir),
           sameNormalizedDirectory: normalizeWorkingDirForStorage(fallbackDir) === normalizeWorkingDirForStorage(sess.workDir),
         });
+        const liveCheckOpts = fallbackDir
+          ? { suppressMissingBroadcast: true, ...(scheduled ? { preferFallbackOnMissing: true } : {}) }
+          : scheduled
+            ? { preferFallbackOnMissing: true }
+            : undefined;
         const ok = await deps.checkWorkDirExists(
           sessionId,
           sess.workDir,
           sess.agentKind,
           sess.remoteHostId,
-          ...(fallbackDir ? [{ suppressMissingBroadcast: true }] : []),
+          ...(liveCheckOpts ? [liveCheckOpts] : []),
         );
         const recoveredDir = !sess.remoteHostId
           ? deps.resolveRecoveredWorkingDir?.(sessionId, sess.workDir) ?? sess.workDir
@@ -1383,6 +1483,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             co,
             requestedSendOpts.fromDeviceLinkClient === true,
             'workdir',
+            scheduled,
           );
           deps.workdirDiagnostics?.info('workdir runtime refresh completed', {
             ...workdirDiagnosticContext(sessionId, co.workingDir), outcome: recovered.kind,
@@ -1419,6 +1520,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             sess,
             createOpts as CreateOpts,
             requestedSendOpts.fromDeviceLinkClient === true,
+            scheduled,
           );
           if (hydrated?.kind === 'failure') return hydrated.result;
           if (hydrated) sess = hydrated.session;
@@ -1439,14 +1541,23 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     recovery?: SharedReconnectRecovery,
     retryHandoff?: { full: string; forRetry: string },
     closingRetry = false,
+    alreadyPersistedUserMessage = false,
   ): Promise<DesktopMakerSendResult> {
+      const retryGeneration = requestedSendOpts[LOCAL_ACP_STARTUP_RETRY_GENERATION];
+      const retryCurrent = () => sessionRuntimeGenerationMatches(sessionId, retryGeneration);
+      if (!retryCurrent()) return supersededAcpRetry();
       recovery?.assertCurrent();
+      const dispatchOrigin = requestedSendOpts.persistUserMessage?.origin ?? requestedSendOpts.origin;
+      const scheduledDispatch = !!dispatchOrigin && typeof dispatchOrigin === 'object' &&
+        (dispatchOrigin as { kind?: unknown }).kind === 'scheduler';
       if (!sess) {
         if (!createOpts)
           throwIpcError('NOT_FOUND', `Session ${sessionId} not found and no createOpts provided`);
         const co = deps.buildCreateOptsWithStderr({ ...(createOpts as CreateOpts), id: sessionId });
         await deps.reconcileCreateOptsWithDb?.(sessionId, co);
-        const lazy = await lazyCreateSession(sessionId, co, recovery?.assertCurrent, recovery);
+        recovery?.assertCurrent();
+        if (!retryCurrent()) return supersededAcpRetry();
+        const lazy = await lazyCreateSession(sessionId, co, recovery?.assertCurrent, recovery, scheduledDispatch);
         if (lazy.kind === 'failure') {
           if (recovery) throw recovery.error;
           return lazy.result;
@@ -1455,6 +1566,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         recovery?.onReplacementSession(sess);
       }
 
+      if (!retryCurrent() || (retryGeneration !== undefined && sess.agentKind !== 'acp')) return supersededAcpRetry();
       if (sess.isTurnRunning()) {
         throwIpcError('SESSION_RUNNING', `Session ${sessionId} is already running a turn`);
       }
@@ -1466,14 +1578,24 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       }
       let outgoingMessage = message;
       let outgoingSendOpts: unknown = requestedSendOpts;
+      const attachInitiator = (hint: AgentSendToSessionHint | undefined): AgentSendToSessionHint | undefined => {
+        const initiatorSessionId = sess.sendToSessionInitiatorId ?? sess.sendToSessionHint?.initiatorSessionId;
+        return hint && initiatorSessionId && !hint.initiatorSessionId
+          ? { ...hint, initiatorSessionId }
+          : hint;
+      };
+      let dynamicSendToSessionHint: AgentSendToSessionHint | undefined;
+      let hasDynamicSendToSessionHint = false;
       const projectQueuedMessage = requestedSendOpts[QUEUED_MESSAGE_PROJECTION];
       if (projectQueuedMessage) {
-        const sendToSessionHint = requestedSendOpts.toolsDisabled ? undefined
-          : sess.readSendToSessionHint ? await sess.readSendToSessionHint() : sess.sendToSessionHint;
+        dynamicSendToSessionHint = requestedSendOpts.toolsDisabled
+          ? undefined
+          : attachInitiator(sess.readSendToSessionHint ? await sess.readSendToSessionHint() : sess.sendToSessionHint);
+        hasDynamicSendToSessionHint = true;
         if (sess.readSendToSessionHint && deps.getSession(sessionId) !== sess)
           throwIpcError('PRECONDITION_FAILED', 'Task runtime changed while reading message delivery capability');
         const projected = projectQueuedMessage({
-          sendToSession: sendToSessionHint,
+          sendToSession: dynamicSendToSessionHint,
           sessionRead: requestedSendOpts.toolsDisabled ? undefined : sess.sessionReadHint,
         });
         outgoingMessage = projected.message;
@@ -1487,7 +1609,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       let cleanupAfterAcceptance: (() => void) | undefined;
       let cleanupBeforeAcceptance: (() => void | Promise<void>) | undefined;
       let cleanupLocalMaterialization: (() => void | Promise<void>) | undefined;
-      let userMessagePersisted = !!recovery;
+      let userMessagePersisted = !!recovery || alreadyPersistedUserMessage;
       let providerDispatchStarted = false;
       let sendAccepted = false;
       let cancelCardReply: (() => void) | undefined;
@@ -1622,7 +1744,33 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         ? prependNoteToWireUserMessage(withPlanReconcile as HandoffWireMessage, goalInactiveNote)
         : withPlanReconcile;
       const so = (outgoingSendOpts ?? {}) as MakerSendOptions;
-      const messageSourceNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind)
+      const allowsMessageSourceNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind);
+      const needsMessageSourceNote =
+        allowsMessageSourceNote &&
+        soForReconcile.persistUserMessage?.autoResume !== true &&
+        Boolean(
+          soForReconcile.persistUserMessage?.origin ||
+          soForReconcile.persistUserMessage?.sourcePlugin ||
+          soForReconcile.persistUserMessage?.sharedTaskAuthor ||
+          soForReconcile.persistUserMessage?.[FORWARDED_REQUEST_RECEIPT] ||
+          soForReconcile.persistUserMessage?.silentInput === true,
+        );
+      let sourceSendToSessionHint = dynamicSendToSessionHint;
+      if (needsMessageSourceNote && !hasDynamicSendToSessionHint) {
+        if (requestedSendOpts.toolsDisabled) {
+          sourceSendToSessionHint = undefined;
+        } else if (sess.readSendToSessionHint) {
+          const freshHint = await sess.readSendToSessionHint();
+          if (deps.getSession(sessionId) !== sess) {
+            await cleanupRejectedMaterialization();
+            throwIpcError('PRECONDITION_FAILED', 'Task runtime changed while reading message delivery capability');
+          }
+          sourceSendToSessionHint = attachInitiator(freshHint);
+        } else {
+          sourceSendToSessionHint = attachInitiator(sess.sendToSessionHint);
+        }
+      }
+      const messageSourceNote = allowsMessageSourceNote
         ? buildWireMessageSourceNote(
             {
               origin: soForReconcile.persistUserMessage?.origin,
@@ -1634,7 +1782,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
               visibleText: reconcilePersistText,
               autoResume: soForReconcile.persistUserMessage?.autoResume === true,
               silentTurn: soForReconcile.persistUserMessage?.silentInput === true,
-              sendToSession: sess.sendToSessionHint,
+              sendToSession: sourceSendToSessionHint,
             },
           )
         : null;
@@ -1906,18 +2054,30 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       let userPromptPreviewClientId: string | null = null;
       const userPromptPreviewClientIds: string[] = [];
       const reconnectInput = requestedSendOpts.reconnectRecovery;
-      const reconnect = !recovery && createOpts && persistUserMessage && reconnectInput
-        && reconnectInput.canCapture?.(sess) !== false
-        ? deps.captureSharedReconnectRecovery?.(sess) : undefined;
-      const sendEvidence = recovery?.observeSend?.evidence
-        ?? (reconnect && reconnectInput?.onUndispatchedFailure ? { handedToTransport: false } : undefined);
+      const capturedLiveQuota = reconnectInput?.liveQuota;
+      const liveQuotaNativeId = capturedLiveQuota?.session === sess && capturedLiveQuota.nativeId === liveSharedNativeId(sess)
+        ? capturedLiveQuota.nativeId : undefined;
+      let reconnect: CapturedSharedReconnectRecovery | undefined;
+      if (!recovery && createOpts && persistUserMessage && reconnectInput && reconnectInput.canCapture?.(sess) !== false) {
+        if (capturedLiveQuota) {
+          if (liveQuotaNativeId) reconnect = capturedLiveQuota.recovery;
+        } else if (!reconnectInput.liveQuotaOnly) {
+          reconnect = deps.captureSharedReconnectRecovery?.(sess);
+        }
+      }
+      const sendEvidence: SharedReconnectSendEvidence | undefined = recovery?.observeSend?.evidence ?? (reconnect
+        && (liveQuotaNativeId || reconnectInput?.onUndispatchedFailure)
+        ? {
+            handedToTransport: false,
+            ...(liveQuotaNativeId ? { captureLiveQuota: 'initial' as const } : {}),
+          } : undefined);
       const replacementEvidence: SharedReconnectSendEvidence = { handedToTransport: false };
       let replacementDispatched = false;
       let reconnectDisposed = false;
       const disposeReconnect = () => {
         if (reconnectDisposed) return;
         reconnectDisposed = true;
-        reconnect?.dispose();
+        if (!capturedLiveQuota) reconnect?.dispose();
       };
       let completion: { result: DesktopMakerSendResult } | { error: unknown };
       let originalFailure: { error: unknown } | undefined;
@@ -1943,13 +2103,20 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           : undefined;
         const transcriptUserClientId = persistUserMessage?.clientId
           ?? (so[PI_CACHE_RECOVERY_EXPECTATION] ? so.retryUserClientId : undefined);
-        const beforeProviderStart = deps.beforeProviderStart
+        const assertRetryCurrent = () => {
+          if (!retryCurrent()) throw new Error('Session route changed before ACP startup retry');
+        };
+        const beforeProviderStart = recovery || deps.beforeProviderStart || retryGeneration !== undefined
           ? async () => {
               so.signal?.throwIfAborted();
               await assertAppCurrent?.();
-              await deps.beforeProviderStart!(sessionId, finalFenceSendOpts);
+              recovery?.assertCurrent();
+              assertRetryCurrent();
+              await deps.beforeProviderStart?.(sessionId, finalFenceSendOpts);
               so.signal?.throwIfAborted();
               await assertAppCurrent?.();
+              recovery?.assertCurrent();
+              assertRetryCurrent();
             }
           : assertAppCurrent;
         const withInputPolicy = (dispatch: Parameters<typeof withImTurnPermissions>[1]) => {
@@ -1960,6 +2127,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             return withImTurnPermissions({ session: imSession, policy }, dispatch);
           }
           if (persistUserMessage?.sharedTaskAuthor) {
+            const guestDispatch = withSharedGuestTurn(sess, dispatch);
             const tpCap = sess.capabilities?.turnPermissionPolicy;
             const currentMode = sess.stablePermissionModeState?.mode;
             const canDowngradeBypass = currentMode === 'bypassPermissions'
@@ -1976,14 +2144,28 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             ) {
               return withImTurnPermissions(
                 { session: sess as unknown as Session, policy: createSharedTaskGuestMemoryTurnPolicy() },
-                dispatch,
+                guestDispatch,
               );
             }
-            return withBlockedSharedGuestMemory(sess, dispatch);
+            return withBlockedSharedGuestMemory(sess, guestDispatch);
           }
           return withTelegramQuestionPolicy(so[TELEGRAM_QUESTION_ORIGIN], sess, dispatch);
         };
-        const send = () => withInputPolicy(questionOptions => sess.send(outgoing as never, {
+        const rosterNote = readKnownOrcaSessionRole(sess.id) === 'lead' && allowsEnvironmentNotes && !startsWithSlashCommand &&
+          !isPureControlSlashCommand(normalized as HandoffWireMessage) &&
+          !persistUserMessage?.autoResume && !so.persistUserMessage?.automaticReplaySourceClientId &&
+          (!recovery || !!recovery.liveQuotaNativeId) && !so.retryUserClientId && !persistUserMessage?.sharedTaskAuthor &&
+          !so[PI_CACHE_RECOVERY_EXPECTATION] &&
+          !acceptedAttachmentReplay(requestedSendOpts) && persistUserMessage?.delivery !== 'steer' &&
+          !reconcilePersistText.startsWith('[UI_ACTION_TRIGGER]') &&
+          (extractIpcUserMessageText(normalized).trim().length > 0 || reconcileHasAttachments ||
+            messageContainsImage(normalized, persistUserMessage?.content))
+          ? await deps.planOrcaRosterNote(sessionId)
+          : null;
+        const vendorInput = rosterNote
+          ? prependNoteToWireUserMessage(outgoing as HandoffWireMessage, rosterNote.note)
+          : outgoing;
+        const send = () => withInputPolicy(questionOptions => sess.send(vendorInput as never, {
           ...questionOptions,
           ...(retryTranscriptUserEntryId ? { retryTranscriptUserEntryId } : {}),
           ...(beforeProviderStart ? { beforeProviderStart } : {}),
@@ -2074,6 +2256,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             : {}),
           onAccepted: persistUserMessage
             ? async (signal) => {
+              assertRetryCurrent();
               for (const row of [persistUserMessage, ...additionalPersistRows]) {
                 const persistUserMessage = row;
                 const rowAuthoredText = Object.hasOwn(row, AUTO_REVIEW_SOURCE_CONTENT)
@@ -2081,7 +2264,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                   : additionalPersistRows.length > 0
                     ? readDesktopQueueSendContext(row, so)?.rawChannelText
                     : trustedUserText;
-                if (!recovery) persistUserMessage.onPersisting?.();
+                if (!recovery && !alreadyPersistedUserMessage) persistUserMessage.onPersisting?.();
                 if (!persistUserMessage.botTaskCoordination) {
                   deps.previewUserPrompt?.(sess, persistUserMessage.content, {
                     source: 'maker_send:onPersisting',
@@ -2092,7 +2275,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                   userPromptPreviewClientIds.push(userPromptPreviewClientId);
                 }
                 try {
-                  if (!recovery) {
+                  if (!recovery && !alreadyPersistedUserMessage) {
                     const dispatchRoute = deps.readDispatchRoute?.(
                       sess,
                       (persistUserMessage.origin ?? so.origin)?.kind === 'scheduler',
@@ -2147,7 +2330,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                     reconnect || persistUserMessage.shouldBroadcast ||
                       persistUserMessage.expectedClearBoundaryMs !== undefined
                       ? {
-                          ...(reconnect ? { ownReconnectRecoverySignal: reconnect.signal } : {}),
+                          ...(reconnect ? { ownReconnectRecoverySignal: reconnect.ownerSignal ?? reconnect.signal } : {}),
                           ...(persistUserMessage.shouldBroadcast
                             ? { shouldBroadcast: persistUserMessage.shouldBroadcast }
                             : {}),
@@ -2175,6 +2358,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                 directPreDispatchHookStarted = true;
               } : undefined,
           onDispatching: () => {
+            assertRetryCurrent();
             recovery?.assertCurrent();
             if (resolveScheduledIntent) assertScheduledModes();
             const original = so.directSessionRecovery;
@@ -2213,8 +2397,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           },
         }));
         const sendResult = await (recovery?.observeSend ? recovery.observeSend.run(send)
-          : reconnect ? reconnect.captureOffer(send, sendEvidence) : send());
+          : reconnect ? reconnect.captureOffer(send, sendEvidence, reconnectInput?.liveQuotaOnly) : send());
+        if (sendEvidence?.liveQuotaRejection) throw sendEvidence.liveQuotaRejection.error;
         if (sendEvidence?.failure?.kind === 'unconfirmed') throw sendEvidence.failure.error;
+        if (sendResult.accepted) rosterNote?.accept();
         if (sendResult.accepted) recovery?.onDispatched?.();
         if (inputHandoffOwnerNote && sendResult.accepted) deps.inputHandoffOwnerNoteDelivered?.(sessionId);
         sendAccepted = sendResult.accepted;
@@ -2277,7 +2463,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           }),
         ) };
       } catch (error) {
-        const err = sendEvidence?.failure?.kind === 'unconfirmed' ? sendEvidence.failure.error : error;
+        const unconfirmed = sendEvidence?.failure?.kind === 'unconfirmed' ? sendEvidence.failure.error : undefined;
+        const err = liveQuotaNativeId && unconfirmed && !(unconfirmed instanceof TurnDispatchUnconfirmedError)
+          ? new TurnDispatchUnconfirmedError('The remote computer may have received this message.', { cause: unconfirmed })
+          : unconfirmed ?? error;
         const latestSession = deps.getSession(sessionId);
         const canRebuildClosedSession =
           !recovery &&
@@ -2294,8 +2483,27 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             latestSession !== sess ||
             isClosingOrClosedSession(latestSession) ||
             latestSession.getStatus?.() === 'error');
-        if (canRebuildClosedSession) {
-          deps.log.info('send: active session began closing before dispatch; rebuilding once', { sessionId });
+        const hasValidNativeId = Boolean(sess.sdkSessionId && sess.sdkSessionId !== '<pending>' && sess.sdkSessionId !== '<failed>');
+        const canRebuildUnavailableRemoteWithoutNative =
+          !recovery &&
+          !closingRetry &&
+          Boolean(createOpts) &&
+          Boolean(sess.agentDeviceId) &&
+          !sess.remoteHostId &&
+          !hasValidNativeId &&
+          !sendAccepted &&
+          !requestedSendOpts.signal?.aborted &&
+          sendEvidence?.failure?.kind !== 'unconfirmed' &&
+          isSubscriptionAccountUnavailableError(err) &&
+          latestSession === sess &&
+          !sess.isTurnRunning();
+        if (canRebuildClosedSession || canRebuildUnavailableRemoteWithoutNative) {
+          deps.log.info(
+            canRebuildUnavailableRemoteWithoutNative
+              ? 'send: remote session without native id hit unavailable account; rebuilding once'
+              : 'send: active session began closing before dispatch; rebuilding once',
+            { sessionId },
+          );
           if (userPromptPreviewSessionId && userPromptPreviewClientId) {
             for (const clientId of userPromptPreviewClientIds) deps.rollbackUserPromptPreview?.(
               userPromptPreviewSessionId,
@@ -2306,29 +2514,37 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           if (directPreDispatchHookStarted) {
             deps.onUndispatchedDirectUserTurn?.(sessionId);
           }
+          if (canRebuildUnavailableRemoteWithoutNative) {
+            requestedSendOpts.onUndispatchedRetry?.();
+            await deps.closeSessionIfCurrent(sessionId).catch(() => undefined);
+          }
           disposeReconnect();
-          const rebuilt = await rebuildClosingOrErrorSession(
-            sessionId,
-            createOpts,
-            requestedSendOpts.signal,
-            'closing-retry',
-            async () => {
-              await rewindPersistedUserMessageAfterClearIfStale();
-              await cleanupRejectedMaterialization();
-            },
-          );
-          if (rebuilt.kind === 'failure') return rebuilt.result;
-          return dispatch(
-            rebuilt.session,
-            message,
-            requestedSendOpts,
-            sessionId,
-            createOpts,
-            dispatchProductTurn,
-            undefined,
-            retryHandoff,
-            true,
-          );
+          if (!canRebuildUnavailableRemoteWithoutNative || deps.getSession(sessionId) !== sess) {
+            const rebuilt = await rebuildClosingOrErrorSession(
+              sessionId,
+              createOpts,
+              requestedSendOpts.signal,
+              'closing-retry',
+              async () => {
+                await rewindPersistedUserMessageAfterClearIfStale();
+                await cleanupRejectedMaterialization();
+              },
+              scheduledDispatch,
+            );
+            if (rebuilt.kind === 'failure') return rebuilt.result;
+            return dispatch(
+              rebuilt.session,
+              message,
+              requestedSendOpts,
+              sessionId,
+              createOpts,
+              dispatchProductTurn,
+              undefined,
+              retryHandoff,
+              true,
+              userMessagePersisted,
+            );
+          }
         }
         if (!sendAccepted) {
           await rewindPersistedUserMessageAfterClearIfStale();
@@ -2350,13 +2566,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           const shareDeviceId = sess.agentDeviceId;
           const schedulerRunSignal = reconnectInput.schedulerRunSignal;
           const attempt = async () => {
-            const offer = sendEvidence?.handedToTransport ? undefined : reconnect.takeOffer(err);
-            if (!offer) {
-              deps.log.warn('send: remote agent switch credential abandoned', {
-                sessionId, reason: 'no-credential',
-              });
-              throw err;
-            }
+            const rejection = sendEvidence?.liveQuotaRejection;
+            const liveQuota = !!liveQuotaNativeId && rejection?.error === err;
             const cancelledBeforeDispatch = () => toCompatibleMakerSendResult(toDesktopSessionDispatchOutcome(
               { accepted: false, reason: 'cancelled-before-dispatch' },
               { source: 'maker-ipc', context: `SEND/${sessionId}/shared-reconnect` },
@@ -2376,6 +2587,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
               schedulerRunSignal?.throwIfAborted();
               if (!reconnectInput.isCurrent() || !reconnect.isCurrent()) throw err;
             };
+            const offer = sendEvidence?.handedToTransport || reconnectInput.liveQuotaOnly
+              ? undefined : reconnect.takeOffer(err);
+            if (!offer && !liveQuota) {
+              deps.log.warn('send: remote agent switch credential abandoned', { sessionId, reason: 'no-credential' });
+              throw err;
+            }
             const runId = so.origin?.kind === 'scheduler' ? so.origin.runId : undefined;
             let replacementSettled = false;
             let scheduledModesChanged = false;
@@ -2383,58 +2600,81 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             let replacement: MakerSendTransactionSession | undefined;
             let stopped: true | undefined;
             let failure = err;
-            deps.onSharedReconnectClaimed?.(sessionId, persistUserMessage.clientId);
+            if (!liveQuota) deps.onSharedReconnectClaimed?.(sessionId, persistUserMessage.clientId);
             try {
-              requestedSendOpts.onUndispatchedRetry?.();
-              const closed = await reconnect.close().catch((error: unknown) => {
-                deps.log.warn('send: remote agent switch credential abandoned', { sessionId, reason: 'close-failed' });
-                throw error;
-              });
-              if (closed) {
+              const retry = async () => {
+                requestedSendOpts.onUndispatchedRetry?.();
                 assertCurrent();
-                const replacementOpts = schedulerRunSignal ? {
-                  ...so,
-                  signal: so.signal ? AbortSignal.any([so.signal, schedulerRunSignal]) : schedulerRunSignal,
-                } : so;
-                const replacementResult = await dispatch(undefined, outgoingMessage, replacementOpts, sessionId, createOpts, dispatchProductTurn,
-                  {
-                    error: err, clientId: persistUserMessage.clientId, shareDeviceId,
-                    signal: AbortSignal.any([
-                      reconnectInput.signal, reconnect.signal,
-                      ...(schedulerRunSignal ? [schedulerRunSignal] : []),
-                      ...(requestedSendOpts.signal ? [requestedSendOpts.signal] : []),
-                    ]),
-                    runtimeContext, offer, assertCurrent,
-                    onReplacementSession: session => { replacement = session; },
-                    onScheduledModesChanged: () => { scheduledModesChanged = true; },
-                    onDispatching: () => { replacementDispatching = true; },
-                    onDispatched: () => { replacementDispatched = true; },
-                    ...(sendEvidence ? { observeSend: {
-                      evidence: replacementEvidence,
-                      run: send => reconnect.captureOffer(send, replacementEvidence, true),
-                    } } : {}),
-                    expectedClearBoundaryMs: persistUserMessage.expectedClearBoundaryMs,
-                  });
-                const status = replacement?.getStatus?.();
-                const replacementLive = replacement != null && !replacement.hasStartedClosing?.()
-                  && status !== 'closed' && status !== 'error';
-                if (replacementResult.accepted) {
-                  replacementSettled = replacementLive && deps.getSession(sessionId) === replacement;
-                  if (!replacementSettled) {
-                    failure = new Error('Replacement session ended after dispatch without a terminal result');
+                const closed = await reconnect.close().catch((error: unknown) => {
+                  deps.log.warn('send: remote agent switch credential abandoned', { sessionId, reason: 'close-failed' });
+                  throw error;
+                });
+                if (closed) {
+                  assertCurrent();
+                  const signal = AbortSignal.any([reconnectInput.signal, reconnect.signal,
+                    ...(schedulerRunSignal ? [schedulerRunSignal] : []),
+                    ...(requestedSendOpts.signal ? [requestedSendOpts.signal] : []),
+                  ]);
+                  const replacementOpts = liveQuota ? { ...so, signal }
+                    : schedulerRunSignal ? { ...so, signal: so.signal ? AbortSignal.any([so.signal, schedulerRunSignal]) : schedulerRunSignal } : so;
+                  if (liveQuota) replacementEvidence.captureLiveQuota = 'replacement';
+                  const replacementResult = await dispatch(undefined, outgoingMessage, replacementOpts, sessionId, createOpts, dispatchProductTurn,
+                    {
+                      error: err, clientId: persistUserMessage.clientId, shareDeviceId,
+                      signal,
+                      runtimeContext, offer, assertCurrent,
+                      ...(liveQuota ? { liveQuotaNativeId, undispatchedClientIds: persistedBatchRows } : {}),
+                      onReplacementSession: session => {
+                        replacement = session;
+                        if (!liveQuota) return;
+                        const permission = session.stablePermissionModeState?.generation;
+                        const plan = session.stablePlanModeState?.generation;
+                        replacementEvidence.assertBeforeWrite = () => {
+                          assertCurrent();
+                          if (deps.getSession(sessionId) !== session || permission !== session.stablePermissionModeState?.generation
+                            || plan !== session.stablePlanModeState?.generation) throw err;
+                        };
+                      },
+                      onScheduledModesChanged: () => { scheduledModesChanged = true; },
+                      onDispatching: () => { replacementDispatching = true; },
+                      onDispatched: () => { replacementDispatched = true; },
+                      ...(liveQuota || reconnectInput.onUndispatchedFailure ? { observeSend: {
+                        evidence: replacementEvidence,
+                        run: send => reconnect.captureOffer(send, replacementEvidence, true),
+                      } } : {}),
+                      expectedClearBoundaryMs: persistUserMessage.expectedClearBoundaryMs,
+                    });
+                  const status = replacement?.getStatus?.();
+                  const replacementLive = replacement != null && !replacement.hasStartedClosing?.()
+                    && status !== 'closed' && status !== 'error';
+                  if (liveQuota && !replacementResult.accepted && !replacementEvidence.handedToTransport) throw err;
+                  if (replacementResult.accepted) {
+                    replacementSettled = replacementLive && deps.getSession(sessionId) === replacement;
+                    if (!replacementSettled) {
+                      failure = new Error('Replacement session ended after dispatch without a terminal result');
+                    }
+                  } else if (replacementResult.reason === 'cancelled-before-dispatch' && reconnectInput.wasStopped?.()) {
+                    stopped = true;
                   }
-                } else if (replacementResult.reason === 'cancelled-before-dispatch' && reconnectInput.wasStopped?.()) {
-                  stopped = true;
+                  return replacementResult;
                 }
-                return replacementResult;
-              }
-              deps.log.warn('send: remote agent switch credential abandoned', { sessionId, reason: 'close-not-closed' });
-              if (runId && (reconnectInput.wasStopped?.() || schedulerRunSignal?.aborted)) throw err;
+                deps.log.warn('send: remote agent switch credential abandoned', { sessionId, reason: 'close-not-closed' });
+                if (runId && (reconnectInput.wasStopped?.() || schedulerRunSignal?.aborted)) throw err;
+                return undefined;
+              };
+              if (!liveQuota) return await retry();
+              if (!rejection || !reconnectInput.retryLiveQuota) throw err;
+              return await reconnectInput.retryLiveQuota(rejection, AbortSignal.any([reconnectInput.signal, reconnect.signal]), retry);
             } catch (error) {
-              if (error instanceof TurnDispatchUnconfirmedError) {
-                failure = error;
-                throw error;
+              if (liveQuota && replacementEvidence.failure?.kind === 'not-written') throw err;
+              if (error instanceof TurnDispatchUnconfirmedError ||
+                (liveQuota && replacementEvidence.failure?.kind === 'unconfirmed')) {
+                failure = error instanceof TurnDispatchUnconfirmedError ? error : new TurnDispatchUnconfirmedError(
+                  'The remote computer may have received this message.', { cause: error },
+                );
+                throw failure;
               }
+              if (liveQuota && !replacementEvidence.handedToTransport) throw err;
               if (runId && !replacementDispatching) {
                 if (schedulerRunSignal?.aborted) return cancelledBeforeDispatch();
                 if (reconnectInput.wasStopped?.()) {
@@ -2449,7 +2689,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
               if (runId && !schedulerRunSignal?.aborted && !replacementSettled && (stopped || !scheduledModesChanged)) {
                 deps.onSharedReconnectFailed?.(sessionId, runId, failure, stopped);
               }
-              deps.onSharedReconnectFinished?.(sessionId, persistUserMessage.clientId);
+              if (!liveQuota) deps.onSharedReconnectFinished?.(sessionId, persistUserMessage.clientId);
             }
             return undefined;
           };
@@ -2466,10 +2706,13 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           throwIpcError('SESSION_RUNNING', `Session ${sessionId} is already running a turn`);
         }
       } finally {
-        if (!sendAccepted) {
-          try { cancelCardReply?.(); } finally { cancelQuestionReply?.(); }
+        try {
+          if (!sendAccepted) {
+            try { cancelCardReply?.(); } finally { cancelQuestionReply?.(); }
+          }
+        } finally {
+          disposeReconnect();
         }
-        disposeReconnect();
       }
 
       if (reconnect && reconnectInput?.onUndispatchedFailure && sendEvidence && userMessagePersisted

@@ -19,6 +19,7 @@ export interface DeviceLinkInvokeContext {
   supportsUnsentInputs?: boolean;
   assertWorkerAssignmentAccess?: () => void;
   assertInputDeliveryAccess?: () => void;
+  assertMessageDeleteAccess?: () => void;
   assertSessionDeleteAccess?: () => void;
   assertSessionModelSelectionAccess?: () => void;
   assertWorkerPreferenceAccess?: () => void;
@@ -36,6 +37,10 @@ export function runDeviceLinkInvokeContext<T>(
 
 export function runOutsideDeviceLinkInvokeContext<T>(fn: () => T): T {
   return storage.exit(fn);
+}
+
+export function runOutsideSharedTaskInvokeContext<T>(fn: () => T): T {
+  return storage.getStore()?.sharedTask ? storage.exit(fn) : fn();
 }
 
 export function getDeviceLinkInvokeContext(): DeviceLinkInvokeContext | null {

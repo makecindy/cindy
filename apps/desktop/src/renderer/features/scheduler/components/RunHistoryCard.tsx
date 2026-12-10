@@ -333,7 +333,8 @@ export function RunHistoryCard({
     openAutomationAiResolve({
       failures: [
         {
-          ...(deviceId ? { deviceId, ...(deviceName ? { deviceName } : {}) } : {}),
+          deviceId: deviceId ?? null,
+          ...(deviceId && deviceName ? { deviceName } : {}),
           scheduleId: run.scheduleId,
           ...(scheduleName ? { scheduleName } : {}),
           runId: run.id,
@@ -495,14 +496,23 @@ export function RunHistoryCard({
             </Button>
           )}
           onDiagnose={() => {
-            prefillErrorDiagnosisDraft(buildErrorDiagnosisPrompt(t,
-              run.sessionId
-                ? buildSessionDeepLink(run.sessionId, deviceId ? { deviceId } : undefined)
-                : null, {
-                message: errorMessage,
-                details: scheduleFailureDetails({ ...run, runId: run.id }),
-              }));
-            navigate('/cc-agent/new');
+            const state = prefillErrorDiagnosisDraft(
+              buildErrorDiagnosisPrompt(
+                t,
+                run.sessionId
+                  ? buildSessionDeepLink(run.sessionId, deviceId ? { deviceId } : undefined)
+                  : null,
+                {
+                  message: errorMessage,
+                  details: scheduleFailureDetails({ ...run, runId: run.id }),
+                },
+              ),
+              {
+                deviceId: deviceId ?? null,
+                ...(deviceId && deviceName ? { deviceName } : {}),
+              },
+            );
+            navigate('/cc-agent/new', { state });
           }}
         />
       ) : errorKey && i18n.exists(errorKey) ? (

@@ -1,7 +1,8 @@
 import * as Network from 'expo-network';
 import { subscribeAppForegroundState } from '@/platform/appForegroundState';
 import {
-  AgentNetMembership, AgentNetSocket, NativeTransport, isIpv4Literal, isUsableIpv6Candidate, resolveUdpServerPortable,
+  AgentNetMembership, AgentNetSocket, NativeTransport, isIpv4Literal, isUsableIpv6Candidate,
+  resolveUdpServerCandidatesPortable, resolveUdpServerPortable,
   type SessionConfig, type SessionHandle,
 } from '@cindy/agent-net/portable';
 import { agentNetStunServer } from '@cindy/agent-net-protocol';
@@ -13,6 +14,7 @@ import { getActiveSelfHostedRelay, getSelfHostedRelayRouteGeneration, isAgentNet
 import { MobileAgentNetEngine } from './agentNetNative';
 import type { createMobileAgentNetWebRtc } from './agentNetWebRtc';
 import { ensureMobileAgentNetIdentity, clearMobileAgentNetIdentity, currentMobileAgentNetIdentity, type MobileAgentNetEnrollmentOptions } from './agentNetIdentity';
+import { resetMobileAgentNetMediaRoutes } from './agentNetMediaRouteStore';
 import { getMobileAgentNetPreferences, mobileAgentNetRequiresEncryption, setMobileAgentNetPreferences, subscribeMobileAgentNetPreferences, waitForMobileAgentNetPreferences } from './agentNetPreferences';
 import { clearMobileAgentNetNotifications, clearMobileAgentNetNotificationDelivery, refreshMobileAgentNetNotificationPreferences,
   mobileAgentNetNotificationScope, mutateMobileAgentNetNotificationRegistration, updateMobileAgentNetNotificationTrust,
@@ -57,12 +59,11 @@ export function clearMobileAgentNetIdentityRefusal(): void {
   clearMobileAgentNetRefusal();
   membership.reset();
 }
-function isMobileIdentityRefusal(error: unknown): boolean {
+function isMobileIdentityRefusal(error: unknown, requireExplicitReason = false): boolean {
   const message = error instanceof Error ? error.message : '';
   const status = (error as { status?: unknown } | null)?.status;
   const code = (error as { code?: unknown } | null)?.code;
-  return /^AGENT_NET_UPGRADE_(401|403)$/.test(message)
-    || status === 401 || status === 403
+  return (!requireExplicitReason && (/^AGENT_NET_UPGRADE_(401|403)$/.test(message) || status === 401 || status === 403))
     || code === 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL'
     || code === 'DEVICE_REVOKED';
 }
@@ -134,7 +135,7 @@ export function mobileAgentNetPeerRoute(peer: string, mode?: 'passive') {
   };
 }
 export function mobileAgentNetRelayStalled(peer: string): void {
-  if (!isScopedPeer(peer)) live()?.relayStalled();
+  if (!isScopedPeer(peer)) live()?.relayStalled(peer);
 }
 export function mobileAgentNetPeerConnectedAt(peer: string): number | null { return peerConnectedAt.get(peer) ?? null; }
 export function notifyMobileAgentNetNetworkChanged(options?: { routeChanged?: boolean }): void {
@@ -143,6 +144,8 @@ export function notifyMobileAgentNetNetworkChanged(options?: { routeChanged?: bo
     rememberedDirect.clear();
     lastKnownLocalIp = null;
   }
+  resetMobileAgentNetMediaRoutes();
+  currentMobileAgentNetIdentity()?.api.resetMediaRoutes();
   const socket = live();
   if (options?.routeChanged) socket?.replaceRelayConnection(); else socket?.networkChanged();
 }
@@ -482,7 +485,7 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
   let rtc: ReturnType<typeof createMobileAgentNetWebRtc>;
   try {
     const socket = await AgentNetSocket.openWithBindings({
-      client: identity.api, assertCurrent: guard, userId: owner.accountId,
+      client: identity.api, assertCurrent: guard, userId: owner.accountId, verifyUpgradeRefusal: official,
       cachedDirectory, directoryExpiresAt: cached?.expiresAt,
       ...(initialCandidates.size > 0 ? { initialCandidates, deferRelay: true } : {}),
       ...(official ? { peerRule: membership.rule() } : {}),
@@ -574,6 +577,11 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
               systemLookup: (host) => MobileAgentNetEngine.resolveHost(host),
             })
             : undefined;
+          const resolveUdpServerCandidates = MobileAgentNetEngine.supportsResolveHost?.()
+            ? (server: string) => resolveUdpServerCandidatesPortable(server, {
+              systemLookup: (host) => MobileAgentNetEngine.resolveHost(host),
+            })
+            : undefined;
           const transport = await NativeTransport.create(
             engine,
             {
@@ -581,6 +589,7 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
               ...(rtc ? { webrtcRuntime: rtc, webrtcRole: 'initiator' } : {}),
               onLog,
               ...(resolveUdpServer ? { resolveUdpServer } : {}),
+              ...(resolveUdpServerCandidates ? { resolveUdpServerCandidates } : {}),
               ...(knownServer ? { relayUdpServer: knownServer } : {}),
               ...(initialStun.length ? { stunServers: initialStun } : {}),
             },
@@ -678,7 +687,7 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
         if (!scopeCurrent() || current?.socket !== socket || mobileAgentNetIdentityRefused() || socket.relayConnected?.() !== false) return;
         try { await identity.api.directory!(); }
         catch (error) {
-          if (!scopeCurrent() || current?.socket !== socket || !isMobileIdentityRefusal(error)) return;
+          if (!scopeCurrent() || current?.socket !== socket || !isMobileIdentityRefusal(error, official)) return;
           if (official && isRevocation(error)) turnOffMobileAgentNetAfterRemoval();
           if (noteMobileIdentityRefused(refusalReason(error))) socket.close(1006);
           else if (official && isRevocation(error)) socket.close(4410);
@@ -690,6 +699,9 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
     rtc?.dispose();
     if (mobileWebRtc === rtc) mobileWebRtc = undefined;
     await engine.destroy();
+    if (official && scopeCurrent() && isRevocation(error) && mobileAgentNetRequiresEncryption()) {
+      throw new DeviceLinkRegistrationRemovedError();
+    }
     if (scopeCurrent() && isMobileIdentityRefusal(error)) noteMobileIdentityRefused(refusalReason(error));
     throw error;
   }

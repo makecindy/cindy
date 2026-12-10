@@ -46,12 +46,13 @@ const BLOB_URL = `cindy-media://blobs/${BLOB_HASH}.png`;
 const ingestMedia = vi.hoisted(() => vi.fn());
 vi.mock('../cindy-media/ingest.js', () => ({ ingestMedia }));
 const removeRefById = vi.hoisted(() => vi.fn(async () => 1));
-const deleteZeroRefBlobRecord = vi.hoisted(() => vi.fn(async () => false));
-vi.mock('../cindy-media/ledger.js', () => ({ removeRefById, deleteZeroRefBlobRecord }));
+const mockDb = vi.hoisted(() => ({}));
+vi.mock('../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzle: mockDb }) }));
+vi.mock('../cindy-media/ledger.js', () => ({ removeRefById }));
+const recycleRolledBackBlob = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('../cindy-media/recycler.js', () => ({ recycleRolledBackBlob }));
 const blobResolveSafe = vi.hoisted(() => vi.fn());
-const deleteBlobFile = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock('../cindy-media/blobStore.desktop.js', () => ({
-  deleteBlobFile,
   resolveSafe: blobResolveSafe,
   mimeForExt: (ext: string) =>
     (
@@ -144,7 +145,6 @@ describe('peer attachment materialization', () => {
     ingestMedia
       .mockResolvedValueOnce({ hash: hashA, ext: '.png', mimeType: 'image/png', bytes: 11, url: `cindy-media://blobs/${hashA}.png`, deduplicated: false, refIds: ['ref-a'] })
       .mockResolvedValueOnce({ hash: hashB, ext: '.png', mimeType: 'image/png', bytes: 11, url: `cindy-media://blobs/${hashB}.png`, deduplicated: false, refIds: ['ref-b'] });
-    deleteZeroRefBlobRecord.mockResolvedValue(true);
     const refA = buildPeerAttachmentRef({ ticket: 'aaaaaaaa-0000-0000-0000-00000000000a', size: 11, sha256: hashA, mimeType: 'image/png' });
     const refB = buildPeerAttachmentRef({ ticket: 'aaaaaaaa-0000-0000-0000-00000000000b', size: 11, sha256: hashB, mimeType: 'image/png' });
     const enqueued = await materializeQueuedOssAttachmentsDeferred('sess-1', {
@@ -171,12 +171,12 @@ describe('peer attachment materialization', () => {
     await registry.discardClient('sess-1', 'client-1', survivor ?? undefined);
 
     expect(survivor).toBe(ownerId);
-    expect(removeRefById.mock.calls).toEqual([['ref-b']]);
-    expect(deleteBlobFile).toHaveBeenCalledWith(hashB, '.png');
-    expect(deleteBlobFile).not.toHaveBeenCalledWith(hashA, '.png');
+    expect(removeRefById.mock.calls).toEqual([['ref-b', mockDb]]);
+    expect(recycleRolledBackBlob).toHaveBeenCalledWith(hashB, mockDb);
+    expect(recycleRolledBackBlob).not.toHaveBeenCalledWith(hashA, mockDb);
 
     await registry.discardClient('sess-1', 'client-1');
-    expect(removeRefById.mock.calls).toEqual([['ref-b'], ['ref-a']]);
+    expect(removeRefById.mock.calls).toEqual([['ref-b', mockDb], ['ref-a', mockDb]]);
   });
 });
 
@@ -203,7 +203,7 @@ describe('queued attachment cleanup regression', () => {
         ],
       }),
     ).rejects.toThrow();
-    expect(removeRefById).toHaveBeenCalledWith('ref-1');
+    expect(removeRefById).toHaveBeenCalledWith('ref-1', mockDb);
     expect(removeRemote).toHaveBeenCalledWith('oss/second.pdf');
     expect(removeRemote).not.toHaveBeenCalledWith('oss/first.png');
   });
@@ -224,7 +224,6 @@ beforeEach(() => {
     refIds: ['ref-1'],
   });
   removeRefById.mockResolvedValue(1);
-  deleteZeroRefBlobRecord.mockResolvedValue(false);
   blobResolveSafe.mockImplementation((url: string) => ({
     absPath: `/blobs/${url.slice('cindy-media://blobs/'.length)}`,
     mimeType: 'image/png',
@@ -516,7 +515,6 @@ describe('materializeQueuedOssAttachmentsDeferred — 出方向 files[] + persis
       if (url === blobs[1].url) throw fault;
       return { absPath: '/blobs/' + url.split('/').at(-1), mimeType: 'image/png' };
     });
-    deleteZeroRefBlobRecord.mockResolvedValue(true);
     const item = { persistedContent: JSON.stringify({ text: 'three images', images }) };
     const result = await materializeQueuedOssAttachmentsDeferred('derived', item);
     const saved = JSON.parse((result.item as typeof item).persistedContent);
@@ -524,12 +522,12 @@ describe('materializeQueuedOssAttachmentsDeferred — 出方向 files[] + persis
     expect(ingestMedia.mock.calls[1][0].buffer).toEqual(Buffer.from('image-bytes'));
     expect(warn).toHaveBeenCalledWith('materialize local image path failed, leaving ref', { error: String(fault) });
     expect(result.materializedParts?.map(part => part.refs[0])).toEqual([blobs[0].url, blobs[2].url]);
-    const failedRefs = stage === 'resolve' ? [['ref-1']] : [];
+    const failedRefs = stage === 'resolve' ? [['ref-1', mockDb]] : [];
     expect(removeRefById.mock.calls).toEqual(failedRefs);
-    expect(deleteBlobFile.mock.calls).toEqual(stage === 'resolve' ? [[blobs[1].hash, '.png']] : []);
+    expect(recycleRolledBackBlob.mock.calls).toEqual(stage === 'resolve' ? [[blobs[1].hash, mockDb]] : []);
     await result.cleanupBeforeAcceptance?.();
     await result.cleanupBeforeAcceptance?.();
-    expect(removeRefById.mock.calls).toEqual([...failedRefs, ['ref-0'], ['ref-2']]);
+    expect(removeRefById.mock.calls).toEqual([...failedRefs, ['ref-0', mockDb], ['ref-2', mockDb]]);
   });
 
   it('retains an uncertain-location raw image when its MIME cannot be identified', async () => {
@@ -727,7 +725,6 @@ describe('materializeDirectSendOssAttachments — message + persistUserMessage �
       mimeType: 'image/png',
       originalName: 'photo.png',
     });
-    deleteZeroRefBlobRecord.mockResolvedValue(true);
 
     const out = await materializeDirectSendOssAttachments(
       'sess-1',
@@ -737,9 +734,8 @@ describe('materializeDirectSendOssAttachments — message + persistUserMessage �
 
     await out.cleanupBeforeAcceptance?.();
 
-    expect(removeRefById).toHaveBeenCalledWith('ref-1');
-    expect(deleteZeroRefBlobRecord).toHaveBeenCalledWith(BLOB_HASH, expect.any(Number));
-    expect(deleteBlobFile).toHaveBeenCalledWith(BLOB_HASH, '.png');
+    expect(removeRefById).toHaveBeenCalledWith('ref-1', mockDb);
+    expect(recycleRolledBackBlob).toHaveBeenCalledWith(BLOB_HASH, mockDb);
     expect(removeRemote).not.toHaveBeenCalled();
 
     out.cleanupAfterAcceptance?.();

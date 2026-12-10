@@ -85,6 +85,7 @@ export interface MigrationCompatibilityReport {
 export interface RunMigrationReplayOptions {
   drizzleDir: string;
   currentVersion?: number;
+  pending?: MigrationFile[];
   scriptLoader?: (scriptPath: string) => unknown;
   onMigrationStart?: (migration: MigrationFile) => void;
   onMigrationApplied?: (migration: MigrationFile, durationMs: number) => void;
@@ -282,15 +283,28 @@ export function readSchemaVersion(db: Database.Database): number {
   }
 }
 
+export function readMigrationStartVersion(db: Database.Database): number {
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='migration_meta'").get()) {
+    return -1;
+  }
+  const version = readRecordedSchemaVersion(db);
+  if (version === null) throw new Error('invalid migration_meta schema_version');
+  return version;
+}
+
+function readRecordedSchemaVersion(db: Database.Database): number | null {
+  const row = db.prepare(`SELECT value FROM migration_meta WHERE key='schema_version'`).get() as
+    { value: unknown } | undefined;
+  if (!row || typeof row.value !== 'string' || !/^(?:0|[1-9]\d*)$/.test(row.value)) {
+    return null;
+  }
+  const version = Number(row.value);
+  return Number.isSafeInteger(version) ? version : null;
+}
+
 function readSchemaVersionStrict(db: Database.Database): number | null {
   try {
-    const row = db.prepare(`SELECT value FROM migration_meta WHERE key='schema_version'`).get() as
-      { value: unknown } | undefined;
-    if (!row || typeof row.value !== 'string' || !/^(?:0|[1-9]\d*)$/.test(row.value)) {
-      return null;
-    }
-    const version = Number(row.value);
-    return Number.isSafeInteger(version) ? version : null;
+    return readRecordedSchemaVersion(db);
   } catch {
     return null;
   }
@@ -452,7 +466,7 @@ export function runMigrationReplay(
   options: RunMigrationReplayOptions,
 ): MigrationReplayResult {
   const currentVersion = options.currentVersion ?? readSchemaVersion(db);
-  const pending = listPendingMigrations(options.drizzleDir, currentVersion);
+  const pending = options.pending ?? listPendingMigrations(options.drizzleDir, currentVersion);
   const scriptLoader = options.scriptLoader ?? loadScriptWithRequire;
 
   for (const migration of pending) {
@@ -519,7 +533,7 @@ function writeMigrationHistory(
     ).run(seq, fileName, contentHash, Date.now());
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    if (!/no such table/i.test(msg)) {
+    if (!(seq < 26 && msg === 'no such table: migration_history')) {
       onFailure?.({ seq, fileName, contentHash, error: err });
     }
   }

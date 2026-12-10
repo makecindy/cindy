@@ -41,6 +41,21 @@ function harness() {
 }
 
 describe("mobile maker transport", () => {
+  it("confirms the Host's ambiguous creation precheck against the same task's deletion status", async () => {
+    const invoke = vi.fn(async (_device: string, _channel: string, [id]: unknown[]) =>
+      id === 'absent' ? null : { id, status: 'deleted' });
+    const maker = createMobileMakerTransport({ deviceId: 'host', invoke: invoke as RemoteInvoke });
+    const missing = new Error('session not found');
+    expect(await maker.confirmMissingCreationSession('absent', missing)).toBe(true);
+    expect(await maker.confirmMissingCreationSession('deleted', missing)).toBe(false);
+    expect(await maker.confirmMissingCreationSession('denied', Object.assign(new Error('session not found'), { code: 'PERMISSION_DENIED' }))).toBe(false);
+    expect(await maker.confirmMissingCreationSession('other', new Error('read failed'))).toBe(false);
+    expect(invoke.mock.calls).toEqual([
+      ['host', 'local-db:sessions:delete-status:v1', ['absent']],
+      ['host', 'local-db:sessions:delete-status:v1', ['deleted']],
+    ]);
+  });
+
   it.each([
     { size: 65_536, fileRead: true },
     { size: 65_537, fileRead: true },
@@ -605,6 +620,7 @@ describe("mobile maker transport", () => {
       "fs:mkdir-p",
       "worktree:detect-cwd",
       "worktree:list-branches",
+      "worktree:list-sparse-profiles",
       "worktree:suggest-name",
       "worktree:create",
       "worktree:discard-precreated",
@@ -975,7 +991,11 @@ describe("mobile maker transport", () => {
       confirmedRecoveryClientId: { nativeEvent: {} } as unknown as string,
     });
     await maker.input.retryLastError("s1", { ownerConfirmed: true, confirmedRecoveryClientId: "r-1" });
+    await maker.input.retryLastError("s1", { ownerConfirmed: true, confirmedRecoveryClientId: "r-1", expectedTailRecoveryId: "t-1" });
+    await maker.input.retryLastError("s1", { expectedTailRecoveryId: "t-1" });
     await maker.input.clearError("s1");
+    await maker.input.clearError("s1", { expectedTailRecoveryId: "t-1" });
+    await maker.input.clearError("s1", { expectedTailRecoveryId: "" });
     await maker.input.cancelUsageLimitWait("s1");
     await maker.input.updateText("s1", "queued-1", "updated");
     await maker.input.updateContent("s1", "queued-1", {
@@ -1056,7 +1076,11 @@ describe("mobile maker transport", () => {
       ["maker:input:retry-last-error", ["s1"]],
       ["maker:input:retry-last-error", ["s1"]],
       ["maker:input:retry-last-error", ["s1", { ownerConfirmed: true, confirmedRecoveryClientId: "r-1" }]],
+      ["maker:input:retry-last-error", ["s1", { ownerConfirmed: true, confirmedRecoveryClientId: "r-1", expectedTailRecoveryId: "t-1" }]],
+      ["maker:input:retry-last-error", ["s1", { expectedTailRecoveryId: "t-1" }]],
       ["maker:input:clear-error", ["s1"]],
+      ["maker:input:clear-error", ["s1", { expectedTailRecoveryId: "t-1" }]],
+      ["maker:input:clear-error", ["s1", { expectedTailRecoveryId: "" }]],
       ["maker:input:cancel-usage-limit-wait", ["s1"]],
       ["maker:input:update-text", ["s1", "queued-1", "updated"]],
       [
