@@ -15,7 +15,7 @@ import {
   type InterruptedTurnErrorSignals,
 } from './interruptedTurnAutoResume.js';
 import { isMemberBudgetPaused } from '../../shared/providerShareBudget.js';
-import { isBillingDepletionError } from '../../shared/usageLimitRecovery.js';
+import { isBillingDepletionError, PROVIDER_QUOTA_REASONS } from '../../shared/usageLimitRecovery.js';
 import type { ModelGroupSwitchOffer } from '../../shared/modelGroups.js';
 
 const REMOTE_UNCONFIRMED_ERROR_CODES = new Set([
@@ -86,8 +86,6 @@ export function isModelGroupConnectionOutOfCredit(signals: InterruptedTurnErrorS
 }
 
 export const BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON = 'bot-subscription-startup-admission';
-
-const PROVIDER_QUOTA_REASONS = new Set(['provider_quota_limit', 'request_budget_exceeded']);
 
 const PROVIDER_TURN_FAILURE_REASONS = new Set([
   'pi-gateway-drop', 'upstream-overload', 'acp-overloaded', 'empty-response', 'turn-failed', 'acp-request-failed',
