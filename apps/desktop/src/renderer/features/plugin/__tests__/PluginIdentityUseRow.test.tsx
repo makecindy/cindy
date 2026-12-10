@@ -45,15 +45,25 @@ describe('pluginIdentityUse', () => {
     expect(pluginIdentityUse(manifest, 'public', false, 'personal')?.authorization).toBe('personal');
   });
 
-  it('follows the organization adoption under an enterprise identity', () => {
+  it('follows the organization adoption of a public plugin under an enterprise identity', () => {
     expect(pluginIdentityUse(manifest, 'public', true, 'org')?.authorization).toBe('organization-adopted');
     expect(pluginIdentityUse(manifest, 'public', false, 'org')?.authorization).toBe('organization-not-adopted');
-    expect(pluginIdentityUse(manifest, 'organization', false, 'org')?.authorization).toBe('organization-adopted');
+  });
+
+  it.each(['personal', 'org', null] as const)('leaves organization plugins as they were before public identity (%s)', (membershipKind) => {
+    expect(pluginIdentityUse(manifest, 'organization', false, membershipKind)).toBeNull();
+    expect(pluginIdentityUse(manifest, 'organization', true, membershipKind)).toBeNull();
+  });
+
+  it('shows nothing for non-public plugins under an enterprise identity', () => {
+    expect(pluginIdentityUse(manifest, 'local', false, 'org')).toBeNull();
+    expect(pluginIdentityUse(manifest, 'custom', false, 'org')).toBeNull();
+    expect(pluginIdentityUse(manifest, undefined, false, 'org')).toBeNull();
   });
 
   it('states no authorization for local or custom plugins and signed-out users', () => {
     expect(pluginIdentityUse(manifest, 'local', false, 'personal')?.authorization).toBeNull();
-    expect(pluginIdentityUse(manifest, 'custom', false, 'org')?.authorization).toBeNull();
+    expect(pluginIdentityUse(manifest, 'custom', false, 'personal')?.authorization).toBeNull();
     expect(pluginIdentityUse(manifest, 'public', false, null)?.authorization).toBeNull();
   });
 });
@@ -76,6 +86,12 @@ describe('PluginIdentityUseRow', () => {
     auth.user = { membershipKind: 'org', orgName: 'Acme', orgSlug: 'acme' };
     render(<PluginIdentityUseRow manifest={manifestWith(['a.x.test'])} origin="public" organizationAdopted />);
     expect(screen.getByText('settings.ghosts.perm.identityUseOrganizationAdopted|Acme')).toBeTruthy();
+  });
+
+  it.each(['personal', 'org'] as const)('renders nothing for an organization plugin (%s identity)', (membershipKind) => {
+    auth.user = { membershipKind, orgName: 'Acme', orgSlug: 'acme' };
+    const view = render(<PluginIdentityUseRow manifest={manifestWith(['a.x.test'])} origin="organization" organizationAdopted={false} />);
+    expect(view.container.textContent).toBe('');
   });
 
   it('says identity is not provided when the organization did not add the plugin', () => {

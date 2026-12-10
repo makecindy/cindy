@@ -370,6 +370,16 @@ describe('MarketPluginDetailView', () => {
     expect(screen.queryByText('settings.ghosts.perm.identityUseTitle')).toBeNull();
   });
 
+  it('keeps the organization plugin detail without the Cindy identity block but still lists the receiving host', () => {
+    const identityManifest: GhostManifest = { ...manifest, network: { hosts: ['api.example.com'], secrets: [{
+      key: 'cindy_identity', label: 'Cindy identity', source: 'oidc-token',
+      inject: { header: 'Authorization', format: 'Bearer {value}', hosts: ['api.example.com'] },
+    }] } };
+    renderDetail({ manifest: identityManifest, scope: 'organization', organizationId: 'org-1' });
+    expect(screen.queryByText('settings.ghosts.perm.identityUseTitle')).toBeNull();
+    expect(screen.getAllByText(/networkSecretOrganizationIdentityHosts/).length).toBeGreaterThan(0);
+  });
+
   it('keeps the remote marketplace from offering a local review entry', () => {
     render(<MemoryRouter><MarketPluginDetailView remote detail={{ ...detail, ratingStatistics: { average: 4, count: 1 } }}
       busy={false} onBack={vi.fn()} onIconLoadError={vi.fn()} /></MemoryRouter>);
