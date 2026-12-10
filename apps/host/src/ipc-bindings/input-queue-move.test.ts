@@ -25,7 +25,10 @@ test('local move persists the order, checks authorization at mutation, and leave
   const client = createDbClientForHandle({ db, drizzle: drizzle(db) });
   setCurrentDbClient(client, 'owner');
   t.after(() => { clearCurrentDbClient(client); db.close(); });
-  db.exec('CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT, updated_at INTEGER)');
+  db.exec(`CREATE TABLE agent_input_queue_snapshots (
+    session_id TEXT PRIMARY KEY, payload TEXT, updated_at INTEGER,
+    source TEXT, message_id TEXT, authority TEXT, phase TEXT, target_session_id TEXT, target_client_id TEXT
+  )`);
   const item = (clientId: string): AgentInputQueuedMessage => ({
     clientId, text: clientId, model: 'test', effort: '', workingDir: '.', permissionMode: 'ask',
     createOpts: { agentKind: 'codex', workingDir: '.', model: 'test' }, persistedContent: clientId,

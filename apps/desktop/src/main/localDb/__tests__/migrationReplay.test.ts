@@ -40,6 +40,11 @@ function drizzleDir(): string {
   return path.join(desktopRoot(), 'drizzle');
 }
 
+function replaySparseFixture(db: Database.Database, currentVersion: number) {
+  const pending = listMigrations(drizzleDir()).filter(migration => migration.seq > currentVersion && migration.seq <= 177);
+  return runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion, pending });
+}
+
 function sqliteVecFilename(): string {
   if (process.platform === 'win32') return 'vec0.dll';
   if (process.platform === 'darwin') return 'vec0.dylib';
@@ -306,7 +311,7 @@ describeMigrationReplay('existing side-chat teams', () => {
         INSERT INTO orca_workers VALUES ('worker', 'team-live'), ('failed-worker', 'team-failed'), ('legacy-worker', 'team-legacy');
       `);
       if (columnPresent) db.exec('ALTER TABLE sessions ADD side_chat_promoted integer DEFAULT false NOT NULL');
-      const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 155 });
+      const replay = replaySparseFixture(db, 155);
       expect(replay.applied.map(migration => migration.fileName)).toEqual([
         '0156_schedule_primary_host.sql',
         '0157_promote_orca_side_chat.sql',
@@ -941,7 +946,7 @@ describeMigrationReplay('migration replay', () => {
     try {
       seedFixture(db, 'schema-v39-orca-workflow.sql');
 
-      const result = runMigrationReplay(db, { drizzleDir: drizzleDir() });
+      const result = replaySparseFixture(db, 39);
       const workerRows = db
         .prepare(
           `SELECT id, team_id, role, focused
@@ -950,7 +955,7 @@ describeMigrationReplay('migration replay', () => {
         )
         .all();
       const expectedSeqs = listMigrations(drizzleDir())
-        .filter((migration) => migration.seq > 39)
+        .filter((migration) => migration.seq > 39 && migration.seq <= 177)
         .map((migration) => migration.seq);
 
       expect(result.applied.map((migration) => migration.seq)).toEqual(expectedSeqs);
@@ -1300,7 +1305,7 @@ describeMigrationReplay('migration replay', () => {
         '2026-11-27', 'xd', 'cindy-ai', 'gpt-5.4', 'codex', 40, 8, 12, 0,
       );
       expect(db.prepare('SELECT COUNT(*) FROM daily_token_attribution').pluck().get()).toBe(2);
-      runMigrationReplay(db, { drizzleDir: drizzleDir() });
+      replaySparseFixture(db, readSchemaVersion(db));
       expect(db.prepare('SELECT COUNT(*) FROM daily_token_attribution').pluck().get()).toBe(2);
     } finally {
       cleanup();
@@ -1371,7 +1376,7 @@ describeMigrationReplay('migration replay', () => {
         'slack-active': 'slack',
       });
 
-      runMigrationReplay(db, { drizzleDir: drizzleDir() });
+      replaySparseFixture(db, readSchemaVersion(db));
       expect(readChannels()).toEqual({
         'deleted-slack': null,
         'desktop-takeover': null,
@@ -1445,7 +1450,7 @@ describeMigrationReplay('migration replay', () => {
         CREATE TABLE schedules (id TEXT PRIMARY KEY, prompt TEXT${alreadyPresent ? ', group_delivery TEXT' : ''});
         INSERT INTO schedules (id, prompt) VALUES ('saved', 'retain this prompt');`);
       if (alreadyPresent) db.prepare('UPDATE schedules SET group_delivery = ?').run('{"sender":"assistant"}');
-      const result = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 175 });
+      const result = replaySparseFixture(db, 175);
       expect(result.applied.map(migration => migration.seq)).toContain(176);
       expect(db.prepare('SELECT prompt, group_delivery FROM schedules WHERE id = ?').get('saved')).toEqual({
         prompt: 'retain this prompt',

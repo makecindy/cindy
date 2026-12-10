@@ -3,12 +3,20 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChannelIM, IMAttachment, IMMessageEvent } from '@cindy/im';
 
 const mocks = vi.hoisted(() => ({
+  cancelPending: vi.fn(async () => 2),
   logger: {
     info: vi.fn(),
     warn: vi.fn(),
     error: vi.fn(),
     debug: vi.fn(),
   },
+}));
+
+vi.mock('../durableImInbox', () => ({
+  durableImBinding: () => () => ({}),
+  createDurableImInbox: () => ({
+    cancelPending: mocks.cancelPending, admit: vi.fn(), retained: vi.fn(), restore: vi.fn(async () => {}), close: vi.fn(),
+  }),
 }));
 
 vi.mock('../../../logger', () => ({
@@ -97,6 +105,7 @@ describe('messageHandler !stop routing', () => {
       channel?: string;
       companionBotIdFor?: (botContextId: string) => string | null;
       companionLane?: ImChannelAdapter['companionLane'];
+      durable?: boolean;
     } = {},
   ): void {
     stopActiveTurn = vi.fn(async () => ({ stopped: true, droppedQueued: 0 }));
@@ -116,6 +125,9 @@ describe('messageHandler !stop routing', () => {
       sendText,
       consumePendingOpenerCard,
       consumePendingOpenerAsCard,
+      ...(options.durable ? {
+        installInboundAdmission: () => () => {}, onStatusChange: () => () => {}, getStatus: () => ({ kind: 'disconnected' }),
+      } : {}),
     } as unknown as ChannelIM;
 
     const adapter = {
@@ -141,6 +153,7 @@ describe('messageHandler !stop routing', () => {
         runAgentTurn,
         ...(options.companionBotIdFor ? { companionBotIdFor: options.companionBotIdFor } : {}),
       } as unknown as ImTurnRunner,
+      options.durable ? { instanceKey: 'telegram' } : {},
     );
     attach(im);
   }
@@ -150,6 +163,23 @@ describe('messageHandler !stop routing', () => {
     exitControl('bot-ctx', 'U123456789');
     activateImAccountBoundary();
     wire(true);
+  });
+
+  it('cancels durable pending inputs when an owner sends plain /stop', async () => {
+    wire(false, undefined, undefined, undefined, { durable: true, channel: 'telegram' });
+    deliver(makeEvent({ channelName: 'telegram', text: '/stop', scopeKey: undefined }));
+    await vi.waitFor(() => expect(stopActiveTurn).toHaveBeenCalledTimes(1));
+    expect(mocks.cancelPending).toHaveBeenCalledTimes(1);
+    expect(handleSlashCommand).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(sendMarkdownText).toHaveBeenCalledWith('U123456789', slackUi.agent.stopDone(2), expect.anything()));
+  });
+
+  it('does not let a guest cancel durable pending inputs', async () => {
+    wire(false, undefined, undefined, undefined, { durable: true, channel: 'telegram' });
+    deliver(makeEvent({ channelName: 'telegram', text: '/stop', speaker: { id: 'guest', name: 'Guest', isOwner: false } }));
+    await flushMicrotasks();
+    expect(mocks.cancelPending).not.toHaveBeenCalled();
+    expect(stopActiveTurn).not.toHaveBeenCalled();
   });
 
   it('consumes an explicit reply to an expired question without starting a model turn', async () => {
