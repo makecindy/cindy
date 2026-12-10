@@ -4482,7 +4482,7 @@ Apache License
 Only the viewer JavaScript (viewer-static.min.js) is redistributed. Upstream icon sets / stencils / templates carry an additional no-Atlassian-use restriction; none of those assets are redistributed by this product.
 
 ------------------------------------------------------------------------------
-Electron (bundled runtime) 42.11.12
+Electron (bundled runtime) 42.11.16
 License: MIT
 Source: https://github.com/electron/electron
 ------------------------------------------------------------------------------
@@ -7339,7 +7339,7 @@ SECTION 2: npm packages (1738 packages)
 - node-fetch@2.7.0 — MIT — https://github.com/bitinn/node-fetch
 - node-fetch@3.3.2 — MIT — https://github.com/node-fetch/node-fetch
 - node-fetch-native@1.6.7 — MIT — https://github.com/unjs/node-fetch-native
-- node-forge@1.4.0 — BSD-3-Clause — https://github.com/digitalbazaar/forge
+- node-forge@1.4.4 — BSD-3-Clause — https://github.com/digitalbazaar/forge
 - node-int64@0.4.0 — MIT — https://github.com/broofa/node-int64
 - node-machine-id@1.1.12 — MIT — https://github.com/automation-stack/node-machine-id
 - node-mock-http@1.0.5 — MIT — https://github.com/unjs/node-mock-http
@@ -46924,7 +46924,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[579] Applies to: npm:node-forge@1.4.0
+[579] Applies to: npm:node-forge@1.4.4
 ------------------------------------------------------------------------------
 You may use the Forge project under the terms of either the BSD License or the
 GNU General Public License (GPL) Version 2.
