@@ -419,6 +419,7 @@ describe('useSyncedComposerDraft', () => {
     const sessionKey = 'handoff-after-blocking-writer';
     const draft = (text: string, revision: number) => ({ sessionKey, text, revision, updatedAt: revision * 1000, attachments: [] });
     let resolveFirstWrite!: (value: unknown) => void;
+    let resolveHandoff!: (value: unknown) => void;
     const writes: Array<{ text: string; baseRevision?: number }> = [];
     const composers = Array.from({ length: 2 }, () => ({ text: '', result: undefined as UseSyncedComposerDraftResult | undefined }));
     function Composer({ index }: { index: number }) {
@@ -428,7 +429,7 @@ describe('useSyncedComposerDraft', () => {
         const { text, baseRevision } = args[0] as { text: string; baseRevision?: number };
         writes.push({ text, baseRevision });
         if (text === 'A') return new Promise(resolve => { resolveFirstWrite = resolve; });
-        return { applied: true, revision: 3, draft: draft(text, 3) };
+        return new Promise(resolve => { resolveHandoff = resolve; });
       };
       state.result = useSyncedComposerDraft({
         deviceId, sessionKey, connected: true, invoke: invoke as RemoteInvoke,
@@ -457,6 +458,9 @@ describe('useSyncedComposerDraft', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
 
     expect(writes.map(write => write.text)).toEqual(['A', 'B']);
+    expect.soft(composers[0].text).toBe('B');
+    await act(async () => { resolveHandoff({ applied: true, revision: 3, draft: draft('B', 3) }); });
+    expect.soft(composers[0].text).toBe('B');
     expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({ text: 'B', revision: 3 });
     expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBeUndefined();
   });
@@ -3165,22 +3169,32 @@ describe('useSyncedComposerDraft', () => {
     },
   );
 
-  it.each(['mounted', 'unmounted'] as const)('keeps newer peer text when a superseded clear conflicts (%s)', async (writer) => {
-    const race = mountSentDraftRace('mobile', true);
+  it.each([
+    ['mounted', 'conflict'], ['unmounted', 'conflict'],
+    ['mounted', 'older success with peer'], ['unmounted', 'older success with peer'],
+    ['mounted', 'older success without echo'], ['unmounted', 'older success without echo'],
+  ] as const)('settles accepted text against a superseded clear (%s, %s)', async (writer, outcome) => {
+    const race = mountSentDraftRace('mobile', true, 0);
     await race.beginClear();
     await race.beginClear();
     race.type('NEXT');
     await race.resolve({ applied: true, revision: 2, draft: null, clearedAt: 2000 }, 1);
     await act(async () => { await vi.advanceTimersByTimeAsync(500); });
-    if (writer === 'unmounted') race.hook.rerender({ sessionKey: 'other' });
+    if (writer === 'unmounted' && outcome !== 'older success with peer') race.hook.rerender({ sessionKey: 'other' });
     await race.resolveText({ applied: true, revision: 3, draft: race.draft(3, 'NEXT') });
-    if (writer === 'mounted') race.push(4, 'peer draft', 'peer');
-    await race.resolve({ applied: false, revision: 4, draft: race.draft(4, 'peer draft') }, 0);
+    if (outcome === 'older success with peer' || (outcome === 'conflict' && writer === 'mounted')) {
+      race.push(4, 'peer draft', 'peer');
+    }
+    if (writer === 'unmounted' && outcome === 'older success with peer') race.hook.rerender({ sessionKey: 'other' });
+    await race.resolve(outcome === 'conflict'
+      ? { applied: false, revision: 4, draft: race.draft(4, 'peer draft') }
+      : { applied: true, revision: 1, draft: null, clearedAt: 1000 }, 0);
     await act(async () => { await vi.advanceTimersByTimeAsync(500); });
 
+    const expected = outcome === 'older success without echo' ? { text: 'NEXT', revision: 3 } : { text: 'peer draft', revision: 4 };
     expect(race.invoke.mock.calls.filter(call => call[1] === COMPOSER_DRAFT_MUTATE_CHANNEL)).toHaveLength(3);
-    expect(race.text()).toBe(writer === 'mounted' ? 'peer draft' : 'other task draft');
-    expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)).toMatchObject({ text: 'peer draft', revision: 4 });
+    expect(race.text()).toBe(writer === 'mounted' ? expected.text : 'other task draft');
+    expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)).toMatchObject(expected);
     expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)?.dirtyText).toBeUndefined();
   });
 
