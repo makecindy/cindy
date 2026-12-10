@@ -59,12 +59,6 @@ test('local move persists the order, checks authorization at mutation, and leave
   const receipt = await move('b', { expectedClearBoundaryMs: null }) as { queueInteractionLocks: string[] };
   assert.deepEqual(receipt.queueInteractionLocks, ['drag']);
   assert.deepEqual(await order(), ['b', 'a']);
-  await move('a', { beforeClientId: 'b', expectedClearBoundaryMs: null });
-  assert.deepEqual(await order(), ['a', 'b']);
-  await move('b', { beforeClientId: 'a', expectedClearBoundaryMs: null });
-  assert.deepEqual(await order(), ['b', 'a']);
-  await assert.rejects(move('a', { beforeClientId: 'missing' }), /QUEUE_MOVE_ANCHOR_STALE/);
-  assert.throws(() => move('a', { beforeClientId: 'a', afterClientId: 'b' }), { code: 'INVALID_PARAMS' });
   await assert.rejects(move('a', { expectedClearBoundaryMs: 2 }), /CLEARED/);
   source = 'review';
   await assert.rejects(move('a'), /UNSUPPORTED_CAPABILITY/);

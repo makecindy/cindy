@@ -65,6 +65,11 @@ export function isQueueMoveAnchorStaleError(error: unknown): boolean {
   return message.includes(QUEUE_MOVE_ANCHOR_STALE);
 }
 
+function validQueueMoveAnchorId(value: unknown): string | undefined {
+  const id = sanitizeSourceMessageClientId(value);
+  return id && id === value ? id : undefined;
+}
+
 export function queueMoveAnchor(
   fullQueue: readonly { clientId: string }[],
   clientId: string,
@@ -74,11 +79,11 @@ export function queueMoveAnchor(
   if (fromIndex < 0 || !Number.isFinite(targetIndex)) return undefined;
   const insertIndex = Math.max(0, Math.min(Math.trunc(targetIndex), fullQueue.length));
   if (insertIndex < fromIndex) {
-    const before = fullQueue[insertIndex]?.clientId;
+    const before = validQueueMoveAnchorId(fullQueue[insertIndex]?.clientId);
     return before ? { beforeClientId: before } : undefined;
   }
   if (insertIndex > fromIndex + 1) {
-    const after = fullQueue[insertIndex - 1]?.clientId;
+    const after = validQueueMoveAnchorId(fullQueue[insertIndex - 1]?.clientId);
     return after ? { afterClientId: after } : undefined;
   }
   return undefined;
@@ -93,8 +98,8 @@ export function readQueueMoveAnchor(opts: unknown): QueueMoveAnchor | 'invalid' 
   const value = hasBefore
     ? (opts as { beforeClientId?: unknown }).beforeClientId
     : (opts as { afterClientId?: unknown }).afterClientId;
-  const id = sanitizeSourceMessageClientId(value);
-  if (!id || id !== value) return 'invalid';
+  const id = validQueueMoveAnchorId(value);
+  if (!id) return 'invalid';
   return hasBefore ? { beforeClientId: id } : { afterClientId: id };
 }
 

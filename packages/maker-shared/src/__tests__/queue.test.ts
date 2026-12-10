@@ -534,6 +534,8 @@ describe('hidden pending queue items and reorder index mapping', () => {
     expect(queueMoveAnchor(full, 'b', 2)).toBeUndefined();
     expect(queueMoveAnchor(full, 'gone', 0)).toBeUndefined();
     expect(queueMoveAnchor(full, 'a', Number.NaN)).toBeUndefined();
+    expect(queueMoveAnchor(['legacy item', 'b'].map(queued), 'b', 0)).toBeUndefined();
+    expect(queueMoveAnchor(['a', 'x'.repeat(257)].map(queued), 'a', 2)).toBeUndefined();
   });
 
   it('reads a move anchor from options and flags malformed ones', () => {

@@ -12,10 +12,9 @@ export function requireQueueMoveAnchor(opts: unknown): QueueMoveAnchor | undefin
   return anchor;
 }
 
-export function readQueueMove(session: unknown, client: unknown, targetIndex: unknown, opts?: unknown) {
+export function readQueueMove(session: unknown, client: unknown, targetIndex: unknown) {
   const index = requireQueueMoveIndex(targetIndex);
-  const anchor = requireQueueMoveAnchor(opts);
   if (typeof session !== 'string' || !session.length) throwIpcError('INVALID_PARAMS', 'sessionId required');
   if (typeof client !== 'string' || !client.length) throwIpcError('INVALID_PARAMS', 'clientId required');
-  return { sessionId: session, clientId: client, index, anchor };
+  return { sessionId: session, clientId: client, index };
 }

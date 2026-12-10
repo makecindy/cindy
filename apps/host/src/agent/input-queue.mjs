@@ -1877,7 +1877,6 @@ export function createInputQueue(deps) {
       },
       moveLocal(id, clientId, index, opts, check) {
         const boundary = parseControlBoundary(id, opts);
-        const anchor = requireQueueMoveAnchor(opts);
         return mutate(id, async (state, admission) => {
           const recheck = () => {
             check();
@@ -1887,7 +1886,7 @@ export function createInputQueue(deps) {
           };
           await prepareLocalQueueMove(id, deps.readSession, recheck);
           recheck();
-          return coordinator.move(id, clientId, index, anchor);
+          return coordinator.move(id, clientId, index);
         }, boundary, true);
       },
       async move(id, clientId, index, options) {

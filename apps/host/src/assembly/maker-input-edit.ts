@@ -19,7 +19,7 @@ export const makerInputEditAssembly = {
   replyScope: () => captureReplyIdentity(getCurrentDbClientSnapshot),
   bind: ctx => ({
     'maker:input:move': ([session, client, targetIndex, opts], request) => {
-      const { sessionId, clientId, index } = readQueueMove(session, client, targetIndex, opts);
+      const { sessionId, clientId, index } = readQueueMove(session, client, targetIndex);
       const db = getCurrentDbClientSnapshot();
       const admit = captureHostTaskWriteAdmission(ctx.localDbAdmission, request);
       const check = () => {
