@@ -597,7 +597,7 @@ interface ChatInputProps {
       onAccepted?: () => void;
       onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
       onDeferredAccepted?: () => void;
-      reviewActionId?: string;
+      captureReviewAction?: (sourceSessionId: string) => string | null;
       annotationBurnFailure?: 'abort';
     },
   ) => boolean | void | Promise<boolean | void>;
@@ -4944,14 +4944,17 @@ export function ChatInput({
   const dispatchSendRef = useRef<(deliveryMode?: MessageDeliveryMode) => void | Promise<void>>(
     () => {},
   );
-  const captureReviewAction = useCallback((includeVoice = false) => {
-    if (!sessionId || deviceLinkDeviceId || !window.electronAPI.hostClientMode ||
-        (!includeVoice && !/^\s*\/review(?:\s|$)/i.test(editor?.getText() ?? ''))) return null;
-    const { dataOwnerId, generation } = getDataOwnerGeneration();
-    return dataOwnerId ? window.electronAPI.maker.captureReviewAction(sessionId, dataOwnerId, generation) : null;
-  }, [sessionId, deviceLinkDeviceId, editor]);
+  const bindReviewAction = useCallback(() => {
+    if (!sessionId || deviceLinkDeviceId || !window.electronAPI.hostClientMode) return null;
+    const owner = getDataOwnerGeneration();
+    const { dataOwnerId, generation } = owner;
+    if (!dataOwnerId) return null;
+    return (sourceSessionId: string) => sourceSessionId === sessionId && isDataOwnerGenerationCurrent(owner)
+      ? window.electronAPI.maker.captureReviewAction(sessionId, dataOwnerId, generation)
+      : null;
+  }, [sessionId, deviceLinkDeviceId]);
   const dispatchSend = useCallback(
-    async (deliveryMode: MessageDeliveryMode = 'queue', reviewActionId = captureReviewAction()) => {
+    async (deliveryMode: MessageDeliveryMode = 'queue', captureReviewAction = bindReviewAction()) => {
       if (!editor) return;
       if (disabled || sendBlocked || sessionModelLoading) return;
       if ((folderTransfers.hasPending || waitingForFoldersRef.current) &&
@@ -5683,7 +5686,7 @@ export function ChatInput({
             {
               deliveryMode,
               providerId: sendProviderId,
-              ...(reviewActionId ? { reviewActionId } : {}),
+              ...(captureReviewAction ? { captureReviewAction } : {}),
               ...(managedSourceRecovery ? { managedSourceRecovery: true } : {}),
               ...(canAttemptBaselineRecovery ? { baselineRecovery: true } : {}),
               ...(builtInSkillIntent
@@ -5733,7 +5736,7 @@ export function ChatInput({
       disabled,
       sendBlocked,
       sessionModelLoading,
-      captureReviewAction,
+      bindReviewAction,
       waitForFolders,
       folderTransfers.hasPending,
       sessionId,
@@ -5867,14 +5870,14 @@ export function ChatInput({
             await voiceInputStopAndSendPromiseRef.current;
             return;
           }
-          const reviewActionId = captureReviewAction(true);
+          const captureReviewAction = bindReviewAction();
           const stopAndSend = (async () => {
             try {
               await handleVoiceInputStop({ waitForRefinement: true });
             } catch {
               return;
             }
-            await dispatchSend(deliveryMode, reviewActionId);
+            await dispatchSend(deliveryMode, captureReviewAction);
           })().finally(() => {
             if (voiceInputStopAndSendPromiseRef.current === stopAndSend) {
               voiceInputStopAndSendPromiseRef.current = null;
@@ -5892,7 +5895,7 @@ export function ChatInput({
     },
     [
       acceptPromptRecommendation,
-      captureReviewAction,
+      bindReviewAction,
       dispatchSend,
       editor,
       handleVoiceInputStop,

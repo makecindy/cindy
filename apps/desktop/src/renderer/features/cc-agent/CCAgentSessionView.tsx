@@ -4046,7 +4046,7 @@ function CCAgentSessionContent({
       message: string,
       files?: AttachedFile[],
       options?: {
-        reviewActionId?: string;
+        captureReviewAction?: (sourceSessionId: string) => string | null;
         allowDesktopDispatch?: boolean;
         builtInSkillIntent?: BuiltInSkillDraftIntent;
         selectedSlashCommand?: UnifiedCommand;
@@ -4186,9 +4186,12 @@ function CCAgentSessionContent({
         }
         const attachments = files?.length ? serializeAttachedFiles(files) : undefined;
         try {
+          const captureReviewAction = rightSidebarDeviceLinkDeviceId === null ? options?.captureReviewAction : undefined;
+          const reviewActionId = captureReviewAction?.(sessionId);
+          if (captureReviewAction && !reviewActionId) return { handled: true, accepted: false, message };
           const request = {
             sourceSessionId: sessionId,
-            ...(rightSidebarDeviceLinkDeviceId === null && options?.reviewActionId ? { reviewActionId: options.reviewActionId } : {}),
+            ...(reviewActionId ? { reviewActionId } : {}),
             ...(args.trim() ? { focus: args.trim() } : {}),
             ...(attachments?.length ? { attachments } : {}),
           };
@@ -4643,7 +4646,7 @@ function CCAgentSessionContent({
         onDeferredAccepted?: () => void;
         annotationBurnFailure?: 'abort';
         selectedSlashCommand?: UnifiedCommand;
-        reviewActionId?: string;
+        captureReviewAction?: (sourceSessionId: string) => string | null;
         firstMessageIdentity?: { clientId: string; createdAt: string };
       },
     ) => {
@@ -4826,7 +4829,7 @@ function CCAgentSessionContent({
           : opts?.literalText || opts?.builtInSkillIntent
           ? { handled: false, accepted: false, message }
           : await maybeDispatchDesktopSlashCommand(message, files, {
-              reviewActionId: opts?.reviewActionId,
+              captureReviewAction: opts?.captureReviewAction,
               piRuntimeRetryDelaysMs: PI_RUNTIME_SKILL_RETRY_DELAYS_MS,
               pendingRoute,
               preparePiRuntime: () => {

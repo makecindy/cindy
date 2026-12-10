@@ -1628,13 +1628,18 @@ it('a review click in the original composer delivers once and refreshes the subs
     const card = render(draw({ status: 'running' }));
     await checkWindowDelivery(async (f, submit) => {
       setDataOwnerGeneration(f.owner.dataOwnerId, f.owner.ownerGeneration);
+      const capture = vi.fn(f.api.captureReviewAction);
       window.electronAPI = new Proxy(api, { get: (target, key) => key === 'hostClientMode' ? true :
-        key === 'maker' ? new Proxy(api.maker, { get: (maker, prop) => prop === 'captureReviewAction' || prop === 'startReview' ? f.api[prop] : maker[prop] }) : target[key] });
+        key === 'maker' ? new Proxy(api.maker, { get: (maker, prop) => prop === 'captureReviewAction' ? capture : prop === 'startReview' ? f.api[prop] : maker[prop] }) : target[key] });
       supplyRangeGeometry();
       const submitted = Promise.withResolvers<void>();
       renderComposer({ sessionId: 'source', initialModel: 'gpt-5.4', runtimeAgentKind: 'codex', onSend: async (...args) => {
-        const id = args[6]?.reviewActionId;
+        const captureReviewAction = args[6]?.captureReviewAction;
+        expect(captureReviewAction?.('other-session')).toBeNull();
+        expect(capture).not.toHaveBeenCalled();
+        const id = captureReviewAction?.('source');
         if (!id) throw new Error('Review action missing');
+        expect(capture).toHaveBeenCalledExactlyOnceWith('source', f.owner.dataOwnerId, f.owner.ownerGeneration);
         await submit(id).then(submitted.resolve, submitted.reject); return true;
       } });
       await waitFor(() => expect(h.editor).not.toBeNull());

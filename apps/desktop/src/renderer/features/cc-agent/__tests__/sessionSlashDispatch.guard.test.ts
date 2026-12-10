@@ -332,7 +332,8 @@ it.each([true, false])('routes /review on the same page across Host reconnection
   Object.assign(h.environment, { window, allCommandsRef: { current: catalog }, startReviewOnDevice, matchWindowSlashCommandName,
     loadAllCommands: read, getDataOwnerGeneration: () => 1, isDataOwnerGenerationCurrent: () => true,
     reviewPageRef: { current: { connected: true } }, agentDeviceId: null, rightSidebarDeviceLinkDeviceId: null, dispatchDeferredUiAssignment: async () => {} });
-  const submit = () => h.handleSend('/review', 'chosen-model', 'medium', 'ask', [], [], { reviewActionId: 'original-click' });
+  const captureReviewAction = vi.fn<(sourceSessionId: string) => string | null>(() => 'original-click');
+  const submit = () => h.handleSend('/review', 'chosen-model', 'medium', 'ask', [], [], { captureReviewAction });
   available = offered;
   proxy.invalidate();
   await submit();
@@ -340,12 +341,19 @@ it.each([true, false])('routes /review on the same page across Host reconnection
   expect(h.send.mock.calls.map(call => call[0])).toEqual(offered ? [] : ['/review', '/review']);
   expect(h.environment.setAllCommands.mock.lastCall[0].some((cmd: slash.UnifiedCommand) => cmd.name === 'review')).toBe(offered);
   expect(review.mock.calls).toEqual(offered ? Array(2).fill([{ sourceSessionId: 'cold', reviewActionId: 'original-click' }]) : []);
+  expect(captureReviewAction.mock.calls).toEqual(offered ? [['cold'], ['cold']] : []);
   available = null;
   proxy.invalidate();
   await expect(submit()).resolves.toBe(false);
   available = offered;
   h.environment.isDataOwnerGenerationCurrent = () => false;
   await expect(submit()).resolves.toBe(false);
+  expect(captureReviewAction).toHaveBeenCalledTimes(offered ? 2 : 0);
+  if (offered) {
+    h.environment.isDataOwnerGenerationCurrent = () => true;
+    captureReviewAction.mockReturnValueOnce(null);
+    await expect(submit()).resolves.toBe(false);
+  }
   expect(h.send).toHaveBeenCalledTimes(offered ? 0 : 2);
   expect(review).toHaveBeenCalledTimes(offered ? 2 : 0);
 });
