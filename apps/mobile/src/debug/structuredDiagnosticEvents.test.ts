@@ -5,6 +5,7 @@ import {
   buildRemoteDesktopMediaFallbackDiagnostic,
   buildJsStallDiagnostic,
   buildMediaUploadFailureDiagnostic,
+  buildProjectCatalogReadFailureDiagnostic,
   buildSyncFailureDiagnostic,
   buildTurnConfigDiagnostic,
   recordJsErrorDiagnostic,
@@ -66,6 +67,26 @@ describe('structured diagnostic events', () => {
     expect(sink).toHaveBeenCalledTimes(2);
     recordSyncFailureDiagnostic({ phase: 'history', errorCode: 'SYNC_INVOKE_TIMEOUT' }, 1_000 + SYNC_DIAGNOSTIC_THROTTLE_MS);
     expect(sink).toHaveBeenCalledTimes(3);
+  });
+
+  it('describes project catalog read failures by error class and timing only', () => {
+    const timeout = sanitized(buildProjectCatalogReadFailureDiagnostic({
+      error: Object.assign(new Error('invoke timed out reading /Users/alice/secret-project'), { code: 'INVOKE_TIMEOUT' }),
+      durationMs: 15_012.4,
+      consecutiveFailures: 2,
+    }));
+    expect(timeout).toEqual({
+      ts: 1,
+      level: 'warn',
+      category: 'sync-error',
+      code: 'SYNC_TIMEOUT',
+      message: 'project catalog read failed',
+      meta: { source: 'new-session', phase: 'project-catalog', durationMs: 15_012, retryCount: 2 },
+    });
+    expect(JSON.stringify(timeout)).not.toMatch(/alice|secret-project|Users/);
+    const unknown = sanitized(buildProjectCatalogReadFailureDiagnostic({ error: null, durationMs: -1, consecutiveFailures: 1 }));
+    expect(unknown).toMatchObject({ code: 'SYNC_UNKNOWN', meta: { retryCount: 1 } });
+    expect(unknown?.meta).not.toHaveProperty('durationMs');
   });
 
   it('keeps only coarse media facts for upload failures', () => {
