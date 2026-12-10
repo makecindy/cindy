@@ -11,7 +11,7 @@ import { isQianfanPersonalProviderView } from '@/lib/providerAccountUsageView';
 import { currentMimoTokenPlanSnapshot, isMimoTokenPlanUsageProviderView } from '../../../shared/mimoTokenPlanUsage';
 import { kimiUsageWindowMinutes } from '../../../shared/kimiCodingUsage';
 import { opencodeGoUsageWindowMinutes } from '../../../shared/opencodeGoUsage';
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
@@ -58,8 +58,24 @@ const NO_USAGE: ReadonlyMap<string, SourceUsage> = new Map();
 const UsageContext = createContext<ReadonlyMap<string, SourceUsage>>(NO_USAGE);
 const ClockContext = createContext(0);
 type RuntimeBalances = ReadonlyMap<AgentKind, DeepSeekAccountUsageSnapshot | null>;
+type BalanceReaders = {
+  ids: ReadonlySet<string>;
+  results: ReadonlyMap<string, RuntimeBalances>;
+};
 const NO_BALANCES: ReadonlyMap<string, RuntimeBalances> = new Map();
-const DeepSeekBalanceContext = createContext(NO_BALANCES);
+const DeepSeekBalanceContext = createContext<BalanceReaders>({ ids: new Set(), results: NO_BALANCES });
+const DeepSeekBalanceTargets = createContext<ReadonlyMap<string, ProviderView>>(new Map());
+
+export type PickerBalanceSource = { provider: ProviderView; deviceId: string | null; group?: ProviderGroupUsage | null };
+
+function localDeepSeekTarget(source: PickerBalanceSource, selfDeviceId: string | null) {
+  if (isSourceRouteProviderId(source.provider.id) || isProviderShareAgentDeviceId(source.deviceId)) return null;
+  const groupUsage = source.group?.kind === 'running' ? source.group.usage : null;
+  if (source.group && !groupUsage) return null;
+  const target = groupUsage?.provider ?? source.provider;
+  const targetDeviceId = groupUsage ? groupUsage.scope.deviceId : source.deviceId;
+  return (targetDeviceId === null || targetDeviceId === selfDeviceId) && isLocalDeepSeekProvider(target) ? target : null;
+}
 
 function isLocalDeepSeekProvider(provider: ProviderView, agent?: AgentKind) {
   return provider.auth?.method === 'apiKey' && provider.connected && !provider.removed && !provider.suspended
@@ -74,26 +90,60 @@ function useDeepSeekRuntimeBalance(provider: ProviderView, agent: AgentKind, act
   return result?.status === 'ready' && !result.stale && result.snapshot.kind === 'deepseek-balance' ? result.snapshot : null;
 }
 
-function DeepSeekBalanceProvider({ provider, usageKey, children }: {
+function DeepSeekBalanceReader({ provider, publish }: {
   provider: ProviderView;
-  usageKey: string;
-  children: ReactNode;
+  publish: (id: string, value: RuntimeBalances | null) => void;
 }) {
-  const parent = useContext(DeepSeekBalanceContext);
   const shown = useWindowShown();
   const claude = useDeepSeekRuntimeBalance(provider, 'claude-code', shown);
   const codex = useDeepSeekRuntimeBalance(provider, 'codex', shown);
   const pi = useDeepSeekRuntimeBalance(provider, 'pi', shown);
   const value = useMemo(() => {
-    const next = new Map(parent);
     const byRuntime = new Map<AgentKind, DeepSeekAccountUsageSnapshot | null>();
     for (const [agent, balance] of [['claude-code', claude], ['codex', codex], ['pi', pi]] as const) {
       if (balance !== undefined) byRuntime.set(agent, balance);
     }
-    next.set(usageKey, byRuntime);
-    return next;
-  }, [parent, usageKey, claude, codex, pi]);
-  return <DeepSeekBalanceContext.Provider value={value}>{children}</DeepSeekBalanceContext.Provider>;
+    return byRuntime;
+  }, [claude, codex, pi]);
+  useLayoutEffect(() => { publish(provider.id, value); }, [provider.id, publish, value]);
+  useLayoutEffect(() => () => publish(provider.id, null), [provider.id, publish]);
+  return null;
+}
+
+function DeepSeekBalanceReaders({ inherited, providers, children }: {
+  inherited: BalanceReaders;
+  providers: ReadonlyMap<string, ProviderView>;
+  children: ReactNode;
+}) {
+  const [ownedResults, setOwnedResults] = useState(NO_BALANCES);
+  const publish = useCallback((id: string, result: RuntimeBalances | null) => {
+    setOwnedResults(previous => {
+      if (result === null ? !previous.has(id) : previous.get(id) === result) return previous;
+      const next = new Map(previous);
+      if (result === null) next.delete(id);
+      else next.set(id, result);
+      return next;
+    });
+  }, []);
+  const value = useMemo(() => {
+    if (providers.size === 0) return inherited;
+    const ids = new Set(inherited.ids);
+    const results = new Map(inherited.results);
+    for (const id of providers.keys()) {
+      ids.add(id);
+      const owned = ownedResults.get(id);
+      if (owned) results.set(id, owned);
+    }
+    return { ids, results };
+  }, [inherited, providers, ownedResults]);
+  return (
+    <DeepSeekBalanceContext.Provider value={value}>
+      {children}
+      {[...providers.values()].map(provider => (
+        <DeepSeekBalanceReader key={provider.id} provider={provider} publish={publish} />
+      ))}
+    </DeepSeekBalanceContext.Provider>
+  );
 }
 
 function useCommandCodeRuntimeQuota(provider: ProviderView, local: boolean, agent: AgentKind) {
@@ -150,12 +200,14 @@ export function ModelSourceUsageProvider({
   scope,
   groupUsageOf,
   isolated = false,
+  favoriteBalanceSources,
   children,
 }: {
   providers: readonly ProviderView[];
   scope: ProviderUsageScope | null;
   groupUsageOf?: (providerId: string) => ProviderGroupUsage | null;
   isolated?: boolean;
+  favoriteBalanceSources?: readonly PickerBalanceSource[];
   children: ReactNode;
 }) {
   const [nowMs, setNowMs] = useState(Date.now);
@@ -177,6 +229,12 @@ export function ModelSourceUsageProvider({
     const timer = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [enabled]);
+  const inheritedBalances = useContext(DeepSeekBalanceContext);
+  const balanceTargets = new Map<string, ProviderView>();
+  const balanceReaders = new Map<string, ProviderView>();
+  const addReader = (target: ProviderView) => {
+    if (!inheritedBalances.ids.has(target.id) && !balanceReaders.has(target.id)) balanceReaders.set(target.id, target);
+  };
   const content = enabled
     ? providers.reduce<ReactNode>((content, row) => {
         if (isSourceRouteProviderId(row.id)) return content;
@@ -185,12 +243,11 @@ export function ModelSourceUsageProvider({
         const provider = group?.kind === 'running' && group.usage ? group.usage.provider : row;
         const readerDeviceId =
           group?.kind === 'running' && group.usage ? group.usage.scope.deviceId : deviceId;
-        const deepSeek = (readerDeviceId === null || readerDeviceId === selfDeviceId) && isLocalDeepSeekProvider(provider);
-        const withBalance = deepSeek ? (
-          <DeepSeekBalanceProvider key={`${readerDeviceId ?? ''}:${provider.id}:${row.id}`} provider={provider} usageKey={row.id}>
-            {content}
-          </DeepSeekBalanceProvider>
-        ) : content;
+        const balanceTarget = localDeepSeekTarget({ provider: row, deviceId, group }, selfDeviceId);
+        if (balanceTarget) {
+          balanceTargets.set(row.id, balanceTarget);
+          addReader(balanceTarget);
+        }
         const source = providerWeeklyQuotaSource(provider);
         const stepFun = isStepFunPlanProvider(provider);
         const mimo = isMimoTokenPlanUsageProviderView(provider);
@@ -201,8 +258,8 @@ export function ModelSourceUsageProvider({
           (isBailianPersonalProviderView(provider) || isBailianCodingProviderView(provider));
         const commandCode = (readerDeviceId === null || readerDeviceId === selfDeviceId) && isCommandCodeProviderView(provider);
         if (provider.auth?.method !== 'oauth' && source !== 'kimi' && source !== 'opencode-go' && !stepFun && !mimo && !qianfan && !bailian && !zhipu && !commandCode)
-          return withBalance;
-        if ((!source && !stepFun && !mimo && !copilot && !qianfan && !bailian && !zhipu && !commandCode) || provider.subscriptionAccount?.reconnectRequired) return withBalance;
+          return content;
+        if ((!source && !stepFun && !mimo && !copilot && !qianfan && !bailian && !zhipu && !commandCode) || provider.subscriptionAccount?.reconnectRequired) return content;
         return (
           <SourceUsageProvider
             key={`${readerDeviceId ?? ''}:${provider.id}:${row.id}`}
@@ -211,11 +268,20 @@ export function ModelSourceUsageProvider({
             scope={{ deviceId: readerDeviceId }}
             readZhipu={zhipu}
           >
-            {withBalance}
+            {content}
           </SourceUsageProvider>
         );
       }, children)
     : children;
+  for (const source of favoriteBalanceSources ?? []) {
+    const target = localDeepSeekTarget(source, selfDeviceId);
+    if (target) addReader(target);
+  }
+  const withBalanceReaders = (
+    <DeepSeekBalanceReaders inherited={inheritedBalances} providers={balanceReaders}>
+      <DeepSeekBalanceTargets.Provider value={balanceTargets}>{content}</DeepSeekBalanceTargets.Provider>
+    </DeepSeekBalanceReaders>
+  );
   return (
     <ModelPickerAccountProvider
       enabled={previewPool}
@@ -225,11 +291,9 @@ export function ModelSourceUsageProvider({
     >
       <ClockContext.Provider value={nowMs}>
         {isolated ? (
-          <UsageContext.Provider value={NO_USAGE}>
-            <DeepSeekBalanceContext.Provider value={NO_BALANCES}>{content}</DeepSeekBalanceContext.Provider>
-          </UsageContext.Provider>
+          <UsageContext.Provider value={NO_USAGE}>{withBalanceReaders}</UsageContext.Provider>
         ) : (
-          content
+          withBalanceReaders
         )}
       </ClockContext.Provider>
     </ModelPickerAccountProvider>
@@ -413,7 +477,10 @@ export function ModelSourceDetails({
   const { t, i18n } = useTranslation();
   const usages = useContext(UsageContext);
   const balances = useContext(DeepSeekBalanceContext);
-  const deepSeek = agent ? balances.get(providerId)?.get(agent) : undefined;
+  const targets = useContext(DeepSeekBalanceTargets);
+  const target = targets.get(providerId);
+  const deepSeek = agent && target && isLocalDeepSeekProvider(target, agent)
+    ? balances.results.get(target.id)?.get(agent) ?? null : undefined;
   const deepSeekAmount = deepSeek?.balances.length
     ? t('providerAccountUsage.deepSeek.chipBalance', {
         balance: deepSeek.balances.map(line => formatDeepSeekBalanceAmount(line.totalBalance, line.currency, i18n?.resolvedLanguage)).join(' · '),
