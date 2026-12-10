@@ -11,6 +11,7 @@ import {
   type ModelGroupsConfig,
   type ModelGroupTraceQuota,
 } from '../../../shared/modelGroups.js';
+import { createIpcError } from '../../../shared/ipc-errors.js';
 import type { ProviderView } from '@cindy/model-providers';
 import type { ModelGroupCandidateFacts } from '../pick.js';
 import { createModelGroupResolver, modelGroupQuotaKey } from '../resolver.js';
@@ -1064,92 +1065,71 @@ describe('model group session bindings', () => {
     },
   );
 
-  it('rebuilds an unavailable same-engine route when the target window needs a handoff', async () => {
+  it.each([
+    { outcome: 'rebuilt', failure: null },
+    { outcome: 'unknown context', failure: 'MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN' },
+    { outcome: 'unsupported remote rebuild', failure: 'MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED' },
+  ] as const)('applies an unavailable same-engine route through unattended window selection ($outcome)', async ({ failure }) => {
     const sessionId = 'presend-window-handoff';
     const selection = { type: 'route', id: 'r1' } as const;
     const from = { agentKind: 'pi', providerId: 'a', model: 'large' } as const;
     const target = { agentKind: 'pi', providerId: 'b', model: 'small' } as const;
     const row = {
-      id: sessionId, ...from, agentDeviceId: null, status: 'active', remoteHostId: null,
-      orcaRole: null, sdkSessionId: 'large-native-session', contextTokens: 48_000,
+      ...from, agentDeviceId: null, source: 'desktop', sdkSessionId: 'large-native-session', contextTokens: 48_000,
     };
-    const targetWindow = 4_096;
-    const latest = 'Keep the latest request when continuing on the smaller model.';
-    const resolveHandoffWindow = vi.fn(async () => targetWindow);
-    const switchDeps: MakerSessionAgentSwitchHandlerDeps = {
-      getSessionRow: async () => row,
-      getLiveSession: () => null,
-      closeSession: vi.fn(async () => {}),
-      listMessagesForHandoff: async () => [
-        { role: 'user', content: 'Earlier background. '.repeat(12_000), createdAt: 1 },
-        { role: 'assistant', content: 'Earlier draft. '.repeat(12_000), createdAt: 2 },
-        { role: 'user', content: latest, createdAt: 3 },
-      ],
-      resolveHandoffWindow,
-      applyAgentSwitchToDb: vi.fn(async () => {}),
-      setSessionProvider: vi.fn(),
-      insertBoundaryMessage: vi.fn(async () => 'boundary'),
-      applyResumeFallbackAtomically: async () => {},
-      setPendingHandoff: vi.fn(),
-      bootstrapSwitchedSession: async () => {},
-      withCloseSuppressed: async (_id, run) => run(),
-      log: { info: vi.fn(), warn: vi.fn() },
-    };
+    bindModelGroupSession(sessionId, selection, modelGroupCandidateKey(from), NOW);
     const evaluateTurnRouting = vi.fn<RunModelGroupBeforeSendPorts['evaluateTurnRouting']>((id, current, turn) =>
       evaluateModelGroupBeforeSend({
-        readBinding: () => ({ selection, pickedKey: modelGroupCandidateKey(from), at: NOW }),
+        readBinding: readModelGroupSessionBinding,
         config: () => ({ routes: [{ ...route('order'), candidates: [from, target] }] }),
         candidateFacts: async () => [
           { ...fact('A', null, false), contextWindow: 128_000 },
-          { ...fact('B', null), contextWindow: targetWindow },
+          { ...fact('B', null), contextWindow: 24_000 },
         ],
         now: () => NOW,
       }, id, current, turn),
     );
-    const performCrossSwitch = vi.fn<RunModelGroupBeforeSendPorts['performCrossSwitch']>((params) =>
-      performSessionAgentSwitch(switchDeps, {
-        ...params, applyNow: true, configStaged: true, preserveModelGroupBinding: true,
-      }),
-    );
-    const applySameEngineRoute = vi.fn(async () => ({}));
+    const applySameEngineRoute = vi.fn<RunModelGroupBeforeSendPorts['applySameEngineRoute']>(async (input) => {
+      if (failure) throw createIpcError(failure, 'The smaller window could not be prepared');
+      if (!input.applyingUnattendedSelection) return { contextWindowConfirmationRequired: 24_000 };
+      Object.assign(row, { model: input.model, providerId: input.providerId, sdkSessionId: null });
+      return { persistedRoute: true };
+    });
+    const performCrossSwitch = vi.fn(async () => ({ switched: true }));
+    const writeSwitchNote = vi.fn(async () => {});
 
-    try {
-      const result = await runModelGroupBeforeSend({
-        readSession: async () => ({ ...row, source: 'desktop' }),
-        evaluateTurnRouting,
-        performCrossSwitch,
-        applySameEngineRoute,
-      }, sessionId);
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({ ...row }),
+      evaluateTurnRouting,
+      applySameEngineRoute,
+      performCrossSwitch,
+      writeSwitchNote,
+    }, sessionId);
 
-      const decision = await evaluateTurnRouting.mock.results[0]?.value;
-      expect(decision).toMatchObject({
-        action: 'switch',
-        cause: 'preflight-unavailable',
-        target: { ...target, agentDeviceId: null },
-        crossEngine: false,
-        crossLocation: false,
-        requiresHandoffForWindow: true,
-      });
-      expect(decision).not.toHaveProperty('crossAccount');
-      expect(applySameEngineRoute).not.toHaveBeenCalled();
-      expect(performCrossSwitch).toHaveBeenCalledTimes(1);
-      expect(result.switched).toBe(true);
-      expect(resolveHandoffWindow).toHaveBeenCalledWith(expect.objectContaining({
-        model: target.model, providerId: target.providerId,
-      }));
-      expect(switchDeps.applyAgentSwitchToDb).toHaveBeenCalledWith(sessionId, expect.objectContaining({
-        ...target, sdkSessionId: null,
-      }));
-      expect(switchDeps.insertBoundaryMessage).toHaveBeenCalledWith(sessionId, expect.objectContaining({
-        handoff: expect.stringContaining(latest),
-        handoffCoverage: 'condensed',
-        attribution: expect.objectContaining({ by: 'model-group', reason: 'preflight-unavailable' }),
-      }));
-      const handoff = vi.mocked(switchDeps.setPendingHandoff).mock.calls[0]?.[1];
-      expect(handoff).toContain(latest);
-      expect(handoff?.length).toBeLessThan(targetWindow * 4);
-    } finally {
-      clearSessionRuntimeControlState(sessionId);
+    const decision = await evaluateTurnRouting.mock.results[0]?.value;
+    expect(decision).toMatchObject({
+      action: 'switch',
+      cause: 'preflight-unavailable',
+      target: { ...target, agentDeviceId: null },
+      crossEngine: false,
+      crossLocation: false,
+      requiresHandoffForWindow: true,
+    });
+    expect(decision).not.toHaveProperty('crossAccount');
+    expect(evaluateTurnRouting).toHaveBeenCalledTimes(1);
+    expect(applySameEngineRoute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      sessionId, model: target.model, providerId: target.providerId, applyingUnattendedSelection: true,
+      routeChangeAttribution: { by: 'model-group', reason: 'preflight-unavailable' },
+    }));
+    expect(performCrossSwitch).not.toHaveBeenCalled();
+    expect(result.switched).toBe(!failure);
+    expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(modelGroupCandidateKey(failure ? from : target));
+    if (failure) {
+      expect(row).toMatchObject({ ...from, sdkSessionId: 'large-native-session' });
+      expect(writeSwitchNote).not.toHaveBeenCalled();
+    } else {
+      expect(row).toMatchObject({ ...target, sdkSessionId: null });
+      expect(writeSwitchNote).toHaveBeenCalledTimes(1);
     }
   });
 
@@ -1447,6 +1427,7 @@ describe('model group session bindings', () => {
     }, sessionId);
 
     expect(applied.switched).toBe(switched);
+    expect(performCrossSwitch).not.toHaveBeenCalled();
     expect(order).toEqual(switched ? ['pin account', 'apply route', 'release group'] : ['pin account', 'apply route']);
     if (switched) {
       expect(releaseLocalProviderGroup).toHaveBeenCalledExactlyOnceWith(sessionId, 'acct-b');
@@ -1936,7 +1917,7 @@ describe('evaluateModelGroupBeforeSend', () => {
       expectCross: true,
     },
     {
-      name: 'same-engine route escalated to a bounded handoff',
+      name: 'same-engine route needs unattended window preparation',
       target: { agentKind: 'codex' as const, providerId: 'acct-b', model: 'gpt', agentDeviceId: null },
       expectCross: false,
       requiresWindowConfirmation: true,
@@ -2001,9 +1982,10 @@ describe('evaluateModelGroupBeforeSend', () => {
       permissionMode: 'default',
     };
 
-    const applySameEngineRoute = vi.fn(async () => example.requiresWindowConfirmation
-      ? { contextWindowConfirmationRequired: 100_000 }
-      : {});
+    const applySameEngineRoute = vi.fn<RunModelGroupBeforeSendPorts['applySameEngineRoute']>(async (input) =>
+      example.requiresWindowConfirmation && !input.applyingUnattendedSelection
+        ? { contextWindowConfirmationRequired: 100_000 }
+        : {});
     const performCrossSwitch = vi.fn(async () => ({ switched: true }));
     const retireScheduledBaseline = vi.fn(async () => true);
 
@@ -2026,9 +2008,9 @@ describe('evaluateModelGroupBeforeSend', () => {
     }, sid, { scheduled: false });
 
     expect(recovered.switched).toBe(true);
-    if (example.expectCross || example.requiresWindowConfirmation) {
+    if (example.expectCross) {
       expect(performCrossSwitch).toHaveBeenCalledWith(expect.objectContaining({
-        targetAgentKind: example.expectCross ? 'claude-code' : 'codex',
+        targetAgentKind: 'claude-code',
         providerId: example.target.providerId,
         model: example.target.model,
         agentDeviceId: null,
@@ -2042,6 +2024,7 @@ describe('evaluateModelGroupBeforeSend', () => {
       expect(applySameEngineRoute).not.toHaveBeenCalled();
     } else {
       expect(applySameEngineRoute).toHaveBeenCalledWith(expect.objectContaining({
+        applyingUnattendedSelection: true,
         providerId: example.target.providerId,
         model: example.target.model,
         effort: 'high',

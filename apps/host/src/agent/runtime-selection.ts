@@ -1166,7 +1166,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         readSession: (sid) => modelGroups.readBeforeSendSessionRow(sid),
         evaluateTurnRouting: (sid, current, turn) => modelGroups.evaluateTurnRouting(sid, current, turn),
         retireScheduledBaseline,
-        applySameEngineRoute: ({ sessionId: sid, model, providerId, effort, fastMode, effortExplicit, fastExplicit, routeChangeAttribution }) =>
+        applySameEngineRoute: ({ sessionId: sid, model, providerId, effort, fastMode, effortExplicit, fastExplicit, applyingUnattendedSelection, routeChangeAttribution }) =>
           applySessionRuntimeSelection(
             sid,
             model,
@@ -1174,6 +1174,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
             { effort: (effort || null) as SessionRuntimeProfile['effort'], fastMode },
             {
               source: 'fallback',
+              applyingUnattendedSelection,
               sessionLockHeld: true,
               configStaged: true,
               persistRoute: true,
@@ -1184,7 +1185,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
               routeChangeAttribution,
             },
           ),
-        performCrossSwitch: async ({ sessionId: sid, targetAgentKind, agentDeviceId, model, providerId, effort, fastMode, skipBootstrap, requiresHandoffForWindow, routeChangeAttribution }) => {
+        performCrossSwitch: async ({ sessionId: sid, targetAgentKind, agentDeviceId, model, providerId, effort, fastMode, skipBootstrap, routeChangeAttribution }) => {
           assertRoute?.();
           if (targetAgentKind === 'acp') return { switched: false };
           return performSessionAgentSwitch(agentSwitchDeps, {
@@ -1197,7 +1198,6 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
             fastMode,
             applyNow: true,
             skipBootstrap,
-            requiresHandoffForWindow,
             configStaged: true,
             preserveModelGroupBinding: true,
             assertSelectionCurrent: assertRoute,

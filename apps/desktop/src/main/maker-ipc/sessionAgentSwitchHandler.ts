@@ -945,7 +945,6 @@ export async function performSessionAgentSwitch(
     beforeMutation?: () => Promise<void>;
     onRelocationMutationStart?: () => void;
     forceRelocation?: boolean;
-    requiresHandoffForWindow?: boolean;
     retryClientId?: string;
     nextInputChars?: number;
     providerGroupRelocation?: boolean;
@@ -1160,8 +1159,7 @@ export async function performSessionAgentSwitch(
     !agentDeviceChanges && params.forceRelocation === true && params.applyNow === true && targetAgentDeviceId !== null;
   const relocating = agentDeviceChanges || forcedRelocation;
   const subscriptionAccountChanges = params.applyNow === true && params.localSubscriptionAccount?.changes === true;
-  const windowHandoff = sameEngine && params.applyNow === true && params.requiresHandoffForWindow === true;
-  const rebuildingRoute = relocating || providerConnectionChanges || subscriptionAccountChanges || windowHandoff;
+  const rebuildingRoute = relocating || providerConnectionChanges || subscriptionAccountChanges;
   const orcaGroupReturnRebuild = groupResolvedToCurrentPosition && (!!row.orcaRole || !!parseOrcaRemoteLead(row.orcaRemoteLead)) && fromDbKind === toDbKind;
   let remoteHandoffWindow: number | null | void = undefined;
   if (builtinTarget && targetAgentDeviceId && (rebuildingRoute || orcaGroupReturnRebuild || fromDbKind !== toDbKind)) {
