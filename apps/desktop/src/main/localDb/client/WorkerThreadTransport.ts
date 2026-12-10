@@ -12,6 +12,8 @@ import { fastModeToStorage } from '@cindy/maker-shared';
 import { extractToolResultDiagnostics, projectToolResultPresentation, sanitizeToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
 import { runPluginUsageTransaction } from '../worker/opHandlers/pluginUsageTx.js';
 import { runSessionImportTransaction } from '../worker/opHandlers/sessionImportTx.js';
+import { commitGoalEdit } from '../../goal-host/goalEditCore.js';
+import { runGoalEditTransaction } from '../worker/opHandlers/goalEditTx.js';
 import { runTaskTagsTransaction } from '../worker/opHandlers/taskTagsTx.js';
 import { recordMediaSpend } from '../worker/opHandlers/mediaSpendTx.js';
 import { writeModelUsage } from '../worker/opHandlers/modelUsageTx.js';
@@ -47,6 +49,8 @@ import { isSqliteCorruption, createCorruptDbUnavailableError } from './sqliteCor
 import { currentReplanRpcLimit, isBackgroundDbRpc, type ReplanRpcLimit } from './rpcAdmission.js';
 
 const WORKER_CODE = `
+const runGoalEditTransaction = ${runGoalEditTransaction.toString()};
+const commitGoalEdit = ${commitGoalEdit.toString()};
 const runReviewStartTransaction = ${runReviewStartTransaction.toString()};
 const reviewSourceLeaseToken = ${reviewSourceLeaseToken.toString()};
 const readReviewRunOwner = ${readReviewRunOwner.toString()};
@@ -579,6 +583,8 @@ function dispatchTransaction(readyDb, payload) {
       return updatePluginPage(readyDb, request.args);
     case 'mcpApps.viewState.save':
       return saveMcpAppViewState(readyDb, request.args);
+    case 'goal.edit':
+      return runGoalEditTransaction(readyDb, request.args, commitGoalEdit, messageInsert);
     case 'message.insert':
       return messageInsert(readyDb, request.args);
     case 'message.updateContent':

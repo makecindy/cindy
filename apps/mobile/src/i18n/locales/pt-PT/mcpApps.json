@@ -7,7 +7,7 @@
   "sessionSource_ordinary": "Tarefas comuns",
   "sessionSource_plugins": "Tarefas de plug-ins",
   "sessionOffline": "O computador que fornece esta página está offline.",
-  "sharedTaskReadOnly": "Só o proprietário da sessão pode interagir com este cartão.",
+  "sharedTaskReadOnly": "Só o proprietário da tarefa pode interagir com este cartão.",
   "retry": "Recarregar",
   "viewLimit": "Há demasiadas páginas abertas. Desloque outra página para fora da área visível ou recolha-a para que esta se abra automaticamente.",
   "pluginRevoked": "O plugin foi desativado ou alterado. Esta página já não está disponível.",

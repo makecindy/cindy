@@ -1,7 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { ScriptTarget, transpileModule } from 'typescript';
 
-type StartupInterruptedEntry = Record<'online' | 'offline', (id: string) => Promise<boolean>>;
+interface StartupInterruptedEntry {
+  online(id: string, isWorkerProviderReachable?: (agentDeviceId: string) => Promise<boolean>): Promise<boolean>;
+  offline(id: string): Promise<boolean>;
+}
 
 export function loadStartupInterruptedEntry(bindings: Record<string, unknown>): StartupInterruptedEntry {
   const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
