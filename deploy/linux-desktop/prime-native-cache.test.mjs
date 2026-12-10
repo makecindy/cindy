@@ -1,5 +1,3 @@
-// The packaging gate: cached native bytes and ABI must agree with the final
-// package, including modes.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

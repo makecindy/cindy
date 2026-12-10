@@ -9,7 +9,6 @@ import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 
 const invoke = vi.fn();
-// The hook installs one module-level push listener for the cache's lifetime.
 let pushListener: ((push: unknown, stamp?: unknown) => void) | undefined;
 const catalog = (id: string) => [{ manifest: { id, name: id, command: id }, enabled: true }];
 function deferred() {
@@ -41,7 +40,6 @@ describe('remote composer plugins', () => {
     invoke.mockResolvedValue(catalog('remote'));
     const { result } = renderHook(() => useRemoteComposerGhosts('a', undefined, true, 0));
     await waitFor(() => expect(result.current.ghosts[0]?.manifest.id).toBe('remote'));
-    // JSON transport would turn [undefined] into [null], which the host rejects.
     expect(invoke).toHaveBeenCalledExactlyOnceWith('a', 'ghosts:composer-list', ['', { iconRefs: 1 }]);
   });
   it('reports held icons and fills the icons a new host omitted', async () => {
@@ -105,7 +103,6 @@ describe('remote composer plugins', () => {
     expect(result.current.ghosts).toEqual([]);
     act(() => result.current.reload());
     await waitFor(() => expect(result.current.ghosts[0]?.manifest.id).toBe('remote'));
-    // A fresh catalog is reused when the menu opens or the link reconnects.
     rerender({ open: true, epoch: 0 });
     rerender({ open: false, epoch: 1 });
     expect(invoke).toHaveBeenCalledTimes(2);
@@ -120,9 +117,6 @@ describe('remote composer plugins', () => {
     vi.restoreAllMocks();
   });
 
-  // 2026-11-04: the ~1 MB catalog was read again on every remote composer mount (twice:
-  // mount and its first connected epoch), and the transfer cache rarely held it. Mounts
-  // share one read; a host "plugins" change re-reads at once.
   it('shares one catalog read across composer mounts and re-reads when the host plugins change', async () => {
     invoke.mockResolvedValue(catalog('remote'));
     const first = renderHook(({ epoch }) => useRemoteComposerGhosts('a', '/a', false, epoch), {
@@ -162,8 +156,6 @@ describe('remote composer plugins', () => {
     expect(invoke).toHaveBeenCalledTimes(2);
   });
 
-  // PR #8808 review: a read started before a plugin change must not be cached as the
-  // new list, and a copy kept after its composer unmounted must still be dropped.
   it('drops a pre-change read and an unmounted copy when the host plugins change', async () => {
     const pluginsChanged = () =>
       act(() =>
@@ -185,7 +177,6 @@ describe('remote composer plugins', () => {
     expect(first.result.current.failed).toBe(false);
     first.unmount();
 
-    // Changed while no composer for this computer is mounted.
     invoke.mockResolvedValue(catalog('later'));
     pluginsChanged();
     const second = renderHook(() => useRemoteComposerGhosts('c', '/c', false, 0));

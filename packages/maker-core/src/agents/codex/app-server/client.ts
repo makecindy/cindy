@@ -1,24 +1,3 @@
-/**
- * Codex app-server JSON-RPC NDJSON client.
- *
- * 职责:
- *  - 接收一个已经在跑的 Transport (StdioTransport / SshDaemonTransport / ...)
- *  - JSON-RPC 2.0 (无 jsonrpc 字段, 见 jsonrpc_lite.rs) request/response 关联
- *  - ServerRequest 路由到 setRequestHandler
- *  - Notification 路由到 onNotification
- *  - close() 关 transport + reject 所有挂起 request
- *
- * 1:1 范本 (只读):
- *  - codex-rs/app-server-test-client/src/lib.rs:1378-1484 spawn_stdio
- *  - codex-rs/app-server-transport/src/transport/stdio.rs NDJSON framing
- *
- * 性能纪律 (plan 强制要求):
- *  - 全部异步 IO (transport 内部本来就 async)
- *  - readline 增量按行喂, 不 buffer 整个 stdout (在 transport 实现里)
- *  - JSON.parse 单行有 maxLineBytes 守卫, 超限只处置这一条消息 (见 handleOversizedLine)
- *  - 主线程不被任何同步操作卡 — handler 全是 async fn
- */
-
 import type { Logger } from '../../../interfaces/logger.js';
 import {
   JSONRPC_ERROR_CODE,
@@ -35,17 +14,10 @@ import { isCodexResponseTimingLine, parseCodexResponseTiming, type CodexResponse
 import { normalizeRustTracingLine, parseRustTracingEvent, readRustTracingField, type RustTracingEvent } from './rust-tracing.js';
 import type { Transport } from './transport.js';
 
-/**
- * 单条 NDJSON line 的上限, 按 JS 字符串长度 (UTF-16 code unit) 计, 不是字节。
- * Codex 单 notification 正常 < 1MB; 设 16Mi 给极端 reasoning text 留余量。超限的行不做
- * JSON.parse (避免主线程卡几百 ms), 只读开头的信封决定怎么处置这一条, 见 handleOversizedLine。
- */
 const DEFAULT_MAX_LINE_BYTES = 16 * 1024 * 1024;
-/** 识别超限行信封时, 行首和行尾各最多读这么多字符; diff / 文件内容这类大字段不在读取范围内。 */
 const OVERSIZED_ENVELOPE_PEEK_CHARS = 4_096;
 const MAX_STDERR_LOG_CHARS = 2_000;
 
-/** 响应超过单行上限被丢弃: 只有对应的这一个请求失败, 连接继续可用。 */
 export class AppServerMessageTooLargeError extends Error {
   constructor(
     public readonly method: string,
@@ -57,12 +29,6 @@ export class AppServerMessageTooLargeError extends Error {
   }
 }
 
-/**
- * 超限通知的信封, 正文已丢弃。字段从行首或行尾读取, 读不到时为空: turn/diff/updated 的
- * threadId / turnId 排在 diff 之前, item/* 的排在 item 之后; itemId / itemType 是 item 里
- * 排在大字段之前的标量。turn/completed 的 turnId 取 turn.id, turn 是 turn 在大字段 (items)
- * 之后的成员 (status / error / 时间戳)。
- */
 export interface OversizedNotification {
   method: string;
   threadId?: string;
@@ -71,7 +37,6 @@ export interface OversizedNotification {
   itemType?: string;
   itemStatus?: string;
   turn?: Record<string, unknown>;
-  /** 原始行长度 (UTF-16 code unit)。 */
   length: number;
 }
 
@@ -79,7 +44,6 @@ interface OversizedEnvelope extends Partial<Omit<OversizedNotification, 'length'
   id?: JsonRpcId;
 }
 
-/** 信封读取只进入 message → params → params.item / params.turn 这几层。 */
 type EnvelopeScope = 'message' | 'params' | 'item' | 'turn';
 
 const ENVELOPE_MEMBER_RE = /\s*"((?:[^"\\]|\\.)*)"\s*:\s*/y;
@@ -118,9 +82,6 @@ function recordEnvelopeMember(
   }
 }
 
-/**
- * 从 `{` 起顺序读标量成员; 遇到路径之外的对象、数组, 或读不完的长字符串 (大字段) 就停。
- */
 function readEnvelopeMembers(text: string, envelope: OversizedEnvelope): void {
   let pos = text.search(/\S/);
   if (pos < 0 || text[pos] !== '{') return;
@@ -147,13 +108,11 @@ function readEnvelopeMembers(text: string, envelope: OversizedEnvelope): void {
     ENVELOPE_SCALAR_RE.lastIndex = pos;
     const scalar = ENVELOPE_SCALAR_RE.exec(text);
     if (!scalar) return;
-    // 标量后面必须紧跟分隔符, 防止把截在读取边界上的半个数字当成完整值。
     ENVELOPE_SEPARATOR_RE.lastIndex = ENVELOPE_SCALAR_RE.lastIndex;
     let separator = ENVELOPE_SEPARATOR_RE.exec(text);
     if (!separator) return;
     pos = ENVELOPE_SEPARATOR_RE.lastIndex;
     recordEnvelopeMember(envelope, current, key, scalar[0]);
-    // `}` 关闭当前对象, 回到外层继续读; 外层同样必须紧跟分隔符。
     while (separator[1] === '}') {
       scopes.pop();
       if (scopes.length === 0) return;
@@ -165,11 +124,6 @@ function readEnvelopeMembers(text: string, envelope: OversizedEnvelope): void {
   }
 }
 
-/**
- * 从行尾读出某一层对象收尾处的成员 (可以含 turn.error 这样的嵌套对象), 不碰前面的大字段。
- * `closers` 是这一层连同外层要关闭的右括号总数: params 为 2, params.turn 为 3。取能解析成
- * JSON 的最长成员序列: 起点落在大字段内部或更深的嵌套里时, 剩余部分括号不配平, 解析不了。
- */
 function readTrailingMembers(line: string, closers: number): Record<string, unknown> | null {
   const tail = line.slice(-OVERSIZED_ENVELOPE_PEEK_CHARS);
   const closing = new RegExp(String.raw`(?:\s*\}){${closers}}\s*$`).exec(tail);
@@ -180,20 +134,11 @@ function readTrailingMembers(line: string, closers: number): Record<string, unkn
       const members: unknown = JSON.parse(`{${body.slice(pos + 1)}}`);
       if (members && typeof members === 'object') return members as Record<string, unknown>;
     } catch {
-      // 起点不在这一层的成员边界上, 换下一个。
     }
   }
   return null;
 }
 
-/**
- * 只读超限行两端, 不碰中间的大字段。app-server 由 serde 按结构体声明顺序输出:
- *  - id / method 在最前;
- *  - turn/diff/updated 的 threadId / turnId 在 diff 之前, 从行首读到;
- *  - item/* 的 threadId / turnId 在 item 之后, 从行尾读到, item 自身的 type / id 在大字段之前;
- *  - turn/completed 的 turn.id 在 items 之前, status / error 等在 items 之后, 分别从两端读到。
- * 两端都读不到的字段留空, 由调用方按「认不出」保守处理。
- */
 function peekOversizedEnvelope(line: string): OversizedEnvelope {
   const envelope: OversizedEnvelope = {};
   readEnvelopeMembers(line.slice(0, OVERSIZED_ENVELOPE_PEEK_CHARS), envelope);
@@ -207,7 +152,6 @@ function peekOversizedEnvelope(line: string): OversizedEnvelope {
   return envelope;
 }
 
-/** A correlated native error response, distinct from an unconfirmed transport failure. */
 export class AppServerResponseError extends Error {
   readonly code: number;
   readonly data: unknown;
@@ -223,7 +167,6 @@ export class AppServerRequestTimeoutError extends Error {
   constructor(
     public readonly method: string,
     public readonly timeoutMs: number,
-    /** 超时时的诊断(只含计数与耗时)，附在消息末尾。 */
     detail?: string,
   ) {
     super(`codex app-server ${method} timed out after ${timeoutMs}ms${detail ? ` (${detail})` : ''}`);
@@ -231,26 +174,14 @@ export class AppServerRequestTimeoutError extends Error {
   }
 }
 
-/**
- * 有进展就顺延的请求上限：到 timeoutMs 时若最近 idleMs 内仍有进展就继续等，直到连续 idleMs 没有
- * 进展，或从发出起等满 maxMs。用于设备托管会话：线程启动要经设备互联逐个读项目文件，慢链路下
- * 合法地超过固定上限(#5764)；真正卡住(没有任何往来)时仍按原上限结束。
- */
 export interface RequestProgressDeadline {
-  /** 最近一次有进展的时间(Date.now 毫秒)；没有记录时为 null。 */
   lastProgressAt(): number | null;
-  /** Only a freshly renewed local user prompt can extend the absolute cap. */
   lastApprovalAt?(): number | undefined;
   idleMs: number;
   maxMs: number;
-  /** 超时时附在错误消息里的诊断。 */
   describe?(): string;
 }
 
-/**
- * Keep a small bounded correlation window for writes that rejected after the
- * transport may already have handed bytes to the OS / websocket buffer.
- */
 const MAX_WRITE_FAILURE_TOMBSTONES = 128;
 function normalizeStderrLine(line: string): string {
   if (line.length <= MAX_STDERR_LOG_CHARS) return line;
@@ -268,23 +199,6 @@ const CLOSED_CONNECTION_RE = /^(?:connection refused|channel closed|broken pipe|
 const SERVICE_CLOSE_RE = /^(?:fail to close sink|failed to close session)(?::\s*|$)/i;
 const CLOSED_SERVICE_RE = /^(?:channel closed|broken pipe)(?: \(os error \d+\))?$/i;
 
-/**
- * Benign stderr warnings/errors emitted by codex-rs or rmcp:
- * 1. `codex_core::context_manager::normalize` strips orphaned `*_output` items left by
- *    history truncation/compaction/interruption before calling Responses API, re-logging
- *    `WARN` on every subsequent request of that thread.
- * 2. `rmcp` / `codex_rmcp_client` teardown messages, gated by Rust module target, client
- *    closing state (`closing === true`), and expected outcomes:
- *    - During active runs (`closing === false`), only `Server does not support delete session`,
- *      `fail to delete session:` with an expected already-closed `404` / `Unknown session`
- *      from `codexHttpBridge.closeSessionInstance`, and intentional `ClientClosed` / `Cancelled`
- *      worker exits are downgraded. Mid-run `TransportClosed`, transport fatal closes, and
- *      `fail to delete session` with `401`/`403`/`5xx`/timeouts stay `warn` / `error`.
- *    - During client shutdown (`closing === true`), transport/sink/session close races on
- *      `rmcp` / `codex_rmcp_client` are also downgraded, while `401`/`403`/`5xx` delete
- *      failures, protocol/handshake/startup errors, join panics, and non-close I/O fatals
- *      still surface as `warn` / `error`.
- */
 function isBenignCodexStderrNoise(event: RustTracingEvent, closing: boolean): boolean {
   const { target, message } = event;
   const details = [readRustTracingField(event, 'e'), readRustTracingField(event, 'error')]
@@ -369,40 +283,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
-/**
- * Detect a definitive Codex authentication failure from a correlated JSON-RPC
- * error response. Codex Desktop uses this same protocol boundary: stderr stays
- * diagnostic-only, while auth state changes require a structured Auth/relogin
- * signal from app-server (cloudRequirements / cloudConfigBundle), or the
- * narrowly-matched config-load wrapper around codex-rs' permanent token
- * refresh failure.
- */
 export function detectAuthInvalidationReason(
   error: JsonRpcErrorObject,
   method?: string,
 ): string | null {
   const data = isRecord(error.data) ? error.data : null;
-  // 两种结构化 provenance 都是 app-server 主动声明的鉴权失效:
-  //  - cloudRequirements: turn 级 cloud 依赖检查失败 (Auth/relogin)。
-  //  - cloudConfigBundle: 配置加载阶段 cloud config bundle 拉取撞鉴权失败
-  //    (config_errors.rs 对 Auth code 附 action=relogin)。
   const hasStructuredAuthSignal =
     (data?.reason === 'cloudRequirements' || data?.reason === 'cloudConfigBundle') &&
     (data?.errorCode === 'Auth' || data?.action === 'relogin');
-  // 文本兜底 (窄门): 非 cloud-config-bundle 的错误链不带结构化 data, 但 message 仍是
-  // app-server 生成的 "failed to load configuration: {err}" 包装; 其中 codex-rs 的
-  // "Your access token could not be refreshed ..." 句族只出自永久性 refresh 失败
-  // (revoked / expired / reused / account mismatch), 重试必然复现。两段都要求命中,
-  // 避免 correlated response error 里偶发回显的孤立关键词触发凭证清除。
   const isTextualConfigLoadRefreshFailure =
     !hasStructuredAuthSignal &&
     /failed to load configuration:/i.test(error.message) &&
     /access token could not be refreshed/i.test(error.message);
-  // account/rateLimits/read 与 reset-credit consume 是明确绑定 ChatGPT OAuth 账号的
-  // 控制面 RPC。codex-rs 当前会把 wham/usage 的 401 包成普通 -32603，既没有
-  // cloudRequirements provenance，也没有 config-load 包装；但 method 已由 request id
-  // 可靠关联。只对这两个账号级 RPC 放行「401 + 机器可读 token 原因」窄门，避免工具
-  // 输出或 model/list 偶然回显 token_revoked 时误清凭证。
   const isAccountAuthRpc =
     method === Method.AccountRateLimitsRead ||
     method === Method.AccountRateLimitResetCreditConsume;
@@ -447,52 +339,20 @@ export function detectAuthInvalidationReason(
     return 'refresh_token_reused';
   }
 
-  // Both gates above are definitive on their own (structured Auth/relogin, or the
-  // permanent refresh-failure sentence family — e.g. the "has expired" / account
-  // mismatch variants) even without a provider-specific token error code.
   return 'token_invalidated';
 }
 
 export interface AppServerClientOptions {
-  /**
-   * Transport 工厂; 在 start() 时调用一次, 之后由 client 独占 transport 生命周期。
-   *
-   * 为什么是 factory 而非 instance: client 必须保证 "register handlers → start transport"
-   * 的顺序 — 否则 stdin/stdout 已经在产数据但 onNotification handler 还没注册时, line 会
-   * 直接走 "unhandled notification" 丢掉。factory 把 transport 的实际启动 (spawn / ssh
-   * exec / ws handshake) 推迟到 start() 那一刻, 跟原版 spawnProcess() 时序等价。
-   */
   createTransport: () => Transport;
   logger: Logger;
-  /** 单行 NDJSON 上限 (UTF-16 code unit), 缺省 16Mi。超限的处置见 handleOversizedLine。 */
   maxLineBytes?: number;
-  /**
-   * 已注册 handler 的通知超过单行上限时调用, 正文已丢弃。返回 true 表示上层已安全降级;
-   * 返回 false 或未提供时沿用整连接退役 —— 只有上层知道丢掉哪种通知不会卡住任务。
-   */
   onOversizedNotification?: (notification: OversizedNotification) => boolean;
-  /**
-   * Server-reported generation time of one response, read from Codex's timing trace
-   * line on stderr (see response-timing.ts). Display only; the line is not logged.
-   */
   onResponseTiming?: (timing: CodexResponseTiming) => void;
-  /**
-   * Transport 异常退出 / IO 错误时调用; 上层 (CodexAgent) 用它 emit
-   * `error` AgentEvent + end event queue。
-   */
   onTransportError?: (err: Error) => void;
-  /**
-   * 关联中的 JSON-RPC response 明确返回 cloudRequirements Auth/relogin 时调用一次。
-   * 任意 stderr 与工具输出均不得触发；上层 (CodexAgent) 用它注销旧凭证并通知 UI 重登。
-   */
   onAuthInvalidated?: (
     reason: string,
     context?: { credentialGeneration?: string | null },
   ) => void;
-  /**
-   * Return the generation frozen for this concrete transport. It must not resnapshot mutable
-   * credential storage; the client binds the returned host fact to each correlated request id.
-   */
   captureCredentialGeneration?: () => string | null;
 }
 
@@ -510,9 +370,6 @@ interface PendingRequest {
   timeoutId: ReturnType<typeof setTimeout> | null;
 }
 
-/**
- * 单 session 单实例 (plan D5)。oneShot 也单独 spawn 一个。
- */
 export class AppServerClient {
   private readonly logger: Logger;
   private readonly maxLineBytes: number;
@@ -521,7 +378,6 @@ export class AppServerClient {
   private readonly onTransportError?: (err: Error) => void;
   private readonly onAuthInvalidated?: AppServerClientOptions['onAuthInvalidated'];
   private readonly captureCredentialGeneration?: () => string | null;
-  /** 单次 latch — 结构化鉴权失败只通知一次, 防 cloud_requirements 周期性 retry 刷屏。 */
   private authInvalidatedFired = false;
 
   private readonly createTransport: () => Transport;
@@ -530,11 +386,6 @@ export class AppServerClient {
 
   private nextId = 1;
   private readonly pending = new Map<JsonRpcId, PendingRequest>();
-  /**
-   * A write callback can report failure after the peer has already received
-   * the request. Preserve only the request id/method so a late structured auth
-   * error remains correlated without keeping the already-rejected Promise.
-   */
   private readonly writeFailureTombstones = new Map<
     JsonRpcId,
     { method: string; credentialGeneration?: string | null }
@@ -543,7 +394,6 @@ export class AppServerClient {
   private readonly requestHandlers = new Map<string, ServerRequestHandler>();
 
   private initialized = false;
-  /** close() 调用后置 true, 阻止后续 request / 重复 close 的副作用。 */
   private closed = false;
   private closePromise: Promise<void> | null = null;
 
@@ -561,14 +411,6 @@ export class AppServerClient {
     this.captureCredentialGeneration = opts.captureCredentialGeneration;
   }
 
-  /**
-   * 启动 transport (调 factory) + 接管 onLine/onStderr/onClose。
-   * 必须在所有 onNotification / setRequestHandler 注册完毕之后调用一次,
-   * 否则 transport 刚启动就推出的 banner / 启动通知会落到 "unhandled notification".
-   *
-   * 与 initialize() 的关系: start() 只激活 transport, initialize() 发握手 RPC。
-   * 必须先 start() 后 initialize()。
-   */
   start(): void {
     if (this.started) {
       throw new Error('AppServerClient: already started');
@@ -584,12 +426,6 @@ export class AppServerClient {
     transport.onClose((info) => this.handleTransportClose(info.reason));
   }
 
-  // ── 生命周期 ──────────────────────────────────────────────────────────────
-
-  /**
-   * 必须在 transport 已经连通后第一件事调用。返回 server 端 InitializeResponse。
-   * 重复调用会被守卫拒绝。
-   */
   async initialize(
     clientInfo: ClientInfo,
     capabilities?: InitializeCapabilities,
@@ -618,30 +454,21 @@ export class AppServerClient {
     return await this.transport?.sampleResumeStack?.() ?? [];
   }
 
-  /** Only local transports can prove this pre-protocol failure and process exit. */
   nativeSqliteInitializationFailed(): boolean {
     return !this.initialized && this.transport?.nativeSqliteInitializationFailed?.() === true;
   }
 
-  /**
-   * close() 是幂等的; reason 仅用于 reject pending requests 的错误消息。
-   * - reject 所有挂起 promise
-   * - 关闭 transport (杀子进程 / 关 ssh channel)
-   */
   async close(opts?: { reason?: string; throwOnTransportError?: boolean }): Promise<void> {
     if (!this.closePromise) {
       this.closed = true;
       const reason = opts?.reason ?? 'AppServerClient.close()';
-      // 缓存未吞错的完成结果，各调用方独立选择是否传播失败。
       const closePromise = Promise.resolve().then(() => this.transport?.close(reason)).catch((error) => {
-        // 保留 closed，后续调用仅重查幂等关闭，不重新开放协议。
         if (this.closePromise === closePromise) this.closePromise = null;
         this.logger.warn('transport.close threw', { message: (error as Error).message });
         throw error;
       });
       this.closePromise = closePromise;
 
-      // reject 所有挂起 request — 包括正在 initialize 的调用。
       const err = new Error(`codex app-server closed: ${reason}`);
       for (const [, pending] of this.pending) {
         if (pending.timeoutId) clearTimeout(pending.timeoutId);
@@ -657,13 +484,6 @@ export class AppServerClient {
     }
   }
 
-  // ── 请求 / 通知 / handler 注册 ────────────────────────────────────────────
-
-  /**
-   * 发送一个 JSON-RPC request, 等待对应 id 的 response。
-   * server 返回 error 时 reject 一个携带 code+message 的 Error。
-   * `extendWhileProgress` 只在给了 timeoutMs 时生效(见 RequestProgressDeadline)。
-   */
   request<R = unknown>(
     method: string,
     params?: unknown,
@@ -740,16 +560,12 @@ export class AppServerClient {
           } catch {
             detail = undefined;
           }
-          // 没顺延过时照旧报配置的上限；顺延过报实际等了多久。
           reject(new AppServerRequestTimeoutError(method, extended ? Date.now() - startedAt : timeoutMs, detail));
         };
         pending.timeoutId = setTimeout(expire, timeoutMs);
         pending.timeoutId.unref?.();
       }
       transport.writeLine(payload).then(undefined, (err: Error) => {
-        // transport 拒绝就立刻 reject 这一 request, 不要让它在 pending 里等到 close。
-        // 只有 response 尚未先到时才留 tombstone；否则迟到的 write callback 不应
-        // 重新关联已经完成的 id。
         if (this.pending.get(id) !== pending) return;
         this.pending.delete(id);
         if (pending.timeoutId) clearTimeout(pending.timeoutId);
@@ -773,8 +589,6 @@ export class AppServerClient {
     this.requestHandlers.set(method, handler);
   }
 
-  // ── 内部: 入站消息分发 ───────────────────────────────────────────────────
-
   private handleLine(line: string): void {
     if (!line) return;
     if (line.length > this.maxLineBytes) {
@@ -786,7 +600,6 @@ export class AppServerClient {
     try {
       msg = JSON.parse(line) as IncomingMessage;
     } catch (e) {
-      // 非法 JSON: 单行错误不杀 session (server 可能偶尔吐 banner), warn 跳过。
       this.logger.warn('invalid JSON line', {
         message: (e as Error).message,
         preview: line.slice(0, 200),
@@ -794,18 +607,11 @@ export class AppServerClient {
       return;
     }
 
-    // JSON scalars and arrays are not RPC envelopes. Skip them without retiring
-    // the shared connection or logging their potentially sensitive contents.
     if (msg === null || typeof msg !== 'object' || Array.isArray(msg)) {
       this.logger.warn('invalid incoming message envelope');
       return;
     }
 
-    // 三类区分 (jsonrpc_lite.rs untagged enum 顺序: Request → Notification → Response → Error)
-    // - id 存在 + method 存在 → ServerRequest
-    // - id 存在 + result 存在 → 我们 request 的 SuccessResponse
-    // - id 存在 + error 存在 → 我们 request 的 ErrorResponse
-    // - id 不存在 + method 存在 → Notification
     if ('id' in msg && 'method' in msg) {
       void this.dispatchServerRequest(msg);
       return;
@@ -825,16 +631,6 @@ export class AppServerClient {
     this.logger.warn('unrecognized incoming message', { preview: line.slice(0, 200) });
   }
 
-  /**
-   * 超限的一行只影响它自己。一个 host 由多个会话共享, 整连接退役会把挂在上面的全部在飞任务
-   * 一起打断, 所以按信封分别处置:
-   *  - 我们请求的响应: 只让对应请求失败;
-   *  - server 发来的请求: 回 JSON-RPC error, 免得 server 一直等;
-   *  - 没人订阅的通知: 本来就会被忽略, 直接丢;
-   *  - 已订阅的通知: 交给 onOversizedNotification, 它确认能安全降级才丢。
-   * 认不出信封, 或上层不能丢这条通知 (turn/completed 之类状态机消息, 丢了任务永远等不到终态)
-   * 时, 沿用整连接退役。
-   */
   private handleOversizedLine(line: string): void {
     const length = line.length;
     const limit = this.maxLineBytes;
@@ -858,7 +654,6 @@ export class AppServerClient {
       return;
     }
     if (method !== undefined && this.dropOversizedNotification({ method, ...scope, length })) {
-      // 只记路由字段; turn 里的 error 文案等内容不进日志。
       const { threadId, turnId, itemId, itemType } = scope;
       this.logger.warn('oversized notification dropped', { method, threadId, turnId, itemId, itemType, length, limit });
       return;
@@ -885,7 +680,6 @@ export class AppServerClient {
   private handleStderrLine(line: string): void {
     const plain = normalizeRustTracingLine(line);
     const event = parseRustTracingEvent(plain);
-    // The timing trace carries thread and response ids: read it for the speed, never log it.
     if (isCodexResponseTimingLine(plain, event)) {
       const timing = event && parseCodexResponseTiming(event);
       if (timing && this.onResponseTiming) {
@@ -902,13 +696,6 @@ export class AppServerClient {
     this.logger[level]('stderr', { line: logLine });
   }
 
-  /**
-   * Transport close 回调: 区分 "我们主动 close" vs "transport 自己断了"。
-   * - 主动: this.closed === true (close() 已先 set), 直接 no-op
-   * - 自然: 必须走 handleTransportFailure 触发 onTransportError, 让 host 清空
-   *   subscribers + 重置 client/startPromise, 否则下个 session 调 ensureStarted
-   *   会拿到缓存的 startPromise → request 撞 "after close()" 全军覆没
-   */
   private handleTransportClose(reason: string): void {
     const wasExternalClose = this.closed;
     this.logger.info('transport closed', { reason, wasExternalClose });
@@ -949,7 +736,6 @@ export class AppServerClient {
     pending.resolve(result);
   }
 
-  /** Keep write-failure correlation bounded; oldest ids are least useful. */
   private rememberWriteFailure(
     id: JsonRpcId,
     method: string,
@@ -963,7 +749,6 @@ export class AppServerClient {
     }
   }
 
-  /** Notify the host once, but only after the caller has correlated the response. */
   private notifyAuthInvalidated(
     error: JsonRpcErrorObject,
     method?: string,
@@ -986,7 +771,6 @@ export class AppServerClient {
   private async dispatchNotification(method: string, params: unknown): Promise<void> {
     const handler = this.notificationHandlers.get(method);
     if (!handler) {
-      // 没注册 handler 不算错 — 可能是我们没订阅的 delta。debug 级别即可。
       this.logger.debug('unhandled notification', { method });
       return;
     }
@@ -1003,7 +787,6 @@ export class AppServerClient {
   private async dispatchServerRequest(msg: { id: JsonRpcId; method: string; params?: unknown }): Promise<void> {
     const handler = this.requestHandlers.get(msg.method);
     if (!handler) {
-      // server 期待 response — 必须回, 否则 server side 卡住。
       this.sendErrorResponse(msg.id, {
         code: JSONRPC_ERROR_CODE.METHOD_NOT_FOUND,
         message: `no handler registered for ${msg.method}`,

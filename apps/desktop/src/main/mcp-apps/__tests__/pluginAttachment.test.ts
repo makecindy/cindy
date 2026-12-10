@@ -13,9 +13,6 @@ import { GhostSetupCoordinator } from '../../cindy-brain/ghostSetupCoordinator';
 import { GhostSetupChangeBus } from '../../cindy-brain/ghostSetupChangeBus';
 import { GhostSetupInteractionBridge } from '../../cindy-brain/ghostSetupInteractionBridge';
 
-// Unit regression #10649: real coordinator/cards and handoff, not a successful
-// dispatcher mock. A missing required account must finish setup before any copy
-// or provider call; cancellation and a setting removed during handoff must not dispatch.
 it.each(['configure', 'taskless', 'cancel', 'revoke', 'setup-changed'] as const)(
   'retains required plugin setup for native input: %s', async mode => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'native-setup-'));
@@ -78,9 +75,6 @@ it.each(['configure', 'taskless', 'cancel', 'revoke', 'setup-changed'] as const)
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
 
-// Unit regression #10649: previous native-input tests stopped at the dispatcher.
-// A task-bound attachment call must retain declared networking/card correlation,
-// but must not inherit the Agent-only route to undeclared network destinations.
 it('keeps native attachment calls within declared network hosts and finalizes them', async () => {
   const cards = new GhostCardService({ hasCardSlot: () => true, sanitize: html => ({ ok: true, html }),
     persist: async () => {}, broadcast: () => {} });
@@ -115,9 +109,6 @@ it('keeps native attachment calls within declared network hosts and finalizes th
   expect(cards.inFlightCallInfoOf(activeCallId)).toBeNull();
 });
 
-// #9987 regression, unit: the native producer's real bytes enter the existing
-// instance store/media deposit without Agent policy, a media birth query or grant.
-// Previously the real paste cache was rejected before reaching the provider.
 it.each(['disk-file', 'disk-image', 'cached-paste', 'bad-size', 'invalid-media', 'cancel', 'revoke', 'provider-error',
   'cancel-media', 'revoke-media', 'provider-error-media'] as const)(
   'transfers native attachment bytes directly: %s', async mode => {
@@ -176,8 +167,6 @@ it.each(['disk-file', 'disk-image', 'cached-paste', 'bad-size', 'invalid-media',
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
 
-// Unit regression #10649: unsupported media containers remain opaque files,
-// as in the original handoff route. Only supported media need media validation.
 it.each([
   ['track.flac', 'audio/flac'], ['movie.mkv', 'video/x-matroska'], ['movie.avi', 'video/x-msvideo'],
 ])('hands media-store unsupported %s bytes to the declared file provider', async (name, mimeType) => {
@@ -203,9 +192,6 @@ it.each([
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
 
-// Unit: production result adapter + real Response streams, memory-only storage.
-// Existing file-grant tests sign View URLs, but do not import composer results.
-// Minimal failure: an arbitrary returned path, or a delayed response after revoke.
 it('preserves pass results and imports only owned links using host metadata', async () => {
   const stage = vi.fn(async () => ({ path: '/cache/converted.txt.bin' }));
   const access = { describe: vi.fn(async (_instance: string, uri: string) => uri === 'handoff:own'

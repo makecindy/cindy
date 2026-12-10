@@ -49,10 +49,6 @@ function splitFilePath(file: string): { fileName: string; dirPath: string } {
   };
 }
 
-/**
- * Mobile sheet for deciding how to handle uncommitted changes when switching
- * the main repository branch via `worktree:checkout`.
- */
 export function WorktreeCheckoutConflictSheet({
   checkout,
   heights,
@@ -71,7 +67,6 @@ export function WorktreeCheckoutConflictSheet({
   const [strategy, setStrategy] = useState<CheckoutStrategyChoice>('carry');
   const [filesOpen, setFilesOpen] = useState(false);
 
-  // Keep expanded height tight enough to show file preview + 3 strategy cards without half-screen dead space.
   const sheetHeights = useMemo(
     () => ({
       half: Math.min(heights.full, Math.round(heights.half * 1.06)),
@@ -157,7 +152,6 @@ export function WorktreeCheckoutConflictSheet({
               testID="newSession.checkoutConflictError"
             />
           ) : null}
-          {/* Dirty files summary + collapsible list */}
           <View style={styles.summaryRow}>
             <Text style={styles.summaryText}>
               {t('session.checkout.dirtyDescription', {
@@ -230,7 +224,6 @@ export function WorktreeCheckoutConflictSheet({
             </View>
           ) : null}
 
-          {/* Strategy options */}
           <Text style={styles.questionHeading}>{t('session.checkout.question')}</Text>
           <View style={styles.options}>
             <StrategyOptionCard

@@ -1,11 +1,3 @@
-/**
- * Unit: production notification registration/trust lifecycle, native IO injected.
- * Rule: credentials-and-local-storage + Agent-Net owner/route/privacy fences.
- * Gap: native C ABI crypto tests cannot cover a pending JS registration after
- * notifications are disabled, or an older trust write after device revocation.
- * Minimum inputs: one valid device certificate + a paused key/sign operation.
- * Native OS stores/crypto have separate native smoke coverage. No real waits/IO.
- */
 import { beforeEach, expect, it, vi } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import { certificatePayload, type DeviceView } from '@cindy/agent-net-protocol';
@@ -66,8 +58,6 @@ function start() {
 }
 beforeEach(() => { clearMobileAgentNetNotifications(); automaticPush.enabled = false; automaticPush.permission = 'denied'; vi.clearAllMocks(); });
 
-// Review regression: a rejected automatic PUT must stop later directory broadcasts from
-// repeating it; previous coverage only exercised foreground recovery. Unit, no network.
 it('shares persistent server rejection cooldown with automatic directory registration', async () => {
   automaticPush.enabled = true;
   automaticPush.permission = 'granted';
@@ -75,7 +65,6 @@ it('shares persistent server rejection cooldown with automatic directory registr
   const { identity, self, remote, guard, request } = start();
   request.mockResolvedValue({ deliveryConfigured: false, notificationKeys: true });
   await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
-  // Let the rejected registration record the shared cooldown before another directory event.
   await vi.waitFor(async () => {
     const { shouldDeferAutomaticPushRegistration } = await import('@/notifications/pushNotifications');
     expect(shouldDeferAutomaticPushRegistration()).toBe(true);
@@ -141,16 +130,12 @@ it('does not abort an in-flight registration on a routine identical directory re
   command.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
   const registration = mutateMobileAgentNetNotificationRegistration('PUT', body);
   await vi.waitFor(() => expect(command).toHaveBeenCalledOnce());
-  // Routine directory refresh with the exact same verified peers (even in a different array order)
-  // must not bump revision or fail the concurrent registration.
   updateMobileAgentNetNotificationTrust(identity, [remote, self], guard);
   release(key);
   await expect(registration).resolves.toBeUndefined();
   expect(request).toHaveBeenCalledOnce();
 });
 
-// Regression: when PushNotificationsBridge is mounted as the scope reconciler, directory trust
-// updates must still configure native decryption trust without launching a second concurrent PUT.
 it.each([false, true])('forwards directory recovery to the bridge without another direct PUT (registration running: %s)', async running => {
   const push = await import('@/notifications/pushNotifications');
   await push.unregisterPushTokenBestEffort(null, 'global');

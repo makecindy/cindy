@@ -387,6 +387,7 @@
     "networkRecoveryAutoContinue": "待网络复通后自续",
     "networkRecoveryRemoteDeviceAutoContinue": "待设备重连后自续",
     "noRetryContent": "无可重遣之内容，请清谬误后重书。",
+    "piRestoreTimeoutQueued": "Pi 复此差事逾时。讯未发，仍在列中。",
     "piImageInputUnsupported": "今 Pi 模型未启图之输入。请转至支图之模型；若为自定模型，请于供方规制中启“支持图输入”，然后新开 Pi 差事。",
     "codexResumeNotReady": "Codex 暂不能复此差事，请稍后再试",
     "credentialSwitchWait": "方候他 Codex 差事终了，终则自遣",
@@ -600,7 +601,19 @@
   "learning": {
     "memory": "已记之：{{title}}",
     "skillCreated": "已立技艺：{{title}}",
-    "skillUpdated": "已更技艺：{{title}}"
+    "skillUpdated": "已更技艺：{{title}}",
+    "memoryReads_other": "已阅记忆 {{count}} 则",
+    "memoryScopeUser": "关于君",
+    "memoryScopeProject": "案",
+    "memoryReads_one": "已阅记忆 {{count}} 则",
+    "memoryHostUnsupported": "此机上 Cindy 版本暂未支持遥览所存记忆，更新机端后即可径直阅修。",
+    "memoryDeleteTitle": "删此记忆乎？",
+    "memoryDeleteConfirm": "Cindy 此后不复参考「{{title}}」。",
+    "memoryTitleLabel": "标题",
+    "memoryBodyLabel": "内容",
+    "memoryTypeFeedback": "君之所求",
+    "memoryTypeProject": "案",
+    "memoryTypeReference": "参考"
   },
   "richAnswer": {
     "send": "遣讯",
@@ -806,6 +819,13 @@
     "untitled": "无名之差事",
     "startedOne": "已启差事",
     "handedToOne": "付与差事",
+    "orcaHandedTo": "已付与",
+    "orcaSeparator": "、",
+    "orcaAnd": "及",
+    "orcaUnnamed_one": "未名 Worker {{count}} 人",
+    "orcaUnnamed_other": "未名 Worker {{count}} 人",
+    "orcaMore": "凡 Worker {{count}} 人",
+    "orcaCollapse": "敛",
     "status": {
       "running": "方行",
       "needsAction": "候君示下",

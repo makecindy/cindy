@@ -25,9 +25,6 @@ const Context = createContext<{
   release(owner: string): void;
 } | null>(null);
 
-/** One native Home per account, above task/group route lifetimes. Persistent
- * columns dock here too, so a new native Screen never covers the list with an
- * empty slot. Floating drawers supply their own slot in the Modal as before. */
 export function SharedTaskListProvider({ children }: { children: ReactNode }) {
   const surfaceId = `shared-task-list:${useId()}`;
   const [entry, setEntry] = useState<Entry | null>(null);
@@ -40,8 +37,6 @@ export function SharedTaskListProvider({ children }: { children: ReactNode }) {
   const { colors } = useTheme();
   const { selected } = useWallpaper();
   const publish = useCallback((next: Entry) => setEntry(next), []);
-  // Retain the last tree during blur/unmount -> focus/mount handoff. A delayed
-  // departure cannot clear the new owner's props or navigation authority.
   const release = useCallback((owner: string) => setEntry(current =>
     current?.owner === owner && current.active ? { ...current, active: false } : current), []);
   const context = useMemo(() => ({ surfaceId, publish, release }), [surfaceId, publish, release]);
@@ -74,8 +69,6 @@ export function SharedTaskListProvider({ children }: { children: ReactNode }) {
 
 export function useSharedTaskList() { return useContext(Context); }
 
-/** Bridge the focused route's callbacks/contexts into the single retained tree.
- * The children element changes props, not its key/type, across route owners. */
 export function SharedTaskListContent({ width, height, active, children, onDock, retainPresentation = false }: {
   width: number; height: number; active: boolean; children: ReactNode; onDock?: () => void; retainPresentation?: boolean;
 }) {

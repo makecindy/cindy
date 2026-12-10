@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-/** Standalone Node 22+ example. Uses only the published discovery file and HTTP API. */
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -11,7 +10,6 @@ export class LocalAgentApiError extends Error {
   constructor(code, message) { super(message); this.name = 'LocalAgentApiError'; this.code = code; }
 }
 
-/** The code is an ephemeral loopback locator, never an application grant. */
 export function parseConnectionCode(input) {
   if (typeof input !== 'string' || input.length > 256) throw new LocalAgentApiError('CONNECTION_CODE_INVALID', 'Invalid connection code.');
   const code = input.trim();
@@ -39,7 +37,6 @@ async function readCapabilities(response) {
   } finally { await reader.cancel().catch(() => {}); }
 }
 
-/** Intentionally independent of Cindy/HHH packages; credentials live only in this process. */
 export class LocalAgentClient {
   #base; #instance; #identity; #token; #development = false; #prefix = randomUUID(); #sequence = 0;
   constructor(discovery, identity) {
@@ -85,7 +82,6 @@ export class LocalAgentClient {
     } catch (error) {
       if (error instanceof LocalAgentApiError) throw error;
       if (method === 'capabilities') throw new LocalAgentApiError('CONNECTION_UNAVAILABLE', 'The selected endpoint could not be verified.');
-      // Never automatically resubmit a possibly accepted send/tool/control request.
       throw new LocalAgentApiError('RESULT_UNKNOWN', `The ${method} reply was not received. The request may have been accepted; it was not resent.`);
     }
   }
@@ -182,7 +178,6 @@ export async function main(argv = process.argv.slice(2)) {
     process.removeListener('SIGINT', stop);
     if (opened && !finished) await client.request('interrupt', { sessionId }).catch(() => {});
     if (opened) await client.request('session/close', { sessionId }).catch(() => {});
-    // A one-shot example must not leave an unused persistent application grant.
     await client.disconnect();
   }
 }

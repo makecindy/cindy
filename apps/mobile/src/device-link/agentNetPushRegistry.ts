@@ -1,4 +1,3 @@
-/** Lightweight boundary for the existing push workflow; no RN/native/account imports. */
 interface Backend {
   selected(): boolean;
   mutate(method: 'PUT' | 'DELETE', body?: unknown): Promise<void>;

@@ -1,9 +1,3 @@
-/**
- * Renderer mirror and write bridge for queued offline intents (`snooze` / `complete` / `archive`).
- * Main owns disk persistence per account (`main/device-link/offlineInboxIntentStore.ts`) and
- * broadcasts changes across all windows.
- */
-
 import { useSyncExternalStore } from 'react';
 import {
   createOfflineArchiveIntent,
@@ -34,6 +28,24 @@ let revision = 0;
 let writeSeq = 0;
 const keyWriteSeq = new Map<string, number>();
 const listeners = new Set<() => void>();
+const archiveReplayWrites = new Map<string, { owner: ReturnType<typeof getDataOwnerGeneration>; settled: Promise<void> }>();
+
+export function getOfflineArchiveReplayWrite(deviceId: string, sessionId: string): Promise<void> | undefined {
+  const write = archiveReplayWrites.get(offlineInboxIntentKey(deviceId, sessionId));
+  return write && isDataOwnerGenerationCurrent(write.owner) ? write.settled : undefined;
+}
+
+export function beginOfflineArchiveReplayWrite(deviceId: string, sessionId: string): () => void {
+  const key = offlineInboxIntentKey(deviceId, sessionId);
+  let settle!: () => void;
+  const settled = new Promise<void>((resolve) => { settle = resolve; });
+  const write = { owner: getDataOwnerGeneration(), settled };
+  archiveReplayWrites.set(key, write);
+  return () => {
+    if (archiveReplayWrites.get(key) === write) archiveReplayWrites.delete(key);
+    settle();
+  };
+}
 
 function emit(): void {
   revision += 1;
@@ -217,7 +229,6 @@ export async function queueOfflineInboxSnooze(
   await upsertOfflineInboxIntent(intent);
 }
 
-/** Explicit archive while the owning computer is offline; replayed on reconnect. */
 export async function queueOfflineSessionArchive(
   deviceId: string,
   sessionId: string,
@@ -235,10 +246,6 @@ export async function queueOfflineInboxComplete(
   await upsertOfflineInboxIntent(intent);
 }
 
-/**
- * Hydrate persisted intents for the current account and stay synced across windows.
- * Call inside the account-scoped device-link lifecycle hook.
- */
 export function startOfflineInboxIntentsSync(): () => void {
   const api = bridge();
   const owner = getDataOwnerGeneration();

@@ -1,10 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * 分离侧栏窗口「在主窗口查看」Worker：意图写进协同 tab 状态后再合并回主窗，
- * 主窗靠这份状态选中该 Worker。用真实 store 验证交接内容与先后顺序。
- */
-
 import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -214,8 +209,6 @@ describe('OrcaWorkersTabBody', () => {
     }
   });
 
-  // Unit: the real tab close path must preserve the newly revealed Buddy tab while
-  // enable owns the lifecycle lock (#14955). Reconcile coverage never clicks Close.
   it('keeps the Buddy tab when closed during first Worker creation', async () => {
     mocks.sessions = [];
     mocks.getSession.mockResolvedValue({ id: ctx.sessionId, source: 'bot', orcaRole: null });
@@ -275,7 +268,6 @@ describe('OrcaWorkersTabBody', () => {
 
     act(() => {
       panelProp<(sessionId: string) => void>('onViewWorkerInMainWindow')('worker-s1');
-      // 本窗的选择 hook 会在同一时刻看到新意图并尝试消费；合并期间不能把它清掉。
       panelProp<(revision: number) => void>('onFocusWorkerSessionIdConsumed')(1);
     });
 
@@ -342,11 +334,9 @@ describe('OrcaWorkersTabBody', () => {
 
     act(() => {
       panelProp<(sessionId: string) => void>('onViewWorkerInMainWindow')('worker-s1');
-      // 选择 hook 对这个 revision 只回调这一次，合并期间被跳过。
       panelProp<(revision: number) => void>('onFocusWorkerSessionIdConsumed')(1);
     });
     await waitFor(() => expect(setDetached).toHaveBeenCalledTimes(1));
-    // 合并失败后不再有人回调消费，意图必须由失败路径自己清掉。
     await waitFor(() =>
       expect(orcaTabState()).toMatchObject({
         focusWorkerSessionId: null,

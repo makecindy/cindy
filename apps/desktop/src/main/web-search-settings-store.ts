@@ -1,14 +1,3 @@
-/**
- * web-search-settings-store —— 选中文字右键「在网页中搜索」的默认搜索引擎。
- *
- * File: <userData>/web-search-settings.json(只存与默认不同的字段)
- *   { "engine": "custom", "customUrlTemplate": "https://example.com/search?q=%s" }
- *
- * 默认 Bing,与引入本设置前的行为一致。这份文件是唯一事实来源:右键菜单在每次
- * 点击时读取,设置页(web-search-settings-ipc)和 Agent 设置入口(app-settings)
- * 都经这里校验后再落盘。本模块不依赖 electron,Node Host 也可以加载。
- */
-
 import path from 'node:path';
 
 import { getUserDataDir } from './userDataPath.js';
@@ -57,7 +46,6 @@ const store = createOverrideSettingsFile<WebSearchSettings>({
   normalize,
   log,
   label: 'web search',
-  // A custom template can carry a private search host or a token in its query; keep it out of logs.
   logLoadedValue: false,
   logReadErrorDetails: false,
 });
@@ -69,11 +57,6 @@ export class WebSearchSettingsError extends Error {
   }
 }
 
-/**
- * Validate a patch against the current value. Choosing `custom` needs a valid template, either in
- * the patch or already saved; a template is only stored once it passes validation, so a rejected
- * patch leaves the previous choice untouched.
- */
 export function planWebSearchSettingsPatch(
   current: WebSearchSettings,
   patch: { engine?: unknown; customUrlTemplate?: unknown },
@@ -100,7 +83,6 @@ export function readWebSearchSettingsState(): OverrideSettingsState<WebSearchSet
   return store.readState();
 }
 
-/** The template the context menu opens; an invalid saved custom template falls back to the default. */
 export function readWebSearchUrlTemplate(): string {
   store.invalidateIfChanged();
   return resolveWebSearchUrlTemplate(store.read());
@@ -113,7 +95,6 @@ export function writeWebSearchSettings(
   const next = planWebSearchSettingsPatch(store.read(), patch);
   if (Object.keys(next).length > 0) {
     store.writePatch(next);
-    // The template can contain a private search host; log only the engine choice.
     log.info('web search setting written', { engine: next.engine ?? store.read().engine });
   }
   return readWebSearchSettingsState();

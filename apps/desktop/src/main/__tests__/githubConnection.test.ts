@@ -18,9 +18,6 @@ describe('GitHub account verification', () => {
     expect(readFallback).toHaveBeenCalledOnce();
   });
 
-  // PR #14285 review regression (unit): when readApp() throws transiently, still fall back to a saved
-  // backup PAT (matching networkSlot / readGithubTokenDetailed); if no PAT exists, keep reporting
-  // `{ status: 'network', source: 'github-app' }` without prompting re-sign-in.
   it('falls back to backup PAT when App token refresh throws, and reports network when no PAT exists', async () => {
     const fetcher = vi.fn(async () => Response.json({ login: 'pat-user' }));
     await expect(
@@ -98,8 +95,6 @@ describe('GitHub account verification', () => {
     expect(await connect()).toMatchObject({ signInOpened: true });
   });
 
-  // Unit regression for PR #11413: a real 429 from /user must not trigger the
-  // transient-network recheck or prompt the user to replace their credential.
   it('reports HTTP 429 after a single credential check', async () => {
     const fetcher = vi.fn(async () => new Response(null, {
       status: 429,
@@ -138,9 +133,6 @@ describe('GitHub account verification', () => {
     ).toEqual({ status, source: 'gh-cli' });
   });
 
-  // Production entry: connectGithubSignInResult with SAML reauthorize + device flow (desktop & IM/headless).
-  // Coverage gap: prior tests only checked openSignIn without deviceAuthorization or organization propagation.
-  // Minimal failing input: connected account + reauthorize=true + organization='acme' (tier: unit).
   it('starts refresh device flow only for IM and opens the refresh dialog for Desktop', async () => {
     const readConnection = vi.fn(async () => ({ status: 'connected' as const, login: 'octo', source: 'gh-cli' as const }));
     const openSignIn = vi.fn(() => true);
@@ -149,7 +141,6 @@ describe('GitHub account verification', () => {
       userCode: 'WXYZ-5678',
     }));
 
-    // IM / headless prefers device flow without opening a hidden desktop popup.
     const imResult = await connectGithubSignInResult('cindy-github', true, {
       readConnection,
       openSignIn,

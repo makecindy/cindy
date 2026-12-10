@@ -6,8 +6,6 @@ import {
 } from '../changeCheckToolAdapters';
 import type { InstalledGhost } from '../../../shared/ghost';
 
-// Unit: existing plugins have no change-check declaration. Exercise their exact
-// read contracts, incomplete pages and account changes without real accounts.
 const window = {
   providerId: 'source',
   source: 'mail',

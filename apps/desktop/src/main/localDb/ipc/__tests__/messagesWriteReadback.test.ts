@@ -1,13 +1,3 @@
-/**
- * messagesWriteReadback.test.ts
- * ---------------------------------------------------------------------------
- * 写路径去大字段回读(perf):createMessage happy path 与 updateMessageContent
- * 不再把整行 content 从 DB worker 读回主进程。这里守住两条不变量:
- *   1. 返回值语义与"整行回读 + messageToCamel"完全一致(JSON.parse 失败回退
- *      裸串、字符串 '123' 解析成数字、assistant 引文剥离);
- *   2. 写后的 SELECT 不再包含 content 列(updateMessageContent 窄回读),
- *      createMessage happy path 在 INSERT 之后没有任何 SELECT。
- */
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -94,6 +84,7 @@ function setupDb(): void {
       list_preview_role TEXT,
       list_message_count INTEGER,
       cleared_at INTEGER,
+      sdk_session_id TEXT,
       working_dir TEXT,
       agent_kind TEXT NOT NULL DEFAULT 'cc',
       title TEXT NOT NULL DEFAULT '',
@@ -144,19 +135,15 @@ describe('message write paths avoid large-content readback', () => {
     setupDb();
   });
 
-  // Unit, #9801 performance contract: the existing tests only checked the index,
-  // after the producer had already resolved an extra owner stamp for no listener.
   it('does no extra owner lookup or DB work for an unsubscribed message broadcast', () => {
     const stamp = vi.mocked(getSafeDataOwnerPushStamp);
     stamp.mockClear();
     const queriesBefore = h.queries.length;
     broadcastMessageRow('s1', { id: 'unused', clientId: 'unused', role: 'assistant', content: 'reply' } as never);
-    expect(stamp).toHaveBeenCalledOnce(); // The original window/device broadcast only.
+    expect(stamp).toHaveBeenCalledOnce();
     expect(h.queries).toHaveLength(queriesBefore);
   });
 
-  // Unit, #9801: the earlier index fixture supplied a rowid manually. Exercise
-  // createMessage -> content event -> shared history query with same-ms reversed IDs.
   it('resumes history after a committed message event without losing a later same-ms row', async () => {
     const owner = { dataOwnerId: 'owner', ownerGeneration: 1 };
     vi.mocked(getSafeDataOwnerPushStamp).mockReturnValue(owner);
@@ -178,8 +165,6 @@ describe('message write paths avoid large-content readback', () => {
     expect(page.items.map(item => item.clientId)).toEqual(['second']);
   });
 
-  // Unit: two plugin turns can share one session; the query must exclude other inputs,
-  // tool payloads, failed attempts and the final before applying the page limit.
   it('reads only the selected run’s completed progress from the persisted history', async () => {
     for (const [id, role, meta] of [
       ['draft', 'assistant', {}],
@@ -220,7 +205,6 @@ describe('message write paths avoid large-content readback', () => {
     expect(tapWindowBroadcast).toHaveBeenCalledWith('local-db:messages:created',
       expect.objectContaining({ message: expect.objectContaining({ clientId: 'app-card', content: publicContent }) }));
     vi.mocked(tapWindowBroadcast).mockClear();
-    // The shared broadcaster also accepts Main-created rows without the DB mapper.
     broadcastMessageRow('s1', { ...created, content });
     expect(tapWindowBroadcast).toHaveBeenLastCalledWith('local-db:messages:created',
       expect.objectContaining({ message: expect.objectContaining({ content: publicContent }) }));
@@ -264,7 +248,6 @@ describe('message write paths avoid large-content readback', () => {
     expect(h.sqlite!.prepare('SELECT count(*) FROM temp.cindy_pending_message_publications').pluck().get()).toBe(0);
   });
 
-  // #6420: native delivery commits refs under its own task guard; the generic async hook must not race it.
   it('defers automatic attachment refs only for the Host writer that owns their guarded commit', async () => {
     const content = `cindy-media://blobs/${'a'.repeat(64)}.png`;
     await createMessage('s1', { clientId: 'native-image', role: 'tool_result', content }, {
@@ -305,12 +288,63 @@ describe('message write paths avoid large-content readback', () => {
     expect(h.mediaRefCalls).toEqual([]);
     expect(onMessageCreated).not.toHaveBeenCalled();
     expect(recordPrRefsForMessage).not.toHaveBeenCalled();
-    // The same client receipt can be retried once permission is available again.
     h.client.tx.mockImplementation(async (name: string, args: unknown) => runInprocTx(h.sqlite!, { name, args }));
     revoked = false;
     await expect(createMessage('s1', body, { beforePublish })).resolves.toMatchObject(body);
     expect(h.sqlite!.prepare('SELECT count(*) FROM messages').pluck().get()).toBe(1);
     expect(onMessageCreated).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])('runs the pre-publication check before committing the handoff (rejected=%s)', async rejected => {
+    const order: string[] = [];
+    const beforePublish = async () => {
+      order.push('beforePublish');
+      expect(h.sqlite!.prepare('SELECT count(*) FROM messages').pluck().get()).toBe(0);
+      if (rejected) throw new Error('handoff revoked before publication');
+    };
+    const onPublished = () => {
+      order.push('onPublished');
+      expect(h.sqlite!.prepare('SELECT count(*) FROM messages').pluck().get()).toBe(1);
+    };
+    const writing = createMessage('s1', { clientId: 'handoff', role: 'agent_switch', content: {} }, { beforePublish, onPublished });
+    if (rejected) await expect(writing).rejects.toThrow('handoff revoked before publication');
+    else await writing;
+    expect(order).toEqual(rejected ? ['beforePublish'] : ['beforePublish', 'onPublished']);
+    expect(h.sqlite!.prepare('SELECT count(*) FROM messages').pluck().get()).toBe(rejected ? 0 : 1);
+    expect(h.sqlite!.prepare('SELECT count(*) FROM temp.cindy_pending_message_publications').pluck().get()).toBe(0);
+  });
+
+  it.each((['before', 'after'] as const).flatMap(point =>
+    (['missing', 'deleted', 'archived', 'native', 'clear'] as const).map(change => ({ point, change })),
+  ))('keeps the handoff unpublished after $change changes $point the publish transaction', async ({ point, change }) => {
+    const sqlite = h.sqlite!;
+    sqlite.prepare("UPDATE sessions SET sdk_session_id = 'replacement' WHERE id = 's1'").run();
+    const mutation = {
+      missing: "DELETE FROM sessions WHERE id = 's1'",
+      deleted: "UPDATE sessions SET status = 'deleted' WHERE id = 's1'",
+      archived: "UPDATE sessions SET status = 'archived' WHERE id = 's1'",
+      native: "UPDATE sessions SET sdk_session_id = 'newer' WHERE id = 's1'",
+      clear: "UPDATE sessions SET cleared_at = 123 WHERE id = 's1'",
+    }[change];
+    const onPublished = vi.fn();
+    let countAfterTransaction: unknown;
+    h.client.tx.mockImplementation(async (name: string, args: { publication?: string }) => {
+      if (args.publication !== 'publish') return runInprocTx(sqlite, { name, args });
+      if (point === 'before') sqlite.exec(mutation);
+      const result = runInprocTx(sqlite, { name, args });
+      countAfterTransaction = sqlite.prepare('SELECT count(*) FROM messages').pluck().get();
+      if (point === 'after') sqlite.exec(mutation);
+      return result;
+    });
+    await expect(createMessage('s1', { clientId: 'stale-handoff', role: 'agent_switch', content: {} }, {
+      beforePublish: async () => {},
+      onPublished,
+      publicationGuard: { sdkSessionId: 'replacement', clearedAt: null },
+    })).rejects.toThrow();
+    expect(countAfterTransaction).toBe(point === 'before' ? 0 : 1);
+    expect(onPublished).not.toHaveBeenCalled();
+    expect(sqlite.prepare('SELECT count(*) FROM messages').pluck().get()).toBe(0);
+    expect(sqlite.prepare('SELECT count(*) FROM temp.cindy_pending_message_publications').pluck().get()).toBe(0);
   });
 
   it.each(['committed', 'not-committed', 'mismatched'] as const)('recovers only an exact committed publication after a lost receipt: %s', async outcome => {
@@ -435,8 +469,6 @@ describe('message write paths avoid large-content readback', () => {
       expect(stored.content).toBe('full text output');
     });
 
-    // DB unit: a terminal child has no local poll, so a late correction needs a
-    // committed invalidation. An ordinary parent result must not wake the panel.
     it('invalidates child history after backfill only for a Claude child', async () => {
       for (const [clientId, agentMeta] of [['child', { parentUuid: 'spawn' }], ['root', {}]] as const) {
         await createMessage('s1', { clientId, role: 'tool_result', agentKind: 'cc', agentMeta, content: 'Summary' });

@@ -7,7 +7,6 @@ const h = vi.hoisted(() => ({ read: vi.fn(), owner: 1 }));
 vi.mock('../../lib/mailPreview', () => ({ readMailPreview: h.read }));
 vi.mock('../../registry', () => ({ registerTabKind: () => {} }));
 vi.mock('@/contexts/dataOwnerGeneration', async (original) => ({ ...await original<typeof import('@/contexts/dataOwnerGeneration')>(), getDataOwnerGeneration: () => h.owner, isDataOwnerGenerationCurrent: (o: number) => o === h.owner }));
-// Plain-text mail renders UserMessageUrlLink with its real menu hook. Keep the i18n plugin.
 vi.mock('react-i18next', async (original) => ({ ...(await original<typeof import('react-i18next')>()), useTranslation: () => ({ t: (key: string, args?: { from?: string; count?: number }) => args ? key + ' ' + (args.from ?? args.count) : key }) }));
 vi.mock('@/components/chat/GhostCardForm', () => ({ GhostCardForm: ({ fields, readOnly }: { fields: GhostCardFormField[]; readOnly?: boolean }) => <div data-testid="body" data-readonly={readOnly}>{fields.find(f => f.name === 'body')?.value}</div> }));
 vi.mock('@/components/chat/GhostToolCard', () => ({ MailCardEditor: ({ html, callId }: { html: string; callId: string }) => <div data-testid="editor" data-call-id={callId}>{readMailCard(html)?.fields.find(f => f.name === 'body')?.value}</div> }));
@@ -18,8 +17,6 @@ import { readMailCard } from '@cindy/maker-shared/ghost-card-form';
 import { ingestCardPush } from '@/cindy-brain/ghostCardStore';
 const ctx = { tabId: 'tab', sessionId: 'a', workdir: '', remoteHostId: null, deviceLinkDeviceId: null, patchState() {}, onVisibilityChange() {}, setCloseInterceptor: () => () => {} };
 const mail = (bodyText: string) => ({ accountId: 'account', messageId: bodyText, from: 'sender', to: 'to', cc: '', bcc: '', subject: 'Subject', date: '', bodyText, bodyHtml: '', attachments: [] });
-// Integration through the reader: photo failure must advance exactly once to
-// public email/domain/initial fallbacks, without sending a raw email to the CDN.
 it('shows sender and recipient avatars and falls back without requesting public mailbox logos', async () => {
   vi.stubGlobal('crypto', { subtle: { digest: async (_algorithm: string, bytes: Uint8Array) => Uint8Array.from(createHash('sha256').update(bytes).digest()).buffer } });
   const photo = 'https://lh3.googleusercontent.com/contact-photo';
@@ -46,8 +43,6 @@ it('shows sender and recipient avatars and falls back without requesting public 
   expect(screen.getByText('P')).toBeTruthy();
   expect(screen.getByText('O')).toBeTruthy();
 });
-// The real reader must bound all header positions, not just unique addresses
-// or each recipient field separately; every surplus address stays visible.
 it.each(['body', 'summary'])('bounds avatar lookups across all headers and duplicates, with sender from %s', async source => {
   const digest = vi.fn(async (_algorithm: string, bytes: Uint8Array) => Uint8Array.from(createHash('sha256').update(bytes).digest()).buffer);
   vi.stubGlobal('crypto', { subtle: { digest } });
@@ -73,8 +68,6 @@ it.each(['body', 'summary'])('bounds avatar lookups across all headers and dupli
   expect(digest).toHaveBeenCalledTimes(12);
 });
 
-// Unit: plain-text mail previously had no clickable URLs. Only web URLs may
-// become actions; local paths and task deep links from senders remain text.
 it('makes plain-text mail URLs clickable without interpreting other content', async () => {
   const openExternal = vi.fn(async () => ({ success: true }));
   vi.stubGlobal('electronAPI', { openExternal });
@@ -87,9 +80,6 @@ it('makes plain-text mail URLs clickable without interpreting other content', as
   await act(async () => { fireEvent.click(link); });
   expect(openExternal).toHaveBeenCalledExactlyOnceWith('https://example.test/page');
 });
-// Unit regression: remote drafts were readable only, because the card editor sent its actions to
-// this computer. The editor now routes them to the task's computer, so a remote draft opens it with
-// the card read through that computer, never resolved among this computer's cards.
 it('opens a remote draft in the editor with its card read through the task computer', async () => {
   const fields = ['to', 'cc', 'bcc', 'subject', 'body'].map(name => ({ name, label: name, value: name === 'body' ? 'Remote draft body' : '' }));
   const html = renderMailCard({ accountId: 'account', draftId: 'draft', key: '12345678-1234-1234-1234-123456789abc', from: 'me', state: 'draft',
@@ -119,9 +109,6 @@ it.each(['inactive', 'hidden'])('does not mark a restored %s tab read until it i
 });
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); h.owner = 1; });
 
-// Unit regression: existing tests start with a resolved device. During sidebar
-// restoration undefined (unresolved) becomes null (local); JSON array keys used
-// to collapse those states, leaving the real reader on loading indefinitely.
 it('loads a restored mail when its device resolves and hides it while unresolved', async () => {
   h.read.mockResolvedValue({ message: mail('Restored mail') });
   const state = { url: 'https://mail.example/a' };
@@ -138,8 +125,6 @@ it('loads a restored mail when its device resolves and hides it while unresolved
   expect(screen.getByText('mailReader.loading')).toBeTruthy();
 });
 
-// Restored tabs (or plugin removal after a click) previously misreported a
-// missing reader as a mailbox failure. Unit: expose the original URL, no retry loop.
 it.each([
   [{ supported: false }, 'mailReader.unavailable'],
   [{ supported: true, error: 'MAIL_PROVIDER_NOT_READY' }, 'mailReader.notReady'],
@@ -157,7 +142,6 @@ it.each([
   expect(h.read).toHaveBeenCalledTimes(1);
 });
 
-// New sidebar entry: follow host edits/supersession, but never reuse another task's card.
 it('shows host edits and the latest card without leaking it when switching tasks', async () => {
   const card = (callId: string, body: string, supersededBy?: string) => ({ callId, ghostId: 'provider', height: 80,
     html: renderMailCard({ accountId: 'account', draftId: 'draft', key: '00000000-0000-0000-0000-000000000000', from: 'sender',
@@ -204,7 +188,6 @@ it('removes already displayed content immediately when the account changes', asy
   view.rerender(<MailPreviewBody state={{ url: 'https://mail.example/a' }} ctx={ctx} />);
   expect(screen.queryByText('Old account')).toBeNull();
 });
-// Clicking a URL used to discard the draft's actions and show a read-only body.
 it('opens a link-resolved draft in the existing editor and keeps delivered mail read-only', async () => {
   const card = { callId: 'link-draft', ghostId: 'provider', height: 100, html: renderMailCard({
     accountId: 'account', draftId: 'stable-draft', key: '10000000-0000-0000-0000-000000000000',
@@ -227,9 +210,6 @@ it('opens a link-resolved draft in the existing editor and keeps delivered mail 
   expect(screen.getByTestId('body').getAttribute('data-readonly')).toBe('true');
 });
 
-// Right-side conversation reader: previous single-message tests did not cover
-// chronological neighbors, collapsed middle history or expansion's account boundary.
-// Regression: all neighbors used to be collapsed even beside the selected mail.
 it('opens the selected mail and two neighbors each side, leaving distant bodies unloaded', async () => {
   const messages = Array.from({ length: 12 }, (_, i) => ({
     messageId: 'm' + i, url: 'https://mail.example/m' + i, from: 'Sender ' + i, date: '', subject: 'Subject', snippet: 'Snippet ' + i,
@@ -283,8 +263,6 @@ it('rejects a mismatched mailbox on expansion and keeps the selected mail availa
   expect(screen.queryByText('Late body')).toBeNull();
   expect(screen.getByText('New task')).toBeTruthy();
 });
-// Exercise the picker through a real read, then switch tasks to ensure neither
-// the selected plugin nor its mailbox body leaks into the new context.
 it('chooses a matching plugin only for the current task and mail link', async () => {
   const providers = [{ id: 'root-key', name: 'Mail personal', namespace: null }, { id: 'team-key', name: 'Mail team', namespace: 'team' }];
   h.read.mockResolvedValueOnce({ providers }).mockResolvedValueOnce({ message: mail('Chosen mail'), providerId: 'team-key' });

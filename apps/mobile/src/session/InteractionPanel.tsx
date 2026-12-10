@@ -2,6 +2,7 @@ import type { ScrollViewInstance } from 'react-native';
 import { IssueConfirmCard, type MobileIssueConfirmRequest } from './IssueConfirmCard';
 import { clearIssueConfirmDraft } from './interactionDraftStore';
 import {
+  PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
   askAnswerError,
   askQuestionOptions,
   matchSpokenAskOptionIndices,
@@ -123,18 +124,8 @@ import { contentToPreview } from '@/utils/contentPreview';
 
 const PLAN_PREVIEW_LINE_HEIGHT = 20;
 
-/** 未受控(没接会话页收起态)时的空集合,常量化避免每帧换引用。 */
 const EMPTY_COLLAPSED_REQUEST_IDS: readonly string[] = [];
 
-/**
- * 有本地化文案的 interaction kind 白名单(与 interaction.json 的 `kinds` 键一一对应)。
- *
- * kind 来自远端请求、可以是任意字符串,不能直接拼进 i18next 的 key 路径:带 `.` 的值
- * 会改变路径解析,`__proto__` 这类还会牵扯原型链(#530 review)。白名单外一律归到
- * `fallback`。
- */
-// Native diagnostic/file support is only needed when the phone actually gets
-// a diagnostic request, not for ordinary task interactions.
 const PhoneDiagnosticCard = lazy(async () => ({
   default: (await import('./PhoneDiagnosticCard')).PhoneDiagnosticCard,
 }));
@@ -159,7 +150,6 @@ export type MobilePlanViewerState = 'half' | 'expanded' | 'minimized' | 'edit';
 type RestorablePlanViewerState = Exclude<MobilePlanViewerState, 'minimized'>;
 
 const CompanionInteractionContext = createContext(false);
-/** Who is asking in a teammate chat (Desktop PermissionPrompt `companion`). */
 export interface CompanionInteractionIdentity { name: string; avatar?: ReactNode }
 const CompanionIdentityContext = createContext<CompanionInteractionIdentity | null>(null);
 
@@ -167,10 +157,6 @@ export function InteractionPanel({ companionIdentity, hangFromAvatar = false, fi
   fileContext?: ChatFilePathContextValue | null;
   companion?: boolean;
   companionIdentity?: CompanionInteractionIdentity | null;
-  /**
-   * Teammate chat timeline: the card hangs from the companion's portrait like a reply (avatar 28 + gap 10),
-   * so the card itself no longer repeats who is asking.
-   */
   hangFromAvatar?: boolean;
 }) {
   const identity = props.companion === true && companionIdentity?.name ? companionIdentity : null;
@@ -186,9 +172,7 @@ export function InteractionPanel({ companionIdentity, hangFromAvatar = false, fi
   </CompanionInteractionContext.Provider>;
 }
 
-/** Whether the card already hangs from the companion's portrait (the card then skips its own requester row). */
 const CompanionHungContext = createContext(false);
-/** Visible height of companion card buttons; hitSlop brings the touch target to 44. */
 const COMPANION_BUTTON_HEIGHT = 38;
 const COMPANION_BUTTON_HIT_SLOP = { top: 3, bottom: 3 } as const;
 
@@ -223,15 +207,7 @@ function InteractionPanelContent({
 }: {
   embedded?: boolean;
   safeAreaBottomInset?: number;
-  /**
-   * 收起能力:整组给或整组不给。
-   *
-   * 合成一个对象而不是两个可选 prop —— 只传状态不传回调会得到一个「显示为收起但点不开」
-   * 的死界面,类型上就该表达不出来(#1493 review)。不传 = 该放置点不提供收起(如贴在
-   * 输入框上方的 plugin_setup 卡)。
-   */
   collapse?: {
-    /** 已收起的 requestId(会话页持有,见 interactionModel 的收起态注释)。 */
     requestIds: readonly string[];
     onToggle(requestId: string): void;
   };
@@ -335,13 +311,9 @@ function InteractionPanelContent({
   const activeRequestIdForPresentation = readRequestId(activeInteraction);
   const selectedQueueItem = queuePresentation.items.find((item) => item.requestId === activeRequestIdForPresentation)
     ?? queuePresentation.active;
-  // 共享层的 title / label 是中文直出(desktop 时代留下的),控制端要按当前 locale
-  // 翻译后再渲染,否则这些队列文案在 en / ja / ko 下仍是中文(#530 review)。
   const localizedKindText = (itemKind: string, field: 'title' | 'label') => t(
     `interaction.kinds.${localizedInteractionKindKey(itemKind)}.${field}`,
   );
-  // positionLabel 同样是中文直出,且会被插进队列切换的 accessibility 文案 —— 不翻的话
-  // VoiceOver / TalkBack 在 en / ja / ko 下会念出混语(#530 review)。
   const localizedPositionLabel = (index: number) => {
     if (index === 0) return t('interaction.panel.queuePositionCurrent');
     if (index === 1) return t('interaction.panel.queuePositionNext');
@@ -397,10 +369,6 @@ function InteractionPanelContent({
       </View>
     );
   }
-  // 收起 = 「这条我先不答,让我看电脑端的输出」。整块 surface 只留一条 bar:再留着
-  // 队列头就还是两层结构,消息流照样看不到几行。
-  // 收起入口只给本端能终结的卡:队列里混着 plugin_setup / issue_confirm 时用户能切过去,
-  // 那类卡答不了,挂「点开回答」是错的语义(#1493 review)。
   const canToggleCollapsed = !!collapse
     && !!activeRequestIdForPresentation
     && canCollapsePendingInteraction(activeInteraction);
@@ -412,8 +380,6 @@ function InteractionPanelContent({
     if (!activeRequestIdForPresentation) return;
     collapse?.onToggle(activeRequestIdForPresentation);
   };
-  // 摘要与读屏标签都跟随用户翻到的那一问(进度从 askUserDraft 现取),由纯函数产出
-  // 以便直接断言读屏行为。
   const { accessibilityLabel: collapsedBarLabel, summaryText } = buildCollapsedPendingInteractionPresentation({
     item: activeInteraction,
     queueTitle: activeQueuePresentation.title,
@@ -451,7 +417,6 @@ function InteractionPanelContent({
   }
   return (
     <View style={[styles.root, kind === 'issue_confirm' && activeInteraction.request.remoteConfirmSupported === true && styles.selfContainedCard, fillAvailableHeight && styles.rootFill, rootLayoutStyle]} testID="interaction.panel">
-      {/* 代输入与反馈自带说明；单条反馈的收起入口并入卡片，不重复队列标题。 */}
       {activeQueuePresentation.totalCount <= 1 && (kind === 'input_handoff' || (kind === 'issue_confirm' && activeInteraction.request.remoteConfirmSupported === true)) ? null : (
         <PendingTaskHeader
           interactions={interactions}
@@ -495,7 +460,6 @@ function resolveActionCount(kind: string): number {
 type InteractionStyles = ReturnType<typeof makeStyles> | ReturnType<typeof makeCompanionStyles>;
 
 function cardStyle(styles: InteractionStyles, touchLayout: InteractionTouchLayout, companion = false): StyleProp<ViewStyle> {
-  // Teammate cards (K1): one fixed padding and rhythm, independent of the task chat's density table.
   if (companion) return [styles.card, { gap: spacing.sm, padding: spacing.lg }];
   return [
     styles.card,
@@ -516,13 +480,7 @@ function actionsStyle(styles: InteractionStyles, touchLayout: InteractionTouchLa
   ];
 }
 
-/**
- * K5 on teammate cards: buttons share one row at equal widths. If any label would wrap at that width
- * (long English / Japanese copy on a narrow card), the whole group switches once to one full-width
- * button per row, so no pill ever grows to two lines.
- */
 const CompanionActionsStackContext = createContext<{ stacked: boolean; onWrap(): void } | null>(null);
-// A width, not a percentage flexBasis: Fabric does not re-lay out a basis that changes from 0 to '100%'.
 const STACKED_COMPANION_BUTTON = { flexBasis: 'auto', width: '100%' } as const;
 
 function InteractionActions({ touchLayout, children }: { touchLayout: InteractionTouchLayout; children: ReactNode }) {
@@ -583,7 +541,6 @@ function PendingTaskHeader({
     }
     return map;
   }, [interactions]);
-  // Teammate chats: the card's own eyebrow says what is pending; keep only the queue and collapse controls.
   if (companion && presentation.totalCount <= 1 && !onCollapse) return null;
   return (
     <View style={styles.taskHeaderWrap} testID="interaction.panelHeader">
@@ -613,11 +570,6 @@ function PendingTaskHeader({
             </Text>
           </InteractionTouchButton>
         ) : null}
-        {/*
-          收起入口带可见文字:此前它是卡片里一个没有标签的「—」图标,用户看不出那是
-          「先不答、让我看输出」的出口(线上反馈)。放在队列头则三类卡通用,不再各自
-          实现一套收起。
-        */}
         {onCloseAllAsync && presentation.totalCount <= 1 ? (
           <InteractionTouchButton
             accessibilityLabel={t('interaction.panel.closeAllAsync')}
@@ -735,23 +687,12 @@ function InteractionItem({
     if (!canStartInteractionResolve({ requestId, submittingRequestId: submittingRequestIdRef.current })) return;
     const currentRequestId = requestId;
     if (!currentRequestId) return;
-    // 乐观 dismiss 只适合「决定即终局」的卡。plugin_setup 的取消由被控端按
-    // expectedRevision 裁决(旧快照会被改判成重新体检而非取消),抢先撤卡会在
-    // 取消其实没生效时留下一张被抑制、再也灌不回来的幽灵卡 —— 那类卡走非乐观
-    // 路径,等被控端 dismiss 推送为准。
     const optimisticDismiss = options.optimisticDismiss !== false && item.retainedDraft !== true;
     playHaptic('commit');
     submittingRequestIdRef.current = currentRequestId;
     setBusy(true);
     onError(null);
-    // 乐观 dismiss:点批准 / 拒绝当帧撤卡,不让用户盯着 busy 卡等网络往返
-    //(agent 每次要权限都要点,弱网下是最高频的「卡住感」来源)。store 侧同时
-    // 登记在途抑制,防权威快照 / push 重放在被控端确认前把同卡灌回闪回;保留
-    // item 快照,真失败时原卡复原供重试。
     const itemSnapshot = item;
-    // The retained object is scoped to this controller/account/task. Clearing or
-    // replacing it invalidates in-flight work without tying a reply to a view's
-    // mount lifetime (the user may switch tasks while it is being delivered).
     const current = () => !item.retainedDraft || (
       remoteSessionStore.getVisiblePendingInteractions(sessionId).includes(item) &&
       (inputProjection.queuePaused || !remoteSessionStore.getInputProjection(sessionId).queuePaused)
@@ -780,16 +721,12 @@ function InteractionItem({
           retainedDraftUsedSupplement = true;
           const session = await maker.getSession(sessionId);
           if (!current()) return;
-          // Delivery context can change after a lost receipt; user-answer identity cannot.
           const answerText = formatAsyncQuestionSupplement(normalizeAskQuestions(item.request.questions),
             (decision.answers ?? {}) as Record<string, string>);
           const answerId = bytesToHex(sha256(answerText));
-          // History and the queue show the question and the answer; only the model's copy
-          // carries the native reply format and the delayed-answer note.
           const queued = buildQueuedTextMessage(session, formatAsyncQuestionReplyDisplay(normalizeAskQuestions(item.request.questions),
             (decision.answers ?? {}) as Record<string, string>), new Date(), `question-reply:${currentRequestId}:${answerId}`, { planMode: false });
           queued.text = text;
-          // Only a definite negative ACK permits enqueue after steer.
           const steered = inputProjection.queuePaused ? false
             : await maker.input.steer(sessionId, queued, { touchUserSend: true });
           if (steered !== true && steered !== false) throw new Error('Supplement receipt unavailable');
@@ -820,10 +757,6 @@ function InteractionItem({
       if (optimisticDismiss) {
         remoteSessionStore.settleOptimisticInteractionDismiss(sessionId, currentRequestId, { kind: 'confirmed' });
       } else if (options.resolvedRevision !== undefined) {
-        // 非乐观路径也必须挡「早发晚到」:提交前发出的慢快照仍带着这张卡,dismiss
-        // push 先到时它会把已取消的卡写回来(#530 review P1)。这里只把 revision
-        // 下限抬过本次决定作用的那份 —— 决定没生效时被控端会推更高 revision,
-        // 卡照样回来。
         remoteSessionStore.markInteractionRevisionResolved(
           sessionId,
           currentRequestId,
@@ -832,8 +765,6 @@ function InteractionItem({
       }
     } catch (err) {
       if (item.retainedDraft && !current()) return;
-      // resolveInteractionResilient 已带弱网重试 + pending 列表权威分辨,走到
-      // 这里就是决定确未生效:复原卡片 + 报错。
       if (optimisticDismiss) {
         remoteSessionStore.settleOptimisticInteractionDismiss(sessionId, currentRequestId, {
           kind: 'restore',
@@ -862,6 +793,7 @@ function InteractionItem({
   if (kind === 'permission') {
     return (
       <PermissionCard
+        allowTrustShare={!isSharedTaskPeer(deviceId) && !isScopedPeer(deviceId)}
         pinActions={pinPermissionActions}
         key={readRequestId(item)}
         busy={busy}
@@ -926,8 +858,6 @@ function InteractionItem({
       <PhoneDiagnosticCard deviceId={deviceId} sessionId={sessionId} item={item} />
     </Suspense>;
   }
-  // 代输入: values go through the sealed per-step channel inside the card;
-  // value-less decisions use resolve and wait for the Host's next snapshot.
   if (kind === 'input_handoff') {
     const snapshot = parseInputHandoffSnapshotLike(item.request);
     if (!snapshot || !deviceId || isSharedTaskPeer(deviceId)) {
@@ -946,20 +876,13 @@ function InteractionItem({
         snapshot={snapshot}
         decisionBusy={busy}
         onDecision={(decision) => void submitDecision(decision, { optimisticDismiss: false })}
-        // Claiming on first keystroke must not mark the card busy (that would
-        // disable the field being typed in); a failed claim is harmless.
         onQuietDecision={(decision) => {
           if (requestId) void resolveInteractionResilient(maker, sessionId, requestId, decision).catch(() => undefined);
         }}
       />
     );
   }
-  // 配置通过独立加密 v3 原生入口；通用交互 resolve 仍只允许取消。
-  // 旧 Host、共享访客及电脑本地回调保留电脑入口。
   if (kind === 'plugin_setup') {
-    // 取消入口以共享分类器为准:terminal 快照(被控端 settle 后短暂保留的收尾帧)
-    // 归 desktop-only,此时被控端已 complete、不再受理 resolve,给按钮只会让用户点出
-    // 一个「看起来成功」的 no-op(#530 review)。
     const cancelDecision = remoteInteractionHandling(item) === 'cancel-only'
       ? buildPluginSetupCancelDecision(item.request)
       : null;
@@ -993,6 +916,7 @@ function InteractionItem({
 }
 
 function PermissionCard({
+  allowTrustShare = true,
   onError,
   busy,
   item,
@@ -1000,6 +924,7 @@ function PermissionCard({
   pinActions,
   touchLayout,
 }: {
+  allowTrustShare?: boolean;
   onError(message: string | null): void;
   busy: boolean;
   item: PendingInteraction;
@@ -1011,8 +936,6 @@ function PermissionCard({
   const isMcpUrl = item.request.toolName === 'mcp_url';
   const url = (item.request.input as { url?: string })?.url;
   const { t, i18n: i18nInstance } = useTranslation();
-  // Host-owned plugin install card: never hand the raw input to the generic previews (they serialize it whole). The
-  // source is shown only as the checked repository line below; its sourceId or a malformed value never appears.
   const { displayRequest, presentation } = useMemo(() => {
     const displayRequest = safePluginInstallRequest(item.request);
     return { displayRequest, presentation: buildPermissionReviewPresentation(displayRequest, mobilePresentationLocalizer) };
@@ -1022,19 +945,14 @@ function PermissionCard({
   const hung = useContext(CompanionHungContext);
   const suggestions = sessionScopedPermissionSuggestions(item.request.suggestions);
   const requestId = readRequestId(item);
-  const [armedDecision, setArmedDecision] = useState<'allow-once' | 'always-allow' | null>(null);
+  const [armedDecision, setArmedDecision] = useState<'allow-once' | 'always-allow' | 'trust-share' | null>(null);
   const isPluginInstall = item.request.toolName === 'cindy.plugin.install';
+  const sharedProviderTrust = allowTrustShare && !isPluginInstall ? presentation.sharedProviderTrust ?? null : null;
   const installInput = isPluginInstall
     ? item.request.input as { operation?: unknown; origin?: unknown; source?: unknown; originSourceChanged?: unknown } | null : null;
   const isFirstInstall = installInput?.operation === 'install';
-  // Host-owned plugin install card (Agent-initiated). Newer Hosts name the origin and, for custom markets, the
-  // source they pack from; a malformed source counts as missing.
   const installSource = isPluginInstall && installInput?.origin === 'custom-market' && isPluginMarketSourceIdentity(installInput.source)
     ? installInput.source : undefined;
-  // The same decision as the plugins page's confirmation (pluginConsentAllowance, dispatcher O-4); nothing was chosen
-  // on the phone, so only the declaration rules apply: a custom-market card without a valid source is never allowed
-  // here, install or update (maintainer review 05:55, contract #12731); nor an older Host's first-install card without
-  // an origin (it may come from a custom market). Install on the computer instead.
   const installSourceUnverified = isPluginInstall
     && !pluginConsentAllowance(null, declaredTaskCardConsent(item.request.input, '')).allow;
   const installRepository = installSource
@@ -1047,10 +965,11 @@ function PermissionCard({
   const installSummary = isPluginInstall && !showInstallDetails;
   const permissionState = buildMobilePermissionCardState({ armedDecision, presentation });
   const requestDecision = (
-    action: 'allow-once' | 'always-allow',
+    action: 'allow-once' | 'always-allow' | 'trust-share',
     decision: Record<string, unknown>,
   ) => {
-    if (permissionState.isHighRisk && armedDecision !== action) {
+    const needsTwoTap = action === 'trust-share' || permissionState.isHighRisk;
+    if (needsTwoTap && armedDecision !== action) {
       setArmedDecision(action);
       return;
     }
@@ -1091,7 +1010,6 @@ function PermissionCard({
   const allowButton = (
     <ResolveButton
       key="allow"
-      // An update's first press only opens its details; the decision itself stays unavailable.
       disabled={installSourceUnverified && (isFirstInstall || !installSummary)}
       accessibilityLabel={t(isFirstInstall ? 'interaction.permission.install' : installSummary ? 'interaction.companion.details' : isMcpUrl ? 'interaction.permission.mcpComplete' : 'interaction.permission.allowOnceAccessibility')}
       armed={armedDecision === 'allow-once'}
@@ -1128,14 +1046,12 @@ function PermissionCard({
       </Text> : null}
       {installSummary ? <Text style={styles.body}>{presentation.description?.split('\n', 1)[0]}</Text> : isMcpUrl ? (!companion && presentation.description ? <Text style={styles.body}>{presentation.description}</Text> : null) : <PermissionEvidence
         input={displayRequest.input}
-        armed={!!armedDecision}
+        armed={armedDecision === 'allow-once' || armedDecision === 'always-allow'}
         presentation={presentation}
         riskWarningText={permissionState.riskWarningText}
         touchLayout={touchLayout}
       />}
       {installRepository ? <Text style={styles.body} testID="interaction.permission.installRepository">{installRepository}</Text> : null}
-      {/* A source switch is confirmed like a first install (contract V2.4b): the card says 'install' and carries the flag.
-          Same sentences as the computer: a custom market (with a valid source) or a replacement with the market's version. */}
       {isPluginInstall && installInput?.originSourceChanged === true
         && (installInput.origin === 'market' || installInput.origin === 'custom-market') ? (
         <Text style={styles.body} testID="interaction.permission.installOriginSourceChanged">
@@ -1149,7 +1065,42 @@ function PermissionCard({
           {t('interaction.permission.installSourceUnverified')}
         </Text>
       ) : null}
-      {/* Says what tapping does: show the details, or fold them again. */}
+      {sharedProviderTrust ? (
+        <View style={styles.permissionTrustBox} testID="interaction.permission.trustShareBox">
+          <View style={styles.permissionTrustCopy}>
+            <Text style={styles.permissionTrustTitle}>
+              {sharedProviderTrust.providerLabel
+                ? t('interaction.permission.trustShareTitleWithProvider', {
+                    name: sharedProviderTrust.ownerName,
+                    provider: sharedProviderTrust.providerLabel,
+                  })
+                : t('interaction.permission.trustShareTitle', {
+                    name: sharedProviderTrust.ownerName,
+                  })}
+            </Text>
+            <Text style={styles.permissionTrustBody}>
+              {t('interaction.permission.trustShareScope')}
+            </Text>
+          </View>
+          <ResolveButton
+            accessibilityLabel={t('interaction.permission.trustShareAccessibility', {
+              name: sharedProviderTrust.ownerName,
+            })}
+            armed={armedDecision === 'trust-share'}
+            busy={busy}
+            confirmLabel={t('interaction.permission.trustShareConfirm')}
+            label={t('interaction.permission.trustShareAction')}
+            onPress={() => requestDecision(
+              'trust-share',
+              buildPermissionDecision('allow', { permissionUpdates: [PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE] }),
+            )}
+            requestId={requestId}
+            touchStyle={styles.permissionTrustButton}
+            testID="interaction.permission.trustShareButton"
+            variant="secondary"
+          />
+        </View>
+      ) : null}
       {isFirstInstall && <InteractionTouchButton
         accessibilityLabel={t(showInstallDetails ? 'interaction.panel.collapse' : 'interaction.companion.details')} expanded={showInstallDetails}
         disabled={busy} onPress={() => setShowInstallDetails(open => !open)} style={styles.companionDetailsButton}
@@ -1201,8 +1152,6 @@ function PermissionEvidence({
     typeof entry[1] === 'string' && ['path', 'file_path', 'url', 'command', 'ghost_id', 'tool'].includes(entry[0]));
   const fullDetails = Object.keys(fields).length ? JSON.stringify(fields, null, 2) : presentation.code;
   if (companion) {
-    // K4: the one thing it will run or touch goes in a code block that scrolls sideways instead of
-    // breaking a path mid-word; the rest reads as short lines on the card's single left edge.
     const primaryKey = ['command', 'url', 'file_path', 'path'].find((key) => facts.some(([name]) => name === key));
     const primary = facts.find(([name]) => name === primaryKey)?.[1] ?? null;
     const rest = facts.filter(([name]) => name !== primaryKey);
@@ -1212,8 +1161,6 @@ function PermissionEvidence({
           testID="interaction.permission.primaryFact">
           <Text selectable style={styles.codeText}>{primary}</Text>
         </ScrollView>
-        // No single fact to lead with: show the whole input, never the 500-character preview, so nothing
-        // the teammate will act on stays hidden behind a truncation.
         : <ScrollView style={styles.permissionCodeBlock} nestedScrollEnabled><Text selectable style={styles.codeText}>{fullDetails}</Text></ScrollView>}
       {rest.map(([key, value]) => <Text key={key} selectable style={styles.companionMeta}>
         <Text style={styles.companionMetaLabel}>{`${t(`interaction.companion.fields.${key}`)}  `}</Text>{value}
@@ -1320,8 +1267,6 @@ function AskCardVoiceButton({ listening, starting, stopping, disabled, onPress }
 
 function AskUserQuestionCard(props: AskUserQuestionCardProps) {
   const questions = useMemo(() => normalizeAskQuestions(props.item.request.questions), [props.item.request.questions]);
-  // 与桌面 AskUserQuestionPrompt 同口径:内容相同的重新拉取保持挂载与输入;
-  // 同一 requestId 的问题内容真变了,则重挂并丢弃旧内容的草稿。
   const questionsIdentity = askQuestionsIdentity(questions);
   return <AskUserQuestionForm key={questionsIdentity} {...props} questions={questions} questionsIdentity={questionsIdentity} />;
 }
@@ -1347,8 +1292,6 @@ function AskUserQuestionForm({
   const requestId = readRequestId(item) ?? '';
   const voiceCallTarget = useMobileVoiceCallState().target;
   const draftCompletedRef = useRef(false);
-  // 表单按 requestId + 问题内容挂载,草稿在首帧同步恢复,
-  // 避免先渲染空状态再被同步 effect 覆盖。
   const [initialDraft] = useState(() => readAskUserDraftFor(requestId, questionsIdentity));
   const [currentIndex, setCurrentIndex] = useState(() =>
     Math.min(initialDraft?.currentIndex ?? 0, Math.max(0, questions.length - 1)));
@@ -1356,9 +1299,6 @@ function AskUserQuestionForm({
   const [skippedKeys, setSkippedKeys] = useState<Set<string>>(() => new Set(initialDraft?.skippedKeys ?? []));
   const [confirmedKeys, setConfirmedKeys] = useState<Set<string>>(() => {
     if (initialDraft?.confirmedKeys) return new Set(initialDraft.confirmedKeys);
-    // Drafts written before confirmedKeys existed may contain answers that were
-    // already submitted. Preserve that legacy behavior while new drafts keep
-    // confirmation separate from editable answers.
     const seeded = new Set<string>();
     const draftIdx = Math.min(initialDraft?.currentIndex ?? 0, Math.max(0, questions.length - 1));
     questions.forEach((q, idx) => {
@@ -1407,8 +1347,6 @@ function AskUserQuestionForm({
   const showCustomInputRef = useRef(showCustomInput);
   showCustomInputRef.current = showCustomInput;
   const optionsLengthRef = useRef(0);
-  // 选中态/自定义输入已对应的题号。只在切题时从 answers 回填:请求被重新拉取
-  // (截图后回到前台等)会换掉 current/answers 的引用,不能因此清掉正在输入的内容。
   const syncedIndexRef = useRef(currentIndex);
   const presentation = useMemo(() => buildAskQuestionReviewPresentation({
     currentIndex,
@@ -1416,11 +1354,6 @@ function AskUserQuestionForm({
   }, mobilePresentationLocalizer), [currentIndex, i18nInstance.language, questions]);
   const current = presentation.current;
   const isWithdrawn = typeof item.request.withdrawalReason === 'string';
-  // A question whose only answer is free text keeps the question readable while
-  // typing: report what sits below the answer box inside this card so the page
-  // reveals the box, not the trailing Skip/Close row (2026-11-12, question
-  // scrolled out of view). The panel's bottom padding stays below the box, the
-  // same gap the end of the card gets, because it sits behind the keyboard.
   const freeTextOnly = !!current && (isWithdrawn || askQuestionOptions(current).length === 0);
   const reportTrailingInset = useContext(PendingAnswerTrailingInsetContext);
   const answerLayoutRef = useRef({ cardHeight: 0, composerBottom: 0 });
@@ -1657,8 +1590,6 @@ function AskUserQuestionForm({
         }
       }
       draftCompletedRef.current = !item.retainedDraft;
-      // Optimistic dismissal unmounts this form immediately. Save the final
-      // choice now so a refused/lost receipt can restore exactly this draft.
       const finalSelection = selectionFromAnswer({ ...current, options }, isExplicitSkip ? '' : answer);
       saveAskUserDraft(requestId, {
         answers: nextAnswers, currentIndex,
@@ -1813,8 +1744,6 @@ function AskUserQuestionForm({
 
   return (
     <View onLayout={onCardLayout} style={cardStyle(styles, touchLayout, companion)} testID="interaction.ask.card">
-      {/* 收起入口统一在队列头(PendingTaskHeader),卡内不再自持一份 collapsed state:
-          两套状态时页面级那份被卡片 key 变化冲掉,收起会自己弹回来。 */}
       <View style={styles.askCardHeader}>
         {companion && presentation.header && !isWithdrawn && questions.length <= 1 ? (
           <View style={styles.askHeaderChip}>
@@ -1928,9 +1857,6 @@ function AskUserQuestionForm({
                   ]}
                   testID={`interaction.ask.option.${index + 1}`}
                 >
-                  {/* 单选也要有指示器:选中反色实底 + 对勾(对齐桌面 ask-checkbox 与登录
-                      radio 的反色勾体系)。此前单选行只靠 surfaceChip 底色,dark 下与卡底
-                      几乎同色,选中态不可见。 */}
                   <View
                     style={[
                       styles.optionIndicator,
@@ -2022,7 +1948,6 @@ function AskUserQuestionForm({
         </View>
       ) : (
         <View onLayout={onFreeTextComposerLayout} style={styles.askAnswerComposer} testID="interaction.ask.composer">
-          {/* No autoFocus: the keyboard would cover the question before it is read. */}
           <TextInput
             accessibilityLabel={t('interaction.panel.answerInput')}
             editable={!busy && !voiceLocked}
@@ -2046,7 +1971,6 @@ function AskUserQuestionForm({
 
       {validationError ? <Text accessibilityRole="alert" style={styles.voiceNotice} testID="interaction.ask.validationError">{validationError}</Text> : null}
 
-      {/* Shown for both layouts: the option-less card has a microphone too. */}
       {voice.error ? (
         <View style={styles.voiceErrorRow}>
           <Text style={styles.voiceErrorText} testID="interaction.ask.voiceError">{voice.error}</Text>
@@ -2444,12 +2368,6 @@ function PlanReviewCard({
   );
 }
 
-/**
- * plugin_setup 的**只读**状态卡。
- *
- * 手机原生配置只处理 Host 明确投影的专用加密动作。电脑专属步骤仍使用远程桌面入口；
- * 普通 interaction resolve 不传 Secret/OAuth 内容。
- */
 export function PluginSetupMessageContent({ request, busy, onCancel, deviceId }: {
   request: PendingInteraction['request']; busy: boolean; onCancel?: () => void; deviceId?: string;
 }) {
@@ -2493,7 +2411,6 @@ function PluginSetupCard({
         {presentation.iconDataUrl ? (
           <Image
             accessibilityIgnoresInvertColors
-            // 纯装饰:插件名紧跟其后,读屏再念一次图标只是噪音。
             accessibilityElementsHidden
             importantForAccessibility="no"
             source={{ uri: presentation.iconDataUrl }}
@@ -2528,7 +2445,6 @@ function PluginSetupCard({
         </View>
       ))}
       {deviceId && !isSharedTaskPeer(deviceId) ? <PluginSetupNativeActions request={item.request} deviceId={deviceId} disabled={busy || presentation.terminal} /> : null}
-      {/* 收尾帧已经 settle,再让用户「去电脑端完成」是错的引导。 */}
       {presentation.terminal ? null : (
         <Text style={styles.pluginSetupFootnote}>{t(nativeSetup ? 'plugins.nativeSetupHint' : 'interaction.pluginSetup.completeOnDesktop')}</Text>
       )}
@@ -2553,7 +2469,6 @@ function PluginSetupCard({
   );
 }
 
-/** Navigation only: authorization and credentials stay in the computer's own UI. */
 function PluginSetupRemoteDesktopButton({ deviceId, busy }: { deviceId: string; busy: boolean }) {
   const push = useGuardedPush();
   const devices = useRemoteDeviceIdentity();
@@ -2568,7 +2483,6 @@ function PluginSetupRemoteDesktopButton({ deviceId, busy }: { deviceId: string; 
   </InteractionTouchButton>;
 }
 
-/** 运行中的步骤:与桌面同语义,用 Heart Orange 表示「正在进行」。 */
 const PLUGIN_SETUP_RUNNING_PHASES: ReadonlySet<RemotePluginSetupPhase> = new Set([
   'action_running',
   'waiting_external',
@@ -2594,13 +2508,10 @@ function PluginSetupStepRow({ step, terminal, native }: { step: RemotePluginSetu
         action: t(`interaction.pluginSetup.action.${step.actionKind}`),
       })
       : null;
-  // 已完成的步骤不再提示「回电脑端做什么」——那是下一步该做的事。
   const visibleActionHint = actionHint && !terminal && step.phase !== 'satisfied' ? actionHint : null;
   const errorText = step.errorCode ? t(`interaction.pluginSetup.error.${step.errorCode}`) : null;
   return (
     <View
-      // 聚合成一个读屏单元:标题 / 状态 / 待办 / 错误分开念会把一步拆成四条碎片。
-      // 分隔符走文案目录:硬编码「，」会让 en / ja / ko 的读屏念出中文标点。
       accessible
       accessibilityLabel={[step.title, phaseText, terminal ? null : step.description, visibleActionHint, errorText]
         .filter((part): part is string => !!part)
@@ -2629,12 +2540,6 @@ function PluginSetupStepRow({ step, terminal, native }: { step: RemotePluginSetu
   );
 }
 
-/**
- * 本端既处理不了、也没有可用出口的卡:缺 requestId 的残卡、issue_confirm,以及
- * 任何未知 kind。纯展示——`plugin_setup` 自 PluginSetupCard 起不再走这里,当时
- * 为它加的 cancel / busy / kindLabel / summaryLines 形参已随之失去调用方,一并
- * 移除,避免留下没人走的分支。
- */
 function UnsupportedCard({
   message,
   request,
@@ -2647,8 +2552,6 @@ function UnsupportedCard({
   const styles = useInteractionStyles();
   const companion = useContext(CompanionInteractionContext);
   const { t } = useTranslation();
-  // 未知类型只能靠 request 预览交底;整段一次限行,不按行各自限行(每行各自
-  // numberOfLines={6} 会把总可见行数放大成 6 × 行数,#530 review)。
   const summaryText = contentToPreview(request);
   return (
     <View style={cardStyle(styles, touchLayout, companion)} testID="interaction.unsupported.card">
@@ -2659,7 +2562,6 @@ function UnsupportedCard({
   );
 }
 
-/** Host-owned plugin install card: only the safe display fields reach the generic previews (never the raw source). */
 function safePluginInstallRequest<T extends Record<string, unknown>>(request: T): T {
   if (request.toolName !== 'cindy.plugin.install') return request;
   const raw = request.input && typeof request.input === 'object' ? request.input as Record<string, unknown> : {};
@@ -2688,7 +2590,6 @@ function ResolveButton({
   armed?: boolean;
   busy: boolean;
   confirmLabel?: string;
-  /** Blocks the press without pretending to submit (e.g. while dictating). */
   disabled?: boolean;
   invalidReason?: string | null;
   label: string;
@@ -3162,7 +3063,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     minWidth: 0,
   },
   pluginSetupPhase: {
-    // 颜色随 phase 内联(已完成 statusReady / 进行中 statusAccent / 其余 textTertiary)。
     flexShrink: 0,
     fontSize: typeScale.caption,
     lineHeight: lineHeight.caption,
@@ -3286,6 +3186,33 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     fontSize: typeScale.footnote,
     lineHeight: lineHeight.caption,
   },
+  permissionTrustBox: {
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderRadius: radius.container,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: spacing.sm,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+  },
+  permissionTrustCopy: {
+    gap: 2,
+  },
+  permissionTrustTitle: {
+    color: colors.textPrimary,
+    fontSize: typeScale.caption,
+    fontWeight: fontWeight.medium,
+    lineHeight: lineHeight.caption,
+  },
+  permissionTrustBody: {
+    color: colors.textSecondary,
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
+  },
+  permissionTrustButton: {
+    minHeight: 36,
+    width: '100%',
+  },
   permissionCodeBlock: {
     backgroundColor: colors.surfaceElevated,
     borderColor: colors.border,
@@ -3373,7 +3300,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     justifyContent: 'center',
     width: iconSize.xl,
   },
-  // 单选圆形(radio 语义)、多选圆角方形(checkbox 语义),选中都用反色实底 + 勾。
   optionIndicatorRound: {
     borderRadius: radius.pill,
   },
@@ -3415,8 +3341,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     fontWeight: fontWeight.regular, textAlignVertical: 'top',
   },
   answerComposerActions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: spacing.sm },
-  // Question answers start as one line beside the mic and send buttons and grow
-  // with the text; the buttons stay on the last line (2026-11-12 user request).
   askAnswerComposer: {
     width: '100%', minWidth: 0, flexDirection: 'row', alignItems: 'flex-end', gap: spacing.xs,
     borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border, borderRadius: radius.control,
@@ -3788,6 +3712,7 @@ const makeCompanionStyles = (colors: ThemeColors) => {
     primaryText: { ...base.primaryText, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, textAlign: 'center' as const },
     secondaryText: { ...base.secondaryText, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, textAlign: 'center' as const },
     permissionRiskRow: { ...base.permissionRiskRow, borderRadius: radius.control },
+    permissionTrustBox: { ...base.permissionTrustBox, borderRadius: radius.control },
     optionList: { ...base.optionList, borderRadius: radius.control },
     inlineInput: { ...base.inlineInput, borderRadius: radius.control },
     planEditor: { ...base.planEditor, borderRadius: radius.control },

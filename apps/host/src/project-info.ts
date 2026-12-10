@@ -28,7 +28,6 @@ export function createHostProjectInfoUpdate(deps: {
         }
       } };
     } else if (source.legacyDesktop) {
-      // Legacy windows supply no project grants. Preserve that admission rule.
       authorization = undefined;
     }
     const result = await updateProjectInfo(input, authorization);

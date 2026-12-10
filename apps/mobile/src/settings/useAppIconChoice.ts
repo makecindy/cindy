@@ -9,10 +9,6 @@ export interface AppIconChoice {
   select(icon: AppIcon): void;
 }
 
-/**
- * Null where the installed build cannot switch icons (Android, older builds),
- * so the settings page can leave the row out instead of showing an empty one.
- */
 export function useAppIconChoice(): AppIconChoice | null {
   const { t } = useTranslation();
   const [state, setState] = useState<AppIconState | null>(null);
@@ -30,8 +26,6 @@ export function useAppIconChoice(): AppIconChoice | null {
 
   if (!state) return null;
   const select = (icon: AppIcon) => {
-    // Drop overlapping taps synchronously, including taps before React renders.
-    // Only confirmed native state owns the selection; there is no rollback chain.
     if (pendingRef.current || icon === state.current) return;
     pendingRef.current = true;
     void (async () => {

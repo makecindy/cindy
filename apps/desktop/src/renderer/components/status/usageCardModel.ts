@@ -3,7 +3,6 @@ import { currentStepFunPlanBuckets, type StepFunPlanUsageSnapshot } from '../../
 import type { QianfanPersonalUsageSnapshot } from '../../../shared/qianfanPersonalUsage';
 import type { BailianPersonalUsageSnapshot } from '../../../shared/bailianPersonalUsage';
 import type { BailianCodingUsageSnapshot } from '../../../shared/bailianCodingUsage';
-/** Provider snapshots are adapted here; the card renders only this common presentation model. */
 import type { CommandCodeUsageSnapshot } from '../../../shared/commandCodeUsage';
 import { kimiUsageWindowMinutes, type KimiCodingUsageSnapshot } from '../../../shared/kimiCodingUsage';
 import { currentMimoTokenPlanSnapshot, type MimoTokenPlanUsageSnapshot } from '../../../shared/mimoTokenPlanUsage';
@@ -35,29 +34,21 @@ import appI18n from 'i18next';
 export interface UsageCardWindow {
   key: string;
   title: string;
-  /** Weekly quotas show the available percentage; other windows retain used percentage. */
   showRemaining?: boolean;
   window: {
     utilization: number;
-    /** Epoch seconds, matching provider reset timestamps. */
     resetsAt?: number | null;
     severity?: string | null;
   };
-  /** Only set when the provider supplies a known duration and observation time. */
   paceWindowMinutes?: number;
   capacityWindow?: { poolKey: string; windowMinutes: number } | null;
-  /** Ready-only local API-equivalent capacity line rendered under the calibrated window in popovers. */
   capacityNote?: string;
-  /** Optional upper-layer cycle remaining percent when the row is currently throttled by a tighter 5h window. */
   cycleRemainingPercent?: number | null;
-  /** Optional capacity share percentage (0–100) when displayed inside a weighted multi-account pool card. */
   sharePercent?: number | null;
   detail?: string;
-  /** Composition of this window, not independently enforceable quota windows. */
   breakdown?: ReadonlyArray<{ label: string; value: string }>;
 }
 
-/** 一份可以尽情用的额度(快重置、照现在的速度还用不完)：是谁的、还剩多少、什么时候重置(epoch 秒)。`level` 只是离重置的远近，界面不再按它变色。 */
 export interface UsageCardExpiring { key: string; name: string; remaining: number; resetsAt: number; level: 'warn' | 'crit' }
 
 export interface UsageCardAccount {
@@ -67,16 +58,12 @@ export interface UsageCardAccount {
   windows: UsageCardWindow[];
   details?: string[];
   notices?: Array<{ text: string; tone: 'warn' | 'crit' }>;
-  /** 这张卡片说的这几个成员里，可以尽情用的额度(几个成员合成的卡片才有)；卡片把它们收成一块写(MixedBalanceCard.tsx)。 */
   expiring?: UsageCardExpiring[];
   emptyText?: string;
   updatedAt?: number | null;
-  /** Optional recovery for a failed read; counters and other usage stay intact. */
   refreshFailure?: { retry: () => void; retrying: boolean };
 }
 
-/** Compact surfaces lead with time remaining; round up to minutes and show
- * at most two units. An elapsed timestamp awaits a new authoritative snapshot. */
 export function formatQuotaResetCountdown(
   resetsAt: number | null | undefined,
   nowMs: number,
@@ -87,8 +74,6 @@ export function formatQuotaResetCountdown(
   return duration === null ? t('quotaCard.resetPending') : t('quotaCard.resetIn', { duration });
 }
 
-/** The bare time left in a window, without the "resets in" wording; null when unknown or elapsed.
- * 与胶囊共用同一分解(compactQuotaCountdown): 胶囊的 label 必是本串的前缀。 */
 export function formatQuotaResetDuration(
   resetsAt: number | null | undefined,
   nowMs: number,
@@ -165,7 +150,6 @@ export function buildClaudeUsageCard(
   };
 }
 
-/** DeepSeek 余额卡：余额不是限额窗口，与 Codex credits 同层走 details 行。 */
 export function buildDeepSeekUsageCard(
   snapshot: DeepSeekAccountUsageSnapshot | null,
   t: TFunction,
@@ -183,14 +167,11 @@ export function buildDeepSeekUsageCard(
         currency,
         maximumFractionDigits: Math.max(defaultDigits, fractionLength),
       });
-      // ECMA-402 允许直接 format 十进制字符串，避免先过 Number 再舍入。
       return (formatter.format as unknown as (input: string) => string)(value);
     } catch {
       return `${value} ${currency}`;
     }
   };
-  // isAvailable=false 时上游仍会返回余额明细：保留展示，另用警示条说明账户状态，
-  // 不能与输入框积分条（同源数据仍显示余额）互相矛盾。
   const details = snapshot.balances.map((balance) =>
     t('providerAccountUsage.deepSeek.balanceLine', {
       total: format(balance.totalBalance, balance.currency),
@@ -218,7 +199,6 @@ export function buildDeepSeekUsageCard(
   };
 }
 
-/** 智谱 GLM Coding Plan 额度卡：与 Claude 订阅同构（5 小时 + 每周窗口）。 */
 export function buildZhipuUsageCard(
   snapshot: ZhipuCodingPlanQuotaSnapshot | null,
   t: TFunction,
@@ -264,7 +244,6 @@ export function buildZhipuUsageCard(
   };
 }
 
-/** Window labels follow the upstream duration, never assume a fixed pair of windows. */
 export function quotaWindowLabel(minutes: number | null | undefined, t: TFunction): string {
   if (typeof minutes !== 'number' || !Number.isFinite(minutes) || minutes <= 0)
     return t('todaySpend.codex.limitWindow');
@@ -345,7 +324,6 @@ export function buildCodexUsageCard(
   };
 }
 
-/** One pooled subscription account's own snapshot, rendered with the provider's usage card. */
 export function buildSubscriptionAccountUsageCard(
   usage: SubscriptionAccountUsage | undefined,
   t: TFunction,
@@ -354,7 +332,6 @@ export function buildSubscriptionAccountUsageCard(
 ): UsageCardAccount | null {
   if (usage?.claude) return buildClaudeUsageCard(usage.claude, t);
   if (!usage?.codex) return null;
-  // As in the settings card, the generic bucket stands for the account; an empty one stays empty.
   const bucket = matchCodexBucketForModel(usage.codex.buckets, undefined, nowMs);
   const window = (value: NonNullable<typeof bucket>['primary'] | undefined) =>
     value?.usedPercent === undefined ? null : { ...value, usedPercent: value.usedPercent };
@@ -434,7 +411,6 @@ export function buildXaiUsageCard(
   };
 }
 
-/** All returned Kimi windows retain their own period; never call a monthly window weekly. */
 export function buildKimiUsageCard(snapshot: KimiCodingUsageSnapshot | null, t: TFunction): UsageCardAccount {
   return {
     title: 'Kimi Code',
@@ -450,7 +426,6 @@ export function buildKimiUsageCard(snapshot: KimiCodingUsageSnapshot | null, t: 
   };
 }
 
-/** OpenCode Go exposes independent rolling, weekly, and monthly used meters. */
 export function buildOpenCodeGoUsageCard(snapshot: OpenCodeGoUsageSnapshot | null, t: TFunction): UsageCardAccount {
   const labels = {
     rolling: 'providerAccountUsage.kimi.limit_5h',
@@ -479,7 +454,6 @@ export const COMMAND_CODE_WINDOW_LABELS = {
   monthly: 'providerAccountUsage.kimi.limit_month_total',
 } as const;
 
-/** Command Code exposes 5-hour, weekly, and optional monthly subscription windows. */
 export function buildCommandCodeUsageCard(
   snapshot: CommandCodeUsageSnapshot | null,
   t: TFunction,
@@ -636,7 +610,6 @@ function formatPlanPeriodEndAt(
   return `${dateText} ${time}`;
 }
 
-/** 小米 MiMo Token Plan 套餐配额卡：展示整周期余量、剩余 credits 与恢复/到期时间。 */
 export function buildCopilotUsageCard(snapshot: CopilotUsageSnapshot | null, t: TFunction, now: number, locale?: string): UsageCardAccount {
   const active = currentCopilotUsage(snapshot, now);
   const details: string[] = [];

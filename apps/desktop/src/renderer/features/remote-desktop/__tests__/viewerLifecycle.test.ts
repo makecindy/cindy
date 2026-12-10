@@ -478,7 +478,6 @@ it('waits for an established lease to stop before a replacement Renderer starts'
   expect(current.hostLease()).toBe('lease-one');
 });
 
-// Unit: a timeout is terminal even while the link is healthy; reconnect must be explicit.
 it('never automatically reconnects after the host idle deadline', async () => {
   const current = await fixture({ heartbeat: async () => { throw new Error('DESKTOP_IDLE_TIMEOUT'); } });
   runtime.post?.({ type: 'streaming', epoch: 'lease-one' });
@@ -488,7 +487,6 @@ it('never automatically reconnects after the host idle deadline', async () => {
   expect(current.requests.filter((r) => r.op === 'start')).toHaveLength(1);
 });
 
-// Unit: automatic media recovery must not stop the host's running idle clock.
 it('retains the protected host lease while retrying a transient connection failure', async () => {
   let first = true;
   const current = await fixture({ idleLock: true, heartbeat: async () => {

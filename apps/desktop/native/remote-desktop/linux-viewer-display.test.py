@@ -87,7 +87,7 @@ class ViewerDisplayTests(unittest.TestCase):
         owner.resize(600, 800)
         owner.restore()
         self.assertEqual(monitors, before)
-        owner.restore()  # Idempotent cleanup.
+        owner.restore()
 
     def test_cleanup_keeps_snapshot_after_a_temporary_restore_failure(self):
         owner, monitors, _ = self.fixture()

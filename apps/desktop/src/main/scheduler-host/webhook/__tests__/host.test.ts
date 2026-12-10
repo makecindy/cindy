@@ -7,18 +7,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Schedule, Scheduler } from '@cindy/maker-scheduler';
 import type { ScheduleWebhookRemoteDeps } from '../remote';
 
-// 测试价值
-// - 生产入口与可观察结果：ScheduleWebhookHost 对本机地址的真实 HTTP 投递；断言状态码、监听生命周期和落盘内容。
-// - 规则依据：docs/product-rules/schedule-webhook-trigger.md 的本机边界与密钥存储。
-// - 现有覆盖缺口：ingress.test.ts 不经过 HTTP、不落盘。
-// - 最小失败输入：未开启时访问端口、错误签名、带正文的已签名请求、关闭触发条件。
-// - tier：unit，只用回环地址和临时目录。
-
 const dirs = vi.hoisted(() => ({ root: '' }));
-const remoteTransport = vi.hoisted(() => ({ deps: null as ScheduleWebhookRemoteDeps | null, syncs: 0 }));
+const remoteTransport = vi.hoisted(() => ({
+  deps: null as ScheduleWebhookRemoteDeps | null,
+  syncs: 0,
+  healthyUrls: new Set<string>(),
+}));
 
-// Only replace the network boundary; admission, queue transactions and disk IO
-// below still run through the production Host and ScheduleWebhookQueue.
 vi.mock('../remote.js', () => ({
   ScheduleWebhookRemote: class {
     constructor(deps: ScheduleWebhookRemoteDeps) { remoteTransport.deps = deps; }
@@ -29,6 +24,7 @@ vi.mock('../remote.js', () => ({
     problem() { return undefined; }
     canDeliver() { return true; }
     canDeliverGithub() { return true; }
+    githubEventsHealthy(url: string) { return remoteTransport.healthyUrls.has(url.toLowerCase()); }
     view() { return { id: 'cloud-endpoint' }; }
   },
 }));
@@ -61,6 +57,7 @@ class FakeScheduler extends EventEmitter {
     this.emit('changed');
     return this.schedules.find((s) => s.id === id)!;
   });
+  rearmDeferredPrSchedules = vi.fn(async (_urls?: readonly string[]) => 0);
   async list(filter?: { status?: Schedule['status'] }) {
     return filter?.status ? this.schedules.filter((s) => s.status === filter.status) : this.schedules;
   }
@@ -93,6 +90,7 @@ describe('ScheduleWebhookHost', () => {
 
   beforeEach(() => {
     dirs.root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-schedule-webhook-'));
+    remoteTransport.healthyUrls.clear();
     scheduler = new FakeScheduler();
     host = new ScheduleWebhookHost(scheduler as unknown as Scheduler, {}, { local: true });
   });
@@ -119,8 +117,6 @@ describe('ScheduleWebhookHost', () => {
     return remoteTransport.deps!.onBatch;
   }
 
-  // PR #9378: queued/ACKed work must survive presentation-only edits. The
-  // network alone is replaced; Host refresh and persistent queue are production.
   it('preserves durable App events after equivalent scope reorder and discards a real change', async () => {
     const source = { preset: 'github-app' as const, repositories: ['example/project', 'other/project'] };
     const events = ['issues.opened', 'release.published'];
@@ -144,14 +140,11 @@ describe('ScheduleWebhookHost', () => {
     expect(JSON.parse(fs.readFileSync(stateFile, 'utf8')).endpoints.s1).toBeUndefined();
   });
 
-  // PR #8470 / discussion_r4488736908, unit: scheduler reconciliation can lag
-  // behind a saved filter edit; existing HTTP tests did not exercise cloud admission.
   it.each([
     { oldEvents: ['issues'], newEvents: ['pull_request'], event: 'issues', admitted: false },
     { oldEvents: ['issues'], newEvents: ['pull_request'], event: 'pull_request', admitted: true },
   ])('applies the latest saved filter before remote admission: $event', async ({ oldEvents, newEvents, event, admitted }) => {
     const onBatch = await startCloudHost({ ...withTrigger, webhookTrigger: { ...withTrigger.webhookTrigger!, events: oldEvents } });
-    // Deliberately leave byEndpoint stale while the scheduler already has the edit.
     scheduler.schedules = [{ ...withTrigger, webhookTrigger: { ...withTrigger.webhookTrigger!, events: newEvents } }];
     await onBatch({ endpointId: 'cloud-endpoint', scheduleId: 's1', events: [{ deliveryId: 'changed-filter', event, receivedAt: Date.now() }], omitted: 0 });
     const saved = JSON.parse(fs.readFileSync(path.join(dirs.root, 'schedule-webhooks', 'state.json'), 'utf8'));
@@ -159,8 +152,6 @@ describe('ScheduleWebhookHost', () => {
     expect(saved.endpoints.s1.received).toBe(admitted ? 1 : 0);
   });
 
-  // PR #8470 / discussion_r4488736912, unit: fail the write containing omitted
-  // counts, then redeliver twice. Details/receipts alone must not commit first.
   it('persists remote details and omitted count together across failed save and redelivery', async () => {
     const onBatch = await startCloudHost();
     const stateFile = path.join(dirs.root, 'schedule-webhooks', 'state.json');
@@ -256,9 +247,6 @@ describe('ScheduleWebhookHost', () => {
     await expect(post(url, '{}')).rejects.toThrow();
   });
 
-  // PR #8470 / discussion_r4488657809, unit: the existing stop tests only
-  // checked the listener. An accepted request can still be awaiting get() when
-  // the owner switches; its delayed queue save must not overwrite the new owner.
   it('keeps an in-flight delivery in its original owner directory after stop', async () => {
     const originalRoot = dirs.root;
     const nextRoot = path.join(originalRoot, 'next-owner');
@@ -279,7 +267,6 @@ describe('ScheduleWebhookHost', () => {
       await resume;
       return withTrigger;
     });
-    // stop closes the HTTP connection, but not the already accepted queue work.
     const delivery = post(url, '{}', secret).catch(() => null);
     try {
       await waiting;
@@ -299,12 +286,9 @@ describe('ScheduleWebhookHost', () => {
     }
   });
 
-  // docs/product-rules/plugin-event-triggers.md: plugin events need no Cindy account, server
-  // endpoint or secret. Production Host + queue; only the network transport is faked, signed out.
   it('runs plugin events for the automations that chose them without an account or address', async () => {
     const stateDir = path.join(dirs.root, 'schedule-webhooks');
     fs.mkdirSync(stateDir, { recursive: true });
-    // An old firstPendingAt makes the accepted event arm a zero-delay run.
     fs.writeFileSync(path.join(stateDir, 'state.json'), JSON.stringify({ endpoints: { s1: {
       endpointId: 'plugin-endpoint', pending: [], omitted: 0, firstPendingAt: Date.now() - 60_000, received: 0, ignored: 0, receipts: {},
     } } }));
@@ -334,7 +318,6 @@ describe('ScheduleWebhookHost', () => {
       occurredAt: 1,
       data: { p1: pad, p2: pad, p3: pad, p4: tail, chatId: 'c1', fromSelf: true },
     };
-    // Even after 4,000 chars of earlier fields, `notSelf` sees `fromSelf: true` and stays filtered (`accepted: 1`, only `s1`).
     expect(await publishPluginEvent('public/chat', message)).toEqual({ accepted: 1, duplicate: false });
     expect(await publishPluginEvent('public/chat', message)).toEqual({ accepted: 0, duplicate: true });
     expect(await publishPluginEvent('public/mail', { ...message, id: 'm2' })).toEqual({ accepted: 0, duplicate: false });
@@ -343,7 +326,6 @@ describe('ScheduleWebhookHost', () => {
     expect(id).toBe('s1');
     expect(options.webhook.events[0]!.omittedFields).toEqual(['chatId', 'fromSelf']);
     await expect(host.setSecret(chosen)).rejects.toThrow('PLUGIN_EVENT_SOURCE');
-    // Account switch: the previous owner's late stop must not detach its successor.
     const previous = host;
     host = new ScheduleWebhookHost(scheduler as unknown as Scheduler, {}, { local: true });
     await host.start();
@@ -355,15 +337,9 @@ describe('ScheduleWebhookHost', () => {
     expect(await publishPluginEvent('public/chat', { ...message, id: 'm4' })).toEqual({ accepted: 0, duplicate: false });
   });
 
-  // #11370: a webhook frame is an independent trigger. The receiver socket is opened
-  // inside the tool call that created the schedule, and that call's authorization
-  // context stays on the socket. An idle target then fails enqueue with
-  // TASK_ACTION_AUTHORIZATION_EXPIRED. Cron and manual run-now have no such store.
   it('fires a webhook without the tool-call authorization that opened the receiver', async () => {
     const stateDir = path.join(dirs.root, 'schedule-webhooks');
     fs.mkdirSync(stateDir, { recursive: true });
-    // Pending is empty, so startup does not arm. firstPendingAt is already older
-    // than the debounce, so the frame accepted below arms a zero-delay timer.
     fs.writeFileSync(path.join(stateDir, 'state.json'), JSON.stringify({
       endpoints: {
         s1: {
@@ -398,16 +374,11 @@ describe('ScheduleWebhookHost', () => {
         omitted: 0,
       });
     });
-    // The timer proves the store really does cross the queue delay. If it did not,
-    // this test could not tell a correct exit from a context that was never inherited.
     await vi.waitFor(() => expect(timerSawStore).toBe(true));
     await vi.waitFor(() => expect(scheduler.runNow).toHaveBeenCalledTimes(1));
     expect(inherited).toBe(false);
   });
 
-  // docs/product-rules/plugin-event-triggers.md (2026-11-30): hitting webhookTrigger.maxRuns
-  // auto-pauses the schedule, drops plugin subscriptions while preserving dispatched/maxRuns in
-  // webhookStatus, and resets the counter when resumed so the user can continue for another batch.
   it('auto-pauses a plugin-event schedule at maxRuns, preserves status counters, and resets on resume', async () => {
     const stateDir = path.join(dirs.root, 'schedule-webhooks');
     fs.mkdirSync(stateDir, { recursive: true });
@@ -452,15 +423,12 @@ describe('ScheduleWebhookHost', () => {
       limitReachedAt: expect.any(Number),
     });
 
-    // Resuming resets the counter and restores plugin subscription.
     scheduler.change([{ ...limited, status: 'active' }]);
     await vi.waitFor(() => expect([...subscribedEventPluginIds()]).toEqual(['xd/xd-feishu']));
     expect(host.status(scheduler.schedules[0]!)).toMatchObject({ dispatched: 0, maxRuns: 1 });
     expect(host.status(scheduler.schedules[0]!)?.limitReachedAt).toBeUndefined();
   });
 
-  // PR #14096 review r4736488945 (unit): host refresh calls resetDispatched when maxRuns
-  // changes while the final run is executing. The late completion must not pause the schedule.
   it('does not auto-pause when maxRuns is raised while the final run is still running', async () => {
     const stateDir = path.join(dirs.root, 'schedule-webhooks');
     fs.mkdirSync(stateDir, { recursive: true });
@@ -507,7 +475,6 @@ describe('ScheduleWebhookHost', () => {
     })).toEqual({ accepted: 1, duplicate: false });
     await started;
 
-    // Raise maxRuns before the final run finishes.
     scheduler.change([{
       ...limited,
       webhookTrigger: { ...limited.webhookTrigger!, maxRuns: 5 },
@@ -519,5 +486,51 @@ describe('ScheduleWebhookHost', () => {
     expect(scheduler.schedules[0]?.status).toBe('active');
     expect(host.status(scheduler.schedules[0]!)).toMatchObject({ dispatched: 0, maxRuns: 5 });
     expect(host.status(scheduler.schedules[0]!)?.limitReachedAt).toBeUndefined();
+  });
+
+  it.each(['notified', 'silent', 'unverified'] as const)('rearms deferred PR schedules on %s webhook health loss', async (mode) => {
+    const prUrl = 'https://github.com/example/project/pull/42';
+    scheduler.schedules = [{
+      id: 'pr-follow-42',
+      name: 'Follow PR #42',
+      status: 'active',
+      recurring: true,
+      manual: false,
+      prTrigger: { url: prUrl, change: 'any' },
+    } as Schedule];
+    await host.stop();
+    host = new ScheduleWebhookHost(scheduler as unknown as Scheduler, {}, {
+      remote: {
+        baseUrl: () => 'https://example.invalid',
+        isSignedIn: () => true,
+        getAccessToken: async () => 'token',
+        refreshAccessToken: async () => false,
+        fetch: vi.fn(),
+        socketOptions: async () => ({}),
+        logger: {},
+      },
+    });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      await host.start();
+      expect(host.githubEventsHealthy(prUrl)).toBe(false);
+      if (mode !== 'unverified') {
+        remoteTransport.healthyUrls.add(prUrl.toLowerCase());
+        remoteTransport.deps?.onChanged?.();
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(host.githubEventsHealthy(prUrl)).toBe(true);
+      }
+      expect(scheduler.rearmDeferredPrSchedules).not.toHaveBeenCalled();
+      remoteTransport.healthyUrls.clear();
+      if (mode === 'notified') remoteTransport.deps?.onChanged?.();
+      else await vi.advanceTimersByTimeAsync(30_000);
+      expect(scheduler.rearmDeferredPrSchedules).toHaveBeenCalledExactlyOnceWith([prUrl.toLowerCase()]);
+      await host.stop();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(scheduler.rearmDeferredPrSchedules).toHaveBeenCalledTimes(1);
+    } finally {
+      await host.stop();
+      vi.useRealTimers();
+    }
   });
 });

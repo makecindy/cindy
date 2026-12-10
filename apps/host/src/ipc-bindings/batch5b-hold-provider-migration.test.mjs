@@ -1,14 +1,3 @@
-/*
- * 测试价值
- * - 生产入口：真实 createProviderCatalog + createHostProviderConfig + 临时密钥 createCredentialStore +
- *   临时 SQLite，经真实 loopback HTTP 路由调用 maker:im-default-settings:get 与
- *   local-db:bots:model-chain-settings-get。
- * - 规则：桌面接管期间两条设置 GET 只能读；custom provider 的旧明文 headers 不得被迁移成 .enc，
- *   SQLite 也不得被 scrub/推进 updated_at。释放后再读一次才完成迁移。
- * - 覆盖缺口：round-1 的 hold 用例只覆盖了定价缓存；这里覆盖供应商 header 迁移的真实写盘。
- * - 最小失败输入：SQLite 里含旧明文 headers 的 custom provider + hold=true 时两条 GET。
- *   tier：进程内联调，临时资料/密钥/数据库，无真实 Electron/钥匙串/用户资料。
- */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -39,7 +28,6 @@ import { createBotModelChainStore } from '../../../desktop/src/main/maker-host/b
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { withCrossProcessLock } from '../../../desktop/src/main/device-link/crossProcessLock.ts';
 
-// This fixture owns its temporary profile; never inherit a formal shared profile from the shell.
 delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
 
 const TEST_TIMEOUT_MS = 180_000;
@@ -86,7 +74,6 @@ test('both settings GETs under a desktop hold leave custom-provider headers unmi
     id: 'header-fixture', name: 'Header fixture', auth: { method: 'apiKey' },
     runtimes: { pi: runtime },
   });
-  // An installation written before encrypted headers still holds them in plaintext in SQLite.
   opened.db.prepare('UPDATE custom_providers SET runtimes = ? WHERE id = ?').run(
     JSON.stringify({ pi: { ...runtime, headers: { Authorization: SYNTHETIC_HEADER } } }),
     'header-fixture',
@@ -188,10 +175,6 @@ test('both settings GETs under a desktop hold leave custom-provider headers unmi
   assert.equal(migrated.runtimes.includes(SYNTHETIC_HEADER), false, 'the plaintext header left SQLite');
 });
 
-/**
- * Shared setup for the mid-migration guards: the same real Host provider config, temporary
- * SQLite and temp keyring as the hold test above, with a mutable hold state the test flips.
- */
 async function createHeaderFixture(t) {
   t = lifoCleanup(t);
   const profileDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-batch5b-hold-provider-mid-')));
@@ -314,7 +297,6 @@ async function createHeaderFixture(t) {
   };
 }
 
-/** Run `prepare` in place of the SQLite prepare that the scrub is about to issue. */
 function hookCustomProviderSelect(opened, onInnerSelect) {
   const originalPrepare = opened.db.prepare.bind(opened.db);
   let fired = false;
@@ -338,7 +320,6 @@ test('a hold that starts inside the scrub SELECT stops the UPDATE entirely', { t
   );
   const before = fx.rowSnapshot();
   const hook = hookCustomProviderSelect(fx.opened, () => {
-    // The desktop takes the profile right after the scrub's row read.
     fx.state.held = true;
     fx.state.holdGeneration += 1;
   });
@@ -355,7 +336,6 @@ test('a hold that starts inside the scrub SELECT stops the UPDATE entirely', { t
 test('a desktop rename during the scrub keeps the newer name', { timeout: TEST_TIMEOUT_MS }, async t => {
   const fx = await createHeaderFixture(t);
   const hook = hookCustomProviderSelect(fx.opened, originalPrepare => {
-    // The desktop edits the same provider after this load and before the scrub's CAS.
     originalPrepare('UPDATE custom_providers SET name = ? WHERE id = ?').run('desktop-selected', 'header-fixture');
   });
   t.after(() => hook.restored());
@@ -368,7 +348,6 @@ test('a desktop rename during the scrub keeps the newer name', { timeout: TEST_T
 
 test('two concurrent migrations of one provider keep a recoverable copy and converge', { timeout: TEST_TIMEOUT_MS }, async t => {
   const fx = await createHeaderFixture(t);
-  // A transient SQLite failure rejects exactly the first scrub UPDATE, as the review's repro.
   const originalPrepare = fx.opened.db.prepare.bind(fx.opened.db);
   let failedOnce = false;
   fx.opened.db.prepare = sql => {
@@ -396,14 +375,12 @@ test('two concurrent migrations of one provider keep a recoverable copy and conv
   assert.equal(fulfilled.length, 1, 'the other load migrated the provider');
   assert.match(String(rejected[0].reason), /transient scrub failure/);
 
-  // The failed attempt's rollback must not delete the peer's freshly encrypted copy.
   const headerKey = 'owner_' + dataOwnerStorageKey(OWNER) + '_' + customProviderHeaderStorageKey('header-fixture', 'pi');
   const encrypted = JSON.parse(fx.credentials.read(headerKey));
   assert.equal(encrypted.Authorization, SYNTHETIC_HEADER, 'the ciphertext survived the failed attempt');
   const row = fx.customProviderRow();
   assert.equal(row.runtimes.includes(SYNTHETIC_HEADER), false, 'the successful load scrubbed the plaintext');
 
-  // A later stable read still answers with the encrypted header and leaves the row scrubbed.
   const providers = await fx.config.publicViews();
   const provider = providers.find(entry => entry.id === 'header-fixture');
   assert.ok(provider, 'the provider is still visible after the migration');
@@ -425,7 +402,6 @@ test('a provider deleted while the migration waits is not republished or re-encr
     const statement = originalPrepare(sql);
     if (!deleted && /^\s*select/i.test(sql) && sql.includes('"custom_providers"')) {
       providerSelects += 1;
-      // The second enumeration is the in-critical-section re-read: the row is gone by then.
       if (providerSelects === 2) {
         deleted = true;
         originalPrepare('DELETE FROM custom_providers WHERE id = ?').run('header-fixture');

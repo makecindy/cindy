@@ -24,8 +24,6 @@ export default defineConfig({
   markdown: {
     processor: unified({ remarkPlugins: [[remarkMarket, { market: market.id }]] }),
   },
-  // Published page paths stay stable because the app links to them. When a
-  // page must move, keep the old path here, e.g. '/zh-cn/old/': '/docs/zh-cn/new/'.
   redirects: {},
   integrations: [
     starlight({

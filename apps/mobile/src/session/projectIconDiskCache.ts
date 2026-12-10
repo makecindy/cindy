@@ -1,17 +1,3 @@
-/**
- * projectIconDiskCache.ts — Mobile persistent local disk cache for project icons.
- *
- * - Manual uploaded project images (`cindy-media://blobs/<sha256>.png`) are content-addressed
- *   and immutable: once saved as local PNG files (`file://`), they survive restarts and offline
- *   sessions with zero TTL expiry and zero network traffic until the project's icon hash changes.
- * - Automatic discovered project icons (`sidebar-settings:get-project-auto-icon`) persist both
- *   the PNG file and metadata (`source`, `kind`, `candidate`, `checkedAt`). Resolved images stay
- *   fresh for 24 hours (matching Host/Desktop) and revalidate via stale-while-revalidate while
- *   keeping the cached image visible if the computer is offline.
- *
- * Pure logic with injected `ProjectIconDiskCacheIO` so node/vitest unit tests can exercise all
- * persistence, LRU, restart, SWR, and device-eviction invariants deterministically.
- */
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
 import { decodeBase64Url } from '@cindy/device-link';

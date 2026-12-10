@@ -161,9 +161,6 @@ it("sends the tier with a legacy bitrate only to hosts that accept video setting
   );
 });
 
-// Unit: the pre-grouped tests never checked
-// which credentials actually reach the peer or that retries keep the same lease.
-// Four nodes, two groups, one old failure and one current connect timeout.
 const nodes = [0, 1, 2, 3].map((i) => ({
   urls: [
     `turn:node${i}.example.test:3478`,
@@ -214,7 +211,7 @@ it("gives each peer one region, only advances on the active failed connection, a
     );
   }
   await attempt("first", "east", nodes.slice(0, 2));
-  h.media.retireAttempt(); // display/setting rebuild is not a failure
+  h.media.retireAttempt();
   await attempt("display", "east", nodes.slice(0, 2));
   expect(h.media.fallback({ attemptId: "first", reason: "transport" })).toBe(
     false,
@@ -318,8 +315,6 @@ it("drops late config and offers, and coalesces a repeat while replacing media",
   ]);
 });
 
-// Unit: verifies auto relay→backup→all fallback, manual relay/direct overrides,
-// no-TURN safety, and legacy host compatibility without iceTransportPolicy cap.
 it("enforces server relay policy in auto mode and falls back to all after relay attempts fail", async () => {
   const transport = vi.fn(async (request: Record<string, unknown>) =>
     request.retire
@@ -365,7 +360,6 @@ it("enforces server relay policy in auto mode and falls back to all after relay 
     onIceAvailability,
   });
 
-  // 1) Primary relay-only attempt.
   await media.handle({ type: "iceConfig", epoch: "lease", attemptId: "a1" });
   expect(send).toHaveBeenLastCalledWith({
     type: "iceConfig",
@@ -382,7 +376,6 @@ it("enforces server relay policy in auto mode and falls back to all after relay 
   );
   expect(transport.mock.calls.at(-1)?.[0]).not.toHaveProperty("iceRoute");
 
-  // 2) Primary fails -> retires and moves to backup (also relay-only).
   media.fallback({ attemptId: "a1", reason: "connect-timeout" });
   await media.handle({ type: "iceConfig", epoch: "lease", attemptId: "a2" });
   expect(send).toHaveBeenLastCalledWith({
@@ -394,7 +387,6 @@ it("enforces server relay policy in auto mode and falls back to all after relay 
   });
   await media.handle({ type: "offer", epoch: "lease", attemptId: "a2", sdp: "offer" });
 
-  // 3) Backup relay-only fails -> retires and relaxes auto mode to 'all' with fallback STUN and offer.iceRoute='all'.
   media.fallback({ attemptId: "a2", reason: "transport" });
   await media.handle({ type: "iceConfig", epoch: "lease", attemptId: "a3" });
   expect(send).toHaveBeenLastCalledWith({
@@ -446,7 +438,6 @@ it("honors manual direct and relay routes, skips ICE fetch for direct, and respe
     onIceAvailability,
   });
 
-  // Manual direct: registers the attempt via beginDirect, never fetches TURN config, omits iceRegion, sends iceRoute='direct'.
   await media.handle({ type: "iceConfig", epoch: "lease", attemptId: "d1" });
   expect(beginDirect).toHaveBeenCalledExactlyOnceWith("d1");
   expect(loadIce).not.toHaveBeenCalled();
@@ -461,7 +452,6 @@ it("honors manual direct and relay routes, skips ICE fetch for direct, and respe
   );
   expect(transport.mock.calls.at(-1)?.[0]).not.toHaveProperty("iceRegion");
 
-  // If route switches off direct while beginDirect is awaiting, fall through to loadIce instead of sending STUN-only direct.
   let releaseDirect!: () => void;
   beginDirect.mockImplementationOnce(
     () =>
@@ -484,7 +474,6 @@ it("honors manual direct and relay routes, skips ICE fetch for direct, and respe
   state.route = "direct";
   loadIce.mockClear();
 
-  // Manual relay: forces relay locally and sends iceRoute='relay'.
   state.route = "relay";
   media.resetPlan();
   await media.handle({ type: "iceConfig", epoch: "lease", attemptId: "r1" });
@@ -501,7 +490,6 @@ it("honors manual direct and relay routes, skips ICE fetch for direct, and respe
     expect.any(Function),
   );
 
-  // Manual relay without TURN (e.g. self-hosted 404): does not force relay, reports turnAvailable=false.
   loadIce.mockImplementationOnce(() =>
     resolveDesktopVideoIceConfig(async () => ({ iceServers: [], expiresAt: null })),
   );
@@ -512,7 +500,6 @@ it("honors manual direct and relay routes, skips ICE fetch for direct, and respe
   await media.handle({ type: "offer", epoch: "lease", attemptId: "r2", sdp: "offer" });
   expect(transport.mock.calls.at(-1)?.[0]).not.toHaveProperty("iceRoute");
 
-  // Legacy host without iceTransportPolicy capability: never sends iceRoute.
   state.caps = { ...state.caps, iceTransportPolicy: undefined as unknown as boolean };
   media.resetPlan();
   await media.handle({ type: "iceConfig", epoch: "lease", attemptId: "r3" });
@@ -520,8 +507,6 @@ it("honors manual direct and relay routes, skips ICE fetch for direct, and respe
   expect(transport.mock.calls.at(-1)?.[0]).not.toHaveProperty("iceRoute");
 });
 
-// Unit (§3.2): when the viewer's ICE fetch fails or times out past the bridge deadline while
-// the host enforces server relay, auto fallback must still send offer.iceRoute='all' on retry.
 it("falls back to iceRoute=all when the viewer ICE fetch fails or times out while the host may enforce relay", async () => {
   const transport = vi.fn(
     async (_request: Record<string, unknown>, _check?: unknown) => ({ sdp: "answer" }),
@@ -558,7 +543,6 @@ it("falls back to iceRoute=all when the viewer ICE fetch fails or times out whil
     current: () => state,
   });
 
-  // Case 1: viewer loadIce fails -> falls back to STUN; host may have fetched relay.
   await media.handle({ type: "iceConfig", epoch: "lease", attemptId: "s1" });
   await media.handle({ type: "offer", epoch: "lease", attemptId: "s1", sdp: "offer" });
   expect(transport.mock.calls.at(-1)?.[0]).not.toHaveProperty("iceRoute");
@@ -571,7 +555,6 @@ it("falls back to iceRoute=all when the viewer ICE fetch fails or times out whil
     expect.any(Function),
   );
 
-  // Case 2: viewer loadIce hangs past the bridge deadline so offer fires before loadIce settles.
   media.reset();
   loadIce.mockImplementation(() => new Promise(() => {}));
   void media.handle({ type: "iceConfig", epoch: "lease", attemptId: "h1" });

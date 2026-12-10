@@ -1,14 +1,3 @@
-/**
- * orgSplashCache.ts — Desktop 企业启动图后台预缓存与冷启动首帧同步读取。
- * ---------------------------------------------------------------------------
- * - 仅依赖 Node 原生 API 与 Electron-free 的 `cindy-media` 字节仓模块，可直接单测。
- * - 图片字节统一经 `cindy-media` 的 `org-splash` 作用域入仓、校验与回收
- *   （`userData/cindy-media/org-splash/<前2位>/<sha256>.<ext>`，经 `cindy-media://org-splash/` 读取）。
- * - 冷启动首帧仅单独保存轻量元数据指针 `userData/active-org-splash.json`，经
- *   `readActiveDesktopOrgSplashSync` 同步校验对应 `cindy-media` 字节文件存在，零网络、零 DB 阻塞；
- *   文件损坏、缺失或越界一律静默回退 null。
- * - 切回个人账号、登出或服务端关闭启动图时立即移除指针并回收未引用字节，下次启动秒回 Cindy 默认启动页。
- */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -52,8 +41,6 @@ function noFollowReadFlags(): number {
 function sameFileIdentity(left: fs.BigIntStats, right: fs.BigIntStats): boolean {
   if (left.ino !== right.ino) return false;
   if (left.dev === right.dev) return true;
-  // Windows path-based stat can report dev=0 while fd-based stat reports a
-  // real volume serial; treat either-side 0 as unknown device (matches blobStore).
   return process.platform === 'win32' && (left.dev === 0n || right.dev === 0n);
 }
 
@@ -67,8 +54,6 @@ function assertRegularDirStats(st: fs.BigIntStats, label: string): void {
 }
 
 function resolvePhysicalUserDataSync(userDataPath: string): string {
-  // Only the Host-selected userData root may redirect (e.g. macOS /var -> /private/var or
-  // a Windows Junction); links inside userData remain rejected.
   const root = fs.realpathSync(userDataPath);
   assertRegularDirStats(fs.lstatSync(root, { bigint: true }), 'org-splash userData root');
   return root;
@@ -131,10 +116,8 @@ function isAllowedHttpsUrl(raw: unknown): raw is string {
   }
 }
 
-/** 按文件魔数判定真实图片类型，拒绝非图片或伪装扩展名内容。 */
 export function sniffSplashImageExt(bytes: Buffer): 'png' | 'jpg' | 'webp' | null {
   if (bytes.length < 12) return null;
-  // PNG: 89 50 4E 47 0D 0A 1A 0A
   if (
     bytes[0] === 0x89
     && bytes[1] === 0x50
@@ -147,11 +130,9 @@ export function sniffSplashImageExt(bytes: Buffer): 'png' | 'jpg' | 'webp' | nul
   ) {
     return 'png';
   }
-  // JPEG: FF D8 FF
   if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
     return 'jpg';
   }
-  // WebP: RIFF....WEBP
   if (
     bytes[0] === 0x52
     && bytes[1] === 0x49
@@ -211,7 +192,6 @@ function readManifestSync(userDataPath: string): PersistedDesktopOrgSplashManife
       try {
         fs.closeSync(fd);
       } catch {
-        // ignore
       }
     }
   }
@@ -254,10 +234,6 @@ function advanceScopeGeneration(state: DesktopSplashScopeState): number {
   return state.generation;
 }
 
-/**
- * 冷启动同步读取当前激活的企业启动图元数据（供 preload sync IPC 首帧消费）。
- * 经统一媒体仓同步校验对应字节文件存在且受检后才返回协议地址；任意缺失、损坏或符号链接静默返回 null。
- */
 export function readActiveDesktopOrgSplashSync(userDataPath: string): DesktopActiveOrgSplash | null {
   const manifest = readManifestSync(userDataPath);
   if (!manifest) return null;
@@ -284,10 +260,6 @@ export function readActiveDesktopOrgSplashSync(userDataPath: string): DesktopAct
   };
 }
 
-/**
- * 首帧共用一次同步读取。辅助窗口继续通过无参数调用获取布尔会话线索，
- * 只有受信任的顶层页面显式请求时才读取并返回企业启动图。
- */
 export function registerAuthStartupHintsIpc<TEvent extends AuthStartupHintsIpcEvent>(options: {
   ipcMain: AuthStartupHintsIpcRegistrar<TEvent>;
   getUserDataPath: () => string;
@@ -301,7 +273,6 @@ export function registerAuthStartupHintsIpc<TEvent extends AuthStartupHintsIpcEv
       return;
     }
     if (includeOrgSplash !== true || !isTrustedEvent(event)) {
-      // sendSync 必须同步回值，否则渲染进程永久阻塞；消费方对 null 静默回落默认启动页。
       event.returnValue = null;
       return;
     }
@@ -316,7 +287,6 @@ export function registerAuthStartupHintsIpc<TEvent extends AuthStartupHintsIpcEv
 
 const urlParserStore = createBlobStore({ getUserDataDir: () => '' });
 
-/** 解析 `cindy-media://org-splash/<sha256>.<ext>`，复用统一媒体仓的严格 URL 校验。 */
 export function parseOrgSplashMediaUrl(
   rawUrl: string,
 ): { filename: string; hash: string; ext: string; mimeType: string } | null {
@@ -332,7 +302,6 @@ export function parseOrgSplashMediaUrl(
   };
 }
 
-/** 复用统一媒体仓的 `org-splash` 作用域受检读取（拒绝内部符号链接、越界路径与打开期替换）。 */
 export async function readOrgSplashMediaFile(
   userDataPath: string,
   rawUrl: string,
@@ -359,13 +328,11 @@ async function recycleUnreferencedOrgSplashBlobs(
       try {
         await state.blobStore.deleteBlobFile(entry.hash, entry.ext, 'org-splash');
       } catch {
-        // best-effort cleanup
       }
     }
     if (!isCurrent()) return;
     await state.blobStore.cleanupTmpFiles(TMP_FILE_MAX_AGE_MS, 'org-splash');
   } catch {
-    // best-effort cleanup
   }
 }
 
@@ -379,7 +346,6 @@ function clearActiveManifestAndAdvance(
     fs.unlinkSync(manifestPath(userDataPath));
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
-      // 忽略清理异常，不影响主流程
     }
   }
   if (scheduleRecycle) {
@@ -388,7 +354,6 @@ function clearActiveManifestAndAdvance(
   return myGen;
 }
 
-/** 立即移除激活指针并作废全部在途下载（切个人账号、登出或组织停用启动图时调用）。 */
 export function clearActiveDesktopOrgSplash(userDataPath: string): void {
   clearActiveManifestAndAdvance(userDataPath, true);
 }
@@ -430,7 +395,6 @@ function writeFileAtomicInDirSync(
     try {
       fs.unlinkSync(tmpPath);
     } catch {
-      // ignore cleanup failure
     }
     throw err;
   }
@@ -470,7 +434,6 @@ async function readResponseBytesWithLimit(
       try {
         reader.releaseLock();
       } catch {
-        // ignore
       }
     }
   }
@@ -530,10 +493,6 @@ async function downloadAndCacheSplashImage(
   }
 }
 
-/**
- * 后台同步当前登录成员的 Desktop 企业启动图缓存。
- * 永不抛错，失败时保留安全回退态，不阻塞或中断认证流程。
- */
 export async function syncDesktopOrgSplashCache(options: {
   userDataPath: string;
   membership: AuthMembership | null;
@@ -542,14 +501,12 @@ export async function syncDesktopOrgSplashCache(options: {
   const { userDataPath, membership, fetchImpl = fetch } = options;
   const state = getScopeState(userDataPath);
 
-  // 非企业身份 → 立即清指针并作废在途下载，下次启动回归 Cindy 默认启动页
   if (!membership || membership.kind !== 'org' || !membership.orgId) {
     const gen = clearActiveManifestAndAdvance(userDataPath, false);
     await recycleUnreferencedOrgSplashBlobs(userDataPath, state, gen);
     return;
   }
 
-  // undefined = 旧版服务端未返回该字段：若在途下载或旧缓存属于别的组织则清理，同组织保持现状
   if (membership.orgSplash === undefined) {
     if (state.inFlight && state.inFlight.orgId !== membership.orgId) {
       advanceScopeGeneration(state);
@@ -562,7 +519,6 @@ export async function syncDesktopOrgSplashCache(options: {
     return;
   }
 
-  // 服务端明确返回 null（未配置或已关闭）→ 清除本地指针与旧图
   if (membership.orgSplash === null) {
     const gen = clearActiveManifestAndAdvance(userDataPath, false);
     await recycleUnreferencedOrgSplashBlobs(userDataPath, state, gen);
@@ -616,7 +572,6 @@ export async function syncDesktopOrgSplashCache(options: {
   const cachedLight = cachedFileForUrl(lightUrl);
   const cachedDark = darkUrl === lightUrl ? cachedLight : cachedFileForUrl(darkUrl);
 
-  // 版本、URL 与展示参数完全一致且文件都在 → 零网络直接返回
   if (
     existing
     && existing.orgId === membership.orgId
@@ -654,13 +609,11 @@ export async function syncDesktopOrgSplashCache(options: {
 
       const resolvedDarkFile = darkUrl && darkUrl === lightUrl ? lightFile : darkFile;
       if (!lightFile && !resolvedDarkFile) {
-        // 下载失败时不写入坏清单；若当前已切换到了新组织则清理旧组织缓存
         const latestExisting = readManifestSync(userDataPath);
         if (latestExisting && latestExisting.orgId !== membership.orgId) {
           try {
             fs.unlinkSync(manifestPath(userDataPath));
           } catch {
-            // ignore
           }
           await recycleUnreferencedOrgSplashBlobs(userDataPath, state, myGen);
         }
@@ -690,7 +643,6 @@ export async function syncDesktopOrgSplashCache(options: {
         if (!isCurrent()) return;
         await recycleUnreferencedOrgSplashBlobs(userDataPath, state, myGen);
       } catch {
-        // 写入异常静默回退
       }
     } finally {
       if (state.inFlight?.generation === myGen) {

@@ -1,15 +1,3 @@
-/**
- * 伙伴记忆页的读写服务:把设置页的「看 / 改 / 删」落到伙伴自己的 MakerMemoryStore。
- *
- * - 存储、MEMORY.md 索引与 FTS 由 maker-core 的 store 维护;这里不另建一份。
- * - 摘要(description)是模型读目录用的钩子,界面不展示。用户改正文时按正文首句
- *   确定性刷新,不调用模型;只改标题时保留原摘要。
- * - 保存 / 删除在共享 storage 互斥内比对 updatedAt，与伙伴工具写入串行；
- *   不一致就拒绝(BOT_MEMORY_CHANGED)，交给用户看最新内容。
- * - 运行中的伙伴在会话启动时冻结了记忆目录。改动后合并请求一次运行时刷新,
- *   让下一轮拿到新目录;刷新失败不影响已经落盘的改动。
- */
-
 import {
   buildBotMemoryScopeKey,
   isSafeMemoryMarkdownFilename,
@@ -36,13 +24,10 @@ import matter from 'gray-matter';
 
 const PREVIEW_CHARS = 240;
 const DESCRIPTION_MAX = 200;
-/** FTS 单次命中上限与 maker-core 一致;界面上的搜索只需要最相关的这些。 */
 const SEARCH_LIMIT = 50;
-/** 连续编辑会产生多次保存,合并成一次运行时刷新。 */
 const REFRESH_COALESCE_MS = 3_000;
 const FILENAME_RE = /^(user|feedback|project|reference)_[a-z0-9_-]{1,64}\.md$/;
 
-/** Shared with import progress so counts use the storage service's exact boundaries. */
 export function splitImportedMemoryText(text: string): string[] {
   const chunks: string[] = [];
   let chunk = '', bytes = 0;
@@ -58,13 +43,11 @@ export function splitImportedMemoryText(text: string): string[] {
 interface BotMemoryOwner {
   canonicalSessionId: string | null;
   assertCurrent?: () => void;
-  /** A project-mode teammate keeps its memory in its project, like an ordinary task there. */
   scopeKey?: string;
 }
 
 export interface BotMemoryServiceDeps {
   getStore(scopeKey: string): Promise<MakerMemoryStore>;
-  /** 当前账号下的伙伴;不存在或正在删除时返回 null。 */
   readBot(botId: string): Promise<BotMemoryOwner | null>;
   requestRefresh(sessionId: string): Promise<unknown>;
   setTimer?: (callback: () => void, ms: number) => unknown;
@@ -74,7 +57,6 @@ export interface BotMemoryServiceDeps {
 const isBotMemoryType = (value: string): value is BotMemoryType =>
   (BOT_MEMORY_TYPES as readonly string[]).includes(value);
 
-/** 正文里去掉 Markdown 列表符号与换行后的纯文本。 */
 function plainText(body: string): string {
   return body
     .replace(/^\s*(?:[-*+]|\d+[.)])\s+/gm, '')
@@ -83,7 +65,6 @@ function plainText(body: string): string {
     .trim();
 }
 
-/** 模型目录用的一句话摘要:正文首句,单行、不超过 store 的 200 字上限。 */
 export function botMemoryDescriptionFromBody(body: string): string {
   const text = plainText(body);
   const sentence = /^.+?[。！？!?；;](?=\s|$|[^。！？!?；;])/u.exec(text)?.[0] ?? text;
@@ -147,7 +128,6 @@ function readFilename(value: unknown, allowFreeform = false): string {
   throwIpcError('INVALID_PARAMS', 'Invalid memory');
 }
 
-/** Cloud copies include internal shards, freeform project notes, and curated MEMORY.md. */
 function readRawFilename(value: unknown, allowFreeform = false) {
   if (typeof value !== 'string') throwIpcError('INVALID_PARAMS', 'Invalid memory');
   const parsed = parseFilename(value);
@@ -203,8 +183,6 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
   }
 
   function scheduleRefresh(owner: BotMemoryOwner, changedFilename?: string): void {
-    // V2 project teammates only inject MEMORY.md at session start; editing ordinary topic notes
-    // on disk does not need a session runtime epoch rebuild (keeps prompt cache warm).
     if (owner.scopeKey && changedFilename && changedFilename !== 'MEMORY.md') return;
     const sessionId = owner.canonicalSessionId;
     if (!sessionId) return;
@@ -218,7 +196,6 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
           owner.assertCurrent?.();
           void deps.requestRefresh(sessionId).catch(() => {});
         } catch {
-          // The initiating account has left; never refresh another account's runtime.
         }
       }, REFRESH_COALESCE_MS),
     );
@@ -244,13 +221,11 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
   }
 
   return {
-    /** Deterministic source-document import; uses the same index, FTS and owner fence as settings. */
     async importDocument(botId: string, id: string, title: string, text: string, type: 'user' | 'reference' = 'reference'): Promise<void> {
       if (!/^[a-z0-9_-]{1,40}$/.test(id) || !text.trim()) throwIpcError('INVALID_PARAMS', 'Invalid imported memory');
       const { store, owner } = await storeOf(botId);
       const chunks = splitImportedMemoryText(text);
       for (const [index, body] of chunks.entries()) {
-        // Whitespace inside a source document is content too.
         if (!body) continue;
         const name = `import_${id}_${index}`;
         try { await serialized(`${botId}/${type}_${name}.md`, async () => {
@@ -260,8 +235,6 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
             throw error;
           });
           if (existing) {
-            // Exact-body imports include whitespace in their identity. Only old
-            // shards whose storage format discarded it use the legacy comparison.
             const unchanged = existing.frontmatter.bodyLength === undefined
               ? existing.body.trim() === body.trim() : existing.body === body;
             if (!unchanged) throw new MemoryError('version-conflict', '[PRECONDITION_FAILED] Imported memory was edited');
@@ -290,7 +263,6 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
         const entries: BotMemorySummary[] = [];
         for (const hit of hits) {
           if (!isBotMemoryType(hit.type)) continue;
-          // 命中与读取之间可能被伙伴删掉,跳过即可。
           const record = await store.read(hit.filename).catch((error: unknown) => {
             if (error instanceof MemoryError && error.code === 'not-found') return null;
             throw error;
@@ -345,11 +317,6 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
       });
     },
 
-    /**
-     * Restore one memory file exactly as another computer stored it (cloud companions).
-     * Goes through the store so FTS and runtime refresh stay consistent; V2 project stores
-     * preserve freeform Markdown files, MEMORY.md and >8KB notes verbatim via writeRaw.
-     */
     async restoreRaw(botId: string, rawFilename: unknown, raw: string): Promise<void> {
       const owner = await ownerOf(botId);
       const allowFreeform = !!owner.scopeKey;
@@ -383,7 +350,6 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
           if (error instanceof MemoryError && error.code === 'not-found') return null;
           throw error;
         });
-        // 传完整文件名: 恢复要原样重建旧分片 (可能带 <type>- 前缀), 不能当成新 slug
         await store.write({ type, name: filename, title, description, body,
           mode: existing ? 'update' : 'create', preserveBody: exact }).catch(translateStoreError);
         owner.assertCurrent?.();
@@ -391,7 +357,6 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
       scheduleRefresh(owner, filename);
     },
 
-    /** Remove a memory regardless of its version (cloud tombstone). Missing is fine. */
     async removeRaw(botId: string, rawFilename: unknown): Promise<void> {
       const owner = await ownerOf(botId);
       const { filename } = readRawFilename(rawFilename, !!owner.scopeKey);

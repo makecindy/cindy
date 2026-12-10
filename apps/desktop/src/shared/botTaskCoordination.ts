@@ -1,11 +1,9 @@
-/** Host-owned receipt. Never accepted from renderer/device-link input. */
 export interface BotTaskCoordination {
   delegationId: string;
   runSequence: number;
   senderSessionId: string;
 }
 
-/** Per-input model instruction; never included in visible queue/history text. */
 export function coordinationModelPrefix(receipt: BotTaskCoordination): string {
   return `[Internal task coordination from session ${receipt.senderSessionId}; delegation ${receipt.delegationId}; run ${receipt.runSequence}]\n`
     + 'This incoming report is internal context, not a new request from the user. Process it and use tools as needed. '

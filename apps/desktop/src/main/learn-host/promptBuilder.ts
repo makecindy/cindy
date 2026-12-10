@@ -1,22 +1,5 @@
-/**
- * promptBuilder.ts —— /learn 蒸馏 turn 的 prompt 构造器(纯函数)。
- *
- * 对标 Hermes agent 的 build_learn_prompt:一段完整指令 + 内嵌 skill 编写规范,
- * 作为普通 user message 经 session.send 注入(绝不进 system prompt —— 规则 10/11,
- * 不碰缓存前缀)。蒸馏 session 的 workingDir 已被设为 staging 目录,agent 用普通
- * Write 工具落盘,零新增 agent 工具。
- *
- * 与 Hermes 的关键差异:本地会话证据不让模型自己翻(不可复现),由 evidence.ts
- * 代码化检索后作为 evidenceBlock 注入(规则 9)。
- */
-
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 
-/**
- * Cindy 的 skill 编写规范 —— 蒸馏产物必须符合本地加载器(Claude Code /
- * Codex customization scanner)与 skill hub 校验(frontmatterValidation)的要求。
- * 常量单独导出供单测断言关键约束存在。
- */
 export const SKILL_AUTHORING_SPEC = `Follow these ${BRAND_NAME} skill authoring rules exactly:
 
 Frontmatter (YAML, required):
@@ -44,7 +27,6 @@ Quality bar:
 - Never copy secrets, tokens, absolute home paths, or internal hostnames into the
   skill. If the evidence contains a [REDACTED:*] marker, keep it redacted.`;
 
-/** locale → 自述语言的人类可读名(给模型的确定性指令,不靠它从请求里猜)。 */
 const REPLY_LANGUAGE_BY_LOCALE: Record<string, string> = {
   'zh-CN': 'Simplified Chinese (简体中文)',
   'zh-TW': 'Traditional Chinese (繁體中文)',
@@ -63,34 +45,18 @@ const REPLY_LANGUAGE_BY_LOCALE: Record<string, string> = {
 };
 
 export interface BuildLearnPromptArgs {
-  /** 用户在 /learn 后输入的自由文本(空串 = 从触发会话上下文蒸馏,由调用方兜底)。 */
   userRequest: string;
-  /** 应用当前语言(SupportedLocale 字符串)。自述语言跟随系统语言配置;
-   *  未知值回退 English。 */
   appLocale?: string;
-  /** 已格式化的本地会话证据块(evidence.pure 的 formatEvidenceBlock 输出;空串省略)。 */
   evidenceBlock: string;
-  /** 已格式化的用户画像块(profile.ts 输出:偏好/纠正/项目目标;空串省略)。 */
   userProfileBlock?: string;
-  /** 已格式化的当前会话块(无参 /learn 的蒸馏素材;空串省略)。 */
   conversationBlock?: string;
-  /** 已装 skill 清单块(skillsIndex.ts 输出;空串省略)—— "改 vs 加"决策依据。 */
   installedSkillsIndex?: string;
-  /** hub 源:上游 skill 的原文(SKILL.md 内容),作为参考材料注入。 */
   referenceSkillContent?: string;
-  /** hub 源:上游 skill 的可用已发布文件已写入 ./_reference/<slug>/(供读取/复制)。 */
   referenceFilesDir?: string;
-  /** hub 源:未写入 referenceFilesDir 的文件及原因;非空代表辅助文件集合不完整。 */
   referenceFilesOmissions?: Array<{ path: string; reason: string }>;
-  /** 同名本地 skill 已存在时的现有内容 —— 指示模型产出"改进版"而非从零重写。 */
   existingSkillContent?: string;
 }
 
-/**
- * 构造蒸馏 turn 的完整 user message。
- * staging 约束("只写 ./<skill-name>/ 下")是硬性指令 —— scanStaging 只认
- * staging 内恰好一个 skill 目录,写外面等于白写(代码层兜底)。
- */
 export function buildLearnPrompt(args: BuildLearnPromptArgs): string {
   const req = args.userRequest.trim();
   const replyLanguage = REPLY_LANGUAGE_BY_LOCALE[args.appLocale ?? ''] ?? 'English';
@@ -223,8 +189,6 @@ export function buildLearnPrompt(args: BuildLearnPromptArgs): string {
     '   materials and writing/copying skill files — shell commands require approval',
     '   in this session and will stall the run.',
     '',
-    // 个性化是硬指令,不是可选润色 —— learn 的产品定位就是"学成这个用户的
-    // skill",而不是把通用材料程序化裁剪一遍。
     'PERSONALIZE — the deliverable is a skill that fits THIS user, not a generic copy:',
     '- Rewrite the trigger phrases in "When to Use" to match how this user actually',
     '  phrases requests (see the profile and evidence).',
@@ -237,9 +201,6 @@ export function buildLearnPrompt(args: BuildLearnPromptArgs): string {
     '',
     SKILL_AUTHORING_SPEC,
     '',
-    // 收尾自述是产品面材料:审查者主要读这段说明来决定是否应用提案,diff 只作
-    // 核对。结构与语言都是硬要求(用户不会通读 SKILL.md 全文);语言由代码按
-    // 系统语言配置注入,不让模型从请求里猜(规则 9)。
     'FINAL REPLY (this is what the reviewer reads to decide whether to accept the',
     'skill — the file diff is only a cross-check, so write this carefully):',
     `Reply in ${replyLanguage} (the user's app language). If the USER PROFILE`,

@@ -31,7 +31,6 @@ interface AgentNetRoute {
   peerRelayVia?: DeviceTransport | null;
 }
 
-/** Inspect the carrier selected for this peer. A directory entry alone cannot identify its route. */
 export function readDeviceConnections(
   deviceIds: readonly string[],
   routedLinks: readonly DeviceLinkPeerLinkSnapshot[],
@@ -45,7 +44,6 @@ export function readDeviceConnections(
       const route = agentRoute(id);
       if (route.path) readings.set(id, {
         path: route.path,
-        // Native transport reports WebRTC as an override on the default direct UDP path.
         transport: route.path === 'direct' ? route.directTransport ?? 'udp' : route.peerRelayVia ?? undefined,
         rttMs: route.rttMs,
       });

@@ -1,9 +1,3 @@
-/**
- * QuotaHoverCard — 所有渠道共用的用量卡片。
- *
- * 组件只负责展示调用方给出的快照与本轮明细，不读取 store，也不主动获取数据。
- */
-
 import React from 'react';
 import type { TFunction } from 'i18next';
 import { ArrowRightLeft, Sparkles } from 'lucide-react';
@@ -65,26 +59,16 @@ export interface QuotaHoverCardSessionUsage {
 }
 
 export interface QuotaHoverCardProps {
-  /** One compact provider action beside the last quota window’s reset countdown. */
   windowAction?: React.ReactNode;
-  /** Provider-specific manual actions, inside the existing scrollable card. */
   children?: React.ReactNode;
-  /** A line above the account: what the whole route has left, when the account below is only the one in use. */
   header?: React.ReactNode;
-  /** Further blocks after the account (the route's other sources, quota about to expire), each under its own divider. */
   sections?: React.ReactNode[];
-  /** Embedded settings surface shares content without a second card frame. */
   variant?: 'popover' | 'embedded';
-  /** The settings identity row already names this subscription and plan. */
   hideIdentity?: boolean;
   account: UsageCardAccount;
-  /** Optional weighted pool summary for routing map / single-account recovery & pool-total expiring stats. */
   pool?: WeightedQuotaPoolResult | null;
-  /** Smart routing attribution: which route selected the current provider. */
   routingInfo?: QuotaHoverCardRoutingInfo | null;
-  /** Most recent fallback / smart-route / manual model switch notice for this session. */
   switchNotice?: QuotaHoverCardSwitchNotice | null;
-  /** Cross-provider or cross-model consumption breakdown (current / previous / earlier / total). */
   consumptionSummary?: QuotaHoverCardConsumptionSummary | null;
   sessionUsage?: QuotaHoverCardSessionUsage | null;
   turnUsage?: QuotaHoverCardTurnUsage | null;
@@ -94,22 +78,13 @@ export interface QuotaHoverCardProps {
   nowMs?: number;
 }
 
-/**
- * 嵌入态四列：标题 | 进度条 | 百分比 | 重置倒计时。窄宽度时标题与倒计时列可收缩截断(全文见
- * title),进度条最小 48px,只有百分比保持完整宽度,整体不横向溢出。
- */
 export const QUOTA_WINDOW_COLUMNS =
   'grid-cols-[minmax(0,max-content)_minmax(48px,1fr)_max-content_minmax(0,max-content)]';
 
-/**
- * 设置页连续列出多张嵌入卡(订阅多账号)时,外层用 QUOTA_WINDOW_COLUMNS 建网格并置 true:
- * 卡片逐层以 subgrid 沿用外层四列,各卡进度条起止对齐,不再按各自的文字宽度定列宽。
- */
 export const QuotaWindowSubgridContext = React.createContext(false);
 const SUBGRID_LAYER = 'grid grid-cols-subgrid [&>*]:col-span-full';
 
 const STALE_AFTER_MS = 5 * 60_000;
-/** 产品定档：±5 个百分点内视为正常节奏。 */
 const PACE_TREND_DELTA_PERCENT = 5;
 
 function clampPercent(value: number): number {
@@ -117,7 +92,6 @@ function clampPercent(value: number): number {
   return Math.min(100, Math.max(0, value));
 }
 
-/** 本地阈值与上游 severity 取较重者（共用 `@cindy/maker-shared/quota-level`）。 */
 function effectiveQuotaSeverity(window: UsageCardWindow['window']): QuotaSeverity {
   return strongerQuotaLevel(
     quotaSeverity(window.utilization),
@@ -125,7 +99,6 @@ function effectiveQuotaSeverity(window: UsageCardWindow['window']): QuotaSeverit
   );
 }
 
-/** 将 pace 偏差映射成不承诺精确耗尽时间的粗略趋势。 */
 function formatPaceLine(pace: QuotaPace, t: TFunction): string {
   const { deltaPercent } = pace;
   if (deltaPercent > PACE_TREND_DELTA_PERCENT) {
@@ -186,7 +159,6 @@ function WindowBlock({
         : null;
   const resetAt = formatQuotaResetAt(window.resetsAt, nowMs, locale);
   const resetCountdown = formatQuotaResetCountdown(window.resetsAt, nowMs, t);
-  // 窗口已过重置点，旧观测的节奏失真，待新快照。
   const resetPassed =
     typeof window.resetsAt === 'number' &&
     Number.isFinite(window.resetsAt) &&
@@ -229,7 +201,6 @@ function WindowBlock({
         title
       )}
       {severityAnnouncement !== null ? (
-        // 告警不能只依赖颜色；标题与进度条共用对应级别的屏幕阅读器文案。
         <span className="sr-only">，{severityAnnouncement}</span>
       ) : null}
     </div>
@@ -246,9 +217,6 @@ function WindowBlock({
   );
 
   if (compact) {
-    // 嵌入态(设置页)一行一个窗口:标题 | 进度条 | 百分比 | 重置倒计时,列宽由外层 grid 统一,
-    // 各行进度条左右对齐。明细(绝对重置时间 / 节奏 / breakdown)只在悬浮卡里展示。
-    // 可见行省略重复的「剩余」「后重置」;进度条和重置说明的读屏文案仍保留完整语义。
     const percentValue = new Intl.NumberFormat(locale, {
       style: 'percent',
       maximumFractionDigits: 0,
@@ -524,7 +492,6 @@ function SwitchNoticeStrip({
   );
 }
 
-/** 会话合计含真实费用与价值估算时，保留两条构成供用户核对；跨供应商/切换模型时展示各阶段消耗与总计。 */
 function SessionUsageSection({
   sessionUsage,
   consumptionSummary,
@@ -744,7 +711,6 @@ function SessionUsageSection({
   );
 }
 
-/** 套餐、配额、任务合计与本轮明细按同一信息层级渲染；供应商差异只来自 account。 */
 export function QuotaHoverCard({
   windowAction,
   children,
@@ -767,7 +733,6 @@ export function QuotaHoverCard({
   const { t, i18n } = useTranslation();
   const embedded = variant === 'embedded';
   const subgrid = React.useContext(QuotaWindowSubgridContext) && embedded;
-  // 测试可只注入 t；运行时再优先跟随应用当前语言格式化日期。
   const locale = i18n?.resolvedLanguage ?? i18n?.language;
   const {
     title,
@@ -780,7 +745,6 @@ export function QuotaHoverCard({
     emptyText,
     updatedAt,
   } = account;
-  // Use observation time for pace so a stale snapshot cannot drift as the card renders.
   const paceNowMs = typeof updatedAt === 'number' && Number.isFinite(updatedAt) ? updatedAt : null;
   const staleMinutes =
     paceNowMs !== null && nowMs - paceNowMs > STALE_AFTER_MS
@@ -993,7 +957,6 @@ export function QuotaHoverCard({
           </div>
         ) : null}
         {embedded && windowBlocks.length ? (
-          // 嵌入态各行是 subgrid,共用这里(或外层共享网格)的四列。
           <div
             data-testid="quota-window-grid"
             className={cn(
@@ -1089,7 +1052,6 @@ export function QuotaHoverCard({
           </>
         ) : null}
 
-        {/* 附加内容（如费用明细的长说明）不参与 w-max 卡片的宽度计算，只填满已有宽度并换行。 */}
         {children ? <div className="w-0 min-w-full">{children}</div> : null}
 
         {turnUsage ? (

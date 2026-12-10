@@ -30,7 +30,6 @@ export function useAutomaticUsage() {
   return automaticUsageState(store, isAuthenticated ? user?.id : undefined);
 }
 
-/** Like the widgets: readings an hour old are shown as old, whatever the computer last reported. */
 const STALE_AFTER_MS = 3_600_000;
 function formatStaleNotice(
   snapshot: Snapshot | null,
@@ -82,8 +81,6 @@ function compact(value: number, locale: string) {
     : value.toLocaleString(locale);
 }
 
-// Match the widget: accept model buckets only when the complete period has the
-// expected layout. Earlier desktops expose three harness buckets instead.
 function chartBuckets(usage: Snapshot['usage'], colors: ThemeColors, other: string, pluginEngine: string) {
   const models = usage.models;
   if (models?.length && usage.daily.every(day =>
@@ -102,10 +99,6 @@ function chartBuckets(usage: Snapshot['usage'], colors: ThemeColors, other: stri
   }));
 }
 
-/**
- * The one grouping behind both the bars and the share list, in stacking order. With more
- * than four non-empty buckets, the three largest models stay and everything else is "Other".
- */
 function usageSeries(usage: Snapshot['usage'], colors: ThemeColors, other: string, pluginEngine: string) {
   const buckets = chartBuckets(usage, colors, other, pluginEngine).map(bucket => ({ ...bucket,
     tokens: usage.daily.reduce((total, day) => total + bucket.value(day), 0) })).filter(bucket => bucket.tokens > 0);
@@ -154,7 +147,6 @@ export function DrawerUsage({ onOpen }: { onOpen(): void }) {
   const preview = accounts.slice(0, 4);
   const day = snapshot?.usage.daily.at(-1);
   const staleNotice = useStaleNotice(snapshot);
-  // The drawer mounts this card each time it opens, so every opening plays once.
   const opening = useOpeningMotion();
   return <Pressable accessibilityRole="button" onPress={onOpen} testID="home.chromeDrawer.usage"
     style={({ pressed }) => [s.drawer, pressed && { backgroundColor: colors.surfaceChip }]}>
@@ -193,7 +185,6 @@ function UsageTokenCard({ snapshot, name }: { snapshot: Snapshot; name?: string 
   const day = usage.daily.at(-1);
   const money = (amount: number) => snapshot.moneySymbol + amount.toLocaleString(i18n.language, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const grouped = usageSeries(usage, colors, t('devices.usageOther'), t('models.pluginEngines.genericName'));
-  // Largest first; a merged "Other" always closes the list.
   const series = [...grouped].sort((a, b) => (a.index < 0 ? 1 : b.index < 0 ? -1 : b.tokens - a.tokens));
   const periodTotal = usage.daily.reduce((total, item) => total + sum(item.tokens), 0);
   return <View style={s.card}>
@@ -329,7 +320,6 @@ const styles = (c: ThemeColors) => StyleSheet.create({
   notices: { gap: spacing.xs },
   section: { fontSize: typeScale.body, lineHeight: lineHeight.body, fontWeight: fontWeight.semibold, color: c.textPrimary },
   meta: { fontSize: typeScale.footnote, lineHeight: lineHeight.caption, color: c.textSecondary },
-  // The widget's old-data line: orange, and only once the readings are old.
   stale: { fontSize: typeScale.micro, lineHeight: lineHeight.micro, fontWeight: fontWeight.medium, color: c.statusAccent, flexShrink: 1 },
   number: { fontSize: typeScale.headline, lineHeight: lineHeight.headline, fontWeight: fontWeight.semibold, color: c.textPrimary, fontVariant: ['tabular-nums'] },
   hero: { fontSize: typeScale.largeTitle, lineHeight: lineHeight.largeTitle, fontWeight: fontWeight.semibold, color: c.textPrimary, fontVariant: ['tabular-nums'] },

@@ -1,18 +1,3 @@
-// External link handoff (macOS) — keeps the user's link clicks out of the
-// managed browser.
-//
-// The managed browser runs the same app as the user's everyday browser (the
-// runtime prefers the system default Chromium browser), only with another
-// user-data-dir. LaunchServices routes a clicked link's open-URL event by
-// bundle id, so it may land in the managed instance instead of the user's own.
-// Such a tab has no opener and its first document request carries no Referer.
-//
-// This watcher pauses top-level document requests browser-wide, recognizes
-// those tabs before the request leaves the machine (one-time login links stay
-// unused), and reopens the URL with `open -n -a <app> --args <url>`: the fresh
-// process forwards the URL to the user's running instance through Chrome's
-// process singleton, or launches it. The managed tab is then closed.
-
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { promisify } from 'node:util';
@@ -24,7 +9,6 @@ import { commandLineHasExactArgument, fetchBrowserWebSocketUrl } from './proxy-a
 const execFileAsync = promisify(execFile);
 
 const COMMAND_TIMEOUT_MS = 10_000;
-/** A clicked link's request follows its tab creation within milliseconds. */
 const CANDIDATE_TTL_MS = 10_000;
 
 type CdpMessage = {
@@ -45,17 +29,10 @@ type TargetInfo = { targetId?: unknown; type?: unknown; url?: unknown; openerId?
 
 export interface ExternalLinkHandoffOptions {
   cdpHttpUrl: () => string;
-  /**
-   * Profile directory of the managed browser. Only a browser launched with
-   * this directory on this port is touched; unknown means do not attach.
-   */
   managedUserDataDir: () => string | undefined;
-  /** True while an agent `open` may be creating a tab with a URL. */
   isAgentOpeningTab: () => boolean;
   logger: { warn(message: string, ...args: unknown[]): void };
-  /** Test seam; production runs `open -n -a <app> --args <url>`. */
   openInUserBrowser?: (appPath: string, url: string) => Promise<void>;
-  /** Test seam for the app bundle check. */
   appExists?: (appPath: string) => boolean;
 }
 
@@ -65,7 +42,6 @@ async function openWithDefaultProfile(appPath: string, url: string): Promise<voi
   });
 }
 
-/** `SystemInfo.getInfo` reports the unquoted executable path first. */
 function appPathFromCommandLine(commandLine: unknown): string | undefined {
   if (typeof commandLine !== 'string') return undefined;
   return /^(\/.+?\.app)\/Contents\/MacOS\//.exec(commandLine)?.[1];
@@ -92,22 +68,14 @@ export class ExternalLinkHandoff {
   private connecting = false;
   private nextId = 1;
   private readonly pending = new Map<number, Pending>();
-  /** Tabs that look externally opened, keyed by target id, until their first request. */
   private readonly candidates = new Map<string, { url: string; expiresAt: number }>();
-  /** Targets reported before this id's reply already existed when we attached. */
   private discoverCommandId: number | undefined;
   private live = false;
   private appPath: string | undefined;
-  /** Bumped by every reset, so a connect that started before one gives up. */
   private epoch = 0;
 
   constructor(private readonly options: ExternalLinkHandoffOptions) {}
 
-  /**
-   * Attach to the managed browser if not attached. A miss costs one refused
-   * loopback request, so every browser call may retry: the browser often comes
-   * up only a moment after the call that found it stopped.
-   */
   ensure(): void {
     if (this.socket || this.connecting) return;
     this.connecting = true;
@@ -118,10 +86,6 @@ export class ExternalLinkHandoff {
       });
   }
 
-  /**
-   * Detach from the browser. Reversible: the backend object outlives a switch
-   * to the embedded browser and back, so the next `ensure()` attaches again.
-   */
   dispose(): void {
     this.reset();
   }
@@ -156,9 +120,6 @@ export class ExternalLinkHandoff {
     if (!appPath || !(this.options.appExists ?? existsSync)(appPath)) {
       throw new Error('managed browser app bundle is unknown');
     }
-    // A loopback DevTools endpoint alone does not prove it is ours: the port
-    // may be held by another Cindy or a user's Chrome. Same proof as
-    // closeAdoptedManagedBrowser.
     const userDataDir = this.options.managedUserDataDir();
     const commandLine = info.commandLine as string;
     const port = new URL(cdpHttpUrl).port || '80';
@@ -190,7 +151,6 @@ export class ExternalLinkHandoff {
       pending.reject(new Error('link handoff channel closed'));
       this.pending.delete(id);
     }
-    // Closing the client ends its interception; Chrome resumes paused requests.
     if (socket && socket.readyState !== WebSocket.CLOSED) socket.terminate();
   }
 
@@ -202,8 +162,6 @@ export class ExternalLinkHandoff {
       return;
     }
     if (typeof message.id === 'number') {
-      // Set synchronously: frames parsed from one chunk dispatch back to back,
-      // before any continuation of the awaited command could run.
       if (message.id === this.discoverCommandId) this.live = true;
       const pending = this.pending.get(message.id);
       if (!pending) return;
@@ -226,8 +184,6 @@ export class ExternalLinkHandoff {
   private noteCreatedTarget(info: TargetInfo | undefined): void {
     if (!this.live || !info || info.type !== 'page' || info.openerId) return;
     if (typeof info.targetId !== 'string' || typeof info.url !== 'string') return;
-    // Agent tabs are created with their URL too; they are told apart only by
-    // the agent's own open call being in flight.
     if (!isWebUrl(info.url) || this.options.isAgentOpeningTab()) return;
     this.candidates.set(info.targetId, { url: info.url, expiresAt: Date.now() + CANDIDATE_TTL_MS });
   }
@@ -235,7 +191,6 @@ export class ExternalLinkHandoff {
   private handlePausedRequest(params: Record<string, unknown>): void {
     const requestId = typeof params.requestId === 'string' ? params.requestId : undefined;
     if (!requestId) return;
-    // A main-frame request reports the tab's target id as its frame id.
     const targetId = typeof params.frameId === 'string' ? params.frameId : undefined;
     const candidate = targetId ? this.candidates.get(targetId) : undefined;
     if (targetId) this.candidates.delete(targetId);
@@ -245,8 +200,6 @@ export class ExternalLinkHandoff {
       !targetId
       || !candidate
       || candidate.expiresAt < Date.now()
-      // ⌘-click inside the managed window also makes an opener-less tab, but
-      // its request carries the source page as Referer.
       || hasReferer(request?.headers)
       || !appPath
     ) {

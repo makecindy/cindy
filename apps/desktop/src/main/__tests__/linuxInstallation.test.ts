@@ -75,8 +75,6 @@ describe('Linux install routing', () => {
     expect(missingLinuxUserInstallTools((name) => name !== 'bsdtar')).toEqual(['bsdtar']);
   });
 
-  // Same lookup as the update script (/usr/bin/pkexec, then PATH); a cloud
-  // desktop without polkit has neither and must be refused before quitting.
   it.each([
     { name: '/usr/bin/pkexec', fixed: true, onPath: false, expected: true },
     { name: 'pkexec on PATH', fixed: false, onPath: true, expected: true },
@@ -88,8 +86,6 @@ describe('Linux install routing', () => {
     )).toBe(expected);
   });
 
-  // Unattended .deb installs rely on polkit granting pkexec outright; a
-  // challenge (exit 2), denial or missing pkcheck must keep the explicit restart.
   it('treats only a non-interactive pkcheck success as preauthorized', () => {
     const calls: string[][] = [];
     expect(isLinuxPkexecPreauthorized(42, (file, args) => { calls.push([file, ...args]); })).toBe(true);
@@ -97,14 +93,6 @@ describe('Linux install routing', () => {
     expect(isLinuxPkexecPreauthorized(42, () => { throw Object.assign(new Error('challenge'), { status: 2 }); })).toBe(false);
   });
 
-  // Production entry: forge-linux (linuxDesktopMimeTypes + stageSharedMimeInfoXml) and desktopLaunchArgv.
-  // Basis: Linux .deb and user-directory installs must declare .cindy / .cshare MIME types alongside deep links,
-  // ship shared-mime-info XML, and route double-clicked files/URIs cleanly through second-instance handoff.
-  // Gap: MakerDeb previously registered only URI schemes with no shared-mime-info XML, and second-instance
-  // did not decode Linux %U file:// URIs or positional .cshare arguments.
-  // Minimal failing input: linuxDesktopMimeTypes(['cindy']) missing application/x-xd-cindy or second-instance
-  // receiving file:///tmp/chat.cshare.
-  // Tier: unit.
   it('declares Linux deep-link schemes alongside .cindy and .cshare MIME types and stages shared-mime-info XML', () => {
     expect(linuxDesktopMimeTypes(allDeepLinkSchemes())).toEqual([
       ...allDeepLinkSchemes().map((scheme) => `x-scheme-handler/${scheme}`),
@@ -129,9 +117,6 @@ describe('Linux install routing', () => {
     }
   });
 
-  // POSIX file:// URIs and absolute paths only arrive from Linux .desktop launches;
-  // Windows argv routing deliberately accepts only drive/UNC paths, so these
-  // Linux-shaped fixtures are not valid inputs there.
   it.skipIf(process.platform === 'win32').each([
     {
       label: 'second-instance double-click .cindy file:// URI',
@@ -173,17 +158,12 @@ describe('Linux install routing', () => {
   });
 });
 
-// One shared, isolated filesystem fixture. No real app, credentials, network,
-// package-manager database or desktop settings are accessed.
 describe.skipIf(process.platform !== 'linux')('user installer transaction smoke (Linux/libarchive)', () => {
   let root: string;
   let prefix: string;
   const installer = path.resolve(__dirname, '../../../resources/linux/install-user.sh');
   const packages = new Map<string, { file: string; digest: string; size: number }>();
   const execFileAsync = promisify(execFile);
-  // These two short-name members need only the standard 60-byte ar header and
-  // even-byte padding. Build the fixture in-process instead of launching six ar
-  // children; the installer still parses and extracts the real archive via bsdtar.
   function arMember(name: string, data: Buffer): Buffer {
     const header = [
       `${name}/`.padEnd(16), '0'.padEnd(12), '0'.padEnd(6), '0'.padEnd(6),
@@ -203,7 +183,6 @@ describe.skipIf(process.platform !== 'linux')('user installer transaction smoke 
       if (version === '1.0.4' || version === '1.0.5') {
         fs.writeFileSync(path.join(appDir, 'Cindy'), [
           '#!/bin/sh', 'printf "%s\\n" "$$" "$@" > "$CINDY_TEST_LAUNCH_LOG"',
-          // Like Electron without a usable Ozone backend: up briefly, then exit(1) with only stderr.
           'if [ -n "${CINDY_TEST_FAKE_EXIT:-}" ]; then echo "fake: ozone init failed" >&2; sleep 1.5; exit 1; fi',
           'echo "fake: started" >&2', 'exec sleep 10', '',
         ].join('\n'), { mode: 0o755 });
@@ -237,9 +216,6 @@ describe.skipIf(process.platform !== 'linux')('user installer transaction smoke 
       env: { ...process.env, HOME: path.join(root, 'home'), ...overrides.env }, encoding: 'utf8', timeout: 15_000,
     });
   }
-  // Minimal managed prefix for register-desktop.sh. The libarchive installer
-  // fixture is still used when already present; this path lets the desktop-entry
-  // cases run independently of bsdtar.
   function stageManagedPrefix(target: string) {
     if (fs.existsSync(path.join(target, '.cindy-user-install')) && fs.existsSync(path.join(target, 'launch'))) {
       return;
@@ -287,7 +263,6 @@ describe.skipIf(process.platform !== 'linux')('user installer transaction smoke 
     expect(fs.readlinkSync(path.join(prefix, 'current'))).toBe(installed);
     expect(fs.readlinkSync(path.join(prefix, 'previous'))).toBe(previousBeforeFailure);
     expect(fs.existsSync(path.join(prefix, 'releases', '1.0.2-' + packages.get('1.0.2')!.digest))).toBe(false);
-    // Retrying after a failure immediately before the atomic rename works.
     expect(run('1.0.2', true).status).toBe(0);
     expect(fs.readlinkSync(path.join(prefix, 'previous'))).toBe(installed);
     expect(fs.existsSync(path.join(prefix, before, 'Cindy'))).toBe(true);
@@ -305,7 +280,6 @@ describe.skipIf(process.platform !== 'linux')('user installer transaction smoke 
     fs.mkdirSync(faultBin);
     fs.writeFileSync(path.join(faultBin, 'mv'), [
       '#!/bin/bash', '/usr/bin/mv "$@" || exit "$?"',
-      // Kill only the installer parent, after its release or marker rename.
       'if [[ "${@: -1}" == "$CINDY_TEST_KILL_DEST" ]]; then kill -KILL "$PPID"; fi', '',
     ].join('\n'), { mode: 0o755 });
     const orphans: string[] = [];
@@ -332,7 +306,6 @@ describe.skipIf(process.platform !== 'linux')('user installer transaction smoke 
     expect(fs.existsSync(path.join(prefix, current, 'sentinel'))).toBe(false);
     for (const name of orphans) expect(fs.readFileSync(path.join(prefix, 'releases', name, 'sentinel'), 'utf8')).toBe('retained');
     if (apply) expect(fs.readlinkSync(path.join(prefix, 'previous'))).toBe(before);
-    // A successful suffixed install is still idempotent and repairs its launcher.
     fs.rmSync(path.join(prefix, 'launch'), { force: true });
     expect(run('1.0.1', false, { prefix }).status).toBe(0);
     expect(fs.readlinkSync(path.join(prefix, 'current'))).toBe(current);
@@ -400,7 +373,6 @@ describe.skipIf(process.platform !== 'linux')('user installer transaction smoke 
       'default', entries[0], ...linuxDesktopMimeTypes(allDeepLinkSchemes()),
     ]);
 
-    // Unregister removes Cindy's desktop/MIME/autostart entries and strips only Cindy from mimeapps.list.
     fs.mkdirSync(path.join(config, 'autostart'), { recursive: true });
     const autostartFile = path.join(config, 'autostart', entries[0]);
     fs.writeFileSync(autostartFile, '[Desktop Entry]\nX-Cindy-Login-Item=true\n');
@@ -430,7 +402,6 @@ describe.skipIf(process.platform !== 'linux')('user installer transaction smoke 
     expect(updatedMimeapps).toContain(`${SHARE_MIME_TYPE}=other.desktop;`);
     expect(updatedMimeapps).toContain('text/plain=gedit.desktop;');
 
-    // install-user.sh --uninstall refuses unmarked dirs, and cleanly removes a managed install + its registration.
     const unmarked = path.join(root, 'home', 'unmarked-dir');
     fs.mkdirSync(unmarked, { recursive: true });
     expect(spawnSync('bash', [installer, '--uninstall', unmarked], { env, encoding: 'utf8', timeout: 15_000 }).status).not.toBe(0);
@@ -448,8 +419,6 @@ describe.skipIf(process.platform !== 'linux')('user installer transaction smoke 
     expect(fs.existsSync(path.join(data, 'applications', disposableDesktop))).toBe(false);
     expect(fs.existsSync(path.join(data, 'mime', 'packages', disposableDesktop.replace(/\.desktop$/, '.xml')))).toBe(false);
 
-    // A valid install whose PREFIX desktop registration would reject (% and =) still
-    // uninstalls, and an older installed helper without --unregister is not used.
     const oddPrefix = path.join(root, 'home', 'cindy%test=old');
     expect(run('1.0.0', false, { prefix: oddPrefix }).status).toBe(0);
     const oldHelperDir = path.join(oddPrefix, 'current', 'resources', 'linux');
@@ -461,8 +430,6 @@ describe.skipIf(process.platform !== 'linux')('user installer transaction smoke 
     expect(fs.existsSync(oddPrefix)).toBe(false);
     expect(fs.readdirSync(path.join(root, 'home')).filter((name) => name.startsWith('.cindy-uninstall.'))).toEqual([]);
 
-    // Desktop cleanup is optional: XDG directories outside HOME make the helper refuse,
-    // yet the managed install is still removed, with a warning instead of an abort.
     const outsideXdgPrefix = path.join(root, 'home', 'outside-xdg-cindy');
     expect(run('1.0.0', false, { prefix: outsideXdgPrefix }).status).toBe(0);
     const outsideXdg = spawnSync('bash', [installer, '--uninstall', outsideXdgPrefix], {
@@ -474,7 +441,6 @@ describe.skipIf(process.platform !== 'linux')('user installer transaction smoke 
     expect(outsideXdg.stderr).toContain('desktop integration was not removed');
     expect(fs.existsSync(outsideXdgPrefix)).toBe(false);
 
-    // Registration fails before writing anything when update-mime-database is missing.
     const noMimeBin = path.join(root, 'no-mime-bin');
     fs.mkdirSync(noMimeBin);
     for (const tool of ['uname', 'realpath', 'sha256sum', 'desktop-file-validate', 'update-desktop-database', 'flock']) {
@@ -527,7 +493,7 @@ describe.skipIf(process.platform !== 'linux')('user installer transaction smoke 
       const pkg = packages.get(version)!;
       const before = fs.readlinkSync(path.join(prefix, 'current'));
       const script = buildLinuxUpdateScript({
-        pid: 2147483647, // Outside Linux's pid_max: no real process may be killed.
+        pid: 2147483647,
         debPath: pkg.file, sha256: valid ? pkg.digest : 'f'.repeat(64), sizeBytes: pkg.size,
         exePath: path.join(prefix, before, 'Cindy'), lockFilePath, logPath,
         userInstallation: { prefix, current: before, region: 'global', version },
@@ -539,7 +505,6 @@ describe.skipIf(process.platform !== 'linux')('user installer transaction smoke 
         env: { ...process.env, HOME: path.join(root, 'home'), CINDY_TEST_LAUNCH_LOG: launchLog },
         encoding: 'utf8', timeout: 15_000,
       });
-      // The failed-install path launches asynchronously just before exiting.
       const wait = spawnSync('bash', ['-c', 'for i in {1..50}; do [[ -s "$1" ]] && exit 0; sleep 0.02; done; exit 1', 'wait', launchLog],
         { timeout: 3000 });
       expect(wait.status).toBe(0);
@@ -555,12 +520,10 @@ describe.skipIf(process.platform !== 'linux')('user installer transaction smoke 
           expect(fs.readFileSync(path.join(root, 'cindy-relaunch.log'), 'utf8')).toContain('fake: started');
         }
       } finally {
-        process.kill(Number(pid), 'SIGTERM'); // Only the fake app this test launched.
+        process.kill(Number(pid), 'SIGTERM');
       }
     }
 
-    // #9723: the relaunched app is up for 1.5 s, then exits 1. A single kill -0
-    // one second after the retry reported it as running and dropped its stderr.
     const current = fs.readlinkSync(path.join(prefix, 'current'));
     const pkg = packages.get('1.0.4')!;
     fs.rmSync(logPath, { force: true });

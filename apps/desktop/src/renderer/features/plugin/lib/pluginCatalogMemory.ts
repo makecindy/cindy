@@ -39,7 +39,6 @@ export function pluginCatalogPartitionKey(ownerKey: string, locale: string, gene
   return JSON.stringify([ownerKey, generation, resolveSystemLocale(locale)]);
 }
 
-/** View state only, for this renderer lifetime. Never restores actions or authority. */
 export function pluginCatalogMemory(ownerKey: string, target: string): CatalogMemory {
   const entry = catalogs.get(target);
   if (entry?.ownerKey === ownerKey) return entry.memory;
@@ -48,7 +47,6 @@ export function pluginCatalogMemory(ownerKey: string, target: string): CatalogMe
   return memory;
 }
 
-/** A new page visit starts at Installed; data stays warm across route changes. */
 export function usePluginCatalogMemory(ownerKey: string, target: string): CatalogMemory {
   const memory = pluginCatalogMemory(ownerKey, target);
   const visit = useRef<CatalogMemory | null>(null);
@@ -60,8 +58,6 @@ export function usePluginCatalogMemory(ownerKey: string, target: string): Catalo
     memory.searchScope = 'all';
     memory.installedLimit = 10;
     memory.scroll = { offset: 0, anchor: null };
-    // Keep page contents and measurements, but never scroll a fresh visit to
-    // an anchor belonging to the page that was closed.
     for (const grid of [memory.installedGrid, memory.browser.current.grid,
       ...[...(memory.browser.current.variants?.values() ?? [])].map(cache => cache.grid)]) {
       delete grid.offset;
@@ -98,7 +94,6 @@ export function pluginInstalledGrid(memory: CatalogMemory, query: string) {
 }
 
 export function mergePluginSnapshot(previous: PluginMarketSnapshot | null, next: PluginMarketSnapshot, renewIcons = false) {
-  // Main reports failures per source, alongside successful custom results.
   const received = new Set(next.items.map(item => item.pluginId));
   const unavailable = new Set(next.unavailableCustomSourceNames);
   const retained = previous?.items.filter(item => !received.has(item.pluginId) && (item.sourceType === 'server'
@@ -111,8 +106,6 @@ export function readLocalPluginSnapshot(memory: CatalogMemory, force = false, re
   if (memory.snapshotFlight) return memory.snapshotFlight;
   if (!force && memory.snapshot && Date.now() - memory.snapshotAt < PLUGIN_CATALOG_REFRESH_MS) return Promise.resolve(memory.snapshot);
   const flight = window.electronAPI.pluginMarket.snapshot().then(next => {
-    // Publish data and freshness together in the initiating partition. A locale
-    // refresh joining immediately after settlement must not reuse the old data.
     memory.snapshot = mergePluginSnapshot(memory.snapshot, next, renewIcons);
     memory.snapshotAt = Date.now();
     return memory.snapshot;
@@ -130,7 +123,6 @@ async function renewRecommendationIcons(memory: CatalogMemory, visible: readonly
     const iconsById = new Map(result.map(({ pluginId, releaseId, icon }) => [pluginId, { releaseId, icon }]));
     for (const item of missing) {
       const current = iconsById.get(item.pluginId);
-      // The recommendation snapshot owns the card. Use a renewed URL only for its release.
       const icon = current?.releaseId === item.releaseId ? current.icon : null;
       renewed.set(item, reuseMarketIcon(memory.marketIcons, readReusedMarketIcon(memory.marketIcons, { ...item, icon }, true)));
     }
@@ -139,7 +131,6 @@ async function renewRecommendationIcons(memory: CatalogMemory, visible: readonly
 }
 
 export function readPluginRecommendations(memory: CatalogMemory, renewItems?: readonly PluginMarketItem[]): Promise<PluginMarketItem[]> {
-  // Renew the visible identities without drawing a new recommendation pool.
   if (renewItems) return renewRecommendationIcons(memory, renewItems);
   if (memory.recommendationsFlight) return memory.recommendationsFlight;
   if (memory.todayLoaded && Date.now() - memory.recommendationsAt < PLUGIN_CATALOG_REFRESH_MS) return Promise.resolve(memory.todayPool);

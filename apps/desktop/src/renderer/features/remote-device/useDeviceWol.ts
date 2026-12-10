@@ -1,10 +1,3 @@
-/**
- * useDeviceWol —— Desktop 设备列表 / 详情抽屉的同局域网 WOL 远程唤醒与可选远程休眠状态层。
- *
- * - 不设轮询定时器：仅在设备列表变化且存在离线/在线电脑时按需拉一次快照；
- * - 唤醒后进入 waiting 状态，目标设备通过 presence 上线后自动清除，最长等待 60 秒；
- * - 旧代理端返回 WOL_PROXY_UPDATE_REQUIRED 时明确提示升级代理端 Cindy。
- */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
@@ -53,7 +46,6 @@ export function useDeviceWol(
       .join('|');
   }, [devices]);
 
-  // Clear waiting phase as soon as a woken device comes back online.
   useEffect(() => {
     if (!devices) return;
     const onlineIds = new Set(devices.filter((d) => d.online).map((d) => d.deviceId));
@@ -91,7 +83,6 @@ export function useDeviceWol(
         }
       })
       .catch(() => {
-        // Keep previous snapshot on transient failures.
       });
   }, [deviceKey]);
 
@@ -99,8 +90,6 @@ export function useDeviceWol(
     refresh();
   }, [refresh, selectedDeviceId]);
 
-  // Re-probe when the user switches back to this window (e.g. after toggling remote power
-  // on the target computer), throttled to avoid redundant IPC calls.
   useEffect(() => {
     if (!deviceKey) return;
     const onFocus = () => {

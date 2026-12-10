@@ -1,7 +1,3 @@
-/**
- * web-search-settings-ipc —— 设置页读写右键网页搜索引擎,并把右键菜单接到同一份设置。
- */
-
 import { ipcMain } from 'electron';
 
 import { assertTrustedAppRendererEvent } from './security/trustedAppRenderer.js';
@@ -23,7 +19,6 @@ import {
 
 let registered = false;
 
-/** Settings page IPC plus the context menu's live template source. */
 export function registerWebSearchSettingsIpc(): void {
   if (registered) return;
   registered = true;

@@ -1,4 +1,3 @@
-// Standard tier: pure startup interrupted auto-resume orchestrator (online stagger, offline park, kill-switch, cancellation).
 import { describe, expect, it, vi } from 'vitest';
 import {
   StartupInterruptedAutoResumeRunner,
@@ -60,11 +59,6 @@ describe('StartupInterruptedAutoResumeRunner', () => {
     expect(h.deps.listCandidates).not.toHaveBeenCalled();
   });
 
-  // Production entry: the runner that bootstrap starts after restart. Rule: 2026-12-05 owner
-  // request — tasks being resumed must not look failed; red returns only when a resume fails.
-  // The sidebar registry needs the decided batch and each dispatch outcome to do that.
-  // Minimal failing input: without these hooks every interruption stays red until provider
-  // acceptance, and a superseded or failed dispatch is never told apart. Tier: standard.
   it('reports the decided online batch and each dispatch outcome for the waiting presentation', async () => {
     const onBatchScheduled = vi.fn();
     const onDispatchSettled = vi.fn();
@@ -178,18 +172,13 @@ describe('StartupInterruptedAutoResumeRunner', () => {
 
     expect(await h.runner.run()).toEqual({ mode: 'resumed', count: 2 });
     await h.advanceBy(0);
-    // s1 was superseded before dispatch.
     expect(h.deps.resumeSessionNow).not.toHaveBeenCalled();
 
-    // Owner switch cancels s2 before its stagger timer fires.
     h.runner.cancel();
     await h.advanceBy(NETWORK_RECOVERY_STAGGER_STEP_MS * 2);
     expect(h.deps.resumeSessionNow).not.toHaveBeenCalled();
   });
 
-  // Regression from #15316: tasks auto-resume does not continue (Orca Workers / remote Leads are
-  // ineligible; others give up or fail at dispatch) must stay offered by the batch resume dialog.
-  // Main excludes only what isCovering() reports, after whenDispatchesSettled().
   it('covers only tasks it actually continued or parked, once every staggered dispatch settled', async () => {
     const h = createHarness({
       listCandidates: vi.fn(async () => [
@@ -211,7 +200,6 @@ describe('StartupInterruptedAutoResumeRunner', () => {
     let settled = false;
     void h.runner.whenDispatchesSettled().then(() => { settled = true; });
     await h.advanceBy(0);
-    // Scheduled but not dispatched yet: still covered, so the dialog cannot double-continue it.
     expect(h.runner.isCovering('dispatch-threw')).toBe(true);
     expect(settled).toBe(false);
 

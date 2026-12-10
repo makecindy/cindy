@@ -1,5 +1,3 @@
-// Runner self-test: `pnpm ui:check:selftest`. It drives the real CLI against throwaway
-// entries, so it is node:test (not vitest) and opens Electron; it is not part of test:unit.
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -34,7 +32,6 @@ function run(args, { interruptWhenRunning } = {}) {
     child.stdout.on('data', (chunk) => (stdout += chunk));
     child.stderr.on('data', (chunk) => {
       stderr += chunk;
-      // Interrupt as soon as the runtime is up and a variant is waiting on the page.
       if (interruptWhenRunning && !interrupted && /^UI_VARIANT /m.test(stderr)) {
         interrupted = true;
         child.kill('SIGINT');
@@ -65,9 +62,6 @@ after(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-// GIF encoding now imports a Vite worker. Guard the real worker runtime, transfer
-// semantics and source tracking; replacing it with a synchronous stub would hide
-// precisely the scheduling boundary the recording tests need. Explicit E2E tier.
 test('bundles a real worker and tracks its transitive sources for compare and changed scans', async () => {
   const value = path.join(dir, 'worker-value.ts');
   const worker = path.join(dir, 'sample.worker.ts');
@@ -102,21 +96,13 @@ mountPage({ render: () => <div>Worker finished</div> });`);
   assert.equal((await run(['--entry', file, '--theme', 'light', '--json'])).code, 0);
 });
 
-// PDF preview blocked every changed-page scan: ?url parsed the worker as JS,
-// with no default export. Existing ?worker coverage bundles source, not URL assets.
-// Exercise scan/build/watch/compare, a real PDF module worker and a relative URL
-// worker's message round trip through the CLI.
-// Minimal input: pdfjs-dist's ?url import. Explicit Electron integration tier.
 test('loads PDF URL assets as real workers and tracks URL asset changes', async () => {
-  // Regression: GhostToolCard uses CSS ?inline for its sandbox. Scan/build must
-  // track the real file, and the imported value must remain a string.
   const inlineCss = path.join(dir, 'card.css');
   await writeFile(inlineCss, '.card { display: flex; }');
   const asset = path.join(dir, 'url-asset.mjs');
   const original = 'export const value = 17; self.onmessage = () => self.postMessage(value);';
   const changed = 'export const value = 18; self.onmessage = () => self.postMessage(value);';
   await writeFile(asset, original);
-  // A self-contained blank page with a valid xref; no font or network dependencies.
   let pdf = '%PDF-1.4\n';
   const offsets = [0];
   for (const body of [
@@ -185,13 +171,9 @@ mountPage({ render: () => <div>PDF worker finished</div> });`);
   assert.equal(await inputsChanged(bundle.fingerprints), true);
 });
 
-// E2E: the real settings route previously crashed on import.meta.glob. Verify
-// executed catalog imports, input discovery, and the older revision's membership.
 test('loads eager default globs and preserves compare membership', async () => {
   const first = path.join(dir, 'one.settings-search.ts');
   const added = path.join(dir, 'two.settings-search.ts');
-  // A historical module may already be deleted from the worktree; resolving it
-  // must reach the revision overlay before esbuild checks the current filesystem.
   const deleted = path.join(dir, 'deleted.settings-search.ts');
   await writeFile(first, 'export default { title: "First" };');
   await writeFile(added, 'export default { title: "Second" };');
@@ -272,20 +254,12 @@ mountPage({
   assert.match(byCase.mutation.errors.join('\n'), /maker\.send/);
   assert.equal(byCase.missing.status, 'passed');
   assert.ok(byCase.missing.hostMissing.some((key) => key.startsWith('selftest')));
-  // Two-segment keys count when they are real keys; ordinary dotted text does not.
   assert.match(byCase['raw-key'].errors.join('\n'), /bots\.list\.startChat, bots\.send$/m);
   assert.ok(existsSync(path.join(summary.evidence, 'summary.json')));
-  // The PR description lists the failing variants it came from.
   assert.match(await readFile(summary.pr, 'utf8'), /未通过：`entry\.throws\./);
 });
 
-// Windows regression: forced 2x DPI plus native window decorations added one
-// CSS pixel, and hidden windows could not capture a frame. Drive the real CLI
-// across sizes/themes and inspect PNG dimensions; existing failure tests do not
-// verify resizing. Dedicated Electron integration tier, not default unit tests.
 test('captures exact viewports and overviews in a hidden Electron window', async (t) => {
-  // #10254: closeMs must include every process, not just the final cleanup.
-  // Measure real shutdowns at the process boundary; no artificial timing delay.
   const shutdowns = [];
   const launch = _electron.launch.bind(_electron);
   t.mock.method(_electron, 'launch', async (options) => {
@@ -311,10 +285,6 @@ test('captures exact viewports and overviews in a hidden Electron window', async
     '--json',
   ]);
   const definition = adhocPage(file);
-  // Integration regression: region capture changes CDP viewport size. It must not
-  // leak into the next variant, even when a scenario fails after changing it.
-  // #10177's broad UI run also exposed context-wide clock/init-script leakage:
-  // a new Electron window alone cannot isolate later sandboxed mail/PR frames.
   definition.check = async (page, ui) => {
     if (ui.theme === 'light' && ui.viewport.width === 560) {
       await page.setViewportSize({ width: 700, height: 500 });
@@ -334,8 +304,6 @@ test('captures exact viewports and overviews in a hidden Electron window', async
       document.body.append(frame);
     });
     await page.frameLocator('iframe').getByText('Sandbox ready').waitFor();
-    // Real HTML fullscreen must resolve on the isolated test origin. Media
-    // permission remains denied; enabling fullscreen is not a general grant.
     await page.locator('#root').evaluate((el) => el.requestFullscreen());
     assert.equal(await page.evaluate(() => document.fullscreenElement?.id), 'root');
     await page.evaluate(() => document.exitFullscreen());
@@ -372,11 +340,6 @@ test('captures exact viewports and overviews in a hidden Electron window', async
     'closeMs includes all real Electron shutdowns, allowing per-measurement rounding');
 });
 
-// #10254: previous interrupt tests only stopped an already-published runtime.
-// Hold the second real launch's result at the asynchronous process boundary;
-// runPlan must not finish/delete its profile while that owned process is pending.
-// Dedicated Electron E2E tier: a controlled Node clock advances timeout/settling
-// deadlines while process launch, IPC and filesystem cleanup remain real.
 test('timeout and interrupt wait for an in-flight Electron relaunch', async (t) => {
   for (const mode of ['interrupt', 'timeout']) {
     const file = await entry(`relaunch-${mode}`, 'mountPage({ render: () => <div>Ready</div> });');
@@ -398,8 +361,6 @@ test('timeout and interrupt wait for an in-flight Electron relaunch', async (t) 
     definition.check = async () => {
       checks++;
       if (checks !== 1) return;
-      // The first variant already has a native deadline. Keep its cancellation
-      // working when the next variant switches to controlled numeric timer IDs.
       const clearNative = globalThis.clearTimeout;
       t.mock.timers.enable({ apis: ['setTimeout'] });
       clockActive = true;
@@ -450,7 +411,6 @@ test('timeout and interrupt wait for an in-flight Electron relaunch', async (t) 
       }
       t.diagnostic(JSON.stringify({ mode, pids: children.map(child => child.pid), cleanup: summary.cleanup }));
     } finally {
-      // The red regression must also close the real process it deliberately withheld.
       resetClock();
       controller.abort();
       gate.resolve();
@@ -461,8 +421,6 @@ test('timeout and interrupt wait for an in-flight Electron relaunch', async (t) 
   }
 });
 
-// Scenario-only controls (e.g. "Finish fixture") showed up in PR screenshots. Captures hide
-// `data-ui-page-control` elements while the check can still click them. Electron tier.
 test('captures leave out scenario controls that the check still uses', async () => {
   const file = await entry(
     'controls',
@@ -490,8 +448,6 @@ test('captures leave out scenario controls that the check still uses', async () 
   assert.ok(plain.equals(control));
 });
 
-// The PR body used to embed every overview. It now carries only captures whose before and
-// after differ, as before | after pairs.
 test('PR screenshots keep only changed captures as before/after pairs', async () => {
   const evidence = await mkdtemp(path.join(dir, 'pr-shots-'));
   const variants = [];
@@ -503,7 +459,6 @@ test('PR screenshots keep only changed captures as before/after pairs', async ()
         for (const capture of ['initial', 'final']) {
           const rel = `${id}/${role === 'before' ? 'before/' : ''}${capture}.png`;
           await mkdir(path.dirname(path.join(evidence, rel)), { recursive: true });
-          // Case a is unchanged; b and c differ at both captures.
           await writeFile(path.join(evidence, rel), name === 'a' ? capture : `${role}-${capture}`);
           shots.push(rel);
         }
@@ -522,7 +477,6 @@ test('PR screenshots keep only changed captures as before/after pairs', async ()
     }
   const summary = { compare: { ref: 'main' }, variants };
   const rows = await prShots(summary, evidence);
-  // Case a is identical on both sides and drops out; nothing is capped.
   assert.deepEqual(
     rows.map((row) => `${row.title} ${row.subtitle.split(' · ')[0]}`),
     ['light', 'dark'].flatMap((theme) =>
@@ -533,7 +487,6 @@ test('PR screenshots keep only changed captures as before/after pairs', async ()
     rows[1].columns.map((column) => column.file),
     ['p.b.light.zh-CN.720x600/before/final.png', 'p.b.light.zh-CN.720x600/final.png'],
   );
-  // A crop that exists on one side only must not be paired with the other side's full page.
   const mixed = structuredClone(variants);
   const lone = mixed.find((v) => v.role === 'after' && v.case === 'b' && v.theme === 'light');
   lone.focus = [{ capture: 'final', file: 'p.b.light.zh-CN.720x600/final.focus.png' }];
@@ -552,9 +505,6 @@ test('PR screenshots keep only changed captures as before/after pairs', async ()
   );
 });
 
-// #7395 extended UI regression: the idle editor installs a 900x400 CDP
-// override. The next theme must return to its declared native 900x700 viewport.
-// The existing viewport test never resizes within a scenario. Electron tier.
 test('a scenario viewport resize does not leak into the next theme', async () => {
   const { code, stdout } = await run([
     '--page', 'region-capture', '--case', 'idle', '--theme', 'all', '--json',
@@ -579,15 +529,12 @@ test('a page that never mounts fails at the timeout and leaves no runtime behind
   assert.equal(leftoverRunners(), '');
 });
 
-// Windows has no POSIX signals: a child killed with 'SIGINT' is terminated outright, so the
-// CLI's own interrupt handling cannot be observed from here.
 test(
   'an interrupt still writes the summary and stops the runtime',
   {
     skip: process.platform === 'win32' && 'Windows cannot deliver SIGINT to the child',
   },
   async () => {
-    // Never mounts, so the run is still waiting when the interrupt arrives.
     const file = await entry('waiting', `export {};\n`);
     const { code, stdout } = await run(['--entry', file, '--timeout', '60000'], {
       interruptWhenRunning: true,
@@ -601,8 +548,6 @@ test(
   },
 );
 
-// Old previews have no owner identity; age alone cannot prove that their files are unused.
-// Integration tier: sweepScratch must preserve an old legacy directory and a live runner.
 test('scratch sweep preserves legacy previews and live runners', async () => {
   const tmp = await mkdtemp(path.join(dir, 'scratch-sweep-'));
   const legacy = path.join(tmp, 'cindy-ui-check-AbCdEf');
@@ -618,8 +563,6 @@ test('scratch sweep preserves legacy previews and live runners', async () => {
     assert.equal(await readFile(path.join(folder, 'preview.html'), 'utf8'), 'still open');
 });
 
-// A runner killed outright (stopped task, tool timeout) runs no cleanup at all. Its hidden
-// Electron window used to stay for days and its scratch folder was never removed.
 test(
   'a runner killed outright leaves no Electron or scratch folder behind',
   { skip: process.platform === 'win32' && 'finds the runtime with pgrep' },
@@ -643,7 +586,6 @@ test(
         throw error;
       }
     };
-    // Cleanup is independent of the watchdog and sweep under test, even on a failed assertion.
     t.after(async () => {
       if (child.exitCode === null && child.signalCode === null) {
         for (const pid of ownedElectron()) electron.add(pid);
@@ -657,7 +599,6 @@ test(
           if (error.code !== 'ESRCH') throw error;
         }
       }
-      // Wait for process exit before removing its profile, without the production watchdog.
       const deadline = Date.now() + 5000;
       while ([...electron].some(alive) && Date.now() < deadline) await delay(50);
       for (const name of await readdir(os.tmpdir()))
@@ -697,8 +638,6 @@ test(
   },
 );
 
-// UI integration tier: Kimi's quota warning uses the existing accessible-only
-// label. The audit must distinguish it from an actually clipped visible label.
 test('clipping audit ignores accessible-only text but retains visible clipping warnings', async () => {
   const file = await entry('accessible-clipping', `mountPage({render:()=> <main>
     <span className="sr-only">Accessible quota warning</span>
@@ -737,10 +676,6 @@ test('button audit warns on overflowing or wrapped fixed-height buttons and pass
   assert.ok(!warnings.some(warning => warning.includes('Adaptive multiline button label')));
 });
 
-// UI integration tier: multi-stage `--compare` overviews previously flattened all stages
-// into one 6–9 column strip with a hardcoded 440px img height and 1x scale, making text
-// unreadable. Verify 2-column before/after pairs, natural aspect ratio, visual-row paging,
-// and real 2x Retina PNG output through the CLI.
 test('overview layout keeps 2-column before/after pairs, natural height, and visual-row paging', () => {
   const makeCompareRow = (index) => ({
     title: `providers · case-${index}`,

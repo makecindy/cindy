@@ -5,7 +5,6 @@ import { createCloudSettingsService } from '../service';
 import { CloudClientError, type CloudClientHttp, type CloudClientIdentity } from '../transport';
 
 const listPath = '/instance-login/api/manage/instances';
-// CIS attempt ids are 18 random bytes as 24 base64url characters.
 const attemptId = 'aaaaaaaa_bbbbbbbb-cccccc';
 const secret = 'invalid-test-only-'.repeat(3);
 function fixture() {
@@ -97,8 +96,6 @@ describe('native cloud instance onboarding', () => {
     expect(result[0]).toMatchObject({ loginRequired: true, version: '0.1.108', maintenance: null });
     expect(JSON.stringify(result)).not.toMatch(/private|registry|owner-a|ownership|token/u);
   });
-  // Claiming new cloud instances is closed in the client. The IPC stays, so a request from an
-  // outdated window must still create, wake and sign in nothing: it never reaches CIS.
   it.each([
     ['a first instance', false, []],
     ['another instance', true, ['target']],
@@ -203,8 +200,6 @@ describe('native cloud instance onboarding', () => {
   });
 });
 
-// Lightweight admission is not an instance-list shortcut; exercise Main's wire
-// validation and identity boundary independently of Renderer visibility.
 it('reads the explicit permission endpoint without creating a session or listing instances', async () => {
   const f = fixture();
   f.request.mockResolvedValueOnce({ schemaVersion: 1, allowed: false });

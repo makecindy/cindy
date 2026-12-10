@@ -11,9 +11,6 @@ import { main } from '../personal-build.mjs';
 import { RecoveryJournal, compatibility, durableWrite } from '../personal-build/recovery.mjs';
 import { blockedAutomaticCandidate, launchSelected, trial, startTrial, readHeartbeat, acquire, validateBootstrap, validateManualUpgrade, restartWithSupervisorLock, waitForOwnedShutdown, fixedAppProcesses } from '../personal-build/automatic.mjs';
 
-// Script integration: the old launcher forgot its fallback at first ready and had no durable trial
-// recovery. Real on-disk journal, separate terminating writer process, injected time (no sleeps).
-// Smallest regression: a candidate reports ready once and exits before its probation completes.
 const fixture = t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'personal-recovery-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -26,8 +23,6 @@ const fixture = t => {
 };
 const evidence = { compatible: true, prepared: true, idle: true, stopped: true };
 
-// Retention planner must preserve journal/candidate pointers even when old, and fail closed on
-// incomplete evidence. Existing recovery tests do not cover cleanup recommendations. Temp FS tier.
 test('retention inventory protects recovery versions and never deletes data', async t => {
   const {retentionPlan}=await import('../personal-build/retention.mjs');
   const f=fixture(t), state=path.join(f.dir,'state');
@@ -46,9 +41,6 @@ test('retention inventory protects recovery versions and never deletes data', as
   assert.equal(retentionPlan(c).entries.every(e=>e.keep),true);
 });
 
-// Handoff integration: previously independent smoke and journal tests missed failures between quit,
-// install and spawn. Exercise the production transaction + installer + trial with temporary bundles
-// and injected process observations/time (no shared profile/port). This is not a real GUI acceptance.
 test('full handoff retains its lock through install and probation, and distinguishes recovery from promotion', async t => {
   const {prepareRuntime} = await import('../personal-build/runtime-store.mjs');
   const {installFixedRuntime,verifyInstalledRuntime} = await import('../personal-build/fixed-install.mjs');
@@ -246,9 +238,6 @@ test('first health bootstrap preserves the observed baseline and rejects data, r
   for (const key of ['migrations', 'runtime', 'plugins']) assert.throws(() => validateBootstrap({ ...report, candidate: { ...candidate, [key]: 'changed' } }, '/old', files), /cannot change/);
 });
 
-// Regression: an external handover quit the old app before discovering a live supervisor lock.
-// Existing journal tests start after shutdown and cannot catch this ordering/race. Script integration:
-// use real filesystem locks/receipts, injected process operations, no live Cindy profile or waits.
 test('shared upgrade rejects legacy or unsafe candidate launchers before stopping the old app', {
   skip: process.platform !== 'darwin',
 }, async t => {
@@ -353,8 +342,6 @@ test('interrupted handover leaves its phase and only a terminated owner can be r
   const unlock = acquire(lock); unlock();
 });
 
-// Actual CLI dispatch/output contract: even with a checked-report argument, occupied ownership
-// produces a durable no-stop receipt, and repeating that command cannot overwrite the first result.
 test('manual-restart CLI records lock refusal and refuses reuse of an attempt receipt', { skip: process.platform !== 'darwin' }, async t => {
   const f = fixture(t), configFile = path.join(f.dir, 'config.json'), out = path.join(f.dir, 'attempt.json');
   const stateDir = path.join(f.dir, 'state'), lock = path.join(stateDir, 'automatic/supervisor.lock');
@@ -377,8 +364,6 @@ test('manual-restart CLI records lock refusal and refuses reuse of an attempt re
   }
 });
 
-// Regression: will-quit removes identity metadata before the original main PID is gone.
-// Integration seam used by stopOwned; virtual clock makes the real timeout/order observable.
 test('shutdown waits for the original PID even after instance metadata disappears', async () => {
   let tick = 0;
   await waitForOwnedShutdown(42, { inspect: () => ({}), runnerActive: () => tick < 3,
@@ -390,8 +375,6 @@ test('shutdown waits for the original PID even after instance metadata disappear
     isAlive: () => true, now: () => tick, wait: async () => { tick++; }, timeoutMs: 3 }), /PID 42 did not exit normally/);
 });
 
-// Regression: a single transient whoami process-scan failure during shutdown must retry within the
-// deadline instead of aborting the switch immediately, while persistent failures still block at deadline.
 test('shutdown requires a successful scan after a transient process lookup failure', async () => {
   let tick = 0;
   await waitForOwnedShutdown(42, {
@@ -413,14 +396,12 @@ test('persistent scan failures stop the handover at its deadline even when the P
   assert.equal(tick, 3);
 });
 
-// The fixed signed app is a macOS bundle; its ownership check only runs on darwin with POSIX paths.
 test('fixed app ownership matches executable paths, not mentions or nested helper apps', { skip: process.platform !== 'darwin' && 'macOS-only fixed app runtime' }, () => {
   const app = '/Users/fixture/Applications/Cindy Personal.app', exe = app + '/Contents/MacOS/Electron';
   assert.deepEqual(fixedAppProcesses(` 42 ${exe}\n43 /bin/zsh\n44 /usr/bin/grep\n45 ${exe}-other\n46 ${app}/Contents/PlugIns/Widget.appex/Contents/MacOS/Widget\n`, app), [42]);
   assert.deepEqual(fixedAppProcesses(`43 /bin/zsh -c echo ${exe}\n44 /usr/bin/grep ${exe}\n`, app), []);
 });
 
-// A live pre-spawn failure proves no candidate code ran. Missing readiness does not.
 test('only a failure before attempting spawn permits manual recovery', t => {
   for (const attempted of [false, true]) {
     const f = fixture(t);
@@ -442,8 +423,6 @@ test('only a failure before attempting spawn permits manual recovery', t => {
   }
 });
 
-// Cooperative ownership: the old supervisor releases only its own lock; it never requests app quit.
-// A stale token/generation cannot release a newer owner. Actual on-disk lock, injected scheduling.
 test('supervisor handoff binds owner and app generation and releases without stopping the app', async t=>{
  const {publishSupervisorControl,shouldYieldSupervisor,requestSupervisorRelease}=await import('../personal-build/supervisor-handoff.mjs');
  const f=fixture(t),lock=path.join(f.dir,'supervisor.lock'),unlock=acquire(lock);
@@ -465,8 +444,6 @@ test('supervisor handoff binds owner and app generation and releases without sto
  }finally{nextUnlock();}
 });
 
-// Script integration: the in-process handoff test cannot catch mismatched process ownership.
-// Two real processes exchange the production on-disk request; no app, TTY or user state is touched.
 test('supervisor handoff releases a different process lock while its owner stays alive', {timeout:5000}, async t => {
   const { requestSupervisorRelease } = await import('../personal-build/supervisor-handoff.mjs');
   const f = fixture(t), lock = path.join(f.dir, 'supervisor.lock');
@@ -496,7 +473,7 @@ test('supervisor handoff releases a different process lock while its owner stays
   const result = await requestSupervisorRelease(lock, 42, { wait: exchange });
   assert.equal(result.supervisorPid, child.pid);
   assert.equal(result.released, true);
-  assert.equal(child.exitCode, null); // Yielding supervision must not end the terminal's owner.
+  assert.equal(child.exitCode, null);
   const nextUnlock = acquire(lock);
   try { assert.deepEqual(await exchange(), {yielded:false}); }
   finally { nextUnlock(); }
@@ -511,7 +488,7 @@ test('pre-spawn failure can be checked and retried, and recovered supervision fa
  assert.equal(f.j.read().rejected.length,0);
   assert.equal(blockedAutomaticCandidate(f.j.read(),f.candidate.id),true);
   assert.equal(blockedAutomaticCandidate(f.j.read(),'different-checked-candidate'),false);
- f.j.beginManual(f.candidate,proof); // same candidate bytes, fresh explicit acceptance
+ f.j.beginManual(f.candidate,proof);
  let receipt;
  await assert.rejects(restartWithSupervisorLock(path.join(f.dir,'lock'),42,{
    prepare:()=>{},observe:()=>({pid:receipt?.phase==='stopping'?undefined:42,ready:true}),stop:()=>{},
@@ -527,7 +504,6 @@ test('trial writes the startup resume marker, clears it on failure, and does not
   const dataDir = path.join(f.dir, 'resume-data');
   const markerFile = path.join(dataDir, 'resume-interrupted-tasks-on-startup.json');
 
-  // 1. Successful trial leaves the marker ready for the newly launched app to consume.
   f.j.beginManual(f.candidate, proof);
   let tick = 1000;
   await trial({ runtime: { dataDir }, automatic: { requireRemote: false, probationSeconds: 10 } }, f.j, f.candidate, {
@@ -544,7 +520,6 @@ test('trial writes the startup resume marker, clears it on failure, and does not
   });
   assert.equal(JSON.parse(fs.readFileSync(markerFile, 'utf8')).resume, true);
 
-  // 2. Failed trial clears its marker so a later unrelated launch does not auto-resume.
   const fFail = fixture(t);
   const failDataDir = path.join(fFail.dir, 'fail-data');
   const failMarker = path.join(failDataDir, 'resume-interrupted-tasks-on-startup.json');
@@ -561,7 +536,6 @@ test('trial writes the startup resume marker, clears it on failure, and does not
   );
   assert.equal(fs.existsSync(failMarker), false);
 
-  // 3. Unwritable dataDir never blocks starting the candidate.
   const fBlocked = fixture(t);
   const blockedDataDir = path.join(fBlocked.dir, 'blocked-file');
   fs.writeFileSync(blockedDataDir, 'not-a-directory');

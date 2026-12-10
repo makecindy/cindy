@@ -1,6 +1,3 @@
-// agent-binary-cdn-fallback 单测：验证 CDN 兜底的 URL 拼接、gunzip、best-effort sha256 校验。
-// 用 node 内置 http server mock CDN（manifest + .gz），node 内置 test runner，无 vitest 依赖。
-// 直接 `node --test scripts/__tests__/agent-binary-cdn-fallback.test.mjs`。
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -13,7 +10,7 @@ import zlib from 'node:zlib';
 import { downloadFromCdn } from '../agent-binary-cdn-fallback.mjs';
 
 const VERSION = '2.1.186';
-const BINARY = Buffer.alloc(2048, 9); // 裸二进制内容（>1024）
+const BINARY = Buffer.alloc(2048, 9);
 const GZ = zlib.gzipSync(BINARY);
 
 function sha256(buf) {
@@ -22,16 +19,14 @@ function sha256(buf) {
 const GZ_SHA = sha256(GZ);
 const BIN_SHA = sha256(BINARY);
 
-// ── 可配置 mock CDN：每个测试设置 routes（url path → handler） ────────────────
 let server;
 let base;
-let routes; // Map<string, (req,res)=>void>
+let routes;
 
 before(async () => {
   server = http.createServer((req, res) => {
     const urlPath = req.url.split('?')[0];
     const handler = routes.get(urlPath);
-    // 显式校验取出的是函数再调用(CodeQL js/unvalidated-dynamic-method-call)
     if (typeof handler !== 'function') {
       res.writeHead(404);
       res.end('not found');
@@ -93,13 +88,11 @@ test('downloadFromCdn: 成功兜底——gunzip 后 binPath 内容正确，sha �
   assert.equal(r.gzVerified, true);
   assert.equal(r.binaryVerified, true);
   assert.deepEqual(fs.readFileSync(binPath), BINARY);
-  // 中转文件清理
   assert.equal(fs.existsSync(`${binPath}.gz.tmp`), false);
   assert.equal(fs.existsSync(`${binPath}.tmp`), false);
 });
 
 test('downloadFromCdn: manifest version 不匹配 pin → 跳过 sha 校验仍成功', async () => {
-  // canary 拿得到但 version 不符；stable 404 → tryGetManifestAsset 返回 null
   routes.set('/manifest-darwin-arm64-canary.json', serveJson(manifest('claudeCode', { version: '9.9.9' })));
   routes.set(`/claude-code/${VERSION}/darwin-arm64/claude.gz`, serveGz());
 

@@ -68,7 +68,6 @@ describe('llama.cpp process ownership', () => {
           try {
             process.kill(-group, 'SIGKILL');
           } catch {
-            /* already gone */
           }
         }
       }

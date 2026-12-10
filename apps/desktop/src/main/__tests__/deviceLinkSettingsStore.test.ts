@@ -1,16 +1,7 @@
-// Keep authenticated HTTP and cross-process I/O outside this in-memory filesystem fixture.
-// The production policy queue remains active; its real lock ordering is covered by providerHandlers.
 vi.mock('../device-link/crossProcessLock.js', () => ({
   withCrossProcessLock: async (_file: string, _options: unknown, work: (status: { held: true }) => unknown) => work({ held: true }),
 }));
 vi.mock('../device-link/providerShareAvailabilityTransport.js', () => ({ disableShareAvailability: vi.fn() }));
-/**
- * deviceLinkSettingsStore.test.ts —— 被控开关持久化的读/写健壮性。
- * 覆盖:文件缺失 → 默认;合法 JSON → normalize;**损坏 JSON → unlink + 回落默认(不崩)**;
- * 写入走写锁 + tmp+rename 原子写;mtime 缓存(文件未变化时第二次读不再碰盘)。
- * fs 用内存虚拟实现 mock(写路径依赖 statSync / openSync 锁文件语义,布尔桩不够用);
- * 模块级 cached 用 vi.resetModules + 动态 import 逐用例隔离。
- */
 import path from 'node:path';
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -21,7 +12,6 @@ const h = vi.hoisted(() => {
   const enoent = (): Error => Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
   return {
     files,
-    /** 直接放置文件内容(模拟磁盘既有文件),mtime 单调前进 */
     seed(path: string, content: string): void {
       files.set(path, { content, mtimeMs: ++clock });
     },
@@ -64,7 +54,6 @@ const h = vi.hoisted(() => {
   };
 });
 
-// store 用 path.join 拼路径,win32 下是反斜杠;测试的 seed / 断言 key 必须与之一致。
 const SETTINGS_PATH = path.join('/tmp/userdata', 'device-link-settings.json');
 
 const DEFAULT_SETTINGS = {
@@ -99,7 +88,7 @@ vi.mock('../logger', () => ({
 }));
 
 async function load() {
-  vi.resetModules(); // 清模块级 cached / writeChain
+  vi.resetModules();
   const { configureUserDataDir } = await import('../userDataPath.js');
   configureUserDataDir('/tmp/userdata');
   const { commitVolatileAppSession } = await import('../appSessionState.js');
@@ -133,7 +122,7 @@ describe('readDeviceLinkSettings', () => {
     h.seed(SETTINGS_PATH, '{not json');
     const { readDeviceLinkSettings } = await load();
     expect(readDeviceLinkSettings()).toEqual(DEFAULT_SETTINGS);
-    expect(h.unlinkSync).toHaveBeenCalledTimes(1); // 坏文件被清掉
+    expect(h.unlinkSync).toHaveBeenCalledTimes(1);
   });
 
   it('normalize:revokedControllers 过滤非字符串项,缺失 → []', async () => {
@@ -193,7 +182,7 @@ describe('readDeviceLinkSettings', () => {
     const { readDeviceLinkSettings } = await load();
     readDeviceLinkSettings();
     readDeviceLinkSettings();
-    expect(h.readFileSync).toHaveBeenCalledTimes(1); // 第二次走缓存(stat 每次仍会查)
+    expect(h.readFileSync).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -202,16 +191,13 @@ describe('writeDeviceLinkSetting', () => {
     const { readDeviceLinkSettings, writeDeviceLinkSetting } = await load();
 
     await writeDeviceLinkSetting('remoteControlEnabled', true);
-    // 先写 tmp 再 rename(原子);renameSync 的目标即正式文件。
     expect(h.writeFileSync).toHaveBeenCalledTimes(1);
     const [tmpPath] = h.writeFileSync.mock.calls[0] as unknown as [string, string];
     expect(tmpPath.endsWith('.tmp')).toBe(true);
     expect(h.renameSync).toHaveBeenCalledTimes(1);
-    // 写锁走 O_EXCL 建 + 释放删
     expect(h.openSync).toHaveBeenCalledTimes(1);
     expect(h.files.has(`${SETTINGS_PATH}.lock`)).toBe(false);
 
-    // 写后缓存失效(多实例语义:不能把本进程内容缓存在别人的 mtime 之下),回读盘上新值
     expect(readDeviceLinkSettings()).toEqual({
       ...DEFAULT_SETTINGS,
       remoteControlEnabled: true,
@@ -315,7 +301,6 @@ describe('writeDeviceLinkSetting', () => {
 
     await expect(rememberLastKnownDeviceName('dev-1', 'MacBook')).resolves.toBe(false);
     expect(readDeviceLinkSettings().lastKnownDeviceNames).toEqual({});
-    // 写失败后锁必须被释放,后续写不受影响
     expect(h.files.has(`${SETTINGS_PATH}.lock`)).toBe(false);
     await expect(rememberLastKnownDeviceName('dev-1', 'MacBook')).resolves.toBe(true);
   });

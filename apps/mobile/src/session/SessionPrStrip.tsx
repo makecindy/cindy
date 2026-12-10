@@ -34,18 +34,11 @@ import {
   type PrChecksSegmentKind,
 } from './sessionPrStripModel';
 
-/** 单行卡片条的固定高度(约 52pt):标题一行 + 编号与 CI 细条一行,再留上下呼吸。 */
 const CARD_HEIGHT = 52;
-/** 卡片按标题长短伸缩;过短不像卡片、过长一屏只剩一张。 */
 const CARD_MIN_WIDTH = 160;
 const CARD_MAX_WIDTH = 240;
-/** 分段 CI 细条的高度,只做一眼可读的进度提示,不当控件。 */
 const CI_TRACK_HEIGHT = 3;
 
-/**
- * 任务页可见时读取该任务的关联 PR:挂载即查,之后按 PR_STATUS_REFRESH_INTERVAL_MS 轮询,
- * 任务有更新(refreshKey 变化)时最快 10 秒补查引用;离开页面、退到后台或断线即停。
- */
 export function useSessionPrStrip(
   deviceId: string | undefined,
   sessionId: string,
@@ -85,7 +78,6 @@ export function useSessionPrStrip(
         },
         { eventful: eventful || editPending, now: Date.now(), refreshKey: getRefreshKey() },
       );
-      // 任务更新撞上在途请求或 10 秒防抖:到点补查一次,不等下一轮轮询。
       if (retryIn > 0 && retry === undefined) {
         retry = setTimeout(() => {
           retry = undefined;
@@ -107,7 +99,6 @@ export function useSessionPrStrip(
     });
     refresh();
     const timer = setInterval(() => refresh(), PR_STATUS_REFRESH_INTERVAL_MS);
-    // 回到前台:期间没有轮询,PR 可能已合并或关闭,不沿用 90 秒缓存。
     const appState = AppState.addEventListener('change', (state) => {
       if (state === 'active') refresh(true);
       else stopInFlight();
@@ -124,7 +115,6 @@ export function useSessionPrStrip(
   return useMemo(() => prStripRows(value), [value]);
 }
 
-/** 输入框上方的关联 PR 横条;没有关联 PR 时不渲染,不占高度。 */
 export function SessionPrStrip({
   deviceId,
   sessionId,
@@ -136,7 +126,6 @@ export function SessionPrStrip({
   deviceId: string | undefined;
   sessionId: string;
   enabled: boolean;
-  /** 键盘弹起等场景只收起界面,数据照常保留,收起键盘后立即复现。 */
   hidden?: boolean;
   refreshKey?: string;
   horizontalInset: number;
@@ -241,7 +230,6 @@ function PrStripCard({
     conflict ? t('plugins.prStatus.mergeConflict') : null,
     ...checkParts,
   ].filter(Boolean).join(' · ');
-  // 颜色之外再给一个形状:失败 ✕、进行中时钟、全部通过 ✓,色弱也能读出 CI 结论。
   const summary = checks && checks.failed > 0
     ? { Glyph: CircleX, tint: colors.statusError, count: checks.failed }
     : checks && checks.pending > 0

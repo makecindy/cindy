@@ -179,9 +179,6 @@ export async function flushComposerDraftWrites(sessionId?: string): Promise<void
   await drainPendingStorageOperations(normalizedSessionId);
 }
 
-/** Finish a committed send's draft handoff in the existing per-session write chain.
- * Failures propagate so the outbox keeps its recovery proof. Later user edits win.
- */
 export async function reconcileCommittedComposerDraft(
   sessionId: string,
   handoff: { before: ComposerDocument; after: ComposerDocument },

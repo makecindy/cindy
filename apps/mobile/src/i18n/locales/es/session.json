@@ -375,6 +375,8 @@
     "createFailedNotice": "Error al crear la sesión: {{message}}",
     "backToEdit": "Volver a editar",
     "retry": "Reintentar",
+    "changeModel": "Cambiar modelo",
+    "useProjectFolder": "Usar carpeta del proyecto",
     "firstMessageNotSent": "El primer mensaje no fue enviado; su contenido ha sido restaurado en el cuadro de entrada.",
     "attachmentsNotCarriedBack": "No se pudieron recuperar {{count}} archivos adjuntos; vuelve a agregarlos.",
     "pendingAttachmentsNotCarriedBack": "No se pudieron recuperar los archivos adjuntos que aún se estaban seleccionando o cargando. Vuelve a agregarlos.",
@@ -424,6 +426,7 @@
     "discardQueueEdit": "Descartar edición de mensajes en cola",
     "savingHint": "Guardando cambios. Espera a que termine.",
     "composerPlaceholder": "Escribe un mensaje remoto",
+    "holdToTalkPlaceholder": "Continúa charlando o mantén pulsado para hablar",
     "openSessionMenu": "Abrir menú de sesión",
     "searchTitle": "Buscar esta sesión",
     "searchPlaceholder": "Buscar mensajes en esta sesión",
@@ -477,6 +480,7 @@
     "workspaceProject": "Proyecto",
     "selectProject": "Selecciona un proyecto",
     "composerPlaceholder": "¿En qué deberíamos trabajar hoy?",
+    "holdToTalkPlaceholder": "¿En qué trabajamos hoy? O mantén pulsado para hablar",
     "voiceSelectDeviceFirst": "Selecciona un dispositivo antes de usar la entrada de voz.",
     "creatingSession": "Creando sesión",
     "slowSend": {
@@ -710,6 +714,7 @@
     "readableHistoryRecoveryDescription": "Conserva tu historial de conversación y la sesión original. Reenvía tu último mensaje en la nueva sesión.",
     "requestFormatError": "La aplicación envió una solicitud no válida, por lo que no se pudo completar esta respuesta.",
     "acpPluginUpdateInterrupted": "El complemento del motor se detuvo para actualizarse e interrumpió esta respuesta. Puedes continuar en esta tarea cuando se reinicie.",
+    "companionModelRequired": "No hay un modelo disponible para este amigo en su ordenador principal. Allí, elige un modelo habilitado en Ajustes → Proveedores de modelos → Enrutamiento inteligente → Modelos de amigos y vuelve a intentar enviar el mensaje original.",
     "replyFailed": "No se pudo completar la respuesta",
     "usageLimitReached": "La cuenta del modelo alcanzó su límite de uso",
     "showErrorDetails": "Detalles del error",
@@ -754,7 +759,9 @@
     "certificateError": "No se pudo verificar el certificado. Comprueba que el nombre de host de la URL base coincida con el certificado, así como la cadena de certificados y la configuración de confianza de la CA de tu organización.",
     "networkUnreachable": "Error de red: el servicio no está disponible temporalmente.",
     "networkUnreachableRetry": "Error de red: el servicio no está disponible temporalmente. Toca «Reintentar».",
+    "upstreamServerError": "El servicio del proveedor de modelos devolvió un error (server_error). Esta respuesta no se completó.",
     "upstreamStatusError": "El servicio del proveedor de modelos devolvió un error (HTTP {{status}}). Esta respuesta no se completó.",
+    "upstreamServerErrorWithProvider": "El servicio de {{provider}} devolvió un error (server_error). Esta respuesta no se completó.",
     "upstreamStatusErrorWithProvider": "El servicio de {{provider}} devolvió un error (HTTP {{status}}). Esta respuesta no se completó.",
     "modelAccessDenied": "Tu cuenta actual del proveedor de modelos no tiene acceso a este modelo. Cambia de modelo o verifica los permisos con el proveedor.",
     "modelAccessDeniedWithProvider": "Tu cuenta de {{provider}} no tiene acceso a este modelo. Cambia de modelo o verifica los permisos de acceso.",
@@ -791,6 +798,7 @@
     "taskAlreadyCreated": "Esta tarea ya existe en la computadora. Sus mensajes guardados se reanudarán allí."
   },
   "remoteError": {
+    "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Elige un modelo con una ventana de contexto conocida o configura la de este modelo en el equipo que ejecuta la tarea y vuelve a seleccionarlo. Después, reenvía el mensaje.",
     "REMOTE_AGENT_GROUP_FULL": "Todas las cuentas o computadoras que pueden ejecutar esta tarea alcanzaron su límite de tareas simultáneas. Espera a que termine una tarea en curso o aumenta el límite en la configuración del proveedor.",
     "SUBSCRIPTION_ACCOUNTS_FULL": "Todas las cuentas o computadoras que pueden ejecutar esta tarea alcanzaron su límite de tareas simultáneas. Espera a que termine una tarea en curso o aumenta el límite en la configuración del proveedor.",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "Esta tarea SSH no puede cambiar de Harness. Elige un modelo de su Harness actual o crea una nueva tarea SSH con el Harness que necesites.",
@@ -1035,6 +1043,8 @@
     "restore": "Restaurar valores predeterminados"
   },
   "providerGroupRebalance": {
+    "pluginSwitchContinue": "Cambiar a {{label}} y continuar",
+    "pluginSwitchUnavailable": "Este ordenador ya no está disponible. Inténtalo de nuevo.",
     "title": "¿Continuar en {{label}}?",
     "body": "Para usar la cuota de cada cuenta de manera uniforme, envía este mensaje desde {{label}} ({{quota}}). Se trasladará contexto de esta conversación. Es posible que se condensen los mensajes anteriores, y el historial completo seguirá disponible.",
     "quota": "{{left}}% restante",
@@ -1075,6 +1085,7 @@
   },
   "worktreeRestore": {
     "text": "Se eliminó el worktree «{{name}}» de esta sesión (falta el directorio).",
+    "textAutoRestoreFailed": "No se pudo restaurar automáticamente el worktree «{{name}}» al enviar el mensaje: {{message}}.",
     "textPendingSnapshot": "El worktree «{{name}}» de esta sesión tiene una instantánea de cambios sin aplicar.",
     "restoreAction": "Restaurar worktree",
     "applySnapshotAction": "Aplicar cambios",
@@ -1086,6 +1097,7 @@
     "failures": {
       "gone": "La rama de restauración ya no existe, por lo que no se puede restaurar desde la aplicación",
       "noWorktree": "Esta sesión no tiene un worktree que se pueda restaurar",
+      "referencesUnverified": "No se pudo comprobar si otra tarea sigue usando este worktree",
       "gitError": "Git no pudo volver a crear este worktree",
       "unknown": "Error desconocido"
     },

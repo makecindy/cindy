@@ -72,7 +72,6 @@ describe('desktop auth IPC validation', () => {
       identifier: 'a@b.co',
       captchaToken: 'tok',
     });
-    // 携带即校验:超界/空/非字符串一律整条拒绝,不做静默剥离
     expect(
       parseDesktopLoginAction({
         type: 'request-code',
@@ -182,11 +181,9 @@ describe('desktop auth IPC validation', () => {
         code: '123456',
       }),
     ).not.toBeNull();
-    // 注册确认:无参动作,只放行 type,不让 renderer 夹带票据。
     expect(parseDesktopLoginAction({ type: 'confirm-signup', signupTicket: 'smuggled' })).toEqual({
       type: 'confirm-signup',
     });
-    // 电脑登录页不出码:旧的扫码动作不再放行。
     expect(parseDesktopLoginAction({ type: 'start-qr-login' })).toBeNull();
   });
 

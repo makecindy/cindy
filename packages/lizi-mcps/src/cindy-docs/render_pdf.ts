@@ -1,14 +1,3 @@
-/**
- * cindy-docs/render_pdf.ts —— HTML → PDF。
- *
- * 渲染本身在 desktop main 的隐藏 BrowserWindow 里跑(Chromium printToPDF),
- * 由 deps.renderHtmlToPdf 注入 —— 本包不 import electron。工具层只负责:
- * 参数校验、路径边界、把返回的字节落盘、把失败翻成人话。
- *
- * host 没注入渲染能力(纯 Node 宿主复用本包)时本工具整个不注册,不做「注册了
- * 再运行期报不可用」——模型看不到的工具不会被误选。
- */
-
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -39,25 +28,13 @@ import type {
   WriteDocsOutputFn,
 } from './types.js';
 
-/** 与设计一致的渲染硬超时。加载卡死的页面不能拖着任务不放。 */
 export const RENDER_PDF_TIMEOUT_MS = 30_000;
-/**
- * 等 webfont 就绪的子超时。Chromium 不会自己等 @font-face,字体没加载完就打印会被
- * 静默替换成系统字体。这里单独给一小段时间等 document.fonts.ready;等不到就照常
- * 出片并告警,不占满总超时(字体只是"可能不对",而不是"渲染失败")。
- */
 export const RENDER_PDF_FONT_TIMEOUT_MS = 5_000;
-/** 自包含 HTML 允许内联图片/字体，但仍需限制主进程读取和模板复制的内存上界。 */
 export const RENDER_PDF_MAX_HTML_BYTES = 16 * 1024 * 1024;
-/** 空/超小 PDF 的告警阈值:低于这个字节数几乎必然是白页,值得让模型自查。 */
 const SUSPICIOUS_PDF_BYTES = 2_048;
-/** 单个任务目录资源的上限,避免 HTML 引用一个超大本地文件拖垮 main。 */
 const MAX_LOCAL_RESOURCE_BYTES = 8 * 1024 * 1024;
-/** 一个 HTML 快照允许带入的本地资源总量。 */
 const MAX_LOCAL_RESOURCE_TOTAL_BYTES = 32 * 1024 * 1024;
-/** 资源展开成 data URI 后的 HTML 硬上限,防止重复引用放大主进程字符串。 */
 const MAX_SNAPSHOT_HTML_BYTES = 64 * 1024 * 1024;
-/** 单次 HTML 快照允许处理的本地资源引用次数,防止重复 token 拖垮主进程。 */
 const MAX_LOCAL_RESOURCE_REFERENCES = 4_096;
 
 const DEFAULT_MARGIN_INCHES = 0.4;
@@ -340,7 +317,6 @@ function findTemplateSubtreeEnd(input: string, contentStart: number): number {
   return input.length;
 }
 
-/** HTML tag scanner that does not terminate on `>` inside a quoted attribute. */
 async function replaceHtmlTagsAsync(
   input: string,
   predicate: (tag: string) => boolean,
@@ -460,7 +436,6 @@ function cssEscapeEnd(value: string, start: number): number {
   return end;
 }
 
-/** Decode CSS escapes after the containing HTML attribute has been decoded. */
 function decodeCssResourceReference(value: string): string {
   let decoded = '';
   let index = 0;
@@ -647,12 +622,6 @@ function splitSrcset(value: string): string[] {
   return candidates.map((candidate) => candidate.trim()).filter(Boolean);
 }
 
-/**
- * Read the small subset of HTML attributes whose values may point at local
- * task resources.  HTML permits these values to be either quoted or
- * unquoted; keeping one parser for both forms prevents the resource policy
- * from silently dropping valid markup such as `<img src=./chart.png>`.
- */
 const HTML_ATTRIBUTE_PATTERN =
   /(\s+)([A-Za-z_:][\w:.-]*)(\s*=\s*)(?:(['"])([\s\S]*?)\4|([^\s"'=<>\x60]+))/gi;
 
@@ -792,7 +761,6 @@ async function snapshotLocalResource(
   try {
     fragment = new URL(reference.trim(), baseUrl).hash;
   } catch {
-    // resolveLocalResourcePath below returns the user-facing validation error.
   }
   const absPath = resolveLocalResourcePath(baseUrl, reference);
   if (!absPath) return undefined;
@@ -1084,12 +1052,6 @@ export function registerRenderPdfTool(
         const initialDirectorySnapshots = sourceDirectory
           ? new Map([[path.resolve(path.dirname(sourcePath!)), sourceDirectory]])
           : undefined;
-        // Capture the source's canonical relative location before reading. Keep the
-        // lexical root prefix (macOS commonly exposes /var as /private/var through
-        // realpath) so later resource boundary checks use the same root spelling.
-        // The bounded reader below verifies the source identity and root again; using
-        // this stable relative location prevents a parent-path rebind from changing
-        // the resource base between the HTML snapshot and inlining.
         const sourceSnapshotPath = sourcePath
           ? await (async () => {
               if (sourcePrepared?.authorizedOutsideWorkdir) return sourcePath;
@@ -1162,9 +1124,6 @@ export function registerRenderPdfTool(
 
         const renderInput = sourcePath
           ? {
-              // The host must consume the exact bytes already checked above.
-              // Local task resources have already been converted to data:
-              // snapshots, so the host never needs to reopen the caller's directory.
               htmlBytes: Buffer.from(wrapped.html, 'utf8'),
             }
           : { html: wrapped.html };

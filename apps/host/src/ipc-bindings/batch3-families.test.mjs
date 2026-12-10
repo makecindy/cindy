@@ -1,18 +1,3 @@
-/*
- * 测试价值
- * - 生产入口与可观察结果：通过真实 HTTP + createHostIpcProxy + createHostIpcRoute + createHostIpcBindings
- *   全链路验证阶段 4 Batch 3 新增的 4 个 IPC 族（maker-model-favorites、maker-model-settings、
- *   maker-runtime-routes、maker-usage）共 28 个通道的读写持久化、参数校验、owner-stamp 隔离、
- *   profileHold 写拒绝（含 passive 读零落盘与队列中段中止）、Codex 软重启延迟路径、广播推送与返回形状一致性（零 result_mismatch）。
- * - Bug／规则依据：docs/host/headless-runtime-plan.md 第 3 批（供应商/模型配置、收藏、会话路由与用量统计）；
- *   所有写入受 profileHold 守卫，所有 owner-scoped 写入校验显式 owner stamp，maker:subagent-model-settings:get
- *   在 profileHold 下不得改写磁盘，maker:usage:codex-reset-auto-use 必须诚实报 UNSUPPORTED_CAPABILITY。
- * - 现有覆盖缺口：ipc-route.test.mjs 仅测通用准入与桩表，未端到端覆盖这 28 个新通道的真实落盘、SQLite 查询与并发/hold 边界。
- * - 最小失败输入：CAS expected 冲突、未知 providerId/modelId、xd 价格覆写、USD 账本写 CNY 覆写、受管 org provider 改写、
- *   profileHold 期间写设置或对含脏键的 subagent-model-settings.json 做 get、过期 owner stamp 写 image-input/visibility、
- *   非法 sessionId 查 claude-session-route、非法 agentKind/UUID、codex-reset-auto-use 诚实拒答。
- * - tier：进程内联调（真实 loopback HTTP + 真实临时 userDataDir + 内存 SQLite，无外部进程、无 setTimeout）。
- */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -427,7 +412,6 @@ test('maker-model-favorites: get, apply (add/update/remove/CAS conflict), broadc
   assert.equal(updated[0].effort, 'high');
   assert.equal(h.getCounts().modelFavoritesChangedCount, 2);
 
-  // Stale CAS expected item must fail with CONFLICT / PRECONDITION_FAILED
   await assert.rejects(
     h.invoke('maker:model-favorites:apply', {
       kind: 'remove',
@@ -472,7 +456,6 @@ test('maker-runtime-routes: api-key present and claude-session-route get', { tim
   recordClaudeSessionRoute(sessionId, 'gateway');
   assert.equal(await h.invoke('maker:claude-session-route:get', sessionId), 'gateway');
 
-  // clearClaudeSessionRoutes clears recorded routes while preserving listeners.
   clearClaudeSessionRoutes();
   assert.equal(await h.invoke('maker:claude-session-route:get', sessionId), null);
   recordClaudeSessionRoute(sessionId, 'subscription');
@@ -494,9 +477,6 @@ test('maker-runtime-routes: api-key present and claude-session-route get', { tim
 });
 
 test('maker-model-settings: model-disable, image-input, price-override, visibility, order, presentation, remote-access, run-location, and mid-queue profileHold abort', { timeout: TEST_TIMEOUT_MS }, async t => {
-  // Deterministic Promise gates to pause firstCall inside withAvailabilityPolicyMutation
-  // AND prove secondCall has passed HTTP ingress and entered the mutation path before
-  // profileHold turns on.
   let holdGateCount = 0;
   let releaseFirst;
   let firstEntered;
@@ -520,7 +500,6 @@ test('maker-model-settings: model-disable, image-input, price-override, visibili
     },
   });
 
-  // 1. model-disable:set (model / provider / provider-hidden / reset)
   assert.deepEqual(await h.invoke('maker:model-disable:set', {
     kind: 'model',
     providerId: h.nonXdProvider.id,
@@ -550,7 +529,6 @@ test('maker-model-settings: model-disable, image-input, price-override, visibili
   }), { ok: true });
   assert.equal(readModelDisableOverrides().disabledProviders?.[h.nonXdProvider.id], undefined);
   assert.equal(readModelDisableOverrides().disabledModels?.[`${h.nonXdProvider.id}:${h.sampleModel.id}`], undefined);
-  // Reset restores admission only and intentionally preserves hiddenProviders display preference.
   assert.equal(readModelDisableOverrides().hiddenProviders?.[h.nonXdProvider.id], true);
   assert.deepEqual(await h.invoke('maker:model-disable:set', {
     kind: 'provider-hidden',
@@ -559,7 +537,6 @@ test('maker-model-settings: model-disable, image-input, price-override, visibili
   }), { ok: true });
   assert.equal(readModelDisableOverrides().hiddenProviders?.[h.nonXdProvider.id], undefined);
 
-  // Mid-queue profileHold abort test (deterministic, zero setTimeout)
   holdGateCount = 1;
   const firstCall = h.invoke('maker:model-disable:set', {
     kind: 'provider',
@@ -572,7 +549,6 @@ test('maker-model-settings: model-disable, image-input, price-override, visibili
     providerId: h.nonXdProvider.id,
     disabled: false,
   });
-  // Wait until secondCall has passed HTTP ingress and is genuinely queued behind firstCall.
   await secondEnteredPromise;
   h.setHeld(true);
   releaseFirst();
@@ -584,7 +560,6 @@ test('maker-model-settings: model-disable, image-input, price-override, visibili
   assert.equal(readModelDisableOverrides().disabledProviders?.[h.nonXdProvider.id], undefined);
   h.setHeld(false);
 
-  // 2. model-image-input:get & :set + owner stamp check + org refusal
   const target = { providerId: h.nonXdProvider.id, agent: h.sampleAgent, modelId: h.sampleModel.id };
   const imgInitial = await h.invoke('maker:model-image-input:get', target);
   assert.deepEqual(imgInitial, { value: null, mixed: false });
@@ -611,7 +586,6 @@ test('maker-model-settings: model-disable, image-input, price-override, visibili
   );
   assert.deepEqual(await h.invoke('maker:model-image-input:set', target, null, stamp), { value: null, mixed: false });
 
-  // 3. model-price-override:get / :set / :reset
   const emptyPrice = await h.invoke('maker:model-price-override:get', target);
   assert.equal(emptyPrice.editable, true);
   assert.equal(emptyPrice.override, null);
@@ -641,7 +615,6 @@ test('maker-model-settings: model-disable, image-input, price-override, visibili
   const priceReset = await h.invoke('maker:model-price-override:reset', target);
   assert.equal(priceReset.override, null);
 
-  // 4. model-visibility:sync (current owner accepted, stale owner ignored)
   const visKey = `${h.nonXdProvider.id}::${h.sampleModel.id}`;
   assert.equal(await h.invoke('maker:model-visibility:sync', stamp.dataOwnerId, stamp.ownerGeneration, { [visKey]: false }), undefined);
   assert.equal(getModelVisibilityMirrorSnapshot([], true)[visKey], false);
@@ -651,7 +624,6 @@ test('maker-model-settings: model-disable, image-input, price-override, visibili
   );
   assert.equal(getModelVisibilityMirrorSnapshot([], true)[visKey], false);
 
-  // 5. provider:order:set / presentation:set / remote-access:set / run-location:set
   assert.deepEqual(await h.invoke('maker:provider:order:set', {
     dataOwnerId: stamp.dataOwnerId,
     ownerGeneration: stamp.ownerGeneration,
@@ -702,7 +674,6 @@ test('maker-model-settings: model-disable, image-input, price-override, visibili
 test('maker-subagent-model-settings: passive zero-disk-write under profileHold + immediate and deferred Codex restart', { timeout: TEST_TIMEOUT_MS }, async t => {
   const h = await setupBatch3Harness(t);
 
-  // Seed a dirty file on disk with retired/orphan keys that active read() would normally prune/rewrite.
   const settingsPath = ownerScopedPath('subagent-model-settings.json');
   fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
   const dirtyPayload = JSON.stringify({
@@ -722,7 +693,6 @@ test('maker-subagent-model-settings: passive zero-disk-write under profileHold +
   );
   h.setHeld(false);
 
-  // Toggle codexSmartSubagentRouting (false -> true, differs from default) — immediate restart path
   h.setCodexRestartDeferred(false);
   const setImmediate = await h.invoke('maker:subagent-model-settings:set', {
     codexSmartSubagentRouting: true,
@@ -731,7 +701,6 @@ test('maker-subagent-model-settings: passive zero-disk-write under profileHold +
   assert.equal(setImmediate.codexRestartDeferred, false);
   assert.equal(h.codexRestartCalls.length, 1);
 
-  // Reset (true -> default false) triggers Codex spawn-config restart again — deferred path
   h.setCodexRestartDeferred(true);
   const resetDeferred = await h.invoke('maker:subagent-model-settings:reset');
   assert.equal(resetDeferred.isCustomized, false);
@@ -746,7 +715,6 @@ test('maker-usage: all 10 usage channels over real SQLite + held read-only + tru
   const h = await setupBatch3Harness(t);
   const today = localDayKey(new Date());
 
-  // Seed real SQLite usage tables.
   await h.db.insert(sessions).values({
     id: 'sess-usage-1',
     title: 'Batch 3 Usage Task',
@@ -787,7 +755,6 @@ test('maker-usage: all 10 usage channels over real SQLite + held read-only + tru
     updatedAt: Date.now(),
   });
 
-  // 1. maker:usage:today
   const claudeToday = await h.invoke('maker:usage:today', 'claude-code');
   assert.equal(claudeToday.day, today);
   const codexToday = await h.invoke('maker:usage:today', 'codex');
@@ -797,19 +764,16 @@ test('maker-usage: all 10 usage channels over real SQLite + held read-only + tru
     err => err.code === 'INVALID_PARAMS',
   );
 
-  // 2. maker:usage:account
   const claudeAcct = await h.invoke('maker:usage:account', 'claude-code');
   assert.equal(claudeAcct?.maxBudget, 100);
   const codexAcct = await h.invoke('maker:usage:account', 'codex');
   assert.equal(codexAcct, null);
 
-  // 3. maker:usage:claude-subscription & maker:usage:xai-subscription
   const claudeSub = await h.invoke('maker:usage:claude-subscription');
   assert.equal(claudeSub?.fiveHour?.utilization, 25);
   const xaiSub = await h.invoke('maker:usage:xai-subscription');
   assert.equal(xaiSub?.planLabel, 'SuperGrok');
 
-  // 4. maker:usage:codex-rate-limits (live read, then held cached read-only)
   const rateLimits = await h.invoke('maker:usage:codex-rate-limits');
   assert.equal(rateLimits.rateLimits.primary?.usedPercent, 30);
   assert.equal(h.getCodexLiveRateLimitsCalls(), 1);
@@ -819,7 +783,6 @@ test('maker-usage: all 10 usage channels over real SQLite + held read-only + tru
   assert.equal(h.getCodexLiveRateLimitsCalls(), 1, 'profileHold codex-rate-limits must not call live Codex read');
   assert.equal(heldRateLimits.rateLimits.primary?.usedPercent, 30);
 
-  // 5. maker:usage:codex-rate-limit-reset (refused while held, redeems live minted offer when released)
   const offerKey = rateLimits.resetOffer?.idempotencyKey;
   assert.ok(offerKey, 'codex-rate-limits must mint a resetOffer idempotencyKey when reset credits are available');
   await assert.rejects(
@@ -835,7 +798,6 @@ test('maker-usage: all 10 usage channels over real SQLite + held read-only + tru
     err => err.code === 'INVALID_PARAMS',
   );
 
-  // 6. maker:usage:codex-reset-auto-use (truthful UNSUPPORTED_CAPABILITY, INVALID_PARAMS, held PRECONDITION_FAILED)
   await assert.rejects(
     h.invoke('maker:usage:codex-reset-auto-use', { enabled: true }, 'acct:default'),
     err => err.code === 'UNSUPPORTED_CAPABILITY',
@@ -851,7 +813,6 @@ test('maker-usage: all 10 usage channels over real SQLite + held read-only + tru
   );
   h.setHeld(false);
 
-  // 7. maker:usage:device-rows (including null and { sinceDay: null } valid requests)
   const deviceRows = await h.invoke('maker:usage:device-rows', { sinceDay: today });
   assert.equal(deviceRows.format, 'usage-device-rows-v1');
   assert.equal(deviceRows.todayKey, today);
@@ -863,13 +824,11 @@ test('maker-usage: all 10 usage channels over real SQLite + held read-only + tru
   assert.equal(deviceRowsNullSince.format, 'usage-device-rows-v1');
   assert.equal(deviceRowsNullSince.sinceDay, null);
 
-  // 8. maker:usage:history
   const history = await h.invoke('maker:usage:history', { days: 7, includeTasks: true });
   assert.equal(history.todayKey, today);
   assert.ok(Array.isArray(history.days));
   assert.ok(history.totals.todayTokens >= 1800);
 
-  // 9. maker:usage:subscription-capacity
   const capacity = await h.invoke('maker:usage:subscription-capacity', {
     providerId: 'openai',
     sessionId: 'sess-usage-1',
@@ -931,7 +890,6 @@ test('createHostDeferredCodexRestart handles immediate restart and busy-deferred
   });
   t.after(() => deferred.service.clear());
 
-  // Idle -> immediate soft-close + finalize
   const immediate = await deferred.applyCodexSpawnConfigChangeWithRestart(async () => ({ persisted: 1 }));
   assert.equal(immediate.persisted, 1);
   assert.equal(immediate.codexRestartDeferred, false);
@@ -940,7 +898,6 @@ test('createHostDeferredCodexRestart handles immediate restart and busy-deferred
   assert.equal(finalizedCount, 1);
   assert.equal(afterFinalizeCount, 1);
 
-  // Busy -> persists immediately, defers soft-restart until session settles
   busy = true;
   const delayed = await deferred.applyCodexSpawnConfigChangeWithRestart(async () => ({ persisted: 2 }));
   assert.equal(delayed.persisted, 2);
@@ -1007,11 +964,8 @@ test('review regressions: real availabilityPolicy mid-lock profileHold, remote-a
     withAvailabilityPolicyMutation: (providerId, work) =>
       realPolicy.withAvailabilityPolicyMutation(providerId, work),
   });
-  // Register a standby share so realPolicy has cloud revocation work to do.
   await realPolicy.rememberAvailabilityShare('share-1', h.nonXdProvider.id);
 
-  // Hold the cross-process lock via a first lock holder; queue a remote-access write,
-  // then turn profileHold on BEFORE releasing the lock!
   let lockAcquired;
   let releaseLock;
   const lockAcquiredPromise = new Promise(resolve => { lockAcquired = resolve; });
@@ -1026,8 +980,6 @@ test('review regressions: real availabilityPolicy mid-lock profileHold, remote-a
     providerId: h.nonXdProvider.id,
     enabled: false,
   });
-  // Deterministic gate: wait until remote-access has cleared HTTP ingress + listProviderViews
-  // and entered realPolicy.withAvailabilityPolicyMutation.
   await remoteAccessQueuedPromise;
   h.setHeld(true);
   releaseLock();
@@ -1036,8 +988,6 @@ test('review regressions: real availabilityPolicy mid-lock profileHold, remote-a
   assert.deepEqual(revokedShares, [], 'mid-lock profileHold must abort BEFORE revoking cloud shares');
   h.setHeld(false);
 
-  // remoteDeviceId on maker:model-disable:set must consistently return UNSUPPORTED_CAPABILITY
-  // for BOTH true and false when remote catalog lookup is not wired on Host.
   for (const input of [
     { kind: 'provider', providerId: h.nonXdProvider.id, disabled: true, remoteDeviceId: 'peer-mac' },
     { kind: 'provider', providerId: h.nonXdProvider.id, disabled: false, remoteDeviceId: 'peer-mac' },
@@ -1050,7 +1000,6 @@ test('review regressions: real availabilityPolicy mid-lock profileHold, remote-a
     );
   }
 
-  // applyHostModelFavorite mid-queue profileHold check: second queued mutation aborts before write.
   const favAgent = h.sampleAgent === 'claude-code' ? 'cc' : h.sampleAgent;
   let holdFav = false;
   const favAssertWritable = () => {
@@ -1105,8 +1054,6 @@ test('review regressions: custom provider presentation rename survives post-comm
   const stamp = h.ownerStamp();
   const beforeBroadcasts = h.getCounts().providerChangedCount;
 
-  // Even when post-commit refreshCustomProviders rejects, the committed rename must succeed
-  // and still emit PROVIDER_CHANGED.
   assert.equal(await h.invoke('maker:provider:presentation:set', {
     providerId: customProviderId,
     action: 'rename',
@@ -1147,7 +1094,6 @@ test('review regressions: concurrent subagent-model-settings set + reset seriali
   const resetRes = await resetCall;
   assert.equal(setRes.codexSmartSubagentRouting, true);
   assert.equal(resetRes.codexSmartSubagentRouting, false);
-  // Because reset ran AFTER set persisted, BOTH saw a spawn-config change and ran Codex restart.
   assert.equal(h.codexRestartCalls.length, 2);
   h.assertNoResultMismatch();
 });
@@ -1191,7 +1137,6 @@ test('review regressions: createHostDeferredCodexRestart aborts on stale owner (
     onAfterFinalize: () => { afterFinalizeCount += 1; },
   });
 
-  // 1. Owner becomes stale during prepareCodexMcp -> guard released, finalize & onAfterFinalize skipped.
   const d1 = makeDeferred();
   t.after(() => d1.service.clear());
   let mcpEntered;
@@ -1209,9 +1154,6 @@ test('review regressions: createHostDeferredCodexRestart aborts on stale owner (
   assert.equal(afterFinalizeCount, 0, 'stale owner must never call onAfterFinalize()');
   assert.equal(releasedCount, 1, 'stale owner must release held guard');
 
-  // 2. prepareCodexMcp throws inside finalize after persist -> guard is released (not leaked),
-  // persisted result returns cleanly (codexRestartDeferred: false), and a subsequent change
-  // succeeds once prepareCodexMcp recovers.
   current = true;
   failMcp = true;
   const d2 = makeDeferred();
@@ -1296,27 +1238,23 @@ test('PR #15677 regressions: usage history honors peer device scopes, caches rea
     },
   });
 
-  // 1. device: 'all' merges local ($2.5) + peer-mac ($7.5) = $10.0 and lists both devices.
   const allFirst = await svc.readUsageHistory({ days: 30, modelDays: 30, device: 'all' });
   assert.equal(allFirst.stale, false);
   assert.equal(allFirst.totals.today.amount, 10);
   assert.equal(allFirst.devices?.length, 2);
   assert.equal(spendReads, 1);
 
-  // 2. Repeated read within MEMORY_FRESH_MS reuses cache without re-scanning SQLite.
   const allCached = await svc.readUsageHistory({ days: 30, modelDays: 30, device: 'all' });
   assert.equal(allCached.stale, false);
   assert.equal(allCached.totals.today.amount, 10);
   assert.equal(spendReads, 1, 'cached read must not re-scan SQLite');
 
-  // 3. device: 'peer-mac' returns ONLY peer rows ($7.5), never local ($2.5); unknown peer returns $0.
   const peerOnly = await svc.readUsageHistory({ days: 30, modelDays: 30, device: 'peer-mac' });
   assert.equal(peerOnly.stale, false);
   assert.equal(peerOnly.totals.today.amount, 7.5);
   const unknownPeer = await svc.readUsageHistory({ days: 30, modelDays: 30, device: 'unknown-peer' });
   assert.equal(unknownPeer.totals.today.amount, 0);
 
-  // 4. forceRefresh error returns stale: true (never stale: false empty zeros).
   failReads = true;
   const errored = await svc.readUsageHistory({ days: 30, modelDays: 30, device: 'local', forceRefresh: true });
   assert.equal(errored.stale, true, 'failed read must return stale: true so client retries');
@@ -1375,10 +1313,8 @@ test('PR #15677 regressions: clearDeferredRestart wakes both pre-prepare and lat
   });
   t.after(() => deferred.service.clear());
 
-  // Schedule a pending deferred restart before prepare() closes 'pre-prepare-codex'.
   deferred.service.schedule('earlier-change');
   await deferred.applyCodexSpawnConfigChangeWithRestart(async () => {
-    // Simulate a second Codex session appearing while persist() is awaiting.
     activeSessions.push({ id: 'late-codex-session', agentKind: 'codex' });
     return { saved: true };
   });

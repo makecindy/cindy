@@ -1,24 +1,3 @@
-/**
- * RsbWebviewBackend — controls the RSB sidebar's embedded `<webview>` tabs.
- *
- * Implements `BrowserBackend.call` by routing each MCP `browser` action to
- * either:
- *   - Electron native API on the guest `WebContents` (navigate / screenshot /
- *     pdf / console)
- *   - a bounded CDP session on the guest `WebContents` (snapshot / act)
- *   - the renderer's RSB store via the request/response bridge (open /
- *     focus / close)
- *   - the `TabRegistry` for status / tabs / profiles / doctor
- *
- * Actions outside the sidebar browser's current capability set respond with
- * `BROWSER_RUNTIME_ACTION_FAILED` + a clear explanation, so the MCP layer still
- * surfaces a structured error.
- *
- * Why this lives in main: the `WebContents` handles + CDP debugger access are
- * main-only; the backend has no business in the renderer. The renderer owns
- * the store / pool / `<webview>` DOM and gets driven via the bridge.
- */
-
 import type {
   BrowserActRequest,
   BrowserControlRequest,
@@ -27,6 +6,10 @@ import type {
 import { isPublicHttpResourceUrl, RecipeBrowserSessions } from '@cindy/browser-control-runtime';
 import type { WebContents } from 'electron';
 
+import {
+  sanitizeLogicalBrowserTab,
+  type RsbBrowserLogicalTab,
+} from '../../../shared/rsbBrowserBridge.js';
 import type { TabRegistry } from '../../rsb-browser-bridge/registry.js';
 import { dispatchTabOp } from '../../rsb-browser-bridge/renderer-bridge.js';
 import type { RendererBridgeOptions } from '../../rsb-browser-bridge/renderer-bridge.js';
@@ -56,54 +39,18 @@ interface BrowserActivity {
 
 export interface RsbWebviewBackendOptions {
   registry: TabRegistry;
-  /**
-   * Fallback session-id resolver for paths that DON'T originate from an MCP
-   * tool call (Settings UI status probe, dev diagnostics). MCP-driven actions
-   * carry the authoritative session in `req.__mcpSessionId` injected by the
-   * @cindy/mcps provider wrap; the backend prefers that and only falls back to
-   * this resolver when the field is absent.
-   *
-   * Why this distinction matters: the previous design used UI-focus inference
-   * as the only source of truth, which caused cross-session bugs (user submits
-   * a prompt in session A, immediately switches to B, agent still runs in A
-   * but the backend reads "UI focus = B" → tab ends up in B's bucket and B's
-   * sidebar pops open). Returning null from this resolver is fine — tab-scoped
-   * actions will fail with a clear "no active session" message in that case.
-   */
   getActiveSessionId: () => string | null;
-  /** Bridge config — same shape `registerTabOpResultHandler` uses. */
   bridge: RendererBridgeOptions;
   logger: BackendLogger;
   artifactRoot?: () => string;
-  /**
-   * Download-start grace override for deterministic tests. Production keeps
-   * RsbWebviewArtifacts' bounded two-second default.
-   */
   artifactDownloadGraceMs?: number;
-  /** Maximum time a backend switch waits for owned cleanup + in-flight calls. */
   disposeGraceMs?: number;
   resolveUploadRoots?: (sessionId: string) => Promise<string[]>;
-  /**
-   * Timing overrides for the detached-window tab re-registration wait (tests
-   * only — production uses the defaults below).
-   */
   reattachWait?: { totalMs: number; pollMs: number };
-  /** Maximum time to wait for `capturePage()` before failing and releasing the tab pin. */
   captureTimeoutMs?: number;
-  /** Maximum time to wait for `printToPDF()` before failing and releasing the tab pin. */
   pdfTimeoutMs?: number;
 }
 
-/**
- * How long a direct WebContents action (navigate / screenshot / pdf / console
- * / act) waits for the renderer to re-register the target tab after
- * `ensureHost` pulled the detached sidebar window back up. Reopening the
- * window is not enough by itself: the fresh renderer must hydrate the session
- * bucket, mount the active tab's `<webview>`, wait for dom-ready and report
- * (sessionId, tabId, webContentsId) to main before the registry can resolve
- * the tab again — that chain takes network-bound time, hence a bounded poll
- * rather than a single re-check.
- */
 const TAB_REATTACH_TOTAL_MS = 5000;
 const TAB_REATTACH_POLL_MS = 250;
 const DEFAULT_NAVIGATION_TIMEOUT_MS = 60_000;
@@ -113,11 +60,6 @@ const DEFAULT_DISPOSE_GRACE_MS = 1_500;
 const RESTARTING_MESSAGE =
   'embedded browser control is restarting; retry shortly. If this persists, open Settings > Automation and choose one-click recovery';
 
-/**
- * Standard error payload for an action we can't service. Keeps the shape
- * aligned with the vendored runtime's `BROWSER_RUNTIME_ACTION_FAILED` code so
- * existing MCP error handling works unchanged.
- */
 function actionFailed(
   action: BrowserControlRequest['action'],
   message: string,
@@ -138,23 +80,16 @@ function actionOk<T>(
   return { ok: true, action, status: 200, data };
 }
 
-/**
- * Try to read a tab's current URL / title from its guest WebContents. Either
- * may throw on a webview that hasn't fully attached yet — callers fall back
- * to empty strings.
- */
 function safeTabMeta(wc: WebContents): { url: string; title: string } {
   let url = '';
   let title = '';
   try {
     url = wc.getURL?.() ?? '';
   } catch {
-    /* not attached */
   }
   try {
     title = wc.getTitle?.() ?? '';
   } catch {
-    /* not attached */
   }
   return { url, title };
 }
@@ -182,7 +117,6 @@ async function loadUrlWithTimeout(
     try {
       wc.stop();
     } catch {
-      // The guest may already be gone.
     }
   };
   let rejectAbort: ((err: Error) => void) | undefined;
@@ -238,11 +172,6 @@ export class RsbWebviewBackend implements BrowserBackend {
     this.network = new RsbWebviewNetwork(opts.logger);
   }
 
-  /**
-   * Read the agent session id from an MCP-injected request, or fall back to
-   * the UI-focus resolver. Always prefer the explicit field — that's the
-   * agent's owning session, not the user's current focus.
-   */
   private resolveSessionId(req: BackendRequest): string | null {
     const fromReq = (req as { __mcpSessionId?: unknown }).__mcpSessionId;
     if (typeof fromReq === 'string' && fromReq !== '') return fromReq;
@@ -299,17 +228,11 @@ export class RsbWebviewBackend implements BrowserBackend {
     return this.disposePromise;
   }
 
-  /** An open-tab reply can precede the guest's dom-ready/registry report. Keep
-   * that observation in the drain boundary rather than freezing in this gap. */
   canReleaseClient(): boolean {
     return !this.disposing && this.activeCalls.size === 0 && this.backgroundCalls.size === 0;
   }
 
   private async performDispose(): Promise<void> {
-    // Switching backends never closes the user's tabs. Only listeners,
-    // captures and debugger attachments owned by this backend are released.
-    // Clean them first so bounded dialog/network/download waits are nudged to
-    // settle; helper instances are terminal and refuse to re-observe after it.
     const shutdown = (async () => {
       const cleanup = await Promise.allSettled([
         Promise.resolve().then(() => this.automation.dispose()),
@@ -348,9 +271,6 @@ export class RsbWebviewBackend implements BrowserBackend {
     }
   }
 
-  // ── dispatch ──────────────────────────────────────────────────────────────
-
-  /** Health handshake across main → preload → renderer. */
   async probeControl(options: { ensureHost?: boolean } = {}): Promise<void> {
     this.assertActive();
     const result = await dispatchTabOp(
@@ -380,7 +300,6 @@ export class RsbWebviewBackend implements BrowserBackend {
         return this.withTabPin(request.targetId, async () => {
           if (command.method !== 'Cindy.begin') return actionOk(request.action,
             await this.recipeSessions.call(scope, command.sessionId ?? '', command.method, command.params));
-          // The existing monitor owns the attachment and releases it with the guest.
           await this.network.observe(resolved.wc);
           const debuggerTransport = resolved.wc.debugger;
           const sessionId = this.recipeSessions.begin(scope, {
@@ -418,7 +337,6 @@ export class RsbWebviewBackend implements BrowserBackend {
             'BROWSER_RUNTIME_INVALID_REQUEST',
           );
         }
-        // Webview lifecycle is owned by the RSB itself — these are no-ops.
         return actionOk(request.action, { ready: true });
       case 'profiles':
         return this.handleProfiles(request);
@@ -458,8 +376,6 @@ export class RsbWebviewBackend implements BrowserBackend {
     }
   }
 
-  // ── individual action handlers ────────────────────────────────────────────
-
   private handleStatus(req: BackendRequest): BrowserControlResult {
     const sessionId = this.resolveSessionId(req);
     return actionOk(req.action, {
@@ -486,10 +402,6 @@ export class RsbWebviewBackend implements BrowserBackend {
   }
 
   private handleProfiles(req: BackendRequest): BrowserControlResult {
-    // RSB has exactly one profile (the BROWSER_PARTITION); login state lives
-    // in cookies inside that partition. We surface it as a single entry to
-    // match the external Chrome backend's shape — the MCP layer expects a
-    // `profiles` array.
     return actionOk(req.action, {
       profiles: [
         {
@@ -502,13 +414,198 @@ export class RsbWebviewBackend implements BrowserBackend {
     });
   }
 
-  private handleTabs(req: BackendRequest): BrowserControlResult {
+  private sanitizeListedTabs(
+    tabs: unknown,
+    allowedTabIds?: ReadonlySet<string>,
+  ): RsbBrowserLogicalTab[] | null {
+    if (!Array.isArray(tabs)) return null;
+    const seen = new Set<string>();
+    const out: RsbBrowserLogicalTab[] = [];
+    for (const item of tabs) {
+      if (!item || typeof item !== 'object') continue;
+      const tabId = (item as { tabId?: unknown }).tabId;
+      if (typeof tabId !== 'string' || tabId === '' || seen.has(tabId)) continue;
+      if (allowedTabIds && !allowedTabIds.has(tabId)) continue;
+      seen.add(tabId);
+      out.push(sanitizeLogicalBrowserTab(tabId, item));
+    }
+    return out;
+  }
+
+  private async handleTabs(req: BackendRequest): Promise<BrowserControlResult> {
     const sessionId = this.resolveSessionId(req);
     if (!sessionId) {
       return actionFailed(req.action, 'no active RSB session');
     }
+    const listOp = { op: 'list' as const, sessionId };
+    const queriedHost = this.opts.bridge.getHostWebContents(listOp);
+    const queriedHostId =
+      queriedHost && !queriedHost.isDestroyed?.() ? queriedHost.id : null;
+
+    const additionalHostsById = new Map<
+      number,
+      { webContents: WebContents; tabIdSet: Set<string> }
+    >();
+    const rawAdditionalHosts =
+      this.opts.bridge.getAdditionalListHostsForSession?.(sessionId) ?? [];
+    for (const entry of rawAdditionalHosts) {
+      const wc = entry?.webContents;
+      if (!wc || wc.isDestroyed?.()) continue;
+      if (queriedHostId !== null && wc.id === queriedHostId) continue;
+      const existing = additionalHostsById.get(wc.id);
+      if (existing) {
+        for (const tabId of entry.tabIds) existing.tabIdSet.add(tabId);
+      } else {
+        additionalHostsById.set(wc.id, {
+          webContents: wc,
+          tabIdSet: new Set(entry.tabIds),
+        });
+      }
+    }
+    const additionalHosts = [...additionalHostsById.values()].filter(
+      (entry) => entry.tabIdSet.size > 0,
+    );
+
+    const primaryPromise = dispatchTabOp(
+      listOp,
+      this.opts.bridge,
+      () => this.assertActive(),
+      { ensureHost: false },
+    ).then(
+      (listed) => ({ ok: true as const, listed }),
+      (err: unknown) => ({ ok: false as const, err }),
+    );
+
+    const additionalPromises = additionalHosts.map((host) =>
+      dispatchTabOp(
+        listOp,
+        this.opts.bridge,
+        () => this.assertActive(),
+        { ensureHost: false, targetWebContents: host.webContents },
+      ).then(
+        (listed) => ({ ok: true as const, host, listed }),
+        (err: unknown) => ({ ok: false as const, host, err }),
+      ),
+    );
+
+    const [primaryOutcome, ...additionalOutcomes] = await Promise.all([
+      primaryPromise,
+      ...additionalPromises,
+    ]);
+    this.assertActive();
+
+    let logicalTabs: RsbBrowserLogicalTab[] | null = null;
+    if (primaryOutcome.ok) {
+      if (primaryOutcome.listed?.ok) {
+        logicalTabs = this.sanitizeListedTabs(primaryOutcome.listed.tabs);
+      }
+    } else {
+      this.opts.logger.warn(
+        'rsb-webview logical tab list unavailable; falling back to TabRegistry',
+        { sessionId, err: primaryOutcome.err },
+      );
+    }
+
+    const popoutLogicalTabs: RsbBrowserLogicalTab[] = [];
+    const seenPopoutTabIds = new Set<string>();
+    const succeededPopoutHosts = new Map<number, Set<string>>();
+    for (const outcome of additionalOutcomes) {
+      if (!outcome.ok) {
+        this.opts.logger.warn(
+          'rsb-webview popped-out logical tab list unavailable; continuing with remaining hosts',
+          { sessionId, hostId: outcome.host.webContents.id, err: outcome.err },
+        );
+        continue;
+      }
+      if (!outcome.listed?.ok) continue;
+      const sanitized = this.sanitizeListedTabs(
+        outcome.listed.tabs,
+        outcome.host.tabIdSet,
+      );
+      if (sanitized === null) continue;
+      succeededPopoutHosts.set(outcome.host.webContents.id, outcome.host.tabIdSet);
+      for (const tab of sanitized) {
+        if (seenPopoutTabIds.has(tab.tabId)) continue;
+        seenPopoutTabIds.add(tab.tabId);
+        popoutLogicalTabs.push(tab);
+      }
+    }
+
     const records = this.opts.registry.listBySession(sessionId);
+    if (logicalTabs !== null) {
+      const mergedLogicalTabs = [...logicalTabs];
+      const logicalIndexById = new Map<string, number>();
+      for (let i = 0; i < mergedLogicalTabs.length; i += 1) {
+        logicalIndexById.set(mergedLogicalTabs[i].tabId, i);
+      }
+      for (const popoutTab of popoutLogicalTabs) {
+        const existingIdx = logicalIndexById.get(popoutTab.tabId);
+        if (existingIdx !== undefined) {
+          mergedLogicalTabs[existingIdx] = popoutTab;
+        } else {
+          logicalIndexById.set(popoutTab.tabId, mergedLogicalTabs.length);
+          mergedLogicalTabs.push(popoutTab);
+        }
+      }
+
+      const registryByTabId = new Map(records.map((record) => [record.tabId, record]));
+      const logicalTabIds = new Set<string>();
+      const tabs = mergedLogicalTabs.map((logicalTab) => {
+        logicalTabIds.add(logicalTab.tabId);
+        const record = registryByTabId.get(logicalTab.tabId);
+        const wc = record ? this.opts.registry.getWebContentsByTabId(record.tabId) : null;
+        const liveMeta = wc ? safeTabMeta(wc) : null;
+        const url = liveMeta?.url || logicalTab.url;
+        const title = liveMeta
+          ? liveMeta.title || (!liveMeta.url || liveMeta.url === logicalTab.url ? logicalTab.title : '')
+          : logicalTab.title;
+        return {
+          targetId: logicalTab.tabId,
+          suggestedTargetId: logicalTab.tabId,
+          tabId: logicalTab.tabId,
+          url,
+          title,
+          pinned: this.opts.registry.isPinned(logicalTab.tabId),
+        };
+      });
+      if (queriedHostId !== null) {
+        for (const record of records) {
+          if (logicalTabIds.has(record.tabId)) continue;
+          const wc = this.opts.registry.getWebContentsByTabId(record.tabId);
+          if (!wc) continue;
+          const ownerWc = (
+            wc as unknown as {
+              hostWebContents?: WebContents & { isDestroyed?: () => boolean };
+            }
+          ).hostWebContents;
+          if (
+            !ownerWc
+            || (typeof ownerWc.isDestroyed === 'function' && ownerWc.isDestroyed())
+            || ownerWc.id === queriedHostId
+          ) {
+            continue;
+          }
+          const queriedPopoutTabs = succeededPopoutHosts.get(ownerWc.id);
+          if (queriedPopoutTabs?.has(record.tabId)) {
+            continue;
+          }
+          const meta = safeTabMeta(wc);
+          tabs.push({
+            targetId: record.tabId,
+            suggestedTargetId: record.tabId,
+            tabId: record.tabId,
+            url: meta.url,
+            title: meta.title,
+            pinned: this.opts.registry.isPinned(record.tabId),
+          });
+        }
+      }
+      return actionOk(req.action, { tabs });
+    }
+
+    const seenFallbackIds = new Set<string>();
     const tabs = records.map((record) => {
+      seenFallbackIds.add(record.tabId);
       const wc = this.opts.registry.getWebContentsByTabId(record.tabId);
       const meta = wc ? safeTabMeta(wc) : { url: '', title: '' };
       return {
@@ -520,6 +617,18 @@ export class RsbWebviewBackend implements BrowserBackend {
         pinned: this.opts.registry.isPinned(record.tabId),
       };
     });
+    for (const popoutTab of popoutLogicalTabs) {
+      if (seenFallbackIds.has(popoutTab.tabId)) continue;
+      seenFallbackIds.add(popoutTab.tabId);
+      tabs.push({
+        targetId: popoutTab.tabId,
+        suggestedTargetId: popoutTab.tabId,
+        tabId: popoutTab.tabId,
+        url: popoutTab.url,
+        title: popoutTab.title,
+        pinned: this.opts.registry.isPinned(popoutTab.tabId),
+      });
+    }
     return actionOk(req.action, { tabs });
   }
 
@@ -626,10 +735,6 @@ export class RsbWebviewBackend implements BrowserBackend {
     const tabId = await this.resolveDirectActionTarget(req);
     if (!tabId) return actionFailed(req.action, 'targetId required');
     if (req.fullPage) {
-      // The RSB webview backend captures the guest WebContents viewport only;
-      // full-page capture is not implemented here. Reject explicitly instead of
-      // silently returning a viewport crop (matches the vendored runtime's
-      // "explicitly reject unsupported params" contract).
       return actionFailed(
         req.action,
         'fullPage is not supported by the RSB webview backend (captures the visible viewport only)',
@@ -652,15 +757,11 @@ export class RsbWebviewBackend implements BrowserBackend {
         },
       );
       this.assertActive();
-      // Honor `type` instead of always encoding PNG: JPEG via toJPEG(85),
-      // matching the CDP path's default quality. MIME/bytes follow the buffer.
       const type = req.type === 'jpeg' ? 'jpeg' : 'png';
       const buffer = type === 'jpeg' ? image.toJPEG(85) : image.toPNG();
       return actionOk(req.action, {
         tabId,
         mimeType: type === 'jpeg' ? 'image/jpeg' : 'image/png',
-        // Base64-encoded image — same shape the vendored runtime returns for
-        // `screenshot` so MCP callers don't need to know which backend ran.
         data: buffer.toString('base64'),
         bytes: buffer.length,
       });
@@ -912,11 +1013,6 @@ export class RsbWebviewBackend implements BrowserBackend {
   }
 
   private async handleConsole(req: BackendRequest): Promise<BackendResult> {
-    // Console capture via CDP. Attach is idempotent — Electron throws if
-    // already attached and we ignore that path (e.g. previous DevTools open).
-    // Phase 3 returns a one-shot capture of pending console events buffered
-    // since the previous `console` call on this webContents. Phase 4 may
-    // upgrade to a streaming subscription.
     const tabId = await this.resolveDirectActionTarget(req);
     if (!tabId) return actionFailed(req.action, 'targetId required');
     const resolved = await this.resolveTabForDirectAction(req, tabId);
@@ -1060,8 +1156,6 @@ export class RsbWebviewBackend implements BrowserBackend {
     });
   }
 
-  // ── helpers ───────────────────────────────────────────────────────────────
-
   private recordActivity(req: BackendRequest, ok: boolean): void {
     const directTarget = (req as { targetId?: unknown }).targetId;
     const nestedTarget = (req as { request?: { targetId?: unknown } }).request?.targetId;
@@ -1090,8 +1184,6 @@ export class RsbWebviewBackend implements BrowserBackend {
       await this.dialogs.observe(wc);
       return this.dialogs.watchOpening(wc);
     } catch (err) {
-      // Dialog capture enriches an action but should not make the action fail
-      // when another debugger client owns the guest or Page.enable is refused.
       this.opts.logger.warn('RSB page dialog observation unavailable', { tabId, err });
       return undefined;
     }
@@ -1102,8 +1194,6 @@ export class RsbWebviewBackend implements BrowserBackend {
     try {
       await this.network.observe(wc);
     } catch (err) {
-      // Network capture enriches normal browsing actions but must not prevent
-      // the underlying page action when DevTools owns the debugger.
       this.opts.logger.warn('RSB network observation unavailable', { tabId, err });
     }
   }
@@ -1119,11 +1209,6 @@ export class RsbWebviewBackend implements BrowserBackend {
     }
   }
 
-  /**
-   * Arm Network.enable as soon as the renderer reports a newly-created tab.
-   * `open` starts navigation in the renderer, so waiting until a later
-   * `requests` call would lose the document's initial requests.
-   */
   private async observeOpenedTab(tabId: string): Promise<void> {
     try {
       const deadline = Date.now() + 2_000;
@@ -1158,28 +1243,6 @@ export class RsbWebviewBackend implements BrowserBackend {
     );
   }
 
-  /**
-   * Per-action automation pin. Wraps an action body so the targeted tab is
-   * pinned (LRU eviction skips it, see browserWebviewPool.evictLRU + the
-   * pinChangeListener that mirrors pin state into the renderer pool) for the
-   * duration of the action — and unpinned the moment the action finishes,
-   * success or failure.
-   *
-   * Lifecycle policy (user's call):
-   *   - Inside an action → pinned: user can't accidentally close the tab via
-   *     LRU pressure, agent's in-flight wc operation can rely on it being
-   *     alive.
-   *   - Between actions → unpinned: tab follows normal LRU + manual close
-   *     rules. If the user takes their own action (close, or causing LRU
-   *     pressure from a different tab) between agent actions, the tab is
-   *     subject to that — the next agent action surfaces a clear
-   *     "tab not found / destroyed" error rather than holding the tab alive
-   *     forever.
-   *
-   * Concurrency: each action owns a token-scoped registry lease. Concurrent
-   * calls and replacement backend generations can release only their own
-   * token, so a late finally cannot unpin another live operation.
-   */
   private async withTabPin<T>(
     tabId: string,
     body: (retainTabPin: () => (() => void)) => Promise<T>,
@@ -1217,45 +1280,15 @@ export class RsbWebviewBackend implements BrowserBackend {
     for (const release of [...this.pinLeases]) release();
   }
 
-  /**
-   * All tab-scoped actions take `targetId` (mapped 1:1 to RSB tabId).
-   *
-   * Compatibility fallback: vendored runtime auto-resolves missing targetId
-   * to the active tab (recipe authors lean on this — first navigate step
-   * commonly omits targetId). We mirror that by falling back to the active
-   * session's most-recently-reported tab.
-   *
-   * Returns `null` only when there's neither an explicit targetId nor an
-   * inferable active tab — caller still produces the "targetId required"
-   * error in that genuinely-ambiguous case.
-   */
   private extractTargetId(req: BackendRequest): string | null {
     const v = (req as { targetId?: unknown }).targetId;
     if (typeof v === 'string' && v !== '') return v;
     const sessionId = this.resolveSessionId(req);
     if (!sessionId) return null;
     const records = this.opts.registry.listBySession(sessionId);
-    // Last reported wins — RsbBrowserBridge replaces a tab's record on every
-    // report, so iteration order reflects most-recently-reported approximately.
-    // No formal "active tab" signal flows to main today; this heuristic matches
-    // how the vendored runtime picks its default and is good enough for the
-    // recipe path (first action establishes a working tab, later actions in
-    // the recipe re-use that same targetId via interpolation).
     return records[records.length - 1]?.tabId ?? null;
   }
 
-  /**
-   * Target-id resolution for direct actions, detached-window aware.
-   *
-   * `extractTargetId` falls back to "most-recently-reported tab in the
-   * registry" for targetless requests — but when the detached sidebar window
-   * is closed the registry was pruned with it, so that fallback sees nothing
-   * and the action would die on 'targetId required' before the re-attach
-   * path ever runs. In that case dispatch a targetless 'ensure' op: the
-   * renderer hydrates the request session, picks its active (or last)
-   * web-browser tab from the persisted bucket, materializes it and acks with
-   * the tabId — which we adopt as the target.
-   */
   private async resolveDirectActionTarget(req: BackendRequest): Promise<string | null> {
     const explicit = this.extractTargetId(req);
     if (explicit) return explicit;
@@ -1279,29 +1312,6 @@ export class RsbWebviewBackend implements BrowserBackend {
     return null;
   }
 
-  /**
-   * Resolve a tab for a direct WebContents action (navigate / screenshot /
-   * pdf / console / act), detached-window aware. Mirrors the ensure/wait
-   * path `dispatchTabOp` already runs for open / focus / close:
-   *
-   *   1. `ensureHost` first — when the user prefers detached mode but has the
-   *      sidebar window closed, its `<webview>` guests were destroyed and the
-   *      TabRegistry pruned their records; without reopening the host there is
-   *      no renderer that could ever re-register the tab. No-op when embedded
-   *      or the window is already up.
-   *   2. Resolve; on miss — and ONLY in detached mode — dispatch an 'ensure'
-   *      tab-op so the renderer hydrates the request session and eagerly
-   *      re-materializes this tab's webview (report → registry), then
-   *      re-resolve with a bounded poll (`TAB_REATTACH_*`) as safety net.
-   *
-   * The poll is gated on `bridge.isDetached`: embedded mode's host is the
-   * always-alive main window, so a resolve miss there is genuinely stale
-   * (user closed the tab / cross-session access) and must fail fast — in
-   * production `ensureHost` is always wired (a no-op when embedded), so its
-   * presence alone can't justify waiting. In detached mode a genuinely stale
-   * tabId does pay the poll timeout before surfacing the same clear error —
-   * an accepted trade: automation favors eventual success over fast failure.
-   */
   private async resolveTabForDirectAction(
     req: BackendRequest,
     tabId: string,
@@ -1332,13 +1342,6 @@ export class RsbWebviewBackend implements BrowserBackend {
     }
     let resolved = this.resolveTabInActiveSession(req, tabId);
     if (resolved.ok || !ensureHost || !this.opts.bridge.isDetached?.()) return resolved;
-    // Renderer-driven recovery. Passive polling alone is NOT enough: the
-    // reopened sidebar window only hydrates the main window's context session,
-    // so a cross-session agent tab would never re-register on its own. Ask
-    // the renderer to hydrate the REQUEST session and re-materialize this
-    // tab's webview ('ensure' op — report lands before the ack). A renderer
-    // `ok:false` means the tab is truly gone from the bucket — fail fast with
-    // the original clear error instead of burning the poll timeout.
     const sessionId = this.resolveSessionId(req);
     if (sessionId) {
       try {
@@ -1350,8 +1353,6 @@ export class RsbWebviewBackend implements BrowserBackend {
         this.assertActive();
         if (!ensured.ok) return resolved;
       } catch (err) {
-        // Dispatch timeout / host teardown — the renderer may still be
-        // spawning; fall through to the bounded poll below.
         this.opts.logger.warn('ensure tab-op failed before direct action', {
           action: req.action,
           err,
@@ -1374,17 +1375,6 @@ export class RsbWebviewBackend implements BrowserBackend {
     return resolved;
   }
 
-  /**
-   * Cross-session guard. Any tab-scoped wc action (navigate / screenshot /
-   * pdf / console / act) must verify the tabId belongs to the currently-
-   * active RSB session. Otherwise an agent holding a stale tabId from the
-   * previous session could keep operating its tabs after the user switched
-   * away — TabRegistry survives session switches by design (tabs are persisted
-   * per-session in the renderer's DB).
-   *
-   * Returns the live WebContents if the tab is in scope, an `actionFailed`
-   * payload otherwise. Callers branch on the discriminator.
-   */
   private resolveTabInActiveSession(
     req: BackendRequest,
     tabId: string,
@@ -1416,14 +1406,6 @@ export class RsbWebviewBackend implements BrowserBackend {
     return { ok: true, wc };
   }
 }
-
-// ── console capture infrastructure ─────────────────────────────────────────
-//
-// One ring buffer per webContents. Capped to 200 messages so a chatty page
-// doesn't keep memory growing between `console` calls. Buffer survives until
-// the webContents is destroyed (registry's destroyed listener won't fire here
-// because the buffer is keyed off the wc object itself — the WeakMap holds a
-// weak reference and is GC'd along with the wc).
 
 interface ConsoleMessage {
   level: number;
@@ -1462,11 +1444,6 @@ function ensureConsoleBuffer(
   if (buf) return buf;
   buf = new ConsoleRingBuffer();
   consoleBuffers.set(wc, buf);
-  // `console-message` fires for every guest console.* call. Defensive: a
-  // malformed event shouldn't poison the buffer.
-  // Electron < 36: signature is (event, level, message, line, sourceId).
-  // Electron 36+: signature is (event, { level, message, lineNumber, sourceId }).
-  // Probe at runtime — handle both.
   const handler = (...args: unknown[]) => {
     try {
       const ts = Date.now();
@@ -1482,7 +1459,6 @@ function ensureConsoleBuffer(
           ts,
         });
       } else {
-        // Legacy 5-arg signature.
         buf.push({
           level: typeof args[1] === 'number' ? (args[1] as number) : 0,
           source: 'guest',
@@ -1496,8 +1472,6 @@ function ensureConsoleBuffer(
       logger.warn('console-message handler threw', err);
     }
   };
-  // Cast: Electron typings differ across versions, and we deliberately want
-  // both shapes.
   (wc as unknown as { on: (event: string, fn: (...args: unknown[]) => void) => void }).on(
     'console-message',
     handler,

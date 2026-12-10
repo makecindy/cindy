@@ -1,21 +1,3 @@
-/**
- * useCrossAgentMigrationDialog
- *
- * 弹窗 + 状态机 + 进度订阅 + Promise 等待。
- *
- * 使用方式：
- *   const dialog = useCrossAgentMigrationDialog();
- *   await dialog.runMigrationFlow(items); // resolve 时弹窗已关闭（用户取消 / 完成 / 全失败）
- *   <CrossAgentConvertDialog {...dialog} />
- *
- * 状态机：
- *   'closed' → show(items) → 'asking'
- *     ↓ user 不要              ↓ user 转换
- *   'closed'(已 resolve)      'running' → 完成 → 'closed'(已 resolve)
- *
- * running 期间 onOpenChange(false) 被忽略；ESC / 点遮罩失效（在 dialog 组件层处理）。
- */
-
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -38,10 +20,6 @@ export interface CrossAgentMigrationDialogState {
 }
 
 export interface UseCrossAgentMigrationDialogResult extends CrossAgentMigrationDialogState {
-  /**
-   * 启动一次"询问 + 转换"流程。返回 Promise，弹窗关闭（用户决定 + 可能完成转换）后 resolve。
-   * 若 items 为空 → 立即 resolve，不弹窗。
-   */
   runMigrationFlow: (items: CrossAgentMigrationItem[]) => Promise<void>;
 }
 
@@ -52,7 +30,6 @@ export function useCrossAgentMigrationDialog(): UseCrossAgentMigrationDialogResu
   const [items, setItems] = useState<CrossAgentMigrationItem[]>([]);
   const [stepMap, setStepMap] = useState<Record<string, { status: CrossAgentStepStatus; detail?: string }>>({});
 
-  // resolver 给 runMigrationFlow 的 Promise 用 —— 在弹窗最终关闭时调用
   const resolverRef = useRef<(() => void) | null>(null);
   const finishFlow = useCallback(() => {
     setOpen(false);
@@ -63,7 +40,6 @@ export function useCrossAgentMigrationDialog(): UseCrossAgentMigrationDialogResu
     }
   }, []);
 
-  // 订阅 step push（生命周期内一次）
   useEffect(() => {
     const unsub = crossAgentConvertService.onStep((ev) => {
       setStepMap((prev) => ({ ...prev, [ev.itemId]: { status: ev.status, detail: ev.detail } }));
@@ -118,7 +94,6 @@ export function useCrossAgentMigrationDialog(): UseCrossAgentMigrationDialogResu
       .catch((err) => {
         log.error('[convert] failed', err);
         toast.error(t('logic.toasts.migrationFailed'));
-        // 失败也视为流程结束 → resolve，让用户进会话；步骤里失败状态已留痕在 toast
         finishFlow();
       });
   }, [phase, items, finishFlow, t]);
@@ -130,7 +105,7 @@ export function useCrossAgentMigrationDialog(): UseCrossAgentMigrationDialogResu
 
   const onOpenChange = useCallback(
     (next: boolean) => {
-      if (phase === 'running') return; // 锁死
+      if (phase === 'running') return;
       if (!next) finishFlow();
       else setOpen(next);
     },

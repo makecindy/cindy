@@ -1,10 +1,3 @@
-/**
- * goal 状态标签 / reason 文案的判定。
- *
- * 断言的核心: 上游过载与账号限流共用 `usageLimited` 状态, 但对用户的说法必须分开 ——
- * 账号从没被限流时说「用量受限」是假信息, 而 reason 的裸英文判据串不能直接推给用户
- * (review #844 codex P1)。
- */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -37,7 +30,6 @@ describe('goalStatusLabel', () => {
     expect(goalStatusLabel('usageLimited', 'usage limit reached')).toBe(
       GOAL_STATUS_LABEL.usageLimited,
     );
-    // 旧记录 / 没有 reason 时沿用原标签。
     expect(goalStatusLabel('usageLimited', null)).toBe(GOAL_STATUS_LABEL.usageLimited);
     expect(goalStatusLabel('usageLimited')).toBe(GOAL_STATUS_LABEL.usageLimited);
   });
@@ -76,9 +68,6 @@ describe('goalReasonText', () => {
 });
 
 describe('两处状态标签渲染都走 reason-aware 取值', () => {
-  // 这个标签有两处渲染(Context 面板的状态 chip 与会话页顶部)。任一处退回按状态直取
-  // GOAL_STATUS_LABEL[...], 过载退避就会重新显示成「用量受限」—— 正是 review #844
-  // 要修的假信息。用源码断言把两处一起钉住。
   const readTextLf = (path: string): string =>
     String(readFileSync(path, 'utf8')).replace(/\r\n/g, '\n');
 

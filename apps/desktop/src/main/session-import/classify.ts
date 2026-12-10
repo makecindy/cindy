@@ -1,15 +1,3 @@
-/**
- * 扫描候选的归类：哪些默认隐藏、怎么分组、原文件夹是否还在。
- *
- * - Cindy 自己运行过的任务：Cindy 的 Claude Code 任务写在用户的 ~/.claude 下（Cindy
- *   不改 Claude Code 的配置目录），所以其它 Cindy 版本、伙伴、测试脚本跑出来的任务
- *   都会被扫出来。工作目录在任何 Cindy 数据目录下的，默认隐藏。
- * - 临时文件夹里的任务：多为自动化脚本，默认隐藏。
- * - Codex 应用给每段对话建的 `~/Documents/Codex/<日期>/<名字>` 归入「对话」，
- *   不当成几十个只有 1 个任务的项目。
- * - Git worktree 里的任务归到它所属的主仓库。
- */
-
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,9 +7,7 @@ import type { HiddenCategory } from './types.js';
 
 export interface ClassifyEnv {
   homeDir: string;
-  /** 平台应用数据根（macOS: ~/Library/Application Support）。 */
   appDataDir: string | null;
-  /** Cindy 管理的对话工作目录根。 */
   dialogueRoots: string[];
   tempRoots: string[];
   platform: NodeJS.Platform;
@@ -75,7 +61,6 @@ function isInside(child: string, parent: string, platform: NodeJS.Platform): boo
   return c === p || c.startsWith(`${p}/`);
 }
 
-/** 工作目录在任何 Cindy 数据目录（正式版、测试版、隔离档案）下。 */
 export function isCindyAppDataPath(cwd: string, env: ClassifyEnv): boolean {
   if (env.dialogueRoots.some((root) => isInside(cwd, root, env.platform))) return true;
   if (!env.appDataDir) return false;
@@ -96,7 +81,6 @@ export function hiddenCategoryFor(cwd: string | null, env: ClassifyEnv): HiddenC
   return null;
 }
 
-/** Codex 应用为每段对话建的日期文件夹：~/Documents/Codex/YYYY-MM-DD/<名字>。 */
 export function isCodexDatedChatDir(cwd: string, env: ClassifyEnv): boolean {
   const root = path.join(env.homeDir, 'Documents', 'Codex');
   if (!isInside(cwd, root, env.platform)) return false;
@@ -104,10 +88,6 @@ export function isCodexDatedChatDir(cwd: string, env: ClassifyEnv): boolean {
   return /^\d{4}-\d{2}-\d{2}(\/|$)/.test(rel);
 }
 
-/**
- * Git worktree 归到主仓库：`.git` 是文件且指向 `<主仓库>/.git/worktrees/<名字>` 时，
- * 返回主仓库根。目录不存在或不是 worktree 时返回 null。按目录缓存。
- */
 export function createWorktreeResolver(env: ClassifyEnv): (cwd: string) => string | null {
   const cache = new Map<string, string | null>();
   return (cwd: string) => {
@@ -137,7 +117,6 @@ export function createWorktreeResolver(env: ClassifyEnv): (cwd: string) => strin
   };
 }
 
-/** 显示用路径：家目录缩写成 ~。 */
 export function displayPath(p: string, homeDir: string): string {
   const n = (normalizeWorkingDirForGrouping(p) ?? p).replace(/\\/g, '/');
   const h = (normalizeWorkingDirForGrouping(homeDir) ?? homeDir).replace(/\\/g, '/').replace(/\/+$/, '');

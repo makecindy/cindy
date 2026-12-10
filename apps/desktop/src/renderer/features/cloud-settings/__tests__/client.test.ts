@@ -21,8 +21,6 @@ function setup(desktop?: Parameters<typeof fixture>[0]) {
   };
 }
 describe('native CIS settings client using existing settingsWeb commands', () => {
-  // An oversized/failed domain must not hide unrelated settings in the same tab.
-  // Only a domain read failure may degrade; scope/auth errors must still escape.
   it('contains domain read failures without swallowing ownership failures', async () => {
     const f = setup();
     f.bridge.read = vi.fn().mockResolvedValue([{ ok: false, code: 'MODEL_CATALOG_TOO_LARGE' }]);
@@ -85,7 +83,6 @@ describe('native CIS settings client using existing settingsWeb commands', () =>
     f.externalChange();
     await expect(f.client.save(s, { maker: false })).rejects.toThrow('CONFLICT');
   });
-  // The optimistic page reverts on a refusal but only rereads when the outcome is unknown.
   it('tells a refused update apart from a receipt that could not be read', async () => {
     const f = setup(),
       [s] = await f.client.read(['memory']);
@@ -159,7 +156,6 @@ describe('native CIS settings client using existing settingsWeb commands', () =>
     await failed;
     await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
   });
-  // Unit: Main already dropped the old session, so closing it fails; the page still reconnects.
   it('opens a new session when the old one is already gone', async () => {
     const f = setup();
     await f.client.read(['memory']);
@@ -204,8 +200,6 @@ it('keeps the same request ID after a lost upgrade response, without automatic r
   expect(f.bridge.instanceUpgrade).toHaveBeenCalledTimes(2);
 });
 
-// Instance-window-only preferences are left to the remote desktop.
-// Older instances still advertise them; the page must ignore them, not render or write them.
 it('ignores instance-window-only desktop preferences still advertised by an older instance', async () => {
   const f = setup({
     domain: 'desktopChat',

@@ -34,11 +34,6 @@ type Props = {
   onOpenGlobalVoiceSettings?(): void;
 };
 
-/**
- * Simplified per-companion voice settings:
- * Inherits app-wide global voice model/settings by default, exposing only
- * optional overrides for voice conversation mode and voice (音色).
- */
 export function CompanionVoiceOverrideSettings({
   botId,
   disabled,
@@ -173,8 +168,6 @@ export function CompanionVoiceOverrideSettings({
     [api, botId, disabled, preview, saving],
   );
 
-  // Saving an override clears legacy per-companion models. Offer the route
-  // the override will actually use, while keeping any compatible saved voice.
   const editorConfig = override ? effective ?? globalEffective : globalEffective;
   const realtimeSelection = editorConfig?.realtimeSelection ?? null;
   const speechSelection = editorConfig?.speechSelection ?? null;
@@ -224,7 +217,6 @@ export function CompanionVoiceOverrideSettings({
 
   return (
     <div className="space-y-4 pt-3" aria-busy={loading || saving}>
-      {/* Global voice summary banner */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--surface-muted)] px-3.5 py-2.5">
         <div className="min-w-0 flex-1 space-y-0.5">
           <p className="text-12 font-medium text-[var(--text-primary)]">
@@ -254,7 +246,6 @@ export function CompanionVoiceOverrideSettings({
         ) : null}
       </div>
 
-      {/* Voice Mode Override */}
       <FormField
         label={t('bots.voiceMode.companionOverride.modeLabel')}
         hint={t('bots.voiceMode.companionOverride.modeHint')}
@@ -289,7 +280,6 @@ export function CompanionVoiceOverrideSettings({
         )}
       </FormField>
 
-      {/* Voice (音色) Override for effective mode */}
       {effectiveMode === 'realtime' ? (
         realtimeSelection ? (
           <RealtimeVoicePicker

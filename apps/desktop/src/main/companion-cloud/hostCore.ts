@@ -1,4 +1,3 @@
-/** SQLite and Bot Home side of the companion runtime. Platform services enter through ports. */
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -18,6 +17,7 @@ import { inferBotTemplatePresetId } from '../../shared/botTemplatePreset.js';
 import { resolveBotCanonicalSession } from '../maker-ipc/botCanonicalSessionRegistry.js';
 import { botProfileDir, readBotProfileFolder, writeBotProfileFolder } from '../maker-ipc/botProfileFolder.js';
 import { readBotProjectMode } from '../../shared/botProjectMode.js';
+import { readCompanionCloudSync, type CompanionCloudSyncSetting } from '../../shared/companionCloudSync.js';
 import { applyBotSkillFilesForBot, deleteBotSkillForBot, listBotSkillFilesForBot, listBotSkillSourcesForBot, readBotSkillFilesForBot, readBotSkillSourceForBot, saveBotSkillSourceForBot } from '../maker-ipc/botSkillService.js';
 import { mergeCompanionWorkbench, readCompanionWorkbench } from '../maker-ipc/botLinkedProjectStoreCore.js';
 import { assertCompanionIdentity, type CompanionMaterializeHost } from './materialize.js';
@@ -53,11 +53,10 @@ function profileTemplateId(capabilitiesJson: string | null, identitySource: stri
   try {
     const value = (JSON.parse(capabilitiesJson ?? '{}') as { templateId?: unknown }).templateId;
     if (typeof value === 'string' && value) return value;
-  } catch { /* fall back to the identity */ }
+  } catch { }
   return inferBotTemplatePresetId(identitySource);
 }
 
-/** Same effective-local singleton predicate as the profile transaction. */
 async function findConflictingCindy(botId: string): Promise<string | null> {
   const rows = await getDbClient().drizzle
     .select({ id: botProfiles.id, status: botProfiles.status, config: botProfileVersions.capabilitiesJson, identity: botProfileVersions.identitySource })
@@ -90,6 +89,7 @@ export interface CompanionCloudHostPorts {
   getAssistantSamplingRuntimeId(sessionId: string): string | null;
   onProfileChanged(botId: string): void;
   onWorkbenchChanged?(botId: string): void;
+  repairStateOnRead?: boolean;
   onLocalChange?: CompanionCloudHost['onLocalChange'];
   resolveBlob(url: string): { absPath: string; mimeType: string };
   parseBlobUrl(url: string): { hash: string } | null;
@@ -119,38 +119,26 @@ export function createCompanionValuesReader(ports: Pick<CompanionCloudHostPorts,
       .where(eq(botProfiles.id, botId)).limit(1);
     if (!row) return [];
     await assertWorkspaceMoveReady(userDataDir, botId);
-    // Strict: an unreadable SOUL/USER/prompt file aborts the cycle instead of uploading it as empty.
     const folder = await readBotProfileFolder(userDataDir, botId, { strict: true });
-    // Which preset it was made from: every computer can then tell the copies of Cindy apart from a
-    // teammate that is only named Cindy (the merge never goes by name).
     const templateId = profileTemplateId(row.capabilities, folder.identitySource);
     const values: CompanionPreferenceValue[] = [{ key: COMPANION_PROFILE_KEY, value: {
       name: row.displayName, description: row.description, soul: folder.identitySource,
       systemPrompt: folder.systemPromptOverride, user: folder.userContextSource, ...(templateId ? { templateId } : {}),
     } }];
-    // The setup that means the same on any computer. A record that cannot be read keeps its cloud
-    // value (the uploader never tombstones what was merely unreadable).
-    // Whether it is a V2 teammate decides where its memories and skills are: unknown, they are not read.
     let projectMode: boolean | null = null;
     try {
       const config = JSON.parse(row.capabilities ?? '{}') as unknown;
       if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('CAPABILITIES_UNREADABLE');
       projectMode = readBotProjectMode(config as Record<string, unknown>);
-      // Names of this computer's own MCP servers, so a computer without them can still say which one it is.
       const mcpNames = await readMcpServerNames();
       values.push({ key: COMPANION_CAPABILITIES_KEY, value: portableCompanionCapabilities(
         config as Record<string, unknown>, ports.readModelChain(config as Record<string, unknown>), mcpNames) });
     } catch { values.push({ key: COMPANION_CAPABILITIES_KEY, value: null, unread: true }); }
     if (projectMode === null) {
-      // Read from the wrong place they would look deleted: their cloud values stay until it is known.
       for (const key of [COMPANION_MEMORY_PREFIX, COMPANION_SKILL_PREFIX, COMPANION_SKILL_FILES_PREFIX, COMPANION_PROJECT_RULES_KEY, COMPANION_PROJECT_CARRYOVER_KEY, COMPANION_AUTOMATION_PREFIX]) {
         values.push({ key, value: null, unread: true });
       }
     } else await readMemoriesAndSkills(values, userDataDir, botId, projectMode);
-    // The workbench moves with the companion too (cloud-companions.md §2). It is read separately:
-    // when it cannot be read now its cloud value stays untouched instead of stopping the profile and
-    // memories. Routines no longer go up: a teammate's scheduled work is its project's automations.
-    // This computer's earlier routine rows are tombstoned by the uploader (the prefix stays owned).
     const part = async (prefix: string, read: () => Promise<CompanionPreferenceValue[]>) => {
       try { values.push(...await read()); } catch { values.push({ key: prefix, value: null, unread: true }); }
     };
@@ -158,14 +146,11 @@ export function createCompanionValuesReader(ports: Pick<CompanionCloudHostPorts,
       const workbench = await readCompanionWorkbench(userDataDir, botId, selfDeviceId);
       return workbench.directories.length || Object.keys(workbench.tasks).length ? [{ key: COMPANION_WORKBENCH_KEY, value: workbench }] : [];
     });
-    // A V2 teammate's project rules and automations (project.ts); its other project files stay here.
     if (projectMode !== null) {
       const workspace = path.join(botProfileDir(userDataDir, botId), 'workspace');
       const isProject = projectMode;
       values.push(...await readProjectValues(botId, { ...ports.projectIo, projectDir: async () => isProject ? workspace : null }, selfDeviceId));
     }
-    // Readers may return empty on ENOENT. A lost volume during the read must not
-    // turn the snapshot into deletion requests for this companion's cloud data.
     await assertWorkspaceMoveReady(userDataDir, botId);
     return values;
   }
@@ -178,12 +163,9 @@ function skillSourceValue(skill: { slug: string; source: string; enabled: boolea
 }
 
 async function readMemoriesAndSkills(values: CompanionPreferenceValue[], userDataDir: string, botId: string, projectMode: boolean): Promise<void> {
-  // A V2 teammate's memories are its project's (the same keys, so older computers still read them).
-  // A read error aborts this cycle, so the uploader never tombstones memories it failed to read.
   for (const { filename, content } of await readTeammateMemories(await teammateMemoryDirs(userDataDir, botId, projectMode))) {
     values.push({ key: `${COMPANION_MEMORY_PREFIX}${filename}`, value: { filename, content } });
   }
-  // Strict too: a skill that cannot be read must not look deleted (the uploader would tombstone it).
   for (const skill of await listBotSkillSourcesForBot(botId)) {
     values.push(skillSourceValue(skill));
     const files = await listBotSkillFilesForBot(botId, skill.slug, skill.enabled);
@@ -191,7 +173,6 @@ async function readMemoriesAndSkills(values: CompanionPreferenceValue[], userDat
   }
 }
 
-/** The SKILL.md as stored, so native frontmatter (tools, invocation, …) moves with the companion. */
 async function readSkillContent(botId: string, slug: string): Promise<string | null> {
   return readBotSkillSourceForBot(botId, slug);
 }
@@ -233,7 +214,6 @@ function createMaterializer(input: CompanionCloudHostPorts): MaterializeLocal {
       return row ?? null;
     },
     findConflictingCindy,
-    // Normal creation path: no invitation, no generated persona, the new home's default model.
     createProfile: async ({ id, name, description, identitySource, userContextSource, avatar, templateId, fallbackOnTransient }, fence) => {
       await assertCompanionIdentity({ findConflictingCindy }, id, templateId, fence);
       const restored = await input.restoreAvatar(avatar, fence.signal, { fallbackOnTransient });
@@ -243,8 +223,6 @@ function createMaterializer(input: CompanionCloudHostPorts): MaterializeLocal {
           ...('portable' in restored ? { avatar: restored.portable } : { avatarImageBase64: restored.imageBase64 }) },
         { templateId, allowSameName: true, assertCurrent: fence.assertCurrent, avatarFallback: 'fallback' in restored && restored.fallback === true });
       } catch (error) {
-        // A Cindy may have been created while the avatar was downloading. The transaction
-        // still rejects it atomically; translate that conflict without weakening its guard.
         if ((error as { code?: unknown })?.code === 'ALREADY_EXISTS') {
           await assertCompanionIdentity({ findConflictingCindy }, id, templateId, fence);
         }
@@ -272,15 +250,11 @@ function createMaterializer(input: CompanionCloudHostPorts): MaterializeLocal {
       if ('imageBase64' in restored) {
         await input.setAvatar(id, restored.imageBase64, fence.assertCurrent);
       }
-      // The meeting record is gone, so no new greeting can be queued; one an unfinished meeting
-      // already queued (even one restored from the crash snapshot) must not go out on the owner's
-      // first message. Not tied to the record, so a retry that finds it already gone still clears it.
       if (input.discardInvitationWelcome) {
         const [row] = await getDbClient().drizzle.select({ sessionId: botProfiles.canonicalSessionId })
           .from(botProfiles).where(eq(botProfiles.id, id)).limit(1);
         fence.assertCurrent();
         if (row?.sessionId) {
-          // Best effort: an unreadable queue must not fail a take-over that otherwise works.
           const cleared = await input.discardInvitationWelcome(row.sessionId).catch(() => false);
           fence.assertCurrent();
           if (!cleared) input.log?.warn('Queued invitation welcome could not be cleared', { sessionId: row.sessionId });
@@ -288,7 +262,6 @@ function createMaterializer(input: CompanionCloudHostPorts): MaterializeLocal {
       }
     },
     applyCapabilities: async (botId, value, fence) => {
-      // The companion follows this computer's default model (companionCapabilitiesPatch).
       fence.assertCurrent();
       const patch = companionCapabilitiesPatch(value);
       const notices: CompanionArrivalNotice[] = [];
@@ -317,23 +290,17 @@ function createMaterializer(input: CompanionCloudHostPorts): MaterializeLocal {
       const source = botProfileDir(ownerScopedUserDataPath(), botId);
       const target = ownerScopedUserDataPath('companion-cloud-backups', `${path.basename(source)}-${new Date().toISOString().replace(/[:.]/g, '-')}`);
       fence.assertCurrent();
-      // Only a missing folder means "nothing to back up"; any other error stops the take-over.
       try { await fs.access(source); } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
         throw error;
       }
-      // Identity, prompt, user file, memories and skills; the work folder stays where it is.
       await fs.cp(source, target, { recursive: true, filter: from => path.relative(source, from).split(path.sep)[0] !== 'workspace' });
-      // A V2 teammate's memories, skills and rules live in its project: they are replaced too.
       await backupTeammateProject(ownerScopedUserDataPath(), botId, target);
       fence.assertCurrent();
       return target;
     },
     readMemory: async (botId, filename) => {
       if (path.basename(filename) !== filename) return null;
-      // Where the memory service writes it (a V2 teammate's project memory), so a restore compares
-      // with what it would replace. Only a missing file is "no memory"; other errors keep the
-      // take-over demoted for a retry.
       return readTeammateMemory(await teammateStoreMemoryDirs(ownerScopedUserDataPath(), botId), filename);
     },
     restoreMemory: input.restoreMemory,
@@ -344,36 +311,28 @@ function createMaterializer(input: CompanionCloudHostPorts): MaterializeLocal {
     readSkillFiles: (botId, slug) => readBotSkillFilesForBot(botId, slug),
     applySkillFiles: (botId, slug, files, fetch, options) => applyBotSkillFilesForBot(botId, slug, files, fetch, options),
     ensureCanonicalSession: input.ensureCanonicalSession,
-    // Rewound and deleted rows are included (`removed`): removed here means never re-imported.
     localMessageTimes: async (sessionId, fromMs) => (await getDbClient().drizzle
       .select({ role: messages.role, createdAt: messages.createdAt, clientId: messages.clientId, rewindAt: messages.rewindAt }).from(messages)
       .where(and(eq(messages.sessionId, sessionId), inArray(messages.role, ['user', 'assistant', 'message_tombstone']), gte(messages.createdAt, fromMs))))
       .map(row => ({ role: row.role, createdAt: row.createdAt, clientId: row.clientId,
         ...(row.rewindAt !== null || row.role === 'message_tombstone' ? { removed: true } : {}) })),
-    // Same row shape as ordinary messages; the client id keeps it out of the mirror.
     insertHistory: async (sessionId, row, fence) => {
       fence.assertCurrent();
-      // Files brought from the room open like any attachment of the message.
       const files = row.attachments ?? [];
       const images = files.flatMap(file => file.url ? [{ url: file.url, mimeType: file.mimeType, originalName: file.name, size: file.size }] : []);
       const others = files.flatMap(file => !file.url && file.path ? [{ name: file.name, path: file.path }] : []);
-      // The room's image copies were cached only: they belong to this task before the message is
-      // written. A failed commit fails the import while the message is still absent, so the retry
-      // downloads and commits again instead of treating it as imported with recyclable images.
       if (images.length) {
         const commit = await input.commitImages(sessionId, images.map(image => image.url), fence);
         if (commit.failed > 0) throw new Error('HISTORY_IMAGE_COMMIT_FAILED');
         fence.assertCurrent();
       }
       await input.insertHistory(sessionId, { clientId: row.clientId, role: row.role, createdAt: row.createdAt,
-        // An assistant row holds its reply as a plain string, like every other reply the chat shows.
         content: row.role === 'user' ? { text: row.text, images, files: others } : replyTextWithFiles(row.text, files) }, fence);
     },
     rebuildContext: input.rebuildContext,
   };
 }
 
-/** The folders a task's own files live in (its work folder); none for a deleted or remote task. */
 async function readTaskFileRoots(sessionId: string): Promise<string[]> {
   const [session] = await getDbClient().drizzle
     .select({ id: sessions.id, workingDir: sessions.workingDir, sdkSessionId: sessions.sdkSessionId, agentKind: sessions.agentKind,
@@ -382,7 +341,6 @@ async function readTaskFileRoots(sessionId: string): Promise<string[]> {
   return session ? taskImageRoots(session) : [];
 }
 
-/** A media blob this task may read and this computer still has (the reply only names its address). */
 async function readReplyBlob(input: CompanionCloudHostPorts, url: string, sessionId: string): Promise<{ mimeType: string; size: number } | null> {
   const blob = input.parseBlobUrl(url);
   if (!blob || !await sessionCanRead(blob.hash, sessionId, getDbClient().drizzle)) return null;
@@ -398,7 +356,6 @@ export async function readMirrorRowsAfter(sessionId: string, cursor: CompanionMi
     .orderBy(asc(messages.createdAt), asc(messages.id)).limit(limit);
 }
 
-/** Rows older than `cursor`, newest first: walking a conversation back a page at a time. */
 export async function readMirrorRowsBefore(sessionId: string, cursor: CompanionMirrorCursor, limit: number): Promise<CompanionMirrorRow[]> {
   return getDbClient().drizzle.select(mirrorColumns).from(messages)
     .where(and(visibleRows(sessionId), or(lt(messages.createdAt, cursor.createdAt),
@@ -414,7 +371,6 @@ export async function readLatestMirrorRows(sessionId: string, limit: number,
     .orderBy(desc(messages.createdAt), desc(messages.id)).limit(limit);
 }
 
-/** Every live task the companion runs in: its main task, group lanes and delegations. */
 async function companionSessionIds(botId: string): Promise<string[]> {
   const rows = await getDbClient().drizzle.select({ sessionId: botSessionLinks.sessionId }).from(botSessionLinks)
     .where(and(eq(botSessionLinks.botId, botId), isNull(botSessionLinks.archivedAt)));
@@ -423,9 +379,7 @@ async function companionSessionIds(botId: string): Promise<string[]> {
 
 export function createCompanionCloudHostCore(input: CompanionCloudHostPorts): CompanionCloudHost {
   const readCompanionValues = createCompanionValuesReader(input);
-  // Every reader (send guards, routines, lists) sees only the active owner's homes, and that
-  // owner's persisted demotion, even before its Chat Server instance has started.
-  companionHomes.bindOwner(activeOwnerScopeKey, () => companionShadowStore().read());
+  companionHomes.bindOwner(activeOwnerScopeKey, () => companionShadowStore(input.repairStateOnRead).read());
   const samplingRows = async (sessionId: string, read: () => Promise<CompanionMirrorRow[]>) => {
     if (!await input.flushAssistantSamplingMetadata(sessionId)) throw new Error('COMPANION_STILL_CHANGING');
     const samplingRuntimeId = input.getAssistantSamplingRuntimeId(sessionId);
@@ -444,8 +398,28 @@ export function createCompanionCloudHostCore(input: CompanionCloudHostPorts): Co
     openState: (endpoint, humanActorId, current) => createCompanionCloudState({
       filePath: ownerScopedUserDataPath('companion-cloud',
         `${createHash('sha256').update(`${endpoint}\n${humanActorId}`).digest('hex')}.json`),
-      current, log: input.log,
+      current, log: input.log, repairOnRead: input.repairStateOnRead,
     }),
+    async readCloudSync() {
+      const rows = await getDbClient().drizzle
+        .select({ id: botProfiles.id, config: botProfileVersions.capabilitiesJson })
+        .from(botProfiles).innerJoin(botProfileVersions,
+          and(eq(botProfileVersions.botId, botProfiles.id), eq(botProfileVersions.version, botProfiles.currentVersion)));
+      const settings = new Map<string, CompanionCloudSyncSetting>();
+      for (const row of rows) {
+        let config: Record<string, unknown> = {};
+        try { config = JSON.parse(row.config ?? '{}') as Record<string, unknown>; } catch {}
+        const setting = readCompanionCloudSync(config);
+        if (setting.off || setting.since !== undefined) settings.set(row.id, setting);
+      }
+      return settings;
+    },
+    async writeCloudSync(botId, enabled, at, assertCurrent) {
+      assertCurrent();
+      await input.updateProfile({ id: botId }, undefined, undefined, { cloudSync: { enabled, at }, assertCurrent });
+      assertCurrent();
+      input.onProfileChanged(botId);
+    },
     async hasProjectAutomations(botId) {
       const owner = activeOwnerScopeKey();
       const db = getDbClient().drizzle;
@@ -475,18 +449,12 @@ export function createCompanionCloudHostCore(input: CompanionCloudHostPorts): Co
         fence.assertCurrent();
         const folder = await readBotProfileFolder(userDataDir, botId, { strict: true });
         fence.assertCurrent();
-        // A failed save may already have written the other field. Accept only the original
-        // or this approved correction, never a newer edit made while the draft was open.
         if (corrections.some(({ field, source, value }) => folder[field] !== source && folder[field] !== value))
           throw new CompanionProfileRepairError('changed');
         return folder;
       };
-      // Reuse the normal writer's profile-version CAS. Only the rejected fields are in the
-      // patch; later name/avatar/capability changes and all memory/skill files stay untouched.
       await input.updateProfile({ id: botId, ...values }, undefined, async () => { await readUnchanged(); });
       const saved = await readUnchanged();
-      // The normal writer tolerates folder I/O errors after committing the DB. On retry its
-      // DB diff can be empty, so finish only the missing file writes and propagate any error.
       const pending = corrections.filter(({ field, value }) => saved[field] !== value);
       if (pending.length) {
         await writeBotProfileFolder(userDataDir, botId, Object.fromEntries(pending.map(({ field, value }) => [field, value])));
@@ -500,15 +468,12 @@ export function createCompanionCloudHostCore(input: CompanionCloudHostPorts): Co
       return companionHasLocalData({
         hasProfile: async () => (await db.select({ id: botProfiles.id }).from(botProfiles)
           .where(eq(botProfiles.id, botId)).limit(1)).length > 0,
-        // No status filter: archived links count.
         hasTaskLink: async () => (await db.select({ id: botSessionLinks.id }).from(botSessionLinks)
           .where(eq(botSessionLinks.botId, botId)).limit(1)).length > 0,
         directory: botProfileDir(ownerScopedUserDataPath(), botId),
         owner: activeOwnerScopeKey,
       });
     },
-    // No main task yet is nothing to sync; conflicting ones are not: syncing, a hand-over and a merge
-    // must stop rather than count this computer's history as sent.
     canonicalSession: async botId => {
       const resolved = await resolveBotCanonicalSession(botId);
       if (resolved.status === 'conflict') throw new Error('COMPANION_TASK_CONFLICT');

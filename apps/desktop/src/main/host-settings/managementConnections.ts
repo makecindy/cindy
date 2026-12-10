@@ -150,7 +150,6 @@ const personalBots: Bot[] = [
   },
 ];
 
-/** Client-equivalent personal bot forms; values are write-only and never projected. */
 export async function listPersonalBotManagement(
   caller: ManagementCaller,
   visible: (id: string) => boolean,
@@ -169,7 +168,6 @@ export async function listPersonalBotManagement(
       managementRecord(await callCloudManagement(bot.read, [], execution));
     const snapshot = await read(readExecution);
     const status = managementStatus(snapshot.status);
-    // Use only stable identity/state in the precondition; never hash or return saved secrets.
     const identity = (state: Record<string, unknown>) =>
       JSON.stringify([
         state.appId,
@@ -207,7 +205,6 @@ export async function listPersonalBotManagement(
             execution,
           ),
         );
-        // A timed-out new binding rolls its credentials back, so it never becomes connected.
         if (
           result.saveErrorStatus ||
           result.saveTimedOut ||

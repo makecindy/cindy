@@ -1,18 +1,3 @@
-/**
- * Offline voice input: Cindy-managed model download and the on-device provider.
- *
- * 测试价值
- * - 生产入口与可观察结果：LocalAsrModelStore.getState/ensureDownloaded（下载地址、就绪判定、
- *   失败分类、清理范围）；LocalSherpaAsrProvider 的 partial/stable 事件文本；
- *   planDecodeSegments/joinDecodedPieces 的切分与拼接结果。
- * - 规则依据：模型由 Cindy 按内容哈希从区域 CDN 下载、不让用户自选（产品决定）；
- *   VoiceInputController 把每个 partial/stable 当作完整转写，provider 必须发累计文本；
- *   voice-models/ 下声纹模型的清理不能误删、离线模型的清理也不能删别人的文件。
- * - 现有覆盖缺口：上一版是用户自选文件夹，预览只发最近 8 秒，切分固定 28 秒硬切。
- * - 最小失败输入：被替换过的模型文件仍报 ready；预览只含尾部文字；超长录音 flush 丢字；
- *   中文分段拼接插入空格；静音点之外切断。
- * - tier：unit（临时目录 + 注入下载器/解码引擎，无网络、无真实模型）。
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,9 +7,6 @@ import type { LocalAsrWorkerRequest } from '../local-asr/localAsrWorkerProtocol.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AsrEvent } from '@cindy/voice-input-core';
 
-// #14592: provider tests inject a decode engine and cannot exercise the
-// background warm racing the first language-specific transcription. This unit
-// worker delivers replies asynchronously like the native worker's FIFO port.
 const { forkAsrProcess } = vi.hoisted(() => ({ forkAsrProcess: vi.fn() }));
 vi.mock('electron', () => ({ utilityProcess: { fork: forkAsrProcess } }));
 
@@ -102,7 +84,6 @@ it('gives a second model its full load timeout after slow prewarm', async () => 
   }
 });
 
-// A timed-out child may still be exiting when the next dictation starts (#14595).
 it('waits for the timed-out process to exit before starting its replacement', async () => {
   vi.useFakeTimers();
   const stuck = new TestAsrProcess();
@@ -130,7 +111,6 @@ it('waits for the timed-out process to exit before starting its replacement', as
   }
 });
 
-// Tiny assets with real hashes exercise the same layout and marker checks as production.
 vi.mock('../../../shared/voiceLocalAsr', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../shared/voiceLocalAsr')>();
   const hash = (size: number) => createHash('sha256').update(Buffer.alloc(size)).digest('hex');
@@ -224,7 +204,6 @@ describe('LocalAsrModelStore', () => {
     expect(store.getState().downloadError).toBeUndefined();
   });
 
-  // PR #13807: filesystem failures need the disk remedy, not a network retry.
   it.each(['mkdir', 'marker'] as const)('classifies %s filesystem failures as disk errors', async (phase) => {
     const error = Object.assign(new Error('no space left'), { code: 'ENOSPC' });
     const realWrite = fs.writeFileSync;
@@ -266,7 +245,6 @@ describe('local ASR decode segments', () => {
   it('cuts long recordings at the quietest moment before the 28-second limit', () => {
     const sampleRate = 100;
     const samples = new Float32Array(40 * sampleRate).fill(0.5);
-    // A pause at 22s–22.5s, inside the search window that ends at 28s.
     samples.fill(0, 22 * sampleRate, 22.5 * sampleRate);
     const segments = planDecodeSegments(samples.length, sampleRate, samples);
     expect(segments).toHaveLength(2);
@@ -304,8 +282,8 @@ describe('LocalSherpaAsrProvider', () => {
       await provider.start();
 
       provider.appendAudio(seconds(14));
-      await vi.advanceTimersByTimeAsync(700); // commits a piece cut after the 6-second mark
-      await vi.advanceTimersByTimeAsync(700); // previews the open remainder
+      await vi.advanceTimersByTimeAsync(700);
+      await vi.advanceTimersByTimeAsync(700);
       const partial = events.filter((event) => event.type === 'partial').at(-1);
       expect(partial && 'text' in partial ? partial.text : '').toMatch(/^\[\d+s\] \[\d+s\]$/);
 
@@ -313,7 +291,6 @@ describe('LocalSherpaAsrProvider', () => {
       await provider.flushAudio();
       const stable = events.find((event) => event.type === 'stable');
       const pieces = (stable && 'text' in stable ? stable.text : '').match(/\d+/g)?.map(Number) ?? [];
-      // Committed piece + remainder cover the whole 16-second recording.
       expect(pieces.reduce((sum, value) => sum + value, 0)).toBe(16);
       await provider.stop();
     } finally {

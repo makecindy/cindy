@@ -76,12 +76,9 @@ class DiscordStreamingTextHandle implements StreamingTextHandle {
       try {
         await this.inFlight;
       } catch {
-        /* swallow */
       }
     }
 
-    // 正文图与 tool_result 账本图按 absPath 去重——同一张图两个来源都到场时
-    // (ghost 读文档 xdt_media_inline 内联场景)只上传一份。
     const imageAbsPaths = [...this.extraImageAbsPaths];
     const seenAbsPaths = new Set(imageAbsPaths);
     const { text, imageUrls } = this.deps.markdownToDiscord(finalText);
@@ -93,7 +90,6 @@ class DiscordStreamingTextHandle implements StreamingTextHandle {
         seenAbsPaths.add(absPath);
         imageAbsPaths.push(absPath);
       } catch {
-        /* best-effort */
       }
     }
 
@@ -115,10 +111,6 @@ class DiscordStreamingTextHandle implements StreamingTextHandle {
     }
   }
 
-  /**
-   * 终稿首条：优先就地编辑占位消息；编辑不了（消息对象已失效、连接重建后拿不到、频道里
-   * 没有读取历史权限等）就改发新消息，绝不让最终回复静默丢失。占位消息尽力撤掉。
-   */
   private async settleFirstMessage(text: string): Promise<void> {
     try {
       await this.deps.edit(this.messageId, text);
@@ -141,7 +133,6 @@ class DiscordStreamingTextHandle implements StreamingTextHandle {
       try {
         await this.inFlight;
       } catch {
-        /* swallow */
       }
     }
     if (this.done || this.buffer === this.flushed) return;
@@ -153,7 +144,6 @@ class DiscordStreamingTextHandle implements StreamingTextHandle {
         await this.deps.edit(this.messageId, next);
         this.flushed = next;
       } catch {
-        /* retry on the next scheduled flush */
       } finally {
         this.inFlight = null;
       }

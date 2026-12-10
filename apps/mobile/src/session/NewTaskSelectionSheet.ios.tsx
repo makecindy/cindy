@@ -15,7 +15,6 @@ import { newSessionText } from './newSessionMessages';
 import { useNativeGlassButtonStyle } from "@/platform/chrome/nativeGlassButtonStyle.ios";
 import type { NewTaskSelectionSheetProps } from './NewTaskSelectionSheet';
 
-/** One full-width native presentation, including navigation into remote folders. */
 export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -28,7 +27,6 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
     const next = p.directoryInputValue ?? '';
     if (nativeDirectoryText.get() !== next) nativeDirectoryText.set(next);
   }, [nativeDirectoryText, p.directoryInputValue]);
-  // Delay visual loading dimming/spinner so fast folder hops never flash the SwiftUI Form.
   const [delayedLoading, setDelayedLoading] = useState(false);
   useEffect(() => {
     if (!browsing || !p.loading) {

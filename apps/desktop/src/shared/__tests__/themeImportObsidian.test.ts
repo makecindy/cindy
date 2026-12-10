@@ -10,7 +10,6 @@ import {
 } from '../theme-import/obsidian';
 import { paletteToHex } from '../theme-import/vscode';
 
-/** 覆盖真实 Obsidian 主题里常见的写法：色阶变量、var 解引用、hsl 拼装、color-mix。 */
 const THEME_CSS = `
 /* Some Theme */
 body {
@@ -98,9 +97,7 @@ describe('theme-import · CSS 规则扫描', () => {
     expect(selectors).toContain('body');
     expect(selectors).toContain('.theme-dark');
     expect(selectors).toContain('.theme-light');
-    // @media 内的 .theme-dark 被递归提出来（同名选择器出现两次）。
     expect(selectors.filter((s) => s === '.theme-dark')).toHaveLength(2);
-    // @media 自身不作为规则留下。
     expect(selectors.some((s) => s.startsWith('@'))).toBe(false);
   });
 
@@ -109,7 +106,6 @@ describe('theme-import · CSS 规则扫描', () => {
     expect(collectCssRules('} .a { --x: 1; }').map((r) => r.selector)).toContain('.a');
   });
 
-  // 回归:块深度曾按裸字符数,字符串里的大括号会让边界错位,把后面的主题块整段吞掉。
   it('字符串字面量里的大括号不算块边界', () => {
     const css = `
       .theme-dark::before { content: "{"; --a: 1; }
@@ -194,7 +190,6 @@ describe('theme-import · 变量收集与模式划分', () => {
 
   it('组件局部选择器的同名变量不污染全局色板', () => {
     const dark = modes.find((m) => m.type === 'dark')!;
-    // .some-plugin-widget 里的 --background-primary: #ff0000 必须被忽略。
     expect(dark.vars.get('--background-primary')).toBe('var(--color-base-00)');
   });
 });
@@ -220,7 +215,6 @@ describe('theme-import · Obsidian 色板抽取', () => {
   });
 
   it('dark：hsl(var(--h), var(--s), var(--l)) 拼装形态能求值', () => {
-    // 三个分量先解引用成 254 / 80% / 68%，再按 hsl() 换算成 sRGB。
     expect(paletteToHex(dark.palette).accentPrimary).toBe(toHex({ r: 139, g: 108, b: 239 }));
     expect(paletteToHex(dark.palette).accentDeep).toBe('#6a5acd');
   });

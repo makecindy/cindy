@@ -2,7 +2,6 @@
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, afterEach, it, expect, vi } from "vitest";
-// The tag shortcuts do not present project moving; isolate its unrelated native picker.
 vi.mock("@/session/SessionProjectMoveSheet", () => ({
   sessionAllowsProjectMove: () => false,
   useSessionProjectMoveSheet: () => ({ open: vi.fn(), parentClosed: vi.fn(), sheet: null }),
@@ -472,7 +471,6 @@ it("reports the native back arrow as disabled while a form save is in flight", a
       }),
   );
   await act(async () => state.form.onSubmit());
-  // The save is pending: the header must say so, and tapping back must not slip through.
   expect(pages.at(-1)).toEqual(["add", true]);
   await act(async () => back());
   expect(state.page).toBe("add");
@@ -496,14 +494,12 @@ it("offers retry only for failed reads, not for failed writes", async () => {
         />,
       ),
     );
-  // A catalog that never loaded can only be repaired by reading it again.
   h.invoke.mockRejectedValueOnce(new Error("boom"));
   await mount();
   expect(state.message).toBe("taskTags.loadFailed");
   expect(state.canRetry).toBe(true);
   await act(async () => root.unmount());
 
-  // With a loaded catalog, a failed write is not something "refresh" can retry.
   root = createRoot(node);
   resetTaskTagCatalogCache();
   h.invoke.mockReset().mockResolvedValue({ tags: [tag], sessions: [] });

@@ -32,10 +32,7 @@ export function PluginModelAdvancedDialog({
   const imageInput = reported?.imageInput;
   const isHydrogen = antigravity && model.id === 'gemini-4-hydrogen';
   const isNeon = antigravity && model.id === 'gemini-4-neon';
-  // The Antigravity model guide declares 512K for Neon, not for Hydrogen.
-  // https://antigravity.google/docs/models#gemini-4-neon
   const brand = isHydrogen || isNeon ? modelBrand(model) : undefined;
-  // Antigravity's model guide publishes "up to 512K" for Neon only. Keep its unit.
   const officialContextWindow = isNeon ? '512K' : undefined;
   const [saving, setSaving] = useState(false);
   const offered = model.efforts ?? [];

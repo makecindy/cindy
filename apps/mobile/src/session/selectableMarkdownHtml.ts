@@ -10,42 +10,22 @@ import { tokenizeCode } from '@/session/codeHighlight';
 import { parseSessionDeepLinkUrl } from '@/session/sessionLinks';
 import { buildKatexLoaderJs } from '@/session/mathWebViewHtml';
 import { repairMermaidSource } from '@cindy/maker-shared/mermaid-autofix';
-// lineHeight 取别名:本模块内 `lineHeight` 是正文行高的局部变量(来自 options)。
 import { lightColors, lineHeight as lineHeightScale, typeScale } from '@/theme/tokens';
 import { i18n } from '@/i18n';
 
-/**
- * 全屏 markdown 文档 HTML 构建器 —— 文件预览的 MarkdownFileReader 使用完整文档
- * (WebView 自身滚动的阅读态)，会话分享复用 CSS 与内容片段。聊天消息气泡已全面切换为原生 markdown 渲染,
- * 本模块随之瘦身:气泡专用的 segments 拼装 / bridge 脚本 / 测高估算已删除,
- * 不承担聊天气泡的布局与手势。
- */
 export interface SelectableMarkdownHtmlOptions {
-  /** When supplied, export only these embedded images; never expose source URLs. */
   imageSources?: ReadonlyMap<string, { uri: string }>;
-  /**
-   * When true (and `imageSources` allowlist is not restricting images), emit
-   * progressive hydration slots for local/remote Markdown images and enable
-   * tap-to-open `markdown-image:open:<index>` messages for ImageLightbox.
-   */
   interactiveImages?: boolean;
   bodyGap?: number;
   borderColor?: string;
   chipColor?: string;
   fontSize?: number;
-  /** 文件预览正文左右边距；调用方传入共享 spacing.lg。 */
   horizontalPadding?: number;
-  /** 行内 code 文字色(压暗档,不是底色;见 css 里的说明)。 */
   inlineCodeColor?: string;
   lineHeight?: number;
   markerWidth?: number;
   mutedColor?: string;
-  /**
-   * 会话深链 chip 的标题 map(sessionId → 会话标题)。渲染期同步写进静态
-   * HTML(WebView 无法事后 patch DOM);缺失时降级「会话 <短id>」。
-   */
   sessionLinkTitles?: Readonly<Record<string, string>>;
-  /** 代码块语法着色的 6 档颜色(缺省用 light 主题值)。 */
   syntaxColors?: {
     comment?: string;
     function?: string;
@@ -54,28 +34,19 @@ export interface SelectableMarkdownHtmlOptions {
     property?: string;
     string?: string;
   };
-  /** 显式指定时保留列宽并在表内横向滚动（会话分享）；省略时按文件预览视口换行。 */
   tableCellMinWidth?: number;
   textColor?: string;
-  /**
-   * 定位到源码行(1-based):渲染完成后滚动到覆盖该行的块并闪两下高亮
-   * (高亮是一次性动画,结束即移除,不驻留)。供「文件 chip 带行号 → 渲染态
-   * 定位」使用;缺省不注入定位脚本。
-   */
   targetLine?: number;
 }
 
-/** renderBlocks/renderInline 的渲染上下文。 */
 interface RenderContext {
   imageSources?: SelectableMarkdownHtmlOptions['imageSources'];
   interactiveImages?: boolean;
   nextImageIndex?: () => number;
   sessionLinkTitles?: Readonly<Record<string, string>>;
-  /** Trusted chat renderer hook; never receives or executes author HTML. */
   renderInline?: (inline: MobileMarkdownInline) => string | undefined;
 }
 
-/** A parsed block, sharing the file reader's escaping and code tokenizer. */
 export function buildSelectableMarkdownBlockHtml(block: MobileMarkdownBlock, context: RenderContext = {}): string {
   return renderBlock(block, context);
 }
@@ -84,8 +55,6 @@ export function buildSelectableMarkdownHtml(
   markdown: string,
   options: SelectableMarkdownHtmlOptions = {},
 ): string {
-  // srcLines 仅在有合法定位目标时开启:无 targetLine 的消费方保持原 HTML 结构,
-  // 不为用不上的 data-src-line 容器多付 DOM 节点(bot review 建议)。
   const wantsTargetLine =
     options.targetLine !== undefined && Number.isInteger(options.targetLine) && options.targetLine > 0;
   const interactiveImages = options.interactiveImages === true && !options.imageSources;
@@ -134,7 +103,6 @@ export function buildSelectableMarkdownFragmentHtml(
   });
 }
 
-/** 文档内是否存在 math 块或 inline math(决定要不要注入 KaTeX runtime)。 */
 function blocksContainMath(blocks: readonly MobileMarkdownBlock[]): boolean {
   const inlinesHaveMath = (inlines: readonly MobileMarkdownInline[]) =>
     inlines.some((inline) => inline.type === 'math');
@@ -191,9 +159,6 @@ export function syncInlineMathOverflowElement(el: InlineMathElementLike): boolea
   return fits;
 }
 
-/**
- * KaTeX 原位渲染脚本:KaTeX 就绪后把所有 data-latex 元素替换成 KaTeX 输出。
- */
 function buildMathRuntimeScript(): string {
   const renderAllJs = [
     'function syncInlineMathOverflow() {',
@@ -224,10 +189,6 @@ function buildMathRuntimeScript(): string {
   return `<script>${buildKatexLoaderJs(renderAllJs)}</script>`;
 }
 
-/**
- * Interactive slide switching for ````carousel blocks (prev/next buttons and
- * horizontal swipe inside each carousel card).
- */
 function buildCarouselRuntimeScript(): string {
   return `<script>(function(){
 document.querySelectorAll('[data-xdt-carousel]').forEach(function(card){
@@ -265,11 +226,6 @@ document.querySelectorAll('[data-xdt-carousel]').forEach(function(card){
 })();</script>`;
 }
 
-/**
- * Progressive in-place image hydration and tap-to-open bridge for Markdown
- * document previews. Updates DOM slots via exact attribute comparison (zero
- * selector interpolation, zero WebView reload).
- */
 function buildInteractiveImageScript(): string {
   return `<script>(function(){
 window.__cindyUpdateMarkdownImage=function(rawSrc,uri,status){
@@ -325,10 +281,6 @@ root.addEventListener('click',function(event){
 })();</script>`;
 }
 
-/**
- * 渲染态「定位到源码行」脚本:选出 data-src-line ≤ 目标行的最后一个块
- * (= 覆盖目标行的块),滚到视口中部并闪两下高亮。
- */
 function buildTargetLineScript(targetLine: number | undefined): string {
   if (targetLine === undefined || !Number.isInteger(targetLine) || targetLine <= 0) return '';
   const target = targetLine - 1;
@@ -349,7 +301,6 @@ best.addEventListener('animationend',function(){best.classList.remove('xdt-line-
 }
 
 export function buildSelectableMarkdownCss(options: SelectableMarkdownHtmlOptions, includeMath = true): string {
-  // 缺省走 light hex(调用方一般从 useTheme().colors 显式注入,见 MarkdownFileReader)。
   const textColor = cssValue(options.textColor ?? lightColors.textPrimary);
   const mutedColor = cssValue(options.mutedColor ?? lightColors.textSecondary);
   const borderColor = cssValue(options.borderColor ?? lightColors.border);

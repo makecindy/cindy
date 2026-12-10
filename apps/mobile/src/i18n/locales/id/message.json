@@ -387,6 +387,7 @@
     "networkRecoveryAutoContinue": "Dilanjutkan otomatis saat jaringan pulih",
     "networkRecoveryRemoteDeviceAutoContinue": "Dilanjutkan otomatis saat perangkat tersambung kembali",
     "noRetryContent": "Tidak ada konten untuk dikirim ulang. Hapus error lalu masukkan lagi.",
+    "piRestoreTimeoutQueued": "Waktu tunggu untuk melanjutkan tugas di Pi habis. Pesan Anda belum terkirim dan masih dalam antrean.",
     "piImageInputUnsupported": "Input gambar belum diaktifkan untuk model Pi saat ini. Beralih ke model yang mendukung gambar; kalau ini model kustom, aktifkan “Mendukung input gambar” di pengaturan penyedia, lalu buat tugas Pi baru.",
     "codexResumeNotReady": "Codex belum bisa melanjutkan tugas ini saat ini. Coba lagi nanti.",
     "credentialSwitchWait": "Menunggu tugas Codex lain selesai; pesan akan dikirim otomatis setelahnya",
@@ -600,7 +601,19 @@
   "learning": {
     "memory": "Diingat: {{title}}",
     "skillCreated": "Skill dibuat: {{title}}",
-    "skillUpdated": "Skill diperbarui: {{title}}"
+    "skillUpdated": "Skill diperbarui: {{title}}",
+    "memoryReads_other": "Membaca {{count}} memori",
+    "memoryScopeUser": "Tentangmu",
+    "memoryScopeProject": "Proyek",
+    "memoryReads_one": "Membaca {{count}} memori",
+    "memoryHostUnsupported": "Cindy di komputer ini belum mendukung melihat memori tersimpan dari jarak jauh. Perbarui Cindy di komputer itu untuk melihat dan mengedit memori di sini.",
+    "memoryDeleteTitle": "Hapus memori ini?",
+    "memoryDeleteConfirm": "Cindy tidak akan lagi merujuk ke “{{title}}”.",
+    "memoryTitleLabel": "Judul",
+    "memoryBodyLabel": "Konten",
+    "memoryTypeFeedback": "Preferensi kamu",
+    "memoryTypeProject": "Proyek",
+    "memoryTypeReference": "Referensi"
   },
   "richAnswer": {
     "send": "Kirim pesan",
@@ -806,6 +819,13 @@
     "untitled": "Tugas tanpa judul",
     "startedOne": "Dimulai",
     "handedToOne": "Diserahkan kepada",
+    "orcaHandedTo": "Diserahkan kepada",
+    "orcaSeparator": ", ",
+    "orcaAnd": " dan ",
+    "orcaUnnamed_one": "{{count}} Worker tanpa nama",
+    "orcaUnnamed_other": "{{count}} Worker tanpa nama",
+    "orcaMore": "total {{count}} Worker",
+    "orcaCollapse": "Ciutkan",
     "status": {
       "running": "Berjalan",
       "needsAction": "Menunggu kamu",

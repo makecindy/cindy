@@ -14,7 +14,6 @@ type Kind = 'skill' | 'mcp' | 'toolset';
 type Capability = { id: string; name: string; description: string; available: boolean; joined: boolean; cindyOfficial?: boolean };
 export interface BotRemoteEditorDeps extends Pick<BotRemoteSettingsDeps, 'owner' | 'assertOwner' | 'read' | 'update' | 'skills' | 'modelGroups' | 'fillModelGroups'> {
   projects?: { list(botId: string): Promise<BotProjectOption[]>; set(botId: string, id: string, linked: boolean): Promise<unknown> };
-  /** Learned skills, including turned-off ones (`enabled: false`). */
   skills(botId: string): Promise<Array<{ slug: string; name: string; description: string; updatedAt: string | number; enabled?: boolean }>>;
   modelDefaults(): Promise<BotModelRoute[]>;
   create(input: { id: string; name: string; avatarImageBase64: string; locale?: string; capabilities?: { modelChainOverride: BotModelRoute[] } }): Promise<void>;
@@ -22,16 +21,13 @@ export interface BotRemoteEditorDeps extends Pick<BotRemoteSettingsDeps, 'owner'
   skill(botId: string, slug: string): Promise<BotSkillDetail | null>;
   saveSkill(botId: string, skill: BotSkillDetail): Promise<void>;
   removeSkill(botId: string, slug: string): Promise<void>;
-  /** Moves a learned skill between its enabled and disabled stores and refreshes the runtime. */
   setSkillEnabled(botId: string, slug: string, enabled: boolean): Promise<void>;
-  /** The shared core Skill text as this teammate receives it. */
   coreGuide(): string | Promise<string>;
   capabilities(sessionId: string, kind: Kind): Promise<Capability[]>;
   memory: BotRemoteMemoryService;
   automations?: BotRemoteAutomationService;
 }
 export interface BotRemoteEditorOptions {
-  /** `RemoteResourceGetRequest.query`, honored only by pages that advertise `search`. */
   query?: string;
   primitives?: readonly string[];
 }
@@ -63,7 +59,6 @@ export const editorCopy = {
   saved: text('Saved', '已保存', '已儲存', '保存しました', '저장됨', {"es":"Guardado","fr":"Enregistré","de":"Gespeichert","pt-PT":"Guardado","pt-BR":"Salvo","id":"Tersimpan","zh-Hant-x-lzh":"已存","zh-Hans-x-lzh":"已存"}),
   remove: text('Delete Skill', '删除技能', '刪除技能', 'スキルを削除', '스킬 삭제', {"es":"Eliminar habilidad","fr":"Supprimer la compétence","de":"Skill löschen","pt-PT":"Eliminar competência","pt-BR":"Excluir habilidade","id":"Hapus Skill","zh-Hant-x-lzh":"刪技藝","zh-Hans-x-lzh":"删技艺"}),
   removeBody: text('Delete this buddy’s saved skill?', '删除此伙伴保存的这项技能？', '刪除此夥伴儲存的這項技能？', 'この仲間が保存したスキルを削除しますか？', '이 동반자가 저장한 스킬을 삭제할까요?', {"es":"¿Eliminar la habilidad guardada de este amigo?","fr":"Supprimer la compétence enregistrée de cet ami ?","de":"Den gespeicherten Skill dieses Freundes löschen?","pt-PT":"Eliminar a competência guardada deste amigo?","pt-BR":"Excluir a habilidade salva deste amigo?","id":"Hapus Skill tersimpan milik Buddy ini?","zh-Hant-x-lzh":"刪此同伴所存之技藝乎？","zh-Hans-x-lzh":"删此同伴所存之技艺乎？"}),
-  // Skill layers (cindy-bots-runtime.md §6「伙伴技能分层」): the shared core, the system Skills and the learned ones.
   skillsPage: text('Skills', '技能', '技能', 'スキル', '스킬', {"es":"Habilidades","fr":"Skills","de":"Skills","pt-PT":"Skills","pt-BR":"Skills","id":"Skill","zh-Hant-x-lzh":"技藝","zh-Hans-x-lzh":"技艺"}),
   coreSkill: text('Core Skill', '核心技能', '核心技能', 'コアスキル', '핵심 스킬', {"es":"Habilidad principal","fr":"Skill principal","de":"Kern-Skill","pt-PT":"Skill principal","pt-BR":"Skill principal","id":"Skill inti","zh-Hant-x-lzh":"核心技藝","zh-Hans-x-lzh":"核心技艺"}),
   coreSkillDetail: text('Shared by every buddy · Always on · Updated with Cindy', '所有伙伴共用 · 始终开启 · 随 Cindy 更新', '所有夥伴共用 · 始終開啟 · 隨 Cindy 更新', 'すべての仲間で共通 · 常にオン · Cindy とともに更新', '모든 동반자가 공유 · 항상 켜짐 · Cindy와 함께 업데이트', {"es":"Compartida por todos los amigos · Siempre activa · Se actualiza con Cindy","fr":"Partagé par tous les amis · Toujours actif · Mis à jour avec Cindy","de":"Für alle Freunde · Immer aktiv · Wird mit Cindy aktualisiert","pt-PT":"Partilhada por todos os amigos · Sempre ativa · Atualizada com Cindy","pt-BR":"Compartilhada por todos os amigos · Sempre ativa · Atualizada com Cindy","id":"Dipakai bersama semua Buddy · Selalu aktif · Diperbarui bersama Cindy","zh-Hant-x-lzh":"諸同伴共用 · 恆啟 · 隨 Cindy 而新","zh-Hans-x-lzh":"诸同伴共用 · 恒启 · 随 Cindy 而新"}),
@@ -91,7 +86,6 @@ const receipt = (id: string): RemoteActionInvokeResponse => ({ effects: [
   { kind: 'refresh-resource', ref: ref(id) }, { kind: 'refresh-collection', collectionId: 'teammates' }, { kind: 'toast', message: editorCopy.saved },
 ] });
 
-/** Finite settings resources over existing owner-bound services; no global installation or credentials. */
 export function createBotRemoteEditors(deps: BotRemoteEditorDeps, bind: ReturnType<typeof createBotRemoteSettingsResource>['bindResource']) {
   const memoryEditor = createBotRemoteMemoryEditor(deps, bind);
   return async (context: RemoteResourceHostContext, id: string, locale?: string, options: BotRemoteEditorOptions = {}): Promise<RemoteResource> => {
@@ -131,10 +125,8 @@ export function createBotRemoteEditors(deps: BotRemoteEditorDeps, bind: ReturnTy
         { id: 'name', label: editorCopy.name, kind: 'text', required: true },
         { id: 'avatarImageBase64', label: editorCopy.avatar, kind: 'text', required: true },
       ], { name: '', avatarImageBase64: '' });
-      // Metadata keeps older generic form renderers from displaying raw model JSON.
       const groups = deps.modelGroups?.();
       const block = { ...panel.block, data: { ...panel.block.data, creationModelChain: serializeModelRoutes(modelChain.slice(0, 1)),
-        // This computer's model groups for the creation picker (model-groups.md §6.2); older controllers ignore it.
         ...(groups?.routes.length ? { modelGroups: groups } : {}) } };
       return bind(context, { ref: ref(id), revision: '1', display: { title: editorCopy.create }, links: [], blocks: [block], actions: [panel.action] }, async () => '1', async request => {
         const input = request.input ?? {}; keys(input, ['name', 'avatarImageBase64', 'requestId', 'modelChain']);
@@ -142,8 +134,6 @@ export function createBotRemoteEditors(deps: BotRemoteEditorDeps, bind: ReturnTy
         if (!/^[a-zA-Z0-9_-]{16,80}$/.test(requestId)) fail();
         const name = string(input.name, 200).trim(); if (!name) fail();
         const avatarImageBase64 = string(input.avatarImageBase64, 60_000); if (!avatarImageBase64) fail();
-        // Same paired controller + intent maps to the same durable identity after ACK loss/restart.
-        // Never overwrite an existing profile during reconciliation.
         const botId = `bot_mobile_${hash([owner, context.controllerDeviceId, requestId]).slice(0, 40)}`;
         let capabilities: { modelChainOverride: BotModelRoute[] } | undefined;
         if (input.modelChain !== undefined) {
@@ -170,8 +160,6 @@ export function createBotRemoteEditors(deps: BotRemoteEditorDeps, bind: ReturnTy
       if (!settings.projectMode) throwIpcError('NOT_FOUND', 'Unknown buddy editor');
       return createBotRemoteAutomationsEditor({ ...deps, automations: deps.automations }, bind)(context, { botId: automation[1], botName: settings.source.name, scheduleId: automation[2], locale });
     }
-    // `settings:<id>/follow-up` (V1 follow-up) is gone: it falls through to NOT_FOUND below.
-    // `_`-prefixed sections are host Skill layers; learned skill slugs never contain `_`.
     const match = /^settings:([A-Za-z0-9_-]{1,128})\/(skills|connections|avatar)(?:\/([a-z0-9-]+|_[a-z]+))?(?:\/([a-f0-9]{64}))?$/.exec(id);
     if (!match) throwIpcError('NOT_FOUND', 'Unknown buddy editor');
     const [, botId, page, section, entryId] = match;
@@ -186,8 +174,6 @@ export function createBotRemoteEditors(deps: BotRemoteEditorDeps, bind: ReturnTy
       if (!section) {
         const skills = await deps.skills(botId); deps.assertOwner(owner);
         resource.display.title = editorCopy.skillsPage;
-        // Older controllers draw these entries as one flat list (titles only); newer ones add the
-        // block titles as section headers and the subtitles under each row.
         resource.blocks = [
           { id: 'core', primitive: 'list', fallbackMarkdown: '',
             data: { entries: [{ id: 'core', title: editorCopy.coreSkill, subtitle: editorCopy.coreSkillDetail, resourceId: `${id}/_core` }] } },
@@ -197,7 +183,6 @@ export function createBotRemoteEditors(deps: BotRemoteEditorDeps, bind: ReturnTy
         return resource;
       }
       if (section === '_core') {
-        // Read-only: the core is maintained by the app.
         const original = await deps.coreGuide(); deps.assertOwner(owner);
         resource.display.title = editorCopy.coreSkill;
         resource.blocks = [
@@ -206,7 +191,6 @@ export function createBotRemoteEditors(deps: BotRemoteEditorDeps, bind: ReturnTy
         ];
         return resource;
       }
-      // System Skills (`_routine`, `_follow`) were removed; older controllers may still open them.
       if (section.startsWith('_')) throwIpcError('NOT_FOUND', 'Unknown skill');
       const skill = await deps.skill(botId, section); deps.assertOwner(owner);
       if (!skill) throwIpcError('NOT_FOUND', 'Skill unavailable');
@@ -220,8 +204,6 @@ export function createBotRemoteEditors(deps: BotRemoteEditorDeps, bind: ReturnTy
         if (typeof input.enabled !== 'boolean') fail();
         if (input.enabled !== enabled) await deps.setSkillEnabled(botId, section, input.enabled as boolean);
       };
-      // Large imported skills remain intact; mobile's transport must never clip and save them.
-      // Only the on/off switch is offered; turning it off moves the folder and never rewrites the body.
       if (Buffer.byteLength(JSON.stringify(skill)) > 55_000) {
         const panel = form('capability', editorCopy.useSkill, [enabledField], { enabled });
         panel.block.fallbackMarkdown = `${resolveRemoteText(editorCopy.largeSkill, locale)}\n\n${skill.body.slice(0, 12_000)}…`;
@@ -254,7 +236,6 @@ export function createBotRemoteEditors(deps: BotRemoteEditorDeps, bind: ReturnTy
             for (const key of edited) next[key] = string(input[key], key === 'name' ? 64 : key === 'description' ? 280 : 55_000);
             await deps.saveSkill(botId, next);
           }
-          // Content first, in the store the skill is in now; then move it if the switch changed.
           await setEnabled(input);
         }
         return receipt(id);

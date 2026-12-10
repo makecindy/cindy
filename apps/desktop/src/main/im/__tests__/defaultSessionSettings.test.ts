@@ -126,8 +126,6 @@ const customCodexModel = {
 };
 
 describe('resolveImSessionDefaults', () => {
-  // PR #7291 unit: automatic selection must honor per-source visibility in both
-  // factory recommendations and custom-provider fallback; previous tests had no overrides.
   it.each([false, true])('excludes hidden automatic models, including fallback (custom=%s)', async (custom) => {
     mocks.readImDefaultSettings.mockReturnValue(IM_DEFAULT_SETTINGS);
     const provider = { ...providers[1], id: custom ? 'custom' : 'openai',
@@ -144,7 +142,6 @@ describe('resolveImSessionDefaults', () => {
       [`codex:${provider.id}:shown-model`]: false }, { fallback: true });
     await expect(resolveImSessionDefaults(config)).rejects.toThrow('no available chat model');
   });
-  // Unit: old fixed IM defaults ignored catalog updates; exercise the real creation resolver.
   it('resolves automatic defaults from the live catalog without persisting a model snapshot', async () => {
     mocks.readImDefaultSettings.mockReturnValue(IM_DEFAULT_SETTINGS);
     const subscription = {
@@ -213,9 +210,6 @@ describe('resolveImSessionDefaults', () => {
     mocks.listProviders.mockResolvedValue(providers);
   });
 
-  // 生产入口与可观察结果：resolveImSessionDefaults 对本地与远程 acp 插件引擎默认配置的解析与不完整路由拦截。
-  // 规则依据：IM 渠道默认设置放开插件引擎；不经内置供应商目录，完整路由透传给 openChannelSession 做实时准入。
-  // 最小失败输入与 tier：unit，设置 agentKind='acp' + 本地/远程路由及缺失 providerId/model 校验。
   it('resolves local and remote plugin engine (acp) IM defaults without consulting built-in providers', async () => {
     const DSH = 'acp-plugin:dsh-acp:dsh';
     mocks.readImDefaultSettings.mockReturnValue({
@@ -359,9 +353,6 @@ describe('resolveImSessionDefaults', () => {
       },
     });
 
-    // 失效的显式来源(xd 不提供 gpt-5.5)不再仅回落 null 走隐式默认,而是经启用
-    // rail 显式解析替代来源(openai)—— turnRunner 直建会话不过路由守卫,隐式
-    // 默认落点可能是被停用的拷贝(PR #744 review 第十轮)。
     await expect(resolveImSessionDefaults(config)).resolves.toMatchObject({
       agentKind: 'codex',
       model: 'gpt-5.5',
@@ -418,8 +409,6 @@ describe('resolveImSessionDefaults', () => {
   );
 
   it('reroutes an implicit default whose native-default copy is disabled', async () => {
-    // providerId 留空(隐式路由):原生默认落点(codex → openai)的拷贝被停用而 xd
-    // 有启用拷贝时必须显式改道 —— turnRunner 直建不过路由守卫(第十六轮)。
     mocks.listProviders.mockResolvedValue([
       {
         ...providers[0],
@@ -457,7 +446,6 @@ describe('resolveImSessionDefaults', () => {
         ...providers[0],
         models: {
           'claude-code': claudeModels,
-          // xd 家的 gpt-5.5 拷贝被停用(buildRegistry 烘焙形态);openai 家启用。
           codex: [{ ...openAiCodexModels[0], disabled: true }],
         },
       },
@@ -479,8 +467,6 @@ describe('resolveImSessionDefaults', () => {
   });
 
   it('R25:改道后 effort 按落地来源的拷贝 reconcile,不沿用停用拷贝的档位', async () => {
-    // 保存来源 xd 的拷贝(支持 high,已停用)→ 改道 openai 拷贝(只到 medium):
-    // effort 必须按落地拷贝重算(high → medium),否则直建会话被上游拒。
     mocks.listProviders.mockResolvedValue([
       {
         ...providers[0],
@@ -637,9 +623,6 @@ describe('resolveImSessionDefaults', () => {
     });
   });
 
-  // issue #882 第 3 点(2026-07 review):live provider 快照路径原来不做 chat 准入判定,
-  // 一个非聊天模型 id 若恰好被保存为默认值,或排序靠前成为兜底,会被当成 IM 新会话的
-  // 有效默认模型——发消息必失败。下面两条锁住 hasModel / firstModel 都必须过 isChatEligible。
   it('rejects a saved default that points at a non-chat gateway model even though a provider offers that id', async () => {
     mocks.listProviders.mockResolvedValue([
       {
@@ -659,7 +642,7 @@ describe('resolveImSessionDefaults', () => {
       agents: {
         'claude-code': {
           providerId: null,
-          model: 'gpt-image-2', // saved default is a non-chat model — must not be accepted as-is
+          model: 'gpt-image-2',
           effort: 'high',
         },
         codex: { providerId: null, model: 'codex/gpt-5.5', effort: 'high' },
@@ -668,7 +651,7 @@ describe('resolveImSessionDefaults', () => {
 
     await expect(resolveImSessionDefaults(config)).resolves.toMatchObject({
       agentKind: 'claude-code',
-      model: 'claude-opus-4-8', // falls back to the system default model, not the non-chat id
+      model: 'claude-opus-4-8',
     });
   });
 
@@ -690,25 +673,17 @@ describe('resolveImSessionDefaults', () => {
       agentKind: 'codex',
       agents: {
         'claude-code': { providerId: null, model: 'claude-opus-4-8', effort: 'xhigh' },
-        codex: { providerId: null, model: 'missing-model', effort: 'high' }, // forces the firstModel() fallback path
+        codex: { providerId: null, model: 'missing-model', effort: 'high' },
       },
     });
 
     await expect(resolveImSessionDefaults(config)).resolves.toMatchObject({
       agentKind: 'codex',
-      model: 'gpt-5.5', // the image model must be skipped; use the connected source fallback
+      model: 'gpt-5.5',
     });
   });
 
   it('reroutes the session to the chat-eligible provider when the saved provider copy of the model is non-chat (2026-07 review: fresh evidence + 第 25 轮)', async () => {
-    // Same model id 'shared-id' exists on both providers with DIFFERENT modes:
-    // 'xd' (the saved providerId) marks it non-chat; 'openai' marks it chat.
-    // hasModel() passes because *some* source is eligible, but resolveProviderId
-    // must independently reject binding the session to the specific non-chat source.
-    // Returning null is NOT enough: null means implicit default routing, which lands
-    // back on the native default source — and 'xd' IS the native default for
-    // claude-code, so null would send the request right back to the non-chat copy.
-    // The eligible fallback source must be resolved and persisted explicitly.
     mocks.listProviders.mockResolvedValue([
       {
         ...providers[0],
@@ -746,18 +721,11 @@ describe('resolveImSessionDefaults', () => {
     await expect(resolveImSessionDefaults(config)).resolves.toMatchObject({
       agentKind: 'claude-code',
       model: 'shared-id',
-      // must not stay pinned to 'xd' (its copy is not chat-eligible), and must not
-      // fall back to null either (implicit routing lands back on 'xd', the native
-      // default) — the chat-eligible source must be selected explicitly.
       providerId: 'openai',
     });
   });
 
   it('resolves effort from the chat-eligible copy of the model, not an earlier non-chat copy with different effort metadata (2026-07 review: fresh evidence)', async () => {
-    // 'xd' (checked first) has a non-chat copy with empty efforts; 'openai' (checked
-    // second) has the real chat copy with efforts=[low,medium,high]. A requested effort
-    // that only the chat copy can validate ('xhigh', unsupported) must be clamped using
-    // the chat copy's metadata, not silently accepted via the non-chat copy's empty efforts.
     mocks.listProviders.mockResolvedValue([
       {
         ...providers[0],
@@ -786,7 +754,7 @@ describe('resolveImSessionDefaults', () => {
     mocks.readImDefaultSettings.mockReturnValue({
       agentKind: 'claude-code',
       agents: {
-        'claude-code': { providerId: null, model: 'shared-id', effort: 'xhigh' }, // unsupported by the chat copy
+        'claude-code': { providerId: null, model: 'shared-id', effort: 'xhigh' },
         codex: { providerId: null, model: 'codex/gpt-5.5', effort: 'high' },
       },
     });
@@ -794,12 +762,10 @@ describe('resolveImSessionDefaults', () => {
     await expect(resolveImSessionDefaults(config)).resolves.toMatchObject({
       agentKind: 'claude-code',
       model: 'shared-id',
-      effort: 'medium', // clamped using the chat copy's defaultEffort, not silently passed through
+      effort: 'medium',
     });
   });
 
-  // 回归：IM 默认设置为插件引擎(acp)时，resolveImSessionDefaults 必须直通 acp 路由(含远程 agentDeviceId)，
-  // 不走内置供应商目录回退。最小失败输入与 tier：unit，saved default 为 acp。
   it('resolves a saved plugin engine (acp) default directly without built-in catalog fallback', async () => {
     mocks.readImDefaultSettings.mockReturnValue({
       agentKind: 'acp',

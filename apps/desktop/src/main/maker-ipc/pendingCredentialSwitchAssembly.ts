@@ -1,19 +1,3 @@
-/**
- * The pending credential switch service of the desktop (register.ts): its assembly, with the route
- * persistence a switch ends with (persistRoute), and the Pi transaction a pending Pi switch applies
- * through (applyPiPendingSelection). Moved verbatim out of register.ts so the Node Host registers,
- * applies and persists a pending credential switch the same way; register.ts binds the ports.
- *
- * - createPendingCredentialSwitchService is called where register.ts constructed the service.
- *   persistRoute reads the service as pendingCredentialSwitchHolder: register.ts assigned it the
- *   statement after construction, once, and persistRoute only runs in later callbacks; here the
- *   factory's own holder is assigned the same way before it returns.
- * - applyPiPending stays late-bound: the service is constructed before handleSetModel exists, so the
- *   applyPiPendingSelection port is a function register.ts reads at call time, and
- *   createApplyPiPendingSelection is called where register.ts assigned it, after handleSetModel.
- * - agentInputCoordinatorHolder comes in by value: register.ts assigned it once, before this
- *   assembly (a guard test keeps that order).
- */
 import { effectiveSourceIdForModel, findCatalogModel } from '@cindy/model-providers';
 import { and, eq } from 'drizzle-orm';
 import { dbToMakerAgentKind, makerToDbAgentKind, type DbEngineKind } from '../../shared/agentKindConversion.js';
@@ -51,7 +35,6 @@ export interface PendingCredentialSwitchAssemblyPorts {
   settlementPermit?: PendingCredentialSwitchDeps['settlementPermit'];
   maker: PendingCredentialSwitchDeps['maker'];
   isSessionInTurn: (sessionId: string) => boolean;
-  /** Read at call time: register.ts assigns it after this assembly. */
   applyPiPendingSelection: NonNullable<PendingCredentialSwitchDeps['applyPiPending']>;
   broadcastToAllWindows: (channel: string, payload: unknown) => void;
   inputCoordinator: Pick<AgentInputCoordinator, 'wakeSession'>;
@@ -64,7 +47,6 @@ export interface PendingCredentialSwitchAssemblyPorts {
   log: Logger;
 }
 
-/** register.ts's pendingCredentialSwitchService, as register.ts constructed it. */
 export function createPendingCredentialSwitchService(ports: PendingCredentialSwitchAssemblyPorts): PendingCredentialSwitchService {
   const {
     maker, isSessionInTurn, applyPiPendingSelection, broadcastToAllWindows, inputCoordinator,
@@ -127,9 +109,6 @@ export function createPendingCredentialSwitchService(ports: PendingCredentialSwi
     onApplied: (sessionId) => {
       inputCoordinator.wakeSession(sessionId, 'pending-credential-switch-applied');
     },
-    // 停用轴:deferred 切换收口前重裁决(SET_MODEL 时刻裁决过,但生效可能在数分钟
-    // 后,期间目标可能被停用;PR #744 review 第七轮,第十四轮换宽松降级形态 ——
-    // 目标全停时连模型一起换到启用兜底)。
     resolveRoute: resolveLenientSessionRoute,
     persistRoute: async (sessionId, route) => {
       const target = pendingCredentialSwitchHolder?.get(sessionId);
@@ -182,7 +161,6 @@ export function createPendingCredentialSwitchService(ports: PendingCredentialSwi
           finalEffort = isSupportedRuntimeEffort(staged.effort) ? staged.effort : null;
         }
         if (staged && (staged.explicitAxes?.fastMode ?? true) && !fastEdited) finalFastMode = staged.fastMode;
-        // A fallback to the same route must validate committed edits before using route defaults.
         const restoringDeferredRoute = restoringPreviousRoute &&
           (staged?.agentKind === 'claude-code' || staged?.agentKind === 'codex');
         const restoreCommittedEffort = restoringDeferredRoute && state?.written.effort === true;
@@ -236,9 +214,6 @@ export function createPendingCredentialSwitchService(ports: PendingCredentialSwi
           fastMode: finalFastMode,
           ...(staged?.clearScheduledBaseline ? { scheduledModelBaseline: null } : {}),
         };
-        // sessions.effort is NOT NULL. A target model without effort levels resolves to null: keep the
-        // column's last value, as persistSessionFieldsWith does (persistableSessionEffort). Writing null
-        // failed the write, so the switch never landed and the task's queue stayed gated.
         const persistableEffort = persistableSessionEffort(finalEffort);
         if (persistableEffort !== undefined) patch.effort = persistableEffort;
         if (route.model) patch.model = route.model;
@@ -269,7 +244,6 @@ export function createPendingCredentialSwitchService(ports: PendingCredentialSwi
         throw new CredentialRouteNotCommittedError('credential route preparation failed before the write', { cause: error });
       });
       assertPendingOwner();
-      // Host holds the SQLite handle in-process. Do not yield after the final permit check.
       try {
         const update = pendingDb.drizzle.update(sessions).set(patch).where(where);
         const result = ports.settlementPermit ? update.run() : await update.run();
@@ -284,7 +258,6 @@ export function createPendingCredentialSwitchService(ports: PendingCredentialSwi
         })().catch(cause => {
           throw createDbTransportError(DB_TRANSPORT_OUTCOME_UNKNOWN, 'credential route write could not be verified', cause);
         });
-        // The row decides the outcome even if the write returned an error.
         if (!readback || !matchesTaskRow(readback, { ...desiredRow, ...patch })) {
           if (readback && matchesTaskRow(readback, desiredRow)) {
             throw new CredentialRouteNotCommittedError('credential route update left the task unchanged',
@@ -296,7 +269,6 @@ export function createPendingCredentialSwitchService(ports: PendingCredentialSwi
       try {
         assertPendingOwner();
       } catch (error) {
-        // The write already returned. A lost owner or connection cannot prove that the old route remains.
         if (staged) throw createDbTransportError(DB_TRANSPORT_OUTCOME_UNKNOWN, 'credential route receipt is no longer current', error);
         throw error;
       }
@@ -313,8 +285,6 @@ export function createPendingCredentialSwitchService(ports: PendingCredentialSwi
           fastMode: finalFastMode,
         }));
       }
-      // A downstream queue or client observer cannot turn a committed write
-      // into a persistence failure or yield the "still using old settings" notice.
       try {
         if (finalModel) {
           agentInputCoordinatorHolder?.refreshQueuedRoute(sessionId, {
@@ -337,7 +307,6 @@ export function createPendingCredentialSwitchService(ports: PendingCredentialSwi
   return pendingCredentialSwitchService;
 }
 
-/** register.ts's applyPiPendingSelection, as register.ts assigned it (after handleSetModel). */
 export function createApplyPiPendingSelection(ports: { handleSetModel: ReturnType<typeof createHandleSetModel> }) {
   const { handleSetModel } = ports;
   const applyPiPendingSelection: NonNullable<PendingCredentialSwitchDeps['applyPiPending']> = async (sessionId, target, resolved, isCurrent) => {
@@ -364,7 +333,6 @@ export function createApplyPiPendingSelection(ports: { handleSetModel: ReturnTyp
   return applyPiPendingSelection;
 }
 
-/** register.ts's reader of a task's pending switch for the proxy's routing (setPendingCredentialSwitchReader). */
 export function createPendingCredentialSwitchRouteReader(pendingCredentialSwitchService: PendingCredentialSwitchService) {
   return (sessionId: string) => {
     const pending = pendingCredentialSwitchService.get(sessionId);

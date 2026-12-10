@@ -48,7 +48,7 @@ export default {
     detached: {
       about: 'Detached HEAD is displayed as a short SHA and allows choosing a real branch',
     },
-    workers: { about: 'Worker project badge appears only for the other project' },
+    workers: { about: 'Worker project rows show both the Lead project and other projects' },
     dialogue: { about: 'Dialogue Lead hides checkbox until a Git project is selected' },
   },
   async ready(page) {
@@ -78,6 +78,7 @@ export default {
     if (ui.case === 'workers') {
       await page.getByRole('button', { name: /frontend/ }).click();
       await page.getByText('design-system', { exact: true }).first().waitFor();
+      await page.getByText('worker-demo', { exact: true }).waitFor();
       await ui.capture('worker-project-badge');
       return;
     }
@@ -212,9 +213,6 @@ export default {
   },
 };
 
-// Real Worker toolbar/list/detail: source logo from the catalog must take precedence
-// over the provider's (different) brand, route and remote marks never stack, and a
-// missing source must keep the engine identity. Both menu entries use the same rows.
 async function checkModelIdentity(page, ui) {
   const panel = page.getByTestId('identity-panel');
   const t = key => ui.t(`orca.rolePill.${key}`);
@@ -222,9 +220,6 @@ async function checkModelIdentity(page, ui) {
   const managed = scroller.getByRole('button', { name: /^researcher/ }).first();
   await managed.locator('[data-route-source-mark]').waitFor();
   assert.equal(await managed.locator('[data-remote-source-mark]').count(), 0);
-  // DESIGN §15.14 (2026-12-03): the short pills, not the menus or detail,
-  // use the dense artwork, proportional badges and marked-only extra gap.
-  // Measure actual browser geometry because jsdom cannot expose CSS gaps.
   const pillChecks = [];
   const measurePill = async (pill, badge) => {
     const dimensions = await pill.locator('[data-worker-source-mark]').evaluate(el => {
@@ -237,8 +232,6 @@ async function checkModelIdentity(page, ui) {
         gap: text.left - avatar.right, star: star?.width, remote: remote?.width,
         starTop: star && star.top - el.parentElement.getBoundingClientRect().top };
     });
-    // Defer assertions until after capture so --compare retains the matching
-    // before screenshots even when the baseline fails the new contract.
     pillChecks.push(() => {
       assert.ok(Math.abs(dimensions.width - 12.3) < 0.05 && dimensions.height === 24, JSON.stringify(dimensions));
       assert.equal(dimensions.gap, badge ? 8 : 6);
@@ -319,8 +312,6 @@ async function checkModelIdentity(page, ui) {
   pillChecks.forEach(checkPill => checkPill());
 }
 
-// UI regression. The previous error badge and blue dot occupied a different vertical slot
-// from unread. Exercise the actual row, tab and card, plus the trigger's urgent-only aggregation.
 async function checkAttention(page, ui) {
   const tone = ui.case.split('-').at(-1);
   const compact = ui.case.includes('-narrow-');
@@ -405,12 +396,11 @@ async function checkAttention(page, ui) {
     const edit = reviewer.locator('..').getByRole('button', {
       name: await ui.t('orca.rolePill.editWorkerAria', { name: 'reviewer' }), exact: true,
     });
-    const metadata = reviewer.locator('.line-clamp-2');
+    const metadata = reviewer.locator('[data-worker-metadata]');
     const beforeMetadata = await metadata.boundingBox();
     const check = reviewer.locator('svg.lucide-check');
     const selected = await check.count() > 0;
     if (compact && !selected) {
-      // At 195px, a real project + model + effort must fit two lines with a reminder.
       const size = await metadata.evaluate(el => ({
         width: el.clientWidth, shown: el.clientHeight, content: el.scrollHeight, text: el.textContent,
       }));
@@ -474,7 +464,6 @@ async function checkAttention(page, ui) {
   await ui.capture('layout-menu-list');
 }
 
-// Compare actual computed colors with this theme's tokens, including classic and dark palettes.
 async function assertColors(locator, tokens) {
   await locator.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
   const { actual, expected } = await locator.evaluate((el, tokens) => {
@@ -542,8 +531,6 @@ async function checkWorkerInformation(page, ui) {
     await page.keyboard.press('Tab');
     const copy = card.getByRole('button', { name: await t('copyIdentifier') });
     assert.equal(await copy.evaluate((element) => element === document.activeElement), true);
-    // The isolated test origin has no native clipboard permission. Capture the content
-    // that the production button passes to the clipboard on an actual keyboard activation.
     await page.evaluate(() => {
       Object.defineProperty(navigator, 'clipboard', {
         configurable: true,
@@ -562,6 +549,7 @@ async function checkWorkerInformation(page, ui) {
     await running.hover();
     const remote = page.getByRole('dialog', { name: 'model-routing-regression-review', exact: true });
     await remote.getByText('Mac mini', { exact: true }).waitFor();
+    await remote.getByText('model-routing', { exact: true }).waitFor();
     await remote.getByText(await t('status.running'), { exact: true }).waitFor();
     assert.equal(await remote.locator('.session-status-breathing').count(), 1);
     await assertDetailAlignment(remote);
@@ -590,15 +578,12 @@ async function checkWorkerInformation(page, ui) {
     const bounds = await menu.boundingBox();
     const heading = await menuHeader.boundingBox();
     const count = await menuHeader.locator('xpath=following-sibling::*').boundingBox();
-    // Measure against the scrollport. A classic scrollbar can occupy part of the menu frame.
     const scrollportRight = await menu.evaluate((el) =>
       el.getBoundingClientRect().x + el.clientLeft + el.clientWidth);
     const headerPadding = narrow ? 10 : 14;
     assert.ok(bounds && heading && count && closeTo(heading.x - bounds.x, headerPadding + 1)
       && closeTo(scrollportRight - count.x - count.width, headerPadding));
     if (narrow) {
-      // Regression: the 203px pane should be used on both sides of the trigger. The one-sided
-      // menu broke a short name across lines and hid most project/model text (UI tier).
       assert.ok(panelBounds && bounds.width >= panelBounds.width - 10);
     }
     assert.ok(panelBounds && bounds && bounds.x >= panelBounds.x - 1
@@ -614,6 +599,7 @@ async function checkWorkerInformation(page, ui) {
         const roleBox = role.getBoundingClientRect();
         const identifierBox = identifier.getBoundingClientRect();
         const metadataBox = metadata.getBoundingClientRect();
+        const [project, model] = Array.from(metadata.children);
         const avatarBox = el.firstElementChild.getBoundingClientRect();
         return {
           offsets: [identifierBox.x - roleBox.x, metadataBox.x - roleBox.x],
@@ -624,7 +610,7 @@ async function checkWorkerInformation(page, ui) {
           identifierOnOneLine: identifierBox.height < 20,
           suffixVisible: identifier.children[1]?.textContent === '-2'
             && identifier.children[1].getBoundingClientRect().right <= identifierBox.right,
-          metadataHeight: metadataBox.height,
+          metadataHeights: [project.clientHeight, model.clientHeight],
           overflow: el.scrollWidth > el.clientWidth,
         };
       });
@@ -633,15 +619,17 @@ async function checkWorkerInformation(page, ui) {
         && closeTo(information.avatarCenter, 0)
         && information.roleReadable && information.identifierOnOneLine
         && (narrow ? label !== '#researcher-2' || information.suffixVisible : information.identifierFits)
-        && information.metadataHeight < (narrow ? 36 : 20) && !information.overflow, JSON.stringify(information));
+        && information.metadataHeights.every(height => height > 0 && height < 20) && !information.overflow, JSON.stringify(information));
     }
     const running = menu.getByRole('button', { name: /^model-routing-regression-review/ });
     await running.getByText('Mac mini', { exact: true }).waitFor();
+    await running.getByText('model-routing', { exact: true }).waitFor();
     assert.equal(await running.getByText('#regression', { exact: true }).count(), 0);
     assert.equal(await running.locator('.session-status-breathing').count(), 1);
-    const runningLine = running.getByText('Mac mini', { exact: true }).locator('..');
-    assert.match(await runningLine.textContent(), /Mac mini\s· gpt-6\.2-astra\s/);
-    if (!narrow) assert.ok((await runningLine.boundingBox()).height < 20);
+    const runningLines = await running.locator('[data-worker-metadata] > *').allTextContents();
+    assert.deepEqual(runningLines.slice(0, 2), ['model-routing', 'Mac mini']);
+    assert.match(runningLines[2], /^gpt-6\.2-astra\s/);
+    await running.locator('.lucide-folder').waitFor();
     const unreadRow = menu.getByRole('button', { name: /^researcher #researcher-2 / });
     await assertUnreadCentered(unreadRow, unread);
     if (narrow) {
@@ -649,8 +637,7 @@ async function checkWorkerInformation(page, ui) {
 
       const longModel = menu.getByText('gpt-enterprise-multimodal-evaluation-preview-2026-11-28', { exact: false }).last();
       await longModel.waitFor();
-      const metadata = await longModel.locator('xpath=ancestor::*[contains(@class, "line-clamp-2")][1]').boundingBox();
-      assert.ok(metadata && metadata.height >= 20 && metadata.height < 36);
+      assert.ok(await longModel.evaluate(model => model.scrollWidth > model.clientWidth && model.clientHeight < 20));
       assert.ok(await menu.evaluate((element) =>
         element.scrollHeight > element.clientHeight && element.scrollWidth <= element.clientWidth));
     }
@@ -668,7 +655,6 @@ async function checkWorkerInformation(page, ui) {
     await actionRow.scrollIntoViewIfNeeded();
     await actionRow.hover();
     if (narrow) {
-      // Hover the action while the clipped row still has keyboard focus.
       await actionRow.focus();
       await page.getByRole('tooltip').getByText(name, { exact: true }).waitFor();
     }
@@ -703,8 +689,9 @@ async function checkWorkerInformation(page, ui) {
     await longProject.scrollIntoViewIfNeeded();
     await ui.capture('dropdown-long-text');
     const longRow = longProject.locator('xpath=ancestor::button');
+    await longRow.focus();
     await longRow.hover();
-    const full = page.getByRole('tooltip');
+    const full = page.getByRole('tooltip', { name: /^cross-platform-accessibility-researcher-with-a-long-role-name/ });
     await full.getByText('cross-platform-accessibility-researcher-with-a-long-role-name', { exact: true }).waitFor();
     assert.match(await full.textContent(), /cindy-xd-platform-cross-device-integration-tooling/);
     assert.match(await full.textContent(), /gpt-enterprise-multimodal-evaluation-preview-2026-11-28/);
@@ -738,8 +725,6 @@ async function checkWorkerInformation(page, ui) {
   async function checkTabActionTips() {
     await layout.click();
     await panel.getByRole('button', { name: await t('layoutTabs'), exact: true }).click();
-    // UI regression (DESIGN.md §14.6): these checks distinguish a visible Tip from
-    // the existing accessible name or native title on the real toolbar's buttons.
     const copyLabel = await t('copyIdentifier');
     const tabArchiveLabel = await ui.t('orca.rolePill.archiveWorkerAria', { name: 'researcher #researcher-2' });
     const tabArchive = scroller.getByRole('button', { name: tabArchiveLabel, exact: true });
@@ -805,6 +790,7 @@ async function checkUnavailableWorker(page, ui) {
   assert.equal((await status.locator('..').textContent()).trim(), unavailable);
   assert.equal(await details.getByText(running, { exact: true }).count(), 0);
   await details.getByText('Mac mini', { exact: true }).waitFor();
+  assert.equal(await details.getByText('model-routing', { exact: true }).count(), 0);
   assert.equal(await details.getByText(await t('modelLabel'), { exact: true }).count(), 0);
   assert.equal(await details.getByText('gpt-6.2-astra', { exact: true }).count(), 0);
   assert.equal(await details.locator('.session-status-breathing').count(), 0);
@@ -816,11 +802,11 @@ async function checkUnavailableWorker(page, ui) {
     const message = panel.getByText(unavailable, { exact: true });
     await message.waitFor();
     const row = message.locator('xpath=ancestor::button');
-    assert.equal((await message.locator('..').textContent()).replaceAll('\u00a0', ' ').trim(), `Mac mini · ${unavailable}`);
+    assert.deepEqual(await row.locator('[data-worker-metadata] > *').allTextContents(), ['Mac mini', unavailable]);
     assert.equal(await panel.getByText(await ui.t('orca.rolePill.workerCountSummary', {
       count: 3, totalCount: 3, activeCount: 0,
     }), { exact: true }).count(), 1);
-    assert.ok((await message.locator('..').boundingBox()).height < 20);
+    assert.ok((await message.boundingBox()).height < 20);
     assert.equal(await row.getByText(/gpt-6\.2-astra/).count(), 0);
     assert.equal(await row.locator('.session-status-breathing').count(), 0);
   }
@@ -869,7 +855,6 @@ async function assertDetailAlignment(card) {
   if (!layout.identifierWraps) assert.ok(closeTo(layout.copyHeight, layout.lineHeight), JSON.stringify(layout));
 }
 
-// Use the button's full rendered height for both the regular and wrapped cells.
 async function assertUnreadCentered(row, unread) {
   const badge = row.getByRole('img', { name: unread });
   await badge.waitFor();
@@ -882,8 +867,6 @@ async function assertUnreadCentered(row, unread) {
     && closeTo(signal.y + signal.height / 2 - cell.y - cell.height / 2, 0));
 }
 
-// Browser tier: CSS color-scheme affects the pixels of an embedded SVG, and
-// a selected translucent surface can have the same palette as the root.
 async function checkWorkerPalette(page, ui) {
   const { default: sharp } = await import('sharp');
   const panel = page.getByTestId('palette-panel');
@@ -928,6 +911,5 @@ async function checkWorkerPalette(page, ui) {
   await page.mouse.move(0, 0);
   await spectrum('tester', ui.theme);
   await ui.capture('selected-translucent');
-  // Defer failures so --compare also captures the old broken palette.
   checks.forEach(check => check());
 }

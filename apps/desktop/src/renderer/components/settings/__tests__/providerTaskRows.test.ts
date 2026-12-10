@@ -6,11 +6,6 @@ import type { Session } from '@/lib/ccAgent.types';
 import { sessionProviderSource } from '../../../../shared/sessionProviderSource';
 import { providerTaskSummary, rankProviderTasks, selectProviderTasks, attributeProviderTask, providerTaskKey, type ProviderTaskRouteIndex } from '../providerTaskRows';
 
-// Test value: production route and list selectors determine which provider badge/list
-// users see (provider-settings §1). Menubar collect tests cover running attribution only,
-// not archived/hidden/remote candidates or retained pool aliases. Minimum input: one
-// implicit Codex route, one alias and excluded rows, plus differing status/activity times.
-// Tier: unit; in-memory catalog and sessions, no host/runtime (1.44s wall clock).
 const provider = (id: string, extra: Partial<ProviderView> = {}) => ({
   id, name: id, connected: true, source: 'builtin', agents: ['codex'],
   auth: { method: 'oauth', native: 'codex' }, access: { kind: 'subscription' },
@@ -54,9 +49,6 @@ describe('provider tasks in use', () => {
     expect(selectProviderTasks(sessions, providers, 'old', 'self')).toEqual([]);
   });
 
-  // Real rail folds and group projection, not a second test-side folding algorithm.
-  // Unit tier: a physical route must be attributed to only its displayed row;
-  // prior coverage only tested local routes and did not include owned/received shares.
   it('attributes each local task to the visible route across remote, group, share and plugin rows', () => {
     const own = provider('openai', { subscriptionAccountKeys: ['same'], runLocation: 'borrow' } as Partial<ProviderView>);
     const equal = provider('other-id', { subscriptionAccountKeys: ['same'], remoteInvocationEnabled: true });

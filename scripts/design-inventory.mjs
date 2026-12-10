@@ -1,19 +1,4 @@
 #!/usr/bin/env node
-/**
- * 生成 / 校验 docs/design-rules/design-inventory.md 的 GENERATED 区块。
- *
- * 台账是混合文件：登记事实与人工决策物理分开（治理合同 §2.1）。
- * 本脚本只重写 BEGIN/END GENERATED: surface-facts；人工区原样保留。
- * --check 校验登记结构与 GENERATED 区块，并报告孤儿人工行（只报告不删除）。
- * 可达组件、样式来源与 Token / 裸值统计不入库，由 --report 按需输出到 tmp/。
- *
- * 用法:
- *   node scripts/design-inventory.mjs           # 生成（root: pnpm design:inventory）
- *   node scripts/design-inventory.mjs --check   # 只校验，不写盘
- *   node scripts/design-inventory.mjs --report  # 统计报告（root: pnpm design:inventory:report）
- *   CINDY_INVENTORY_DOC=<path> 覆盖台账写读路径（测试用：指向临时目录拷贝，
- *   不改真实 docs/design-rules/design-inventory.md）
- */
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -44,8 +29,6 @@ import {
 } from './shared/design-inventory.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-// CINDY_INVENTORY_DOC 只重定向台账读写：统计仍扫真实源码（这正是被测行为），
-// 但 generate 不再改写仓库内受版本控制的文件——测试跨日运行不产生脏工作区。
 const DOC_PATH =
   process.env.CINDY_INVENTORY_DOC ??
   path.join(repoRoot, ...INVENTORY_REL_PATH.split('/'));
@@ -148,11 +131,6 @@ if (danglingExtraStyleRoots.length > 0) {
   process.exit(1);
 }
 
-// ?view= 分支覆盖守卫：各 renderer 入口的 view 分支是非 router 生产入口，源码新增
-// 分支而 catalog 未登记 surface 时，这里必须失败——否则权威台账会静默漏掉整个 surface。
-// 此外还核对「view → 渲染组件」映射：view 名保留但分支改渲染别的组件（换浮窗
-// 实现）时，catalog 的 productionEntry / reachableComponents / styleRoots 仍指向
-// 旧组件，这里必须失败——与路由组件核对、模块图入口核对同构。
 {
   const actualViews = new Map();
   for (const entryPath of VIEW_ENTRY_REL_PATHS) {
@@ -196,10 +174,6 @@ if (danglingExtraStyleRoots.length > 0) {
   }
 }
 
-// renderer 模块图入口守卫：index.tsx 的查询参数决定加载哪个 entry 模块，与 view
-// 分支同构——新增查询参数入口而 catalog 未登记 surface 时必须失败。此外还核对
-// 「参数 → 入口模块」映射：参数保留但分支改加载别的入口（换窗口实现）时，
-// catalog 的 productionEntry / styleRoots 仍指向旧窗口，这里必须失败。
 {
   const actualEntries = extractRendererEntries(fs.readFileSync(RENDERER_INDEX_PATH, 'utf8'));
   const coveredEntries = new Map(
@@ -239,7 +213,6 @@ if (danglingExtraStyleRoots.length > 0) {
 if (checkOnly) {
   const comparison = compareGenerated(existing, generated);
   if (!comparison.equal) {
-    // 逐 surface 打印分歧行，跨平台排查（ICU/EOL/大小写）需要看到差异本身。
     const rowRe = /^\| `([^`]+)` \|/;
     const rowsOf = (text) => {
       const rows = new Map();

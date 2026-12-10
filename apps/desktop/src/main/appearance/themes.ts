@@ -9,7 +9,6 @@ import { withClientWallpaperLock } from '../cindy-media/clientWallpaperLock.js';
 import { appearanceDefinitionToOverrides, APPEARANCE_FONT_ROLES } from './definition.js';
 import { prepareAppearanceResource } from './resources.js';
 
-/** Built-ins have no extra appearance defaults; all supplied definitions use this owner. */
 export async function resolveThemeAppearance(selection: ThemeSelection, retainWallpaper: (url: string) => void): Promise<ThemeAppearanceDefaults> {
   if (!selection.familyId.endsWith(LOCAL_THEME_SUFFIX)) return {};
   const requested = selection.mode === 'system' ? nativeTheme?.shouldUseDarkColors ? 'dark' : 'light' : selection.mode;

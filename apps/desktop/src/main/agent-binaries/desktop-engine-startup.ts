@@ -35,7 +35,6 @@ export function createDesktopEngineStartup(ports: {
         return { claudeCode: skipped, codex: skipped, pi: skipped, ripgrep: skipped, allPassed: true, platform };
       }
 
-      // Read metadata only long enough to adopt archives already in the local cache.
       if (ports.isPackaged && !ports.hasCachedManifest()) await ports.fetchManifest(2_500);
       const localOptions = { localOnly: true, broadcastProgress: false, broadcastFailure: false };
       const claude = await ports.prepare('claude-code', localOptions);
@@ -54,7 +53,6 @@ export function createDesktopEngineStartup(ports: {
         return { ...engines, pi: skipped, ripgrep: { status: 'failed' as const, error: message }, allPassed: false, platform };
       }
 
-      // Pi is optional. An embedded runtime can retry preparation in the background.
       const pi = await prepareOptionalPiRuntime({
         prepare: () => ports.prepare('pi', localOptions),
         register: ports.canRegisterPi,

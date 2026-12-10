@@ -1,7 +1,3 @@
-/**
- * cindyGatewayReadiness.test.ts — 锁住 XD 网关 endpoint 的运行期就绪判据。
- */
-
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const runtime = vi.hoisted(() => ({

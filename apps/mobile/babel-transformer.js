@@ -3,9 +3,6 @@ const expoTransformer = require('@expo/metro-config/babel-transformer');
 module.exports = {
   ...expoTransformer,
   transform(input) {
-    // Expo preserves the parent NODE_ENV/BABEL_ENV even for --dev false.
-    // Worklets reads those variables and otherwise emits Error stacks in a
-    // Release bundle. Use the same mode as Metro's transform/cache request.
     const previousNodeEnv = process.env.NODE_ENV;
     const previousBabelEnv = process.env.BABEL_ENV;
     const mode = input.options.dev ? 'development' : 'production';

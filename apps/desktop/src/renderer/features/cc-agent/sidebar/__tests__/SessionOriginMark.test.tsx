@@ -1,14 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果：SessionOriginMark（侧边栏来源图标）与 SessionOriginChip（任务头部来源按钮），
- *   验证 orcaRemoteLead、createdBySession 与普通用户任务的渲染差异以及点击回跳行为。
- * - Bug／规则依据：补齐 orcaRemoteLead 在侧边栏缺失的来源标记，并为 send_to_session 新建任务提供
- *   不打扰普通用户任务的克制来源标示与可点击回跳。
- * - 现有覆盖缺口：此前无任何测试覆盖侧边栏 orcaRemoteLead 标记或会话级 createdBySession 渲染与回跳。
- * - 最小失败输入：三条最小 Session（普通任务、createdBySession 任务、orcaRemoteLead 任务）。
- * - tier：unit（jsdom）。
- */
 
 import type { ReactNode } from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
@@ -199,7 +189,6 @@ describe('SessionOriginChip', () => {
     fireEvent.click(screen.getByTestId('session-header-origin-remote-child'));
     expect(mocks.openCrossDeviceTarget).toHaveBeenCalledWith(false);
 
-    // Cross-computer origin is distinct from a local buddy's canonical chat: keep direct navigation.
     mocks.delegatingBot = {
       id: 'bot-1',
       name: 'Alex',
@@ -208,7 +197,6 @@ describe('SessionOriginChip', () => {
     rerender(<SessionOriginChip session={remoteChild} />);
     expect(screen.getByTestId('session-header-origin-remote-child')).toBeTruthy();
 
-    // Local non-canonical origin (e.g. buddy topic / specific task) also keeps direct navigation.
     const topicChild = makeSession({
       id: 'topic-child',
       createdBySession: {
@@ -223,7 +211,6 @@ describe('SessionOriginChip', () => {
     fireEvent.click(screen.getByTestId('session-header-origin-topic-child'));
     expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/topic-session-1');
 
-    // Only when createdBySession points to the buddy's own local canonical chat does BotTaskOwnerChip cover it.
     const canonicalChild = makeSession({
       id: 'canonical-child',
       createdBySession: {

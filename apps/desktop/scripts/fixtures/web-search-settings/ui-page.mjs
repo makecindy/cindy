@@ -13,7 +13,6 @@ export default {
     if (ui.case !== 'invalid') return;
     const card = page.locator('#settings-web-search-engine');
     await card.waitFor();
-    // Choose Custom: the address field appears, nothing is saved until it passes validation.
     await card.getByRole('combobox').click();
     await page.getByRole('option', { name: await ui.t('settings.webSearch.options.custom'), exact: true }).click();
     const input = page.getByRole('textbox', { name: await ui.t('settings.webSearch.custom.ariaLabel'), exact: true });

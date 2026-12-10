@@ -46,9 +46,6 @@ async function fixture() {
   };
 }
 describe('directory HTML preview', () => {
-  // Unit/loopback integration: a cached HTML response must arrive before remote
-  // validation; only different bytes from that check permit the page to reload.
-  // The existing fixture has no stale-cache/update handshake coverage.
   it.each(['changed', 'unchanged', 'offline'] as const)('checks cached HTML once without blocking its first response (%s)', async (outcome) => {
     const { dir, source, args } = await fixture();
     const oldHtml = '\uFEFF<!doctype html><h1>old</h1>';
@@ -76,7 +73,6 @@ describe('directory HTML preview', () => {
     const origin = new URL(preview.url).origin;
     const first = await (await fetch(origin + '/index.html', { headers })).text();
     expect(first).toContain(oldHtml.slice(1));
-    // fetch.text strips the leading BOM; no second BOM may be inserted in the body.
     expect(first).not.toContain('\uFEFF');
     const updatePath = /fetch\("([^"\n]+\/updated)"/.exec(first)?.[1];
     expect(updatePath).toBeTruthy();
@@ -100,7 +96,6 @@ describe('directory HTML preview', () => {
     onLoad();
     finish();
     await observed;
-    // Drain the response.json/reload promise chain without a wall-clock delay.
     await new Promise<void>(resolve => setImmediate(resolve));
     expect(checkFetch).toHaveBeenCalledOnce();
     expect(reload).toHaveBeenCalledTimes(outcome === 'changed' ? 1 : 0);
@@ -123,8 +118,6 @@ describe('directory HTML preview', () => {
     await expect(copyPreviewFile(source, path.join(dir, 'short.html'), size - 1)).rejects.toThrow(
       'PREVIEW_CHANGED',
     );
-    // Windows junctions need no file-symlink privilege. Both are rejected by
-    // lstat before opening the target; POSIX keeps the file-symlink coverage.
     const link = path.join(dir, 'link.html');
     await fs.symlink(
       process.platform === 'win32' ? path.join(dir, 'dist') : source,

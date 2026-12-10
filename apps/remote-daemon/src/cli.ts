@@ -65,7 +65,7 @@ export async function runCli(argv: string[]): Promise<number> {
       process.stderr.write(
         `[cindy-remote-daemon] rolled back failed activation to version ${rollback.restoredVersion}\n`,
       );
-      return 75; // Ask OS supervisor to relaunch from restored `current`.
+      return 75;
     }
 
     const portRaw = parseArgValue(rest, '--port') ?? process.env.CINDY_REMOTE_DAEMON_PORT;
@@ -82,8 +82,6 @@ export async function runCli(argv: string[]): Promise<number> {
         process.stderr.write(
           `[cindy-remote-daemon] switching to version ${targetVersion} after idle verification\n`,
         );
-        // Defer teardown past the current HTTP response flush so callers of
-        // `POST /api/upgrade/stage` receive 200 OK before the process exits.
         setTimeout(() => {
           void daemon.close().finally(() => process.exit(managed ? APPLY_UPGRADE_EXIT_CODE : 0));
         }, 25).unref();

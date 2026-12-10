@@ -1,12 +1,3 @@
-/**
- * localHistoryViewUserEcho.test.ts
- * ---------------------------------------------------------------------------
- * 本机任务也由历史视图渲染(#5073)。本端发出的 user 行在落库回声时去掉
- * isPendingPersist，而历史视图要等防抖重读(≥500ms)后才读到它；这段时间里
- * 它既不在快照里、也不再算本地行，气泡会消失再出现。这里锁定：普通发送、排队
- * 派发、插话三条本机路径的回声都保留位置预留，直到历史视图确认后才撤掉；
- * 外部注入的 user 行与已进入快照的行不受影响。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AgentInputProjection, AgentInputQueuedMessage } from '../../shared/agentInputQueue';
@@ -75,7 +66,6 @@ function dbMessage(sessionId: string, clientId: string, content: string, created
   return { id: `db-${clientId}`, clientId, sessionId, role, content, toolUseId: null, agentMeta: null, createdAt };
 }
 
-// 本机 DB 的内存替身：historyView 按同一套投影读最新一页；落库时广播 messages:created。
 const rowsBySession = new Map<string, Message[]>();
 let onCreatedCb: ((data: unknown, ownerStamp?: unknown) => void) | null = null;
 let onEventCb: ((data: unknown, ownerStamp?: unknown) => void) | null = null;
@@ -133,8 +123,6 @@ function installElectronApi(): void {
             return () => { onCreatedCb = null; };
           },
           historyView: vi.fn(async (sessionId: string) => {
-            // 最新一页：按行截尾再投影（prose 行会合成单个 messages 叶子，
-            // 直接 slice items 截不掉旧行，测试就无法把旧行挤出快照）。
             const rows = (rowsBySession.get(sessionId) ?? []).slice(-20);
             return { version: 1, items: projectHistoryView(rows, false), hasMore: false, nextCursor: null };
           }),
@@ -152,7 +140,6 @@ function installElectronApi(): void {
   };
 }
 
-/** 与 MessageStream 同一条渲染链：projectRemoteUsers → handoff → renderHistoryView。 */
 function renderedClientIds(sessionId: string): string[] {
   const view = getRemoteHistoryView(sessionId)!;
   const snapshot = view.getSnapshot();
@@ -211,9 +198,6 @@ afterEach(() => {
 });
 
 describe('local history view retires completed bodies', () => {
-  // Unit regression: review/preview still consume file-edit metadata from the
-  // raw store. Exercise foreground, background and borrowed-detail retirement;
-  // the existing protected-output cases only cover interactions and media.
   it.each(['file_change', 'NotebookEdit', 'Bash'])('keeps %s consumer metadata after history retirement', async toolName => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     const s = sid();
@@ -240,7 +224,6 @@ describe('local history view retires completed bodies', () => {
       expect(paths()).toEqual(expected);
       makerChatStore.enterView(s);
       await view.refresh();
-      // A new source row available only through details must retain its paths too.
       const summary = historyWorkSummaries(view.getSnapshot().items)[0];
       vi.mocked(window.electronAPI.localDb.messages.workDetails).mockResolvedValue({
         version: 1, messages: [{ ...call, id: 'borrowed-call', clientId: 'borrowed-call' },
@@ -279,8 +262,6 @@ describe('local history view retires completed bodies', () => {
       expect(historyWorkSummaries(getRemoteHistoryView(s)!.getSnapshot().items).some(row => row.isStreaming)).toBe(true);
     } finally { makerChatStore.purgeSession(s); }
   });
-  // Repeated background writes used to accumulate even though the session kept
-  // running. Timers advance logical time; no model calls or real waiting (unit).
   it('bounds repeated background output across nine tasks and many maintenance cycles', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     const ids = Array.from({ length: 9 }, sid);
@@ -348,8 +329,6 @@ describe('local history view retires completed bodies', () => {
       vi.useRealTimers();
     }
   });
-  // Unit: background trimming must preserve the only readable body when the
-  // existing history reader cannot reload it. Earlier cases assume a healthy reader.
   it.each(['offline', 'unavailable'] as const)('keeps background output when history is %s', async kind => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     const s = sid();
@@ -415,8 +394,6 @@ describe('local history view retires completed bodies', () => {
       expect(view.getSnapshot().details.has(summary.key)).toBe(false);
       expect(makerChatStore.getSnapshot(s).messages.some(row => row.clientId === 'result')).toBe(false);
     }
-    // A range folded while still running must also release its large cached
-    // body once a later page seals it, without requiring a second collapse.
     view.setExpanded(summary.key, true);
     await view.loadDetails(summary);
     vi.mocked(window.electronAPI.localDb.messages.historyView).mockResolvedValueOnce({
@@ -431,10 +408,6 @@ describe('local history view retires completed bodies', () => {
     expect(makerChatStore.getSnapshot(s).messages.some(row => row.clientId === 'result')).toBe(false);
     makerChatStore.purgeSession(s);
   });
-  // Regression: a mounted long-running task retained completed tool bodies even
-  // after the history view owned their recoverable summaries. Existing echo tests
-  // contain only prose. Exercise the real store/DB-push/view path (unit tier),
-  // then read the folded body again through the existing details transport.
   it('releases completed folded tool bodies while keeping them readable on expansion', async () => {
     const s = sid();
     await openSession(s);
@@ -507,10 +480,6 @@ describe('local history view retires completed bodies', () => {
   });
 
   it('releases completed history plus eight worker histories without ending live output', async () => {
-    // Synthetic payload accounting, not a claim about process RSS. No model calls
-    // or 31-hour wall-clock wait; nine independent live store slices use the same
-    // production history/persistence path. Keep normal unit payloads small: the
-    // explicit benchmark exercises the reported 80 MiB without CI timeouts.
     const measure = process.env.CINDY_LONG_SESSION_MEASURE === '1';
     const primaryBytes = (measure ? 80 : 1) * 1024 * 1024;
     const workerBytes = measure ? 1024 * 1024 : 64 * 1024;
@@ -527,8 +496,6 @@ describe('local history view retires completed bodies', () => {
         });
         const contentSize = () => makerChatStore.getSnapshot(s).messages.reduce((sum, row) => sum + row.content.length, 0);
         before += contentSize();
-        // Optional diagnostic run with Node --expose-gc. The fake DB must not
-        // retain the body being measured (the real DB lives in another process).
         const gc = measure ? globalThis.gc : undefined;
         if (gc) {
           const page = { version: 1 as const, items: projectHistoryView(rowsBySession.get(s)!, false), hasMore: false, nextCursor: null };
@@ -696,7 +663,6 @@ describe('local history view keeps user rows through the DB echo', () => {
 
     await makerChatStore.sendMessage(s, 'already read', 'claude', '', 'default', WD);
     const item = enqueue.mock.calls[0][1];
-    // 历史视图先读到落库行，回声后到：快照已拥有它，不再预留。
     rowsBySession.set(s, [...rowsBySession.get(s)!, dbMessage(s, item.clientId, item.text, '2026-09-28T00:00:03.000Z', 'user')]);
     await getRemoteHistoryView(s)!.refresh();
     onCreatedCb?.({ sessionId: s, message: rowsBySession.get(s)!.at(-1) }, OWNER_STAMP);
@@ -706,10 +672,6 @@ describe('local history view keeps user rows through the DB echo', () => {
     makerChatStore.purgeSession(s);
   });
 
-  // Codex review P2：排队项本身不构成本端发送证据。IM 通道、手机端、定时任务
-  // 注入的 user 项也会经 pendingQueue 派发，且不登记 localSentUserMessageIds；
-  // 它们的落库回声不得被附上 localSendPrecedingClientIds（否则历史视图会把它
-  // 当本地 user 尾项提前插入/重排，刷新后才纠正）。
   it.each<[string, (item: AgentInputQueuedMessage) => AgentInputQueuedMessage]>([
     ['IM 通道', (item) => item],
     ['手机端', (item) => ({ ...item, fromMobileClient: true })],
@@ -744,7 +706,6 @@ describe('local history view keeps user rows through the DB echo', () => {
         userPrompt: `${source} injected`,
       },
     } satisfies AgentInputQueuedMessage);
-    // 外部入口把 user 项注入 pendingQueue，回声先于派发投影到达。
     onProjectionCb?.(emptyProjection(s, { pendingQueue: [externalItem] }), OWNER_STAMP);
     expect(makerChatStore.getSnapshot(s).pendingQueue.map((queued) => queued.clientId))
       .toEqual([externalItem.clientId]);
@@ -756,8 +717,6 @@ describe('local history view keeps user rows through the DB echo', () => {
     );
     expect(echoed?.localSendPrecedingClientIds).toBeUndefined();
     expect(makerChatStore.getSnapshot(s).pendingQueue).toEqual([]);
-    // 不被当成本端 user 尾项提前插入：回声不进本地气泡通道，历史视图读到才出现，
-    // 不会出现“提前插入/重排、刷新后又纠正”。
     expect(renderedClientIds(s)).toEqual(['old-user', 'old-answer']);
     await getRemoteHistoryView(s)!.refresh();
     expect(renderedClientIds(s)).toEqual(['old-user', 'old-answer', externalItem.clientId]);
@@ -769,10 +728,6 @@ describe('local history view keeps user rows through the DB echo', () => {
     makerChatStore.purgeSession(s);
   });
 
-  // Codex review P2（第二轮）：session.treeRehydrate 等会把活动路径的历史行重播成
-  // messages:created；仍留在 localSentUserMessageIds 的旧 user 行不得被当成新回声
-  // 再次预留——否则旧气泡被长期挪到历史尾部，后续刷新读不到这些较老的 id，
-  // confirmRemoteUsers 永远撤不掉预留。
   it('历史行重播（treeRehydrate）不再次预留旧的本端发送行', async () => {
     const s = sid();
     await openSession(s);
@@ -784,14 +739,11 @@ describe('local history view keeps user rows through the DB echo', () => {
       (row) => row.clientId === item.clientId,
     );
     expect(findEchoed()?.localSendPrecedingClientIds).toBeUndefined();
-    // 新行把旧 user 行挤出历史视图最新分页（mock 只回最新 20 行）：
-    // isAwaitingHistoryView 对它重新为真，具备被误判成新回声的条件。
     for (let i = 0; i < 25; i++) {
       persist(dbMessage(s, `newer-${i}`, 'newer answer',
         `2026-09-28T01:${String(i).padStart(2, '0')}:00.000Z`, 'assistant'));
     }
     await getRemoteHistoryView(s)!.refresh();
-    // treeRehydrate 重播旧 user 行的 messages:created（本端发送账本仍盖着它）。
     onCreatedCb?.({
       sessionId: s,
       message: rowsBySession.get(s)!.find((row) => row.clientId === item.clientId),

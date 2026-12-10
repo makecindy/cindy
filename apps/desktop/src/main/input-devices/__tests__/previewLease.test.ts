@@ -8,10 +8,6 @@ function fakeOwner(id: number) {
 }
 
 describe('createLayoutPreviewLease', () => {
-  // Unit regression: the production lease used by Xbox/Work Louder retained two
-  // callbacks after every preview close. The old fake did not model removal or
-  // once semantics. One open/close already leaks; repeated cycles must return to
-  // baseline and must not let a retired owner stop a later preview.
   it('returns both listener counts to baseline after repeated preview and window lifecycles', () => {
     const setActive = vi.fn();
     const onOwnerGone = vi.fn();

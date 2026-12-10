@@ -1,11 +1,3 @@
-/**
- * Shared CJK-context punctuation rules for the composer decoration plugins.
- *
- * ASCII punctuation can take the neighboring Latin font during Windows IME
- * composition, but only punctuation next to CJK text needs the CJK font stack.
- * Keeping this predicate shared prevents list fallback wrappers and inline
- * punctuation spans from disagreeing about which ranges they own.
- */
 const CJK_PUNCT_CHAR_REGEX = /[\u3000-\u303f\uff00-\uffef]/;
 const CJK_SCRIPT_CHAR_REGEX = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/;
 const ASCII_CJK_PUNCTUATION = new Set([
@@ -32,11 +24,6 @@ function isCjkChar(char: string | undefined): boolean {
   );
 }
 
-/**
- * Tests one character in the full text. The optional range limits which
- * punctuation characters are selected, while neighbor lookup still sees the
- * complete text so a list prefix can inherit context from its body.
- */
 export function isCjkContextPunctuation(
   text: string,
   index: number,

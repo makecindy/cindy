@@ -1,10 +1,3 @@
-/**
- * Unit, what the new computer writes after the keys/SSH step
- * (docs/product-rules/new-device-setup-migration.md §2, §3 invariants 1, 4, 7). Production entry:
- * `applySetupPlan` with its real plan from `buildSetupPlan`; only the stores are fakes. New step:
- * no existing coverage. Minimal inputs: one API-key provider, one built-in key already here, one
- * plugin key, two SSH servers of which one is refused.
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import type { SetupTransferApplyDeps } from '../transferApply.js';
@@ -110,7 +103,6 @@ describe('setup keys and SSH step', () => {
       },
       applyDeps,
     );
-    // Asked once, for keys and both servers, with this computer's new public key.
     expect(deps.transfer).toHaveBeenCalledTimes(1);
     expect(vi.mocked(deps.transfer).mock.calls[0][0]).toMatchObject({
       secrets: { providers: ['or'], builtinKeys: ['brave'], plugins: [{ ghostId: 'gmail', namespace: null }] },
@@ -123,7 +115,6 @@ describe('setup keys and SSH step', () => {
       'plugin:_root__gmail:api_key',
       'ssh:web:/home/new/.ssh/cindy',
     ]);
-    // The window must not create the provider a second time without its key.
     expect(result.handledKeys).toEqual(['provider:or']);
     expect(result.results).toEqual(
       expect.arrayContaining([
@@ -177,9 +168,6 @@ describe('setup keys and SSH step', () => {
   });
 });
 
-// #6473 B2: configuration saved is handled even if token/refresh failed; no false done.
-// Unit tier, applySetupPlan with the real planner and fake stores. Existing fixture had no MCP.
-// Minimal input: one selected MCP receipt; all execution/timing pending.
 describe('MCP saved and failed migration results', () => {
   it.each([
     ['failed', null, 'CREDENTIAL_STORAGE_FAILED'],
@@ -288,7 +276,6 @@ describe('least-privilege plugin secrets, URL-credential providers, unverified S
       { ghostId: 'checked-plugin', namespace: null },
     ]);
 
-    // When NO secret-bearing plugin is selected, transfer is not called at all.
     vi.mocked(deps.transfer).mockClear();
     const skipped = await applySetupPlan(
       { plan, snapshot: src, keys: new Set(['secrets']), approvedPluginKeys: new Set(), emit: () => {} },

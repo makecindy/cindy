@@ -142,7 +142,6 @@ export function createHostSessionHandoff(ports: {
         if (buddyId) {
           let assertCurrent: (() => void) | null;
           try {
-            // Complete the server read before the queue takes the task's route lock.
             assertCurrent = await ports.captureCompanionDelivery(buddyId);
           } catch {
             throwIpcError('PRECONDITION_FAILED', 'Companion home could not be verified before delivery');
@@ -165,8 +164,6 @@ export function createHostSessionHandoff(ports: {
         onQueueAcceptanceStarted: () => { queueAcceptanceStarted = true; },
       });
     } catch (error) {
-      // Once the queue may contain this input, even the same error code can
-      // mean a failed acknowledgement rather than a refusal to deliver.
       if (queueAcceptanceStarted) throw error;
       if (isTaskActionRevoked(error))
         return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Task action authorization expired; no message was sent.' };
@@ -201,8 +198,6 @@ export function createHostSessionHandoff(ports: {
       onAccepted();
     });
     if (!result.ok) return result;
-    // Queue admission is earlier than the child's final authorization check.
-    // Keep the parent's tool call open until this input is dispatched or discarded.
     const timeout = setTimeout(() => settled.resolve('timed-out'), FIRST_GROUP_TASK_DELIVERY_TIMEOUT_MS);
     timeout.unref();
     try {

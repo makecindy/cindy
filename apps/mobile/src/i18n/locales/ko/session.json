@@ -375,6 +375,8 @@
     "createFailedNotice": "세션 생성 실패: {{message}}",
     "backToEdit": "편집으로 돌아가기",
     "retry": "다시 시도",
+    "changeModel": "모델 변경",
+    "useProjectFolder": "프로젝트 폴더 사용",
     "firstMessageNotSent": "첫 메시지가 전송되지 않았습니다. 내용이 입력창에 복원되었습니다.",
     "attachmentsNotCarriedBack": "첨부 {{count}}개는 되돌리지 못했습니다. 다시 추가해 주세요.",
     "pendingAttachmentsNotCarriedBack": "선택 또는 업로드 중인 첨부 파일은 되돌리지 못했습니다. 다시 추가해 주세요.",
@@ -424,6 +426,7 @@
     "discardQueueEdit": "대기열 메시지 편집 취소",
     "savingHint": "변경을 저장 중입니다. 완료된 후 진행하세요.",
     "composerPlaceholder": "원격 메시지 입력",
+    "holdToTalkPlaceholder": "계속 입력하거나 길게 눌러 말하기",
     "openSessionMenu": "세션 메뉴 열기",
     "searchTitle": "이 세션 검색",
     "searchPlaceholder": "이 세션의 메시지 검색",
@@ -474,6 +477,7 @@
     "workspaceProject": "프로젝트",
     "selectProject": "프로젝트 선택",
     "composerPlaceholder": "오늘 무엇을 해볼까요~",
+    "holdToTalkPlaceholder": "오늘 무엇을 해볼까요? 길게 눌러 말할 수도 있어요",
     "voiceSelectDeviceFirst": "기기를 선택한 후 음성 입력을 사용하세요.",
     "creatingSession": "세션 생성 중",
     "slowSend": {
@@ -705,6 +709,7 @@
     "readableHistoryRecoveryDescription": "대화 기록을 이어받고 기존 세션도 유지합니다. 새 세션에서 마지막 메시지를 다시 보내 주세요.",
     "requestFormatError": "앱이 보낸 요청 형식에 문제가 있어 답변을 완료하지 못했습니다.",
     "acpPluginUpdateInterrupted": "엔진 플러그인을 업데이트하기 위해 중지하여 이번 응답이 중단되었습니다. 플러그인이 다시 시작되면 원래 작업에서 계속할 수 있습니다.",
+    "companionModelRequired": "이 동반자의 주 컴퓨터에 사용할 수 있는 모델이 없습니다. 해당 컴퓨터의 설정 → 모델 제공자 → 스마트 라우팅 → 동반자의 모델에서 활성화된 모델을 선택한 뒤 원래 메시지를 다시 보내세요.",
     "replyFailed": "답변을 완료하지 못했습니다",
     "usageLimitReached": "모델 계정이 사용량 한도에 도달했습니다",
     "showErrorDetails": "오류 상세 정보",
@@ -749,7 +754,9 @@
     "certificateError": "인증서 검증에 실패했습니다. 기본 URL의 호스트 이름이 인증서와 일치하는지, 인증서 체인과 조직의 CA 신뢰 설정을 확인하세요.",
     "networkUnreachable": "네트워크 오류: 서비스에 일시적으로 연결할 수 없습니다.",
     "networkUnreachableRetry": "네트워크 오류: 서비스에 일시적으로 연결할 수 없습니다. 「다시 시도」를 탭하세요.",
+    "upstreamServerError": "모델 프로바이더 서비스가 오류(server_error)를 반환했습니다. 이번 응답이 완료되지 않았습니다.",
     "upstreamStatusError": "모델 프로바이더 서비스가 오류(HTTP {{status}})를 반환했습니다. 이번 응답이 완료되지 않았습니다.",
+    "upstreamServerErrorWithProvider": "{{provider}} 서비스가 오류(server_error)를 반환했습니다. 이번 응답이 완료되지 않았습니다.",
     "upstreamStatusErrorWithProvider": "{{provider}} 서비스가 오류(HTTP {{status}})를 반환했습니다. 이번 응답이 완료되지 않았습니다.",
     "modelAccessDenied": "현재 모델 프로바이더 계정에 이 모델에 대한 접근 권한이 없습니다. 모델을 전환하거나 접근 권한을 확인하세요.",
     "modelAccessDeniedWithProvider": "현재 {{provider}} 계정에 이 모델에 대한 접근 권한이 없습니다. 모델을 전환하거나 접근 권한을 확인하세요.",
@@ -786,6 +793,7 @@
     "taskAlreadyCreated": "이 세션은 컴퓨터에 이미 생성되어 있습니다. 저장된 메시지는 기존 세션에서 전송을 재개합니다."
   },
   "remoteError": {
+    "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "컨텍스트 창 크기가 확인된 모델을 선택하거나 작업을 실행하는 컴퓨터에서 이 모델의 창 크기를 설정한 뒤 다시 선택하세요. 그런 다음 메시지를 다시 보내세요.",
     "REMOTE_AGENT_GROUP_FULL": "이 작업을 실행할 수 있는 계정 또는 컴퓨터가 모두 동시 실행 한도에 도달했습니다. 실행 중인 작업이 끝날 때까지 기다리거나 제공자 설정에서 한도를 올리세요.",
     "SUBSCRIPTION_ACCOUNTS_FULL": "이 작업을 실행할 수 있는 계정 또는 컴퓨터가 모두 동시 실행 한도에 도달했습니다. 실행 중인 작업이 끝날 때까지 기다리거나 제공자 설정에서 한도를 올리세요.",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "이 SSH 작업에서는 Harness를 전환할 수 없습니다. 현재 Harness의 모델을 선택하거나 필요한 Harness로 새 SSH 작업을 만드세요.",
@@ -1026,6 +1034,8 @@
     "restore": "기본값 복원"
   },
   "providerGroupRebalance": {
+    "pluginSwitchContinue": "{{label}}(으)로 전환하고 계속하기",
+    "pluginSwitchUnavailable": "이 컴퓨터를 더 이상 사용할 수 없습니다. 다시 시도하세요.",
     "title": "{{label}}(으)로 바꿔서 계속할까요?",
     "body": "각 계정의 할당량을 고르게 쓰기 위해 이 메시지는 {{label}}에서 보내는 것을 권장합니다({{quota}}). 이 채팅의 맥락을 이어받습니다. 이전 메시지가 압축될 수 있으며 전체 채팅 기록은 그대로 남습니다.",
     "quota": "{{left}}% 남음",
@@ -1066,6 +1076,7 @@
   },
   "worktreeRestore": {
     "text": "이 세션의 worktree({{name}})가 정리되었습니다(디렉터리가 존재하지 않음).",
+    "textAutoRestoreFailed": "메시지를 보낼 때 worktree({{name}})를 자동으로 복원하지 못했습니다: {{message}}.",
     "textPendingSnapshot": "이 세션의 worktree({{name}})에 적용되지 않은 변경 스냅샷이 있습니다.",
     "restoreAction": "worktree 복원",
     "applySnapshotAction": "변경 사항 적용",
@@ -1077,6 +1088,7 @@
     "failures": {
       "gone": "복원 브랜치가 더 이상 없어 앱에서 복원할 수 없습니다",
       "noWorktree": "이 세션에는 복원할 수 있는 worktree가 없습니다",
+      "referencesUnverified": "다른 작업이 이 worktree를 아직 사용 중인지 확인할 수 없습니다",
       "gitError": "Git에서 이 worktree를 다시 만들 수 없습니다",
       "unknown": "알 수 없는 오류"
     },

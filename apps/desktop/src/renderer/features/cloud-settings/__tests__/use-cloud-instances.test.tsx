@@ -4,7 +4,6 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { CloudInstanceView } from '../../../../shared/cloudInstanceControl';
 import { useCloudInstances, type CloudInstancesApi } from '../useCloudInstances';
 
-// Unit: sign-ins and sleep/wake requests are sent at most once; unknown results are read back.
 const confirmation = vi.hoisted(() => ({ confirm: vi.fn() }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => confirmation }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -54,8 +53,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-// Unit: a minimised window keeps document.visibilityState visible when background throttling is
-// off; the host's hidden mark alone stops the list polls, and coming back reads it once.
 it('reads nothing while the host has hidden the window, then reads once when it is shown', async () => {
   const f = await setup([running]);
   f.api.instanceList.mockClear();
@@ -70,8 +67,6 @@ it('reads nothing while the host has hidden the window, then reads once when it 
   await waitFor(() => expect(f.api.instanceList).toHaveBeenCalledTimes(1));
 });
 
-// Unit: a throttled list read waits for the service's time; polls and reloads in between send
-// nothing, and the next read goes out once the wait is over.
 it('waits out a throttled list read before reading the list again', async () => {
   const f = await setup([running]);
   f.api.instanceList.mockClear();

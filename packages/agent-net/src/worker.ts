@@ -48,12 +48,6 @@ class NetworkSocket extends EventEmitter {
     this.readyState = WebSocket.CLOSING;
     send({ type: 'ws-close', id: this.id, code, reason });
   }
-  /**
-   * Like `ws`, ends in 'close' (1006) on the next turn. This socket is forgotten here right away, so the close Main reports for
-   * it afterwards is dropped: without this event the uplink that ended its own relay connection (a frame it refused) never
-   * heard that it was gone, and the socket kept it as its relay connection and never reconnected (2026-11-25: 4.5 hours
-   * until the app was restarted).
-   */
   terminate() {
     if (this.readyState === WebSocket.CLOSED) return;
     this.readyState = WebSocket.CLOSED; network.delete(this.id); send({ type: 'ws-close', id: this.id });
@@ -68,10 +62,6 @@ function client(value: any): AgentNetClient {
     createWebSocket: async (url, options) => new NetworkSocket(url, options.headers, grant) as unknown as WebSocket,
   });
 }
-/**
- * The core took queued bytes: tell Main the new backlog in one message per event-loop turn, so Device Link there can
- * send its next large frame now instead of after the next status snapshot (1 s) and its own retry timer.
- */
 let bufferedScheduled = false;
 function reportBuffered() {
   if (bufferedScheduled) return;
@@ -81,8 +71,6 @@ function reportBuffered() {
 function snapshot() {
   const current = socket;
   if (!current) return;
-  // The socket leaves a device out of the directory it reports when a later certificate has its transport key; it still
-  // counts as a device seen on Agent-Net, and this is the only way its id gets here.
   for (const id of current.knownPeers()) ids.add(id);
   const known = [...ids];
   const peers = known.map((id) => {
@@ -100,7 +88,6 @@ function snapshot() {
       dialing: current.isDialing(id),
     }];
   });
-  // 经中转的数据报现在走中转的 UDP 还是 WebSocket（快照每秒一次，远程连接页最多晚一秒看到切换）。
   send({ type: 'status', queued: current.bufferedAmount, known, peers, relayRoute: current.relayRoute() });
 }
 port.on('message', (message) => {
@@ -127,7 +114,6 @@ port.on('message', (message) => {
   if (message.type === 'init' && !socket) {
     const options = message.options as AgentNetSocketOptions;
     for (const view of options.cachedDirectory ?? []) ids.add(view.certificate.deviceId);
-    // The native engine when Main found its module (workerSocket.ts `native`); WASM when there is none or it fails.
     const nativeBinding = typeof message.nativeBinding === 'string' && !message.tap && !options.bindAddress && !options.bindPort
       ? message.nativeBinding : undefined;
     if (message.webrtcEnabled === true) {

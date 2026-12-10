@@ -1,13 +1,3 @@
-/**
- * Factory（droid）来源适配器（换引擎续做）。
- *
- * Factory 不开源，格式按公开社区解析器与实际样本整理，读取尽量宽容：
- * - 历史：`~/.factory/sessions/<目录转码>/<会话编号>.jsonl`（也见过 `projects/` 下）；
- * - 首行 `session_start` 带 id / title / cwd；其后 `message` 行的 `message` 与 Claude Code
- *   相似（role + 字符串或 text / tool_use / tool_result / thinking 内容块）；
- * - 读不出任何消息时由导入执行层标为失败，不会生成空任务。
- */
-
 import path from 'node:path';
 
 import { parseJsonLine, readLines } from '../lineReader.js';

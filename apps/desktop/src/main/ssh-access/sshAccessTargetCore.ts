@@ -1,24 +1,3 @@
-/**
- * SSH access TARGET: "allow my other devices to SSH into this computer" (decisions 2026-11-26,
- * docs/dev-rules/protocol-compatibility/device-link-ssh-access.md). Shared by the desktop (sshAccessTarget.desktop.ts)
- * and the Node Host (apps/host/src/ssh-access.ts); platform facts arrive through ports, no Electron imports.
- *
- * - Source of truth: the per-owner record `owners/<owner>/ssh-access.json` (sshAccessRecord.ts). The authorized-keys
- *   file (authorizedKeysFile.ts) is derived from it on every change and on start, and holds only keys that are allowed
- *   right now: the effective setting (the person's override, else on for Cindy cloud guests and off elsewhere) and the
- *   remote-control master switch are both on, and device keys belong to devices that are neither revoked nor removed
- *   from the account. Otherwise the file holds nothing; the record keeps every key for when access comes back.
- * - Keys that leave the file lose their SSH sessions (sessionTerminator.ts), except when a device withdraws or replaces
- *   its own key. Sessions whose key cannot be determined are only reported.
- * - Membership: device keys of devices no longer in the account's device list are dropped. The list is read through
- *   the same scheduler and throttle as Agent-Net's membership (AgentNetMembership: at most one read in flight, ≥10 s
- *   apart, every 5 min ±20 % while needed) and only while access is on and at least one device key exists.
- * - Announce: each online desktop peer gets `device-link:ssh-access:announce` when this target starts or the peer comes
- *   online, and when the revision or that peer's authorization changes. Nothing is sent while access is off, except one
- *   `enabled: false` to a peer that may still believe it is on (it has a key here, or was told it was on).
- * - All work runs in one queue and is tied to the owner scope captured at its start; an account switch mid-way fails
- *   the operation and the next reconcile applies the new owner's record (the old owner's keys leave the file).
- */
 import { createHash } from 'node:crypto';
 import { AgentNetMembership } from '@cindy/agent-net';
 import {
@@ -57,17 +36,11 @@ import {
   type SshAccessRecord,
 } from './sshAccessRecord.js';
 
-/** Re-probe sshd and re-hash the public state at most this often for status reads. */
 const STATUS_TTL_MS = 30_000;
-/** A blocked local sshd is probed again without making a server request. */
 const SSHD_REPROBE_MS = 30_000;
-/** Addresses and host keys are re-read after this long (and on a network change). */
 const ENDPOINT_TTL_MS = 5 * 60_000;
-/** Bursts (a settings write plus a status refresh) become one push per peer. */
 const ANNOUNCE_DEBOUNCE_MS = 1_000;
-/** The first write after start waits this long at most for the device list (cloud boot gate, item 12). */
 const START_MEMBERSHIP_WAIT_MS = 10_000;
-/** A failed derived-file write is retried after these delays, then every 10 minutes until it succeeds. */
 const RETRY_DELAYS_MS = [30_000, 120_000, 600_000] as const;
 const WRITE_ATTEMPTS = 3;
 const ED25519_IN_TEXT = /ssh-ed25519[ \t]+(AAAAC3NzaC1lZDI1NTE5AAAAI[A-P][A-Za-z0-9+/]{42})(?![A-Za-z0-9+/=])/g;
@@ -75,7 +48,6 @@ const ED25519_IN_TEXT = /ssh-ed25519[ \t]+(AAAAC3NzaC1lZDI1NTE5AAAAI[A-P][A-Za-z
 export interface SshAccessSettings {
   remoteControlEnabled: boolean;
   revokedControllers: readonly string[];
-  /** The person's choice; absent = follow the default. */
   sshAccessEnabled?: boolean;
 }
 
@@ -90,41 +62,29 @@ export interface SshEndpointFacts {
 export interface SshAccessTargetPorts {
   platform: NodeJS.Platform | string;
   homeDir(): string;
-  /** Stable per Cindy profile on this machine; names this profile's block in the authorized-keys file. */
   profileKey: string;
-  /** The committed owner's scope, or null while signed out or during an owner transition. */
   ownerScope(): string | null;
-  /** `owners/<owner>/ssh-access.json` of that owner, or null. */
   recordPath(): string | null;
-  /** The managed pod/container cloud instance is never a target. */
   managedCloudInstance(): boolean;
   detectCloudGuest(): Promise<boolean>;
   readSettings(): SshAccessSettings;
-  /** Stores (`boolean`) or deletes (`undefined`) the person's choice in device-link settings. */
   writeEnabledOverride(value: boolean | undefined): Promise<void>;
-  /** Online, same-account desktop peers (not phones, not shared-task or provider-share guests, not this device). */
   onlineDesktopPeers(): readonly string[];
   sendAnnounce(deviceId: string, payload: SshAccessAnnounce): void;
-  /** The existing per-device revoke path (「撤销访问权限」). */
   revokeDevice(deviceId: string): Promise<void>;
   deviceName?(deviceId: string): string | undefined;
-  /** The account's device ids from the device directory; null when it cannot be read now. */
   readDeviceDirectory(): Promise<readonly string[] | null>;
-  /** False while another process owns writes for this profile (the Host while a desktop uses it). */
   canWrite?(): boolean;
   probeSshd(port: number): Promise<boolean>;
   readEndpointFacts(): Promise<SshEndpointFacts>;
-  /** Cloud guests only: the instance's public IPv4. */
   readPublicIpv4(): Promise<string | null>;
   terminator: SessionTerminator;
-  /** Local UI: the state returned by `readLocal` may have changed. */
   onChanged?(): void;
   now?(): number;
   random?(): number;
   log: { info(message: string): void; warn(message: string): void };
 }
 
-/** Thrown with the wire error code; the dispatcher and the local IPC map it. */
 export class SshAccessTargetError extends Error {
   constructor(readonly code: SshAccessErrorCode, message: string) {
     super(`[${code}] ${message}`);
@@ -132,11 +92,6 @@ export class SshAccessTargetError extends Error {
   }
 }
 
-/**
- * Adding a public key while SSH_ACCESS_MAX_MANUAL_KEYS added keys are already allowed. Still SSH_ACCESS_UNAVAILABLE for
- * callers that only know the wire codes (the Host command line); the settings IPC tells the person the limit was
- * reached, where "try again later" would never help.
- */
 export class SshAccessKeyLimitError extends SshAccessTargetError {
   constructor() {
     super('SSH_ACCESS_UNAVAILABLE', `too many keys: at most ${SSH_ACCESS_MAX_MANUAL_KEYS} added public keys`);
@@ -153,7 +108,6 @@ interface PublicState {
 }
 
 interface WriteOutcome {
-  /** Public keys that left the file and are not authorized by any other line. */
   lost: string[];
 }
 
@@ -165,18 +119,15 @@ export function createSshAccessTarget(ports: SshAccessTargetPorts) {
   const supported = () => (ports.platform === 'darwin' || ports.platform === 'linux') && !ports.managedCloudInstance();
 
   let active = false;
-  /** The owner scope whose record is applied to the file; null before the first reconcile. */
   let scope: string | null = null;
   let record: SshAccessRecord | null = null;
   let recordUnreadable = false;
-  /** Keys in this profile's block after the last successful write (for `authorized`). */
   let derived = new Set<string>();
   let fileBlocked = false;
   let cloudGuest: boolean | null = null;
   let cloudGuestDetection: Promise<boolean> | null = null;
   let publicState: PublicState | null = null;
   let endpointCache: { facts: SshEndpointFacts; publicIpv4: string | null; at: number } | null = null;
-  /** Last payload sent per peer in this process; cleared when the peer comes online again. */
   const sent = new Map<string, string>();
   const toldEnabled = new Set<string>();
   let announceTargets: Set<string> | 'all' | null = null;
@@ -185,7 +136,6 @@ export function createSshAccessTarget(ports: SshAccessTargetPorts) {
   let sshdProbeTimer: ReturnType<typeof setTimeout> | null = null;
   let retryIndex = 0;
   let membershipPrimed = false;
-  /** The cloud image's held file stays held until its first device directory check succeeds. */
   let cloudBootGatePending = false;
   let settingsKey: string | null = null;
   let lastCleanup: SshAccessSessionCleanup | null = null;
@@ -193,7 +143,6 @@ export function createSshAccessTarget(ports: SshAccessTargetPorts) {
 
   const membership = new AgentNetMembership({
     readDeviceLinkDeviceIds: () => ports.readDeviceDirectory(),
-    // A changed list may drop device keys; reconcile in the queue.
     apply: () => { if (active && scope !== null) void reconcile('membership').catch(() => undefined); },
     active: () => active && membershipNeeded(),
     now: ports.now,
@@ -253,7 +202,7 @@ export function createSshAccessTarget(ports: SshAccessTargetPorts) {
   }
 
   function changed(): void {
-    try { ports.onChanged?.(); } catch { /* UI refresh is best effort */ }
+    try { ports.onChanged?.(); } catch { }
   }
 
   function scheduleRetry(): void {
@@ -274,7 +223,6 @@ export function createSshAccessTarget(ports: SshAccessTargetPorts) {
     return cloudGuest;
   }
 
-  /** Imports the keys of a hand-maintained cloud guest file as manual keys before Cindy takes the file over. */
   async function importHandMaintainedKeys(file: string, keys: ReadonlyArray<{ publicKey: string }>, captured: string): Promise<void> {
     record = await updateSshAccessRecord(file, (current) => {
       const known = new Set([...Object.values(current.devices), ...current.manualKeys].map((key) => key.fingerprint));
@@ -287,7 +235,6 @@ export function createSshAccessTarget(ports: SshAccessTargetPorts) {
     ports.log.info(`ssh-access imported ${keys.length} key(s) from the hand-maintained cloud authorized keys file`);
   }
 
-  /** Brings this profile's block in line with the record. `exempt` keys leave without ending their sessions. */
   async function writeDerived(captured: string, exempt: ReadonlySet<string> = new Set()): Promise<WriteOutcome> {
     const file = ports.recordPath() ?? fail('SSH_ACCESS_UNAVAILABLE', 'no account record');
     const target = authorizedKeysTarget(ports.homeDir(), cloudGuest ? 'cloud-guest' : 'user');
@@ -300,8 +247,6 @@ export function createSshAccessTarget(ports: SshAccessTargetPorts) {
         assertScope(captured);
         let takeOver = false;
         if (snapshot.unmanaged) {
-          // Someone maintains this file by hand: leave it alone until access is on, and never take over lines that
-          // cannot become manual keys (other key types, options).
           if (!enabled) { fileBlocked = false; derived = new Set(); return { lost: [] }; }
           if (snapshot.unimportable > 0) throw new AuthorizedKeysError('UNSUPPORTED', 'hand-maintained keys Cindy cannot import');
           await importHandMaintainedKeys(file, snapshot.importable, captured);
@@ -393,7 +338,6 @@ export function createSshAccessTarget(ports: SshAccessTargetPorts) {
         if (!(await ports.probeSshd(facts.port))) blocked = unreachable;
         else endpoint = endpointOf(facts, publicIpv4);
       } catch (error) {
-        // Unreadable machine facts (no passwd entry, interfaces unavailable) leave nothing a peer could connect to.
         ports.log.warn(`ssh-access could not read this machine's SSH endpoint: ${error instanceof Error ? error.message : String(error)}`);
         blocked = unreachable;
       }
@@ -451,7 +395,6 @@ export function createSshAccessTarget(ports: SshAccessTargetPorts) {
   function announceTo(deviceId: string): void {
     const state = publicState;
     if (!active || !state || scope === null || ports.readSettings().revokedControllers.includes(deviceId)) return;
-    // Access off: only a peer that may still believe it is on hears about it (no traffic for everyone else).
     if (!state.enabled && !toldEnabled.has(deviceId) && !record?.devices[deviceId]) return;
     const payload: SshAccessAnnounce = { version: SSH_ACCESS_VERSION, enabled: state.enabled, revision: state.revision, authorized: authorizedFor(deviceId) };
     const key = JSON.stringify(payload);
@@ -466,7 +409,6 @@ export function createSshAccessTarget(ports: SshAccessTargetPorts) {
     }
   }
 
-  /** Device-list reads run (on the shared schedule) exactly while some device key could be in the file. */
   function ensureMembership(): void {
     if (!membershipNeeded()) { membershipPrimed = false; return; }
     if (membershipPrimed) return;
@@ -474,7 +416,6 @@ export function createSshAccessTarget(ports: SshAccessTargetPorts) {
     void membership.prime();
   }
 
-  /** Switches to the current owner: forget everything cached for the previous one. */
   function adoptScope(): string | null {
     const next = ports.ownerScope();
     if (next === scope) return scope;
@@ -489,10 +430,6 @@ export function createSshAccessTarget(ports: SshAccessTargetPorts) {
     return scope;
   }
 
-  /**
-   * One pass: read the record, drop revoked and removed devices, rewrite the file, refresh the public state.
-   * `startup` waits (bounded) for the device list before the first write and then clears the cloud boot gate.
-   */
   async function reconcileNow(options: { startup?: boolean; exempt?: ReadonlySet<string> } = {}): Promise<WriteOutcome> {
     if (!active) return { lost: [] };
     const captured = adoptScope();
@@ -527,8 +464,6 @@ export function createSshAccessTarget(ports: SshAccessTargetPorts) {
       await refreshPublic(true);
       return { lost: [] };
     }
-    // An unavailable directory is not evidence that these devices left the account. Keep their record entries so a
-    // later successful read can restore only those still listed; the derived cloud file remains fail closed meanwhile.
     const stale = Object.keys(record.devices).filter((deviceId) =>
       ports.readSettings().revokedControllers.includes(deviceId)
       || (membership.hasDeviceList() && !deviceAllowed(deviceId, ports.readSettings())));
@@ -552,7 +487,6 @@ export function createSshAccessTarget(ports: SshAccessTargetPorts) {
     return outcome;
   }
 
-  /** A reconcile pass inside the queue; sessions of keys that left end in the background unless awaited. */
   async function runReconcile(reason: string, options: { startup?: boolean; exempt?: ReadonlySet<string>; awaitSessions?: boolean } = {}): Promise<SshAccessSessionCleanup | null> {
     try {
       const outcome = await reconcileNow(options);
@@ -587,7 +521,6 @@ export function createSshAccessTarget(ports: SshAccessTargetPorts) {
     };
   }
 
-  /** The reply already tells the caller; skip the identical push. */
   function noteReplied(controller: string, status: SshAccessStatus): void {
     sent.set(controller, JSON.stringify({ version: SSH_ACCESS_VERSION, enabled: status.enabled, revision: status.revision, authorized: status.authorized }));
     if (status.enabled) toldEnabled.add(controller);
@@ -612,7 +545,6 @@ export function createSshAccessTarget(ports: SshAccessTargetPorts) {
     return current.manualKeys.some((key) => key.fingerprint === fingerprint) ? 'manual' : null;
   }
 
-  /** Inside the queue: the current owner's record is loaded and applied (a failed file write is retried later). */
   async function ensureReady(): Promise<string> {
     if (!active) fail('SSH_ACCESS_UNAVAILABLE', 'not running');
     const captured = ports.ownerScope() ?? fail('SSH_ACCESS_UNAVAILABLE', 'not signed in');
@@ -669,7 +601,6 @@ export function createSshAccessTarget(ports: SshAccessTargetPorts) {
         delete devices[controller];
         return { ...current, devices };
       });
-      // A device withdrawing its own key keeps its open sessions.
       await writeDerived(captured, new Set(withdrawn ? [withdrawn] : []));
     } else if (request.action === 'enroll') {
       if (!enabledFor(ports.readSettings())) fail('SSH_ACCESS_DISABLED', 'SSH access is off on this computer');
@@ -686,11 +617,7 @@ export function createSshAccessTarget(ports: SshAccessTargetPorts) {
         replaced = current.devices[controller]?.publicKey;
         return { ...current, devices: { ...current.devices, [controller]: { publicKey, fingerprint, enrolledAt: now() } } };
       });
-      // Replacing one's own key is not losing access.
       ensureMembership();
-      // A device the last list did not have (it signed in after that read) is checked now rather than at the next
-      // periodic read, minutes later. prime() keeps the list's minimum interval; a read it defers authorizes the key
-      // through the membership update and the announce that follows.
       const listed = membership.lists(controller);
       if (listed === false || (cloudGuest && listed === null)) await membership.prime();
       await writeDerived(captured, new Set(replaced ? [replaced] : []));
@@ -702,7 +629,6 @@ export function createSshAccessTarget(ports: SshAccessTargetPorts) {
   }
 
   return {
-    /** Starts (or resumes) for the signed-in owner: reconcile, clear the cloud boot gate, announce. */
     async activate(): Promise<void> {
       active = true;
       await detectCloudGuest();
@@ -710,7 +636,6 @@ export function createSshAccessTarget(ports: SshAccessTargetPorts) {
       await reconcile('activate', { startup: true }).catch(() => undefined);
       scheduleAnnounce('all');
     },
-    /** The device link stopped (sign-out, lost ownership, quit). Files are left as they are. */
     deactivate(): void {
       active = false;
       if (announceTimer) { clearTimeout(announceTimer); announceTimer = null; }
@@ -721,10 +646,6 @@ export function createSshAccessTarget(ports: SshAccessTargetPorts) {
       membership.reset();
       membershipPrimed = false;
     },
-    /**
-     * The person signed out: this profile's block is emptied (the record stays with that owner) and the sessions of the
-     * keys that left end. Runs even though the device link is already stopped.
-     */
     signedOut(): Promise<void> {
       return serial(async () => {
         if (!supported() || !writable() || scope === null) return;
@@ -743,7 +664,6 @@ export function createSshAccessTarget(ports: SshAccessTargetPorts) {
         }
       });
     },
-    /** Device-link settings may have changed (master switch, revocations, the SSH access choice). */
     settingsChanged(): void {
       if (!active || settingsKey === settingsKeyOf(ports.readSettings())) return;
       void reconcile('settings').catch(() => undefined);
@@ -758,18 +678,15 @@ export function createSshAccessTarget(ports: SshAccessTargetPorts) {
       endpointCache = null;
       void serial(() => refreshPublic(true)).catch(() => undefined);
     },
-    /** A device-list read done elsewhere; saves a read here (AgentNetMembership.noteDeviceList). */
     noteDeviceList(deviceIds: readonly string[], startedAt: number): void {
       if (active && scope !== null) membership.noteDeviceList(deviceIds, startedAt);
     },
-    /** device-link:ssh-access:v1 from an admitted same-account desktop (dispatch.ts). */
     handleRemote(controller: string, raw: unknown): Promise<SshAccessStatus> {
       return serial(() => handleRemoteRequest(controller, raw));
     },
     readLocal(): Promise<SshAccessLocalState> {
       return serial(async () => { await ensureReady(); return localState(); });
     },
-    /** `null` restores the default (the stored choice is deleted). */
     async setEnabled(enabled: boolean | null): Promise<SshAccessLocalState> {
       await serial(async () => {
         await ensureReady();
@@ -806,19 +723,16 @@ export function createSshAccessTarget(ports: SshAccessTargetPorts) {
         return localState();
       });
     },
-    /** 「移除」 on a device row = revoke that device's remote access; its key leaves with it. */
     removeDevice(deviceId: string): Promise<{ state: SshAccessLocalState; revoked: boolean; sessions: SshAccessSessionCleanup | null }> {
       return serial(async () => {
         if (!isSshAccessDeviceId(deviceId)) fail('SSH_ACCESS_INVALID', 'invalid device');
         await ensureReady();
         const wasRevoked = ports.readSettings().revokedControllers.includes(deviceId);
-        // The revocation's own settings notification queues a reconcile behind this task; it finds nothing left to do.
         if (!wasRevoked) await ports.revokeDevice(deviceId);
         const sessions = await runReconcile('remove-device', { awaitSessions: true });
         return { state: await localState(), revoked: !wasRevoked, sessions };
       });
     },
-    /** Ends every SSH session of this OS user (confirmed by the person); not limited to Cindy keys. */
     endAllSessions(): Promise<{ state: SshAccessLocalState; sessions: SshAccessSessionCleanup }> {
       return serial(async () => {
         await ensureReady();

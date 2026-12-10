@@ -164,7 +164,6 @@ describe('Usage history selection behavior', () => {
     expect(state.taskRange).toBe('day:2026-08-21');
     expect(snapshot()).toEqual(heatmapResult);
     expect(marks()).toEqual(initialMarks);
-    // Zero-usage and padded history dates retain the same exact-day route.
     const oldestTarget = view.container.querySelector<HTMLButtonElement>('[aria-pressed]')!;
     fireEvent.click(oldestTarget);
     expect(state.taskRange).toMatch(/^day:/);

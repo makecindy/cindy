@@ -34,7 +34,6 @@ export function CloudLoginWindowLayout() {
       .then(accept)
       .catch(() => log.warn('read window state failed'));
     void bridge.rendererReady().catch(() => log.warn('report shell ready failed'));
-    // The shared login shell has committed, including loading/error/close controls.
     const frame = requestAnimationFrame(() => {
       void bridge.presentationReady().catch(() => log.warn('report presentation ready failed'));
     });

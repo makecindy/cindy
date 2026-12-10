@@ -4,6 +4,7 @@ import {
   getRemoteNewMakerDefaults,
   getRemoteNewMakerDefaultsByVendor,
   getNewTaskDraftSelection,
+  sanitizeRemoteSelectedPluginEngine,
   setNewMakerDraftCache,
   setProviderModelMemoryCache,
   type NewMakerDraftSnapshot,
@@ -11,15 +12,11 @@ import {
 } from '../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { normalizeBotModelChain } from '../../../desktop/src/shared/botModelChain.js';
 import { sanitizeLocalCustomModelGroupSelection } from '../../../desktop/src/shared/modelGroups.js';
+import { isPluginEngineEffort, pluginEngineKeyFromProviderId } from '../../../desktop/src/shared/pluginEngines.js';
 import { ownerScopedPath, isOwnerBoundaryPending } from '../../../desktop/src/main/ownerContext.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { createAsyncJsonSettings } from './async-json-settings.js';
 
-/**
- * Host-owned New Maker mirror. A Node Host has no renderer to own this state, so
- * controller writes are applied to the same main-side cache used by the desktop
- * reader instead of being acknowledged without persisting anything.
- */
 const emptySnapshot = (): NewMakerDraftSnapshot => ({
   lastByVendor: {},
   fastModeByModel: {},
@@ -78,9 +75,11 @@ function normalizeSnapshot(raw: unknown): NewMakerDraftSnapshot {
   }
   const selectedRoute = normalizeBuiltInRoute(raw.selectedRoute);
   const selectedModelGroup = sanitizeLocalCustomModelGroupSelection(raw.selectedModelGroup);
+  const selectedPluginEngine = sanitizeRemoteSelectedPluginEngine(raw.selectedPluginEngine);
   return {
     ...(selectedRoute ? { selectedRoute } : {}),
     ...(selectedModelGroup ? { selectedModelGroup } : {}),
+    ...(selectedPluginEngine ? { selectedPluginEngine } : {}),
     lastByVendor,
     ...(isBooleanRecord(raw.modelChosenByVendor) ? { modelChosenByVendor: raw.modelChosenByVendor } : {}),
     fastModeByModel: isFastRecord(raw.fastModeByModel) ? raw.fastModeByModel : {},
@@ -98,7 +97,6 @@ const store = createAsyncJsonSettings<NewMakerDraftSnapshot>({
   label: 'Host New Maker draft preferences',
 });
 
-/** The loaded snapshot of one account; providerModelMemory lives inside it. */
 let loaded: { scope: string; snapshot: NewMakerDraftSnapshot } | null = null;
 
 function currentScope(): string {
@@ -110,7 +108,6 @@ function assertScope(scope: string): void {
   if (currentScope() !== scope) throwIpcError('PRECONDITION_FAILED', 'Host account changed');
 }
 
-/** Feed the shared reader (newMakerDefaultsCache) the Desktop also answers from. */
 function adopt(scope: string, snapshot: NewMakerDraftSnapshot): void {
   loaded = { scope, snapshot };
   setProviderModelMemoryCache(snapshot.providerModelMemory ?? {});
@@ -125,7 +122,6 @@ async function loadSnapshot(): Promise<void> {
   if (loaded?.scope !== scope) adopt(scope, snapshot);
 }
 
-/** First read after a Host restart hydrates the same reader used by Desktop. */
 export async function getHostNewMakerDefaults(agent: 'claude-code' | 'codex' | 'pi') {
   await loadSnapshot();
   return getRemoteNewMakerDefaults(agent);
@@ -141,10 +137,6 @@ export async function getHostNewTaskDraftSelection(agent: 'claude-code' | 'codex
   return getNewTaskDraftSelection(currentScope(), agent);
 }
 
-/**
- * Apply one change to this account's snapshot. The change runs on a copy, in order with every other
- * write, and the shared reader only sees it once the file has been replaced.
- */
 async function mutate(change: (next: NewMakerDraftSnapshot) => void): Promise<void> {
   const scope = currentScope();
   const next = await store.update(current => {
@@ -168,6 +160,9 @@ function requireAgent(value: unknown): 'claude-code' | 'codex' | 'pi' {
 
 export async function applyHostNewMakerDraftPref(raw: unknown) {
   const pref = requireObject(raw);
+  if (pref.agentDeviceId !== undefined) {
+    throwIpcError('INVALID_PARAMS', 'agentDeviceId requires a desktop draft');
+  }
   const hasModelGroup = 'modelGroup' in pref && pref.modelGroup !== undefined;
   let modelGroup: { type: 'route'; id: string } | null | undefined;
   if (hasModelGroup) {
@@ -187,7 +182,53 @@ export async function applyHostNewMakerDraftPref(raw: unknown) {
   if (pref.agent === undefined && pref.modelId === undefined && hasModelGroup) {
     await mutate(next => {
       if (modelGroup === null) delete next.selectedModelGroup;
-      else next.selectedModelGroup = modelGroup;
+      else {
+        next.selectedModelGroup = modelGroup;
+        delete next.selectedPluginEngine;
+      }
+    });
+    return getHostNewMakerDefaults('claude-code');
+  }
+  if (pref.agent === 'acp') {
+    if (pref.active !== true || pref.taskProviderId !== undefined) {
+      throwIpcError('INVALID_PARAMS', 'acp requires active draft without taskProviderId');
+    }
+    const providerId = requireString(pref.providerId, 'providerId').trim();
+    if (!pluginEngineKeyFromProviderId(providerId)) {
+      throwIpcError('INVALID_PARAMS', 'acp requires a valid plugin engine providerId');
+    }
+    const modelId = requireString(pref.modelId, 'modelId').trim();
+    if (!modelId) throwIpcError('INVALID_PARAMS', 'modelId required');
+    let effort: string | undefined;
+    if (pref.effort !== undefined) {
+      const rawEffort = requireString(pref.effort, 'effort');
+      if (!isPluginEngineEffort(rawEffort)) {
+        throwIpcError('INVALID_PARAMS', 'effort must be a valid plugin engine effort');
+      }
+      effort = rawEffort;
+    }
+    let deviceId: string | undefined;
+    if (pref.deviceId !== undefined) {
+      const rawDeviceId = requireString(pref.deviceId, 'deviceId').trim();
+      if (!rawDeviceId || rawDeviceId.length > 256) {
+        throwIpcError('INVALID_PARAMS', 'deviceId must be a non-empty string of at most 256 chars');
+      }
+      deviceId = rawDeviceId;
+    }
+    await mutate(next => {
+      const previous = next.selectedPluginEngine;
+      const sameEngineModel =
+        previous?.providerId === providerId &&
+        previous.modelId === modelId &&
+        (previous.deviceId ?? undefined) === deviceId;
+      const resolvedEffort = effort ?? (sameEngineModel ? previous?.effort : undefined);
+      next.selectedPluginEngine = {
+        providerId,
+        modelId,
+        ...(isPluginEngineEffort(resolvedEffort) ? { effort: resolvedEffort } : {}),
+        ...(deviceId ? { deviceId } : {}),
+      };
+      delete next.selectedModelGroup;
     });
     return getHostNewMakerDefaults('claude-code');
   }
@@ -220,9 +261,6 @@ export async function applyHostNewMakerDraftPref(raw: unknown) {
       const previous = next.lastByVendor[vendor] ?? {};
       const marks = pref.markModelChoice !== false;
       const alreadyChosen = next.modelChosenByVendor?.[vendor] === true;
-      // As the desktop draft (newMakerDraft.ts patchVendorPrefsInternal): a write that does not mark a
-      // choice (an effort or Fast change on the current model) never replaces a model or source the
-      // user chose, and never clears that mark. A different model's effort is dropped with it.
       const keepsChoice = !marks && alreadyChosen;
       const keepsEffort = keepsChoice && modelId !== previous.model;
       next.lastByVendor = {
@@ -266,6 +304,7 @@ export async function applyHostNewMakerDraftPref(raw: unknown) {
         effort,
         fastMode: pref.fast,
       });
+      delete next.selectedPluginEngine;
     }
     if (hasModelGroup) {
       if (modelGroup === null) delete next.selectedModelGroup;
@@ -275,7 +314,6 @@ export async function applyHostNewMakerDraftPref(raw: unknown) {
   return getHostNewMakerDefaults(agent);
 }
 
-/** Simulate a fresh process without deleting the persisted file. */
 export function resetHostDraftPreferencesReadCacheForTest(): void {
   loaded = null;
   setProviderModelMemoryCache({});

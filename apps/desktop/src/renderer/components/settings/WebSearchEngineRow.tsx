@@ -1,15 +1,5 @@
 import { personalizationDetailsSettings } from './PersonalizationDetails.settings-search';
 import { useSettingDefinition } from './useSettingDefinition';
-/**
- * WebSearchEngineRow — 「打开链接」分区里的「右键网页搜索」:选中文字右键
- * 「在网页中搜索」用哪个搜索引擎。
- *
- * 预设 Bing(默认,与旧行为一致)、Google、DuckDuckGo、百度,或自定义 URL 模板
- * (`%s` 代表搜索词)。自定义模板先在本地用与 main 相同的规则校验,只接受 http/https;
- * 不合格时不保存、给出原因。main 是事实来源,保存后以回读值为准。
- *
- * macOS 的右键菜单是「查询」而不是网页搜索,本行在 macOS 不渲染。
- */
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -34,7 +24,6 @@ export function WebSearchEngineRow() {
   const setting = useSettingDefinition(personalizationDetailsSettings.webSearchEngineLabel);
   const errorId = useId();
   const [state, setState] = useState<WebSearchSettingsWire | null>(null);
-  // 选「自定义」但还没有可用模板时,先只在界面上切过去,保存合格模板后才落盘。
   const [pendingCustom, setPendingCustom] = useState(false);
   const [draft, setDraft] = useState('');
   const [error, setError] = useState<WebSearchTemplateError | null>(null);
@@ -49,13 +38,11 @@ export function WebSearchEngineRow() {
     setError(null);
   }, []);
 
-  // 草稿是否有未保存的编辑:Agent 改设置后重读时,不能把用户正在输入的内容冲掉。
   const editingRef = useRef(false);
   useEffect(() => {
     editingRef.current = pendingCustom || (state !== null && draft.trim() !== state.customUrlTemplate);
   }, [draft, pendingCustom, state]);
 
-  // Agent 通过 update/reset_app_settings 改了 web-search 时重读,页面与右键菜单保持一致。
   const settingsRevision = useAppSettingsRevision('web-search');
   useEffect(() => {
     if (hidden || !api) return;
@@ -67,7 +54,6 @@ export function WebSearchEngineRow() {
         else setState(next);
       })
       .catch(() => {
-        // main 不可用时保持未加载;菜单仍按默认引擎搜索。
       });
     return () => { active = false; };
   }, [api, apply, hidden, settingsRevision]);
@@ -99,7 +85,6 @@ export function WebSearchEngineRow() {
       void save({ engine });
       return;
     }
-    // 已存过合格模板就直接切换;否则等用户填好再保存。
     if (validateWebSearchUrlTemplate(state?.customUrlTemplate).ok) void save({ engine });
     else setPendingCustom(true);
   };

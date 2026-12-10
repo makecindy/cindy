@@ -45,8 +45,6 @@ describe('model list pagination', () => {
     expect(await collectModelDiscoveryPages(page, endpoint, async () => { throw new Error('offline'); })).toHaveLength(1);
   });
 
-  // #11298: refresh may offer to remove models only after reading the whole catalog.
-  // Before this flag, a failed second page silently looked like a shorter catalog.
   it.each([
     ['single page', { data: ['one'] }, async () => ({}), true],
     ['all pages read', { data: ['one'], next_cursor: 'two' }, async () => ({ data: ['two'] }), true],
@@ -55,12 +53,10 @@ describe('model list pagination', () => {
     ['untrusted next link', { data: ['one'], next: 'https://attacker.example/v1/models?page=2' }, async () => ({}), false],
     ['repeated cursor', { data: ['one'], next_cursor: 'repeat' }, async () => ({ data: ['one'], next_cursor: 'repeat' }), false],
     ['has_more without cursor', { data: ['one'], has_more: true }, async () => ({}), false],
-    // Review P2: pagination styles this collector does not follow must not read as complete.
     ['camelCase hasMore', { data: ['one'], hasMore: true, nextCursor: 'two' }, async () => ({}), false],
     ['nested pagination.next', { data: ['one'], pagination: { next: '/v1/models?page=2' } }, async () => ({}), false],
     ['meta.next_cursor', { data: ['one'], meta: { next_cursor: 'two' } }, async () => ({}), false],
     ['total above the collected count', { data: ['one'], total: 3 }, async () => ({}), false],
-    // Second review: generic hints (object links, page counts, nested totals, numeric next).
     ['links.next object', { data: ['one'], links: { next: { href: '/v1/models?page=2' } } }, async () => ({}), false],
     ['pageInfo.hasNextPage', { data: ['one'], pageInfo: { hasNextPage: true } }, async () => ({}), false],
     ['pagination.has_next', { data: ['one'], pagination: { has_next: true } }, async () => ({}), false],

@@ -4,7 +4,6 @@ import { hydrateRemoteProjectAliases, refreshRemoteProjectAliases, remoteProject
 import { resolveProjectAliasForSessions } from '@cindy/maker-shared/project-alias-sync';
 import type { RemoteSession } from '@/session/types';
 
-// 内存版 AsyncStorage:覆盖 getItem/setItem/removeItem,贴近真实 RN API(与 mobileSessionMessageCache.test 同套路)。
 const store = vi.hoisted(() => new Map<string, string>());
 const USER_ID = 'user-1';
 
@@ -64,7 +63,6 @@ describe('mobileHomeListCache', () => {
     vi.useRealTimers();
   });
 
-  // Unit regression: a persisted row must display its last synced name before a host responds.
   it('restores the cold list name and persists an authoritative clear', async () => {
     const workingDir = '/repo/' + 'long-directory/'.repeat(20) + 'app';
     const row = makeSession('s1', 'mac', { workingDir });
@@ -94,8 +92,6 @@ describe('mobileHomeListCache', () => {
     expect(cached.sessions[0]).toMatchObject({ companion, taskTeammate, snoozedUntil: isoAt(5), snoozedAt: isoAt(3), archivedAt: isoAt(6) });
   });
 
-  // Unit: opening a cold-start list row must still identify the history cutoff
-  // before the detail sync arrives. Only the linked follow-up has the flag.
   it('retains linked follow-up history metadata in cached task rows', async () => {
     await cacheHomeListSnapshot(USER_ID, [
       makeSession('follow-up', 'mac', { source: 'desktop', sideChatPromoted: true }),
@@ -112,7 +108,6 @@ describe('mobileHomeListCache', () => {
     const { cacheHomeListSnapshot, getCachedHomeListSnapshot } = await import('@/session/mobileHomeListCache');
 
     await cacheHomeListSnapshot(USER_ID, [
-      // A creation preview must never cold-start as an ordinary task.
       makeSession('preview', 'dev-a', { creationPreviewOnly: true }),
       makeSession('s-a1', 'dev-a', { updatedAt: isoAt(3) }),
       makeSession('s-a2', 'dev-a', { updatedAt: isoAt(5) }),
@@ -122,7 +117,6 @@ describe('mobileHomeListCache', () => {
     const snapshot = await getCachedHomeListSnapshot(USER_ID);
     expect(snapshot.map((d) => d.deviceId)).toEqual(['dev-a', 'dev-b']);
     expect(snapshot[0].deviceName).toBe('电脑 dev-a');
-    // 设备内会话按最近活动降序;字段瘦身后仍保留渲染必需的字段。
     expect(snapshot[0].sessions.map((s) => s.id)).toEqual(['s-a2', 's-a1']);
     expect(snapshot[0].sessions[0].title).toBe('会话 s-a2');
     expect(snapshot[0].sessions[0].preview).toBe('上次的回复预览');
@@ -130,8 +124,6 @@ describe('mobileHomeListCache', () => {
     expect(snapshot[1].sessions.map((s) => s.id)).toEqual(['s-b1']);
   });
 
-  // #7972: list-cache round trip must preserve project identity independently of cwd.
-  // Existing snapshots only exercised matching directories; unit, remote POSIX paths.
   it.each([{ projectDir: `/projects/${'long-project/'.repeat(24)}` }, { projectDir: null }, {}])(
     'preserves optional project membership through cold-start serialization: %j',
     async (membership) => {
@@ -159,7 +151,6 @@ describe('mobileHomeListCache', () => {
     store.set(__testing.storageKeyForUser(USER_ID), JSON.stringify({ version: 1, devices: 'nope' }));
     await expect(getCachedHomeListSnapshot(USER_ID)).resolves.toEqual([]);
 
-    // devices 数组里混入损坏条目:静默丢弃坏条目,好条目照常返回。
     store.set(__testing.storageKeyForUser(USER_ID), JSON.stringify({
       version: 1,
       updatedAt: Date.now(),
@@ -200,7 +191,6 @@ describe('mobileHomeListCache', () => {
     ]);
 
     const cached = (await getCachedHomeListSnapshot(USER_ID))[0].sessions[0] as unknown as Record<string, unknown>;
-    // 渲染必需字段保留。
     expect(cached.pinnedAt).toBe(isoAt(2));
     expect(cached.source).toBe('scheduler');
     expect(cached.orcaRole).toBe('lead');
@@ -208,11 +198,9 @@ describe('mobileHomeListCache', () => {
     expect(cached.remoteHostId).toBe('ssh-build-machine');
     expect(cached.hasDraft).toBe(true);
     expect(cached.hasPausedQueue).toBe(true);
-    // 显示菜单「任务信息」的 Token / 费用在行内展示,冷启动也要有。
     expect(cached.totalTokenUsage).toBe(99999);
     expect(cached.totalCostUsd).toBe(1.5);
     expect(cached.totalMoney).toEqual({ amount: 12, currency: 'CNY', approximate: false, kind: 'actual-cost' });
-    // live-only / 大字段被剥除:缓存的设备不是 live 设备,不缓存在线态;统计字段列表行不消费。
     expect(cached.attached).toBeUndefined();
     expect(cached.deviceLinkAttached).toBeUndefined();
     expect(cached._count).toBeUndefined();
@@ -264,7 +252,6 @@ describe('mobileHomeListCache', () => {
 
     const snapshot = await getCachedHomeListSnapshot(USER_ID);
     expect(snapshot[0].sessions).toHaveLength(MAX_CACHED_HOME_SESSIONS_PER_DEVICE);
-    // 保留最新的 N 条(降序排列,最旧的被裁掉)。
     expect(snapshot[0].sessions[0].id).toBe(`s-${total - 1}`);
     expect(snapshot[0].sessions.some((s) => s.id === 's-0')).toBe(false);
   });
@@ -280,7 +267,6 @@ describe('mobileHomeListCache', () => {
 
     const snapshot = await getCachedHomeListSnapshot(USER_ID);
     expect(snapshot).toHaveLength(MAX_CACHED_HOME_DEVICES);
-    // 按各设备最新活动降序保留,最不活跃的设备被裁掉。
     expect(snapshot[0].deviceId).toBe(`dev-${total - 1}`);
     expect(snapshot.some((d) => d.deviceId === 'dev-0')).toBe(false);
   });
@@ -318,7 +304,6 @@ describe('mobileHomeListCache', () => {
       getCachedHomeListSnapshot,
     } = await import('@/session/mobileHomeListCache');
 
-    // 8 台设备 × 100 条会话 × 顶格长文本字段 ≈ 880KB,超过 512KB 上限 → 逐级缩小每设备条数。
     const fat = (index: number, deviceId: string) => makeSession(`s-${deviceId}-${index}`, deviceId, {
       title: 'T'.repeat(MAX_CACHED_HOME_TEXT_CHARS),
       preview: 'P'.repeat(MAX_CACHED_HOME_TEXT_CHARS),
@@ -362,7 +347,6 @@ describe('mobileHomeListCache', () => {
     scheduleHomeListSnapshotPersist(USER_ID, secondCollect, 50);
 
     await vi.advanceTimersByTimeAsync(40);
-    // 去抖窗口内不落盘,较早的 collect 被后来者顶掉、根本不执行。
     expect(store.size).toBe(0);
     await vi.advanceTimersByTimeAsync(60);
     vi.useRealTimers();
@@ -384,7 +368,6 @@ describe('mobileHomeListCache', () => {
     expect(store.has(__testing.storageKeyForUser(USER_ID))).toBe(true);
 
     vi.useFakeTimers();
-    // 登出场景:先 schedule 回写、再 clear——pending 定时器必须被取消,否则会把上一账号数据写回。
     scheduleHomeListSnapshotPersist(USER_ID, () => [makeSession('s-leak', 'dev-a')], 50);
     await clearCachedHomeListSnapshot();
     await vi.advanceTimersByTimeAsync(120);
@@ -394,7 +377,6 @@ describe('mobileHomeListCache', () => {
     expect(store.has(__testing.storageKeyForUser(USER_ID))).toBe(false);
   });
 
-  // Unit, #14359: clearing storage while a row removal holds an old snapshot must win.
   it('keeps storage empty when a clear overlaps removal of a missing session', async () => {
     const { removeMissingHomeSession, clearCachedHomeListSnapshot } = await import('@/session/mobileHomeListCache');
     const storage = (await import('@react-native-async-storage/async-storage')).default;
@@ -419,14 +401,10 @@ describe('mobileHomeListCache', () => {
   it('scopes the cache per user: another account never reads a previous account snapshot', async () => {
     const { cacheHomeListSnapshot, getCachedHomeListSnapshot } = await import('@/session/mobileHomeListCache');
 
-    // 401 掉线换号场景:user-1 的快照留在盘上(refresh() 失效路径不清缓存),
-    // user-2 登录后按自己的 key 读——必须是空,不能闪出 user-1 的设备/会话。
     await cacheHomeListSnapshot(USER_ID, [makeSession('s-private', 'dev-a')]);
     await expect(getCachedHomeListSnapshot('user-2')).resolves.toEqual([]);
-    // user-1 自己(同账号重登)仍能命中缓存。
     const own = await getCachedHomeListSnapshot(USER_ID);
     expect(own[0].sessions.map((s) => s.id)).toEqual(['s-private']);
-    // userId 缺失(防御性):读空、写 no-op。
     await expect(getCachedHomeListSnapshot('')).resolves.toEqual([]);
     const sizeBefore = store.size;
     await cacheHomeListSnapshot('', [makeSession('s-noop', 'dev-a')]);
@@ -444,7 +422,6 @@ describe('mobileHomeListCache', () => {
     await clearCachedHomeListSnapshot();
     expect(store.size).toBe(0);
 
-    // 废弃 v1 key 也会在读路径被顺带清掉(fire-and-forget)。
     store.set(__testing.legacyStorageKey, 'stale');
     await getCachedHomeListSnapshot(USER_ID);
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -496,20 +473,16 @@ describe('mobileHomeListCache', () => {
     await cacheHomeListSnapshot(USER_ID, [makeSession('s-cached', 'dev-a', { updatedAt: isoAt(2) })]);
     const snapshot = await getCachedHomeListSnapshot(USER_ID);
 
-    // 冷启动:store 为空,缓存种入并被重新 stamp;种入行打 cacheSeeded 标——瘦身/截断
-    // 字段不能作为发送参数,会话页据此在 fresh 元数据到达前禁发(codex review R15)。
     remoteSessionStore.hydrateDeviceSessionsIfEmpty('dev-a', '电脑 dev-a', snapshot[0].sessions);
     expect(remoteSessionStore.getSessions().map((s) => s.id)).toEqual(['s-cached']);
     expect(remoteSessionStore.getSessions()[0].deviceLinkDeviceId).toBe('dev-a');
     expect(remoteSessionStore.getSessions()[0].cacheSeeded).toBe(true);
 
-    // fresh 数据先到时:shard 已存在,缓存种入必须是 no-op(if-absent 不变量)。
     remoteSessionStore.clear();
     remoteSessionStore.setDeviceSessions('dev-a', '电脑 dev-a', [makeSession('s-fresh', 'dev-a')]);
     remoteSessionStore.hydrateDeviceSessionsIfEmpty('dev-a', '电脑 dev-a', snapshot[0].sessions);
     expect(remoteSessionStore.getSessions().map((s) => s.id)).toEqual(['s-fresh']);
 
-    // fresh 数据后到时:setDeviceSessions 正常对账覆盖缓存快照,cacheSeeded 随旧对象消失。
     remoteSessionStore.clear();
     remoteSessionStore.hydrateDeviceSessionsIfEmpty('dev-a', '电脑 dev-a', snapshot[0].sessions);
     remoteSessionStore.setDeviceSessions('dev-a', '电脑 dev-a', [makeSession('s-fresh-2', 'dev-a')]);
@@ -518,7 +491,6 @@ describe('mobileHomeListCache', () => {
     remoteSessionStore.clear();
   });
 
-  // Unit: cold-start home snapshot preserves imChannel so Hide -> IM stays accurate before live sync.
   it('preserves imChannel in cold-start cache', async () => {
     const { cacheHomeListSnapshot, getCachedHomeListSnapshot } = await import('@/session/mobileHomeListCache');
     await cacheHomeListSnapshot(USER_ID, [
@@ -537,8 +509,8 @@ describe('utf8ByteLength', () => {
     const { utf8ByteLength } = await import('@/session/mobileHomeListCache');
     expect(utf8ByteLength('abc')).toBe(3);
     expect(utf8ByteLength('会话')).toBe(6);
-    expect(utf8ByteLength('\u00e9')).toBe(2); // e 上加重音
-    expect(utf8ByteLength('\ud83d\ude00')).toBe(4); // emoji surrogate pair
+    expect(utf8ByteLength('\u00e9')).toBe(2);
+    expect(utf8ByteLength('\ud83d\ude00')).toBe(4);
     expect(utf8ByteLength('')).toBe(0);
   });
 });
@@ -599,10 +571,8 @@ describe('cached Home display order', () => {
       const sessions = [makeSession('s1', 'dev-a', { title: 'Same' })];
       await cacheHomeListSnapshot(USER_ID, sessions);
       expect(setItemSpy).toHaveBeenCalledTimes(1);
-      // Identical content (even at a later timestamp) does not rewrite AsyncStorage.
       await cacheHomeListSnapshot(USER_ID, [makeSession('s1', 'dev-a', { title: 'Same' })]);
       expect(setItemSpy).toHaveBeenCalledTimes(1);
-      // Changed content writes immediately.
       await cacheHomeListSnapshot(USER_ID, [makeSession('s1', 'dev-a', { title: 'Updated' })]);
       expect(setItemSpy).toHaveBeenCalledTimes(2);
     } finally {

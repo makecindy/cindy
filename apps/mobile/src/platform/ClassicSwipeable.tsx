@@ -1,11 +1,3 @@
-// SDK 58 / RNGH 3 removed the classic Swipeable entry point. Preserve its existing
-// Animated-based interaction until the row can migrate with equivalent behavior.
-// Adapted from react-native-gesture-handler 2.32.0, Software Mansion, MIT license.
-// See ClassicSwipeable.LICENSE.
-// Similarily to the DrawerLayout component this deserves to be put in a
-// separate repo. Although, keeping it here for the time being will allow us to
-// move faster and fix possible issues quicker
-
 import * as React from 'react';
 import { Component } from 'react';
 import {
@@ -33,160 +25,56 @@ type SwipeableExcludes = Exclude<
   'onGestureEvent' | 'onHandlerStateChange'
 >;
 
-// Animated.AnimatedInterpolation has been converted to a generic type
-// in @types/react-native 0.70. This way we can maintain compatibility
-// with all versions of @types/react-native
 type AnimatedInterpolation = Animated.AnimatedInterpolation<number>;
 
 export interface SwipeableProps
   extends Pick<PanGestureHandlerProps, SwipeableExcludes> {
-  /**
-   * Enables two-finger gestures on supported devices, for example iPads with
-   * trackpads. If not enabled the gesture will require click + drag, with
-   * `enableTrackpadTwoFingerGesture` swiping with two fingers will also trigger
-   * the gesture.
-   */
   enableTrackpadTwoFingerGesture?: boolean;
 
-  /**
-   * Specifies how much the visual interaction will be delayed compared to the
-   * gesture distance. e.g. value of 1 will indicate that the swipeable panel
-   * should exactly follow the gesture, 2 means it is going to be two times
-   * "slower".
-   */
   friction?: number;
 
-  /**
-   * Distance from the left edge at which released panel will animate to the
-   * open state (or the open panel will animate into the closed state). By
-   * default it's a half of the panel's width.
-   */
   leftThreshold?: number;
 
-  /**
-   * Distance from the right edge at which released panel will animate to the
-   * open state (or the open panel will animate into the closed state). By
-   * default it's a half of the panel's width.
-   */
   rightThreshold?: number;
 
-  /**
-   * Distance that the panel must be dragged from the left edge to be considered
-   * a swipe. The default value is 16 on Android and 10 elsewhere.
-   */
   dragOffsetFromLeftEdge?: number;
 
-  /**
-   * Distance that the panel must be dragged from the right edge to be considered
-   * a swipe. The default value is 16 on Android and 10 elsewhere.
-   */
   dragOffsetFromRightEdge?: number;
 
-  /**
-   * Value indicating if the swipeable panel can be pulled further than the left
-   * actions panel's width. It is set to true by default as long as the left
-   * panel render method is present.
-   */
   overshootLeft?: boolean;
 
-  /**
-   * Value indicating if the swipeable panel can be pulled further than the
-   * right actions panel's width. It is set to true by default as long as the
-   * right panel render method is present.
-   */
   overshootRight?: boolean;
 
-  /**
-   * Specifies how much the visual interaction will be delayed compared to the
-   * gesture distance at overshoot. Default value is 1, it mean no friction, for
-   * a native feel, try 8 or above.
-   */
   overshootFriction?: number;
 
-  /**
-   * @deprecated Use `direction` argument of onSwipeableOpen()
-   *
-   * Called when left action panel gets open.
-   */
   onSwipeableLeftOpen?: () => void;
 
-  /**
-   * @deprecated Use `direction` argument of onSwipeableOpen()
-   *
-   * Called when right action panel gets open.
-   */
   onSwipeableRightOpen?: () => void;
 
-  /**
-   * Called when action panel gets open (either right or left).
-   */
   onSwipeableOpen?: (direction: 'left' | 'right', swipeable: Swipeable) => void;
 
-  /**
-   * Called when action panel is closed.
-   */
   onSwipeableClose?: (
     direction: 'left' | 'right',
     swipeable: Swipeable
   ) => void;
 
-  /**
-   * @deprecated Use `direction` argument of onSwipeableWillOpen()
-   *
-   * Called when left action panel starts animating on open.
-   */
   onSwipeableLeftWillOpen?: () => void;
 
-  /**
-   * @deprecated Use `direction` argument of onSwipeableWillOpen()
-   *
-   * Called when right action panel starts animating on open.
-   */
   onSwipeableRightWillOpen?: () => void;
 
-  /**
-   * Called when action panel starts animating on open (either right or left).
-   */
   onSwipeableWillOpen?: (direction: 'left' | 'right') => void;
 
-  /**
-   * Called when action panel starts animating on close.
-   */
   onSwipeableWillClose?: (direction: 'left' | 'right') => void;
 
-  /**
-   * Called when action panel starts being shown on dragging to open.
-   */
   onSwipeableOpenStartDrag?: (direction: 'left' | 'right') => void;
 
-  /**
-   * Called when action panel starts being shown on dragging to close.
-   */
   onSwipeableCloseStartDrag?: (direction: 'left' | 'right') => void;
 
-  /**
-   *
-   * This map describes the values to use as inputRange for extra interpolation:
-   * AnimatedValue: [startValue, endValue]
-   *
-   * progressAnimatedValue: [0, 1] dragAnimatedValue: [0, +]
-   *
-   * To support `rtl` flexbox layouts use `flexDirection` styling.
-   * */
   renderLeftActions?: (
     progressAnimatedValue: AnimatedInterpolation,
     dragAnimatedValue: AnimatedInterpolation,
     swipeable: Swipeable
   ) => React.ReactNode;
-  /**
-   *
-   * This map describes the values to use as inputRange for extra interpolation:
-   * AnimatedValue: [startValue, endValue]
-   *
-   * progressAnimatedValue: [0, 1] dragAnimatedValue: [0, -]
-   *
-   * To support `rtl` flexbox layouts use `flexDirection` styling.
-   * */
   renderRightActions?: (
     progressAnimatedValue: AnimatedInterpolation,
     dragAnimatedValue: AnimatedInterpolation,
@@ -197,16 +85,8 @@ export interface SwipeableProps
 
   animationOptions?: Record<string, unknown>;
 
-  /**
-   * Style object for the container (`Animated.View`), for example to override
-   * `overflow: 'hidden'`.
-   */
   containerStyle?: StyleProp<ViewStyle>;
 
-  /**
-   * Style object for the children container (`Animated.View`), for example to
-   * apply `flex: 1`
-   */
   childrenContainerStyle?: StyleProp<ViewStyle>;
 }
 
@@ -218,12 +98,6 @@ type SwipeableState = {
   rightOffset?: number | undefined;
   rowWidth?: number | undefined;
 };
-
-/**
- * @deprecated use Reanimated version of Swipeable instead
- *
- * This component allows for implementing swipeable rows or similar interaction.
- */
 
 export default class Swipeable extends Component<
   SwipeableProps,
@@ -396,12 +270,10 @@ export default class Swipeable extends Component<
         toValue = -rightWidth;
       }
     } else if (rowState === 1) {
-      // Swiped to left
       if (translationX > -leftThreshold) {
         toValue = leftWidth;
       }
     } else {
-      // Swiped to right
       if (translationX < rightThreshold) {
         toValue = -rightWidth;
       }
@@ -515,9 +387,6 @@ export default class Swipeable extends Component<
       <Animated.View
         style={[
           styles.leftActions,
-          // All those and below parameters can have ! since they are all
-          // asigned in constructor in `updateAnimatedEvent` but TS cannot spot
-          // it for some reason
           { transform: [{ translateX: this.leftActionTranslate! }] },
         ]}>
         {renderLeftActions(this.showLeftAction!, this.transX!, this)}
@@ -547,9 +416,6 @@ export default class Swipeable extends Component<
     return (
       <PanGestureHandler
         activeOffsetX={[-dragOffsetFromRightEdge, dragOffsetFromLeftEdge]}
-        // Match drawer arbitration: vertical-first Android drags stay with the
-        // list. This only fails before activation, so intentional swipes keep
-        // tracking normally; native iOS swipe recognition remains unchanged.
         failOffsetY={Platform.OS === 'android' ? [-16, 16] : undefined}
         touchAction="pan-y"
         {...this.props}

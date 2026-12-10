@@ -1,9 +1,3 @@
-/**
- * Host IPC bindings for the `maker-pi-packages` registry family:
- * - `maker:pi-packages:list`
- * - `maker:pi-packages:mutate`
- */
-
 import type { Maker, PiPackageCommandDiagnostic } from '@cindy/maker-core';
 import type {
   PiPackageListResult,

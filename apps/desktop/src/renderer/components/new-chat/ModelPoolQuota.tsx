@@ -25,7 +25,6 @@ export function useModelPoolQuota(providerId: string, deviceId?: string | null, 
   const account = useModelPickerAccount(providerId, deviceId);
   const now = useModelSourceNow() || Date.now();
   const directoryUsage = useModelSourceUsage(providerId);
-  // Explicit rail devices must never borrow the open directory's snapshots.
   const legacy = !account ? (deviceId === undefined ? directoryUsage : fallback) : null;
   const legacyUsage: SubscriptionAccountUsage | null = legacy?.source === 'claude' && legacy.claude
     ? { claude: legacy.claude }
@@ -65,9 +64,7 @@ export function useModelPoolQuota(providerId: string, deviceId?: string | null, 
     const status = modelAccountQuotaStatus(quotaProviderId, member.usage, now);
     const extracted = extractedList[index] ?? null;
     const id = 'id' in member && typeof member.id === 'string' ? member.id : String(index);
-    // The pool leaves out accounts it cannot read, so positions do not line up: match by id.
     const weightedMember = weightedPool?.members.find((item) => item.id === id) ?? null;
-    // "Use freely" is about the cycle: its own reset, never the 5h countdown shown while throttled.
     const cycleResetsAt = extracted?.mainWindow
       ? (extracted.mainWindow.resetsAtMs !== null ? extracted.mainWindow.resetsAtMs / 1000 : null)
       : quota?.shortThrottled ? null : quota?.resetsAt ?? null;
@@ -160,7 +157,6 @@ export function useModelPoolQuota(providerId: string, deviceId?: string | null, 
 }
 export type ModelPoolQuota = NonNullable<ReturnType<typeof useModelPoolQuota>>;
 
-/** accountInTitle: the caller's title already names the only account, so its line would repeat it. */
 export function ModelPoolQuotaDetails({ pool, accountInTitle = false }: { pool: ModelPoolQuota; accountInTitle?: boolean }) {
   const { t } = useTranslation();
   const wp = pool.weightedPool;
@@ -227,13 +223,10 @@ export function ModelPoolQuotaDetails({ pool, accountInTitle = false }: { pool: 
   );
 }
 
-/** One overview per provider section. Opening details never changes the model or account. */
 export function ModelPoolQuotaSummary({ providerId, sourceName }: { providerId: string; sourceName?: string }) {
   const { t } = useTranslation();
   const pool = useModelPoolQuota(providerId);
   const [open, setOpen] = useState(false);
-  // 一条路由、或有几个账号的供应商：与左栏那一格一样写成员的平均余额。
-  // 非供应商分组标题(如「推荐」)里写上简洁来源名，让用户一眼看清是谁的额度。
   const mixed = useMixedBalanceLookup()(providerId);
   if (mixed) return <MixedBalanceSummary balance={mixed} {...(sourceName ? { sourceName: mixed.name || sourceName } : {})} />;
   if (!pool) return null;

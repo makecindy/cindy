@@ -1,10 +1,3 @@
-/**
- * claudeOrphanReaper.test.ts
- * ---------------------------------------------------------------------------
- * 单测只覆盖同步 reaper 与启动期异步清扫的识别 / 容错语义。真实 taskkill / pgrep / kill 由
- * 平台集成验证兜底，避免测试环境误碰本机进程树。
- */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const logger = {
@@ -205,8 +198,6 @@ describe('reapClaudeOrphansSync', () => {
   });
 
   it('buildClaudePathMarkers 为每个 userData 目录名(含历史值)生成三种路径形态', async () => {
-    // 品牌改名迁移窗口期,老安装 spawn 的 claude 命令行里仍是旧目录名——
-    // 标记表必须同时覆盖 brand-identity 的当前值与 legacyUserDataDirNames。
     const { buildClaudePathMarkers } = await importReaper({ platform: 'win32' });
     const markers = buildClaudePathMarkers(['Cindy', 'xdt-maker']);
     expect(markers).toEqual([
@@ -220,9 +211,6 @@ describe('reapClaudeOrphansSync', () => {
   });
 
   it('pipes Get-CimInstance into ForEach-Object in the Windows scan script', async () => {
-    // 回归锚(2026-07-14):管道符缺失时两条语句独立执行,ForEach-Object 拿不到
-    // 输入,扫描永远 0 行且不报错——收割器在 Windows 上静默失明。
-    // 带参数签名的 mock:零参 vi.fn 会把 mock.calls 推成空元组,下标访问过不了 typecheck。
     const execFileSync = vi.fn((_file: string, _args?: string[], _opts?: unknown) => '');
     const { reapClaudeOrphansSync } = await importReaper({ platform: 'win32', execFileSync });
 
@@ -236,7 +224,6 @@ describe('reapClaudeOrphansSync', () => {
   });
 
   it('warns when scan output is non-empty but unparseable (format drift self-check)', async () => {
-    // 无管道符时 PowerShell 输出的就是这种格式化表格:有行、无 | 分隔。
     const execFileSync = vi.fn((file: string) => {
       if (file === 'taskkill') return '';
       return [
@@ -282,7 +269,7 @@ describe('reapClaudeOrphansSync', () => {
         err.code = 'ESRCH';
         throw err;
       }
-      return true; // 88888 alive → 另一个活着的 checkout 实例,必须放过
+      return true;
     }) as typeof process.kill);
     const { reapClaudeOrphansSync } = await importReaper({ platform: 'win32', execFileSync });
 
@@ -320,12 +307,9 @@ describe('reapClaudeOrphansSync', () => {
         return {
           status: 0,
           stdout: [
-            // Class A: current-process child via xdt-maker bundled claude
             `${claudePid} ${process.pid} /Users/me/Library/Application Support/xdt-maker/claude-code/claude`,
-            // Descendants of claudePid (cmd/npx-like)
             `${childPid} ${claudePid} /bin/sh -c lark-mcp`,
             `${grandchildPid} ${childPid} node lark-mcp`,
-            // External claude install — must NOT be killed
             `${externalClaudePid} 1 /usr/local/bin/claude --help`,
           ].join('\n') + '\n',
         };
@@ -343,18 +327,15 @@ describe('reapClaudeOrphansSync', () => {
       ['-A', '-o', 'pid=,ppid=,command='],
       expect.objectContaining({ encoding: 'utf8' }),
     );
-    // Tree-walk produced root + child + grandchild from the in-memory map, no pgrep involved.
     expect(spawnSync).toHaveBeenCalledWith(
       'kill',
       ['-9', String(claudePid), String(childPid), String(grandchildPid)],
       expect.objectContaining({ timeout: 1000 }),
     );
-    // External claude must not be in any kill invocation.
     const killCalls = spawnSync.mock.calls.filter(([file]) => file === 'kill');
     for (const [, args] of killCalls) {
       expect(args).not.toContain(String(externalClaudePid));
     }
-    // pgrep is no longer used — the old recursive walk is gone.
     expect(spawnSync).not.toHaveBeenCalledWith('pgrep', expect.anything(), expect.anything());
   });
 });
@@ -367,9 +348,6 @@ describe('reapHistoricalClaudeOrphans', () => {
     restorePlatform();
   });
 
-  // Startup no longer blocks on the scan, so a task this instance launches
-  // before the scan returns shows up as a current-process child. Reaping it
-  // like the quit path does would kill the user's freshly started task.
   it.each([
     [
       'win32',

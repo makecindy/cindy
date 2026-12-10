@@ -1,25 +1,18 @@
 import { GHOST_CONTROL_POINTS, isGhostControlPointId, type GhostControlPointFailureAction, type GhostControlPointId, type GhostOptimizingFailureAction } from './ghost.js';
 
-/** Task-local opt-in. An installed capability alone never selects a provider. */
 export const RUNTIME_PLUGIN_POINTS = ['will-start-turn', 'will-model-request', 'will-compose-context', 'will-search-memory', 'system-prompt', 'will-tool-call', 'did-tool-result'] as const;
 export type RuntimePluginPoint = (typeof RUNTIME_PLUGIN_POINTS)[number];
 export interface RuntimePluginTarget {
   pluginId: string;
-  /** 优化节点(`did-tool-result` / `will-model-request`)额外允许 `skip-optimization`,逐点校验见下。 */
   onFailure: GhostControlPointFailureAction | GhostOptimizingFailureAction;
 }
 export type RuntimePluginSettings = Partial<Record<RuntimePluginPoint, RuntimePluginTarget[]>>;
 
-/** 已装、已启用且用户在确认里同意过的默认生效插件,及其中的优化节点。 */
 export interface RuntimePluginDefaultTarget {
   pluginId: string;
   points: readonly string[];
 }
 
-/**
- * 派发用的生效选择:默认生效的纯优化插件排在该节点任务选择之后,失败动作固定原样放行;
- * 任务已选同一插件时不重复。其余节点维持「装上能力本身从不选中提供者」。
- */
 export function withRuntimePluginDefaults(
   settings: RuntimePluginSettings | undefined,
   defaults: readonly RuntimePluginDefaultTarget[],
@@ -37,7 +30,6 @@ export function withRuntimePluginDefaults(
   return next;
 }
 
-/** Validate the request envelope, leaving provider-specific parameters extensible. */
 export function assertRuntimeRequestShape(original: Record<string, unknown>, next: Record<string, unknown>): void {
   if (typeof original.model === 'string' && (typeof next.model !== 'string' || !next.model.trim())) {
     throw new Error('Invalid request model');
@@ -74,7 +66,6 @@ export function parseRuntimePluginSettings(value: unknown): RuntimePluginSetting
   const result: RuntimePluginSettings = {};
   for (const [point, targets] of Object.entries(value)) {
     if (!isRuntimePluginPoint(point) || !Array.isArray(targets)) return null;
-    // 失败策略按控制点自己的目录校验:只有声明了的档位才能落到这份任务设置里。
     const failureActions = GHOST_CONTROL_POINTS[point].failureActions as readonly string[];
     const seen = new Set<string>();
     const parsed: RuntimePluginTarget[] = [];

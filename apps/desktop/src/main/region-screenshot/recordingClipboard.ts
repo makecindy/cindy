@@ -14,8 +14,6 @@ import { validRecordingBytes } from '../../shared/regionCapture';
 const log = createLogger('region-screenshot:clipboard');
 const REF = 'recording-clipboard:latest';
 
-/** Retain the last successfully copied clip beyond preview close/app exit.
- * Replacement releases only our old reference; shared bytes use normal recycling. */
 export async function copyRegionRecording(bytes: Uint8Array, format: 'webm' | 'gif', isCurrent: () => boolean): Promise<void> {
   if (process.platform !== 'win32' && process.platform !== 'darwin' && process.platform !== 'linux')
     throw new Error('Recording clipboard unavailable');
@@ -44,8 +42,6 @@ export async function copyRegionRecording(bytes: Uint8Array, format: 'webm' | 'g
     await media.rollbackRef().catch(() => { log.warn('recording clipboard reference rollback failed'); });
     throw error;
   }
-  // Clipboard now points to these bytes. Retain them even if the page closes or
-  // owner changes while the OS helper finishes. Cleanup stays on the captured DB.
   await removeRefsExceptHash({ refKind: 'integration-cache', refId: REF, keepHash: media.hash }, db)
     .catch(() => { log.warn('old recording clipboard reference cleanup failed'); });
 }

@@ -1,11 +1,3 @@
-/**
- * New-computer setup service (docs/product-rules/new-device-setup-migration.md).
- *
- * Target side: list same-account computers, read one computer's snapshot, plan, apply the
- * Main-owned part and remember the one-time checklist. Source side: answer another
- * computer's read-only snapshot request. All dependencies are injected so the flow is
- * tested without Electron; `register.ts` wires the real installers and stores.
- */
 import { randomUUID } from 'node:crypto';
 
 import {
@@ -46,11 +38,10 @@ import type { SetupTransferApplyDeps } from './transferApply.js';
 
 const PLAN_TTL_MS = 30 * 60_000;
 const MAX_PLANS = 4;
-/** Short-lived cache for snapshots read during returning-user sign-in detection. */
 const SNAPSHOT_CACHE_TTL_MS = 60_000;
 const MAX_CACHED_SNAPSHOTS = 3;
-/** Computers read for the sign-in question; the rest are not offered this time. */
 const MAX_FIRST_SIGN_IN_SOURCES = 3;
+const HOST_OWNED_SETTINGS_GROUPS: ReadonlySet<string> = new Set(['memory', 'auxiliaryModels']);
 
 export interface SetupDeviceFact {
   deviceId: string;
@@ -65,30 +56,17 @@ export interface SetupDeviceFact {
 
 export interface PersistedSetupMigrationState {
   lastRun: { sourceDeviceId?: string; sourceName: string; finishedAt: number; checklist: SetupMigrationChecklistItem[] } | null;
-  /**
-   * The get-started guide was shown for this account on this computer (or an earlier version's
-   * migration suggestion was answered). Never shown automatically again once true.
-   * (Name kept from the earlier "not now" answer so existing state files keep their meaning.)
-   */
   suggestionDismissed: boolean;
-  /**
-   * True when sign-in found other desktops on this account that were all unreachable then
-   * (offline / remote-control-off / outdated), so a non-intrusive offer can surface once one
-   * comes online while this computer still looks new.
-   */
   pendingMigrationOffer?: boolean;
 }
 
 export interface SetupMigrationServiceDeps {
   platform: string;
   now(): number;
-  /** Current account scope; null while signed out or switching. */
   ownerKey(): string | null;
   listDevices(): Promise<SetupDeviceFact[]>;
-  /** Raw reply of the other computer, or throws an Error with `code`. */
   invokeRemote(deviceId: string, request: SetupSnapshotRequest): Promise<unknown>;
   targetGhosts(): TargetGhostFact[];
-  /** Market facts for the source plugins this computer could install. */
   catalog(plugins: SetupSnapshotPlugin[]): Promise<Map<string, TargetCatalogFact>>;
   marketNames(): Promise<Set<string>>;
   localSkills(): Promise<Map<string, { enabled: boolean }>>;
@@ -96,30 +74,19 @@ export interface SetupMigrationServiceDeps {
   providerIds(): Promise<Set<string>>;
   builtinTools(): Promise<Map<string, { enabled: boolean; userSet: boolean }>>;
   access(): { remoteControlEnabled: boolean; keepAwake: boolean };
-  /** Built-in keys saved here (ids only). */
   builtinKeys(): ReadonlySet<string>;
-  /** Plugin keys (`plugin:<ns>:<ghostId>`) whose declared user keys are already saved here. */
   pluginSecretsComplete?(): ReadonlySet<string>;
   sshHostIds(): Promise<Set<string>>;
-  /** Built-in OAuth/subscription providers already connected on this computer. */
   connectedBuiltinOAuthIds?(): Promise<Set<string>>;
   settingsGroups: readonly SetupSettingsGroup[];
-  skipMemorySettings?: boolean;
+  hostClient?: boolean;
   apply: Omit<SetupApplyDeps, 'windowPrompt' | 'assertCurrent' | 'settingsGroup' | 'transfer'>;
-  /** Keys and SSH step bound to the computer the plan was read from. */
   transfer(deviceId: string): SetupTransferApplyDeps;
   readState(): PersistedSetupMigrationState;
   writeState(next: PersistedSetupMigrationState): Promise<void>;
-  /** Live completion of a checklist item; null when only the user can tell. */
   checklistItemDone(item: SetupMigrationChecklistItem): boolean | null | Promise<boolean | null>;
-  /**
-   * Optional per-pass factory so one `state()` / `apply()` checklist check shares host reads
-   * (e.g. `scanAllSkills`, `listSources`) across all pending items without caching across calls.
-   */
   createChecklistDoneChecker?(): (item: SetupMigrationChecklistItem) => boolean | null | Promise<boolean | null>;
-  /** True when this computer has none of the user's plugins, providers or MCP yet. */
   looksNew(): Promise<boolean>;
-  /** Earlier-version data was brought over during this process's sign-in. */
   legacyMigrated(): boolean;
   source: SetupSnapshotSourceDeps;
 }
@@ -141,12 +108,6 @@ function isMobilePlatform(platform: string): boolean {
   return platform === 'ios' || platform === 'android';
 }
 
-/**
- * Whether another computer holds something the assistant can bring over that a new computer
- * lacks: plugins the user added, skills, custom providers, built-in OAuth subscriptions,
- * custom MCP, SSH servers, IM channels or saved built-in keys. Changed settings alone do not
- * open the assistant by themselves.
- */
 export function isSetupSnapshotWorthMigrating(snapshot: SetupSnapshot): boolean {
   return (
     snapshot.plugins.some((plugin) => plugin.source === 'market' || plugin.source === 'custom-market')
@@ -287,8 +248,6 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
       (candidate) => candidate.deviceId === deviceId && isSetupMigrationSourceCandidate(candidate),
     );
     if (!device) setupError('NOT_FOUND', 'This computer is no longer on your account');
-    // Reuse this fresh directory read for availability, rather than making the
-    // renderer list sources again immediately before previewing the chosen device.
     if (toSource(device).unavailable) {
       setupError('SETUP_SOURCE_UNAVAILABLE', 'This computer is not available for migration');
     }
@@ -303,7 +262,6 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
       deps.mcpIds().catch(() => new Set<string>()),
       deps.providerIds().catch(() => new Set<string>()),
       deps.builtinTools().catch(() => new Map<string, { enabled: boolean; userSet: boolean }>()),
-      // Unknown here means "already present": never add a second block for an alias.
       snapshot.sshHosts.length > 0
         ? deps.sshHostIds().catch(() => new Set(snapshot.sshHosts.map((host) => host.id)))
         : Promise.resolve(new Set<string>()),
@@ -396,17 +354,13 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
           ...deps.apply,
           transfer: deps.transfer(stored.plan.source.deviceId),
           windowPrompt,
-          settingsGroup: (id) => id === 'memory' && deps.skipMemorySettings
+          settingsGroup: (id) => deps.hostClient && HOST_OWNED_SETTINGS_GROUPS.has(id)
             ? null : deps.settingsGroups.find((group) => group.id === id)?.settings ?? null,
           assertCurrent: () => {
             if (deps.ownerKey() !== owner) setupError('SETUP_PLAN_EXPIRED', 'The signed-in account changed');
           },
         },
       );
-      // Items finished by this run (keys copied, servers added) are shown done right away.
-      // When retrying / re-running from the same source, preserve still-pending items and manual
-      // done ticks from the prior run that the retry's preview skipped because their base config
-      // was already created in Run 1.
       const current = deps.ownerKey() === owner ? deps.readState() : null;
       const priorChecklist =
         current?.lastRun?.sourceDeviceId === stored.plan.source.deviceId
@@ -482,11 +436,6 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     };
   }
 
-  /**
-   * Bounded read of the account's other desktops: lists all other desktop devices (including
-   * offline / remote-control-off ones so returning users are still recognized) and probes up
-   * to `MAX_FIRST_SIGN_IN_SOURCES` readable computers for worthy content.
-   */
   async function probeOtherComputers(owner: string): Promise<{
     allSources: SetupMigrationSource[];
     unreachableSources: SetupMigrationSource[];
@@ -501,7 +450,6 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
       for (const source of allSources) {
         if (source.unavailable) unreachableSources.push(source);
       }
-      // Devices beyond the probe cap were not inspected; treat them as unprobed/unreachable.
       for (const extra of readableAll.slice(MAX_FIRST_SIGN_IN_SOURCES)) {
         unreachableSources.push({ ...extra, unavailable: 'offline' });
       }
@@ -520,19 +468,10 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
         }
       }
     } catch {
-      // No account directory (local mode, offline): nothing to offer from another computer.
     }
     return { allSources, unreachableSources, recommended: null };
   }
 
-  /**
-   * After a sign-in or local-mode entry on this computer: show the get-started guide at most
-   * once per account here. It is shown on a computer that looks new, or right after data of
-   * an earlier app version was brought over; `migration` tells the guide to lead with the
-   * Migration Assistant, and `hasOtherDesktops` recognizes returning users whose other
-   * computers are currently offline or have remote control turned off so they get refreshable
-   * guidance and a deferred banner once a computer comes online.
-   */
   async function decideFirstRunGuide(options?: SetupMigrationFirstRunGuideOptions): Promise<SetupMigrationFirstRunGuide> {
     const hidden: SetupMigrationFirstRunGuide = { show: false, migration: false, legacyMigrated: false };
     const owner = deps.ownerKey();
@@ -567,7 +506,6 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
       const { allSources, unreachableSources, recommended } = await probeOtherComputers(owner);
       if (deps.ownerKey() !== owner) return hidden;
       if (!recommended) {
-        // Every other desktop was reachable and had nothing worth migrating: stop re-checking.
         if (allSources.length > 0 && unreachableSources.length === 0) {
           await deps.writeState({ ...deps.readState(), pendingMigrationOffer: false });
         }
@@ -608,7 +546,6 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
 
   let firstRunGuideInFlight: { owner: string | null; answer: Promise<SetupMigrationFirstRunGuide> } | null = null;
 
-  /** One decision per account at a time; a failed read is "not now", never an error for the window. */
   function firstRunGuide(options?: SetupMigrationFirstRunGuideOptions): Promise<SetupMigrationFirstRunGuide> {
     if (options?.recheck || options?.pendingOnly) {
       return decideFirstRunGuide(options).catch(
@@ -650,7 +587,6 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     return state();
   }
 
-  /** Source side: answer another computer of the same account. Read-only. */
   async function handleRemote(raw: unknown): Promise<SetupSnapshotCaps | SetupSnapshot> {
     const request = parseSetupSnapshotRequest(raw);
     if (request.action === 'caps') return { setupSnapshot: SETUP_SNAPSHOT_VERSION };

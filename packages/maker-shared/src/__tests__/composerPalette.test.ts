@@ -61,7 +61,6 @@ describe('shared composer palette model', () => {
       ['desktop', 'goal'],
       ['agent-builtin', 'compact'],
     ]);
-    // 第三参缺省 = 旧签名行为不变。
     expect(mergeSlashCommands([
       { kind: 'agent-builtin', name: 'compact', description: 'compact' },
     ], []).map((command) => command.name)).toEqual(['compact']);
@@ -222,7 +221,6 @@ describe('shared composer palette model', () => {
     expect(slashCommandRuntimePrefixLength('/cindy-plugin-cindy-github:pr', plugin)).toBe(
       'cindy-plugin-cindy-github:'.length,
     );
-    // Same-named Skills are listed by their namespaced name; keep it visible.
     expect(
       slashCommandRuntimePrefixLength('/cindy-plugin-cindy-github:pr', {
         name: 'cindy-plugin-cindy-github:pr',

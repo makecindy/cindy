@@ -8,7 +8,6 @@ import type { CheckoutReply, CheckoutRequest, CheckoutResult } from '../../share
 
 const log = createLogger('WorktreeCheckout');
 
-/** Bounded replies retain the outcome of each explicit mutation; result requests never replay Git. */
 export function createCheckoutHandler<Event>(deps: {
   assertTrustedAppRendererEvent(event: Event): void;
   isDeviceLinkInvoke(): boolean;

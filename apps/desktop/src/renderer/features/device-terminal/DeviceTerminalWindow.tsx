@@ -1,18 +1,3 @@
-/**
- * 设备终端窗口（路由 `/device-terminal`）：标题栏 + 一块终端画布，画布里是 main 为本窗口
- * 起的 `ssh <别名>`。窗口由 main/device-terminal-window/windows.ts 打开和复用：
- *
- *   - main 推来的快照带 generation。换了一台设备（或关窗解绑）就清屏、重新开始；同一
- *     generation 的快照只更新标题（设备改名）。
- *   - 绑定后按画布尺寸请求 main 启动 ssh；输出、退出和键入都带 generation，旧会话的迟到
- *     消息直接丢弃。
- *   - ssh 退出（正常登出或连接断开）后在画布底部给「重新连接」，同一 generation 再启动一次。
- *   - 关窗由 main 结束会话并隐藏窗口；解绑时清掉焦点并重建标题栏按钮，下一次打开不带上次
- *     的悬停或按下状态。
- *
- * 画布是固定深色（exceptions/color.md「Terminal canvas」），与右侧栏终端共用同一组值与字体设置。
- */
-
 import '@xterm/xterm/css/xterm.css';
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -54,7 +39,6 @@ function startError(error: unknown): DeviceTerminalStartError | 'STALE' {
 }
 
 function openLink(_event: MouseEvent, uri: string): void {
-  // Terminal output may carry tokens in query strings: never log the URL.
   void window.electronAPI.openExternal(uri).catch(() => undefined);
 }
 
@@ -70,7 +54,6 @@ export function DeviceTerminalWindow() {
   const boundRef = useRef(false);
   const [snapshot, setSnapshot] = useState<DeviceTerminalSnapshot | null>(null);
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' });
-  // 隐藏复用的窗口：Chromium 可能保留上次关闭按钮的 :hover / focus，解绑时重建标题栏按钮。
   const [chromeRevision, setChromeRevision] = useState(0);
 
   const fit = useCallback(() => {
@@ -80,7 +63,6 @@ export function DeviceTerminalWindow() {
     try {
       entry.fit.fit();
     } catch {
-      // Not measurable yet.
     }
   }, []);
 
@@ -100,7 +82,6 @@ export function DeviceTerminalWindow() {
         .catch((error: unknown) => {
           if (generation !== generationRef.current) return;
           const reason = startError(error);
-          // A stale start means a newer binding is already on its way; it starts itself.
           if (reason !== 'STALE') setPhase({ kind: 'failed', reason });
         });
     },
@@ -111,7 +92,6 @@ export function DeviceTerminalWindow() {
     (next: DeviceTerminalSnapshot) => {
       if (next.generation < generationRef.current) return;
       if (next.generation === generationRef.current) {
-        // Same binding: a rename or a visibility notice; keep the session.
         setSnapshot(next);
         return;
       }
@@ -130,7 +110,6 @@ export function DeviceTerminalWindow() {
     [start],
   );
 
-  // xterm 实例随窗口存活；换设备只 reset，不重建。
   useLayoutEffect(() => {
     const slot = slotRef.current;
     if (!slot) return;
@@ -146,7 +125,6 @@ export function DeviceTerminalWindow() {
     const fitAddon = new FitAddon();
     terminal.loadAddon(fitAddon);
     terminal.loadAddon(new WebLinksAddon(openLink));
-    // ⌘C / Ctrl+C 有选区时复制，没有选区时照常发给 shell（Ctrl+C 中断）。
     terminal.attachCustomKeyEventHandler((event) => {
       const copy =
         event.type === 'keydown' &&
@@ -201,7 +179,6 @@ export function DeviceTerminalWindow() {
     fontRef.current?.update({ terminalFamily, terminalSize });
   }, [terminalFamily, terminalSize]);
 
-  // 订阅先于读取：读回来的快照与推送按 generation 取较新的一份。
   useEffect(() => {
     const offActive = api.onActive(apply);
     const offLocale = api.onLocale((value) => {
@@ -211,7 +188,6 @@ export function DeviceTerminalWindow() {
       .state()
       .then(apply)
       .catch(() => undefined);
-    // The terminal shell is renderable content; the SSH connection never gates showing the window.
     void api
       .rendererReady()
       .then(() => api.presentationReady())
@@ -252,7 +228,6 @@ export function DeviceTerminalWindow() {
         )}
       </div>
 
-      {/* 底色与 xterm 主题同源，固定深色、不跟随主题（exceptions/color.md「Terminal canvas」）。 */}
       <div className="relative min-h-0 flex-1" style={{ backgroundColor: TERMINAL_CANVAS.background }}>
         <div ref={slotRef} className="absolute bottom-0 left-2 right-2 top-2" />
         {phase.kind === 'exited' && (

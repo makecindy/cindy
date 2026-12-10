@@ -3,15 +3,6 @@ import { getLocales } from "expo-localization";
 
 import { getManualLocaleOverride } from "@/i18n/appLanguage";
 
-/**
- * 登录域多语文案 catalog(zh-CN/zh-TW/en/ja/ko)。
- * 生效语言 = 设置里手动选择的语言(appLanguage override)优先,否则按系统
- * locale 解析:zh-Hant/TW/HK/MO → zh-TW，zh-Hans/CN/SG → zh-CN;
- * ja → ja,ko → ko,兜底 en。
- * catalog 必须保持单一 messages 常量、locale 块内联的普通对象字面量形态——
- * check-login-i18n-parity.mjs 靠结构化 tokenizer 静态提取 locale/key 集合,
- * 拆常量或改引用形态会让 parity 门失效。
- */
 export type LoginLocale = SupportedLocale;
 
 const messages = {
@@ -25,6 +16,7 @@ const messages = {
     signupCreateDescSocial: "用這個 {provider} 帳號註冊",
     signupScan: "掃碼登入",
     signupScanDesc: "電腦已登入？掃電腦上的 QR 碼",
+    scanPrompt: "電腦已登入？{action}",
     qrWaitingTitle: "等待電腦允許",
     qrWaitingSubtitle: "請在電腦上點「允許」，完成後手機會自動登入。",
     qrRegionTitle: "切換到{edition}？",
@@ -169,6 +161,7 @@ const messages = {
     signupCreateDescSocial: "以此 {provider} 名籍註籍",
     signupScan: "掃碼登門",
     signupScanDesc: "電腦已登門乎？掃電腦之碼",
+    scanPrompt: "電腦已登門乎？{action}",
     qrWaitingTitle: "待電腦許之",
     qrWaitingSubtitle: "請於電腦點「許」，既許，手機自登門。",
     qrRegionTitle: "易為{edition}乎？",
@@ -313,6 +306,7 @@ const messages = {
     signupCreateDescSocial: "以此 {provider} 名籍注籍",
     signupScan: "扫码登门",
     signupScanDesc: "电脑已登门乎？扫电脑之码",
+    scanPrompt: "电脑已登门乎？{action}",
     qrWaitingTitle: "待电脑许之",
     qrWaitingSubtitle: "请于电脑点「许」，既许，手机自登门。",
     qrRegionTitle: "易为{edition}乎？",
@@ -457,6 +451,7 @@ const messages = {
     signupCreateDescSocial: "用这个 {provider} 账号注册",
     signupScan: "扫码登录",
     signupScanDesc: "电脑已登录？扫电脑上的二维码",
+    scanPrompt: "电脑已登录？{action}",
     qrWaitingTitle: "等待电脑允许",
     qrWaitingSubtitle: "请在电脑上点「允许」，完成后手机会自动登录。",
     qrRegionTitle: "切换到{edition}？",
@@ -601,6 +596,7 @@ const messages = {
     signupCreateDescSocial: "Sign up with this {provider} account",
     signupScan: "Scan to sign in",
     signupScanDesc: "Signed in on a computer? Scan its code",
+    scanPrompt: "Signed in on a computer? {action}",
     qrWaitingTitle: "Waiting for your computer",
     qrWaitingSubtitle: "Click Allow on your computer. Your phone signs in automatically.",
     qrRegionTitle: "Switch to {edition}?",
@@ -759,6 +755,7 @@ const messages = {
     signupCreateDescSocial: "Daftar dengan akun {provider} ini",
     signupScan: "Pindai untuk masuk",
     signupScanDesc: "Sudah masuk di komputer? Pindai kodenya",
+    scanPrompt: "Sudah masuk di komputer? {action}",
     qrWaitingTitle: "Menunggu komputermu",
     qrWaitingSubtitle: "Klik Izinkan di komputermu. Ponselmu masuk otomatis.",
     qrRegionTitle: "Beralih ke {edition}?",
@@ -890,6 +887,7 @@ const messages = {
     signupCreateDescSocial: "この {provider} アカウントで登録",
     signupScan: "スキャンしてログイン",
     signupScanDesc: "PC でログイン済み？コードをスキャン",
+    scanPrompt: "PC でログイン済み？{action}",
     qrWaitingTitle: "PC の許可を待っています",
     qrWaitingSubtitle: "PC で「許可」をクリックすると、スマホが自動でログインします。",
     qrRegionTitle: "{edition}に切り替えますか？",
@@ -1047,6 +1045,7 @@ const messages = {
     signupCreateDescSocial: "이 {provider} 계정으로 가입",
     signupScan: "스캔해 로그인",
     signupScanDesc: "컴퓨터에 로그인되어 있나요? 코드를 스캔",
+    scanPrompt: "컴퓨터에 로그인되어 있나요? {action}",
     qrWaitingTitle: "컴퓨터의 허용을 기다리는 중",
     qrWaitingSubtitle: "컴퓨터에서 허용을 클릭하면 휴대폰이 자동으로 로그인합니다.",
     qrRegionTitle: "{edition}으로 전환할까요?",
@@ -1201,6 +1200,7 @@ const messages = {
     signupCreateDescSocial: "Regístrate con esta cuenta de {provider}",
     signupScan: "Escanear para entrar",
     signupScanDesc: "¿Sesión iniciada en un computador?",
+    scanPrompt: "¿Sesión iniciada en un computador? {action}",
     qrWaitingTitle: "Esperando a tu computador",
     qrWaitingSubtitle: "Haz clic en Permitir en tu computador y el teléfono iniciará sesión.",
     qrRegionTitle: "¿Cambiar a la {edition}?",
@@ -1332,6 +1332,7 @@ const messages = {
     signupCreateDescSocial: "S'inscrire avec ce compte {provider}",
     signupScan: "Scanner pour se connecter",
     signupScanDesc: "Connecté sur un ordinateur ?",
+    scanPrompt: "Connecté sur un ordinateur ? {action}",
     qrWaitingTitle: "En attente de l'ordinateur",
     qrWaitingSubtitle: "Cliquez sur Autoriser sur votre ordinateur. Le téléphone se connecte ensuite.",
     qrRegionTitle: "Changer d'édition ?",
@@ -1463,6 +1464,7 @@ const messages = {
     signupCreateDescSocial: "Mit diesem {provider}-Konto registrieren",
     signupScan: "Code scannen",
     signupScanDesc: "Am Computer angemeldet? Code scannen",
+    scanPrompt: "Am Computer angemeldet? {action}",
     qrWaitingTitle: "Warte auf deinen Computer",
     qrWaitingSubtitle: "Klicke am Computer auf „Erlauben“. Dein Handy meldet sich dann an.",
     qrRegionTitle: "Zur {edition} wechseln?",
@@ -1594,6 +1596,7 @@ const messages = {
     signupCreateDescSocial: "Registar com esta conta {provider}",
     signupScan: "Ler para iniciar sessão",
     signupScanDesc: "Já tem sessão num computador?",
+    scanPrompt: "Já tem sessão num computador? {action}",
     qrWaitingTitle: "A aguardar o computador",
     qrWaitingSubtitle: "Clique em Permitir no computador e o telemóvel inicia sessão.",
     qrRegionTitle: "Mudar para a {edition}?",
@@ -1725,6 +1728,7 @@ const messages = {
     signupCreateDescSocial: "Cadastrar com esta conta {provider}",
     signupScan: "Escanear para entrar",
     signupScanDesc: "Já entrou em um computador?",
+    scanPrompt: "Já entrou em um computador? {action}",
     qrWaitingTitle: "Aguardando o computador",
     qrWaitingSubtitle: "Clique em Permitir no computador e o celular entra sozinho.",
     qrRegionTitle: "Mudar para a {edition}?",
@@ -1850,27 +1854,17 @@ const messages = {
 
 export type LoginMessageKey = keyof (typeof messages)["zh-CN"];
 
-// 编译期 parity 闸:任一 locale 缺 key 在此行报 typecheck 错;多余 key 由
-// loginMessages.test.ts 的 key 全集一致断言 + parity 脚本双向兜底。
 export const loginMessages: Record<
   LoginLocale,
   Record<LoginMessageKey, string>
 > = messages;
 
-/**
- * 纯函数:BCP 47 languageTag → 登录 locale。
- * 中文按脚本/区域选择 zh-TW 或 zh-CN；zh-TW 仅影响客户端文案，不改变 auth wire locale;
- * ja / ko 前缀直取;其余兜底 en。大小写不敏感。
- * 文言(zh-Hant-x-lzh / zh-Hans-x-lzh)只能在设置里手动选择,系统语言永不解析到它
- * (zh-Hant → zh-TW,zh-Hans → zh-CN)。
- */
 export function resolveLoginLocale(
   languageTag: string | null | undefined,
 ): LoginLocale {
   return resolveSystemLocale(languageTag);
 }
 
-/** 生效语言:设置里的手动选择优先,未选择时跟随系统语言。 */
 export function getLoginLanguage(): LoginLocale {
   return (
     getManualLocaleOverride() ??
@@ -1878,12 +1872,6 @@ export function getLoginLanguage(): LoginLocale {
   );
 }
 
-/**
- * 透传给 auth server 的 ui locale。**钳制在旧值域 zh-CN | en**(与既有 catalog
- * 的 wire 行为逐字节一致):server 侧 ui_locale 对 ja/ko 的容忍度未验证,
- * 本支边界=只动文案层,不改发往服务端的取值〔lead 裁决 2026-07-20:钳制即本
- * 批次终态,放开为独立后续项已由 lead 登记跟踪〕。
- */
 export function getAuthLocale(): "zh-CN" | "en" {
   const locale = getLoginLanguage();
   return locale === "zh-CN" ||
@@ -1898,7 +1886,6 @@ export function loginText(key: LoginMessageKey): string {
   return loginMessages[getLoginLanguage()][key];
 }
 
-/** 登录错误码 → 多语文案(与 catalog 同一 locale 解析;导出供 parity/闸门测试)。 */
 export const authErrorMessages: Record<string, Record<LoginLocale, string>> = {
   INVALID_CODE: {
     "zh-CN": "验证码无效或已过期。",

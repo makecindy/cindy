@@ -1,6 +1,3 @@
-/**
- * 供应商组设置的校正(存储读取与 IPC 写入共用)：坏形态清洗、范围收敛、去重与「没有组内电脑即没有组」。
- */
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -16,7 +13,6 @@ import {
   parseProviderGroupRemotePick,
 } from '../providerGroup';
 
-// Unit protocol: legacy or malformed quota hints cannot manufacture an automatic wait.
 it.each([undefined, {}, { resetAtMs: '5000' }, { resetAtMs: -1 }, { resetAtMs: Infinity }])(
   'ignores unavailable replies without a valid quota hint: %j', (usageLimit) => {
     expect(parseProviderGroupRemotePick({ kind: 'unavailable', usageLimit }, 'anthropic')).toEqual({ kind: 'unavailable' });
@@ -55,8 +51,6 @@ describe('group detail diagnostics compatibility', () => {
     },
   );
 
-  // Unit protocol (protocol-compatibility.md 供应商组配额): the same-account `view` may carry one quota window
-  // for the progress bar. Old owners omit it; malformed values must not draw a bar from invented numbers.
   it('keeps a valid quota window and clamps its percentage', () => {
     const week = 7 * 86_400_000;
     expect(parseProviderGroupRemoteView(payload({ quota: { usedPercent: 140, resetAtMs: 5_000, windowMs: week } }), 'anthropic')
@@ -65,8 +59,6 @@ describe('group detail diagnostics compatibility', () => {
       .members[0].quota).toEqual({ usedPercent: 0, resetAtMs: null, windowMs: week });
   });
 
-  // Unit protocol: confirmed exhaustion must survive remote viewing; old/malformed
-  // replies must not turn a generic cooldown into a claim that the quota is spent.
   it('preserves confirmed quota exhaustion only for a cooling own-account member', () => {
     expect(parseProviderGroupRemoteView(payload({ state: 'cooling', usageLimit: { resetAtMs: 5_000 } }), 'anthropic')
       .members[0]).toMatchObject({ state: 'cooling', usageLimit: { resetAtMs: 5_000 } });
@@ -103,9 +95,6 @@ describe('group detail diagnostics compatibility', () => {
   });
 });
 
-// Unit protocol (protocol-compatibility.md 供应商组任务进行中换号)：手机与远程控制经 `provider-group:remote` 问任务所在电脑
-// 要不要换号、转达用户的选择。旧端不认识这两个动作(客户端按不提议处理)；被控端必须拒绝改不了组的坏请求，客户端不能
-// 用编造的提议弹窗。
 describe('switching accounts between messages', () => {
   const quota = { usedPercent: 20, resetAtMs: 5_000, windowMs: 7 * 86_400_000 };
 
@@ -122,7 +111,6 @@ describe('switching accounts between messages', () => {
   });
 
   it('only turns a well-formed reply into a suggestion', () => {
-    // 电脑名和账号名分别合法，组合名称不能让整条提议消失（review #6693）。
     const label = `${'D'.repeat(128)} · ${'A'.repeat(128)}`;
     expect(parseProviderGroupRebalanceSuggestion({ kind: 'ask', memberKey: 'local', label, quota })?.label).toBe(label);
     expect(parseProviderGroupRebalanceSuggestion({ kind: 'ask', memberKey: 'local', label: `${label}X`, quota })).toBeNull();
@@ -157,9 +145,7 @@ describe('accounts on the same computer', () => {
         { kind: 'local' },
         { kind: 'share', agentDeviceId: 'share:s1', providerId: 'openai', hostDeviceId: 'kai-pc' },
         { kind: 'share', agentDeviceId: 'share:s2', providerId: 'openai-b', hostDeviceId: 'kai-pc' },
-        // 还没补记那台电脑的旧组员：按分享各算一台。
         { kind: 'share', agentDeviceId: 'share:s3', providerId: 'openai' },
-        // 只有分享来的才记分享者那台电脑；设备 ID 是协议里的不透明值，允许任意字符。
         { kind: 'device', agentDeviceId: 'vm', providerId: 'openai', hostDeviceId: 'kai-pc' },
         { kind: 'share', agentDeviceId: 'share:s4', providerId: 'openai', hostDeviceId: 'phone:1' },
         { kind: 'share', agentDeviceId: 'share:s5', providerId: 'openai', hostDeviceId: ' ' },
@@ -212,8 +198,6 @@ describe('providerGroupMemberKey', () => {
 });
 
 describe('normalizeProviderGroupConfig', () => {
-  // 2026-11-24：组策略与智能路由合成一套选法。旧版存下的值、旧版电脑发来的摘要读成对应的选法；
-  // 新版电脑发来的摘要把真实选法放在 pick。
   it('reads former group strategies as route strategies and prefers the real strategy sent by a new computer', () => {
     const read = (raw: Record<string, unknown>) => normalizeProviderGroupConfig({ ...raw, members: [{ kind: 'local' }] }, 'anthropic')?.strategy;
     expect(['usage', 'least', 'round', 'order', 'weight'].map((strategy) => read({ strategy })))

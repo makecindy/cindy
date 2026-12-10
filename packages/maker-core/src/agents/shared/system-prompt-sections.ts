@@ -1,4 +1,3 @@
-/** One assembly path for fixed Host text and ordered, task-local contributions. */
 export interface SystemPromptSection { name: string; order: number; text: string }
 export function assembleSystemPromptSections(fixedPrefix: string, sections: readonly SystemPromptSection[]): string {
   if (!sections.length) return fixedPrefix;

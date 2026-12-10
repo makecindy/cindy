@@ -1,3 +1,4 @@
+import { usageHistoryId } from './historyReadCore.js';
 import type { IpcMain, IpcMainInvokeEvent } from 'electron';
 import { isGhostInstanceId } from '../../shared/pluginIdentity.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
@@ -10,20 +11,10 @@ export function registerPluginUsageIpc(deps: {
   ipcMain: Pick<IpcMain, 'handle'>;
   assertTrusted(event: IpcMainInvokeEvent): void;
   service(): PluginUsageService | null;
-  /** Checks current-owner plugin visibility and derives verified install identity. */
   identity(ghostId: string): PluginUsageIdentity | null;
-  /** The existing package lock is keyed by logical id, including instance-key queries. */
   lockId?(instanceId: string): string;
   warn(): void;
 }): void {
-  const historyId = (value: unknown): string => {
-    if (
-      typeof value !== 'string' ||
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value)
-    )
-      throwIpcError('INVALID_PARAMS', 'Invalid history id');
-    return value;
-  };
   const service = (): PluginUsageService => {
     const current = deps.service();
     if (!current) throwIpcError('PRECONDITION_FAILED', 'Plugin usage unavailable');
@@ -49,7 +40,6 @@ export function registerPluginUsageIpc(deps: {
           throwIpcError('PRECONDITION_FAILED', 'Plugin usage owner changed');
         const identity = deps.identity(id);
         if (!identity) throwIpcError('NOT_FOUND', 'Plugin usage identity unavailable');
-        // Polling reads only; bind once when this installed revision has no handle yet.
         let handle = current.captureBound(identity.ghostId, identity.revision);
         if (!handle || handle.identity.stableKey !== identity.stableKey) {
           await current.bind(identity);
@@ -62,9 +52,9 @@ export function registerPluginUsageIpc(deps: {
   );
   deps.ipcMain.handle('ghosts:usage-history', (event) => invoke(event, () => service().history()));
   deps.ipcMain.handle('ghosts:usage-history-summary', (event, id: unknown) =>
-    invoke(event, () => service().summary(historyId(id))),
+    invoke(event, () => service().summary(usageHistoryId(id))),
   );
   deps.ipcMain.handle('ghosts:usage-clear', (event, id: unknown) =>
-    invoke(event, () => service().clear(id === null ? null : historyId(id))),
+    invoke(event, () => service().clear(id === null ? null : usageHistoryId(id))),
   );
 }

@@ -1,31 +1,3 @@
-/**
- * Module-level port setters in the desktop and shared modules the Host loads, and what the Host does
- * about each.
- *
- * A shared module can keep a port in a module variable that the desktop fills once at startup
- * (setX(impl)). Unlike a factory port, nothing fails when the Host does not call the setter: the
- * module quietly falls back (null, a no-op, an empty table, a refusal). The desktop guard
- * (hostDesktopSourceContracts.guard.test.ts, "module-level port setters the Host loads") collects
- * these setters from the Host's import graph and compares them with this table both ways: a new
- * setter missing here, or an entry whose setter is gone, fails it.
- * Not covered here: the ports the Host hands the shared device-link dispatch. HOST_DISPATCH_PORTS_WHILE_HELD
- * (apps/host/src/device-link.ts) lists each of them with what it does while the profile gate is held,
- * pinned as `Record<keyof InboundDispatchPorts, …>`; this table only answers whether a module-level setter
- * the Host loads is bound. The two do not overlap.
- * A not-applicable entry whose reason is a task kind the Host refuses at admission (Orca, remote
- * hosting, teammates) is revisited when that kind opens; the release table rows of those kinds say so.
- *
- * Key: `<file>#<name>`, sorted, one entry per line. Status:
- * - bound: the Host binds it; `where` is the Host file that does, or `<file>#<function>` (the guard checks
- *   that file or function calls it, mutates the container, or hands it over as a port value).
- * - pending: the Host has to bind it, now or in a later stage (M2, M3); `reason` names the release table
- *   row or 甲/乙 gap it goes with, never an id still to be given.
- * - not-applicable: by design the Host never needs it (window only, Electron only, or a task kind the
- *   Host refuses at admission); `reason` cites the code or release table row.
- * - internal: called by shared code itself when that code runs, or not a port in practice.
- * Release table (docs/host/personal-migration-release-table.md) references are stable ids only: `row N`
- * (section 一), `甲 N` / `乙 N` (section 五 gaps), or a section and item name as written there. Never file lines; they drift.
- */
 export type DesktopModuleSetterStatus = 'bound' | 'pending' | 'not-applicable' | 'internal';
 export interface DesktopModuleSetterEntry { status: DesktopModuleSetterStatus; where?: string; reason?: string }
 
@@ -47,6 +19,7 @@ export const DESKTOP_MODULE_SETTERS: Readonly<Record<string, DesktopModuleSetter
   'apps/desktop/src/main/cindy-brain/pluginTaskPrefsStore.ts#setPluginTaskConfigValidator': { status: 'pending', reason: 'Plugin batch (release table row 33): ghosts-ipc-service.ts projects task preferences read-only; validation belongs to the Host write path.' },
   'apps/desktop/src/main/cindy-brain/startupGhostTool.ts#registerStartupGhostToolTarget': { status: 'internal', reason: 'The task gateway fills its weak startup tool lookup as it builds a Desktop task catalog (mcp-integrations/ghost.ts); there is no Host port to bind.' },
   'apps/desktop/src/main/cindy-media/generatedImageRecovery.ts#setGeneratedImageRecovery': { status: 'bound', where: 'apps/host/src/agent/generated-images.ts#createHostGeneratedImages', reason: '甲 11: the shared generated-image delivery recovers and releases the images of a task on history reads and deletion, and reconciles cleanup receipts once the owner database is ready (main.ts)' },
+  'apps/desktop/src/main/device-link/agentNetMediaRouting.ts#installAgentNetMediaBackend': { status: 'not-applicable', reason: 'Host downloads remote draft attachments through the relay media transfer API and does not install Desktop AgentNet media routing.' },
   'apps/desktop/src/main/device-link/controllerPlatform.ts#setControllerPlatform': { status: 'bound', where: 'apps/host/src/device-link.ts' },
   'apps/desktop/src/main/device-link/historyViewPush.ts#setHistoryWorkPageReader': { status: 'bound', where: 'apps/host/src/main.ts' },
   'apps/desktop/src/main/device-link/remoteBotSessionBoundary.ts#setRemoteBotSessionLookup': { status: 'bound', where: 'apps/host/src/device-link.ts' },
@@ -62,9 +35,10 @@ export const DESKTOP_MODULE_SETTERS: Readonly<Record<string, DesktopModuleSetter
   'apps/desktop/src/main/embedding-host/index.ts#registerEmbeddingHostLazyStart': { status: 'pending', reason: 'Plugin vectors go with the plugin batch (release table row 33); without an embedding host, chat history search falls back to full-text by design (localDb/chatHistorySearch.ts)' },
   'apps/desktop/src/main/embedding-host/providers.ts#registerProvider': { status: 'internal', reason: 'Called by the embedding service itself (embedders/chat-history-embedder.ts, EmbeddingService.ts)' },
   'apps/desktop/src/main/embedding-host/providers.ts#setProviderSuspended': { status: 'internal', reason: 'Called by the embedding worker itself (embedding-host/EmbeddingWorker.ts)' },
-  'apps/desktop/src/main/git-context/ghBinary.ts#configureManagedGhRoot': { status: 'not-applicable', reason: 'Desktop installs and publishes a managed GitHub CLI. Host project lookups fall back to the system GitHub CLI.' },
+  'apps/desktop/src/main/git-context/ghBinary.ts#configureManagedGhRoot': { status: 'bound', where: 'apps/host/src/git-context/github.ts#createHostGithubService' },
   'apps/desktop/src/main/git-context/githubReadRuntime.ts#setGithubReadRuntime': { status: 'pending', reason: 'With the cindy_helper github port (M1, release table row 22); unbound it throws HOST_NOT_READY (githubReadRuntime.ts)' },
-  'apps/desktop/src/main/git-context/prRefsStore.ts#setPrRefsChangedListener': { status: 'pending', reason: '乙 13 (task PR association window channels and push, with the M2 push batch; release table section 六, row git-context:pr-refs-changed; section 二, item 任务的 PR 关联): the desktop pushes git-context:pr-refs-changed to its windows (git-context/ipc.ts); no Host window reads PR associations (the web client returns none, client mode does not forward git-context:pr-refs:*), so unbound the Host PR writes (localDb/messagePrRefs.ts from message-store.ts and agent/event-persistence.ts, the clear recovery, mcp-apps/service.ts) leave nothing a window shows stale' },
+  'apps/desktop/src/main/git-context/gitlabTokenChain.ts#setGitlabPluginTokenResolver': { status: 'not-applicable', reason: 'The Host GitLab token chain takes the approved plugin connection reader through assembly/git-github.ts instead of using the Desktop module setter.' },
+  'apps/desktop/src/main/git-context/prRefsStore.ts#setPrRefsChangedListener': { status: 'bound', where: 'apps/host/src/assembly/git-github.ts' },
   'apps/desktop/src/main/github-issue/issueConfirmBridge.ts#setIssueConfirmBridge': { status: 'pending', reason: 'The githubIssue tool is M2 (release table row 22). Desktop installs its confirmation bridge in initGithubIssueSubmit. Host device-link.ts reads pending interactions from its owner runtime.' },
   'apps/desktop/src/main/hook-control/groupImageBridge.ts#registerGroupImageReader': { status: 'not-applicable', reason: 'official-telegram-runtime.ts supplies a per-account image reader to the shared group history resolver.' },
   'apps/desktop/src/main/hook-control/interactions.ts#registerHookInteraction': { status: 'internal', reason: 'The shared session runner registers an interaction for each active hook turn.' },
@@ -86,8 +60,9 @@ export const DESKTOP_MODULE_SETTERS: Readonly<Record<string, DesktopModuleSetter
   'apps/desktop/src/main/im/shared/runtimePorts.ts#bindImRuntimePorts': { status: 'bound', where: 'apps/host/src/telegram-runtime.ts', reason: 'main.ts calls initializeHostTelegramRuntime, which invokes createHostTelegramRuntime in the same module.' },
   'apps/desktop/src/main/im/shared/runtimeRecoveryNotice.ts#bindRuntimeRecoveryNotice': { status: 'internal', reason: 'The shared IM turn runner owns its recovery-notice lifetime.' },
   'apps/desktop/src/main/input-handoff/askpass/index.ts#initInputHandoffAskpass': { status: 'pending', reason: 'Input handoff is M2 (release table row 22: inputHandoff M2; section 二, item 代输入（sudo、ssh、git 密码提示）)' },
+  'apps/desktop/src/main/local-agent/visibleSessions.ts#installLocalAgentVisibleSessionHost': { status: 'not-applicable', reason: 'Only Desktop installs the Local Agent API visible session host.' },
+  'apps/desktop/src/main/local-agent/visibleSessions.ts#registerLocalAgentVisibleRuntime': { status: 'not-applicable', reason: 'Only Desktop starts visible local app runtimes. The headless Host reads session projections without owning these runtimes.' },
   'apps/desktop/src/main/localDb/client/current.ts#setCurrentDbClient': { status: 'bound', where: 'apps/host/src/main.ts' },
-  'apps/desktop/src/main/localDb/ipc/piSubagentDeletion.ts#bindDeletedPiSubagentCleanupCancel': { status: 'not-applicable', reason: 'Cancels the desktop subagent resume queue. Host task retirement closes its own runtime through input-queue.mjs.' },
   'apps/desktop/src/main/localDb/mapper.ts#setSessionRuntimeProjector': { status: 'bound', where: 'apps/host/src/agent/runtime-selection.ts' },
   'apps/desktop/src/main/localDb/migrationRuntime.ts#configureMigrationRuntime': { status: 'internal', reason: 'Called by localDb/startupCore.ts when the owner database opens' },
   'apps/desktop/src/main/localDb/orcaTeamStore.ts#bindOrcaTeamStoreOutput': { status: 'bound', where: 'apps/host/src/main.ts' },
@@ -163,16 +138,20 @@ export const DESKTOP_MODULE_SETTERS: Readonly<Record<string, DesktopModuleSetter
   'apps/desktop/src/main/maker-ipc/botLinkedProjectStoreCore.ts#setBotLinkedProject': { status: 'internal', reason: 'Writes a specific linked-project record. Host incoming copies use mergeCompanionWorkbench in companion-cloud/hostCore.ts.' },
   'apps/desktop/src/main/maker-ipc/botModelSelectionCoordinator.ts#configureBotModelSelectionCoordinator': { status: 'bound', where: 'apps/host/src/main.ts' },
   'apps/desktop/src/main/maker-ipc/botRuntimeEpochRefreshSignal.ts#configureBotRuntimeEpochRefreshRequest': { status: 'not-applicable', reason: 'The Host companion adapter restores and rebuilds before admitting work. Desktop per-profile IPC edits and hot refresh are not exposed by agent/companion-local.ts.' },
+  'apps/desktop/src/main/maker-ipc/botSkillMigrationAdmission.ts#setBotSkillMigrationWriteAdmission': { status: 'bound', where: 'apps/host/src/main.ts' },
   'apps/desktop/src/main/maker-ipc/botSkillStore.ts#setBotProjectSkillsDir': { status: 'internal', reason: 'Called by prepareBotProjectWorkspace when a profile uses the teammate project skills directory.' },
   'apps/desktop/src/main/maker-ipc/botSkillStore.ts#setBotSkillEnabled': { status: 'internal', reason: 'Mutates a specific local Skill entry, used by the shared botSkillService.' },
   'apps/desktop/src/main/maker-ipc/createdTaskTitles.ts#installTaskTitleWriter': { status: 'bound', where: 'apps/host/src/main.ts' },
   'apps/desktop/src/main/maker-ipc/forwardedRequest.ts#setForwardedRequestLocaleReader': { status: 'not-applicable', reason: 'The headless Host has no desktop UI locale; its legacy handoff envelope uses the English default accepted by older peers. Desktop register.ts injects the live UI locale.' },
   'apps/desktop/src/main/maker-ipc/interactionRouter.ts#installDesktopInteractionHandler': { status: 'bound', where: 'apps/host/src/agent/interactions.mjs' },
   'apps/desktop/src/main/maker-ipc/interactionRouter.ts#installInteractionLifecycleObserver': { status: 'pending', reason: 'Plugin batch (release table row 33): the desktop observer feeds the plugin session tap (ghostSessionTap interactionObserver) and teammate group chats, which the Host refuses (send-preflight.ts); unbound, interactions run without lifecycle observation (interactionRouter.ts)' },
+  'apps/desktop/src/main/maker-ipc/makerMemoryRemoteResource.ts#registerMakerMemoryRemoteResource': { status: 'not-applicable', reason: 'Desktop installs the provider in its own registry. Node Host creates the shared provider in main.ts and installs it through device-link.ts.' },
   'apps/desktop/src/main/maker-ipc/orcaMcpHydrationCache.ts#knownNonOrcaSessionIds': { status: 'internal', reason: 'Shared in-memory role cache maintained at task start and role changes by the Orca adapters.' },
   'apps/desktop/src/main/maker-ipc/pluginEnginesIpc.ts#registerPluginEnginesIpc': { status: 'bound', where: 'apps/host/src/plugins/plugin-engines.ts' },
+  'apps/desktop/src/main/maker-ipc/remoteTaskActionReceipt.ts#setTaskActionLeaseTransport': { status: 'not-applicable', reason: 'Desktop mcp-providers binds the outbound lease transport. The Node Host receives leases but does not issue them.' },
   'apps/desktop/src/main/maker-ipc/senderMessageAnchor.ts#setSessionSenderAnchorCandidateReader': { status: 'bound', where: 'apps/host/src/main.ts' },
   'apps/desktop/src/main/maker-ipc/sessionActivityProjection.ts#setSessionActivityProvisioningLookup': { status: 'bound', where: 'apps/host/src/main.ts' },
+  'apps/desktop/src/main/maker-ipc/sessionActivityProjection.ts#setSessionActivityTurnRunningLookup': { status: 'bound', where: 'apps/host/src/main.ts', reason: '阅读器要的「这一轮真的在跑」：Desktop 绑 maker-core，Host 绑自己的 inputQueue.isTurnRunning；不绑读成没在跑（sessionActivityProjection.ts）' },
   'apps/desktop/src/main/maker-ipc/sessionActivityProjection.ts#setSessionActivityWorkerPermissionLookup': { status: 'not-applicable', reason: 'Desktop reads its Worker permission dialog. The Node Host supplies its own pendingConfirmations through the activity reader in apps/host/src/device-link.ts.' },
   'apps/desktop/src/main/maker-ipc/sessionContextWindowBudgetState.ts#appliedContextWindowBudgets': { status: 'bound', where: 'apps/host/src/agent/runtime-selection.ts' },
   'apps/desktop/src/main/maker-ipc/sessionContextWindowBudgetState.ts#pendingSessionContextWindowBudgetReconciles': { status: 'bound', where: 'apps/host/src/agent/runtime-selection.ts' },
@@ -188,6 +167,7 @@ export const DESKTOP_MODULE_SETTERS: Readonly<Record<string, DesktopModuleSetter
   'apps/desktop/src/main/process-monitor/codex-process-registry.ts#registerCodexProcessRole': { status: 'bound', where: 'apps/host/src/agent/runtime.ts' },
   'apps/desktop/src/main/projectAutomaticIcon.ts#configureProjectIconRuntime': { status: 'bound', where: 'apps/host/src/project-icon.ts#bindHostProjectIconRuntime', reason: 'Only fetch, the Host outbound transport (outbound.mjs); readRemote stays unset, remote workdirs are refused on the Host (send-preflight.ts)' },
   'apps/desktop/src/main/projectDirectoryValidation.ts#configureProjectDirectoryProbe': { status: 'not-applicable', reason: 'Host does not provide SSH project directory probing. Remote validation reports UNSUPPORTED_CAPABILITY when the probe is absent.' },
+  'apps/desktop/src/main/remote-agent/controller/sharedProviderTrustActions.ts#registerSharedProviderTrustAction': { status: 'internal', reason: 'The controller proxy registers and disposes each pending trust action with its interaction. The Host does not supply a persistent trust callback.' },
   'apps/desktop/src/main/remote-agent/controller/startRemote.ts#registerPendingRemoteStart': { status: 'internal', reason: 'Registers the startup attempt inside startRemoteAgentSession so it can be cancelled and disposed through the common controller lifecycle' },
   'apps/desktop/src/main/scheduler-host/pre-run-hook.ts#configurePreRunNodeScriptSpawner': { status: 'not-applicable', reason: 'The default already spawns the Node executable, which is what the Node Host needs; only the desktop replaces it with its own runtime (pre-run-hook.ts, pre-run-hook.desktop.ts)' },
   'apps/desktop/src/main/scheduler-host/silent-output.ts#setSilencedRunProbe': { status: 'internal', reason: 'Called by scheduler-host/index.ts; scheduled runs are M3 (release table section 四, item 自动化／定时任务的宿主直发接入)' },
@@ -218,6 +198,7 @@ export const DESKTOP_MODULE_SETTERS: Readonly<Record<string, DesktopModuleSetter
   'apps/desktop/src/main/worktree/autoCleanupPolicyCore.ts#configureWorktreeAutoCleanupPolicyStore': { status: 'not-applicable', reason: 'The Host exposes only cleanup previews and never accesses the Desktop auto-cleanup policy' },
   'apps/desktop/src/main/worktree/idleWorktreeCleanup.ts#configureWorktreeCleanupFs': { status: 'not-applicable', reason: 'Host cleanup previews use native Node filesystem APIs; only the Electron launcher must bypass ASAR interception' },
   'apps/desktop/src/main/worktree/idleWorktreeCleanup.ts#configureWorktreeCleanupRuntimeGuard': { status: 'not-applicable', reason: 'The Host does not call the Desktop idle cleanup writer that uses the Chromium startup barrier' },
+  'apps/desktop/src/main/worktree/residualRecovery.ts#configureResidualArchiveVerifier': { status: 'not-applicable', reason: 'The Host runs read-only cleanup previews without Electron safeStorage; unbound verification fails closed to caution' },
   'apps/desktop/src/main/worktree/worktreeStoreCore.ts#configureWorktreeStoreDbSync': { status: 'bound', where: 'apps/host/src/agent/worktree-lifecycle.ts#createHostWorktreeLifecycle' },
   'apps/desktop/src/main/worktree/worktreeStoreCore.ts#configureWorktreeStorePorts': { status: 'internal', reason: 'worktreeStore.ts binds its Node-safe profile JSON backends when it loads, in the Host as on the desktop' },
   'apps/desktop/src/shared/forwardedRequest.ts#setForwardedRequestCopyTable': { status: 'not-applicable', reason: 'The shared formatter is installed by its callers: Desktop and the Host both load the main i18n catalogs through maker-ipc/forwardedRequest, so the Host never binds this setter directly.' },

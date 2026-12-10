@@ -1,14 +1,3 @@
-/**
- * mobileDeviceIconStore —— 移动端账号级自定义设备图标持久化 + 在线设备图标元数据缓存。
- * ---------------------------------------------------------------------------
- * 一期（本地化）：
- * - 按当前账号（getMobileAuthOwner().accountKey || 'local'）在 AsyncStorage 隔离落盘；
- * - 切账号时订阅 subscribeMobileAuthOwner 自动换仓，不串号；
- * - 同时维护一份轻量的设备硬件元数据映射（platform / modelLabel / osVersion / name / app），
- *   由 HomeSurface 与 useDeviceManagement 在拉取设备列表或收到 presence 补丁时写入，
- *   让侧栏/项目行/操作菜单/详情页等任意位置的 LinkedMobileDeviceIcon 共享同一份自动硬件识别结果。
- */
-
 import { useSyncExternalStore } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { isCloudDeviceId, type DeviceView } from '@cindy/device-link';
@@ -115,7 +104,6 @@ async function persistIconMap(accountKey: string, map: IconMap): Promise<void> {
       );
     }
   } catch {
-    // Storage unavailable or full: retain in-memory map for current session.
   }
 }
 
@@ -152,7 +140,6 @@ export async function setMobileDeviceCustomIcon(
   if (!hydratedAccounts.has(accountKey)) {
     await hydrateMobileDeviceIcons(accountKey);
   }
-  // A failed read leaves hydration incomplete. Only a loaded map can be changed.
   if (!hydratedAccounts.has(accountKey)) return false;
   const current = iconCache.get(accountKey) ?? EMPTY_ICON_MAP;
   const existing = current[deviceId] ?? null;
@@ -254,7 +241,6 @@ export function useMobileDeviceIconsVersion(): number {
   );
 }
 
-/** 供 iOS UIMenu 范围切换菜单使用的 SF Symbol 映射（保证 iOS 16+ 均有对应符号）。 */
 export function resolveMobileDeviceSfSymbol(input: {
   deviceId?: string | null;
   platform?: string | null;

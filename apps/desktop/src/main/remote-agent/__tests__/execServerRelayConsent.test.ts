@@ -1,7 +1,3 @@
-/**
- * Codex exec-server 中继里的本机确认(供应商分享的受邀者任务)：凭证类操作等本机用户确认时，这条
- * 连接后面的消息按顺序排在它后面；允许才转给 exec-server，拒绝回 JSON-RPC 错误。
- */
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -100,8 +96,6 @@ function setup(
   return { relay, workspace, pending, replies, send, sentIds, warnings };
 }
 
-// 测试价值：异步 realpath 后，真实 stdout 入口必须保序、背压，关闭/重连不能收到旧回复，退出不丢尾部。
-// 旧用例只覆盖入站授权；最小输入是两个 JSON-RPC 输出和一次暂停的路径准备。unit，手动释放 Promise。
 describe('exec-server asynchronous output projection', () => {
   it('identifies the executing computer for an unenforceable sandbox and preserves other RPC errors', async () => {
     const { relay, replies, sentIds } = setup();
@@ -141,7 +135,6 @@ describe('exec-server asynchronous output projection', () => {
       expect(replies).toEqual([]);
       expect(relay.busy()).toBe(true);
       expect(spawned.outputs[0].isPaused()).toBe(true);
-      // 另一条连接有自己的输出队列，不被这条连接的磁盘读取挡住。
       held.spy.mockRestore();
       relay.handle({ t: 'ws', connId: 'c2', kind: 'open', path: '/ws/exec-server' });
       spawned.outputs[1].write('{"id":3,"result":"other"}\n');
@@ -214,8 +207,6 @@ describe('exec-server asynchronous output projection', () => {
 });
 
 describe('exec-server relay with confirmation on this computer', () => {
-  // Refs #15392. Unit: an out-of-workspace walk must stay gated while the hosted
-  // request receives evidence of the actual prompt. A busy child alone supplies none.
   it.each(['short', 'allow', 'deny', 'cancel', 'long-approval', 'disconnect', 'old-controller', 'silent-child'] as const)('reports only a live local walk approval (%s)', async outcome => {
     vi.useFakeTimers();
     const workspace = new ExecutorWorkspace({ workingDir: root });
@@ -465,21 +456,16 @@ describe('exec-server relay summary (#5764)', () => {
   });
 });
 
-// 测试价值：对方的 Codex 经执行环境找项目 Skill(`.agents/skills` 先 getMetadata，再 canonicalize、walk)，
-// 托管 Skill 只有逐个目录的路径映射，修复前上级目录在项目里不存在就整个看不到(#13718)。入口是中继的
-// 真实收发；最小输入是三条 NotFound 回包与一条带项目 Skill 的 walk 回包。unit，exec-server 用内存假进程。
 describe('managed Skills in the agent project Skill directory (#13718)', () => {
   const cleanups: Array<() => void> = [];
   afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); });
   function managedSetup() {
     const shadow = '/agent/runs/task-1/workspace';
-    // 托管 Skill 在项目之外(这台电脑的插件目录)；工作目录就是项目。
     const skill = path.join(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-relay-skill-'))), 'learn');
     cleanups.push(() => fs.rmSync(path.dirname(skill), { recursive: true, force: true }));
     fs.mkdirSync(path.join(skill, 'scripts'), { recursive: true });
     fs.writeFileSync(path.join(skill, 'SKILL.md'), '---\nname: learn\n---\n');
     fs.writeFileSync(path.join(skill, 'scripts', 'run.sh'), 'echo hi\n');
-    // 文件名里的 `%41` 不能被对方解成 `A`。
     fs.writeFileSync(path.join(skill, 'scripts', '50%41.md'), '');
     const agentDir = `${shadow}/.agents/skills/cindy-learn`;
     const project = root;
@@ -487,12 +473,9 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
       aliases: [{ from: agentDir, to: skill }, { from: shadow, to: project }],
       overlays: [{ agentDir, localDir: skill }],
     });
-    // 虚拟工作区：回包里的本机路径投影回对方的路径。
     context.workspace.setVirtualRoot('/agent/runs/task-1');
     const reply = async (id: number, line: Record<string, unknown>) => {
       spawned.outputs[0].write(JSON.stringify({ id, ...line }) + '\n');
-      // 回包经过真实的异步路径投影；Windows 还要解析长路径和 8.3 短名。
-      // CI 的 1s 查询期限会先于文件系统返回；只为 Windows 留出 5s，仍要求对应 id 到达。
       await vi.waitFor(() => expect(
         context.replies.some((item) => item.id === id),
         `waiting for relay reply ${id}; received ids: ${context.replies.map((item) => item.id).join(', ')}; warnings ${JSON.stringify(context.warnings.mock.calls)}`,
@@ -522,7 +505,6 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
         errors: [],
         truncated: false,
       });
-      // 只补 `.agents/skills` 这一层：上一层与其他目录的回包原样转回。
       send({ id: 4, method: 'fs/getMetadata', params: { path: uri(`${shadow}/.agents`) } });
       expect(await reply(4, notFound)).toEqual({ id: 4, ...notFound });
       send({ id: 5, method: 'fs/walk', params: { path: uri(shadow), options: { maxDepth: 6, maxEntries: 100, pruneHiddenDirectories: false } } });
@@ -546,7 +528,6 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
         uri(`${shadow}/.agents/skills/release/SKILL.md`),
         uri(`${shadow}/.agents/skills/cindy-learn`),
         uri(`${shadow}/.agents/skills/cindy-learn/SKILL.md`),
-        // maxDepth 1：再下一层不列。
         uri(`${shadow}/.agents/skills/cindy-learn/scripts`),
       ]);
     } finally { relay.close(); }
@@ -566,7 +547,6 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
   });
 });
 
-// 回归 #12707：现有慢推送统计要等 push 返回。unit，通过子进程 stdout 和未决 push 分别控制两个等待点。
 describe('pending exec-server reads', () => {
   it('reports only the observed phase and elapsed time, and cancels finished or closed reads', async () => {
     vi.useFakeTimers();

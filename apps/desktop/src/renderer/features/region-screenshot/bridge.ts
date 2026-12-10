@@ -10,7 +10,6 @@ import type {
 } from '../../../shared/regionScreenshot';
 import type { RegionCaptureBegin, RegionCaptureFrame, RegionCaptureMode } from '../../../shared/regionCapture';
 
-/** 框选浮层 preload (regionScreenshotPreload) 暴露的能力。 */
 export interface RegionScreenshotOverlayBridge {
   startAudio(token: string, options: import('../../../shared/recordingAudio').RecordingAudioOptions): Promise<import('../../../shared/recordingAudio').RecordingAudioError | null>;
   readAudio(token: string): Promise<Uint8Array>;
@@ -20,7 +19,6 @@ export interface RegionScreenshotOverlayBridge {
   setTranslationLanguage(token: string, value: import('../../../shared/screenshotTranslation').ScreenshotTranslationPreference): Promise<boolean>;
   recordingControls(token: string, expanded: boolean, point?: { x: number; y: number }, dragging?: boolean): Promise<RegionRect | null>;
   previewRecording(token: string, bytes: Uint8Array, format: 'webm' | 'gif'): Promise<boolean>;
-  /** `'accessibility'`: macOS 缺少辅助功能权限, 系统已弹出授权询问。 */
   autoScroll(token: string, enabled: boolean): Promise<boolean | 'accessibility'>;
   restoreEditor(token: string, image: RegionScreenshotBitmap): Promise<boolean>;
   holdCapture(token: string): Promise<void>;
@@ -41,7 +39,6 @@ export interface RegionScreenshotOverlayBridge {
   exportImage(token: string, payload: RegionScreenshotExport): Promise<boolean>;
 }
 
-/** 贴图 preload (regionScreenshotPinPreload) 暴露的能力。 */
 export interface RegionScreenshotPinBridge {
   shellReady(): void;
   onInit(callback: (payload: RegionScreenshotPinInit) => void): () => void;
@@ -66,7 +63,6 @@ declare global {
 
 const littleEndian = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
 
-/** Swap whole pixels when aligned; keep byte views and in-place export supported. */
 function swapRedBlue(source: Uint8Array | Uint8ClampedArray, target: Uint8Array | Uint8ClampedArray): void {
   if (littleEndian && source.byteOffset % 4 === 0 && target.byteOffset % 4 === 0) {
     const input = new Uint32Array(source.buffer, source.byteOffset, source.length / 4);
@@ -86,7 +82,6 @@ function swapRedBlue(source: Uint8Array | Uint8ClampedArray, target: Uint8Array 
   }
 }
 
-/** BGRA → RGBA. A caller-owned destination may be reused; source stays immutable. */
 export function bitmapToImageData(bitmap: RegionScreenshotBitmap, reuse?: ImageData): ImageData {
   const source = bitmap.data;
   const image = reuse?.width === bitmap.width && reuse.height === bitmap.height
@@ -96,15 +91,12 @@ export function bitmapToImageData(bitmap: RegionScreenshotBitmap, reuse?: ImageD
   return image;
 }
 
-/** Wrap top-down BGRA in a BITMAPV5HEADER with an embedded monitor ICC profile.
- * Chromium can then composite the frozen desktop in its source color space.
- * Blob parts avoid a pixel shuffle or PNG compression on the first-paint path. */
 export function profiledDesktopBitmap(bitmap: RegionScreenshotBitmap, icc: Uint8Array<ArrayBuffer>): Blob {
   const fileHeader = 14;
   const dibHeader = 124;
   const pixelsAt = fileHeader + dibHeader;
   const header = new DataView(new ArrayBuffer(pixelsAt));
-  header.setUint16(0, 0x4d42, true); // BM
+  header.setUint16(0, 0x4d42, true);
   header.setUint32(2, pixelsAt + bitmap.data.byteLength + icc.byteLength, true);
   header.setUint32(10, pixelsAt, true);
   header.setUint32(fileHeader, dibHeader, true);
@@ -112,23 +104,19 @@ export function profiledDesktopBitmap(bitmap: RegionScreenshotBitmap, icc: Uint8
   header.setInt32(fileHeader + 8, -bitmap.height, true);
   header.setUint16(fileHeader + 12, 1, true);
   header.setUint16(fileHeader + 14, 32, true);
-  header.setUint32(fileHeader + 56, 0x4d424544, true); // PROFILE_EMBEDDED
-  header.setUint32(fileHeader + 108, 4, true); // LCS_GM_IMAGES
+  header.setUint32(fileHeader + 56, 0x4d424544, true);
+  header.setUint32(fileHeader + 108, 4, true);
   header.setUint32(fileHeader + 112, dibHeader + bitmap.data.byteLength, true);
   header.setUint32(fileHeader + 116, icc.byteLength, true);
   return new Blob([header.buffer, bitmap.data, icc], { type: 'image/bmp' });
 }
 
-/** 画布像素 (RGBA) → Electron 位图 (BGRA), 原地交换后复用同一块内存。 */
 export function imageDataToBitmap(image: ImageData): RegionScreenshotBitmap {
   const data = new Uint8Array(image.data.buffer, image.data.byteOffset, image.data.byteLength);
   swapRedBlue(data, data);
   return { width: image.width, height: image.height, data: data as Uint8Array<ArrayBuffer> };
 }
 
-/** Pixel-exact crop + RGBA → BGRA in one pass, without mutating the frozen frame.
- * Alpha requires Canvas's premultiplication/rounding; return null for that path.
- */
 export function cropOpaqueImageDataToBitmap(image: ImageData, crop: RegionRect): RegionScreenshotBitmap | null {
   const { x, y, width, height } = crop;
   if (!littleEndian || image.data.byteOffset % 4 !== 0

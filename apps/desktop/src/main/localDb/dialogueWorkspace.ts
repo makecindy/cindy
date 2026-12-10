@@ -5,12 +5,6 @@ import { isManagedDialogueWorkspacePath } from './dialogueWorkdirSelfHeal.js';
 
 export { dialogueWorkspaceRoots } from '../dialogue-workspace-settings.js';
 
-/**
- * Build the local date bucket used for XDT-created standalone dialogues.
- *
- * Use local calendar time instead of UTC so the folder layout matches what the
- * user sees in the desktop app on that machine.
- */
 export function dialogueWorkspaceDayKey(nowMs: number): string {
   const date = new Date(nowMs);
   const year = date.getFullYear();
@@ -19,7 +13,6 @@ export function dialogueWorkspaceDayKey(nowMs: number): string {
   return `${year}-${month}-${day}`;
 }
 
-/** Root directory owned by xdt-maker for folderless dialogue workspaces. */
 export function dialogueWorkspaceRootDir(): string {
   return readDialogueWorkspaceSettings().directory;
 }
@@ -29,11 +22,6 @@ export function isManagedDialogueWorkspace(workingDir: string): boolean {
   return dialogueWorkspaceRoots().some(root => isManagedDialogueWorkspacePath(workingDir, root));
 }
 
-/**
- * App-managed cwd for an XDT-created dialogue that did not receive an explicit
- * folder. Imported Codex dialogues, or future explicitly-foldered dialogues,
- * keep their original workingDir and do not call this helper.
- */
 export function buildDialogueWorkspaceDir(sessionId: string, nowMs: number): string {
   return path.join(
     dialogueWorkspaceRootDir(),
@@ -42,21 +30,19 @@ export function buildDialogueWorkspaceDir(sessionId: string, nowMs: number): str
   );
 }
 
-/** Create and return the app-managed dialogue cwd. */
-export function ensureDialogueWorkspaceDir(sessionId: string, nowMs: number): string {
+export function ensureDialogueWorkspaceDir(sessionId: string, nowMs: number,
+  onLeafCreated?: (dir: string, identity: fs.BigIntStats) => void): string {
   const { directory, isCustomized } = readDialogueWorkspaceSettings();
   const dayDir = path.join(directory, dialogueWorkspaceDayKey(nowMs));
   const dir = path.join(dayDir, sessionId);
-  if (!isCustomized) {
+  if (!isCustomized && !onLeafCreated) {
     fs.mkdirSync(dir, { recursive: true });
     return dir;
   }
-  // Custom roots are created by the picker. Never recreate a missing root or its
-  // ancestors: an unmounted volume may leave a writable local mount point behind.
-  // Non-recursive creation also fails if the root disappears between these steps.
   for (const child of [dayDir, dir]) {
     try {
-      fs.mkdirSync(child);
+      fs.mkdirSync(child, { recursive: child === dayDir && !isCustomized });
+      if (child === dir && onLeafCreated) onLeafCreated(child, fs.lstatSync(child, { bigint: true }));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || !fs.statSync(child).isDirectory()) throw error;
     }

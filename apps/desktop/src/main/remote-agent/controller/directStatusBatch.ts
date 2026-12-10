@@ -4,7 +4,6 @@ type Batch = Extract<RemoteAgentRequest, { op: 'direct-status-batch' }>;
 type Source = { read(): boolean; current(): boolean; generation(): string | undefined };
 type Status = Batch['statuses'][number];
 
-/** One heartbeat and one in-flight report per share and permission generation. */
 export function createDirectStatusBatcher(send: (owner: string, batch: Batch, beforeDispatch: () => void) => Promise<unknown>) {
   type Group = {
     sources: Map<string, Source>;

@@ -1,13 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 
 export interface LogUploadSettingsState {
-  /** 本构建是否配置了上报目标。false = 功能整体关闭。 */
   targetConfigured: boolean;
   privacyConsentAccepted: boolean;
   crashAutoUploadEnabled: boolean;
-  /** 用户是否显式设置过开关;false = 跟随当前版本默认值(默认关闭)。 */
   crashAutoUploadCustomized: boolean;
-  /** 手动上传是否可用，结论由主进程给出。 */
   manualUploadAvailable: boolean;
   manualUploadConsentRequired: boolean;
   loading: boolean;
@@ -35,13 +32,6 @@ function normalize(payload: LogUploadSettingsPayload): LogUploadSettingsState {
   };
 }
 
-/**
- * 客户端日志上报设置的 renderer 视图态。
- *
- * 真相在 main(`<userData>/log-upload-settings.json` + analytics 那份同意事实);
- * 这里只读快照 + 订阅广播,保证多窗口同时开着设置页时不会各说各话。
- * 初始态一律 fail closed(全 false):IPC 还没回来时不该显示成「可用 / 已开启」。
- */
 export function useLogUploadSettings(): {
   state: LogUploadSettingsState;
   setCrashAutoUpload: (enabled: boolean) => Promise<void>;
@@ -52,8 +42,6 @@ export function useLogUploadSettings(): {
 
   useEffect(() => {
     let cancelled = false;
-    // IPC 往返期间用户可能已经拨了开关,而广播先一步到达。那条广播比初始快照新,
-    // 不能被这里的旧结果覆盖(同 useAnalyticsSettings 的处理)。
     let sawBroadcast = false;
     void window.electronAPI
       .getLogUploadSettings()

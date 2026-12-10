@@ -35,8 +35,6 @@ export function useSshCodexProviders(hostId?: string | null) {
     const initialRefresh = refresh();
     const initialRequest = sequence.current;
     let disposed = false;
-    // The push subscription does not replay the current connection state.
-    // The first ready may finish a connection already in progress on mount.
     let wasReady: boolean | null = null;
     const stop = window.electronAPI.remoteSsh.onStatusChanged((snapshot) => {
       if (snapshot.config.id !== hostId) return;
@@ -50,8 +48,6 @@ export function useSshCodexProviders(hostId?: string | null) {
       }
       else {
         wasReady = false;
-        // A transport failure can publish status before its typed IPC
-        // rejection arrives. Invalidate models and keep that rejection usable.
         ++disconnectRevision.current;
         setState(previous => previous.key === key && previous.status === 'error'
           ? previous : { key, providers: EMPTY, status: 'error' });

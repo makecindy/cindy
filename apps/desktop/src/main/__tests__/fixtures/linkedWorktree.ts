@@ -1,7 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-/** Standard linked-worktree files for filesystem unit tests; no Git subprocess. */
 export async function createLinkedWorktreeMetadata(worktree: string): Promise<string> {
   const root = await fs.realpath(worktree);
   const gitDir = path.join(path.dirname(path.dirname(root)), '.git', 'worktrees', path.basename(root));

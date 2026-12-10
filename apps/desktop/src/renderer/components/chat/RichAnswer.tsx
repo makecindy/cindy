@@ -16,15 +16,19 @@ import {
   X,
   Maximize2,
   ExternalLink,
+  CornerDownLeft,
 } from 'lucide-react';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
   Fragment,
   cloneElement,
+  createContext,
   createElement,
   isValidElement,
   type ReactElement,
   useMemo,
+  useContext,
+  useId,
   useRef,
   useState,
   useEffect,
@@ -93,19 +97,12 @@ import { Slider } from '@/components/ui/slider';
 import { useSessionQuickSend } from './SessionQuickSendContext';
 import './rich-answer.css';
 
-/**
- * A component image whose cindy-media address is a placeholder or truncated: it renders
- * the invalid-image status instead of an image (and stays out of the task gallery).
- * Both media namespaces are served by the Desktop protocol; reloading such a
- * reference cannot recover the existing image.
- */
 export function isInvalidRichImageSource(source: string): boolean {
   return /^cindy-media:/i.test(source)
     && !/^cindy-media:\/\/blobs\/[a-f0-9]{64}\.[a-zA-Z0-9]+$/.test(source)
     && !/^cindy-media:\/\/client-wallpaper\/[a-f0-9]{64}\.(webp|mp4)$/.test(source);
 }
 
-/** Answer colors are Cindy theme tokens, so they follow the mode without re-rendering. */
 const palette: RichPalette = {
   primary: 'var(--text-primary)',
   secondary: 'var(--text-secondary)',
@@ -144,8 +141,6 @@ const memory = new RichInteractionMemory({
 const submissions = new RichSubmissionController(memory);
 const calls = new RichCallController(memory);
 
-/** Plugin call button: runs only on click, through the session's permissions. Read-only
- * surfaces have no caller, so the button stays visible but disabled, like send. */
 function RichCallAction({ node, request, issue, stateKey, receiptKey, ready }: {
   node: RichNode; request?: RichCallRequest; issue?: RichCallIssue; stateKey: string; receiptKey: string; ready: boolean;
 }) {
@@ -157,7 +152,7 @@ function RichCallAction({ node, request, issue, stateKey, receiptKey, ready }: {
   const spent = once && state.status === 'done';
   const disabled = !ready || !caller || !request || busy || spent;
   return <div className="rich-answer-layout rich-answer-stack rich-answer-send">
-    <Button type="button" variant="secondary" loading={busy} disabled={disabled}
+    <Button type="button" variant="secondary" className="rich-answer-button" loading={busy} disabled={disabled}
       onClick={() => {
         if (disabled || !request || !caller) return;
         void calls.call(receiptKey, { stateKey, result, once }, request, caller);
@@ -182,8 +177,6 @@ const STEP_ICONS: Record<RichStepStatus, ReactNode> = {
 
 const SHOWN_LAYOUT_KINDS = new Set(['stack', 'row', 'grid', 'group', 'tabs']);
 
-/** The width an answer actually has, kept current as the window, split view or dialog
- * changes size; answers read it as `$width`. */
 function useAnswerWidth(): [number | undefined, (element: HTMLDivElement | null) => void] {
   const [width, setWidth] = useState<number>();
   const [element, setElement] = useState<HTMLDivElement | null>(null);
@@ -214,12 +207,9 @@ function useAnswerWidth(): [number | undefined, (element: HTMLDivElement | null)
   return [width, setElement];
 }
 
-/** A part the answer marks `expand:true` can open over the window. Like every modal it
- * closes with its close button or Esc, not a click outside (DESIGN.md §4 Dialog & Modal). */
 function RichExpandable({ label, body, children }: { label: string; body: (width?: number) => ReactNode; children: ReactNode }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  // The enlarged copy lays itself out for the dialog's width, not the message column's.
   const [width, measure] = useAnswerWidth();
   return (
     <div className="rich-answer-expandable">
@@ -253,9 +243,7 @@ function RichExpandable({ label, body, children }: { label: string; body: (width
   );
 }
 
-/** Long messages (annotation coordinates, pasted lists) fold to four lines; the full
- * text stays one click away, so the user still sees exactly what will be sent. */
-function RichSendPreview({ text }: { text: string }) {
+function RichSendPreview({ text, id }: { text: string; id?: string }) {
   const { t } = useTranslation();
   const ref = useRef<HTMLParagraphElement>(null);
   const [open, setOpen] = useState(false);
@@ -286,12 +274,21 @@ function RichSendPreview({ text }: { text: string }) {
     };
   }, [text, open]);
   return <div className="rich-answer-send-preview">
-    <p ref={ref} className="rich-answer-caption" data-folded={open ? undefined : ''}>{text}</p>
+    <p id={id} ref={ref} className="rich-answer-caption" data-folded={open ? undefined : ''}>{text}</p>
     {(foldable || open) && <button type="button" className="rich-answer-more" aria-expanded={open}
       onClick={() => setOpen(value => !value)}>
       {open ? t('richAnswer.showLess') : t('richAnswer.showMore')}
     </button>}
   </div>;
+}
+
+const SendChoiceGroup = createContext(false);
+
+function ChoiceLabel({ text }: { text: string }) {
+  const words = text.split(/(?<=[a-z0-9])(?=[A-Z])/);
+  return <span className="rich-answer-choice-label">{words.map((word, index) => (
+    <Fragment key={index}>{index > 0 && <wbr />}{word}</Fragment>
+  ))}</span>;
 }
 
 function RichSendAction({ node, text, issue, receiptKey, ready, style }: {
@@ -300,21 +297,31 @@ function RichSendAction({ node, text, issue, receiptKey, ready, style }: {
 }) {
   const { t } = useTranslation();
   const sender = useSessionQuickSend();
+  const choice = useContext(SendChoiceGroup);
+  const previewId = useId();
   const status = useSyncExternalStore(submissions.subscribe, () => submissions.status(receiptKey, text));
   const disabled = !ready || !sender || !text || status === 'sending' || status === 'sent';
-  return <div className="rich-answer-layout rich-answer-stack rich-answer-send" style={style}>
-    {text && <RichSendPreview text={text} />}
-    <Button type="button" variant="secondary" disabled={disabled}
-      onClick={() => { if (!disabled) void submissions.submit(receiptKey, text, value => sender.send(value, { literalText: true, independent: true })); }}>
-      {status === 'sending' ? t('richAnswer.sending') : status === 'sent' ? t('richAnswer.sent') : richString(node, 'label', richString(node, 'text')) || t('richAnswer.send')}
-    </Button>
+  const preview = text && <RichSendPreview text={text} id={previewId} />;
+  const label = richString(node, 'label', richString(node, 'text')) || t('richAnswer.send');
+  const feedback = status === 'sending' ? t('richAnswer.sending') : status === 'sent' ? t('richAnswer.sent') : '';
+  const messages = <>
     {ready && sender && issue && <p className="rich-answer-caption" role="status">
       {t(`richAnswer.${issue}`, { limit: RICH_EXPRESSION_ARGUMENT_LIMIT })}
     </p>}
     {status === 'failed' && <p className="rich-answer-caption" role="alert">{t('richAnswer.sendFailed')}</p>}
+  </>;
+  return <div className="rich-answer-layout rich-answer-stack rich-answer-send" data-choice={choice || undefined} style={style}>
+    {!choice && preview}
+    <Button type="button" variant="secondary" className="rich-answer-button" disabled={disabled} aria-busy={status === 'sending' || undefined}
+      aria-describedby={choice && text ? previewId : undefined}
+      onClick={() => { if (!disabled) void submissions.submit(receiptKey, text, value => sender.send(value, { literalText: true, independent: true })); }}>
+      {choice ? <ChoiceLabel text={label} /> : feedback || label}
+      {choice && (status === 'sent' ? <Check size={14} aria-hidden="true" /> : <CornerDownLeft size={14} aria-hidden="true" />)}
+      {choice && feedback && <span className="sr-only">{feedback}</span>}
+    </Button>
+    {choice ? <div className="rich-answer-choice-details">{preview}{messages}</div> : messages}
   </div>;
 }
-/** Component identities and user input survive content patches; no generated HTML executes. */
 export function RichAnswer({
   source,
   complete,
@@ -327,7 +334,6 @@ export function RichAnswer({
   complete: boolean;
   stateKey: string;
   renderMedia?: (node: RichNode) => ReactNode;
-  /** Resolves an answer image source the same way Markdown images are resolved. */
   resolveImage?: RichImageResolver;
   renderMarkdown: (source: string, id: string) => ReactNode;
 }) {
@@ -375,14 +381,12 @@ function RichAnswerDocument({
   const [answerWidth, measureAnswer] = useAnswerWidth();
   const rootValues = richResolvedValues(doc, richWithWidth(edited, answerWidth));
   const change = (key: string, v: RichData) => memory.set(stateKey, { [key]: v });
-  // Layout props may depend on $width; a node the answer hides at this width is left out.
   const nodeAt = (id: string, values: RichValues): RichNode | undefined => {
     const found = doc.nodes.get(id);
     return found && richLaidOut(found, values);
   };
   const awaited = richAwaitedResults(doc, rootValues);
   const apply = (node: RichNode, values: RichValues) => memory.set(stateKey, richAction(node, values));
-  // `values` carries a repeat item's scope; `path` keeps per-item click receipts apart.
   const render = (id: string, values: RichValues = rootValues, path = ''): ReactNode => {
     const node = nodeAt(id, values);
     if (!node || richHidden(node)) return null;
@@ -396,7 +400,6 @@ function RichAnswerDocument({
     const media = ['image', 'video', 'audio'].includes(node.kind);
     const box = { ...visual };
     if (media) for (const key of ['height', 'minHeight', 'maxHeight']) delete box[key];
-    // The same answer is read on phones: fixed widths never exceed the available width.
     if (typeof box.width === 'number' && box.maxWidth === undefined) box.maxWidth = '100%';
     if (typeof box.minWidth === 'number') box.minWidth = `min(${box.minWidth}px, 100%)`;
     const variables: Record<string, string | number> = {};
@@ -422,7 +425,6 @@ function RichAnswerDocument({
   const renderContent = (id: string, values: RichValues, path: string): ReactNode => {
     const found = nodeAt(id, values);
     if (!found || richHidden(found)) return null;
-    // Hidden children give up their column, tab and width ratio.
     const node = SHOWN_LAYOUT_KINDS.has(found.kind) ? richShownLayout(found, (child) => {
       const shown = nodeAt(child, values);
       return !!shown && richHidden(shown);
@@ -443,7 +445,6 @@ function RichAnswerDocument({
         {richString(node, 'caption') && <p className="rich-answer-caption">{richString(node, 'caption')}</p>}
       </div>;
     }
-    // Parts showing a plugin result appear once the user has run its call.
     if (richReadsAwaited(node, awaited)) return null;
     if (richCalculationUnavailable(node, values))
       return (
@@ -455,7 +456,6 @@ function RichAnswerDocument({
       label = richString(node, 'label');
     const children = node.children.map((child) => <Fragment key={child}>{render(child, values, path)}</Fragment>);
     if (['image', 'video', 'audio'].includes(node.kind) && renderMedia) {
-      // A source read from data (e.g. a plugin's processed image) renders once it resolves.
       const dynamic = node.props.src !== null && typeof node.props.src === 'object';
       const src = dynamic ? richMediaSource(node, values) : null;
       if (dynamic && !src) return null;
@@ -487,11 +487,9 @@ function RichAnswerDocument({
             role="img"
             aria-label={label || richString(node, 'alt')}
             viewBox={vector.viewBox}
-            // Unpainted shapes take the host text color instead of SVG's default black.
             style={{ width: '100%', height: 'auto', display: 'block', fill: 'currentColor' }}
           >
             {vector.shapes.map(({ type, props: { fill, stroke, ...props }, text }, index) =>
-              // Theme tokens only resolve as CSS, not as SVG presentation attributes.
               createElement(type, { ...props, style: { fill, stroke }, key: index }, text),
             )}
           </svg>
@@ -527,10 +525,15 @@ function RichAnswerDocument({
       case 'stack':
       case 'row':
       case 'grid':
-      case 'group':
+      case 'group': {
+        const choices = (node.kind === 'row' || node.kind === 'grid') && node.children.length > 1 && node.children.every(child => {
+          const item = nodeAt(child, values);
+          return item?.kind === 'button' && 'send' in item.props && !('open' in item.props || 'call' in item.props);
+        });
         return (
           <div
             data-rich-node={id}
+            data-choice-layout={choices ? (node.props.weights || node.props.layout === 'aside' ? 'fixed' : 'flow') : undefined}
             className={`rich-answer-layout rich-answer-${node.kind}${Array.isArray(node.props.weights) ? ' rich-answer-grid' : ''}${richString(node, 'layout') === 'aside' ? ' rich-answer-aside' : ''}`}
             style={
               {
@@ -545,9 +548,10 @@ function RichAnswerDocument({
               } as CSSProperties
             }
           >
-            {children}
+            <SendChoiceGroup.Provider value={choices}>{children}</SendChoiceGroup.Provider>
           </div>
         );
+      }
       case 'stat':
         return (
           <div className="rich-answer-stat">
@@ -625,7 +629,6 @@ function RichAnswerDocument({
               value={String(values[bind] ?? '')}
               onChange={(event) => change(bind, event.target.value)}
             >
-              {/* An "" option (e.g. "All" for a filter) is a real choice, so no placeholder then. */}
               {!richOptions(node).some((option) => option.value === '') && (
                 <option value="" disabled>
                   {richString(node, 'placeholder', label)}
@@ -643,9 +646,9 @@ function RichAnswerDocument({
         if (Object.prototype.hasOwnProperty.call(node.props, 'open')) {
           const url = richOpenTarget(node, values);
           return (
-            <Button type="button" variant="secondary" tone="quiet" disabled={!url} title={url}
+            <Button type="button" variant="secondary" tone="quiet" className="rich-answer-button" disabled={!url} title={url}
               onClick={() => { if (url) void window.electronAPI.openExternal(url); }}>
-              {label || richString(node, 'text')}
+              <span className="rich-answer-button-label">{label || richString(node, 'text')}</span>
               <ExternalLink size={14} aria-hidden="true" />
             </Button>
           );
@@ -655,7 +658,7 @@ function RichAnswerDocument({
         if (Object.prototype.hasOwnProperty.call(node.props, 'send'))
           return <RichSendAction node={node} {...richSendPreview(node, values)} receiptKey={`${stateKey}:sent:${id}${path}`} ready={complete && !doc.issues} />;
         return (
-          <Button type="button" variant="secondary" tone="quiet" onClick={() => apply(node, values)}>
+          <Button type="button" variant="secondary" tone="quiet" className="rich-answer-button" onClick={() => apply(node, values)}>
             {label || richString(node, 'text')}
           </Button>
         );
@@ -674,7 +677,7 @@ function RichAnswerDocument({
           >
             {children}
             {label && (
-              <Button type="submit" variant="secondary">
+              <Button type="submit" variant="secondary" className="rich-answer-button">
                 {label}
               </Button>
             )}
@@ -707,6 +710,7 @@ function RichAnswerDocument({
                   aria-selected={selected === child}
                   variant="secondary"
                   tone="quiet"
+                  className="rich-answer-button"
                   onClick={() => change(bind, child)}
                 >
                   {richString(doc.nodes.get(child)!, 'label', child)}
@@ -770,10 +774,8 @@ function RichAnswerDocument({
         const rows = richTableRows(node, values);
         const editable = typeof node.props.bind === 'string';
         const computed = new Set(columns.filter((column) => column.value !== undefined).map((column) => column.key));
-        // Numbers align right only where they are read; an input fills its cell, so its header starts left.
         const numeric = new Set(columns.filter((column) => !(editable && column.input) &&
           rows.length > 0 && rows.every((row) => typeof cellOf(row, column.key) === 'number' || cellOf(row, column.key) === undefined)).map((column) => column.key));
-        // Edits keep the rows the user typed; calculated columns are always recomputed.
         const raw = () => rows.map((row) => Object.fromEntries(Object.entries(row as Record<string, RichData>).filter(([key]) => !computed.has(key))));
         const setCell = (index: number, key: string, v: RichData) =>
           change(bind, raw().map((row, i) => (i === index ? { ...row, [key]: v } : row)));
@@ -827,10 +829,10 @@ function RichAnswerDocument({
               </tbody>
             </table>
             {editable && rows.length < 200 && (
-              <Button type="button" variant="secondary" tone="quiet" className="rich-answer-table-add"
+              <Button type="button" variant="secondary" tone="quiet" className="rich-answer-button rich-answer-table-add"
                 onClick={() => change(bind, [...raw(), {}])}>
                 <Plus size={14} aria-hidden="true" />
-                {richString(node, 'addLabel') || t('richAnswer.addRow')}
+                <span className="rich-answer-button-label">{richString(node, 'addLabel') || t('richAnswer.addRow')}</span>
               </Button>
             )}
           </div>
@@ -1007,7 +1009,6 @@ function cellOf(row: RichData, key: string): RichData | undefined {
   return row && typeof row === 'object' && !Array.isArray(row) && Object.prototype.hasOwnProperty.call(row, key)
     ? (row as Record<string, RichData>)[key] : undefined;
 }
-/** Controls show scalars as typed; lists and objects are data, not field text. */
 function richDisplayValue(v: RichData | undefined): string {
   return typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' ? String(v) : '';
 }

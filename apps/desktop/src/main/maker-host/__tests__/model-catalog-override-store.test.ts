@@ -1,9 +1,3 @@
-/**
- * model-catalog-override-store.test.ts —— 本地目录 override 存储:
- * owner 切换换文件不泄漏、坏条目隔离整文件不失效、手改文件 mtime 生效、
- * malformed/超限文件保留供用户修复。
- * userData 经 mock 的 ownerScopedUserDataPath 指向测试专属临时目录,读写走真文件。
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -43,8 +37,6 @@ function writeOwnerFile(value: unknown): string {
 }
 
 describe('model-catalog-override-store', () => {
-  // #11023, unit with isolated filesystem: the launch override must survive a
-  // cold owner read and an unrelated settings write, unlike temporary models.json.
   it('retains an explicit Pi store capability when another setting is saved', async () => {
     owner.current = 'owner-pi-store';
     const key = 'custom-connection:gemini-4-hydrogen';
@@ -133,8 +125,6 @@ describe('model-catalog-override-store', () => {
   });
 });
 
-// Unit: the new public writer must preserve sparse user data and false, unlike the former read-only store.
-// Minimal inputs: one model, a malformed sibling, a refresh failure, and a changed account.
 describe('image input edits', () => {
   const target = { providerId: 'relay', agent: 'pi' as const, modelId: 'model' };
   const refresh = async () => {};
@@ -194,9 +184,6 @@ describe('image input edits', () => {
   });
 });
 
-// Unit, new-computer setup (docs/product-rules/new-device-setup-migration.md): this store's own merge
-// rule used to keep only `patches`, so a migrated section reported success but was never written.
-// Minimal input: one addition from the other computer, one patch already changed here.
 describe('new-computer setup', () => {
   it('writes a section this computer has not changed and keeps the ones it has', async () => {
     owner.current = 'setup-migration';

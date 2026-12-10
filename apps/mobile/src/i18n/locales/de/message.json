@@ -387,6 +387,7 @@
     "networkRecoveryAutoContinue": "Wird automatisch fortgesetzt, sobald das Netzwerk zurück ist",
     "networkRecoveryRemoteDeviceAutoContinue": "Wird automatisch fortgesetzt, sobald das Gerät wieder verbunden ist",
     "noRetryContent": "Es gibt keinen Inhalt zum erneuten Senden. Setze den Fehler zurück und gib deine Eingabe erneut ein.",
+    "piRestoreTimeoutQueued": "Pi konnte die Aufgabe nicht rechtzeitig fortsetzen. Deine Nachricht wurde noch nicht gesendet und steht weiterhin in der Warteschlange.",
     "piImageInputUnsupported": "Bildeingaben sind für das aktuelle Pi-Modell nicht aktiviert. Wechsle zu einem Modell, das Bilder unterstützt. Aktiviere bei einem benutzerdefinierten Modell „Unterstützt Bildeingaben“ in den Anbietereinstellungen und starte dann eine neue Pi-Aufgabe.",
     "codexResumeNotReady": "Codex kann diese Aufgabe gerade nicht fortsetzen. Versuch es in Kürze erneut.",
     "credentialSwitchWait": "Wartet auf den Abschluss einer anderen Codex-Aufgabe; wird danach automatisch gesendet",
@@ -600,7 +601,19 @@
   "learning": {
     "memory": "Gemerkt: {{title}}",
     "skillCreated": "Skill erstellt: {{title}}",
-    "skillUpdated": "Skill aktualisiert: {{title}}"
+    "skillUpdated": "Skill aktualisiert: {{title}}",
+    "memoryReads_one": "{{count}} Erinnerung gelesen",
+    "memoryReads_other": "{{count}} Erinnerungen gelesen",
+    "memoryScopeUser": "Über dich",
+    "memoryScopeProject": "Projekt",
+    "memoryHostUnsupported": "Cindy auf diesem Computer unterstützt das Anzeigen gespeicherter Erinnerungen aus der Ferne noch nicht. Aktualisiere Cindy dort, um sie hier anzuzeigen und zu bearbeiten.",
+    "memoryDeleteTitle": "Diese Erinnerung löschen?",
+    "memoryDeleteConfirm": "Cindy wird „{{title}}“ nicht mehr berücksichtigen.",
+    "memoryTitleLabel": "Titel",
+    "memoryBodyLabel": "Inhalt",
+    "memoryTypeFeedback": "Deine Vorlieben",
+    "memoryTypeProject": "Projekte",
+    "memoryTypeReference": "Referenzen"
   },
   "richAnswer": {
     "send": "Nachricht senden",
@@ -806,6 +819,13 @@
     "untitled": "Unbenannte Aufgabe",
     "startedOne": "Gestartet",
     "handedToOne": "Übergeben an",
+    "orcaHandedTo": "Übergeben an",
+    "orcaSeparator": ", ",
+    "orcaAnd": " und ",
+    "orcaUnnamed_one": "{{count}} unbenannten Worker",
+    "orcaUnnamed_other": "{{count}} unbenannte Worker",
+    "orcaMore": "insgesamt {{count}} Worker",
+    "orcaCollapse": "Weniger anzeigen",
     "status": {
       "running": "Läuft",
       "needsAction": "Wartet auf dich",

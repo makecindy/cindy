@@ -1,13 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：withQuietRunArchive（index.desktop.ts 包在 runner 外面）。归档的目标任务被
- *   某一轮自动化恢复后，这一轮被前置检查跳过或静默完成时重新归档；每轮新建任务的自动化，安静的一轮
- *   归档这次新建的任务（2026-11-18）；提醒、失败、顺延、中止与续跑不动。
- * - 规则依据：archive-pauses-automations.md「安静的一轮不唤回已归档任务」（2026-11-17 用户决定）。
- * - 现有覆盖缺口：此前恢复后一律保持激活，每小时跳过的巡检也会把已归档任务翻回收件箱。
- * - 最小失败输入：目标已归档、前置检查返回 skipped 的一轮。
- * - tier：unit（fake runner，无调度器与数据库；用户活动与运行中判定在 desktop 写入口内重查）。
- */
 import { expect, it, vi } from 'vitest';
 import { ScheduleQueueInterruptedError, type FireContext, type FireResult, type Schedule } from '@cindy/maker-scheduler';
 
@@ -47,12 +37,12 @@ it('returns an archived target to archived only after a skipped or silenced roun
   expect(silenced.archiveIfUntouched).toHaveBeenCalledWith('task', 1000, null);
 
   for (const [status, result, quiet, runCtx] of [
-    ['archived', { sessionId: 'task' }, false, ctx()], // notified the user
-    ['active', { sessionId: '', skipped: true }, false, ctx()], // was never archived
+    ['archived', { sessionId: 'task' }, false, ctx()],
+    ['active', { sessionId: '', skipped: true }, false, ctx()],
     ['archived', { sessionId: '', deferred: true, deferRetryMs: 1 }, true, ctx()],
     ['archived', { sessionId: 'task' }, true, ctx({ resumeSessionId: 'task' })],
     ['archived', { sessionId: 'task' }, true, ctx({ signal: AbortSignal.abort() })],
-    [null, { sessionId: '', skipped: true }, false, ctx()], // status unreadable
+    [null, { sessionId: '', skipped: true }, false, ctx()],
   ] as const) {
     const s = setup(status, result as FireResult, quiet);
     await s.wrapped.fire(schedule, runCtx);
@@ -86,7 +76,6 @@ it('keeps the round result when re-archiving fails, and lets runner failures pro
   expect(quietArchive).toHaveBeenCalledWith('task', 1000, 500);
 });
 
-// Bug 2026-11-18: each silent round of a per-round automation left an open task in the inbox.
 it('archives the task a quiet round of an unbound automation created, but keeps notified rounds', async () => {
   const unbound = { id: 's2' } as unknown as Schedule;
   const silent = setup(null, { sessionId: 'run-task' }, true);
@@ -102,8 +91,6 @@ it('archives the task a quiet round of an unbound automation created, but keeps 
   for (const s of [notified, persistent, noTask]) expect(s.archiveIfUntouched).not.toHaveBeenCalled();
 });
 
-// Bug 2026-12-04: an unbound per-round run deferred or aborted before dispatch left a
-// zero-message orphan session active in Task Inbox Pending.
 it('discards an unused per-round session when deferred or aborted, but preserves bound, persistent and usage-limit-wait sessions', async () => {
   const unbound = { id: 's2' } as unknown as Schedule;
   const deferred = setup(null, { sessionId: 'orphan-1', deferred: true, deferRetryMs: 90_000, deferReason: 'queue-wait-timeout' });
@@ -135,7 +122,6 @@ it('discards an unused per-round session when deferred or aborted, but preserves
   expect(onSessionBound).toHaveBeenCalledWith('orphan-3');
   expect(deleteUnusedOnAbortThrow).toHaveBeenCalledWith('orphan-3', 1000);
 
-  // ScheduleQueueInterruptedError (dropped before dispatch without signal abort) also discards the orphan.
   const deleteUnusedOnQueueInterrupt = vi.fn(async () => {});
   const queueInterrupted = withQuietRunArchive({
     fire: async (_schedule, runCtx) => {
@@ -152,13 +138,11 @@ it('discards an unused per-round session when deferred or aborted, but preserves
   await expect(queueInterrupted.fire(unbound, ctx())).rejects.toBeInstanceOf(ScheduleQueueInterruptedError);
   expect(deleteUnusedOnQueueInterrupt).toHaveBeenCalledWith('orphan-interrupted', 1000);
 
-  // Cleanup failures stay non-fatal and preserve the original deferred result.
   const warnDeferred = setup(null, { sessionId: 'orphan-4', deferred: true, deferRetryMs: 1 });
   warnDeferred.deleteUnusedIfUntouched.mockRejectedValueOnce(new Error('db busy'));
   expect(await warnDeferred.wrapped.fire(unbound, ctx())).toMatchObject({ sessionId: 'orphan-4', deferred: true });
   expect(warnDeferred.warn).toHaveBeenCalledOnce();
 
-  // Never touch usage-limit-wait (earlier waiting run), profile-held (shared DB held), bound, persistent or resumed tasks.
   for (const [sched, result, runCtx] of [
     [unbound, { sessionId: 'earlier-quota-session', deferred: true, deferRetryMs: 90_000, deferReason: 'usage-limit-wait' }, ctx()],
     [unbound, { sessionId: 'held-session', deferred: true, deferRetryMs: 60_000, deferReason: 'profile-held' }, ctx()],

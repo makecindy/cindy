@@ -16,8 +16,6 @@ function setup(outcome: InvokeResultPayload | Error) {
 }
 
 describe('remote session archive status', () => {
-  // #6399, unit: invocation admission precedes transport queue/connection waits.
-  // Exercise its actual preSend callback, preserving earlier receipts on rejection.
   it.each(['active', 'archived', 'deleted'] as const)('rechecks %s action at the final transport send', async status => {
     let current = true;
     const check = () => { if (!current) throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED'); };
@@ -31,7 +29,7 @@ describe('remote session archive status', () => {
       captureAccess: () => () => {},
       invoke: async (_device, channel, args, options) => {
         if (channel === 'local-db:sessions:get') return { ok: true, result: { id: args[0] } };
-        if (args[0] === 's2') current = false; // connection wait completed after input replacement
+        if (args[0] === 's2') current = false;
         options?.preSend?.();
         send(args[0]);
         return { ok: true, result: { id: args[0], status, title: 'private title' } };
@@ -45,8 +43,6 @@ describe('remote session archive status', () => {
     expect(send.mock.calls).toEqual([['s1']]);
   });
 
-  // #6399, unit: account-only guards missed input replacement between remote
-  // batch items. Preserve the first receipt while refusing later invocations.
   it('stops a batch when input authorization expires after the first receipt', async () => {
     let current = true;
     const decision = await admitTaskAction(
@@ -66,8 +62,6 @@ describe('remote session archive status', () => {
     expect(s.invoke).toHaveBeenCalledOnce();
   });
 
-  // Unit: the remote delete tool must distinguish a promoted task while older
-  // hosts, which omit the flag, keep receiving the original deletion payload.
   it.each([true, undefined])('deletes the inspected remote task (promotion=%s)', async promoted => {
     const s = setup({ ok: true, result: { id: 's1', status: 'deleted' } });
     s.invoke.mockResolvedValueOnce({ ok: true, result: { id: 's1', sideChatPromoted: promoted } });
@@ -182,8 +176,6 @@ describe('remote session archive status', () => {
   });
 });
 
-// Agent snooze_sessions on another computer (2026-11-22): the same patch-meta call the
-// inbox makes there, accepted only when the returned row carries the requested wake time.
 describe('remote task snooze', () => {
   const until = '2026-12-01T01:00:00.000Z';
   it('patches only snoozedUntil and treats a mismatched receipt as unknown', async () => {
@@ -204,8 +196,6 @@ describe('remote task snooze', () => {
   });
 });
 
-// #12464, unit: an older remote host replaces the timestamp on every write.
-// Retrying a batch must skip its existing pin and stop on an unconfirmed write.
 it('preserves a remote pin and reports a missing mutation receipt', async () => {
   const pinnedAt = '2026-11-24T00:00:00.000Z';
   const invoke = vi.fn(async (_device: string, _channel: string, args: unknown[]) => ({
@@ -223,9 +213,6 @@ it('preserves a remote pin and reports a missing mutation receipt', async () => 
   ]);
 });
 
-// Unit: the Agent uses the same exact receipt as the desktop/mobile flows.
-// Its prior GET only picks the side-chat intent; a missing or foreign receipt
-// cannot confirm the delete after the tunnel acknowledges an in-flight error.
 it.each(['exact', 'foreign', 'owner changed'] as const)('handles an uncertain delete with %s evidence', async outcome => {
   let current = true;
   const invoke = vi.fn(async (_device: string, channel: string, _args: unknown[]) => {
@@ -249,7 +236,6 @@ it.each(['exact', 'foreign', 'owner changed'] as const)('handles an uncertain de
   ]);
 });
 
-// #13953: retain a definite pre-transaction refusal after the shared check.
 it.each(['', '[PRECONDITION_FAILED] '])('reports a pending follow-up close as a definite refusal (%j)', async prefix => {
   const reason = 'Finish closing the follow-up before deleting it.';
   const s = setup({ ok: false, error: { code: 'IPC_ERROR', message: prefix + reason } });

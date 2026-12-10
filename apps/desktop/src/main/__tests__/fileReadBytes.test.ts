@@ -1,8 +1,3 @@
-/** fileReadBytes.test — core of the privileged read-file-bytes IPC.
- *  The trusted-sender gate lives in the handler and is covered by
- *  trustedAppRenderer.test; here we exercise every validation / policy /
- *  symlink / size-cap / sanitized-error path of the injectable core. */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -13,15 +8,10 @@ import {
   type ReadFileBytesDeps,
 } from '../fileReadBytes';
 
-/** dev/ino/size are bigint, matching the `{ bigint: true }` stats production
- *  injects — a 0 inode means "identity unavailable" and must fail closed. */
 function statStub(size: number, isFile = true, ino = 1, dev = 1): FileIdentityStat {
   return { size: BigInt(size), isFile: () => isFile, ino: BigInt(ino), dev: BigInt(dev) };
 }
 
-/** Fake FileHandle whose fstat size can differ from the readable bytes, so we
- *  can prove the read is bounded to the fstat'd size (regular-file TOCTOU).
- *  ino/dev model the opened descriptor's identity for the swap-revalidation. */
 function fakeHandle(opts: {
   statSize: number;
   isFile?: boolean;
@@ -46,7 +36,6 @@ function deps(over: Partial<ReadFileBytesDeps> = {}): ReadFileBytesDeps {
   return {
     isPathAllowed: () => true,
     realpath: async (p) => p,
-    // expected identity ino/dev=1 matches fakeHandle's default fstat identity
     stat: async () => statStub(4, true, 1, 1),
     open: async () => fakeHandle({ statSize: 4, data: Buffer.from([1, 2, 3, 4]) }),
     ...over,
@@ -97,7 +86,6 @@ describe('readFileBytesForPreview', () => {
 
   it('rejects a symlink whose realpath escapes into a blocked dir (PERMISSION_DENIED, no open)', async () => {
     const open = vi.fn(async () => fakeHandle({ statSize: 4 }));
-    // lexical /tmp/leak.pdf passes, but it resolves into /etc → must be denied.
     const code = await codeOf(
       readFileBytesForPreview(
         { filePath: '/tmp/leak.pdf' },
@@ -113,8 +101,6 @@ describe('readFileBytesForPreview', () => {
   });
 
   it('rejects when the opened descriptor identity differs from the realpath (ancestor symlink swap)', async () => {
-    // expected realpath identity ino=1; the opened fd resolves to ino=999 → an
-    // ancestor component was swapped to point elsewhere between realpath & open.
     expect(
       await codeOf(
         readFileBytesForPreview(
@@ -129,9 +115,6 @@ describe('readFileBytesForPreview', () => {
   });
 
   it('fails closed when the inode identity is unavailable (ino reported as 0)', async () => {
-    // Some Windows / network filesystems report ino 0. Both sides then read 0,
-    // so an equality check would pass and the swap guard would silently be a
-    // no-op exactly where it is needed. Must reject instead.
     expect(
       await codeOf(
         readFileBytesForPreview(
@@ -169,8 +152,6 @@ describe('readFileBytesForPreview', () => {
   });
 
   it('bounds the read to the fstat size even if the file is larger (regular-file TOCTOU)', async () => {
-    // fstat reports 4 bytes; the underlying data is 100. The read must be
-    // bounded to 4 (never buffer the extra bytes into main-process memory).
     let maxLengthRequested = 0;
     const handle = fakeHandle({
       statSize: 4,
@@ -186,7 +167,6 @@ describe('readFileBytesForPreview', () => {
   });
 
   it('handles a shrunk file (EOF before fstat size) by returning what was read', async () => {
-    // fstat says 10 but only 3 bytes are readable → return those 3.
     const res = await readFileBytesForPreview(
       { filePath: ABS },
       deps({ open: async () => fakeHandle({ statSize: 10, data: Buffer.from([9, 8, 7]) }) }),

@@ -46,7 +46,6 @@ test('CI environment always skips local maxWorkers cap even when env override is
 });
 
 test('core-count default keeps native behavior up to 8 cores and caps higher-core hosts at the benchmarked 8-worker ceiling', () => {
-  // 1~8 cores (and invalid values): no extra cap so low/mid-core hosts keep Vitest native behavior.
   for (const cores of [0, 1, 2, 3, 4, 5, 6, 7, 8, Number.NaN, -2]) {
     assert.equal(
       resolveLocalVitestMaxWorkers({ env: {}, availableParallelism: cores }),
@@ -55,7 +54,6 @@ test('core-count default keeps native behavior up to 8 cores and caps higher-cor
     );
   }
 
-  // >8 cores: align with the committed Desktop 8-worker ceiling instead of spawning 16~32+ workers.
   for (const cores of [9, 10, 12, 14, 16, 20, 24, 32, 64]) {
     assert.equal(
       resolveLocalVitestMaxWorkers({ env: {}, availableParallelism: cores }),
@@ -76,7 +74,6 @@ test('CINDY_VITEST_MAX_WORKERS allows explicit override, unlimited opt-out, and 
   assert.deepEqual(parseVitestMaxWorkersEnv('3.5'), { mode: 'default' });
   assert.deepEqual(parseVitestMaxWorkersEnv('fast'), { mode: 'default' });
 
-  // Explicit positive integer overrides default curve in both low-core and high-core hosts.
   assert.equal(
     resolveLocalVitestMaxWorkers({
       env: { [VITEST_MAX_WORKERS_ENV]: '2' },
@@ -96,7 +93,6 @@ test('CINDY_VITEST_MAX_WORKERS allows explicit override, unlimited opt-out, and 
     6,
   );
 
-  // Opt-out values return undefined (Vitest native default) without crashing.
   for (const optOut of ['0', 'auto', 'unlimited']) {
     assert.equal(
       resolveLocalVitestMaxWorkers({
@@ -111,7 +107,6 @@ test('CINDY_VITEST_MAX_WORKERS allows explicit override, unlimited opt-out, and 
     );
   }
 
-  // Invalid values safely fall back to the default cap (>8 cores → 8, <=8 cores → undefined).
   assert.equal(
     resolveLocalVitestMaxWorkers({
       env: { [VITEST_MAX_WORKERS_ENV]: 'not-a-number' },
@@ -129,7 +124,6 @@ test('CINDY_VITEST_MAX_WORKERS allows explicit override, unlimited opt-out, and 
 });
 
 test('standard Vitest pool cap env vars defer default maxWorkers to Vitest', () => {
-  // Cindy "Cap Toolchain Parallelism" injects VITEST_MAX_FORKS and VITEST_MAX_THREADS.
   assert.equal(
     resolveLocalVitestMaxWorkers({
       env: { VITEST_MAX_FORKS: '4', VITEST_MAX_THREADS: '4' },
@@ -151,7 +145,6 @@ test('standard Vitest pool cap env vars defer default maxWorkers to Vitest', () 
     }),
     undefined,
   );
-  // Invalid or empty Vitest pool cap values do not disable the 8-worker default ceiling.
   assert.equal(
     resolveLocalVitestMaxWorkers({
       env: { VITEST_MAX_FORKS: '', VITEST_MAX_THREADS: '0' },
@@ -159,7 +152,6 @@ test('standard Vitest pool cap env vars defer default maxWorkers to Vitest', () 
     }),
     DEFAULT_LOCAL_VITEST_MAX_WORKERS,
   );
-  // Explicit CINDY_VITEST_MAX_WORKERS still takes precedence over default deferral.
   assert.equal(
     resolveLocalVitestMaxWorkers({
       env: {

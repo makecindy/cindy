@@ -151,7 +151,6 @@ describe('message gallery', () => {
     })]);
     expect(lightboxImagesForPayload(unrelated, opened, 'pending', previous, false, true)).toEqual(previous);
     expect(lightboxImagesForPayload([], opened, 'pending', previous, false, true)).toEqual(previous);
-    // A different click must not inherit a previous viewer's pending gallery.
     expect(lightboxImagesForPayload(unrelated, unrelated[0].payload, 'other', previous)).toEqual(unrelated);
   });
 
@@ -171,7 +170,6 @@ describe('message gallery', () => {
       role: 'user', content: { images: files.map((file, index) => ({
         name: file.name, url: `cindy-media://blobs/formal-${index}.jpg`,
       })) }, toolUseId: null, agentMeta: null, createdAt: '2026-01-01T00:00:00.000Z' };
-    // A separate message has identical image URLs, and the server's ID differs from clientId.
     const rows = buildMobileMessageRenderItems([{ ...message, id: 'other-server-id', clientId: 'other' }, message]);
     expect(rows.some((entry) => entry.key === row.key)).toBe(true);
     const gallery = collectMobileMessageGalleryImages(rows);
@@ -196,7 +194,6 @@ describe('message gallery', () => {
     row.fileCount = edit === 'non-image files' ? 1 : 0;
     const current = collectMobileMessageGalleryImages([row]);
     expect(lightboxImagesForPayload(current, previous[0].payload, row.key, previous, true)).toEqual([]);
-    // Actual row departure still preserves the open snapshot during handoff.
     expect(lightboxImagesForPayload([], previous[0].payload, row.key, previous, false, true)).toEqual(previous);
   });
 
@@ -209,7 +206,6 @@ describe('message gallery', () => {
       attachments: [{ kind: 'image', name: 'same.jpg', uri: opened.media.url, previewable: true }],
     })]) : [];
     expect(lightboxImagesForPayload(current, opened, 'pending', previous, false, false)).toEqual([]);
-    // Even with no retained snapshot, the canceled payload must not revive itself as a single image.
     expect(lightboxImagesForPayload(current, opened, 'pending', null, false, false)).toEqual([]);
   });
 
@@ -253,7 +249,6 @@ describe('message gallery', () => {
     const clickedIndex = count - 1;
     const clicked = initial[clickedIndex].payload;
     let previous = initial;
-    // The original clicked identity remains absent across later queue updates.
     for (const version of ['replacement', 'edited-again']) {
       const current = collectMobileMessageGalleryImages([pendingItem('pending', initialThumbs.map((thumb, index) => (
         index === clickedIndex ? { ...thumb, key: `pending-slot-${index}:${version}`, uri: `file:///${version}.jpg` } : thumb
@@ -261,7 +256,6 @@ describe('message gallery', () => {
       previous = lightboxImagesForPayload(current, clicked, 'pending', previous);
       expect(previous).toEqual(current);
     }
-    // Once the row leaves, keep the latest gallery rather than resurrecting the originally clicked image.
     const unrelated = collectMobileMessageGalleryImages([pendingItem('other', initialThumbs.map((thumb) => (
       { ...thumb, key: `other:${thumb.key}` }
     )))]);
@@ -276,7 +270,6 @@ describe('message gallery', () => {
         body: `![ok](https://example.com/ok.png)\n\n![private](${outside}${title})`,
       })], '/repo');
       expect(gallery.map((image) => image.url)).toEqual(['https://example.com/ok.png']);
-      // Explicitly clicking the external text chip still opens just that image.
       const url = mobileMarkdownImageUrlForWorkdir(outside, '/repo', 'm1')!;
       const payload = buildMediaPayload({ kind: 'image', url, previewable: false }, 'private');
       if (payload.kind !== 'media') throw new Error('Expected media payload');
@@ -411,13 +404,10 @@ describe('message gallery', () => {
       ['部署截图', 'https://example.com/shot.png', true],
       ['h1.jpg', 'https://example.com/h1.jpg', true],
     ]);
-    // MarkdownBody 点击时按 url 构建的 payload 能在图集里定位到,从而获得横滑翻页。
     expect(galleryImageIndexForPayload(gallery, gallery[1].payload)).toBe(1);
   });
 
   it('skips body images for thinking and tool bodies that render as plain text', () => {
-    // thinking / tool_group 的 body 以纯 Text 展示,图片标记不会渲染成图;
-    // 收进图集会让 lightbox 翻到聊天里看不到的隐藏页(codex P2)。
     const items: MobileMessageRenderItem[] = [
       { ...messageItem('t1', { body: '思考里引用 ![隐藏图](https://example.com/hidden.png)' }), type: 'thinking' } as MobileMessageRenderItem,
       {
@@ -458,8 +448,6 @@ describe('message gallery', () => {
   });
 
   it('skips body images for orcaCard and systemCard messages (plain-Text render paths)', () => {
-    // orcaCard / systemCardType 消息的 body 走 OrcaCollabCard / MobileSystemCard 纯 Text 渲染,
-    // 不经 MarkdownBody,正文图片标记在聊天里不可见,不应进图集成为"隐藏页"。
     const items: MobileMessageRenderItem[] = [
       messageItem('m1', {
         kind: 'agent',
@@ -506,18 +494,15 @@ describe('message gallery', () => {
     const gallery = collectMobileMessageGalleryImages(items);
     expect(gallery).toHaveLength(3);
 
-    // 点开第一条消息的图:图集只含该消息的两张,可翻页。
     const first = lightboxImagesForPayload(gallery, gallery[0].payload);
     expect(first.map((image) => image.url)).toEqual([
       'https://example.com/a1.png',
       'https://example.com/a2.png',
     ]);
 
-    // 点开第二条消息的单图:图集只有它自己,不会翻到上一轮的图。
     const second = lightboxImagesForPayload(gallery, gallery[2].payload);
     expect(second.map((image) => image.url)).toEqual(['https://example.com/b1.png']);
 
-    // 组信息缺失的集合(composer 托盘等自构造来源)保持整集语义。
     const ungrouped = gallery.map(({ groupKey: _groupKey, ...rest }) => rest);
     expect(lightboxImagesForPayload(ungrouped, ungrouped[0].payload)).toHaveLength(3);
   });
@@ -538,19 +523,16 @@ describe('message gallery', () => {
     ];
 
     const gallery = collectMobileMessageGalleryImages(items);
-    // 跨消息不去重:m2 的 dup.png 保有自己的组内 entry。
     expect(gallery.map((image) => [image.groupKey, image.url])).toEqual([
       ['m1', 'https://example.com/dup.png'],
       ['m1', 'https://example.com/a2.png'],
       ['m2', 'https://example.com/dup.png'],
     ]);
 
-    // url 命中多个组 → 无法判定点击来源,保守退化单图,绝不翻到别的消息的图。
     const dup = lightboxImagesForPayload(gallery, gallery[0].payload);
     expect(dup).toHaveLength(1);
     expect(dup[0].url).toBe('https://example.com/dup.png');
 
-    // 未跨组的 url 照常取整组翻页。
     const unique = lightboxImagesForPayload(gallery, gallery[1].payload);
     expect(unique.map((image) => image.url)).toEqual([
       'https://example.com/dup.png',
@@ -566,7 +548,6 @@ describe('message gallery', () => {
           { kind: 'image', name: 'b.png', uri: 'xdt-image://cache/b.png', previewable: false },
         ],
       }),
-      // 之后 Agent 读同一个文件,工具结果里又出现同一张图。
       messageItem('m2', {
         media: [{ kind: 'image', url: 'xdt-image://cache/shot.png', title: 'shot.png', previewable: false }],
       }),
@@ -581,7 +562,6 @@ describe('message gallery', () => {
     expect(lightboxImagesForPayload(gallery, shot, 'm2').map((image) => image.url)).toEqual([
       'xdt-image://cache/shot.png',
     ]);
-    // 来源不在图集里 / 没有来源:按 url 反查,多组命中仍保守退化单图。
     expect(lightboxImagesForPayload(gallery, shot, 'unknown')).toHaveLength(1);
     expect(lightboxImagesForPayload(gallery, shot)).toHaveLength(1);
   });
@@ -607,23 +587,18 @@ describe('message gallery', () => {
       const block = items.find((item) => item.type === 'tool_media' && item.tools.some(
         (tool) => tool.media?.some((media) => media.url === later[0]),
       ))!;
-      // 每个 url 只属于一个组(工具媒体块不另收),url 反查不会因多组命中而退化单图。
       expect(gallery.filter((image) => image.url === later[0])).toHaveLength(1);
       const entry = gallery.find((image) => image.url === later[0])!;
-      // 从独立的工具媒体块点开:来源不在图集里,按 url 找回所属的工作过程组。
       expect(lightboxImagesForPayload(gallery, entry.payload, block.key).map((image) => image.url)).toEqual(later);
-      // 从展开的「工作过程」点开。
       expect(lightboxImagesForPayload(gallery, entry.payload, entry.groupKey).map((image) => image.url)).toEqual(later);
     }
 
-    // 运行中已按完成态的结构边跑边折,查看器打开期间回合结束,流式时记下的来源 key 仍在。
     const streamingGallery = collectMobileMessageGalleryImages(buildMobileMessageRenderItems(rows, { isSessionStreaming: true }));
     const streamingKey = streamingGallery.find((image) => image.url === later[0])!.groupKey!;
     const settledGallery = collectMobileMessageGalleryImages(buildMobileMessageRenderItems(rows, { isSessionStreaming: false }));
     expect(settledGallery.some((image) => image.groupKey === streamingKey)).toBe(true);
     const settled = settledGallery.find((image) => image.url === later[0])!;
     expect(lightboxImagesForPayload(settledGallery, settled.payload, streamingKey).map((image) => image.url)).toEqual(later);
-    // 来源 key 已不在图集里(重组换了 key)时仍按 url 找回同一组,不退化单图(review P1)。
     const goneKey = 'work-regrouped-away';
     expect(settledGallery.some((image) => image.groupKey === goneKey)).toBe(false);
     expect(lightboxImagesForPayload(settledGallery, settled.payload, goneKey).map((image) => image.url)).toEqual(later);
@@ -689,7 +664,6 @@ describe('message gallery', () => {
         ? { attachmentId: 'att-b', name: 'b.png', sourceRef: 'cindy-oss-attach://b', sha256: 'sha-b', uri: 'file:///local/b.jpg' }
         : undefined;
     });
-    // 预览按「第几张图片附件」对位,与气泡 AttachmentStrip 同口径(文件附件不占位)。
     expect(calls.map((args) => args.slice(0, 3))).toEqual([['m-sent', 0, 'a.png'], ['m-sent', 1, 'b.png']]);
     expect(gallery.map((image) => [image.url, image.previewUri])).toEqual([
       ['xdt-image://cache/a.png', undefined],
@@ -714,9 +688,6 @@ describe('message gallery', () => {
   });
 });
 
-// Unified attachment contract: a message-local mixed collection must retain files
-// between media, without importing the neighbouring message's gallery. Unit tier;
-// the previous image-only collector could not represent this input.
 describe('message attachment collection', () => {
   it('keeps the clicked message files and media in order', () => {
     const row = messageItem('mixed', { attachments: [

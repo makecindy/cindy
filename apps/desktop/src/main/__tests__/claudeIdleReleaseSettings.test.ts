@@ -11,7 +11,6 @@ import { normalizeClaudeIdleSettings, readClaudeIdleMinutes } from '../maker-hos
 import { readClaudeIdleMinutesFrom } from '../maker-host/claudeIdleReleaseSettingsCore';
 
 describe('Claude idle release override', () => {
-  // The Node Host reads the same override from its profile root, without Electron's app.
   it('reads the override from the profile root it is given', () => {
     const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-idle-profile-'));
     state.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-idle-settings-'));

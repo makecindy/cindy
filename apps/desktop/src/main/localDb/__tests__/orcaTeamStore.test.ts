@@ -56,7 +56,6 @@ describe('orcaTeamStore', () => {
     rawDb = null;
   });
 
-  // F6-B, integration: real SQLite role writes stay in their captured owner.
   it.each(['owner', 'cancel'] as const)('rejects a stale %s before role mutation', async reason => {
     const { setSessionOrcaRole } = await import('../orcaTeamStore.js');
     const client = createTestDbClient(); setCurrentDbClient(client, 'owner-a');
@@ -108,6 +107,56 @@ describe('orcaTeamStore', () => {
     await expect(result).rejects.toThrow('Revoked');
     expect(await client.queryOne('SELECT status FROM sessions WHERE id = ?', ['worker-session-1'])).toEqual({ status: 'active' });
     expect(h.runtimeCleanup).not.toHaveBeenCalled();
+  });
+
+  it('does not accept an old account’s roster note after a new account is installed', async () => {
+    const { orcaTeamRosterNotes } = await import('../orcaTeamStore.js');
+    const client = createTestDbClient();
+    setCurrentDbClient(client, 'old-account');
+    await seedOrcaWorkers(client);
+    const initial = await orcaTeamRosterNotes.plan('lead-session-1');
+    expect(initial?.note).toContain('当前名单（尚未完整确认）及已确认成员的变化');
+    setCurrentDbClient(client, 'new-account');
+    initial!.accept();
+    const restored = await orcaTeamRosterNotes.plan('lead-session-1');
+    expect(restored?.note).toContain('worker-1');
+    restored!.accept();
+    await expect(orcaTeamRosterNotes.plan('lead-session-1')).resolves.toBeNull();
+    await client.exec("UPDATE sessions SET status = 'archived' WHERE id = 'worker-session-1'");
+    const removed = await orcaTeamRosterNotes.plan('lead-session-1');
+    expect(removed?.note).toContain('不在名单里了：未命名成员（worker_id "worker-1"）');
+    expect(removed?.note).toContain('当前团队共 1 位');
+  });
+
+  it('replays the roster after clearing the Lead context and drops older confirmations', async () => {
+    const { orcaTeamRosterNotes } = await import('../orcaTeamStore.js');
+    const { noteSessionClearBoundary } = await import('../../messagePersistBroadcaster.desktop.js');
+    const client = createTestDbClient();
+    setCurrentDbClient(client, 'test-user');
+    await seedOrcaWorkers(client);
+    const leadId = 'lead-session-1';
+    const initial = await orcaTeamRosterNotes.plan(leadId);
+    initial!.accept();
+    await expect(orcaTeamRosterNotes.plan(leadId)).resolves.toBeNull();
+
+    const oldReceipt = await orcaTeamRosterNotes.captureReceipt(leadId);
+    const inFlightRead = orcaTeamRosterNotes.captureReceipt(leadId);
+    const clearedAt = Date.now();
+    noteSessionClearBoundary(leadId, clearedAt);
+    await expect(inFlightRead).resolves.toBeNull();
+    oldReceipt!.confirmRoster([
+      { workerId: 'worker-1', label: null, role: 'developer' },
+      { workerId: 'worker-2', label: null, role: 'developer' },
+    ], 'team-1');
+
+    const restored = await orcaTeamRosterNotes.plan(leadId);
+    expect(restored?.note).toContain('当前名单（尚未完整确认）');
+    expect(restored?.note).toContain('worker-1');
+    expect(restored?.note).toContain('worker-2');
+    restored!.accept();
+
+    noteSessionClearBoundary(leadId, clearedAt);
+    await expect(orcaTeamRosterNotes.plan(leadId)).resolves.toBeNull();
   });
 
   it('updates worker identity and rewrites only the generated session title', async () => {
@@ -193,8 +242,6 @@ describe('orcaTeamStore', () => {
       client.queryOne('SELECT role, label FROM orca_workers WHERE id = ?', ['worker-1']),
     ).resolves.toEqual({ role: 'reviewer', label: 'reviewer-2' });
 
-    // 同名 Worker 归档后让出名字（与创建时一致）：改名成功，归档记录保留、label 带上自身 id。
-    // 依据：2026-11-10 协同任务里归档 Worker 仍占名，按原名重建全部 DUPLICATE_LABEL。
     await client.exec("UPDATE sessions SET status = 'archived' WHERE id = ?", ['worker-session-2']);
     await expect(
       updateWorkerIdentity({
@@ -240,7 +287,6 @@ describe('orcaTeamStore', () => {
     });
   });
 
-  // 跨重启保留团队显式权限：写库后重新读取仍是同一档，清除后回到 null。
   it('persists and clears an explicit team Worker permission across rereads', async () => {
     const store = await import('../orcaTeamStore.js');
     const client = createTestDbClient();
@@ -274,7 +320,6 @@ describe('orcaTeamStore', () => {
     const pending = { clientIds: ['c-1'], baselineMessageId: 'old-reply' };
     await store.saveWorkerRemoteReport('worker-1', pending);
     expect(await store.getRemoteWorkerByProxySession('worker-session-1')).toMatchObject({ pendingReport: pending });
-    // #9346: a restart must retain the Lead receipt identity as well as remote input IDs.
     const handoff = { ...pending, delivery: { clientId: 'lead-report-1', inputClientIds: ['c-1'],
       kind: 'automatic' as const, messageId: 'reply-1' } };
     const previous = { clientId: 'unknown-report', inputClientIds: ['c-1'], kind: 'manual' as const };
@@ -287,10 +332,6 @@ describe('orcaTeamStore', () => {
       lastBridgedMessageId: 'reply-1', remoteStopConfirmedAt: 1234 });
   });
 
-  // PR #6659 discussion_r4335615412: status and retirement used separate writes.
-  // Real store API + SQLite abort proves they roll back together; a reread after
-  // retry must contain done with no pending to prevent replay after restart. Unit
-  // tier, existing in-memory DB fixture; old cursor tests did not cover status.
   it('commits remote report retirement and done status atomically', async () => {
     const store = await import('../orcaTeamStore.js');
     const client = createTestDbClient();
@@ -324,10 +365,6 @@ describe('orcaTeamStore', () => {
     expect(await store.listOrphanRemoteWorkerOpens()).toEqual([expect.objectContaining({ remoteSessionId: 'orphan-1' })]);
   });
 
-  // PR #6787, unit: real addRemoteWorker transaction + listWorkersByLead reread.
-  // Existing tests only associated an existing proxy and missed proxy creation.
-  // B executes the task while C supplies the Agent; explicit local / old-host
-  // omission must stay null rather than acquire B's execution-device identity.
   it.each(['device-c', null, undefined])('retains the remote proxy Agent location %s across a Worker list refresh', async agentDeviceId => {
     const store = await import('../orcaTeamStore.js');
     const client = createTestDbClient();
@@ -594,10 +631,6 @@ describe('orcaTeamStore', () => {
     expect(grouped['lead-empty']).toEqual([]);
   });
 
-  // Production entries: Worker list DB projection and the existing remote status read.
-  // Prior coverage only exercised ACP provider IDs; a normal Codex Worker bound to a
-  // smart route lost that route and logo. Use the real SQLite read, same projector as
-  // task reads, and one unrelated caller to protect the device-origin boundary. DB tier.
   it('projects model sources and route bindings, including linked idle remote tasks only for their Lead', async () => {
     const { listWorkersByLead, attachRemoteWorkerModelIdentities } = await import('../orcaTeamStore.js');
     const client = createTestDbClient();
@@ -655,7 +688,6 @@ describe('orcaTeamStore', () => {
     const client = createTestDbClient();
     setCurrentDbClient(client, 'test-user');
     const now = Date.now();
-    // 年龄地板(review 反馈):刚创建的 team 可能仍在别处初始化,不判孤儿。
     const staleCreatedAt = now - 120_000;
     await client.exec(
       'INSERT INTO orca_teams (id, lead_session_id, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',

@@ -45,7 +45,6 @@ describe('ghostBrokerRedirectPortInstallError', () => {
   });
 
   it('does not require one global port value or widen the rule to non-broker OAuth', () => {
-    // 任意合法声明值都通过，排除“偷偷钉死某个 provider 端口”的错实现。
     expect(ghostBrokerRedirectPortInstallError(brokerManifest(17872))).toBeNull();
 
     const plain = brokerManifest(17872);
@@ -53,7 +52,6 @@ describe('ghostBrokerRedirectPortInstallError', () => {
     if (!oauth) throw new Error('expected OAuth fixture');
     delete oauth.tokenBroker;
     delete oauth.redirectPort;
-    // 普通 OAuth 可用随机 loopback 端口，排除“所有 OAuth 都必须声明”的错实现。
     expect(ghostBrokerRedirectPortInstallError(plain)).toBeNull();
   });
 });

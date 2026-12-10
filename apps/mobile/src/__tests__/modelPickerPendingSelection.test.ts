@@ -3,7 +3,6 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 import { expect, it } from 'vitest';
 
-// Exercise the production wrapper without loading native view dependencies.
 function picker() {
   const source = ts.createSourceFile('ModelPickerSheet.tsx', readFileSync(
     resolve(process.cwd(), 'src/session/ModelPickerSheet.tsx'), 'utf8',

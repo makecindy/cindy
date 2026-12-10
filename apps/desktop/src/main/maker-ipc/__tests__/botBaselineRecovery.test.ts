@@ -19,9 +19,6 @@ vi.mock('../../maker-host/model-disable-store.js', () => ({
   readModelDisableOverrides: () => ({ disabledModels: {}, disabledProviders: {} }),
 }));
 
-// Regression for #7177/#7428: an unavailable frozen selection used to reject
-// every input before dispatch, despite a usable saved companion configuration.
-// Exercise the real scope, reconciler and runtime applier together (unit tier).
 function fixture() {
   const saved: ScheduledModelSelection = { agentKind: 'pi', model: 'saved', providerId: 'current', effort: null, fastMode: false };
   const old = JSON.stringify({ ...saved, providerId: 'removed', scopeId: 'old' });
@@ -62,12 +59,12 @@ describe('automatic companion baseline recovery', () => {
       dispatches++;
     }
     expect(dispatches).toBe(3);
-    expect(h.stage).toHaveBeenCalledTimes(1); // Must validate/apply even a no-op route.
+    expect(h.stage).toHaveBeenCalledTimes(1);
     expect(h.state.scheduledModelBaseline).toBeNull();
     expect(h.state.current).toEqual(h.saved);
     expect(h.clear).toHaveBeenCalledWith('bot', h.old);
-    expect(h.onApplied).not.toHaveBeenCalled(); // No unconditional early cleanup.
-    expect(h.write).not.toHaveBeenCalled(); // No old route persistence after fallback.
+    expect(h.onApplied).not.toHaveBeenCalled();
+    expect(h.write).not.toHaveBeenCalled();
   });
   it('dispatches after the ordinary switch rebinds the saved provider', async () => {
     const h = fixture();
@@ -81,8 +78,6 @@ describe('automatic companion baseline recovery', () => {
     expect(h.state.scheduledModelBaseline).toBeNull();
     expect(h.clear).toHaveBeenCalledWith('bot', h.old);
   });
-  // #7471 review: group membership is committed only by the pending switch.
-  // Unit: a valid member must unblock input; unrelated/stale bindings must not.
   it.each(['local-group', 'remote-group', 'wrong-group', 'wrong-owner', 'stale-binding', 'wrong-model', 'wrong-harness'] as const)(
     'checks the committed group member before retiring a baseline: %s', async (outcome) => {
       const h = fixture();
@@ -227,9 +222,6 @@ describe('automatic companion baseline recovery', () => {
   });
 });
 
-// Run the actual register.ts validation functions: restoration must recognize
-// deterministic rejection without treating offline/payment failures as obsolete
-// preferences. Ordinary picker and cross-device IPC error codes stay unchanged.
 const register = ts.createSourceFile('register.ts', readFileSync(new URL('../register.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
 function registeredFunction(name: string, deps: Record<string, unknown>) {
   let declaration: ts.FunctionDeclaration | ts.ArrowFunction | undefined;
@@ -264,18 +256,16 @@ it.each(['same-harness', 'same-harness-staged', 'cross-harness', 'back-to-task-d
   }
 });
 it.each(['claude-code', 'codex', 'pi'] as const)('restores all projected axes after recovering a legacy baseline to %s', (agentKind) => {
-  // projectScheduledPreferences moved out of register.ts (sessionRuntimeProjection.ts): call it directly.
   const { projectScheduledPreferences: project } = createSessionRuntimeProjection({ broadcastSessionPatched: () => {} });
   const baseline = { agentKind: 'codex' as const, model: 'old', providerId: 'removed', effort: null, fastMode: false };
-  // A saved baseline always has its scope id (parseScheduledModelBaseline requires one); the projection ignores it.
   const saved = { ...baseline, scopeId: 'projection-scope' };
   const legacy = project('projection-test', saved);
   expect(legacy.runtimeBaselineRecoveryPending).toBe(true);
-  expect(legacy.runtimeEffective).toEqual(baseline); // Does not assert a different/available source.
+  expect(legacy.runtimeEffective).toEqual(baseline);
   expect(project('projection-test', { ...saved, pendingBotProfileVersion: 2 }).runtimeBaselineRecoveryPending).toBe(false);
   const recovered = { ...baseline, agentKind, model: 'saved-model', providerId: 'saved' };
   const cleared = { ...legacy, ...projectSessionRuntimeControl('projection-test', recovered) };
-  expect(cleared.runtimeBaselineRecoveryPending).toBe(false); // Shallow-merged patches cannot retain the offer.
+  expect(cleared.runtimeBaselineRecoveryPending).toBe(false);
   expect(cleared.agentKind).toBe(agentKind === 'claude-code' ? 'cc' : agentKind);
   expect(cleared.runtimeEffective).toEqual(recovered);
 });
@@ -296,8 +286,6 @@ describe('SSH baseline restoration through production profile application', () =
       return views;
     });
     const local = vi.fn(async () => { throw createIpcError('MODEL_SELECTION_UNAVAILABLE', 'not in local catalog'); });
-    // Execute the new production preparation too: SSH must retain its saved route
-    // before the ordinary SSH catalog/payment/offline checks below, not skip it in a stub.
     const resolveScheduledExecutionSelection = registeredFunction('resolveScheduledExecutionSelection', {
       getSessionRowSnapshotStrict: async () => ({ providerId: 'openai', agentKind: 'codex',
         remoteHostId: 'ssh-builder', agentDeviceId: 'stale-device' }),
@@ -350,9 +338,6 @@ describe('SSH baseline restoration through production profile application', () =
     expect(local).not.toHaveBeenCalled();
   });
 
-  // Greptile P1 regression (production applyScheduledProfile): restoring permissionMode must work
-  // both when switching back from a plugin engine (switchHarness) AND when an intermediate built-in
-  // automation already returned to the owner's engine with the narrowed permissionMode (!needsSwitch).
   it.each(['switch-back-from-acp', 'same-engine-after-intermediate-switch'] as const)(
     'restores saved permissionMode via production applyScheduledProfile (%s)',
     async (mode) => {
@@ -448,8 +433,6 @@ describe('SSH baseline restoration through production profile application', () =
     },
   );
 });
-// #7471 review: entry existence in checkDeviceRoute does not establish payment
-// admission. Exercise the remote catalog resolver inside the real restore scope.
 it.each([
   ['requires_payment', 'source'], ['requires_payment', null], ['retired', 'source'],
 ] as const)('keeps remote payment failures distinct from obsolete models: %s / %s', async (reason, providerId) => {
@@ -490,10 +473,7 @@ it.each([
 });
 describe('production restoration rejection classification', () => {
   const throwIpcError = (code: Parameters<typeof createIpcError>[0], message: string): never => { throw createIpcError(code, message); };
-  // upstream-application-required (BYOK v3 supplier lock) is a lock like payment-required, not a removal:
-  // restoration must keep the saved selection instead of treating it as recoverable.
   it.each(['explicit-source-unavailable', 'explicit-source-disabled', 'model-retired', 'payment-required', 'upstream-application-required'])('%s retains ordinary semantics and marks only recoverable restoration failures', async (reason) => {
-    // assertModelRouteUsable moved out of register.ts (modelRouteAdmission.ts): call it with the verdict as its port.
     const ports: ModelRouteAdmissionPorts = { listSshCodexProviders: vi.fn(),
       verdictForModelRoute: async () => ({ kind: 'reject', reason } as ModelRouteVerdict) };
     const guard = (agent: AgentKind, model: string, providerId: string | null, remoteHostId?: string | null,
@@ -504,8 +484,6 @@ describe('production restoration rejection classification', () => {
         ? 'INVALID_PARAMS' : 'MODEL_SELECTION_UNAVAILABLE',
     });
   });
-  // Refs #15302: a signed-out provider can still advertise the saved model.
-  // Exercise the restore entry so an IPC downgrade cannot hide an obsolete-binding recovery.
   it.each([
     [true, 'active', 'PRECONDITION_FAILED'], [false, 'active', 'REMOTE_AGENT_MODEL_UNAVAILABLE'],
     [false, 'retired', 'MODEL_SELECTION_UNAVAILABLE'],

@@ -3,10 +3,6 @@ import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import type { ControlResult, LiziMcpSessionContext } from '../types.js';
 import { errorPayload, okPayload } from './_payload.js';
 
-/**
- * 账号下有哪些机器、各自此刻的情况（docs/product-rules/cindy-machines.md）。只暴露事实，由 Agent 自己决定
- * 把活放哪台。结果里的电脑含离线与连不上的，并写明原因；手机不在其中。
- */
 export const LIST_MACHINES_TOOL_NAME = 'list_machines';
 export const REQUEST_REMOTE_CONTROL_TOOL_NAME = 'request_remote_control';
 export const WAKE_MACHINE_TOOL_NAME = 'wake_machine';
@@ -36,7 +32,6 @@ export function registerListMachinesTool(
   });
 }
 
-/** Requesting a dialog never grants control; only the target computer's user can approve. */
 export function registerRemoteControlRequestTool(
   registry: XdtHelperToolRegistry,
   deps: { getSessionContext: () => LiziMcpSessionContext; callbacks: ListMachinesCallbacks },
@@ -56,7 +51,6 @@ export function registerRemoteControlRequestTool(
   });
 }
 
-/** Sends a Wake-on-LAN magic packet via an online same-LAN Cindy computer on this account. */
 export function registerWakeMachineTool(
   registry: XdtHelperToolRegistry,
   deps: { getSessionContext: () => LiziMcpSessionContext; callbacks: ListMachinesCallbacks },

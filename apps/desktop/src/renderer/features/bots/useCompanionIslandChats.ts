@@ -30,7 +30,6 @@ export function buildCompanionIslandChats(
       visible: visibleIds.has(bot.id) && !bot.hiddenAt && bot.status !== 'archived' && bot.status !== 'deleting',
       unread: (unread[bot.id] ?? 0) > 0,
       lastMessageAt: bot.lastMessageAt ?? bot.createdAt,
-      // 岛卡片只引用伙伴的回复,不引用用户自己刚发的那句;没有可用内容时落回同一套第二行。
       preview: botListSubtitleText({
         id: bot.id,
         lastMessagePreview: bot.lastMessageRole === 'assistant' ? bot.lastMessagePreview : null,
@@ -38,7 +37,6 @@ export function buildCompanionIslandChats(
       }, startChatPrompt),
     });
   }
-  // Cached unread remains useful while its home is offline. The roster already handles revocation.
   for (const bot of remoteBots) {
     if (!bot.sessionId) continue;
     chats.set(bot.sessionId, {
@@ -52,7 +50,6 @@ export function buildCompanionIslandChats(
   return [...chats.values()].slice(0, AGENT_ISLAND_REMOTE_SESSIONS_MAX);
 }
 
-/** Shares the sidebar's existing read positions; no second unread ledger or startup replay. */
 export function useCompanionIslandChats(
   allBots: readonly BotProfile[],
   visibleBots: readonly BotProfile[],
@@ -64,7 +61,6 @@ export function useCompanionIslandChats(
   const signature = JSON.stringify(buildCompanionIslandChats(
     allBots, visibleBots, unread, remoteBots, t('bots.list.startChat'),
   ));
-  // Re-send on reconnect so an unavailable avatar can use the existing thumbnail lookup again.
   const availability = remoteBots.map(bot => `${bot.deviceId}:${bot.id}:${bot.online}`).join('|');
   useEffect(() => {
     const set = window.electronAPI?.agentIsland?.setCompanionChats;

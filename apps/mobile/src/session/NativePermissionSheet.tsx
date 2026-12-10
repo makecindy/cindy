@@ -1,10 +1,3 @@
-/**
- * 权限模式独立浮窗(Android / 兼容呈现;iOS 见 NativePermissionSheet.ios.tsx)。
- *
- * 交互与 iOS 同口径:点选某一档先收起面板,等 SheetModal 关闭动画播完(onClosed)
- * 再把选择交给调用方生效——Full access 确认弹层等后续呈现不会与本面板叠加。
- * 外观保持 Android:SheetModal + SheetSurface + RN 自绘行。
- */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -39,13 +32,11 @@ export function NativePermissionSheet(props: NativePermissionSheetProps) {
   );
   const [snap, setSnap] = useState<ContextSheetSnap>("half");
   const pending = useRef<(() => void) | null>(null);
-  // 关闭动画期间调用方可能已重渲染;兑现时用最新的 onSelect,而不是点选那一刻的闭包。
   const onSelectRef = useRef(props.onSelect);
   onSelectRef.current = props.onSelect;
   useEffect(() => {
     if (!props.visible) return;
     setSnap("half");
-    // 新一轮打开不继承上一轮未兑现的选择(例如关闭动画中途被重新打开)。
     pending.current = null;
   }, [props.visible]);
   return (

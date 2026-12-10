@@ -126,7 +126,6 @@ describe('loadGhostFirstPartyFactsLoader', () => {
       lookupOrganizationPrefix: () => ({ kind: 'known', pluginPrefix: 'acme' }),
     });
 
-    // The instance namespace is acme. A present orgSlug must match it.
     const loaded = factsLoader.load(instanceId, 'runtime', { ...ORG_A, orgSlug: 'acme' });
     expect(loaded.kind).toBe('ready');
     if (loaded.kind !== 'ready') throw new Error('expected ready facts');
@@ -353,8 +352,6 @@ describe('loadGhostFirstPartyFactsLoader', () => {
     });
     expect(MARKET_ROW.manifestDigest).toBe('c'.repeat(64));
     if (loaded.kind !== 'ready') return;
-    // This assertion kills an implementation that drops package SHA and falls
-    // back to the unchanged manifestDigest for Broker authorization.
     expect(resolveGhostFirstPartyPrivilege(loaded.facts).brokerEligible).toBe(false);
   });
 
@@ -445,9 +442,6 @@ describe('loadGhostFirstPartyFactsLoader', () => {
       },
     });
 
-    // Equal bytes preserve the receipt-less first-install path. Different
-    // bytes deny before installation, killing a caller-supplied/self-reported
-    // pending ticket that never compares with inspect(packageSha256).
     expect(authorizeGhostTokenBroker('acme-tool', installLoad('a'.repeat(64)))).toBe(true);
     expect(authorizeGhostTokenBroker('acme-tool', installLoad('b'.repeat(64)))).toBe(false);
   });

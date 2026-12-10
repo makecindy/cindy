@@ -1,13 +1,3 @@
-/**
- * Custom marketplace icon loader.
- *
- * Main owns discovery and filesystem access. Renderer batches visible requests, keeps bytes in a
- * bounded shared LRU, and treats customIconKey as a snapshot cache generation rather than a byte
- * content hash. Main verifies every materialized read; a refreshed projection gets a new key.
- * Historical scaffold assets resolve to the same presentation as missing icons.
- * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
- */
-
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 
 import type {
@@ -231,8 +221,6 @@ function localIconsWithinTimeoutFromPromise(
       LOCAL_ICON_REQUEST_TIMEOUT_MS,
     );
   });
-  // Electron invoke cannot be cancelled from Renderer. Promise.race only releases this batch;
-  // loadAttempt below prevents a late response from overwriting a retried record.
   return Promise.race([request, timeout]).finally(() => {
     if (timer !== undefined) clearTimeout(timer);
   }) as Promise<PluginMarketLocalIconResult[]>;
@@ -278,8 +266,6 @@ async function flushQueue(): Promise<void> {
       queuedKeys.delete(key);
       const record = records.get(key);
       if (!record || record.snapshot.status !== 'queued') continue;
-      // 这批还没有发出 IPC，不能消耗内容读取的重试预算。旧请求
-      // settle 释放槽位后会唤醒仍在可视区的记录。
       parkForTransportCapacity(record);
     }
     pruneRecords();
@@ -330,8 +316,6 @@ async function flushQueue(): Promise<void> {
     return;
   }
 
-  // Raw Electron invoke 是不可取消的 transport 资源：全局最多 2 个，且同一不透明
-  // 来源身份最多占 1 个槽；同名但不同来源不会被旧请求误阻塞。
   trackUnsettledLocalIconRequest(ipcRequest, batchSource);
   flushInFlight = true;
   try {
@@ -348,9 +332,6 @@ async function flushQueue(): Promise<void> {
       if (record.loadAttempt === attempt) markRetryable(record);
     }
   } finally {
-    // Timeout 只释放逻辑批次（flushInFlight），不会释放不可取消 raw invoke 的 transport
-    // 槽位；后者必须等真实 settle，才能维持“底层未完成请求严格 <= 2”的硬上界。
-    // 迟到结果由 loadAttempt 隔离，不能覆盖新尝试。
     flushInFlight = false;
     pruneRecords();
     if (queuedKeys.size > 0) scheduleFlush();

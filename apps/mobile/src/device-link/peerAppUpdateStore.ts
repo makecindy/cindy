@@ -1,12 +1,3 @@
-/**
- * peerAppUpdateStore —— 移动端按需探测并触发电脑端 Cindy 更新(与桌面 peerAppUpdate.ts 同协议同语义)。
- * -----------------------------------------------------------------------------------------------
- * - 非 dev 版本、在线可控的桌面版 Cindy 才探测。
- * - 不常驻轮询:仅在聚焦/手动刷新时按需探测一次(15s 冷却 + 单飞去重);老版本返回 CHANNEL_NOT_ALLOWED 时
- *   静默记为 unsupported,不展示更新入口。
- * - 触发更新前必须经用户二次确认;确认后状态保存在模块级 store,离开详情页返回列表仍可看到进度,
- *   后台下载/重启期间按有界间隔观察(downloading 3s×60 / relaunching 4s×5),账号切换时立即清空。
- */
 import {
   DeviceLinkError,
   PEER_APP_UPDATE_CHANNEL,
@@ -71,7 +62,6 @@ export type PeerAppUpdateInvoker = <T = unknown>(
 const SEMVER_PATTERN = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const DEV_PRERELEASE_PATTERN = /(?:^|[.-])dev(?:[.-]|$)/i;
 
-/** 非 dev / 非占位版本才展示与探测更新入口(与桌面端完全一致)。 */
 export function isNonDevAppVersion(version: string | null | undefined): boolean {
   if (typeof version !== 'string') return false;
   const trimmed = version.trim();
@@ -85,7 +75,6 @@ export function isNonDevAppVersion(version: string | null | undefined): boolean 
   return true;
 }
 
-/** 该远端设备是否允许探测并触发电脑版 Cindy 更新。 */
 export function canProbeMobilePeerUpdate(
   device: Pick<DeviceView, 'app' | 'appVersion' | 'online' | 'platform' | 'remoteControlEnabled' | 'isSelf'>,
   canOpen: boolean,
@@ -115,7 +104,6 @@ interface Snapshot {
 const entries = new Map<string, PeerUpdateEntry>();
 const probedAt = new Map<string, number>();
 const probing = new Map<string, Promise<PeerUpdateEntry>>();
-/** 进行中的查询是按哪个上报版本发起的;版本变化时据此作废旧查询。 */
 const probingVersion = new Map<string, string>();
 const watchAbort = new Map<string, () => void>();
 
@@ -229,14 +217,9 @@ async function askPeerUpdate(
   }
 }
 
-/**
- * 设备上报的版本变化时校正缓存:正好升到目标版本 → 立即记为 up-to-date;
- * 变成其他版本(经别的途径更新或跳到更新的版本)→ 丢弃旧缓存并解除冷却,下一次 probe 重新查询。
- */
 export function syncMobilePeerUpdateVersion(deviceId: string, observedVersion: string | null | undefined): void {
   const clean = typeof observedVersion === 'string' ? observedVersion.trim() : '';
   if (!clean) return;
-  // 按另一个版本发起、尚未返回的查询结果可能是旧状态:作废它,后续查询重新发起,旧结果不写缓存。
   const inflightVersion = probingVersion.get(deviceId);
   if (probing.has(deviceId) && inflightVersion !== undefined && inflightVersion !== clean) {
     dropInflightProbe(deviceId);
@@ -263,8 +246,6 @@ export async function probeMobilePeerUpdate(
   syncMobilePeerUpdateVersion(deviceId, options.observedVersion);
   const existing = entries.get(deviceId);
 
-  // 只有仍在跟踪的更新才跳过普通 probe;跟踪已结束(到达次数上限或首次 probe 就遇到下载中)
-  // 的 updating 缓存照常查询,否则下载失败或下载完未安装时会一直卡在「更新中」。
   if (existing?.kind === 'updating' && watchAbort.has(deviceId) && !options.force) {
     return existing;
   }
@@ -288,7 +269,6 @@ export async function probeMobilePeerUpdate(
     if (!isMobileAuthOwnerCurrent(owner)) {
       return { kind: 'unavailable' } as PeerUpdateEntry;
     }
-    // 已被版本变化作废(或被更新的查询取代):结果可能对应旧版本,不写缓存、不重置冷却。
     if (!stillCurrent) {
       return entries.get(deviceId) ?? ({ kind: 'unavailable' } as PeerUpdateEntry);
     }
@@ -304,7 +284,6 @@ export async function probeMobilePeerUpdate(
     }
     probedAt.set(deviceId, now());
     setEntry(deviceId, next);
-    // 电脑端已在下载/重启(例如由另一台设备发起)而本机没有跟踪时,接上同一套有界跟踪。
     if (next.kind === 'updating' && !watchAbort.has(deviceId)) {
       watchUpdatingPeer(invoke, deviceId, next.targetVersion, next.phase, owner);
     }
@@ -324,8 +303,6 @@ export async function probeMobilePeerUpdates(
   options: { force?: boolean; now?: () => number; shouldContinue?: () => boolean } = {},
 ): Promise<void> {
   if (targets.length === 0) return;
-  // 整批固定在发起时的账号;页面失焦/切后台(shouldContinue=false)或换账号后不再领取剩余设备,
-  // 已发出的请求照常结束。
   const owner = getMobileAuthOwner();
   const canContinue = () => isMobileAuthOwnerCurrent(owner) && (options.shouldContinue?.() ?? true);
   let cursor = 0;
@@ -374,8 +351,6 @@ function watchUpdatingPeer(
     }
     const maxTicks = phase === 'downloading' ? MAX_DOWNLOAD_TICKS : MAX_RELAUNCH_TICKS;
     if (ticks >= maxTicks) {
-      // 跟踪次数用完仍没有终态(例如下载卡住):设备一直在线时不会再有别的查询触发,
-      // 留着 updating 会一直显示「更新中」。丢掉缓存并解除冷却,下一次查询重新取状态。
       stop();
       probedAt.delete(deviceId);
       if (entries.get(deviceId)?.kind === 'updating') setEntry(deviceId, null);
@@ -395,7 +370,6 @@ function watchUpdatingPeer(
         return;
       }
       if (!reply.ok) {
-        // relaunching 期间断开属于预期行为(目标电脑正在重启);停止轮询,待重连后版本号同步。
         if (phase === 'relaunching') {
           stop();
           return;
@@ -414,7 +388,6 @@ function watchUpdatingPeer(
           phase = 'relaunching';
           ticks = 0;
         }
-        // 缺少 targetVersion 时 next 退化为 unavailable；保留已知 updating 状态等下一轮轮询。
         if (next.kind === 'updating') {
           setEntry(deviceId, next);
         }
@@ -424,7 +397,6 @@ function watchUpdatingPeer(
       probedAt.set(deviceId, Date.now());
       setEntry(deviceId, next);
       stop();
-      // 终态失败由 status.errorCode 表示;lastErrorCode 只是附在正常状态上的近期后台失败。
       const failureCode = status.state === 'failed'
         ? status.errorCode ?? status.lastErrorCode ?? 'PEER_APP_UPDATE_FAILED'
         : status.lastErrorCode;
@@ -437,15 +409,10 @@ function watchUpdatingPeer(
   schedule();
 }
 
-/**
- * 失败原因是确认框里的目标版本已过期(版本变了或已无可装更新)。
- * startMobilePeerUpdate 已强制重新探测,调用方应关闭旧确认框,而不是让用户原样重试旧版本。
- */
 export function isStalePeerUpdateTarget(result: Extract<StartPeerUpdateResult, { ok: false }>): boolean {
   return result.code === 'PEER_APP_UPDATE_VERSION_CHANGED' || result.code === 'PEER_APP_UPDATE_NO_UPDATE';
 }
 
-/** 二次确认后触发目标电脑的 Cindy 内置更新。 */
 export async function startMobilePeerUpdate(
   invoke: PeerAppUpdateInvoker,
   deviceId: string,
@@ -461,7 +428,6 @@ export async function startMobilePeerUpdate(
   if (!reply.ok) {
     const code = peerAppUpdateErrorCode(reply.message);
     if (code === 'PEER_APP_UPDATE_VERSION_CHANGED' || code === 'PEER_APP_UPDATE_NO_UPDATE') {
-      // 目标版本已过期:作废可能还在途的旧查询,确保恢复探测发出新请求而不是复用旧 Promise。
       dropInflightProbe(deviceId);
       void probeMobilePeerUpdate(invoke, deviceId, { force: true });
     }

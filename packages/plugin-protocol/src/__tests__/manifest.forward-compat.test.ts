@@ -23,7 +23,6 @@ describe('declaration forward compatibility is not Host authorization', () => {
     expect(existing.ok && Object.hasOwn(existing.manifest, 'agentSettings')).toBe(false);
   });
 
-  // §1.2: group names are forward-compatible data, but the known field must be a string array.
   it('preserves host tool groups and rejects malformed declarations', () => {
     const agent = { hostTools: ['history', 'scheduler', 'future-group'] };
     expect(validateGhostManifest({ ...base, agent })).toMatchObject({ ok: true, manifest: { agent } });

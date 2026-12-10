@@ -71,9 +71,6 @@ describe('Orca UI assignment wiring', () => {
   });
 });
 
-// This cross-file guard protects Review tasks from all desktop Orca entries.
-// The shared UI service tests can validate an injected denial, but cannot detect
-// register.ts forgetting to bind the Review guard on the IPC or MCP path.
 it('routes IPC and MCP team and Worker creation through the Review guard', () => {
   const workerIpcSource = teamUiSource.slice(
     teamUiSource.indexOf('registry.handle(MAKER_INVOKE.WORKER_CREATE'),

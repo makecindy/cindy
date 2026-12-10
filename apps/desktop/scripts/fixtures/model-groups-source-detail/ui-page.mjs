@@ -1,10 +1,5 @@
 import assert from 'node:assert/strict';
 
-// Browser-tier check of Settings → Model providers → Smart routing → Provider route detail (2026-11-28 user
-// decision): NO two-layer nested auto-routing. Local multi-account pools flatten directly into individual numbered
-// rows (1, 2, 3, 4) alongside other providers, devices, and shares — each independently toggleable/reorderable/weighted —
-// and "Test" (ModelGroupRoutePreview) resolves directly to the concrete flat sources with zero wrapped "auto".
-// Minimal failing input: auto:openai with 2 local accounts + OpenAI-Codex + shared source.
 export default {
   name: 'model-groups-source-detail', entry: './fixture.tsx', viewport: { width: 820, height: 1080 },
   real: 'Production SourceRouteDetail + ModelGroupRoutePreview: flat numbered local accounts, BYOK, and shared sources with individual switches, zero nested auto rows, and flat dry-run trace',
@@ -40,17 +35,13 @@ export default {
     await members[0].waitFor();
     await page.getByText('account-a@example.com').waitFor();
     await page.getByText('account-b@example.com').waitFor();
-    // 2026-12-05 (3B): same-brand route rows lead with the account without repeating the "OpenAI ·" prefix.
     assert.doesNotMatch((await members[0].textContent()) ?? '', /OpenAI · account-a@example\.com/);
     assert.doesNotMatch((await members[1].textContent()) ?? '', /OpenAI · account-b@example\.com/);
-    // Zero nested account or computer auto-routing rows anywhere on the page.
     assert.equal(await page.locator('[data-auto-route^="accounts:"]').count(), 0);
     assert.equal(await page.locator('[data-auto-route^="computers:"]').count(), 0);
-    // All 4 flat rows live in the same card and each has its own Switch.
     for (const member of members) {
       assert.equal(await member.locator('[role="switch"]').count(), 1);
     }
-    // Click "Test" (试一下) and verify the flat trace lists all 4 individual sources directly.
     await page.locator('[data-settings-search-action="Previews which source a route would pick; changes no setting"]').click();
     const preview = page.getByTestId('model-group-preview');
     await preview.waitFor();

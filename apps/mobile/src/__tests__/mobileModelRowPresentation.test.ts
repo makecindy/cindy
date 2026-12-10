@@ -22,7 +22,6 @@ describe('account weekly quota',()=>{
     expect(mobileWeeklyQuota('codex',{rateLimits:throttled,rateLimitsByLimitId:{codex:throttled}},100000)).toEqual({
       remaining:0,resetsAt:200,windowMinutes:300,cycleRemaining:80,cycleResetsAt:1000,shortThrottled:true,
     });
-    // Review 2026-12-05: "use freely" reads the weekly window and its own reset, never the 5h countdown shown while throttled.
     expect(mobileCycleQuota(mobileWeeklyQuota('codex',{rateLimits:throttled,rateLimitsByLimitId:{codex:throttled}},100000)!)).toEqual({remaining:80,resetsAt:1000});
     const normal={limitId:'codex',primary:{windowMinutes:300,usedPercent:10,resetsAt:200},secondary:{windowMinutes:10080,usedPercent:20,resetsAt:1000}};
     expect(mobileWeeklyQuota('codex',{rateLimits:normal,rateLimitsByLimitId:{codex:normal}},100000)).toEqual({
@@ -40,7 +39,6 @@ describe('account weekly quota',()=>{
     expect(mobileQuotaSource(provider({id:'openai'}))).toBeNull();
     expect(mobileQuotaSource(provider({id:'bound',auth:{method:'oauth',native:'codex'}}))).toBe('codex');
     expect(mobileQuotaSource(provider({id:'bound',auth:{method:'oauth',native:'codex'},suspended:true}))).toBeNull();
-    // Created subscription pool providers have oauth without auth.native; synthetic sroute: entries never own a quota source.
     expect(mobileQuotaSource(provider({id:'openai-sub-1',auth:{method:'oauth'},subscriptionPool:'openai'}))).toBe('codex');
     expect(mobileQuotaSource(provider({id:'anthropic-sub-1',auth:{method:'oauth'},subscriptionPool:'anthropic'}))).toBe('claude');
     expect(mobileQuotaSource(provider({id:'sroute:auto:openai',auth:{method:'oauth',native:'codex'},subscriptionPool:'openai'}))).toBeNull();
@@ -61,7 +59,6 @@ it('caps the countdown at the known window right after a reset',()=>{
   expect(quotaCountdown(week.resetsAt!,0,undefined,week.windowMinutes)).toBe('7d');
   expect(quotaCountdown(6*86400+60,0,undefined,10080)).toBe('7d');
   expect(quotaCountdown(5*86400+60,0,undefined,10080)).toBe('6d');
-  // xAI resetsAt may be a non-weekly period end: never cap it
   const xai=mobileWeeklyQuota('xai',{creditUsagePercent:0,updatedAt:1,resetsAt:25*86400},2)!;
   expect(quotaCountdown(xai.resetsAt!,2,undefined,xai.windowMinutes)).toBe('25d');
 });
@@ -81,9 +78,7 @@ it('names independently connected accounts without duplicating generated identit
   expect(mobileProviderAccountTitle(provider({ name: `OpenAI · ${identity} (2)`, openAiAccount: { identity } }))).toBe(`OpenAI · ${identity} (2)`);
   expect(mobileProviderAccountTitle(provider({ name: 'Work', subscriptionAccount: { identity } }))).toBe(`Work · ${identity}`);
   expect(mobileProviderAccountTitle(provider({ name: 'My API' }))).toBe('My API');
-  // #15663: stale auto-generated "Brand · old@example.com" suffix is stripped before appending the current account email.
   expect(mobileProviderAccountTitle(provider({ name: 'OpenAI · old@example.com', openAiAccount: { identity } }))).toBe(`OpenAI · ${identity}`);
   expect(mobileProviderAccountTitle(provider({ name: 'Claude · old@example.com', subscriptionAccount: { identity } }))).toBe(`Claude · ${identity}`);
-  // User-customized name without a generated brand prefix is preserved intact.
   expect(mobileProviderAccountTitle(provider({ name: 'Studio · Work', openAiAccount: { identity } }))).toBe(`Studio · Work · ${identity}`);
 });

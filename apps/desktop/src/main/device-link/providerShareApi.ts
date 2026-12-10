@@ -1,7 +1,3 @@
-/**
- * 供应商分享的主进程 REST 适配(契约 docs/provider-sharing-contract.md §3、§4)。
- * 令牌只在既有的已鉴权 HTTP 客户端里；账号或区域切换后迟到的结果作废。
- */
 import { createHash } from 'node:crypto';
 
 import {
@@ -21,6 +17,7 @@ import { serverApiFetch } from '../serverApiClient.desktop.js';
 import { createIpcError, type IpcErrorCode } from '../../shared/ipc-errors.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { ProviderShareListUnavailableError, publishProviderShareAuthorityObservation } from './providerShareListContinuity.js';
+import { PROVIDER_SHARE_ACTIONABLE_CODES as ACTIONABLE_CODES } from './providerShareListAuthority.js';
 import { createProviderShareDelegationChecks, providerShareDelegationErrorKind, type DelegationCheckInput,
   type DelegationCheckResult } from './providerShareDelegationChecks.js';
 import { agentNetSelectionKey, isAgentNetActive, agentNetAllowsLegacy, agentNetOnlyEncryptedByUser, agentNetRelayConnected } from './agentNetRuntime.js';
@@ -34,22 +31,6 @@ import { agentNetProviderExecutorProof, waitAgentNetProviderExecutorProof, grant
 import { grantLinkedProviderShareExecutor, linkedProviderShareExecutorProof, revokeLinkedProviderShareExecutor,
   waitLinkedProviderShareExecutorProof } from './agentNetLinkedShares.js';
 
-/** 服务端错误码 → 本机 IPC 错误码(Renderer 据此给出可行动的提示)。 */
-const ACTIONABLE_CODES: Readonly<Record<string, IpcErrorCode>> = {
-  NOT_FOUND: 'NOT_FOUND',
-  CONFLICT: 'PRECONDITION_FAILED',
-  PERMISSION_DENIED: 'PERMISSION_DENIED',
-  INVALID_PARAMS: 'INVALID_PARAMS',
-  BAD_REQUEST: 'INVALID_PARAMS',
-  RATE_LIMITED: 'PRECONDITION_FAILED',
-  PROVIDER_SHARE_LINK_USED: 'PROVIDER_SHARE_LINK_USED',
-  PROVIDER_SHARE_LINK_EXPIRED: 'PROVIDER_SHARE_LINK_EXPIRED',
-  PROVIDER_SHARE_SELF: 'PROVIDER_SHARE_SELF',
-  PROVIDER_SHARE_ALREADY_MEMBER: 'PROVIDER_SHARE_ALREADY_MEMBER',
-  PROVIDER_SHARE_IDENTITY_INVALID: 'PROVIDER_SHARE_IDENTITY_INVALID',
-  PROVIDER_SHARE_NOT_HOST_DEVICE: 'PROVIDER_SHARE_NOT_HOST_DEVICE',
-  PROVIDER_SHARE_CROSS_REGION_DISABLED: 'PROVIDER_SHARE_CROSS_REGION_DISABLED',
-};
 const ALLOWED_REDACTED_CODES = Object.keys(ACTIONABLE_CODES);
 const PRIVATE_IDENTITY_CARD = 'private-device';
 
@@ -69,7 +50,6 @@ export function rethrowProviderShareError(error: unknown): never {
     ? error as { code?: unknown; statusCode?: unknown; status?: unknown; httpStatus?: unknown; retryAt?: unknown }
     : {};
   const code = row.code;
-  // Error 属性过不了 Electron 序列化：只保留可行动的错误码，不带服务端原文与口令。
   const mapped = typeof code === 'string' && Object.hasOwn(ACTIONABLE_CODES, code) ? ACTIONABLE_CODES[code] : undefined;
   const status = typeof row.statusCode === 'number' ? row.statusCode
     : typeof row.status === 'number' ? row.status
@@ -78,7 +58,6 @@ export function rethrowProviderShareError(error: unknown): never {
   const rateLimited = code === 'RATE_LIMITED' || status === 429;
   if (mapped) {
     const ipcError = createIpcError(mapped, 'Provider share request rejected');
-    // 仅在进程内保留 429 限流元数据供退避与冷却判定；IPC 边界仍只序列化 message。
     if (rateLimited) {
       Object.assign(ipcError, { statusCode: 429, ...(retryAt !== undefined ? { retryAt } : {}) });
     }
@@ -103,7 +82,6 @@ const legacyProviderShareApi = createProviderShareApi({
       return await serverApiFetch<unknown>(path, {
         method: options.method,
         body: options.body,
-        // 每次物理请求(含自动刷新令牌或瞬时网关重试)前复验：换了账号或区域不能提交旧口令。
         baseUrl: () => {
           if (!options.isCurrent()) throw new ProviderShareScopeChangedError();
           return getClientEndpoint('deviceLinkApiBaseUrl');
@@ -128,8 +106,24 @@ function scopedApi(route: AgentNetSharingRoute): ProviderShareApi {
     catch (error) { rethrowProviderShareError(error); }
   } });
 }
-function aliasApi(category: 'members' | 'requests' | 'invitations', id: string) {
-  const route = agentNetSharingAlias('provider-share', category, id);
+function isSharingVaultUnreadable(error: unknown): boolean {
+  return error instanceof Error
+    && (error.message === 'AGENT_NET_SHARING_VAULT_UNREADABLE'
+      || error.message === 'AGENT_NET_SHARING_VAULT_UNAVAILABLE');
+}
+function aliasApi(
+  category: 'members' | 'requests' | 'invitations',
+  id: string,
+  options: { allowLegacyOnUnreadableVault?: boolean } = {},
+) {
+  let route: AgentNetSharingRoute | null = null;
+  try {
+    route = agentNetSharingAlias('provider-share', category, id);
+  } catch (error) {
+    if (!options.allowLegacyOnUnreadableVault || !agentNetAllowsLegacy() || !isSharingVaultUnreadable(error)) {
+      throw error;
+    }
+  }
   return { route, api: route ? scopedApi(route) : legacyProviderShareApi };
 }
 function addAlias(route: AgentNetSharingRoute, category: 'members' | 'requests' | 'invitations', id: string): void {
@@ -144,8 +138,6 @@ const listingApi = createProviderShareApi({ captureScope, request: async (path, 
     allowedRedactedErrorCodes: ALLOWED_REDACTED_CODES });
   return listAgentNetProviderShares(received, legacy);
 } });
-/** Failures before source construction (for example an unreadable authority
- * vault) cannot borrow a previous runtime's lease. Retired requests remain inert. */
 async function readProviderShareList<T>(received: boolean, read: () => Promise<T>): Promise<T> {
   const scope = captureScope();
   try { return await read(); }
@@ -164,7 +156,6 @@ type SetMember = ProviderShareApi['setMember'];
 type CreateLinkInput = Omit<Parameters<CreateLink>[0], 'identityCard'> & { identityCard?: string };
 export const providerShareApi: Omit<ProviderShareApi, 'createLink' | 'setMember'> & {
   createLink(input: CreateLinkInput, assertCurrent?: () => void): ReturnType<CreateLink>;
-  /** Main-only incarnation proof; never included in the management IPC result. */
   setMember(...input: Parameters<SetMember>): Promise<Awaited<ReturnType<SetMember>> & { authorityCommit: ProviderShareMemberCommit }>;
 } = {
   ...legacyProviderShareApi,
@@ -186,15 +177,15 @@ export const providerShareApi: Omit<ProviderShareApi, 'createLink' | 'setMember'
     addAlias({ ...route, resourceId: result.shareId }, 'invitations', sha256Hex(result.invitation));
     return result;
   },
-  preview: invitation => aliasApi('invitations', sha256Hex(invitation)).api.preview(invitation),
+  preview: invitation => aliasApi('invitations', sha256Hex(invitation), { allowLegacyOnUnreadableVault: true }).api.preview(invitation),
   async sendRequest(invitation, card) {
-    const { route, api } = aliasApi('invitations', sha256Hex(invitation));
+    const { route, api } = aliasApi('invitations', sha256Hex(invitation), { allowLegacyOnUnreadableVault: true });
     const result = await api.sendRequest(invitation, route?.v === 3 ? PRIVATE_IDENTITY_CARD : card);
     if (route) addAlias(route, 'requests', result.requestId);
     return result;
   },
   async getRequest(id) {
-    const { route, api } = aliasApi('requests', id), result = await api.getRequest(id);
+    const { route, api } = aliasApi('requests', id, { allowLegacyOnUnreadableVault: true }), result = await api.getRequest(id);
     if (route && result.status === 'approved') {
       if (result.shareId !== route.resourceId || !result.memberId) throw new Error('INVALID_AGENT_NET_SHARING_ADMISSION');
       const next = route.hostDeviceId !== getDeviceId() ? rememberAgentNetSharingGuest(route, result.memberId) : route;
@@ -211,7 +202,7 @@ export const providerShareApi: Omit<ProviderShareApi, 'createLink' | 'setMember'
     return result;
   },
   reject: id => aliasApi('requests', id).api.reject(id),
-  withdraw: id => aliasApi('requests', id).api.withdraw(id),
+  withdraw: id => aliasApi('requests', id, { allowLegacyOnUnreadableVault: true }).api.withdraw(id),
   async setMember(id, action) {
     const scope = captureScope();
     const { route, api } = aliasApi('members', id);
@@ -223,25 +214,23 @@ export const providerShareApi: Omit<ProviderShareApi, 'createLink' | 'setMember'
       isCurrent: () => scope.isCurrent() && proof.isCurrent(), allowsResume: () => scope.isCurrent() && proof.allowsResume() } };
   },
   async leave(id) {
-    const { route, api } = aliasApi('members', id); await api.leave(id);
+    const { route, api } = aliasApi('members', id, { allowLegacyOnUnreadableVault: true }); await api.leave(id);
     forgetAgentNetProviderShareMember(id, route);
     if (route) retireAgentNetSharingGuest('provider-share', route.resourceId);
   },
 };
 
-/** 「仅使用 Agent-Net」keeps every V1 share out of the received list: a missing share that was
- * never pinned to V2 is blocked by that switch on this computer, not removed by its owner. */
 export function providerShareHiddenByEncryptedOnly(shareId: string): boolean {
-  return agentNetOnlyEncryptedByUser() && !agentNetSharingRoute('provider-share', shareId);
+  if (!agentNetOnlyEncryptedByUser()) return false;
+  try { return !agentNetSharingRoute('provider-share', shareId); }
+  catch { return true; }
 }
 
-/** True when legacy Device Link availability endpoints are allowed on this device (false in encrypted-only Agent-Net mode). */
 export function isLegacyProviderShareAvailabilityAllowed(): boolean {
   try { return agentNetAllowsLegacy(); }
   catch { return false; }
 }
 
-/** True when the share lives on a native Agent-Net sharing service (V2/V3) rather than legacy Device Link (including linked V1 shares). */
 export function isAgentNetProviderShare(shareId: string | undefined, controller?: string): boolean {
   if (!shareId) return false;
   try {
@@ -262,8 +251,6 @@ export function isAgentNetProviderShare(shareId: string | undefined, controller?
   }
 }
 
-/** A V2 invitation carries its public root and service. Validate before pinning;
- * no account token, private root or transport seed is sent to that service. */
 export function resolveAgentNetProviderShareLink(input: string): { invitation: string; identityCard?: string; api: ProviderShareApi } | null {
   const parsed = agentNetSharingInvitationRoute(input, 'provider-share'); if (!parsed) return null;
   const api = scopedApi(parsed.route);
@@ -302,7 +289,6 @@ function classifyLinkedExecutorError(error: unknown): { reason: string; code?: s
   return { reason, ...(rawCode ? { code: rawCode } : {}), ...(rawStatus !== undefined ? { status: rawStatus } : {}) };
 }
 
-/** Only the share's authenticated host device may authorize a same-account executor. */
 export async function grantProviderShareDelegation(input: {
   shareId: string; memberId: string; guestDeviceId: string; executorDeviceId: string;
 }, options: { background?: boolean; signal?: AbortSignal; linkedShareExecutor?: boolean } = {}): Promise<{
@@ -311,8 +297,6 @@ export async function grantProviderShareDelegation(input: {
   const privateGrant = await grantAgentNetProviderExecutor(input); if (privateGrant) return privateGrant;
   if (options.linkedShareExecutor) {
     const scope = captureScope();
-    // An optional transport upgrade must not block a valid V1 delegation,
-    // but failures are logged with sanitized classification rather than swallowed silently.
     let linkedGrant: Awaited<ReturnType<typeof grantLinkedProviderShareExecutor>> = null;
     try {
       linkedGrant = await grantLinkedProviderShareExecutor(input, options.signal);
@@ -377,8 +361,6 @@ function formatExecutorProof(proof: ReturnType<typeof agentNetProviderExecutorPr
 }
 
 const delegationChecks = createProviderShareDelegationChecks({
-  // Only the delegation budget survives an owner generation change. Ordinary
-  // sharing and private invitations keep their existing scope dependency.
   captureScope: () => ({ ...captureScope(),
     key: JSON.stringify([providerShareOwnerKey(), getClientEndpoint('deviceLinkApiBaseUrl')]) }),
   scopeChanged: () => new ProviderShareScopeChangedError(),
@@ -388,8 +370,6 @@ const delegationChecks = createProviderShareDelegationChecks({
       if (!scope.isCurrent()) throw new ProviderShareScopeChangedError();
     };
     assertCurrent();
-    // Preparation belongs to the existing capped, keyed request gate too:
-    // only one poller runs and identical callers share its cancellation scope.
     const waiting = !background ? waitAgentNetProviderExecutorProof(input, generation, signal) : null;
     if (waiting) {
       const proof = await waiting;
@@ -422,7 +402,6 @@ const delegationChecks = createProviderShareDelegationChecks({
   },
 });
 
-/** M verifies that the server accepted O's delegation before trusting a cross-account guest. */
 export function checkProviderShareDelegation(input: DelegationCheckInput,
   generation?: string, options: { background?: boolean; signal?: AbortSignal; linkedShareAgentNet?: boolean } = {}): Promise<DelegationCheckResult> {
   if (options.signal?.aborted) return Promise.reject(options.signal.reason);
@@ -440,14 +419,11 @@ export function checkProviderShareDelegation(input: DelegationCheckInput,
     }
     return waitLinkedProviderShareExecutorProof(input, generation, options.signal);
   }
-  // Existing leases may confirm the latest generation; new tasks need an exact match.
   const proofGeneration = options.background ? undefined : generation;
   const immediate = formatExecutorProof(agentNetProviderExecutorProof(input, proofGeneration), proofGeneration);
   if (immediate) return Promise.resolve(immediate);
   const scope = captureScope();
   return delegationChecks.check(input, generation, options).catch(error => {
-    // A directory push can repair a transient read failure, never override an
-    // authority's denial or rate limit. The gate retains the original 429 budget.
     if (!options.background && !options.signal?.aborted && scope.isCurrent()
       && !(error instanceof ProviderShareScopeChangedError)
       && providerShareDelegationErrorKind(error) === 'transient') {
@@ -462,13 +438,8 @@ export function clearProviderShareDelegationChecks(): void {
   delegationChecks.clear();
 }
 
-/** Local shared account/endpoint cooldown, not a claim about the server's quota. */
 export function providerShareDelegationRetryAt(): number { return delegationChecks.retryAt(); }
 
-/**
- * 供应商分享运行时的账号作用域：模式 + 数据所有者，不含代次。同一账号的投影修复会推进代次但不
- * 重连设备互联，不能因此让分享失效；换账号时数据所有者变化，且登出 / 换号会先停掉运行时。
- */
 export function providerShareOwnerKey(): string {
   const session = getActiveAppSession();
   return `${session.mode}:${session.dataOwnerId ?? 'none'}`;
@@ -480,10 +451,6 @@ export function sha256Hex(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex');
 }
 
-/**
- * 向本区域账号服务换一张只含昵称与头像的短期签名身份名片(只用自己的登录凭证)。
- * nonce 把名片绑定到这次链接或申请，不能挪作他用。
- */
 export async function fetchIdentityCard(purpose: IdentityCardPurpose, nonce: string): Promise<string> {
   const scope = captureScope();
   try {
@@ -509,7 +476,6 @@ export async function fetchIdentityCard(purpose: IdentityCardPurpose, nonce: str
   }
 }
 
-/** 链接里给手机网页选用的 App scheme 与本机构建身份一致。 */
 export function providerShareLinkApp(): SharedTaskInvitationApp {
   const region = import.meta.env.VITE_CINDY_AUTH_REGION;
   return region === 'cn' ? 'cindycn' : region === 'dev' ? 'cindydev' : 'cindy';

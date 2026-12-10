@@ -40,7 +40,6 @@ function mount(getSettings: () => Promise<WebSearchSettingsWire>, platform = 'wi
 
 const templateInput = () => screen.getByRole('textbox', { name: 'settings.webSearch.custom.ariaLabel' }) as HTMLInputElement;
 
-// An Agent's update_app_settings write must reach an already open Settings page.
 it('re-reads the setting after an app-settings change for web-search', async () => {
   let current = wire();
   const { changed, getSettings } = mount(async () => current);

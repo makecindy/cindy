@@ -2,8 +2,6 @@ import type { CodexModelListItem } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
 import { mapCodexAppServerModelsToCatalog } from './codexModelMapping.js';
 
-/** Remote native identity. `openai` retains the existing SSH session wire contract;
- * no controller account, override, gateway route or credential enters this view. */
 export function remoteCodexProvider(models: readonly CodexModelListItem[]): ProviderView {
   const preferred = models.find((model) => model.isDefault && !model.hidden)?.model;
   const mapped = mapCodexAppServerModelsToCatalog(models).map((model) => ({

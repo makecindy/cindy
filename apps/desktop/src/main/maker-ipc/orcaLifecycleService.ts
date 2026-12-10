@@ -25,16 +25,13 @@ function canRetryInitialTask(result: DispatchWorkerTaskResult | undefined): bool
   if (!result || result.dispatched || result.queued) return false;
   const outcome = result.dispatchOutcome;
   if (outcome.kind === 'session-dispatch') return outcome.reason === 'provider-rejected-before-dispatch';
-  // SEND_FAILED also covers exceptions without a receipt. Never replay those.
   return outcome.code === 'HOST_NOT_READY' || outcome.code === 'SESSION_RUNNING'
     || outcome.code === 'SESSION_NOT_FOUND' || outcome.code === 'LAZY_CREATE_FAILED';
 }
 
-/** 开启协同时的一次性入参；负责把 UI/MCP 的 worker 偏好归一到 worker 创建内核。 */
 export interface OrcaEnableTeamParams {
   leadSessionId: string;
   admittedLeadAgentKind?: EngineKind;
-  /** 'acp' = 插件引擎 Worker(providerId 指出是哪一个)。 */
   workerAgent: EngineKind;
   role?: string;
   label?: string;
@@ -42,44 +39,32 @@ export interface OrcaEnableTeamParams {
   modelGroup?: string;
   effort?: OrcaWorkerEffort;
   fast?: boolean | 'ultrafast';
-  /** 显式选定的模型来源;语义见 OrcaWorkerCreateParams.providerId。 */
   providerId?: string | null;
   delegateTask?: string;
-  /** UI 新建 Lead 时先建 Worker，把首任务留到 Lead 首条输入可查询后再派。 */
   deferDelegateTask?: boolean;
-  /** 本次首个 Worker 权限；缺省读取 Worker 创建偏好。显式值同时更新后续默认。 */
   workerPermissionMode?: OrcaWorkerPermissionMode;
-  /** 首个 Worker 放到同账号另一台电脑运行；语义见 OrcaWorkerCreateParams.executionDeviceId。 */
   executionDeviceId?: string;
-  /** 显式工作目录；本机可选项目，指定运行设备时为那台电脑上的路径。 */
   workingDir?: string;
   worktree?: OrcaWorkerCreateParams['worktree'];
-  /** 首个 Worker 绑定的已有伙伴 id（可选）。 */
+  workerDialogue?: true;
   botId?: string;
-  /** 从伙伴主对话发起协同时携带的来源上下文摘要（可选，注入首个 Worker 派单提示）。 */
   sourceContextHandoff?: string;
-  /** 首个 Worker 的 Agent 所在位置(远程供应商)；语义见 OrcaWorkerCreateParams.agentDeviceId。 */
   agentDeviceId?: string | null;
 }
 
-/** MCP start_team 只建立 lead team，不创建 worker；worker 后续由 create_worker 添加。 */
 export interface OrcaStartTeamParams {
   leadSessionId: string;
   admittedLeadAgentKind?: EngineKind;
-  /** Worker 创建默认权限；缺省沿用当前偏好（完全访问 Lead 默认完全访问），显式值会更新偏好。 */
   workerPermissionMode?: OrcaWorkerPermissionMode;
-  /** 为 false 时只对当前 Team 生效，不改写全局 Worker 创建偏好。 */
   persistWorkerPermissionMode?: boolean;
 }
 
-/** lifecycle 内部统一使用 INTERNAL 承载依赖异常，adapter 再决定 IPC/MCP 如何翻译。 */
 type OrcaInternalFailure = {
   ok: false;
   errorCode: 'INTERNAL';
   message: string;
 };
 
-/** start_team 的领域结果；reused 表示复用已有 active team，并已刷新 lead 运行态。 */
 export type OrcaStartTeamResult =
   | {
       ok: true;
@@ -89,7 +74,6 @@ export type OrcaStartTeamResult =
     }
   | OrcaInternalFailure;
 
-/** enable_collab_mode 的领域结果，保留初始任务派发 outcome 供 IPC/MCP 区分 created-but-not-dispatched。 */
 export type OrcaEnableTeamResult =
   | {
       ok: true;
@@ -97,7 +81,6 @@ export type OrcaEnableTeamResult =
       workerSessionId: string;
       workerId: string;
       dispatched: boolean;
-      /** 由 Worker 所在主机生成，供后续 history gate 避免跨设备时钟偏差。 */
       uiAssignmentSnapshotBeforeMs: number;
       workerPermissionMode: OrcaWorkerPermissionMode;
       dispatchOutcome?: DispatchWorkerTaskResult['dispatchOutcome'];
@@ -109,18 +92,13 @@ export type OrcaEnableTeamResult =
       message: string;
     };
 
-/** lifecycle service 的 I/O 边界；register.ts 只负责注入 DB、Maker session 与广播能力。 */
 export interface OrcaLifecycleDeps {
   getActiveTeamByLead(leadSessionId: string): Promise<OrcaTeamSnapshot | null>;
   createActiveTeam(leadSessionId: string): Promise<OrcaTeamSnapshot>;
-  /** 持久化团队创建时显式指定的 Worker 权限；null 清除。旧宿主可缺省。 */
   setTeamWorkerPermissionMode?(teamId: string, mode: OrcaWorkerPermissionMode | null): Promise<void>;
-  /** #3555:active team 是否为初始化中断遗留的孤儿(零 worker 行且无存活创建 reservation)。 */
   isOrphanedTeamInit(teamId: string): Promise<boolean>;
   getWorkerPermissionMode(): OrcaWorkerPermissionMode;
-  /** Lead 会话当前权限档；返回 `bypassPermissions` 时未显式指定权限的协同 Worker 默认完全访问。 */
   getLeadPermissionMode?(leadSessionId: string): Promise<string | null | undefined> | string | null | undefined;
-  /** Host-only per-call provenance, captured with the permission before lifecycle I/O. */
   getWorkerPermissionModeOverride?(leadSessionId: string): Promise<{
     permissionMode?: OrcaWorkerPermissionMode;
     assertCurrent: () => Promise<void>;
@@ -163,11 +141,8 @@ export interface OrcaLifecycleDeps {
   broadcastOrcaWorkerChanged(leadSessionId: string): void;
 }
 
-/** 协同生命周期入口，集中处理 start_team、enable_collab_mode 和 create_worker 的补偿顺序。 */
 export interface OrcaLifecycleService {
-  /** 查询 Lead 当前权限档（供 start_team 权限门禁复用，与默认 Worker 权限解析同源）。 */
   getLeadPermissionMode?(leadSessionId: string): Promise<string | null | undefined> | string | null | undefined;
-  /** Host-only admission check; kept inside native work and its existing compensation. */
   startTeam(params: OrcaStartTeamParams, assertCurrent?: () => Promise<void>): Promise<OrcaStartTeamResult>;
   createWorker(params: OrcaWorkerCreateRequest): Promise<OrcaWorkerCreationResult>;
   enableTeam(params: OrcaEnableTeamParams): Promise<OrcaEnableTeamResult>;
@@ -202,6 +177,7 @@ function normalizeEnableParams(params: OrcaEnableTeamParams): OrcaWorkerCreatePa
         }
       : {}),
     ...(params.workingDir !== undefined ? { workingDir: params.workingDir } : {}),
+    ...(params.workerDialogue !== undefined ? { workerDialogue: params.workerDialogue } : {}),
     ...(params.worktree ? { worktree: params.worktree } : {}),
     ...(params.botId !== undefined ? { botId: params.botId } : {}),
     ...(params.agentDeviceId !== undefined ? { agentDeviceId: params.agentDeviceId } : {}),
@@ -233,11 +209,6 @@ function hasNonEmptyInitialTask(value: string | undefined): value is string {
 }
 
 export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecycleService {
-  // #3555 review(并发误判竞态):本进程正在初始化的 team(已 createActiveTeam、
-  // worker/reservation 尚未落地)绝不能被并发的 enableTeam 判为孤儿收口——
-  // 否则先到的请求会把 worker 写进已被标 failed 的 team,返回成功但 worker
-  // 不出现在 active team 列表。in-flight 集合覆盖同进程全部并发窗口(含长
-  // 初始化);跨进程残余由 store 侧孤儿判定的最小年龄地板兜底。
   const initializingTeamIds = new Set<string>();
   const dispatchSource = 'maker-ipc/collab';
 
@@ -247,7 +218,6 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
     override: Awaited<ReturnType<NonNullable<OrcaLifecycleDeps['getWorkerPermissionModeOverride']>>> | undefined,
     options?: {
       teamId?: string;
-      /** 团队记录里持久化的显式权限；跨重启仍生效。 */
       teamWorkerPermissionMode?: OrcaWorkerPermissionMode | null;
       persistPreference?: boolean;
     },
@@ -283,9 +253,6 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
     context: string;
   }, assertCurrent?: () => Promise<void>): Promise<DispatchWorkerTaskResult | undefined> {
     if (!params.message) return undefined;
-    // The dispatcher maps accepted cancellation to a send result. Remember only
-    // this call's authorization failure so cleanup runs after its locks release.
-    // A queued callback may run later: it rejects that input, not the Worker.
     let rejected: { error: unknown } | undefined;
     const assertAccepted = assertCurrent ? async () => {
       try {
@@ -368,14 +335,10 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
           context: `create_worker/${created.workerSessionId}/initial_task`,
         };
         dispatchResult = await dispatchInitialTask(task, assertCreatedCurrent);
-        // Only retry an explicit pre-dispatch rejection. An exception, remote
-        // acknowledgement loss, or queued input can all hide a successful send.
         if (params.retryRejectedInitialTask && canRetryInitialTask(dispatchResult)) {
           await assertCreatedCurrent?.();
           dispatchResult = await dispatchInitialTask(task, assertCreatedCurrent);
         }
-        // SEND_FAILED is also used for exceptions after handing input to an
-        // adapter. A missing acknowledgement cannot prove the worker is idle.
         if (params.retryRejectedInitialTask && dispatchResult?.dispatchOutcome.kind === 'host-send'
           && dispatchResult.dispatchOutcome.code === 'SEND_FAILED' && !dispatchResult.dispatchOutcome.rejectedBeforeDispatch) {
           dispatchResult = { dispatched: false, dispatchOutcome: {
@@ -522,11 +485,6 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
     const existing = await deps.getActiveTeamByLead(params.leadSessionId);
     await assertCurrent?.();
     if (existing) {
-      // #3555:初始化补偿依赖原进程的 finally / failCreatedTeam,跨进程不原子——
-      // 进程在 createActiveTeam 之后、worker 落地之前退出会遗留 active 空团队,
-      // 此后每次启用都撞 ALREADY_EXISTS,永久阻塞。零 worker 行(任意状态)且无
-      // 存活创建 reservation 的 team 不可能承载用户状态,按 failed 收口后继续本
-      // 次启用;判定失败时保守维持 ALREADY_EXISTS,绝不误收可能有内容的 team。
       const orphaned = initializingTeamIds.has(existing.id)
         ? false
         : await deps.isOrphanedTeamInit(existing.id).catch(() => false);
@@ -555,7 +513,6 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
     } catch (err) {
       return failCreatedTeam({ teamId: team.id, leadSessionId: params.leadSessionId, err });
     } finally {
-      // worker 行(或其失败补偿)落地后,后续判定交还给持久化状态。
       initializingTeamIds.delete(team.id);
     }
     if (!created.ok) {
@@ -597,7 +554,6 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
       if (normalized.initialTask && !params.deferDelegateTask) {
         dispatchResult = await dispatchInitialTask({
           workerSessionId: created.workerSessionId,
-          // 远端 Worker 没有读取 Lead 历史的 Worker 桥，只发任务原文。
           message: created.executionDeviceId
             ? normalized.initialTask
             : buildUiAssignmentInitialTask({

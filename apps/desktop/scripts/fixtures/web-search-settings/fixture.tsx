@@ -9,12 +9,10 @@ const DEFAULTS: WebSearchSettingsWire = { engine: 'bing', customUrlTemplate: '',
 
 mountPage({
   host: (ctx) => {
-    // In-memory stand-in for main's web-search-settings store, with the same validation.
     let state: WebSearchSettingsWire = ctx.case === 'custom'
       ? { ...DEFAULTS, engine: 'custom', customUrlTemplate: 'https://www.google.com/search?q=%s', isCustomized: true }
       : { ...DEFAULTS };
     return {
-      // The row only exists where the selection menu offers web search (Windows / Linux).
       platform: ctx.platform === 'darwin' ? 'win32' : ctx.platform,
       appPreferenceControl: { onSettingsChanged: subscription('settingsChanged') },
       webSearch: {

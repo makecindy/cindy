@@ -19,14 +19,6 @@ interface RollupCounts {
   pageInfo?: { hasNextPage: boolean } | null;
 }
 
-/**
- * GitHub's rollup counts every check run on the head, including runs superseded by a newer
- * execution of the same job (e.g. a concurrency-cancelled duplicate workflow run). Like
- * required-check evaluation, for each app/workflow id/name only the newest check suite counts.
- * Same-named runs inside one suite (e.g. matrix jobs with a fixed name) are independent and all
- * count. Without the complete node list the GitHub counts are kept as-is, so a real failure is
- * never hidden.
- */
 function withoutSupersededRuns(counts: RollupCounts): RollupCounts {
   const { nodes, checkRunCountsByState } = counts;
   if (!nodes || !checkRunCountsByState) return counts;
@@ -118,7 +110,6 @@ interface SummaryResponse {
   } | null;
 }
 
-/** Only thread resolution bits and aggregate counts; never comments or Actions logs. */
 export async function fetchPrSummary(
   client: GithubClient,
   q: PrStatusQuery,
@@ -143,8 +134,6 @@ export async function fetchPrSummary(
         ? summarizeChecks(commit.statusCheckRollup.contexts)
         : { total: 0, failed: 0, passed: 0, pending: 0, skipped: 0 }
       : null;
-  // Keep the existing one-request/100-thread boundary. A truncated count is unknown,
-  // never a misleading lower number (including zero).
   const unresolved = pr.reviewThreads.pageInfo.hasNextPage
     ? null
     : pr.reviewThreads.nodes.filter((n) => !n.isResolved).length;
@@ -205,7 +194,6 @@ const PR_REMOTE_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
 }
 ${PR_REMOTE_FIELDS_FRAGMENT}`;
 
-/** Safe upper bound of PRs combined into one aliased GitHub GraphQL request. */
 export const PR_GRAPHQL_BATCH_MAX = 8;
 
 interface GraphqlPrRemoteNode {
@@ -272,7 +260,6 @@ function mapGraphqlPrToRemoteState(pr: GraphqlPrRemoteNode, q: PrStatusQuery): P
   const unresolved = !threads || threads.pageInfo.hasNextPage
     ? null
     : threads.nodes.filter((n) => !n.isResolved).length;
-  // GitHub's own total: conversation comments, review comments and reviews with a body.
   const commentCount = isCount(pr.totalCommentsCount) ? pr.totalCommentsCount : null;
   const merged = Boolean(pr.merged || pr.state === 'MERGED');
   const mergeable = mapGraphqlMergeable(pr.mergeable);
@@ -323,10 +310,6 @@ function mapGraphqlPrToRemoteState(pr: GraphqlPrRemoteNode, q: PrStatusQuery): P
   };
 }
 
-/**
- * Single-request GraphQL PR status + summary read (0 REST core quota).
- * Converts an empty repository/PR shape to 404.
- */
 export async function fetchPrRemoteGraphql(
   client: GithubClient,
   q: PrStatusQuery,
@@ -343,7 +326,6 @@ export async function fetchPrRemoteGraphql(
   return mapGraphqlPrToRemoteState(pr, q);
 }
 
-/** REST `GET /pulls/{number}` reader (benefits from ETag 304 zero-quota revalidation). */
 export async function fetchPrRemoteRest(
   client: GithubClient,
   q: PrStatusQuery,
@@ -386,7 +368,6 @@ export async function fetchPrRemoteRest(
 
 export interface FetchPrRemoteOptions {
   log?: { debug?: (msg: string, meta?: unknown) => void };
-  /** Skip GraphQL and go straight to REST ETag when GraphQL quota is critical/exhausted and REST is available. */
   shouldPreferRest?: () => boolean | Promise<boolean>;
 }
 
@@ -396,11 +377,6 @@ function isFetchPrRemoteOptions(
   return Boolean(value && ('log' in value || 'shouldPreferRest' in value));
 }
 
-/**
- * GraphQL-first PR status fetch (1 GraphQL call, 0 REST core calls), proactively routing to REST
- * ETag when GraphQL is under critical/exhausted pressure while REST remains available, and falling
- * back to REST when GraphQL is unsupported or unavailable. Auth 401 and clean 404 short-circuit.
- */
 export async function fetchPrRemoteWithFallback(
   client: GithubClient,
   q: PrStatusQuery,
@@ -435,7 +411,6 @@ export type PrRemoteBatchItemResult =
   | { ok: false; error: unknown };
 
 export interface FetchPrRemoteBatchDeps {
-  /** Execute raw GraphQL POST returning parsed `{ data, errors }` so partial errors do not discard valid siblings. */
   executeGraphql: (query: string, variables: Record<string, unknown>) => Promise<unknown>;
   fetchRest: (q: PrStatusQuery) => Promise<PrRemoteState>;
   shouldPreferRest?: () => boolean | Promise<boolean>;
@@ -449,7 +424,6 @@ interface AliasedPrPlan {
   entries: Array<{ index: number; q: PrStatusQuery; repoAlias: string; prAlias: string }>;
 }
 
-/** Build a parameterized aliased GraphQL query grouping PRs by repository without string interpolation. */
 function buildAliasedPrBatchQuery(
   chunk: ReadonlyArray<{ index: number; q: PrStatusQuery }>,
 ): AliasedPrPlan {
@@ -515,11 +489,6 @@ async function settleRestItem(
   }
 }
 
-/**
- * Multi-PR aliased GraphQL batch fetcher with per-PR partial-error handling and automatic REST fallback.
- * Splits large inputs into chunks of at most `batchSize` (default 8) and re-checks GraphQL quota
- * pressure before every chunk so critical/exhausted GraphQL routes straight to REST ETag (304).
- */
 export async function fetchPrRemoteBatchWithFallback(
   queries: readonly PrStatusQuery[],
   deps: FetchPrRemoteBatchDeps,

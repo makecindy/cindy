@@ -1,4 +1,3 @@
-/** Production wiring of the plugin market server icon cache (cindy-media + guarded HTTPS download). */
 import { getActiveAppSession } from '../appSessionState.js';
 import { integrationCacheGet, integrationCachePut } from '../cindy-media/integrationCache.js';
 import { sniffMediaMime } from '../cindy-media/sniffMediaMime.js';

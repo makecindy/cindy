@@ -46,7 +46,6 @@ button:disabled { opacity: .3; cursor: default; }
 .secondary[data-alert=true]::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; background: var(--warn); }
 .sources { display: flex; gap: 8px; padding: 10px 16px 0; }
 .sources[data-drilled=true] { padding-top: 0; }
-/* More than six sources tighten the gaps, as the Swift panel's cell row does. */
 .sources[data-dense=true] { gap: 4px; }
 .source { flex: 1 1 0; min-width: 0; text-align: center; padding: 4px 0 2px; display: flex; flex-direction: column; align-items: center; }
 .source:hover, .more:hover { background: none; }
@@ -55,19 +54,11 @@ button:disabled { opacity: .3; cursor: default; }
 .count > :first-child { visibility: hidden; }
 .count > :last-child { position: absolute; top: 0; right: 0; white-space: nowrap; }
 .metric { font-family: "Quota Barlow", "Segoe UI", sans-serif; font-weight: 600; font-variant-numeric: tabular-nums; }
-/*
- * The Swift panel's 22pt value header: one line, bottom-aligned, so every tube starts at the same
- * height; SourceValue scales a value too wide for its column down to fit.
- */
 .source > .value { display: flex; justify-content: center; align-items: flex-end; width: 100%; height: 22px; line-height: 1; white-space: nowrap; color: var(--ink); }
 .value > span { flex: none; transform-origin: center bottom; }
 .value[data-kind=number] { font-size: 18px; }
 .value[data-kind=balance] { font-size: 16px; }
 .source > .value small { font-family: inherit; font-size: 11px; margin-left: 1px; }
-/*
- * Credits have no percentage: the unit sits under the amount, as on the Swift panel (15pt over
- * 8pt there), at the 10px type floor here, so the pair rises a little above the fixed header.
- */
 .value[data-kind=reserve] { font-size: 14px; }
 .value[data-kind=reserve] > span { display: flex; flex-direction: column; align-items: center; }
 .source > .value[data-kind=reserve] small { font-family: "Segoe UI Variable", "Segoe UI", sans-serif; font-size: 10px; margin: 0; }
@@ -85,7 +76,6 @@ button:disabled { opacity: .3; cursor: default; }
 .tube-stage[data-level=error] .tube-glow { background: var(--error); }
 .tube, .quota-bar { background: linear-gradient(var(--wellTop), var(--wellBottom)); }
 .tube { position: relative; z-index: 1; overflow: hidden; height: 100%; width: 100%; box-shadow: inset 0 0 0 .5px var(--ink4), inset 0 1px 3px var(--wellShade); border-radius: 12px; }
-/* Drawn inside the wall like the Swift strokeBorder, so the recommended tube is no bigger than the rest. */
 .tube[data-best=true] { box-shadow: inset 0 0 0 1px var(--ink2), inset 0 1px 3px var(--wellShade); }
 .well { position: absolute; inset: 3px; overflow: hidden; border-radius: 8px; }
 .reserve-hatch { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
@@ -108,7 +98,6 @@ button:disabled { opacity: .3; cursor: default; }
 .source-when[data-spare=true] { color: var(--spare); }
 .source-when .spare-pie { margin: 0; flex: none; }
 
-/* Quota routing header, scope tabs, breadcrumbs, notices and branch rail (aligned with macOS). */
 .quota-bar-header { padding: 4px 14px 0 18px; }
 .quota-section[data-short=true] .quota-bar-header { padding-top: 2px; }
 .quota-header-row { display: flex; align-items: center; justify-content: space-between; gap: 6px 8px; flex-wrap: wrap; min-height: 28px; }
@@ -145,7 +134,6 @@ button.expiring-pill:hover { background: color-mix(in srgb, var(--spare) 20%, tr
 .quota-empty-copy { padding: 10px 18px 4px; }
 .quota-empty-primary { margin: 0 0 2px; font-size: 12.5px; font-weight: 500; color: var(--ink2); }
 
-/* Expiring focus list (5+ items). */
 .expiring-list { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px 0; }
 .expiring-row { display: flex; align-items: center; gap: 10px; width: 100%; padding: 5px 10px; border-radius: 8px; text-align: left; }
 .expiring-row-icon { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 8px; background: var(--ink5); color: var(--ink); flex: none; }
@@ -160,7 +148,6 @@ button.expiring-pill:hover { background: color-mix(in srgb, var(--spare) 20%, tr
 .expiring-row-chevron { color: var(--ink4); flex: none; }
 .expiring-row:hover .expiring-row-chevron { color: var(--ink2); }
 
-/* All models tab: verdict line, aligned account rows and collapsible provider pools. */
 .all-models { padding: 6px 14px 2px; }
 .all-models[data-short=true] { padding-top: 4px; }
 .quota-verdict { padding: 0 4px 6px; }
@@ -240,7 +227,6 @@ footer[hidden] { display: none; }
 kbd { font: inherit; opacity: .45; }
 .unmeasured { display: flex; align-items: center; gap: 8px; width: calc(100% - 24px); margin: 4px 12px; padding: 6px; text-align: left; }
 .unmeasured > span:not(.logo) { flex: 1; min-width: 0; }
-/* The header's device button: other devices online, and the menu-bar dot while this computer is controlled. */
 .devices-button { margin-left: auto; position: relative; display: inline-flex; align-items: center; gap: 4px; height: 28px; min-width: 28px; padding: 0 8px; border-radius: 9999px; color: var(--ink2); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .devices-button:hover { color: var(--ink); }
 .devices-button + .refresh { margin-left: 0; }
@@ -255,7 +241,6 @@ kbd { font: inherit; opacity: .45; }
 .device-row { display: flex; align-items: center; gap: 10px; padding: 6px 8px; }
 .device-row[data-online=false] { opacity: .6; }
 .device-icon { display: grid; place-items: center; width: 30px; height: 30px; flex: none; border-radius: 50%; background: var(--ink5); color: var(--ink2); }
-/* Same size as the app's device tiles: a 16px glyph, or the user's picture with 25% corners. */
 .device-icon > .logo { width: 16px; height: 16px; }
 .device-image { width: 16px; height: 16px; border-radius: 25%; object-fit: cover; }
 .device-text { flex: 1; min-width: 0; display: grid; gap: 1px; }
@@ -290,7 +275,6 @@ select { max-width: 100%; background: var(--tile); padding: 5px; border: 1px sol
 .detail { text-align: center; }
 .detail > .logo { width: 24px; height: 24px; }
 .detail h1 { margin-top: 8px; font-size: 18px; overflow-wrap: anywhere; }
-/* An account to use freely: the sentence takes the invitation color and leads with its pie (8% minimum wedge, as on Mac). */
 .detail h2[data-spare] { color: var(--spare); }
 .spare-pie { display: inline-block; width: 10px; height: 10px; margin-right: 6px; vertical-align: -1px; }
 .spare-pie circle:first-child { fill: var(--ink4); }
@@ -341,11 +325,6 @@ select { max-width: 100%; background: var(--tile); padding: 5px; border: 1px sol
 .usage-page .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 6px; vertical-align: middle; flex: none; }
 .usage-page > .list-title { margin: 0; padding: 12px 20px 6px; font-size: 12px; font-weight: 500; color: var(--ink); }
 
-/*
- * Motion of the Swift panel (native/menubar/macos-menubar-helper.swift), same curves and
- * durations: Motion.fill/page 500ms, Motion.liquid 900ms, Motion.quick 200ms ease-out. It starts
- * once the prewarmed card is shown, and everything is still under reduced motion.
- */
 @media (prefers-reduced-motion: no-preference) {
   .panel[data-visible=true] { --quota-ease: cubic-bezier(.22, 1, .36, 1); --quota-spring: cubic-bezier(.3, 1.5, .5, 1); }
   .panel[data-visible=true] :is(.tube-stage, .tube, .well) { animation-delay: inherit; }
@@ -365,14 +344,11 @@ select { max-width: 100%; background: var(--tile); padding: 5px; border: 1px sol
     animation: quota-ring 500ms var(--quota-ease) backwards;
     transition: stroke-dasharray 500ms var(--quota-ease);
   }
-  /* Pages: the overview slides a third of the way left, the others move in from the right. */
   .panel[data-visible=true] .page[data-kind=sub] { animation: quota-page-sub 500ms var(--quota-ease) backwards; }
   .panel[data-visible=true] .page[data-kind=main][data-returning=true] { animation: quota-page-main 500ms var(--quota-ease) backwards; }
-  /* The page being left eases out on the same curve, not a reversed one that would hold it opaque. */
   .panel[data-visible=true] .page[data-leaving][data-kind=sub] { animation: quota-page-sub-out 500ms var(--quota-ease) forwards; }
   .panel[data-visible=true] .page[data-leaving][data-kind=main] { animation: quota-page-main-out 500ms var(--quota-ease) forwards; }
   .panel[data-visible=true] button { transition: background-color 200ms ease-out, color 200ms ease-out; }
-  /* A source lifts under the pointer, squeezes when pressed and springs back. */
   .panel[data-visible=true] .source { transition: translate 250ms var(--quota-ease), scale 350ms var(--quota-spring); }
   .source:hover { translate: 0 -3px; }
   .panel[data-visible=true] .source:active { scale: .95; transition: translate 250ms var(--quota-ease), scale 100ms ease-out; }
@@ -380,7 +356,6 @@ select { max-width: 100%; background: var(--tile); padding: 5px; border: 1px sol
   .usage.tile:hover { translate: 0 -1px; }
   .panel[data-visible=true] :is(.primary, .range button) { transition: background-color 200ms ease-out, scale 120ms ease-out; }
   :is(.primary, .range button):active { scale: .97; }
-  /* The logo's ">" slides in on opening, leans forward on hover and pushes on press. */
   .panel[data-visible=true] .open-app > svg {
     transform-origin: right center;
     animation: quota-mark 700ms var(--quota-ease) 450ms backwards;
@@ -392,7 +367,6 @@ select { max-width: 100%; background: var(--tile); padding: 5px; border: 1px sol
   .panel[data-visible=true] .refresh svg { transition: rotate 900ms cubic-bezier(.4, .1, .3, 1); }
   .panel[data-visible=true] .devices-toggle svg { transition: rotate 200ms ease-out; }
   input[role=switch], input[role=switch]::before { transition: background-color 200ms ease-out, left 200ms ease-out; }
-  /* A running task's icon sends out a slow ring. */
   .panel[data-visible=true] .task-icon[data-running=true]::after {
     content: ''; position: absolute; inset: -3px; border: 1px solid var(--ink3); border-radius: 12px;
     animation: quota-pulse 2200ms ease-out infinite;

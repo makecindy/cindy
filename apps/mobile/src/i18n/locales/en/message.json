@@ -387,6 +387,7 @@
     "networkRecoveryAutoContinue": "Continues automatically when network returns",
     "networkRecoveryRemoteDeviceAutoContinue": "Continues automatically when device reconnects",
     "noRetryContent": "No content is available to resend. Clear the error and enter your input again.",
+    "piRestoreTimeoutQueued": "Pi timed out while resuming this task. Your message hasn’t been sent and is still queued.",
     "piImageInputUnsupported": "Image input is not enabled for the current Pi model. Switch to a model that supports images. For a custom model, enable “Supports image input” in provider settings, then start a new Pi task.",
     "codexResumeNotReady": "Codex can't resume this task right now. Try again in a little while.",
     "credentialSwitchWait": "Waiting for another Codex task to finish; it will send automatically once done",
@@ -600,7 +601,19 @@
   "learning": {
     "memory": "Remembered: {{title}}",
     "skillCreated": "Created skill: {{title}}",
-    "skillUpdated": "Updated skill: {{title}}"
+    "skillUpdated": "Updated skill: {{title}}",
+    "memoryReads_one": "Read {{count}} memory",
+    "memoryReads_other": "Read {{count}} memories",
+    "memoryScopeUser": "About you",
+    "memoryScopeProject": "Project",
+    "memoryHostUnsupported": "Cindy on this computer doesn’t support viewing saved memories remotely yet. Update Cindy on that computer to view and edit memories here.",
+    "memoryDeleteTitle": "Delete this memory?",
+    "memoryDeleteConfirm": "Cindy will no longer refer to “{{title}}”.",
+    "memoryTitleLabel": "Title",
+    "memoryBodyLabel": "Content",
+    "memoryTypeFeedback": "Your preferences",
+    "memoryTypeProject": "Projects",
+    "memoryTypeReference": "References"
   },
   "richAnswer": {
     "send": "Send Message",
@@ -806,6 +819,13 @@
     "untitled": "Untitled task",
     "startedOne": "Started",
     "handedToOne": "Handed to",
+    "orcaHandedTo": "Handed to",
+    "orcaSeparator": ", ",
+    "orcaAnd": " and ",
+    "orcaUnnamed_one": "{{count}} unnamed Worker",
+    "orcaUnnamed_other": "{{count}} unnamed Workers",
+    "orcaMore": "and {{count}} Workers in all",
+    "orcaCollapse": "Show less",
     "status": {
       "running": "Running",
       "needsAction": "Waiting for you",

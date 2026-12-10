@@ -1,16 +1,3 @@
-/**
- * PrSummaryPopoverContent — 会话顶栏 PR 徽标（GitContextBadge）与聊天消息
- * PR/MR 链接悬停浮窗（PrLinkHoverPopover）共用的 PR/MR 详情浮窗主体与配套弹窗。
- *
- * 视觉与交互保持单一事实源：
- *   - 头部：状态图标（CI 运行中时原地呼吸光）+ owner/repo #N(或 !N) + 状态文案 + 完整标题（可点外开）
- *     + 分支 → 目标分支 + 复制链接 + 可选设置/管理入口
- *   - 未获取到状态 / 失败：错误原因 + 本机非只读任务下的 GitHub 安装/登录引导
- *   - 详情区（PrDetailsSections）：合并冲突、Checks 汇总与逐条 CI、评论总数与未解决数、审批结论与 Reviewer
- *     （明细经 usePrDetails 按需读取 `get_pr_details`，读不到时退回汇总）
- *   - 插件卡片跟进区：会话内若存在该 PR/MR 的活跃跟进卡片，直接投影其快捷控制条与设置弹窗
- */
-
 import { Copy, GitPullRequest, Settings, X } from 'lucide-react';
 import { lazy, Suspense, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -57,10 +44,6 @@ export const PR_SUMMARY_CLOSE_DELAY_MS = 300;
 export const PR_SUMMARY_POPOVER_CLASS =
   'max-w-[calc(100vw-16px)] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto p-4 w-[360px]';
 
-/**
- * 识别聊天链接中的 GitHub PR 与 GitLab MR 地址，归一化 `www.github.com` 后复用到
- * `parseSessionPrUrl`（与右键“添加到任务”和卡片键保持同一口径）。
- */
 export function parsePrLinkUrl(href: string): (PrIdentity & { url: string }) | null {
   if (!href) return null;
   return parseSessionPrUrl(href.replace(/^https:\/\/www\.github\.com\//i, 'https://github.com/'));
@@ -75,7 +58,6 @@ export interface PrSummaryPopoverContentProps {
   readOnly?: boolean;
   canManage?: boolean;
   prCard?: SessionPrCard | null;
-  /** 仅会话顶栏传入：进入 PR 关联管理。聊天正文链接不传。 */
   onManage?: () => void;
   onClose: () => void;
   onReturnFocus?: () => void;
@@ -142,7 +124,6 @@ export function PrSummaryPopoverContent({
             event.preventDefault();
             void window.electronAPI.openExternal(sessionPrUrl(prRef));
           }}
-          // 无框文字按钮：圆角只塑形键盘焦点环（DESIGN.md §5 登记，使用 8px 内层控件圆角）
           className="group block min-w-0 flex-1 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
         >
           <span className="flex items-center gap-1 text-12 text-[var(--text-secondary)]">
@@ -178,8 +159,6 @@ export function PrSummaryPopoverContent({
           className={cn('-mt-1.5 shrink-0', !onManage && !hasCardSettings && '-mr-2')}
           onClick={async () => {
             try {
-              // PR/MR URLs are rendered locally, like the task/link copy actions;
-              // the native IPC only accepts text previously issued by Main.
               await navigator.clipboard.writeText(sessionPrUrl(prRef));
               toast.success(t('ccAgent.sidebar.deepLink.copied'));
             } catch {
@@ -289,10 +268,6 @@ export function PrSummaryPopoverContent({
   );
 }
 
-/**
- * 浮窗外挂的配套弹窗（GitHub 安装/登录引导 + PR 跟进卡片设置），
- * 与 Popover 并列渲染，确保关闭浮窗时不会把已打开的弹窗一起卸载。
- */
 export function PrSummaryDialogs({
   prRef,
   sessionId,

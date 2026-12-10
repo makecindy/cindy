@@ -1,4 +1,3 @@
-/** Shared browser viewer. Mobile bundles this exact source; Desktop imports it as a CSP-safe module. */
 export function mountRemoteDesktopViewer(root, postMessage, config) {
   const cleanups = [];
   const listen = (target, type, fn, options) => {
@@ -28,8 +27,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       const fit = fillHeight
         ? vh / Math.max(1, dh)
         : Math.min(vw / Math.max(1, dw), vh / Math.max(1, dh));
-      // Keep the detail limit at two viewer points per desktop point. Mobile
-      // permits shrinking below fit; Desktop retains its own zoom policy.
       const maxZoom = Math.max(1, 2 / fit);
       const scale = fit * Math.max(minZoom, Math.min(maxZoom, zoom));
       const width = dw * scale;
@@ -104,7 +101,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           };
           const bytes = delta("bytes");
           if (bytes !== null) bytesPerSecond = bytes * 1000 / elapsed;
-          // Do not include the interval spanning a suspended viewer or an unknown path.
           if (elapsed <= 5000 && sample.unambiguous && previous.unambiguous) {
             const frames = delta("frames"), received = delta("received"), lost = delta("lost");
             if (frames !== null) decodedFps = frames * 1000 / elapsed;
@@ -155,7 +151,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     image = find("image"),
     video = find("video"),
     cursor = find("cursor");
-  // Shared ambient backdrop. Minimal viewer embeds may omit its subtree.
   const bg = find("bg") || null,
     bgCanvas = find("bg-canvas") || null,
     bgContext = bgCanvas ? bgCanvas.getContext("2d") : null;
@@ -183,8 +178,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   let remoteCursor = null,
     lastLocalMove = 0,
     localCursorAwake = false;
-  // The lower native pad is always relative input, independently of the video
-  // surface's touch mode. Keep its contact alive while the finger pauses too.
   let nativeTouchpad = null;
   let touchCursor = null,
     touchCursorTimer = null,
@@ -194,10 +187,11 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   let pending = [],
     pendingSince = 0,
     sending = false,
-    // Deadline while a paste shortcut holds the queue (desktop only; 0 = open),
-    // and which modifier is copy/paste on the controlled computer.
     inputGateUntil = 0,
     clipboardModifier = "control",
+    pasteOnHost = false,
+    hostPaste = null,
+    hostPasteSerial = 0,
     cx = 0.5,
     cy = 0.5,
     drag = false,
@@ -207,8 +201,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     hold = null,
     moved = false;
   const pointers = new Map();
-  // Device touch (a plugin live screen): fingers are touches on the device, never
-  // a mouse or a local pan/zoom. A device without touch input takes no contacts.
   let deviceTouch = false,
     deviceTouchMax = 0;
   const deviceContacts = new Map();
@@ -239,8 +231,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     }
     if (composing) return;
     if (config.desktop && document.activeElement === keyboardInput) return;
-    // Keep focus inside the native evaluateJavaScript call; WebKit can reject
-    // keyboard presentation after requestAnimationFrame loses user activation.
     keyboardInput.blur();
     resetKeyboard();
     keyboardInput.focus({ preventScroll: true });
@@ -255,7 +245,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (!keyboardEnabled || !control || composing) return;
     const text = keyboardInput.value.replace(keyboardSentinel, "");
     if (text) {
-      // Text packets have a UTF-16 budget; never split a surrogate pair.
       let chunk = "";
       for (const character of text) {
         if (chunk.length + character.length > 4096) {
@@ -320,11 +309,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     manualViewMoved = false,
     followRest = null,
     shown = null;
-  // Insets guide centering and pan limits without clipping the full-screen
-  // video surface or adding an opaque strip beside the Dynamic Island.
-  // Keep the host's requested insets intact: a skin/posture update can arrive
-  // before the WebView grows from its old frame. Bound against the live size
-  // when laying out, so that resize restores the complete reserved region.
   const insetForSize = (inset, size) => Math.min(inset, Math.max(0, size - 1));
   const viewportTop = () => insetForSize(viewportTopInset, stage.clientHeight);
   const viewportBottom = () =>
@@ -342,9 +326,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         viewportLeft() -
         (fillHeight ? insetForSize(viewportRightInset, stage.clientWidth) : 0),
     );
-  // Center between the measured top controls and the keyboard edge (stage bottom).
-  // The usable center is (topInset + stageHeight) / 2, so shift by topInset / 2.
-  // Keep the fitted size and cap the shift when the desktop is too tall to fit.
   const verticalOffset = (height) =>
     (usesViewportInsets() ? viewportTop() : 0) +
     (fillHeight
@@ -375,7 +356,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
             zoom,
             fx,
             fy,
-            // Mobile fits both axes; retain Desktop scale semantics.
             config.desktop ? fillHeight && !viewerSized : false,
             config.desktop ? 1 : 0.1,
           );
@@ -386,18 +366,10 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       y: viewportHeight() / 2 + verticalOffset(r.height) - (centered ? 0.5 : fy) * r.height,
     };
   };
-  // 0 at fit, 1 at the pinch limit for the current viewport and display.
   const zoomProgress = (r = layout()) =>
     r.maxZoom > 1
       ? Math.max(0, Math.min(1, (zoom - 1) / (r.maxZoom - 1)))
       : 0;
-  // The backdrop uses 5% / 90% / 5% source segments. The middle 90%
-  // keeps the fitted picture's scale; each outer 5% stretches uniformly
-  // to fill the remaining space, horizontally or vertically as needed.
-  // Zoom and pan never move the backdrop: where the picture covers it, the
-  // opaque picture simply occludes it, so input mapping stays uniform. Returns
-  // null when the fitted picture already covers the stage, unless a Desktop
-  // viewer has shrunk its foreground below fit and still needs the backdrop.
   const bgEdgeFraction = 0.05;
   const bgCenterFraction = 1 - 2 * bgEdgeFraction;
   function backgroundSegments(vw, vh, dw, dh, fill, includeFitted = false) {
@@ -423,9 +395,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     }
     return null;
   }
-  // Native video renders beneath this WebView, so z-order cannot hide the
-  // status behind the picture; cut the picture's rectangle out instead.
-  // Measure the status only after its text or the stage changes, not per frame.
   let statusOrigin = null;
   function clipNetworkStatus(r = layout()) {
     const status = find("network-status");
@@ -469,11 +438,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     }
     bg.style.display = "block";
     bgAxis = seg.axis;
-    // The ambient layer also fills the notch and the area beneath native
-    // controls. Only the interactive picture respects viewport insets.
     const originX = 0;
-    // Source segments are resolved at draw time from the live source dimensions;
-    // these dest rects only encode where each segment lands on the stage.
     bgRects =
       seg.axis === "x"
         ? [
@@ -516,8 +481,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
               h: seg.sideH,
             },
           ];
-    // The layer is shown blurred by 16 CSS px, so a quarter-resolution backing
-    // store looks the same while each repaint moves a sixteenth of the pixels.
     bgDpr = config.desktop ? 0.25 : Math.min(2, window.devicePixelRatio || 1);
     const bw = Math.round(vw * bgDpr),
       bh = Math.round(vh * bgDpr);
@@ -528,10 +491,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     scheduleBackgroundDraw();
     startBackgroundLoop();
   }
-  // One canvas, three draws: each source segment stretches into whatever bar
-  // the picture leaves open. The live video feeds it once presented; until
-  // then the decoded JPEG frame does, so the backdrop always matches the
-  // picture's own pixels and scale in the center segment.
   let bgRects = null,
     bgAxis = "x",
     bgDpr = 1,
@@ -539,21 +498,14 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     bgLoopFrame = null,
     bgDrawnAt = -Infinity,
     bgTrailing = null;
-  // Desktop: the blurred bars need no more than this between repaints while
-  // video plays; a trailing repaint still lands the last picture.
   const bgDesktopIntervalMs = 100;
   function drawBackground() {
     if (!bgContext || !bgRects) return;
     const useVideo =
       videoPresented && video.videoWidth > 0 && video.videoHeight > 0;
     const src = useVideo ? video : image;
-    // drawImage source rects live in the source's own pixel space, which can
-    // differ from dw/dh; fractions of the real bitmap keep every segment lined
-    // up with what the picture element actually shows.
     const sw = useVideo ? video.videoWidth : image.naturalWidth;
     const sh = useVideo ? video.videoHeight : image.naturalHeight;
-    // Cursor updates can schedule a repaint while the next JPEG is loading.
-    // Keep the last backdrop until the replacement has drawable pixels.
     if ((!useVideo && !image.complete) || !(sw > 0 && sh > 0)) return;
     bgDrawnAt = performance.now();
     bgContext.setTransform(bgDpr, 0, 0, bgDpr, 0, 0);
@@ -616,8 +568,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         drawBackground();
       }, wait);
   }
-  // Only the streaming loop stops here; a pending one-shot draw is harmless
-  // (it re-paints the preserved frame) and must survive reconnects.
   function stopBackgroundLoop() {
     if (bgLoopFrame !== null) video.cancelVideoFrameCallback?.(bgLoopFrame);
     bgLoopFrame = null;
@@ -627,12 +577,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   function clearBackground() {
     stopBackgroundLoop();
     bgRects = null;
-    // Resizing a canvas resets its bitmap; same-value assignment still clears.
     if (bgCanvas) bgCanvas.width = bgCanvas.width;
   }
   listen(image, "load", () => scheduleBackgroundDraw());
-  // Older WebViews update the ambient layer on media progress, never with an
-  // idle display-refresh loop. Geometry changes still get a one-shot repaint.
   listen(video, "timeupdate", () => {
     if (videoPresented && typeof video.requestVideoFrameCallback !== "function")
       scheduleBackgroundDraw();
@@ -640,12 +587,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   function panBounds(r) {
     const vw = viewportWidth(),
       vh = viewportHeight();
-    // Automatic cursor/keyboard positioning grows edge clearance with zoom.
-    // Manual phone gestures can use that travel even at or below fit; each axis
-    // reaches at most 240 points or 40% of its viewport.
     const ramp = Math.min(0.5, r.maxZoom - 1);
-    // On a phone, fit is only a snap point: retain panning travel even at or
-    // below it. Desktop keeps the existing zoom-dependent edge clearance.
     const grown =
       !config.desktop && (manualViewMoved || zoom < 1)
         ? 1
@@ -667,8 +609,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       minY: y.min + verticalOffset(r.height),
       maxY: y.max + verticalOffset(r.height),
     };
-    // A camera position required to expose the cursor is a valid resting point,
-    // not elastic overshoot. Preserve it across the next pan/pinch handoff.
     if (followRest) {
       const restX = viewportLeft() + vw / 2 - followRest.fx * r.width,
         restY = vh / 2 + verticalOffset(r.height) - followRest.fy * r.height;
@@ -682,8 +622,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     return bounds;
   }
   const bounded = (v, min, max) => Math.max(min, Math.min(max, v));
-  // Convert displayed overshoot back to finger travel before the next delta,
-  // so reversing direction unwinds smoothly without an edge jump.
   function rubber(v, min, max, inverse = false) {
     const edge = bounded(v, min, max),
       d = v - edge;
@@ -708,7 +646,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     const left = viewportLeft(),
       right = left + viewportWidth(),
       bottom = Math.max(1, stage.clientHeight - viewportBottom());
-    // Keep the entire cursor, including its hotspot offset, clear of chrome.
     const minX = Math.min(right - 1, left + margin + hotX),
       minY = Math.min(
         bottom - 1,
@@ -721,7 +658,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       maxY: Math.max(minY, bottom - margin - (h - hotY)),
     };
   }
-  // Same test the camera uses: zoom, or a desktop wider/taller than the view.
   const cursorCanHide = (r) =>
     zoom > 1 ||
     r.width > viewportWidth() ||
@@ -730,8 +666,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     r.x + r.width > viewportLeft() + viewportWidth() ||
     r.y < (usesViewportInsets() ? viewportTop() : 0) ||
     r.y + r.height > stage.clientHeight - viewportBottom();
-  // Move by the least needed to bring a covered cursor back inside the safe
-  // margin; a cursor that is wholly on screen already stays where it is.
   const revealedBy = (px, py) => {
     const seen = cursorViewport(0),
       safe = cursorViewport();
@@ -746,7 +680,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           : 0,
     };
   };
-  // Settle inside the pan limits, then move only as far as the cursor needs.
   function revealCursor() {
     stopPanAnimation();
     followRest = null;
@@ -767,8 +700,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     const r = layout(),
       v = cursorViewport();
     if (cursorNeedsEntry) {
-      // Re-enter at the nearest visible edge; do not pull a manually positioned
-      // desktop back to the old off-screen cursor before applying this movement.
       cx = clamp((bounded(r.x + cx * r.width, v.minX, v.maxX) - r.x) / r.width);
       cy = clamp(
         (bounded(r.y + cy * r.height, v.minY, v.maxY) - r.y) / r.height,
@@ -796,8 +727,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   function settlePan(snap = false, endedPinch = false) {
     stopPanAnimation();
     const r = layout(), fromZoom = zoom;
-    // The fingers always own the scale. Magnetism is evaluated only after the
-    // last finger lifts, symmetrically for enlargement and reduction near fit.
     const fitSnap = snap && endedPinch && !config.desktop && zoom >= 0.8 && zoom <= 1.2;
     const targetZoom = fitSnap ? 1 : zoom;
     zoom = targetZoom;
@@ -807,8 +736,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (snap && !config.desktop && targetZoom === 1) {
       const centerX = viewportLeft() + (viewportWidth() - target.width) / 2,
         centerY = verticalOffset(target.height) + (viewportHeight() - target.height) / 2;
-      // A visible release zone makes returning to fit easy, without resisting
-      // the drag. Cap it on larger screens so deliberate offsets stay put.
       const snapX = Math.min(96, viewportWidth() * 0.2),
         snapY = Math.min(96, viewportHeight() * 0.2);
       if (fitSnap || Math.abs(x - centerX) <= snapX) x = centerX;
@@ -917,8 +844,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           : "none";
     }
     if (config.desktop) {
-      // Let the local OS own pointer size, DPI and accessibility preferences.
-      // Never use a remote URL or bitmap as the desktop's native cursor.
       cursor.style.display = "none";
       const shape = remoteCursor?.shape;
       stage.style.cursor =
@@ -947,7 +872,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           : "default";
     }
   }
-  // Literal source is required: Hermes function.toString() yields bytecode.
   function validCursor(v) {
     return (
       !!v &&
@@ -982,7 +906,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (!validCursor(value)) return;
     if (!remoteCursor || remoteCursor.png !== value.png)
       cursorImage.src = "data:image/png;base64," + value.png;
-    // Keep delayed host coordinates from pulling the local touchpad backwards.
     const nativeOwnsCursor = nativeTouchpad &&
       (nativeTouchpad.down ||
         performance.now() - Math.max(lastLocalMove, nativeTouchpad.endedAt ?? 0) <= 200);
@@ -1011,8 +934,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   function queue(event) {
     if (!control) return;
     if (!pending.length) pendingSince = performance.now();
-    // Remote visibility can remain hidden after synthetic mouse movement. Wake
-    // the local touchpad cursor until the host reports a visible cursor again.
     if (event.kind === "move" && (mode === "pointer" || nativeTouchpad)) localCursorAwake = true;
     if (event.kind === "key" || event.kind === "text") {
       localCursorAwake = false;
@@ -1023,7 +944,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     const tail = pending[pending.length - 1];
     if (event.kind === "move" && tail?.kind === "move")
       pending[pending.length - 1] = event;
-    // A touch snapshot that only moves the same contacts replaces the previous one.
     else if (
       event.kind === "touch" &&
       tail?.kind === "touch" &&
@@ -1032,8 +952,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       tail.touches.map((t) => t.id).join() === event.touches.map((t) => t.id).join()
     )
       pending[pending.length - 1] = event;
-    // Coalesce only adjacent scrolls, preserving button/key ordering. Bound the
-    // accumulated distance so a delayed ACK cannot replay a large scroll backlog.
     else if (event.kind === "scroll" && tail?.kind === "scroll") {
       tail.dx = Math.max(-2000, Math.min(2000, tail.dx + event.dx));
       tail.dy = Math.max(-2000, Math.min(2000, tail.dy + event.dy));
@@ -1046,17 +964,12 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   let tapRelease = null;
   function flush() {
-    if (!pending.length) return;
-    // A paste shortcut waits for the controller to push the local clipboard
-    // first. That hold is deliberate (and each further paste re-arms it), so
-    // the batch's freshness clock only starts once the gate opens.
+    if (!pending.length || hostPaste) return;
     if (inputGateUntil) {
       if (performance.now() < inputGateUntil) return;
       inputGateUntil = 0;
       pendingSince = performance.now();
     }
-    // Input is an intent about the picture the user saw, not durable work.
-    // Never replay old clicks/typing after a stalled ACK or data channel drains.
     if (performance.now() - pendingSince >= 2000) {
       pending = [];
       control = false;
@@ -1066,14 +979,19 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       return;
     }
     if (sending) return;
-    // Do not route around a congested live data channel: the relay could
-    // overtake its already-buffered key/button events and reorder input.
-    if (pc?.connectionState === "connected" && dc?.readyState === "open" && dc.bufferedAmount >= 16384) return;
-    const events = pending.splice(0, 64),
+    const pasteAt = pending.findIndex((event) => event.kind === "hostPaste");
+    if (pasteAt === 0) {
+      hostPaste = pending.shift();
+      post({ type: "clipboardIntent", action: "paste", pasteId: hostPaste.id });
+      return;
+    }
+    if (!pasteOnHost && pc?.connectionState === "connected" && dc?.readyState === "open" && dc.bufferedAmount >= 16384) return;
+    const events = pending.splice(0, pasteAt < 0 ? 64 : Math.min(64, pasteAt)),
       sequence = ++seq;
     const fieldTap = tapRelease !== null && events.at(-1) === tapRelease;
     if (fieldTap) tapRelease = null;
     if (
+      !pasteOnHost &&
       pc?.connectionState === "connected" &&
       dc &&
       dc.readyState === "open" &&
@@ -1094,8 +1012,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     }
   }
   const inputTimer = setInterval(() => {
-    // Hold displacement controls speed, even without further pointer moves.
-    // Skip missed ticks while awaiting ACK instead of building a scroll backlog.
     if (wheelY?.moved && !sending) {
       const offset = Math.max(-24, Math.min(24, wheelY.y - wheelY.start));
       if (Math.abs(offset) > 4)
@@ -1112,11 +1028,14 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     clearTimeout(hold);
     if (gestureFrame !== null) cancelAnimationFrame(gestureFrame);
     gestureFrame = null;
-    // A paste still waiting for its clipboard push is abandoned, never sent
-    // late; the release itself must reach the computer at once.
     if (inputGateUntil) {
       inputGateUntil = 0;
       pending = [];
+    }
+    if (hostPaste || pending.some((event) => event.kind === "hostPaste")) {
+      pending = [];
+      if (hostPaste) hostPaste.modifiers = [];
+      forgetKeys();
     }
     if (control) {
       queue({ kind: "release" });
@@ -1193,7 +1112,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (!e.nativeInput) wheel.setPointerCapture(e.pointerId);
     wheelY = { id: e.pointerId, y: e.clientY, start: e.clientY, moved: false };
   });
-  // A small dead zone preserves middle clicks; displacement drives the timer.
   listenMouse(wheel, "pointermove", (e) => {
     if (!wheelY || wheelY.id !== e.pointerId) return;
     e.preventDefault();
@@ -1237,14 +1155,11 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   function point(p, constrain = true, r = layout()) {
     const x = (p.x - r.x) / r.width, y = (p.y - r.y) / r.height;
-    // Host input is bounded to the desktop. A camera gesture may start in the
-    // surrounding space and must keep that actual anchor to avoid a jump.
     return { x: constrain ? clamp(x) : x, y: constrain ? clamp(y) : y };
   }
   function onlyMoves(event) {
     return event.touches.every((t) => t.phase === "moved" || t.phase === "stationary");
   }
-  /** Device touch: every contact goes to the device; nothing pans or zooms the picture. */
   function deviceTouchInput(e) {
     e.preventDefault();
     if (!control) return;
@@ -1259,7 +1174,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       while (used.has(id)) id++;
       const p = point(local);
       deviceContacts.set(e.pointerId, { id, x: p.x, y: p.y, phase: "began" });
-      // A swipe that starts at the very edge is a system gesture (Home, back).
       if (deviceContacts.size === 1) {
         const r = layout(),
           band = Math.max(12, Math.min(28, Math.min(r.width, r.height) * 0.04));
@@ -1314,13 +1228,10 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     const p = edgePointer;
     const dt = Math.min(32, Math.max(0, now - edgeTime)) / 1000;
     edgeTime = now;
-    // rAF timestamps describe the frame start and can precede the pointer
-    // handler's performance.now(). A zero-time first frame is not a boundary.
     if (dt === 0) {
       edgeFrame = requestAnimationFrame(edgePanTick);
       return;
     }
-    // A narrow edge band accelerates smoothly to 720 local pixels per second.
     const velocity = (position, extent) => {
       const band = Math.min(28, extent / 4);
       return position < band
@@ -1345,7 +1256,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     stopPanAnimation();
     manualViewMoved = true;
     place(x, y, r);
-    // Keep remote hover/drag attached to the local pointer as the picture moves.
     if (control) {
       const next = point(p);
       cx = next.x;
@@ -1438,8 +1348,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (multi.kind !== "pinch") {
       const pinchSlop = Math.max(6, Math.min(12, multi.d * 0.04));
       if (span >= pinchSlop && span > travel * 0.65) {
-        // A parallel scroll may deliver its two pointer updates in different
-        // frames. Confirm separation briefly before taking over as a pinch.
         if (!multi.candidate)
           multi.candidate = {
             at: Date.now(),
@@ -1481,8 +1389,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         ),
       );
       if (touchAtFit() && requestedZoom > 1) {
-        // The centered picture has moved under the fingers since the pinch
-        // started. Anchor further enlargement to the picture at fit.
         zoom = 1;
         multi.anchor = point(next, false);
       }
@@ -1495,8 +1401,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         multi.anchor.y +
         (viewportHeight() / 2 + verticalOffset(r.height) - next.y) / r.height;
       if (!config.desktop && mode === "touch" && zoom > 1) {
-        // Bring any pan back continuously over the same near-fit range used
-        // on release. A pinch starting inside that range starts at full weight.
         const range = multi.zoom > 1 ? Math.min(0.2, multi.zoom - 1) : 0.2;
         const weight = Math.min(1, (zoom - 1) / range);
         fx = 0.5 + (fx - 0.5) * weight;
@@ -1513,9 +1417,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       const dx = next.x - multi.lastX,
         dy = next.y - multi.lastY;
       if (control && mode !== "pan") {
-        // Hosts scroll whatever is under the desktop cursor. Touch mode has no
-        // visible pointer, so aim it at the fingers once they are over the
-        // desktop; like taps, scrolling over the letterbox does nothing.
         if (!multi.aimed && insideDesktop(next)) {
           const p = point(next);
           cx = p.x;
@@ -1523,7 +1424,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           queue({ kind: "move", x: cx, y: cy });
           multi.aimed = true;
         }
-        // Hosts inject whole pixels; carry fractions so slow drags still scroll.
         const sx = multi.restX - dx,
           sy = multi.restY - dy,
           wx = Math.trunc(sx),
@@ -1716,8 +1616,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     start = null;
     last = null;
     const endedPinch = multi?.kind === "pinch";
-    // Keep the gesture kind while one finger is still down; do not snap until
-    // all fingers lift. A new pair or cancellation replaces/clears it normally.
     if (!pointers.size) multi = null;
     render();
     if (!pointers.size && manualViewMoved) settlePan(true, endedPinch);
@@ -1746,8 +1644,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         }
         const factor =
           e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? stage.clientHeight : 1;
-        // Hosts inject whole pixels; carry fractions so slow trackpad and
-        // scaled-display deltas still scroll.
         const sx = wheelRestX + e.deltaX * factor,
           sy = wheelRestY + e.deltaY * factor,
           wx = Math.trunc(sx) || 0,
@@ -1760,26 +1656,18 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           dx: Math.max(-2000, Math.min(2000, wx)),
           dy: Math.max(-2000, Math.min(2000, wy)),
         });
-        // Let the existing input tick coalesce trackpad bursts. Key/button
-        // edges still flush immediately, preserving their order with scrolls.
       },
       { passive: false },
     );
   listen(config.desktop ? stage : document, "contextmenu", (e) =>
     e.preventDefault(),
   );
-  // Scope selection suppression to the desktop surface, preserving the hidden
-  // textarea's native keyboard/IME editing and programmatic selection.
   listen(stage, "selectstart", (e) => e.preventDefault());
   listen(stage, "dragstart", (e) => e.preventDefault());
   const normalizedKey = (code) =>
     /^(Shift|Control|Alt|Meta)Right$/.test(code)
       ? code.replace(/Right$/, "Left")
       : code;
-  // Remote key state: a key is held from its first keydown until its keyup.
-  // macOS sends no keyup for keys first pressed while Command is held (Cmd+C);
-  // only those are released together with Command. Membership is decided once,
-  // on the not-held -> held transition, so auto-repeat never reclassifies a key.
   const hardwareKeys = new Set();
   const commandKeys = new Set();
   const isModifier = (code) => /^(Shift|Control|Alt|Meta)Left$/.test(code);
@@ -1807,18 +1695,25 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     hardwareKeys.clear();
     commandKeys.clear();
   }
-  // Desktop only. Cmd/Ctrl+V holds the queue until the controller has pushed
-  // the local clipboard (or `inputGate` / the deadline releases it); Cmd/Ctrl+C
-  // and +X ask it to pull the computer's new copy soon after. Both are intents:
-  // the keys themselves still reach the computer unchanged.
+  function queueHostPaste() {
+    if (!pasteOnHost || !control) return;
+    queue({ kind: "hostPaste", id: ++hostPasteSerial, modifiers: [...hardwareKeys].filter(isModifier) });
+    flush();
+  }
   function clipboardShortcut(e, code) {
     const chord = clipboardModifier === "meta" ? e.metaKey : e.ctrlKey;
-    if (!config.desktop || e.repeat || e.altKey || !chord) return;
+    if (!config.desktop || e.altKey || !chord) return false;
+    if (code === "KeyV" && pasteOnHost) {
+      if (!e.repeat) queueHostPaste();
+      return true;
+    }
+    if (e.repeat) return false;
     if (code === "KeyV") {
       inputGateUntil = performance.now() + 1200;
       post({ type: "clipboardIntent", action: "paste" });
     } else if (code === "KeyC" || code === "KeyX")
       post({ type: "clipboardIntent", action: "copy" });
+    return false;
   }
   listen(document, "keydown", (e) => {
     if (config.desktop) {
@@ -1836,9 +1731,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       )
         return;
     }
-    // The focused textarea delivers characters through input (and editing
-    // keys through beforeinput). Forwarding their keydown too types twice on
-    // iOS, where the software keyboard reports both events.
     if (
       (config.desktop || keyboardEnabled) &&
       document.activeElement === keyboardInput &&
@@ -1854,7 +1746,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (control && validKeys.has(normalizedKey(e.code))) {
       e.preventDefault();
       const code = normalizedKey(e.code);
-      clipboardShortcut(e, code);
+      if (clipboardShortcut(e, code)) return;
       pressKey(code);
     }
   });
@@ -1878,8 +1770,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       height: usableHeight(),
     });
   }
-  // A height-only resize is the keyboard or a panel: hold a visible cursor
-  // where it was on screen, then move only as far as the new size requires.
   function keepCursorAcrossResize() {
     const before = shown;
     if (!before) return settlePan();
@@ -1913,8 +1803,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     () => stopBackgroundLoop(),
     () => clearTimeout(touchCursorTimer),
   );
-  // Keep one bounded frame in this document only; never persist desktop pixels.
-  // Snapshot before detaching the track. A JPEG fallback already lives in image.
   function retainFrame() {
     if (
       !videoPresented ||
@@ -1938,7 +1826,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         image.src = canvas.toDataURL("image/jpeg", 0.7);
       }
     } catch {
-      /* Keep the previous compatibility frame if WebKit cannot read video. */
     } finally {
       canvas.width = 0;
       canvas.height = 0;
@@ -1971,8 +1858,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   function revealVideo(g) {
     post({ type: "videoFrameReady", attemptId });
-    // Keep the JPEG decoded and painted as a backing layer. Promote the video
-    // only after its first frame; removing the image exposes WebKit repaint gaps.
     videoPaintCallback = requestAnimationFrame(() => {
       if (g !== generation) return;
       videoPaintCallback = requestAnimationFrame(() => {
@@ -2075,8 +1960,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     release();
     closeRtc();
     post({ type: "fallback", attemptId: failedAttempt, reason });
-    // Local consent is bounded by the host's picker lifetime. Reuse this retry
-    // timer without consuming the finite network-recovery attempts.
     const capturePending = reason === "capture-pending";
     if (canRetry && epoch && (capturePending || retries < net.retryMs.length)) {
       const delay = capturePending
@@ -2259,7 +2142,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
             ? { usernameFragment: candidate.usernameFragment }
             : {}),
         });
-        // Gathering continues after the offer; the serial exchange flushes late addresses.
       };
       dc.onmessage = (e) => {
         try {
@@ -2439,9 +2321,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       return;
     }
     switch (message.type) {
-      // A small control request routed over the live data channel. The host
-      // only receives it after advertising support; otherwise the parent uses
-      // the relay. `sent` tells the parent whether the channel took it.
       case "channelRequest": {
         const id =
           typeof message.id === "string" && message.id.length <= 64
@@ -2506,7 +2385,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         retries = 0;
         if (!config.nativeMedia) connect();
         break;
-      // The host kept this peer, but the picture may now come from another display.
       case "displayGeometry":
         resetStats();
         applyDisplayGeometry(message);
@@ -2526,6 +2404,20 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         break;
       case "releaseInput":
         release();
+        break;
+      case "hostPaste":
+        queueHostPaste();
+        break;
+      case "hostPasteDone":
+        if (hostPaste && message.pasteId === hostPaste.id) {
+          const modifiers = hostPaste.modifiers;
+          hostPaste = null;
+          if (control) {
+            pending.unshift(...modifiers.map((code) => ({ kind: "key", code, down: true })));
+            pendingSince = performance.now();
+            flush();
+          }
+        }
         break;
       case "inputGate":
         if (inputGateUntil) pendingSince = performance.now();
@@ -2632,12 +2524,10 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           keyboardOpen = fillHeight && message.keyboardOpen === true;
         const keepHorizontal =
           fillHeight && (keyboardOpen || keyboardViewportOpen);
-        // Hiding the rail for the keyboard must not enlarge a width-fitted desktop.
         if (keyboardOpen && (!keyboardViewportOpen || !keyboardFitWidth)) {
           keyboardFitWidth = { stageWidth: stage.clientWidth, width: viewportWidth() };
         }
         if (!keyboardOpen) keyboardFitWidth = null;
-        // Opening is observable before the native keyboard has a measured height.
         keyboardViewportOpen = keyboardOpen;
         const fitChanged = fitToInsets !== (message.fitToInsets === true);
         fitToInsets = message.fitToInsets === true;
@@ -2663,8 +2553,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           sideInsetsChanged = sideInsetsChanged || inset !== viewportRightInset;
           viewportRightInset = inset;
         }
-        // Hiding the side toolbar changes the viewport center. Keep the image's
-        // actual horizontal position instead of following that center sideways.
         if (keepHorizontal) {
           stopPanAnimation();
           const r = layout();
@@ -2675,8 +2563,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           const wasOpen = keyboardViewportInset > 0;
           keyboardViewportInset = keyboardInset;
           if (fillHeight && (keyboardInset > 0 || wasOpen)) {
-            // A visible cursor holds still; otherwise move just enough to
-            // show it. Closing first returns to the normal pan limits.
             const r = layout();
             let y = r.y;
             if (keyboardInset === 0) {
@@ -2691,7 +2577,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           }
         }
         if (keepHorizontal) {
-          // Restoring the toolbar can cover the cursor even after a zero-height opening.
           if (!keyboardOpen || keyboardInset > 0) {
             const r = layout(),
               v = cursorViewport(),
@@ -2736,8 +2621,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       }
       case "init":
         nativeVideoActive = false;
-        // Clear instead of forcing visible: the stylesheet hides an image with
-        // no frame yet, otherwise the browser paints a broken-image box.
         image.style.visibility = "";
         desktopScale = null;
         reportedScaleMode = null;
@@ -2760,6 +2643,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         macKeyboard = config.desktop && message.macKeyboard === true;
         clipboardModifier =
           message.clipboardModifier === "meta" ? "meta" : "control";
+        pasteOnHost = config.desktop && message.pasteOnHost === true;
+        hostPaste = null;
         inputGateUntil = 0;
         dw = message.width;
         dh = message.height;
@@ -2786,8 +2671,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         fillHeight = message.fillHeight === true;
         release();
         render();
-        // Orientation can change which side insets apply after the DOM has
-        // already resized. Report that final area even without another resize.
         reportViewport();
         break;
       case "answer":
@@ -2820,13 +2703,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         break;
       }
       case "control": {
-        // A local view-only switch keeps host control, so its release must
-        // still reach the host even if a batch was waiting for its ACK.
         const releaseHost =
           control && message.enabled !== true && message.release === true;
         release();
-        // A new control intent abandons the previous relay batch. Advance the
-        // existing sequence fence so a late old ACK cannot unlock a new batch.
         seq++;
         sending = false;
         inputGateUntil = 0;
@@ -2872,7 +2751,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         manualViewMoved = true;
         stopPanAnimation();
         const fitScale = Math.min(viewportWidth() / dw, viewportHeight() / dh);
-        // Include actual size even when it lies outside the fit-relative range.
         desktopScale = Math.max(
           Math.min(fitScale, 1) * 0.1,
           Math.min(Math.max(5 * fitScale, 5), layout().scale * message.factor),
@@ -2910,8 +2788,6 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         fy = 0.5;
         render();
         break;
-      // Cover the viewport instead of fitting inside it (a device screen whose
-      // shape differs from the phone's); the overflow stays pannable.
       case "fill": {
         if (config.desktop) break;
         stopPanAnimation();
@@ -2945,14 +2821,13 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         pending = [];
         sending = false;
         epoch = null;
+        hostPaste = null;
         closeRtc(message.preserveFrame === true);
         updateMouseButtons();
         render();
         break;
     }
   }
-  // iOS can report equal left/right safe areas in both landscape directions.
-  // Its interface angle distinguishes the notch side even on a 180-degree turn.
   const reportOrientation = () => {
     const angle =
       typeof window.orientation === "number"

@@ -387,6 +387,7 @@
     "networkRecoveryAutoContinue": "네트워크 복구 후 자동으로 계속",
     "networkRecoveryRemoteDeviceAutoContinue": "기기 재연결 후 자동으로 계속",
     "noRetryContent": "다시 보낼 내용이 없습니다. 오류를 지운 후 다시 입력해 주세요.",
+    "piRestoreTimeoutQueued": "Pi에서 작업을 재개하는 시간이 초과되었습니다. 메시지는 아직 전송되지 않았으며 대기열에 남아 있습니다.",
     "piImageInputUnsupported": "현재 Pi 모델에는 이미지 입력이 활성화되어 있지 않습니다. 이미지를 지원하는 모델로 전환하세요. 사용자 지정 모델이라면 제공자 설정에서 ‘이미지 입력 지원’을 켠 다음 새 Pi 작업을 시작하세요.",
     "codexResumeNotReady": "Codex에서 현재 이 작업을 재개할 수 없습니다. 잠시 후 다시 시도해 주세요.",
     "credentialSwitchWait": "다른 Codex 작업이 끝나기를 기다리는 중입니다. 끝나면 자동으로 전송합니다",
@@ -600,7 +601,19 @@
   "learning": {
     "memory": "기억했어요: {{title}}",
     "skillCreated": "스킬 생성: {{title}}",
-    "skillUpdated": "스킬 업데이트: {{title}}"
+    "skillUpdated": "스킬 업데이트: {{title}}",
+    "memoryReads_other": "메모리 {{count}}개를 읽었어요",
+    "memoryScopeUser": "나에 대해",
+    "memoryScopeProject": "프로젝트",
+    "memoryReads_one": "메모리 {{count}}개를 읽었어요",
+    "memoryHostUnsupported": "이 컴퓨터의 Cindy 버전은 아직 저장된 기억 원격 보기를 지원하지 않습니다. 컴퓨터의 Cindy를 업데이트하면 여기에서 바로 보고 편집할 수 있습니다.",
+    "memoryDeleteTitle": "이 기억을 삭제할까요?",
+    "memoryDeleteConfirm": "Cindy는 앞으로 “{{title}}”을(를) 참고하지 않습니다.",
+    "memoryTitleLabel": "제목",
+    "memoryBodyLabel": "내용",
+    "memoryTypeFeedback": "요청 사항",
+    "memoryTypeProject": "프로젝트",
+    "memoryTypeReference": "참고"
   },
   "richAnswer": {
     "send": "메시지 보내기",
@@ -806,6 +819,13 @@
     "untitled": "이름 없는 작업",
     "startedOne": "시작한 작업",
     "handedToOne": "넘긴 작업",
+    "orcaHandedTo": "전달 대상:",
+    "orcaSeparator": ", ",
+    "orcaAnd": " 및 ",
+    "orcaUnnamed_one": "이름 없는 Worker {{count}}명",
+    "orcaUnnamed_other": "이름 없는 Worker {{count}}명",
+    "orcaMore": "총 {{count}}명의 Worker",
+    "orcaCollapse": "접기",
     "status": {
       "running": "실행 중",
       "needsAction": "확인 대기 중",

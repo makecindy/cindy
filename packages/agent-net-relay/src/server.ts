@@ -37,11 +37,9 @@ export const MAX_GRANTS_PER_NETWORK = 4096;
 export const MAX_ACTIVE_GRANTS_PER_HOST = 512;
 
 export class AgentNetError extends Error {
-  /** `retryAfter`: seconds, sent as Retry-After so clients wait out a rate-limit window instead of retrying into it. */
   constructor(readonly status: number, readonly code: string, message = code, readonly retryAfter?: number) { super(message); }
 }
 const fail = (status: number, code: string): never => { throw new AgentNetError(status, code); };
-// React Native checks the public package's types with numeric timer handles.
 function unrefTimer(timer: number | { unref(): void }): void {
   if (typeof timer !== 'number') timer.unref();
 }
@@ -60,27 +58,18 @@ export interface RelayLogger {
 }
 export interface RelayOptions {
   dataDir: string; host?: string; port?: number; udpHost?: string; udpPort?: number;
-  /** Public host for `udpPort` when UDP is published apart from the HTTPS host; clients otherwise use the API host. */
   stunHost?: string;
   mode?: 'official' | 'self-hosted'; publicUrl?: string;
   tls?: { cert: string | Buffer; key: string | Buffer };
   bootstrap?: Bootstrap;
-  /** Official enrollment is a separate endpoint and verifier; member routes never accept account tokens. */
   enroll?: (req: IncomingMessage, body: Record<string, unknown>) => Promise<Enrollment>;
-  /** Host-supplied push delivery; embedded/self-hosted hosts can supply their own provider. */
   notify?: (input: { networkId: string; from: string; to: string; registration: PushRegistration; ciphertext: string }) => Promise<void | { invalidToken?: boolean; apnsEnv?: 'prod' | 'sandbox' }>;
   logger?: RelayLogger; now?: () => number;
   sharing?: AgentNetSharingOptions;
-  /** See MAX_DATAGRAM_QUEUE_DELAY_MS; only tests shorten it. */
   datagramQueueDelayMs?: number;
-  /** Run as one replica of a horizontally scaled official relay (cluster.ts). */
   cluster?: RelayClusterOptions;
-  /** Attachment bytes; defaults to `<dataDir>/media`. Replicas of one cluster must share it. */
   mediaDir?: string;
-  /** Attachment storage in place of mediaDir; one with `direct` lets clients move the ciphertext themselves. */
   mediaStorage?: RelayMediaStorage;
-  /** Addresses or CIDRs of a load balancer that connects to this relay and appends X-Forwarded-For.
-   * Loopback is always trusted; without the balancer here every client is counted as the balancer. */
   trustedProxies?: readonly string[];
 }
 export interface RelayHandle {
@@ -89,52 +78,23 @@ export interface RelayHandle {
 }
 interface Principal { networkId: string; deviceId: string; certificate?: DeviceCertificate; delegation?: Delegation; }
 interface Session { principal: Principal; ws: WebSocket; lastPong: number; remoteControlEnabled: boolean; remoteDesktopEnabled?: boolean; capabilities: string[];
-  /** True only after the client's first valid `presence` frame lands; prevents advertising default `remoteControlEnabled: false` as online. */
   presenceReported: boolean;
-  /** Set when this session replaced one that peers were already told was online, so an early close still announces offline. */
   previouslyAnnouncedOnline?: boolean;
   metadata?: DeviceMetadata; metadataWritten?: boolean;
-  /** Datagrams forwarded to this device; a queue that stops moving drops new ones (see datagramQueue.ts). */
   datagrams: DatagramSendQueue;
-  /** 8-byte digest of the device id; UDP packets name peers by it (udpRelay.ts). */
   hash: Buffer;
-  /** UDP work this device can still cause (see UDP_BUDGET_PER_SECOND): its UDP packets we check and the datagrams we send over UDP for it. */
   udpBudget: { tokens: number; at: number };
-  /**
-   * UDP relay credentials, only for a client that asked for them over an encrypted connection. `address` is the last
-   * registration that proved its source address (echoed the address cookie); `receiving` is what that registration said
-   * about the device getting our UDP packets. `uplinks` drops replayed uplink packets.
-   */
   udp?: { session: Buffer; key: Buffer; counter: bigint; probeCounter: bigint; registeredAt: number; receiving: boolean; address?: { address: string; port: number };
     uplinks: UdpReplayWindow }; }
-/**
- * An idle device re-registers every 15s (every few seconds while sending); after this without one, deliveries to it
- * go back to its WebSocket. Covers the case where its UDP stopped reaching us, so it cannot say `receiving: false`.
- */
 const UDP_REGISTRATION_TTL_MS = 30_000;
-/** Address cookies change every minute; the current and the previous minute's are accepted. */
 const UDP_COOKIE_EPOCH_MS = 60_000;
-/**
- * Per device: UDP packets the relay checks plus datagrams it sends over UDP on the device's behalf, refilled at this rate
- * up to UDP_BUDGET_BURST. 25,000 a second is about 260 Mbit/s of full-size relayed packets; above it the rest of a batch
- * takes the WebSocket (and uplink packets are dropped like any UDP loss). 2026-11-17 review: without it one device
- * sending 64 KiB frames of tiny datagrams kept the relay's event loop busy with one MAC and one send per datagram.
- */
 const UDP_BUDGET_PER_SECOND = 25_000;
 const UDP_BUDGET_BURST = 5_000;
-/** At most this many datagrams of one WebSocket frame go out over UDP; the rest of the frame takes the WebSocket. */
 const MAX_UDP_DATAGRAMS_PER_FRAME = 128;
-/** The UDP socket's own queue (bytes not yet handed to the OS) beyond which new deliveries take the WebSocket. */
 const UDP_SEND_QUEUE_LIMIT_BYTES = 4 * 1024 * 1024;
 function isLoopbackAddress(address: string | undefined): boolean {
   return !!address && (address === '::1' || address.startsWith('127.') || address.startsWith('::ffff:127.'));
 }
-/**
- * UDP credentials are a reusable secret, so they are only handed out where the WebSocket that carries them is encrypted
- * or never leaves this machine. A proxy's X-Forwarded-Proto decides when present (the Desktop gateway and the deployed
- * nginx both set it); a client faking it only exposes its own key. 2026-11-17 review: owner-pinned private relays may be
- * plain http, and the key then travelled in clear.
- */
 function confidentialUpgrade(req: IncomingMessage): boolean {
   const forwarded = req.headers['x-forwarded-proto'];
   const proto = (Array.isArray(forwarded) ? forwarded[0] : forwarded)?.split(',')[0]?.trim().toLowerCase();
@@ -143,15 +103,10 @@ function confidentialUpgrade(req: IncomingMessage): boolean {
   return isLoopbackAddress(req.socket.remoteAddress);
 }
 const silent: RelayLogger = { info() {}, warn() {}, error() {} };
-/** Rate-limit window; every limit below counts requests per process in one window. */
 const RATE_WINDOW_MS = 60_000;
-/** A sharing source is one client address: a whole office behind one NAT, so this only stops
- * floods before authentication. What one client gets is SHARING_DEVICE_LIMIT, after it. */
 const SHARING_SOURCE_LIMIT = 1_200;
 const SHARING_DEVICE_LIMIT = 180;
-/** Buckets live one window; this bounds memory when a flood brings many distinct keys. */
 const MAX_RATE_BUCKETS = 100_000;
-/** Network prefix only (/24, /48): tells a load balancer from clients in logs without identifying a client. */
 function redactAddress(address: string): string {
   const plain = plainAddress(address);
   if (isIP(plain) === 4) return plain.replace(/\.\d+$/, '.0/24');
@@ -186,7 +141,6 @@ function jsonBody(bytes: Buffer): Record<string, unknown> {
 function blankNetwork(id: string, displayName: string, root: string, subject: string): NetworkRecord {
   return { id, name: displayName, rootPublicKey: root, subject, devices: {}, joinCodes: {}, joins: {}, grants: {}, pushTokens: {}, media: {} };
 }
-/** A network created from a verified owner bootstrap: the relay owner's at startup, or an approved tenant's. */
 function ownerNetwork(bootstrap: Bootstrap, ownerName = 'Owner'): NetworkRecord {
   const c = bootstrap.ownerCertificate;
   const network = blankNetwork(c.networkId, name(bootstrap.name), bootstrap.rootPublicKey, c.subject);
@@ -194,10 +148,6 @@ function ownerNetwork(bootstrap: Bootstrap, ownerName = 'Owner'): NetworkRecord 
   return network;
 }
 const TENANT_REQUEST_TTL_MS = 10 * 60_000;
-/**
- * Host networks whose guest admission or pending requests may differ after another replica changed
- * shared sharing state: networks bound to a changed task or share, and networks of changed requests.
- */
 function sharingNetworks(change: RelayStoreChange, sharing: SharingState, requests: DelegationRequest[]): Set<string> {
   const affected = new Set<string>();
   if (change.global.has('delegationRequests')) {
@@ -233,7 +183,6 @@ function sharingNetworks(change: RelayStoreChange, sharing: SharingState, reques
   }
   return affected;
 }
-/** No official URL or fetch is used here. The same engine is embeddable and independently deployable. */
 export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHandle> {
   const now = options.now ?? Date.now;
   const logger = options.logger ?? silent;
@@ -243,10 +192,8 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
   if (mode === 'self-hosted' && options.enroll) throw new Error('SELF_HOSTED_CANNOT_USE_OFFICIAL_ENROLLMENT');
   if (options.stunHost !== undefined && !isAgentNetStunHost(options.stunHost)) throw new Error('INVALID_STUN_HOST');
   const trustedProxy = trustedProxies(options.trustedProxies);
-  // Self-hosted relays stay one process: tenants and the owner bootstrap assume a single writer.
   if (options.cluster && mode !== 'official') throw new Error('CLUSTER_REQUIRES_OFFICIAL_MODE');
   const cluster = options.cluster ? checkClusterOptions(options.cluster) : undefined;
-  // Replicas share the attachment storage; a per-replica default directory would lose files on handover.
   if (cluster && options.mediaDir === undefined && options.mediaStorage === undefined) throw new Error('CLUSTER_MEDIA_DIR_REQUIRED');
   const store: RelayStore = cluster ? await ClusterStore.open(cluster.backend, cluster.replicaId) : await Store.open(options.dataDir);
   if (options.bootstrap) {
@@ -254,7 +201,6 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     const c = bootstrap.ownerCertificate;
     if (!verifyCertificate(bootstrap.rootPublicKey, c, c.issuedAt) || c.role !== 'owner' || c.networkId !== bootstrap.networkId || c.issuedAt > now() + 30_000) throw new Error('INVALID_BOOTSTRAP');
     await store.transaction((state) => {
-      // The bootstrap names the relay owner's network; only its owners administer tenants.
       if (mode === 'self-hosted') state.primaryNetworkId = bootstrap.networkId;
       const existing = own(state.networks, bootstrap.networkId);
       if (existing) {
@@ -265,20 +211,13 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     });
   }
   if (mode === 'self-hosted' && store.primaryNetworkId() === undefined) {
-    // State written before tenants existed holds exactly the owner's network.
     const owners = store.networks().filter(n => !n.tenant);
     if (owners.length === 1) await store.transaction((state) => { state.primaryNetworkId = owners[0].id; });
   }
   if (mode === 'self-hosted' && store.networks().length === 0) throw new Error('SELF_HOSTED_BOOTSTRAP_REQUIRED');
   const sessions = new Map<string, Session>();
-  /** UDP session number (hex) → session; entries for replaced or closed sessions are removed on close or on lookup. */
   const udpSessions = new Map<string, Session>();
-  /**
-   * Per network: device digest (hex) → device id, for devices connected right now. Entries leave with the device's last
-   * session: guest ids are one per share (`guest:` + delegation id), so keeping them would grow without bound.
-   */
   const peerHashes = new Map<string, Map<string, string>>();
-  /** Signs address cookies (udpRelay.ts); only this relay process knows it, so a device cannot make one for an address it does not hold. */
   const cookieSecret = randomBytes(32);
   let udpSocket: UdpSocket | null = null;
   let advertisedUdpPort: number | null = null;
@@ -309,14 +248,11 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     for (const key of keys) done.add(key);
     synchronized.set(req, done);
   }
-  /** Read-only view for checks that run on every forwarded datagram (`active`, `permitted`); see `Store.peekNetwork`. */
   const peekNetwork = (id: string) => (store.peekNetwork(id) ?? fail(401, 'NETWORK_UNKNOWN')) as NetworkRecord;
   const memberRecord = (n: NetworkRecord, id: string) => own(n.devices, id) ?? fail(401, 'DEVICE_UNKNOWN');
-  // Cluster: one owner replica per network. A draining replica no longer owns anything.
   const router = cluster ? createClusterRouter({ secret: cluster.secret, source: requestSource }) : undefined;
   let members: readonly RelayClusterMember[] = cluster ? cluster.backend.members() : [];
   let draining = false;
-  // Set once this replica is in the member list; from then on a list without an owner means "own nothing".
   let joined = false;
   const owners = new Map<string, RelayClusterMember | undefined>();
   function ownerOf(networkId: string): RelayClusterMember | undefined {
@@ -327,29 +263,20 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     }
     return owners.get(networkId);
   }
-  /**
-   * Before joining (startup) a replica serves what reaches it. Once joined, a member list with no owner for
-   * the network (this replica fenced itself after losing its lease, or every member dropped out) means it
-   * owns nothing: falling back to single-process behaviour would let it keep sessions a new owner also serves.
-   */
   const owns = (networkId: string) => {
     if (!cluster) return true;
     const owner = ownerOf(networkId);
     return owner ? owner.id === cluster.replicaId : !joined;
   };
-  /** A request for a network that currently has no owner anywhere (see owns); hops are judged by their target. */
   const ownerless = (req: IncomingMessage) => {
     if (!cluster || !joined || router?.trusted(req)) return false;
     const networkId = routingNetwork(req);
     return networkId !== undefined && ownerOf(networkId) === undefined;
   };
-  /** Rate-limit source: the original client, also when another replica passed the request on. */
   const clientAddress = (req: IncomingMessage) => router?.clientAddress(req) ?? requestSource(req);
-  /** A refused bucket's window ended: record how many requests it really saw. */
   function windowClosed(bucket: { count: number; limited?: { kind: string; subject: string; maximum: number } }): void {
     if (bucket.limited) logger.warn({ limit: bucket.limited.kind, subject: bucket.limited.subject, maximum: bucket.limited.maximum, requests: bucket.count }, 'agent-net rate limit window closed');
   }
-  /** Seconds until `key` may try again, or 0 when this request is admitted (fixed one-minute windows). */
   function throttle(key: string, maximum = 60): number {
     const at = now();
     const bucket = rate.get(key);
@@ -363,7 +290,6 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     return 0;
   }
   const allow = (key: string, maximum?: number) => throttle(key, maximum) === 0;
-  /** Refuses with 429 + Retry-After. The first refusal of a window is logged with a redacted subject; the sweep logs its total. */
   function limit(kind: string, subject: string, maximum: number, redacted: string): void {
     const wait = throttle(kind + ':' + subject, maximum);
     if (!wait) return;
@@ -378,7 +304,6 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     const source = clientAddress(req);
     limit(kind, source, maximum, redactAddress(source));
   };
-  /** A loopback ingress (Desktop gateway, local Nginx) or a configured balancer appends the real client. */
   function requestSource(req: IncomingMessage): string {
     return clientAddressOf(req.socket.remoteAddress, req.headers['x-forwarded-for'], trustedProxy);
   }
@@ -386,9 +311,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     const id = key(networkId, device) + '\0' + nonce;
     if (nonces.has(id)) fail(401, 'REQUEST_REPLAYED');
     if (nonces.size >= 50_000) fail(429, 'TOO_MANY_REQUESTS');
-    // Keep for the full acceptance window, including timestamps up to 90 seconds ahead.
     const until = now() + 180_000;
-    // A network can move to another replica within the window; the claim is cluster-wide.
     if (cluster) {
       let accepted: boolean;
       try { accepted = await cluster.backend.claimNonce(id, until); } catch { return fail(503, 'CLUSTER_STATE_UNAVAILABLE'); }
@@ -442,7 +365,6 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     });
     return { networkId: n.id, deviceId: c.deviceId, certificate: c };
   }
-  // Existing serials are UUIDs. After rejoin, the signed serial carries a new membership generation.
   const certificateGeneration = (certificate: DeviceCertificate): string | undefined =>
     /^rejoin-([a-f0-9]{32})\./.exec(certificate.serial)?.[1];
   const sameMembership = (current: DeviceRecord, incoming: DeviceCertificate): boolean =>
@@ -476,7 +398,6 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     } catch { return false; }
   }
   const requireOwner = (p: Principal) => p.certificate?.role === 'owner' ? undefined : fail(403, 'OWNER_REQUIRED');
-  // A tenant's own owner manages only its network; relay-wide tenant administration is the relay owner's.
   const requireRelayOwner = (p: Principal) => !p.delegation && p.certificate?.role === 'owner' && store.primaryNetworkId() !== undefined
     && p.networkId === store.primaryNetworkId() ? undefined : fail(403, 'FORBIDDEN');
   const expiredCredential = (p: Principal) => (p.certificate?.expiresAt ?? p.delegation?.expiresAt ?? Infinity) <= now();
@@ -523,7 +444,6 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     const online = !!session && session.presenceReported && active(session.principal);
     return { online, capabilities: online ? session.capabilities : [] };
   }
-  /** Another replica changed this network: close the sessions it no longer admits, then republish. */
   function refresh(networkId: string): void {
     let present = false;
     for (const [id, session] of sessions) if (session.principal.networkId === networkId) {
@@ -546,7 +466,6 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     return !!grant && grant.revokedAt === null && usableDelegation(n, grant.delegation)
       && endpointUsable(n, grant.delegation, sender.deviceId);
   }
-  /** Take `count` from the device's UDP budget; false when it is spent (see UDP_BUDGET_PER_SECOND). */
   function spendUdpBudget(session: Session, count: number): boolean {
     const budget = session.udpBudget, at = performance.now();
     budget.tokens = Math.min(UDP_BUDGET_BURST, budget.tokens + (at - budget.at) * UDP_BUDGET_PER_SECOND / 1000);
@@ -555,13 +474,6 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     budget.tokens -= count;
     return true;
   }
-  /**
-   * Hand datagrams from `source` to `target`: over UDP when the target proved its address, says it receives our UDP and
-   * registered recently; otherwise, and for whatever UDP does not take, over its WebSocket. UDP only carries core-sized
-   * datagrams (UDP_RELAY_MIN/MAX_FORWARD_BYTES), at most MAX_UDP_DATAGRAMS_PER_FRAME per batch, within the source's budget
-   * and while the UDP socket keeps up; the WebSocket path is unchanged: a queue that stops moving drops like UDP (datagramQueue.ts).
-   * `charged`: the batch is one UDP uplink packet whose budget was already taken.
-   */
   function forwardDatagrams(source: Session, target: Session, datagrams: readonly Uint8Array[], charged = false): void {
     const udp = target.udp;
     let rest = datagrams;
@@ -580,15 +492,11 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     }
     if (target.ws.readyState !== WebSocket.OPEN || target.ws.bufferedAmount > 1024 * 1024) return;
     try { target.datagrams.sendDatagram(encodeDatagrams(source.principal.deviceId, rest)); }
-    catch { /* The rewritten source may be longer: drop oversized batches like UDP. */ }
+    catch { }
   }
   function addressCookie(session: Buffer, remote: RemoteInfo, epoch: number): Buffer {
     return udpRelayAddressCookie(cookieSecret, session, remote.address, remote.port, epoch);
   }
-  /**
-   * Registration and uplink packets on the shared UDP port. Anything that fails authentication is dropped silently.
-   * Each packet that gets as far as the MAC check costs its session's UDP budget, so one device cannot keep the relay busy.
-   */
   function receiveUdpRelay(packet: Buffer, remote: RemoteInfo): void {
     const id = readUdpRelaySession(packet);
     if (!id) return;
@@ -600,28 +508,21 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     if (!spendUdpBudget(session, 1)) return;
     if (packet[0] === UDP_RELAY_REGISTER) {
       const registration = verifyUdpRegister(packet, session.udp.key);
-      // Increasing counters only: a replayed registration cannot move this session's address.
       if (registration === null || registration.counter <= session.udp.counter) return;
       session.udp.counter = registration.counter;
       const at = now(), epoch = Math.floor(at / UDP_COOKIE_EPOCH_MS);
-      // Only an address that echoed the cookie we sent to it may receive this session's datagrams. A registration with a
-      // forged source address never sees that address's cookie, so it cannot point the session at someone else
-      // (2026-11-17 review: one such registration used to redirect a session's traffic to any IP). An unproven one may
-      // still turn UDP delivery off, which only moves the session back to its own WebSocket.
       const proven = [epoch, epoch - 1].some((e) => sameUdpRelayCookie(addressCookie(session.udp!.session, remote, e), registration.cookie));
       if (proven) {
         session.udp.address = { address: remote.address, port: remote.port };
         session.udp.receiving = registration.receiving;
         session.udp.registeredAt = at;
       } else if (!registration.receiving) session.udp.receiving = false;
-      // The ack is shorter than the registration: answering an unproven address amplifies nothing.
       udpSocket?.send(encodeUdpRegisterAck(session.udp, registration.counter, proven, addressCookie(session.udp.session, remote, epoch)),
         remote.port, remote.address);
       return;
     }
     if (packet[0] === UDP_RELAY_PROBE) {
       const probe = verifyUdpProbe(packet, session.udp.key);
-      // Increasing counters only, and only to an already-proven address with a fresh registration; ack is strictly shorter than probe.
       if (probe === null || probe.counter <= session.udp.probeCounter) return;
       if (!session.udp.address || session.udp.address.address !== remote.address || session.udp.address.port !== remote.port
         || now() - session.udp.registeredAt >= UDP_REGISTRATION_TTL_MS) return;
@@ -632,13 +533,10 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
       return;
     }
     const up = verifyUdpUp(packet, session.udp.key);
-    // Each uplink counter is taken once: a captured packet replayed later is not forwarded again.
     if (!up || !session.udp.uplinks.accept(up.counter)) return;
     const targetId = peerHashes.get(principal.networkId)?.get(up.dstHash.toString('hex'));
     if (!targetId || targetId === principal.deviceId) return;
     if (!permitted(principal, targetId)) {
-      // Same as the WebSocket path: a guest writing outside its scope loses its session; a member's in-flight packets
-      // for a just-revoked peer are only dropped.
       if (principal.delegation) session.ws.close(1008, 'scope violation');
       return;
     }
@@ -685,8 +583,6 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     },
     async remember(account, device, nonce) {
       try { await remember('sharing:' + account, device, nonce); } catch (error) {
-        // The scoped identity verifier preserves SharingError statuses; backend outages must
-        // not be converted by it into an invalid-account 401.
         if (error instanceof AgentNetError) throw new SharingError(error.code, error.status, error.message);
         throw error;
       }
@@ -705,7 +601,6 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     async hostStatus(deviceId, networkId) {
       const owner = ownerOf(networkId);
       if (!router || !owner || owner.id === cluster?.replicaId) return localHostStatus(deviceId, networkId);
-      // The host's live session is on its network's owner.
       return router.hostStatus(owner, networkId, deviceId).catch(() => ({ online: false, capabilities: [] }));
     },
     changed(networkIds) {
@@ -735,10 +630,8 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
       res.end(asset.body); return;
     }
     if (url.pathname === '/health' && method === 'GET') return writeJson(res, 200, { status: 'ok', protocolVersion: AGENT_NET_VERSION, udp: options.udpPort === undefined ? 'disabled' : 'ok' });
-    // Readiness for load balancers: a leaving replica stops receiving new connections; liveness stays /health.
     if (url.pathname === '/ready' && method === 'GET') return draining ? writeJson(res, 503, { status: 'draining' }) : writeJson(res, 200, { status: 'ready' });
     if (url.pathname.startsWith(CLUSTER_PATH + '/')) {
-      // Between replicas only; the hop secret never reaches clients.
       if (!router?.trusted(req)) return fail(404, 'NOT_FOUND');
       if (url.pathname === CLUSTER_PATH + '/host-status' && method === 'GET') {
         return writeJson(res, 200, localHostStatus(identifier(url.searchParams.get('device')), identifier(url.searchParams.get('network'))));
@@ -823,8 +716,6 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
       if (!join || join.expiresAt <= now() || join.pollHash !== sha256(string(body.pollToken))) return fail(403, 'POLL_TOKEN_INVALID');
       return writeJson(res, 200, { status: join.status, ...(join.status === 'approved' ? { certificate: join.certificate, rootPublicKey: n.rootPublicKey } : {}) });
     }
-    // Another account asks for its own network on this relay. The invite code came from the
-    // relay owner's share link; the owner still approves after comparing the short code.
     if (url.pathname === API + '/tenant-join' && method === 'POST') {
       if (mode !== 'self-hosted' || store.primaryNetworkId() === undefined) return fail(404, 'NOT_FOUND');
       limitSource('tenant', req, 20);
@@ -852,7 +743,6 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
       return writeJson(res, 200, { status: entry.status, ...(entry.status === 'approved' ? { networkId: entry.request.bootstrap.networkId } : {}) });
     }
     if (!url.pathname.startsWith(API + '/')) return fail(404, 'NOT_FOUND');
-    // Binary media chunks and JSON controls are both signed over their exact bytes.
     const binaryUpload = method === 'PUT' && /^\/api\/agent-net\/(?:guest\/)?media\/[A-Za-z0-9-]+$/.test(url.pathname)
       && req.headers['content-type'] === 'application/octet-stream';
     if (binaryUpload && binaryBodies >= 8) { req.resume(); return fail(429, 'MEDIA_UPLOAD_BUSY'); }
@@ -983,15 +873,12 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     const tenant = url.pathname.match(/^\/api\/agent-net\/tenants\/([^/]+)$/);
     if (tenant && method === 'DELETE') {
       const target = decodeURIComponent(tenant[1]);
-      // The relay owner revokes a tenant; the tenant's own owner may also leave.
       if (principal.delegation || principal.certificate?.role !== 'owner' || principal.networkId !== target) requireRelayOwner(principal);
       const media = await store.transaction((state) => {
         const removed = own(state.networks, target);
         if (!removed?.tenant) return fail(404, 'NOT_FOUND');
-        // Re-admitting a tenant must not restore its old shares or invitations.
         for (const book of [state.sharing, state.privateSharing]) {
           if (!book) continue;
-          // Its linked Device Link shares too, or they could never be linked from the account's next network.
           if (book.linkedShares?.some(linked => linked.networkId === target)) book.linkedShares = book.linkedShares.filter(linked => linked.networkId !== target);
           const bindings = book.bindings.filter(binding => binding.networkId === target);
           if (!bindings.length) continue;
@@ -1024,8 +911,6 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     const device = url.pathname.match(/^\/api\/agent-net\/devices\/([^/]+)$/);
     if (device && ['PATCH', 'DELETE'].includes(method)) {
       const target = decodeURIComponent(device[1]);
-      // V1 parity: a paired member can edit a display alias. Removing another
-      // member remains an owner operation; a member can only leave itself.
       if (method === 'DELETE' && principal.deviceId !== target) requireOwner(principal);
       await store.transaction((state) => {
         const current = memberRecord(state.networks[n.id], target);
@@ -1054,9 +939,6 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
           && (grant.revokedAt === null || grant.revokedAt + MAX_GRANT_LIFETIME_MS <= now())) delete current.grants[id];
         const previous = own(current.grants, d.id);
         if (body.previousSignature !== undefined && (typeof body.previousSignature !== 'string' || previous?.delegation.signature !== body.previousSignature)) return fail(409, 'GRANT_CHANGED');
-        // Exact executor certificates make grants variable-sized. Reserve half
-        // of the control envelope for the member roster and pending requests;
-        // rejecting this write keeps existing peers' directories decodable.
         const affected = new Set([d.hostDeviceId, ...(d.executors ?? []).map(e => e.certificate.deviceId)]);
         const sizes = new Map([...affected].map(id => [id, Buffer.byteLength(JSON.stringify(d)) + 1]));
         for (const saved of Object.values(current.grants)) {
@@ -1067,8 +949,6 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
         if ([...sizes.values()].some(bytes => bytes > MAX_CONTROL_BYTES / 2)) return fail(429, 'GRANT_DIRECTORY_LIMIT');
         if (previous) {
           const old = previous.delegation;
-          // A lease can extend only the very same authorization. Revocation or
-          // re-admission must use a new ID; late renewal cannot resurrect it.
           if (previous.revokedAt !== null || old.hostDeviceId !== d.hostDeviceId || old.kind !== d.kind
             || old.resourceId !== d.resourceId || old.guestDeviceId !== d.guestDeviceId
             || old.guestSigningKey !== d.guestSigningKey || old.guestTransportKey !== d.guestTransportKey
@@ -1177,8 +1057,6 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
         const other = principal.deviceId === item.owner ? item.recipient : item.owner;
         if (!active(principal) || (principal.delegation || method === 'PUT' || media[2]) && !permitted(principal, other)) return fail(403, 'FORBIDDEN');
         if (media[2]) {
-          // Direct transfer: the owner writes the chunks to the storage itself. The relay authorizes each one and
-          // takes the stored length from the storage, never from the client.
           if (!storage.direct) return fail(404, 'NOT_FOUND');
           if (method !== 'POST') return fail(405, 'METHOD_NOT_ALLOWED');
           if (principal.deviceId !== item.owner) return fail(403, 'FORBIDDEN');
@@ -1200,7 +1078,6 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
         }
         if (method === 'GET') {
           if (item.received !== item.size) return fail(409, 'MEDIA_INCOMPLETE');
-          // A client that can reach the storage reads the ciphertext there; the relay only authorizes the read.
           if (storage.direct && req.headers[MEDIA_TRANSFER_HEADER] === MEDIA_TRANSFER_DIRECT) {
             const request = boundedGrant(await storage.direct.read(media[1]));
             res.setHeader(MEDIA_TRANSFER_HEADER, MEDIA_TRANSFER_DIRECT);
@@ -1215,7 +1092,6 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
             else { start = Number(match[1]); if (match[2]) end = Math.min(end, Number(match[2])); }
             if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end || start >= item.size) return fail(416, 'INVALID_MEDIA_RANGE');
           }
-          // Open the stream first: a storage failure must still be answered with a 503, impossible once headers are out.
           const stream = await storage.read(media[1], start, end);
           res.writeHead(range ? 206 : 200, { 'content-type': 'application/octet-stream', 'cache-control': 'no-store',
             'accept-ranges': 'bytes', 'content-length': end - start + 1, ...(range ? { 'content-range': 'bytes ' + start + '-' + end + '/' + item.size } : {}) });
@@ -1243,19 +1119,12 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     }
     return fail(404, 'NOT_FOUND');
   }
-  /** The replica that owns the request's network, when that is not this one. A hop from another
-   * replica is always served here, so differing member lists cannot bounce a request around. */
   function forwardTarget(req: IncomingMessage): RelayClusterMember | undefined {
     if (!cluster || !router || router.trusted(req)) return undefined;
     const networkId = routingNetwork(req);
     const owner = networkId === undefined ? undefined : ownerOf(networkId);
     return owner && owner.id !== cluster.replicaId ? owner : undefined;
   }
-  /**
-   * A direct write granted before a removal can still land and recreate the object. With direct storage a removed
-   * upload therefore stays as an expired record (it reads as gone and counts against no quota) until every grant
-   * has lapsed, and the expiry sweep, which waits as long, removes the object again.
-   */
   const retainExpiredMs = storage.direct ? DIRECT_GRANT_MAX_MS : 0;
   function retireMedia(network: NetworkRecord, id: string): void {
     const item = network.media[id];
@@ -1273,7 +1142,6 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     logger.warn({}, 'agent-net media storage unavailable');
   }
   function stateUnavailable(error: RelayStateUnavailableError): void {
-    // An outage fails every write; one line per interval is enough to alert on.
     if (now() - stateWarnedAt < 10_000) return;
     stateWarnedAt = now();
     logger.warn({ code: error.code }, 'agent-net shared state unavailable');
@@ -1288,9 +1156,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
       if (error instanceof AgentNetError) writeJson(res, error.status, { error: { code: error.code, message: error.message } },
         error.retryAfter ? { 'retry-after': String(error.retryAfter) } : undefined);
       else if (error instanceof SharingError) writeJson(res, error.statusCode, { error: { code: error.code, message: error.message } });
-      // Shared state unreachable or contended: retryable, never an authorization result.
       else if (error instanceof RelayStateUnavailableError) { stateUnavailable(error); writeJson(res, 503, { error: { code: 'CLUSTER_STATE_UNAVAILABLE', message: 'Shared state unavailable' } }); }
-      // Attachment storage down: retryable, like the shared state.
       else if (error instanceof RelayMediaStorageUnavailableError) { storageUnavailable(); writeJson(res, 503, { error: { code: 'MEDIA_STORAGE_UNAVAILABLE', message: 'Attachment storage unavailable' } }); }
       else { logger.error({ name: error instanceof Error ? error.name : 'Unknown' }, 'agent-net request failed'); writeJson(res, 500, { error: { code: 'INTERNAL_ERROR', message: 'Internal error' } }); }
     });
@@ -1304,7 +1170,6 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     const target = forwardTarget(req);
     if (target) { router!.upgrade(req, socket, head, target); return; }
     if (ownerless(req)) { socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); return; }
-    // A leaving replica accepts no new sessions; the client retries and reaches a remaining one.
     if (draining) { socket.destroy(); return; }
     pendingUpgrades.add(socket);
     socket.once('close', () => pendingUpgrades.delete(socket));
@@ -1320,8 +1185,6 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
         const previouslyAnnouncedOnline = !!replaced && (replaced.presenceReported || !!replaced.previouslyAnnouncedOnline);
         if (replaced?.udp && udpSessions.get(replaced.udp.session.toString('hex')) === replaced) udpSessions.delete(replaced.udp.session.toString('hex'));
         replaced?.ws.close(4409, 'replaced');
-        // Only clients that ask for this packet format, over an encrypted or local connection, get UDP credentials: one that
-        // cannot use them (older Desktop, Mobile) never registers, so it gets no key and the relay keeps no UDP state for it.
         const wantsUdp = udpSocket !== null && req.headers[UDP_RELAY_HEADER] === UDP_RELAY_VERSION && confidentialUpgrade(req);
         const session: Session = { principal, ws, lastPong: now(), remoteControlEnabled: false, capabilities: [],
           presenceReported: false, ...(previouslyAnnouncedOnline ? { previouslyAnnouncedOnline: true } : {}),
@@ -1373,8 +1236,6 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
               session.remoteControlEnabled = control.remoteControlEnabled;
               session.capabilities = control.capabilities as string[];
               if (typeof control.remoteDesktopEnabled === 'boolean') session.remoteDesktopEnabled = control.remoteDesktopEnabled;
-              // Additive V2 metadata preserves offline device management. An old
-              // client can omit it without erasing the last known platform.
               const metadata = { ...(typeof control.platform === 'string' ? { platform: control.platform } : {}),
                 ...(typeof control.app === 'string' ? { app: control.app } : {}),
                 ...(typeof control.deviceName === 'string' ? { deviceName: control.deviceName.trim() } : {}),
@@ -1383,8 +1244,6 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
               session.metadata = { ...session.metadata, ...metadata };
               session.presenceReported = true;
               session.previouslyAnnouncedOnline = false;
-              // Metadata is stable for a socket lifetime. Presence/busy changes
-              // must not enqueue an unbounded sequence of disk transactions.
               if (!session.metadataWritten) { session.metadataWritten = true; void store.transaction(state => {
                 const device = state.networks[principal.networkId]?.devices[principal.deviceId];
                 if (device && device.revokedAt === null) { device.metadata = { ...device.metadata,
@@ -1399,11 +1258,8 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
           }
           const frame = decodeDatagrams(bytes);
           if (!frame) { ws.close(1008, 'invalid datagram frame'); return; }
-          // No device has a reason to relay to itself; it would only turn its own WebSocket upload into UDP fan-out.
           if (frame.deviceId === principal.deviceId) return;
           if (!permitted(principal, frame.deviceId)) {
-            // A member can still have in-flight packets for a just-revoked peer. Drop that destination,
-            // not its shared session and the unrelated healthy connections carried by it.
             if (principal.delegation) ws.close(1008, 'scope violation');
             return;
           }
@@ -1421,8 +1277,6 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
               if (device && device.revokedAt === null) device.lastSeenAt = now();
             }).catch(() => undefined);
           }
-          // The device's digest leaves with its last session (also when revocation removed it from `sessions` first);
-          // a session that replaced this one keeps it.
           if (!sessions.has(id)) {
             const hashes = peerHashes.get(principal.networkId);
             if (hashes?.get(session.hash.toString('hex')) === principal.deviceId) hashes.delete(session.hash.toString('hex'));
@@ -1459,8 +1313,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
       await new Promise<void>((resolve, reject) => { udp.once('error', reject); udp.bind(options.udpPort, udpHost, () => { udp.off('error', reject); resolve(); }); });
     } catch (error) { server.closeAllConnections(); server.close(); udp.close(); throw error; }
     udp.on('error', (error) => logger.warn({ name: error.name }, 'agent-net UDP error'));
-    // Relayed traffic bursts at line rate; the OS defaults (64–208 KiB) would drop most of a burst. Best effort.
-    try { udp.setRecvBufferSize(4 * 1024 * 1024); udp.setSendBufferSize(4 * 1024 * 1024); } catch { /* keep OS defaults */ }
+    try { udp.setRecvBufferSize(4 * 1024 * 1024); udp.setSendBufferSize(4 * 1024 * 1024); } catch { }
     advertisedUdpPort = (udp.address() as AddressInfo).port;
     udpSocket = udp;
   }
@@ -1484,7 +1337,6 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
       else if (!owns(session.principal.networkId)) { sessions.delete(id); session.ws.close(1012, 'network moved'); }
       else session.ws.ping();
     }
-    // Replicas share state; each cleans only the networks it owns.
     const ownedIds = store instanceof ClusterStore ? store.networkIds().filter(owns) : undefined;
     const swept = ownedIds ? ownedIds.flatMap(id => store.network(id) ?? []) : store.networks();
     for (const n of swept) for (const [id, upload] of Object.entries(n.media)) if (upload.expiresAt + retainExpiredMs <= at) {
@@ -1498,8 +1350,6 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     if (!sweeping) {
       sweeping = true;
       const cleanup = ownedIds
-        // One small commit per owned network with expired entries: a transaction over every owned
-        // network would conflict with each write any other replica makes to any of them.
         ? (async () => {
           for (const n of swept) if (hasExpiredEntries(n, at)) await store.transaction((state) => {
             const current = state.networks[n.id];
@@ -1520,10 +1370,9 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
   const listeningUrl = (options.tls ? 'https://' : 'http://') + publicHost + ':' + address.port;
   const unsubscribe: Array<() => void> = [];
   if (cluster && store instanceof ClusterStore) {
-    // Membership changes move only the networks this replica gains or loses; their devices reconnect.
     unsubscribe.push(cluster.backend.onMembers((next) => {
       members = next; owners.clear();
-      if (draining) return; // leaveCluster closes every session and waits for the close frames.
+      if (draining) return;
       for (const [id, session] of sessions) if (!owns(session.principal.networkId)) { sessions.delete(id); session.ws.close(1012, 'network moved'); }
     }));
     unsubscribe.push(store.onRemoteChange((change) => {
@@ -1542,11 +1391,9 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
     }
     members = cluster.backend.members(); owners.clear(); joined = true;
   }
-  /** Leave first so the others take this replica's networks, then send its devices there. */
   async function leaveCluster(): Promise<void> {
     if (!cluster) return;
     draining = true; owners.clear();
-    // An unreachable backend must not block shutdown; liveness then drops this replica.
     await Promise.race([cluster.backend.leave(cluster.replicaId).catch(() => logger.warn({}, 'agent-net cluster leave failed')),
       new Promise<void>((resolve) => { const timer = setTimeout(resolve, 5_000); unrefTimer(timer); })]);
     const closed = [...sessions.values()].map(session => new Promise<void>((resolve) => {
@@ -1555,9 +1402,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
       session.ws.close(1012, 'replica leaving');
     }));
     sessions.clear();
-    // Let the close frames reach the devices; the forced teardown below would discard them.
     await Promise.race([Promise.all(closed), new Promise<void>((resolve) => { const timer = setTimeout(resolve, 1_000); unrefTimer(timer); })]);
-    // Late requests that still reach this replica are passed to the new owners meanwhile.
     if (cluster.drainMs) await new Promise<void>((resolve) => { const timer = setTimeout(resolve, cluster.drainMs); unrefTimer(timer); });
   }
   let closeOperation: Promise<void> | undefined;
@@ -1580,7 +1425,6 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       if (udp) await new Promise<void>((resolve) => udp.close(() => resolve()));
-      // Sockets may have closed while a bridge delivery or an atomic state commit is still running.
       await Promise.allSettled(pendingRequests);
       await Promise.allSettled(mediaQueues.values());
       await store.settled();

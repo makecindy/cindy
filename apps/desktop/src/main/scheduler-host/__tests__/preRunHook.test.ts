@@ -12,10 +12,10 @@ import path from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 
-// 透传真实 spawn / execFile,只计数:用来断言某些路径根本没有启动真实命令。
-// execFile 只有 findShellSyntaxError 在用,是「起了几个 sh」的观察口;
-// override 供个别用例注入回调失败(ENOENT 等异步「没查成」形态)。
 const spawnCalls = vi.hoisted(() => ({ count: 0 }));
+const spawnOverride = vi.hoisted(() => ({
+  fn: null as null | ((...args: Parameters<typeof import('node:child_process').spawn>) => ReturnType<typeof import('node:child_process').spawn>),
+}));
 const shellCheckCalls = vi.hoisted(() => ({ count: 0 }));
 const execFileOverride = vi.hoisted(() => ({
   fn: null as null | ((...args: Parameters<typeof import('node:child_process').execFile>) => ReturnType<typeof import('node:child_process').execFile>),
@@ -26,6 +26,7 @@ vi.mock('node:child_process', async (importOriginal) => {
     ...actual,
     spawn: ((...args: Parameters<typeof actual.spawn>) => {
       spawnCalls.count += 1;
+      if (spawnOverride.fn) return spawnOverride.fn(...args);
       return actual.spawn(...args);
     }) as typeof actual.spawn,
     execFile: ((...args: Parameters<typeof actual.execFile>) => {
@@ -41,9 +42,12 @@ import {
   executePreRunHook,
   findShellSyntaxError,
   formatPreRunHookFailure,
+  probeSpawnWorkingDir,
+  resolveHookNodeEnv,
   resolvePreRunHookTimeoutMs,
   type PreRunHookStdinPayload,
 } from '../pre-run-hook';
+import { MainProcessWorkdirProbeClient } from '../../workdir-probe-host/MainProcessWorkdirProbeClient';
 
 const payload: PreRunHookStdinPayload = {
   event: 'schedule-pre-run',
@@ -62,8 +66,6 @@ describe('executePreRunHook', () => {
     });
     expect(result.checkSucceeded).toBe(exitCode === 1 ? undefined : true);
   });
-  // Unit: a remote viewer used to see only a generic warning. Use the real
-  // process boundary and ensure the executing device overrides script input.
   it('records a blocked PR probe with its own device and retry deadline', async () => {
     const probe = { kind: 'dns', host: 'api.github.com', retryAt: 1_800_000, failures: 3, device: 'viewer' };
     const data = Buffer.from(JSON.stringify(probe)).toString('base64');
@@ -139,9 +141,6 @@ describe('executePreRunHook', () => {
     expect(result.exitCode).not.toBe(2);
   });
 
-  // Bug: a PR follow-up's check script was deleted and every run reported only
-  // "pre-run hook failed with exit code 1: node:internal/modules/cjs/loader:1520",
-  // Node's crash location, instead of the missing file. Real Node process boundary.
   it('a crashed Node check reports the error line, not the crash location', async () => {
     const missing = path.join(os.tmpdir(), `cindy-missing-check-${process.pid}`, 'gate.mjs');
     const result = await executePreRunHook({ command: `node "${missing}"`, stdinPayload: payload });
@@ -198,7 +197,6 @@ describe('executePreRunHook', () => {
     'shell 语法错误(sh 退出码同为 2)按失败阻止,不当成跳过',
     async () => {
       const result = await executePreRunHook({
-        // 2026-10 真实事故:单引号没配平,sh 以 2 退出,被误记为"本轮跳过"
         command: `node -e "process.exit(0)" '//`,
         stdinPayload: payload,
       });
@@ -211,14 +209,161 @@ describe('executePreRunHook', () => {
   );
 
   it('spawn 失败会保留启动错误并阻止执行', async () => {
+    const missingCwd = path.join(os.tmpdir(), `cindy-missing-hook-cwd-${process.pid}-${Date.now()}`);
     const result = await executePreRunHook({
       command: 'node -e "process.exit(0)"',
-      cwd: 'Z:/definitely/not/a/real/pre-run-hook-directory',
+      cwd: missingCwd,
       stdinPayload: payload,
     });
     expect(result.status).toBe('failed');
     expect(result.decision).toBe('block');
-    expect(result.spawnError || result.error).toBeTruthy();
+    expect(result.spawnError).toContain('working directory does not exist');
+    expect(result.spawnError).toContain(missingCwd);
+    expect(result.spawnError).not.toContain('spawn /bin/sh ENOENT');
+    expect(result.error).toBe(result.spawnError);
+    expect(formatPreRunHookFailure(result)).toContain('working directory does not exist');
+  });
+
+  it('reports non-directory cwd clearly instead of a shell spawn ENOENT', async () => {
+    const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'cindy-hook-notdir-'));
+    try {
+      const filePath = path.join(dir, 'not-a-dir.txt');
+      writeFileSync(filePath, 'hello', 'utf8');
+      const result = await executePreRunHook({
+        command: 'node -e "process.exit(0)"',
+        cwd: filePath,
+        stdinPayload: payload,
+      });
+      expect(result.status).toBe('failed');
+      expect(result.decision).toBe('block');
+      expect(result.spawnError).toContain('working directory is not a directory');
+      expect(result.spawnError).toContain(filePath);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reports missing cwd clearly for cindy-node-script hooks too', async () => {
+    const missingCwd = path.join(os.tmpdir(), `cindy-missing-node-script-cwd-${process.pid}-${Date.now()}`);
+    const result = await executePreRunHook({
+      command: 'cindy-node-script "gate.mjs"',
+      cwd: missingCwd,
+      stdinPayload: payload,
+    });
+    expect(result.status).toBe('failed');
+    expect(result.decision).toBe('block');
+    expect(result.spawnError).toContain('working directory does not exist');
+    expect(result.spawnError).toContain(missingCwd);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'preserves trailing whitespace in cwd instead of redirecting to the trimmed sibling directory',
+    async () => {
+      const { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } = await import('node:fs');
+      const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-hook-ws-cwd-'));
+      const trimmedDir = path.join(root, 'repo');
+      const spacedDir = `${trimmedDir} `;
+      try {
+        mkdirSync(trimmedDir, { recursive: true });
+        mkdirSync(spacedDir, { recursive: true });
+        writeFileSync(path.join(trimmedDir, 'gate.mjs'), 'console.log("wrong-trimmed"); process.exit(0);\n', 'utf8');
+        writeFileSync(path.join(spacedDir, 'gate.mjs'), 'console.log("exact-spaced"); process.exit(2);\n', 'utf8');
+
+        const nodeScriptResult = await executePreRunHook({
+          command: 'cindy-node-script "gate.mjs"',
+          cwd: spacedDir,
+          stdinPayload: payload,
+        });
+        expect(nodeScriptResult.status).toBe('skipped');
+        expect(nodeScriptResult.stdout.trim()).toBe('exact-spaced');
+
+        const shellResult = await executePreRunHook({
+          command: 'node -e "console.log(JSON.stringify(process.cwd())); process.exit(2)"',
+          cwd: spacedDir,
+          stdinPayload: payload,
+        });
+        expect(shellResult.status).toBe('skipped');
+        expect(realpathSync(JSON.parse(shellResult.stdout.trim()) as string)).toBe(realpathSync(spacedDir));
+
+        rmSync(spacedDir, { recursive: true, force: true });
+        const missingSpaced = await executePreRunHook({
+          command: 'cindy-node-script "gate.mjs"',
+          cwd: spacedDir,
+          stdinPayload: payload,
+        });
+        expect(missingSpaced.status).toBe('failed');
+        expect(missingSpaced.decision).toBe('block');
+        expect(missingSpaced.spawnError).toContain('working directory does not exist');
+        expect(missingSpaced.spawnError).toContain(spacedDir);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('distinguishes TOCTOU deleted cwd from a genuinely missing shell on spawn ENOENT without close dropping spawnError', async () => {
+    const { EventEmitter } = await import('node:events');
+    const { mkdtempSync, rmSync } = await import('node:fs');
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'cindy-hook-toctou-'));
+    try {
+      spawnOverride.fn = (() => {
+        rmSync(dir, { recursive: true, force: true });
+        const fakeChild = Object.assign(new EventEmitter(), {
+          stdout: new EventEmitter(),
+          stderr: new EventEmitter(),
+          stdin: Object.assign(new EventEmitter(), { write: vi.fn(), end: vi.fn() }),
+          kill: vi.fn(),
+        });
+        queueMicrotask(() => {
+          fakeChild.emit('error', Object.assign(new Error('spawn /bin/sh ENOENT'), { code: 'ENOENT' }));
+          fakeChild.emit('close', null);
+        });
+        return fakeChild as unknown as ReturnType<typeof import('node:child_process').spawn>;
+      }) as typeof spawnOverride.fn;
+
+      const toctouResult = await executePreRunHook({
+        command: 'node -e "process.exit(0)"',
+        cwd: dir,
+        stdinPayload: payload,
+      });
+      expect(toctouResult.status).toBe('failed');
+      expect(toctouResult.decision).toBe('block');
+      expect(toctouResult.spawnError).toContain('working directory does not exist');
+      expect(toctouResult.spawnError).toContain(dir);
+      expect(toctouResult.spawnError).not.toContain('spawn /bin/sh ENOENT');
+
+      const existingDir = mkdtempSync(path.join(os.tmpdir(), 'cindy-hook-existing-'));
+      try {
+        spawnOverride.fn = (() => {
+          const fakeChild = Object.assign(new EventEmitter(), {
+            stdout: new EventEmitter(),
+            stderr: new EventEmitter(),
+            stdin: Object.assign(new EventEmitter(), { write: vi.fn(), end: vi.fn() }),
+            kill: vi.fn(),
+          });
+          queueMicrotask(() => {
+            fakeChild.emit('error', Object.assign(new Error('spawn /bin/sh ENOENT'), { code: 'ENOENT' }));
+            fakeChild.emit('close', null);
+          });
+          return fakeChild as unknown as ReturnType<typeof import('node:child_process').spawn>;
+        }) as typeof spawnOverride.fn;
+
+        const missingShellResult = await executePreRunHook({
+          command: 'node -e "process.exit(0)"',
+          cwd: existingDir,
+          stdinPayload: payload,
+        });
+        expect(missingShellResult.status).toBe('failed');
+        expect(missingShellResult.decision).toBe('block');
+        expect(missingShellResult.spawnError).toBe('spawn /bin/sh ENOENT');
+      } finally {
+        rmSync(existingDir, { recursive: true, force: true });
+      }
+    } finally {
+      spawnOverride.fn = null;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('stdout 超过 8KB 会截断并留下标记', async () => {
@@ -259,7 +404,6 @@ describe('executePreRunHook', () => {
     expect(result.aborted).toBe(true);
     expect(result.status).toBe('aborted');
     expect(result.decision).toBe('block');
-    // 树杀 + 1s 强制 settle 兜底:远小于 60s 超时即返回
     expect(Date.now() - startedAt).toBeLessThan(10_000);
   }, 15_000);
 });
@@ -268,7 +412,6 @@ describe.skipIf(process.platform === 'win32')('前置检查命令语法预检', 
   it('语法正确的命令(含引号路径、管道、heredoc)不报错,且不会被执行', async () => {
     await expect(findShellSyntaxError(`node '/a b/x.mjs' --flag`)).resolves.toBeUndefined();
     await expect(findShellSyntaxError('git fetch -q && python3 - scan <<EOF\nx\nEOF')).resolves.toBeUndefined();
-    // -n 只解析:即使命令会失败也不报语法错误
     await expect(findShellSyntaxError('exit 7')).resolves.toBeUndefined();
   });
 
@@ -287,8 +430,6 @@ describe.skipIf(process.platform === 'win32')('前置检查命令语法预检', 
 
   it('预检耗尽超时预算 → 直接 timed_out,不再启动真实命令', async () => {
     spawnCalls.count = 0;
-    // nonce 保证语法预检真正起 sh(缓存命中会让预检瞬时返回,1ms 预算耗不掉,
-    // 真实命令就会照常启动 —— 那是另一条路径,不是本用例要锁的行为)。
     const result = await executePreRunHook({
       command: `node -e "process.exit(0)" budget-${Date.now()}-${Math.random()}`,
       timeoutMs: 1,
@@ -315,9 +456,6 @@ describe.skipIf(process.platform === 'win32')('前置检查命令语法预检', 
   });
 });
 
-// 降噪:预检不再对同一命令反复起 sh(Main 空转噪音第 3 股)。
-// cindy-node-script 字面脚本路径不经 shell,预检整个跳过;其余命令的有结论
-// 结果(有/无语法错误)进 128 条 LRU,DB 里静态的 command 第二轮起直接命中。
 describe.skipIf(process.platform === 'win32')('语法预检降噪(跳过 + 缓存)', () => {
   it('cindy-node-script 全程不起 sh:执行走真实脚本进程,退出码协议不变;保存校验同样跳过', async () => {
     const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
@@ -330,7 +468,7 @@ describe.skipIf(process.platform === 'win32')('语法预检降噪(跳过 + 缓�
       const result = await executePreRunHook({ command, stdinPayload: payload });
       expect(result.decision).toBe('skip');
       expect(result.exitCode).toBe(2);
-      expect(shellCheckCalls.count).toBe(baseline); // 一个 sh 都没起
+      expect(shellCheckCalls.count).toBe(baseline);
       await expect(assertPreRunHookCommandSyntax(command)).resolves.toBeUndefined();
       expect(shellCheckCalls.count).toBe(baseline);
     } finally {
@@ -342,9 +480,9 @@ describe.skipIf(process.platform === 'win32')('语法预检降噪(跳过 + 缓�
     const command = `node -e "process.exit(0)" cache-ok-${Date.now()}-${Math.random()}`;
     const baseline = shellCheckCalls.count;
     expect((await executePreRunHook({ command, stdinPayload: payload })).decision).toBe('run');
-    expect(shellCheckCalls.count).toBe(baseline + 1); // 第一次:恰好 1 次 sh -n
+    expect(shellCheckCalls.count).toBe(baseline + 1);
     expect((await executePreRunHook({ command, stdinPayload: payload })).decision).toBe('run');
-    expect(shellCheckCalls.count).toBe(baseline + 1); // 第二次:命中缓存,sh 为 0
+    expect(shellCheckCalls.count).toBe(baseline + 1);
   });
 
   it('语法错误的结论同样缓存:两次都拦截,sh 只起一次', async () => {
@@ -367,9 +505,6 @@ describe.skipIf(process.platform === 'win32')('语法预检降噪(跳过 + 缓�
   });
 
   it('异步回调失败(ENOENT 形态)同样不缓存:同命令两次预检各自起 sh', async () => {
-    // Greptile P2(13793):「没查成」不只走同步 catch——err.code 为字符串的回调
-    // 失败(ENOENT / 超时被杀 / 取消)也要停在无结论;若被误缓存成「无语法错误」,
-    // 第二次会命中缓存、sh 为 0,这条用例即红。
     const command = `node -e "process.exit(0)" async-inject-${Date.now()}-${Math.random()}`;
     const baseline = shellCheckCalls.count;
     type ExecFile = typeof import('node:child_process').execFile;
@@ -381,7 +516,7 @@ describe.skipIf(process.platform === 'win32')('语法预检降噪(跳过 + 缓�
     try {
       await expect(findShellSyntaxError(command)).resolves.toBeUndefined();
       await expect(findShellSyntaxError(command)).resolves.toBeUndefined();
-      expect(shellCheckCalls.count).toBe(baseline + 2); // 两次都真实起 sh:没缓存
+      expect(shellCheckCalls.count).toBe(baseline + 2);
     } finally {
       execFileOverride.fn = null;
     }
@@ -395,7 +530,7 @@ describe.skipIf(process.platform === 'win32')('语法预检降噪(跳过 + 缓�
     for (let n = 1; n < 129; n++) await expect(findShellSyntaxError(make(n))).resolves.toBeUndefined();
     expect(shellCheckCalls.count).toBe(baseline + 129);
     await expect(findShellSyntaxError(first)).resolves.toBeUndefined();
-    expect(shellCheckCalls.count).toBe(baseline + 130); // first 已被挤出:重新起 sh
+    expect(shellCheckCalls.count).toBe(baseline + 130);
   }, 20_000);
 });
 
@@ -420,7 +555,6 @@ describe('resolveHookCommand(xdt-node 前缀解析)', () => {
     Object.defineProperty(process.versions, 'electron', { configurable: true, value: 'test' });
     try {
       const script = path.join(dir, 'check.mjs');
-      // A stale, non-executable POSIX candidate must not hide the installed Node.
       if (process.platform !== 'win32') writeFileSync(path.join(dir, 'node'), '', { mode: 0o644 });
       const env = { ...process.env, PATH: [dir, path.dirname(process.execPath)].join(path.delimiter) };
       const run = () => executePreRunHook({ command: `xdt-node "${script}"`, cwd: dir, env, stdinPayload: payload });
@@ -450,6 +584,122 @@ describe('resolveHookCommand(xdt-node 前缀解析)', () => {
       expect(result.exitCode).toBe(2);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('CINDY_NEXT_CHECK_AT, CINDY_PR_WEBHOOK_HEALTHY and fallback Node PATH', () => {
+  it('parses CINDY_NEXT_CHECK_AT on skip (clamped to 24h) and injects CINDY_PR_WEBHOOK_HEALTHY=1', async () => {
+    const targetTs = Date.now() + 3 * 3_600_000;
+    const result = await executePreRunHook({
+      command: `node -e "const fs=require('fs'); const s=JSON.parse(fs.readFileSync(0,'utf8')); if (process.env.CINDY_PR_WEBHOOK_HEALTHY==='1' && s.webhookHealthy===true) { console.log('CINDY_NEXT_CHECK_AT=${targetTs}'); console.log('CINDY_PRECHECK_OK'); process.exit(2); } process.exit(1);"`,
+      stdinPayload: { ...payload, webhookHealthy: true },
+    });
+    expect(result.decision).toBe('skip');
+    expect(result.checkSucceeded).toBe(true);
+    expect(result.nextCheckAt).toBe(targetTs);
+
+    const farFuture = Date.now() + 96 * 3_600_000;
+    const clamped = await executePreRunHook({
+      command: `node -e "console.log('CINDY_NEXT_CHECK_AT=${farFuture}'); process.exit(2);"`,
+      stdinPayload: payload,
+    });
+    expect(clamped.decision).toBe('skip');
+    expect(clamped.nextCheckAt).toBeDefined();
+    expect(clamped.nextCheckAt!).toBeLessThanOrEqual(Date.now() + 24 * 3_600_000 + 5_000);
+  });
+
+  it('resolveHookNodeEnv appends fallback Node dir to PATH only when node is absent from PATH', async () => {
+    const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'hook-node-fallback-'));
+    try {
+      const binName = process.platform === 'win32' ? 'node.exe' : 'node';
+      writeFileSync(path.join(dir, binName), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const missingEnv: NodeJS.ProcessEnv = { PATH: '/nonexistent-dir-cindy-test' };
+      const resolved = await resolveHookNodeEnv(missingEnv, {
+        fallbackDirs: [dir],
+        webhookHealthy: true,
+        skipCache: true,
+      });
+      expect(resolved.executable).toBe(path.join(dir, binName));
+      expect(resolved.env.PATH).toBe(`/nonexistent-dir-cindy-test${path.delimiter}${dir}`);
+      expect(resolved.env.CINDY_PR_WEBHOOK_HEALTHY).toBe('1');
+
+      const existingEnv: NodeJS.ProcessEnv = { PATH: dir };
+      const preserved = await resolveHookNodeEnv(existingEnv, {
+        fallbackDirs: ['/should-not-be-used'],
+        skipCache: true,
+      });
+      expect(preserved.executable).toBe(path.join(dir, binName));
+      expect(preserved.env.PATH).toBe(dir);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('probeSpawnWorkingDir bounded concurrency', () => {
+  it('deduplicates repeated hung probes for the same path and caps concurrent underlying stat calls via shared probe pool', async () => {
+    const client = new MainProcessWorkdirProbeClient({
+      log: { warn: vi.fn() },
+      maxInFlight: 2,
+    });
+    const runBounded = client.runBounded.bind(client);
+    const pendingResolvers: Array<() => void> = [];
+    let samePathStatCalls = 0;
+    const hungSameStat = () => {
+      samePathStatCalls += 1;
+      return new Promise<{ isDirectory(): boolean }>((resolve) => {
+        pendingResolvers.push(() => resolve({ isDirectory: () => true }));
+      });
+    };
+
+    try {
+      const sameTarget = '/mnt/hung-nfs/project';
+      const sameResults = await Promise.all([
+        probeSpawnWorkingDir(sameTarget, { timeoutMs: 25, statDir: hungSameStat, runBounded }),
+        probeSpawnWorkingDir(sameTarget, { timeoutMs: 25, statDir: hungSameStat, runBounded }),
+        probeSpawnWorkingDir(sameTarget, { timeoutMs: 25, statDir: hungSameStat, runBounded }),
+      ]);
+      expect(sameResults).toEqual([undefined, undefined, undefined]);
+      expect(samePathStatCalls).toBe(1);
+
+      const retryAfterTimeout = await probeSpawnWorkingDir(sameTarget, {
+        timeoutMs: 25,
+        statDir: hungSameStat,
+        runBounded,
+      });
+      expect(retryAfterTimeout).toBeUndefined();
+      expect(samePathStatCalls).toBe(1);
+
+      let distinctStatCalls = 0;
+      const hungDistinctStat = () => {
+        distinctStatCalls += 1;
+        return new Promise<{ isDirectory(): boolean }>((resolve) => {
+          pendingResolvers.push(() => resolve({ isDirectory: () => true }));
+        });
+      };
+      const distinctResults = await Promise.all([
+        probeSpawnWorkingDir('/mnt/hung-nfs/dir-a', { timeoutMs: 25, statDir: hungDistinctStat, runBounded }),
+        probeSpawnWorkingDir('/mnt/hung-nfs/dir-b', { timeoutMs: 25, statDir: hungDistinctStat, runBounded }),
+        probeSpawnWorkingDir('/mnt/hung-nfs/dir-c', { timeoutMs: 25, statDir: hungDistinctStat, runBounded }),
+      ]);
+      expect(distinctResults).toEqual([undefined, undefined, undefined]);
+      expect(samePathStatCalls + distinctStatCalls).toBeLessThanOrEqual(2);
+
+      for (const release of pendingResolvers) release();
+      await Promise.resolve();
+      const missingResult = await probeSpawnWorkingDir('/missing/recovered-check', {
+        timeoutMs: 200,
+        statDir: async () => {
+          throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+        },
+        runBounded,
+      });
+      expect(missingResult).toBe('working directory does not exist: /missing/recovered-check');
+    } finally {
+      for (const release of pendingResolvers) release();
+      client.dispose();
     }
   });
 });

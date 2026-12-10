@@ -2,11 +2,6 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-/**
- * Folders the operating system purges on its own schedule (macOS tmp_cleaner deletes files
- * not used for a few days, systemd-tmpfiles ages out /tmp and /var/tmp, Windows Storage Sense
- * empties %TEMP%). A repository there can lose its files, and a worktree with them.
- */
 function systemTemporaryRoots(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): string[] {
   const roots = [os.tmpdir()];
   if (platform === 'darwin') roots.push('/tmp', '/private/tmp', '/var/folders', '/private/var/folders');
@@ -16,7 +11,6 @@ function systemTemporaryRoots(platform: NodeJS.Platform, env: NodeJS.ProcessEnv)
   return roots;
 }
 
-/** Both spellings: a folder that does not exist yet cannot resolve links such as /tmp → /private/tmp. */
 async function spellings(value: string, pathApi: typeof path.posix): Promise<string[]> {
   const lexical = pathApi.resolve(value);
   try {
@@ -35,7 +29,6 @@ function isSameOrInside(root: string, target: string, platform: NodeJS.Platform)
     || (relative !== '..' && !relative.startsWith(`..${pathApi.sep}`) && !pathApi.isAbsolute(relative));
 }
 
-/** True when `target` (or the folder it resolves to) lies inside a system temporary folder. */
 export async function isInSystemTemporaryDirectory(
   target: string,
   platform: NodeJS.Platform = process.platform,

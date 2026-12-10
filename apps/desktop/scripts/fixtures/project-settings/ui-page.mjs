@@ -92,6 +92,10 @@ export default {
     adaptive: { about: 'Default symbol follows theme and saves without a fixed color' },
     legacy: { about: 'Old hosts retain uncolored icon editing', data: { version: 2 } },
     color: { about: 'Color-only edits, default reset, picker cancel and profile save' },
+    'soft-palette': { about: 'Soft colors appear before vivid colors on a current host', data: { version: 11 } },
+    'gradient-selected': { about: 'Gradient swatches and selected brand artwork retain multistop color', data: { version: 11 } },
+    'letters-no-gradient': { about: 'Initials offer soft colors but no gradients', data: { version: 11 } },
+    'old-host-colors': { about: 'Version 10 host offers only legacy colors', data: { version: 10 } },
     default: {
       about: 'Draft editing, searchable icon picker, upload, cancel and one profile save',
     },
@@ -104,27 +108,21 @@ export default {
       .waitFor();
   },
   async check(page, ui) {
-    // Real header and dialog, with a local specimen row. Existing dialog cases
-    // cannot verify hover/focus visibility. ProjectsSection unit tests cover
-    // local/remote target routing separately from this browser layout check.
     if (ui.case === 'intro' || ui.case === 'intro-once') {
       const intro = page.locator('[data-feature-intro]');
       const name = page.getByRole('textbox', { name: await ui.t('projectSettings.name'), exact: true });
       const add = page.getByRole('button', { name: await ui.t('ccAgent.sidebar.newProject'), exact: true });
-      // The device row reveals its add action on hover.
       const device = page.getByRole('button', { expanded: true });
       await device.hover();
       await add.click();
       await page.getByText(await ui.t('featureIntro.project.lead'), { exact: true }).waitFor();
       const overflow = await intro.locator('.first-run-cover').evaluate((cover) => cover.scrollHeight - cover.clientHeight);
       if (overflow > 0) throw new Error(`The introduction must fit without scrolling (${overflow}px over)`);
-      // One dialog at a time: the form waits for the introduction instead of opening under it.
       if (await name.count()) throw new Error('The form opened together with the introduction');
       if (ui.case === 'intro') return;
       await page.getByRole('button', { name: await ui.t('featureIntro.project.start'), exact: true }).click();
       await intro.waitFor({ state: 'detached' });
       await name.waitFor();
-      // Shown once: opening the form again on this computer goes straight to it.
       await page.getByRole('button', { name: await ui.t('projectSettings.cancel'), exact: true }).last().click();
       await name.waitFor({ state: 'detached' });
       await device.hover();
@@ -210,8 +208,6 @@ export default {
       return;
     }
     if (ui.case === 'create-primary') {
-      // UI regression: choosing a folder with an empty name must visibly fill it;
-      // the existing creation scenario previously checked only the submitted path.
       const nameInput = page.getByRole('textbox', { name: await ui.t('projectSettings.name'), exact: true });
       for (const path of ['/Projects/First', '/Projects/Second']) {
         await page.evaluate((path) => {
@@ -224,7 +220,6 @@ export default {
       }
       await page.getByRole('button', { name: await ui.t('projectSettings.changeMainDirectory'), exact: true }).waitFor();
       await ui.capture('folder-name');
-      // Clearing a name returns to automatic naming on the next folder choice.
       await nameInput.fill(' ');
       await page.getByText(await ui.t('projectSettings.mainDirectory'), { exact: true }).waitFor();
       await page
@@ -364,7 +359,7 @@ export default {
       }
       return page.getByRole('button', {
         name: await ui.t(
-          key.startsWith('colors.') && key !== 'colors.default'
+          key.startsWith('colors.') && key !== 'colors.default' && !key.startsWith('colors.gradient-') && !['peach','apricot','butter','lime','mint','aqua','sky','periwinkle','lilac','orchid','sakura','rosy'].includes(key.slice(7))
             ? `taskTags.${key.slice(7)}`
             : `projectSettings.${key}`,
         ),
@@ -452,7 +447,6 @@ export default {
         name: await ui.t('projectSettings.title'),
         exact: true,
       });
-      // The title bar is draggable in Electron; its project button must opt out.
       if (
         (await trigger.evaluate((el) => el.style.getPropertyValue('-webkit-app-region'))) !==
         'no-drag'
@@ -641,7 +635,6 @@ export default {
         await page.locator('img[src^="data:image/"]').first().waitFor();
         await (await button('save')).click();
         const writes = await page.evaluate(() => window.projectSettingsWrites);
-        // Returning to the unchanged automatic default saves only the name, no icon override.
         if (
           writes.length !== 1 ||
           writes[0]?.value.name !== 'Cindy Project' ||
@@ -664,6 +657,36 @@ export default {
       .getByRole('radio', { name: await ui.t('projectSettings.symbols'), exact: true })
       .click();
     await page.getByRole('button', { name: 'Rocket', exact: true }).click();
+    if (ui.case === 'soft-palette') {
+      await (await button('colors.peach')).waitFor();
+      await page.getByText(await ui.t('projectSettings.colors.soft'), { exact: true }).waitFor();
+      await ui.capture('soft-palette');
+      await (await button('colors.peach')).click();
+      await ui.capture('soft-selected');
+      return;
+    }
+    if (ui.case === 'gradient-selected') {
+      await (await button('colors.gradient-holo')).waitFor();
+      await ui.capture('gradient-palette');
+      await (await button('colors.gradient-holo')).click();
+      await page.getByRole('button', { name: 'CindyMark', exact: true }).click();
+      await ui.capture('gradient-brand');
+      return;
+    }
+    if (ui.case === 'letters-no-gradient') {
+      await page.getByRole('radio', { name: await ui.t('projectSettings.letters'), exact: true }).click();
+      await (await button('colors.peach')).waitFor();
+      if (await (await button('colors.gradient-holo')).count()) throw new Error('Gradient offered for letters');
+      await ui.capture('letters-soft');
+      return;
+    }
+    if (ui.case === 'old-host-colors') {
+      await (await button('colors.blue')).waitFor();
+      if (await (await button('colors.peach')).count() || await (await button('colors.gradient-holo')).count())
+        throw new Error('New colors offered to a version 10 host');
+      await ui.capture('legacy-palette');
+      return;
+    }
     if (ui.case === 'legacy') {
       if (await (await button('colors.blue')).count())
         throw new Error('Color controls shown on v2 host');

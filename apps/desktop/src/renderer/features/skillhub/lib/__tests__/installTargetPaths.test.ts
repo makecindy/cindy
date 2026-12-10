@@ -8,9 +8,6 @@ import {
 } from '../installTargetPaths';
 
 describe('install target path helpers', () => {
-  // Unit regression for PR #8019 / discussion_r4420676333: registry keys
-  // must match a merged UNC project's selected spelling, including skill case.
-  // Existing tests cover drive paths only; no filesystem IO is involved.
   it.each([
     '//server/share/Repo/.agents/skills/Demo/',
     '\\\\server\\share\\Repo\\.agents\\skills\\Demo\\',

@@ -11,8 +11,6 @@ import { sanitizeMenubarSettingsPatch } from '../menubar/settingsStore.js';
 import { placeTrayCard } from './trayCardPlacement.js';
 
 function withoutWindowAnimation(changeVisibility: () => void): void {
-  // A Chromium hide fade leaves the reused layer transparent if the next show
-  // skips its fade. Both transitions must use the same animation policy.
   const flag = 'wm-window-animations-disabled';
   if (app.commandLine.hasSwitch(flag)) return changeVisibility();
   app.commandLine.appendSwitch(flag);
@@ -23,10 +21,6 @@ function withoutWindowAnimation(changeVisibility: () => void): void {
   }
 }
 
-/**
- * Widest measured tube count across the current view, matching macOS `MenubarStore.widestLayer`.
- * Every routing layer shares one panel width so drilling down or switching tabs never resizes the card.
- */
 export function widestQuotaPanelTubes(view: MenubarView | null): number {
   if (!view || view.gate) return 0;
   const routing = view.routing;
@@ -35,7 +29,6 @@ export function widestQuotaPanelTubes(view: MenubarView | null): number {
   let tubes = 0;
   for (const scope of routing.scopes) tubes = Math.max(tubes, measured(scope.nodeIds));
   for (const node of Object.values(routing.nodes)) tubes = Math.max(tubes, measured(node.childIds));
-  // The All models tab needs the full 368px width for name, horizontal bar, value, and reset time.
   return routing.allModels ? Math.max(tubes, 5) : tubes;
 }
 
@@ -46,7 +39,6 @@ export class WindowsQuotaPanel {
   private pendingHover?: NodeJS.Timeout;
   private hoverWatch?: NodeJS.Timeout;
   private anchor?: Rectangle;
-  /** Pinned anchor for the currently open presentation; cleared on dismiss/hide so subsequent opens sample fresh. */
   private openAnchor?: Rectangle;
   private contentHeight = 580;
   private readonly panel = new QuotaPanelController({
@@ -57,8 +49,6 @@ export class WindowsQuotaPanel {
     createWindow: () => this.createWindow(),
     isOpenSender: sender => sender === this.owner()?.webContents,
     resolveNativeTitle: () => 'Cindy',
-    // Activity means "card presented" here: hidden prewarm only loads the renderer, on every
-    // platform. The data prefetch runs through `panel.start()` in `prewarm()` instead.
     prewarmWork: false,
     onBeforeShow: win => this.position(win),
     showWindow: win => withoutWindowAnimation(() => {
@@ -104,7 +94,6 @@ export class WindowsQuotaPanel {
       else {
         this.dismiss();
         this.panel.stop();
-        // Reuse the mounted renderer on the next enable, without retaining account data.
         this.send(null);
       }
       this.onEnabledChanged?.(this.panel.settings.enabled);
@@ -228,7 +217,6 @@ export class WindowsQuotaPanel {
         this.panel.handle({ type: 'refresh' });
       } else if (action === 'settings' && this.panel.view && !this.panel.view.gate) {
         const patch = sanitizeMenubarSettingsPatch(id);
-        // The tray remains the app's entry point. Its visibility/text belong to the OS.
         delete patch.enabled;
         delete patch.statusText;
         this.panel.handle({ type: 'settings', patch });
@@ -284,7 +272,6 @@ export class WindowsQuotaPanel {
   }
 
   private position(win: BrowserWindow): void {
-    // Reuse the anchor pinned at open time so resize/refresh never jumps with pointer motion.
     const anchor =
       this.openAnchor ??
       (this.anchor?.width && this.anchor.height

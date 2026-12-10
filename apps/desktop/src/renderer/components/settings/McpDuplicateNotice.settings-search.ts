@@ -1,6 +1,5 @@
 import type { SettingsSearchModule } from './settingsSearchTypes';
 
-/** The detected groups are dynamic; search navigates to the notice or its parent. */
 export default {
   id: 'mcp-duplicates',
   order: 8.1,

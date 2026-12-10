@@ -7,7 +7,6 @@ import { spacing, textStyles, useTheme } from "@/theme";
 import { MermaidDiagramWebView } from "./mermaidWebView";
 import { MOBILE_DRAWIO_JS } from "./documentPreviewAssets.generated";
 
-/** The same offline draw.io distribution as desktop; document data never becomes script. */
 export function DiagramDocumentPreview({
   source,
   name,
@@ -20,7 +19,6 @@ export function DiagramDocumentPreview({
   const [failed, setFailed] = useState(false);
   const drawio = /\.(drawio(?:\.svg)?|dio)$/i.test(name);
   const html = useMemo(() => {
-    // Mermaid never uses this document or its large bundled draw.io script.
     if (!drawio) return "";
     const options = JSON.stringify({
       xml: source,
@@ -35,7 +33,6 @@ export function DiagramDocumentPreview({
   if (!drawio)
     return (
       <View style={styles.fill}>
-        {/* 缩放靠捏合(zoomable),手机不放放大 / 缩小 / 适应按钮。 */}
         <MermaidDiagramWebView
           source={source}
           fill
