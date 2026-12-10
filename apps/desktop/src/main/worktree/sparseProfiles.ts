@@ -31,6 +31,8 @@ export interface ResolvedWorktreeSparseProfile extends WorktreeSparseProfileOpti
   lfsExclude: string[];
 }
 
+export type SparseWorktreeCheckoutProfile = Pick<ResolvedWorktreeSparseProfile, 'id' | 'sparsePaths' | 'lfsInclude' | 'lfsExclude'>;
+
 interface LoadedSparseProfiles {
   profiles: ResolvedWorktreeSparseProfile[];
   byId: Map<string, ResolvedWorktreeSparseProfile>;
@@ -156,6 +158,21 @@ function parseProfileEntry(id: string, raw: unknown): ResolvedWorktreeSparseProf
     lfsInclude,
     lfsExclude,
   };
+}
+
+export function isValidSparseWorktreeCheckoutProfile(value: unknown): value is SparseWorktreeCheckoutProfile {
+  if (!isPlainObject(value) || typeof value.id !== 'string') return false;
+  const parsed = parseProfileEntry(value.id, {
+    sparse_paths: value.sparsePaths,
+    lfs_include: value.lfsInclude,
+    lfs_exclude: value.lfsExclude,
+  });
+  if (!parsed) return false;
+  return (['sparsePaths', 'lfsInclude', 'lfsExclude'] as const).every((key) => {
+    const stored = value[key];
+    return Array.isArray(stored) && stored.length === parsed[key].length
+      && parsed[key].every((entry, index) => stored[index] === entry);
+  });
 }
 
 function parseConfigJsonObject(text: string, relPosixPath: string): Record<string, unknown> {
@@ -446,7 +463,7 @@ function isUnsupportedSparseIndexFlagError(err: unknown): boolean {
 
 export async function configureWorktreeSparseProfile(
   worktreePath: string,
-  profile: ResolvedWorktreeSparseProfile,
+  profile: SparseWorktreeCheckoutProfile,
   gitOptions?: GitExecOpts,
 ): Promise<void> {
   const extraEnv: Record<string, string> = {
