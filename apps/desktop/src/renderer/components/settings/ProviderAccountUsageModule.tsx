@@ -95,7 +95,7 @@ function ProviderAccountUsageContent({ provider, reader }: ProviderAccountUsageM
     setBailianFailure(null);
     try {
       const result = await pageApi.maker.setBailianQuotaConnection({ providerId: provider.id, action, ...(confirmationId ? { confirmationId } : {}) });
-      const refreshFromDisconnectEvent = bailian && action === 'disconnect' && window.electronAPI?.maker?.onBailianQuotaChanged;
+      const refreshFromDisconnectEvent = bailian && action === 'disconnect' && pageApi.maker?.onBailianQuotaChanged;
       if (!refreshFromDisconnectEvent) {
         if (result.status === 'unavailable' && (action === 'connect' || result.error !== 'no-credentials')) setBailianFailure(result.error);
         usage.refresh();
