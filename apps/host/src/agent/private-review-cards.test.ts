@@ -90,6 +90,18 @@ describe('private review cards', { concurrency: 2 }, () => {
     }
   });
 
+  test('a Claude Code reviewer is stored under the database engine name and completes', async t => {
+    const { dir, actor, openDb } = await source(t);
+    const db = openDb();
+    const live = actor('host', 'claude-code');
+    assert.deepEqual(await live.next(), { done: 'claude-code' });
+    await live.exit;
+    assert.deepEqual(db.prepare("SELECT id, agent_kind FROM sessions WHERE source='review'").all(), [{ id: 'child-claude-code', agent_kind: 'cc' }]);
+    assert.deepEqual(rows(db, "SELECT content FROM messages WHERE session_id='source'"), ['Finding in the fixture']);
+    assert.deepEqual(invocations(dir), ['claude-code prompt']);
+    assert.deepEqual(rows(db, "SELECT content FROM messages WHERE client_id='review:source-lease:v1'"), []);
+  });
+
   test('denied starts leave the source, lease, unrelated child and external receiver unchanged', async t => {
     const { dir, actor, openDb } = await source(t);
     const db = openDb();

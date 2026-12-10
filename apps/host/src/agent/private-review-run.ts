@@ -172,7 +172,7 @@ export function createPrivateReviewRun(ports: PrivateReviewPorts, action: Privat
       if (!opts.workingDir) throw new Error('Missing approved review directory');
       const readPaths = [...(opts.reviewReadPaths ?? [])];
       const privatePorts: HostRuntimeSessionCreatePorts = { ...ports.runtime, serverDeps: {
-        createSession: (body, guard) => createUserSession(body, { review: { parentId: sourceSessionId, operationId, token: receipt!.originalToken },
+        createSession: (body, guard) => createUserSession({ ...body, agentKind: body.agentKind === 'claude-code' ? 'cc' : body.agentKind }, { review: { parentId: sourceSessionId, operationId, token: receipt!.originalToken },
           senderId: 0, userDataDir: ports.userDataDir, ignoreLocalDraftDefaults: true, assertCurrent: guard?.assertCurrent,
           assertBeforeInsert: guard?.beforeInsert, didInsert: guard?.didInsert, notifyPluginSessionCreated() {} }),
       } };

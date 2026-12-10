@@ -117,6 +117,7 @@ async function runParticipant(opened: OpenedOwnerDatabase) {
     return;
   }
   const childId = 'child-' + operationId;
+  const reviewerKind = operationId === 'claude-code' ? 'claude-code' as const : 'pi' as const;
   const terminal = Promise.withResolvers<AgentEvent>();
   const closed = Promise.withResolvers<void>();
   const closeEntered = Promise.withResolvers<void>();
@@ -124,12 +125,12 @@ async function runParticipant(opened: OpenedOwnerDatabase) {
   const processOwner = { instanceId: mode + '-' + process.pid, processId: process.pid,
     ...(pause === 'createCard' ? { liveness: (await startReviewOwnerLiveness()).identity } : {}) };
   const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return this; } };
-  const maker = new Maker({ logger, storage: new OwnerSessionStorage({ db: () => db }), agents: { pi: {
-    kind: 'pi', capabilities: {},
+  const maker = new Maker({ logger, storage: new OwnerSessionStorage({ db: () => db }), agents: { [reviewerKind]: {
+    kind: reviewerKind, capabilities: {},
     async startSession(opts: { reviewMode?: boolean; permissionMode?: string; makerMemoryEnabled?: boolean }) {
       if (!opts.reviewMode || opts.permissionMode !== 'ask' || opts.makerMemoryEnabled !== false) throw new Error('unsafe reviewer options');
       await checkpoint('inserted');
-      return { id: childId + '-native', agentKind: 'pi', model: 'fixture', setInteractionResolver() {},
+      return { id: childId + '-native', agentKind: reviewerKind, model: 'fixture', setInteractionResolver() {},
         isTurnRunning: () => false, async close() {
           closeEntered.resolve();
           if (pause === 'hold-terminal-closing') await once(process, 'message');
@@ -164,7 +165,7 @@ async function runParticipant(opened: OpenedOwnerDatabase) {
     process.send!({ phase: row?.phase, token: row?.holderToken });
     return;
   }
-  const opts = { id: childId, agentKind: 'pi' as const, workingDir: profile, workspaceKind: 'project' as const,
+  const opts = { id: childId, agentKind: reviewerKind, workingDir: profile, workspaceKind: 'project' as const,
     title: 'Named review', fastMode: true, model: 'fixture', reviewMode: true as const, permissionMode: 'ask' as const, makerMemoryEnabled: false };
   const prepare = async (): Promise<PreparedReviewRun> => ({
     prompt: 'review the fixture', sourceAgentKind: 'pi', targetKind: 'task',
