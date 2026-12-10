@@ -569,7 +569,7 @@ export function useSyncedComposerDraft(
       if (inFlightTextRef.current || !pendingTextRef.current) return;
       const owner = authOwnerGeneration.getMobileAuthOwner();
       const clearEpochAtStart = clearEpochRef.current;
-      let submittedPending: typeof pendingTextRef.current = null;
+      let submittedPending: typeof pendingTextRef.current | null = null;
       let retryAfterLocalClear = false;
       inFlightTextRef.current = true;
       try {
