@@ -200,25 +200,29 @@ export function WorkerTeamView({
   const visibleDevices = [...devices.filter(({ deviceId }) => visibleIds.has(deviceId)), ...unavailableDevices];
   const remainingDevices = devices.filter(({ deviceId }) => !visibleIds.has(deviceId));
 
-  const afterVoiceSettles = async (action: (stopped?: StoppedTask) => void, isCurrent?: () => boolean) => {
-    if (settlingVoiceRef.current || isCurrent?.() === false) return;
+  const afterVoiceSettles = async (
+    action: (stopped?: StoppedTask) => void,
+    favoriteScope?: Pick<typeof favorites, 'isCurrent' | 'isDraftCurrent'>,
+  ) => {
+    if (settlingVoiceRef.current || favoriteScope?.isCurrent() === false) return;
     const voice = voiceRef.current;
     if (!selectedId || !voice || !voiceIsBusy(voice)) {
       action();
       return;
     }
     settlingVoiceRef.current = true;
-    settlingDraftScope.current = isCurrent;
+    const isDraftCurrent = favoriteScope?.isDraftCurrent;
+    settlingDraftScope.current = isDraftCurrent;
     setSettlingVoice(true);
     try {
       const initialTask = await voice.stop();
       if (initialTask === null || !latestView.current.open || voiceRef.current !== voice || voiceIsBusy(voice)
-        || isCurrent?.() === false) return;
+        || isDraftCurrent?.() === false) return;
       const stopped = { id: selectedId, initialTask };
-      onDraftChange((current) => isCurrent?.() === false ? current : ({
+      onDraftChange((current) => isDraftCurrent?.() === false ? current : ({
         ...current, members: updateStoppedTask(current.members, stopped),
       }));
-      action(stopped);
+      if (favoriteScope?.isCurrent() !== false) action(stopped);
     } finally {
       settlingVoiceRef.current = false;
       settlingDraftScope.current = undefined;
@@ -317,7 +321,7 @@ export function WorkerTeamView({
 
   const replaceTeam = (members: readonly WorkerMemberDraft[]) => {
     const latest = latestView.current;
-    if (!latest.open || !fitsTeamSize(latest.limits, members.length)) return false;
+    if (!latest.open || voiceIsBusy(voiceRef.current) || !fitsTeamSize(latest.limits, members.length)) return false;
     setSelectedId(null);
     setTemplateId(null);
     setFavoritesMenuOpen(false);
@@ -333,7 +337,7 @@ export function WorkerTeamView({
 
   const saveFavorite = (members: readonly WorkerMemberDraft[]) => void afterVoiceSettles(() => {
     void favorites.save(members);
-  }, favorites.isCurrent);
+  }, favorites);
 
   const favoriteRows = <TeamFavoriteRows
     favorites={favorites}
@@ -344,10 +348,10 @@ export function WorkerTeamView({
     })}
     onApply={(favorite) => void afterVoiceSettles((stopped) => {
       void favorites.apply(favorite, updateStoppedTask(latestView.current.draft.members, stopped), createMemberId, replaceTeam);
-    }, favorites.isCurrent)}
+    }, favorites)}
     onPickScratch={() => void afterVoiceSettles(() => {
       if (favorites.scratch && !favorites.scratch.editing && replaceTeam(favorites.scratch.members)) favorites.pickScratch();
-    }, favorites.isCurrent)}
+    }, favorites)}
     onSave={saveFavorite}
   />;
 

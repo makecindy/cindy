@@ -681,6 +681,47 @@ describe('team favorites', () => {
     expect(tasksSubmitted(submit)).toEqual([['first', 'Draft: '], ['second', 'Check the patch.']]);
   });
 
+  it.each(['save', 'apply'])('preserves voice text without trying to %s a favorite when capabilities are unavailable', async (action) => {
+    const projectContext = setUpFavoriteStorage();
+    const favorite = await makeFavorite('Release review', '/repo');
+    const { result, submit } = openFavorites();
+    const changeContext = (favoritesContext: WorkerTeamFavoritesContext) => result.rerender(
+      <Planner favoritesContext={favoritesContext} limits={limitsWithRoom} onSubmit={submit} />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.templates.developer.name' }));
+    fireEvent.click(screen.getByTestId('collab-task-voice'));
+    fireEvent.click(screen.getByRole('button', { name: action === 'save' ? 'orca.teamView.favorites.save' : favorite.name }));
+
+    changeContext({ ...localFavoriteContext, capabilities: null });
+    await act(async () => recognition.get('first')!.resolve('Keep the dictated task on this Lead.'));
+    changeContext(localFavoriteContext);
+
+    expect(projectContext).not.toHaveBeenCalled();
+    expect(listOrcaTeamFavorites(ownerId)).toEqual([favorite]);
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('Keep the dictated task on this Lead.');
+    fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.start 2' }));
+    expect(tasksSubmitted(submit)).toEqual([['first', 'Keep the dictated task on this Lead.'], ['second', 'Check the patch.']]);
+  });
+
+  it('keeps a recording started during a favorite project check', async () => {
+    const projectContext = setUpFavoriteStorage();
+    const pending = Promise.withResolvers<Awaited<ReturnType<typeof projectContext>>>();
+    projectContext.mockImplementationOnce(() => pending.promise);
+    await makeFavorite('Release review', '/repo');
+    const { submit } = openFavorites();
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.templates.developer.name' }));
+    await act(async () => fireEvent.click(within(screen.getByRole('navigation')).getByRole('button', { name: 'Release review' })));
+    fireEvent.click(screen.getByTestId('collab-task-voice'));
+    const inherited = { directory: '/lead', baseRepo: null, branch: null, exists: true };
+    await act(async () => pending.resolve({ selected: inherited, inherited, dialogue: false }));
+
+    expect(screen.getByRole('button', { name: 'orca.createWorker.templates.developer.name' }).getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.start 2' }));
+    expect(submit).not.toHaveBeenCalled();
+    await act(async () => recognition.get('first')!.resolve('Task recorded during the project check.'));
+    expect(tasksSubmitted(submit)).toEqual([['first', 'Task recorded during the project check.'], ['second', 'Check the patch.']]);
+  });
+
   it('keeps a task edited while a favorite project is being checked', async () => {
     const projectContext = setUpFavoriteStorage();
     const pending = Promise.withResolvers<Awaited<ReturnType<typeof projectContext>>>();

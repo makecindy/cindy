@@ -67,8 +67,8 @@ export function useWorkerTeamFavorites({
   const [failure, setFailure] = useState<Failure>();
   const [pending, setPending] = useState(false);
   const operation = useRef<symbol | null>(null);
-  const latest = useRef({ scope, members });
-  latest.current = { scope, members };
+  const latest = useRef({ open, draftScope, scope, members });
+  latest.current = { open, draftScope, scope, members };
   const entries = scope && list?.scope === scope ? list.entries : [];
   const signature = teamSignature(members);
   const [baseline, setBaseline] = useState<{ scope: string; signature: string }>();
@@ -116,7 +116,9 @@ export function useWorkerTeamFavorites({
     }
   }, [scope, changed, members, matched, matchesSelection]);
 
-  const isCurrent = () => scope !== null && latest.current.scope === scope && isDataOwnerGenerationCurrent(owner);
+  const isDraftCurrent = () => draftScope !== null && latest.current.open
+    && latest.current.draftScope === draftScope && isDataOwnerGenerationCurrent(owner);
+  const isCurrent = () => scope !== null && latest.current.scope === scope && isDraftCurrent();
 
   const begin = () => {
     if (operation.current || !isCurrent()) return null;
@@ -265,6 +267,7 @@ export function useWorkerTeamFavorites({
     pending,
     failure,
     marked,
+    isDraftCurrent,
     isCurrent,
     getIssues,
     apply,
