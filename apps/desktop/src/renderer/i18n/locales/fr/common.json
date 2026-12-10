@@ -27381,8 +27381,6 @@
       "only": "La seule disponible pour l'instant",
       "soonest": "Toutes les sources ont épuisé leur quota ; celle-ci revient en premier",
       "soonestUntil": "Toutes les sources ont épuisé leur quota ; celle-ci revient en premier ({{reset}})",
-      "creditsFallback": "Le quota de tous les abonnements est épuisé ; on continue avec des crédits",
-      "creditsFallbackSource": "Le quota de tous les abonnements est épuisé ; on continue avec les crédits de {{source}}",
       "standby": "Ce n'est pas son tour",
       "standbyQuota": "Il lui reste {{left}} % de quota, réinitialisé seulement le {{reset}} : elle est gardée pour plus tard",
       "off": "Désactivée dans cette route",

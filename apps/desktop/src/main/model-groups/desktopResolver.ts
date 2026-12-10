@@ -44,7 +44,6 @@ import {
   readCachedSubscriptionPoolUsage,
   readSubscriptionPoolAccountCoolingScopes,
   readSessionBoundSubscriptionAccount,
-  readSubscriptionAccountCreditsAvailable,
   onSubscriptionAccountsChanged,
   readSubscriptionPool,
   readSubscriptionPoolScheduling,
@@ -59,7 +58,6 @@ import {
   MODEL_GROUP_REMOTE_WAIT_MS,
   scopedWindowApplies,
   type ModelGroupLocalAccountFact,
-  type ModelGroupLocalSubscriptionQuota,
   type ModelGroupPoolQuotaFact,
   type ModelGroupQuotaWindow,
 } from './resolver.js';
@@ -522,26 +520,7 @@ function readLocalAccountFact(providerId: string, accountId: string, model: stri
     label: accountDisplayLabel(item.label, index),
     running: item.running,
     payAsYouGo: Boolean(item.apiConnectionId),
-    credits: !item.apiConnectionId && readSubscriptionAccountCreditsAvailable(providerId, accountId),
   };
-}
-
-function readLocalSubscriptionQuota(
-  view: ProviderView,
-  accountId: string | undefined,
-  _now: number,
-  quota: ReadonlyMap<string, readonly ModelGroupQuotaWindow[]>,
-): ModelGroupLocalSubscriptionQuota {
-  const build = buildByQuotaMap.get(quota);
-  const { id: providerId } = view;
-  const accountSourceId = accountId && accountId !== 'default' ? `${providerId}:account:${accountId}` : providerId;
-  const creditsFromQuota = (build?.routing?.subscriptions ?? build?.input.sources ?? []).some((source) => source.kind === 'subscription'
-    && source.family === 'codex' && source.providerId === providerId && !source.device && !source.shared
-    && (accountId === undefined || source.id === accountSourceId)
-    && (source.creditsUnlimited || (source.credits ?? 0) > 0));
-  const creditsFromPool = accountId === undefined && (listSubscriptionPoolSources(providerId) ?? []).some((item) =>
-    item.usable && !item.apiConnectionId && readSubscriptionAccountCreditsAvailable(providerId, item.id));
-  return { credits: creditsFromQuota || creditsFromPool };
 }
 
 function innerQuota(source: { providerId: string; model: string; agentKind: ModelGroupAgentKind }): Promise<ModelGroupInnerQuota | null> {
@@ -661,7 +640,6 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
     return !isOpenAiGroupAccountUnavailable(view.id, agent);
   },
   localAccount: readLocalAccountFact,
-  localSubscriptionQuota: readLocalSubscriptionQuota,
   localPluginEngineAvailable: (providerId, model, accountId, options) =>
     probeLocalPluginEngineCandidateAvailable(providerId, model, accountId, options),
   taskAccount: (sessionId, providerId) => (

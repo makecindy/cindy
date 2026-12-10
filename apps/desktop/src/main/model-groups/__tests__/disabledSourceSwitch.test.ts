@@ -41,7 +41,6 @@ vi.mock('../sessionBindings.js', async (importOriginal) => {
 });
 
 const NOW = 1_700_000_000_000;
-const EXHAUSTED_WINDOW = { usedPercent: 100, resetAtMs: NOW + 3_600_000, windowMs: 7 * 24 * 3_600_000 };
 const ROUTE_ID = 'src:openai-gpt';
 const SELECTION = { type: 'route' as const, id: ROUTE_ID };
 
@@ -195,8 +194,18 @@ describe('auto merged route: a source turned off moves its open tasks on the nex
     expect(decision.target).toMatchObject({ providerId: 'openai', agentDeviceId: 'share:peer' });
   });
 
-  it('keeps the current source and asks for a note when nothing else can take over', async () => {
-    const { deps } = setup(autoRoute('rotate', [{ ...LOCAL_A, off: true }, OTHER_ENGINE], { autoSwitch: false }));
+  it.each([
+    { name: 'uses a different engine', alternative: OTHER_ENGINE, facts: {} },
+    {
+      name: 'has exhausted its subscription quota',
+      alternative: LOCAL_B,
+      facts: { windows: [{ usedPercent: 100, resetAtMs: NOW + 3_600_000, windowMs: 604_800_000 }] },
+    },
+  ])('keeps the current source and asks for a note when the only alternative $name', async ({ alternative, facts }) => {
+    const route = autoRoute('rotate', [{ ...LOCAL_A, off: true }, alternative], { autoSwitch: false });
+    const { deps } = setup(route, {
+      facts: (candidate) => candidate.providerId === alternative.providerId ? facts : {},
+    });
     expect(await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', CURRENT)).toEqual({
       action: 'keep',
       reason: 'source-disabled-no-alternative',
@@ -205,27 +214,6 @@ describe('auto merged route: a source turned off moves its open tasks on the nex
       fromLabel: 'GPT · openai-a',
       strategy: 'rotate',
     });
-  });
-
-  it('keeps the disabled source when the only alternative has used up its quota and has no credits', async () => {
-    const route = autoRoute('weighted', [{ ...LOCAL_A, off: true }, LOCAL_B], { autoSwitch: false });
-    const { deps } = setup(route, {
-      facts: (candidate) => candidate.providerId === LOCAL_B.providerId ? { windows: [EXHAUSTED_WINDOW] } : {},
-    });
-    await expect(evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', CURRENT))
-      .resolves.toMatchObject({ action: 'keep', reason: 'source-disabled-no-alternative' });
-  });
-
-  it('keeps an enabled source that used up its quota when the only alternative has credits', async () => {
-    const route = autoRoute('weighted', [LOCAL_A, LOCAL_B]);
-    const { deps } = setup(route, {
-      facts: (candidate) => ({
-        windows: [EXHAUSTED_WINDOW],
-        ...(candidate.providerId === LOCAL_B.providerId ? { credits: true } : {}),
-      }),
-    });
-    await expect(evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', CURRENT))
-      .resolves.toEqual({ action: 'keep', reason: 'no-alternative' });
   });
 
   it('leaves a source that dropped out of the route alone when automatic switching is off', async () => {
@@ -313,30 +301,6 @@ describe('applying a disabled-source switch before sending', () => {
     expect(commitRoutePick).toHaveBeenCalledWith('decision-1');
     expect(writeSwitchNote).toHaveBeenCalledWith('s1', expect.objectContaining({
       pluginName: 'OpenAI Auto',
-      outcome: 'routed',
-      modelName: 'GPT · openai-b',
-      reason: 'GPT · openai-a off, moved by Ratio',
-    }), expect.any(String));
-  });
-
-  it('switches to the sole credits source and writes a note even when automatic switching is off', async () => {
-    const route = autoRoute('weighted', [{ ...LOCAL_A, off: true }, LOCAL_B], { autoSwitch: false });
-    const { deps } = setup(route, {
-      facts: (candidate) => candidate.providerId === LOCAL_B.providerId
-        ? { windows: [EXHAUSTED_WINDOW], credits: true }
-        : {},
-    });
-    const routingDeps = deps(modelGroupCandidateKey(LOCAL_A));
-    const { value, commitRoutePick, writeSwitchNote, applySameEngineRoute } = ports(switchDecision);
-    value.evaluateTurnRouting = (id, current, turn) => evaluateModelGroupBeforeSend(routingDeps, id, current, turn);
-
-    await expect(runModelGroupBeforeSend(value, 's1')).resolves.toMatchObject({ switched: true });
-    expect(applySameEngineRoute).toHaveBeenCalledWith(expect.objectContaining({
-      providerId: LOCAL_B.providerId,
-      routeChangeAttribution: { by: 'model-group', reason: 'source-disabled' },
-    }));
-    expect(commitRoutePick).toHaveBeenCalledWith(expect.any(String));
-    expect(writeSwitchNote).toHaveBeenCalledWith('s1', expect.objectContaining({
       outcome: 'routed',
       modelName: 'GPT · openai-b',
       reason: 'GPT · openai-a off, moved by Ratio',

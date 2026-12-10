@@ -359,7 +359,6 @@ import {
   readSubscriptionPoolUsage,
   readSubscriptionPoolModelAvailability,
   readSubscriptionPoolScheduling,
-  readSubscriptionAccountCreditsAvailable,
   readLegacySubscriptionPoolUsage,
   readSubscriptionSessionUsage,
   readSubscriptionTaskUsage,
@@ -5068,26 +5067,6 @@ describe('native account assignment on the executing computer', () => {
     const creditsFallback = await acquireSubscriptionAccount('openai', 'gpt-6', ['task:last-resort']);
     expect(creditsFallback?.accountId).toBe('default');
     creditsFallback!.release();
-  });
-
-  it('tells routing which ChatGPT accounts still have credits to go on with', async () => {
-    const credits: Record<string, unknown> = {
-      default: { hasCredits: true, unlimited: false, balance: '32884.07' },
-      second: { hasCredits: false, unlimited: false, balance: '0' },
-      third: { hasCredits: true, unlimited: false, balance: '0' },
-      fourth: { hasCredits: false, unlimited: true, balance: null },
-      fifth: null,
-    };
-    h.pools.openai = { strategy: 'order', accounts: Object.keys(credits).map((id) => account(id)) };
-    h.usage.mockImplementation(async (_provider: string, dir: string) => ({ codexUsage: { appServerBuckets: { codex: {
-      limitId: 'codex', updatedAt: Date.now(),
-      primary: { usedPercent: 100, windowMinutes: 10080, resetsAt: Date.now() / 1000 + 86400 },
-      secondary: null,
-    } }, webSnapshot: null }, codexCredits: credits[dir.split('/').at(-1)!] }));
-    await refreshSubscriptionPool('openai', true);
-    expect(Object.keys(credits).map((id) => readSubscriptionAccountCreditsAvailable('openai', id)))
-      .toEqual([true, false, false, true, false]);
-    expect(readSubscriptionAccountCreditsAvailable('anthropic', 'default')).toBe(false);
   });
 
   it('spends an expiring Codex reset card before a card-less account that resets a little earlier', async () => {

@@ -183,8 +183,6 @@
       "only": "Saat ini hanya ini yang bisa dipakai",
       "soonest": "Kuota semua sumber habis; ini yang paling cepat pulih",
       "soonestUntil": "Kuota semua sumber habis; ini yang paling cepat pulih ({{reset}})",
-      "creditsFallback": "Kuota semua langganan habis; lanjut memakai credits",
-      "creditsFallbackSource": "Kuota semua langganan habis; lanjut memakai credits {{source}}",
       "cheapest": "Harga paling rendah",
       "cheapestFree": "Langganan masih punya kuota, tanpa biaya tambahan",
       "drain": "Masih memakainya sampai kuotanya habis",

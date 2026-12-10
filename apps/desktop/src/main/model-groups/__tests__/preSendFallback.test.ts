@@ -183,7 +183,6 @@ describe('smart routing pre-send fallback', () => {
   it('returns immediately for an unbound local task when the remote directory is offline', async () => {
     const locations = vi.fn(() => new Promise<never>(() => {}));
     const runtime = createModelGroupRuntime({
-      localSubscriptionQuota: () => null,
       scope: () => 'owner-1',
       localViews: async () => [],
       localAgents: () => ['pi'],
@@ -233,7 +232,6 @@ describe('smart routing pre-send fallback', () => {
 
     let remoteReads = 0;
     const runtime = createModelGroupRuntime({
-      localSubscriptionQuota: () => null,
       scope: () => 'owner-1',
       localViews: async () => [],
       localAgents: () => ['claude-code', 'codex', 'pi'],

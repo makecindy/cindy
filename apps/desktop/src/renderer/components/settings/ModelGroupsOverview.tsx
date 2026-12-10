@@ -492,7 +492,7 @@ function RecentDecisions({ decisions, namesOf }: { decisions: readonly ModelGrou
         const names = picked ? namesOf(picked, { modelName: item.modelName, sourceName: item.sourceName }) : null;
         const provider = names?.provider;
         const reason = routed
-          ? item.why ? modelGroupWhyText({ why: item.why, quota: item.quota ?? null, limitedUntilMs: item.limitedUntilMs, sourceName: item.sourceName }, t, locale) : ''
+          ? item.why ? modelGroupWhyText({ why: item.why, quota: item.quota ?? null, limitedUntilMs: item.limitedUntilMs }, t, locale) : ''
           : t('modelGroups.overview.keptOriginal');
         const effort = item.effort ? t(`effortLevels.${item.effort}`, { defaultValue: item.effort }) : '';
         const detail = [item.agentDeviceId ? names?.sourceLabel : item.sourceName, picked ? modelGroupHarnessLabel(picked.agentKind) : null, effort].filter(Boolean).join(' · ');

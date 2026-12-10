@@ -27381,8 +27381,6 @@
       "only": "La única disponible ahora",
       "soonest": "Todas las fuentes agotaron su cuota; esta se recupera antes",
       "soonestUntil": "Todas las fuentes agotaron su cuota; esta se recupera antes ({{reset}})",
-      "creditsFallback": "Se agotó la cuota de todas las suscripciones; se continúa con créditos",
-      "creditsFallbackSource": "Se agotó la cuota de todas las suscripciones; se continúa con los créditos de {{source}}",
       "standby": "Esta vez no le toca",
       "standbyQuota": "Le queda un {{left}}% de cuota y no se restablece hasta el {{reset}}, así que se reserva",
       "off": "Desactivada en esta ruta",

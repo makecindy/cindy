@@ -26908,8 +26908,6 @@
       "only": "今唯彼可用",
       "soonest": "諸源限額皆盡，彼最先復",
       "soonestUntil": "諸源限額皆盡，彼最先復（{{reset}}）",
-      "creditsFallback": "訂閱之額皆盡，改以 credits 續之",
-      "creditsFallbackSource": "訂閱之額皆盡，以 {{source}} 之 credits 續之",
       "standby": "此番未及",
       "standbyQuota": "限額尚餘 {{left}}%，{{reset}} 方重設，姑留之",
       "off": "已於此路停用",

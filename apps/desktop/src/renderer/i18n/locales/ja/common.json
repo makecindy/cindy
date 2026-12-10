@@ -26908,8 +26908,6 @@
       "only": "今使えるのはこれだけ",
       "soonest": "すべてのソースのクォータを使い切りました。これが最も早く回復します",
       "soonestUntil": "すべてのソースのクォータを使い切りました。これが最も早く回復します（{{reset}}）",
-      "creditsFallback": "サブスクリプションの枠をすべて使い切ったため、credits で続けます",
-      "creditsFallbackSource": "サブスクリプションの枠をすべて使い切ったため、{{source}} の credits で続けます",
       "standby": "今回は選ばれませんでした",
       "standbyQuota": "残り {{left}}%、リセットは {{reset}} のため温存",
       "off": "このルートではオフ",

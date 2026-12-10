@@ -26907,8 +26907,6 @@
       "only": "現在只有它能用",
       "soonest": "所有來源的配額都用完了，它最早恢復",
       "soonestUntil": "所有來源的配額都用完了，它最早恢復（{{reset}}）",
-      "creditsFallback": "訂閱配額都用完了，改用 credits 繼續",
-      "creditsFallbackSource": "訂閱配額都用完了，用 {{source}} 的 credits 繼續",
       "standby": "這次沒輪到",
       "standbyQuota": "還剩 {{left}}% 配額，{{reset}} 才重設，先留著",
       "off": "已在這個路由裡停用",

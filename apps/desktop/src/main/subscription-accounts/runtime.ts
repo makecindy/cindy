@@ -1452,23 +1452,6 @@ export function hasCreatedOpenAiImageAuth(providerId: string): boolean {
   });
 }
 
-function codexCreditsAvailable(credits: Usage['codexCredits']): boolean {
-  if (!credits) return false;
-  if (credits.unlimited) return true;
-  if (!credits.hasCredits) return false;
-  const balance = credits.balance === null ? Number.NaN : Number(credits.balance);
-  return !Number.isFinite(balance) || balance > 0;
-}
-
-export function readSubscriptionAccountCreditsAvailable(providerId: string, accountId: string): boolean {
-  const state = runtime;
-  if (!state || !isCurrentRuntime(state)) return false;
-  const found = poolFor(providerId);
-  if (found?.kind !== 'openai' || found.off || apiKeyPoolMember(accountId)) return false;
-  return accountProfilePeers(state, 'openai', accountId)
-    .some((id) => codexCreditsAvailable(state.cache.get(keyOf('openai', id))?.usage?.codexCredits));
-}
-
 export function subscriptionAccountSignInEvidence(kind: SubscriptionProvider, accountId: string): 'signed-in' | 'signed-out' | 'unknown' {
   return signInEvidenceOf(currentRuntime().cache.get(keyOf(kind, accountId)));
 }

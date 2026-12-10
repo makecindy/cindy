@@ -78,7 +78,6 @@ describe('model groups store', () => {
       providerView('byok-openai', modelId, { source: 'organization', logoKind: 'openai-spectrum' }),
     ]);
     const runtime = createModelGroupRuntime({
-      localSubscriptionQuota: () => null,
       scope: () => paths.file,
       localViews,
       localAgents: () => ['codex'],
@@ -129,7 +128,6 @@ describe('model groups store', () => {
       await new Promise<void>((resolve) => { releaseWarm = resolve; });
     });
     const runtime = createModelGroupRuntime({
-      localSubscriptionQuota: () => null,
       scope: () => paths.file,
       localViews,
       warmLocalAccounts,
@@ -299,7 +297,6 @@ describe('model groups store', () => {
       ],
     }));
     const runtime = createModelGroupRuntime({
-      localSubscriptionQuota: () => null,
       scope: () => paths.file,
       localViews: async () => [],
       pluginEngines: () => [],
@@ -355,7 +352,6 @@ describe('model groups store', () => {
       ] : [],
     }));
     const runtime = createModelGroupRuntime({
-      localSubscriptionQuota: () => null,
       scope: () => paths.file,
       localViews: async () => [],
       pluginEngines: () => [],
@@ -407,7 +403,6 @@ describe('model groups store', () => {
       deviceId === 'share:agy-1' ? [REMOTE_AGY('acp-plugin:_root__cindy-antigravity-acp:agy')] : [],
     );
     const runtime = createModelGroupRuntime({
-      localSubscriptionQuota: () => null,
       scope: () => paths.file,
       localViews: async () => [],
       pluginEngines: () => [REMOTE_AGY('acp-plugin:_ns__local__agy-acp:agy')],
@@ -484,7 +479,6 @@ describe('model groups store', () => {
         return { views: [providerView('openai', 'gpt-new')], stale: false };
       });
     const runtime = createModelGroupRuntime({
-      localSubscriptionQuota: () => null,
       scope: () => paths.file,
       localViews: async () => [providerView('openai', 'gpt-local')],
       localAgents: () => ['codex'],
@@ -519,7 +513,6 @@ describe('model groups store', () => {
     const remotePluginEngines = vi.fn(async () => [] as PluginEngineView[]);
     let localFails = false;
     const runtime = createModelGroupRuntime({
-      localSubscriptionQuota: () => null,
       scope: () => paths.file,
       localViews: async () => { if (localFails) throw new Error('local catalog unavailable'); return []; },
       localAgents: () => ['codex'],
