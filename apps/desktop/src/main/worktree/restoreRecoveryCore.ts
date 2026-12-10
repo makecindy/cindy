@@ -36,12 +36,13 @@ import {
   restoreWorktreeConflictState, worktreeContentMatches,
 } from './contentSnapshot';
 import {
-  LOSSLESS_POSIX_CHECKOUT_UMASK, LOSSLESS_POSIX_DIRECTORY_MODE, presentLfsRecoveryFilesMatch, verifyLosslessWorktreeCoverage,
+  assertNoUncapturedWorktreeGitState, LOSSLESS_POSIX_CHECKOUT_UMASK, LOSSLESS_POSIX_DIRECTORY_MODE,
+  presentLfsRecoveryFilesMatch, verifyLosslessWorktreeCoverage,
 } from './hibernateWorktreeCore';
 import { lfsRecoveryEnv, releaseLfsRecovery, restoreLfsFiles } from './restoreRecoveryLfsCore';
 import { restoreWorktreeHeadHistory } from './conflictSnapshot';
 import {
-  configureWorktreeSparseProfile, readSparseCheckoutIgnoreCase, requireWorktreeSparseProfile,
+  configureWorktreeSparseProfile, requireWorktreeSparseProfile,
   shouldSkipLfsSmudgeForSparseProfile, WORKTREE_SPARSE_PROFILE_GIT_CONFIG_KEY,
 } from './sparseProfiles';
 
@@ -312,9 +313,13 @@ export async function restoreRecordedWorktreeWith(
     }
     const beforeRestore = await checkRestoreReferences(record.meta, sessionId);
     if (beforeRestore !== true) return beforeRestore;
-    const sparseProfile = record.losslessSparseProfile ?? (record.meta.sparseProfile === undefined
+    const pinnedSparseProfile = record.losslessSparseProfile;
+    const sparseProfile = pinnedSparseProfile ?? (record.meta.sparseProfile === undefined
       ? undefined
       : await requireWorktreeSparseProfile(record.meta.baseRepo, record.meta.sparseProfile));
+    const pinnedSparseStateMatches = async () => !pinnedSparseProfile || (await assertNoUncapturedWorktreeGitState(
+      worktreePath, fs, { sparseProfile: pinnedSparseProfile },
+    )).ok;
     if (record.archive) await verifyRecoveryArchive(record.archive);
     if (!legacyGuardHeld()) return false;
     if (headRef) {
@@ -424,8 +429,7 @@ export async function restoreRecordedWorktreeWith(
           },
         });
       }
-      if (record.losslessSparseProfile?.ignoreCase !== undefined
-        && await readSparseCheckoutIgnoreCase(worktreePath) !== record.losslessSparseProfile.ignoreCase) return false;
+      if (!(await pinnedSparseStateMatches())) return false;
     }
     if (record.archive) {
       if (!legacyGuardHeld()) return false;
@@ -474,6 +478,7 @@ export async function restoreRecordedWorktreeWith(
     if (currentHead.trim() !== record.snapshot.head) return false;
     if (headRef !== undefined && await readWorktreeHeadRef(worktreePath) !== headRef) return false;
     if (!(await indexIsRestorable(worktreePath, record.snapshot.indexTree, indexConflict, { allowPartialRestore }))) return false;
+    if (pinnedSparseProfile && !(await pinnedSparseStateMatches())) return false;
     if (indexConflict) {
       if (!legacyGuardHeld()) return false;
       await restoreWorktreeConflictState(worktreePath, record.snapshot.indexTree, indexConflict);
