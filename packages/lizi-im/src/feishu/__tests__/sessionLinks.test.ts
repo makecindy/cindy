@@ -5,11 +5,12 @@ import {
   buildMarkdownCardV2,
   buildReplyCardV2,
 } from '../cards.js';
-import { createFeishuScope, runInScope } from '../moduleScope.js';
+import { createFeishuScope, registerDefaultScope, runInScope } from '../moduleScope.js';
 import {
   rewriteCindySessionUrl,
   rewriteFeishuSessionLinks,
 } from '../sessionLinks.js';
+import { startFeishuTurnCarrier } from '../streamingText.js';
 
 const CN_SHARE = 'https://share.cindy.com.cn';
 const GLOBAL_SHARE = 'https://share.cindy.app';
@@ -33,6 +34,7 @@ describe('feishu session link rewriting', () => {
       'cindy://session/abc?redirect=https://evil.test',
       'cindy://session/abc?device=a&device=b',
       'cindy://session/abc#frag',
+      'cindy://session/abc?message=\uD800',
       'javascript:alert(1)',
     ]) {
       expect(rewriteCindySessionUrl(bad, CN_SHARE), bad).toBeNull();
@@ -104,5 +106,49 @@ describe('feishu session link rewriting', () => {
     const unconfiguredScope = createFeishuScope({ host: null });
     const unchangedCard = runInScope(unconfiguredScope, () => buildMarkdownCardV2(link));
     expect(JSON.stringify(unchangedCard)).toContain(`cindy://session/${SAMPLE_SESSION}`);
+  });
+
+  it('isolates startFeishuTurnCarrier from defaultScope and survives throwing shareBaseUrl getters', async () => {
+    const link = `[任务](cindy://session/${SAMPLE_SESSION})`;
+    const defaultScope = createFeishuScope({ host: null, shareBaseUrl: () => CN_SHARE });
+    registerDefaultScope(defaultScope);
+
+    const capturedWithoutOption: unknown[] = [];
+    const carrierNoOpt = startFeishuTurnCarrier({
+      isCurrent: () => true,
+      createCard: async () => 'om_1',
+      updateCard: async () => {},
+      putFinalHead: async (_id, card) => {
+        capturedWithoutOption.push(card);
+        return 'om_1';
+      },
+      sendFinalPart: async () => {},
+      recallEmpty: async () => {},
+      sendNotice: async () => {},
+      log: { debug: () => {}, warn: () => {}, error: () => {} },
+    });
+    expect(await carrierNoOpt.finalize(link)).toBe(true);
+    expect(JSON.stringify(capturedWithoutOption[0])).toContain(`cindy://session/${SAMPLE_SESSION}`);
+    expect(JSON.stringify(capturedWithoutOption[0])).not.toContain(`${CN_SHARE}/open#`);
+
+    const capturedThrowing: unknown[] = [];
+    const carrierThrowing = startFeishuTurnCarrier({
+      isCurrent: () => true,
+      createCard: async () => 'om_2',
+      updateCard: async () => {},
+      putFinalHead: async (_id, card) => {
+        capturedThrowing.push(card);
+        return 'om_2';
+      },
+      sendFinalPart: async () => {},
+      recallEmpty: async () => {},
+      sendNotice: async () => {},
+      shareBaseUrl: () => {
+        throw new Error('endpoints unavailable');
+      },
+      log: { debug: () => {}, warn: () => {}, error: () => {} },
+    });
+    expect(await carrierThrowing.finalize(link)).toBe(true);
+    expect(JSON.stringify(capturedThrowing[0])).toContain(`cindy://session/${SAMPLE_SESSION}`);
   });
 });

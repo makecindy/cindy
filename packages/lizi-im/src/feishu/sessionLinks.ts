@@ -76,11 +76,15 @@ export function rewriteCindySessionUrl(
     }
   }
 
-  const params: string[] = [];
-  if (device !== undefined) params.push(`device=${encodeUriParam(device)}`);
-  if (message !== undefined) params.push(`message=${encodeUriParam(message)}`);
-  const query = params.length > 0 ? `?${params.join('&')}` : '';
-  return `${base}/open#session/${encodeUriParam(sessionId)}${query}`;
+  try {
+    const params: string[] = [];
+    if (device !== undefined) params.push(`device=${encodeUriParam(device)}`);
+    if (message !== undefined) params.push(`message=${encodeUriParam(message)}`);
+    const query = params.length > 0 ? `?${params.join('&')}` : '';
+    return `${base}/open#session/${encodeUriParam(sessionId)}${query}`;
+  } catch {
+    return null;
+  }
 }
 
 function parseMarkdownLinkAt(

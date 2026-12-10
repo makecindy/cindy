@@ -49,10 +49,19 @@ function fitsOneCard(card: unknown, markdown: string): boolean {
   );
 }
 
+function readShareBaseUrl(getter?: () => string | null | undefined): string | null {
+  if (!getter) return null;
+  try {
+    return getter() ?? null;
+  } catch {
+    return null;
+  }
+}
+
 function fitIntermediateCard(
   text: string,
   footerNote?: string,
-  shareBaseUrl?: string | null,
+  shareBaseUrl: string | null = null,
 ): unknown {
   const effectiveFooter = footerNote && !hasTrailingSharedBotSignature(text) ? footerNote : undefined;
   const full = buildMarkdownCardV2(text, effectiveFooter, shareBaseUrl);
@@ -75,7 +84,7 @@ function buildFinalCards(
   extraImageKeys: readonly string[],
   process: StreamingProcessRecord | undefined,
   footerNote?: string,
-  shareBaseUrl?: string | null,
+  shareBaseUrl: string | null = null,
 ): unknown[] {
   const effectiveFooter = footerNote && !hasTrailingSharedBotSignature(text) ? footerNote : undefined;
   const cardOf = (part: FinalPart, first: boolean, partNote?: string, cardFooter?: string): unknown =>
@@ -86,7 +95,7 @@ function buildFinalCards(
       ...(first && process ? { process } : {}),
       ...(partNote ? { partNote } : {}),
       ...(cardFooter ? { footerNote: cardFooter } : {}),
-      ...(shareBaseUrl !== undefined ? { shareBaseUrl } : {}),
+      shareBaseUrl,
     });
   const whole = cardOf({ text, extras: extraImageKeys }, true, undefined, effectiveFooter);
   if (fitsOneCard(whole, text)) return [whole];
@@ -264,7 +273,7 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
     const snapshot = this.buffer;
     this.inFlight = (async () => {
       try {
-        const shareBaseUrl = this.deps.shareBaseUrl?.();
+        const shareBaseUrl = readShareBaseUrl(this.deps.shareBaseUrl);
         const card = fitIntermediateCard(text, this.deps.footerNote, shareBaseUrl);
         if (this.messageIdValue === null) this.messageIdValue = await this.deps.createCard(card);
         else await this.deps.updateCard(this.messageIdValue, card);
@@ -377,7 +386,7 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
     const fileOnly = cardTextTrimmed.length === 0 && !hasAnyImage && fileLinks.length > 0;
     let cards: unknown[];
     let answered = true;
-    const shareBaseUrl = deps.shareBaseUrl?.();
+    const shareBaseUrl = readShareBaseUrl(deps.shareBaseUrl);
     if (fileOnly) {
       cards = buildFinalCards(
         transportMessages.streaming.fileSentDone(fileLinks.length),
@@ -483,7 +492,7 @@ function personalDeps(
       },
     },
     log,
-    shareBaseUrl: () => scope.shareBaseUrl?.() ?? null,
+    shareBaseUrl: () => readShareBaseUrl(scope.shareBaseUrl),
     bind: (fn) => bindScope(scope, fn),
   };
 }
