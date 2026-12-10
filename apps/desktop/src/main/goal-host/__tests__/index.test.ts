@@ -46,7 +46,13 @@ vi.mock('../../maker-ipc/register.js', () => ({
   tryGoalModelGroupRecovery: vi.fn(async () => false),
 }));
 vi.mock('../../device-link/sharedTaskDispatch.js', () => ({ isSessionSharedTaskActive: () => false }));
-vi.mock('../../localDb/ipc/messages.js', () => ({ createMessage: async () => {} }));
+vi.mock('../../localDb/ipc/messages.js', () => ({
+  commitDesktopGoalEdit: async ({ expected, normalized }: {
+    expected: GoalState;
+    normalized: Partial<GoalState>;
+  }) => ({ state: { ...expected, ...normalized }, retireTurn: false, resume: null }),
+  createMessage: async () => {},
+}));
 vi.mock('../../localDb/ipc/sessions.js', () => ({
   getSessionRowSnapshot: async () => host.row,
   touchSessionActivityInDb: async () => {},
