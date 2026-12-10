@@ -7510,6 +7510,12 @@ function CCAgentSessionContent({
         onFirstCreated={onTeamFirstCreated}
         companionDraftKey={botChatIdentity ? composerDraftKey ?? undefined : undefined}
         leadSessionId={collabSessionId ?? undefined}
+        favoritesContext={session && session.id === collabSessionId ? {
+          leadSessionId: session.id,
+          leadHostDeviceId: remoteDeviceId ?? session.deviceLinkDeviceId ?? undefined,
+          leadIsOnCurrentComputer: !remoteDeviceId && !session.deviceLinkDeviceId && !session.remoteHostId,
+          capabilities: realSessionCaps,
+        } : undefined}
         open={createWorkerOpen}
         onClose={() => setCreateWorkerOpen(false)}
         onCreate={form => {

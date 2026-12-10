@@ -4,6 +4,7 @@ export default {
   name: 'orca-team-view',
   entry: './fixture.tsx',
   authRegion: 'dev',
+  orcaTeamMode: true,
   viewport: { width: 1320, height: 840 },
   real: 'Team canvas, role and Buddy pickers, per-member draft state, shared Worker fields, themes and translations',
   notCovered: 'Actual collaboration start, live devices and Buddy discovery, filesystem access and Worker creation',

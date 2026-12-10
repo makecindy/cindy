@@ -134,7 +134,7 @@ import {
   type WorkerModelFieldProps,
   type WorkerFormFieldsProps,
 } from './WorkerFormFields';
-import { WorkerTeamView } from './WorkerTeamView';
+import { WorkerTeamView, type WorkerTeamViewProps } from './WorkerTeamView';
 import { WorkerTeamMemberFields, type WorkerTeamEditorProps } from './WorkerTeamMemberFields';
 import { OrcaTeamModeSwitch } from './OrcaTeamModeSwitch';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
@@ -229,6 +229,7 @@ export interface CreateWorkerPopoverProps {
     latestTopic?: string | null;
     initialDraft?: string;
   } | null;
+  favoritesContext?: WorkerTeamViewProps['favoritesContext'];
   teamEnable?: {
     leadName: string;
     editDraft?: WorkerTeamDraft;
@@ -320,6 +321,7 @@ function CreateWorkerPopoverForm({
   excludeBotId,
   excludeBotIds,
   companionLaunchContext,
+  favoritesContext,
   controllerDevices,
   teamEnable,
   teamMember,
@@ -2371,10 +2373,10 @@ function CreateWorkerPopoverForm({
       </Dialog.Overlay>
       </Dialog.Portal>}
     </Dialog.Root>}
-    {open && teamEditorContext && teamEnable && (
+    {open && teamAvailable && teamEnable && (
       <TeamEditorContext.Provider value={teamEditorContext}>
         <WorkerTeamView
-          open
+          open={showTeam}
           onClose={handleClose}
           lead={{ name: teamEnable.leadName, modelLabel: leadModel?.model }}
           draft={teamDraft}
@@ -2383,6 +2385,7 @@ function CreateWorkerPopoverForm({
           roles={listedRoles}
           companions={eligibleCompanions}
           limits={teamLimits}
+          favoritesContext={favoritesContext}
           restoreMember={restoreTeamMember}
           changeRole={changeTeamMemberRole}
           validateMember={(values, id) => Boolean(preparedFor(values, id))}

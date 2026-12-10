@@ -20,7 +20,7 @@ import {
   type OrcaTeamFavoriteWriteResult,
 } from '@/state/orcaTeamFavorites';
 import { cn } from '@/lib/utils';
-import { CURRENT_CINDY_REGION } from '../../../shared/brandRegion';
+import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 import type { WorkerFavoriteProjectIssue, WorkerMemberDraft } from './workerFormDraft';
 import {
   canUseWorkerTeamFavorites,
@@ -38,6 +38,7 @@ type Selection = { favoriteId: string | null; signature: string };
 interface FavoriteDraft {
   members: Members;
   editing: boolean;
+  validated?: boolean;
 }
 
 const teamSignature = (members: Members) => JSON.stringify(members.map(({ values }) => snapshotWorkerTeamMember(values)));
@@ -46,21 +47,21 @@ const draftSignature = (members: Members) => JSON.stringify(members.map(({ id, v
 ]));
 
 export function useWorkerTeamFavorites({
-  open, context, members, setupName, deviceAvailable, validateMember,
+  open, context, members, setupName, deviceAvailable, memberAvailable, validateMember,
 }: {
   open: boolean;
   context?: WorkerTeamFavoritesContext;
   members: Members;
   setupName: (members: Members) => string;
   deviceAvailable: (id: string) => boolean;
+  memberAvailable: (member: WorkerMemberDraft) => boolean;
   validateMember: (member: WorkerMemberDraft) => boolean;
 }) {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const draftScope = context && owner.dataOwnerId !== null ? JSON.stringify([
     context.leadSessionId, context.leadHostDeviceId, owner.generation, owner.dataOwnerId,
   ]) : null;
-  const enabled = (import.meta.env.DEV || CURRENT_CINDY_REGION === 'dev')
-    && import.meta.env.VITE_CINDY_ORCA_TEAM_MODE === '1';
+  const enabled = isOrcaTeamModeEnabled();
   const scope = enabled && open && canUseWorkerTeamFavorites(context) ? draftScope : null;
   const [list, setList] = useState<{ scope: string; entries: OrcaTeamFavorite[] }>();
   const [selection, setSelection] = useState<Selection>();
@@ -141,7 +142,8 @@ export function useWorkerTeamFavorites({
   };
 
   const keepScratch = (members: Members) => {
-    setScratch((previous) => previous?.editing ? { members, editing: false } : previous);
+    const validated = members.every(validateMember);
+    setScratch((previous) => previous?.editing ? { members, editing: false, validated } : previous);
     setIssues((previous) => new Map((scratch?.members ?? []).flatMap(({ id }) => {
       const remaining = previous.get(id);
       return remaining ? [[id, remaining] as const] : [];
@@ -199,7 +201,9 @@ export function useWorkerTeamFavorites({
     const transaction = begin();
     if (!transaction || !context) return;
     try {
-      if (target.some((member) => !validateMember(member) || getIssues(member).length > 0)) {
+      const validated = scratch?.members === target && !scratch.editing
+        ? scratch.validated === true : target.every(validateMember);
+      if (!validated || target.some((member) => !memberAvailable(member) || getIssues(member).length > 0)) {
         setFailure('invalid-input');
         return;
       }

@@ -131,8 +131,8 @@ export function WorkerTeamView({
     context: favoritesContext,
     members: draft.members,
     setupName: (members) => members.map(memberName).join(' + '),
-    validateMember: ({ id, values }) => validateMember(values, id)
-      && unavailableFavoriteMemberFields(values, devices, companions).length === 0,
+    validateMember: ({ id, values }) => validateMember(values, id),
+    memberAvailable: ({ values }) => unavailableFavoriteMemberFields(values, devices, companions).length === 0,
     deviceAvailable: (deviceId) => {
       const device = deviceById.get(deviceId);
       return device?.online === true && device.supported;
@@ -342,10 +342,10 @@ export function WorkerTeamView({
   const favoriteRows = <TeamFavoriteRows
     favorites={favorites}
     canApply={(size) => fitsTeamSize(limits, size)}
-    unavailable={(favorite) => favorite.members.some((snapshot) => {
-      const values = restoreWorkerTeamFavoriteMember(snapshot);
-      return unavailableFavoriteMemberFields(values, devices, companions).length > 0 || !validateMember(values);
-    })}
+    unavailable={(favorite) => (favorites.matched?.id === favorite.id && cards.some((card) => !card.valid))
+      || favorite.members.some((snapshot) => unavailableFavoriteMemberFields(
+        restoreWorkerTeamFavoriteMember(snapshot), devices, companions,
+      ).length > 0)}
     onApply={(favorite) => void afterVoiceSettles((stopped) => {
       void favorites.apply(favorite, updateStoppedTask(latestView.current.draft.members, stopped), createMemberId, replaceTeam);
     }, favorites)}
@@ -496,7 +496,7 @@ export function WorkerTeamView({
               </Button>
             </header>
             <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] min-[1080px]:grid-cols-[170px_minmax(0,1fr)] min-[1080px]:grid-rows-[minmax(0,1fr)]">
-              <nav aria-label={t('orca.teamView.favorites.navigation')} className="hidden min-h-0 min-w-0 overflow-y-auto border-r border-[var(--border-default)] p-3 min-[1080px]:block">
+              <nav aria-label={t(favorites.enabled ? 'orca.teamView.favorites.navigation' : 'orca.teamView.templates')} className="hidden min-h-0 min-w-0 overflow-y-auto border-r border-[var(--border-default)] p-3 min-[1080px]:block">
                 {favorites.enabled && favoriteRows}
                 <h2 className="mb-2 mt-4 px-1 text-12 font-medium text-[var(--text-secondary)]">{t('orca.teamView.templates')}</h2>
                 <div className="grid gap-1">
