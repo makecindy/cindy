@@ -41,6 +41,15 @@ export function recoveryJob(s: Observation & { pid: number; plist: string; argv:
   return { domain: s.domain, launches: s.launches, lastExit: s.lastExit, uid, plist: s.plist, argv: s.argv, instance };
 }
 
+export async function createQualificationMarker(baseUrl: string, token: string, instanceId: string, marker: string) {
+  const response = await fetch(baseUrl + '/api/task-tags/execute', {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
+    headers: { authorization: 'Bearer ' + token, 'x-cindy-host-instance': instanceId, 'content-type': 'application/json' },
+    body: JSON.stringify({ request: { action: 'create', name: marker, color: 'blue' } }),
+  });
+  assert(response.ok);
+}
+
 async function qualify() {
   if (process.platform !== 'darwin' || os.userInfo().username !== 'cindy-qualification') blocked('Dedicated Mac required');
   const uid = process.getuid!(), home = os.userInfo().homedir, domain = 'gui/'+uid;
@@ -161,11 +170,10 @@ async function qualify() {
           fs.writeFileSync(path.join(dir,'runtime/crash-instance'),i.instanceId,{flag:'wx',mode:0o600});},
         restarted:journal.record,stop,disable:()=>journal.recover(ports)},deadline,owner,async i=>{
         journal.record(i);await pinned(i);assert(held()&&held(true)); const ep=ctl.readHostEndpoint(profile);
-        rows=ownerRows(path.join(profile,'cindy-'+owner+'.db'),marker,marker+'-other');
-        const res=await fetch(ep.baseUrl+'/api/sessions/create',{method:'POST',redirect:'error',signal:AbortSignal.timeout(10000),
-          headers:{authorization:'Bearer '+fs.readFileSync(path.join(profile,'host-api-token'),'utf8').trim(),'x-cindy-host-instance':i.instanceId,'content-type':'application/json'},
-          body:JSON.stringify({id:marker,title:'Fixture',agentKind:'codex',workspaceKind:'dialogue',provisional:true})});
-        assert(res.ok);rows(1,0);
+        rows=ownerRows(path.join(profile,'cindy-'+owner+'.db'),marker,marker+'-other','tag');
+        const token = fs.readFileSync(path.join(profile, 'host-api-token'), 'utf8').trim();
+        await createQualificationMarker(ep.baseUrl, token, i.instanceId, marker);
+        rows(1,0);
         const rival=spawnSync(path.join(bundle,'cindy-host'),['serve'],{encoding:'utf8',timeout:15_000});
         assert(!rival.error && rival.status!==0 && rival.stderr.includes('held-by-other-process'));
         await pinned(i);rows(1,0);

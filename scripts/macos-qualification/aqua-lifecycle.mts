@@ -28,16 +28,19 @@ function storage(path: string) {
   return [stat.dev, stat.ino, stat.birthtimeNs].join(':');
 }
 
-export function ownerRows(dbPath: string, hostId: string, desktopId: string) {
+export function ownerRows(dbPath: string, hostId: string, desktopId: string, markerKind: 'session' | 'tag' = 'session') {
   assert.notEqual(hostId, desktopId);
   const original = storage(dbPath);
+  const query = markerKind === 'tag'
+    ? 'SELECT count(*) AS n FROM task_tags WHERE name=?'
+    : 'SELECT count(*) AS n FROM sessions WHERE id=?';
   return (expectedHost: 0 | 1, expectedDesktop: 0 | 1) => {
     assert.equal(storage(dbPath), original);
     const reader = new DatabaseSync(dbPath, { readOnly: true });
     try {
-      const read = reader.prepare('SELECT count(*) AS n FROM sessions WHERE id=?');
-      assert.equal(read.get(hostId)?.n, expectedHost, 'Unexpected Host session count');
-      assert.equal(read.get(desktopId)?.n, expectedDesktop, 'Unexpected Desktop session count');
+      const read = reader.prepare(query);
+      assert.equal(read.get(hostId)?.n, expectedHost, 'Unexpected Host marker count');
+      assert.equal(read.get(desktopId)?.n, expectedDesktop, 'Unexpected Desktop marker count');
       assert.equal(storage(dbPath), original);
     } finally { reader.close(); }
   };

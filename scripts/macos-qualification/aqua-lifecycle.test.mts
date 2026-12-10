@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { runTaskTagsTransaction } from '../../apps/desktop/src/main/localDb/worker/opHandlers/taskTagsTx.ts';
+import { createHostService } from '../../apps/host/src/service.mjs';
 import { ownerRows, verifyLifecycle, type Controller, type Observation } from './aqua-lifecycle.mts';
 
 test('managed login, recovery, stop and disable are verified across login domains and two throttle windows', async t => {
@@ -72,7 +75,7 @@ test('managed login, recovery, stop and disable are verified across login domain
   for (const [fault, message] of [
     ['same-login', 'deadline'], ['no-restart', 'deadline'], ['no-stop-ack', 'acknowledge'], ['forced-stop', 'deadline'],
     ['clean-exit', 'abnormal'], ['extra-launch', 'abnormal'],
-    ['transient-restart', 'restarted'], ['double-writer', 'Desktop session count'],
+    ['transient-restart', 'restarted'], ['double-writer', 'Desktop marker count'],
   ]) await assert.rejects(run(fault), new RegExp(message));
 });
 
@@ -84,6 +87,43 @@ test('a service requires the isolated console identity and a pinned original', a
   assert.throws(()=>admit('darwin',user,502,502,501),{blocked:true});
   assert.throws(()=>admit('linux',user,502,502,502),{blocked:true});
   assert.throws(()=>assertCandidate(Buffer.from('substitute'),'0'.repeat(64)),{blocked:true});
+});
+
+test('the Host task-tag write leaves a durable marker in the same database', async t => {
+  const { createQualificationMarker } = await import('./aqua-controller.mts');
+  const load = createRequire(new URL('../../apps/desktop/package.json', import.meta.url));
+  const Database: typeof import('better-sqlite3') = load('better-sqlite3');
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'aqua-marker-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, 'marker.sqlite');
+  const db = new Database(file);
+  t.after(() => { if (db.open) db.close(); });
+  db.exec(
+    'CREATE TABLE task_tags (id TEXT PRIMARY KEY, name TEXT UNIQUE, name_customized INTEGER DEFAULT 0, ' +
+    'color TEXT, favorite_order INTEGER, sort_order INTEGER, revision INTEGER DEFAULT 1)',
+  );
+  const rows = ownerRows(file, 'qualification-marker', 'qualification-marker-other', 'tag');
+  rows(0, 0);
+  const invoke = createHostService({ executeTaskTags(request: Record<string, unknown>) {
+    return runTaskTagsTransaction(db, { ...request, newId: 'marker-id' });
+  } });
+  const post = t.mock.method(globalThis, 'fetch', async (url: string, request: RequestInit) => {
+    assert.equal(url, 'http://127.0.0.1:31415/api/task-tags/execute');
+    assert.equal(request.method, 'POST');
+    assert.equal(request.redirect, 'error');
+    assert.deepEqual(request.headers, {
+      authorization: 'Bearer synthetic-token', 'x-cindy-host-instance': 'instance', 'content-type': 'application/json',
+    });
+    const body = JSON.parse(String(request.body));
+    assert.deepEqual(body, { request: { action: 'create', name: 'qualification-marker', color: 'blue' } });
+    const result = await invoke(new URL(url).pathname, body);
+    return Response.json(result.body, { status: result.status });
+  });
+  await createQualificationMarker('http://127.0.0.1:31415', 'synthetic-token', 'instance', 'qualification-marker');
+  assert.equal(post.mock.callCount(), 1);
+  rows(1, 0);
+  db.close();
+  rows(1, 0);
 });
 
 test('an absolute symlink to the controller directory still reports a blocked invocation', t => {
