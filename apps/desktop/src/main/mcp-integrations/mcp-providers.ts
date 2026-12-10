@@ -2626,6 +2626,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       mergeWorkerQueuedMessages: wrap((s, params) => s.mergeWorkerQueuedMessages(params)),
       steerWorkerQueuedMessage: wrap((s, params) => s.steerWorkerQueuedMessage(params)),
       moveWorkerQueuedMessage: wrap((s, params) => s.moveWorkerQueuedMessage(params)),
+      acknowledgeWorkerQueuedMessage: wrap((s, params) => s.acknowledgeWorkerQueuedMessage(params)),
       holdWorkerQueuedMessage: wrap((s, params) => s.holdWorkerQueuedMessage(params)),
       releaseOwnQueueHold: wrap((s, params) => s.releaseOwnQueueHold(params)),
       idleWorker: wrap((s, params) => s.idleWorker(params)),

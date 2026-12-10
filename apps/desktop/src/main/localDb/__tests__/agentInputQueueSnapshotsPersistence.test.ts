@@ -23,6 +23,8 @@ import {
   hasPendingStartupQueueError,
   saveAgentInputQueueSnapshot,
   saveCancelledInputDelivery,
+  saveAcknowledgedOrcaReportDelivery,
+  getPersistedInputClientIds,
   hasInputDeliveryCancellation,
   readInputDeliveryReceipts,
   readExpiredSessionInput,
@@ -129,11 +131,41 @@ describe('agent input queue snapshot durability boundary', () => {
     } finally { sqlite.close(); }
   });
 
+  it('seals handled reports and their aliases without recording a withdrawal', async () => {
+    const sqlite = new Database(':memory:');
+    sqlite.exec(`
+      CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
+      CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, content TEXT,
+        tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, rewind_at INTEGER, created_at INTEGER, UNIQUE(session_id, client_id));
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);
+    `);
+    const sid = 'handled-report';
+    const ids = ['handled', 'alias', 'withdrawn'];
+    mocks.getDbClient.mockReturnValue({ drizzle: drizzle(sqlite) });
+    try {
+      const preparing = { ...queued('preparing', 'waiting for dispatch'),
+        origin: { kind: 'orca' as const, senderSessionId: 'worker', senderLabel: 'Reviewer', displayText: 'waiting for dispatch' },
+        orcaBatchDispatch: 'preparing' as const };
+      await saveAgentInputQueueSnapshot(sid, [...ids.map(id => queued(id, id)), preparing]);
+      sqlite.prepare("INSERT INTO messages (session_id, client_id, role, created_at) VALUES (?, ?, 'user', ?)")
+        .run(sid, preparing.clientId, Date.now());
+      await expect(saveAcknowledgedOrcaReportDelivery(sid, 'handled', ['alias'])).resolves.toBe(true);
+      await expect(saveCancelledInputDelivery(sid, 'withdrawn')).resolves.toBe(true);
+      await expect(saveAcknowledgedOrcaReportDelivery(sid, 'withdrawn')).resolves.toBe(false);
+      mocks.epoch += 1;
+      expect(await getPersistedInputClientIds(sid, ids)).toEqual(new Set(ids));
+      expect((await readInputDeliveryReceipts(sid, [...ids, preparing.clientId])).map(row => row.state))
+        .toEqual(['accepted', 'accepted', 'removed', 'pending']);
+      sqlite.prepare('INSERT INTO sessions VALUES (?, ?)').run(sid, Date.now());
+      expect((await readInputDeliveryReceipts(sid, ids)).map(row => row.state)).toEqual(['removed', 'removed', 'removed']);
+    } finally { sqlite.close(); }
+  });
+
   it('persists an empty report Stop separately from queued messages and clears it on resume', async () => {
     const sqlite = new Database(':memory:');
     sqlite.exec(`
       CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
-      CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER DEFAULT 1);
+      CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER DEFAULT 1, content TEXT);
       CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);
       INSERT INTO sessions VALUES ('stopped-lead', NULL);
     `);
@@ -301,7 +333,7 @@ describe('agent input queue snapshot durability boundary', () => {
     const sqlite = new Database(':memory:');
     sqlite.exec(`
       CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
-      CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER DEFAULT 1);
+      CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER DEFAULT 1, content TEXT);
       CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);
     `);
     const sid = `receipt-malformed-${allMalformed}`;
@@ -328,13 +360,13 @@ describe('agent input queue snapshot durability boundary', () => {
     const sqlite = new Database(':memory:');
     sqlite.exec(`
       CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
-      CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER);
+      CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER, content TEXT);
       CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);
       INSERT INTO sessions VALUES ('clear-receipts', NULL);
       INSERT INTO sessions VALUES ('other-task', 999);
-      INSERT INTO messages VALUES ('clear-receipts', 'before', 'user', NULL, 99);
-      INSERT INTO messages VALUES ('clear-receipts', 'at', 'user', NULL, 100);
-      INSERT INTO messages VALUES ('clear-receipts', 'after', 'user', NULL, 101);
+      INSERT INTO messages (session_id, client_id, role, rewind_at, created_at) VALUES ('clear-receipts', 'before', 'user', NULL, 99);
+      INSERT INTO messages (session_id, client_id, role, rewind_at, created_at) VALUES ('clear-receipts', 'at', 'user', NULL, 100);
+      INSERT INTO messages (session_id, client_id, role, rewind_at, created_at) VALUES ('clear-receipts', 'after', 'user', NULL, 101);
     `);
     sqlite.prepare('INSERT INTO agent_input_queue_snapshots VALUES (?, ?, ?)')
       .run('clear-receipts', JSON.stringify([queued('pending', 'pending')]), 1);
@@ -496,6 +528,11 @@ describe('agent input queue snapshot durability boundary', () => {
       ...queued('accepted', 'client-accepted'),
       hostAcceptedAtMs: 301,
     };
+    const acpReport = {
+      ...queued('acp report', 'client-acp-report'),
+      hostAcceptedAtMs: 302,
+      createOpts: { ...queued().createOpts, agentKind: 'acp' as const },
+    };
     const beforeClear = {
       ...queued('before clear', 'client-before-clear'),
       hostAcceptedAtMs: 299,
@@ -524,6 +561,7 @@ describe('agent input queue snapshot durability boundary', () => {
       'session-crash-window',
       JSON.stringify([
         accepted,
+        acpReport,
         beforeClear,
         missingReceipt,
         waiting,
@@ -543,7 +581,7 @@ describe('agent input queue snapshot durability boundary', () => {
     try {
       await expect(
         loadAgentInputQueueSnapshotCounts(['session-crash-window']),
-      ).resolves.toEqual({ 'session-crash-window': 1 });
+      ).resolves.toEqual({ 'session-crash-window': 2 });
       expect(query.mock.calls[0]?.[0]).toContain('NOT EXISTS');
       expect(query.mock.calls[0]?.[0]).toContain('FROM messages');
       expect(query.mock.calls[0]?.[0]).toContain('session.cleared_at');

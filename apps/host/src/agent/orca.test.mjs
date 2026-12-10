@@ -34,8 +34,10 @@ import { validateGhostManifest } from '../../../desktop/src/shared/ghost.ts';
 import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import {
-  getPersistedInputClientIds, loadAgentInputQueueSnapshot, loadAgentInputQueueSnapshotState, saveAgentInputQueueSnapshot,
+  getPersistedInputClientIds, loadAgentInputQueueSnapshot, loadAgentInputQueueSnapshotCounts,
+  loadAgentInputQueueSnapshotState, readInputDeliveryReceipts, saveAgentInputQueueSnapshot,
 } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import { createTaskActionAuthorizer, TaskActionAuthorizationError } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
 import {
   agentInputQueueSnapshots, botProfiles, botSessionLinks, messages, orcaTeams, orcaWorkerCreationReservations, orcaRemoteOpens, orcaWorkers,
   scheduleRuns, schedules, scheduleSessionLatestRuns, sessions,
@@ -1804,4 +1806,183 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   assert.equal(sql.prepare('SELECT status FROM sessions WHERE id = ?').get(interruptedId).status, 'archived');
   assert.equal(sql.prepare('SELECT count(*) AS count FROM orca_workers WHERE session_id = ?').get(interruptedId).count, 0);
   assert.equal(JSON.parse(await fs.readFile(path.join(profile, 'orca-worker-creation.json'), 'utf8')), 'auto');
+});
+
+test('Host acknowledge_queued_message rechecks task-action authority across await and restores ACP reports', { timeout: 60_000 }, async t => {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-orca-ack-'));
+  configureAppDataDir(profile);
+  configureUserDataDir(profile);
+  commitVolatileAppSession('cloud', ownerId, true);
+  const sql = new Database(path.join(profile, 'orca.sqlite'));
+  sql.pragma('journal_mode = WAL');
+  sql.pragma('synchronous = NORMAL');
+  for (const table of [sessions, messages, orcaTeams, orcaWorkers, orcaWorkerCreationReservations, orcaRemoteOpens, agentInputQueueSnapshots, botSessionLinks, botProfiles]) {
+    const name = getTableName(table);
+    const columns = Object.values(getTableColumns(table)).map(column => `"${column.name}" ${column.getSQLType()}${column.primary ? ' PRIMARY KEY' : ''}`);
+    sql.exec(`CREATE TABLE "${name}" (${columns.join(',')})`);
+  }
+  sql.exec(`CREATE UNIQUE INDEX active_team ON orca_teams (lead_session_id) WHERE status = 'active';
+    CREATE UNIQUE INDEX worker_session ON orca_workers (session_id);
+    CREATE UNIQUE INDEX message_client ON messages (session_id, client_id);`);
+  const db = createDbClientForHandle({ db: sql, drizzle: drizzle(sql) });
+  setCurrentDbClient(db, ownerId);
+  const now = Date.now();
+  await db.drizzle.insert(sessions).values([
+    {
+      id: 'acp-lead', title: 'ACP Lead', status: 'active', source: 'desktop', workingDir: profile,
+      workspaceKind: 'project', agentKind: 'acp', model: 'acp-model', providerId: 'acp-plugin:fixture:engine',
+      effort: 'medium', permissionMode: 'auto', orcaRole: 'lead', createdAt: now, updatedAt: now,
+    },
+    {
+      id: 'acp-worker-session', title: 'Worker', status: 'active', source: 'desktop', workingDir: profile,
+      workspaceKind: 'project', agentKind: 'codex', model: model.id, providerId: provider.id,
+      effort: 'medium', permissionMode: 'auto', orcaRole: 'worker', createdAt: now, updatedAt: now,
+    },
+  ]);
+  await db.drizzle.insert(orcaTeams).values({
+    id: 'team-acp', leadSessionId: 'acp-lead', status: 'active', createdAt: now, updatedAt: now,
+  });
+  await db.drizzle.insert(orcaWorkers).values({
+    id: 'worker-acp', teamId: 'team-acp', leadSessionId: 'acp-lead', sessionId: 'acp-worker-session',
+    role: 'reviewer', label: 'reviewer', status: 'running', focused: false, createdAt: now, updatedAt: now,
+  });
+  const hub = createEventHub();
+  const maker = createFakeMaker();
+  maker.getSessionMeta = async id => {
+    const [row] = await db.drizzle.select().from(sessions).where(eq(sessions.id, id)).limit(1);
+    return row && { id, agentKind: row.agentKind, model: row.model, workDir: row.workingDir,
+      providerId: row.providerId, permissionMode: row.permissionMode };
+  };
+  maker.getCapabilities = () => ({ availableModels: [model] });
+  const persist = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish: hub.publish });
+  let restoreGate;
+  const startRuntime = async () => {
+    const input = createInputQueue({
+      getMaker: () => maker, getOwner: getCurrentDbClientSnapshot, getOrca: () => orca,
+      readSession: async id => (await db.drizzle.select().from(sessions).where(eq(sessions.id, id)).limit(1))[0] ?? null,
+      persistMessage: persist, hub, persistQueueSnapshot: saveAgentInputQueueSnapshot,
+      loadQueueSnapshot: async id => {
+        const gate = restoreGate;
+        if (gate && id === 'acp-lead') {
+          gate.entered.resolve();
+          await gate.released.promise;
+        }
+        return loadAgentInputQueueSnapshotState(id);
+      },
+      getPersistedClientIds: getPersistedInputClientIds, loadClearBoundary: async () => null,
+      assertProviderExecutionSupported() {}, admitLocalRoute: async () => {},
+    });
+    const orca = createHostOrca({
+      profileDir: profile, ownerDir: profile, current: () => getActiveAppSession().dataOwnerId === ownerId,
+      getMaker: () => maker, input,
+      selection: { admitLocalRoute: async () => {}, assertReviewSettingsUnlocked: async () => {}, pendingSwitches: new Map() },
+      modelGroups: {}, readProviderViews: async () => [provider], assertProviderExecutionSupported() {},
+      readClaudeApiKey: () => null, admitPluginEngine: () => { throw new Error('unused'); },
+      selfDeviceId: () => 'host', remoteInvoke: async () => ({ ok: false, error: { code: 'NOT_FOUND', message: 'unused' } }),
+      listDevices: async () => ({ devices: [] }), hasConfirmationChannel: () => false, t: key => key, publish: hub.publish,
+    });
+    await orca.initialize();
+    const mcp = createHostOrcaMcp({
+      orca, getMaker: () => maker, readProviderViews: async () => [provider],
+      selection: { setOrcaWorkerRuntime: async () => ({ ok: false, errorCode: 'INTERNAL', message: 'unused' }) },
+      persistUserMessage: (id, body) => persist(id, { ...body, role: 'user' }),
+      wireSession: session => input.startPorts().bindSession(session.id, session),
+      broadcastWorkerChanged: () => {},
+    });
+    return { input, orca, mcp };
+  };
+  let runtime = await startRuntime();
+  t.after(async () => {
+    runtime.input.beginStop();
+    await runtime.orca.close();
+    await runtime.input.dispose();
+    clearCurrentDbClient(db);
+    sql.close();
+    commitVolatileAppSession('signed-out', null, true);
+    await fs.rm(profile, { recursive: true, force: true });
+  });
+
+  await runtime.input.enqueue('acp-lead', { clientId: 'active-lead-turn', text: 'Review in progress', attachmentSlots: [] });
+  await until(() => runtime.input.isTurnRunning('acp-lead') && maker.getSession('acp-lead')?.isTurnRunning());
+  const sent = await runtime.mcp.bridge.invokeTool({
+    sessionId: 'acp-worker-session', agentKind: 'codex', mcpCallerAttested: true, mcpCallerKind: 'root',
+    vendorOptions: { orcaRole: 'worker', orcaLeadSessionId: 'acp-lead', orcaWorkerId: 'worker-acp', orcaTeamId: 'team-acp' },
+  }, 'send_to_lead', { worker_id: 'worker-acp', message: 'acp report before restart' });
+  assert.notEqual(sent.isError, true, JSON.stringify(sent));
+  await until(async () => (await loadAgentInputQueueSnapshot('acp-lead')).length === 1);
+  const [persistedReport] = await loadAgentInputQueueSnapshot('acp-lead');
+  assert.equal(persistedReport.createOpts.agentKind, 'acp');
+  assert.deepEqual(await loadAgentInputQueueSnapshotCounts(['acp-lead']), { 'acp-lead': 1 });
+  assert.deepEqual(await readInputDeliveryReceipts('acp-lead', [persistedReport.clientId]), [
+    { clientId: persistedReport.clientId, state: 'pending' },
+  ]);
+
+  let actionAllowed = true;
+  const authorizeCall = createTaskActionAuthorizer({
+    capture: async () => ({
+      key: 'scope-1',
+      ownerInput: true,
+      delegated: false,
+      assertCurrent: async () => { if (!actionAllowed) throw new TaskActionAuthorizationError(); },
+    }),
+    confirm: async () => true,
+  });
+  const callWithAuth = async (mcp, name, args) => {
+    const server = createOrcaMcpServer({ ...mcp.deps, authorizeCall }, {
+      sessionId: 'acp-lead', agentKind: 'acp', workingDir: profile,
+      mcpCallerAttested: true, mcpCallerKind: 'root',
+    });
+    const client = new Client({ name: 'orca-ack-test', version: '0.0.0' });
+    const [clientTx, serverTx] = InMemoryTransport.createLinkedPair();
+    try {
+      await Promise.all([client.connect(clientTx), server.connect(serverTx)]);
+      const text = (await client.callTool({ name, arguments: args })).content[0].text;
+      return JSON.parse(text);
+    } finally {
+      await Promise.all([client.close(), server.close()]);
+    }
+  };
+  const listed = await callWithAuth(runtime.mcp, 'get_worker_queue_status', {});
+  assert.equal(listed.ok, true, JSON.stringify(listed));
+  assert.equal(listed.queue.length, 1);
+  const token = listed.queue[0].acknowledgement_token;
+  assert.equal(listed.queue[0].consuming, false, JSON.stringify(listed));
+  assert.ok(token, JSON.stringify(listed));
+
+  await runtime.input.stop('acp-lead', { keepQueue: true, pauseQueue: true });
+  assert.equal((await loadAgentInputQueueSnapshotState('acp-lead')).queuePausedByUser, true);
+
+  runtime.input.beginStop();
+  await runtime.orca.close();
+  await runtime.input.dispose();
+  const gate = { entered: Promise.withResolvers(), released: Promise.withResolvers() };
+  restoreGate = gate;
+  runtime = await startRuntime();
+  const ackPromise = callWithAuth(runtime.mcp, 'acknowledge_queued_message', {
+    queued_message_id: persistedReport.clientId,
+    acknowledgement_token: token,
+  });
+  await Promise.race([
+    gate.entered.promise,
+    ackPromise.then(result => assert.fail('Acknowledgement completed before queue restoration: ' + JSON.stringify(result))),
+  ]);
+  actionAllowed = false;
+  gate.released.resolve();
+  restoreGate = undefined;
+  const revokedResult = await ackPromise;
+  assert.equal(revokedResult.ok, false, JSON.stringify(revokedResult));
+  assert.match(revokedResult.data?.hint ?? '', /TASK_ACTION_AUTHORIZATION_EXPIRED/);
+  assert.equal(sql.prepare('SELECT count(*) AS count FROM messages WHERE client_id = ?').get(persistedReport.clientId).count, 0);
+  const afterRevoked = await callWithAuth(runtime.mcp, 'get_worker_queue_status', {});
+  assert.equal(afterRevoked.queue.length, 1);
+
+  actionAllowed = true;
+  const okResult = await callWithAuth(runtime.mcp, 'acknowledge_queued_message', {
+    queued_message_id: persistedReport.clientId,
+    acknowledgement_token: token,
+  });
+  assert.equal(okResult.ok, true, JSON.stringify(okResult));
+  assert.equal(okResult.acknowledged, true);
+  assert.equal(sql.prepare("SELECT role, content FROM messages WHERE client_id = ?").get(persistedReport.clientId).role, 'message_tombstone');
+  assert.equal((await callWithAuth(runtime.mcp, 'get_worker_queue_status', {})).queue.length, 0);
 });

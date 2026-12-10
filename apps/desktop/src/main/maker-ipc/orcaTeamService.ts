@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { AgentKind, EngineKind } from '@cindy/maker-core';
 import { normalizeOrcaWorkerLabel, normalizeOrcaWorkerRole } from '@cindy/maker-shared/orca-team';
 import { ORCA_AUTO_BRIDGE_FAILURE_MARKER } from '@cindy/maker-shared/message-sender';
@@ -233,6 +234,7 @@ export interface WorkerQueuedMessageSnapshot {
   source: 'lead' | 'worker' | 'user' | 'scheduler';
   content: string;
   consuming: boolean;
+  acknowledgementToken?: string;
   held: boolean;
 }
 
@@ -255,6 +257,11 @@ export type SteerWorkerQueuedMessageResult =
 export type MoveWorkerQueuedMessageResult =
   | { ok: true; workerId: string | null; queuedMessageId: string; position: number }
   | WorkerQueuedMessageFailure;
+
+export type AcknowledgeWorkerQueuedMessageResult =
+  | { ok: true; queuedMessageId: string }
+  | WorkerQueuedMessageFailure
+  | { ok: false; errorCode: 'LEAD_NOT_SUPPORTED'; message: string };
 
 export type HoldWorkerQueuedMessageResult =
   | { ok: true; workerId: string | null; queuedMessageId: string }
@@ -394,6 +401,9 @@ export function evaluateOrcaDeliveryScope(input: {
 }
 
 export interface OrcaTeamServiceDeps {
+  isActiveLead(sessionId: string): Promise<boolean>;
+  acknowledgeQueuedReport(sessionId: string, expected: AgentInputQueuedMessage):
+    Promise<'acknowledged' | 'changed' | 'busy' | 'held' | 'unrestored' | 'uncertain'>;
   captureControlAuthority?(leadSessionId: string): Promise<() => Promise<void>>;
   captureDeliveryAuthority?(leadSessionId: string): Promise<() => Promise<void>>;
   getWorkerLinkBySessionId(workerSessionId: string): Promise<OrcaWorkerLinkSnapshot | null>;
@@ -552,6 +562,11 @@ export interface OrcaTeamService {
     workerRef: string;
     queuedMessageId: string;
   }): Promise<WorkerQueuedMessageControlResult>;
+  acknowledgeWorkerQueuedMessage(params: {
+    callerLeadSessionId: string;
+    queuedMessageId: string;
+    acknowledgementToken: string;
+  }): Promise<AcknowledgeWorkerQueuedMessageResult>;
   mergeWorkerQueuedMessages(params: {
     callerLeadSessionId: string;
     workerRef: string;
@@ -1858,6 +1873,22 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     };
   }
 
+  function isAcknowledgableWorkerReport(item: AgentInputQueuedMessage, leadId: string): boolean {
+    return isOrcaCollaborationMessage(item) && !!item.origin.senderSessionId
+      && item.origin.senderSessionId !== leadId && !!(item.orcaReportDelivery || item.orcaReportDeliveryFence)
+      && !item.files?.length && !item.contextFiles?.length && !item.chatMessage.images?.length
+      && !item.chatMessage.files?.length && !item.sessionRefs?.length && !item.agentReferences?.length;
+  }
+
+  function reportAcknowledgementToken(item: AgentInputQueuedMessage, leadId: string): string | undefined {
+    if (!isAcknowledgableWorkerReport(item, leadId) || item.origin?.kind !== 'orca') return;
+    return createHash('sha256').update(JSON.stringify([
+      leadId, item.clientId, item.origin.senderSessionId,
+      item.origin.displayText ?? null, item.text, item.persistedContent,
+      item.mentions ?? null, item.mergedDeliveryClientIds,
+    ])).digest('base64url');
+  }
+
   async function listWorkerQueuedMessages(params: {
     callerLeadSessionId: string;
     workerRef?: string;
@@ -1866,6 +1897,8 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     if (!target.ok) return target;
     const snapshot = await deps.getSessionQueueSnapshot(target.sessionId);
     if ('errorCode' in snapshot) return snapshot;
+    const waiting = target.worker === null
+      ? new Map(snapshot.pendingQueue.map(item => [item.clientId, item])) : undefined;
     const messages = (
       snapshot.inspectionMessages ??
       snapshot.pendingQueue.map((item, index): WorkerQueuedMessageSnapshot => {
@@ -1881,9 +1914,12 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
           held: item.held === true,
         };
       })
-    ).map((entry) =>
-      target.worker === null && entry.source === 'lead' ? { ...entry, source: 'worker' as const } : entry,
-    );
+    ).map((entry): WorkerQueuedMessageSnapshot => {
+      if (!waiting || entry.source !== 'lead') return entry;
+      const item = entry.consuming || entry.held ? undefined : waiting.get(entry.queuedMessageId);
+      const token = item && reportAcknowledgementToken(item, target.sessionId);
+      return { ...entry, source: 'worker', ...(token ? { acknowledgementToken: token } : {}) };
+    });
     return {
       ok: true,
       workerId: target.worker?.id ?? null,
@@ -1895,6 +1931,37 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       queueHeld: snapshot.queueHeld ?? snapshot.pendingQueue.some((item) => item.held === true),
       messages,
     };
+  }
+
+  async function acknowledgeWorkerQueuedMessage(params: {
+    callerLeadSessionId: string;
+    queuedMessageId: string;
+    acknowledgementToken: string;
+  }): Promise<AcknowledgeWorkerQueuedMessageResult> {
+    const { callerLeadSessionId, queuedMessageId } = params;
+    const assertCurrent = await deps.captureControlAuthority?.(callerLeadSessionId);
+    if (!await deps.isActiveLead(callerLeadSessionId)) {
+      return { ok: false, errorCode: 'LEAD_NOT_SUPPORTED', message: 'Acknowledgement requires an active Orca Lead' };
+    }
+    const restored = await deps.ensureWorkerQueueRestored(callerLeadSessionId);
+    if (typeof restored !== 'boolean') return restored;
+    if (!restored) {
+      return { ok: false, errorCode: 'INTERNAL', message: 'Lead queue could not be restored; no messages were changed' };
+    }
+    const result = await queueControl.acknowledge({
+      sessionId: callerLeadSessionId,
+      queuedMessageId,
+      authorize: (item) => isAcknowledgableWorkerReport(item, callerLeadSessionId)
+        ? { ok: true }
+        : { ok: false, message: `queued message ${queuedMessageId} is not a Worker report` },
+      matchesReadVersion: (item) => reportAcknowledgementToken(item, callerLeadSessionId) === params.acknowledgementToken,
+      finish: async (item) => {
+        if (!await deps.isActiveLead(callerLeadSessionId)) return 'not-lead';
+        await assertCurrent?.();
+        return deps.acknowledgeQueuedReport(callerLeadSessionId, item);
+      },
+    });
+    return result.ok || result.errorCode === 'LEAD_NOT_SUPPORTED' ? result : mapWorkerQueueControlFailure(result, true);
   }
 
   async function steerWorkerQueuedMessage(params: {
@@ -2272,6 +2339,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     mergeWorkerQueuedMessages,
     steerWorkerQueuedMessage,
     moveWorkerQueuedMessage,
+    acknowledgeWorkerQueuedMessage,
     holdWorkerQueuedMessage,
     releaseOwnQueueHold,
     captureWorkerText(sessionId, text, opts) {

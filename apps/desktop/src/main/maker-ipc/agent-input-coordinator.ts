@@ -533,6 +533,7 @@ export interface AgentInputCoordinatorDeps {
   ) => void | Promise<void>;
   noteSessionClearBoundary?: (sessionId: string, clearedAt: string | number) => void;
   onDiscardedQueuedMessage?: (sessionId: string, item: AgentInputQueuedMessage, opts?: { mergedInto?: string; admissionFailed?: true; expired?: true; sealDelivery?: true }) => void;
+  onAcknowledgedQueuedReport?: (sessionId: string, item: AgentInputQueuedMessage) => void;
   describeQueueBehindDispatch?: (
     sessionId: string,
     item: AgentInputQueuedMessage,
@@ -4109,7 +4110,25 @@ export class AgentInputCoordinator {
   }
 
   remove(sessionId: string, clientId: string): AgentInputProjection {
-    return this.removeQueuedInput(sessionId, clientId);
+    this.removeQueuedInput(sessionId, clientId);
+    return this.getProjection(sessionId);
+  }
+
+  acknowledgeQueuedReport(
+    sessionId: string,
+    expected: AgentInputQueuedMessage,
+    sealDelivery: () => Promise<boolean>,
+  ): Promise<boolean> | 'changed' | 'busy' | 'held' | 'unrestored' {
+    const state = this.getState(sessionId);
+    const clientId = expected.clientId;
+    if (!this.isQueueRestored(sessionId)) return 'unrestored';
+    if (this.projectQueueInspection(state).some(entry => entry.queuedMessageId === clientId && entry.consuming)
+      || state.queueEditLocks.includes(clientId)
+      || state.queueInteractionLocks.includes(`durable-input:${clientId}`)) return 'busy';
+    if (!state.pendingQueue.includes(expected)) return 'changed';
+    if (this.orcaBatchDispatch.has(expected)) return 'busy';
+    if (expected.held === true) return 'held';
+    return this.removeQueuedInput(sessionId, clientId, false, false, sealDelivery) ?? 'changed';
   }
 
   private isPendingSessionInputExpired(item: AgentInputQueuedMessage): boolean {
@@ -4217,13 +4236,16 @@ export class AgentInputCoordinator {
     return true;
   }
 
-  private removeQueuedInput(sessionId: string, clientId: string, admissionFailed = false, expired = false): AgentInputProjection {
+  private removeQueuedInput(
+    sessionId: string, clientId: string, admissionFailed = false, expired = false,
+    sealAcknowledgedDelivery?: () => Promise<boolean>,
+  ): Promise<boolean> | undefined {
     const state = this.getState(sessionId);
-    assertSharedTaskQueueMutation(getDeviceLinkInvokeContext()?.sharedTask, sessionId, 'input.withdraw', state.pendingQueue.find((item) => item.clientId === clientId));
-    if (state.steeringQueueClientIds.includes(clientId)) return this.getProjection(sessionId);
-    const before = state.pendingQueue.length;
     const removedIndex = state.pendingQueue.findIndex((q) => q.clientId === clientId);
     const removed = removedIndex >= 0 ? state.pendingQueue[removedIndex] : undefined;
+    assertSharedTaskQueueMutation(getDeviceLinkInvokeContext()?.sharedTask, sessionId, 'input.withdraw', removed);
+    if (state.steeringQueueClientIds.includes(clientId)) return;
+    const acknowledgement = removed && sealAcknowledgedDelivery?.();
     state.pendingQueue = state.pendingQueue.filter((q) => q.clientId !== clientId);
     if (removed?.held === true) {
       const nextIndex = this.nextHoldableQueueIndex(state, removedIndex);
@@ -4231,11 +4253,13 @@ export class AgentInputCoordinator {
       if (next) next.held = true;
     }
     if (removed) {
-      if (admissionFailed) this.deps.onDiscardedQueuedMessage?.(sessionId, removed, { admissionFailed: true });
+      if (acknowledgement) {
+        this.deps.onAcknowledgedQueuedReport?.(sessionId, removed);
+      } else if (admissionFailed) this.deps.onDiscardedQueuedMessage?.(sessionId, removed, { admissionFailed: true });
       else if (expired) this.deps.onDiscardedQueuedMessage?.(sessionId, removed, { expired: true });
       else this.deps.onDiscardedQueuedMessage?.(sessionId, removed);
     }
-    if (removed) {
+    if (removed && !sealAcknowledgedDelivery) {
       state.recentEnqueuedClientIds = state.recentEnqueuedClientIds.filter((id) => id !== clientId);
       if (!admissionFailed) this.rememberQueueWithdrawal(state, clientId);
     }
@@ -4266,8 +4290,8 @@ export class AgentInputCoordinator {
       this.clearCredentialSwitchWait(state);
     }
     this.emit(sessionId);
-    if (state.pendingQueue.length !== before) this.scheduleDrain(sessionId, 'remove');
-    return this.getProjection(sessionId);
+    if (removed) this.scheduleDrain(sessionId, acknowledgement ? 'acknowledge-report' : 'remove');
+    return acknowledgement;
   }
 
   updateText(

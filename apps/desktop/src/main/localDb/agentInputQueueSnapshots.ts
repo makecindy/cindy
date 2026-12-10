@@ -142,35 +142,38 @@ interface ExpiredInputReceipt {
   senderSessionId: string;
   expiresAtMs: number;
 }
-const pendingCancellations = new Map<string, Map<string, ExpiredInputReceipt | undefined>>();
-const cancelledDeliveryIds = new Map<string, Set<string>>();
+const ACKNOWLEDGED_ORCA_REPORT = '"orca-report-acknowledged"';
+type DeliveryTombstone = 'null' | typeof ACKNOWLEDGED_ORCA_REPORT | ExpiredInputReceipt;
+const pendingDeliveryTombstones = new Map<string, Map<string, DeliveryTombstone>>();
+const retiredDeliveryIds = new Map<string, Set<string>>();
 const queueKey = (owner: CurrentDbClientSnapshot, sid: string) => `${owner.clientEpoch}:${sid}`;
-async function flushCancellations(owner: CurrentDbClientSnapshot, sessionId: string) {
+async function flushDeliveryTombstones(owner: CurrentDbClientSnapshot, sessionId: string) {
   const key = queueKey(owner, sessionId);
-  const intents = pendingCancellations.get(key);
+  const intents = pendingDeliveryTombstones.get(key);
   if (!intents) return;
-  for (const [clientId, expiry] of intents) {
+  for (const [clientId, content] of intents) {
     assertQueueOwner(owner);
     const now = Date.now();
     await owner.client.drizzle.insert(messages).values({
       id: randomUUID(), sessionId, clientId, role: 'message_tombstone',
-      content: expiry ? JSON.stringify({ state: 'expired', ...expiry }) : 'null', createdAt: now, rewindAt: now,
+      content: typeof content === 'string' ? content : JSON.stringify({ state: 'expired', ...content }),
+      createdAt: now, rewindAt: now,
     }).onConflictDoNothing();
     intents.delete(clientId);
   }
-  if (!intents.size) pendingCancellations.delete(key);
+  if (!intents.size) pendingDeliveryTombstones.delete(key);
 }
 export function hasInputDeliveryCancellation(sessionId: string, clientId: string): boolean {
-  return cancelledDeliveryIds.get(queueKey(queueOwner(), sessionId))?.has(clientId) === true;
+  return retiredDeliveryIds.get(queueKey(queueOwner(), sessionId))?.has(clientId) === true;
 }
-async function chainWrite(sessionId: string, kind: 'snapshot' | 'cancellation', op: (owner: CurrentDbClientSnapshot) => Promise<void>): Promise<void> {
+async function chainWrite(sessionId: string, kind: 'snapshot' | 'delivery-tombstone', op: (owner: CurrentDbClientSnapshot) => Promise<void>): Promise<void> {
   const owner = queueOwner();
   const sid = sessionId;
   sessionId = queueKey(owner, sid);
   const prev = _writeChains.get(sessionId) ?? Promise.resolve();
   const opResult = prev.then(async () => {
     assertQueueOwner(owner);
-    if (pendingCancellations.has(queueKey(owner, sid))) await flushCancellations(owner, sid);
+    if (pendingDeliveryTombstones.has(queueKey(owner, sid))) await flushDeliveryTombstones(owner, sid);
     await op(owner);
     assertQueueOwner(owner);
   });
@@ -195,26 +198,43 @@ export async function awaitAgentInputQueueSnapshotPersistence(sessionId: string)
   return _latestWriteResults.get(queueKey(queueOwner(), sessionId)) ?? Promise.resolve();
 }
 
-export async function saveCancelledInputDelivery(sessionId: string, clientId: string, expiry?: ExpiredInputReceipt): Promise<boolean> {
+export function saveCancelledInputDelivery(sessionId: string, clientId: string, expiry?: ExpiredInputReceipt): Promise<boolean> {
+  return saveDeliveryTombstone(sessionId, clientId, expiry ?? 'null');
+}
+
+export function saveAcknowledgedOrcaReportDelivery(
+  sessionId: string, clientId: string, mergedClientIds: readonly string[] = [],
+): Promise<boolean> {
+  return saveDeliveryTombstone(sessionId, clientId, ACKNOWLEDGED_ORCA_REPORT, mergedClientIds);
+}
+
+async function saveDeliveryTombstone(
+  sessionId: string, clientId: string, content: DeliveryTombstone, mergedClientIds: readonly string[] = [],
+): Promise<boolean> {
   const owner = queueOwner();
   const key = queueKey(owner, sessionId);
-  const intents = pendingCancellations.get(key) ?? new Map<string, ExpiredInputReceipt | undefined>();
-  if (!intents.has(clientId)) intents.set(clientId, expiry);
-  pendingCancellations.set(key, intents);
-  const cancelled = cancelledDeliveryIds.get(key) ?? new Set<string>();
-  cancelled.add(clientId);
-  cancelledDeliveryIds.set(key, cancelled);
-  await chainWrite(sessionId, 'cancellation', async () => undefined);
-  const rows = await owner.client.drizzle.select({ role: messages.role }).from(messages)
-    .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId)));
+  const intents = pendingDeliveryTombstones.get(key) ?? new Map<string, DeliveryTombstone>();
+  const retired = retiredDeliveryIds.get(key) ?? new Set<string>();
+  for (const id of [...mergedClientIds.filter(id => id !== clientId), clientId]) {
+    if (!intents.has(id)) intents.set(id, content);
+    retired.add(id);
+  }
+  pendingDeliveryTombstones.set(key, intents);
+  retiredDeliveryIds.set(key, retired);
+  await chainWrite(sessionId, 'delivery-tombstone', async () => undefined);
+  const rows = await owner.client.drizzle.select({
+    role: messages.role,
+    acknowledged: sql<number>`case when ${messages.role} = 'message_tombstone' and ${messages.content} = ${ACKNOWLEDGED_ORCA_REPORT} then 1 else 0 end`,
+  }).from(messages).where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId)));
   assertQueueOwner(owner);
-  if (!rows[0]) throw new Error('Input delivery cancellation unavailable');
-  return rows[0].role === 'message_tombstone';
+  if (!rows[0]) throw new Error('Input delivery tombstone unavailable');
+  return rows[0].role === 'message_tombstone'
+    && (rows[0].acknowledged === 1) === (content === ACKNOWLEDGED_ORCA_REPORT);
 }
 
 export async function readExpiredSessionInput(sessionId: string, clientId: string, senderSessionId: string) {
   const owner = queueOwner();
-  await chainWrite(sessionId, 'cancellation', async () => undefined);
+  await chainWrite(sessionId, 'delivery-tombstone', async () => undefined);
   const [row] = await owner.client.drizzle.select({ content: messages.content }).from(messages)
     .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId), eq(messages.role, 'message_tombstone')));
   assertQueueOwner(owner);
@@ -228,9 +248,9 @@ export async function readInputDeliveryReceipts(
   sessionId: string, clientIds: string[], options: { readOnly?: boolean; supportsUnsentInputs?: boolean } = {},
 ): Promise<InputDeliveryReceipt[]> {
   const owner = queueOwner();
-  if (pendingCancellations.has(queueKey(owner, sessionId))) {
+  if (pendingDeliveryTombstones.has(queueKey(owner, sessionId))) {
     if (options.readOnly) throw new Error('Input delivery cancellation is not settled');
-    await chainWrite(sessionId, 'cancellation', async () => undefined);
+    await chainWrite(sessionId, 'delivery-tombstone', async () => undefined);
   }
   await awaitAgentInputQueueSnapshotPersistence(sessionId);
   assertQueueOwner(owner);
@@ -258,6 +278,7 @@ export async function readInputDeliveryReceipts(
   }
   const rows = await owner.client.drizzle.select({
     clientId: messages.clientId, role: messages.role, rewindAt: messages.rewindAt,
+    acknowledged: sql<number>`case when ${messages.role} = 'message_tombstone' and ${messages.content} = ${ACKNOWLEDGED_ORCA_REPORT} then 1 else 0 end`,
     cleared: sql<number>`coalesce(${messages.createdAt} <= (
       select ${sessions.clearedAt} from ${sessions} where ${sessions.id} = ${sessionId}
     ), 0)`,
@@ -269,8 +290,10 @@ export async function readInputDeliveryReceipts(
     return {
       clientId,
       state: row
-        ? row.role === 'message_tombstone' || row.rewindAt !== null || row.cleared === 1 ? 'removed'
-          : provisional.has(clientId) && row.role === 'user' ? 'pending' : 'accepted'
+        ? row.role === 'message_tombstone'
+          ? row.acknowledged === 1 && row.cleared !== 1 ? 'accepted' : 'removed'
+          : row.rewindAt !== null || row.cleared === 1 ? 'removed'
+            : provisional.has(clientId) && row.role === 'user' ? 'pending' : 'accepted'
         : pending.has(clientId) ? 'pending'
           : unsent.has(clientId) ? options.supportsUnsentInputs ? 'pending' : 'removed'
             : 'unknown',
@@ -519,7 +542,7 @@ export async function loadAgentInputQueueSnapshotCounts(
                       AND json_type(snapshot_item.value, '$.chatMessage') = 'object'
                       AND json_type(snapshot_item.value, '$.createOpts') = 'object'
                       AND json_extract(snapshot_item.value, '$.createOpts.agentKind')
-                          IN ('claude-code', 'codex', 'pi')
+                          IN ('claude-code', 'codex', 'pi', 'acp')
                       AND COALESCE(
                         json_extract(snapshot_item.value, '$.origin.kind'),
                         ''
@@ -577,7 +600,8 @@ export function isRestorableQueuedMessage(value: unknown): value is AgentInputQu
     !!msg.createOpts && typeof msg.createOpts === 'object' &&
     (msg.createOpts.agentKind === 'claude-code' ||
       msg.createOpts.agentKind === 'codex' ||
-      msg.createOpts.agentKind === 'pi')
+      msg.createOpts.agentKind === 'pi' ||
+      msg.createOpts.agentKind === 'acp')
   );
 }
 

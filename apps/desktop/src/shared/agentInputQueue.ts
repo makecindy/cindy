@@ -517,6 +517,17 @@ export function canEditQueuedMessage(
     && !isHiddenPendingQueueClientId(entry.clientId);
 }
 
+function syncEditedQueueOrigin(
+  entry: AgentInputQueuedMessage,
+  edited: AgentInputQueuedMessage,
+): AgentInputQueuedMessage['origin'] {
+  if (!entry.origin || !('displayText' in entry.origin)) return entry.origin;
+  if (edited.text === entry.text && edited.persistedContent === entry.persistedContent) return entry.origin;
+  if (entry.origin.kind === 'session') return { ...entry.origin, displayText: edited.text };
+  const { displayText: _staleDisplayText, ...originWithoutDisplay } = entry.origin;
+  return originWithoutDisplay;
+}
+
 export function updateQueuedMessageText(
   entry: AgentInputQueuedMessage,
   newText: string,
@@ -541,17 +552,31 @@ export function updateQueuedMessageText(
   const hasEncodedQuoteMarker = stripChatQuoteMarkerLines(newText) !== newText;
   const refsUnchanged = JSON.stringify(resolvedSessionRefs) === JSON.stringify(entry.sessionRefs ?? []);
   let nextPersisted = entry.persistedContent;
+  let isOrcaEnvelope = false;
   try {
     const parsed = JSON.parse(entry.persistedContent) as Record<string, unknown>;
-    if (parsed && typeof parsed === 'object') {
-      const nextParsed: Record<string, unknown> = { ...parsed, text: newText };
-      if (!hasEncodedQuoteMarker && nextParsed.quotesEncoded === true) {
-        delete nextParsed.quotesEncoded;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      if ((parsed.orcaSource === 'lead' || parsed.orcaSource === 'worker') && typeof parsed.content === 'string') {
+        isOrcaEnvelope = true;
+        const {
+          text: _staleText,
+          quotesEncoded: _staleQuotes,
+          pastedTextRanges: _stalePasted,
+          agentReferences: _staleRefs,
+          slashCommandRanges: _staleSlash,
+          ...restParsed
+        } = parsed;
+        nextPersisted = JSON.stringify({ ...restParsed, content: newText });
+      } else {
+        const nextParsed: Record<string, unknown> = { ...parsed, text: newText };
+        if (!hasEncodedQuoteMarker && nextParsed.quotesEncoded === true) {
+          delete nextParsed.quotesEncoded;
+        }
+        delete nextParsed.pastedTextRanges;
+        delete nextParsed.agentReferences;
+        nextParsed.slashCommandRanges = [];
+        nextPersisted = JSON.stringify(nextParsed);
       }
-      delete nextParsed.pastedTextRanges;
-      delete nextParsed.agentReferences;
-      nextParsed.slashCommandRanges = [];
-      nextPersisted = JSON.stringify(nextParsed);
     } else {
       nextPersisted = newText;
     }
@@ -560,7 +585,7 @@ export function updateQueuedMessageText(
   }
   const nextChatMessage = {
     ...entry.chatMessage,
-    content: newText,
+    content: isOrcaEnvelope ? nextPersisted : newText,
   };
   if (!hasEncodedQuoteMarker) delete nextChatMessage.quotesEncoded;
   delete nextChatMessage.pastedTextRanges;
@@ -572,6 +597,7 @@ export function updateQueuedMessageText(
     persistedContent: nextPersisted,
     chatMessage: nextChatMessage,
   };
+  updated.origin = syncEditedQueueOrigin(entry, updated);
   if (!refsUnchanged) {
     delete updated.trustedSessionReferenceContexts;
     delete updated.sessionReferencesRequireTrustedSnapshot;
@@ -600,6 +626,7 @@ export function updateQueuedMessageContent(
         : {}),
     },
   };
+  merged.origin = syncEditedQueueOrigin(entry, merged);
   if (next.files && next.files.length > 0) merged.files = next.files;
   else delete merged.files;
   if (next.agentReferences && next.agentReferences.length > 0) {

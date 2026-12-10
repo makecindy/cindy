@@ -15,7 +15,11 @@ import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { DEFAULT_ORCA_WORKER_PERMISSION_MODE, isOrcaWorkerPermissionMode, resolveOrcaWorkerPermissionMode, type OrcaWorkerPermissionMode } from '../../../desktop/src/shared/orca-worker-permission-mode.js';
 import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
-import { listQueuedOrcaReportSessionIds } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
+import {
+  listQueuedOrcaReportSessionIds,
+  saveAcknowledgedOrcaReportDelivery,
+} from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
+import { captureTaskActionGuard } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.js';
 import { isManagedDialogueWorkspace } from '../../../desktop/src/main/localDb/dialogueWorkspace.js';
 import { getSessionRowSnapshotStrict } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
 import * as store from '../../../desktop/src/main/localDb/orcaTeamStore.js';
@@ -486,7 +490,26 @@ export function createHostOrca(ports: HostOrcaPorts) {
   const team = createOrcaTeamService(remoteWorkers.wrapTeamDeps({
     captureControlAuthority: async () => {
       const assertCurrent = captureAuthority();
-      return async () => { assertCurrent(); };
+      const assertActionCurrent = captureTaskActionGuard();
+      const assertControlCurrent = async () => {
+        assertCurrent();
+        await assertActionCurrent?.();
+        assertCurrent();
+      };
+      await assertControlCurrent();
+      return assertControlCurrent;
+    },
+    isActiveLead: async id => !!await store.getActiveTeamByLead(id),
+    acknowledgeQueuedReport: async (id, item) => {
+      const receipt = coordinator().acknowledgeQueuedReport(id, item, () =>
+        saveAcknowledgedOrcaReportDelivery(id, item.clientId, item.mergedDeliveryClientIds));
+      if (typeof receipt === 'string') return receipt;
+      try {
+        return await receipt ? 'acknowledged' : 'uncertain';
+      } catch {
+        log.warn('could not confirm Orca acknowledgement persistence', { sessionId: id });
+        return 'uncertain';
+      }
     },
     async captureDeliveryAuthority(id) {
       const assertCurrent = captureAuthority();
@@ -1065,6 +1088,9 @@ export function createHostOrca(ports: HostOrcaPorts) {
         return false;
       const workers = await store.listWorkersByLead(id);
       return current() && hasCurrentOrcaReportMembers(members, workers);
+    },
+    acknowledgeQueuedReport(_id: string, item: AgentInputQueuedMessage) {
+      dispatcher.discardQueuedOrcaInterAgentAcceptedCallback(item.clientId);
     },
     discardQueued(id: string, item: AgentInputQueuedMessage) {
       dispatcher.discardQueuedOrcaInterAgentAcceptedCallback(item.clientId);

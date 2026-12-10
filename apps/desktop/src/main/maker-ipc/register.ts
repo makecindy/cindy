@@ -696,6 +696,8 @@ import {
   hasPendingStartupQueueError,
   saveAgentInputQueueSnapshot,
   saveCancelledInputDelivery,
+  saveAcknowledgedOrcaReportDelivery,
+
   readInputDeliveryReceipts,
   readExpiredSessionInput,
   hasInputDeliveryCancellation,
@@ -4476,6 +4478,8 @@ interface OrcaCollabService {
     workerRef?: string;
     queuedMessageId: string;
   }) => Promise<SteerWorkerQueuedMessageResult>;
+  acknowledgeWorkerQueuedMessage: OrcaTeamService['acknowledgeWorkerQueuedMessage'];
+
   moveWorkerQueuedMessage: (params: {
     callerLeadSessionId: string;
     workerRef?: string;
@@ -19054,6 +19058,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const orcaTeamService = createOrcaTeamService(orcaRemoteWorkers.wrapTeamDeps({
     captureControlAuthority: async () => (await captureOrcaTaskAuthority()).assertCurrent,
+    isActiveLead: async (sessionId) => !!await getActiveTeamByLead(sessionId),
+    acknowledgeQueuedReport: async (sessionId, item) => {
+      const receipt = inputCoordinator.acknowledgeQueuedReport(sessionId, item, () =>
+        saveAcknowledgedOrcaReportDelivery(sessionId, item.clientId, item.mergedDeliveryClientIds));
+      if (typeof receipt === 'string') return receipt;
+      try {
+        return await receipt ? 'acknowledged' : 'uncertain';
+      } catch {
+        log.warn('could not confirm Orca acknowledgement persistence', { sessionId });
+        return 'uncertain';
+      }
+    },
+
     captureDeliveryAuthority: (leadSessionId) => captureOrcaDeliveryAuthority(leadSessionId),
     withSessionSendLock: withSendToSessionLock,
     getWorkerLinkBySessionId: (workerSessionId) => getWorkerLink({ workerSessionId }),
@@ -21473,6 +21490,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     mergeWorkerQueuedMessages: (params) => orcaTeamService.mergeWorkerQueuedMessages(params),
     steerWorkerQueuedMessage: (params) => orcaTeamService.steerWorkerQueuedMessage(params),
     moveWorkerQueuedMessage: (params) => orcaTeamService.moveWorkerQueuedMessage(params),
+    acknowledgeWorkerQueuedMessage: (params) => orcaTeamService.acknowledgeWorkerQueuedMessage(params),
     holdWorkerQueuedMessage: (params) => orcaTeamService.holdWorkerQueuedMessage(params),
     releaseOwnQueueHold: (params) => orcaTeamService.releaseOwnQueueHold(params),
     startTeam: ({ leadSessionId, workerPermissionMode }) => startOrcaTeamForCaller(leadSessionId, workerPermissionMode),
@@ -24157,6 +24175,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     describeQueueBehindDispatch: (_sessionId, item, pendingQueue) =>
       buildOrcaQueueDispatchNote(item, pendingQueue),
+    onAcknowledgedQueuedReport: (sessionId, item) => {
+      void settleTaskActionInput(item).catch(() => undefined);
+      orcaInterAgentDispatcher.discardQueuedOrcaInterAgentAcceptedCallback(item.clientId);
+      discardQueuedAttachmentOwnership(sessionId, item.clientId);
+    },
     onDiscardedQueuedMessage: (sessionId, item, opts) => {
       void settleTaskActionInput(item).catch(() => undefined);
       notePluginTaskLifecycle(service => service.discard(sessionId, item, 'cancelled'));

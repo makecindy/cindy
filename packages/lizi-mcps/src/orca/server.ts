@@ -16,6 +16,8 @@ import {
   registerSwitchFocusTool,
   registerSendToWorkerTool,
   registerGetWorkerQueueStatusTool,
+  registerAcknowledgeQueuedMessageTool,
+  type AcknowledgeQueuedMessageDeps,
   registerUpdateQueuedMessageTool,
   registerCancelQueuedMessageTool,
   registerMergeQueuedMessagesTool,
@@ -149,6 +151,7 @@ export interface OrcaMcpDeps extends WorkerBatchContext, OrcaRosterReceipt {
       QueuedMessageControlErrorCode
     >
   >;
+  acknowledgeWorkerQueuedMessage: AcknowledgeQueuedMessageDeps['acknowledgeWorkerQueuedMessage'];
   moveWorkerQueuedMessage: (params: {
     callerLeadSessionId: string;
     workerRef?: string;
@@ -503,6 +506,13 @@ export function createOrcaMcpServer(
   registerMoveQueuedMessageTool(sink, {
     getSessionContext,
     moveWorkerQueuedMessage: deps.moveWorkerQueuedMessage,
+  });
+  registerAcknowledgeQueuedMessageTool(sink, {
+    getSessionContext: () => {
+      const current = getSessionContext();
+      return current.vendorOptions?.orcaRole === 'worker' || current.vendorOptions?.orcaRemoteWorker ? {} : current;
+    },
+    acknowledgeWorkerQueuedMessage: deps.acknowledgeWorkerQueuedMessage,
   });
   registerHoldQueuedMessageTool(sink, {
     getSessionContext,

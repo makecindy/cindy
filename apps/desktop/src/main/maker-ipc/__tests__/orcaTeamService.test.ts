@@ -10,7 +10,14 @@ import { dispatchFactsForTurn, resetDispatchClaimState } from '../orcaDispatchCl
 import { AgentInputCoordinator } from '../agent-input-coordinator.js';
 import { createOrcaInterAgentDispatcher } from '../orcaInterAgentDispatcher.js';
 
-import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue';
+import {
+  updateQueuedMessageContent,
+  updateQueuedMessageText,
+  type AgentInputQueuedMessage,
+} from '../../../shared/agentInputQueue';
+import { redactQueueItemForSharedGuest } from '../../device-link/sharedTaskMessageOrigin';
+import { extractPlainText } from '../agentHandoff';
+import { resolveUserDisplayText } from '../../../renderer/components/chat/userMessageDisplayText';
 import {
   captureOrcaDeliveryBaselines,
   createOrcaTeamService,
@@ -460,6 +467,8 @@ function createDeps(overrides: Partial<OrcaTeamServiceDeps> = {}) {
   const findWorkerById = (workerId: string) => workers.find((item) => item.id === workerId);
 
   const deps: OrcaTeamServiceDeps = {
+    isActiveLead: vi.fn(async sid => sid === 'lead-1'),
+    acknowledgeQueuedReport: vi.fn(async () => 'acknowledged' as const),
     getWorkerLinkBySessionId: vi.fn(async (workerSessionId: string) => {
       const worker = findWorkerBySessionId(workerSessionId);
       return worker
@@ -4005,6 +4014,158 @@ describe('OrcaTeamService worker queued message control', () => {
     else await expect(run()).rejects.toThrow('Revoked');
     const mutations=[deps.replaceQueuedMessage,deps.removeQueuedMessage,deps.mergeQueuedMessages].reduce((n,fn)=>n+vi.mocked(fn).mock.calls.length,0);
     expect(mutations).toBe(phase==='healthy'?1:0);
+  });
+
+  it('acknowledges only the version the Lead inspected', async () => {
+    const origin = { kind: 'orca' as const, senderLabel: 'Worker', senderSessionId: 'worker-session-1', displayText: 'first' };
+    const original = { ...queuedItem('report', origin), orcaReportDelivery: { workerId: 'worker-1' } };
+    const user = queuedItem('user');
+    let pendingQueue = [original as AgentInputQueuedMessage, user];
+    let consumingClientIds: string[] = [];
+    const acknowledgeQueuedReport = vi.fn(async (_sid, expected) => {
+      pendingQueue = pendingQueue.filter(item => item !== expected);
+      return 'acknowledged' as const;
+    });
+    const { service, deps } = createDeps({
+      acknowledgeQueuedReport,
+      getSessionQueueSnapshot: async () => ({ pendingQueue, consumingClientIds,
+        steeringClientIds: [], isWorking: true, willQueue: true, queuePaused: false }),
+    });
+    const caller = { callerLeadSessionId: 'lead-1' };
+    const read = () => service.listWorkerQueuedMessages(caller);
+    const first = await read();
+    expect(first).toMatchObject({ ok: true, messages: [
+      { source: 'worker', consuming: false, acknowledgementToken: expect.any(String) }, { source: 'user' },
+    ] });
+    expect(await read()).toEqual(first);
+    if (!first.ok) throw new Error(first.message);
+    const params = { ...caller, queuedMessageId: 'report', acknowledgementToken: first.messages[0].acknowledgementToken! };
+    await expect(service.acknowledgeWorkerQueuedMessage({ ...params, callerLeadSessionId: 'worker-session-1' }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'LEAD_NOT_SUPPORTED' });
+    await expect(service.acknowledgeWorkerQueuedMessage({ ...params, queuedMessageId: 'user' }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'NOT_ORCA_MESSAGE' });
+    consumingClientIds = ['report'];
+    await expect(service.acknowledgeWorkerQueuedMessage(params)).resolves.toMatchObject({ ok: false, errorCode: 'MESSAGE_CONSUMING' });
+    consumingClientIds = [];
+    pendingQueue[0] = { ...original, held: true };
+    const withHold = await read();
+    if (!withHold.ok) throw new Error(withHold.message);
+    expect(withHold.messages[0]).toMatchObject({ held: true });
+    expect(withHold.messages[0].acknowledgementToken).toBeUndefined();
+    await expect(service.acknowledgeWorkerQueuedMessage(params)).resolves.toMatchObject({ ok: false, errorCode: 'MESSAGE_HELD' });
+    pendingQueue[0] = { ...original, chatMessage: { ...original.chatMessage, files: [{ name: 'report.txt', path: '/repo/report.txt' }] } };
+    const withAttachment = await read();
+    if (!withAttachment.ok) throw new Error(withAttachment.message);
+    expect(withAttachment.messages[0].acknowledgementToken).toBeUndefined();
+    await expect(service.acknowledgeWorkerQueuedMessage(params)).resolves.toMatchObject({ ok: false, errorCode: 'NOT_ORCA_MESSAGE' });
+    pendingQueue[0] = { ...original, origin: { ...origin, displayText: 'second' } };
+    await expect(service.acknowledgeWorkerQueuedMessage(params)).resolves.toMatchObject({ ok: false, errorCode: 'QUEUE_CHANGED' });
+    expect(acknowledgeQueuedReport).not.toHaveBeenCalled();
+    const latest = await read();
+    if (!latest.ok) throw new Error(latest.message);
+    await expect(service.acknowledgeWorkerQueuedMessage({ ...params, acknowledgementToken: latest.messages[0].acknowledgementToken! }))
+      .resolves.toEqual({ ok: true, queuedMessageId: 'report' });
+    expect(await read()).toMatchObject({ ok: true, messages: [{ queuedMessageId: 'user' }] });
+    expect(deps.removeQueuedMessage).not.toHaveBeenCalled();
+  });
+
+  it('refreshes preview and rejects stale acknowledgement tokens after ordinary text or content edits', async () => {
+    const origin = { kind: 'orca' as const, senderLabel: 'Worker', senderSessionId: 'worker-session-1', displayText: 'original report' };
+    const persistedEnvelope = JSON.stringify({ orcaSource: 'worker', content: 'original report' });
+    const report: AgentInputQueuedMessage = {
+      ...queuedItem('report', origin, '[From Orca Worker]\n\noriginal report'),
+      persistedContent: persistedEnvelope,
+      chatMessage: {
+        ...queuedItem('report', origin).chatMessage,
+        content: persistedEnvelope,
+      },
+      orcaReportDeliveryFence: true,
+    };
+    const pendingQueue: AgentInputQueuedMessage[] = [report];
+    const acknowledgeQueuedReport = vi.fn(async () => 'acknowledged' as const);
+    const { service } = createDeps({
+      acknowledgeQueuedReport,
+      getSessionQueueSnapshot: async () => ({
+        pendingQueue,
+        consumingClientIds: [],
+        steeringClientIds: [],
+        isWorking: true,
+        willQueue: true,
+        queuePaused: false,
+      }),
+    });
+    const caller = { callerLeadSessionId: 'lead-1' };
+    const initial = await service.listWorkerQueuedMessages(caller);
+    if (!initial.ok) throw new Error(initial.message);
+    expect(initial.messages[0]).toMatchObject({
+      source: 'worker',
+      content: 'original report',
+      acknowledgementToken: expect.any(String),
+    });
+    const initialToken = initial.messages[0]!.acknowledgementToken!;
+
+    pendingQueue[0] = { ...updateQueuedMessageText(pendingQueue[0]!, 'edited text'), orcaReportDeliveryFence: true };
+    expect(JSON.parse(pendingQueue[0]!.persistedContent)).toEqual({ orcaSource: 'worker', content: 'edited text' });
+    expect(pendingQueue[0]!.chatMessage.content).toBe(pendingQueue[0]!.persistedContent);
+    expect((redactQueueItemForSharedGuest(pendingQueue[0]!) as AgentInputQueuedMessage).text).toBe('edited text');
+    expect(resolveUserDisplayText({ content: pendingQueue[0]!.persistedContent })).toBe('edited text');
+    expect(extractPlainText(pendingQueue[0]!.persistedContent)).toBe('edited text');
+    const afterTextEdit = await service.listWorkerQueuedMessages(caller);
+    if (!afterTextEdit.ok) throw new Error(afterTextEdit.message);
+    expect(afterTextEdit.messages[0]!.content).toBe('edited text');
+    const textEditToken = afterTextEdit.messages[0]!.acknowledgementToken!;
+    expect(textEditToken).not.toBe(initialToken);
+    await expect(service.acknowledgeWorkerQueuedMessage({
+      ...caller, queuedMessageId: 'report', acknowledgementToken: initialToken,
+    })).resolves.toMatchObject({ ok: false, errorCode: 'QUEUE_CHANGED' });
+    expect(acknowledgeQueuedReport).not.toHaveBeenCalled();
+
+    const legacyDualEnvelope = JSON.stringify({
+      orcaSource: 'worker',
+      content: 'original report',
+      text: 'prior edited report',
+      slashCommandRanges: [],
+    });
+    pendingQueue[0] = {
+      ...pendingQueue[0]!,
+      text: 'prior edited report',
+      persistedContent: legacyDualEnvelope,
+      chatMessage: { ...pendingQueue[0]!.chatMessage, content: legacyDualEnvelope },
+      origin: { ...origin, displayText: 'prior edited report' },
+    };
+    const priorToken = (await service.listWorkerQueuedMessages(caller) as Extract<Awaited<ReturnType<typeof service.listWorkerQueuedMessages>>, { ok: true }>).messages[0]!.acknowledgementToken!;
+    pendingQueue[0] = { ...updateQueuedMessageText(pendingQueue[0]!, 'latest report'), orcaReportDeliveryFence: true };
+    expect(JSON.parse(pendingQueue[0]!.persistedContent)).toEqual({ orcaSource: 'worker', content: 'latest report' });
+    expect(pendingQueue[0]!.chatMessage.content).toBe(pendingQueue[0]!.persistedContent);
+    expect((redactQueueItemForSharedGuest(pendingQueue[0]!) as AgentInputQueuedMessage).text).toBe('latest report');
+    expect(resolveUserDisplayText({ content: pendingQueue[0]!.persistedContent })).toBe('latest report');
+    expect(extractPlainText(pendingQueue[0]!.persistedContent)).toBe('latest report');
+    await expect(service.acknowledgeWorkerQueuedMessage({
+      ...caller, queuedMessageId: 'report', acknowledgementToken: priorToken,
+    })).resolves.toMatchObject({ ok: false, errorCode: 'QUEUE_CHANGED' });
+    expect(acknowledgeQueuedReport).not.toHaveBeenCalled();
+    const afterLegacyEdit = await service.listWorkerQueuedMessages(caller);
+    if (!afterLegacyEdit.ok) throw new Error(afterLegacyEdit.message);
+    expect(afterLegacyEdit.messages[0]!.content).toBe('latest report');
+    const legacyEditToken = afterLegacyEdit.messages[0]!.acknowledgementToken!;
+
+    const nextContent: AgentInputQueuedMessage = {
+      ...pendingQueue[0]!,
+      text: 'edited content',
+      persistedContent: 'edited content',
+      chatMessage: { ...pendingQueue[0]!.chatMessage, content: 'edited content' },
+    };
+    pendingQueue[0] = { ...updateQueuedMessageContent(pendingQueue[0]!, nextContent), orcaReportDeliveryFence: true };
+    expect((redactQueueItemForSharedGuest(pendingQueue[0]!) as AgentInputQueuedMessage).text).toBe('edited content');
+    expect(resolveUserDisplayText({ content: pendingQueue[0]!.persistedContent })).toBe('edited content');
+    const afterContentEdit = await service.listWorkerQueuedMessages(caller);
+    if (!afterContentEdit.ok) throw new Error(afterContentEdit.message);
+    expect(afterContentEdit.messages[0]!.content).toBe('edited content');
+    expect(afterContentEdit.messages[0]!.acknowledgementToken).not.toBe(legacyEditToken);
+    await expect(service.acknowledgeWorkerQueuedMessage({
+      ...caller, queuedMessageId: 'report', acknowledgementToken: legacyEditToken,
+    })).resolves.toMatchObject({ ok: false, errorCode: 'QUEUE_CHANGED' });
+    expect(acknowledgeQueuedReport).not.toHaveBeenCalled();
   });
 
   it('lists queue with content for all sources and marks consuming', async () => {

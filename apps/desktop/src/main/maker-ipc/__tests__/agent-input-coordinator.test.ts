@@ -1178,7 +1178,7 @@ describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
     const sqlite = new Database(':memory:');
     sqlite.exec([
       'CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);',
-      'CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER);',
+      'CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, content TEXT, rewind_at INTEGER, created_at INTEGER);',
       'CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);',
     ].join('\n'));
     sqlite.prepare('INSERT INTO sessions (id) VALUES (?)').run(sid);
@@ -2636,6 +2636,8 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
       replaceQueuedMessage: () => false,
       steerStoredQueuedMessage: async () => ({ kind: 'gone' as const }),
       moveQueuedMessage: () => null,
+      isActiveLead: async () => false,
+      acknowledgeQueuedReport: async () => 'changed',
       mergeQueuedMessages: () => false,
       log: mocks.logger,
     } satisfies OrcaTeamServiceDeps;
@@ -4361,6 +4363,53 @@ describe('AgentInputCoordinator send transaction', () => {
     await flush();
 
     expect(h.coordinator.getQueueInspection(sid)).toEqual([]);
+  });
+
+  it('seals the current Worker report before publishing removal and draining the next input', async () => {
+    const h = createHarness();
+    const sid = 'acknowledged-report';
+    const reportEnvelope = JSON.stringify({ orcaSource: 'worker', content: 'review result' });
+    const report = makeItem('report', '[From Orca Worker]\n\nreview result', {
+      persistedContent: reportEnvelope,
+      chatMessage: { ...makeItem('report', 'review result').chatMessage, content: reportEnvelope },
+      origin: { kind: 'orca', senderSessionId: 'worker', senderLabel: 'Reviewer', displayText: 'review result' },
+      orcaReportDelivery: { workerId: 'worker' },
+    });
+    const seal = vi.fn(async () => true);
+    expect(h.coordinator.acknowledgeQueuedReport(sid, report, seal)).toBe('unrestored');
+    await h.coordinator.ensureQueueRestored(sid);
+    h.setRunning(true);
+    h.coordinator.enqueue(sid, report);
+    h.coordinator.enqueue(sid, makeItem('next', 'user follow-up'));
+    const readReport = () => h.coordinator.getQueueControlSnapshot(sid).pendingQueue[0]!;
+    const beforeEdit = readReport();
+    h.coordinator.setEditLock(sid, 'report', true);
+    expect(h.coordinator.acknowledgeQueuedReport(sid, beforeEdit, seal)).toBe('busy');
+    h.coordinator.setEditLock(sid, 'report', false);
+    h.coordinator.updateText(sid, 'report', 'updated review result');
+    expect(h.coordinator.getQueueInspection(sid)[0]?.content).toBe('updated review result');
+    expect(h.coordinator.acknowledgeQueuedReport(sid, beforeEdit, seal)).toBe('changed');
+    expect(seal).not.toHaveBeenCalled();
+
+    h.coordinator.hold(sid, 'report');
+    expect(readReport().held).toBe(true);
+    expect(h.coordinator.acknowledgeQueuedReport(sid, readReport(), seal)).toBe('held');
+    expect(seal).not.toHaveBeenCalled();
+    expect(latestSnapshotClientIds(h.persistQueueSnapshot)).toEqual(['report', 'next']);
+    h.coordinator.releaseHold(sid);
+    h.persistQueueSnapshot.mockClear();
+    h.emitProjection.mockClear();
+    await expect(h.coordinator.acknowledgeQueuedReport(sid, readReport(), seal)).resolves.toBe(true);
+    expect(seal).toHaveBeenCalledBefore(h.persistQueueSnapshot);
+    expect(seal).toHaveBeenCalledBefore(h.emitProjection);
+    expect(latestSnapshotClientIds(h.persistQueueSnapshot)).toEqual(['next']);
+    expect(h.coordinator.getQueueInspection(sid).map(item => item.queuedMessageId)).toEqual(['next']);
+    expect(h.onDiscardedQueuedMessage).not.toHaveBeenCalled();
+
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+    await flush();
+    expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId)).toEqual(['next']);
   });
 
   it('does not materialize coordinator state when checking an unrestored queue', async () => {
@@ -9755,6 +9804,11 @@ describe('AgentInputCoordinator send transaction', () => {
     await next.coordinator.ensureQueueRestored(sid);
     expect(next.coordinator.getProjection(sid).pendingQueue.map(row => [row.text, row.pendingBatchDispatch]))
       .toEqual([['edited', true], ['B', true]]);
+    const [report] = next.coordinator.getQueueControlSnapshot(sid).pendingQueue;
+    const seal = vi.fn(async () => true);
+    expect(next.coordinator.acknowledgeQueuedReport(sid, report!, seal)).toBe('busy');
+    expect(seal).not.toHaveBeenCalled();
+    expect(next.coordinator.getQueueControlSnapshot(sid).pendingQueue).toHaveLength(2);
     expect(next.coordinator.getProjection(sid).queuePaused).toBe(true);
     expect(next.sendToAgent).not.toHaveBeenCalled();
   });

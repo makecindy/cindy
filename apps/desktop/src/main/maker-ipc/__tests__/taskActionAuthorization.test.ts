@@ -822,7 +822,7 @@ describe('Desktop owner input task actions', () => {
         sendToWorker, interruptWorker: unused, listWorkerQueuedMessages: unused,
         updateWorkerQueuedMessage: unused, cancelWorkerQueuedMessage: unused,
         mergeWorkerQueuedMessages: unused, steerWorkerQueuedMessage: unused,
-        moveWorkerQueuedMessage: unused,
+        moveWorkerQueuedMessage: unused, acknowledgeWorkerQueuedMessage: unused,
         holdWorkerQueuedMessage: unused, releaseOwnQueueHold: unused,
         idleWorker: unused, endTeam: unused,
         archiveWorker: unused, updateWorker: unused, setWorkerRuntime: unused, listAvailableModels: unused,
