@@ -175,7 +175,6 @@ const allSessions = [
 ];
 
 const notifications = new Set(
-  // #16374:对账场景里这一行的状态只看活动镜像,不带「完成未读」。
   allSessions.filter((s) => !(isRemoteMirror && s.id === 'remote-open-proj')).map((s) => s.id),
 );
 const scheduleSessionIndex = new Map<string, AutomationScheduleSessionInfo>([
@@ -270,8 +269,6 @@ function SidebarSpecimen() {
   );
 }
 
-// #16374 的两个截图场景:先种下「收尾帧丢失后镜像里残留运行中」的状态(行在转圈),
-// 收敛场景再让生产对账函数按被控端相位把这条镜像删掉(行回到时间)。
 if (isRemoteMirror) {
   applyRemoteSessionActivity('remote-open', {
     sessionId: 'remote-open-proj',

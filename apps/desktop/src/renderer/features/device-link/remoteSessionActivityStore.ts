@@ -24,11 +24,6 @@ export interface RemoteSessionActivity {
   attention: boolean;
   completionNotification?: 'pending' | 'teammate' | 'silent';
   turnInboxPolicy?: 'silent' | 'notify';
-  /**
-   * 这条未读终态是被控端的相位快照**补出来**的(不是收到的推送)。
-   * 补出来的条目要继续对账:被控端那边已读之后,这个绿点 / 红点得被清掉 ——
-   * 而清掉它要靠下一次相位读,没有活跃条目时那次读根本不会发(评审 P2)。
-   */
   recovered?: boolean;
 }
 
@@ -130,10 +125,6 @@ function isPhase(value: unknown): value is RemoteSessionActivityPhase {
   );
 }
 
-/**
- * 被控端可能报的相位名。`SessionActivityPhase` 是开放集(shared/src/sessionActivity.ts),
- * 版本错配时更新的被控端可能报出我们不认识的相位 —— 认不出的相位按「证据不足」处理。
- */
 const KNOWN_HOST_PHASES = new Set(['idle', 'running', 'needs-interaction', 'completed', 'error']);
 
 function sameActivity(a: RemoteSessionActivity, b: RemoteSessionActivity): boolean {
@@ -350,14 +341,6 @@ export function applyRemoteSessionActivity(deviceId: string, payload: unknown): 
   writeRemoteSessionActivityEntry(sessionId, deviceId, next);
 }
 
-/**
- * 该设备镜像里是否还有**需要跟被控端对账**的条目(对账前先看有没有必要拉相位)。
- *
- * 活跃态(running / needs-interaction)要收敛:被控端说不在跑就删。
- * 补出来的未读终态(recovered)也要收敛:它是被控端相位快照补的,被控端那边已读之后
- * 这个绿点 / 红点得被清掉 —— 而清它要靠下一次相位读,没有活跃条目时那次读根本不发。
- * 推送收到的未读终态不在这里:它的清理由被控端那条 attention=false 的收尾包负责。
- */
 export function hasRemoteSessionActivityToReconcile(deviceId: string): boolean {
   const activities = activityByDevice.get(deviceId);
   if (!activities) return false;
@@ -368,43 +351,11 @@ export function hasRemoteSessionActivityToReconcile(deviceId: string): boolean {
   return false;
 }
 
-/** 被控端给的权威相位(与 sessions:activity 推送同一口径)。 */
 export interface RemoteHostActivityPhase {
   phase: string;
   attention: boolean;
 }
 
-/**
- * 用被控端的权威相位收敛本机的活动镜像:被控端说这条已经不在跑,就把镜像里残留的
- * 「运行中」删掉。
- *
- * 为什么需要(#16374):`sessions:activity` 的收尾帧(phase=completed)是该通道里这个
- * 会话键的**最后一帧**,弱网 / 拥塞下整帧丢失后再没有后继帧补偿(device-link 传输层对
- * 这点有明确注记),而镜像此前只有这一条收敛路径 —— 丢了就永远转圈,没有自愈。
- *
- * 为什么按相位而不是回合时间戳收敛:被控端「插件引擎回答后仍在后台干活」时回合已经结束、
- * 但相位仍是 running(#14938 的口径),按回合时间戳收敛会把那条正当的运行中状态误熄。
- * 相位就是被控端自己侧栏显示运行中的那一口径。
- *
- * 只在**被控端明确报了非活跃相位**时删:被控端没提到的会话(不在活跃列表里 / 老的被控端
- * 没有相位字段)一律不动,宁可多转一会儿也不误熄正在跑的任务。报了我们不认识的相位名
- * (版本错配:更新的被控端可能加了新的相位)同样不动 —— 认不出的相位是证据不足,不是「不在跑」。
- *
- * `pushSeqsAtRequest` 是请求发出前抓的推送序号快照:响应回来时这条会话又来过推送,
- * 说明这份相位快照已经过期(被控端先拍快照、控制端后收到新一轮),不能拿它收敛。
- *
- * `hostActivityBySessionId` 的取值:有相位 → 用它;**在列表里但没有相位**(老被控端)
- * → 没有相位证据,不动镜像;不在列表里 → 缺席,是否算终态看 `absentMeansInactive`。
- *
- * `absentMeansInactive`:被控端回的是**完整的 v2 快照**时,缺席 = 那边已经没有这个
- * 运行时了(回合结束 / 会话关闭 / 主机重启),按终态收敛 —— 这正是 v2 信封的约定
- * (`active-sessions-v2` 明确「只有选择加入的控制端才能把缺席的运行时当成空闲」,
- * 手机端 `setActiveSessionSnapshots` 就是这么用的)。老被控端回的是数组,缺席保持原义
- * (不能当终态),否则会把正在跑的任务误熄。
- *
- * 缺席只清「还在转圈」的残留(running / needs-interaction):未读终态不在缺席时清 ——
- * 未读归属被控端,运行时没了不等于那边已读(被控端收尾时故意保留未读终态快照)。
- */
 export function reconcileRemoteSessionActivityWithHostPhase(
   deviceId: string,
   hostActivityBySessionId: ReadonlyMap<string, RemoteHostActivityPhase | undefined>,
@@ -417,26 +368,15 @@ export function reconcileRemoteSessionActivityWithHostPhase(
   for (const [sessionId, activity] of [...activities]) {
     const host = hostActivityBySessionId.get(sessionId);
     if (host === undefined && !hostActivityBySessionId.has(sessionId)) {
-      // 缺席:被控端的完整快照里没有这条会话。
       if (!absentMeansInactive) continue;
-      // 请求在飞期间又来过一条推送 → 这份相位快照已过期,不动。
       if (pushSeqsAtRequest && pushSeqsAtRequest.get(sessionId) !== currentSeqs?.get(sessionId)) continue;
-      // 只清「还在转圈」的残留。
-      // 补出来的未读终态(recovered)也留着 —— 运行时缺席**不等于**被控端那边已读:
-      // 被控端收尾(agent 进程关闭 / 临时会话跑完)时会故意保留未读终态快照
-      // (handleSessionClosed 的 reason='process-closed' → closeAgentIslandSessionPreservingUnread),
-      // 缺席只说明「那边没有这个运行时了」,不是「那边已读」。推送收到的未读终态同理(评审 P2)。
       if (activity.phase === 'running' || activity.phase === 'needs-interaction') {
         removeRemoteSessionActivityEntry(sessionId, deviceId);
       }
       continue;
     }
-    // 在列表里但没有相位字段 → 这个被控端报不了相位,没有相位证据,不动镜像。
     if (!host) continue;
-    // 认不出的相位名 → 证据不足(版本错配:更新的被控端可能报了我们不认识的相位)。
-    // 不能当成「不在跑」把镜像删掉 —— 那会让正在干活的行停止转圈(评审 P2)。
     if (!KNOWN_HOST_PHASES.has(host.phase)) continue;
-    // 请求在飞期间又来过一条推送 → 这份相位快照已过期,不动。
     if (pushSeqsAtRequest && pushSeqsAtRequest.get(sessionId) !== currentSeqs?.get(sessionId)) continue;
     const hostActive = host.phase === 'running' || host.phase === 'needs-interaction';
     if (hostActive) {
@@ -451,13 +391,10 @@ export function reconcileRemoteSessionActivityWithHostPhase(
     }
     const mirrorActive = activity.phase === 'running' || activity.phase === 'needs-interaction';
     if (!mirrorActive) {
-      // 镜像里已经是未读终态,被控端说不用再提醒 → 删掉(和收到 attention=false 的收尾包同义)。
       if (!host.attention && activity.attention) removeRemoteSessionActivityEntry(sessionId, deviceId);
       continue;
     }
     if (host.attention && (host.phase === 'completed' || host.phase === 'error')) {
-      // 丢掉的正是「未读终态」那一帧:补一条未读终态(绿点 / 红点),别把未读信号一起抹掉。
-      // 标上 recovered:被控端那边已读之后,这条要能被下一次对账清掉(评审 P2)。
       writeRemoteSessionActivityEntry(sessionId, deviceId, {
         ...activity,
         phase: host.phase,
@@ -474,7 +411,6 @@ export function reconcileRemoteSessionActivityWithHostPhase(
   }
 }
 
-/** 刚发送时丢掉上一轮 completed/error 镜像。running / needs-interaction 是本轮活档,保留。 */
 export function dropStaleRemoteTerminalActivity(
   sessionId: string,
   deviceId: string | null | undefined,
