@@ -100,8 +100,11 @@ it.each([
   { route: 'ordinary', retry: false, workerSnapshotDelay: 0 },
   { route: 'goal', retry: false, workerSnapshotDelay: 0 },
   { route: 'ordinary', retry: true, workerSnapshotDelay: 0 },
+  { route: 'goal', retry: true, workerSnapshotDelay: 300 },
+  { route: 'remote-goal', retry: true, workerSnapshotDelay: 300 },
 ] as const)('delivers the Lead input before follow-ups from the $route new-task route (first creation fails: $retry)', async ({ route, retry, workerSnapshotDelay }) => {
-  const remote = route === 'remote';
+  const remote = route === 'remote' || route === 'remote-goal';
+  const goal = route === 'goal' || route === 'remote-goal';
   vi.stubEnv('DEV', true);
   vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
@@ -132,6 +135,13 @@ it.each([
   const assignmentClaims = createOrcaUiAssignmentDispatchClaims();
   let leadIdentity: { clientId: string; createdAt: string };
   let durableInput: AgentInputQueuedMessage | undefined;
+  let durableGoal: { objective: string; atMs: number } | undefined;
+  const leadWrites: string[] = [];
+  const setFixtureGoal = vi.fn(async (objective: string) => {
+    leadWrites.push(objective);
+    await inputReply.promise;
+    durableGoal = { objective, atMs: Date.now() };
+  });
   let enableAttempts = 0;
   const history = createOrcaUiAssignmentHistoryGate({
     timeoutMs: 0,
@@ -155,8 +165,10 @@ it.each([
       case 'maker:provider:list': return { providers: hostCatalogue.providers };
       case 'maker:create-session': {
         session.id = (args[0] as { id: string }).id;
-        const preview = remoteProjectsStore.getCreationPreview(session.id)!;
-        leadIdentity = { clientId: preview.message.clientId, createdAt: preview.row.createdAt };
+        if (!goal) {
+          const preview = remoteProjectsStore.getCreationPreview(session.id)!;
+          leadIdentity = { clientId: preview.message.clientId, createdAt: preview.row.createdAt };
+        }
         return { sessionId: session.id, workDir: projectDir };
       }
       case 'local-db:sessions:get': return session;
@@ -171,8 +183,11 @@ it.each([
         if (retry && enableAttempts === 1) throw new Error('[INVALID_PARAMS] Worker configuration rejected');
         return {
           ...addWorker((args[1] as { label: string }).label),
-          uiAssignmentSnapshotBeforeMs: remote ? Date.parse(leadIdentity.createdAt) + workerSnapshotDelay : Date.now(),
+          uiAssignmentSnapshotBeforeMs: remote && !goal
+            ? Date.parse(leadIdentity.createdAt) + workerSnapshotDelay
+            : (durableGoal?.atMs ?? Date.now()) + workerSnapshotDelay,
         };
+      case 'maker:goal:set': return setFixtureGoal((args[0] as { objective: string }).objective);
       case 'maker:input:enqueue':
         await inputReply.promise;
         durableInput = args[1] as AgentInputQueuedMessage;
@@ -193,7 +208,6 @@ it.each([
       default: return null;
     }
   });
-  const leadWrites: string[] = [];
   const sendLocal = !remote && vi.spyOn(makerChatStore, 'sendMessage').mockImplementation(async (_id, text) => {
     leadWrites.push(text);
     if (text === 'Hello Lead') await inputReply.promise;
@@ -248,10 +262,8 @@ it.each([
       auth: { onStateChanged: unsubscribe },
       enableOrca: (...args: unknown[]) => invoke('', 'maker:session:enable-orca', args),
       workerPermissionPreference: async () => ({ defaultMode: 'auto', override: null }),
-      setGoal: async ({ objective }: { objective: string }) => {
-        leadWrites.push(objective);
-        await inputReply.promise;
-      },
+      setGoal: ({ objective }: { objective: string }) => setFixtureGoal(objective),
+      dispatchOrcaUiAssignment: (...args: unknown[]) => invoke('', 'maker:worker:dispatch-ui-assignment', args),
       silentEncryptedRetryGet: async () => ({ enabled: false }),
       crossAgent: { onStep: unsubscribe, detect: async () => ({ items: [] }) },
       onDesktopCommandTriggered: unsubscribe, onPiPackagesChanged: unsubscribe,
@@ -314,7 +326,7 @@ it.each([
   await user.click(await screen.findByRole('button', { name: name =>
     name.split(' ')[0] === i18n.t('orca.createWorker.templates.developer.name') && !name.includes(' + '),
   }));
-  if (remote) await user.type(await screen.findByRole('textbox', { name: i18n.t('orca.createWorker.initialTaskLabel') }), 'Review the changes');
+  if (remote || (goal && retry)) await user.type(await screen.findByRole('textbox', { name: i18n.t('orca.createWorker.initialTaskLabel') }), 'Review the changes');
   const save = await screen.findByRole<HTMLButtonElement>('button', { name: i18n.t('orca.newTaskTeam.writeToLead') });
   await waitFor(() => expect(save.disabled).toBe(false));
   await user.click(save);
@@ -323,7 +335,7 @@ it.each([
   await waitFor(() => expect(reopenSave.disabled).toBe(false));
   await user.click(reopenSave);
   expect(editor.textContent).toBe('Hello Lead');
-  if (route === 'goal') {
+  if (goal) {
     await user.type(editor, ' @');
     await user.click(await screen.findByText(i18n.t('goal.newGoalMenuItem'), { exact: true }));
     await user.click(await screen.findByRole('button', { name: i18n.t('goal.newGoalDialog.start') }));
@@ -334,6 +346,27 @@ it.each([
   const progress = await screen.findByRole('dialog', { name: i18n.t('orca.teamProgress.title') });
   await within(progress).findByText(i18n.t('orca.teamProgress.status.creating'), { exact: true });
   expect(router.state.location.pathname).toBe(`/cc-agent/${session.id}`);
+  if (goal && retry) {
+    expect(setFixtureGoal).not.toHaveBeenCalled();
+    await act(async () => reply.resolve());
+    await waitFor(() => expect(setFixtureGoal).toHaveBeenCalledExactlyOnceWith('Hello Lead'));
+    expect(assign).not.toHaveBeenCalled();
+    await act(async () => inputReply.resolve());
+    await within(progress).findByText(i18n.t('orca.newTaskTeam.firstMessageSent'));
+    await user.click(await within(progress).findByRole('button', { name: i18n.t('orca.teamProgress.retry') }));
+    await waitFor(() => expect(assign).toHaveBeenCalledOnce());
+
+    const [lead, worker, task, cutoff] = assign.mock.calls[0];
+    expect([lead, worker, task]).toEqual([session.id, workers[0].sessionId, 'Review the changes']);
+    expect([durableGoal].filter(item => item && item.atMs >= cutoff).map(item => item?.objective)).toEqual(['Hello Lead']);
+    expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:worker:dispatch-ui-assignment')).toEqual([
+      [remote ? deviceId : '', 'maker:worker:dispatch-ui-assignment', [lead, worker, task, cutoff, false]],
+    ]);
+    expect(setFixtureGoal).toHaveBeenCalledOnce();
+    expect(invoke.mock.calls.some(([, channel]) => channel === 'maker:input:enqueue')).toBe(false);
+    await act(async () => assignmentReply.resolve({ ok: true }));
+    return;
+  }
   if (!remote) {
     await user.click(within(progress).getByRole('button', { name: i18n.t('orca.teamProgress.background') }));
     await waitFor(() => expect(progress.isConnected).toBe(false));

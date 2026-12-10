@@ -20,12 +20,17 @@ export async function startNewTaskTeam(
   leadSessionId: string,
   team: NewTaskTeamDraft,
   leadInput: string,
-  { deviceId, firstMessageIdentity }: { deviceId?: string; firstMessageIdentity?: FirstMessageIdentity } = {},
+  { deviceId, firstMessageIdentity, goalInputBeforeMs }: {
+    deviceId?: string;
+    firstMessageIdentity?: FirstMessageIdentity;
+    goalInputBeforeMs?: number;
+  } = {},
 ) {
   const owner = getDataOwnerGeneration();
   const enable = createOrcaEnableRequest();
   const firstMessageAtMs = firstMessageIdentity ? Date.parse(firstMessageIdentity.createdAt) : NaN;
   const hasFirstMessageTime = Number.isFinite(firstMessageAtMs);
+  const leadInputBeforeMs = goalInputBeforeMs ?? firstMessageAtMs;
   let leadInputAccepted = false;
   let assignment: DeferredUiAssignment | undefined;
   const dispatchAssignment = (waitForLeadHistory: boolean) => {
@@ -55,8 +60,8 @@ export async function startNewTaskTeam(
     assignment = createDeferredUiAssignment({
       options: { workerAgent: form.agent, deferDelegateTask: true, delegateTask: form.initialTask },
       workerSessionId: result.workerSessionId,
-      snapshotBeforeMs: hasFirstMessageTime
-        ? Math.min(firstMessageAtMs, result.uiAssignmentSnapshotBeforeMs)
+      snapshotBeforeMs: Number.isFinite(leadInputBeforeMs)
+        ? Math.min(leadInputBeforeMs, result.uiAssignmentSnapshotBeforeMs)
         : result.uiAssignmentSnapshotBeforeMs,
       leadMessageClientId: firstMessageIdentity?.clientId,
       deviceId,

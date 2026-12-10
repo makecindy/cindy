@@ -5844,7 +5844,9 @@ function CCAgentSessionContent({
         }
         if (pendingGoal.remoteCollab?.team) {
           if (!isDataOwnerGenerationCurrent(handoffOwner)) return;
-          const team = await startNewTaskTeam(sessionId, pendingGoal.remoteCollab.team, pendingGoal.objective, { deviceId: pendingGoal.remoteCollab.deviceId });
+          const team = await startNewTaskTeam(sessionId, pendingGoal.remoteCollab.team, pendingGoal.objective, {
+            deviceId: pendingGoal.remoteCollab.deviceId, goalInputBeforeMs: pendingGoal.createdAt,
+          });
           if (!isDataOwnerGenerationCurrent(handoffOwner)) return;
           if (team && isDataOwnerGenerationCurrent(handoffOwner)) {
             void revealOrcaWorkersTab(sessionId).catch(err => log.warn('Could not reveal the new team', err));

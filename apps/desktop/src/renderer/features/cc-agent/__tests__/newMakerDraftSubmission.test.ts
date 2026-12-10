@@ -884,7 +884,9 @@ describe('new-task team submission', () => {
     expect(result.errors).toEqual([]);
     expect(result.enableOrca).not.toHaveBeenCalled();
     if (params.entry === 'goal') {
-      expect(result.environment.startNewTaskTeam).toHaveBeenCalledExactlyOnceWith('created', team, input);
+      expect(result.environment.startNewTaskTeam).toHaveBeenCalledExactlyOnceWith('created', team, input, {
+        goalInputBeforeMs: expect.any(Number),
+      });
     } else {
       const options = result.sendMessage.mock.calls[0][8];
       expect(options?.firstMessageIdentity).toEqual({ clientId: expect.any(String), createdAt: expect.any(String) });

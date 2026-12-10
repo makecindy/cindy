@@ -8813,7 +8813,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           if (!isCurrentDataOwner()) return;
           releaseFirstInputHandoff = worktreeCreationStore.holdFirstInputHandoff(newSession.id);
           navigate(`/cc-agent/${newSession.id}`, { replace: true, flushSync: true });
-          const team = await startNewTaskTeam(newSession.id, newTaskTeam, objective);
+          const team = await startNewTaskTeam(newSession.id, newTaskTeam, objective, { goalInputBeforeMs: Date.now() });
           if (!isCurrentDataOwner()) return;
           if (team && getCurrentRoutePath() === `/cc-agent/${newSession.id}`) {
             void revealOrcaWorkersTab(newSession.id, { focusWorkerSessionId: team.workerSessionId }).catch((err) => {
