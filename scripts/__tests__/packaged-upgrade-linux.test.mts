@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
+import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFile, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, truncate, unlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, open, readFile, readdir, readlink, realpath, rename, rm, symlink, truncate, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { promisify } from 'node:util';
 import { buildLinuxUpdateScript } from '../../apps/desktop/src/main/updateScriptLinux.ts';
 import { serveMeasurements, unixSocketChannel, type GuestSources } from '../packaged-attach/upgrade/guest-measure-core.ts';
 import { instrumentation } from '../packaged-attach/upgrade/mac-driver.ts';
-import { corruptStaged, installState, linuxPreflight, linuxProfile, oldExit, readProc, sessionBus, verifyInstallFailure, verifySuccessor,
+import { canonical, findRelaunch, linuxRound, roundGate, scan, subreaper, w0Launch } from '../packaged-attach/upgrade/linux-driver.ts';
+import { holdSingleton, probeSingleton } from '../packaged-attach/upgrade/linux-singleton-probe.ts';
+import { corruptStaged, inside, installState, linuxPreflight, linuxProfile, oldExit, readProc, sessionBus, verifyInstallFailure, verifySuccessor,
   type Proc } from '../packaged-attach/upgrade/linux-sources.ts';
 import { linuxOutcome, linuxUpdateLog, parseLinuxLog } from '../packaged-attach/upgrade/linux-update-log.ts';
 
@@ -39,7 +43,7 @@ async function fixture(t: test.TestContext) {
     await symlink(path.join(release(p.version), 'Cindy'), path.join(dir, 'exe'));
     return (await readProc(p.pid, proc))!;
   }
-  return { base, prefix, release: (v: string) => realpath(release(v)), spawned };
+  return { base, prefix, proc, release: (v: string) => realpath(release(v)), spawned };
 }
 
 test('linux update log markers come from the production script and its embedded installer', () => {
@@ -153,4 +157,93 @@ test('checksum fault relaunches the old release and leaves the installation unto
     ['before failure', { old: { ...old, start: T0 + 2 } }, /predates/], ['layout', { after: switched }, /installation changed/],
     ['residue', { after: residue }, /staging residue/]];
   for (const [label, patch, error] of cases) assert.throws(() => verifyInstallFailure({ ...base, ...patch }), error, label);
+});
+
+test('linux log and sources keep their ordering, retry, zombie, containment and length invariants', posix, async t => {
+  assert.equal(outcome([...head, 'Cindy: Package SHA-256 mismatch.', at(3) + 'INSTALL FAILED — relaunching previous binary', at(3) + 'install exit code: 1']), undefined);
+  assert.throws(() => outcome(installed.map(line => line.replace('alive 1s', 'alive 5s'))), /inconsistent/);
+  assert.throws(() => outcome([...installed.slice(0, 7), installed[7], ...installed.slice(7)]), /inconsistent/);
+  assert.deepEqual([inside('/p', '/p'), inside('/p', '/p/x'), inside('/p', '/px'), inside('/p', '/')], [false, true, false, false]);
+  const f = await fixture(t);
+  assert.equal((await f.spawned({ pid: 77, ppid: 1, sid: 77, start: T0, argv: [], version: '1.0.0' })).pid, 77);
+  const stat = path.join(f.proc, '77', 'stat');
+  await writeFile(stat, (await readFile(stat, 'utf8')).replace(') S ', ') Z '));
+  assert.equal(await readProc(77, f.proc), undefined);
+  const userData = path.join(f.base, 'u'), staged = path.join(userData, 'cindy.deb');
+  await mkdir(userData); await writeFile(staged, 'x'.repeat(8));
+  const handle = await open(staged), proto = Object.getPrototypeOf(handle), real = proto.stat;
+  let calls = 0; await handle.close();
+  t.mock.method(proto, 'stat', async function (this: unknown, ...args: unknown[]) {
+    const value = await real.apply(this, args);
+    return ++calls === 2 ? { ...value, size: value.size + 1 } : value;
+  });
+  await assert.rejects(corruptStaged(staged, userData), /size changed while corrupting/);
+});
+
+const CLIENT = "const s=require('net').connect(process.argv[1],()=>s.end('START\\0'+process.cwd()+'\\0Cindy\\0--x'));let d='';" +
+  "s.on('data',c=>d+=c);s.on('close',()=>process.stdout.write(d))";
+
+test('singleton holder answers like a running instance and reports the kernel peer of each launch', posix, async t => {
+  const { base } = await fixture(t), lock = path.join(base, 'l'), scratch = path.join(base, 's');
+  await mkdir(lock); await mkdir(scratch);
+  await assert.rejects(holdSingleton(lock, lock), /overlaps/);
+  const hold = await holdSingleton(lock, scratch), socket = await readlink(path.join(lock, 'SingletonSocket'));
+  assert.equal(await readlink(path.join(lock, 'SingletonLock')), os.hostname() + '-' + hold.pid);
+  assert.equal(await readlink(path.join(path.dirname(socket), 'SingletonCookie')), await readlink(path.join(lock, 'SingletonCookie')));
+  let reply = '';
+  const dry = await probeSingleton(hold, () => {
+    const child = spawn(process.execPath, ['-e', CLIENT, path.join(lock, 'SingletonSocket')], { cwd: base, stdio: ['ignore', 'pipe', 'inherit'] });
+    child.stdout.on('data', chunk => { reply += chunk; });
+    return child;
+  });
+  assert.ok(dry.peer === dry.attempt && dry.peer !== process.pid && dry.alive < 5 && reply === 'ACK', JSON.stringify({ dry, reply }));
+  assert.deepEqual(hold.hits, [{ peer: dry.attempt, message: ['START', base, 'Cindy', '--x'] }]);
+  const quiet = await probeSingleton(hold, () => spawn(process.execPath, ['-e', '']));
+  assert.ok(quiet.peer === 0 && quiet.alive < 5);
+  const ready = { packages: true, display: true, bus: { names: [], activatable: [] }, prefix: '/p', observers: [] };
+  assert.ok((linuxPreflight({ ...ready, singleton: dry }) as { capabilities: string[] }).capabilities.includes('singleton-hold'));
+  assert.ok(!(linuxPreflight({ ...ready, singleton: quiet }) as { capabilities: string[] }).capabilities.includes('singleton-hold'));
+  await unlink(path.join(lock, 'SingletonCookie')); await symlink('foreign', path.join(lock, 'SingletonCookie'));
+  await hold.release();
+  assert.deepEqual([await readdir(lock), await readdir(scratch)], [['SingletonCookie'], []]);
+});
+
+test('W0 runs with a parseable update-log clock and the basic password store', posix, async () => {
+  const w = w0Launch('/h', { PATH: process.env.PATH, LANG: 'en_US.UTF-8', LC_ALL: 'zh_CN.UTF-8', LC_TIME: 'zh_CN.UTF-8', TZ: 'Asia/Shanghai' }, 9222);
+  assert.ok(w.env.LANG === 'zh_CN.UTF-8' && w.env.HOME === '/h' && w.args.includes('--password-store=basic') && w.args.includes('--remote-debugging-port=9222'));
+  assert.ok(!w0Launch('/h', {}, 0).args.some(arg => arg.startsWith('--remote-debugging')));
+  const { stdout } = await promisify(execFile)('bash', ['-c', 'echo "[$(date)] Update script started, waiting for PID 7"'], { env: w.env });
+  const [line] = parseLinuxLog(stdout);
+  assert.ok(line?.at && Math.abs(line.at - Date.now() / 1000) < 120, stdout);
+});
+
+test('driver compares canonical paths, binds the only old session leader and gates rounds honestly', posix, async t => {
+  const f = await fixture(t), alias = path.join(f.base, 'alias'), old = path.join(await f.release('1.0.0'), 'Cindy');
+  await symlink(f.prefix, alias);
+  const none = { names: [], activatable: [] };
+  assert.deepEqual(linuxPreflight({ packages: true, display: true, bus: none, ...await canonical(alias, [path.join(f.prefix, 'releases', '1.0.0', 'Cindy')]) }),
+    { status: 'blocked', reason: 'observer-inside-installation' });
+  for (const p of [{ pid: 601, ppid: 900, sid: 601 }, { pid: 602, ppid: 601, sid: 601 }, { pid: 4242, ppid: 1, sid: 4242 }])
+    await f.spawned({ ...p, start: T0 + 4, argv: [], version: '1.0.0' });
+  await f.spawned({ pid: 700, ppid: 900, sid: 700, start: T0 + 4, argv: [], version: '1.1.0' });
+  const table = await scan(f.proc);
+  assert.deepEqual(table.map(p => p.pid).sort(), [4242, 601, 602, 700]);
+  assert.equal(findRelaunch(table, old, 4242)?.pid, 601);
+  assert.equal(findRelaunch(table.filter(p => p.pid !== 601), old, 4242), undefined);
+  assert.throws(() => findRelaunch([...table, { ...table.find(p => p.pid === 602)!, sid: 602 }], old, 4242), /ambiguous/);
+  const caps = linuxProfile.capabilities, hold = [...caps, 'singleton-hold'];
+  assert.deepEqual(['safe', 'continuity', 'updater-retry', 'manual-reopen', 'install-failed'].map(r => roundGate(r, r.includes('-') ? hold : caps)),
+    [...Array(4).fill({ status: 'blocked', reason: 'linux-successor-observer-missing' }), undefined]);
+  assert.deepEqual(roundGate('updater-retry', caps), { status: 'failed', reason: 'injection-missed' });
+  assert.deepEqual(roundGate('manual-reopen', caps), { status: 'failed', reason: 'injection-missed' });
+  assert.deepEqual(await linuxRound({ round: 'install-failed', pins: '', host: '', old: '', next: '', runDir: '' }), { status: 'blocked', reason: 'gui-test-disabled' });
+});
+
+test('subreaper launcher adopts orphaned updater descendants', { skip: process.platform !== 'linux' }, async () => {
+  const orphan = "const {execFileSync}=require('child_process');const pid=execFileSync('sh',['-c','sleep 30 >/dev/null 2>&1 & echo $!']).toString().trim();" +
+    "const ppid=require('fs').readFileSync('/proc/'+pid+'/stat','utf8').split(') ')[1].split(' ')[1];process.kill(+pid);" +
+    "console.log(JSON.stringify({ppid:+ppid,self:process.pid,marker:process.env.CINDY_UPGRADE_SUBREAPER}))";
+  const { stdout } = await promisify(execFile)('python3', subreaper([process.execPath, '-e', orphan]));
+  const seen = JSON.parse(stdout);
+  assert.deepEqual(seen, { ppid: seen.self, self: seen.self, marker: String(seen.self) });
 });
