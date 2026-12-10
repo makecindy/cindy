@@ -11272,7 +11272,7 @@
         "editTitle": "Ubah server MCP",
         "desc": "Tersedia untuk sesi Agent baru atau yang dimulai ulang setelah disimpan. Sesi yang sedang berjalan tidak terpengaruh. Konfigurasi native engine tetap terpisah.",
         "embeddedGuide": "Asistenmu membuka formulir ini untuk menyiapkan MCP bagi tugas saat ini. Ikuti petunjuk penyedia layanan untuk memeriksa detail yang sudah terisi, lengkapi yang kosong, lalu simpan konfigurasinya.",
-        "teammateDesc": "Setelah disimpan, rekanmu menambahkan alat ini dan bisa memakainya mulai pesan berikutnya di obrolan ini, tanpa perlu membuat sesi baru."
+        "teammateDesc": "Setelah disimpan, rekanmu menambahkan alat ini dan bisa memakainya mulai pesan berikutnya di obrolan ini, tanpa perlu membuat tugas baru."
       },
       "fields": {
         "name": "Nama tampilan",

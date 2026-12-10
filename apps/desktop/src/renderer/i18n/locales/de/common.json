@@ -11288,7 +11288,7 @@
         "editTitle": "MCP-Server bearbeiten",
         "desc": "Nach dem Speichern für neue oder neu gestartete Agent-Sitzungen verfügbar. Laufende Sitzungen bleiben unverändert. Native Engine-Konfigurationen bleiben getrennt.",
         "embeddedGuide": "Dein Assistent hat dieses Formular geöffnet, um MCP für die aktuelle Aufgabe einzurichten. Prüfe die vorausgefüllten Angaben anhand der Anleitung des Anbieters, ergänze fehlende Angaben und speichere die Konfiguration.",
-        "teammateDesc": "Nach dem Speichern fügt dein Freund diese Werkzeuge hinzu und kann sie ab der nächsten Nachricht in diesem Chat nutzen; eine neue Sitzung ist nicht nötig."
+        "teammateDesc": "Nach dem Speichern fügt dein Freund diese Werkzeuge hinzu und kann sie ab der nächsten Nachricht in diesem Chat nutzen; eine neue Aufgabe ist nicht nötig."
       },
       "fields": {
         "name": "Anzeigename",

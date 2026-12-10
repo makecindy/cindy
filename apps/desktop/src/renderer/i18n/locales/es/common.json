@@ -11390,7 +11390,7 @@
         "editTitle": "Editar servidor MCP",
         "desc": "Tras guardar, estarán disponibles en sesiones de Agent nuevas o reiniciadas. Las sesiones en curso no cambian. Las configuraciones nativas de cada motor siguen separadas.",
         "embeddedGuide": "Tu asistente abrió este formulario para configurar MCP en la tarea actual. Sigue las instrucciones del proveedor del servicio para revisar los datos que ya están rellenados, completar los que falten y guardar la configuración.",
-        "teammateDesc": "Tras guardar, tu amigo añade estas herramientas y puede usarlas desde el siguiente mensaje de este chat, sin crear otra sesión."
+        "teammateDesc": "Tras guardar, tu amigo añade estas herramientas y puede usarlas desde el siguiente mensaje de este chat, sin crear otra tarea."
       },
       "fields": {
         "name": "Nombre para mostrar",

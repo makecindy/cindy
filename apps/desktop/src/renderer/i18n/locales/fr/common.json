@@ -11390,7 +11390,7 @@
         "editTitle": "Modifier le serveur MCP",
         "desc": "Après enregistrement, les nouvelles sessions Agent ou les sessions redémarrées peuvent les charger. Les sessions en cours d'exécution ne sont pas affectées. Les configurations natives des moteurs restent séparées.",
         "embeddedGuide": "Ton assistant a ouvert ce formulaire pour configurer MCP pour la tâche en cours. Suis les instructions du fournisseur de services pour vérifier les informations préremplies, compléter les champs manquants et enregistrer la configuration.",
-        "teammateDesc": "Après enregistrement, votre ami ajoute ces outils et peut les utiliser dès le prochain message de ce chat, sans nouvelle session."
+        "teammateDesc": "Après enregistrement, votre ami ajoute ces outils et peut les utiliser dès le prochain message de ce chat, sans nouvelle tâche."
       },
       "fields": {
         "name": "Nom d'affichage",

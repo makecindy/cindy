@@ -11286,7 +11286,7 @@
         "createTitle": "Add MCP server",
         "editTitle": "Edit MCP server",
         "desc": "Available to new or restarted agent sessions after saving. Running sessions are unaffected. Engine-native configurations remain separate.",
-        "embeddedGuide": "Your assistant opened this form to set up MCP for the current task. Follow the service provider’s instructions to check any prefilled details, fill in what’s missing, and save the configuration.",
+        "embeddedGuide": "Your assistant opened this form to set up MCP for the current session. Follow the service provider’s instructions to check any prefilled details, fill in what’s missing, and save the configuration.",
         "teammateDesc": "After saving, your buddy adds these tools and can use them from the next message in this chat, with no new session needed."
       },
       "fields": {
