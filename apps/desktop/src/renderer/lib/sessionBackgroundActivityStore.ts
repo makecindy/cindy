@@ -1,10 +1,11 @@
 import { useSyncExternalStore } from 'react';
+import { subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 type MakerApi = NonNullable<NonNullable<Window['electronAPI']>['maker']>;
 type FlipPayload = { sessionId: string; active: boolean };
 
 interface SessionIdSetSource {
-  onChanged: (api: MakerApi) => ((cb: (payload: FlipPayload) => void) => unknown) | undefined;
+  onChanged: (api: MakerApi) => ((cb: (payload: FlipPayload) => void) => () => void) | undefined;
   list: (api: MakerApi) => (() => Promise<{ sessionIds: string[] }>) | undefined;
 }
 
@@ -12,7 +13,7 @@ function createSessionIdSetStore(source: SessionIdSetSource) {
   const listeners = new Set<() => void>();
   const activeIds = new Set<string>();
   let snapshot: ReadonlySet<string> = new Set();
-  let initialized = false;
+  let disconnect: (() => void) | undefined;
 
   function emit(): void {
     snapshot = new Set(activeIds);
@@ -28,20 +29,31 @@ function createSessionIdSetStore(source: SessionIdSetSource) {
   }
 
   function ensureInitialized(): void {
-    if (initialized || typeof window === 'undefined') return;
+    if (disconnect || typeof window === 'undefined') return;
     const api = window.electronAPI?.maker;
     const onChanged = api ? source.onChanged(api) : undefined;
     if (!api || !onChanged) return;
-    initialized = true;
-    onChanged((payload) => {
+    const list = source.list(api);
+    let current = true;
+    let pushedIds = list ? new Set<string>() : undefined;
+    const unsubscribe = onChanged((payload) => {
+      if (!current) return;
+      pushedIds?.add(payload.sessionId);
       applyChange(payload.sessionId, payload.active);
     });
-    void source
-      .list(api)?.()
+    disconnect = () => {
+      current = false;
+      pushedIds = undefined;
+      unsubscribe?.();
+    };
+    void list?.()
       .then(({ sessionIds }) => {
+        if (!current) return;
+        const updatedIds = pushedIds;
+        pushedIds = undefined;
         let changed = false;
         for (const id of sessionIds) {
-          if (!activeIds.has(id)) {
+          if (!updatedIds?.has(id) && !activeIds.has(id)) {
             activeIds.add(id);
             changed = true;
           }
@@ -49,8 +61,23 @@ function createSessionIdSetStore(source: SessionIdSetSource) {
         if (changed) emit();
       })
       .catch(() => {
+        pushedIds = undefined;
       });
   }
+
+  function disconnectSource(): void {
+    disconnect?.();
+    disconnect = undefined;
+  }
+
+  subscribeDataOwnerGeneration(() => {
+    disconnectSource();
+    if (activeIds.size > 0) {
+      activeIds.clear();
+      emit();
+    }
+    if (listeners.size > 0) ensureInitialized();
+  });
 
   return {
     subscribe(listener: () => void): () => void {
@@ -60,10 +87,10 @@ function createSessionIdSetStore(source: SessionIdSetSource) {
     },
     getSnapshot: (): ReadonlySet<string> => snapshot,
     reset(): void {
+      disconnectSource();
       activeIds.clear();
       snapshot = new Set();
       listeners.clear();
-      initialized = false;
     },
   };
 }
