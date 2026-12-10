@@ -11,7 +11,7 @@ import { isEditableVisibleUserRow } from '../../shared/interruptedTurn.js';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
 import { richAnswerText } from '@cindy/maker-shared/rich-answer';
 import { isRemoteExecBackgroundWakeupClientId, isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
-import { formatOrcaReportNoticeBody, normalizeOrcaReportOutcome, shouldSendOrcaReportNotice } from '@cindy/orca-workflow';
+import { formatOrcaReportNoticeBody, normalizeOrcaReportOutcome, safeOrcaReportId, shouldSendOrcaReportNotice } from '@cindy/orca-workflow';
 import {
   describeMessageSourceSender,
   formatSourceRef,
@@ -346,7 +346,7 @@ function userAttachmentMarker(content: unknown, hasCindyHelper = true): string {
 function orcaReportNoticeForReplay(
   msg: Pick<HandoffSourceMessage, 'clientId' | 'agentMeta'>,
   content: Record<string, unknown> | undefined,
-): string | null {
+): { text: string; reportReference: string } | null {
   if (!content || !isOrcaCommunicationRecord(content) || content.orcaSource !== 'worker') return null;
   const meta = asRecord(parseJsonObjectString(msg.agentMeta));
   const origin = asRecord(meta?.origin);
@@ -359,12 +359,13 @@ function orcaReportNoticeForReplay(
   if (!stableReportId) return null;
   const raw = typeof origin?.displayText === 'string' ? origin.displayText : content.content;
   if (!shouldSendOrcaReportNotice(raw)) return null;
-  return formatOrcaReportNoticeBody({
+  const text = formatOrcaReportNoticeBody({
     rawContent: raw,
     reportId: stableReportId,
     ...(typeof origin?.reportSummary === 'string' ? { summary: origin.reportSummary } : {}),
     ...(normalizeOrcaReportOutcome(origin?.reportOutcome) ? { outcome: normalizeOrcaReportOutcome(origin?.reportOutcome) } : {}),
   });
+  return { text, reportReference: `report_id "${safeOrcaReportId(stableReportId)}"` };
 }
 function isOrcaCommunicationRecord(
   value: Record<string, unknown>,
@@ -699,6 +700,7 @@ type ReplayBudgetClass = 'direct' | 'background' | { text: string };
 
 interface ReplayRecord {
   budgetClass?: ReplayBudgetClass;
+  reportReference?: string;
   label: string;
   text: string;
   marker?: string;
@@ -817,7 +819,8 @@ function replayRecord(
         const source = describeHandoffUserSource(msg);
         return {
           label: source ? `[User · ${source}]` : '[User]',
-          text: notice,
+          ...notice,
+          budgetClass: 'background',
         };
       }
       let raw = typeof body === 'string'
@@ -830,7 +833,8 @@ function replayRecord(
               ? extractPlainText(body)
               : '';
       if (raw.startsWith(SYNTHETIC_TRIGGER_PREFIX) || isSyntheticTriggerText(raw)) return;
-      const budgetClass = replayBudgetClass(msg.agentMeta, meta, raw);
+      const budgetClass = content && isOrcaCommunicationRecord(content) && content.orcaSource === 'worker'
+        ? 'background' : replayBudgetClass(msg.agentMeta, meta, raw);
       const references = readAgentInputReferences(content?.agentReferences, raw);
       for (const ref of references.reverse()) {
         raw = raw.slice(0, ref.start) + visibleAgentReferenceLabel(ref, 'Referenced message', 'Referenced conversation') + raw.slice(ref.end);
@@ -923,7 +927,8 @@ function replayRecord(
         ? { [card.question]: card.reply }
         : answers;
       const text = formatAsyncQuestionReplyDisplay(displayQuestions, displayAnswers, { hasAttachments: Boolean(marker) });
-      return text || marker ? { label: '[Answered question]', text, marker, budgetClass: replayBudgetClass(msg.agentMeta, meta, card) } : undefined;
+      return text || marker ? { label: '[Answered question]', text, marker,
+        budgetClass: asRecord(card.answeredBy)?.kind === 'owner' ? replayBudgetClass(msg.agentMeta, meta, card) : undefined } : undefined;
     }
     case 'plan_review': {
       const card = asRecord(parseJsonObjectString(msg.content));
@@ -1165,6 +1170,10 @@ function condenseReplay(
     const fitsLine = (line: string): boolean =>
       line.length <= availChars && tokenUnits(line) <= availUnits && utf8Bytes(line) <= availBytes;
 
+    if (previous && record.reportReference && previous.line === replayLine(record, record.reportReference, false)) {
+      return maxBodyChars === record.text.length && keep(index, replayLine(record, record.text, false));
+    }
+
     const candidate = replayLine(record, excerpt(record.text, Math.max(0, maxBodyChars)), false);
     let chosen: string | null = null;
     if (fitsLine(candidate)) {
@@ -1223,7 +1232,9 @@ function condenseReplay(
         const record = entries[priority.index]!.record!;
         const scoped = priority.scoped;
         const line = replayLine(record, scoped ? priority.text + '\n…(remaining text omitted)…' : priority.text, false);
-        if (keepExcerpt(report, 24) && keep(priority.index, line)) {
+        const latest = entries[report]!.record!;
+        const retained = latest.reportReference ? keep(report, replayLine(latest, latest.reportReference, false)) : keepExcerpt(report, 24);
+        if (retained && keep(priority.index, line)) {
           if (scoped) scopedExcerpt = priority.index;
         } else {
           selected[report] = undefined;

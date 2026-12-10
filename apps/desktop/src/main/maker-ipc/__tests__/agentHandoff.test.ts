@@ -239,7 +239,7 @@ describe('source-scoped replay before display formatting', () => {
     expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(window * 0.75);
     return handoff;
   };
-  const ask = { status: 'answered', question: 'Which action?', reply: words };
+  const ask = { status: 'answered', question: 'Which action?', reply: words, answeredBy: { kind: 'owner' } };
   it.each([8000, 16000])('protects the public answer of an accepted question at %i', window => {
     const text = replay({ ...msg('ask_user', ask, 2), agentMeta: { autoReviewUserText: receipt } }, 'codex', window);
     expect(text).toContain('[Answered question]');
@@ -1197,6 +1197,23 @@ describe('buildHandoffText', () => {
     }
     const text = buildHandoffText(messages, opts);
     expect(text.length).toBeLessThanOrEqual(16_000);
+  });
+
+  it.each([true, false])('reserves the latest worker reference in an 8K replay (with origin: %s)', withOrigin => {
+    const direct = 'D'.repeat(2625);
+    const raw = 'W'.repeat(1800);
+    const reports = Array.from({ length: 11 }, (_, index) => ({ ...msg('user', 'session-' + index + ' ' + 's'.repeat(300), index + 1),
+      agentMeta: { origin: { kind: 'session', senderSessionId: 's' + index, senderSessionTitle: 'Report' + index } } }));
+    const worker = { ...msg('user', JSON.stringify({ orcaSource: 'worker', content: raw }), 12), clientId: 'last-worker-42',
+      agentMeta: withOrigin ? { origin: { kind: 'orca', senderSessionId: 'w42', senderLabel: 'LastWorker', displayText: raw } } : null };
+    const { handoff, handoffCoverage } = buildHandoff([msg('user', direct), ...reports, worker], {
+      sessionId: 'S', companion: true, fromLabel: 'Pi', toLabel: 'Codex', targetContextWindow: 8000, maxUtf8Bytes: 6000 });
+    expect(handoffCoverage).toBe('condensed');
+    expect(handoff).toContain(direct);
+    expect(handoff).toContain('report_id "last-worker-42"');
+    expect(handoff.indexOf(direct)).toBeLessThan(handoff.indexOf('report_id "last-worker-42"'));
+    expect(estimateHandoffTokens(handoff)).toBeLessThanOrEqual(2400);
+    expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(6000);
   });
 
   it('换模型时 Worker 长回报只带通知与 report_id，短回报照旧带全文', () => {

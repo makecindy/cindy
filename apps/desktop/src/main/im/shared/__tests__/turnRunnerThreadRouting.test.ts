@@ -330,7 +330,7 @@ beforeEach(() => {
   runner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards);
 });
 
-async function runTurn(scopeKey: string, text = 'hello'): Promise<void> {
+async function runTurn(scopeKey: string, text = 'hello', questionRespondentIsOwner?: boolean): Promise<void> {
   await runner.runAgentTurn({
     botContextId: 'T1',
     userId: 'U1',
@@ -339,6 +339,7 @@ async function runTurn(scopeKey: string, text = 'hello'): Promise<void> {
     attachments: [],
     scopeKey,
     questionRespondentId: '222',
+    questionRespondentIsOwner,
   });
 }
 
@@ -362,7 +363,8 @@ it.each(questionCases)('$channel $mode question accepts $method through the requ
     });
   });
   runner = createTurnRunner({ ...fakeAdapter, channel }, fakeRepo, fakeCards);
-  await runTurn('100.1');
+  const respondentIsOwner = mode === 'blocking';
+  await runTurn('100.1', 'hello', respondentIsOwner);
   expect(listener).not.toBeNull();
   const request: InteractionRequest = {
     kind: 'ask_user_question', requestId: 'telegram-question', ...(mode === 'async' ? { delivery: 'async' as const } : {}),
@@ -379,7 +381,7 @@ it.each(questionCases)('$channel $mode question accepts $method through the requ
   const action = mocks.slackIm.onCardAction.mock.calls.at(-1)![0] as unknown as (event: unknown) => void;
   action({ messageId: 'C1|hdr', senderId: 'U1', actorId: '222', buttonId: method === 'text' ? 'question:reply' : spec.buttons[0].id,
     payload: method === 'text' ? { answerText: 'PDF' } : {} });
-  await expect(pending).resolves.toMatchObject({ answers: { 'Which format?': 'PDF' } });
+  await expect(pending).resolves.toMatchObject({ answers: { 'Which format?': 'PDF' }, answeredBy: { kind: respondentIsOwner ? 'owner' : 'im_guest' } });
   expect(mocks.registerPending).not.toHaveBeenCalled();
   if (mode === 'blocking') harnesses.get('slack_T1_U1_100_1')!.emit({ type: 'done', data: null } as AgentEvent);
 });

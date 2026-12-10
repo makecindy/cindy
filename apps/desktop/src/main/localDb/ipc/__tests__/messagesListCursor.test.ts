@@ -7,6 +7,9 @@ import { buildHandoff, buildHandoffText, estimateHandoffTokens } from '../../../
 import { defaultDecisionForPending, handleInteractionDismissedEvent, submittedPlanCancellationSource } from '../../../maker-ipc/sessionEventPreparationSteps';
 import { buildPlanDenyDecision } from '../../../im/shared/interactionCardModel';
 import { publishMigratedCard } from '../../../im/shared/migratedInteractionCard';
+import { findImQuestionReply, presentImQuestion } from '../../../im/shared/questionPresentation';
+import type { ImOutputDriver, TextChannelIM } from '@cindy/im';
+import type { InteractionDecision } from '@cindy/maker-core';
 import { resolvePending } from '../../../im/shared/pendingInteractions';
 import { resolveMigratedTextInteraction } from '../../../im/shared/textInteractionSettlement';
 import { buildWechatAdapter } from '../../../im/wechat/adapter';
@@ -455,6 +458,33 @@ describe('local-db:messages:list cursor', () => {
       if (source === 'user') expect(text.indexOf(label)).toBeGreaterThanOrEqual(0);
       expect(text.indexOf(source === 'user' ? label : previous)).toBeLessThan(text.indexOf('Latest report'));
       expect(text.includes(previous)).toBe(source !== 'user');
+    } finally { sqlite.close(); }
+  });
+
+  it.each([true, false, undefined])('retains only verified IM question answers after persistence (owner: %s)', async respondentIsOwner => {
+    const sqlite = createDb();
+    try {
+      const { previous, latest } = seedHandoffRows(sqlite);
+      const id = 'question-' + respondentIsOwner;
+      const request = { kind: 'ask_user_question' as const, requestId: id, questions: [{ id: 'choice', question: 'Which?' }] };
+      insertCostMessage(sqlite, { id, role: 'ask_user', createdAt: 2 });
+      const im = { sendText: async () => ({ messageId: 'card' }) } as unknown as TextChannelIM;
+      const output = { kind: 'chunked-text', im } as ImOutputDriver;
+      const { promise: settled, resolve } = Promise.withResolvers<InteractionDecision>();
+      await presentImQuestion({ request, output, lane: 'chat', respondent: 'speaker', respondentIsOwner,
+        current: () => true, warn: vi.fn(), controls: { settled, answer: resolve } });
+      const reply = findImQuestionReply(im, { senderId: 'chat', speaker: { id: 'speaker', name: 'Speaker', isOwner: respondentIsOwner === true },
+        text: latest, replyContext: { messageId: 'card', author: 'Cindy', text: '', isBot: true } });
+      expect(await reply?.()).toBe(true);
+      onInteractionResolved('s1', id, request.kind, request, await settled);
+      await drainPersistQueue();
+      const { messages: rows } = await readAgentHandoffHistoryPage('s1', { limit: null, role: 'replay' });
+      const card = rows.find(row => row.clientId === id)?.content;
+      expect(card).toMatchObject({ status: 'answered', answers: { choice: latest } });
+      if (respondentIsOwner === undefined) expect(card).not.toHaveProperty('answeredBy');
+      else expect(card).toHaveProperty('answeredBy.kind', respondentIsOwner ? 'owner' : 'im_guest');
+      const replay = boundedReplay(rows, 8000);
+      expect(replay).toContain(respondentIsOwner ? latest : previous);
     } finally { sqlite.close(); }
   });
 

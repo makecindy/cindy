@@ -29,6 +29,7 @@ export function findImQuestionReply(im: TextChannelIM, event: Reply): (() => Pro
 
 export async function presentImQuestion(args: {
   output: ImOutputDriver; lane: string; respondent: string; scope?: string;
+  respondentIsOwner?: boolean;
   request: QuestionRequest; controls: QuestionControls; current(): boolean;
   warn(): void;
 }): Promise<void> {
@@ -44,7 +45,11 @@ export async function presentImQuestion(args: {
   let messageId: string | undefined;
   let attempted = false;
   const messages = new Set<string>();
-  const card = createQuestionCard(request, controls, async (spec, closed) => {
+  const card = createQuestionCard(request, {
+    ...controls,
+    answer: decision => controls.answer(decision.kind === 'ask_user_question' && args.respondentIsOwner !== undefined
+      ? { ...decision, answeredBy: { kind: args.respondentIsOwner ? 'owner' : 'im_guest' } } : decision),
+  }, async (spec, closed) => {
     if (!current()) throw new Error('stale question session');
     if (output.kind === 'rich-card') {
       if (messageId) await output.im.updateInteractiveCard(messageId, spec, {

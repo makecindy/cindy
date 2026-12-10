@@ -252,6 +252,7 @@ interface TurnState {
   turnId: string;
   imInputGeneration?: number;
   questionRespondentId?: string;
+  questionRespondentIsOwner?: boolean;
   stopRequested?: boolean;
   permissionWait?: AbortController;
   userId: string;
@@ -440,6 +441,7 @@ export interface ImRunAgentTurnArgs {
   inheritCompanionOwnerPermissions?: boolean;
   requesterIsOwner?: boolean;
   questionRespondentId?: string;
+  questionRespondentIsOwner?: boolean;
   protectedContent?: boolean;
   groupHistoryAccess?: GroupHistoryAccessScope;
   channelToolScope?: ChannelToolScope;
@@ -1389,6 +1391,7 @@ export function createTurnRunner(
     const turn: TurnState = {
       turnId: randomUUID(),
       questionRespondentId: args.questionRespondentId,
+      questionRespondentIsOwner: args.questionRespondentIsOwner,
       userId,
       scopeKey: target.scopeKey,
       initialMessageText: text,
@@ -1727,6 +1730,7 @@ export function createTurnRunner(
       throw error;
     }
     active.questionRespondentId = item.turn.questionRespondentId;
+    active.questionRespondentIsOwner = item.turn.questionRespondentIsOwner;
     delete scope.inputClientId;
     const persisted = await persistAcceptedInput(item);
     if (persisted && readChannelToolScope(identity) === scope) scope.inputClientId = persisted.clientId;
@@ -2218,6 +2222,7 @@ export function createTurnRunner(
               if (!respondent) throw new Error('IM_QUESTION_RESPONDENT_MISSING');
               if (question.delivery !== 'async') await finalizeActiveStream(rowId);
               await presentImQuestion({ output, lane: userId, respondent,
+                respondentIsOwner: item.turn.questionRespondentIsOwner,
                 scope: noticeScope, request: question, controls,
                 current: () => sessionStates.get(rowId)?.makerSession === noticeSession,
                 warn: () => log.warn('IM question update failed'),

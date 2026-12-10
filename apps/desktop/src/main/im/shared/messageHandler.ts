@@ -452,6 +452,8 @@ export function createMessageHandler(
         sourceDescription: describeInteractionSource(event),
         requesterIsOwner,
         questionRespondentId: imQuestionRespondent(event),
+        questionRespondentIsOwner: event.speaker?.isOwner === false ? false
+          : turnPermissionPolicy?.autoReviewContext ? turnPermissionPolicy.autoReviewContext.requesterAuthority === 'owner' : event.speaker?.isOwner,
         ...(channelNoteSource ? { channelNoteSource } : {}),
         ...(messageOrigin ? { messageOrigin } : {}),
         text: event.text,

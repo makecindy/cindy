@@ -90,7 +90,7 @@ export function matchSpokenAskOptionIndices(value: string, labels: readonly stri
 }
 
 export interface AskQuestionResponder {
-  kind: 'owner' | 'shared_member';
+  kind: 'owner' | 'shared_member' | 'im_guest';
   memberId?: string;
   displayName?: string;
 }
@@ -1363,7 +1363,7 @@ function isHighRiskShellCommand(command: string): boolean {
 export function normalizeAskQuestionResponder(value: unknown): AskQuestionResponder | undefined {
   if (!isRecord(value)) return undefined;
   const kind = value.kind;
-  if (kind !== 'owner' && kind !== 'shared_member') return undefined;
+  if (kind !== 'owner' && kind !== 'shared_member' && kind !== 'im_guest') return undefined;
   const memberId = readString(value.memberId) ?? undefined;
   const displayName = readString(value.displayName) ?? undefined;
   return {

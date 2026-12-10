@@ -1207,6 +1207,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         groupHistoryAccess,
         userId: task.peerId,
         questionRespondentId: task.peerId,
+        questionRespondentIsOwner: requesterIsOwner,
         userMessageId: task.id,
         channelNoteSource: {
           chatKind: 'direct', chatId: task.peerId,
