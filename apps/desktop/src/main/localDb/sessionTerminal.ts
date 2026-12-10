@@ -53,6 +53,15 @@ export function undismissedSidebarError() {
     THEN json_extract(${messages.content}, '$.dismissed') IS NOT 1 ELSE 1 END`;
 }
 
+export function sidebarErrorOccurredAfter(cutoff: number) {
+  return sql`(CASE WHEN json_valid(${messages.content}) THEN
+    CASE WHEN json_type(${messages.content}, '$.occurredAtMs') IN ('integer', 'real')
+        AND json_extract(${messages.content}, '$.occurredAtMs') > 0
+      THEN json_extract(${messages.content}, '$.occurredAtMs')
+      ELSE ${messages.createdAt} END
+    ELSE ${messages.createdAt} END) > ${cutoff}`;
+}
+
 export async function readSidebarErrorTailIds(
   db: DbClient['drizzle'],
   boundaries: ReadonlyArray<readonly [sessionId: string, clearedAt: number | null]>,
@@ -69,9 +78,7 @@ export async function readSidebarErrorTailIds(
         AND tail.created_at > COALESCE(requested.value, 0)
       ORDER BY tail.created_at DESC, tail.rowid DESC LIMIT 1
     )`)
-    .where(and(
-      gt(messages.createdAt, cutoff),
-      sql`CASE WHEN ${messages.role} = 'error' THEN ${undismissedSidebarError()} ELSE 0 END`,
-    ));
+    .where(sql`CASE WHEN ${messages.role} = 'error'
+      THEN (${sidebarErrorOccurredAfter(cutoff)}) AND (${undismissedSidebarError()}) ELSE 0 END`);
   return new Set(rows.map(row => row.id));
 }

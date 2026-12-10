@@ -7949,10 +7949,15 @@ describe('optimistic session attention suppression & maker:list-active Turn 2 sa
 
       vi.advanceTimersByTime(1);
       expect(remoteSessionStore.getSessionLiveActivity('s-err-ttl')).toBeNull();
-      if (source !== 'legacy') {
-        remoteSessionStore.applySessionActivity('dev-1', { ...activity, lastActivityAtMs });
-        expect(remoteSessionStore.getSessionLiveActivity('s-err-ttl')).toBeNull();
-      }
+      remoteSessionStore.setActiveSessionSnapshots('dev-1', [snapshot]);
+      remoteSessionStore.applySessionActivity('dev-1', {
+        ...activity, ...(source !== 'legacy' ? { lastActivityAtMs } : {}),
+      });
+      expect(remoteSessionStore.getSessionLiveActivity('s-err-ttl')).toBeNull();
+
+      remoteSessionStore.applySessionActivity('dev-1', { ...activity, phase: 'completed', attention: false });
+      remoteSessionStore.applySessionActivity('dev-1', activity);
+      expect(remoteSessionStore.getSessionLiveActivity('s-err-ttl')?.phase).toBe('error');
     } finally {
       vi.useRealTimers();
     }

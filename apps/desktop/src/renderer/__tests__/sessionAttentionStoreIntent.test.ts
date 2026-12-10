@@ -839,9 +839,11 @@ describe('sessionAttentionStore and remoteSessionActivityStore 4-hour error TTL'
 
     vi.advanceTimersByTime(1);
     expect(getRemoteSessionActivity('rs-exp', 'dev-exp')).toBeUndefined();
-    if (timestamp) {
-      applyRemoteSessionActivity('dev-exp', activity);
-      expect(getRemoteSessionActivity('rs-exp', 'dev-exp')).toBeUndefined();
-    }
+    applyRemoteSessionActivity('dev-exp', activity);
+    expect(getRemoteSessionActivity('rs-exp', 'dev-exp')).toBeUndefined();
+
+    applyRemoteSessionActivity('dev-exp', { ...activity, phase: 'running', attention: false });
+    applyRemoteSessionActivity('dev-exp', { ...activity, lastActivityAtMs: undefined });
+    expect(getRemoteSessionActivity('rs-exp', 'dev-exp')?.phase).toBe('error');
   });
 });

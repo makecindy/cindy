@@ -1111,11 +1111,14 @@ function expireStaleErrorLiveActivities(now: number = Date.now()): void {
     errorLiveActivityExpiresAt.delete(sessionId);
     const current = sessionLiveActivity.get(sessionId);
     if (current?.phase === 'error' && current.attention === true) {
-      if (deleteSessionLiveActivity(sessionId)) changed = true;
+      changed = true;
     }
   }
   scheduleErrorLiveActivityExpiryTimer();
-  if (changed) emit();
+  if (changed) {
+    bumpHomeStatusVersion();
+    emit();
+  }
 }
 
 function scheduleErrorLiveActivityExpiryTimer(): void {
@@ -3920,7 +3923,7 @@ export const remoteSessionStore = {
     intent: RemoteAttentionReadIntent,
   ): { cleared: boolean; previous: RemoteSessionLiveActivity | null; incomingEpoch: number; receiptVersion?: number } {
     const incomingEpoch = sessionActivityIncomingEpochs.get(sessionId) ?? 0;
-    const previous = sessionLiveActivity.get(sessionId) ?? null;
+    const previous = this.getSessionLiveActivity(sessionId);
     const suppression = createRemoteAttentionSuppression(
       previous ? { ...previous, attention: previous.attention === true } : null,
       intent,
@@ -6156,7 +6159,7 @@ export const remoteSessionStore = {
     const activity = sessionLiveActivity.get(sessionId) ?? null;
     if (!activity) return null;
     if (activity.phase === 'error' && activity.attention === true) {
-      const expiresAt = errorLiveActivityExpiresAt.get(sessionId);
+      const expiresAt = activity.errorAttentionExpiresAtMs;
       if (expiresAt !== undefined && expiresAt <= Date.now()) return null;
     }
     return activity;
@@ -6456,7 +6459,6 @@ function writeSessionLiveActivity(sessionId: string, next: RemoteSessionLiveActi
     const errorAttentionExpiresAtMs = resolveSessionErrorAttentionExpiryMs(
       lastActivityAtMs, next.errorAttentionExpiresAtMs ?? current?.errorAttentionExpiresAtMs,
     );
-    if (errorAttentionExpiresAtMs <= Date.now()) return deleteSessionLiveActivity(sessionId);
     next = { ...next, errorAttentionExpiresAtMs };
   }
   if (current && shallowRecordEqual(
@@ -6466,7 +6468,8 @@ function writeSessionLiveActivity(sessionId: string, next: RemoteSessionLiveActi
     return false;
   }
   sessionLiveActivity.set(sessionId, next);
-  if (next.phase === 'error' && next.attention === true && next.errorAttentionExpiresAtMs !== undefined) {
+  if (next.phase === 'error' && next.attention === true
+    && next.errorAttentionExpiresAtMs !== undefined && next.errorAttentionExpiresAtMs > Date.now()) {
     errorLiveActivityExpiresAt.set(sessionId, next.errorAttentionExpiresAtMs);
     scheduleErrorLiveActivityExpiryTimer();
   } else if (errorLiveActivityExpiresAt.delete(sessionId)) {

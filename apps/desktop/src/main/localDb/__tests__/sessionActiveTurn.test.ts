@@ -1670,6 +1670,11 @@ describe('sessionActiveTurn', () => {
     await seedSession(client, 's-expired');
     await insert('s-expired', 'm-expired', 'error', '{"message":"boom"}', now - SESSION_ERROR_ATTENTION_TTL_MS - 60_000);
 
+    await seedSession(client, 's-fresh-old-tail');
+    await insert('s-fresh-old-tail', 'm-fresh-old-tail', 'error',
+      JSON.stringify({ message: 'boom', occurredAtMs: now - SESSION_ERROR_ATTENTION_TTL_MS + 1 }),
+      now - SESSION_ERROR_ATTENTION_TTL_MS - 60_000);
+
     const freshMakeMeta = JSON.stringify({
       cindyMakeCompletion: { reportedAt: now - SESSION_ERROR_ATTENTION_TTL_MS + 1, lastAction: 'build', personal: { status: 'failed', error: 'buildFailed' } },
     });
@@ -1685,8 +1690,8 @@ describe('sessionActiveTurn', () => {
     await seedSession(client, 'make-expired', { source: 'cindy-make' });
     await insert('make-expired', 'mm-expired', 'assistant', '""', now - SESSION_ERROR_ATTENTION_TTL_MS, expiredMakeMeta);
 
-    expect((await listErrorTailPendingRows(now)).map((r) => r.sessionId)).toEqual(['s-fresh']);
-    expect((await listErrorTailPendingSessionIds(now)).sort()).toEqual(['make-fresh', 'make-updated-in-place', 's-fresh']);
+    expect((await listErrorTailPendingRows(now)).map((r) => r.sessionId).sort()).toEqual(['s-fresh', 's-fresh-old-tail']);
+    expect((await listErrorTailPendingSessionIds(now)).sort()).toEqual(['make-fresh', 'make-updated-in-place', 's-fresh', 's-fresh-old-tail']);
     expect(await listErrorTailPendingSessionIds(now + 1)).toEqual([]);
   });
 

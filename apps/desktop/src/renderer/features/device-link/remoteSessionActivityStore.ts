@@ -64,7 +64,7 @@ function expireStaleRemoteErrors(now: number = Date.now()): void {
   for (const { deviceId, sessionId } of expired) {
     const activity = activityByDevice.get(deviceId)?.get(sessionId);
     if (activity?.phase === 'error' && activity.attention) {
-      removeRemoteSessionActivityEntry(sessionId, deviceId);
+      emit(deviceId, sessionId);
     }
   }
   scheduleRemoteErrorExpiryTimer();
@@ -87,7 +87,8 @@ function scheduleRemoteErrorExpiryTimer(): void {
 
 function syncRemoteErrorExpiry(deviceId: string, sessionId: string, activity: RemoteSessionActivity | undefined): void {
   const key = remoteActionableActivityKey(sessionId, deviceId);
-  if (activity?.phase === 'error' && activity.attention && activity.errorAttentionExpiresAtMs !== undefined) {
+  if (activity?.phase === 'error' && activity.attention
+    && activity.errorAttentionExpiresAtMs !== undefined && activity.errorAttentionExpiresAtMs > Date.now()) {
     remoteErrorExpiresAt.set(key, {
       deviceId,
       sessionId,
@@ -343,7 +344,7 @@ export function applyRemoteSessionActivity(deviceId: string, payload: unknown): 
   const turnInboxPolicy = p.phase === 'completed' && (p.turnInboxPolicy === 'silent' || p.turnInboxPolicy === 'notify')
     ? p.turnInboxPolicy : undefined;
   const keep = p.phase === 'running' || p.phase === 'needs-interaction' || attention || turnInboxPolicy !== undefined;
-  if (!keep || (errorAttentionExpiresAtMs !== undefined && errorAttentionExpiresAtMs <= Date.now())) {
+  if (!keep) {
     removeRemoteSessionActivityEntry(sessionId, deviceId);
     return;
   }

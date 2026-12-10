@@ -216,7 +216,9 @@ it('restores pre-boot interruptions and visible error tails only while the nativ
   sqlite.exec(`CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT, created_at INTEGER, rewind_at INTEGER);
     INSERT INTO messages VALUES ('archived-tail', 'error', '{}', ${now}, NULL), ('cleared-tail', 'error', '{}', ${now}, NULL),
       ('dismissed-tail', 'error', '{"dismissed":true}', ${now}, NULL), ('visible-tail', 'error', '{}', ${now}, NULL),
-      ('expired-tail', 'error', '{}', ${expiredAt}, NULL);`);
+      ('expired-tail', 'error', '{}', ${expiredAt}, NULL),
+      ('fresh-error-old-tail', 'error', '{"occurredAtMs":${now}}', ${expiredAt}, NULL),
+      ('fresh-error-cleared-tail', 'error', '{"occurredAtMs":${now}}', ${expiredAt}, NULL);`);
   const cases = [
     ['pre-boot', { startedAt: 199 }, 'error'],
     ['at-boot', { startedAt: 200 }, 'time'],
@@ -229,6 +231,8 @@ it('restores pre-boot interruptions and visible error tails only while the nativ
     ['dismissed-tail', {}, 'time'],
     ['visible-tail', {}, 'error'],
     ['expired-tail', {}, 'time'],
+    ['fresh-error-old-tail', {}, 'error'],
+    ['fresh-error-cleared-tail', { clearedAt: expiredAt }, 'time'],
   ] as const;
   const persisted = new Map(cases.map(([id, patch]) => [id, facts(patch)]));
   const read = createCanonicalSessionRightStatusBatchReader(persisted, drizzle(sqlite, { schema }), () => undefined);

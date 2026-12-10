@@ -7,7 +7,7 @@ import { drizzleForWrite } from './client/drizzleProxy.js';
 import type { DbClient } from './client/DbClient.js';
 import { getCurrentDbClientSnapshot, getDbClient, onCurrentDbClientInstalled } from './client/current';
 import { listCindyMakePendingFailureSessionIds } from './cindyMakeAttention';
-import { undismissedSidebarError } from './sessionTerminal.js';
+import { sidebarErrorOccurredAfter, undismissedSidebarError } from './sessionTerminal.js';
 import {
   getSessionInterruptionBootAt,
   setSessionInterruptionBootAtForTests,
@@ -580,7 +580,7 @@ export async function listInterruptedPendingSessionIds(): Promise<string[]> {
   return rows.map((r) => r.sessionId);
 }
 
-function pendingErrorTailIds(db: DbClient['drizzle'], ids?: string[], minCreatedAt?: number) {
+function pendingErrorTailIds(db: DbClient['drizzle'], ids?: string[], occurrenceCutoff?: number) {
   return db.select({ rowid: sql<number>`"messages".rowid`.as('rowid') })
     .from(sessions)
     .innerJoin(messages, sql`${sql.raw('"messages"."rowid"')} = (
@@ -598,8 +598,9 @@ function pendingErrorTailIds(db: DbClient['drizzle'], ids?: string[], minCreated
         isNull(sessions.hiddenAt),
         ids ? inArray(sessions.id, ids) : undefined,
         eq(messages.role, 'error'),
-        minCreatedAt === undefined ? undefined : gt(messages.createdAt, minCreatedAt),
-        undismissedSidebarError(),
+        sql`CASE WHEN ${messages.role} = 'error' THEN (${undismissedSidebarError()})
+          ${occurrenceCutoff === undefined ? sql.empty() : sql`AND (${sidebarErrorOccurredAfter(occurrenceCutoff)})`}
+          ELSE 0 END`,
       ),
     );
 }
