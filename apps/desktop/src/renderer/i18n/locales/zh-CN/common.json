@@ -23948,7 +23948,7 @@
     "newTaskTeam": {
       "lead": "Lead",
       "writeToLead": "写给 Lead 的话",
-      "createTogether": "发送第一句话时，会话和团队一起创建",
+      "createTogether": "发送第一句话时，任务和团队一起创建",
       "teamCount_other": "团队 · {{count}} 人",
       "members": "已配置成员：{{names}}",
       "sendAndEnable": "发送并开启协同",

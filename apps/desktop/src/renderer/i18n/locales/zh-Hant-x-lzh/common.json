@@ -23948,7 +23948,7 @@
     "newTaskTeam": {
       "lead": "Lead",
       "writeToLead": "致 Lead",
-      "createTogether": "首言既發，任務與團隊同建",
+      "createTogether": "首言既發，差事與團隊同建",
       "teamCount_other": "團隊 · {{count}} 人",
       "members": "已備成員：{{names}}",
       "sendAndEnable": "發言並啟協同",
