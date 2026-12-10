@@ -1,3 +1,4 @@
+import { stopRuntimeForUpdate, trackUpdateRelease } from './pluginUpdateRecoveryCore.js';
 import { PluginLifecycleInvalidated, PluginRetirement } from './pluginRetirement.js';
 import { registerEmbeddedGhostSessionFocus } from './sessionFocusIpc.js';
 import { isHostClientMode } from '../host-client-mode.js';
@@ -8306,42 +8307,15 @@ async function stopGhostNodeRuntimeForUpdate(
   reason?: 'plugin-update',
   localUpdateReleased?: Promise<void>,
 ): Promise<void> {
-  const instanceId = installedGhostStoragePart(previousGhost);
-  const broker = getGhostNodeRuntimeBroker();
-  let localRetirement: Promise<void> | undefined;
-  if (localUpdateReleased) {
-    const installed = () => {
-      if (!isSameGhostMutationOwner(expectedOwner) || previousGhost.approval.state !== 'approved') return false;
-      const target = findGhostForUsageInstance(instanceId);
-      return target?.dir === previousGhost.dir && target.manifest.version === previousGhost.manifest.version &&
-        target.approval.revision === previousGhost.approval.revision;
-    };
-    localRetirement = pluginRetirement.retireForLocalUpdate(instanceId, installed, localUpdateReleased, () => {
-      const current = findGhostForInstanceId(instanceId);
-      if (current?.enabled && installedGhostStoragePart(current) === instanceId && current.dir === previousGhost.dir &&
-        current.manifest.version === previousGhost.manifest.version &&
-        ghostInstallApprovalToken(current.approval) === ghostInstallApprovalToken(previousGhost.approval)) spawnIfResident(current);
-    });
-    if (localRetirement) await localRetirement;
-  }
-  try {
-    if (!localRetirement) await pluginRetirement.retire(instanceId, reason);
-    await broker.stopAndWait(instanceId, reason);
-  } catch (error) {
-    broker.whenProcessesExited(instanceId, () => {
-      if (!isSameGhostMutationOwner(expectedOwner)) return;
-      const current = findGhostForInstanceId(instanceId);
-      if (!current?.enabled ||
-          current.dir !== previousGhost.dir ||
-          current.manifest.version !== previousGhost.manifest.version ||
-          ghostInstallApprovalToken(current.approval) !== ghostInstallApprovalToken(previousGhost.approval)) {
-        return;
-      }
-      log.info('restoring plugin after its processes exited following a failed update stop', { ghostId: instanceId });
-      spawnIfResident(current);
-    });
-    throw error;
-  }
+  return stopRuntimeForUpdate(previousGhost, installedGhostStoragePart(previousGhost), reason, localUpdateReleased, {
+    retirement: pluginRetirement,
+    broker: getGhostNodeRuntimeBroker(),
+    ownerIsCurrent: () => isSameGhostMutationOwner(expectedOwner),
+    findApproved: id => findGhostForUsageInstance(id),
+    findInstalled: id => findGhostForInstanceId(id),
+    spawnIfResident: ghost => spawnIfResident(ghost),
+    logRecovery: ghostId => log.info('restoring plugin after its processes exited following a failed update stop', { ghostId }),
+  });
 }
 
 async function updateLocalGhostPackageLocked(
@@ -8384,8 +8358,7 @@ async function updateLocalGhostPackageLocked(
     throwIpcError('PRECONDITION_FAILED', '插件来源在确认后已变化，请重新选择');
   if (sourceChanged) assertGhostRelocationIdle(instanceId);
   rejectUnauthorizedTokenBroker(inspected.canonicalManifest, authorizationOverrides);
-  const releaseSync = pluginDeviceSync.beginMutation(instanceId);
-  const { promise: updateReleased, resolve: markUpdateReleased } = Promise.withResolvers<void>();
+  const { updateReleased, releaseSync } = trackUpdateRelease(pluginDeviceSync.beginMutation(instanceId));
   let releaseBrowserUpdate: (() => void) | undefined;
   let releaseAdmission: (() => void) | undefined;
   const resumeAfterUpdate = (ghost: InstalledGhost) => { releaseAdmission?.(); spawnIfResident(ghost); };
@@ -8510,7 +8483,7 @@ async function updateLocalGhostPackageLocked(
     releaseAdmission?.();
     releaseBrowserUpdate?.();
     try { broadcastGhostsChanged(manager.list()); }
-    finally { releaseSync(); markUpdateReleased(); }
+    finally { releaseSync(); }
   }
 }
 

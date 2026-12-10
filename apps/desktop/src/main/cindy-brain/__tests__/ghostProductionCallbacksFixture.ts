@@ -1,3 +1,4 @@
+import { stopRuntimeForUpdate, trackUpdateRelease } from '../pluginUpdateRecoveryCore.js';
 import { getGhostGrantConfirmBridge } from '../ghostGrantConfirmBridge.js';
 import { PluginLifecycleInvalidated, PluginRetirement } from '../pluginRetirement.js';
 import fs from 'node:fs';
@@ -35,6 +36,8 @@ import {
 import { createTrustedBundledIdMatcher } from '../builtinGhostProvisioner.js';
 
 const productionIdentityDeps = {
+  stopRuntimeForUpdate,
+  trackUpdateRelease,
   isHostClientMode: () => false,
   notifyHostRosterChanged: () => {},
   ghostInstallApprovalToken,

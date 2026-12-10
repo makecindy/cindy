@@ -534,14 +534,6 @@ describe('market Ghost session boundary', () => {
     expect(provenanceBody).toContain('installationForPlugin({');
     expect(provenanceBody).toContain('...deliveryNamespaceFields(previousGhost)');
     expect(helperBody.indexOf('= readLocalGhostUpdateSource(')).toBeLessThan(waitIndex);
-    const stopHelperStart = source.indexOf('async function stopGhostNodeRuntimeForUpdate(');
-    const stopHelper = source.slice(stopHelperStart, source.indexOf('\n}\n', stopHelperStart));
-    expect(stopHelper.indexOf('await broker.stopAndWait(instanceId, reason);')).toBeGreaterThan(-1);
-    expect(stopHelper.indexOf('broker.whenProcessesExited(instanceId,'))
-      .toBeGreaterThan(stopHelper.indexOf('} catch (error) {'));
-    expect(stopHelper.indexOf('spawnIfResident(current);', stopHelper.indexOf('broker.whenProcessesExited(instanceId,')))
-      .toBeGreaterThan(stopHelper.indexOf('broker.whenProcessesExited(instanceId,'));
-    expect(stopHelper).toContain('throw error;');
     expect(helperBody).toContain("throwIpcError('INTERNAL', 'Unable to detach the installed Plugin source');");
   });
 
