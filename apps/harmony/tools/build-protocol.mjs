@@ -2,6 +2,7 @@ import { build } from 'esbuild';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
+import { gunzipSync } from 'node:zlib';
 import { legalFiles } from './distribution-files.mjs';
 import { fileURLToPath } from 'node:url';
 
@@ -300,9 +301,10 @@ const visualAssets = Object.fromEntries(source
     return m ? [[m[1], JSON.parse(m[2])]] : [];
   }));
 const drawio = readFileSync(resolve(root,'apps/desktop/src/renderer/vendor/drawio/viewer-static.min.js'),'utf8');
+const mermaid = visualAssets.MOBILE_MERMAID_JS || gunzipSync(readFileSync(resolve(root,'apps/mobile/assets/webview-runtimes/mermaid.cgz'))).toString('utf8');
 for (const kind of ['math','diagram','drawio']) {
   const math = kind === 'math';
-  const library = kind==='drawio' ? drawio : visualAssets[math ? 'MOBILE_KATEX_JS' : 'MOBILE_MERMAID_JS'];
+  const library = kind==='drawio' ? drawio : math ? visualAssets.MOBILE_KATEX_JS : mermaid;
   if (!library) throw new Error('Missing mobile visual assets');
   const render = kind==='drawio'
     ? "root.textContent='';const el=document.createElement('div');root.appendChild(el);el.setAttribute('data-mxgraph',JSON.stringify({xml:text,nav:true,resize:true,toolbar:'zoom layers pages','dark-mode':dark?'1':'0','check-visible-state':false}));GraphViewer.createViewerForElement(el);"

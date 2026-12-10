@@ -1,5 +1,5 @@
 {
-  "assetSha256": "b84556b068c1fc25c248e52de586bdf76aa3f2fc695fc025c19179bfd176bb79",
+  "assetSha256": "454800e8ba85f886745899e0d8e17ab2bd4a4af3a2ffe2fa16f070f4328fa6eb",
   "packages": [
     {
       "name": "@braintree/sanitize-url",

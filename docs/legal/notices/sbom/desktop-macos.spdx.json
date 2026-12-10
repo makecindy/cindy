@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-macos",
-  "documentNamespace": "https://cindy.app/spdx/desktop-macos/9c0a50870b1d67d33c864105fc7a9e3e30efe44e1ac771f687de16ee4386b30d",
+  "documentNamespace": "https://cindy.app/spdx/desktop-macos/43b1e2136d23ed40983b8ac85c31e7b6b05361a04920e052ba4651077b2900c8",
   "creationInfo": {
-    "created": "2026-12-10T03:42:37Z",
+    "created": "2026-12-10T05:16:41Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -9687,8 +9687,8 @@
     },
     {
       "name": "ip-address",
-      "SPDXID": "SPDXRef-Package-8a933b58eec212aa",
-      "versionInfo": "10.2.0",
+      "SPDXID": "SPDXRef-Package-482cb185cd0f6cc6",
+      "versionInfo": "10.7.7",
       "downloadLocation": "https://github.com/beaugunderson/ip-address",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -9698,7 +9698,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/ip-address@10.2.0"
+          "referenceLocator": "pkg:npm/ip-address@10.7.7"
         }
       ]
     },
@@ -19327,7 +19327,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-8a933b58eec212aa"
+      "relatedSpdxElement": "SPDXRef-Package-482cb185cd0f6cc6"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
