@@ -9512,6 +9512,8 @@ test('owner boundary: a silent-stop continuation that is running counts as a run
 });
 
 test('host executor adopts provider-initiated Codex wake turns and persists and publishes their output', { timeout: 30_000 }, async t => {
+  t = lifoCleanup(t);
+  const f = await changeRecordFixture(t);
   const lifecycle = [];
   const h = createHarness({
     readSession: async sessionId => ({
@@ -9519,7 +9521,7 @@ test('host executor adopts provider-initiated Codex wake turns and persists and 
       status: 'active',
       agentKind: 'codex',
       model: 'gpt-5.4',
-      workingDir: '/tmp',
+      workingDir: f.workDir,
       providerId: 'openai',
       permissionMode: 'ask',
       planModeEnabled: false,
@@ -9546,17 +9548,34 @@ test('host executor adopts provider-initiated Codex wake turns and persists and 
   runtime.emit({ type: 'status', source: 'codex', data: { isRunning: true, providerInitiatedTurn: true }, ...stamp });
   assert.equal(h.queue.projection(id).turnInProgress, true);
   runtime.emit({ type: 'tool_use', source: 'codex', data: { toolUseId: 'wake-tool-1', toolName: 'Bash', input: {} }, ...stamp });
+  runtime.emit({
+    type: 'turn_diff',
+    source: 'codex',
+    data: {
+      turnId: 'codex-wake-turn-1',
+      cwd: f.workDir,
+      diff: 'diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-one\n+two\n',
+      isComplete: true,
+    },
+    ...stamp,
+  });
   runtime.emit({ type: 'text', source: 'codex', data: { text: 'subagent done answer', isFinal: true }, ...stamp });
-  runtime.emit({ type: 'done', source: 'codex', data: {}, ...stamp });
+  runtime.emit({ type: 'done', source: 'codex', data: { raw: { id: 'codex-wake-turn-1', status: 'completed' } }, ...stamp });
 
   await settleUntil(() => !h.queue.projection(id).turnInProgress, 'adopted wake settles');
   await settleUntil(() => lifecycle.length === 4, 'adopted wake markers written');
+  await settleUntil(async () => (await f.entries(id)).length === 1, 'adopted wake change-set persisted');
 
   assert.deepEqual(lifecycle, ['started', 'ended', 'started', 'ended']);
   assert.ok(h.events.some(e => e.sessionId === id && e.type === 'tool_use' && e.event?.data?.toolUseId === 'wake-tool-1'));
   assert.ok(h.events.some(e => e.sessionId === id && e.type === 'text' && e.event?.data?.text === 'subagent done answer'));
   assert.equal(h.events.filter(e => e.sessionId === id && e.type === 'done').length, 2);
   assert.ok(h.persisted.some(row => row.sessionId === id && row.role === 'assistant' && row.content === 'subagent done answer'));
+  const changeSets = await f.entries(id);
+  assert.equal(changeSets.length, 1);
+  assert.equal(changeSets[0].anchorClientId, 'turn-1-input');
+  assert.equal(changeSets[0].providerTurnId, 'codex-wake-turn-1');
+  assert.equal(changeSets[0].state, 'complete');
 });
 
 for (const [path, steps] of [

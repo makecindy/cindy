@@ -80,6 +80,8 @@ function boundedNumber(value: number | undefined): number | undefined {
     : undefined;
 }
 
+const appliedCodexUsageDeltaPayloads = new WeakSet<object>();
+
 function readCodexUsageDelta(data: unknown): {
   totalTokens?: number;
   toolUses?: number;
@@ -675,12 +677,19 @@ export async function persistSubagentTaskUpdate(
     boundedText(observation.parentToolUseId, TEXT_LIMITS.id) ??
     existing?.parentToolUseId ??
     null;
-  const codexUsageDelta = source === 'codex' && update.provider === 'codex'
+  const codexUsageDeltaPayload = data && typeof data === 'object' && !Array.isArray(data)
+    ? (data as object)
+    : null;
+  const rawCodexUsageDelta = source === 'codex' && update.provider === 'codex'
     ? readCodexUsageDelta(data)
+    : null;
+  const codexUsageDelta = rawCodexUsageDelta && codexUsageDeltaPayload
+    && !appliedCodexUsageDeltaPayloads.has(codexUsageDeltaPayload)
+    ? rawCodexUsageDelta
     : null;
   const usageMergeOptions = {
     isCodex: update.provider === 'codex',
-    hasDelta: codexUsageDelta !== null,
+    hasDelta: rawCodexUsageDelta !== null,
     resetOnResume: resetUsageOnResume,
   };
   const values = {
@@ -740,8 +749,11 @@ export async function persistSubagentTaskUpdate(
       mergeUnique(aliases, providerRunIds, MAX_INDEXED_ALIAS_COUNT),
       now,
     );
+    if (update.provider === 'acp' || update.provider === 'codex') {
+      await persistSubagentTranscript(existing.id, (data as Record<string, unknown>).subagentTranscript, providerRunIds);
+    }
     await db.update(subagentRuns).set(values).where(and(eq(subagentRuns.id, existing.id), isNull(subagentRuns.deletedAt)));
-    if (update.provider === 'acp' || update.provider === 'codex') await persistSubagentTranscript(existing.id, (data as Record<string, unknown>).subagentTranscript, providerRunIds);
+    if (codexUsageDelta && codexUsageDeltaPayload) appliedCodexUsageDeltaPayloads.add(codexUsageDeltaPayload);
     return { runId: existing.id, created: false, firstForSession: false };
   }
 
@@ -765,6 +777,7 @@ export async function persistSubagentTaskUpdate(
     logicalAgentId: observation.logicalSubagentId,
     ...values,
   });
+  if (codexUsageDelta && codexUsageDeltaPayload) appliedCodexUsageDeltaPayloads.add(codexUsageDeltaPayload);
   await persistAliasProjection(
     { id, sessionId, provider: update.provider },
     mergeUnique(aliases, providerRunIds, MAX_INDEXED_ALIAS_COUNT),

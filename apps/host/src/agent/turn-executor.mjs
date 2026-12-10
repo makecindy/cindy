@@ -133,7 +133,11 @@ export function createTurnExecutor(deps) {
       turn.silentStopDoneAt = turn.continuedSilentStopDoneAt;
       turn.silentStopPending = true;
     },
-    finalizeChangeSet: (id, turn) => { if (turn.changeRecordStarted) void finalizeTurnChangeSet(id, null, 'complete'); },
+    finalizeChangeSet: (id, turn) => {
+      if (turn.changeRecordStarted) {
+        void (turn.changeSetReady ?? Promise.resolve()).then(() => finalizeTurnChangeSet(id, null, 'complete'));
+      }
+    },
     endTurn: (id, turn, reason) => endSilentStopTurn(id, turn, reason),
     usageTrackers: () => deps.usage ?? null,
     log,
@@ -774,15 +778,31 @@ export function createTurnExecutor(deps) {
       }
       if (event.turnScope === 'background') noteBackgroundActivity(session, event);
       if (event.type === 'compact_boundary') wireNotes.reset(sessionId);
-      noteTurnDiffEvent(sessionId, event, session.remoteHostId !== null);
+      const runAfterChangeSetReady = fn => {
+        if (!turn.changeSetReady) { void fn(); return; }
+        const prev = turn.changeSetReady;
+        const next = prev.then(() => {
+          if (turns.get(sessionId) === turn && bindings.get(sessionId)?.session === session) return fn();
+        }).finally(() => {
+          if (turn.changeSetReady === next) turn.changeSetReady = null;
+        });
+        turn.changeSetReady = next;
+      };
+      runAfterChangeSetReady(() => noteTurnDiffEvent(sessionId, event, session.remoteHostId !== null));
       if (event.type === 'turn_diff') return;
       if (turn.changeRecordStarted && event.type === 'done' && !isTurnContinuationBoundaryEvent(event)) {
         const rawTurn = event.data?.raw;
-        if (event.data?.silentStop === true) { if (!silentStop?.isScheduled(event)) void finalizeTurnChangeSet(sessionId, null, 'complete'); }
-        else void finalizeTurnChangeSet(sessionId, typeof rawTurn?.id === 'string' ? rawTurn.id : null,
-          rawTurn && rawTurn.status !== 'completed' ? 'partial' : 'complete');
+        if (event.data?.silentStop === true) {
+          if (!silentStop?.isScheduled(event)) runAfterChangeSetReady(() => void finalizeTurnChangeSet(sessionId, null, 'complete'));
+        } else {
+          const providerTurnId = typeof rawTurn?.id === 'string' ? rawTurn.id : null;
+          const terminalState = rawTurn && rawTurn.status !== 'completed' ? 'partial' : 'complete';
+          runAfterChangeSetReady(() => void finalizeTurnChangeSet(sessionId, providerTurnId, terminalState));
+        }
       }
-      if (turn.changeRecordStarted && isTerminalTurnErrorEvent(event)) void finalizeTurnChangeSet(sessionId, null, 'partial');
+      if (turn.changeRecordStarted && isTerminalTurnErrorEvent(event)) {
+        runAfterChangeSetReady(() => void finalizeTurnChangeSet(sessionId, null, 'partial'));
+      }
       deps.memoryReceipts?.observeEvent(session, event, history);
       const stream = history.event(session, event);
       const steps = autoResumeStepDeps();
@@ -1029,6 +1049,9 @@ export function createTurnExecutor(deps) {
   }
 
   function adoptProviderInitiatedTurn(sessionId, previousTurn, session, history, revision) {
+    const changeSetAnchorClientId = previousTurn.changeRecordStarted
+      ? (previousTurn.changeSetAnchorClientId ?? previousTurn.clientId)
+      : undefined;
     const adopted = {
       session,
       generation: previousTurn.generation,
@@ -1041,9 +1064,20 @@ export function createTurnExecutor(deps) {
       sendOpts: previousTurn.sendOpts,
       providerInitiatedTurnRevision: revision,
       providerInitiated: true,
+      ...(changeSetAnchorClientId ? { changeRecordStarted: true, changeSetAnchorClientId } : {}),
     };
     turns.set(sessionId, adopted);
     history.noteTurnStarted(sessionId);
+    if (changeSetAnchorClientId) {
+      const init = beginTurnChangeSetAtDispatch(session, changeSetAnchorClientId).catch(error => {
+        log.warn('provider-initiated turn change-set init failed', { sessionId, error: errorText(error) });
+      });
+      const tracked = init.finally(() => {
+        if (adopted.changeSetReady === tracked) adopted.changeSetReady = null;
+      });
+      adopted.changeSetReady = tracked;
+      session.holdEventStream?.(init.then(() => []));
+    }
     deps.onProviderInitiatedTurn?.(sessionId, adopted.generation);
     if (deps.markStarted) {
       adopted.markStartedPromise = Promise.resolve(previousTurn.settlement).then(async () => {
@@ -1533,6 +1567,7 @@ export function createTurnExecutor(deps) {
       if (live) {
         await beginTurnChangeSetAtDispatch(live, item.clientId);
         turn.changeRecordStarted = true;
+        turn.changeSetAnchorClientId = item.clientId;
       }
       turn.check();
       await startGitBaseline(id, signal, prepareSnapshot);

@@ -1575,6 +1575,102 @@ describe('durable Subagent runs', () => {
     ]);
   });
 
+  it('does not double-apply recovered Codex usage deltas when transcript persistence fails and retries', async () => {
+    insertMessage('codex-retry-spawn-msg', 'tool_use', '{}', 'codex-retry-spawn', 900);
+    const spawned = await persistSubagentTaskUpdate(
+      'session-1',
+      observed(
+        {
+          provider: 'codex',
+          taskId: 'codex-retry-spawn',
+          parentToolUseId: 'codex-retry-spawn',
+          status: 'running',
+          title: 'retry-tester',
+          updatedAt: '1970-01-01T00:00:01.000Z',
+        },
+        { providerRunIds: ['codex-retry-child'] },
+      ),
+      'codex',
+    );
+    await persistSubagentTaskUpdate(
+      'session-1',
+      observed(
+        {
+          provider: 'codex',
+          taskId: 'codex-retry-spawn',
+          parentToolUseId: 'codex-retry-spawn',
+          status: 'completed',
+          usage: { toolUses: 7, totalTokens: 1_000, durationMs: 12_000 },
+          updatedAt: '1970-01-01T00:00:02.000Z',
+        },
+        { kind: 'terminal' },
+      ),
+      'codex',
+    );
+
+    const payload = {
+      provider: 'codex',
+      taskId: 'codex-retry-child',
+      status: 'running',
+      usage: { toolUses: 1, totalTokens: 500, durationMs: 2_000 },
+      subagentUsageDelta: { toolUses: 1, totalTokens: 500, durationMs: 2_000 },
+      subagentObservation: {
+        kind: 'progress',
+        logicalSubagentId: 'codex-retry-child',
+        identityAliases: ['codex-retry-child'],
+      },
+      subagentTranscript: [
+        {
+          id: 'codex-retry-child/msg-2/end',
+          childId: 'codex-retry-child',
+          role: 'subagent',
+          content: 'Retried transcript write',
+          occurredAt: 3_000,
+        },
+      ],
+      subagentTranscriptChildren: ['codex-retry-child'],
+      updatedAt: '1970-01-01T00:00:03.000Z',
+    };
+
+    const originalExec = client.exec.bind(client);
+    let failTranscriptOnce = true;
+    client.exec = async (sql, params) => {
+      if (failTranscriptOnce && sql.includes('subagent_transcript_entries')) {
+        failTranscriptOnce = false;
+        throw new Error('SQLITE_BUSY: transcript write failed');
+      }
+      return originalExec(sql, params);
+    };
+
+    try {
+      await expect(persistSubagentTaskUpdate('session-1', payload, 'codex')).rejects.toThrow(
+        'SQLITE_BUSY: transcript write failed',
+      );
+      expect(await getSubagentRunDetail('session-1', 'codex', spawned!.runId)).toMatchObject({
+        usage: { toolUses: 7, totalTokens: 1_000, durationMs: 12_000 },
+      });
+
+      await persistSubagentTaskUpdate('session-1', payload, 'codex');
+      await persistSubagentTaskUpdate('session-1', payload, 'codex');
+    } finally {
+      client.exec = originalExec;
+    }
+
+    expect(await getSubagentRunDetail('session-1', 'codex', spawned!.runId)).toMatchObject({
+      status: 'running',
+      usage: { toolUses: 8, totalTokens: 1_500, durationMs: 14_000 },
+    });
+    const transcript = await createSubagentReadService({
+      getUserDataDir: () => '',
+      activeOwnerScopeKey: () => 'owner',
+    }).transcript({
+      sessionId: 'session-1',
+      provider: 'codex',
+      runIdOrAlias: spawned!.runId,
+    });
+    expect(transcript.entries.map((entry) => entry.content)).toEqual(['Retried transcript write']);
+  });
+
   function insertMessage(
     id: string,
     role: 'tool_use' | 'tool_result',
