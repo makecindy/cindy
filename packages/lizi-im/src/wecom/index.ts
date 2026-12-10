@@ -19,6 +19,7 @@ import {
 
 import { classifyInboundAttachment } from "../inboundKind.js";
 import { BaseIM } from "../BaseIM.js";
+import { sendTextChunks } from "../sendTextChunks.js";
 import type {
   ImFinalOutput,
   OutboundTurnToken,
@@ -583,16 +584,21 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     this.outboundTurns.delete(token);
   }
 
-  async sendText(userId: string, text: string): Promise<{ messageId: string }> {
+  async sendText(
+    userId: string,
+    text: string,
+    opts?: NonNullable<Parameters<RichChannelIM["sendText"]>[2]> & { assertCurrent?: () => void },
+  ): Promise<{ messageId: string }> {
     const chunks = chunkWecomMarkdown(escapeWecomMarkdown(text));
-    return this.sendChunks(userId, chunks);
+    return this.sendChunks(userId, chunks, "newest", opts?.assertCurrent);
   }
 
   async sendMarkdownText(
     userId: string,
     markdown: string,
+    opts?: Parameters<WecomIM["sendText"]>[2],
   ): Promise<{ messageId: string }> {
-    return this.sendChunks(userId, chunkWecomMarkdown(markdown));
+    return this.sendChunks(userId, chunkWecomMarkdown(markdown), "newest", opts?.assertCurrent);
   }
 
   routesOwnerDmCard(userId: string): boolean {
@@ -702,7 +708,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
   async startStreamingText(
     userId: string,
     initial?: string,
-    opts?: { threadTs?: string; turn?: OutboundTurnToken },
+    opts?: { threadTs?: string; turn?: OutboundTurnToken; activeOnly?: boolean },
   ): Promise<StreamingTextHandle> {
     const client = this.requireConnectedClient();
     const generation = this.generation;
@@ -713,7 +719,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
           (activeTurn) => activeTurn.userId === userId,
         );
     if (turn && claimFrame) turn.claimed = true;
-    const frame = claimFrame ? this.claimOldestFrame(userId) : null;
+    const frame = claimFrame && !opts?.activeOnly ? this.claimOldestFrame(userId) : null;
     const streamId = randomUUID();
     const initialText = initial?.trim()
       ? stripXdtForStreaming(initial.trim())
@@ -835,6 +841,8 @@ export class WecomIM extends BaseIM implements RichChannelIM {
         this.clearStreamTimers(state);
         this.activeStreams.delete(streamId);
         await state.inFlight.catch(() => undefined);
+        const deliveryCurrent = opts?.activeOnly ? () => this.isCurrent(client, generation) : undefined;
+        if (deliveryCurrent && !deliveryCurrent()) return;
         await this.deliverTerminalPayload(
           {
             userId,
@@ -850,6 +858,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
             startedAt: state.startedAt,
             passiveStarted: state.passiveStarted,
           },
+          deliveryCurrent,
         );
       },
       close: () => {
@@ -887,17 +896,22 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     userId: string,
     absPath: string,
     displayName?: string,
-    opts?: { threadTs?: string; usePendingFrame?: boolean },
+    opts?: { threadTs?: string; usePendingFrame?: boolean; deliveryCurrent?: () => boolean },
   ): Promise<SendFileResult> {
     let uploaded = false;
     try {
       const client = this.requireConnectedClient();
+      const generation = this.generation;
+      const deliveryCurrent = () =>
+        this.isCurrent(client, generation) && client.isConnected && (opts?.deliveryCurrent?.() ?? true);
       const local = await readWecomOutboundFile(absPath, displayName);
+      if (!deliveryCurrent()) return { ok: false, reason: "SEND_FAIL" };
       const result = await client.uploadMedia(local.buffer, {
         type: local.mediaType,
         filename: local.filename,
       });
       uploaded = true;
+      if (!deliveryCurrent()) return { ok: false, reason: "SEND_FAIL" };
       const lane = decodeWecomLane(userId);
       const frame =
         opts?.usePendingFrame === false ? null : this.claimNewestFrame(userId);
@@ -912,6 +926,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
           );
         }
       }
+      if (frame && !deliveryCurrent()) return { ok: false, reason: "SEND_FAIL" };
       await client.sendMediaMessage(
         lane.targetId,
         local.mediaType,
@@ -984,6 +999,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
   private async deliverTerminalPayload(
     output: ImFinalOutput,
     response: PendingResponse | null,
+    deliveryCurrent?: () => boolean,
   ): Promise<void> {
     const fileLinks = collectXdtFileLinks(output.text);
     const imageUrls = collectXdtImageUrls(output.text);
@@ -1061,14 +1077,16 @@ export class WecomIM extends BaseIM implements RichChannelIM {
           ? tt("imBot.text.transport.wecom.attachmentsBelow", "📎 附件如下")
           : ""),
     );
-    await this.sendFinalChunks(output.userId, chunks, response);
+    if (deliveryCurrent && !deliveryCurrent()) return;
+    await this.sendFinalChunks(output.userId, chunks, response, deliveryCurrent);
     let failedAttachmentCount = 0;
     for (const attachment of attachments.slice(0, MAX_TERMINAL_ATTACHMENTS)) {
+      if (deliveryCurrent && !deliveryCurrent()) return;
       const result = await this.sendFile(
         output.userId,
         attachment.absPath,
         attachment.displayName,
-        { usePendingFrame: false },
+        { usePendingFrame: false, deliveryCurrent },
       );
       if (!result.ok) {
         failedAttachmentCount += 1;
@@ -1077,7 +1095,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
         });
       }
     }
-    if (failedAttachmentCount > 0) {
+    if (failedAttachmentCount > 0 && (!deliveryCurrent || deliveryCurrent())) {
       try {
         await this.sendChunks(
           output.userId,
@@ -1918,8 +1936,14 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     userId: string,
     chunks: string[],
     framePreference: "newest" | "oldest" | "none" = "newest",
+    assertCurrent?: () => void,
   ): Promise<{ messageId: string }> {
     const client = this.requireConnectedClient();
+    const generation = this.generation;
+    const assertDelivery = () => {
+      assertCurrent?.();
+      if (!client.isConnected || !this.isCurrent(client, generation)) throw new Error("WECOM_NOT_CONNECTED");
+    };
     const lane = decodeWecomLane(userId);
     const firstId = randomUUID();
     const frame =
@@ -1929,24 +1953,25 @@ export class WecomIM extends BaseIM implements RichChannelIM {
           ? this.claimOldestFrame(userId)
           : this.claimNewestFrame(userId);
 
-    let start = 0;
-    if (frame && chunks.length > 0) {
-      try {
-        await client.replyStream(frame, firstId, chunks[0]!, true);
-        start = 1;
-      } catch (error) {
-        this.log.warn(
-          "passive text reply failed; using active send",
-          safeError(error),
-        );
+    await sendTextChunks(chunks, async (chunk, index) => {
+      if (index === 0 && frame) {
+        assertDelivery();
+        try {
+          await client.replyStream(frame, firstId, chunk, true);
+          return;
+        } catch (error) {
+          this.log.warn(
+            "passive text reply failed; using active send",
+            safeError(error),
+          );
+        }
       }
-    }
-    for (let index = start; index < chunks.length; index += 1) {
+      assertDelivery();
       await client.sendMessage(lane.targetId, {
         msgtype: "markdown",
-        markdown: { content: chunks[index]! },
+        markdown: { content: chunk },
       });
-    }
+    });
     return { messageId: firstId };
   }
 
@@ -1954,6 +1979,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     userId: string,
     chunks: string[],
     response: PendingResponse | null,
+    deliveryCurrent?: () => boolean,
   ): Promise<{ messageId: string }> {
     const client = this.requireConnectedClient();
     const lane = decodeWecomLane(userId);
@@ -1982,6 +2008,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     }
 
     for (let index = start; index < chunks.length; index += 1) {
+      if (deliveryCurrent && !deliveryCurrent()) break;
       await client.sendMessage(lane.targetId, {
         msgtype: "markdown",
         markdown: { content: chunks[index]! },

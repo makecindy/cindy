@@ -66,6 +66,8 @@ vi.mock('../worktree/gitExec', async (original) => {
 });
 
 import { checkpointWorktreeForReuse, recycleManagedWorktree, requestWorktreeRecycle } from '../worktree/managedRecycle';
+import { restoreRecordedWorktreeWith } from '../worktree/restoreRecoveryCore';
+import * as recoveryArchive from '../worktree/recoveryArchive';
 import { restoreRecordedWorktree } from '../worktree/restoreRecovery';
 import { newRecycleRecord, readRecycleRecord, writeRecycleRecord } from '../worktree/recycleJournal';
 import { auditRegisteredWorktrees, releaseObsoleteRecoverySnapshots } from '../worktree/recycleMaintenance';
@@ -702,6 +704,39 @@ process.stdin.on('end', () => process.exit(0));
     await expect(restoreRecordedWorktree(meta.sessionId, meta.path)).rejects.toThrow();
     await expect(fs.stat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
     expect((await readRecycleRecord(meta.path))?.phase).toBe('removed');
+  }, 30_000);
+
+  it('retains the snapshot when write permission expires after registration and finishes on retry', async () => {
+    const meta = await createFixture('hold-before-completion');
+    expect(await recycleManagedWorktree(meta, { canRemove: async () => true })).toBe(true);
+    const snapshot = (await readRecycleRecord(meta.path))!.snapshot!;
+    const result = await restoreRecordedWorktreeWith(meta.sessionId, meta.path, {
+      ...recoveryArchive,
+      withRuntimeGuard: task => task(() => !state.registry.has(meta.sessionId)),
+    });
+    expect(result).toBe(false);
+    expect((await readRecycleRecord(meta.path))?.phase).toBe('restoring');
+    expect(await git(repo, 'rev-parse', snapshot.ref)).toBe(snapshot.commit);
+    expect(await restoreRecordedWorktree(meta.sessionId, meta.path)).toBe(true);
+    expect(await fs.readFile(path.join(meta.path, 'draft.txt'), 'utf8')).toBe('hold-before-completion contents\n');
+    expect(await git(repo, 'for-each-ref', snapshot.ref)).toBe('');
+  }, 30_000);
+
+  it('preserves later edits and the snapshot when the original directory identity still matches', async () => {
+    const meta = await createFixture('same-directory');
+    const record = await newRecycleRecord(meta);
+    record.directoryIdentity = formatDirectoryIdentity(await fs.lstat(meta.path, { bigint: true }));
+    record.snapshot = await captureWorktreeContent(meta.path, `refs/cindy/worktree-recovery/${record.id}/original`, { includeUntracked: true });
+    record.phase = 'snapshotted';
+    await writeRecycleRecord(record);
+    const draft = path.join(meta.path, 'draft.txt');
+    await fs.writeFile(draft, 'later edits');
+    expect(await restoreRecordedWorktree(meta.sessionId, meta.path)).toBe(false);
+    expect(await fs.readFile(draft, 'utf8')).toBe('later edits');
+    expect((await readRecycleRecord(meta.path))?.phase).toBe('snapshotted');
+    expect(await git(repo, 'rev-parse', record.snapshot.ref)).toBe(record.snapshot.commit);
+    await fs.writeFile(draft, 'same-directory contents\n');
+    expect(await restoreRecordedWorktree(meta.sessionId, meta.path)).toBe(true);
   }, 30_000);
 
   it.each(['same', 'inode', 'birthtime', 'content'] as const)('recovers a present checkout with a rounded legacy identity: %s', async (change) => {

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHostProfile } from '../ipc-bindings/profile.ts';
 import { createHostAssemblyContext } from '../assembly/context.ts';
 
 let blockedProfileDir;
@@ -27,6 +28,27 @@ export function testAssemblyContext(sources = {}) {
       getStatus() { throw new Error('No Goal runtime configured for this test'); },
       set() { throw new Error('No Goal runtime configured for this test'); },
     },
+    waitForSessionError: () => { throw new Error('No session error store configured for this test'); },
+    localDbAdmission: {
+      readOwnerStamp: () => ({ dataOwnerId: null, ownerGeneration: 0 }),
+      isOwnerBoundaryPending: () => false,
+      profileHoldGeneration: () => 0,
+      assertWritable: () => { throw new Error('testAssemblyContext: localDbAdmission not configured'); },
+    },
+    companionProfile: {
+      readOwnerStamp: () => ({ dataOwnerId: null, ownerGeneration: 0 }),
+      isOwnerBoundaryPending: () => false,
+      profileHoldGeneration: () => 0,
+      assertWritable() { throw new Error('No companion write admission configured for this test'); },
+      async readEffectiveBotModelChain() { return []; },
+      async closeSession() {},
+      onChanged() {},
+      log: { warn() {} },
+    },
+    sessionReads: {
+      startupResumeSummary: async () => { throw new Error('No startup resume configured for this test'); },
+      resolveContextWindow: () => null,
+    },
     github: {
       owner: () => ({ dataOwnerId: null, ownerGeneration: 0 }),
       isBoundaryPending: () => false,
@@ -39,6 +61,16 @@ export function testAssemblyContext(sources = {}) {
       onHold() {},
       onOwnerStop() {},
     },
+    get profile() { return createHostProfile({
+      account: () => null,
+      readOwnerStamp: () => ({ dataOwnerId: null, ownerGeneration: 0 }),
+      profileHoldGeneration: () => 0,
+      isOwnerBoundaryPending: () => false,
+      assertWritable() { throw new Error('No profile write admission configured'); },
+      fetch() { throw new Error('No profile network fixture configured'); },
+      applyProfile() { throw new Error('No profile account configured'); },
+      invalidateAccount() {},
+    }); },
     ...sources,
     profileDir: sources.profileDir ?? unwritableProfileDir(),
   });

@@ -17,12 +17,16 @@ import {
   scheduleIdleWorktreeAutoCleanupAfterPolicyChange,
   setWorktreeAutoCleanupPolicy,
 } from './idleWorktreeCleanup';
+import { openMultiboxUi } from './multibox';
 import {
   WORKTREE_AUTO_CLEANUP_DAYS_OPTIONS,
   WORKTREE_DIRECT_CLEANUP_MAX_PATHS,
 } from '../../shared/worktreeWorkspaceClutter';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke } from '../device-link/invoke-context';
+import { registerDeviceLinkInvokeHandler } from '../device-link/invoke-registry';
+import { isHostClientMode } from '../host-client-mode';
+import { readMobileWorktreeBranches } from '../device-link/mobileWorktreeBranches';
 import { isDesktopPlatform } from '../device-link/controllerPlatform';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current';
 
@@ -131,6 +135,30 @@ export function registerWorktreeIpc(
     return readWorkspaceClutterSummary(baseRepo);
   });
 
+  ipcMain.handle('worktree:open-multibox-ui', (event, input: unknown) => {
+    if (isDeviceLinkInvoke()) {
+      throwIpcError('PERMISSION_DENIED', 'worktree:open-multibox-ui is local only');
+    }
+    assertTrustedAppRendererEvent(event);
+    const body = requireObject(input);
+    const baseRepo = requireString(body.baseRepo, 'baseRepo');
+    if (!path.isAbsolute(baseRepo) || baseRepo.length > 32768 || baseRepo.includes('\0')) {
+      throwIpcError('INVALID_PARAMS', 'Invalid repository path');
+    }
+    return openMultiboxUi(baseRepo);
+  });
+
+  const readRunningSessionPaths = async (): Promise<readonly string[] | null> => {
+    try {
+      const activities = await listActivity();
+      return activities
+        .filter((activity) => activity.running && !activity.remoteHostId && Boolean(activity.workDir))
+        .map((activity) => activity.workDir as string);
+    } catch {
+      return null;
+    }
+  };
+
   ipcMain.handle('worktree:cleanup-candidates', (event, input: unknown) => {
     if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'worktree:cleanup-candidates is local only');
     assertTrustedAppRendererEvent(event);
@@ -139,7 +167,7 @@ export function registerWorktreeIpc(
     if (!path.isAbsolute(baseRepo) || baseRepo.length > 32768 || baseRepo.includes('\0')) {
       throwIpcError('INVALID_PARAMS', 'Invalid repository path');
     }
-    return listWorktreeCleanupCandidates(baseRepo);
+    return listWorktreeCleanupCandidates(baseRepo, { readRunningSessionPaths });
   });
 
   ipcMain.handle('worktree:cleanup-idle', (event, input: unknown) => {
@@ -162,8 +190,12 @@ export function registerWorktreeIpc(
       paths.push(p);
     }
     const allowUnpushed = body.allowUnpushed === true;
+    const force = body.force === true;
     const deleteMergedBranches = body.deleteMergedBranches !== false;
-    return cleanupIdleWorktrees({ baseRepo, paths, allowUnpushed, deleteMergedBranches });
+    return cleanupIdleWorktrees(
+      { baseRepo, paths, allowUnpushed, force, deleteMergedBranches },
+      { readRunningSessionPaths },
+    );
   });
 
   ipcMain.handle('worktree:get-auto-cleanup-policy', (event) => {
@@ -306,7 +338,8 @@ export function registerWorktreeIpc(
   ipcMain.handle('worktree:list-branches', async (_e, req: ListBranchesReq) => {
     const branches = await WorktreeManager.listBranches(req.baseRepo);
     const remoteDefaultBranch = await readOriginDefaultBranch(req.baseRepo).catch(() => undefined);
-    return { ...branches, remoteDefaultBranch };
+    const remote = await readMobileWorktreeBranches(req.baseRepo);
+    return { ...branches, remoteDefaultBranch, ...remote };
   });
 
   ipcMain.handle('worktree:removal-preview', (_e, sessionId: unknown) => {
@@ -319,12 +352,18 @@ export function registerWorktreeIpc(
     return getWorktreeRestoreStatus(sessionId);
   });
 
-  ipcMain.handle('worktree:restore-for-session', (_e, sessionId: unknown) => {
+  const restoreChannel = 'worktree:restore-for-session';
+  const restore = (sessionId: unknown) => {
     if (typeof sessionId !== 'string' || !sessionId) {
       return { ok: false, message: 'invalid sessionId' };
     }
     return restoreWorktreeForSession(sessionId);
-  });
+  };
+  if (isHostClientMode()) {
+    registerDeviceLinkInvokeHandler(restoreChannel, restore);
+  } else {
+    ipcMain.handle(restoreChannel, (_e, sessionId) => restore(sessionId));
+  }
 
   ipcMain.handle(WORKTREE_PROVISIONING_CHANNELS.LIST, async (event) => {
     if (isDeviceLinkInvoke()) {

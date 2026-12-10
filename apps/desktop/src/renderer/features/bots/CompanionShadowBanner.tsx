@@ -93,7 +93,14 @@ export function CompanionShadowBanner({ botId, name }: { botId: string; name: st
           {t('bots.cloud.openOnHome', { device })}
         </Button>
       ) : null}
-      <Button variant="primary" size="md" type="button" loading={busy} disabled={busy} onClick={() => void takeOver()}>
+      {actor?.needsModelSetup ? (
+        <Button variant="primary" size="md" type="button" disabled={busy}
+          onClick={() => navigate('/settings?tab=model-groups&section=buddies')}>
+          {t('bots.model.openSettings')}
+        </Button>
+      ) : null}
+      <Button variant={actor?.needsModelSetup ? 'secondary' : 'primary'} size="md" type="button"
+        loading={busy} disabled={busy} onClick={() => void takeOver()}>
         {t('bots.cloud.continueHere')}
       </Button>
     </section>

@@ -13,11 +13,13 @@ import {
   resolveProjectDirectories,
   type ProjectDirectory,
 } from "@cindy/maker-shared/project-alias-sync";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Alert, Keyboard, Pressable, StyleSheet, View } from "react-native";
 import { Archive, ArchiveRestore, ChevronDown, FolderMinus, Pencil, Check } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import * as Clipboard from "expo-clipboard";
+import Svg, { Circle, Defs, LinearGradient, Stop } from "react-native-svg";
+import { projectIconGradientStops } from "@/theme/tokens";
 import {
   HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED,
   PROJECT_ALIASES_GET_CHANNEL,
@@ -25,7 +27,9 @@ import {
   isProjectImageDraft,
   PROJECT_EMOJIS,
   hostProjectSymbols,
-  PROJECT_ICON_COLORS,
+  PROJECT_ICON_SOFT_COLORS,
+  hostProjectIconColors,
+  isProjectIconGradient,
   parseProjectSymbol,
   parseProjectLetters,
   projectLettersValue,
@@ -75,6 +79,20 @@ import {
 import { useProjectArchiveAction } from "./useProjectArchiveAction";
 import { removeRemoteRecentWorkdir } from "./remoteRecentWorkdirs";
 
+function ProjectColorSwatch({ color, colors, themeMode }: { color: ProjectIconColor; colors: ReturnType<typeof useTheme>['colors']; themeMode: 'light' | 'dark' }) {
+  const id = `project-swatch-${useId().replace(/:/g, '')}`;
+  if (isProjectIconGradient(color)) {
+    const stops = projectIconGradientStops[themeMode][color];
+    return <Svg width={20} height={20} viewBox="0 0 20 20">
+      <Defs><LinearGradient id={id} x1="0%" y1="0%" x2="100%" y2="100%">
+        {stops.map((stop, index) => <Stop key={index} offset={`${Math.round(index / (stops.length - 1) * 100)}%`} stopColor={stop} />)}
+      </LinearGradient></Defs>
+      <Circle cx={10} cy={10} r={10} fill={`url(#${id})`} />
+    </Svg>;
+  }
+  return <View style={[styles.colorSwatch, { borderWidth: 1, borderColor: colors.border, backgroundColor: color === 'default' ? colors.textPrimary : projectIconColor(colors, color) }]} />;
+}
+
 export function ProjectSettingsSheet({
   deviceId,
   deviceName,
@@ -100,9 +118,9 @@ export function ProjectSettingsSheet({
 }) {
   const { t } = useTranslation();
   const label = (key: string) => t(`settings.projectInfo.${key}`);
-  const { colors } = useTheme();
+  const { colors, mode: themeMode } = useTheme();
   const colorLabel = (color: ProjectIconColor) =>
-    color === "default" ? label("colors.default") : t(`taskTags.${color}`);
+    color === "default" ? label("colors.default") : PROJECT_ICON_SOFT_COLORS.some((item) => item === color) || isProjectIconGradient(color) ? label(`colors.${color}`) : t(`taskTags.${color}`);
   const chooseColor = (color: ProjectIconColor) => {
     setPickerColor(color);
     setColorOpen(false);
@@ -276,7 +294,7 @@ export function ProjectSettingsSheet({
   const letterValue = (text: string, color = pickerColor) =>
     projectLettersValue(
       text,
-      (snapshot?.settingsVersion ?? 0) >= 5 ? color : "default",
+      (snapshot?.settingsVersion ?? 0) >= 5 && !isProjectIconGradient(color) ? color : "default",
     );
   const [colorOpen, setColorOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -1027,6 +1045,7 @@ export function ProjectSettingsSheet({
                         Keyboard.dismiss();
                         setMode(item);
                         if (item === "letters") {
+                          if (isProjectIconGradient(pickerColor)) setPickerColor("default");
                           const next =
                             letters ||
                             defaultProjectLetters(name.trim() || defaultName);
@@ -1061,19 +1080,7 @@ export function ProjectSettingsSheet({
                       {t("taskTags.color")}
                     </Text>
                     <View style={[styles.colorValue, styles.grow]}>
-                      <View
-                        style={[
-                          styles.colorSwatch,
-                          {
-                            borderWidth: 1,
-                            borderColor: colors.border,
-                            backgroundColor:
-                              pickerColor === "default"
-                                ? colors.textPrimary
-                                : projectIconColor(colors, pickerColor),
-                          },
-                        ]}
-                      />
+                      <ProjectColorSwatch color={pickerColor} colors={colors} themeMode={themeMode} />
                       <Text style={[styles.path, textColor, { flexShrink: 1 }]}>
                         {colorLabel(pickerColor)}
                       </Text>
@@ -1142,13 +1149,16 @@ export function ProjectSettingsSheet({
                           />
                         )}
                       </Pressable>
-                      <View
-                        style={styles.grid}
-                        accessibilityLabel={t("taskTags.color")}
-                      >
-                        {PROJECT_ICON_COLORS.filter(
-                          (color) => color !== "default",
-                        ).map((color) => (
+                      {(['soft', 'vivid', 'gradient'] as const).map((group) => {
+                        const available = hostProjectIconColors(snapshot?.settingsVersion, mode === 'letters');
+                        const groupColors = available.filter((color) => group === 'soft'
+                          ? PROJECT_ICON_SOFT_COLORS.some((item) => item === color)
+                          : group === 'gradient' ? isProjectIconGradient(color)
+                            : color !== 'default' && !PROJECT_ICON_SOFT_COLORS.some((item) => item === color) && !isProjectIconGradient(color));
+                        return groupColors.length ? <View key={group}>
+                          <Text style={[styles.note, noteColor]}>{label(`colors.${group}`)}</Text>
+                          <View style={styles.grid} accessibilityLabel={label(`colors.${group}`)}>
+                        {groupColors.map((color) => (
                           <View key={color} style={styles.colorCell}>
                             <Pressable
                               accessibilityRole="button"
@@ -1174,26 +1184,14 @@ export function ProjectSettingsSheet({
                                   },
                                 ]}
                               >
-                                {
-                                  <View
-                                    style={[
-                                      styles.colorSwatch,
-                                      {
-                                        borderWidth: 1,
-                                        borderColor: colors.border,
-                                        backgroundColor: projectIconColor(
-                                          colors,
-                                          color,
-                                        ),
-                                      },
-                                    ]}
-                                  />
-                                }
+                                <ProjectColorSwatch color={color} colors={colors} themeMode={themeMode} />
                               </View>
                             </Pressable>
                           </View>
                         ))}
-                      </View>
+                          </View>
+                        </View> : null;
+                      })}
                     </View>
                   )}
                 </View>

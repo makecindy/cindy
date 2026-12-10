@@ -24,7 +24,7 @@ import {
   savepointRefForSession,
   SAVEPOINT_REF_NAMESPACE,
 } from '../git-snapshot/savepointRefs';
-import { SnapshotGitIsolationError } from '../git-snapshot/isolatedGitExec';
+import { isolatedGitExec, SnapshotGitIsolationError } from '../git-snapshot/isolatedGitExec';
 import { parseSnapshotCommit } from '../git-snapshot/snapshotTrailers';
 import { gitExec } from '../worktree/gitExec';
 import * as gitExecModule from '../worktree/gitExec';
@@ -1027,7 +1027,38 @@ describe('savepointRefs', () => {
   }, REAL_GIT_TEST_TIMEOUT_MS);
 });
 
+describe('isolatedGitExec', () => {
+  it('uses the built-in diff despite external diff and textconv helpers', async () => {
+    await writeRepoFile('.gitattributes', 'seed.txt diff=converted\n');
+    await commitSeed();
+    await writeRepoFile('seed.txt', 'edited\n');
+    await gitExec(['config', 'diff.converted.textconv', 'echo textconv-ran'], repoPath);
+
+    const args = ['diff', '--', 'seed.txt'];
+    const opts = { extraEnv: { GIT_EXTERNAL_DIFF: 'echo external-diff-ran' } };
+    expect((await gitExec(args, repoPath, opts)).stdout).toContain('external-diff-ran');
+    expect(await gitStdout(['diff', '--no-ext-diff', '--', 'seed.txt'])).toContain('textconv-ran');
+
+    const { stdout } = await isolatedGitExec(args, repoPath, opts);
+    expect(stdout).toContain('-seed\n+edited\n');
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+});
+
 describe('writeWorktreeTreeForPaths', () => {
+  it('captures an untracked root file named diff without changing the worktree or index', async () => {
+    await commitSeed();
+    await writeRepoFile('diff', 'rewind preview\n');
+    const before = await captureUserVisibleState();
+    expect(before.status).toContain('?? diff');
+
+    const tree = await writeWorktreeTreeForPaths(repoPath, ['diff']);
+
+    expect(await gitStdout(['show', `${tree}:diff`])).toBe('rewind preview\n');
+    expect(await gitStdout(['show', `${tree}:seed.txt`])).toBe('seed\n');
+    expect(await fs.readFile(path.join(repoPath, 'diff'), 'utf8')).toBe('rewind preview\n');
+    expect(await captureUserVisibleState()).toEqual(before);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
   it('writes current worktree state and tolerates paths deleted and absent from HEAD', async () => {
     await writeRepoFile('a.txt', 'base\n');
     await writeRepoFile('del.txt', 'delete me\n');

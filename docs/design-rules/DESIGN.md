@@ -8,13 +8,24 @@
 - **文本阶梯与层级**：严格遵循 `primary > description > secondary > tertiary > placeholder` 五档中性字色，禁用 `tertiary` 作 placeholder，禁靠 `opacity` 凑灰阶；叠放用 `z-<layer>` token（禁裸 `z-50`/`z-[999]`）。
 - **时间与数字用界面字体**：时间、日期、用时、计数、进度、百分比、大小、金额、版本号和改动行数沿用所在角色的字号、字重与字色；原位更新或纵向对齐时加 `tabular-nums`（手机用 `fontVariant: ['tabular-nums']`）。等宽字体只给代码类内容：代码与 diff、命令与工具输出、路径、网址与主机、标识符（ID、哈希、分支名、PR／Issue 编号等）、验证码与配对码、快捷键、原始日志；其中的数字随所在内容。桌面 `typographyDiscipline.test.ts` 的 `mono-numeral` 禁止同一 class 字符串同时使用 `font-mono` 和 `tabular-nums`。
 - **单一动效焦点与视觉克制**：同屏尽量只保留一个主动态焦点，避免多个 spinner/光环同时争抢注意力；状态与进度优先用结构化视觉（分段条、进度环、节奏条、大纲）表达而非长段解释文案，图标 + tooltip 能说清就不堆冗余文字标签；刷新态静默更新、保留旧内容不闪白。
-- **渐变与环状动效例外**：默认使用扁平语义 Token；经批准的品牌/连接态多段渐变例外须将全套调色板色标集中定义在对应主题 token（如 `apps/mobile/src/theme/tokens.ts` 的 `resolveHomeAvatarRingPalette`），每个组件实例用 `useId()` 隔离 SVG `<Defs>` ID，对 `rotation={-90}` 等旋转 SVG 做渐变坐标补偿，并遵守 `useReducedMotion()`。当前显式例外：`apps/mobile/src/components/HomeConnectionAvatar.tsx` 头像连接环。
+- **渐变与环状动效例外**：默认使用扁平语义 Token；经批准的品牌/连接态多段渐变例外须将全套调色板色标集中定义在对应主题 token（如 `apps/mobile/src/theme/tokens.ts` 的 `resolveHomeAvatarRingPalette`），每个组件实例用 `useId()` 隔离 SVG `<Defs>` ID，对 `rotation={-90}` 等旋转 SVG 做渐变坐标补偿，并遵守 `useReducedMotion()`。当前显式例外：`apps/mobile/src/components/HomeConnectionAvatar.tsx` 头像连接环；Desktop/Mobile 项目内置图标的 10 组渐变及颜色选择器内的 135° 渐变色样，色标分别定义在 `packages/design-tokens` 和 `apps/mobile/src/theme/tokens.ts`，每个图标与 SVG 色样实例独立生成渐变 ID。
 - **英文与界面文案**：不用 `Please`、`successfully`、直引号或无宾语 `Confirm`/`OK`/`Submit`；严禁使用「主人」「主仆」「仆人」「之主」「ご主人」「主様」「주인」等主仆称谓，面向人直呼姓名或使用中性词（用户／本人／所属成员／绑定用户／拥有者）（由 `check:i18n-glossary` 与 `check:brand-terminology` 校验）；全部文案走 `useTranslation()` `t(...)`。
 - **手机任务与项目全滑**：iOS／Android 共用 `useTaskRowSwipeWidth.ts`，阈值按实际行宽取 `clamp(160pt, 55% 行宽, 248pt)`；项目标题左滑越过同一阈值，松手只打开预填的新建页。iOS 只按位移触发，动作文字出现即表示松手生效，回拉超过 12pt 可取消；主图标轻弹确认，遵循减弱动态效果。左滑完成／归档在原位生效并随行收拢，取消归档和右滑已读回位，不拉伸到整行宽度。
 
 - **搜索输入**：右侧附加内容用 `SearchInput.trailing`，与清除按钮并排；命令面板的项目筛选胶囊用 `leadingAccessory`，放在搜索图标后、文字前，复用侧栏搜索的中性 `--surface-chip`，最多占输入框 45%，文字留出胶囊宽度，按胶囊不失焦。
 
 - **额度恢复斜纹**：只允许用[额度面板的实边斜纹](macos-menu-bar-quota.md#恢复与尽情用)表示恢复后的水位，不作为装饰性渐变。
+
+## 卡片按钮的点击反馈（Desktop／Mobile）
+
+- 点下插件卡片或邮件卡片的按钮后，被点的按钮立即显示小转圈和插件声明的处理中文字（如「正在发…」），同卡其他按钮变灰锁定。没有声明处理中文字的按钮只锁定，不换文字。
+- 处理中状态一直保持到插件答复：卡片换了新内容、插件回报处理完成或拒绝。不能按固定时长或「消息已送达」把按钮变回原样，否则用户会以为没点上而重复操作。
+- 约 4 秒仍无答复时，按钮下方显示一行「网络较慢，仍在处理…」，按钮保持锁定；约 45 秒仍无答复时解锁，并提示「上次点击未得到确认，可以重试」。插件拒绝时立即解锁并显示插件给的原因。没能发出点击时立即解锁并用提示说明。
+- 状态以电脑上的记录为准，电脑本机、其他电脑和手机看到同一个结果。转圈遵循减弱动态效果。协议约定见[卡片点击处理中状态](../dev-rules/protocol-compatibility/plugin-card-pending.md)。
+
+## macOS 并排对话窗口
+
+主窗口最小 360×600 点，独立会话窗最小 360×420 点。缩窄窗口时，展开的任务列表先给对话留出 320 点；空间更少时，任务列表最多占窗口的 40%。重新拉宽时恢复用户设置的侧栏宽度。
 
 ## 桌面伙伴与群聊气泡
 

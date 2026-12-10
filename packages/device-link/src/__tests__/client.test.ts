@@ -8475,12 +8475,13 @@ describe('DeviceLinkClient', () => {
 
   it('suspendConnectionsForSystemSleep 正常关闭 relay、保持期内不重连，唤醒或清醒满保持期后重连', async () => {
     vi.useFakeTimers();
+    const onSystemSuspendHoldExpired = vi.fn();
     const h = makeHarness({ timing: { reconnectBaseMs: 5, reconnectMaxMs: 10, pingIntervalMs: 600_000 } });
     try {
       h.client.start(); await vi.advanceTimersByTimeAsync(0); h.current().ack();
       expect(h.client.getStatus()).toBe('online');
       const asleep = h.current();
-      h.client.suspendConnectionsForSystemSleep('system-suspend');
+      h.client.suspendConnectionsForSystemSleep('system-suspend', onSystemSuspendHoldExpired);
       expect(asleep.closed).toEqual({ code: 1001, reason: 'system-suspend' });
       expect(h.client.getStatus()).toBe('connecting');
       const count = h.sockets.length;
@@ -8490,13 +8491,15 @@ describe('DeviceLinkClient', () => {
       h.client.restartConnections('system-resume');
       await vi.advanceTimersByTimeAsync(0);
       expect(h.sockets.length).toBe(count + 1);
+      expect(onSystemSuspendHoldExpired).not.toHaveBeenCalled();
       h.current().ack();
       expect(h.client.getStatus()).toBe('online');
 
-      h.client.suspendConnectionsForSystemSleep('system-suspend');
+      h.client.suspendConnectionsForSystemSleep('system-suspend', onSystemSuspendHoldExpired);
       const held = h.sockets.length;
       await vi.advanceTimersByTimeAsync(SYSTEM_SUSPEND_RECONNECT_HOLD_MS);
       expect(h.sockets.length).toBe(held + 1);
+      expect(onSystemSuspendHoldExpired).toHaveBeenCalledOnce();
     } finally { h.client.stop(); vi.useRealTimers(); }
   });
 
@@ -9903,6 +9906,83 @@ describe('DeviceLinkClient relay 拥塞断连(close 1013)', () => {
       expect(h.client.canSendPush('listing-only')).toBe(true);
       expect(h.client.getStatus()).toBe('online');
     } finally { h.client.stop(); }
+  });
+
+  it.each(['outbound-close', 'inbound-link-close'] as const)(
+    'returns false from canSendPush after %s without affecting other peers or unlinked legacy pushes, and recovers on reopen',
+    async (closeMode) => {
+      const h = makeHarness({ timing: { pingIntervalMs: 60_000 } });
+      h.client.start();
+      await tick();
+      h.current().ack();
+      try {
+        await establishInboundReliableLink(h, 'stream-b', 1, 'dev-b');
+        await establishInboundReliableLink(h, 'stream-c', 1, 'dev-c');
+        expect(h.client.canSendPush('dev-b')).toBe(true);
+        expect(h.client.canSendPush('dev-c')).toBe(true);
+
+        if (closeMode === 'outbound-close') {
+          h.client.closeLink('dev-b', 'user');
+        } else {
+          h.current().push({ v: 1, kind: 'link-close', src: 'dev-b', payload: { reason: 'user' } });
+        }
+
+        const hasStagedPush = vi.fn(() => true);
+        expect(h.client.canSendPush('dev-b', hasStagedPush)).toBe(false);
+        expect(hasStagedPush).not.toHaveBeenCalled();
+        expect(h.client.canSendPush('dev-c')).toBe(true);
+        expect(h.client.canSendPush('listing-only')).toBe(true);
+
+        expect(() => h.client.sendPush('dev-b', SESSION_ACTIVITY_CHANNEL, { sessionId: 's1', phase: 'running' }))
+          .toThrow(expect.objectContaining({ code: 'LINK_NOT_OPEN' }));
+        for (const legacyChannel of [
+          PLUGIN_SYNC_CHANNEL,
+          'device-link:voice:dictionary:snapshot',
+          'device-link:remote-control-consent',
+        ]) {
+          expect(() => h.client.sendPush('dev-b', legacyChannel, { ok: true })).not.toThrow();
+        }
+
+        await establishInboundReliableLink(h, 'stream-b-reopened', 1, 'dev-b');
+        expect(h.client.canSendPush('dev-b')).toBe(true);
+        expect(h.client.hasReliableSendProgress('dev-b')).toBe(true);
+        expect(h.client.hasReliableSendProgress('listing-only')).toBe(false);
+        expect(() => h.client.sendPush('dev-b', SESSION_ACTIVITY_CHANNEL, { sessionId: 's1', phase: 'completed' }))
+          .not.toThrow();
+      } finally {
+        h.client.stop();
+      }
+    },
+  );
+
+  it('reports hasReliableSendProgress false for online legacy peers and true for reliable, closed, or offline peers', async () => {
+    const h = makeHarness({ timing: { pingIntervalMs: 60_000 } });
+    h.client.start();
+    await tick();
+    h.current().ack();
+    try {
+      expect(h.client.hasReliableSendProgress('legacy-peer')).toBe(false);
+      h.current().push({
+        v: PROTOCOL_VERSION,
+        kind: 'link-open',
+        id: 'legacy-open-1',
+        src: 'legacy-peer',
+        payload: { controllerName: 'Legacy', protocolVersion: 1, appVersion: '1.0.0', capabilities: [] },
+      });
+      h.client.sendLinkAccept('legacy-peer', 'legacy-open-1', { appVersion: '1.0.0', allowlistHash: 'hash' });
+      expect(h.client.hasReliableSendProgress('legacy-peer')).toBe(false);
+
+      await establishInboundReliableLink(h, 'stream-r', 1, 'reliable-peer');
+      expect(h.client.hasReliableSendProgress('reliable-peer')).toBe(true);
+
+      h.client.closeLink('reliable-peer', 'user');
+      expect(h.client.hasReliableSendProgress('reliable-peer')).toBe(true);
+
+      h.current().emit('close', 1006, 'offline');
+      expect(h.client.hasReliableSendProgress('legacy-peer')).toBe(true);
+    } finally {
+      h.client.stop();
+    }
   });
 
   it('1013 计入拥塞连击,握手成功不清零,稳定在线满窗口才清零;普通断线不计入', async () => {

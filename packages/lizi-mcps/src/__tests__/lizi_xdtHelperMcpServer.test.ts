@@ -1220,12 +1220,72 @@ describe("cindy_helper MCP server", () => {
       const roster = parsePayload(await client.callTool({ name: 'call_tool', arguments: { name: 'list_agents', args: {} } }));
       expect(roster).toMatchObject({ ok: true, agents: [{ id: 'studio::bot-b', session_id: 'studio::b-main' }] });
       expect(listAgents).toHaveBeenCalledWith({ callerSessionId: 'bot-a-main' });
+      expect(roster.hint).toContain('工具不可用时停止投递');
+      expect(parsePayload(await client.callTool({ name: 'list_tools', arguments: { name: 'send_to_session' } })))
+        .toMatchObject({ ok: false, errorCode: 'CAPABILITY_NOT_AVAILABLE' });
+      if (surface === 'bot') {
+        expect(parsePayload(await client.callTool({ name: 'list_agents', arguments: {} }))).toEqual(roster);
+      }
       const discovered = parsePayload(await client.callTool({ name: "list_tools", arguments: { category: "bots" } }));
       const names = (discovered.tools as Array<{ name: string }>).map(tool => tool.name);
       expect(names).toContain('list_agents');
       expect(names).not.toContain('send_to_agent');
       expect(names).not.toContain('check_agent_message');
     } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it('routes messages from namesake roster rows when the second receipt arrives first', async () => {
+    const agents = [
+      { name: 'Mimi', id: 'bot-a', local: true, session_id: 'main-chat' },
+      { name: 'Mimi', id: 'studio::bot-b', local: false, deviceId: 'studio', session_id: 'studio::main-chat' },
+      { name: 'Mimi', id: 'laptop::bot-c', local: false, deviceId: 'laptop' },
+    ];
+    const inboxes = { local: [] as string[], studio: [] as string[] };
+    const localReceived = Promise.withResolvers<void>();
+    const releaseLocalReceipt = Promise.withResolvers<void>();
+    const queued = { ok: true, agentKind: 'codex', wakeKind: 'queued', targetTitle: null, targetLastUserSendAt: null } as const;
+    const server = createXdtHelperMcpServer({
+      botMessaging: { listAgents: async () => ({ ok: true, agents, unavailableDevices: [] }) },
+      sendToSession: async ({ targetSessionId, message }) => {
+        expect(targetSessionId).toBe('main-chat');
+        inboxes.local.push(message);
+        localReceived.resolve();
+        await releaseLocalReceipt.promise;
+        return { ...queued, targetSessionId: 'main-chat' };
+      },
+      sendToRemoteSession: async ({ deviceId, sessionId, message }) => {
+        expect([deviceId, sessionId]).toEqual(['studio', 'main-chat']);
+        inboxes.studio.push(message);
+        return queued;
+      },
+    }, { agentKind: 'codex', workingDir: '/repo', sessionId: 'dispatcher' });
+    const client = new Client({ name: 'roster-delivery', version: '1' });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(st), client.connect(ct)]);
+    const call = async (name: string, args: Record<string, unknown>) =>
+      parsePayload(await client.callTool({ name: 'call_tool', arguments: { name, args } }));
+    try {
+      const roster = await call('list_agents', {});
+      expect(roster.hint).toMatch(/send_to_session.*完整.*session_id.*原样.*target_session_id/);
+      expect(roster.hint).toMatch(/缺少 session_id.*停止投递.*省略 target_session_id 会新建任务/);
+      expect(roster.hint).toMatch(/SendMessage.*ListAgents.*name.*id/);
+      const rows = roster.agents as typeof agents;
+      expect(rows.find(row => row.deviceId === 'laptop')).toEqual(agents[2]);
+      const local = rows.find(row => row.local)?.session_id;
+      const studio = rows.find(row => row.deviceId === 'studio')?.session_id;
+      expect([local, studio]).toEqual(['main-chat', 'studio::main-chat']);
+      const first = call('send_to_session', { target_session_id: local, message: 'local-marker' });
+      await localReceived.promise;
+      expect(await call('send_to_session', { target_session_id: studio, message: 'studio-marker' }))
+        .toMatchObject({ ok: true, wake_kind: 'queued', target_session_id: studio });
+      releaseLocalReceipt.resolve();
+      expect(await first).toMatchObject({ ok: true, wake_kind: 'queued', target_session_id: local });
+      expect(inboxes).toEqual({ local: ['local-marker'], studio: ['studio-marker'] });
+    } finally {
+      releaseLocalReceipt.resolve();
       await client.close();
       await server.close();
     }
@@ -2657,6 +2717,18 @@ describe('cindy_helper groups progressive tools', () => {
       expect(names.indexOf('history')).toBeGreaterThanOrEqual(0);
       expect(names.indexOf('groups')).toBeGreaterThan(names.indexOf('history'));
       expect(overview.categories.find(c => c.name === 'groups')?.description).toContain('history');
+
+      const groupQuery = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query: '以伙伴身份发群消息' } })) as {
+        items: Array<{ key: string; summary: string }>;
+      };
+      expect(groupQuery.items[0]?.key).toBe('groups.messages');
+      const product = parsePayload(await client.callTool({
+        name: 'call_tool', arguments: { name: 'get_capabilities', args: { key: 'self-management' } },
+      })) as { capability: { detail: string } };
+      for (const guide of [groupQuery.items[0]?.summary, overview.categories.find(c => c.name === 'groups')?.description, product.capability.detail]) {
+        expect(guide).toContain('as_teammate=true');
+        expect(guide).toContain('group_id');
+      }
 
       for (const query of ['老对话', '查老对话', '聊天记录']) {
         const res = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query } })) as {

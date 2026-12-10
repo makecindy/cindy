@@ -25,6 +25,9 @@ export default {
     'src/renderer/features/provider-share/providerShareStore': { partial: 'export const useProviderShareReceived = () => window.providerSourcesFixture.received;' },
   },
   cases: {
+    'narrow-key-editor': { about: 'Select a provider, edit and save a fixture API key at minimum width', viewport: { width: 360, height: 600 } },
+    'custom-owner-scope': { about: 'Disconnect and delete a custom provider using a payload accepted by the Host contract' },
+    'wide-key-editor': { about: 'Keep the provider list beside the editable details at ordinary width' },
     'received-note': { about: 'Edit the second received share and reopen its details with the private note saved' },
     'slow-group': { about: 'Fast member status, then the slow member, then confirmed quota exhaustion in the remote provider detail' },
     'legacy-upgrade': { about: 'Old connection IDs remain in the host snapshot, while the actual settings rail shows one OpenAI supplier and both migrated accounts' },
@@ -45,9 +48,58 @@ export default {
     'builtin-save-guard': { about: 'Search a builtin API-key entry from a custom draft, save with deferred IPC, and block Escape until completion' },
   },
   async ready(page) {
-    await page.getByTestId('provider-share-received').waitFor();
+    await page.getByTestId('provider-share-received').waitFor({ state: 'attached' });
   },
   async check(page, ui) {
+    if (ui.case === 'custom-owner-scope') {
+      await page.locator('[data-listed-source="local:fixture-api"]').getByRole('button').last().click();
+      const disconnect = await ui.t('settings.providers.button.disconnect');
+      await page.getByRole('button', { name: disconnect, exact: true }).click();
+      const confirmation = page.getByRole('alertdialog');
+      await confirmation.waitFor();
+      await ui.capture('confirm-disconnect');
+      await confirmation.getByRole('button', { name: disconnect, exact: true }).click();
+      await page.waitForFunction(() => window.providerSourcesFixture.customMutationChecks.length === 1);
+      await page.getByRole('button', { name: await ui.t('settings.providers.detail.moreActionsAria'), exact: true }).click();
+      await page.getByRole('menuitem', { name: await ui.t('settings.providers.custom.deleteAria'), exact: true }).click();
+      await confirmation.waitFor();
+      await ui.capture('confirm-delete');
+      await confirmation.getByRole('button', { name: await ui.t('settings.providers.custom.deleteConfirm.confirm'), exact: true }).click();
+      await page.waitForFunction(() => window.providerSourcesFixture.customMutationChecks.length === 2);
+      const scope = { dataOwnerId: 'fixture-owner', ownerGeneration: 1 };
+      assert.deepEqual(await page.evaluate(() => window.providerSourcesFixture.customMutationChecks), [
+        { action: 'disconnect', scope, error: null },
+        { action: 'delete', scope, error: null },
+      ]);
+      return;
+    }
+    if (ui.case.endsWith('-key-editor')) {
+      const narrow = ui.case === 'narrow-key-editor';
+      const toggle = page.getByRole('button', { name: await ui.t('settings.tabs.providers'), exact: true });
+      const list = page.getByTestId('provider-list-scroll');
+      assert.equal(await list.isVisible(), !narrow);
+      assert.equal(await toggle.isVisible(), narrow);
+      if (narrow) await toggle.click();
+      const provider = page.locator('[data-listed-source="local:gemini"]');
+      await provider.getByRole('button').last().click();
+      assert.equal(await list.isVisible(), !narrow);
+      await page.getByRole('button', { name: await ui.t('settings.providers.builtinApiKey.replaceKey'), exact: true }).first().click();
+      const input = page.getByPlaceholder(await ui.t('settings.providers.builtinApiKey.keyPlaceholder'));
+      const save = page.getByRole('button', { name: await ui.t('settings.providers.builtinApiKey.saveKey'), exact: true });
+      await input.fill('fixture-value');
+      const detail = await page.getByTestId('provider-detail-scroll').boundingBox();
+      const field = await input.boundingBox();
+      const action = await save.boundingBox();
+      assert.ok(field.width >= 100 && field.x >= detail.x);
+      assert.ok(action.x >= field.x + field.width && action.x + action.width <= detail.x + detail.width);
+      if (!narrow) assert.ok((await list.boundingBox()).x + (await list.boundingBox()).width <= detail.x);
+      await ui.capture(ui.case);
+      await save.click();
+      await page.waitForFunction(() => window.providerSourcesFixture.keySaveControl.pending);
+      await page.evaluate(() => window.providerSourcesFixture.keySaveControl.release());
+      await input.waitFor({ state: 'hidden' });
+      return;
+    }
     if (ui.case === 'received-note') {
       const row = page.getByTestId('provider-share-received-row').nth(1);
       await row.click();

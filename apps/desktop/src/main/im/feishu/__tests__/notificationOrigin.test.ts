@@ -36,7 +36,8 @@ vi.mock('../../../localDb/client/current', () => ({
   } }),
 }));
 import { activateImAccountBoundary, deactivateImAccountBoundary } from '../../accountBoundary';
-import { readFeishuReplyInput, resolveFeishuReplyInput, resolveFeishuNotificationReply, sendFeishuSessionNotification } from '../notificationOrigin';
+import { readChannelReplyInput } from '../../shared/replyInput';
+import { hasFeishuOutputAssociation, resolveFeishuReplyInput, resolveFeishuNotificationReply, sendFeishuSessionNotification } from '../notificationOrigin';
 
 const sendNotification = vi.fn();
 const im = {
@@ -62,21 +63,21 @@ beforeEach(() => {
 
 describe('Feishu notification origins', () => {
   it('rejects unavailable referenced input but permits existing non-topic input', async () => {
-    await expect(readFeishuReplyInput('original', 'rewound-A')).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+    await expect(readChannelReplyInput('original', 'rewound-A')).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
     expect(mocks.where).toHaveBeenCalledWith([['inputSession', 'original'], ['inputClient', 'rewound-A'], ['inputRole', 'user'], ['rewindAt', null]]);
     for (const agentMeta of ['', '{}', JSON.stringify({ imSource: { im: 'telegram' } })]) {
       mocks.input = { agentMeta };
-      expect(await readFeishuReplyInput('original', 'valid-B')).toBeNull();
+      expect(await readChannelReplyInput('original', 'valid-B')).toBeNull();
     }
     mocks.input = { agentMeta: JSON.stringify({ imSource: { im: 'feishu' } }) };
-    expect(await readFeishuReplyInput('original', 'valid-group')).toEqual({ im: 'feishu' });
+    expect(await readChannelReplyInput('original', 'valid-group')).toEqual({ im: 'feishu' });
   });
 
   it.each(['feishu', 'lark'])('restores the exact stored %s owner input and rechecks notification ownership', async (imService) => {
     const input = { im: imService, feishuReply: { botContextId: 'cli_bot', ownerId: 'ou_owner',
       scopeKey: 'feishu-topic:om_root:omt_topic:oc_chat' } };
     mocks.input = { agentMeta: JSON.stringify({ imSource: input }) };
-    expect(await readFeishuReplyInput('original', 'accepted-A')).toEqual(input);
+    expect(await readChannelReplyInput('original', 'accepted-A')).toEqual(input);
     expect(mocks.where).toHaveBeenCalledWith([['inputSession', 'original'], ['inputClient', 'accepted-A'],
       ['inputRole', 'user'], ['rewindAt', null]]);
     expect(await resolveFeishuReplyInput(im, 'original', input)).toEqual({ userId: 'ou_owner', scopeKey: input.feishuReply.scopeKey });
@@ -146,6 +147,13 @@ describe('Feishu notification origins', () => {
     expect(mocks.where).not.toHaveBeenCalled();
     mocks.origin = null;
     await expect(resolveFeishuNotificationReply(im, event)).resolves.toBeNull();
+  });
+
+  it('does not treat a past notification receipt as a Feishu output route', async () => {
+    await expect(hasFeishuOutputAssociation('original')).resolves.toBe(false);
+    await expect(hasFeishuOutputAssociation('original', { includeNotifications: true })).resolves.toBe(true);
+    mocks.session = { ...mocks.session, source: 'feishu' };
+    await expect(hasFeishuOutputAssociation('original')).resolves.toBe(true);
   });
 
   it('rejects a deleted original without treating its notification as unlinked', async () => {

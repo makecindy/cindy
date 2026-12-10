@@ -163,6 +163,8 @@ it('runs plugin.assertCurrent once per assertViewAuthorized for bindPluginSessio
       trust: 'unverified',
       installationSource: { kind: 'unknown' },
       domains: [],
+      assetPage: () => undefined,
+      browserFeatures: () => undefined,
       assertCurrent: assertPlugin,
       createTransport: () => { throw new Error('unused'); },
     },
@@ -179,6 +181,7 @@ it('runs plugin.assertCurrent once per assertViewAuthorized for bindPluginSessio
     close: async () => {},
   } as unknown as AppConnection;
   const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
     owner: () => owner,
     config: () => testConfig,
     readCard: async () => { throw new Error('unused'); },

@@ -1068,8 +1068,12 @@ describe('CompanionShadowBanner', () => {
     expect(await screen.findByText('bots.cloud.takeOverOffline:{"name":"Mia"}')).toBeTruthy();
     act(() => resetCompanionCloudStoreForTests({ ...cloud, actors: cloud.actors.map(actor => ({ ...actor, needsModelSetup: true })) }));
     expect(screen.getByText('bots.cloud.modelSetupHint')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.model.openSettings' }));
+    expect(h.navigate).toHaveBeenCalledWith('/settings?tab=model-groups&section=buddies');
+    expect(maker.takeOverCompanion).toHaveBeenCalledTimes(1);
     act(() => resetCompanionCloudStoreForTests(cloud));
     expect(screen.getByText('bots.cloud.shadowHint')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'bots.model.openSettings' })).toBeNull();
   });
 
   it('explains the local Cindy conflict on the shadowed copy', async () => {

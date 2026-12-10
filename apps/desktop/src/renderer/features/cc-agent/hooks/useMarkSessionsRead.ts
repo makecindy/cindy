@@ -14,22 +14,29 @@ import {
 } from '@/features/scheduler/lib/scheduleRunReadSync';
 import { getPublishedAutomationScheduleSessionIndex } from './useAutomationScheduleSessionIndex';
 
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+
 const log = createLogger('sessionReadActions');
 
 export function useMarkSessionsRead() {
   const { t } = useTranslation();
   const markSessionsRead = useCallback(
     async (sessionIds: readonly string[], deviceId: string | undefined, { announce }: { announce: boolean }) => {
+      const owner = deviceId ? undefined : getDataOwnerGeneration();
+      if (owner && !owner.dataOwnerId) return false;
       clearSessionAttentionMany([...sessionIds], deviceId ? { intent: 'explicit' } : undefined);
-      if (!deviceId) {
+      if (owner) {
         for (const id of sessionIds) invalidateLocalSessionReadFlight(id);
         try {
           const { processed, failed } =
-            await window.electronAPI.localDb.sessions.dismissPendingAlerts([...sessionIds]);
+            await window.electronAPI.localDb.sessions.dismissPendingAlerts([...sessionIds],
+              { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation });
+          if (!isDataOwnerGenerationCurrent(owner)) return false;
           for (const id of sessionIds) invalidateLocalSessionReadFlight(id);
           clearSessionAttentionMany(processed, { intent: 'explicit' });
           if (failed.length > 0) log.warn('some pending alerts were not dismissed', failed);
         } catch (e) {
+          if (!isDataOwnerGenerationCurrent(owner)) return false;
           for (const id of sessionIds) invalidateLocalSessionReadFlight(id);
           log.warn('dismiss pending alerts failed', e);
         }
@@ -75,6 +82,7 @@ export function useMarkSessionsRead() {
         unreadRunIds,
         deviceId,
       );
+      if (owner && !isDataOwnerGenerationCurrent(owner)) return false;
       if (announce && processed.length > 0 && firstError === undefined) {
         toast.success(t('ccAgent.layout.markedAsRead', { count: processed.length }));
       }

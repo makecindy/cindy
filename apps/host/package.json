@@ -15,6 +15,7 @@
     "test:git-integration": "node --import ./src/loaders/test-region.mjs --import tsx --import ./src/loaders/register-raw.mjs --test scripts/worktree-lifecycle.git-integration.mjs",
     "test:companion-integration": "node --import ./src/loaders/test-region.mjs --import tsx --import ./src/loaders/register-raw.mjs --test scripts/companion-runtime.integration.mjs",
     "build": "node scripts/build.mjs",
+    "package:ci": "node --import tsx scripts/host-package-ci.ts",
     "test:ipc-route": "node --import tsx --import ./src/loaders/register-raw.mjs scripts/ipc-route.e2e.mjs",
     "test:lifecycle": "node --import tsx scripts/lifecycle.e2e.mjs",
     "test:scheduler": "node --import tsx --import ./src/loaders/register-raw.mjs scripts/scheduler-runtime.e2e.mjs"
@@ -29,6 +30,7 @@
     "@cindy/anthropic-compat-proxy": "workspace:*",
     "@cindy/auth-client": "workspace:*",
     "@cindy/browser-control-runtime": "workspace:*",
+    "@cindy/file-browser-core": "workspace:*",
     "@cindy/device-link": "workspace:*",
     "@cindy/maker-core": "workspace:*",
     "@cindy/maker-remote-ssh": "workspace:*",

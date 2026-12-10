@@ -243,7 +243,10 @@
     "liveActivityHint": "於鎖屏及動態島示方行之差事。與訊告分設，兩不相涉。",
     "liveActivitySystemOff": "iOS 設定已闔 {{appName}} 之「即時動態」，須於系統設定啟之，方得顯示。",
     "liveActivityOpenSystem": "啟系統設定",
-    "liveActivitySaveFailed": "此番已生效，然未能存之。"
+    "liveActivitySaveFailed": "此番已生效，然未能存之。",
+    "liveUpdates": "即時更新",
+    "liveUpdatesHint": "於鎖屏及狀態列示方行之差事。與訊告分設，兩不相涉。",
+    "liveUpdatesSystemOff": "Android 設定已闔 {{appName}} 之「即時更新」，須於系統設定啟之，方得顯示。"
   },
   "about": {
     "sectionTitle": "關於此手機",
@@ -561,7 +564,32 @@
     "keepEditing": "繼續編輯",
     "discard": "放棄修改",
     "colors": {
-      "default": "本色（隨主題）"
+      "default": "本色（隨主題）",
+      "soft": "柔和",
+      "vivid": "鮮明",
+      "gradient": "漸層",
+      "peach": "蜜桃",
+      "apricot": "杏色",
+      "butter": "奶油黃",
+      "lime": "青檸",
+      "mint": "薄荷",
+      "aqua": "湖水",
+      "sky": "晴空",
+      "periwinkle": "長春花",
+      "lilac": "丁香",
+      "orchid": "蘭花",
+      "sakura": "櫻粉",
+      "rosy": "薔薇",
+      "gradient-sunset": "日落",
+      "gradient-glow": "晚霞",
+      "gradient-grape": "葡萄",
+      "gradient-ocean": "海洋",
+      "gradient-forest": "森林",
+      "gradient-lime": "青檸",
+      "gradient-rainbow": "彩虹",
+      "gradient-holo": "全息",
+      "gradient-polar": "極地",
+      "gradient-tropic": "熱帶"
     },
     "directories": "專案目錄",
     "directoriesHint": "自下輪起用於本專案諸任務；各任務既有目錄仍存。",
@@ -665,5 +693,10 @@
   },
   "sharing": {
     "title": "分享與禮卡"
+  },
+  "community": {
+    "sectionTitle": "群賢",
+    "officialGroupLabel": "Cindy 議事群",
+    "officialGroupHint": "於 Cindy 中入官群，與同道商榷得失、陳言獻策。"
   }
 }

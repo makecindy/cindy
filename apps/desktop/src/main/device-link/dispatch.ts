@@ -1,3 +1,5 @@
+import { MCP_APPS_INVOKE, MCP_APP_VIEW_PACKAGE_CAPABILITY, isMcpAppPackageInvoke } from '@cindy/maker-shared/mcp-apps';
+import { viewPackageReplyGuard, viewPackagesEnabled } from '../mcp-apps/viewPackage.js';
 import { createHash } from 'node:crypto';
 import { isOrcaWorkerActivityPayload } from '../agent-island/sessionActivityRelay.js';
 import {
@@ -26,6 +28,10 @@ import type { TaskTagRequest } from '@cindy/maker-shared';
 import type { TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import {
   AGENT_NET_SWITCH_CHANNEL,
+  ViewPackageBlockQueue,
+  isViewPackageBlockRequest,
+  isBackgroundInvoke,
+  waitForViewPackageTransfer,
   DEVICE_REMOTE_SETTINGS_CHANNEL,
   PEER_APP_UPDATE_CHANNEL,
   WOL_WAKE_CHANNEL,
@@ -116,6 +122,7 @@ import {
   DL_USAGE_WIDGET_SNAPSHOT_CHANNEL,
   SESSION_ACTIVITY_CHANNEL,
   SESSION_SYNC_CHANNEL,
+  RECENT_WORKDIRS_CHANGED_CHANNEL,
   MAKER_EVENT_BATCH_CHANNEL,
   CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1,
   CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
@@ -211,6 +218,7 @@ import type {
 } from './broadcast-tap';
 import type * as broadcastTap from './broadcast-tap';
 import { createOfflinePushQueue } from './offlinePushQueue';
+import { SessionActivityPushStage } from './sessionActivityStage';
 import { SessionPatchStage, type SessionPatch } from './sessionPatchStage';
 import { LatestStatePushStage, latestStatePushKey } from './latestStatePushStage';
 import { ScheduleEventPushStage } from './scheduleEventPushStage';
@@ -346,6 +354,7 @@ interface CachedRemoteInvokeResult {
 }
 interface InFlightRemoteInvoke {
   channel?: string;
+  interactive: boolean;
   promise: Promise<InvokeResultPayload>;
   bytes: number;
   fingerprint: string;
@@ -383,11 +392,6 @@ interface MakerEventBatchStage {
 interface MakerEventBatchFlushOutcome {
   offline: boolean;
   droppedEvents: number;
-}
-interface SessionActivityStage {
-  queue: Map<string, { payload: unknown; ownerStamp?: PushOwnerStamp; requiresOrcaWorkerActivity?: true }>;
-  retryTimer: ReturnType<typeof setTimeout> | null;
-  draining: boolean;
 }
 
 interface TruncationState {
@@ -449,6 +453,7 @@ export interface InboundDispatchPorts {
   requestPluginOauth?: typeof requestPluginOauth;
   invalidatePluginOauth?: typeof invalidatePluginOauth;
   hasLocalChannel?: (channel: string, args?: readonly unknown[]) => boolean | undefined;
+  captureMessageDeleteAccess?(peer: string): () => void;
   dispatchLocalInvoke: typeof dispatchLocalInvoke;
   assertRemoteBotInvocationAllowed: typeof assertRemoteBotInvocationAllowed;
   projectRemoteSessionResult: typeof projectRemoteSessionResult;
@@ -1407,6 +1412,7 @@ let outboxProgressClient: PeerLinks | null = null;
 const pendingOutboxProgressPeers = new Set<string>();
 let outboxProgressMicrotaskScheduled = false;
 const remoteInvokeLinkEpoch = new Map<string, number>();
+const viewPackageBlocks = new ViewPackageBlockQueue();
 const remoteInvokeInstance = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 let remoteInvokeClearGeneration = 0;
 let remoteTerminalAuthEpoch = 0;
@@ -1832,6 +1838,12 @@ function canSendSessionState(dst: string): boolean {
     && canSendStagedPush(activeClient, dst)
     && (typeof activeClient.getReliableSendQueueDepth !== 'function'
       || activeClient.getReliableSendQueueDepth(dst) < SESSION_ACTIVITY_WINDOW_SOFT_CAP);
+}
+
+function canParkPushStage(dst: string, client: PeerLinks | null = activeClient): boolean {
+  if (!client) return true;
+  if (client.hasReliableSendProgress?.(dst) === false) return false;
+  return !canSendSessionState(dst);
 }
 
 function sendSessionState(dst: string, channel: string, payload: unknown, ownerStamp?: PushOwnerStamp): void {
@@ -2267,7 +2279,7 @@ function clearMakerEventBatchStage(dst: string): void {
 function clearAllMakerEventBatchStages(): void {
   for (const dst of [...makerEventBatchStages.keys()]) clearMakerEventBatchStage(dst);
 }
-const sessionActivityStages = new Map<string, SessionActivityStage>();
+const sessionActivityStages = new Map<string, SessionActivityPushStage>();
 const sessionPatchStages = new Map<string, SessionPatchStage>();
 const latestStatePushStages = new Map<string, LatestStatePushStage>();
 const scheduleEventPushStages = new Map<string, ScheduleEventPushStage>();
@@ -2284,6 +2296,8 @@ function clearScheduleEventPushStage(dst: string): void {
 
 function wakePeerPushStages(dst?: string): void {
   if (dst !== undefined) {
+    sessionActivityStages.get(dst)?.nudge();
+    sessionPatchStages.get(dst)?.nudge();
     scheduleEventPushStages.get(dst)?.nudge();
     latestStatePushStages.get(dst)?.nudge();
     const link = acceptedLinkControllers.get(dst);
@@ -2291,6 +2305,8 @@ function wakePeerPushStages(dst?: string): void {
     link?.pendingPluginCatalog?.nudge();
     return;
   }
+  for (const stage of sessionActivityStages.values()) stage.nudge();
+  for (const stage of sessionPatchStages.values()) stage.nudge();
   for (const stage of scheduleEventPushStages.values()) stage.nudge();
   for (const stage of latestStatePushStages.values()) stage.nudge();
   for (const link of acceptedLinkControllers.values()) {
@@ -2331,7 +2347,7 @@ function stageScheduleEventPush(
         if (failure) throw failure;
       },
       (error) => reportPushFailure(dst, 'maker:schedule:event', error),
-      () => activeClient?.hasReliableSendProgress?.(dst) !== false,
+      () => canParkPushStage(dst),
     );
     canRecoverPushStage.set(created, () => created.size > 0 && subscribed());
     stage = created;
@@ -2374,7 +2390,7 @@ function stageLatestStatePush(
         if (failure) throw failure;
       },
       (item, error) => reportPushFailure(dst, item.channel, error),
-      () => activeClient?.hasReliableSendProgress?.(dst) !== false,
+      () => canParkPushStage(dst),
     );
     canRecoverPushStage.set(created, () => created.size > 0 && subscribed());
     stage = created;
@@ -2400,11 +2416,11 @@ function stageSessionPatch(dst: string, payload: unknown, ownerStamp?: PushOwner
   }
   if (!stage) {
     const owner = broadcastTap.captureDataOwnerBroadcastScope();
-    stage = new SessionPatchStage(ownerStamp,
+    const created: SessionPatchStage = new SessionPatchStage(ownerStamp,
       () => {
         if (!broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)
           || !subscriptions.getControllersForTopic(subscriptionTopic).includes(dst)) {
-          clearSessionPatchStage(dst);
+          if (sessionPatchStages.get(dst) === created) clearSessionPatchStage(dst);
           return false;
         }
         return canSendSessionState(dst);
@@ -2417,10 +2433,13 @@ function stageSessionPatch(dst: string, payload: unknown, ownerStamp?: PushOwner
           sendSessionState(dst, 'local-db:sessions:patched', projected, ownerStamp);
         }, (error) => { failure = error; });
         if (failure) throw failure;
-      }, (error) => reportPushFailure(dst, 'local-db:sessions:patched', error));
-    const current = stage;
-    canRecoverPushStage.set(stage, () => current.size > 0 && broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)
+      },
+      (error) => reportPushFailure(dst, 'local-db:sessions:patched', error),
+      () => canParkPushStage(dst),
+    );
+    canRecoverPushStage.set(created, () => created.size > 0 && broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)
       && subscriptions.getControllersForTopic(subscriptionTopic).includes(dst));
+    stage = created;
     sessionPatchStages.set(dst, stage);
   }
   stage.enqueue(patch);
@@ -2447,90 +2466,52 @@ function stageSessionActivityPush(
   if (!key || !canReceiveSessionActivity(dst, payload, requiresOrcaWorkerActivity)) return;
   let stage = sessionActivityStages.get(dst);
   if (!stage) {
-    stage = { queue: new Map(), retryTimer: null, draining: false };
-    const current = stage;
-    canRecoverPushStage.set(stage, () => subscriptions.getControllersForTopic('sessions').includes(dst)
-      && [...current.queue.values()].some(item => makerEventBatchOwnerStampEquals(item.ownerStamp, broadcastTap.getSafeDataOwnerPushStamp?.())));
+    const created: SessionActivityPushStage = new SessionActivityPushStage(
+      SESSION_ACTIVITY_STAGE_MAX_KEYS,
+      SESSION_ACTIVITY_DRAIN_RETRY_MS,
+      () => {
+        if (!isSharedTaskPeer(dst) && !subscriptions.getControllersForTopic('sessions').includes(dst)) {
+          if (sessionActivityStages.get(dst) === created) clearSessionActivityStage(dst);
+          return false;
+        }
+        return canSendSessionState(dst);
+      },
+      (itemKey, item) => canReceiveSessionActivity(dst, item.payload, item.requiresOrcaWorkerActivity)
+        && (!isSharedTaskPeer(dst) || subscriptions.getControllersForTopic(`session:${itemKey}`).includes(dst)),
+      (itemKey, item, isCurrent) => {
+        let failure: unknown;
+        const pending = sendBotCheckedPush(dst, SESSION_ACTIVITY_CHANNEL, item.payload, (projected) => {
+          if (sessionActivityStages.get(dst) !== created || !isCurrent()
+            || !canReceiveSessionActivity(dst, item.payload, item.requiresOrcaWorkerActivity)
+            || (isSharedTaskPeer(dst) && !subscriptions.getControllersForTopic(`session:${itemKey}`).includes(dst))) return;
+          sendSessionState(dst, SESSION_ACTIVITY_CHANNEL, projected, item.ownerStamp);
+        }, (error) => { failure = error; });
+        if (pending) {
+          return pending.then(() => {
+            if (failure) throw failure;
+          });
+        }
+        if (failure) throw failure;
+      },
+      (_item, err) => log.warn(`session activity push dropped for ${shortId(dst)}: ${String(err)}`),
+      () => canParkPushStage(dst),
+    );
+    canRecoverPushStage.set(created, () => subscriptions.getControllersForTopic('sessions').includes(dst)
+      && created.hasItem(item => makerEventBatchOwnerStampEquals(item.ownerStamp, broadcastTap.getSafeDataOwnerPushStamp?.())));
+    stage = created;
     sessionActivityStages.set(dst, stage);
   }
-  stage.queue.delete(key);
-  stage.queue.set(key, {
+  stage.enqueue(key, {
     payload, ...(ownerStamp ? { ownerStamp } : {}),
     ...(requiresOrcaWorkerActivity ? { requiresOrcaWorkerActivity: true } : {}),
   });
-  while (stage.queue.size > SESSION_ACTIVITY_STAGE_MAX_KEYS) {
-    const oldest = stage.queue.keys().next().value as string | undefined;
-    if (oldest === undefined) break;
-    stage.queue.delete(oldest);
-  }
-  drainSessionActivityStage(dst, stage);
-}
-
-async function drainSessionActivityStage(dst: string, stage: SessionActivityStage): Promise<void> {
-  if (stage.draining || sessionActivityStages.get(dst) !== stage) return;
-  stage.draining = true;
-  try {
-    if (stage.retryTimer) {
-      clearTimeout(stage.retryTimer);
-      stage.retryTimer = null;
-    }
-    if (!activeClient) return;
-    if (!canUsePeerDataPath(activeClient, dst) || !canSendStagedPush(activeClient, dst)) {
-      scheduleSessionActivityRetry(dst, stage);
-      return;
-    }
-    while (stage.queue.size > 0 && sessionActivityStages.get(dst) === stage) {
-      if (!canSendSessionState(dst)) {
-        scheduleSessionActivityRetry(dst, stage);
-        return;
-      }
-      const next = stage.queue.entries().next().value as
-        [string, { payload: unknown; ownerStamp?: PushOwnerStamp; requiresOrcaWorkerActivity?: true }]
-        | undefined;
-      if (!next) return;
-      const [key, item] = next;
-      if (!canReceiveSessionActivity(dst, item.payload, item.requiresOrcaWorkerActivity)
-        || (isSharedTaskPeer(dst) && !subscriptions.getControllersForTopic(`session:${key}`).includes(dst))) {
-        stage.queue.delete(key);
-        continue;
-      }
-      try {
-        let failure: unknown;
-        const pending = sendBotCheckedPush(dst, SESSION_ACTIVITY_CHANNEL, item.payload, (projected) => {
-          if (sessionActivityStages.get(dst) !== stage || stage.queue.get(key) !== item
-            || !canReceiveSessionActivity(dst, item.payload, item.requiresOrcaWorkerActivity)) return;
-          sendSessionState(dst, SESSION_ACTIVITY_CHANNEL, projected, item.ownerStamp);
-        }, (error) => { failure = error; });
-        if (pending) await pending;
-        if (sessionActivityStages.get(dst) !== stage) return;
-        if (failure) throw failure;
-        if (stage.queue.get(key) === item) stage.queue.delete(key);
-      } catch (err) {
-        if (err instanceof DeviceLinkError && err.code === 'BACKPRESSURE') {
-          scheduleSessionActivityRetry(dst, stage);
-          return;
-        }
-        if (stage.queue.get(key) === item) stage.queue.delete(key);
-        log.warn(`session activity push dropped for ${shortId(dst)}: ${String(err)}`);
-      }
-    }
-  } finally { stage.draining = false; }
-}
-
-function scheduleSessionActivityRetry(dst: string, stage: SessionActivityStage): void {
-  if (stage.retryTimer) return;
-  stage.retryTimer = setTimeout(() => {
-    stage.retryTimer = null;
-    const current = sessionActivityStages.get(dst);
-    if (current) drainSessionActivityStage(dst, current);
-  }, SESSION_ACTIVITY_DRAIN_RETRY_MS);
 }
 
 function clearSessionActivityStage(dst: string): void {
   clearHistoryNotices(dst);
   const stage = sessionActivityStages.get(dst);
   if (!stage) return;
-  if (stage.retryTimer) clearTimeout(stage.retryTimer);
+  stage.dispose();
   sessionActivityStages.delete(dst);
 }
 
@@ -2700,7 +2681,7 @@ function sendCatalogInvalidation(
         try { client.closeLink(dst, 'transport-timeout', 'inbound'); }
         catch (closeError) { reportPushFailure(dst, item.channel, closeError); }
       },
-      () => client.hasReliableSendProgress?.(dst) !== false,
+      () => canParkPushStage(dst, client),
     );
     canRecoverPushStage.set(stage, () => stage.size > 0 && current());
     link.pendingCatalog = stage;
@@ -2755,7 +2736,7 @@ function sendPluginCatalogInvalidation(
       (item, error) => {
         reportPushFailure(dst, item.channel, error);
       },
-      () => client.hasReliableSendProgress?.(dst) !== false,
+      () => canParkPushStage(dst, client),
     );
     canRecoverPushStage.set(stage, () => stage.size > 0 && current());
     link.pendingPluginCatalog = stage;
@@ -2812,6 +2793,13 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
   if (!activeClient) return;
   const topic = topicForPush(channel, payload);
   if (!topic) return;
+  const recentWorkdirsChanged = channel === RECENT_WORKDIRS_CHANGED_CHANNEL;
+  if (recentWorkdirsChanged) {
+    const scope = broadcastTap.captureDataOwnerBroadcastScope();
+    if (!ownerStamp?.dataOwnerId || !broadcastTap.isDataOwnerBroadcastScopeCurrent(scope)
+      || ownerStamp.dataOwnerId !== scope.ownerStamp?.dataOwnerId
+      || ownerStamp.ownerGeneration !== scope.ownerStamp?.ownerGeneration) return;
+  }
   const backgroundCatalogChange = BACKGROUND_CATALOG_CHANNELS.has(channel);
   if (channel === PROVIDER_GROUP_CHANGED_CHANNEL || backgroundCatalogChange) {
     const scope = broadcastTap.captureDataOwnerBroadcastScope();
@@ -2825,7 +2813,7 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
   }
   const catalogSource = (channel === CONTROLLED_MODEL_CATALOG_CHANGED || channel === CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL)
     ? (payload as { sourcePeer?: string } | null)?.sourcePeer : undefined;
-  let remotePayload = channel === PLUGIN_ENGINES_CHANGED_CHANNEL
+  let remotePayload = recentWorkdirsChanged || channel === PLUGIN_ENGINES_CHANGED_CHANNEL
     ? {}
     : channel === CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL
       ? (typeof catalogSource === 'string' && catalogSource && !isScopedPeer(catalogSource)
@@ -2867,6 +2855,7 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
     const lookup = known ? subscriptions.getKnownControllersForTopic : subscriptions.getControllersForTopic;
     const ordinary = [...new Set([...lookup(topic), ...(listMessage
       ? lookup('sessions').filter(receivesListMessages) : [])])];
+    if (recentWorkdirsChanged) return ordinary.filter(dst => !isScopedPeer(dst) && captureInboundController(dst)());
     if (catalogSource !== undefined) {
       const sourceIndex = ordinary.indexOf(catalogSource);
       if (sourceIndex !== -1) ordinary.splice(sourceIndex, 1);
@@ -3016,7 +3005,7 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
     if (channel === 'local-db:sessions:patched') {
       const item = targetPayload as SessionPatch;
       if (item?.patch?.status === 'deleted' || item?.patch?.status === 'archived') {
-        sessionActivityStages.get(dst)?.queue.delete(item.sessionId);
+        sessionActivityStages.get(dst)?.delete(item.sessionId);
       }
       if (item?.patch && Object.keys(item.patch).every((key) => key === 'title' || key === 'extraDirs')) {
         stageSessionPatch(dst, targetPayload, ownerStamp);
@@ -3477,7 +3466,11 @@ async function handleFrame(client: PeerLinks, env: Envelope): Promise<void> {
     case 'invoke':
       if (!src || !env.id) return;
       wakePeerPushStages(src);
-      await handleInvoke(client, src, env.id, env.payload as InvokePayload);
+      const payload = env.payload as InvokePayload | undefined;
+      if (payload && (isViewPackageBlockRequest(payload.channel, payload.args) ||
+        (isMcpAppPackageInvoke(payload.channel, payload.args) && !canAcknowledgeViewPackage(client, src))))
+        await handleViewPackageBlock(client, src, env.id, payload);
+      else await handleInvoke(client, src, env.id, payload);
       return;
     default:
       return;
@@ -3575,6 +3568,7 @@ function handleLinkOpen(
     markControllerLinkActive(client, src);
     syncForwarding();
     flushRemoteInvokeResultOutbox(src);
+    wakePeerPushStages(src);
     return;
   }
   if (isSharedTaskPeer(src)) {
@@ -3620,6 +3614,7 @@ function handleLinkOpen(
     topicSubscriptionControllers.add(src);
     subscriptions.updateControllerMetadata(src, sharedTask.author.displayName, sanitizeControllerCapabilities(payload?.capabilities));
     flushRemoteInvokeResultOutbox(src);
+    wakePeerPushStages(src);
     return;
   }
   if (!readDeviceLinkSettings().remoteControlEnabled) {
@@ -3653,7 +3648,8 @@ function handleLinkOpen(
     replayedAccept = client.sendLinkAccept(src, requestId, {
       appVersion: app.getVersion(),
       allowlistHash: computeAllowlistHash(),
-      capabilities: sameAccountCapabilities(),
+      capabilities: viewPackagesEnabled()
+        ? [...sameAccountCapabilities(), MCP_APP_VIEW_PACKAGE_CAPABILITY] : sameAccountCapabilities(),
     });
   } catch (err) {
     log.warn(
@@ -3667,6 +3663,7 @@ function handleLinkOpen(
     const connection = connectionOf(client, src);
     if (accepted?.connection === connection && accepted.epoch === (readConnectionEpoch(connection) ?? 0)) {
       markControllerLinkActive(client, src, capabilities, true);
+      wakePeerPushStages(src);
       log.info(`control link re-accepted for a repeated link-open from ${shortId(src)}`);
       return;
     }
@@ -3683,6 +3680,7 @@ function handleLinkOpen(
   }
   syncForwarding();
   flushRemoteInvokeResultOutbox(src);
+  wakePeerPushStages(src);
   if (!knownModernController) {
     flushMakerEventBatchesFor(src);
     drainOfflinePushQueueTo(src, [LEGACY_TOPIC]);
@@ -3691,12 +3689,64 @@ function handleLinkOpen(
   log.info(`control link opened by ${shortId(src)} (${name})`);
 }
 
+function packageSendPressured(client: PeerLinks, src: string): boolean {
+  if (client.hasBackgroundTransferPressure?.(src) !== false) return true;
+  for (const invoke of inFlightRemoteInvokeResults.values()) {
+    if (invoke.interactive) return true;
+  }
+  for (const result of remoteInvokeResultOutbox.values()) {
+    if (result.src === src && result.channel && !isBackgroundInvoke(result.channel, result.args)) return true;
+  }
+  return false;
+}
+
+function canAcknowledgeViewPackage(client: PeerLinks, src: string): boolean {
+  return !!client.hasPendingInvokeResult && client.hasReliableSendProgress(src);
+}
+
+async function handleViewPackageBlock(client: PeerLinks, src: string, id: string, payload: InvokePayload): Promise<void> {
+  const epoch = remoteInvokeLinkEpoch.get(src) ?? 0;
+  const canReply = () => activeClient === client && (remoteInvokeLinkEpoch.get(src) ?? 0) === epoch &&
+    isSameAccountController(src) && readDeviceLinkSettings().remoteControlEnabled && !isControllerRevoked(src);
+  const isCurrent = () => canReply() && viewPackagesEnabled() && canAcknowledgeViewPackage(client, src);
+  if (!canReply()) return;
+  if (!isCurrent()) {
+    sendInvokeResultSafe(client, src, id, { ok: false,
+      error: { code: 'IPC_ERROR', message: 'MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY' } }, payload.channel, payload.args);
+    return;
+  }
+  const key = `${src}\u0000${id}`;
+  try {
+    await viewPackageBlocks.enqueue({
+      peer: src, requestId: id, isCurrent, isPressured: () => packageSendPressured(client, src),
+      run: async signal => {
+        try {
+          await handleInvoke(client, src, id, payload, signal);
+          while (isCurrent() && (remoteInvokeResultOutbox.has(key) || client.hasPendingInvokeResult!(src, id)))
+            await waitForViewPackageTransfer(4, signal);
+        } finally {
+          if (signal.aborted || !isCurrent()) removeRemoteInvokeResultOutboxEntry(key);
+        }
+      },
+    });
+  } catch (error) {
+    if (!canReply()) return;
+    const errorReply = !canAcknowledgeViewPackage(client, src)
+      ? { code: 'IPC_ERROR' as const, message: 'MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY' }
+      : { code: error instanceof DeviceLinkError ? error.code : 'BACKPRESSURE' as const, message: 'view package block deferred' };
+    if (!client.hasPendingInvokeResult?.(src, id))
+      sendInvokeResultSafe(client, src, id, { ok: false, error: errorReply }, payload.channel, payload.args);
+  }
+}
+
 async function handleInvoke(
   client: PeerLinks,
   src: string,
   requestId: string,
   payload: PeerInvokePayload | undefined,
+  packageSignal?: AbortSignal,
 ): Promise<void> {
+  if (packageSignal?.aborted) return;
   const cacheKey = `${src}\u0000${requestId}`;
   const invokeLinkEpoch = remoteInvokeLinkEpoch.get(src) ?? 0;
   const payloadJson = JSON.stringify(payload) ?? '';
@@ -3874,6 +3924,7 @@ async function handleInvoke(
     }
     const waiterEntry: InFlightRemoteInvoke = {
       channel: payload?.channel,
+      interactive: false,
       promise: existingListing.promise,
       bytes: invokeBytes,
       fingerprint,
@@ -3983,6 +4034,7 @@ async function handleInvoke(
   ).finally(releaseBusyLease);
   const inFlightEntry = {
     channel: payload?.channel,
+    interactive,
     promise: resultPromise,
     bytes: invokeBytes,
     fingerprint,
@@ -4016,6 +4068,12 @@ async function handleInvoke(
       remoteListingFlights.delete(listingKey);
     }
   }
+  if (packageSignal && result.ok) {
+    while (packageSendPressured(client, src) && (remoteInvokeLinkEpoch.get(src) ?? 0) === invokeLinkEpoch)
+      await waitForViewPackageTransfer(12 + Math.floor(Math.random() * 12), packageSignal);
+    if ((remoteInvokeLinkEpoch.get(src) ?? 0) !== invokeLinkEpoch) return;
+  }
+  if (packageSignal?.aborted) return;
   const accepted = sendInvokeResultSafe(
     client,
     src,
@@ -4437,6 +4495,7 @@ function sendInvokeResultSafe(
     fingerprint !== undefined
     && channel !== REMOTE_AGENT_CHANNEL
     && channel !== PROVIDER_SHARE_INSIGHTS_CHANNEL
+    && !isMcpAppPackageInvoke(channel, args)
     && !isFilePeerStreamTransfer({ channel, args })
     && !(
       channel === DL_REMOTE_TERMINAL_CHANNEL
@@ -4523,8 +4582,26 @@ function trySendInvokeResult(
     };
   }
   let candidate = result;
+  let sendGuard = terminalSendGuard;
+  if (candidate.ok && isMcpAppPackageInvoke(channel, args)) {
+    const packageGuard = viewPackageReplyGuard(candidate.result);
+    const blockSignal = viewPackageBlocks.signalFor(src, requestId);
+    const linkEpoch = remoteInvokeLinkEpoch.get(src) ?? 0;
+    const isAuthorized = () => (remoteInvokeLinkEpoch.get(src) ?? 0) === linkEpoch &&
+      isSameAccountController(src) && readDeviceLinkSettings().remoteControlEnabled &&
+      !isControllerRevoked(src) && !blockSignal?.aborted && packageGuard?.() === true &&
+      canAcknowledgeViewPackage(client, src);
+    const denied: InvokeResultPayload = { ok: false, error: {
+      code: 'IPC_ERROR', message: canAcknowledgeViewPackage(client, src)
+        ? 'MCP_APP_VIEW_UNAVAILABLE' : 'MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY',
+    } };
+    if (isAuthorized()) {
+      if (blockSignal && packageSendPressured(client, src)) return { sent: false, result: candidate };
+      sendGuard = { isAuthorized, revokedPayload: denied };
+    } else candidate = denied;
+  }
   try {
-    if (terminalSendGuard) client.sendInvokeResult(src, requestId, candidate, terminalSendGuard);
+    if (sendGuard) client.sendInvokeResult(src, requestId, candidate, sendGuard);
     else client.sendInvokeResult(src, requestId, candidate);
     return { sent: true, result: candidate };
   } catch (err) {
@@ -5277,6 +5354,7 @@ function handleSubscriptionFrame(
       const sessionId = topic.startsWith('session:') ? topic.slice('session:'.length) : null;
       if (sessionId) dropMakerEventBatch(src, sessionId);
       if (sessionId) sessionSyncStages.get(src)?.sessions.delete(sessionId);
+      if (sessionId && isSharedTaskPeer(src)) sessionActivityStages.get(src)?.delete(sessionId);
     }
   }
   syncForwarding();
@@ -5408,6 +5486,7 @@ function noteDaemonInboundLinkAccepted(link: DaemonInboundLink): void {
     subscriptions.subscribe(src, [LEGACY_TOPIC], name, capabilities);
   }
   syncForwarding();
+  wakePeerPushStages(src);
   if (!knownModernController) {
     flushMakerEventBatchesFor(src);
     drainOfflinePushQueueTo(src, [LEGACY_TOPIC]);
@@ -5479,6 +5558,7 @@ function reserveDaemonRemoteInvokeAdmission(
   const key = src + '\u0000daemon-invoke:' + (++daemonAdmissionSequence);
   const entry: InFlightRemoteInvoke = {
     channel: payload && payload.channel,
+    interactive,
     promise: Promise.resolve({ ok: false, error: { code: 'BACKPRESSURE', message: 'daemon admission placeholder' } }),
     bytes: invokeBytes,
     fingerprint,
@@ -5499,6 +5579,12 @@ async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: 
   }
   if (channel === DL_REMOTE_TERMINAL_CHANNEL) {
     throw new Error('[REMOTE_TERMINAL_UNAVAILABLE] remote terminal is not available in remote daemon mode');
+  }
+  if (channel === MCP_APPS_INVOKE) {
+    const operation = args[1];
+    if (isMcpAppPackageInvoke(channel, args) || (operation && typeof operation === 'object' &&
+        'viewPackage' in operation && operation.viewPackage === 1))
+      throw new Error('MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY');
   }
   const owner = broadcastTap.captureDataOwnerBroadcastScope();
   const ownerIsCurrent = () => broadcastTap.isDataOwnerBroadcastScopeCurrent(owner);
@@ -6593,6 +6679,8 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
   try {
     let args = payload.args ?? [];
     const invocationOwner = broadcastTap.captureDataOwnerBroadcastScope();
+    const assertMessageDeleteAccess = payload.channel === 'maker:message:delete'
+      ? ports.captureMessageDeleteAccess?.(src) : undefined;
     const workerPreferenceLink = payload.channel === ORCA_WORKER_PERMISSION_PREFERENCE
       ? captureInboundController(src) : undefined;
     const githubPluginLink = ordinaryPeer && isGithubPluginWriteInvoke(payload.channel, args)
@@ -6664,6 +6752,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
           ? { providerPicker: providerPickerRequest(payload) } : {}),
         sharedTask: getDeviceLinkInvokeContext()?.sharedTask,
         sharedTaskSetting: getDeviceLinkInvokeContext()?.sharedTaskSetting,
+        ...(assertMessageDeleteAccess ? { assertMessageDeleteAccess } : {}),
         ...(workerPreferenceLink ? { assertWorkerPreferenceAccess: () => {
           if (!isSameAccountController(src) || !workerPreferenceLink() ||
               !broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner) ||
@@ -6920,7 +7009,16 @@ const __testing = {
     return offlinePushQueue.snapshot(deviceId);
   },
   sessionActivityStageSize(deviceId: string): number {
-    return sessionActivityStages.get(deviceId)?.queue.size ?? 0;
+    return sessionActivityStages.get(deviceId)?.size ?? 0;
+  },
+  sessionActivityStageHasActiveTimer(deviceId: string): boolean {
+    return sessionActivityStages.get(deviceId)?.hasActiveTimer ?? false;
+  },
+  sessionPatchStageSize(deviceId: string): number {
+    return sessionPatchStages.get(deviceId)?.size ?? 0;
+  },
+  sessionPatchStageHasActiveTimer(deviceId: string): boolean {
+    return sessionPatchStages.get(deviceId)?.hasActiveTimer ?? false;
   },
   latestStatePushStageSize(deviceId: string): number {
     return latestStatePushStages.get(deviceId)?.size ?? 0;

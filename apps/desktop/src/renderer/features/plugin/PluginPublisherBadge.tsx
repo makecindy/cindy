@@ -6,9 +6,12 @@ import type { PluginPresentationOrigin } from './lib/pluginMarketPresentation';
 type PluginPublisherProps = {
   kind?: PluginMarketItem['publisherKind'];
   origin?: PluginPresentationOrigin;
+  organizationAdopted?: boolean;
 };
 
-function publisherIdentity({ kind, origin }: PluginPublisherProps) {
+type PublisherIdentity = 'official' | 'community' | 'team' | 'custom' | 'local';
+
+function publisherIdentity({ kind, origin }: PluginPublisherProps): PublisherIdentity | null {
   return origin === 'organization' ? 'team'
     : origin === 'custom' ? 'custom'
       : origin === 'local' ? 'local'
@@ -16,17 +19,8 @@ function publisherIdentity({ kind, origin }: PluginPublisherProps) {
           : origin === 'public' && kind === 'personal' ? 'community' : null;
 }
 
-export function PluginPublisherBadge({ sourceLabel, ...props }: PluginPublisherProps & { sourceLabel?: string }) {
+function IdentityBadge({ identity }: { identity: PublisherIdentity }) {
   const { t } = useTranslation();
-  if (sourceLabel) {
-    return (
-      <span className="inline-flex h-5 max-w-full shrink-0 items-center rounded-full bg-[var(--surface-chip)] px-1.5 text-11 font-medium leading-none text-[var(--text-secondary)]">
-        <span className="truncate">{sourceLabel}</span>
-      </span>
-    );
-  }
-  const identity = publisherIdentity(props);
-  if (!identity) return null;
   const Icon = { official: BadgeCheck, community: Users, team: Building2, custom: Folder, local: Monitor }[identity];
   const label = identity === 'official' || identity === 'community' ? t(`settings.ghosts.market.publisherKind.${identity}`)
     : t(`settings.ghosts.page.origin.${identity === 'team' ? 'organization' : identity}`);
@@ -44,10 +38,33 @@ export function PluginPublisherBadge({ sourceLabel, ...props }: PluginPublisherP
   );
 }
 
-export function PluginPublisherDescription(props: PluginPublisherProps) {
+export function PluginPublisherBadge({ sourceLabel, organizationAdopted, ...props }: PluginPublisherProps & { sourceLabel?: string }) {
+  const identity = publisherIdentity(props);
+  const adopted = organizationAdopted === true && identity !== 'team' ? <IdentityBadge identity="team" /> : null;
+  if (sourceLabel) {
+    return (
+      <>
+        <span className="inline-flex h-5 max-w-full shrink-0 items-center rounded-full bg-[var(--surface-chip)] px-1.5 text-11 font-medium leading-none text-[var(--text-secondary)]">
+          <span className="truncate">{sourceLabel}</span>
+        </span>
+        {adopted}
+      </>
+    );
+  }
+  if (!identity) return adopted;
+  return <><IdentityBadge identity={identity} />{adopted}</>;
+}
+
+export function PluginPublisherDescription({ organizationAdopted, hidePublisher, ...props }: PluginPublisherProps & { hidePublisher?: boolean }) {
   const { t } = useTranslation();
   const identity = publisherIdentity(props);
-  return identity ? <p className="mt-3 text-12 leading-5 text-[var(--text-tertiary)]">
-    {t(`settings.ghosts.market.publisherDescription.${identity}`)}
-  </p> : null;
+  const lines = [
+    hidePublisher ? null : identity,
+    organizationAdopted === true && identity !== 'team' ? 'team' as const : null,
+  ].filter((value): value is PublisherIdentity => value !== null);
+  return lines.length ? <>{lines.map(line => (
+    <p key={line} className="mt-3 text-12 leading-5 text-[var(--text-tertiary)]">
+      {t(`settings.ghosts.market.publisherDescription.${line}`)}
+    </p>
+  ))}</> : null;
 }

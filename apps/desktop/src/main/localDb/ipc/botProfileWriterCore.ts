@@ -9,6 +9,7 @@ import { buildDefaultBotIdentity } from '../../../shared/botProfileDefaults.js';
 import { inferBotTemplatePresetId, isBotTemplatePresetId } from '../../../shared/botTemplatePreset.js';
 import { isManagedBotAvatarUrl, isSupportedBotAvatarValue, portableBotAvatarOrFallback } from '../../../shared/botAvatarValue.js';
 import { readBotProjectMode } from '../../../shared/botProjectMode.js';
+import { carryCompanionCloudSync } from '../../../shared/companionCloudSync.js';
 import { companionHomes, inactiveCompanionCopyIds } from '../../companion-cloud/homes.js';
 import { botProfileDir, readBotProfileFolder, writeBotProfileFolder, migrateBotProfileFolder } from '../../maker-ipc/botProfileFolder.js';
 import { botProfileContentChanged, botProfileModelSelectionChanged, mergeBotProfileCapabilities, normalizeBotProfileModelChain } from './botProfileVersioning.js';
@@ -128,6 +129,7 @@ export interface RestoredBotOrigin {
   avatarFallback?: boolean;
   replacesUnfinishedMeeting?: true;
   allowSameName?: true;
+  cloudSync?: { enabled: boolean; at: number | undefined };
   assertCurrent?: () => void;
   onMissingDefaultModel?: () => void;
 }
@@ -219,6 +221,7 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
     delete persistedCapabilities.invitation;
     delete persistedCapabilities.templateId;
     delete persistedCapabilities.cloudAvatarFallback;
+    carryCompanionCloudSync(persistedCapabilities, {});
     if (restored?.avatarFallback === true) persistedCapabilities.cloudAvatarFallback = true;
     if (templateId) persistedCapabilities.templateId = templateId;
     else if (isBotTemplatePresetId(restored?.templateId)) persistedCapabilities.templateId = restored.templateId;
@@ -410,6 +413,7 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
     else delete nextConfig.invitation;
     if (restored?.avatarFallback ?? (previous.cloudAvatarFallback === true)) nextConfig.cloudAvatarFallback = true;
     else delete nextConfig.cloudAvatarFallback;
+    carryCompanionCloudSync(nextConfig, previous, restored?.cloudSync);
     if (Object.prototype.hasOwnProperty.call(body, 'userContextSource')) {
       nextConfig.userContextSource = readBotProfileSource(body.userContextSource, 'userContextSource');
     }

@@ -293,6 +293,10 @@
   }
 }
 
+html:is([data-wallpaper-active='true'], [data-desktop-background='true']) .plugin-wallpaper-note {
+  color: var(--text-primary-emphasis);
+}
+
 .plugin-catalog-frame {
   padding-block-start: var(--space-1_5);
 }
@@ -311,7 +315,7 @@
 }
 
 .plugin-catalog-heading {
-  --wallpaper-glass-fill: var(--surface);
+  container: plugin-catalog-heading / scroll-state;
   position: sticky;
   top: 0;
   z-index: var(--z-raised);
@@ -320,6 +324,12 @@
   gap: var(--space-3);
   min-block-size: var(--space-11);
   background-color: var(--surface);
+}
+
+@container plugin-catalog-heading not scroll-state(stuck: top) {
+  html:is([data-wallpaper-motion='dynamic'], [data-wallpaper-blur='true'], [data-desktop-background='true']) .plugin-catalog-heading > .plugin-wallpaper-scroll-mask {
+    visibility: hidden;
+  }
 }
 
 .plugin-catalog-heading::after {

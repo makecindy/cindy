@@ -1,3 +1,4 @@
+import { parseRealtimeEndpoints } from './realtimeEndpoints.js';
 import { modelInterfacesError } from './modelInterfaceContract.js';
 import { parseModelDisplayPricing } from './modelDisplayPricing.js';
 import { parseModelAccessExchangeRate } from './modelAccessExchangeRate.js';
@@ -838,7 +839,21 @@ export function parseListModelsResponse(
           `response.models[${index}].availability must be available or requires_payment`,
         );
       }
-      const { availability, displayPricing: rawDisplayPricing, silentSwitch, ...legacyShape } = raw;
+      const {
+        availability,
+        displayPricing: rawDisplayPricing,
+        silentSwitch,
+        realtimePurpose,
+        realtimeEndpoints,
+        ...legacyShape
+      } = raw;
+      const isRealtime = raw.mode === "realtime";
+      const endpoints =
+        realtimeEndpoints === undefined ? undefined : parseRealtimeEndpoints(realtimeEndpoints);
+      const purpose =
+        realtimePurpose === "conversation" || realtimePurpose === "transcription"
+          ? realtimePurpose
+          : undefined;
       const displayPricing = parseModelDisplayPricing(rawDisplayPricing);
       const sanitized = sanitizeModelEntryAgents(
         legacyShape,
@@ -861,6 +876,10 @@ export function parseListModelsResponse(
         Array.isArray(entry.agents) && entry.agents.length === 1;
       models.push({
         ...entry, availability,
+        ...(isRealtime && purpose ? { realtimePurpose: purpose } : {}),
+        ...(isRealtime && (endpoints !== undefined || (realtimePurpose !== undefined && !purpose))
+          ? { realtimeEndpoints: realtimePurpose !== undefined && !purpose ? [] : endpoints }
+          : {}),
         ...(displayPricing ? { displayPricing } : {}),
         ...(canSwitch ? { silentSwitch: true } : {}),
       });

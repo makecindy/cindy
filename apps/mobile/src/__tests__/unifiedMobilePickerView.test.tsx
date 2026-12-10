@@ -478,14 +478,22 @@ it.each([
   const text = host.textContent ?? '';
   expect(text.split('Studio Mac')).toHaveLength(2);
   expect(text.indexOf('Studio Mac')).toBeLessThan(text.indexOf('Office PC'));
-  expect(tile('remote:studio:Claude Sub').textContent).toBe('');
+  expect(tile('remote:studio:Claude Sub').textContent).toBe('Studio Mac');
   expect(tile('remote:studio:Claude Sub').getAttribute('aria-label')).toContain('Claude Sub · Studio Mac');
   expect(tile('remote:studio:Claude Sub').getAttribute('aria-label')).toContain('Claude Sub on Home Mac is unavailable');
   expect(host.querySelectorAll('[data-remote-mark]')).toHaveLength(3);
-  await act(async () => tile('remote:studio:Claude Sub').click());
-  expect(onFilter).toHaveBeenCalledWith('remote:studio:Claude Sub');
+  const sourceLabel = [...tile('remote:studio:Claude Sub').querySelectorAll('*')].find(node => node.textContent === 'Studio Mac') as HTMLElement;
+  expect(sourceLabel).toBeTruthy();
+  await act(async () => sourceLabel.click());
+  expect(onFilter).toHaveBeenCalledExactlyOnceWith('remote:studio:Claude Sub');
+  onFilter.mockClear();
+  await act(async () => tile('remote:studio:Claude Sub').querySelector<HTMLElement>('[data-remote-mark]')!.click());
+  expect(onFilter).toHaveBeenCalledExactlyOnceWith('remote:studio:Claude Sub');
+  onFilter.mockClear();
+  await act(async () => tile('remote:studio:OpenRouter').click());
+  expect(onFilter).toHaveBeenCalledExactlyOnceWith('remote:studio:OpenRouter');
   await render('remote:studio:Claude Sub');
-  expect(tile('remote:studio:Claude Sub').textContent).toBe('');
+  expect(tile('remote:studio:Claude Sub').textContent).toBe('Studio Mac');
   expect(tile('remote:studio:Claude Sub').getAttribute('aria-label')).toContain('Claude Sub · Studio Mac');
   expect(tile('account').textContent).toBe('');
 });
@@ -1315,4 +1323,42 @@ it('does not dismiss the keyboard when iOS picker mounts hidden', async () => {
     },
   } as any)));
   expect(Keyboard.dismiss).not.toHaveBeenCalled();
+});
+
+it('suppresses iOS initialScrollTargetId while hidden, searching, pending, or after filter resets', async () => {
+  const makeRow = (i: number, selected = false) => ({
+    key: `m-${i}`, selected,
+    entry: { displayName: `Model ${i}`, capabilities: { codex: { wireModelId: `m-${i}`, efforts: [] } } },
+    config: { agent: 'codex', providerId: 'openai', modelId: `m-${i}`, effort: '', fast: false },
+    subtitle: 'OpenAI', providerMark: {},
+  });
+  const baseProps = {
+    visible: true,
+    testID: 'picker',
+    title: 'Models',
+    query: '',
+    queryPending: false,
+    filter: 'openai',
+    filters: [{ id: 'all', label: 'All' }, { id: 'openai', label: 'OpenAI' }],
+    groups: [{ key: 'openai', title: 'OpenAI', rows: [makeRow(0), makeRow(1), makeRow(2), makeRow(3), makeRow(4, true)] }],
+    onClose: vi.fn(),
+    onQuery: vi.fn(),
+    onFilter: vi.fn(),
+  };
+  const target = () => host.querySelector('[data-testid="picker.list"]')?.getAttribute('data-initial-scroll') ?? null;
+
+  await act(async () => root.render(createElement(IosModelPickerView, { ...baseProps, visible: false } as any)));
+  expect(target()).toBeNull();
+
+  await act(async () => root.render(createElement(IosModelPickerView, baseProps as any)));
+  expect(target()).toBe('openai:m-4');
+
+  await act(async () => root.render(createElement(IosModelPickerView, { ...baseProps, query: 'model' } as any)));
+  expect(target()).toBeNull();
+
+  await act(async () => root.render(createElement(IosModelPickerView, { ...baseProps, queryPending: true } as any)));
+  expect(target()).toBeNull();
+
+  await act(async () => root.render(createElement(IosModelPickerView, { ...baseProps, filter: 'all' } as any)));
+  expect(target()).toBeNull();
 });

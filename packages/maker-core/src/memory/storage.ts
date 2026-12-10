@@ -101,6 +101,12 @@ export function parseBotMemoryScopeKey(scopeKey: string): string | null {
   }
 }
 
+export const USER_MEMORY_SCOPE_KEY = 'user:account';
+
+export function isUserMemoryScopeKey(scopeKey: string): boolean {
+  return scopeKey === USER_MEMORY_SCOPE_KEY;
+}
+
 export const SSH_SCOPE_KEY_PREFIX = 'ssh:';
 const BOT_SCOPE_KEY_PREFIX = 'bot:';
 
@@ -263,19 +269,46 @@ export class MemoryStorage {
     return records;
   }
 
-  async read(filename: string): Promise<MemoryRecord> {
+  async read(filename: string, opts?: { allowSeparatorFallback?: boolean }): Promise<MemoryRecord> {
     this.assertSafeFilename(filename);
     const rec = await this.readRecord(filename);
-    if (!rec) throw new MemoryError('not-found', `memory not found: ${filename}`);
-    return rec;
+    if (rec) return rec;
+    if (opts?.allowSeparatorFallback) {
+      const fallback = await this.resolveSeparatorTolerantFilename(filename);
+      if (fallback) {
+        const matched = await this.readRecord(fallback);
+        if (matched) return matched;
+      }
+    }
+    throw new MemoryError('not-found', `memory not found: ${filename}`);
   }
 
-  async write(opts: WriteOptions): Promise<WriteResult> {
+  private async resolveSeparatorTolerantFilename(filename: string): Promise<string | null> {
+    const parsed = parseFilename(filename);
+    if (!parsed) return null;
+    const normalizeSep = (slug: string) => slug.toLowerCase().replace(/[-_]+/g, '-');
+    const targetKey = normalizeSep(parsed.slug);
+    let entries: string[];
+    try {
+      entries = await fs.readdir(this.dir);
+    } catch {
+      return null;
+    }
+    const matches = entries.filter((entry) => {
+      const entryParsed = parseFilename(entry);
+      return entryParsed !== null
+        && entryParsed.type === parsed.type
+        && normalizeSep(entryParsed.slug) === targetKey;
+    });
+    return matches.length === 1 ? matches[0] : null;
+  }
+
+  async write(opts: WriteOptions, replacing: readonly string[] = []): Promise<WriteResult> {
     const normalized: WriteOptions = { ...opts, name: normalizeShardName(opts.name) };
     this.validateOpts(normalized);
     return this.mutate(async () => {
       const filename = await this.resolveFilename(normalized.type, opts.name);
-      return this.writeFile(normalized, filename);
+      return this.writeFile(normalized, filename, replacing);
     });
   }
 
@@ -408,7 +441,11 @@ export class MemoryStorage {
     return current;
   }
 
-  private async writeFile(opts: WriteOptions, filename: string): Promise<WriteResult> {
+  private async writeFile(
+    opts: WriteOptions,
+    filename: string,
+    replacing: readonly string[] = [],
+  ): Promise<WriteResult> {
     this.validateOpts(opts);
     const fullPath = path.join(this.dir, filename);
 
@@ -457,6 +494,8 @@ export class MemoryStorage {
         `body ${Buffer.byteLength(nextBody, 'utf8')} bytes > 硬上限 ${hardLimit}`,
       );
     }
+
+    await this.assertIndexBudget(filename, nextFrontmatter, replacing);
 
     if (preserveBody) nextFrontmatter.bodyLength = nextBody.length;
     const fileText = matter.stringify({ content: nextBody }, nextFrontmatter);
@@ -566,28 +605,7 @@ export class MemoryStorage {
   }
 
   private async rebuildIndexInner(): Promise<void> {
-    const records = await this.list();
-    const grouped = new Map<MemoryType, MemoryRecord[]>();
-    for (const rec of records) {
-      const arr = grouped.get(rec.frontmatter.type) ?? [];
-      arr.push(rec);
-      grouped.set(rec.frontmatter.type, arr);
-    }
-    const lines: string[] = ['# Memory Index', ''];
-    if (records.length === 0) {
-      lines.push('_(empty — no memories saved yet for this workdir)_', '');
-    } else {
-      for (const type of CURATED_MEMORY_TYPES) {
-        const items = grouped.get(type);
-        if (!items || items.length === 0) continue;
-        lines.push(`## ${type}`);
-        for (const r of items) {
-          lines.push(`- [${r.filename}] ${r.frontmatter.title} — ${r.frontmatter.description}`);
-        }
-        lines.push('');
-      }
-    }
-    const content = lines.join('\n');
+    const content = renderMemoryIndex(await this.list());
     this.beforeFileWrite?.();
     await writeFileNoFollow(path.join(this.dir, INDEX_FILENAME), content, this.beforeFileWrite);
     this.indexCache = content;
@@ -694,6 +712,31 @@ export class MemoryStorage {
     }
   }
 
+  private async assertIndexBudget(
+    filename: string,
+    next: MemoryFrontmatter,
+    replacing: readonly string[],
+  ): Promise<void> {
+    const hard = this.config.hardIndexBytes;
+    if (!(hard > 0) || !(CURATED_MEMORY_TYPES as readonly string[]).includes(next.type)) return;
+    const records = await this.list();
+    const before = Buffer.byteLength(renderMemoryIndex(records), 'utf8');
+    const after = Buffer.byteLength(
+      renderMemoryIndex([
+        ...records.filter((r) => r.filename !== filename && !replacing.includes(r.filename)),
+        { filename, slug: '', frontmatter: next, body: '', sizeBytes: 0 },
+      ]),
+      'utf8',
+    );
+    if (after > hard && after > before) {
+      throw new MemoryError(
+        'index-too-large',
+        `MEMORY.md 索引将达 ${after} 字节 > 硬上限 ${hard}; 先用 memory_consolidate 合并重复条目`
+          + '或 memory_delete 删除过时条目, 再写入',
+      );
+    }
+  }
+
   async assessWarning(filename: string): Promise<WriteWarningDetail | undefined> {
     const rec = await this.read(filename);
     await this.getIndex();
@@ -717,10 +760,39 @@ export class MemoryStorage {
         kind: 'index-size-exceeded',
         sizeBytes: indexBytes,
         softLimitBytes: this.config.maxIndexBytes,
+        ...(this.config.hardIndexBytes > 0 ? { hardLimitBytes: this.config.hardIndexBytes } : {}),
       };
     }
     return undefined;
   }
+}
+
+export const MEMORY_INDEX_HEADING = '# Memory Index';
+
+export function renderMemoryIndex(records: readonly MemoryRecord[]): string {
+  const grouped = new Map<MemoryType, MemoryRecord[]>();
+  for (const rec of records) {
+    const arr = grouped.get(rec.frontmatter.type) ?? [];
+    arr.push(rec);
+    grouped.set(rec.frontmatter.type, arr);
+  }
+  const lines: string[] = [MEMORY_INDEX_HEADING, ''];
+  let listed = 0;
+  for (const type of CURATED_MEMORY_TYPES) {
+    const items = grouped.get(type);
+    if (!items || items.length === 0) continue;
+    lines.push(`## ${type}`);
+    for (const r of items) {
+      const day = /^\d{4}-\d{2}-\d{2}/.exec(r.frontmatter.updatedAt)?.[0];
+      lines.push(
+        `- [${r.filename}] ${r.frontmatter.title} — ${r.frontmatter.description}${day ? ` (${day})` : ''}`,
+      );
+      listed += 1;
+    }
+    lines.push('');
+  }
+  if (listed === 0) lines.push('_(empty — no memories saved yet)_', '');
+  return lines.join('\n');
 }
 
 interface ParsedShard {

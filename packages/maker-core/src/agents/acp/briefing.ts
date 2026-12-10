@@ -50,6 +50,10 @@ const HANDOFF_HEADERS = [
   '[Session fork · internal context]',
 ] as const;
 
+const HANDOFF_HEADER_PREFIXES = [
+  '<prior_task_context',
+] as const;
+
 const HANDOFF_TERMINATORS = [
   "== End of handoff note; the user's new message follows ==",
   "== End of rebuild note; the user's new message follows ==",
@@ -210,19 +214,27 @@ export function defusePluginEngineWireEnvelope(
   extraCommands?: Iterable<string>,
 ): PluginEngineWireMessage {
   if (outgoing === userMessage) return outgoing;
-  const defuseBeforeTail = (full: string, tail: string): string => {
-    if (!full.endsWith(tail) || full.length === tail.length) return full;
-    const prefix = full.slice(0, full.length - tail.length);
-    const defused = defusePluginEngineSlashMentions(prefix, extraCommands);
-    return defused === prefix ? full : defused + tail;
+  const defuseSurroundingUserText = (full: string, userText: string): string => {
+    if (full.length === userText.length) return full;
+    if (full.endsWith(userText)) {
+      const prefix = full.slice(0, full.length - userText.length);
+      const defused = defusePluginEngineSlashMentions(prefix, extraCommands);
+      return defused === prefix ? full : defused + userText;
+    }
+    if (full.startsWith(userText)) {
+      const suffix = full.slice(userText.length);
+      const defused = defusePluginEngineSlashMentions(suffix, extraCommands);
+      return defused === suffix ? full : userText + defused;
+    }
+    return full;
   };
   if (typeof outgoing === 'string') {
-    return typeof userMessage === 'string' ? defuseBeforeTail(outgoing, userMessage) : outgoing;
+    return typeof userMessage === 'string' ? defuseSurroundingUserText(outgoing, userMessage) : outgoing;
   }
   const userContent = typeof userMessage === 'string' ? userMessage : userMessage.content;
   if (typeof outgoing.content === 'string') {
     if (typeof userContent !== 'string') return outgoing;
-    const next = defuseBeforeTail(outgoing.content, userContent);
+    const next = defuseSurroundingUserText(outgoing.content, userContent);
     return next === outgoing.content ? outgoing : { ...outgoing, content: next };
   }
   if (Array.isArray(userContent)) {
@@ -243,9 +255,9 @@ export function defusePluginEngineWireEnvelope(
   for (let i = content.length - 1; i >= 0; i -= 1) {
     const block = content[i]!;
     if (block.type !== 'text' || typeof block.text !== 'string') continue;
-    if (!userTailPreserved && block.text.endsWith(userContent)) {
+    if (!userTailPreserved && (block.text.endsWith(userContent) || block.text.startsWith(userContent))) {
       userTailPreserved = true;
-      const text = defuseBeforeTail(block.text, userContent);
+      const text = defuseSurroundingUserText(block.text, userContent);
       if (text !== block.text) {
         content[i] = { ...block, text };
         changed = true;
@@ -441,6 +453,18 @@ function findStandaloneLineIndex(text: string, line: string): number {
   return -1;
 }
 
+function findStandaloneLinePrefixIndex(text: string, prefix: string): number {
+  let from = 0;
+  while (from <= text.length - prefix.length) {
+    const idx = text.indexOf(prefix, from);
+    if (idx < 0) return -1;
+    const startOk = idx === 0 || text.charCodeAt(idx - 1) === 10;
+    if (startOk) return idx;
+    from = idx + 1;
+  }
+  return -1;
+}
+
 function findHandoffBodySpan(text: string): { headerIdx: number; terminatorIdx: number } | null {
   let terminatorIdx = -1;
   for (const marker of HANDOFF_TERMINATORS) {
@@ -453,6 +477,12 @@ function findHandoffBodySpan(text: string): { headerIdx: number; terminatorIdx: 
   let headerIdx = -1;
   for (const header of HANDOFF_HEADERS) {
     const idx = findStandaloneLineIndex(text, header);
+    if (idx >= 0 && idx < terminatorIdx && (headerIdx < 0 || idx < headerIdx)) {
+      headerIdx = idx;
+    }
+  }
+  for (const prefix of HANDOFF_HEADER_PREFIXES) {
+    const idx = findStandaloneLinePrefixIndex(text, prefix);
     if (idx >= 0 && idx < terminatorIdx && (headerIdx < 0 || idx < headerIdx)) {
       headerIdx = idx;
     }

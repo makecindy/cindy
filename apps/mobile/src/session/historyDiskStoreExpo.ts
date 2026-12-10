@@ -26,6 +26,21 @@ function defaultNativeExcludeFromBackup(): ((directoryUri: string) => Promise<bo
 const pathUriOf = (value: unknown): string | undefined =>
   typeof value === 'string' ? value : (value as { uri?: string } | null | undefined)?.uri;
 
+function writeDigest(text: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b1;
+  let h3 = 0x85ebca77;
+  let h4 = 0xc2b2ae3d;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (code + i), 0x85ebca6b) >>> 0;
+    h3 = Math.imul((h3 << 5) - h3 + code, 0x27d4eb2f) >>> 0;
+    h4 = Math.imul(h4 ^ ((code << 7) | (code >>> 9)), 0x165667b1) >>> 0;
+  }
+  return `${text.length}:${h1.toString(16)}:${h2.toString(16)}:${h3.toString(16)}:${h4.toString(16)}`;
+}
+
 export function createHistoryDiskIO(
   directoryName = 'history-views-v1',
   options?: HistoryDiskIOOptions,
@@ -44,6 +59,7 @@ export function createHistoryDiskIO(
   let documentBackupRefused = false;
   let backupExclusionAttempt: Promise<boolean> | null = null;
   let loggedLayer: 'document' | 'cache' | null = null;
+  const writtenDigests = new Map<string, { dirUri: string; digest: string }>();
 
   const logStorageLayer = (layer: 'document' | 'cache', reason: string) => {
     if (loggedLayer === layer) return;
@@ -112,13 +128,31 @@ export function createHistoryDiskIO(
     async write(name, text) {
       const useDocument = documentDirectory !== null && await ensureDocumentBackupExcluded();
       const targetDirectory = useDocument ? documentDirectory! : cacheDirectory;
+      const digest = writeDigest(text);
+      const previous = writtenDigests.get(name);
+      const targetFile = new File(targetDirectory, name);
+      if (previous && previous.dirUri === targetDirectory.uri && previous.digest === digest && targetFile.exists) {
+        const shadowDirectory = useDocument ? cacheDirectory : documentDirectory;
+        if (shadowDirectory) {
+          try {
+            const shadowFile = new File(shadowDirectory, name);
+            if (shadowFile.exists) shadowFile.delete();
+          } catch {
+          }
+        }
+        return;
+      }
       targetDirectory.create({ intermediates: true, idempotent: true });
       const temporary = new File(targetDirectory, `${name}.tmp`);
       const temporaryUri = temporary.uri;
       try {
         const fs = await import('expo-file-system/legacy');
         await fs.writeAsStringAsync(temporary.uri, text);
-        temporary.moveSync(new File(targetDirectory, name), { overwrite: true });
+        temporary.moveSync(targetFile, { overwrite: true });
+        writtenDigests.set(name, { dirUri: targetDirectory.uri, digest });
+      } catch (error) {
+        writtenDigests.delete(name);
+        throw error;
       } finally {
         const leftover = new File(temporaryUri);
         if (leftover.exists) leftover.delete();
@@ -133,6 +167,7 @@ export function createHistoryDiskIO(
       }
     },
     async remove(name) {
+      writtenDigests.delete(name);
       let firstError: unknown;
       if (documentDirectory) {
         try {

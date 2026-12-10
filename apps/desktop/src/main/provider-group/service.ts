@@ -1,3 +1,5 @@
+import { isPluginGroupProviderId } from '../../shared/pluginGroupIdentity.js';
+import { pluginGroupSessionMemberKey, type PluginGroupSessionRow } from './pluginGroupSessionEligibility.js';
 import type { AgentKind } from '@cindy/maker-core';
 import type { UsageLimitRecoveryOptions } from '../maker-ipc/usageLimitAutoResume.js';
 
@@ -160,6 +162,7 @@ export interface ProviderGroupServiceDeps {
   isReleased(sessionId: string, group: ProviderGroupRef): boolean;
   markReleased(sessionId: string, group: ProviderGroupRef): Promise<void>;
   readSessionRow(sessionId: string): Promise<ProviderGroupSessionRow | null>;
+  readPluginSessionRow?(sessionId: string): Promise<PluginGroupSessionRow | null>;
   readRemoteSessionRow?(sessionId: string): Promise<ProviderGroupRemoteSessionRow | null>;
   resolveImplicitProvider(agentKind: AgentKind, model: string, agentDeviceId?: string): Promise<string | null>;
   persistRoute(sessionId: string, route: ProviderGroupRoute): Promise<void>;
@@ -238,7 +241,7 @@ export interface ProviderGroupService {
   ): Promise<void>;
   beforeSend(sessionId: string, options?: ProviderGroupBeforeSendOptions): Promise<void>;
   claimGuestStartSwitch(sessionId: string): boolean;
-  prepareGuestStartSwitch(sessionId: string): Promise<{ isCurrent(): boolean; dispose(): void } | null>;
+  prepareGuestStartSwitch(sessionId: string, options?: { directOnly?: true; signal?: AbortSignal }): Promise<{ isCurrent(): boolean; dispose(): void } | null>;
   trackGuestStartRecovery(sessionId: string): { signal: AbortSignal; isCurrent(): boolean; dispose(): void };
   noteUserAction(sessionId: string, ownReconnectRecoverySignal?: AbortSignal): void;
   sessionGroup(sessionId: string): Promise<ProviderGroupSessionGroup>;
@@ -1103,6 +1106,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     hooks: ProviderGroupTurnErrorHooks | undefined,
   ): Promise<boolean | number> {
     const decision = decide(sessionId, signals, 'run');
+    if (isPluginGroupProviderId(deps.readBinding(sessionId)?.providerId) && signals.reason !== 'remote_agent_restarted') return false;
     if (decision.action !== 'switch') return false;
     const lease = deps.leaseRecovery(sessionId, token);
     const directRecovery = deps.directGuestSession?.(sessionId)?.captureRecovery?.();
@@ -1152,7 +1156,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
           if (outcome === 'back') {
             await continueOnSameComputer(sessionId, '', lease, restartIsCurrent, hooks);
           } else {
-            if (!restartIsCurrent()) return;
+            if (!restartIsCurrent() || (row.agentKind === 'acp' && isPluginGroupProviderId(deps.readBinding(sessionId)?.providerId))) return;
             let mutationStarted = false;
             run.isCurrent = () => mutationStarted || restartCandidateCurrent();
             run.onRelocationMutationStart = () => {
@@ -1970,6 +1974,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
 
     mayHandleTurnError(sessionId, signals) {
       if (signals.reason === 'remote_agent_restarted') return true;
+      if (isPluginGroupProviderId(deps.readBinding(sessionId)?.providerId)) return false;
       const decision = decideProviderGroupFailure(signals, 'run');
       if (decision.action !== 'switch') return false;
       const binding = deps.readBinding(sessionId);
@@ -2020,6 +2025,28 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     },
 
     async beforeSend(sessionId, options) {
+      const pluginBinding = deps.readBinding(sessionId);
+      if (pluginBinding && isPluginGroupProviderId(pluginBinding.providerId)) {
+        const row = await deps.readPluginSessionRow?.(sessionId);
+        if (!row || row.remoteHostId) return;
+        const config = deps.readGroup(pluginBinding.providerId);
+        if (!config) {
+          await releaseDeletedGroup(sessionId, { providerId: pluginBinding.providerId });
+        } else {
+          const key = pluginGroupSessionMemberKey(pluginBinding.providerId, row);
+          const member = config.members.find(m => m.key === key);
+          if (!member) {
+            if (key === pluginBinding.memberKey) throw new ProviderGroupMemberBlockedError('removed');
+            await deps.writeBinding(sessionId, null);
+            return;
+          }
+          if (key !== pluginBinding.memberKey) await deps.writeBinding(sessionId, {
+            providerId: pluginBinding.providerId, memberKey: member.key,
+          });
+          if (member.paused && member.kind !== 'local') throw new ProviderGroupMemberBlockedError('paused');
+        }
+        return;
+      }
       preSendFailed.delete(sessionId);
       let accepted: { memberKey: string; at: number } | undefined;
       pruneAcceptedRebalance();
@@ -2257,6 +2284,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     },
 
     async rebalanceSuggestion(sessionId) {
+      if (isPluginGroupProviderId(deps.readBinding(sessionId)?.providerId)) return null;
       const context = await rebalanceContext(sessionId);
       if (!context) return null;
       const { binding, source, config, row, current } = context;
@@ -2274,6 +2302,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     },
 
     async rebalanceDecision(sessionId, memberKey, remember, clientId) {
+      if (isPluginGroupProviderId(deps.readBinding(sessionId)?.providerId)) return false;
       if (deps.readRebalanceDisabled?.(sessionId) || !clientId || !/^[A-Za-z0-9_-]{1,128}$/.test(clientId)) return false;
       const loaded = deps.readBinding(sessionId) ? await withTimeout(loadBound(sessionId), PROVIDER_GROUP_BEFORE_SEND_TIMEOUT_MS) : undefined;
       if (deps.readRebalanceDisabled?.(sessionId) || !loaded?.config?.members.some((m) => m.key === memberKey)) return false;
@@ -2316,15 +2345,16 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       return { signal: abort.signal, isCurrent: () => !run.superseded, dispose: done };
     },
 
-    async prepareGuestStartSwitch(sessionId) {
+    async prepareGuestStartSwitch(sessionId, options) {
       const recovery = deps.directGuestSession?.(sessionId)?.captureRecovery?.();
       const { run, done } = trackRun(sessionId);
       let claimed = false;
-      const isCurrent = () => !run.superseded && (recovery === undefined || (recovery !== null && recovery.isCurrent()));
+      const isCurrent = () => !run.superseded && !options?.signal?.aborted
+        && (recovery === undefined || (recovery !== null && recovery.isCurrent()));
       const dispose = () => { recovery?.dispose?.(); done(); };
       try {
-        if (!isCurrent()) return null;
-        if (!deps.guestSwitch?.hasOffer(sessionId) && recovery) {
+        if (!isCurrent() || (options?.directOnly && !recovery)) return null;
+        if ((options?.directOnly || !deps.guestSwitch?.hasOffer(sessionId)) && recovery) {
           const row = await deps.readSessionRow(sessionId);
           if (!isCurrent() || row?.agentDeviceId !== recovery.ownerRoute) return null;
           const token = await recovery.requestSwitch().catch(() => undefined);
@@ -2350,7 +2380,8 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     },
 
     sessionGroup: (sessionId) => readProviderGroupSessionGroup({
-      readBinding: deps.readBinding, readSessionRow: deps.readSessionRow, sourceFor,
+      readBinding: deps.readBinding, readSessionRow: (id) => isPluginGroupProviderId(deps.readBinding(id)?.providerId) && deps.readPluginSessionRow
+        ? deps.readPluginSessionRow(id) : deps.readSessionRow(id), sourceFor,
     }, sessionId),
   };
 }

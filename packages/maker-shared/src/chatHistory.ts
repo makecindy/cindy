@@ -37,6 +37,23 @@ export interface ChatHistoryChange {
 export interface ChatHistoryBatch { cursor: string; changes: ChatHistoryChange[]; hasMore?: boolean }
 type Api = <T>(route: string) => Promise<T>;
 const isCursor = (value: unknown): value is string => typeof value === 'string' && /^\d+$/.test(value);
+export function mainChatReadAdvanced(reads: readonly ChatHistoryRead[] | undefined, changes: readonly unknown[],
+  isLocalRead?: (sequence: bigint) => boolean): boolean {
+  if (!reads) return false;
+  const previous = reads.find(read => read.thread_key === 'main')?.read_seq ?? '0';
+  if (!isCursor(previous)) return false;
+  return changes.some(change => {
+    if (!change || typeof change !== 'object') return false;
+    const read = change as Record<string, unknown>;
+    const key = read.threadKey ?? read.thread_key;
+    const root = read.threadRootId ?? read.thread_root_id;
+    const sequence = read.readSeq ?? read.read_seq;
+    return (key === undefined || key === 'main') && root == null
+      && (key === 'main' || read.threadRootId === null || read.thread_root_id === null)
+      && isCursor(sequence) && BigInt(sequence) > BigInt(previous) && !isLocalRead?.(BigInt(sequence));
+  });
+}
+
 const ROOM_LOST = ['FORBIDDEN', 'NOT_MEMBER', 'NOT_A_MEMBER', 'CONVERSATION_NOT_FOUND', 'ACTOR_NOT_FOUND', 'ACCOUNT_UNAVAILABLE'];
 const errorCode = (error: unknown) => error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
   ? error.code : error instanceof Error ? error.message : '';
@@ -391,6 +408,11 @@ export function createChatHistory(input: {
     hasFreshMessages(room: string) {
       assertCurrent();
       return states.has(room) && checked.has(room) && !dirty.has(room) && Date.now() - checked.get(room)! < 30_000;
+    },
+    metadataStale(room: string) {
+      assertCurrent();
+      return !!states.get(room)?.metadataDirty || metadataDirty.has(room)
+        || (connection > 0 && metadataConnection.get(room) !== connection);
     },
     committedSnapshot: <S extends ChatHistorySnapshot>(room: string): (S & { cacheGeneration: string }) | undefined => {
       assertCurrent();

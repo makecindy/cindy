@@ -21,6 +21,7 @@ import {
 import { createWorkerLabel } from '../workerLabel';
 import { useWorkers } from './useWorkers';
 import { clearWorkerAttention } from '../lib/workerAttentionStore';
+import { switchOrcaWorkerFocus } from '../lib/workerSelectionActions';
 
 const log = createLogger('OrcaWorkerSelection');
 
@@ -363,31 +364,11 @@ export function useOrcaWorkerSelection({
     (workerId: string) => {
       clearSelectionHints();
       const worker = workersRef.current.find((item) => item.workerId === workerId);
-      const isDone = worker?.status === 'done';
-      const acknowledgeDone = isDone && viewVisible;
-      void (async () => {
-        try {
-          const workflows = orcaWorkflowsFor(leadSessionId);
-          await workflows.switchFocus({
-            leadSessionId,
-            workerIdOrLabel: workerId,
-          });
-          let acknowledged = false;
-          if (acknowledgeDone) {
-            try {
-              acknowledged = await acknowledgeDoneWorker(workerId);
-            } catch (err: unknown) {
-              const msg = err instanceof Error ? err.message : String(err);
-              toast.error(msg);
-            }
-          }
-          if (!isDone || acknowledged) clearWorkerAttention(workerId);
-          await refresh();
-        } catch (err: unknown) {
-          const msg = err instanceof Error ? err.message : String(err);
-          toast.error(msg);
-        }
-      })();
+      void switchOrcaWorkerFocus(leadSessionId, workerId, {
+        isDone: worker?.status === 'done',
+        acknowledgeDone: viewVisible ? acknowledgeDoneWorker : undefined,
+        refresh,
+      }).catch((err: unknown) => toast.error(err instanceof Error ? err.message : String(err)));
     },
     [acknowledgeDoneWorker, clearSelectionHints, leadSessionId, refresh, viewVisible],
   );

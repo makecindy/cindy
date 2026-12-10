@@ -13,12 +13,13 @@ import { CompanionDeviceIdentityMismatch, createHostCompanionEntry } from './com
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { startHostCompanionRuntime } from './companion-runtime.ts';
 
-function stream(t, randomness = 0.5, firstRead, { readRegistryImpl, onInvalidate, onWarn } = {}) {
+function stream(t, randomness = 0.5, firstRead, { readRegistryImpl, onInvalidate, onWarn, onResumed } = {}) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 1000 });
   t.mock.method(Math, 'random', () => randomness);
   const sockets = [];
   const reads = [];
   const preferenceKeys = [];
+  const resumed = [];
   const homes = createCompanionHomeRegistry();
   let deviceMismatch = false;
   let readError;
@@ -41,6 +42,7 @@ function stream(t, randomness = 0.5, firstRead, { readRegistryImpl, onInvalidate
     refreshToken: async () => { throw new Error('Fixture has a current token'); },
     request: async () => { throw new Error('Unexpected room request'); }, readProfiles: async () => [],
     current: () => true, changed() {}, accountPreferenceChanged(key) { preferenceKeys.push(key); },
+    accountChangesResumed(missed) { resumed.push(missed); onResumed?.(missed); },
     deliverClaimed: async () => { throw new Error('No fixtures to deliver'); },
     host: {
       homes,
@@ -61,7 +63,7 @@ function stream(t, randomness = 0.5, firstRead, { readRegistryImpl, onInvalidate
     },
   });
   t.after(() => runtime.dispose());
-  return { sockets, runtime, homes, preferenceKeys, readTimes: reads, reads: () => reads.length, mismatch: () => { deviceMismatch = true; },
+  return { sockets, runtime, homes, preferenceKeys, resumed, readTimes: reads, reads: () => reads.length, mismatch: () => { deviceMismatch = true; },
     setReadError(error) { readError = error; },
     async ackReady() {
       const ws = sockets.at(-1);
@@ -116,6 +118,74 @@ test('hands account preference changes to their users and keeps the stream going
   assert.deepEqual(ws.sent.at(-1), { type: 'ack', scope: 'actor:human', cursor: '4' });
   assert.equal(ws.readyState, ws.OPEN);
   assert.equal(s.reads(), 2, 'a preference change is not a reason to re-read the account');
+});
+
+test('says when the account change stream is back, and whether the notices in between can be replayed', async t => {
+  const warnings = [];
+  let failing = false;
+  const s = stream(t, 0.5, undefined, {
+    onWarn: message => warnings.push(message),
+    onResumed() { if (failing) throw new Error('a user of account preferences failed'); },
+  });
+  await setImmediate();
+  assert.deepEqual(s.resumed, [], 'nothing is subscribed yet');
+  const first = await s.ackReady();
+  assert.deepEqual(s.resumed, [false]);
+  first.emit('message', '{"type":"changes","scope":"actor:human","cursor":"7","changes":[]}');
+  assert.deepEqual(s.resumed, [false], 'a batch of changes is not a reconnect');
+
+  first.emit('message', '{"type":"scope_error","scope":"actor:human","error":{"code":"RESET_REQUIRED","details":{"head":"99"}}}');
+  assert.deepEqual(s.resumed, [false], 'not before it has subscribed again');
+  await setImmediate();
+  assert.deepEqual(first.sent.at(-1), { type: 'subscribe', scope: 'actor:human', after: '99' });
+  assert.deepEqual(s.resumed, [false, true]);
+
+  first.emit('message', '{"type":"changes","scope":"actor:human","cursor":"100","changes":[]}');
+  first.terminate();
+  t.mock.timers.tick(60_000);
+  await setImmediate();
+  const second = await s.ackReady();
+  assert.deepEqual(second.sent.at(-1), { type: 'subscribe', scope: 'actor:human', after: '100' });
+  assert.deepEqual(s.resumed, [false, true, false]);
+
+  second.emit('message', '{"type":"scope_error","scope":"actor:human","error":{"code":"CURSOR_AHEAD"}}');
+  await setImmediate();
+  assert.deepEqual(second.sent.at(-1), { type: 'subscribe', scope: 'actor:human', after: '0' });
+  assert.deepEqual(s.resumed, [false, true, false, true]);
+
+  failing = true;
+  second.emit('message', '{"type":"changes","scope":"actor:human","cursor":"3","changes":[]}');
+  second.emit('message', '{"type":"scope_error","scope":"actor:human","error":{"code":"CURSOR_AHEAD"}}');
+  await setImmediate();
+  assert.deepEqual(s.resumed, [false, true, false, true, true]);
+  assert.equal(second.readyState, second.OPEN);
+  assert.deepEqual(warnings, ['Account change resume listener failed']);
+});
+
+test('still says that notices were lost when it could not pick the stream back up the first time', async t => {
+  const s = stream(t);
+  await setImmediate();
+  const first = await s.ackReady();
+  assert.deepEqual(s.resumed, [false]);
+
+  s.setReadError(new Error('the account cannot be read right now'));
+  first.emit('message', '{"type":"scope_error","scope":"actor:human","error":{"code":"RESET_REQUIRED","details":{"head":"99"}}}');
+  await setImmediate();
+  assert.notEqual(first.readyState, first.OPEN, 'the connection is given up');
+  assert.deepEqual(s.resumed, [false], 'nothing has been picked back up yet');
+
+  s.setReadError(undefined);
+  t.mock.timers.tick(60_000);
+  await setImmediate();
+  const second = await s.ackReady();
+  assert.deepEqual(second.sent.at(-1), { type: 'subscribe', scope: 'actor:human', after: '99' });
+  assert.deepEqual(s.resumed, [false, true], 'the notices before 99 will never be replayed');
+
+  second.terminate();
+  t.mock.timers.tick(60_000);
+  await setImmediate();
+  await s.ackReady();
+  assert.deepEqual(s.resumed, [false, true, false], 'and that is said once');
 });
 
 test('stops reconnecting for an identity mismatch until auth_changed', async t => {

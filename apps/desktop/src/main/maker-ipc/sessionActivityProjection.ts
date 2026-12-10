@@ -21,6 +21,13 @@ export function setSessionActivityProvisioningLookup(lookup: ProvisioningLookup 
   provisioningSnapshotLookup = lookup;
 }
 
+type TurnRunningLookup = (sessionId: string) => boolean;
+let turnRunningLookup: TurnRunningLookup | null = null;
+
+export function setSessionActivityTurnRunningLookup(lookup: TurnRunningLookup | null): void {
+  turnRunningLookup = lookup;
+}
+
 let hasPendingWorkerPermission: ((sessionId: string) => boolean) | null = null;
 
 export function setSessionActivityWorkerPermissionLookup(lookup: typeof hasPendingWorkerPermission): void {
@@ -43,6 +50,7 @@ const readDefaultSessionActivity = createSessionActivityReader({
   getProvisioningSnapshot: (sessionId) => provisioningSnapshotLookup?.(sessionId) ?? null,
   getPersistedFacts: readPersistedSessionActivityFacts,
   getLatestTerminal: readLatestSessionTerminal,
+  isTurnRunning: (sessionId) => turnRunningLookup?.(sessionId) === true,
 });
 
 export function readCanonicalSessionActivity(
@@ -105,5 +113,6 @@ export function createCanonicalSessionActivityBatchReader(
     getProvisioningSnapshot: (sessionId) => provisioningSnapshotLookup?.(sessionId) ?? null,
     getPersistedFacts: async (sessionId) => persisted.get(sessionId) ?? null,
     getLatestTerminal,
+    isTurnRunning: (sessionId) => turnRunningLookup?.(sessionId) === true,
   });
 }
