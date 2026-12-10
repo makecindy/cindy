@@ -54,7 +54,8 @@ function isBrokenCryptoEngineError(error: unknown): boolean {
     || message === 'AGENT_NET_COMMAND_FAILED'
     || message === 'AGENT_NET_NATIVE_COMMAND_FAILED'
     || message === 'AGENT_NET_OWNER_CHANGED'
-    || message === 'MEDIA_SESSION_LIMIT';
+    || message === 'MEDIA_SESSION_LIMIT'
+    || message === 'NATIVE_ENGINE_FAILURE';
 }
 function matchingCurrentIdentity(
   initial: PreparedMobileAgentNetIdentity,

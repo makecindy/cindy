@@ -81,6 +81,8 @@ export async function presignMobileAttachmentUpload(
   options: { token: string | null; sharedTaskId?: string; deps?: UploadDeps },
   prepared?: () => void,
 ): Promise<MobileAttachmentPresignResult> {
+  const owner = getMobileAuthOwner();
+  const route = getSelfHostedRelayRouteGeneration();
   const guard = prepared ?? await prepareMobileAgentNetMedia();
   const apiFetch = options.deps?.apiFetch ?? apiFetchRaw;
   const result = await withTransientRemoteRetry(
@@ -102,8 +104,58 @@ export async function presignMobileAttachmentUpload(
     },
     { maxAttempts: PRESIGN_MAX_ATTEMPTS },
   );
-  guard();
-  return normalizePresignResult(result);
+  const normalized = normalizePresignResult(result);
+  try {
+    guard();
+  } catch (error) {
+    if (isMobileAuthOwnerCurrent(owner) && route === getSelfHostedRelayRouteGeneration()) {
+      await deleteMobileAttachmentUpload(normalized.key, options).catch(() => undefined);
+    }
+    throw error;
+  }
+  return normalized;
+}
+
+async function hashAndPresignAttachment(
+  sha256Promise: Promise<string>,
+  candidate: MobileAttachmentUploadCandidate,
+  options: { token: string | null; sharedTaskId?: string; deps?: UploadDeps },
+  prepared: () => void,
+  owner: ReturnType<typeof getMobileAuthOwner>,
+  route: number,
+  onPresignFailure?: () => void,
+): Promise<[string, MobileAttachmentPresignResult]> {
+  const discardKey = async (key: string) => {
+    if (isMobileAuthOwnerCurrent(owner) && route === getSelfHostedRelayRouteGeneration()) {
+      await deleteMobileAttachmentUpload(key, options).catch(() => undefined);
+    }
+  };
+  let parallelFailed = false;
+  let presignedKey: string | null = null;
+  const presignPromise = presignMobileAttachmentUpload(candidate, options, prepared).then(
+    (result) => {
+      presignedKey = result.key;
+      if (parallelFailed) {
+        void discardKey(result.key);
+      }
+      return result;
+    },
+    (error) => {
+      onPresignFailure?.();
+      throw error;
+    },
+  );
+  void sha256Promise.catch(() => undefined);
+  void presignPromise.catch(() => undefined);
+  try {
+    return await Promise.all([sha256Promise, presignPromise]);
+  } catch (error) {
+    parallelFailed = true;
+    if (presignedKey) {
+      await discardKey(presignedKey);
+    }
+    throw error;
+  }
 }
 
 export async function putMobileAttachmentUpload(
@@ -394,6 +446,8 @@ export async function uploadMobileAttachment(
   body: MobileAttachmentUploadBody,
   options: { token: string | null; sharedTaskId?: string; deviceId?: string; id?: string; deps?: UploadDeps },
 ): Promise<RemoteSerializedAttachment> {
+  const owner = getMobileAuthOwner();
+  const route = getSelfHostedRelayRouteGeneration();
   assertMobileDocumentSize(candidate.size);
   const prepared = await prepareMobileAgentNetMedia({ deviceId: options.deviceId });
   const encrypted = await tryUploadEncryptedMobileMedia({ deviceId: options.deviceId,
@@ -411,10 +465,14 @@ export async function uploadMobileAttachment(
   assertMobileOssAttachmentSize(candidate.size);
   const mediaBase = options.sharedTaskId ? getOfficialDeviceLinkApiBaseUrl() : DEVICE_LINK_API_BASE_URL;
   const sha256Promise = sha256MobileAttachmentBody(body, candidate.size);
-  const presignPromise = presignMobileAttachmentUpload(candidate, options, prepared);
-  void sha256Promise.catch(() => undefined);
-  void presignPromise.catch(() => undefined);
-  const [sha256, presigned] = await Promise.all([sha256Promise, presignPromise]);
+  const [sha256, presigned] = await hashAndPresignAttachment(
+    sha256Promise,
+    candidate,
+    options,
+    prepared,
+    owner,
+    route,
+  );
   await putMobileAttachmentUpload(presigned.putUrl, body, candidate.mimeType, options.deps, {
     accelerateUrl: presigned.accelerateUrl,
     assertCurrent: prepared,
@@ -553,14 +611,16 @@ export async function uploadMobileAttachmentFromFile(
         openFile: options.deps?.openFile,
         signal: hashAbort.signal,
       });
-      const presignPromise = presignMobileAttachmentUpload(candidate, options, prepared).catch((error) => {
-        hashAbort.abort();
-        throw error;
-      });
-      void sha256Promise.catch(() => undefined);
-      void presignPromise.catch(() => undefined);
       try {
-        [sha256, presigned] = await Promise.all([sha256Promise, presignPromise]);
+        [sha256, presigned] = await hashAndPresignAttachment(
+          sha256Promise,
+          candidate,
+          options,
+          prepared,
+          owner,
+          route,
+          () => hashAbort.abort(),
+        );
       } finally {
         options.signal?.removeEventListener('abort', forwardAbort);
         await sha256Promise.catch(() => undefined);

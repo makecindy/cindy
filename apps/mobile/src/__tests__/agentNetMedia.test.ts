@@ -155,6 +155,22 @@ it('reuses the persistent crypto engine for uploads and only marks broken on eng
   fake.upload.mockRejectedValueOnce(new Error('AGENT_NET_ENGINE_CLOSED'));
   await expect(uploadMobileAgentNetMedia('peer-1', 3, 'image/png', read)).rejects.toThrow('AGENT_NET_ENGINE_CLOSED');
   expect(fake.release).toHaveBeenLastCalledWith(true);
+
+  fake.upload.mockRejectedValueOnce(new Error('NATIVE_ENGINE_FAILURE'));
+  await expect(uploadMobileAgentNetMedia('peer-1', 3, 'image/png', read)).rejects.toThrow('NATIVE_ENGINE_FAILURE');
+  expect(fake.release).toHaveBeenLastCalledWith(true);
+
+  fake.allowStaging = true;
+  const imageKey = buildAgentNetMediaKey({
+    slot: '11111111-1111-4111-8111-111111111111',
+    networkId,
+    id: '55555555-5555-4555-8555-555555555555',
+    headerSha256: 'e'.repeat(64),
+    contentType: 'image/png',
+  });
+  fake.read.mockRejectedValueOnce(new Error('NATIVE_ENGINE_FAILURE'));
+  await expect(openMobileAgentNetMedia(imageKey)).rejects.toThrow('NATIVE_ENGINE_FAILURE');
+  expect(fake.release).toHaveBeenLastCalledWith(true);
 });
 
 it('refreshes to a renewed matching-scope identity before acquiring a cache-miss lease and rejects mismatched root keys', async () => {

@@ -1247,4 +1247,130 @@ describe('OSS upload parallelization and accelerate route memory', () => {
       vi.useRealTimers();
     }
   });
+
+  it('deletes successful presigns when parallel hashing fails or cancels before or after presign settles, unless owner or relay changed', async () => {
+    const deletedKeys: string[] = [];
+    const makeApiFetch = (key: string, gate?: Promise<void>) => vi.fn(async (endpoint: string, init?: { method?: string; body?: { key?: string } }) => {
+      if (endpoint === '/api/device-link/media/presign-put') {
+        if (gate) await gate;
+        return { putUrl: 'https://oss.example/upload', key, expiresAt: '2026-12-01T00:00:00Z' };
+      }
+      if (endpoint === '/api/device-link/media' && init?.method === 'DELETE' && init.body?.key) {
+        deletedKeys.push(init.body.key);
+      }
+      return { deleted: true };
+    });
+
+    const earlyKey = 'cindy/device-link/u/early-presign.bin';
+    let releaseEarlyHash!: () => void;
+    const earlyApiFetch = makeApiFetch(earlyKey);
+    const earlyAbort = new AbortController();
+    const earlyPending = uploadMobileAttachmentFromFile(
+      { name: 'early.bin', size: 4, mimeType: 'application/octet-stream' },
+      'file:///early.bin',
+      {
+        token: 'token',
+        signal: earlyAbort.signal,
+        deps: {
+          apiFetch: earlyApiFetch as unknown as typeof apiFetchRaw,
+          snapshotFile: async (uri) => ({ uri, size: 4 }),
+          readFileChunk: async () => {
+            await new Promise<void>((resolve) => { releaseEarlyHash = resolve; });
+            return Buffer.from('abcd').toString('base64');
+          },
+        },
+      },
+    );
+    await vi.waitFor(() => expect(earlyApiFetch).toHaveBeenCalledWith('/api/device-link/media/presign-put', expect.anything()));
+    await vi.waitFor(() => expect(typeof releaseEarlyHash).toBe('function'));
+    earlyAbort.abort();
+    releaseEarlyHash();
+    await expect(earlyPending).rejects.toThrow();
+    expect(deletedKeys).toEqual([earlyKey]);
+
+    deletedKeys.length = 0;
+    const lateKey = 'cindy/device-link/u/late-presign.bin';
+    let releaseLatePresign!: () => void;
+    const lateApiFetch = makeApiFetch(lateKey, new Promise<void>((resolve) => { releaseLatePresign = resolve; }));
+    await expect(uploadMobileAttachmentFromFile(
+      { name: 'late.bin', size: 4, mimeType: 'application/octet-stream' },
+      'file:///late.bin',
+      {
+        token: 'token',
+        deps: {
+          apiFetch: lateApiFetch as unknown as typeof apiFetchRaw,
+          snapshotFile: async (uri) => ({ uri, size: 4 }),
+          readFileChunk: async () => { throw new Error('READ_IO_FAILED'); },
+        },
+      },
+    )).rejects.toThrow('READ_IO_FAILED');
+    expect(deletedKeys).toEqual([]);
+    releaseLatePresign();
+    await vi.waitFor(() => expect(deletedKeys).toEqual([lateKey]));
+
+    deletedKeys.length = 0;
+    const cancelInFlightKey = 'cindy/device-link/u/cancel-inflight.bin';
+    let releaseCancelPresign!: () => void;
+    const cancelApiFetch = makeApiFetch(cancelInFlightKey, new Promise<void>((resolve) => { releaseCancelPresign = resolve; }));
+    const cancelAbort = new AbortController();
+    const cancelPending = uploadMobileAttachmentFromFile(
+      { name: 'cancel.bin', size: 4, mimeType: 'application/octet-stream' },
+      'file:///cancel.bin',
+      {
+        token: 'token',
+        signal: cancelAbort.signal,
+        deps: {
+          apiFetch: cancelApiFetch as unknown as typeof apiFetchRaw,
+          snapshotFile: async (uri) => ({ uri, size: 4 }),
+          readFileChunk: async () => new Promise<string>(() => {}),
+        },
+      },
+    );
+    await vi.waitFor(() => expect(typeof releaseCancelPresign).toBe('function'));
+    cancelAbort.abort();
+    await expect(cancelPending).rejects.toThrow();
+    releaseCancelPresign();
+    await vi.waitFor(() => expect(deletedKeys).toEqual([cancelInFlightKey]));
+
+    deletedKeys.length = 0;
+    const switchedKey = 'cindy/device-link/u/owner-switched.bin';
+    let releaseSwitchedPresign!: () => void;
+    const switchedApiFetch = makeApiFetch(switchedKey, new Promise<void>((resolve) => { releaseSwitchedPresign = resolve; }));
+    await expect(uploadMobileAttachmentFromFile(
+      { name: 'switched.bin', size: 4, mimeType: 'application/octet-stream' },
+      'file:///switched.bin',
+      {
+        token: 'token',
+        deps: {
+          apiFetch: switchedApiFetch as unknown as typeof apiFetchRaw,
+          snapshotFile: async (uri) => ({ uri, size: 4 }),
+          readFileChunk: async () => { throw new Error('READ_IO_FAILED'); },
+        },
+      },
+    )).rejects.toThrow('READ_IO_FAILED');
+    setMobileAuthOwner('bob');
+    releaseSwitchedPresign();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(deletedKeys).toEqual([]);
+
+    setMobileAuthOwner('alice');
+    deletedKeys.length = 0;
+    const bodyKey = 'cindy/device-link/u/body-hash-fail.bin';
+    const bodyApiFetch = makeApiFetch(bodyKey);
+    const brokenBlob = new Blob(['abcd']);
+    vi.spyOn(brokenBlob, 'slice').mockReturnValueOnce({
+      arrayBuffer: () => Promise.reject(new Error('BLOB_READ_FAILED')),
+    } as unknown as Blob);
+    const bodyFetch = vi.fn();
+    await expect(uploadMobileAttachment(
+      { name: 'body.bin', size: 4, mimeType: 'application/octet-stream' },
+      brokenBlob,
+      {
+        token: 'token',
+        deps: { apiFetch: bodyApiFetch as unknown as typeof apiFetchRaw, fetch: bodyFetch as unknown as typeof fetch },
+      },
+    )).rejects.toThrow('BLOB_READ_FAILED');
+    expect(bodyFetch).not.toHaveBeenCalled();
+    expect(deletedKeys).toEqual([bodyKey]);
+  });
 });
