@@ -21,6 +21,8 @@ In `apps/desktop/src/main/maker-host/background-commands.ts`:
 
 The background command integration tests wait for the descendant's readiness marker before exercising Windows tree termination.
 
+Background commands are scoped to the host lifetime and must not be resumed after a host failure. Product scope permits residual resource cleanup on the next startup after an unexpected crash rather than requiring synchronous cleanup at the instant of failure. This does not guarantee that the user restarts the application promptly, or at all. Keep normal shutdown release verification independent of restart reconciliation. On restart, distinguish a confirmed release from an interrupted run with unconfirmed release; a report, stale heartbeat or missing root PID is not proof of cleanup. The existing reconciliation path is a candidate for reuse, but currently reconciles reports rather than proving resource release. Until release is established, do not claim complete cleanup or close the corresponding review. This concession does not change resident-script recovery requirements.
+
 ## Scheduler shutdown and resident executors
 
 - `scheduler-host/index.ts`: abort scheduler runs before terminating their children, so shutdown is not reported as a script failure.

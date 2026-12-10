@@ -301,14 +301,14 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       `请根据结果继续推进任务；不需要用户决策时向用户简短汇报即可。`;
     return {
       text,
-      persistedContent: `${title} · ${status} · ${duration} · ${digest} · ${shortHead}`,
+      persistedContent: `${title} · ${status}${releaseUnconfirmed ? ' · 资源释放未确认' : ''} · ${duration} · ${digest} · ${shortHead}`,
     };
   }
 
   function interruptedReport(command: string, logPath: string, durationMs: number): CommandReport {
     return buildReport({
       command, logPath, logTruncated: false, durationMs,
-      exit: { code: null, signal: null, timedOut: false, hostTerminated: true },
+      exit: { code: null, signal: null, timedOut: false, hostTerminated: true, treeUnconfirmed: true },
       tail: readTailFromFile(logPath),
     });
   }

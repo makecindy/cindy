@@ -33,9 +33,12 @@ it('启动对账：心跳过期的孤儿 meta 补投「宿主中断」报告并�
   const capture = vi.fn();
   buildService(capture, logDir);
   await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 5_000 });
-  const report = capture.mock.calls[0]?.[0] as { sessionId?: string; text?: string };
+  const report = capture.mock.calls[0]?.[0] as { sessionId?: string; text?: string; persistedContent?: string };
   expect(report.sessionId).toBe('sess-crash');
   expect(report.text).toContain('观察中断');
+  expect(report.text).toContain('资源状态：进程树终止未确认');
+  expect(report.persistedContent).toContain('资源释放未确认');
+  expect(report.text).not.toContain('后台命令完成');
   expect(report.text).toContain('ab-old3.sh');
   await vi.waitFor(() => expect(access(staleMeta)).rejects.toThrow(), { timeout: 5_000 });
 });
