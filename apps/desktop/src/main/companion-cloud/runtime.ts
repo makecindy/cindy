@@ -1,5 +1,4 @@
 import type { DeliverToCanonical } from './directRoom.js';
-import { isMissingBotModelError } from '../../shared/ipc-errors.js';
 import { randomUUID } from 'node:crypto';
 import {
   COMPANION_CLOUD_LEGACY_SKILL_MAX_BODY_BYTES, COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION, COMPANION_CLOUD_SKILL_SOURCE_VERSION,
@@ -38,7 +37,7 @@ import { resolveCompanionSkillFiles } from './skillFiles.js';
 import { flushCompanionMergeSource, isCindyCompanion, mergeCompanionsInto, readProfileSnapshot } from './merge.js';
 import { importCloudHistory } from './materialize.js';
 import type { CompanionCloudState } from './state.js';
-import { chatRejection, errorCode, isUnreachable, type CompanionApi, type CompanionLog } from './types.js';
+import { chatRejection, errorCode, isCompanionModelUnavailableError, isUnreachable, structuredErrorCode, type CompanionApi, type CompanionLog } from './types.js';
 import { createCompanionStore, readCompanionRestoreValue, readPreference, type CompanionStoreTransfer } from './store.js';
 import { COMPANION_PROFILE_KEY, COMPANION_READ_INCOMPLETE, COMPANION_SKILL_FILES_PREFIX, COMPANION_SKILL_PREFIX, COMPANION_VALUE_TOO_LARGE, canonicalJson, createCompanionUploader, isCompanionProfileSnapshot, type CompanionPreferenceValue } from './uploader.js';
 
@@ -168,6 +167,7 @@ function actionFailure(error: unknown, fallback: 'FAILED' | 'OFFLINE' = 'FAILED'
   if (error instanceof BotProfileSourceTooLong) return { ok: false, code: 'FAILED', profileFailure: error.failure };
   if (error instanceof CompanionIdentityConflict) return { ok: false, code: 'LOCAL_CINDY_CONFLICT' };
   if (error instanceof Error && error.message === 'PROFILE_SNAPSHOT_MISSING') return { ok: false, code: 'PROFILE_SNAPSHOT_MISSING' };
+  if (isCompanionModelUnavailableError(error)) return { ok: false, code: 'MODEL_UNAVAILABLE' };
   const conflict = chatRejection(error, 409, 'HOME_DEVICE_CONFLICT');
   if (conflict) return { ok: false, code: 'HOME_CONFLICT', homeDeviceId: typeof conflict.homeDeviceId === 'string' ? conflict.homeDeviceId : null };
   return { ok: false, code: isUnreachable(error) ? 'OFFLINE' : fallback };
@@ -317,8 +317,9 @@ export function startCompanionCloud(input: {
     { fallback, stage }: { fallback?: 'FAILED' | 'OFFLINE'; stage?: TakeOverFailureStage } = {}): CompanionCloudActionResult {
     const result = actionFailure(error, fallback);
     const reason = errorCode(error);
+    const structured = structuredErrorCode(error);
     input.log?.warn('Companion home change failed', { action, botId,
-      code: /^[A-Z][A-Z0-9_]{0,79}$/.test(reason) ? reason : (result.ok ? 'FAILED' : result.code),
+      code: /^[A-Z][A-Z0-9_]{0,79}$/.test(reason) ? reason : (structured ?? (result.ok ? 'FAILED' : result.code)),
       ...(stage ? { stage } : {}),
       ...(error instanceof CompanionIdentityConflict ? { conflictingBotId: error.conflictingBotId } : {}),
     });
@@ -688,11 +689,13 @@ export function startCompanionCloud(input: {
       autoRetryAt.set(botId, Date.now() + AUTO_RETRY_MS);
       const current = actorOf(botId);
       if (live() && current?.id === actorId && current.homeDeviceId === input.selfDeviceId) {
-        if (isMissingBotModelError(error) && state.isDemoted(botId) && installOwner(botId) === 'mine') {
+        if (isCompanionModelUnavailableError(error) && state.isDemoted(botId) && installOwner(botId) === 'mine') {
           if (missingModelActors.get(botId) !== actorId) {
             profileFailures.delete(botId);
             missingModelActors.set(botId, actorId);
-            input.log?.warn('Companion take-over waiting for a local model', { actorId });
+            input.log?.warn('Companion take-over waiting for a local model', {
+              actorId, code: structuredErrorCode(error) ?? 'MODEL_UNAVAILABLE',
+            });
             publish();
           }
           return;
@@ -1212,6 +1215,16 @@ export function startCompanionCloud(input: {
         autoRetryAt.delete(actor.externalId);
       } catch (error) {
         if (input.assertWriteAccess && !live()) return { ok: false, code: 'REMOTE_RESULT_UNKNOWN' };
+        const current = actorOf(actor.externalId);
+        if (live() && current?.id === actorId && current.homeDeviceId === self
+          && state.isDemoted(actor.externalId) && installOwner(actor.externalId) === 'mine') {
+          if (isCompanionModelUnavailableError(error)) {
+            profileFailures.delete(actor.externalId);
+            missingModelActors.set(actor.externalId, actorId);
+          } else {
+            missingModelActors.delete(actor.externalId);
+          }
+        }
         recordProfileFailure(actor, actorId, error);
         publish();
         return homeActionFailure('takeOver', botId, error, { stage });
