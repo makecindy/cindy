@@ -456,6 +456,7 @@ let captureGrant: {
   audio: boolean;
   remaining: number;
   used: boolean;
+  restore?: boolean;
 } | null = null;
 const usesLinuxNativeAudio = () =>
   (nativeWayland() || gnomeWayland() || isX11Desktop()) && supportsLinuxAudio();
@@ -918,33 +919,45 @@ async function offer(
         windowsSupport = await readWindowsDesktopSupport();
         nativeAvailable ||= windowsSupport === 'ready';
       }
-      try {
-        const available = await sources(
-          false,
-          nativeAvailable ? 2000 : REMOTE_DESKTOP_OFFER_BUDGET.sourcesMs,
-        );
-        source = desktopCaptureSource(available, lease.display.id, screen.getAllDisplays());
-      } catch (error) {
-        if (
-          !nativeAvailable ||
-          (process.platform === 'darwin' &&
-            systemPreferences.getMediaAccessStatus('screen') !== 'granted')
-        ) {
-          const message = error instanceof Error ? error.message : '';
-          if (
-            process.platform === 'win32' &&
-            !nativeAvailable &&
-            !WINDOWS_CAPTURE_PASSTHROUGH_ERRORS.has(message)
-          ) {
-            const info = await diagnoseWindowsCaptureFailure('offer', windowsSupport, offerCurrent);
-            log.warn('remote-desktop capture source enumeration failed on Windows', {
-              op: 'offer',
-              windowsSupport: info.windowsSupport,
-              lockState: info.lockState,
-              code: desktopDiagnosticCode(error),
-            });
+      const windowsLocked =
+        process.platform === 'win32' &&
+        nativeAvailable &&
+        (() => {
+          try {
+            return powerMonitor.getSystemIdleState(1) === 'locked';
+          } catch {
+            return false;
           }
-          throw error;
+        })();
+      if (!windowsLocked) {
+        try {
+          const available = await sources(
+            false,
+            nativeAvailable ? 2000 : REMOTE_DESKTOP_OFFER_BUDGET.sourcesMs,
+          );
+          source = desktopCaptureSource(available, lease.display.id, screen.getAllDisplays());
+        } catch (error) {
+          if (
+            !nativeAvailable ||
+            (process.platform === 'darwin' &&
+              systemPreferences.getMediaAccessStatus('screen') !== 'granted')
+          ) {
+            const message = error instanceof Error ? error.message : '';
+            if (
+              process.platform === 'win32' &&
+              !nativeAvailable &&
+              !WINDOWS_CAPTURE_PASSTHROUGH_ERRORS.has(message)
+            ) {
+              const info = await diagnoseWindowsCaptureFailure('offer', windowsSupport, offerCurrent);
+              log.warn('remote-desktop capture source enumeration failed on Windows', {
+                op: 'offer',
+                windowsSupport: info.windowsSupport,
+                lockState: info.lockState,
+                code: desktopDiagnosticCode(error),
+              });
+            }
+            throw error;
+          }
         }
       }
     }
@@ -985,7 +998,6 @@ async function offer(
       Boolean(handoff) ||
       (cursorOverlay === true &&
         (process.platform === 'darwin' ||
-          (process.platform === 'win32' && nativeAvailable) ||
           x11Native ||
           gnome ||
           (hyprland && (await readLinuxCursorSupport()))));
@@ -1587,7 +1599,6 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       omarchyMenu: Boolean(linuxDisplays) && supportsOmarchyMenu(),
       cursorOverlay:
         process.platform === 'darwin' ||
-        (process.platform === 'win32' && windowsAvailable) ||
         Boolean(enabled && nativeWayland() && (await readLinuxCursorSupport())) ||
         Boolean(enabled && gnomeWayland()) ||
         Boolean(x11Cursor),
@@ -1618,7 +1629,6 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       viewerHidden: true,
       liveDisplaySwitch:
         process.platform === 'darwin' ||
-        (process.platform === 'win32' && windowsAvailable) ||
         Boolean(enabled && (nativeWayland() || gnomeWayland() || x11Cursor)),
       displayModes:
         process.platform === 'darwin' ||
@@ -2129,6 +2139,41 @@ export function registerRemoteDesktopIpc(
     const lease = videoLease;
     const generation = offerGeneration;
     const owner = host;
+    if (unlock && process.platform === 'win32' && lease && nativeDisplay && !nativeOverlay && !liveSession) {
+      const displayId = nativeDisplay;
+      void sources(false, 2000)
+        .then((available) => {
+          if (
+            transition !== sessionTransition ||
+            generation !== offerGeneration ||
+            lease !== videoLease ||
+            displayId !== nativeDisplay ||
+            !remoteDesktop.hasLease(lease) ||
+            owner !== host ||
+            !owner ||
+            owner.isDestroyed()
+          )
+            return;
+          const restored = desktopCaptureSource(available, displayId, screen.getAllDisplays());
+          if (!restored) return;
+          captureGrant = {
+            source: restored,
+            lease,
+            audio: nativeSettings?.audio === true,
+            remaining: 1,
+            used: false,
+            restore: true,
+          };
+          owner.send(DESKTOP_LOCAL.COMMAND, {
+            id: randomUUID(),
+            op: 'capture-reset',
+            lease,
+            restoreDisplayCapture: true,
+            sourceId: restored.id,
+          } satisfies DesktopHostCommand);
+        })
+        .catch(() => {});
+    }
     if (unlock && lease && nativeSettings?.audio && linuxAudioLock) {
       void linuxAudioLock.check();
     } else if (unlock && lease && nativeSettings?.audio && nativeWayland()) {
@@ -2433,7 +2478,8 @@ export function registerRemoteDesktopIpc(
         request.frame !== owner.mainFrame ||
         !remoteDesktop.hasLease(grant.lease) ||
         videoLease !== grant.lease ||
-        ((grant.used || pending?.op !== 'offer') && (!grant.audio || !request.audioRequested)) ||
+        ((grant.used || (pending?.op !== 'offer' && !grant.restore)) &&
+          (!grant.audio || !request.audioRequested)) ||
         !request.videoRequested
       ) {
         callback({});

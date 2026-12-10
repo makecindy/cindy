@@ -508,6 +508,26 @@ it("waits for decoded dimensions before painting when video frame callbacks are 
   expect(h.paints.size).toBe(0);
 });
 
+it("applies low-latency receiver playout hints for video and audio tracks", async () => {
+  const h = viewer();
+  await h.api.start();
+  const videoReceiver = { jitterBufferTarget: 100, playoutDelayHint: 0.1 };
+  const audioReceiver = { jitterBufferTarget: 100, playoutDelayHint: 0.1 };
+  h.peers[0].ontrack({
+    track: { kind: "video" },
+    receiver: videoReceiver,
+    streams: [{ id: "media" }],
+  });
+  h.peers[0].ontrack({
+    track: { kind: "audio" },
+    receiver: audioReceiver,
+    streams: [{ id: "media" }],
+  });
+  expect(videoReceiver).toEqual({ jitterBufferTarget: 0, playoutDelayHint: 0 });
+  expect(audioReceiver).toEqual({ jitterBufferTarget: 20, playoutDelayHint: 0.02 });
+  h.api.stop();
+});
+
 it("bundles media on one transport, filters link-local host candidates, and caps excess local candidates", async () => {
   const h = viewer();
   await h.api.start();
