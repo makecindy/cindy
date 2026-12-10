@@ -17993,6 +17993,8 @@
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "Clean up idle worktrees & branches",
+      "branchOnlyTitle": "Many local branches",
+      "branchOnlyEmpty": "This reminder is for local branches. There are no worktrees to clean directly.",
       "entryUrgentTitle": "Clean up idle worktrees",
       "entrySub": "{{cindyBranches}} historical branches & {{idleWorktrees}} idle copies accumulated",
       "entrySubWithFailed": "{{cindyBranches}} historical branches, {{idleWorktrees}} idle copies & {{failed}} leftover(s)",
