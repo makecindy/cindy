@@ -21,6 +21,12 @@ export function errorCode(error: unknown): string {
   return error instanceof Error ? error.message.slice(0, 80) : 'UNKNOWN';
 }
 
+export function isOversizedMemoryRestoreError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if ((error as { code?: unknown }).code === 'shard-too-large') return true;
+  return /\b(?:memory:)?shard-too-large\b/.test(error.message);
+}
+
 const TRANSPORT_CODES = /^(REQUEST_TIMEOUT|CHAT_ENDPOINT_UNAVAILABLE|ECONN\w*|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|EPIPE)$/;
 export function isUnreachable(error: unknown): boolean {
   if (!(error instanceof Error)) return false;

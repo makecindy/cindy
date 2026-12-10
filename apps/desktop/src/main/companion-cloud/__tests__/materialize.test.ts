@@ -5,7 +5,7 @@ import { DEFAULT_MEMORY_CONFIG, MemoryStorage, type MakerMemoryStore } from '@ci
 import { createBotMemoryService } from '../../maker-ipc/botMemoryService.js';
 import { importBotSkillDirectory, listBotSkillSources, readBotSkillSource, saveBotSkillSource, setBotProjectSkillsDir } from '../../maker-ipc/botSkillStore.js';
 import { describe, expect, it, vi } from 'vitest';
-import { materializeCompanion } from '../materialize.js';
+import { CompanionRestoreBlockedError, materializeCompanion } from '../materialize.js';
 import { createCompanionStore, storedValueHash } from '../store.js';
 import { createCompanionUploader, valueHash } from '../uploader.js';
 import { fakeApi, fakeLocal, memoryState } from './fakes.js';
@@ -350,6 +350,49 @@ describe('materializeCompanion', () => {
     expect(local.memories.get('user_bad.md')).toBe('x');
     expect(state.bot('bot_mia')?.demoted).toBeUndefined();
     expect(backupHome).toHaveBeenCalledTimes(1);
+  });
+
+  it('throws CompanionRestoreBlockedError and protects restoreBlockedKeys when strict restore only hits oversized memory', async () => {
+    const oversizedKey = 'companion.memory.v1:project_big.md';
+    const { api } = cloud([profilePref,
+      { key: 'companion.memory.v1:user_ok.md', value: { filename: 'user_ok.md', content: 'ok' } },
+      { key: oversizedKey, value: { filename: 'project_big.md', content: 'x'.repeat(9032) } }]);
+    const local = fakeLocal();
+    vi.mocked(local.host.restoreMemory).mockImplementation(async (_bot: string, filename: string, raw: string) => {
+      if (filename === 'project_big.md') {
+        throw new Error('[INVALID_PARAMS] memory:shard-too-large body 9032 bytes > 硬上限 8192');
+      }
+      local.memories.set(filename, raw);
+    });
+    const { state } = memoryState();
+    let caught: unknown;
+    try {
+      await materializeCompanion({ api, state, host: local.host, actor, roomId: async () => ROOM });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(CompanionRestoreBlockedError);
+    expect((caught as CompanionRestoreBlockedError).versions.get(oversizedKey)).toEqual({ prefRevision: 3, storeRevision: 0 });
+    expect(state.bot('bot_mia')?.demoted).toBe(true);
+    expect(state.bot('bot_mia')?.restoreBlockedKeys).toContain(oversizedKey);
+    expect(state.bot('bot_mia')?.prefs['companion.memory.v1:user_ok.md']?.local).toBe(true);
+  });
+
+  it('still throws RESTORE_INCOMPLETE when oversized memory fails alongside a transient failure', async () => {
+    const oversizedKey = 'companion.memory.v1:project_big.md';
+    const { api } = cloud([profilePref,
+      { key: oversizedKey, value: { filename: 'project_big.md', content: 'x'.repeat(9032) } },
+      { key: 'companion.memory.v1:user_busy.md', value: { filename: 'user_busy.md', content: 'busy' } }]);
+    const local = fakeLocal();
+    vi.mocked(local.host.restoreMemory).mockImplementation(async (_bot: string, filename: string, raw: string) => {
+      if (filename === 'project_big.md') throw new Error('[INVALID_PARAMS] memory:shard-too-large body 9032 bytes > 硬上限 8192');
+      if (filename === 'user_busy.md') throw new Error('EBUSY');
+      local.memories.set(filename, raw);
+    });
+    const { state } = memoryState();
+    await expect(materializeCompanion({ api, state, host: local.host, actor, roomId: async () => ROOM })).rejects.toThrow('RESTORE_INCOMPLETE');
+    expect(state.bot('bot_mia')?.restoreBlockedKeys).toContain(oversizedKey);
+    expect(state.bot('bot_mia')?.demoted).toBe(true);
   });
 
   it('stays demoted when the cloud avatar cannot be restored, and backs the copy up only once', async () => {
