@@ -349,6 +349,7 @@ describe('useSyncedComposerDraft', () => {
     ['retained writer', 'accepted before host-local edit'], ['unmounted writer', 'accepted before host-local edit'],
     ['retained writer', 'accepted before attachment snapshot'], ['unmounted editor', 'accepted before attachment snapshot'],
     ['retained writer', 'accepted before crossed hydration'], ['unmounted editor', 'accepted before crossed hydration'],
+    ['retained writer', 'accepted before local attachment hydration'], ['unmounted editor', 'accepted before local attachment hydration'],
     ['retained writer', 'tombstoned'], ['unmounted writer', 'tombstoned'],
     ['retained writer', 'conflict'], ['unmounted writer', 'conflict'],
     ['retained writer', 'matching peer conflict'], ['unmounted writer', 'matching peer conflict'],
@@ -359,11 +360,12 @@ describe('useSyncedComposerDraft', () => {
       const draft = (text: string, revision: number) => ({ sessionKey, text, revision, updatedAt: revision * 1000, attachments: [] });
       const initial = draft('queued edit', 1);
       const attachmentSnapshot = receipt === 'accepted before attachment snapshot';
-      const hydrationSnapshot = receipt === 'accepted before crossed hydration';
+      const localAttachmentHydration = receipt === 'accepted before local attachment hydration';
+      const hydrationSnapshot = receipt === 'accepted before crossed hydration' || localAttachmentHydration;
       const interveningPeer = attachmentSnapshot || hydrationSnapshot || receipt === 'accepted before peer edit' || receipt === 'accepted before host-local edit';
       const matchingConflict = receipt === 'matching peer conflict';
       const conflict = receipt === 'conflict' || matchingConflict;
-      const peer = draft(matchingConflict ? 'older write' : 'peer edit', attachmentSnapshot ? 4 : interveningPeer ? 3 : 2);
+      const peer = draft(matchingConflict ? 'older write' : 'peer edit', attachmentSnapshot || localAttachmentHydration ? 4 : interveningPeer ? 3 : 2);
       let resolveGet!: (value: unknown) => void;
       let resolveWriterGet: ((value: unknown) => void) | undefined;
       let resolveWrite!: (value: unknown) => void;
@@ -427,7 +429,8 @@ describe('useSyncedComposerDraft', () => {
         expect.soft(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({ text: 'queued edit', dirtyText: true });
       }
       if (hydrationSnapshot) {
-        await act(async () => { resolveWriterGet!({ sessionKey, revision: peer.revision, draft: peer }); });
+        const snapshot = localAttachmentHydration ? { ...peer, sourceDeviceId: 'mobile' } : peer;
+        await act(async () => { resolveWriterGet!({ sessionKey, revision: snapshot.revision, draft: snapshot }); });
       } else if (interveningPeer) {
         const sourceDeviceId = receipt === 'accepted before peer edit' ? 'peer' : undefined;
         act(() => emitPush(deviceId, {
@@ -1156,7 +1159,9 @@ describe('useSyncedComposerDraft', () => {
       hook.rerender({ connected: false });
       hook.rerender({ connected: true });
       await act(async () => { await vi.advanceTimersByTimeAsync(500); });
-      expect(writes.slice(writesBeforeRecovery)).toEqual(peerText ? [] : [{ text: 'A2', baseRevision: observedRevision }]);
+      expect(writes.slice(writesBeforeRecovery)).toEqual(peerText ? [] : [{
+        text: 'A2', baseRevision: incoming === 'same-device GET' ? 1 : observedRevision,
+      }]);
       expect(hostDraft.text).toBe(peerText ?? 'A2');
       expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBeUndefined();
     },
@@ -4042,6 +4047,44 @@ describe('useSyncedComposerDraft', () => {
     expect(onApplyRemoteText).toHaveBeenCalledTimes(1);
     expect(onApplyRemoteText).toHaveBeenCalledWith('桌面端改写');
     expect(document).toEqual(textComposerDocument('桌面端改写'));
+  });
+
+  it('replays a clear seen while a text acknowledgment was pending', async () => {
+    const deviceId = 'phone-host';
+    const sessionKey = 'clear-observed-before-text-ack';
+    const initial = { sessionKey, text: 'initial', attachments: [], revision: 1, updatedAt: 1000 };
+    const written = { ...initial, text: 'written', revision: 2, updatedAt: 2000 };
+    const cleared = { sessionKey, draft: null, revision: 3, clearedAt: 3000 };
+    let hostCleared = false;
+    let resolveWrite!: (result: unknown) => void;
+    let text = '';
+    const onRemoteCleared = vi.fn(() => { text = ''; });
+    const hook = mountHook({
+      deviceId, sessionKey, connected: true,
+      invoke: (async (_deviceId: string, channel: string) => channel === COMPOSER_DRAFT_GET_CHANNEL
+        ? hostCleared ? cleared : { sessionKey, draft: initial, revision: initial.revision }
+        : new Promise<unknown>(resolve => { resolveWrite = resolve; })) as RemoteInvoke,
+      getCurrentText: () => text, getCurrentAttachments: () => [],
+      onApplyRemoteText: next => { text = next; }, onApplyRemoteAttachments: () => {}, onRemoteCleared,
+    });
+    const reconnect = async () => {
+      hook.rerender({ connected: false });
+      hook.rerender({ connected: true });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    };
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    text = written.text;
+    hook.current.syncText(text);
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    hostCleared = true;
+    await reconnect();
+    expect(onRemoteCleared).not.toHaveBeenCalled();
+    await act(async () => { resolveWrite({ applied: true, draft: written, revision: written.revision }); });
+    await reconnect();
+    expect(text).toBe('');
+    expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toBeUndefined();
+    await reconnect();
+    expect(onRemoteCleared).toHaveBeenCalledTimes(1);
   });
 
   it.each(['empty text write', 'empty text no-op', 'sent clear ACK', 'sent clear ACK then echo', 'superseded ACK', 'superseded ACK then echo'] as const)('keeps a quote-only draft across reconnects even when another session bumps host revision (%s)', async mode => {

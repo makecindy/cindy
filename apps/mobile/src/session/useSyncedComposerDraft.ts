@@ -1366,9 +1366,6 @@ export function useSyncedComposerDraft(
       if (revision < revisionRef.current || revision <= lastAppliedClearRevisionRef.current) return;
       const isLocalEcho = isLocalDraftEcho(optionsRef.current.localDeviceId, sourceDeviceId);
       const pending = getPendingClearFlight(targetDeviceId, targetSessionKey);
-      if (revision > localClearRevisionRef.current && revision >= (pending?.latestClear?.revision ?? 0)) {
-        noteClearedAt(clearedAt);
-      }
       if (pending) {
         locallyClearedRef.current = true;
         bufferClear(pending, revision, clearedAt);
@@ -1386,22 +1383,24 @@ export function useSyncedComposerDraft(
           if (revision <= localClearRevisionRef.current) return;
           if (getPendingText(targetDeviceId, targetSessionKey) !== null && revision <= revisionRef.current) {
             locallyClearedRef.current = true;
-            observeLocalClear(targetDeviceId, targetSessionKey, revision, scopeEpochRef.current);
+            observeLocalClear(targetDeviceId, targetSessionKey, revision, scopeEpochRef.current, true, clearedAt);
             return;
           }
           revisionRef.current = revision;
           localClearRevisionRef.current = revision;
           lastAppliedClearRevisionRef.current = Math.max(lastAppliedClearRevisionRef.current, revision);
           locallyClearedRef.current = true;
+          noteClearedAt(clearedAt);
           clearPresentation();
           return;
         }
-        observeLocalClear(targetDeviceId, targetSessionKey, revision, scopeEpochRef.current);
+        observeLocalClear(targetDeviceId, targetSessionKey, revision, scopeEpochRef.current, true, clearedAt);
         return;
       }
       if (revision <= localClearRevisionRef.current) return;
       revisionRef.current = revision;
       lastAppliedClearRevisionRef.current = Math.max(lastAppliedClearRevisionRef.current, revision);
+      noteClearedAt(clearedAt);
       forgetLocalDraftTextEdit(targetDeviceId, targetSessionKey);
       writeSyncedComposerDraft(targetDeviceId, targetSessionKey, null, { immediate: true });
       clearPresentation();
@@ -1687,21 +1686,21 @@ export function useSyncedComposerDraft(
           const crossedEdit = currentEdit && currentEdit !== editAtGet;
           applyRecord(deviceId, sessionKey, parsed.draft, 'hydrate', crossedEdit ? {
             textOrigin: null,
-            unattributedTextRevision: isLocalDraftEcho(optionsRef.current.localDeviceId, parsed.draft.sourceDeviceId)
-              ? 0 : parsed.draft.revision,
+            unattributedTextRevision: parsed.draft.revision,
           } : undefined);
         } else {
           if (parsed.revision < revisionRef.current) return;
+          const hasPendingText = getPendingText(deviceId, sessionKey) !== null;
           if (
             parsed.clearedAt !== undefined &&
             revisionRef.current > 0 &&
-            getPendingText(deviceId, sessionKey) === null &&
+            !hasPendingText &&
             parsed.clearedAt !== lastClearedAtRef.current
           ) {
             applyCleared(deviceId, sessionKey, parsed.revision, undefined, parsed.clearedAt);
           } else {
             revisionRef.current = Math.max(revisionRef.current, parsed.revision);
-            noteClearedAt(parsed.clearedAt);
+            if (!hasPendingText) noteClearedAt(parsed.clearedAt);
           }
         }
       } catch (err) {
