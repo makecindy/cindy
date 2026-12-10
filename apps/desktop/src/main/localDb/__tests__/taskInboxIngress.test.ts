@@ -6,7 +6,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { makeTaskDispatch } from '@cindy/slack-hook-protocol';
 import { hookInboxTicket, readHookInput, reconcileClaimedHookInput, recoverUnstartedHookInput, serializeHookInput } from '../../hook-control/inbox.js';
 import { loadAllQueueSnapshotPayloads, readInputDeliveryReceipts } from '../agentInputQueueSnapshots.js';
-import { createDurableImInbox } from '../../im/shared/durableImInbox.js';
+import { createDurableImInbox, durableImBinding } from '../../im/shared/durableImInbox.js';
 import type { IMMessageEvent, TextChannelIM } from '@cindy/im';
 import { isKnownImQuestionQuote } from '../../im/shared/questionPresentation.js';
 import { prepareImInputReceipt } from '../../im/shared/inputReceipt.js';
@@ -35,6 +35,28 @@ function connect(file: string, initialize = false) {
   setCurrentDbClient(db, 'test-account');
   return { sqlite, close() { clearCurrentDbClient(db); sqlite.close(); } };
 }
+
+it('revalidates persisted IM authority using the transport host credential revisions', () => {
+  let revision: string | undefined = 'first';
+  const readRevision = vi.fn((key: string) => key === 'telegram-bot-token' ? revision : 'owner-revision');
+  const im = {
+    getStatus: () => ({ kind: 'connected', appId: 'bot' }),
+    getOwnerUserId: () => 'owner',
+    installInboundAdmission: vi.fn(),
+    inboxSecretRevision: readRevision,
+  } as unknown as TextChannelIM;
+  const binding = durableImBinding(im, 'telegram', 'telegram')!;
+  const original = binding();
+  expect(original).toMatchObject({ contextId: 'bot', ownerId: 'owner' });
+  expect(readRevision.mock.calls).toEqual([['telegram-bot-token'], ['telegram-owner-user-id']]);
+  expect(binding()).toEqual(original);
+  revision = 'replacement';
+  expect(binding()?.authority).not.toBe(original?.authority);
+  revision = 'missing';
+  expect(binding()).toBeUndefined();
+  revision = undefined;
+  expect(binding()).toBeUndefined();
+});
 
 it('upgrades existing queue snapshots without breaking the deleted-task cleanup trigger', () => {
   const db = new Database(':memory:');

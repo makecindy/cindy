@@ -11,6 +11,7 @@ export interface IMHost {
     write(name: string, plaintext: string): boolean;
     read(name: string): string | null;
     readResult?(name: string): IMSecretReadResult;
+    revision?(name: string): string;
     remove(name: string): void;
     removeConfirmed?(name: string): boolean;
     prepareTelegramBinding?(token: string, ownerUserId: string): (() => boolean) | null;

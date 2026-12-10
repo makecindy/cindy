@@ -11,6 +11,8 @@ export abstract class BaseIM {
     this.log = host.createLogger?.(`im:${name}`) ?? defaultLogger(`im:${name}`);
   }
 
+  inboxSecretRevision(name: string): string | undefined { return this.host.secrets.revision?.(name); }
+
   private inboundAdmission?: (event: IMMessageEvent) => Promise<boolean>;
   private inboundRetention?: (contextId: string, messageIds: string[]) => Promise<string[]>;
 

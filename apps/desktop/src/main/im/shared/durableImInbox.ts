@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
 import { decodeDingTalkLaneUserId, decodeFeishuLaneUserId, decodeTelegramMessageId, decodeWecomLane, type IMMessageEvent, type TextChannelIM } from '@cindy/im';
 import { captureImAccountGeneration, isImAccountGenerationCurrent, runInImAccountGeneration } from '../accountBoundary.js';
-import { ownerScopedImSecretRevision } from '../ownerScopedStorage.js';
 import { getTaskInboxIngress, type InboxIngressRecord, type TaskInboxIngress } from '../../localDb/taskInboxIngress.js';
 import { TaskEventInbox, type TaskEvent } from '../../maker-ipc/task-event-inbox.js';
 import { createLogger } from '../../logger.js';
@@ -98,8 +97,8 @@ export function durableImBinding(im: TextChannelIM, channel: string, instanceKey
     const record = connectionId ? readBotImConnection(connectionId) : null;
     if (connectionId && (!record || record.channel !== channel)) return;
     const prefix = connectionId ? secretKeyPrefixFor(connectionId) : '';
-    const revisions = keys.map(key => ownerScopedImSecretRevision(prefix + key));
-    if (revisions.includes('missing')) return;
+    const revisions = keys.map(key => im.inboxSecretRevision?.(prefix + key));
+    if (revisions.some(revision => !revision || revision === 'missing')) return;
     const authority = createHash('sha256').update(JSON.stringify([channel, instanceKey, record?.createdAt,
       record?.botId, contextId, ownerId, revisions])).digest('hex');
     return { contextId, ownerId, authority };

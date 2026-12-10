@@ -2521,7 +2521,8 @@ test('restart restores a paused durable queue and deduplicates accepted input', 
     sqlite.exec(`CREATE TABLE IF NOT EXISTS messages(client_id TEXT, session_id TEXT,
       PRIMARY KEY(session_id, client_id));
       CREATE TABLE IF NOT EXISTS agent_input_queue_snapshots(session_id TEXT PRIMARY KEY,
-      payload TEXT NOT NULL, updated_at INTEGER NOT NULL);
+      payload TEXT NOT NULL, updated_at INTEGER NOT NULL, source TEXT, message_id TEXT, authority TEXT,
+      phase TEXT, target_session_id TEXT, target_client_id TEXT);
       CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, active_turn_started_at INTEGER, last_turn_ended_at INTEGER,
       provider_id TEXT);
       INSERT OR IGNORE INTO sessions(id) VALUES ('durable')`);
@@ -2596,7 +2597,8 @@ test('startup auto-resume unlocks unpaused pre-restart queue on Host while prese
     sqlite.exec(`CREATE TABLE IF NOT EXISTS messages(client_id TEXT, session_id TEXT,
       PRIMARY KEY(session_id, client_id));
       CREATE TABLE IF NOT EXISTS agent_input_queue_snapshots(session_id TEXT PRIMARY KEY,
-      payload TEXT NOT NULL, updated_at INTEGER NOT NULL);
+      payload TEXT NOT NULL, updated_at INTEGER NOT NULL, source TEXT, message_id TEXT, authority TEXT,
+      phase TEXT, target_session_id TEXT, target_client_id TEXT);
       CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, active_turn_started_at INTEGER, last_turn_ended_at INTEGER,
       provider_id TEXT);
       INSERT OR IGNORE INTO sessions(id) VALUES ('unpaused'), ('user-stopped'), ('old-input')`);
@@ -2669,7 +2671,8 @@ test('host restores local task-action queued input across restart, revokes clear
     sqlite.exec(`CREATE TABLE IF NOT EXISTS messages(client_id TEXT, session_id TEXT,
       PRIMARY KEY(session_id, client_id));
       CREATE TABLE IF NOT EXISTS agent_input_queue_snapshots(session_id TEXT PRIMARY KEY,
-      payload TEXT NOT NULL, updated_at INTEGER NOT NULL);
+      payload TEXT NOT NULL, updated_at INTEGER NOT NULL, source TEXT, message_id TEXT, authority TEXT,
+      phase TEXT, target_session_id TEXT, target_client_id TEXT);
       CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, source TEXT DEFAULT 'desktop',
       status TEXT DEFAULT 'active', cleared_at INTEGER, active_turn_started_at INTEGER, last_turn_ended_at INTEGER,
       provider_id TEXT, permission_mode TEXT DEFAULT 'bypassPermissions', plan_mode_enabled INTEGER DEFAULT 0);
@@ -9072,7 +9075,9 @@ function durableHold(t) {
   const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-hold-'));
   const sqlite = new Database(path.join(root, 'queue.sqlite'));
   sqlite.exec(`CREATE TABLE IF NOT EXISTS messages(client_id TEXT, session_id TEXT, PRIMARY KEY(session_id, client_id));
-    CREATE TABLE IF NOT EXISTS agent_input_queue_snapshots(session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS agent_input_queue_snapshots(session_id TEXT PRIMARY KEY,
+      payload TEXT NOT NULL, updated_at INTEGER NOT NULL, source TEXT, message_id TEXT, authority TEXT,
+      phase TEXT, target_session_id TEXT, target_client_id TEXT);
     CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, active_turn_started_at INTEGER, last_turn_ended_at INTEGER, provider_id TEXT);
     INSERT OR IGNORE INTO sessions(id) VALUES ('held')`);
   setCurrentDbClient({ drizzle: drizzle(sqlite) }, 'isolated-test');
