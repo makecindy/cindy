@@ -794,7 +794,10 @@ function createCoordinatorDeps(overrides: Partial<ConstructorParameters<typeof A
   } satisfies ConstructorParameters<typeof AgentInputCoordinator>[0];
 }
 
-type StartupInterruptedEntry = Record<'online' | 'offline', (id: string) => Promise<boolean>>;
+interface StartupInterruptedEntry {
+  online(id: string, isWorkerProviderReachable?: (agentDeviceId: string) => Promise<boolean>): Promise<boolean>;
+  offline(id: string): Promise<boolean>;
+}
 
 function loadStartupInterruptedEntry(bindings: Record<string, unknown>): StartupInterruptedEntry {
   const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
@@ -1037,6 +1040,8 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     'local',
     'local remote-provider online',
     'local remote-provider offline',
+    'local shared-provider reachable',
+    'local shared-provider unreachable',
     'held after enqueue',
     'user took over',
     'rejected',
@@ -1064,7 +1069,9 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       session: {
         agentDeviceId: placement === 'local remote-provider online' || placement === 'local remote-provider offline'
           ? 'provider-mac'
-          : null,
+          : placement === 'local shared-provider reachable' || placement === 'local shared-provider unreachable'
+            ? 'share:shared-openai'
+            : null,
       },
     };
     const noteDispatchStarting = vi.fn();
@@ -1091,7 +1098,6 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       getSessionRowSnapshot: async () => row, parseOrcaRemoteLead: () => null,
       readHostAutoContinueInterruption, startupAutoContinuePending: { noteDispatchStarting },
       isSessionSharedTaskActive: () => false, goalOwnsUsageLimitProbe: undefined,
-      isDeviceLinkPeerOnline: () => placement === 'local remote-provider online',
       isStartupResumableBotSession,
       getWorkerLink: async () => ({ workerSessionId: sessionId, leadSessionId: 'lead' }),
       listWorkersByLead: async () => (placement === 'ended team' ? [] : [worker]),
@@ -1108,8 +1114,12 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     expect(saved.size).toBe(0);
     const admitted = placement === 'local'
       || placement === 'local remote-provider online'
+      || placement === 'local shared-provider reachable'
       || placement === 'held after enqueue';
-    expect(await entry.online(sessionId)).toBe(admitted);
+    const isWorkerProviderReachable = async (agentDeviceId: string) =>
+      (agentDeviceId === 'provider-mac' && placement === 'local remote-provider online')
+      || (agentDeviceId === 'share:shared-openai' && placement === 'local shared-provider reachable');
+    expect(await entry.online(sessionId, isWorkerProviderReachable)).toBe(admitted);
     if (!admitted) expect(dispatched.mock.calls.flat()).not.toContain(CONTINUE_AFTER_APP_EXIT_PROMPT);
     if (admitted || placement === 'rejected' || placement === 'user took over') {
       expect(dispatchWorkerTask).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
