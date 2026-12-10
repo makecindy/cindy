@@ -15,6 +15,7 @@ import { clearDraft } from '@/lib/composerDraftStore';
 import { registerDesktopRemoteOutboxHandlers } from '@/lib/desktopRemoteOutbox';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { patchDraft, setNewMakerDraftOwner, switchVendor } from '@/state/newMakerDraft';
+import { setPendingHandoffOwner, takeRecoverableHandoff } from '@/state/pendingFirstMessage';
 import { createOrcaUiAssignmentDispatchClaims, createOrcaUiAssignmentHistoryGate } from '../../../../main/maker-ipc/orcaUiAssignmentHistoryGate';
 import type { AgentInputProjection, AgentInputQueuedMessage } from '../../../../shared/agentInputQueue';
 import { getDefaultVoiceInputSettings } from '../../../../shared/voiceInputData';
@@ -87,6 +88,7 @@ afterEach(() => {
   clearDraft(COMPOSER_DRAFT_NEW_SESSION_KEY);
   registerDesktopRemoteOutboxHandlers({ onCreationCompleted: undefined });
   setNewMakerDraftOwner(null);
+  setPendingHandoffOwner(null);
   setDataOwnerGeneration(null);
   window.localStorage.clear();
   vi.unstubAllGlobals();
@@ -94,7 +96,13 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it.each([
+const newTaskRoutes: Array<{
+  route: 'remote' | 'ordinary' | 'goal' | 'remote-goal';
+  retry: boolean;
+  workerSnapshotDelay: number;
+  reload?: boolean;
+  rejectInput?: boolean;
+}> = [
   { route: 'remote', retry: false, workerSnapshotDelay: 255 },
   { route: 'remote', retry: true, workerSnapshotDelay: 276 },
   { route: 'ordinary', retry: false, workerSnapshotDelay: 0 },
@@ -102,7 +110,12 @@ it.each([
   { route: 'ordinary', retry: true, workerSnapshotDelay: 0 },
   { route: 'goal', retry: true, workerSnapshotDelay: 300 },
   { route: 'remote-goal', retry: true, workerSnapshotDelay: 300 },
-] as const)('delivers the Lead input before follow-ups from the $route new-task route (first creation fails: $retry)', async ({ route, retry, workerSnapshotDelay }) => {
+  { route: 'ordinary', retry: false, workerSnapshotDelay: 0, reload: true },
+  { route: 'goal', retry: false, workerSnapshotDelay: 0, reload: true },
+  { route: 'ordinary', retry: false, workerSnapshotDelay: 0, rejectInput: true },
+];
+
+it.each(newTaskRoutes)('handles first input from the $route new-task route (retry: $retry, reload: $reload, reject: $rejectInput)', async ({ route, retry, workerSnapshotDelay, reload, rejectInput }) => {
   const remote = route === 'remote' || route === 'remote-goal';
   const goal = route === 'goal' || route === 'remote-goal';
   vi.stubEnv('DEV', true);
@@ -210,7 +223,10 @@ it.each([
   });
   const sendLocal = !remote && vi.spyOn(makerChatStore, 'sendMessage').mockImplementation(async (_id, text) => {
     leadWrites.push(text);
-    if (text === 'Hello Lead') await inputReply.promise;
+    if (text === 'Hello Lead') {
+      await inputReply.promise;
+      return !rejectInput;
+    }
     return true;
   });
   const unsubscribe = () => () => {};
@@ -290,26 +306,31 @@ it.each([
   });
   setDataOwnerGeneration(ownerId);
   setNewMakerDraftOwner(ownerId);
+  setPendingHandoffOwner(ownerId);
   registerDesktopRemoteOutboxHandlers({ onCreationCompleted: makerChatStore.resumeRemoteOptimisticSends });
   switchVendor('codex');
   patchDraft({ workingDir: projectDir, deviceLinkDeviceId: remote ? deviceId : undefined, deviceLinkDeviceName: remote ? 'Team Host' : undefined });
   await i18n.changeLanguage('zh-CN');
-  const router = createMemoryRouter([
-    { path: '/cc-agent/new', element: <NewMakerDraftRoute /> },
-    { path: '/cc-agent/:sessionId', element: <CCAgentSessionView navigationMode="route-owner" /> },
-  ], { initialEntries: ['/cc-agent/new'] });
+  const mountAt = (path: string) => {
+    const router = createMemoryRouter([
+      { path: '/cc-agent/new', element: <NewMakerDraftRoute /> },
+      { path: '/cc-agent/:sessionId', element: <CCAgentSessionView navigationMode="route-owner" /> },
+    ], { initialEntries: [path] });
+    const view = render(<ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
+      <FeatureSidebarSlotProvider isCollapsed={false}>
+        <RouterProvider router={router} />
+      </FeatureSidebarSlotProvider>
+    </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
+    return { router, unmount: view.unmount };
+  };
+  const { router, unmount } = mountAt('/cc-agent/new');
   const user = userEvent.setup();
-  render(<ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
-    <FeatureSidebarSlotProvider isCollapsed={false}>
-      <RouterProvider router={router} />
-    </FeatureSidebarSlotProvider>
-  </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
-
-  const editor = await waitFor(() => {
+  const getLeadEditor = () => waitFor(() => {
     const input = document.querySelector<HTMLElement>('[contenteditable="true"]');
     if (!input) throw new Error('The Lead composer is waiting for the draft');
     return input;
   });
+  const editor = await getLeadEditor();
   await user.click(editor);
   await user.clear(editor);
   await user.type(editor, 'Hello Lead');
@@ -346,6 +367,29 @@ it.each([
   const progress = await screen.findByRole('dialog', { name: i18n.t('orca.teamProgress.title') });
   await within(progress).findByText(i18n.t('orca.teamProgress.status.creating'), { exact: true });
   expect(router.state.location.pathname).toBe(`/cc-agent/${session.id}`);
+  const recoverableKind = goal ? 'goal' : 'message';
+  if (reload) {
+    await user.click(within(progress).getByRole('button', { name: i18n.t('orca.teamProgress.background') }));
+    expect((await getLeadEditor()).textContent).toBe('');
+    expect(leadWrites).toEqual([]);
+
+    unmount();
+    setDataOwnerGeneration(ownerId);
+    const reopened = mountAt(`/cc-agent/${session.id}`);
+    const recoveredEditor = await getLeadEditor();
+    await waitFor(() => expect(recoveredEditor.textContent).toBe('Hello Lead'));
+    expect(takeRecoverableHandoff(session.id, recoverableKind)).toBeNull();
+    expect(leadWrites).toEqual([]);
+
+    await user.clear(recoveredEditor);
+    reopened.unmount();
+    mountAt(`/cc-agent/${session.id}`);
+    expect((await getLeadEditor()).textContent).toBe('');
+    await act(async () => reply.resolve());
+    expect(leadWrites).toEqual([]);
+    expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:session:enable-orca')).toHaveLength(1);
+    return;
+  }
   if (goal && retry) {
     expect(setFixtureGoal).not.toHaveBeenCalled();
     await act(async () => reply.resolve());
@@ -353,6 +397,7 @@ it.each([
     expect(assign).not.toHaveBeenCalled();
     await act(async () => inputReply.resolve());
     await within(progress).findByText(i18n.t('orca.newTaskTeam.firstMessageSent'));
+    expect(takeRecoverableHandoff(session.id, recoverableKind)).toBeNull();
     await user.click(await within(progress).findByRole('button', { name: i18n.t('orca.teamProgress.retry') }));
     await waitFor(() => expect(assign).toHaveBeenCalledOnce());
 
@@ -370,11 +415,8 @@ it.each([
   if (!remote) {
     await user.click(within(progress).getByRole('button', { name: i18n.t('orca.teamProgress.background') }));
     await waitFor(() => expect(progress.isConnected).toBe(false));
-    const leadEditor = await waitFor(() => {
-      const input = document.querySelector<HTMLElement>('[contenteditable="true"]');
-      if (!input) throw new Error('The new Lead composer is waiting for the task');
-      return input;
-    });
+    const leadEditor = await getLeadEditor();
+    expect(leadEditor.textContent).toBe('');
     await user.type(leadEditor, 'A follow-up');
     const send = await screen.findByRole<HTMLButtonElement>('button', { name: i18n.t('newChat.sendButton.send') });
     expect(send.disabled).toBe(true);
@@ -388,6 +430,12 @@ it.each([
 
     await act(async () => inputReply.resolve());
     await waitFor(() => expect(send.disabled).toBe(false));
+    expect(takeRecoverableHandoff(session.id, recoverableKind)).toBeNull();
+    if (rejectInput) {
+      await waitFor(() => expect(leadEditor.textContent).toBe('Hello LeadA follow-up'));
+      expect(leadWrites).toEqual(['Hello Lead']);
+      return;
+    }
     await user.click(send);
     expect(leadWrites).toEqual(['Hello Lead', 'A follow-up']);
     expect(sendLocal && sendLocal.mock.calls.filter(([, text]) => text === 'Hello Lead')).toHaveLength(route === 'ordinary' ? 1 : 0);

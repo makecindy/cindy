@@ -5604,6 +5604,7 @@ function CCAgentSessionContent({
   const restoreRecoverableHandoff = useCallback(
     (kind: RecoverableHandoffKind) => {
       if (!sessionId) return;
+      if (worktreeCreationStore.get(sessionId)?.status === 'handing-off-first-input') return;
       const restoreKey = `${sessionId}:${kind}`;
       if (handoffRestoredRef.current === restoreKey) return;
       if (getComposerDraftPresence(sessionId)) return;
