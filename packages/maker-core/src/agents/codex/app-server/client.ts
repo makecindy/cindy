@@ -21,18 +21,20 @@ const MAX_STDERR_LOG_CHARS = 2_000;
 const SSH_RECONNECT_WAIT_TIMEOUT_MS = 150_000;
 const SSH_TURN_RESTORE_TIMEOUT_MS = 12_000;
 const MAX_RECOVERY_THREADS = 16;
+const SSH_DISCOVERY_METHODS: ReadonlySet<string> = new Set([Method.SkillsList, Method.ConfigRead]);
 const SSH_RECOVERY_DEFERRED_METHODS: ReadonlySet<string> = new Set([
-  Method.SkillsList, Method.ConfigRead,
+  ...SSH_DISCOVERY_METHODS,
   Method.ThreadStart, Method.ThreadResume, Method.ThreadFork, Method.TurnStart,
   Method.ThreadUnsubscribe,
 ]);
 
 type RecoveredItem = { id: string; type: string; status?: string; text?: string };
 type RecoveredTurn = { id: string; status: string; items: RecoveredItem[] };
+type ObservedItem = { completed: boolean; agentMessageText?: string };
 type ObservedTurn = {
   id: string;
   startedMcpCalls: Set<string>;
-  completedItems: Map<string, string | undefined>;
+  items: Map<string, ObservedItem>;
   restoredItems: Set<string>;
 };
 type RecoveryMessage = {
@@ -40,6 +42,67 @@ type RecoveryMessage = {
   line: string;
   message: { id?: JsonRpcId; method: string; params?: unknown };
 };
+type RecoverySnapshot = {
+  threadId: string;
+  turn: RecoveredTurn;
+  observed: ObservedTurn;
+  snapshotMessageCount: number;
+};
+
+function alignLegacyAgentMessages(
+  { threadId, turn, observed, snapshotMessageCount }: RecoverySnapshot,
+  replayMessages: readonly RecoveryMessage[],
+): Map<string, string> {
+  const messages = turn.items.filter((item) => item.type === 'agentMessage');
+  const aliases = new Map<string, string>();
+  if (!messages.length || !messages.every(({ id }) => /^item-\d+$/.test(id))) return aliases;
+
+  const completions = new Map<string, RecoveredItem>();
+  for (const { index, message } of replayMessages) {
+    if (index >= snapshotMessageCount) break;
+    if (message.method !== 'item/completed') continue;
+    const event = message.params as { threadId?: string; turnId?: string; item?: RecoveredItem } | undefined;
+    if (event?.threadId === threadId && event.turnId === turn.id && event.item?.type === 'agentMessage' &&
+        !observed.items.get(event.item.id)?.completed && !completions.has(event.item.id)) {
+      completions.set(event.item.id, event.item);
+    }
+  }
+
+  const snapshotIds = new Map(messages.map(({ id }, index) => [id, index]));
+  let next = 0;
+  for (const [id, { completed, agentMessageText }] of observed.items) {
+    if (agentMessageText === undefined) continue;
+    const item = messages[next];
+    const finalText = completed ? agentMessageText : completions.get(id)?.text;
+    const matchesText = typeof item?.text === 'string' && (typeof finalText === 'string'
+      ? item.text === finalText
+      : item.text.startsWith(agentMessageText));
+    if (!item || (item.id !== id && (snapshotIds.has(id) || !matchesText))) {
+      if (completed) throw new Error('SSH recovery could not align legacy messages');
+      continue;
+    }
+    aliases.set(item.id, id);
+    completions.delete(id);
+    next++;
+  }
+  for (const { id, text } of completions.values()) {
+    const index = snapshotIds.get(id);
+    if (index !== undefined) {
+      if (index < next) throw new Error('SSH recovery could not align legacy messages');
+      next = index + 1;
+      continue;
+    }
+    if (typeof text !== 'string') continue;
+    const matches = messages.slice(next).filter((item) => item.text === text);
+    if (matches.length > 1) throw new Error('SSH recovery could not align legacy messages');
+    if (matches.length === 1) {
+      aliases.set(matches[0].id, id);
+      next = messages.indexOf(matches[0], next) + 1;
+    }
+  }
+  return aliases;
+}
+
 type RecoveryInterrupt = {
   params: TurnInterruptParams;
   result: ReturnType<typeof Promise.withResolvers<unknown>>;
@@ -53,7 +116,7 @@ type TransportRecovery = {
   replaying?: boolean;
   interrupts: Map<string, RecoveryInterrupt>;
   ready: ReturnType<typeof Promise.withResolvers<Error | undefined>>;
-  acknowledgedStarts: Array<{ id: JsonRpcId; request: PendingRequest; threadId: string; turnId: string }>;
+  acknowledgedStarts: Array<{ request: PendingRequest; threadId: string; turnId: string }>;
 };
 
 export class AppServerMessageTooLargeError extends Error {
@@ -888,7 +951,8 @@ export class AppServerClient {
     const transport = this.transport;
     const init = this.initializeParams;
     if (!info.reconnectable || !transport?.reconnect || !init ||
-        this.writeFailureTombstones.size || this.serverRequestsInFlight ||
+        [...this.writeFailureTombstones.values()].some(({ method }) => !SSH_DISCOVERY_METHODS.has(method)) ||
+        this.serverRequestsInFlight ||
         !this.activeTurns.size) {
       this.handleTransportFailure(failure);
       return;
@@ -908,18 +972,20 @@ export class AppServerClient {
       return;
     }
     const acknowledgedStarts: TransportRecovery['acknowledgedStarts'] = [];
-    for (const [id, request] of this.pending) {
+    for (const request of this.pending.values()) {
+      if (SSH_DISCOVERY_METHODS.has(request.method)) continue;
       const start = request.start;
       if (!start?.turnId || !ownedThreads.has(start.threadId)
           || this.activeTurns.get(start.threadId)?.id !== start.turnId) {
         this.handleTransportFailure(failure);
         return;
       }
-      acknowledgedStarts.push({ id, request, threadId: start.threadId, turnId: start.turnId });
+      acknowledgedStarts.push({ request, threadId: start.threadId, turnId: start.turnId });
     }
-    for (const { id, request } of acknowledgedStarts) {
+    for (const [id, request] of this.pending) {
       this.pending.delete(id);
       if (request.timeoutId) clearTimeout(request.timeoutId);
+      if (SSH_DISCOVERY_METHODS.has(request.method)) request.reject(failure);
     }
     const recovery: TransportRecovery = {
       ready: Promise.withResolvers<Error | undefined>(), acknowledgedStarts,
@@ -940,8 +1006,8 @@ export class AppServerClient {
 
   private observeTurn(method: string, raw: unknown): boolean {
     if (!raw || typeof raw !== 'object') return false;
-    const { threadId, turnId, turn, item, itemId } = raw as {
-      threadId?: string; turnId?: string; turn?: { id: string }; item?: RecoveredItem; itemId?: string;
+    const { threadId, turnId, turn, item, itemId, delta } = raw as {
+      threadId?: string; turnId?: string; turn?: { id: string }; item?: RecoveredItem; itemId?: string; delta?: string;
     };
     if (!threadId) return false;
     const active = this.activeTurns.get(threadId);
@@ -969,9 +1035,18 @@ export class AppServerClient {
         if (method === 'item/started' && active.startedMcpCalls.has(item.id)) return true;
         active.startedMcpCalls.add(item.id);
       }
-      if (method === 'item/completed' && id) {
-        active.completedItems.set(id, item?.type === 'agentMessage' ? item.text : undefined);
-        active.startedMcpCalls.delete(id);
+      if (id) {
+        const agentMessageText = item?.type === 'agentMessage' && typeof item.text === 'string' ? item.text : undefined;
+        if (method === 'item/completed') {
+          active.items.set(id, { completed: true, agentMessageText });
+          active.startedMcpCalls.delete(id);
+        } else if (!active.items.has(id)) {
+          const prefix = method === 'item/agentMessage/delta' ? delta
+            : method === 'item/started' || method === 'item/updated' ? agentMessageText : undefined;
+          if (typeof prefix === 'string' && prefix) {
+            active.items.set(id, { completed: false, agentMessageText: prefix });
+          }
+        }
       }
     }
     return false;
@@ -980,7 +1055,7 @@ export class AppServerClient {
   private recordActiveTurn(threadId: string, turnId: string): void {
     if (this.activeTurns.get(threadId)?.id === turnId || this.restoredTerminals.get(threadId) === turnId) return;
     this.restoredTerminals.delete(threadId);
-    this.activeTurns.set(threadId, { id: turnId, startedMcpCalls: new Set(), completedItems: new Map(), restoredItems: new Set() });
+    this.activeTurns.set(threadId, { id: turnId, startedMcpCalls: new Set(), items: new Map(), restoredItems: new Set() });
   }
 
   private async recoverTransport(
@@ -1008,12 +1083,7 @@ export class AppServerClient {
     };
     this.attachTransport(replacement);
     await request(Method.Initialize, init);
-    const snapshots: Array<{
-      threadId: string;
-      turn: RecoveredTurn;
-      observed: ObservedTurn;
-      snapshotMessageCount: number;
-    }> = [];
+    const snapshots: RecoverySnapshot[] = [];
     let recoveryFailure: Error | undefined;
     const interactiveThreads = new Set<string>();
     for (const threadId of recovery.ownedThreads) {
@@ -1118,52 +1188,13 @@ export class AppServerClient {
       if (recoveryFailure) return [];
       throw new Error('SSH recovery could not confirm the acknowledged turn start');
     });
-    const itemAliases = deliverable.map(({ threadId, turn, observed, snapshotMessageCount }) => {
-      const messages = turn.items.filter((item) => item.type === 'agentMessage');
-      const delivered = [...observed.completedItems].filter(([, text]) => typeof text === 'string');
-      const aliases = new Map<string, string>();
-      if (!messages.length || !messages.every(({ id }) => /^item-\d+$/.test(id))) return aliases;
-      const snapshotIds = new Set(messages.map(({ id }) => id));
-      let next = 0;
-      for (const [id, text] of delivered) {
-        const item = messages[next++];
-        if (item?.id === id) continue;
-        if (!item || item.text !== text || snapshotIds.has(id)) {
-          throw new Error('SSH recovery could not align legacy messages');
-        }
-        aliases.set(item.id, id);
-      }
-      const seen = new Set(observed.completedItems.keys());
-      for (const { index, message } of replayMessages) {
-        if (index >= snapshotMessageCount) break;
-        if (message.method !== 'item/completed') continue;
-        const event = message.params as { threadId?: string; turnId?: string; item?: RecoveredItem } | undefined;
-        if (event?.threadId !== threadId || event.turnId !== turn.id || event.item?.type !== 'agentMessage') continue;
-        const { id, text } = event.item;
-        if (seen.has(id)) continue;
-        seen.add(id);
-        if (snapshotIds.has(id)) {
-          const index = messages.findIndex((item) => item.id === id);
-          if (index < next) throw new Error('SSH recovery could not align legacy messages');
-          next = index + 1;
-          continue;
-        }
-        if (typeof text !== 'string') continue;
-        const matches = messages.slice(next).filter((item) => item.text === text);
-        if (matches.length > 1) throw new Error('SSH recovery could not align legacy messages');
-        if (matches.length === 1) {
-          aliases.set(matches[0].id, id);
-          next = messages.indexOf(matches[0]) + 1;
-        }
-      }
-      return aliases;
-    });
+    const itemAliases = deliverable.map((snapshot) => alignLegacyAgentMessages(snapshot, replayMessages));
     recovery.replaying = true;
     for (const [index, { threadId, turn, observed }] of deliverable.entries()) {
       for (const item of turn.items) {
         if (item.type === 'userMessage') continue;
         const id = itemAliases[index].get(item.id) ?? item.id;
-        if (!observed.completedItems.has(id)) {
+        if (!observed.items.get(id)?.completed) {
           const params = { threadId, turnId: turn.id, item: { ...item, id } };
           if (item.type === 'mcpToolCall' && !observed.startedMcpCalls.has(id)) {
             this.handleLine(JSON.stringify({ method: 'item/started', params }), true);

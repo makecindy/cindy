@@ -1051,6 +1051,60 @@ describe('AppServerClient SSH recovery', () => {
     }
   });
 
+  it.each([
+    { method: 'item/agentMessage/delta', message: { itemId: item.id, delta: 'Complete' } },
+    { method: 'item/started', message: { item: { ...item, text: 'Complete' } } },
+    { method: 'item/updated', message: { item: { ...item, text: 'Complete' } } },
+  ])('completes legacy replies under the ID first shown by $method', async ({ method, message }) => {
+    const earlier = { ...item, id: 'earlier-reply' };
+    const next = { ...item, id: 'later-reply' };
+    const { client, transport, replacement, fail } = await startCase('inProgress', {
+      items: [{ ...earlier, id: 'item-2' }, { ...item, id: 'item-3' }],
+    });
+    const delivered: string[] = [];
+    client.onNotification('item/completed', (params) => {
+      delivered.push((params as { item: { id: string } }).item.id);
+    });
+    try {
+      transport.emitLine({ method: 'item/completed', params: { threadId, turnId, item: earlier } });
+      transport.emitLine({ method, params: { threadId, turnId, ...message } });
+      transport.emitClose({ reason: 'SSH dropped', reconnectable: true });
+      await client.request(Method.ConfigRead, {});
+      replacement.emitLine({ method: 'item/completed', params: { threadId, turnId, item } });
+      replacement.emitLine({ method: 'item/completed', params: { threadId, turnId, item: next } });
+
+      expect(delivered).toEqual([earlier.id, item.id, next.id]);
+      expect(fail).not.toHaveBeenCalled();
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('retains live IDs when a partially streamed reply is absent from the legacy snapshot', async () => {
+    const earlier = { ...item, id: 'earlier-reply', text: 'Earlier reply' };
+    const { client, transport, replacement, fail } = await startCase('inProgress', {
+      items: [{ ...earlier, id: 'item-2' }],
+    });
+    const delivered: string[] = [];
+    client.onNotification('item/completed', (params) => {
+      delivered.push((params as { item: { id: string } }).item.id);
+    });
+    try {
+      transport.emitLine({ method: 'item/completed', params: { threadId, turnId, item: earlier } });
+      transport.emitLine({ method: 'item/agentMessage/delta', params: {
+        threadId, turnId, itemId: item.id, delta: 'Complete',
+      } });
+      transport.emitClose({ reason: 'SSH dropped', reconnectable: true });
+      await client.request(Method.ConfigRead, {});
+      expect(delivered).toEqual([earlier.id]);
+      replacement.emitLine({ method: 'item/completed', params: { threadId, turnId, item } });
+      expect(delivered).toEqual([earlier.id, item.id]);
+      expect(fail).not.toHaveBeenCalled();
+    } finally {
+      await client.close();
+    }
+  });
+
   it.each([false, true])('delivers one MCP anchor before the recovered result (start seen: %s)', async (startSeen) => {
     const mcp = { id: 'mcp-call', type: 'mcpToolCall', server: 'fixture', tool: 'lookup' };
     const { client, transport, fail } = await startCase('completed', { items: [mcp] });
@@ -1304,6 +1358,30 @@ describe('AppServerClient SSH recovery', () => {
         .filter(({ method }) => method === Method.ThreadResume)
         .map(({ params }) => params.threadId);
       expect(resumed).toEqual([threadId, 'owned-child']);
+      expect(fail).not.toHaveBeenCalled();
+    } finally {
+      await client.close();
+    }
+  });
+
+  it.each([
+    { method: Method.ConfigRead, writeFails: false },
+    { method: Method.SkillsList, writeFails: false },
+    { method: Method.ConfigRead, writeFails: true },
+    { method: Method.SkillsList, writeFails: true },
+  ])('isolates pre-drop $method from turn recovery (write fails: $writeFails)', async ({ method, writeFails }) => {
+    const { client, transport, replacement, fail, received } = await startCase('completed');
+    try {
+      if (writeFails) transport.failWrites(new Error('read write failed'));
+      const read = client.request(method, {}, { timeoutMs: 5_000 });
+      const rejected = expect(read).rejects.toThrow(writeFails ? 'read write failed' : 'SSH dropped');
+      if (writeFails) await rejected;
+
+      transport.emitClose({ reason: 'SSH dropped', reconnectable: true });
+      await rejected;
+      await vi.waitFor(() => expect(received).toEqual(['item', 'turn']));
+      expect(transport.reconnect).toHaveBeenCalledTimes(1);
+      expect(replacement.lines.map(line => JSON.parse(line).method)).not.toContain(method);
       expect(fail).not.toHaveBeenCalled();
     } finally {
       await client.close();
