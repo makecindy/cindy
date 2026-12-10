@@ -3,8 +3,15 @@ import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
-import { serveGuestMeasurements, type GuestSources } from './mac-guest-service.ts';
+import { serveMeasurements, unixSocketChannel, type GuestSources } from './guest-measure-core.ts';
+import { guestEffectTool } from './mac-guest-tool.ts';
 import { rounds, type MacRound } from './mac-round.ts';
+
+export type { GuestSources };
+const macProfile = { rounds, faultRounds: ['updater-retry','manual-reopen'], fault: 'native-open-fault', tool: guestEffectTool,
+  capabilities: ['native-launch-events','renderer-inspector','original-invocation','click-correlation','synthetic-owner','model-queue-latches'] };
+export const serveGuestMeasurements = (socket: string, run: string, round: MacRound, sources?: GuestSources, waitMs?: number) =>
+  serveMeasurements(unixSocketChannel(socket), run, round, macProfile, sources, waitMs);
 
 type Emit = Parameters<GuestSources['arm']>[1];
 type Reply = { seq: number; ok: boolean; value: unknown };

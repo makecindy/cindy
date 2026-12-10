@@ -1,13 +1,11 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { lstat, mkdir, realpath } from 'node:fs/promises';
-import { createServer } from 'node:http';
+import { createServer, type Server } from 'node:http';
 import path from 'node:path';
 import type { RecoveryAttempt, FailedLaunchState } from './handoff.ts';
-import { guestEffectTool } from './mac-guest-tool.ts';
-import { rounds, type MacRound } from './mac-round.ts';
 
-type Scope = { round: MacRound; bundle: string; instance: string; owner: string };
+type Scope = { round: string; bundle: string; instance: string; owner: string };
 type Launch = { pid: number; birth: string; inspectorPort: number };
 type Input = Record<string, unknown>;
 type SourceEvent =
@@ -24,7 +22,7 @@ export interface GuestSources {
   arm(scope: Scope, emit: (event: SourceEvent) => void): Promise<void>;
   nextLaunch(oldPid: number): Promise<Launch>;
   subscription(pid: number): Promise<unknown>;
-  prepare(round: MacRound, pid: number): Promise<{blocker: { requestId: string; sessionId: string; kind: string }}>;
+  prepare(round: string, pid: number): Promise<{blocker: { requestId: string; sessionId: string; kind: string }}>;
   bannerState(): Promise<Record<string, unknown>>;
   observeClick(id: string, pid: number): Promise<void>;
   resolve(input: Input): Promise<number>;
@@ -35,21 +33,21 @@ export interface GuestSources {
   seal(): Promise<void>;
 }
 
-const capabilities = ['native-launch-events','renderer-inspector','original-invocation','click-correlation','synthetic-owner','model-queue-latches'];
+type EffectTool = (file: string, requestId: string, confirm: () => Promise<{kind:string; behavior:string}>) =>
+  Promise<{ invoke(): Promise<unknown>; effects(): Promise<number>; close(): Promise<void> }>;
+export interface MeasureChannel { dir: string; open(server: Server): Promise<void> }
+export type MeasureProfile = { rounds: readonly string[]; capabilities: readonly string[]; faultRounds: readonly string[]; fault: string; tool: EffectTool };
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
-export async function serveGuestMeasurements(socket: string, run: string, round: MacRound, sources?: GuestSources, waitMs = 30_000) {
-  assert.ok(uuid.test(run) && rounds.includes(round) && path.isAbsolute(socket));
-  const dir = path.dirname(socket);
-  await mkdir(dir, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'EEXIST') throw error; });
-  const parent = await lstat(dir);
-  assert.ok(await realpath(dir) === dir && parent.isDirectory() && (parent.mode & 0o777) === 0o700 && parent.uid === process.getuid!());
+export async function serveMeasurements(channel: MeasureChannel, run: string, round: string, profile: MeasureProfile, sources?: GuestSources, waitMs = 30_000) {
+  assert.ok(uuid.test(run) && profile.rounds.includes(round));
+  const dir = channel.dir;
   let scope: Scope | undefined, firstPid = 0, invoked = false, tainted = false, ready = false, sealed = false, resolving = false;
   let preparing: Promise<unknown> | undefined, lastReady: { pid: number; birth: string } | undefined;
-  const recovery = round === 'updater-retry' || round === 'manual-reopen', waiters = new Set<() => void>();
+  const recovery = profile.faultRounds.includes(round), waiters = new Set<() => void>();
   let blocker: { requestId: string; sessionId: string; kind: string } | undefined;
   let current: { id: string; pid: number; shown: boolean; action?: string; query?: { clickId: string; busy: boolean; categories: string[] } } | undefined;
-  let tool: Awaited<ReturnType<typeof guestEffectTool>> | undefined, background: Promise<unknown> | undefined;
+  let tool: Awaited<ReturnType<EffectTool>> | undefined, background: Promise<unknown> | undefined;
   const clicks = new Set<string>(), applies: string[] = [], launches = new Set<number>(), attempts: RecoveryAttempt[] = [];
   let onFailure!: (state: FailedLaunchState) => void, stopWaiting!: (error: Error) => void;
   const failure = new Promise<FailedLaunchState>((yes,no) => { onFailure = yes; stopWaiting = no; });
@@ -117,7 +115,7 @@ export async function serveGuestMeasurements(socket: string, run: string, round:
     if (op === 'capabilities') {
       assert.equal(input.round, round);
       const actual = sources ? await sources.capabilities() : [];
-      const required = [...capabilities, ...(['updater-retry','manual-reopen'].includes(round) ? ['native-open-fault'] : [])];
+      const required = [...profile.capabilities, ...(recovery ? [profile.fault] : [])];
       ready = required.every(name => actual.includes(name));
       return ready ? required : [];
     }
@@ -149,7 +147,7 @@ export async function serveGuestMeasurements(socket: string, run: string, round:
         const prepared = await sources.prepare(round, firstPid);
         assert.ok(prepared.blocker.requestId && prepared.blocker.sessionId && prepared.blocker.kind);
         const request = {sessionId:prepared.blocker.sessionId, requestId:prepared.blocker.requestId, kind:prepared.blocker.kind};
-        tool = await guestEffectTool(path.join(dir,'effect-'+run),request.requestId,() => sources.requestPermission(request));
+        tool = await profile.tool(path.join(dir,'effect-'+run),request.requestId,() => sources.requestPermission(request));
         blocker = structuredClone(request);
         if (round !== 'continuity') {
           background = tool.invoke();
@@ -242,9 +240,7 @@ export async function serveGuestMeasurements(socket: string, run: string, round:
       res.writeHead(409, { 'content-type':'application/json' }).end(JSON.stringify({ run, reason }));
     }
   });
-  const mask = process.umask(0o177);
-  try { server.listen(socket); } finally { process.umask(mask); }
-  await once(server, 'listening');
+  await channel.open(server);
   return async () => {
     ended.abort();
     stopWaiting(Error('observer stopped'));
@@ -252,4 +248,17 @@ export async function serveGuestMeasurements(socket: string, run: string, round:
     server.closeAllConnections();
     await new Promise<void>((resolve,reject) => server.close(error => error ? reject(error) : resolve()));
   };
+}
+
+export function unixSocketChannel(socket: string): MeasureChannel {
+  assert.ok(path.isAbsolute(socket));
+  const dir = path.dirname(socket);
+  return { dir, async open(server) {
+    await mkdir(dir, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'EEXIST') throw error; });
+    const parent = await lstat(dir);
+    assert.ok(await realpath(dir) === dir && parent.isDirectory() && (parent.mode & 0o777) === 0o700 && parent.uid === process.getuid!());
+    const mask = process.umask(0o177);
+    try { server.listen(socket); } finally { process.umask(mask); }
+    await once(server, 'listening');
+  } };
 }

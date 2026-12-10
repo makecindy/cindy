@@ -560,7 +560,7 @@ test('pins, dedicated image and live renderer version are independent prerequisi
 });
 
 test('guest measurement socket is private from its first bind', async t => {
-  const { serveGuestMeasurements } = await import('../packaged-attach/upgrade/mac-guest-service.ts');
+  const { serveGuestMeasurements } = await import('../packaged-attach/upgrade/mac-guest-entry.ts');
   const base = await mkdtemp(path.join(await realpath(os.tmpdir()), 'obs-'));
   t.after(() => rm(base, { recursive: true, force: true }));
   await chmod(base, 0o755);
@@ -582,7 +582,7 @@ test('guest measurement socket is private from its first bind', async t => {
 const guestScenarios = ['safe','continuity','updater-retry','manual-reopen','mixed apply','replay click','unknown origin','window without readiness',
   'changed at first failure','no sources','retry other process','manual other process','late apply','late manual events','manual never ends','concurrent prepare'] as const;
 for (const scenario of guestScenarios) test('guest measurement socket ' + scenario, { timeout: 20000 }, async t => {
-  const { serveGuestMeasurements } = await import('../packaged-attach/upgrade/mac-guest-service.ts');
+  const { serveGuestMeasurements } = await import('../packaged-attach/upgrade/mac-guest-entry.ts');
   const { startImageObserver } = await import('../packaged-attach/upgrade/mac-guest-entry.ts');
   const { instrumentation } = await import('../packaged-attach/upgrade/mac-driver.ts');
   const dir = await mkdtemp(path.join(await realpath(os.tmpdir()), 'obs-'));
@@ -599,7 +599,7 @@ for (const scenario of guestScenarios) test('guest measurement socket ' + scenar
     const entered = Promise.withResolvers<void>();
     const snapshot = () => ({ host:scope, pending, history:input.oldSnapshot, modelRequests:1, modelCommits:0 });
     const run = randomUUID(), socket = path.join(dir, 'observer.sock');
-    let emit!: Parameters<import('../packaged-attach/upgrade/mac-guest-service.ts').GuestSources['arm']>[1];
+    let emit!: Parameters<import('../packaged-attach/upgrade/mac-guest-entry.ts').GuestSources['arm']>[1];
     let lastId = '';
     const ok: RecoveryAttempt = { source:'updater',openExit:0,processObserved:true,windowReady:true };
     const fail: RecoveryAttempt = { source:'updater',openExit:1,processObserved:false,windowReady:false };

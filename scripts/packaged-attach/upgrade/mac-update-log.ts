@@ -9,14 +9,14 @@ import { until } from '../run-dir.mts';
 
 type FilePosition = { dev: bigint; ino: bigint; size: bigint };
 
-async function openLog(file: string) {
+export async function openLog(file: string) {
   try { return await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
 }
 
-async function readRange(file: FileHandle, start: number, length: number) {
+export async function readRange(file: FileHandle, start: number, length: number) {
   const bytes = Buffer.alloc(length);
   let read = 0;
   while (read < length) {
@@ -27,13 +27,13 @@ async function readRange(file: FileHandle, start: number, length: number) {
   return bytes;
 }
 
-async function prefixDigest(file: FileHandle, size: number) {
+export async function prefixDigest(file: FileHandle, size: number) {
   const digest = createHash('sha256');
   for (let at = 0; at < size; at += 262144) digest.update(await readRange(file, at, Math.min(262144, size - at)));
   return digest.digest('hex');
 }
 
-async function position(file: string) {
+export async function position(file: string) {
   const log = await openLog(file);
   if (!log) return;
   try {
