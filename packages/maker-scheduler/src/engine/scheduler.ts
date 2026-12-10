@@ -127,6 +127,10 @@ export interface RunNowOptions {
   onRunCreated?: () => Promise<void>;
 }
 
+export type ScheduleDispatchEvent =
+  | { kind: 'webhook'; webhook: NonNullable<RunNowOptions['webhook']>; onRunCreated?: RunNowOptions['onRunCreated'] }
+  | { kind: 'watch'; trigger: ScheduleRunTrigger; expectedSchedule: ScheduleMutationGuard; mrObservation?: RunNowOptions['mrObservation'] };
+
 const WEBHOOK_EVENT_NAME = /^[A-Za-z0-9_.:-]{1,100}$/;
 
 const WEBHOOK_MAX_RUNS_LIMIT = 1_000;
@@ -2005,11 +2009,23 @@ export class Scheduler extends EventEmitter {
     return updated;
   }
 
+  async dispatchEvent(id: string, event: ScheduleDispatchEvent): Promise<{ runId: string; deferred?: boolean; silenced?: boolean }> {
+    const options: RunNowOptions = event.kind === 'webhook'
+      ? { webhook: event.webhook, onRunCreated: event.onRunCreated }
+      : { trigger: event.trigger, expectedSchedule: event.expectedSchedule, mrObservation: event.mrObservation };
+    return this.dispatchRun(id, { ...options, deferToCaller: true }, true);
+  }
+
   async runNow(id: string, options?: RunNowOptions): Promise<{ runId: string; deferred?: boolean; silenced?: boolean }> {
-    const runId = this.generateId();
+    // Retain admission semantics for existing runNow callers.
     const automaticRunNow = Boolean(
       options?.webhook || (options?.deferToCaller && options?.trigger?.source === 'pr-status'),
     );
+    return this.dispatchRun(id, options, automaticRunNow);
+  }
+
+  private async dispatchRun(id: string, options: RunNowOptions | undefined, automaticRunNow: boolean): Promise<{ runId: string; deferred?: boolean; silenced?: boolean }> {
+    const runId = this.generateId();
     const manualAdmissionBypass = !automaticRunNow && !options?.deferToCaller;
     if (this.stopRequested) {
       if (automaticRunNow) return { runId, deferred: true };

@@ -200,7 +200,7 @@ export class ScheduleWebhookHost {
           if (!this.remote.canDeliver(id)) return { deferred: true };
         }
         if (this.stopped) return { deferred: true };
-        return scheduler.runNow(id, { deferToCaller: true, webhook, onRunCreated });
+        return scheduler.dispatchEvent(id, { kind: 'webhook', webhook, onRunCreated });
       }),
       onMaxRunsReached: (id, { maxRuns, dispatched }) => runDetached(async () => {
         if (this.stopped) return;

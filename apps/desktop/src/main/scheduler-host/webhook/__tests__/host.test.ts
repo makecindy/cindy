@@ -48,7 +48,7 @@ import { publishPluginEvent, subscribedEventPluginIds } from '../pluginEvents.js
 
 class FakeScheduler extends EventEmitter {
   schedules: Schedule[] = [];
-  runNow = vi.fn(async (_id: string, opts?: { onRunCreated?: () => Promise<void> }) => {
+  dispatchEvent = vi.fn(async (_id: string, opts?: { onRunCreated?: () => Promise<void> }) => {
     await opts?.onRunCreated?.();
     return { runId: 'r1' };
   });
@@ -278,7 +278,7 @@ describe('ScheduleWebhookHost', () => {
       const saved = JSON.parse(fs.readFileSync(path.join(originalRoot, 'schedule-webhooks', 'state.json'), 'utf8'));
       expect(saved.endpoints.s1.pending).toEqual([expect.objectContaining({ deliveryId: 'd-2', event: 'issues' })]);
       expect(saved.endpoints.s1.receipts).toHaveProperty('d-2');
-      expect(scheduler.runNow).not.toHaveBeenCalled();
+      expect(scheduler.dispatchEvent).not.toHaveBeenCalled();
     } finally {
       release();
       dirs.root = originalRoot;
@@ -321,9 +321,10 @@ describe('ScheduleWebhookHost', () => {
     expect(await publishPluginEvent('public/chat', message)).toEqual({ accepted: 1, duplicate: false });
     expect(await publishPluginEvent('public/chat', message)).toEqual({ accepted: 0, duplicate: true });
     expect(await publishPluginEvent('public/mail', { ...message, id: 'm2' })).toEqual({ accepted: 0, duplicate: false });
-    await vi.waitFor(() => expect(scheduler.runNow).toHaveBeenCalledTimes(1));
-    const [id, options] = (scheduler.runNow.mock.calls as unknown as Array<[string, { webhook: { events: Array<{ fields?: Record<string, unknown>; omittedFields?: string[] }> } }]>)[0]!;
+    await vi.waitFor(() => expect(scheduler.dispatchEvent).toHaveBeenCalledTimes(1));
+    const [id, options] = (scheduler.dispatchEvent.mock.calls as unknown as Array<[string, { kind: string; webhook: { events: Array<{ fields?: Record<string, unknown>; omittedFields?: string[] }> } }]>)[0]!;
     expect(id).toBe('s1');
+    expect(options.kind).toBe('webhook');
     expect(options.webhook.events[0]!.omittedFields).toEqual(['chatId', 'fromSelf']);
     await expect(host.setSecret(chosen)).rejects.toThrow('PLUGIN_EVENT_SOURCE');
     const previous = host;
@@ -354,7 +355,7 @@ describe('ScheduleWebhookHost', () => {
       },
     }));
     let inherited: boolean | undefined;
-    scheduler.runNow = vi.fn(async () => {
+    scheduler.dispatchEvent = vi.fn(async () => {
       inherited = hasTaskActionAuthorization();
       return { runId: 'r1' };
     });
@@ -375,7 +376,7 @@ describe('ScheduleWebhookHost', () => {
       });
     });
     await vi.waitFor(() => expect(timerSawStore).toBe(true));
-    await vi.waitFor(() => expect(scheduler.runNow).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(scheduler.dispatchEvent).toHaveBeenCalledTimes(1));
     expect(inherited).toBe(false);
   });
 
@@ -458,7 +459,7 @@ describe('ScheduleWebhookHost', () => {
     let finishRun!: () => void;
     const started = new Promise<void>((resolve) => { entered = resolve; });
     const running = new Promise<void>((resolve) => { finishRun = resolve; });
-    scheduler.runNow.mockImplementationOnce(async (_id, opts) => {
+    scheduler.dispatchEvent.mockImplementationOnce(async (_id, opts) => {
       await opts?.onRunCreated?.();
       entered();
       await running;
