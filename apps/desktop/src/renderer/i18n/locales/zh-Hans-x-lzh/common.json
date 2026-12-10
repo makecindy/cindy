@@ -16214,7 +16214,14 @@
           "earlierSteps_one": "… 前此 {{count}} 项未列",
           "earlierSteps_other": "… 前此 {{count}} 项未列",
           "recordTitle_one": "行迹 · {{count}} 项 · {{elapsed}}",
-          "recordTitle_other": "行迹 · {{count}} 项 · {{elapsed}}"
+          "recordTitle_other": "行迹 · {{count}} 项 · {{elapsed}}",
+          "planOmittedBefore_one": "… 前尚有 {{count}} 项",
+          "planOmittedBefore_other": "… 前尚有 {{count}} 项",
+          "planOmittedAfter_one": "… 后尚有 {{count}} 项",
+          "planOmittedAfter_other": "… 后尚有 {{count}} 项",
+          "planRecordTitle": "行迹 · {{completed}}/{{total}} · {{elapsed}}",
+          "recordTitleWithPlan_one": "行迹 · {{completed}}/{{total}} · {{count}} 项 · {{elapsed}}",
+          "recordTitleWithPlan_other": "行迹 · {{completed}}/{{total}} · {{count}} 项 · {{elapsed}}"
         },
         "images": {
           "notSent_one": "有 {{count}} 图未能附而遣之。",
