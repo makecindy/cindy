@@ -97,17 +97,20 @@ function useHeaderCompanionActivity(bot: BotChatIdentity): CompanionAvatarActivi
     [bot.deviceId, bot.id, remoteBots],
   );
   const select = useCallback(
-    (activities: ReadonlyMap<string, AgentIslandSessionActivity>) => (profile
-      ? localCompanionAvatarActivity(profile, activities)
-      : activities.get(bot.sessionId ?? '') ?? null),
-    [bot.sessionId, profile],
+    (activities: ReadonlyMap<string, AgentIslandSessionActivity>) => {
+      if (bot.deviceId) return null;
+      return profile
+        ? localCompanionAvatarActivity(profile, activities)
+        : activities.get(bot.sessionId ?? '') ?? null;
+    },
+    [bot.deviceId, bot.sessionId, profile],
   );
   const localActivity = useAgentIslandActivitySelection(select, sameCompanionActivity);
   const remoteActivity = useMemo(
-    () => (remote ? remoteCompanionAvatarActivity(remote) : undefined),
+    () => (remote ? remoteCompanionAvatarActivity(remote) : null),
     [remote],
   );
-  return remoteActivity !== undefined ? remoteActivity : localActivity;
+  return bot.deviceId ? remoteActivity : localActivity;
 }
 
 export function BotSessionContentHeader({

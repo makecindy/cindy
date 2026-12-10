@@ -278,7 +278,13 @@ describe('BotSessionContentHeader', () => {
     render(<BotSessionContentHeader bot={{ ...remoteCindy, deviceId: 'cloud', deviceName: 'Cloud' }} />);
     const expected = remoteCompanionAvatarActivity(remote);
     const avatar = screen.getByTestId('bot-avatar').dataset;
-    expect(expected).toEqual({ phase: 'completed', lastActivityAtMs: 5_000 });
+    expect(expected).toEqual({
+      deviceId: 'cloud',
+      sessionId: 'remote-chat',
+      ownerId: 'cindy-default',
+      phase: 'completed',
+      lastActivityAtMs: 5_000,
+    });
     expect(avatar.activityPhase).toBe(expected?.phase);
     expect(avatar.activityAt).toBe(String(expected?.lastActivityAtMs));
   });
@@ -291,6 +297,32 @@ describe('BotSessionContentHeader', () => {
     expect(screen.getByTestId('bot-avatar').dataset.activityPhase).toBe('running');
     deviceData.remote = [{ ...remote, generation: undefined, teammateActivity: { phase: 'idle' } }];
     view.rerender(<BotSessionContentHeader bot={identity} />);
+    expect(screen.getByTestId('bot-avatar').dataset.activityPhase).toBe('');
+  });
+
+  it('keeps a remote companion header idle until its own device reports activity', () => {
+    const identity = { ...remoteCindy, id: 'cindy-default', deviceId: 'cloud', deviceName: 'Cloud', sessionId: 'shared-chat' };
+    setActivity('shared-chat', islandActivity('shared-chat', 'running', { workingPhase: 'reading-file' }));
+    deviceData.remote = [];
+    const view = render(<BotSessionContentHeader bot={identity} />);
+    expect(screen.getByTestId('bot-avatar').dataset.activityPhase).toBe('');
+    const idleRenders = deviceData.avatarRenders;
+
+    setActivity('shared-chat', islandActivity('shared-chat', 'completed', { lastActivityAtMs: 5_000 }));
+    emitActivity();
+    expect(screen.getByTestId('bot-avatar').dataset.activityPhase).toBe('');
+    expect(deviceData.avatarRenders).toBe(idleRenders);
+
+    deviceData.remote = [{ ...remoteCindy, id: 'cindy-default', deviceId: 'cloud', generation: { phase: 'thinking', startedAt: 1 } } as import('../remoteBotRoster').RemoteBot];
+    view.rerender(<BotSessionContentHeader bot={identity} />);
+    expect(screen.getByTestId('bot-avatar').dataset.activityPhase).toBe('running');
+  });
+
+  it('never treats another device roster entry as this remote companion activity', () => {
+    const identity = { ...remoteCindy, id: 'cindy-default', deviceId: 'office', deviceName: 'Office', sessionId: 'shared-2' };
+    setActivity('shared-2', islandActivity('shared-2', 'running'));
+    deviceData.remote = [{ ...remoteCindy, id: 'cindy-default', deviceId: 'home', generation: { phase: 'replying', startedAt: 1 } } as import('../remoteBotRoster').RemoteBot];
+    render(<BotSessionContentHeader bot={identity} />);
     expect(screen.getByTestId('bot-avatar').dataset.activityPhase).toBe('');
   });
 
