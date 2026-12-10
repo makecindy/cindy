@@ -408,6 +408,46 @@ describe('materializeCompanion', () => {
     }), expect.anything());
   });
 
+  it('persists applied content, restoreBlockedKeys, and arrivalNotices before ensureCanonicalSession fails on resilient take-over while keeping demoted', async () => {
+    const okKey = 'companion.memory.v1:user_ok.md';
+    const badKey = 'companion.memory.v1:user_bad.md';
+    const { api } = cloud([
+      profilePref,
+      { key: okKey, value: { filename: 'user_ok.md', content: 'ok' } },
+      { key: badKey, value: { filename: 'user_bad.md', content: 'bad' } },
+    ]);
+    let sessionBroken = true;
+    const local = fakeLocal({
+      restoreMemory: vi.fn(async (_bot: string, filename: string, raw: string) => {
+        if (filename === 'user_bad.md') throw new Error('EBUSY');
+        local.memories.set(filename, raw);
+      }),
+      ensureCanonicalSession: vi.fn(async () => {
+        if (sessionBroken) throw new Error('SESSION_MODEL_UNAVAILABLE');
+        return 'session-1';
+      }),
+    });
+    const { state } = memoryState();
+    await expect(materializeCompanion({
+      api, state, host: local.host, actor, roomId: async () => ROOM, resilient: true,
+    })).rejects.toThrow('SESSION_MODEL_UNAVAILABLE');
+
+    const persisted = state.bot('bot_mia');
+    expect(persisted?.demoted).toBe(true);
+    expect(persisted?.prefs[okKey]?.local).toBe(true);
+    expect(persisted?.prefs[badKey]).toBeUndefined();
+    expect(persisted?.restoreBlockedKeys).toContain(badKey);
+    expect(persisted?.arrivalNotices).toEqual(expect.arrayContaining(['permissions', 'partial_content']));
+
+    sessionBroken = false;
+    await materializeCompanion({
+      api, state, host: local.host, actor, roomId: async () => ROOM, resilient: true,
+    });
+    expect(state.bot('bot_mia')?.demoted).toBeUndefined();
+    expect(state.bot('bot_mia')?.restoreBlockedKeys).toContain(badKey);
+    expect(state.bot('bot_mia')?.prefs[okKey]?.local).toBe(true);
+  });
+
   it.each([false, true])('keeps failed restore keys off the wire after restart (cloud deleted: %s)', async deleted => {
     const filename = 'user_failed.md';
     const key = `companion.memory.v1:${filename}`;
