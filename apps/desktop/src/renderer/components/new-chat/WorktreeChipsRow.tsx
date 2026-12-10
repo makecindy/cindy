@@ -336,6 +336,10 @@ export function WorktreeChipsRow({
     value: string | null | undefined;
   }>({ deviceId: null, baseRepo: null, value: undefined });
   const currentSparseTargetDeviceId = deviceLinkDeviceId ?? null;
+  const [sparseProfileFailureFullCheckout, setSparseProfileFailureFullCheckout] = useState(false);
+  useEffect(() => {
+    setSparseProfileFailureFullCheckout(false);
+  }, [currentSparseTargetDeviceId, baseRepo]);
   useEffect(() => {
     if (!baseRepo) {
       setSavedSparseProfilePref({ deviceId: currentSparseTargetDeviceId, baseRepo: null, value: undefined });
@@ -354,18 +358,28 @@ export function WorktreeChipsRow({
       : baseRepo
         ? readWorktreeSparseProfilePref(currentSparseTargetDeviceId, baseRepo)
         : undefined;
-  const resolvedSparseProfile = useMemo(
-    () =>
-      resolveEffectiveSparseProfile(
-        sparseProfiles.profiles,
-        sparseProfiles.defaultProfile,
-        alignedSparseProfilePref,
-      ),
-    [sparseProfiles.profiles, sparseProfiles.defaultProfile, alignedSparseProfilePref],
-  );
+  const resolvedSparseProfile = useMemo((): string | null | undefined => {
+    if (sparseProfiles.failed) {
+      if (sparseProfileFailureFullCheckout) return null;
+      return typeof alignedSparseProfilePref === 'string' ? alignedSparseProfilePref : undefined;
+    }
+    return resolveEffectiveSparseProfile(
+      sparseProfiles.profiles,
+      sparseProfiles.defaultProfile,
+      alignedSparseProfilePref,
+    );
+  }, [
+    alignedSparseProfilePref,
+    sparseProfileFailureFullCheckout,
+    sparseProfiles.defaultProfile,
+    sparseProfiles.failed,
+    sparseProfiles.profiles,
+  ]);
   const effectiveSparseProfile = !effectiveWorktreeEnabled
     ? null
     : sparseProfiles.loading || !baseRepo ? undefined : resolvedSparseProfile;
+  const sparseProfileLoadBlocked =
+    effectiveWorktreeEnabled && effectiveSparseProfile === undefined && sparseProfiles.failed;
   useLayoutEffect(() => {
     onEffectiveSparseProfileChange?.(effectiveSparseProfile);
   }, [effectiveSparseProfile, onEffectiveSparseProfileChange]);
@@ -381,6 +395,10 @@ export function WorktreeChipsRow({
     },
     [currentSparseTargetDeviceId, baseRepo],
   );
+  const handleSparseProfileFailureFullCheckout = useCallback(() => {
+    setSparseProfileFailureFullCheckout(true);
+    handleSparseProfileChange(null);
+  }, [handleSparseProfileChange]);
 
   const lastNameRef = useRef('');
   useEffect(() => {
@@ -688,6 +706,9 @@ export function WorktreeChipsRow({
           sparseProfiles={sparseProfiles.profiles}
           selectedSparseProfile={resolvedSparseProfile}
           onSparseProfileChange={handleSparseProfileChange}
+          sparseProfileLoadFailed={sparseProfileLoadBlocked}
+          onRetrySparseProfiles={sparseProfiles.retry}
+          onUseFullCheckout={handleSparseProfileFailureFullCheckout}
           onPick={handleBranchPick}
           onSelectExistingWorktree={(wt) => {
             if (wt) {
@@ -941,8 +962,11 @@ export function BranchWorktreeChip({
   exitDisabled = false,
   cantUseReason,
   sparseProfiles,
-  selectedSparseProfile = null,
+  selectedSparseProfile,
   onSparseProfileChange,
+  sparseProfileLoadFailed = false,
+  onRetrySparseProfiles,
+  onUseFullCheckout,
   onPick,
   onSelectExistingWorktree,
   onUseWorktreeOnce,
@@ -989,8 +1013,11 @@ export function BranchWorktreeChip({
   exitDisabled?: boolean;
   cantUseReason?: string;
   sparseProfiles?: readonly WorktreeSparseProfileOption[];
-  selectedSparseProfile?: string | null;
+  selectedSparseProfile?: string | null | undefined;
   onSparseProfileChange?: (profileId: string | null) => void;
+  sparseProfileLoadFailed?: boolean;
+  onRetrySparseProfiles?: () => void;
+  onUseFullCheckout?: () => void;
   onPick: (branch: string) => void;
   onSelectExistingWorktree?: (wt: SelectedExistingWorktree | null) => void;
   onUseWorktreeOnce?: (branch?: string) => void;
@@ -1711,6 +1738,9 @@ export function BranchWorktreeChip({
                   sparseProfiles={sparseProfiles}
                   selectedSparseProfile={selectedSparseProfile}
                   onSparseProfileChange={onSparseProfileChange}
+                  sparseProfileLoadFailed={sparseProfileLoadFailed}
+                  onRetrySparseProfiles={onRetrySparseProfiles}
+                  onUseFullCheckout={onUseFullCheckout}
                   onToggle={onToggle}
                   onPromoteOneOff={onPromoteOneOff}
                   onCancelOneOff={onCancelOneOff}

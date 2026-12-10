@@ -18155,6 +18155,8 @@
       "sparseScopeFullLabel": "Espacio de trabajo completo",
       "sparseScopeFullDesc": "Descargar todos los archivos y cachés locales",
       "sparsePathCount": "{{count}} directorios",
+      "sparseScopeLoadFailed": "No se pudieron leer los ámbitos de checkout de este repositorio. Reintenta o continúa con el espacio de trabajo completo.",
+      "sparseScopeRetry": "Reintentar",
       "tooltipNewSparse": "Inicia en un worktree ligero ({{profile}})",
       "tooltipOneOffSparse": "Crea un worktree ligero ({{profile}}) solo para esta tarea; el valor del proyecto no cambia"
     },

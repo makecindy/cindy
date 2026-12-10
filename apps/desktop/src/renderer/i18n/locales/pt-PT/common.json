@@ -18155,6 +18155,8 @@
       "sparseScopeFullLabel": "Área de trabalho completa",
       "sparseScopeFullDesc": "Fazer checkout de todos os ficheiros e caches locais",
       "sparsePathCount": "{{count}} pastas",
+      "sparseScopeLoadFailed": "Não foi possível ler os âmbitos de checkout deste repositório. Tente novamente ou continue com a área de trabalho completa.",
+      "sparseScopeRetry": "Tentar novamente",
       "tooltipNewSparse": "Inicia num worktree leve ({{profile}})",
       "tooltipOneOffSparse": "Cria um Worktree leve ({{profile}}) apenas para esta tarefa; a predefinição mantém-se desativada"
     },

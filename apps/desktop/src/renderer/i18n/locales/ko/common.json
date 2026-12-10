@@ -17891,6 +17891,8 @@
       "sparseScopeFullLabel": "전체 작업 공간",
       "sparseScopeFullDesc": "모든 파일과 로컬 캐시 체크아웃",
       "sparsePathCount": "{{count}}개 디렉터리",
+      "sparseScopeLoadFailed": "이 저장소의 체크아웃 범위를 읽지 못했습니다. 다시 시도하거나 전체 작업 공간으로 계속하세요.",
+      "sparseScopeRetry": "다시 시도",
       "tooltipNewSparse": "경량 worktree({{profile}})에서 시작합니다",
       "tooltipOneOffSparse": "이번 작업에만 경량 worktree({{profile}})를 생성하며 프로젝트 기본값은 유지됩니다"
     },

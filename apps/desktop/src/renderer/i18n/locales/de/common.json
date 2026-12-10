@@ -17986,6 +17986,8 @@
       "sparseScopeFullLabel": "Vollständiger Arbeitsbereich",
       "sparseScopeFullDesc": "Alle Dateien und lokalen Caches auschecken",
       "sparsePathCount": "{{count}} Verzeichnisse",
+      "sparseScopeLoadFailed": "Die Checkout-Umfänge dieses Repositorys konnten nicht gelesen werden. Erneut versuchen oder mit dem vollständigen Arbeitsbereich fortfahren.",
+      "sparseScopeRetry": "Erneut versuchen",
       "tooltipNewSparse": "Startet in einem schlanken Worktree ({{profile}})",
       "tooltipOneOffSparse": "Erstellt nur für diese Aufgabe ein schlankes Worktree ({{profile}}); Projektstandard bleibt aus"
     },

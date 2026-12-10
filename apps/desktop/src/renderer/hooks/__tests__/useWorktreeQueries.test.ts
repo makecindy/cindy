@@ -251,6 +251,7 @@ describe('useSparseProfiles', () => {
       profiles: [{ id: 'docs-tools', pathCount: 2 }],
       defaultProfile: 'docs-tools',
       loading: false,
+      failed: false,
     };
     expect(
       sparseProfilesStateForTarget(snapshot, { baseRepo: '/repo-a', deviceLinkDeviceId: 'device-a' }),
@@ -258,13 +259,14 @@ describe('useSparseProfiles', () => {
       profiles: [{ id: 'docs-tools', pathCount: 2 }],
       defaultProfile: 'docs-tools',
       loading: false,
+      failed: false,
     });
     expect(
       sparseProfilesStateForTarget(snapshot, { baseRepo: '/repo-b', deviceLinkDeviceId: 'device-a' }),
-    ).toEqual({ profiles: [], loading: true });
+    ).toEqual({ profiles: [], loading: true, failed: false });
     expect(
       sparseProfilesStateForTarget(snapshot, { baseRepo: '/repo-a', deviceLinkDeviceId: 'device-b' }),
-    ).toEqual({ profiles: [], loading: true });
+    ).toEqual({ profiles: [], loading: true, failed: false });
   });
 
   it('loads sparse profiles locally and fails soft on old remote hosts', async () => {
@@ -286,6 +288,21 @@ describe('useSparseProfiles', () => {
     const remote = renderHook(() => useSparseProfiles('/repo-a', 'old-host'));
     await waitFor(() => expect(remote.result.current.loading).toBe(false));
     expect(remote.result.current.profiles).toEqual([]);
+    expect(remote.result.current.failed).toBe(false);
     expect(invoke).toHaveBeenCalledWith('old-host', 'worktree:list-sparse-profiles', [{ baseRepo: '/repo-a' }]);
+  });
+
+  it('keeps transient discovery failures unresolved until retry', async () => {
+    const worktreeListSparseProfiles = vi.fn().mockRejectedValue(new Error('temporary failure'));
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: { worktreeListSparseProfiles },
+    });
+
+    const { result } = renderHook(() => useSparseProfiles('/repo-a'));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.failed).toBe(true);
+    result.current.retry();
+    await waitFor(() => expect(worktreeListSparseProfiles).toHaveBeenCalledTimes(2));
   });
 });

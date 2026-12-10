@@ -17891,6 +17891,8 @@
       "sparseScopeFullLabel": "フルワークスペース",
       "sparseScopeFullDesc": "すべてのファイルとローカルキャッシュをチェックアウト",
       "sparsePathCount": "{{count}} ディレクトリ",
+      "sparseScopeLoadFailed": "このリポジトリのチェックアウト範囲を読み取れませんでした。再試行するか、フルワークスペースで続行してください。",
+      "sparseScopeRetry": "再試行",
       "tooltipNewSparse": "軽量 worktree（{{profile}}）を新規作成して開始します",
       "tooltipOneOffSparse": "今回のみ軽量 worktree（{{profile}}）を作成します（プロジェクト既定は変更されません）"
     },

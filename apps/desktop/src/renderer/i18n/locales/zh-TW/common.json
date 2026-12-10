@@ -17891,6 +17891,8 @@
       "sparseScopeFullLabel": "完整工作區",
       "sparseScopeFullDesc": "檢出全部檔案與本機快取",
       "sparsePathCount": "{{count}} 個目錄",
+      "sparseScopeLoadFailed": "暫時無法讀取這個倉庫的檢出範圍。可以重試，或改用完整工作區。",
+      "sparseScopeRetry": "重試",
       "tooltipNewSparse": "將新建輕量 worktree（{{profile}}）",
       "tooltipOneOffSparse": "僅本次任務新建輕量 worktree（{{profile}}），不影響本專案預設開關"
     },

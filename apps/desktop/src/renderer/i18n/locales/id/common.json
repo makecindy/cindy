@@ -17968,6 +17968,8 @@
       "sparseScopeFullLabel": "Ruang kerja penuh",
       "sparseScopeFullDesc": "Checkout semua file dan cache lokal",
       "sparsePathCount": "{{count}} direktori",
+      "sparseScopeLoadFailed": "Tidak dapat membaca cakupan checkout repositori ini. Coba lagi atau lanjutkan dengan ruang kerja penuh.",
+      "sparseScopeRetry": "Coba lagi",
       "tooltipNewSparse": "Dimulai di worktree ringan ({{profile}})",
       "tooltipOneOffSparse": "Membuat worktree ringan ({{profile}}) untuk tugas ini saja; bawaan proyek tetap mati"
     },

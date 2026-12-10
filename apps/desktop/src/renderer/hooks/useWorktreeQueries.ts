@@ -368,6 +368,7 @@ export interface SparseProfilesState {
   profiles: WorktreeSparseProfileOption[];
   defaultProfile?: string;
   loading: boolean;
+  failed: boolean;
 }
 
 export interface SparseProfilesTarget {
@@ -383,29 +384,37 @@ export function sparseProfilesStateForTarget(
   snapshot: SparseProfilesSnapshot,
   target: SparseProfilesTarget | null,
 ): SparseProfilesState {
-  if (!target) return { profiles: [], loading: false };
+  if (!target) return { profiles: [], loading: false, failed: false };
   if (
     !snapshot.target
     || snapshot.target.baseRepo !== target.baseRepo
     || snapshot.target.deviceLinkDeviceId !== target.deviceLinkDeviceId
   ) {
-    return { profiles: [], loading: true };
+    return { profiles: [], loading: true, failed: false };
   }
   return {
     profiles: snapshot.profiles,
     ...(snapshot.defaultProfile ? { defaultProfile: snapshot.defaultProfile } : {}),
     loading: snapshot.loading,
+    failed: snapshot.failed,
   };
+}
+
+function isUnsupportedSparseProfilesChannel(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /(?:DEVICE_LINK_)?CHANNEL_NOT_ALLOWED|unsupported channel|legacy peer/i.test(message);
 }
 
 export function useSparseProfiles(
   baseRepo: string | null,
   deviceLinkDeviceId?: string | null,
-): SparseProfilesState {
+): SparseProfilesState & { retry: () => void } {
+  const [tick, setTick] = useState(0);
   const [snapshot, setSnapshot] = useState<SparseProfilesSnapshot>({
     target: null,
     profiles: [],
     loading: false,
+    failed: false,
   });
   const target: SparseProfilesTarget | null = baseRepo
     ? { baseRepo, deviceLinkDeviceId: deviceLinkDeviceId ?? null }
@@ -413,7 +422,7 @@ export function useSparseProfiles(
 
   useEffect(() => {
     if (!baseRepo) {
-      setSnapshot({ target: null, profiles: [], loading: false });
+      setSnapshot({ target: null, profiles: [], loading: false, failed: false });
       return;
     }
     const requestTarget: SparseProfilesTarget = {
@@ -421,7 +430,7 @@ export function useSparseProfiles(
       deviceLinkDeviceId: deviceLinkDeviceId ?? null,
     };
     let cancelled = false;
-    setSnapshot({ target: requestTarget, profiles: [], loading: true });
+    setSnapshot({ target: requestTarget, profiles: [], loading: true, failed: false });
     invokeListSparseProfiles(baseRepo, deviceLinkDeviceId)
       .then((res) => {
         if (cancelled) return;
@@ -430,16 +439,26 @@ export function useSparseProfiles(
           profiles: res.profiles,
           ...(res.defaultProfile ? { defaultProfile: res.defaultProfile } : {}),
           loading: false,
+          failed: false,
         });
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (cancelled) return;
-        setSnapshot({ target: requestTarget, profiles: [], loading: false });
+        log.warn('[useSparseProfiles] failed:', error);
+        setSnapshot({
+          target: requestTarget,
+          profiles: [],
+          loading: false,
+          failed: !isUnsupportedSparseProfilesChannel(error),
+        });
       });
     return () => {
       cancelled = true;
     };
-  }, [baseRepo, deviceLinkDeviceId]);
+  }, [baseRepo, deviceLinkDeviceId, tick]);
 
-  return sparseProfilesStateForTarget(snapshot, target);
+  return {
+    ...sparseProfilesStateForTarget(snapshot, target),
+    retry: useCallback(() => setTick((current) => current + 1), []),
+  };
 }

@@ -17984,6 +17984,8 @@
       "sparseScopeFullLabel": "Full workspace",
       "sparseScopeFullDesc": "Check out all files and local caches",
       "sparsePathCount": "{{count}} dirs",
+      "sparseScopeLoadFailed": "Couldn’t read checkout scopes for this repository. Retry, or continue with a full workspace.",
+      "sparseScopeRetry": "Retry",
       "tooltipNewSparse": "Starts in a lightweight worktree ({{profile}})",
       "tooltipOneOffSparse": "Creates a lightweight worktree ({{profile}}) for this session only; project default stays off"
     },
