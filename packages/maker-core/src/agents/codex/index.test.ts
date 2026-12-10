@@ -38880,6 +38880,38 @@ describe('Codex native subagent idle wake continuation', () => {
       vi.useRealTimers();
     }
   });
+
+  it('does not arm subagent wake tracking when abort races with normal parent turn completion', async () => {
+    vi.useFakeTimers();
+    const { agent, host, handle } = await setupWakeSession();
+    try {
+      await handle.send({ type: 'user', content: 'Spawn child then stop before turn completes' });
+      const h = host.getThreadHandlers()!;
+      h.turnStarted!({ threadId: handle.id, turn: { id: 'turn-1', status: 'inProgress' } });
+      h.itemStarted!({
+        threadId: handle.id,
+        turnId: 'turn-1',
+        item: {
+          type: 'subAgentActivity',
+          id: 'spawn-stop-race',
+          kind: 'started',
+          agentThreadId: 'child-stop-race',
+          agentPath: '/root/worker',
+        } as never,
+      });
+      await handle.abort();
+      h.turnCompleted!({ threadId: handle.id, turn: { id: 'turn-1', status: 'completed' } });
+      h.descendantNotification!('child-stop-race', 'turn/completed', {
+        turn: { id: 'c-stop-1', status: 'completed' },
+      });
+      await vi.advanceTimersByTimeAsync(300);
+      expect(turnStartInputs(host)).toHaveLength(1);
+    } finally {
+      await handle.close();
+      await agent.dispose();
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('live review app-server transport', () => {

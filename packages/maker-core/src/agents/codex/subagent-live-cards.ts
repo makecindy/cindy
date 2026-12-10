@@ -55,11 +55,6 @@ export interface SubagentLiveCardTracker {
     item: unknown,
     phase?: SubagentSpawnItemPhase,
   ): SubagentLiveCardUpdate[];
-  noteNestedFollowupItem(
-    item: unknown,
-    parentThreadId: string,
-    phase?: SubagentSpawnItemPhase,
-  ): SubagentLiveCardUpdate[];
   noteDescendantThread(
     childThreadId: string,
     parentThreadId: string,
@@ -1196,99 +1191,6 @@ export function createSubagentLiveCardTracker(opts: {
           thread.status = terminal;
         }
         touchedCards.set(card.taskId, card);
-      }
-      return [...touchedCards.values()].map((card) => snapshot(card));
-    },
-
-    noteNestedFollowupItem(
-      item: unknown,
-      parentThreadId: string,
-      phase: SubagentSpawnItemPhase = 'started',
-    ): SubagentLiveCardUpdate[] {
-      const followup = readCodexSubagentFollowupTargets(item);
-      if (!followup || followup.failed || phase !== 'completed' || !parentThreadId) return [];
-      const states = (item as { agentsStates?: unknown }).agentsStates;
-      const stateByThread = states && typeof states === 'object' && !Array.isArray(states)
-        ? states as Record<string, unknown>
-        : undefined;
-      const parentTaskId = taskIdByThread.get(parentThreadId);
-      const parentModel = parentTaskId === undefined
-        ? undefined
-        : cards.get(parentTaskId)?.threads.get(parentThreadId)?.model;
-      const effectiveModel = lockSubagentModel
-        ? subagentModelFallback
-        : subagentModelFallback ?? parentModel;
-      const effectiveModelSource: ThreadModelSource | undefined = lockSubagentModel
-        ? 'configured'
-        : subagentModelFallback
-          ? 'configured'
-          : parentModel
-            ? 'inherited'
-            : undefined;
-      const touchedCards = new Map<string, TrackedCard>();
-      const seenThreads = new Set<string>();
-      for (const grandChildThreadId of followup.childThreadIds) {
-        if (!grandChildThreadId || grandChildThreadId === parentThreadId || seenThreads.has(grandChildThreadId)) {
-          continue;
-        }
-        seenThreads.add(grandChildThreadId);
-        const terminal = stateByThread
-          ? agentStateTerminalStatus(stateByThread[grandChildThreadId])
-          : undefined;
-        const directTaskId = taskIdByThread.get(grandChildThreadId);
-        if (directTaskId !== undefined) {
-          pendingThreadModels.delete(grandChildThreadId);
-          pendingFailedThreads.delete(grandChildThreadId);
-          const directCard = cards.get(directTaskId);
-          const directThread = directCard?.threads.get(grandChildThreadId);
-          if (!directCard || !directThread) continue;
-          let changed = false;
-          if (effectiveModel && effectiveModelSource) {
-            changed = updateThreadModel(directThread, {
-              model: effectiveModel,
-              source: effectiveModelSource,
-            }) || changed;
-          }
-          if (terminal && terminal !== 'running' && !directThread.spawnFailed && directThread.status !== terminal) {
-            directThread.status = terminal;
-            changed = true;
-          }
-          if (changed) touchedCards.set(directCard.taskId, directCard);
-          continue;
-        }
-        if (effectiveModel && effectiveModelSource) {
-          bufferThreadModel(grandChildThreadId, {
-            model: effectiveModel,
-            source: effectiveModelSource,
-          });
-        }
-        if (parentTaskId === undefined) {
-          bufferLineage(grandChildThreadId, parentThreadId);
-          continue;
-        }
-        const card = cards.get(parentTaskId);
-        if (!card) continue;
-        const beforeStatus = aggregateStatus(card);
-        const beforeModel = aggregateModel(card);
-        const replayed = attachThread(
-          card,
-          grandChildThreadId,
-          new Set<string>(),
-          effectiveModel,
-          effectiveModelSource,
-          false,
-        );
-        const attachedThread = card.threads.get(grandChildThreadId);
-        if (attachedThread && terminal && terminal !== 'running' && !attachedThread.spawnFailed) {
-          attachedThread.status = terminal;
-        }
-        if (
-          replayed
-          || aggregateStatus(card) !== beforeStatus
-          || aggregateModel(card) !== beforeModel
-        ) {
-          touchedCards.set(card.taskId, card);
-        }
       }
       return [...touchedCards.values()].map((card) => snapshot(card));
     },

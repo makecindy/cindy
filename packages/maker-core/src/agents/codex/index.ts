@@ -5768,6 +5768,7 @@ assertRouteCurrent();
     } | null = null;
     let subagentWakeInFlight = false;
     let subagentWakeAbort: AbortController | null = null;
+    let wakeDisabledThroughSendGen = 0;
 
     const cancelPendingSubagentWake = (reason: string): void => {
       idleWakeCandidate = null;
@@ -6117,22 +6118,6 @@ assertRouteCurrent();
           if (nestedFollowup && !nestedFollowup.failed) {
             for (const grandChildThreadId of nestedFollowup.childThreadIds) {
               registerDescendantThreadRouting(grandChildThreadId, childThreadId);
-            }
-            if (method === 'item/completed') {
-              const nestedUpdates = subagentLiveCards.noteNestedFollowupItem(
-                record?.item,
-                childThreadId,
-                'completed',
-              );
-              for (const nestedUpdate of nestedUpdates) {
-                const lifecycleThreadId = subagentLiveCards.getCardThreadIds(nestedUpdate.taskId)[0]
-                  ?? childThreadId;
-                emitSubagentCardUpdate(
-                  nestedUpdate,
-                  descendantUpdateLifecycle(lifecycleThreadId),
-                );
-              }
-              reconcilePendingSubagentWake();
             }
           }
         }
@@ -11001,6 +10986,7 @@ assertRouteCurrent();
       const assistantReply = assistantReplyByTurn.get(turn.id);
       assistantReplyByTurn.delete(turn.id);
       const finalAssistantText = assistantReply?.finalText ?? assistantReply?.lastText ?? '';
+      const turnWasUserStopped = turnInterruptOrigins.get(turn.id)?.source === 'user-stop';
       turnInterruptOrigins.delete(turn.id);
       if (reconnectStallTurnId === turn.id) clearReconnectStall();
       const downshiftRejection = previousCompactionModelRejection(params.threadId, turn.id);
@@ -11418,7 +11404,9 @@ assertRouteCurrent();
         proposedPlanText = null;
         void startYieldContinuation(yieldClaim);
       } else if (
-        !suppressSuccessfulYieldBoundary
+        !turnWasUserStopped
+        && (turnOriginByTurnId.get(turn.id)?.sendGen ?? sendGeneration) > wakeDisabledThroughSendGen
+        && !suppressSuccessfulYieldBoundary
         && !interactionContinuation
         && !planReviewTriggered
       ) {
@@ -13826,6 +13814,7 @@ assertRouteCurrent();
       },
 
       async requestGracefulStop(stopOpts) {
+        wakeDisabledThroughSendGen = Math.max(wakeDisabledThroughSendGen, sendGeneration);
         cancelPendingSubagentWake('graceful stop');
         if (!currentTurnId && interactionContinuation) {
           await handle.abort();
@@ -13936,6 +13925,7 @@ assertRouteCurrent();
       },
 
       async abort() {
+        wakeDisabledThroughSendGen = Math.max(wakeDisabledThroughSendGen, sendGeneration);
         cancelPendingSubagentWake('aborted');
         const pendingHelperRecovery = mcpRecoveryPending;
         mcpRecoveryAbort?.abort();
