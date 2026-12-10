@@ -6070,7 +6070,6 @@ export interface GhostPipeHostToolRequest {
 }
 
 export type GhostPipeHostRequest =
-  | { type: 'host-request'; kind: 'lifecycle' }
   | {
       type: 'host-request';
       kind: 'app-context';
