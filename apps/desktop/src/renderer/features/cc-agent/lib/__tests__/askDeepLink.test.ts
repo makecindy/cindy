@@ -8,6 +8,12 @@ import {
   __testing as dataOwnerTesting,
   setDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
+import {
+  armDetachedVoiceDraftPersist,
+  clearArmedDetachedVoiceDraft,
+  hasArmedDetachedVoiceDraft,
+  settleArmedDetachedVoiceDraft,
+} from '@/components/new-chat/composerSendOwnership';
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
 import {
   clearDraft,
@@ -79,6 +85,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  clearArmedDetachedVoiceDraft();
   clearDraft(NEW_MAKER_DRAFT_KEY);
   setComposerDraftOwner('owner-b');
   clearDraft(NEW_MAKER_DRAFT_KEY);
@@ -378,5 +385,22 @@ describe('applyAskDeepLink', () => {
     expect(confirmed.confirmReplaceDraft).toHaveBeenCalledOnce();
     expect(pendingForPluginOnly.destination()).toBeUndefined();
     expect(getDraft(NEW_MAKER_DRAFT_KEY)?.text).toEqual(plainTextToTiptapDoc('external prompt'));
+  });
+
+  it('clears armed detached voice writes on prompt replacement without affecting unrelated sessions', async () => {
+    armDetachedVoiceDraftPersist(NEW_MAKER_DRAFT_KEY, '');
+    const confirmed = makeDeps({ confirmReplaceDraft: vi.fn(async () => true) });
+    expect(await applyAskDeepLink({ type: 'ask', prompt: 'external prompt' }, confirmed.deps)).toBe('opened-new-chat');
+    expect(confirmed.confirmReplaceDraft).toHaveBeenCalledOnce();
+    expect(hasArmedDetachedVoiceDraft(NEW_MAKER_DRAFT_KEY)).toBe(false);
+
+    settleArmedDetachedVoiceDraft('discarded speech');
+    expect(getDraft(NEW_MAKER_DRAFT_KEY)?.text).toEqual(plainTextToTiptapDoc('external prompt'));
+
+    armDetachedVoiceDraftPersist('other-session', '');
+    clearDraft(NEW_MAKER_DRAFT_KEY);
+    const unrelated = makeDeps();
+    expect(await applyAskDeepLink({ type: 'ask', prompt: 'fresh prompt' }, unrelated.deps)).toBe('opened-new-chat');
+    expect(hasArmedDetachedVoiceDraft('other-session')).toBe(true);
   });
 });

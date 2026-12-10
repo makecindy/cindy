@@ -8,6 +8,10 @@ import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
+import {
+  clearArmedDetachedVoiceDraft,
+  hasArmedDetachedVoiceDraft,
+} from '@/components/new-chat/composerSendOwnership';
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
 import {
   cancelPendingDraftAttachments,
@@ -98,7 +102,10 @@ export async function applyAskDeepLink(
 
   flushDraft(NEW_MAKER_DRAFT_KEY);
   const existing = getDraft(NEW_MAKER_DRAFT_KEY);
-  const hasExistingDraft = draftHasContent(existing) || hasPendingDraftAttachments(NEW_MAKER_DRAFT_KEY);
+  const hasExistingDraft =
+    draftHasContent(existing) ||
+    hasPendingDraftAttachments(NEW_MAKER_DRAFT_KEY) ||
+    hasArmedDetachedVoiceDraft(NEW_MAKER_DRAFT_KEY);
   const replacingPrompt = Boolean(payload.prompt);
 
   if (replacingPrompt && hasExistingDraft) {
@@ -117,6 +124,7 @@ export async function applyAskDeepLink(
 
   if (payload.prompt) {
     cancelPendingDraftAttachments(NEW_MAKER_DRAFT_KEY);
+    if (hasArmedDetachedVoiceDraft(NEW_MAKER_DRAFT_KEY)) clearArmedDetachedVoiceDraft();
     saveDraft(NEW_MAKER_DRAFT_KEY, {
       text: plainTextToTiptapDoc(payload.prompt),
       attachments: [],
