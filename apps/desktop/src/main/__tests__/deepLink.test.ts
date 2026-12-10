@@ -526,11 +526,24 @@ describe('parseDeepLink', () => {
     expect(parseDeepLink('cindy://settings/general')).toBeNull();
   });
 
-  it('parses settings/im-bot with an optional cindy/personal group and rejects anything else', () => {
+  it('parses settings/im-bot with optional group and app targets and rejects invalid values', () => {
     expect(parseDeepLink('cindy://settings/im-bot')).toEqual({ type: 'settings', tab: 'im-bot' });
     expect(parseDeepLink('cindy://settings/im-bot?group=cindy')).toEqual({ type: 'settings', tab: 'im-bot', imGroup: 'cindy' });
+    expect(parseDeepLink('cindy://settings/im-bot?group=cindy&app=feishu')).toEqual({
+      type: 'settings',
+      tab: 'im-bot',
+      imGroup: 'cindy',
+      imApp: 'feishu',
+    });
+    expect(parseDeepLink('cindy://settings/im-bot?app=feishu')).toEqual({
+      type: 'settings',
+      tab: 'im-bot',
+      imApp: 'feishu',
+    });
     expect(parseDeepLink('xdt-maker://settings/im-bot/?group=personal')).toEqual({ type: 'settings', tab: 'im-bot', imGroup: 'personal' });
     expect(parseDeepLink('cindy://settings/im-bot?group=admin')).toBeNull();
+    expect(parseDeepLink('cindy://settings/im-bot?group=cindy&app=unknown')).toBeNull();
+    expect(parseDeepLink('cindy://settings/im-bot?group=cindy&app=')).toBeNull();
     expect(parseDeepLink('cindy://settings/im-bot/feishu')).toBeNull();
   });
 

@@ -389,6 +389,11 @@ describe('historical schedule failure notice', () => {
       { category: 'subscription-limited', errorCode: 'SUBSCRIPTION_ACCOUNT_LIMITED', resetAtMs: 2000000000000 },
     ],
     [
+      'plugin selection guidance preserves the previous pool recovery category',
+      { failureKind: 'execution' as const, errorMsg: 'LAZY_CREATE_FAILED: [PLUGIN_ENGINE_POOL_UNAVAILABLE] cooling\nresetAtMs=2000000005000\nCause: Error: No subscription account is available' },
+      { category: 'subscription-auth' },
+    ],
+    [
       'pool subscription limit wrapped by auto-resume',
       { failureKind: 'execution' as const, errorMsg: 'scheduled task auto-resume failed: [SUBSCRIPTION_POOL_MODEL_LIMITED] limit\nresetAtMs=2000000005000' },
       { category: 'subscription-limited', errorCode: 'SUBSCRIPTION_POOL_MODEL_LIMITED', resetAtMs: 2000000005000 },
