@@ -3847,7 +3847,6 @@ export function createTurnRunner(
   async function seedTranspondPlanHistory(
     state: SessionState,
     turn: ScheduledTranspond,
-    firstTaskToolUseId: string | undefined,
   ): Promise<void> {
     const sessionId = state.makerSession.id;
     try {
@@ -3855,12 +3854,8 @@ export function createTurnRunner(
         listMessagesForAgentHandoff(sessionId, 1000),
       );
       if (sessionStates.get(sessionId) !== state) return;
-      const messages = toPlanSourceMessages(rows);
-      const firstLiveIndex = firstTaskToolUseId
-        ? messages.findIndex(message => message.role === 'tool_use' && message.toolUseId === firstTaskToolUseId)
-        : -1;
       const hadPlan = turn.activity.plan.length > 0;
-      seedActivityPlanHistory(turn.activity, firstLiveIndex < 0 ? messages : messages.slice(0, firstLiveIndex));
+      seedActivityPlanHistory(turn.activity, toPlanSourceMessages(rows));
       if (hadPlan || turn.activity.plan.length > 0) refreshTranspondToolActivity(state, turn);
     } catch (err) {
       log.warn('transpond plan history preload failed (non-fatal)', err);
@@ -3949,7 +3944,7 @@ export function createTurnRunner(
           !t.planHistoryReady &&
           ['TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet'].includes(data.toolName)
         ) {
-          t.planHistoryReady = seedTranspondPlanHistory(state, t, toolUseId);
+          t.planHistoryReady = seedTranspondPlanHistory(state, t);
         }
         if (pushToolStep(t.activity, data.toolName, data.input, toolUseId)) {
           refreshTranspondToolActivity(state, t);

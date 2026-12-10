@@ -2137,6 +2137,40 @@ describe('createLivePlanTracker', () => {
     expect(tracker.getPlan()).toEqual([{ content: 'Backup', status: 'in_progress' }]);
   });
 
+  it.each(['TaskList', 'TaskGet'] as const)('recovers a persisted %s result without replaying the persisted tool use', (toolName) => {
+    const tracker = createLivePlanTracker();
+    const input = toolName === 'TaskGet' ? { taskId: '1' } : {};
+    const task = { id: '1', subject: 'Backup', status: 'in_progress' };
+    const resultText = JSON.stringify(toolName === 'TaskGet' ? { task } : { tasks: [task] });
+    expect(tracker.applyToolUse(toolName, input, 'live-task')).toBe(false);
+
+    tracker.seedFromMessages([
+      { role: 'tool_use', clientId: 'persisted-use', toolName, toolUseId: 'live-task', toolInput: input },
+      { role: 'tool_use', clientId: 'other-use', toolName: 'TaskList', toolUseId: 'other-task', toolInput: {} },
+      { role: 'tool_result', clientId: 'live-result', toolUseId: 'live-task', content: resultText },
+      { role: 'tool_result', clientId: 'other-result', toolUseId: 'other-task', content: '{"tasks":[]}' },
+    ]);
+    expect(tracker.getPlan()).toEqual([{ content: 'Backup', status: 'in_progress' }]);
+  });
+
+  it.each(['before', 'after', 'persisted-only'])('resolves TaskCreate bindings with live result timing: %s', (order) => {
+    const tracker = createLivePlanTracker();
+    tracker.applyToolUse('TaskCreate', { subject: 'Backup' }, 'live-create');
+    tracker.applyToolUse('TaskUpdate', { taskId: order === 'persisted-only' ? '1' : '2', status: 'completed' }, 'live-update');
+    const applyLiveResult = () => tracker.applyToolResult('live-create', 'Task #2 created successfully: Backup');
+    if (order === 'before') applyLiveResult();
+
+    tracker.seedFromMessages([
+      { role: 'tool_use', clientId: 'persisted-create', toolName: 'TaskCreate', toolUseId: 'live-create', toolInput: { subject: 'Do not replay' } },
+      { role: 'tool_result', clientId: 'persisted-result', toolUseId: 'live-create', content: 'Task #1 created successfully: Backup' },
+    ]);
+    if (order === 'after') {
+      expect(tracker.getPlan()).toBeNull();
+      applyLiveResult();
+    }
+    expect(tracker.getPlan()).toEqual([{ content: 'Backup', status: 'completed' }]);
+  });
+
   it('applies Codex terminal plan snapshot without activating on empty non-plan turns', () => {
     const idle = createLivePlanTracker();
     expect(idle.applyTerminalSnapshot([])).toBe(false);

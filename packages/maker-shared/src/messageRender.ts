@@ -649,10 +649,25 @@ export function createLivePlanTracker(): LivePlanTracker {
   return {
     seedFromMessages(history: readonly MessageRenderSourceMessageLike[]): void {
       if (seededHistory) return;
-      const planToolUseIds = collectAgentPlanToolUseIds(history);
+      const liveTail = messages.slice(currentTurnStartIndex);
+      const livePlanToolUseIds = collectAgentPlanToolUseIds(liveTail);
+      const firstLiveIndex = history.findIndex(message =>
+        message.role === 'tool_use' &&
+        !hasSubagentParent(message) &&
+        livePlanToolUseIds.has(toolUseIdOf(message) ?? ''),
+      );
+      const historyEnd = firstLiveIndex < 0 ? history.length : firstLiveIndex;
+      const planToolUseIds = collectAgentPlanToolUseIds(history.slice(0, historyEnd));
+      for (const toolUseId of trackedTaskToolUseIds) planToolUseIds.add(toolUseId);
       let keptAnyPlan = false;
       const seeded: MessageRenderSourceMessageLike[] = [];
-      for (const message of history) {
+      for (const [index, message] of history.entries()) {
+        if (isAgentPlanToolResult(message, planToolUseIds) && !hasSubagentParent(message)) {
+          seeded.push(message);
+          keptAnyPlan = true;
+          continue;
+        }
+        if (index >= historyEnd) continue;
         if (isPlanUserBoundary(message)) {
           seeded.push(message);
           continue;
@@ -660,18 +675,11 @@ export function createLivePlanTracker(): LivePlanTracker {
         if (isAgentPlanToolName(toolNameOf(message)) && !hasSubagentParent(message)) {
           seeded.push(message);
           keptAnyPlan = true;
-          continue;
-        }
-        if (isAgentPlanToolResult(message, planToolUseIds)) {
-          seeded.push(message);
         }
       }
       if (!keptAnyPlan) {
         return;
       }
-      const liveTail = hasCurrentTurnPlanEvent || messages.length > 0
-        ? messages.slice(currentTurnStartIndex)
-        : [];
       messages.length = 0;
       messages.push(...seeded, {
         clientId: 'live-plan-turn-boundary',

@@ -1056,7 +1056,7 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     expect(mocks.getMaker().createSession).not.toHaveBeenCalled();
   });
 
-  it.each(['progress', 'done', 'cancelled', 'error'] as const)(
+  it.each(['progress', 'done', 'cancelled', 'error', 'persisted-result'] as const)(
     'recovers a prior task for a scheduled or relayed turn when history arrives after %s',
     async (stage) => {
       vi.useFakeTimers();
@@ -1072,9 +1072,14 @@ describe('turnRunner 渠道任务后台结果回传', () => {
           : { kind: 'scheduler' as const, scheduleId: 's', scheduleName: 'daily' };
         runner.attachSessionOutput(harness.session, 'U1', { attached: Boolean(origin) }, 'other-task');
         const emit = (event: AgentEvent) => harness.emit({ ...event, ...(origin ? { turnOrigin: origin } : {}) });
-        const update = { toolName: 'TaskUpdate', toolUseId: 'live-update', input: { taskId: '1', status: 'completed' } };
+        const persistedOnly = stage === 'persisted-result';
+        const update = persistedOnly
+          ? { toolName: 'TaskList', toolUseId: 'live-update', input: {} }
+          : { toolName: 'TaskUpdate', toolUseId: 'live-update', input: { taskId: '1', status: 'completed' } };
         emit({ type: 'tool_use', data: update });
-        emit({ type: 'tool_result_full', data: { toolUseId: 'live-update', fullText: 'Updated task #1 status' } });
+        if (!persistedOnly) {
+          emit({ type: 'tool_result_full', data: { toolUseId: 'live-update', fullText: 'Updated task #1 status' } });
+        }
         const finish = () => {
           if (stage === 'error') emit({ type: 'error', data: { message: 'boom', isTerminal: true } });
           else emit({ type: 'done', data: stage === 'cancelled' ? { cancelled: true } : {} });
@@ -1085,7 +1090,10 @@ describe('turnRunner 渠道任务后台结果回传', () => {
         expect(mocks.slackIm.startStreamingText).not.toHaveBeenCalled();
         const historyRow = (role: 'tool_use' | 'tool_result', toolUseId: string, content: unknown, createdAt: number) =>
           ({ clientId: 'row-' + createdAt, role, toolUseId, content, createdAt, agentMeta: null });
-        resolveHistory([
+        resolveHistory(persistedOnly ? [
+          historyRow('tool_use', 'live-update', update, 3),
+          historyRow('tool_result', 'live-update', { tasks: [{ id: '1', subject: '准备环境', status: 'completed' }] }, 4),
+        ] : [
           historyRow('tool_use', 'old-create', { toolName: 'TaskCreate', input: { subject: '准备环境' } }, 1),
           historyRow('tool_result', 'old-create', { content: 'Task #1 created successfully: 准备环境' }, 2),
           historyRow('tool_use', 'live-update', update, 3),
