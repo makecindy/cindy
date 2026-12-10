@@ -4318,6 +4318,13 @@ export function ChatInput({
       });
     }
     if (collaboration) {
+      if (collaboration.onOpenTeamProgress) {
+        actions.push({
+          id: 'collaboration-team-progress',
+          label: t('orca.teamProgress.title'),
+          run: collaboration.onOpenTeamProgress,
+        });
+      }
       const policyDisabled = collaboration.disabled === true;
       const retryable = policyDisabled && !!collaboration.onDisabledActivate;
       actions.push({

@@ -1446,11 +1446,24 @@ describe('Full access Lead defaults collaborative Workers to Full access', () =>
       ok: true,
       workerPermissionMode: 'auto',
     });
-    await service.createWorker({ leadSessionId: 'lead-1', role: 'worker', label: 'plugin-w', agent: 'codex' });
+    await service.createWorker({
+      leadSessionId: 'lead-1', role: 'worker', label: 'plugin-w', agent: 'codex',
+      followsWorkerPermissionDefault: true, workerPermissionMode: 'bypassPermissions',
+    });
     expect(deps.createWorkerInTeam).toHaveBeenLastCalledWith(
       expect.objectContaining({ workerPermissionMode: 'auto' }),
       expect.any(Function),
       expect.any(Function),
     );
+    deps.getActiveTeamByLead = vi.fn(async () => null);
+    await expect(service.enableTeam({
+      leadSessionId: 'lead-1', workerAgent: 'codex', role: 'developer', label: 'dev', workerPermissionMode: 'bypassPermissions',
+    })).resolves.toMatchObject({ ok: true, workerPermissionMode: 'auto' });
+    expect(deps.createWorkerInTeam).toHaveBeenLastCalledWith(
+      expect.objectContaining({ workerPermissionMode: 'auto' }),
+      expect.any(Function),
+      expect.any(Function),
+    );
+    expect(deps.setWorkerPermissionMode).not.toHaveBeenCalled();
   });
 });

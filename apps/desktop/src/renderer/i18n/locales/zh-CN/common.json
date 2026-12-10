@@ -23916,6 +23916,46 @@
     }
   },
   "orca": {
+    "teamMode": {
+      "label": "协同方式",
+      "single": "单个",
+      "team": "团队",
+      "newHint": "新功能：一次编排多个成员，分到多台电脑"
+    },
+    "teamProgress": {
+      "title": "团队创建进度",
+      "summary": "已创建 {{created}} 位，共 {{total}} 位",
+      "initialInstructionNotSent": "首条任务未派发",
+      "initialInstructionUnconfirmed": "首条任务是否派发尚未确认",
+      "rosterCandidate": "名单中有同名成员：{{name}}",
+      "retry": "重试",
+      "retryFailed": "重试未建成的成员",
+      "reconcile": "核对名单",
+      "edit": "编辑团队",
+      "background": "在后台继续",
+      "done": "完成",
+      "softLimitExceeded": "团队人数已超过建议上限。",
+      "rosterUnavailable": "暂时无法核对名单。",
+      "noCandidates": "名单中未找到同名成员。",
+      "status": {
+        "pending": "排队中",
+        "creating": "创建中",
+        "created": "已建好",
+        "not-created": "未建成",
+        "uncertain": "待核实",
+        "not-started": "未开始"
+      },
+      "reason": {
+        "owner-changed": "账号已切换。",
+        "team-changed": "当前团队已变化。",
+        "device-unavailable": "电脑的访问权限已变化。",
+        "stopped": "创建已停止。",
+        "state-unavailable": "无法确认当前团队或剩余名额。",
+        "capacity": "已达到团队人数上限。",
+        "first-member-failed": "第一位成员未建成。",
+        "first-member-uncertain": "第一位成员的创建结果待核实。"
+      }
+    },
     "teamView": {
       "templates": "通用模板",
       "developmentReview": "开发 + 审查",
@@ -23937,6 +23977,7 @@
       "startsImmediately": "立即开始",
       "companionUnavailable": "伙伴暂不可用",
       "invalidMember": "请检查标出的成员设置。",
+      "permissionConflict": "这位成员的权限会受同批其他成员的选择影响，请明确选择权限。",
       "limitsUnavailable": "暂时无法读取团队人数上限。",
       "hardLimit": "已达到 {{count}} 人上限。",
       "lead": "Lead · {{name}}",

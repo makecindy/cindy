@@ -24052,6 +24052,46 @@
     }
   },
   "orca": {
+    "teamMode": {
+      "label": "Collaboration mode",
+      "single": "Single",
+      "team": "Team",
+      "newHint": "New: plan multiple members across computers"
+    },
+    "teamProgress": {
+      "title": "Team setup progress",
+      "summary": "{{created}} of {{total}} members created",
+      "initialInstructionNotSent": "First instruction was not sent",
+      "initialInstructionUnconfirmed": "Delivery of the first instruction could not be confirmed",
+      "rosterCandidate": "Same name in the roster: {{name}}",
+      "retry": "Retry",
+      "retryFailed": "Retry failed members",
+      "reconcile": "Check roster",
+      "edit": "Edit team",
+      "background": "Continue in background",
+      "done": "Done",
+      "softLimitExceeded": "The team exceeds the recommended size.",
+      "rosterUnavailable": "The roster could not be confirmed.",
+      "noCandidates": "No members with matching names were found.",
+      "status": {
+        "pending": "Queued",
+        "creating": "Creating",
+        "created": "Created",
+        "not-created": "Not created",
+        "uncertain": "Uncertain",
+        "not-started": "Not started"
+      },
+      "reason": {
+        "owner-changed": "The account changed.",
+        "team-changed": "The active team changed.",
+        "device-unavailable": "Access to the computer changed.",
+        "stopped": "Setup was stopped.",
+        "state-unavailable": "The active team or capacity could not be confirmed.",
+        "capacity": "The team reached its member limit.",
+        "first-member-failed": "The first member was not created.",
+        "first-member-uncertain": "The first member’s result is uncertain."
+      }
+    },
     "teamView": {
       "templates": "Templates",
       "developmentReview": "Develop + review",
@@ -24073,6 +24113,7 @@
       "startsImmediately": "Starts immediately",
       "companionUnavailable": "Buddy unavailable",
       "invalidMember": "Check the highlighted member’s settings.",
+      "permissionConflict": "Permissions chosen for other members in this batch can change this member’s permission. Choose a permission for this member.",
       "limitsUnavailable": "Team limits are unavailable.",
       "hardLimit": "Team limit reached ({{count}}).",
       "lead": "Lead · {{name}}",
