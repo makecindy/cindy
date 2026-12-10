@@ -23,8 +23,6 @@ const make = (
 };
 const input = { requestId: 'one', modelId: 'speech-model', voice: 'alloy', text: 'hello' };
 
-// Unit regression: OpenRouter MiniMax rejects PCM (HTTP 400). Existing native
-// MiniMax/PCM cases cannot catch this route-specific format or prefetch contract.
 it('prefetches a complete OpenRouter MiniMax MP3 without treating compressed bytes as PCM', async () => {
   let body!: ReadableStreamDefaultController<Uint8Array>;
   const fetcher = vi.fn<typeof fetch>(async () => new Response(new ReadableStream<Uint8Array>({
@@ -245,8 +243,6 @@ function nativeSession(
   return { speech, fetcher };
 }
 
-// Unit tier: real transport serialization at the network seam. A selection's
-// optional speed must use the provider's field, with no PCM/sample-rate changes.
 it.each([
   ['openai', 4, { speed: 4 }],
   ['elevenlabs', 0.7, { voice_settings: { speed: 0.7 } }],
@@ -272,7 +268,6 @@ it.each([
 
 it.each([
   ['openai', 'tts', 4.1],
-  // Live Gateway rejects these speeds; transport must guard direct callers too.
   ['openai', 'qwen/qwen-audio-3.1-tts-plus', 0.25],
   ['openai', 'qwen/qwen-audio-3.1-tts-plus', 4],
   ['elevenlabs', 'eleven_flash_v2_5', 1.25],
@@ -402,9 +397,6 @@ it.each(['minimax', 'qwen-tts', 'dashscope-tts'] as const)(
   },
 );
 
-// Unit tier, real SpeechSynthesisSession entry: native SSE is not raw PCM and
-// long Qwen replies need multiple requests. Existing MiniMax hex cases cannot
-// catch Base64 corruption, URL aggregate replay, or cancellation between segments.
 const dashscopeEvents = (bytes = [1, 2]) => [
   { output: { finish_reason: null, audio: { data: Buffer.from(bytes).toString('base64') } } },
   { output: { finish_reason: 'stop', audio: { data: '', url: 'https://audio.test/aggregate' } } },
@@ -443,9 +435,6 @@ it.each(['qwen-tts', 'dashscope-tts'] as const)(
     expect(fetcher).toHaveBeenCalledOnce();
   },
 );
-// Unit tier via SpeechSynthesisSession: live Qwen/CosyVoice streams use the string
-// "null" while audio is arriving. The JSON-null fixture above missed this case;
-// retain the final stop requirement even after sentence-end events.
 it.each(['qwen-tts', 'dashscope-tts'] as const)(
   'decodes %s string-null audio and sentence events until stop',
   async (protocol) => {
@@ -502,7 +491,6 @@ it.each([
     await expect(
       (async () => {
         while (!(await speech.read('one')).done) {
-          /* drain */
         }
       })(),
     ).rejects.toThrow(/^(format|request)$/);
@@ -557,11 +545,6 @@ it('pulls long Qwen text sequentially without lost text, broken Unicode or repla
   ).toBe(true);
   expect(pcm).toEqual(texts.flatMap(() => [1, 2]));
 });
-// PR #6660 / discussion_r4345622743: real SpeechSynthesisSession, unit tier with
-// fake time and fetch only. Existing tests separate immediate multi-segment
-// success from first-request timeouts, missing a later request with slow headers.
-// A 1201-character reply must give segment two 30s for headers, then a fresh 15s
-// for PCM; failure must abort the request and never fetch segment three.
 it.each(['completed', 'headers_timeout', 'read_timeout'] as const)(
   'keeps later Qwen headers and PCM deadlines separate (%s)',
   async (outcome) => {
@@ -713,8 +696,6 @@ it('cancels late segment headers and keeps the replacement speech reader', async
   expect(fetcher).toHaveBeenCalledTimes(3);
 });
 
-// Oct 21 read-aloud failure: timeout diagnostics previously became generic IPC
-// failures. Unit: native synthesis with fake time; assert the safe public cause.
 it('keeps the safe headers-timeout cause and aborts native synthesis', async () => {
   vi.useFakeTimers();
   try {
@@ -798,15 +779,6 @@ it('preserves a stalled native audio read as timeout after cancelling its stream
   }
 });
 
-// 测试价值
-// - 生产入口与可观察结果：`SpeechSynthesisSession.start()` 的 `sampleRate`（伙伴朗读、音色
-//   试听、语音通话共用），它直接决定播放端 `AudioContext` 缓冲区的音高与语速。
-// - Bug／规则依据：#16126 —— 传输层在 `;` 处截断 Content-Type 并恒返回 24 kHz，Fish Audio
-//   等声明 `rate=44100` 的 OpenAI 兼容供应商被整体降调 10.5 个半音、时长 1.84 倍。
-// - 现有覆盖缺口：相邻用例只断言「无参数 Content-Type 沿用 24 kHz 契约」，从未输入声明了
-//   采样率的响应头，也没有覆盖字节上限随采样率换算。
-// - 最小失败输入：响应头 `audio/pcm;rate=44100;channels=1`。
-// - tier：unit（进程内注入 fetch，无真实网络与真实音频设备）。
 describe('declared PCM sample rate', () => {
   const response = (contentType: string, bytes = new Uint8Array([1, 2])) =>
     vi.fn<typeof fetch>(async () => new Response(bytes, { headers: { 'Content-Type': contentType } }));
@@ -815,12 +787,8 @@ describe('declared PCM sample rate', () => {
     ['audio/pcm;rate=44100;channels=1', 44_100],
     ['audio/pcm; sample_rate=16000', 16_000],
     ['audio/x-pcm; sample-rate=48000;channels=1', 48_000],
-    // No usable declaration keeps the documented 24 kHz contract: a codec
-    // `bitrate` or an out-of-range value must not be mistaken for the rate.
     ['audio/pcm;channels=1', 24_000],
     ['audio/pcm;rate=0', 24_000],
-    // Above the 48 kHz native playback ceiling: phones would clamp a reported
-    // 96 kHz to 48 kHz and play it slower than the provider meant.
     ['audio/pcm;rate=96000', 24_000],
     ['audio/pcm;rate=192000', 24_000],
     ['audio/pcm;rate=fast;bitrate=128000', 24_000],
@@ -835,10 +803,8 @@ describe('declared PCM sample rate', () => {
     speech.cancel();
   });
 
-  // 600 s of PCM is the transport ceiling. At the declared 44.1 kHz the same byte
-  // count is only ~333 s; keeping the 24 kHz arithmetic would reject a valid reply.
   const chunk = new Uint8Array(1_048_576);
-  const chunks = 28; // 29.36 MB: above 24 kHz * 2 B * 600 s, below 44.1 kHz * 2 B * 600 s
+  const chunks = 28;
   const drain = async (speech: SpeechSynthesisSession) => {
     let total = 0;
     for (;;) {

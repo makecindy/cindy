@@ -6,10 +6,6 @@ const modules = import.meta.glob<Record<string, unknown>>('../**/*.settings-sear
   eager: true,
 });
 
-// Configuration contract: search anchors must exist across lazily mounted pages.
-// Static checks live in guard tier; real delayed DOM navigation is tested separately.
-// Rule: configuration-and-overrides.md §6. Missing target is the minimal failure;
-// standalone local run: 3.51s wall time.
 describe('settings search anchor contract', () => {
   it('points to existing anchors and covers every search anchor', () => {
     const sources = import.meta.glob<string>('../**/*.tsx', {
@@ -48,15 +44,10 @@ describe('settings search anchor contract', () => {
             definitions.set(local, namespace[exported] as Record<string, SettingsSearchEntry>);
         }
       }
-      // Local and cloud IM pages share each channel card; the cloud page prefixes its anchors.
       for (const match of text.matchAll(/\b(?:id|titleId)=\{(?:`\$\{idPrefix\}\$\{)?(\w+)\.(\w+)\.targetId\}(?:`\})?/g)) {
         const definition = definitions.get(match[1])?.[match[2]];
         if (definition) definitionTargets.add(definition.targetId);
       }
-      // Dynamic rows read the same imported collection as the catalog. Require
-      // the selected definition's targetId to actually feed a rendered anchor.
-      // Per-row identity and platform filtering are also checked against real DOM
-      // in KeyboardShortcutsSection.mutationRace.test.tsx.
       for (const match of text.matchAll(/const (\w+) = (\w+)\[[^\]]+\];/g)) {
         if (!text.includes('id={' + match[1] + '.targetId}') &&
           !text.includes('id={' + match[1] + '?.targetId}')) continue;
@@ -75,14 +66,11 @@ describe('settings search anchor contract', () => {
       }
     }
     for (const target of targets) {
-      // The shared WeChat component selects its anchor at runtime. Its catalog target
-      // and companion isolation are checked against real DOM in WechatBotSection.test.tsx.
       if (target === 'personal-im-wechat') continue;
       if (target) {
         const dynamicProviderAnchor =
           /^cindy-im-(slack|telegram|x|feishu|discord)$/.test(target) &&
           source.includes('id={`cindy-im-${provider}`}');
-        // The shared IM group section builds its anchor from the group for both pages.
         const dynamicGroupAnchor =
           /^im-bot-group-(cindy|personal|plugins)$/.test(target) &&
           source.includes('id={`${idPrefix}im-bot-group-${group}`}');

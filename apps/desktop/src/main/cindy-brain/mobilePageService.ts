@@ -118,16 +118,10 @@ interface Dependencies {
     ): Promise<import('@cindy/device-link').PluginTaskPreferences>;
   };
   now?(): number;
-  /** Detailed introduction for the phone; defaults to reading the installed plugin directory. */
   readme?(ghost: InstalledGhost, locale: string): Promise<GhostReadmeContent | null>;
   answerModelPicker?(pageId: string, requestId: string, route: unknown): Promise<{ handled: boolean; accepted: boolean }>;
 }
-/** Action that returns the detailed introduction; the detail resource only carries `readme: true`. */
 export const PLUGIN_README_ACTION = 'readme:get';
-/**
- * One invoke reply stays within a device-link logical message (4 MiB) with room for the
- * envelope and relay encoding. Images that would exceed it are dropped in document order.
- */
 const MOBILE_README_MAX_CHARS = 2 * 1024 * 1024;
 
 function fitMobileReadme(content: GhostReadmeContent): GhostReadmeContent {
@@ -147,11 +141,8 @@ const fail = (message = 'Plugin page is no longer available'): never => {
 const record = (v: unknown): Record<string, unknown> =>
   v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 
-/** A page lease belongs to one authenticated controller, account and installed revision.
- * Writes are never replayed after reconnect. Reading/polling does not acknowledge unread content. */
 export class MobilePluginPages {
   private readonly pages = new Map<string, Page>();
-  // Retired document IDs remain notice-only until the lease closes.
   private readonly documentSources = new Map<string, Page>();
   private source(id: string): Page | undefined {
     const page = this.pages.get(id) ?? this.documentSources.get(id);
@@ -262,13 +253,10 @@ export class MobilePluginPages {
     if (authorization.running) return false;
     const ghost = this.check(page);
     authorization.running = true;
-    // Only the already-bound transaction can retain this page while the phone is away.
-    // A missing deadline preserves the legacy idle policy. Identity checks still run.
     authorization.keepAlive = () => remote.expiresAt !== undefined &&
       this.now() < remote.expiresAt && !remote.cancelled?.aborted;
     void (async () => {
       try {
-        // The original endpoint owns OAuth validation, exchange and persistence.
         const result = await this.deps.settingsFetch!(
           ghost,
           authorization.path,
@@ -320,7 +308,6 @@ export class MobilePluginPages {
       case 'document': {
         if (command.epoch < (page.documentEpoch ?? 0)) return fail();
         if (command.epoch === page.documentEpoch) return {};
-        // Bound retained notice origins within this lease; a reload opens a fresh lease.
         if ((page.documentSources?.size ?? 0) >= 1024) return fail();
         page.documentEpoch = command.epoch;
         page.documentId = randomUUID();
@@ -602,8 +589,6 @@ export class MobilePluginPages {
       }
     }
   }
-  /** Explicit page context supplied by a plugin handling that page's business request.
-   * A missing/invalid context never falls back to a different phone. */
   async confirm(pageId: string, params: GhostConfirmShowParams): Promise<boolean> {
     const page = this.source(pageId);
     if (!page || !page.active || page.sourceHidden || page.plugin !== params.ghostId) return fail();
@@ -854,7 +839,6 @@ export class MobilePluginPages {
           return { effects: [], result };
         }
         const page = this.page(input.pageId, context.controllerDeviceId);
-        // Desktop configuration values only cross the authenticated encrypted bridge.
         if (page.desktopSettings) return fail();
         if (page.plugin !== id) return fail();
         const ghost = this.check(page);
@@ -874,7 +858,6 @@ export class MobilePluginPages {
           }
           case 'suspend': {
             page.active = false;
-            // Suspension removes native intents; their cover must not survive resume.
             page.sourceHidden = false;
             this.cancelDirectory(page);
             page.modelPicker?.cancel();
@@ -986,7 +969,6 @@ export class MobilePluginPages {
           }
           case 'intent:ack': {
             if (!page.active || typeof input.intentId !== 'string') return fail();
-            // Receipt acknowledgement only; it never claims that a task or automation was created.
             page.intents = page.intents?.filter((intent) => intent.id !== input.intentId);
             page.previews?.delete(input.intentId);
             return { effects: [] };
@@ -1034,7 +1016,6 @@ export class MobilePluginPages {
             )
               return fail();
             const url = new URL(input.path, 'https://plugin.invalid');
-            // Credentials/configuration executors use their dedicated trusted UI, never this page transport.
             const method = input.method ?? 'GET';
             if (method !== 'GET' && (!page.active || page.sourceHidden)) return fail();
             if (

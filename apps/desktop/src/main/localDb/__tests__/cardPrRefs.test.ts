@@ -1,9 +1,3 @@
-/**
- * Plugin cards declare their PR with `data-ghost-pr-status`; the task PR list must pick it up.
- * Existing store tests only scan message text, so a PR shown only in a card never reached the title bar.
- * Minimal failure: a card for owner/repo#5 plus its tool result, and no PR association afterwards.
- * Tier: db (real in-memory SQLite, no account, network or filesystem data).
- */
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -52,7 +46,6 @@ function putCard(callId: string, html: string, sessionId: string | null = 's') {
     .onConflictDoUpdate({ target: ghostCards.callId, set: { html } }).run();
 }
 
-/** The tool result as persisted: content carries the card id, like the real ghost_call result. */
 async function putToolResult(id: string, callId: string, createdAt: number, key = 'xdt_card_id') {
   const content = JSON.stringify({ ok: true, [key]: callId });
   db.insert(messages).values({ id, clientId: id, sessionId: 's', role: 'tool_result', content, createdAt }).run();
@@ -81,7 +74,6 @@ describe('extractCardPrRefs', () => {
     expect(extractCardPrRefs('<div>https://github.com/example/repo/pull/3</div>')).toEqual([]);
   });
 
-  // Desktop run: a viewed, not-followed GitHub card has no pr-status slot, only these markers.
   it('reads the open-only, merge-ready and archive markers of cards that are not followed', () => {
     const viewed = '<div data-ghost-width="full"><span data-ghost-pr-open-only="example/repo#13">open</span>'
       + '<button data-ghost-pr-merge-ready="example/repo#13">merge</button></div>';
@@ -91,12 +83,10 @@ describe('extractCardPrRefs', () => {
     expect(extractCardPrRefs('<div data-ghost-pr-settings="PR 设置"></div>')).toEqual([]);
   });
 
-  // Sanitized text keeps quotes, so marker-like text in the body must not count as a declaration.
   it('reads markers only from element attributes, not from text that spells them out', () => {
     expect(extractCardPrRefs('<div><code> data-ghost-pr-status="example/repo#14"</code></div>')).toEqual([]);
     expect(extractCardPrRefs('<p>see data-ghost-pr-open-only="example/repo#14"</p><div data-ghost-pr-status="example/repo#15"></div>'))
       .toMatchObject([{ prNumber: 15 }]);
-    // <style> keeps its CSS verbatim, so a fake tag inside generated content is not an element either.
     expect(extractCardPrRefs('<style>.x::before{content:\'<div data-ghost-pr-status="example/repo#18">\'}</style><div></div>'))
       .toEqual([]);
   });
@@ -106,7 +96,7 @@ describe('plugin card PR associations', () => {
   it('registers once the card is visible through its tool result, in either order', async () => {
     putCard(CALL, cardHtml('example/repo#5'));
     await recordPrRefsForCards('s');
-    expect(await prNumbers()).toEqual([]); // the tool call has not finished yet
+    expect(await prNumbers()).toEqual([]);
     expect(h.changed).not.toHaveBeenCalled();
 
     await putToolResult('result', CALL, 20);
@@ -115,12 +105,9 @@ describe('plugin card PR associations', () => {
     ]);
     expect(h.changed).toHaveBeenCalledTimes(1);
 
-    // A later card update with the same PR (e.g. a follow-up refresh) changes nothing.
     await recordPrRefsForCards('s');
     expect(h.changed).toHaveBeenCalledTimes(1);
 
-    // The ask card for an unpublished branch gains its PR on update after publishing,
-    // as a not-followed card: only the open-only marker names the PR.
     const ask = '0d6b1c9a-7e2f-4c3b-8a1d-5e6f7a8b9c0d';
     putCard(ask, '<div>publish?</div>');
     await putToolResult('ask-result', ask, 30);
@@ -130,9 +117,28 @@ describe('plugin card PR associations', () => {
     expect(h.changed).toHaveBeenCalledTimes(2);
   });
 
+  it('places a new card association before manually reordered links without moving existing cards', async () => {
+    const add = (prNumber: number) => managePrRefs('s', { action: 'add', url: `https://github.com/example/repo/pull/${prNumber}` }, async () => {});
+    await add(1);
+    await add(2);
+    const refs = await listPrRefs('s');
+    await managePrRefs('s', { action: 'reorder', ids: [refs.find(ref => ref.prNumber === 1)!.id, refs.find(ref => ref.prNumber === 2)!.id] }, async () => {});
+    putCard(CALL, cardHtml('example/repo#3'));
+    await putToolResult('result', CALL, 30);
+    expect(await listPrRefs('s')).toMatchObject([
+      { prNumber: 3, priority: 3, associationOrigin: 'card', manuallyAdded: false },
+      { prNumber: 1, priority: 2 },
+      { prNumber: 2, priority: 1 },
+    ]);
+    await add(4);
+    await recordPrRefsForCards('s');
+    expect(await prNumbers()).toEqual([4, 3, 1, 2]);
+    await recomputePrRefsForSession('s');
+    expect(await prNumbers()).toEqual([4, 3, 1, 2]);
+  });
+
   it('follows spawned cards, ignores media anchors, and drops the PR when the card is rewound or cleared', async () => {
     putCard(`${CALL}::sp1`, cardHtml('example/repo#6'));
-    // A media anchor only hangs media under a card that is already shown; it never shows the card.
     await putToolResult('poll', CALL, 10, 'xdt_anchor_card_id');
     expect(await prNumbers()).toEqual([]);
     await putToolResult('first', CALL, 20);
@@ -184,12 +190,10 @@ describe('plugin card PR associations', () => {
   });
 
   it('ignores superseded cards and card ids outside tool results', async () => {
-    // A replaced card is hidden by the renderer even though its old PR marker stays in the html.
     putCard(CALL, `<div data-cindy-superseded-by="newer-card" hidden></div>${cardHtml('example/repo#16')}`);
     await putToolResult('result', CALL, 20);
     expect(await prNumbers()).toEqual([]);
 
-    // The renderer reads card ids only from tool results; pasted tool output in a chat message shows no card.
     const other = '2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f';
     putCard(other, cardHtml('example/repo#17'));
     const pasted = { id: 'pasted', sessionId: 's', role: 'user' as const, content: JSON.stringify({ ok: true, xdt_card_id: other }), createdAt: 30 };
@@ -201,7 +205,6 @@ describe('plugin card PR associations', () => {
 
   it('registers when the card id only arrives in a later update of the tool result', async () => {
     putCard(CALL, cardHtml('example/repo#19'));
-    // A long result is first saved capped, without the card id, then replaced with the full payload.
     await putToolResult('result', 'no-card-yet', 20, 'xdt_image_url');
     expect(await prNumbers()).toEqual([]);
     const content = JSON.stringify({ ok: true, xdt_card_id: CALL });

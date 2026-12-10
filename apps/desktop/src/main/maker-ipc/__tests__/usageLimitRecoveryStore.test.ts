@@ -1,4 +1,3 @@
-// Standard tier: real atomic files, restart and competing consumers. No user profile is touched.
 import fs, { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -26,9 +25,6 @@ function fixture() {
 }
 
 describe('durable quota waiting', () => {
-  // #9346 cold INPUT_STOP must not confirm absence from tolerant read defaults.
-  // Unit: malformed or inaccessible existing ledgers remain intact and reject
-  // strict cancellation discovery; ordinary startup retains its empty fallback.
   it('distinguishes missing and unreadable quota ledgers without overwriting them', async () => {
     const h = fixture(), store = h.create();
     expect(store.readAllStrict()).toEqual([]);
@@ -73,7 +69,6 @@ describe('durable quota waiting', () => {
     const h = fixture(); const store = h.create();
     await store.save(h.record);
     await store.save({ ...h.record, id: 'wait-2' });
-    // A stale save that waited for the file lock cannot overwrite the current generation.
     expect(await store.save(h.record, () => false)).toBe(false);
     expect(await store.take('session-1', 'wait-1')).toBe(false);
     h.setOwner('b');

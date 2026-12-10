@@ -1,3 +1,4 @@
+import { PluginNavIcon } from '@/cindy-brain/PluginNavIcon';
 import { useState } from 'react';
 import {
   AppWindow,
@@ -42,7 +43,6 @@ const RAIL_ACTIVE_CLASS =
 export { MAIN_VIEW_ICONS } from '@/cindy-brain/mainViewIcons';
 import { MAIN_VIEW_ICONS } from '@/cindy-brain/mainViewIcons';
 
-/** Expanded and rail variants consume the exact same sorted visibility projection. */
 export function GhostMainViewNavEntries({ variant }: { variant: 'row' | 'rail' }) {
   const { sidebarVisible } = useGhostMainViews();
   return sidebarVisible.map((item) => (
@@ -50,7 +50,6 @@ export function GhostMainViewNavEntries({ variant }: { variant: 'row' | 'rail' }
   ));
 }
 
-/** One plugin main-view entry; the sidebar navigation places it in the saved order. */
 export function GhostMainViewNavEntry({
   item,
   variant,
@@ -64,8 +63,11 @@ export function GhostMainViewNavEntry({
   const active = activeMatch?.params.ghostId === item.instanceId;
   const Icon = MAIN_VIEW_ICONS[item.icon];
   const icon = (
-    <Icon
-      aria-hidden="true"
+    <PluginNavIcon
+      fallback={Icon}
+      src={item.navIconDataUrl}
+      staticSrc={item.navIconStaticDataUrl}
+      selected={active}
       size={variant === 'row' ? 15 : 18}
       strokeWidth={1.8}
       className="shrink-0"
@@ -74,7 +76,6 @@ export function GhostMainViewNavEntry({
   const openPage = () => navigate(`/apps/${encodeURIComponent(item.instanceId)}`, {
     state: pluginViewNavigationState(item.instanceId, 'main-view'),
   });
-  // 点击:已在侧边栏 / 窗口里就聚焦;否则按用户放置记忆 → 插件声明 → 内置默认(页面)。
   const open = () => {
     if (focusExistingPluginTab(item.installedGhost)) return;
     const target = resolvePluginOpenTarget(item.installedGhost);
@@ -84,8 +85,6 @@ export function GhostMainViewNavEntry({
   };
   const openDetails = () =>
     navigate(`/settings?tab=ghosts&ghost=${encodeURIComponent(item.instanceId)}`);
-  // 右键菜单:在页面 / 侧边栏 / 独立窗口中打开;有放置记忆时可恢复默认位置。
-  // 订阅全局页签与组归属,记忆变化时菜单项同步。
   useGlobalTabs();
   useTabGroupAssignments();
   const canReset = hasPluginPlacementMemory(item.instanceId);

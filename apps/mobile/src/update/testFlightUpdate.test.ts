@@ -34,7 +34,6 @@ describe('shouldCheckTestFlightUpdate — strict isolation from CN/Global formal
   });
 
   it('stays strictly disabled on formal App Store builds (including Apple App Store Review sandbox)', () => {
-    // Production App Store build
     expect(isDedicatedTestFlightBinary({
       ...baseValid,
       isTestFlightBuild: false,
@@ -46,7 +45,6 @@ describe('shouldCheckTestFlightUpdate — strict isolation from CN/Global formal
       appBinaryVersion: '0.1.47',
     })).toBe(false);
 
-    // CRITICAL: Apple App Store Review runs formal 0.1.xx builds in StoreKit sandbox (isTestFlightBuild=true)
     expect(isDedicatedTestFlightBinary({
       ...baseValid,
       isTestFlightBuild: true,
@@ -174,7 +172,6 @@ describe('evaluateTestFlightUpdate', () => {
       locale: 'fr',
     }).target?.releaseNotes).toBe('English release summary');
 
-    // When Traditional Chinese notes are absent, zh-TW falls back to zh-Hans before en-US
     expect(evaluateTestFlightUpdate({
       currentVersion: '0.999.0',
       currentBuildNumber: '2026120202',
@@ -241,25 +238,20 @@ describe('fetchTestFlightRelease & coordinator', () => {
       now: () => currentTime,
     });
 
-    // 1. Startup check alerts and user taps Later
     expect(await coordinator.runCheck('startup')).toBe('update-available');
     expect(prompted).toEqual(['2026120401']);
     dismissLast!();
 
-    // 2. Resume within cooldown is skipped
     currentTime += 60_000;
     expect(await coordinator.runCheck('resume')).toBe('skipped');
 
-    // 3. Resume after cooldown does NOT re-alert for dismissed build
     currentTime += TESTFLIGHT_RESUME_COOLDOWN_MS + 1000;
     expect(await coordinator.runCheck('resume')).toBe('up-to-date');
     expect(prompted).toEqual(['2026120401']);
 
-    // 4. Manual check in Settings ALWAYS alerts even if previously dismissed
     expect(await coordinator.runCheck('manual')).toBe('update-available');
     expect(prompted).toEqual(['2026120401', '2026120401']);
 
-    // 5. Newer build published later alerts again on resume
     remoteBuild = '2026120501';
     currentTime += TESTFLIGHT_RESUME_COOLDOWN_MS + 1000;
     expect(await coordinator.runCheck('resume')).toBe('update-available');
@@ -307,8 +299,6 @@ describe('fetchTestFlightRelease & coordinator', () => {
     ]);
     expect(prompted).toEqual(['2026120401']);
 
-    // Dismissing the shared prompt suppresses subsequent auto checks, while a concurrent
-    // manual check joining an in-flight auto check still prompts once.
     dismissLast!();
     const autoAfterDismiss = coordinator.runCheck('startup', { isCurrent: () => true });
     const manualAfterDismiss = coordinator.runCheck('manual', { isCurrent: () => true });
@@ -340,7 +330,6 @@ describe('fetchTestFlightRelease & coordinator', () => {
       return await coordinator.runCheck('manual');
     };
 
-    // 1. Network rejection
     const networkOutcome = await runWithFetch(
       vi.fn(async () => {
         throw new Error('network down');
@@ -348,13 +337,11 @@ describe('fetchTestFlightRelease & coordinator', () => {
     );
     expect(networkOutcome).toBe('error');
 
-    // 2. HTTP 500
     const http500Outcome = await runWithFetch(
       vi.fn(async () => ({ ok: false, status: 500, json: async () => ({}) } as Response)) as typeof fetch,
     );
     expect(http500Outcome).toBe('error');
 
-    // 3. Timeout abort (deterministic with fake timers)
     vi.useFakeTimers();
     try {
       const timeoutPromise = runWithFetch(
@@ -369,7 +356,6 @@ describe('fetchTestFlightRelease & coordinator', () => {
       vi.useRealTimers();
     }
 
-    // Reconciling TF failure with up-to-date / ota-unavailable surfaces checkFailed (never "no content update")
     const reconciledUpToDate = reconcileTestFlightManualOutcome(networkOutcome, { kind: 'up-to-date' });
     expect(reconciledUpToDate).toEqual({ kind: 'error', reason: 'testflight-check' });
     expect(manualUpdateCheckMessage(reconciledUpToDate, { isTestFlightBuild: true, t }))
@@ -380,13 +366,11 @@ describe('fetchTestFlightRelease & coordinator', () => {
     expect(manualUpdateCheckMessage(reconciledUnavailable, { isTestFlightBuild: true, t }))
       .toBe('settings.version.checkFailed');
 
-    // TF failure does NOT block a real JS OTA update result
     expect(reconcileTestFlightManualOutcome(networkOutcome, { kind: 'reloading' }))
       .toEqual({ kind: 'reloading' });
     expect(reconcileTestFlightManualOutcome(networkOutcome, { kind: 'restart-required' }))
       .toEqual({ kind: 'restart-required' });
 
-    // Normal up-to-date TF check still shows testFlightNoContentUpdate
     const normalUpToDate = reconcileTestFlightManualOutcome('up-to-date', { kind: 'up-to-date' });
     expect(manualUpdateCheckMessage(normalUpToDate, { isTestFlightBuild: true, t }))
       .toBe('settings.version.testFlightNoContentUpdate');

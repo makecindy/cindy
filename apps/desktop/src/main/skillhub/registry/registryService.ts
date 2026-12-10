@@ -1,7 +1,3 @@
-/**
- * registryService.ts — 组合 IO + lock，对外暴露语义化 API。
- * 写操作和会恢复主 registry 的读操作走 per-skillName 串行队列。
- */
 import fs from 'node:fs';
 import path from 'node:path';
 import { getUserDataDir } from '../../userDataPath';
@@ -37,7 +33,6 @@ async function writeManifestWithBackup(skillName: string, manifest: StoredManife
     await fs.promises.mkdir(backupRoot(), { recursive: true });
     await fs.promises.writeFile(backupPath(skillName), JSON.stringify(manifest, null, 2), 'utf-8');
   } catch (err) {
-    // backup 只用于短期降级兼容，不能因为兜底保护失败影响正常安装/发布流程。
     log.warn(`write registry backup failed for ${skillName}:`, err);
   }
 }
@@ -52,11 +47,6 @@ async function unlinkManifestWithBackup(skillName: string): Promise<void> {
   }
 }
 
-/**
- * strict is for a read that precedes a write: only a missing backup may mean "there is no
- * backup". A damaged or unreadable backup must stop the caller so both the registry and this
- * backup keep their records; display-only reads keep degrading to null.
- */
 async function readBackupManifest(skillName: string, strict = false): Promise<StoredManifest | null> {
   try {
     const raw = await fs.promises.readFile(backupPath(skillName), 'utf-8');
@@ -103,7 +93,6 @@ async function assertMissingInstallPath(installPath: string): Promise<void> {
   }
 }
 
-/** Only a missing path means "not installed"; a strict read must not treat I/O errors as absence. */
 async function hasLiveInstallPath(manifest: StoredManifest, strict = false): Promise<boolean> {
   for (const installPath of Object.keys(manifest.installs)) {
     try {
@@ -156,9 +145,6 @@ async function readManifestWithBackup(skillName: string, readOnly = false, { str
     return migrated.manifest;
   }
 
-  // 短期兼容：用户可能降级到旧版后再升回新版。旧版 orphan cleanup 在
-  // ~/.agents 实体目录 + ~/.claude symlink 场景下可能误删主 registry 文件。
-  // backup 不被旧版识别；新版读到主文件缺失时恢复它，避免 SkillHub 安装记录永久丢失。
   if (check) manifestIO.assertRegistryPath(backupPath(skillName));
   const backup = await readBackupManifest(skillName, strict);
   if (!backup) return null;
@@ -167,12 +153,6 @@ async function readManifestWithBackup(skillName: string, readOnly = false, { str
   return backup;
 }
 
-/**
- * 新增或覆盖一条 install 记录。
- * 文件不存在 → 自动新建 + 写 schemaVersion + skillName 自校验字段
- * 同 (skillName, installPath) 已存在 → 覆盖该条目
- * 文件存在但 skillName 字段不一致 → 抛 RegistryError('REGISTRY_CORRUPTED')
- */
 export async function addInstall(
   skillName: string,
   installPath: string,
@@ -209,10 +189,6 @@ export async function addInstall(
   });
 }
 
-/**
- * 部分更新一条 install 记录（只更新指定字段）。
- * installPath 不存在 → 抛 RegistryError('REGISTRY_IO_FAILED', 'install entry not found')
- */
 export async function updateInstall(
   skillName: string,
   installPath: string,
@@ -277,11 +253,6 @@ export async function commitPublishedInstall(
   });
 }
 
-/**
- * 删除一条 install 记录。
- * 如果是该 skill 最后一条 install → 整个文件 unlink
- * 不存在的 (name, path) → no-op，不抛错
- */
 export async function removeInstall(
   skillName: string,
   installPath: string,
@@ -296,7 +267,7 @@ export async function removeInstall(
       if (JSON.stringify(existing?.installs[normalizedPath]) !== JSON.stringify(condition.expected) || !condition.shouldRemove()) return;
     }
     if (!existing || !existing.installs[normalizedPath]) {
-      return; // no-op
+      return;
     }
 
     const installs = { ...existing.installs };
@@ -322,7 +293,6 @@ export async function removeInstall(
         }
       }
     } else if (Object.keys(installs).length === 0) {
-      // 最后一条 → 删整个文件
       await unlinkManifestWithBackup(skillName);
     } else {
       await writeManifestWithBackup(skillName, { ...existing, installs });
@@ -330,10 +300,6 @@ export async function removeInstall(
   });
 }
 
-/**
- * 读取整个 manifest。
- * 文件不存在返 null。JSON 损坏 → 返 null + console.warn（降级，不抛）
- */
 export async function readManifest(skillName: string, { readOnly = false } = {}): Promise<StoredManifest | null> {
   try {
     return readOnly ? await readManifestWithBackup(skillName, true)
@@ -347,9 +313,6 @@ export async function readManifest(skillName: string, { readOnly = false } = {})
   }
 }
 
-/**
- * 便利方法：readManifest + 取 installs[normalize(installPath)]
- */
 export async function getInstall(
   skillName: string,
   installPath: string,
@@ -363,11 +326,6 @@ export async function getInstall(
   return manifest.installs[normalizedPath] ?? null;
 }
 
-/**
- * 一次性扫描 manifests/ 目录，展平所有 install 记录。
- * 单文件 JSON 损坏 → 跳过 + 记日志，不影响其他文件读取
- * readOnly 仅消费 profile 内主/备份元数据，不探测 installPath 或执行恢复写入。
- */
 export async function listAllInstalls(options: { readOnly?: boolean } = {}): Promise<
   Array<{ skillName: string; installPath: string; entry: StoredInstall }>
 > {
@@ -400,7 +358,6 @@ export async function listAllInstalls(options: { readOnly?: boolean } = {}): Pro
   return result;
 }
 
-/** Re-point installs from one catalog after the server moves that record. */
 export async function updateCatalogScopeForSkill(
   skillName: string,
   catalogScope: StoredInstall['catalogScope'],
@@ -421,8 +378,6 @@ export async function updateCatalogScopeForSkill(
   });
 }
 
-/** Guarded transaction writes must preserve all existing installs, even when
- * the main manifest is missing and the previous writer left a backup. */
 export async function commitGuardedInstall(
   skillName: string,
   installPath: string,

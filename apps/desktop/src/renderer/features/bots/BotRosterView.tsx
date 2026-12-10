@@ -21,7 +21,6 @@ import { useProviders } from '@/hooks/useProviders';
 import { BotModelChainEditor } from './BotModelChainEditor';
 import type { BotModelRoute } from '../../../shared/botModelChain';
 
-// Only the provider-setup detour retains a draft; ordinary close/unmount discards it.
 let providerSetupDraft: {
   owner: DataOwnerGeneration;
   dataOwnerId: string | null;
@@ -38,7 +37,6 @@ interface BotRosterViewProps {
   inline?: boolean;
 }
 
-/** A name creates a usable profile; identity and working habits develop in its own chat. */
 export function BotRosterView(props: BotRosterViewProps = {}) {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   return <BotCreationForm key={owner.generation} {...props} />;
@@ -87,7 +85,6 @@ function BotCreationForm({ onCreated, onClose, restoreFocus, inline = false }: B
     }).catch(() => { if (!cancelled) setError(t('bots.profile.avatarSelectionFailed')); });
     return () => { cancelled = true; alive.current = false; };
   }, [initialPortrait]);
-  // Creation publishes its own optimistic profile before the request settles.
   const duplicate = !target && !creating && bots.some(bot => bot.status !== 'archived' && normalizeBotName(bot.name) === normalizeBotName(name));
   const close = () => { if (onClose) onClose(); else navigate('/bots'); };
   const create = async () => {
@@ -236,7 +233,6 @@ function BotCreationForm({ onCreated, onClose, restoreFocus, inline = false }: B
   return (
     <Dialog.Root open onOpenChange={open => { if (!open && !creating) close(); }}>
       <Dialog.Portal>
-        {/* Keep portaled controls inside the overlay’s React tree so its scroll lock allows them. */}
         <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal">
           <Dialog.Content aria-describedby={undefined} onPointerDownOutside={(event) => event.preventDefault()} onCloseAutoFocus={event => { if (restoreFocus) { event.preventDefault(); restoreFocus(); } }}
             className={`modal-panel fixed left-1/2 top-1/2 z-modal-raised max-h-[90vh] w-[calc(100vw-32px)] max-w-[520px] -translate-x-1/2 -translate-y-1/2 ${importing ? 'flex flex-col overflow-hidden' : 'overflow-y-auto'} p-6 text-[var(--text-primary)] outline-none sm:p-8`}>

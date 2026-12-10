@@ -1,15 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果:`deployRelayToServer` —— 「部署到我的服务器」按服务器上的实际情况决定继续还是停下,
- *   以及停下时给用户的错误码与原因(界面据此告诉用户去开安全组、换服务器还是清掉旧中转)。
- * - Bug/规则依据:docs/self-hosted-relay-plan.md §15.3:没有 root / 免密 sudo 时停下而不索要密码;
- *   80/443 被占时不覆盖别人的服务;服务器上已有别人的中转时不覆盖;证书失败时把 CA 给的原因带回来;
- *   非 root 时所有改动经 `sudo -n`。
- * - 现有覆盖缺口:部署脚本本身已在 systemd 容器 + Pebble 里实测(见方案),但「服务器输出 → 错误码」的判断只在这里。
- * - 最小失败输入:每条用例一种服务器状态(ROOT none / BUSY 80 / 其他拥有者的 STATE / 证书 failed)与一条成功路径。
- * - tier:unit。SSH 主机、HTTPS 检查为进程内 fake;轮询等待用 fake timers,不做真实等待。
- * - 单文件实测：0.82 秒（Windows）；新增流式进度用例覆盖命令结束前回报及超时退出。
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -151,8 +139,6 @@ describe('deployRelayToServer', () => {
     expect(privileged.every((c) => c.command.startsWith('sudo -n bash -c '))).toBe(true);
     expect(fetch).toHaveBeenCalledWith('https://203.0.113.10/api/device-link/relay/info', expect.anything());
   });
-  // The old installer had no optional media phase. A missing artifact or a
-  // media health-check failure must still leave verified V1 signaling online.
   it.each(['stage-timeout', 'unhealthy'] as const)('retains HTTPS after optional TURN %s', async failure => {
     mocks.responses['relay-deploy-inspect'] = () => ok('TURN_MANAGED yes\n');
     mocks.responses['relay-deploy-turn-runtime'] = () => {
@@ -166,7 +152,6 @@ describe('deployRelayToServer', () => {
     expect(labels).toContain('relay-deploy-turn-disable');
     expect(fetch).toHaveBeenCalledWith('https://203.0.113.10/api/device-link/relay/info', expect.anything());
   });
-  // The V2 process must receive only public bootstrap material, and authenticated reachability must precede a successful receipt.
   it('deploys an independent V2 process using the existing owner vault and verifies its pinned directory', async () => {
     const { bootstrap } = createPrivateNetwork('Unit private network');
     const order: string[] = [], verifyAgentNet = vi.fn(async () => { order.push('verify'); });
@@ -183,7 +168,6 @@ describe('deployRelayToServer', () => {
     expect(mocks.commands.find((c) => c.label === 'relay-deploy-agent-net-configure')?.command).toContain('https://auth.example.test');
     expect(verifyAgentNet).toHaveBeenCalledWith('https://203.0.113.10');
     verifyAgentNet.mockRejectedValueOnce(new Error('unit-test-untrusted-directory'));
-    // 2026-11-08: a failed V2 directory check was incorrectly reported as a blocked HTTPS port.
     expect((await run({ init: testInit, agentNetBootstrap: () => bootstrap, verifyAgentNet })).error).toMatchObject({ code: 'AGENT_NET_VERIFY_FAILED' });
     verifyAgentNet.mockClear();
     mocks.responses['relay-deploy-agent-net-configure'] = () => ({ stdout: '', stderr: '', exitCode: 24 });
@@ -191,8 +175,6 @@ describe('deployRelayToServer', () => {
     expect(verifyAgentNet).not.toHaveBeenCalled();
   });
 
-  // #10562: 旧 SSH fake 默认认为网关总能启动，掩盖首次签发还没有 material.json 的竞态。
-  // unit：真实部署入口，certificate status 为 ready 以前启动网关即失败；CA 拒绝时禁止启动。
   it.each([false, true])('waits for TLS material before starting the gateway (CA failure: %s)', async (failed) => {
     const { bootstrap } = createPrivateNetwork('Certificate ordering');
     const testInit = { ...init, relayId: bootstrap.networkId.slice(8), ownerPublicKey: bootstrap.rootPublicKey };
@@ -215,8 +197,6 @@ describe('deployRelayToServer', () => {
     }
   });
 
-  // 2026-10-29：下载中界面没有反馈；旧 exec 等待命令结束才拿到输出。
-  // 最小输入：SSH 分片输出一个进度标记后保持运行；unit，回调必须先于下载完成，且不透传原文。
   it('reports allowlisted download events before the SSH command finishes', async () => {
     let emit!: (chunk: string) => void;
     let finish!: (value: { code: number }) => void;
@@ -247,7 +227,6 @@ describe('deployRelayToServer', () => {
     expect(progress).toHaveBeenCalledWith('runtime-checksum');
   });
 
-  // 下载卡住或进度处理抛错时，须结束 channel 并交回失败结果，不能留下下载或让异步事件异常崩溃。
   it.each(['timeout', 'progress-error'] as const)('ends the download on %s without uploading', async (failure) => {
     const kill = vi.fn();
     const opened = vi.fn();
@@ -276,10 +255,8 @@ describe('deployRelayToServer', () => {
       'NEEDS_ROOT',
       undefined,
     ],
-    // 2026-10-29 实机：选中 git@git.xindong.com，原提示为“只支持 64 位 Linux”并附 `? ?`。
     ['an SSH account without a shell', { 'relay-deploy-probe': () => ok('') }, 'SHELL_UNAVAILABLE', undefined],
     ['port 80 used by another program', { 'relay-deploy-inspect': () => ok('BUSY 80 apache2\n') }, 'PORT_BUSY', 'apache2'],
-    // 2026-10-29 实机：Nginx 跑在 Docker 容器里，原来只报 docker-proxy 和“已有 Nginx 会自动配置”。
     [
       'ports published by a Docker container',
       { 'relay-deploy-inspect': () => ok('BUSY 80 docker:fp2-server-nginx-1,\nBUSY 443 docker:fp2-server-nginx-1,\n') },
@@ -322,16 +299,12 @@ describe('deployRelayToServer', () => {
     const { error } = await run({ onServerChange });
     expect(error).toBeInstanceOf(RelayDeployError);
     expect(error).toMatchObject({ code, detail });
-    // 停下时不会走到写配置、重启服务那一步(证书失败除外:那时服务已经配置好)。
     const configured = mocks.commands.some((c) => c.label === 'relay-deploy-configure');
     expect(configured).toBe(code === 'CERTIFICATE_FAILED');
-    // 检查阶段停下时还没动服务器:调用方不能保存部署记录(否则界面会出现一个从未装上的中转)。
     const checkStage = ['SHELL_UNAVAILABLE', 'NEEDS_ROOT', 'PORT_BUSY', 'PORT_BUSY_CONTAINER', 'RELAY_MISMATCH'].includes(code);
     expect(onServerChange).toHaveBeenCalledTimes(checkStage ? 0 : 1);
   });
 
-  // 部署表单选服务器时自动检查：只能读，不能安装或改配置；结论决定界面能否点「开始部署」。
-  // 最小输入：系统 Nginx 占着 80，服务器上是本机用户的中转。tier: unit。
   it('checks a server read-only and reports the plan and existing relay', async () => {
     mocks.responses['relay-deploy-probe'] = () => ok(`${PROBE_SUDO}DISTRO Debian GNU/Linux 13 (trixie)\n`);
     mocks.responses['relay-deploy-inspect'] = () => ok(`BUSY 80 nginx\nSTATE 2 ${init.relayId} ${init.ownerPublicKey}\n`);
@@ -344,10 +317,7 @@ describe('deployRelayToServer', () => {
     expect(new Set(mocks.commands.map((c) => c.label))).toEqual(new Set(['relay-deploy-probe', 'relay-deploy-inspect']));
   });
 
-  // 2026-10-29 实机：中转第一次连 Let's Encrypt 时 `fetch failed`(会自行重试)，部署方读到 failed 就回滚。
-  // 最小输入：status 先报 transient 失败再 ready；或一直 transient 到等待超时。tier: unit，假时钟。
   it('waits while the relay retries an unreachable certificate authority', async () => {
-    // 等待截止时间按 Date 计算:改用同时伪造 Date 的假时钟,超时分支才不会真的等四分钟。
     vi.useRealTimers();
     vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] });
     const unreachable = (at: string) =>
@@ -365,9 +335,6 @@ describe('deployRelayToServer', () => {
     expect(error).toMatchObject({ code: 'CA_UNREACHABLE', detail: expect.stringContaining('ECONNRESET') });
   });
 
-  // 2026-10-29: 用户要求已有 Nginx 时自动部署，而不是让用户停网站或复制配置。
-  // 缺口：旧入口对 BUSY 80 nginx 一律返回 PORT_BUSY。最小输入：两个端口均为 Nginx。
-  // tier: unit；检查生产入口的结果、自动选择和失败后的恢复请求。
   it('automatically deploys behind the existing Nginx and restores it if verification fails', async () => {
     mocks.responses['relay-deploy-inspect'] = () => ok('BUSY 80 nginx\nBUSY 443 nginx\nBUSY 443 nginx\n');
     mocks.responses['relay-deploy-nginx-prepare'] = () =>
@@ -378,7 +345,6 @@ describe('deployRelayToServer', () => {
     expect(mocks.commands.some((c) => c.label === 'relay-deploy-nginx-activate')).toBe(true);
     expect(mocks.commands.some((c) => c.label === 'relay-deploy-nginx-commit')).toBe(true);
     const configure = mocks.commands.find((c) => c.label === 'relay-deploy-configure')!;
-    // 远端命令的参数协议：复用 Nginx 后只允许中转监听回环地址及探测出的空闲端口。
     expect(configure.command).toContain("'203.0.113.10' '127.0.0.1' 'https://203.0.113.10'");
     expect(configure.command).toContain("'nginx-acme' '47822' '47823'");
     mocks.commands = [];
@@ -389,9 +355,6 @@ describe('deployRelayToServer', () => {
     expect(mocks.commands.some((c) => c.label === 'relay-deploy-nginx-commit')).toBe(false);
   });
 
-  // 2026-10-29 实机：临时程序 relay.mjs.new 被 Node 拒绝，Nginx prepare 尚未执行就失败。
-  // 旧 SSH fake 从不加载上传文件，未覆盖后缀。unit：使用生产命令实际指定的文件名，
-  // 在现有唯一临时目录写入上传内容，再由本进程的原生 Node ESM loader 加载；无子进程或网络。
   it('uploads a staged program that the Node ESM loader can run during Nginx preparation', async () => {
     let invokedPath = '';
     mocks.responses['relay-deploy-inspect'] = () => ok('BUSY 80 nginx\n');
@@ -409,7 +372,6 @@ describe('deployRelayToServer', () => {
     };
     const result = await run();
     expect(result.error).toBeNull();
-    // 绕开 Vitest 的源码转换，保留与服务器 Node 相同的文件扩展名判据。
     const nativeImport = compileFunction('return import(specifier)', ['specifier'], {
       importModuleDynamically: vmConstants.USE_MAIN_CONTEXT_DEFAULT_LOADER,
     }) as (specifier: string) => Promise<unknown>;
@@ -431,12 +393,9 @@ describe('deployRelayToServer', () => {
     const { error } = await run({ replaceExisting: true });
     expect(error).toBeNull();
     const configure = mocks.commands.find((c) => c.label === 'relay-deploy-configure')!;
-    // 第 4 个位置参数是 REPLACE。
     expect(configure.command).toContain(`'203.0.113.10' '0.0.0.0' 'https://203.0.113.10' '1'`);
   });
 
-  // #7722 discussion_r4402946293:保留数据卸载后 Node 已移除，初次检查无法读取身份。
-  // 先恢复运行环境再读取；匹配身份才能继续，其他用户或仍不可读时不能上传/写配置。tier: unit。
   it.each([
     [`2 ${init.relayId} ${init.ownerPublicKey}`, true],
     [`2 ${init.relayId} ${'R'.repeat(43)}`, false],
@@ -467,8 +426,6 @@ describe('deployRelayToServer', () => {
     expect(mocks.commands).toEqual([]);
   });
 
-  // Bug：RELAY_MISMATCH 失败后仍有本地记录，卸载不能绕过部署时的身份保护。
-  // 最小输入：同一 SSH 主机的 STATE 属于另一用户；tier: unit，观察没有卸载写操作。
   it('refuses uninstall when the server belongs to another relay owner', async () => {
     mocks.responses['relay-deploy-inspect'] = () => ok(`STATE 2 ${init.relayId} ${'R'.repeat(43)}\n`);
     await expect(uninstallRelayFromServer('my-vps', init, true, () => {})).rejects.toMatchObject({
@@ -477,8 +434,6 @@ describe('deployRelayToServer', () => {
     expect(mocks.commands.some((c) => c.label === 'relay-deploy-uninstall')).toBe(false);
   });
 
-  // Bug：部署停在检查端口时服务器上还没有设备档案，移除却报“不是这台电脑部署的”，只能本机移除。
-  // 最小输入：INSPECT 没有 STATE；tier: unit，观察移除成功并执行了服务器清理。
   it('removes an incomplete deployment that never wrote device records', async () => {
     mocks.responses['relay-deploy-inspect'] = () => ok('');
     mocks.responses['relay-deploy-uninstall'] = () => ok('UNINSTALLED\n');

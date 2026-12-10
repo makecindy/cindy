@@ -64,8 +64,6 @@ describe('shared Skill mutation lease', () => {
     const key = createHash('sha256').update('startup-projection').digest('hex');
     const lockPath = path.join(root, 'Cindy', 'shared-skill-mutation-locks', `${key}.lock`);
     const ownerRecord = fs.readFileSync(lockPath, 'utf8');
-    // Real filesystem exclusion, controlled deadline: Windows CI I/O can exceed
-    // 500 ms even when the owner's release is scheduled after only 50 ms.
     let now = Date.now();
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
     const originalOpen = fsp.open;
@@ -152,7 +150,6 @@ describe('shared Skill mutation lease', () => {
     expect(resumed).not.toBeNull();
     try {
       resumed!.complete(token);
-      // Releasing the barrier never releases an executing process's lease early.
       expect(await restarted(['durable-source'])).toBeNull();
     } finally { await resumed!(); }
     const next = await restarted(['durable-alias']);
@@ -164,7 +161,6 @@ describe('shared Skill mutation lease', () => {
     const first = await acquireSharedSkillMutationLease(['source', 'Alias']);
     expect(first).not.toBeNull();
     try {
-      // This layer has no in-process holder map: exclusion is the filesystem protocol.
       expect(await acquireSharedSkillMutationLease(['ALIAS'])).toBeNull();
       const other = await acquireSharedSkillMutationLease(['unrelated']);
       expect(other).not.toBeNull();
@@ -172,7 +168,7 @@ describe('shared Skill mutation lease', () => {
     } finally { await first!(); }
     const next = await acquireSharedSkillMutationLease(['alias', 'ALIAS']);
     expect(next).not.toBeNull();
-    await first!(); // Late release must not remove the successor's file.
+    await first!();
     try { expect(await acquireSharedSkillMutationLease(['alias'])).toBeNull(); }
     finally { await next!(); }
   });

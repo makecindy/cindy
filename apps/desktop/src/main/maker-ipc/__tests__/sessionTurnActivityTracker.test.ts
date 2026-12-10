@@ -1,12 +1,3 @@
-/**
- * sessionTurnActivityTracker.test.ts —— 本地「逻辑 turn」视图(anySessionInTurn 关窗 busy 判断 +
- * reconcileTurnIdle 的依赖)。
- *
- * 核心性质:turn 正常结束(terminal 广播)时 isSessionInTurn 必须**立即**翻 false;keepalive grace
- * (只服务 background throttling)绝不能拖住它。
- * 注意:per-session 的 `maker:session-in-turn` 查询**不**依赖本 tracker —— 它以 live
- * `session.isTurnRunning()` 为权威(规避 tracker 在 turn 异常死亡时 stale 为 in-turn),本测只锁 tracker 自身行为。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -21,7 +12,7 @@ afterEach(() => vi.useRealTimers());
 describe('SessionTurnActivityTracker.isSessionInTurn', () => {
   it('setSessionInTurn 翻起/落下', () => {
     const t = new SessionTurnActivityTracker();
-    expect(t.isSessionInTurn('s')).toBe(false); // 未知 session → false(安全默认)
+    expect(t.isSessionInTurn('s')).toBe(false);
     t.setSessionInTurn('s', true);
     expect(t.isSessionInTurn('s')).toBe(true);
     expect(isSessionTurnDispatchBoundaryBusy(t, 's', null)).toBe(true);
@@ -53,11 +44,9 @@ describe('SessionTurnActivityTracker.isSessionInTurn', () => {
     const t = new SessionTurnActivityTracker();
     t.setSessionInTurn('s', true);
     t.scheduleIdleAfterTerminalBroadcast('s');
-    // 关键:不等 grace 计时器,isSessionInTurn 当下就是 false → 看门狗据此安全收尾
     expect(t.isSessionInTurn('s')).toBe(false);
-    // grace 期内 anySessionInTurn 也已为 false(只有 keepalive 还 true,服务 throttling)
     expect(t.anySessionInTurn()).toBe(false);
-    vi.advanceTimersByTime(2000); // grace 过后仍 false
+    vi.advanceTimersByTime(2000);
     expect(t.isSessionInTurn('s')).toBe(false);
     t.deleteSession('s');
   });
@@ -73,7 +62,7 @@ describe('SessionTurnActivityTracker.isSessionInTurn', () => {
     const t = new SessionTurnActivityTracker();
     t.setSessionInTurn('a', true);
     expect(t.isSessionInTurn('a')).toBe(true);
-    expect(t.isSessionInTurn('b')).toBe(false); // per-session,不串
+    expect(t.isSessionInTurn('b')).toBe(false);
   });
 });
 
@@ -112,15 +101,6 @@ describe('isSessionTurnDispatchBoundaryBusy', () => {
     expect(isSessionTurnDispatchBoundaryBusy(t, 's', null)).toBe(false);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：SessionTurnActivityTracker.addDispatchBoundaryIdleObserver；验证
-  //   status(false)→terminal(done) 顺序、setSessionInTurn(false) 与 deleteSession 均在
-  //   isSessionTurnDispatchBoundaryBusy 已翻 false 后触发 idle 观察者，且异常观察者不破坏其他订阅。
-  // - Bug／规则依据：PrFollowWatch 依赖会话空闲即刻唤醒被退避的 PR follow-up；若仅监听 inTurn，
-  //   status(false) 提前翻 inTurn 而 dispatchBoundary 仍 busy，会导致 done 到达时漏唤醒。
-  // - 现有覆盖缺口：既有测试只覆盖 addSessionTurnObserver，未覆盖 dispatch-boundary idle 观察者。
-  // - 最小失败输入：setSessionInTurn('s', true) → scheduleIdleAfterStatusBroadcast('s') → scheduleIdleAfterTerminalBroadcast('s')。
-  // - tier：unit（纯内存状态机）。
   it('notifies dispatch-boundary idle observers only after boundary is released, including status-then-terminal flow', () => {
     const t = new SessionTurnActivityTracker();
     const events: Array<{ id: string; inTurn: boolean; boundaryBusy: boolean }> = [];
@@ -137,12 +117,11 @@ describe('isSessionTurnDispatchBoundaryBusy', () => {
 
     t.setSessionInTurn('s1', true);
     t.scheduleIdleAfterStatusBroadcast('s1');
-    expect(events).toEqual([]); // still busy at dispatch boundary
+    expect(events).toEqual([]);
 
     t.scheduleIdleAfterTerminalBroadcast('s1');
     expect(events).toEqual([{ id: 's1', inTurn: false, boundaryBusy: false }]);
 
-    // Direct setSessionInTurn(false) and deleteSession also notify once with boundary released.
     t.setSessionInTurn('s2', true);
     t.setSessionInTurn('s2', false);
     t.setSessionInTurn('s3', true);

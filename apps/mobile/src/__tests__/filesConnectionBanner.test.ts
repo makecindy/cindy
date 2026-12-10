@@ -10,14 +10,11 @@ import {
 } from '@/components/connectionBannerVisibility';
 import { shouldShowCachedHistoryNotice } from '@/session/sessionEmptyState';
 
-// Exercise the real page expressions and banner eligibility function; native paint is irrelevant.
 const page = ts.createSourceFile('files.tsx', readFileSync(resolve(process.cwd(), 'app/files/[sessionId].tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const banner = ts.createSourceFile('banner.tsx', readFileSync(resolve(process.cwd(), 'src/components/ConnectionBanner.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const hook = banner.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'useShowConnectionBanner');
 if (!hook) throw new Error('Missing production banner eligibility function');
 const hookCode = ts.transpileModule(hook.getText(banner).replace(/^export /, ''), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-// This expression fixture has no native network; live network transitions are
-// exercised through the real component in connectionBannerRecovery.test.tsx.
 const useShowConnectionBanner = new Function(
   'isBlockingConnectionIssue',
   'resolveConnectionBannerVisibility',

@@ -1,10 +1,5 @@
-/** When components help (full protocol). The resident prompt states the same cases in one sentence. */
 const WHEN_TO_USE = `Default to plain text or Markdown for ordinary conversation, explanations, progress updates and concise results. Use cindy-ui when charts, interaction, media presentation or structured layout materially improve understanding — typically reports, dashboards, budgets and other figures to compare, trends, the status of several items, and anything the user fills in, picks or submits — or when the user explicitly requests components. Do not wrap plain prose in text or markdown components just for decoration. Keep surrounding prose in Markdown and use components only for the parts that benefit. Follow the user's requested format.`;
 
-/**
- * Component syntax & interactive reference first so partial/sliced reads of the on-demand
- * rich-answers capability still expose button/form/input/select/expression syntax immediately.
- */
 const COMPONENT_SYNTAX_GUIDE = `Components and props (no arbitrary HTML, CSS or scripts):
 - button/form: label, and one of set:{stateKey:expression} for local UI changes, send:expression for a user message, or call (see plugin data below). send resolves to a nonempty string (up to 16000 characters), using the same scalar/ref/op expressions as values. The host displays this exact text beside the button; only an explicit click submits it as a visible user message in the current conversation through normal sending/queueing and permissions. Input/selection changes never send or call. Use readable sentences with the selected values, and a clear action label. Layout, wording and controls are yours to compose; no fixed templates. Local set buttons keep their existing behavior. No navigation, recipients or scripts can be specified. Sending is unavailable on read-only surfaces. A failed submission keeps entered values; an accepted submission cannot be repeated unchanged on that device.
 - range: label, bind?, min,max,step,default,suffix?. input: label,bind?,default,placeholder,type? (text|number|date|textarea). check: label,bind?,default boolean. select: label,bind?,default,options:[{label,value}].
@@ -32,7 +27,6 @@ Component syntax example, not a prescribed answer layout. When using components,
 {"seq":3,"op":"patch","id":"cost","props":{"value":{"op":"mul","args":[{"ref":"months"},18]}}}
 \`\`\``;
 
-/** Fence, operations, styling, diagrams and cross-device guidelines. */
 const CORE_GUIDELINES = `To use components, place newline-delimited JSON operations inside a cindy-ui fenced block. The opening fence must be a line containing \`\`\`cindy-ui, and the closing fence must be a line containing \`\`\`. Bare JSON or a generic json code block will display as text, not components. Each complete JSON line is rendered immediately; do not wait for a whole document. Only when showing the protocol as source code, nest the block inside a longer outer Markdown fence; omit that outer fence when delivering rendered components.
 
 Each block starts seq=1 and increments by one. Its first operation has version:1. Node id: 1–80 letters/digits/underscore/hyphen, stable across edits. Operations:
@@ -60,7 +54,6 @@ Every answer must work across devices and modes. The same stored answer is shown
 - Layout: keep the answer readable at 320 px without horizontal scrolling. Prefer unset or percentage widths; use fixed pixel sizes only for small elements. Below 600 px, rows and grids become one column unless mobileColumns sets more. To make an answer responsive like a web page, read {ref:"$width"}: the width in px the answer has right now, updated live as the window, split view, rotation or a folded screen changes. Layout props (columns, mobileColumns, weights, direction, layout, variant, height, hidden) and style values may be expressions of it, and hidden:true leaves a node out — for example more columns when wide, or a row of tabs or buttons when wide and a select when narrow. Without $width the default layout applies; older Cindy versions ignore hidden and show every version. Cindy keeps nodes within the available width, so oversized fixed widths shrink rather than overflow.
 - Color: answers have no backgrounds or custom color values; Cindy draws every color from its theme, so both modes follow automatically. Where color carries meaning, name a role: "primary", "secondary" or "tertiary" for text emphasis, and "success", "warning" or "danger" only for results, cautions and problems. Other color values are ignored. When asked for a colorful or themed look, build it from layout, typography, icons and spacing instead of colors.`;
 
-/** Plugin-backed pages. Only in the on-demand protocol, so resident prompts stay small. */
 const PLUGIN_DATA_GUIDE = `Data, lists and actions:
 - Values can be lists and objects (plugin results, table rows). ref reads into them with a dotted path, e.g. {"ref":"budget.departments.0.remaining"}. Extra ops: len(list), sum(list, field?), round(value, digits?).
 - table: label?, columns:[{key,label,input?,options?,value?}], and either rows (a list or an expression such as {"ref":"budget.departments"}) to display data, or bind (default? rows) for an editable list with add/remove row controls; addLabel? names the add button. input: text|number|date|select (select uses options). A column value is an expression computed per row; {"ref":"row.<key>"} reads that row, e.g. amount = quantity × unitPrice. The bound value is the rows with computed columns, so sum(rows, "amount") gives the total.
@@ -77,7 +70,6 @@ const PLUGIN_DATA_GUIDE = `Data, lists and actions:
 - Older Cindy clients skip repeat and annotate with a short notice and ignore the other new properties, so state the essential facts in visible text too.
 - button/form call:{plugin,tool,args}: runs a plugin tool that you can call with ghost_call, using the same plugin id and tool name. args is an object whose values are literals, expressions, or literal lists/objects containing expressions. result:"key" stores the returned JSON so other nodes can ref it, e.g. a Search button that refreshes a table or chart, or a Submit button whose result shows the new request. once:true for submissions so the same values cannot be sent twice. Use only one of send, set or call. The host shows progress and errors, runs the tool only on an explicit click under the task's normal permissions, and does not tell you the result. Fetch the current data yourself first and render it as rows, defaults or chart data so the page is useful before any click.`;
 
-/** Full protocol returned by the on-demand rich-answers capability. */
 export const RICH_ANSWER_GUIDE = `${COMPONENT_SYNTAX_GUIDE}
 
 ${PLUGIN_DATA_GUIDE}
@@ -86,11 +78,6 @@ ${CORE_GUIDELINES}`;
 
 const LOOKUP = `{"name":"get_capabilities","args":{"key":"rich-answers"}}`;
 
-/**
- * Executable basic protocol resident in every harness (2026-11-29: Claude Code and Codex moved from the
- * full protocol to this subset; measured trigger rates are in docs/rich-answers.md). Only the lookup
- * route differs per harness; advanced and plugin-backed components are discovered on demand.
- */
 function basicDeliveryPrompt(lookup: string): string {
   return `## Cindy answer delivery
 Create clear answers that delight. Default to Markdown for ordinary prose. When figures to compare, trends, plans, the status of several items, or anything to fill in, pick or submit come up, or the user wants visuals, answer with inline cindy-ui composed into one polished view: stats, charts, tables, steps, tabs, images together, not a lone chart. Follow the user's format and channel rules; use Markdown on channels without component support.
@@ -120,7 +107,6 @@ For interactive inputs, forms, dynamic send expressions, local set/plugin action
 Do not wrap the cindy-ui fence in another code block unless showing source.`
 }
 
-/** Host addition only: native CLI instructions and execution remain unchanged. */
 export const ANSWER_DELIVERY_PROMPT = basicDeliveryPrompt(`call cindy_helper's call_tool with ${LOOKUP}`);
 
 export const PI_ANSWER_DELIVERY_PROMPT = basicDeliveryPrompt(`discover cindy_helper's call_tool schema with cindy_mcp_list_tools, then use cindy_mcp_call_tool to invoke cindy_helper.call_tool with ${LOOKUP}`);

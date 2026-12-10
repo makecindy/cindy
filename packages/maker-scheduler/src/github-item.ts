@@ -1,16 +1,8 @@
-/**
- * 「指定 PR 或 Issue」的输入解析与 Issue 条件。GitHub 的 PR 与 Issue 共用同一套编号，
- * 所以表单只有一个输入框：编号、#编号、owner/repo#编号或链接都可以。是 PR 还是 Issue 由宿主
- * 向 GitHub 查询确认（链接里的 /pull/ 可直接确定是 PR）。不依赖 Node，Renderer 也会引用。
- */
-
 const REPOSITORY = /^[a-z\d][a-z\d-]{0,38}\/[a-z\d_.-]{1,100}$/i;
 
 export interface GithubItemReference {
-  /** owner/repo，小写。 */
   repository: string;
   number: number;
-  /** 链接能确定时给出；/issues/ 链接也可能是 PR（GitHub 会跳转），所以只有 /pull/ 能确定。 */
   kind?: 'pr';
 }
 
@@ -33,10 +25,6 @@ const trimEndSlashes = (value: string): string => {
   return value.slice(0, end);
 };
 
-/**
- * 解析输入框内容。只填编号时使用 defaultRepository；解析不了返回 null。
- * 支持：42、#42、owner/repo#42、https://github.com/owner/repo/pull/42、…/issues/42（可带尾部路径）。
- */
 export function parseGithubItemReference(input: string, defaultRepository?: string): GithubItemReference | null {
   if (input.length > MAX_REFERENCE_INPUT_LENGTH) return null;
   const text = input.trim();
@@ -70,7 +58,6 @@ export function githubItemUrl(item: { repository: string; number: number }, kind
   return `https://github.com/${item.repository}/${kind === 'pr' ? 'pull' : 'issues'}/${item.number}`;
 }
 
-/** 指定 Issue 的触发条件，对应 GitHub App 的事件筛选。 */
 export const ISSUE_CHANGES = ['any', 'comment', 'closed', 'reopened'] as const;
 export type IssueChange = (typeof ISSUE_CHANGES)[number];
 
@@ -85,21 +72,13 @@ export function issueChangeEvents(change: IssueChange): string[] {
   return [...ISSUE_CHANGE_EVENTS[change]];
 }
 
-/** 从保存的事件筛选还原条件；不是这几种组合时返回 null，表单原样保留筛选。 */
 export function issueChangeFromEvents(events: readonly string[] | undefined): IssueChange | null {
   const key = [...new Set(events ?? [])].sort().join(',');
   return ISSUE_CHANGES.find((change) => [...ISSUE_CHANGE_EVENTS[change]].sort().join(',') === key) ?? null;
 }
 
-/**
- * GitLab 的 MR（!N）和 Issue（#N）是两套编号，所以同一个输入框靠链接或前缀区分：
- * 链接（…/-/merge_requests/N、…/-/issues/N、…/-/work_items/N）、group/project!N、group/project#N，
- * 或在已知项目时只填 !N / #N。只写编号无法区分，返回 null。
- */
 export interface GitlabItemReference {
-  /** 实例域名，小写；只用短写法且没有已知项目时为空。 */
   host?: string;
-  /** group/subgroup/project，小写。 */
   project: string;
   number: number;
   kind: 'mr' | 'issue';
@@ -149,7 +128,6 @@ export function gitlabItemUrl(item: GitlabItemReference & { host: string }): str
   return `https://${item.host}/${item.project}/-/${item.kind === 'mr' ? 'merge_requests' : 'issues'}/${item.number}`;
 }
 
-/** 指定 GitLab Issue 的条件，对应 GitLab Webhook 的 Issue 事件（object_kind=issue，action=open/close/reopen/update）。 */
 export const GITLAB_ISSUE_CHANGES = ['any', 'closed', 'reopened'] as const;
 export type GitlabIssueChange = (typeof GITLAB_ISSUE_CHANGES)[number];
 
@@ -168,18 +146,10 @@ export function gitlabIssueChangeFromEvents(events: readonly string[] | undefine
   return GITLAB_ISSUE_CHANGES.find((change) => [...GITLAB_ISSUE_CHANGE_EVENTS[change]].sort().join(',') === key) ?? null;
 }
 
-/*
- * GitLab 插件做事件来源（2026-11-24）：GitLab 不推送到本机，官方 GitLab 插件用自己连好的账号轮询
- * 自动化订阅的项目或 Issue，再把变化作为插件事件发布。表单把「通过 GitLab 插件」保存成一个插件来源，
- * 条件写成插件事件字段（host / project / iid / kind）的 equals 条件；这里负责两边互转。
- */
-
-/** GitLab 插件的安装身份：官方安装为 cindy-gitlab，命名空间安装（如本机开发版）以 __cindy-gitlab 结尾。 */
 export function isGitlabPluginId(id: string): boolean {
   return id === 'cindy-gitlab' || id.endsWith('/cindy-gitlab') || id.endsWith(':cindy-gitlab') || id.endsWith('__cindy-gitlab');
 }
 
-/** group/project 或项目链接（可带 /-/ 后的页面路径）；链接给出实例地址。 */
 export function parseGitlabProjectReference(input: string): { host?: string; project: string } | null {
   if (input.length > MAX_REFERENCE_INPUT_LENGTH) return null;
   const text = trimEndSlashes(input.trim());
@@ -202,7 +172,6 @@ export function parseGitlabProjectReference(input: string): { host?: string; pro
   return valid(project) ? { host: url.hostname.toLowerCase(), project: project.toLowerCase() } : null;
 }
 
-/** 通过插件指定 Issue 时的条件：插件能区分 Issue 的评论，所以比 Webhook 多一个「有新评论」。 */
 export const GITLAB_PLUGIN_ISSUE_CHANGES = ['any', 'comment', 'closed', 'reopened'] as const;
 export type GitlabPluginIssueChange = (typeof GITLAB_PLUGIN_ISSUE_CHANGES)[number];
 
@@ -222,7 +191,6 @@ export function gitlabPluginIssueChangeFromEvents(events: readonly string[] | un
   return GITLAB_PLUGIN_ISSUE_CHANGES.find((change) => [...GITLAB_PLUGIN_ISSUE_EVENTS[change]].sort().join(',') === key) ?? null;
 }
 
-/** 通过插件指定 MR 时的条件：与「定时读取状态」的四档条件保持一致，切换连接方式时不丢条件。 */
 export const GITLAB_PLUGIN_MR_CHANGES = ['any', 'merged', 'review', 'ci'] as const;
 export type GitlabPluginMrChange = (typeof GITLAB_PLUGIN_MR_CHANGES)[number];
 
@@ -250,7 +218,6 @@ export function gitlabPluginMrChangeFromEvents(events: readonly string[] | undef
   return GITLAB_PLUGIN_MR_CHANGES.find((change) => [...GITLAB_PLUGIN_MR_EVENTS[change]].sort().join(',') === key) ?? null;
 }
 
-/** 表单里「通过 GitLab 插件」的范围：整个项目（events 为所选事件，空表示全部）或项目里的一个 MR / Issue。 */
 export interface GitlabPluginScope {
   plugin: string;
   host?: string;
@@ -274,7 +241,6 @@ export function gitlabPluginSource(scope: GitlabPluginScope): { plugin: string; 
   return { plugin: scope.plugin, ...(scope.events.length ? { events: [...scope.events] } : {}), filters };
 }
 
-/** 能按「通过 GitLab 插件」表单还原的插件来源；Agent 写的其他组合返回 null，按普通插件来源显示。 */
 export function gitlabPluginScopeFromSource(
   sources: ReadonlyArray<{ plugin: string; events?: readonly string[]; filters?: ReadonlyArray<{ field: string; operator: string; value: string }> }>,
 ): GitlabPluginScope | null {

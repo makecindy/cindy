@@ -36,7 +36,6 @@ import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
 import { assertTaskNotBusyForArchive } from '../../desktop/src/main/localDb/archiveBusyGuard.js';
 import type { createInputQueue } from './agent/input-queue.mjs';
-import type { createHostTaskRestore } from './agent/task-restore.js';
 import { hostBlobStore, hostMediaIngest, hostMediaJournal } from './media-store.js';
 import type { createHostMessageStore } from './message-store.js';
 import { createHostOfficialTelegramConnection } from './official-telegram-connection.js';
@@ -51,7 +50,6 @@ interface OfficialTelegramRuntimePorts extends Omit<Parameters<typeof createHost
   worktree?(): HostWorktreeLifecycle;
   touchUserSendInDb: HookSessionRunnerPorts['touchUserSendInDb'];
   emitSessionCreated: HookSessionRunnerPorts['emitSessionCreated'];
-  restoreArchivedSession: ReturnType<typeof createHostTaskRestore>['restoreArchivedSessionForSend'];
   isBusyForArchive(id: string): boolean;
   publish(event: Record<string, unknown>): void;
   readHiddenProjects(): readonly string[];
@@ -60,7 +58,6 @@ interface OfficialTelegramRuntimePorts extends Omit<Parameters<typeof createHost
 
 export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntimePorts) {
   const localLog = createLogger('host:official-hook-dispatch');
-  // The relay receives protocol outcomes. Channel text and credentials stay out of diagnostics.
   const log = { info() {}, warn() { localLog.warn('Official hook dispatch operation failed'); } };
   const assertCurrent = () => {
     if (!ports.isCurrent()) throwIpcError('NOT_FOUND', 'Account changed');
@@ -69,7 +66,6 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
   const i18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
   const cache = createIntegrationCache({ blobStore: hostBlobStore, ingestMedia: hostMediaIngest.ingestMedia });
   const delivery = createTaskImageDelivery({ ...hostMediaJournal, ingestMedia: hostMediaIngest.ingestMedia });
-  // Keep official files in the owner-scoped tree used by Host task deletion.
   const attachmentRoot = path.join(imAttachmentsRoot(), 'telegram-official', 'sessions');
   const writeTaskColumns = async (id: string, patch: Partial<typeof sessions.$inferInsert>) => {
     assertCurrent();
@@ -101,7 +97,6 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
       const workspaceSync = createProjectWorkspaceSync({
         getStore: currentStore,
         loadCatalog: () => readImProjectCatalog(ports.readHiddenProjects),
-        // This is a fresh Host settings file. No Desktop directory migration runs here.
         async registerDirectory() {},
         onSynced: result => connection.projectsChanged(result),
         log,
@@ -196,13 +191,20 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
                 throwIpcError('PRECONDITION_FAILED', 'Host profile ownership changed');
               }
             };
+            const prepOptions =
+              options?.signal || options?.onProgress
+                ? {
+                    ...(options.signal ? { signal: options.signal } : {}),
+                    ...(options.onProgress ? { onProgress: options.onProgress } : {}),
+                  }
+                : undefined;
             const prepared = await prepareHandoffWorktree({
               getForSession, listAll, resolveCommit: revParseCommit, resolveFreshSource: resolveFreshSourceBranch,
               detectCwd: worktree.detect, listBranches: worktree.listBranches, suggestName: worktree.suggestName,
-              createId: randomUUID,
+              createId: () => options?.sessionId ?? randomUUID(),
               createWorktree: (request, createOptions) =>
                 worktree.createWorktree(request, { ...createOptions, awaitFullCheckout: true, assertWriteAllowed }),
-            }, undefined, workingDir, options?.signal ? { signal: options.signal } : undefined);
+            }, undefined, workingDir, prepOptions);
             if (!prepared.ok) return { ok: false, message: prepared.message };
             return {
               ok: true, sessionId: prepared.sessionId, path: prepared.meta.path,
@@ -237,7 +239,6 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
             assertCurrent();
             await ports.input.stop(id, { keepQueue: false, pauseQueue: true });
           },
-          restoreArchivedSession: (id, options) => ports.restoreArchivedSession(id, { ...options, assertAdmitted: assertCurrent }),
           async archiveSessionRow(id) {
             assertCurrent();
             assertTaskNotBusyForArchive(id, ports.isBusyForArchive);

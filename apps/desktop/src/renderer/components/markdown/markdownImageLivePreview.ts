@@ -1,46 +1,3 @@
-/**
- * markdownImageLivePreview — render image references as inline images inside
- * the doc-mode CodeMirror editor (workdir-browse → FileBodyView).
- *
- * Implementation shape mirrors `markdownMermaidLivePreview`:
- *   - StateField scans the whole doc on docChange (NOT on selection/viewport
- *     changes — block widgets rebuilt on selection broke CM's height map,
- *     see the mermaid module's header for the full war story).
- *   - Each recognized image block becomes a single
- *     `Decoration.replace({block: true, widget: MarkdownImageWidget})`.
- *   - The browser loads images natively (no async render step); on error we
- *     swap the <img> for a compact "can't load" card that shows the raw src
- *     so the user can spot typos.
- *
- * Recognized forms — the block must contain NOTHING but images:
- *   1. Markdown image alone on its line:
- *        `![alt](path)`, `![alt](<path with spaces>)`, `![alt](path "title")`
- *   2. HTML <img> alone on its line (README-style, GitHub-flavored):
- *        `<img src="doc/images/x.webp" alt="..." width="720" />`
- *   3. Single-line <p>-wrapped form:
- *        `<p align="center"><img src="..." /></p>`
- *   4. Multi-line <p> block — opener, 1..n <img> lines, closer
- *   5. Obsidian wiki-link image embed, alone on its line:
- *        `![[image.png]]`, `![[subfolder/image.png]]`, `![[image.png|300]]`,
- *        `![[image.png|300x200]]`
- *   6. Image-only ````carousel / ~~~~carousel fenced blocks whose slides are
- *      separated by `<!-- slide -->`.
- *
- * Path resolution (local files go through the privileged `xdt-file://`
- * protocol — Chromium blocks plain file:// loads from the app origin):
- *   - data: / http(s):// / cindy-remote-media:// → pass through
- *   - xdt-image:// / cindy-media:// / xdt-file:// → pass through locally, or
- *     rewrite via `imageRemoteOriginFacet` in remote sessions
- *   - file://... / absolute / relative (against `imageBaseDirFacet`) →
- *     xdt-file:// locally, or `cindy-remote-media://` in remote sessions
- *     (SSH fails closed for paths outside the remote workdir).
- *
- * Security note: HTML <img> handling parses out ONLY the src/alt/title/
- * width/height attributes and builds the element via DOM APIs — the raw
- * markup never touches innerHTML, so no other attribute (onerror etc.) can
- * survive into the rendered widget.
- */
-
 import {
   Facet,
   RangeSetBuilder,
@@ -69,26 +26,14 @@ import {
   type RemoteMediaOrigin,
 } from '../../../shared/remoteMediaUrl';
 
-// ─── Facets ─────────────────────────────────────────────────────────────────
-//
-// Base directory used to resolve relative image srcs — the markdown file's
-// own parent directory (NOT the session cwd: `![](./img/a.png)` in
-// `docs/readme.md` must resolve under `docs/`). Empty string = host didn't
-// provide one; relative srcs then render the unresolvable card instead of
-// guessing.
 export const imageBaseDirFacet = Facet.define<string, string>({
   combine: (values) => values[0] ?? '',
 });
 
-// Remote session origin (device-link / SSH) for rewriting resolved local image
-// URLs to `cindy-remote-media://`. Null = local workspace.
 export const imageRemoteOriginFacet = Facet.define<RemoteMediaOrigin | null, RemoteMediaOrigin | null>({
   combine: (values) => values[0] ?? null,
 });
 
-// Same contract as `mermaidLocaleFacet`: widget reads i18n.t(...) at toDOM
-// time, so hosts feed the live locale through a Compartment and the
-// StateField rebuilds widgets when it flips.
 export const imageLocaleFacet = Facet.define<string, string>({
   combine: (values) => values[0] ?? 'default',
 });
@@ -103,12 +48,6 @@ function remoteOriginsEqual(a: RemoteMediaOrigin | null, b: RemoteMediaOrigin | 
   return false;
 }
 
-// ─── Detection ──────────────────────────────────────────────────────────────
-//
-// Markdown form: one image, alone on its line. Src is either an
-// angle-bracket form (`<may contain spaces>`) or a run without whitespace /
-// `)`. Optional quoted title after the src. ≤3 leading spaces per
-// CommonMark (4+ would be an indented code block and must stay raw).
 const MD_IMAGE_LINE_RE =
   /^ {0,3}!\[([^\]]*)\]\(\s*(<[^<>]*>|[^)\s]+)(?:\s+("[^"]*"|'[^']*'))?\s*\)\s*$/;
 
@@ -129,32 +68,22 @@ function buildFenceCloseRe(opener: string): RegExp {
   return new RegExp(`^ {0,3}${ch}{${opener.length},}\\s*$`);
 }
 
-// Exported for unit tests only — production callsites stay inside this file.
 export interface ImageSpec {
-  /** Raw src as authored (angle brackets stripped, still percent-encoded). */
   src: string;
   alt: string;
-  /** Quoted title with quotes stripped, or ''. */
   title: string;
-  /** Explicit width/height from HTML attrs (integer px), or null. */
   width: number | null;
   height: number | null;
 }
 
 export interface ImageTarget {
-  /** Start of the first line of the block. */
   from: number;
-  /** End of the last line of the block (exclusive of trailing newline). */
   to: number;
-  /** 'center' when the wrapping <p> declares align="center", else null. */
   align: 'center' | null;
-  /** True when the block comes from an image-only ````carousel fence. */
   carousel?: boolean;
-  /** 1..n images (n > 1 for multi-line <p> blocks or ````carousel blocks). */
   images: ImageSpec[];
 }
 
-/** Pull one attribute value out of an <img>/<p> attribute string. */
 function readAttr(attrText: string, name: string): string | null {
   const m = new RegExp(
     `(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`,
@@ -171,7 +100,6 @@ function readDimensionAttr(attrText: string, name: string): number | null {
   return m ? Number(m[1]) : null;
 }
 
-/** Parse an <img> attribute string into an ImageSpec; null when src is missing/empty. */
 function parseImgAttrs(attrText: string): ImageSpec | null {
   const src = readAttr(attrText, 'src');
   if (!src) return null;
@@ -258,7 +186,6 @@ export function findImageTargets(doc: CodeMirrorText): ImageTarget[] {
       continue;
     }
 
-    // Multi-line <p> block: opener line, 1..n <img>-only lines, closer line.
     const pOpen = HTML_P_OPEN_LINE_RE.exec(line.text);
     if (pOpen) {
       const images: ImageSpec[] = [];
@@ -345,8 +272,6 @@ function matchSingleLineImage(
   return null;
 }
 
-// ─── Src → loadable URL ─────────────────────────────────────────────────────
-
 function safeDecodePath(value: string): string {
   if (!value.includes('%')) return value;
   try {
@@ -371,11 +296,6 @@ function applyRemoteOriginToLocalMediaUrl(
     : null;
 }
 
-/**
- * Resolve a raw markdown src into a URL the renderer's <img> can load, or
- * null when it can't be resolved (empty, relative with no base dir, or
- * outside an SSH remote workdir). Exported for unit tests.
- */
 export function resolveImageSrcToUrl(
   src: string,
   baseDir: string,
@@ -412,11 +332,6 @@ export function resolveImageSrcToUrl(
   return applyRemoteOriginToLocalMediaUrl(toLocalFileUrl(absPath), remoteOrigin);
 }
 
-// ─── Lightbox event protocol ────────────────────────────────────────────────
-//
-// Vanilla-DOM widget dispatches on `window`; `MarkdownImageLightboxHost`
-// (mounted by FileBodyView) listens and renders the React ImageLightbox.
-// Same bridge pattern as MERMAID_LIGHTBOX_EVENT.
 export const MD_IMAGE_LIGHTBOX_EVENT = 'xdt-open-md-image-lightbox';
 
 export interface MdImageLightboxGalleryEntry {
@@ -430,12 +345,8 @@ export interface MdImageLightboxOpenDetail {
   galleryId?: string;
 }
 
-// ─── Widget ─────────────────────────────────────────────────────────────────
-
 interface ResolvedImageItem extends ImageSpec {
-  /** Resolved loadable URL, or null when unresolvable. */
   url: string | null;
-  /** Stable id within the document's gallery when url is resolvable. */
   galleryId: string | null;
 }
 
@@ -688,7 +599,6 @@ class MarkdownImageWidget extends WidgetType {
   }
 }
 
-// ─── StateField: scan whole doc on docChange / baseDir / origin / locale flip
 export const markdownImageDecorationField = StateField.define<DecorationSet>({
   create(state) {
     return buildDecorations(

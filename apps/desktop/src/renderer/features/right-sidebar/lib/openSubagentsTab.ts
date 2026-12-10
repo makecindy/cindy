@@ -1,5 +1,3 @@
-/** Programmatic entry for the per-task durable Subagent workspace. */
-
 import type { SubagentProvider } from '@cindy/maker-shared/subagent-workspace';
 
 import { requestRevealSessionTab } from '../globalTabs';
@@ -9,7 +7,6 @@ import { requestRightSidebarVisibility } from './sidebarCommands';
 
 export async function openSubagentsTab(
   sessionId: string,
-  /** focusRunId accepts a Cindy run id or any stable harness/tool-call alias. */
   opts?: {
     focusRunId?: string;
     focusProvider?: SubagentProvider;
@@ -58,10 +55,6 @@ export async function openSubagentsTab(
     selectedProvider: null,
   });
 
-  // Host ownership may change while hydrate/SQLite work is in flight. Ask
-  // main again before mutating this renderer's active tab or selection; if a
-  // detached host won, the same command is delivered there against the one
-  // canonical DB row.
   if (await rerouteIfOwnershipMoved()) return;
 
   let bucket = getBucket(sessionId);

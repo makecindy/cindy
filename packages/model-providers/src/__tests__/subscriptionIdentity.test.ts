@@ -38,7 +38,6 @@ describe('subscription presentation identity', () => {
     expect(duplicateSubscriptionProviders([group, source('openai')]).size).toBe(0);
     expect(sameRunLocationProvider(source('openai', { connected: false, subscriptionAccountKeys: undefined }), source('openai'))).toBe(true);
   });
-  // Review #10637: the same GPT account and model can have different controls per connection.
   it.each([
     { efforts: ['ultra'] },
     { reasoningEfforts: ['xhigh'] },
@@ -57,7 +56,6 @@ describe('subscription presentation identity', () => {
   });
 });
 
-// One rule for Settings, the desktop picker and the phone picker: an equal source is listed once.
 describe('listedSourceFolds', () => {
   const hidden = (folds: ReturnType<typeof listedSourceFolds>) => [
     ...[...folds.hiddenBase].map(id => `base:${id}`),
@@ -79,7 +77,6 @@ describe('listedSourceFolds', () => {
     const others = [{ deviceId: 'rog', providers: [source('openai')] }, { deviceId: 'mini', providers: [source('openai-2')] }];
     expect(hidden(listedSourceFolds({ base: [], others }))).toEqual(['mini:openai-2']);
   });
-  // Review #11044: entries not covered by this computer's source still fold with each other.
   it('folds two other computers offering more than this computer, keeping one of them', () => {
     const more = (id: string) => source(id, { models: { codex: [model, { ...model, id: 'extra', name: 'Extra' }] } });
     const others = [{ deviceId: 'rog', providers: [more('openai')] }, { deviceId: 'mini', providers: [more('openai')] }];
@@ -91,7 +88,6 @@ describe('listedSourceFolds', () => {
       .toEqual(['base:openai']);
     const current = listedSourceFolds({ base: [source('a'), source('b')], current: { deviceId: null, providerId: 'b' } });
     expect(hidden(current)).toEqual(['base:a']);
-    // Task attribution must not send the unhidden current connection back to its former representative.
     expect([...current.foldedInto]).toEqual([['\na', { deviceId: null, providerId: 'b' }]]);
   });
   it('honors the run location only where asked', () => {
@@ -99,10 +95,8 @@ describe('listedSourceFolds', () => {
     const others = [{ deviceId: 'rog', providers: [source('openai')] }];
     expect(hidden(listedSourceFolds({ base, others, honorRunLocation: true }))).toEqual(['base:openai']);
     expect(hidden(listedSourceFolds({ base, others }))).toEqual(['rog:openai']);
-    // The task still on this computer keeps its entry next to the chosen computer's.
     expect(hidden(listedSourceFolds({ base, others, honorRunLocation: true, current: { deviceId: null, providerId: 'openai' } }))).toEqual([]);
   });
-  // 2026-11-18 user decision: never move work to another computer on the app's own initiative.
   it('keeps this computer as the run location while its provider is momentarily unusable', () => {
     expect(effectiveRunLocation({}, [{ deviceId: 'rog' }])).toBe('local');
     expect(effectiveRunLocation({ runLocation: 'rog' }, [{ deviceId: 'rog' }])).toBe('rog');
@@ -114,13 +108,11 @@ describe('listedSourceFolds', () => {
     const picker = listedSourceFolds({ base, others, honorRunLocation: true });
     expect(hidden(picker)).toEqual(['mini:openai']);
     expect([...picker.askBeforeUse]).toEqual([['rog\nopenai', 'openai']]);
-    // Still listed while the task is on this computer's broken entry; once on the other copy, no more asking.
     const onLocal = listedSourceFolds({ base, others, honorRunLocation: true, current: { deviceId: null, providerId: 'openai' } });
     expect([...onLocal.askBeforeUse.keys()]).toEqual(['rog\nopenai']);
     expect(onLocal.hiddenBase.size).toBe(0);
     expect(listedSourceFolds({ base, others, honorRunLocation: true, current: { deviceId: 'rog', providerId: 'openai' } })
       .askBeforeUse.size).toBe(0);
-    // Settings keeps this computer's row; a usable local provider still folds without asking.
     expect(hidden(listedSourceFolds({ base, others }))).toEqual(['mini:openai', 'rog:openai']);
     expect(listedSourceFolds({ base: [source('openai')], others, honorRunLocation: true }).askBeforeUse.size).toBe(0);
   });
@@ -129,8 +121,6 @@ describe('listedSourceFolds', () => {
     expect(hidden(listedSourceFolds({ base: [source('openai')], others, baseExempt: id => id === 'openai' }))).toEqual([]);
   });
 
-  // 2026-12-02 用户反馈（PR #14390）：两台电脑登同一个 xAI 账号（即使自定义连接 id 不同，或远端尚未发送 subscriptionAccountKeys）
-  // 应识别为同一账号折叠到本机，不列成第二个远程来源；本机禁用/停用时露出远程，不同邮箱、好友分享与 API Key 保持独立。Tier: unit。
   it('folds same-account xAI OAuth connections across different ids and older peers while keeping local disabled/different accounts separate', () => {
     const xai = (id: string, extra: Partial<ProviderView> = {}) => ({
       id,
@@ -167,10 +157,146 @@ describe('listedSourceFolds', () => {
       others: [{ deviceId: 'mini', providers: [remoteOldPeer, remoteOtherEmail, xaiApiKey] }],
     }))).toEqual(['mini:xai-mini']);
 
-    // 本机禁用（suspended）时不再折叠远端，允许用户转用远端。
     expect(hidden(listedSourceFolds({
       base: [{ ...local, suspended: true }],
       others: [{ deviceId: 'mini', providers: [remoteOldPeer] }],
     }))).toEqual([]);
+  });
+
+  it('does not mark remote copies unavailable when the base computer only has unconfigured builtin slots', () => {
+    const builtinSlot = (id: string, extra: Partial<ProviderView> = {}) => ({
+      id,
+      name: id,
+      source: 'builtin',
+      connected: false,
+      agents: ['claude-code'],
+      auth: { method: 'oauth' },
+      models: { 'claude-code': [] },
+      ...extra,
+    } as ProviderView);
+    const remoteBuiltin = (id: string, accountKey: string, extra: Partial<ProviderView> = {}) => ({
+      id,
+      name: id,
+      source: 'builtin',
+      connected: true,
+      agents: ['claude-code'],
+      auth: { method: 'oauth' },
+      models: { 'claude-code': [model] },
+      subscriptionAccountKeys: [accountKey],
+      ...extra,
+    } as ProviderView);
+    const base = [
+      builtinSlot('anthropic', { subscriptionAccount: { source: 'unknown' } }),
+      builtinSlot('xai', { auth: { method: 'oauth', native: 'xai' }, subscriptionAccount: { source: 'oauth' } }),
+      builtinSlot('openai', { openAiAccount: { source: 'unknown', reconnectRequired: false } }),
+    ];
+    const others = [
+      {
+        deviceId: 'studio',
+        providers: [
+          remoteBuiltin('anthropic', 'acc-1'),
+          remoteBuiltin('xai', 'xai:a@example.com', { auth: { method: 'oauth', native: 'xai' } }),
+          remoteBuiltin('openai', 'oa-1'),
+        ],
+      },
+      { deviceId: 'mini', providers: [remoteBuiltin('anthropic', 'acc-1')] },
+      { deviceId: 'work', providers: [remoteBuiltin('anthropic', 'acc-2')] },
+    ];
+
+    const picker = listedSourceFolds({ base, others, honorRunLocation: true });
+    expect(picker.askBeforeUse.size).toBe(0);
+    expect(hidden(picker)).toEqual(['mini:anthropic']);
+
+    const onRemoteCurrent = listedSourceFolds({
+      base,
+      others,
+      honorRunLocation: true,
+      current: { deviceId: 'studio', providerId: 'anthropic' },
+    });
+    expect(onRemoteCurrent.askBeforeUse.size).toBe(0);
+    expect(hidden(onRemoteCurrent)).toEqual(['mini:anthropic']);
+  });
+
+  it.each([
+    ['retained presentation', { removed: false }],
+    ['subscription pool', { subscriptionPool: 'anthropic' as const }],
+    ['subscription read unavailable', { subscriptionReadUnavailable: true as const }],
+    ['subscription read unreachable', { subscriptionReadUnreachable: true as const }],
+    ['bound account keys', { subscriptionAccountKeys: ['acc-1'] }],
+    ['subscription identity', { subscriptionAccount: { source: 'oauth' as const, identity: 'user@example.com' } }],
+    ['subscription reconnect required', { subscriptionAccount: { source: 'oauth' as const, reconnectRequired: true } }],
+    ['openai reconnect required', { openAiAccount: { source: 'oauth' as const, reconnectRequired: true } }],
+    ['openai identity', { openAiAccount: { source: 'oauth' as const, identity: 'user@example.com' } }],
+    ['openai account key', { openAiAccount: { source: 'oauth' as const, accountKey: 'oa-1' } }],
+    ['discovery failure', { modelDiscoveryFailure: { kind: 'unauthorized' as const, at: '2026-01-01T00:00:00Z' } }],
+    ['custom name', { customName: true as const }],
+  ])('still asks before using a remote copy when a disconnected builtin was configured (%s)', (_label, marker) => {
+    const base: ProviderView[] = [{
+      id: 'anthropic',
+      name: 'Anthropic',
+      source: 'builtin',
+      connected: false,
+      agents: ['claude-code'],
+      auth: { method: 'oauth' },
+      routing: {},
+      models: { 'claude-code': [] },
+      ...marker,
+    }];
+    const others = [{
+      deviceId: 'studio',
+      providers: [{
+        id: 'anthropic',
+        name: 'Anthropic',
+        source: 'builtin',
+        connected: true,
+        agents: ['claude-code'],
+        auth: { method: 'oauth' },
+        routing: {},
+        models: { 'claude-code': [model] },
+        subscriptionAccountKeys: ['acc-1'],
+      } satisfies ProviderView],
+    }];
+    const picker = listedSourceFolds({ base, others, honorRunLocation: true });
+    expect([...picker.askBeforeUse]).toEqual([['studio\nanthropic', 'anthropic']]);
+  });
+
+  it('still asks before using a remote copy when the current task uses an unconfigured local slot or a disconnected user provider', () => {
+    const unconfiguredLocal: ProviderView = {
+      id: 'anthropic',
+      name: 'Anthropic',
+      source: 'builtin',
+      connected: false,
+      agents: ['claude-code'],
+      auth: { method: 'oauth' },
+      routing: {},
+      models: { 'claude-code': [] },
+    };
+    const remoteAnthropic: ProviderView = {
+      id: 'anthropic',
+      name: 'Anthropic',
+      source: 'builtin',
+      connected: true,
+      agents: ['claude-code'],
+      auth: { method: 'oauth' },
+      routing: {},
+      models: { 'claude-code': [model] },
+      subscriptionAccountKeys: ['acc-1'],
+    };
+    const currentLocal = listedSourceFolds({
+      base: [unconfiguredLocal],
+      others: [{ deviceId: 'studio', providers: [remoteAnthropic] }],
+      honorRunLocation: true,
+      current: { deviceId: null, providerId: 'anthropic' },
+    });
+    expect([...currentLocal.askBeforeUse]).toEqual([['studio\nanthropic', 'anthropic']]);
+
+    const disconnectedUser = { ...unconfiguredLocal, id: 'custom-a', source: 'user' as const };
+    const remoteUser = { ...remoteAnthropic, id: 'custom-a', source: 'user' as const, subscriptionAccountKeys: undefined };
+    const userPicker = listedSourceFolds({
+      base: [disconnectedUser],
+      others: [{ deviceId: 'studio', providers: [remoteUser] }],
+      honorRunLocation: true,
+    });
+    expect([...userPicker.askBeforeUse]).toEqual([['studio\ncustom-a', 'custom-a']]);
   });
 });

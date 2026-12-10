@@ -79,7 +79,6 @@ class DbSlimmingMaintenanceError extends Error {
   }
 }
 
-/** Conservative peak space: one working copy plus SQLite's VACUUM scratch copy. */
 export function dbSlimmingTemporaryBytesRequired(databaseBytes: number): number {
   return Math.max(0, Math.ceil(databaseBytes * 2 + TEMP_SPACE_MARGIN_BYTES));
 }
@@ -94,17 +93,11 @@ export function estimateDbFilesBytes(dbFilePath: string): number {
     try {
       total += fs.statSync(candidate).size;
     } catch {
-      // Missing WAL files are normal after a clean checkpoint.
     }
   }
   return total;
 }
 
-/**
- * Runs only while ensureReady owns the schema writer lease and before the normal
- * database connection or worker is opened. All destructive work happens on a
- * copy; the original remains the rollback source until the replacement passes.
- */
 export async function runDbSlimmingMaintenance(
   options: RunDbSlimmingMaintenanceOptions,
 ): Promise<RunDbSlimmingMaintenanceOutcome> {
@@ -117,10 +110,6 @@ export async function runDbSlimmingMaintenance(
   reportProgress(options, 'preparing', 2, request.phase === 'scheduled');
 
   try {
-    // A failed rollback-marker write leaves the previous replacement-installed
-    // marker on disk, while the restored replacement is parked back at work.
-    // Advance that durable state before treating the active database as the
-    // committed replacement on a later startup.
     if (request.phase === 'replacement-installed' && fs.existsSync(paths.work)) {
       request = {
         ...request,
@@ -294,9 +283,6 @@ export async function runDbSlimmingMaintenance(
 
     request = { ...request, phase: 'replacement-installed' };
     writeDbSlimmingRequest(options.userDataDir, request);
-    // The verified VACUUM INTO output is renamed within the same directory.
-    // Re-reading the same multi-gigabyte file after each rename adds no useful
-    // corruption coverage and makes cleanup scale with several full DB scans.
     registerInstalledBackup(options, request, paths, true);
 
     const result = completedResult(request, paths, options.dbFilePath, now());
@@ -315,10 +301,6 @@ export async function runDbSlimmingMaintenance(
       committed = true;
       finalizeCommittedCleanup(options.userDataDir, paths, request.activeTaskIds);
     } catch (error) {
-      // The replacement and the completed result are already durable. Keep the
-      // on-disk committed marker so the next startup can retry artifact cleanup
-      // instead of reporting a false failure or rolling back a database that
-      // already passed both integrity checks.
       options.log.warn('database slimming committed cleanup will be retried', {
         requestId: request.id,
         error: error instanceof Error ? error.message : String(error),
@@ -572,9 +554,6 @@ function compactWorkingCopy(
   removeDatabaseFamily(vacuumPath);
   let db: Database.Database | null = createBetterSqliteDatabase(workPath, { fileMustExist: true });
   try {
-    // This copy is disposable and the untouched source remains the rollback
-    // authority. Avoid writing a second copy of changed pages to a rollback
-    // journal; a crash simply discards this work file on the next startup.
     db.pragma('journal_mode = OFF');
     db.pragma('synchronous = OFF');
     db.pragma('foreign_keys = ON');
@@ -652,10 +631,6 @@ function compactWorkingCopy(
     ].filter((column) => sessionColumns.has(column));
     reportProgress(options, 'cleaning', 44, true);
     const cleanup = activeDb.transaction(() => {
-      // message_id/session_id are UNINDEXED FTS columns. Letting the trigger run
-      // once per message turns a large cleanup into N full FTS scans. Drop only
-      // this trigger inside the transaction, scan FTS once by session, clear
-      // its stable rowid map in bulk, then restore the exact schema SQL.
       if (messagesFtsDeleteTriggerSql) {
         activeDb.exec('DROP TRIGGER messages_fts_delete');
       }
@@ -701,7 +676,6 @@ function compactWorkingCopy(
               )`,
         );
       }
-      // Only archived desktop and plugin tasks survive slimming with message-derived IM provenance.
       if (sessionColumns.has('im_channel')) {
         activeDb.exec(
           `UPDATE sessions
@@ -722,12 +696,6 @@ function compactWorkingCopy(
             WHERE id IN (SELECT id FROM temp.db_slimming_targets)`,
         );
       }
-      // Archived tasks stay visible after their history is purged, so they need the same
-      // cleared_at boundary as active tasks. Without it the renderer cannot tell
-      // "history cleared by maintenance" from "history failed to load" and shows a blank
-      // pane instead of the cleared placeholder (#3709). This runs before the
-      // includeActiveTasks block so archived tasks are stamped even when active tasks are
-      // excluded, and it only touches the archived targets in the current scan window.
       if (sessionColumns.has('cleared_at')) {
         activeDb
           .prepare(
@@ -780,8 +748,6 @@ function compactWorkingCopy(
             )
             .run(...activeResetBoundaryParameters);
         }
-        // Cleared ordinary tasks must not remain as empty entries in local or
-        // remote lists. Bot-owned timelines keep their separate lifecycle.
         activeDb.exec(
           `UPDATE sessions SET status = 'deleted'
             WHERE id IN (
@@ -799,8 +765,6 @@ function compactWorkingCopy(
           );
         }
         if (tableExists(activeDb, 'shared_task_events')) {
-          // Persist closure in the same transaction; relay recovery consumes
-          // this existing journal after the compacted database is installed.
           const sharedTasks = activeDb
             .prepare(
               `SELECT DISTINCT e.session_id AS sessionId
@@ -817,8 +781,6 @@ function compactWorkingCopy(
           );
           for (const { sessionId } of sharedTasks) {
             closeSharedTask.run(Math.floor(request.scannedAt), sessionId);
-            // An interrupted preparation may already occupy the unique fence.
-            // Commit it together with deletion so relay recovery can retry it.
             commitPreparedClose.run(sessionId);
           }
         }
@@ -829,9 +791,6 @@ function compactWorkingCopy(
 
     db.exec('DROP TABLE temp.db_slimming_targets');
     reportProgress(options, 'compacting', 58, true);
-    // VACUUM INTO writes the compact database once. In-place VACUUM first
-    // builds a temporary database and then copies it back over the working
-    // file, doubling the final write volume for large profiles.
     db.prepare('VACUUM INTO ?').run(vacuumPath);
     restrictDbFilePermissions(vacuumPath);
     db.close();
@@ -1026,7 +985,6 @@ function verifyDatabaseFile(filePath: string): boolean {
     try {
       db?.close();
     } catch {
-      // Best effort probe close.
     }
   }
 }
@@ -1185,8 +1143,6 @@ function directoriesShareVolume(left: string, right: string): boolean {
   try {
     return fs.statSync(left).dev === fs.statSync(right).dev;
   } catch {
-    // On platforms/filesystems where device ids are unavailable, a matching
-    // volume root is the safest conservative fallback for the common case.
     const leftRoot = path.parse(path.resolve(left)).root;
     const rightRoot = path.parse(path.resolve(right)).root;
     return pathsEqual(leftRoot, rightRoot);

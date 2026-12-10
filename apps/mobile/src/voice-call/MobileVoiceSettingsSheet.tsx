@@ -257,13 +257,11 @@ function MobileVoiceSettingsSheetContent({
       !globalRealtimeModel && activeSpeechModel && activeSpeechProtocol
       ? 'speech'
       : preferredGlobalMode;
-  // Saving a voice clears any legacy mode, so edit against the inherited mode.
   const effectiveV2Mode = models.length === 0 ? 'speech' : companionOverride?.mode ?? globalMode;
   const speechCatalogKey = globalSpeechSelection && activeSpeechProtocol
     ? JSON.stringify([deviceId, remoteSpeechSelectionKey(globalSpeechSelection), activeSpeechProtocol])
     : null;
 
-  // Load voices only for the active device and speech protocol.
   useEffect(() => {
     if (!visible || !online || effectiveV2Mode !== 'speech' || !globalSpeechSelection || !speechCatalogKey) {
       setSpeechVoices(undefined);
@@ -405,7 +403,6 @@ function MobileVoiceSettingsSheetContent({
   const selectedKey = selection ? remoteVoiceSelectionKey(selection) : null;
   const controlsDisabled = loading || saving || !online;
 
-  // V2 simplified companion override helpers.
   const v2VoiceOptions = useMemo<RemoteVoiceCallVoiceOption[]>(() => {
     if (effectiveV2Mode === 'speech') {
       if (speechVoices?.key === speechCatalogKey) return speechVoices.voices;

@@ -1,10 +1,3 @@
-/**
- * Host-owned, repository-scoped New Maker source branch IPC.
- *
- * Local Cindy renderers and allowlisted device-link controllers use the same
- * GET/APPLY handlers. APPLY updates the host cache before broadcasting the
- * accepted snapshot to local renderers and subscribed controllers.
- */
 import path from 'node:path';
 
 import type { NewMakerWorktreeBranchPreferenceSnapshot } from '../maker-host/newMakerWorktreeBranchPreferenceCache.js';
@@ -18,7 +11,6 @@ const MAX_SOURCE_BRANCH_LENGTH = 1024;
 export interface NewMakerWorktreeBranchPreferenceHandlerDeps {
   isDeviceLinkInvoke(): boolean;
   assertTrustedCaller(event: unknown): void;
-  /** The Node Host keeps this file with asynchronous I/O; the desktop answers synchronously. */
   getPreference(baseRepo: string): NewMakerWorktreeBranchPreferenceSnapshot | null | Promise<NewMakerWorktreeBranchPreferenceSnapshot | null>;
   applyPreference(input: {
     baseRepo: string;

@@ -1,7 +1,3 @@
-/**
- * 本机窗口的组命令入口；同账号远程管理由专用命令转交组所在电脑。业务体在 ipcCore.ts，
- * 这里只接 Electron 的 ipcMain、设备互联与桌面运行期单例。
- */
 import { ipcMain } from 'electron';
 import { supportsSubscriptionFastPolicy } from '@cindy/model-providers';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
@@ -37,7 +33,7 @@ import { recoverProviderGroupViewShares } from './remoteClient.js';
 import { captureProviderManagementScope } from './managementScope.js';
 import { groupFastPolicyPending, syncGroupFastPolicy } from './fastPolicyRuntime.js';
 import { notifyProviderShareCatalogChanged } from '../device-link/dispatch.desktop.js';
-import { openAiGroupAccountResult, setOpenAiGroupAccountChangedListener, testOpenAiGroupApiAccount } from './localOpenAiAccounts.js';
+import { localOpenAiKeyChecks, openAiGroupAccountResult, setOpenAiGroupAccountChangedListener, testOpenAiGroupApiAccount } from './localOpenAiAccounts.js';
 import { mergeOpenAiPoolConnections, migrateLegacyOpenAiPool } from '../subscription-accounts/openAiPoolMerge.js';
 import { executeProviderGroupCommand, markMembersUnreachableHere, parseProviderGroupCommand, type ProviderGroupCommandDeps } from './ipcCore.js';
 
@@ -51,10 +47,6 @@ export {
 
 const log = createLogger('provider-group');
 
-/**
- * 转分享(provider-sharing.md §4.3)由 bootstrap 接上(reshareRuntime.ts)：组里的电脑变了就重新报分享的人，
- * 设置页显示分享来的电脑对每个人的同意情况。
- */
 export interface ProviderGroupIpcReshare {
   summary(providerId: string, agentDeviceId: string): ProviderGroupReshareSummary | null;
   refreshIfStale(): void;
@@ -88,7 +80,6 @@ export function createProviderGroupCommandDeps(
     rebalanceDecision: recordProviderGroupRebalanceDecision,
     rebalancePreference: setProviderGroupRebalancePreference,
     changed: (providerId) => {
-      // 组里的电脑变了：重新报转分享(加进来的分享来的电脑要请其拥有者同意，移出的不再列着)。
       reshare?.kick('group');
       options.onGroupChanged?.(providerId);
       if (supportsSubscriptionFastPolicy(getActiveCatalog().providers.find(provider => provider.id === providerId))) {
@@ -99,8 +90,6 @@ export function createProviderGroupCommandDeps(
         if (supportsSubscriptionFastPolicy(getActiveCatalog().providers.find(provider => provider.id === providerId))) {
           broadcast(MAKER_PUSH.PROVIDER_CHANGED, {});
         }
-        // A group edit changes the provider list summary. Older controllers use
-        // the generic refresh signal; controls that know the group signal get it once.
         tapWindowBroadcast(PROVIDER_GROUP_IPC.CHANGED, { refreshProviders: true });
       } catch (error) {
         log.warn('provider group broadcast failed', { error: String(error) });
@@ -121,6 +110,9 @@ export function registerProviderGroupIpc(options: { reshare?: ProviderGroupIpcRe
     if (getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'Provider groups are local only');
     assertTrustedAppRendererEvent(event);
     const command = parseProviderGroupCommand(raw);
+    if (command.action === 'list' && command.includeKeyChecks) {
+      return { groups: deps.listGroups(), keyChecks: localOpenAiKeyChecks() };
+    }
     if (command.action === 'remote-manage') {
       const assertOwner = captureProviderManagementScope(deps.ownerKey);
       const recoverShares = captureProviderShareGroupRecovery();
@@ -129,7 +121,6 @@ export function registerProviderGroupIpc(options: { reshare?: ProviderGroupIpcRe
       if (command.request.action !== 'manage-group' || command.request.command.action === 'candidates') return result;
       const remoteView = parseProviderGroupRemoteView(result, command.request.command.providerId);
       recoverProviderGroupViewShares(remoteView, recoverShares);
-      // 管理读取与保存后的组视图也按查看端直连能力投影，不能把组所在电脑看到的可用误当成本机可达。
       const view = await markMembersUnreachableHere(
         remoteView,
         deps.directory,

@@ -1,6 +1,3 @@
-  // Ordered semantic adapters. File-backed content wins over its text/URL preview.
-  // Unknown exportable types use their original bytes; new formats normally need
-  // no special handler. Add an adapter only when its representation needs decoding.
   private func parseProvider(_ provider: NSItemProvider) async -> SharePayload? {
     var isSafariPreprocessingEnvelope = false
     if provider.hasItemConformingToTypeIdentifier(UTType.propertyList.identifier),
@@ -15,8 +12,6 @@
     }
     if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
       if let file = await loadSharePayload(provider, identifier: UTType.fileURL.identifier) { return file }
-      // Some source apps vend a sandbox-inaccessible URL from loadItem(public.file-url)
-      // while still providing a readable temporary copy via loadFileRepresentation.
       let copied: SharePayload? = await withCheckedContinuation { continuation in
         provider.loadFileRepresentation(forTypeIdentifier: UTType.fileURL.identifier) { url, error in
           if let error {
@@ -31,9 +26,6 @@
     for (format, kind) in formats where provider.hasItemConformingToTypeIdentifier(format.identifier) {
       if let file = await loadShareFile(provider, format: format, kind: kind) { return file }
     }
-    // Concrete exports (including ordinary property lists) win over previews.
-    // Exclude Safari preprocessing envelopes (even if URL was empty) and rich-text
-    // previews when the provider also carries a web URL or plain-text representation.
     let hasURLOrPlainText = provider.hasItemConformingToTypeIdentifier(UTType.url.identifier)
       || provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier)
     if let file = await loadShareFile(
@@ -45,10 +37,7 @@
       excludeRichTextPreviews: hasURLOrPlainText,
       excludePropertyLists: isSafariPreprocessingEnvelope
     ) { return file }
-    // Concrete image files are primary exports; only abstract public.image
-    // remains behind a source URL, where it commonly represents a thumbnail.
     if let image = await loadShareFile(provider, format: .image, kind: .image, includeAbstract: false) { return image }
-    // Web links may also advertise a thumbnail; retain the actionable URL.
     if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
       let value = await loadShareItem(provider, identifier: UTType.url.identifier)
       let text = (value as? String) ?? (value as? Data).flatMap { String(data: $0, encoding: .utf8) }
@@ -62,8 +51,6 @@
     }
     if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier),
        let image = await loadShareFile(provider, format: .image, kind: .image) { return image }
-    // A generic file-backed public.data export (e.g. unknown binary alongside a
-    // plain-text preview) wins over the preview, without turning text-only blobs into files.
     if provider.registeredTypeIdentifiers.contains(UTType.data.identifier) {
       let file: SharePayload? = await withCheckedContinuation { continuation in
         provider.loadFileRepresentation(forTypeIdentifier: UTType.data.identifier) { url, error in
@@ -82,8 +69,6 @@
           if let error {
             NSLog("[CindyShare] loadItem(public.plain-text) failed (%ld)", (error as NSError).code)
           }
-          // Some apps share real .txt files as a file URL under public.plain-text;
-          // keep them as file attachments instead of stuffing megabytes into composer text.
           if let url = value as? URL, url.isFileURL,
              let file = self.copyAndProcessFile(url: url, type: .file) {
             continuation.resume(returning: .file(file))
@@ -110,7 +95,6 @@
       let encoding: String.Encoding
       switch type {
       case .utf16PlainText:
-        // Without a BOM, this representation uses the native iOS byte order.
         let hasBOM = data.starts(with: [0xff, 0xfe]) || data.starts(with: [0xfe, 0xff])
         encoding = hasBOM ? .utf16 : .utf16LittleEndian
       case .utf16ExternalPlainText:
@@ -122,15 +106,11 @@
         return SharePayload(type: .text, value: text, mimeType: "text/plain", metadata: nil)
       }
     }
-    // PDF, Office, archives, vCard, calendar, HTML/RTF, models and custom exports.
     if let file = await loadShareFile(provider, format: .data, kind: .file, excludePropertyLists: isSafariPreprocessingEnvelope) { return file }
     NSLog("[CindyShare] unhandled provider types=%@", provider.registeredTypeIdentifiers.joined(separator: ","))
     return nil
   }
 
-  /// Providers that expose no standard exportable representation (e.g. private link-preview
-  /// metadata attached alongside a real URL/image) should be ignored rather than aborting
-  /// the entire share. Any failure on an exportable provider still rolls back all items.
   nonisolated private func isAuxiliaryUnsupportedProvider(_ provider: NSItemProvider) -> Bool {
     let exportable: [UTType] = [.data, .url, .text, .directory, .propertyList]
     return !provider.registeredTypeIdentifiers.contains { identifier in
@@ -156,8 +136,6 @@
   }
 
   private func loadShareFile(_ provider: NSItemProvider, format: UTType, kind: ShareType, excludePlainText: Bool = false, excludeImages: Bool = false, includeAbstract: Bool = true, excludeRichTextPreviews: Bool = false, excludePropertyLists: Bool = false) async -> SharePayload? {
-    // These exact representations are text previews. Concrete subtypes such as
-    // Markdown and source code also conform to plainText, but remain files.
     let textPreviews = [UTType.plainText, .utf8PlainText, .utf16PlainText, .utf16ExternalPlainText]
       .map(\.identifier)
     let richTextPreviews = [UTType.rtf.identifier, UTType.html.identifier, UTType.flatRTFD.identifier, "public.xhtml"]
@@ -171,10 +149,7 @@
         && (!excludeImages || ($0 != UTType.data.identifier && type?.conforms(to: .image) != true))
     }
     for identifier in identifiers {
-      // Copy inside the callback: provider-owned URLs expire when it returns.
       var file: SharePayload?
-      // UIKit can serialize the abstract public.image representation as an
-      // NSKeyedArchive, not image bytes. Decode its UIImage via loadItem below.
       if identifier != UTType.image.identifier {
         file = await withCheckedContinuation { continuation in
           provider.loadFileRepresentation(forTypeIdentifier: identifier) { url, _ in
@@ -198,9 +173,6 @@
 
   private func loadSharePayload(_ provider: NSItemProvider, identifier: String, kind: ShareType? = nil) async -> SharePayload? {
     func receive(_ value: NSSecureCoding?) -> SharePayload? {
-      // URL lifetime belongs to this callback, including loadItem fallbacks.
-      // Only an explicitly advertised file-URL representation grants a string/data
-      // value URL semantics; ordinary file/image bytes are never paths.
       let encodedURL: URL? = identifier == UTType.fileURL.identifier
         ? ((value as? String).flatMap(self.parseEncodedFileURL)
           ?? (value as? Data).flatMap { String(data: $0, encoding: .utf8) }.flatMap(self.parseEncodedFileURL))
@@ -214,7 +186,6 @@
       let isRenderedImage = value is UIImage
       var type = isRenderedImage ? UTType.png : UTType(identifier)
       if !isRenderedImage, identifier == UTType.image.identifier {
-        // UIKit can vend a keyed archive for public.image. Only save actual image bytes.
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               let identifier = CGImageSourceGetType(source),
               let imageType = UTType(identifier as String), imageType.conforms(to: .image) else { return nil }
@@ -233,7 +204,6 @@
       }
     }
     if let payload { return payload }
-    // The generic file pass can see media too. Keep these exports file-backed.
     guard let kind, let type = UTType(identifier), !type.conforms(to: .audiovisualContent),
           !type.conforms(to: .directory), !type.conforms(to: .url),
           let data = await loadShareData(provider, identifier: identifier) else { return nil }
@@ -251,8 +221,6 @@
     if type?.conforms(to: .image) == true { return .image }
     if type?.conforms(to: .movie) == true { return .video }
     if type?.conforms(to: .audio) == true { return .audio }
-    // Inspect only the original's image header, without decoding its pixels.
-    // Other representations on the provider may be unrelated thumbnails.
     if url.pathExtension.isEmpty,
        let source = CGImageSourceCreateWithURL(resolved as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
        let identifier = CGImageSourceGetType(source),
@@ -280,8 +248,6 @@
     return true
   }
 
-  // Stream copy keeps peak extension memory flat (~64 KB) instead of loading
-  // large shared files into RAM with Data(contentsOf:).
   private static func streamCopyFile(from source: URL, to destination: URL) throws {
     guard let input = InputStream(url: source),
           let output = OutputStream(url: destination, append: false) else {

@@ -7,12 +7,6 @@ import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 
-/**
- * Non-sensitive shortcuts catalog shared between Expo JS (`ShortcutsRuntimeBridge`)
- * and Android system surfaces (App Shortcuts, ShortcutConfigureActivity, Quick Settings Tiles).
- *
- * Mirrors `CindyShortcutsCatalog.swift` field-for-field so JS writes one identical JSON schema.
- */
 data class ShortcutComputer(
   val id: String,
   val name: String,
@@ -111,7 +105,6 @@ object CindyShortcutsCatalog {
     try {
       catalogFile(context).delete()
     } catch (_: Exception) {
-      // Ignore deletion errors.
     }
   }
 
@@ -242,11 +235,6 @@ object CindyShortcutsCatalog {
     return if (normalized in ALLOWED_DESTINATIONS) normalized else "pending-tasks"
   }
 
-  /**
-   * Builds a validated `<scheme>://shortcut/<path>?...` URI string that matches
-   * `parseShortcutDeepLink` in `apps/mobile/src/shortcuts/shortcutIntent.ts`.
-   * Uses pure string encoding so it is unit-testable on the host JVM without Robolectric.
-   */
   fun buildDeepLinkString(
     scheme: String,
     action: String,

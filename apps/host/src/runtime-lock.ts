@@ -49,24 +49,16 @@ function matchesLeaseRevision(stat: fs.BigIntStats, expected: fs.BigIntStats): b
     && stat.mtimeNs === expected.mtimeNs && stat.ctimeNs === expected.ctimeNs;
 }
 
-/** Media reconciliation trusts a lock-only database only while its observed revision is unchanged. */
 export function knownHostLeaseFileState(file: string, stat: fs.BigIntStats): 'held' | 'released' | undefined {
   const known = knownLeaseFiles.get(file);
   return known && matchesLeaseRevision(stat, known.stat) ? known.state : undefined;
 }
 
-/**
- * One runtime writer per profile. SQLite's OS-level exclusive lock releases on
- * process death, so a crash cannot leave the profile permanently owned — and a
- * second host, whatever port it picks, cannot start a competing runtime.
- */
 export function acquireHostRuntimeLease(userDataDir: string, ownerId: string): HostRuntimeLeaseResult {
   const lockPath = path.join(userDataDir, `${RUNTIME_LEASE_PREFIX}${ownerId}${RUNTIME_LEASE_SUFFIX}`);
   return acquireLease(lockPath);
 }
 
-/** The endpoint and account vault belong to the whole Host, even before login.
- * Acquire this before listening so a second process cannot replace discovery. */
 export function acquireHostServiceLease(userDataDir: string): HostRuntimeLeaseResult {
   return acquireLease(path.join(userDataDir, SERVICE_LEASE_NAME));
 }
@@ -104,7 +96,6 @@ function acquireLease(lockPath: string): HostRuntimeLeaseResult {
       }
     }
   } catch {
-    // The lease remains usable. Without its file identity, readers give no verdict.
   }
   return {
     held: true,

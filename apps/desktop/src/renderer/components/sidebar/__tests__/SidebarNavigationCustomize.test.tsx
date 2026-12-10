@@ -42,8 +42,6 @@ vi.mock('@/cindy-brain/mainViewVisibilityStore', () => ({
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn() } }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: 'owner-1' }) }));
 vi.mock('@/hooks/useReducedMotion', () => ({ useReducedMotion: () => false }));
-// SortableJS needs real pointer geometry; jsdom cannot drive it. Capture the list
-// props so tests can assert the drag contract and replay a finished drag.
 const sortableMock = vi.hoisted(() => ({
   props: null as null | { onReorder: (ids: string[]) => void; filter?: string },
 }));
@@ -100,7 +98,6 @@ function order(): string[] {
 describe('sidebar navigation customization', () => {
   it('applies a finished drag and saves only explicit overrides', () => {
     render(<SidebarNavigationCustomize onDone={() => {}} />);
-    // Rows drag from anywhere except the checkbox, which stays a plain toggle.
     expect(sortableMock.props?.filter).toBe("input[type='checkbox']");
     act(() => sortableMock.props!.onReorder(['plugins', 'search', 'automations']));
     expect(order()).toEqual([
@@ -150,14 +147,11 @@ describe('sidebar navigation customization', () => {
       visible: ['automations', 'plugins'],
     })).toBe(false);
     expect(getSidebarNavigationPrefs(OWNER).visible).not.toContain('search');
-    // A changing placement policy must project the same unsaved override.
     const next = getSidebarNavigationPrefs(OWNER, ['app:organization']);
     expect(next.visible).not.toContain('search');
     expect(next.appsAtTop).toEqual(['app:organization']);
   });
 
-  // Unit, engineering-conventions §§8.4–8.5: an arriving default changes the
-  // derived preferences, but cannot send another synchronous owner-storage read.
   it('reprojects new defaults from one storage read and reuses the same snapshot', () => {
     navigationTesting.resetPrefsCache();
     const reads = vi.spyOn(Storage.prototype, 'getItem');
@@ -254,7 +248,6 @@ describe('sidebar navigation customization', () => {
       { key: 'ArrowUp' },
     );
     fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
-    // Unchecking only moves the plugin into More; its own sidebar switch is untouched.
     expect(visibilityMock.write).not.toHaveBeenCalled();
     expect(getSidebarNavigationPrefs(OWNER).appsAtTop).toEqual([]);
     expect(getSidebarNavigationPrefs(OWNER).order).toEqual([
@@ -327,7 +320,6 @@ describe('sidebar navigation customization', () => {
       visible: ['automations', 'plugins', 'search'],
       appsAtTop: [],
     });
-    // No overrides remain, so later product defaults keep applying.
     expect(JSON.parse(localStorage.getItem(PREFS_KEY)!)).toEqual({});
   });
 
@@ -367,7 +359,6 @@ describe('sidebar navigation customization', () => {
       rowOf('sidebar.navigation.items.automations').querySelector('.lucide-timer'),
     ).not.toBeNull();
     expect(rowOf('sidebar.navigation.items.plugins').querySelector('.lucide-plug')).not.toBeNull();
-    // Teammates are a sidebar section of their own now, not a customizable entry.
     expect(screen.queryByRole('checkbox', { name: 'sidebar.navigation.items.bots' })).toBeNull();
     expect(rowOf('sidebar.navigation.items.search').querySelector('.lucide-search')).not.toBeNull();
     expect(rowOf('站点').querySelector('.lucide-globe')).not.toBeNull();
@@ -383,10 +374,8 @@ describe('sidebar navigation customization', () => {
       appsAtTop: [],
     });
     expect(localStorage.getItem('sidebar-navigation:v2.owner.owner-2')).toBeNull();
-    // A fresh window reads each account's layout back from its own key.
     navigationTesting.resetPrefsCache();
     expect(getSidebarNavigationPrefs(OWNER).visible).toEqual(['search']);
-    // Without an account the defaults apply and nothing is written.
     setSidebarNavigationPrefs(null, { order: [...defaults().order], visible: [] });
     expect(getSidebarNavigationPrefs(null).visible).toEqual([...defaults().visible]);
   });
@@ -456,7 +445,6 @@ describe('sidebar navigation customization', () => {
   it('records nothing until the installed roster is known', () => {
     reconcileSidebarAppArrivals(OWNER, [], false);
     expect(localStorage.getItem('sidebar-navigation:apps:v1')).toBeNull();
-    // The real roster arriving afterwards is the first run: existing plugins stay at the top.
     reconcileSidebarAppArrivals(OWNER, ['xd-sites'], true);
     expect(getSidebarKnownApps(OWNER)).toEqual(['xd-sites']);
     expect(getSidebarNavigationPrefs(OWNER).appsAtTop).toEqual(['app:xd-sites']);
@@ -466,7 +454,6 @@ describe('sidebar navigation customization', () => {
     reconcileSidebarAppArrivals(OWNER, [], true);
     expect(getSidebarKnownApps(OWNER)).toEqual([]);
     reconcileSidebarAppArrivals(OWNER, ['xd-sites'], true);
-    // No placement is written: plugins default to More.
     expect(getSidebarNavigationPrefs(OWNER).appsAtTop).toEqual([]);
     expect(getSidebarKnownApps(OWNER)).toEqual(['xd-sites']);
   });
@@ -484,7 +471,6 @@ describe('sidebar navigation customization', () => {
     reconcileSidebarAppArrivals(OWNER, ['xd-sites'], true);
     expect(localStorage.getItem('sidebar-navigation:apps:v1')).toBeNull();
     setItem.mockRestore();
-    // Once storage accepts the placement, the same first run is recorded.
     reconcileSidebarAppArrivals(OWNER, ['xd-sites'], true);
     expect(getSidebarKnownApps(OWNER)).toEqual(['xd-sites']);
     expect(JSON.parse(localStorage.getItem(PREFS_KEY)!).visibility).toEqual({
@@ -493,8 +479,6 @@ describe('sidebar navigation customization', () => {
   });
 });
 
-// Unit, configuration-and-overrides §2: unlike static-roster tests, these cases
-// change the Host defaults after opening the production customization panel.
 it.each(['joined', 'promoted', 'joined after reset', 'promoted after reset'] as const)(
   'follows a default plugin %s without freezing its placement', change => {
     const org = { ...SITES, instanceId: '_ns__acme__helper', title: 'Organization' };
@@ -519,9 +503,6 @@ it.each(['joined', 'promoted', 'joined after reset', 'promoted after reset'] as 
   },
 );
 
-// Production Customize + owner storage, configuration-and-overrides §2. Existing tests
-// assume all plugins default to More. Minimal failure: one org default and its root sibling.
-// Unit/jsdom, no external resources; measured timing in delivery report.
 it('follows organization defaults, stores both override directions, and resets hidden overrides', () => {
   const org = { ...SITES, instanceId: '_ns__acme__helper', title: 'Organization', defaultAtTop: true };
   const root = { ...SITES, instanceId: '_root__helper', title: 'Public' };
@@ -556,17 +537,11 @@ it('follows organization defaults, stores both override directions, and resets h
   expect(JSON.parse(localStorage.getItem(PREFS_KEY)!).visibility).toEqual({ 'app:_ns__acme__helper': false });
 });
 
-// PR #16328 review regression (unit/jsdom, configuration-and-overrides §2):
-// Production SidebarNavigationCustomize + sidebarNavigationPrefs; existing tests keep
-// sidebarVisible fixed until Done. Minimal failure: a plugin toggled in Customize leaves
-// sidebarVisible (while remaining routeCapable), or an untouched hidden default plugin sits
-// only in routeCapable during an edit or Reset.
 it('preserves pending plugin toggles that leave sidebarVisible and avoids writing false for untouched hidden defaults', () => {
   const plain = { ...SITES, instanceId: '_root__helper', title: 'Public' };
   const org = { ...SITES, instanceId: '_ns__acme__helper', title: 'Organization', defaultAtTop: true };
   const hiddenOrg = { ...SITES, instanceId: '_ns__acme__hidden', title: 'HiddenOrg', defaultAtTop: true };
 
-  // 1) Non-default plugin with a saved true override: uncheck, hide in sidebar, then Done -> clears true override.
   setSidebarNavigationPrefs(OWNER, {
     order: [...defaults().order],
     visible: [...defaults().visible],
@@ -582,7 +557,6 @@ it('preserves pending plugin toggles that leave sidebarVisible and avoids writin
   expect(JSON.parse(localStorage.getItem(PREFS_KEY)!)).toEqual({});
   view.unmount();
 
-  // 2) Organization defaultAtTop plugin: uncheck, hide in sidebar (still routeCapable), then Done -> persists false override.
   mainViewsMock.routeCapable = [org, hiddenOrg];
   mainViewsMock.sidebarVisible = [org];
   view = render(<SidebarNavigationCustomize onDone={() => {}} />);
@@ -595,7 +569,6 @@ it('preserves pending plugin toggles that leave sidebarVisible and avoids writin
   });
   view.unmount();
 
-  // 3) Untouched hidden org default (only in routeCapable): toggling another entry or Reset never writes false for it.
   mainViewsMock.routeCapable = [hiddenOrg];
   mainViewsMock.sidebarVisible = [];
   view = render(<SidebarNavigationCustomize onDone={() => {}} />);
@@ -612,7 +585,6 @@ it('preserves pending plugin toggles that leave sidebarVisible and avoids writin
   expect(JSON.parse(localStorage.getItem(PREFS_KEY)!)).toEqual({});
   view.unmount();
 
-  // 4) Disabled org defaultAtTop plugin: uncheck, disable in another window (remains only in declared), then Done -> persists false override.
   const disabledOrg = { ...SITES, instanceId: '_ns__acme__disabled', title: 'DisabledOrg', defaultAtTop: true };
   mainViewsMock.declared = [org, disabledOrg];
   mainViewsMock.routeCapable = [org];
@@ -628,7 +600,6 @@ it('preserves pending plugin toggles that leave sidebarVisible and avoids writin
   });
   view.unmount();
 
-  // 5) Untouched disabled org default (only in declared): editing another entry or Reset never writes false for it.
   mainViewsMock.declared = [disabledOrg];
   mainViewsMock.routeCapable = [];
   mainViewsMock.sidebarVisible = [];

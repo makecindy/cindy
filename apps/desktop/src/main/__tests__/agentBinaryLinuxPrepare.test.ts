@@ -2,8 +2,6 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import path from 'node:path';
 import type { StartupBinaryUpdateScope } from '../agent-binaries/startup-update';
 
-// getBase() 按 kind 缓存 provisioner 实例:全部测试共享同一个 cdndProvisioner,
-// 每测试重配它的行为(而不是 mockReturnValueOnce 换实例——缓存会让新实例永远不被使用)。
 const {
   appMock,
   cdndProvisioner,
@@ -47,7 +45,6 @@ vi.mock('../agent-binaries/linux-runtime-fallback.js', () => ({
   findUsableLinuxRuntimeFallbackBinary,
   prepareLinuxRuntimeFallback,
 }));
-// CDN manifest 缺省不可用(无缓存、拉取也拿不到)。CDN 命中用例单独 stub。
 vi.mock('../manifestService.js', () => ({
   getPlatformKey: () => 'linux-x64',
   getCachedManifest: vi.fn((): unknown => null),
@@ -69,8 +66,6 @@ beforeAll(async () => {
   Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
 });
 
-// peek 的 manifest 探测是模块级 single-flight + 负缓存:每测试 resetModules +
-// 重新 import,否则前一个用例的探测结果(memo)会泄漏进下一个用例。
 async function reloadBinaries(): Promise<void> {
   vi.resetModules();
   manifestService = (await import('../manifestService.js')) as never;
@@ -81,19 +76,13 @@ beforeEach(async () => {
   await reloadBinaries();
   vi.clearAllMocks();
   appMock.isPackaged = true;
-  // 默认:CDN 链失败(asset_missing)→ 回落 fallback;fallback 命中私有安装。
   cdndProvisioner.prepare.mockReset().mockResolvedValue({ ready: false, binaryPath: '', error: 'asset_missing' });
   cdndProvisioner.peekNeedsDownload.mockReset().mockResolvedValue(true);
-  // manifestService 是 reloadBinaries 刚重建的 mock(工厂默认实现仍在):
-  // getCachedManifest → null / fetchManifest → Promise<null>。用例里覆盖时用
-  // mockReturnValue/mockResolvedValue,别 mockReset(会连默认实现一起清掉)。
   manifestService.getCachedManifest.mockReturnValue(null);
   manifestService.fetchManifest.mockResolvedValue(null);
   findDevBinary.mockReset().mockReturnValue(null);
   findCachedLinuxRuntimeFallbackBinary.mockReturnValue(null);
   findUsableLinuxRuntimeFallbackBinary.mockReset().mockResolvedValue(null);
-  // These CDN/fallback cases exercise the retained explicit harness-update path.
-  // Unscoped app-update markers are covered through real preparation in startup-policy.
   consumeStartupBinaryUpdateMarker.mockReturnValue(['claude-code', 'codex', 'pi']);
   probeBinaryVersion.mockReset().mockResolvedValue('1.0.0');
   prepareLinuxRuntimeFallback.mockResolvedValue({
@@ -255,7 +244,6 @@ describe('packaged Linux agent binary prepare', () => {
       path: '/usr/local/bin/claude',
       downloaded: false,
     });
-    // CDN 链先试(manifest 无段 → asset_missing),失败后静默落到 fallback。
     expect(cdndProvisioner.prepare).toHaveBeenCalled();
     expect(prepareLinuxRuntimeFallback).toHaveBeenCalledWith('claude-code', {
       signal: undefined,
@@ -322,7 +310,6 @@ describe('packaged Linux agent binary prepare', () => {
   });
 
   it('peek pulls a manifest when none is cached and falls back to the fs check on a miss', async () => {
-    // 无缓存 → peek 拉一次 manifest(与 prepare 同判据);拉取失败/null → fs 快查。
     await expect(binaries.peekNeedsDownload('codex')).resolves.toBe(true);
     expect(manifestService.fetchManifest).toHaveBeenCalled();
     expect(findCachedLinuxRuntimeFallbackBinary).toHaveBeenCalledWith('codex');
@@ -330,7 +317,6 @@ describe('packaged Linux agent binary prepare', () => {
   });
 
   it('peek probes the manifest once per splash round across vendors (single flight)', async () => {
-    // 同轮内:两个 vendor 的 peek 共享一次探测(第二个 peek 命中 memo)。
     manifestService.fetchManifest.mockRejectedValue(new Error('offline'));
     await expect(binaries.peekNeedsDownload('claude-code')).resolves.toBe(true);
     await expect(binaries.peekNeedsDownload('codex')).resolves.toBe(true);
@@ -339,22 +325,16 @@ describe('packaged Linux agent binary prepare', () => {
   });
 
   it('prepare clears the probe memo so the next retry round re-probes the manifest', async () => {
-    // 模拟真实 retry 流程:peek(Phase 0)→ prepare(Phase 1)清 memo →
-    // 下一轮 peek 重新探测(网络恢复后进度标签与 prepare 行为对齐)。
     manifestService.fetchManifest.mockRejectedValue(new Error('offline'));
     await expect(binaries.peekNeedsDownload('codex')).resolves.toBe(true);
     await expect(binaries.peekNeedsDownload('claude-code')).resolves.toBe(true);
     expect(manifestService.fetchManifest).toHaveBeenCalledTimes(1);
-    // 本轮 prepare(默认 mock:CDN 失败 → fallback 成功)。
     await expect(binaries.prepare('claude-code')).resolves.toMatchObject({ ready: true });
-    // 下一轮 peek:重新探测。
     await expect(binaries.peekNeedsDownload('claude-code')).resolves.toBe(true);
     expect(manifestService.fetchManifest).toHaveBeenCalledTimes(2);
   });
 
   it('skips the CDN leg when the round peek probe failed and goes straight to fallback', async () => {
-    // peek 失败 → 本轮 prepare 跳过 CDN 腿,直接 fallback(离线 + 本地已有
-    // runtime 的首启不再为两个 vendor 白等 2×30s manifest 拉取)。
     manifestService.fetchManifest.mockRejectedValue(new Error('offline'));
     await expect(binaries.peekNeedsDownload('codex')).resolves.toBe(true);
     const result = await binaries.prepare('claude-code');
@@ -381,18 +361,14 @@ describe('packaged Linux agent binary prepare', () => {
 
   it('gives the CDN leg its own signal and preserves the original one for the fallback', async () => {
     const controller = new AbortController();
-    // CDN 腿失败(模拟拖满自身预算),fallback 必须收到原始未中止的 signal,
-    // 否则官方源兜底会在共享 deadline 被耗尽时名存实亡。
     cdndProvisioner.prepare.mockReset().mockRejectedValue(new Error('cdn leg timed out'));
 
     const result = await binaries.prepare('claude-code', { signal: controller.signal });
 
     expect(result.ready).toBe(true);
-    // CDN 腿收到的是包装后的独立 signal,不是调用方原始 signal。
     const cdnArgs = cdndProvisioner.prepare.mock.calls[0][0];
     expect(cdnArgs.signal).toBeInstanceOf(AbortSignal);
     expect(cdnArgs.signal).not.toBe(controller.signal);
-    // fallback 收到的是原始 signal(未被 CDN 腿污染)。
     expect(prepareLinuxRuntimeFallback).toHaveBeenCalledWith(
       'claude-code',
       expect.objectContaining({ signal: controller.signal }),

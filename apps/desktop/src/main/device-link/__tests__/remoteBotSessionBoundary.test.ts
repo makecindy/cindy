@@ -5,9 +5,6 @@ import {
 
 afterEach(() => setRemoteBotSessionLookup(null));
 
-// Unit, #9801: the existing history boundary accepted only sessions/hits,
-// rejecting both new successful source-query shapes. Repeated delivery must
-// still revoke a hidden profile/session and preserve pagination as one page.
 it('projects new directory and relationship results with fresh source visibility', async () => {
   let hidden = false;
   setRemoteBotSessionLookup(async (_id, kind) => hidden ? 'hidden' : kind === 'bot' ? 'visible' : 'background');
@@ -153,8 +150,6 @@ it('filters batch detail reads using the shared fresh visibility lookup', async 
   expect(batch).toHaveBeenCalledTimes(2);
 });
 
-// Unit, plugin-readonly-project-tasks: a repeated status reply must recheck the task itself.
-// Ordinary detail rows can carry an origin and preview. Neither belongs in this projection.
 it.each([false, true])('delivers only id and status for currently ordinary tasks (batch=%s)', async (useBatch) => {
   let access: 'ordinary' | 'visible' | 'background' | 'hidden' | 'missing' = 'ordinary';
   const single = vi.fn(async () => access);
@@ -251,7 +246,6 @@ it('does not let another computer message a hidden teammate task through session
   await expect(assertRemoteBotInvocationAllowed(request('normal'), 'maker:session:handoff')).resolves.toBeUndefined();
 });
 
-// A cached search reply must respect a later hide just like a fresh query. Unit tier.
 it('rechecks companion search snippets on queued delivery without hiding ordinary tasks', async () => {
   let hidden = false;
   setRemoteBotSessionLookup(async id => id === 'task' ? 'ordinary' : hidden ? 'hidden' : 'background');
@@ -263,8 +257,6 @@ it('rechecks companion search snippets on queued delivery without hiding ordinar
   expect(await projectRemoteSessionResult('local-db:conversations:search', page)).toEqual({ results: [ordinary] });
 });
 
-// Remote topic channels carry a Bot and a root Session, not a top-level sessionId.
-// Verify both at dispatch/replay, and reject malformed input before lookup (unit).
 it.each(['list', 'ensure'])('checks private-topic %s ownership on every delivery', async (op) => {
   const channel = `local-db:bots:dm-thread:${op}`;
   const args = [{ botId: 'bot', rootSessionId: 'root', rootClientId: 'opening:1' }];

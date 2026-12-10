@@ -1,14 +1,3 @@
-/**
- * workdirModelMemory.test.ts
- * ---------------------------------------------------------------------------
- * 依据：新建任务页按本机工作目录记忆模型选择（model-selector-unified.md §0.1：绝不恢复已断开/停用/退役配置）。
- * 覆盖缺口：新增 `state/workdirModelMemory.ts` 负责目录归一化（含托管 worktree 折叠与 Windows 大小写比较键）、
- * 独立目录记录持久化（防双窗口交错覆写）、LRU 淘汰、账号分区隔离、合并路由记忆及三态实时目录准入校验。
- * 最小失败输入：1) Windows 路径 `C:/Work/Repo` 与 `c:/work/repo` 落入不同槽位；2) 双窗口无 storage 事件交错写入
- * 不同目录时发生整表覆写丢记录；3) 异步目录加载中误判为不可用；4) 供应商断连或模型退役后仍返回可恢复。
- * Tier: unit (node)
- */
-
 import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 import type { ModelGroupsConfig } from '../../shared/modelGroups';
@@ -139,7 +128,6 @@ describe('workdirModelMemory · 存储、路径归一化与跨窗口安全', () 
     expect(m.getWorkdirModelChoice('/Users/dev/repo-a')).toEqual(expectedChoice);
     expect(m.getWorkdirModelChoice('/Users/dev/repo-a/.cindy-worktrees/feat-x')).toEqual(expectedChoice);
 
-    // 模拟冷启动直接从 localStorage 恢复。
     m.__resetForTest();
     expect(m.getWorkdirModelChoice('/Users/dev/repo-a')).toEqual(expectedChoice);
   });
@@ -163,13 +151,11 @@ describe('workdirModelMemory · 存储、路径归一化与跨窗口安全', () 
     expect(m.getWorkdirModelChoice('c:\\work\\repo\\')).toEqual(winChoice);
     expect(m.getWorkdirModelChoice('C:\\Work\\Repo\\.cindy-worktrees\\task-1')).toEqual(winChoice);
 
-    // POSIX 大小写不同视为不同目录
     m.setWorkdirModelChoice('/Users/Dev/Repo', winChoice);
     expect(m.getWorkdirModelChoice('/Users/dev/repo')).toBeNull();
   });
 
   it('双窗口交错写入不同目录时互不覆盖（独立目录记录，即使未派发 storage 事件也不丢更新）', () => {
-    // 模拟窗口 A 预热了 /work/base
     m.setWorkdirModelChoice('/work/base', {
       kind: 'builtin',
       vendor: 'cc',
@@ -177,7 +163,6 @@ describe('workdirModelMemory · 存储、路径归一化与跨窗口安全', () 
       providerId: 'anthropic',
     });
 
-    // 模拟窗口 B 直接向共享 localStorage 写入 /work/repo-b（且尚未向窗口 A 派发 storage 事件）
     const repoBKey = m.workdirModelSlotStorageKey('/work/repo-b')!;
     memStorage.setItem(
       repoBKey,
@@ -192,7 +177,6 @@ describe('workdirModelMemory · 存储、路径归一化与跨窗口安全', () 
       }),
     );
 
-    // 窗口 A 接着写入 /work/repo-a，绝不能抹掉窗口 B 刚写入的 /work/repo-b
     m.setWorkdirModelChoice('/work/repo-a', {
       kind: 'plugin-model',
       pluginModel: { pluginId: 'acme.router', modelId: 'auto' },
@@ -215,7 +199,6 @@ describe('workdirModelMemory · 存储、路径归一化与跨窗口安全', () 
         providerId: 'anthropic',
       });
     }
-    // 重新写入 project-0 刷新时间，写第 101 条淘汰 project-1 而保留 project-0
     m.setWorkdirModelChoice('/work/project-0', {
       kind: 'builtin',
       vendor: 'cc',
@@ -236,7 +219,6 @@ describe('workdirModelMemory · 存储、路径归一化与跨窗口安全', () 
     expect(m.getWorkdirModelChoice('/work/project-100')).not.toBeNull();
     expect(memStorage.length).toBe(100);
 
-    // 传 null（恢复推荐）直接移除对应存储键
     memStorage.clear();
     m.__resetForTest();
     m.setWorkdirModelChoice('/work/solo', {
@@ -272,7 +254,6 @@ describe('workdirModelMemory · 存储、路径归一化与跨窗口安全', () 
     const persistedRawX = memStorage.getItem(key);
     expect(persistedRawX).not.toBeNull();
 
-    // 1. 改选更大对象 Y 时 setItem 抛配额异常：不得删除已保存的 X，且不写当前窗口内存影子
     const origSetItem = memStorage.setItem.bind(memStorage);
     const removeSpy = vi.spyOn(memStorage, 'removeItem');
     memStorage.setItem = (k: string, v: string) => {
@@ -289,13 +270,11 @@ describe('workdirModelMemory · 存储、路径归一化与跨窗口安全', () 
       removeSpy.mockRestore();
     }
 
-    // 第二个独立窗口上下文与重载后均仍能从共享 localStorage 读回上一次持久化成功的 X
     // reset-modules: 模拟第二窗口与页面重载，验证独立模块实例从共享 Storage 读回未被删除的原记录 X
     vi.resetModules();
     const reloaded = await import('../state/workdirModelMemory');
     expect(reloaded.getWorkdirModelChoice(dir)).toEqual(choiceX);
 
-    // 2. setItem 成功写入 Y 后，LRU 扫描（storage.key）抛异常：刚写入的 Y 必须保留在持久化存储中
     const origKey = memStorage.key.bind(memStorage);
     memStorage.key = () => {
       throw new Error('storage scan failed');
@@ -312,7 +291,6 @@ describe('workdirModelMemory · 存储、路径归一化与跨窗口安全', () 
     const afterLruFailureReload = await import('../state/workdirModelMemory');
     expect(afterLruFailureReload.getWorkdirModelChoice(dir)).toEqual(choiceY);
 
-    // 3. 写入另一个目录触发 LRU 扫描时，单条旧目录 getItem 抛错必须跳过（不得误删），而确认损坏的 JSON 仍被清理
     const corruptKey = afterLruFailureReload.workdirModelSlotStorageKey('/work/corrupt-dir')!;
     memStorage.setItem(corruptKey, '{not-valid-json');
     const origGetItem = memStorage.getItem.bind(memStorage);
@@ -329,7 +307,6 @@ describe('workdirModelMemory · 存储、路径归一化与跨窗口安全', () 
       memStorage.getItem = origGetItem;
       removeSpy2.mockRestore();
     }
-    // getItem 恢复读取后，原目录仍能完整读回 Y
     expect(afterLruFailureReload.getWorkdirModelChoice(dir)).toEqual(choiceY);
   });
 
@@ -344,7 +321,6 @@ describe('workdirModelMemory · 存储、路径归一化与跨窗口安全', () 
 
     m.setWorkdirModelMemoryOwner('user-b');
     expect(m.getWorkdirModelChoice('/work/shared-repo')).toBeNull();
-    // 过时的 user-a 异步回写不得写入 user-b 分区
     m.setWorkdirModelChoice(
       '/work/shared-repo',
       { kind: 'builtin', vendor: 'cc', model: 'stale-model', providerId: 'anthropic' },
@@ -475,7 +451,6 @@ describe('workdirModelMemory · 三态目录可用性校验与提示签名', () 
       ],
     };
 
-    // 异步加载中返回 loading，而非 unavailable
     expect(
       m.evaluateWorkdirModelChoiceSelectability(
         { kind: 'plugin-model', pluginModel: { pluginId: 'p1', modelId: 'pm1' } },
@@ -505,7 +480,6 @@ describe('workdirModelMemory · 三态目录可用性校验与提示签名', () 
       ),
     ).toBe('loading');
 
-    // 已就绪但不可用返回 unavailable
     expect(
       m.evaluateWorkdirModelChoiceSelectability(
         { kind: 'plugin-model', pluginModel: { pluginId: 'p1', modelId: 'pm1' } },
@@ -624,12 +598,10 @@ describe('workdirModelMemory · 三态目录可用性校验与提示签名', () 
     expect(overlaidBuiltin.sourcePinned).toBe(true);
     expect(overlaidBuiltin.modelChosenByVendor.codex).toBe(true);
     expect(overlaidBuiltin.fastModeByModel['gpt-5.4']).toBe(true);
-    // 原始 savedDraft 完整不可变
     expect(saved.vendor).toBe('cc');
     expect(saved.modelChosenByVendor).toEqual({});
     expect(saved.sourcePinned).toBe(false);
 
-    // 内存叠加槽按 (ownerGeneration, workdirKey) 匹配并在切换账号时清空
     m.setRestoredWorkdirDraftState(builtinOverlay);
     expect(m.getRestoredWorkdirDraftState(2, '/work/repo-b')).toEqual(builtinOverlay);
     expect(m.getRestoredWorkdirDraftState(2, '/work/repo-c')).toBeNull();

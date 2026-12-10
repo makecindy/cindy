@@ -12,7 +12,6 @@ export function registerEmbeddedGhostSessionFocus(input: {
   if (input.hostOwnsFocus) return;
   input.on(GHOST_SESSION_FOCUSED, (event, sessionId) => {
     if (!input.admit(event, GHOST_SESSION_FOCUSED)) return;
-    // Same-id reports may retry a transient primary-session resolution failure.
     input.dispatch(input.record(event.sender, sessionId));
   });
 }

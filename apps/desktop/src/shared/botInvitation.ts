@@ -1,4 +1,3 @@
-/** Public progress only. Generated drafts remain in the owning local database. */
 export type BotInvitationStage = 'profile' | 'skills' | 'avatar' | 'welcome' | 'ready' | 'failed';
 export interface BotInvitationProgress {
   stage: BotInvitationStage;

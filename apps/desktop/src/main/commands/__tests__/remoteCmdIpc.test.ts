@@ -1,9 +1,3 @@
-/**
- * remoteCmdIpc.test.ts —— desktop-cmd:run 被控端 handler 单测。
- * 覆盖:参数校验(空 cmdLine / 非法类型)、cwd 过 remote-workdir-guard(fail-closed:
- * 不放行即拒绝,不落 spawn)、guard 通过后透传 runShellCommand 结果。
- */
-
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const h = vi.hoisted(() => ({
@@ -56,7 +50,7 @@ beforeEach(() => {
   h.checkWorkingDir.mockReset();
   h.checkWorkingDir.mockResolvedValue({ allowed: true, source: 'filesystem' });
   h.runShellCommand.mockClear();
-  registerRemoteCmdIpc(); // 幂等:重复调用不重复注册
+  registerRemoteCmdIpc();
 });
 
 describe('desktop-cmd:run handler', () => {
@@ -71,7 +65,6 @@ describe('desktop-cmd:run handler', () => {
     expect(result.stdout).toBe('ok');
   });
 
-  // Unit: when checkRemoteWorkingDir expands a leading-~ cwd, remote /cmd must execute in the exact probed path.
   it('guard 展开 ~/ 路径 → 使用探测通过的绝对 workingDir 执行命令', async () => {
     h.checkWorkingDir.mockResolvedValueOnce({
       allowed: true,

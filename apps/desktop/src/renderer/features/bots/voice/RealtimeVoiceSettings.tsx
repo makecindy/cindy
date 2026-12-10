@@ -20,7 +20,6 @@ import {
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { providerDisplayName } from '@/lib/providerDisplayName';
 
-/** Independent from TTS: changing call transport must not change message read-aloud. */
 export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisabled, beforeLeaveRef, onOpenProviders, children }: {
   botId: string;
   disabled: boolean;
@@ -46,7 +45,6 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
   const manualInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
     beforeLeaveRef.current = async () => {
-      // Keyboard dismissal can precede the manual input's blur.
       manualInput.current?.blur();
       const write = lastWrite.current;
       if (!write) return true;
@@ -102,7 +100,6 @@ export function RealtimeVoiceSettings({ botId, disabled, preview, previewDisable
   const selectedModel = models.find(
     (m) => selection && voiceModelKey(m) === voiceModelKey(selection),
   );
-  // The picker shows one Flash per provider; call validation keeps every eligible runtime.
   const visible = new Map<string, RealtimeVoiceModel>();
   const preferred = selection ?? previousSelection.current;
   for (const model of models) {

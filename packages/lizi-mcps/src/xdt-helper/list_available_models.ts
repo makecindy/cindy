@@ -1,8 +1,3 @@
-/**
- * xdt-helper/list_available_models.ts —— 列出每个 agent 当前 host 支持的 model。
- * 用于 send_to_session 新建普通任务或 create_worker 前确认 model 名拼写, Codex 和 Claude Code 模型不可跨用。
- */
-
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { z } from 'zod';
 
@@ -14,13 +9,10 @@ import { LOCAL_AGENT_DEVICE, toHostAgentDeviceId } from './create_worker.js';
 export interface ModelDescriptor {
   id: string;
   label: string;
-  /** 当前已连接且可为该 agent 路由此模型的来源。 */
   providers?: Array<{ id: string; name: string }>;
-  /** 未显式指定来源时,host 当前会采用的 provider id。 */
   defaultProviderId?: string | null;
 }
 
-/** tier: 'budget' = openai-codex/ 或 codex/ 前缀的 gateway 折扣路由, 'standard' = 官方原版。仅出现在返回值, 供 agent 精准选型。 */
 type ModelTier = 'budget' | 'standard';
 
 interface TaggedModel {
@@ -31,15 +23,6 @@ interface TaggedModel {
   default_provider_id?: string | null;
 }
 
-/**
- * 给每个 model 打 tier 标记。
- *
- * tier='budget'(gateway 折扣路由) 的判定依据是 model id 的 `openai-codex/` 或 `codex/` 前缀 ——
- * 与 `@cindy/model-providers` 的 `CODEX_GATEWAY_WIRE_PREFIXES` 保持一致,
- * 也与 host CODEX_BUDGET_MODELS 的 id 命名约定一致。据此打 tier 后, agent 不必再从
- * label / description 里语义推断, 直接按 tier 精准匹配用户指定的档位。
- * label (= host displayName, 同时是 UI 下拉展示名) 不受影响, 保持干净。
- */
 function isBudgetWireModel(modelId: string): boolean {
   const id = modelId.trim().toLowerCase();
   return (
@@ -68,22 +51,14 @@ function tagTier(models: ModelDescriptor[] | undefined): TaggedModel[] | undefin
   }));
 }
 
-/**
- * A plugin-provided task engine on the task computer (docs/plans/acp-plugin-bridge.md). Hosts list
- * them only for that computer itself (never for another computer or a shared provider); old hosts
- * omit the field. A task or Worker uses one with agent `acp`, the engine's `providerId`
- * (`acp-plugin:<plugin>:<harness>`) and one of its model ids (`default` = the engine chooses).
- */
 export interface PluginEngineDescriptor {
   providerId: string;
   name: string;
-  /** false = the plugin reports it cannot run now (e.g. its CLI is missing); see `message`. */
   available: boolean;
   message?: string;
   models: Array<{ id: string; label: string; efforts?: string[] }>;
 }
 
-/** 用户自建的自定义路由摘要：排在可用模型结果最前，供 AI 按名称与用途说明优先选用。 */
 export interface AvailableCustomRouteSummary {
   id: string;
   name: string;
@@ -95,7 +70,6 @@ export interface AvailableCustomRouteSummary {
   available?: boolean;
 }
 
-/** 按供应商合并的路由展开摘要（与用户自建自定义路由分离列出）。 */
 export interface AvailableMergedProviderRouteSummary {
   id: string;
   name: string;
@@ -104,7 +78,6 @@ export interface AvailableMergedProviderRouteSummary {
   sources: number;
 }
 
-/** 兼容旧版：扁平智能路由 / 模型组摘要。 */
 export interface AvailableModelGroupSummary {
   id: string;
   name: string;
@@ -119,39 +92,28 @@ export interface AvailableModelGroupSummary {
 }
 
 export interface ListAvailableModelsDeps {
-  /** 调用方任务(可选)：它的 Agent 在另一台电脑运行时，按那台的模型目录列出。 */
   getSessionContext?: () => { sessionId?: string };
   listAvailableModels: (params: {
     agent?: 'claude-code' | 'codex' | 'pi' | 'acp';
     callerSessionId?: string;
     executionDeviceId?: string;
-    /** 列哪里的模型：省略 = Lead 所在位置；null = 任务所在电脑；string = 那台电脑或分享。 */
     agentDeviceId?: string | null;
   }) => Promise<ControlResult<{
-    /** 本次列出的位置(null = 任务所在电脑)；旧 host 不带。 */
     agentDeviceId?: string | null;
-    /** Device Link evidence metadata. Kept outside the tool result shown to the Agent. */
     modelCatalogInvalidations?: true;
     backgroundCatalogInvalidations?: true;
-    /** 还能放 Worker Agent 的其他位置；旧 host 不带。 */
     locations?: Array<{ agentDeviceId: string; name: string }>;
     codex?: ModelDescriptor[];
     claude_code?: ModelDescriptor[];
     pi?: ModelDescriptor[];
-    /** A failed plugin catalog read is not a successful empty catalog. */
     pluginEngineCatalogUnavailable?: true;
-    /** Plugin engines offered at the queried location; listed when `agent` is omitted or `'acp'`. */
     pluginEngines?: PluginEngineDescriptor[];
-    /** User-authored custom smart routes (surfaced FIRST at the same layer as available models). */
     customRoutes?: AvailableCustomRouteSummary[];
-    /** Merged provider routes (separated from user custom routes). */
     mergedProviderRoutes?: AvailableMergedProviderRouteSummary[];
-    /** Legacy flat model groups summary (kept for older callers/hosts). */
     modelGroups?: AvailableModelGroupSummary[];
   }, string>>;
 }
 
-/** host 的位置(null = 任务所在电脑) → MCP 的 agent_device_id(`local`)。 */
 function toToolAgentDeviceId(value: string | null): string {
   return value ?? LOCAL_AGENT_DEVICE;
 }
@@ -233,7 +195,6 @@ export function registerListAvailableModelsTool(
         if (result.errorCode === 'HOST_NOT_READY') {
           return errorPayload('HOST_NOT_READY', `${BRAND_NAME} 主进程协同服务尚未就绪。`);
         }
-        // 那台电脑 / 分享不可用时保留原因，Lead 才能如实告诉用户。
         return errorPayload(
           result.errorCode.startsWith('REMOTE_AGENT_') || result.errorCode === 'UNSUPPORTED_CAPABILITY' ? result.errorCode : 'INTERNAL',
           result.message,

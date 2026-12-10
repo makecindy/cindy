@@ -46,7 +46,6 @@ function mount() {
     const engine = { stop: vi.fn().mockResolvedValue(undefined), drainBufferedAudio: vi.fn().mockResolvedValue(undefined) };
     engines.push(engine);
     options.setEngine(engine);
-    // Model retained PCM so the real start-cue gate releases this recording's mute.
     options.onCaptureReady?.();
     options.onSoundDetected();
     return { ok: true, drainPendingChunks: vi.fn() };
@@ -97,9 +96,6 @@ describe('cached global overlay cancellation (#6656 / discussion_r4526952168)', 
     expect(h.api.updateOverlayHistory).toHaveBeenCalledExactlyOnceWith(receipt, 'refined', 'raw');
   });
 
-  // Unit: the real overlay's native command/Escape/event entry points. Existing
-  // source guards never render the cached window or delay provider replies.
-  // Hardware capture/ASR are simulated; no Electron or OS audio claim is made.
   it('hides on Escape before a queued provider stop/cancel settles', async () => {
     const h = mount();
     const stop = deferred<{ ok: true }>();
@@ -180,8 +176,6 @@ describe('cached global overlay cancellation (#6656 / discussion_r4526952168)', 
     expect(h.api.start).toHaveBeenCalledTimes(2);
   });
 
-  // A cached window can reopen while its old show acknowledgement is pending.
-  // Advancing fake time exposes an obsolete error-close timer without real waits.
   it('does not close a new recording when an old startup failure show acknowledges late', async () => {
     const h = mount();
     const shown = deferred<{ ok: true }>();

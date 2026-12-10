@@ -102,7 +102,6 @@ export interface DatabaseSizeWarningSettingsStore {
   reset(): Promise<DatabaseSizeWarningSettings>;
 }
 
-/** Zero-Electron store shared by Desktop main and Node Host. */
 export function createDatabaseSizeWarningSettingsStore(deps: {
   getUserDataDir: () => string;
   log?: DatabaseSizeWarningSettingsLogger;
@@ -115,8 +114,6 @@ export function createDatabaseSizeWarningSettingsStore(deps: {
     normalize: normalizeDatabaseSizeWarningSettings,
     log,
     label: 'database-size-warning',
-    // Cloud settings commits only (inspect / commitAtomic); their caller checks the owner on each
-    // step, so ordinary writes are unchanged, without a store-wide scope.
     validateOverrides: (raw) => {
       if (Object.keys(raw).length === 0) return;
       if (

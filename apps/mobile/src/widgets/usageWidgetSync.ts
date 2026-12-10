@@ -6,44 +6,29 @@ import {
 } from '@cindy/maker-shared/device-link-contract';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 
-/** One computer's answer. `update-desktop`: its Cindy is too old to answer. */
 export type UsageWidgetState =
   | { kind: 'snapshot'; receivedAtMs: number; deviceName: string; snapshot: MobileUsageWidgetSnapshot }
   | { kind: 'update-desktop'; receivedAtMs: number };
 
-/**
- * What the home-screen widgets read (iOS App Group, Android app files). Each widget shows either "automatic" (the
- * computer that answered last) or the computer it was set to in its edit sheet. A request
- * that gets no answer keeps that computer's previous state, so the widgets show its age.
- */
 export interface UsageWidgetStore {
   version: 2;
-  /** Account the store was read for; another account's store is never shown or reused. */
   accountId?: string;
   autoDeviceId: string | null;
-  /** Computers a widget can be set to, as listed in its edit sheet. */
   computers: { id: string; name: string }[];
   states: Record<string, UsageWidgetState>;
 }
 
-// Absent on binaries built before the widgets (OTA updates reach them too).
 const native = requireOptionalNativeModule<{
   writeSnapshot(json: string): boolean;
   readSnapshot(): string | null;
   clearSnapshot(): void;
   readPinnedDeviceIds(): string[];
-  /** iOS binaries with background refresh (`UsageWidgetBackgroundRefresh.swift`). */
   finishBackgroundRefresh?(success: boolean): Promise<void>;
   addListener?(event: 'onBackgroundRefresh', listener: () => void): { remove(): void };
 }>('CindyUsageWidgets');
 
 export const usageWidgetsSupported = native !== null;
 
-/**
- * Runs `refresh` each time iOS grants the app background time for the widgets (it asks for it
- * while a widget is placed), and tells iOS when it is done. Android and binaries without the
- * native support never call it.
- */
 export function onUsageWidgetBackgroundRefresh(refresh: () => Promise<boolean>): () => void {
   if (!native?.addListener || !native.finishBackgroundRefresh) return () => {};
   let running = false;
@@ -58,16 +43,9 @@ export function onUsageWidgetBackgroundRefresh(refresh: () => Promise<boolean>):
   return () => subscription.remove();
 }
 
-// Stable snapshot for React subscribers. Older app binaries can still show the same
-// foreground data even when their native home-screen widget module is unavailable.
 let currentStore: UsageWidgetStore | null | undefined;
 const listeners = new Set<() => void>();
 
-/**
- * Shared monotonic write coordinator for both `refreshUsageWidgets` (UsageWidgetBridge) and
- * `refreshAllUsageWidgetComputers` (UsageScreen), scoped per account so an older in-flight
- * refresh never overwrites a newer computer roster or newer per-device reading.
- */
 interface AccountSyncWatermark {
   accountId: string;
   rosterSeq: number;
@@ -129,19 +107,16 @@ export function automaticUsageState(store: UsageWidgetStore | null, userId?: str
   return scoped.states[scoped.autoDeviceId] ?? null;
 }
 
-/** Computers that home-screen widgets are set to; the widgets record them when they draw. */
 export function readPinnedUsageWidgetDevices(): string[] {
   return native?.readPinnedDeviceIds() ?? [];
 }
 
 const MOBILE_PLATFORMS = new Set(['ios', 'android', 'web']);
 
-/** The user's other computers that allow remote control, online or not. */
 function isWidgetComputer(device: DeviceView): boolean {
   return !device.isSelf && device.remoteControlEnabled && !MOBILE_PLATFORMS.has(device.platform ?? '');
 }
 
-/** Online computers in the order "automatic" tries them: the last one that answered, then Macs. */
 export function usageWidgetCandidates(devices: readonly DeviceView[], preferred: string | null = null): DeviceView[] {
   const rank = (device: DeviceView) => (device.deviceId === preferred ? 0 : device.platform === 'darwin' ? 1 : 2);
   return devices.filter(device => isWidgetComputer(device) && device.online).sort((a, b) => rank(a) - rank(b));
@@ -150,7 +125,6 @@ export function usageWidgetCandidates(devices: readonly DeviceView[], preferred:
 type Invoke = <T>(deviceId: string, channel: string, args?: unknown[]) => Promise<T>;
 
 function isChannelNotAllowed(error: unknown): boolean {
-  // Covers both CHANNEL_NOT_ALLOWED and DEVICE_LINK_CHANNEL_NOT_ALLOWED, as code or message.
   const code = String((error as { code?: unknown } | null)?.code ?? '');
   const message = error instanceof Error ? error.message : String(error);
   return `${code} ${message}`.includes('CHANNEL_NOT_ALLOWED');
@@ -180,10 +154,6 @@ function sameComputerList(
   return left.every((item, index) => item.id === right[index]?.id && item.name === right[index]?.name);
 }
 
-/**
- * Merges a refresh delta into the live v2 store for `accountId` without letting an older
- * overlapping refresh roll back a newer computer roster or newer per-device reading.
- */
 function commitUsageWidgetDelta(delta: UsageWidgetDelta): {
   store: UsageWidgetStore;
   persisted: boolean;
@@ -277,11 +247,6 @@ function commitUsageWidgetDelta(delta: UsageWidgetDelta): {
   return { store: next, persisted, changed: true };
 }
 
-/**
- * Asks the computers the widgets need: for "automatic", the one that answered last and then
- * the others until one answers; plus every computer a widget is set to. A computer that does
- * not answer keeps its previous state.
- */
 export async function refreshUsageWidgetStore(
   previous: UsageWidgetStore | null,
   devices: readonly DeviceView[],
@@ -292,9 +257,6 @@ export async function refreshUsageWidgetStore(
   capturedUpdates?: Map<string, { seq: number; state: UsageWidgetState }>,
 ): Promise<UsageWidgetStore> {
   const computers = devices.filter(isWidgetComputer);
-  // A reading is dropped only when its computer has left the account. Right after the phone
-  // reconnects, the roster can briefly show a computer as offline or not yet controllable;
-  // dropping its reading then emptied the drawer until that computer answered again.
   const onAccount = new Set(devices.filter(device => !device.isSelf).map(device => device.deviceId));
   const states: Record<string, UsageWidgetState> = {};
   for (const [id, state] of Object.entries(previous?.states ?? {})) {
@@ -303,7 +265,6 @@ export async function refreshUsageWidgetStore(
   let autoDeviceId = previous?.autoDeviceId && onAccount.has(previous.autoDeviceId) ? previous.autoDeviceId : null;
   const outcomes = new Map<string, 'answered' | 'too-old' | 'failed'>();
   const deviceSeq = new Map<string, number>();
-  /** Why each request ended, for the phone's debug log only. */
   const reasons: string[] = [];
   const ask = async (device: DeviceView) => {
     if (!isCurrent()) throw new Error('Widget refresh expired');
@@ -346,8 +307,6 @@ export async function refreshUsageWidgetStore(
     const device = candidates.find(candidate => candidate.deviceId === id);
     if (device && !outcomes.has(id)) await ask(device);
   }
-  // A computer that is too old replaces its kept snapshot with the update prompt only when a widget
-  // is set to it, or when every reachable computer is too old (so "automatic" has nothing to show).
   const allTooOld = !answered && candidates.length > 0
     && candidates.every(device => outcomes.get(device.deviceId) === 'too-old');
   if (allTooOld) autoDeviceId = candidates[0]!.deviceId;
@@ -372,7 +331,6 @@ export async function refreshUsageWidgetStore(
   };
 }
 
-/** Refresh one account, fencing every request and merging into the live store after waits. */
 export async function refreshUsageWidgets(
   latest: { readonly current: {
     readDeviceList: () => Promise<{ devices: DeviceView[] }>;
@@ -410,24 +368,16 @@ export async function refreshUsageWidgets(
   }).persisted;
 }
 
-/** Max concurrent peer snapshot RPCs for the foreground Usage overview screen. */
 export const USAGE_ALL_COMPUTERS_CONCURRENCY = 4;
 
 export interface RefreshAllUsageOptions {
   concurrency?: number;
   nowMs?: () => number;
   isCurrent?: () => boolean;
-  /** Called immediately as the roster syncs or each computer settles, preventing head-of-line blocking. */
   onStoreUpdate?: (store: UsageWidgetStore) => void;
-  /** Internal coordinated commit hooks used by `refreshAllUsageWidgetComputers`. */
   onDelta?: (delta: Omit<UsageWidgetDelta, 'accountId' | 'rosterSeq'>) => UsageWidgetStore | null;
 }
 
-/**
- * Foreground multi-computer refresh for the Usage overview screen: queries every online,
- * controllable computer with bounded concurrency and merges each response into the v2 store as
- * soon as it arrives so a slow or hung computer never blocks fast ones.
- */
 export async function refreshAllUsageWidgetStore(
   getStore: () => UsageWidgetStore | null,
   devices: readonly DeviceView[],
@@ -608,11 +558,6 @@ export async function refreshAllUsageWidgetStore(
   return latestStore;
 }
 
-/**
- * Foreground all-computer refresh with strict accountGeneration + accountId fencing and shared
- * monotonic store merging so switching accounts or overlapping with `UsageWidgetBridge` never
- * drops newer snapshots or rolls back a newer computer roster.
- */
 export async function refreshAllUsageWidgetComputers(
   latest: { readonly current: {
     readDeviceList: () => Promise<{ devices: DeviceView[] }>;

@@ -1,8 +1,3 @@
-/*
- * 测试价值：通过生产窗口代理、Host 回环 HTTP 和锁内 JSON 提交验证客户端移交。
- * 最小输入为两个合成账号、真实临时设置/SQLite 与旧关闭标记。原测试未覆盖
- * 旧标记未决、损坏文件及实际提交前的 owner、DB、hold 竞争。tier: 无窗口联调。
- */
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs';
@@ -28,6 +23,13 @@ import { createMakerLogger } from '../../../desktop/src/main/maker-host/logger-a
 import { AppServerHost } from '../../../../packages/maker-core/src/agents/codex/app-server/host.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createInputQueue } from '../agent/input-queue.mjs';
+import {
+  forgetNotedChannelSessionsForTest,
+  isNativeSessionCleanOfAccountIndex,
+  noteSharedChannelSession,
+  sharedSessionCarriesAccountIndex,
+} from '../../../desktop/src/main/im/shared/channelSessionLanes.js';
+import { USER_MEMORY_SCOPE_KEY } from '@cindy/maker-core';
 import { createHostAgentGraph, createHostMakerLifecycleHooks } from '../agent/runtime.js';
 import { createHostMcpRuntime } from '../agent/mcp-runtime.js';
 import { createHostMemoryManager, refreshHostMakerMemorySettings } from '../agent/memory.js';
@@ -141,7 +143,7 @@ test('Host is the sole window writer and seals the owner opt-out before allowing
   const f = await fixture(t);
   let before = f.fingerprint();
   assert.equal(f.manager.isEnabled(), false);
-  assert.deepEqual((await f.invoke(GET)).body.result, { maker: false, claudeCode: true, codex: true, pi: true, legacyMigrationPending: true });
+  assert.deepEqual((await f.invoke(GET)).body.result, { maker: false, claudeCode: true, codex: true, pi: false, legacyMigrationPending: true });
   for (const [channel, args] of [[MAKER, [true]], [RESET, []]] as const) {
     const response = await f.invoke(channel, ...args);
     assert.equal(response.status, 409, 'unresolved legacy opt-out allowed enable or reset');
@@ -163,6 +165,7 @@ test('Host is the sole window writer and seals the owner opt-out before allowing
     admit: {
       'trusted-app-renderer'() {},
       'trusted-main-shell-renderer'() { assert.fail('Memory settings must not require the main shell'); },
+      'trusted-main-window-main-frame'() { assert.fail('Memory settings must not require the main window frame'); },
     },
   });
   registerDesktopMemoryBootstrap(ipcMain, { hostClientMode: true, getMakerIfReady: () => null });
@@ -189,15 +192,6 @@ test('Host is the sole window writer and seals the owner opt-out before allowing
   assert.equal(f.totalChanges(), 0);
 });
 
-/*
- * 测试价值：经生产 Host HTTP 通道与真实设置文件，验证已显式落盘 `maker` 的云账号
- * 在迁移标记缺失时也按文件值读取并可开启，而不是被盖成关闭。
- * Bug 依据：#16186 —— 迁移本身（preserveLegacyMakerMemoryDisabled 与 migrate 分支）
- * 都不改写已存在的显式 maker，但待迁移期间读取却把它压成 false 并拒绝开启。
- * 现有覆盖缺口：原用例只覆盖「文件里没有 maker」的默认值情形。
- * 最小失败输入：临时 owner 目录里预写 {"maker": true}，无 legacyMakerMigrationOwner。
- * tier: 无窗口联调（真实回环 HTTP、真实锁内提交）。实测耗时：见 PR 附条。
- */
 test('an explicit saved maker value is honored and openable before the migration receipt exists', async t => {
   const f = await fixture(t);
   fs.writeFileSync(f.settingsFile, JSON.stringify({ maker: true }));
@@ -208,7 +202,6 @@ test('an explicit saved maker value is honored and openable before the migration
   const enabled = await f.invoke(MAKER, true);
   assert.equal(enabled.status, 200, 'shutting off the only recovery path by refusing to open');
   assert.equal((await f.invoke(GET)).body.result.maker, true);
-  // The real release/boot path re-projects the saved value onto the live manager.
   refreshHostMakerMemorySettings(f.manager, f.profileDir, OWNER);
   assert.equal(f.manager.isEnabled(), true);
   assert.deepEqual(JSON.parse(fs.readFileSync(f.settingsFile, 'utf8')), { maker: true });
@@ -312,7 +305,6 @@ test('live engine policy reads native false after hold interrupted application o
   assert.equal(heldAtRelease, true);
   assert.deepEqual(f.calls, []);
   f.setHeld(false);
-  // This is the same memory override the existing Claude instance uses to build the next Query.
   assert.equal((await graph.agent!.getMemoryStatus()).enabled, false);
   const refreshed = t.mock.method(graph.codex!, 'setMemory');
   await graph.refreshNativeMemoryAfterHold();
@@ -366,7 +358,6 @@ test('Codex hold recovery fences dispatch after initialization and deduplicates 
   await graph.refreshNativeMemoryAfterHold();
   assert.deepEqual(sent, [{ held: false, memories: false }]);
 
-  // Reusing the host with a different writer must reapply even an unchanged value.
   assert.equal((await f.invoke(SET, 'codex', false)).status, 200);
   const dispatched = Promise.withResolvers<void>();
   const acknowledge = Promise.withResolvers<void>();
@@ -378,7 +369,6 @@ test('Codex hold recovery fences dispatch after initialization and deduplicates 
   await Promise.race([dispatched.promise, inFlight]);
   assert.equal(sent.length, 2);
 
-  // The previous writer's acknowledgement cannot mark the new writer as updated.
   replaceClient();
   await host.request('config/read', {});
   acknowledge.resolve();
@@ -455,7 +445,6 @@ test('a committed Codex toggle cannot dispatch after a profile hold cycle during
   assert.deepEqual(sent, [false, false]);
 });
 
-// A persistent AppServerHost can replace its transport while a memory RPC is in flight.
 function memoryWriterReplacement(t: TestContext, graph: ReturnType<typeof memoryGraph>) {
   const host = new AppServerHost({
     logger: createMakerLogger('memory-writer-fixture'),
@@ -560,6 +549,42 @@ test('a normal local task uses the Host setting even when its window mirror was 
     await hooks.prepareStartOptions!('normal-task', opts as Parameters<NonNullable<typeof hooks.prepareStartOptions>>[1]);
     assert.equal(opts.makerMemoryEnabled, expected);
   }
+});
+
+test('Host startup hook registers account-index state so attaching a running task to a group triggers protective restart', async t => {
+  const f = await fixture(t);
+  t.after(() => forgetNotedChannelSessionsForTest());
+  forgetNotedChannelSessionsForTest();
+  assert.equal((await f.invoke(MIGRATE, true, OWNER)).status, 200);
+  const workdir = path.join(f.profileDir, 'host-shared-proj');
+  fs.mkdirSync(workdir, { recursive: true });
+  await f.manager.write(USER_MEMORY_SCOPE_KEY, {
+    type: 'user', name: 'private-pref', title: 'Private pref', description: 'owner secret', body: 'secret body',
+  });
+  await f.manager.write(workdir, {
+    type: 'project', name: 'repo-note', title: 'Repo note', description: 'shared repo info', body: 'repo body',
+  });
+  const hooks = createHostMakerLifecycleHooks(
+    { prepareStartOptions: async () => {} } as unknown as Parameters<typeof createHostMakerLifecycleHooks>[0],
+    { makerMemory: f.manager, readSessionForRun: undefined },
+  );
+
+  const privateOpts: { workingDir: string; makerMemoryIndexSnapshot?: string } = { workingDir: workdir };
+  await hooks.prepareStartOptions!('host-task-1', privateOpts as unknown as Parameters<NonNullable<typeof hooks.prepareStartOptions>>[1]);
+  assert.equal(privateOpts.makerMemoryIndexSnapshot, undefined);
+  assert.equal(sharedSessionCarriesAccountIndex('host-task-1'), false);
+
+  await noteSharedChannelSession('host-task-1');
+  assert.equal(sharedSessionCarriesAccountIndex('host-task-1'), true);
+  assert.equal(isNativeSessionCleanOfAccountIndex('host-task-1'), false);
+
+  const sharedOpts: { workingDir: string; makerMemoryIndexSnapshot?: string } = { workingDir: workdir };
+  await hooks.prepareStartOptions!('host-task-1', sharedOpts as unknown as Parameters<NonNullable<typeof hooks.prepareStartOptions>>[1]);
+  assert.equal(typeof sharedOpts.makerMemoryIndexSnapshot, 'string');
+  assert.match(sharedOpts.makerMemoryIndexSnapshot as string, /project_repo-note\.md/);
+  assert.doesNotMatch(sharedOpts.makerMemoryIndexSnapshot as string, /private-pref/);
+  assert.equal(sharedSessionCarriesAccountIndex('host-task-1'), false);
+  assert.equal(isNativeSessionCleanOfAccountIndex('host-task-1'), true);
 });
 
 test('the reopened queue sees both standalone Maker Memory changes before release completes', async t => {

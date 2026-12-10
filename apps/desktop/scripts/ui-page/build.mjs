@@ -13,9 +13,7 @@ export const desktop = path.resolve(fileURLToPath(new URL('../..', import.meta.u
 export const root = path.resolve(desktop, '../..');
 const renderer = path.join(desktop, 'src/renderer');
 const harness = fileURLToPath(new URL('./harness/', import.meta.url));
-// Never written: esbuild needs an output directory to name assets; files are served from memory.
 const outdir = path.join(root, 'artifacts/ui-check/.bundle');
-// Assets stay separate files (like Vite) so unicode-range font subsets load on demand.
 const assetLoaders = Object.fromEntries(
   ['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'svg', 'woff', 'woff2', 'ttf', 'otf'].map((ext) => [
     `.${ext}`,
@@ -23,7 +21,6 @@ const assetLoaders = Object.fromEntries(
   ]),
 );
 const SOURCE = /\.[cm]?[jt]sx?$/;
-// Inputs `--compare` can take from another revision: source, styles, translations and assets.
 const ASSET = new RegExp(`(?:${Object.keys(assetLoaders).join('|').replaceAll('.', '\\.')})$`);
 const OVERLAY = /\.(?:[cm]?[jt]sx?|css|json|png|jpe?g|gif|webp|avif|svg|woff2?|ttf|otf)$/;
 const loaderFor = (file) =>
@@ -64,11 +61,6 @@ function sourceFile(base) {
   return file;
 }
 
-/**
- * Stub keys are paths relative to apps/desktop (`src/renderer/x/y`), matched after resolution.
- * Values: `'code'` replaces the module, `'./file.ts'` replaces it with a file next to the page,
- * `{ partial: 'code' }` keeps every real export and overrides only the names declared in code.
- */
 function stubTable(definition) {
   return new Map(
     Object.entries(definition.stubs ?? {}).map(([key, value]) => {
@@ -108,7 +100,6 @@ function boundaries(stubs, replaced, overlay) {
         if (!candidate) return undefined;
         const stub = stubs.get(withoutExtension(candidate));
         if (!stub) {
-          // --compare: resolve as the old revision would (moved, deleted or re-extensioned files).
           const old = overlay?.resolve(candidate);
           return old ? { path: old } : undefined;
         }
@@ -142,9 +133,6 @@ function boundaries(stubs, replaced, overlay) {
 const sourcePath = (file) =>
   path.resolve(root, file.replace(/^ui-(?:url|inline):/, '').replace(/ with \{[^}]*\}$/, ''));
 
-// Vite ?url imports emit the original bytes as an asset, even for JavaScript
-// (PDF workers / AudioWorklets). Resolve through esbuild for package exports,
-// aliases and compare overlays, then use its file loader instead of parsing JS.
 function urlAssets(overlay) {
   return {
     name: 'ui-page-url-assets',
@@ -160,7 +148,6 @@ function urlAssets(overlay) {
           ? resolved
           : { path: resolved.path, namespace: inline ? 'ui-inline' : 'ui-url', warnings: resolved.warnings };
       });
-      // Vite's CSS ?inline returns a string for the card's sandbox document.
       build.onLoad({ filter: /.*/, namespace: 'ui-inline' }, async (args) => ({
         contents: overlay?.get(args.path) ?? await readFile(args.path),
         loader: 'text',
@@ -175,8 +162,6 @@ function urlAssets(overlay) {
   };
 }
 
-// Bundle Vite's ?worker imports as real module workers, including --compare
-// sources. Keep their inputs in the page fingerprint and affected-page scan.
 function workerModules(definition, overlay, inputs, outputs) {
   return {
     name: 'ui-page-workers',
@@ -208,10 +193,6 @@ function entryContents(definition) {
   };
 }
 
-// Match the eager, default-export Vite globs used by the settings catalog and
-// asset folders. Keep real modules/assets as imports, so coverage, fingerprints
-// and --compare see them; `?url` assets rely on esbuild's file loader returning
-// the public URL, the same value Vite's default export would provide.
 function eagerGlobModules(overlay) {
   return {
     name: 'ui-page-eager-glob',
@@ -235,8 +216,6 @@ function eagerGlobModules(overlay) {
               const relative = path.relative(dir, candidate).split(path.sep).join('/');
               const key = pattern.startsWith('./') ? './' + relative : relative;
               const binding = `__ui_eager_glob_${imports.length}`;
-              // Relative imports pass through the revision overlay's resolver,
-              // including modules that no longer exist in the current worktree.
               imports.push(`import ${binding} from ${JSON.stringify(key)};`);
               return `${JSON.stringify(key)}: ${binding}`;
             }).join(',')}}`;
@@ -259,7 +238,6 @@ const common = (definition, plugins, overlay) => ({
   platform: 'browser',
   jsx: 'automatic',
   tsconfig: path.join(desktop, 'tsconfig.json'),
-  // Lets entries outside the repository (agent scratch files) resolve desktop dependencies.
   nodePaths: [path.join(desktop, 'node_modules'), path.join(root, 'node_modules')],
   loader: assetLoaders,
   assetNames: 'assets/[name]-[hash]',
@@ -278,7 +256,6 @@ const common = (definition, plugins, overlay) => ({
 const globalsPath = path.join(renderer, 'styles/globals.css');
 const configPath = path.join(desktop, 'tailwind.config.ts');
 
-/** Stylesheets every page is built with (globals.css and its imports) and the Tailwind config. */
 let sharedStyles;
 async function sharedStyleInputs() {
   sharedStyles ??= esbuild
@@ -306,7 +283,6 @@ async function sharedStyleInputs() {
   return sharedStyles;
 }
 
-/** Everything a page is built from; used to decide which pages a changed file affects. */
 export async function scanPage(definition) {
   const replaced = {};
   const workerInputs = new Set();
@@ -328,11 +304,6 @@ export async function scanPage(definition) {
   };
 }
 
-/**
- * Builds the selected page from current source every time (no cached bundle).
- * `overlay` (--compare) supplies another revision's contents: `has(file)`, `get(file)` and
- * `resolve(path)` for files that revision imports but the worktree no longer has.
- */
 export async function buildPage(definition, overlay) {
   const replaced = {};
   const workerInputs = new Set();
@@ -346,7 +317,6 @@ export async function buildPage(definition, overlay) {
   const inputs = [...new Set([...Object.keys(result.metafile.inputs)
     .filter((file) => !file.startsWith('ui-stub:') && !file.startsWith('ui-worker:') && file !== 'ui-page-entry.ts')
     .map(sourcePath), ...workerInputs])];
-  // Tailwind scans exactly the imported source (and overlay text in compare mode).
   const config = loadConfig(configPath);
   const scanned = inputs.filter(
     (file) => !file.includes(`${path.sep}node_modules${path.sep}`) && SOURCE.test(file),

@@ -1,11 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 「后台任务」面板的后台命令详情。
- *
- * 依据:面板里的后台命令行此前只能跳回对话,命令结束后也看不到它的最终输出和退出码。
- * 覆盖缺口:新增详情视图,此前无覆盖。最小失败输入:一条以退出码 1 失败的后台 Bash。
- * tier: unit(假时钟,确认结束后的输出只读一次、不轮询)。
- */
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -108,11 +101,9 @@ describe('BashCommandDetail', () => {
     expect(screen.getByText('pnpm --filter desktop test:e2e:smoke')).toBeTruthy();
     expect(screen.getByText(/1 failed/)).toBeTruthy();
     expect(screen.getByText(/rightSidebar\.backgroundTasks\.truncated:/)).toBeTruthy();
-    // 结束后不再有停止入口,改为跳到对话里看后续处理。
     expect(screen.queryByRole('button', { name: 'rightSidebar.backgroundTasks.stop' })).toBeNull();
     expect(screen.getByText('rightSidebar.backgroundTasks.viewInChat')).toBeTruthy();
 
-    // 结束后的输出只读一次,不轮询。
     await flush(10_000);
     expect(h.readTail).toHaveBeenCalledTimes(1);
     expect(h.readTail).toHaveBeenCalledWith('s1', 'e2e');
@@ -122,8 +113,6 @@ describe('BashCommandDetail', () => {
     await flush();
   });
 
-  // 依据(PR #16243 审阅):切走页签或收起侧栏后详情仍在按间隔读输出;远程电脑上的 localhost
-  // 地址在侧栏浏览器打开会连到这台电脑。最小失败输入:运行中的服务命令 + 面板不可见 / 远程会话。
   function serviceItem(): SessionTaskItem {
     return {
       key: 'site', taskId: 'site', kind: 'bash', title: '启动官网预览', status: 'running',

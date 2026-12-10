@@ -139,10 +139,6 @@ describe('local catalog recovery lifecycle', () => {
     } finally { prefs.__resetForTest(); }
   });
 
-  // Unit, restart/read-failure regression: a successful catalog can still contain
-  // a disconnected native provider after a CLI failure. Existing recovery only
-  // covered rejected IPC/storage reads. Returning to the window must re-read it,
-  // publish the recovered connection, and leave no polling after unmount.
   it.each(['focus', 'online', 'visibilitychange'])('rechecks a disconnected native provider on %s even after a successful catalog read', async signal => {
     const disconnected = { ...snapshot, providers: [{ id: 'openai', connected: false, subscriptionReadUnavailable: true } as ProviderView] };
     const recovered = { ...snapshot, providers: [{ id: 'openai', connected: true } as ProviderView] };
@@ -162,8 +158,6 @@ describe('local catalog recovery lifecycle', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  // Unit, PR #10223 review: the account activity stream includes every lease and
-  // quota update. Configuration already has App's onProvidersChanged path.
   it('does not subscribe catalog recovery to ordinary account activity', async () => {
     stop();
     const onChanged = vi.fn();
@@ -180,8 +174,6 @@ describe('local catalog recovery lifecycle', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  // The old connected=false trigger could not distinguish an intentional
-  // disconnect from a failed CLI read. Only the latter may start recovery.
   it.each(['openai', 'anthropic'])('leaves a deliberately disconnected %s idle', async id => {
     mocks.cachedProviders.mockReturnValue({ ...snapshot, providers: [{ id, connected: false }] });
     for (const signal of ['focus', 'online', 'visibilitychange']) {
@@ -192,9 +184,6 @@ describe('local catalog recovery lifecycle', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  // Minimum regression: startup commits a successful catalog containing an
-  // unreadable pool; no user/online/account event follows. Use the existing
-  // bounded timer and fake time to prove recovery after the 3-second CLI cache.
   it.each([false, true])('recovers a transient pool read without another foreground event (connected=%s)', async connected => {
     const unreadable = { ...snapshot, providers: [{ id: 'openai', connected, subscriptionReadUnavailable: true } as ProviderView] };
     const recovered = { ...snapshot, providers: [{ id: 'openai', connected: true } as ProviderView] };
@@ -208,7 +197,6 @@ describe('local catalog recovery lifecycle', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  // Unit, #14931: a successful read with retained display entries must not schedule another IPC.
   it('shows a stale catalog after a successful read without polling for failed reads', async () => {
     const provider = { id: 'openai', connected: true, subscriptionModelsConfirmedAt: 123,
       subscriptionDisplayModels: { codex: [{ id: 'retained' }] } } as ProviderView;
@@ -262,8 +250,6 @@ describe('local catalog recovery lifecycle', () => {
     }
   });
 
-  // 2026-11-20: an outage outlasting the first minute left the picker stale until the user
-  // refocused. Network-type failures keep a once-a-minute tail, still bounded (5 + 10 retries).
   it('bounds retries of an unreadable pool without failing the whole catalog', async () => {
     mocks.initializeVisibility.mockResolvedValue(true);
     mocks.loadProviders.mockResolvedValue({ ...snapshot, providers: [{ id: 'openai', connected: false, subscriptionReadUnavailable: true } as ProviderView] });
@@ -276,8 +262,6 @@ describe('local catalog recovery lifecycle', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  // 2026-11-20: after an outage Main kept failed model sources on a 5-minute failure cooldown.
-  // Recovery evidence (OS online event, or an unreadable account reading again) must reach Main.
   it.each([
     { wasConnected: true, remainsUnreadable: false, recovered: true },
     { wasConnected: false, remainsUnreadable: true, recovered: true },
@@ -286,7 +270,6 @@ describe('local catalog recovery lifecycle', () => {
     async ({ wasConnected, remainsUnreadable, recovered }) => {
       const requestRefresh = vi.fn(async (_trigger: string) => ({ ok: true }));
       Object.assign(events, { electronAPI: { maker: { requestProviderModelsAutoRefresh: requestRefresh } } });
-      // PR #11754 review: another source can still be unavailable; so can a sibling account.
       const claude = { id: 'anthropic', connected: true, subscriptionReadUnavailable: true } as ProviderView;
       const unreadable = { ...snapshot, providers: [claude, { id: 'openai', connected: wasConnected, subscriptionReadUnavailable: true } as ProviderView] };
       const readable = { ...snapshot, providers: [claude, {
@@ -552,7 +535,6 @@ describe('refreshLocalCatalogSnapshot', () => {
     vi.resetModules();
     const prefs = await vi.importActual<typeof import('@/state/modelVisibilityPrefs')>('@/state/modelVisibilityPrefs');
     prefs.__resetForTest();
-    // The reset clears preference keys; restore the existing scoped choice.
     storage.setItem(mapKey, JSON.stringify({ 'pi:xd:hidden': false }));
     try {
       await prefs.setModelVisibilityOwner('owner-a', 1, 'cloud');
@@ -572,8 +554,6 @@ describe('refreshLocalCatalogSnapshot', () => {
       expect(sync).toHaveBeenLastCalledWith('owner-a', 1, { 'pi:xd:hidden': false },
         expect.not.objectContaining({ pending: true }));
 
-      // A concurrent old window can create legacy data later: do not lose its
-      // choices or continue presenting uninitialized defaults as ready.
       storage.setItem(legacyKey, JSON.stringify({ 'pi:xd:recommended': false }));
       for (const listener of listeners) listener({ key: legacyKey, storageArea: storage } as unknown as StorageEvent);
       await vi.waitFor(() => expect(sync).toHaveBeenLastCalledWith('owner-a', 1,

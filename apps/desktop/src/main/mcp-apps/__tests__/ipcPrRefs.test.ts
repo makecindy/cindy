@@ -1,11 +1,3 @@
-/**
- * #8486: production writeCard + message writer/mapper + PR store in memory SQLite.
- * Existing ipc.test.ts mocks message persistence; store tests bypass writeCard.
- * Minimal failure: a pending card completes with one public PR after backfill.
- * Observe persisted associations, public broadcasts and rejected stale writes.
- * Standard tier: no account, filesystem, network or Electron process is used.
- * A separate file is needed because ipc.test.ts replaces the DB and message writer.
- */
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { eq } from 'drizzle-orm';
@@ -79,7 +71,6 @@ import { registerMcpAppsIpc } from '../ipc.js';
 
 const sqlite = new Database(':memory:');
 const db = drizzle(sqlite, { schema });
-// PR recomputation also reads plugin cards (data-ghost-pr-status), so the card table is part of the store.
 for (const table of [sessions, messages, sessionPrRefs, migrationMeta, ghostCards] as SQLiteTable[]) {
   const config = getTableConfig(table);
   sqlite.exec(`CREATE TABLE "${config.name}" (${config.columns.map(c =>
@@ -120,7 +111,6 @@ beforeEach(async () => {
   db.insert(sessions).values({ id: 'task', title: 'fixture', workingDir: tmpdir(),
     source: 'desktop', status: 'active', createdAt: 1, updatedAt: 1 }).run();
   setPrRefsChangedListener(h.changed);
-  // Complete the current production backfill before any App result exists.
   await ensurePrRefsBackfill();
   registerMcpAppsIpc(async () => {}, async () => ({ kind: 'permission', behavior: 'allow' }));
 });
@@ -130,14 +120,13 @@ describe('MCP App result PR associations after backfill', () => {
   it('associates public completion, replaces A with B and removes links without another backfill', async () => {
     await write(pending);
     expect(await refs()).toEqual([]);
-    // DB regression: no-link status updates used to broadcast PR changes and
-    // trigger renderer reads/status requests. Existing coverage only checked refs.
     await write(completed('Processing'));
     expect(h.changed).not.toHaveBeenCalled();
     await write(completed(url(1)));
     expect(await refs()).toEqual([1]);
     expect(h.changed).toHaveBeenCalledTimes(1);
-    expect(h.changed).toHaveBeenLastCalledWith('task');
+    expect(h.changed.mock.lastCall?.[0]).toBe('task');
+    expect(h.changed.mock.lastCall?.[1] === client).toBe(true);
     await write(completed(`Completed: ${url(1)}`));
     expect(h.changed).toHaveBeenCalledTimes(1);
     expect(h.broadcast).toHaveBeenCalledWith('local-db:messages:created',

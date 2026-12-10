@@ -1,6 +1,3 @@
-// Integration tier: actual installed receipts, disk stores, Chromium and Node.
-// A synthetic encrypted codec is used ONLY in this isolated fixture; this does
-// not validate an OS keyring or a real account. No user's profile is opened.
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -33,8 +30,6 @@ const { Client } = await import(require.resolve('@modelcontextprotocol/sdk/clien
 const { InMemoryTransport } = await import(require.resolve('@modelcontextprotocol/sdk/inMemory.js'));
 const { StreamableHTTPClientTransport } = await import(require.resolve('@modelcontextprotocol/sdk/client/streamableHttp.js'));
 const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-installed-plugins-e2e-')));
-// This newly allocated directory is the fixture's only database target. Do not
-// inherit the hosting app's formal-profile marker into its child test process.
 const inheritedFormalProfile = process.env.XDT_OFFICIAL_SHARED_PROFILE;
 delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
 const ownerId = 'isolated-plugin-test';
@@ -121,7 +116,6 @@ try {
     const result = JSON.parse(wire.content.find(item => item.type === 'text').text);
     assert.equal(result.ok, true, JSON.stringify(result)); return result.result;
   };
-  // The roster the desktop gives each engine lists this installed plugin for a task's workdir.
   const roster = gateway.rosterPrompt({ workingDir: profile });
   assert.ok(roster.includes(`"id":"${result.ghost.manifest.id}"`), 'the Host plugin roster lists the installed plugin');
   assert.equal(gateway.rosterPrompt({}), '', 'no workdir, no roster (as on the desktop)');
@@ -135,8 +129,6 @@ try {
   assert.equal(runtime.secret.readGhostSecret(id, 'api_key'), 'synthetic-encrypted-test-value');
   const first = await invoke({ kind: 'node', value: 'roundtrip' });
   assert.equal(first.ok, true, JSON.stringify(first)); assert.equal(first.result.value, 'roundtrip');
-  // An existing custom MCP row must reach the same Host Apps facade as Desktop,
-  // with its encrypted headers kept out of the CLI's public configuration.
   externalMcp = await startMockAppServer();
   const customStore = createCustomMcpStore({ getDbClient: () => database,
     credentials: { ...credentials, assertAvailable: runtime.assertCurrent } });
@@ -157,15 +149,11 @@ try {
     const reply = await externalClient.callTool({ name: 'model_only', arguments: {} });
     assert.equal(reply.content[0].text, 'model only');
   } finally { await externalClient.close(); await externalConfig.instance.close(); }
-  // Exercise the very HTTP transports passed to the native agents, including
-  // task/instance identity and token retirement. This is transport integration,
-  // not a real model invocation or an OS credential test.
   nativeMcp = createHostMcpRuntime({ appServerIds: gateway.appServerIds, getRemoteMcpBridgeToken: () => null });
   const codexMcp = await nativeMcp.codexDeps.prepareCodexExtraSpawnConfig(providers, {});
   nativeMcp.codexDeps.registerCodexMcpThreadContext({ threadId: 'fixture-thread', sessionId: taskId,
     sessionInstanceId: 'codex-fixture-instance', workingDir: profile, vendorOptions: {} });
   const codexUrl = new URL(codexMcp.buildSessionMcpConfig('codex-fixture-instance')['mcp_servers.cindy.url']);
-  // The function PiAgent receives (AgentDeps.preparePiExtraSpawnConfig), called the way PiAgent calls it.
   const piMcp = await nativeMcp.piDeps.preparePiExtraSpawnConfig(providers, {
     sessionId: taskId, sessionInstanceId: 'pi-fixture-instance', workingDir: profile, vendorOptions: {},
   });

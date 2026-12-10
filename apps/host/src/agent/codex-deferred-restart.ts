@@ -32,16 +32,6 @@ export interface HostDeferredCodexRestartDeps {
   };
 }
 
-/**
- * Host counterpart to Desktop's `DeferredCodexRestartService` + `applyCodexSpawnConfigChangeWithRestart`
- * (`register.ts:3909-3964`, `25164-25188` and `maker-host/index.ts:3361-3503`).
- *
- * When a spawn-time Codex configuration change (e.g. `maker:subagent-model-settings:set/reset`)
- * runs while no local Codex session is in a turn, it soft-closes idle local Codex sessions,
- * retires the shared app-server, commits the change, and finalizes the restart. When any local
- * Codex session is busy, the setting is persisted immediately and the soft restart is deferred
- * until all local Codex sessions settle.
- */
 export function createHostDeferredCodexRestart(deps: HostDeferredCodexRestartDeps) {
   let activeGuard: LocalCodexChangeGuard | null = null;
   let preparing = false;
@@ -97,11 +87,6 @@ export function createHostDeferredCodexRestart(deps: HostDeferredCodexRestartDep
     }
   };
 
-  /**
-   * Desktop prepareCodexForCustomProviderHostChange: hold the change guard and force-retire the
-   * shared local Codex Host before a custom provider route or credential is persisted, so no old
-   * Host keeps running with the previous key. The caller finalizes after the commit or cancels.
-   */
   const prepareCustomProviderHostChange = async (assertAdmission: () => void) => {
     const assertWritable = () => {
       assertAdmission();
@@ -214,8 +199,6 @@ export function createHostDeferredCodexRestart(deps: HostDeferredCodexRestartDep
     persist: () => Promise<T>,
     stillValid?: () => boolean,
   ): Promise<T & { codexRestartDeferred: boolean }> => {
-    // Capture sessions already gated before prepare() closes idle local Codex sessions,
-    // then merge with any sessions that became gated during async persist() right before clear().
     const prePrepareGated = service.listGatedSessionIds();
     return runMemoryChangeWithCodexRestart(
       {
@@ -285,7 +268,6 @@ export function createHostDeferredCodexRestart(deps: HostDeferredCodexRestartDep
     refreshMcpEnvironment,
     customProviderHostChange: {
       prepare: prepareCustomProviderHostChange,
-      /** Busy local Codex turns only; remote Codex and other agents are excluded. */
       listBusyLocalSessionIds: () => listLocalCodexSessions()
         .filter((session) => isLocalSessionBusy(session, deps.isSessionInTurn))
         .map((session) => session.id),

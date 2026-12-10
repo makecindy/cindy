@@ -1,7 +1,3 @@
-/**
- * 企业微信 adapter 的伙伴连接契约: TOFU 本人私聊进主任务, 群按 chat 一条专线, 其它私聊按访客;
- * 群消息与机器人终稿入 Telegram 同一张本地群窗口表, 并在下次群里 @ 时拼成背景前缀。
- */
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -43,12 +39,35 @@ describe('wecom teammate-owned connection', () => {
       chatId: 'wrk-chat-1',
       threadId: '',
     });
-    // 坏掉的群 lane 不炸, 按访客私聊处理。
     expect(adapter.companionLane?.('group/!!')).toEqual({ kind: 'guest-dm', userId: 'group/!!' });
     const unbound = buildWecomAdapter({ getOwnerUserId: () => '' } as unknown as WecomIM, interactions, CONFIG, {
       companionBotId: 'bot-mia',
     });
     expect(unbound.companionLane?.('zhangsan')).toEqual({ kind: 'guest-dm', userId: 'zhangsan' });
+  });
+
+  it('rejects stale connections, other recipients and malformed group routes', () => {
+    const status = vi.fn().mockReturnValue({ kind: 'connected', appId: 'aibot-1' });
+    const owner = vi.fn().mockReturnValue('user-1');
+    const bot = vi.fn().mockReturnValue('buddy');
+    const adapter = buildWecomAdapter({ getOwnerUserId: owner, getStatus: status } as unknown as WecomIM,
+      interactions, CONFIG, { companionBotId: bot });
+    const input = { im: 'wecom', wecomDirectReply: { botContextId: 'aibot-1', companionId: 'buddy', userId: 'user-1' } };
+    const key = 'im:wecom:aibot-1:g:wrk-group';
+    expect(adapter.connectedOwnerChatForInput?.('buddy', input)).toBe('user-1');
+    expect(adapter.connectedChatForLane?.('buddy', key)).toBe(encodeWecomGroupLane('wrk-group'));
+    for (const invalid of ['im:feishu:aibot-1:g:wrk-group', 'im:wecom:other:g:wrk-group',
+      'im:wecom:aibot-1:g:', key + ':t:x', key + '/x', 'im:wecom:aibot-1:dm:user-1']) {
+      expect(adapter.connectedChatForLane?.('buddy', invalid)).toBeUndefined();
+    }
+    owner.mockReturnValue('new-user');
+    expect(adapter.connectedOwnerChatForInput?.('buddy', input)).toBeUndefined();
+    for (const change of [() => owner.mockReturnValue(''), () => bot.mockReturnValue('other'), () => status.mockReturnValue({ kind: 'disconnected' })]) {
+      owner.mockReturnValue('user-1'); bot.mockReturnValue('buddy');
+      change();
+      expect(adapter.connectedChatForLane?.('buddy', key)).toBeUndefined();
+      expect(adapter.connectedOwnerChatForInput?.('buddy', input)).toBeUndefined();
+    }
   });
 
   it('keeps guest group approval policy intact under bypassPermissions while owner turns stay unrestricted', () => {
@@ -153,7 +172,6 @@ describe('wecom group window', () => {
     const second = await adapter.prepareAgentTurnText?.(groupEvent('m-2', '那今天再试一次'));
     expect(second?.agentText).toContain('<group_chat_context>');
     expect(second?.agentText).toContain('部署已回滚');
-    // 已 commit 的上一条与本条触发消息都不进前缀。
     expect(second?.agentText).not.toContain('昨天的部署怎么样');
     expect(second?.agentText.endsWith('那今天再试一次')).toBe(true);
   });

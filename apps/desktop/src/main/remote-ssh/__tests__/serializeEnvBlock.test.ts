@@ -1,16 +1,3 @@
-/**
- * Tests for serializeEnvBlock — stdin protocol serializer used by the
- * remote-agent one-shot IPC handler.
- *
- * Why these tests matter:
- *   The function is the gatekeeper between renderer-supplied env dicts
- *   (API keys, base URLs) and the stdin bytes shipped to a remote bash
- *   wrapper. A newline silently passing through would split a single
- *   value across the env/prompt boundary on the remote — leaking part
- *   of an API key into the prompt body. The function throws hard rather
- *   than emit ambiguous output; these tests pin that contract.
- */
-
 import { describe, expect, it } from 'vitest';
 
 import { serializeEnvBlock } from '../env-block';
@@ -21,8 +8,6 @@ describe('serializeEnvBlock', () => {
       ANTHROPIC_API_KEY: 'sk-ant-test',
       ANTHROPIC_BASE_URL: 'https://api.example.com',
     });
-    // Order follows insertion order of Object.entries — pin it so the
-    // remote-side parser can rely on a stable ordering across builds.
     expect(out).toBe('ANTHROPIC_API_KEY=sk-ant-test\nANTHROPIC_BASE_URL=https://api.example.com');
   });
 

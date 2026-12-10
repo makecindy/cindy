@@ -5,25 +5,13 @@ import type { GroupRepository } from '../../shared/botGroupChat.js';
 import type { ChatAssistantSessionRecord } from './chatServerWorkspaces.js';
 import type { GroupProjectFolders, GroupProjectRoom } from './groupProjectFolder.js';
 
-/**
- * The group's Cindy on this computer (bot-group-chat.md §9): one ordinary visible task per
- * conversation (main group or Thread). The project is selected on
- * the executing device. Requests the owner makes to Cindy in the group arrive in it as ordinary
- * messages, so anything that blocks (a permission, a sign-in, a question) is handled right there.
- *
- * The task follows the project folder: once the folder appears or changes, the next request opens
- * a new task there and the old one stays as it is. A task that was deleted or archived is replaced too.
- */
 export interface GroupAssistantTask {
   sessionId: string;
   topicName?: { initialTitle?: string; topic: GroupTaskTopic };
-  /** The group's newest message already delivered into the task, per conversation (`main` or a Thread's root ID). */
   delivered: Record<string, string>;
-  /** The task was just opened on this computer's model instead of the selected one; the reply says so once. */
   modelFallback?: { name?: string };
 }
 
-/** Keep the legacy room key for the main group. Threads never inherit its mixed history. */
 function taskKey(roomId: string, threadRootId?: string): string {
   return threadRootId ? `${roomId}:thread:${threadRootId}` : roomId;
 }
@@ -33,11 +21,9 @@ export function createGroupAssistantTasks(deps: {
   store: () => { read(): Record<string, ChatAssistantSessionRecord>; save(value: Record<string, ChatAssistantSessionRecord>): void };
   folders: Pick<GroupProjectFolders, 'forWork' | 'registered'>;
   groupChannel: () => string;
-  /** The given task when it is still usable, else a new ordinary task in `projectDir` (null: under 「对话」). */
   ensureSession?: (input: { sessionId?: string; title: string; projectDir: string | null }) =>
     Promise<{ ok: true; sessionId: string; created?: boolean; modelFallback?: GroupAssistantTask['modelFallback'] } | { ok: false; errorCode: string; message: string }>;
 }) {
-  // One lookup per conversation at a time, so two requests arriving together share the same task.
   const lookups = new Map<string, Promise<GroupAssistantTask>>();
 
   async function find(room: GroupProjectRoom & { name: string }, isCurrent: () => boolean, threadRootId?: string, request?: GroupRepository | null, subject?: string): Promise<GroupAssistantTask> {
@@ -64,7 +50,6 @@ export function createGroupAssistantTasks(deps: {
   }
 
   return {
-    /** The group's task for a request made now. `isCurrent`: the request is still wanted. */
     forRequest(room: GroupProjectRoom & { name: string }, isCurrent: () => boolean, threadRootId?: string, request?: GroupRepository | null, subject?: string): Promise<GroupAssistantTask> {
       const key = taskKey(room.id, threadRootId);
       const lookup = (lookups.get(key) ?? Promise.resolve()).catch(() => undefined).then(() => find(room, isCurrent, threadRootId, request, subject));
@@ -72,7 +57,6 @@ export function createGroupAssistantTasks(deps: {
       void lookup.catch(() => undefined).finally(() => { if (lookups.get(key) === lookup) lookups.delete(key); });
       return lookup;
     },
-    /** The task has the conversation's messages up to `seq`; the next request carries only newer ones. */
     noteDelivered(roomId: string, sessionId: string, scope: string, seq: string) {
       if (!deps.current()) return;
       const all = deps.store().read();
@@ -88,10 +72,6 @@ export function createGroupAssistantTasks(deps: {
   };
 }
 
-/**
- * A group request as its task shows it: the requester's words, the host's note when there is one,
- * then the group's messages under their heading. All of it is visible; there is no hidden envelope.
- */
 export function formatGroupRequest(parts: { words: string; note?: string; heading: string; background: string[] }): string {
   return [parts.words, ...(parts.note ? [parts.note] : []),
     ...(parts.background.length ? [`${parts.heading}\n${parts.background.join('\n')}`] : [])].join('\n\n');

@@ -8,7 +8,6 @@ import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
 import { useTheme } from '@/theme';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 
-/** The press target spans the row; only its icon and label get a reading surface. */
 export function NewSessionSelector({ label, icon, disclosure = true, ...props }: Omit<PressableProps, 'style' | 'children'> & {
   label: string; icon?: ReactNode; disclosure?: boolean;
 }) {

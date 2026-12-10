@@ -104,8 +104,6 @@ describe('GitHub setup', () => {
       expect(systemGhBinary(platform, (p) => p === expected, home)).toBe(expected);
     },
   );
-  // Onboarding installed gh privately, so PR follow-up checks and tasks (which run `gh`
-  // by name from process.env) reported "gh not found" while setup said connected.
   it.each([
     {
       name: 'appends after a user-installed gh so it keeps precedence',
@@ -189,10 +187,6 @@ describe('GitHub setup', () => {
     expect(await service.getStatuses([query])).toMatchObject([{ title: 'fresh' }]);
   });
 
-  // Production entry: GithubSetup.start({ mode: 'refresh', organization }) & waitForChallenge.
-  // Bug/rule: an already-authenticated gh token missing SAML SSO still passes `gh api user` (200),
-  // so login mode short-circuited without refreshing. Coverage gap: prior tests only covered login mode.
-  // Minimal failing input: authenticated() returns true + start({ mode: 'refresh', organization: 'acme' }) (tier: unit).
   it('forces device refresh for an already-authenticated gh account and exposes the device code via waitForChallenge', async () => {
     const { setup, deps } = fixture();
     let finishLogin!: () => void;
@@ -267,8 +261,6 @@ describe('GitHub setup', () => {
     }
   });
 
-  // Coverage gap: refresh requested when gh is not yet authenticated must fall back to login mode,
-  // and background auto-start (`allowInstall: false`) must not download gh without user action (tier: unit).
   it('falls back to login mode when refreshing an unauthenticated gh account and skips install when allowInstall is false', async () => {
     const { setup, deps } = fixture();
     deps.available.mockResolvedValueOnce(false);

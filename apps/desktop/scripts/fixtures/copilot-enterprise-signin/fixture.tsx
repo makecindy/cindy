@@ -3,7 +3,6 @@ import { mountPage, subscription } from '../../ui-page/harness';
 import { AddProviderWizard } from '../../../src/renderer/components/settings/AddProviderWizard';
 import { ToastContainer } from '../../../src/renderer/components/ui/toast/ToastContainer';
 
-// The isolated HTTP fixture has no secure-context randomUUID.
 let uuid = 0;
 if (!crypto.randomUUID) Object.defineProperty(crypto, 'randomUUID', {
   value: () => `00000000-0000-4000-8000-${String(++uuid).padStart(12, '0')}`,

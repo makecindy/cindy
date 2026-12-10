@@ -97,7 +97,6 @@ describe('home avatar computer connection', () => {
       harness.apply(raw, false, undefined);
     };
 
-    // Initial stopped -> connecting -> waiting during cold start should not flash before 3s.
     push('stopped');
     expect(harness.displayed()).toBe('connected');
     vi.advanceTimersByTime(50);
@@ -107,18 +106,15 @@ describe('home avatar computer connection', () => {
     push('online');
     expect(harness.displayed()).toBe('connected');
 
-    // Connecting inside 3s clears cleanly without ever showing monochrome/comet.
     push('online', true);
     expect(harness.displayed()).toBe('connected');
 
-    // A prolonged reconnect (>3s) reveals the waiting/connecting state right at 3,000ms.
     push('connecting');
     vi.advanceTimersByTime(CONNECTION_NOTICE_DELAY_MS - 1);
     expect(harness.displayed()).toBe('connected');
     vi.advanceTimersByTime(1);
     expect(harness.displayed()).toBe('connecting');
 
-    // Restores color immediately once a computer confirms availability.
     push('online', true);
     expect(harness.displayed()).toBe('connected');
     harness.dispose();
@@ -128,15 +124,12 @@ describe('home avatar computer connection', () => {
     vi.useFakeTimers();
     const harness = createAvatarDisplayHarness();
 
-    // Local network loss is immediate.
     harness.apply(resolveHomeAvatarConnection(true, 'online', undefined, [], () => null), true, undefined);
     expect(harness.displayed()).toBe('offline');
 
-    // Leaving airplane mode transitions offline -> connecting without flashing full color in between.
     harness.apply(resolveHomeAvatarConnection(false, 'connecting', undefined, [], () => null), false, undefined);
     expect(harness.displayed()).toBe('connecting');
 
-    // Hard connection issues are also immediate.
     harness.apply(resolveHomeAvatarConnection(false, 'online', undefined, toDeviceListItems([desktop]), () => true), false, undefined);
     expect(harness.displayed()).toBe('connected');
     for (const issue of ['device-removed', 'auth-failed', 'version-mismatch', 'too-many-connections'] as const) {
@@ -151,19 +144,16 @@ describe('home avatar computer connection', () => {
     vi.useFakeTimers();
     const harness = createAvatarDisplayHarness();
 
-    // App goes to background and stops its socket after 2.5s; timer must not expire in background.
     harness.apply('offline', false, undefined, true);
     vi.advanceTimersByTime(CONNECTION_NOTICE_DELAY_MS * 2);
     expect(harness.displayed()).toBe('connected');
 
-    // Foreground resume starts a fresh 3s grace window for normal reconnect.
     harness.apply('connecting', false, undefined, false);
     vi.advanceTimersByTime(800);
     expect(harness.displayed()).toBe('connected');
     harness.apply('connected', false, undefined, false);
     expect(harness.displayed()).toBe('connected');
 
-    // Returning from background after >3s reconnect still reveals connecting once the fresh 3s elapses.
     harness.apply('offline', false, undefined, true);
     vi.advanceTimersByTime(10_000);
     harness.apply('connecting', false, undefined, false);

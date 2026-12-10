@@ -1,13 +1,5 @@
 import type { WebPreferences } from 'electron';
 
-/**
- * Locked Electron BrowserWindow security baseline.
- *
- * Replaces prose-only BrowserWindow checklists with a compile-time and runtime
- * boundary: callers supply window-specific overrides (preload, partition,
- * backgroundThrottling, etc.) and cannot weaken any locked security flag or
- * pass `enableBlinkFeatures`.
- */
 export const LOCKED_SECURE_WEB_PREFERENCES = Object.freeze({
   sandbox: true,
   contextIsolation: true,
@@ -29,10 +21,6 @@ export type SecureWebPreferencesOverrides = Omit<WebPreferences, LockedSecureWeb
   [K in LockedSecureWebPreferenceKey]?: never;
 };
 
-/**
- * Build BrowserWindow `webPreferences` with all mandatory Electron security
- * options explicitly populated and non-overridable.
- */
 export function createSecureWebPreferences(
   overrides: SecureWebPreferencesOverrides = {},
 ): WebPreferences {

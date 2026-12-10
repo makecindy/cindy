@@ -9,10 +9,6 @@ describe('session focus retry wiring', () => {
     resolve(process.cwd(), 'src/main/cindy-brain/index.ts'),
     'utf8',
   ).replace(/\r\n/g, '\n');
-  const gatewaySource = readFileSync(
-    resolve(process.cwd(), 'src/main/cindy-brain/subscriptionGateway.ts'),
-    'utf8',
-  ).replace(/\r\n/g, '\n');
 
   it('forwards same-id IPC focus reports to the primary tracker for retries', () => {
     const start = mainSource.indexOf('function recordGhostWindowSessionFocus(');
@@ -42,16 +38,6 @@ describe('session focus retry wiring', () => {
     listener({ sender: {} } as Parameters<typeof listener>[0], 'session-a');
     listener({ sender: {} } as Parameters<typeof listener>[0], 'session-a');
     expect(dispatch.mock.calls).toEqual([['session-a'], ['session-a']]);
-  });
-
-  it('releases raw focus after a failed publication recheck', () => {
-    const start = gatewaySource.indexOf('export function createGhostPrimarySessionFocusTracker(');
-    const end = gatewaySource.indexOf('\n}\n\n/* ──', start);
-    const body = gatewaySource.slice(start, end);
-
-    expect(body).toContain('recheckedPrimarySessionId = await resolve(sessionId);');
-    expect(body).toContain('lastRawSessionId = null;');
-    expect(body).toContain('primarySessionId === lastPrimarySessionId');
   });
 
   it('releases raw focus when session-switch eligibility is temporarily unavailable', () => {

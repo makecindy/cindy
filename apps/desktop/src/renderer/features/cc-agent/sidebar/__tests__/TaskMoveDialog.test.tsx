@@ -124,7 +124,6 @@ const startButton = () => screen.getByRole('button', { name: /^taskMove\.dialog\
 it('lists the other computers with the reason each one cannot take the task', async () => {
   mount();
   await waitFor(() => expect(radio('B').getAttribute('aria-checked')).toBe('true'));
-  // The source computer and phones are not destinations.
   expect(screen.queryByRole('radio', { name: /^A/ })).toBeNull();
   expect(screen.queryByRole('radio', { name: /^phone/ })).toBeNull();
   await waitFor(() => expect(radio('broken').textContent).toContain('unavailable.unreachable'));
@@ -134,7 +133,6 @@ it('lists the other computers with the reason each one cannot take the task', as
   expect(radio('codexOnly').textContent).toContain('taskMove.dialog.unavailable.model');
   for (const name of ['offline', 'noControl', 'old', 'codexOnly', 'broken'])
     expect((radio(name) as HTMLButtonElement).disabled).toBe(true);
-  // The controller itself is a destination too, asked over the local channel.
   expect(radio('local').textContent).toContain('settings.devices.thisDevice');
   expect(h.request).toHaveBeenCalledWith(null, { action: 'caps' });
   expect(startButton().textContent).toBe('taskMove.dialog.start:B');
@@ -220,11 +218,9 @@ it('follows the task while the dialog is open: the running choice shows only whi
     await flush();
     expect((startButton() as HTMLButtonElement).disabled).toBe(false);
     expect(stop()).toBeNull();
-    // A turn starts after the dialog opened.
     moveInfo = { running: true, bindings: [] };
     await flush(2000);
     fireEvent.click(stop()!);
-    // The turn ends before the user moves it: nothing left to stop or wait for.
     moveInfo = { running: false, bindings: [] };
     await flush(2000);
     expect(stop()).toBeNull();
@@ -295,7 +291,6 @@ it('counts only the code changes for a computer that rebuilds the rest from the 
   });
   await waitFor(() => expect(location()).toBe('taskMigration.sameRepository'));
   expect(screen.getByText('taskMigration.sameRepositoryHint')).toBeTruthy();
-  // This computer would receive the whole folder: counted and labelled that way, asked once.
   fireEvent.click(radio('local'));
   await waitFor(() => expect(screen.getByText(/taskMigration\.fileSummary/)).toBeTruthy());
   expect(location()).toBe('taskMigration.newProject');
@@ -361,7 +356,6 @@ it('keeps the computer chosen for a retry when it can still take the task', asyn
 it('keeps a computer picked in the Move menu chosen when it cannot take the task, showing why', async () => {
   mount(session, 'old');
   await waitFor(() => expect(radio('old').textContent).toContain('taskMove.dialog.unavailable.upgrade'));
-  // B could take it, but the user picked another computer: nothing starts until they choose.
   expect(radio('B').getAttribute('aria-checked')).toBe('false');
   expect((startButton() as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(radio('B'));

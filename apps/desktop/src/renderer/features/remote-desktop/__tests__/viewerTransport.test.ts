@@ -86,14 +86,12 @@ it('identifies the first screenshot before video negotiation settles', () => {
   expect(snapshot).toMatchObject({ ready: true, transport: 'screenshots', latency: null });
 });
 
-// Unit, controller's transport transition (§3.2): retry can reuse the lease,
-// but must not reuse the replaced peer's snapshot or accept its late metrics.
 it('clears reception statistics for JPEG and rejects a retired attempt on the recovered lease', () => {
   receive({ type: 'iceConfig', attemptId: 'first' });
   receive({ type: 'streaming', attemptId: 'first' });
   receive({ type: 'network', attemptId: 'first', transport: 'direct', latencyMs: 23, decodedFps: 1.4 });
   expect(snapshot).toMatchObject({ transport: 'direct', latency: 23, videoQuality: { decodedFps: 1.4 } });
-  receive({ type: 'framePresented' }); // A late JPEG must not replace presented video.
+  receive({ type: 'framePresented' });
   expect(snapshot.transport).toBe('direct');
   receive({ type: 'fallback', attemptId: 'first' });
   expect(snapshot).toMatchObject({ transport: 'screenshots', latency: null, videoQuality: null });
@@ -115,7 +113,6 @@ it('does not present unrecognized routes or invalid latency as confirmed measure
   expect(snapshot).toMatchObject({ transport: 'direct', latency: null });
 });
 
-// Unit: a relay frame can outlive recovery of the same lease's video path.
 it('keeps recovered video when the obsolete screenshot times out', async () => {
   const original = api.request;
   let rejectFrame!: (cause: unknown) => void;
@@ -225,8 +222,6 @@ it('logs privacy-safe route transitions once per path change and resets after fa
   ]);
 });
 
-// Unit (§3.2): switching connectionRoute must persist the override, rebuild media without
-// ending the lease, enforce relay when TURN exists, and skip ICE fetch on direct.
 it('rebuilds media without stopping the lease when connectionRoute changes between relay and direct', async () => {
   controller.dispose();
   const requests: Array<Record<string, unknown>> = [];
@@ -342,8 +337,6 @@ it('rebuilds media without stopping the lease when connectionRoute changes betwe
   expect(requests.filter((r) => r.op === 'stop')).toEqual([]);
 });
 
-// Unit (§3.2): DesktopViewerController + real RemoteViewerConnection must authorize direct offers
-// via beginMedia without fetching TURN credentials (regression for PR #15561 DESKTOP_VIDEO_STOPPED).
 it('authorizes direct-route offers through RemoteViewerConnection without hitting TURN API', async () => {
   controller.dispose();
   const forwarded: Array<Record<string, unknown>> = [];
@@ -430,7 +423,6 @@ it('authorizes direct-route offers through RemoteViewerConnection without hittin
     snapshot = state;
   });
   await vi.advanceTimersByTimeAsync(0);
-  // Persisted direct route on initial connection: offer must reach host with zero TURN fetch.
   receive({ type: 'iceConfig', attemptId: 'd1' });
   await vi.advanceTimersByTimeAsync(0);
   expect(loadTurn).not.toHaveBeenCalled();
@@ -446,7 +438,6 @@ it('authorizes direct-route offers through RemoteViewerConnection without hittin
   );
   receive({ type: 'streaming', attemptId: 'd1' });
 
-  // Switch direct -> relay -> direct: every direct offer is authorized and retires the prior relay attempt.
   controller.connectionRoute('relay');
   await vi.advanceTimersByTimeAsync(0);
   receive({ type: 'iceConfig', attemptId: 'r1' });
@@ -462,7 +453,6 @@ it('authorizes direct-route offers through RemoteViewerConnection without hittin
   receive({ type: 'iceConfig', attemptId: 'd2' });
   await vi.advanceTimersByTimeAsync(0);
   expect(loadTurn).not.toHaveBeenCalled();
-  // Stale relay attempt is already invalidated by direct beginMedia.
   await expect(
     connection.request(
       connection.generation,

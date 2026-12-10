@@ -3,17 +3,6 @@ import type { XdtHelperToolRegistry, XdtHelperToolResult } from '../lizi_xdtHelp
 import type { LiziMcpSessionContext } from '../types.js';
 import { errorPayload, okPayload } from './_payload.js';
 
-/**
- * 代输入 (input handoff): the agent hands the owner what it must never see: a
- * sign-in, or a secret field on screen (password, key, verification code). The
- * owner signs in on the window itself and answers other secret fields from any
- * of their devices; values never come back here. A sign-in QR code is
- * handed to the owner to scan. Buttons and options stay with the agent.
- *
- * Independent of question tools: the model supplies a window or a screenshot
- * containing a sign-in QR code. Both use the existing host handoff lifecycle.
- */
-
 export interface InputHandoffToolRequest {
   purpose: string;
   note?: string;
@@ -23,11 +12,9 @@ export interface InputHandoffToolRequest {
   timeoutMinutes?: number;
 }
 
-/** A sign-in QR code the agent captured (a screenshot), not a window on this computer. */
 export interface InputHandoffImageRequest {
   purpose: string;
   note?: string;
-  /** A local image path (relative paths resolve against the task's folder) or a managed media URL. */
   image: string;
   timeoutMinutes?: number;
 }
@@ -38,7 +25,6 @@ export type InputHandoffToolResult =
 
 export interface InputHandoffCallbacks {
   start(context: LiziMcpSessionContext, request: InputHandoffToolRequest): Promise<InputHandoffToolResult>;
-  /** Scan from a picture: Cindy reads the code itself and shows the owner where it leads. */
   startImage?(context: LiziMcpSessionContext, request: InputHandoffImageRequest): Promise<InputHandoffToolResult>;
 }
 
@@ -101,10 +87,6 @@ export function toHandoffCompleteWhen(
   };
 }
 
-/**
- * Shared host admission: the caller checks, the start, and
- * the receipt. Failures the host can see right away come back here, not later.
- */
 export async function runInputHandoff(
   context: LiziMcpSessionContext,
   start: () => Promise<InputHandoffToolResult>,

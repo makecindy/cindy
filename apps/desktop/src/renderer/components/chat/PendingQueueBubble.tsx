@@ -20,7 +20,6 @@ import { UserMessage } from './UserMessage';
 export interface PendingQueueBubbleProps {
   pluginUi: import('@/cindy-brain/PluginUiContributions').PluginUiMessageCandidates;
   entry: QueuedMessage;
-  /** Owning task: remote images in a device-linked task resolve through it. */
   sessionId?: string;
   index: number;
   count: number;
@@ -28,7 +27,6 @@ export interface PendingQueueBubbleProps {
   steeringClientIds: readonly string[];
   editLocks: readonly string[];
   interactionLocks: readonly string[];
-  /** 用户停点在可见队列里的下标;-1 = 没有停点。 */
   stopIndex?: number;
   onHold?(clientId: string): void;
   onReleaseHold?(): void;
@@ -37,7 +35,6 @@ export interface PendingQueueBubbleProps {
   localSend?: boolean;
   simplifiedBotConversation?: boolean;
   onEdit(entry: QueuedMessage): void;
-  /** Omitted when the task's engine cannot take input into its running turn: no steer item. */
   onSteer?(clientId: string): Promise<boolean>;
   onRemove(clientId: string): void;
   onMove(clientId: string, targetIndex: number): void;
@@ -84,7 +81,6 @@ function RemoteQueueStatus({ entry, readOnly, onRetryDelivery, onDiscardDelivery
   );
 }
 
-/** Same full-content bubble as delivered input, with mobile's single queue menu. */
 export function PendingQueueBubble({
   pluginUi,
   entry,
@@ -127,7 +123,6 @@ export function PendingQueueBubble({
     },
   });
   const busy = Object.values(availability.actions).every((action) => action.disabled);
-  // 停点:它和它之后的排队消息都不会自动发送,这条推导与 main 的派发闸门同口径。
   const holdRow = resolveQueueHoldRow(stopIndex, index);
   const holdAvailable = Boolean(onHold) && !readOnly && holdRow.canHold && !busy;
   const releaseAvailable = Boolean(onReleaseHold) && !readOnly && holdRow.canRelease && !busy;
@@ -157,8 +152,6 @@ export function PendingQueueBubble({
       : presentation.isPlugin
         ? t('newChat.pendingQueue.pluginSenderFallback')
         : null);
-  // Plugin attribution can also be stamped by an edit of a composer item. Its
-  // chatMessage already has the display body, including ranges for UserMessage.
   const body = presentation.isSyntheticTrigger
     ? t(
         presentation.syntheticKind === 'continue'

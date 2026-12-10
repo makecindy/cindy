@@ -103,7 +103,6 @@ describe('MobileUpdateNoticeStore', () => {
     expect(onUpdate).toHaveBeenCalledOnce();
     expect(store.getSnapshot().entry).toBeNull();
 
-    // Enterprise URL falls back to isAppStore = false ("去更新")
     store.showBundleUpdate({
       version: '0.1.48',
       currentVersion: '0.1.47',
@@ -134,7 +133,6 @@ describe('MobileUpdateNoticeStore', () => {
     };
     const onCompleteRead = vi.fn();
 
-    // Blocked while Android sheet is visible
     expect(store.showPostUpdateNotice({
       versions: ['0.1.160'],
       initialNotice,
@@ -155,12 +153,10 @@ describe('MobileUpdateNoticeStore', () => {
     })).toBe(true);
     expect(store.getSnapshot().entry?.mode).toBe('post-update-notice');
 
-    // Android sheet appearing dismisses auto notice without marking read
     store.dismissAutoNotice();
     expect(store.getSnapshot().entry).toBeNull();
     expect(onCompleteRead).not.toHaveBeenCalled();
 
-    // TestFlight pre-update sheet is NOT dismissed by dismissAutoNotice
     store.showTestFlightUpdate({
       tfVersion: '0.999.0',
       buildNumber: '2026120501',
@@ -195,13 +191,11 @@ describe('MobileUpdateNoticeStore', () => {
     await vi.waitFor(() => expect(okStore.getSnapshot().noticeStatus).toBe('loaded'));
     expect(okStore.getSnapshot().notice?.intro).toBe('160 手机更新。');
 
-    // Switch language without network call
     const callsBeforeLocale = okFake.fetchImpl.mock.calls.length;
     okStore.syncLocale('en');
     expect(okFake.fetchImpl.mock.calls.length).toBe(callsBeforeLocale);
     expect(okStore.getSnapshot().notice?.intro).toBe('160 mobile update.');
 
-    // Switch to historical version 0.1.159
     okStore.selectVersion('0.1.159', 'en');
     await vi.waitFor(() => expect(okStore.getSnapshot().notice?.version).toBe('0.1.159'));
     expect(okStore.getSnapshot().notice?.intro).toBe('159 mobile polish.');
@@ -218,7 +212,6 @@ describe('MobileUpdateNoticeStore', () => {
       onPreviewUpdateConfirmed,
     });
 
-    // 1. Loaded structured notice + tap "Later" (close) -> MUST NOT record previewed version (口径 A)
     store.showBundleUpdate({
       version: '0.1.48',
       currentVersion: '0.1.47',
@@ -232,7 +225,6 @@ describe('MobileUpdateNoticeStore', () => {
     store.close();
     expect(onPreviewUpdateConfirmed).not.toHaveBeenCalled();
 
-    // 2. Loaded structured notice + tap primary update button -> records previewed version
     const onUpdate = vi.fn();
     store.showTestFlightUpdate({
       tfVersion: '0.999.0',
@@ -249,7 +241,6 @@ describe('MobileUpdateNoticeStore', () => {
     expect(onPreviewUpdateConfirmed).toHaveBeenCalledExactlyOnceWith('0.1.160');
     expect(onUpdate).toHaveBeenCalledOnce();
 
-    // 3. Fallback-only (no structured notice loaded, e.g. timeout/404) + tap primary -> MUST NOT record
     onPreviewUpdateConfirmed.mockClear();
     const emptyFake = makeFakeClient({ indexResult: { status: 'not-found' } });
     const fallbackStore = new MobileUpdateNoticeStore({
@@ -304,7 +295,6 @@ describe('MobileUpdateNoticeStore', () => {
 
     store.confirmPrimary();
     expect(store.getSnapshot().entry).toBeNull();
-    // Must not launch external store before persistence finishes
     expect(events).toEqual(['persist-start:0.1.160']);
 
     resolvePersist();
@@ -314,7 +304,6 @@ describe('MobileUpdateNoticeStore', () => {
       'open-store',
     ]));
 
-    // Persistence rejection must still invoke onUpdate (fail-safe)
     const onUpdateAfterErr = vi.fn();
     const failStore = new MobileUpdateNoticeStore({
       client: okFake.client,
@@ -381,7 +370,6 @@ describe('runAutoMobileReleaseNoticeCheck', () => {
   });
 
   it('catches intermediate mobile notice on multi-version jump where latest was skipped, and advances cursor on dismiss', async () => {
-    // 0.1.158 -> 0.1.160 where 0.1.160 was desktop-only (not in mobile index) but 0.1.159 has mobile notes
     const { client } = makeFakeClient({
       indexResult: { status: 'ok', data: ['0.1.159'] },
       notices: { '0.1.159': NOTICE_159 },
@@ -404,7 +392,6 @@ describe('runAutoMobileReleaseNoticeCheck', () => {
     expect(outcome).toBe('shown');
     expect(store.getSnapshot().entry?.mode).toBe('post-update-notice');
     expect(store.getSnapshot().notice?.version).toBe('0.1.159');
-    // Must not advance before the user actually closes the notice
     expect(writeLastSeen).not.toHaveBeenCalled();
 
     store.close();
@@ -484,7 +471,6 @@ describe('runAutoMobileReleaseNoticeCheck', () => {
   });
 
   it('shows only unseen newer notices when upgrading past an earlier previewed version', async () => {
-    // User previewed 0.1.159 before updating, later jumped from 0.1.158 directly to 0.1.160
     const { client } = makeFakeClient({
       indexResult: { status: 'ok', data: ['0.1.160', '0.1.159'] },
       notices: { '0.1.160': NOTICE_160, '0.1.159': NOTICE_159 },

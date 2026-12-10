@@ -46,7 +46,6 @@ export async function probeWorkerProject(
     result.commonDir = await fs.realpath(common);
     result.isWorktree = identity(await fs.realpath(gitDir)) !== identity(result.commonDir);
     if (result.isWorktree) result.worktreeName = path.basename(root);
-    // worktree list's first entry is the main checkout (also handles separate git dirs).
     const { stdout: list } = await gitExec(
       ['worktree', 'list', '--porcelain', '-z'],
       directory,
@@ -71,7 +70,6 @@ export async function probeWorkerProject(
     }
     result.dirty = lines.some((line) => line.length > 0 && !line.startsWith('# '));
   } catch {
-    /* Non-Git directories remain valid projects. */
   }
   return result;
 }
@@ -96,12 +94,10 @@ function validateWorktreeSource(sourceBranch: string | undefined): void {
   }
 }
 
-/** Orca's explicit origin shorthand always names the remote tracking ref. */
 function qualifyWorkerRemoteSource(source: string): string {
   return source.startsWith('origin/') ? `refs/remotes/${source}` : source;
 }
 
-/** Resolve the optional tool revision before reserving a slot or creating a checkout. */
 export async function resolveWorkerWorktreeSourceSelection(
   directory: string,
   sourceBranch?: string,
@@ -142,7 +138,6 @@ export async function resolveWorkerWorktreeSourceSelection(
       if (sourceBranch !== undefined) {
         try {
           validateWorktreeSource(sourceBranch);
-          // The new-task picker stores the remote option as a full tracking ref.
           sourceBranch = qualifyLocalWorkerBranch(sourceBranch);
           await gitExec(
             ['rev-parse', '--verify', '--quiet', '--end-of-options', `${sourceBranch}^{commit}`],
@@ -177,13 +172,11 @@ export async function resolveWorkerWorktreeSourceSelection(
   if (info.headState === 'unborn' || !info.branch) {
     throw new Error('Worker worktree requires a repository with a commit');
   }
-  // A checkout's attached branch is local even when its name looks like an origin ref.
   const currentBranch =
     info.headState === 'branch' ? qualifyLocalWorkerBranch(info.branch) : info.branch;
   return { sourceBranch: currentBranch, source, ...(fallbackReason ? { fallbackReason } : {}) };
 }
 
-/** Compatibility reader for callers that only need the resolved revision. */
 export async function resolveWorkerWorktreeSource(
   directory: string,
   sourceBranch?: string,
@@ -204,22 +197,17 @@ export async function createWorkerWorktree(
 ): Promise<string> {
   const info = await probeWorkerProject(directory);
   if (!info.baseRepo) throw new Error('Worker worktree requires a Git repository');
-  // A Worker based on the origin default starts from a freshly fetched ref, like the
-  // Desktop new-task entry; other sources (the lead's branch, a commit) are unchanged.
   const created = await WorktreeManager.createWorktree(
     { sessionId, baseRepo: info.baseRepo, name: '', sourceBranch: qualifyWorkerRemoteSource(sourceBranch) },
     { trackBackgroundCheckout: true, refreshDefaultSource: true },
   );
   if (!created.ok) throw new Error(`Worker worktree creation failed: ${created.error.message}`);
-  // Probe paths are realpaths, so a symlink spelling cannot change the subproject offset.
   const relative =
     info.checkoutRoot && info.realDirectory
       ? path.relative(info.checkoutRoot, info.realDirectory)
       : '';
   if (!relative) return created.meta.path;
 
-  // Stage checkout only includes root startup files. A subproject and its rules need
-  // the full checkout; root-directory Workers keep the normal asynchronous startup.
   await WorktreeManager.awaitBackgroundCheckout(sessionId);
   const subproject = path.join(created.meta.path, relative);
   try {
@@ -237,7 +225,6 @@ export async function createWorkerWorktree(
     )
       return subproject;
   } catch {
-    // The selected source branch may not contain this subproject.
   }
   log.warn('Worker subproject is unavailable within the new worktree; using its root', {
     sessionId,

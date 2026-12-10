@@ -8,6 +8,9 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
+import { applyRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
+import { toast } from '@/lib/toast';
 import { TaskMoveSubmenu, moveRemoteTaskProject } from '../TaskMoveSubmenu';
 const h = vi.hoisted(() => ({
   request: vi.fn(),
@@ -23,7 +26,12 @@ vi.mock('react-i18next', () => ({
       key === 'taskMove.toComputer' ? `to:${options?.name}` : key,
   }),
 }));
-vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock('@/lib/toast', () => ({
+  toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(() => 'notice'), dismiss: vi.fn() },
+}));
+vi.mock('@/lib/makerChatStore', () => ({
+  makerChatStore: { getRunningSnapshot: () => new Map(), subscribeAll: () => () => {}, stopSession: vi.fn() },
+}));
 vi.mock('@/features/device-link/remoteProjectsStore', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/features/device-link/remoteProjectsStore')>();
   return {
@@ -88,18 +96,20 @@ beforeEach(() => {
 afterEach(cleanup);
 async function mount(task = session, onContinueElsewhere?: (deviceId: string) => void) {
   render(
-    <DropdownMenu defaultOpen>
-      <DropdownMenuTrigger>More</DropdownMenuTrigger>
-      <DropdownMenuContent>
-        <TaskMoveSubmenu
-          session={task}
-          disabled={false}
-          localProjects={null}
-          onBrowseRemote={h.browse}
-          onContinueElsewhere={onContinueElsewhere}
-        />
-      </DropdownMenuContent>
-    </DropdownMenu>,
+    <ConfirmDialogProvider>
+      <DropdownMenu defaultOpen>
+        <DropdownMenuTrigger>More</DropdownMenuTrigger>
+        <DropdownMenuContent>
+          <TaskMoveSubmenu
+            session={task}
+            disabled={false}
+            localProjects={null}
+            onBrowseRemote={h.browse}
+            onContinueElsewhere={onContinueElsewhere}
+          />
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </ConfirmDialogProvider>,
   );
   fireEvent.keyDown(
     screen.getByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.moveToProject' }),
@@ -128,8 +138,49 @@ it('moves a remote task to a project on its source computer using the host busin
     ]),
   );
 });
-// #7972: the current project must be disabled even when execution uses a checkout.
-// Real menu entry; old coverage used identical project/cwd, unit interaction tier.
+it.each([true, false])('leaves idle remote lead eligibility to the source host (accepted: %s)', async (accepted) => {
+  if (!accepted) h.request.mockRejectedValueOnce(new Error('MIGRATION_PROJECT_PRECONDITION_FAILED'));
+  await mount({ ...session, orcaRole: 'lead' });
+  fireEvent.click(screen.getByRole('menuitem', { name: /another/ }));
+  await waitFor(() => {
+    if (accepted) expect(toast.success).toHaveBeenCalledWith('taskMove.moved');
+    else expect(toast.error).toHaveBeenCalledOnce();
+  });
+  expect(h.request).toHaveBeenCalledExactlyOnceWith('A', {
+    action: 'move-project', sessionId: 'task', workingDir: '/source/another',
+  });
+  expect(h.invoke).not.toHaveBeenCalledWith('A', 'local-db:orca-workflows:list-workers-by-lead', expect.anything());
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  if (!accepted) {
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(h.merge).not.toHaveBeenCalled();
+  }
+});
+it('asks how to move a running remote task and moves it once the turn ends', async () => {
+  applyRemoteSessionActivity('A', { sessionId: 'task', phase: 'running' });
+  await mount();
+  fireEvent.click(screen.getByRole('menuitem', { name: /another/ }));
+  const dialog = await screen.findByRole('alertdialog');
+  expect(dialog.textContent).toContain('taskMove.running.description');
+  expect(screen.getByRole('button', { name: 'taskMove.dialog.whenRunning.stop' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'taskMove.running.wait' }));
+  await waitFor(() => expect(toast.info).toHaveBeenCalledWith('taskMove.banner.waiting', expect.anything()));
+  vi.useFakeTimers();
+  try {
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(h.request).not.toHaveBeenCalledWith('A', expect.objectContaining({ action: 'move-project' }));
+    applyRemoteSessionActivity('A', { sessionId: 'task', phase: 'completed' });
+    await vi.advanceTimersByTimeAsync(500);
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(h.request).toHaveBeenCalledWith('A', {
+    action: 'move-project',
+    sessionId: 'task',
+    workingDir: '/source/another',
+  });
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith('taskMove.moved'));
+});
 it('disables explicit membership rather than the execution directory', async () => {
   await mount({ ...session, projectDir: '/source/current', workingDir: '/tmp/checkout' });
   const current = screen.getByRole('menuitem', { name: /current\/source\/current/ });
@@ -151,7 +202,6 @@ it('opens the source folder picker and lists no other computers (they move throu
 });
 it('lists the other computers under Move and opens the move dialog for the one picked', async () => {
   await mount(session, h.elsewhere);
-  // The task is on A: the other computers, this one included; offline ones say so.
   await screen.findByRole('menuitem', { name: /to:B/ });
   expect(screen.queryByRole('menuitem', { name: /to:A/ })).toBeNull();
   expect(screen.getByText('taskMove.otherComputers')).toBeTruthy();
@@ -163,7 +213,6 @@ it('lists the other computers under Move and opens the move dialog for the one p
   expect(offline.textContent).toContain('taskMove.offline');
   fireEvent.click(screen.getByRole('menuitem', { name: /to:B/ }));
   expect(h.elsewhere).toHaveBeenCalledExactlyOnceWith('B');
-  // Picking a computer only opens the dialog; nothing moves yet.
   expect(h.request).not.toHaveBeenCalledWith('A', expect.objectContaining({ action: 'start' }));
 });
 

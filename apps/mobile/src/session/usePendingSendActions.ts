@@ -12,7 +12,6 @@ import { remoteSessionStore } from './remoteSessionStore';
 import type { PendingSendBubbleActions } from './PendingSendBubble';
 import type { QueuedRemoteMessage } from './types';
 
-/** Keep outbox callbacks stable without capturing records from an earlier task. */
 export function usePendingOutboxActions({
   deviceId, deviceName: _deviceName, sessionId, router: _router, outboxSessionAliveRef,
   setError, setQueueSelectedClientId, t, onDeletedUncreatedSession,
@@ -27,6 +26,8 @@ export function usePendingOutboxActions({
   t: TFunction;
   onDeletedUncreatedSession?(): void;
 }) {
+  const activeDevice = useRef(deviceId);
+  activeDevice.current = deviceId;
   const findDurableOutboxRecord = useCallback((clientId: string) => getCurrentMobileOutboxRecords().find((r) =>
     r.deviceId === deviceId && r.item.sessionId === sessionId && r.item.clientId === clientId), [deviceId, sessionId]);
   const retryOutboxItem = useCallback((clientId: string) => {
@@ -55,27 +56,28 @@ export function usePendingOutboxActions({
     void mobileDurableOutbox.update(record, {
       state: 'queued',
       error: undefined,
-      // A stored failure can predate the exact history check. The runner must
-      // prove absence on the original task before retrying the original ID.
       ...(isDurableOutboxUnsent(record) ? {} : { retryAfterConfirmedMiss: true }),
     }).catch((err) => setError(formatRemoteError(err)));
   }, [findDurableOutboxRecord, sessionId, setError, setQueueSelectedClientId]);
-  const removeOutboxItem = useCallback((clientId: string) => {
+  const removeOutboxItem = useCallback((clientId: string, confirmation?: 'confirmed-session') => {
     const record = findDurableOutboxRecord(clientId);
     if (!record || record.historyConfirmation === 'requested' || isDurableCreationDraft(record)) return;
     const owner = getMobileAuthOwner();
+    const isCurrentScreen = () => isMobileAuthOwnerCurrent(owner) && outboxSessionAliveRef.current === sessionId
+      && activeDevice.current === deviceId;
     const showConfirm = (candidate: typeof record) => {
       const unconfirmed = candidate.historyConfirmation === 'unconfirmed';
       const uncreatedSession = hasUncreatedHostSession(candidate);
+      if (confirmation && !uncreatedSession) return;
       if (uncreatedSession && !canDiscardUncreatedSession(candidate) && candidate.state !== 'failed') return;
       const confirmRemove = () => {
-        if (!isMobileAuthOwnerCurrent(owner) || outboxSessionAliveRef.current !== sessionId) return;
+        if (!isCurrentScreen()) return;
         const latest = findDurableOutboxRecord(clientId);
         if (!latest || latest.historyConfirmation === 'requested' || isDurableCreationDraft(latest)) return;
         const latestUncreated = hasUncreatedHostSession(latest);
         const latestUnconfirmed = latest.historyConfirmation === 'unconfirmed';
         if (latestUncreated !== uncreatedSession || latestUnconfirmed !== unconfirmed) {
-          showConfirm(latest);
+          if (!confirmation) showConfirm(latest);
           return;
         }
         const canDiscardLocally = latestUncreated && canDiscardUncreatedSession(latest);
@@ -115,10 +117,11 @@ export function usePendingOutboxActions({
                   : {}),
               });
             }
+            if (!isMobileAuthOwnerCurrent(owner)) return;
             remoteSessionStore.applySessionPatch(deviceId, sessionId, { status: 'deleted' });
             remoteSessionStore.setInputProjectionOptimistically(sessionId, null);
             remoteSessionStore.clearPendingTitlePreview(sessionId);
-            onDeletedUncreatedSession?.();
+            if (isCurrentScreen()) onDeletedUncreatedSession?.();
           } else if (unconfirmed) {
             await mobileDurableOutbox.discardUnconfirmed(latest);
             endOutboxBackgroundSend(latest);
@@ -131,9 +134,13 @@ export function usePendingOutboxActions({
           }
         };
         void remove().catch((err) => {
-          if (isMobileAuthOwnerCurrent(owner) && outboxSessionAliveRef.current === sessionId) setError(formatRemoteError(err));
+          if (isCurrentScreen()) setError(formatRemoteError(err));
         });
       };
+      if (confirmation) {
+        confirmRemove();
+        return;
+      }
       Alert.alert(
         t(uncreatedSession ? 'session.menu.deleteConfirmTitle' : 'session.outbox.deleteConfirmTitle'),
         t(uncreatedSession ? 'session.menu.deleteConfirmBody'
@@ -146,17 +153,16 @@ export function usePendingOutboxActions({
     };
     showConfirm(record);
   }, [deviceId, findDurableOutboxRecord, onDeletedUncreatedSession, outboxSessionAliveRef, sessionId, setError, setQueueSelectedClientId, t]);
-  return { findDurableOutboxRecord, retryOutboxItem, removeOutboxItem };
+  const deleteConfirmedSession = (creationClientId: string | undefined, deleteOrdinarySession: () => void) => {
+    const creation = creationClientId ?? getCurrentMobileOutboxRecords().find((r) => r.deviceId === deviceId
+      && r.item.sessionId === sessionId && hasUncreatedHostSession(r) && !isDurableCreationDraft(r)
+      && (r.state === 'failed' || r.cancelRequested))?.item.clientId;
+    if (creation !== undefined) removeOutboxItem(creation, 'confirmed-session');
+    else deleteOrdinarySession();
+  };
+  return { findDurableOutboxRecord, retryOutboxItem, removeOutboxItem, deleteConfirmedSession };
 }
 
-/**
- * Shared action object for message rows; look up queue entries when clicked.
- *
- * Every row receives this object, so its identity decides whether a visible row can skip
- * re-rendering. The page rebuilds the queue callbacks on most updates (a running turn changed
- * it about once a second), so the object only changes with what the bubbles display; calls
- * always reach the latest callbacks.
- */
 export function usePendingSendActions(options: {
   waitingComputerName?: string;
   reconnectComputer?: () => void;

@@ -8,12 +8,10 @@ export {
 export interface PluginModelPickerOptions {
   allowRemote?: boolean;
   initial?: PluginModelPickerRoute;
-  /** Host-issued origin; never use the most recently active phone. */
   mobilePageId?: string;
 }
 
 export interface PluginModelPickerClearOption {
-  /** Top clear/reset row label (e.g. "Follow this task"). Trimmed non-empty string, <= 80 chars. */
   label: string;
   selected?: boolean;
 }
@@ -21,9 +19,7 @@ export interface PluginModelPickerClearOption {
 export interface PluginModelPickerPresentation extends PluginModelPickerRequest {
   deviceId?: string;
   remoteViewId?: string;
-  /** Local page presentation, authored by Main, never sent over device-link. */
   pageAnchor?: { guestId: number; rect: PluginModelPickerRect; zoomFactor?: number };
-  /** Optional local clear/reset row above the model list, never sent over device-link. */
   clearOption?: { label: string; selected: boolean };
 }
 
@@ -34,13 +30,10 @@ export interface PluginModelPickerRect {
   height: number;
 }
 
-/** Page-local CSS pixels from the trigger's getBoundingClientRect(). */
 export interface PluginPageModelPickerOptions {
   anchor: PluginModelPickerRect;
   initial?: PluginModelPickerRoute;
-  /** New page API includes all execution sources by default. */
   allowRemote?: boolean;
-  /** Optional top clear/reset row (e.g. "Follow this task"). */
   clearOption?: PluginModelPickerClearOption;
 }
 

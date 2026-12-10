@@ -44,7 +44,7 @@ describe('floating connection notice', () => {
     update(true, true);
     expect(visible).toBe(true);
     vi.advanceTimersByTime(400);
-    update(true); // Preview aligned, but other content is still synchronizing.
+    update(true);
     expect(visible).toBe(true);
     vi.advanceTimersByTime(3_000);
     expect(visible).toBe(true);

@@ -40,8 +40,6 @@ function toolUse(id: string, toolName: string, input: unknown, seconds: number):
 }
 
 describe('my questions', () => {
-  // Unit / DESIGN.md 提问导航: actual durable render projection, not role=user alone.
-  // Existing rendering tests don't check source ownership or the viewport's earlier question.
   it('includes only own questions and finds the previous own question at the reading anchor', () => {
     const user = (id: string, idx: number, agentMeta: RemoteMessage['agentMeta'] = null, content: unknown = id) =>
       message({ id, role: 'user', createdAt: at(idx), agentMeta, content });
@@ -67,8 +65,6 @@ describe('my questions', () => {
     expect(currentMyQuestion(questions, items, { atEnd: false, anchor: { key: 'message-guest', viewportOffset: -20 } })).toBe('first');
     expect(currentMyQuestion(questions, items, { atEnd: true, anchor: null })).toBe('phone');
   });
-  // Unit / DESIGN.md 提问导航: session-origin previews show the request, not
-  // the provenance heading that normalization retains in the chat body.
   it('previews the delegated request from a session-origin envelope without exposing metadata', () => {
     const origin = { origin: { kind: 'session', senderSessionId: 'other' } };
     const envelope = [
@@ -84,8 +80,6 @@ describe('my questions', () => {
         '[来源] 原话', '用户原话："看看日志"', 'Agent补充：""',
       ].join('\n'), agentMeta: origin }),
     ]);
-    // The full chat still renders provenance and both texts; only the directory
-    // preview chooses the readable current request.
     expect(items[0]).toMatchObject({
       type: 'message',
       message: { body: [
@@ -101,8 +95,6 @@ describe('my questions', () => {
       ['context', '看看日志', false],
     ]);
   });
-  // Unit / iOS native details: a glyph describes an attachment-only question,
-  // not every message that happens to carry an attachment. Mixed files use file glyph.
   it('distinguishes image-only and mixed attachment previews from text questions', () => {
     const image = { originalName: 'image.png', url: 'https://example.com/image.png', mimeType: 'image/png' };
     const file = { originalName: 'notes.md', path: '/tmp/notes.md', mimeType: 'text/markdown' };
@@ -118,8 +110,6 @@ describe('my questions', () => {
 });
 
 describe('messageRenderModel', () => {
-  // #6351: remote JSON must reach the actual work fold, not only normalization.
-  // Two completed items from failed samples must not look like accepted replies.
   it('folds remote failed samples before success and retains their original records', () => {
     const messages = [
       message({ id: 'u', role: 'user', content: 'Start', createdAt: at(1) }),
@@ -179,7 +169,6 @@ describe('messageRenderModel', () => {
       message({ id: 'progress2', role: 'assistant', content: 'Still checking.', createdAt: at(5) }),
     ];
     const items = buildMobileMessageRenderItems(messages, { isSessionStreaming: true });
-    // Finished phases fold under a still-running summary; the latest progress stays below it.
     expect(items.map((item) => item.key)).toEqual(['message-u1', 'work-summary-read1', 'message-progress2']);
     const fold = expectType(items[1], 'work_group');
     expect(fold.isStreaming).toBe(true);
@@ -322,7 +311,6 @@ describe('messageRenderModel', () => {
       message({ id: 'answer', role: 'assistant', content: 'patched', createdAt: at(5) }),
     ]);
 
-    // 桌面共享实现下 todo 卡作为顶层独立项渲染,不再折叠进 work_group。
     expect(items.map((item) => item.type)).toEqual(['todo', 'message']);
     const todo = expectType(items[0], 'todo');
     expect(todo.key).toBe('todo-todo-1');
@@ -373,8 +361,6 @@ describe('messageRenderModel', () => {
       message({ id: 'final', role: 'assistant', content: 'Final answer', createdAt: at(8) }),
     ]);
 
-    // todo 卡在桌面共享实现里是 work_group 的边界(不计入 children),折叠组到 todo 处收口,
-    // todo 作为顶层项紧随其后。work_group 时长由专门的「counts restored thinking duration」用例覆盖。
     expect(items.map((item) => item.type)).toEqual(['message', 'work_group', 'todo', 'message']);
     const group = expectType(items[1], 'work_group');
     expect(group.key).toBe('work-summary-thinking');
@@ -548,10 +534,6 @@ describe('messageRenderModel', () => {
     expect(task.update?.summary).toBe('Audited 3 files');
   });
 
-  // 回归:断开重连后 agent_task_update(live-only)为空,但已完成子任务的工具结果已持久化进
-  // secondaryBody。整条链路(归一化 → render item → 卡片 model)必须仍判为 completed 且显示结果,
-  // 而不是退回「运行中」。守住 MessageRenderer.AgentTaskCard 把 result 喂给 buildAgentTaskCardModel
-  // 这条 P1 修复(此前漏传导致重连显示运行中、无摘要)。
   it('reconstructs a completed sub-agent task from the persisted tool result on reconnect (no live update)', () => {
     const items = buildMobileMessageRenderItems(
       [
@@ -565,16 +547,14 @@ describe('messageRenderModel', () => {
         }),
       ],
       {},
-      undefined, // 重连:无 live taskUpdates
+      undefined,
     );
 
     expect(items.map((item) => item.type)).toEqual(['work_group']);
     const task = expectType(expectType(items[0], 'work_group').children[0], 'agent_task');
     expect(task.update).toBeUndefined();
-    // render item 必须携带持久化结果,卡片才有完成信号可用。
     expect(task.toolCall?.secondaryBody).toBe('Audited 3 files, all good');
 
-    // 复刻 MessageRenderer.AgentTaskCard 的 model 构建调用(含 result),锁住 P1 修复。
     const content = task.toolCall?.source.content;
     const toolInput = content && typeof content === 'object' && !Array.isArray(content)
       ? (content as Record<string, unknown>).input
@@ -622,7 +602,6 @@ describe('messageRenderModel', () => {
     })).toBe(tailOnly);
   });
 
-  // 操作行只挂每轮收尾正文(对齐桌面 #456):标注逻辑见 markTurnFinalAssistants。
   describe('turn-final assistant marking', () => {
     function turnFinalKeys(items: readonly MobileMessageRenderItem[]): string[] {
       const keys: string[] = [];
@@ -675,7 +654,6 @@ describe('messageRenderModel', () => {
     it('folds an earlier short sealed reply when a background task auto-continues the user request', () => {
       const items = backgroundContinuation('还有一个后台任务在跑。');
 
-      // 折进「已工作」后仍是一次 SDK turn 的收尾正文,展开可见其操作行。
       expect(turnFinalKeys(items)).toEqual(['main-summary', 'gate-followup']);
       expect(items.map((item) => item.type)).toEqual(['message', 'work_group', 'message']);
     });
@@ -731,8 +709,6 @@ describe('messageRenderModel', () => {
     });
 
     it('keeps completed tail actions visible when a local system card trails the answer (PR #495 review)', () => {
-      // 已完成回答后追加本地 system card(/pwd、/context、compact 等):tail 末尾是
-      // kind:'system',不得被当成 active turn 而抑制上一条回答的操作行。
       const messages = [
         message({ id: 'u1', role: 'user', content: { text: 'q' }, createdAt: at(1) }),
         message({ id: 'a1', role: 'assistant', content: '上一轮已完成回答', createdAt: at(2) }),
@@ -757,11 +733,9 @@ describe('messageRenderModel', () => {
     it('scopes unsettled tools to the active tail so historical turns never spin (PR #495 review)', () => {
       const items = buildMobileMessageRenderItems([
         message({ id: 'u1', role: 'user', content: { text: 'q1' }, createdAt: at(1) }),
-        // 历史 turn 被中断:tool_result 永久缺失。
         toolUse('stale-tool', 'Bash', { command: 'sleep 999' }, 2),
         message({ id: 'a1', role: 'assistant', content: '第一轮结论', createdAt: at(3) }),
         message({ id: 'u2', role: 'user', content: { text: 'q2' }, createdAt: at(4) }),
-        // active tail 的 pending 工具:允许 running。
         toolUse('live-tool', 'Bash', { command: 'pnpm test' }, 5),
       ], { isSessionStreaming: true });
 
@@ -774,9 +748,7 @@ describe('messageRenderModel', () => {
       };
       items.forEach(visit);
 
-      // 历史 turn 缺 result 的工具被收敛为已完成,后续流式不再转圈。
       expect(tools.get('stale-tool')).toBe(true);
-      // 尾部 turn 的 pending 工具保留未完成信号(流式中显示 running)。
       expect(tools.get('live-tool')).toBe(false);
     });
 
@@ -784,7 +756,6 @@ describe('messageRenderModel', () => {
       const items = buildMobileMessageRenderItems([
         message({ id: 'u1', role: 'user', content: { text: 'q' }, createdAt: at(1) }),
         message({ id: 'a1', role: 'assistant', content: '汇报前的句子', createdAt: at(2) }),
-        // orca worker 回报(kind=user 但 label=orca:report):不是真实用户消息,不切 turn。
         message({
           id: 'report',
           role: 'user',
@@ -806,7 +777,6 @@ describe('messageRenderModel', () => {
           content: { toolUseId: 'agent-1', toolName: 'Agent', input: { description: '子任务' } },
           createdAt: at(3),
         }),
-        // 子 agent 内层 user(parentUuid 指向 Agent 调用):不是顶层 turn 边界,不能把 outer-mid 标 final。
         message({
           id: 'inner-u',
           role: 'user',
@@ -814,7 +784,6 @@ describe('messageRenderModel', () => {
           agentMeta: { parentUuid: 'agent-1' },
           createdAt: at(4),
         }),
-        // 子 agent 内层正文(parentUuid 指向 Agent 调用):过程内容,不标收尾。
         message({
           id: 'inner-a',
           role: 'assistant',
@@ -877,9 +846,6 @@ describe('messageRenderModel', () => {
 
   describe('合成续跑行(隐藏 UI 指令)', () => {
     it('drops synthetic trigger rows from render items while keeping them as turn boundaries', () => {
-      // 场景:上一轮失败(工具永久缺 tool_result),桌面「继续」发出隐藏续跑 prompt,
-      // 新一轮工作进行中。要求:(a) 续跑行不渲染;(b) 它仍是 turn 边界——上一轮的
-      // 未完成工具收敛为 done,只有续跑之后的新工具算 active tail 转圈。
       const items = buildMobileMessageRenderItems([
         message({ id: 'ask', role: 'user', content: { text: '帮我跑一下任务' }, createdAt: at(1) }),
         toolUse('stale-tool', 'Bash', { command: 'pnpm build' }, 2),
@@ -892,14 +858,12 @@ describe('messageRenderModel', () => {
         toolUse('live-tool', 'Bash', { command: 'pnpm build --retry' }, 4),
       ], { isSessionStreaming: true });
 
-      // 续跑行被剔除:render items 里没有任何 message item 带隐藏 prompt 文本
       const messageBodies = items
         .filter((item): item is Extract<MobileMessageRenderItem, { type: 'message' }> => item.type === 'message')
         .map((item) => item.message.body);
       expect(messageBodies).toEqual(['帮我跑一下任务']);
       expect(JSON.stringify(items)).not.toContain('[UI_ACTION_TRIGGER]');
 
-      // turn 边界仍生效:续跑前的旧工具收敛 done,续跑后的新工具保持 running
       const staleGroup = expectType(expectType(items[1], 'work_group').children[0], 'tool_group');
       expect(staleGroup.tools[0].toolSettled).toBe(true);
       const liveGroup = expectType(expectType(items[2], 'work_group').children[0], 'tool_group');
@@ -908,12 +872,6 @@ describe('messageRenderModel', () => {
   });
 
   describe('历史窗口空洞', () => {
-    /**
-     * 2026-07-31 手机端实测:窗口由"冷开缓存的首段 + 最新页的尾段"拼成(中间 400 余行从未
-     * 加载),整场会话被渲染成 3 个 item —— 首条 user、一条「已工作 142m 32s」、最后一条回复。
-     * 那条组吞掉了中间 6 轮对话,时长也谎报成整场跨度。窗口本身由 historyWindowGap 的补齐
-     * 自愈,这里锁住渲染层的兜底:即使补不回来,也不许把两段不相干的历史折成一条。
-     */
     const minutes = (value: number): string =>
       new Date(Date.parse('2026-07-31T06:00:00.000Z') + value * 60_000).toISOString();
 
@@ -922,12 +880,10 @@ describe('messageRenderModel', () => {
         message({ id: 'ask', role: 'user', content: { text: '帮我解决下这个问题', images: [], files: [] }, createdAt: minutes(0) }),
         message({ id: 'head-thinking', role: 'thinking', content: { thinking: '先看仓库规则', durationMs: 2_000 }, createdAt: minutes(0) }),
         message({ id: 'head-tool', role: 'tool_use', toolUseId: 'head-tool', content: { toolUseId: 'head-tool', toolName: 'Read', input: { file_path: '/repo/AGENTS.md' } }, createdAt: minutes(1) }),
-        // ↑ 首段到此为止;↓ 尾段直接跳到两小时后(中间的 user 行与动作全部缺席)
         message({ id: 'tail-tool', role: 'tool_use', toolUseId: 'tail-tool', content: { toolUseId: 'tail-tool', toolName: 'Bash', input: { command: 'gh pr view 1194' } }, createdAt: minutes(140) }),
         message({ id: 'tail-answer', role: 'assistant', content: 'PR #1194 已合并', createdAt: minutes(142) }),
       ], { isSessionStreaming: false });
 
-      // 修复前:['message','work_group','message'],那条 work_group 的 durationMs = 142 分钟。
       expect(items.map((item) => item.type)).toEqual(['message', 'work_group', 'work_group', 'message']);
       for (const item of items) {
         if (item.type !== 'work_group') continue;

@@ -1,9 +1,3 @@
-/** Production ensureMobileAgentNetIdentity: offline restart with an unexpired
- * certificate must retain LAN admission and retry early renewal without extending
- * expiry. Pairing tests never load an official identity in its last 24 hours.
- * Unit: real signed enrollment/certificate checks; native engine, secure vault
- * and Fetch are memory boundaries. No network, disk, module resets or real waits.
- */
 import { randomBytes, randomUUID, generateKeyPairSync } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { identityFromSeed, issueCertificate, publicBytes, signature } from '../../../../packages/agent-net-relay/src/index.js';
@@ -67,7 +61,7 @@ it('keeps an existing signer and socket identity when early renewal is temporari
   failure = new TypeError('Network request failed');
   const retained = await ensureMobileAgentNetIdentity(options);
   expect(retained).toBe(first);
-  expect(state.destroy).toHaveBeenCalledTimes(1); // Only the failed attempt's unused signer.
+  expect(state.destroy).toHaveBeenCalledTimes(1);
   expect(() => first.signer.assertCurrent()).not.toThrow();
 });
 
@@ -101,8 +95,6 @@ it('cannot invent an identity when initial enrollment is offline', async () => {
   expect([...state.vault.values()].every(raw => !JSON.parse(raw).certificate)).toBe(true);
 });
 
-// 2026-11-23 removed-phone rejoin: removal revokes a certificate that is still unexpired, so the routine path never enrolls
-// again. 「重新加入」 must enroll at once with `rejoin: true`, store the new certificate, and never fall back to the revoked one.
 it('rejoins at once with an unexpired revoked certificate and never falls back to it', async () => {
   issuedAt = Date.now() - 60_000;
   const first = await ensureMobileAgentNetIdentity(options), revoked = first.api.certificate;

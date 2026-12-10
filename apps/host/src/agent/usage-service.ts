@@ -1,14 +1,3 @@
-/**
- * Shared Host usage service consumed by BOTH the local Desktop client IPC route
- * (`apps/host/src/ipc-bindings/maker-usage.ts`) and Device Link remote invoke
- * (`apps/host/src/device-link-usage-plugins.ts`).
- *
- * Keeping one owner-scoped instance in `main.ts` ensures:
- * - local client mode works even when Device Link is disabled;
- * - Codex rate-limit reset idempotency offers and `usage:device-rows` task-delta
- *   caches are shared cleanly across local and remote callers without duplication.
- */
-
 import path from 'node:path';
 import type {
   AgentKind,
@@ -97,10 +86,6 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-
 const CODEX_RESET_AUTO_USE_KEYS = new Set(['enabled', 'lowQuota', 'minimumDays', 'expiring', 'expiryMinutes']);
 export const CODEX_POOL_RESET_PREFIX = 'openai-account:';
 
-/**
- * Resolve `openai-account:<accountId>` strictly against the current owner's saved OpenAI
- * subscription pool. Never accepts caller-supplied paths and never falls back to default.
- */
 export function resolveHostPooledCodexResetAccount(
   providerId: string,
 ): { accountId: string; directory: string } | null {
@@ -127,11 +112,6 @@ export function resolveHostPooledCodexResetAccount(
   return { accountId, directory };
 }
 
-/**
- * Auth-adapter `getState` helper for `openai-account:<accountId>` (used by Host's
- * `createCodexLocalCliAuth` so Codex preflight checks resolve the exact same pool member
- * directory as `getAuthEnv` and `readHostCodexAccountIdentity`).
- */
 export async function resolveHostPooledCodexAuthState(providerId: string) {
   try {
     const resolved = resolveHostPooledCodexResetAccount(providerId);
@@ -142,7 +122,6 @@ export async function resolveHostPooledCodexAuthState(providerId: string) {
   }
 }
 
-/** Auth-adapter `getAuthEnv` helper for `openai-account:<accountId>`. */
 export function resolveHostPooledCodexAuthEnv(providerId: string): { CODEX_HOME: string } {
   const resolved = resolveHostPooledCodexResetAccount(providerId);
   if (!resolved) throwIpcError('PRECONDITION_FAILED', 'Subscription account unavailable');
@@ -395,8 +374,6 @@ export function createHostUsageService(args: HostUsageServiceArgs): HostUsageSer
         assertScope();
         return identity;
       },
-      // Coexistence plan A: never write shared SQLite while a desktop holds this profile
-      // (even if the hold began mid-flight). Pooled accounts keep their own table (Desktop parity).
       recordRateLimitSnapshot: (snapshot) =>
         !isPooledAccount && scope === activeOwnerScopeKey() && current() && !isProfileHeld()
           ? recordCodexAccountUsageSnapshot(snapshot, providerId)
@@ -448,8 +425,6 @@ export function createHostUsageService(args: HostUsageServiceArgs): HostUsageSer
   const readCodexRateLimitsImpl = async (providerId?: string): Promise<MobileCodexRateLimitsResult> => {
     const scope = activeOwnerScopeKey();
     const normalizedId = normalizeCodexProvider(providerId);
-    // Coexistence plan A: while held, answer strictly from read-only cache without issuing
-    // app-server RPCs or writing account_usage_snapshots to shared SQLite.
     if (isProfileHeld()) {
       const pooled = normalizedId?.startsWith(CODEX_POOL_RESET_PREFIX)
         ? resolveHostPooledCodexResetAccount(normalizedId)
@@ -617,8 +592,6 @@ export function createHostUsageService(args: HostUsageServiceArgs): HostUsageSer
         const scope = activeOwnerScopeKey();
         const accountKey = await accountKeyFor(id);
         assertResetAuthorized();
-        // Pre-dispatch guard ensures revocation or a mid-flight profile hold aborts BEFORE
-        // offer.attempted=true and BEFORE dispatching irreversible consumeResetCredit.
         const result = await getResetService(id).consume(key, () => {
           if (scope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) {
             throwIpcError('PRECONDITION_FAILED', 'Account scope changed');
@@ -688,8 +661,6 @@ export function createHostUsageService(args: HostUsageServiceArgs): HostUsageSer
       }
       requireString(accountKey, 'accountKey');
       if (providerId !== undefined) requireString(providerId, 'providerId');
-      // The Node Host does not run Desktop's CodexResetAutoUse background checker, so never persist
-      // rules or claim automatic redemption is enabled without an active executor.
       throwIpcError('UNSUPPORTED_CAPABILITY', 'Automatic reset settings unavailable');
     },
 

@@ -1,29 +1,3 @@
-/**
- * Codex tool-process reaper (quit only).
- * ---------------------------------------------------------------------------
- * Why this exists (#6024):
- *   On quit, `shutdown-maker` closes each local `codex app-server` by stdin EOF
- *   and only confirms the direct child's exit. Commands started through Codex
- *   `exec_command` (and their build-system grandchildren, e.g. xcodebuild →
- *   swift-frontend, which llbuild places in their own process groups) are not
- *   signalled. When app-server exits, they are reparented to launchd and keep
- *   running without an owner. Claude tasks already lose their whole tree on quit
- *   via `reap-claude-children`; this brings Codex to the same behaviour.
- *
- * Timing trap (same as claude-orphan-reaper):
- *   Must run in lifecycle's sync phase, before the async `shutdown-maker`. Once
- *   app-server exits, the PPID chain proving ownership is gone.
- *
- * Scope:
- *   - Only descendants of app-server are killed. app-server itself keeps the
- *     EOF graceful close so it can persist history (#3985).
- *   - Ownership starts with the live ChildProcess from the registered spawn.
- *     Each signal needs a fresh PID/PPID chain to that same child.
- *   - POSIX only. Processes that already left the tree (crash, or intentionally
- *     detached via setsid + parent exit) are not identifiable and are left alone.
- *   - Best-effort: scan / kill failures never block quit.
- */
-
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
@@ -105,7 +79,6 @@ function indexChildren(rows: readonly ProcessRow[]): Map<number, number[]> {
   return childrenByParent;
 }
 
-/** Reaps proven tool descendants within the quit-side process scan budget. */
 export function reapCodexToolTreesSync(sample?: CodexProcessSampler): CodexToolReapResult {
   const start = performance.now();
   const deadline = start + EXIT_BUDGET_MS;
@@ -126,7 +99,7 @@ export function reapCodexToolTreesSync(sample?: CodexProcessSampler): CodexToolR
     const available = Math.floor(stopAt - started);
     if (available < 1) return null;
     let attempt: ReturnType<CodexProcessSampler> | undefined;
-    try { attempt = readProcesses(request, available); } catch { /* Record a failed scan below. */ }
+    try { attempt = readProcesses(request, available); } catch { }
     const stdout = attempt?.stdout?.trim() ?? '';
     const emptySelection = request.kind !== 'all' && attempt?.status === 1 && !stdout;
     const rows = attempt && !attempt.error && !attempt.signal && (attempt.status === 0 || emptySelection)
@@ -174,7 +147,6 @@ export function reapCodexToolTreesSync(sample?: CodexProcessSampler): CodexToolR
           if (!descendants || (ancestors.length >= MAX_DEPTH && descendants.length)) incomplete = true;
           else walk(descendants, chain, toolRoot ?? pid);
 
-          // Re-read the target and its ancestors together immediately before the signal.
           const rows = query({ kind: 'parents', pids: chain.map(row => row[0]) },
             Math.min(deadline, performance.now() + SCOPED_CALL_BUDGET_MS), parseProcessRows);
           const parents = rows && new Map(rows);

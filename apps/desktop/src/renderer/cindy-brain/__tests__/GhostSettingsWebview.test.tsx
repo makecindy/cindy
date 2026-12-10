@@ -110,8 +110,6 @@ describe('GhostSettingsWebview layout ownership', () => {
     manifest: { id: 'example-plugin', name: 'Example', githubRelease: 'example/plugin', version: '0.2.14', settingsHtml: 'settings.html' },
   } as InstalledGhost;
 
-  // Unit / plugin settings: opening the real release row should offer an update
-  // without a click. The previous coverage checked only the manual path.
   it('checks once on open and installs the selected GitHub release only on click', async () => {
     const githubRelease = vi.fn()
       .mockResolvedValueOnce({ status: 'available', release: { version: '0.2.15', assetId: 42 } })
@@ -126,8 +124,6 @@ describe('GhostSettingsWebview layout ownership', () => {
     expect(screen.queryByRole('button', { name: 'settings.ghosts.detail.githubRelease.update' })).toBeNull();
   });
 
-  // Unit / duplicate update: reopening settings mid-download must show the running
-  // operation until it settles, without submitting a second update.
   it('keeps a running GitHub update visible across a settings remount', async () => {
     let finish!: () => void;
     const available = { status: 'available', release: { version: '0.2.15', assetId: 42 } };
@@ -147,8 +143,6 @@ describe('GhostSettingsWebview layout ownership', () => {
     await screen.findByText('settings.ghosts.detail.githubRelease.current');
   });
 
-  // Unit / request budget: a hidden detail must not start I/O, and a rapid reopen
-  // while the first check is pending should use its result and still allow retry.
   it('defers a hidden check and shares the pending result on reopen', async () => {
     let finish!: (value: { status: 'sign-in' }) => void;
     const pending = new Promise<{ status: 'sign-in' }>(resolve => { finish = resolve; });
@@ -173,8 +167,6 @@ describe('GhostSettingsWebview layout ownership', () => {
     expect(githubRelease).toHaveBeenCalledTimes(2);
   });
 
-  // Unit / UX-05: the theme/layout readiness barrier may exceed 300ms. Existing
-  // opacity/height cases did not verify a readable wait inside that same space.
   it.each([true, false])('shows delayed loading only while a settings guest is still preparing: slow=%s', async slow => {
     vi.useFakeTimers();
     const { host, webview, executeJavaScript } = renderSettings(undefined, 80);
@@ -195,9 +187,6 @@ describe('GhostSettingsWebview layout ownership', () => {
     expect((webview as HTMLElement).style.opacity).toBe('1');
   });
 
-  // Unit / remote settings recovery (2026-12-03): a flapping peer path made every
-  // remote page die permanently within minutes. Prior coverage asserted the
-  // immediate error, so it never noticed that nothing ever reopened the lease.
   it('reopens an unavailable remote page a bounded number of times, pauses while hidden, resets after 60s healthy, and keeps unconfirmed saves manual and crashes separate', async () => {
     vi.useFakeTimers();
     let receive!: (value: { viewId: string; status: 'unavailable' | 'write-unconfirmed' }) => void;
@@ -242,12 +231,10 @@ describe('GhostSettingsWebview layout ownership', () => {
     const { ghost, view } = renderSettings();
     view.rerender(<GhostSettingsWebview ghost={ghost} remoteDeviceId="B" />);
     await advance(0);
-    // A transient open failure reopens quietly instead of showing the error.
     expect(screen.getByText('settings.ghosts.remote.configurationLoading')).toBeTruthy();
     expect(screen.queryByText('settings.ghosts.remote.configurationReadFailed')).toBeNull();
     expect(screen.queryByText('settings.ghosts.panelError.crashed')).toBeNull();
     expect(view.container.querySelector('webview')).toBeNull();
-    // Hiding the Electron window pauses auto-reopen without spending the retry budget.
     act(() => notifyWindowHidden(true));
     await advance(30_000);
     expect(open).toHaveBeenCalledTimes(1);
@@ -261,7 +248,6 @@ describe('GhostSettingsWebview layout ownership', () => {
 
     act(() => receive({ viewId: 'unrelated', status: 'unavailable' }));
     expect(view.container.querySelector('webview')).not.toBeNull();
-    // Failing just shy of 60s keeps the prior attempt count (next delay is 3s, not 1s).
     await advance(59_999);
     act(() => receive({ viewId: 'view-b', status: 'unavailable' }));
     expect(view.container.querySelector('webview')).toBeNull();
@@ -271,7 +257,6 @@ describe('GhostSettingsWebview layout ownership', () => {
     expect(open).toHaveBeenCalledTimes(3);
     await revealRemoteWebview();
 
-    // Staying healthy for a full 60s resets the budget to three fresh attempts (1s / 3s / 10s).
     await advance(60_000);
     act(() => receive({ viewId: 'view-b', status: 'unavailable' }));
     expect(view.container.querySelector('webview')).toBeNull();
@@ -296,7 +281,6 @@ describe('GhostSettingsWebview layout ownership', () => {
     act(() => receive({ viewId: 'view-b', status: 'write-unconfirmed' }));
     expect(screen.getByText('settings.ghosts.remote.settingsWriteUnconfirmed')).toBeTruthy();
     act(() => receive({ viewId: 'view-b', status: 'unavailable' }));
-    // An unconfirmed save is never reopened automatically; the user checks it first.
     await advance(30_000);
     expect(open).toHaveBeenCalledTimes(7);
     expect(screen.getByText('settings.ghosts.remote.configurationReadFailed')).toBeTruthy();
@@ -521,7 +505,6 @@ describe('GhostSettingsWebview layout ownership', () => {
 
     expect(webview.isConnected).toBe(false);
     expect(view.container.querySelector('webview')).not.toBe(webview);
-    // 新 guest 尚未 dom-ready，首帧也不能复用旧组件的高度。
     expect(view.container.querySelector<HTMLElement>('[data-ghost-webview]')?.style.height).toBe(
       cached ? '240px' : '160px',
     );

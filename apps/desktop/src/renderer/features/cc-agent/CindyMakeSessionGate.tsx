@@ -9,7 +9,6 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwne
 import type { Session } from '@/lib/ccAgent.types';
 import { SessionEntryError, sessionEntryFailure } from './SessionEntryError';
 
-/** Resolve old links before mounting a chat composer or file browser. */
 export function CindyMakeSessionGate({ sessionId, children, sessionSnapshot, renderPage }: {
   sessionId?: string;
   children: ReactNode;
@@ -41,8 +40,6 @@ export function CindyMakeSessionGate({ sessionId, children, sessionSnapshot, ren
   const snapshotSource = sessionSnapshot && sessionSnapshot.id === sessionId ? sessionSnapshot.source : undefined;
   const listedSource = remoteSource !== undefined ? remoteSource
     : localSource !== undefined ? localSource : snapshotSource;
-  // 列表重拉、镜像重连时任务会短暂不在缓存里。同一任务的来源一经确认就沿用，
-  // 不能因此卸载正在显示的对话再重新挂载（消息清空、滚动位置丢失）。
   const confirmedRef = useRef<{ id: string; source: string | null; owner: typeof owner } | null>(null);
   if (sessionId && listedSource !== undefined) {
     confirmedRef.current = { id: sessionId, source: listedSource, owner };

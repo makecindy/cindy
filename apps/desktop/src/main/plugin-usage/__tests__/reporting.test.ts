@@ -14,6 +14,7 @@ const state = vi.hoisted(() => ({
   owner: 'owner',
   root: 'https://one/',
   token: 'test-token',
+  orgId: 'org',
   report: vi.fn(),
   capabilities: vi.fn(),
 }));
@@ -21,6 +22,7 @@ vi.mock('../../authManager', () => ({
   getActiveAuthRealm: () => 'global',
   getAccessToken: () => state.token,
   getCurrentUserId: () => state.owner,
+  getAuthState: () => ({ user: { orgId: state.orgId } }),
   isLocalMode: () => state.local,
 }));
 vi.mock('../../analytics-settings-store', () => ({ isAnalyticsAllowed: () => state.allowed }));
@@ -112,11 +114,13 @@ it('rechecks consent before negotiation and probes after a v2 replica rejects a 
   const target = reporting.target(identity)!;
   const signal = new AbortController().signal;
   state.allowed = false;
-  await expect(reporting.resolveFormat?.(target, signal, vi.fn())).rejects.toThrow('source changed');
+  await expect(reporting.resolveEncoding?.(target, signal, vi.fn())).rejects.toThrow('source changed');
   expect(state.capabilities).not.toHaveBeenCalled();
   state.allowed = true;
   state.capabilities.mockResolvedValue({ schemaVersion: 1, bucketFormat: 'usage-buckets-v2' });
-  await expect(reporting.resolveFormat?.(target, signal, vi.fn())).resolves.toBe('usage-buckets-v2');
+  await expect(reporting.resolveEncoding?.(target, signal, vi.fn())).resolves.toEqual({
+    format: 'usage-buckets-v2', failedCount: false,
+  });
   state.report.mockRejectedValueOnce({ statusCode: 400 });
   await expect(reporting.send(target, [], signal, vi.fn(), 'usage-buckets-v2')).rejects.toMatchObject({ statusCode: 400 });
   expect(state.report).toHaveBeenCalledTimes(1);

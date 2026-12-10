@@ -1,11 +1,3 @@
-/**
- * 被控电脑的模型组(model-groups.md §6.3)：手机在那台电脑上新建任务、给进行中的任务换模型时列出那台的模式
- * 与合并后的供应商路由；选路、提交记录、记绑定、解绑与写说明都由那台电脑做，手机只把结果用到创建参数或换模型上。
- *
- * 读取按需：上次成功读取后 15 秒内复用答案；收到组变化时保留展示快照，只为正在使用的目录重读。
- * 若那台是旧版本(没有该 channel)，平时 5 分钟后再问：升级后不必重开 App 就能看到它的模式。
- * 缓存按账号与登录代次隔离：换账号时清空，旧账号的迟到结果不写入。
- */
 import { useEffect, useMemo, useState } from 'react';
 import type { TFunction } from 'i18next';
 import { formatRemoteError } from '@cindy/maker-shared/device-link-contract';
@@ -52,13 +44,11 @@ const subscribeMobileAuthOwnerSafe = (listener: () => void): (() => void) => {
 const cache = new Map<string, CacheEntry>();
 subscribeMobileAuthOwnerSafe(() => cache.clear());
 
-/** 当前账号下这台电脑的缓存键；没登录或正在换账号时为 null(不读、不显示)。 */
 function cacheKey(deviceId: string): string | null {
   const owner = getMobileAuthOwner();
   return owner.accountKey && !owner.switching ? `${owner.accountKey}\u0000${owner.generation}\u0000${deviceId}` : null;
 }
 
-/** 测试用。 */
 export function resetHostModelGroupsCacheForTests(): void {
   cache.clear();
 }
@@ -144,7 +134,6 @@ export function readHostModelGroups(deviceId: string, maker: ModelGroupsTranspor
       for (const notify of entry.readers.keys()) notify();
       return true;
     })
-    // 连不上时保留上一次的答案。
     .catch(() => false)
     .finally(() => { entry.pending = undefined; });
   entry.pending = { generation, promise: run };
@@ -175,14 +164,12 @@ type HostModelGroupsState = Pick<CacheEntry, 'payload' | 'unsupported'>;
 
 const UNREAD_MODEL_GROUPS: HostModelGroupsState = Object.freeze({ payload: null, unsupported: false });
 
-/** Keep a confirmed unsupported read separate from a pending or failed read. */
 export function useHostModelGroupsState(
   deviceId: string | null | undefined,
   maker: ModelGroupsTransport | null | undefined,
   enabled: boolean,
 ): HostModelGroupsState {
   const [, setVersion] = useState(0);
-  // 换账号：缓存已清空，重新渲染为「还没读到」，再按新账号读。
   const [ownerGeneration, setOwnerGeneration] = useState(() => getMobileAuthOwner().generation);
   useEffect(() => subscribeMobileAuthOwnerSafe(() => setOwnerGeneration(getMobileAuthOwner().generation)), []);
   useEffect(() => {
@@ -207,7 +194,6 @@ export function useHostModelGroupsPayload(
   return useHostModelGroupsState(deviceId, maker, enabled).payload;
 }
 
-/** 被控电脑的模式列表；null = 还没读到、读不到，或那台不支持模型组。 */
 export function useHostModelGroups(
   deviceId: string | null | undefined,
   maker: ModelGroupsTransport | null | undefined,
@@ -216,18 +202,15 @@ export function useHostModelGroups(
   return useHostModelGroupsPayload(deviceId, maker, enabled)?.groups ?? null;
 }
 
-/** 上次读到的那台电脑的完整路由载荷；没读到或不支持时为 null。 */
 export function cachedHostModelGroupsPayload(deviceId: string): HostModelGroupsPayload | null {
   const entry = cachedEntry(deviceId);
   return entry && !entry.unsupported ? entry.payload : null;
 }
 
-/** 上次读到的那台电脑的模式；没读到或不支持时为 null。 */
 export function cachedHostModelGroups(deviceId: string): HostModelGroup[] | null {
   return cachedHostModelGroupsPayload(deviceId)?.groups ?? null;
 }
 
-/** 旧主机省略路由默认时，与电脑一致：沿用所有启用来源共有的档位，否则用中档。 */
 export function hostModelGroupDefaultEffort(group: HostModelGroup): string {
   return group.routeEffort ?? group.effort ?? 'medium';
 }
@@ -246,24 +229,15 @@ export function pendingMergedRouteEffort(
   };
 }
 
-/** 有来源单独设了别的档：这时「跟随路由」(各来源用自己的档)和「统一用路由默认档」是两回事。 */
 function hostModelGroupHasSourceOverrides(group: HostModelGroup): boolean {
   const routeDefault = hostModelGroupDefaultEffort(group);
   return group.candidateEfforts?.some(candidate => candidate.effort !== routeDefault) === true;
 }
 
-/**
- * 给这个任务定的一档要不要记成任务覆盖：没有来源单独设档时，选回路由默认档就是跟随路由(不记)；
- * 有来源单独设档时，选路由默认档是「统一用这一档」，要记下(与电脑 #15763 同一口径)。
- */
 export function modelGroupTaskEffortOverride(group: HostModelGroup, effort: string): string | undefined {
   return effort === hostModelGroupDefaultEffort(group) && !hostModelGroupHasSourceOverrides(group) ? undefined : effort;
 }
 
-/**
- * 选中的自定义路由行尾的强度胶囊：始终写一个具体档位(任务覆盖，否则路由默认档)，不写「自定义」。
- * 有来源单独设档时，菜单多一项「跟随路由」，勾上它 = 不覆盖、各来源用自己的档。
- */
 export function buildModelGroupTaskQuickEffort(
   group: HostModelGroup,
   taskEffort: string | null | undefined,
@@ -297,10 +271,6 @@ export function buildDraftModelGroupQuickEffort(
   return buildModelGroupTaskQuickEffort(group, taskEffort, t, setTaskEffort, t('models.modelGroups.picker.draftEffortHint'));
 }
 
-/**
- * 选择器里没选中的那些自定义路由，行尾也有强度胶囊(写路由默认档)。在菜单里挑一档 = 选中这条路由，
- * 并只给这个任务定这一档；`hint` 写在菜单标题上(「仅本次任务」/「仅当前任务」)。
- */
 export function hostModelGroupRowEffort(
   groups: readonly HostModelGroup[] | null,
   hint: string,
@@ -319,7 +289,6 @@ export function hostModelGroupRowEffort(
   };
 }
 
-/** 来源数 · 选法 · 路由默认推理强度，与电脑上选择器里模型组那一行同一写法。 */
 export function hostModelGroupHint(
   group: HostModelGroup,
   t: TFunction,
@@ -334,7 +303,6 @@ export function hostModelGroupHint(
   ].filter(Boolean).join(' · ');
 }
 
-/** 选择器里「模型组」与合并供应商路由配置；两者都没有且无托管态时不传。 */
 export function useHostModelGroupPickerOptions(
   groups: readonly HostModelGroup[] | null,
   activeId: string | null,
@@ -348,7 +316,6 @@ export function useHostModelGroupPickerOptions(
     const rows = (groups ?? []).map((group) => {
       const selected = group.id === activeId;
       const effort = hostModelGroupDefaultEffort(group);
-      // 行尾胶囊已经写了档位，说明行就不再重复写。
       const chip = selected ? hasQuickEffort : hasRowEffort;
       return {
         id: group.id,
@@ -375,8 +342,6 @@ export function useHostModelGroupPickerOptions(
     };
   }, [groups, activeId, onSelect, t, extra]);
 }
-
-// —— 选路结果(那台电脑送来的，按不可信数据收) ——
 
 export type HostModelGroupAgentKind = 'cc' | 'codex' | 'pi' | 'acp';
 
@@ -407,7 +372,6 @@ export type HostModelGroupResult = {
     }
   | {
       outcome: 'missing' | 'unavailable';
-      /** Sources the route skipped and why, so the app can say why nothing could be used. */
       skipped?: HostModelGroupSkippedSource[];
     });
 
@@ -516,7 +480,6 @@ export function parseHostModelGroupResult(raw: unknown): HostModelGroupResult | 
     },
     modelName: str(value.modelName, 256) || model,
     sourceName: str(value.sourceName, 256) || providerId,
-    // Newer hosts send the real reason in `pickWhy` and an older stand-in in `why` for apps that predate it.
     why: str(value.pickWhy, 32) || str(value.why, 32),
     quota: used === null ? null : { usedPercent: used, resetAtMs: num(quota?.resetAtMs) },
     limitedUntilMs: num(picked?.limitedUntilMs),
@@ -593,7 +556,6 @@ export function parseHostModelGroupSwitchOffer(raw: unknown): HostModelGroupSwit
   };
 }
 
-/** 读取被控电脑为出错任务算出的「同路由下一个可用来源」提议。 */
 export function useHostModelGroupSwitchOffer(
   sessionId: string | null | undefined,
   enabled: boolean,
@@ -623,10 +585,6 @@ export function useHostModelGroupSwitchOffer(
   return offer;
 }
 
-/**
- * 选到了来源：这次新建按它建(引擎、模型、来源、推理强度、Fast、运行位置)，不走插件引擎；
- * 没选到时原样返回草稿(沿用原来的模型)。
- */
 export function applyHostModelGroupRoute(draft: NewSessionDraft, result: HostModelGroupResult | null): NewSessionDraft {
   if (result?.outcome !== 'routed') return draft;
   const { route } = result;
@@ -660,14 +618,12 @@ export function applyHostModelGroupRoute(draft: NewSessionDraft, result: HostMod
   return next;
 }
 
-/** 请那台电脑按它的模式选；失败(连不上、旧版本、坏结果)返回 null，调用方沿用原来的模型。 */
 export async function resolveHostModelGroup(
   maker: Pick<MakerTransport, 'resolveModelGroup'>,
   id: string,
   context?: { hasImages?: boolean; effort?: string; taskEffort?: true; fastMode?: boolean | 'ultrafast' },
   location?: { agentDeviceId: string | null; sshHostId?: string },
   existingSession?: true,
-  /** throwOnError: the caller tells the user why routing failed instead of treating it as "no source". */
   options?: { throwOnError?: true },
 ): Promise<HostModelGroupResult | null> {
   try {
@@ -686,10 +642,6 @@ export async function resolveHostModelGroup(
   }
 }
 
-/**
- * 路由里没有能用的来源时的提示：逐个说出被跳过的来源为什么用不了(与电脑上同口径)；
- * 读不到原因(旧电脑没带)时只说路由不可用。
- */
 export function hostModelGroupUnavailableText(
   result: HostModelGroupResult | null,
   fallbackName: string,
@@ -707,7 +659,6 @@ export function hostModelGroupUnavailableText(
     : t('models.modelGroups.picker.switchUnavailable', { name });
 }
 
-/** 登记被拒绝且原因是任务不在了(旧电脑对已归档任务也这样回)；对端缺少这个接口的回执不算。 */
 export function isHostModelGroupTaskMissing(error: unknown): boolean {
   const text = formatRemoteError(error);
   return /\[NOT_FOUND\]/.test(text) && !/no local IPC handler for channel/.test(text);
@@ -717,7 +668,6 @@ function formatReset(ms: number, locale: string): string {
   return new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(ms);
 }
 
-/** 为什么选它：与电脑上任务里的说明同一组措辞(只有选中时会出现的那些)。 */
 function whyText(result: Extract<HostModelGroupResult, { outcome: 'routed' }>, t: TFunction, locale: string): string {
   const left = result.quota ? Math.max(0, Math.round(100 - result.quota.usedPercent)) : null;
   const reset = result.quota?.resetAtMs ? formatReset(result.quota.resetAtMs, locale) : null;
@@ -753,7 +703,6 @@ function exceptionText(result: Extract<HostModelGroupResult, { outcome: 'routed'
     : t(`models.modelGroups.why.${item.type === 'image' ? 'exceptionImage' : 'exceptionImageFallback'}`))).join(t('models.modelGroups.why.separator'));
 }
 
-/** 横幅「换到 X 继续」里的模型与来源名：跨电脑或分享时标出位置名，与桌面端同口径。 */
 export function formatHostModelGroupSwitchOfferModel(
   offer: Pick<HostModelGroupSwitchOffer, 'modelName' | 'sourceName' | 'agentDeviceId'>,
   t: TFunction,
@@ -765,10 +714,6 @@ export function formatHostModelGroupSwitchOfferModel(
   return `${offer.modelName} · ${source}`;
 }
 
-/**
- * 任务里那一行说明(与电脑上同一张说明卡)：选到了写模型 · 来源和原因；没有能用的来源写沿用了原来的模型；
- * 模式已被删除时不写。deviceName 给另一台电脑或分享来的来源起名。
- */
 export function buildHostModelGroupRouteNote(
   result: HostModelGroupResult | null,
   keptModelName: string,
@@ -794,7 +739,6 @@ export function buildHostModelGroupRouteNote(
   };
 }
 
-/** Save a route for the next send through the controlled task's host. */
 export async function stageHostSessionModelGroup(
   maker: Pick<MakerTransport, 'bindModelGroupSession'>,
   sessionId: string,
@@ -820,10 +764,6 @@ export async function stageHostSessionModelGroup(
 
 type ApplyTransport = Pick<MakerTransport, 'commitModelGroupDecision' | 'bindModelGroupSession' | 'writeModelGroupRouteNote'>;
 
-/**
- * 任务已在那台电脑上建好(或已换到选出的来源)：请那台提交这次选路、记下任务用着谁，必要时写说明。
- * 返回的 Promise 最多等待 2 秒完成绑定落盘，避免首轮派发与绑定竞争；超时或失败不阻断任务。
- */
 export function applyHostModelGroupResult(
   maker: ApplyTransport,
   sessionId: string,
@@ -833,7 +773,6 @@ export function applyHostModelGroupResult(
   options?: {
     taskEffort?: boolean;
     taskEffortLevel?: string;
-    /** When provided, awaits all calls and rethrows matching errors (used by durable outbox retry). */
     throwOnError?: (error: unknown) => boolean;
   },
 ): Promise<void> {

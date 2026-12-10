@@ -2,7 +2,6 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { withDangerousMod, IOSConfig } = require("@expo/config-plugins");
 
-// UIImage(named:) resolves these assets for the existing native UIMenu bridge.
 function withMessageMenuIcons(config) {
   return withDangerousMod(config, [
     "ios",

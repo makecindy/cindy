@@ -3,10 +3,6 @@ import { describe, expect, it } from 'vitest';
 import { orcaModelDiscoveryFailure, throwOrcaServiceFailure } from '../orcaServiceFailure';
 
 describe('Orca model discovery failure mapping', () => {
-  // PR #6787, unit: the production host response mapper must keep discovery
-  // failures actionable for list_available_models. Existing tests covered only
-  // creation/IPC throwing; an online work computer disconnecting during its
-  // model read or a not-yet-ready host instead became INTERNAL.
   it.each([
     ['DEVICE_OFFLINE', 'REMOTE_AGENT_DEVICE_UNREACHABLE'],
     ['INVOKE_TIMEOUT', 'REMOTE_AGENT_DEVICE_UNREACHABLE'],

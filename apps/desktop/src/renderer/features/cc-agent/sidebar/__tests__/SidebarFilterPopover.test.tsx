@@ -44,6 +44,7 @@ vi.mock('@/features/provider-share/providerShareStore', () => ({
 }));
 vi.mock('@/features/device-link/useMachineSwitcher', () => ({
   useEffectiveSelectedMachineId: () => 'all',
+  useMachineSwitcher: () => ({ devices: [], select: vi.fn() }),
 }));
 vi.mock('../../hooks/useRemoteHostProjectOrders', () => ({
   useLocalHostProjectOrder: () => ({ snapshot: undefined }),
@@ -109,10 +110,6 @@ async function openSubmenu(name: RegExp) {
   fireEvent.keyDown(trigger, { key: 'ArrowRight' });
   return await screen.findByRole('menu', { name });
 }
-/**
- * Row names as the user reads them: the label, without the trailing hint or check mark. A row
- * that is only a segmented bar has no visible label and is named by its accessible name.
- */
 const rowLabels = (rows: HTMLElement[]) =>
   rows.map((row) => row.getAttribute('aria-label')?.split(' ')[0] ?? row.querySelector('span')?.textContent);
 beforeEach(() => {
@@ -122,7 +119,6 @@ beforeEach(() => {
     value: { platform: 'darwin' },
   });
   HTMLElement.prototype.scrollIntoView = vi.fn();
-  // The list mode is a shared store; the inbox introduction is a separate one-time dialog.
   localStorage.setItem('featureIntro.taskInbox.seen', '1');
   const mode = renderHook(useTaskListMode);
   act(() => mode.result.current.setMode('tasks'));
@@ -151,8 +147,6 @@ describe('sidebar display settings menu', () => {
     expect(filter.setSortBy).toHaveBeenCalledWith('created');
   });
 
-  // #15537 (unit): two empty local projects with the same folder name expose a
-  // mistaken name-based write. Exercise the actual filter rows and confirmation.
   it('keeps an empty project on cancel and hides only the confirmed directory', async () => {
     const setProjectHidden = vi.fn().mockResolvedValue(true);
     Object.assign(window.electronAPI, { sidebarSettings: { setProjectHidden } });
@@ -193,9 +187,7 @@ describe('sidebar display settings menu', () => {
     expect(toggleProject).not.toHaveBeenCalled();
   });
 
-  // 2026-11-28 redesign (sidebar-redesign-plan.md §3): few-option settings are changed in place,
-  // the two sort settings share one submenu, and the group summary no longer truncates.
-  it('changes status and row style in place, and keeps task and project sorting in one submenu', async () => {
+  it('changes status and row style from submenus, and keeps task and project sorting in one submenu', async () => {
     const setMainViewMode = vi.fn();
     mainView.setMode = setMainViewMode;
     const filter = makeFilter({ groupAutomation: true });
@@ -203,20 +195,19 @@ describe('sidebar display settings menu', () => {
     const root = screen.getByRole('menu');
     const rows = within(root).getAllByRole('menuitem');
     expect(rowLabels(rows)).toEqual(['任务模式', '分组', '排序', '任务状态', '筛选', '隐藏', '显示', '任务信息']);
-    // Four active groups used to read 「项目、对话…」 in a 96px slot; the summary is now one icon each.
     expect(within(rows[1]).getByLabelText('设备、项目、对话、自动化').querySelectorAll('svg')).toHaveLength(4);
 
-    fireEvent.click(within(root).getByRole('radio', { name: '已归档' }));
+    expect(within(root).queryAllByRole('radio').map((radio) => radio.textContent)).toEqual(['任务列表', '收件箱']);
+    expect(rows[3].textContent).toContain('活跃');
+    const status = await openSubmenu(/^任务状态/);
+    expect(rowLabels(within(status).getAllByRole('menuitem'))).toEqual(['活跃', '已归档', '全部']);
+    fireEvent.click(within(status).getByRole('menuitem', { name: '已归档' }));
     expect(filter.setStatus).toHaveBeenCalledWith('archived');
-    fireEvent.click(within(root).getByRole('radio', { name: '文字' }));
+    const display = await openSubmenu(/^显示/);
+    fireEvent.click(within(display).getByRole('menuitem', { name: '文字' }));
     expect(setMainViewMode).toHaveBeenCalledWith('text');
-    // The row itself is the keyboard target: arrows move the choice without leaving the menu.
-    fireEvent.keyDown(screen.getByRole('menuitem', { name: /^任务状态/ }), { key: 'ArrowLeft' });
-    expect(filter.setStatus).toHaveBeenLastCalledWith('all');
 
     const submenu = await openSubmenu(/^排序/);
-    // PR #6196: preserve the historical glass-menu clipping regression through
-    // real unit DOM containment; content/click assertions alone miss a lost portal.
     expect(root.contains(submenu)).toBe(false);
     expect(document.body.contains(submenu)).toBe(true);
     expect(rowLabels(within(submenu).getAllByRole('menuitem'))).toEqual([
@@ -245,7 +236,6 @@ describe('sidebar display settings menu', () => {
     ])).toEqual([['项目', 'true'], ['对话', 'true'], ['自动化', 'true'], ['插件', 'false']]);
   });
 
-  // Harnesses are no longer a fixed list of three: plugins add their own, and several can be chosen.
   it('lists plugin harnesses beside the built-in ones and keeps hiding apart from filtering', async () => {
     const filter = makeFilter({ status: 'archived', vendor: ['pi'], hideAutomations: true });
     render(<Preview filter={filter} />);
@@ -271,7 +261,6 @@ describe('sidebar display settings menu', () => {
     ).toEqual([['自动化任务', 'true'], ['由其他任务创建的任务', 'false'], ['伙伴的任务', 'false']]);
     fireEvent.click(within(hidden).getByRole('menuitemcheckbox', { name: '由其他任务创建的任务' }));
     expect(filter.setHideTaskCreated).toHaveBeenCalledWith(true);
-    // Hiding every teammate's tasks moved here from 筛选 › 伙伴 (2026-11-28 user decision).
     fireEvent.click(within(hidden).getByRole('menuitemcheckbox', { name: '伙伴的任务' }));
     expect(filter.setCreatorsNone).toHaveBeenCalledOnce();
   });
@@ -298,7 +287,6 @@ describe('sidebar display settings menu', () => {
     ]);
   });
 
-  // The inbox fixes its own sections and order; issue #13025 read the shorter menu as lost features.
   it('switches between the task list and the inbox from the menu and shows each mode its own rows', async () => {
     render(<Preview filter={makeFilter()} />);
     const root = screen.getByRole('menu');
@@ -309,13 +297,26 @@ describe('sidebar display settings menu', () => {
     fireEvent.click(within(root).getByRole('radio', { name: '任务列表' }));
     expect(within(root).getByRole('menuitem', { name: /^分组/ })).not.toBeNull();
     expect(within(root).queryByRole('menuitem', { name: '收件箱使用技巧' })).toBeNull();
-    // The introduction shows by itself only once per computer; this row brings it back on request.
     fireEvent.click(within(root).getByRole('radio', { name: '收件箱' }));
     fireEvent.click(within(root).getByRole('menuitem', { name: '收件箱使用技巧' }));
     expect(await screen.findByRole('dialog', { name: '认识收件箱' })).not.toBeNull();
   });
-  // 2026-11-28 user decision: viewing archived tasks no longer marks the button (the status is
-  // on the menu's first level). Inbox filters and hidden kinds no longer mark it either.
+
+  it('shows the segmented focus ring for keyboard focus even while the pointer rests on the row', () => {
+    render(<Preview filter={makeFilter()} />);
+    const row = screen.getByRole('menuitem', { name: /^任务模式/ });
+    const ringShown = () => row.hasAttribute('data-keyboard-focus');
+    fireEvent.pointerMove(row);
+    fireEvent.focus(row);
+    expect(ringShown()).toBe(false);
+    fireEvent.keyDown(row, { key: 'ArrowRight' });
+    expect(ringShown()).toBe(true);
+    fireEvent.blur(row);
+    fireEvent.focus(row);
+    expect(ringShown()).toBe(true);
+    fireEvent.pointerMove(row);
+    expect(ringShown()).toBe(false);
+  });
   it('does not mark display settings for archived tasks, inbox filters or hidden kinds', () => {
     const dot = (filter: UseSidebarFilterReturn) => {
       const { unmount } = render(<SidebarFilterPopover filter={filter} allKnownProjects={[]} open={false} />);
@@ -337,7 +338,6 @@ describe('sidebar display settings menu', () => {
     const group = await openSubmenu(/^分组/);
     expect(within(group).getAllByRole('menuitemcheckbox').map((row) => row.querySelector('span.truncate')?.textContent)).toEqual(['项目', '对话', '自动化', '插件']);
     expect(filter.groupDevice).toBe(true);
-    // Project order only means something while tasks are grouped by project.
     const sort = await openSubmenu(/^排序/);
     expect(within(sort).queryByRole('menuitem', { name: /^跟随任务/ })).toBeNull();
   });
@@ -360,7 +360,6 @@ it('keeps the creator submenu open for multiple selections and exposes an all re
   expect(within(submenu).queryByRole('menuitem', { name: '都不显示' })).toBeNull();
 });
 
-// A checked 「隐藏 › 伙伴的任务」 is the saved 'none' choice: the row shows it and unchecking shows everyone again.
 it('shows hidden teammates as a checked hide option that returns to all', async () => {
   const filter = makeFilter({ creators: 'none' });
   render(<Preview filter={filter} />);

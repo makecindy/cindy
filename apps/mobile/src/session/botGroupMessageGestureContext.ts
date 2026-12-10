@@ -1,4 +1,3 @@
-/** Zero-native-dep gesture contexts shared by group message text, links, quotes, and thread headers. */
 import { createContext, useCallback, useContext } from 'react';
 
 export const BotGroupChildLongPressContext = createContext<(() => void) | null>(null);

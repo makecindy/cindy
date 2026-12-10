@@ -12,7 +12,6 @@ const EMPTY_IDS: ReadonlySet<string> = new Set();
 const RECEIVED_LIST_RETRY_BASE_MS = 250;
 const RECEIVED_LIST_RETRY_MAX_MS = 30_000;
 
-/** 只核对本机已收到分享的身份和状态；完整目录解析的 64 条上限不适用于这份轻量名单。 */
 function readControlledShareIds(value: unknown, received: readonly ProviderShareReceived[]): ReadonlySet<string> {
   const shares = value && typeof value === 'object' && !Array.isArray(value)
     ? (value as { shares?: unknown }).shares : undefined;
@@ -26,17 +25,9 @@ function readControlledShareIds(value: unknown, received: readonly ProviderShare
     const agentDeviceId = `share:${entry.shareId}`;
     if (entry.agentDeviceId === agentDeviceId) ids.add(agentDeviceId);
   }
-  // 展示名和模型目录仍取控制端既有数据；即使旧主机附带 catalog，也不在这里解析。
   return ids;
 }
 
-/**
- * 分享授权属于账号，但跨区连接的启用标记在各电脑本地。新落点必须同时出现在被控端名单中。
- * 复用手机的只读查询，不恢复跨区连接、不修改授权；只消费名单，catalog 为 null 仍可保留。
- * 就绪后跟随已有的 received 推送刷新(包括后台轮询)；首次未就绪时按有上限的指数退避重查。
- * 失败只收起新的分享落点；目标恢复可用、peer 复位或本机重新开启控制时重新查询，
- * 不重连 peer/relay，也不影响普通设备或本机供应商。
- */
 export function useControlledShareIds(
   deviceId: string | null | undefined,
   received: readonly ProviderShareReceived[],
@@ -60,8 +51,6 @@ export function useControlledShareIds(
       controlStateRef.current = null;
       return;
     }
-    // received pushes rebuild the read effect, not the local control decision.
-    // Do not carry that decision to another target or account generation.
     const previousControlState = controlStateRef.current;
     const controlState = previousControlState?.deviceId === deviceId && previousControlState.owner === owner
       ? previousControlState : { deviceId, owner, enabled: undefined };
@@ -104,15 +93,10 @@ export function useControlledShareIds(
       const request = ++revision;
       const current = () => active && request === revision && isDataOwnerGenerationCurrent(owner);
       try {
-        // 这里只需确认被控端已加载哪些分享；不要让模型目录读取(每个分享
-        // 可能等待远端供应商响应数秒)阻塞候选发现。需要目录的页面仍使用
-        // `maker:provider:list` 的既有读取路径。
         const value = await link.invoke(deviceId, PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL, [
           { includeCatalog: false },
         ]);
         if (!current()) return;
-        // ready 只表示各区域名单是否完整；已返回的分享仍可立即使用。
-        // 暂态空列表继续重查，不能因另一区域未就绪而丢弃已加载区域的分享。
         const ids = readControlledShareIds(value, received);
         setSnapshot({ deviceId, owner, ids });
         const ready = !(value && typeof value === 'object' && !Array.isArray(value)
@@ -123,10 +107,6 @@ export function useControlledShareIds(
         }
         readinessRetryAttempt = 0;
       } catch (error) {
-        // 旧主机、断链和读失败都不把控制端名单当成被控端可用性的证据。
-        // A temporary read failure (timeout, busy) keeps the host's last confirmed list instead of
-        // hiding its shares until the next focus (2026-11-23: shares blinked in remote-control tasks).
-        // Link loss, presence and control changes still clear it through invalidate() above.
         const message = error instanceof Error ? error.message : String(error);
         if (current()) {
           setSnapshot((previous) => isTemporaryCatalogFailure(message) && previous
@@ -142,8 +122,6 @@ export function useControlledShareIds(
       invalidate();
       if (event.enabled) void refresh();
     });
-    // Keep observing local control even during an empty received snapshot.
-    // There is no catalog to read or retry until shares appear again.
     if (received.length === 0) return unsubscribeControlTarget;
     const onFocus = () => { void refresh(); };
     const unsubscribe = link.onStatusChanged?.(({ status }) => {
@@ -157,13 +135,11 @@ export function useControlledShareIds(
       const available = presence.online && presence.remoteControlEnabled;
       if (available === peerAvailable) return;
       peerAvailable = available;
-      // 与 main 的 presence 判定一致：掉线或关闭远控均作废旧响应并停止重试。
       invalidate();
       if (available) void refresh();
     });
     const unsubscribePeerReset = link.onPeerLinkReset?.((event) => {
       if (event.deviceId !== deviceId) return;
-      // 只重查当前目标；建链与合并在途 open 仍由 main 的既有 invoke 路径处理。
       invalidate();
       void refresh();
     });

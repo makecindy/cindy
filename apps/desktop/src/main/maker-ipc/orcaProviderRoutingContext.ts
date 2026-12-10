@@ -17,7 +17,6 @@ import {
   type OrcaWorkerProviderSnapshot,
 } from './orcaWorkerCreationService.js';
 
-/** The SSH discovery projection is native OpenAI only and already ordered by remote default. */
 export function sshCodexWorkerRoutingContext(views: ProviderView[]): OrcaWorkerProviderRoutingContext {
   const models = views[0]?.models.codex ?? [];
   return {
@@ -41,11 +40,6 @@ export function sshCodexWorkerRoutingContext(views: ProviderView[]): OrcaWorkerP
   };
 }
 
-/**
- * 运行 Agent 的另一台电脑的目录(那台经设备互联给出的供应商视图)：准入与默认值都以那台为准，
- * 不掺本机目录。默认沿用 lead 的模型与来源(同一种 Agent 且那台仍提供时)，否则取该 Agent 在
- * 那台的第一个可选模型、来源交给那台的默认路由。
- */
 export function deviceWorkerRoutingContext(views: ProviderView[], agent: AgentKind): OrcaWorkerProviderRoutingContext {
   const availabilityFor = (kind: AgentKind) =>
     connectedProvidersForAgent(views, kind).map((provider) => {
@@ -88,7 +82,6 @@ function routableModels(provider: ProviderView, kind: AgentKind): CatalogModel[]
   );
 }
 
-/** Do not expose route URLs, auth or the whole provider config through model discovery. */
 function modelDetails(model: CatalogModel): NonNullable<OrcaWorkerProviderSnapshot['modelDetailsByModel']>[string] {
   const { description, contextWindow, efforts, defaultEffort, effortsUnknown, supportsFastMode,
     supportsUltrafastMode, supportsToolCalls, cost, currency, costDiscount, displayPricing } = model;
@@ -96,7 +89,6 @@ function modelDetails(model: CatalogModel): NonNullable<OrcaWorkerProviderSnapsh
     supportsUltrafastMode, supportsToolCalls, cost, currency, costDiscount, displayPricing };
 }
 
-/** 那台电脑上某种 Agent 可选的模型(各来源去重，按来源顺序)。 */
 function deviceRoutableModels(views: ProviderView[], agent: AgentKind): CatalogModel[] {
   const seen = new Set<string>();
   return connectedProvidersForAgent(views, agent)
@@ -104,7 +96,6 @@ function deviceRoutableModels(views: ProviderView[], agent: AgentKind): CatalogM
     .filter((model) => (seen.has(model.id) ? false : (seen.add(model.id), true)));
 }
 
-/** list_available_models 用：那台电脑上某种 Agent 的模型、提供它的来源与默认来源。 */
 export function deviceAvailableModels(views: ProviderView[], agent: AgentKind): Array<{
   id: string;
   label: string;
@@ -136,11 +127,6 @@ export function deviceAvailableModelCatalog(
   ]));
 }
 
-/**
- * list_available_models 用：本机某种 Agent 的模型、提供它的来源与默认来源。
- * 没有任何已启用来源提供的模型(提供商被关/断连后只剩目录骨架)不进返回，
- * 否则 Lead 会把 `providers: []` 的模型当成仍可选(#6970)，与 deviceAvailableModels 口径一致。
- */
 export function localAvailableModels(
   availableModels: ReadonlyArray<{ id: string; displayName: string }>,
   providers: ReadonlyArray<OrcaWorkerProviderSnapshot>,
@@ -168,13 +154,6 @@ export function localAvailableModels(
   });
 }
 
-/**
- * Build the Orca worker route snapshot from one post-claim full catalog.
- *
- * `listProviders` invokes `getCatalog` after all connection readers settle. Keeping the exact
- * object returned by that callback lets the registry identity lookup use the same catalog as the
- * provider views, instead of mixing a pre-claim selectable projection with post-claim views.
- */
 export async function readOrcaWorkerProviderRoutingContext(deps: {
   providerService: ProviderService;
   getCatalog: () => Catalog;
@@ -192,12 +171,6 @@ export async function readOrcaWorkerProviderRoutingContext(deps: {
   return buildLocalProviderRoutingContext(views, catalog.modelRegistry);
 }
 
-/**
- * Fast snapshot-only provider routing reader for hot session-opening admission.
- * Never spawns CLI auth probes (`claude auth status`) or awaits network/pool
- * refreshes; callers fall back to `readOrcaWorkerProviderRoutingContext` when
- * the snapshot cannot admit the requested selection (e.g. cold first claim).
- */
 export async function readOrcaWorkerProviderRoutingContextSnapshot(deps: {
   providerService: ProviderService;
   getCatalog: () => Catalog;
@@ -215,11 +188,8 @@ export async function readOrcaWorkerProviderRoutingContextSnapshot(deps: {
   return buildLocalProviderRoutingContext(views, catalog.modelRegistry);
 }
 
-/** Both launchers project admission from their current provider views identically. */
 export function buildLocalProviderRoutingContext(views: ProviderView[], modelRegistry?: Catalog['modelRegistry']): OrcaWorkerProviderRoutingContext {
 
-  // Keep the route policy aligned with modelList.ts: disabled/non-chat capability entries do not
-  // enter a new worker route, while the model registry identity remains provider-specific.
   const routableModels = (provider: ProviderView, agent: AgentKind) =>
     (provider.models[agent] ?? []).filter((model) =>
       isModelSelectableForNewRoute(model, { userProvider: provider.source === 'user' }),
@@ -253,7 +223,6 @@ export function buildLocalProviderRoutingContext(views: ProviderView[], modelReg
             {
               efforts: model.efforts,
               defaultEffort: model.defaultEffort,
-              // 未声明档位要随快照进入准入,否则自定义来源的占位 [] 会被当成明确无档位(#5535)。
               ...(model.effortsUnknown === true ? { effortsUnknown: true } : {}),
             },
           ]),

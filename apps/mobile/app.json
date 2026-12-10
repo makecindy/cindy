@@ -75,6 +75,7 @@
       "./plugins/with-app-icons",
       "./plugins/with-third-party-notices",
       "./plugins/with-google-signin-modular-headers",
+      "./plugins/with-onnxruntime-pod-mirror",
       "./plugins/with-wechat-opensdk-modulemap",
       "./plugins/with-async-storage-db-size",
       [

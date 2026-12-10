@@ -1,7 +1,3 @@
-/**
- * 受邀者电脑上 Renderer 对分享来的供应商(`share:<id>`)的只读请求：只放行模型列表与发送前检查
- * 要读的几项，就绪只回是否装好 Agent，分享者电脑拒绝时给分享专属原因。
- */
 import { DeviceLinkError, providerShareHostPeer, type InvokeResultPayload } from '@cindy/device-link';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -56,6 +52,16 @@ beforeEach(() => {
 });
 
 describe('provider share renderer reads', () => {
+  it('keeps a confirmed removal on Pi send-gate reads without contacting the owner again', async () => {
+    invoke.mockResolvedValue({ ok: true, result: { binaryReady: true } });
+    const probe = () => handleProviderShareInvoke(deps, 'share:s1', 'maker:agent:status', ['pi']);
+    await expect(probe()).resolves.toEqual({ binaryReady: true });
+    resolveShare.mockRejectedValue(new Error('[REMOTE_AGENT_SHARE_REMOVED] share removed'));
+    await expect(probe()).rejects.toThrow('REMOTE_AGENT_SHARE_REMOVED');
+    await expect(handleProviderShareInvoke(deps, 'share:s1', 'maker:provider:list', [])).rejects.toThrow('REMOTE_AGENT_SHARE_REMOVED');
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
   it('passes the picker and send-gate reads to the owner computer only', async () => {
     invoke.mockResolvedValue({ ok: true, result: ['claude-code'] });
     await expect(handleProviderShareInvoke(deps, 'share:s1', 'maker:list-available-agents', [])).resolves.toEqual(['claude-code']);
@@ -144,11 +150,8 @@ describe('provider share renderer reads', () => {
     await expect(handleProviderShareInvoke(deps, 'share:s1', 'maker:agent:status', ['codex'])).resolves.toEqual({ binaryReady: true });
   });
 
-  // #10826 unit: both regional renderer routes must reach the production adapter's
-  // availability fallback; bypassing it leaves a readable HTTPS directory unused.
   it.each([false, true])('uses the background share adapter across regions (%s)', async differentRegion => {
     crossRegion.enabled = differentRegion;
-    // relay 只在建链时登记受邀者这台电脑:直接发 invoke 会被拒成 providerShare peer unavailable。
     const hostInvoke = vi.fn(async () => ({ ok: true as const, result: { providers: [] } }));
     await expect(handleProviderShareInvoke({ invoke, invokeProviderShareHost: hostInvoke }, 'share:s1', 'maker:provider:list', [{ capabilities: [] }]))
       .resolves.toEqual({ providers: [] });

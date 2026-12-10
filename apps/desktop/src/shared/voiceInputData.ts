@@ -46,18 +46,12 @@ import { CURRENT_CINDY_REGION } from './brandRegion';
 import { SUPPORTED_LOCALES, type SupportedLocale } from './locale';
 import type { IpcErrorCode } from './ipc-errors';
 
-/** 同步 voice-input IPC 不能通过 Promise reject 传错时使用的可解码结果。 */
 export type VoiceInputSyncErrorResult = {
   ok: false;
   code: IpcErrorCode;
   message: string;
 };
 
-/**
- * Dictation-only languages: speakable languages the recognition service can be
- * hinted with, which are NOT client UI locales. Dictation language is decoupled
- * from the UI language so a speaker is not limited to the UI locales.
- */
 export const VOICE_INPUT_EXTRA_LANGUAGES = ['es'] as const;
 export type VoiceInputExtraLanguage = (typeof VOICE_INPUT_EXTRA_LANGUAGES)[number];
 export type VoiceInputLanguage = 'auto' | SupportedLocale | VoiceInputExtraLanguage;
@@ -110,30 +104,18 @@ export interface VoiceInputDictionaryCandidate {
 }
 
 export interface VoiceInputSettings {
-  /** App-wide default voice conversation mode override; absent follows DEFAULT_VOICE_CALL_MODE ('realtime'). */
   voiceCallMode?: VoiceCallMode | null;
-  /** Server-switchable recommended realtime tier override ('pro'); absent follows 'standard'. */
   defaultRealtimeTier?: RealtimeVoiceTier | null;
-  /** Per-tier voice/speed preferences while following recommended tiers (never snapshots modelId). */
   realtimeTierVoicePreferences?: RealtimeVoiceTierVoicePreferences;
-  /** App-wide global realtime voice selection override (Custom mode); absent follows recommended tiers. */
   defaultRealtimeSelection?: RealtimeVoiceSelection | null;
-  /** Last saved global realtime selection when cleared/switched, for picker continuity. */
   previousDefaultRealtimeSelection?: RealtimeVoiceSelection | null;
-  /** App-wide global sentence playback override for speech mode; absent follows enabled default (true). */
   defaultSentencePlaybackOverride?: boolean | null;
-  /** App-wide global AI opening greeting override for voice calls; absent follows enabled default (true). */
   defaultOpeningGreetingOverride?: boolean | null;
-  /** Lightweight per-companion overrides (mode + voice) layered on top of global settings. */
   companionVoiceOverrides?: Record<string, CompanionVoiceOverride>;
-  /** Explicit global speech (TTS) selection; absent means follow the available catalog. */
   conversationSelection?: VoiceConversationSelection | null;
-  /** Legacy per-companion speech overrides; kept for backwards compatibility. */
   conversationSelections?: Record<string, VoiceConversationSelection | null>;
-  /** Legacy per-companion realtime overrides; kept for backwards compatibility. */
   realtimeSelections?: Record<string, RealtimeVoiceSelection>;
   previousRealtimeSelections?: Record<string, RealtimeVoiceSelection>;
-  /** Legacy per-companion sentence playback overrides; kept for backwards compatibility. */
   conversationSentencePlayback?: Record<string, boolean>;
   language: VoiceInputLanguage;
   microphoneDeviceId: string | null;
@@ -143,53 +125,14 @@ export interface VoiceInputSettings {
   refinementEnabled: boolean;
   refinementInstructions: string;
   autoDictionaryEnabled: boolean;
-  /**
-   * 是否在本账号的桌面设备之间自动同步词典(**有效值** = 默认 + 用户 override)。
-   *
-   * 刻意不复用 device-link 的「允许被控」开关:那个开关的语义是「允许别的设备操作
-   * 我这台电脑」,而词典同步是自己设备之间的数据流动,两者该分开决定。
-   *
-   * 读这个字段即可;写请走 {@link dictionarySyncEnabledOverride}。
-   */
   dictionarySyncEnabled: boolean;
-  /**
-   * 用户对上面那个开关的显式选择;`undefined` = 从未自定义,跟随当前版本默认值。
-   *
-   * 按 `docs/dev-rules/configuration-and-overrides.md` §2,持久化只记录 override,
-   * 不把默认值固化进用户配置 —— 否则任何一次无关的设置保存都会把所有用户永久钉死
-   * 在当时的默认值上,以后改默认值也带不动他们,「恢复默认」也失去意义。
-   */
   dictionarySyncEnabledOverride?: boolean | null;
-  /**
-   * 是否允许在输入框里按住鼠标左键呼出语音输入(**有效值** = 默认 + 用户 override)。
-   * 输入框不显示任何提示,只在设置里打开后生效。
-   *
-   * 读这个字段即可;写请走 {@link composerLongPressEnabledOverride}。
-   */
   composerLongPressEnabled: boolean;
-  /** 用户对上面那个开关的显式选择;`undefined` = 从未自定义,跟随当前版本默认值。 */
   composerLongPressEnabledOverride?: boolean | null;
-  /**
-   * 「识别我的声音」:听写时按本机录入的声纹静音旁人。需要先下载模型并录入声纹;
-   * 声纹缺失或模型未就绪时即使为 true 也不过滤。按设备、按账号保存,不跨设备同步。
-   */
   speakerFilterEnabled: boolean;
-  /**
-   * 声纹过滤的灵敏度(**有效值** = 默认 + 用户 override)。阈值随验证数据会调,
-   * 未自定义的用户跟随版本默认。写请走 {@link speakerFilterStrictnessOverride}。
-   */
   speakerFilterStrictness: SpeakerGateStrictness;
-  /** 用户对灵敏度的显式选择;`undefined` = 从未自定义,跟随当前版本默认值。 */
   speakerFilterStrictnessOverride?: SpeakerGateStrictness | null;
-  /**
-   * 离线语音识别:打开后下载 Cindy 选定的本机识别模型;云端识别连不上或不可用时
-   * 自动改用本机识别。模型未下载完时不生效。按设备、按账号保存,不跨设备同步。
-   */
   offlineAsrEnabled: boolean;
-  /**
-   * 始终用本机识别(需 {@link offlineAsrEnabled} 且模型就绪):语音不离开这台电脑。
-   * 用 Cindy 官方服务时这种模式不做云端润色;自带凭证的润色不受影响。
-   */
   offlineAsrAlwaysLocal: boolean;
   dictionaryEntries: VoiceInputDictionaryEntry[];
   dictionaryCandidates: VoiceInputDictionaryCandidate[];
@@ -200,7 +143,6 @@ export interface VoiceInputSettings {
 export interface VoiceInputHistoryEntry {
   id: string;
   text: string;
-  /** Local-only raw ASR transcript before refinement, when different from `text`. Never sent to refiner or cloud. */
   rawText?: string;
   createdAt: number;
 }
@@ -215,13 +157,6 @@ export interface VoiceInputDataSnapshot {
   history: VoiceInputHistoryEntry[];
 }
 
-/**
- * settings 写入 patch。两个带 override 语义的开关额外接受 `null`:
- * **不是**写入「关闭」,而是「恢复默认」—— 删除 override、重新跟随当前版本默认值
- * (`docs/dev-rules/configuration-and-overrides.md` §4)。传 `undefined` 做不到这件事:
- * patch 是展开合并的,`undefined` 会被现有值盖掉。main 侧 VoiceInputDataStore
- * 按同一规则转写成 `*Override = null`。
- */
 export type VoiceInputSettingsPatch = Partial<
   Omit<VoiceInputSettings, 'dictionarySyncEnabled' | 'composerLongPressEnabled' | 'speakerFilterStrictness'>
 > & {
@@ -235,13 +170,8 @@ export type VoiceInputDictionaryLearningEvidence = Pick<
   'source' | 'rawTranscriptText' | 'beforeText' | 'afterText' | 'context'
 >;
 
-/** 词典跨设备同步的系统默认值。改这里即可让未自定义的用户随版本跟随。 */
 export const DEFAULT_DICTIONARY_SYNC_ENABLED = true;
 
-/**
- * 长按输入框语音输入默认开启。设置页不展示开关；手动配置仍可通过
- * composerLongPressEnabledOverride 显式关闭，删除 override 恢复默认。
- */
 export const DEFAULT_COMPOSER_LONG_PRESS_ENABLED = true;
 
 export const MAX_VOICE_INPUT_REFINEMENT_INSTRUCTIONS_CHARS = 1_000;
@@ -355,7 +285,6 @@ export const DEFAULT_VOICE_INPUT_REFINEMENT_INSTRUCTIONS = [
 ].join('\n');
 
 export interface VoiceInputNormalizationOptions {
-  /** Whether the current Linux desktop session is X11 (enables global voice shortcut). */
   linuxX11Supported?: boolean;
 }
 
@@ -385,13 +314,6 @@ export function supportsGlobalVoiceShortcut(
 
 const VOICE_GLOBAL_SHORTCUT_SUPPORTED_ARGUMENT = '--cindy-voice-global-shortcut-supported=';
 
-/**
- * Build the BrowserWindow `webPreferences.additionalArguments` flag conveying
- * whether global voice shortcuts are supported in the current desktop session.
- *
- * Sandboxed preloads have an empty `process.env`, so main computes session
- * availability once and passes it through argv (mirroring windowBackdropMaterial).
- */
 export function createVoiceGlobalShortcutSupportedArgument(supported: boolean): string {
   return `${VOICE_GLOBAL_SHORTCUT_SUPPORTED_ARGUMENT}${supported ? '1' : '0'}`;
 }
@@ -440,12 +362,6 @@ export function readVoiceOverlayAuthPersistedHintFromArgv(argv: readonly string[
   return false;
 }
 
-/**
- * Read global voice shortcut support from preload `process.argv`.
- * Prefers the trailing BrowserWindow-injected argument; when absent or invalid,
- * falls back to `platform === 'darwin' || platform === 'win32'` (fail-closed
- * `false` on Linux).
- */
 export function readVoiceGlobalShortcutSupportedFromArgv(
   argv: readonly string[],
   platform?: string,
@@ -687,9 +603,6 @@ export function getDefaultVoiceInputSettings(
   options?: VoiceInputNormalizationOptions,
 ): VoiceInputSettings {
   return {
-    // Global cannot assume a spoken language; the Mainland China build uses
-    // Chinese as its product default. A persisted user choice still wins in
-    // normalizeVoiceInputSettings below.
     language: region === 'cn' ? 'zh-CN' : 'auto',
     microphoneDeviceId: null,
     muteSystemAudio: true,
@@ -698,7 +611,6 @@ export function getDefaultVoiceInputSettings(
     refinementEnabled: true,
     refinementInstructions: DEFAULT_VOICE_INPUT_REFINEMENT_INSTRUCTIONS,
     autoDictionaryEnabled: true,
-    // 有效值 = 默认;override 缺省不写(见 dictionarySyncEnabledOverride 注释)。
     dictionarySyncEnabled: DEFAULT_DICTIONARY_SYNC_ENABLED,
     composerLongPressEnabled: DEFAULT_COMPOSER_LONG_PRESS_ENABLED,
     speakerFilterEnabled: false,
@@ -795,9 +707,6 @@ export function normalizeVoiceInputSettings(
       typeof candidate.autoDictionaryEnabled === 'boolean'
         ? candidate.autoDictionaryEnabled
         : defaults.autoDictionaryEnabled,
-    // 只认 override 字段。历史数据里可能存过有效值(本 PR 早期版本),那时无法
-    // 区分「用户选的」和「当时的默认」——按规则 §3 只做一次性兼容:仅当它与当前
-    // 默认不同时才当作用户的显式选择,相同则视为未自定义。
     ...normalizeDictionarySyncOverride(candidate),
     ...normalizeComposerLongPressOverride(candidate),
     speakerFilterEnabled:
@@ -1189,16 +1098,9 @@ export function createVoiceInputHistoryEntry(
   };
 }
 
-/**
- * 把持久化里的 override 归一成 { 有效值, override? }。
- *
- * 返回的对象直接展开进 settings:没有 override 时**不产生该字段**,这样它不会被
- * 写回用户配置。
- */
 function normalizeDictionarySyncOverride(
   candidate: Partial<VoiceInputSettings>,
 ): Pick<VoiceInputSettings, 'dictionarySyncEnabled'> & { dictionarySyncEnabledOverride?: boolean } {
-  // null = 用户要求恢复默认:丢掉 override,重新跟随当前版本默认值。
   if (candidate.dictionarySyncEnabledOverride === null) {
     return { dictionarySyncEnabled: DEFAULT_DICTIONARY_SYNC_ENABLED };
   }
@@ -1209,21 +1111,11 @@ function normalizeDictionarySyncOverride(
   return { dictionarySyncEnabled: override, dictionarySyncEnabledOverride: override };
 }
 
-/**
- * 一次性兼容:本 PR 早期版本把有效值直接写进了配置,没有自定义标记。
- * 规则 §3 不允许靠旧值猜意图,所以只在它与当前默认**不同**时才认作显式选择——
- * 那种值只可能来自用户主动关闭;与默认相同的一律当作未自定义。
- */
 function legacyDictionarySyncOverride(value: unknown): boolean | undefined {
   if (typeof value !== 'boolean') return undefined;
   return value === DEFAULT_DICTIONARY_SYNC_ENABLED ? undefined : value;
 }
 
-/**
- * 长按输入框开关的 override 归一。只认 override 字段:持久化里的有效值只是投影,
- * 读它等于把写盘那一刻的默认值当成用户选择。该开关从一开始就带 override,没有
- * 需要兼容的历史格式。
- */
 function normalizeComposerLongPressOverride(
   candidate: Partial<VoiceInputSettings>,
 ): Pick<VoiceInputSettings, 'composerLongPressEnabled'> & { composerLongPressEnabledOverride?: boolean } {

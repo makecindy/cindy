@@ -574,12 +574,6 @@
     "apps/desktop/src/main/remote-desktop/__tests__/viewerDisplaySupport.test.ts": {
       "resetModules": 1
     },
-    "apps/desktop/src/main/remote-ssh/__tests__/agentProxy.test.ts": {
-      "resetModules": 2
-    },
-    "apps/desktop/src/main/remote-ssh/__tests__/agentProxyPrefsLog.test.ts": {
-      "resetModules": 1
-    },
     "apps/desktop/src/main/remote-ssh/__tests__/agentProxyTunnel.test.ts": {
       "shortRealWaits": 2
     },
@@ -736,7 +730,7 @@
       "sourceReads": 1
     },
     "apps/desktop/src/renderer/__tests__/chatAttachmentSave.test.ts": {
-      "sourceReads": 2
+      "sourceReads": 1
     },
     "apps/desktop/src/renderer/__tests__/chatInputGhostSnapshot.test.ts": {
       "sourceReads": 1

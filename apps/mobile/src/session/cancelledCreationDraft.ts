@@ -15,7 +15,6 @@ export function cancelledCreationDraft(
     worktree,
     ...creation
   } = record.creation;
-  // Pre-field records used Cindy's managed worktree layout. Never restore its deleted directory.
   const originalWorkingDir = creation.originalWorkingDir
     ?? worktree?.workingDir
     ?? managedWorktreeBaseRepo(creation.draft.workingDir ?? '')
@@ -51,7 +50,6 @@ export function retryCreationPatch(
   };
 }
 
-/** Preserve the one durable key and attachment directory; only the remote identity rotates. */
 export function outboxCreationRetryIdentity(record: DurableOutboxRecord, newSessionId: () => string) {
   return {
     sessionId: record.creation?.cancelled ? newSessionId() : record.item.sessionId,

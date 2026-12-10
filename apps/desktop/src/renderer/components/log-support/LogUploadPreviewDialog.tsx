@@ -39,10 +39,6 @@ export interface LogUploadPreviewDialogProps {
   onConfirmUpload: (previewToken: string) => Promise<ManualLogUploadOutcome>;
 }
 
-/**
- * 发送前预览将上传的脱敏诊断数据（环境元数据 + 经四层白名单与脱敏处理后的运行记录）。
- * 确认上传时携带 `previewToken`，确保主进程发出的正是用户刚审阅的那一份快照。
- */
 export function LogUploadPreviewDialog({
   open,
   onOpenChange,
@@ -60,8 +56,6 @@ export function LogUploadPreviewDialog({
   const [query, setQuery] = useState('');
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const requestIdRef = useRef(0);
-  // Radix AlertDialog.Action clicks invoke onOpenChange(false) synchronously before the parent
-  // re-renders with uploading=true; hold dismissal while a confirmed upload is settling.
   const confirmInFlightRef = useRef(false);
 
   const loadPreview = useCallback(async () => {

@@ -87,21 +87,17 @@ describe('standalone remote viewer authority', () => {
       const generation = await control();
       await connection.safety(generation);
       expect(tick).toHaveBeenCalledOnce();
-      // Leaving admits a last pass without cancelling a queued shortcut pull.
       focused = false;
       await connection.focusChanged();
       expect(tick).toHaveBeenCalledTimes(2);
       expect(stop).not.toHaveBeenCalled();
-      // A copy chord's delayed pull lands after that pass but inside the 1 s grace.
       await connection.syncClipboard(generation);
       expect(tick).toHaveBeenCalledTimes(3);
-      // Past the grace, unfocused polls neither read the clipboard nor switch the computer's sync off.
       vi.setSystemTime(Date.now() + 1000);
       await connection.safety(generation);
       await connection.syncClipboard(generation);
       expect(tick).toHaveBeenCalledTimes(3);
       expect(enables()).toEqual([true]);
-      // Back in front: sync at once instead of at the next poll, with no re-enable churn.
       focused = true;
       await connection.focusChanged();
       expect(tick).toHaveBeenCalledTimes(4);
@@ -136,7 +132,6 @@ describe('standalone remote viewer authority', () => {
       await Promise.resolve();
       expect(synced).toBe(false);
       expect(tick).toHaveBeenCalledOnce();
-      // The failure arms the backoff; the shortcut still gets its own pass right away.
       finish(new Error('DESKTOP_UNAVAILABLE'));
       await Promise.all([pending, sync]);
       expect(tick).toHaveBeenCalledTimes(2);
@@ -173,13 +168,11 @@ describe('standalone remote viewer authority', () => {
         const pass = startFocused ? connection.safety(generation) : connection.focusChanged();
         await vi.waitFor(() => expect(captured).toHaveLength(1));
         expect(captured[0].clipboardCurrent()).toBe(true);
-        // Neither a new blur nor grace expiry revokes an admitted pass.
         focused = false;
         vi.setSystemTime(Date.now() + 1000);
         expect(captured[0].clipboardCurrent()).toBe(true);
         finish();
         await pass;
-        // But no new pass may read the clipboard after the deadline.
         await connection.safety(generation);
         expect(captured).toHaveLength(2);
         expect(captured[1].clipboardCurrent()).toBe(false);
@@ -210,7 +203,6 @@ describe('standalone remote viewer authority', () => {
       const generation = await control();
       const first = connection.safety(generation);
       await vi.waitFor(() => expect(finishFirst).toBeTypeOf('function'));
-      // Both wakeups wait on the same in-flight pass; focus registered first.
       const focus = connection.focusChanged();
       let synced = false;
       const sync = connection.syncClipboard(generation).then(() => {
@@ -221,7 +213,6 @@ describe('standalone remote viewer authority', () => {
       await vi.waitFor(() => expect(finishSecond).toBeTypeOf('function'));
       await Promise.resolve();
       await Promise.resolve();
-      // The paste shares the fresh pass instead of settling on a stale snapshot.
       expect(tick).toHaveBeenCalledTimes(2);
       expect(synced).toBe(false);
       finishSecond();
@@ -267,12 +258,11 @@ describe('standalone remote viewer authority', () => {
         return originalRequest(target, message, check);
       });
       const generation = await control();
-      await connection.safety(generation); // Establish both baselines using the real sync engine.
+      await connection.safety(generation);
       blockVersion = true;
       focused = false;
       const blur = connection.focusChanged();
       await vi.waitFor(() => expect(finishBlur).toBeTypeOf('function'));
-      // The delayed copy waits on the blur pass, which read the old remote version.
       const sync = connection.syncClipboard(generation);
       await Promise.resolve();
       remoteVersion = '2';
@@ -287,8 +277,6 @@ describe('standalone remote viewer authority', () => {
       finishBlur({ version: '1' });
       await vi.waitFor(() => expect(secondCurrent).toBeTypeOf('function'));
       try {
-        // Blur cleanup has run by now. Only the start deadline applies, not a
-        // second cancellation generation; crossing that deadline is harmless.
         expect(secondCurrent()).toBe(true);
         vi.setSystemTime(Date.now() + 1000);
         expect(secondCurrent()).toBe(true);
@@ -787,7 +775,6 @@ describe('remembered viewer resolution', () => {
   it('binds the device in Main and only accepts monitors the target reported', async () => {
     const { connection, saveResolution } = memoryFixture();
     const generation = connection.generation;
-    // Before capabilities nothing is known about the target's monitors.
     await expect(connection.resolution(generation, 'screen')).rejects.toThrow('INVALID_REQUEST');
     await connection.request(generation, { op: 'capabilities' });
     const fit = { kind: 'fit', width: 1920, height: 960 };
@@ -875,7 +862,7 @@ describe('requests carried by the viewer window’s media data channel', () => {
   it('keeps Main’s control state and clipboard gate when control rides the channel', async () => {
     const f = channelFixture();
     await f.start();
-    expect(f.carried).toEqual([]); // No lease yet: capabilities and start use the relay.
+    expect(f.carried).toEqual([]);
     const control = f.connection.request(f.generation, {
       op: 'control',
       lease: 'lease',
@@ -886,7 +873,6 @@ describe('requests carried by the viewer window’s media data channel', () => {
     f.reply(0, { kind: 'result', value: { controlling: true } });
     await expect(control).resolves.toEqual({ ok: true, result: { controlling: true } });
     expect(relayed(f.relay, 'control')).toBe(0);
-    // Main recorded the control result, so the native clipboard is usable.
     await expect(f.connection.clipboard(f.generation, 'paste')).resolves.toEqual({
       ok: true,
       result: null,
@@ -1003,7 +989,6 @@ describe('control granted with the lease (autoControl)', () => {
       control: true,
     });
     await expect(connection.clipboard(generation, 'paste')).resolves.toMatchObject({ ok: true });
-    // A start without the flag stays view only until control is confirmed.
     await connection.request(generation, { op: 'stop', lease: 'lease' });
     await connection.request(generation, { op: 'start', displayId: 's' });
     await expect(connection.clipboard(generation, 'paste')).resolves.toEqual({
@@ -1041,7 +1026,6 @@ describe('代输入 window view', () => {
     const { generation } = connection.snapshot();
     const caps = await connection.request(generation, { op: 'capabilities' });
     expect(caps.ok).toBe(true);
-    // The page cannot drop the window view or swap it for another request.
     for (const start of [
       { op: 'start', displayId: '1' },
       { op: 'start', displayId: '1', handoff: 'req2' },
@@ -1058,16 +1042,12 @@ describe('代输入 window view', () => {
       expect.objectContaining({ op: 'start', handoff: 'req1' }),
       expect.any(Function),
     );
-    // Safety ticks use the window-view capabilities: no clipboard sync, masks or lock.
     const safety = await connection.safety(generation);
     expect(safety.privacyActive).toBe(false);
     expect(request.mock.calls.map(([, message]) => message.op)).not.toContain('clipboardSync');
   });
 });
 
-// 测试价值：设备画面窗口只能连它被打开时指定的那台设备，且不带任何作用于电脑本身的能力
-// （锁屏、空闲锁、解锁、剪贴板同步）；页面若能换掉或去掉 screen，就会开成整屏远程桌面。
-// 现有用例只覆盖整屏与代输入窗口。最小输入：一个带 screen 的目标；unit tier。
 describe('device screen view', () => {
   it('starts only the device screen it was opened for and never acts on the computer', async () => {
     const request = vi.fn(async (_target: string, message: RemoteDesktopRequest) => {
@@ -1099,7 +1079,6 @@ describe('device screen view', () => {
     connection.setActive(true);
     const { generation } = connection.snapshot();
     expect((await connection.request(generation, { op: 'capabilities' })).ok).toBe(true);
-    // The page cannot drop the device screen or swap it for another one.
     for (const start of [
       { op: 'start', displayId: '1' },
       { op: 'start', displayId: 'live-screen', screen: { ...screen, id: 'other' } },
@@ -1112,7 +1091,6 @@ describe('device screen view', () => {
       });
     const start = { op: 'start', displayId: 'live-screen', screen };
     expect((await connection.request(generation, start)).ok).toBe(true);
-    // Sent as asked: no exit lock or idle lock rides along for a device screen.
     expect(request).toHaveBeenLastCalledWith('computer-a', start, expect.any(Function));
     await connection.safety(generation);
     expect(request.mock.calls.map(([, message]) => message.op)).not.toContain('clipboardSync');
@@ -1120,7 +1098,6 @@ describe('device screen view', () => {
       'CREDENTIAL_UNAVAILABLE',
     );
     expect(credentials.run).not.toHaveBeenCalled();
-    // Closing never locks the computer showing the device.
     connection.close(generation);
     await vi.waitFor(() =>
       expect(request).toHaveBeenLastCalledWith(
@@ -1132,7 +1109,6 @@ describe('device screen view', () => {
   });
 });
 
-// Unit: negotiate the host-enforced policy before sending it, and persist live edits.
 it.each([true, false])('negotiates idle protection only for capable hosts: %s', async (supported) => {
   let preferences = { ...DEFAULT_VIEWER_PREFERENCES };
   const request = vi.fn(async (_target, message, check): Promise<unknown> => {
@@ -1157,8 +1133,6 @@ it.each([true, false])('negotiates idle protection only for capable hosts: %s', 
   connection.deactivate();
 });
 
-// Unit (§3.2): changing connectionRoute must not invalidate privacy/mute/clipboard safety state
-// or re-send privacyScreen RPCs during media route rebuild.
 it('preserves active safety state when switching connectionRoute', async () => {
   let preferences = { ...DEFAULT_VIEWER_PREFERENCES, privacyScreen: true };
   const request = vi.fn(async (_target, message, check): Promise<unknown> => {

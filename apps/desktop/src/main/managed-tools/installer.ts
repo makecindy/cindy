@@ -17,10 +17,6 @@ import {
 export { installedTool } from './installed.js';
 
 const log = createLogger('managed-tools');
-/** Installs to Cindy's private directory; never invokes a system installer or writes global config.
- * Generations stay immutable so a failed repair cannot break an existing consumer. A concurrent
- * instance may promote another valid generation; either result has the same pinned contents.
- */
 export async function installTool(
   input: {
     root: string;
@@ -50,7 +46,6 @@ export async function installTool(
   const target = path.join(parent, generation);
   const recordTemp = path.join(parent, `${generation}.json.tmp`);
   let promoted = false;
-  // Throttled: a fast connection must not produce thousands of chat-store updates per second.
   const reporter = createDownloadProgressReporter({
     initialPhase: 'downloading',
     throttleMs: 150,
@@ -73,8 +68,6 @@ export async function installTool(
   });
   try {
     onProgress({ status: 'downloading', download: reporter.snapshot() });
-    // Each attempt has its own writable archive. The downloader retries/resumes in this
-    // attempt without sharing mutable .part files with another Cindy process.
     await (deps.download ?? download)({
       url: artifact.url,
       sha256: artifact.sha256,
@@ -115,13 +108,10 @@ export async function installTool(
     promoted = true;
     return path.join(target, ...artifact.executable.split('/'));
   } finally {
-    // Only paths created by this attempt are removed; previous generations are untouched.
     for (const file of [staging, recordTemp, ...(!promoted ? [target] : [])]) {
       try {
         await rm(file, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
       } catch {
-        // Antivirus/file locks may briefly keep a temp file open on Windows. An unused
-        // staging folder is never a valid install and must not mask the real outcome.
         log.warn('Tool staging cleanup deferred', { tool: artifact.id });
       }
     }

@@ -4,7 +4,6 @@ import type { Duplex } from 'node:stream';
 import { createLoopbackIngress } from './ingress.js';
 import { createTurnIngress } from '@cindy/device-link-relay/turn-ingress';
 
-/** Shared external port only; the V1 and V2 kernels retain their own processes, state and authentication. */
 export async function startRelayGateway(options: {
   host: string; port: number; legacyUrl: string; agentNetUrl: string;
   tls?: { cert: string | Buffer; key: string | Buffer };

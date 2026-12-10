@@ -1,5 +1,3 @@
-// Reproducible, offline WebView engines from the desktop's existing lockfile.
-// No native dependency or runtime fingerprint change is needed.
 import { readFile, readdir, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";

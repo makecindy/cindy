@@ -37,8 +37,6 @@ export function createHostCompanionRemoval(ports: {
     assertCurrent();
     if (!profile || profile.status === 'deleting') return;
 
-    // Shut down admission before waiting for task or scheduler cleanup. Keep the
-    // archived profile until cleanup commits so startup can retry partial work.
     const at = Date.now();
     if (profile.status !== 'archived') await owner.client.tx('bots.retireCloudCopy', { botId, at });
     assertCurrent();
@@ -47,11 +45,8 @@ export function createHostCompanionRemoval(ports: {
       assertCurrent,
       async finish() {
         assertCurrent();
-        // Scheduler deletion has settled any in-flight run that could add a task to this project.
         const { sessionIds, projectSessionIds } = await readBotDeletionSessions(owner.client.drizzle, owner.userDataDir, botId);
         const taskIds = [...sessionIds, ...projectSessionIds];
-        // Ordinary project tasks can still accept input after the companion has lost authority.
-        // Hold their queues through the terminal write, and drain before waiting for route locks.
         await ports.withTaskInputSuspended(taskIds, async () => {
           for (const id of taskIds) await ports.stopTask(id, assertCurrent);
           await withSessionRouteLocks(taskIds, async () => {
@@ -61,8 +56,6 @@ export function createHostCompanionRemoval(ports: {
             }
             assertCurrent();
             await removeRecentWorkdir(projectDir);
-            // Removing a workspace symlink unlinks it. Refuse a redirected parent before entering
-            // the managed teammate tree, since rm would otherwise traverse that parent.
             const parent = await lstat(path.dirname(botProfileDir(owner.userDataDir, botId))).catch(error => {
               if (error.code !== 'ENOENT') throw error;
               return null;
@@ -72,9 +65,6 @@ export function createHostCompanionRemoval(ports: {
             await removeBotProfileFolder(owner.userDataDir, botId);
             const result = await commitBotProfileDeletion({ botId, sessionIds, projectSessionIds, keepTaskHistory: true, assertCurrent });
             owner.assertCurrent();
-            // Each task commits its own terminal state (blank tasks and hidden
-            // lanes are soft-deleted as source='bot', interacted tasks become
-            // archived desktop history, and project tasks retain their source).
             for (const state of result.sessionStates) {
               cleanupSessionRuntimeForTerminalStatus(state.id, state.status);
             }

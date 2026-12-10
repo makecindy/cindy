@@ -1,17 +1,3 @@
-/**
- * The runtime projection of a task that the desktop broadcasts after a runtime change (model,
- * provider, effort, fast mode), the projector every task read goes through (mapper.ts
- * setSessionRuntimeProjector), the cleanup at a task's archive or delete (sessionRuntimeCleanup.ts
- * setSessionRuntimeCleanup), and the update of a scheduled task's saved preferences. Moved
- * verbatim out of register.ts so the Node Host runs the same steps; register.ts binds the ports.
- *
- * - A task with a saved scheduled baseline projects that baseline (scheduled preferences win over the
- *   task row); otherwise the task row, or the caller's baseline, through projectSessionRuntimeControl.
- * - updateScheduledPreference writes the saved baseline only when it is still the one the caller read
- *   (or when the caller passed none), then broadcasts the projection.
- *
- * The broadcast itself (localDb/ipc/sessions.ts, which loads Electron) comes in as a port.
- */
 import { and, eq } from 'drizzle-orm';
 import { dbToMakerAgentKind, isPluginEngineKind, makerToDbAgentKind } from '../../shared/agentKindConversion.js';
 import type { ModelGroupAgentKind, ModelGroupSessionBindingView } from '../../shared/modelGroups.js';
@@ -43,7 +29,6 @@ export interface SessionRuntimeProjectionPorts {
   ) => ModelGroupSessionBindingView | null | undefined;
 }
 
-/** broadcastSessionRuntimeProjection and projectScheduledPreferences, as register.ts declared them. */
 export function createSessionRuntimeProjection(ports: SessionRuntimeProjectionPorts) {
   const { broadcastSessionPatched, projectModelGroupBinding } = ports;
 
@@ -93,9 +78,6 @@ export function createSessionRuntimeProjection(ports: SessionRuntimeProjectionPo
         .limit(1);
       if (!row) return;
       rowPermissionMode = row.permissionMode;
-      // Plugin-engine tasks have no catalog runtime profile, but they still carry smart-routing
-      // binding state (e.g. pending switch into a route, ACP member in a route, or detaching after
-      // switching to ACP) so the renderer refreshes its managed-route indicator immediately.
       if (row.agentKind === 'acp') {
         const binding = projectModelGroupBinding?.(sessionId, {
           pendingModelChoice: saved?.pendingModelChoice,
@@ -113,8 +95,6 @@ export function createSessionRuntimeProjection(ports: SessionRuntimeProjectionPo
             effort: row.effort ?? '',
             fastMode: false as const,
             ...(row.permissionMode ? { permissionMode: row.permissionMode } : {}),
-            // Explicit null survives JSON serialization over Device Link / Node Host SSE
-            // so remote controllers clear stale built-in runtime projections instead of retaining them.
             runtimeBaseline: null,
             runtimeEffective: null,
             runtimePending: null,
@@ -203,24 +183,14 @@ export function createSessionRuntimeProjection(ports: SessionRuntimeProjectionPo
 
 export interface SessionRuntimeProjectorPorts {
   pendingWorkerQuestion?(sessionId: string): boolean | undefined;
-  /** createSessionRuntimeProjection's projectScheduledPreferences. */
   projectScheduledPreferences(sessionId: string, saved: ScheduledModelBaseline): ReturnType<SessionRuntimeProjector>;
-  /** Whether the task has its own runtime plugin selection (the desktop reads runtime-plugin-settings). */
   runtimePluginsSelected(sessionId: string): boolean;
-  /** Optional smart-routing binding view; omitted when undefined (e.g. guest/shared viewer or unbound). */
   projectModelGroupBinding?(
     sessionId: string,
     target: { agentKind?: string | null; providerId?: string | null; model?: string | null; agentDeviceId?: string | null; pendingModelChoice?: string | null },
   ): ModelGroupSessionBindingView | null | undefined;
 }
 
-/**
- * The task read projector, as register.ts passed it to setSessionRuntimeProjector: a task with a saved
- * scheduled baseline reads that baseline, any other task its row through projectSessionRuntimeControl
- * (the accepted runtime override, when there is one, is what it reads as effective).
- * Plugin-engine tasks have no catalog runtime profile, so the row's engine kind and model stay as
- * stored; projecting them would turn the task into Claude Code.
- */
 export function createSessionRuntimeProjector(ports: SessionRuntimeProjectorPorts): SessionRuntimeProjector {
   const { projectScheduledPreferences, projectModelGroupBinding } = ports;
   return (session) => {
@@ -267,27 +237,17 @@ export function createSessionRuntimeProjector(ports: SessionRuntimeProjectorPort
 
 export interface SessionRuntimeCleanupPorts {
   forgetPendingModelSelection?: (sessionId: string) => void;
-  /** A start of the task still in progress on another computer (remote-agent startRemote.ts). */
   cancelPendingRemoteStart(sessionId: string): void;
-  /** Cancel any in-flight asynchronous worktree provisioning and clear its lock/state. */
   cancelWorktreeProvisioning?(sessionId: string): void;
-  /** The working-directory recovery's memory of the task (workingDirectoryRecovery.discard). */
   discardWorkingDirectoryRecovery(sessionId: string): void;
   clearDeferredCredentialSelection(sessionId: string): void;
-  /** createSessionRuntimeProjection's broadcastSessionRuntimeProjection. */
   broadcastSessionRuntimeProjection(sessionId: string): Promise<void>;
   log: { debug(message: string, context?: Record<string, unknown>): void };
 }
 
-/**
- * The cleanup at a task's archive or delete, as register.ts passed it to setSessionRuntimeCleanup
- * (cleanupSessionRuntimeForTerminalStatus runs it): the task's runtime control state (an accepted
- * runtime override included), provider, effort and Fast go, and the projection is pushed again.
- */
 export function createSessionRuntimeCleanup(ports: SessionRuntimeCleanupPorts): (sessionId: string) => void {
   const { cancelPendingRemoteStart, broadcastSessionRuntimeProjection, log } = ports;
   return (sessionId) => {
-    // 任务在另一台电脑上还没启动完：让那台停下，不再迟到地启动、跑完这一轮。
     cancelPendingRemoteStart(sessionId);
     ports.cancelWorktreeProvisioning?.(sessionId);
     ports.discardWorkingDirectoryRecovery(sessionId);
@@ -306,7 +266,6 @@ export function createSessionRuntimeCleanup(ports: SessionRuntimeCleanupPorts): 
     });
   };
 }
-/** updateScheduledPreference, as register.ts declared it. */
 export function createUpdateScheduledPreference(ports: {
   broadcastSessionRuntimeProjection: ReturnType<typeof createSessionRuntimeProjection>['broadcastSessionRuntimeProjection'];
 }) {
@@ -344,11 +303,6 @@ export interface RetireScheduledBaselineTarget {
   agentDeviceId: string | null;
 }
 
-/**
- * Retire an un-restored scheduled_model_baseline after pre-send smart routing has switched
- * the task onto an available route candidate. Restores any narrowed permissionMode when the
- * target harness supports it, then broadcasts the settled row projection.
- */
 export function createRetireScheduledBaseline(ports: {
   broadcastSessionRuntimeProjection: ReturnType<typeof createSessionRuntimeProjection>['broadcastSessionRuntimeProjection'];
   resolvePermissionMode: (
@@ -392,7 +346,6 @@ export function createRetireScheduledBaseline(ports: {
       if (live && live.stablePermissionModeState?.mode !== nextPermissionMode) {
         let rejected = false;
         await live.setPermissionMode(nextPermissionMode).catch(() => { rejected = true; });
-        // The restored mode stands; the next turn must not run on the engine's old one.
         if (rejected && ports.getLiveSession?.(sessionId) === live) await ports.closeSession(sessionId);
       }
     }

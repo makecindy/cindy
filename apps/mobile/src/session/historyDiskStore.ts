@@ -1,12 +1,8 @@
-/** Default total quota for disposable cache stores; persistent document stores pass a finite LRU cap. */
 export const HISTORY_DISK_BUDGET_BYTES = Infinity;
-/** Finite LRU quota for `Paths.document/history-views-v1` (512 MiB covers ~30 days of task histories without growing unboundedly). */
 export const HISTORY_DISK_DOCUMENT_BUDGET_BYTES = 512 * 1024 * 1024;
 export const HISTORY_DISK_ITEM_BYTES = 8 * 1024 * 1024;
-/** Avoid rewriting index.json on rapid repeated opens while keeping LRU ordering accurate. */
 const INDEX_ACCESS_FLUSH_INTERVAL_MS = 5 * 60_000;
 
-/** Exact UTF-8 + JSON-escape upper bound for one string, with early exit and no copying. */
 function stringJsonBytes(value: string, limit: number): number {
   let bytes = 2;
   if (value.length + bytes > limit) return Infinity;
@@ -64,22 +60,12 @@ function measureHistoryValueBytes(value: unknown, limit: number, exact: boolean,
   return bytes;
 }
 
-/**
- * Tight JSON/UTF-8 upper bound with early exit; never copies message bodies.
- * Fast-paths ordinary snapshots with O(1)-per-string worst-case math, falling back to a
- * character-level UTF-8 scan only when the conservative bound exceeds `limit`.
- */
 export function historyValueBytes(value: unknown, limit: number, depth = 0): number {
   const fast = measureHistoryValueBytes(value, limit, false, depth);
   if (fast <= limit) return fast;
   return measureHistoryValueBytes(value, limit, true, depth);
 }
 
-/**
- * Exact JSON/UTF-8 byte upper bound with early exit (never returns the 6x fast-path estimate).
- * Used when accumulating individual item sizes during oversized-snapshot tail trimming so ASCII
- * and CJK items fill the full 8 MiB ceiling instead of stopping at ~1.3–4 MiB.
- */
 export function historyExactValueBytes(value: unknown, limit: number, depth = 0): number {
   return measureHistoryValueBytes(value, limit, true, depth);
 }
@@ -92,7 +78,6 @@ export interface HistoryDiskIO {
 }
 type Entry = { file: string; bytes: number; accessed: number };
 
-/** Fast 128-bit content digest + length for deduplicating repeated identical disk writes. */
 function contentDigest(text: string, bytes: number): string {
   let h1 = 0x811c9dc5;
   let h2 = 0x9e3779b1;
@@ -141,8 +126,6 @@ export class HistoryDiskStore {
   }
   private run<T>(operation: () => Promise<T>): Promise<T> {
     const result = this.tail.then(operation);
-    // A failed remove/index write may leave orphaned files. Reconcile against disk before
-    // the next operation instead of letting repeated IO failures escape quota accounting.
     this.tail = result.catch(() => {
       this.entries = null;
       this.writtenDigests.clear();
@@ -171,7 +154,6 @@ export class HistoryDiskStore {
   warm(): Promise<void> {
     return this.run(() => this.init()).catch(() => undefined);
   }
-  /** Synchronous index lookup once initialized; returns null before index.json has loaded. */
   peek(key: string): boolean | null {
     if (this.pendingClearPredicates.some(matches => matches(key))) return false;
     if (!this.entries) return null;
@@ -181,7 +163,6 @@ export class HistoryDiskStore {
   isResident(key: string, file: string): boolean {
     return this.entries?.[key]?.file === file && this.peek(key) === true;
   }
-  /** Index-only membership check without reading or parsing the message body file. */
   has(key: string, current: () => boolean): Promise<boolean> {
     const guard = this.enterKey(key);
     return this.run(async () => {
@@ -194,15 +175,13 @@ export class HistoryDiskStore {
   private scheduleReadMaintenance(key: string, file: string, text: string, persistAccess: boolean): void {
     if (!this.io.promoteLegacy && !persistAccess) return;
     const guard = this.enterKey(key);
-    // Run serialized after read() resolves so cold-open paint never waits on index.json IO
-    // and an index write failure never turns a valid disk hit into a cache miss.
     void this.run(async () => {
       if (!guard.isCurrent() || !this.entries) return;
       const current = this.entries[key];
       if (!current || current.file !== file) return;
       try {
         await this.io.promoteLegacy?.(file, text, () => guard.isCurrent() ? JSON.stringify(this.entries) : null);
-      } catch { /* Keep the cache copy readable if promotion fails. */ }
+      } catch { }
       if (persistAccess && guard.isCurrent()) await this.persist();
     }).catch(() => undefined).finally(guard.leave);
   }
@@ -224,8 +203,6 @@ export class HistoryDiskStore {
         const now = Date.now();
         const staleAccess = now - entry.accessed >= INDEX_ACCESS_FLUSH_INTERVAL_MS;
         entry.accessed = now;
-        // With no eviction quota an access time has no durable meaning; with a finite quota,
-        // throttle and defer access-time index rewrites off the cold-open read path.
         this.scheduleReadMaintenance(key, entry.file, text, Number.isFinite(this.budget) && staleAccess);
       }
       return text;
@@ -237,7 +214,6 @@ export class HistoryDiskStore {
   writeWithFile(key: string, text: string, current: () => boolean): Promise<string | null> {
     if (text.length > HISTORY_DISK_ITEM_BYTES) return Promise.resolve(null);
     const guard = this.enterKey(key);
-    // UTF-8 bytes, rather than JS UTF-16 code units, own the disk budget.
     const bytes = new TextEncoder().encode(text).byteLength;
     const digest = contentDigest(text, bytes);
     return this.run(async () => {
@@ -275,9 +251,6 @@ export class HistoryDiskStore {
     }).catch(() => null).finally(guard.leave);
   }
   clear(matches?: (key: string) => boolean): Promise<void> {
-    // Revoke queued work immediately, including reads/writes/has already waiting on native IO.
-    // Global clears bump the store-wide epoch; scoped clears only fence matching in-flight keys
-    // so clearing one task never cancels an unrelated task's concurrent read or write.
     const predicate = matches ?? (() => true);
     if (!matches) {
       this.epoch++;
@@ -293,7 +266,6 @@ export class HistoryDiskStore {
         await this.init();
         for (const [key, entry] of Object.entries(this.entries!)) {
           if (!predicate(key)) continue;
-          // Keep failed deletions indexed so a subsequent clear retries them.
           await this.io.remove(entry.file);
           delete this.entries![key];
           this.writtenDigests.delete(key);

@@ -1,14 +1,5 @@
 // @vitest-environment jsdom
 
-// 测试价值
-// - 生产入口与可观察结果：另一台设备的供应商页里，每个改动都按那台设备的通道发出对应的 op 与参数，
-//   带上它列表的 ownerGeneration；列表已换代时不发；Key 只进管理工单，从不进通道；对方要求确认的
-//   删除不会被当成成功。
-// - Bug 依据：远程页复用本机页面(PR2c)，映射错的 op 会改错那台设备的设置，漏掉代际会覆盖别的窗口
-//   刚做的改动，Key 进通道会落进对方日志。
-// - 现有覆盖缺口：2b 只证明只读，没有任何写操作经过远程来源。
-// - 最小失败输入与 tier：真实的目录、工单与来源，假的设备通道与工单接口，各写操作调用一次；unit。
-
 import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -28,7 +19,6 @@ vi.mock('react-i18next', async (importOriginal) => ({
 }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => ({ confirm: vi.fn(async () => true) }) }));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn(), info: vi.fn() } }));
-// The page itself is covered by remoteProvidersPage.test.tsx; here it only hands over its sources.
 vi.mock('@/components/settings/ProvidersSection', async () => {
   const { useProvidersPageSource } = await import('@/components/settings/providersPageSource');
   const { useModelSettingsSource } = await import('@/components/settings/modelSettingsSource');
@@ -82,7 +72,6 @@ let requests: Array<Record<string, unknown>>;
 let runs: Array<{ actionId: string; values: Record<string, string> }>;
 let answers: Record<string, unknown>;
 let providers: ProviderView[];
-// The instance's list arrives a moment later, as over the device link.
 let listLatency: boolean;
 let listsInFlight = 0;
 
@@ -124,7 +113,6 @@ function mount({ supportedOps = [...CLOUD_PROVIDER_SETTINGS_OPS] as string[], on
     if (request.operation === 'list') return { kind: 'page', section: 'providers', items };
     if (request.operation === 'run') {
       runs.push({ actionId: request.actionId!, values: request.values ?? {} });
-      // The instance drops the connection it was asked to.
       if (request.actionId === items[1]!.actions[0]!.id)
         providers = providers.map((p) => (p.id === 'anthropic' ? { ...p, connected: false } : p));
     }
@@ -135,7 +123,6 @@ function mount({ supportedOps = [...CLOUD_PROVIDER_SETTINGS_OPS] as string[], on
       get(target, key) {
         if (key in target) return target[key as string];
         if (key === 'providerShare') return { command: async () => [], onReceivedChanged: () => () => undefined };
-        // Nothing of this computer is read or changed.
         throw Error(`LOCAL_API_FORBIDDEN ${String(key)}`);
       },
     }),
@@ -148,19 +135,16 @@ function mount({ supportedOps = [...CLOUD_PROVIDER_SETTINGS_OPS] as string[], on
 
 async function ready() {
   await waitFor(() => expect(captured.page).not.toBeNull());
-  // Tickets and the instance's Cindy AI state are read on mount; writes start after.
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
 }
 
-/** The requests a call sends, without the reads the page repeats on its own. */
 async function sent(call: () => Promise<unknown>) {
   const before = requests.length;
   await act(async () => {
     await call();
   });
-  // Leaving a share rereads the instance's received list, as a change rereads its list.
   return requests.slice(before).filter((request) => request.op !== 'list'
     && (request.command as { action?: string } | undefined)?.action !== 'received');
 }
@@ -179,7 +163,6 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-/** Every change the page makes, with the request it sends. */
 function changes(): Array<[string, () => Promise<unknown>, Record<string, unknown>]> {
   const { api } = captured.page!;
   const stamp = { ownerGeneration: GENERATION };
@@ -230,7 +213,6 @@ describe('remote providers page writes', () => {
 
   it("reads the instance list once per change, the page's reread joining the change's own", async () => {
     listLatency = true;
-    // Every change answers that the instance list changed.
     Object.assign(answers, Object.fromEntries(
       ['byok:retry', 'xd:retry', 'xd:rotate', 'share:leave', 'share:set-credential-consent'].map((name) => [name, null])));
     mount();
@@ -239,21 +221,18 @@ describe('remote providers page writes', () => {
       const before = requests.filter((request) => request.op === 'list').length;
       await act(async () => {
         await call().catch(() => undefined);
-        // Let rereads started in the background begin, then finish.
         do await new Promise((resolve) => setTimeout(resolve, 0));
         while (listsInFlight > 0);
       });
       return requests.filter((request) => request.op === 'list').length - before;
     };
     for (const [name, call] of changes()) expect(await lists(call), name).toBe(1);
-    // The page rereads its list after most changes; effort saves without waiting and is not reread.
     for (const [name, call] of changes().filter(([name]) => name !== 'effort')) {
       expect(await lists(async () => {
         await call();
         await captured.rows!.refetch();
       }), `${name}, then the page's reread`).toBe(1);
     }
-    // A reread with no change in between still reads.
     expect(await lists(() => captured.rows!.refetch())).toBe(1);
   });
   it('sends nothing once the instance list moved to another generation', async () => {
@@ -275,7 +254,6 @@ describe('remote providers page writes', () => {
     const refused: Array<() => Promise<unknown>> = [
       () => api.maker.setProviderPresentation({ providerId: 'custom-1', action: 'appearance', icon: 'x' } as never),
       () => api.maker.setModelDisable({ kind: 'provider-hidden', providerId: 'custom-1', hidden: true } as never),
-      // Options only this computer's save takes.
       () => api.customProviders.update({ id: 'custom-1', name: 'Lab', runtimes: {} } as never, {}, { appendSpeechModelsOnly: true }),
       () => (api.customProviders.readKey as (...args: unknown[]) => Promise<unknown>)('custom-1', 'pi'),
     ];
@@ -297,7 +275,6 @@ describe('remote providers page writes', () => {
     expect(JSON.stringify(requests)).not.toContain(KEY);
     expect(runs.some((run) => JSON.stringify(run.values).includes(KEY))).toBe(true);
     expect(manage).toHaveBeenCalledWith(expect.objectContaining({ operation: 'run', actionId: items[0]!.actions[0]!.id }));
-    // A save that carries a key is not sent as a plain change.
     const out = await sent(async () => {
       await expect(api.customProviders.update({ id: 'custom-1', name: 'Lab', runtimes: {} } as never, { pi: KEY } as never))
         .rejects.toThrow(/UNSUPPORTED/);
@@ -324,11 +301,9 @@ describe('remote providers page writes', () => {
     const held = { ok: false, confirmationRequired: 'codex-image-generation-reload', busyCount: 1 };
     answers['custom-update'] = held;
     answers['custom-delete'] = held;
-    // A save returns it, so the page asks and saves again with the restart choice.
     await act(async () => {
       await expect(api.customProviders.update({ id: 'custom-1', name: 'Lab', runtimes: {} } as never, {})).resolves.toEqual(held);
     });
-    // A removal has no restart choice to send: it fails instead of passing as removed.
     await act(async () => {
       await expect(api.customProviders.delete('custom-1', { ownerGeneration: GENERATION } as never)).rejects.toThrow(/PRECONDITION_FAILED/);
     });
@@ -343,9 +318,7 @@ describe('remote providers page capabilities', () => {
     expect(['rename', 'remove', 'order', 'modelPanel', 'setup', 'disconnect'].filter((feature) => can(feature as never))).toEqual([]);
     expect(['disable', 'remoteAccess', 'refreshModels', 'cliScan', 'cindyAccess', 'byokRefresh', 'modelSettings', 'deviceCredit']
       .filter((feature) => !can(feature as never))).toEqual([]);
-    // Without setup tickets there is nothing to sign in or store a key with.
     expect(captured.setup).toBeNull();
-    // Picker hiding and this computer's own parts stay local.
     expect(['pickerHide', 'resetName', 'shareJoin', 'cindyCredit'].filter((feature) => can(feature as never))).toEqual([]);
   });
 
@@ -359,7 +332,6 @@ describe('remote providers page capabilities', () => {
     mount();
     await ready();
     expect(captured.share!.allows!('leave')).toBe(true);
-    // The note on a share is this computer's and stays off another device's page.
     expect(captured.share!.readOnly).toBe(true);
   });
 });

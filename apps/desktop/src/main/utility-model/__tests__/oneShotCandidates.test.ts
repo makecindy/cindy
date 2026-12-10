@@ -114,8 +114,6 @@ vi.mock('undici', async (importOriginal) => {
   return { ...actual, fetch: vi.fn() };
 });
 
-// SUT 链(maker-host/runtime-configs → effectiveXdGatewayBaseUrl)运行期读
-// model-access 下发的 endpoint;mock 成 fixture 值。
 vi.mock('../../model-access/effectiveEndpoint.js', async () => {
   const { TEST_XD_GATEWAY_BASE_URL } = await import('../../../test/vitest/clientEndpointsFixture');
   return { effectiveXdGatewayBaseUrl: () => TEST_XD_GATEWAY_BASE_URL };
@@ -126,9 +124,6 @@ vi.mock('../../model-access/gatewayKeyRejection.js', () => ({
 }));
 
 import type { Maker } from '@cindy/maker-core';
-// model-compat's own profile table; one test adds a temporary gateway-object
-// profile because the only real one (cline-pass) shares its address with a
-// conflicting profile and never resolves.
 import upstreamProfiles from '../../../../../../packages/model-compat/src/upstream-profiles.json';
 import { BUNDLED_CATALOG, buildUserProvider, type PiModelApi } from '@cindy/model-providers';
 import { DictationDictionaryAdvisor } from '@cindy/voice-input-core';
@@ -278,8 +273,6 @@ describe('utility one-shot candidates', () => {
 
     afterEach(() => { vi.useRealTimers(); });
 
-    // Unit: the title dispatcher used to discard failed attempts on backup success.
-    // Stream synthetic upstream bodies through the production BYOK route and store.
     it.each([
       [403, JSON.stringify({ error: { message: 'This account only allows Codex official clients', trace: 'PRIVATE_ECHO' } }), 'This account only allows Codex official clients'],
       [200, 'data: {"type":"response.failed","response":{"error":{"message":"Stream failed."}}}\n\n', 'Stream failed.'],
@@ -330,8 +323,6 @@ describe('utility one-shot candidates', () => {
       }
     });
 
-    // Unit: identical routes in the automatic and saved chains must produce the
-    // same HTTP/health outcomes but different conversation snapshots and toasts.
     it.each(['auto', 'env', 'custom'] as const)('limits conversation alerts to committed custom routing (%s)', async source => {
       vi.useFakeTimers();
       chainState.source = source;
@@ -364,8 +355,6 @@ describe('utility one-shot candidates', () => {
       } finally { setAuxiliaryModelHealthBroadcaster(undefined); }
     });
 
-    // Unit: the outcome of the whole dispatch owns the chat notice. Settings still
-    // need the health of both models, including attempts that produced no notice.
     it.each(['auto', 'custom'] as const)('debounces a complete %s outage, then silently clears it on backup success', async source => {
       chainState.source = source;
       vi.useFakeTimers();
@@ -398,8 +387,6 @@ describe('utility one-shot candidates', () => {
       } finally { setAuxiliaryModelHealthBroadcaster(undefined); }
     });
 
-    // Unit: the same two routes can serve different operations while paused. The
-    // conversation must describe this dispatch, without leaking arbitrary source text.
     it('attributes each complete outage to its own operation and conversation', async () => {
       vi.useFakeTimers();
       const push = vi.fn();
@@ -431,8 +418,6 @@ describe('utility one-shot candidates', () => {
       } finally { setAuxiliaryModelHealthBroadcaster(undefined); }
     });
 
-    // Unit: another failure or a remounted chat cannot reopen a dismissed outage;
-    // a successful real request ends it so the next outage gets its own close action.
     it('dismisses only the displayed incident and keeps diagnostics until real recovery', async () => {
       vi.useFakeTimers();
       const title = (sessionId: string) => requestUtilityText(makerMock(true), 'Title', { source: 'title', sessionId });
@@ -457,8 +442,6 @@ describe('utility one-shot candidates', () => {
       expect(getAuxiliaryModelHealthSnapshot('chat')[0].noticeId).not.toBe(incident);
     });
 
-    // Unit, PR #12303: the earlier tests recover in the same chat. A real success
-    // on either saved route in B must also retire A's incident, without a toast in A.
     it.each(['primary', 'backup'])('silently retires other chats’ outages on %s success', async winner => {
       vi.useFakeTimers();
       const title = (sessionId: string) => requestUtilityText(makerMock(true), 'Title', { source: 'title', sessionId });
@@ -482,8 +465,6 @@ describe('utility one-shot candidates', () => {
       } finally { setAuxiliaryModelHealthBroadcaster(undefined); }
     });
 
-    // Unit, PR #12303: the 32-entry detail cache must not undo a dismissal in
-    // an ongoing outage. Recovery in a different chat starts a new incident.
     it('keeps a dismissal through 33 other chats until the saved chain works again', async () => {
       vi.useFakeTimers();
       const title = (sessionId: string) => requestUtilityText(makerMock(true), 'Title', { source: 'title', sessionId });
@@ -501,8 +482,6 @@ describe('utility one-shot candidates', () => {
       expect(getAuxiliaryModelHealthSnapshot('A')[0].noticeId).not.toBe(incident);
     });
 
-    // Unit, PR #12303: an attempted readiness check can fail before HTTP.
-    // Count each real check exactly once and never probe an isolated route early.
     it.each(['agent_unavailable', 'auth_probe_failed'] as const)('debounces a failed %s preparation before rechecking the route', async reason => {
       vi.useFakeTimers();
       chainState.refs = ['codex-gpt-5.4-mini'];
@@ -586,8 +565,6 @@ describe('utility one-shot candidates', () => {
       expect(getAuxiliaryModelHealthSnapshot('chat')).toEqual([]);
     });
 
-    // Unit: an unsuccessful draft cannot opt in or out. Resetting a saved
-    // chain retires the chat view even when automatic uses exactly those refs.
     it('keeps the old notice policy until save succeeds and ignores a late custom failure after reset', async () => {
       const refs = [...chainState.refs];
       const save = (models: string[]) => saveAuxiliaryModelSettings({ models }, new Set(refs), new Set(), { maker: makerMock(true) });
@@ -625,7 +602,6 @@ describe('utility one-shot candidates', () => {
       } finally { writeChain.mockReset(); }
     });
 
-    // Identical pins do not reauthorize a late result from before the two saves.
     it('discards a pending title from an earlier custom A after saving B and then A', async () => {
       const refs = [...chainState.refs];
       const pending = Promise.withResolvers<Response>();
@@ -663,8 +639,6 @@ describe('utility one-shot candidates', () => {
       expect(getAuxiliaryModelHealthSnapshot('skipped')).toEqual([]);
     });
 
-    // Unit: the save dispatcher must return only the provider message on all
-    // three wires, including routes still using a legacy Authorization scheme.
     it.each([
       ['openai-chat', '/chat/completions'],
       ['openai-responses', '/responses'],
@@ -687,8 +661,6 @@ describe('utility one-shot candidates', () => {
       expect(writeChain).not.toHaveBeenCalled();
     });
 
-    // Unit: failed calls can be billable. Count their tokens without sending
-    // an arbitrary provider string to telemetry under the model field.
     it.each([[200, 'billed-model'], [429, 'billed-model'], [200, 'PRIVATE_ECHO']] as const)(
       'meters rejected HTTP %s with reported model %s on the default title chain', async (status, reported) => {
         chainState.refs = chainState.refs.slice(0, 1);
@@ -702,8 +674,6 @@ describe('utility one-shot candidates', () => {
         expect(JSON.stringify(usageSink.record.mock.calls)).not.toMatch(/PRIVATE_ECHO|Not now/);
       });
 
-    // Unit: billed tokens and a finished empty choice are both HTTP successes, but
-    // neither proves that a draft can generate a title. Only a usable title may commit.
     it('requires returned title text before enabling a model', async () => {
       const models = chainState.refs.slice(0, 1);
       const save = () => saveAuxiliaryModelSettings({ models }, new Set(models), new Set(), { maker: makerMock(true) });
@@ -740,7 +710,6 @@ describe('utility one-shot candidates', () => {
       expect(writeChain).toHaveBeenCalledExactlyOnceWith({ models: chainState.refs }, expect.any(Function));
     });
 
-    // Unit: a tested primary can change while a later backup is in flight.
     it('refuses to commit the chain after a tested primary credential is edited', async () => {
       fetchMock.mockResolvedValueOnce(response('Title')).mockImplementationOnce(async () => {
         providerRouteCredentialRevision.mockImplementation(id => id === 'review-a' ? 1 : 0);
@@ -751,7 +720,6 @@ describe('utility one-shot candidates', () => {
       expect(writeChain).not.toHaveBeenCalled();
     });
 
-    // Unit: an old-key 401 must not pause the same model after the key changes.
     it('discards late failures and retired pauses after a route credential changes', async () => {
       chainState.refs = chainState.refs.slice(0, 1);
       const run = () => requestUtilityText(makerMock(true), 'Generate title', { source: 'title' });
@@ -770,7 +738,6 @@ describe('utility one-shot candidates', () => {
       expect(getAuxiliaryModelHealthSnapshot()).toEqual([]);
     });
 
-    // Unit: sharing a paused route must not move private diagnostics between conversations.
     it('keeps separate backup outcomes when another conversation skips a paused primary', async () => {
       const run = (sessionId: string) => requestUtilityText(makerMock(true), 'Generate title', { source: 'title', sessionId });
       fetchMock.mockResolvedValueOnce(new Response('Private diagnostic.', { status: 403 }) as never)
@@ -796,7 +763,7 @@ describe('utility one-shot candidates', () => {
       const save = (models: string[]) => saveAuxiliaryModelSettings({ models }, new Set([first, backup]), new Set(), { maker: makerMock(true) });
       const slow = save([first]);
       await dispatched.promise;
-      chainState.refs = [backup]; // what the resolver sees after restoring automatic mode
+      chainState.refs = [backup];
       await save([]);
       expect(getAuxiliaryModelHealthSnapshot()).toEqual([]);
       pending.resolve(new Response(JSON.stringify({ choices: [{ message: { content: 'Title' } }] })));
@@ -861,8 +828,6 @@ describe('utility one-shot candidates', () => {
       expect(readCustomKey).not.toHaveBeenCalled();
     });
 
-    // Unit regression: the former remote pin must never dispatch to a same-name
-    // local supplier. Both public consumers need coverage; local fixtures are ready.
     it.each(['text', 'review'] as const)('does not reinterpret remote pins for %s', async consumer => {
       chainState.refs = ['remote-cat:other:cat:review-a:codex:small'];
       const result = consumer === 'text'
@@ -909,8 +874,6 @@ describe('utility one-shot candidates', () => {
     it('preserves the decision budget instead of consuming it on optional chat thinking', async () => {
       fetchMock.mockImplementation(async (_url, init) => {
         const body = JSON.parse(String(init?.body));
-        // A thinking-enabled upstream consumes the short output cap on reasoning,
-        // then returns no final answer. Disabling thinking leaves room for JSON.
         return response(body.thinking?.type === 'disabled' ? '{"verdict":"block"}' : '');
       });
 
@@ -984,8 +947,6 @@ describe('utility one-shot candidates', () => {
       expect(body).not.toHaveProperty('thinking');
     });
 
-    // #8706 unit: the real explicit fallback must classify a gateway quota
-    // rejection before spending requests on the parameter-compatibility ladder.
     it.each([400, 422])('keeps HTTP %s quota ahead of parameter retries', async (status) => {
       chainState.refs = ['cat:review-a:codex:small'];
       fetchMock.mockImplementation(async () => new Response(
@@ -1027,8 +988,6 @@ describe('utility one-shot candidates', () => {
         fetchMock.mockResolvedValueOnce({
           ok: true,
           text: async () => {
-            // Logout/reconnect may leave the same token in a reader cache. The
-            // native authorization proof/generation must still invalidate it.
             codexAuthorizationCurrent.mockImplementation((id) => id !== providerId);
             grokCredentialGeneration.mockImplementation((id) => id === providerId ? 1 : 0);
             return JSON.stringify({ output_text: '{"verdict":"allow"}' });
@@ -1108,8 +1067,6 @@ describe('utility one-shot candidates', () => {
         const provider = getActiveCatalog().providers[0]!;
         if (change === 'endpoint') provider.routing.codex!.upstream = 'https://replacement.example/v1';
         if (change === 'headers') provider.routing.codex!.headerOverride = { 'X-Tenant': 'other-tenant' };
-        // Credential edits and delete/recreate commit monotonic revisions even
-        // when the provider id, endpoint and visible descriptors stay identical.
         if (change === 'credential') providerRouteCredentialRevision.mockReturnValue(1);
         if (change === 'recreated') providerRouteCredentialRevision.mockReturnValue(2);
         if (change === 'mutation') providerRouteMutationInProgress.mockReturnValue(true);
@@ -1357,9 +1314,6 @@ describe('utility one-shot candidates', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  // docs/product-rules/auxiliary-model-health.md: every default-chain request tells the
-  // health tracker whether the chain could run. Cancelled or superseded requests say
-  // nothing (an account switch must not raise a problem for the new account).
   describe('auxiliary health outcome', () => {
     const outcomes: string[] = [];
     beforeEach(() => {
@@ -1676,8 +1630,6 @@ describe('utility one-shot candidates', () => {
   });
 
   it('pinnedProfileId 钉住某一档时只用它,绕开默认链', async () => {
-    // 默认链(mock)是 codex-mini + litellm-mini;钉 deepseek 应当完全绕开它们,
-    // 只解析出 deepseek 这一个候选(取自真实档位表,不受链 mock 影响)。
     readKey.mockReturnValue('proxy-key');
     fetchMock.mockResolvedValueOnce({
       ok: true,
@@ -1695,7 +1647,6 @@ describe('utility one-shot candidates', () => {
       providerId: 'litellm-deepseek-v4-flash',
       model: 'deepseek/deepseek-v4-flash',
     });
-    // 钉住后链上的 mini 一次都不该被下单
     expect(JSON.parse(String(vi.mocked(fetchMock).mock.calls[0]?.[1]?.body))).toMatchObject({
       model: 'deepseek/deepseek-v4-flash',
     });
@@ -1736,7 +1687,6 @@ describe('utility one-shot candidates', () => {
       pinnedProfileId: 'no-such-profile',
     });
 
-    // 回落到链上第一个可用候选(codex 无凭证被跳过 → litellm-mini)
     expect(result).toMatchObject({
       ok: true,
       providerId: 'litellm-gpt-5.4-mini',
@@ -1945,8 +1895,6 @@ describe('utility one-shot candidates', () => {
     const pin = `cat:${provider.id}:${agent}:model`;
     chainState.source = 'custom';
     chainState.refs = [pin];
-    // Plugin catalog pins use the decoded explicit route; unpinned plugins and
-    // host auxiliary callers follow the shared saved chain.
     const options = entry === 'plugin-pin' ? decodeCatalogPin(pin)! : undefined;
     expect(await requestUtilityText(makerMock(false), 'hello', options)).toMatchObject({ ok: true, text: 'answer' });
     expect(fetchMock.mock.calls[0][0]).toBe('https://custom-path.example/tenant/infer?mode=fast');
@@ -2674,9 +2622,6 @@ describe('utility one-shot candidates', () => {
   });
 
   it('R22:显式候选执行前按真实来源重查停用,不做 transport 推断', async () => {
-    // 显式自定义 codex 供应商 → transport codex-responses。旧的 transport 推断会把
-    // 重查错映射到 'openai' 的 override 上;真实来源 'my-custom' 在凭证等待期被停用
-    // 时照旧下单。新逻辑按 (candidate.providerId, candidate.model) 重查 → 跳过。
     activeCatalog.mockReturnValue({
       providers: [{
         id: 'my-custom',
@@ -2695,8 +2640,6 @@ describe('utility one-shot candidates', () => {
         },
       }],
     } as never);
-    // 第一次读 = 入口裁决(未停用,放行);随后的读 = executeCandidates 派发前重查
-    // (此刻 'my-custom' 已被供应商级停用)。
     readDisableOverrides
       .mockReturnValueOnce({ disabledModels: {}, disabledProviders: {} })
       .mockReturnValue({ disabledModels: {}, disabledProviders: { 'my-custom': true } });
@@ -2906,7 +2849,6 @@ describe('utility one-shot candidates', () => {
     expect(init.headers['x-tenant']).toBe('tenant-a');
   });
 
-  // #14378: generic OAuth coverage misses the account-specific URL and inference headers.
   it.each([
     ['api.individual.githubcopilot.com', 'individual', 'api.individual.githubcopilot.com', true],
     ['api.individual.githubcopilot.com', 'business', 'api.business.githubcopilot.com', true],
@@ -2945,19 +2887,6 @@ describe('utility one-shot candidates', () => {
     if (explicit) expect(headers.get('editor-version')).toBe('fixture-editor');
   });
 
-  // 测试价值（engineering-conventions.md §3.2）
-  // - 生产入口与可观察结果：经公开入口 requestUtilityText 发出请求，在 undiciFetch 边界断言
-  //   出站 URL、请求头、Messages max_tokens，以及 trustedHttpError(result.attempts?.[0]) 脱敏文案。
-  // - Bug／规则依据：#14378、#14393 跟进修复；docs/dev-rules/log-upload-and-redaction.md。
-  // - 现有覆盖缺口：相邻 #14393 表驱动用例仅覆盖默认路径的 200 成功转发，未覆盖自定义
-  //   requestPath 隔离、省略 maxTokens 时的 Messages max_tokens 上限，以及 403 报错经
-  //   secretsFor 脱敏时“豁免代码注入默认头 vs 保留用户同名覆盖头脱敏”的区分。
-  // - 最小失败输入：(1) 官方根地址 + requestPath '/custom'；(2) maxOutput=16384 且省略 maxTokens；
-  //   (3) 403 报错含 "user" 与用户自定义头 X-Private；(4) 官方/非官方端点显式覆盖 X-Initiator/Editor-Version 且 403 回显。
-  // - tier 与性能预算：unit（node 环境，并入既有 oneShotCandidates.test.ts 复用顶部静态 import 与内存
-  //   fetchMock；无新文件、无 vi.resetModules()、无真实等待、无源码文本读取；该文件既有基线 4135ms
-  //   见 apps/desktop/src/test/vitest/fileTimings.json，在 5s 单文件预算内；本次精简重整环境未装
-  //   node_modules，重整后墙钟由本 PR CI 确认）。
   describe('Copilot auxiliary follow-up safeguards', () => {
     const origin = 'https://api.individual.githubcopilot.com';
     const token = 'fixture-token;proxy-ep=proxy.business.githubcopilot.com;';
@@ -3664,9 +3593,6 @@ describe('utility one-shot candidates', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  // Unit regression: the public text entry must reserve the selected pool's account,
-  // send only that account's credentials, and release it on every completion path.
-  // Existing tests cover legacy OAuth only, which cannot represent a created pool.
   it.each(['success', 'http-error', 'revoked', 'auth-error', 'moved', 'timeout', 'cancel'] as const)(
     'uses and releases the selected subscription pool account: %s', async (outcome) => {
       projectedCatalog.mockReturnValue({ providers: [{
@@ -3763,7 +3689,6 @@ describe('utility one-shot candidates', () => {
       model: 'gpt-5.5',
       reasoning: { effort: 'low' },
     });
-    // ChatGPT Codex returns HTTP 400 for this public Responses API field.
     expect(body).not.toHaveProperty('max_output_tokens');
   });
 
@@ -3795,7 +3720,6 @@ describe('utility one-shot candidates', () => {
       disableReasoning: true,
     });
 
-    // The user's selection is still reported as chosen; only the wire id is bare.
     expect(result).toMatchObject({ ok: true, providerId: 'openai', model: selected });
     expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toMatchObject({ model: sent });
   });
@@ -3865,8 +3789,6 @@ describe('utility one-shot candidates', () => {
     });
   });
 
-  // #8706 unit: real Response streams through the production HTTP entry. Existing HTTP
-  // failures cover status only, not quota classification, bounded reads or body privacy.
   it.each([
     [429, '{"type":"budget_exceeded","message":"ExceededBudget: PRIVATE_ECHO"}', true],
     [429, '{"message":"Too Many Requests; rate limit exceeded"}', false],
@@ -3894,7 +3816,6 @@ describe('utility one-shot candidates', () => {
     const cancel = vi.fn();
     let chunks = 0;
     const pull = vi.fn((controller: ReadableStreamDefaultController<Uint8Array>) => {
-      // A finite safety ceiling lets the unfixed reader fail without unbounded allocation.
       if (++chunks > 2) { controller.close(); return; }
       controller.enqueue(new TextEncoder().encode(earlyQuota ? 'budget_exceeded PRIVATE_ECHO' : 'x'.repeat(8192)));
     });
@@ -3961,7 +3882,6 @@ describe('utility one-shot candidates', () => {
   });
 
   it.each([
-    // Codex's review model is reachable for ChatGPT accounts without being a catalog entry.
     { candidateIndex: 1, model: 'codex-auto-review', catalogModel: 'gpt-5.4-nano' },
     { candidateIndex: 2, model: 'gpt-6-luna', catalogModel: 'gpt-6-luna' },
   ])('uses $model with a tool-free subscription Responses body', async ({ candidateIndex, model, catalogModel }) => {
@@ -4215,7 +4135,6 @@ describe('utility one-shot candidates', () => {
       return { client, advisor: new DictationDictionaryAdvisor({ client, model: 'auxiliary' }) };
     }
 
-    // Anthropic Messages 形态的自定义中继(Claude 订阅不再是辅助模型来源)。
     function selectClaude() {
       chainState.source = 'custom';
       chainState.refs = ['cat:claude-relay:claude-code:claude-haiku-4-5'];
@@ -4809,10 +4728,6 @@ describe('utility one-shot candidates', () => {
       });
     });
 
-    // The automatic chain's first request must stay byte-identical to the
-    // pre-plan Chat body however the Gateway describes efforts: omitted
-    // (projected as `[]` with no discovered declaration), an explicit `[]`,
-    // or a declared list.
     const AUTO_CHAT_MODELS = ['deepseek/deepseek-v4-flash', 'tencent/hy3', 'qwen/qwen3.8-flash'];
     it.each(AUTO_CHAT_MODELS.flatMap((id) => [
       { id, case: 'omitted', efforts: [] as string[], discovered: undefined },
@@ -4871,8 +4786,6 @@ describe('utility one-shot candidates', () => {
       expect(fetchMock).toHaveBeenCalledTimes(2);
       expect(urlOf(0)).toBe(`${GATEWAY}/v1/responses`);
       expect(urlOf(1)).toBe(`${GATEWAY}/v1/chat/completions`);
-      // Carries the Responses effort instead of Chat's "off" pair, which the
-      // Gateway translated into the rejected `none` for this model.
       expect(bodyOf(1)).toEqual({
         model: 'gpt-6.1-sol',
         max_tokens: 128,
@@ -4950,7 +4863,6 @@ describe('utility one-shot candidates', () => {
       });
 
       expect(result).toMatchObject({ ok: false });
-      // Messages off / low / medium, then Chat off: four requests, not the full six-step plan.
       expect(fetchMock).toHaveBeenCalledTimes(4);
       expect(urlOf(3)).toBe(`${GATEWAY}/v1/chat/completions`);
     });
@@ -5009,8 +4921,6 @@ describe('utility one-shot candidates', () => {
       expect(bodyOf(0)).toEqual({ model: 'plain-chat', messages: [{ role: 'user', content: 'hello' }] });
     });
 
-    // Built through the real custom-provider projection: the user's
-    // `reasoning: false` only survives in userModelConfig, not CatalogModel.reasoning.
     it.each([
       {
         agent: 'codex' as const,
@@ -5147,8 +5057,6 @@ describe('utility one-shot candidates', () => {
       expect(bodyOf(2)).toEqual({ model: 'tencent/hy3', max_tokens: 32, messages: [{ role: 'user', content: 'hello' }] });
     });
 
-    // R1 regression matrix: custom routes keep origin/main's minimal-body
-    // fallback as their last step, declared tiers or not.
     describe('custom-route minimal-body fallback', () => {
       type Rule = 'rejectsMaxTokens' | 'rejectsAnyReasoning' | 'rejectsOffButAcceptsLow';
       const rejectsBody = (rule: Rule, body: Record<string, unknown>): boolean => {
@@ -5216,12 +5124,10 @@ describe('utility one-shot candidates', () => {
             input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] }],
           };
         if (rule === 'rejectsOffButAcceptsLow') {
-          // Stops at the lowest tier instead of dropping everything.
           expect(last).toMatchObject(
             wireProtocol === 'openai-chat' ? { reasoning_effort: 'low' } : { reasoning: { effort: 'low' } },
           );
         } else if (rule === 'rejectsAnyReasoning' && tiers === 'no tiers') {
-          // Models without tiers reach "no reasoning parameters" (output budget kept) first.
           expect(last).not.toHaveProperty(reasoningField);
           expect(last).not.toHaveProperty('thinking');
           expect(last).toHaveProperty(wireProtocol === 'openai-chat' ? 'max_tokens' : 'max_output_tokens', 384);
@@ -5252,7 +5158,6 @@ describe('utility one-shot candidates', () => {
         await expect(request()).resolves.toMatchObject({ ok: true });
         fetchMock.mockClear();
         await expect(request()).resolves.toMatchObject({ ok: true });
-        // Starts from the reasoning ladder again, not from the remembered minimal body.
         expect(bodyOf(0)).toMatchObject({ thinking: { type: 'disabled' }, max_tokens: 384 });
       });
     });
@@ -5283,8 +5188,6 @@ describe('utility one-shot candidates', () => {
       expect(bodyOf(0)).toMatchObject({ reasoning_effort: 'low' });
       expect(bodyOf(0)).not.toHaveProperty('thinking');
 
-      // The upstream changed and now only accepts "off": the remembered `low` is
-      // rejected, the plan restarts from its first step, and "off" is remembered.
       fetchMock.mockClear();
       fetchMock.mockImplementation(async (_url, init) => {
         const body = JSON.parse(String((init as { body: string }).body)) as Record<string, unknown>;
@@ -5352,7 +5255,6 @@ describe('utility one-shot candidates', () => {
 
       it('does not reuse a remembered step after the provider route revision changes', async () => {
         await rememberLow('https://custom.example/v1', ['low', 'medium']);
-        // Same address and tiers; only headers / key changed, which bumps the revision.
         providerRouteCredentialRevision.mockReturnValue(1);
         fetchMock.mockResolvedValueOnce(chatOk('fresh') as never);
 
@@ -5365,14 +5267,12 @@ describe('utility one-shot candidates', () => {
         ownerState.key = 'owner-a';
         await rememberLow('https://custom.example/v1', ['low', 'medium']);
 
-        // Account B: same provider id, model, address and route revision.
         ownerState.key = 'owner-b';
         fetchMock.mockResolvedValueOnce(chatOk('account-b') as never);
         await expect(request()).resolves.toMatchObject({ ok: true, text: 'account-b' });
         expect(fetchMock).toHaveBeenCalledTimes(1);
         expect(bodyOf(0)).toMatchObject({ thinking: { type: 'disabled' } });
 
-        // Back to the same account A scope: its remembered `low` is still used.
         fetchMock.mockClear();
         ownerState.key = 'owner-a';
         fetchMock.mockResolvedValueOnce(chatOk('account-a') as never);
@@ -5425,12 +5325,10 @@ describe('utility one-shot candidates', () => {
           return (isChat && acceptChat(body) ? chatOk('ok') : rejected(400)) as never;
         });
 
-        // Messages off / low / medium are rejected; Chat "off" succeeds and is remembered.
         await expect(xdRequest()).resolves.toMatchObject({ ok: true });
         expect(fetchMock).toHaveBeenCalledTimes(4);
         expect(urlOf(3)).toBe(`${GATEWAY}/v1/chat/completions`);
 
-        // The upstream now only accepts Chat `low`.
         fetchMock.mockClear();
         acceptChat = (body) => !body.thinking && body.reasoning_effort === 'low';
         await expect(xdRequest()).resolves.toMatchObject({ ok: true });
@@ -5441,7 +5339,6 @@ describe('utility one-shot candidates', () => {
         expect(bodyOf(0)).toMatchObject({ thinking: { type: 'disabled' } });
         expect(bodyOf(1)).toMatchObject({ reasoning_effort: 'low' });
 
-        // Chat `low` is remembered now.
         fetchMock.mockClear();
         await expect(xdRequest()).resolves.toMatchObject({ ok: true });
         expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -5453,7 +5350,6 @@ describe('utility one-shot candidates', () => {
           upstream: 'https://custom.example/v1',
           model: { id: 'custom-thinker', efforts: ['low', 'medium'] },
         }) as never);
-        // Remember `medium` (the third step).
         fetchMock
           .mockResolvedValueOnce(rejected(400) as never)
           .mockResolvedValueOnce(rejected(400) as never)
@@ -5464,7 +5360,6 @@ describe('utility one-shot candidates', () => {
         fetchMock.mockClear();
         fetchMock.mockResolvedValue(rejected(400) as never);
         await expect(request()).resolves.toMatchObject({ ok: false });
-        // medium, then off / low (restart, skipping medium), then the minimal body.
         expect(fetchMock).toHaveBeenCalledTimes(4);
         expect(bodyOf(0)).toMatchObject({ reasoning_effort: 'medium' });
         expect(bodyOf(1)).toMatchObject({ thinking: { type: 'disabled' } });
@@ -5603,8 +5498,6 @@ describe('utility one-shot candidates', () => {
         disableReasoning: true,
       });
 
-      // Zhipu maps both "off" and `low` to `thinking: disabled`; the identical
-      // `low` request is skipped and the next distinct step is `medium`.
       expect(bodyOf(0)).toEqual({
         model: 'glm-5',
         messages: [{ role: 'user', content: 'hello' }],
@@ -5629,7 +5522,6 @@ describe('utility one-shot candidates', () => {
         disableReasoning: true,
       });
 
-      // Effort mapping would turn `minimal` into `low`, i.e. ask for some thinking.
       expect(bodyOf(0)).toEqual({
         model: 'deepseek-v4-flash',
         thinking: { type: 'disabled' },
@@ -5653,7 +5545,6 @@ describe('utility one-shot candidates', () => {
         disableReasoning: true,
       });
 
-      // Only `none`: no generic `thinking` rides along with the vendor spelling.
       expect(bodyOf(0)).toEqual({
         model: 'openai/gpt-oss-120b',
         reasoning_effort: 'none',
@@ -5692,8 +5583,6 @@ describe('utility one-shot candidates', () => {
       const body = bodyOf(0);
       expect(body).toMatchObject({ reasoning: { enabled: false } });
       expect(body).not.toHaveProperty('thinking');
-      // model-compat's gateway-object rule adds `reasoning` but leaves the
-      // `reasoning_effort: 'none'` it translated from (same as the chat path).
       expect(body).toMatchObject({ reasoning_effort: 'none' });
     });
 

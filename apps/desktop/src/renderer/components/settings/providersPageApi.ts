@@ -3,10 +3,6 @@ import { createContext, useContext } from 'react';
 type ElectronAPI = Window['electronAPI'];
 type Maker = ElectronAPI['maker'];
 
-/**
- * The calls the providers page makes, in the local preload shapes. Listing them here is the
- * contract another device has to answer before its settings can use this page.
- */
 export interface ProvidersPageApi {
   maker: Pick<
     Maker,
@@ -65,13 +61,11 @@ export interface ProvidersPageApi {
   providerGroup: ElectronAPI['providerGroup'];
   builtinApiKeyStore: ElectronAPI['builtinApiKeyStore'];
   builtinApiKeyRemove: ElectronAPI['builtinApiKeyRemove'];
-  /** Opens on the computer showing the page. */
   openExternal: ElectronAPI['openExternal'];
   openPath: ElectronAPI['openPath'];
   openChatGPTApp: ElectronAPI['openChatGPTApp'];
 }
 
-// Resolved at call time, as the page's direct calls were: tests and preload swap these objects.
 export const localProvidersPageApi = {
   get maker() { return window.electronAPI?.maker; },
   get modelAccess() { return window.electronAPI?.modelAccess; },
@@ -85,10 +79,6 @@ export const localProvidersPageApi = {
   get openChatGPTApp() { return window.electronAPI?.openChatGPTApp; },
 } as ProvidersPageApi;
 
-/**
- * The page's calls, for the parts that only call. Kept apart from the page's subscriptions so
- * these parts import nothing more than before. Defaults to this computer.
- */
 export const ProvidersPageApiContext = createContext<ProvidersPageApi>(localProvidersPageApi);
 
 export function useProvidersPageApi(): ProvidersPageApi {

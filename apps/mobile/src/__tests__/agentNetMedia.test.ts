@@ -1,14 +1,3 @@
-/** Unit value: public App openMobileAgentNetMedia must yield a seekable player
- * URL before whole-file I/O, retain its owner fence after the metadata request
- * ends, and retire a late URL at logout. V2 preserves V1 progressive playback.
- * Existing remoteMedia tests mock this adapter; the native integration tests
- * exercise the SDK, not App cache/lifetime selection. Minimal inputs: a video,
- * a completed request's abort signal, and a held stream open crossing logout.
- * Playback cases belong here because this adapter needs distinct Expo disk/native
- * boundaries; merging into sharing/signature tests would replace their subject.
- * Disk/native OS boundaries are fakes; production route/reference/fences run.
- * Standalone runtime: 0.98 seconds on 2026-11-08.
- */
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { buildAgentNetMediaKey } from '@cindy/agent-net-protocol';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';

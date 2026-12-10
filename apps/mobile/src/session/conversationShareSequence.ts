@@ -1,6 +1,5 @@
 import type { ConversationShareMessage } from "./conversationShareWebViewHtml";
 
-/** The image budget and layout must agree on which selected rows display a portrait. */
 export function* conversationShareRows(
   messages: readonly ConversationShareMessage[],
   allShareableIds?: readonly string[],

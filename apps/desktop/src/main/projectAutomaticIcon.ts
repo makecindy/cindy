@@ -133,17 +133,14 @@ export async function resolveLocalAutomaticProjectIconEntry(
     assertProjectIconOwner(owner);
   };
   assertCurrent();
-  // A guarded lookup must not borrow the authority of another pending caller.
   const id = preSend ? Symbol(key) : `${activeOwnerScopeKey()}:${owner.ownerGeneration}:${key}`;
   if (pending.has(id)) return pending.get(id)!;
   if (pending.size >= 128) return null;
   const run = async () => {
-    // Only projects already belonging to this account can cause file or network reads.
     const separator = key.startsWith('remote:') ? key.indexOf(':', 7) : -1;
     const host = separator >= 0 ? decodeURIComponent(key.slice(7, separator)) : null;
     const directory = host ? key.slice(separator + 1) : key.slice(6);
     const collation = !host && process.platform === 'win32' ? 'NOCASE' : 'BINARY';
-    // Filter in SQL before materializing history; JS below retains the exact grouping check.
     const directorySql = "replace(rtrim(coalesce(project_dir, working_dir), '/\\'), char(92), '/')";
     const prefix = directory.replace(/[\\%_]/g, '\\$&').replace(/\/$/, '') + '/%';
     const rows = await getDbClient().query<{
@@ -311,7 +308,6 @@ export async function resolveLocalAutomaticProjectIconEntry(
             : {}),
         });
       } catch {
-        /* Keep the last successful cache while offline. */
       }
       assertCurrent();
       return withCrossProcessLock(
@@ -362,11 +358,6 @@ export async function resolveLocalAutomaticProjectIconEntry(
   return promise;
 }
 
-/**
- * Fast local cache peek for Desktop renderer: returns the persisted cindy-media://
- * icon entry with its original check time (24h hit / 1h miss),
- * avoiding SQLite lookup and base64 encoding.
- */
 export function readCachedLocalAutomaticProjectIcon(
   projectKey: string,
 ): LocalAutomaticProjectIconEntry | null {

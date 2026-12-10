@@ -6,7 +6,6 @@ import type { AgentKind } from '@cindy/maker-core';
 import { AcceptedCallbackDispatchCancelled, runAcceptedCallback } from '../acceptedCallbackRunner';
 import { describe, expect, it, vi } from 'vitest';
 
-// The lifecycle unit owns no credential/runtime I/O.
 vi.mock('../../maker-host/codex-credential-switch.js', () => ({isCredentialModeSwitchBusyError: () => false}));
 
 import {
@@ -143,8 +142,6 @@ describe('OrcaLifecycleService', () => {
     });
   });
 
-  // Unit: an admitted dormant built-in Lead has no live handle. A promotion
-  // must commit without consulting ACP's briefing or runtime hydration state.
   it('starts a dormant built-in Lead without a second engine or role lookup', async () => {
     const readUnavailable = vi.fn(async () => { throw new Error('session metadata unavailable'); });
     const handoff = createAcpLeadBriefingHandoff({
@@ -207,7 +204,6 @@ describe('OrcaLifecycleService', () => {
         : await service.enableTeam({ leadSessionId: 'lead-1', workerAgent: 'codex', ...(action === 'enable-task' || action === 'enable-deferred' ? { delegateTask: 'Evaluate' } : {}), deferDelegateTask: action === 'enable-deferred' });
       expect(result.ok).toBe(!revoked);
       expect(nativeCalls).toBe(revoked ? 0 : 1);
-      // Both UI and agent-triggered worker creation promote only after acceptance.
       expect(promoteSideChatLead).toHaveBeenCalledTimes(revoked ? 0 : 1);
       expect(deps.rollbackCreatedWorker).toHaveBeenCalledTimes(revoked ? 1 : 0);
       expect(deps.markTeamEnded).toHaveBeenCalledTimes(revoked && action.startsWith('enable') ? 1 : 0);
@@ -224,8 +220,6 @@ describe('OrcaLifecycleService', () => {
           assertCurrent: async () => { if (scope === 'source' && !allowed) throw new Error('Revoked'); },
         }),
         dispatchWorkerTask: vi.fn(async (_params, assertCurrent): Promise<DispatchWorkerTaskResult> => {
-          // A coordinator drain can reject independently before the queued
-          // result reaches lifecycle; it still owns this queued input only.
           allowed = false;
           await expect(assertCurrent!()).rejects.toThrow('Revoked');
           return {
@@ -474,8 +468,6 @@ describe('OrcaLifecycleService', () => {
       undefined, expect.any(Function));
   });
 
-  // #16178: run the public batch through the real lifecycle with isolated workers.
-  // A timed-out MCP client must be able to reconnect and find the original receipts.
   it('finishes twelve slow creations after MCP timeout and retries only a confirmed first-task rejection', async () => {
     const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
     const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
@@ -512,7 +504,6 @@ describe('OrcaLifecycleService', () => {
     let currentOwner = owner;
     const getWorkerBatchStore = createWorkerBatchStore(() => currentOwner);
     async function connect(lead: string, agentKind: 'codex' | 'claude-code' | 'pi', loseToolReply = false) {
-      // Each desktop engine wraps the same lifecycle in a different callback.
       const host = { getWorkerBatchStore, createWorker: service.createWorker.bind(service), listWorkers: async () => ({ ok: true, workers: [] }) };
       const server = createOrcaMcpServer(host as unknown as Parameters<typeof createOrcaMcpServer>[0],
         { sessionId: lead, agentKind, workingDir: '/fixture' });
@@ -838,6 +829,15 @@ describe('OrcaLifecycleService', () => {
     ]);
   });
 
+  it('passes the explicit independent dialogue intent through the first Worker lifecycle', async () => {
+    const { deps, service } = createDeps();
+    await expect(service.enableTeam({
+      leadSessionId: 'lead-1', workerAgent: 'codex', role: 'reader', workerDialogue: true,
+    })).resolves.toMatchObject({ ok: true });
+    expect(deps.createWorkerInTeam).toHaveBeenCalledWith(expect.objectContaining({ workerDialogue: true }), undefined, expect.any(Function));
+    expect(vi.mocked(deps.createWorkerInTeam).mock.calls[0]![0]).not.toHaveProperty('workingDir');
+  });
+
   it('places the first worker on another computer and sends its task as plain text', async () => {
     const { deps, service } = createDeps();
     const create = vi.mocked(deps.createWorkerInTeam);
@@ -863,7 +863,6 @@ describe('OrcaLifecycleService', () => {
       undefined,
       expect.any(Function),
     );
-    // 运行设备上没有读取 Lead 历史的 Worker 桥：不包 UI Assignment。
     expect(vi.mocked(deps.dispatchWorkerTask).mock.calls[0]?.[0].message).toBe('读取 notes.txt 第二行');
   });
 
@@ -1213,15 +1212,11 @@ describe('enableTeam — 孤儿空团队自动回收 (#3555)', () => {
   });
 
   it('并发 enableTeam:in-flight 初始化中的 team 不会被误判孤儿收口(review P1)', async () => {
-    // 竞态:A 已 createActiveTeam、worker/reservation 尚未落地时,B 进来看到
-    // 零 worker 团队。若无 in-flight 守卫,B 会把 A 的 team 判孤儿标 failed,
-    // A 随后把 worker 写进 failed team 并返回成功——结果与持久化状态不一致。
     let releaseCreate!: () => void;
     const gate = new Promise<void>((resolve) => {
       releaseCreate = resolve;
     });
     const { deps, service } = createDeps({
-      // 若守卫失效,B 会调用它并走收口——断言它根本不被咨询。
       isOrphanedTeamInit: vi.fn(async () => true),
     });
     let activeTeam: OrcaTeamSnapshot | null = null;
@@ -1341,10 +1336,6 @@ describe('Orca task authority is independent of task creator', () => {
 });
 
 describe('Full access Lead defaults collaborative Workers to Full access', () => {
-  // 生产入口：OrcaLifecycleService.startTeam / createWorker / enableTeam；
-  // 依据：完全访问下开出的协同任务默认完全访问；
-  // 缺口：此前用例未覆盖全局偏好为 auto 且 Lead 为 bypassPermissions 的组合；
-  // 最小失败输入：全局 auto + Lead bypassPermissions + 省略 workerPermissionMode（unit）。
   it('defaults startTeam, createWorker and enableTeam to Full access without overwriting global Auto', async () => {
     const { deps, service } = createDeps({
       getWorkerPermissionMode: vi.fn(() => 'auto' as const),
@@ -1406,7 +1397,6 @@ describe('Full access Lead defaults collaborative Workers to Full access', () =>
       expect.any(Function),
     );
 
-    // 跨进程/重启：同一份持久团队记录交给新的 service 实例，显式 Auto 仍然生效。
     const restarted = createDeps({
       getActiveTeamByLead: vi.fn(async () => team),
       getWorkerPermissionMode: vi.fn(() => 'auto' as const),
@@ -1419,7 +1409,6 @@ describe('Full access Lead defaults collaborative Workers to Full access', () =>
       expect.any(Function),
     );
 
-    // 表单显示「跟随默认」时，创建的权限就是弹窗显示的那一档，不被团队显式权限替换。
     await service.createWorker({ leadSessionId: 'lead-1', role: 'worker', label: 'w-follow-default', agent: 'codex', followsWorkerPermissionDefault: true });
     expect(deps.createWorkerInTeam).toHaveBeenLastCalledWith(
       expect.objectContaining({ workerPermissionMode: 'bypassPermissions' }),

@@ -1,7 +1,6 @@
 import type { SupportedLocale } from './locale';
 import type { CloudSettingsRendererApi } from './cloudSettingsClient';
 
-/** Local window chrome only; these channels are not remote/device-link capabilities. */
 export const CLOUD_LOGIN_WINDOW = {
   open: 'cloud-login-window:open',
   state: 'cloud-login-window:state',

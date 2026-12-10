@@ -30,7 +30,16 @@ interface LearnInput {
 export function createHostLearnTurnDriver(input: LearnInput, assertWritable: () => void): LearnTurnDriver {
   return {
     revisionActive: (session, event) => input.learnRevisionActive(session, event),
-    discardRevision: (session, discard) => input.discardLearnRevision(session, assertWritable, discard),
+    async retireRevision(session) {
+      if (!('close' in session) || typeof session.close !== 'function') {
+        throwIpcError('PRECONDITION_FAILED', 'Learn revision session closure cannot be confirmed');
+      }
+      await session.close();
+    },
+    discardRevision: (session, discard, assertAuthorized) => input.discardLearnRevision(session, () => {
+      assertWritable();
+      assertAuthorized?.();
+    }, discard),
     async revisionSettled(session, event) {
       if (!await input.learnRevisionSettled(session, event)) return false;
       assertWritable();
@@ -86,7 +95,6 @@ export function createHostLearnTurnDriver(input: LearnInput, assertWritable: () 
         stop() {
           return stopping ??= (async () => {
             controller.abort();
-            // Stop must run while send may still be waiting for the vendor's receipt.
             if (reserved && dispatched) await input.drainLearnTurn(reserved);
             await dispatch.catch(() => undefined);
           })().catch(error => {

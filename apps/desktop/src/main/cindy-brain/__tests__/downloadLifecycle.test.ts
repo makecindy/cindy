@@ -23,7 +23,7 @@ import { createDesktopGhostPackageInstaller } from '../ghostPackageInstall.deskt
 import { createDesktopGhostUninstallDataCleanup } from '../ghostUninstallData.desktop.js';
 import { createGhostUninstallDataCleanup } from '../ghostUninstallDataCore.js';
 import { GhostHandoffStore } from '../handoffStore.js';
-import { projectPluginDefaultSidebarPlacement, projectPluginInstallationSource, projectPluginPublishingSource } from '../pluginPublishingSource.js';
+import { projectPluginDefaultSidebarPlacement, projectPluginInstallationSource, projectPluginOrganizationAdopted, projectPluginPublishingSource } from '../pluginPublishingSource.js';
 import { writeTestCindyPackage } from './cindyPackageFixture.js';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
 
@@ -116,9 +116,6 @@ it('quit awaits download drain and Node exit before removing captured anonymous 
 const createUninstall = createGhostProductionCallbacks<{
   uninstallGhostAndCleanupLocked(id: string, options: { skipMarketLedger: boolean }): Promise<void>;
 }>({ functions: ['uninstallGhostAndCleanupLocked'] });
-// MCP can write fs data directly. Uninstall must wait for exit before removing
-// either the package or root:data. Existing Node-only ordering missed this owner.
-// Chat file handoff copies are plugin-private too and go with the same uninstall.
 it.each([false, true])('uninstall cannot delete private data before MCP exits (failed=%s)', async (failed) => {
   let finish!: () => void;
   const exit = new Promise<void>(resolve => { finish = resolve; });
@@ -129,7 +126,7 @@ it.each([false, true])('uninstall cannot delete private data before MCP exits (f
   onTestFinished(() => fs.promises.rm(privateDir, { recursive: true, force: true }));
   const cleanup = createGhostUninstallDataCleanup({
     withCredentialMutation: async (_id, remove) => remove(), removeSecrets: noop,
-    stores: () => ({ kv: { remove: noop }, 'published-models': { remove: noop }, 'published-harnesses': { remove: noop } }),
+    stores: () => ({ kv: { remove: noop }, 'published-models': { remove: noop }, 'published-harnesses': { remove: noop }, 'mail-records': { remove: noop } }),
     removeDownloads: async () => { events.push('downloads-removed'); },
     privateFiles: () => privateDir,
     removeHandoff: async () => { events.push('handoff-removed'); },
@@ -161,6 +158,7 @@ it.each([false, true])('uninstall cannot delete private data before MCP exits (f
     ledger: { removeRefs: async () => 0 }, forgetGhostRecentUsage: () => null,
     forgetGhostRecommendations: noop, extinguishGhostUnread: noop, badgeSlotSingleton: null,
     broadcastGhostsChanged: noop,
+    captureManagedPluginOperation: () => () => { events.push('uninstall-reported'); },
   });
   const work = uninstallGhostAndCleanupLocked('fixture', { skipMarketLedger: true });
   const result = failed ? expect(work).rejects.toThrow('stop failed') : expect(work).resolves.toBeUndefined();
@@ -168,7 +166,7 @@ it.each([false, true])('uninstall cannot delete private data before MCP exits (f
   expect(fs.existsSync(privateDir)).toBe(true);
   finish(); await result;
   expect(fs.existsSync(privateDir)).toBe(failed);
-  expect(events).toEqual(failed ? [] : ['ui-revoked', 'downloads-removed', 'handoff-removed', 'engine-accounts-removed', 'package-removed']);
+  expect(events).toEqual(failed ? [] : ['ui-revoked', 'downloads-removed', 'handoff-removed', 'engine-accounts-removed', 'package-removed', 'uninstall-reported']);
 });
 
 const createDesktopUninstall = createGhostProductionCallbacks<{
@@ -186,11 +184,6 @@ const createDesktopInstall = createGhostProductionCallbacks<{
   install(event: unknown, file: string, opts: unknown): Promise<{ ghost: InstalledGhost }>;
 }>({ variables: ['installLocalFile'], callbacks: { install: ['ipcMain.handle', 'ghosts:install'] } });
 
-// #13809 D1 / #13821, unit. Use real Desktop IPC callbacks, approval, package
-// placement and private store cleanup with an isolated profile. The blocked
-// file-only KV unlink used to require startup replay, even after the file was
-// writable again. Exercise both outcomes of reinstalling in the same process
-// without losing the distinct credential and startup recovery cases.
 it.each(['restart-kv', 'restart-credential', 'reinstall', 'reinstall-blocked'] as const)('Desktop uninstall cleanup: %s', async scenario => {
   const profile = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cindy-uninstall-desktop-')));
   onTestFinished(async () => {
@@ -227,7 +220,7 @@ it.each(['restart-kv', 'restart-credential', 'reinstall', 'reinstall-blocked'] a
       listBuiltinSeedIds: () => [], builtinSeedRootDirs: () => [], readBuiltinSeededIds: () => [],
       getPluginMarketLedger: () => marketLedger, getActiveAppSession,
       resolveDefaultInstallSubject: (session: { dataOwnerId: string | null }) => session.dataOwnerId,
-      projectPluginDefaultSidebarPlacement, projectPluginInstallationSource, projectPluginPublishingSource,
+      projectPluginDefaultSidebarPlacement, projectPluginInstallationSource, projectPluginOrganizationAdopted, projectPluginPublishingSource,
       getGhostSetupManifestTracker: () => ({ seed: noop }), log,
       pluginDownloads: download, getGhostHandoffStore: () => handoff,
       captureGhostMutationOwner: activeOwnerScopeKey, isSameGhostMutationOwner: (ownerScope: string) => ownerScope === scope,
@@ -266,13 +259,19 @@ it.each(['restart-kv', 'restart-credential', 'reinstall', 'reinstall-blocked'] a
   const kv = ownerScopedUserDataPath('ghost-kv', `${part}.json`);
   const secret = path.join(profile, 'safe-storage', `owner_${dataOwnerStorageKey(owner)}_${ghostSecretStorageKey(part, 'sample')}.enc`);
   const blocked = scenario === 'restart-credential' ? secret : kv;
-  const privateFiles = ['ghost-fs', 'plugin-downloads', 'ghost-handoff', 'plugin-engine-accounts']
-    .map(dir => ownerScopedUserDataPath(dir, part, 'fixture.txt'));
-  const retained = [ownerScopedUserDataPath('libraries', part, 'work.txt'),
-    ownerScopedUserDataPath('ghost-kv', `${installedGhostStoragePart(neighbor.ghost)}.json`)];
+  const privateFiles = [
+    ...['ghost-fs', 'plugin-downloads', 'ghost-handoff', 'plugin-engine-accounts']
+      .map(dir => ownerScopedUserDataPath(dir, part, 'fixture.txt')),
+    ownerScopedUserDataPath('ghost-mail-records', `${part}.json`),
+  ];
+  const retained = [
+    ownerScopedUserDataPath('libraries', part, 'work.txt'),
+    ownerScopedUserDataPath('ghost-kv', `${installedGhostStoragePart(neighbor.ghost)}.json`),
+    ownerScopedUserDataPath('ghost-mail-records', `${installedGhostStoragePart(neighbor.ghost)}.json`),
+  ];
   for (const file of [kv, secret, ...privateFiles, ...retained]) {
     await fs.promises.mkdir(path.dirname(file), { recursive: true });
-    if (file === blocked) await fs.promises.mkdir(file); // The file-only deletion rejects a directory.
+    if (file === blocked) await fs.promises.mkdir(file);
     else await fs.promises.writeFile(file, 'fixture');
   }
   const installAndDock = createDesktopGhostPackageInstaller({
@@ -311,8 +310,6 @@ it.each(['restart-kv', 'restart-credential', 'reinstall', 'reinstall-blocked'] a
     }));
     expect(fs.existsSync(ghost.dir)).toBe(true);
     expect(fs.existsSync(kv)).toBe(true);
-    // Finishing the credential deletion would otherwise succeed now. An
-    // install still cannot recover an uninstall while its package is present.
     await fs.promises.rmdir(secret);
     await fs.promises.writeFile(secret, 'fixture');
     await expect(installFixture()).rejects.toMatchObject({

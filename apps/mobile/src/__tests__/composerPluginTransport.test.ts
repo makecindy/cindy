@@ -259,7 +259,6 @@ describe('mobile plugin catalog and send routing', () => {
     const hostA = createMobileMakerTransport({ deviceId: 'host-a', invoke: invoke as RemoteInvoke });
     const hostB = createMobileMakerTransport({ deviceId: 'host-b', invoke: invoke as RemoteInvoke });
 
-    // Cold read on host-a sends { iconRefs: 1 } and caches iconRef -> iconDataUrl.
     const first = await hostA.listComposerPlugins('/project');
     expect(invoke).toHaveBeenNthCalledWith(1, 'host-a', 'ghosts:composer-list', [
       '/project',
@@ -268,7 +267,6 @@ describe('mobile plugin catalog and send routing', () => {
     expect(first[0]?.iconDataUrl).toBe(iconDataUrl);
     expect(first[0]?.iconRef).toBe(iconRef);
 
-    // Warm read on host-a sends knownIcons and restores omitted iconDataUrl from cache.
     const second = await hostA.listComposerPlugins('/other');
     expect(invoke).toHaveBeenNthCalledWith(2, 'host-a', 'ghosts:composer-list', [
       '/other',
@@ -276,14 +274,12 @@ describe('mobile plugin catalog and send routing', () => {
     ]);
     expect(second[0]?.iconDataUrl).toBe(iconDataUrl);
 
-    // Device isolation: host-b must not report or reuse host-a's cached iconRef.
     await hostB.listComposerPlugins('/project');
     expect(invoke).toHaveBeenNthCalledWith(3, 'host-b', 'ghosts:composer-list', [
       '/project',
       { iconRefs: 1 },
     ]);
 
-    // Auth-owner switch immediately evicts cached icons across devices.
     setMobileAuthOwner('owner-icons-2');
     const hostAAfterSwitch = createMobileMakerTransport({ deviceId: 'host-a', invoke: invoke as RemoteInvoke });
     await hostAAfterSwitch.listComposerPlugins('/project');
@@ -340,13 +336,11 @@ describe('mobile plugin catalog and send routing', () => {
   it('falls back cleanly for old hosts that return inline icons without iconRef or reject the second argument with INVALID_PARAMS', async () => {
     setMobileAuthOwner('owner-legacy');
     const inlineIcon = 'data:image/png;base64,LEGACY';
-    // Case 1: Old host ignores the 2nd arg and returns inline iconDataUrl without iconRef.
     const ignoreInvoke = vi.fn(async () => [{ ...plugin, iconDataUrl: inlineIcon }]);
     const ignoreMaker = createMobileMakerTransport({ deviceId: 'old-ignore', invoke: ignoreInvoke as RemoteInvoke });
     expect(await ignoreMaker.listComposerPlugins('/repo')).toEqual([{ ...plugin, iconDataUrl: inlineIcon }]);
     expect(ignoreInvoke).toHaveBeenCalledTimes(1);
 
-    // Case 2: Old host rejects the 2nd arg with INVALID_PARAMS -> retries once with legacy 1-arg form and remembers.
     let supportsOptions = false;
     const rejectInvoke = vi.fn(async (_device, _channel, args?: unknown[]) => {
       if (!supportsOptions && args && args.length > 1) {
@@ -360,7 +354,6 @@ describe('mobile plugin catalog and send routing', () => {
       ['old-reject', 'ghosts:composer-list', ['/repo', { iconRefs: 1 }]],
       ['old-reject', 'ghosts:composer-list', ['/repo']],
     ]);
-    // Subsequent calls go straight to legacy form without another INVALID_PARAMS round-trip.
     await rejectMaker.listComposerPlugins();
     expect(rejectInvoke).toHaveBeenLastCalledWith('old-reject', 'ghosts:composer-list', []);
 
@@ -394,18 +387,15 @@ describe('mobile plugin catalog and send routing', () => {
     });
     const maker = createMobileMakerTransport({ deviceId: 'expand-host', invoke: invoke as RemoteInvoke });
 
-    // 1. Opening the palette fetches icons once and populates the command metadata cache.
     const palette = await maker.listComposerPlugins('/project');
     expect(palette[0]?.iconDataUrl).toBe(iconDataUrl);
     expect(invoke).toHaveBeenCalledTimes(1);
 
-    // 2. Sending `$art cat` within the 60 s TTL reuses cached command metadata with ZERO catalog RPCs.
     await maker.input.enqueue('session', item());
     expect(invoke).toHaveBeenCalledTimes(2);
     expect(invoke.mock.calls[1]?.[1]).toBe('maker:input:enqueue');
     expect((invoke.mock.calls[1]?.[2]?.[1] as QueuedRemoteMessage).text).toContain('mcp__cindy__ghost_call');
 
-    // 3. A host `plugins` push invalidates command metadata immediately (while preserving cached icons).
     enabled = false;
     invalidateComposerPluginCatalogCache('expand-host');
     await maker.input.enqueue('session', item());
@@ -416,7 +406,6 @@ describe('mobile plugin catalog and send routing', () => {
     ]);
     expect((invoke.mock.calls[3]?.[2]?.[1] as QueuedRemoteMessage).text).toBe('$art cat');
 
-    // 4. After TTL expires, send re-fetches with omitIcons + knownIcons.
     enabled = true;
     vi.advanceTimersByTime(COMPOSER_COMMAND_CACHE_TTL_MS + 1);
     await maker.input.enqueue('session', item());
@@ -456,7 +445,6 @@ describe('mobile plugin catalog and send routing', () => {
     resolveWarm([{ ...plugin, iconRef }]);
     expect((await inflight)[0]?.iconDataUrl).toBe(iconDataUrl);
 
-    // Because the host plugins changed mid-flight, the next send must re-fetch rather than trust the stale list.
     await maker.input.enqueue('session', item());
     expect(callNum).toBe(3);
     expect((invoke.mock.calls.at(-1)?.[2]?.[1] as QueuedRemoteMessage).text).toBe('$art cat');

@@ -1,11 +1,4 @@
 // @vitest-environment jsdom
-/**
- * providerUpstreamErrorToast 单测（unit，通过真实 handleProviderUpstreamError /
- * registerForegroundSession / isWindowHidden 入口验证）：
- *   - 覆盖缺口：后台 Worker/非当前前台会话、可重试 5xx（500/502/503/504/529）及隐藏窗口
- *     不应弹出全局 toast，同时保留前台会话的不可重试错误与 429 限流提示。
- *   - 最小失败输入：foreground='fg-session' 时收到 bg-session 401 或 fg-session 504。
- */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -187,7 +180,6 @@ describe('handleProviderUpstreamError', () => {
     const releaseSecond = mountForeground('shared-session');
     expect(isForegroundSession('shared-session')).toBe(true);
 
-    // Calling the first disposer twice must not decrement the second mount's count.
     releaseFirst();
     releaseFirst();
     expect(isForegroundSession('shared-session')).toBe(true);

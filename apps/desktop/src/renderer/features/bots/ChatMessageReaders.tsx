@@ -16,14 +16,8 @@ type State =
   | { status: 'ready'; readers: BotGroupMessageReaders }
   | { status: 'failed' }
   | { status: 'too-large' }
-  /** Only the author may read the list: this reader is not it, so the check is only a mark. */
   | { status: 'forbidden' };
 
-/**
- * The read list of one message (bot-group-chat.md「消息已读」). It is read when its check is opened,
- * never ahead of time; the host keeps the answer per message until a member reads more, so
- * reopening the list does not ask the server again.
- */
 function useMessageReaders(groupId: string | undefined, messageId: string, enabled: boolean) {
   const [state, setState] = useState<State>({ status: 'idle' });
   const latest = useRef(0);
@@ -33,19 +27,21 @@ function useMessageReaders(groupId: string | undefined, messageId: string, enabl
     const request = ++latest.current;
     const owner = getDataOwnerGeneration();
     const settle = (next: State) => { if (request === latest.current && isDataOwnerGenerationCurrent(owner)) setState(next); };
-    setState(previous => ({ status: 'loading', readers: previous.status === 'ready' || previous.status === 'loading' ? previous.readers : null }));
+    setState(previous => ({
+      status: 'loading',
+      readers: (previous.status === 'ready' || previous.status === 'loading') && previous.readers?.messageId === messageId
+        ? previous.readers : null,
+    }));
     window.electronAPI.maker.chatServer.readers({ groupId, messageId }).then(
       result => settle(result.ok ? { status: 'ready', readers: result.readers }
         : { status: result.errorCode === 'GROUP_TOO_LARGE' ? 'too-large' : result.errorCode === 'MESSAGE_AUTHOR_REQUIRED' ? 'forbidden' : 'failed' }),
       () => settle({ status: 'failed' }),
     );
   }, [enabled, groupId, messageId]);
-  /** Forget the answer (the message was read since): the next open asks again. */
   const reset = useCallback(() => { latest.current += 1; setState({ status: 'idle' }); }, []);
   return { state, load, reset };
 }
 
-/** Current members take their current name and avatar; an actor who has left keeps the name the read recorded. */
 function readerIdentity(reader: Pick<BotGroupMessageReader, 'actorId' | 'name'>, members: readonly BotGroupMemberView[] | undefined) {
   const member = members?.find(candidate => candidate.actorId === reader.actorId);
   return {
@@ -67,7 +63,6 @@ function ReaderRow({ reader, members }: { reader: Pick<BotGroupMessageReader, 'a
   );
 }
 
-/** Who has read the message (never who has not), or just how many in a very large group; loading and failed are one quiet line. */
 function ReadersList({ state, members }: { state: State; members?: readonly BotGroupMemberView[] }) {
   const { t } = useTranslation();
   const heading = 'px-2 pb-0.5 pt-1.5 text-12 font-medium text-[var(--text-tertiary)]';
@@ -90,38 +85,27 @@ function ReadersList({ state, members }: { state: State; members?: readonly BotG
   ) : note(t(key('readersNone')));
 }
 
-// Inside the bubble, at its bottom right, level with the last line of text (which reserves the room); 12px is the bubble's vertical padding.
 const MARK_CLASS = 'absolute bottom-[12px] right-1.5 flex h-6 w-6 select-none items-center justify-center rounded-full';
-// Inline inside a bare thread message header or footer row.
 const INLINE_MARK_CLASS = 'inline-flex h-6 w-6 shrink-0 select-none items-center justify-center rounded-full align-middle';
 
-/**
- * Inside your own bubble, at its bottom right: one check once it is sent, two once another member has
- * read it. The shape, not the color, tells them apart. In a server group it is a button that opens who has
- * read the message (a small list, closed with Esc or a click outside, focus back on the check); while
- * messages are being picked for sharing, or when the group cannot list readers, it is only the mark.
- */
 export function ChatReadReceipt({ groupId, messageId, read, members, interactive, placement = 'bubble-corner' }: {
   groupId: string | undefined; messageId: string; read: boolean; members?: readonly BotGroupMemberView[];
-  /** The server lists readers and the message is not being picked for sharing. */
   interactive: boolean;
-  /** `inline` sits in flow inside bare thread rows instead of a bubble corner. */
   placement?: 'bubble-corner' | 'inline';
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const { state, load, reset } = useMessageReaders(groupId, messageId, interactive);
-  // A message read since the list was fetched: an open list reads again, a closed one forgets what it knew.
-  const lastRead = useRef(read);
+  const lastTarget = useRef({ groupId, messageId, read });
   useEffect(() => {
-    if (lastRead.current === read) return;
-    lastRead.current = read;
+    const previous = lastTarget.current;
+    if (previous.groupId === groupId && previous.messageId === messageId && previous.read === read) return;
+    lastTarget.current = { groupId, messageId, read };
     if (open) load(); else reset();
-  }, [read, open, load, reset]);
+  }, [groupId, messageId, read, open, load, reset]);
   const Icon = read ? CheckCheck : Check;
   const inline = placement === 'inline';
   const markClass = inline ? INLINE_MARK_CLASS : MARK_CLASS;
-  // On the bubble's own background: its text color, quieter while only sent.
   const icon = (
     <Icon
       size={14}

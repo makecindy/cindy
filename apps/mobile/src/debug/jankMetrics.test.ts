@@ -32,9 +32,6 @@ describe("jank metrics", () => {
     setRuntimeHealthSource(null);
   });
 
-  // Unit, PR #6325: the single-channel case misses the writer's 120-value budget.
-  // Exercise the real serializer with full push/invoke lists and a large transfer
-  // inserted last; important bytes and all emitted rows must survive on disk.
   it("keeps the largest relay channels within the actual log writer budget", () => {
     setJankMetricsEnabled(true);
     setRemoteSessionStoreSizeSource(() => store);
@@ -143,7 +140,6 @@ describe("jank metrics", () => {
       .toBe('maker:remote-resources:invoke#teammates/management:settings/channels.im.listLanes');
     expect(label({ collectionId: 'plugins', actionId: 'settings:open' }))
       .toBe('maker:remote-resources:invoke#plugins/settings:open');
-    // Harmless-looking but unknown values, including ones a host or plugin chooses, are not logged.
     expect(label({
       collectionId: 'acme-private',
       actionId: 'opaque-token',
@@ -158,7 +154,6 @@ describe("jank metrics", () => {
   it("keeps every number through the debug log redaction", () => {
     setJankMetricsEnabled(true);
     setRemoteSessionStoreSizeSource(() => store);
-    // Channel names that look sensitive must not take their counts with them.
     recordPushHandled("auth:token-refreshed", 3);
     recordInvokeSent("local-db:messages:view");
     recordInvokeTransfer({ channel: 'local-db:messages:view', phase: 'sent' });
@@ -179,7 +174,6 @@ describe("jank metrics", () => {
         { channel: 'local-db:sessions:list', results: 1, payloadBytes: 40, delta: 1 },
       ],
     });
-    // Rows without a delta response keep their old shape inside the log's value budget.
     expect(JSON.parse(line).args[1].relayTransfers[0]).not.toHaveProperty('delta');
     expect(takeJankMetrics().relayTransfers).toEqual([]);
   });

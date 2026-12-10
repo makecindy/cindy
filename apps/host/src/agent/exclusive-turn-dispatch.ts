@@ -1,9 +1,7 @@
 export interface ExclusiveTurnReservation<Session> {
   readonly session: Session;
   readonly generation: number;
-  /** Resolves only after the owning turn's durable end and settlement are confirmed. */
   readonly settled: Promise<void>;
-  /** The turn no longer writes. A stopped turn can drain without a durable receipt. */
   readonly drained: Promise<void>;
 }
 
@@ -18,7 +16,6 @@ export function createExclusiveTurnReceipt<Session>(session: Session, readGenera
   return { reservation, confirm: resolve, confirmDrained };
 }
 
-/** Run under the task's command and route locks. An unaccepted attempt owns its marker cleanup. */
 export async function dispatchExclusiveTurn<Session, Event, Result>(options: {
   session: Session;
   signal: AbortSignal;

@@ -60,7 +60,6 @@ export const BOT_PROFILES_IPC: readonly HostIpcEntry[] = [
     channel: 'local-db:bots:list', access: 'read', contractVersion: 1,
     audience: ['local'], sender: 'trusted-app-renderer',
     params: [{ type: 'object', optional: true, nullable: true, properties: {
-      // Legacy list hints still arrive from the window. Only read positions affect this read.
       lastReadAtByBotId: { type: 'record', values: json, optional: true },
       welcomeContext: { ...json, optional: true }, locale: optionalText,
     } }],

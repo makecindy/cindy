@@ -39,8 +39,6 @@ describe('invitation validity', () => {
     expect(mocks.success).not.toHaveBeenCalled();
   });
 
-  // Server contract docs/chat-server-public-addresses.md: a group's public address is the same link for every member
-  // and is managed by Cindy, so the dialog explains it and offers no revoke. Minimal input: createInvite with publicAddress.
   it('shows a group public address without a revoke action', async () => {
     const address = 'https://share.example.test/g/cindy';
     mocks.createInvite.mockResolvedValue({ ok: true, link: address, expiresAt: null, reusable: true, publicAddress: true });
@@ -69,7 +67,6 @@ describe('invitation validity', () => {
     expect(mocks.createInvite.mock.calls[0][0]).toEqual(mocks.createInvite.mock.calls[1][0]);
   });
 
-  // Automatic generation must remain dismissible; earlier unit cases only settled requests before closing.
   it('allows closing during automatic generation and ignores its late result', async () => {
     let finish!: (value: unknown) => void;
     mocks.createInvite.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));

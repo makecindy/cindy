@@ -1,11 +1,3 @@
-/**
- * Maker Memory in the host process.
- *
- * The memory store is the same owner-scoped state Desktop uses
- * (`<userData>/owners/<key>/...`); the host only supplies the host-neutral ports
- * the shared factory asks for, so both processes read one truth.
- */
-
 import { attachAgentsToMakerMemory, createMakerMemoryManagerForHost } from '@cindy/maker-core';
 import { createLiziMcpProviders } from '../../../../packages/lizi-mcps/src/index.ts';
 
@@ -28,20 +20,17 @@ export function createHostMemoryManager({ userDataDir, ownerId, review, profileH
     review,
     readEnabled: (ownerRoot) => ownerRoot !== null && readHostMemorySettings(ownerRoot, ownerId)?.maker === true,
   }));
-  // Engine prompt injection can initialize a store and Pi compaction calls
-  // manager.write(), which also opens its store here without going through MCP.
   if (profileHold) {
     const getStore = manager.getStore.bind(manager);
-    manager.getStore = async (...args) => {
+    manager.getStore = ((...args: Parameters<typeof manager.getStore>) => {
       const held = profileHold();
-      if (held) throw holdError(held);
-      return getStore(...args);
-    };
+      if (held) return Promise.reject(holdError(held));
+      return (getStore as (...a: Parameters<typeof manager.getStore>) => Promise<unknown>)(...args);
+    }) as typeof manager.getStore;
   }
   return manager;
 }
 
-/** Refresh the manager projection without dispatching native memory updates. */
 export function refreshHostMakerMemorySettings(manager: ReturnType<typeof createHostMemoryManager>, profileDir: string, ownerId: string) {
   if (getActiveAppSession().dataOwnerId !== ownerId || isAppSessionBoundaryPending()) return;
   const settings = readHostMemorySettings(ownerScopedPath(profileDir, ownerId), ownerId);
@@ -50,10 +39,6 @@ export function refreshHostMakerMemorySettings(manager: ReturnType<typeof create
   else void manager.disable();
 }
 
-/**
- * The cindy_memory MCP server; Codex reaches it through the Host MCP bridge (mcp-runtime codexDeps), checked by codex-runtime.e2e.mjs.
- * The port bag is written out in memory-mcp-ports.ts, where `explicitPorts` is type-checked.
- */
 export function createHostMemoryMcpProviders(
   manager: ReturnType<typeof createHostMemoryManager>,
   ports: HostMemoryMcpPortInput,

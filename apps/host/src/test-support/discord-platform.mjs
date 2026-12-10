@@ -92,7 +92,6 @@ async function startGatewayProxy(t, acceptUpgrade) {
   const lookup = dns.lookup;
   t.mock.method(dns, 'lookup', (host, options, callback) => {
     if (!gatewayHosts.includes(host)) return lookup(host, options, callback);
-    // Observe direct attempts without sending DNS or TCP traffic outside this fixture.
     directLookups.push(host);
     queueMicrotask(() => options.all
       ? callback(null, [{ address: '127.0.0.1', family: 4 }])

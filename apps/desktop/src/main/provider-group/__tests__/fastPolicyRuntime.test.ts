@@ -86,7 +86,6 @@ vi.mock('../../device-link/providerShareApi.js', () => ({
       ownerDeviceId: 'self', executorDeviceId };
     return state.pair;
   },
-  // The server contract is one generation per G/M pair, not one per task.
   revokeProviderShareDelegation: async ({ generation }: { generation: string }) => {
     if (state.failRevokeError) throw state.failRevokeError;
     if (state.pair?.generation === generation) state.pair = null;
@@ -106,7 +105,6 @@ vi.mock('../../device-link/agentNetSharing.js', () => ({
   waitAgentNetProviderExecutorProof: () => null,
 }));
 vi.mock('../../device-link/providerShareHost.js', () => ({
-  // This fixture replaces common guest access; keep the service's synchronous phase callback live.
   withProviderShareGuestAccessSnapshot: <T>(read: () => T): T => read(),
   getProviderShareHostLoadedSnapshot: ownedShareSnapshot,
   ownedProviderShareGuestAccess: ownedGuestAccess,
@@ -338,8 +336,6 @@ const usageFile = () => path.join(temporary, state.owner, 'usage.json');
 async function installDirectHost() {
   state.direct = true;
   state.usage = createProviderShareUsageStore(usageFile());
-  // Host snapshot preparation persists the membership baseline before admission.
-  // Use the real ledger on initial install and restart; never bypass its cleanup fence.
   await state.usage.reconcileMemberGenerations(state.owner, 'self', ownedShareSnapshot()!);
   installRemoteAgentHost({ settleContextWindowBudget: () => null, userDataDir: path.join(temporary, state.owner),
     getMaker: () => { throw Error('Allocation must not start an agent on O'); } });
@@ -347,10 +343,6 @@ async function installDirectHost() {
 const allocate = (sessionId: string) => state.hostDeps!.directGuestExecution!.allocate(guestPeer,
   { op: 'allocate', sessionId, agentKind: 'codex', model: 'gpt-5' });
 
-// #10848, unit: production Host + real ledger. Existing location tests only
-// asserted rejection, so business refusals could lose their public diagnosis.
-// A normally located task followed by revoked access/cleanup/provider change is
-// the minimal failure; the unchanged original location is the passing control.
 it.each([['revoked', 'denied'], ['cleanup', 'authorization'], ['unloaded', 'authorization'], ['early-cleanup', 'authorization'], ['early-snapshot', 'authorization'], ['provider', 'history']] as const)(
   'classifies direct history refusal %s as %s without exposing private details', async (condition, reason) => {
   await installDirectHost();
@@ -373,9 +365,6 @@ it.each([['revoked', 'denied'], ['cleanup', 'authorization'], ['unloaded', 'auth
   expect(canRetrySharedTaskRecovery(error)).toBe(false);
 });
 
-// Unit: real O allocation/ledger must distinguish denial and policy from
-// transport failure without forwarding the upstream secret-bearing message.
-// Previous coverage only asserted null; a pinned restore needs an actionable cause.
 it.each(['policy', 'denied', 'timeout', 'rate', 'service', 'unsupported', 'unknown'] as const)('reports pinned history blocker %s without changing legacy fallback', async reason => {
   await installDirectHost();
   await allocate('diagnostic-history');
@@ -400,8 +389,6 @@ function failAllocationAt(stage: 'Fast' | 'commit' | 'register') {
     .mockRejectedValue(Error('journal write failed'));
 }
 
-// #7976: service reinstall must fence the old filesystem cleanup, including
-// an intermediate host that is disposed before that cleanup finishes (unit).
 it('waits for retired hosts before dispatching and rejects an obsolete replacement', async () => {
   let release!: () => void;
   const cleaning = new Promise<void>(resolve => { release = resolve; });
@@ -431,14 +418,9 @@ it('waits for retired hosts before dispatching and rejects an obsolete replaceme
   }
 });
 
-// Unit / real installed O callbacks + durable journal. Previously only active
-// 30-minute receipts were tested: expiry/restart could send a native ID to M2.
-// Location grants no authority; the current guest and fresh lease still gate use.
 describe('durable direct task routing', () => {
   const locate = (sessionId: string, peer = guestPeer) => state.hostDeps!.directGuestExecution!.locate!(peer,
     { op: 'direct-locate', sessionId });
-  // Unit integration: O prepares a spare without reserving a turn or creating
-  // native task history. M permits only a separate admitted task under that grant.
   it('prepares a standby for a guest whose tasks normally run on the owner', async () => {
     state.agentNetStandby = true;
     await installDirectHost();
@@ -461,8 +443,6 @@ describe('durable direct task routing', () => {
     await expect(direct.allocate(guestPeer, { op: 'allocate', ...task, sessionId: 'during-outage', prepareStandby: true }))
       .resolves.toEqual({ standbyRetry: true });
   });
-  // Unit integration: O's live budget has no offline delegated enforcement.
-  // Exercise real allocation, policy callback and M lease revocation together.
   it('withdraws direct leases when a member requires live budget checks, preserving history affinity', async () => {
     await installDirectHost();
     await allocate('budget-history');
@@ -482,8 +462,6 @@ describe('durable direct task routing', () => {
     expect(first?.deviceId).toBe('one');
     disposeRemoteAgentHost();
     await state.usage!.flush();
-    // Advance the persisted receipt's age instead of the OS file-lock clock.
-    // This is the disk image an O restart sees 31 minutes after allocation.
     const persisted = JSON.parse(fs.readFileSync(usageFile(), 'utf8'));
     for (const route of persisted.directReceiptRoutes) route.expiresAt -= 31 * 60_000;
     fs.writeFileSync(usageFile(), JSON.stringify(persisted));
@@ -516,11 +494,8 @@ describe('durable direct task routing', () => {
     state.offline.clear();
     const removedMember = state.config!.members.find((member) => member.key === 'device:one:openai')!;
     state.config!.members = state.config!.members.filter((member) => member.key !== 'device:one:openai');
-    // 2026-12-04: removing M1 immediately blocks re-allocating existing direct tasks on M1
-    // (failing closed with `history` recovery while keeping locate pinned to M1 so G triggers direct-switch).
     expect(await allocate('history')).toBeNull();
     expect(await locate('history')).toEqual({ deviceId: 'one' });
-    // Re-adding M1 restores allocation until the device itself is revoked.
     state.config!.members.push(removedMember);
     expect(await allocate('history')).toMatchObject({ deviceId: 'one' });
     state.revoked = ['one'];
@@ -552,9 +527,6 @@ describe('durable direct task routing', () => {
     expect(await locate('history')).toBeNull();
   });
 
-  // Unit, direct-execution §7: real installed O service must fence both the
-  // startup's generation and M's account probe. Existing coverage only moved
-  // to another physical executor and never raced the probe with reauthorization.
   it.each(['available', 'removed', 'unconfirmed-removal', 'no-account', 'replaced', 'revoked'] as const)(
     'permits one same-M account handoff only from current executor evidence: %s', async mode => {
       await installDirectHost();
@@ -570,7 +542,6 @@ describe('durable direct task routing', () => {
         ? { kind: 'member', agentDeviceId: 'two', providerId: 'openai', memberKey: 'device:two:openai', sameAccount: true }
         : { kind: 'member', agentDeviceId: 'one', providerId: 'openai', memberKey: 'device:one:openai', sameAccount: true });
       const direct = state.hostDeps!.directGuestExecution!;
-      // Stale failures must not even query accounts or reuse the new token.
       expect(await direct.switch(guestPeer, { op: 'direct-switch', sessionId: 'account-recovery',
         generation: randomUUID() })).toEqual({});
       expect(state.calls.some(call => call.command.action === 'session')).toBe(false);
@@ -593,9 +564,6 @@ describe('durable direct task routing', () => {
     },
   );
 
-  // Unit, provider-sharing §4.3 / direct-execution §7: the installed direct
-  // switch must use the real guest planner's per-person approval. The old
-  // fixture always returned a same-account member, hiding this missing identity.
   it.each([true, false])('issues a direct switch only for a spare approved for this guest: approved=%s', async approved => {
     await installDirectHost();
     await allocate('reshare-recovery');
@@ -621,10 +589,6 @@ describe('durable direct task routing', () => {
     expect(await locate('reshare-recovery')).toEqual({ deviceId: 'one' });
   });
 
-  // Unit, direct-execution §7: after a direct task's 30-minute lease expires
-  // (or O restarts), O must still issue a direct-switch token from the durable
-  // historical location so G can silently hand off to another group member when
-  // original M cannot be restored, while keeping autoSwitch/access/generation fences.
   it.each(['expired', 'removed-member', 'uncommitted-provisional', 'auto-switch-off', 'revoked', 'model-disallowed', 'stale-generation'] as const)(
     'switches a durable historical direct location after lease expiry: %s', async mode => {
       await installDirectHost();
@@ -632,8 +596,6 @@ describe('durable direct task routing', () => {
       expect(first?.generation).toBeTruthy();
       disposeRemoteAgentHost();
       await state.usage!.flush();
-      // Age the persisted receipt past its 30-minute lease and simulate an O
-      // restart so only the durable historical location remains.
       const persisted = JSON.parse(fs.readFileSync(usageFile(), 'utf8'));
       const savedRoute = persisted.directReceiptRoutes.find((route: { sessionId: string }) => route.sessionId === 'expired-history');
       expect(savedRoute).toBeTruthy();
@@ -660,7 +622,6 @@ describe('durable direct task routing', () => {
         ...(mode === 'stale-generation' ? { generation: randomUUID() } : {}),
       });
       const canSwitch = ['expired', 'removed-member', 'uncommitted-provisional'].includes(mode);
-      // Historical fallback must not probe old M for a same-machine account swap.
       expect(state.calls.some(call => call.command.action === 'session')).toBe(false);
       if (canSwitch) {
         expect(result.token).toBeTruthy();
@@ -669,8 +630,6 @@ describe('durable direct task routing', () => {
         await expect(direct.switched!(guestPeer, 'expired-history', result.token!)).resolves.toBe(true);
         expect(await locate('expired-history')).toBeNull();
         if (mode === 'uncommitted-provisional') {
-          // Uncommitted failed grant stays queued for reconcileDirectJournal rather
-          // than being marked revoked before M confirms.
           const remaining = state.usage!.listActiveDirectReceiptRoutes(state.owner)
             .filter(route => route.sessionId === 'expired-history');
           expect(remaining).toHaveLength(1);
@@ -700,15 +659,7 @@ describe('durable direct task routing', () => {
   });
 });
 
-// Production entry: installRemoteAgentHost's allocate + real M delegation/Fast
-// receiver and durable stores. Unit tier; transport, server pair API and member
-// selection are in-memory boundaries. Existing policy tests never allocated two
-// tasks or paused between Fast confirmation and granting an executable M lease.
-// Regression: B rollback must not revoke A's pair; group Fast prohibition must
-// be durable and applied before a guest can start (provider-groups.md §15).
 describe('direct allocation authorization and Fast prebinding', () => {
-  // Unit/integration: an authenticated grant must not accept M's stale ACK
-  // after O lost/restored its revision state. Authorization still succeeds.
   it('runs ordinarily when a lower revision grant cannot replace the executor cached policy', async () => {
     state.supportsFastCache = true;
     state.direct = true;
@@ -722,8 +673,6 @@ describe('direct allocation authorization and Fast prebinding', () => {
     expect(await allocate('task_a')).not.toBeNull();
     expect(delegation.delegatedProviderShareSessionAllowed(guestPeer, 'task_a')).toBe(true);
     expect(groupFastPolicyStore.allows(task, true)).toBe(false);
-    // An unbound group refresh or another low-revision task binding cannot
-    // clear this task's ordinary-speed restriction.
     await groupFastPolicyStore.receive('self', { group: 'openai', revision: 1, allowFast: false,
       binding: { sessionId: 'task_a' } }, 'one', () => {}, task);
     expect(groupFastPolicyStore.allows(task, true)).toBe(false);
@@ -762,8 +711,6 @@ describe('direct allocation authorization and Fast prebinding', () => {
     expect(await allocate('task_a')).not.toBeNull();
     expect(delegation.delegatedProviderShareSessionAllowed(guestPeer, 'task_a')).toBe(true);
     expect(groupFastPolicyStore.allows(directTask('task_a'), true)).toBe(false);
-    // Opening on M binds its own live account policy as well. That local
-    // default must not stand in for the missing authenticated O group policy.
     const config = state.config;
     state.self = 'one';
     state.config = null;
@@ -772,8 +719,6 @@ describe('direct allocation authorization and Fast prebinding', () => {
     expect(groupFastPolicyStore.allows(directTask('task_a'))).toBe(true);
     expect(groupFastPolicyStore.allows(directTask('task_a'), true)).toBe(false);
   });
-  // Unit/integration: real allocate -> delegate -> durable store. The old
-  // prebinding path duplicates the server check; grant/renewal must carry policy.
   it('piggybacks speed restrictions on an authenticated grant and renewal without a separate Fast handshake', async () => {
     state.supportsFastCache = true;
     state.direct = true;
@@ -857,7 +802,6 @@ describe('direct allocation authorization and Fast prebinding', () => {
     expect(executableBeforeAck).toBe(false);
     expect(fastBeforeAck).toBe(false);
     expect(delegation.delegatedProviderShareSessionAllowed(guestPeer, 'task_a')).toBe(true);
-    // Read fresh store instances to verify the restriction crossed the restart boundary.
     const restarted = createGroupFastPolicyStore({ scopeKey: () => state.owner,
       filePath: () => path.join(temporary, state.owner, 'provider-group-fast-policy.json') });
     expect(restarted.allows(directTask('task_a'))).toBe(false);
@@ -886,9 +830,6 @@ describe('direct allocation authorization and Fast prebinding', () => {
     },
   );
 
-  // Unit / installed O callbacks + real receipt ledger, fake clock. Repeated
-  // snapshot/model/sweep triggers and host rebuild used to retry a failed
-  // provisional restoration immediately. Other tests only exercised one sweep.
   it.each([false, true])('keeps failed receipt repairs cooled across reentry and host rebuild (revoked: %s)', async (revoked) => {
     state.supportsFastCache = true;
     await installDirectHost();
@@ -926,7 +867,6 @@ describe('direct allocation authorization and Fast prebinding', () => {
       expect(state.grants).toBe(before + 1);
       return;
     }
-    // Fresh foreground tasks are not blocked by this receipt's retry date.
     state.failGrantError = undefined;
     const foreground = allocate('foreground');
     await vi.waitFor(() => expect(state.grants, JSON.stringify(state.warnings)).toBe(before + 2), { timeout: 500 });
@@ -971,8 +911,6 @@ describe('group owner to executor enforcement handshake', () => {
     state.supportsFastCache = false;
     await expect(runtime.bindGroupFastPolicy({ group: 'openai', deviceId: 'one', sessionId: 'task' })).rejects.toThrow('could not be read');
   });
-  // Unit/integration: modern best-effort returns false on mismatch instead
-  // of throwing into the prohibition catch. Exercise independent binding.
   it.each(['revision rollback', 'executor write failure'] as const)('keeps an independently bound modern task ordinary after %s', async failure => {
     state.supportsFastCache = true;
     state.direct = true;
@@ -1006,11 +944,7 @@ describe('group owner to executor enforcement handshake', () => {
     expect(receive).not.toHaveBeenCalled();
     expect(groupFastPolicyStore.allows(hostSessionIdFor('self', 'task'), true)).toBe(false);
   });
-  // #7848 / PR #9063, unit: real sync/store with a failed peer and virtual
-  // polling time. Initial-send failures alone miss the acknowledged-target
-  // refresh path, which must retain backoff without rewriting policy on polls.
   it.each([false, true])('backs off failed peers up to five minutes without rewriting unchanged policy on polls (previously confirmed: %s)', async (confirmed) => {
-    // Only virtualize the retry clock: filesystem lock mtimes use real Date.
     vi.useFakeTimers({ toFake: ['performance', 'setInterval', 'clearInterval'] });
     if (confirmed) {
       await runtime.syncGroupFastPolicy('openai');
@@ -1030,7 +964,6 @@ describe('group owner to executor enforcement handshake', () => {
     try {
       for (const delay of [5_000, 10_000, 20_000, 40_000, 80_000, 160_000, 300_000, 300_000]) {
         totalElapsed += delay;
-        // Drain each poll's real filesystem work before advancing to the next.
         for (let elapsed = 5_000; elapsed < delay; elapsed += 5_000) {
           await vi.advanceTimersByTimeAsync(5_000);
           await runtime.syncGroupFastPolicy('openai');
@@ -1039,8 +972,6 @@ describe('group owner to executor enforcement handshake', () => {
         await vi.advanceTimersByTimeAsync(5_000);
         await runtime.syncGroupFastPolicy('openai');
         expect(attempts('one')).toBe(++count);
-        // Healthy peers refresh their speed cache on the existing sync loop
-        // after fifteen minutes; unsuccessful polls before then stay read-only.
         expect(attempts('two')).toBe(healthyAttempts + (totalElapsed < 15 * 60_000 ? 0 : 1));
         if (totalElapsed < 15 * 60_000) expect(fs.statSync(file).mtimeMs).toBe(timestamp.getTime());
         expect(runtime.groupFastPolicyPending('openai')).toBe(!confirmed);
@@ -1098,13 +1029,10 @@ describe('group owner to executor enforcement handshake', () => {
 
   it('coalesces repeated sync requests while the same offline revision is in flight', async () => {
     const caps = blockCapabilitiesRequest();
-    // Only one remote endpoint makes the blocked request count unambiguous.
     state.config!.members = state.config!.members.slice(0, 1);
     state.offline.add('one');
     const pending = [runtime.syncGroupFastPolicy('openai')];
     try {
-      // The request starts after durable writes and lock release; wait for that
-      // event under the test deadline, without a shorter wall-clock poll.
       await Promise.race([caps.started, pending[0]]);
       expect(state.calls).toHaveLength(1);
       pending.push(...Array.from({ length: 5 }, () => runtime.syncGroupFastPolicy('openai')));
@@ -1242,7 +1170,6 @@ describe('group owner to executor enforcement handshake', () => {
     expect(groupFastPolicyStore.allows(task)).toBe(false);
     expect(delegation.delegatedProviderShareSessionAllowed(guestPeer, 'task')).toBe(false);
     expect(state.check).toHaveBeenLastCalledWith({ ...guest, executorDeviceId: 'self' });
-    // A previous task lease cannot substitute for a current server authorization.
     state.pair.expiresAt = Date.now() - 1;
     await expect(runtime.receiveGroupFastPolicy('owner', { ...command, revision: 2, allowFast: true }))
       .rejects.toThrow('REMOTE_AGENT_INVALID');
@@ -1308,12 +1235,7 @@ describe('group owner to executor enforcement handshake', () => {
   });
 });
 
-// Unit / real O allocation + M delegation + usageStore. Existing budget tests
-// change policy after publication; hold the durable commit to exercise F4's
-// missing post-await admission, including rollback restoration of a previous lease.
 describe('direct commit admission races', () => {
-  // Unit: a known permission change during durable commit is an authorization
-  // denial, not an unknown executor fault; the failed grant must not survive.
   it.each(['caps', 'commit'] as const)('reports a pinned permission change during %s without installing a usable lease', async boundary => {
     await installDirectHost();
     if (boundary === 'caps') {
@@ -1384,7 +1306,6 @@ describe('direct commit admission races', () => {
   });
 });
 
-// A post-commit check must compare the freshly restored generation, not g1.
 it('restores the previous authorized model after one failed renewal commit', async () => {
   await installDirectHost();
   const first = await allocate('renewal');
@@ -1403,8 +1324,6 @@ it('restores the previous authorized model after one failed renewal commit', asy
   expect(rows[0].generation).not.toBe(first!.generation);
 });
 
-// Unit: a same-model renewal may change the receipt generation while preserving
-// the standby scope. A failed journal commit must still allow the prepared fallback.
 it('restores standby authority after one failed same-model renewal commit', async () => {
   state.agentNetStandby = true;
   await installDirectHost();
@@ -1419,14 +1338,7 @@ it('restores standby authority after one failed same-model renewal commit', asyn
   }, async () => new Map())).resolves.toMatchObject({ generation: admissionId });
 });
 
-// Unit: regression for production cooker02 directRoutes>=512 lockup.
-// Verifies immediate expired-route purge before capacity check, rate-limited
-// redacted WARN on real saturation, and default headroom > 512 active routes.
 describe('directRoutes capacity governance and observability', () => {
-  // Unit: conflict integration between #14319 fallback and upstream standby caps.
-  // Real allocate() + ledger: one failed executor followed by a healthy one must
-  // release the failed attempt's reservation so a later task can use its capacity.
-  // Existing tests cover failure without fallback, not reservation ownership across attempts.
   it('releases standby headroom on a failed attempt before switching executors', async () => {
     state.agentNetStandby = true;
     state.direct = true;
@@ -1454,7 +1366,6 @@ describe('directRoutes capacity governance and observability', () => {
     expect(await prepare()).toMatchObject({ deviceId: 'two', standby: true });
     failOne = false;
     expect(await prepare(), JSON.stringify(state.warnings)).toMatchObject({ deviceId: 'one', standby: true });
-    // Both executors now hold their single standby slot: a third cannot bypass the cap.
     expect(await prepare()).toBeNull();
   });
 
@@ -1480,10 +1391,6 @@ describe('directRoutes capacity governance and observability', () => {
       expect(await allocate('live-2')).toMatchObject({ deviceId: 'one' });
       expect(await allocate('live-3')).toMatchObject({ deviceId: 'one' });
 
-      // Advance past expiring-1's TTL without waiting for the 60s sweep; allocation
-      // must purge expiring-1 synchronously to free capacity immediately, AND still
-      // enqueue a generation-fenced async revoke so forward clock skew on O cannot
-      // leave M's monotonic lease unrevoked.
       clock = baseTime + 6_000;
       expect(await allocate('live-4')).toMatchObject({ deviceId: 'one' });
       await vi.waitFor(() => expect(state.delegateCalls.some(c =>
@@ -1493,8 +1400,6 @@ describe('directRoutes capacity governance and observability', () => {
         c.op === 'delegate' && c.action === 'revoke' && c.sessionId !== 'expiring-1')).toBe(false);
       expect(state.warnings.filter(([msg]) => msg === 'provider group direct route table is full')).toHaveLength(0);
 
-      // All 3 slots are now genuinely live; a 4th distinct route must fail with
-      // capacity and log a structured, redacted WARN with rate-limiting.
       await expect(direct.allocate(guestPeer, {
         op: 'allocate', sessionId: 'overflow-1', agentKind: 'codex', model: 'gpt-5', preferredExecutorDeviceId: 'one',
       })).rejects.toThrow(/\[REMOTE_AGENT_BUSY\] \[SHARED_TASK_RECOVERY_capacity\] \[SHARED_TASK_STAGE_allocation\]/);
@@ -1510,10 +1415,8 @@ describe('directRoutes capacity governance and observability', () => {
         limit: 3,
         suppressed: 0,
       });
-      // Redaction check: never leak guest peer, shareId, memberId, or sessionId.
       expect(JSON.stringify(firstWarns[0])).not.toMatch(/laptop|overflow-1|member|share:/);
 
-      // Repeat within 30s window is suppressed; next rejection after 30s reports suppressed count.
       expect(await allocate('overflow-2')).toBeNull();
       expect(state.warnings.filter(([msg]) => msg === 'provider group direct route table is full')).toHaveLength(1);
       clock += 31_000;
@@ -1526,8 +1429,6 @@ describe('directRoutes capacity governance and observability', () => {
     }
   });
 
-  // Unit: standby-prepare must enforce per-executor standby headroom so standby
-  // anchors cannot fill an executor M's shared MAX_LEASES (512) and starve primary tasks.
   it('caps standby-prepare per executor while preserving primary allocation headroom on that executor', async () => {
     state.agentNetStandby = true;
     state.direct = true;
@@ -1547,7 +1448,6 @@ describe('directRoutes capacity governance and observability', () => {
 
     expect(await direct.allocate(guestPeer, { op: 'standby-prepare', ...task, sessionId: randomUUID() }))
       .toMatchObject({ deviceId: 'one', standby: true });
-    // Second standby on the same sole executor hits per-executor headroom and refuses cleanly.
     expect(await direct.allocate(guestPeer, { op: 'standby-prepare', ...task, sessionId: randomUUID() })).toBeNull();
     const standbyWarns = state.warnings.filter(([msg]) => msg === 'provider group executor standby headroom reached');
     expect(standbyWarns).toHaveLength(1);
@@ -1557,11 +1457,8 @@ describe('directRoutes capacity governance and observability', () => {
       perExecutorLimit: 1,
       suppressed: 0,
     });
-    // Primary allocation on the same executor must still succeed.
     expect(await allocate('primary-after-standby-cap')).toMatchObject({ deviceId: 'one' });
 
-    // Simulate O restarting with an empty in-memory directRoutes map while the durable
-    // receipt ledger still holds the unexpired standby grant; standby headroom must stay enforced.
     const delegateCallsBeforeRestart = state.delegateCalls.length;
     disposeRemoteAgentHost();
     installRemoteAgentHost({ settleContextWindowBudget: () => null,
@@ -1577,10 +1474,6 @@ describe('directRoutes capacity governance and observability', () => {
     })).toMatchObject({ deviceId: 'one' });
   });
 
-  // Unit: concurrent distinct allocations arriving when only 1 directRoutes slot
-  // remains must reserve that slot synchronously before the first await so the
-  // second call fails closed without overshooting maxRoutes, and a failed
-  // allocation must release its reservation cleanly.
   it('reserves direct-route slots before awaiting allocation and releases on failure', async () => {
     state.direct = true;
     state.usage = createProviderShareUsageStore(usageFile());
@@ -1593,10 +1486,8 @@ describe('directRoutes capacity governance and observability', () => {
     const direct = state.hostDeps!.directGuestExecution!;
     const task = { agentKind: 'codex' as const, model: 'gpt-5' };
 
-    // Occupy 1 of 2 slots so exactly 1 slot remains free.
     expect(await allocate('existing-1')).toMatchObject({ deviceId: 'one' });
 
-    // Gate plan() so the first concurrent allocation pauses after reserving the last slot.
     let releaseFirstPlan!: () => void;
     const firstPlanGate = new Promise<void>(resolve => { releaseFirstPlan = resolve; });
     let firstPlanEntered!: () => void;
@@ -1609,7 +1500,6 @@ describe('directRoutes capacity governance and observability', () => {
       return { kind: 'member', agentDeviceId: 'one', providerId: 'openai', memberKey: 'device:one:openai', sameAccount: true };
     });
 
-    // Fail the first allocation during grant to verify the reserved slot is released in finally.
     state.failGrant = true;
     const first = direct.allocate(guestPeer, { op: 'allocate', ...task, sessionId: 'race-fail-a' });
     await firstEntered;
@@ -1624,8 +1514,6 @@ describe('directRoutes capacity governance and observability', () => {
     releaseFirstPlan();
     expect(await first).toBeNull();
 
-    // Reservation was released on failure: now run two concurrent allocations with grants
-    // succeeding and verify only 1 enters plan() and succeeds while the 2nd is refused.
     state.failGrant = false;
     let releaseSecondPlan!: () => void;
     const secondPlanGate = new Promise<void>(resolve => { releaseSecondPlan = resolve; });
@@ -1648,9 +1536,6 @@ describe('directRoutes capacity governance and observability', () => {
     expect(await winner).toMatchObject({ deviceId: 'one' });
   });
 
-  // Unit: concurrent standby-prepare calls that pass plan() together must still
-  // honor maxStandbyRoutesPerExecutor via synchronous in-flight reservation, and
-  // a failed grant must release its reservation so later standby-prepare succeeds.
   it('prevents concurrent standby-prepare races from exceeding per-executor headroom and releases on failure', async () => {
     state.agentNetStandby = true;
     state.direct = true;
@@ -1668,8 +1553,6 @@ describe('directRoutes capacity governance and observability', () => {
     const direct = state.hostDeps!.directGuestExecution!;
     const task = { agentKind: 'codex' as const, model: 'gpt-5' };
 
-    // Hold both concurrent plan() calls so both pass the pre-plan check before either
-    // commits; synchronous post-plan reservation must admit only 1 and reject the 2nd.
     let releasePlans!: () => void;
     const planGate = new Promise<void>(resolve => { releasePlans = resolve; });
     let planEntered = 0;
@@ -1682,7 +1565,6 @@ describe('directRoutes capacity governance and observability', () => {
       return { kind: 'member', agentDeviceId: 'one', providerId: 'openai', memberKey: 'device:one:openai', sameAccount: true };
     });
 
-    // First verify failure path releases the in-flight reservation cleanly.
     state.failGrant = true;
     const failingA = direct.allocate(guestPeer, { op: 'standby-prepare', ...task, sessionId: randomUUID() });
     const failingB = direct.allocate(guestPeer, { op: 'standby-prepare', ...task, sessionId: randomUUID() });
@@ -1690,8 +1572,6 @@ describe('directRoutes capacity governance and observability', () => {
     releasePlans();
     expect(await Promise.all([failingA, failingB])).toEqual([null, null]);
 
-    // Now re-run two concurrent standby-prepare requests with grants succeeding:
-    // exactly 1 must succeed and the 2nd must be rejected at the per-executor cap.
     state.failGrant = false;
     let releaseSecondPlans!: () => void;
     const secondPlanGate = new Promise<void>(resolve => { releaseSecondPlans = resolve; });
@@ -1718,8 +1598,6 @@ describe('directRoutes capacity governance and observability', () => {
     state.direct = true;
     state.skipExecutorDelegate = true;
     state.supportsFastCache = true;
-    // In-memory ledger stub avoids 1,000+ NTFS write/rename cycles in unit tests while
-    // exercising service.ts's real default directRoutes capacity ceiling.
     const routes = new Map<string, any>();
     const locations = new Map<string, any>();
     state.usage = {
@@ -1752,14 +1630,7 @@ describe('directRoutes capacity governance and observability', () => {
   });
 });
 
-// Production 2026-11-30 (`cooker02` 161× REMOTE_AGENT_UNAVAILABLE), unit:
-// unpinned direct allocation previously failed on the first broken executor with
-// no same-allocation fallback, while transport failures must stay scoped to one
-// allocation (no cross-guest cooldown), honor `autoSwitch`, and never fan out on
-// server/executor/rollback rate limits or owner-local errors.
 it('falls back across physical computers within one allocation without imposing cross-allocation cooldown', async () => {
-  // Computer `one` has two provider members; failing on `one` must skip both
-  // members on `one` and fall back directly to healthy computer `two`.
   state.config = {
     strategy: 'expiring',
     autoSwitch: true,
@@ -1791,8 +1662,6 @@ it('falls back across physical computers within one allocation without imposing 
   expect(first).toMatchObject({ deviceId: 'two' });
   expect(plannedMembers).toEqual(['device:one:openai', 'device:two:openai']);
 
-  // Once `one` recovers, an independent allocation can immediately use `one` again
-  // (transport/start failures stay scoped to one allocation per guestRelay failurePolicy).
   failOne = false;
   const second = await allocate('fallback-task-2');
   expect(second).toMatchObject({ deviceId: 'one' });
@@ -1811,12 +1680,10 @@ it('honors disabled autoSwitch and rechecks autoSwitch between fallback attempts
   });
   state.check.mockRejectedValue(new Error('[REMOTE_AGENT_UNAVAILABLE] remote agent request failed'));
 
-  // 1. autoSwitch disabled up front: never falls back to `two`.
   state.config!.autoSwitch = false;
   expect(await allocate('autoswitch-off-1')).toBeNull();
   expect(plannedDevices).toEqual(['one']);
 
-  // 2. autoSwitch turned off mid-attempt: stops before trying `two`.
   state.config!.autoSwitch = true;
   state.check.mockImplementationOnce(async () => {
     state.config!.autoSwitch = false;
@@ -1826,8 +1693,6 @@ it('honors disabled autoSwitch and rechecks autoSwitch between fallback attempts
   expect(plannedDevices).toEqual(['one', 'one']);
 });
 
-// Unit / real direct allocator: O must stop after the bounded denial sent by M,
-// even with a healthy second executor. Older tests covered rate limits only.
 it.each(['binding-check', 'caps', 'fast-policy'] as const)(
   'does not grant another executor after %s reports access denied', async (phase) => {
   await installDirectHost();
@@ -1868,20 +1733,17 @@ it('does not retry another executor on server/executor/rollback rate-limit, owne
       memberKey: `device:${candidate}:openai`, sameAccount: true };
   });
 
-  // 1. Owner-side server 429 during grantProviderShareDelegation must stop immediately.
   state.failGrantError = Object.assign(new Error('rate limited'), { status: 429 });
   expect(await allocate('server-429-task')).toBeNull();
   expect(plannedDevices).toEqual(['one']);
   expect(state.grants).toBe(1);
   state.failGrantError = undefined;
 
-  // 2. Executor-side 429 (`[REMOTE_AGENT_RATE_LIMITED]`) during delegation check must NOT fan out.
   state.check.mockRejectedValueOnce(new Error('[REMOTE_AGENT_RATE_LIMITED] remote agent request rate limited'));
   expect(await allocate('executor-429-task')).toBeNull();
   expect(plannedDevices).toEqual(['one', 'one']);
   expect(state.grants).toBe(2);
 
-  // 3. Rate-limited rollback (`revokeProviderShareDelegation` returning status 429) must stop fallback immediately.
   state.check.mockRejectedValueOnce(new Error('[REMOTE_AGENT_UNAVAILABLE] remote agent request failed'));
   state.failRevokeError = Object.assign(new Error('rate limited'), { status: 429 });
   expect(await allocate('rollback-429-task')).toBeNull();
@@ -1889,13 +1751,11 @@ it('does not retry another executor on server/executor/rollback rate-limit, owne
   expect(state.grants).toBe(3);
   state.failRevokeError = undefined;
 
-  // 4. Owner-local `groupFastPolicyStore.prepare()` error during bind-fast-policy must NOT fan out.
   vi.spyOn(groupFastPolicyStore, 'prepare').mockRejectedValueOnce(new Error('disk full'));
   expect(await allocate('owner-store-error-task')).toBeNull();
   expect(plannedDevices).toEqual(['one', 'one', 'one', 'one']);
   expect(state.grants).toBe(4);
 
-  // 5. Pinned executor failure must NOT fall back to `two`.
   state.offline.add('one');
   await expect(state.hostDeps!.directGuestExecution!.allocate(guestPeer, {
     op: 'allocate', sessionId: 'pinned-task', agentKind: 'codex', model: 'gpt-5', preferredExecutorDeviceId: 'one',
@@ -1903,19 +1763,12 @@ it('does not retry another executor on server/executor/rollback rate-limit, owne
   expect(plannedDevices).toEqual(['one', 'one', 'one', 'one', 'one']);
 });
 
-// Production 2026-12-03 (startup revoke failed on supplier hosts), unit:
-// installRemoteAgentHost wired createProviderShareMemberPurger with getSelfDeviceId(),
-// which is null before the primary Device Link relay hello ack, whereas startup
-// providerShareHost.prepareSnapshot/reconcile already runs with authManager.getDeviceId().
 it('purges revoked provider share controllers on startup before Device Link hello assigns selfDeviceId', async () => {
   await installDirectHost();
   state.self = null;
   await expect(state.hostHandler!.purgeControllers!((peer) => peer === guestPeer, false)).resolves.toBeUndefined();
 });
 
-// Unit, 2026-12-04 incident (provider-sharing-direct-execution.md): pausing or removing a group
-// member must immediately revoke active G->M direct delegations, reject re-allocation on that
-// member with `history` recovery, and allow `direct-switch` to hand off to an active sibling.
 it.each(['paused', 'removed'] as const)(
   'immediately revokes live direct delegation and hands off via direct-switch when a member is %s',
   async (action) => {
@@ -1932,7 +1785,6 @@ it.each(['paused', 'removed'] as const)(
     expect(allocated?.deviceId).toBe('one');
     expect(delegation.delegatedProviderShareSessionAllowed(guestPeer, sessionId)).toBe(true);
 
-    // Pause or remove `one` from the group and notify the host watcher.
     if (action === 'paused') {
       state.config = {
         ...state.config!,
@@ -1949,20 +1801,16 @@ it.each(['paused', 'removed'] as const)(
       expect(delegation.delegatedProviderShareSessionAllowed(guestPeer, sessionId)).toBe(false);
     });
 
-    // Re-allocating the historical task on the paused/removed executor must fail with `history`
-    // recovery so G enters historical switch recovery instead of reusing the disabled member.
     await expect(state.hostDeps!.directGuestExecution!.allocate(guestPeer, {
       op: 'allocate', sessionId, agentKind: 'codex', model: 'gpt-5', preferredExecutorDeviceId: 'one',
     })).rejects.toThrow(/SHARED_TASK_RECOVERY_history/);
 
-    // `direct-switch` issues a switch token moving the guest off `one` onto `two`.
     const switched = await state.hostDeps!.directGuestExecution!.switch(guestPeer, {
       op: 'direct-switch', sessionId,
     });
     expect(typeof switched.token).toBe('string');
     expect(switched.token).toBeTruthy();
 
-    // When no other active member remains, `direct-switch` returns empty (guest stops cleanly).
     state.config = {
       ...state.config!,
       members: state.config!.members.map((m) => ({ ...m, paused: true })),

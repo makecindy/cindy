@@ -20,7 +20,6 @@ export interface MyQuestion {
 const record = (value: unknown): Record<string, unknown> | undefined =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 
-/** Use the existing durable display rows; no second history fetch or wire projection. */
 export function deriveMyQuestions(items: readonly MobileMessageRenderItem[]): MyQuestion[] {
   const questions: MyQuestion[] = [];
   for (const item of items) {
@@ -31,8 +30,6 @@ export function deriveMyQuestions(items: readonly MobileMessageRenderItem[]): My
       || meta?.delivery === 'steer') continue;
     const rawHook = record(meta?.imSource) ?? record(meta?.hookSource);
     const rawSender = record(record(rawHook?.origin)?.sender);
-    // Normalized mobile cards intentionally omit sender identity. Read the existing host
-    // metadata instead of changing the transport or the card's presentation.
     const hookSource = rawHook ? {
       im: typeof rawHook.im === 'string' ? rawHook.im : undefined,
       userText: typeof rawHook.userText === 'string' ? rawHook.userText : undefined,
@@ -44,15 +41,11 @@ export function deriveMyQuestions(items: readonly MobileMessageRenderItem[]): My
     const orca = parseOrcaCommunicationContent(rawContent ?? '');
     const isOwn = isOwnQuestion({ sourcePlugin: m.sourcePlugin, sharedAuthorName: sharedTaskAuthorName(meta),
       automationOrigin, hookSource }, orca);
-    // Normalization has already expanded session-origin envelopes in body; draftBody
-    // holds the original readable input (also when content was a structured user payload).
-    // The preview needs the delegated request, not the first provenance heading.
     const visibleText = rawOrigin?.kind === 'session' && !hookSource && !orca
       ? forwardedRequestPreviewText(m.draftBody ?? m.body)
       : resolveUserDisplayText({ content: m.body, hookSource,
         automationOrigin: rawOrigin && typeof rawOrigin.kind === 'string' ? { kind: rawOrigin.kind } : undefined }, orca);
     let preview = promptPreviewLine(visibleText, isOwn);
-    // Only attachment-only questions get a glyph; mixed attachments use a generic file.
     const attachmentKind = !preview && m.attachments?.length
       ? (m.attachments.every(a => a.kind === 'image') ? 'image' : 'file') : undefined;
     if (!preview) preview = (m.attachments ?? []).map(a => a.name).filter(Boolean).join(' · ');
@@ -69,7 +62,6 @@ export function deriveMyQuestions(items: readonly MobileMessageRenderItem[]): My
   return questions;
 }
 
-/** Bookmark uses the actual top row, not an estimated timestamp or latest turn. */
 export function currentMyQuestion(
   questions: readonly MyQuestion[],
   items: readonly MobileMessageRenderItem[],

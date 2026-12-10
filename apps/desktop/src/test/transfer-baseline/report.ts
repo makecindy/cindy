@@ -1,4 +1,3 @@
-/** Machine-readable result + human table for the transfer baseline. */
 import type { ContentBreakdown, DeclaredCapabilities, Direction, SocketTotals, TraceEntry, TrafficCounts, TrafficRow } from './wireMeter';
 import type { StageNetworkSummary } from './linkShaper';
 import type { CapabilitySwitches, HarnessSwitches } from './switches';
@@ -18,16 +17,8 @@ import {
 } from './scenarios';
 import { LARGE_SIDEBAR_SESSIONS, SIDEBAR_SESSIONS } from './fixture';
 
-/**
- * 2: adds `scenario`, `dataTotals`, `channels[].breakdown` and the v2 stages.
- * 3: v3 list stages, `body:` / `session:` breakdown keys.
- * 4: `declared` / `switches` / optional `trace` per profile, per-stage `signature`, v4 stages.
- * 5: top-level `harness` switches, `deflatedMessages` / `decodedUnknownMessages`, signature work patches.
- * 6: v5 weak-net stages (2026-12-07 flight channels), per-stage `network` shaper timing & retransmit reporting.
- */
 export const REPORT_SCHEMA_VERSION = 6;
 const DIRECTIONS: Direction[] = ['controller_to_host', 'host_to_controller'];
-/** Connection / reopen stages: reported in totals, not part of the measured scenario. */
 const REPEAT_STAGES = withListScale(Object.values(LIST_REPEAT_STAGES).flat());
 export const SETUP_STAGES = [
   'connect',
@@ -44,20 +35,16 @@ export interface ProfileResult {
   profile: string;
   rows: TrafficRow[];
   sockets: SocketTotals[];
-  /** Per-stage LinkShaper timing & queue metrics when a network profile shaped the run. */
   network?: StageNetworkSummary[];
-  /** What the controller put on the wire: per kind, the union over the runs of the last value each saw. */
   declared: DeclaredCapabilities;
   switches: CapabilitySwitches;
   trace: TraceEntry[];
 }
 
 export interface StageDirectionTotals extends TrafficCounts {
-  /** Raw TCP bytes on the controller socket, the cross-check for wireBytes. */
   tcpBytes: number;
 }
 
-/** A stage measured what it is named after; `unknown` when encoded pushes could not be decoded. */
 export interface SelfCheck {
   profile: string;
   name: string;
@@ -67,13 +54,7 @@ export interface SelfCheck {
 
 export interface BaselineReport {
   schemaVersion: number;
-  /** Checks for the stages this run measured. */
   selfChecks?: SelfCheck[];
-  /**
-   * v1: the four original stages. v2 adds EXTRA_STAGES, v3 adds the per-profile list-repeat
-   * stages (also at listRows.large with LIST_SCALE_SUFFIX), v4 adds reconnect/running-expand
-   * stages, v5 adds the inflight weak-network high-traffic channel stages; earlier stages never change.
-   */
   scenario: {
     version: number; stages: string[]; extraStages: string[];
     listRepeatStages: Record<string, string[]>; listScaleSuffix: string; listRows: { default: number; large: number };
@@ -82,33 +63,22 @@ export interface BaselineReport {
   };
   source: { commit: string | null; dirty: boolean | null };
   measuredAt: 'controller socket';
-  /** Harness-wide switches of this run (switches.ts HarnessSwitches). */
   harness: HarnessSwitches;
   units: Record<string, string>;
   profiles: Record<string, {
     stages: Record<string, {
       totals: Record<Direction, StageDirectionTotals>;
-      /** invoke / result / push / link traffic only: excludes transport ACKs and relay control frames, whose counts jitter by ±1 between runs. */
       dataTotals: Record<Direction, TrafficCounts>;
-      /** Present when a LinkShaper shaped this stage (e.g. `inflight-weak`). */
       network?: Omit<StageNetworkSummary, 'stage'>;
-      /**
-       * Read path of the stage: history page reads (`messages:view` results) and detail reads
-       * (`work-details`), each with how many were notModified. Two runs of one commit should
-       * agree; a different signature means the run took another timing path.
-       */
       signature: {
         historyReads: number; historyNotModified: number; detailReads: number; detailNotModified: number;
-        /** maker:history-work-patch / maker:history-view-changed pushes (host-side notice timing). */
         workPatches: number; historyNotices: number;
       };
       channels: Array<Omit<TrafficRow, 'stage' | 'side' | 'breakdown'> & { stub?: true; breakdown?: ContentBreakdown }>;
     }>;
     extensions: string[];
-    /** Capabilities actually declared on the wire, and the switches that produced them. */
     declared: DeclaredCapabilities;
     switches: CapabilitySwitches;
-    /** Only with TRANSFER_BASELINE_TRACE. */
     trace?: TraceEntry[];
   }>;
 }

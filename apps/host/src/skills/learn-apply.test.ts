@@ -1,7 +1,3 @@
-/*
- * Production Learn apply and shared Skill transaction, with filesystem and
- * registry under a disposable HOME. Tier: Host regression.
- */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -55,7 +51,6 @@ async function fixture(t: TestContext, setup = true, prepare?: (proposal: string
   let generation = 0;
   let onCheck = () => {};
   const owner = { dataOwnerId: OWNER, ownerGeneration: 1 };
-  // Applying a Skill does not query the account database. Its identity is pinned.
   const database: CurrentDbClientSnapshot = { userId: OWNER, clientEpoch: 1, client: {} as CurrentDbClientSnapshot['client'] };
   const scope = captureHostLearnStorage({
     profileDir: profile,
@@ -259,7 +254,6 @@ async function upgradedReview(t: TestContext) {
   fs.renameSync(path.dirname(f.proposal), stage);
   const proposal = path.join(stage, SKILL);
   const history = path.join(f.scope.root, 'runs.json');
-  // Previous releases hashed decoded text and used the raw digest for binary files.
   const binaryHash = createHash('sha256').update(binary).digest('hex');
   const legacy = createHash('sha256')
     .update(`example.bin\0${binary.length}\0binary:${binaryHash}\0SKILL.md\0${Buffer.byteLength(MATERIAL)}\0${MATERIAL}\0`)

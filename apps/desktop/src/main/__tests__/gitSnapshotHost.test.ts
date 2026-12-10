@@ -3,7 +3,6 @@ import path from 'node:path';
 import { enqueueGitRepoWrite } from '../git-snapshot/gitRepoWriteQueue';
 vi.mock('electron', () => ({ app: { getPath: () => path.resolve('snapshot-profile') } }));
 import { configureUserDataDir } from '../userDataPath';
-// The snapshot host reads the injected profile root (main/userDataPath.ts), as Desktop startup sets it.
 configureUserDataDir(path.resolve('snapshot-profile'));
 
 import { createGitSnapshotCoordinator as createHost, type GitSnapshotCoordinatorHostDeps } from '../maker-host/git-snapshot-host';
@@ -130,7 +129,6 @@ describe('createGitSnapshotCoordinator', () => {
     await coordinator.onTurnStart('s1');
     await coordinator.onTurnEnd('s1');
 
-    // turn-start 基线 + after-edit 各一次。
     expect(createShadowSavepoint).toHaveBeenCalledTimes(2);
     const [repoRoot, input] = createShadowSavepoint.mock.calls[1] as [
       string,
@@ -258,7 +256,6 @@ describe('createGitSnapshotCoordinator', () => {
           input: CreateShadowSavepointInput,
         ): Promise<ShadowSavepointResult> => {
           if (typeof input.label === 'function') {
-            // Queue a follow-up repo write while onTurnEnd holds the write lock.
             nextWrite = enqueueGitRepoWrite(repo, async () => {
               nextWriteRan = true;
             });

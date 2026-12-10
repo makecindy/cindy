@@ -1,13 +1,3 @@
-/**
- * refreshRemoteSessionsRetry.test.ts —— 控制端首拉对「被控端刚上线 DB 未就绪」的瞬态重试。
- *
- * 真机实测根因:被控端宣布在线早于自身 localDb 迁移完成 → 控制端首拉 `local-db:sessions:list`
- * 撞「DbClient not ready」→ 旧实现静默放弃 → 控制端永远看不到被控端会话。本测试锁:
- *   - isTransientRemoteError 正确分类瞬态 / 永久错误;
- *   - 瞬态错误退避重试,直到成功 → setDeviceSessions(被控端会话出现在控制端);
- *   - 永久错误(被控开关关 / channel 不允许)立即放弃,不空转;
- *   - 重试耗尽后放弃,不抛。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Session } from '@/lib/ccAgent.types';
@@ -39,7 +29,6 @@ const noSleep = async () => {};
 beforeEach(() => {
   invoke.mockReset();
   historyInvoke.mockReset().mockResolvedValue({ ok: true, sessions: [], hasMore: false });
-  // Existing cases exercise compatibility with hosts predating batch reconciliation.
   vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke: (...args: unknown[]) => {
     if (args[1] === 'local-db:history:query') return historyInvoke(...args);
     if (args[1] === 'local-db:sessions:get-many') return Promise.reject(new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] old host'));
@@ -192,8 +181,6 @@ describe('isTransientRemoteError', () => {
     expect(isTransientRemoteError('Error: DbClient not ready')).toBe(true);
     expect(isTransientRemoteError('[NOT_CONNECTED] not connected to relay')).toBe(true);
     expect(isTransientRemoteError('DEVICE_OFFLINE target device offline')).toBe(true);
-    // invoke 超时:renderer 实际看到的是 main IPC 层映射后的 [DEVICE_LINK_TIMEOUT],
-    // 而非原始 INVOKE_TIMEOUT —— 必须按映射后的码匹配才能触发瞬态重试。
     expect(isTransientRemoteError('[DEVICE_LINK_TIMEOUT] no result within 30000ms')).toBe(true);
   });
   it('永久标记 → false(即便含其它字样也不重试)', () => {
@@ -589,7 +576,7 @@ describe('refreshRemoteDeviceSessions retry', () => {
     await expect(refreshRemoteDeviceSessions(d, 'Mac B', { sleep: noSleep })).resolves.toBe(
       'revoked',
     );
-    expect(invoke).toHaveBeenCalledTimes(1); // 终态,不重试
+    expect(invoke).toHaveBeenCalledTimes(1);
     expect(remoteProjectsStore.getMergedRemoteSessions()).toHaveLength(0);
   });
 
@@ -1124,10 +1111,6 @@ describe('refreshRemoteDeviceSessions retry', () => {
 });
 
 describe('queued refresh cancellation', () => {
-  // Renderer-local coverage: one controller, two target devices. This is not
-  // the shared-host topology. Transport isolation with two controllers sharing
-  // one host (including a silent/non-ACKing controller) is covered separately
-  // in packages/device-link/src/__tests__/client.test.ts.
   it.each(['disconnect', 'disconnect-all', 'remove', 'clear'] as const)(
     'does not revive a queued refresh after %s; another target in the same controller still works',
     async (action) => {
@@ -1161,8 +1144,6 @@ describe('queued refresh cancellation', () => {
     const reconnected = refreshRemoteDeviceSessions(device, 'Remote', { sleep: noSleep });
     expect(invoke).toHaveBeenCalledTimes(1);
     pending.resolve([session('stale')]);
-    // The cancelled lifecycle must not report success from the new caller's read.
-    // Reconnect waits for the stale physical request, then owns a fresh refresh.
     await expect(Promise.all([first, queued, reconnected])).resolves.toEqual(['superseded', 'superseded', 'ok']);
     expect(invoke).toHaveBeenCalledTimes(2);
     expect(remoteProjectsStore.getDeviceSessions(device).map((s) => s.id)).toEqual(['fresh']);
@@ -1201,9 +1182,6 @@ describe('remote schedule mirror', () => {
     expect(remoteProjectsStore.getSessionScheduleInfo('schedule-session')).toBeUndefined();
   });
 
-  // Regression (Remote schedule refresh: superseded): tag-catalog pushes bump session epochs,
-  // and concurrent sessions:list reads used to share single-flight state with schedule refreshes.
-  // Production entrypoint + real store; unit tier with explicit deferred gates.
   it('keeps schedule refresh alive across applyTagCatalog and concurrent sessions:list without swallowing index errors', async () => {
     const device = did();
     remoteProjectsStore.setDeviceSessions(device, 'Remote', [session('schedule-session')]);
@@ -1219,7 +1197,6 @@ describe('remote schedule mirror', () => {
     const sessionsRefresh = refreshRemoteDeviceSessions(device, 'Remote', { scope: 'sessions', sleep: noSleep });
     const scheduleRefresh = refreshRemoteDeviceSessions(device, undefined, { scope: 'schedule', sleep: noSleep });
 
-    // Tag catalog push invalidates the in-flight sessions snapshot, NOT the schedule refresh.
     remoteProjectsStore.applyTagCatalog(device, []);
     schedulePending.resolve(snapshot(10));
     sessionsPending.resolve([session('schedule-session')]);
@@ -1228,7 +1205,6 @@ describe('remote schedule mirror', () => {
     expect(await sessionsRefresh).toBe('superseded');
     expect(remoteProjectsStore.getSessionScheduleInfo('schedule-session')?.hasUnreadFailedRun).toBe(false);
 
-    // Concurrent sessions refresh must not widen scope:schedule into scope:both and swallow index errors.
     const sessionsPending2 = deferred<Session[]>();
     invoke.mockImplementation((_peer: string, channel: string) => {
       if (channel === 'local-db:sessions:list') return sessionsPending2.promise;
@@ -1313,7 +1289,6 @@ describe('remote schedule mirror', () => {
 
     const first = refreshRemoteDeviceSessions(device, 'Remote', { sleep: noSleep });
     firstPending.resolve([session('first-read')]);
-    // Immediately queue a follow-up in the settlement continuation before any extra .finally turn.
     const second = first.then(() => refreshRemoteDeviceSessions(device, 'Remote', { sleep: noSleep }));
 
     expect(await first).toBe('ok');
@@ -1481,7 +1456,6 @@ it('falls back to bounded GETs for oversized batches', async () => {
   expect(remoteProjectsStore.getDeviceSessions(d).find((s) => s.id === 'outside')?.title).toBe('updated');
 });
 
-// Released hosts list no bot lanes, but provide owner-scoped history links; unit, real refresh/store path.
 it('lists projectless group tasks from legacy history with ownership, excluding private conversations', async () => {
   const device = did();
   historyInvoke.mockResolvedValueOnce({ ok: true, sessions: [
@@ -1517,8 +1491,6 @@ it('does not resurrect teammate task discovery after its device snapshot is inva
   expect(remoteProjectsStore.getDeviceSessions(device)).toEqual([]);
 });
 
-// Unit / review4390134794: a blocked optional history read must not hide the
-// already successful ordinary snapshot; existing tests only observe completion.
 it('publishes ordinary tasks before legacy teammate discovery finishes', async () => {
   const device = did();
   const pending = deferred<{ ok: boolean; sessions: Session[]; hasMore: boolean }>();

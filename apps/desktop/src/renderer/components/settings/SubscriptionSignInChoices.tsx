@@ -10,13 +10,8 @@ import type {
 } from '../../../shared/subscriptionAccounts';
 import { useLoadedSubscriptionPlacementTargets, type PlacementTarget } from './SubscriptionPlacement';
 
-/**
- * Where a newly signed-in account goes: `null` is a separate provider (the default), otherwise the
- * id of a connected provider of the same kind (subscription-account-pools.md 合并与拿出由用户决定).
- */
 export type SubscriptionSignInTarget = { target: 'default' } | { target: 'new'; into: string | null };
 
-/** Read-only detection; only an explicit choice may connect a CLI account. */
 export function SubscriptionSignInChoices({
   providerId,
   busy,
@@ -35,7 +30,6 @@ export function SubscriptionSignInChoices({
   const targets = useLoadedSubscriptionPlacementTargets(providerId, '');
   const [placing, setPlacing] = useState(false);
   const signInAnother = () => setPlacing(true);
-  // Without a connected provider of this kind there is nothing to choose: it becomes its own provider.
   useEffect(() => {
     if (!placing || !targets || targets.length) return;
     setPlacing(false);
@@ -50,7 +44,6 @@ export function SubscriptionSignInChoices({
       .then((result) => {
         if (!current) return;
         setView(result);
-        // Once the CLI login is in Cindy its state no longer matters here.
         setFailed(
           result.defaultAdded !== true &&
             !result.accounts.some(
@@ -65,8 +58,6 @@ export function SubscriptionSignInChoices({
       current = false;
     };
   }, [providerId, attempt]);
-  // Only the CLI's own login can be connected without signing in, and only while it is not in
-  // Cindy yet; accounts already added are not listed or counted here (2026-11-14 user decision).
   const added = view?.defaultAdded === true;
   const account = added ? undefined : view?.accounts.find((item) => item.id === 'default');
   const detected = account?.status === 'ready' || account?.status === 'limited';
@@ -149,7 +140,6 @@ export function SubscriptionSignInChoices({
                       {t('subscriptionAccounts.signIn.useAccount', { cli })}
                     </span>
                     {account.identity && (
-                      // Native title only reveals the truncated identity (DESIGN.md §14.6 exception).
                       <span
                         className="min-w-0 truncate font-normal text-[var(--text-secondary)]"
                         title={account.identity}
@@ -190,7 +180,6 @@ export function SubscriptionSignInChoices({
   );
 }
 
-/** Chosen before the browser sign-in starts; cancelling sign-in changes no provider. */
 export function SignInPlacementChoice({
   targets,
   onBack,

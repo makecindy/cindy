@@ -36,14 +36,10 @@ vi.mock('../features/cc-agent/hooks/useRemoteHostProjectOrders', () => ({
   useRemoteHostProjectOrders: () => ({ orders: new Map() }),
 }));
 vi.mock('../features/cc-agent/sidebar/MainListScopeHeader', () => ({ MainListScopeHeader: ({ fold }: { fold: { label: string; onClick: () => void } | null }) => fold ? <button onClick={fold.onClick}>{fold.label}</button> : null }));
-// main 633e27c76 起设备段头包了远程桌面快捷入口(挂 device-link presence 订阅,需要
-// preload 桥);本文件只验证段头灯语与折叠豁免,段头壳层直接透传子节点。
 vi.mock('../features/cc-agent/sidebar/DeviceSectionHeader', () => ({
   DeviceSectionHeader: ({ children }: { children: ReactNode }) => <>{children}</>,
 }));
 vi.mock('../features/cc-agent/sidebar/sections/UnclassifiedSection', () => ({ UnclassifiedSection: () => null }));
-// Keep ProjectsSection, its private SessionGroupNode, SessionEntryList, collapse model,
-// lamp aggregation and remote store real. Only unrelated services/leaf rows are stubbed.
 const leafRowRenders = vi.hoisted(() => new Map<string, number>());
 vi.mock('../features/cc-agent/sidebar/SessionItem', () => ({
   SessionItem: ({ session, onClick }: { session: Session; onClick: (id: string) => void }) => {
@@ -89,7 +85,6 @@ function props(groupDevice: boolean): ProjectsSectionProps {
   };
 }
 
-/** Three remote tasks in the shared dialogue group (limit 1, so two rows fold). */
 function groupProps(groupDevice: boolean): ProjectsSectionProps {
   return { ...props(groupDevice), dialogues: remoteSessions() };
 }
@@ -97,8 +92,6 @@ function groupProps(groupDevice: boolean): ProjectsSectionProps {
 beforeEach(() => {
   localStorage.clear();
   localStorage.setItem('sidebar.collapse.projectSessionLimit', '1');
-  // ProjectsSection 渲染时读 window.electronAPI.platform 做项目键比较(main 897de9031);
-  // jsdom 没有 preload 桥,这里只补 platform 字段,与 windowCloseBehavior 用例同法。
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
     value: { platform: 'darwin' } as unknown as Window['electronAPI'],
@@ -108,9 +101,6 @@ afterEach(() => { remoteProjectsStore.__resetPinnedOriginsForTest(); cleanup(); 
 
 const phases = ['running', 'needs-interaction', 'error', 'completed'] as const;
 
-// #7469, unit: actual ProjectsSection -> ProjectNode memo -> SessionEntryList.
-// Existing lamp tests did not update a different project; two one-row projects
-// expose needless subtree rendering while retaining live remote lamp updates.
 it('skips an untouched project subtree on a title patch and still updates its remote lamp', () => {
   const p = props(false);
   const rows = remoteSessions().slice(0, 2).map((s, i) => ({
@@ -136,11 +126,6 @@ it('skips an untouched project subtree on a title patch and still updates its re
   expectLamp(header(), null);
 });
 
-// Command palette Enter / project links scroll the sidebar to a project; the header then
-// borrows its hover tint for 1.2s, matching the chat message jump locator. Gap: no test
-// covered what the user sees after locating. Minimal input: two one-row projects, locate
-// the second, locate it again mid-flash. Unit, fake timers: real ProjectsSection ->
-// ProjectHeader and the real locate store; only the target header re-renders lit.
 it('lights only the located project header, restarts on a repeat locate and clears after 1.2s', () => {
   vi.useFakeTimers();
   const p = props(false);
@@ -167,17 +152,7 @@ function activity(phase: typeof phases[number]) {
   applyRemoteSessionActivity('remote', { sessionId: 'lit', phase, attention: true, compactDetail: '' });
 }
 
-// Issue #6575: render real ProjectsSection headers and observe the contextmenu
-// boundary that opens the ancestor's organize menu. Existing lamp/drag tests do
-// not right-click headers. Minimal regression input: one grouped dialogue and a
-// bubbling, cancelable contextmenu event. Reuse this unit fixture to cover both
-// device layouts, the shared Make header and the real ProjectNode menu.
-// Standalone: 6.47s including pnpm (Vitest 5.01s, 2.68s collection); reuses
-// the existing component fixture without another jsdom file or module resets.
 describe('Sidebar group context menus', () => {
-  // Issue #6575 P1 / DESIGN §14.2: the actual header is distinct from Radix's
-  // positioning anchor. Existing key tests dispatched to an unfocused header,
-  // hiding the lost focus. Unit: real menu opened by either keyboard shortcut.
   it.each(['ContextMenu', 'F10'])('returns focus to the dialogue header after %s then Escape', async (key) => {
     const p = props(false);
     p.dialogues = [{ id: 'dialogue', title: 'Dialogue task', status: 'active', workspaceKind: 'dialogue' } as Session];
@@ -187,7 +162,6 @@ describe('Sidebar group context menus', () => {
     fireEvent.keyDown(header, { key, shiftKey: key === 'F10' });
     const menu = await screen.findByRole('menu');
     fireEvent.keyDown(menu, { key: 'Escape' });
-    // Radix schedules close-auto-focus after its focus scope unmounts.
     await act(async () => { await new Promise<void>((resolve) => setTimeout(resolve, 0)); });
     expect(screen.queryByRole('menu')).toBeNull();
     expect(document.activeElement).toBe(header);
@@ -219,8 +193,6 @@ describe('Sidebar group context menus', () => {
     expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'ccAgent.search.placeholder' }));
   });
 
-  // #6641 / DESIGN §14.2: no-op/notification-only actions have no next focus
-  // owner; a real confirmation or search input must keep its own focus.
   it('returns focus after an archive action opens no follow-up dialog', async () => {
     const p = props(false);
     p.dialogues = [{ id: 'running', title: 'Running', status: 'active', workspaceKind: 'dialogue' } as Session];
@@ -270,10 +242,6 @@ describe('Sidebar group context menus', () => {
     expect(document.activeElement).toBe(outside);
   });
 
-  // The dedicated menu must act on the full group, including folded rows, and
-  // never expose project actions or silently archive a local subset of a mixed group.
-  // #6641: pinned rows are absent from the visible list but remain searchable,
-  // participate in remote guards and stay within their owning device section.
   it.each(['active', 'archived'] as const)('offers scoped search and bulk %s actions for local dialogues', async (status) => {
     const p = props(false);
     p.filter.status = status;
@@ -404,11 +372,6 @@ describe('Sidebar group context menus', () => {
   });
 });
 
-// PR #6196 / manualProjectSortDrag: the historical handle/filter overlap made
-// every project header reject drag start. Existing lamp tests use activity order,
-// so they never mount SortableList. Reuse this real ProjectsSection/ProjectNode
-// unit harness with two projects in custom order; selectors come from the actual
-// SortableJS instance, and its real onEnd must persist the reordered projects.
 describe('Manual project sorting', () => {
   it('leaves the real project header draggable and persists a completed reorder', () => {
     const p = props(false);
@@ -431,8 +394,6 @@ describe('Manual project sorting', () => {
     expect(header.matches(sortable.option('handle') as string)).toBe(true);
     expect(header.closest(sortable.option('filter') as string)).toBeNull();
 
-    // Sortable owns pointer geometry; replay its drop boundary against the real
-    // list and DOM move rather than copying its reorder or persistence logic.
     list.append(moved);
     act(() => {
       sortable.option('onEnd')!.call(sortable, Object.assign(new Event('end'), {
@@ -486,8 +447,6 @@ describe.each([false, true])('Dialogue groups with device grouping %s', (groupDe
   });
 });
 
-// Use the real starting store/hook as the parent display-running source. No fake
-// absorption or direct prop replacement: ProjectsSection must settle it itself.
 function StartingSidebar(p: ProjectsSectionProps) {
   const starting = useStartingSessionIds(p.runningSessionIds);
   return <ProjectsSection {...p} runningSessionIds={new Set([...p.runningSessionIds, ...starting])} />;
@@ -501,8 +460,6 @@ function expectLamp(header: Element, phase: typeof phases[number] | null) {
   expect(Boolean(header.querySelector(runningIndicator))).toBe(phase === 'running');
   for (const tone of ['awaiting', 'error', 'done']) {
     const expected = phase === 'needs-interaction' ? 'awaiting' : phase === 'completed' ? 'done' : phase;
-    // All collapsed sidebar headers (project, session group, device) share SidebarRightStatusIndicator
-    // so every status dot keeps the same size and right-slot contract.
     expect(Boolean(header.querySelector(`[data-sidebar-right-status="${tone}"]`))).toBe(tone === expected);
   }
 }
@@ -526,7 +483,6 @@ describe.each([false, true])('Dialogue group starting lifecycle, device grouping
       fireEvent.click(groupHeader());
       expectLamp(groupHeader(), null);
       expect(screen.getByTestId('row-lit')).toBeTruthy();
-      // No timer advancement: the terminal UI must be correct immediately.
     });
   }
 
@@ -544,8 +500,6 @@ describe.each([false, true])('Dialogue group starting lifecycle, device grouping
     expectLamp(groupHeader(), 'completed');
   });
 
-  // Bug 2026-11-18: a remote turn that ended without a running push (fast or read on
-  // completion) stayed "starting" for the 2-minute TTL, so the inbox kept it in working.
   it('settles when the remote turn-end time advances, without a running push or TTL', () => {
     vi.useFakeTimers();
     const p = groupProps(groupDevice);
@@ -614,13 +568,6 @@ describe('Dialogue groups across devices', () => {
     expect(screen.getByTestId('row-lit')).toBeTruthy();
   });
 
-  // Locating a project (command palette, cindy://project) or opening its task must reveal it even
-  // when the user folded its device section: the sidebar's next-frame scroll queries the project
-  // node, which a folded section has unmounted. Gap: existing tests only toggle sections by click.
-  // Minimal failing input: a folded remote device section plus one focus request. Unit tier, fake
-  // clock to finish the fold. Also pins: no height animation for this expand (the scroll would
-  // measure a ~0-height section), the choice persists, and the request does not reopen the section
-  // after the user folds it again.
   it('reveals a folded device section for a locate request and its task', () => {
     vi.useFakeTimers();
     const p = props(true);
@@ -732,7 +679,6 @@ describe('Dialogue groups across devices', () => {
   });
 });
 
-// Unit: the two modes are exclusive; archived inbox tasks stay reachable under active tree filters.
 it('switches between project navigation and inbox while retaining access to processed tasks', () => {
   const p = props(false);
   const task = { ...remoteSessions()[0], _count: { messages: 1 }, workingDir: '/inbox-layout', workspaceKind: 'project' as const };

@@ -3,13 +3,7 @@ import Animated, { Easing, cancelAnimation, useAnimatedProps, useSharedValue, wi
 import { Path } from 'react-native-svg';
 import { getCachedReduceMotionEnabled } from '@/hooks/useReduceMotion';
 
-// The Mac menu bar panel's opening, for the drawer usage card (docs/design-rules/macos-menu-bar-quota.md
-// 「Menu bar quota fill motion」): the liquid rises, sloshes once it stops, and plain numbers count up. Ported from
-// TubeView, LiquidSurface and CountUpText in apps/desktop/native/menubar/macos-menubar-helper.swift
-// (the Windows card's port is renderer/quota-tray-tube.tsx). Times are seconds and stay in step
-// with the Swift ones; its lengths are for a 34pt well and scale with the width of ours.
 const MAC_WELL = 34;
-/** Each tube starts this long after the one before it. */
 export const TUBE_STAGGER = 0.06;
 const RISE_SECONDS = 0.9;
 const ARRIVAL = 0.5;
@@ -23,7 +17,6 @@ const COUNT_FRAME_MS = 1000 / 30;
 const TAU = 2 * Math.PI;
 
 const between = (min: number, max: number) => min + Math.random() * (max - min);
-/** One opening's slosh, drawn anew each time so no two openings move alike. */
 export const randomSlosh = () => ({
   direction: Math.random() < 0.5 ? 1 : -1, strength: between(0.8, 1.15), period: between(0.82, 1.12),
   decay: between(1, 1.5), secondRatio: between(0.18, 0.4), secondPeriodRatio: between(0.4, 0.55),
@@ -31,7 +24,6 @@ export const randomSlosh = () => ({
 });
 type Slosh = ReturnType<typeof randomSlosh>;
 
-/** The panel's open/fill curve, control points (0.22, 1) and (0.36, 1), solved for `x`. */
 function fillCurve(x: number): number {
   'worklet';
   const bezier = (t: number, p1: number, p2: number) => 3 * (1 - t) ** 2 * t * p1 + 3 * (1 - t) * t ** 2 * p2 + t ** 3;
@@ -46,12 +38,6 @@ function fillCurve(x: number): number {
 
 type Well = { x: number; bottom: number; width: number; level: number; fraction: number; phase: number };
 
-/**
- * The liquid `t` seconds into its own opening, as a path in the tube's coordinates. Its top edge
- * shivers and rocks while rising, then leans (left up, right down) and bows (edges up, middle
- * down) as the slosh decays; both average to zero, so the level reads the same. Afterwards it is
- * flat, with the same soft corners as the still liquid.
- */
 export function openingLiquid(t: number, well: Well, slosh: Slosh): string {
   'worklet';
   const height = well.level * fillCurve(Math.max(0, Math.min(1, t / RISE_SECONDS)));
@@ -61,12 +47,9 @@ export function openingLiquid(t: number, well: Well, slosh: Slosh): string {
   let tilt = 0;
   let second = 0;
   if (t < arrival) {
-    // Rising: a small quick rock that swells mid-climb and is level again on arrival.
     tilt = RISE_ROCK * (0.5 + 0.5 * well.fraction) * Math.sin(Math.PI * t / arrival) * Math.sin(TAU * t / RISE_ROCK_PERIOD) * slosh.direction;
     ripple = RISE_SHIVER;
   } else if (t < arrival + SLOSH_SECONDS) {
-    // Stopped: inertia tips the surface side to side like a damped pendulum, with a faster,
-    // smaller bow on top. A nearly full tube swings widely, a low one barely does.
     const s = t - arrival;
     const momentum = Math.max(0.04, well.fraction ** 1.5);
     tilt = slosh.direction * slosh.strength * SLOSH_TILT * momentum * Math.exp(-s / slosh.decay) * Math.sin(TAU * s / slosh.period);
@@ -86,7 +69,6 @@ export function openingLiquid(t: number, well: Well, slosh: Slosh): string {
   };
   const n = (value: number) => value.toFixed(2);
   const corner = Math.min(4, height / 2, well.width / 4);
-  // Drawn past the bottom: the well clips it.
   const floor = n(well.bottom + 4);
   const left = well.x;
   const right = well.x + well.width;
@@ -98,24 +80,18 @@ export function openingLiquid(t: number, well: Well, slosh: Slosh): string {
   return `${d}L${n(right - corner)} ${n(y(well.width - corner))}Q${n(right)} ${n(y(well.width))} ${n(right)} ${n(y(well.width) + corner)}L${n(right)} ${floor}Z`;
 }
 
-/**
- * Whether this mount plays the opening. A mount is one opening, so it is decided once, and only
- * a Reduce Motion setting known to be off plays it: otherwise the final picture shows, still.
- */
 export function useOpeningMotion(): boolean {
   return useState(() => getCachedReduceMotionEnabled() === false)[0];
 }
 
 const AnimatedPath = Animated.createAnimatedComponent(Path);
 
-/** A tube's liquid rising from empty to `level` and sloshing to rest, drawn on the UI thread. */
 export function OpeningLiquid({ x, bottom, width, level, fraction, index, fill, fillOpacity }: {
   x: number; bottom: number; width: number; level: number; fraction: number; index: number; fill: string; fillOpacity: number;
 }) {
   const [slosh] = useState(randomSlosh);
   const clock = useSharedValue(0);
   useEffect(() => {
-    // Past the end of the slosh the surface is flat, so the clock simply stops there.
     const seconds = index * TUBE_STAGGER + ARRIVAL + 0.1 + SLOSH_SECONDS;
     clock.value = withTiming(seconds, { duration: seconds * 1000, easing: Easing.linear });
     return () => cancelAnimation(clock);
@@ -126,16 +102,9 @@ export function OpeningLiquid({ x, bottom, width, level, fraction, index, fill, 
   return <AnimatedPath animatedProps={animatedProps} fill={fill} fillOpacity={fillOpacity} />;
 }
 
-/** Text before the first digit, the digits with their separators, and text after the last digit. */
 const NUMBER_TEXT = /^(\D*)(\d(?:[\s\S]*\d)?)(\D*)$/;
 
-/**
- * Reads a displayed number with one locale's separators and returns how to write any value the
- * same way, or null when that reading does not write the text back exactly (a German "31,17"
- * read as en-US would otherwise count through amounts orders of magnitude off).
- */
 function readNumber(core: string, locale: string): ((value: number) => string) & { value: number } | null {
-  // Read the separators off a sample: Hermes has no `formatToParts` on iOS.
   const sample = /^12(\D?)345(\D)6$/.exec(new Intl.NumberFormat(locale).format(12345.6));
   if (!sample) return null;
   const [, group = '', decimal = '.'] = sample;
@@ -150,11 +119,6 @@ function readNumber(core: string, locale: string): ((value: number) => string) &
   return format(value) === core ? Object.assign((n: number) => format(n), { value }) : null;
 }
 
-/**
- * How to count a displayed amount ("68", "62,500", "257K", "1.2M") up from zero, or null to show
- * it as-is. The text's own locale is tried first; abbreviated amounts may be written in en-US.
- * A shorter count is led by figure spaces, so the text keeps its width and nothing beside it moves.
- */
 export function countUpFrames(text: string, locale: string): ((progress: number) => string) | null {
   const match = NUMBER_TEXT.exec(text);
   if (!match) return null;
@@ -163,7 +127,6 @@ export function countUpFrames(text: string, locale: string): ((progress: number)
   try {
     read = readNumber(core, locale) ?? readNumber(core, 'en-US');
   } catch {
-    // A runtime without this locale's number format shows the amount as it is.
   }
   if (!read) return null;
   const count = read;
@@ -173,10 +136,6 @@ export function countUpFrames(text: string, locale: string): ((progress: number)
   };
 }
 
-/**
- * A plain number counting up from zero alongside the rising liquid, once per mount; a value
- * that changes later shows at once. Renders text only, for use inside a `Text`.
- */
 export function CountUp({ text, locale, delay = 0, play }: { text: string; locale: string; delay?: number; play: boolean }) {
   const [progress, setProgress] = useState(play ? 0 : 1);
   useEffect(() => {

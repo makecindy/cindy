@@ -50,7 +50,6 @@ vi.mock('electron', () => ({
       data: Buffer,
       options: { width: number; height: number; scaleFactor: number },
     ) => ({
-      // Electron ImageSkiaRep.GetWidth/GetHeight 返回 DIP，而 toBitmap 返回物理像素。
       getSize: () => ({
         width: options.width / options.scaleFactor,
         height: options.height / options.scaleFactor,
@@ -153,9 +152,6 @@ const image = {
   toBitmap: () => Buffer.alloc(16),
 } as NativeImage;
 
-// 测试价值：OverlayPool/Session/openPin 的真实入口保护首帧、故障退出和 IPC 来源。
-// 旧代码没有窗口生命周期测试；最小输入为 unresponsive、未 PAINTED、2x 位图和 workArea 事件。
-// tier: unit；Electron 由内存窗口替代，全部时序用假时钟。
 describe('screenshot window lifecycle', () => {
   let pool: OverlayPool;
   let windows: ReturnType<typeof fakeWindow>[];
@@ -184,9 +180,6 @@ describe('screenshot window lifecycle', () => {
     vi.unstubAllGlobals();
   });
 
-  // Region detection: native hit-testing can replace the transparent front
-  // rectangle. Existing lifecycle tests never queried elements. Minimal input:
-  // two overlapping windows on an offset display; unit, no OS UI or real waits.
   it('returns the corrected window in display coordinates and drops a query after the session closes', async () => {
     vi.stubGlobal('process', Object.create(process, { platform: { value: 'darwin' } }));
     const monitor = { ...display, bounds: { x: -100, y: 100, width: 100, height: 100 } } as Display;
@@ -201,8 +194,6 @@ describe('screenshot window lifecycle', () => {
     const elements = vi.fn(async () => ({ rects: [[-80, 120, -50, 150]], preferredRect: [-80, 120, -50, 150] }));
     const session = new RegionScreenshotSession({ pool, captures: [{ display: monitor, image }], helper: { windowAt: hit, elements } as unknown as SnapshotHelper, windows: captured, lastRegions: new Map(), onClosed: vi.fn(), onResult: vi.fn() });
     await session.open();
-    // Snapshot defaults must reach the first paint on an offset display, before
-    // any ELEMENTS_AT reply; previous coverage only inspected query conversion.
     const begin = vi.mocked(owner.send).mock.calls.find(([name]) => name === 'region-screenshot:begin')![1];
     expect(begin.windows[0].snapRects).toEqual([{ x: 0, y: 20, width: 100, height: 80 }]);
     await expect(session.elementsAt(owner, owner.mainFrame, session.token, 0, 25, 25)).resolves.toEqual({
@@ -222,8 +213,6 @@ describe('screenshot window lifecycle', () => {
     expect(elements).toHaveBeenCalledTimes(1);
   });
 
-  // 用户反馈：打开截图时整屏缩放。实机验证 Aura 动画；unit 保护临时开关
-  // 不泄漏到其它窗口、不清除用户启动参数，且异常也恢复。tier: unit。
   it.each([
     ['win32', false, false],
     ['win32', false, true],
@@ -233,7 +222,6 @@ describe('screenshot window lifecycle', () => {
     vi.stubGlobal('process', Object.create(process, { platform: { value: platform } }));
     const flag = 'wm-window-animations-disabled';
     if (existing) mocks.switches.add(flag);
-    // 隐藏也必须禁用动画，否则第二次显示仍保留 Aura 的透明层。
     for (const changeVisibility of [showScreenshotOverlay, hideScreenshotOverlay]) {
       let disabledDuringChange: boolean | undefined;
       const change = () => {
@@ -248,9 +236,6 @@ describe('screenshot window lifecycle', () => {
     }
   });
 
-  // User report (macOS): the mode bar sat under the notch and live controls over the Dock.
-  // The page only learns its chrome area from BEGIN; recording controls are placed in main.
-  // Minimal input: a work area without menu bar / Dock plus a 32pt notch. tier: unit.
   it('gives macOS overlays a notch- and Dock-free chrome area for the toolbar and live controls', async () => {
     vi.stubGlobal('process', Object.create(process, { platform: { value: 'darwin' } }));
     const notched = { ...display, bounds: { x: 0, y: 0, width: 1470, height: 956 }, workArea: { x: 0, y: 24, width: 1470, height: 862 }, scaleFactor: 1 } as Display;
@@ -274,9 +259,6 @@ describe('screenshot window lifecycle', () => {
     session.close();
   });
 
-  // Phase 5/6: same trusted sender/token contract now guards continuing capture and clip export.
-  // Existing static-image tests cannot observe a late frame after cancellation or native-dialog retry.
-  // Minimal input: one live request, close before the capture promise resolves. tier: unit.
   it('rejects foreign live requests, drops late pixels after cancellation, and never starts key sampling by default', async () => {
     const largeDisplay = { ...display, bounds: { x: 0, y: 0, width: 1280, height: 900 }, scaleFactor: 1 };
     mocks.screen.getAllDisplays.mockReturnValue([largeDisplay]);
@@ -305,8 +287,6 @@ describe('screenshot window lifecycle', () => {
     expect(mocks.liveCapture).toHaveBeenCalledTimes(1);
   });
 
-  // User regression: Edit restored a full-screen black overlay. A valid image must
-  // transfer to the independent editor and retire the capture; rejected images retain it. tier: unit.
   it('hands the long image to a separate editor and retires the capture overlays', async () => {
     const largeDisplay = { ...display, bounds: { x: 0, y: 0, width: 1280, height: 900 }, scaleFactor: 1 };
     mocks.screen.getAllDisplays.mockReturnValue([largeDisplay]);
@@ -333,8 +313,6 @@ describe('screenshot window lifecycle', () => {
     expect(session.restoreEditor(owner, owner.mainFrame, session.token, long)).toBe(false);
     expect(session.isClosed).toBe(false);
     expect(session.restoreEditor(owner, owner.mainFrame, session.token, long)).toBe(true);
-    // Assert byte ownership directly; serializing millions of typed-array entries
-    // in a call matcher made this lifecycle test time out on the Linux CI runner.
     const handedOff = openEditor.mock.calls.at(-1)!;
     expect({ width: handedOff[0].width, height: handedOff[0].height }).toEqual({ width: long.width, height: long.height });
     expect(handedOff[0].data).toBe(long.data);
@@ -347,10 +325,6 @@ describe('screenshot window lifecycle', () => {
     expect(result).not.toHaveBeenCalled();
   });
 
-  // Auto scrolling operates on the source app: stale tokens must never trigger it,
-  // and stopping while a frame is pending must prevent the next wheel event. tier: unit.
-  // A transparent desktop overlay can precede the browser in CGWindow order.
-  // Unit: resolve the real input window, and cancel a pending resolution on Stop.
   it.each(['darwin', 'win32'])('confines automatic scrolling to the owner on %s and stops pending input', async (platform) => {
     vi.stubGlobal('process', Object.create(process, { platform: { value: platform } }));
     const largeDisplay = { ...display, bounds: { x: 0, y: 0, width: 1280, height: 900 }, scaleFactor: 1 };
@@ -401,9 +375,6 @@ describe('screenshot window lifecycle', () => {
     expect(windows[0].setIgnoreMouseEvents).toHaveBeenLastCalledWith(false);
   });
 
-  // 依据：无 snapshot helper 时自动滚动和按键采集不可用，但旧逻辑仍把 auto 按钮放进命中区并暴露可用入口。
-  // 覆盖缺口：已有自动滚动测试只测有 helper 场景。最小失败输入：isAvailable() 返回 false 时启动 scroll/video。
-  // tier: unit。
   it('gates live capture capabilities and auto-scroll hit area by snapshot helper availability', async () => {
     const largeDisplay = { ...display, bounds: { x: 0, y: 0, width: 1280, height: 900 }, scaleFactor: 1 };
     mocks.screen.getAllDisplays.mockReturnValue([largeDisplay]);
@@ -438,7 +409,6 @@ describe('screenshot window lifecycle', () => {
       const begin = scrollSession.startLive(owner, owner.mainFrame, scrollSession.token, 'scroll', { x: 100, y: 100, width: 400, height: 300 });
       expect(begin?.capabilities).toEqual({ autoScroll: false, keys: false });
       expect(scrollSession.autoScroll(owner, owner.mainFrame, scrollSession.token, true)).toBe(false);
-      // Moving over the hidden auto button area must remain click-through; actions stays interactive.
       const autoRect = begin!.scrollLayout!.auto;
       const actionsRect = begin!.scrollLayout!.actions;
       cursorSpy.mockReturnValue({ x: autoRect.x + 1, y: autoRect.y + 1 });
@@ -492,9 +462,6 @@ describe('screenshot window lifecycle', () => {
     }
   });
 
-  // 用户反馈开始录制时整屏抖动。Electron macOS 的 blur 会 orderOut 再 orderBack，
-  // 现有首帧测试未覆盖开始采集时的层级切换。最小输入：已显示的面板开始采集。
-  // tier: unit；内存窗口模拟原生 blur 的显隐，不能让采集开始重排正在显示的面板。
   it.each(['video', 'gif', 'scroll'] as const)('keeps the macOS capture panel continuously visible when starting %s', async (mode) => {
     vi.stubGlobal('process', Object.create(process, { platform: { value: 'darwin' } }));
     const largeDisplay = { ...display, bounds: { x: 0, y: 0, width: 1280, height: 900 }, scaleFactor: 1 };
@@ -534,8 +501,6 @@ describe('screenshot window lifecycle', () => {
     session.painted(owner, owner.mainFrame, session.token);
     session.startLive(owner, owner.mainFrame, session.token, 'video', { x: 0, y: 0, width: 400, height: 300 });
     const clip = new Uint8Array(20); clip.set([0x1a, 0x45, 0xdf, 0xa3]);
-    // User-requested compact controls: dragging cannot cover source pixels;
-    // foreign requests and a failed preview handoff must retain this capture. tier: unit.
     expect(session.updateRecordingControls(owner, {} as Electron.WebFrameMain, session.token, false, undefined, false)).toBeNull();
     expect(session.updateRecordingControls(owner, owner.mainFrame, session.token, false, { x: NaN, y: 0 }, false)).toBeNull();
     const moved = session.updateRecordingControls(owner, owner.mainFrame, session.token, false, { x: 0, y: 0 }, true)!;
@@ -559,9 +524,6 @@ describe('screenshot window lifecycle', () => {
     expect(session.hasEditor).toBe(true);
   });
 
-  // 用户反馈：录屏预览留在后台，下一段被旧预览占用。现有测试只检查可见性，
-  // 没有覆盖从不激活应用的采集面板交出焦点。最小输入：后台打开并收到 PAINTED。
-  // tier: unit；真实 RecordingPreview 入口，预热和非当前文档均不得抢焦点。
   it.each(['darwin', 'win32'] as const)('activates clip preview only when presenting it on %s', (platform) => {
     vi.stubGlobal('process', Object.create(process, { platform: { value: platform } }));
     const preview = new RecordingPreview();
@@ -588,9 +550,6 @@ describe('screenshot window lifecycle', () => {
     } finally { preview.dispose(); }
   });
 
-  // New preview IPC/lifetime contract (Electron rules §3.1): existing image tests
-  // cannot cover clip save ownership, cancelled dialogs or replay after close.
-  // Minimal input: stale token after reopening; failed native save. tier: unit.
   it('prewarms clip playback, validates its document owner and retains bytes after cancelling save', async () => {
     const preview = new RecordingPreview();
     const clip = new Uint8Array(20); clip.set([0x1a, 0x45, 0xdf, 0xa3]);
@@ -615,7 +574,6 @@ describe('screenshot window lifecycle', () => {
       expect(win.isVisible()).toBe(true);
       expect(await signal(R.SAVE, first.token)).toBe(true);
       expect(mocks.saveRecording).toHaveBeenLastCalledWith(clip, 'webm', expect.any(Function));
-      // Copy grants no path/payload input: only this preview's current document.
       expect(await mocks.handlers.get(R.COPY)!({ ...event, sender: {} }, first.token)).toBe(false);
       expect(await mocks.handlers.get(R.COPY)!({ ...event, senderFrame: {} }, first.token)).toBe(false);
       expect(await signal(R.COPY, 'stale')).toBe(false);
@@ -641,9 +599,6 @@ describe('screenshot window lifecycle', () => {
     } finally { preview.dispose(); }
   });
 
-  // PR #7300 owner boundary: existing token checks cannot reject a prior account's
-  // clip. Unit: open after switching, then invalidate during save/copy; old pixels
-  // must disappear and deferred export must be cancelled, while the next owner works.
   it.each([R.SAVE, R.COPY])('invalidates recording previews and pending %s on an owner boundary', async channel => {
     const preview = new RecordingPreview();
     const clip = new Uint8Array(20); clip.set([0x1a, 0x45, 0xdf, 0xa3]);
@@ -687,8 +642,6 @@ describe('screenshot window lifecycle', () => {
     expect(mocks.invalidations.size).toBe(0);
   });
 
-  // 用户选择首次按需创建、后续复用。最小输入：导出后立即再截图，旧 PAINTED
-  // 不能揭示旧画面，新 token 绘制后同一窗口才显示；退出仍销毁。tier: unit。
   it('reuses a used overlay but waits for the new frame and rejects the previous token', async () => {
     let active: RegionScreenshotSession;
     const revealed = vi.fn();
@@ -734,9 +687,6 @@ describe('screenshot window lifecycle', () => {
     expect(second.isDestroyed()).toBe(true);
   });
 
-  // Independent editor adds a new IPC owner and per-document readiness to the shared lifecycle.
-  // Minimal input: close, reopen, then deliver stale or foreign document signals. tier: unit.
-  // Frameless controls must minimize only their own current document (IPC ownership contract).
   it('prewarms an editor, waits for each image, reuses its window and rejects stale or foreign exports', async () => {
     const result = vi.fn();
     const editor = new ScreenshotEditor(result);
@@ -775,7 +725,6 @@ describe('screenshot window lifecycle', () => {
       expect(win.isVisible()).toBe(false);
       signal(E.PAINTED, second.token);
       expect(win.isVisible()).toBe(true);
-      // Translation settings use the same document/frame boundary as export.
       vi.mocked(writeScreenshotTranslationPreference).mockClear();
       expect(await signal(E.SET_TRANSLATION_LANGUAGE, first.token, 'fr')).toBe(false);
       expect(await mocks.handlers.get(E.SET_TRANSLATION_LANGUAGE)!({ ...event, senderFrame: {} }, second.token, 'fr')).toBe(false);
@@ -798,7 +747,6 @@ describe('screenshot window lifecycle', () => {
     expect(win.isDestroyed()).toBe(true);
   });
 
-  // A failed React tree must not remain cached forever; retry once, then permit a fresh user open.
   it('recovers an editor rendering failure once and releases a document after repeated crashes', () => {
     const editor = new ScreenshotEditor(vi.fn());
     editor.registerIpc();
@@ -828,9 +776,6 @@ describe('screenshot window lifecycle', () => {
     } finally { editor.dispose(); }
   });
 
-  // 系统窗口契约 (实机复现, 单测无法模拟空间归属): macOS 少了临时窗口标记, 任一应用退出过
-  // 系统全屏后, 复用的浮层只属于桌面 1, 在全屏空间里截图会被切回桌面 1。Windows 上该方法
-  // 不存在, 调用会让浮层创建失败、快捷键没反应。
   it.each(['darwin', 'win32'] as const)('creates only on demand without showing or transforming the Dock identity, reuses the shell, and marks only the macOS panel transient so it rejoins every Space (%s)', (platform) => {
     vi.stubGlobal('process', Object.create(process, { platform: { value: platform } }));
     expect(windows).toHaveLength(0);
@@ -882,9 +827,6 @@ describe('screenshot window lifecycle', () => {
     expect(windows[0].isVisible()).toBe(false);
   });
 
-  // Startup regression (unit): on two displays, the first renderer may paint
-  // while the second shell is still loading. It must not reveal a frozen desktop
-  // before the native windows have their final bounds and visibility.
   it('keeps both displays hidden until their startup geometry is established', async () => {
     const second = { ...display, id: display.id + 1, bounds: { ...display.bounds, x: display.bounds.width } };
     const firstOverlay = pool.ensure(display)!;
@@ -915,10 +857,6 @@ describe('screenshot window lifecycle', () => {
     }
   });
 
-  // Performance regression: a cold/unresponsive first display delayed creation
-  // of every later shell by up to 4s. Existing coverage prewarmed both shells.
-  // Unit: two cold displays; the healthy second display must open within one
-  // shared timeout, and cancellation must never send a late BEGIN.
   it.each([false, true])('prepares cold displays together (cancel=%s)', async (cancel) => {
     const second = { ...display, id: display.id + 1 };
     const session = new RegionScreenshotSession({ pool, captures: [{ display, image }, { display: second, image }], helper: {} as SnapshotHelper, windows: [], lastRegions: new Map(), onClosed: vi.fn(), onResult: vi.fn() });
@@ -965,8 +903,6 @@ describe('screenshot window lifecycle', () => {
     expect(session.isClosed).toBe(true);
   });
 
-  // Unit: screenshot translation adds a preference IPC and a target on export.
-  // Existing tests do not exercise them; stale token/subframe must not save a preference.
   it('binds translation preferences and exports to the active screenshot', async () => {
     const overlay = pool.ensure(display)!;
     const contents = overlay.window.webContents;
@@ -986,9 +922,6 @@ describe('screenshot window lifecycle', () => {
     expect(result).toHaveBeenCalledWith(expect.objectContaining({ action: 'translate', translationLanguage: 'fr' }));
   });
 
-  // PR #8410: an open editor retained its initial UI locale after Main changed it.
-  // Unit: export through both production entrances after en -> ja; existing tests
-  // never changed locale between open and export. Explicit targets must stay fixed.
   it.each(['ui', 'fr'] as const)('resolves %s against the current Main locale at export', async (preference) => {
     mocks.translationPreference = preference;
     const editorResult = vi.fn();
@@ -1015,8 +948,7 @@ describe('screenshot window lifecycle', () => {
       session.setLocale('ja');
       expect(win.webContents.send).toHaveBeenCalledWith('region-screenshot-editor:locale-changed', { token: begin.token, locale: 'ja' });
       expect(contents.send).toHaveBeenCalledWith('region-screenshot:locale-changed', { token: session.token, locale: 'ja' });
-      expect(begin.locale).toBe('ja'); // Retained payload also serves a late READY.
-      // The renderer still sends the language resolved before Main's locale change.
+      expect(begin.locale).toBe('ja');
       const payload = { action: 'translate', image: bitmap, selection, translationLanguage: preference === 'ui' ? 'en' : 'fr' };
       expect(mocks.handlers.get(E.EXPORT)!(event, begin.token, payload)).toBe(true);
       expect(session.export(contents, contents.mainFrame, session.token, payload)).toBe(true);
@@ -1033,9 +965,6 @@ describe('screenshot window lifecycle', () => {
     } finally { session.close(); editor.dispose(); }
   });
 
-  // PR #8410: changing the target on one display left the other renderer stale.
-  // Unit: the real session must deliver the committed preference to both displays;
-  // the single-display authorization test above cannot observe this missing push.
   it('broadcasts saved translation preferences only to the active screenshot members', async () => {
     const other = { ...display, id: display.id + 1 };
     const overlays = [display, other].map(d => pool.ensure(d)!);
@@ -1058,9 +987,6 @@ describe('screenshot window lifecycle', () => {
     for (const overlay of overlays) expect(overlay.window.webContents.send).not.toHaveBeenCalled();
   });
 
-  // PR #8410: an unfinished editor can coexist with a new capture. Previous tests
-  // only observed capture members. Unit: save through each real IPC/session entry,
-  // assert the other window's token-scoped payload and the retained editor document.
   it('synchronizes translation targets between an existing editor and a later capture', async () => {
     const editor = new ScreenshotEditor(vi.fn());
     editor.registerIpc();
@@ -1129,8 +1055,6 @@ describe('screenshot window lifecycle', () => {
     expect(window.isVisible()).toBe(true);
   });
 
-  // Unit: the editor retains the original selection, but a stitched bitmap must
-  // keep its aspect ratio and fit the monitor instead of using that selection's height.
   it('pins a tall bitmap at its own aspect ratio without altering its pixels', () => {
     const screenSpy = vi.spyOn(mocks.screen, 'getDisplayMatching').mockReturnValue({
       workArea: { x: -800, y: 0, width: 800, height: 600 },
@@ -1215,14 +1139,6 @@ describe('screenshot window lifecycle', () => {
     releaseVoice();
   });
 
-  // Big Item A (PR1): Linux X11 snapshot helper reports physical root pixels;
-  // session.ts must map them with the uniform X11 scale (Electron's
-  // screenToDipPoint / dipToScreenPoint are Windows-only and absent on Linux),
-  // and pass overlay XIDs in exclude.
-  // Gap: existing session tests only cover Windows screenToDipRect and macOS DIP,
-  // and the first version of this test injected the Windows-only converters.
-  // Minimal failing input: Linux 2x display with physical window [200, 100, 600, 500].
-  // Tier: unit.
   it('converts Linux X11 physical window coordinates and excludes overlays on hit-test and scroll', async () => {
     vi.stubGlobal('process', Object.defineProperty(Object.create(process), 'platform', { value: 'linux' }));
     const scaledDisplay = {
@@ -1231,7 +1147,6 @@ describe('screenshot window lifecycle', () => {
       workArea: { x: 0, y: 0, width: 800, height: 600 },
       scaleFactor: 2,
     } as unknown as Electron.Display;
-    // Linux Electron has no DIP/screen converters; the session must not depend on them.
     const dipToScreenPoint = mocks.screen.dipToScreenPoint;
     delete (mocks.screen as unknown as Record<string, unknown>).dipToScreenPoint;
     mocks.screen.getAllDisplays.mockReturnValue([scaledDisplay]);
@@ -1293,14 +1208,6 @@ describe('screenshot window lifecycle', () => {
     }
   });
 
-  // Review on #14401: X11 must bind the real input owner when scroll capture starts.
-  // The rectangle lookup can name a front window whose input shape has a hole over
-  // the selection; the owner behind it is the real target (P2). The lookup must
-  // happen at startLive, not on the first automatic frame, so a window closing in
-  // between cannot rebind wheel input to another app (P1).
-  // Gap: the Linux test above only covers a single window whose rect and owner agree.
-  // Minimal failing input: front rect covers the center, scrollTarget returns back.
-  // Tier: unit.
   it('binds the Linux X11 input owner at scroll start, through input-shape holes', async () => {
     vi.stubGlobal('process', Object.defineProperty(Object.create(process), 'platform', { value: 'linux' }));
     const display = {
@@ -1354,9 +1261,6 @@ describe('screenshot window lifecycle', () => {
     }
   });
 
-  // Ambiguous mixed X11 scaling cannot be mapped; snapping must fall back to manual
-  // selection rather than framing the wrong area. Minimal failing input: displays
-  // with scale 1 and 2. Tier: unit.
   it('disables Linux X11 window snapping and auto scroll when display scaling is mixed', async () => {
     vi.stubGlobal('process', Object.defineProperty(Object.create(process), 'platform', { value: 'linux' }));
     const primary = {

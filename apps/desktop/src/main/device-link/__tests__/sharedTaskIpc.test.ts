@@ -65,7 +65,6 @@ describe('shared-task IPC availability', () => {
     expect(h.list).toHaveBeenCalledTimes(1);
   });
 
-  // Reconnect / revocation refreshes must read the server, not a list cached before the event.
   it('drops the cached directory only for an event-driven fresh read', async () => {
     registerSharedTaskIpc(() => true, () => true, async () => undefined);
     await invoke(SHARED_TASK_ACCOUNT_CHANNEL, { action: 'list' });

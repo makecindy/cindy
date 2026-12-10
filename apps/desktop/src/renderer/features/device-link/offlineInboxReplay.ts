@@ -1,8 +1,3 @@
-/**
- * Replays queued offline intents (`snooze` / `complete` / `archive`) once the owning computer
- * reconnects and finishes its authoritative bootstrap snapshot.
- */
-
 import { SHARED_TASK_HOST_CHANNEL, type SharedTaskHostState } from '@cindy/device-link';
 import { isTaskBusyArchiveBlockedError } from '@cindy/maker-shared/device-link-contract';
 import {
@@ -27,6 +22,7 @@ import {
 } from '../scheduler/lib/archiveScheduleWarning';
 import { markScheduleRunsReadAndSync } from '../scheduler/lib/scheduleRunReadSync';
 import {
+  beginOfflineArchiveReplayWrite,
   getOfflineInboxIntent,
   getOfflineInboxIntentsForDevice,
   removeOfflineInboxIntent,
@@ -49,18 +45,15 @@ export interface OfflineInboxReplayDeps {
   getCachedFreshSession(deviceId: string, sessionId: string): Session | undefined;
   fetchFreshSession(deviceId: string, sessionId: string): Promise<Session | null>;
   isRunning(deviceId: string, sessionId: string): boolean;
-  /** Check the target's active bindings, including its workers for an explicit Lead archive. */
   checkActiveBoundAutomation(
     deviceId: string,
     sessionId: string,
     includeLeadWorkers: boolean,
   ): Promise<OfflineAutomationCheckResult>;
-  /** Authoritatively query the target host for active owned shared-task status. */
   checkActiveOwnedSharedTask(
     deviceId: string,
     sessionId: string,
   ): Promise<OfflineSharedTaskCheckResult>;
-  /** Authoritatively query the target host for worktree removal preflight status. */
   preflightWorktree(
     deviceId: string,
     sessionId: string,
@@ -310,11 +303,6 @@ function createDefaultDepsForPass(): OfflineInboxReplayDeps {
 
 const inFlightByDevice = new Map<string, Promise<void>>();
 
-/**
- * Replay every queued offline inbox intent for `deviceId` in sequence.
- * Serialized per device; transient disconnect/timeout errors preserve the intent for the next reconnect.
- * Destructive `complete` replay fails closed on every host precondition check.
- */
 export function replayOfflineInboxIntentsForDevice(
   deviceId: string,
   providedDeps?: OfflineInboxReplayDeps,
@@ -343,8 +331,6 @@ export function replayOfflineInboxIntentsForDevice(
     for (const intent of intents) {
       if (!isStillCurrent(intent)) continue;
 
-      // For destructive `complete`, always fetch the single authoritative session from the target
-      // host so `imAttached`, status, and activity anchors reflect real-time host state.
       let freshSession: Session | null =
         intent.kind === 'snooze'
           ? (deps.getCachedFreshSession(deviceId, intent.sessionId) ?? null)
@@ -406,9 +392,6 @@ export function replayOfflineInboxIntentsForDevice(
         continue;
       }
 
-      // decision.action === 'apply-complete'
-      // Inbox Done on a pinned task settles without archiving (task-inbox.md): mark read and
-      // preserve pin/worktree. An explicit archive archives pinned tasks, like the online path.
       const explicitArchive = intent.kind === 'archive';
       const automationStatus =
         !explicitArchive && freshSession?.pinnedAt != null
@@ -426,8 +409,6 @@ export function replayOfflineInboxIntentsForDevice(
         continue;
       }
       if (automationStatus === 'active' && explicitArchive) {
-        // Online archive asks before archiving a task an automation will reopen
-        // (archive-pauses-automations.md); offline there was nobody to ask.
         await safeRemoveIntent(intent.sessionId);
         deps.notifyRejected(intent, 'automation');
         continue;
@@ -482,8 +463,8 @@ export function replayOfflineInboxIntentsForDevice(
         continue;
       }
 
+      const settleArchiveWrite = beginOfflineArchiveReplayWrite(deviceId, intent.sessionId);
       try {
-        // Same write as the online archive (sessionService.setStatus): archiving also unpins.
         const updated = await deps.patchMeta(deviceId, intent.sessionId, {
           status: 'archived',
           pinnedAt: null,
@@ -498,12 +479,14 @@ export function replayOfflineInboxIntentsForDevice(
         });
         await safeRemoveIntent(intent.sessionId);
       } catch (err) {
-        if (isTransientReplayError(err, deps.isDeviceConnected(deviceId))) continue;
+        if (!isStillCurrent(intent) || isTransientReplayError(err, deps.isDeviceConnected(deviceId))) continue;
         await safeRemoveIntent(intent.sessionId);
         if (!isNotFoundError(err)) {
           log.warn('offline inbox replay archive failed', err);
           deps.notifyRejected(intent, isTaskBusyArchiveBlockedError(err) ? 'running' : 'preflight-unknown');
         }
+      } finally {
+        settleArchiveWrite();
       }
     }
   })();

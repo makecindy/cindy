@@ -49,7 +49,6 @@ vi.mock('expo-file-system', () => ({
     constructor(parent: { uri: string } | string, name?: string) {
       this.uri = typeof parent === 'string' ? parent : `${parent.uri}/${name}`;
     }
-    // expo-file-system's File.copy is asynchronous; the destination is empty until it settles.
     async copy(target: { uri: string }) {
       io.copying.add(target.uri);
       await new Promise((done) => setTimeout(done, 0));
@@ -92,9 +91,6 @@ beforeEach(() => {
 });
 
 describe('versioned cache with the Expo adapter', () => {
-  // #6292: IO used to overwrite good bytes before store checked the length.
-  // Existing tests only covered a new version/name. Unit: same-name refresh
-  // through the real cache and Expo adapter must preserve old bytes and index.
   it.each([undefined, 'a'.repeat(64)])('preserves a good copy on truncated refresh (version %s)', async version => {
     const cache = createRemoteMediaDiskCache(createExpoRemoteMediaDiskCacheIO());
     expect(await cache.store('resource', 'https://example.com/good', 'application/pdf', 5, version)).toBe(true);
@@ -126,16 +122,12 @@ describe('versioned cache with the Expo adapter', () => {
 });
 
 describe('bounded temporary media downloads', () => {
-  // Unit regression #8085: playable data-video payloads above the small inline
-  // file limit must be saved through native Base64 IO, without a JS byte copy.
   it('saves a data-video larger than 1 MiB with native decoding', async () => {
     const encoded = 'AAAA'.repeat(400_000);
     const uri = await downloadRemoteMediaShareTemp(`data:video/mp4;base64,${encoded}`, 'video/mp4', 'clip.mp4');
     expect(uri).toMatch(/clip\.mp4$/);
     expect(io.writeBase64).toHaveBeenCalledExactlyOnceWith(uri, encoded, { encoding: 'base64' });
   });
-  // Tier 1: video export uses the existing cancellable transfer, including its
-  // native byte counts; mocked button tests cannot verify the adapter wiring.
   it('forwards native progress and cancels an unfinished video export', async () => {
     io.resumable.mockReturnValue(new Promise(() => {}));
     const controller = new AbortController();
@@ -195,8 +187,6 @@ describe('bounded temporary media downloads', () => {
     expect(io.remove).toHaveBeenCalledExactlyOnceWith(io.resumable.mock.calls[0]![1]);
   });
 
-  // Unit: large text fallback must stop a slow/oversized OSS download and clean
-  // its partial file. Existing cases covered cancellation only for sharing.
   it.each(['cancel', 'oversize'] as const)('does not deliver preview bytes after %s', async reason => {
     const abort = new AbortController();
     io.resumable.mockReturnValue(new Promise(() => {}));
@@ -251,14 +241,6 @@ describe('bounded temporary media downloads', () => {
     expect(io.remove).toHaveBeenCalledOnce();
   });
 
-  /** 测试价值
-   * - 生产入口与可观察结果：`createExpoRemoteMediaDiskCacheIO(namespace)` 在文件直连缓存（`files-<sha256>`）与
-   *   Agent-Net 加密媒体缓存（`agent-net-<sha256>`）两个隔离命名空间下正常构造目录，非法或路径穿越命名空间仍抛 `INVALID_CACHE_NAMESPACE`。
-   * - Bug／规则依据：2026-12-06 手机真机日志，`agentNetMedia.ts` 传入 `agent-net-<64位hex>` 被只认 `files-` 的正则拒掉，导致视频/大文件导出上传后必报 `INVALID_CACHE_NAMESPACE`。
-   * - 现有覆盖缺口：本文件原有用例全部不传 `namespace`；`agentNetMedia.test.ts` 此前 mock 掉了 `createExpoRemoteMediaDiskCacheIO`。
-   * - 最小失败输入：`agent-net-${'a'.repeat(64)}`（合法，旧版抛错）与越界输入 `../escape` / `other-${'a'.repeat(64)}`（非法，仍须拒掉）。
-   * - tier：unit（内存 fake `expo-file-system`）。
-   */
   it.each([
     [`files-${'a'.repeat(64)}`, true],
     [`agent-net-${'b'.repeat(64)}`, true],
@@ -286,7 +268,6 @@ describe('bounded temporary media downloads', () => {
       .toBe('data:image/png;base64,aGVsbG8=');
     expect(io.remove).toHaveBeenCalledOnce();
 
-    // Signal aborts an in-flight downloadRemoteMediaAsDataUri fallback cleanly.
     io.resumable.mockReturnValueOnce(new Promise(() => {}));
     const abort = new AbortController();
     const cancelled = downloadRemoteMediaAsDataUri('https://example.com/slow.gif', 'image/gif', 100, abort.signal);
@@ -296,7 +277,6 @@ describe('bounded temporary media downloads', () => {
     expect(io.cancel).toHaveBeenCalled();
     expect(io.deleteAsync).toHaveBeenCalled();
 
-    // Expected Content-Length over maxBytes aborts immediately before finishing download.
     io.cancel.mockClear();
     io.resumable.mockReturnValueOnce(new Promise(() => {}));
     const oversize = downloadRemoteMediaAsDataUri('https://example.com/huge.gif', 'image/gif', 100);
@@ -308,10 +288,6 @@ describe('bounded temporary media downloads', () => {
 });
 
 describe('share temp downloads', () => {
-  // #6292: file/browser/preview/chat exports copy a staged URI but previously
-  // left the source and its budget alive for five minutes. Exercise the shared
-  // production copy entry for success/failure/cancel; existing preview-only
-  // ownership coverage missed the download/share path. Unit, no real files.
   it.each(['success', 'failure', 'cancel', 'cancel-before'] as const)('releases staging after a %s share copy', async outcome => {
     const source = 'file:///peer/share-source';
     const dispose = vi.fn();
@@ -357,7 +333,7 @@ describe('share temp downloads', () => {
   });
 
   it('stops the transfer and removes the partial file on cancel', async () => {
-    io.resumable.mockReturnValue(new Promise(() => {})); // native download never settles after cancel
+    io.resumable.mockReturnValue(new Promise(() => {}));
     const abort = new AbortController();
     const result = downloadRemoteMediaShareTemp('https://example.com/a.pdf', 'application/pdf', 'a.pdf', abort.signal);
     await vi.waitFor(() => expect(io.resumable).toHaveBeenCalledOnce());
@@ -365,14 +341,13 @@ describe('share temp downloads', () => {
     expect(await result).toBeNull();
     expect(io.cancel).toHaveBeenCalled();
     expect(io.deleteAsync).toHaveBeenCalledExactlyOnceWith(io.resumable.mock.calls[0]![1], { idempotent: true });
-    // The partial file is removed only after the native task has confirmed it stopped.
     expect(io.cancel.mock.invocationCallOrder.at(-1)!).toBeLessThan(io.deleteAsync.mock.invocationCallOrder[0]!);
   });
 
   it('removes a direct-transfer copy that finished after cancel', async () => {
     const abort = new AbortController();
     const result = downloadRemoteMediaShareTemp('file:///peer/staged', 'application/pdf', 'a.pdf', abort.signal);
-    abort.abort(); // local File.copy cannot be interrupted; the copy settles afterwards
+    abort.abort();
     expect(await result).toBeNull();
     expect(io.copied.size).toBe(1);
     expect(io.remove).toHaveBeenCalledExactlyOnceWith([...io.copied][0]);

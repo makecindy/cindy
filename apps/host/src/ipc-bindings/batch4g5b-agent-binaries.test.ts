@@ -1,30 +1,3 @@
-/*
- * 测试价值
- * - 生产入口：Desktop proxy → 真实 HTTP → Host 通用 route → 生产绑定（agent-binaries）。
- * - 依据／缺口：4G-5b 首次把 Pi 内核管理注册到本地通用路由。既有 route 测试只验证表结构，
- *   没有覆盖 hold 下安装、安装途中换 hold／换 owner、读中切号、非法槽位与 manager 未就绪。
- * - 最小失败输入：hold 期间 install、install 中途起 hold、跨过整轮 hold 后发布、install 途中换
- *   owner、非法 check/版本、manager 未就绪。
- * - 首轮复审补充（review-r1）：用真实 Host manager、下载器、归档解包、文件锁和合成 zip，
- *   观察生产选择器 findPreferredLocalBinary：下载时进入 hold／跨整轮 hold／切号，任何时刻都
- *   选不到新版本，正式目录与 selected.json 都不出现，随后手动重试成功；窗口放弃等待（连接关闭）
- *   后 Host 不再发布；hold 中读 state 只读 selected.json.bak，不改名；安装的等待预算覆盖 Host 预算。
- * - 第二轮复审补充（review-r2）：被拒的安装在正式目录里 rename 次数为 0，rename 返回瞬间也枚举不到
- *   带 .verified 的目录（先改名再撤回的顺序会被看见）。selected.json 已写入后回包丢失，窗口得到
- *   RESULT_UNKNOWN 而非确定失败；重连后 state 的 selectedVersion 报 Host 的持久选择，旧内核仍在
- *   运行时 currentVersion 如实报旧版本。
- * - 第三轮复审补充（review-r3）：原生 Pi 在所选目录里就地升级到 1.2.4，保存的选择仍记 1.2.1，上游为
- *   1.2.3。state 另报 nextVersion（所选可执行文件自报的版本），上游“更新”到更低版本在下载前被拒
- *   （not-newer，下载 0 次、选择与目录不变）；恢复官方版仍是显式降级入口。选择读不出、所选目录不可用、
- *   没有选择三种 state 可区分，旧内核仍在运行时也如实报 selection-invalid。
- * - 第四轮复审补充（review-r4）：一次安装里同一路径只探测一次版本：第一次读到 1.2.4、之后的探测都
- *   失败时仍以 1.2.4 拒绝（not-newer，下载 0 次）；探测本身失败时上游更新按 version-unknown 在查询
- *   与下载前拒绝，恢复官方版不受影响。一次 state 读取只读一次选择，读到一半选择变得不可读也不会报出
- *   缺 selectedVersion 的半截状态。
- * - fix-r4b：探测期间进入 hold 或调用被中止、且探测失败时，回 hold 的拒绝或中止本身，不回
- *   version-unknown；查上游 0 次、下载 0 次。
- * - tier：进程内联调；隔离 HOME 与临时 profile，单 loopback HTTP listener，无 Electron。
- */
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -44,7 +17,8 @@ import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessio
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostServer } from '../server.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
-import { agentBinariesIpcBindings } from './agent-binaries.ts';
+import { HOST_FAMILY_ASSEMBLY, assembleHostFamilies } from '../assembly/manifest.ts';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { hostOutbound } from '../outbound.mjs';
 import { createHostPiKernelManager } from '../agent/pi-kernel.ts';
 import { findPreferredLocalBinary } from '../../../desktop/src/main/agent-binaries/local-version-selection.ts';
@@ -90,16 +64,12 @@ async function fixture(t: TestContext, { manager }: { manager?: unknown } = {}) 
     const now = getActiveDataOwnerPushStamp();
     return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
   };
-  const deps = {
-    agentBinaries: {
-      piKernel: () => manager ?? null,
-      isOwnerCurrent,
-      isOwnerBoundaryPending: () => false,
-      assertWritable: () => { if (held) throw holdError('desktop-handover'); },
-      profileHoldGeneration: () => holdGeneration,
-    },
-  };
-  const bindings = agentBinariesIpcBindings(deps as never);
+  const bindings = assembleHostFamilies(HOST_FAMILY_ASSEMBLY, testAssemblyContext({
+    agentBinaries: { piKernel: () => manager ?? null },
+    ownerIngress: { isOwnerCurrent, isOwnerBoundaryPending: () => false },
+    assertWritable: () => { if (held) throw holdError('desktop-handover'); },
+    profileHoldGeneration: () => holdGeneration,
+  }))['maker-agent-binaries'];
   const events: Array<{ outcome?: string }> = [];
   const route = createHostIpcRoute({
     instanceId: INSTANCE,
@@ -133,7 +103,6 @@ async function fixture(t: TestContext, { manager }: { manager?: unknown } = {}) 
   });
   return {
     setOwner, replies, events, bindings, baseUrl,
-    /** Drops every open HTTP connection, as a lost loopback link would; the Host keeps running. */
     dropConnections: () => server.closeAllConnections(),
     hold: (value: boolean) => {
       if (value && !held) holdGeneration += 1;
@@ -335,11 +304,6 @@ test('a stale binding context is refused before any manager call', { timeout: 10
   h.assertNoMismatch();
 });
 
-/**
- * The production Host manager over a synthetic zip: real download (its fetch answered
- * in-process), archive extraction, install lock, staging and publish. The version probe reads
- * the file, so nothing is executed.
- */
 async function realInstall(t: TestContext, { fetchHook = async () => {}, probeHook = async () => {}, current, writeSelection, platform }: {
   fetchHook?: () => Promise<void>;
   probeHook?: (binary: string, signal?: AbortSignal) => Promise<void>;
@@ -364,7 +328,6 @@ async function realInstall(t: TestContext, { fetchHook = async () => {}, probeHo
   });
   const root = path.join(base, 'pi');
   const h = await fixture(t, { manager });
-  // What a starting runtime would pick without a selection (harness-binary.ts).
   const selectable = async () => (await findPreferredLocalBinary(() => root, EXECUTABLE, undefined, probe))?.version ?? null;
   const versionDirs = () => (fs.existsSync(root) ? fs.readdirSync(root) : []).filter(name => /^\d+\.\d+\.\d+-/.test(name));
   const staging = () => fs.readdirSync(base).filter(name => name.startsWith('.pi-update-'));
@@ -376,11 +339,6 @@ async function realInstall(t: TestContext, { fetchHook = async () => {}, probeHo
   };
 }
 
-/**
- * Watch every publish rename into the install root, and what a scan of the root would find the
- * moment the rename returns (directories carrying `.verified`). A refused install must not rename
- * at all: another process can enumerate the root between a rename and its undo.
- */
 function watchPublish(t: TestContext, f: RealInstall) {
   const rename = fs.renameSync;
   const seen: { renames: number; visible: number[] } = { renames: 0, visible: [] };
@@ -395,7 +353,6 @@ function watchPublish(t: TestContext, f: RealInstall) {
   return seen;
 }
 
-/** Watch the staged marker before the selection can name its directory. */
 function watchMarker(t: TestContext, f: RealInstall) {
   const write = fs.promises.writeFile.bind(fs.promises);
   const seen: Array<string | null> = [];
@@ -441,9 +398,6 @@ for (const [boundary, move, code] of <Array<[string, (h: Fixture) => void, strin
 test('a real Pi install the window stopped waiting for is not published afterwards', { timeout: 20000 }, async t => {
   let first = true;
   const probing = Promise.withResolvers<void>();
-  // The download and unpack finish; the version probe (the last step before the publish)
-  // waits until the Host has seen the window's connection close, then reports success as if
-  // it had finished in that very moment.
   const f = await realInstall(t, { probeHook: async (_binary: string, signal?: AbortSignal) => {
     if (!first) return;
     first = false;
@@ -464,9 +418,6 @@ test('a real Pi install the window stopped waiting for is not published afterwar
     baseUrl: f.h.baseUrl, token: TOKEN, instanceId: INSTANCE,
     readOwner: () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true }),
     applyAuthState() {},
-    // The window's 300 ms patience still decides when it gives up. The connection it closes is
-    // held open until the install waits in its version probe (an explicit latch, not a timing
-    // guess), so under load the Host still sees the close at that step.
     async fetch(input, options) {
       const latched = new AbortController();
       options?.signal?.addEventListener('abort', () => {
@@ -475,8 +426,6 @@ test('a real Pi install the window stopped waiting for is not published afterwar
       return fetch(input, { ...options, signal: latched.signal });
     },
   });
-  // Same contract; only the window's own patience is short (the timeout is not part of it).
-  // The request was sent, so the window cannot tell a failure from a late success.
   await assert.rejects(proxy.invoke({ ...entry!, timeoutMs: 300 }, [{ source: 'upstream', version: '1.2.3' }]),
     { code: 'RESULT_UNKNOWN' });
   assert.equal(settled.length, 1);
@@ -500,8 +449,6 @@ for (const running of [false, true]) {
     fs.writeFileSync(old, '1.1.0');
     let f: RealInstall;
     let dropped = false;
-    // The install has published and saved its selection; the reply is being prepared (the state
-    // read probes the version) when the loopback link drops. The Host keeps running.
     f = await realInstall(t, {
       current: running ? () => old : undefined,
       probeHook: async () => {
@@ -524,7 +471,6 @@ for (const running of [false, true]) {
   });
 }
 
-/** A managed selection of `recorded` whose executable now reports `runs` (a native in-place update). */
 function selectInPlace(f: RealInstall, recorded: string, runs: string, { verified = true }: { verified?: boolean } = {}) {
   const selection = { schema: 1, source: 'upstream', version: recorded, directory: `${recorded}-${randomUUID()}` };
   const directory = path.join(f.root, selection.directory);
@@ -642,7 +588,6 @@ for (const running of [false, true]) {
     const directories = f.versionDirs();
     const published = watchPublish(t, f);
 
-    // The request the earlier window sent for this state.
     await assert.rejects(f.install(), (error: any) => error.code === 'PRECONDITION_FAILED' && /not-newer/.test(error.message));
     assert.equal(f.requests(), 0, 'nothing was downloaded');
     assert.deepEqual(published, { renames: 0, visible: [] });
@@ -650,7 +595,6 @@ for (const running of [false, true]) {
     assert.deepEqual(f.versionDirs(), directories);
     assert.deepEqual(view(await f.h.invoke('maker:agent:pi-kernel-state')), view(before), 'the next start still runs 1.2.4');
 
-    // Restoring the official release stays the explicit way to a lower version.
     const restored = await f.h.invoke('maker:agent:pi-kernel-install', [{ source: 'official', version: '1.2.3' }]);
     assert.deepEqual({ selected: restored.selectedVersion, next: restored.nextVersion }, { selected: '1.2.3', next: '1.2.3' });
     assert.equal(f.requests(), 1);
@@ -692,7 +636,6 @@ for (const running of [false, true]) {
     t.after(() => fs.rmSync(base, { recursive: true, force: true }));
     const old = path.join(base, 'pi-1.1.0');
     fs.writeFileSync(old, '1.1.0');
-    // Armed for one install: how many probes may answer before every later one fails (exit 12, no output).
     let answers = Infinity;
     let probes = 0;
     const f = await realInstall(t, {
@@ -711,18 +654,15 @@ for (const running of [false, true]) {
       assert.deepEqual(f.versionDirs(), directories, label);
     };
 
-    // The reviewer's timing: the first probe reads 1.2.4, a second one would fail.
     probes = 0; answers = 1;
     await assert.rejects(f.install(), (error: any) => error.code === 'PRECONDITION_FAILED' && /not-newer/.test(error.message));
     assert.equal(probes, 1, 'the install probed the selected executable once and kept that answer');
     unchanged('second probe fails');
 
-    // The version cannot be read at all: the update is refused before the release lookup.
     probes = 0; answers = 0;
     await assert.rejects(f.install(), (error: any) => error.code === 'PRECONDITION_FAILED' && /version-unknown/.test(error.message));
     unchanged('every probe fails');
 
-    // Restoring the official release is not an update and stays available.
     answers = Infinity;
     const restored = await f.h.invoke('maker:agent:pi-kernel-install', [{ source: 'official', version: '1.2.3' }]);
     assert.equal(restored.selectedVersion, '1.2.3');
@@ -731,8 +671,6 @@ for (const running of [false, true]) {
   });
 }
 
-// An account switch is answered OWNER_CHANGED by the route itself whatever the handler throws; a
-// hold is not, so the hold is the case the manager's own check decides.
 test('an update whose version probe fails after a hold starts answers with the hold refusal, not version-unknown', { timeout: 20000 }, async t => {
   let armed = false;
   const f = await realInstall(t, { probeHook: async () => {
@@ -763,7 +701,6 @@ test('an update aborted while its version probe runs ends with the abort, not ve
 test('one state read reads the selection once, so it never reports half of a selection that turned unreadable', { timeout: 20000 }, async t => {
   let corruptOnProbe = false;
   const f = await realInstall(t, { probeHook: async () => {
-    // The selection turns unreadable while the read waits for the version probe.
     if (corruptOnProbe) { corruptOnProbe = false; fs.writeFileSync(path.join(f.root, 'selected.json'), '{"schema":1,'); }
   } });
   selectInPlace(f, '1.2.3', '1.2.3');
@@ -780,7 +717,6 @@ test('one state read reads the selection once, so it never reports half of a sel
 
 test('the window waits for the whole Host install budget before giving up', () => {
   const entry = findHostIpcEntry('maker:agent:pi-kernel-install')!;
-  // 180 s for lookup, download, verify and publish, then a version probe bounded at 5 s.
   assert.ok(entry.timeoutMs! >= 185_000, `timeout ${entry.timeoutMs} must cover the Host budget`);
   assert.ok(entry.timeoutMs! < 300_000, 'and stay under the transport limit');
 });

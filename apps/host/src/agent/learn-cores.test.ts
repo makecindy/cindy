@@ -1,9 +1,3 @@
-/*
- * Production load path: Host's tsx and raw loader plus check-e2e-imports' Electron guard.
- * The shared Learn code must be loadable in Node before Host can assemble it. A single
- * transitive Electron import is enough to fail. The Desktop IPC shell and a fixture's
- * transitive CommonJS require are the negative controls. Tier: isolated load-only child processes.
- */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';

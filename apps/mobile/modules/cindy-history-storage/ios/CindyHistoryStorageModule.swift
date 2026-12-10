@@ -1,9 +1,6 @@
 import ExpoModulesCore
 import Foundation
 
-/// Marks durable history cache directories under Documents with
-/// `NSURLIsExcludedFromBackupKey` so iOS preserves them across low-storage cache
-/// purges without uploading conversation caches to iCloud or local device backups.
 public final class CindyHistoryStorageModule: Module {
   public func definition() -> ModuleDefinition {
     Name("CindyHistoryStorage")
@@ -13,7 +10,6 @@ public final class CindyHistoryStorageModule: Module {
         return false
       }
       try FileManager.default.createDirectory(at: targetURL, withIntermediateDirectories: true)
-      // Re-verify the canonical path after creation (resolving any symlinks once the leaf exists).
       let canonicalRoot = documentsRoot.standardizedFileURL.resolvingSymlinksInPath().path
       let rootPrefix = canonicalRoot.hasSuffix("/") ? canonicalRoot : canonicalRoot + "/"
       let canonicalTarget = targetURL.standardizedFileURL.resolvingSymlinksInPath().path
@@ -28,8 +24,6 @@ public final class CindyHistoryStorageModule: Module {
     }
   }
 
-  /// Resolves symlinks on the existing `documentDirectory` and parent before creation so
-  /// older iOS Foundation (16.4–17) does not mismatch `/var` vs `/private/var` on a non-existent leaf.
   private static func resolveDocumentChildURL(_ uriString: String) -> (URL, URL)? {
     let rawURL: URL
     if uriString.hasPrefix("file://"), let parsed = URL(string: uriString) {
@@ -46,7 +40,6 @@ public final class CindyHistoryStorageModule: Module {
     let canonicalRootURL = documents.standardizedFileURL.resolvingSymlinksInPath()
     let rootPrefix = canonicalRootURL.path.hasSuffix("/") ? canonicalRootURL.path : canonicalRootURL.path + "/"
 
-    // Normalize relative to the existing parent directory first, rejecting traversal components.
     let standardized = rawURL.standardizedFileURL
     let leaf = standardized.lastPathComponent
     guard !leaf.isEmpty, leaf != ".", leaf != ".." else { return nil }

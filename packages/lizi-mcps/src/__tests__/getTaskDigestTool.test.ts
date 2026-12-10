@@ -1,11 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果:get_task_digest 经 registry.call 返回给模型的 JSON(字段、大小、错误码)。
- * - 规则依据:被程序叫醒的伙伴先读 ≤2KB 摘要再决定;每段文字 ≤300 字;只读调用方可读范围内的任务。
- * - 现有覆盖缺口:长助手回复只截开头,丢掉末尾结果;长链接用例仅检查字节数和身份,漏掉正文与建议路线被清空的退化。
- * - 最小失败输入:普通摘要加 1600 字符链接后缀,以及正文也需收缩的同类输入;超长模型元数据;受限范围外任务。
- * - tier:unit(纯工具层,宿主回调 mock)。
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
@@ -77,7 +69,6 @@ describe('get_task_digest', () => {
     expect(boundTaskDigest(short)).toEqual(short);
   });
 
-  // 2026-12-02 回归：get_task_digest 保留 current_route.model_group，并在超过 2KB 预算时优先剥离 model_group 而不是裁光正文。
   it('preserves current_route.model_group when within budget and trims it under extreme pressure', () => {
     const withGroup: TaskDigestWire = {
       ...digest,
@@ -183,11 +174,6 @@ describe('get_task_digest', () => {
     expect(setup({}).has('get_task_digest')).toBe(false);
   });
 
-  // Value: boundTaskDigest preserves provider_device_id and last_route_change normally,
-  // and sheds optional attribution / device name under extreme byte pressure without mutating raw input.
-  // Gap: prior budget tests had no route-source or last_route_change fields.
-  // Minimal input: normal digest with route attribution, plus oversized model ID forcing graceful shedding.
-  // Tier: unit.
   it('preserves route source and last_route_change normally, and sheds them cleanly under 2KB pressure', async () => {
     const withAttribution: TaskDigestWire = {
       ...digest,
@@ -233,7 +219,6 @@ describe('get_task_digest', () => {
     });
     expect(squeezed.json).not.toHaveProperty('last_route_change');
     expect(squeezed.json.current_route).not.toHaveProperty('provider_device_name');
-    // Caller's nested object must remain unmutated.
     expect(tight.current_route?.provider_device_name).toBe('Mac Studio');
   });
 });

@@ -17,7 +17,6 @@ function slugify(name: string): string {
 }
 
 export function uniqueCustomProviderId(name: string, existing: ReadonlySet<string>): string {
-  // Keep generated IDs within the custom-provider store’s 40-character limit.
   const maxLength = 40;
   const base = slugify(name).slice(0, maxLength);
   if (!existing.has(base)) return base;

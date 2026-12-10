@@ -309,8 +309,6 @@ describe('useComposerSendShortcutPreference', () => {
     });
   });
 
-  // The Send button's delivery tip names modifier+Enter as the key for the other
-  // mode; the key must deliver what the tip says, and only where the tip exists.
   describe('resolveComposerEnterIntent where one message can go either way', () => {
     const cmd = { metaKey: true };
     const cases: Array<[ComposerSendShortcutPreference, 'queue' | 'steer', boolean, string, KeyboardEvent, string | null]> = [
@@ -335,12 +333,6 @@ describe('useComposerSendShortcutPreference', () => {
     });
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：resolveComposerEnterIntent 在任务空闲但队列暂停时，允许修饰键+Enter（及插话默认）返回 'steer'。
-  // - Bug／规则依据：队列暂停（Stop 或停点）且任务空闲时，原先仅按 turnRunning 判据把 Cmd+Enter 归成 'queue'，导致插队消息落入暂停队列尾端不发。
-  // - 现有覆盖缺口：此前用例只覆盖 turnRunning=true/false，未覆盖 idle + queuePaused=true 矩阵。
-  // - 最小失败输入：turnRunning=false, queuePaused=true, enter 模式, queue 默认, 按 Cmd+Enter。
-  // - tier：unit/jsdom。
   describe('resolveComposerEnterIntent while idle with a paused queue', () => {
     const cmd = { metaKey: true };
     const ctrl = { ctrlKey: true };
@@ -375,12 +367,6 @@ describe('useComposerSendShortcutPreference', () => {
     });
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：resolveComposerEnterIntent 在 smart 模式下按单行/多行状态返回发送或原生换行意图。
-  // - Bug／规则依据：三档智能发送模式需保证单行 Enter 发送、多行 Enter 换行且仅修饰键+Enter 发送，同时保持 repeat/IME/Shift/followUp 语义不退化。
-  // - 现有覆盖缺口：此前 resolver 只覆盖 enter 与 modifier-enter，缺少 multiline 维度的状态矩阵。
-  // - 最小失败输入：smart 模式下多行草稿按 Enter 或 repeat Enter，或运行中按 Cmd+Enter。
-  // - tier：unit/jsdom。
   describe('resolveComposerEnterIntent in smart mode', () => {
     const cmd = { metaKey: true };
     const ctrl = { ctrlKey: true };

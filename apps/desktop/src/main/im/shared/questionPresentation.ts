@@ -6,8 +6,6 @@ import { imText } from './imText';
 
 export const IM_QUESTION_TIMEOUT_MS = 30 * 60_000;
 
-// One registry per transport instance; it only matches explicit question references.
-// Plain conversation never implicitly answers an asynchronous question.
 type Reply = Pick<IMMessageEvent, 'senderId' | 'text'> & Partial<IMMessageEvent>;
 export function imQuestionRespondent(event: Pick<Reply, 'speaker' | 'senderId'>) {
   return event.speaker?.id ?? event.senderId;
@@ -23,7 +21,7 @@ export function findImQuestionReply(im: TextChannelIM, event: Reply): (() => Pro
     if (!quoted && coded?.[1].toLowerCase() !== entry.code.toLowerCase()) continue;
     if (event.senderId !== entry.lane || imQuestionRespondent(event) !== entry.respondent
       || (entry.scope !== undefined && event.scopeKey !== entry.scope) || !entry.current()) {
-      return async () => false; // Matched another person's question: never enqueue as a model turn.
+      return async () => false;
     }
     return () => entry.answer(coded ? coded[2] : event.text);
   }
@@ -70,7 +68,6 @@ export async function presentImQuestion(args: {
   entries.add(entry);
   const unsubscribe = output.kind === 'rich-card' ? output.im.onCardAction(event => {
     if (event.messageId !== messageId || event.senderId !== args.lane || !current()) return;
-    // The transport verifies the real platform actor; never trust callback payload identity.
     if ((event.actorId ?? event.senderId) !== args.respondent) return;
     void (event.buttonId === 'question:reply' && typeof event.payload?.answerText === 'string'
       ? card.replyText(event.payload.answerText) : card.click(event.buttonId)).catch(args.warn);

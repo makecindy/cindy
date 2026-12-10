@@ -74,7 +74,6 @@ describe('remote Agent catalogs', () => {
     expect(remoteAgentProviders(providers).map((provider) => provider.id)).toEqual(['allowed']);
   });
 
-  // Remote-only policy must narrow the picker without mutating the catalog used by same-account remote control.
   it('applies model grants only to remote Agent choices and keeps old hosts compatible', () => {
     const localModels = [{ id: 'small' }, { id: 'large' }];
     const provider = { id: 'allowed', remoteInvocationEnabled: true, models: { codex: localModels } } as unknown as ProviderView;
@@ -100,21 +99,16 @@ describe('remote Agent catalogs', () => {
       remote('studio', 'Studio Mac', 'openrouter'),
     ];
     const groups = groupSourceFilters(filters);
-    // 「全部」「收藏」在最上面一块，被控电脑自己的来源另一块(2026-11-30 起中间还有「智能路由」那一块，见下一条)。
     expect(groups.pinned.map((item) => item.id)).toEqual(['all', 'favorites']);
     expect(groups.local.map((item) => item.id)).toEqual(['local-provider']);
     expect(groups.devices.map((item) => [item.deviceId, item.name, item.filters.map((f) => f.id)])).toEqual([
       ['studio', 'Studio Mac', [remoteFilterId('studio', 'claude'), remoteFilterId('studio', 'openrouter')]],
       ['office', 'Office PC', [remoteFilterId('office', 'codex')]],
     ]);
-    // 远程格 id 不会和本机供应商 id 撞,哪怕供应商 id 相同。
     expect(remoteFilterId('studio', 'local-provider')).not.toBe('local-provider');
     expect(remoteFilterId('a:b', 'c')).not.toBe(remoteFilterId('a', 'b:c'));
   });
 
-  // 2026-11-30 用户裁决：合并后的供应商收在「智能路由」里，合并进去的成员照常单独列出。
-  // 失效后果：来源页里合并后的供应商和普通供应商混在一块，分不出在哪里选才是交给路由。
-  // 最小输入：一项模型组、一项合并后的供应商(都带 routeBlock)，和一个普通供应商。
   it('puts model groups and merged providers in their own routing block, apart from ordinary providers', () => {
     const groups = groupSourceFilters([
       { id: 'all' }, { id: 'favorites' },
@@ -187,8 +181,6 @@ describe('provider shares in the remote Agent catalogs', () => {
     });
   });
 
-  // Gap (2026-11-23 用户裁决「保留并标注」): an owner whose computer flapped offline vanished from the
-  // picker and came back, so the share blinked. Same rule as Desktop (providerSharePickerState).
   it('omits paused shares unless the task uses them, and keeps offline owners listed and marked', () => {
     const shares = [
       share('paused', { status: 'paused' }),
@@ -199,7 +191,6 @@ describe('provider shares in the remote Agent catalogs', () => {
       ['share:offline', '来自 Magi 的分享 · 暂时离线', true],
       ['share:ready', '来自 Magi 的分享', false],
     ]);
-    // 留下来的不可用分享标 offline:恢复出来的新建任务选择据此退回被控电脑默认，收藏也先不显示。
     expect(build({ shares, keepDeviceIds: ['share:paused', 'share:offline'] })
       .map((item) => [item.deviceId, item.status, item.offline ?? false]))
       .toEqual([['share:paused', 'ready', true], ['share:offline', 'error', true], ['share:ready', 'ready', false]]);
@@ -217,7 +208,6 @@ describe('provider shares in the remote Agent catalogs', () => {
     expect(catalogs.map(row => row.deviceId)).toEqual(['share:cached']);
     expect(catalogs[0].offline).not.toBe(true);
     expect(catalogs[0].name).toBe('来自 Magi 的分享 · 暂时离线');
-    // Without a trusted catalog the row stays listed but cannot be picked.
     expect(build({ shares: [share('expired', { hostOnline: false, payload: null })] })
       .map(row => [row.deviceId, row.offline])).toEqual([['share:expired', true]]);
   });
@@ -237,7 +227,6 @@ describe('provider shares in the remote Agent catalogs', () => {
   });
 });
 
-// 回归(#6415 review):按记忆恢复的远程选择只检查模型 id 存在、或没读到目录就保留，创建时才失败。
 describe('restoredRemoteAgentUnusable', () => {
   const pick = { deviceId: 'studio', agentKind: 'codex' as const, model: 'gpt-x', providerId: 'openai', effort: '', fastMode: false };
   const ready = { deviceId: 'studio', name: 'Studio', status: 'ready' as const, providers: [] };

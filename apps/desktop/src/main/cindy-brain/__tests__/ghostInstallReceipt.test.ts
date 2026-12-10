@@ -71,9 +71,6 @@ describe('GhostInstallReceiptStore cleanup', () => {
     expect(store.listPendingMutationIdsSync().state).toBe('unreadable');
   });
 
-  // Receipt schema stays stable: an unknown/invalid optional capability is
-  // ignored, not a reason to revoke the old plugin. Existing cases only covered
-  // task/target grants. Minimal input is a malformed UI fact; tier: unit.
   it.each([true, 'invalid', false, undefined])('tolerates optional UI approval fact %j', async fact => {
     const receipt = createSetupReceipt();
     await store.write(receipt);
@@ -86,8 +83,6 @@ describe('GhostInstallReceiptStore cleanup', () => {
     if (result.state === 'approved') expect(result.receipt.uiCapabilityApproved).toBe(fact === true ? true : undefined);
   });
 
-  // Unit: old Host receipts carried supplementary grants. Reading must ignore
-  // that obsolete field without rewriting the file or invalidating the install.
   it('ignores obsolete Host grants without migrating or deleting receipt data', async () => {
     await store.write(createSetupReceipt());
     const file = path.join(stateRoot, 'hello.json');
@@ -117,9 +112,6 @@ describe('GhostInstallReceiptStore cleanup', () => {
     }
   });
 
-  // Unit: main removed Harness grants. Existing optional-UI tests never load a
-  // receipt written by that older Host. A legacy unknown Harness fact must not
-  // revoke the plugin or grant UI; read/write must retain identity and setup.
   it.each([undefined, ['harness:read:tasks'], { obsolete: true }])(
     'round-trips legacy receipts without reviving removed grants: %j', async legacyGrant => {
       const original = createSetupReceipt();
@@ -197,11 +189,6 @@ describe('GhostInstallReceiptStore cleanup', () => {
     });
   }
 
-  // Regression: disabling through Host used to await a fresh snapshot worker before
-  // publishing the receipt, outlasting the remote operation poll. Unit: the receipt
-  // store is the production write entry; existing cleanup cases did not cover disable.
-  // Minimal input: one declared Skill and an unavailable worker. Disabled writes must
-  // commit without it; re-enabling must still verify/rebuild the approved snapshot.
   it('commits a disabled receipt without snapshot work and still verifies re-enabling', async () => {
     const base = createSetupReceipt();
     const receipt = createGhostInstallReceipt({ ...base,
@@ -218,8 +205,6 @@ describe('GhostInstallReceiptStore cleanup', () => {
     expect(mutate).toHaveBeenCalledOnce();
   });
 
-  // Unit, #9801 scope reduction: every Host approval lookup reopens the receipt,
-  // including two lookups in one synchronous segment and queued revocation.
   it('reads fresh receipt bytes throughout a host call without an authorization cache', async () => {
     const receipt = createSetupReceipt();
     receipt.manifest.agent = { hostTools: ['history'] };
@@ -249,7 +234,6 @@ describe('GhostInstallReceiptStore cleanup', () => {
           caller.assertCurrent(); caller.assertCurrent();
           await Promise.resolve();
           if (revoke === 'queued') {
-            // A queued callback must observe revocation before any write.
             const pending = Promise.resolve().then(() => {
               const value = JSON.parse(fs.readFileSync(receiptPath, 'utf8')); value.enabled = false;
               fs.writeFileSync(receiptPath, JSON.stringify(value));
@@ -276,12 +260,9 @@ describe('GhostInstallReceiptStore cleanup', () => {
     expect(await call()).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('PERMISSION_DENIED') }] });
     expect(write).not.toHaveBeenCalled();
     reads = 0; store.read('hello'); store.read('hello');
-    expect(reads).toBe(2); // Ordinary callers never receive an approval cache.
+    expect(reads).toBe(2);
   });
 
-  // Async discovery adds an await window: preserve the sync reader's no-follow
-  // parent gate. A linked namespace must never become an approved installation.
-  // Unit; one valid receipt behind a directory link (junction on Windows).
   it('async reading rejects a linked namespace parent', async () => {
     const outside = path.join(workDir, 'outside');
     await fs.promises.mkdir(outside);
@@ -291,9 +272,6 @@ describe('GhostInstallReceiptStore cleanup', () => {
     expect(await store.readAsync('_ns/acme/hello')).toMatchObject({ state: 'invalid' });
   });
 
-  // Unit regression: repeated store.read() must reuse only icon format validation.
-  // Existing receipt tests do not cover unchanged revision/path with replaced icon
-  // bytes. A same-length invalid replacement must fail, and enabled stays fresh.
   it('reuses unchanged icon validation while checking changed bytes and approval state', () => {
     const receipt = createSetupReceipt();
     const icon = 'data:image/png;base64,' + Buffer.from(workDir).toString('base64');
@@ -327,8 +305,6 @@ describe('GhostInstallReceiptStore cleanup', () => {
     expect(store.read('hello')).toMatchObject({ state: 'invalid' });
   });
 
-  // Unit resource regression: read() must evict validated strings at both cache
-  // budgets; eviction only causes revalidation, never changes approval results.
   it.each([
     { budget: 'entry count', count: 70, payloadSize: 32 },
     { budget: 'retained bytes', count: 7, payloadSize: 700 * 1024 },
@@ -349,16 +325,6 @@ describe('GhostInstallReceiptStore cleanup', () => {
     expect(regexTest.mock.calls.filter(([input]) => input === firstIcon)).toHaveLength(2);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：GhostInstallReceiptStore.read / readForRecovery / readAsync / remove；
-  //   重复读取未改动 receipt 不再重复 JSON.parse 与校验，返回冻结对象；同 inode/同长度/同 mtime
-  //   外部改写、换装新 revision 与删除均立即检出。
-  // - Bug/规则依据：性能报告 GLOBAL-96ZM-N6GP & CN-7DQH-VAEY（热路径反复解析大体积 icon receipt
-  //   导致事件循环阻塞与 GC 风暴），以及 plugin-security-and-authoring.md 每次查询新鲜验盘红线。
-  // - 现有覆盖缺口：既有用例只断言 RegExp.prototype.test 次数，未保护 JSON.parse 跳过、同步/异步
-  //   共用内容校验复用、返回对象不可变性与删除驱逐。
-  // - 最小失败输入：1 份带 base64 图标的 receipt 连续读 3 次（sync + async），随后同 mtime 同长度篡改。
-  // - tier：unit（临时目录真实文件 IO）；实测耗时：全文件 ~0.6–0.8s。
   it('reuses content-verified parsed receipts across sync/async reads while detecting same-stat tamper and swaps', async () => {
     const receipt = createSetupReceipt();
     const icon = 'data:image/png;base64,' + Buffer.alloc(64 * 1024, 0x41).toString('base64');
@@ -384,11 +350,9 @@ describe('GhostInstallReceiptStore cleanup', () => {
     const third = await store.readAsync('hello');
     expect(second).toEqual(first);
     expect(third).toEqual(first);
-    // Still opens fresh bytes on every sync lookup, but avoids re-parsing unchanged bytes.
     expect(opens).toBe(2);
     expect(parseSpy).toHaveBeenCalledTimes(1);
 
-    // External in-place tamper with identical byte length & preserved mtime must fail closed immediately.
     const origStat = fs.statSync(receiptPath);
     const rawBytes = fs.readFileSync(receiptPath, 'utf8');
     const tampered = rawBytes.replace(icon, icon.slice(0, -1) + '!');
@@ -398,14 +362,11 @@ describe('GhostInstallReceiptStore cleanup', () => {
     expect(store.read('hello')).toMatchObject({ state: 'invalid' });
     expect(parseSpy).toHaveBeenCalledTimes(2);
 
-    // Replacing with a new revision (update/swap) must be observed immediately.
     const nextRevision = '00000000-0000-4000-8000-000000000099';
     await store.write({ ...receipt, revision: nextRevision, iconDataUrl: icon });
     const swapped = store.read('hello');
     expect(swapped).toMatchObject({ state: 'approved', receipt: { revision: nextRevision } });
 
-    // Removing the receipt must evict the cached entry directly (rewriting the
-    // exact same bytes immediately after remove must trigger a fresh JSON.parse).
     const swappedRaw = fs.readFileSync(receiptPath);
     const parsesBeforeRemove = parseSpy.mock.calls.length;
     await store.remove('hello');
@@ -416,13 +377,6 @@ describe('GhostInstallReceiptStore cleanup', () => {
     expect(store.readForRecovery('hello')).toEqual({ state: 'missing' });
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：GhostInstallReceiptStore.read 扫描 8 个各带 600 KiB 图标的独立插件
-  //   （总量 4.8 MiB > 旧 4 MiB icon 缓存上限）时，第二轮扫描 0 次 JSON.parse / 0 次正则重验。
-  // - Bug/规则依据：GLOBAL-96ZM-N6GP 中多插件大图标导致 4 MiB icon LRU 抖动与持续重复解析。
-  // - 现有覆盖缺口：既有预算用例把 7 个图标反复写到同一个 hello.json，未覆盖多插件并存超过 4 MiB 的稳态扫描。
-  // - 最小失败输入：8 个不同插件 id 各 600 KiB base64 图标，连续两轮 read()。
-  // - tier：unit（临时目录真实文件 IO）；实测耗时：全文件 ~0.6–0.8s。
   it('avoids re-parsing across multi-plugin sweeps exceeding the 4 MiB icon validation cache', async () => {
     const base = createSetupReceipt();
     const ids = Array.from({ length: 8 }, (_, index) => `big-plugin-${index}`);
@@ -438,7 +392,6 @@ describe('GhostInstallReceiptStore cleanup', () => {
         iconDataUrl,
       });
     }
-    // First sweep populates content-verified parsed entries.
     for (const id of ids) expect(store.read(id).state).toBe('approved');
 
     const parseSpy = vi.spyOn(JSON, 'parse');
@@ -571,8 +524,6 @@ describe('GhostInstallReceiptStore cleanup', () => {
     expect(approved).toMatchObject({ state: 'approved', receipt: { taskCapabilityApproved: true, targetCapabilityApproved: true, revision: receipt.revision } });
   });
 
-  // Rule: approved control points persist across reads, keep only names this manifest still declares,
-  // Contract: old receipts stay approved without auto grants; only still-declared grants persist.
   it('round trips explicit auto tool grants without granting predeclared tools', async () => {
     const receipt = createSetupReceipt();
     receipt.manifest.tools = [{ name: 'read', description: 'Read', approval: 'auto' },
@@ -587,9 +538,6 @@ describe('GhostInstallReceiptStore cleanup', () => {
     } });
   });
 
-  // #9803 regression, unit: real receipt write/read keeps the installed manifest
-  // and old control-point grants but neither stores nor consumes runtime grants.
-  // Minimum input: a whole approved install with a stale five-point list.
   it('ignores runtime point grants without rewriting old receipt data', async () => {
     const base = createSetupReceipt();
     const fragments = [{ id: 'style', text: 'Static task instructions', order: 10, scope: 'selected-task' as const }];
@@ -612,7 +560,6 @@ describe('GhostInstallReceiptStore cleanup', () => {
     expect(await fs.promises.readFile(file, 'utf8')).toBe(previousBytes);
   });
 
-  // Unit: old persisted manifests remain enabled, without converting previously unknown data into authority.
   it('keeps legacy model declarations inert and round trips only explicit model grants', async () => {
     const receipt = createSetupReceipt();
     receipt.manifest.cindy = { image: ['generate'] };
@@ -648,8 +595,6 @@ describe('GhostInstallReceiptStore cleanup', () => {
     });
   });
 
-  // 测试价值：真实 receipt 写读只保留本次 manifest 仍声明、协议可运行的引擎 id；没有该字段的旧 receipt
-  // 照常是已批准安装，只是不授予引擎（plugin-security-and-authoring.md §5，最小输入为缺字段的旧 receipt；unit）。
   it('round trips approved task engines and keeps older receipts approved without them', async () => {
     const base = createSetupReceipt();
     const parsed = validateGhostManifest({ schemaVersion: 3, minCindyVersion: '0.1.61', id: 'hello', name: 'Hello', version: '1.0.0',
@@ -664,8 +609,6 @@ describe('GhostInstallReceiptStore cleanup', () => {
     expect(store.read('hello')).toMatchObject({ state: 'approved', receipt: { approvedHarnesses: ['dsh'], revision: old.receipt.revision } });
   });
 
-  // 测试价值：真实 receipt 写读只保留用户同意过的默认生效标记；没有该字段的旧 receipt 照常是已批准安装，
-  // 只是不默认生效（plugin-security-and-authoring.md §5，最小输入为缺字段的旧 receipt；unit）。
   it('round trips the runtime default-on consent and keeps older receipts approved without it', async () => {
     const base = createSetupReceipt();
     const parsed = validateGhostManifest({ schemaVersion: 3, minCindyVersion: '0.1.61', id: 'hello', name: 'Hello', version: '1.0.0',
@@ -692,8 +635,6 @@ describe('GhostInstallReceiptStore cleanup', () => {
     expect(store.read('hello')).toMatchObject({ state: 'approved', receipt: { observeCapabilityApproved: true, revision: receipt.revision } });
   });
 
-  // Unit, installation authority: old per-capability fields are not an additional
-  // grant. Read the real receipt, leave its bytes unchanged, and use its manifest.
   it.each([
     { legacy: undefined }, { legacy: [] }, { legacy: ['history', 'message'] },
     { legacy: 'invalid' }, { legacy: { history: true } },
@@ -753,7 +694,6 @@ describe('GhostInstallReceiptStore cleanup', () => {
         ],
       },
     });
-    // v0.1.48 reads receipt manifests through this author-format validator.
     expect(validateGhostManifest(persisted.manifest).ok).toBe(true);
 
     expect(store.read('hello')).toMatchObject({

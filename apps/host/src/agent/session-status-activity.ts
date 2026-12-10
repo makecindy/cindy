@@ -146,6 +146,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
   const state = createAgentIslandState();
   const relay = new SessionActivityRelay(ports.emit, {
     ...(ports.minIntervalMs !== undefined ? { minIntervalMs: ports.minIntervalMs } : {}),
+    isOrcaWorker,
     now,
     setTimer,
     clearTimer,
@@ -245,10 +246,9 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
 
   const getSessionActivitySnapshots = () => buildAllSessionActivitySnapshots(state).map(toSessionActivity);
 
-  const buildNotificationActivityList = (): AgentIslandSessionActivity[] =>
+  const buildRelayActivityList = (): AgentIslandSessionActivity[] =>
     silencedRelayHolds
-      .apply(getSessionActivitySnapshots())
-      .filter(item => shouldNotifyAgentIslandForSession(AGENT_ISLAND_DISPLAY_CONFIG, isOrcaWorker(item.sessionId)));
+      .apply(getSessionActivitySnapshots());
 
   const clearSilencedRunTimer = (runId: string) => {
     const timer = silencedRunClearTimers.get(runId);
@@ -389,7 +389,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
   const publishStateNow = () => {
     clearStreamPublishTimer();
     syncDisplaySuppression();
-    relay.publish(buildNotificationActivityList());
+    relay.publish(buildRelayActivityList());
     scheduleForegroundPublish();
     schedulePruneTimer();
   };
@@ -826,7 +826,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
     replay(emitFn: (payload: SessionActivityPayload) => void, sessionId?: string): void {
       if (disposed) return;
       syncDisplaySuppression();
-      relay.replay(buildNotificationActivityList(), emitFn, sessionId);
+      relay.replay(buildRelayActivityList(), emitFn, sessionId);
     },
 
     getSessionActivitySnapshots,

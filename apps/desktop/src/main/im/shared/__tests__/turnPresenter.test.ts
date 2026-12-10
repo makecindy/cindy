@@ -15,7 +15,6 @@ import {
   shouldEmitProgressFrame,
 } from '../turnPresenter';
 
-/** 造一个 text 事件(带可选 source / agentMeta), 保持与 translator 透出的形状一致。 */
 function text(
   body: string,
   isFinal: boolean,
@@ -56,7 +55,6 @@ describe('createTurnPresenter — status 事件带出头部 tok/s', () => {
     expect(presenter.applyStatus(status({ tokenSpeed: speed(116.4) }))).toBe(true);
     expect(presenter.activity.tokenRate).toBe(116);
 
-    // 占位帧(无 tokenSpeed)/ 首个输出前的 0 读数 / 坏数据: 不改头部, 避免来回闪。
     expect(presenter.applyStatus(status({}))).toBe(false);
     expect(presenter.applyStatus(status({ tokenSpeed: speed(0, 0) }))).toBe(false);
     expect(presenter.applyStatus(status({ tokenSpeed: { rate: 'fast' } }))).toBe(false);
@@ -65,7 +63,6 @@ describe('createTurnPresenter — status 事件带出头部 tok/s', () => {
     expect(presenter.applyStatus(status({ tokenSpeed: speed(297) }))).toBe(true);
     expect(presenter.composeRunning('').split('\n')[0]).toContain('· 297 tok/s');
 
-    // 与桌面运行状态栏同口径: 不可靠读数隐藏, 而不是显示错数。
     expect(
       presenter.applyStatus(status({ generationReliable: false, tokenSpeed: speed(300) })),
     ).toBe(true);
@@ -80,7 +77,6 @@ describe('createTurnPresenter — buffer-replace 策略(个人 IM 渠道现有�
     p.applyText(text('前半后半', true));
     p.applyText(text('，继续', false));
     expect(p.wholeText()).toBe('前半后半，继续');
-    // buffer 模式下 finalText / progressBody 都是整段缓冲。
     expect(p.finalText()).toBe('前半后半，继续');
     expect(p.progressBody()).toBe('前半后半，继续');
   });
@@ -103,13 +99,10 @@ describe('createTurnPresenter — buffer-replace 策略(个人 IM 渠道现有�
   it('seal / markInteractionBoundary 在 buffer 模式下不改变正文(无消息边界切分)', () => {
     const p = createTurnPresenter({ mode: 'buffer-replace' });
     p.applyText(text('结论', true));
-    // buffer 模式没有定稿段/render 投影, seal 与交互边界都是正文层面的 no-op。
     p.seal();
     p.markInteractionBoundary();
     expect(p.wholeText()).toBe('结论');
     expect(p.finalText()).toBe('结论');
-    // 注: turnRunner 的事件分发对 thinking 直接 return, 从不把 thinking 路由给
-    // presenter —— 故 buffer 模式的正文永远不受 thinking 影响。
   });
 });
 
@@ -118,7 +111,6 @@ describe('createTurnPresenter — finalized-segments 策略(官方 bot 现有行
     const p = createTurnPresenter({ mode: 'finalized-segments' });
     p.applyText(text('先回一句。', true, { source: 'codex' }));
     p.applyText(text('最终结论。', true, { source: 'codex' }));
-    // wholeText 保留两段(整段拼接), 不会只剩最后一条。
     expect(p.wholeText()).toBe('先回一句。\n\n最终结论。');
   });
 
@@ -187,14 +179,13 @@ describe('createTurnPresenter — finalized-segments 策略(官方 bot 现有行
     p.applyText(text('结论: 分两块。', true, { source: 'claude-code', agentMeta: { requestId: 'msg_b' } }));
     p.applyText(text('第二块同一条。', true, { source: 'claude-code', agentMeta: { requestId: 'msg_b' } }));
     p.seal();
-    // 同 requestId → 同一条消息, 两块连拼成一段。
     expect(p.wholeText()).toBe('结论: 分两块。第二块同一条。');
   });
 
   it('claude result 的 fallbackTail(无 agentMeta)与已流增量原样接上, 不误判前缀', () => {
     const p = createTurnPresenter({ mode: 'finalized-segments' });
-    p.applyText(text('最终答案是 4', false)); // 流式增量
-    p.applyText(text('2。', true, { source: 'claude-code' })); // fallbackTail: 只含缺失尾段
+    p.applyText(text('最终答案是 4', false));
+    p.applyText(text('2。', true, { source: 'claude-code' }));
     p.seal();
     expect(p.wholeText()).toContain('最终答案是 42。');
     expect(p.wholeText()).not.toContain('4\n\n2');
@@ -207,7 +198,6 @@ describe('createTurnPresenter — finalized-segments 策略(官方 bot 现有行
     p.applyText(text('结论: 已停止维护。', true, { source: 'claude-code', agentMeta: { uuid: 'b' } }));
     p.seal();
     expect(p.finalText()).toBe('结论: 已停止维护。');
-    // wholeText 仍是整轮(出站引用扫描范围, 与"发什么"无关)。
     expect(p.wholeText()).toContain('我先看看这个链接。');
   });
 
@@ -230,11 +220,10 @@ describe('createProgressEmitter — trailing-edge 1.5s 节流骨架', () => {
       body = 'a';
       emitter.schedule();
       body = 'ab';
-      emitter.schedule(); // 节流窗口内, 不额外排帧
+      emitter.schedule();
       vi.advanceTimersByTime(1500);
-      expect(frames).toEqual(['ab']); // 只发一帧, 取窗口末的最新内容
+      expect(frames).toEqual(['ab']);
 
-      // 内容未变时 ticker 触发也不重复发。
       emitter.ensureTicker();
       vi.advanceTimersByTime(5000);
       expect(frames).toEqual(['ab']);
@@ -248,7 +237,7 @@ describe('createProgressEmitter — trailing-edge 1.5s 节流骨架', () => {
       body = 'abcd';
       emitter.schedule();
       vi.advanceTimersByTime(5000);
-      expect(frames).toEqual(['ab', 'abc']); // stop 后不再发射
+      expect(frames).toEqual(['ab', 'abc']);
     } finally {
       vi.useRealTimers();
     }
@@ -322,7 +311,6 @@ describe('PERSONAL_DRIVER_CAPABILITIES — 个人车道能力基线契约锚定'
   });
 
   it('是 @cindy/im 的 re-export(单一出处, 不是复制的字面量)', () => {
-    // 同一引用 → desktop 侧与 driver 侧读到的是同一份契约, 无第二真相源。
     expect(PERSONAL_DRIVER_CAPABILITIES).toBe(TELEGRAM_PERSONAL_CAPABILITIES);
   });
 
@@ -350,16 +338,12 @@ describe('progress 三槽去重基线 — pending ?? sending ?? lastSent(严格�
   });
 
   it('绝无前缀判据: 候选是基线前缀 / 基线是候选前缀都必须发', () => {
-    // 候选是基线的前缀
     expect(shouldEmitProgressFrame('ab', { lastSent: 'abc' })).toBe(true);
-    // 基线是候选的前缀(流式增量的常见形态)
     expect(shouldEmitProgressFrame('abc', { lastSent: 'ab' })).toBe(true);
   });
 
   it('去重比对的是 pending 槽而非 lastSent(基线优先级生效)', () => {
-    // pending 与候选相等 → 不发, 即便 lastSent 不同
     expect(shouldEmitProgressFrame('x', { pending: 'x', lastSent: 'y' })).toBe(false);
-    // pending 与候选不同 → 发, 即便候选等于 lastSent
     expect(shouldEmitProgressFrame('y', { pending: 'x', lastSent: 'y' })).toBe(true);
   });
 });
@@ -374,12 +358,10 @@ describe('createProgressEmitter — 自定义 policy(节流/上限/惰性)', () 
         ...DEFAULT_PRESENTER_POLICY,
         intermediateThrottleMs: 500,
       });
-      // 首帧总是立即起飞(lastEmitAt=0), 借它把节流基准点拉到"现在"。
       body = 'a';
       emitter.schedule();
       vi.advanceTimersByTime(0);
       expect(frames).toEqual(['a']);
-      // 第二帧受 500ms 窗口约束: 499ms 未到不发, 500ms 发。
       body = 'ab';
       emitter.schedule();
       vi.advanceTimersByTime(499);
@@ -404,7 +386,7 @@ describe('createProgressEmitter — 自定义 policy(节流/上限/惰性)', () 
       body = 'abcdefgh';
       emitter.schedule();
       vi.advanceTimersByTime(1500);
-      expect(frames).toEqual(['abcd…']); // slice(0, 4) + …
+      expect(frames).toEqual(['abcd…']);
       emitter.stop();
     } finally {
       vi.useRealTimers();
@@ -414,7 +396,6 @@ describe('createProgressEmitter — 自定义 policy(节流/上限/惰性)', () 
   it('lazyPlaceholder=false 时正文清空会发空帧(lazy=true 则不发)', () => {
     vi.useFakeTimers();
     try {
-      // lazy=false: 先发 'a', 正文清空后空帧不再被惰性拦截 → 发 '' 清屏。
       const eager: string[] = [];
       let eagerBody = 'a';
       const eagerEmitter = createProgressEmitter((t) => void eager.push(t), () => eagerBody, {
@@ -429,7 +410,6 @@ describe('createProgressEmitter — 自定义 policy(节流/上限/惰性)', () 
       expect(eager).toEqual(['a', '']);
       eagerEmitter.stop();
 
-      // lazy=true(默认): 同样序列下空帧被惰性拦截, 只保留 'a'。
       const lazy: string[] = [];
       let lazyBody = 'a';
       const lazyEmitter = createProgressEmitter((t) => void lazy.push(t), () => lazyBody);
@@ -447,7 +427,6 @@ describe('createProgressEmitter — 自定义 policy(节流/上限/惰性)', () 
 });
 
 describe('createProgressEmitter — 异步 sink 的真实三槽(pending/sending/lastSent)', () => {
-  /** 手动控制 settle 的异步 emit sink: 记录每次 emit 的文本与它的 resolver。 */
   function asyncSink() {
     const emitted: string[] = [];
     const resolvers: Array<() => void> = [];
@@ -468,22 +447,19 @@ describe('createProgressEmitter — 异步 sink 的真实三槽(pending/sending/
         intermediateThrottleMs: 100,
       });
 
-      // 首帧 F1 起飞(wait=0), sending='F1' 且尚未 settle。
       body = 'F1';
       emitter.schedule();
       vi.advanceTimersByTime(0);
       expect(sink.emitted).toEqual(['F1']);
 
-      // in-flight 期间连来两帧 → 压 pending, 只保留最新 F3, 不额外 emit。
       body = 'F2';
       emitter.schedule();
       vi.advanceTimersByTime(100);
       body = 'F3';
       emitter.schedule();
       vi.advanceTimersByTime(100);
-      expect(sink.emitted).toEqual(['F1']); // 仍只发了 F1
+      expect(sink.emitted).toEqual(['F1']);
 
-      // F1 settle → 提升 lastSent='F1', 冲刷 pending → 发最新的 F3(跳过被覆盖的 F2)。
       sink.resolvers[0]();
       await Promise.resolve();
       expect(sink.emitted).toEqual(['F1', 'F3']);
@@ -505,14 +481,12 @@ describe('createProgressEmitter — 异步 sink 的真实三槽(pending/sending/
       body = 'X';
       emitter.schedule();
       vi.advanceTimersByTime(0);
-      expect(sink.emitted).toEqual(['X']); // sending='X'
+      expect(sink.emitted).toEqual(['X']);
 
-      // in-flight 期间内容没变(仍 'X') → 去重命中 sending, 不压 pending。
       emitter.schedule();
       vi.advanceTimersByTime(100);
       sink.resolvers[0]();
       await Promise.resolve();
-      // 没有 pending 需要冲刷, 依旧只发过一帧。
       expect(sink.emitted).toEqual(['X']);
       emitter.stop();
     } finally {
@@ -534,12 +508,12 @@ describe('createProgressEmitter — 异步 sink 的真实三槽(pending/sending/
       vi.advanceTimersByTime(0);
       body = 'B';
       emitter.schedule();
-      vi.advanceTimersByTime(100); // B 压 pending(A 仍 in-flight)
+      vi.advanceTimersByTime(100);
 
-      emitter.stop(); // 收口: 丢弃 pending
+      emitter.stop();
       sink.resolvers[0]();
       await Promise.resolve();
-      expect(sink.emitted).toEqual(['A']); // B 不再发出
+      expect(sink.emitted).toEqual(['A']);
     } finally {
       vi.useRealTimers();
     }
@@ -547,7 +521,6 @@ describe('createProgressEmitter — 异步 sink 的真实三槽(pending/sending/
 });
 
 describe('createProgressEmitter — async emit 失败/重试状态机(P2: reject 不污染 lastSent)', () => {
-  /** 可分别 resolve / reject 每次出站的异步 sink。 */
   function controllableSink() {
     const emitted: string[] = [];
     const settlers: Array<{ resolve: () => void; reject: () => void }> = [];
@@ -559,7 +532,6 @@ describe('createProgressEmitter — async emit 失败/重试状态机(P2: reject
     };
     return { emit, emitted, settlers };
   }
-  /** 冲刷 .then(onReject) 这层微任务(reject 已被第二参数处理, 不产生 unhandledRejection)。 */
   const flush = async (): Promise<void> => {
     await Promise.resolve();
     await Promise.resolve();
@@ -576,16 +548,14 @@ describe('createProgressEmitter — async emit 失败/重试状态机(P2: reject
       });
       emitter.schedule();
       vi.advanceTimersByTime(0);
-      expect(sink.emitted).toEqual(['F1']); // sending='F1' in-flight
+      expect(sink.emitted).toEqual(['F1']);
 
-      // 出站失败: 清 in-flight、保留 lastSent(仍 undefined), 不把 F1 记作已送达。
       sink.settlers[0].reject();
       await flush();
 
-      // 内容未变仍是 F1 → 下一次 schedule 判为"与基线不等"(F1 !== lastSent)重新起飞。
       emitter.schedule();
       vi.advanceTimersByTime(100);
-      expect(sink.emitted).toEqual(['F1', 'F1']); // 同一帧成功重试, 未被去重吞掉
+      expect(sink.emitted).toEqual(['F1', 'F1']);
       sink.settlers[1].resolve();
       await flush();
       emitter.stop();
@@ -605,10 +575,9 @@ describe('createProgressEmitter — async emit 失败/重试状态机(P2: reject
       });
       emitter.schedule();
       vi.advanceTimersByTime(0);
-      sink.settlers[0].resolve(); // 成功 → lastSent='X'
+      sink.settlers[0].resolve();
       await flush();
 
-      // 相同内容再次 schedule → 命中 lastSent 去重, 不重发。
       emitter.schedule();
       vi.advanceTimersByTime(100);
       expect(sink.emitted).toEqual(['X']);
@@ -629,13 +598,12 @@ describe('createProgressEmitter — async emit 失败/重试状态机(P2: reject
       });
       emitter.schedule();
       vi.advanceTimersByTime(0);
-      expect(sink.emitted).toEqual(['A']); // sending='A'
+      expect(sink.emitted).toEqual(['A']);
 
       body = 'B';
       emitter.schedule();
-      vi.advanceTimersByTime(100); // 'B' 压 pending(A 仍 in-flight)
+      vi.advanceTimersByTime(100);
 
-      // A 失败: 不记 lastSent, 但要冲刷 pending → 发更新的 B。
       sink.settlers[0].reject();
       await flush();
       expect(sink.emitted).toEqual(['A', 'B']);
@@ -660,10 +628,10 @@ describe('createProgressEmitter — async emit 失败/重试状态机(P2: reject
       vi.advanceTimersByTime(0);
       body = 'B';
       emitter.schedule();
-      vi.advanceTimersByTime(100); // pending='B'
+      vi.advanceTimersByTime(100);
 
       emitter.stop();
-      sink.settlers[0].reject(); // 收口后失败: 既不发 B, 也不重试 A
+      sink.settlers[0].reject();
       await flush();
       expect(sink.emitted).toEqual(['A']);
     } finally {
@@ -672,14 +640,6 @@ describe('createProgressEmitter — async emit 失败/重试状态机(P2: reject
   });
 });
 
-/*
- * 测试价值（createTurnPresenter — 渲染能力边界与 cindy-ui 进度快照降级）
- * - 生产入口与可观察结果：createTurnPresenter(onProgress) 为官方 hook 推送流式快照。
- * - 依据：外部 IM（不支持 cindy-ui）在流式阶段收到未闭合/已提交 cindy-ui JSON 时不得透传原始协议，
- *   同时保留 wholeText()/finalText() 原文供落库与上游收口判定；支持 cindy-ui 的 Cindy 原生端保留原文。
- * - 覆盖缺口：既有用例仅测纯文本进度，未覆盖 cindy-ui 流式围栏、whole/latest 截断按降级长度计算及能力边界。
- * - 最小失败输入：分块注入 ```cindy → ```cindy-ui\n{"version":1 → 完整 op；tier：unit。
- */
 describe('createTurnPresenter — cindy-ui rendering capability boundary', () => {
   const richBlock = '```cindy-ui\n'
     + JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'h', kind: 'heading', props: { text: '实时摘要' } }) + '\n'
@@ -707,7 +667,6 @@ describe('createTurnPresenter — cindy-ui rendering capability boundary', () =>
       expect(frames.at(-1)).toContain('✓ 拉取数据');
       expect(frames.join('\n')).not.toContain('cindy-ui');
       expect(frames.join('\n')).not.toContain('"op"');
-      // 原始文本保持完整，供会话落库及收口链路独立处理。
       expect(p.wholeText()).toContain('```cindy-ui');
       p.stopProgress();
     } finally {

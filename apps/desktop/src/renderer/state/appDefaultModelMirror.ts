@@ -1,4 +1,5 @@
 import {
+  applyAgentDeviceModelChoice,
   applyAppDefaultModelSelection,
   getDraftForOwnerPreferenceSync,
   getDraftPermissionPreference,
@@ -17,17 +18,11 @@ import {
   setAgentDeviceModelFast,
   snapshotAllAgentDeviceModelMemoryForOwner,
 } from '@/state/agentDeviceModelMemory';
+import { sanitizeAgentDeviceId } from '../../shared/agentDeviceId';
 import type { AppDefaultModelSelection } from '../../shared/appDefaultModelSelection';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush';
 import type { Effort } from '@/lib/userPreferences.types';
 
-/**
- * Construct the renderer -> main mirror payload for `syncNewMakerDraft`.
- *
- * Keeps `selectedRoute` strictly on the last selected local built-in route while
- * mirroring the active application default (local / remote built-in / ACP) separately
- * in `selectedAppDefaultRoute`, along with overlay state and per-device tuning memory.
- */
 export function buildNewMakerDraftMirrorPayload(options: {
   ownerStamp: DataOwnerPushStamp;
   draft?: NewMakerDraft | null;
@@ -94,10 +89,6 @@ export function buildNewMakerDraftMirrorPayload(options: {
   };
 }
 
-/**
- * Apply an explicit app-default selection to the draft store and synchronize
- * the matching per-device or local model tuning memory (including explicit effort clears).
- */
 export function applyAppDefaultModelSelectionAndSyncMemory(selection: AppDefaultModelSelection): boolean {
   if (!applyAppDefaultModelSelection(selection)) return false;
   const route = selection.route;
@@ -138,4 +129,40 @@ export function applyAppDefaultModelSelectionAndSyncMemory(selection: AppDefault
     }
   }
   return true;
+}
+
+export interface AgentDeviceModelPreference {
+  agentDeviceId: unknown;
+  agentDeviceName?: unknown;
+  agent: 'claude-code' | 'codex' | 'pi';
+  providerId: string;
+  modelId: string;
+  effort?: string;
+  fast?: boolean | 'ultrafast';
+  markModelChoice: boolean;
+}
+
+export function applyAgentDeviceModelPreference(preference: AgentDeviceModelPreference): boolean {
+  const agentDeviceId = sanitizeAgentDeviceId(preference.agentDeviceId);
+  const providerId = preference.providerId.trim();
+  if (!agentDeviceId || !providerId || !preference.modelId) return false;
+  if (preference.effort !== undefined) {
+    setAgentDeviceModelEffort(agentDeviceId, preference.agent, providerId, preference.modelId, preference.effort as Effort);
+  }
+  if (preference.fast !== undefined) {
+    setAgentDeviceModelFast(agentDeviceId, preference.agent, providerId, preference.modelId, preference.fast);
+  }
+  if (!preference.markModelChoice) return false;
+  const agentDeviceName = typeof preference.agentDeviceName === 'string'
+    ? preference.agentDeviceName.trim()
+    : '';
+  return applyAgentDeviceModelChoice({
+    agentDeviceId,
+    ...(agentDeviceName ? { agentDeviceName } : {}),
+    agent: preference.agent,
+    providerId,
+    model: preference.modelId,
+    effort: (preference.effort ?? '') as Effort,
+    fastMode: preference.fast ?? false,
+  });
 }

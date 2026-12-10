@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
 
-// 「开启协同」/「创建新 Worker」弹窗：预设、首条任务、收起的「更多设置」。
-// 只模拟 preload 读接口；不登录、不联网、不启动 Agent，提交只记录表单。
 export default {
   name: 'collab-start',
   entry: './fixture.tsx',
@@ -19,6 +17,7 @@ export default {
     'permission-default-unavailable': { about: 'A rejected permission reset tells the user how to retry' },
     'permission-remote-window-unavailable': { about: 'A remote reset with no writable window tells the user where to open Cindy' },
     'permission-default': { about: 'Restore the task computer’s current Worker default, with Full access confirmation and a reopen check' },
+    buddies: { about: 'Buddies available: the plain Worker option with its bot mark comes first and keeps roles; picking a buddy hides roles' },
   },
   async ready(page) {
     await page.getByRole('dialog').waitFor();
@@ -35,6 +34,28 @@ export default {
       ),
       exact: true,
     });
+
+    if (ui.case === 'buddies') {
+      const members = page.getByRole('radiogroup', { name: await ui.t('orca.createWorker.memberLabel') });
+      await members.waitFor();
+      const worker = members.getByRole('radio').first();
+      assert.equal(await worker.getAttribute('aria-checked'), 'true');
+      await (await template('developer')).waitFor();
+      await ui.capture('worker-selected');
+
+      await members.getByRole('radio', { name: '日程助手', exact: true }).click();
+      await (await template('developer')).waitFor({ state: 'detached' });
+      assert.equal(await worker.getAttribute('aria-checked'), 'false');
+      await ui.capture('buddy-selected');
+
+      assert.deepEqual(await members.getByRole('radio').allTextContents(), [
+        await ui.t('orca.createWorker.plainWorker'),
+        '日程助手',
+        '写作伙伴',
+      ]);
+      assert.equal(await worker.locator('svg').count(), 1, 'the plain Worker option carries the bot mark');
+      return;
+    }
 
     if (ui.case === 'permission-remote-window-unavailable') {
       const permission = page.getByTestId('worker-permission-mode').getByRole('button');
@@ -86,7 +107,6 @@ export default {
       const panel = page.getByRole('listbox', { name: await ui.t('newChat.modelSelector.modelListAria') });
       await panel.waitFor();
       await ui.capture('choose-available-model');
-      // Dismissing and reopening the action must work, even without changing the saved route.
       await page.keyboard.press('Escape');
       await panel.waitFor({ state: 'hidden' });
       await choose.click();
@@ -112,7 +132,6 @@ export default {
     }
 
     if (ui.case === 'remote') {
-      // 那台电脑的清单：它加过的角色排在最前并带回记的内容，它移除过的「测试」不出现。
       const saved = page.getByRole('radio', { name: 'researcher', exact: true });
       await saved.waitFor();
       assert.equal(await saved.getAttribute('aria-checked'), 'true');
@@ -125,9 +144,7 @@ export default {
       assert.equal(call.args[0].kind, 'remember');
       assert.equal(call.args[0].role, 'researcher');
       assert.equal(call.args[0].task, 'Read the changelog');
-      // 不分角色的「上次选择」也交给那台电脑。
       assert.equal(typeof call.args[0].choice?.agent, 'string');
-      // 这台电脑自己什么都不记：角色、上次用的 Agent / 模型 / 权限都没写。
       const local = await page.evaluate(() => globalThis.localStorage.getItem('workerCreationPrefs'));
       assert.equal(local, null);
       return;
@@ -140,10 +157,8 @@ export default {
       return;
     }
 
-    // 没有上次的选择时停在排第一的「审查」。
     assert.equal(await (await template('reviewer')).getAttribute('aria-checked'), 'true');
 
-    // 任务框底栏提供与主输入框统一规范的 30px 圆形语音输入按钮。
     const voiceButton = page.getByTestId('collab-task-voice');
     await voiceButton.waitFor();
     const voiceFrame = await voiceButton.evaluate((node) => ({
@@ -167,7 +182,6 @@ export default {
     assert.equal(await task.inputValue(), '');
     await ui.capture('developer-empty-task');
 
-    // 没改过的预设任务跟着预设换；用户写过的内容留着。
     await (await template('tester')).click();
     assert.equal(await task.inputValue(), await ui.t('orca.createWorker.templates.tester.task'));
     await task.fill('Check the login flow only');
@@ -181,7 +195,6 @@ export default {
     await role.fill('researcher');
     await ui.capture('custom-role');
 
-    // 权限菜单从任务框底部展开，必须浮在弹窗之上并且点得到。
     const permission = page.getByTestId('worker-permission-mode').getByRole('button');
     await permission.click();
     await ui.capture('permission-menu');
@@ -204,7 +217,6 @@ export default {
     assert.equal(form.initialTask, 'Check the login flow only');
     assert.equal(form.workerPermissionMode, 'bypassPermissions');
 
-    // 再次打开：自定义角色留在这一排并被选中，带回上次的文字和权限。
     await page.getByRole('button', { name: 'Reopen', exact: true }).click();
     await page.getByRole('dialog').waitFor();
     const saved = page.getByRole('radio', { name: 'researcher', exact: true });
@@ -213,13 +225,11 @@ export default {
     assert.equal(await role.count(), 0, 'a saved role needs no name input');
     await ui.capture('reopened-with-saved-role');
 
-    // 内置预设没记过文字时仍是自带的一句话；切回自定义角色又带回它的文字。
     await (await template('reviewer')).click();
     assert.equal(await task.inputValue(), await ui.t('orca.createWorker.templates.reviewer.task'));
     await saved.click();
     assert.equal(await task.inputValue(), 'Check the login flow only');
 
-    // 这一排按最近使用排序：刚用过的自定义角色在最前。
     const order = async () => page.getByRole('radio').allTextContents();
     const builtinName = async (id) => ui.t(`orca.createWorker.templates.${id}.name`);
     assert.deepEqual(await order(), [
@@ -229,7 +239,6 @@ export default {
       await builtinName('tester'),
     ]);
 
-    // 移除按钮平时不显示，鼠标移到角色上才出现；点了先确认，取消则不动。
     const removeButton = async (name) =>
       page.getByRole('button', { name: await ui.t('orca.createWorker.removePreset', { role: name }), exact: true });
     const confirmRemoval = page.getByRole('button', {
@@ -242,7 +251,6 @@ export default {
         ([node, expected]) => globalThis.getComputedStyle(node).opacity === expected,
         [await researcherRemove.elementHandle(), value],
       );
-    // 上一步刚点过这个角色，先把鼠标移开。
     await page.mouse.move(2, 2);
     await opacityIs('0');
     await ui.capture('roles-at-rest');
@@ -255,10 +263,8 @@ export default {
     await page
       .getByRole('button', { name: await ui.t('orca.createWorker.removePresetConfirm.cancel'), exact: true })
       .click();
-    // 确认弹窗关闭后表单才重新可操作；角色还在。
     await saved.waitFor();
 
-    // 确认后移除；内置角色也一样能移除。确认弹窗完全关闭、表单重新可操作后再看结果。
     const confirmAndSettle = async () => {
       await confirmRemoval.click();
       await confirmRemoval.waitFor({ state: 'detached' });

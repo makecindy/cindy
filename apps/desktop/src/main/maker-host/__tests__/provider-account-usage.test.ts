@@ -325,7 +325,6 @@ describe('parseDeepSeekAccountUsage', () => {
         1,
       ),
     ).toThrow(/invalid/);
-    // 非十进制字符串（如科学计数 / 注入）不得进入展示层。
     expect(() =>
       parseDeepSeekAccountUsage(
         {
@@ -380,8 +379,6 @@ describe('parseZhipuCodingPlanQuota', () => {
   });
 
   it('classifies unit-less limits by reset order (new plan variant), ignoring TIME_LIMIT', () => {
-    // 新套餐 unit 缺失变体：两条 TOKENS_LIMIT，nextResetTime 较近的归 5 小时、
-    // 较远的归周限；故意把周限放数组前面，验证不依赖输入顺序。
     const snapshot = parseZhipuCodingPlanQuota(
       {
         success: true,
@@ -457,7 +454,6 @@ describe('resolveProviderAccountUsage', () => {
       integrationId: 'zhipu-coding-plan-quota-v1',
       endpoint: 'https://open.bigmodel.cn/api/monitor/usage/quota/limit',
     });
-    // 按量付费（/api/paas）同域不认领。
     setAccountUsageProviderReader(() =>
       mkProvider({
         id: 'zhipu-glm',
@@ -543,6 +539,63 @@ describe('readProviderAccountUsage', () => {
     vi.restoreAllMocks();
   });
 
+  it.each([
+    { firstHasKey: true, status: 200, kind: 'deepseek-balance', agent: 'claude-code', endpoint: 'https://api.deepseek.com/user/balance' },
+    { firstHasKey: true, status: 401, kind: 'deepseek-balance', agent: 'claude-code', endpoint: 'https://api.deepseek.com/user/balance' },
+    { firstHasKey: false, status: 200, kind: 'opencode-go-quota', agent: 'pi', endpoint: 'https://opencode.ai/zen/go/v1/usage' },
+    { firstHasKey: false, status: 401, kind: 'opencode-go-quota', agent: 'pi', endpoint: 'https://opencode.ai/zen/go/v1/usage' },
+  ])('identifies the actual mixed-provider read and refresh ($agent, HTTP $status)', async ({ firstHasKey, status, kind, agent, endpoint }) => {
+    setAccountUsageProviderReader(id => mkProvider({ id, routing: {
+      'claude-code': { upstream: 'https://api.deepseek.com/anthropic', authStrategy: 'api-key-header' },
+      pi: { upstream: 'https://opencode.ai/zen/go/v1', authStrategy: 'api-key-header' },
+    } }));
+    setAccountUsageKeyReader((_id, agent) => agent === 'pi' || (agent === 'claude-code' && firstHasKey) ? `fixture-${agent}` : null);
+    const requests: Array<{ endpoint: string; agentMatches: boolean }> = [];
+    setAccountUsageFetch(async (input, init) => {
+      requests.push({ endpoint: String(input), agentMatches: new Headers(init?.headers).get('Authorization') === `Bearer fixture-${agent}` });
+      return jsonRes(status === 200 ? (firstHasKey ? DEEPSEEK_BALANCE : OPENCODE_GO_USAGE) : {}, status);
+    });
+    const first = await readProviderAccountUsage({ providerId: 'mixed' });
+    nowMs += 16_000;
+    const refresh = await readProviderAccountUsage({ providerId: 'mixed', forceRefresh: true });
+    expect(requests).toEqual(Array.from({ length: 2 }, () => ({ endpoint, agentMatches: true })));
+    for (const result of [first, refresh]) {
+      expect(result).toMatchObject(status === 200
+        ? { status: 'ready', agent, snapshot: { kind } }
+        : { status: 'unavailable', usageKind: kind, error: 'auth' });
+    }
+  });
+
+  it('delivers reverse-order provider refresh replies to their original accounts', async () => {
+    setAccountUsageProviderReader(id => mkProvider({ id, routing: id === 'a' ? {
+      'claude-code': { upstream: 'https://api.deepseek.com/anthropic', authStrategy: 'api-key-header' },
+      pi: { upstream: 'https://opencode.ai/zen/go/v1', authStrategy: 'api-key-header' },
+    } : { pi: { upstream: 'https://opencode.ai/zen/go/v1', authStrategy: 'api-key-header' } } }));
+    setAccountUsageKeyReader((id, agent) => `fixture-${id}-${agent}`);
+    const requests: Array<{ endpoint: string; role: string }> = [];
+    let resolveDeepSeek!: (response: Response) => void;
+    setAccountUsageFetch(async (input, init) => {
+      const endpoint = String(input);
+      const auth = new Headers(init?.headers).get('Authorization');
+      requests.push({ endpoint, role: auth === 'Bearer fixture-a-claude-code' ? 'A' : auth === 'Bearer fixture-b-pi' ? 'B' : 'unexpected' });
+      if (endpoint === 'https://api.deepseek.com/user/balance') return new Promise(resolve => { resolveDeepSeek = resolve; });
+      return jsonRes(OPENCODE_GO_USAGE);
+    });
+    const a = readProviderAccountUsage({ providerId: 'a', forceRefresh: true });
+    const b = await readProviderAccountUsage({ providerId: 'b', forceRefresh: true });
+    resolveDeepSeek(jsonRes(DEEPSEEK_BALANCE));
+    const aResult = await a;
+    expect(requests).toEqual([
+      { endpoint: 'https://api.deepseek.com/user/balance', role: 'A' },
+      { endpoint: 'https://opencode.ai/zen/go/v1/usage', role: 'B' },
+    ]);
+    expect(b).toMatchObject({ status: 'ready', agent: 'pi', snapshot: { kind: 'opencode-go-quota', windows: [{ id: 'rolling', usedPercent: 25 }, { id: 'weekly', usedPercent: 40 }, { id: 'monthly', usedPercent: 100 }] } });
+    expect(aResult).toMatchObject({ status: 'ready', agent: 'claude-code', snapshot: { kind: 'deepseek-balance', balances: [{ totalBalance: '194.06' }] } });
+    expect(await readProviderAccountUsage({ providerId: 'a' })).toEqual(aResult);
+    expect(await readProviderAccountUsage({ providerId: 'b' })).toEqual(b);
+    expect(requests).toHaveLength(2);
+  });
+
   it('reads Step Plan against only the official plan route, shares aliases, and clears rejected credentials', async () => {
     const route = (upstream: string) => ({ upstream, authStrategy: 'api-key-header' as const });
     setAccountUsageProviderReader((id) => mkProvider({ id, routing: {
@@ -599,7 +652,7 @@ describe('readProviderAccountUsage', () => {
     setAccountUsageFetch(fetch);
     const panel = readZhipuCodingPlanAccountUsage({ providerId: 'mixed' });
     const settings = readProviderAccountUsage({ providerId: 'mixed', agent: 'pi' });
-    await Promise.resolve(); // Both quota views now share the pending account read.
+    await Promise.resolve();
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(fetch).toHaveBeenCalledWith('https://api.z.ai/api/monitor/usage/quota/limit', expect.objectContaining({
       headers: expect.objectContaining({ Authorization: 'fake-pi-key' }),
@@ -650,7 +703,7 @@ describe('readProviderAccountUsage', () => {
     setAccountUsageFetch(fetch);
     const original = readZhipuCodingPlanAccountUsage({ providerId: 'original' });
     const alias = readZhipuCodingPlanAccountUsage({ providerId: 'alias' });
-    await Promise.resolve(); // Keep the original request in flight before changing its key.
+    await Promise.resolve();
     firstKey = 'fake-replacement-glm-key';
     reply(jsonRes({ data: { limits: [{ type: 'CREDIT_LIMIT', unit: 6, percentage: 35 }] } }));
     await expect(original).resolves.toEqual({ status: 'unavailable', error: 'updating' });
@@ -756,7 +809,6 @@ describe('readProviderAccountUsage', () => {
       seen.push(agent);
       return agent === 'codex' ? 'sk-codex' : null;
     });
-    // Pi 会话指定 pi：即使 claude-code/codex 有密钥也不借用，查不到就是 no-credentials。
     const resolution = resolveProviderAccountUsage('deepseek', 'pi');
     expect(resolution).toBeNull();
     expect(seen).toEqual(['pi']);
@@ -765,8 +817,6 @@ describe('readProviderAccountUsage', () => {
     ).resolves.toEqual({ status: 'unavailable', error: 'no-credentials' });
   });
 
-  // PR #7031: CN and Global share an integration id, not an account/cache namespace.
-  // Unit: changing only the upstream must fetch the new endpoint, never return old quota.
   it('isolates CN and Global snapshots even when the stored key is unchanged', async () => {
     let upstream = 'https://open.bigmodel.cn/api/anthropic';
     setAccountUsageProviderReader(() => mkProvider({
@@ -782,6 +832,7 @@ describe('readProviderAccountUsage', () => {
     upstream = 'https://api.z.ai/api/anthropic';
     await expect(readProviderAccountUsage({ providerId: 'deepseek' })).resolves.toEqual({
       status: 'unavailable', error: 'auth',
+      usageKind: 'zhipu-coding-plan-quota',
       dashboardUrl: 'https://z.ai/manage-apikey/coding-plan/personal/my-plan',
     });
     expect(fetchMock).toHaveBeenLastCalledWith(
@@ -789,8 +840,6 @@ describe('readProviderAccountUsage', () => {
     );
   });
 
-  // PR #7031 review: a delayed failure must neither replace a concurrent success
-  // nor discard its TTL/Retry-After state. Unit, promises control ordering without waits.
   it.each([false, true])('retains a concurrent fresh balance after a late failure (prior cache: %s)', async (seedCache) => {
     if (seedCache) {
       setAccountUsageFetch((async () => jsonRes(DEEPSEEK_BALANCE)) as typeof fetch);
@@ -811,8 +860,6 @@ describe('readProviderAccountUsage', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  // PR #7031: failure settlement preserves the latest snapshot/TTL and the longest
-  // active Retry-After, in either completion order. Unit; controlled promises, no I/O.
   it.each([
     { firstWait: 0, lateWait: 600 },
     { firstWait: 600, lateWait: 0 },
@@ -885,8 +932,6 @@ describe('readProviderAccountUsage', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  // The settings page may use a later engine's key; metadata follows the endpoint
-  // actually queried, including unavailable results, rather than the first route.
   it.each([200, 401])('returns the Global dashboard for the resolved engine (HTTP %s)', async (status) => {
     setAccountUsageProviderReader(() => mkProvider({ routing: {
       'claude-code': { upstream: 'https://open.bigmodel.cn/api/anthropic', authStrategy: 'api-key-header' },
@@ -904,8 +949,39 @@ describe('readProviderAccountUsage', () => {
     await readProviderAccountUsage({ providerId: 'deepseek' });
     setAccountUsageKeyReader(() => 'sk-other-account');
     await readProviderAccountUsage({ providerId: 'deepseek' });
-    // 换 key = 换账户：不得命中旧账户缓存。
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([200, 503])('drops an in-flight DeepSeek HTTP %s result from a replaced key', async (status) => {
+    let key = 'fake-deepseek-key-a';
+    setAccountUsageKeyReader(() => key);
+    const request = { providerId: 'deepseek' };
+    const newBalance = { ...DEEPSEEK_BALANCE, balance_infos: [{
+      ...DEEPSEEK_BALANCE.balance_infos[0], total_balance: '80.00', topped_up_balance: '80.00',
+    }] };
+    let finishOld!: (response: Response) => void;
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonRes(DEEPSEEK_BALANCE))
+      .mockImplementationOnce(() => new Promise<Response>(resolve => { finishOld = resolve; }))
+      .mockResolvedValueOnce(jsonRes(newBalance));
+    setAccountUsageFetch(fetchMock as typeof fetch);
+    await expect(readProviderAccountUsage(request)).resolves.toMatchObject({
+      status: 'ready', snapshot: { balances: [{ totalBalance: '194.06' }] },
+    });
+    nowMs += 31 * 60_000;
+    const old = readProviderAccountUsage({ ...request, forceRefresh: true });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    key = 'fake-deepseek-key-b';
+    const fresh = await readProviderAccountUsage(request);
+    expect(fresh).toMatchObject({ status: 'ready', snapshot: { balances: [{ totalBalance: '80.00' }] } });
+    finishOld(jsonRes(DEEPSEEK_BALANCE, status));
+
+    await expect(old).resolves.toEqual({ status: 'unavailable', error: 'updating' });
+    await expect(readProviderAccountUsage(request)).resolves.toEqual(fresh);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls.map(([, options]) => options.headers.Authorization)).toEqual([
+      'Bearer fake-deepseek-key-a', 'Bearer fake-deepseek-key-a', 'Bearer fake-deepseek-key-b',
+    ]);
   });
 
   it('serves stale snapshot without network while inside the Retry-After window', async () => {
@@ -918,10 +994,9 @@ describe('readProviderAccountUsage', () => {
     setAccountUsageFetch(fetchMock as unknown as typeof fetch);
     await readProviderAccountUsage({ providerId: 'deepseek' });
     expect(calls).toBe(1);
-    nowMs += 31 * 60_000; // 空闲 TTL 过期，触发第二次拉取 → 429 + Retry-After。
+    nowMs += 31 * 60_000;
     await readProviderAccountUsage({ providerId: 'deepseek' });
     expect(calls).toBe(2);
-    // 429 失败后重置时间未到：不再发请求，回 stale 快照。
     const third = await readProviderAccountUsage({ providerId: 'deepseek' });
     expect(calls).toBe(2);
     expect(third).toMatchObject({ status: 'ready', stale: true, error: 'rate-limited' });
@@ -933,14 +1008,12 @@ describe('readProviderAccountUsage', () => {
     await readProviderAccountUsage({ providerId: 'deepseek' });
     await readProviderAccountUsage({ providerId: 'deepseek' });
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    // Idle reads stay cached past 2m until 30m.
     nowMs += 6 * 60_000;
     await readProviderAccountUsage({ providerId: 'deepseek' });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     nowMs += 24 * 60_000;
     await readProviderAccountUsage({ providerId: 'deepseek' });
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    // Real turn activity switches to the 2m active cadence.
     recordProviderAccountActivity('deepseek');
     nowMs += 60_000;
     await readProviderAccountUsage({ providerId: 'deepseek' });
@@ -948,13 +1021,12 @@ describe('readProviderAccountUsage', () => {
     nowMs += 60_000;
     await readProviderAccountUsage({ providerId: 'deepseek' });
     expect(fetchMock).toHaveBeenCalledTimes(3);
-    // Without further turns, returns to the 30m idle cadence.
     nowMs += 6 * 60_000;
     await readProviderAccountUsage({ providerId: 'deepseek' });
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
-  it('maps upstream failures to error codes and keeps stale snapshots', async () => {
+  it('clears the DeepSeek snapshot when its API key is rejected', async () => {
     let calls = 0;
     const fetchMock = vi.fn(async () => {
       calls += 1;
@@ -966,8 +1038,88 @@ describe('readProviderAccountUsage', () => {
     expect(first.status).toBe('ready');
     nowMs += 31 * 60_000;
     const second = await readProviderAccountUsage({ providerId: 'deepseek' });
-    expect(second).toMatchObject({ status: 'ready', stale: true, error: 'auth' });
-    expect((second as { snapshot: { balances: unknown[] } }).snapshot.balances).toHaveLength(1);
+    expect(second).toMatchObject({ status: 'unavailable', error: 'auth' });
+    expect(second).not.toHaveProperty('snapshot');
+    await expect(readProviderAccountUsage({ providerId: 'deepseek', forceRefresh: true })).resolves.toEqual(second);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([200, 503])('handles a late DeepSeek auth rejection after a concurrent HTTP %s', async (status) => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(jsonRes(DEEPSEEK_BALANCE));
+    setAccountUsageFetch(fetchMock as typeof fetch);
+    const request = { providerId: 'deepseek' };
+    await readProviderAccountUsage(request);
+    nowMs += 31 * 60_000;
+    let finishAuth!: (response: Response) => void;
+    fetchMock
+      .mockImplementationOnce(() => new Promise<Response>(resolve => { finishAuth = resolve; }))
+      .mockResolvedValueOnce(status === 200 ? jsonRes(DEEPSEEK_BALANCE) : jsonRes({}, status));
+    const auth = readProviderAccountUsage({ ...request, forceRefresh: true });
+    const settled = await readProviderAccountUsage({ ...request, forceRefresh: true });
+    finishAuth(jsonRes({}, 401));
+    if (status === 200) {
+      expect(settled).toMatchObject({ status: 'ready', stale: false, snapshot: { fetchedAt: nowMs } });
+      await expect(auth).resolves.toEqual(settled);
+    } else {
+      expect(settled).toMatchObject({ status: 'ready', stale: true, error: 'server' });
+      await expect(auth).resolves.toMatchObject({ status: 'unavailable', error: 'auth' });
+      await expect(readProviderAccountUsage(request)).resolves.toMatchObject({ status: 'unavailable', error: 'auth' });
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['success', 'auth'] as const)('keeps a newer DeepSeek auth rejection when the %s response settles last', async (settlesLast) => {
+    let finishLast!: (response: Response) => void;
+    const pending = () => new Promise<Response>(resolve => { finishLast = resolve; });
+    const immediate = async (response: Response) => response;
+    const unauthorized = jsonRes({}, 401);
+    const success = jsonRes(DEEPSEEK_BALANCE);
+    const fetchMock = vi.fn()
+      .mockImplementationOnce(settlesLast === 'success' ? pending : () => immediate(success))
+      .mockImplementationOnce(settlesLast === 'auth' ? pending : () => immediate(unauthorized))
+      .mockResolvedValueOnce(jsonRes(DEEPSEEK_BALANCE));
+    setAccountUsageFetch(fetchMock as typeof fetch);
+    const request = { providerId: 'deepseek', forceRefresh: true };
+    const olderRead = readProviderAccountUsage(request);
+    const newerRead = readProviderAccountUsage(request);
+    if (settlesLast === 'success') {
+      await expect(newerRead).resolves.toMatchObject({ status: 'unavailable', error: 'auth' });
+      finishLast(success);
+      await expect(olderRead).resolves.toMatchObject({ status: 'unavailable', error: 'auth' });
+    } else {
+      await expect(olderRead).resolves.toMatchObject({ status: 'ready', stale: false });
+      finishLast(unauthorized);
+      await expect(newerRead).resolves.toMatchObject({ status: 'unavailable', error: 'auth' });
+    }
+    await expect(readProviderAccountUsage(request)).resolves.toMatchObject({ status: 'unavailable', error: 'auth' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    nowMs += 16_000;
+    await expect(readProviderAccountUsage(request)).resolves.toMatchObject({ status: 'ready', stale: false, snapshot: { fetchedAt: nowMs } });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([503, 429])('keeps the last DeepSeek amount and timestamp when a manual read returns %s', async (status) => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonRes(DEEPSEEK_BALANCE))
+      .mockResolvedValueOnce(jsonRes({}, status, { 'retry-after': '60' }))
+      .mockResolvedValueOnce(jsonRes(DEEPSEEK_BALANCE));
+    setAccountUsageFetch(fetchMock as typeof fetch);
+    const request = { providerId: 'deepseek' };
+    const first = await readProviderAccountUsage(request);
+    expect(first).toMatchObject({ status: 'ready' });
+    if (first.status !== 'ready') throw new Error('Expected the original balance');
+    nowMs += 60_000;
+    const failed = await readProviderAccountUsage({ ...request, forceRefresh: true });
+    expect(failed).toMatchObject({ status: 'ready', stale: true, snapshot: first.snapshot });
+    await expect(readProviderAccountUsage({ ...request, forceRefresh: true })).resolves.toMatchObject({
+      status: 'ready', stale: true, snapshot: first.snapshot,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    nowMs += 61_000;
+    await expect(readProviderAccountUsage({ ...request, forceRefresh: true })).resolves.toMatchObject({
+      status: 'ready', stale: false, snapshot: { fetchedAt: nowMs },
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it('rate-limited manual refresh reports throttled', async () => {
@@ -997,7 +1149,6 @@ describe('readProviderAccountUsage', () => {
     );
     const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit) => {
       expect(String(input)).toBe('https://open.bigmodel.cn/api/monitor/usage/quota/limit');
-      // 智谱不加 Bearer 前缀。
       expect((init?.headers as Record<string, string>).Authorization).toBe('sk-test');
       return jsonRes(ZHIPU_QUOTA);
     });
@@ -1039,8 +1190,6 @@ describe('provider runtime key order', () => {
   });
 });
 
-// Kimi subscription request: unit tier. Existing balance tests do not cover OAuth,
-// optional rolling windows, or logout while a quota request is pending (#4287).
 describe('Kimi Code subscription quota', () => {
   let current: Provider;
   let key: string | null;
@@ -1063,8 +1212,6 @@ describe('Kimi Code subscription quota', () => {
   afterEach(resetProviderAccountUsageForTest);
   const read = (forceRefresh = false) => readKimiCodingAccountUsage({ providerId: 'kimi-custom', forceRefresh });
 
-  // PR #7721: the dedicated remote/menu-bar reader must not return another
-  // integration when a mixed provider's earlier runtime points to DeepSeek.
   it('pins implicit reads to Kimi and preserves explicit runtime selection', async () => {
     current.routing['claude-code'] = mkProvider().routing['claude-code'];
     const readKey = vi.fn((_id: string, agent: AgentKind) => agent === 'pi' ? key : 'synthetic-deepseek');
@@ -1086,7 +1233,6 @@ describe('Kimi Code subscription quota', () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
-  // Unit: two engines sharing a token must share the official request but report their own agent.
   it('coalesces OAuth quota by token and fetches again after logout even if the token is reused', async () => {
     current.routing.codex = current.routing.pi;
     current.auth = { method: 'oauth', oauth: { tokenUrl: 'https://auth.kimi.com/api/oauth/token' } } as Provider['auth'];
@@ -1163,7 +1309,7 @@ describe('Kimi Code subscription quota', () => {
     let release!: (response: Response) => void;
     fetcher.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
     const pending = read();
-    await Promise.resolve(); // Let the quota read start before revoking its identity.
+    await Promise.resolve();
     if (change === 'logout') invalidateKimiAccountUsage();
     if (change === 'owner') owner++;
     if (change === 'key') key = 'synthetic-second-key';
@@ -1211,8 +1357,6 @@ describe('OpenCode Go subscription quota', () => {
   const read = (forceRefresh = false) => readOpenCodeGoAccountUsage({ providerId: 'opencode-go', forceRefresh });
   const afterRejection = () => readOpenCodeGoAccountUsage({ providerId: 'opencode-go', agent: 'codex' }, 'after-limit');
 
-  // Unit: the real Go reader must not lend Goal a panel snapshot taken just
-  // before rejection. Existing tests only refreshed after the cache expired.
   it('refreshes once for concurrent rejected turns even after a recent successful panel read', async () => {
     const rolling = OPENCODE_GO_USAGE.usage.rolling;
     fetcher.mockResolvedValueOnce(jsonRes({ usage: { rolling } }));
@@ -1244,7 +1388,7 @@ describe('OpenCode Go subscription quota', () => {
     fetcher.mockResolvedValueOnce(jsonRes({ usage: { rolling: { ...rolling, status: 'rate-limited', percent: 100 } } }));
     const panel = read(true);
     const goal = afterRejection();
-    await Promise.resolve(); // Keep the panel request in flight during the later refresh.
+    await Promise.resolve();
     finishPanel(jsonRes({ usage: { rolling } }));
     await panel;
     const result = await goal;
@@ -1270,7 +1414,7 @@ describe('OpenCode Go subscription quota', () => {
     fetcher.mockImplementationOnce(() => new Promise<Response>(resolve => { finishPanel = resolve; }));
     const panel = read(true);
     const goal = afterRejection();
-    await Promise.resolve(); // Rotate credentials while the panel request is in flight.
+    await Promise.resolve();
     setAccountUsageKeyReader(() => 'synthetic-replacement-key');
     finishPanel(jsonRes(OPENCODE_GO_USAGE));
     for (const result of await Promise.all([panel, goal])) {
@@ -1303,7 +1447,6 @@ describe('OpenCode Go subscription quota', () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
-  // Unit: the caller's engine is independent of the shared credential and refresh window.
   it('shares cold and active-refresh reads only across engines with the same key', async () => {
     current.routing.pi = current.routing.codex;
     current.routing['claude-code'] = current.routing.codex;
@@ -1336,7 +1479,6 @@ describe('OpenCode Go subscription quota', () => {
   });
 });
 
-// Unit tier: Command Code official billing quota integration through readProviderAccountUsage (#14027).
 describe('Command Code subscription quota', () => {
   let current: Provider;
   const fetcher = vi.fn<typeof fetch>();
@@ -1418,7 +1560,6 @@ describe('Command Code subscription quota', () => {
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
-  // Unit: the production reader must coalesce aliases without mixing different keys or response agents.
   it('shares Command Code requests across aliases with the same key and isolates different keys', async () => {
     setAccountUsageKeyReader((providerId, agent) =>
       providerId === 'command-code' && agent === 'codex' ? 'other-fixture-key' : 'same-fixture-key',
@@ -1486,14 +1627,12 @@ describe('Command Code subscription quota', () => {
     expect(creditsCalls).toBe(1);
     expect(subCalls).toBe(1);
 
-    // 16s later: past manual refresh cooldown, still inside subscriptions 120s Retry-After.
     nowMs += 16_000;
     const second = await readProviderAccountUsage({ providerId: 'command-code', forceRefresh: true });
     expect(second).toMatchObject({ status: 'ready', snapshot: { kind: 'command-code-quota', planId: null } });
     expect(creditsCalls).toBe(2);
     expect(subCalls).toBe(1);
 
-    // Past 120s Retry-After: resumes querying subscriptions.
     nowMs += 105_000;
     const third = await readProviderAccountUsage({ providerId: 'command-code', forceRefresh: true });
     expect(third).toMatchObject({ status: 'ready', snapshot: { kind: 'command-code-quota', planId: 'goat' } });
@@ -1515,13 +1654,6 @@ describe('Command Code subscription quota', () => {
     expect(await readProviderAccountUsage({ providerId: 'command-code' })).toEqual({ status: 'unsupported' });
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：mimoTokenPlanUsageEndpoint / parseMimoTokenPlanUsage / readProviderAccountUsage /
-  //   readMimoTokenPlanAccountUsage 对官方三区端点按 Bearer 鉴权解析 UTC 周期与 credits，拒绝非官方/代理端点、
-  //   远端跨版本读取（allowLocalOnly=false），跨引擎共享缓存并在越过 resetsAt 或 401 时刷新/清缓存。
-  // - 需求依据：小米 MiMo Token Plan 个人版套餐余量与恢复时间接入。
-  // - 现有覆盖缺口：此前无 MiMo Token Plan 端点认领、UTC 无后缀日期解析及重置边界刷新单测。
-  // - 最小失败输入与 tier：官方 cn/sgp/ams 与伪造/按量端点、UTC 字符串、mixed route、401 与重置边界；unit。
   it('parses MiMo Token Plan UTC timestamps and quota edge cases strictly', () => {
     expect(mimoTokenPlanUsageEndpoint('https://token-plan-cn.xiaomimimo.com/v1')).toBe('https://token-plan-cn.xiaomimimo.com/v1/platform/token_plan');
     expect(mimoTokenPlanUsageEndpoint('https://token-plan-sgp.xiaomimimo.com/anthropic/')).toBe('https://token-plan-sgp.xiaomimimo.com/v1/platform/token_plan');
@@ -1636,12 +1768,9 @@ describe('Command Code subscription quota', () => {
 
     expect(await readProviderAccountUsage({ providerId: 'mimo-payg' })).toEqual({ status: 'unsupported' });
     expect(await readProviderAccountUsage({ providerId: 'mimo-proxy' })).toEqual({ status: 'unsupported' });
-    // Remote cross-version guard: disallow reading new snapshot kind over untrusted remote channel.
     expect(await readProviderAccountUsage({ providerId: 'mimo-cn' }, undefined, false)).toEqual({ status: 'unsupported' });
-    // Mixed-route provider prioritizes MiMo when agent omitted, and respects explicit agent pinning.
     expect(resolveProviderAccountUsage('mimo-mixed')?.integrationId).toBe('mimo-token-plan-quota-v1');
     expect(resolveProviderAccountUsage('mimo-mixed', 'claude-code')?.integrationId).toBe('deepseek-balance-v1');
-    // Unpinned reads fall through to the MiMo runtime that actually has a stored key (review #4811357331).
     setAccountUsageKeyReader((_id, agent) => (agent === 'codex' ? 'tp-codex-only-key' : null));
     expect(resolveProviderAccountUsage('mimo-cn')).toMatchObject({
       integrationId: 'mimo-token-plan-quota-v1',
@@ -1667,20 +1796,17 @@ describe('Command Code subscription quota', () => {
       snapshot: { kind: 'mimo-token-plan-quota', planCode: 'pro', usedPercent: 15, remainingCredits: 8_500_000 },
     });
     expect(codex).toMatchObject({ status: 'ready', stale: false, snapshot: { usedPercent: 15 } });
-    // Mixed Bailian + MiMo provider pinned to codex reads MiMo instead of falling into Bailian.
     expect(await readProviderAccountUsage({ providerId: 'mimo-bailian-mixed', agent: 'codex' })).toMatchObject({
       status: 'ready',
       agent: 'codex',
       snapshot: { kind: 'mimo-token-plan-quota', usedPercent: 15 },
     });
 
-    // Crossing resetsAt refreshes immediately without manual forceRefresh.
     nowMs = Date.UTC(2026, 8, 21, 12, 1, 1);
     const refreshed = await readProviderAccountUsage({ providerId: 'mimo-cn', agent: 'pi' });
     expect(refreshed).toMatchObject({ status: 'ready', snapshot: { usedPercent: 0, remainingCredits: 10_000_000 } });
     expect(fetcher).toHaveBeenCalledTimes(2);
 
-    // 401 clears cached snapshot instead of serving stale data.
     nowMs += 20_000;
     const rejected = await readProviderAccountUsage({ providerId: 'mimo-cn', forceRefresh: true });
     expect(rejected).toMatchObject({ status: 'unavailable', error: 'auth' });

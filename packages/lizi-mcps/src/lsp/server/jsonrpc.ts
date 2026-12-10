@@ -53,13 +53,6 @@ function parseContentLength(header: string): number {
   return -1;
 }
 
-/**
- * JSON-RPC 2.0 client for LSP stdio transport.
- *
- * LSP frames messages with `Content-Length` headers over stdout/stdin. This
- * class owns framing, pending request correlation, stderr logging, and
- * graceful process close.
- */
 export class LspJsonRpcClient {
   private child: ChildProcessWithoutNullStreams | null = null;
   private nextId = 1;
@@ -212,7 +205,6 @@ export class LspJsonRpcClient {
           try {
             child.kill();
           } catch {
-            // ignore
           }
         }
         resolve();

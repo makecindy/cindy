@@ -8,18 +8,12 @@ import {
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import type { RemoteSession } from '@/session/types';
 
-/**
- * Drives the freshness planner the way Home does: a successful full pull marks a device fresh,
- * reseed requests (registered per device, as Home's handler does) invalidate it, and returning
- * to Home refills only the devices the planner reports as stale.
- */
 function createHarness(deviceIds: readonly string[]) {
   const freshness = createHomeListFreshness();
   const invoke = vi.fn(async (_deviceId: string, _channel: string) => []);
   const unregister = deviceIds.map((deviceId) => remoteSessionStore.registerReseedHandler(deviceId, () => {
     freshness.invalidate(deviceId);
   }));
-  /** Mirrors hydrateDeviceSessionsOnce: capture → list → markFresh (bounded when truncated). */
   const hydrate = async (deviceId: string, beforeResponse?: () => void, truncated = false) => {
     const token = freshness.capture(deviceId);
     await invoke(deviceId, 'local-db:sessions:list');
@@ -54,7 +48,6 @@ function createHarness(deviceIds: readonly string[]) {
 const cleanups: Array<() => void> = [];
 afterEach(() => { while (cleanups.length) cleanups.pop()!(); });
 
-/** Minimal device-link recovery dependencies: the peer is reachable and every step succeeds. */
 function recoveryDeps(): DeviceLinkRehydrateDeps {
   return {
     createDeviceSendCohort: () => 1,
@@ -95,8 +88,6 @@ describe('Home list freshness on return', () => {
   });
 
   it('re-pulls a device after device-link recovery replays its sessions subscription', async () => {
-    // Peer reset, reconnect and foreground return all recover through this replay; it ends with
-    // a sessions reseed for that one device only.
     const home = createHarness(['mac', 'pc', 'mini']);
     for (const deviceId of ['mac', 'pc', 'mini']) await home.hydrate(deviceId);
     home.invoke.mockClear();
@@ -107,12 +98,8 @@ describe('Home list freshness on return', () => {
   });
 
   it('re-pulls a device whose list was cut at the page limit once any list push arrived', async () => {
-    // Over LIST_LIMIT tasks: an archive or an outside task's activity changes which tasks belong
-    // in the window, which local patches cannot fill in. A complete list keeps reusing patches.
     const home = createHarness(['big', 'small']);
     for (const deviceId of ['big', 'small']) {
-      // These are known rows from a completed pull. An unseen child removal must
-      // instead request a reseed so host-owned side-chat lists can refresh.
       remoteSessionStore.upsertDeviceSession(deviceId, deviceId, {
         id: 'old', status: 'active', title: 'old', source: 'desktop',
         createdAt: '2026-10-20T00:00:00Z', updatedAt: '2026-10-20T00:00:00Z',
@@ -146,7 +133,7 @@ describe('Home list freshness on return', () => {
     expect(await home.returnHome({ awayMs: HOME_LIST_FOCUS_REUSE_MAX_MS })).toEqual({ kind: 'full' });
     expect(home.listCalls()).toEqual(['mac', 'pc', 'mac', 'pc']);
 
-    home.freshness.invalidateAll(); // app went to the background
+    home.freshness.invalidateAll();
     expect(await home.returnHome()).toEqual({ kind: 'refill', deviceIds: ['mac', 'pc'] });
   });
 
@@ -161,7 +148,7 @@ describe('Home list freshness on return', () => {
   it('forgets a device that leaves the sync scope and re-pulls it when it becomes visible again', async () => {
     const home = createHarness(['mac']);
     await home.hydrate('mac');
-    home.freshness.invalidate('mac'); // scope release (hidden / offline) invalidates
+    home.freshness.invalidate('mac');
     home.invoke.mockClear();
     expect(await home.returnHome()).toEqual({ kind: 'refill', deviceIds: ['mac'] });
     expect(home.listCalls()).toEqual(['mac']);

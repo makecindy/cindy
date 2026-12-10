@@ -34,7 +34,6 @@ export interface AutomationModelDisplayOverride {
   routeName?: string | null;
 }
 
-/** Pure summary formatter for the Automation form's Model row (no network side effects). */
 export function automationDraftModelLabel(
   draft: MobileScheduleDraft,
   t: TFunction,
@@ -76,7 +75,6 @@ const EMPTY_FLAT_OPTIONS: readonly never[] = [];
 const EMPTY_PERMISSION_OPTIONS: readonly never[] = [];
 const NOOP = () => {};
 
-/** Unified model picker sheet for creating/editing an Automation on iOS & Android. */
 export function AutomationModelPickerSheet({
   visible,
   deviceId,

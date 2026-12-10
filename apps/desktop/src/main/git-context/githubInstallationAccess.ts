@@ -58,12 +58,11 @@ export async function githubInstallationAccess(
       if (!isCurrent()) return { status: 'unavailable' };
       if (countBudget?.aborted) break;
       if (item.suspended) continue;
-      // total_count is sufficient; never download or forward a repository inventory.
       const count = await get('/user/installations/' + item.id + '/repositories?per_page=1', countBudget)
         .then(data => data.total_count).catch(() => null);
       if (Number.isSafeInteger(count) && count >= 0) item.visibleRepositories = count;
     }
     if (isCurrent()) return { status: 'ready', installations: [...installations.values()] };
-  } catch { /* Network, credential and response failures must not look like zero access. */ }
+  } catch { }
   return { status: 'unavailable' };
 }

@@ -32,28 +32,19 @@ export interface NewSessionPreferencePatch {
   agentKind?: NewSessionAgentKind;
   device?: NewSessionDeviceOption;
   workspaceKind?: NewSessionWorkspaceKind;
-  /** 记住跨引擎统一的最近一次权限档（内置 Harness 与插件引擎共用）。 */
   lastPermissionMode?: string;
-  /** 记住某 agent 在新建页选的权限档(单键合并进 permissionModeByAgent;'plan' 被忽略)。 */
   permissionModeForAgent?: { agentKind: NewSessionAgentKind; mode: string };
-  /** 记住某台被控电脑上次显式选择的项目目录(单键合并进 workingDirByDevice;空值被忽略,#4103)。 */
   workingDirForDevice?: { deviceId: string; workingDir: string };
-  /** 记住某台被控电脑上次显式选择的工作区模式(单键合并进 workspaceKindByDevice)。 */
   workspaceKindForDevice?: { deviceId: string; workspaceKind: NewSessionWorkspaceKind };
-  /** 记住(pick)或清掉(null)某台被控电脑上某 agent 选的另一台电脑 / 分享来的模型；agentKind='all' 时清掉该电脑全部 agent。 */
   remoteAgentForDevice?:
     | { deviceId: string; agentKind: NewSessionAgentKind; pick: NewSessionRemoteAgentPick | null }
     | { deviceId: string; agentKind: 'all'; pick: null };
-  /** 记住(selection)或清掉(null)某台被控电脑上次选中的插件引擎。 */
   pluginEngineForDevice?: { deviceId: string; selection: MobilePluginEngineSelection | null };
-  /** 记住某台被控电脑上次使用的内置模型/来源/档位（供长时间离线新建会话兜底）。 */
   runtimeForDevice?: { deviceId: string; runtime: NewSessionRuntime & { fastMode?: boolean | 'ultrafast' } };
-  /** 记住(selection)或清掉(null)某台被控电脑上次选中的本机自定义路由（不含一次性任务强度覆盖）。 */
   modelGroupForDevice?: { deviceId: string; selection: NewSessionModelGroupSelection | null };
 }
 
 export async function readNewSessionPreferences(): Promise<NewSessionStoredPreferences> {
-  // 刚选完就重新打开新建页时，也要看到已提交但尚未落盘的选择。
   const owner = getMobileAuthOwner();
   await Promise.all([writeChain, waitForSelfHostedRelayRoute()]);
   const relayGeneration = getSelfHostedRelayRouteGeneration();
@@ -110,15 +101,11 @@ async function loadNewSessionPreferences(accountId: string): Promise<NewSessionS
   try {
     if (raw) preferences = normalizeStoredPreferences(JSON.parse(raw));
   } catch {
-    // Malformed preferences fall back to defaults.
   }
-  // The old global map has no provable owner; never assign it to the next account.
   try {
     if (directories) {
       preferences.workingDirByDevice = normalizeWorkingDirByDevice(JSON.parse(directories));
     } else if (scope?.accountKey === accountId && scope === getColdStartScope()) {
-      // Old per-account choices predate relay identity. Reuse a path only after this
-      // particular device on this relay has advertised it in its own project list.
       const legacy = await AsyncStorage.getItem(`${STORAGE_KEY}.working-directories.${encodeURIComponent(accountId)}`);
       if (legacy && scope === getColdStartScope()) {
         preferences.workingDirByDevice = Object.fromEntries(
@@ -128,43 +115,32 @@ async function loadNewSessionPreferences(accountId: string): Promise<NewSessionS
       }
     }
   } catch {
-    // A malformed directory map must not prevent loading the other preferences.
   }
   try {
     if (workspaceKinds) preferences.workspaceKindByDevice = normalizeWorkspaceKindByDevice(JSON.parse(workspaceKinds));
   } catch {
-    // A malformed workspace-kind map must not prevent loading the other preferences.
   }
   try {
     if (remoteAgents) preferences.remoteAgentByDevice = normalizeRemoteAgentByDevice(JSON.parse(remoteAgents));
   } catch {
-    // Same as directories: a malformed map only loses this memory.
   }
   try {
     if (pluginEngines) preferences.pluginEngineByDevice = normalizePluginEngineByDevice(JSON.parse(pluginEngines));
   } catch {
-    // Same as directories: a malformed map only loses this memory.
   }
   try {
     if (runtimes) preferences.runtimeByDevice = normalizeRuntimeByDevice(JSON.parse(runtimes));
   } catch {
-    // Malformed runtime cache only loses offline fallback memory.
   }
   try {
     if (modelGroups) preferences.modelGroupByDevice = normalizeModelGroupByDevice(JSON.parse(modelGroups));
   } catch {
-    // Same as directories: a malformed map only loses this memory.
   }
   return preferences;
 }
 
-// 与首页偏好存储一致：连续选择不同字段时，读改写必须按操作顺序执行。
 let writeChain: Promise<void> = Promise.resolve();
 
-/**
- * 将页内写入的远程模型 / 插件引擎 / 自定义路由偏好同步到内存快照，确保同页切换电脑（如 A→B→A）
- * 重新触发恢复 effect 时看到最新选择，不会把本页已取消的旧选择恢复回来。
- */
 export function applyNewSessionModelPreferencePatch(
   current: NewSessionStoredPreferences,
   patch: Pick<NewSessionPreferencePatch, 'remoteAgentForDevice' | 'pluginEngineForDevice' | 'modelGroupForDevice'>,
@@ -223,7 +199,6 @@ async function writeNewSessionPreferences(
         : undefined;
   const workingDirPatch = patch.workingDirForDevice;
   const workingDirDeviceId = workingDirPatch?.deviceId.trim() ?? '';
-  // 路径原样保存(macOS / Linux 允许目录名首尾带空格,浏览器也原样返回);只用 trim 判空。
   const workingDirValue = workingDirPatch && safeWorkspaceDirectory(workingDirPatch.workingDir.trim()) ? workingDirPatch.workingDir : '';
   const workspaceKindPatch = patch.workspaceKindForDevice;
   const workspaceKindDeviceId = workspaceKindPatch?.deviceId.trim() ?? '';
@@ -478,7 +453,6 @@ function normalizeWorkingDirByDevice(value: unknown): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [deviceId, workingDir] of Object.entries(record)) {
     const id = deviceId.trim();
-    // 目录原样保留(首尾空格可能是路径的一部分),只剔除非字符串 / 纯空白。
     if (id && typeof workingDir === 'string' && safeWorkspaceDirectory(workingDir.trim())) out[id] = workingDir;
   }
   return out;
@@ -522,7 +496,6 @@ function normalizeRemoteAgentByDevice(value: unknown): NewSessionStoredPreferenc
   return out;
 }
 
-// 'plan' 是计划模式的实现细节(老被控端兼容路径),不是用户可记忆的权限档。
 function isRememberablePermissionMode(mode: string): boolean {
   return mode.trim().length > 0 && mode !== 'plan';
 }

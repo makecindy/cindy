@@ -467,7 +467,6 @@ describe('Node private authorization bridge', () => {
   );
 });
 
-// Unit: upload uses its live RPC call and aborts at the tool boundary.
 describe('private upload lifetime', () => {
   it('binds upload to the real call and aborts it when the tool ends', async () => {
     let observedSignal!:AbortSignal;
@@ -483,7 +482,6 @@ describe('private upload lifetime', () => {
 });
 
 
-// Unit: upload authorization is bound to owner and approved installation, not just a live RPC.
 it.each(['owner','manifest','disabled','approval'] as const)('rejects private upload after %s changes', async mode => {
   let current = true;
   const send = vi.fn(async () => ({ok:true}));

@@ -34,8 +34,6 @@ import {
   SnapshotHelper,
 } from '../snapshotHost';
 
-// 测试价值：真实 SnapshotHelper 请求入口在管道断开/超时时降级，不让 Cindy 崩溃。
-// 原先没有 helper 覆盖；最小失败输入是 stdin error 事件，unit 使用内存流和假时钟。
 describe('snapshot helper failure isolation', () => {
   let child: EventEmitter & {
     stdin: PassThrough;
@@ -47,8 +45,6 @@ describe('snapshot helper failure isolation', () => {
   let helper: SnapshotHelper;
   beforeEach(async () => {
     vi.useFakeTimers();
-    // This suite models a packaged Windows helper, independent of the CI host.
-    // Linux intentionally returns no helper; test that separate branch below.
     vi.stubGlobal('process', Object.defineProperties(Object.create(process), {
       resourcesPath: { value: 'resources' },
       platform: { value: 'win32' },
@@ -87,10 +83,6 @@ describe('snapshot helper failure isolation', () => {
     await expect(helper.windows()).resolves.toEqual([]);
   });
 
-  // Region identification regression: rectangle z-order cannot identify a
-  // click-through overlay. Exercise the native protocol through the production
-  // host; an opaque unknown window must not expose windows behind it. Unit,
-  // in-memory child streams; existing tests cover failures, not target identity.
   it('resolves the native hit only against captured windows, without falling through an occluder', async () => {
     vi.stubGlobal('process', Object.create(process, { platform: { value: 'darwin' } }));
     const captured = [
@@ -128,7 +120,6 @@ describe('snapshot helper failure isolation', () => {
       JSON.stringify({
         id: 1,
         windows: [
-          // Captured child geometry is optional and must stay within its window.
           { hwnd: 5, pid: 9, rect: [0, 0, 20, 30], snapRects: [[0, 5, 20, 30], [-1, 0, 20, 30], [0, 0, -1, 2], null] },
           { hwnd: 7, rect: [0, 0, 20, 30] },
           { hwnd: 6, rect: [0, 0, -1, 2] },
@@ -141,9 +132,6 @@ describe('snapshot helper failure isolation', () => {
     ]);
   });
 
-  // Browser content regression: the native preferred rectangle must survive
-  // the production transport, while malformed/old replies remain usable.
-  // Existing tests only cover window geometry; unit, one in-memory response.
   it.each([
     { preferredRect: [10, 20, 190, 280], expected: { preferredRect: [10, 20, 190, 280] } },
     { preferredRect: [100, 100, 190, 280], expected: {} },
@@ -155,8 +143,6 @@ describe('snapshot helper failure isolation', () => {
     await expect(result).resolves.toEqual({ rects: [[20, 30, 60, 70]], ...expected });
   });
 
-  // Unit: resolving through a transparent overlay must not admit a new window
-  // or reused handle outside the original capture. Existing tests only read lists.
   it('resolves scrolling only to a captured window containing the selection center', async () => {
     const overlay = { handle: 4, pid: 8, rect: [0, 0, 100, 100] as [number, number, number, number] };
     const source = { handle: 5, pid: 9, rect: [0, 0, 20, 30] as [number, number, number, number] };
@@ -175,10 +161,6 @@ describe('snapshot helper failure isolation', () => {
     await expect(outside).resolves.toBeNull();
   });
 
-  // Unit: the production start entry on unsupported platforms (e.g. Linux Wayland
-  // or without a local X11 DISPLAY) must keep screen capture optional, without
-  // attempting to spawn a native helper binary, and report capability availability
-  // from live helper state rather than platform checks.
   it('does not start a native helper on an unsupported platform or Wayland', async () => {
     expect(helper.isAvailable()).toBe(true);
     vi.stubGlobal('process', Object.defineProperties(Object.create(process), {
@@ -196,11 +178,6 @@ describe('snapshot helper failure isolation', () => {
     expect(helper.isAvailable()).toBe(false);
   });
 
-  // Big Item A (PR1): Linux X11 snapshot helper availability, local-DISPLAY gating,
-  // window-at / scroll-target / scroll exclusion protocol, and dev-mode build.
-  // Gap: existing tests treated all Linux sessions as unsupported.
-  // Minimal failing input: `platform: 'linux'` with `DISPLAY: ':0'` and no Wayland env.
-  // Tier: unit (in-memory streams and mocked fs/exec).
   it('starts the Linux X11 snapshot helper only on pure local X11 and forwards exclusions', async () => {
     expect(isLinuxX11SnapshotSupported('linux', { DISPLAY: ':0' })).toBe(true);
     expect(isLinuxX11SnapshotSupported('linux', { DISPLAY: ':97.0' })).toBe(true);
@@ -272,8 +249,6 @@ describe('snapshot helper failure isolation', () => {
     }
   });
 
-  // Native video now supplies bytes instead of geometry. A truncated or oversized
-  // frame must never reach canvas/IPC; exercise the actual child response path.
   it('accepts bounded native BGRA pixels and rejects inconsistent frame replies', async () => {
     const rect = { x: -100, y: 20, width: 2, height: 2 };
     const good = helper.capture(rect, 960);
@@ -287,8 +262,6 @@ describe('snapshot helper failure isolation', () => {
     await expect(oversized).resolves.toBeNull();
   });
 
-  // Unit: the display-routing suite mocks capture(), so exercise the actual
-  // verification and ICC filtering with one pixel from the helper's stdout.
   it.each([true, false])('requires a verified color path and drops the HDR monitor ICC (HDR marker: %s)', async marked => {
     const capture = helper.capture({ x: 0, y: 0, width: 1, height: 1 }, 960, 'verify-sdr');
     const header = { id: 1, encoding: 'bgra', width: 1, height: 1, byteLength: 4,
@@ -299,10 +272,6 @@ describe('snapshot helper failure isolation', () => {
       ? { width: 1, height: 1, data: new Uint8Array(pixels), sdrFromHdr: true } : null);
   });
 
-  // Binary transport contract: SnapshotHelper.capture must survive arbitrary
-  // pipe chunks, pixel bytes containing LF, and a following JSON reply. Existing
-  // coverage only exercises base64 lines. Minimal input: a split 2x2 BGRA frame;
-  // unit, in-memory streams and fake timers, through the production request API.
   it('reads split binary frames without consuming the next reply or sharing unrelated bytes', async () => {
     const rect = { x: 0, y: 0, width: 2, height: 2 };
     const frame = helper.capture(rect, 960);
@@ -317,7 +286,6 @@ describe('snapshot helper failure isolation', () => {
     await vi.advanceTimersByTimeAsync(1500);
     const result = await frame;
     expect(result).toEqual({ width: 2, height: 2, data: new Uint8Array(pixels) });
-    // IPC must not clone headers, pipe pool bytes or a neighbouring screenshot.
     expect(result?.data.buffer.byteLength).toBe(16);
     await expect(windows).resolves.toEqual([]);
     expect(child.kill).not.toHaveBeenCalled();
@@ -330,8 +298,6 @@ describe('snapshot helper failure isolation', () => {
     expect(result?.data).toEqual(new Uint8Array(pixels));
   });
 
-  // An invalid binary header cannot be skipped like a malformed JSON line:
-  // its body would shift every later reply. Reject before allocating pixels.
   it.each([
     { width: 961, height: 2, byteLength: 7688 },
     { width: 2, height: 2, byteLength: 15 },
@@ -358,12 +324,6 @@ describe('snapshot helper failure isolation', () => {
     await expect(helper.windows()).resolves.toEqual([]);
   });
 
-  // 测试价值：Dev 源码模式首次截图通过 resolveSnapshotBinary(false) 启动原生 helper，
-  // 已有按源码指纹缓存的二进制时必须首次即命中，不得因异步 fs.access 尚未完成而返回 null
-  // 导致首帧回退 Electron 抓屏（HDR 偏白回归）；缓存缺失时仍须立即返回 null 不阻塞于
-  // 后台编译，并在编译完成后命中。现有测试全部跑在 isPackaged=true，零覆盖源码缓存分支；
-  // 最小失败输入为 isPackaged=false + waitForBuild=false + 缓存命中/缺失。
-  // tier: unit，内存 fs/exec mock，无真实 I/O 或等待。
   it('returns an already-cached dev binary on the first non-blocking resolve without rebuilding', async () => {
     resetDevSnapshotBinaryCacheForTest();
     mocks.app.isPackaged = false;
@@ -406,11 +366,6 @@ describe('snapshot helper failure isolation', () => {
     }
   });
 
-  // 依据：评审 #14401 (PRRT_kwDOTgdRUs696lyR / PRRT_kwDOTgdRUs696uxR) 指出 Linux 源码模式下
-  // process.execPath 是 Electron 而非 Node，直接用它运行 build.mjs 会挂死到超时。
-  // 覆盖缺口：已有 dev 构建测试跑在 win32，未校验 Linux 源码构建使用的解释器。
-  // 最小失败输入：platform='linux' + DISPLAY=':0' + execPath='/opt/cindy/electron' + 缓存缺失。
-  // tier: unit。
   it('runs the Linux X11 snapshot build script with node instead of Electron process.execPath', async () => {
     resetDevSnapshotBinaryCacheForTest();
     vi.stubGlobal('process', Object.defineProperties(Object.create(process), {

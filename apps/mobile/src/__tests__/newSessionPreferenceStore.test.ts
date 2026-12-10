@@ -195,7 +195,6 @@ describe('newSessionPreferenceStore', () => {
     await saveNewSessionPreferences({
       permissionModeForAgent: { agentKind: 'codex', mode: 'ask' },
     });
-    // plan 是计划模式实现细节,不入 built-in per-agent 记忆(忽略而非报错)。
     await saveNewSessionPreferences({
       permissionModeForAgent: { agentKind: 'claude-code', mode: 'plan' },
     });
@@ -214,14 +213,12 @@ describe('newSessionPreferenceStore', () => {
       modelGroupByDevice: {},
     });
 
-    // 插件引擎写入 lastPermissionMode 时同步保留给内置与插件引擎沿用（default -> ask）。
     await saveNewSessionPreferences({ lastPermissionMode: 'bypassPermissions' });
     await expect(readNewSessionPreferences()).resolves.toMatchObject({
       lastPermissionMode: 'bypassPermissions',
       permissionModeByAgent: { 'claude-code': 'bypassPermissions', codex: 'bypassPermissions', pi: 'bypassPermissions' },
     });
 
-    // 落盘的 plan / 非法 agent 键在读取时被清洗。
     store.set(__testing.storageKey, JSON.stringify({
       permissionModeByAgent: { 'claude-code': 'plan', codex: 'auto', other: 'ask' },
     }));
@@ -247,10 +244,8 @@ describe('newSessionPreferenceStore', () => {
     } = await import('@/session/newSessionPreferenceStore');
 
     await saveNewSessionPreferences({ workingDirForDevice: { deviceId: 'devA', workingDir: '/repo/third' } });
-    // 路径原样保存:首尾空格可能是目录名的一部分(review:Greptile P1)
     await saveNewSessionPreferences({ workingDirForDevice: { deviceId: 'devB', workingDir: ' /other/app#1? ' } });
     await saveNewSessionPreferences({ workingDirForDevice: { deviceId: 'devC', workingDir: '\\\\Server\\Share\\repo' } });
-    // 同设备再次选择覆盖上次;空值 / 空设备被忽略,不清掉已有记忆。
     await saveNewSessionPreferences({ workingDirForDevice: { deviceId: 'devA', workingDir: '/repo/fourth' } });
     await saveNewSessionPreferences({ workingDirForDevice: { deviceId: 'devA', workingDir: '   ' } });
     await saveNewSessionPreferences({ workingDirForDevice: { deviceId: '', workingDir: '/nope' } });
@@ -278,14 +273,12 @@ describe('newSessionPreferenceStore', () => {
       devA: 'project', devB: 'project', devC: 'project',
     });
 
-    // Switching one device explicitly to dialogue records that device without clearing another device's project.
     await saveNewSessionPreferences({ workspaceKindForDevice: { deviceId: 'devB', workspaceKind: 'dialogue' } });
     await expect(readNewSessionPreferences()).resolves.toMatchObject({
       workingDirByDevice: { devA: '/repo/fourth', devB: ' /other/app#1? ' },
       workspaceKindByDevice: { devA: 'project', devB: 'dialogue' },
     });
 
-    // 落盘里的非法条目(非字符串 / 空)在读取时被清洗,旧存储没有该字段也不报错。
     store.set(__testing.workingDirStorageKey(accountVaultKey('global', 'account-a')), JSON.stringify({ devA: '/repo/ok', devB: 42, ' ': '/x', devC: '', devD: ' /keep me ' }));
     store.set(__testing.workspaceKindStorageKey(accountVaultKey('global', 'account-a')), JSON.stringify({ devA: 'project', devB: 'dialogue', devC: 'invalid', ' ': 'project' }));
     await expect(readNewSessionPreferences()).resolves.toMatchObject({
@@ -298,8 +291,6 @@ describe('newSessionPreferenceStore', () => {
     await expect(readNewSessionPreferences()).resolves.toMatchObject({ workingDirByDevice: {}, workspaceKindByDevice: {} });
   });
 
-  // 回归:新建页选了其他电脑 / 分享来的模型，下次打开就回到被控电脑默认。按(账号, 被控电脑, agent)记,
-  // 选回被控电脑自己的模型即清掉。
   it('remembers the remote or shared model per controlled device and agent, per account', async () => {
     const { readNewSessionPreferences, saveNewSessionPreferences } =
       await import('@/session/newSessionPreferenceStore');
@@ -417,8 +408,6 @@ describe('newSessionPreferenceStore', () => {
     expect(loaded.pluginEngineByDevice?.['pc-a']).toEqual(pluginSelectionA);
     expect(loaded.pluginEngineByDevice?.['pc-b']).toEqual(pluginSelectionB);
 
-    // Switching back to a local model on pc-a clears pc-a's remote & plugin memory in the in-page snapshot,
-    // so an A -> B -> A switch does not resurrect the cancelled choice while leaving pc-b intact.
     const clearedA = applyNewSessionModelPreferencePatch(loaded, {
       remoteAgentForDevice: { deviceId: 'pc-a', agentKind: 'codex', pick: null },
       pluginEngineForDevice: { deviceId: 'pc-a', selection: null },
@@ -427,7 +416,6 @@ describe('newSessionPreferenceStore', () => {
     expect(clearedA.pluginEngineByDevice?.['pc-a']).toBeUndefined();
     expect(clearedA.pluginEngineByDevice?.['pc-b']).toEqual(pluginSelectionB);
 
-    // Selecting a new plugin engine on pc-a updates the in-page snapshot for subsequent A -> B -> A switches.
     const nextPluginA = { providerId: 'acp-plugin:dsh:c', modelId: 'm-c', effort: 'medium' as const };
     const updatedA = applyNewSessionModelPreferencePatch(clearedA, {
       pluginEngineForDevice: { deviceId: 'pc-a', selection: nextPluginA },
@@ -436,9 +424,6 @@ describe('newSessionPreferenceStore', () => {
     expect(updatedA.pluginEngineByDevice?.['pc-b']).toEqual(pluginSelectionB);
   });
 
-  // 依据：手机端新建页此前把 modelGroupChoice 仅存组件 state，发消息跳页即丢且未清全部 agent 的远程模型记忆。
-  // 覆盖缺口：此前无 modelGroupByDevice 持久化、账号隔离、非法 id 过滤及 agentKind='all' 清理的测试。
-  // 最小失败输入（unit）：按设备保存自定义路由、切账号读空、过滤 src:/auto: 脏数据，以及选路由时清全量 remoteAgent。
   it('persists custom model groups per controlled device and account, and clears all remote agents on selection', async () => {
     const {
       __testing,
@@ -470,12 +455,10 @@ describe('newSessionPreferenceStore', () => {
       'mac-b': { id: 'route-smart', name: 'Smart' },
     });
 
-    // 账号隔离：切到其他账号看不到 account-a 的路由记忆。
     setMobileAuthOwner('account-b');
     expect((await readNewSessionPreferences()).modelGroupByDevice).toEqual({});
     setMobileAuthOwner('account-a');
 
-    // 选自定义路由时同时清掉该设备全部 agent 的 remoteAgentByDevice，不影响其他设备。
     const patched = applyNewSessionModelPreferencePatch(loaded, {
       remoteAgentForDevice: { deviceId: 'mac-a', agentKind: 'all', pick: null },
       modelGroupForDevice: { deviceId: 'mac-a', selection: { id: 'route-updated', name: 'Updated' } },
@@ -494,7 +477,6 @@ describe('newSessionPreferenceStore', () => {
       'mac-b': { id: 'route-smart', name: 'Smart' },
     });
 
-    // 清洗落盘中的 src:/auto: 等非本机自定义路由脏条目。
     store.set(
       __testing.modelGroupStorageKey(accountVaultKey('global', 'account-a')),
       JSON.stringify({

@@ -18,16 +18,9 @@ interface ScanCandidate {
   label: string;
 }
 
-/** Keep the original spelling that identifies a SkillHub project independent of activity order. */
 export function groupSkillhubSessions(sessions: readonly Session[], options: GroupSessionsOptions) {
   if (options.localPlatform !== 'win32') return groupSessions(sessions, options);
 
-  // groupSessions takes its representative path from the first session. Pick a
-  // deterministic original spelling before grouping; that function still orders
-  // projects and their sessions by activity. Sort by the same directory
-  // groupSessions groups on (sessionTaskProjectDirectory: taskProjectDir, then
-  // companion.taskProjectDir, then projectDir/cwd). An alias set that shares one
-  // execution directory stays stable too. Do not lowercase paths used for IO.
   const stableSessions = sessions
     .map((session) => ({ session, path: normalizeWorkingDirForStorage(sessionTaskProjectDirectory(session)) ?? '' }))
     .sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
@@ -53,12 +46,6 @@ function preferCandidate(candidate: ScanCandidate, current: ScanCandidate): bool
   return false;
 }
 
-/**
- * Choose one original spelling for every scan comparison key across project groups.
- * A project root beats a cwd borrowed from another group. Spelling, project key,
- * and display name break ties of the same kind; activity order does not.
- * Windows output is comparison-key order. POSIX keeps the incoming traversal.
- */
 export function selectSkillhubScanRoots(
   projects: readonly ProjectNode[],
   options: { windows: boolean },

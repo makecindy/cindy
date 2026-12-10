@@ -1,19 +1,3 @@
-/**
- * useAttachments.ts
- * ---------------------------------------------------------------------------
- * Manages the attachment lifecycle for ChatInput (F-FI-1/2/5).
- *
- * image-local-cache (image-local-cache feature):
- *   - addFiles / addClipboardImage no longer base64-load images in the renderer.
- *     Drag-drop files are copied via IPC into userData/cc-agent/images/{sessionId}/
- *     and tracked by an xdt-image:// URL. Clipboard images go via writeBuffer.
- *   - F6 fallback: if the cache write fails, we drop back to in-memory base64
- *     and toast a warning ("会话重启后会丢失"). PDFs and text files still go
- *     through the original base64/utf8 path.
- *   - All blob-URL thumbnail logic has been removed (the same xdt-image:// URL
- *     is used for the input-area chip and persistent message rendering).
- */
-
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
@@ -41,9 +25,12 @@ import {
   getDraft as getComposerDraft,
   flushDraft,
   isDraftDiscardTokenCurrent,
+  isSameAttachmentPluginInput,
   saveDraft as saveComposerDraft,
   subscribeDraft as subscribeComposerDraft,
   subscribeDraftContent,
+  syncDraftAttachments,
+  trackPendingDraftAttachment,
   type ComposerDraftDiscardToken,
 } from '@/lib/composerDraftStore';
 import { cleanupStagedChatAttachmentFiles } from '@/lib/chatAttachmentStageCleanup';
@@ -53,11 +40,6 @@ import {
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 
-/**
- * A single "this file did not get attached" rejection, surfaced inline in the
- * composer (next to the thumbnail strip) instead of via a top-center toast.
- * `message` is the fully-localized line (same text the toast used to show).
- */
 export interface AttachmentRejection {
   id: string;
   message: string;
@@ -70,36 +52,18 @@ export interface UseAttachmentsReturn {
   hasAttachments: boolean;
   addFiles: (fileList: FileList | readonly File[]) => Promise<void>;
   addClipboardImage: (blob: Blob) => Promise<void>;
-  /**
-   * Files rejected on the most recent add attempt (oversize / empty / blocked
-   * type / max-files / read failure). Rendered inline near the composer; stays
-   * until the next add attempt, manual dismiss, or clearFiles.
-   */
   rejections: AttachmentRejection[];
-  /** Dismiss a single inline rejection row. */
   dismissRejection: (id: string) => void;
-  /** Clear all inline rejections. */
   clearRejections: () => void;
-  /** Queue a folder path for insertion as an @dir mention chip. */
   addFolderPath: (folderPath: string, source?: 'task' | File) => void;
-  /** Bumps whenever a pending folder path is queued. */
   pendingFoldersVersion: number;
-  /** Drain and return all queued folder paths (clears the queue). */
   consumePendingFolders: () => PendingFolder[];
-  /** Queue a file mention payload for insertion as an @file chip. */
   addFileMention: (payload: ComposerFileMentionPayload) => void;
-  /** Bumps whenever a pending file mention is queued. */
   pendingFileMentionsVersion: number;
-  /** Drain and return all queued file mentions (clears the queue). */
   consumePendingFileMentions: () => ComposerFileMentionPayload[];
   removeFile: (id: string) => void;
-  /**
-   * 就地更新一个附件(标注编辑保存后替换 url / 笔迹数据等)。id 不存在时 no-op。
-   */
   updateFile: (id: string, patch: Partial<AttachedFile>) => void;
-  /** Discard unsent files and remove any staged dangerous copies. */
   discardFiles: () => void;
-  /** 失败时按 id 合并恢复本批附件，保留 RTT 期间新加的附件。 */
   restoreFiles: (files: readonly AttachedFile[]) => AttachedFile[];
   clearFiles: () => void;
 }
@@ -110,11 +74,27 @@ interface AttachmentDraftScope {
   discardToken: ComposerDraftDiscardToken | undefined;
 }
 
-/** Only this add event retains File objects; draft/history never stores them. */
 type AddedAttachmentSources = Uint8Array | ReadonlyMap<string, Blob>;
 
 interface AttachmentOperationScope extends AttachmentDraftScope {
   sessionId: string | undefined;
+}
+
+interface TrackedAttachmentScope extends AttachmentOperationScope {
+  pending: ReturnType<typeof trackPendingDraftAttachment> | undefined;
+}
+
+async function withAttachmentDestination(
+  scope: AttachmentOperationScope,
+  storageKey: string | undefined,
+  run: (scope: TrackedAttachmentScope) => Promise<void>,
+): Promise<void> {
+  const pending = storageKey ? trackPendingDraftAttachment(storageKey) : undefined;
+  try {
+    await run({ ...scope, pending });
+  } finally {
+    pending?.release();
+  }
 }
 
 function isSameAttachmentDraftScope(
@@ -153,11 +133,13 @@ function mergeAttachmentsById(
   return [...existing, ...incoming.filter((file) => !knownIds.has(file.id))];
 }
 
-/**
- * Read a Blob as base64 (drops the data:URI prefix). Used only as F6
- * fallback when the cache write fails — the primary clipboard path goes
- * straight from arrayBuffer → IPC → cache file.
- */
+function haveSameAttachmentRefs(
+  left: readonly AttachedFile[],
+  right: readonly AttachedFile[],
+): boolean {
+  return left.length === right.length && left.every((file, index) => file === right[index]);
+}
+
 function blobToBase64(blob: Blob): Promise<string> {
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
@@ -182,16 +164,6 @@ export function cleanupRemovedCachedImage(file: Pick<AttachedFile, 'url'> | unde
   }
 }
 
-/**
- * @param sessionId  Required for image cache writes. When undefined, image
- *                   uploads cannot be cached and fall back to base64 with a
- *                   toast warning. Non-image files are unaffected.
- * @param draftKey   Optional override for the composerDraftStore key used to
- *                   persist attachments across mount/unmount. Defaults to
- *                   `sessionId`. Pass an explicit sentinel (e.g. the new-maker
- *                   transient draft) when there is no real backend session yet
- *                   but you still want sidebar-switch survival.
- */
 export function useAttachments(sessionId?: string, draftKey?: string): UseAttachmentsReturn {
   const { t } = useTranslation();
   const [attachments, setAttachments] = useState<AttachedFile[]>([]);
@@ -202,7 +174,6 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     return () => { mountedRef.current = false; };
   }, []);
 
-  // The persistence layer is keyed by draftKey when provided, else sessionId.
   const storageKey = draftKey ?? sessionId;
   const dataOwner = getDataOwnerGeneration();
   const discardToken = useMemo(
@@ -216,10 +187,8 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     discardToken,
   });
   attachmentOperationScopeRef.current = { sessionId, storageKey, dataOwner, discardToken };
+  const restoredDraftScopeRef = useRef<AttachmentDraftScope | undefined>(undefined);
 
-  // Inline rejections (file-too-large etc.). Surfaced in the composer instead
-  // of a transient top-center toast, which was easy to miss. Transient UI only
-  // — never persisted to composerDraftStore.
   const [rejections, setRejections] = useState<AttachmentRejection[]>([]);
   const pushRejections = useCallback((messages: string[]) => {
     if (messages.length === 0) return;
@@ -250,8 +219,6 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     });
   }, []);
 
-  // Keep refs in sync with latest props/state — addFiles/addClipboardImage
-  // close over them via ref to avoid stale closures.
   attachmentsRef.current = attachments;
 
   const isAttachmentOperationScopeCurrent = useCallback(
@@ -270,47 +237,64 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     [isAttachmentOperationScopeCurrent, pushRejections],
   );
 
+  const getAttachmentDestination = useCallback((scope: TrackedAttachmentScope) => {
+    const storageKey = scope.pending?.destination();
+    const active = isDataOwnerGenerationCurrent(scope.dataOwner) && (scope.pending ? storageKey !== undefined : isAttachmentDraftScopeActive(scope));
+    const live = attachmentOperationScopeRef.current;
+    const liveScope = active && mountedRef.current && live.storageKey === storageKey && isAttachmentDraftScopeActive(live) &&
+      (storageKey === undefined ? isSameAttachmentOperationScope(live, scope) : isSameAttachmentDraftScope(restoredDraftScopeRef.current, live))
+      ? live : undefined;
+    return { storageKey, liveScope, active };
+  }, []);
+
   const settleAttachmentsForScope = useCallback(
-    (scope: AttachmentOperationScope, items: readonly AttachedFile[]) => {
+    (scope: TrackedAttachmentScope, items: readonly AttachedFile[]) => {
       if (items.length === 0) return;
-      if (!isAttachmentDraftScopeActive(scope)) {
-        for (const item of items) cleanupRemovedCachedImage(item);
-        cleanupStagedChatAttachmentFiles(items);
-        return;
-      }
-      if (isAttachmentOperationScopeCurrent(scope)) {
+      const { storageKey: destination, liveScope, active } = getAttachmentDestination(scope);
+      if (liveScope) {
         appendAttachments(items);
-        return;
+        return { storageKey: destination };
       }
-      if (!scope.storageKey) {
+      if (!active || !destination) {
         for (const item of items) cleanupRemovedCachedImage(item);
         cleanupStagedChatAttachmentFiles(items);
         return;
       }
-      const existing = getComposerDraft(scope.storageKey);
+      const existing = getComposerDraft(destination);
       saveComposerDraft(
-        scope.storageKey,
+        destination,
         {
           ...existing,
           text: existing?.text ?? null,
           attachments: mergeAttachmentsById(existing?.attachments ?? [], items),
         },
-        // Refresh attachment subscribers without replacing unsaved editor text.
         { silent: true, preserveRemoteOptimisticRecovery: true },
       );
+      return { storageKey: destination };
     },
-    [appendAttachments, isAttachmentOperationScopeCurrent],
+    [appendAttachments, getAttachmentDestination],
   );
 
-  const processAddedFiles = useCallback(async (scope: AttachmentOperationScope, files: readonly AttachedFile[], sources: AddedAttachmentSources) => {
+  const processAddedFiles = useCallback(async (scope: TrackedAttachmentScope, files: readonly AttachedFile[], sources: AddedAttachmentSources) => {
+    const currentFiles = ({ storageKey, liveScope, active } = getAttachmentDestination(scope)) =>
+      !active ? [] : liveScope ? attachmentsRef.current : storageKey ? getComposerDraft(storageKey)?.attachments ?? [] : [];
     for (const file of files) {
-      const currentFiles = () => isAttachmentOperationScopeCurrent(scope)
-        ? attachmentsRef.current : scope.storageKey ? getComposerDraft(scope.storageKey)?.attachments ?? [] : [];
-      // Editing annotations replaces the object but deliberately keeps its id.
-      const current = () => isAttachmentDraftScopeActive(scope) && currentFiles().includes(file);
+      const findCurrentFile = (items = currentFiles()) => items.find(item => isSameAttachmentPluginInput(file, item));
+      const current = () => findCurrentFile() !== undefined;
       if (!current()) continue;
       const controller = new AbortController();
-      const stop = scope.storageKey ? subscribeDraftContent(scope.storageKey, () => { if (!current()) controller.abort(); }) : () => {};
+      const followedKeys = new Set<string>();
+      const unsubscribes: Array<() => void> = [];
+      const followDraft = () => {
+        if (!scope.storageKey) return;
+        for (const key of [scope.storageKey, getAttachmentDestination(scope).storageKey]) {
+          if (!key || followedKeys.has(key)) continue;
+          followedKeys.add(key);
+          unsubscribes.push(subscribeDraftContent(key, () => { followDraft(); if (!current()) controller.abort(); }));
+        }
+      };
+      followDraft();
+      const stop = () => { for (const unsubscribe of unsubscribes) unsubscribe(); unsubscribes.length = 0; };
       let output: Awaited<ReturnType<typeof processPluginUiAttachment>> = null;
       let bytes: Uint8Array | undefined;
       try {
@@ -327,91 +311,72 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
           const ext = extractExt(item.name);
           return { ...item, id: crypto.randomUUID(), ext, category: categorizeFile(ext) ?? 'file' } satisfies AttachedFile;
         });
-        if (output.text && !scope.storageKey) throw new Error('MCP_APP_DRAFT_UNAVAILABLE');
-        if (scope.storageKey) { flushDraft(scope.storageKey); assertPluginUiDraftWritable(scope.storageKey); }
-        if (!current()) continue;
-        const next = currentFiles().filter(item => item.id !== file.id).concat(replacements);
-        const draft = scope.storageKey ? getComposerDraft(scope.storageKey) : undefined;
+        const destination = getAttachmentDestination(scope);
+        const { storageKey: targetKey, liveScope } = destination;
+        if (output.text && !targetKey) throw new Error('MCP_APP_DRAFT_UNAVAILABLE');
+        if (targetKey) { flushDraft(targetKey); assertPluginUiDraftWritable(targetKey); }
+        const items = currentFiles(destination);
+        const currentFile = findCurrentFile(items);
+        if (!currentFile || controller.signal.aborted) continue;
+        const next = items.filter(item => item !== currentFile).concat(replacements);
+        const draft = targetKey ? getComposerDraft(targetKey) : undefined;
         const text = output.text ? insertComposerDocumentForRestore(plainTextToComposerDocument(output.text),
           draft?.text ?? plainTextToComposerDocument(''), draft?.text?.content?.length ?? 0).document : draft?.text ?? null;
         stop();
-        if (isAttachmentOperationScopeCurrent(scope)) { attachmentsRef.current = next; setAttachments(next); }
-        if (scope.storageKey) saveComposerDraft(scope.storageKey, { ...draft, text, attachments: next });
-        cleanupStagedChatAttachmentFiles([file]);
-        cleanupRemovedCachedImage(file.cacheUrlShared ? undefined : file);
-        output = null; // The draft now owns every returned file.
+        if (liveScope) { attachmentsRef.current = next; setAttachments(next); }
+        if (targetKey) saveComposerDraft(targetKey, { ...draft, text, attachments: next });
+        cleanupStagedChatAttachmentFiles([currentFile]);
+        cleanupRemovedCachedImage(currentFile.cacheUrlShared ? undefined : currentFile);
+        output = null;
       } catch {
-        if (!controller.signal.aborted) pushScopedRejections(scope, [t('pluginUi.attachmentFailed', { name: file.name })]);
+        const { liveScope } = getAttachmentDestination(scope);
+        if (liveScope && !controller.signal.aborted && current()) {
+          pushScopedRejections(liveScope, [t('pluginUi.attachmentFailed', { name: file.name })]);
+        }
       } finally {
         stop();
         if (output?.files) cleanupStagedChatAttachmentFiles(output.files);
       }
     }
-  }, [isAttachmentOperationScopeCurrent, pushScopedRejections, t]);
+  }, [getAttachmentDestination, pushScopedRejections, t]);
 
-  const settleUserAddedAttachments = useCallback((scope: AttachmentOperationScope, files: readonly AttachedFile[], sources?: AddedAttachmentSources) => {
-    settleAttachmentsForScope(scope, files);
-    if (sources && readPluginUiEntries('composer.attachment').length) void processAddedFiles(scope, files, sources);
+  const settleUserAddedAttachments = useCallback((scope: TrackedAttachmentScope, files: readonly AttachedFile[], sources?: AddedAttachmentSources) => {
+    const destination = settleAttachmentsForScope(scope, files);
+    if (destination && sources && readPluginUiEntries('composer.attachment').length) {
+      void withAttachmentDestination(scope, destination.storageKey, tracked => processAddedFiles(tracked, files, sources));
+    }
   }, [settleAttachmentsForScope, processAddedFiles]);
 
-  // ── Per-session draft (composer-draft-per-session) ──
-  // Save current attachments back to the store on unmount / sessionId-change,
-  // and restore from the store on mount / sessionId-change.
-  //
-  // Why a cleanup-based save (instead of only saving when sessionId changes
-  // within the same instance):
-  //   MainLayout wraps <Outlet /> in <FadeSwitcher key={location.pathname}>.
-  //   Switching sessions in the sidebar changes the pathname, which destroys
-  //   the FadeSwitcher (and CCAgentSessionView underneath it) and mounts a
-  //   fresh one. The OLD instance's effect never gets to "react to a sessionId
-  //   change" — it just dies. Any attachments dropped in session A but not
-  //   yet persisted to the store are lost. The cleanup runs on both unmount
-  //   (FadeSwitcher remount path) and on dep-change (in-place sessionId path),
-  //   so the snapshot is preserved either way.
-  //
-  // Text doesn't have this bug because ChatInput.onUpdate writes to the store
-  // on every keystroke — by the time of unmount, text is already in the store.
-  // Attachments only existed in React state, hence the asymmetry the user saw.
-  const previousDraftScopeRef = useRef<AttachmentDraftScope | undefined>(undefined);
   useEffect(() => {
     if (!isDataOwnerGenerationCurrent(dataOwner)) return;
     const draftScope: AttachmentDraftScope = { storageKey, dataOwner, discardToken };
     if (storageKey === undefined) {
-      previousDraftScopeRef.current = draftScope;
+      restoredDraftScopeRef.current = draftScope;
       return;
     }
-    const previousScope = previousDraftScopeRef.current;
+    const previousScope = restoredDraftScopeRef.current;
     const draftScopeChanged = !isSameAttachmentDraftScope(previousScope, draftScope);
 
-    // In-feature session switch (e.g. /cc-agent/:sessionId keeps the same hook
-    // instance): rejections are transient and belong to the previous session,
-    // so drop them. Fresh mounts start at [], so this is a no-op there.
     if (previousScope !== undefined && draftScopeChanged) {
       setRejections([]);
     }
 
-    // Restore from the store. On a fresh remount (FadeSwitcher), the store
-    // may already hold attachments saved by the previous instance's cleanup.
-    // On in-place key change, the cleanup that just ran for the previous key has
-    // already saved the OLD session's attachments — now restore the NEW one.
     const restored = getComposerDraft(storageKey);
     if (restored?.attachments && restored.attachments.length > 0) {
-      setAttachments(restored.attachments);
+      attachmentsRef.current = restored.attachments;
+      setAttachments(attachmentsRef.current);
     } else if (previousScope !== undefined && draftScopeChanged) {
-      // In-place switch to a session with no saved attachments: clear stale
-      // state. (Fresh mounts already start at [], so the no-op set is skipped.)
-      setAttachments([]);
+      attachmentsRef.current = [];
+      setAttachments(attachmentsRef.current);
     }
 
-    previousDraftScopeRef.current = draftScope;
+    restoredDraftScopeRef.current = draftScope;
 
     return () => {
       if (!isAttachmentDraftScopeActive(draftScope)) return;
-      // Snapshot current attachments under the storageKey we were associated
-      // with at this render. Closure captures the right key for both
-      // unmount and dep-change paths. Preserve any text the ChatInput
-      // keystroke handler last wrote — this writer only owns attachments.
       const existing = getComposerDraft(storageKey);
+      if (!existing && attachmentsRef.current.length === 0) return;
+      if (existing && haveSameAttachmentRefs(existing.attachments, attachmentsRef.current)) return;
       saveComposerDraft(
         storageKey,
         {
@@ -430,9 +395,6 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     };
   }, [dataOwner, storageKey]);
 
-  // Observe attachments on every write, including silent late cache results.
-  // ChatInput keeps the separate external-write channel for document replacement;
-  // attachment-only updates must not restore its potentially older saved text.
   useEffect(() => {
     if (storageKey === undefined || !isDataOwnerGenerationCurrent(dataOwner)) return;
     let observed = getComposerDraft(storageKey)?.attachments ?? [];
@@ -440,31 +402,23 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
       if (!isDataOwnerGenerationCurrent(dataOwner)) return;
       const draft = getComposerDraft(storageKey);
       const next = draft?.attachments ?? [];
-      // A text-only save can run before React mirrors a locally added file.
-      // Ignore its unchanged stored list instead of overwriting that new file.
-      const unchanged = next.length === observed.length
-        && next.every((file, index) => file === observed[index]);
+      const unchanged = haveSameAttachmentRefs(next, observed);
       observed = next;
       if (!external && unchanged) return;
-      if (next === attachmentsRef.current) return;
+      if (next === attachmentsRef.current || haveSameAttachmentRefs(next, attachmentsRef.current)) {
+        return;
+      }
       attachmentsRef.current = next;
       setAttachments(next);
     };
-    // Explicit rewind/discard writes must replace the tray even if the stored
-    // list was already empty while a local attachment was still being mirrored.
     const unsubscribeExternal = subscribeComposerDraft(storageKey, () => refresh(true));
     const unsubscribeContent = subscribeDraftContent(storageKey, () => refresh(false));
+    if (observed.length > 0 && isAttachmentDraftScopeActive({ storageKey, dataOwner, discardToken })) {
+      syncDraftAttachments(storageKey);
+    }
     return () => { unsubscribeExternal(); unsubscribeContent(); };
-  }, [dataOwner, storageKey]);
+  }, [dataOwner, discardToken, storageKey]);
 
-  // 附件变化实时(silent)镜像进 composerDraftStore,而非只在 unmount 快照。
-  // 外部写入方(图片 lightbox 的"发送到对话")按 store 内容做合并追加;若 store
-  // 落后于挂载中的托盘,合并会基于过期快照并经上面的订阅回灌,静默吞掉用户
-  // 已添加的附件(review P2)。
-  // lastSyncedKeyRef 守卫两个"state 与 key 不同步"的窗口,此时绝不能写:
-  //   1. 挂载首帧:attachments 仍是初始 [],写入会把待恢复的 draft 清空一拍;
-  //   2. in-place 会话切换帧:attachments 仍是旧会话值,写入会把 A 会话的
-  //      附件串写进 B 会话的 draft。
   const lastSyncedDraftScopeRef = useRef<AttachmentDraftScope | undefined>(undefined);
   useEffect(() => {
     if (storageKey === undefined || !isDataOwnerGenerationCurrent(dataOwner)) return;
@@ -474,19 +428,12 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
       lastSyncedDraftScopeRef.current = draftScope;
       return;
     }
-    // A clear or external write can precede this render's passive effect.
-    // Do not mirror the stale snapshot back into the live attachment subscription.
     if (attachments !== attachmentsRef.current) return;
     const existing = getComposerDraft(storageKey);
-    // `discardDraft` synchronously clears mounted attachment state. Its state
-    // update may render once before navigation; do not recreate an empty Map
-    // entry after the explicit discard boundary.
     if (!existing && attachments.length === 0) return;
+    if (existing && haveSameAttachmentRefs(existing.attachments, attachments)) return;
     saveComposerDraft(
       storageKey,
-      // saveDraft 是整对象替换:text / quotes / browserComments 都必须从
-      // existing 带上,否则增删附件会静默清掉草稿里的选中引用 / 页面评论
-      // (review P2 同款教训)。
       {
         text: existing?.text ?? null,
         attachments,
@@ -502,9 +449,6 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     );
   }, [attachments, dataOwner, storageKey]);
 
-  // ── Folder path queue ──
-  // Drop handlers push folder paths here; ChatInput consumes them as
-  // @dir mention chips (it has editor access, useAttachments does not).
   const pendingFoldersRef = useRef<PendingFolder[]>([]);
   const [pendingFoldersVersion, setPendingFoldersVersion] = useState(0);
 
@@ -535,16 +479,10 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     return payloads;
   }, []);
 
-  const addFiles = useCallback(
-    async (fileList: FileList | readonly File[]) => {
-      const operationScope = attachmentOperationScopeRef.current;
+  const readAddedFiles = useCallback(
+    async (operationScope: TrackedAttachmentScope, fileList: FileList | readonly File[]) => {
       const attachmentCountAtStart = attachmentsRef.current.length;
-      // Fresh attempt: clear stale rejections so the inline strip reflects only
-      // this drop's failures.
       setRejections([]);
-      // ── Step 1: collect rawFiles, intercept obvious failure cases up-front ──
-      // In sandboxed Electron (20+), File.path is unavailable — use
-      // webUtils.getPathForFile() exposed via preload bridge instead.
       type RawFile = { name: string; path: string; size: number; file: File };
       const rawFiles: RawFile[] = [];
       const earlyErrors: { name: string; reason: string }[] = [];
@@ -553,7 +491,6 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
         try {
           filePath = window.electronAPI.getFilePath(f);
         } catch {
-          // Fallback: try legacy File.path (non-sandboxed builds)
           filePath = (f as File & { path?: string }).path ?? '';
         }
         if (!filePath) {
@@ -562,9 +499,6 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
           ]);
           continue;
         }
-        // F-FI-8 spec step 1: 0-byte files are intercepted here so they never
-        // reach the peek IPC (would otherwise produce an "无法识别" instead of
-        // the more accurate "文件为空" error).
         if (f.size === 0) {
           earlyErrors.push({ name: f.name, reason: t('logic.fileTypes.fileEmpty') });
           continue;
@@ -572,7 +506,6 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
         rawFiles.push({ name: f.name, path: filePath, size: f.size, file: f });
       }
 
-      // ── Step 2: split into known / unknown by extension/filename ──
       const knownRaw: RawFile[] = [];
       const unknownRaw: RawFile[] = [];
       for (const raw of rawFiles) {
@@ -585,8 +518,6 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
         }
       }
 
-      // ── Step 3: enrich unknown files via peek-IPC + magic/UTF-8 inference ──
-      // Promise.all is fine: max 20 files per drop, IPC pressure negligible.
       type EnrichResult =
         { ok: true; raw: RawFile; ext: string } | { ok: false; raw: RawFile; reason: string };
 
@@ -599,8 +530,6 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
             });
             if (!peek.success)
               return { ok: false, raw: r, reason: t('logic.fileTypes.readFailed') };
-            // Defensive: step 1 already filters f.size === 0, but a file may have
-            // been truncated between drop and peek.
             if (peek.actualBytes === 0 || !peek.data) {
               return { ok: false, raw: r, reason: t('logic.fileTypes.fileEmpty') };
             }
@@ -615,9 +544,6 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
       );
       if (!isDataOwnerGenerationCurrent(operationScope.dataOwner)) return;
 
-      // ── Step 4: validate known via existing validateFiles, validate enriched
-      //           locally (cannot reuse validateFiles — it would extractExt(name)
-      //           on the original filename and discard the inferred ext) ──
       const knownResult = validateFiles(
         knownRaw.map((r) => ({ name: r.name, path: r.path, size: r.size })),
         attachmentCountAtStart,
@@ -631,16 +557,15 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
         const category = r.ext ? (categorizeFile(r.ext) ?? 'file') : 'file';
         const mimeType = getMimeType(r.ext, category);
         validInferred.push({
-          name: r.raw.name, // keep original filename (spec)
+          name: r.raw.name,
           path: r.raw.path,
           size: r.raw.size,
-          ext: r.ext, // inferred extension drives mime + downstream branch
+          ext: r.ext,
           category,
           mimeType,
         });
       }
 
-      // ── Step 5: merge errors, toast each one, then merge valid lists ──
       const inferenceErrors = enrichmentResults
         .filter((r): r is Extract<EnrichResult, { ok: false }> => !r.ok)
         .map((r) => ({ name: r.raw.name, reason: r.reason }));
@@ -656,7 +581,6 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
       const valid = [...knownResult.valid, ...validInferred];
       if (valid.length === 0) return;
 
-      // IPC read for each valid file
       const newAttachments: AttachedFile[] = [];
       const pluginSources = readPluginUiEntries('composer.attachment').length
         ? new Map<string, Blob>(rawFiles.map(raw => [raw.path, raw.file])) : undefined;
@@ -687,8 +611,6 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
           }
 
           if (item.category === 'image') {
-            // image-local-cache primary path: IPC copy → xdt-image:// URL.
-            // Falls back to in-memory base64 if cache write fails (F6).
             let cached: { url: string } | null = null;
             if (currentSessionId) {
               try {
@@ -721,8 +643,6 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
                 originalName: item.name,
               });
             } else {
-              // F6 fallback: read original file as base64 and warn the user that
-              // the image is in-memory only (lost on restart).
               const result = await window.electronAPI.readFileForAttachment({
                 filePath: attachmentPath,
                 encoding: 'base64',
@@ -734,8 +654,6 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
                 ]);
                 continue;
               }
-              // 仅在"有 session 但缓存写失败"时告警；草稿态（无 sessionId）走 base64
-              // 是设计行为,不算失败,不该打扰用户。
               if (currentSessionId && isAttachmentOperationScopeCurrent(operationScope)) {
                 toast.warning(t('logic.toasts.attachmentLocalCacheFailed'));
               }
@@ -752,9 +670,6 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
               });
             }
           } else if (item.category === 'pdf') {
-            // attachment-path-passthrough F2: do not base64-load PDFs in the
-            // renderer; only the absolute path is forwarded. The model uses
-            // its Read tool on demand.
             newAttachments.push({
               id: crypto.randomUUID(),
               name: item.name,
@@ -765,9 +680,6 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
               mimeType: item.mimeType,
             });
           } else {
-            // text / office — attachment-path-passthrough F1: no
-            // readFileForAttachment / textContent. Path-only; the model
-            // decides whether to read or convert on demand.
             newAttachments.push({
               id: crypto.randomUUID(),
               name: item.name,
@@ -798,18 +710,11 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     [isAttachmentOperationScopeCurrent, pushScopedRejections, settleUserAddedAttachments, t],
   );
 
-  /**
-   * Add an image directly from the clipboard (Cmd+V / Ctrl+V screenshot).
-   * Primary path: blob → arrayBuffer → IPC writeBuffer → xdt-image:// URL.
-   * Fallback (F6): blob → base64 in-memory + toast warning.
-   */
-  const addClipboardImage = useCallback(
-    async (blob: Blob) => {
-      const operationScope = attachmentOperationScopeRef.current;
+  const readClipboardImage = useCallback(
+    async (operationScope: TrackedAttachmentScope, blob: Blob) => {
       setRejections([]);
 
       const mimeType = blob.type || 'image/png';
-      // Derive extension from MIME type
       const extMap: Record<string, string> = {
         'image/png': '.png',
         'image/jpeg': '.jpg',
@@ -857,9 +762,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
           ], buffer);
         } else {
           if (!isDataOwnerGenerationCurrent(operationScope.dataOwner)) return;
-          // F6 fallback
           const base64 = await blobToBase64(blob);
-          // 仅在"有 session 但缓存写失败"时告警；草稿态走 base64 是设计行为。
           if (currentSessionId && isAttachmentOperationScopeCurrent(operationScope)) {
             toast.warning(t('logic.toasts.attachmentLocalCacheFailed'));
           }
@@ -888,10 +791,20 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     [isAttachmentOperationScopeCurrent, pushScopedRejections, settleUserAddedAttachments, t],
   );
 
+  const addFiles = useCallback(async (fileList: FileList | readonly File[]) => {
+    const scope = attachmentOperationScopeRef.current;
+    if (!isAttachmentDraftScopeActive(scope)) return;
+    await withAttachmentDestination(scope, scope.storageKey, tracked => readAddedFiles(tracked, fileList));
+  }, [readAddedFiles]);
+
+  const addClipboardImage = useCallback(async (blob: Blob) => {
+    const scope = attachmentOperationScopeRef.current;
+    if (!isAttachmentDraftScopeActive(scope)) return;
+    await withAttachmentDestination(scope, scope.storageKey, tracked => readClipboardImage(tracked, blob));
+  }, [readClipboardImage]);
+
   const removeFile = useCallback((id: string) => {
     const removed = attachmentsRef.current.find((f) => f.id === id);
-    // 共享引用(如"标注历史图"直接引用消息里的原图)不归附件所有,删除附件
-    // 绝不能清理它——那是历史消息还在用的文件。
     if (!removed?.cacheUrlShared) {
       cleanupRemovedCachedImage(removed);
     }
@@ -939,8 +852,6 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
   }, []);
 
   const clearFiles = useCallback(() => {
-    // Do not delete xdt-image:// cache files here. clearFiles also runs after
-    // a successful send, when those files are already referenced by history.
     setAttachments([]);
     attachmentsRef.current = [];
     setRejections([]);

@@ -38,9 +38,7 @@ export interface ReviewExplicitArtifactGrant {
   paths: string[];
   pathIdentities: ReadonlyMap<string, ReviewArtifactPathIdentity>;
   inlineAttachmentKeys: string[];
-  /** Main-owned immutable copies used after the user grants path access. */
   snapshotPaths?: ReadonlyMap<string, string>;
-  /** Workspace directories remain live but are still constrained read-only. */
   liveDirectoryPaths?: readonly string[];
 }
 
@@ -110,11 +108,6 @@ export function isPathWithinReviewWorkspace(workingDir: string, candidate: strin
   );
 }
 
-/**
- * Reuses the workspace read boundary for explicitly selected files. Only the
- * exact pnpm mirror layout inside the canonical source workspace is allowed;
- * external or additional hard links remain denied.
- */
 export async function reviewArtifactFileLinkLayoutIsSafe(
   artifactPath: string,
   canonicalWorkingDir: string | null,
@@ -128,11 +121,6 @@ export async function reviewArtifactFileLinkLayoutIsSafe(
   );
 }
 
-/**
- * Turns renderer-supplied paths into a one-run Main-owned grant. Workspace
- * paths and Cindy-managed media need no extra click; external files and
- * renderer-only inline bytes require an explicit native confirmation.
- */
 export async function authorizeReviewExplicitArtifacts(input: {
   workingDir: string | null;
   focus?: string;

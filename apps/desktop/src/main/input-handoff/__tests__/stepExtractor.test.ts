@@ -24,14 +24,6 @@ const snapshot = (nodes: NativeAxNode[], extra: Partial<NativeAxSnapshot> = {}):
 });
 
 describe('extractStep', () => {
-  // 2026-11-25 real run: a payment page's SMS code (six drawn boxes over one input shrunk to a pixel)
-  // ended a handoff as nothing_to_fill. Entry: extractStep, the step the card shows. Unit tier.
-  // Existing coverage kept zero-size fields only when clipped at the page edge. Minimal failing input:
-  // a focused 1x1 AXTextField inside the page under the code prompt. An unfocused one (a bot trap) stays out.
-  // PR #12780 review (codex r4692473266): remembered hidden fields matched by page id across the whole tree, and a
-  // zero-height field kept for the viewport edge was remembered too. Re-reading the step then took in a frame's
-  // never-focused 1x1 field with the same id, and the submit check failed on the extra field. Entry: extractStep
-  // read twice as sameFields does. Unit tier. Minimal failing input: edge field id=code + frame field id=code.
   it('remembers only fields the hidden rule took in, each within its own document', () => {
     const snap = snapshot([
       node('0', 'AXWebArea', { url: 'https://example.test/form', frame: [0, 60, 1200, 840] }),
@@ -60,13 +52,10 @@ describe('extractStep', () => {
     expect(fields[0]).toMatchObject({ contentType: 'one-time-code' });
   });
 
-  // Long-form regression: extractStep must retain fields below the viewport (unit).
-  // Existing crowded-screen coverage only used links, never an offscreen input or >40 inputs.
   it('keeps the complete scrollable web form and its submit action', () => {
     const step = extractStep(snapshot([
       node('0', 'AXWebArea', { url: 'https://example.test/keys', frame: [0, 60, 1200, 840] }),
       node('0.1', 'AXTextField', { title: 'First key' }),
-      // Chrome clips offscreen AX rectangles to zero height at the page edge.
       node('0.2', 'AXTextField', { title: 'Last key', frame: [100, 900, 200, 0] }),
       node('0.3', 'AXButton', { title: 'Continue', frame: [100, 900, 200, 0] }),
     ]));
@@ -74,8 +63,6 @@ describe('extractStep', () => {
     expect(step.controls.find(c => c.kind === 'button')).toMatchObject({ primary: true });
   });
 
-  // Unit/security regression: offscreen fields are included, so their ancestor
-  // origins must be too. A preceding top-level password must not mask the iframe.
   it.each([
     { url: 'https://other.example/login', frame: [100, 1000, 400, 100], warning: 'embedded-frame' },
     { url: 'https://other.example/login', frame: [100, 900, 400, 0], warning: 'embedded-frame' },
@@ -92,8 +79,6 @@ describe('extractStep', () => {
     expect(step.source.warning).toBe(warning);
   });
 
-  // 2026-12-07 owner decision: the card asks for what the window shows. A field scrolled out of view next to a shown
-  // one is the rest of that form; a box of another form out of view (a footer newsletter) is not asked for.
   it('asks for the fields in view and the rest of their form, not another form out of view', () => {
     const page = (fields: NativeAxNode[]) => extractStep(snapshot([
       node('0', 'AXWebArea', { url: 'https://example.test/signin', frame: [0, 60, 1200, 840] }),
@@ -109,9 +94,7 @@ describe('extractStep', () => {
     ]);
     expect(step.shown.map((c) => c.kind === 'text' && c.label)).toEqual(['Email', 'Password']);
     expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Sign in']);
-    // Still bound, so a re-read before typing compares the whole page.
     expect([...step.bindings.values()].filter((b) => b.kind === 'text')).toHaveLength(3);
-    // Nothing in view (the page scrolled past the form): the whole form is asked for.
     const scrolled = page([node('0.1', 'AXTextField', { title: 'Email', frame: [100, 900, 300, 0] })]);
     expect(scrolled.shown.map((c) => c.kind === 'text' && c.label)).toEqual(['Email']);
   });
@@ -153,7 +136,6 @@ describe('extractStep', () => {
     const step = extractStep(snapshot(base));
     expect(step.shown.map((c) => c.kind === 'text' && c.label)).toEqual(['Phone', 'Verification code']);
     expect(primary(step)).toEqual(['Sign in']);
-    // A step whose only action sends a code must still be able to advance.
     expect(primary(extractStep(snapshot([base[0], base[1], base[3]])))).toEqual(['Send code']);
   });
 
@@ -181,8 +163,6 @@ describe('extractStep', () => {
     }
   });
 
-  // Unit/security: an accepted plan can make a plain field a logical password.
-  // The final warning must describe that target's frame, including clipped frames.
   it.each([
     { url: 'https://other.example/login', height: 100, warning: 'embedded-frame' },
     { url: 'https://other.example/login', height: 0, warning: 'embedded-frame' },
@@ -217,7 +197,6 @@ describe('extractStep', () => {
       expect(extractStep(page('https://shop.example.com/pay', [field('Password', { secure: true })])).signIn).toBe(true);
       expect(extractStep(page('https://shop.example.com/pay', [field('Verification code')])).signIn).toBe(true);
       expect(extractStep(page('https://appstoreconnect.apple.com/login', [field('Email')])).signIn).toBe(true);
-      // Read protection covers web addresses only: no sign-in on the window without it.
       expect(extractStep(page('file:///tmp/login.html', [field('Password', { secure: true })])).signIn).toBeUndefined();
       expect(extractStep(page('https://shop.example.com/pay', [field('Email')], [node('0.0', 'AXHeading', { title: 'Sign in to continue' })])).signIn).toBe(true);
     });
@@ -245,7 +224,6 @@ describe('extractStep', () => {
     it('keeps a browser page whose address is unknown as an ordinary form', () => {
       const noAddress = snapshot([node('0', 'AXWebArea', { frame: [0, 60, 1200, 840] }), field('Password', { secure: true })]);
       expect(extractStep(noAddress).signIn).toBeUndefined();
-      // A native window has no page address to cover and no browser read tools to guard.
       expect(extractStep(snapshot([field('Password', { secure: true })], { app: 'Notes', bundleId: 'com.example.notes' })).signIn).toBe(true);
     });
   });
@@ -285,7 +263,6 @@ describe('extractStep', () => {
     expect(step.hasSecure).toBe(true);
     expect(step.bindings.get(password.id)).toMatchObject({ kind: 'text', ref: '2.3', fp: expect.any(String), secure: true });
     expect(JSON.stringify(step.controls)).not.toContain('Address and search bar');
-    // The owner sees only the fields to type.
     expect(step.shown.map((control) => control.kind === 'text' && control.label)).toEqual(['Email', 'Password']);
   });
 
@@ -305,7 +282,6 @@ describe('extractStep', () => {
     expect(method).toMatchObject({ label: 'Login method', selected: 'o0', options: [{ id: 'o0', label: 'Personal' }, { id: 'o1', label: 'Enterprise SSO' }] });
     expect(region).toMatchObject({ label: 'Region', selected: 'o0' });
     expect(remember).toMatchObject({ checked: false });
-    // Options and buttons are the agent's: no field means nothing for the owner.
     expect(step.shown).toEqual([]);
     expect(step.bindings.get(method.id)).toBeUndefined();
   });
@@ -383,8 +359,6 @@ describe('classifyOrigin', () => {
   });
 });
 
-// Unit regression: GitHub-like split code labels previously became eight owner fields.
-// Existing extraction tests cover individual inputs, not logical grouping or ambiguous plans.
 describe('logical field plans', () => {
   const codeStep = () => extractStep(snapshot([
     node('0', 'AXWebArea', { url: 'https://example.com/device' }),
@@ -418,10 +392,6 @@ describe('logical field plans', () => {
     expect(step.shown[0]).toMatchObject({ contentType: 'password' });
   });
 
-  // 2026-12-07 real run: a registrar's sign-in page also lays out a site search and, at the bottom, a newsletter
-  // box, and accessibility names its fields by their titles ("Your username") where the agent's browser read them by
-  // placeholder ("Username"). The username-and-password plan matched neither, and the owner on another computer got
-  // a screenshot instead of the two fields.
   describe('on a page with other forms', () => {
     const page = (extra: NativeAxNode[] = []) => extractStep(snapshot([
       node('0', 'AXWebArea', { url: 'https://www.registrar.example/myaccount/login/', frame: [0, 60, 1200, 840] }),
@@ -444,7 +414,6 @@ describe('logical field plans', () => {
 
     it('asks only for the planned fields and confirms with that form\'s own button', () => {
       const step = page();
-      // The newsletter box is out of view and belongs to another form: never asked for.
       expect(step.shown.map((c) => c.kind === 'text' && c.contentType)).toEqual(['username', 'password']);
       expect(applyFieldPlan(step, plan)).toBe(true);
       expect(step.shown).toMatchObject([
@@ -452,15 +421,12 @@ describe('logical field plans', () => {
         { kind: 'text', label: 'Account password', contentType: 'password' },
       ]);
       expect(step.signIn).toBe(true);
-      // The newsletter's Send is not this form's button.
       expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Sign in']);
-      // Left out of the card, the newsletter box stays bound, so a re-read still compares the whole page.
       expect([...step.bindings.values()].filter((b) => b.kind === 'text')).toHaveLength(4);
     });
 
     it('matches labels that differ only in case or spacing, never two fields', () => {
       const step = page();
-      // Accessibility's own name, in another case and spacing.
       expect(applyFieldPlan(step, [
         { ...plan[0], targets: [{ label: ' your USERNAME ' }] }, { ...plan[1], targets: [{ label: 'Your password' }] },
       ])).toBe(true);

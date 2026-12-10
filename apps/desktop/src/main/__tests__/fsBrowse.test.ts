@@ -1,11 +1,3 @@
-/**
- * fsBrowse.test.ts —— 本机目录浏览纯函数(项目选择器 / device-link 隧道用)。
- *
- * 覆盖:list-dir 只回目录(含 hidden,对齐 SSH `ls -A`)、每项带 host-native 绝对 path、
- * `~` 展开、parent 计算、根 parent=null;Windows 追加可选 drives(非 Windows 不枚举、枚举
- * 为空时省略;超出等待预算时省略 drives 并标 drivesPending);stat 三态;mkdir-p 幂等;错误走 throwIpcError。
- * 断言使用 host-native path 语义;mock node:fs / node:os。
- */
 import path from 'node:path';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -33,7 +25,6 @@ import { expandHome, listDir, statPath, mkdirP } from '../fsBrowse/ipc.js';
 import { buildDriveOptions } from '../fsBrowse/windowsDrives.js';
 import { readCreateSessionOpts } from '../maker-ipc/sessionRequest.js';
 
-/** 造一个 Dirent-ish。 */
 function dirent(name: string, kind: 'dir' | 'file' | 'symlink') {
   return {
     name,
@@ -57,7 +48,6 @@ describe('expandHome', () => {
     expect(expandHome('/tmp/../var')).toBe(path.resolve('/tmp/../var'));
   });
 
-  // Unit: leading ~ expansion in fsBrowse must match expandLocalHomeWorkingDir across multi-slash POSIX/Windows inputs.
   it('前导 ~// / ~\\\\ 与 expandLocalHomeWorkingDir 保持一致，不跳出主目录', () => {
     const posixOpts = { homeDir: '/Users/alice', pathApi: path.posix };
     for (const input of ['~', '~/', '~///', '~/projects', '~//projects']) {
@@ -72,7 +62,6 @@ describe('expandHome', () => {
     expect(expandHome('~\\\\projects', winOpts)).toBe('C:\\Users\\alice\\projects');
   });
 
-  // Unit: unexpandable leading-~ paths (control chars or empty homeDir) must fail closed instead of leaking raw ~/ to fs APIs.
   it('无法展开的前导 ~ 路径（含控制字符或空 homeDir）→ throwIpcError(INVALID_PARAMS) 且不触及 fs', async () => {
     expect(() => expandHome('~/foo\nbar')).toThrow('[INVALID_PARAMS]');
     expect(() => expandHome('~/foo\0bar')).toThrow('[INVALID_PARAMS]');
@@ -97,7 +86,6 @@ describe('listDir', () => {
       dirent('linkToDir', 'symlink'),
       dirent('linkToFile', 'symlink'),
     ]);
-    // 两个 symlink 的 stat:第一个指向目录,第二个指向文件。
     h.stat.mockImplementation(async (p: string) => ({
       isDirectory: () => p.endsWith('linkToDir'),
     }));
@@ -111,6 +99,23 @@ describe('listDir', () => {
     });
     expect(res.entries.find((e) => e.name === 'linkToDir')?.kind).toBe('symlink');
     expect(res.parent).toBe(path.dirname(HOME));
+  });
+
+  it.runIf(process.platform !== 'win32')('browses and selects the POSIX project with the literal backslash', async () => {
+    const input = '~/\\qa-backslash';
+    const exact = homePath('\\qa-backslash');
+    const plain = homePath('qa-backslash');
+    h.readdir.mockImplementationOnce(async (dir: string) => [
+      dirent(dir === plain ? 'plain-child' : 'with-backslash', 'dir'),
+    ]);
+    h.stat.mockResolvedValueOnce({ isDirectory: () => true });
+
+    expect(await listDir(input)).toEqual({
+      resolvedPath: exact,
+      parent: HOME,
+      entries: [{ name: 'with-backslash', kind: 'dir', path: path.join(exact, 'with-backslash') }],
+    });
+    expect(await statPath(input)).toEqual({ kind: 'dir', resolvedPath: exact });
   });
 
   it('根目录 parent=null', async () => {
@@ -128,8 +133,6 @@ describe('listDir', () => {
 
   it('Windows:追加 drives(盘符根 + 当前盘标记由 buildDriveOptions 生成)', async () => {
     h.readdir.mockResolvedValueOnce([]);
-    // 盘符根是 Windows wire 格式(被控端 host-native),固定写反斜杠。resolvedPath 由宿主
-    // path 决定(Windows 开发机上会落在某个盘),当前盘标记的细节见 fsBrowseWindowsDrives.test。
     const roots = ['C:\\', 'D:\\'];
     const listDriveRoots = vi.fn().mockResolvedValue(roots);
     const res = await listDir('~', { platform: 'win32', listDriveRoots });
@@ -195,7 +198,6 @@ describe('statPath', () => {
     await expect(statPath('/root/x')).rejects.toThrow('[FS_BROWSE_FAILED]');
   });
 
-  // Unit: the same leading-~ input must resolve identically across fs:stat-path, remote-workdir-guard, and maker:create-session.
   it('同一 ~// 输入在 statPath、checkRemoteWorkingDir 与 readCreateSessionOpts 中解析一致', async () => {
     for (const [input, expected] of [
       ['~//projects', homePath('projects')],
@@ -240,7 +242,6 @@ describe('mkdirP', () => {
   });
 });
 
-// Unit: phone browsing and desktop selection must both return the host's actual project folder.
 it('shows the canonical directory to project pickers while keeping ordinary browsing lexical', async () => {
   const target = homePath('Art');
   h.realpath.mockResolvedValue(target);

@@ -85,7 +85,6 @@ void mountPage({
         scale: 9, observedAt: '2026-11-05T08:00:00.000Z',
       }),
       listPaymentHistory: async () => ({ records: [base, topup], nextCursor: 'earlier_fixture' }),
-      // 场景里的服务端还没有应用内退款申请：提交后退回邮件申请（refund-* 场景走的就是这条路）。
       createRefundRequest: async () => ({ ok: false, reason: 'UNSUPPORTED' }),
       cancelRefundRequest: async () => ({ ok: false, reason: 'NOT_AVAILABLE' }),
     },

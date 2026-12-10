@@ -1,4 +1,3 @@
-/** Preserve Pi's provider-specific serializers for independently named Cindy connections. */
 export function nativeProviderAdapterAliases(
   nativeProviders: Array<{ id: string; name: string; adapterProvider?: string; apiKeyEnvVar?: string;
     sourceProviderId?: string; api?: string; headers?: Record<string, string>;

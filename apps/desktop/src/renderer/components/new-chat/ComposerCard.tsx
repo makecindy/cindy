@@ -2,7 +2,6 @@ import type { ComponentProps } from 'react';
 import { cn } from '@/lib/utils';
 import { THEME_DECOR_COMPOSER_PROPS } from '@/themes/decorationHooks';
 
-/** One card and spacing for the group textarea and the private task editor. */
 export const COMPOSER_CONTENT_CLASS =
   'relative flex min-h-[86px] w-full flex-col justify-between px-[11px] pt-[11px] pb-1.5';
 

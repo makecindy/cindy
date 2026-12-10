@@ -55,13 +55,7 @@ function historyFixture() {
   return { input, state, presentation };
 }
 
-// #6519 / #6527, unit: execute the production history sync entry, including its
-// visit fence and success marking, then assert the production presentation.
-// Legacy AST callback cases bypassed this import boundary. Empty history plus a
-// failed sibling read, reconnect, or late visit is the smallest missing input.
 describe('history confirmation and empty presentation', () => {
-  // Unit regression #14561: cached rows give the reader a place to start, not
-  // proof that the latest page still ends there.
   it.each([
     ['downgraded outline', true],
     ['offline raw cache', false],
@@ -114,8 +108,6 @@ describe('history confirmation and empty presentation', () => {
     expect(f.presentation(cached)).toEqual({ syncingWhileEmpty: false, emptyMessage: undefined });
   });
 
-  // #14561: navigation can retain the same task and connection, but its
-  // raw history must be confirmed again after focus or foreground changes.
   it.each(['detail-blur', 'app-background'] as const)('does not reuse raw confirmation after %s', async (reason) => {
     const f = historyFixture();
     const lifecycle = createSessionMessageLifecycleController();

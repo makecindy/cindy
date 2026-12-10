@@ -91,13 +91,9 @@ export function SessionDetailsNative({
             modifiers={[frame({ maxWidth: Infinity, maxHeight: Infinity })]}
           >
             <SessionDetailsNativeHeading title={title} backLabel={backLabel} onBack={onBack} />
-            {/* Extend the viewport through the sheet's bottom safe area. Keep the
-                inset inside scroll content, not as an empty strip below its clip. */}
             <Group modifiers={[
               padding({ bottom: footer ? 0 : -bottomInset }),
               onGeometryChange(({ height }) => {
-                // Native medium sheets can lay out their content at the large detent's
-                // height and clip it at the window edge. Give the list the visible viewport.
                 const viewport = Math.round(height);
                 if (viewport > 0) setScrollViewport(viewport);
               }),
@@ -124,9 +120,6 @@ export function SessionDetailsNative({
                 </View>
               </RNHostView>
             </Group>
-            {/* Let SwiftUI reserve the footer's intrinsic height above its keyboard
-                safe area. A footer inside the filling RN host can overflow the
-                native viewport when the sheet changes detents. */}
             {footer ? (
               <RNHostView matchContents>
                 <View style={{ padding: spacing.lg }}>{footer}</View>
@@ -198,7 +191,6 @@ export function SessionDetailsNativeActions({
                             alignment: "leading",
                           }),
                           padding({ leading: spacing.lg, trailing: spacing.xs }),
-                          // Apply after sizing the label so empty row space receives taps too.
                           contentShape(shapes.rectangle()),
                         ]}
                       >
@@ -244,7 +236,6 @@ export function SessionDetailsNativeActions({
                           alignment: "leading",
                         }),
                         padding({ leading: spacing.lg, trailing: spacing.lg }),
-                        // Apply after sizing the label so empty row space receives taps too.
                         contentShape(shapes.rectangle()),
                       ]}
                     >

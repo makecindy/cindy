@@ -3,9 +3,6 @@ import './videoContextMenu.css';
 
 type MenuPosition = { x: number; y: number };
 
-/** Keep the entire Radix positioning tree above native fullscreen video.
- * A body portal cannot escape the fullscreen top layer, regardless of z-index.
- */
 export function useVideoContextMenu(videoRef: RefObject<HTMLVideoElement | null>, src: string) {
   const [menuPos, setPosition] = useState<MenuPosition | null>(null);
   const [portalContainer, setPortalContainer] = useState<HTMLElement | null>(null);
@@ -18,8 +15,6 @@ export function useVideoContextMenu(videoRef: RefObject<HTMLVideoElement | null>
         if (!hostRef.current) {
           const host = document.createElement('dialog');
           host.className = 'video-context-menu-layer';
-          // The Radix menu supplies semantics; this transparent dialog only lifts
-          // its complete positioning tree and makes it interactive above video.
           host.setAttribute('role', 'presentation');
           Object.assign(host.style, {
             position: 'fixed',
@@ -67,7 +62,6 @@ export function useVideoContextMenu(videoRef: RefObject<HTMLVideoElement | null>
 
   const restoreVideoFocus = useCallback(
     (event: Event) => {
-      // The zero-size trigger is outside fullscreen; return focus to the player.
       event.preventDefault();
       videoRef.current?.focus();
     },

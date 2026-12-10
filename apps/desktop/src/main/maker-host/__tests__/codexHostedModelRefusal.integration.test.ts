@@ -1,8 +1,3 @@
-/**
- * Integration, Refs #11306: exercise real /responses HTTP on the Desktop Codex
- * proxy. A retired built-in model on a hosted owner task should receive a safe
- * model error. Routing unit tests do not verify the reply or upstream dispatch.
- */
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';

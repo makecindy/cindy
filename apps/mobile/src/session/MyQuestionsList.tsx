@@ -62,8 +62,6 @@ export function MyQuestionsList({ model, currentId, scrollProps }: {
     onScrollBeginDrag={() => { hasInteracted.current = true; }}
     onLayout={event => {
       const viewportHeight = event.nativeEvent.layout.height;
-      // SwiftUI may initially measure the RN host at the expanded detent.
-      // Re-center on the actual viewport size until the reader takes over.
       if (hasInteracted.current || viewportHeight <= 0 || positionedHeight.current === viewportHeight) return;
       positionedHeight.current = viewportHeight;
       const index = rows.findIndex(row => !('earlier' in row) && row.clientId === currentId);
@@ -103,7 +101,6 @@ export function MyQuestionsList({ model, currentId, scrollProps }: {
           accessibilityHint={current ? t('session.questions.current') : undefined}
           testID={`session.myQuestions.row.${item.clientId}`} onPress={() => model.onJump(item.clientId)}>
           <View style={[styles.marker, current && { backgroundColor: colors.textPrimary }]} />
-          {/* Only own questions have the user-bubble frame (DESIGN.md: 提问导航). */}
           <View testID={item.isOwn ? "session.questions.ownBubble" : undefined} style={item.isOwn ? [styles.bubble, bubble && { backgroundColor: bubble.background, borderColor: bubble.border }] : styles.other}>
             {!item.isOwn && headings.length ? <View style={styles.source}>
               {headings.map(({ label, Icon }, index) => <View key={index} style={styles.source}>

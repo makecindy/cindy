@@ -18,12 +18,9 @@ import { lifoCleanup } from './test-support/cleanup.mjs';
 const owner = 'archived-input-owner';
 const hostDir = fileURLToPath(new URL('../', import.meta.url));
 
-// Real CLI, HTTP, queue and SQLite (loopback integration). The old queue's stub
-// restore bypassed the real status reader. An archived row is the failing input.
 test('production input restores an archived task only for an admitted new client ID', { timeout: 80000 }, async t => {
   t = lifoCleanup(t);
   const profile = mkdtempSync(path.join(os.tmpdir(), 'cindy-archived-input-'));
-  // If cancellation arrives during profile setup, wait for those writes before removing it.
   const prepared = Promise.withResolvers();
   t.after(async () => {
     await prepared.promise;
@@ -36,8 +33,6 @@ test('production input restores an archived task only for an admitted new client
     await writeFile(path.join(endpoints, 'endpoint.global.json'), JSON.stringify({
       authApiBaseUrl: 'https://fixture.invalid', modelAccessApiBaseUrl: 'https://fixture.invalid', deviceLinkApiBaseUrl: 'https://fixture.invalid',
     }));
-    // The fixture uses a fake engine. Use the normal opt-out so startup does
-    // not spend the readiness budget trying to obtain gateway credentials.
     const ownerRoot = ownerScopedPath(profile, owner);
     await mkdir(ownerRoot, { recursive: true });
     await writeFile(path.join(ownerRoot, 'model-disable-prefs.json'), JSON.stringify({ disabledProviders: { xd: true } }));
@@ -58,7 +53,6 @@ test('production input restores an archived task only for an admitted new client
         XDT_DISABLE_MODELS_FETCH: '1', CINDY_HOST_REGION: 'global', GIT_NO_LAZY_FETCH: '1' },
     });
     const exited = once(child, 'exit');
-    // The teardown hook observes spawn errors even if the test stops waiting for readiness.
     exited.catch(() => {});
     t.after(async () => {
       // real-wait: bound shutdown of the real child while the authenticated stop is in progress.
@@ -82,8 +76,6 @@ test('production input restores an archived task only for an admitted new client
       const log = path.join(profile, 'logs', `main-${new Date().toISOString().slice(0, 10)}.log`);
       return (await readFile(log, 'utf8').catch(() => '')).slice(-5000);
     };
-    // The CLI announces its listener after publishing the endpoint. The test's
-    // deadline also bounds a cold module load before that signal.
     const lines = createInterface({ input: child.stdout });
     try {
       for await (const [line] of on(lines, 'line', { signal: t.signal, close: ['close'] })) {
@@ -136,7 +128,6 @@ test('production input restores an archived task only for an admitted new client
     assert.equal(duplicateStatus, 200, duplicateBody);
     for (let i = 0; i < 80 && userRows.all('archive').length === 0; i++) await delay(25, undefined, { signal: t.signal });
     assert.deepEqual(userRows.all('archive'), ['new-input'], output + await appLog());
-    // A persisted retry must leave an archived task alone.
     insert.run('duplicate', 'desktop', 'archived', profile, null, null);
     db.prepare(`INSERT INTO messages (id,client_id,session_id,role,content,created_at)
       VALUES ('old','new-input','duplicate','user','Already received',1)`).run();

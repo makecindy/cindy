@@ -26,13 +26,11 @@ let owner: string;
 const otherInstances: typeof import('../providerShareGuestPrefs')[] = [];
 const file = () => path.join(root, 'owners', owner, 'provider-share-guest-prefs.json');
 const stored = () => JSON.parse(fs.readFileSync(file(), 'utf8')) as { version: number; shares: Record<string, unknown> };
-/** 模拟重启：丢掉内存里的缓存，重新从文件读。 */
 const restart = () => {
   resetProviderShareGuestPrefsForTests();
   configureProviderShareGuestPrefs({ resolvePath: file });
 };
 
-/** 独立模块状态模拟另一个进程；两者只通过真实偏好文件和跨进程锁协调。 */
 async function anotherInstance() {
   vi.resetModules();
   const instance = await import('../providerShareGuestPrefs');
@@ -99,8 +97,6 @@ describe('provider share guest prefs', () => {
     });
     const saving = setProviderShareCredentialConsent('share-1', 'global', true);
     try {
-      // 等真实写入到达提交点；锁与磁盘 I/O 不保证在 waitFor 默认的 1 秒内完成。
-      // 同时观察保存结果，避免 rename 前失败时只能等待测试超时。
       await Promise.race([renaming, saving]);
       expect(renameSpy).toHaveBeenCalled();
       expect(isProviderShareCredentialConsentSkipped('share-1')).toBe(false);
@@ -137,7 +133,6 @@ describe('provider share guest prefs', () => {
     expect(isProviderShareCredentialConsentSkipped('share-1')).toBe(true);
     expect(stored()).toEqual({ version: 1, shares: { 'share-1': { region: 'global', skipCredentialConsent: true } } });
 
-    // 另一个账号看不到这份偏好；切回来仍在。
     owner = 'account-b';
     expect(isProviderShareCredentialConsentSkipped('share-1')).toBe(false);
     owner = 'account-a';
@@ -146,7 +141,6 @@ describe('provider share guest prefs', () => {
     restart();
     expect(isProviderShareCredentialConsentSkipped('share-1')).toBe(true);
 
-    // 关掉就是删掉记录(只存 override)。
     await setProviderShareCredentialConsent('share-1', 'global', false);
     expect(isProviderShareCredentialConsentSkipped('share-1')).toBe(false);
     expect(stored()).toEqual({ version: 1, shares: {} });
@@ -157,13 +151,11 @@ describe('provider share guest prefs', () => {
     await setProviderShareCredentialConsent('cross-region', 'cn', true);
     await setProviderShareCredentialConsent('kept', 'global', true);
 
-    // 本区域名单权威、对方区域还没加载：只清本区域里消失的那条。
     await pruneProviderShareGuestPrefs(new Set(['kept']), ['global']);
     expect(isProviderShareCredentialConsentSkipped('same-region')).toBe(false);
     expect(isProviderShareCredentialConsentSkipped('cross-region')).toBe(true);
     expect(isProviderShareCredentialConsentSkipped('kept')).toBe(true);
 
-    // 没有任何已确认区域(刚启动 / 读失败)：什么都不清。
     await pruneProviderShareGuestPrefs(new Set(), []);
     expect(isProviderShareCredentialConsentSkipped('cross-region')).toBe(true);
     expect(isProviderShareCredentialConsentSkipped('kept')).toBe(true);
@@ -206,7 +198,6 @@ describe('provider share guest prefs', () => {
     await setProviderShareCredentialConsent('share-1', 'global', true);
     expect(isProviderShareCredentialConsentSkipped('share-1')).toBe(true);
 
-    // 模拟另一持有者完成原子替换；同一账号的文件路径保持不变。
     fs.writeFileSync(file(), JSON.stringify({ version: 1, shares: {} }));
     expect(isProviderShareCredentialConsentSkipped('share-1')).toBe(true);
 
@@ -263,7 +254,6 @@ describe('provider share guest prefs', () => {
       const linkSpy = vi.spyOn(fsp, 'link');
       let revoked = false;
       revoking = next.setProviderShareCredentialConsent('share-1', 'global', false).then(() => { revoked = true; });
-      // 新持有者已经尝试拿写锁，但旧 rename 完成前不能确认已保存。
       await vi.waitFor(() => expect(linkSpy).toHaveBeenCalledWith(expect.anything(), `${file()}.lock`));
       expect(revoked).toBe(false);
       expect(Object.keys(stored().shares)).toEqual(['share-1']);
@@ -273,7 +263,6 @@ describe('provider share guest prefs', () => {
     }
     expect(await saving).toBeInstanceOf(Error);
     expect(await queued).toBeInstanceOf(Error);
-    // 已提交给 OS 的 rename 可以完成，但必须在新实例重读和撤销之前完成。
     expect(Object.keys(stored().shares)).toEqual(operation === 'rename' ? ['share-2'] : []);
     expect(next.isProviderShareCredentialConsentSkipped('share-1')).toBe(false);
     expect(isProviderShareCredentialConsentSkipped('share-1')).toBe(false);
@@ -322,7 +311,6 @@ describe('provider share guest prefs', () => {
     ]);
     expect(Object.keys(stored().shares).sort()).toEqual(['first', 'second']);
 
-    // 真正的 rename 失败，随后排队的写入仍应成功，不能把失败的启用一起保存。
     const rename = fsp.rename;
     const blocker = path.join(root, 'rename-blocker');
     fs.mkdirSync(blocker);
@@ -405,13 +393,11 @@ describe('provider share guest prefs', () => {
     }
     expect(isProviderShareCredentialConsentSkipped('removed')).toBe(false);
 
-    // 缓存重读及别的分享保存都不能把已退出分享的旧磁盘授权重新发布。
     invalidateProviderShareGuestPrefsCache();
     await setProviderShareCredentialConsent('other', 'cn', true);
     expect(isProviderShareCredentialConsentSkipped('removed')).toBe(false);
     expect(isProviderShareCredentialConsentSkipped('other')).toBe(true);
 
-    // 只有新的显式信任操作成功后才可以恢复。
     await setProviderShareCredentialConsent('removed', 'global', true);
     expect(isProviderShareCredentialConsentSkipped('removed')).toBe(true);
   });
@@ -457,7 +443,6 @@ describe('provider share guest prefs IPC boundary', () => {
     expect(failure).not.toHaveProperty('cause');
     expect(isProviderShareCredentialConsentSkipped('share-1')).toBe(false);
 
-    // IPC 失败不能毒化串行写队列；用户下一次保存仍可成功。
     await setProviderShareCredentialConsentFromIpc('share-1', 'global', true);
     restart();
     expect(isProviderShareCredentialConsentSkipped('share-1')).toBe(true);

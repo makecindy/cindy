@@ -2,13 +2,6 @@ import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { CatalogDeviceScope, type CatalogDeviceControl } from '@/features/plugin/useCatalogDevice';
 import { useSkillhubTarget } from './SkillhubTargetContext';
-/**
- * SkillhubHomeView — 技能(SkillHub)首页,/skillhub/local index。
- *
- * 重构(2026-06):SkillHub 不再用"左侧树导航 + 右侧内容"。左侧 app 侧栏还给
- * 项目/对话列表;技能整页在右侧主区,无常驻导航树,改为下钻(下一步)+ 回退:
- * 公开、可选的组织目录和本地技能在同一行切换；“更多”进入完整 Market。
- */
 
 import { buildMarketSkillRoute, withSkillDetailReturn } from './lib/detailRoutes';
 
@@ -137,14 +130,12 @@ export function SkillhubHomeContent({
   const { catalogTab, query, setCatalogTab, setQuery } = useSkillhubHomeNavigation(navigationLocation);
   const normalizedQuery = query.trim().toLocaleLowerCase();
 
-  // 未登录也请求公开 Skill 目录；登录身份只扩大服务端可见范围。
   const { user } = useAuth();
   const marketUpdate = useMarketSkillUpdate();
   const showOrganization = user?.membershipKind === 'org';
   const marketFilter: HomeMarketFilter = catalogTab === 'organization' ? 'organization' : 'public';
   const marketRequest = useMemo(() => homeMarketQuery(marketFilter), [marketFilter]);
 
-  // 主 Skill Tab 直接分页展示当前云端目录；“更多”仍进入带完整筛选能力的 Market。
   const {
     items: marketItems,
     loading: marketLoading,
@@ -200,7 +191,6 @@ export function SkillhubHomeContent({
     [marketFilter, marketItems, marketResponseCurrent, normalizedQuery],
   );
 
-  // 本地技能:global 一组 + 每个 project 一组(displayName 取自 store.projects,兜底 basename)。
   const globalSkills = useMemo(
     () =>
       prioritizeCindyBuiltInSkills(
@@ -256,7 +246,6 @@ export function SkillhubHomeContent({
     ? visibleLocalCount > 0
     : catalogItems.length > 0;
 
-  // 本地导入：main 选择并检查文件 → 安装位置选择器 → 凭授权导入
   const [importGrantToken, setImportGrantToken] = useState<string | null>(null);
   const [importTarget, setImportTarget] = useState<InstallTargetSkill | null>(null);
   const [importPickerOpen, setImportPickerOpen] = useState(false);
@@ -371,8 +360,6 @@ export function SkillhubHomeContent({
                   className="skill-catalog-source-tabs min-w-0"
                   role="radiogroup"
                   aria-label={t('skillhub.home.catalogFiltersAria')}
-                  // Underline-styled tabs keep an explicit size; density presets would detach the
-                  // underline from the divider (DESIGN.md §4 Tabs).
                   height={40}
                   optionHeight={40}
                   optionClassName="px-1 text-13"
@@ -412,12 +399,10 @@ export function SkillhubHomeContent({
               ) : null}
             </div>
 
-            {/* ① 当前云端目录摘要 */}
             {showMarketCatalog ? (
               <section className="plugin-motion-page-section min-w-0">
                 <MarketListError error={marketError} loading={marketLoading} onRetry={reloadMarket} />
                 {(marketLoading || !marketResponseCurrent) && catalogItems.length === 0 ? (
-                  // 占位骨架:与真实卡片同栅格、同行数、同高度,内容到位后原地替换不跳动。
                   <div className={PLUGIN_MANAGEMENT_CARD_GRID_CLASS} aria-hidden>
                     {Array.from({ length: MARKET_PAGE_SIZE }).map((_, i) => (
                       <div
@@ -468,7 +453,6 @@ export function SkillhubHomeContent({
               </section>
             ) : null}
 
-            {/* ② 本地技能 */}
             {catalogTab === 'local' && (!normalizedQuery || visibleLocalCount > 0) ? (
               <section className="plugin-motion-page-section min-w-0">
                 {visibleLocalCount === 0 ? (
@@ -577,7 +561,6 @@ function LocalGroup({
   label?: string;
   skills: SkillhubSkill[];
   active: boolean;
-  /** server 归属结果(含 isMine),用于历史遗留 registry(origin 缺失)的来源推断 */
   syncResults: Map<string, SkillhubSyncResult>;
   onOpen: (s: SkillhubSkill) => void;
 }) {
@@ -590,9 +573,6 @@ function LocalGroup({
           const Icon = KIND_ICON[s.kind] ?? Package;
           const descriptionKey = builtInSkillDescriptionKey(s);
           const displayDescription = descriptionKey ? t(descriptionKey) : s.description;
-          // 来源:'skillhub' = 从市场安装的副本(填充徽标);'local' = 自己开发/发布、
-          // 没走 SkillHub 安装的本地副本(弱化文字,不与 SkillHub 抢视觉)。
-          // origin 缺失的历史 registry 靠 server isMine 兜底判定(见 deriveSkillSource)。
           const sync = syncResults.get(skillhubCatalogKey(s.registrySkillName ?? s.name, s.registryEntry?.catalogScope));
           const isMine = sync?.exists === true ? sync.isMine : null;
           const source = deriveSkillSource(

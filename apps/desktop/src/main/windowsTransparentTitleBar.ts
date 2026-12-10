@@ -6,14 +6,6 @@ const SC_RESTORE = 0xf120;
 const SYSTEM_COMMAND_MASK = 0xfff0;
 const HTCAPTION = 2;
 
-/**
- * Install only on transparent app windows. Electron drops their SC_MAXIMIZE
- * commands, and its maximize() uses work-area bounds rather than WS_MAXIMIZE.
- * The frameless caption sends SC_MAXIMIZE | HTCAPTION on double-click,
- * even when Electron considers the transparent window maximized. Handle that
- * gesture using Electron's state/API, preserving the normal restore size.
- * Own the window's single WM_SYSCOMMAND hook, including native restore intent.
- */
 export function installWindowsTransparentTitleBar(
   win: Pick<
     BrowserWindow,
@@ -53,8 +45,6 @@ export function installWindowsTransparentTitleBar(
       return;
 
     const wasMaximized = win.isMaximized();
-    // Leave the native message stack first. The hook observes; it cannot cancel
-    // Windows' default processing. Do not toggle twice if native state changed.
     pending = setImmediate(() => {
       pending = undefined;
       if (

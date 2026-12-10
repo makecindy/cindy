@@ -41,7 +41,6 @@ async function thumbnail(file: File) {
 export function ProviderAppearanceDialog({ provider, scope, iconEditable = true, onClose }: {
   provider: ProviderView;
   scope: { dataOwnerId: string | null; ownerGeneration: number };
-  /** Off where the icon is kept only on the computer showing the page: the dialog edits the name alone. */
   iconEditable?: boolean;
   onClose: () => void;
 }) {
@@ -68,7 +67,6 @@ export function ProviderAppearanceDialog({ provider, scope, iconEditable = true,
     ...(image ? [{ value: image, label: t('settings.providers.menu.ownImage') }] : []),
     ...CONNECTION_BRAND_OPTIONS,
   ];
-  // Pin Cindy ahead of the connection-specific options, keeping every other choice in order.
   choices.sort((a, b) => Number(b.value === 'mark-cindy') - Number(a.value === 'mark-cindy'));
 
   function mark(value: ConnectionArtwork | null, size: number) {

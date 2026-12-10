@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DragWindowLike, ScreenLike } from '../windowManualDrag';
 import { WindowManualDragController } from '../windowManualDrag';
 
-/** 可编程光标 + 单显示器 workArea 的 ScreenLike 假件。 */
 function makeScreen(workAreaY = 25) {
   const cursor = { x: 500, y: 300 };
   const screen: ScreenLike = {
@@ -62,7 +61,6 @@ describe('WindowManualDragController', () => {
     controller.start(win);
     expect(controller.isDragging()).toBe(true);
 
-    // 按下时 offset = (400, 200);光标移动后窗口应保持该偏移
     cursor.x = 700;
     cursor.y = 400;
     vi.advanceTimersByTime(16);
@@ -71,15 +69,11 @@ describe('WindowManualDragController', () => {
     controller.stop();
     expect(controller.isDragging()).toBe(false);
 
-    // stop 后不再跟随
     cursor.x = 900;
     vi.advanceTimersByTime(64);
     expect(win.position).toEqual([300, 200]);
   });
 
-  // #7860: the old position-only path repeatedly round-trips the native size at
-  // fractional DPI. Existing fakes only tracked position, hiding that feedback.
-  // Unit tier: model that native rounding and assert the public drag preserves size.
   it('preserves the starting size through movement and stationary polling at fractional DPI', () => {
     const { screen, cursor } = makeScreen();
     const win = makeWindow();
@@ -101,7 +95,6 @@ describe('WindowManualDragController', () => {
     expect(updates).toHaveBeenCalledTimes(1);
     controller.stop();
 
-    // A new gesture must capture a user's intervening resize, not an old size.
     win.size = [901, 701];
     controller.start(win);
     cursor.x += 20;
@@ -111,7 +104,6 @@ describe('WindowManualDragController', () => {
     controller.stop();
   });
 
-  // #7860: native physical movement must never re-enter the DIP resize path.
   it('delegates native movement until stop or native failure, without writing DIP bounds', () => {
     const { screen } = makeScreen();
     const win = makeWindow();
@@ -132,9 +124,6 @@ describe('WindowManualDragController', () => {
     expect(bounds).not.toHaveBeenCalled();
   });
 
-  // #14857, unit tier: start is the production entry. The existing native test
-  // only covered cursor polling, which cannot trigger Windows Snap. A system
-  // move must own the gesture without a bounds timer overwriting its result.
   it('hands a system move to the OS without polling or overwriting its snapped bounds', () => {
     const { screen, cursor } = makeScreen();
     const win = makeWindow();
@@ -152,9 +141,6 @@ describe('WindowManualDragController', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  // #7898 review: a native offset read can throw during a Windows desktop
-  // switch. Unit tier: start must still move with fixed bounds and stop normally;
-  // prior native coverage only exercised a follower returning false after start.
   it('falls back to fixed bounds when native drag initialization throws', () => {
     const { screen, cursor } = makeScreen();
     const win = makeWindow();
@@ -184,7 +170,6 @@ describe('WindowManualDragController', () => {
     const controller = new WindowManualDragController(screen, 16);
 
     controller.start(win);
-    // 光标推到屏幕最顶,窗口 y 不得高于 workArea.y
     cursor.y = 0;
     vi.advanceTimersByTime(16);
     expect(win.position[1]).toBe(25);
@@ -241,19 +226,15 @@ describe('WindowManualDragController', () => {
     const controller = new WindowManualDragController(screen, 16);
 
     controller.start(winB);
-    // 窗口 A 遗留 / 延迟到达的 stop 不能清掉 B 正在进行的拖拽
     controller.stop(winA);
     expect(controller.isDragging()).toBe(true);
     cursor.x = 600;
     vi.advanceTimersByTime(16);
-    // y 原始目标 0,被 workArea.y=25 钳制
     expect(winB.position).toEqual([100, 25]);
 
-    // owner 自己的 stop 正常生效
     controller.stop(winB);
     expect(controller.isDragging()).toBe(false);
 
-    // 拖拽结束后任意窗口的 stop 都是 no-op(不抛错、不复活)
     controller.stop(winA);
     expect(controller.isDragging()).toBe(false);
   });
@@ -265,7 +246,6 @@ describe('WindowManualDragController', () => {
     const controller = new WindowManualDragController(screen, 16);
 
     controller.start(winB);
-    // B 拖拽进行中,A 的延迟 start 不得抢占(停掉 B、让 A 粘附光标)
     controller.start(winA);
 
     cursor.x = 600;
@@ -274,7 +254,6 @@ describe('WindowManualDragController', () => {
     expect(winA.position).toEqual([100, 100]);
     expect(winB.position).toEqual([100, 50]);
 
-    // owner(B)的 stop 仍然有效:owner 身份未被延迟 start 篡改
     controller.stop(winB);
     expect(controller.isDragging()).toBe(false);
   });
@@ -285,9 +264,8 @@ describe('WindowManualDragController', () => {
     const controller = new WindowManualDragController(screen, 16);
 
     controller.start(win);
-    // 同窗口新手势(前一次 stop 丢失):以最新按下点重建 offset
     win.position = [200, 200];
-    controller.start(win); // offset 变为 (300, 100)
+    controller.start(win);
 
     cursor.x = 600;
     cursor.y = 350;

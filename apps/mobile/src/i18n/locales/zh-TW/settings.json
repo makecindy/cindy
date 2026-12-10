@@ -243,7 +243,10 @@
     "liveActivityHint": "在鎖定畫面和動態島上顯示進行中的任務。它和訊息通知分開設定，互不影響。",
     "liveActivitySystemOff": "iOS 設定裡關閉了 {{appName}} 的「即時動態」，需要在系統設定中開啟後才會顯示。",
     "liveActivityOpenSystem": "打開系統設定",
-    "liveActivitySaveFailed": "設定已在本次使用中生效，但未能儲存。"
+    "liveActivitySaveFailed": "設定已在本次使用中生效，但未能儲存。",
+    "liveUpdates": "即時更新",
+    "liveUpdatesHint": "在鎖定畫面和狀態列顯示進行中的任務。它和訊息通知分開設定，互不影響。",
+    "liveUpdatesSystemOff": "Android 設定裡關閉了 {{appName}} 的「即時更新」，需要在系統設定中開啟後才會顯示。"
   },
   "about": {
     "sectionTitle": "關於這臺手機",
@@ -561,7 +564,32 @@
     "keepEditing": "繼續編輯",
     "discard": "放棄修改",
     "colors": {
-      "default": "預設色（跟隨主題）"
+      "default": "預設色（跟隨主題）",
+      "soft": "柔和",
+      "vivid": "鮮明",
+      "gradient": "漸層",
+      "peach": "蜜桃",
+      "apricot": "杏色",
+      "butter": "奶油黃",
+      "lime": "青檸",
+      "mint": "薄荷",
+      "aqua": "湖水",
+      "sky": "晴空",
+      "periwinkle": "長春花",
+      "lilac": "丁香",
+      "orchid": "蘭花",
+      "sakura": "櫻粉",
+      "rosy": "薔薇",
+      "gradient-sunset": "日落",
+      "gradient-glow": "晚霞",
+      "gradient-grape": "葡萄",
+      "gradient-ocean": "海洋",
+      "gradient-forest": "森林",
+      "gradient-lime": "青檸",
+      "gradient-rainbow": "彩虹",
+      "gradient-holo": "全息",
+      "gradient-polar": "極地",
+      "gradient-tropic": "熱帶"
     },
     "directories": "專案目錄",
     "directoriesHint": "從下一輪起套用至此專案的所有任務。既有任務個別加入的目錄會保留。",
@@ -665,5 +693,10 @@
   },
   "sharing": {
     "title": "分享與禮品卡"
+  },
+  "community": {
+    "sectionTitle": "社群",
+    "officialGroupLabel": "Cindy 回饋交流群",
+    "officialGroupHint": "在 Cindy 內加入官方群聊，與團隊及其他使用者交流體驗、回饋問題。"
   }
 }

@@ -1,4 +1,3 @@
-/** Owner-scoped Chat Server identity and the remote roster for Host-local copies. */
 import { and, eq, isNull } from 'drizzle-orm';
 import type { RemoteActionInvokeRequest, RemoteActionInvokeResponse, RemoteCollectionItem, RemoteResourceBlock } from '@cindy/device-link';
 import type { RemoteResourceHostContext, RemoteResourceProvider } from '../../../desktop/src/main/device-link/remoteResourceRegistry.js';
@@ -74,7 +73,6 @@ function sameScope(left: ReadScope, right: ReadScope): boolean {
 }
 
 function omitConversationActivity<T extends RemoteCollectionItem>(item: T): T {
-  // B1 has no conversation projection. Default values would look like live idle or unread state.
   const { teammateActivity: _activity, lastReplyAt: _reply, timestamp: _timestamp, ...display } = item.display;
   return { ...item, display };
 }
@@ -174,7 +172,6 @@ export function createHostCompanionEntry(ports: {
   function readHomes(scope: ReadScope & { self: string }, maxAgeMs = HOME_SNAPSHOT_TTL_MS): HomeRead {
     const startedAt = now();
     if ((cached && !sameScope(cached.scope, scope)) || (liveRead && !sameScope(liveRead.scope, scope))) invalidate();
-    // Concurrent writes can join the same read and briefly reuse a newly checked home.
     if (liveRead) return liveRead;
     if (cached && startedAt < cached.startedAt + maxAgeMs) return cached;
     const abort = new AbortController();
@@ -229,8 +226,6 @@ export function createHostCompanionEntry(ports: {
     const canonical = new Map(links.map(link => [link.botId, link.sessionId]));
     return profiles.flatMap(profile => {
       const actor = ownActors.get(profile.id);
-      // Without a local canonical conversation the Host cannot open this row yet. The
-      // cloud actor remains visible through the controllers' existing cloud fallback.
       if (!actor || !canonical.has(profile.id) || profile.status === 'archived' || profile.status === 'deleting') return [];
       return [{
         id: profile.id, actorId: actor.id, name: actor.name, description: profile.description,
@@ -275,14 +270,12 @@ export function createHostCompanionEntry(ports: {
     };
     return {
       id: 'project-automations', primitive: 'markdown', title: t(`${prefix}.title`),
-      // CommonMark permits an escaped ASCII punctuation character to display literally.
       fallbackMarkdown: format(name => name.replace(/[\x21-\x2F\x3A-\x40\x5B-\x60\x7B-\x7E]/g, '\\$&')),
       data: { plainText: format(name => name) },
     };
   }
 
   async function verifyLocalHome(botId: string): Promise<HostCompanionHome | null> {
-    // The read-only roster's 60-second cache cannot authorize a write.
     const scope = readScope();
     if (!scope.self || scope.held || isBlocked(scope)) return null;
     const entry = readHomes({ ...scope, self: scope.self }, HOME_WRITE_PROOF_MS);

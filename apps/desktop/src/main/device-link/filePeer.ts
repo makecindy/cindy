@@ -23,6 +23,7 @@ import {
   createFileTransferWatchdog,
   fileTransferPath,
   filePeerReuseMs,
+  filePeerStreamReadsInFlight,
   validFileVersion,
   type FileTransferPath,
   FILE_PEER_CHANNEL,
@@ -56,7 +57,6 @@ import { readFileBytes, readFileVersion } from './fileVersion';
 import { remoteFileVersionCache, type FileVersionMetadata } from './remoteFileVersionCache';
 import { createSourceFileAccessError, isSourceFileAccessError, withSourceFileHandleContext } from './sourceFileError';
 
-// Local-only diagnostics (scope is not upload-allowlisted): stages, sizes and timings, never paths.
 const log = createLogger('device-link:filePeer');
 const short = (id: string | undefined) => (id ? shortDeviceRef(id) : '?');
 const errorText = (error: unknown) =>
@@ -71,12 +71,7 @@ interface Connection {
   opening?: boolean;
   idleMs?: number | null;
   invoke?: (channel: string, args: unknown[]) => Promise<unknown>;
-  /**
-   * The bytes go on the invoke channel (the Agent-Net session) instead of WebRTC: no capture window, no ICE. Both
-   * directions keep every check of the data channel path (they run the same handlers).
-   */
   stream?: boolean;
-  /** Outgoing stream connection: the peer's connection id and the invoke that reaches it. */
   remote?: string;
   send?: Invoke;
 }
@@ -85,7 +80,6 @@ interface Source {
   start: number;
   connection: string;
   file?: FileHandle;
-  /** Transcoded WebP preview bytes held for the lifetime of this ticket (mutually exclusive with disk `file`). */
   previewBytes?: Buffer;
   size: number;
   absPath: string;
@@ -94,7 +88,6 @@ interface Source {
   offset: number;
   busy: boolean;
   openedAt: number;
-  /** `stream-read` blocks of this ticket, served one after another in the order they arrived. */
   chain?: Promise<unknown>;
 }
 interface Sink {
@@ -113,28 +106,24 @@ interface Outgoing {
   rpc?: boolean;
   attachments?: boolean;
   pluginPackages?: boolean;
-  /** 对端接收直连附件不设固定上限(只看磁盘空间);旧端仍按 OSS 上限拒收更大的附件。 */
   largeAttachments?: boolean;
-  /** 对端接受多块在途与二进制写入;旧端仍逐块等确认、按 base64 发送。 */
   streamAttachments?: boolean;
   rangeReads?: boolean;
   path?: FileTransferPath;
-  /** Earliest between-file route check, only set after a slow relayed transfer. */
   reprobeAt?: number;
   rpcActive?: number;
-  /** The bytes go on the Agent-Net session (see Connection.stream). */
   stream?: boolean;
 }
 const outgoing = new Map<string, Outgoing>();
-/** Blocks in flight while receiving over the session: 4 × 256 KiB, the data channel's 1 MiB window. */
-const STREAM_READS_IN_FLIGHT = 4;
 let streamTransport: (peer: string) => boolean = () => false;
-/**
- * index.ts: whether file bytes to this peer may go on the invoke channel, i.e. a same-account Agent-Net session exists.
- * Both ends must also advertise `streamTransport`; otherwise (phones, older Desktops) WebRTC as before.
- */
-export function setFilePeerStreamTransport(check: (peer: string) => boolean): void { streamTransport = check; }
-/** Images that already fit inside a single 16 KiB wire chunk skip WebP transcoding. */
+let streamPath: (peer: string) => FileTransferPath | null = () => null;
+export function setFilePeerStreamTransport(
+  check: (peer: string) => boolean,
+  pathOf: (peer: string) => FileTransferPath | null = () => null,
+): void {
+  streamTransport = check;
+  streamPath = pathOf;
+}
 const FILE_PEER_PREVIEW_MIN_SOURCE_BYTES = FILE_PEER_CHUNK_BYTES;
 const previewCache = createImagePreviewCache();
 let previewCacheOwner: Owner | undefined;
@@ -164,27 +153,17 @@ const replies = new Map<
     resolve(value?: string): void;
     reject(error: Error): void;
     timer: ReturnType<typeof setTimeout>;
-    /** Diagnostics probe: transfer progress must never refresh its timeout. */
     probe?: boolean;
   }
 >();
 let finishDataTraffic: ReturnType<typeof registerRtcTraffic> | undefined;
 const host = new DesktopCaptureWindow(() => stopFilePeers(), 'files');
 let starting: Promise<void> | null = null;
-/** Transfers slower than one sample interval log runtime stats once per interval. */
 const PROGRESS_SAMPLE_MS = 1_000;
-/** After EOF, keep sampling until the data channel buffer drains, at most this long. */
 const DRAIN_SAMPLE_MS = 30_000;
 const monitors = new Map<string, { connection: string; stop(): void }>();
 
-/**
- * Diagnostics-only stats probe. Unlike command(), it neither renews the idle timer nor
- * stops the connection on timeout, and its pending entry is marked `probe` so transfer
- * chunks cannot stretch the 5s budget. Sampling can neither keep alive nor break a
- * transfer.
- */
 function probeStats(connection: string, budgetMs = 5_000): Promise<string | null> {
-  // A session connection has no WebRTC statistics (its route is the Agent-Net route).
   const contents = host.contents;
   if (!connections.has(connection) || connections.get(connection)!.stream || !contents || contents.isDestroyed())
     return Promise.resolve(null);
@@ -241,12 +220,8 @@ function startMonitor(key: string, connection: string, sample: () => Promise<boo
   monitors.set(key, { connection, stop });
   return stop;
 }
-/** Host → controller send: progress while reading, then SCTP buffer drain after EOF. */
 function monitorSend(ticket: string, s: Source) {
   const tag = `conn=${short(s.connection)}`;
-  // Only one file drains a connection at a time: bufferedAmount covers the whole
-  // channel, so a previous file's monitor cannot attribute the next transfer's
-  // buffered bytes once its send starts.
   for (const [key, monitor] of [...monitors])
     if (key.startsWith('send:') && monitor.connection === s.connection) {
       log.debug(`send drain superseded ${tag} ticket=${short(ticket)}`);
@@ -258,15 +233,12 @@ function monitorSend(ticket: string, s: Source) {
   let eofAt: number | undefined;
   startMonitor(`send:${ticket}`, s.connection, async () => {
     if (sources.get(ticket) !== s) {
-      // Closed before EOF: stopConnection already logged the unfinished byte count.
       if (s.offset < s.size || !connections.has(s.connection)) return false;
       eofAt ??= Date.now();
     }
     const stats = await probeStats(s.connection);
     const now = Date.now();
     if (!stats) {
-      // One failed probe skips its sample only; monitoring continues while the
-      // transfer (or the bounded drain phase) is still active.
       if (eofAt !== undefined && now - eofAt >= DRAIN_SAMPLE_MS) {
         log.debug(`send drain unobserved ${tag} buffered=unknown afterEofMs=${now - eofAt}`);
         return false;
@@ -316,10 +288,6 @@ function touch(id: string, startingTransfer = false) {
   c.timer.unref();
   return c;
 }
-/**
- * 等待单次请求期间按空闲时限的一半刷新连接:大附件的摘要校验可能超过空闲时限,
- * 进行中的请求不能被当成空闲关掉。连接已关闭或被撤权时停止刷新。
- */
 function keepAlive(id: string): () => void {
   const timer = setInterval(() => {
     try {
@@ -337,18 +305,12 @@ function track(id: string, peer: string, incoming: boolean) {
   timer.unref();
   connections.set(id, { peer, incoming, owner: captureDataOwnerBroadcastScope(), timer });
 }
-/**
- * Best-effort close notice. The stored invoke may belong to a caller that has since gone
- * away (e.g. a stopped remote desktop) and throw synchronously; that must neither skip the
- * local cleanup nor escape from a timer as an uncaughtException.
- */
 function notifyPeerClose(invoke: Invoke, peer: string, remote: string): void {
   try {
     void invoke(peer, FILE_PEER_CHANNEL, [{ action: 'close', connection: remote }]).catch(
       () => {},
     );
   } catch {
-    // Local teardown still closes WebRTC; the peer observes that transport loss.
   }
 }
 function stopConnection(id: string, reason: string) {
@@ -367,7 +329,6 @@ function stopConnection(id: string, reason: string) {
   const out = outgoing.get(c.peer);
   if (out?.id === id) {
     outgoing.delete(c.peer);
-    // The session it ran on is gone: the other end closes its side too (stopFilePeerStreams), no notice to send.
     if (out.remote && isDataOwnerBroadcastScopeCurrent(c.owner) && reason !== 'session-closed')
       notifyPeerClose(out.invoke, c.peer, out.remote);
   }
@@ -382,14 +343,12 @@ function stopConnection(id: string, reason: string) {
       sinks.delete(ticket);
       void sink.file.close().catch(() => {});
     }
-  // The last connection closes with the entire runtime in its final traffic request.
   if (connections.size) {
     try {
       const contents = host.contents;
       if (contents && !contents.isDestroyed())
         contents.send(FILE_PEER_LOCAL.COMMAND, randomUUID(), { action: 'close', connection: id });
     } catch {
-      // Best-effort notice: a destroyed or closing capture window must never abort cleanup.
     }
   }
   for (const [key, p] of replies)
@@ -418,11 +377,6 @@ export function stopFilePeers(peer?: string) {
   }
   for (const [id, c] of [...connections]) if (!peer || peer === c.peer) stopConnection(id, 'stop');
 }
-/**
- * The Agent-Net session with this peer closed: its file connections on that session end with it, both ways. A session-bound one
- * has no idle timer (WebRTC's closes with its data channel), so without this a controller that restarts or loses the session
- * left it behind on the host, and four of them made every later transfer FILE_PEER_BUSY (2026-11-17 review).
- */
 export function stopFilePeerStreams(peer: string): void {
   for (const [id, c] of connections) if (c.peer === peer && c.stream) stopConnection(id, 'session-closed');
 }
@@ -447,11 +401,6 @@ async function command(c: FilePeerCommand): Promise<string | undefined> {
     stopKeepAlive?.();
   }
 }
-/**
- * The capture window's commands for a session connection, on the invoke channel: `invoke` is the data channel RPC as a
- * `stream-rpc`; `receive` pulls the ticket's blocks with `stream-read` (STREAM_READS_IN_FLIGHT at a time, written in order
- * through the same sink checks); `close` and `stats` are local only. WebRTC setup never runs on one.
- */
 async function streamCommand(c: FilePeerCommand): Promise<string | undefined> {
   const conn = touch(c.connection);
   if (c.action === 'close' || c.action === 'stats') return undefined;
@@ -481,14 +430,14 @@ async function streamReceive(conn: Connection, c: { connection: string; ticket: 
     if (!response.ok || typeof response.result !== 'string') throw new Error('FILE_PEER_BLOCK');
     return response.result;
   });
-  // The last read (0 bytes at the end) lets the sender close the source, as the data channel's end of stream does.
   const pending: Array<{ offset: number; bytes: number; data: Promise<string> }> = [];
   let next = 0, queuedEnd = false;
   const fill = () => {
-    while (pending.length < STREAM_READS_IN_FLIGHT && !queuedEnd) {
+    const limit = filePeerStreamReadsInFlight(streamPath(conn.peer));
+    while (pending.length < limit && !queuedEnd) {
       const bytes = Math.min(FILE_PEER_WRITE_BATCH_BYTES, c.size - next);
       const data = read(next, Math.max(1, bytes));
-      data.catch(() => undefined); // awaited below in order; a later block's failure must not surface unhandled
+      data.catch(() => undefined);
       pending.push({ offset: next, bytes, data });
       next += bytes;
       if (bytes === 0) queuedEnd = true;
@@ -520,7 +469,6 @@ function sendCommand(c: FilePeerCommand): Promise<string | undefined> {
       () => {
         replies.delete(id);
         log.warn(`host ${c.action} timed out conn=${short(c.connection)}`);
-        // An RPC timeout must not cancel a concurrent file transfer on this peer.
         if (c.action !== 'invoke') stopConnection(c.connection, `${c.action}-timeout`);
         reject(new Error('FILE_PEER_TIMEOUT'));
       },
@@ -560,7 +508,6 @@ export async function requestFilePeer(
         : 'connection' in r
           ? r.connection
           : undefined;
-    // One line per 256 KiB block would be thousands per file; the transfer's own start and end lines cover it.
     if (action !== 'stream-read') log.debug(
       `request ${action} ok peer=${short(peer)} ms=${Date.now() - startedAt}` +
         (connection ? ` conn=${short(connection)}` : '') +
@@ -591,8 +538,6 @@ async function handleFilePeerRequest(
       rangeReads: true,
       idleMs: FILE_PEER_IDLE_MS,
       sessionBound: true,
-      // The bytes may also go on this invoke channel (stream-open / stream-rpc / stream-read), used only when the caller
-      // has an Agent-Net session with this Desktop.
       streamTransport: true,
     };
   if (r.action === 'stream-open') {
@@ -611,8 +556,6 @@ async function handleFilePeerRequest(
     connections.get(id)!.invoke = invoke;
     if (r.sessionBound === true) connections.get(id)!.idleMs = null;
     try {
-      // Cold host readiness and TURN configuration share the outer 30s RPC
-      // budget: max(10s, 8s) + 15s command leaves transport headroom.
       const readyStartedAt = Date.now();
       const [, servers] = await Promise.all([prepareHost(id), loadDesktopIceServers()]);
       log.debug(
@@ -682,7 +625,6 @@ async function handleFilePeerRequest(
         throw new Error('FILE_PEER_CHANGED');
       const ticket = randomUUID();
       const ext = (authorized.uploadExtHint ?? path.extname(authorized.absPath)).replace(/^\./, '').toLowerCase();
-      // Keep direct downloads aligned with mediaFetch, including video/audio.
       const mimeType = authorized.mimeType ??
         (ext === 'html' || ext === 'htm' ? 'text/html' : mimeOf(ext));
       if (
@@ -773,7 +715,6 @@ async function handleFilePeerRequest(
       const live = touch(r.connection, true);
       sources.set(ticket, source);
       file = null;
-      // A stream connection has no data channel buffer to watch drain; its blocks leave as replies and "send done" is the end.
       if (!live.stream) monitorSend(ticket, source);
       return {
         ticket, size: source.size, mimeType, version,
@@ -787,10 +728,6 @@ async function handleFilePeerRequest(
   }
 }
 
-/**
- * An RPC from the peer on a file connection, from the capture window (data channel) or `stream-rpc` (session): only an
- * incoming connection, only the channels a peer may call this way, the body only for an attachment block write.
- */
 async function serveRpc(id: unknown, text: unknown, body: unknown): Promise<string> {
   if (
     typeof id !== 'string' ||
@@ -811,7 +748,6 @@ async function serveRpc(id: unknown, text: unknown, body: unknown): Promise<stri
   )
     throw new Error('FILE_PEER_DENIED');
   if (body !== undefined) {
-    // Only an attachment block write carries a body; it replaces the base64 `data` field.
     const request = (payload.args[0] as { action?: unknown; request?: unknown }).request as
       Record<string, unknown> | undefined;
     if (
@@ -835,7 +771,6 @@ async function serveRpc(id: unknown, text: unknown, body: unknown): Promise<stri
   return JSON.stringify(result);
 }
 
-/** The next block of a ticket this Desktop sends, for the capture window (data channel) or `stream-read` (session). */
 async function readSource(connection: unknown, ticket: unknown, offset: unknown, requestedBytes: unknown = FILE_PEER_CHUNK_BYTES): Promise<string> {
   if (
     typeof connection !== 'string' ||
@@ -860,12 +795,10 @@ async function readSource(connection: unknown, ticket: unknown, offset: unknown,
       if (!file) throw new Error('FILE_PEER_CLOSED');
       const stat = await file.stat();
       if (stat.size !== s.fileSize) throw new Error('FILE_PEER_CHANGED');
-      // Reuse the same version rule as prepare/open, including SSH LRU semantics.
       const current = await readFileVersion(file, s.absPath, stat, s.sourceVersion);
       if (current.version !== s.version) throw new Error('FILE_PEER_CHANGED');
       if (bytes.length) {
         if (current.bytes) {
-          // Deliver the bytes we just checked, not a second possibly changed read.
           current.bytes.copy(bytes, 0, s.start + s.offset, s.start + s.offset + bytes.length);
         } else {
           const read = await file.read(bytes, 0, bytes.length, s.start + s.offset);
@@ -876,9 +809,6 @@ async function readSource(connection: unknown, ticket: unknown, offset: unknown,
     touch(connection);
     if (sources.get(ticket) !== s) throw new Error('FILE_PEER_CLOSED');
     s.offset += bytes.length;
-    // Receive deadlines measure stalled disk/network progress, not total file
-    // duration. Diagnostic probes keep their own 5s budget instead: chunk
-    // refreshes must not stretch a stalled getStats() past its timeout.
     for (const pending of replies.values())
       if (pending.connection === s.connection && !pending.probe) pending.timer.refresh();
     if (!bytes.length) {
@@ -902,7 +832,6 @@ async function readSource(connection: unknown, ticket: unknown, offset: unknown,
   }
 }
 
-/** `stream-read`: blocks of one ticket are served in the order they arrived (the receiver keeps several in flight). */
 function readStreamBlock(connection: string, ticket: string, offset: number, maxBytes: number): Promise<string> {
   const s = sources.get(ticket);
   if (!s || s.connection !== connection) return Promise.reject(new Error('FILE_PEER_BLOCK'));
@@ -911,7 +840,6 @@ function readStreamBlock(connection: string, ticket: string, offset: number, max
   return block;
 }
 
-/** A received block into one of this Desktop's sinks, from the capture window (data channel) or the session receiver. */
 async function writeSink(id: unknown, offset: unknown, base64: unknown): Promise<void> {
   if (typeof id !== 'string' || typeof base64 !== 'string' || base64.length > Math.ceil(FILE_PEER_WRITE_BATCH_BYTES / 3) * 4)
     throw new Error('FILE_PEER_BLOCK');
@@ -935,7 +863,6 @@ async function writeSink(id: unknown, offset: unknown, base64: unknown): Promise
       throw new Error('FILE_PEER_CLOSED');
     s.offset += bytes.length;
     s.reportProgress();
-    // Same as READ: transfer progress never refreshes diagnostic probe timers.
     for (const pending of replies.values())
       if (pending.connection === s.connection && !pending.probe) pending.timer.refresh();
   } finally {
@@ -992,7 +919,6 @@ type Invoke = (
   channel: string,
   args: unknown[],
 ) => Promise<{ ok: boolean; result?: unknown }>;
-/** A caller owns the returned temporary file and must dispose it after consuming it. */
 const queuePeerRead = createFileReadQueue();
 export function tryPeerFile(
   peer: string,
@@ -1012,7 +938,7 @@ export function tryPeerFile(
       try {
         cache = metadata && validFileVersion(metadata.version)
           ? remoteFileVersionCache(peer, url, metadata) : null;
-      } catch { /* Cache availability must not prevent a fresh transfer. */ }
+      } catch { }
       if (metadata?.skipCache) await cache?.invalidate().catch(() => undefined);
       const cached = metadata?.skipCache ? null : await cache?.get().catch(() => null);
       if (cached && metadata) {
@@ -1021,7 +947,7 @@ export function tryPeerFile(
           if (signal?.aborted || !isCurrent()) {
             await copy.dispose(); throw new Error('FILE_PEER_CANCELLED');
           }
-          try { onProgress?.(copy.size, copy.size); } catch { /* observer only */ }
+          try { onProgress?.(copy.size, copy.size); } catch { }
           log.debug(`cache hit peer=${short(peer)} size=${copy.size}`);
           return copy;
         }
@@ -1049,9 +975,6 @@ export async function copyReceivedFile(source: ReceivedFile): Promise<ReceivedFi
     return { ...source, path: destination, dispose };
   } catch (error) { await dispose(); throw error; }
 }
-/** Probe a replacement without discarding the usable connection or any file bytes.
- * It uses the same authorized caps/offer flow and existing four-connection bound.
- * Only a confirmed direct candidate replaces the old path; no file is raced or uploaded. */
 async function reprobeFilePath(peer: string, out: Outgoing, invoke: Invoke, signal?: AbortSignal): Promise<Outgoing> {
   if (out.path !== 'relay' || out.reprobeAt === undefined || Date.now() < out.reprobeAt || out.rpcActive || connections.size >= 4)
     return out;
@@ -1122,9 +1045,6 @@ async function receivePeerFile(
   }
   out.busy = true;
   const id = out.id;
-  // A session connection carries its bytes on this transfer's own calls. The ones it was opened with belong to an earlier
-  // transfer, which may have finished or been cancelled since (2026-11-17 real-machine retest: a second download right after
-  // the first failed FILE_PEER_CANCELLED on the reused connection, went into the 30 s cooldown and fell back to the cloud relay).
   const reused = connections.get(id);
   if (reused?.stream) reused.send = invoke;
   let remote = out.remote,
@@ -1156,7 +1076,6 @@ async function receivePeerFile(
       const lifetime = caps.result as { idleMs?: unknown; sessionBound?: unknown };
       connections.get(id)!.idleMs = filePeerReuseMs(lifetime.idleMs, lifetime.sessionBound);
       if ((caps.result as { streamTransport?: unknown }).streamTransport === true && streamTransport(peer)) {
-        // Both Desktops on Agent-Net: the bytes go on the session, no WebRTC, no TURN.
         const response = await invoke(peer, FILE_PEER_CHANNEL, [{ action: 'stream-open',
           ...(lifetime.sessionBound === true ? { sessionBound: true } : {}) }]);
         const r = response.result as { connection?: string };
@@ -1201,7 +1120,6 @@ async function receivePeerFile(
     }
     step = 'open';
     touch(id);
-    // Advisory path sampling runs alongside open/receive, never ahead of file bytes.
     void probeStats(id).then((stats) => {
       if (outgoing.get(peer) === out && stats) out.path = fileTransferPath(stats);
     });
@@ -1234,11 +1152,9 @@ async function receivePeerFile(
       busy: false,
       reportProgress: () => {
         if (signal?.aborted || !isCurrent()) return;
-        // An observer must never fail a disk write or trigger a transport fallback.
         try {
           onProgress?.(receiving.offset, receiving.size);
         } catch {
-          /* observer only */
         }
       },
     };
@@ -1258,8 +1174,6 @@ async function receivePeerFile(
     watchdog.unref();
     const stopProgress = startMonitor(`receive:${sink}`, id, async () => {
       const stats = await probeStats(id);
-      // One failed probe skips its sample only; stopProgress() below bounds the
-      // monitor, so a stats hiccup cannot silence the rest of the transfer.
       if (!stats) return sinks.has(sink);
       out.path = fileTransferPath(stats);
       log.debug(
@@ -1329,7 +1243,6 @@ async function receivePeerFile(
   }
 }
 
-/** Range bytes use the ordinary file receiver, never an invoke response body. */
 export function tryPeerFileRange(peer: string, url: string, invoke: Invoke, range: FilePeerRange, signal?: AbortSignal) {
   const current = captureFilePeerScope(peer);
   return queuePeerRead(peer, async () => {
@@ -1343,7 +1256,6 @@ interface PeerAttachmentCaps {
   pluginPackages?: boolean;
   largeAttachments?: boolean;
 }
-/** 已有连接直接复用其能力;否则只发一次 caps 查询(走既有通道,不建 WebRTC 连接)。 */
 async function peerAttachmentCaps(
   peer: string,
   invoke: Invoke,
@@ -1362,7 +1274,6 @@ async function peerAttachmentCaps(
   };
 }
 
-/** Settles with `promise`, or rejects FILE_PEER_CANCELLED as soon as `signal` aborts. */
 function untilAborted<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return promise;
   return new Promise<T>((resolve, reject) => {
@@ -1373,12 +1284,6 @@ function untilAborted<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> 
   });
 }
 
-/**
- * Upload only bytes; the eventual message still uses its original WSS acceptance semantics.
- * Aborting `signal` stops hashing or sending within one block, discards the receiver's partial
- * staging and rejects with FILE_PEER_CANCELLED instead of returning null (no OSS fallback, no
- * failure cooldown).
- */
 export async function tryUploadPeerAttachment(
   peer: string,
   source: string | Buffer,
@@ -1393,8 +1298,6 @@ export async function tryUploadPeerAttachment(
   const check = () => {
     if (!isCurrent()) throw new Error('FILE_PEER_CANCELLED');
   };
-  // Block-level checkpoints also honour the caller's cancellation; the cleanup RPC below
-  // (uploadPeerAttachment's `cancel`) needs the same owner/session, but ignores that signal.
   const checkActive = () => {
     check();
     if (signal?.aborted) throw new Error('FILE_PEER_CANCELLED');
@@ -1413,8 +1316,6 @@ export async function tryUploadPeerAttachment(
         ? (await withSourceFileHandleContext(source, () => handle!.stat())).size
         : (source as Buffer).length;
       if (!size) return null;
-      // 读整份文件算摘要之前先确认对端能收:对端离线、旧版或不支持时不白读一遍(随后还要走 OSS)。
-      // The probe is the one wait with no checkpoint of its own; a late answer is ignored.
       const caps = await untilAborted(peerAttachmentCaps(peer, invoke), signal);
       checkActive();
       if (!supports(caps, size)) return null;
@@ -1428,14 +1329,10 @@ export async function tryUploadPeerAttachment(
           throw new Error('FILE_PEER_CHANGED');
         return bytes;
       };
-      // 能力确认后先算摘要再建链:大文件摘要可能超过连接空闲时限,建好的连接不能在 begin 前被闲置关掉。
       const hash = createHash('sha256');
       for (let offset = 0; offset < size; offset += 1024 * 1024)
         hash.update(await read(offset, Math.min(1024 * 1024, size - offset)));
       const sha256 = hash.digest('hex');
-      // Cancelling during connection setup stops that setup (without a failure cooldown) and does
-      // not wait for its signalling RPC; that late answer is ignored. Only this peer's connection
-      // being set up is torn down — other peers and their transfers are untouched.
       await untilAborted(receivePeerFile(peer, null, invoke, signal, undefined, undefined, undefined, purpose === 'plugin-package'), signal);
       checkActive();
       const out = outgoing.get(peer);
@@ -1460,8 +1357,6 @@ export async function tryUploadPeerAttachment(
               }),
             });
           const sent = send(request);
-          // A begin answered only after cancellation: the target created a ticket nobody will
-          // cancel, so drop it here (cleanup otherwise starts once the ticket is known).
           if (request.op === 'begin')
             void sent
               .then((raw) => {
@@ -1469,8 +1364,6 @@ export async function tryUploadPeerAttachment(
                 if (typeof ticket === 'string') return send({ op: 'cancel', ticket });
               })
               .catch(() => {});
-          // A cancelled upload stops waiting for in-flight blocks at once; their late replies are
-          // ignored and the connection stays up, so the `cancel` request still reaches the target.
           const response = JSON.parse((await untilAborted(sent, signal))!);
           check();
           if (!response.ok) throw new Error('FILE_PEER_UPLOAD');
@@ -1488,8 +1381,6 @@ export async function tryUploadPeerAttachment(
     } catch (error) {
       check();
       if (signal?.aborted) throw new Error('FILE_PEER_CANCELLED');
-      // The source is unreadable on this computer; another transport cannot fix it.
-      // Leave the healthy peer connection and its cooldown untouched.
       if (isSourceFileAccessError(error, source)) throw createSourceFileAccessError();
       cooldown.fail(peer);
       const failed = outgoing.get(peer);
@@ -1503,12 +1394,8 @@ export async function tryUploadPeerAttachment(
       await handle?.close();
     }
   };
-  // Cancellation is prompt because every wait inside `upload` honours the signal (queue, probe,
-  // hashing, setup, blocks) — never by racing the caller ahead: the call settles only after its
-  // `finally` has closed the source file, so the caller may delete it straight away (Windows).
   return queuePeerRead(peer, upload, signal);
 }
-/** Reads may reuse a file connection, but never create one before a file is needed. */
 export async function tryPeerInvoke(
   peer: string,
   channel: string,
@@ -1520,7 +1407,6 @@ export async function tryPeerInvoke(
   if (cooldown.remaining(peer)) return null;
   const isCurrent = captureFilePeerScope(peer);
   const out = outgoing.get(peer);
-  // A session-backed file connection is the invoke channel itself: the call goes there directly.
   if (!out?.remote || !out.rpc || out.stream) {
     return null;
   }

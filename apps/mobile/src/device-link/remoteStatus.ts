@@ -23,13 +23,6 @@ export {
   isPreconditionFailedRemoteError,
 } from '@cindy/maker-shared/device-link-contract';
 
-/**
- * `<agent> not authenticated: <reason>`。
- *
- * 宿主 send failure 会在前面加一层自己的错误码(`LAZY_CREATE_FAILED: `),reason 本体不变
- * —— 不放过这层前缀,已知原因就会被漏成未分类摘要(#10301 的 Windows 共享凭证连不上正是
- * 走这条路到手机端的)。前缀只认「大写错误码 + 冒号 + 空格」这一种形态,不会吞掉正文。
- */
 const AGENT_NOT_AUTHENTICATED_RE = /^(?:\[[A-Z_]+\] )?(?:[A-Z][A-Z0-9_]*: )?(claude-code|codex|pi) not authenticated: ?(.*)$/;
 
 const CONNECTION_ISSUE_COPY_KEYS: Record<
@@ -50,15 +43,10 @@ const CONNECTION_ISSUE_COPY_KEYS: Record<
   unstable: { title: 'deviceLink.unstableTitle', hint: 'deviceLink.unstableHint' },
 };
 
-/**
- * 自建中转下,鉴权失败与 4410 只说明中转凭证失效(被用户移出或中转已停用),与 Cindy 登录无关:
- * 不能沿用「请重新登录」,改为指向设置里的「切回官方中转」。
- */
 function isSelfHostedRelayRemoval(kind: DeviceLinkConnectionIssueKind): boolean {
   return (kind === 'auth-failed' || kind === 'device-removed') && getActiveSelfHostedRelay() !== null;
 }
 
-/** Mobile 连接问题标题/提示统一走 i18n,避免同一 banner 混用本地化与中文硬编码。 */
 export function connectionIssueTitle(kind: DeviceLinkConnectionIssueKind): string {
   if (isSelfHostedRelayRemoval(kind)) return i18n.t('relay.issue.removedTitle');
   return i18n.t(CONNECTION_ISSUE_COPY_KEYS[kind].title);
@@ -69,9 +57,6 @@ export function connectionIssueHint(kind: DeviceLinkConnectionIssueKind): string
   return i18n.t(CONNECTION_ISSUE_COPY_KEYS[kind].hint);
 }
 
-/** Shared by Home and detail banners. Phone network drops, transient reconnects,
- * and unresponsive probes stay optimistic; only blocking connection issues and
- * confirmed remote computer offline verdicts surface a health banner. */
 export function connectionHealthCopy(input: {
   network: LocalNetworkStatus;
   status: DeviceLinkStatus;
@@ -109,15 +94,8 @@ export function relayStatusHint(status: DeviceLinkStatus, lastSyncedAt: number |
   return i18n.t(`deviceLink.relay.hint.${status}`);
 }
 
-/**
- * 「共享凭证连不上」的 reason 字面量。
- *
- * 与 apps/desktop/src/shared/codexAuthReason.ts 是同一份约定:desktop 那份在 desktop
- * app 里,手机端引不到,只能各写一份并互相标注。改动时两边一起改。
- */
 const CODEX_SHARED_AUTH_LINK_UNAVAILABLE = 'codex_shared_auth_link_unavailable';
 
-/** 解析 `<agent> not authenticated: <reason>`;识别不出来返回 null。 */
 export function parseAgentAuthError(error: string | null | undefined): { agent: string; reason: string } | null {
   if (!error) return null;
   const matched = AGENT_NOT_AUTHENTICATED_RE.exec(error.trim());
@@ -126,12 +104,6 @@ export function parseAgentAuthError(error: string | null | undefined): { agent: 
   return { agent, reason: (matched[2] || 'unknown').trim() };
 }
 
-/**
- * 这条错误是不是「共享凭证连不上」。
- *
- * 与桌面端 `isCodexSharedAuthLinkUnavailableError` 同一个判定口径:reason 产生后要穿过
- * `AgentNotAuthenticatedError` 与宿主 send failure 两层包装才到手机端,只能按模板识别。
- */
 export function isCodexSharedAuthLinkUnavailableError(error: string | null | undefined): boolean {
   return parseAgentAuthError(error)?.reason === CODEX_SHARED_AUTH_LINK_UNAVAILABLE;
 }
@@ -146,8 +118,6 @@ export function describeAgentAuthError(error: string | null | undefined): string
     no_credentials: 'noCredentials',
     no_encryption: 'noEncryption',
     proxy_not_ready: 'proxyNotReady',
-    // 与 apps/desktop/src/shared/codexAuthReason.ts 同一个字面量:电脑端 Codex 已登录,
-    // 但这台电脑上建不出指向那份凭证的链接,于是内部 codex-home 连不上它。
     [CODEX_SHARED_AUTH_LINK_UNAVAILABLE]: 'sharedLinkUnavailable',
   };
   return i18n.t(`deviceLink.agentAuth.${reasonKey[reason] ?? 'default'}`, {
@@ -156,7 +126,6 @@ export function describeAgentAuthError(error: string | null | undefined): string
   });
 }
 
-/** 结构化运行错误保留 marker 做状态分类，展示文案复用 Mobile i18n。 */
 function localizedRuntimeErrorCopy(error: unknown): string | null {
   const formatted = typeof error === 'string' ? error : formatRemoteErrorShared(error);
   if (formatted.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')) return i18n.t('session.remoteError.REMOTE_AGENT_MEMBER_BUDGET_PAUSED');
@@ -167,11 +136,6 @@ function localizedRuntimeErrorCopy(error: unknown): string | null {
   return null;
 }
 
-/**
- * Mobile display copy stays in the interface language. Known markers use
- * deviceLink.remoteError; anything else uses the localized unclassified
- * summary. Do not fall through to maker-shared Chinese strings.
- */
 export function humanizeRemoteError(error: unknown, deviceName?: string): string {
   if (isDeviceUnresponsiveRemoteError(error)) {
     return i18n.t('deviceLink.deviceUnresponsiveHint');
@@ -184,10 +148,6 @@ export function humanizeRemoteError(error: unknown, deviceName?: string): string
   return i18n.t('deviceLink.remoteError.unclassified');
 }
 
-/**
- * Refusals emitted before input acceptance. Keep transport failures and
- * post-handler authorization failures in receipt reconciliation.
- */
 export function describeOutboxEnqueueRefusal(error: unknown): string | undefined {
   const reason = remoteInputRefusal(formatRemoteErrorShared(error));
   if (reason === 'other') return humanizeRemoteError(error);
@@ -215,8 +175,6 @@ function isAutoRecoveringSingleError(error: unknown): boolean {
   }
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
   return message.includes('SESSION_REFERENCE_OFFLINE')
-    // 桌面端 fail-closed：持久消息 / input coordinator 暂时无法完成 clientId
-    // 去重核验。原消息必须留在 outbox 等状态恢复，不能让用户换 id 重发。
     || message.includes('REMOTE_OPTIMISTIC_SESSION_STATE_UNAVAILABLE')
     || message.includes('FILE_PEER_TIMEOUT')
     || message.includes('FILE_PEER_UNAVAILABLE')
@@ -227,13 +185,6 @@ function isAutoRecoveringSingleError(error: unknown): boolean {
     || isDeviceUnresponsiveRemoteError(error);
 }
 
-/**
- * 连接恢复中的错误不会转成用户手动处理的失败态。
- *
- * DEVICE_UNRESPONSIVE 在通用 retry helper 里故意归为 permanent（避免熔断 open
- * 时原地重试风暴），但对消息 outbox 来说仍是自动探测可恢复状态，必须留在本地
- * 等熔断关闭，而不是让用户重发。
- */
 export function isAutoRecoveringRemoteError(error: unknown): boolean {
   let current: unknown = error;
   for (let depth = 0; depth < 3 && current; depth += 1) {
@@ -246,7 +197,6 @@ export function isAutoRecoveringRemoteError(error: unknown): boolean {
   return false;
 }
 
-/** Structured terminal creation error so [sessionId].tsx can offer in-place recovery actions. */
 export class OutboxCreationError extends Error {
   readonly failureKind: OutboxCreationFailureKind;
   readonly cause?: unknown;
@@ -275,7 +225,6 @@ export function classifyOutboxCreationFailure(error: unknown): OutboxCreationFai
 
 const RAW_WIRE_ERROR_PREFIX_RE = /^\[[A-Z0-9_]+\]\s/;
 
-/** Format an outbox failure string for UI display without leaking raw wire error prefixes. */
 export function humanizeOutboxFailureError(error: string | null | undefined, deviceName?: string): string | null {
   if (!error) return null;
   if (isExpoAndroidDnsFailure(error)) return i18n.t('apiErrors.networkUnavailable', { webHint: '' });
@@ -296,18 +245,10 @@ export function humanizeOutboxFailureError(error: string | null | undefined, dev
   return error;
 }
 
-/**
- * 被控端因任务仍在运行而拒绝操作（如删除消息）。handler 的 `[SESSION_RUNNING]`
- * 前缀随隧道放在 message 里（外层 code 为 IPC_ERROR），code 与 message 两种形态都认。
- */
 export function isSessionRunningRemoteError(error: unknown): boolean {
   return formatRemoteErrorShared(error).includes('SESSION_RUNNING');
 }
 
-/**
- * 权威同步的一轮内置瞬态重试耗尽后，页面继续自动恢复所用的外层退避。
- * 900ms 尽快吃掉短抖动，随后指数放缓并封顶 30s，避免电脑长期离线时形成请求风暴。
- */
 export function connectionRecoverySyncRetryDelayMs(attempt: number): number {
   return Math.min(900 * 2 ** Math.max(0, Math.floor(attempt)), 30_000);
 }
@@ -410,7 +351,6 @@ export function newSessionErrorFromSubmit(error: unknown, deviceId: string, devi
   };
 }
 
-/** Render both immediate and recovered task creation failures in the current language. */
 export function describeNewSessionError(error: NewSessionError): string {
   const failure = typeof error === 'string' ? { creationError: error, recovered: false as const } : error;
   const { creationError: raw, deviceName, recovered } = failure;
@@ -418,10 +358,6 @@ export function describeNewSessionError(error: NewSessionError): string {
   return recovered === false ? message : i18n.t('session.screen.createFailedNotice', { message });
 }
 
-/**
- * 只有确定性远端错误才锁 composer；断线、弱网、超时与熔断由本地 outbox 接住，
- * 恢复后自动派发。返回 null 表示 composer 可以继续收消息。
- */
 const COMPOSER_BLOCKING_MARKERS = [
   'ACCESS_REVOKED',
   'REMOTE_DISABLED',

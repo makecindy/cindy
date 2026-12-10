@@ -1,16 +1,4 @@
 import type { ViewInstance } from 'react-native';
-/**
- * HomeChromeDrawer —— 首页左上角系统菜单。
- *
- * 从左边滑出,不是下拉卡:承载搜索、设备管理、设置和账号入口。
- * 抽屉必须盖住整个窗口,所以不能是树内 overlay,两端都放进独立窗口:
- * - iOS 系统导航栏在 RN 内容之上,走 react-native-screens FullWindowOverlay
- *   (独立 UIWindow),不用 RN Modal,避免和首页其它 Modal 抢 present/dismiss。
- * - Android 宽屏常驻布局(折叠屏展开等)把首页列表挂在路由树之上的根层
- *   (ResidentHomeList),连接提示也在根层,树内 zIndex 越不过这些兄弟层;
- *   走透明 RN Modal(独立 Dialog 窗口),返回键由 onRequestClose 接管。
- * 新窗口里要自带 GestureHandlerRootView,左滑关闭才有效。动画遵循 reduce-motion。
- */
 import { Building2, LogOut, Monitor, Plug, Search, Settings, Timer, UsersRound } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -90,7 +78,6 @@ export function HomeChromeDrawer({
   user,
 }: {
   accountAvatar?: React.ReactNode;
-  /** 去设置时为 true:抽屉留在原地被设置页盖住,自己不播关闭动画。 */
   closeInstant?: boolean;
   footer?: React.ReactNode;
   onClose(): void;
@@ -101,9 +88,7 @@ export function HomeChromeDrawer({
   onOpenDevices(): void;
   onOpenPlugins?(): void;
   onOpenSettings(): void;
-  /** 确认后才调用:抽屉内部先弹 confirmLogout,调用方不要再重复确认。 */
   onLogout(): void;
-  /** 退出确认文案用:有运行中任务时额外说明任务会继续在电脑上运行。 */
   hasRunningTasks?: boolean;
   loggingOut?: boolean;
   open: boolean;
@@ -169,13 +154,11 @@ export function HomeChromeDrawer({
       return;
     }
     if (!mounted) return;
-    // Wait for FullWindowOverlay to lay out before starting the first frame.
     if (open && !panelReady) return;
     runOnUI((opening: boolean, animate: boolean, instant: boolean) => {
       "worklet";
       targetOpen.value = opening;
       if (!opening && gestureClosing.value && !instant && animate) {
-        // Already animating closed on the UI thread with the release velocity.
         return;
       }
       gestureClosing.value = false;
@@ -200,12 +183,6 @@ export function HomeChromeDrawer({
     })(open, reduceMotion === false, closeInstant);
   }, [closeInstant, finishClose, gestureClosing, mounted, open, panelReady, progress, reduceMotion, targetOpen]);
 
-  // Android 返回键落在抽屉的 Dialog 窗口上:
-  // - 打开态:转成关闭。
-  // - 退场动画期间(open 已 false、Dialog 还没卸载)这颗键属于底层页面:不能调
-  //   onClose——调用方记下的待执行动作会被它清掉;RN Modal 会吞掉原生 back,
-  //   这里把 hardwareBackPress 补发回 app 的返回键监听链,等价于抽屉已卸载时
-  //   的按下(无人消费时走系统默认返回)。
   const requestClose = useCallback(() => {
     if (openRef.current) {
       onClose();
@@ -243,8 +220,6 @@ export function HomeChromeDrawer({
           const releaseVelocity = event.velocityX / panelWidth;
           if (shouldClose) {
             if (reduceMotion === false) {
-              // Start the exit spring immediately on the UI thread with the
-              // finger's release velocity instead of waiting for a JS round-trip.
               gestureClosing.value = true;
               progress.value = withSpring(
                 0,
@@ -267,7 +242,6 @@ export function HomeChromeDrawer({
           const wasDragging = dragging.value;
           dragging.value = false;
           if (success || !wasDragging || !targetOpen.value || gestureClosing.value) return;
-          // Interrupted gestures must not strand the panel halfway open.
           progress.value = reduceMotion === false
             ? withSpring(1, mobileDrawerSpring)
             : 1;
@@ -306,7 +280,6 @@ export function HomeChromeDrawer({
       accessibilityViewIsModal={open}
       accessibilityElementsHidden={!open}
       importantForAccessibility={open ? 'auto' : 'no-hide-descendants'}
-      // Keep the exit animation mounted without accepting a second menu/backdrop action.
       pointerEvents={open ? 'auto' : 'none'}
       style={styles.overlay}
       testID="home.chromeDrawer"
@@ -451,7 +424,6 @@ export function HomeChromeDrawer({
               ]}
               testID="home.chromeDrawer.logout"
             >
-              {/* 退出中只显示转圈(标签保留给读屏),不换成「正在退出」文字。 */}
               {loggingOut ? (
                 <ActivityIndicator color={colors.destructive} size="small" />
               ) : (
@@ -519,7 +491,6 @@ const makeStyles = (colors: ThemeColors) =>
       backgroundColor: colors.surfaceElevated,
       borderTopRightRadius: radius.container,
       borderBottomRightRadius: radius.container,
-      // Owner-approved floating-layer exception, confined to this navigation drawer.
       boxShadow: [{ offsetX: spacing.xs, offsetY: 0, blurRadius: spacing.xl, color: colors.homeDrawerShadow }],
       bottom: 0,
       left: 0,

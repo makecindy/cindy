@@ -1,11 +1,3 @@
-/*
- * Production entry: createHostAssemblyContext, the one context main.ts hands every family in
- * assembly/manifest.ts. main.ts builds it before an owner signs in and before late services exist,
- * so a port that reads main.ts state while being built would pin a startup value (owner null, the
- * first event hub) into every family. Coverage gap: no test built the context from sources that
- * refuse early reads. Minimal failure: `ownerId: sources.runtime.owner` or any eager read of a
- * source. Tier: runner, in-process.
- */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -19,35 +11,51 @@ test('building the assembly context reads no source; each port forwards when cal
   const runtime = { owner: null };
   const published = [];
   let writable = true;
+  let ghostService = null;
+  let sshRuntime = null;
   const sources = {
     profileDir: '/profile',
     get runtime() { reads.push('runtime'); return runtime; },
     get eventHub() { reads.push('eventHub'); return { publish: event => published.push(event) }; },
+    get getGhostsIpcService() { reads.push('getGhostsIpcService'); return () => ghostService; },
+    get remoteSsh() { reads.push('sshRuntime'); return { getSshRuntime: () => sshRuntime }; },
     get assertWritable() {
       reads.push('assertWritable');
       return () => { if (!writable) throw new Error('held'); };
     },
     get providerCustom() { reads.push('providerCustom'); return providerCustom; },
+    get auxiliaryModels() { reads.push('auxiliaryModels'); return auxiliaryModels; },
+    get claudeOAuth() { reads.push('claudeOAuth'); return claudeOAuth; },
+    get worktreeWrites() { reads.push('worktreeWrites'); return worktreeWrites; },
   };
   const providerCustom = { getConfig: () => null };
+  const auxiliaryModels = { readSettings() {} };
+  const claudeOAuth = { isProfileHeld: () => false };
+  const worktreeWrites = { getLifecycle() {} };
   const ctx = createHostAssemblyContext(sources);
   assert.deepEqual(reads, [], 'construction touched no source');
   assert.equal(ctx.profileDir, '/profile');
 
+  assert.equal(ctx.getGhostsIpcService(), null);
+  ghostService = {};
+  assert.equal(ctx.getGhostsIpcService(), ghostService);
   assert.equal(ctx.ownerId(), null);
   runtime.owner = 'owner-b';
   assert.equal(ctx.ownerId(), 'owner-b', 'owner read at call time, not at construction');
+  assert.equal(ctx.remoteSsh.getSshRuntime(), null);
+  sshRuntime = { pool: {} };
+  assert.equal(ctx.remoteSsh.getSshRuntime(), sshRuntime);
   ctx.assertWritable();
   writable = false;
   assert.throws(() => ctx.assertWritable(), /held/, 'hold state read at call time');
   ctx.publish({ type: 'plugin_push', channel: 'c', payload: undefined });
   assert.deepEqual(published, [{ type: 'plugin_push', channel: 'c', payload: undefined }]);
   assert.equal(ctx.providerCustom, providerCustom, 'family ports read when a family binds');
+  assert.equal(ctx.auxiliaryModels, auxiliaryModels, 'family ports read when a family binds');
+  assert.equal(ctx.claudeOAuth, claudeOAuth);
+  assert.equal(ctx.worktreeWrites, worktreeWrites);
 });
 
-// The test context's defaults: a test that forgets to pass its profile or admission must fail
-// whatever directories above the default profile are writable. Minimal failure: a default
-// profile under a missing but creatable path, or an admission that lets every write through.
 test('the test assembly context refuses writes through ports a test did not pass', () => {
   const ctx = testAssemblyContext();
   assert.throws(() => fs.mkdirSync(ctx.profileDir, { recursive: true }), { code: 'ENOTDIR' });

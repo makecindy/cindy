@@ -72,7 +72,6 @@ class CompanionRenderBoundary extends Component<
 export function CompanionMessageCard({ message, deviceId, renderMarkdown }: {
   message: NormalizedRemoteMessage;
   deviceId: string;
-  /** The conversation's Markdown renderer for frozen task results. */
   renderMarkdown?: (text: string) => ReactNode;
 }) {
   const { t } = useTranslation();
@@ -121,7 +120,6 @@ function CompanionMessageCardContent({ message, deviceId, renderMarkdown }: {
   return <CompanionPrivateTrace deviceId={deviceId} meta={card.meta} />;
 }
 
-/** Desktop BotDirectMessageCard: a separator pill with the peer's portrait, opening the read-only thread. */
 function CompanionPrivateTrace({ deviceId, meta }: { deviceId: string; meta: BotDirectMessageMeta }) {
   const { t, i18n } = useTranslation();
   const push = useGuardedPush();
@@ -168,13 +166,8 @@ function CompanionPrivateTrace({ deviceId, meta }: { deviceId: string; meta: Bot
   );
 }
 
-/** Stored rows that ended; an unfinished stored row is never shown as live (nothing updates it now). */
 const TERMINAL_STATUSES: ReadonlySet<BotDelegationStatus> = new Set(['completed', 'failed', 'cancelled', 'timed-out']);
 
-/**
- * Read-only card of a V1 background task a teammate started (also from a group, BotGroupTaskCard).
- * Live state comes from the original task; the stored row only supplies its ended status and facts.
- */
 export function CompanionTaskCard({
   deviceId,
   parentSessionId,
@@ -199,7 +192,6 @@ export function CompanionTaskCard({
       : null;
   const childSessionId = row?.childSessionId || meta.childSessionId;
   const task = useCompanionTaskSession(deviceId, childSessionId);
-  // Like Desktop, the original task can still be running after the stored task ended.
   const rowEnded = Boolean(row && TERMINAL_STATUSES.has(row.status));
   const status =
     task.activity?.phase === 'error' ? 'failed'
@@ -306,7 +298,6 @@ export function CompanionTaskCard({
   ].filter((part): part is string => !!part);
   return (
     <View style={styles.card} testID="companion.taskCard">
-      {/* K6: the whole card opens the task; secondary actions sit below as small buttons. */}
       <Pressable accessibilityRole="button" disabled={!openTask} onPress={openTask}
         accessibilityLabel={`${t('devices.companions.backgroundTask')}, ${title}, ${t(`devices.companions.status.${status}`)}`}
         accessibilityHint={openTask ? t('devices.companions.openTask') : undefined}
@@ -405,7 +396,6 @@ export function CompanionTaskCard({
   );
 }
 
-/** K7: running breathes in Heart Orange, done is a check, failure a red alert; nothing else gets a color. */
 function TaskStatusMark({ status }: { status: string }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -427,19 +417,16 @@ function TaskStatusMark({ status }: { status: string }) {
 
 const makeStyles = (colors: ThemeColors) =>
   StyleSheet.create({
-    // K10: a small pill under the reply text, left aligned with it.
     privateTrace: { flexDirection: 'row', alignItems: 'center' },
     traceTouchTarget: { maxWidth: '100%', flexShrink: 1 },
     traceAction: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs + 2, minHeight: 32, borderWidth: StyleSheet.hairlineWidth,
       borderColor: colors.border, borderRadius: radius.pill, backgroundColor: colors.surfaceElevated,
       paddingLeft: spacing.xs + 2, paddingRight: spacing.sm + 2 },
     traceLabel: { flexShrink: 1 },
-    // Quiet persisted traces (Desktop BotSessionTaskMessageTrace): tertiary, icon aligned to the first line.
     messageTrace: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm, marginVertical: spacing.xs },
     traceIcon: { marginTop: 3, flexShrink: 0 },
     tertiary: { color: colors.textTertiary },
     runningDot: { width: 6, height: 6, borderRadius: radius.pill, backgroundColor: colors.statusAccent },
-    // K1 card shell.
     card: {
       marginVertical: spacing.sm,
       padding: spacing.lg,
@@ -455,11 +442,9 @@ const makeStyles = (colors: ThemeColors) =>
     title: { marginTop: 2, color: colors.textPrimary, fontSize: typeScale.body, lineHeight: lineHeight.body, fontWeight: fontWeight.medium },
     note: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
     actionLabel: { color: colors.textPrimary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
-    // Paragraph errors follow errorText; red is reserved for the status dot.
     error: { color: colors.errorText, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
     metadata: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: spacing.xs + 2 },
     actions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginTop: spacing.xs },
-    // K6 auxiliary actions: 32 visible (hitSlop to 44), chip fill, no border.
     action: {
       minHeight: 32,
       paddingHorizontal: spacing.md,

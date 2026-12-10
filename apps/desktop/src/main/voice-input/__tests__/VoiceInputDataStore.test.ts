@@ -114,20 +114,36 @@ describe('VoiceInputDataStore persistence', () => {
       store.updateSettings({ dictionarySyncEnabled: false });
       expect(listener).toHaveBeenCalledWith({ immediate: true });
       listener.mockClear();
-      // 「恢复默认」传 null:有效值从 false 翻回当前默认值,必须与普通开关翻转
-      // 同样立刻广播,否则早已在线的设备会一直保留旧词典状态。
       const next = store.updateSettings({ dictionarySyncEnabled: null });
       expect(next.dictionarySyncEnabled).toBe(
         getDefaultVoiceInputSettings(process.platform).dictionarySyncEnabled,
       );
       expect(listener).toHaveBeenCalledWith({ immediate: true });
       listener.mockClear();
-      // 有效值没有跨越边界就不广播(例如重复恢复默认)。
       store.updateSettings({ dictionarySyncEnabled: null });
       expect(listener).not.toHaveBeenCalled();
     } finally {
       unsubscribe();
     }
+  });
+
+  it('notifies shortcut subscribers after persistence and before renderer broadcast', () => {
+    const store = new VoiceInputDataStore();
+    store.updateSettings({ shortcut: getDefaultVoiceInputSettings('win32').shortcut });
+    mocks.window.webContents.send.mockClear();
+    const original = store.getSettings().shortcut;
+    const changed = vi.fn(() => {
+      expect(new VoiceInputDataStore().getSettings().shortcut).toBeNull();
+      expect(mocks.window.webContents.send).not.toHaveBeenCalled();
+    });
+    const unsubscribe = store.subscribeShortcut(changed);
+    store.updateSettings({ shortcut: null });
+    expect(changed).toHaveBeenCalledTimes(1);
+    store.updateSettings({ language: 'ja' });
+    expect(changed).toHaveBeenCalledTimes(1);
+    unsubscribe();
+    store.updateSettings({ shortcut: original });
+    expect(changed).toHaveBeenCalledTimes(1);
   });
 
   it('writes the candidate before committing state and broadcasting it', () => {
@@ -156,6 +172,8 @@ describe('VoiceInputDataStore persistence', () => {
     store.updateSettings({ language: 'en' });
     mocks.window.webContents.send.mockClear();
     const before = store.getSnapshot();
+    const shortcutChanged = vi.fn();
+    store.subscribeShortcut(shortcutChanged);
     const failure = new Error(message);
 
     const method = _operation === 'writeFileSync' ? 'writeFileSync' : 'renameSync';
@@ -163,9 +181,10 @@ describe('VoiceInputDataStore persistence', () => {
       throw failure;
     });
 
-    expect(() => store.updateSettings({ language: 'ja' })).toThrow(
+    expect(() => store.updateSettings({ language: 'ja', shortcut: null })).toThrow(
       `voice input data write failed: ${message}`,
     );
+    expect(shortcutChanged).not.toHaveBeenCalled();
     expect(store.getSnapshot()).toEqual(before);
     expect(mocks.window.webContents.send).not.toHaveBeenCalled();
     const persisted = JSON.parse(
@@ -257,15 +276,6 @@ describe('VoiceInputDataStore persistence', () => {
     });
   });
 
-  // Production entry: VoiceInputDataStore.load / updateSettings on Linux X11 & Wayland.
-  // Basis: Legacy Linux versions forced shortcut=null onto disk; upgrading to Linux X11
-  // must migrate legacy null once to Ctrl+Shift+Space with a persisted marker, while
-  // preserving an explicit user-cleared null afterwards and leaving Wayland unmigrated.
-  // Gap: Previously Linux X11 users with a legacy voice-input-data.v1.json containing
-  // shortcut:null stayed stuck with no default shortcut after upgrade.
-  // Minimal failing input: persisted voice-input-data.v1.json with settings.shortcut=null
-  // and no linuxX11DefaultShortcutMigrated marker under Linux X11 env.
-  // Tier: unit (< 100ms, temp dir, mocked platform/env).
   it('migrates legacy Linux shortcut:null once on X11 and preserves subsequent manual clears', () => {
     const prevDisplay = process.env.DISPLAY;
     const prevSessionType = process.env.XDG_SESSION_TYPE;
@@ -303,7 +313,6 @@ describe('VoiceInputDataStore persistence', () => {
         modifiers: { meta: false, ctrl: true, alt: false, shift: true, fn: false },
       });
 
-      // After migration, an explicit user clear to null must stick across restarts.
       firstLoad.updateSettings({ shortcut: null });
       const reopenedAfterClear = new VoiceInputDataStore();
       expect(reopenedAfterClear.getSettings().shortcut).toBeNull();
@@ -337,7 +346,6 @@ describe('VoiceInputDataStore persistence', () => {
         'utf-8',
       );
 
-      // First open on Wayland: stays null and must not stamp the X11 migration flag.
       process.env.DISPLAY = ':0';
       process.env.XDG_SESSION_TYPE = 'wayland';
       process.env.WAYLAND_DISPLAY = 'wayland-0';
@@ -349,7 +357,6 @@ describe('VoiceInputDataStore persistence', () => {
       };
       expect(persistedWayland.linuxX11DefaultShortcutMigrated).toBeUndefined();
 
-      // Later open on X11: still unmigrated, so adopts default Ctrl+Shift+Space once.
       process.env.XDG_SESSION_TYPE = 'x11';
       delete process.env.WAYLAND_DISPLAY;
       const x11Store = new VoiceInputDataStore();
@@ -369,17 +376,6 @@ describe('VoiceInputDataStore persistence', () => {
     }
   });
 
-  // Production entry: VoiceInputDataStore.migrateLegacyRendererStorage on Linux X11 when
-  // voice-input-data.v1.json does not exist yet (ENOENT).
-  // Basis: Legacy users upgrading straight from renderer localStorage only have settingsRaw
-  // containing shortcut:null and no main-process data file yet. load() must not stamp
-  // linuxX11DefaultShortcutMigrated before legacy settings are imported, otherwise migration
-  // is skipped and the user stays stuck with shortcut:null.
-  // Gap: ENOENT load() previously set linuxX11DefaultShortcutMigrated=true in memory before
-  // migrateLegacyRendererStorage parsed legacy settingsRaw.
-  // Minimal failing input: missing voice-input-data.v1.json + migrateLegacyRendererStorage({
-  // settingsRaw: JSON.stringify({ shortcut: null }) }) under Linux X11 env.
-  // Tier: unit (< 100ms, temp dir, mocked platform/env).
   it('migrates legacy renderer localStorage shortcut:null when no main data file exists yet on X11', () => {
     const prevDisplay = process.env.DISPLAY;
     const prevSessionType = process.env.XDG_SESSION_TYPE;
@@ -416,7 +412,6 @@ describe('VoiceInputDataStore persistence', () => {
       expect(persisted.linuxX11DefaultShortcutMigrated).toBe(true);
       expect(persisted.settings.shortcut).toEqual(expectedDefault);
 
-      // Subsequent manual clear to null must persist across restarts.
       store.updateSettings({ shortcut: null });
       const reopened = new VoiceInputDataStore();
       expect(reopened.getSettings().shortcut).toBeNull();

@@ -16,11 +16,9 @@ import type { useMobileLocalAttachments } from './useMobileLocalAttachments';
 import type { NewSessionDeviceOption } from './newSession';
 import { useTranslation } from 'react-i18next';
 
-/** Shares enter the real composer: its existing upload, retry and send pipeline owns delivery. */
 export function useIncomingShareComposer(options: {
   destination: string | readonly string[];
   ready: boolean;
-  /** The stable resource destination being handed over to a replacement task. */
   canonicalRedirect?: Readonly<{ current: string | null }>;
   deviceSelection?: { selectedId: string; select(option: NewSessionDeviceOption): void };
   attachmentsSupported?: boolean;
@@ -52,7 +50,6 @@ export function useIncomingShareComposer(options: {
       pendingBatch.current = null;
       abandonIncomingShareBatch(previous.id, previous.payloads);
     }
-    // A background route can observe the same batch, but did not receive the handoff.
     if (focused) pendingBatch.current = batch;
   }, [batch, destinationKey, focused]);
 
@@ -80,7 +77,6 @@ export function useIncomingShareComposer(options: {
       return;
     }
     if (selection.candidates.length + target.attachmentCount + target.getPendingUploadCount() > MOBILE_MAX_ATTACHMENTS) {
-      // Retain the complete batch until the user frees space. Never silently drop files.
       target.onError(translate('composer.upload.maxAttachments', { count: MOBILE_MAX_ATTACHMENTS }));
       return;
     }
@@ -91,8 +87,6 @@ export function useIncomingShareComposer(options: {
         break;
       } catch {
         if (attempt === 1) {
-          // Keep the native snapshot recoverable. An asynchronous clear could
-          // succeed after this editor stops accepting shares or is suspended.
           target.onError(translate('composer.upload.shareReceiveFailed'));
           return;
         }

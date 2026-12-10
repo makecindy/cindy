@@ -1,8 +1,6 @@
 import type { OAuthProviderDescriptor, ProviderPreset } from './types.js';
 import { sourceProviderForPreset } from './providerPresetIdentity.js';
 
-// Public-client contracts from Pi 0.85.1 and Nous Hermes auth_constants/auth_device_flow.
-// Empty scopes mean the provider chooses its defaults; do not invent permissions.
 export function providerPresetOAuth(id: string): OAuthProviderDescriptor | undefined {
   switch (sourceProviderForPreset(id)) {
     case 'openrouter': return {
@@ -33,10 +31,6 @@ const GITHUB_COPILOT_CLIENT_ID = 'Iv1.b507a08c87ecfe98';
 const GITHUB_COPILOT_PUBLIC_API = 'https://api.individual.githubcopilot.com';
 const GHE_TENANT = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
-/**
- * GitHub Enterprise Cloud with data residency lives on `<tenant>.ghe.com`; Copilot there
- * uses the same public client as github.com. Accepts a tenant, domain or URL.
- */
 export function normalizeGitHubEnterpriseDomain(input: string): string | undefined {
   const trimmed = input.trim().toLowerCase();
   if (!trimmed) return undefined;
@@ -52,7 +46,6 @@ export function normalizeGitHubEnterpriseDomain(input: string): string | undefin
   return GHE_TENANT.test(tenant) ? `${tenant}.ghe.com` : undefined;
 }
 
-/** Copilot sign-in on github.com, or on a GitHub Enterprise `<tenant>.ghe.com` domain. */
 export function githubCopilotOAuth(enterpriseDomain?: string): OAuthProviderDescriptor {
   const host = enterpriseDomain ?? 'github.com';
   return {
@@ -61,7 +54,6 @@ export function githubCopilotOAuth(enterpriseDomain?: string): OAuthProviderDesc
   };
 }
 
-/** The GitHub host a Copilot sign-in belongs to: `github.com` or `<tenant>.ghe.com`. */
 export function githubCopilotDomain(oauth: OAuthProviderDescriptor): string | undefined {
   if (oauth.flow !== 'device-code') return undefined;
   let device: URL;
@@ -78,7 +70,6 @@ export function githubCopilotDomain(oauth: OAuthProviderDescriptor): string | un
   return oauth.clientId === GITHUB_COPILOT_CLIENT_ID && normalizeGitHubEnterpriseDomain(host) === host ? host : undefined;
 }
 
-/** Enterprise accounts send inference to `copilot-api.<tenant>.ghe.com` instead of the public API. */
 export function githubCopilotEnterpriseRuntimes(runtimes: ProviderPreset['runtimes'], enterpriseDomain: string): ProviderPreset['runtimes'] {
   const api = `https://copilot-api.${enterpriseDomain}`;
   const rebase = (value: string) => value === GITHUB_COPILOT_PUBLIC_API || value.startsWith(`${GITHUB_COPILOT_PUBLIC_API}/`)
@@ -102,7 +93,6 @@ export function providerOAuthContract(oauth: OAuthProviderDescriptor): 'openrout
   return undefined;
 }
 
-/** Subscription login may have a different endpoint from a provider's API-key product. */
 export function providerPresetOAuthRuntimes(preset: ProviderPreset): ProviderPreset['runtimes'] {
   const source = sourceProviderForPreset(preset.id);
   if (source !== 'minimax' && source !== 'minimax-cn') return Object.fromEntries(Object.entries(preset.runtimes).map(([agent, runtime]) => [agent, runtime && { ...runtime, catalogPresetId: preset.id }]));

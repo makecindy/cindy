@@ -38,11 +38,6 @@ import {
   type NativePreviewHeaderProps,
 } from "./PreviewNativeChrome.types";
 
-/**
- * iOS 的预览外壳用 App 自己的原生玻璃控件(与任务页顶栏、首页、远程画面同一套):
- * 单个圆钮是 `NativeChromeButton`,成组按钮共用 `useNativeGlassGroupStyle` 的一枚玻璃胶囊,
- * 组内是 borderless 原生按钮,图标色由 Host 的 seedColor 统一。不另配一套玻璃参数。
- */
 export const NATIVE_PREVIEW_CHROME = true;
 
 const SIZE = navigationChrome.target;
@@ -53,7 +48,6 @@ function useHostProps() {
   return { colorScheme: mode, seedColor: colors.textPrimary, ignoreSafeArea: "all" } as const;
 }
 
-/** 组内一个按钮:与任务页顶栏右侧按钮组的按钮同一套修饰。 */
 export function NativePreviewButton({
   label,
   systemImage,
@@ -82,7 +76,6 @@ export function NativePreviewButton({
   );
 }
 
-/** 组内不可点的文字(PDF 的「3 / 12」页码)。 */
 export function NativePreviewLabel({ text }: { text: string }) {
   return (
     <NativeText
@@ -98,10 +91,6 @@ export function NativePreviewLabel({ text }: { text: string }) {
   );
 }
 
-/**
- * 一组浮动按钮:一枚 App 共用的玻璃胶囊(useNativeGlassGroupStyle),组内 borderless 按钮。
- * 组里的子节点必须是原生控件:PreviewIconButton 等在组内会自动改画成原生按钮。
- */
 export function NativePreviewGroup({ children }: { children: ReactNode }) {
   const host = useHostProps();
   const groupStyle = useNativeGlassGroupStyle();
@@ -116,7 +105,6 @@ export function NativePreviewGroup({ children }: { children: ReactNode }) {
   );
 }
 
-/** 载入提示胶囊:系统转圈 + 文字,与工具胶囊同高、同一材质。 */
 export function NativePreviewLoadingPill({
   label,
   testID,
@@ -147,11 +135,6 @@ export function NativePreviewLoadingPill({
   );
 }
 
-/**
- * 顶栏:「关闭」是 App 共用的玻璃圆钮(与任务页返回键同一组件),文件名用按钮组同一材质的
- * 胶囊(与文件名一样宽、居中),「更多」与首页显示菜单同一写法的系统菜单圆钮。
- * 外层 RN 容器负责安全区与左右边距。
- */
 export function NativePreviewHeader({
   name,
   onClose,
@@ -168,7 +151,6 @@ export function NativePreviewHeader({
   const rail = useSystemNavigationBack() && !standalone;
   const currentActions = useRef(actions);
   useLayoutEffect(() => { currentActions.current = actions; }, [actions]);
-  // Native toolbar registration must stay stable when the page rerenders.
   const menuSignature = JSON.stringify(actions.map(({ key, label, disabled }) => ({ key, label, disabled })));
   const railMenu = useMemo(() => {
     const items = JSON.parse(menuSignature) as Array<{ key: string; label: string; disabled?: boolean }>;
@@ -192,7 +174,6 @@ export function NativePreviewHeader({
         disabled={closeDisabled}
         testID={closeTestID}
       /> : null}
-      {/* The title is a label. Let touches go through to the preview canvas. */}
       <View pointerEvents="none" style={{ flex: 1, minWidth: 0, alignItems: "center" }}>
         {name === undefined ? null : (
           <Host {...host} style={{ width: "100%", maxWidth: MAX_TITLE_WIDTH, height: SIZE }}>
@@ -206,7 +187,6 @@ export function NativePreviewHeader({
                 padding({ horizontal: spacing.lg }),
                 frame({ height: SIZE }),
                 ...groupStyle,
-                // Center the content-sized glass in the space provided by the host.
                 frame({ minWidth: 0, maxWidth: Infinity }),
               ]}
             >

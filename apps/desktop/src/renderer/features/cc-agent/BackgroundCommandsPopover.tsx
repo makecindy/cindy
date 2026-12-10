@@ -1,16 +1,3 @@
-/**
- * 状态栏「正在后台工作(N 个命令)」的查看入口:点状态文字弹出浮层,列出本任务仍在运行的
- * 后台命令(run_in_background 的 Bash)。
- *
- * - 每条:一句话说明、已运行多久、多久前有输出(长时间无输出给琥珀色提示)、最后一行输出、
- *   单独停止;长驻服务识别出本地地址时可直接在侧栏浏览器打开。
- * - 只有 1 条时直接展开命令原文与最近 8 行输出;多条时点行展开(一次一条)。
- * - 输出只在浮层打开且窗口可见时读取:本机 2 秒一次,远程会话 5 秒一次(走隧道)。
- * - 「在面板中查看」打开右栏「后台任务」;只有 1 条时直接进它的命令详情。
- *
- * 同屏只保留状态栏自己的动画:行内用静态橙点表示在运行,不再各转一个圈。
- */
-
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, ChevronUp, Clock, Info, PanelRightOpen, Server, SquareTerminal } from 'lucide-react';
@@ -47,7 +34,6 @@ import type { RunningBashTask } from '@/hooks/useBackgroundBashTasks';
 import { useSessionTaskInputs } from '@/hooks/useSessionTaskInputs';
 import { openBackgroundTasksTab } from '@/features/right-sidebar/lib/openBackgroundTasksTab';
 
-/** 浮层展开行显示的输出行数。 */
 const EXPANDED_OUTPUT_LINES = 8;
 const LOCAL_POLL_MS = 2_000;
 const REMOTE_POLL_MS = 5_000;
@@ -59,12 +45,10 @@ export function BackgroundCommandsPopover({
 }: {
   sessionId: string;
   tasks: readonly RunningBashTask[];
-  /** 触发器内容:状态动画 + 状态文案(原样保留状态栏的呼吸与配色)。 */
   children: ReactNode;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  // 命令全部结束时状态栏会退出后台模式,浮层随之关闭,不留一张空卡。
   const hasTasks = tasks.length > 0;
   useEffect(() => {
     if (!hasTasks) setOpen(false);
@@ -103,7 +87,6 @@ export function BackgroundCommandsPopover({
         align="start"
         sideOffset={8}
         aria-label={t('chat.backgroundCommands.title')}
-        // 打开时不抢焦点到第一行,键盘用户按 Tab 进入。
         onOpenAutoFocus={(event) => event.preventDefault()}
         className="w-[500px] max-w-[calc(100vw-32px)] overflow-hidden rounded-xl border-[var(--border-default)] bg-[var(--surface-elevated)] p-0 text-[var(--text-primary)]"
       >
@@ -188,7 +171,6 @@ function BackgroundCommandsList({
         <button
           type="button"
           onClick={() => {
-            // 只有 1 条且本机已收到它的任务事件时直接进命令详情;远程快照里才有的任务先打开列表。
             const focusTaskId =
               single && inputs.taskUpdates.get(single)?.taskType === 'local_bash' ? single : undefined;
             void openBackgroundTasksTab(sessionId, focusTaskId ? { focusTaskId } : undefined);
@@ -244,7 +226,6 @@ function BackgroundCommandRow({
   remote: boolean;
   canStop: boolean;
   expanded: boolean;
-  /** 只有 1 条时固定展开,不给收起入口。 */
   collapsible: boolean;
   onToggle: () => void;
 }) {
@@ -252,7 +233,6 @@ function BackgroundCommandRow({
   const result = snapshot?.result;
   const lines = result?.ok ? tailOutputLines(result.text, EXPANDED_OUTPUT_LINES) : [];
   const lastLine = [...lines].reverse().find((line) => line.trim())?.trim();
-  // 读取端算的 ageMs + 本机收到之后经过的时间:两段各自同一时钟,不跨设备相减。
   const ageMs =
     snapshot && result?.ok ? result.ageMs + Math.max(0, now - snapshot.receivedAtMs) : undefined;
   const stalled = isBackgroundCommandStalled({ running: true, service: entry.service, ageMs });
@@ -270,7 +250,6 @@ function BackgroundCommandRow({
   return (
     <div
       data-background-command-row={entry.taskId}
-      // 整行可点展开 / 收起(鼠标便利);键盘与读屏走右侧的展开按钮。行内其他按钮自行阻止冒泡。
       onClick={collapsible ? onToggle : undefined}
       className={cn(
         'rounded-xl px-2.5 py-2 transition-colors',

@@ -23,8 +23,6 @@ import {
   resolvePromptRecommendationPrediction,
 } from '../../../src/renderer/lib/promptRecommendationStore';
 
-// The fixture's custom origin lacks secure-context randomUUID. These IDs only
-// identify in-memory send snapshots; production uses Chromium's secure implementation.
 if (!crypto.randomUUID) {
   let sequence = 0;
   crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, '0')}`;
@@ -102,8 +100,6 @@ function Fixture() {
   useEffect(() => {
     if (typeof ctx.data.recommendation !== 'string') return;
     const sessionId = 'fixture-companion';
-    // Seed a completed turn and model result; keep the real recommendation
-    // store, editor acceptance and call/send dispatch for the coexistence check.
     makerChatStore.getSnapshot(sessionId);
     promptRecommendations.applyRunningSnapshot(new Map([[sessionId, { isRunning: true }]]));
     promptRecommendations.noteTurnEnded(sessionId, 200);
@@ -181,8 +177,6 @@ function Fixture() {
             disabledReason: draftControl.disabledReason ? t(draftControl.disabledReason) : undefined,
             enabled: draftCollabEnabled,
             onChange: next => setDraftCollabEnabled(next.enabled),
-            // The real menu requests the parent's form. This isolated port supplies a
-            // confirmed Codex choice; it never calls a team/agent/IPC creation API.
             onOpenDetails: () => {
               setDraftWorkerConfigRequests(value => value + 1);
               setDraftCollabEnabled(true);
@@ -269,8 +263,6 @@ void mountPage({
         if ((ctx.data.headerFeedback || ctx.data.headerDynamic) && input.op === 'native-interest') {
           feedbackTarget = { epoch: input.epoch!, entries: input.entries ?? [] };
         }
-        // Scenario producer only: deliver the same native-state event the host
-        // emits when a plugin publishes a phase, hint, or visibility change.
         if (input.op === 'fixture-feedback' && feedbackTarget) {
           const revision = ++feedbackRevision;
           (window as unknown as { __uiPage: UiPageRuntime }).__uiPage.emit?.('plugin-ui', {
@@ -301,7 +293,6 @@ void mountPage({
       targetAgentKind: 'codex', model: 'fixture-chat', providerId: 'openai', preparation: ctx.data.switchPreparation,
     });
     (window as unknown as { __composerImageCache: typeof imageCache }).__composerImageCache = imageCache;
-    // The preference is local state; seed it per variant the way the product stores it.
     if (ctx.data.followUp === 'steer') localStorage.setItem('chat.followUpBehavior', 'steer');
     else localStorage.removeItem('chat.followUpBehavior');
     if (ctx.data.sendKey === 'modifier-enter') localStorage.setItem('chat.sendShortcutPreference', 'modifier-enter');

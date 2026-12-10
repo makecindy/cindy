@@ -1,9 +1,3 @@
-/** Test value: switching the real checkout must preserve bytes, Git refs and task isolation.
- * Existing branchSync tests only update refs, never switch the directory or restore a named stash.
- * Minimal inputs: two branches, dirty/staged/untracked files, an occupied checkout and a running task.
- * Tier: git-integration, real Git with disposable repositories only.
- * Measured standalone after #10696 review: 11.17s wall / 9.83s test execution; subprocess I/O stays outside unit.
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -94,7 +88,6 @@ it('stores a reachable named stash, restores it on undo, and offers it after a l
 });
 it('blocks overlapping changes and repository operations before checkout', async () => {
   const f = fixture();
-  // Remote ref syntax alone permits '-option'; the resulting local branch must not.
   await expect(f.service.status(f.repo, 'refs/remotes/origin/--detach')).rejects.toThrow();
   expect(git(f.repo, 'branch', '--show-current')).toBe('main');
   git(f.repo, 'switch', 'feature');
@@ -109,8 +102,6 @@ it('blocks overlapping changes and repository operations before checkout', async
   fs.writeFileSync(path.join(f.repo, '.git', 'CHERRY_PICK_HEAD'), git(f.repo, 'rev-parse', 'HEAD'));
   expect((await f.service.status(f.repo)).blocked).toBe('operation');
 });
-// Regression: path overlap is insufficient when the index already matches the target.
-// Exercise the production preflight and switch; snapshots also prove the preview is read-only.
 it.each(['matching-index', 'untracked-collision', 'ignored-collision', 'ignored-only'])(
   'predicts carry using Git without changing the index or files: %s',
   async (scenario) => {
@@ -245,7 +236,6 @@ it('fetches origin/main, fast-forwards local main, and undo retains fetched comm
   expect(unchanged.receipt?.fetchedCommits ?? 0).toBe(0);
 });
 
-// Dialog details must describe the actual staged + unstaged diff, not just paths.
 it('reports optional text counts and new/deleted file kinds for the dialog', async () => {
   const f = fixture();
   fs.writeFileSync(path.join(f.repo, 'base'), 'replacement\n');
@@ -260,7 +250,6 @@ it('reports optional text counts and new/deleted file kinds for the dialog', asy
   expect((await f.service.status(f.repo, 'feature')).fileDetails?.base?.kind).toBe('deleted');
 });
 
-// The preview is bounded even for path names that are also Git pathspec patterns.
 it('limits line counts to the first three dirty files using literal paths', async () => {
   const f = fixture();
   const names = ['[a-z]', ...Array.from({ length: 9 }, (_, i) => String.fromCharCode(97 + i))];
@@ -275,8 +264,6 @@ it('limits line counts to the first three dirty files using literal paths', asyn
     expect(detail).toEqual({ added: 2, removed: 1 });
 });
 
-// PR #10696: carry may absorb staged content. Undo must restore both Git trees,
-// not merely move HEAD; reuse matching-index above, and one repo for partial/recovery.
 it('restores absorbed index and working content without touching untracked files', async () => {
   const f = fixture(true);
   git(f.repo, 'switch', 'feature');
@@ -308,7 +295,6 @@ it('restores absorbed index and working content without touching untracked files
     expect(fs.readFileSync(path.join(f.repo, 'side'), 'utf8')).toBe('side changed\n');
     git(f.repo, 'restore', '--source=HEAD', '--staged', '--worktree', '--', 'base');
   }
-  // A failing checkout hook must leave the pre-switch content reachable.
   fs.writeFileSync(path.join(f.repo, 'base'), 'target\n');
   git(f.repo, 'add', 'base');
   const index = git(f.repo, 'write-tree');

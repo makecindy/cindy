@@ -1,9 +1,4 @@
 // @vitest-environment jsdom
-/**
- * Test value: verifies V2 read-only-first workspace cleanup prompt assembly (including
- * injected active protected paths) and 7-day per-repo red-dot snooze persistence.
- * Tier: unit; pure functions + jsdom localStorage.
- */
 import { afterEach, describe, expect, it } from 'vitest';
 import type { TFunction } from 'i18next';
 import { buildBranchCleanupPrompt } from '../branchCleanupPrompt';

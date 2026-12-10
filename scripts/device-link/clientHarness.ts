@@ -31,7 +31,6 @@ export async function invoke(
   return reply.result;
 }
 
-/** Host data/IPC fixture. Transport, reliable ordering and request matching are production code. */
 export function createHost(client: DeviceLinkClient) {
   const messages = [{ id: "m1", clientId: "m1", content: "initial" }];
   const subscriptions = new Map<string, string[]>();
@@ -83,7 +82,6 @@ export function createHost(client: DeviceLinkClient) {
       case "local-db:sessions:list":
         result = [{ id: SESSION_ID, title: "Fixture" }];
         break;
-      // A target's SSH access status, from the examples shared by both ends (packages/device-link/src/sshAccess.ts).
       case SSH_ACCESS_CHANNEL:
         result = SSH_ACCESS_EXAMPLES.status.valid[0].input;
         break;
@@ -145,7 +143,6 @@ export function createHost(client: DeviceLinkClient) {
   };
 }
 
-/** Same production recovery core as Mobile; no React/native lifecycle is simulated here. */
 export function createMobileRecovery(client: DeviceLinkClient, hostId: string) {
   const registry = new DeviceLinkTopicRegistry();
   registry.trackOpenLink(hostId);

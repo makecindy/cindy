@@ -1,10 +1,3 @@
-/**
- * device-link 的 IPC handler 注册。
- *
- * handler 业务体抽成可注入依赖的纯函数(规则:main 业务逻辑默认带测试,
- * ipcMain.handle 只做 adapter),__tests__ 用内存 harness 直接调 handler body。
- */
-
 import { cachedProjectAliases, type CachedProjectAliases } from '@cindy/maker-shared/project-alias-sync';
 import { promises as pluginFileFs } from 'node:fs';
 import { PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES } from '@cindy/plugin-protocol';
@@ -25,6 +18,7 @@ import {
 } from '@cindy/device-link';
 import { confirmRemoteSkillMutation, isRemoteSkillApproval } from './remoteSkillConfirmation';
 import { t } from '../i18n.desktop';
+import { confirmInWindow } from '../mainConfirmation.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { ipcMain, shell, clipboard, dialog, BrowserWindow } from 'electron';
 import { MCP_APPS_INVOKE } from '../../shared/mcpApps.js';
@@ -63,6 +57,7 @@ import {
 import { requireString, throwIpcError } from '../utils/ipcValidate';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer';
 import { registerSshAccessIpc } from '../ssh-access/ipc.desktop.js';
+import { registerRemoteControlConsentIpc } from './remoteControlConsentPrompt.js';
 import { createIpcError, isIpcError, type IpcErrorCode } from '../../shared/ipc-errors';
 import { ReviewArtifactAuthorizationError } from '../reviewer/reviewArtifactAuthorization.js';
 import { decodeRemoteHistory } from '../../shared/remoteHistoryCache';
@@ -105,6 +100,8 @@ import {
   getDeviceIdentityConflict,
   replaceDeviceIdentityAndRestart,
   getUnresponsiveDeviceIds,
+  getUntrustedTransportDeviceIds,
+  clearPeerUntrustedTransport,
   clearDeviceResponsiveness,
   setRemoteControlEnabled,
   setKeepAwakeEnabled,
@@ -112,6 +109,7 @@ import {
   setRemotePowerControlEnabled,
   setWolTrustedProxyDevice,
   getSelfDeviceId,
+  getRemoteLinkCloseEpoch,
   rejoinThisDevice,
   openRemoteLink,
   closeRemoteLink,
@@ -145,6 +143,11 @@ import { tryUploadPeerAttachment } from './filePeer';
 import { withAgentNetMediaTarget } from './agentNetMediaRouting.js';
 import { withSourceFileAccessRecovery, releaseSourceFileAccessUploads } from './sourceFileAccessRecovery';
 import { resolveSendScopeReason, sendScopeReasonI18nKey } from './sendScopeGuard';
+import {
+  createOptionalReadProbeFence,
+  MAX_PROBE_TOKEN_LENGTH,
+  type OptionalReadProbeAdmission,
+} from './optionalReadProbeFence';
 import { parseSharedTaskPeer, scrubSharedProviderCatalog } from '@cindy/device-link';
 import { withSharedTaskMedia } from './sharedTaskMediaContext.js';
 import {
@@ -178,9 +181,6 @@ import { setAgentNetPeerPathPreference } from './agentNetRuntime.js';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState';
 import { setDirectoryThrottleOwnerSource } from './directoryThrottle.js';
 
-// 目录限流账本按桶身份分桶:登记 scope key 来源(桶身份 = 账号成员,见
-// directoryThrottleMembershipOf),让 deviceLinkApiFetch 的检查与 handleListDevices
-// 的记账落在同一个桶里(Codex review #9360)。
 setDirectoryThrottleOwnerSource(activeOwnerScopeKey);
 import {
   coerceCachedSession,
@@ -223,22 +223,14 @@ type DeviceLinkServerDeviceView = Omit<DeviceLinkDeviceView, 'controlEnabled'> &
   controlEnabled?: boolean;
 };
 
-/** handler 依赖注入面(测试替身用) */
 export interface DeviceLinkIpcDeps {
-  /** Authenticated, already-established data path retained through signaling loss. */
   hasOfflineDirectPath?(deviceId: string): boolean;
-  /** A current authenticated data path for this target, not a stale directory row. */
   isDeviceDataPathAvailable?(deviceId: string): boolean;
-  /** Last verified control availability for a retained target; unknown stays permissive. */
   isPeerControlAvailable?(deviceId: string): boolean;
-  /** Current presence authority, separate from the UI display projection. */
   getPeerControlState?(deviceId: string): { online?: boolean; available?: boolean; disabled: boolean; remoteDesktopEnabled?: boolean };
-  /** Whether a presence delta is newer than this directory request. */
   isPresenceFreshAfterRequest?(deviceId: string, requestEpoch: number): boolean;
   getState(): DeviceLinkState;
-  /** 远程连接拓扑:本机链路快照(只读) */
   getPeerLinks(): DeviceLinkPeerLinksSnapshot;
-  /** 远程连接拓扑:持久化并立即应用单台设备的 Agent-Net 选路偏好 */
   setPeerPathPreference?(deviceId: string, preference: DeviceLinkPeerPathPreference): Promise<void>;
   setEnabled(enabled: boolean): Promise<void>;
   setRemoteTerminalEnabled?(enabled: boolean): Promise<void>;
@@ -249,17 +241,18 @@ export interface DeviceLinkIpcDeps {
     meta?: { accountAuthoritative: boolean; directoryScope?: string },
   ): void;
   onDeviceDeleted?(deviceId: string): void;
-  /** 本机被移除后「重新加入」(deviceRejoin.ts)。 */
   rejoin?(): Promise<{ agentNet: AgentNetRejoinOutcome }>;
-  /** `signal` 是调用方的期限信号:目录读用它把「fetch + 刷新等待 + 重试」一起框住。 */
   apiFetch<T>(path: string, opts?: { method?: string; body?: unknown; timeoutMs?: number; signal?: AbortSignal }): Promise<T>;
   openLink(deviceId: string): Promise<LinkAcceptPayload>;
-  closeLink(deviceId: string): void;
-  /** 设备身份冲突时用户确认换身份；只在已确认冲突时成功，随后应用重启。 */
+  closeLink(deviceId: string, closeToken?: string): number;
+  getCloseEpoch?(deviceId: string): number;
+  admitOptionalReadProbe?(
+    deviceId: string,
+    scheduling: unknown,
+  ): OptionalReadProbeAdmission;
   replaceDeviceIdentity?(): { restarting: true };
   invoke(deviceId: string, channel: string, args: unknown[], options?: { background?: boolean; diagnosticSource?: 'renderer'; preSend?: () => void }): Promise<InvokeResultPayload>;
   captureRemoteControlTargetAccess?(target: string): () => void;
-  /** 分享者电脑的只读请求：先建后台链路再发(relay 只在建链时登记受邀者的电脑)。缺省时用 invoke。 */
   invokeProviderShareHost?(target: string, channel: string, args: unknown[]): Promise<InvokeResultPayload>;
   subscribe(deviceId: string, topics: string[]): Promise<InvokeResultPayload>;
   unsubscribe(deviceId: string, topics: string[]): Promise<InvokeResultPayload>;
@@ -267,7 +260,6 @@ export interface DeviceLinkIpcDeps {
   revoke(deviceId: string): Promise<void>;
   restore(deviceId: string): Promise<void>;
   setDeviceControlEnabled(deviceId: string, enabled: boolean): Promise<string[]>;
-  /** 清理本机禁用目标的响应性熔断状态。 */
   clearDeviceResponsiveness?(deviceId: string): void;
   broadcast(channel: string, payload: unknown): void;
   readLastKnownDeviceNames(): Record<string, string>;
@@ -290,18 +282,12 @@ export interface DeviceLinkIpcDeps {
     deviceId: string,
     requestEpoch: number,
   ): { changedAfterRequest: boolean; authoritativeName: string | null };
-  /**
-   * 出方向附件改写:把消息里的本机附件上传 OSS、替换成引用串(仅 send/steer/enqueue 生效)。
-   * 可选 —— 测试可不注入(跳过改写,行为同旧版纯透传)。
-   */
   rewriteOutboundMedia?(channel: string, args: unknown[], existing?: ReadonlySet<string>): Promise<unknown[]>;
-  /** 控制端 main 在越过 device-link 前把相对引用解析为可信、预算化快照，并补齐来源设备坐标。 */
   rewriteOutboundSessionReferences?(
     channel: string,
     args: unknown[],
     options?: OutboundSessionReferenceRewriteOptions,
   ): Promise<unknown[]>;
-  /** 可选:读取控制端本机 deviceId,供出方向引用补齐控制端本地任务来源电脑。 */
   getSelfDeviceId?(): string | null;
 }
 
@@ -329,6 +315,7 @@ export function defaultDeps(): DeviceLinkIpcDeps {
         revokedControllers: s.revokedControllers,
         disabledControlDeviceIds: s.disabledControlDeviceIds,
         unresponsiveDeviceIds: getUnresponsiveDeviceIds(),
+        untrustedTransportDeviceIds: getUntrustedTransportDeviceIds(),
       };
     },
     getPeerLinks: () => getDeviceLinkPeerLinks(true),
@@ -348,14 +335,15 @@ export function defaultDeps(): DeviceLinkIpcDeps {
       }).catch(() => undefined);
     },
     onDeviceDeleted: (deviceId) => {
+      clearPeerUntrustedTransport(deviceId);
       desktopWolService.forgetDevice(deviceId);
       void setWolTrustedProxyDevice(deviceId, false).catch(() => undefined);
     },
     rejoin: rejoinThisDevice,
-    // 官方中转或自建中转(凭证与 401 语义不同,见 deviceLinkApi.ts)。
     apiFetch: (path, opts) => deviceLinkApiFetch(path, opts),
     openLink: (deviceId: string) => openRemoteLink(deviceId),
     closeLink: closeRemoteLink,
+    getCloseEpoch: getRemoteLinkCloseEpoch,
     replaceDeviceIdentity: () => replaceDeviceIdentityAndRestart(),
     invoke: (...args) => {
       requireDeviceLinkCapability();
@@ -387,7 +375,6 @@ export function defaultDeps(): DeviceLinkIpcDeps {
   };
 }
 
-/** DeviceLinkError.code → IpcErrorCode 映射(控制端隧道错误统一编码给 renderer) */
 const DEVICE_LINK_CODE_MAP: Record<string, IpcErrorCode> = {
   DEVICE_OFFLINE: 'DEVICE_LINK_DEVICE_OFFLINE',
   REMOTE_DISABLED: 'DEVICE_LINK_REMOTE_DISABLED',
@@ -406,12 +393,9 @@ function rethrowDeviceLinkError(err: unknown): never {
   if (err instanceof DeviceLinkError) {
     throwIpcError(DEVICE_LINK_CODE_MAP[err.code] ?? 'INTERNAL', err.message);
   }
-  // openRemoteLink / remoteInvoke 在 client 未初始化时抛 `[CODE] message` 形态的普通 Error,
-  // 其 code 已是 IpcErrorCode,直接透传给 renderer 解码
   throw err;
 }
 
-/** ServerApiError → throwIpcError 映射(REST 管理面共用) */
 function rethrowServerError(err: unknown): never {
   if (err instanceof ServerApiError) {
     if (err.statusCode === 503) {
@@ -433,9 +417,6 @@ function rethrowServerError(err: unknown): never {
   throwIpcError('INTERNAL', err instanceof Error ? err.message : String(err));
 }
 
-// ─── handler bodies(纯函数,可注入依赖)──────────────────────────────────────
-
-/** 远程连接拓扑快照:纯转发,门禁在注册处(trusted renderer + 账号能力)。 */
 export function handleGetPeerLinks(deps: DeviceLinkIpcDeps): DeviceLinkPeerLinksSnapshot {
   return deps.getPeerLinks();
 }
@@ -457,8 +438,6 @@ export function handleGetState(deps: DeviceLinkIpcDeps): DeviceLinkState {
   const state = deps.getState();
   if (getAppCapabilities().canUseDeviceLink) return state;
 
-  // Keep the local, account-free setting available to Settings while hiding
-  // account-scoped Device Link state from signed-out/local sessions.
   return {
     remoteControlEnabled: false,
     remoteTerminalEnabled: false,
@@ -466,12 +445,12 @@ export function handleGetState(deps: DeviceLinkIpcDeps): DeviceLinkState {
     ...(state.remotePowerControlEnabled === true ? { remotePowerControlEnabled: true } : {}),
     linkStatus: 'stopped',
     connectionIssue: null,
-    // 无 device-link 能力(未登录 / 本地会话)不是“被本机另一实例占用”,按 false 上报。
     standby: false,
     controlledBy: [],
     revokedControllers: [],
     disabledControlDeviceIds: [],
     unresponsiveDeviceIds: [],
+    untrustedTransportDeviceIds: [],
   };
 }
 
@@ -603,16 +582,13 @@ export async function handleRemotePowerDevice(
   };
 }
 
-/** 本机被移除后「重新加入」(deviceRejoin.ts):失败按界面要告诉用户的情况归类。 */
 export async function handleRejoin(deps: DeviceLinkIpcDeps): Promise<{ agentNet: AgentNetRejoinOutcome }> {
   if (!deps.rejoin) throwIpcError('INTERNAL', 'rejoin unavailable');
   try {
     return await deps.rejoin();
   } catch (error) {
     const message = error instanceof Error ? error.message : '';
-    // 服务端还没有这个接口:界面改为提示在本设备退出后重新登录。
     if (message === 'DEVICE_REJOIN_UNSUPPORTED') throwIpcError('NOT_FOUND', message);
-    // 「仅使用 Agent-Net」而 Agent-Net 没能回来;Device Link 的登记已经恢复。
     if (message === 'AGENT_NET_REJOIN_FAILED') throwIpcError('PRECONDITION_FAILED', message);
     log.warn('rejoin failed', error);
     throwIpcError('INTERNAL', 'rejoin failed');
@@ -647,65 +623,31 @@ export async function handleSetDeviceControlEnabled(
 
 type DeviceListResult = {
   devices: DeviceLinkDeviceView[];
-  /** This snapshot covers the account, not just a selected relay or transport. */
   accountDirectory?: true;
-  /** True only when this is the bounded last-known directory, not a fresh REST answer. */
   stale?: true;
-  /**
-   * Only one hybrid leg (V1 REST / V2 encrypted) answered this read. The rows it
-   * carries are fresh, but its absence proves nothing: a device that lives only on
-   * the other leg would look gone. Absence is not an authoritative removal.
-   */
   partial?: true;
-  /**
-   * Local display budget measured from the request start; never a wire
-   * authorization. A missing field is an old endpoint (legacy lifecycle);
-   * an explicit 0 means the source budget has already ended.
-   */
   displayBudget?: { remainingMs: number };
-  /**
-   * Server-side rate-limit deadline (wall-clock ms) for the next directory read.
-   * Present only while the server is throttling this account's directory.
-   */
   retryAtMs?: number;
 };
 
-/**
- * 所有 renderer 的设备列表入口最终都汇到本 handler。代次刻意跨状态变化与 teardown
- * 单调递增：后发请求代表更新的目录意图，先发请求即使更晚返回也只能跟随最新 promise，
- * 不能进入 reconcile 写回旧名称/空值，也不能把旧列表重新交给 UI。
- */
 let deviceListRequestSequence = 0;
 let latestDeviceListRequest: {
   owner: string;
   sequence: number;
   promise: Promise<DeviceListResult>;
   startedAt: number;
-  /** false once settled or once a directory mutation succeeded after it was sent. */
   joinable: boolean;
 } | null = null;
 
-/** A rename / delete changes the directory: later reads must not join a request sent before it. */
 function invalidateDeviceListCoalescing(): void {
   invalidateProviderDirectoryContinuity();
   if (latestDeviceListRequest) latestDeviceListRequest.joinable = false;
 }
-/**
- * 启动与重连时 3–4 个 renderer 入口(侧栏、切换栏、设置页、main 自身)在同一拍里各发一次
- * /devices。在途请求在这个窗口内的后来者直接共用它:目录快照本来就是同一时刻的,
- * 多发只是多占一次往返和服务端查询。窗口外(或已结束)的请求仍代表新的目录意图,照常新发。
- */
 const DEVICE_LIST_COALESCE_WINDOW_MS = 300;
 
-/**
- * 目录 REST 读取的上限。一次目录读挂死不能无限期占住连接:重试会叠加,而
- * `serverApiFetch` 默认没有期限(0 = 不超时),挂死的读会让后续每次重读都再开一条。
- * 超时按暂时性失败处理(见 handleListDevices),读者仍能沿用有界旧快照。
- */
 const DIRECTORY_READ_TIMEOUT_MS = 8_000;
 
 
-/** 当前中转身份(官方端点或自建中转地址):限流期限按它分桶。 */
 function directoryRelayScope(): string {
   try {
     return resolveDeviceLinkApiBase();
@@ -714,13 +656,11 @@ function directoryRelayScope(): string {
   }
 }
 
-/** fetch 被中止时抛出的错误:目录读取超时走这条(而不是当成权威拒绝)。 */
 function isAbortError(error: unknown): boolean {
   const name = (error as { name?: unknown } | null | undefined)?.name;
   return name === 'AbortError' || name === 'TimeoutError';
 }
 
-/** 仅测试:重置合并窗口状态,避免跨用例共用在途 promise。 */
 export function __resetDeviceListCoalescingForTests(): void {
   latestDeviceListRequest = null;
   __resetDirectoryThrottleForTests();
@@ -753,8 +693,6 @@ function mapDeviceViewToWolAccountDevice(
     deviceId: projectedDevice.deviceId,
     online: projectedDevice.online,
     platform: projectedDevice.platform,
-    // Stale lists, and partial lists (one leg read plus rows remembered from the last complete list), may carry an
-    // older version; only rows of a complete fresh list may re-probe an old WOL peer.
     ...(rememberedRow ? {} : { appVersion: projectedDevice.appVersion ?? null }),
     remoteControlEnabled: projectedDevice.remoteControlEnabled,
     remoteControlExplicitlyDisabled: explicitlyDisabledOnline,
@@ -767,10 +705,6 @@ export function handleListDevices(
   deps: DeviceLinkIpcDeps,
 ): Promise<DeviceListResult> {
   const owner = activeOwnerScopeKey();
-  // 限流桶的身份是**账号成员**(scope key 去掉代次),不是完整 scope key:同账号的
-  // projection 修复只 bump 代次,服务端的限流窗口没变,桶键跟着变会让未过期的期限
-  // 变得不可达(Codex review #9360「Keep cooldown keys stable across same-owner
-  // generations」)。`owner` 仍按完整 scope key 圈住在途结果(换账号 / 换代次都作废)。
   const throttleOwner = currentDirectoryThrottleOwner();
   const relay = directoryRelayScope();
   const inFlight = latestDeviceListRequest;
@@ -782,18 +716,8 @@ export function handleListDevices(
   const requestEpoch = deps.captureControllerDisplayNameRequestEpoch();
   const presenceRequestEpoch = deps.captureControllerPresenceRequestEpoch();
   const directoryEpoch = providerDirectoryGeneration();
-  /** 这一轮物理读**发起**时的账本序号:成功只清掉序号不晚于它的限流期限(见 directoryThrottle)。 */
   let issuedSeq = 0;
     const request = readProviderDirectoryContinuity(() => {
-      // 限流窗口内的「不再发物理读」不在这里拦:这条预检在路由之前抛,会把整条目录读
-      // (含 V2 / agent-net 那一腿)一起挡掉,而冷却只约束旧版 REST 那一腿 ——
-      // readCurrentDeviceDirectory 的 allSettled 兜底根本没机会跑(Codex review #9360)。
-      // REST 腿的窗口内短路由 deviceLinkApi.ts 的 throttledDirectoryRead 负责,它在
-      // 发任何物理请求之前就以带期限的 429 拒绝,并且只拒 REST 那一腿。
-      // 整条目录读有**总期限**:timeoutMs 只管单次 fetch,401 之后的共享登录刷新不在它
-      // 里面(官方端点的刷新端点是轮换的,timeoutMs: 0 = 不超时),于是一次目录读可以
-      // 无限期挂着 —— 渲染侧的退避每轮都再开一条这样的等待,越挂越多。用调用方的期限
-      // 信号把「fetch + 刷新等待 + 重试」一起框住:超时的按 status 0 的暂时性失败走。
       const controller = new AbortController();
       const deadline = setTimeout(() => {
         controller.abort(Object.assign(new Error('设备目录读取超时'), { name: 'TimeoutError' }));
@@ -814,44 +738,16 @@ export function handleListDevices(
         wolDirectoryScope: result.encryptedOnly === true ? undefined : relayDirectoryScope,
       }))
         .catch((error: unknown) => {
-        // 429 的 Retry-After:服务端明确说了多久之后再问。把期限带给调用方(渲染进程的目录
-        // 退避要让过它),否则限流窗口里每个挂载的窗口都会继续追问,延长限流并放大共享
-        // 目录压力。期限按桶身份(账号成员) + 中转记:换账号不该继承上一个账号的限流期限,
-        // 换中转(两个中转是各自独立的限流桶)也不该继承。
         const retryAt = (error as { retryAt?: unknown } | null | undefined)?.retryAt;
         const servedBaseUrl = (error as { servedBaseUrl?: unknown } | null | undefined)?.servedBaseUrl;
         if (typeof retryAt === 'number' && Number.isFinite(retryAt)) {
-          // 期限要记在**真正服务了这次响应**的线路的桶里 —— fetch 层把它带出来
-          // (servedBaseUrl), 不在这里读全局:
-          //  - 401 之后的共享刷新可能把请求换到另一个区域 / 中转,那条重试是往新端点
-          //    发的,期限必须记在新端点那个桶,否则下一次读直接撞进同一个限流窗口;
-          //  - 线路被换掉时(用户切了中转),在途请求仍然是**旧线路**发出去的(自建中转
-          //    的 baseUrl 在发起时就定住了):它的限流期限属于旧线路,记到新线路头上
-          //    会把新线路也限住 —— 两个中转是各自独立的限流桶(Codex review #9360)。
-          // 拿不到服务方(非本层的错误)时退回发起这条请求的线路。
-          // 换账号(成员身份变了)就整个丢弃:那次的响应已经不算数了(下面 then 也会拒)。
-          // 同账号只 bump 代次不算换 —— 服务端的窗口没变,期限照记,否则 recovery 之后
-          // 这条 429 就丢了(Codex review #9360「Keep cooldown keys stable across
-          // same-owner generations」)。
           if (currentDirectoryThrottleOwner() === throttleOwner) {
             const scope =
               typeof servedBaseUrl === 'string' && servedBaseUrl !== '' ? servedBaseUrl : relay;
             recordDirectoryRetryDeadline(throttleOwner, scope, retryAt);
           }
         }
-        // 读取超时是**暂时性**失败:让 continuity reader 沿用有界旧快照,而不是把快照一起
-        // 丢掉(丢掉的话渲染进程连旧设备都看不到)。statusCode 0 = 连不上,不是权威拒绝。
-        // 但响应头已经到了、服务端已经表态(401/403/404/429...)时,正文卡住**不代表**
-        // 服务端没拒绝:fetch 层把已知的非 OK 状态贴在中止原因上,这里要把它带出去 ——
-        // 否则拒绝被归一成「连不上」,目录失效广播不触发、终态也不停重读,渲染侧的退避
-        // 会带着旧快照每 5–60 秒重试那个端点(Codex review #9360「Preserve terminal
-        // status across response-body timeouts」)。200 + 卡住的正文仍然是暂时性失败。
         if (isAbortError(error)) {
-          // 响应头已表态(400/404/409)、正文卡到总期限:抛出的是调用方自造的 TimeoutError,
-          // 只贴 statusCode 过不了 rethrowServerError 的 instanceof ServerApiError ——
-          // 终态会被报成 [INTERNAL],渲染侧把终态当暂时性失败按 5–60 秒一直追问
-          // (Codex review #9360)。包成真正的 ServerApiError,让既有映射生效
-          // (404→NOT_FOUND / 400→INVALID_PARAMS / 409→ALREADY_EXISTS / 503→UNAVAILABLE)。
           const knownStatus = (error as { httpStatus?: unknown } | null | undefined)?.httpStatus;
           if (typeof knownStatus === 'number' && knownStatus >= 400) {
             const cause = error as { message?: unknown; retryAt?: unknown; servedBaseUrl?: unknown };
@@ -870,16 +766,10 @@ export function handleListDevices(
     }).then(
     async ({ value: result, stale, remainingMs }) => {
       if (activeOwnerScopeKey() !== owner) throw new Error('[DEVICE_LINK_NOT_CONNECTED] device directory account changed');
-      // A rename/delete supersedes a request that started before it, even when
-      // no newer list caller has joined yet. Never install that old snapshot.
       if (directoryEpoch !== providerDirectoryGeneration()) return handleListDevices(deps);
       let latest = latestDeviceListRequest;
       if (latest && latest.sequence > sequence) return latest.promise;
-      // 只有一条腿读到时,这份目录**证明不了缺席**:另一条腿上的设备(配对后关掉 V2 只走
-      // V1 的,或反过来)会被当成已经不在了。它也不是「服务端没在限流」的证据。
-      // (Codex review #9360「Keep one-leg hybrid results non-authoritative」)
       const partial = result.partial === true;
-      /** 权威 = 完整且新鲜:只有这样的目录能证明缺席、能清掉限流期限。 */
       const authoritative = !stale && !partial;
       const isLatestDirectorySnapshot = deps.isLatestControllerDisplayNameDirectoryRefresh(
         directoryRequestSequence,
@@ -893,38 +783,21 @@ export function handleListDevices(
         latest = latestDeviceListRequest;
         if (latest && latest.sequence > sequence) return latest.promise;
       }
-      // 拿到权威目录 = 服务端没有在限流:这一轮那个桶的限流期限作废。按**当前**中转算:
-      // 这次响应可能是 401 刷新之后由另一个中转服务的(见上面的 catch 分支)。
       const currentRelay = directoryRelayScope();
       if (authoritative) {
-        // 只清掉**这次读发起之前**就已记下的期限:在途期间(issuedSeq 之后)另一次 429
-        // 记下的期限比这次成功更新,抹掉它会让下一次读直接撞进限流窗口,把窗口越推越远
-        // (Codex review #9360「Preserve cooldowns newer than the completing request」)。
         clearDirectoryRetryDeadline(throttleOwner, currentRelay, issuedSeq);
       }
-      // 服务端限流给出的重试期限:调用方的退避要让过它(见 handleListDevices)。按当前
-      // 中转取 —— 下一次读用的就是这个身份。
       const retryDeadlineMs = directoryRetryDeadline(throttleOwner, currentRelay);
       const reconciled = reconcileDeviceNames(
         result,
         deps,
         requestEpoch,
-        // A stale snapshot may be shown within its bounded budget, but its names
-        // must not become new persistent truth for later cold starts. A partial
-        // directory is not persistent truth either: part of it is the last
-        // complete read's rows.
         authoritative && isLatestDirectorySnapshot,
         !isLatestDirectorySnapshot,
       );
       const wolRowAuthoritative = authoritative && isLatestDirectorySnapshot && Array.isArray(result.devices);
-      // Only a complete, fresh, latest official account directory (not self-hosted relay or
-      // encrypted-only transport subset) proves account-wide absence for WOL wake/profile checks.
       const wolAccountAuthoritative = wolRowAuthoritative && result.accountDirectory === true;
-      // Preserve the originating directory scope even on partial / stale / encryptedOnly snapshots
-      // so wakes admitted from those rows still cancel if that directory subsequently removes the target.
       const wolSourceDirectoryScope = result.wolSourceDirectoryScope;
-      // Complete, fresh, latest member directory scope (official or a specific self-hosted relay;
-      // undefined for encryptedOnly / partial / stale / superseded) governs scoped profile pruning.
       const wolDirectoryScope = wolRowAuthoritative ? result.wolDirectoryScope : undefined;
       const wolPruneAuthoritative = Boolean(wolDirectoryScope);
       const wolDevices: WolAccountDevice[] = [];
@@ -937,9 +810,6 @@ export function handleListDevices(
           const controlAvailable = deps.isPeerControlAvailable?.(deviceId) !== false;
           const presenceFresh = deps.isPresenceFreshAfterRequest?.(deviceId, presenceRequestEpoch) === true;
           const evidence = appliedEvidence.get(deviceId);
-          // Separate authoritative explicit online disable from UI reachability (`controlAvailable`),
-          // so transient transport/control-path unavailability or superseded snapshots never purge
-          // cached WOL profiles.
           const explicitlyDisabledOnline = resolveWolExplicitlyDisabledOnline({
             authoritative: wolRowAuthoritative,
             presenceFresh,
@@ -990,11 +860,6 @@ export function handleListDevices(
               };
             }
           } else if (stale) {
-            // A bounded cached REST row is not new presence/control evidence.
-            // Keep only the target whose current authenticated data path is verified.
-            // Fresh REST rows still use raw evidence above and retained direct below.
-            // This device itself (`isSelf`) never opens an outbound control link to
-            // itself, so derive its live stale status from local link/control state.
             if (device.isSelf) {
               const local = deps.getState();
               const online =
@@ -1039,12 +904,8 @@ export function handleListDevices(
         }),
         ...(stale ? { stale: true as const } : {}),
         ...(result.accountDirectory && authoritative ? { accountDirectory: true as const } : {}),
-        // 一条腿读到的目录:行是新鲜的,但缺席不算数 —— 渲染侧据此不剪枝、继续追问。
         ...(partial ? { partial: true as const } : {}),
-        // Never drop an exhausted budget: absent means an old endpoint with no
-        // stamp, while zero means this read is already outside its source window.
         displayBudget: { remainingMs: Math.max(0, remainingMs) },
-        // 服务端限流给出的重试期限:调用方的退避要让过它(见 handleListDevices)。
         ...(retryDeadlineMs > 0 ? { retryAtMs: retryDeadlineMs } : {}),
       };
       wolDevicesByListResult.set(projected, {
@@ -1114,14 +975,14 @@ function reconcileDeviceNames(
     const hasDisplayName = !!trimmedName && !isPlaceholderDeviceName(trimmedName);
     if (hasDisplayName) {
       if (writeCache) {
-        void deps.rememberLastKnownDeviceName(device.deviceId, trimmedName); // best-effort,不阻塞列表返回
+        void deps.rememberLastKnownDeviceName(device.deviceId, trimmedName);
       }
       if (device.name !== trimmedName) {
         name = trimmedName;
       }
     } else if (!trimmedName) {
       if (writeCache) {
-        void deps.forgetLastKnownDeviceName(device.deviceId); // 显式清空与后台目录刷新保持同义
+        void deps.forgetLastKnownDeviceName(device.deviceId);
       }
       name = selfName ?? device.deviceId.slice(0, 8);
     } else if (cachedNames[device.deviceId]) {
@@ -1175,8 +1036,6 @@ export async function handleRenameDevice(
   } catch (err) {
     rethrowServerError(err);
   } finally {
-    // A failed dual write may already have changed one directory. Never reuse
-    // a list sent before this attempt when the caller reconciles the result.
     invalidateDeviceListCoalescing();
   }
 }
@@ -1202,13 +1061,9 @@ export async function handleDeleteDevice(
   } catch (err) {
     rethrowServerError(err);
   } finally {
-    // A failed dual write may already have changed one directory. Never reuse
-    // a list sent before this attempt when the caller reconciles the result.
     invalidateDeviceListCoalescing();
   }
 }
-
-// ─── 控制端 handler bodies ────────────────────────────────────────────────────
 
 export async function handleOpenLink(
   deps: DeviceLinkIpcDeps,
@@ -1226,20 +1081,21 @@ export async function handleOpenLink(
   }
 }
 
-export function handleCloseLink(deps: DeviceLinkIpcDeps, deviceId: unknown): { ok: true } {
+export function handleCloseLink(deps: DeviceLinkIpcDeps, deviceId: unknown, closeToken?: unknown): { ok: true; closeEpoch: number } {
   if (typeof deviceId !== 'string' || !deviceId.trim()) {
     throwIpcError('INVALID_PARAMS', 'deviceId is required');
   }
   const normalizedDeviceId = deviceId.trim();
-  // 显式断开 = 撤回对该设备的控制需求。订阅引用表是全部重放入口(ws-online /
-  // presence 翻转 / 熔断恢复)共用的需求信号:不清的话,close 后任一恢复事件都会
-  // 带着幽灵引用经按需建链把刚关的链路建回来;被控端在 link 关闭时本就丢弃订阅,
-  // 这里让控制端账本与之对齐。清引用 + 清熔断 + 关链路,与「禁用设备控制」路径
-  // (setDeviceControlEnabled(false))的既有三连一致(review P2)。
+  const normalizedCloseToken =
+    typeof closeToken === 'string' && closeToken.length > 0 && closeToken.length <= MAX_PROBE_TOKEN_LENGTH
+      ? closeToken
+      : undefined;
   resetSubscriptionRefcountForDevice(normalizedDeviceId);
   deps.clearDeviceResponsiveness?.(normalizedDeviceId);
-  deps.closeLink(normalizedDeviceId);
-  return { ok: true };
+  const closeEpoch = normalizedCloseToken
+    ? deps.closeLink(normalizedDeviceId, normalizedCloseToken)
+    : deps.closeLink(normalizedDeviceId);
+  return { ok: true, closeEpoch };
 }
 
 export function handleDisconnectAll(deps: DeviceLinkIpcDeps): { ok: true } {
@@ -1269,11 +1125,8 @@ export async function handleRestore(
   return { ok: true };
 }
 
-/**
- * 远程 invoke:把 InvokeResultPayload 展开成「resolve 值」或「throwIpcError」,
- * 让控制端 renderer 调用方拿到的语义跟调本地 IPC 完全一致
- * (成功直接拿 result;失败 catch 到带 code 的 Error)。
- */
+export { createOptionalReadProbeFence, type OptionalReadProbeFence } from './optionalReadProbeFence';
+
 export async function handleInvoke(
   deps: DeviceLinkIpcDeps,
   deviceId: unknown,
@@ -1289,8 +1142,6 @@ export async function handleInvoke(
   if (typeof channel !== 'string' || !channel.trim()) {
     throwIpcError('INVALID_PARAMS', 'channel is required');
   }
-  // App RPCs require the dedicated Main/frame binding, including for remote cards.
-  // Never forward Renderer-supplied View IDs through the general preload bridge.
   if (channel === MCP_APPS_INVOKE) throwIpcError('PERMISSION_DENIED', 'MCP_APP_FRAME_REQUIRED');
   if (isGithubPluginWriteInvoke(channel, args))
     throwIpcError('PERMISSION_DENIED', 'GitHub plugin attribution is Host-only');
@@ -1299,6 +1150,8 @@ export async function handleInvoke(
     || channel === INPUT_HANDOFF_LOCAL_PICTURE_CHANNEL || channel === INPUT_HANDOFF_LOCAL_RAISE_CHANNEL || channel === INPUT_HANDOFF_REMOTE_PICTURE_CHANNEL
     || channel === INPUT_HANDOFF_REMOTE_PICTURE_ANSWER_CHANNEL)
     throwIpcError('PERMISSION_DENIED', 'Authorization transport is Host-only');
+  const probeAdmission = deps.admitOptionalReadProbe?.(normalizedDeviceId, scheduling) ?? {};
+  try {
   let callArgs = Array.isArray(args) ? args : [];
   const deletionId = remoteSessionDeleteTarget(channel, callArgs);
   if (deletionId && !isScopedPeer(normalizedDeviceId)) {
@@ -1324,10 +1177,6 @@ export async function handleInvoke(
     }
   }
 
-  // Resolve controller-relative references first. If the source session is
-  // foreign or unavailable, the rewrite drops only the optional reference
-  // side channel and preserves the raw link text. Recompute the capability
-  // need afterwards so that plain-link fallback also works with older targets.
   if (deps.rewriteOutboundSessionReferences) {
     try {
       callArgs = await deps.rewriteOutboundSessionReferences(channel, callArgs, {
@@ -1395,8 +1244,6 @@ export async function handleInvoke(
     }
   }
 
-  // 出方向附件:发往远程前先把本机附件上传 OSS、替换成引用串(bytes 不内联进 relay)。
-  // 上传失败 → MEDIA_TRANSFER_FAILED,整条消息不发(产品决策:不静默丢附件)。
   if (deps.rewriteOutboundMedia) {
     try {
       const peer = parseSharedTaskPeer(normalizedDeviceId);
@@ -1429,20 +1276,12 @@ export async function handleInvoke(
          || err.code === 'DEVICE_LINK_MEDIA_ACCESS_DENIED')) {
          throw err;
        }
-       // Review 走同一条出方向改写管线, 但它的授权/校验拒绝不是媒体传输失败:
-       // PERMISSION_DENIED(凭证/密钥附件拒绝、授权不可用)、INVALID_PARAMS(整批
-       // 请求校验)与用户取消外部成果授权对话框, 保留原错误码/原语义, 消费端才
-       // 不会把"有意拒绝"当成可重试的传输故障。上传/压缩等真传输路径只抛普通
-       // Error, 不受影响。
        if (isIpcError(err) && (err.code === 'PERMISSION_DENIED' || err.code === 'INVALID_PARAMS')) {
          throw err;
        }
        if (err instanceof ReviewArtifactAuthorizationError) {
          throwIpcError('PERMISSION_DENIED', err.message);
        }
-       // 包装会丢掉中止的 name/code(#10906 review P2):作用域作废掐断在途传输时,
-       // readFile 的 signal 中止被包成这层之后消息里一个标记都不剩。原错误挂到 cause,
-       // 让「这是不是作用域拆坏的症状」能按结构化判据认出来,而不是猜文案。
        const transferFailure = createIpcError(
          'DEVICE_LINK_MEDIA_TRANSFER_FAILED',
          err instanceof Error ? err.message : String(err),
@@ -1455,24 +1294,32 @@ export async function handleInvoke(
 
   let result: InvokeResultPayload;
   try {
-    // Local admission hint only: never forward this field or change authorization.
     const background = scheduling && typeof scheduling === 'object'
       && 'background' in scheduling && scheduling.background === true;
-    result = background
-      ? await deps.invoke(normalizedDeviceId, channel, callArgs, { background: true })
+    const probePreSend =
+      probeAdmission.capturedCloseEpoch !== undefined && deps.getCloseEpoch
+        ? () => {
+            if (deps.getCloseEpoch!(normalizedDeviceId) !== probeAdmission.capturedCloseEpoch) {
+              throw new DeviceLinkError('LINK_NOT_OPEN', 'link closed while waiting for capability probe');
+            }
+          }
+        : undefined;
+    probePreSend?.();
+    const invokeOpts = {
+      ...(background ? { background: true } : {}),
+      ...(probePreSend ? { preSend: probePreSend } : {}),
+    };
+    result = Object.keys(invokeOpts).length > 0
+      ? await deps.invoke(normalizedDeviceId, channel, callArgs, invokeOpts)
       : await deps.invoke(normalizedDeviceId, channel, callArgs);
   } catch (err) {
     rethrowDeviceLinkError(err);
   }
 
   if (result.ok) return decodeModelSpeedPayload(channel, result.result);
-  // 被控端透传回来的错误:IPC_ERROR 的 message 已是 `[CODE] message` 形态,
-  // 直接抛原样 Error 让 renderer extractIpcError 解码;其余隧道码走映射
   if (result.error.code === 'IPC_ERROR') {
     if (channel === 'local-db:messages:around-client-id' && scheduling && typeof scheduling === 'object'
         && 'requireStructuredHistoryMiss' in scheduling && scheduling.requireStructuredHistoryMiss === true) {
-      // The renderer must distinguish an exact wire miss from a legacy error
-      // containing the same prefix before using it as resend evidence.
       throwIpcError('INTERNAL', result.error.message);
     }
     throw new Error(result.error.message);
@@ -1481,13 +1328,11 @@ export async function handleInvoke(
     throwIpcError('NOT_FOUND', result.error.message.replace(/^\[NOT_FOUND\]\s*/, ''));
   }
   throwIpcError(DEVICE_LINK_CODE_MAP[result.error.code] ?? 'INTERNAL', result.error.message);
+  } finally {
+    probeAdmission.release?.();
+  }
 }
 
-/**
- * 分享来的供应商(`share:<id>`)的 Renderer 只读请求：模型列表与发送前检查要读的那几项
- * (模型目录、Agent 能力、可用 Agent、Agent 就绪)，分享者电脑已按分享的供应商收窄。
- * Agent 本身由主进程的远程 Agent 客户端连接，不经这里。
- */
 const PROVIDER_SHARE_RENDERER_CHANNELS: ReadonlySet<string> = new Set([
   'maker:provider:list',
   'maker:get-capabilities',
@@ -1498,13 +1343,11 @@ const PROVIDER_SHARE_RENDERER_CHANNELS: ReadonlySet<string> = new Set([
 ]);
 
 function projectProviderShareResult(channel: string, value: unknown): unknown {
-  // 分享者电脑已去掉账号身份；受邀者这边再过一遍，旧版本分享者也不会把登录邮箱带进界面。
   if (channel === 'maker:provider:list') return scrubSharedProviderCatalog(value);
   if (channel === PLUGIN_ENGINES_INVOKE.LIST) {
     return parseOfferedPluginEngines(value).map(({ reportsUsage: _reportsUsage, ...rest }) => rest);
   }
   if (channel === 'maker:agent:status') {
-    // 只认 Agent 是否装好：就绪以分享的模型目录为准，不带对方的登录状态、本机路径与身份。
     const status = value && typeof value === 'object' ? value as { binaryReady?: unknown } : {};
     const continuity = readProviderMetadataContinuity(value);
     return { binaryReady: status.binaryReady === true,
@@ -1513,10 +1356,6 @@ function projectProviderShareResult(channel: string, value: unknown): unknown {
   return value;
 }
 
-/**
- * 分享来的供应商读不到时在本机日志记下错误(同一分享、同一请求、同一错误每分钟最多一条)。
- * 界面只能说「暂时读不到」，排查要靠这里和分享者电脑上的拒绝原因。
- */
 const providerShareReadFailureLoggedAt = new Map<string, number>();
 function logProviderShareReadFailure(agentDeviceId: string, channel: string, code: string, message: string): void {
   const key = `${agentDeviceId}\u0000${channel}\u0000${code}`;
@@ -1557,8 +1396,6 @@ export async function handleProviderShareInvoke(
   let result: InvokeResultPayload;
   try {
     result = await read().catch(async (error: unknown) => {
-      // Discard the interrupted reply. Only the two catalog reads may start a new
-      // request, after resolving the original membership under the same account.
       if (!(error instanceof Error) || error.message !== 'Metadata scope changed' || !shareId
         || (channel !== 'maker:provider:list' && channel !== 'maker:get-capabilities')) throw error;
       const current = () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner
@@ -1567,8 +1404,6 @@ export async function handleProviderShareInvoke(
       if (await resolveRemoteAgentTargetWhenReady(agentDeviceId) !== target || !current()) throw error;
       assertTarget?.();
       const replacement = await read();
-      // The host adapter sanitizes an explicit refusal and advances the access
-      // epoch before returning it. Preserve that verdict for the original owner.
       if (!replacement.ok && replacement.error.code === 'IPC_ERROR'
         && replacement.error.message === PROVIDER_SHARE_UNAVAILABLE_MESSAGE
         && !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner) return replacement;
@@ -1588,7 +1423,6 @@ export async function handleProviderShareInvoke(
   }
   if (result.ok) return projectProviderShareResult(channel, result.result);
   logProviderShareReadFailure(agentDeviceId, channel, result.error.code, result.error.message);
-  // 分享者电脑拒绝了(暂停、关了远程控制或这个供应商的「允许被远程调用」)：分享专属原因。
   if (isProviderShareRefusal(result.error.code, result.error.message)) refuseProviderShare(parseProviderShareAgentDeviceId(agentDeviceId) ?? undefined);
   if (result.error.code === 'IPC_ERROR') throw new Error(result.error.message);
   throwIpcError(DEVICE_LINK_CODE_MAP[result.error.code] ?? 'INTERNAL', result.error.message);
@@ -1599,23 +1433,16 @@ function refuseProviderShare(shareId?: string): never {
   throwIpcError('REMOTE_AGENT_SHARE_UNAVAILABLE', 'The shared provider is not available right now');
 }
 
-/** subscribe/unsubscribe 共用:校验 + 解包 invoke-result(失败按隧道错误码抛给 renderer)。 */
 function normalizeTopics(topics: unknown): string[] {
   return Array.isArray(topics) ? topics.filter((t): t is string => typeof t === 'string') : [];
 }
 
 function unwrapSubscribeResult(result: InvokeResultPayload): { ok: true } {
   if (result.ok) return { ok: true };
-  // 老被控端不识别 device-link:subscribe → CHANNEL_NOT_ALLOWED;控制端据此回退 poll(Phase 6)。
   if (result.error.code === 'IPC_ERROR') throw new Error(result.error.message);
   throwIpcError(DEVICE_LINK_CODE_MAP[result.error.code] ?? 'INTERNAL', result.error.message);
 }
 
-/**
- * 控制端:订阅被控端某 topic 的变更推送。topics 必填(空列表无意义)。
- * windowId = 发起窗口 WebContents.id;subscribe **总是转发**(幂等),只额外记一笔引用计数,
- * 供 unsubscribe / 窗口销毁时判断「是否还有其它窗口在用」(见 subscriptionRefcount)。
- */
 export async function handleSubscribe(
   deps: DeviceLinkIpcDeps,
   deviceId: unknown,
@@ -1631,28 +1458,18 @@ export async function handleSubscribe(
   if (topicList.length === 0) {
     throwIpcError('INVALID_PARAMS', 'topics is required');
   }
-  // 先同步记引用(在 await deps.subscribe **之前**):这样 await 期间并发的 unsubscribe
-  // (同 windowId 快速切会话 / 关订阅)能看到本窗口的 ref 并正确降计数。否则会有 TOCTOU——
-  // unsubscribe 先跑见不到 ref → no-op,subscribe 回来后才记下一个**永不被释放的 phantom ref**
-  // (后续其它窗口对同 (deviceId, topic) 的 unsubscribe 因计数非零而不向 relay 转发 → 被控端
-  // 持续推送 → 推送泄漏,直到窗口销毁)。
   const registration = Symbol();
   recordSubscribe(windowId, normalizedDeviceId, topicList, registration);
   let result: InvokeResultPayload;
   try {
     result = await deps.subscribe(normalizedDeviceId, topicList);
   } catch (err) {
-    // 失败只撤掉本次登记；并发退订或更新的 subscribe 已替换它时不动当前 ref。
-    // 失败时本就没订上,忽略降零返回(不向 relay 转发 unsubscribe)。
     recordUnsubscribe(windowId, normalizedDeviceId, topicList, registration);
     rethrowDeviceLinkError(err);
   }
-  // 错误结果(非异常,如 ACCESS_REVOKED / REMOTE_DISABLED / CHANNEL_NOT_ALLOWED)同样视作未订上 → 撤 ref。
   if (!result.ok) {
     recordUnsubscribe(windowId, normalizedDeviceId, topicList, registration);
   } else {
-    // 并发退订竞态兜底:若 subscribe 在途期间所有持有窗口都已退订(引用已降 0),
-    // 被控端可能后收到 subscribe 而残留订阅;补发一次 best-effort unsubscribe 收尾。
     const liveTopics = new Set(
       snapshotSubscriptions(normalizedDeviceId).find((ref) => ref.deviceId === normalizedDeviceId)?.topics ?? [],
     );
@@ -1664,10 +1481,6 @@ export async function handleSubscribe(
   return unwrapSubscribeResult(result);
 }
 
-/**
- * 控制端:取消订阅被控端某 topic。只有当该 topic 的引用降到 0(本窗口是最后一个持有者)
- * 才真正向 relay 发 unsubscribe;否则别的窗口还在用,直接返回 ok 不发帧。
- */
 export async function handleUnsubscribe(
   deps: DeviceLinkIpcDeps,
   deviceId: unknown,
@@ -1682,46 +1495,22 @@ export async function handleUnsubscribe(
     throwIpcError('INVALID_PARAMS', 'topics is required');
   }
   const toUnsub = recordUnsubscribe(windowId, deviceId, topicList);
-  if (toUnsub.length === 0) return { ok: true }; // 仍有其它窗口持有,不向 relay 发 unsubscribe
+  if (toUnsub.length === 0) return { ok: true };
   let result: InvokeResultPayload;
   try {
     result = await deps.unsubscribe(deviceId, toUnsub);
   } catch (err) {
-    // 不把已离开的窗口重新塞回活跃订阅表:recordUnsubscribe 对未登记 topic 本就幂等返回降零,
-    // 重试仍会转发到对端;若重新 recordSubscribe,不仅在调用方不重试时变成永久 phantom ref,
-    // 还会让断线重连后的 subscriptionReplayScheduler 反复把用户已离开的 session 订阅回去。
     rethrowDeviceLinkError(err);
   }
-  // 错误结果(非异常):ACCESS_REVOKED / REMOTE_DISABLED / CHANNEL_NOT_ALLOWED / IPC_ERROR 都是终态 ——
-  // 被控端要么已清掉本控制端订阅表(撤销 / 关被控),要么根本不支持该 channel,远端无存活订阅可重试。
-  // 直接按码抛,不保留残留引用。
   return unwrapSubscribeResult(result);
 }
 
-// ─── 远程会话镜像的本地冷缓存(纯本机,不进隧道)────────────────────────────────
-
-/**
- * renderer 一次能塞进来的最大条数(store 内部还会按时间截到 MAX_CACHED_MESSAGES)。
- * IPC payload 不可信,先在这里挡住异常大的数组,别让 main 白做序列化。
- *
- * 截断取**数组开头**:`local-db:messages:list` 的页是 newest-first(最新在前,
- * 见首拉的 mergeMessages(..., 'newest-first')),取前 N 才是留最新的那批。
- * 正常一页 ≤ MAX_LIMIT(100),这条上限只是防御。
- */
 const MIRROR_CACHE_MAX_INBOUND_MESSAGES = 500;
 const MIRROR_CACHE_MAX_INBOUND_DEVICES = 64;
-/** 每设备入站扫描的会话条数硬上限(随后按活跃度去重收敛到 MAX_CACHED_SESSIONS_PER_DEVICE)。 */
 const MIRROR_CACHE_MAX_INBOUND_SESSIONS_PER_DEVICE = 500;
-/** 单条(一条消息 / 一台设备)序列化后的字节上限。 */
-/**
- * 单条允许的**字符**总量(键名 + 字符串值)。取 512K 字符:与单条字节上限同量级,而字符数
- * 在遍历时就能累加,不必先序列化(见 withinStructuralBudget)。
- */
 const MIRROR_CACHE_MAX_ITEM_CHARS = 512 * 1024;
 const MIRROR_CACHE_MAX_ITEM_BYTES = 512 * 1024;
-/** 整批 payload 序列化后的字节上限。 */
 const MIRROR_CACHE_MAX_TOTAL_BYTES = 4 * 1024 * 1024;
-/** 结构深度与节点数上限:在**序列化之前**挡住病态嵌套 / 超宽对象。 */
 const MIRROR_CACHE_MAX_DEPTH = 16;
 const MIRROR_CACHE_MAX_NODES_PER_ITEM = 20_000;
 
@@ -1737,11 +1526,6 @@ const DEFAULT_ITEM_STRUCTURAL_BUDGET: StructuralBudget = {
   maxChars: MIRROR_CACHE_MAX_ITEM_CHARS,
 };
 
-/**
- * 单条投影会话的独立预算:在单条级别隔离病态/超大项,不连坐整台设备。
- * 合法投影会话至多 ~51 个节点、数 KB;100 条 × 128 节点 + 4000 别名节点 < 20_000,
- * 且累计字节严格卡在 MIRROR_CACHE_MAX_ITEM_BYTES 内,保证合法大设备不会在整台预检中被误丢。
- */
 const MIRROR_CACHE_MAX_SESSION_BYTES = 32 * 1024;
 const MIRROR_CACHE_SESSION_STRUCTURAL_BUDGET: StructuralBudget = {
   maxDepth: 6,
@@ -1749,7 +1533,6 @@ const MIRROR_CACHE_SESSION_STRUCTURAL_BUDGET: StructuralBudget = {
   maxChars: MIRROR_CACHE_MAX_SESSION_BYTES,
 };
 
-/** 单台设备项目别名表的独立预算:防止异常大别名表挤占或连坐整台设备的会话。 */
 const MIRROR_CACHE_MAX_PROJECT_ALIASES_BYTES = 64 * 1024;
 const MIRROR_CACHE_PROJECT_ALIASES_STRUCTURAL_BUDGET: StructuralBudget = {
   maxDepth: 4,
@@ -1757,14 +1540,7 @@ const MIRROR_CACHE_PROJECT_ALIASES_STRUCTURAL_BUDGET: StructuralBudget = {
   maxChars: MIRROR_CACHE_MAX_PROJECT_ALIASES_BYTES,
 };
 
-/**
- * 单次 putSessionList IPC 允许同步解析、结构遍历与序列化的总扫描工作预算。
- * 设为输出上限的 2 倍(8MB):既能让 8 台 500 条真实会话(~4.4MB)的直调输入完整扫描,
- * 又在受损 Renderer 通过 V8 structuredClone 共享引用发送 64×500 膨胀载荷(含前置清洗或结构拒绝)时
- * 将同步 CPU 与序列化总量封顶在 ~8MB 内。
- */
 const MIRROR_CACHE_MAX_SESSION_LIST_SCAN_BYTES = 2 * MIRROR_CACHE_MAX_TOTAL_BYTES;
-/** 单个结构节点与无效/被拒条目的最小扫描工作折算，避免零预算遍历 64×500 病态载荷。 */
 const MIRROR_CACHE_SCAN_NODE_WORK_BYTES = 64;
 const MIRROR_CACHE_MIN_SESSION_SCAN_WORK_BYTES = 64;
 const MIRROR_CACHE_MIN_REJECTED_WORK_BYTES = 256;
@@ -1782,10 +1558,6 @@ interface StructuralBudgetResult {
   readonly chars: number;
 }
 
-/**
- * 预扣累计扫描预算(用于 `JSON.parse` / `sanitizeSourceName` / `cachedProjectAliases` 等前置工作):
- * 剩余预算不足以覆盖本次预估开销时立刻标记达顶并返回 `false`，由调用方跳过后续同步工作。
- */
 function reserveScanBudget(scanState: SessionListScanState, units: number): boolean {
   if (units <= 0) return scanState.remainingScanBytes > 0;
   if (units > scanState.remainingScanBytes) {
@@ -1797,10 +1569,6 @@ function reserveScanBudget(scanState: SessionListScanState, units: number): bool
   return true;
 }
 
-/**
- * 记账已发生的扫描/拒绝/序列化工作量:即使条目最终被结构或体积校验拒绝也照样扣减,
- * 防止受损 Renderer 通过共享引用零成本遍历或绕过前置工作核算。
- */
 function chargeScanBudget(scanState: SessionListScanState, units: number): void {
   if (units <= 0) return;
   scanState.remainingScanBytes = Math.max(0, scanState.remainingScanBytes - units);
@@ -1816,24 +1584,14 @@ function structuralWorkBytes(
     result.nodes * MIRROR_CACHE_SCAN_NODE_WORK_BYTES,
     minBytes,
   );
-  // 单条工作量封顶在单条预算内:单条携带数 MB 标量的病态项只被隔离丢弃,不会一口气打光 8MB 预算连坐同设备合法条目。
   return Math.min(budget.maxChars, estimated);
 }
 
-/**
- * 结构体量预检:不序列化,只走一遍计数。深度、节点数或标量字符数超限即判不合格,并返回已遍历计数供调用方计入预算。
- *
- * 顺序很重要 —— 先做这一步再 `JSON.stringify`:对病态嵌套 / 超宽对象直接序列化,本身就是
- * 那个「一次调用拖住 main 进程」的攻击面(review: codex P1)。
- */
 function measureStructuralBudget(
   value: unknown,
   budget: StructuralBudget = DEFAULT_ITEM_STRUCTURAL_BUDGET,
 ): StructuralBudgetResult {
   let nodes = 0;
-  // 标量字符预算:一条里塞一个超大字符串(或超长键名)时,结构预检只把它算作**一个节点**,
-  // 于是随后的 JSON.stringify 要先把整份分配 + 走完才撞上 512KB 上限 —— 那时内存已经吃进去了
-  // (review: codex P1)。所以在遍历时就累计字符数,超预算立刻短路,绝不进序列化。
   let chars = 0;
   const withinChars = (text: string): boolean => {
     chars += text.length;
@@ -1848,13 +1606,8 @@ function measureStructuralBudget(
       return true;
     }
     if (node && typeof node === 'object') {
-      // 刻意用 `for...in` + hasOwnProperty 而不是 `Object.values(node)`:后者会**先分配**
-      // 一份包含全部可枚举值的数组,于是「一个几十万键的宽对象」在预算生效之前就已经让
-      // main 吃了一次大分配 —— 而这个函数存在的意义正是在此之前挡住它(review: copilot)。
-      // 逐键遍历可以在超限的第一个键上就短路返回。
       for (const key in node) {
         if (!Object.prototype.hasOwnProperty.call(node, key)) continue;
-        // 键名同样计入(超长键名也是要序列化的字节)。
         if (!withinChars(key)) return false;
         if (!walk((node as Record<string, unknown>)[key], depth + 1)) return false;
       }
@@ -1873,13 +1626,6 @@ function withinStructuralBudget(
   return measureStructuralBudget(value, budget).ok;
 }
 
-/**
- * 逐条做有界筛选:超限的**单条丢弃**、累计字节到顶就停止收后续条目。
- *
- * 只限数组长度是不够的:一条消息里可以塞进任意大的字符串或深嵌套对象,而 main 侧随后要
- * 遍历 + 反复 `JSON.stringify` 才会撞上 512KB 的输出上限 —— 那时内存已经吃进去了。
- * 这里在归一化之前就把总量卡住,单条超限只丢那一条(缓存是纯优化,少一条无所谓)。
- */
 function boundedItems<T>(items: readonly T[], maxItems: number, label: string): T[] {
   const out: T[] = [];
   let totalBytes = 0;
@@ -1909,18 +1655,9 @@ function boundedItems<T>(items: readonly T[], maxItems: number, label: string): 
   return out;
 }
 
-/**
- * 「启动时那次 purge drain 还没跑完」的闸门。
- *
- * 上一次登出 / 撤销留下的待清文件在 drain 完成前仍在盘上,而缓存读 IPC 在 `registerDeviceLinkIpc`
- * 之后立刻可用 —— renderer 的 hydrate 可能正好读到那份本该消失的明文,并且被控端离线时它会
- * 一直留在 renderer 内存里(drain 完成也不会把屏上的行收回去)(review: codex P1)。
- * 所以**读**路径等这次 drain 落定;写与清理不受影响(它们只会让盘上更干净)。
- */
 let mirrorCacheReadGate: Promise<unknown> = Promise.resolve();
 
 export function setMirrorCacheReadGate(gate: Promise<unknown>): void {
-  // 闸门只用来"等一下",本身失败不该让读路径抛错(drain 失败会自己记日志与重试)。
   mirrorCacheReadGate = gate.catch(() => undefined);
 }
 
@@ -1928,19 +1665,10 @@ async function awaitMirrorCacheReadGate(): Promise<void> {
   await mirrorCacheReadGate;
 }
 
-/**
- * 读之前的最后一道:上一次 drain 之后仍有待清条目时**一律不命中**。
- *
- * drain 是 best-effort 的 —— 它可能返回 `pending > 0`(某个 session-list / 消息文件因文件锁
- * 或权限删不掉)。此时那份内容还在盘上,照读就把「本该消失的被撤销设备 / 上一个账号的正文」
- * 交回 renderer,而 renderer 一旦画上去就收不回了(review: codex P1)。
- * 代价只是失去首屏加速,且仅限于这种失败状态;下一次 drain 成功即恢复。
- */
 async function mirrorCacheReadsBlocked(): Promise<boolean> {
   return hasPendingPurgeRecords();
 }
 
-/** 每个 main 进程随机生成:renderer 只需要等值令牌,不应获知 owner 的绝对存储路径。 */
 const MIRROR_CACHE_OWNER_TOKEN_SECRET = randomBytes(32);
 
 function ownerTokenForScope(scopeKey: string): string {
@@ -1951,20 +1679,10 @@ function ownerTokenForScope(scopeKey: string): string {
     .digest('base64url');
 }
 
-/**
- * 缓存 owner 的 opaque 身份标记。读路径要在**返回之前**再取一次比对:闸门等待 / 文件读
- * 期间账号边界可能已经走完,那时返回的既可能是上一个账号的明文,也可能是新账号的快照
- * 被交给旧账号发起的那次请求(review: codex P1)。变了就当未命中。
- */
 function cacheOwnerToken(): string {
   return ownerTokenForScope(activeOwnerScopeKey());
 }
 
-/**
- * 所有异步读 / purge 检查完成后的**最后同步安全门**。调用后到返回 renderer 之间不允许再 await:
- * scope token 挡 A→B→A(generation 每次 commit 都变化),readOwnerRoot 再绑定 store 实际读取的
- * 命名空间,避免把中间账号的数据错配到首尾账号(review: Greptile P1 Security)。
- */
 function finalMirrorCacheReadOwnerToken(
   ownerTokenAtStart: string,
   readOwnerRoot: string,
@@ -1975,15 +1693,8 @@ function finalMirrorCacheReadOwnerToken(
   return currentToken;
 }
 
-/**
- * 缓存 id 的长度上界。renderer 被 XSS 时可以塞进任意长的 deviceId / sessionId,而 store 随后
- * 会对**完整字符串**做 trim + 正则改写 + sha256(messageFileName / clearDevice),这些都是同步
- * 的 —— 一次调用就能拖住 main(数组与单条字节预算管不到标量字段)(review: codex P1)。
- * 普通 id 保持 256 上限;共享连接标识包含 JSON 转义后的物理设备 id,由其 parser 单独限长。
- */
 const MIRROR_CACHE_MAX_ID_LENGTH = 256;
 
-/** opaque owner token 是 32-byte digest 的 base64url(43 字符);宽松上限防异常 renderer。 */
 const MIRROR_CACHE_MAX_OWNER_TOKEN_LENGTH = 128;
 
 function isCacheIdWithinLimit(id: string, name: 'deviceId' | 'sessionId'): boolean {
@@ -2020,25 +1731,15 @@ export async function handleMirrorCacheGetMessages(
   }
   const read = await cache.readMessagesWithInvalidation(device, session);
   const messages = read.messages;
-  // 读**之后**再复核一次待清状态:另一个共享 userData 的实例(或本进程里一次失败的清理)
-  // 可能刚好在预检之后、读完成之前登记了待清 —— 那份正文已经被标记为"必须删掉",不能再交出去
-  // (review: codex P1)。这是与 owner 复核并列的"返回前再验一次"。
   if (await mirrorCacheReadsBlocked()) {
     log.warn('mirror cache read discarded: purge enqueued while reading');
     return { messages: [] };
   }
-  // 最后一个 await 已结束:从这里到 return 只做同步 owner/root 绑定,不再打开竞态窗口。
   const ownerToken = finalMirrorCacheReadOwnerToken(owner, read.ownerRoot);
   if (!ownerToken) {
     log.warn('mirror cache read discarded: account boundary moved while reading');
     return { messages: [] };
   }
-  // 带回**主进程侧**的会话级作废计数:renderer 缓存它,下一次写入用它当"我取到内容时的
-  // 计数",于是另一个窗口 / 另一个进程的作废也能挡住这次写(review: codex P1)。
-  //
-  // 同时带回 opaque owner token 与账号代际计数:renderer 原样回传,写入侧在落盘前比对
-  // 「取到内容时的 owner」与「当前 owner」。绝不把 store 内部的绝对路径 `read.ownerRoot`
-  // 暴露给不可信 renderer(review: codex P2)。账号代际再区分同账号登出重登。
   return {
     messages,
     ...(read.historyView !== undefined ? { historyView: read.historyView } : {}),
@@ -2076,9 +1777,6 @@ export async function handleMirrorCachePutMessages(
     && expectedInvalidation >= 0
       ? expectedInvalidation
       : undefined;
-  // renderer 只回传 opaque token。main 用**当前 root 的 token**验证后才把内部 root 交给
-  // store;token 不匹配 / 超长一律按缺失,落到 store fail-closed。若验证后账号又切换,
-  // store 仍会用自己提交时捕获的 root 再比对一次,不会穿透边界(review: codex P2)。
   const ownerRootAtHandler = ownerScopedUserDataPath('device-link-mirror-cache');
   const expectedOwner =
     typeof expectedOwnerToken === 'string'
@@ -2107,8 +1805,6 @@ export async function handleMirrorCachePutMessages(
     );
     return { ok: true, invalidation: result.invalidation };
   } catch (err) {
-    // 空写(被控端 /clear、rewind、会话删除)删不掉旧文件时同样要能重试:
-    // 权威侧已经没有这些消息了,本机留着就会在下次离线冷启动被 hydrate 出来。
     await queuePurgeRetry(err, enqueueRetry, 'writeMessages');
   }
   return { ok: true };
@@ -2124,7 +1820,6 @@ export async function handleMirrorCacheGetSessionList(
     return { devices: [] };
   }
   const read = await cache.readSessionListWithInvalidation();
-  // 同 messages:读完再复核待清状态(见那边的说明)。
   if (await mirrorCacheReadsBlocked()) {
     log.warn('mirror cache read discarded: purge enqueued while reading');
     return { devices: [] };
@@ -2134,7 +1829,6 @@ export async function handleMirrorCacheGetSessionList(
     log.warn('mirror cache read discarded: account boundary moved while reading');
     return { devices: [] };
   }
-  // 同 messages:只带 opaque owner token 与账号代际;store 的绝对路径不跨 renderer 边界。
   return {
     devices: read.devices,
     ownerToken,
@@ -2222,14 +1916,6 @@ function sanitizeInboundProjectAliases(
   return { projectAliases: parsed, chargedBytes: Math.max(structuralWork, bytes) };
 }
 
-/**
- * 单设备入站会话的有界筛选与活跃度收敛:
- *  1. 先按 MIRROR_CACHE_MAX_INBOUND_SESSIONS_PER_DEVICE 截断扫描(不触碰超限元素),
- *     并与整次 IPC 共享扫描工作预算(覆盖前置 JSON 解析/名字清洗、结构拒绝分支与序列化,防 64×500 共享引用放大);
- *  2. 逐条白名单投影并做单条结构/字节预算,病态或超大单条只丢自身、不连坐整台设备;
- *  3. 按 id 去重并按活跃度降序收敛到 MAX_CACHED_SESSIONS_PER_DEVICE,同时确保整台设备
- *     序列化体积不超 MIRROR_CACHE_MAX_ITEM_BYTES,避免合法大设备在进入 store 缩容前被整台丢弃。
- */
 function boundedDeviceSessions(
   rawSessions: readonly unknown[],
   baseDeviceBytes: number,
@@ -2268,8 +1954,6 @@ function boundedDeviceSessions(
       scanState.droppedSessions += 1;
       continue;
     }
-    // 结构校验通过时同样按已遍历节点/键名字符预扣工作预算(对齐 sanitizeInboundProjectAliases)，
-    // 防止含大量 undefined 属性的宽对象经 JSON.stringify 折叠成几十字节后绕过 8MB 扫描上限。
     const structuralWork = structuralWorkBytes(
       structural,
       MIRROR_CACHE_SESSION_STRUCTURAL_BUDGET,
@@ -2325,12 +2009,6 @@ export async function handleMirrorCachePutSessionList(
   expectedAccountCounter?: unknown,
 ): Promise<{ ok: true }> {
   if (!Array.isArray(devices)) throwIpcError('INVALID_PARAMS', 'devices must be an array');
-  // 先把外层数组截断,再在单遍显式循环里逐台按活跃度、扫描工作量与总输出字节预算收敛。
-  // 顺序很重要:遍历前必须先 slice —— 否则超长 devices 数组会让 main 同步遍历全量并分配新数组,
-  // 截断之后才是「设备数不多但某台带着几十万个 session」这一层(review: codex P1)。
-  // 逐台**只挑需要的四个字段**,不做对象展开,同时共享总扫描工作预算(8MB,覆盖前置清洗/解析、
-  // 结构拒绝分支与序列化)与总输出预算(4MB)并在达顶时早停 + 聚合告警,既消除 500 条合法会话(~540KB)
-  // 被 512KB 单项预检整台丢弃的缺陷,又防止恶意 Renderer 借共享引用在 64×500 规模上放大 CPU 或日志写入。
   const boundedDevices: Array<{
     deviceId: string | undefined;
     deviceName: string | undefined;
@@ -2435,14 +2113,11 @@ export async function handleMirrorCachePutSessionList(
   try {
     await cache.writeSessionList(boundedDevices, expectedOwner, expectedAccount);
   } catch (err) {
-    // 快照写空(最后一台设备离场)或清理期间的补偿删除失败时,盘上会留着本该消失的设备
-    // 元数据 —— 登记重试,而不是把失败咽下去。
     await queuePurgeRetry(err, enqueueRetry, 'writeSessionList');
   }
   return { ok: true };
 }
 
-/** 清理类失败 → 登记持久重试;其它错误照常抛。 */
 async function queuePurgeRetry(
   err: unknown,
   enqueueRetry: (
@@ -2455,10 +2130,6 @@ async function queuePurgeRetry(
 ): Promise<void> {
   if (!(err instanceof MirrorCachePurgeError)) throw err;
   log.error(`${where} left ${err.remaining.length} path(s) behind; queued for retry`, err);
-  // barriers = 自增失败的作废计数器 key:队列在补删前替我们自增,否则"内容取自清理之前、
-  // put 迟到"的写入会在消化之后通过比对(见 MirrorCachePurgeError.barriers)。
-  // tombstones = 还挂着的"清理没确认完成"墓碑 scope:补删成功后由队列撤掉,否则一次瞬时失败
-  // 会让整个账号的缓存读永久不命中(见 MirrorCachePurgeError.tombstones)。
   await enqueueRetry(err.root, err.remaining, err.barriers, err.tombstones).catch(
     (queueErr: unknown) => {
       log.error(`failed to queue ${where} purge retry`, queueErr);
@@ -2466,15 +2137,6 @@ async function queuePurgeRetry(
   );
 }
 
-/**
- * 清掉**一台设备**的缓存(设备撤销访问 / 关闭被控 / 本机禁用控制)。
- *
- * 刻意只支持逐设备、**不提供**「整体清」入口:renderer 没有任何合法的无参调用方 ——
- * 登出清理是 main 内部直接调 `clearAll()`(见 teardownAuthAccountBoundary)。把
- * `deviceId` 缺失当成「授权抹掉整个 owner 缓存」,等于给一个固定的 preload 方法配上
- * 不必要的破坏力:renderer 若被 XSS,顶层 frame 的 sender 闸挡不住它(review: codex P1)。
- * 所以缺失 / 空白 / 非字符串一律 INVALID_PARAMS。
- */
 const mirrorCacheDeviceClearListeners = new Set<(deviceId: string) => Promise<void> | void>();
 
 export function registerMirrorCacheDeviceClearListener(
@@ -2500,22 +2162,11 @@ export async function handleMirrorCacheClear(
   try {
     await cache.clearDevice(device);
   } catch (err) {
-    // 文件删不掉(文件锁 / 权限)时登记重试:被撤销的对端正文不能就这么留在盘上,
-    // 而 renderer 侧的清理是 fire-and-forget、没人会重试(review: codex P1)。
     await queuePurgeRetry(err, enqueueRetry, 'clearDevice');
   }
   return { ok: true };
 }
 
-/**
- * 窗口销毁后的退订重试(best-effort)。窗口已销毁、refcount 已无该窗口的 ref,无处「恢复引用」
- * 留给后续重试(那是普通 unsubscribe 路径 handleUnsubscribe 的做法,且恢复死窗口的 ref 会让它
- * 永久挂着、阻断其它窗口的 unsubscribe)。故这里改用**有限退避主动重试**:
- *  - timeout(链路在、帧丢)→ 重试多半成功,堵住「被控端继续推送已无 UI 订阅的 topic」的泄漏;
- *  - NOT_CONNECTED(链路断)→ 重试也失败,但被控端会在 link-close 时 clearController 清掉本控制端
- *    整张订阅表兜底,故用尽即放弃可接受。
- * sleep 可注入便于单测。
- */
 export async function retryUnsubscribeAfterWindowGone(
   unsubscribe: (deviceId: string, topics: string[]) => Promise<InvokeResultPayload>,
   deviceId: string,
@@ -2529,24 +2180,19 @@ export async function retryUnsubscribeAfterWindowGone(
       const r = await unsubscribe(deviceId, topics);
       if (r.ok) return;
     } catch {
-      // 落到退避重试
     }
     if (i < attempts - 1) await sleep(Math.min(500 * 2 ** i, 3000));
   }
   log.debug(`unsubscribe after window-gone gave up: ${deviceId} topics=${topics.join(',')}`);
 }
 
-// ─── 注册(Electron adapter)──────────────────────────────────────────────────
-
 export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): void {
-  // 「允许我的其他设备 SSH 到这台电脑」的设置入口(ssh-access/ipc.desktop.ts)，与远程连接设置同一页。
   registerSshAccessIpc();
+  registerRemoteControlConsentIpc();
   const diagnosticsLog = createLogger('device-link:ipc-diagnostics');
   const diagnostics = createDeviceLinkIpcDiagnostics((event, fields, level) =>
     level === 'debug' ? diagnosticsLog.debug(event, fields) : diagnosticsLog.info(event, fields),
   );
-  // Submit the final partial interval at shutdown start, giving the async log
-  // writer the subsequent cleanup phases to drain before app.exit().
   onQuit('device-link-ipc-diagnostics', diagnostics.flush, 'sync');
   const deviceCodes = new LocalDeviceCodeSessions();
   const deviceCodeScope = (event: import('electron').IpcMainInvokeEvent): string => {
@@ -2557,7 +2203,6 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
     const frame = event.senderFrame!;
     return JSON.stringify([activeOwnerScopeKey(), event.sender.id, frame.processId, frame.routingId]);
   };
-  // Local-only reads from the initiating frame; never a broadcast, mirror or remote invoke.
   ipcMain.handle(PLUGIN_OAUTH_DEVICE_CODE_CHANNEL, async (event, raw: unknown) => {
     const scope = deviceCodeScope(event);
     try { return await deviceCodes.handle(scope, raw); }
@@ -2613,12 +2258,14 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
           const detail = facts.kind === 'uninstall'
             ? t(facts.linkOnly ? 'skillhub.management.unlinkDescription' : 'skillhub.management.trashDescription')
             : t('skillhub.remote.confirm.installDescription');
-          const { response } = await dialog.showMessageBox(parent, {
-            type: 'warning', title: message, message, detail,
-            buttons: [t('commonUi.confirmDialog.confirm'), t('commonUi.confirmDialog.cancel')],
-            defaultId: 1, cancelId: 1, noLink: true,
+          return confirmInWindow(parent, {
+            title: message,
+            message,
+            detail,
+            confirmText: t('commonUi.confirmDialog.confirm'),
+            cancelText: t('commonUi.confirmDialog.cancel'),
+            confirmVariant: facts.kind === 'uninstall' ? 'destructive' : 'default',
           });
-          return response === 0;
         },
       }, operationId);
     } finally {
@@ -2626,7 +2273,6 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
       event.sender.removeListener('did-start-navigation', invalidate);
     }
   });
-  // The native picker grants only this file; no renderer-supplied filesystem path.
   ipcMain.handle('device-link:pick-plugin-package', async (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);
     requireDeviceLinkCapability();
@@ -2723,7 +2369,6 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
   ipcMain.handle(PLUGIN_SECRET_LOCAL_CHANNEL, authorizationHandler('secret'));
   ipcMain.handle(PLUGIN_CONNECTION_LOCAL_CHANNEL, authorizationHandler('connection'));
   ipcMain.handle(INPUT_HANDOFF_REMOTE_LOCAL_CHANNEL, authorizationHandler('input'));
-  // 代输入 screenshot step on another computer: the sealed picture returns to this window only.
   ipcMain.handle(INPUT_HANDOFF_REMOTE_PICTURE_CHANNEL, async (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);
     requireDeviceLinkCapability();
@@ -2743,13 +2388,8 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
       requireDeviceLinkCapability();
       return handler(...args);
     };
-  // Keep the local keep-awake setting available without a Cindy account. The
-  // setting is local-only and does not expose any remote-control capability.
   ipcMain.handle(DEVICE_LINK_INVOKE.GET_STATE, () => handleGetState(deps));
   ipcMain.handle(DEVICE_LINK_INVOKE.SET_ENABLED, (e, enabled: unknown) => {
-    // Account capability does not identify the local page making a grant.
-    // This rejects foreign frames; it is not proof of a human click within
-    // a compromised app renderer.
     assertTrustedAppRendererEvent(e);
     return gated(handleSetEnabled)(deps, enabled);
   });
@@ -2786,12 +2426,23 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
         : undefined;
     return desktopCloudComputerClient.reconnect(computerId);
   });
+  ipcMain.handle(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_HOST_UPDATE_STATUS, async (event, payload: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const computerId =
+      payload && typeof payload === 'object' && !Array.isArray(payload)
+        ? (payload as { computerId?: unknown }).computerId
+        : undefined;
+    return desktopCloudComputerClient.hostUpdateStatus(computerId);
+  });
+  ipcMain.handle(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_HOST_UPDATE, async (event, payload: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    return desktopCloudComputerClient.requestHostUpdate(payload);
+  });
   ipcMain.handle(
     DEVICE_LINK_INVOKE.LIST_DEVICES,
     gated(() => handleListDevices(deps)),
   );
   ipcMain.handle(DEVICE_LINK_INVOKE.GET_PEER_LINKS, (e) => {
-    // 新增的特权只读(本账号设备的链路拓扑):先拒外来 frame,再看账号能力。
     assertTrustedAppRendererEvent(e);
     return gated(() => handleGetPeerLinks(deps))();
   });
@@ -2807,7 +2458,6 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
     return handleRenameDevice(deps, p.deviceId, p.name);
   });
   ipcMain.handle(DEVICE_LINK_INVOKE.REJOIN, (e) => {
-    // Brings this device back into the account's network: only the local app page may ask.
     assertTrustedAppRendererEvent(e);
     requireDeviceLinkCapability();
     return handleRejoin(deps);
@@ -2818,7 +2468,6 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
     return handleDeleteDevice(deps, p.deviceId);
   });
   ipcMain.handle(DEVICE_LINK_INVOKE.REPLACE_DEVICE_IDENTITY, (e) => {
-    // 改的是本机身份并重启应用：只接受应用自己的页面，且只在已确认冲突时生效(由 deps 校验)。
     assertTrustedAppRendererEvent(e);
     requireDeviceLinkCapability();
     if (!deps.replaceDeviceIdentity) throwIpcError('PRECONDITION_FAILED', 'Device identity replacement is unavailable');
@@ -2831,9 +2480,44 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
   });
   ipcMain.handle(DEVICE_LINK_INVOKE.CLOSE_LINK, (_e, payload: unknown) => {
     requireDeviceLinkCapability();
-    const p = (payload ?? {}) as { deviceId?: unknown };
-    return handleCloseLink(deps, p.deviceId);
+    const p = (payload ?? {}) as { deviceId?: unknown; closeToken?: unknown };
+    return handleCloseLink(deps, p.deviceId, p.closeToken);
   });
+  const optionalReadProbeFence = deps.getCloseEpoch
+    ? createOptionalReadProbeFence(deps.getCloseEpoch)
+    : null;
+  const destroyedAttached = new Set<number>();
+  const attachWindowCleanup = (sender: Electron.WebContents): void => {
+    const windowId = sender.id;
+    if (destroyedAttached.has(windowId)) return;
+    destroyedAttached.add(windowId);
+    sender.once('destroyed', () => {
+      destroyedAttached.delete(windowId);
+      optionalReadProbeFence?.clearWindow(windowId);
+      for (const { deviceId, topics } of recordWindowGone(windowId)) {
+        if (topics.length > 0) {
+          void retryUnsubscribeAfterWindowGone(
+            diagnostics.forWindow(deps, windowId).unsubscribe,
+            deviceId,
+            topics,
+          );
+        }
+      }
+    });
+  };
+  const invokeDepsForWindow = (sender: Electron.WebContents): DeviceLinkIpcDeps => {
+    const scoped = diagnostics.forWindow(deps, sender.id);
+    if (!optionalReadProbeFence) return scoped;
+    return {
+      ...scoped,
+      admitOptionalReadProbe: (deviceId, scheduling) => {
+        if (scheduling && typeof scheduling === 'object' && 'optionalReadProbe' in scheduling) {
+          attachWindowCleanup(sender);
+        }
+        return optionalReadProbeFence.admit(sender.id, deviceId, scheduling);
+      },
+    };
+  };
   ipcMain.handle(DEVICE_LINK_INVOKE.INVOKE, (e, payload: unknown) => {
     requireDeviceLinkCapability();
     const p = (payload ?? {}) as { deviceId?: unknown; channel?: unknown; args?: unknown; scheduling?: unknown };
@@ -2846,7 +2530,7 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
       assertTrustedAppRendererEvent(e);
       return withOutboundReviewConfirmation(
         (items) => confirmReviewArtifacts(e, items),
-        () => handleInvoke(diagnostics.forWindow(deps, e.sender.id), p.deviceId, p.channel, p.args),
+        () => handleInvoke(invokeDepsForWindow(e.sender), p.deviceId, p.channel, p.args),
       );
     }
     const interactiveAttachmentSend = ['maker:send', 'maker:steer', 'maker:input:enqueue', 'maker:input:steer', 'maker:input:update-content'].includes(String(p.channel))
@@ -2860,12 +2544,6 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
       const targetWindow = BrowserWindow.fromWebContents(e.sender);
       const assertCurrent = () => {
         const current = getActiveAppSession();
-        // 命中条件要能从日志反推(#10852 P1):守卫覆盖所有前台发送通道,
-        // 不能再说「附件确认」——没有附件确认的发送也会走到这里。
-        // sender 已销毁就不再读 frame / window:原来的 `||` 链在 isDestroyed()
-        // 处就停住,销毁后再读 detached / mainFrame / isDestroyed() 可能直接抛
-        // Electron 的「对象已失效」,把一次中止变成莫名失败(#10906 review)。
-        // 这些条件在 resolveSendScopeReason 里都排在上面的项目之后,跳过不改变命中项。
         const senderDestroyed = e.sender.isDestroyed();
         const reason = resolveSendScopeReason({
           aborted: transfer.signal.aborted,
@@ -2886,14 +2564,11 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
             reason,
             channel: String(p.channel),
           });
-          // 文案走 i18n(#10906 review P1):渲染层对未登记的码只能回落原文,硬编码英文
-          // 会让所有语言都看到英文。命中条件仍只进上面的日志。
           throwIpcError('PERMISSION_DENIED', t(sendScopeReasonI18nKey(reason)));
         }
         assertTrustedAppRendererEvent(e);
       };
-      const scopedDeps = diagnostics.forWindow(deps, e.sender.id);
-      // This guard also runs immediately before final message dispatch, after all file awaits.
+      const scopedDeps = invokeDepsForWindow(e.sender);
       const guardedDeps: DeviceLinkIpcDeps = {
         ...scopedDeps,
         invoke: (...args) => {
@@ -2905,9 +2580,6 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
       const unsubscribe = onAppSessionInvalidated(cancel);
       e.sender.on('destroyed', cancel);
       const onNavigation = (_event: unknown, _url: string, inPlace: boolean, isMainFrame: boolean) => {
-        // HashRouter task switches keep the same trusted document and must not
-        // cancel its in-flight sends. Replacing that document still revokes the
-        // transfer, alongside the owner/window/frame checks in assertCurrent.
         if (isMainFrame && !inPlace) cancel();
       };
       e.sender.on('did-start-navigation', onNavigation);
@@ -2932,31 +2604,8 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
         e.sender.removeListener('did-start-navigation', onNavigation);
       });
     }
-    return handleInvoke(diagnostics.forWindow(deps, e.sender.id), p.deviceId, p.channel, p.args, p.scheduling);
+    return handleInvoke(invokeDepsForWindow(e.sender), p.deviceId, p.channel, p.args, p.scheduling);
   });
-  // 多窗口订阅引用计数:每个发起订阅的窗口(WebContents)挂一次 'destroyed' 清理,
-  // 窗口关闭时释放它持有的全部引用,聚合出降零 topics 才向 relay 发 unsubscribe
-  // (避免关一个窗口拆掉其它窗口还在用的订阅)。
-  const destroyedAttached = new Set<number>();
-  const attachWindowCleanup = (sender: Electron.WebContents): void => {
-    const windowId = sender.id;
-    if (destroyedAttached.has(windowId)) return;
-    destroyedAttached.add(windowId);
-    sender.once('destroyed', () => {
-      destroyedAttached.delete(windowId);
-      for (const { deviceId, topics } of recordWindowGone(windowId)) {
-        // 窗口已销毁、无 ref 可恢复 → 用有限退避主动重试,堵住 unsubscribe 一次失败后被控端
-        // 对已无 UI 订阅的 topic 持续推送的泄漏(见 retryUnsubscribeAfterWindowGone)。
-        if (topics.length > 0) {
-          void retryUnsubscribeAfterWindowGone(
-            diagnostics.forWindow(deps, windowId).unsubscribe,
-            deviceId,
-            topics,
-          );
-        }
-      }
-    });
-  };
   ipcMain.handle(DEVICE_LINK_INVOKE.SUBSCRIBE, (e, payload: unknown) => {
     requireDeviceLinkCapability();
     const p = (payload ?? {}) as { deviceId?: unknown; topics?: unknown };
@@ -2973,7 +2622,7 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
   ipcMain.handle(DEVICE_LINK_INVOKE.DISCONNECT_ALL, (e) => {
     assertTrustedAppRendererEvent(e);
     requireDeviceLinkCapability();
-    resetSubscriptionRefcount(); // 整体断开 → 清空引用,后续重连各窗口重订阅
+    resetSubscriptionRefcount();
     return handleDisconnectAll(deps);
   });
   ipcMain.handle(DEVICE_LINK_INVOKE.REVOKE, (e, payload: unknown) => {
@@ -2988,15 +2637,6 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
     const p = (payload ?? {}) as { deviceId?: unknown };
     return handleRestore(deps, p.deviceId);
   });
-  // 远程会话镜像缓存。三道闸:
-  //  1. assertTrustedAppRendererEvent:必须来自 Cindy 自己登记过的应用窗口**顶层页面**。
-  //     capability 只证明「当前登着云账号」,不证明调用者是可信 frame —— 带 preload 的窗口被
-  //     导航到不可信内容时,读 handler 能吐出缓存的聊天正文,put/clear 能改写或抹掉
-  //     owner 作用域的数据(review: codex P1)。
-  //  2. requireDeviceLinkCapability:没账号就不存在远程会话,读写一律不放行。
-  //  3. **clear 只过第 1 道** —— 设备被撤销 / 关掉控制时要能清,而那可能发生在 capability
-  //     已经掉下去之后。它只接受非空 deviceId(逐设备),不提供「清全部」入口:登出清理
-  //     由 main 内部直接调 clearAll,renderer 不需要这个破坏力。
   ipcMain.handle(DEVICE_LINK_INVOKE.MIRROR_CACHE_GET_MESSAGES, (e, payload: unknown) => {
     assertTrustedAppRendererEvent(e);
     requireDeviceLinkCapability();

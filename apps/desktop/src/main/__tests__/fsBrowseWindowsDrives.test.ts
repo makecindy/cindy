@@ -1,9 +1,3 @@
-/**
- * fsBrowseWindowsDrives.test.ts —— 目录浏览的 Windows 盘符枚举。
- *
- * 覆盖:GetLogicalDrives 输出解析、当前盘标记与补全(Windows 路径语义,用 path.win32 固定)、
- * 缓存 / 过期后先回旧值再后台刷新 / 并发合并、失败降级为空列表。
- */
 import { describe, it, expect, vi } from 'vitest';
 
 vi.mock('../logger.js', () => ({

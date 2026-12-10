@@ -79,7 +79,6 @@ describe('Mobile orgSplashCache', () => {
     }) as unknown as typeof fetch;
 
     await syncMobileOrgSplashCache(makeMembership(), { fsAdapter: fs, fetchImpl: fetchMock, isTablet: false });
-    // Phone should only fetch mobile light + dark (not desktop)
     expect(fetchMock).toHaveBeenCalledTimes(2);
 
     const active = readActiveMobileOrgSplashSync(fs);
@@ -100,15 +99,6 @@ describe('Mobile orgSplashCache', () => {
     expect(dark?.uri).toMatch(/^file:\/\/\/mock\/org-splash\/.*\.webp$/);
   });
 
-  /*
-   * 测试价值
-   * - 生产入口与可观察结果：从实际缓存解析启动图时，完整复用另一主题素材的
-   *   状态栏样式也回退，但本主题显式配置和独立背景仍优先。
-   * - Bug／规则依据：PR #15452 状态栏对比度评审。
-   * - 现有覆盖缺口：双主题素材测试未覆盖只有一套素材的配置。
-   * - 最小失败输入：仅浅色图、白底和深色图标，系统切换到深色模式。
-   * - tier：unit，内存文件系统和假下载，无网络或计时器等待。
-   */
   it.each([
     { theme: 'dark', bg: null, style: null, expected: 'dark' },
     { theme: 'light', bg: null, style: null, expected: 'light' },
@@ -140,7 +130,6 @@ describe('Mobile orgSplashCache', () => {
     const fs = createMemoryFs();
     const fetchMock = vi.fn(async (input: string | URL | Request) => {
       const url = String(input);
-      // Differentiate bytes so desktop and mobile get distinct local filenames
       const bytes = url.includes('desktop')
         ? new Uint8Array([...PNG_BYTES, 1, 2, 3])
         : url.endsWith('.webp')
@@ -214,7 +203,6 @@ describe('Mobile orgSplashCache', () => {
       },
     });
 
-    // Clear during in-flight download must abort and prevent stale write-back.
     const firstSync = syncMobileOrgSplashCache(org1, { fsAdapter: fs, fetchImpl: fetchMock });
     clearActiveMobileOrgSplash(fs);
     expect(org1Signal?.aborted).toBe(true);
@@ -222,7 +210,6 @@ describe('Mobile orgSplashCache', () => {
     await firstSync;
     expect(readActiveMobileOrgSplashSync(fs)).toBeNull();
 
-    // Switching to org-2 while org-1 is in flight must preserve org-2 manifest and cached image.
     const org1Gate2 = new Promise<void>((resolve) => { releaseOrg1 = resolve; });
     const fetchMock2 = vi.fn(async (input: string | URL | Request) => {
       if (String(input).includes('org1')) {
@@ -258,11 +245,9 @@ describe('Mobile orgSplashCache', () => {
     release();
     await Promise.all([loginSync, loadMeSync]);
 
-    // 2 images total (light + dark), NOT 4 duplicate fetches.
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(writeTextSpy).toHaveBeenCalledTimes(1);
 
-    // Subsequent sync with identical membership/config does zero fetches and zero manifest writes.
     await syncMobileOrgSplashCache(membership, { fsAdapter: fs, fetchImpl: fetchMock, isTablet: false });
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(writeTextSpy).toHaveBeenCalledTimes(1);
@@ -306,15 +291,6 @@ describe('Mobile orgSplashCache', () => {
     expect(chunksPulled).toBeLessThanOrEqual(Math.floor(MOBILE_ORG_SPLASH_MAX_BYTES / chunkSize) + 2);
   });
 
-  /*
-   * 测试价值
-   * - 生产入口与可观察结果：syncMobileOrgSplashCache(isTablet: true)；平板首次同步时，
-   *   mobile 与 tablet 共享 URL 时只下载一次，平板图可用时不下载独立 desktop 回退图。
-   * - Bug／规则依据：PR #15452 review P2（平板首次同步跨槽位同图重复下载浪费流量）。
-   * - 现有覆盖缺口：原测试仅覆盖并发 syncMobileOrgSplashCache 去重和同槽位 light/dark 去重，未覆盖同一次同步内跨槽位同 URL。
-   * - 最小失败输入：空缓存下 isTablet=true，mobile.lightUrl === tablet.lightUrl 且 mobile.darkUrl === desktop.darkUrl。
-   * - tier：unit；纯内存 fsAdapter 与 mock fetch，无网络与等待。
-   */
   it('coalesces tablet and phone URLs and skips unreachable desktop fallback', async () => {
     const fs = createMemoryFs();
     const sharedLightUrl = 'https://cdn.example.test/shared-light.png';
@@ -353,7 +329,6 @@ describe('Mobile orgSplashCache', () => {
 
     await syncMobileOrgSplashCache(membership, { fsAdapter: fs, fetchImpl: fetchMock, isTablet: true });
 
-    // Both themes and orientations can use the single tablet image.
     expect(fetchMock).toHaveBeenCalledTimes(2);
     const active = readActiveMobileOrgSplashSync(fs);
     expect(active).not.toBeNull();
@@ -365,8 +340,6 @@ describe('Mobile orgSplashCache', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  // PR #15452: the real resolver must not borrow a white background for an
-  // independent dark image. The overlay uses the dark default when bg is null.
   it('leaves the background unset for a dedicated image without a themed background', async () => {
     const fs = createMemoryFs();
     const membership = makeMembership();

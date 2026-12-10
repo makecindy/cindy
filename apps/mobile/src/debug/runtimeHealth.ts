@@ -38,10 +38,6 @@ function getNativeThermalReader(): (() => DeviceThermalState | null) | null {
   return cachedThermalReader;
 }
 
-/**
- * Reads the current JS heap footprint from Hermes (`HermesInternal.getInstrumentedStats`)
- * or Chromium/V8 (`performance.memory`). Returns `null` when unsupported.
- */
 export function readJsHeapSnapshot(
   runtime: RuntimeHealthGlobals = globalThis as RuntimeHealthGlobals,
 ): JsHeapSnapshot | null {
@@ -75,7 +71,6 @@ export function readJsHeapSnapshot(
       }
     }
   } catch {
-    // Hermes stats are optional and engine-dependent.
   }
   try {
     const mem = runtime.performance?.memory;
@@ -94,15 +89,10 @@ export function readJsHeapSnapshot(
       };
     }
   } catch {
-    // Non-standard memory API unavailable.
   }
   return null;
 }
 
-/**
- * Samples device thermal state (when the installed native binary exposes `thermalState`)
- * and JS heap memory. Safely returns `null` on older native builds or unsupported runtimes.
- */
 export function readRuntimeHealthMetrics(
   readThermal: () => DeviceThermalState | null = () => getNativeThermalReader()?.() ?? null,
   runtime: RuntimeHealthGlobals = globalThis as RuntimeHealthGlobals,

@@ -20,7 +20,6 @@ const device = (deviceId: string, extra: Partial<DeviceLinkDeviceView> = {}): De
   remoteControlEnabled: true, controlEnabled: true, isSelf: false, ...extra,
 });
 
-// A complete profile snapshot as the home uploads it.
 const MIA = { name: 'Mia', description: '', soul: '', systemPrompt: '', user: '' };
 
 let runtime: CompanionCloudRuntime | undefined;
@@ -37,7 +36,6 @@ function setup(options: { home: string | null; selfDeviceId?: string; handler?: 
   retireLocalCopy?: CompanionCloudHost['retireLocalCopy']; store?: Parameters<typeof startCompanionCloud>[0]['store']; savedState?: string; upgradeArrived?: CompanionCloudHost['upgradeArrived']; current?: () => boolean }) {
   const actors: CompanionRuntimeActor[] = [{ id: 'actor-1', kind: 'bot', externalId: 'bot_mia', name: 'Mia', avatar: null, homeDeviceId: options.home }];
   const handler: ApiHandler = options.handler ?? ((route, method) => {
-    // The home has uploaded the profile snapshot a take-over builds from.
     if (route === '/preferences') return method === 'GET' ? [{ key: 'companion.profile.v1', value: MIA, revision: 1 }] : { revision: 1 };
     if (route === '/conversations') return { id: ROOM };
     if (route.includes('/messages?')) return [];
@@ -135,10 +133,6 @@ describe('private report recovery', () => {
 });
 
 describe('take over', () => {
-  // #10205 review, unit: the public repair action must not replay an old cloud snapshot
-  // over edits made on the current home after opening the draft. Previous coverage only
-  // repaired a missing local copy; a pending local memory/name edit is the minimal regression.
-  // Pausing after opening the draft must not turn that repair into a full restore either.
   it.each(['active', 'paused'] as const)('repairs only the rejected fields on the %s current home, preserving unsynced local edits', async status => {
     const original = { ...MIA, soul: 'x'.repeat(12001) };
     const t = setup({ home: 'desk', handler: route => route === '/preferences'
@@ -165,8 +159,6 @@ describe('take over', () => {
     expect(t.state.isDemoted('bot_mia')).toBe(false);
   });
 
-  // The correction must survive a failed history read and a runtime restart. The source
-  // version/home guards are still checked by the automatic restore, with no new polling loop.
   it.each(['same-runtime', 'restart', 'explicit-retry', 'revision', 'home', 'account'] as const)('retains a pending correction across a transient failure (%s)', async scenario => {
     vi.useFakeTimers();
     try {
@@ -223,8 +215,6 @@ describe('take over', () => {
     } finally { runtime?.dispose(); vi.useRealTimers(); }
   });
 
-  // #10112, unit tier: the public recovery action must preserve the original and restore
-  // only the rejected fields; neither the host writer nor the uploader was exercised by UI retry tests.
   it('repairs the rejected source, backs up its original and uploads the owner edit after restoring', async () => {
     vi.useFakeTimers();
     try {
@@ -312,8 +302,6 @@ describe('take over', () => {
     } finally { runtime?.dispose(); vi.useRealTimers(); }
   });
 
-  // #10112: a refreshed actor replaces the old object while an editor save awaits the host/network.
-  // The owner's stale draft must not take the buddy back from its newly selected home.
   it.each(['busy-probe', 'profile-read'] as const)('rejects a draft when home changes during %s', async phase => {
     vi.useFakeTimers();
     try {
@@ -386,8 +374,6 @@ describe('take over', () => {
     expect(t.calls.some(c => c.method === 'PATCH')).toBe(false);
   });
 
-  // #10112: old preferences can remain while a larger profile lives in the store.
-  // Unit tier: the real runtime must select the same revision as materialization.
   it.each([false, true])('uses the current store profile for validation (corrected: %s)', async corrected => {
     vi.useFakeTimers();
     try {
@@ -413,7 +399,6 @@ describe('take over', () => {
       expect(await t.runtime.takeOver('bot_mia')).toMatchObject({ ok: false, profileFailure: { field: 'identitySource' } });
       expect(t.actors[0]!.homeDeviceId).toBe('laptop');
       expect(t.calls.every(call => call.method === 'GET')).toBe(true);
-      // Simulate a legacy hand-over that already selected this computer.
       t.actors[0]!.homeDeviceId = 'desk';
       t.runtime.reconcile([]);
       await vi.advanceTimersByTimeAsync(0);
@@ -423,15 +408,12 @@ describe('take over', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(t.calls.filter(call => call.method !== 'GET')).toEqual(writes);
       expect(t.local.host.createProfile).not.toHaveBeenCalled();
-      // A newer small edit supersedes the retained large store value.
       prefRevision = 2;
       expect(await t.runtime.takeOver('bot_mia')).toEqual({ ok: true });
       expect(t.local.host.createProfile).toHaveBeenCalledWith(expect.objectContaining({ identitySource: 'ok' }), expect.anything());
     } finally { runtime?.dispose(); vi.useRealTimers(); }
   });
 
-  // #13642, unit: only the model-specific refusal during automatic recovery should explain
-  // the shadow; retry with a working route must restore the original conversation.
   it('identifies a missing model on automatic take-over and clears it after recovery', async () => {
     vi.useFakeTimers();
     try {
@@ -452,9 +434,6 @@ describe('take over', () => {
     } finally { runtime?.dispose(); vi.useRealTimers(); }
   });
 
-  // #10112: an overlong cloud soul was rejected by the real profile writer on every
-  // reconcile. Unit tier: verify the public runtime stops writes, exposes the reason,
-  // and recovers when the source changes (the DB suite covers the writer boundary).
   it.each(['automatic', 'explicit'] as const)('holds invalid profile sources and recovers through %s retry', async retry => {
     vi.useFakeTimers();
     try {
@@ -531,9 +510,6 @@ describe('take over', () => {
     } finally { runtime?.dispose(); vi.useRealTimers(); }
   });
 
-  // Regression: a different local Cindy made automatic take-over recreate the same missing
-  // profile every minute. Existing tests only used an unconstrained in-memory profile.
-  // Unit tier: drive real takeOver/reconcile; conflicting identities never overwrite or upload.
   it('refuses a different Cindy before changing its home or claiming the installation', async () => {
     const t = setup({ home: 'laptop', installationId: 'this-install', handler: (route, method) => {
       if (route === '/preferences' && method === 'GET') return [{ key: 'companion.profile.v1', value: { ...MIA, templateId: 'cindy' }, revision: 1 }];
@@ -614,10 +590,6 @@ describe('take over', () => {
     } finally { runtime?.dispose(); vi.useRealTimers(); }
   });
 
-  // #9684, unit: an existing null/old Actor cache survived takeOver and later
-  // reconcile as the default avatar. Prior coverage did not change the server avatar
-  // independently of that cache. These cases run real materialization and avatar
-  // conversion; only network and local persistence ports are in memory.
   it.each([null, '🐢', '🦊'])('restores the current cloud avatar when the cached avatar is %s', async cachedAvatar => {
     const readActors = vi.fn(async () => [{ ...t.actors[0]!, avatar: '🦊' }]);
     const t = setup({ home: 'laptop', readActors });
@@ -646,7 +618,6 @@ describe('take over', () => {
     await vi.waitFor(() => expect(t.state.isDemoted('bot_mia')).toBe(false));
   });
 
-  // A failed/obsolete identity read must leave the copy hidden for the existing retry.
   it.each(['account', 'disposed', 'failure', 'retired', 'moved', 'replaced', 'cache-replaced', 'cache-moved'] as const)('does not restore stale identity after the authoritative read is %s', async scenario => {
     let current = true;
     const readActors = vi.fn(async () => {
@@ -665,9 +636,6 @@ describe('take over', () => {
     expect(t.state.isDemoted('bot_mia')).toBe(true);
   });
 
-  // #11348 review discussion_r4613614544, unit: N simultaneous arrivals must not
-  // download N copies of the account roster. Real runtime/restore calls verify every
-  // local avatar and demotion; deferred transport exposes overlap without real waits.
   it('coalesces authoritative rosters for a batch of arrivals', async () => {
     let release!: (actors: CompanionRuntimeActor[]) => void;
     const response = new Promise<CompanionRuntimeActor[]>(resolve => { release = resolve; });
@@ -702,7 +670,6 @@ describe('take over', () => {
     vi.mocked(t.local.host.createProfile).mockResolvedValue(undefined);
     const first = t.runtime.takeOver('bot_mia');
     await vi.waitFor(() => expect(readActors).toHaveBeenCalledTimes(1));
-    // This response was captured before the second home's CAS completed.
     const early = t.actors.map(actor => ({ ...actor, avatar: '🐢' }));
     const second = t.runtime.takeOver('bot_second');
     try {
@@ -768,8 +735,6 @@ describe('take over', () => {
     expect(t.publish).toHaveBeenCalled();
   });
 
-  // Teammate V2 (cloud-companions.md §2.1): a teammate that arrives becomes a project right away,
-  // not only at the next start; a take-over that did not complete does not upgrade it.
   it('upgrades the teammate to V2 once it arrived, and not when the take-over did not complete', async () => {
     const upgradeArrived = vi.fn(async () => undefined);
     const t = setup({ home: 'laptop', upgradeArrived });
@@ -784,7 +749,6 @@ describe('take over', () => {
   it('tells what depends on the hidden copies when this one is hidden and again when it is lifted', async () => {
     const t = setup({ home: 'laptop' });
     expect(await t.runtime.takeOver('bot_mia')).toEqual({ ok: true });
-    // Hidden while it is built, visible once the take-over completes: each change is announced once.
     expect(t.state.isDemoted('bot_mia')).toBe(false);
     expect(t.onShadowChanged).toHaveBeenCalledTimes(2);
   });
@@ -802,9 +766,6 @@ describe('take over', () => {
     });
   });
 
-  // 2026-11-25 reinstall & cross-device missing-snapshot recovery: same-device reinstall recovers
-  // directly (while preserving local Cindy singleton conflict protection); another computer recovers
-  // once confirmed with allowMissingProfile.
   it('recovers a same-device reinstall without a cloud profile snapshot and allows confirmed cross-device recovery', async () => {
     const sameDevice = setup({ home: 'desk', installationId: 'fresh-install', handler: (route, method) => {
       if (route === '/preferences') return method === 'GET'
@@ -839,8 +800,6 @@ describe('take over', () => {
     expect(crossDevice.state.isDemoted('bot_mia')).toBe(false);
   });
 
-  // #12507, unit: the explicit takeOver action previously logged the same receipt for
-  // these three first failures. Inject the same opaque error at each real boundary.
   it.each(['profile-check', 'install-claim', 'local-restore'] as const)('logs the first take-over failure at %s without including the error message', async stage => {
     const failure = new Error('private response /some/account/file');
     const t = setup({ home: 'desk', installationId: 'this-install', handler: (route, method) => {
@@ -932,7 +891,6 @@ describe('reconcile', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(background).toHaveBeenCalledOnce();
       expect(t.calls).toHaveLength(0);
-      // A user's explicit take-over retains its own API and full data restoration.
       expect(await t.runtime.takeOver('bot_mia')).toEqual({ ok: true });
       expect(t.calls.some(call => call.route === '/preferences')).toBe(true);
     } finally { runtime?.dispose(); vi.useRealTimers(); }
@@ -977,7 +935,6 @@ describe('transfer', () => {
     const conversation = order.lastIndexOf('POST /conversations');
     const upload = order.lastIndexOf('GET /preferences');
     expect(conversation).toBeGreaterThanOrEqual(0);
-    // Values are synced last, so edits made while the backlog drains still reach the server.
     expect(upload).toBeGreaterThan(conversation);
     expect(upload).toBeLessThan(patch);
     expect(t.calls[patch]!.data).toEqual({ homeDeviceId: 'laptop', expectedHomeDeviceId: 'desk' });
@@ -1007,7 +964,6 @@ describe('transfer', () => {
   });
 
   it('uploads again when the companion changed during the flush, and refuses while it keeps changing', async () => {
-    // Changes once while the first pass uploads, then stays put: the move uses the newest value.
     let version = 0;
     const once = setup({ home: 'desk', devices: [device('laptop')], readValues: async (_botId, scope) => {
       if (scope === 'skills') return [];
@@ -1081,7 +1037,6 @@ describe('transfer', () => {
     expect(busy.calls.some(call => call.method === 'PATCH')).toBe(false);
     busy.runtime.dispose();
 
-    // A turn starts while the backlog is flushed.
     let checks = 0;
     const late = setup({ home: 'desk', devices: [device('laptop')], turnActive: () => ++checks > 1 });
     expect(await late.runtime.transfer('bot_mia', 'laptop')).toEqual({ ok: false, code: 'BUSY' });
@@ -1111,7 +1066,6 @@ describe('transfer', () => {
     expect(t.state.isDemoted('bot_mia')).toBe(false);
   });
 
-  // #16234: exercise the persistent restore ledger and both production upload filters.
   it.each(['background', 'handover', 'revision-change', 'different-source', 'readback-mismatch', 'already-uploaded', 'remote-only'] as const)('settles a retired review through %s', async mode => {
     const config = botProjectMemoryReview({ botId: 'bot_mia', displayName: 'Mia', title: '{{name}} · Review memory',
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone });
@@ -1152,7 +1106,6 @@ describe('transfer', () => {
     ] : []).api, state: t.state, actor, roomId: async () => ROOM,
       host: { ...t.local.host, applyAutomations: async () => new Map([[config.id, reason]]) } });
     expect(t.state.bot('bot_mia')?.restoreBlockedKeys).toContain(key);
-    // This device may have uploaded a prior copy even before the failed restore.
     t.state.update('bot_mia', actor.id, entry => {
       entry.prefs[key] = { revision: 1, local: true, hash: valueHash(replacement) };
     });
@@ -1176,7 +1129,6 @@ describe('transfer', () => {
         expect(t.state.isDemoted('bot_mia')).toBe(false);
         expect(t.state.bot('bot_mia')?.restoreBlockedKeys).toContain(key);
         expect(server).toEqual(mode === 'revision-change' ? source : other);
-        // Another explicit attempt can complete once the cloud source stabilizes.
         race = false;
         server = source;
         revision++;
@@ -1190,11 +1142,6 @@ describe('transfer', () => {
 
   const largeFrontmatter = `---\r\nname: large\r\ndescription: ${'x'.repeat(71_560)}\r\n---\r\n\r\nsmall\r\n`;
 
-  // Regression: 127 shipped store readers but still advertised v2. Exercise the real
-  // transfer decision with the shipped declaration, not a hardcoded v3 test peer.
-  // #12112, unit tier: an uploadable imported skill can still fail an old receiver's
-  // disk writer. Unlike the earlier store-only matrix, check that ownership stays here,
-  // including unchanged uploads and edits during the final flush.
   it.each([
     { peer: 'current', version: COMPANION_CLOUD_VERSION, storeEnabled: true },
     { peer: 'old without store reader', version: 2, storeEnabled: true, failure: 'SKILL_TARGET_OUTDATED' },
@@ -1250,8 +1197,6 @@ describe('transfer', () => {
     } else if (!preflush) expect(stored).toBeUndefined();
   });
 
-  // Teammate V2 (cloud-companions.md §2.1 第 4 条, 2026-11-10 owner): a computer whose Cindy cannot run
-  // a V2 teammate (caps < 4) is listed as outdated, and still receives one, from here or asked elsewhere.
   it('hands a V2 teammate to a computer that runs an older Cindy, listed as outdated', async () => {
     const homeLink = { version: vi.fn(async (deviceId: string) => (deviceId === 'laptop' ? 3 : COMPANION_CLOUD_VERSION)),
       targets: vi.fn(async () => []), handOver: vi.fn(async () => ({ ok: true as const })) };
@@ -1263,7 +1208,6 @@ describe('transfer', () => {
     expect(await t.runtime.switchHome('bot_mia', 'laptop')).toEqual({ ok: true });
     expect(t.calls.some(call => call.method === 'PATCH')).toBe(true);
     expect(t.state.isDemoted('bot_mia')).toBe(true);
-    // Asked from another computer: the home hands it over.
     const remote = setup({ home: 'laptop', devices: [device('laptop')], homeLink: { ...homeLink, version: vi.fn(async () => COMPANION_CLOUD_VERSION),
       targets: vi.fn(async () => [{ deviceId: 'tablet', name: 'Tablet', online: true, outdated: true }]) } });
     expect(await remote.runtime.switchHome('bot_mia', 'tablet')).toEqual({ ok: true });
@@ -1341,9 +1285,6 @@ describe('switch home from any computer', () => {
       targets: [{ deviceId: 'tablet', name: 'Tablet', online: true, isSelf: false }] });
   });
 
-  // #14006 follow-up / unit: the confirmation needs the current home's answer.
-  // The existing outdated-target test does not distinguish one eligible cloud
-  // destination for a buddy with project plans from a buddy without any.
   it('only advertises the notice to cloud receivers that can run this buddy’s project plans', async () => {
     const cloud = 'cloud-device-000000000000000000000002';
     const olderCloud = 'cloud-device-000000000000000000000003';
@@ -1371,7 +1312,6 @@ describe('switch home from any computer', () => {
     expect(t.state.isDemoted('bot_mia')).toBe(true);
   });
 
-  // #12842, unit: the registered home can be reachable before its local copy can run.
   it('reports an unready home to the requesting computer without moving the buddy', async () => {
     const home = setup({ home: 'desk', devices: [device('laptop')] });
     try {
@@ -1404,7 +1344,6 @@ describe('switch home from any computer', () => {
     expect(await t.runtime.switchHome('bot_mia', 'desk')).toEqual({ ok: true });
     expect(homeLink.handOver).toHaveBeenCalledWith('laptop', 'bot_mia', 'desk', undefined);
     expect(t.refresh).toHaveBeenCalled();
-    // The home itself moves it: this computer never writes the home directly.
     expect(t.calls.some(call => call.method === 'PATCH')).toBe(false);
   });
 
@@ -1465,8 +1404,6 @@ describe('transcript', () => {
 });
 
 describe('retire', () => {
-  // #6578: old demoted copies still held names. Unlike a live remote home, disabled is definitive.
-  // Unit: reconcile is the production entry; the worker transaction separately proves retained data.
   it('retires an already-hidden deleted copy, retries failed persistence, and keeps live remote copies', async () => {
     const local = { id: 'bot_mia', status: 'active' };
     let fail = true;
@@ -1491,8 +1428,6 @@ describe('retire', () => {
   });
 
 
-  // An explicit local deletion must survive an unavailable actor registry. Persist the
-  // known actor identity; a later registry must still prove home + installation ownership.
   it('persists retirement without an actor registry and completes it after restart', async () => {
     const t = setup({ home: 'desk' });
     t.state.update('bot_mia', 'actor-1', entry => { entry.roomId = ROOM; });
@@ -1516,7 +1451,6 @@ describe('retire', () => {
     if (target === 'laptop') t.actors[0]!.homeDeviceId = 'laptop';
     else if (target === 'replacement') t.actors[0]!.id = 'actor-replacement';
     else t.actors[0]!.disabled = true;
-    // Keep a local row to avoid exercising automatic materialization in this retirement test.
     t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
     await Promise.resolve();
     expect(t.calls.some(call => call.method === 'PATCH' && (call.data as { disabled?: boolean }).disabled)).toBe(false);
@@ -1546,7 +1480,6 @@ describe('retire', () => {
     ]);
     expect(t.actors[0]!.disabled).toBe(true);
     expect(t.actors[0]!.homeDeviceId).toBeNull();
-    // A retired companion is never revived or demoted again.
     t.runtime.reconcile([]);
     await Promise.resolve();
     expect(t.local.host.createProfile).not.toHaveBeenCalled();
@@ -1626,11 +1559,9 @@ describe('review fixes', () => {
     t.actors[0]!.homeDeviceId = 'laptop';
     t.runtime.reconcile([]);
     expect(t.state.bot('bot_mia')?.retirePending).toBeUndefined();
-    // Handed back later: the companion is not retired by the stale deletion.
     t.actors[0]!.homeDeviceId = 'desk';
     t.runtime.reconcile([]);
     await new Promise(resolve => setTimeout(resolve, 20));
-    // Only the first, failed attempt ever asked to disable it.
     expect(t.calls.filter(call => call.method === 'PATCH' && (call.data as { disabled?: boolean }).disabled)).toHaveLength(1);
     expect(t.actors[0]!.disabled).toBeFalsy();
   });
@@ -1674,14 +1605,12 @@ describe('installation guard', () => {
   it('shadows a companion another installation on this device runs', async () => {
     const t = guarded({ installationId: 'install-b', deviceId: 'desk' });
     t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
-    // Not confirmed while the claim is still being read: execution polling stays off.
     expect(t.runtime.installConfirmed('bot_mia')).toBe(false);
     await vi.waitFor(() => expect(t.runtime.isShadowed('bot_mia')).toBe(true));
     expect(t.runtime.installConfirmed('bot_mia')).toBe(false);
     expect(t.runtime.shadowIds()).toEqual(['bot_mia']);
     await t.runtime.syncNow();
     expect(t.calls.some(call => call.method === 'POST' && call.route === '/preferences' && (call.data as { key: string }).key !== 'companion.install.v1')).toBe(false);
-    // Taking over from this installation overwrites the claim.
     expect(await t.runtime.takeOver('bot_mia')).toEqual({ ok: true });
     expect(t.runtime.isShadowed('bot_mia')).toBe(false);
     expect(t.calls.some(call => call.method === 'POST' && (call.data as { key?: string; value?: unknown }).key === 'companion.install.v1'
@@ -1690,7 +1619,6 @@ describe('installation guard', () => {
 
   it('deletes only the local copy when the installation check shows another Cindy here runs it', async () => {
     const t = guarded({ installationId: 'install-b', deviceId: 'desk' });
-    // Deleted before the check finished: confirm first, never disable the other installation's companion.
     await t.runtime.retire('bot_mia');
     expect(t.calls.some(call => call.method === 'PATCH')).toBe(false);
     expect(t.state.bot('bot_mia')?.retirePending).toBeUndefined();
@@ -1707,7 +1635,6 @@ describe('installation guard', () => {
     expect(order.indexOf('POST companion.install.v1')).toBeGreaterThanOrEqual(0);
     expect(order.indexOf('POST companion.install.v1')).toBeLessThan(order.indexOf('PATCH /actors/actor-1'));
 
-    // The other Cindy on this computer claimed it first: deleting here never disables it.
     const lost = setup({ home: 'desk', installationId: 'install-a', handler: (route, method) => {
       if (route === '/preferences' && method === 'GET') return [{ key: 'companion.profile.v1', value: MIA, revision: 1 },
         { key: 'companion.install.v1', value: { installationId: 'install-x', deviceId: 'laptop' }, revision: 1 }];
@@ -1757,7 +1684,6 @@ describe('installation guard', () => {
     expect(t.calls.some(call => call.method === 'POST' && (call.data as { key?: string }).key === 'companion.install.v1')).toBe(false);
     expect(t.local.host.updateProfile).not.toHaveBeenCalled();
     expect(t.state.isDemoted('bot_mia')).toBe(true);
-    // The user's explicit take-over still moves it to this installation.
     expect(await t.runtime.takeOver('bot_mia')).toEqual({ ok: true });
   });
 
@@ -1779,7 +1705,6 @@ describe('installation guard', () => {
   });
 
   it('takes over an existing, never-synced copy handed here before this computer saw the move', async () => {
-    // Another computer's installation ran it; this device's own copy was never demoted.
     const t = guarded({ installationId: 'install-x', deviceId: 'laptop' });
     t.local.setProfile({ status: 'active', displayName: 'Mia', description: '' });
     t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
@@ -1819,12 +1744,9 @@ describe('merging copies of Cindy', () => {
     const t = mergeSetup({ sourceHome: 'laptop' });
     expect(await t.runtime.mergeCindy('cindy-default', ['bot_lap'])).toMatchObject({ ok: true, merged: 1 });
     expect(t.flush).toHaveBeenCalledWith('laptop', 'bot_lap');
-    // Once before reading it, once more right before retiring it.
     expect(t.order).toEqual(['flush', 'flush', 'patch /actors/actor-from']);
   });
 
-  // Regression (unit): a cloud Cindy assigned here but never restored was rejected as OFFLINE.
-  // Existing merge tests only had runnable sources; exercise the real merge entry and retirement.
   it('merges an absent, demoted source homed here after proving there is no local data', async () => {
     const t = mergeSetup({ sourceHome: 'desk' });
     t.state.update('bot_lap', 'actor-from', entry => { entry.demoted = true; });
@@ -1890,7 +1812,6 @@ describe('merging copies of Cindy', () => {
 
   it('does not count a copy as sent when a turn started during its flush', async () => {
     let checks = 0;
-    // Idle when asked first, busy once the flush is done.
     const t = mergeSetup({ sourceHome: 'desk', turnActive: () => ++checks > 1 });
     expect(await t.runtime.flushHere('bot_lap')).toEqual({ ok: false, code: 'BUSY' });
   });
@@ -1920,7 +1841,6 @@ describe('merging copies of Cindy', () => {
   });
 });
 
-// Filtering still needs Cindy's identity after all cloud copies have already been merged.
 it('lists a single remaining Cindy by profile identity, without running a merge', async () => {
   const t = setup({ home: 'laptop', handler: (route, method) => {
     if (route === '/preferences' && method === 'GET') return [{ key: 'companion.profile.v1', value: { ...MIA, templateId: 'cindy' }, revision: 1 }];

@@ -65,8 +65,6 @@ function useCommandCodeRuntimeQuota(provider: ProviderView, local: boolean, agen
     ? result.snapshot : null;
 }
 
-/** Readers are shared by all model/favorite/sizing rows. Existing
- * account-scoped hooks own fetching and invalidation; this context only composes views. */
 function SourceUsageProvider({
   usageKey,
   provider,
@@ -74,7 +72,6 @@ function SourceUsageProvider({
   readZhipu,
   children,
 }: {
-  /** 目录里这一行的供应商 id;供应商组读实际运行那台的账号时与 provider.id 不同。 */
   usageKey: string;
   provider: ProviderView;
   scope: ProviderUsageScope;
@@ -117,14 +114,8 @@ export function ModelSourceUsageProvider({
   children,
 }: {
   providers: readonly ProviderView[];
-  /** null: this directory may not show any account's usage. */
   scope: ProviderUsageScope | null;
-  /** 目录里的供应商组读谁的账号(provider-groups.md §10);缺省 = 都按目录归属读。 */
   groupUsageOf?: (providerId: string) => ProviderGroupUsage | null;
-  /**
-   * 不继承外层目录的用量:嵌在另一份目录里的行(收藏区里另一台电脑的收藏)与外层可能有同 id 的
-   * 供应商,继承会把外层账号的余量显示在这一行上。
-   */
   isolated?: boolean;
   children: ReactNode;
 }) {
@@ -136,27 +127,20 @@ export function ModelSourceUsageProvider({
     .filter(
       (provider) =>
         !isSourceRouteProviderId(provider.id) &&
-        // Built-in subscriptions and providers Cindy created for subscription accounts
-        // (2026-11-13): each shows the quota of its own accounts.
         (provider.id === 'anthropic' || provider.id === 'openai' || !!provider.subscriptionPool || !!provider.subscriptionAccountPool) &&
         provider.auth?.method === 'oauth' &&
         !provider.subscriptionAccount?.reconnectRequired,
     )
     .map((provider) => provider.id);
-  // A shared directory has no private pool, but its rail may also contain an
-  // explicitly owned computer. Each rail boundary checks its own source.
   const previewPool = scope !== null;
   useEffect(() => {
     if (!enabled) return;
     const timer = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [enabled]);
-  // Readers follow the directory's owner: remote directories read the device's mirrors,
-  // never this desktop's accounts, even for matching IDs.
   const content = enabled
     ? providers.reduce<ReactNode>((content, row) => {
         if (isSourceRouteProviderId(row.id)) return content;
-        // 供应商组：任务正经组在某台运行时读那台的账号，还没分到电脑时不显示某一台的配额。
         const group = groupUsageOf?.(row.id);
         if (group && (group.kind !== 'running' || !group.usage)) return content;
         const provider = group?.kind === 'running' && group.usage ? group.usage.provider : row;
@@ -319,8 +303,6 @@ function modelSourceQuota(
     };
   if (usage.source === 'codex') {
     const data = usage.codex;
-    // Mirror codexAccountUsageLimit: native pool bridges consume app-server
-    // buckets; legacy web bridges keep their independent WHAM slot.
     const bucket = modelId.startsWith(CHATGPT_MODEL_PREFIX) && !data?.nativeAccountPool
       ? data?.web
       : matchCodexBucketForModel(data?.buckets, data?.nativeAccountPool ? modelId.replace(/^chatgpt\//, '') : modelId, nowMs);
@@ -351,7 +333,6 @@ function modelSourceQuota(
     };
   }
   const data = usage.xai;
-  // xAI resetsAt may fall back to a non-weekly period end, so it is not capped.
   return {
     plan: data?.planLabel ?? null,
     windows:
@@ -386,7 +367,6 @@ export function ModelSourceDetails({
   const usages = useContext(UsageContext);
   const nowMs = useContext(ClockContext);
   const pickerAccount = useModelPickerAccount(providerId);
-  // Created subscription providers (2026-11-13) report their pool kind; built-ins are their own.
   const codex = (pickerAccount?.kind ?? providerId) === 'openai';
   const poolParts = pickerAccount?.members?.map((account, index) => {
     const view = modelSourceQuota(
@@ -487,7 +467,6 @@ export function ModelSourceDetails({
         (expiryCountdown ? t('providerAccountUsage.stepFunPlan.expiresIn', { time: expiryCountdown }) : null) ??
         reset ?? label;
       const titleLabel = usage?.source === 'zhipu-coding-plan' ? label : null;
-      // Do not present the previous period's percentage as a fresh quota.
       const expired =
         typeof window.resetsAt === 'number' &&
         window.resetsAt > 0 &&
@@ -505,12 +484,10 @@ export function ModelSourceDetails({
             : titleLabel ? reset : countdown,
           expired ? null : t('quotaCard.remainingPercent', { percent: remaining }),
         ].filter(Boolean).join(' · '),
-        // Expired windows rank below every live one, even a live window at 0% used.
         short: typeof window.windowMinutes === 'number' && isShortQuotaWindow({ windowMinutes: window.windowMinutes }),
         used: expired ? -1 : window.usedPercent,
       };
     });
-  // Show the cycle window while healthy, and switch to an exhausted (<=0%) short window only when blocked.
   const pickTightest = (list: typeof parts) =>
     list.reduce<(typeof parts)[number] | undefined>(
       (best, part) => (!best || part.used >= best.used ? part : best),

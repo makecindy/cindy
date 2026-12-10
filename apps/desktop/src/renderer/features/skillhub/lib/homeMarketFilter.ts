@@ -22,7 +22,6 @@ export function isHomeMarketResponseCurrent(
   return response.scope === query.scope && response.mine === (query.visibility === 'mine');
 }
 
-/** Maps home tabs onto the server-owned generic catalog contract. */
 export function homeMarketQuery(filter: HomeMarketFilter): HomeMarketQuery {
   if (filter === 'organization') {
     return { scope: 'team', visibility: 'all', sort: 'trending' };

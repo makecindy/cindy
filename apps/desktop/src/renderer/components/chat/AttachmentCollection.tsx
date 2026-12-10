@@ -20,7 +20,6 @@ const TextLightbox = lazy(() =>
 import { ChatSessionFileProvider, useChatSessionFile } from './ChatSessionFileContext';
 import { ImageGalleryContext } from './ImageGalleryContext';
 
-/** Snapshot the opening collection and file origin. Live messages cannot retarget an open viewer. */
 export function AttachmentCollectionPreview({
   items: openingItems,
   source,

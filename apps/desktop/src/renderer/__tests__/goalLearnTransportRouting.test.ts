@@ -1,11 +1,3 @@
-/**
- * goal / learn 传输层路由单测(makerTransportRouting 同范式):
- *   - device-link 远程会话 → deviceLink.invoke(deviceId, '<channel>', args)
- *   - 本机会话 → window.electronAPI.maker.* / window.electronAPI.learn.*
- * 附 drift 守卫:两个适配器用到的每个 channel 串都必须在 REMOTE_INVOKE_ALLOWLIST /
- * PUSH_FORWARD_ALLOWLIST 内,防止「适配器加了 channel、白名单忘了加」的静默 CHANNEL_NOT_ALLOWED。
- * 这是手机版(纯控制端)将要复用的同一套 channel/args 契约的回归保护。
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { REMOTE_INVOKE_ALLOWLIST, PUSH_FORWARD_ALLOWLIST } from '@cindy/device-link';
 import type { Session } from '@/lib/ccAgent.types';
@@ -124,7 +116,6 @@ describe('goalApiFor 路由', () => {
     expect(onRemotePush).toHaveBeenCalledTimes(1);
     expect(makerSpies.onGoalStatusChanged).not.toHaveBeenCalled();
     const listener = remotePushListeners[0];
-    // 其它设备 / 其它 channel / 其它会话都不触发
     listener({ deviceId: 'dev-2', channel: 'maker:goal:status-changed', payload: { sessionId: 'rs', goal: null } });
     listener({ deviceId: 'dev-1', channel: 'maker:event', payload: { sessionId: 'rs' } });
     listener({ deviceId: 'dev-1', channel: 'maker:goal:status-changed', payload: { sessionId: 'other', goal: null } });
@@ -200,8 +191,8 @@ describe('origin 注入竞态(Codex review #548 回归)', () => {
     const { learnApiFor } = await import('@/features/learn/learnTransport');
     const { remoteProjectsStore } = await import('@/features/device-link/remoteProjectsStore');
 
-    const api = learnApiFor('rs'); // 此刻 origin 尚未注册
-    remoteProjectsStore.setDeviceSessions('dev-1', 'Mac', [sess('rs')]); // 异步重拉完成,origin 注入
+    const api = learnApiFor('rs');
+    remoteProjectsStore.setDeviceSessions('dev-1', 'Mac', [sess('rs')]);
     api.cancel({ runId: 'r1' });
     expect(invoke).toHaveBeenCalledWith('dev-1', 'learn:cancel', [{ runId: 'r1' }]);
     expect(learnSpies.cancel).not.toHaveBeenCalled();
@@ -214,9 +205,9 @@ describe('origin 注入竞态(Codex review #548 回归)', () => {
     await primeOwnerFence();
 
     const cb = vi.fn();
-    subscribeLearnEvents('rs', cb); // origin 未注册 → 先绑本机
+    subscribeLearnEvents('rs', cb);
     expect(learnSpies.onEvent).toHaveBeenCalledTimes(1);
-    remoteProjectsStore.setDeviceSessions('dev-1', 'Mac', [sess('rs')]); // 注入 → 重绑
+    remoteProjectsStore.setDeviceSessions('dev-1', 'Mac', [sess('rs')]);
     expect(remotePushListeners.length).toBe(1);
     const evt = { type: 'state-changed', run: { runId: 'r1' } };
     remotePushListeners[0]({ deviceId: 'dev-1', channel: 'learn:event', payload: evt });
@@ -230,9 +221,9 @@ describe('origin 注入竞态(Codex review #548 回归)', () => {
     remoteProjectsStore.setDeviceSessions('dev-1', 'Mac', [sess('rs')]);
 
     const api = goalApiFor('rs');
-    api.pauseGoal('rs'); // 解析并粘滞 dev-1
-    remoteProjectsStore.setDeviceSessions('dev-1', 'Mac', []); // 模拟镜像清空(会话 origin 丢失)
-    api.resumeGoal('rs'); // 粘滞值兜底,仍走隧道
+    api.pauseGoal('rs');
+    remoteProjectsStore.setDeviceSessions('dev-1', 'Mac', []);
+    api.resumeGoal('rs');
     expect(invoke).toHaveBeenCalledWith('dev-1', 'maker:goal:pause', ['rs']);
     expect(invoke).toHaveBeenCalledWith('dev-1', 'maker:goal:resume', ['rs']);
     expect(makerSpies.resumeGoal).not.toHaveBeenCalled();
@@ -242,7 +233,6 @@ describe('origin 注入竞态(Codex review #548 回归)', () => {
 describe('listActiveRunsForSession 远程失败分类(终态 vs 瞬态)', () => {
   it('老被控端 CHANNEL_NOT_ALLOWED → ready:true 空 runs(终态,不触发调用方有界重试)', async () => {
     const { invoke } = stubElectron();
-    // Electron 包装后 renderer 实际看到的 message 形态(extractIpcError 靠 ": Error: " 前缀解码)
     invoke.mockRejectedValue(
       new Error(
         "Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel 'learn:list-runs' not allowed remotely",

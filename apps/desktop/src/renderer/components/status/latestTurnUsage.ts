@@ -1,7 +1,3 @@
-/**
- * latestTurnUsage — 跨 Harness（Claude Code / Codex / Pi / ACP 插件引擎）共用的最近一轮明细投影。
- */
-
 import type { TFunction } from 'i18next';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import {
@@ -45,7 +41,6 @@ function formatQuotaCacheLine(details: TurnUsageDetails, t: TFunction): string {
     rate: rate ?? '',
   });
 
-  // 卡片左列已有“缓存”标题，复用既有 i18n 后去掉重复前缀；中文再收成短标签。
   return localized
     .replace(/^[^:：]+[:：]\s*/, '')
     .replace(/^读取\s/, '读 ')

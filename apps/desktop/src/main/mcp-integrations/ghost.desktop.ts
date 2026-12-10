@@ -1,6 +1,5 @@
 import { callEvaluate, readEvaluationImageFile } from '../cindy-evaluate/runtime.js';
 import { resolveSafe as resolveEvaluationImage } from '../imageCacheStore.desktop.js';
-/** Desktop platform services for the shared plugin gateway. */
 import { publishPluginAppResult, pluginModelResult } from '../mcp-apps/pluginCards.js';
 import * as community from '../plugin-contributions/host.js';
 import { contributionOwnerKey, assertContributionOwner, getPreparedContribution } from '../plugin-contributions/prepared.js';
@@ -43,7 +42,6 @@ const gateway = createGhostGateway({
   publishImage: (...args) => publishImage(...args),
   getSessionFsSnapshot: (...args) => getSessionFsSnapshot(...args),
   getGhostCardService: (...args) => getGhostCardService(...args),
-  // Only the managed cloud image ships the GitHub device login helper.
   connectGhostGithubAccount: (...args) => getInstanceConfig() ? connectGhostGithubAccount(...args) : Promise.resolve(null),
   getGhostManager: (...args) => getGhostManager(...args),
   observeLoadedPluginVersion: (...args) => observeLoadedPluginVersion(...args),

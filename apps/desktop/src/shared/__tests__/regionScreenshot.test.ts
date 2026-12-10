@@ -13,9 +13,6 @@ import {
   validateRegionBitmap,
 } from '../regionScreenshot';
 
-// Phase 5/6 contract (unit): the production stitcher must not duplicate fixed chrome,
-// accept uncertain overlap, or exceed its memory budget. Previous geometry tests never
-// supplied successive frames. Minimal input: two 64x96 crops with a 24-row scroll.
 function scrollingFrame(offset: number, header = 0, footer = 0): RegionScreenshotBitmap {
   const width = 64, height = 96;
   const data = new Uint8Array(width * height * 4);
@@ -30,8 +27,6 @@ function scrollingFrame(offset: number, header = 0, footer = 0): RegionScreensho
 }
 
 describe('continuous region capture', () => {
-  // Preview must copy only visible rows, including across stitched parts; full
-  // export must remain identical after scrolling both ways. tier: unit.
   it('reads bounded preview rows across appended and prepended seams without changing export', () => {
     const capture = new ScrollCapture(scrollingFrame(24, 8, 8));
     capture.add(scrollingFrame(0, 8, 8));
@@ -45,8 +40,6 @@ describe('continuous region capture', () => {
     expect(capture.image()).toEqual(full);
   });
 
-  // User report: preview started at the top instead of the selection bottom.
-  // Cover right-first placement, left fallback and viewport clipping. tier: unit.
   it('anchors the side preview to the selection bottom and grows upwards', () => {
     for (const selection of [{ x: 300, y: 200, width: 600, height: 600 }, { x: 1400, y: 20, width: 500, height: 950 }]) {
       const layout = scrollCaptureLayout(selection, { width: 1920, height: 1080 })!;
@@ -95,9 +88,6 @@ describe('continuous region capture', () => {
     expect(capture.image()).toEqual(forward.image());
   });
 
-  // User report: the overlap warning appears before scrolling. Unit: a blinking
-  // caret or a small hover change must remain stationary, without replacing the
-  // accepted image. Existing tests only used byte-identical stationary frames.
   it('ignores local repainting at rest and still stitches the next scroll', () => {
     const first = scrollingFrame(0);
     const capture = new ScrollCapture(first);
@@ -113,9 +103,6 @@ describe('continuous region capture', () => {
     expect(capture.height).toBe(120);
   });
 
-  // Native QA found that whitespace diluted the confidence gap between paragraphs.
-  // Unit: repeated text shapes with a small unique suffix must still stitch at the
-  // exact offset. The dense-noise frames above never exercised this input.
   it('stitches sparse text-like paragraphs without accumulating blank footer rows', () => {
     const sparse = (offset: number): RegionScreenshotBitmap => {
       const width = 240, height = 240, data = new Uint8Array(width * height * 4).fill(255);
@@ -136,9 +123,6 @@ describe('continuous region capture', () => {
     expect(capture.height).toBe(308);
   });
 
-  // User report: ordinary scrolling stays on the mismatch notice. Unit coverage
-  // previously had no stationary side pane or small capture colour drift.
-  // Minimal production input: 64x96, a fixed left half, a 24-row scroll and +2 RGB.
   it('matches scrolling content beside a stationary pane with small capture drift', () => {
     const paneFrame = (offset: number, drift: number) => {
       const bitmap = scrollingFrame(offset);
@@ -156,10 +140,6 @@ describe('continuous region capture', () => {
     expect(capture.height).toBe(120);
   });
 
-  // PR #7300 native reproduction: chat text scrolls over a fixed wallpaper.
-  // The existing stationary-pane test separates background and content by column;
-  // here they share pixels. Unit: two overlapping crops must extend the image,
-  // while revisiting them must not add duplicate rows or alter exported colours.
   it('stitches text over a stationary wallpaper without duplicating a return scroll', () => {
     const chat = (offset: number, light: boolean): RegionScreenshotBitmap => {
       const width = 240, height = 240, data = new Uint8Array(width * height * 4);
@@ -205,12 +185,10 @@ describe('continuous region capture', () => {
 
   it('keeps the control panel outside the capture, or refuses an impossible placement', () => {
     const display = { x: -1920, y: 0, width: 1920, height: 1080 };
-    // Layout uses display-local coordinates on negative-origin monitors too.
     const selection = { x: 20, y: 20, width: 1200, height: 700 };
     const panel = recordingControlsBounds(selection, display, false)!;
     expect(panel).not.toBeNull();
     expect(panel.y >= selection.y + selection.height || panel.x >= selection.x + selection.width).toBe(true);
-    // Hover labels on the controls open away from the selection, never into the recorded pixels.
     expect(recordingControlsTipSide(panel, selection)).toBe('bottom');
     const low = { x: 200, y: 600, width: 1200, height: 400 };
     expect(recordingControlsTipSide(recordingControlsBounds(low, display, false)!, low)).toBe('top');
@@ -219,11 +197,9 @@ describe('continuous region capture', () => {
     const right = { x: 620, y: 0, width: 1300, height: 1080 };
     expect(recordingControlsTipSide(recordingControlsBounds(right, display, false)!, right)).toBe('left');
     expect(recordingControlsBounds({ ...display, x: 0, y: 0 }, display, false)).toBeNull();
-    // The former tall panel rejected this region; compact controls fit while annotations do not.
     const wide = { x: 0, y: 0, width: 1920, height: 980 };
     expect(recordingControlsBounds(wide, display, false)?.y).toBeGreaterThanOrEqual(980);
     expect(recordingControlsBounds(wide, display, true)).toBeNull();
-    // The scrolling preview must remain reachable even beside a low selection.
     const viewport = { width: 1920, height: 1080 };
     for (const region of [{ x: 300, y: 800, width: 600, height: 200 }, { x: 10, y: 20, width: 1900, height: 700 }]) {
       const layout = scrollCaptureLayout(region, viewport)!;
@@ -238,14 +214,10 @@ describe('continuous region capture', () => {
     }
   });
 
-  // User report (macOS): screenshot chrome sat under the camera housing and over the Dock;
-  // live layouts only knew the display size. Minimal input: a 1470x956 notched display with
-  // a 33pt menu bar, 32pt notch and 70pt Dock. tier: unit.
   it('keeps live controls out of the menu bar, notch and Dock while room remains', () => {
     const bounds = { x: 0, y: 0, width: 1470, height: 956 };
     const area = regionChromeArea(bounds, { x: 0, y: 33, width: 1470, height: 853 }, 32);
     expect(area).toEqual({ x: 0, y: 33, width: 1470, height: 853 });
-    // An auto-hidden menu bar leaves the notch; negative-origin displays stay display-local.
     expect(regionChromeArea({ ...bounds, x: -1470 }, { ...bounds, x: -1470 }, 32)).toEqual({ x: 0, y: 32, width: 1470, height: 924 });
     expect(regionChromeArea(bounds, { x: 0, y: 0, width: 100, height: 956 })).toEqual(bounds);
     const viewport = { width: 1470, height: 956 };
@@ -254,11 +226,9 @@ describe('continuous region capture', () => {
     const nearTop = { x: 200, y: 40, width: 700, height: 500 };
     const layout = scrollCaptureLayout(nearTop, viewport, area)!;
     for (const rect of [layout.preview, layout.auto, layout.actions]) expect(inside(rect)).toBe(true);
-    // Without the area the controls fit under this selection only by covering the Dock.
     const nearDock = { x: 200, y: 300, width: 700, height: 530 };
     expect(inside(recordingControlsBounds(nearDock, viewport, false)!)).toBe(false);
     expect(inside(recordingControlsBounds(nearDock, viewport, false, undefined, area)!)).toBe(true);
-    // A selection filling the chrome area still gets controls on the display.
     const filling = { x: 0, y: 33, width: 1470, height: 800 };
     expect(recordingControlsBounds(filling, viewport, false, undefined, area)!.y).toBeGreaterThanOrEqual(833);
   });
@@ -274,14 +244,8 @@ describe('continuous region capture', () => {
   });
 });
 
-/**
- * 框选截图的坐标与 payload 契约: 浮层上报 DIP 选区与最终像素, main 校验后写剪贴板 /
- * 保存 / 贴图。原图来自 desktopCapturer 缩略图, 多屏共用一个尺寸上限, 混合 DPI 时较小
- * 的屏会被放大; 裁剪若按 bounds × scaleFactor 计算会截错位置, 不缩回则是放大后的模糊图。
- */
 describe('region screenshot geometry', () => {
   it('maps DIP selections onto the frozen image and keeps physical output size', () => {
-    // 1x 屏的缩略图被 4K 副屏的尺寸上限放大到 2 倍
     expect(
       regionSelectionToImageCrop(
         { x: 100, y: 50, width: 200, height: 100 },
@@ -293,7 +257,6 @@ describe('region screenshot geometry', () => {
       crop: { x: 200, y: 100, width: 400, height: 200 },
       output: { width: 200, height: 100 },
     });
-    // Retina 屏缩略图即物理分辨率: 原样输出, 不缩放
     expect(
       regionSelectionToImageCrop(
         { x: 10, y: 10, width: 300, height: 200 },
@@ -317,8 +280,6 @@ describe('region screenshot geometry', () => {
     expect(normalizeRegionSelection('10,10,20,20', viewport)).toBeNull();
   });
 
-  // 150% 缩放下 1 DIP = 1.5 物理像素: 选区必须落在物理像素网格上, 键盘微调 1 个物理像素
-  // (1/1.5 DIP) 才不会被取整吞掉, 裁剪也不会多 / 少一列像素。
   it('aligns selections to the physical pixel grid on fractional scale factors', () => {
     const viewport = { width: 1707, height: 960 };
     const selection = normalizeRegionSelection(
@@ -330,33 +291,28 @@ describe('region screenshot geometry', () => {
     for (const value of Object.values(selection!)) {
       expect(Math.abs(value * 1.5 - Math.round(value * 1.5))).toBeLessThan(1e-9);
     }
-    // 不足一个物理像素的选区视为空
     expect(normalizeRegionSelection({ x: 5, y: 5, width: 0.2, height: 10 }, viewport, 2)).toBeNull();
   });
 
   it('resizes through the opposite edge, keeps corner squares inside the display, and nudges', () => {
     const viewport = { width: 800, height: 600 };
     const start = { x: 100, y: 100, width: 200, height: 100 };
-    // 左边手柄拖过右边: 翻转而不是出现负宽度
     expect(resizeRegion(start, 'w', { x: 350, y: 0 }, viewport)).toEqual({
       x: 300,
       y: 100,
       width: 50,
       height: 100,
     });
-    // Shift + 角手柄: 以对角为锚点的正方形, 被屏幕边缘截住时整体缩小
     expect(resizeRegion(start, 'se', { x: 900, y: 150 }, viewport, true)).toEqual({
       x: 100,
       y: 100,
       width: 500,
       height: 500,
     });
-    // Alt + 方向键缩小时至少保留一步, 平移不越出屏幕
     expect(nudgeRegion(start, 'ArrowLeft', 300, viewport, true).width).toBe(300);
     expect(nudgeRegion({ ...start, x: 795 }, 'ArrowRight', 10, viewport).x).toBe(600);
   });
 
-  // 滚轮在候选里逐级切换: 顺序必须由内到外、末尾是整块屏, 重复或越级变小的项会让滚轮「卡住」或跳回内层。
   it('orders snap candidates from the innermost element out to the whole display', () => {
     const viewport = { width: 1000, height: 800 };
     const window = { id: 3, rect: { x: 100, y: 100, width: 600, height: 500 } };
@@ -367,9 +323,7 @@ describe('region screenshot geometry', () => {
         { x: 140, y: 140, width: 40, height: 20 },
         { x: 140, y: 140, width: 40, height: 20 },
         { x: 120, y: 120, width: 300, height: 200 },
-        // 识别程序偶发的异常外层: 比内层还小, 跳过
         { x: 145, y: 145, width: 10, height: 10 },
-        // 不包含指针的区域不可能被选中
         { x: 500, y: 500, width: 50, height: 50 },
       ],
       viewport,
@@ -383,10 +337,6 @@ describe('region screenshot geometry', () => {
   });
 });
 
-/**
- * 页面导出的最终像素直接进 nativeImage.createFromBitmap; 尺寸与字节数对不上会得到错乱
- * 图像, 超出显示器的尺寸是异常 payload (electron-security: IPC 入参在 main 侧重新校验)。
- */
 describe('region screenshot export payload', () => {
   const limit = { width: 100, height: 50 };
   it.each([

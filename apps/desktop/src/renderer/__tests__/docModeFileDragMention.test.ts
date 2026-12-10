@@ -51,8 +51,6 @@ function makeEditorWithDragCaret(text: string): Editor {
   ]);
 }
 
-// titled 是 session chip 专用 attr,file / dir 用默认 false;fixture 显式写上,
-// 让「插入 attrs」与 getJSON 的输出(含默认值)可以直接 toEqual 比对。
 const fileMention: MentionChipAttrs = {
   kind: 'file',
   label: 'README.md',

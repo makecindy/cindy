@@ -2,10 +2,6 @@ import { getDbClient } from '../localDb/client/current.js';
 import { withSessionRouteLock } from '../localDb/sessionRouteLock.js';
 import { ARCHIVE_CANDIDATE_SELECT, type ArchiveCandidateRow } from '../task-management/eligibility.js';
 
-/**
- * Owner input or a question for the owner since the round started. Scheduled
- * and delegated executions do not count. CASE guards malformed JSON rows.
- */
 const OWNER_MESSAGE_SINCE_SQL = `SELECT 1 AS hit FROM messages
   WHERE session_id = ? AND role IN ('user', 'ask_user', 'plan_review') AND created_at >= ? AND rewind_at IS NULL
     AND CASE WHEN role = 'user' AND json_valid(agent_meta)
@@ -31,19 +27,13 @@ export interface QuietRunArchivePorts {
   isBusy(sessionId: string): boolean;
   hasPendingInput(sessionId: string): boolean;
   waitForSettlement?(sessionId: string, sinceMs: number): Promise<void>;
-  /** Wait for pending async queue-snapshot writes before querying `CANDIDATE_SQL`'s `queued` bit. */
   flushQueueSnapshots?(sessionId: string): Promise<void>;
-  /** Optional check inside the route lock; return true to keep the task open (e.g. dirty worktree). */
   shouldKeepOpen?(row: ArchiveCandidateRow): Promise<boolean> | boolean;
-  /** Called with the route lock held. Recheck before the archive write. */
   writeArchive(sessionId: string, options: { beforeWrite(): void; archivedAt: number | null }): Promise<void>;
-  /** Called with the route lock held. Atomically soft-delete an unused zero-message session. */
   writeDeleteUnused?(sessionId: string, options: { beforeWrite(): void }): Promise<void>;
-  /** Called after `writeDeleteUnused` commits and releases the route lock (e.g. Host worktree/runtime disposal). */
   afterDeleteUnused?(sessionId: string): Promise<void> | void;
 }
 
-/** Both launchers use the same eligibility and last-second write guard for quiet rounds. */
 export function createQuietRunArchive(ports: QuietRunArchivePorts) {
   const untouched = (id: string, since: number) =>
     (ports.lastUserActionAt(id) ?? 0) < since && !ports.isBusy(id) && !ports.hasPendingInput(id);
@@ -81,7 +71,6 @@ export function createQuietRunArchive(ports: QuietRunArchivePorts) {
         ports.assertOwner?.();
         const db = getDbClient();
         const row = await db.queryOne<ArchiveCandidateRow & { snoozedAt: number | null }>(CANDIDATE_SQL, [id]);
-        // The runtime check handles the gap before a terminal turn timestamp reaches storage.
         if (!row || row.status !== 'active' || row.pinnedAt != null || row.queued
           || (row.snoozedAt ?? 0) >= since) return;
         if (await db.queryOne(OWNER_MESSAGE_SINCE_SQL, [id, since])) return;
@@ -132,8 +121,6 @@ export function createQuietRunArchive(ports: QuietRunArchivePorts) {
           await ports.writeDeleteUnused!(id, { beforeWrite });
           deleted = true;
         } catch (error) {
-          // `unusedOnly: true` rejects with PRECONDITION_FAILED if the session became used
-          // right before commit; leave it untouched.
           if (error === superseded || (error as { code?: unknown } | null)?.code === 'PRECONDITION_FAILED') return;
           throw error;
         }

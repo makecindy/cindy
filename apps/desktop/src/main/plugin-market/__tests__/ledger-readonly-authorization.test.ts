@@ -1,21 +1,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { LEDGER_PENDING_FILE, PluginMarketLedger, type PluginMarketInstallationRecord } from '../ledger';
-
-/**
- * 测试价值
- * - 被测生产入口：PluginMarketLedger.installationForAuthorizationReadOnly（Host 的 setup-status 在 hold 中判
- *   tokenBroker 资格时读市场账本用它），对照同一份文件上的 installationForAuthorization（修复型读取）。
- * - 用户可观察结果：桌面占用 profile 时，Host 的显示查询读到与修复型读取相同的安装记录，但账本目录逐文件
- *   （名称、字节、mtime）不变；证据读不了时同样拒绝，不把它当成“没有记录”。
- * - 现有覆盖缺口：4B-5 收敛复验 P1-2——资格判定经 readFiles 恢复读取，只剩 .bak 时改名为主账本，有 pending
- *   journal 时写出三份账本并删除 journal；现有账本测试只覆盖修复型读取。
- * - 最小失败输入与 tier：主账本缺失只剩 .bak；有效 pending（快照与主账本不同）；pending 不可读；主账本损坏。unit。
- */
 
 const roots: string[] = [];
 afterEach(() => {
@@ -52,7 +42,6 @@ const ledgerText = (records: PluginMarketInstallationRecord[], main = false) => 
   ...(main ? { defaultInstallOptOuts: {} } : {}),
 }, null, 2) + '\n';
 
-/** Every file in the ledger directory with its bytes and mtime (ns). */
 function snapshot(dir: string): string[] {
   return fs.readdirSync(dir).sort().map((name) => {
     const file = path.join(dir, name);
@@ -63,8 +52,34 @@ function snapshot(dir: string): string[] {
 
 const target = { ghostId: 'cindy-test' };
 
+it('lets the uninstall finish local cleanup before propagating a failed ledger publication', async () => {
+  const { dir, filePath, ledger } = harness();
+  const installed = record();
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(filePath, ledgerText([installed], true));
+  const failure = new Error('synthetic market ledger publication failure');
+  const rename = fs.renameSync;
+  const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+    if (to === filePath) throw failure;
+    rename(from, to);
+  });
+  const clearPageActivity = vi.fn();
+  try {
+    await expect(ledger.removeWithInstallation(installed, 'local', () => {}, async commit => {
+      commit();
+      clearPageActivity();
+    })).rejects.toBe(failure);
+  } finally {
+    renameSpy.mockRestore();
+  }
+  expect(clearPageActivity).toHaveBeenCalledOnce();
+  expect(fs.existsSync(path.join(dir, LEDGER_PENDING_FILE))).toBe(true);
+  ledger.recoverInterruptedWrite();
+  expect(ledger.installationForGhost(installed.ghostId)?.installed).toBe(false);
+});
+
 describe('installationForAuthorizationReadOnly', () => {
-  it('reads a lone .bak in place: the same record as the repairing read, nothing renamed', () => {
+  it('reads a lone .bak in place: both queries leave the original backup untouched', () => {
     const { dir, filePath, ledger } = harness();
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(`${filePath}.bak`, ledgerText([record()], true));
@@ -74,9 +89,8 @@ describe('installationForAuthorizationReadOnly', () => {
     expect(snapshot(dir)).toEqual(before);
     expect(readOnly).toMatchObject({ ghostId: 'cindy-test', version: '1.0.0' });
 
-    // Control: the repairing read gives the same answer and restores the backup.
     expect(ledger.installationForAuthorization(target)).toEqual(readOnly);
-    expect(fs.readdirSync(dir).sort()).toEqual(['ledger.v1.json']);
+    expect(snapshot(dir)).toEqual(before);
   });
 
   it('applies a valid pending journal in memory: the record its replay writes, files untouched', () => {
@@ -93,8 +107,9 @@ describe('installationForAuthorizationReadOnly', () => {
     expect(snapshot(dir)).toEqual(before);
     expect(readOnly).toMatchObject({ version: '2.0.0', releaseId: 'release-2' });
 
-    // Control: the repairing read replays the journal and lands on the same record.
     expect(ledger.installationForAuthorization(target)).toEqual(readOnly);
+    expect(snapshot(dir)).toEqual(before);
+    ledger.recoverInterruptedWrite();
     expect(fs.existsSync(path.join(dir, LEDGER_PENDING_FILE))).toBe(false);
   });
 
@@ -126,4 +141,89 @@ describe('installationForAuthorizationReadOnly', () => {
     expect(ledger.installationForAuthorizationReadOnly(target)).toBeNull();
     expect(fs.existsSync(dir)).toBe(false);
   });
+});
+
+describe('uninstall against an interrupted market publication', () => {
+  it('checks the complete pending view and leaves every file untouched on rejection', () => {
+    const { dir, filePath, ledger } = harness();
+    const old = record({ namespace: null });
+    const next = { ...old, releaseId: 'new-release', version: '2.0.0' };
+    fs.mkdirSync(dir, { recursive: true });
+    const namespaced = path.join(dir, 'ns-ledger.v1.json');
+    const custom = path.join(dir, 'custom-ledger.v1.json');
+    fs.writeFileSync(filePath + '.bak', ledgerText([old], true));
+    fs.writeFileSync(custom, ledgerText([]));
+    fs.writeFileSync(custom + '.bak', ledgerText([]));
+    fs.writeFileSync(namespaced + '.bak', ledgerText([]));
+    const targets = { main: ledgerText([next], true), custom: ledgerText([]), namespaced: ledgerText([]) };
+    const pending = path.join(dir, LEDGER_PENDING_FILE);
+    fs.writeFileSync(pending + '.bak', JSON.stringify({ schemaVersion: 1, targets }));
+    const initial = snapshot(dir);
+    expect(ledger.installationForLocalUninstall(next)).toEqual(next);
+    expect(ledger.installationForLocalUninstall({ ...next, pluginId: 'wrong' })).toBeNull();
+    expect(ledger.installationForLocalUninstall({ ...next, ghostId: 'absent' })).toBeNull();
+    expect(ledger.markRemovedRecordIfUnchanged(old, 'owner')).toBe(false);
+    expect(snapshot(dir)).toEqual(initial);
+    for (const corrupt of ['{', JSON.stringify({ schemaVersion: 1, targets: {
+      ...targets, custom: ledgerText([{ ...next, source: 'local-market' }]),
+    } })]) {
+      fs.writeFileSync(pending, corrupt);
+      const before = snapshot(dir);
+      expect(() => ledger.installationForLocalUninstall({ ghostId: 'unrelated' })).toThrow();
+    expect(() => ledger.installationForLocalUninstall(next)).toThrow();
+      expect(() => ledger.markRemovedRecordIfUnchanged(next, 'owner')).toThrow();
+      expect(snapshot(dir)).toEqual(before);
+    }
+    fs.unlinkSync(pending);
+    expect(ledger.markRemovedRecordIfUnchanged(next, 'owner')).toBe(true);
+    expect(fs.existsSync(pending + '.bak')).toBe(false);
+    expect(ledger.installationForPlugin(next)?.installed).toBe(false);
+  });
+});
+
+it('preserves a newer pending release that arrived after preflight and before lock admission', () => {
+  const { dir, ledger } = harness();
+  const previous = record();
+  ledger.upsertInstallation(previous);
+  const pending = path.join(dir, LEDGER_PENDING_FILE);
+  const current = record({ releaseId: 'replacement', version: '2.0.0' });
+  const interrupted = JSON.stringify({ schemaVersion: 1, targets: {
+    main: ledgerText([current], true), custom: ledgerText([]), namespaced: ledgerText([]),
+  } });
+  let atAdmission: string[] | undefined;
+  const exec = DatabaseSync.prototype.exec;
+  const enter = vi.spyOn(DatabaseSync.prototype, 'exec').mockImplementation(function(this: DatabaseSync, sql: string) {
+    if (sql === 'BEGIN IMMEDIATE') {
+      fs.writeFileSync(pending, interrupted);
+      atAdmission = snapshot(dir);
+    }
+    return exec.call(this, sql);
+  });
+  try {
+    expect(ledger.markRemovedRecordIfUnchanged(previous, 'owner')).toBe(false);
+    expect(snapshot(dir)).toEqual(atAdmission);
+    expect(ledger.installationForLocalUninstall(current)).toEqual(current);
+  } finally {
+    enter.mockRestore();
+  }
+});
+
+it('restarts a read that overlapped a complete publication of all three ledger files', () => {
+  const { filePath, ledger } = harness();
+  ledger.upsertInstallation(record());
+  const read = fs.readFileSync;
+  let published = false;
+  const intercept = vi.spyOn(fs, 'readFileSync').mockImplementation((...args: Parameters<typeof read>) => {
+    const contents = read(...args);
+    if (!published && args[0] === filePath) {
+      published = true;
+      new PluginMarketLedger(filePath).upsertInstallation(record({ version: '2.0.0' }));
+    }
+    return contents;
+  });
+  try {
+    expect(ledger.installationForLocalUninstall(target)?.version).toBe('2.0.0');
+  } finally {
+    intercept.mockRestore();
+  }
 });

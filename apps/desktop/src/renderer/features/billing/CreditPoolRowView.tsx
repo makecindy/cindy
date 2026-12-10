@@ -1,7 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import { QuotaBar } from '@/components/status/QuotaBar';
 
-/** 计费页和分享详情共用的只读余额行；未知总额不显示百分比。 */
 export function CreditPoolRowView({
   label,
   remaining,

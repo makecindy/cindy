@@ -117,8 +117,6 @@ describe('task label tools', () => {
     ).toBe('INVALID_CONFIRMATION');
   });
 
-  // Unit: the actual tool registry applies the host-supplied plugin identity.
-  // Task-scoped UI tests cannot catch omitted targets or a stale owner preview.
   it('requires explicit plugin targets and binds a delete preview to its plugin and owner', async () => {
     const caller = { kind: 'plugin' as const, pluginId: 'labels', dataOwnerId: 'owner', ownerGeneration: 1 };
     const context = { hostCaller: caller };
@@ -144,7 +142,6 @@ describe('task label tools', () => {
   });
 
   it('unwraps the XML-style {item:[...]} folded tag id arrays', async () => {
-    // glm 兼容层把数组参数序列化成 <item> 重复标签(images/queued_message_ids 同病)。
     const h = setup();
     await h.call('add_task_tags', { tag_ids: { item: ['red', 'blue'] } });
     expect(h.execute).toHaveBeenLastCalledWith('a', {

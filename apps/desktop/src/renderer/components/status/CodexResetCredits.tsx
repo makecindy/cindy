@@ -7,7 +7,6 @@ import { Collapse } from '@/components/ui/collapse';
 import { CodexResetAutoUseControl } from './CodexResetAutoUseControl';
 import { formatQuotaResetAt } from './usageCardModel';
 
-/** Shared reset list for provider settings and the usage dialog. */
 export function CodexResetCredits({ snapshot, busy, canReset, canRetry = false, onReset, variant, providerId = 'openai', onChanged }: {
   variant: 'embedded' | 'dialog';
   providerId?: string;

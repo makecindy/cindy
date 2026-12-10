@@ -48,16 +48,13 @@ describe('Pi version IPC boundary', () => {
   it('keeps only the refusal its own write guard threw; any other coded error leaves as the fixed failure', async () => {
     const target = { source: 'upstream', version: '0.87.1' };
     const privateDetail = 'synthetic-private-directory';
-    // Desktop shape, no guard: an Error that looks like an IPC error is still redacted.
     manager.install.mockRejectedValueOnce(Object.assign(new Error(privateDetail), { code: 'INTERNAL' }));
     await expect(handlers.install({}, target)).rejects.toMatchObject({ code: 'INTERNAL', message: '[INTERNAL] Pi kernel installation failed' });
-    // Host shape: the guard's own refusal keeps its code and message ...
     const refusal = createIpcError('PRECONDITION_FAILED', 'desktop-handover');
     let calls = 0;
     const guard = () => { calls += 1; if (calls > 1) throw refusal; };
     manager.install.mockImplementationOnce(async (_request: unknown, publishGuard: () => void) => { publishGuard(); });
     await expect(handlers.install({}, target, guard)).rejects.toBe(refusal);
-    // ... while a coded error the manager threw does not borrow that path.
     manager.install.mockRejectedValueOnce(Object.assign(new Error(privateDetail), { code: 'PRECONDITION_FAILED' }));
     const leaked = await handlers.install({}, target, () => {}).catch((error: Error) => error);
     expect(leaked).toMatchObject({ code: 'INTERNAL', message: '[INTERNAL] Pi kernel installation failed' });

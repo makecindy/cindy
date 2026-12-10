@@ -7,17 +7,6 @@ import {
 } from '../../shared/conversationSearch';
 
 const log = createLogger('AtResourceService');
-/**
- * @-mention resource data layer — command-palette F2 / F5.
- *
- * Responsibilities:
- *   - Call maker → BaseAgent resource scanning and shape results into `AtResourceItem`.
- *   - Fuzzy-match + rank items against the user's query (what the user typed
- *     after the `@` trigger character).
- *   - Handle name conflicts (agent vs file with same name → agent wins).
- *
- * This module is pure TS, no React. The panel component consumes it.
- */
 
 export type AtResourceType =
   | 'file-picker'
@@ -33,28 +22,13 @@ export type AtResourceType =
 
 export interface AtResourceItem {
   type: AtResourceType;
-  /** Display name:
-   *  - file → basename with extension
-   *  - dir  → basename (no trailing slash; UI adds it for visual hint)
-   *  - agent → filename without `.md`
-   */
   name: string;
-  /** Workspace-relative path, an explicitly picked absolute path, or a stable Cindy context deep link. Used for:
-   *  - display "apps/server/src/routes" (minus basename) in right column
-   *  - serialization on submit: `@relPath` / `@relPath/` / `@.claude/agents/<name>.md`
-   */
   relPath: string;
-  /** Agent description from YAML frontmatter (agents only). */
   description?: string;
-  /** Plugin display name for plugin rows and Agent projection. */
   sourceLabel?: string;
-  /** Stable Plugin id. Present on plugin rows only. */
   pluginId?: string;
-  /** Installed plugin icon as a validated data URL. Present on plugin rows when declared. */
   iconDataUrl?: string;
-  /** @internal Pre-computed lowercase for filter performance. */
   _nameLower?: string;
-  /** @internal Pre-computed lowercase for filter performance. */
   _relPathLower?: string;
 }
 
@@ -86,15 +60,10 @@ const EMPTY_QUERY_SECTIONS: ReadonlyArray<ReadonlySet<AtResourceType>> = [
 export type PaletteAgentKind = 'claude-code' | 'codex' | 'pi';
 
 export interface AtResourceScanContext {
-  /** Current local task. Its built-in browser tabs are the only tabs exposed. */
   sessionId?: string;
-  /** False for SSH/device-link so candidates never leak from the controller machine. */
   includeLocalContext?: boolean;
-  /** Historical tasks are read from the execution device's local database. */
   includeTaskHistory?: boolean;
-  /** Resolved i18n label used to match and display untitled tasks. */
   unnamedLabel?: string;
-  /** Emit usable sources immediately while slower providers are still loading. */
   onPartial?: (result: ScanResult) => void;
 }
 
@@ -312,7 +281,6 @@ async function searchRemoteHistoricalTasks(
       unnamedLabel,
     );
   } catch {
-    // Older controlled clients do not allow the conversation-search channel.
     const sessions = await window.electronAPI.deviceLink.invoke(
       deviceId,
       'local-db:sessions:list',
@@ -322,24 +290,11 @@ async function searchRemoteHistoricalTasks(
   }
 }
 
-/**
- * Load candidate @-resources from independent workspace/context providers.
- * Partial provider failures keep the remaining candidates usable; the caller
- * receives `success:false` only when every applicable provider failed.
- *
- * De-dup rule (F5 spec): when an agent and a file share the same `name`,
- * the agent wins. This is extremely rare in practice but we log a warning
- * as the spec requires.
- */
 export async function scanAtResources(
   workingDir: string,
   agentKind: PaletteAgentKind,
   cap = 2000,
   query?: string,
-  /**
-   * device-link 远程会话:传被控设备 deviceId → 经隧道在**被控端**扫描其文件
-   * (workingDir 是被控端路径)。不传 = 本机扫描。channel 与本地完全一致,被控端跑同一 handler。
-   */
   deviceId?: string,
   context?: AtResourceScanContext,
 ): Promise<ScanResult> {
@@ -488,9 +443,6 @@ export async function scanAtResources(
     };
   }
 
-  // Split into buckets so we can apply the agent-wins rule, then
-  // reassemble in a deterministic order (agents first in the raw list —
-  // the UI will re-rank during filtering anyway).
   const workspace = normalizeWorkspaceResources(res);
 
   const contextual = normalizeContextResources(contextResult);
@@ -505,32 +457,18 @@ export async function scanAtResources(
   };
 }
 
-/**
- * Lightweight fuzzy scorer. Returns a positive number (higher = better) if
- * the query characters appear in order inside `name` or `relPath`. Returns
- * -1 for no match.
- *
- * Scoring priorities (per F2 spec "filename优先于路径"):
- *   +1000 — name starts with query (exact prefix)
- *   +500  — name contains query as a contiguous substring
- *   +100  — name matches fuzzy in-order
- *   +50   — path (not name) matches fuzzy in-order
- *
- * Length tiebreak: shorter names score slightly higher (closer to prefix).
- */
 export function scoreAtResourceItem(item: AtResourceItem, q: string): number {
   return scoreItem(item, q);
 }
 
 function scoreItem(item: AtResourceItem, q: string): number {
-  if (!q) return 1; // empty query = everything matches with baseline score
+  if (!q) return 1;
   const name = item._nameLower ?? item.name.toLowerCase();
   const rel = item._relPathLower ?? item.relPath.toLowerCase();
 
   if (name.startsWith(q)) return 1000 - name.length;
   if (name.includes(q)) return 500 - name.length;
 
-  // Fuzzy: all chars of q appear in order in name?
   if (fuzzyInOrder(name, q)) return 100 - name.length;
   if (fuzzyInOrder(rel, q)) return 50 - rel.length / 10;
   return -1;
@@ -560,7 +498,6 @@ function emptyQueryResources(items: AtResourceItem[], limit: number): AtResource
   return selected;
 }
 
-/** Return a path prefix when a directory can remain inside the active @ query. */
 export function getAtDirectoryCompletionQuery(
   item: AtResourceItem,
   allowWhitespace = false,
@@ -571,7 +508,6 @@ export function getAtDirectoryCompletionQuery(
   return `${relPath}/`;
 }
 
-/** Build an item returned by the native picker without importing Node path APIs. */
 export function createAtResourceFromNativePath(
   selectedPath: string,
   kind: 'file' | 'directory',
@@ -597,7 +533,6 @@ export function createAtResourceFromNativePath(
   return { type: kind === 'directory' ? 'dir' : 'file', name, relPath };
 }
 
-/** Keep usable candidates visible while a narrower async query is still loading. */
 export function mergeAtResourceItems(
   previous: readonly AtResourceItem[],
   incoming: readonly AtResourceItem[],
@@ -613,11 +548,6 @@ export function mergeAtResourceItems(
   return merged;
 }
 
-/**
- * Empty queries expose only a small curated set of contextual resources.
- * Once the user types, every source — including files and directories — is
- * ranked in the same pool and capped to a compact global result list.
- */
 export function filterAtResources(
   items: AtResourceItem[],
   query: string,
@@ -639,8 +569,6 @@ export function filterAtResources(
     || a.item.name.localeCompare(b.item.name)
     || a.item.relPath.localeCompare(b.item.relPath)
   ));
-  // Cap rendered items — the panel is max ~9 visible rows; rendering
-  // beyond `resultLimit` wastes DOM nodes and causes jank on large projects.
   if (scored.length > resultLimit) scored.length = resultLimit;
   return scored.map((s) => s.item);
 }

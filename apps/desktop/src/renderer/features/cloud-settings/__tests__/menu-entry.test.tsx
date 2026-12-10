@@ -66,12 +66,6 @@ it.each(['cloud', 'local'])(
   },
 );
 
-// 测试价值
-// - 生产入口与可观察结果:MachineSwitcherMenu 侧栏任务范围下拉菜单;有云主机入口权限的组织成员打开菜单时不再出现管理/添加/准备中云主机入口,也不再发起 cloudComputerEntry IPC 读取。
-// - Bug／规则依据:2026-11-27 用户纠正(settings-pages.md「Device access pills」/ My devices):云主机的添加与管理只放在「远程连接 → 我的设备」,不放在侧栏任务范围菜单。
-// - 现有覆盖缺口:原用例把 useOptionalAuthUser 固定为 null 且未注入 cloudComputerEntry,无法拦住侧栏菜单渲染云主机入口。
-// - 最小失败输入:组织成员 + deviceLink.cloudComputerEntry 返回可管理且可再添加一台的云主机入口 → 修复前菜单会渲染 manageCloud / addCloud 两项并调用该 IPC。
-// - tier:unit(jsdom),复用本文件已有的 MachineSwitcherMenu 菜单渲染夹具。
 it('keeps cloud computer actions out of the sidebar machine menu even for eligible org members', async () => {
   const cloudComputerEntry = vi.fn(async () => ({
     enabled: true,
@@ -88,7 +82,6 @@ it('keeps cloud computer actions out of the sidebar machine menu even for eligib
   });
 
   await setup();
-  // Flush microtasks so an accidental async cloudComputerEntry read would resolve and render before assertion.
   await act(async () => {
     await Promise.resolve();
   });

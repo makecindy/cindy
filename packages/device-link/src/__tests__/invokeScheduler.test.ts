@@ -18,8 +18,6 @@ const flush = async () => {
 };
 afterEach(() => vi.useRealTimers());
 
-// #15631: a paused automation must release its send lease immediately, even
-// when the target's foreground admission slots remain full.
 it('removes only the cancelled guarded retry while waiting for admission', async () => {
   const scheduler = new InvokeScheduler();
   const gate = deferred();
@@ -46,8 +44,6 @@ it('removes only the cancelled guarded retry while waiting for admission', async
 });
 
 describe("invoke admission", () => {
-  // Unit: a full ordinary waiting queue used to reject Stop before checking
-  // its idle interactive slot. Existing coverage saturated active slots only.
   it('uses existing interactive capacity even when ordinary waiting positions are full', async () => {
     const scheduler = new InvokeScheduler();
     const bulk = deferred();
@@ -69,8 +65,6 @@ describe("invoke admission", () => {
     expect(scheduler.snapshot('host')).toMatchObject({ active: 0, queued: 0 });
   });
 
-  // Incident: queue-full was visible but its 12 occupants and 128 waiters were
-  // not. Unit, real admission boundary; no payload is retained by diagnostics.
   it('reports who occupies a full physical-host queue before rejecting new work', async () => {
     let now = 0;
     const emit = vi.fn();
@@ -84,7 +78,6 @@ describe("invoke admission", () => {
     now = 2_000;
     for (let n = 0; n < 20; n++) await expect(scheduler.run('host', false, 30_000, async () => 1))
       .rejects.toMatchObject({ code: 'BACKPRESSURE' });
-    // A request flood cannot suppress the independent transport-failure sample.
     diagnostics.record('path', { reason: 'ack-timeout' });
     diagnostics.flush();
     const rows = emit.mock.calls.map(([message]) => JSON.parse(message.slice('device-link diagnostic '.length)));
@@ -99,8 +92,6 @@ describe("invoke admission", () => {
     active.resolve(); await Promise.all(pending);
   });
 
-  // A pressured peer previously refilled all four background slots. Exercise
-  // production admission with deferred reads: foreground/other peers still run.
   it("reduces pressured background concurrency and recovers after delivery", async () => {
     let pressured = true;
     const scheduler = new InvokeScheduler(peer => peer === "slow" && pressured);
@@ -165,8 +156,6 @@ describe("invoke admission", () => {
     expect(started).toEqual([...sameHost.filter(peer => peer !== cancelledPeer), "fresh"]);
   });
 
-  // Unit: a relay outage cancels unsent relay work, while bounded, healthy
-  // direct peers retain their queue and the existing concurrency limit.
   it("keeps direct-peer admissions without replaying cancelled relay writes", async () => {
     const scheduler = new InvokeScheduler();
     const active = deferred();
@@ -326,8 +315,6 @@ describe("invoke admission", () => {
     await Promise.all(pending);
   });
 
-  // A task view keeps up to twelve history/list reads in flight; before the allowance
-  // a send queued behind them until one settled (one relay round trip ≈ 0.5 s each).
   it("admits interactive writes beyond the twelve-slot limit and ahead of queued reads", async () => {
     const scheduler = new InvokeScheduler();
     const reads = Array.from({ length: 12 }, deferred);
@@ -339,7 +326,6 @@ describe("invoke admission", () => {
       started.push(`send-${index}`);
       return job.promise;
     }));
-    // Two extra slots: the third send waits, but still ahead of the queued read.
     expect(started).toEqual(["send-0", "send-1"]);
     sends[0].resolve();
     await flush();
@@ -347,7 +333,6 @@ describe("invoke admission", () => {
     sends[1].resolve();
     sends[2].resolve();
     await flush();
-    // Sends never borrow from the read limit: twelve reads are still running.
     expect(started).toEqual(["send-0", "send-1", "send-2"]);
     reads[0].resolve();
     await flush();
@@ -361,7 +346,6 @@ describe("invoke admission", () => {
       expect(isInteractiveInvoke(channel)).toBe(true);
       expect(resolveInvokePriority(channel, true)).toBe("interactive");
     }
-    // Queue-management edits and reads stay where they were.
     expect(resolveInvokePriority("maker:input:move")).toBe("foreground");
     expect(resolveInvokePriority("local-db:messages:view")).toBe("foreground");
     expect(resolveInvokePriority("local-db:messages:view", true)).toBe("background");
@@ -383,7 +367,6 @@ describe("invoke admission", () => {
   it("classifies PR reads as background and keeps control/lease maintenance outside the queue", () => {
     expect(isBackgroundInvoke("git-context:pr-refs:list")).toBe(true);
     expect(isBackgroundInvoke("git-context:pr-status")).toBe(true);
-    // 远程后台任务状态的定时复查让位于前台操作(停止通道仍是前台)。
     expect(isBackgroundInvoke("maker:session-background-activity")).toBe(true);
     expect(isBackgroundInvoke("maker:session-background-tasks:list")).toBe(true);
     expect(isBackgroundInvoke("maker:agent-task:stop")).toBe(false);
@@ -402,7 +385,6 @@ describe("invoke admission", () => {
     );
   });
 
-  // Unit: reports queued calls per scoped peer even when sibling shares hold all physical host slots.
   it("reports hasQueued per scoped peer across shared physical host capacity", async () => {
     const scheduler = new InvokeScheduler();
     const shareA = providerShareHostPeer("share-a", "host-1");

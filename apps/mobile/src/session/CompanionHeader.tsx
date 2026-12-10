@@ -16,21 +16,14 @@ import { CloudHomeSwitchSheet } from './CloudHomeSwitchSheet';
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
 import { useRouter } from 'expo-router';
 
-/** Presence dot before the computer name (the list's dot, sized for a 12pt line). */
 const PRESENCE_DOT = 6;
 
-/**
- * 伙伴私聊顶栏（C1，与群聊顶栏同一个 ChatIdentityHeader）：返回 + 身份（32 头像、名字、在线点与
- * 电脑名）+ 近况 + 伙伴设置。四宫格与身份区打开同一近况，设置按钮打开伙伴资料。
- */
 export function CompanionHeader(props: {
   nativeHeader?: boolean;
   resource: RemoteResource; deviceId: string; deviceName: string; online: boolean;
   avatarOnline?: boolean;
-  /** The companion is working on a reply (the avatar breathes). */
   working?: boolean;
   settingsRequest?: { page: 'memory' | 'capabilities'; sequence: number };
-  /** The teammate's conversation (this chat), whose delegations carry 近况's outputs. */
   sessionId: string;
   onSearch(): void; onBack(): void;
   beginDeletion?: () => () => void;
@@ -45,7 +38,6 @@ function CompanionHeaderContent({ nativeHeader, resource, deviceId, deviceName, 
   const styles = useThemedStyles(makeStyles);
   const navigation = useTeammateNavigation();
   const router = useRouter();
-  // A cloud companion is one teammate wherever it runs: name its main computer and offer to change it.
   const cloud = useCloudCompanionHome(true);
   const isCloudCompanion = Boolean(
     cloud.supported && cloud.actors.some(actor => actor.kind === 'bot' && actor.externalId === resource.ref.id),
@@ -61,8 +53,6 @@ function CompanionHeaderContent({ nativeHeader, resource, deviceId, deviceName, 
   const pending = useRef<(() => void) | null>(null);
   const name = resolveRemoteText(resource.display.title, i18n.language);
   const afterProfile = (action: () => void) => { pending.current = action; setProfile(false); };
-  // A cloud companion does not show its computer's presence (it belongs to the account, like an IM
-  // contact); a message that cannot get through is what asks to switch computers.
   const connection = online || homed ? '' : t('devices.resources.hostOffline');
   return <>
     <ChatIdentityHeader testIDPrefix="companion" routeOwnsBackdrop nativeHeader={nativeHeader}
@@ -105,7 +95,6 @@ function CompanionHeaderContent({ nativeHeader, resource, deviceId, deviceName, 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   subtitleRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
   presence: { width: PRESENCE_DOT, height: PRESENCE_DOT, borderRadius: radius.pill },
-  // Same tones as the list's StatusDot: ready when connected, the quiet border tone when not.
   presenceOn: { backgroundColor: colors.statusReady },
   presenceOff: { backgroundColor: colors.borderStrong },
 });

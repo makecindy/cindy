@@ -70,16 +70,6 @@ function automationScope(members: Session[]) {
   };
 }
 
-// Value: invoke the production group lifecycle and inspect persisted writes,
-// confirmation scope and cleanup. The existing candidate-selector unit tests
-// do not exercise this orchestration. Rule: dedicated dialogue menu must not
-// affect project/Bot/Make tasks or a local subset of a remote/mixed group.
-// The old source-count assertion broke when #6575 extracted this hook; exercise
-// real worktree preflight through IPC instead, including warning/cancel timing.
-// Minimal input: one eligible member plus pinned/running/foreign records.
-// Tier: unit; in-memory persistence and immediate confirmations, no real waits.
-// Standalone: pnpm wall 3.64s / Vitest 2.31s (tests 21ms); first cold load 23.06s
-// spent 14.21s initializing jsdom and 8.44s collecting modules (tests 25ms).
 function session(id: string, patch: Partial<Session> = {}): Session {
   return {
     id,
@@ -133,13 +123,6 @@ afterEach(() => {
 });
 
 describe('session group bulk lifecycle', () => {
-  // Review #7539: candidates captured before confirmation can become pinned,
-  // deleted, archived or leave their automation before the persisted write.
-  // Earlier running/takeover regressions did not change persisted metadata.
-  // Minimal input: two automation members, one changed during confirmation;
-  // invoke the production hook and verify persisted state and cleanup. Tier: unit.
-  // Six regressions fail before the fix. Standalone after fix: Vitest 2.19s
-  // (21 tests, 33ms), pnpm wall 3.87s on Windows (2026-10-27).
   it.each([
     ['pinned', { pinnedAt: '2026-10-27' }],
     ['deleted', { status: 'deleted' }],
@@ -211,11 +194,6 @@ describe('session group bulk lifecycle', () => {
     expect(toast.success).not.toHaveBeenCalled();
   });
 
-  // Review P1 regression: the new automation entry bypassed IM takeover checks
-  // and used candidates fixed before confirmation. Earlier tests had neither
-  // attached records nor state changes during awaits. Exercise real hook writes,
-  // query shutdown and result counts. Minimal input: one protected + one idle run.
-  // Tier: unit; deferred promises model confirmation/IPC timing without sleeps.
   it.each([false, true])(
     'excludes attached runs before confirmation (all attached=%s)',
     async (allAttached) => {
@@ -337,11 +315,6 @@ describe('session group bulk lifecycle', () => {
     expect(toast.success).toHaveBeenCalledWith('ccAgent.sidebar.archiveAll.archived:{"count":1}');
   });
 
-  // Feature: archive an automation from its group menu. Existing dialogue/project
-  // tests cannot detect matching by title or limiting writes to visible children.
-  // Minimal input: one displayed run, one hidden run and a same-title foreign run.
-  // Tier: unit, exercising the production hook with in-memory persistence.
-  // Standalone validation: Vitest 2.13s, tests 22ms (2026-10-27).
   it('archives the whole automation by identity, including hidden runs, without restoring archived runs', async () => {
     const runs = ['eligible', 'hidden', 'running', 'pinned', 'archived', 'foreign', 'remote'].map(
       (id) =>
@@ -386,9 +359,6 @@ describe('session group bulk lifecycle', () => {
     expect(view.options.navigate).toHaveBeenCalledWith('/cc-agent');
   });
 
-  // Regression: group archive discarded each member's unsent composer draft and
-  // its staged attachment copy, so Restore brought the history back without it.
-  // Real composerDraftStore; minimal input: one archived member with a draft.
   it('keeps an archived member unsent draft and staged attachment for restore', async () => {
     const stagedPath = 'C:/cache/chat-attachments/notes.bin';
     saveDraft('eligible', {
@@ -555,8 +525,6 @@ describe('session group bulk lifecycle', () => {
     },
   );
 
-  // Unit: a remote project and a local task share an ID. Confirming (or cancelling)
-  // the remote preview must never send a local status write or archive a newly added ID.
   it.each([false, true])('honours remote project confirmation (%s) on the selected device', async confirmed => {
     const view = mount([session('same')]);
     const project = { scope: 'remote', projectKey: 'device:studio:/repo', workingDir: '/repo',
@@ -630,8 +598,6 @@ describe('session group bulk lifecycle', () => {
       return 'updated';
     } } } });
     worktreeRemovalPreview.mockImplementation(async (id) => ({ hasWorktree: id === 'project', dirty: id === 'project' }));
-    // Project archive uses its own host receipt path. Preserve the real draft and
-    // staged file here too, including when restoring this task later.
     saveDraft('project', {
       text: plainTextToTiptapDoc('unsent project notes'),
       attachments: [{

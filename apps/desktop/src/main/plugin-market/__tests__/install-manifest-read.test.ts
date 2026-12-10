@@ -1,8 +1,3 @@
-/**
- * installCustomMarketPlugin — 安装前置的身份卡读取必须走限量句柄闸。
- * 详情展示后、确认安装前,本地市场目录仍是用户可写的活目录;按路径无界
- * readFile 会被换成超大文件或符号链接绕过发现层的闸。
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -84,7 +79,6 @@ const GOOD_MANIFEST: GhostManifest = {
 const GOOD_IDENTITY = {
   expectedGhostId: GOOD_MANIFEST.id,
   expectedVersion: GOOD_MANIFEST.version,
-  // 用户确认本身由 ghostInstallConsent 的用例覆盖；这里只验读取与打包闸。
   resolveConsent: async () => ({ mode: 'unprompted' as const }),
 };
 
@@ -127,7 +121,6 @@ describe('installCustomMarketPlugin · 身份卡读取闸', () => {
   it.runIf(process.platform !== 'win32')(
     'ghost.json 为符号链接 → GHOST_FILE_INVALID,不进入打包',
     async () => {
-      // 目标是合法清单也不放行:发现层拒链接,安装层跟随链接就等于绕闸。
       const outside = path.join(workDir, 'outside-ghost.json');
       await fs.promises.writeFile(outside, JSON.stringify(GOOD_MANIFEST));
       const pluginDir = path.join(workDir, 'plugin');
@@ -145,8 +138,6 @@ describe('installCustomMarketPlugin · 身份卡读取闸', () => {
   );
 
   it('ghost.json 超过 512 KiB → GHOST_FILE_INVALID,不进入打包', async () => {
-    // JSON 本身合法(合法清单 + 尾随空白撑体积):必须在读取层按大小拒,
-    // 不能等 parse/validate——那时超大文件已经整个进内存了。
     const pluginDir = path.join(workDir, 'plugin-big');
     await fs.promises.mkdir(pluginDir, { recursive: true });
     await fs.promises.writeFile(
@@ -185,11 +176,6 @@ describe('installCustomMarketPlugin · 身份卡读取闸', () => {
   });
 
   it('把已校验的规范根同时作为打包输入与打包器锚点传下去', async () => {
-    // 契约用例:锚点必须是**本层校验过的那个规范根**,不能是任何别的字符串
-    // (第三个参数是必填的,TS 只能保证"传了",保证不了"传对";传成 tempPath
-    // 之类会让打包器的锚点校验永远失败或永远通过,这里咬住)。
-    // "被换成外部链接"本身由两处防线拦:本层的等值校验 + 打包器内的锚点校验
-    // (各有独立用例)。
     const pluginDir = path.join(workDir, 'plugin-ok');
     await fs.promises.mkdir(pluginDir, { recursive: true });
     await fs.promises.writeFile(
@@ -210,7 +196,7 @@ describe('installCustomMarketPlugin · 身份卡读取闸', () => {
     expect(brain.packGhostDirToFile).toHaveBeenCalledWith(
       canonical,
       expect.stringContaining('.cindy'),
-      canonical, // ← 锚点必须是上游校验过的规范根
+      canonical,
     );
   });
 
@@ -291,9 +277,6 @@ describe('installCustomMarketPlugin · 身份卡读取闸', () => {
   it.runIf(process.platform !== 'win32')(
     '发现后插件目录被换成指向市场外的符号链接 → 拒绝,不进入打包',
     async () => {
-      // 发现层交回的是已 realpath、已校验在根内的规范路径。之后把该目录换成指向
-      // 市场外(留着同样的 ghost.json)的符号链接:重解析落到别处,清单摘要复核
-      // 发现不了。install 必须发现 realpath 已改变并拒绝,payload 不被打包。
       const outside = path.join(workDir, 'outside');
       await fs.promises.mkdir(outside, { recursive: true });
       await fs.promises.writeFile(
@@ -308,21 +291,17 @@ describe('installCustomMarketPlugin · 身份卡读取闸', () => {
         path.join(realPluginDir, 'ghost.json'),
         JSON.stringify(GOOD_MANIFEST),
       );
-      // 发现时的规范路径(realpath 幂等)。
       const discovered = await fs.promises.realpath(realPluginDir);
-      // 攻击:把 alpha 换成指向 outside 的符号链接。
       await fs.promises.rm(realPluginDir, { recursive: true, force: true });
       await fs.promises.symlink(outside, realPluginDir);
 
       await expect(
         installCustomMarketPlugin({
-          pluginDir: discovered, // 传发现时的规范路径
+          pluginDir: discovered,
           ...GOOD_IDENTITY,
         }),
       ).rejects.toMatchObject({
         code: 'GHOST_FILE_INVALID',
-        // 专用原因不得被下面那个通用 catch 的 "manifest missing or unreadable"
-        // 覆盖:事后排查要能区分"有人中途替换了目录"与"文件确实损坏"。
         message: expect.stringContaining('changed after discovery'),
       });
       expect(brain.packGhostDirToFile).not.toHaveBeenCalled();
@@ -330,8 +309,6 @@ describe('installCustomMarketPlugin · 身份卡读取闸', () => {
   );
 
   it('清单确实损坏 → 通用文案给 Renderer,原始原因留 main 日志', async () => {
-    // Renderer 只该拿到不泄露宿主细节的通用文案,但 main 日志必须留下原因,
-    // 否则"损坏"与"被替换"两种情况在日志里完全一样,排查无从下手。
     const pluginDir = path.join(workDir, 'plugin-broken');
     await fs.promises.mkdir(pluginDir, { recursive: true });
     await fs.promises.writeFile(path.join(pluginDir, 'ghost.json'), '{not json');
@@ -352,8 +329,6 @@ describe('installCustomMarketPlugin · 身份卡读取闸', () => {
   });
 
   it('结构守卫:install.ts 不允许出现按路径的 readFile', async () => {
-    // 发现/安装/打包三条链路都必须走 readBoundedFileNoFollow;任何一处退回
-    // fs.promises.readFile(path) 都会重开"检查与读取两次打开"的替换窗口。
     const source = await fs.promises.readFile(
       path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'install.ts'),
       'utf8',

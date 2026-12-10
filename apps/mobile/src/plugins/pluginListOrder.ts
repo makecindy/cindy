@@ -16,7 +16,6 @@ const hostRecentIndex = (item: HostedRemoteCollectionItem) => {
     : undefined;
 };
 
-/** Notification time, version and local discovery time are never installation facts. */
 export function sortPluginItems(
   items: readonly HostedRemoteCollectionItem[],
   recentKeys: readonly string[],

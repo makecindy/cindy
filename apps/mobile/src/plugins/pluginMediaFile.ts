@@ -2,7 +2,6 @@ import { Directory, File, Paths } from "expo-file-system";
 import { getRandomBytes } from "expo-crypto";
 import type { PluginPageFetchResult } from "@cindy/device-link";
 
-/** One viewer owns one temporary file. Bytes still pass the execution computer's plugin ledger. */
 export async function readPluginMediaFile(
   path: string,
   kind: "image" | "video",

@@ -1,9 +1,3 @@
-/**
- * Synthetic, non-user content using Pi v0.84.4's RPC wire shape:
- * packages/coding-agent/src/modes/json-event.ts removes `partial` only from
- * message_update; packages/agent/src/agent-loop.ts emits the full message_end.
- * This is a protocol replay, not a capture of the missing frames in #3696.
- */
 export const piReplyThinking = '需要先明确用户希望修改的文件。';
 export const piReplyText = '请告诉我需要修改哪个 Markdown 文件，以及希望修改的内容。';
 
@@ -39,7 +33,6 @@ export function piSuccessfulReplyFrames({ streamed = true, text = piReplyText } 
       update({ type: 'thinking_end', contentIndex: 0, content: piReplyThinking }),
       ...(streamed ? [
         update({ type: 'text_start', contentIndex: 1 }),
-        // A deliberately incomplete delta tests authoritative final calibration.
         update({ type: 'text_delta', contentIndex: 1, delta: text.slice(0, 5) }),
       ] : []),
       { type: 'message_end', message },

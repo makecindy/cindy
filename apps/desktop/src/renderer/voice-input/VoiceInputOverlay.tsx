@@ -95,9 +95,6 @@ import { useSpeakerFilterNotice } from './useSpeakerFilterNotice';
 const log = createLogger('voice-input-overlay');
 const workletUrl = getVoiceInputWorkletUrl();
 
-// Renderer-only failsafe. Main/client own the real ASR/refine idle timeouts;
-// this cap only prevents a broken IPC/state transition from leaving the HUD
-// stuck forever while the user is waiting to paste.
 const STOP_WAIT_TIMEOUT_MS = 90_000;
 const START_READY_STOP_TIMEOUT_MS = 10_000;
 const OVERLAY_ERROR_CLOSE_MS = 8_000;
@@ -112,9 +109,6 @@ type StartReadyState = {
 type GlobalOverlayCommand = { type: 'start' | 'submit' | 'cancel' };
 type CloseOverlayOptions = { preservePasteTarget?: boolean };
 type CodexRecoveryPromptAttempt = { attemptId: number; reason: string };
-// 'retained' is not a paste failure: the dictation session itself died and the
-// recognized text was kept for copying. It reuses the paste-error layout but
-// carries the session's own error text instead of a paste hint.
 type PasteErrorCode = 'empty' | 'unavailable' | 'unconfirmed' | 'permission' | 'appNotAllowed' | 'failed' | 'retained';
 type PermissionPromptKind = 'microphone' | 'accessibility';
 
@@ -171,7 +165,6 @@ function getPasteErrorHintKey(errorCode: PasteErrorCode | null): string {
     case 'permission':
       return 'voiceInputOverlay.pasteErrors.permission';
     case 'retained':
-      // Callers render the session error instead; this is only a safety net.
       return 'voiceInputOverlay.status.transcriptKept';
     case 'failed':
     default:
@@ -218,8 +211,6 @@ export function VoiceInputOverlay() {
       }, 0);
     },
     onInlineRecoveryRequired: (reason, scope) => {
-      // The prompt hook closes its own de-duplication lease before handing off.
-      // Keep the voice flow gated separately until useCodexAuth verifies recovery.
       if (codexPromptCloseTimerRef.current !== null) {
         window.clearTimeout(codexPromptCloseTimerRef.current);
         codexPromptCloseTimerRef.current = null;
@@ -290,10 +281,6 @@ export function VoiceInputOverlay() {
   const startReadyRef = useRef<StartReadyState | null>(null);
   const ownedRunIdRef = useRef<string | null>(null);
   const transcriptScrollRef = useRef<HTMLDivElement>(null);
-  // Set by cancelAndClose, checked by stopAndPaste after each await. Lets the
-  // user abandon a run while it is in submitting/refining without paste firing
-  // afterwards. closingRef alone could not do this — it is also raised by
-  // stopAndPaste itself to gate re-entry, so reusing it would deadlock cancel.
   const cancelRequestedRef = useRef(false);
   const suppressedStartErrorAttemptsRef = useRef(new Set<number>());
   const settingsRecoveryTabRef = useRef<VoiceInputRecoverySettingsTab | null>(null);
@@ -324,9 +311,6 @@ export function VoiceInputOverlay() {
 
   const resetOverlayInteraction = useCallback(() => {
     resetOverlayFocus();
-    // The global overlay is hidden instead of destroyed for fast reuse. Disable
-    // action tips until the next real pointer move so stale hover/focus state
-    // from the previous presentation cannot reopen a tooltip immediately.
     setActionTipsDisabled(true);
   }, []);
 
@@ -508,7 +492,6 @@ export function VoiceInputOverlay() {
   }, []);
 
   const stopEngine = useCallback(async () => {
-    // The attempt is ending: nothing is left for the start cue to wait for.
     startCueGateRef.current?.abandon();
     startCueEchoTrackerRef.current.reset();
     const engine = engineRef.current;
@@ -535,9 +518,6 @@ export function VoiceInputOverlay() {
     startCueGateRef.current?.abandon();
     const engine = engineRef.current;
     if (!engine) return;
-    // Keep submit semantics lossless: the worklet can hold a sub-chunk that has
-    // not reached the ASR provider yet. Drain it before asking the provider to
-    // finalize, otherwise the final spoken word can be cut off.
     try {
       await engine.drainBufferedAudio();
       await engine.stop();
@@ -546,11 +526,6 @@ export function VoiceInputOverlay() {
         engineRef.current = null;
       }
     }
-    // appendAudio is fire-and-forget IPC for hot-path latency. This no-op invoke
-    // is the stop-time barrier: when it returns, main has processed the audio
-    // sends emitted by drainBufferedAudio(), regardless of the selected ASR.
-    // The barrier itself must be best-effort: dev HMR can temporarily leave
-    // renderer/main out of sync, but stop must still reach the provider.
     await drainQueuedAudioToMain();
   }, [drainQueuedAudioToMain]);
 
@@ -570,15 +545,7 @@ export function VoiceInputOverlay() {
     code?: VoiceInputErrorCode,
     transcriptKept?: boolean,
   ): string => {
-    // Coded failures carry an English debug `message`; the localized sentence
-    // comes from the code. Uncoded ones come from a provider — normalize them
-    // through the same connection mapping the start path uses, so the identical
-    // transport failure reads the same whether or not salvage happened, and raw
-    // ECONNRESET/"fetch failed" strings never reach the user.
     const cause = code ? t(VOICE_INPUT_ERROR_CODE_KEYS[code]) : formatVoiceInputStartError(message);
-    // Overlay-specific retention copy: its transcript is a read-only HUD with a
-    // Copy button, so telling users to "edit it directly" (what the composers
-    // say) would name an action they cannot take here.
     return transcriptKept ? t('voiceInputOverlay.transcriptKeptOverlay', { message: cause }) : cause;
   }, [formatVoiceInputStartError, t]);
 
@@ -638,10 +605,6 @@ export function VoiceInputOverlay() {
 
   const restoreSystemAudioAndMaybePlayEndCue = useCallback((playEndCue: boolean) => {
     return restoreSystemAudioForRecording().finally(() => {
-      // If "mute while recording" is enabled, the end cue must be emitted only
-      // after restoring system audio. Keep this off the ASR/refine critical
-      // path: callers start the restore immediately after mic shutdown but do
-      // not wait for it before finalizing transcription.
       if (playEndCue) playVoiceInputEndCue();
     });
   }, [restoreSystemAudioForRecording]);
@@ -749,11 +712,6 @@ export function VoiceInputOverlay() {
   }, [settingsRecoveryTab, t]);
 
   const cancelAndClose = useCallback(async () => {
-    // Re-entry guard is the dedicated cancelRequestedRef, NOT closingRef —
-    // closingRef is also raised by stopAndPaste at the start of submit, and
-    // gating cancel on it means Esc/X stops working the moment the user
-    // commits to a paste (i.e. throughout submitting + refining). The user
-    // expects cancel to remain available until the overlay is actually gone.
     if (cancelRequestedRef.current) return;
     invalidateCodexRecoveryPrompt();
     cancelRequestedRef.current = true;
@@ -770,8 +728,6 @@ export function VoiceInputOverlay() {
     recordingIdRef.current = null;
     runIdRef.current = null;
     ownedRunIdRef.current = null;
-    // Queue cancellation now, before a replacement start can enqueue. Device
-    // and provider cleanup must not keep the cached window or Esc shortcut open.
     void window.electronAPI.voiceInput.cancel(runId ? { runId } : undefined)
       .catch(() => log.warn('global voice input cancel failed after local cancellation'));
     void stopEngine()
@@ -844,9 +800,6 @@ export function VoiceInputOverlay() {
     t('settings.voiceInput.microphone.errors.fallbackToAuto')
   ), [t]);
 
-  // 这个 overlay 订阅的是全部语音设置,但只有这两项与采集设备有关。语言、润色等
-  // 变更同样会走到这里,如果不过滤,一次无关设置改动就会在保活窗口已经到期释放后
-  // 重新打开麦克风,让隐私指示灯毫无理由地重新亮起。
   const lastKeepAliveConfigRef = useRef<string | null>(null);
 
   const prewarmFastActivationIfEnabled = useCallback((settings: ReturnType<typeof getVoiceInputSettings>) => {
@@ -934,8 +887,6 @@ export function VoiceInputOverlay() {
 
     log.debug('global voice input bootstrap requested');
 
-    // The start cue and system mute both touch the speakers; hold them until the
-    // microphone is open so capture does not queue behind that (see createStartCueGate).
     const cueGate = createStartCueGate();
     startCueGateRef.current = cueGate;
     const cueEchoTracker = createStartCueEchoTracker();
@@ -970,9 +921,6 @@ export function VoiceInputOverlay() {
       elapsedMs,
     });
 
-    // Start capture first; the cue follows the open microphone (bounded by the
-    // gate's cap) and never waits for service checks or the cloud. Only system
-    // mute waits for playback to avoid cutting it off.
     const feedback = cueGate.released.then((play) => {
       if (!play || !settings.playInteractionSound) return;
       if (!isActiveStartAttempt(attemptId) || stateRef.current !== 'listening') return;
@@ -982,8 +930,6 @@ export function VoiceInputOverlay() {
         cueEchoTracker.markCueEnded();
       });
     });
-    // A capture that never becomes ready (denied, unavailable, cancelled) has no
-    // cue to wait for; do not leave system mute waiting for the cap.
     void capturePromise.then((capture) => { if (!capture.ok) cueGate.abandon(); });
     if (settings.muteSystemAudio && supportsSystemAudioMute()) {
       void muteSystemAudioForRecording(feedback, recordingId).then(() => timeline.mark('mute_finished'));
@@ -1071,8 +1017,6 @@ export function VoiceInputOverlay() {
       return;
     }
     if (!captureStart.ok) {
-      // 电源释放(锁屏/挂起)取消了启动:走与「启动尝试已失效」相同的静默清理,
-      // 不把内部错误消息推到 UI —— 用户是主动离开,不是遇到故障。
       if (captureStart.cancelled) {
         log.debug('global microphone start cancelled by power release');
         resolveStartReadyState(attemptId, { ok: false, error: captureStart.error });
@@ -1081,11 +1025,6 @@ export function VoiceInputOverlay() {
         suppressedStartErrorAttemptsRef.current.delete(attemptId);
         await restoreSystemAudioForRecording(recordingId);
         if (startAttemptIdRef.current !== attemptId + 1) return;
-        // setVoiceState('listening') already ran, and this path owns no engine
-        // or run, so no later cancel/state event will arrive to clear it.
-        // Leaving it would strand the overlay in 'listening' — where the
-        // stateRef.current === 'listening' guard silently swallows every
-        // subsequent shortcut press.
         await closeOverlayAndReset();
         return;
       }
@@ -1096,9 +1035,6 @@ export function VoiceInputOverlay() {
       suppressedStartErrorAttemptsRef.current.delete(attemptId);
       await restoreSystemAudioForRecording(recordingId);
       if (startAttemptIdRef.current !== attemptId + 1) return;
-      // Permission revoked after the start guard trusted a positive cache:
-      // show the same recovery prompt as a guard-time denial so the user gets
-      // the fix on this attempt instead of a raw capture error.
       if (captureStart.permissionDenied) {
         setError(t('voiceInputOverlay.permissionPrompts.microphone.message'));
         setPermissionPrompt('microphone');
@@ -1123,8 +1059,6 @@ export function VoiceInputOverlay() {
     const result = await startResultPromise;
     if (!isActiveStartAttempt(attemptId)) {
       resolveStartReadyState(attemptId, { ok: false, error: result.ok ? 'Voice input start was cancelled.' : result.error });
-      // The cancelling attempt already stopped its own device. A late network
-      // result must not touch a replacement attempt's microphone or UI.
       if (result.ok) await window.electronAPI.voiceInput.cancel({ runId: result.runId });
       suppressedStartErrorAttemptsRef.current.delete(attemptId);
       return;
@@ -1220,9 +1154,6 @@ export function VoiceInputOverlay() {
       log.warn('copy failed after global paste failure:', copyError instanceof Error ? copyError.message : String(copyError));
       return;
     }
-    // Copying from the overlay can activate the Electron process on macOS.
-    // Restore the originally captured target before hiding the overlay so the
-    // user can immediately paste manually in the app they were dictating into.
     try {
       const restoreResult = await window.electronAPI.voiceInput.restoreGlobalPasteTargetFocus();
       if (!restoreResult.ok) {
@@ -1332,9 +1263,6 @@ export function VoiceInputOverlay() {
     const text = rawTranscriptTextRef.current.trim();
     if (stateRef.current !== 'refining' || !runId || !text || cancelRequestedRef.current) return;
 
-    // Keep the existing stop/paste handoff as the only paste owner. Detach this
-    // run before releasing it so late refinement events cannot replace the
-    // explicitly chosen original, even if cancelling the provider is slow.
     useOriginalTextRef.current = text;
     ownedRunIdRef.current = null;
     stateRef.current = 'done';
@@ -1384,9 +1312,6 @@ export function VoiceInputOverlay() {
         return;
       }
       runId = startResult.runId;
-      // Pending chunks captured before start resolved are flushed by
-      // startRecording() after runId is known; drain the IPC queue once more
-      // before provider finalization so early-stop audio cannot be stranded.
       await drainAndStopEngine();
       if (!isCurrentStop()) return;
       await drainQueuedAudioToMain();
@@ -1422,9 +1347,6 @@ export function VoiceInputOverlay() {
       }
       await donePromise;
       if (!isCurrentStop()) return;
-      // A stop-time transcription failure resolves the shared done waiter
-      // through the error event. Keep the overlay open so the error notice and
-      // retry action remain visible instead of closing an empty draft.
       if (stateRef.current === 'error') {
         commitUsageStats();
         closingRef.current = false;
@@ -1432,12 +1354,6 @@ export function VoiceInputOverlay() {
       }
     }
 
-    // Critical bail point: if cancelAndClose ran while we were waiting on
-    // stop()/donePromise (i.e. user pressed Esc/X during submitting or
-    // refining), we must NOT proceed to paste. cancelAndClose has already
-    // told the controller to discard the in-flight refine and closed the
-    // overlay; running paste here would push stale partial text into the
-    // user's target app after they explicitly asked to abandon.
     if (!isCurrentStop()) return;
     if (codexSessionPromptActiveRef.current) {
       stateRef.current = 'done';
@@ -1481,11 +1397,6 @@ export function VoiceInputOverlay() {
     waitForDone,
   ]);
 
-  // Overlay BrowserWindow is cached across hide/show (see main/voice-input/global.ts),
-  // so React never remounts and `useRef(getVoiceInputSettings())` would freeze on the
-  // first read. Subscribe to settings changes (same window CHANGE_EVENT + cross-window
-  // storage event from the main settings UI), refresh the imperative ref, and
-  // update derived tooltip text that is visible in the cached overlay.
   useEffect(() => {
     return subscribeVoiceInputSettings((next) => {
       settingsRef.current = next;
@@ -1529,10 +1440,6 @@ export function VoiceInputOverlay() {
         case 'state':
           if (event.outcome) terminalOutcomeRef.current = event.outcome;
           if (closingRef.current && event.state === 'done') {
-            // Once the user has confirmed global dictation, the overlay is only
-            // waiting for ASR/refine to settle so it can paste. Rendering the
-            // final "done" frame creates a visible flash and delays the paste
-            // handoff without adding useful information.
             stateRef.current = event.state;
             resolveDoneWaiters();
             runIdRef.current = null;
@@ -1560,9 +1467,6 @@ export function VoiceInputOverlay() {
           finalTextRef.current = event.text;
           rawTranscriptTextRef.current = event.segment.basedOnText ?? event.text;
           setRefinementPreviewText('');
-          // closingRef only prevents duplicate submit/paste. The overlay remains
-          // visible while ASR/refine finishes, so keep its transcript display live
-          // until closeOverlay actually hides it.
           setFinalText(event.text);
           audioAccumulatorRef.current.clear();
           clearRetainedFailedAudio();
@@ -1573,10 +1477,6 @@ export function VoiceInputOverlay() {
             }) ?? null;
           break;
         case 'refinement-preview':
-          // Refinement streams AFTER stop() nulls runIdRef, so the preview must
-          // not require a live runIdRef — that strict guard dropped every
-          // preview frame. The top-level guard above already filters stale runs
-          // (it only returns when runIdRef is set AND mismatched).
           setRefinementPreviewText(event.text);
           break;
         case 'refined':
@@ -1586,10 +1486,6 @@ export function VoiceInputOverlay() {
           if (!closingRef.current) {
             setFinalText(event.text);
           } else {
-            // In the confirmed global overlay path, `refined` is already the
-            // final text used for paste. Do not wait for React to render it or
-            // for the following `done` state frame; start the paste handoff as
-            // soon as the model's final result arrives.
             resolveDoneWaiters();
           }
           const rawTranscript = rawTranscriptTextRef.current || undefined;
@@ -1604,31 +1500,10 @@ export function VoiceInputOverlay() {
           if (requestCodexSessionExpiredPrompt(formattedMessage)) {
             codexSessionPromptActiveRef.current = true;
           }
-          // Preserve already-recognized text for the user to copy, reusing the
-          // "paste failed" layout (transcript + copy button). It is tagged
-          // 'retained' rather than 'failed' because no paste was attempted:
-          // that distinction drives which hint the panel shows, so a dropped
-          // session is not reported as the target app rejecting input.
           const recognizedText = (finalTextRef.current || draftTextRef.current).trim();
           if (closingRef.current && recognizedText && !event.transcriptKept) {
-            // Stop-time provider errors can arrive after ASR has produced a
-            // stable transcript while refinement is still running. Treating
-            // that late error as completion makes the global overlay paste raw
-            // ASR text before the refined result arrives. Keep waiting for
-            // done/refined here; waitForDone still has its timeout fallback.
-            //
-            // A retained-transcript failure is the opposite case: the run is
-            // already terminal, so nothing further will arrive. Skipping the
-            // setup below would leave the overlay open showing the transcript
-            // with no explanation and no copy button (stopAndPaste bails out on
-            // the error state without pasting).
             break;
           }
-          // formatVoiceInputError already normalized the cause (including the
-          // connection mapping) and appended the retention note, so this must
-          // not run the finished sentence through the start-error mapper again
-          // — that would swap the whole thing for the generic
-          // service-unavailable copy and drop the retention half.
           setError(formattedMessage);
           if (recognizedText) {
             pendingPasteTextRef.current = recognizedText;
@@ -1699,10 +1574,6 @@ export function VoiceInputOverlay() {
     return unsubscribe;
   }, [cancelAndClose, codexRecovery, codexRecoveryPromptPending, handleCodexRecovery, startRecording, stopAndPaste]);
 
-  // Mount-time prewarm. The overlay is now pre-created at app idle (see
-  // prewarmGlobalVoiceInputOverlay in main/voice-input/global.ts) so this
-  // effect runs well before the user's first shortcut press, populating the
-  // shared AudioContext + worklet module and warming provider auth.
   useEffect(() => {
     void window.electronAPI.voiceInput.prewarm({
       sourceLanguage: settingsRef.current.language,
@@ -1886,8 +1757,6 @@ export function VoiceInputOverlay() {
     };
   }, [clearRetainedFailedAudio, commitUsageStats, resolveDoneWaiters, restoreSystemAudioForRecording, stopEngine]);
 
-  // 卡片任意非交互区域可拖动浮窗、双击复位到默认位置。手势细节与
-  // main 侧几何规则见 useVoiceInputOverlayDrag / main/voice-input/overlayPlacement.ts。
   const dragHandlers = useVoiceInputOverlayDrag();
 
   const hasPermissionPrompt = Boolean(permissionPrompt);
@@ -1903,12 +1772,6 @@ export function VoiceInputOverlay() {
     : displayText;
   const showTranscriptPointerHint = Boolean(displayText) && !hasBlockingError && !hasPasteError && !hasPermissionPrompt;
 
-  // Stick the transcript scroll to the bottom whenever the visible text
-  // changes. With multi-recover sessions producing > 88px of accumulated
-  // text, the natural rendering order would push the newest partial off the
-  // bottom edge of the fixed-height card; the user wants to see what they
-  // just said, not the start of the dictation. Manual scroll-up still works
-  // because the container is overflow-y-auto.
   useEffect(() => {
     const el = transcriptScrollRef.current;
     if (!el) return;
@@ -1928,8 +1791,6 @@ export function VoiceInputOverlay() {
     if (state === 'submitting') return t('voiceInputOverlay.status.submitting');
     return t('voiceInputOverlay.status.listening');
   }, [hasBlockingError, hasPasteError, hasPermissionPrompt, pasteErrorCode, state, showProcessing, t]);
-  // The retained-transcript panel shows the session's own error (cause + "text
-  // was kept"); every other code is an actual paste failure with its own hint.
   const controlHint = (pasteErrorCode === 'permission' || permissionPrompt === 'accessibility')
     && usesMacProtectionOverride(window.electronAPI.platform, window.electronAPI.osRelease)
     ? t('macControlPermission.selectApp', { app: window.electronAPI.macPermissionAppName ?? 'Cindy' })
@@ -1948,12 +1809,6 @@ export function VoiceInputOverlay() {
 
   return (
     <div
-      // select-none on the whole overlay: this is a transient HUD, not a
-      // document. Letting the user lasso-select the status label or the live
-      // partial text gives no useful affordance (the Copy button covers the
-      // only legitimate need to grab the transcript) and just creates visual
-      // noise + ugly drag-selection rectangles when the user clicks anywhere
-      // on the card.
       className="flex h-screen w-screen select-none items-start justify-center bg-transparent p-[52px] text-13 text-[var(--cmd-palette-item-text)]"
       onPointerMove={actionTipsDisabled ? enableActionTips : undefined}
     >
@@ -1968,15 +1823,12 @@ export function VoiceInputOverlay() {
           ) : showProcessing ? (
             <Spinner size={16} className="text-[var(--cmd-palette-item-text)]" />
           ) : (
-            // Same mic icon as the in-app voice caret. The cached overlay can
-            // sit hidden for hours, so only live listening runs the level bars.
             <VoiceInputMicWaveIcon
               active={showLiveMicWave}
               className="inline-flex h-4 w-4 text-[var(--cmd-palette-item-text)]"
             />
           )}
           <span className="font-medium text-[var(--cmd-palette-item-text)]">{statusLabel}</span>
-          {/* Beside the status, not below the transcript: the card height stays fixed. */}
           {speakerFiltered && !hasBlockingError && !hasPasteError && !hasPermissionPrompt && (
             <span className="min-w-0 truncate text-12">{t('voiceInputOverlay.speakerFiltered')}</span>
           )}
@@ -2064,8 +1916,6 @@ export function VoiceInputOverlay() {
                         : startRecording());
                   }}
                   onClick={suppressOverlayButtonClick}
-                  // The stop IPC gate remains the primary retry guard (disabled={stopInFlight});
-                  // auth recovery adds its own busy state while focus/visibility rechecks run.
                   disabled={stopInFlight || codexRecoveryBusy || codexRecoveryPromptPending}
                 >
                   {codexRecovery

@@ -14,7 +14,6 @@ type HomeProjectConnection = Pick<DeviceLinkContextValue, 'getPresenceAvailabili
   revokedDevices: ReadonlySet<string>;
 };
 
-/** Mirrors Desktop remoteProjectIdentity: only visible, distinct devices disambiguate names. */
 export function buildHomeProjectMachineIdentities(
   home: Pick<MobileHomePresentation, 'projects' | 'deviceFilters' | 'selectedDeviceId'>,
   connection: HomeProjectConnection,
@@ -32,15 +31,9 @@ export function buildHomeProjectMachineIdentities(
     identities.set(project.key, {
       deviceId: project.deviceId,
       displayLabel: deviceDisplayName(project.deviceId, name, devices),
-      // A remounted list paints cached projects before its device roster arrives.
-      // Missing/stale roster rows and failed list reads are not connection evidence.
-      // Neither is the phone's own relay connection: while it reconnects (every
-      // return to the app) the computer is unknown, not disconnected. The
-      // connection banner reports the phone's side.
       disconnected: connection.getPresenceAvailability(project.deviceId) === false
         || connection.unresponsiveDevices.has(project.deviceId)
         || connection.revokedDevices.has(project.deviceId),
-      // As on Desktop, an explicit device heading makes the inline label redundant.
       hideLabel: groupedByDevice || home.selectedDeviceId === project.deviceId,
     });
   }

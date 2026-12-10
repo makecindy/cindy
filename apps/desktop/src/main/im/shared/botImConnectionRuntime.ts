@@ -1,21 +1,5 @@
 import { assertDesktopImWritable } from '../clientImControl.js';
 import { BLUEBUBBLES_SECRET_KEYS, parseBlueBubblesConfig } from '@cindy/im';
-/**
- * main/im/shared/botImConnectionRuntime.ts
- * ---------------------------------------------------------------------------
- * 伙伴自有 IM 机器人连接的运行时: 每条记录一份传输层实例 + 一个编排器实例。
- *
- *   - 账号 IM 连接启动时(initializeImConnection)按记录逐条起实例并 init;
- *     停止时逐条 dispose 并注销编排器, 记录保留, 下次登录再起。
- *   - 伙伴页「添加平台」: 建记录 → 起实例 → 把凭证交给传输层建连; 连不上就整条撤销,
- *     不留半配置的记录。
- *   - 「移除」/ 伙伴被删: 归档这条连接的隐藏专线、释放运行时、清凭证、删记录。
- *   - 把 设置 → IM 机器人 那份个人 bot 移给伙伴走 botImPersonalAdoption.ts, 最后一步仍是
- *     这里的 addBotImConnection(带上原用户与群参与模式)。
- *
- * 传输层与编排器的具体装配由 im/index.ts 注入(configureBotImConnectionRuntime),
- * 这里不 import host.ts, 避免把 IM 子系统拽进单测收集期。
- */
 
 import type { TeammateGroupBinding, TeammateGroupRequest } from '@cindy/mcps';
 import { BrowserWindow, ipcMain } from 'electron';
@@ -80,7 +64,6 @@ export type BotImTransportInstance =
   | { kind: 'dingtalk'; im: DingTalkIM; orchestrator: ImOrchestrator }
   | { kind: 'discord'; im: DiscordIM; orchestrator: ImOrchestrator };
 
-/** 设置页那份个人 bot 当前用的各平台身份(用于拒绝同一个 bot 两处同时用); 没配为 null。 */
 export interface BotImSettingsIdentity {
   telegramToken: string | null;
   feishuAppId: string | null;
@@ -90,15 +73,10 @@ export interface BotImSettingsIdentity {
 }
 
 export interface BotImConnectionRuntimeDeps {
-  /** Drain the shared WeChat transport and cancel queued work before clearing its owner. */
   removeWechatCompanionBinding(update: () => void, isCurrent: () => boolean): Promise<void>;
-  /** 为一条记录装配传输层 + 编排器(不 init)。渠道尚未支持时抛错。 */
   create(record: BotImConnectionRecord): BotImTransportInstance;
-  /** 设置页那份个人 bot 当前用的平台身份(用于拒绝同一个 bot 两处同时用)。 */
   settingsIdentity(): BotImSettingsIdentity;
-  /** 这个机器人进过的群(群窗口表里出现过的 chat); 没有群参与模式的渠道返回空。 */
   listKnownGroups(record: BotImConnectionRecord): Promise<Array<{ chatId: string; chatName: string | null }>>;
-  /** 设置页那份个人飞书机器人(通过「谁来回复」交给伙伴时供该伙伴主对话出站使用)。 */
   personalFeishuIm?: () => FeishuIM | null;
 }
 
@@ -108,7 +86,6 @@ interface LiveInstance {
   offStatus: () => void;
 }
 
-/** 传输层按前缀写进安全存储的全部键名(移除连接时一并清掉)。 */
 const TELEGRAM_SECRET_KEYS = [
   'telegram-bot-token',
   'telegram-owner-user-id',
@@ -144,10 +121,6 @@ export const SECRET_KEYS_BY_CHANNEL: Record<BotImChannel, readonly string[]> = {
   discord: DISCORD_SECRET_KEYS,
 };
 
-/**
- * 各渠道「同一个 bot 已在别处连着」的判据: 设置页那份身份字段 + 本机其它连接按前缀存的
- * 同名键。凭证身份只比相等, 不读出来展示。
- */
 export const IDENTITY_SECRET_KEY: Record<BotImChannel, string> = {
   imessage: 'bluebubbles-origin',
   telegram: 'telegram-bot-token',
@@ -165,7 +138,6 @@ const IDENTITY_IN_USE_CODE: Record<BotImChannel, string> = {
   discord: 'TOKEN_IN_USE: this Discord bot is already connected on this computer',
 };
 
-/** 企业微信建连是异步的: 交完凭证后最多等这么久看终态, 还在连就当 pending 保留连接。 */
 const ASYNC_CONNECT_SETTLE_MS = 15_000;
 
 let deps: BotImConnectionRuntimeDeps | null = null;
@@ -190,11 +162,6 @@ function statusOf(transport: BotImTransportInstance | undefined): IMStatus {
   return transport?.im.getStatus() ?? { kind: 'idle' };
 }
 
-/**
- * 专线 route key 用的平台身份。多数渠道就是 connected 状态里的 appId(Telegram bot id /
- * 飞书 app id / 企业微信 bot id / 钉钉 AppKey); Discord 的 status.appId 是展示用的 bot 标签,
- * 路由身份是网关拿到的应用 id(与入站 event.contextId 同源)。
- */
 function routingIdentityOf(transport: BotImTransportInstance, status: IMStatus): string | null {
   if (status.kind !== 'connected') return null;
   if (transport.kind === 'discord') return transport.im.botContextId || null;
@@ -242,7 +209,6 @@ function broadcastChanged(): void {
     try {
       win.webContents.send(BOT_IM_CONNECTION_CHANGED_EVENT, payload);
     } catch {
-      // Best-effort UI refresh only.
     }
   }
 }
@@ -250,7 +216,6 @@ function broadcastChanged(): void {
 function instantiate(record: BotImConnectionRecord): LiveInstance {
   const transport = requireDeps().create(record);
   const offStatus = transport.im.onStatusChange((status) => {
-    // 连上后记下平台身份: 专线 route key 与移除时的归档范围都按它。
     const routingIdentity = routingIdentityOf(transport, status);
     if (routingIdentity && live.record.botContextId !== routingIdentity) {
       void updateBotImConnectionRecord(record.id, { botContextId: routingIdentity })
@@ -279,10 +244,6 @@ async function releaseInstance(live: LiveInstance): Promise<void> {
   instances.delete(live.record.id);
 }
 
-/**
- * 账号 IM 连接启动: 按记录并行起全部伙伴连接, 一条慢或失败不推迟其它(各自失败只记日志)。
- * 连接之间没有顺序依赖: 同一平台身份添加时已拒绝重复, 凭证与传输层状态按连接前缀隔离。
- */
 export async function startBotImConnections(): Promise<void> {
   if (!deps) return;
   await Promise.all(listBotImConnections().map(async (record) => {
@@ -296,22 +257,15 @@ export async function startBotImConnections(): Promise<void> {
   }));
 }
 
-/** 账号 IM 连接停止: 释放全部实例, 记录保留。 */
 export async function stopBotImConnections(): Promise<void> {
   for (const live of [...instances.values()]) await releaseInstance(live);
 }
 
-/** Match an existing session link against the verified, currently connected direct chat. */
 export function getBotIMessageDirectTarget(botId: string, routeKey: string | null) {
   const target = resolveBotIMessageTarget(botId, routeKey);
   return target && /^(?:any|iMessage);-;/.test(target.chat) && !target.im.isGroup(target.chat) ? target : null;
 }
 
-/**
- * The connected iMessage chat a teammate's channel lane (private chat or group) talks in. A group
- * handed to this teammate stays on its original connection (only its group route names the
- * teammate), so every live connection is considered and its adapter checks the lane's ownership.
- */
 export function getBotIMessageLaneTarget(botId: string, routeKey: string) {
   const matches = [];
   for (const [id, live] of instances) {
@@ -326,7 +280,6 @@ export function getBotIMessageLaneTarget(botId: string, routeKey: string) {
 
 function resolveBotIMessageTarget(botId: string, routeKey: string | null) {
   const connections = listBotImConnectionsForBot(botId).filter(record => record.channel === 'imessage');
-  // The canonical task has no connection identity of its own.
   if (routeKey === null && connections.length !== 1) return null;
   const matches = [];
   for (const record of connections) {
@@ -344,14 +297,6 @@ export function getBotImConnectionOrchestrator(id: string): ImOrchestrator | und
   return instances.get(id)?.transport.orchestrator;
 }
 
-/**
- * 某位伙伴当前在线的飞书连接(伙伴主任务出站用)。
- *
- * 伙伴主任务(role='canonical')与桌面共用、不带专线的 `feishuChatId`, 所以非飞书入站轮次
- * (后台任务回执 / 心跳 / scheduler)拿不到逐轮作用域。这些轮次必须仍走伙伴自己的连接,
- * 不能回落到设置页那份可能已被清空的个人 bot —— 否则 `getOwnerOpenId()` 为 null 时
- * `send_message_to_user` / `send_file_to_user` 会误报 NO_CHAT_CONTEXT。
- */
 export function getBotFeishuTransport(botId: string, ownerOpenId?: string): FeishuIM | null {
   for (const record of listBotImConnectionsForBot(botId)) {
     if (record.channel !== 'feishu') continue;
@@ -360,12 +305,9 @@ export function getBotFeishuTransport(botId: string, ownerOpenId?: string): Feis
     const im = live.transport.im;
     const owner = im.getOwnerOpenId();
     if (im.getStatus().kind !== 'connected' || !owner) continue;
-    // open_id belongs to this app. Never send a previously resolved recipient
-    // through a different owner's connection after a disconnect/reconfiguration.
     if (ownerOpenId && owner !== ownerOpenId) continue;
     return im;
   }
-  // 设置 → IM 机器人 → 飞书 里通过「谁来回复」交给这位伙伴的个人飞书机器人。
   if (readPersonalChannelChoice('feishu').companionBotId === botId) {
     const im = deps?.personalFeishuIm?.() ?? null;
     const owner = im?.getOwnerOpenId();
@@ -417,7 +359,6 @@ function settingsIdentityValueOf(settings: BotImSettingsIdentity, channel: BotIm
   }
 }
 
-/** 本机已有的伙伴连接里, 用着同一个平台身份(token / app id / bot id / AppKey)的那条; 没有为 null。 */
 export function findBotImConnectionByIdentity(
   channel: BotImChannel,
   identityValue: string,
@@ -443,31 +384,13 @@ function assertNoDuplicateIdentity(input: BotImConnectionAddInput, ignoreSetting
 }
 
 export interface BotImConnectionAddOptions {
-  /**
-   * 把 设置 → IM 机器人 那份个人 bot 移过来: 调用方已先停掉个人 bot, 所以不按
-   * 「设置页已在用」拒绝(仍拒绝已被另一位伙伴用着的)。
-   */
   adoptingSettingsBot?: boolean;
-  /**
-   * 沿用已绑定的用户: 企业微信 / 钉钉 / 飞书写进本连接, 不再等首个私聊者(TOFU)。
-   * Telegram / Discord 的用户本来就在 input 里。
-   */
   ownerUserId?: string;
-  /** Telegram 群参与模式(chatId → always), 建连前写进记录。 */
   groupActivation?: Record<string, 'always'>;
-  /**
-   * 排队等待期间可能失效(取消授权 / 切换服务): 轮到执行时先复核, 不满足就不建
-   * 记录、不碰凭证。传输层一旦启动就会处理入站消息, 事后删连接撤不掉这些副作用。
-   */
   shouldProceed?: () => boolean;
-  /**
-   * 连上后这么久内转成 conflict(同一个 token 另有进程在轮询, 例如原来的网关还开着)
-   * 就当没连上, 整条撤销。缺省不等。
-   */
   rejectConflictWithinMs?: number;
 }
 
-/** 添加前的检查(伙伴在、可用, 平台身份没被别处用着); 移交个人 bot 前先跑一遍, 免得白停一次。 */
 export async function assertBotImConnectionAddable(
   input: BotImConnectionAddInput,
   options: Pick<BotImConnectionAddOptions, 'adoptingSettingsBot'> = {},
@@ -478,10 +401,6 @@ export async function assertBotImConnectionAddable(
   assertNoDuplicateIdentity(input, options.adoptingSettingsBot === true);
 }
 
-/**
- * 等传输层把异步建连跑到终态(connected / error / conflict / offline); 超时仍在
- * connecting 则按「还在连」返回当前状态, 由调用方决定保留。
- */
 function awaitSettledStatus(
   im: Pick<BotImTransportInstance['im'], 'getStatus' | 'onStatusChange'>,
   timeoutMs: number,
@@ -502,13 +421,11 @@ function awaitSettledStatus(
       if (settled(status)) finish(status);
     });
     const timer = setTimeout(() => finish(im.getStatus()), timeoutMs);
-    // 订阅前已经到终态(极短窗口)。
     const now = im.getStatus();
     if (settled(now)) finish(now);
   });
 }
 
-/** 在 timeoutMs 内是否转成了 conflict(另一个进程在用同一个 token 轮询)。 */
 function awaitConflict(
   im: Pick<BotImTransportInstance['im'], 'getStatus' | 'onStatusChange'>,
   timeoutMs: number,
@@ -533,12 +450,6 @@ function describeStatusFailure(status: IMStatus): string {
   return status.kind;
 }
 
-/**
- * 添加串行化: 身份查重读的是已落盘的凭证, 而凭证要等记录建好、传输层 setConfig 之后才写;
- * 两次并发添加(另一个窗口、并发导入)会都通过查重, 给同一个 bot 建出两条连接。整段(含前置
- * 检查)排进这条链, 失败不断链。只有 addBotImConnection 自己入队, 调用方先单独跑
- * assertBotImConnectionAddable 不占队列, 不会自锁。
- */
 let addQueue: Promise<unknown> = Promise.resolve();
 
 export function addBotImConnection(
@@ -567,13 +478,10 @@ async function addBotImConnectionNow(
   });
   const groupActivation = input.channel === 'telegram' ? options.groupActivation : undefined;
   if (groupActivation && Object.keys(groupActivation).length > 0) {
-    // 传输层的行为 getter 每次现读记录, 建连前写好, 第一条群消息就按原来的参与模式走。
     record = (await updateBotImConnectionRecord(record.id, { groupActivation })) ?? record;
   }
   let live: LiveInstance;
   try {
-    // New iMessage connections need an identity independent of the editable URL.
-    // Existing records retain their saved identity so their lanes stay reachable.
     if (input.channel === 'imessage') {
       record = (await updateBotImConnectionRecord(record.id, { botContextId: `imessage-${record.id}` })) ?? record;
     }
@@ -593,7 +501,6 @@ async function addBotImConnectionNow(
     return throwIpcError('PRECONDITION_FAILED', `CONNECT_FAILED: ${reason}`);
   };
 
-  // 建记录 / 起实例之间还有 await: 交接凭证和启动连接前再复核一次。
   if (options.shouldProceed && !options.shouldProceed()) return rollback('CANCELLED');
 
   const transport = live.transport;
@@ -609,7 +516,6 @@ async function addBotImConnectionNow(
         if (input.channel !== 'telegram') return rollback('channel mismatch');
         const state = await transport.im.setConfig({ token: input.token, ownerUserId: input.ownerUserId });
         const failed = state.saveErrorStatus ?? (state.status.kind === 'connected' ? null : state.status);
-        // 只是握手超时: 用稳定原因, 页面据此保留输入、提示用原输入重试。
         if (failed) return rollback(state.saveTimedOut ? BOT_IM_CONNECT_TIMEOUT_REASON : describeStatusFailure(failed));
         break;
       }
@@ -626,7 +532,6 @@ async function addBotImConnectionNow(
       }
       case 'wecom': {
         if (input.channel !== 'wecom') return rollback('channel mismatch');
-        // 凭证落盘同步, 建连异步: 等一会儿看终态, 还在连就当 pending 保留(与飞书同口径)。
         const state = await transport.im.setConfig({ botId: input.wecomBotId, secret: input.secret });
         if (state.saveErrorStatus) return rollback(describeStatusFailure(state.saveErrorStatus));
         const settled = await awaitSettledStatus(transport.im, ASYNC_CONNECT_SETTLE_MS);
@@ -636,11 +541,9 @@ async function addBotImConnectionNow(
       }
       case 'dingtalk': {
         if (input.channel !== 'dingtalk') return rollback('channel mismatch');
-        // 先连通再落盘, 连不上直接抛错(凭证已回滚)。
         await transport.im.saveCredentials({ appKey: input.appKey, appSecret: input.appSecret });
         const status = transport.im.getStatus();
         if (status.kind === 'error' || status.kind === 'conflict') return rollback(describeStatusFailure(status));
-        // 换 AppKey 时 saveCredentials 会清用户, 所以沿用的用户在它之后写。
         if (carriedOwner && !transport.im.presetOwnerUserId(carriedOwner)) return rollback('secret-unavailable');
         break;
       }
@@ -678,7 +581,6 @@ async function addBotImConnectionNow(
   return { ...list, connection: view };
 }
 
-/** Exposes only the caller's delegated lanes, including saved routes whose host is offline. */
 export function listTeammateIMessageGroups(botId: string) {
   return listBotImConnections().flatMap(record => {
     if (record.channel !== 'imessage') return [];
@@ -693,7 +595,6 @@ export function listTeammateIMessageGroups(botId: string) {
   });
 }
 
-/** Only matching groups on an already-authorized live transport are eligible. */
 export async function configureTeammateIMessageGroup(botId: string, request: TeammateGroupRequest,
   assertCurrent: () => void, authorize: (match: TeammateGroupBinding, replyMode: string) => Promise<boolean>): Promise<TeammateGroupBinding[]> {
   const inspect = () => {
@@ -745,7 +646,6 @@ export async function configureTeammateIMessageGroup(botId: string, request: Tea
   return inspect();
 }
 
-/** Same transport and connection ID: no lane archive, rebinding or receipt deletion. */
 export function getBotIMessageConfig(id: string) {
   const record = readBotImConnection(id);
   if (!record || record.channel !== 'imessage') throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
@@ -758,8 +658,6 @@ export function getBotIMessageConfig(id: string) {
 export async function updateBotIMessageConfig(id: string, input: unknown): Promise<BotImConnectionListPayload> {
   const connection = readBotImConnection(id);
   if (!connection || connection.channel !== 'imessage') throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
-  // Import already holds the profile lock when it enters addQueue. Keep the
-  // same order here so a waiting edit cannot block that import's queued add.
   return withBotProfileLocks([connection.botId], () => {
     const run = addQueue.then(async () => {
       const record = readBotImConnection(id);
@@ -795,7 +693,6 @@ export async function updateBotIMessageConfig(id: string, input: unknown): Promi
   });
 }
 
-/** 伙伴页「群聊」小节: 已知群 + 每群参与模式(仅 @ / 全响应)。 */
 export async function listBotImConnectionGroups(id: string): Promise<BotImConnectionGroupsPayload> {
   const record = readBotImConnection(id);
   if (!record) throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
@@ -829,7 +726,6 @@ export async function setBotImConnectionGroupMode(
   return listBotImConnectionGroups(id);
 }
 
-/** 伙伴页「服务器频道」小节：这条 Discord 连接当前能看到的服务器 / 频道 + 它自己的白名单。 */
 export function listBotImDiscordChannels(id: string): BotImDiscordChannelsPayload {
   const record = readBotImConnection(id);
   if (!record || record.channel !== 'discord') throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
@@ -844,7 +740,6 @@ export function listBotImDiscordChannels(id: string): BotImDiscordChannelsPayloa
   };
 }
 
-/** 整份替换这条连接的白名单（含逐频道「允许成员」）；传输层下一条消息就按新配置判定。 */
 export async function setBotImDiscordChannelAccess(
   id: string,
   access: unknown,
@@ -864,7 +759,6 @@ export async function removeBotImConnection(id: string): Promise<BotImConnection
   assertDesktopImWritable(record.channel);
   const live = instances.get(id);
   const deliveryDirectory = record.channel === 'imessage' ? directDeliveryDirectory(id) : undefined;
-  // 先归档这条连接的全部隐藏专线, 再放掉它们的运行时。
   let archivedSessionIds: string[] = [];
   if (record.botContextId) {
     try {
@@ -889,7 +783,6 @@ export async function removeBotImConnection(id: string): Promise<BotImConnection
       log.warn(`bot im connection ${id}: disposeAllSessions failed: ${String(err)}`);
     }
     try {
-      // 解绑: 清命令菜单、通知用户、删凭证(传输层自己的那份)。
       const transport = live.transport;
       if (transport.kind === 'telegram' || transport.kind === 'discord') await transport.im.disconnect();
       else await transport.im.clearCredentials();
@@ -906,7 +799,6 @@ export async function removeBotImConnection(id: string): Promise<BotImConnection
   return { ...buildBotImConnectionListPayload(), archivedSessionIds };
 }
 
-/** Keep profile validation and deferred WeChat persistence in one lifecycle operation. */
 export async function setWechatCompanionBinding(
   botId: string | null,
   apply: (commit: () => void) => Promise<void>,
@@ -921,17 +813,13 @@ export async function setWechatCompanionBinding(
     }
     await apply(() => { writeWechatCompanionBinding(botId); });
   };
-  // Match deletion lock order: profile first, then the WeChat transport lifecycle.
   const current = allowReassign ? readWechatChannelSettings().companionBotId : undefined;
   const lockIds = [...new Set([botId, current].filter((id): id is string => Boolean(id)))].sort();
   await withBotProfileLocks(lockIds, run);
 }
 
-/** 伙伴被删除 / 归档时带走它的全部连接。 */
 export async function removeBotImConnectionsForBot(botId: string): Promise<void> {
   await removeDelegatedIMessageGroups(botId);
-  // WeChat shares the personal transport: remove only the teammate assignment,
-  // even when there are no dedicated connections. Keep its authorization intact.
   if (readWechatChannelSettings().companionBotId === botId) {
     await requireDeps().removeWechatCompanionBinding(() => {
       if (readWechatChannelSettings().companionBotId !== botId) return;
@@ -950,7 +838,6 @@ export async function removeBotImConnectionsForBot(botId: string): Promise<void>
   }
 }
 
-/** 校验「添加平台」的入参(IPC 与导入共用); 不合法抛 INVALID_PARAMS。 */
 export function parseBotImConnectionAddInput(payload: unknown): BotImConnectionAddInput {
   const p = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {};
   if (typeof p.botId !== 'string' || !p.botId.trim()) throwIpcError('INVALID_PARAMS', 'botId is required');
@@ -999,7 +886,6 @@ export function parseBotImConnectionAddInput(payload: unknown): BotImConnectionA
   return { botId, channel: 'discord', token, ownerUserId };
 }
 
-/** 隐藏任务小节(本机设置页与远程桌面的设置页共用): 群名沿用「群聊」小节同一份已知群。 */
 const laneOptions = () => ({ knownGroups: (record: BotImConnectionRecord) => requireDeps().listKnownGroups(record) });
 export const listBotImConnectionLanesForSettings = (id: string) => listBotImConnectionLanes(id, laneOptions());
 export const resetBotImConnectionLaneForSettings = (id: string, sessionId: string) =>
@@ -1060,7 +946,6 @@ export function registerBotImConnectionIpc(): void {
     const mode = p.mode === 'always' ? 'always' : 'mention';
     return setBotImConnectionGroupMode(p.id, p.chatId, mode);
   });
-  // 隐藏任务小节: 群名沿用「群聊」小节同一份已知群(deps.listKnownGroups)。
   ipcMain.handle('botImConnection:list-lanes', (e, payload) => {
     assertTrustedAppRendererEvent(e);
     const id = (payload as { id?: unknown } | null)?.id;
@@ -1088,7 +973,6 @@ export function registerBotImConnectionIpc(): void {
       if (error instanceof Error && (error.message === 'ARCHIVE_CAPACITY_REACHED' || error.message === 'OWNER_CHANGED')) {
         throwIpcError('PRECONDITION_FAILED', error.message);
       }
-      // Storage errors can include owner-specific absolute paths; keep them in main.
       throwIpcError('INTERNAL', 'LANE_ARCHIVE_FAILED');
     });
   });

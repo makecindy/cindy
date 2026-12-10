@@ -14,26 +14,29 @@ import {
 } from '@/features/scheduler/lib/scheduleRunReadSync';
 import { getPublishedAutomationScheduleSessionIndex } from './useAutomationScheduleSessionIndex';
 
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+
 const log = createLogger('sessionReadActions');
 
 export function useMarkSessionsRead() {
   const { t } = useTranslation();
-  // Marks tasks read: clears their attention, dismisses pending alerts and marks unread
-  // automation runs read on the computer that owns them. `announce` shows the read count.
   const markSessionsRead = useCallback(
     async (sessionIds: readonly string[], deviceId: string | undefined, { announce }: { announce: boolean }) => {
-      // 远程任务拿不到被控端的 pending-alerts 处置通道，用户显式标已读即按 explicit
-      // 清除（对错误提醒同样生效），并经既有已读回执桥接到所属电脑。
+      const owner = deviceId ? undefined : getDataOwnerGeneration();
+      if (owner && !owner.dataOwnerId) return false;
       clearSessionAttentionMany([...sessionIds], deviceId ? { intent: 'explicit' } : undefined);
-      if (!deviceId) {
+      if (owner) {
         for (const id of sessionIds) invalidateLocalSessionReadFlight(id);
         try {
           const { processed, failed } =
-            await window.electronAPI.localDb.sessions.dismissPendingAlerts([...sessionIds]);
+            await window.electronAPI.localDb.sessions.dismissPendingAlerts([...sessionIds],
+              { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation });
+          if (!isDataOwnerGenerationCurrent(owner)) return false;
           for (const id of sessionIds) invalidateLocalSessionReadFlight(id);
           clearSessionAttentionMany(processed, { intent: 'explicit' });
           if (failed.length > 0) log.warn('some pending alerts were not dismissed', failed);
         } catch (e) {
+          if (!isDataOwnerGenerationCurrent(owner)) return false;
           for (const id of sessionIds) invalidateLocalSessionReadFlight(id);
           log.warn('dismiss pending alerts failed', e);
         }
@@ -71,8 +74,6 @@ export function useMarkSessionsRead() {
         }
       }
       const unreadRunIds = sessionIds.flatMap(id => index.get(id)?.unreadRunIds ?? []);
-      // Remote index was already committed to remoteProjectsStore by readAndSyncRemoteScheduleIndex,
-      // so a no-op (including runs already read on another device) needs no second full-index fetch.
       if (unreadRunIds.length === 0) {
         for (const id of sessionIds) invalidateSessionScrollBookmark(id, deviceId);
         return true;
@@ -81,6 +82,7 @@ export function useMarkSessionsRead() {
         unreadRunIds,
         deviceId,
       );
+      if (owner && !isDataOwnerGenerationCurrent(owner)) return false;
       if (announce && processed.length > 0 && firstError === undefined) {
         toast.success(t('ccAgent.layout.markedAsRead', { count: processed.length }));
       }

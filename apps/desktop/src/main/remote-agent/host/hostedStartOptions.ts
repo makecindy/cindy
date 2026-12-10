@@ -3,7 +3,6 @@ import type { RemoteAgentKind } from '@cindy/device-link';
 import { normalizeContextWindowBudget } from '../../../shared/sessionContextWindowBudget.js';
 import type { HostedStartInput } from './runHost.js';
 
-/** This computer's settlement of a budget for one of its routes (null = it cannot settle one). */
 export type HostedContextWindowBudgetResolver = (
   kind: RemoteAgentKind,
   providerId: string | null,
@@ -11,11 +10,6 @@ export type HostedContextWindowBudgetResolver = (
   budget: number,
 ) => number | null;
 
-/**
- * 控制端带来的任务预算 → 本机内置引擎实际用的预算：按本机为这个任务绑定的线路和本机目录再收敛一次，
- * 与本机任务启动同一口径(sessionContextBudgetCore.ts)，不越过这条线路的上限。收敛不出值时不带，
- * 引擎回退本机默认窗口。插件引擎自己管窗口，不走这里。
- */
 export function hostedContextWindowBudget(
   options: Pick<HostedStartInput['options'], 'contextWindowBudget' | 'model'>,
   kind: RemoteAgentKind,
@@ -28,7 +22,6 @@ export function hostedContextWindowBudget(
   return settled === null ? {} : { contextWindowBudget: settled };
 }
 
-/** 对方任务的启动选项 → 本机 Agent 的启动选项(工作目录是影子目录，工具经隧道回到对方)。 */
 export function hostedStartOptions(input: Omit<HostedStartInput, 'kind'>): StartSessionOptions {
   const { options, workspace } = input;
   const client = options.localApplication;
@@ -58,9 +51,7 @@ export function hostedStartOptions(input: Omit<HostedStartInput, 'kind'>): Start
     ...(options.makerMemorySwitchOwned ? { makerMemorySwitchOwned: true } : {}),
     ...(options.makerMemoryScopeKey ? { makerMemoryScopeKey: options.makerMemoryScopeKey } : {}),
     ...(options.makerMemoryProjectDir ? { makerMemoryProjectDir: options.makerMemoryProjectDir } : {}),
-    // 记忆在对方电脑上：没有快照时也给空快照，本机不读自己的记忆库。
     ...(options.makerMemoryEnabled ? { makerMemoryIndexSnapshot: options.makerMemoryIndexSnapshot ?? '' } : {}),
-    // 插件同理在对方电脑上：Agent 用对方给的花名册快照(空串表示对方没有可用插件，也要原样传下去)。
     ...(options.ghostRosterSnapshot !== undefined ? { ghostRosterSnapshot: options.ghostRosterSnapshot } : {}),
     ...(options.permissionMode ? { permissionMode: options.permissionMode as StartSessionOptions['permissionMode'] } : {}),
     ...(options.planMode !== undefined ? { planMode: options.planMode } : {}),
@@ -73,11 +64,9 @@ export function hostedStartOptions(input: Omit<HostedStartInput, 'kind'>): Start
     deviceHosted: {
       ...workspace,
       workingDir: input.virtualWorkspace ? input.shadowDir : workspace.workingDir,
-      // 旧协议把控制端真实路径直接交给 Agent；只有虚拟工作区才采用 Agent 主机的路径风格。
       pathPlatform: input.virtualWorkspace ? process.platform : workspace.platform,
       extraDirs: [...(input.extraDirs ?? workspace.extraDirs)],
       writableDirs: [...(input.writableDirs ?? workspace.writableDirs)],
-      // HOME 属于 Agent 主机；不能把控制端的个人目录带入 Agent 上下文。
       homeDir: undefined,
       tunnelUrl: input.tunnel.url,
       tunnelToken: input.tunnel.token,
@@ -91,7 +80,14 @@ export function hostedStartOptions(input: Omit<HostedStartInput, 'kind'>): Start
         ? { guestProvider: { ...input.guestProvider, modelIds: [...input.guestProvider.modelIds] } }
         : {}),
       ...(input.controllerManagedSkills
-        ? { controllerManagedSkills: { claudePluginRoots: [...input.controllerManagedSkills.claudePluginRoots] } }
+        ? {
+            controllerManagedSkills: {
+              claudePluginRoots: [...input.controllerManagedSkills.claudePluginRoots],
+              ...(input.controllerManagedSkills.hostedManagedSkillDirs
+                ? { hostedManagedSkillDirs: [...input.controllerManagedSkills.hostedManagedSkillDirs] }
+                : {}),
+            },
+          }
         : {}),
       ...(input.onClaudeConfigDir ? { onClaudeConfigDir: input.onClaudeConfigDir } : {}),
     },

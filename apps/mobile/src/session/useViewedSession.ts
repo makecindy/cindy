@@ -26,7 +26,6 @@ export function useViewedSession(deviceId: string, sessionId: string, status: st
       if (!returning.current && owner === getMobileAuthOwner() && navigation.isFocused()) rememberFocusedSession(deviceId, sessionId);
     };
     remember();
-    // The owner/relay can still be hydrating when an explicit link opens a task.
     let seenScope = getColdStartScope();
     const stop = subscribeColdStart(() => {
       const scope = getColdStartScope();

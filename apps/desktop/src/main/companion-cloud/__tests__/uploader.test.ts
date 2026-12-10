@@ -58,23 +58,19 @@ describe('companion profile uploader', () => {
   it('seeds revisions from the server and never tombstones keys this device did not have', async () => {
     const t = setup([
       { key: 'companion.profile.v1', value: profile('soul').value, revision: 4 },
-      // E.g. a memory another computer uploaded, or one this device could not restore.
       { key: 'companion.memory.v1:elsewhere.md', value: { filename: 'elsewhere.md', content: 'x' }, revision: 2 },
       { key: 'other.app.key', value: 1, revision: 9 },
     ]);
     t.setValues([profile('soul'), memory('new.md', 'n')]);
     await t.uploader.syncBot('bot', 'actor');
-    // The unchanged profile is recognised regardless of key order on the server.
     expect(t.writes().map(w => [w.key, w.expectedRevision])).toEqual([['companion.memory.v1:new.md', 0]]);
     expect(t.rows.get('companion.memory.v1:elsewhere.md')?.value).toEqual({ filename: 'elsewhere.md', content: 'x' });
-    // Its own key disappears locally: that one is tombstoned.
     t.setValues([profile('soul')]);
     await t.uploader.syncBot('bot', 'actor');
     expect(t.writes().slice(1).map(w => [w.key, w.value])).toEqual([['companion.memory.v1:new.md', null]]);
   });
 
   it('keeps a late server value the take-over did not restore, until this device really edits the key', async () => {
-    // The take-over restored soul v1; the old home's late upload then wrote v2 before the first sync here.
     const t = setup([{ key: 'companion.profile.v1', value: profile('v2').value, revision: 5 }]);
     t.state.update('bot', 'actor', entry => {
       entry.prefsSeeded = false;
@@ -84,7 +80,6 @@ describe('companion profile uploader', () => {
     await t.uploader.syncBot('bot', 'actor');
     expect(t.writes()).toEqual([]);
     expect(t.rows.get('companion.profile.v1')?.value).toEqual(profile('v2').value);
-    // A real edit here still goes up, against the server's current revision.
     t.setValues([profile('v3')]);
     await t.uploader.syncBot('bot', 'actor');
     expect(t.writes().map(w => [w.key, w.expectedRevision])).toEqual([['companion.profile.v1', 5]]);
@@ -95,13 +90,11 @@ describe('companion profile uploader', () => {
     const t = setup([], { home: () => home });
     t.setValues([memory('a.md', 'mine')]);
     await t.uploader.syncBot('bot', 'actor');
-    // Someone else wrote the key meanwhile.
     t.rows.set('companion.memory.v1:a.md', { key: 'companion.memory.v1:a.md', value: { filename: 'a.md', content: 'theirs' }, revision: 5 });
     t.setValues([memory('a.md', 'mine v2')]);
     await t.uploader.syncBot('bot', 'actor');
     expect(t.writes().slice(1).map(w => w.expectedRevision)).toEqual([1, 5]);
     expect(t.state.bot('bot')?.prefs['companion.memory.v1:a.md']).toMatchObject({ revision: 6, local: true });
-    // When the home moved away, nothing is overwritten and actors are re-read.
     t.rows.set('companion.memory.v1:a.md', { key: 'companion.memory.v1:a.md', value: { filename: 'a.md', content: 'new home' }, revision: 9 });
     home = false;
     t.setValues([memory('a.md', 'mine v3')]);
@@ -115,7 +108,6 @@ describe('companion profile uploader', () => {
     const workbench = { key: 'companion.workbench.v1', value: { directories: [], tasks: { t: {} } } };
     t.setValues([profile('soul'), workbench]);
     await t.uploader.syncBot('bot', 'actor');
-    // The workbench cannot be read this time: the profile still goes up, the workbench is not tombstoned.
     t.setValues([profile('soul v2'), { key: 'companion.workbench.v1', value: null, unread: true }]);
     await t.uploader.syncBot('bot', 'actor');
     expect(t.writes().map(w => [w.key, w.value === null])).toEqual([
@@ -123,8 +115,6 @@ describe('companion profile uploader', () => {
     await expect(t.uploader.syncBot('bot', 'actor', Number.POSITIVE_INFINITY, { requireAll: true })).rejects.toThrow('COMPANION_READ_INCOMPLETE');
   });
 
-  // Teammates no longer keep todos, and routines no longer go up (2026-11-08: their scheduled work
-  // is the project's automations). Rows this computer uploaded before are cleared from the cloud.
   it.each(['companion.todo.v1:todo:1', 'companion.routine.v1:r1'])('clears %s, which this computer uploaded before', async key => {
     const t = setup();
     t.setValues([profile('soul'), { key, value: { id: 'x' } }]);
@@ -169,7 +159,6 @@ describe('companion profile uploader', () => {
     t.setValues([profile('soul'), caps(false)]);
     await t.uploader.syncBot('bot', 'actor');
     expect(t.writes().filter(w => w.key === 'companion.capabilities.v1')).toHaveLength(2);
-    // A record that could not be read keeps the cloud value; a hand-over refuses to go without it.
     t.setValues([profile('soul'), { key: 'companion.capabilities.v1', value: null, unread: true }]);
     await t.uploader.syncBot('bot', 'actor');
     expect(t.writes().filter(w => w.key === 'companion.capabilities.v1')).toHaveLength(2);
@@ -239,12 +228,10 @@ describe('skill files', () => {
       resolveCompanionSkillFiles(values, { known: () => 'media', upload: async () => 'media', gaps, retain });
     const skill = { key: 'companion.skill.v1:brew', value: { slug: 'brew', content: 'steps' } };
     const gaps = { brew: { omitted: ['data/big.bin'] } };
-    // The new home has only what arrived, or nothing at all: both still say the big file exists.
     const some = await pass([skill, { key, value: null, localFiles: [local('a.py')] }], gaps);
     expect(some[1]?.value).toMatchObject({ omitted: ['data/big.bin'] });
     expect(retain).toHaveBeenLastCalledWith({ 'sha-a.py': 'media' }, gaps);
     expect((await pass([skill], gaps)).find(value => value.key === key)?.value).toEqual({ slug: 'brew', files: [], omitted: ['data/big.bin'] });
-    // Back where the file is, it is an ordinary file again; a skill that is gone takes its gap with it.
     const back = await pass([skill, { key, value: null, localFiles: [{ ...local('x'), path: 'data/big.bin' }] }], gaps);
     expect(back[1]?.value).not.toHaveProperty('omitted');
     expect(retain).toHaveBeenLastCalledWith(expect.anything(), {});
@@ -266,7 +253,6 @@ describe('skill files', () => {
   });
 
   it('keeps the list inside one value', async () => {
-    // Also the cost: once per upload cycle on the main process.
     const started = performance.now();
     await run(Array.from({ length: 5000 }, (_, index) => local(`${'n'.repeat(60)}${index}.py`)), async file => `media-${file.name}`);
     expect(performance.now() - started).toBeLessThan(1000);
@@ -280,7 +266,6 @@ describe('skill files', () => {
 });
 
 describe('companion store', () => {
-  /** Preferences and the companion store of one actor, with the store's change cursor and private bucket. */
   function storeSetup(options: { off?: boolean; noBucket?: boolean; beforeWrite?: () => void; beforeStoreWrite?: () => void } = {}) {
     const prefs = new Map<string, { key: string; value: unknown; revision: number }>();
     const entries = new Map<string, { key: string; revision: number; seq: number; hash: string; size: number; deleted: boolean; value?: unknown; blob?: Buffer }>();
@@ -350,8 +335,6 @@ describe('companion store', () => {
     return { api, store, uploader, state, prefs, entries, transfer, log, posts, setValues: (next: CompanionPreferenceValue[]) => { values = next; } };
   }
 
-  // #16234: a former home's late write can precede the check or race the CAS.
-  // Use the uploader and both revisioned transports, including the next sync after a conflict.
   it.each(['preference', 'store'] as const)('preserves a late customization in %s', async destination => {
     const config = botProjectMemoryReview({ botId: 'bot', displayName: 'Mia', title: '{{name}} · Review memory',
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone });
@@ -384,14 +367,12 @@ describe('companion store', () => {
     expect(t.posts()).toHaveLength(writes);
     expect((await readCompanionRows(t.api, t.store, 'actor')).find(row => row.key === key)?.value).toEqual(late);
     expect(t.state.bot('bot')?.restoreBlockedKeys).toContain(key);
-    // A retry may promote only after the authoritative source is retired again.
     t.prefs.set(key, { key, revision: 3, value: value(config.prompt) });
     expect(await t.uploader.syncBot('bot', 'actor')).toBe(1);
     expect((await readCompanionRows(t.api, t.store, 'actor')).find(row => row.key === key)?.value).toEqual(local);
     expect(t.state.bot('bot')?.restoreBlockedKeys ?? []).not.toContain(key);
   });
 
-  // #16234: refusal of the guarded store write must leave its sibling a write slot.
   it.each(['COMPANION_STORE_QUOTA', 'COMPANION_STORE_DISABLED'])('continues past a guarded review rejected with %s', async code => {
     const config = botProjectMemoryReview({ botId: 'bot', displayName: 'Mia', title: '{{name}} · Review memory',
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone });
@@ -406,7 +387,6 @@ describe('companion store', () => {
     });
     const value = { config: { ...config, prompt: 'a'.repeat(COMPANION_VALUE_MAX_BYTES) }, paused: false };
     t.setValues([{ key, value, customReview: true }, profile('next')]);
-    // A temporary service failure still aborts this pass and retries the same value.
     fail.mockImplementationOnce(() => { throw rejection(503, 'UNAVAILABLE'); });
     await expect(t.uploader.syncBot('bot', 'actor', 1)).rejects.toThrow('UNAVAILABLE');
     expect(t.state.bot('bot')?.restoreBlockedKeys).toContain(key);
@@ -431,16 +411,13 @@ describe('companion store', () => {
     const big = memory('big.md', 'x'.repeat(COMPANION_VALUE_MAX_BYTES + 1000));
     t.setValues([profile('soul'), big]);
     await t.uploader.syncBot('bot', 'actor', Number.POSITIVE_INFINITY, { requireAll: true });
-    // Older versions read only the preferences: every value they can hold stays there too.
     expect([...t.prefs.keys()]).toEqual(['companion.profile.v1']);
     expect([...t.entries.keys()]).toEqual(['companion.memory.v1:big.md']);
     const restored = await readCompanionRows(t.api, t.store, 'actor');
     expect(restored.map(row => [row.key, row.value])).toEqual([[profile('soul').key, profile('soul').value], [big.key, big.value]]);
-    // Nothing changed: no writes.
     const before = t.posts().length;
     await t.uploader.syncBot('bot', 'actor');
     expect(t.posts()).toHaveLength(before);
-    // Shrunk back under the preferences limit: it moves there and leaves the store.
     t.setValues([profile('soul'), memory('big.md', 'small again')]);
     await t.uploader.syncBot('bot', 'actor');
     expect(t.entries.get(big.key)?.deleted).toBe(true);
@@ -451,7 +428,6 @@ describe('companion store', () => {
     const t = storeSetup();
     t.setValues([profile('soul'), memory('big.md', 'x'.repeat(COMPANION_VALUE_MAX_BYTES + 1000))]);
     await t.uploader.syncBot('bot', 'actor');
-    // Already in the store, but an older Cindy taking over reads only the preferences.
     await expect(t.uploader.syncBot('bot', 'actor', Number.POSITIVE_INFINITY, { requireAll: true, preferencesOnly: true }))
       .rejects.toThrow('COMPANION_VALUE_TOO_LARGE');
     await expect(t.uploader.syncBot('bot', 'actor', Number.POSITIVE_INFINITY, { requireAll: true })).resolves.toBe(0);
@@ -464,7 +440,6 @@ describe('companion store', () => {
     await t.uploader.syncBot('bot', 'actor');
     t.setValues([profile('soul'), memory('big.md', 'small now')]);
     await t.uploader.syncBot('bot', 'actor', Number.POSITIVE_INFINITY, { requireAll: true, preferencesOnly: true });
-    // Left live, the old large copy would win over the small preference on the next restore.
     expect(t.entries.get(key)?.deleted).toBe(true);
     expect(t.prefs.get(key)?.value).toEqual(memory('big.md', 'small now').value);
   });
@@ -479,7 +454,6 @@ describe('companion store', () => {
     t.setValues([profile('soul')]);
     await t.uploader.syncBot('bot', 'actor');
     expect(t.entries.get(key)?.deleted).toBe(false);
-    // Back on, but this client would still be pausing: the hand-over asks again and clears it.
     options.off = false;
     await t.uploader.syncBot('bot', 'actor', Number.POSITIVE_INFINITY, { requireAll: true });
     expect(t.entries.get(key)?.deleted).toBe(true);
@@ -495,7 +469,6 @@ describe('companion store', () => {
     options.off = true;
     t.setValues([profile('soul')]);
     await t.uploader.syncBot('bot', 'actor', Number.POSITIVE_INFINITY, { requireAll: true });
-    // A computer reading only the preferences must see the deletion, or its own copy comes back.
     expect(t.prefs.get(key)).toMatchObject({ value: null });
     await expect(t.uploader.syncBot('bot', 'actor', Number.POSITIVE_INFINITY, { requireAll: true })).resolves.toBe(0);
   });
@@ -507,7 +480,6 @@ describe('companion store', () => {
     await t.uploader.syncBot('bot', 'actor');
     t.setValues([profile('soul')]);
     await t.uploader.syncBot('bot', 'actor');
-    // Both carry it: a reader whose store is later off still removes its own copy.
     expect(t.entries.get(key)?.deleted).toBe(true);
     expect(t.prefs.get(key)).toMatchObject({ value: null });
   });
@@ -517,7 +489,6 @@ describe('companion store', () => {
     const t = storeSetup(options);
     const key = 'companion.memory.v1:big.md';
     const big = memory('big.md', 'x'.repeat(COMPANION_VALUE_MAX_BYTES + 1000));
-    // Another computer left a live large value; this one holds a preference tombstone for the key.
     t.entries.set(key, { key, revision: 1, seq: 1, hash: canonicalHash(big.value), size: 70_000, deleted: false, value: { companionStore: 1, prefRevision: 1, value: big.value } });
     t.prefs.set(key, { key, value: null, revision: 2 });
     t.state.update('bot', 'actor', entry => { entry.prefs[key] = { hash: canonicalHash(null), revision: 2, local: true }; entry.prefsSeeded = true; });
@@ -535,7 +506,6 @@ describe('companion store', () => {
     t.setValues([profile('soul'), memory('a.md', 'x'.repeat(COMPANION_VALUE_MAX_BYTES + 1000))]);
     await t.uploader.syncBot('bot', 'actor');
     options.off = true;
-    // a.md shrinks (its store cleanup finds the store off), then b.md is new and too large.
     t.setValues([profile('soul'), memory('a.md', 'small'), memory('b.md', 'y'.repeat(COMPANION_VALUE_MAX_BYTES + 1000))]);
     await expect(t.uploader.syncBot('bot', 'actor', Number.POSITIVE_INFINITY, { requireAll: true })).rejects.toThrow('COMPANION_VALUE_TOO_LARGE');
   });
@@ -545,7 +515,6 @@ describe('companion store', () => {
     const key = 'companion.memory.v1:big.md';
     t.setValues([profile('soul'), memory('big.md', 'x'.repeat(COMPANION_VALUE_MAX_BYTES + 1000))]);
     await t.uploader.syncBot('bot', 'actor');
-    // Another computer deleted it while the store was off: only a preference tombstone was written.
     t.prefs.set(key, { key, value: null, revision: 1 });
     expect((await readCompanionRows(t.api, t.store, 'actor')).find(row => row.key === key)?.value).toBeNull();
   });
@@ -574,7 +543,6 @@ describe('companion store', () => {
     options.off = false;
     t.setValues([profile('soul'), big]);
     await t.uploader.syncBot('bot', 'actor', Number.POSITIVE_INFINITY, { requireAll: true });
-    // The store copy now supersedes the newer small preference, so it is what a restore reads.
     expect((await readCompanionRows(t.api, t.store, 'actor')).find(row => row.key === big.key)?.value).toEqual(big.value);
   });
 
@@ -591,10 +559,8 @@ describe('companion store', () => {
     const t = storeSetup();
     const key = 'companion.memory.v1:big.md';
     const big = memory('big.md', 'x'.repeat(COMPANION_VALUE_MAX_BYTES + 1000));
-    // The store already holds this content, written over preference revision 0 (a lost response).
     t.entries.set(key, { key, revision: 1, seq: 1, hash: 'h', size: 70_000, deleted: false, value: { companionStore: 1, prefRevision: 0, value: big.value } });
     t.prefs.set(key, { key, value: { filename: 'big.md', content: 'small' }, revision: 2 });
-    // This computer never heard back from that write: it writes again and meets the conflict.
     t.state.update('bot', 'actor', entry => { entry.storeSeeded = true; });
     t.setValues([profile('soul'), big]);
     await t.uploader.syncBot('bot', 'actor');
@@ -636,7 +602,6 @@ describe('companion store', () => {
     const key = 'companion.memory.v1:big.md';
     t.setValues([profile('soul'), memory('big.md', 'small')]);
     await t.uploader.syncBot('bot', 'actor');
-    // The previous home's late upload moves the preference row after this computer's seed.
     t.prefs.set(key, { key, value: { filename: 'big.md', content: 'late' }, revision: 5 });
     const big = memory('big.md', 'x'.repeat(COMPANION_VALUE_MAX_BYTES + 1000));
     t.setValues([profile('soul'), big]);
@@ -648,8 +613,6 @@ describe('companion store', () => {
     const t = storeSetup();
     const key = 'companion.memory.v1:big.md';
     const late = memory('big.md', 'z'.repeat(COMPANION_VALUE_MAX_BYTES + 1000));
-    // This computer restored the small value at preference revision 1; the previous home's late
-    // upload then put a large value in the store over that same revision.
     t.prefs.set(key, { key, value: { filename: 'big.md', content: 'small' }, revision: 1 });
     t.state.update('bot', 'actor', entry => { entry.prefs[key] = { hash: canonicalHash({ filename: 'big.md', content: 'small' }), revision: 1, local: true }; });
     t.entries.set(key, { key, revision: 1, seq: 1, hash: 'late', size: 70_000, deleted: false, value: { companionStore: 1, prefRevision: 1, value: late.value } });
@@ -682,7 +645,6 @@ describe('companion store', () => {
     const big = memory('big.md', 'x'.repeat(COMPANION_VALUE_MAX_BYTES + 1000));
     t.setValues([profile('soul'), big]);
     await t.uploader.syncBot('bot', 'actor');
-    // The previous home's late upload shrinks it: a newer small preference, the store copy cleared.
     t.prefs.set(key, { key, value: { filename: 'big.md', content: 'late' }, revision: 3 });
     t.entries.set(key, { ...t.entries.get(key)!, revision: 2, deleted: true, value: undefined });
     t.state.update('bot', 'actor', entry => { entry.prefsSeeded = false; entry.storeSeeded = false; });
@@ -696,7 +658,6 @@ describe('companion store', () => {
     const big = memory('big.md', 'x'.repeat(COMPANION_VALUE_MAX_BYTES + 1000));
     t.setValues([profile('soul'), big]);
     await t.uploader.syncBot('bot', 'actor');
-    // The previous home's late upload lands over preference revision 1 before this cleanup.
     const late = memory('big.md', 'z'.repeat(COMPANION_VALUE_MAX_BYTES + 1000));
     t.entries.set(key, { ...t.entries.get(key)!, revision: 2, value: { companionStore: 1, prefRevision: 1, value: late.value } });
     t.setValues([profile('soul'), memory('big.md', 'small')]);
@@ -709,7 +670,6 @@ describe('companion store', () => {
     const key = 'companion.memory.v1:big.md';
     t.setValues([profile('soul'), memory('big.md', 'small')]);
     await t.uploader.syncBot('bot', 'actor');
-    // Another computer's large value sits in the store; an older reader would restore 'small'.
     t.entries.set(key, { key, revision: 1, seq: 9, hash: 'late', size: 70_000, deleted: false, value: { companionStore: 1, prefRevision: 1, value: { content: 'late' } } });
     t.state.update('bot', 'actor', entry => { entry.storeSeeded = false; });
     await expect(t.uploader.syncBot('bot', 'actor', Number.POSITIVE_INFINITY, { requireAll: true, preferencesOnly: true }))
@@ -725,7 +685,6 @@ describe('companion store', () => {
     t.state.update('bot', 'actor', entry => { entry.storeSeeded = false; });
     await expect(t.uploader.syncBot('bot', 'actor', Number.POSITIVE_INFINITY, { requireAll: true, preferencesOnly: true }))
       .rejects.toThrow('COMPANION_VALUE_TOO_LARGE');
-    // This computer then edits the value: the newer preference row wins for every reader.
     t.setValues([profile('soul'), memory('big.md', 'edited')]);
     await expect(t.uploader.syncBot('bot', 'actor', Number.POSITIVE_INFINITY, { requireAll: true, preferencesOnly: true }))
       .resolves.toBeGreaterThanOrEqual(0);
@@ -736,7 +695,6 @@ describe('companion store', () => {
     const key = 'companion.memory.v1:big.md';
     const big = 'x'.repeat(COMPANION_VALUE_MAX_BYTES + 1000);
     t.entries.set(key, { key, revision: 1, seq: 1, hash: 'big', size: big.length, deleted: false, value: { companionStore: 1, prefRevision: 0, value: { content: big } } });
-    // The previous home's upload lands between the restore's two reads: preference row, then store deletion.
     let raced = false;
     const racing = (async (...args: Parameters<typeof t.api>) => {
       const result = await t.api(...args);
@@ -758,7 +716,6 @@ describe('companion store', () => {
     t.setValues([profile('soul'), memory('big.md', 'x'.repeat(STORE_INLINE_MAX_BYTES + 1000))]);
     await t.uploader.syncBot('bot', 'actor');
     expect(t.entries.get(key)?.blob).toBeDefined();
-    // Restored elsewhere, then shrunk into the preferences while the copy could not be cleared.
     const markForeign = () => t.state.update('bot', 'actor', entry => {
       entry.stored = { ...entry.stored, [key]: { ...entry.stored![key]!, local: undefined } };
       entry.storeSeeded = false;
@@ -779,7 +736,6 @@ describe('companion store', () => {
     await t.uploader.syncBot('bot', 'actor');
     t.setValues([profile('soul')]);
     await t.uploader.syncBot('bot', 'actor');
-    // Without the deletion the computer taking over would keep (and re-upload) its old copy.
     expect((await readCompanionRows(t.api, t.store, 'actor')).find(row => row.key === big.key))
       .toMatchObject({ value: null });
   });

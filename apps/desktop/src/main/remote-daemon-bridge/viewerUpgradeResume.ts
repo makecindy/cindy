@@ -3,11 +3,6 @@ import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-/**
- * Non-secret recovery hint persisted by a Desktop Viewer right before local
- * Cindy restarts for an upgrade. Contains zero passwords, credentials, or SDP.
- * Strictly scoped to one owner and expires after 5 minutes.
- */
 export const VIEWER_UPGRADE_RESUME_TTL_MS = 5 * 60_000;
 
 export interface ViewerUpgradeResumeHint {
@@ -80,10 +75,6 @@ export async function saveViewerUpgradeResumeHint(
   await fs.rename(tmp, filePath);
 }
 
-/**
- * Synchronous atomic persist used immediately before Electron quits for an app upgrade
- * so `app.exit(0)` can never race and lose the one-shot resume hint.
- */
 export function saveViewerUpgradeResumeHintSync(
   filePath: string,
   hint: Omit<ViewerUpgradeResumeHint, 'version'>,
@@ -98,10 +89,6 @@ export function saveViewerUpgradeResumeHintSync(
   fsSync.renameSync(tmp, filePath);
 }
 
-/**
- * Consume the one-shot recovery hint on startup after an upgrade.
- * Always deletes the file so stale or cross-account hints are never replayed.
- */
 export async function consumeViewerUpgradeResumeHint(
   filePath: string,
   options: { ownerKey: string; nowMs?: number; ttlMs?: number },

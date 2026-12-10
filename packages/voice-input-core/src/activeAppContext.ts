@@ -22,7 +22,7 @@ export type ActiveAppCategory =
 
 const BUNDLE_ID_CATEGORIES: Array<{ prefix: string; category: ActiveAppCategory }> = [
   { prefix: 'com.microsoft.vscode', category: 'code_editor' },
-  { prefix: 'com.todesktop.230313mzl4w4u92', category: 'code_editor' }, // Cursor
+  { prefix: 'com.todesktop.230313mzl4w4u92', category: 'code_editor' },
   { prefix: 'com.exafunction.windsurf', category: 'code_editor' },
   { prefix: 'dev.zed.zed', category: 'code_editor' },
   { prefix: 'com.apple.dt.xcode', category: 'code_editor' },
@@ -62,7 +62,7 @@ const BUNDLE_ID_CATEGORIES: Array<{ prefix: string; category: ActiveAppCategory 
   { prefix: 'abnerworks.typora', category: 'document' },
   { prefix: 'com.google.chrome', category: 'browser' },
   { prefix: 'com.apple.safari', category: 'browser' },
-  { prefix: 'company.thebrowser.browser', category: 'browser' }, // Arc
+  { prefix: 'company.thebrowser.browser', category: 'browser' },
   { prefix: 'org.mozilla.firefox', category: 'browser' },
   { prefix: 'com.brave.browser', category: 'browser' },
   { prefix: 'com.microsoft.edgemac', category: 'browser' },
@@ -132,10 +132,6 @@ const PROCESS_NAME_CATEGORIES: Record<string, ActiveAppCategory> = {
   msedge: 'browser',
 };
 
-/**
- * Classifies a foreground desktop application into a coarse scene category
- * using only its bundle identifier or process name (never window titles).
- */
 export function classifyActiveAppCategory(
   processName?: string | null,
   bundleId?: string | null,
@@ -153,23 +149,11 @@ export function classifyActiveAppCategory(
   return PROCESS_NAME_CATEGORIES[normalizedName];
 }
 
-/**
- * Sanitizes a foreground application descriptor into a compact, privacy-safe
- * `activeApp` string suitable for dictation refinement context.
- *
- * Guarantees:
- * - Never includes window titles, URLs, or full file paths.
- * - Strips control characters and executable extensions (`.app`, `.exe`).
- * - Appends a coarse scene category when recognized (e.g. `Cursor (code_editor)`).
- * - Enforces a strict 80-character cap.
- */
 export function sanitizeActiveAppContext(descriptor: ActiveAppDescriptor): string | undefined {
   if (!descriptor) return undefined;
   if (typeof descriptor === 'string') {
     const trimmed = descriptor.replace(/[\u0000-\u001F\u007F]/g, ' ').replace(/\s+/g, ' ').trim();
     if (!trimmed) return undefined;
-    // Preserve an already-classified label such as "Cursor (code_editor)" while
-    // still sanitizing unexpected path/URL characters and enforcing the cap.
     const openingParen = trimmed.lastIndexOf('(');
     const existingCategory = openingParen > 0 && trimmed.endsWith(')')
       ? trimmed.slice(openingParen + 1, -1)
@@ -194,9 +178,7 @@ function normalizeRawAppName(value: string | null | undefined): string | undefin
   if (typeof value !== 'string') return undefined;
   let cleaned = value.replace(/[\u0000-\u001F\u007F]/g, ' ').trim();
   if (!cleaned) return undefined;
-  // Drop URLs or explicit window title separators if a caller ever passed one.
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(cleaned)) return undefined;
-  // Take basename only when a filesystem path is passed.
   const pathSegments = cleaned.split(/[\\/]/).filter(Boolean);
   if (pathSegments.length > 1) {
     cleaned = pathSegments[pathSegments.length - 1] ?? '';

@@ -1,12 +1,3 @@
-/**
- * #8812:Pi 的附加目录说明必须把完整路径交给模型 —— 用户显式添加的只读引用与
- * 可读写目录恢复列出完整路径(hosted 任务为供应商端虚拟路径)。插件 Library 根
- * 不进通用目录清单,其授权映射由每轮 <cindy-library-native-read> 单独下发,
- * 维持 #3745 起不把 Library 绝对路径写进本段的约定。
- *
- * 这里的 dir 字符串对 prompt 是 opaque 文本(远程会话可以是供应商端虚拟路径),
- * 不是宿主文件系统路径,断言按逐字透传写固定值。
- */
 import { describe, expect, it } from 'vitest';
 
 import { piExtraDirsPrompt } from '../index.js';

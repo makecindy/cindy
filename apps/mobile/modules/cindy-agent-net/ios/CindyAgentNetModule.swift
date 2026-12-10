@@ -6,11 +6,6 @@ public final class CindyAgentNetModule: Module {
   private let queue = DispatchQueue(label: "cindy.agent-net.native")
   private var handles: [String: OpaquePointer] = [:]
   private var destroyed = false
-  /// One engine's own loop, on its own thread from the first `wait` until the engine is destroyed: wait for a datagram or
-  /// the core's next timer, give the engine its turn (it reads, acknowledges, retransmits, keeps connections alive), and
-  /// tell a waiting `wait` call when the engine has something for JS to read with `poll`. It does not depend on the JS
-  /// thread: a busy or stalled JS thread no longer delays acknowledgements. The socket waiter outlives the engine and is
-  /// freed here, after the last wait on it.
   private final class Pump {
     private let waiter: OpaquePointer
     private let condition = NSCondition()
@@ -19,7 +14,6 @@ public final class CindyAgentNetModule: Module {
     init(waiter: OpaquePointer) { self.waiter = waiter }
     var isClosed: Bool { condition.lock(); defer { condition.unlock() }; return closed }
     func close() { condition.lock(); closed = true; condition.broadcast(); condition.unlock() }
-    /// `turn`: the engine's turn, serialized with its commands; negative once the engine is gone.
     func run(_ turn: () -> Int64) {
       var waitMs: Int64 = 0
       while !isClosed {
@@ -32,7 +26,6 @@ public final class CindyAgentNetModule: Module {
       close()
       cindy_agent_net_waiter_free(waiter)
     }
-    /// True as soon as the engine has something for JS, false after `maxMs` or once the engine is gone.
     func nextWork(_ maxMs: Int) -> Bool {
       condition.lock(); defer { condition.unlock() }
       if !work && !closed { _ = condition.wait(until: Date().addingTimeInterval(Double(max(1, min(maxMs, 60_000))) / 1000)) }
@@ -40,10 +33,8 @@ public final class CindyAgentNetModule: Module {
       work = false
       return had
     }
-    /// A waiting call returns now and reads (`binary-io`: JS needs to be back sooner than that call's limit).
     func kick() { condition.lock(); work = true; condition.broadcast(); condition.unlock() }
   }
-  /// Changed on `queue`, always under `pumpLock`: `kick` reads it from the JS thread, which must not wait for `queue`.
   private var pumps: [String: Pump] = [:]
   private let pumpLock = NSLock()
   private func pump(_ id: String) -> Pump? { pumpLock.lock(); defer { pumpLock.unlock() }; return pumps[id] }
@@ -53,9 +44,7 @@ public final class CindyAgentNetModule: Module {
     pumps[id] = value
     return previous
   }
-  /// `wait` blocks for up to its limit: its own concurrent queue, so `command` on `queue` is never held up by it.
   private let waitQueue = DispatchQueue(label: "cindy.agent-net.native.wait", attributes: .concurrent)
-  // Bonjour and its run-loop delegates live exclusively on the main queue.
   private var lan: [String: AgentNetLan] = [:]
 
   public func definition() -> ModuleDefinition {
@@ -108,17 +97,12 @@ public final class CindyAgentNetModule: Module {
     AsyncFunction("wait") { (id: String, maxMs: Int, promise: Promise) in
       self.waitQueue.async { promise.resolve(self.waitForWork(id, maxMs)) }
     }
-    /// `binary-io` (engine.rs `io`): one frame in, one out. With `waitMs` it first waits as `wait` does and reads only once
-    /// the engine has something for JS (an empty result otherwise), so the answer to a request comes back in the call that
-    /// waited for it. `kick`: the engine takes a turn after this call, and a waiting call reads if there is something for JS
-    /// (what this call wrote may have left a datagram for the relay WebSocket, which no packet on the socket would announce).
     AsyncFunction("io") { (id: String, input: Data, waitMs: Int, kick: Bool, promise: Promise) in
       let run = {
         do { promise.resolve(try self.io(id, input, kick: kick)) }
         catch { promise.reject(error) }
       }
       if waitMs > 0 {
-        // A waiting call blocks for up to its limit: on `waitQueue`, like `wait`; it reads on `queue`, like `command`.
         self.waitQueue.async {
           if self.waitForWork(id, waitMs) { self.queue.async(execute: run) } else { promise.resolve(Data()) }
         }
@@ -150,9 +134,6 @@ public final class CindyAgentNetModule: Module {
     var ready = false
     let pump: Pump? = queue.sync {
       guard !self.destroyed, let handle = self.handles[id] else { return nil }
-      // The engine takes a turn before the wait starts. What JS wrote since its last poll may have left a datagram for its
-      // relay WebSocket, and no packet arriving on the socket would announce that one: the pump thread would hand it over
-      // only at its next timer, up to 250 ms later (PR #11816 review).
       let state = cindy_agent_net_pump(handle)
       if state < 0 { return nil }
       ready = state & 1 == 1
@@ -163,7 +144,6 @@ public final class CindyAgentNetModule: Module {
       let thread = Thread { [weak self] in
         created.run {
           guard let self else { return -1 }
-          // Every turn runs on `queue`, like `command`; the blocking wait in between holds nothing.
           return self.queue.sync { () -> Int64 in
             guard !self.destroyed, !created.isClosed, let handle = self.handles[id] else { return -1 }
             return cindy_agent_net_pump(handle)
@@ -177,7 +157,6 @@ public final class CindyAgentNetModule: Module {
     if ready { return true }
     return pump?.nextWork(maxMs) ?? false
   }
-  /// Only on `queue`.
   private func io(_ id: String, _ input: Data, kick: Bool) throws -> Data {
     guard !destroyed, let handle = handles[id] else { throw failure("AGENT_NET_ENGINE_CLOSED") }
     guard !input.isEmpty, input.count <= 4 * 1024 * 1024 else { throw failure("AGENT_NET_COMMAND_TOO_LARGE") }
@@ -208,8 +187,6 @@ public final class CindyAgentNetModule: Module {
   private func failure(_ code: String) -> NSError {
     NSError(domain: "CindyAgentNet", code: 1, userInfo: [NSLocalizedDescriptionKey: code])
   }
-  /// 枚举所有已启用非回环网卡（含 Wi-Fi `en*`、蜂窝 `pdp_ip*`、VPN/Tailscale `utun*`）的可用 IPv4/IPv6 地址。
-  /// `expo-network` 的 `getIpAddressAsync()` 仅读取 `AF_INET && en*`，会漏掉蜂窝、Tailscale 及全部 IPv6 候选。
   private static func enumerateLocalIpAddresses() -> [String] {
     var ifaddr: UnsafeMutablePointer<ifaddrs>?
     guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return [] }
@@ -244,7 +221,6 @@ public final class CindyAgentNetModule: Module {
     if lower.hasPrefix("fe8") || lower.hasPrefix("fe9") || lower.hasPrefix("fea") || lower.hasPrefix("feb") { return false }
     return true
   }
-  /// 非阻塞系统 IPv4 解析（用于检测透明代理 Fake-IP `198.18.0.0/15`，普通网络与局域网域名不受影响）。
   private static func resolveIpv4Host(_ host: String) -> String? {
     guard !host.isEmpty, host.utf8.count <= 253 else { return nil }
     var hints = addrinfo()

@@ -18,8 +18,6 @@ export interface KeyboardEventSource {
 
 function resolveKeyboardModule(): KeyboardEventSource | null {
   try {
-    // Lazy lookup avoids pulling react-native's Flow entry into pure jsdom tests
-    // that test native view wrappers without mocking react-native.
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const rn = require('react-native') as { Keyboard?: KeyboardEventSource } | undefined;
     if (!rn || !Object.prototype.hasOwnProperty.call(rn, 'Keyboard')) return null;
@@ -30,13 +28,9 @@ function resolveKeyboardModule(): KeyboardEventSource | null {
   }
 }
 
-/** Max touch drift (pt) that still counts as a tap rather than a scroll or resize drag. */
 const RECOVERY_TAP_MAX_DRIFT_PT = 12;
-/** Minimum keyboard height (pt) treated as a software keyboard rather than a hardware shortcut bar. */
 const MIN_SOFTWARE_KEYBOARD_HEIGHT_PT = 100;
-/** Max wait for native onBlur before attempting focus() anyway (covers already-resigned native views). */
 const RECOVERY_BLUR_WAIT_MS = 80;
-/** Fallback release if native refuses focus() during blur -> focus keyboard recovery. */
 const RECOVERY_FOCUS_TIMEOUT_MS = 250;
 
 function isSoftwareKeyboardEvent(event?: KeyboardEventPayload): boolean {
@@ -55,7 +49,6 @@ export interface IosKeyboardFocusRecoveryOptions {
 
 export interface IosKeyboardFocusRecovery {
   onFocus(): void;
-  /** Returns true when this blur is part of an in-flight recovery cycle and should be suppressed. */
   onBlur(): boolean;
   recoverIfNeeded(): boolean;
   reset(): void;
@@ -66,13 +59,6 @@ export interface IosKeyboardFocusRecovery {
 
 type RecoveryPhase = 'idle' | 'awaiting-blur' | 'awaiting-focus';
 
-/**
- * iOS UIKit can hide the software keyboard (e.g. for an alert window, SwiftUI
- * sheet, or system overlay) while leaving a UITextView first responder. Later
- * taps then only open the edit menu and focus() is a no-op. Cycling blur ->
- * focus quietly on the next tap or focus() restores the keyboard without
- * collapsing the composer card.
- */
 export function useIosKeyboardFocusRecovery(
   options: IosKeyboardFocusRecoveryOptions,
 ): IosKeyboardFocusRecovery {

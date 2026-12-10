@@ -1,5 +1,3 @@
-// Shared-handler integration with a controlled CLI adapter. No real login or
-// credential is used; exercises controller ownership and account invalidation.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

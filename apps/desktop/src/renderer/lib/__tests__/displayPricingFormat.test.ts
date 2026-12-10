@@ -27,8 +27,6 @@ describe('display pricing amounts', () => {
   });
 });
 
-// Unit contract: ranges must discount both endpoints once, including zero-to-paid ranges.
-// Previous coverage only checked single amounts; minimum regression is { price: 6, maxPrice: 10 }.
 it('discounts both range endpoints without marking a zero lower bound as free', () => {
   expect(displayPricingAmount({ price: 6, maxPrice: 10 }, 'CNY', 0.2, 'en'))
     .toEqual({ current: '¥4.8–¥8', original: '¥6–¥10', free: false });
@@ -37,9 +35,6 @@ it('discounts both range endpoints without marking a zero lower bound as free', 
   expect(displayPricingAmount({ price: 0, maxPrice: 10 }, 'USD', 1, 'en'))
     .toEqual({ current: '$0', original: '$0–$10', free: true });
 });
-// Unit regression: distinct range endpoints rounded to the same visible amount ($1–$1).
-// Existing ranges differed within eight significant digits; exercise close and adjacent doubles
-// through displayPricingAmount, for both discounted and original prices.
 it.each([
   [1.000000002, '$0.5–$0.500000001', '$1–$1.000000002'],
   [1 + Number.EPSILON, '$0.5–$0.5000000000000001', '$1–$1.0000000000000002'],
@@ -48,7 +43,6 @@ it.each([
     .toEqual({ current, original, free: false });
 });
 
-// Unit contract: quantity 1 is omitted; million is localized; arbitrary values retain their basis.
 it.each([
   [1, 'en', '1M', ''], [1000000, 'zh-CN', '百万', '百万'],
   [1000000, 'en', '1M', '1M'], [1234.5, 'en', '1M', '1,234.5'],
@@ -56,8 +50,6 @@ it.each([
   expect(displayPricingQuantity(quantity as number, locale as string, million as string)).toBe(expected);
 });
 
-// Unit: a redundant table hid role distinctions or repeated the summary. Existing tests covered only amounts.
-// Minimum input: two identical items must consume two distinct quotes, not reuse a single match.
 describe('supplementary price table deduplication', () => {
   const quote = { price: 0.5, unit: 'image', quantity: 1 };
   const item = { ...quote, label: 'Supplier label' };
@@ -89,7 +81,6 @@ describe('supplementary price table deduplication', () => {
   });
 });
 
-// Unit: the previous unconditional separator produced “百万 字符”; Latin/custom units must keep spacing.
 it.each([
   ['百万', '字符', 'zh-CN', '/ 百万字符'],
   ['百萬', '字元', 'zh-TW', '/ 百萬字元'],

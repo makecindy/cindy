@@ -26,7 +26,6 @@ export interface StorageReconcileResult {
   missingCount: number;
   strayCount: number;
   tmpFileCount: number;
-  /** 前若干条样例路径/指纹,给人看的线索(全量进日志)。 */
   orphanSamples: string[];
   missingSamples: string[];
 }
@@ -73,20 +72,14 @@ export function summarizeReconciliation(
 }
 
 export interface ReconcileReport {
-  /** 盘上有、账上无(孤魂文件)。刚写入未记账的在途件按 mtime 1h 内豁免。 */
   orphanFiles: Array<{ absPath: string; bytes: number; hardlinked?: true }>;
-  /** 账上有、盘上无(坏账:引用它的消息会缺图)。 */
   missingFiles: Array<{ hash: string; ext: string; bytes: number }>;
-  /** 命名不合内容寻址形状的文件/目录。 */
   strayPaths: string[];
-  /** 写入崩溃残留的 .tmp-* 文件数。 */
   tmpFileCount: number;
 }
 
-/** 在途写入豁免窗口:writeBlob 与 recordBlob 之间的新文件不算孤魂。 */
 const ORPHAN_MIN_AGE_MS = 60 * 60 * 1000;
 
-/** 字节仓 × 账本全量互 diff。任何结论都不动数据(账本是命脉,回收必须保守)。 */
 export async function reconcileBlobs(
   blobStore: Pick<ReturnType<typeof createBlobStore>, 'listBlobFiles'>,
   db?: ledger.LedgerDb,

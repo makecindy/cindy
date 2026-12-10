@@ -42,7 +42,6 @@ export default {
       await emit('confirmation', { ...request, requestId: 'second' });
       await emit('dismiss', 'first');
       await page.waitForFunction(() => document.querySelector('[role=alertdialog]')?.getAttribute('data-state') === 'open');
-      // Wait for the shared provider's exit/next transition, not a second modal implementation.
       // real-wait: shared production modal exit animation finishes before the next queue item.
       await page.waitForTimeout(250);
       await dialog.getByRole('button', { name: request.confirmText, exact: true }).click();
@@ -57,7 +56,6 @@ export default {
       confirmed: !['cancel', 'escape'].includes(ui.data.action),
     }];
     if (JSON.stringify(answers) !== JSON.stringify(expected)) throw new Error('Wrong/late confirmation reply');
-    // Leave the production dialog visible for the theme/locale screenshot and audit.
     await emit('confirmation', { ...request, requestId: 'screenshot' });
     await dialog.waitFor();
   },

@@ -151,7 +151,6 @@ export class WecomGroupNotificationService implements WecomGroupNotificationPubl
       value: { enabled: override !== 'false' }, defaults: { enabled: true }, customizedKeys: override === null ? [] : ['enabled'], isCustomized: override !== null };
   }
 
-  /** Owner-scoped boolean only; webhook and masked credential never leave this service. */
   inspectEnabledPreference() {
     if (captureImAccountGeneration() === null) return { status: 'unavailable' as const, revision: null };
     try { return this.enabledSnapshot(this.readPreferenceSecret(WEBHOOK_SECRET_NAME), this.readPreferenceSecret(ENABLED_SETTING_NAME)); }
@@ -182,8 +181,6 @@ export class WecomGroupNotificationService implements WecomGroupNotificationPubl
     try {
       return {
         configured: true,
-        // Existing configurations predate the persisted master switch and
-        // remain enabled until the user explicitly turns them off.
         enabled: this.secrets.read(ENABLED_SETTING_NAME) !== 'false',
         maskedKey: maskWebhookKey(parseWebhookUrl(stored)),
       };
@@ -280,7 +277,6 @@ export class WecomGroupNotificationService implements WecomGroupNotificationPubl
   private enqueue(operation: () => Promise<void>): Promise<void> {
     const queued = this.publishTail
       .catch(() => {
-        // A failed notification must not block later notifications.
       })
       .then(operation);
     this.publishTail = queued;
@@ -364,8 +360,6 @@ export function initWecomGroupNotificationIpc(): void {
       runAccountScoped(() => wecomGroupNotificationService.clear()),
   };
   for (const [channel, handler] of Object.entries(handlers)) {
-    // Cloud settings reach only the compiled management allowlist; set-enabled stays
-    // on the owner-scoped settings domain.
     registerCloudDomainCall(channel, handler);
     ipcMain.handle(channel, (event, ...args) => {
       assertTrustedAppRendererEvent(event);

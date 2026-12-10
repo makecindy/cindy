@@ -61,7 +61,6 @@ function MockLocalInsets({ onChange, children }: { onChange: (event: { insets: {
   return <div>{children}</div>;
 }
 
-// These native components are loaded lazily with CommonJS by Scene.
 const load = Module.prototype.require;
 beforeAll(() => {
   vi.spyOn(Module.prototype, 'require').mockImplementation(function (this: NodeJS.Module, id: string) {
@@ -98,7 +97,6 @@ function paint(choice: WallpaperChoice) {
   return host;
 }
 
-// The picker supplies a draft, while ordinary tasks read the effective choice.
 it.each(['light', 'dark'] as const)('renders the requested artwork contribution on the open canvas in %s mode', mode => {
   theme.mode = mode;
   const surface = palettes[mode].surface;
@@ -120,8 +118,6 @@ it.each(['light', 'dark'] as const)('renders the requested artwork contribution 
   }
 });
 
-// Android's native inset event is relative to the media bounds. The same preview
-// can cover the entire status bar, a fraction of it, or sit wholly below it.
 it.each(['dark', 'light'] as const)('protects only the status-bar overlap of the actual backdrop in %s mode', mode => {
   theme.mode = mode;
   const surface = palettes[mode].surface;
@@ -156,7 +152,6 @@ it.each(['dark', 'light'] as const)('protects only the status-bar overlap of the
   }
 });
 
-// UIKit can include its navigation bar in a local safe inset. Only the window status bar needs backing here.
 it.each(['dark', 'light'] as const)('clips the iPad status backing to actual window overlap in %s mode', mode => {
   theme.os = 'ios'; theme.mode = mode;
   const scene = (visibility: number) => <WallpaperBackdrop choice={{ selected: 'custom', custom: photo, dynamic: false, appearance: { visibility, blur: 0 } }} />;
@@ -210,7 +205,7 @@ it.each(['light', 'dark'] as const)('keeps the pressed device selector readable 
     for (const name of ['laptop', 'label', 'disclosure']) {
       const control = host.querySelector<HTMLElement>(`[data-control="${name}"]`)!;
       const backing = control.parentElement!;
-      expect(backing.parentElement?.dataset.color).toBeUndefined(); // Outside the label, the hit area is clear.
+      expect(backing.parentElement?.dataset.color).toBeUndefined();
       expect(contrastRatio(control.dataset.ink!, backing.dataset.color!)).toBeGreaterThanOrEqual(name === 'disclosure' ? 3 : 4.5);
     }
   } finally {

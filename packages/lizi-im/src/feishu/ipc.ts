@@ -1,19 +1,3 @@
-/**
- * feishu/ipc.ts
- * ---------------------------------------------------------------------------
- * IPC handlers for the Settings UI (renderer ↔ main). Channel names preserved
- * verbatim from the legacy `feishuBot:*` shape so renderer code is unchanged.
- *
- * Push channels:
- *   - feishuBot:status-change   每次状态变化都广播
- *   - feishuBot:conflict        判定冲突时广播一次
- *
- * Invoke channels:
- *   - feishuBot:get-state       一次性拉取当前状态
- *   - feishuBot:save            保存凭证 + 启动连接
- *   - feishuBot:clear           断开 + 清除所有
- */
-
 import { bindScope, getHost, getLog, getScope, scopeSlot } from './moduleScope.js';
 import { feishuEvents } from './events.js';
 import * as wsClient from './wsClient.js';
@@ -30,7 +14,6 @@ import type { FeishuPublicState } from './internal-types.js';
 
 const ipc_SLOT = Symbol('feishu.ipc');
 
-/** 凭证没能落盘时回给 renderer 的错误码; 由设置页翻译成可重试的提示。 */
 export const CREDENTIAL_SAVE_FAILED = 'CREDENTIAL_SAVE_FAILED';
 function createIpcState() {
   return {
@@ -38,7 +21,6 @@ function createIpcState() {
     registrationRunId: 0,
   };
 }
-/** 本实例(FeishuScope)的模块状态; 没有 scope 时落在默认实例上。 */
 const S = () => scopeSlot(ipc_SLOT, createIpcState);
 
 interface CapturedAccountScope {
@@ -70,12 +52,10 @@ async function runInAccountScope<T>(
   return accountScope.run(scope.token, operation);
 }
 
-/** Invalidate any background registration before account transport shutdown. */
 export function cancelAppRegistration(): void {
   S().registrationRunId += 1;
 }
 
-/** 只有设置页那份实例(scope.ipc)才向 renderer 广播; 伙伴自有连接走宿主自己的 IPC。 */
 function broadcast(channel: string, payload: unknown): void {
   if (!getScope().ipc) return;
   getHost().ipc.broadcast(channel, payload);
@@ -83,13 +63,11 @@ function broadcast(channel: string, payload: unknown): void {
 
 export function registerFeishuIpc(): void {
   const scope = getScope();
-  // 通道名固定: 伙伴自有连接(scope.ipc=false)不注册, 否则第二份实例会重复注册。
   if (!scope.ipc || S().registered) return;
   S().registered = true;
 
   const log = getLog();
   const host = getHost();
-  // Electron 从 IPC 进来时没有作用域: 每个 handler 显式绑回本实例。
   const handle: typeof host.ipc.handle = (channel, handler) =>
     host.ipc.handle(channel, bindScope(scope, handler));
 
@@ -168,7 +146,6 @@ export function registerFeishuIpc(): void {
   handle('feishuBot:registration-cancel', async (payload) => {
     const p = payload as { runId?: unknown } | undefined;
     const cancelledRunId = S().registrationRunId;
-    // 旧窗口只能取消自己那一轮: 当前轮次已被别的窗口取代时不能误杀。
     if (typeof p?.runId === 'number' && p.runId !== cancelledRunId) {
       return { ok: true };
     }
@@ -188,13 +165,8 @@ export function registerFeishuIpc(): void {
   log.info('[feishu/ipc] handlers registered');
 }
 
-// ── public state shape (preserved for renderer compatibility) ─────────────────
-
 export function getPublicState(): FeishuPublicState {
   const creds = storage.readCredentials();
-  // Read owner directly from disk — renderer may query this before
-  // FeishuIM.init has populated the in-memory cache (no ordering guarantee
-  // across get-state ↔ init). storage.readOwnerOpenId is the source of truth.
   return {
     status: wsClient.getCurrentStatus(),
     error: wsClient.getCurrentError(),
@@ -208,7 +180,6 @@ export function getPublicState(): FeishuPublicState {
 }
 
 interface SaveAndConnectOptions {
-  /** Owner returned by app registration for the replacement app. */
   replacementOwnerOpenId?: string | null;
   assertWritable?: () => void;
 }
@@ -284,7 +255,6 @@ function persistReplacementOwner(ownerOpenId: string): void {
   ownerGuard.loadFromDisk();
 }
 
-/** Restart the saved WebSocket connection without changing credentials or owner binding. */
 export async function reconnectSavedCredentials(assertWritable?: () => void): Promise<{
   verdict: 'connected' | 'conflict' | 'error';
 }> {
@@ -394,9 +364,6 @@ async function pollRegistrationInBackground(
       let verdict: 'connected' | 'conflict' | 'error' | 'pending';
       try {
         const saved = await runInAccountScope(accountScope, async () => {
-          // runInAccountScope 会把这次保存排进连接生命周期队列。排队期间用户
-          // 可能已经取消或重新发起: 这一轮不再是当前轮时不能再落盘, 更不能
-          // 把连接拉起来 —— 否则被取消的授权仍会变成实际生效的机器人。
           if (runId !== S().registrationRunId || !isAccountScopeCurrent(accountScope)) {
             return null;
           }
@@ -416,18 +383,11 @@ async function pollRegistrationInBackground(
         });
         return;
       }
-      // saveAndConnect 是 await 的: 期间用户可能已取消或重新发起。这一轮
-      // 已经不是当前轮时, 界面显示的是"已取消" / 新一轮的二维码; 但凭证已经
-      // 写盘、连接可能已经起来, 不能只拦 success 广播就完事 —— 还要把这一轮
-      // 自己写下的绑定撤回, 否则用户以为取消了, 机器人实际仍然生效。
       if (runId !== S().registrationRunId) {
         await rollbackCancelledRegistration(accountScope, success.clientId);
         return;
       }
       if (verdict === 'error') {
-        // 'error' 可能来自凭证没落盘, 也可能来自凭证已保存但连接失败。前者
-        // 这轮授权等于作废, 必须让用户看到失败并可重试; 后者设置卡会显示
-        // 已绑定 + 连接失败, 不能再报一次"创建成功"。
         const savedCreds = storage.readCredentials();
         if (savedCreds?.appId !== success.clientId || savedCreds.service !== service) {
           broadcast('feishuBot:registration-status', {
@@ -473,23 +433,18 @@ async function pollRegistrationInBackground(
   }
 }
 
-/** 撤回一轮在保存 / 握手期间被取消或取代的授权: 只清掉这一轮自己写下的凭证与连接。 */
 async function rollbackCancelledRegistration(
   accountScope: CapturedAccountScope,
   appId: string,
 ): Promise<void> {
   try {
-    // 排进与 saveAndConnect 同一条连接生命周期队列: 新一轮的保存不会与这次
-    // 清理交错, 否则 stop/clear 可能落在刚建好的新绑定上。
     await runInAccountScope(accountScope, async () => {
-      // 新一轮可能已经写入了自己的凭证; 只撤回仍然是这一轮的绑定。
       if (storage.readCredentials()?.appId !== appId) return;
       await wsClient.stop({
         reason: 'registration-cancelled',
         clearOwnerBeforeIdle: true,
         discardPendingTopicLeases: true,
       });
-      // stop 期间账号或绑定可能已经换人: 清理前再核对一次, 避免误清新绑定。
       if (storage.readCredentials()?.appId !== appId) return;
       outbound.forgetBoundAccount();
       storage.clearAll();
@@ -511,9 +466,6 @@ export async function clearAndDisconnect(assertWritable?: () => void): Promise<v
     clearOwnerBeforeIdle: true,
     discardPendingTopicLeases: true,
   };
-  // 逻辑凭证清除(而非 transport 重连): 清掉账号态并重置 lastBoundCreds —
-  // 之后重新保存相同 appId/service 不会被误判为同账号重连, 登出前的
-  // opener/锚点不会被新一轮会话认领。
   const clearBinding = () => {
     outbound.forgetBoundAccount();
     storage.clearAll();

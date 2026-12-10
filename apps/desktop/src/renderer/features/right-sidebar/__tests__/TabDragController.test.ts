@@ -1,16 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * 测试价值
- * - 生产入口与可观察结果:页签拖拽落点的纯判定(computeChatEdgeZones / pickTabDropZone);
- *   可观察的是聊天区四条边带的位置与厚度、源组所在边不成为落点、角落按先到先得归左右边、
- *   边带外返回 null。亮区与提交共用同一判定,所见即所得。
- * - Bug / 规则依据:页签可拖到聊天区任一边(页签组模型);边带太薄抓不住、太厚会盖住聊天正文。
- * - 现有覆盖缺口:新模块。
- * - 最小失败输入:一个 1000×800 的聊天区矩形。
- * - tier:unit。
- */
-
 import { fireEvent, render } from '@testing-library/react';
 import { createElement } from 'react';
 import { describe, expect, it, vi } from 'vitest';
@@ -58,8 +47,6 @@ describe('computeChatEdgeZones / pickTabDropZone', () => {
   });
 });
 
-// 回归（unit）：经 TabDragController 实际拖放，断言亮区和页签归属。纯边带用例
-// 不涵盖已展开面板；最小场景为左侧一个页签、右侧有页签，松手点位于右侧内容区。
 it('右侧还有页签时，可将左侧对话拖回右侧栏正文', () => {
   const { container, queryByTestId, unmount } = render(
     createElement(TabDragController, { enabled: true, sessionId: null }),
@@ -97,7 +84,6 @@ it('右侧还有页签时，可将左侧对话拖回右侧栏正文', () => {
     expect(highlighted).toBe(true);
   } finally {
     unmount();
-    // Flush the click-suppression timeout while the jsdom window is still available.
     vi.runOnlyPendingTimers();
     vi.useRealTimers();
     setTabGroup('side-a', 'right');

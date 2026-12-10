@@ -23,16 +23,6 @@ import { migrateLegacyXdmakerDir } from '../utils/legacyXdmakerMigration';
 import type { DrizzleScheduleStorage, SchedulerDrizzleDb } from './storage.desktop';
 import type { TeammateProjectState } from './ownTeammateProject';
 
-/**
- * ProjectAutomationLoader reads .cindy/automations/schedules.json and syncs it
- * into the scheduler DB.
- *
- * Repository changes are previews until the user confirms that exact snapshot.
- * Explicit editor writes apply only the selected schedule, never import siblings.
- * Existing schedules keep their saved definition; repository contents cannot
- * mutate it in the background. The legacy consent table is toast bookkeeping,
- * not evidence that the user approved an import.
- */
 const AUTOMATIONS_REL_PATH = path.join(...PROJECT_AUTOMATION_REL_SEGMENTS);
 const CACHE_TTL_MS = 5_000;
 const PROJECT_SCHEDULE_ID_RE = /^[a-z0-9][a-z0-9-]*$/;
@@ -53,31 +43,18 @@ export interface ProjectScheduleConfig {
   intervalMs?: number;
   expireAt?: number;
   agentKind?: 'claude-code' | 'codex' | 'pi' | 'acp';
-  /** 显式模型选择的 Harness；省略时保留旧配置的跟随绑定任务语义。 */
   modelAgentKind?: 'claude-code' | 'codex' | 'pi' | 'acp';
   modelAgentDeviceId?: string;
-  /** Bot project model inheritance; new supplied tasks opt in, explicit models take precedence. Stored in the project file only. */
   followTeammateModel?: boolean;
   model?: string;
-  /** 可选：显式来源(供应商)id。省略 → 走原生默认来源（与旧配置字节级一致）。详见 Schedule.providerId。 */
   providerId?: string;
-  /** Agent 运行位置，相对项目自动化所在电脑；省略 = 本机。 */
   agentDeviceId?: string;
   effort?: string;
-  /**
-   * 模型组(模式)id，每台电脑按自己的 model-groups.json 解析；这台电脑没有这个模式时按上面的具体模型运行。
-   * 详见 Schedule.modelGroup。
-   */
   modelGroup?: string;
-  /** Codex Fast 模式开关，仅 Codex 有意义。详见 Schedule.fastMode。 */
   fastMode?: boolean | 'ultrafast';
   useWorktree?: boolean;
   persistentSession?: boolean;
   silentWhenIdle?: boolean;
-  /**
-   * 前置检查脚本(Pre-run Hook)。省略 = 未启用;reconcile 恒带 key,配置文件里
-   * 删掉即清空 DB 里的 hook。与 renderer projectAutomationConfig.ts 同形。
-   */
   preRunHook?: { command: string; timeoutMs?: number };
   notify?: { desktop?: boolean; feishu?: boolean; wecomGroup?: boolean };
 }
@@ -128,7 +105,6 @@ export class ProjectAutomationLoader {
       storage: DrizzleScheduleStorage;
       getDb: () => SchedulerDrizzleDb;
       logger: Logger;
-      /** null for ordinary projects; deleted teammate folders must never be imported again. */
       getTeammateProjectState?: (workingDir: string) => Promise<TeammateProjectState | null>;
       supportsDesktopNotification?: boolean;
       validateSchedule?: (schedule: ProjectCreateScheduleInput, config: ProjectScheduleConfig) => Promise<void>;
@@ -147,7 +123,6 @@ export class ProjectAutomationLoader {
     return result.kind === 'loaded' ? result.schedules : null;
   }
 
-  /** Read the opt-in fresh at dispatch; stale/unreadable data must not pick another model. */
   async followsTeammateModel(workingDir: string, id: string): Promise<boolean> {
     const read = await this.readProjectAutomationsFromDisk(workingDir);
     if (read.kind !== 'loaded') throw new Error('schedule route unavailable: project automation config unreadable');
@@ -196,20 +171,14 @@ export class ProjectAutomationLoader {
   private async reconcileUnlocked(workingDir: string, approvedHash?: string): Promise<ReconcileResult> {
     const workingDirSpelling = workingDirStoragePath(workingDir);
     const workingDirKeyValue = workingDirKey(workingDir);
-    // A managed copy can carry a snapshot of its project's definitions. Skip discovery
-    // and stale confirmations, while leaving explicit editor operations available.
     if (getManagedWorktreeBasePath(workingDirSpelling)
       || getManagedWorktreeBasePath(await physicalWorkingDir(workingDir, true))) {
       return { workingDir, inserted: 0, updated: 0, deleted: 0, skipped: null };
     }
     const teammateState = await this.deps.getTeammateProjectState?.(workingDirKeyValue);
-    // The profile is removed before its directory. A queued discovery must not
-    // recreate schedules from a file that cleanup has not removed yet.
     if (teammateState === 'deleted') {
       return { workingDir, inserted: 0, updated: 0, deleted: 0, skipped: null };
     }
-    // Never accept a cached snapshot for an approval: the file may have changed
-    // while its confirmation was visible.
     const read = await this.readProjectAutomations(workingDir, { force: true });
     if (read.kind === 'migration-incomplete') {
       return { workingDir, inserted: 0, updated: 0, deleted: 0, skipped: 'migration-incomplete' };
@@ -238,13 +207,9 @@ export class ProjectAutomationLoader {
     const removed = existing.filter((s) => !s.projectConfigId || !configIds.has(s.projectConfigId));
     const changed = removed.length > 0 || read.schedules.some((config) => {
       const current = byConfigId.get(config.id);
-      // Same physical folder by construction; compare against the row's own spelling so an
-      // alias path does not look like a config change.
       return !current || schedulesDiffer(current, config, current.workingDir ?? workingDir,
         this.deps.supportsDesktopNotification);
     });
-    // A teammate's project is Cindy's own folder, not something brought in from elsewhere: sync it
-    // directly. Only a real teammate project of this account: a folder that merely looks like one asks.
     if (changed && approvedHash !== read.configHash
       && !teammateState) {
       const pendingImport = {
@@ -312,7 +277,6 @@ export class ProjectAutomationLoader {
   async upsertSchedule(
     workingDir: string,
     config: ProjectScheduleConfig,
-    /** Host writers (a teammate's own automations) must not replace a file they cannot read whole. */
     options: { keepUnreadable?: boolean } = {},
   ): Promise<ReconcileResult> {
     return this.serializeProjectMutation(workingDir, () => this.upsertScheduleUnlocked(workingDir, config, options));
@@ -342,7 +306,6 @@ export class ProjectAutomationLoader {
     }
     const schedules = read.kind === 'loaded' ? read.schedules : [];
     const previous = schedules.find(item => item.id === config.id);
-    // Editors rebuild the config. Ordinary edits retain the opt-in; selecting a model ends it.
     config = { ...config, followTeammateModel: config.model?.trim() ? undefined
       : config.followTeammateModel ?? previous?.followTeammateModel };
     const input = scheduleConfigToCreateInput(config, workingDir, this.deps.supportsDesktopNotification);
@@ -355,7 +318,6 @@ export class ProjectAutomationLoader {
       ],
     };
     const writtenContent = await this.writeProjectAutomationsFile(workingDir, next);
-    // The save action approves this one definition, not unrelated repository data.
     const current = (await this.projectSchedulesIn(workingDir))
       .find((s) => s.projectConfigId === config.id);
     const inserted = current ? 0 : 1;
@@ -367,8 +329,6 @@ export class ProjectAutomationLoader {
         current.id, scheduleConfigToUpdateInput(config, workingDir, this.deps.supportsDesktopNotification),
       );
     } catch (err) {
-      // A rejected save (e.g. a model its computer cannot run) must not leave the rejected
-      // choice in the project file while the saved automation keeps its old configuration.
       await this.restoreProjectAutomationsFile(workingDir, read, writtenContent);
       throw err;
     }
@@ -412,7 +372,6 @@ export class ProjectAutomationLoader {
 
   async deleteProjectSchedules(workingDir: string, cleanup?: {
     assertCurrent(): void;
-    /** Retire the definition before releasing the same lock used by imports. */
     finish(): Promise<void>;
   }): Promise<number> {
     return this.serializeProjectMutation(workingDir, async () => {
@@ -429,7 +388,6 @@ export class ProjectAutomationLoader {
     });
   }
 
-  /** Keep file snapshots, validation, DB writes and deletion in the same project order. */
   private async serializeProjectMutation<T>(workingDir: string, mutation: () => Promise<T>): Promise<T> {
     const key = workingDirKey(workingDir);
     const previous = this.mutationTails.get(key) ?? Promise.resolve();
@@ -509,7 +467,6 @@ export class ProjectAutomationLoader {
     }
   }
 
-  /** Best effort: restore only our own write, never a later edit seen after validation settles. */
   private async restoreProjectAutomationsFile(
     workingDir: string, read: CachedRead, writtenContent: string,
   ): Promise<void> {
@@ -521,8 +478,6 @@ export class ProjectAutomationLoader {
         tmpPath = `${filePath}.tmp.${randomUUID()}`;
         await fs.writeFile(tmpPath, read.content, 'utf8');
       }
-      // Compare raw bytes, not parsed configs: even a partial external edit must survive.
-      // Stage the restoration before this check so its I/O cannot hide a newer write.
       if (await fs.readFile(filePath, 'utf8') !== writtenContent) return;
       if (tmpPath) {
         await fs.rename(tmpPath, filePath);
@@ -530,7 +485,6 @@ export class ProjectAutomationLoader {
         await fs.rm(filePath, { force: true });
       }
     } catch (restoreErr) {
-      // Deleting the file while validation was pending is also a later user decision.
       if ((restoreErr as NodeJS.ErrnoException).code === 'ENOENT') return;
       this.deps.logger.warn?.('[project-automation] restore after rejected save failed', {
         workingDir,
@@ -558,16 +512,10 @@ export class ProjectAutomationLoader {
     const content = `${JSON.stringify(file, null, 2)}\n`;
     await fs.writeFile(tmpPath, content, 'utf8');
     await fs.rename(tmpPath, filePath);
-    // A read cached before this write (e.g. "no file yet") must not hide it.
     this.cache.delete(path.resolve(workingDir));
     return content;
   }
 
-  /**
-   * Stored project schedules that mean the same physical folder as `workingDir`. One project can
-   * be reached through several spellings (a symlinked or junctioned app-data root), so discovery
-   * and comparisons resolve aliases instead of treating each spelling as its own project (#13669).
-   */
   private async projectSchedulesIn(workingDir: string): Promise<Schedule[]> {
     const target = await physicalWorkingDir(workingDir);
     const bySpelling = new Map<string, string>();
@@ -589,8 +537,6 @@ export class ProjectAutomationLoader {
     const seenSpellings = new Set<string>();
     const add = async (workingDir: string | null | undefined) => {
       if (!workingDir) return;
-      // Keep casing here: a differently cased worktree container can be an
-      // ordinary project on Windows, even when its identity key is the same.
       const spelling = workingDirStoragePath(workingDir);
       if (seenSpellings.has(spelling)) return;
       seenSpellings.add(spelling);
@@ -616,11 +562,8 @@ export class ProjectAutomationLoader {
       .from(sessions)
       .where(isNotNull(sessions.workingDir));
     for (const row of projectSessions) {
-      // SSH session paths belong to the remote host; this loader reads only local files.
       if (row.remoteHostId) continue;
       await add(row.workingDir);
-      // Migrated sessions may lack projectDir. Resolve their base project with
-      // the same membership fallback used by other project consumers.
       await add(sessionProjectDirectory(row));
     }
 
@@ -677,15 +620,12 @@ function scheduleConfigToCreateInput(
     intervalMs: config.intervalMs,
     expireAt: config.expireAt,
     agentKind: config.agentKind ?? 'claude-code',
-    // 恒带 key：配置删除显式选择后，reconcile 清除已保存的标记。
     modelAgentKind: config.modelAgentKind,
     modelAgentDeviceId: config.modelAgentDeviceId,
     model: config.model,
     providerId: config.providerId,
-    // 恒带 key：配置删掉运行位置时清除已保存的位置。
     agentDeviceId: config.agentDeviceId,
     effort: config.effort,
-    // 恒带 key：配置删掉模式时清除已保存的模式。
     modelGroup: config.modelGroup?.trim() || undefined,
     fastMode: config.fastMode,
     workspaceKind: 'project',
@@ -693,8 +633,6 @@ function scheduleConfigToCreateInput(
     useWorktree: config.useWorktree ?? false,
     persistentSession: config.persistentSession ?? false,
     silentWhenIdle: config.silentWhenIdle ?? false,
-    // 恒带 key:配置省略 → undefined → update patch 双列写 NULL(清空既有 hook),
-    // 与表单 buildScheduleInput 的「关闭前置检查」落库通道同一契约。
     preRunHook: config.preRunHook?.command?.trim()
       ? { command: config.preRunHook.command, timeoutMs: config.preRunHook.timeoutMs }
       : undefined,
@@ -708,9 +646,6 @@ function scheduleConfigToUpdateInput(
   supportsDesktopNotification?: boolean,
 ): ProjectUpdateScheduleInput {
   const input = scheduleConfigToCreateInput(config, workingDir, supportsDesktopNotification);
-  // Project declarations cannot explicitly bind an existing task. Turning off
-  // persistence must clear the runner's saved binding; keeping it enabled must
-  // leave that binding intact so subsequent runs reuse the same task.
   return input.persistentSession ? input : { ...input, targetSessionId: undefined };
 }
 
@@ -758,8 +693,6 @@ function normalizeNotify(
   supportsDesktopNotification: boolean,
 ): ScheduleNotifyConfig {
   return {
-    // The project declaration travels unchanged. Only its local execution row
-    // reflects which notification routes this device can deliver.
     desktop: supportsDesktopNotification && (notify?.desktop ?? true),
     feishu: notify?.feishu ?? false,
     wecomGroup: notify?.wecomGroup ?? false,
@@ -774,17 +707,11 @@ function sameWorkingDir(a: string | undefined, b: string): boolean {
   return !!a && workingDirKey(a) === workingDirKey(b);
 }
 
-/**
- * The same folder once aliases are resolved. Called once per distinct folder per operation, so
- * the result is not cached: a retargeted link or a folder that appears later must not stay stale.
- * Missing folders keep their resolved spelling.
- */
 async function physicalWorkingDir(workingDir: string, preserveCase = false): Promise<string> {
   let physical: string;
   try {
     physical = await fs.realpath(workingDir);
   } catch {
-    // Unreadable or already gone: the resolved spelling is the best identity we have.
     physical = path.resolve(workingDir);
   }
   const normalized = normalizeWorkingDirForStorage(physical) ?? physical;

@@ -23,20 +23,14 @@ export interface MobileSettingsRow {
 }
 
 export interface MobileSettingsSection {
-  /** 分组下方的说明(iOS Section footer);行内不再放说明文字。 */
   footer?: string;
   id: 'about' | 'debug';
   rows: MobileSettingsRow[];
   title: string;
 }
 
-/**
- * 设置页顶部账号头部。替代旧版重复的「账号 / 手机 / Relay」三 metric 条 —— 账号、设备、
- * 连接状态在这里一次性呈现,下面的分组不再重复同样的身份信息。
- */
 export interface MobileSettingsHeader {
   deviceName: string;
-  /** 仅当与展示名不同才给出,避免「名 = 邮箱」时重复两行。 */
   email?: string;
   name: string;
   relayDetail: string;
@@ -49,12 +43,6 @@ export interface MobileSettingsOverview {
   sections: MobileSettingsSection[];
 }
 
-/**
- * 把账号 / 设备 / 连接 / 调试信息整理成设置页的展示模型(纯函数,便于单测)。
- * 分两层:`header` 承载用户最常看的身份 + 连接状态;`sections` 把「关于这台手机」与
- * 二级页「开发者」用的标识信息分开,避免一墙 ID / hash 与真正可操作项平铺等权重。
- * App 版本 / OTA 运行信息不在此处 —— 由设置页的「版本」行直接读 expo-constants / expo-updates。
- */
 export function buildMobileSettingsOverview(input: MobileSettingsOverviewInput): MobileSettingsOverview {
   const relayLabel = relayStatusLabel(input.relayStatus);
   const relayDetail = relayStatusHint(input.relayStatus, input.lastSyncedAt ?? null);
@@ -99,7 +87,6 @@ export function buildMobileSettingsOverview(input: MobileSettingsOverviewInput):
 
 export type MobileDebugRowsInput = Pick<MobileSettingsOverviewInput, 'authBaseUrl' | 'authRegion' | 'deviceId' | 'userId'>;
 
-/** 二级页「开发者」的「标识信息」分组:账号 / 设备 ID 可复制,外加登录服务器与区域。 */
 export function buildMobileDebugRows(input: MobileDebugRowsInput): MobileSettingsRow[] {
   return compactRows([
     {
@@ -134,8 +121,6 @@ export function relayStatusTone(status: DeviceLinkStatus): 'ready' | 'busy' | 'o
   return 'off';
 }
 
-// Relay 状态文案:原来消费 @cindy/maker-shared 的中文直出 helper(桌面端不用那组),
-// mobile i18n 化后改在本层用 catalog key 组装,逻辑与共享包版本保持一致。
 function relayStatusLabel(status: DeviceLinkStatus): string {
   if (status === 'online') return i18n.t('settings.relay.online');
   if (status === 'connecting') return i18n.t('settings.relay.connecting');

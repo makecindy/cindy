@@ -1,4 +1,3 @@
-/** Main-only OAuth material. Never use this type in renderer/device-link contracts. */
 export interface GithubUserGrant {
   userId: string;
   login: string;
@@ -8,8 +7,6 @@ export interface GithubUserGrant {
   refreshExpiresAt: number;
 }
 
-/** Opaque server-sealed rotated pair; GitHub already spent the previous refresh token. */
-/** The server rejected Cindy authentication before spending the GitHub credential. */
 export const GITHUB_REFRESH_UNSPENT = Symbol('GITHUB_REFRESH_UNSPENT');
 export type GithubRefreshCredential = { refreshToken: string } | { recovery: string };
 const isRecovery = (value: unknown): value is { recovery: string } => !!value && typeof value === 'object'
@@ -25,8 +22,6 @@ export function isGithubUserGrant(value: unknown): value is GithubUserGrant {
     && Number.isSafeInteger(grant.expiresAt) && Number.isSafeInteger(grant.refreshExpiresAt);
 }
 
-/** Serialized encrypted IO, including rotated-token refresh, prevents a second process
- * from spending the same refresh token or restoring credentials after disconnect. */
 export function createGithubAppAuthorization(deps: {
   scope(): string;
   read(): string | null;
@@ -38,7 +33,6 @@ export function createGithubAppAuthorization(deps: {
     beforeDispatch?: () => void,
     settleReceipt?: (renewed: unknown) => void,
   ): Promise<unknown>;
-  /** Host journals a one-use refresh at dispatch and settles only that locked record. */
   settleRotation?(expected: string, value: string): boolean;
   changed(): void;
   now(): number;
@@ -103,7 +97,6 @@ export function createGithubAppAuthorization(deps: {
             throw new Error('GITHUB_AUTHORIZATION_REFRESH_FAILED');
           }
           if (isRecovery(renewed)) {
-            // Keep the sealed pair before reporting a temporary failure; the old refresh token is no longer valid.
             if (!settle(JSON.stringify({ ...stored, recovery: renewed.recovery })))
               throw new Error('GITHUB_CREDENTIAL_STORAGE_UNAVAILABLE');
             throw new Error('GITHUB_AUTHORIZATION_REFRESH_FAILED');
@@ -125,8 +118,6 @@ export function createGithubAppAuthorization(deps: {
           catch { throw new Error('GITHUB_AUTHORIZATION_REFRESH_FAILED'); }
           return applyReceipt(renewed);
         }
-        // The Host callback may commit an accepted receipt after the active
-        // account changed. Only the still-current request may read the token.
         let token: string | null | undefined;
         try {
           await deps.refresh(credential, markDispatched, renewed => { token = applyReceipt(renewed); });

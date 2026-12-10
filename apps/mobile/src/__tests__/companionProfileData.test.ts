@@ -94,9 +94,6 @@ it('negotiates explicit model acceptance only from the models form capability', 
   }
 });
 
-// model-groups.md §6.2: the host's model groups ride on its models / create forms. Host data is untrusted: bounded,
-// malformed groups dropped, only displayed facts kept (plus the first enabled source as a new entry's saved model).
-// Production entry: parseCompanionProfileData. Minimal input: one valid, one malformed group. tier: unit.
 describe('host model groups', () => {
   it('reads valid groups with their enabled source count and first enabled source', () => {
     const input = raw() as any;
@@ -107,7 +104,6 @@ describe('host model groups', () => {
         { agentKind: 'pi', providerId: 'xd', model: 'glm' },
         { agentKind: 'codex', providerId: 'openai', model: 'sol', agentDeviceId: 'mac-2' },
       ] },
-      // A blank name is malformed. An unknown strategy is not: the group stays, only its label is left out (hostModelGroups.test.ts).
       { id: 'bad', name: '  ', strategy: 'order', candidates: [] },
     ] };
     expect(parseCompanionProfileData(input, ref).panels[0].modelGroups).toEqual([{ id: 'night', name: 'Night', strategy: 'order', sources: 2,
@@ -115,7 +111,6 @@ describe('host model groups', () => {
     expect(parseCompanionProfileData(raw(), ref).panels[0]).not.toHaveProperty('modelGroups');
   });
 
-  // 回归：模型组首项为插件引擎（acp）时，伙伴内置兜底应继续向后取首个启用的内置来源，不因首项为 acp 丢失 fallback。tier: unit。
   it('picks the first enabled built-in candidate as fallback when the leading candidate is acp', () => {
     const input = raw() as any;
     input.blocks[0].id = 'models';

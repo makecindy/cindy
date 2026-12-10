@@ -1,25 +1,13 @@
 import type { ModelGroupRecovery, RuntimeFallbackResult } from './botCandidateRecovery.js';
 
-/**
- * 渠道侧（官方 Hook / 个人 IM）上游过载触发智能路由换源时的调用参数。
- * 由 Desktop `register.ts` 与 Node Host `runtime-selection.ts` 共用，无 Electron 依赖。
- */
 export interface ChannelModelGroupOverloadFallbackOptions {
   hasImages: boolean;
-  /**
-   * 零产出重放原用户消息时传入该条已落库 user 消息的 clientId：
-   * 跨引擎切换会把该消息从交接摘要里剔除，避免新引擎看到两份相同提问。
-   */
   retryClientId?: string;
-  /** 取消/停跑/切账号探针；返回 false 时立刻中止并返回 superseded。 */
   isCurrent?: () => boolean;
-  /** 连接级故障（限额耗尽/欠费/鉴权失败）时传 true，跳过同一连接下的其余模型。 */
   accountUnavailable?: boolean;
-  /** 供应商组整组额度耗尽（REMOTE_AGENT_GROUP_USAGE_LIMIT）时传 true，跳过该组其余电脑成员。 */
   providerGroupExhausted?: boolean;
-  /** 切源原因（默认 'overload'，用于归因与状态行展示）。 */
+  locationUnavailable?: boolean;
   fallbackReason?: string;
-  /** 允许未绑智能路由的伙伴任务回落到伙伴静态备用链。 */
   allowBotFallback?: boolean;
 }
 
@@ -43,24 +31,9 @@ export interface ChannelModelGroupOverloadFallbackPorts<RuntimeSession, PreSwitc
     retryClientId?: string,
   ): Promise<RuntimeFallbackResult<RuntimeSession>>;
   pendingSessionRuntimeFallbackRebuilds: { delete(session: RuntimeSession): unknown };
-  /**
-   * Required pre-switch snapshot hook captured immediately before applying fallback so
-   * `onSwitched` can compare-and-set durable markers (such as `pendingBotProfileVersion`
-   * and config-staged switch intents) without clobbering newer concurrent edits.
-   */
   readPreSwitchToken(sessionId: string): Promise<PreSwitchToken>;
-  /**
-   * Required post-switch handoff called once after a fallback switch commits (`outcome === 'switched'`)
-   * so the host acknowledges the current companion route configuration, CAS-clears any matching
-   * pending profile marker, and clears any stale config-staged switch intent before the immediate
-   * follow-up send guard / lock runs.
-   */
   onSwitched(sessionId: string, preSwitchToken: PreSwitchToken): Promise<void>;
   log: { warn(message: string, meta?: Record<string, unknown>): void };
-  /**
-   * 终态 error 事件可能比底层 `Session` 的 drain grace（250ms）早到一步：
-   * 若会话此刻仍显示运行中，最多短暂等待它收尾，避免误触发 `SESSION_RUNNING` 把健康候选标成失败。
-   */
   settleTimeoutMs?: number;
   settlePollMs?: number;
 }
@@ -77,12 +50,6 @@ function sleepUnref(ms: number): Promise<void> {
   });
 }
 
-/**
- * 在 send 锁外执行渠道侧智能路由过载换源（Desktop 与 Node Host 共用主体）。
- *
- * 注意：`maybeApplySessionRuntimeFallback` 内部会按需获取 `withSendToSessionLock`，
- * 调用方必须在未持有 send 锁时调用本函数，否则会死锁。
- */
 export function createChannelModelGroupOverloadFallback<RuntimeSession, PreSwitchToken = string | null>(
   ports: ChannelModelGroupOverloadFallbackPorts<RuntimeSession, PreSwitchToken>,
 ) {
@@ -123,12 +90,14 @@ export function createChannelModelGroupOverloadFallback<RuntimeSession, PreSwitc
     let fallbackSession: RuntimeSession | null = null;
     try {
       const preSwitchToken = await ports.readPreSwitchToken(sessionId);
-      const groupRecovery: ModelGroupRecovery | undefined = modelGroupEligible
+      const groupRecovery: ModelGroupRecovery | undefined = modelGroupEligible || options.locationUnavailable
         ? {
             retrySameSource: false,
             accountUnavailable: options.accountUnavailable === true,
             hasImages: options.hasImages,
             ...(options.providerGroupExhausted ? { providerGroupExhausted: true as const } : {}),
+            ...(options.locationUnavailable ? { locationUnavailable: true as const } : {}),
+            ...(!modelGroupEligible ? { botOnly: true as const } : {}),
             ...(options.retryClientId ? { retryClientId: options.retryClientId } : {}),
           }
         : undefined;

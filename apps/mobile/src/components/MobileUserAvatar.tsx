@@ -6,15 +6,6 @@ import { useLocalNetworkStatus } from '@/device-link/localNetworkStatus';
 import { useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, iconSize, lineHeight, radius, typeScale } from '@/theme/tokens';
 
-/**
- * 账号头像(设置页头部、左侧抽屉、账号切换列表、首页顶栏共用)。
- * - 有图:圆形裁切,使用 expo-image (memory-disk 持久化磁盘缓存),避免 RN Image 在
- *   WillResignActive / 内存警告清缓存或冷启动瞬断后永久空白;加载失败时回退首字母,
- *   并在网络/连接/前台恢复时有限重试;
- * - 无图或加载失败:取名称首字母(大写),同一套字重 600 + textPrimary,只随尺寸换字号档;
- * - 设置页头部 56、抽屉 / 列表行 / iOS 顶栏 44、Android 顶栏 32。
- * 浮起面按规范带 1px 描边,不靠 surfaceElevated 的色差分层。
- */
 export type MobileUserAvatarSize = 'large' | 'regular' | 'compact';
 
 export const AVATAR_DIMENSION: Record<MobileUserAvatarSize, number> = {
@@ -32,7 +23,6 @@ interface AvatarLoadState {
   phase: AvatarLoadPhase;
   retryCount: number;
   mountKey: number;
-  /** True when a network/connection recovery edge arrived while the current load attempt was still in flight. */
   recoveryPending: boolean;
 }
 
@@ -69,7 +59,6 @@ function reduceAvatarLoadEvent(state: AvatarLoadState, event: AvatarLoadEvent): 
     return state;
   }
 
-  // Ignore callbacks from superseded URLs, previous retry generations, or already-unmounted failed views.
   if (
     state.uri !== event.uri
     || state.mountKey !== event.mountKey
@@ -112,11 +101,9 @@ function reduceAvatarLoadEvent(state: AvatarLoadState, event: AvatarLoadEvent): 
 }
 
 function mobileUserAvatarInitial(name: string | null | undefined): string {
-  // Whole code point, so a name starting with an emoji or astral character stays intact.
   return (Array.from(name?.trim() ?? '')[0] ?? '?').toUpperCase();
 }
 
-/** `mixBlendMode: 'saturation'` requires Android 10+ (API 29); iOS CoreAnimation and Web support it natively. */
 function supportsSaturationBlend(): boolean {
   if (Platform?.OS !== 'android') return true;
   const apiLevel = typeof Platform.Version === 'number' ? Platform.Version : Number(Platform.Version);
@@ -141,9 +128,7 @@ export function MobileUserAvatar({
   inset?: number;
   bordered?: boolean;
   transparentSurface?: boolean;
-  /** Render the avatar in frameless monochrome (grayscale photo / muted monogram) for disconnected states. */
   monochrome?: boolean;
-  /** Rising edge (`false -> true`) triggers a bounded reload after a transient image error. */
   retryOnline?: boolean;
   onPhotoVisibleChange?: (visible: boolean) => void;
   testID?: string;
@@ -156,7 +141,6 @@ export function MobileUserAvatar({
   );
   let activeState = loadState;
   if (loadState.uri !== normalizedImageUrl) {
-    // Monotonically advance mountKey across URL switches (including A -> B -> A) so late callbacks never collide.
     activeState = createAvatarLoadState(normalizedImageUrl, loadState.mountKey + 1);
     setLoadState(activeState);
   }
@@ -188,7 +172,6 @@ export function MobileUserAvatar({
       networkStatus,
       retryOnline,
     };
-    // A URL switch starts a fresh request under the current connectivity state; do not pre-arm a retry for it.
     if (prev.uri !== normalizedImageUrl) return;
     const networkRecovered = networkStatus === 'available' && prev.networkStatus !== 'available';
     const connectionRecovered = retryOnline && !prev.retryOnline;
@@ -197,7 +180,6 @@ export function MobileUserAvatar({
     }
   }, [normalizedImageUrl, networkStatus, retryOnline]);
 
-  // Only subscribe to AppState while a photo is actually in error fallback so idle avatars hold zero listeners.
   useEffect(() => {
     if (!isFailed || !normalizedImageUrl || retryCount >= MAX_AUTO_RETRIES) return undefined;
     const subscription = AppState?.addEventListener?.('change', (nextState) => {

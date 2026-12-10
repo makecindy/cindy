@@ -10,37 +10,21 @@ import { createLogger } from '../logger';
 import { isWaylandDesktop } from '../remote-desktop/waylandCapture';
 import type { RegionRect, RegionScreenshotBitmap } from '../../shared/regionScreenshot';
 
-/**
- * 框选截图的窗口 / 界面元素识别程序 (native/region-screenshot)。
- *
- * 一次截图起一个进程, 会话结束即退出: 定格时取一次窗口列表, 悬停时按需查指针下
- * 的界面元素。默认只回几何信息 (和 macOS 的进程号), 不读窗口标题或内容。
- * 录制时用户开启「显示按键」后才按帧查询当前按下的物理按键；不读输入框、不存历史，
- * 结束或暂停录制后不再查询。macOS 未授权输入监控时返回不可用，不自行请求权限。
- * Windows 录制只读取 main 已校验的选区像素，留在当前用户会话；不启动提权服务。
- * 打包版随包分发; 源码模式按源码指纹编译一次缓存到 userData。找不到、编译失败、
- * 超时或崩溃一律降级为「不吸附」, 截图本身不受影响。
- */
-
 const log = createLogger('region-screenshot:snapshot');
 const exec = promisify(execFile);
 const REQUEST_TIMEOUT_MS = 600;
 const MAX_FRAME_PIXELS = 32_000_000;
-// Old helpers reply with one base64 JSON line. Bound that compatibility path too.
 const MAX_REPLY_LINE_BYTES = Math.ceil(MAX_FRAME_PIXELS * 4 / 3) * 4 + 65536;
 
 export interface SnapshotWindow {
-  /** Windows: HWND; macOS: CGWindowID。只在本次会话内使用。 */
   handle: number;
   pid: number | null;
-  /** Windows 为物理像素, macOS 为全局 DIP; [left, top, right, bottom]。 */
   rect: [number, number, number, number];
   snapRects?: [number, number, number, number][];
 }
 
 const LOCAL_X11_DISPLAY_RE = /^:\d{1,5}(?:\.\d{1,2})?$/;
 
-/** Linux X11 snapshot helper runs only on pure local X11 (never Wayland/XWayland or TCP DISPLAY). */
 export function isLinuxX11SnapshotSupported(
   platform: string = process.platform,
   env: Record<string, string | undefined> = process.env,
@@ -72,7 +56,6 @@ let devCacheProbe: Promise<DevCacheProbeResult> | null = null;
 let devBuild: Promise<string | null> | null = null;
 let devBinary: string | null = null;
 
-/** @internal 仅单测隔离模块级 Dev 缓存状态使用。 */
 export function resetDevSnapshotBinaryCacheForTest(): void {
   devCacheProbe = null;
   devBuild = null;
@@ -156,7 +139,6 @@ async function compileFromSource(target: DevSourceTarget): Promise<string | null
   return binary;
 }
 
-/** 识别程序路径; 不支持的平台或源码模式编译失败返回 null (只尝试一次)。 */
 export function resolveSnapshotBinary(waitForBuild = true): Promise<string | null> {
   if (
     process.platform !== 'win32' &&
@@ -186,7 +168,6 @@ export function resolveSnapshotBinary(waitForBuild = true): Promise<string | nul
       return null;
     });
   if (waitForBuild) return devBuild;
-  // 已有指纹缓存时等待毫秒级的磁盘校验直接命中；仅在真正需要后台编译时跳过等待。
   return devCacheProbe.then((probe) => (probe.kind === 'hit' ? probe.binary : devBinary));
 }
 
@@ -196,14 +177,11 @@ interface Pending {
   frameEdge?: number;
 }
 
-/** 一次截图会话内的识别程序进程。所有请求失败都返回空结果, 不抛错。 */
 export class SnapshotHelper {
-  /** 原生识别程序子进程是否存活且可写；以实际能力为准，不按平台硬编码。 */
   isAvailable(): boolean {
     return Boolean(this.child && this.child.exitCode === null && this.child.stdin.writable);
   }
 
-  /** Resolve through input-transparent overlays, but only within the captured windows. */
   async scrollTarget(
     candidates: readonly SnapshotWindow[],
     x: number,
@@ -220,7 +198,6 @@ export class SnapshotHelper {
       && x >= rect[0] && x < rect[2] && y >= rect[1] && y < rect[3]) ?? null;
   }
 
-  /** One bounded wheel step in the captured window; never an arbitrary input bridge. */
   async scroll(
     window: SnapshotWindow,
     x: number,
@@ -263,7 +240,6 @@ export class SnapshotHelper {
         this.dispose();
       };
       child.on('error', fail);
-      // 流的 error 不会转发成 ChildProcess.error; 保留监听器接住关闭后的迟到错误。
       child.stdin.on('error', fail);
       child.stdout.on('error', fail);
       child.stderr.on('error', fail);
@@ -283,8 +259,6 @@ export class SnapshotHelper {
     }
   }
 
-  /** JSON line, optionally followed by exactly byteLength raw BGRA bytes.
-   * Never repeatedly concatenate a growing frame or decode pixels as text. */
   private onData(chunk: Buffer): void {
     let offset = 0;
     while (offset < chunk.length && this.child) {
@@ -332,15 +306,11 @@ export class SnapshotHelper {
     if (message.encoding === 'bgra') {
       const entry = this.pending.get(typeof message.id === 'number' ? message.id : NaN);
       const { width, height, byteLength } = message;
-      // Invalid binary framing cannot be skipped: the following pixels would
-      // otherwise be interpreted as another request's JSON response.
       if (!entry?.frameEdge || !validFrameSize(width, height, entry.frameEdge)
         || byteLength !== (width as number) * (height as number) * 4) {
         this.dispose();
         return;
       }
-      // Exact, unpooled backing storage: a view crossing IPC must not expose
-      // another reply's bytes. Publish only after every byte has been received.
       this.binary = { message, pixels: Buffer.allocUnsafeSlow(byteLength as number), received: 0 };
       return;
     }
@@ -362,7 +332,6 @@ export class SnapshotHelper {
     const id = this.nextId++;
     return new Promise<Record<string, unknown> | null>((resolve) => {
       const timer = setTimeout(() => {
-        // 顺序协议不能取消 native 当前调用; 超时后结束本次 helper，避免旧查询排队。
         this.dispose();
       }, timeoutMs);
       this.pending.set(id, {
@@ -395,7 +364,6 @@ export class SnapshotHelper {
     return windows;
   }
 
-  /** Resolve only captured targets; an unknown native hit is an occluder, not a reason to look below it. */
   async windowAt(
     windows: readonly SnapshotWindow[], x: number, y: number, exclude: readonly number[],
   ): Promise<SnapshotWindow | null> {
@@ -406,12 +374,9 @@ export class SnapshotHelper {
         return windows.find((window) => window.handle === response.hwnd && contains(window)) ?? null;
       }
     }
-    // Windows already excludes click-through windows during enumeration. Old
-    // native helpers and unavailable helpers retain rectangle-only snapping.
     return windows.find(contains) ?? null;
   }
 
-  /** 指针下的界面元素 (由内到外), 坐标系同 {@link SnapshotWindow.rect}。 */
   async elements(window: SnapshotWindow, x: number, y: number): Promise<{
     rects: SnapshotWindow['rect'][]; preferredRect?: SnapshotWindow['rect'];
   }> {
@@ -433,7 +398,6 @@ export class SnapshotHelper {
     };
   }
 
-  /** macOS: 截图前的前台应用进程号, 结束后把焦点还给它。 */
   async frontmostPid(): Promise<number | null> {
     if (process.platform !== 'darwin') return null;
     const response = await this.request({ op: 'frontmost' });
@@ -445,14 +409,12 @@ export class SnapshotHelper {
     await this.request({ op: 'activate', pid });
   }
 
-  /** Only requested while the user explicitly enabled key display during recording. Never logged. */
   async keys(): Promise<string[] | null> {
     const response = await this.request({ op: 'keys' });
     if (!Array.isArray(response?.keys)) return null;
     return response.keys.filter((value): value is string => typeof value === 'string' && value.length <= 16).slice(0, 8);
   }
 
-  /** macOS: 每块显示器 (按 Display.id) 顶部被摄像头刘海占用的高度 (DIP)。 */
   async screenInsets(): Promise<Map<number, number>> {
     const insets = new Map<number, number>();
     if (process.platform !== 'darwin') return insets;
@@ -464,10 +426,7 @@ export class SnapshotHelper {
     return insets;
   }
 
-  /** Windows capture in the current user session; no elevated desktop broker. */
   async capture(rect: RegionRect, edge: number, displayProfile: boolean | 'verify-sdr' = false): Promise<(RegionScreenshotBitmap & { icc?: Uint8Array<ArrayBuffer>; sdrFromHdr?: boolean }) | null> {
-    // Opt-in keeps new native helpers compatible with older hosts; old helpers
-    // ignore encoding and continue returning their existing base64 JSON reply.
     const response = await this.request({ op: 'frame', ...rect, edge, encoding: 'bgra',
       ...(displayProfile && { displayProfile: true }), ...(displayProfile === 'verify-sdr' && { verifySdr: true }) }, 1500);
     if (!response) return null;
@@ -507,7 +466,6 @@ export class SnapshotHelper {
       try {
         child.kill();
       } catch {
-        /* already gone */
       }
     }
   }

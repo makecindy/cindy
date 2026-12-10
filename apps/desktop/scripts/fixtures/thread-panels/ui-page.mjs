@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
 
-// Layout regression: a long source message used to be capped at 192px in a second
-// scroller. jsdom cannot measure that failure; keep this in the Electron UI tier.
 export default {
   name: 'thread-panels', entry: './fixture.tsx', viewport: { width: 960, height: 640 },
   real: 'BotDmThreadPanel, ChatThreadPanel, shared ThreadPanel/ThreadPanelRoot, BotGroupTimelineItem, Markdown, wallpaper, theme and translations',
@@ -18,13 +16,19 @@ export default {
     'group-attachments': { about: 'Thread + menu, image-only send and tray reset at narrow panel width' },
     'group-cache-pending': { about: 'Reopen a thread before its delayed image cache finishes; retain the image and newer text' },
     default: { about: 'Private topic opening with the same long source message' },
+    unavailable: { about: 'Client mode explains why private topics are unavailable without offering retry' },
     failed: { about: 'Private topic failure keeps the entire source and retry reachable' },
     'group-narrow': { about: '320px topic keeps wide tables, attachments and the read receipt usable', viewport: { width: 640, height: 800 } },
     'composer-attachments': { about: 'Review regression: multiline group draft and 分工 must not clip attachment removal', viewport: { width: 800, height: 650 } },
   },
   async ready(page) { await page.locator('textarea, aside [data-bot-group-message-id="root"], aside [data-dm-thread-root]').first().waitFor(); },
   async check(page, ui) {
-    // Real DOM geometry (UI tier): older scenarios had no narrow table/file or draft attachment.
+    if (ui.case === 'unavailable') {
+      await page.getByText(await ui.t('bots.dmThread.clientUnavailable'), { exact: true }).waitFor();
+      assert.equal(await page.getByRole('button', { name: await ui.t('bots.retry') }).count(), 0);
+      await ui.capture('unavailable');
+      return;
+    }
     if (ui.case === 'composer-attachments') {
       await page.locator('textarea').fill(Array(12).fill('Multiline draft with an attachment.').join('\n'));
       await page.getByRole('button', { name: await ui.t('bots.groupChat.composer.more'), exact: true }).click();
@@ -67,10 +71,11 @@ export default {
       return;
     }
     if (ui.case === 'group-actions') {
-      // UI tier: bare thread rows use full content width, inline read marks in the header,
-      // and a top-right overlay toolbar inside the panel bounds.
       await panel.getByTestId('read-receipt').first().waitFor();
-      for (const id of ['root', 'reply-bot', 'reply-self', 'reply-mask-reactions', 'reply-mask']) {
+      assert.equal(await panel.locator('[data-bot-group-message-id="reply-self"] [data-testid="read-receipt"]').count(), 1, 'merged self block keeps one header read receipt');
+      assert.equal(await panel.locator('[data-bot-group-message-id="reply-self"] [data-testid="read-receipt"]').getAttribute('data-read'), 'false', 'header read receipt tracks the latest reply in the merged block');
+      assert.equal(await panel.locator('[data-bot-group-message-id="reply-self-continued"] [data-testid="read-receipt"]').count(), 0, 'continued self reply renders no duplicate bottom read receipt');
+      for (const id of ['root', 'reply-bot', 'reply-self', 'reply-self-continued', 'reply-mask-reactions', 'reply-mask']) {
         const message = panel.locator(`[data-bot-group-message-id="${id}"]`);
         await message.hover();
         const toolbar = message.locator('[data-bot-group-message-actions]');
@@ -153,8 +158,6 @@ export default {
       return;
     }
     if (ui.case === 'group-narrow') {
-      // PR #15599, Electron UI tier: a long self name fills the header at 320px.
-      // A real click must still open the readers list, and the self URL must show its query.
       const ownReply = panel.locator('[data-bot-group-message-id="narrow-self"]');
       const receipt = ownReply.getByTestId('read-receipt');
       await ownReply.hover();
@@ -183,17 +186,12 @@ export default {
       assert.ok(Math.abs(layout.unused) <= 1, 'bare topic content spans the full column width');
       assert.ok(layout.filesInside, 'loaded and pending file chips stay within the content column');
       assert.ok(layout.cellWidth > 50 && layout.tableScrolls, 'table keeps readable columns and scrolls inside the content column');
-      // #11312 follow-up: the markdown inline-code wrap must not leak into
-      // thread table cells. Those cells deliberately stay `overflow-wrap: normal`
-      // so wide columns scroll instead of splitting a date/id/domain into single
-      // characters. Regression fails here: `code` painted one char per line.
       assert.ok(await panel.locator('table code').evaluateAll(codes => codes.length > 0
         && codes.every(code => {
           const style = getComputedStyle(code);
           const cell = code.closest('td');
           const cellWidth = cell.getBoundingClientRect().width;
           const codeWidth = code.getBoundingClientRect().width;
-          // A code box must not collapse to one character nor overflow its cell.
           return style.overflowWrap === 'normal' && codeWidth > 8 && codeWidth <= cellWidth + 1;
         })), 'inline code inside thread table cells keeps cell wrapping semantics');
       assert.ok(layout.actionsInsidePanel, 'message actions stay inside the panel');

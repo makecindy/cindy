@@ -1,14 +1,3 @@
-/**
- * The starter template of a teammate project: a clean copy every teammate starts from, like a
- * template repository. From then on the project is the teammate's own; the owner and the teammate
- * change its rules and skills by using it, and Git keeps every version.
- *
- * Small, but it sets how a teammate works from the first conversation: talk with the owner here,
- * do longer work in a task started in the project it belongs to, so that task carries that project's
- * rules and skills (2026-11-10). A later template version never overwrites a file the project
- * changed: an untouched file is updated, a changed one gets the new version beside it
- * (`.cindy/template/`) to merge.
- */
 import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs, renameSync } from 'node:fs';
 import path from 'node:path';
@@ -19,16 +8,9 @@ import { PROJECT_SETTINGS_GUIDE, PROJECT_SETTINGS_PATH, isStandardProjectSkill }
 import { GROUP_REQUEST_GUIDANCE, GROUP_TEAMMATE_PROJECT_GUIDANCE } from './groupCollaborationSkillContent.js';
 
 export const TEAMMATE_TEMPLATE_VERSION = 11;
-/** What the project started from and which template files it still has untouched. */
 export const TEAMMATE_TEMPLATE_RECORD = path.join('.cindy', 'template.json');
 const PENDING_DIR = path.join('.cindy', 'template');
 
-/**
- * Standard skills keep two layers in one file (2026-11-22 owner decision): Cindy's standard text,
- * replaced whole on every template version, and the teammate's own rules below this heading, which
- * a version never touches. Changes made to the standard text before this layering are moved into
- * the own rules, so an older teammate gets the new standard without losing what it was told.
- */
 export const OWN_RULES_HEADING = '## Your own rules';
 const OWN_RULES_INTRO = 'Rules the owner asked for, or that you settled with the owner, go in this section. They take precedence over the standard text above. Cindy replaces everything above this section when it updates the standard and keeps this section as it is.';
 const CHANGES_NOTE = 'Changes made to an earlier version of this skill\'s standard, kept when Cindy updated it. Lines starting with + were added and lines starting with - removed; the other lines are that earlier standard, showing where each change was made. Keep the intent of these changes, in the section they were made in, together with the standard above. You may rewrite what still applies as plain rules in this section and then remove this block.';
@@ -38,14 +20,11 @@ function isLayeredFile(relative: string): boolean {
   const match = /^\.agents\/skills\/([^/]+)\/SKILL\.md$/.exec(relative);
   return !!match && isStandardProjectSkill(match[1]);
 }
-/** The standard text last written to a layered file: what a later change is compared with. */
 const STANDARD_DIR = path.join('.cindy', 'template-standard');
-/** Finds an earlier template file by the hash the record kept (from the project's Git history). */
 export type ReadPreviousTemplate = (relative: string, sha256?: string) => Promise<string | null>;
 
 const lf = (text: string) => text.replace(/\r\n?/g, '\n');
 
-/** Where the own section starts: its heading outside any fenced code block, or -1. */
 function ownRulesStart(text: string): number {
   let offset = 0;
   let fence: string | null = null;
@@ -68,21 +47,17 @@ function standardPart(text: string): { standard: string; own: string } {
 const FRONTMATTER = /^---\n([\s\S]*?)\n---\n/;
 const body = (text: string) => text.replace(FRONTMATTER, '').trim();
 
-/** A fence longer than any backtick run in the text, so a code block inside it stays intact. */
 function fenced(language: string, text: string): string {
   const longest = Math.max(3, ...[...text.matchAll(/`+/g)].map(run => run[0].length));
   const fence = '`'.repeat(longest + 1);
   return `${fence}${language}\n${text}\n${fence}`;
 }
 
-/** Top-level frontmatter fields as blocks (a key line plus its indented or list continuation lines). */
 function frontmatterFields(text: string): Map<string, string> {
   const match = FRONTMATTER.exec(text);
   const fields = new Map<string, string>();
   let key: string | null = null;
   for (const line of match ? match[1].split('\n') : []) {
-    // A top-level key starts at column 0 (bare, or in single or double quotes); indented and list
-    // lines continue the field before them.
     const top = /^(?:"((?:[^"\\]|\\.)*)"|'((?:[^']|'')*)'|([^\s#'"-][^:]*?))\s*:(?:\s|$)/.exec(line);
     if (top) { key = top[1] ?? top[2]?.replace(/''/g, "'") ?? top[3].trim(); fields.set(key, line); }
     else if (key) fields.set(key, `${fields.get(key)}\n${line}`);
@@ -90,12 +65,6 @@ function frontmatterFields(text: string): Map<string, string> {
   return fields;
 }
 
-/**
- * The new standard's frontmatter plus the fields the teammate added (native invocation settings,
- * allowed tools, metadata): these take effect only in the header. The standard's own fields keep
- * the standard's value; a field an earlier standard had and the new one dropped is not brought back
- * unless the teammate changed it.
- */
 function mergedHeader(next: string, current: string, previousStandard: string | null): string {
   const mine = frontmatterFields(current);
   const theirs = frontmatterFields(next);
@@ -105,12 +74,6 @@ function mergedHeader(next: string, current: string, previousStandard: string | 
   return next.replace(/^(---\n[\s\S]*?)\n---\n/, (_all, head: string) => `${head}\n${added.join('\n')}\n---\n`);
 }
 
-/**
- * The new file for a layered template: the new standard, the own rules it already had, and the
- * changes it had made to its earlier standard text, kept exactly rather than reinterpreted (a
- * guessed difference loses scope, nesting or moves): as a diff against the standard it started
- * from, or, without a known starting point, its whole earlier text. The teammate folds them in.
- */
 function layeredContent(rawCurrent: string, rawPrevious: string | null, next: string): string {
   const current = lf(rawCurrent);
   const previousStandard = rawPrevious === null ? null : lf(rawPrevious);
@@ -120,8 +83,6 @@ function layeredContent(rawCurrent: string, rawPrevious: string | null, next: st
   if (previousStandard !== null) {
     const before = body(standardPart(previousStandard).standard);
     if (before !== mine) {
-      // The whole earlier standard as context, so every change shows the section it was made in.
-      // Only the metadata before the first hunk goes; every line inside the hunks is content.
       const lines = createTwoFilesPatch('earlier standard', 'your version', `${before}\n`, `${mine}\n`, '', '', { context: 10_000 }).split('\n');
       const first = lines.findIndex(line => line.startsWith('@@'));
       const hunks = (first < 0 ? [] : lines.slice(first)).filter(line => line !== '\\ No newline at end of file').join('\n').trim();
@@ -131,28 +92,21 @@ function layeredContent(rawCurrent: string, rawPrevious: string | null, next: st
     carried.push(`${EARLIER_NOTE}\n\n${fenced('markdown', mine)}`);
   }
   const header = mergedHeader(next, current, previousStandard);
-  // Any frontmatter line the merged header does not carry and the starting standard did not have
-  // (a changed standard field, or a form the merge did not recognize) is kept for the teammate.
   const headerLines = (text: string | null) => new Set((text === null ? '' : FRONTMATTER.exec(text)?.[1] ?? '').split('\n').filter(line => line.trim()));
   const merged = headerLines(header);
   const started = headerLines(previousStandard);
   const leftover = [...headerLines(current)].filter(line => !merged.has(line) && !started.has(line));
   if (leftover.length) carried.push(`${HEADER_NOTE}\n\n${fenced('yaml', leftover.join('\n'))}`);
-  // The new standard's own section brings its intro; an earlier copy of it is not an own rule.
   const nextOwn = new Set(next.slice(standardPart(next).standard.length).split('\n').map(line => line.trim()).filter(Boolean));
-  // Only the intro the standard puts at the top of the section goes; the rest of the teammate's
-  // section stays exactly as it was (a fenced example may repeat the heading).
   nextOwn.delete(OWN_RULES_HEADING);
   const ownLines = own.split('\n');
   let first = 0;
   while (first < ownLines.length && (!ownLines[first].trim() || nextOwn.has(ownLines[first].trim()))) first++;
   const ownRules = ownLines.slice(first).join('\n').trim();
-  // Kept inside the skill: its text reaches every computer with the skill, unlike a side file.
   const sections = [ownRules, ...carried].filter(Boolean);
   return sections.length ? `${header.trimEnd()}\n\n${sections.join('\n\n')}\n` : header;
 }
 
-/** Adopt the personal source text when an importer encounters the starter it just installed. */
 export function importedStandardSkill(slug: string) {
   const relative = `.agents/skills/${slug}/SKILL.md`;
   if (!isLayeredFile(relative)) return undefined;
@@ -177,7 +131,6 @@ const MEMORY_ROUTE = [
   '',
 ].join('\n');
 
-/** Lightweight reference kept beside the memory files for humans and agents alike. */
 export const PROJECT_MEMORY_GUIDE = `# Project memory
 
 Plain Markdown files that travel with this project—no special tool, database, or rigid format is required.
@@ -190,9 +143,7 @@ Plain Markdown files that travel with this project—no special tool, database, 
 
 export interface TeammateTemplateRecord {
   version: number;
-  /** Template path → hash of the template content last written there. */
   files: Record<string, string>;
-  /** Template files the project had changed when a newer version arrived; the new copy waits in `.cindy/template/`. */
   pending?: string[];
 }
 
@@ -301,7 +252,6 @@ async function exists(file: string): Promise<boolean> {
   });
 }
 
-/** Whether writing `relative` in the project would go through a link (it could lead anywhere). */
 async function throughLink(workspace: string, relative: string): Promise<boolean> {
   let current = workspace;
   for (const part of relative.split(/[\\/]/)) {
@@ -316,7 +266,6 @@ async function throughLink(workspace: string, relative: string): Promise<boolean
   return false;
 }
 
-/** Remove exactly one active personal skill requested in the owner's conversation. */
 export async function removeProjectPersonalSkill(workspace: string, slug: string, assertCurrent: () => void): Promise<boolean> {
   if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(slug) || isStandardProjectSkill(slug)) throw new Error('PERSONAL_SKILL_REQUIRED');
   const relative = path.join('.agents', 'skills', slug);
@@ -336,8 +285,6 @@ export async function removeProjectPersonalSkill(workspace: string, slug: string
   return true;
 }
 
-/** Older template versions could recreate their stock folder beside an explicitly disabled skill.
- * Keep such a folder, including any extra assets, outside the native active scan. */
 async function standardSkillLocation(workspace: string, relative: string, standard: string, baseline?: string) {
   const profile = path.dirname(workspace);
   const slug = path.basename(path.dirname(relative));
@@ -361,7 +308,6 @@ async function standardSkillLocation(workspace: string, relative: string, standa
   return { target, disabled: true, recovered };
 }
 
-/** The standard a layered file was last written from, or null when it is not known. */
 async function previousStandard(workspace: string, relative: string, current: string, base: string | undefined,
   readPrevious?: ReadPreviousTemplate): Promise<string | null> {
   const saved = await readText(path.join(workspace, STANDARD_DIR, relative));
@@ -371,12 +317,6 @@ async function previousStandard(workspace: string, relative: string, current: st
   return readPrevious ? readPrevious(relative, base).catch(() => null) : null;
 }
 
-/**
- * Brings the project up to the current template. Never overwrites a file the project changed or
- * a file it had before the template (an upgraded teammate's own rules), except a layered standard
- * skill: its standard text is replaced and the teammate's rules and changes are kept in its own
- * section. Returns true when it wrote.
- */
 export async function applyTeammateTemplate(workspace: string, displayName: string,
   version = TEAMMATE_TEMPLATE_VERSION, files = teammateTemplateFiles(displayName),
   readPrevious?: ReadPreviousTemplate): Promise<boolean> {
@@ -393,14 +333,11 @@ async function applyTemplateFiles(workspace: string, version: number, files: Rec
   if (record && record.version > version) return false;
   if (!record || !Number.isInteger(record.version) || !record.files || typeof record.files !== 'object'
     || Array.isArray(record.files)) record = null;
-  // Routing is additive even for an owner-edited AGENTS.md: the rest of that file is untouched.
-  // Codex/Pi may select AGENTS.override.md; Claude may have a custom CLAUDE.md instead of @AGENTS.md.
   let projectChanged = false;
   for (const relative of ['AGENTS.md', 'AGENTS.override.md', 'CLAUDE.md']) {
     if (await throughLink(workspace, relative)) continue;
     const current = await readText(path.join(workspace, relative));
     if (current === null || (relative === 'CLAUDE.md' && /(?:^|\s)@AGENTS\.md(?:\s|$)/.test(current))) continue;
-    // An untouched file can take the complete new template during an upgrade.
     if (relative === 'AGENTS.md' && record?.files[relative] === hash(current) && record.version < version) continue;
     const missing = [
       !current.includes('<!-- project-memory -->') && MEMORY_ROUTE,
@@ -418,7 +355,6 @@ async function applyTemplateFiles(workspace: string, version: number, files: Rec
     let target = path.join(workspace, relative);
     const standardSkill = isLayeredFile(relative);
     if (currentVersion && !standardSkill && relative !== PROJECT_SETTINGS_PATH) continue;
-    // The project linked this place elsewhere (its Skills folder, say): never write through it.
     if (await throughLink(workspace, relative) || await throughLink(workspace, path.join(PENDING_DIR, relative))) continue;
     const base = record?.files[relative];
     const location = standardSkill ? await standardSkillLocation(workspace, relative, content, base) : null;
@@ -427,7 +363,6 @@ async function applyTemplateFiles(workspace: string, version: number, files: Rec
     if (location?.recovered) projectChanged = true;
     const current = await readText(target);
     if (currentVersion && current !== null) {
-      // A receipt written while the disabled shelf was skipped has no baseline for this file.
       const missedDisabledUpgrade = location?.disabled && (location.recovered || !base || !record?.files[PROJECT_SETTINGS_PATH])
         && standardPart(current).standard !== standardPart(content).standard;
       const updatedGuide = relative === PROJECT_SETTINGS_PATH && current !== content && record?.files[relative] === hash(current);
@@ -436,42 +371,31 @@ async function applyTemplateFiles(workspace: string, version: number, files: Rec
     if (standardSkill && !location?.disabled && current === null && await exists(path.join(path.dirname(target), 'skill.md'))) continue;
     if (standardSkill) {
       if (await throughLink(workspace, path.join(STANDARD_DIR, relative))) continue;
-      // Only recover this standard skill. A saved personal addition can survive accidental deletion.
       const last = current ?? (base && readPrevious ? await readPrevious(relative).catch(() => null) : null);
       const written = last == null ? content
         : layeredContent(last, await previousStandard(workspace, relative, last, base, readPrevious), content);
-      // A skill over the body size every editor and cloud restore accepts, or over what the cloud
-      // sync carries without a file store (the whole skill as one preference value), would be
-      // unusable or would block a move to another computer: leave that rare file as it is and offer
-      // the new standard beside it, as for any changed file.
       const slug = path.basename(path.dirname(relative));
       if (Buffer.byteLength(parseBotSkillFile(written).body, 'utf8') > BOT_SKILL_MAX_BODY_BYTES
         || Buffer.byteLength(canonicalJson({ slug, content: written, enabled: false })) > COMPANION_VALUE_MAX_BYTES) {
         await write(path.join(workspace, PENDING_DIR, relative), content);
-        // Still compared with the standard it started from; an untracked own skill stays untracked.
         if (base !== undefined) next.files[relative] = base;
         next.pending!.push(relative);
         continue;
       }
       if (written !== current) await write(target, written);
       await write(path.join(workspace, STANDARD_DIR, relative), content);
-      // The new standard replaces any copy an earlier version left waiting to be merged.
       await fs.rm(path.join(workspace, PENDING_DIR, relative), { force: true });
       next.files[relative] = hash(content);
       continue;
     }
     if (current === null || current === content || (base !== undefined && hash(current) === base)) {
-      // Missing, already this version, or still exactly what an earlier template wrote.
       if (current !== content) await write(target, content);
       next.files[relative] = hash(content);
     } else if (base !== undefined) {
-      // Changed by the owner or the teammate: the new version waits beside it to be merged. The
-      // file stays tracked against the version it was changed from, so later versions wait there too.
       await write(path.join(workspace, PENDING_DIR, relative), content);
       next.files[relative] = base;
       next.pending!.push(relative);
     }
-    // A file the project had before any template stays its own and is not tracked.
   }
   if (currentVersion && record) {
     Object.assign(record.files, next.files);

@@ -97,7 +97,6 @@ it.each(['directory', 'file'])('does not replay a share whose %s was deleted bef
   native.readSnapshot.mockReturnValue(snapshot);
   expect(getSharedPayloads()).toEqual([]);
   expect(native.clearSnapshot).toHaveBeenCalledExactlyOnceWith(snapshot);
-  // There is no in-memory consumed flag: a fresh read must also reject the orphan.
   expect(getSharedPayloads()).toEqual([]);
 });
 
@@ -190,14 +189,11 @@ it.each(['throw', 'false'])('preserves all mixed payloads after acknowledgement 
   native.clearSnapshot.mockImplementation(() => { slot = null; return true; });
   restarted.clearSharedPayloads(restarted.getSharedPayloads());
   expect(restarted.getSharedPayloads()).toEqual([]);
-  // File cleanup may fail, but acknowledged files cannot replay from the slot.
   expect(directory.list()).toEqual(entries);
-  // A new explicit share of the same file remains receivable.
   slot = snapshot;
   expect(restarted.getSharedPayloads()).toHaveLength(1);
 });
 
-// A shared string that looks like a managed path is still content, not a file capability.
 it('preserves literal file-URL text without consulting or deleting the filesystem', () => {
   fs.listings.set(root, []);
   native.readSnapshot.mockReturnValue(JSON.stringify([{ type: 'text', value: uri }]));
@@ -205,7 +201,6 @@ it('preserves literal file-URL text without consulting or deleting the filesyste
   expect(native.clearSnapshot).not.toHaveBeenCalled();
 });
 
-// Only account-boundary discards tombstone; normal failed consumption stays retryable.
 it('discards the exact captured snapshot through the durable rejection API', () => {
   const snapshot = '[ { "type":"text", "value":"account A private text" } ]';
   native.readSnapshot.mockReturnValue(snapshot);
@@ -236,7 +231,6 @@ it('fences old text before filtering files that account cleanup deleted', () => 
   expect(getSharedPayloads()).toEqual([{ shareType: 'text', value: 'private A text', mimeType: undefined }]);
 });
 
-// The boundary must be persisted without a second read of the unavailable slot.
 it('persists unknown snapshot rejection without App Group reads', () => {
   native.readSnapshot.mockImplementation(() => { throw new Error('App Group I/O'); });
   rejectUnreadableSharedPayloads();
@@ -246,7 +240,6 @@ it('persists unknown snapshot rejection without App Group reads', () => {
   expect(() => rejectUnreadableSharedPayloads()).toThrow('rejection flush failed');
 });
 
-// Foreground receipt must not use the synchronous native lock path.
 it('reads asynchronously but still acknowledges the exact snapshot', async () => {
   const snapshot = '[{"type":"text","value":"Shared asynchronously"}]';
   native.readSnapshotAsync.mockResolvedValue(snapshot);
@@ -271,8 +264,6 @@ it('preserves per-share identity while accepting legacy arrays after upgrading',
   expect(native.clearSnapshot).toHaveBeenCalledExactlyOnceWith(first);
 });
 
-// 入口/结果：真实 getShareContainerUri 校验原生返回的共享目录 URI；依据：双端过期清理依赖此入口，非法/非 file:// 路径不得进入清理；
-// 缺口：原测试未覆盖容器 URI 入口；最小反例：合法 file:// 返回原值，https:// 或异常返回 null。
 it('returns only valid file:// share container URIs from the native module', () => {
   native.getShareContainerUri.mockReturnValueOnce('file:///data/user/0/com.xd.cindy/files/cindy-incoming-share');
   expect(getShareContainerUri()).toBe('file:///data/user/0/com.xd.cindy/files/cindy-incoming-share');
@@ -290,10 +281,6 @@ it('rejects acknowledgement or discard of a non-empty array with no captured nat
   expect(native.discardSnapshot).not.toHaveBeenCalled();
 });
 
-// 入口/结果：getSharedPayloads / getSharedPayloadCreatedAt / clearSharedPayloadsAsync / discardSharedPayloads；
-// 依据：#15369 损坏快照曾永久抛错阻断恢复、锁竞争超过 150ms 无异步等待退路；
-// 缺口：原测试未覆盖损坏 JSON/schema 自愈、createdAt 解析与异步清槽/丢弃回退；
-// 最小反例：非法 JSON/schema 被丢弃返回 []，同步 discard 失败后自动触发 discardSnapshotAsync；tier: unit。
 it('self-heals corrupt snapshots, reads createdAt, and supports async lock-waiting clear/discard', async () => {
   native.readSnapshot.mockReturnValueOnce('{broken-json');
   expect(getSharedPayloads()).toEqual([]);
@@ -327,9 +314,6 @@ it('self-heals corrupt snapshots, reads createdAt, and supports async lock-waiti
   expect(native.completeDiscardSnapshotAsync).toHaveBeenCalledExactlyOnceWith(snapshot);
 });
 
-// 生产入口：原生适配器 + 取消/前台读取/冷启动收件箱；依据 #15369。
-// 缺口：此前分别测屏蔽空读和冷启账本，未串联；最小反例：旧数组清除失败，
-// 前台返回被屏蔽的空读后重启仍不得弹出。混合附件删除后也不能改变取消身份。tier: unit。
 it.each([false, true])('does not replay a cancelled legacy share after a suppressed empty read (file: %s)', async (withFile) => {
   const adapter = await import('@/session/incomingShareNative');
   const value = 'https://example.invalid/cancelled';
@@ -375,11 +359,6 @@ it.each([false, true])('does not replay a cancelled legacy share after a suppres
   }
 });
 
-// 入口/结果：discardSharedPayloads + watchIncomingShareAccount + 原生完整交接状态机；
-// 依据：#15369 取消 A 后的异步清理若重跑 discard 会覆写并删掉切号写入的 unknown-slot 围栏；
-// 缺口：原测试未覆盖取消 A 等锁期间槽位替换为 B 且切号读失败后重启的交错；
-// 最小反例：A 同步 discard 遇锁失败后排队 completeDiscardSnapshotAsync，期间 B 写入并切号持久化 "" 围栏，
-// 异步清理不触碰该围栏，重启后新账号仍拦截 B。tier: unit。
 it('preserves a newer unknown-slot account fence while a delayed discard for an older share runs', async () => {
   const adapter = await import('@/session/incomingShareNative');
   const shareA = JSON.stringify({
@@ -439,20 +418,17 @@ it('preserves a newer unknown-slot account fence while a delayed discard for an 
     expect(tombstone).toBe(shareA);
     expect(native.completeDiscardSnapshotAsync).toHaveBeenCalledExactlyOnceWith(shareA);
 
-    // Another share B replaces the native slot, then account switch hits an unreadable App Group.
     slot = shareB;
     readThrows = true;
     setMobileAuthOwner('account-b');
     expect(tombstone).toBe('');
 
-    // Now the queued async cleanup for A executes: it must keep the unknown-slot fence intact.
     resolveAsyncDiscard();
     await Promise.resolve();
     await Promise.resolve();
     expect(tombstone).toBe('');
     expect(slot).toBe(shareB);
 
-    // Simulate process restart before JS re-checks: account B must never receive share B.
     readThrows = false;
     // reset-modules: simulate process restart losing adapter's in-process rejectedSnapshot.
     vi.resetModules();
@@ -470,8 +446,6 @@ it('preserves a newer unknown-slot account fence while a delayed discard for an 
   }
 });
 
-// #15369，unit：真实适配器、切号观察者及收件箱。旧异步读捕获坏快照后切号读失败，
-// 旧解析不能重写新账号围栏；下一次读取必须拦截旧账号尚未入队的分享。
 it('does not let a stale corrupt read replace a newer account fence', async () => {
   const adapter = await import('@/session/incomingShareNative');
   const corrupt = '{broken-json';
@@ -516,12 +490,6 @@ it('does not let a stale corrupt read replace a newer account fence', async () =
   }
 });
 
-// 入口/结果：receiveIncomingShare / consumeIncomingShareBatch + 原生适配器取消标记；
-// 依据：#15369 扩展在主 App 已读入 pendingBatches 后取消，直接删文件会导致选择页/编辑器上传缺源文件；
-// 缺口：原测试未覆盖扩展标记 cancelled:true 后主 App 刷新作废与领取前拦截两条路径；
-// 最小反例：主 App 已入队 share-cancel 后扩展把槽位改标 cancelled:true，无论先触发刷新还是先触发领取，
-// 批次都必须作废、不得进入上传且由主 App 回收副本目录。tier: unit。
-// 迟到路径：读取捕获 A 的取消标记后，B 先替换槽位，A 先交给编辑器；此后不得删 A 的附件。
 it.each(['refresh', 'consume', 'late-after-handoff'] as const)(
   'reclaims a cancelled copy only while it is still owned by intake (%s path)',
   async (path) => {
@@ -566,7 +534,6 @@ it.each(['refresh', 'consume', 'late-after-handoff'] as const)(
       expect(currentIncomingShareBatch()?.id).toBe('share-cancel');
       expect(deletedUris).toEqual([]);
 
-      // Share extension cancels without deleting the file; it marks the slot cancelled instead.
       slot = cancelled;
 
       if (path === 'late-after-handoff') {

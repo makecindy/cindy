@@ -1,4 +1,3 @@
-/** Desktop wiring for the shared Device Link dispatcher. */
 import type { readUsageWidgetSnapshot } from '../quota-overview/service.js';
 import { configureStandbyGuestCleanup } from './providerShareAvailabilityGuests.js';
 import { prepareShareAvailability } from './providerShareAvailability.js';
@@ -47,8 +46,6 @@ import { getDesktopRemoteTerminalService } from '../terminal/remoteTerminalServi
 import { createInboundDispatch } from "./dispatch.js";
 export type * from "./dispatch.js";
 
-// The quota service itself uses Device Link. Bootstrap supplies this port after
-// both modules load, avoiding a dispatcher → quota → Device Link startup cycle.
 let usageWidgetReader: typeof readUsageWidgetSnapshot | undefined;
 export function setUsageWidgetSnapshotReader(reader: typeof readUsageWidgetSnapshot): void {
   usageWidgetReader = reader;
@@ -189,7 +186,6 @@ export const {
   projectInteractionDismissedForRemote: (...args) => projectInteractionDismissedForRemote(...args),
   projectInteractionRequestForRemote: (...args) => projectInteractionRequestForRemote(...args),
   remoteWorkingDirRejectionToIpcError: (...args) => remoteWorkingDirRejectionToIpcError(...args),
-  // Created by the device-link service once it starts; read per request.
   sshAccessTarget: () => currentSshAccessTarget(),
   remoteVoiceCall: () => getRemoteVoiceCallBridge(),
   remoteTerminal: () => getDesktopRemoteTerminalService(),

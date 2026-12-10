@@ -18,10 +18,6 @@ vi.mock('electron', () => ({ app: {
 vi.mock('../../appCapabilities.js', () => ({ getAppCapabilities: () => ({ canUseCindyGateway: true }) }));
 
 const binary = process.env.CINDY_TEST_CODEX_BINARY;
-// dirs::home_dir() in native Codex uses the Windows Known Folder API, so
-// HOME/USERPROFILE below cannot isolate its ~/.agents/skills discovery. Run the
-// whole test process in a disposable Windows OS profile and attest that setup;
-// never opt in from a developer profile just to bypass this precondition.
 if (binary && process.platform === 'win32' && process.env.CINDY_TEST_CODEX_ISOLATED_WINDOWS_PROFILE !== '1') {
   throw new Error('Native Codex tests require a disposable Windows OS profile. Set CINDY_TEST_CODEX_ISOLATED_WINDOWS_PROFILE=1 only in that isolated runner.');
 }
@@ -31,10 +27,6 @@ const log: Logger['debug'] = (message, details) => {
 };
 const logger: Logger = { trace: log, debug: log, info: log, warn: log, error: log, fatal: log, child: () => logger };
 
-// Load the real host graph once during file initialization, like the static
-// CodexAgent import above. Isolate import-time storage/home access too. Each
-// native turn still has its original 60s execution budget; module compilation
-// is measured separately as collection cost, not a completed test or turn.
 const importRoot = fixture.root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-smart-import-'));
 const importHome = path.join(importRoot, 'home');
 fs.mkdirSync(importHome);
@@ -50,9 +42,6 @@ try {
 } finally { importHomeSpy.mockRestore(); }
 afterAll(() => { fs.rmSync(importRoot, { recursive: true, force: true }); });
 
-// Valid Fernet framing/MAC under synthetic fixed keys, never a captured session.
-// Native Codex forwards this opaquely; only the backend could decrypt it. This
-// fixture checks classification and exact forwarding, not backend decryption.
 function syntheticCiphertext(message: string): string {
   const iv = Buffer.alloc(16, 1);
   const cipher = createCipheriv('aes-128-cbc', Buffer.alloc(16, 2), iv);
@@ -63,12 +52,6 @@ function syntheticCiphertext(message: string): string {
     .toString('base64').replace(/\+/g, '-').replace(/\//g, '_');
 }
 
-// #9183 / #11584: native v2 absence means encrypted, explicit [] means plaintext.
-// Previously missing-marker fixtures returned plaintext despite the actual
-// encrypted:true schema and incorrectly treated all Responses as plaintext.
-// Integration tier: real CodexAgent/app-server/catalog/proxy, synthetic loopback SSE
-// and credentials. Missing marker is the failure input; explicit [] is the control.
-// Explicit runtime opt-in; no installed binary discovery or real account access.
 describe.skipIf(!binary)('native smart collaboration preserves response encryption semantics', () => {
   it.each([{ child: 'gpt-6-astra', explicit: false, smart: false },
     ...['gpt-6-astra', 'qwen-synthetic-child'].flatMap(child => [false, true].map(explicit => ({ child, explicit, smart: true })))])('native child $child smart=$smart plaintext marker=$explicit', async ({ child: childModel, explicit, smart: smartEnabled }) => {
@@ -118,7 +101,6 @@ describe.skipIf(!binary)('native smart collaboration preserves response encrypti
         expect(body.model).toBe(child ? childModel : 'api-parent');
         if (child) captured.push(body);
         if (child) expect(req.headers['x-openai-subagent']).toBe('collab_spawn');
-        // Use the actual tool schema emitted by this exact native runtime.
         const namespace = body.tools?.find((tool: { type: string; name: string }) => tool.type === 'namespace' && tool.name === (smartEnabled ? 'collaboration' : 'multi_agent_v1'));
         const spawn = namespace?.tools?.find((tool: { name: string }) => tool.name === 'spawn_agent');
         let item: unknown;
@@ -173,7 +155,6 @@ describe.skipIf(!binary)('native smart collaboration preserves response encrypti
         { allowChatGptOAuth: true, oauthProviderId: 'cprov-parent' });
       expect(candidates.some(candidate => candidate.providerId === 'cprov-child' && candidate.model.id === childModel)).toBe(true);
       expect(candidates.some(candidate => candidate.providerId === 'openai')).toBe(false);
-      // Minimal native ModelInfo fixture: no developer catalog, prompts or login.
       fs.writeFileSync(path.join(codex, 'models_cache.json'), JSON.stringify({ models: [{
         slug: 'gpt-5.6-terra', display_name: 'Synthetic', description: 'Loopback fixture',
         default_reasoning_level: 'high', supported_reasoning_levels: [{ effort: 'high', description: 'high' }],
@@ -266,8 +247,6 @@ describe.skipIf(!binary)('native smart collaboration preserves response encrypti
       }
       if (smartEnabled) await vi.waitFor(() => {
         expect(failures).toEqual([]);
-        // send_message may queue while the child is idle; followup_task wakes
-        // it and can deliver both messages in one request.
         expect(captured.length).toBeGreaterThanOrEqual(2);
         const messages = JSON.stringify(captured.map(body => body.input));
         for (const name of ['send_message', 'followup_task']) {
@@ -280,8 +259,6 @@ describe.skipIf(!binary)('native smart collaboration preserves response encrypti
         const encryptedParts = (body.input ?? []).flatMap((item: any) => item.type === 'agent_message' ? item.content ?? [] : [])
           .filter((part: any) => part.type === 'encrypted_content');
         if (encryptedDelivery) {
-          // Existing non-GPT portability policy cannot decrypt native tasks and
-          // omits encrypted parts. It must never turn their bytes into plaintext.
           if (portable) expect(encryptedParts.length).toBeGreaterThan(0);
           else expect(encryptedParts).toHaveLength(0);
           expect(JSON.stringify(body.input)).not.toContain('synthetic-9183-first-assignment-unique');
@@ -305,9 +282,6 @@ describe.skipIf(!binary)('native smart collaboration preserves response encrypti
 });
 
 
-// Local bridges own the HTTP response and bypass the forwarded response adapter.
-// Test their actual wire output; the native matrix above proves the classification
-// of the identical canonical function_call envelope at the downstream boundary.
 describe('9183 local bridge final delivery', () => {
   it.each(['openai-chat', 'anthropic-messages'] as const)('marks the real %s bridge output', async wireProtocol => {
     fixture.root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-marker-bridge-'));

@@ -1,6 +1,3 @@
-// Contract for scripts/check-test-hygiene.mjs: each case is the smallest source
-// that flips one rule decision, so a detector regression cannot silently let
-// slow or source-literal unit tests back into CI.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -233,9 +230,6 @@ test("scanTestSource counts only unjustified hits for each rule", () => {
 			{ sourceReads: 0 },
 		],
 		["workspace cwd source", "readFileSync(resolve(process.cwd(), 'src/helper.ts'), 'utf8');", { sourceReads: 1 }],
-		// PR #6196: aliases must reach the same source-read decision as the real
-		// fs API, while lexical shadows and executable-source harnesses stay valid.
-		// Minimal unit inputs exercise scanTestSource directly; no files are read.
 		["named fs read alias", "import { readFileSync as readText } from 'node:fs'; readText(new URL('../Component.tsx', import.meta.url));", { sourceReads: 1 }],
 		["namespace and function aliases", "import * as files from 'fs'; const disk = files; const load = disk.readFileSync; load(new URL('../Component.tsx', import.meta.url));", { sourceReads: 1 }],
 		["promise fs named read alias", "import { readFile as load } from 'node:fs/promises'; await load(new URL('../Component.tsx', import.meta.url));", { sourceReads: 1 }],
@@ -358,7 +352,6 @@ test("scanTestSource counts only unjustified hits for each rule", () => {
 		],
 		["domain object pause is not a real wait", "const meter = { pause(ms) {} }; meter.pause(1_000);", { realWaits: 0 }],
 		["domain object sleep is not a real wait", "const sleeper = { sleep(ms) {} }; sleeper.sleep(1_000);", { realWaits: 0 }],
-		// shortRealWaits (10ms-99ms real waits outside fake timers)
 		["10ms real timeout counts as shortRealWaits", "await new Promise(r => setTimeout(r, 10));", { realWaits: 0, shortRealWaits: 1 }],
 		["half-fake clock with Date.now spy and 20ms timeout counts as shortRealWaits", "vi.spyOn(Date, 'now').mockReturnValue(1_000); await new Promise(r => setTimeout(r, 20));", { realWaits: 0, shortRealWaits: 1 }],
 		["99ms timers/promises wait counts as shortRealWaits", "import { setTimeout as delay } from 'node:timers/promises'; await delay(99);", { realWaits: 0, shortRealWaits: 1 }],
@@ -378,7 +371,6 @@ test("scanTestSource counts only unjustified hits for each rule", () => {
 		["conditionally registered beforeEach hook does not exempt sibling test wait", "if (flag) beforeEach(() => vi.useFakeTimers()); it('x', async () => { await new Promise(r => setTimeout(r, 25)); });", { realWaits: 0, shortRealWaits: 1 }],
 		["conditionally registered beforeAll helper reference does not exempt sibling test wait", "if (flag) beforeAll(vi.useFakeTimers); it('x', async () => { await new Promise(r => setTimeout(r, 25)); });", { realWaits: 0, shortRealWaits: 1 }],
 		["beforeEach and test inside the same conditional branch stay exempt", "if (flag) { beforeEach(() => vi.useFakeTimers()); it('x', async () => { await new Promise(r => setTimeout(r, 25)); }); }", { realWaits: 0, shortRealWaits: 0 }],
-		// nonBigintInode (stat/lstat/fstat .ino reads without { bigint: true })
 		["inline fs.statSync().ino without bigint counts", "import fs from 'node:fs'; expect(fs.statSync(p).ino).toBe(1);", { nonBigintInode: 1 }],
 		["explicit undefined options argument still counts", "import fs from 'node:fs'; expect(fs.statSync(p, undefined).ino).toBe(1);", { nonBigintInode: 1 }],
 		["explicit void 0 options and void 0 bigint value still count", "import fs from 'node:fs'; expect(fs.statSync(p, void 0).ino).toBe(1); expect(fs.statSync(p, { bigint: void 0 }).ino).toBe(1); const st = flag ? fs.statSync(p) : void 0; expect(st?.ino).toBe(1);", { nonBigintInode: 3 }],
@@ -433,9 +425,6 @@ test("repository scan grants source exemptions only to explicit script contracts
 		fs.writeFileSync(path.join(root, "scripts", "test-workspaces.config.mjs"), "export default { workspaces: [] };");
 		fs.writeFileSync(path.join(root, "scripts", "__tests__", "runner.test.mjs"),
 			"vi.resetModules(); setTimeout(done, 100); readFileSync(resolve(__dirname, '../runner.mjs'));");
-		// PR #6196: a new ordinary scripts test must not bypass the unit rule
-		// by its directory. The registered docs/CI contract retains only the
-		// source exemption; module reloads and real waits must still be rejected.
 		const appRead = "import { readFileSync as readText } from 'node:fs'; readText(new URL('../../apps/desktop/src/Component.tsx', import.meta.url));";
 		fs.writeFileSync(path.join(root, "scripts", "__tests__", "ordinary.test.mjs"), appRead);
 		fs.writeFileSync(path.join(root, "scripts", "__tests__", "dev-docs-contract.test.mjs"),
@@ -482,9 +471,6 @@ test("compareWithBaseline only lets counts stay or shrink", async () => {
 		["a.test.ts:resetModules:2", "new.test.ts:realWaits:0"],
 	);
 
-	// Exercise the real gate against a temporary Git repository. Run most state
-	// transitions in-process via main(..., { root, env }) to stay within the 5s
-	// unit budget, plus one real CLI subprocess smoke to guard the entrypoint.
 	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cindy-hygiene-ratchet-")));
 	const baselinePath = path.join(root, "scripts", "test-hygiene-baseline.json");
 	const testPath = path.join(root, "apps", "sample", "sample.test.ts");
@@ -527,11 +513,8 @@ test("compareWithBaseline only lets counts stay or shrink", async () => {
 		assert.match(bootstrap.output, /baseline updated: 1 files/);
 		assert.deepEqual(JSON.parse(fs.readFileSync(baselinePath, "utf8")).files,
 			{ [relativeTestPath]: { sourceReads: 1 } });
-		// One real CLI subprocess smoke verifies the symlink-aware entrypoint guard.
 		const cliSmoke = spawnSync(process.execPath, [scriptPath], { cwd: root, env: environment, encoding: "utf8" });
 		assert.equal(cliSmoke.status, 0, (cliSmoke.stdout ?? "") + (cliSmoke.stderr ?? ""));
-		// Even before the bootstrapped baseline reaches the trusted Git base, a
-		// second --update must refuse to raise counts already recorded locally.
 		writeReads(2);
 		const raisedAfterBootstrap = await runGate(["--update"]);
 		assert.notEqual(raisedAfterBootstrap.status, 0);
@@ -550,9 +533,6 @@ test("compareWithBaseline only lets counts stay or shrink", async () => {
 			assert.equal(fs.readFileSync(baselinePath, "utf8"), raised);
 		}
 		const eventPath = path.join(root, "github-event.json");
-		// Regression: after fixing source debt, --update used to reject the old
-		// raised JSON before it could generate a safe replacement. The real gate
-		// must repair it while still rejecting outstanding increases above.
 		writeReads(1);
 		const repaired = await runGate(["--update"]);
 		assert.equal(repaired.status, 0, repaired.output);
@@ -591,10 +571,6 @@ test("compareWithBaseline only lets counts stay or shrink", async () => {
 		const cleanCheck = await runGate();
 		assert.equal(cleanCheck.status, 0, cleanCheck.output);
 
-		// Legacy baseline without `rules` tracks only the 3 legacy rules: --update
-		// adopts newly introduced rules' current debt while keeping legacy counts
-		// locked, and once promoted to trusted base, raising a new rule or dropping
-		// tracked rules metadata must fail.
 		const newRulesSource = [
 			"import fs from 'node:fs';",
 			"readFileSync(resolve(process.cwd(), 'src/input.ts'), 'utf8');",

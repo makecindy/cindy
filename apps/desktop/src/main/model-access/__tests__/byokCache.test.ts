@@ -62,11 +62,6 @@ function fixture() {
   };
 }
 describe('encrypted BYOK snapshot contract', () => {
-  // Unit: save/load through the live sync path. A v2 image removal must also
-  // clear the cached provider's image when restored in a later process.
-  // v3 (docs/dev-rules/protocol-compatibility/model-access-byok-upstream-access.md): a cold start restores the
-  // upstream lock from the snapshot, so a locked supplier is not briefly offered as selectable,
-  // and a lifted lock is not resurrected from an older snapshot.
   it.each([
     { schemaVersion: 2, field: 'icon', value: '<svg/>' },
     {

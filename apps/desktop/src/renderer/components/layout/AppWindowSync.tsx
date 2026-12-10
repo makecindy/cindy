@@ -14,10 +14,8 @@ import {
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { AppBadgeAttentionSync } from './AppBadgeAttentionSync';
 
-/** Full-app state survives sibling routes; only the main window publishes system attention and menu bar device icons. */
 function ReadyAppWindowSync() {
   const owner = getDataOwnerGeneration();
-  // Register read bootstrap before list effects can discover new identities.
   useEffect(() => startBotReadStateSync(), [owner]);
   useBotUnreadSync();
   useRemoteBotSync();

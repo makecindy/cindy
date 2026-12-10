@@ -24,13 +24,6 @@ const SHEET_HORIZONTAL_PADDING = 20;
 
 registerPreviewedNoticeWriter((version) => writePreviewedNoticeVersion(version));
 
-/**
- * 方案 A 统一底部更新与公告 Sheet（与 AndroidUpdateSheet 同壳并挂载在根布局外层）：
- * - iOS App Store / iOS 企业安装 / 旧 Android 兜底的「发现新版本」
- * - iOS 0.999.0 TestFlight 外测包的「发现新版本」
- * - 全平台冷更 / 热更后的「已更新至新版」自动公告
- * - 设置页「更新日志」历史公告浏览
- */
 export function MobileUpdateNoticeSheet() {
   const state = useSyncExternalStore(
     mobileUpdateNoticeStore.subscribe,
@@ -46,7 +39,6 @@ export function MobileUpdateNoticeSheet() {
   }, [i18n.language]);
 
   const lastShown = useRef<MobileUpdateNoticeState | null>(null);
-  // 直接读取根部 StartupSplashOverlay 的实时 splashActive，避免 NavigationGate 挂载前弹窗抢盖启动图。
   const visible = state.entry !== null && !splashActive;
   if (visible) {
     lastShown.current = state;
@@ -134,7 +126,6 @@ function MobileUpdateNoticeCard({
       ]}
       testID={`update.notice.sheet.${entry.mode}`}
     >
-      {/* 与 AndroidUpdateSheet 同结构：可收缩滚动区包住头部和正文，确保横屏/小窗口中底部操作区始终可达。 */}
       <ScrollView nestedScrollEnabled style={styles.body}>
         <UpdateSheetHeader
           badge={badge}

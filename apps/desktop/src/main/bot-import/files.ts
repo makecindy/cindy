@@ -9,7 +9,6 @@ export const MAX_FILE_BYTES = 16 * 1024 * 1024;
 const MAX_ITEM_BYTES = 128 * 1024 * 1024;
 export const MAX_SNAPSHOT_BYTES = 128 * 1024 * 1024;
 
-/** Shared by every read contributing to one snapshot, before allocating bytes. */
 export function createImportBudget(limit = MAX_SNAPSHOT_BYTES) {
   let remaining = limit;
   const reserve = (size: number) => {
@@ -20,14 +19,11 @@ export function createImportBudget(limit = MAX_SNAPSHOT_BYTES) {
     if (!Number.isSafeInteger(size) || size < 0 || remaining + size > limit) throw new Error('Invalid import budget release');
     remaining += size;
   }, reserveFile(size: number) {
-    // Even empty files retain a Buffer, metadata and checkpoint representation.
     reserve(size + 256);
   } };
 }
 export type ImportReadBudget = ReturnType<typeof createImportBudget>;
 
-/** A rejected read returns no files. Release only its own reservations, including
- * nested reads, without resetting reservations made by other readers. */
 export async function captureImportReads<T>(budget: ImportReadBudget | undefined, read: (scoped?: ImportReadBudget) => Promise<T>): Promise<T> {
   if (!budget) return read();
   let charged = 0;
@@ -44,7 +40,6 @@ export function fingerprint(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
 
-/** Hash raw file bytes without Buffer.toJSON expanding them to numeric arrays. */
 export function snapshotFingerprint(items: ImportItem[]): string {
   const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
   return fingerprint(mapItemBytes(items, digest));
@@ -52,8 +47,6 @@ export function snapshotFingerprint(items: ImportItem[]): string {
 
 export async function snapshotFingerprintAsync(items: ImportItem[]): Promise<string> {
   const hash = createHash('sha256');
-  // Batch punctuation and short metadata into bounded hash updates. The visitor
-  // still accounts for every fragment and yields at its normal byte boundary.
   let chunk = '';
   await visitSnapshotJson(items, bytes => createHash('sha256').update(bytes).digest('hex'), text => {
     chunk += text;
@@ -75,13 +68,10 @@ export async function reserveSnapshotItems(items: ImportItem[], budget: Pick<Imp
     text => budget.reserve(Buffer.byteLength(text)), assertOwner);
 }
 
-/** Checkpoints use compact binary encoding; old numeric-array checkpoints still resume. */
 export function serializeImportSnapshot(snapshot: ImportSnapshot): string {
   return JSON.stringify({ ...snapshot, items: mapItemBytes(snapshot.items,
     bytes => ({ type: 'Buffer', encoding: 'base64', data: bytes.toString('base64') })) });
 }
-/** Runtime checkpoint conversion yields between resources and moves large JSON
- * work off Main. Synchronous helpers remain for small fixtures/legacy callers. */
 export async function serializeImportSnapshotAsync(snapshot: ImportSnapshot, assertOwner: () => void): Promise<string> {
   const items: unknown[] = [];
   const encode = (bytes: Buffer) => ({ type: 'Buffer', encoding: 'base64', data: bytes.toString('base64') });
@@ -132,7 +122,6 @@ export function inside(root: string, candidate: string): boolean {
   return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
 }
 
-/** Refuse symlink escapes and special files before reading any bytes. */
 export async function readImportFile(root: string, file: string, budget?: ImportReadBudget, sharedDocumentRoots: readonly string[] = [], maxBytes = MAX_FILE_BYTES): Promise<ImportFile> {
   return captureImportReads(budget, scoped => captureImportFile(root, file, scoped, sharedDocumentRoots, maxBytes));
 }
@@ -141,9 +130,6 @@ async function captureImportFile(root: string, file: string, budget: ImportReadB
   const realRoot = await fs.realpath(root);
   const realFile = await fs.realpath(file);
   if (!inside(realRoot, realFile)) {
-    // Native entries may explicitly link a shared document or interpreter.
-    // Trust only declared vaults / exact interpreter targets, never an arbitrary
-    // external file/directory or a path supplied by IPC.
     if (!sharedDocumentRoots.some(directory => inside(directory, realFile)) || !inside(path.resolve(root), path.resolve(file))
       || !inside(realRoot, await fs.realpath(path.dirname(file)))
       || !(await fs.lstat(file)).isSymbolicLink()) throw new CompanionImportError('SOURCE_LINK_OUTSIDE_FOLDER');
@@ -155,7 +141,6 @@ async function captureImportFile(root: string, file: string, budget: ImportReadB
     if (stat.size > maxBytes) throw new CompanionImportError('SOURCE_FILE_TOO_LARGE');
     budget?.reserveFile(stat.size);
     budget?.reserve(Buffer.byteLength(path.relative(root, file)));
-    // A bounded read also handles files growing after fstat.
     const bytes = Buffer.alloc(Math.min(stat.size + 1, maxBytes + 1));
     let size = 0;
     while (size < bytes.length) {
@@ -176,10 +161,7 @@ export async function optionalText(root: string, file: string, budget?: ImportRe
   }
 }
 
-/** Only traverses the selected skill/document subtree; never copies a whole Agent home. */
 export async function readImportTree(root: string, include: (name: string) => boolean = () => true, budget?: ImportReadBudget, onError?: (name: string, error: unknown, kind: 'file' | 'directory' | 'unknown') => void, directory = root, sharedDocumentRoots: readonly string[] = [], fileLimit: (name: string) => number = () => MAX_FILE_BYTES): Promise<ImportFile[]> {
-  // Error callbacks retain records outside this function. Their traversal
-  // reservations must survive even if a later error discards the file array.
   if (onError) return captureImportTree(root, include, budget, onError, directory, sharedDocumentRoots, fileLimit);
   return captureImportReads(budget, scoped => captureImportTree(root, include, scoped, onError, directory, sharedDocumentRoots, fileLimit));
 }
@@ -196,8 +178,6 @@ async function captureImportTree(root: string, include: (name: string) => boolea
     visited.add(real);
     try {
       budget?.reserve(128 + Buffer.byteLength(path.relative(root, dir)));
-      // Stream directory entries too: empty files and rejected links must not
-      // allocate an unbounded readdir array or an unbounded list of errors.
       for await (const entry of await fs.opendir(dir)) {
         if (entry.name === '.git' || entry.name === '__pycache__' || entry.name === '.DS_Store') continue;
         const file = path.join(dir, entry.name);
@@ -232,14 +212,11 @@ export async function writeImportFiles(root: string, files: readonly ImportFile[
     const target = path.resolve(root, file.name);
     if (!inside(root, target) || target === root) throw new CompanionImportError('INVALID_TARGET');
     await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-    // The importer validates these exact native interpreter targets; preserve
-    // their location so dynamic libraries and pyvenv.cfg still resolve normally.
     if (file.interpreterLink) {
       if (!/(?:^|\/)(?:\.venv|venv)\/(?:bin|Scripts)\/python(?:[23](?:\.\d+)?)?(?:\.exe)?$/.test(file.name) || !path.isAbsolute(file.interpreterLink)) throw new CompanionImportError('INVALID_TARGET');
       await fs.symlink(file.interpreterLink, target, 'file');
       continue;
     }
-    // Imports write into newly allocated directories; never follow a pre-existing entry.
     const handle = await fs.open(target, 'wx', file.executable ? 0o700 : 0o600);
     try { await handle.writeFile(file.bytes); } finally { await handle.close(); }
   }

@@ -1,18 +1,3 @@
-/**
- * draftModelMemory —— 新建会话草稿的「(被控设备, agent, 来源, 模型) → effort/fast」记忆,
- * AsyncStorage 持久化,跨冷启动生效(**除 AsyncStorage 外零 react-native**,node 可测)。
- *
- * 对位桌面 providerModelMemory(草稿场景那份 localStorage 记忆):模型选择列表里编辑
- * **非选中行**的 effort/fast 时写这里;选行时经共享 resolveEffort / resolveProviderSwitchEffort
- * 恢复(见 providerModelSections.resolveRowSelection)。选中行的 live 值不走这里(活在
- * draft state 里)。与桌面的两点有意差异:
- *   - 顶层多一维 deviceId:手机可控多台桌面,各设备的供应商集合(尤其自定义供应商 id)
- *     可能撞名,不分桶会跨设备串记忆;
- *   - 不做 lastModel:手机没有独立「切来源」入口(行点击总是带 modelId),用不上落点 hint。
- *
- * 读是同步内存缓存(hydrate 后可用),写是同步改缓存 + fire-and-forget 落盘(对齐
- * newSessionPreferenceStore 的容错:落盘失败静默,不影响内存态)。
- */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSyncExternalStore } from 'react';
 
@@ -21,11 +6,6 @@ import type { AgentKind } from '@cindy/model-providers/types';
 
 const STORAGE_KEY = 'xdtm:draftModelMemory:v1';
 
-/**
- * 与桌面 ModelMemoryAccessors 同形(effort 用 string,消费边界自行窄化):模型选择列表
- * 对非选中行 effort/fast 的读写口。草稿注入 draftModelMemoryFor(deviceId),会话注入
- * sessionModelMirror 的 accessors,组件本身不耦合具体存储。
- */
 export interface MobileModelMemoryAccessors {
   clearEffort?(agent: AgentKind, providerId: string, modelId: string): void;
   clearFast?(agent: AgentKind, providerId: string, modelId: string): void;
@@ -35,18 +15,15 @@ export interface MobileModelMemoryAccessors {
   setFast(agent: AgentKind, providerId: string, modelId: string, enabled: boolean | 'ultrafast'): void;
 }
 
-/** 单槽:某 (device, agent, 来源) 下每个模型的 effort/fast。 */
 interface Slot {
   effortByModel: Record<string, string>;
   fastByModel: Record<string, boolean | 'ultrafast'>;
 }
 
-// deviceId → (`${agent}:${providerId}` → Slot)
 type MemoryMap = Record<string, Record<string, Slot>>;
 
 interface Bucket {
   data: MemoryMap;
-  /** 尚未灌入磁盘快照时删过的键。hydrate 用它盖掉磁盘上的旧值。 */
   tombstones: Set<string>;
   hydrated: boolean;
 }
@@ -70,7 +47,6 @@ function subscribe(listener: () => void): () => void {
 function getVersion(): number {
   return version;
 }
-/** React hook —— 订阅记忆变更版本号(写入 / hydrate 完成 / 切号清理时 bump,列表行显示重算)。 */
 export function useDraftModelMemoryVersion(): number {
   return useSyncExternalStore(subscribe, getVersion, getVersion);
 }
@@ -123,7 +99,6 @@ function prune(map: MemoryMap): MemoryMap {
   return out;
 }
 
-/** 严格校验落盘数据:只保留 effort 非空 string / fast boolean|'ultrafast' 的条目(对齐桌面 sanitize)。 */
 function sanitize(raw: unknown): MemoryMap {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const out: MemoryMap = {};
@@ -157,7 +132,6 @@ function cloneMap(map: MemoryMap): MemoryMap {
   return JSON.parse(JSON.stringify(map)) as MemoryMap;
 }
 
-/** 磁盘快照加上这次打开里已经改过、但还没和磁盘合并的写入与删除。 */
 function overlay(disk: MemoryMap, patch: MemoryMap, deletes: ReadonlySet<string>): MemoryMap {
   const next = cloneMap(disk);
   for (const id of deletes) {
@@ -221,7 +195,6 @@ function persist(account: string): void {
     await ensureHydrated(account, ticket);
     if (ticket !== epoch) return;
     try {
-      // fire-and-forget:落盘失败(磁盘满等)静默,内存态仍然生效。
       await AsyncStorage.setItem(storageKey(account), JSON.stringify(bucketFor(account).data));
     } catch {
       return;
@@ -229,10 +202,6 @@ function persist(account: string): void {
   });
 }
 
-/**
- * 幂等 hydrate:首帧调用,一次性从 AsyncStorage 灌当前账号内存缓存(overlay 合并避免覆盖早期写入)。
- * hydrate 前的读返回 undefined(行显示回落模型默认,数据到齐后自然刷新,不闪 loading)。
- */
 export function hydrateDraftModelMemory(): Promise<void> {
   const account = accountNow();
   enqueue(async (ticket) => {
@@ -298,7 +267,6 @@ function clearField(
   persist(place.account);
 }
 
-/** 取某被控设备的草稿记忆读写器(注入模型选择列表)。deviceId 空 → 全 no-op/undefined。 */
 export function draftModelMemoryFor(deviceId: string): MobileModelMemoryAccessors {
   let accessors = accessorsByDevice.get(deviceId);
   if (!accessors) {
@@ -351,7 +319,6 @@ subscribeMobileAuthOwner(() => {
   emit();
 });
 
-/** 测试用 —— 重置内存态(不清 AsyncStorage,由测试 mock 自理)。进行中的落盘会被作废。 */
 export function __resetForTest(): void {
   epoch += 1;
   buckets.clear();

@@ -11,7 +11,6 @@ import { useTheme } from '@/theme';
 import { radius, spacing, typeScale } from '@/theme/tokens';
 import { notifySessionPrStripEdit } from './sessionPrStripModel';
 
-/** Uses the existing same-account association manager; historical links stay recoverable on phones. */
 export function SessionPrLinks({
   sessionId,
   deviceId,

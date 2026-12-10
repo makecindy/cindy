@@ -40,7 +40,6 @@ export const DATABASE_SIZE_WARNING_RESULT_FIELDS = {
   'database-size-warning:set-settings': { result: SETTINGS_WIRE_FIELDS },
 } as const satisfies HostIpcResultFields;
 
-/** Registry family `database-size-warning`. */
 export function databaseSizeWarningIpcBindings(deps: DatabaseSizeWarningDeps): Record<string, HostIpcBinding> {
   const store = createDatabaseSizeWarningSettingsStore({ getUserDataDir: deps.getUserDataDir, log });
   let startupSnapshot: { ownerKey: string; status: DatabaseSizeWarningStatus } | null = null;

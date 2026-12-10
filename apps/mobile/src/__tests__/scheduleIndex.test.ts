@@ -213,7 +213,6 @@ describe('scheduleIndex', () => {
     expect(dot(recovered)).toBe('done');
     expect(recovered.unreadRunIds).toEqual(['success']);
 
-    // A fresh failure must still be visible both in the task and on its row.
     rows.push({ ...failure, id: 'new-failure', runId: 'new-failure', firedAt: 3 });
     const failed = (await load()).get('task')!;
     expect(failed.latestFailedRun).toMatchObject({ runId: 'new-failure', errorMsg: 'provider mismatch' });
@@ -266,15 +265,12 @@ describe('scheduleIndex', () => {
     expect(index.has('must-not-restore')).toBe(false);
     expect(index.size).toBe(1);
     expect(listRuns).not.toHaveBeenCalled();
-    // A policy can disappear as a run settles; never invent a missing binding.
     snapshot.inflightPolicies = [];
     const withoutPolicies = await loadSessionScheduleIndex(maker);
     expect(withoutPolicies.get('task')?.running).toBe(false);
-    // Explicit row ownership wins, even when policy metadata disagrees.
     snapshot.runs[1] = { ...snapshot.runs[1], sessionId: 'task' };
     snapshot.inflightPolicies = [{ runId: 'old', sessionId: 'other', silenced: false }];
     expect((await loadSessionScheduleIndex(maker)).get('task')?.running).toBe(true);
-    // Rebinding remains authoritative over both stored and recovered ownership.
     schedules[0].targetSessionId = 'rebound';
     expect((await loadSessionScheduleIndex(maker)).has('task')).toBe(false);
   });
@@ -761,14 +757,10 @@ describe('loadSessionScheduleIndexThrottled (单飞 + TTL 节流)', () => {
     let at = 1000;
     const now = () => at;
     await expect(loadSessionScheduleIndexThrottled('dev-1', load, { now })).rejects.toThrow('boom');
-    // 失败时间戳写入是微任务,先让它落地。
     await Promise.resolve();
-    // 失败 TTL 内的被动触发直接吃负缓存(同一个 rejected promise),不再压请求上管道:
-    // 旧的「失败即清坑」+ 多触发源交叠,是被控端无响应时反复全量重放的放大器。
     at += SCHEDULE_INDEX_FAILURE_TTL_MS - 1;
     await expect(loadSessionScheduleIndexThrottled('dev-1', load, { now })).rejects.toThrow('boom');
     expect(load).toHaveBeenCalledTimes(1);
-    // 负缓存过期后正常重试
     at += 1;
     await expect(loadSessionScheduleIndexThrottled('dev-1', load, { now })).resolves.toBeInstanceOf(Map);
     expect(load).toHaveBeenCalledTimes(2);
@@ -789,8 +781,6 @@ describe('loadSessionScheduleIndexThrottled (单飞 + TTL 节流)', () => {
   it.each(['NOT_CONNECTED', 'BACKPRESSURE'])(
     '瞬态失败(%s)的负缓存在重连失效钩子后立即重拉(review P1)',
     async (code) => {
-    // 普通断线的负缓存若挺过重连,30s 内 reseed 会吃旧 rejected promise,
-    // 详情页替换成空索引且无人补拉;rehydrate 开始时调用失效钩子解决。
     resetScheduleIndexThrottleForTesting();
     const load = vi.fn()
       .mockRejectedValueOnce(Object.assign(new Error('not connected'), { code }))
@@ -800,12 +790,10 @@ describe('loadSessionScheduleIndexThrottled (单飞 + TTL 节流)', () => {
       code,
     });
     await Promise.resolve();
-    // 失效前:TTL 内复用负缓存
     await expect(loadSessionScheduleIndexThrottled('dev-n', load, { now })).rejects.toMatchObject({
       code,
     });
     expect(load).toHaveBeenCalledTimes(1);
-    // 重连(rehydrate 开始)→ 瞬态负缓存失效 → 立即重拉
     invalidateScheduleIndexesAfterLinkRecovery();
     await expect(loadSessionScheduleIndexThrottled('dev-n', load, { now })).resolves.toBeInstanceOf(Map);
     expect(load).toHaveBeenCalledTimes(2);
@@ -840,8 +828,6 @@ describe('loadSessionScheduleIndexThrottled (单飞 + TTL 节流)', () => {
   });
 
   it('DEVICE_OFFLINE 负缓存:仅该设备 presence 恢复时失效,全局重连钩子不碰(review P1)', async () => {
-    // DEVICE_OFFLINE 是逐设备状态:若挂在全局重连钩子上,B 设备的任何 rehydrate
-    // 都会反复清掉仍离线的 A 设备的 30s 负缓存,请求风暴止损失效。
     resetScheduleIndexThrottleForTesting();
     const load = vi.fn()
       .mockRejectedValueOnce(Object.assign(new Error('device offline'), { code: 'DEVICE_OFFLINE' }))
@@ -851,19 +837,16 @@ describe('loadSessionScheduleIndexThrottled (单飞 + TTL 节流)', () => {
       code: 'DEVICE_OFFLINE',
     });
     await Promise.resolve();
-    // 全局重连钩子保留逐设备的 DEVICE_OFFLINE 负缓存
     invalidateScheduleIndexesAfterLinkRecovery();
     await expect(loadSessionScheduleIndexThrottled('dev-o', load, { now })).rejects.toMatchObject({
       code: 'DEVICE_OFFLINE',
     });
     expect(load).toHaveBeenCalledTimes(1);
-    // 别的设备 presence 恢复也不清
     invalidateOfflineScheduleIndexFailureFor('dev-other');
     await expect(loadSessionScheduleIndexThrottled('dev-o', load, { now })).rejects.toMatchObject({
       code: 'DEVICE_OFFLINE',
     });
     expect(load).toHaveBeenCalledTimes(1);
-    // 该设备 presence 恢复:立即失效、重拉
     invalidateOfflineScheduleIndexFailureFor('dev-o');
     await expect(loadSessionScheduleIndexThrottled('dev-o', load, { now })).resolves.toBeInstanceOf(Map);
     expect(load).toHaveBeenCalledTimes(2);
@@ -883,8 +866,6 @@ describe('loadSessionScheduleIndexThrottled (单飞 + TTL 节流)', () => {
   });
 
   it('末项竞态的 INVOKE_TIMEOUT 失败:熔断 open 时同样按未响应记负缓存,恢复即旁路', async () => {
-    // 末项竞态抛的是原始 INVOKE_TIMEOUT(非快速失败码);节流层补查 store
-    // (key 即 deviceId)才能让这类失败同样享受「恢复即旁路」。
     resetScheduleIndexThrottleForTesting();
     const load = vi.fn()
       .mockRejectedValueOnce(Object.assign(new Error('invoke timed out'), { code: 'INVOKE_TIMEOUT' }))
@@ -905,9 +886,6 @@ describe('loadSessionScheduleIndexThrottled (单飞 + TTL 节流)', () => {
   });
 
   it('DEVICE_UNRESPONSIVE 负缓存:熔断仍 open 时复用,恢复后立即旁路重拉(review P1)', async () => {
-    // 熔断关闭触发的 reseed/重载若在失败 TTL 内吃到同一个 rejected promise,
-    // 索引会被 catch 路径替换成空集,且无定时器在 TTL 过期后补拉——徽标要等
-    // 无关触发源才回来。恢复(设备移出 unresponsive 集合)必须使负缓存失效。
     resetScheduleIndexThrottleForTesting();
     const unresponsiveError = Object.assign(
       new Error('target device dev-1 is unresponsive (circuit open)'),
@@ -923,14 +901,11 @@ describe('loadSessionScheduleIndexThrottled (单飞 + TTL 节流)', () => {
         code: 'DEVICE_UNRESPONSIVE',
       });
       await Promise.resolve();
-      // Relay 恢复不代表目标设备响应恢复,仍复用熔断负缓存。
       invalidateScheduleIndexesAfterLinkRecovery();
-      // 熔断仍 open:失败 TTL 内复用负缓存,不压请求
       await expect(loadSessionScheduleIndexThrottled('dev-1', load, { now })).rejects.toMatchObject({
         code: 'DEVICE_UNRESPONSIVE',
       });
       expect(load).toHaveBeenCalledTimes(1);
-      // 设备恢复(探测成功关熔断):TTL 未过也立即旁路重拉
       unresponsiveDevicesStore.clearUnresponsive('dev-1');
       await expect(loadSessionScheduleIndexThrottled('dev-1', load, { now })).resolves.toBeInstanceOf(Map);
       expect(load).toHaveBeenCalledTimes(2);
@@ -956,19 +931,13 @@ describe('loadSessionScheduleIndexThrottled (单飞 + TTL 节流)', () => {
         listRuns,
       },
     } as unknown as Pick<MobileMakerTransport, 'schedule'>;
-    // 上抛而不是截断成功(review P1):部分索引若被当成功提交,会进入 30s 正
-    // 缓存,首页/详情页拿着不完整徽标还以为是新鲜数据;上抛让节流层走失败负
-    // 缓存,熔断恢复后重拉全量。
     await expect(loadSessionScheduleIndex(maker)).rejects.toMatchObject({
       code: 'DEVICE_UNRESPONSIVE',
     });
-    // 熔断快速失败会在每个 listRuns 上重复出现:第一个命中后立即止损
     expect(listRuns).toHaveBeenCalledTimes(1);
   });
 
   it('末项竞态:最后一个 listRuns 的超时恰好开熔断时同样上抛,不产出部分索引(review P1)', async () => {
-    // 该超时是凑满阈值的第 3 条:settle 开了熔断,但本次在途请求抛出的仍是
-    // 原始 INVOKE_TIMEOUT 而非快速失败码——必须查实时熔断状态兜住。
     let calls = 0;
     const maker = {
       schedule: {
@@ -1048,9 +1017,6 @@ it('detects latestFailedRun.scheduleStatus changes when updating session schedul
   expect(updated.get('task')?.latestFailedRun?.scheduleStatus).toBe('expired');
 });
 
-// Unit regression: loadSessionScheduleIndex previously called maker.schedule.list() without
-// summaryOnly and list-sidebar-index-runs without compact, pulling multi-KB prompts and thousands
-// of archived runs on every index refresh.
 it('requests summaryOnly schedules and compact sidebar index runs when building the schedule index', async () => {
   resetScheduleIndexThrottleForTesting();
   const invoke = vi.fn(async (_device: string, channel: string) => {
@@ -1067,13 +1033,6 @@ it('requests summaryOnly schedules and compact sidebar index runs when building 
   expect(lightInvoke).toHaveBeenCalledWith('dev-light', 'maker:schedule:list-sidebar-index-runs', [{ compact: true }]);
 });
 
-// 测试价值
-// - 生产入口与可观察结果：loadDeviceSessionScheduleIndex + noteScheduleEventInIndexCache + loadSessionScheduleIndexThrottled({ force: true })。
-//   事件合并窗口提升至 15s（合并短时间内连续调度推送为单次尾刷新），同时首次加载与显式 force 仍立即执行。
-// - Bug／规则依据：航班弱网实测事件频繁触发 1.5s 冷却外全量重拉；engineering-conventions.md §8 通知合并。
-// - 现有覆盖缺口：原测试仅用动态常量推进，未锁定 15s 合并窗口下 10s 内不重发以及 force 立即穿透的行为。
-// - 最小失败输入：首次加载后 15s 内连续触发 3 次调度事件；在 10s 时应保持 0 次额外请求，满 15s 后仅补发 1 次。
-// - tier：unit（vi.useFakeTimers，<10ms）。
 it('coalesces rapid event-invalidated schedule index refreshes over the 15s window while keeping force immediate', async () => {
   vi.useFakeTimers();
   try {
@@ -1084,10 +1043,8 @@ it('coalesces rapid event-invalidated schedule index refreshes over the 15s wind
       if (channel === 'maker:schedule:list-sidebar-index-runs') return { runs: [] };
       throw new Error(channel);
     });
-    // First refresh fires immediately.
     await loadDeviceSessionScheduleIndex('dev-burst', invoke as unknown as RemoteInvoke);
     expect(invoke).toHaveBeenCalledTimes(2);
-    // Rapid burst of 3 schedule events within the 15s coalesce window merges into one trailing refresh.
     noteScheduleEventInIndexCache('dev-burst', { invalidate: true, sessionId: 'task-1', scheduleListChanged: false });
     const p1 = loadDeviceSessionScheduleIndex('dev-burst', invoke as unknown as RemoteInvoke);
     await vi.advanceTimersByTimeAsync(5_000);
@@ -1096,13 +1053,11 @@ it('coalesces rapid event-invalidated schedule index refreshes over the 15s wind
     await vi.advanceTimersByTimeAsync(5_000);
     noteScheduleEventInIndexCache('dev-burst', { invalidate: true, sessionId: 'task-1', scheduleListChanged: false });
     const p3 = loadDeviceSessionScheduleIndex('dev-burst', invoke as unknown as RemoteInvoke);
-    // Still inside the 15s window at t = 10s: no redundant network fetch yet.
     expect(invoke).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_EVENT_COALESCE_MS - 10_000);
     await Promise.all([p1, p2, p3]);
     expect(invoke).toHaveBeenCalledTimes(4);
 
-    // Explicit force: true always bypasses the TTL immediately.
     const forcedLoad = vi.fn(async () => new Map<string, RemoteSessionScheduleInfo>());
     await loadSessionScheduleIndexThrottled('dev-burst', forcedLoad, { force: true });
     expect(forcedLoad).toHaveBeenCalledTimes(1);
@@ -1112,14 +1067,6 @@ it('coalesces rapid event-invalidated schedule index refreshes over the 15s wind
   }
 });
 
-// 测试价值
-// - 生产入口与可观察结果：invalidateScheduleIndexesAfterLinkRecovery + loadSessionScheduleIndexThrottled。
-//   真实首次重连立即失效旧成功缓存以对账；冷却窗（15s）内的连续抖动恢复不反复作废刚拉回的成功缓存；
-//   冷却窗过后再次真实重连照常失效；瞬态断线负缓存（NOT_CONNECTED / BACKPRESSURE）不受冷却限制始终立即清除。
-// - Bug／规则依据：弱网下反复 peer-recovery / transport-timeout 导致连续失效并重拉调度索引；remote-and-mobile-adaptation.md。
-// - 现有覆盖缺口：既有测试仅验证单次 recovery 失效，未覆盖 15s 内连续恢复抖动节流与冷却过期后再恢复。
-// - 最小失败输入：t=1000 首次恢复重拉成功后，t=5000 再次触发 recovery 不应重拉；t=16000（满 15s）触发 recovery 必须重拉。
-// - tier：unit（注入单调时钟 now，<5ms）。
 it('throttles repeated link-recovery invalidations within the cooldown while preserving real reconnects and transient-failure recovery', async () => {
   resetScheduleIndexThrottleForTesting();
   expect(SCHEDULE_INDEX_RECOVERY_COOLDOWN_MS).toBe(15_000);
@@ -1139,13 +1086,11 @@ it('throttles repeated link-recovery invalidations within the cooldown while pre
   await loadSessionScheduleIndexThrottled('dev-flap', load, { now });
   expect(load).toHaveBeenCalledTimes(1);
 
-  // First real reconnect invalidates immediately and reconciles missed runs.
   invalidateScheduleIndexesAfterLinkRecovery('dev-flap', now);
   const afterFirstRecovery = await loadSessionScheduleIndexThrottled('dev-flap', load, { now });
   expect(load).toHaveBeenCalledTimes(2);
   expect(afterFirstRecovery.get('s1')?.unreadRunIds).toEqual(['r1']);
 
-  // Consecutive recovery churn within SCHEDULE_INDEX_RECOVERY_COOLDOWN_MS keeps the fresh cache.
   clock += 4_000;
   invalidateScheduleIndexesAfterLinkRecovery('dev-flap', now);
   invalidateScheduleIndexesAfterLinkRecovery(undefined, now);
@@ -1153,14 +1098,12 @@ it('throttles repeated link-recovery invalidations within the cooldown while pre
   expect(duringChurn).toBe(afterFirstRecovery);
   expect(load).toHaveBeenCalledTimes(2);
 
-  // Once cooldown elapses, a subsequent real reconnect invalidates and refreshes cleanly.
   clock += SCHEDULE_INDEX_RECOVERY_COOLDOWN_MS - 4_000;
   invalidateScheduleIndexesAfterLinkRecovery('dev-flap', now);
   const afterCooldown = await loadSessionScheduleIndexThrottled('dev-flap', load, { now });
   expect(load).toHaveBeenCalledTimes(3);
   expect(afterCooldown.get('s1')?.unreadRunIds).toEqual(['r2']);
 
-  // Transient link-down negative caches always clear immediately even inside the recovery cooldown.
   const transientLoad = vi.fn()
     .mockRejectedValueOnce(Object.assign(new Error('offline'), { code: 'NOT_CONNECTED' }))
     .mockResolvedValueOnce(new Map<string, RemoteSessionScheduleInfo>());
@@ -1174,12 +1117,6 @@ it('throttles repeated link-recovery invalidations within the cooldown while pre
   expect(transientLoad).toHaveBeenCalledTimes(2);
 });
 
-// 测试价值
-// - 生产入口与可观察结果：loadSessionScheduleIndex 消费服务端 `{ compact: true }` 快照（无 workingDir/costAttribution/failureRecovered:false、空 inflightRunIds、保留 inflightPolicies 与未恢复诊断）。
-// - Bug／规则依据：compact 裁剪不能破坏移动端运行态、未读红点与失败横幅语义。
-// - 现有覆盖缺口：既有测试均传入未裁剪行或空行，未对 compact 线格式做端到端投影核对。
-// - 最小失败输入：含 running（借 inflightPolicies 恢复归属）、未读成功、未恢复失败（含 diagnosis/missingPlugin）与已恢复失败的 compact 快照。
-// - tier：unit（纯内存，<5ms）。
 it('preserves running, unread, and failure-notice semantics from compact sidebar index snapshots', async () => {
   const schedules = [{ id: 's1', name: 'PR Check', status: 'active', nextFireAt: 5_000 }];
   const compactSnapshot = {

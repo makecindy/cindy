@@ -1,5 +1,3 @@
-/** One HTTP attempt. Callers supply policy; queueing/retries live in scheduler.
- * Await disk writes to bound memory even for multi-gigabyte runtime archives. */
 import fs from 'node:fs';
 import path from 'node:path';
 import { DownloadError, type DownloadOptions, type DownloadRequest, type Logger } from './types';
@@ -21,23 +19,13 @@ export interface TransportContext {
   logger: Logger;
   signal?: AbortSignal;
   resumedFromBytes: number;
-  /**
-   * Set by the scheduler when a failed attempt keeps its written bytes for the next one.
-   * Enables low-speed reconnects; without it a slow transfer continues as before.
-   */
   reconnectKeepsBytes?: boolean;
-  /** Bytes this attempt wrote and left for the next attempt to resume (0 if discarded). */
   keptBytes?: number;
-  /** Low-speed reconnects already made for this download. */
   slowReconnects?: number;
 }
 
 const DEFAULT_LOW_SPEED_WINDOW_MS = 30_000;
 const DEFAULT_LOW_SPEED_BYTES_PER_SECOND = 4096;
-/**
- * A slow cut only probes for a better route. If three fresh connections are just as slow the
- * link itself is slow: keep the trickle going instead of re-hashing the prefix every 30s.
- */
 export const MAX_SLOW_RECONNECTS = 3;
 export interface TransportResult {
   size: number;
@@ -64,7 +52,6 @@ export function assertDownloadUrl(url: string, opts: DownloadOptions): void {
 let defaultRequest: DownloadRequest | undefined;
 export function configureDefaultDownloadRequest(request: DownloadRequest): void { defaultRequest = request; }
 
-/** Resume validators come from the server; cap them before persisting or echoing back. */
 function boundedHeader(response: Response, name: string, max: number): string | null {
   const value = response.headers.get(name);
   return value !== null && value.length <= max ? value : null;
@@ -97,7 +84,6 @@ export async function executeOnce(ctx: TransportContext): Promise<TransportResul
   };
   const publish = async () => {
     if (opts.existingTarget === 'error') {
-      // Atomic no-clobber publication, even if another process created the target meanwhile.
       await fs.promises.link(partPath(opts.targetPath), opts.targetPath);
       deletePart(opts.targetPath);
     } else {
@@ -116,10 +102,7 @@ export async function executeOnce(ctx: TransportContext): Promise<TransportResul
       return await operation;
     } catch (error) {
       checkAbort();
-      // An injected request may refuse a hop deliberately (e.g. the owner was revoked
-      // after DNS resolution); keep that decision instead of retrying it as NETWORK.
       if (error instanceof DownloadError) throw error;
-      // Native errors may contain signed URLs. Never expose those to callers/logs.
       throw new DownloadError('NETWORK', 'Download network request failed');
     }
   };
@@ -136,12 +119,9 @@ export async function executeOnce(ctx: TransportContext): Promise<TransportResul
         ? null
         : decideResumeOffset(opts.targetPath, opts.url, opts.expectedSize, opts.sha256);
     if (offset !== null && opts.expectedSize !== undefined && offset === opts.expectedSize) {
-      // A pause or quit can land between the last byte and publication. Verify the complete
-      // part locally instead of downloading a multi-gigabyte file again.
       try {
         opts.onVerifying?.();
       } catch {
-        /* observer only */
       }
       const local = await computeHash(partPath(opts.targetPath), controller.signal);
       checkAbort();
@@ -215,11 +195,9 @@ export async function executeOnce(ctx: TransportContext): Promise<TransportResul
       }
       throw new DownloadError('HTTP_4XX', `HTTP ${response.status}`, undefined, response.status);
     }
-    // Reconnecting only helps when the next attempt can continue from the written bytes.
     serverResumes =
       response.status === 206 || /\bbytes\b/i.test(response.headers.get('accept-ranges') ?? '');
     if (offset !== null && response.status === 200) {
-      // Server ignored Range (or If-Range changed): use this full response fresh.
       serverResumes = false;
       offset = null;
       loaded = 0;
@@ -319,13 +297,9 @@ export async function executeOnce(ctx: TransportContext): Promise<TransportResul
             updatedAt: new Date().toISOString(),
           });
         } catch {
-          /* A failed checkpoint only disables resume, not the active transfer. */
         }
         lastMetaWriteAt = Date.now();
       }
-      // A trickle keeps resetting the idle deadline and can look frozen for many minutes.
-      // Reconnect only after the bytes are on disk, so the next attempt resumes from here.
-      // Never on the final bytes: an offset equal to the size cannot be resumed and restarts.
       const windowElapsedMs = Date.now() - speedWindowStartedAt;
       if (
         reconnectWhenSlow &&
@@ -343,13 +317,10 @@ export async function executeOnce(ctx: TransportContext): Promise<TransportResul
     clearTimeout(timer);
     if (loaded !== (opts.expectedSize ?? total ?? loaded))
       throw new DownloadError('SIZE', 'Download size mismatch');
-    // Report the final bytes before verifying, so observers never see "downloading" again
-    // after "verifying".
     tracker.flush();
     try {
       opts.onVerifying?.();
     } catch {
-      /* observer only */
     }
     const sha256 = await hasher.digest();
     if (sha256 !== opts.sha256) throw new DownloadError('CHECKSUM', 'Download SHA-256 mismatch');
@@ -368,7 +339,6 @@ export async function executeOnce(ctx: TransportContext): Promise<TransportResul
         : new DownloadError(
             (error as NodeJS.ErrnoException).code === 'EEXIST' ? 'EXISTS' : 'DISK',
             'Download file operation failed',
-            // Keeps the errno (e.g. ENOSPC) for callers; file-system errors carry local paths only.
             error as Error,
           );
     if (['SIZE', 'CHECKSUM', 'URL_POLICY'].includes(failure.code)) discard = true;
@@ -395,7 +365,6 @@ export async function executeOnce(ctx: TransportContext): Promise<TransportResul
           });
           if (serverResumes) ctx.keptBytes = loaded - meta.downloadedBytes;
         } catch {
-          /* A failed checkpoint only disables resume. */
         }
       }
     }

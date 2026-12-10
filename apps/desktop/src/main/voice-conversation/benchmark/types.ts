@@ -75,9 +75,7 @@ export type VoiceConductorStyleSummary = {
   spokenTurns: number;
   medianChars: number;
   maxChars: number;
-  /** Non-grading observability: spoken turns leaking internal IDs (sess-*, voice-task:*, qm-*). */
   idLeakTurns: number;
-  /** Non-grading observability: spoken turns leaking local filesystem paths (/Users/..., C:\...). */
   pathLeakTurns: number;
 };
 
@@ -85,15 +83,12 @@ export type VoiceConductorTurnResult = {
   id: string;
   title: string;
   category: VoiceConductorTurnCategory;
-  /** True when this scenario belongs to the held-out generalization split. */
   heldOut?: boolean;
   prompt: string;
   skipped?: boolean;
   skipReason?: string;
-  /** Present when the turn failed due to transport/harness infrastructure rather than model behavior. */
   infraFailure?: string;
   durationMs: number;
-  /** Time from turn trigger to first spoken audio/transcript chunk (TTFB). */
   firstAudioMs?: number;
   responseCount: number;
   toolCalls: VoiceConductorToolTrace[];
@@ -187,20 +182,15 @@ export type VoiceConductorModelReport = {
   connectError?: string;
   totalDurationMs: number;
   passed: number;
-  /** All non-skipped non-passing turns (includes `infraFailures` so CLI exits non-zero on outages). */
   failed: number;
   skipped: number;
-  /** Non-skipped turns excluded from model grading due to transport/harness infra failure. */
   infraFailures: number;
-  /** Non-skipped turns graded against model behavior (`total - skipped - infraFailures`). */
   gradedRunnable: number;
-  /** 95% Wilson score confidence interval `[lowPct, highPct]` for `passed / gradedRunnable`. */
   wilson95Pct: [number, number];
   heldOutPassed?: number;
   heldOutRunnable?: number;
   heldOutPassRatePct?: number | null;
   heldOutWilson95Pct?: [number, number];
-  /** Non-grading reply style observability (brevity, ID/path leak counts). */
   styleSummary: VoiceConductorStyleSummary;
   total: number;
   avgTurnMs: number;
@@ -279,9 +269,7 @@ export type VoiceConductorFixtureState = {
     position?: number;
     ok: boolean;
   }>;
-  /** Optional one-shot failure reason injected on the next `handoff_task` call. */
   nextHandoffFailureReason?: string | null;
-  /** Optional one-shot stop status injected on the next `stop_chat` call. */
   nextStopStatus?: 'stopped' | 'waiting_for_safe_point' | 'unconfirmed' | null;
 };
 
@@ -313,10 +301,8 @@ export type VoiceConductorScenario = {
   id: string;
   title: string;
   category: VoiceConductorTurnCategory;
-  /** Held-out generalization scenario evaluated separately alongside total pass rate. */
   heldOut?: boolean;
   prompt: string;
-  /** When set, scenario only runs on protocols supporting the full 6-tool tier. */
   requiresFullTools?: boolean;
   setup?(ctx: VoiceConductorScenarioContext): void;
   trigger(ctx: VoiceConductorScenarioContext): void;
@@ -325,7 +311,6 @@ export type VoiceConductorScenario = {
 
 export type VoiceConductorModelTarget = {
   modelId: string;
-  /** Optional display label (e.g. `gemini-4-live (LOW)`) when sweeping thinking levels. */
   label?: string;
   voice?: string;
   protocol?: VoiceConductorBenchmarkProtocol;
@@ -336,11 +321,8 @@ export type VoiceConductorModelTarget = {
 };
 
 export type VoiceConductorAudioVadOptions = {
-  /** Mid-sentence / end-of-turn silence durations (ms) to test against server VAD. */
   pauseCasesMs?: readonly number[];
-  /** Optional 16 kHz mono PCM16 speech burst buffer (e.g. decoded from a local WAV/PCM file). */
   speechBurstPcm16?: Buffer;
-  /** When true (offline loopback), stream frames without real-time 20ms sleeps. */
   fastForward?: boolean;
 };
 
@@ -350,14 +332,10 @@ export type VoiceConductorBenchmarkOptions = {
   mode?: 'offline' | 'live' | 'cdp';
   targetKind?: VoiceConductorBenchmarkTargetKind;
   scenarioIds?: readonly string[];
-  /** Select all scenarios (default), core S1-S12 only, or held-out H1-H5 only. */
   split?: VoiceConductorBenchmarkSplit;
   scenarios?: readonly VoiceConductorScenario[];
-  /** Number of consecutive runs per model (1..10) to measure stability & P50/P95. */
   runs?: number;
-  /** When true, run S0 protocol capability probe before scenarios. */
   probeProtocol?: boolean;
-  /** When set, run audio-input VAD pause resilience benchmark against the target. */
   audioVad?: boolean | VoiceConductorAudioVadOptions;
   turnTimeoutMs?: number;
   settleQuietMs?: number;

@@ -155,7 +155,6 @@ export default function VoiceSettingsScreen() {
   const epochRef = useRef(0);
   const savingRef = useRef(false);
 
-  // Hydrate shared local voice capabilities (speaker filter + dictionary cache count).
   useEffect(() => {
     void hydrateMobileSpeakerFilter();
     let cancelled = false;
@@ -194,7 +193,6 @@ export default function VoiceSettingsScreen() {
     [allDictionaryHostIds, dictionaryRevision],
   );
 
-  // Resolve target desktop host: explicit param → existing selection → first online → first known.
   const activeDevice = useMemo(() => {
     if (selectedDeviceId) {
       const matched = desktopDevices.find((d) => d.deviceId === selectedDeviceId);

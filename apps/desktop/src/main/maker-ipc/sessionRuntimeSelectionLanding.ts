@@ -1,16 +1,3 @@
-/**
- * What a model change reads and runs around the send-time landing, moved verbatim out of register.ts so
- * the Node Host runs the same steps: the same-engine pick an intent lands as (selectSameAgentModel of
- * the agent switch deps), whether an automatic selection may apply (canApplyAutomaticRuntimeSelection),
- * a task's runtime profiles (readSessionRuntimeProfiles) and the recovery of a renamed model before a
- * send (recoverRenamedSessionModelOnSend). register.ts calls each factory where it defined the piece and
- * binds the ports.
- *
- * - applySessionRuntimeSelection stays late-bound: register.ts assigns it after the agent switch deps,
- *   so its port is a function register.ts reads at call time.
- * - handleSetModel and readSessionRuntimeProfiles come in by value: register.ts defined both before it
- *   assigned recoverRenamedSessionModelOnSend.
- */
 import type { Maker } from '@cindy/maker-core';
 import { eq } from 'drizzle-orm';
 import { dbToMakerAgentKind, isPluginEngineKind } from '../../shared/agentKindConversion.js';
@@ -36,9 +23,7 @@ import { pendingHarnessRuntimeMutation } from './sessionRuntimeHarnessSelection.
 import { projectAcpRuntimeProfiles } from './localSessionRuntimeReader.js';
 import type { ApplySessionRuntimeSelection, createHandleSetModel } from './sessionRuntimeSelectionApply.js';
 
-/** register.ts's selectSameAgentModel of the agent switch deps. */
 export function createSelectSameAgentModel(ports: {
-  /** Read at call time: register.ts assigns it after the agent switch deps. */
   applySessionRuntimeSelection: ApplySessionRuntimeSelection;
 }): NonNullable<MakerSessionAgentSwitchHandlerDeps['selectSameAgentModel']> {
   const { applySessionRuntimeSelection } = ports;
@@ -47,8 +32,6 @@ export function createSelectSameAgentModel(ports: {
       effort: (intent.effort ?? null) as SessionRuntimeProfile['effort'],
       fastMode: intent.fastMode ?? false,
       ...(intent.thinking !== undefined ? { thinking: intent.thinking } : {}),
-      // 只有 Agent 在另一台电脑运行的任务会在意图里带确认过的目标窗口。
-      // Preserve the exact window acknowledged by the picker until send.
       ...(intent.confirmedContextWindow ? { confirmedContextWindow: intent.confirmedContextWindow } : {}),
     }, { source: 'user', sessionLockHeld: true, applyingUserSelectionOnSend: applyNow,
       ...(applyNow ? {} : { useStoredRoute: true }),
@@ -71,7 +54,6 @@ export function createSelectSameAgentModel(ports: {
   };
 }
 
-/** register.ts's canApplyAutomaticRuntimeSelection. */
 export function createCanApplyAutomaticRuntimeSelection(ports: {
   agentSwitchPending: PendingAgentSwitchRegistry;
 }): (sessionId: string, expectedGeneration?: number) => boolean {
@@ -82,7 +64,6 @@ export function createCanApplyAutomaticRuntimeSelection(ports: {
   return canApplyAutomaticRuntimeSelection;
 }
 
-/** register.ts's readSessionRuntimeProfiles. */
 export function createReadSessionRuntimeProfiles(ports: {
   maker: Pick<Maker, 'getSessionMeta' | 'getSession'>;
   agentSwitchPending: PendingAgentSwitchRegistry;
@@ -91,7 +72,6 @@ export function createReadSessionRuntimeProfiles(ports: {
   const { maker, agentSwitchPending, log } = ports;
   const readSessionRuntimeProfiles = async (sessionId: string) => {
     const meta = await maker.getSessionMeta(sessionId);
-    // Plugin-engine tasks have no catalog runtime profile; their model lives on the task row.
     if (!meta || !hasBuiltinAgentKind(meta)) return null;
     let baseline: SessionRuntimeProfile = {
       agentDeviceId: null,
@@ -162,7 +142,6 @@ export async function readAcpSessionRuntimeProfiles(sessionId: string, getLive: 
   return { ...projectAcpRuntimeProfiles({ ...row, model: row.model }, getLive(sessionId)), control, pendingMutation: control.pending };
 }
 
-/** register.ts's recoverRenamedSessionModelOnSend. */
 export function createRecoverRenamedSessionModelOnSend(ports: {
   agentSwitchPending: PendingAgentSwitchRegistry;
   getDesktopProviderService: () => Pick<ReturnType<typeof import('../maker-host/createDesktopProviderService.js').getDesktopProviderService>, 'listProviders'>;

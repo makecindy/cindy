@@ -1,18 +1,3 @@
-/*
- * 测试价值
- * - 生产入口与可观察结果：真实 createHostPluginRuntime + 生产 GhostManager 安装的合成 OAuth 插件，经生产
- *   ghosts IPC 绑定与回环 HTTP 调用 ghosts:setup-status；观察返回值、profile 逐文件（集合、字节、mtime）
- *   与凭据库。
- * - Bug／规则依据：4B-5 收敛复验 P1-1／P1-2（batch4b5/cross-check-fix/review.md）。复用账号的来源声明
- *   tokenBroker 时，资格判定走 identity.brokerAuthorized：Host 缓存答不上时经 manager.list() 重建缺失的
- *   plugin-instances.v2.json、把损坏文件改名 .corrupt-<UUID>；无论缓存是否命中，市场账本的读取都会把
- *   只剩的 .bak 改回主账本、重放 pending journal 写出三份账本并删除 journal。插件基座红线：资格结论与
- *   改前一致，已装、已批准、已启用的插件照旧可用。
- * - 现有覆盖缺口：ghost-mirrors-readonly.test.mjs 的复用来源不声明 tokenBroker，走不到资格判定。
- * - 最小失败输入：hold 中，由另一个 manager（桌面写入方）装入的 broker 来源被目标复用，调一次
- *   setup-status；分别令登记表缺失／损坏（Host 缓存未命中），或账本只剩 .bak／留有有效 pending（缓存命中）。
- * - tier：进程内联调（真实 Host 插件装配 + 临时 profile；无 Electron 窗口、无 Chromium、无网络）。
- */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -56,7 +41,6 @@ function log() {
   return { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return this; } };
 }
 
-/** Every entry under root: kind, bytes and mtime. */
 async function stamps(root) {
   const out = [];
   const walk = async (dir, prefix) => {
@@ -89,11 +73,6 @@ async function archive(root, id, decl) {
   return file;
 }
 
-/**
- * A Host runtime that started with only the target installed; a second manager on the same
- * profile (the desktop) then installs the broker source as an organization Forge self-test, so
- * the Host's registry cache cannot answer for it.
- */
 async function fixture(t) {
   const cleanup = lifoCleanup(t);
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-ghost-broker-readonly-')));
@@ -172,7 +151,6 @@ async function fixture(t) {
   };
 }
 
-/** One held setup-status: the answer, and nothing under the profile or in the vault changed. */
 async function heldRead(f, label) {
   const files = await stamps(f.profile);
   const vault = JSON.stringify([...f.secrets]);
@@ -191,7 +169,6 @@ const ledger = (installations = {}, extra = {}) =>
 for (const [state, contents] of [['missing', null], ['corrupt', '{ not json']]) {
   test(`held setup-status: a broker source the Host cache misses, registry ${state}`, { timeout: 60_000 }, async t => {
     const f = await fixture(t);
-    // No unheld read first: it would list through the repairing path and fill the Host cache.
     f.hold();
     if (contents === null) await fs.rm(f.registryFile, { force: true });
     else await fs.writeFile(f.registryFile, contents);
@@ -199,7 +176,6 @@ for (const [state, contents] of [['missing', null], ['corrupt', '{ not json']]) 
     const response = await heldRead(f, `registry ${state}`);
     assert.equal(response.status, 200);
     assert.equal(response.body.ok, true);
-    // The same conclusion as the repairing path after its rebuild (the ledger cases check it unheld).
     assert.deepEqual(response, READY, `registry ${state}: the eligible broker source still counts`);
   });
 }
@@ -207,7 +183,6 @@ for (const [state, contents] of [['missing', null], ['corrupt', '{ not json']]) 
 test('held setup-status: a cached broker source with only the ledger backup left', { timeout: 60_000 }, async t => {
   const f = await fixture(t);
   assert.deepEqual(await f.setupStatus(), READY, 'normal profile');
-  // The Host now knows the source (one repairing read while not held).
   await f.manager.list();
   assert.ok(f.manager.findInstalledInstance(f.sourceKey), 'fixture: the Host cache answers for the source');
   await fs.mkdir(f.ledgerDir, { recursive: true });
@@ -229,9 +204,6 @@ test('held setup-status: a cached broker source with a pending ledger journal', 
   f.hold();
   assert.deepEqual(await heldRead(f, 'pending journal'), READY);
 
-  // A journal that cannot be read is no market evidence. An explicit Forge self-test does not
-  // depend on the ledger (ghostFirstPartyFacts.ts), so the repairing read concludes the same; the
-  // point here is that nothing is replayed, renamed or removed.
   await fs.writeFile(path.join(f.ledgerDir, 'ledger.v1.pending.json'), '{ not json');
   assert.deepEqual(await heldRead(f, 'pending journal unreadable'), READY);
 });
@@ -263,11 +235,6 @@ test('read-only broker view answers as the repairing view on a healthy profile, 
   assert.deepEqual(await heldRead(f, 'source disabled'), disabled, 'held: the same answer as unheld');
 });
 
-/*
- * The scope that runs the registry readers over the roster's projection. A manager whose registry
- * cache is cold reconciles (writes) the registry on its first registry read; inside readFacts the
- * same readers answer from the projection and write nothing.
- */
 test('the read-only roster scope answers registry readers without reconciling the registry', { timeout: 60_000 }, async t => {
   const f = await fixture(t);
   await fs.rm(f.registryFile, { force: true });
@@ -282,7 +249,6 @@ test('the read-only roster scope answers registry readers without reconciling th
   const scoped = roster.readFacts(() => facts(cold));
   assert.deepEqual(await stamps(f.profile), before, 'inside the scope nothing is written');
   assert.equal(scoped[1], ORG, 'the projection carries the source namespace');
-  // Control: the same readers outside the scope reconcile the registry, and agree with the scope.
   assert.deepEqual(facts(cold), scoped);
   await fs.access(f.registryFile);
 });

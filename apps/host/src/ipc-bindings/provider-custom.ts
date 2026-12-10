@@ -1,26 +1,3 @@
-/**
- * Host IPC bindings for the `provider-custom` registry family:
- * - `maker:provider:custom:create`
- * - `maker:provider:custom:delete`
- * - `maker:provider:custom:disconnect`
- * - `maker:provider:custom:update`
- *
- * Input is parsed the way the desktop handlers parse it (providerHandlers.ts) and the
- * transactions are the shared mutation core, wired to the Host in agent/provider-admin.ts.
- *
- * Each call captures its admission at entry: the ingress owner, the owner's database and the
- * profile hold generation. The admission is checked at entry, again in the same synchronous step
- * as every write (persisting and rolling back alike), so a hold, a whole hold cycle or an account
- * switch (A→B→A included) that lands while the call waits stops the next write. A late write can
- * only reach the provider config and database the call captured. Errors keep their code and lose
- * their message, so no key, header or connection detail leaves in an error body.
- *
- * A hold that stops a call after it wrote is answered as PRECONDITION_FAILED
- * `credentials-not-written` (agent/provider-admin.ts); nothing of the call is written later.
- * Whenever the profile becomes writable again (the desktop released it, or the owner runtime
- * started unheld) a bounded sweep clears credentials left without a connection.
- */
-
 import { runtimeCustomProviderId, storedCustomProviderId, type CustomProviderConfig } from '@cindy/model-providers';
 
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
@@ -47,9 +24,7 @@ import type { HostIpcBinding, HostIpcHandlerContext } from './index.js';
 export interface ProviderCustomDeps {
   providerCustom: Omit<HostProviderAdminDeps, 'enqueueDisableWrite'
     | 'withAvailabilityPolicyMutation' | 'broadcastProviderChanged' | 'broadcastReferenceModelPricingChanged'> & {
-    /** The current owner's provider config; null until the owner runtime is ready. */
     getConfig(): ProviderWriteAdmission['config'] | null;
-    /** Subscribes to the profile becoming writable (released by the desktop, or the owner runtime started). */
     onProfileWritable?(listener: () => Promise<void> | void): void;
   };
   withAvailabilityPolicyMutation: HostProviderAdminDeps['withAvailabilityPolicyMutation'];
@@ -61,12 +36,10 @@ export interface ProviderCustomDeps {
   profileHoldGeneration(): number;
 }
 
-/** Queues shared with the model settings family. */
 export interface ProviderSettingsQueues {
   enqueueDisableWrite<T>(run: () => T | Promise<T>): Promise<T>;
 }
 
-/** The settings queues; the disable queue is the model settings family's write queue. */
 export function createProviderSettingsQueues(): ProviderSettingsQueues {
   let tail: Promise<unknown> = Promise.resolve();
   return {
@@ -92,7 +65,6 @@ export function providerCustomIpcBindings(
     broadcastProviderChanged: () => deps.broadcastProviderChanged(),
     broadcastReferenceModelPricingChanged: () => deps.broadcastReferenceModelPricingChanged(),
   });
-  /** Refusals raised by an admission check; they keep their message (a hold reason, never user data). */
   const admissionRefusals = new WeakSet<object>();
 
   const admissionFor = (owner: HostIpcOwnerStamp): ProviderWriteAdmission => {
@@ -120,7 +92,6 @@ export function providerCustomIpcBindings(
     };
   };
 
-  // Bindings built for other families may omit this family's runtime; it is read lazily elsewhere.
   providerCustom?.onProfileWritable?.(() => {
     let admission: ProviderWriteAdmission;
     try {
@@ -130,11 +101,6 @@ export function providerCustomIpcBindings(
     return admin.sweep(admission);
   });
 
-  /**
-   * Connections the Host does not change yet (see agent/provider-admin.ts). They answer
-   * UNSUPPORTED_CAPABILITY, as these channels did in client mode before the Host served them:
-   * a desktop connected to a Host has no local path for them.
-   */
   const assertServedOnHost = (providerId: string, native?: string) => {
     if (isManagedSidecarProviderId(providerId) || native === 'claude' || native === 'xai'
       || subscriptionAccountKind(providerId) !== null) {
@@ -162,7 +128,6 @@ export function providerCustomIpcBindings(
       return await admin.run(admission, work);
     } catch (error) {
       if (error && typeof error === 'object' && admissionRefusals.has(error)) throw error;
-      // A call a hold stopped after it wrote: the window says the connection may lack its key.
       if (isProviderCredentialsNotWritten(error)) {
         throw createIpcError('PRECONDITION_FAILED', PROVIDER_CREDENTIALS_NOT_WRITTEN);
       }

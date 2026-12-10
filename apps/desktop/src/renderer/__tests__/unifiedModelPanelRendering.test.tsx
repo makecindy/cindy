@@ -1,22 +1,9 @@
 // @vitest-environment jsdom
 
-/**
- * 统一模型选择器面板(M3 / M4)的**接线锁**:纯逻辑层算出来的东西必须真的到达像素,
- * 且写操作真的落到 M2 的两个 store。
- *
- * 覆盖:
- *   1. 跨引擎联合列表按分组陈列,行 = (来源, 模型);
- *   2. 行右侧常驻三元组(引擎 + 推理强度)——不是只有出错时才显示;
- *   3. 点自定义 / 右键弹出配置浮层,浮层里的引擎胶囊只列候选引擎;
- *   4. 点引擎胶囊 → 写 modelEnginePrefs override,行三元组当场跟着变;
- *   5. 点 ☆ → 写 modelFavorites 配置副本,收藏区置顶出现;
- *   6. 点行 → 按该行生效配置回调 (provider, model, effort);
- *   7. recordRecentUsage 开启时选择成功才写 recentModels(「最近」区当场出现)。
- */
-
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import type { FastMode } from '@cindy/maker-shared';
 import type { Effort } from '@/lib/userPreferences.types';
 import { MemoryRouter } from 'react-router-dom';
@@ -33,10 +20,10 @@ import { refreshModelGroups } from '@/features/model-groups/modelGroupsClient';
 import { BuddyModelPanel } from '@/components/settings/BuddyModelPanel';
 import { BotModelChainEditor } from '@/features/bots/BotModelChainEditor';
 import type { BotModelRoute } from '../../shared/botModelChain';
+import { modelCatalogKey } from '../../shared/controlledModelCatalog';
 import { MODEL_GROUPS_DEFAULTS } from '../../shared/modelGroups';
 import type { PluginEngineEffort } from '../../shared/pluginEngines';
 
-/** 统一面板发起的深度写入带上「面板已串行」标记(见 ModelSelector 的 onEffortChangeLive)。 */
 const FROM_PANEL = { serializedByPanel: true };
 
 vi.mock('react-i18next', async (importOriginal) => ({
@@ -107,7 +94,6 @@ vi.mock('@/hooks/useAvailableAgents', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/hooks/useAvailableAgents')>()),
   useModelPickerAgents: () => ['claude-code', 'codex'],
 }));
-// Quick-config footer reads the shared device directory for the remote computer's online state.
 const linkedDevices = vi.hoisted(() => ({ list: null as null | Array<{ deviceId: string; name: string; online: boolean }> }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/features/device-link/useDeviceLinkDeviceList')>()),
@@ -149,8 +135,6 @@ const providersRef = vi.hoisted(() => ({
       },
     },
     {
-      // 合并行夹具:同一逻辑模型在 codex 上是 root 条目、在 cc 上是 `chatgpt/` bridge 壳,
-      // 两条 wire id 不同 —— 合并成一行后,行身份是归一化 id `gpt-5.6`。
       id: 'openai',
       name: 'OpenAI',
       source: 'builtin',
@@ -217,8 +201,6 @@ const providersRef = vi.hoisted(() => ({
             contextWindow: 272000,
             efforts: ['low', 'high'],
             defaultEffort: 'high',
-            // 只有这一条 (来源, 模型, 引擎) 具备 Fast —— 让「Fast 是按条目判定、不是按
-            // 模型名」这件事在夹具里就成立(cc 那条同 id 的条目没有,行三元组也不该显示)。
             supportsFastMode: true,
           },
         ],
@@ -247,7 +229,6 @@ vi.mock('@/hooks/useDeviceProviders', () => ({
     unsupported: false,
   }),
 }));
-// Every model is shown unless a case names it here (the picker-visibility switch turned off).
 const hiddenModelIds = vi.hoisted(() => new Set<string>());
 vi.mock('@/state/modelVisibilityPrefs', () => ({
   isModelEnabled: (_agent: string, _providerId: string, model: { id: string }) => !hiddenModelIds.has(model.id),
@@ -256,7 +237,6 @@ vi.mock('@/state/modelVisibilityPrefs', () => ({
 vi.mock('@/state/deviceLinkModelMirror', () => ({
   useDeviceLinkModelMirrorVersion: () => 0,
 }));
-// Remote directories read account usage from device mirrors; this suite has no device link.
 vi.mock('@/hooks/useRemoteDeviceUsage', () => ({
   useRemoteCodexAccountUsage: () => null,
   useRemoteXaiSubscriptionUsage: () => null,
@@ -292,10 +272,6 @@ import { sshModel, sshNativeCodexProvider } from '@/features/cc-agent/__tests__/
 
 const onProviderChange = vi.fn();
 
-// #13463, unit: mounted partner settings and form picker must show a saved
-// source's disconnection even while the source still lists the saved model.
-// #13548 adds implicit routing for drafts. A matching group must not relabel
-// the same fixed partner settings as managed by that group.
 it('shows a disconnected saved buddy model until the owner restores the default', async () => {
   const originalProviders = providersRef.providers;
   const source = originalProviders[0] as ProviderView;
@@ -363,8 +339,6 @@ it('shows a disconnected saved buddy model until the owner restores the default'
   }
 });
 
-// Regression: plugin selection promises a request-local draft. The real dialog,
-// ModelSelector and row actions must never write engine/favorite defaults (unit).
 it('keeps plugin engine and favorite edits local after cancelling the real dialog', async () => {
   const uid = addModelFavorite({ providerId: 'xd', modelId: 'gpt-5.5', agent: 'codex', effort: 'high' });
   const baseline = listModelFavorites().map((item) => ({ ...item }));
@@ -379,7 +353,6 @@ it('keeps plugin engine and favorite edits local after cancelling the real dialo
   await waitFor(() => expect(favoriteRow.querySelector('[data-unified-triple]')?.getAttribute('title')).toContain('Claude'));
   expect(listModelFavorites()).toEqual(baseline);
 
-  // Work on the ordinary model row as well, including its engine override.
   const modelRow = document.querySelector('[data-unified-anchor="model::xd::gpt-5.5"]') as HTMLElement;
   const flyout = await openFlyoutForRow(modelRow);
   await act(async () => fireEvent.click(flyout.querySelector('[data-engine-capsule="cc"]') as HTMLElement));
@@ -393,9 +366,6 @@ it('keeps plugin engine and favorite edits local after cancelling the real dialo
   expect(listModelFavorites()).toEqual(baseline);
 });
 
-// Bug: browsing a share used the persistent remote-model memory. One request must isolate
-// identical model IDs by source and discard edits on unmount. Existing cancel case covers only
-// local engine/favorite edits. Minimal input: two sources, same tuple, different effort. Tier: unit.
 it('isolates request model tuning by location and discards it when the picker closes', () => {
   const request = renderHook(() => useTransientModelPickerPreferences());
   act(() => {
@@ -426,7 +396,6 @@ function renderPanel(
       ...props,
     }),
   );
-  // 2026-12-02：选择器打开默认定位到当前选中项所在栏；未传 keepInitialRail 且非远端任务时，既有跨供应商用例先切到「全部」。
   if (!options?.keepInitialRail && !props.remoteAgent?.selectedDeviceId) {
     const allTab = result.container.querySelector<HTMLElement>('[data-rail-item="all"]');
     if (allTab && allTab.getAttribute('aria-pressed') !== 'true') fireEvent.click(allTab);
@@ -434,8 +403,6 @@ function renderPanel(
   return result;
 }
 
-// #12816, unit: an empty snapshot followed by 80 models in the same opening
-// must leave a frame for the search box before mounting the incoming rows.
 it('defers a large catalog arriving before the open picker has painted', async () => {
   const provider = providersRef.providers[0] as ProviderView;
   const model = provider.models['claude-code']![0]!;
@@ -455,7 +422,6 @@ it('defers a large catalog arriving before the open picker has painted', async (
   await waitFor(() => expect(rowFor('Late 79')).toBeTruthy());
 });
 
-// 浮层里也会出现同一个模型名,故只在列表内定位行。
 function rowFor(name: string): HTMLElement {
   const list = screen.getByRole('listbox');
   return within(list).getByText(name).closest('[data-unified-anchor]') as HTMLElement;
@@ -468,18 +434,15 @@ async function openRowFlyout(name: string): Promise<HTMLElement> {
   return screen.findByTestId('unified-model-config-flyout');
 }
 
-// 速度档 = 配置浮层 / 行尾小浮层里「推理强度」下面的分段单选:标准 / 快速(/ 超快),固定这个顺序。
 const SPEED_INDEX = { standard: 0, fast: 1, ultrafast: 2 } as const;
 function speedRadio(scope: ParentNode, mode: keyof typeof SPEED_INDEX): HTMLElement | null {
   const radios = scope.querySelectorAll('[data-effort-quick-menu] [role="radiogroup"] [role="radio"]');
   return (radios[SPEED_INDEX[mode]] as HTMLElement | undefined) ?? null;
 }
 const fastChecked = (scope: ParentNode): boolean => speedRadio(scope, 'fast')?.getAttribute('aria-checked') === 'true';
-/** 在 标准 / 快速 之间切一下(等价于原来的 Fast 开关)。 */
 const toggleFast = (scope: ParentNode): boolean =>
   fireEvent.click(speedRadio(scope, fastChecked(scope) ? 'standard' : 'fast')!);
 
-/** 点一行行尾的强度标,返回就地弹出的「拉杆 + 速度档」小浮层。 */
 async function openRowQuickMenu(row: HTMLElement): Promise<HTMLElement> {
   await act(async () => {
     fireEvent.click(row.querySelector('[data-row-quick-config]') as HTMLElement);
@@ -514,9 +477,6 @@ beforeEach(() => {
   resetPickerView();
 });
 
-// #10434, unit: the real unified picker previously dropped thinkingToggle and
-// had no live callback. Catalog-only tests missed this user-visible dead end.
-// Minimal input: one official Pi MiMo row, empty efforts, current thinking=true.
 describe('MiMo thinking switch in the actual unified picker', () => {
   const oldProviders = providersRef.providers;
   beforeEach(() => {
@@ -579,9 +539,6 @@ describe('MiMo thinking switch in the actual unified picker', () => {
     expect(onProviderChange).not.toHaveBeenCalled();
   });
 
-  // PR #10445 review: existing switch tests did not exercise reset. Unit tier;
-  // minimal input is a live Pi MiMo row with thinking=false. Observe the real
-  // picker state and saved preference across rejected, failed and successful writes.
   it.each(['draft', 'session'] as const)('restores live thinking only after an accepted %s write', async kind => {
     let remembered: boolean | undefined = false;
     const clearThinking = vi.fn(() => { remembered = undefined; });
@@ -618,8 +575,6 @@ describe('MiMo thinking switch in the actual unified picker', () => {
       expect(clearThinking).not.toHaveBeenCalled();
       expect(clearFast).not.toHaveBeenCalled();
     }
-    // A later default-config write fails after thinking was restored: roll the
-    // switch back and keep its saved override, rather than leaving half a reset.
     (kind === 'draft' ? configure : resetFast).mockReturnValueOnce(false);
     await act(async () => fireEvent.click(reset()));
     expect(toggle.getAttribute('aria-checked')).toBe('false');
@@ -632,10 +587,6 @@ describe('MiMo thinking switch in the actual unified picker', () => {
     expect(within(flyout).queryByText('恢复推荐')).toBeNull();
   });
 
-  // PR #10445 cross-engine reset regression (model-selector-unified §1.4, unit).
-  // Existing cases only reset Pi to Pi. Minimal missing input: a Codex override
-  // with thinking=false saved in the recommended Pi slot. Exercise the real
-  // picker and observe both the saved preference and the resulting default UI.
   it.each(['draft', 'unselected', 'legacy-mirror'] as const)(
     'clears recommended-engine thinking after a cross-engine reset (%s)', async kind => {
       const route = { baseUrl: 'https://token-plan-cn.xiaomimimo.com/v1', wireProtocol: 'openai-chat' as const,
@@ -709,7 +660,6 @@ describe('MiMo thinking switch in the actual unified picker', () => {
     const row = document.querySelector(kind === 'favorite'
       ? `[data-unified-anchor="fav::${uid}"]` : '[data-unified-anchor^="recent::"]') as HTMLElement;
     if (kind === 'recent') {
-      // Recent snapshots already have no edit affordance; keep that boundary.
       expect(within(row).queryByRole('button', { name: '自定义' })).toBeNull();
     } else {
       const flyout = await openFlyoutForRow(row);
@@ -721,9 +671,6 @@ describe('MiMo thinking switch in the actual unified picker', () => {
   });
 });
 
-// model-groups.md §6: users without modes should not see an unused rail entry.
-// Existing coverage only supplies a populated config. Minimal input: empty routes;
-// tier: unit, real ModelSelectorContent. Also cover removing the last mode while open.
 it('shows the model-groups rail only while modes exist', async () => {
   const picker = { config: { routes: [] }, active: null, onSelect: vi.fn(), onManage: vi.fn() };
   const props = { remoteAgent: undefined, modelId: 'claude-opus-5', effort: 'medium', onModelChange: vi.fn(), onEffortChange: vi.fn() };
@@ -741,10 +688,6 @@ it('shows the model-groups rail only while modes exist', async () => {
   expect(document.querySelector('[data-rail-item="all"][aria-pressed="true"]')).not.toBeNull();
 });
 
-// model-groups.md §6.3: another computer's own modes sit in that computer's rail segment and are chosen
-// on that computer. Existing cases only cover this computer's modes. Minimal input: no local modes, one
-// remote computer with one mode; tier: unit, real ModelSelectorContent. Failure: the cell is missing, the
-// pick loses the computer (so the local mode with the same id would run), or the remote modes are never read.
 it('lists another computer\'s modes in its own cell and picks them for that computer', async () => {
   const onSelect = vi.fn();
   const readDevices = vi.fn();
@@ -753,7 +696,6 @@ it('lists another computer\'s modes in its own cell and picks them for that comp
     devices: [{ deviceId: 'desk-2', name: 'Studio', config: { routes: [{ id: 'mode', name: 'Studio mode', strategy: 'order' as const, candidates: [] }] } }],
   };
   const remoteAgent = { devices: [{ deviceId: 'desk-2', name: 'Studio' }], selectedDeviceId: null };
-  // 那台一个允许被远程调用的来源都没有：它不在「其他电脑」那一段，模式也不列(选了也跑不起来)。
   const closed = renderPanel({ remoteAgent, modelGroups, readModelGroupDevices: readDevices });
   expect(readDevices).toHaveBeenCalled();
   expect(document.querySelector('[data-rail-item="model-groups:desk-2"]')).toBeNull();
@@ -761,25 +703,18 @@ it('lists another computer\'s modes in its own cell and picks them for that comp
   remoteProvidersRef.providers = providersRef.providers.map((provider) => ({ ...provider as object, remoteInvocationEnabled: true }));
   onTestFinished(() => { remoteProvidersRef.providers = []; });
   renderPanel({ remoteAgent, modelGroups, readModelGroupDevices: readDevices });
-  // 本机没有模式：本机「模型组」一格不出现；那台电脑的一格照常出现。
   expect(document.querySelector('[data-rail-item="model-groups"]')).toBeNull();
   const cell = document.querySelector('[data-rail-item="model-groups:desk-2"]');
   expect(cell).not.toBeNull();
   await act(async () => fireEvent.click(cell!));
-  // 另一台电脑的模式不带收藏 ☆，也没有管理入口(那台的模式在那台上改)。
   expect(document.querySelector('[data-model-group-favorite="mode"]')).toBeNull();
   expect(document.querySelector('[data-model-groups-manage]')).toBeNull();
-  // Typing in search switches to the all view (PR #11866 review r4650525981): that computer's matching
-  // mode stays listed under its own title instead of disappearing.
   await act(async () => fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Studio mode' } }));
   expect(screen.getByText('modelGroups.picker.deviceTitle')).toBeTruthy();
   await act(async () => fireEvent.click(screen.getByText('Studio mode')));
   expect(onSelect).toHaveBeenCalledWith({ type: 'route', id: 'mode', deviceId: 'desk-2' });
 });
 
-// #10207 / #10235 merge regression: local loading must not label a populated
-// mode section empty. Existing cases cover model favorites, not pinned modes.
-// Minimal input: pending local catalog + one mode; tier: unit, real picker.
 it('keeps a mode selectable in all and favorites while the local catalog is pending', async () => {
   const readyProviders = providersRef.providers;
   const modeId = 'pending-catalog-mode';
@@ -826,9 +761,6 @@ describe('分享模型收藏', () => {
     vi.restoreAllMocks();
   });
 
-  // #10207 review: local pending must not mask a ready favorite from another source.
-  // Existing loading cases had no cross-source rows. Minimal input: empty local
-  // snapshot plus one ready shared favorite; tier: unit, real selector/panel path.
   it('keeps a ready shared favorite selectable while the local catalog is pending', async () => {
     const readyProviders = providersRef.providers;
     addModelFavorite({ providerId: providerShareFavoriteSource(received), modelId: 'claude-opus-5', agent: 'cc', effort: 'medium' });
@@ -876,10 +808,6 @@ describe('分享模型收藏', () => {
     expect(listModelFavorites()).toEqual([]);
   });
 
-  // 任务在分享来的供应商上跑时,面板打开就停在那份目录:那一行照样是「正在用的那一行」,行尾强度标的
-  // 拉杆写的是实时深度(2026-11-29 Daily 回归 Chris:旧代码只要停在远程目录就当成没有 live 行)。
-  // 最小失败输入:草稿落在 share:s1、选中 Opus 5,点它行尾的强度标后 ArrowRight。
-  // tier: unit(真 ModelSelectorContent → UnifiedModelPanel → 行尾小浮层,写入是内存回调)。
   it('草稿落在分享上:行尾强度标写实时深度', async () => {
     const onEffortChange = vi.fn();
     renderPanel({
@@ -952,9 +880,6 @@ describe('统一面板 · 打折 GPT-5.6 与 GPT-6 包月互切', () => {
       { from: routes[2]!, to: discounted, fast },
     ]),
   );
-  // Test value: a detached plugin panel deliberately cannot read raw gateway keys. Its connected
-  // Main catalog must still permit the same XD row. Existing tests always supplied a key.
-  // Minimal input: one connected XD provider, missing credential bridge; tier: unit.
   it('selects a connected gateway model without a renderer credential read', async () => {
     keyPresence.available = false;
     keyPresence.canReadKey = false;
@@ -1091,9 +1016,6 @@ describe('统一面板 · 配置应用与收尾一致', () => {
 });
 
 describe('统一模型选择器面板', () => {
-  // #10253: the real selector must expose distinct IDs before selection. Existing
-  // routing tests use unique names and cannot detect indistinguishable options.
-  // Minimal input: two custom models with near-identical names; unit (jsdom).
   it.each([true, false])('shows custom model IDs and selects the exact ID (unified=%s)', async (unifiedPanel) => {
     const models = [
       { id: 'deepseek-current', name: 'DeepSeek-V4.1-Flash' },
@@ -1134,12 +1056,9 @@ describe('统一模型选择器面板', () => {
     expect(within(list).getByText('GPT-5.5')).toBeTruthy();
 
     const opusTriple = rowFor('Opus 5').querySelector('[data-unified-triple]');
-    // 三元组恒显示:引擎(推荐 = Claude)+ 推理强度(目录默认 medium)。
     expect(opusTriple?.textContent).toContain('中');
     expect(opusTriple?.getAttribute('title')).toContain('Claude');
 
-    // 网关上的 GPT-5.5 同时在 cc / codex 下:gpt 家族主场 codex,推荐随主场
-    // (2026-08-14 改判 —— 此前落 null 走 cc 优先回落,整列显示「底座 Claude」)。
     const gptTriple = rowFor('GPT-5.5').querySelector('[data-unified-triple]');
     expect(gptTriple?.getAttribute('title')).toContain('Codex');
   });
@@ -1154,7 +1073,6 @@ describe('统一模型选择器面板', () => {
     expect(within(flyout).getByText('GPT-5.5')).toBeTruthy();
     expect(flyout.querySelector('[data-engine-capsule="cc"]')).toBeTruthy();
     expect(flyout.querySelector('[data-engine-capsule="codex"]')).toBeTruthy();
-    // Pi 不在候选(目录里没有 pi 条目)→ 不渲染,不做假按钮。
     expect(flyout.querySelector('[data-engine-capsule="pi"]')).toBeNull();
     await act(async () => {
       fireEvent.contextMenu(rowFor('Opus 5'));
@@ -1162,8 +1080,6 @@ describe('统一模型选择器面板', () => {
     expect(within(await screen.findByTestId('unified-model-config-flyout')).getByText('Opus 5')).toBeTruthy();
   });
 
-  // Unit: the route uses this same panel but has no writable model preferences.
-  // A two-Harness model must submit the selected wire route from the flyout.
   it('selects a Harness for a route without changing Session model preferences', async () => {
     setModelEngineOverride('xd', 'gpt-5.5', 'cc');
     const select = vi.fn().mockResolvedValue(true);
@@ -1195,10 +1111,8 @@ describe('统一模型选择器面板', () => {
     await waitFor(() => {
       const triple = rowFor('GPT-5.5').querySelector('[data-unified-triple]');
       expect(triple?.getAttribute('title')).toContain('Claude');
-      // cc 那条目录条目的默认档是 medium(codex 那条是 high)—— 能力按引擎现查。
       expect(triple?.textContent).toContain('中');
     });
-    // 已自定义 → 底栏出现「恢复推荐」。
     expect(
       within(await screen.findByTestId('unified-model-config-flyout')).getByText('恢复推荐'),
     ).toBeTruthy();
@@ -1226,7 +1140,6 @@ describe('统一模型选择器面板', () => {
     await act(async () => {
       fireEvent.click(rowFor('GPT-5.5'));
     });
-    // 生效引擎按家族主场落 codex,档位取 codex 条目的默认 high。
     expect(onProviderChange).toHaveBeenCalledWith('xd', 'gpt-5.5', 'high', expect.any(Boolean));
   });
 
@@ -1285,7 +1198,6 @@ describe('统一模型选择器面板', () => {
     renderPanel({ followSession: { active: true, label: '跟随会话', onFollow } });
     const row = screen.getByText('跟随会话').closest('button') as HTMLElement;
     expect(row.getAttribute('aria-selected')).toBe('true');
-    // 模型菜单例外:选中行保留整行底色与勾。
     expect(row.className).toContain('bg-sidebar-item-hover');
     expect(row.querySelector('svg.lucide-check')).not.toBeNull();
     await act(async () => {
@@ -1295,11 +1207,6 @@ describe('统一模型选择器面板', () => {
   });
 });
 
-// #9501 review P2: the real selector/flyout read the controller's same-key window.
-// Existing rendering tests had no context-limit IPC response. Unit: remote 1M +
-// local 123K, including native Codex readback, source reset and controlled catalogs.
-// #11716/#4477 unit: the remote Codex preview must use native 700K, not this
-// catalog's 600K; a shared source without the owner-only read remains unknown.
 describe('模型浮层上下文按目录来源隔离', () => {
   const localProviders = providersRef.providers;
   const getModelContextLimit = vi.fn();
@@ -1355,7 +1262,6 @@ describe('模型浮层上下文按目录来源隔离', () => {
     } } },
     { name: '被控电脑', props: { deviceId: 'other' } },
   ])('$name 的窗口与引擎切换不读取控制端配置', async ({ props }) => {
-    // 同账号的另一台电脑：本机也有同名供应商时左栏只列一处，这里是用户把它们改成「运行于」那台。
     if (props.remoteAgent?.selectedDeviceId === 'other') {
       providersRef.providers = (localProviders as ProviderView[]).map((provider) => ({ ...provider, runLocation: 'other' }));
       onTestFinished(() => { providersRef.providers = localProviders; });
@@ -1416,8 +1322,6 @@ describe('远程 OAuth 模型的逐行 Harness 准入', () => {
   });
 });
 
-// #8413: an SSH Codex draft used to replace the whole picker catalog with the host's
-// Codex list, so Claude Code and Pi rows vanished and the draft could not leave Codex.
 describe('SSH 项目 · 远端 Codex 只替换 Codex 行', () => {
   const piProvider = {
     id: 'deepseek', name: 'DeepSeek', source: 'builtin', agents: ['pi'], auth: { method: 'api-key' },
@@ -1441,8 +1345,6 @@ describe('SSH 项目 · 远端 Codex 只替换 Codex 行', () => {
 
   it('Codex 草稿里仍能选 Claude Code 与 Pi，Codex 行只来自远端原生连接', async () => {
     const onUnifiedSelect = renderSsh({ providers: remote, status: 'ready', refresh: vi.fn() });
-    // The controller's own Codex routes (OpenAI GPT-5.6, gateway GPT-5.5) are not offered;
-    // the Claude subscription stays excluded on SSH hosts as before (#7987).
     const list = within(screen.getByRole('listbox'));
     expect(list.queryByText('GPT-5.6')).toBeNull();
     expect(list.queryByText('Opus 5')).toBeNull();
@@ -1456,8 +1358,6 @@ describe('SSH 项目 · 远端 Codex 只替换 Codex 行', () => {
     }
   });
 
-  // PR #8444: a mixed memory accessor exists but intentionally does not store Codex.
-  // Editing a non-selected Codex row must reach the draft, not disappear into a no-op.
   it.each(['effort', 'fast'] as const)('未选中 Codex 行的 %s 配置应用到草稿', async (setting) => {
     const onUnifiedSelect = vi.fn();
     const setEffort = vi.fn();
@@ -1526,7 +1426,6 @@ describe('统一面板 · 会话内形态', () => {
     const selected = list.querySelector<HTMLElement>('[data-model-selected="true"]');
     expect(selected).not.toBeNull();
     expect(selected!.className).toContain('bg-sidebar-item-hover');
-    // 滑动高亮已盖住悬停行,静态底色在那一刻让位,两层半透明不叠深。
     expect(selected!.className).toContain('data-[menu-active]:bg-transparent');
     expect(selected!.querySelector('svg.lucide-check')).toBeNull();
     expect(selected!.querySelector('span[title].font-medium')).not.toBeNull();
@@ -1730,13 +1629,9 @@ describe('统一面板 · 会话内形态', () => {
     await act(async () => {
       fireEvent.click(rowFor('GPT-5.5'));
     });
-    // 选中行再点是同引擎重选,绝不能被 leftover override 误判成跨引擎。
     expect(onCrossEngineSelect).not.toHaveBeenCalled();
   });
 
-  // The real picker keeps intrinsic width stable across rail changes (#9403).
-  // The browser fixture covers geometry. This unit case guards the cost when
-  // a filter displays one catalog but sizing considers both catalogs.
   it('过滤视图保留少量测宽行，不重复挂载模型目录', async () => {
     const { container } = renderPanel({
       sessionEngineFilter,
@@ -1751,7 +1646,6 @@ describe('统一面板 · 会话内形态', () => {
     expect(sizer?.getAttribute('aria-hidden')).toBe('true');
     expect(screen.getByRole('listbox').contains(sizer)).toBe(false);
 
-    // 已经是全量视图 → 不必再量自己一遍。
     await act(async () => {
       fireEvent.click((document.querySelector('[data-rail-item="all"]') as HTMLElement));
     });
@@ -1770,8 +1664,6 @@ describe('统一面板 · 会话内形态', () => {
     const warning = screen
       .getByRole('listbox')
       .querySelector('[data-cross-engine-warning]') as HTMLElement;
-    // truncate 只管画的时候截断;max-content 布局算的是全文宽度,不压住它整行文案会成为
-    // 面板里最宽的内容(Chris 2026-08-19「切到全部又弹开一截」)。
     expect(warning.className).toContain('w-0');
     expect(warning.className).toContain('min-w-full');
   });
@@ -1811,16 +1703,12 @@ describe('统一面板 · 会话内形态', () => {
       modelId: 'claude-opus-5',
       targetAgent: 'claude-code',
       effort: 'medium',
-      // 行上显示的目标 Fast 显式随事务交出(2026-08-17 review;该条目无 Fast 能力 → false)。
       fast: false,
-      // 选的是普通模型行 → 锚点为 null(会话侧据此把上一条收藏锚点清掉)。
       favoriteUid: null,
     });
   });
 
   it('会话内选中行的引擎胶囊 = 跨引擎切换事务,不预写全局 override', async () => {
-    // 2026-08-14:选中行强制按会话引擎显示,只写 override 的话显示纹丝不动(假按钮);
-    // 且用户取消切换确认时不该留下任何全局痕迹。同引擎轨不提供 Harness 切换,先切到「全部」。
     renderPanel({ sessionEngineFilter, currentProviderId: 'xd', modelId: 'gpt-5.5' });
     await act(async () => {
       fireEvent.click((document.querySelector('[data-rail-item="all"]') as HTMLElement));
@@ -1833,12 +1721,8 @@ describe('统一面板 · 会话内形态', () => {
       providerId: 'xd',
       modelId: 'gpt-5.5',
       targetAgent: 'claude-code',
-      // 当前行实际为 high，切 Harness 不恢复成 Claude 的默认 medium。
       effort: 'high',
-      // 浮层展示的目标配置里的 Fast(cc 那条无 Fast 能力 → false)。
       fast: false,
-      // 改的是**模型行**的引擎,与收藏无关 → 显式清锚点(2026-08-17 review K3:三类调用点
-      // 的传值语义各不相同,一律显式给,不靠调用方的缺省)。
       favoriteUid: null,
     });
     expect(getModelEngineOverride('xd', 'gpt-5.5')).toBeUndefined();
@@ -1877,7 +1761,6 @@ describe('统一面板 · 会话内形态', () => {
       fireEvent.click(rowFor('GPT-5.5'));
     });
     expect(onCrossEngineSelect).not.toHaveBeenCalled();
-    // codex 那条目录条目的默认档是 high。
     expect(onProviderChange).toHaveBeenCalledWith('xd', 'gpt-5.5', 'high', expect.any(Boolean));
   });
 
@@ -2043,30 +1926,19 @@ describe('统一面板 · 会话内形态', () => {
     );
   });
 
-  /**
-   * 引擎口径分裂 = 跨引擎**待切换意图期**(2026-08-17 review):ChatInput 在意图登记后把
-   * `currentAgent` 换成意图目标,而 vendorKey(→ liveAgentKind)仍是旧引擎。面板的
-   * live / keep / pinned 必须统一采用 sessionAgent —— 混用会把意图中的目标模型画成旧
-   * 引擎:三元组显示旧引擎、浮层摆出旧引擎的档位集合(cc 有 medium),而意图期的深度 /
-   * Fast 回调按**目标**引擎(codex 无 medium)校验,用户点的档位被静默回落。
-   */
   it('sessionAgent 与 liveAgentKind 分裂(意图期)时以 sessionAgent 为准解析选中行与浮层', async () => {
     const onEffortChange = vi.fn();
     renderPanel({
       sessionEngineFilter,
-      // 旧引擎身份:vendorKey 在真切换落地前仍是 cc → liveAgentKind='claude-code'。
       vendorKey: 'cc',
       currentProviderId: 'xd',
       modelId: 'gpt-5.5',
       effort: 'low',
       onEffortChange,
     });
-    // 选中行在(keepModel 按目标引擎命中)且三元组按目标引擎(Codex)显示。
     const row = rowFor('GPT-5.5');
     expect(row.getAttribute('aria-selected')).toBe('true');
     expect(row.querySelector('[data-unified-triple]')?.getAttribute('title')).toContain('Codex');
-    // 浮层档位集合是 codex 那格(low/high):low 右移一格直接到 high,不经过 cc 才有的
-    // medium;live 回调收到的就是目标引擎真实支持的档。
     await act(async () => {
       fireEvent.click(within(row).getByRole('button', { name: '自定义' }));
     });
@@ -2080,18 +1952,12 @@ describe('统一面板 · 会话内形态', () => {
   });
 });
 
-/**
- * 「恢复推荐」作用在 **live 选中行**上(2026-08-17 review):会话的实时深度 / Fast 与草稿的
- * vendor 配置都**不读记忆表**,只清记忆等于只改了浮层的样子 —— 用户点完仍在用旧引擎 / 旧档
- * 跑,UI 却已经显示成推荐态。这一组锁的就是「真的应用出去」。
- */
 describe('统一面板 · 恢复推荐应用到 live 配置', () => {
   async function openFlyoutFor(name: string): Promise<HTMLElement> {
     return openRowFlyout(name);
   }
 
   it('草稿同引擎恢复推荐:走整行直通且不把推荐档重新写成 override', async () => {
-    // 行落在 codex(= 草稿当前引擎,推荐引擎也是 codex),live 深度 low、Fast 开着。
     setModelEngineOverride('xd', 'gpt-5.5', 'cc');
     const onEffortChange = vi.fn();
     const onFastModeChange = vi.fn();
@@ -2178,7 +2044,6 @@ describe('统一面板 · 恢复推荐应用到 live 配置', () => {
   });
 
   it('会话内跨引擎:走既有切换事务(带推荐引擎的 wire id 与推荐档)', async () => {
-    // 会话在 cc 上跑 xd 的 GPT-5.5,而该行的推荐引擎是 codex → 恢复推荐 = 一次跨引擎切换。
     setModelEngineOverride('xd', 'gpt-5.5', 'cc');
     const onCrossEngineSelect = vi.fn(() => true);
     renderPanel({
@@ -2201,12 +2066,9 @@ describe('统一面板 · 恢复推荐应用到 live 配置', () => {
       modelId: 'gpt-5.5',
       targetAgent: 'codex',
       effort: 'high',
-      // 推荐态显式关 Fast:留给事务重解析会读回目标记忆里残留的开(2026-08-17 review)。
       fast: false,
-      // 恢复推荐 = 不再跟着任何收藏副本跑 → 清锚点。
       favoriteUid: null,
     });
-    // 事务成功 → override 收掉(行回到跟随推荐)。
     await waitFor(() => {
       expect(getModelEngineOverride('xd', 'gpt-5.5')).toBeUndefined();
     });
@@ -2233,7 +2095,6 @@ describe('统一面板 · 恢复推荐应用到 live 配置', () => {
       fireEvent.click(within(flyout).getByText('恢复推荐'));
     });
     expect(onCrossEngineSelect).toHaveBeenCalledTimes(1);
-    // 取消 = 什么都没应用:override 仍在,live 的 Fast 也没被顺手关掉。
     expect(getModelEngineOverride('xd', 'gpt-5.5')).toBe('cc');
     expect(onFastModeChange).not.toHaveBeenCalled();
   });
@@ -2242,7 +2103,6 @@ describe('统一面板 · 恢复推荐应用到 live 配置', () => {
     setModelEngineOverride('xd', 'gpt-5.5', 'cc');
     const onEffortChange = vi.fn();
     const onFastModeChange = vi.fn();
-    // 选中的是 Opus 5,GPT-5.5 那一行不是 live 行。
     renderPanel({
       currentProviderId: 'anthropic',
       modelId: 'claude-opus-5',
@@ -2259,14 +2119,7 @@ describe('统一面板 · 恢复推荐应用到 live 配置', () => {
   });
 });
 
-/**
- * 删除**当前选中的**收藏(2026-08-17 review):收藏是一份配置副本,选中它 = 草稿 / 会话
- * 正按那份副本(自定义引擎 / 深度 / Fast)在跑。只删记录的话,视觉上选中态回落到模型行,
- * 正在跑的那一份配置却纹丝不动 —— 与「恢复推荐只清记忆」是同一个病。
- * 这一组锁的是「先把该模型的默认配置真的应用出去,再删记录」,以及跨引擎被拒时收藏不丢。
- */
 describe('统一面板 · 删除选中的收藏回落到模型默认', () => {
-  /** 收藏区恒置顶(buildUnifiedListSections),第一个 group 就是它。 */
   function favoriteStar(): HTMLElement {
     return within(screen.getAllByRole('group')[0]).getByRole('button', { name: '取消收藏' });
   }
@@ -2276,7 +2129,6 @@ describe('统一面板 · 删除选中的收藏回落到模型默认', () => {
     const onUnifiedSelect = vi.fn();
     const onEffortChange = vi.fn();
     const onFastModeChange = vi.fn();
-    // 选中的是 Opus 5,那条收藏不是当前锚点 → 删它不影响「正在跑什么」。
     renderPanel({
       onUnifiedSelect,
       onEffortChange,
@@ -2307,16 +2159,12 @@ describe('统一面板 · 删除选中的收藏回落到模型默认', () => {
       currentProviderId: 'xd',
       modelId: 'gpt-5.5',
       vendorKey: 'cc',
-      // 选中的收藏 = 草稿正在跑它的副本:live 深度/Fast 必须与**解析后的副本**一致。
-      // cc 那条没有 Fast 能力,副本 Fast 恒为关 —— 不能拿收藏条目里的 fast:true 去对。
       effort: 'low',
       fastMode: false,
     });
     await act(async () => {
       fireEvent.click(favoriteStar());
     });
-    // 默认 = 推荐引擎(gpt 家族主场 codex)+ 目录默认档 high + 无 Fast;锚点必须一起清掉,
-    // 否则草稿还指着一个已经不存在的 uid。
     expect(onUnifiedSelect).toHaveBeenCalledWith({
       providerId: 'xd',
       modelId: 'gpt-5.5',
@@ -2347,7 +2195,6 @@ describe('统一面板 · 删除选中的收藏回落到模型默认', () => {
       selectedFavoriteUid: uid,
       currentProviderId: 'xd',
       modelId: 'gpt-5.5',
-      // 正在跑的是 Claude + low,和这条 Codex 收藏对不上。
       vendorKey: 'cc',
       effort: 'low',
     });
@@ -2378,7 +2225,6 @@ describe('统一面板 · 删除选中的收藏回落到模型默认', () => {
       currentProviderId: 'xd',
       modelId: 'gpt-5.5',
       vendorKey: 'codex',
-      // composer / 其它入口把思维改到 high,uid 还在。
       effort: 'high',
     });
     await act(async () => {
@@ -2448,8 +2294,6 @@ describe('统一面板 · 删除选中的收藏回落到模型默认', () => {
     await act(async () => {
       fireEvent.click(favoriteStar());
     });
-    // 默认回落 gpt 家族主场 Codex = 正在跑的引擎,但面板正挂着切到 Claude 的意图:
-    // 必须走 same-engine 切换事务清意图,不能只复位深度 / Fast。
     expect(onCrossEngineSelect).toHaveBeenCalledWith({
       providerId: 'xd',
       modelId: 'gpt-5.5',
@@ -2534,7 +2378,6 @@ describe('统一面板 · 删除选中的收藏回落到模型默认', () => {
     await act(async () => {
       fireEvent.click(favoriteStar());
     });
-    // 默认引擎(codex)== 会话引擎 → 无损,不该弹跨引擎确认。
     expect(onCrossEngineSelect).not.toHaveBeenCalled();
     expect(onEffortChange).toHaveBeenCalledWith('high', FROM_PANEL);
     expect(onFastModeChange).toHaveBeenCalledWith(false);
@@ -2558,15 +2401,12 @@ describe('统一面板 · 删除选中的收藏回落到模型默认', () => {
     await act(async () => {
       fireEvent.click(favoriteStar());
     });
-    // gpt 家族主场 codex ≠ 会话的 claude-code → 回落默认 = 一次跨引擎切换。
     expect(onCrossEngineSelect).toHaveBeenCalledWith({
       providerId: 'xd',
       modelId: 'gpt-5.5',
       targetAgent: 'codex',
       effort: 'high',
-      // 回落默认配置 = 显式无 Fast(与恢复推荐同族)。
       fast: false,
-      // 这条收藏马上就没了 → 清锚点(留着会让面板在一条已删的收藏上打勾)。
       favoriteUid: null,
     });
     await waitFor(() => {
@@ -2595,7 +2435,6 @@ describe('统一面板 · 删除选中的收藏回落到模型默认', () => {
       fireEvent.click(favoriteStar());
     });
     expect(onCrossEngineSelect).toHaveBeenCalledTimes(1);
-    // 取消 / 失败 = 一点都没应用:收藏是用户手存的东西,不可逆,绝不能先删再切。
     expect(listModelFavorites()).toHaveLength(1);
     expect(listModelFavorites()[0]?.uid).toBe(uid);
     expect(onEffortChange).not.toHaveBeenCalled();
@@ -2603,12 +2442,6 @@ describe('统一面板 · 删除选中的收藏回落到模型默认', () => {
   });
 });
 
-/**
- * 「先实时写入成功,后清存储」(2026-08-17 review 第三轮 G2)。恢复推荐 / 删选中收藏的
- * **同引擎**路径此前是先同步清存储、再 fire-and-forget 甩出两个 live 回调:远程 setEffort /
- * setFastMode 或本地持久化一失败,override / 记忆 / 收藏已经没了且不回滚 —— 面板显示推荐态,
- * 任务还在旧配置上跑。跨引擎那条早就是「事务真成功才收尾」,这一组把同引擎路径拉齐。
- */
 describe('统一面板 · 同引擎实时写入成功才清存储', () => {
   const sameEngineSession = () => ({
     currentAgent: 'codex' as const,
@@ -2642,7 +2475,6 @@ describe('统一面板 · 同引擎实时写入成功才清存储', () => {
       fireEvent.click(within(flyout).getByText('恢复推荐'));
     });
     expect(onEffortChange).toHaveBeenCalledWith('high', FROM_PANEL);
-    // 深度没写成 → 整件事放弃:不该留下用户从没选过的「旧档 + 无 Fast」。
     expect(onFastModeChange).not.toHaveBeenCalled();
     expect(getModelEngineOverride('xd', 'gpt-5.5')).toBe('cc');
   });
@@ -2716,18 +2548,11 @@ describe('统一面板 · 同引擎实时写入成功才清存储', () => {
       fireEvent.click(favoriteStar());
     });
     expect(onEffortChange).toHaveBeenCalledWith('high', FROM_PANEL);
-    // 收藏是用户手存的东西,不可逆:回落配置没落成就绝不能把记录删了。
     expect(listModelFavorites()).toHaveLength(1);
     expect(listModelFavorites()[0]?.uid).toBe(uid);
   });
 });
 
-/**
- * 两笔实时写入的**原子性**(2026-08-17 review 第五轮 M1)。恢复推荐 / 删选中收藏的同引擎路径
- * 要连写深度与 Fast:此前第二笔失败只是返回 false 走「不清存储」,可第一笔已经落到正在跑的
- * 那一份上 —— 任务当场变成「推荐深度 + 旧 Fast」这个用户从没选过的组合,与保留下来的
- * override / 收藏再度分离。现在第二笔失败要把第一笔按进入前的实时值写回去。
- */
 describe('统一面板 · 两笔实时写入要么都落要么回滚', () => {
   const sameEngineSession = () => ({
     currentAgent: 'codex' as const,
@@ -2757,7 +2582,6 @@ describe('统一面板 · 两笔实时写入要么都落要么回滚', () => {
     await act(async () => {
       fireEvent.click(within(flyout).getByText('恢复推荐'));
     });
-    // 第一笔写推荐档 high,第二笔关 Fast 失败 → 第一笔按进入前的实时深度 low 回滚。
     expect(onEffortChange.mock.calls).toEqual([['high', FROM_PANEL], ['low', FROM_PANEL]]);
     expect(onFastModeChange).toHaveBeenCalledWith(false);
     expect(getModelEngineOverride('xd', 'gpt-5.5')).toBe('cc');
@@ -2768,7 +2592,6 @@ describe('统一面板 · 两笔实时写入要么都落要么回滚', () => {
     let effortCalls = 0;
     const onEffortChange = vi.fn(() => {
       effortCalls += 1;
-      // 第一笔成功、回滚那一笔失败(隧道断了 / 本地持久化失败)。
       return effortCalls === 1 ? undefined : false;
     });
     renderPanel({
@@ -2786,7 +2609,6 @@ describe('统一面板 · 两笔实时写入要么都落要么回滚', () => {
       fireEvent.click(within(flyout).getByText('恢复推荐'));
     });
     expect(onEffortChange.mock.calls).toEqual([['high', FROM_PANEL], ['low', FROM_PANEL]]);
-    // 回滚失败不改变结论:这次「恢复推荐」没成功,override / 记忆一律原样留着。
     expect(getModelEngineOverride('xd', 'gpt-5.5')).toBe('cc');
   });
 
@@ -2814,14 +2636,7 @@ describe('统一面板 · 两笔实时写入要么都落要么回滚', () => {
   });
 });
 
-/**
- * 在**同模型的普通模型行**上改实时配置要清掉收藏锚点(2026-08-17 review 第五轮 M2)。
- * isLiveRow 只比 (来源, 模型, 引擎),选中一条收藏时同模型的模型行同样判成 live 行:用户在
- * 那一行的浮层里改深度 / Fast,写的是正在跑的那一份,而锚点校验不看深度 / Fast —— 收藏行
- * 继续打勾、配置却已经不是它了,之后删这条收藏还会被误判成「删的是正在用的那一份」。
- */
 describe('统一面板 · 改模型行的实时配置后收藏不再选中', () => {
-  /** 同一个模型同时有收藏行与模型行时,`rowFor` 会撞两条 —— 这里只取非收藏区的那一条。 */
   function modelRowFor(name: string): HTMLElement {
     for (const group of screen.getAllByRole('group').slice(1)) {
       const hit = within(group).queryByText(name);
@@ -2871,7 +2686,6 @@ describe('统一面板 · 改模型行的实时配置后收藏不再选中', () 
         favoriteUid: null,
       });
     });
-    // 这不是一次行选择:收藏本身一个字不动,浮层与列表都还在。
     expect(listModelFavorites()[0]?.effort).toBe('low');
     expect(screen.queryByTestId('unified-model-config-flyout')).not.toBeNull();
   });
@@ -2980,12 +2794,6 @@ describe('统一面板 · 改模型行的实时配置后收藏不再选中', () 
   });
 });
 
-/**
- * 会话内选中「同来源 + 同模型 + 同引擎、只有深度 / Fast 不同」的收藏(2026-08-17 review
- * 第五轮 M3),以及**锚点只在选择真的应用之后才记**(M4)。前者此前被按 (来源, 模型) 判重的
- * handleRowSelect 当成「点了当前行」直接收起 —— 界面勾上收藏,任务还是旧配置;后者此前把
- * 异步选择的结果丢掉,取消 / 失败时面板照样勾上新收藏。
- */
 describe('统一面板 · 会话内选中收藏要真正应用', () => {
   function favoriteRowFor(name: string): HTMLElement {
     return within(screen.getAllByRole('group')[0])
@@ -3021,7 +2829,6 @@ describe('统一面板 · 会话内选中收藏要真正应用', () => {
     await act(async () => {
       fireEvent.click(favoriteRowFor('GPT-5.5'));
     });
-    // 模型这一维无事可做 → 不走单引擎选择链路,差的两格按实时通道写下去。
     expect(onProviderChange).not.toHaveBeenCalled();
     expect(onEffortChange).toHaveBeenCalledWith('high');
     expect(onFastModeChange).toHaveBeenCalledWith(true);
@@ -3063,7 +2870,6 @@ describe('统一面板 · 会话内选中收藏要真正应用', () => {
     await act(async () => {
       fireEvent.click(favoriteRowFor('GPT-5.5'));
     });
-    // Fast 那笔没落 → 深度回滚回 low,锚点一个字不记。
     expect(onEffortChange.mock.calls).toEqual([['high'], ['low']]);
     expect(onSessionFavoriteAnchorChange).not.toHaveBeenCalled();
   });
@@ -3120,10 +2926,6 @@ describe('统一面板 · 会话内选中收藏要真正应用', () => {
   });
 });
 
-/**
- * 编辑**当前选中的**收藏要同步 live(2026-08-17 review 第三轮 G3)。此前收藏行的深度 / Fast
- * 只更新收藏 store 就返回:行上显示新档、锚点仍打勾,实际提交却还是旧配置。
- */
 describe('统一面板 · 编辑选中的收藏同步到 live', () => {
   async function openFavoriteFlyout(): Promise<HTMLElement> {
     const favoritesGroup = screen.getAllByRole('group')[0];
@@ -3268,8 +3070,6 @@ describe('统一面板 · 编辑选中的收藏同步到 live', () => {
       currentProviderId: 'xd',
       modelId: 'gpt-5.5',
       vendorKey: 'codex',
-      // 副本无显式档 → 解析成 codex 目录默认 high;live 深度须与之一致,锚点才成立
-      // (2026-08-19 review P2 的完整配置校验)。
       effort: 'high',
       onEffortChange: vi.fn(),
       onFastModeChange,
@@ -3314,7 +3114,6 @@ describe('统一面板 · 编辑选中的收藏同步到 live', () => {
   it('非选中的收藏只改副本,不动正在跑的那一份(回归保护)', async () => {
     addModelFavorite({ providerId: 'xd', modelId: 'gpt-5.5', agent: 'codex', effort: 'low' });
     const onEffortChange = vi.fn();
-    // 选中的是 Opus 5,那条收藏不是当前锚点。
     renderPanel({
       onUnifiedSelect: vi.fn(),
       currentProviderId: 'anthropic',
@@ -3331,11 +3130,6 @@ describe('统一面板 · 编辑选中的收藏同步到 live', () => {
     expect(listModelFavorites()[0]?.effort).toBe('high');
   });
 
-  /**
-   * **引擎**编辑并进同一结构(2026-08-17 review H2)。此前收藏行的引擎胶囊只
-   * `updateModelFavorite` 就返回:收藏行当场显示新引擎,草稿 vendor 纹丝不动、会话也没执行
-   * 跨引擎切换 —— 与深度 / Fast 是同一个病的第三个入口。
-   */
   it('草稿选中的收藏改引擎:整份副本按新引擎写回草稿(锚点保持),副本同步更新', async () => {
     const uid = addModelFavorite({
       providerId: 'xd',
@@ -3357,8 +3151,6 @@ describe('统一面板 · 编辑选中的收藏同步到 live', () => {
     await act(async () => {
       fireEvent.click(flyout.querySelector('[data-engine-capsule="cc"]') as HTMLElement);
     });
-    // 草稿换引擎无损:整份副本(新引擎 + 该引擎仍支持的旧档 low + 无 Fast)按既有选中链路
-    // 写回草稿;favoriteUid **保持** —— 编辑不改变「选中的是这一条收藏」。
     expect(onUnifiedSelect).toHaveBeenCalledWith({
       providerId: 'xd',
       modelId: 'gpt-5.5',
@@ -3399,15 +3191,11 @@ describe('统一面板 · 编辑选中的收藏同步到 live', () => {
     await act(async () => {
       fireEvent.click(flyout.querySelector('[data-engine-capsule="cc"]') as HTMLElement);
     });
-    // ★ 锚点随事务一起交出去(2026-08-17 review K3):配置切到新引擎了,选中的**还是这一条
-    // 收藏**。缺了它,会话侧把缺省当 null,事务成功后锚点被清掉 —— 面板退回选中模型行,
-    // 之后再删这条仍在用的收藏就走不到「先回落默认配置」那条路。
     expect(onCrossEngineSelect).toHaveBeenCalledWith({
       providerId: 'xd',
       modelId: 'gpt-5.5',
       targetAgent: 'claude-code',
       effort: 'low',
-      // 编辑后副本按目标引擎解析的 Fast(cc 那条无 Fast 能力 → false)。
       fast: false,
       favoriteUid: uid,
     });
@@ -3451,7 +3239,6 @@ describe('统一面板 · 编辑选中的收藏同步到 live', () => {
     addModelFavorite({ providerId: 'xd', modelId: 'gpt-5.5', agent: 'codex', effort: 'low' });
     const onUnifiedSelect = vi.fn();
     const onCrossEngineSelect = vi.fn();
-    // 选中的是 Opus 5,那条收藏不是当前锚点。
     renderPanel({
       onUnifiedSelect,
       sessionEngineFilter: {
@@ -3473,18 +3260,11 @@ describe('统一面板 · 编辑选中的收藏同步到 live', () => {
     expect(listModelFavorites()[0]?.agent).toBe('cc');
     expect(onUnifiedSelect).not.toHaveBeenCalled();
     expect(onCrossEngineSelect).not.toHaveBeenCalled();
-    // 收藏行的引擎编辑绝不写模型默认的 override(那是 modelEnginePrefs 的事)。
     expect(getModelEngineOverride('xd', 'gpt-5.5')).toBeUndefined();
   });
 });
 
-/**
- * 「恢复推荐」写进记忆表的是**删除**,不是这一版目录默认的快照(2026-08-17 review H3)。
- * 记忆表是 override 表:表里没有该键 ⇒ 跟随当前版本的目录默认。写快照会把用户钉死在旧默认上,
- * 与同一个动作里 `clearModelEngineOverride` 的语义(删 key = 随版本跟随新推荐)自相矛盾。
- */
 describe('统一面板 · 恢复推荐删记忆键', () => {
-  /** 带删除入口的最小记忆实现(本地 providerModelMemory 的形状)。 */
   function makeMemory(seed?: { effort?: Record<string, string>; fast?: Record<string, FastMode> }) {
     const keyOf = (agent: string, providerId: string, modelId: string) =>
       `${agent}|${providerId}|${modelId}`;
@@ -3527,7 +3307,6 @@ describe('统一面板 · 恢复推荐删记忆键', () => {
         'pi|openrouter|other-model': true,
       },
     });
-    // 选中的是 Opus 5 → GPT-5.6 那一行不是 live 行,只走持久化那一半。
     renderPanel({
       modelMemory: memory.accessors,
       currentProviderId: 'anthropic',
@@ -3538,7 +3317,6 @@ describe('统一面板 · 恢复推荐删记忆键', () => {
       fireEvent.click(within(flyout).getByText('恢复推荐'));
     });
     expect(getModelEngineOverride('openai', 'gpt-5.6')).toBeUndefined();
-    // 当前 Claude Code bridge 与推荐 Codex root 的 wire ID 不同，两格都必须删除。
     for (const key of [
       'claude-code|openai|chatgpt/gpt-5.6',
       'codex|openai|gpt-5.6',
@@ -3557,14 +3335,12 @@ describe('统一面板 · 恢复推荐删记忆键', () => {
       currentProviderId: 'anthropic',
       modelId: 'claude-opus-5',
     });
-    // 恢复推荐前:行显示用户记忆里的 low。
     expect(rowFor('GPT-5.5').querySelector('[data-unified-triple]')?.textContent).toContain('低');
     const flyout = await openRowFlyout('GPT-5.5');
     await act(async () => {
       fireEvent.click(within(flyout).getByText('恢复推荐'));
     });
     first.unmount();
-    // 重开面板(夹具里的记忆是纯 Map,不发变更通知,重挂载才重读)—— 回到目录默认 high。
     const second = renderPanel({
       modelMemory: memory.accessors,
       currentProviderId: 'anthropic',
@@ -3573,8 +3349,6 @@ describe('统一面板 · 恢复推荐删记忆键', () => {
     expect(rowFor('GPT-5.5').querySelector('[data-unified-triple]')?.textContent).toContain('高');
     second.unmount();
 
-    // 服务端把 codex 那条的推荐档改成 low —— 记忆表里没有该键,所以行必须跟着变。
-    // (旧做法把 'high' 快照写进了记忆槽,这里就会仍然显示「高」。)
     const codexModels = (
       providersRef.providers[2] as { models: { codex: { defaultEffort: string }[] } }
     ).models.codex;
@@ -3617,11 +3391,6 @@ describe('统一面板 · 恢复推荐删记忆键', () => {
   });
 });
 
-/**
- * 会话路径的收藏锚点(2026-08-17 review 第三轮 G4)。会话内选中一条收藏时,单引擎链路
- * (onProviderChange)只认 (来源, 模型),锚点被丢掉 —— 重开面板选中的是模型行而不是刚用的
- * 那条收藏,「删除选中收藏回落默认」在会话内也永远走不到。
- */
 describe('统一面板 · 会话内回传收藏锚点', () => {
   it('同引擎选中收藏 → 回传锚点(带这次落下的 wire id 与引擎)', async () => {
     const uid = addModelFavorite({
@@ -3691,7 +3460,6 @@ describe('统一面板 · 会话内回传收藏锚点', () => {
       modelId: 'gpt-5.5',
       onSessionFavoriteAnchorChange,
     });
-    // 跨引擎收藏只在「全部」视图里出现(同引擎视图按定义只列无损可切的行)。
     await act(async () => {
       fireEvent.click((document.querySelector('[data-rail-item="all"]') as HTMLElement));
     });
@@ -3706,19 +3474,12 @@ describe('统一面板 · 会话内回传收藏锚点', () => {
       modelId: 'claude-opus-5',
       targetAgent: 'claude-code',
       effort: 'medium',
-      // 收藏副本的 Fast(未存 = false)同样显式交给事务。
       fast: false,
       favoriteUid: uid,
     });
-    // 跨引擎不走这个回调:记不记由 ChatInput 在事务返回非 false 之后自己决定(取消不记)。
     expect(onSessionFavoriteAnchorChange).not.toHaveBeenCalled();
   });
 
-  /**
-   * Fast 收藏的跨引擎选中(2026-08-17 review):副本的 Fast **开**必须显式进事务入参 ——
-   * 此前入参不带 Fast,事务按目标引擎的旧记忆重解析,收藏 Fast 与记忆值不同时,
-   * 锚点照记、界面照勾,任务却按记忆里的另一个 Fast 在跑。
-   */
   it('跨引擎选中 Fast 收藏:副本的 Fast 开显式随事务交出', async () => {
     const uid = addModelFavorite({
       providerId: 'xd',
@@ -3750,19 +3511,12 @@ describe('统一面板 · 会话内回传收藏锚点', () => {
       providerId: 'xd',
       modelId: 'gpt-5.5',
       targetAgent: 'codex',
-      // 副本未存档位 → 目标条目默认 high;Fast 开(xd/codex 条目具备 Fast 能力)。
       effort: 'high',
       fast: true,
       favoriteUid: uid,
     });
   });
 
-  /**
-   * K3(2026-08-17 review 第四轮):**编辑**选中收藏的引擎也是一次跨引擎事务,但它与
-   * 「选中另一行」「恢复推荐」「删收藏」的锚点语义相反 —— 配置切过去了,选中的**还是这一条
-   * 收藏**。此前这条链路不带 favoriteUid,会话侧把缺省当 null,于是事务成功后锚点被清掉:
-   * 面板退回选中模型行,之后删这条仍在用的收藏也走不到「先回落默认配置」那条路。
-   */
   it('编辑选中收藏的引擎:锚点随事务交出去且仍是同一条收藏(带事务后的目标值)', async () => {
     const uid = addModelFavorite({
       providerId: 'xd',
@@ -3799,18 +3553,14 @@ describe('统一面板 · 会话内回传收藏锚点', () => {
     await act(async () => {
       fireEvent.click(flyout.querySelector('[data-engine-capsule="cc"]') as HTMLElement);
     });
-    // 交出去的是**编辑后**的目标值(目标引擎 + 该引擎的 wire id + 仍被支持的旧档),
-    // 锚点仍指向这条收藏 —— 会话侧据此在事务成功后按目标值重记锚点。
     expect(onCrossEngineSelect).toHaveBeenCalledWith({
       providerId: 'xd',
       modelId: 'gpt-5.5',
       targetAgent: 'claude-code',
       effort: 'low',
-      // 编辑后副本按目标引擎解析的 Fast(cc 那条无 Fast 能力 → false)。
       fast: false,
       favoriteUid: uid,
     });
-    // 记不记仍由 ChatInput 按事务真实结果决定,面板不抢这一步。
     expect(onSessionFavoriteAnchorChange).not.toHaveBeenCalled();
   });
 
@@ -3850,18 +3600,12 @@ describe('统一面板 · 会话内回传收藏锚点', () => {
     await act(async () => {
       fireEvent.click(flyout.querySelector('[data-engine-capsule="cc"]') as HTMLElement);
     });
-    // 入参照样带锚点(取消与否是调用方的事),但副本不落、锚点回调不触发。
     expect(onCrossEngineSelect).toHaveBeenCalledWith(expect.objectContaining({ favoriteUid: uid }));
     expect(listModelFavorites()[0]?.agent).toBe('codex');
     expect(onSessionFavoriteAnchorChange).not.toHaveBeenCalled();
   });
 });
 
-/**
- * M5 新会话接线的**面板侧契约**:草稿把整行直通接走。撤掉 AgentSelect 之后,「换引擎」
- * 只剩这一条路径 —— 回传的 engine 一旦不是行上显示的那个,用户就会看着 Codex 建出
- * 一个 Claude 会话。
- */
 describe('统一面板 · 新会话选中直通', () => {
   const onUnifiedSelect = vi.fn();
 
@@ -3878,7 +3622,6 @@ describe('统一面板 · 新会话选中直通', () => {
     expect(onUnifiedSelect).toHaveBeenCalledWith({
       providerId: 'xd',
       modelId: 'gpt-5.5',
-      // 推荐引擎 = gpt 家族主场 codex;草稿换引擎无损,直接落(档位取 codex 条目默认)。
       engine: 'codex',
       effort: 'high',
       fast: false,
@@ -3887,8 +3630,6 @@ describe('统一面板 · 新会话选中直通', () => {
   });
 
   it('草稿选中行的引擎胶囊:override 落库 + 新引擎整份配置立即写回草稿', async () => {
-    // 草稿换引擎无损:选中行按草稿引擎强制显示,胶囊点完必须把草稿一起切过去,
-    // 否则显示纹丝不动(假按钮)。
     renderPanel({ onUnifiedSelect, currentProviderId: 'xd', modelId: 'gpt-5.5' });
     const flyout = await openRowFlyout('GPT-5.5');
     await act(async () => {
@@ -3948,8 +3689,6 @@ describe('统一面板 · 新会话选中直通', () => {
       React.createElement(ModelSelectorContent, { purpose: 'chat',
         remoteAgent: undefined,
         modelId: 'gpt-5.5',
-        // 选中的收藏 = 草稿正在跑它的副本(2026-08-19 review P2 的完整配置校验):
-        // 引擎对齐副本(vendorKey codex),深度对齐副本解析值(无显式档 → codex 目录默认 high)。
         vendorKey: 'codex',
         effort: 'high',
         onModelChange: vi.fn(),
@@ -3965,7 +3704,6 @@ describe('统一面板 · 新会话选中直通', () => {
     expect(selected[0].getAttribute('data-unified-anchor')).toBe('model::xd::gpt-5.5');
     unmount();
 
-    // 锚点在当前 owner 的收藏里查无此条(删除 / 切账号)→ 不许两头落空。
     render(
       React.createElement(ModelSelectorContent, { purpose: 'chat',
         remoteAgent: undefined,
@@ -4013,10 +3751,6 @@ describe('统一面板 · 新会话选中直通', () => {
   });
 });
 
-/**
- * 2026-08-13 沙盒实测回归锁 —— 五个 bug 里与 DOM 契约有关的四个。
- * 每条都写清「原来错在哪」,避免以后有人把这些属性 / 类当装饰删掉。
- */
 describe('统一面板 · 实测回归', () => {
   it.each(['click', 'contextmenu', 'keyboard'])('%s 打开的配置不会因经过其他行、离开浮层或焦点移动而关闭', async (entry) => {
     renderPanel();
@@ -4085,7 +3819,6 @@ describe('统一面板 · 实测回归', () => {
     fireEvent.click(nextButton);
     const flyout = await screen.findByTestId('unified-model-config-flyout');
     expect(within(flyout).getByText('GPT-5.5')).toBeTruthy();
-    // Radix installs the outside pointer listener on the next task.
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
     fireEvent.pointerDown(document.body, { pointerType: 'mouse', button: 0 });
     expect(screen.queryByTestId('unified-model-config-flyout')).toBeNull();
@@ -4093,14 +3826,10 @@ describe('统一面板 · 实测回归', () => {
   });
 
   it('浮层子树带 data-radix-popper-content-wrapper —— 外层收起判定认它是自己人', async () => {
-    // 原 bug:浮层 portal 到 body 后,MorphPopover 的 document pointerdown 把浮层内的
-    // 点击当 outside,点一下深度档整个选择器连浮层一起消失。morph-popover.tsx 的豁免
-    // 判据就是这个属性(`target.closest('[data-radix-popper-content-wrapper]')`)。
     renderPanel();
     const flyout = await openRowFlyout('Opus 5');
     const slider = flyout.querySelector('[role="slider"]') as HTMLElement;
     expect(slider).toBeTruthy();
-    // 浮层内**任意深处**的节点都要能沿祖先链找到这个标记,外层才不会误判 outside。
     expect(slider.closest('[data-radix-popper-content-wrapper]')).not.toBeNull();
     expect(flyout.closest('[data-radix-popper-content-wrapper]')).not.toBeNull();
   });
@@ -4108,14 +3837,12 @@ describe('统一面板 · 实测回归', () => {
   it('在浮层里改深度:值落到调用方,浮层与列表都还在', async () => {
     const onEffortChange = vi.fn();
     renderPanel({ onEffortChange });
-    // 选中行(Opus 5)的深度是会话实时状态 → 走 onEffortChange。
     const flyout = await openRowFlyout('Opus 5');
     const slider = flyout.querySelector('[role="slider"]') as HTMLElement;
     await act(async () => {
       fireEvent.keyDown(slider, { key: 'ArrowRight' });
     });
     expect(onEffortChange).toHaveBeenCalledWith('high', FROM_PANEL);
-    // 关键回归点:改完档,浮层与列表都不许消失。
     expect(screen.queryByTestId('unified-model-config-flyout')).not.toBeNull();
     expect(screen.getByRole('listbox')).toBeTruthy();
   });
@@ -4131,9 +3858,7 @@ describe('统一面板 · 实测回归', () => {
     await act(async () => {
       fireEvent.click(within(flyout).getByText('恢复推荐'));
     });
-    // 1) override 表真的删了(不是写了一份「等于推荐」的快照)
     expect(getModelEngineOverride('xd', 'gpt-5.5')).toBeUndefined();
-    // 2) 浮层内引擎胶囊回到推荐项(家族主场 codex),底栏不再是「已自定义」
     await waitFor(() => {
       const current = screen.getByTestId('unified-model-config-flyout');
       expect(
@@ -4141,15 +3866,11 @@ describe('统一面板 · 实测回归', () => {
       ).toBe('true');
       expect(within(current).queryByText('恢复推荐')).toBeNull();
     });
-    // 3) 行内三元组跟着回落
     const triple = rowFor('GPT-5.5').querySelector('[data-unified-triple]');
     expect(triple?.getAttribute('title')).toContain('Codex');
   });
 
   it('「恢复推荐」把 Fast 收回**推荐引擎**那一格,即便当前生效引擎的 Fast 是关的', async () => {
-    // 行落在 cc(override)上,而 cc 那条目录条目没有 Fast 能力 → 行上的生效 fast 恒 false;
-    // 推荐引擎(codex)的记忆槽里却留着上次开的 Fast。按生效引擎的值当门就会漏掉这一路:
-    // 恢复推荐后行翻回 codex,⚡ 当场复活。
     setModelEngineOverride('xd', 'gpt-5.5', 'cc');
     const setFast = vi.fn();
     renderPanel({
@@ -4171,7 +3892,6 @@ describe('统一面板 · 实测回归', () => {
     renderPanel();
     const panel = document.querySelector('[data-unified-model-panel]') as HTMLElement;
     const row = rowFor('Opus 5');
-    // jsdom 不排版,给面板与行喂真实矩形,才能验证定位算的是**面板**而不是行。
     panel.getBoundingClientRect = () =>
       ({ top: 100, bottom: 620, left: 900, right: 1360, width: 460, height: 520 }) as DOMRect;
     row.getBoundingClientRect = () =>
@@ -4184,7 +3904,6 @@ describe('统一面板 · 实测回归', () => {
     await waitFor(() => {
       expect(wrapper.style.left).not.toBe('-9999px');
     });
-    // 面板左缘 900 − 间隙 4 − 浮层宽 264 = 632;若误用行矩形会得到 832,一眼可辨。
     expect(wrapper.style.left).toBe('632px');
     expect(wrapper.style.top).toBe('228px');
   });
@@ -4207,15 +3926,10 @@ describe('统一面板 · 实测回归', () => {
   });
 });
 
-/**
- * 合并行接入(归一化行身份 + 每引擎 wire id)。锁的是**两个 id 各走各的路**:
- * 交出去 / 写记忆表的一律是 wire id,记住这一行(override / 收藏 / 锚点)的一律是行身份。
- */
 describe('统一面板 · 合并行与 wire id', () => {
   it('bridge 壳与 root 条目合并成一行,浮层里两个引擎都在候选里', async () => {
     renderPanel();
     const list = screen.getByRole('listbox');
-    // 合并前这里会是两行(GPT-5.6 与 chatgpt/GPT-5.6),合并后只剩一行。
     expect(within(list).getAllByText('GPT-5.6')).toHaveLength(1);
     const flyout = await openRowFlyout('GPT-5.6');
     expect(flyout.querySelector('[data-engine-capsule="codex"]')).toBeTruthy();
@@ -4227,7 +3941,6 @@ describe('统一面板 · 合并行与 wire id', () => {
     await act(async () => {
       fireEvent.click(rowFor('GPT-5.6'));
     });
-    // 推荐引擎 = codex(openai root)→ 发 root 条目的 id。
     expect(onProviderChange).toHaveBeenCalledWith('openai', 'gpt-5.6', 'medium', expect.any(Boolean));
   });
 
@@ -4237,7 +3950,6 @@ describe('统一面板 · 合并行与 wire id', () => {
     await act(async () => {
       fireEvent.click(flyout.querySelector('[data-engine-capsule="cc"]') as HTMLElement);
     });
-    // override 表的 key 是**归一化行身份**,不是任何一条 wire id。
     expect(getModelEngineOverride('openai', 'gpt-5.6')).toBe('cc');
     await act(async () => {
       fireEvent.click(rowFor('GPT-5.6'));
@@ -4261,14 +3973,12 @@ describe('统一面板 · 合并行与 wire id', () => {
         setFast: vi.fn(),
       },
     });
-    // 非选中行(选中的是 Opus 5)→ 改深度落全局记忆。
     const flyout = await openRowFlyout('GPT-5.6');
     const slider = flyout.querySelector('[role="slider"]') as HTMLElement;
     await act(async () => {
       fireEvent.keyDown(slider, { key: 'ArrowRight' });
     });
     expect(setEffort).toHaveBeenCalledWith('codex', 'openai', 'gpt-5.6', 'high');
-    // 读侧同样按 wire id,且**只问生效引擎那一面**:codex 生效时问 root 条目的 id。
     expect(getEffort.mock.calls).toContainEqual(['codex', 'openai', 'gpt-5.6']);
     expect(getEffort.mock.calls).not.toContainEqual(['codex', 'openai', 'chatgpt/gpt-5.6']);
   });
@@ -4359,13 +4069,11 @@ describe('统一面板 · 合并行与 wire id', () => {
   it('服务端默认种子提到顶部「默认」小节并带标识', () => {
     renderPanel();
     const groups = screen.getAllByRole('group');
-    // 夹具里没有 newSessionDefault 标记 → 不该凭空造出默认小节。
     expect(groups.every((group) => group.getAttribute('aria-label') !== '默认')).toBe(true);
     expect(document.querySelector('[data-default-badge]')).toBeNull();
   });
 });
 
-/** 行内折扣徽标是纯展示契约:只在调用方给了已本地化文案时渲染,不自己算折扣。 */
 describe('统一面板 · 行内折扣徽标', () => {
   it('给了文案才渲染,没给就一个节点都不多', async () => {
     const { UnifiedModelRow } = await import('@/components/new-chat/UnifiedModelRow');
@@ -4416,7 +4124,6 @@ describe('统一面板 · 行内折扣徽标', () => {
       onSelect: vi.fn(),
       onStar: vi.fn(),
     };
-    // 设计稿 v4 定稿(F):折扣行 = $ 串亮段填充(亮段宽度 = 折后价比例)+ ↓X% 小字。
     const withBadge = render(
       React.createElement(UnifiedModelRow, {
         ...common,
@@ -4433,11 +4140,9 @@ describe('统一面板 · 行内折扣徽标', () => {
     expect(badge?.textContent).toBe('↓60%');
     const tierNode = withBadge.container.querySelector('[data-price-tier]') as HTMLElement;
     expect(tierNode.getAttribute('title')).toBe('立省 60%');
-    // 整格点亮(Chris 2026-08-14 第二版):$$ 实付 40% → round(0.8)=1 格亮 → 裁掉右侧 50%。
     expect(tierNode.innerHTML).toContain('inset(0 50% 0 0)');
     withBadge.unmount();
 
-    // 折扣档串也保持中性色。
     const solLike = render(
       React.createElement(UnifiedModelRow, {
         ...common,
@@ -4454,7 +4159,6 @@ describe('统一面板 · 行内折扣徽标', () => {
     expect(solNode.innerHTML).toContain('color: var(--text-secondary)');
     solLike.unmount();
 
-    // $$$ 一折(实付 10%)→ 至少 1 格亮，仍用中性色。
     const deepDiscount = render(
       React.createElement(UnifiedModelRow, {
         ...common,
@@ -4472,7 +4176,6 @@ describe('统一面板 · 行内折扣徽标', () => {
     expect(deepNode.innerHTML).toContain('color: var(--text-secondary)');
     deepDiscount.unmount();
 
-    // 无折扣付费行:$ 串用中性色渲染,无 ↓ 徽标。
     const plain = render(
       React.createElement(UnifiedModelRow, {
         ...common,
@@ -4483,7 +4186,6 @@ describe('统一面板 · 行内折扣徽标', () => {
     expect(plain.container.querySelector('[data-price-tier]')?.textContent).toBe('$$$');
     plain.unmount();
 
-    // 限时免费:淡染小徽标。
     const free = render(
       React.createElement(UnifiedModelRow, {
         ...common,
@@ -4493,7 +4195,6 @@ describe('统一面板 · 行内折扣徽标', () => {
     expect(free.container.querySelector('[data-price-free]')).not.toBeNull();
     free.unmount();
 
-    // 不传 = 无报价,不渲染任何价格节点。
     const without = render(React.createElement(UnifiedModelRow, common));
     expect(without.container.querySelector('[data-discount-badge]')).toBeNull();
     expect(without.container.querySelector('[data-price-tier]')).toBeNull();
@@ -4714,15 +4415,12 @@ describe('统一选择器 · 旧偏好与配置变更回归', () => {
       });
       fireEvent.click(within(favorite).getByRole('button', { name: '取消收藏' }));
     });
-    // 同一时刻只提交一笔:Fast 写入在途时,深度与删除都还没发出。
     expect(onFastModeChange).toHaveBeenCalledTimes(1);
     expect(onEffortChange).not.toHaveBeenCalled();
     expect(listModelFavorites()).toHaveLength(1);
     await act(async () => {
       fastWrites[0]?.(true);
     });
-    // Fast 落定、收藏副本写入后,才按点击顺序提交排队的深度,最后执行删除;
-    // 全程没有第二笔并发写入。
     await waitFor(() => expect(listModelFavorites()).toHaveLength(0));
     expect(onFastModeChange).toHaveBeenCalledTimes(1);
   });
@@ -4944,7 +4642,6 @@ describe('global default A contract', () => {
       onFastModeChange: undefined });
     expect(container.querySelector('[data-unified-model-panel]')).not.toBeNull();
     await act(async () => { fireEvent.click(rowFor('GPT-5.5')); });
-    // The same model also has Codex/high/Fast, but this field can only write cc.
     expect(change).toHaveBeenLastCalledWith('xd', 'gpt-5.5', 'medium', false);
   });
 
@@ -4982,9 +4679,6 @@ describe('settings configuration without shared memory', () => {
   });
 });
 
-// #4286: the old Worker form mocked ModelSelector and selectWorkerModels, so it could
-// not detect SSH removing Pi from the visible union. Unit/jsdom exercises the real
-// popover -> picker -> onCreate route, plus its existing SSH and empty-set guards.
 describe('Worker creation with the real model picker', () => {
   const originalProviders = providersRef.providers;
   const apiModel = { id: 'kimi-k2.5', name: 'Worker Pi API', contextWindow: 200000,
@@ -5060,7 +4754,6 @@ describe('Worker creation with the real model picker', () => {
   });
 });
 
-// Teammate settings and Worker creation use the real picker, including portaled config.
 vi.mock('@/hooks/useAvailableAgents', () => ({
   useModelPickerAgents: () => ['claude-code', 'codex', 'pi'],
   useAvailableAgents: () => ({
@@ -5095,7 +4788,6 @@ describe('teammate settings selected location catalog', () => {
     workerCapabilities.byAgent = {};
   });
 
-  // 伙伴只用一个模型(2026-11-26)：原先也测备用位置，备用取消后只剩主模型这一处。
   it('shows shared-only Gemini and Terra in the model picker', async () => {
     for (const model of models) {
       const route = { harness: 'codex' as const, providerId: 'xd', model: model.id,
@@ -5130,9 +4822,6 @@ describe('teammate settings selected location catalog', () => {
 });
 
 describe('Teammate settings with the real model picker', () => {
-  // PR #11683 reviews (model-groups.md §6.2), unit, real editor + picker in a controlled form like the settings
-  // pages: picking a group records it at once (an immediate Create keeps it); the preview only swaps in the group's
-  // source while the entry still holds that group. Minimal inputs: resolve late after re-picking the same plain model.
   it('records a model group at once, fills in its source from the preview, and drops a late preview after a plain pick', async () => {
     type Route = { harness: 'codex'; providerId: string; model: string; effort: string; fastMode: boolean; modelGroup?: string };
     const route: Route = { harness: 'codex', providerId: 'xd', model: 'gpt-5.5', effort: 'high', fastMode: false };
@@ -5141,11 +4830,8 @@ describe('Teammate settings with the real model picker', () => {
     vi.stubGlobal('electronAPI', { ...window.electronAPI, modelGroups: {
       get: vi.fn(async () => ({ routes: [{ id: 'grp', name: 'Late group', strategy: 'order',
         candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-5.6' }] }] })),
-      // The open picker also reads each route's balance through the same look-only resolve (mixed balance on the rail,
-      // 2026-11-30); only what is asked once a group has been picked is the preview this test holds back.
       resolve: vi.fn(() => (previewing ? new Promise((resolve) => { previews.push(resolve); }) : Promise.resolve(null))),
     } });
-    // The client caches the config per account: leave it empty for the following tests.
     onTestFinished(async () => {
       vi.stubGlobal('electronAPI', { ...window.electronAPI, modelGroups: { get: async () => ({ routes: [] }) } });
       await act(async () => { await refreshModelGroups(); });
@@ -5174,24 +4860,18 @@ describe('Teammate settings with the real model picker', () => {
     };
 
     await chooseGroup();
-    // Recorded before the preview returns: submitting now keeps the group, with the previous model as its fallback.
     expect(saved.at(-1)).toEqual([{ ...route, modelGroup: 'grp' }]);
     await act(async () => previews.shift()!(routed));
-    // The group's effort comes with its source; the previous model's 'high' is not kept (review r4640307228).
     expect(saved.at(-1)).toEqual([expect.objectContaining({ providerId: 'openai', model: 'gpt-5.6', effort: 'low', modelGroup: 'grp' })]);
 
     await act(async () => setChain([route]));
     await chooseGroup();
     const count = saved.length;
-    // The same plain model is picked again before the preview returns: the final chain equals the original one.
     await act(async () => setChain([route]));
     await act(async () => previews.shift()!(routed));
     expect(saved.length).toBe(count);
   });
 
-  // PR #11683 review r4640307222, unit, real editor + picker: the "choose a model first" page starts with no entry
-  // and drops changes without a model, so recording the group alone is lost; the preview must create the entry.
-  // Minimal input: an empty chain and a routed preview.
   it('creates the first entry from the group preview when the chain is empty', async () => {
     vi.stubGlobal('electronAPI', { ...window.electronAPI, modelGroups: {
       get: vi.fn(async () => ({ routes: [{ id: 'grp', name: 'First group', strategy: 'order',
@@ -5207,7 +4887,7 @@ describe('Teammate settings with the real model picker', () => {
     function Form() {
       const [chain, setState] = React.useState<Array<{ model: string }>>([]);
       return <BotModelChainEditor value={chain as never} onChange={(next) => {
-        if (!next[0]?.model) return; // like BotsHomeView's model-selection page
+        if (!next[0]?.model) return;
         saved.push(next); setState(next);
       }} />;
     }
@@ -5224,9 +4904,6 @@ describe('Teammate settings with the real model picker', () => {
       harness: 'codex', providerId: 'openai', model: 'gpt-5.6', effort: 'low', modelGroup: 'grp' })]));
   });
 
-  // model-groups.md §6.2, user 2026-11-20「漏了补全客户端」, unit, real editor + picker: editing a companion on
-  // another computer offers that computer's groups (from its settings form). Choosing one only records it — that
-  // computer fills the source on save — and there is no manage entry for this computer's settings.
   it('offers the host computer\'s groups for a remote companion and records a choice without a local preview', async () => {
     const route = { harness: 'codex' as const, providerId: 'xd', model: 'gpt-5.5', effort: 'high', fastMode: false };
     const resolve = vi.fn();
@@ -5248,9 +4925,6 @@ describe('Teammate settings with the real model picker', () => {
     expect(resolve).not.toHaveBeenCalled();
   });
 
-  // PR #11683 review r4641455507, unit, real editor + picker: a companion on another computer with no model yet
-  // (backups were removed 2026-11-26; this was first written for a new backup) must still reach the form when a host
-  // group is chosen — the host replaces the placeholder source on save. Minimal input: empty chain, pick a host group.
   it('submits a host model group chosen for a remote companion that has no model yet', async () => {
     vi.stubGlobal('electronAPI', { ...window.electronAPI, modelGroups: { get: vi.fn(async () => ({ routes: [] })), resolve: vi.fn() } });
     const hostModelGroups = { routes: [{ id: 'host-grp', name: 'Host group', strategy: 'order' as const, effort: 'low',
@@ -5270,8 +4944,6 @@ describe('Teammate settings with the real model picker', () => {
       harness: 'codex', providerId: 'host-xd', model: 'gpt-5.6', effort: 'low', modelGroup: 'host-grp' })]);
   });
 
-  // PR #11683 review r4641455511, unit, real editor + picker: switching an entry from one group to another whose
-  // preview finds nothing keeps the group it had, instead of leaving a plain model. Minimal input: G1 entry, G2 unavailable.
   it('keeps the previous group when another group has nothing usable', async () => {
     const route = { harness: 'codex' as const, providerId: 'openai', model: 'gpt-5.6', effort: 'low', fastMode: false, modelGroup: 'g1' };
     vi.stubGlobal('electronAPI', { ...window.electronAPI, modelGroups: {
@@ -5301,10 +4973,6 @@ describe('Teammate settings with the real model picker', () => {
     await waitFor(() => expect(saved.at(-1)).toEqual([route]));
   });
 
-  // #10207, unit: existing picker tests only supplied ready catalogs. A missing local
-  // snapshot must show loading, then update the open picker without rewriting the
-  // saved route. The real BotModelChainEditor -> ModelRouteSelector -> ModelSelector
-  // -> UnifiedModelPanel path runs here; only the catalog input is controlled.
   it('shows a pending local catalog and updates the open teammate picker when it becomes ready', async () => {
     const readyProviders = providersRef.providers;
     const route = { harness: 'codex' as const, providerId: 'xd', model: 'gpt-5.5', effort: 'high', fastMode: false };
@@ -5327,7 +4995,6 @@ describe('Teammate settings with the real model picker', () => {
     expect(rowFor('GPT-5.5')).toBeTruthy();
     expect(change).not.toHaveBeenCalled();
 
-    // The same mounted picker loses its usable snapshot on an owner switch.
     providersRef.providers = [];
     providersRef.loading = true;
     view.rerender(<BotModelChainEditor value={[route]} onChange={change} />);
@@ -5408,7 +5075,6 @@ describe('Teammate settings with the real model picker', () => {
   });
 });
 
-// 原为备用模型的 Harness 选择；伙伴只用一个模型(2026-11-26)后改测这唯一的模型。
 it('teammate model exposes supported Harness choices', async () => {
   const change = vi.fn();
   function Editor() {
@@ -5471,7 +5137,6 @@ describe('harness configuration keeps the model menu open', () => {
     if (outcome === 'success') {
       expect(screen.getByTestId('unified-model-config-flyout')
         .querySelector('[data-engine-capsule="cc"]')?.getAttribute('aria-pressed')).toBe('true');
-      // Switching back must clear the pending intent through the same transaction.
       await act(async () => {
         fireEvent.click(screen.getByTestId('unified-model-config-flyout')
           .querySelector('[data-engine-capsule="codex"]') as HTMLElement);
@@ -5485,8 +5150,6 @@ describe('harness configuration keeps the model menu open', () => {
   });
 });
 
-// 外层 ModelSelector 打开的面板必须把「当前选中的是哪条收藏」带进去(2026-10-10 @greptileai P1:
-// 上一次修复的注释把那行的属性透传一起注释掉了,面板恒收到 selectedFavoriteUid=null)。
 describe('外层 ModelSelector · 取消当前选中的收藏先应用默认配置', () => {
   it('selectedFavoriteUid 透传到面板:删它是回落默认 + 清锚点,不是直接删记录', async () => {
     const uid = addModelFavorite({ providerId: 'xd', modelId: 'gpt-5.5', agent: 'cc', effort: 'low' });
@@ -5516,7 +5179,6 @@ describe('外层 ModelSelector · 取消当前选中的收藏先应用默认配�
     await act(async () => {
       fireEvent.click(star);
     });
-    // 属性丢了只会走到「直接删记录」那一支:没有先应用默认配置,也不清锚点。
     expect(onUnifiedSelect).toHaveBeenCalledWith({
       providerId: 'xd',
       modelId: 'gpt-5.5',
@@ -5530,10 +5192,6 @@ describe('外层 ModelSelector · 取消当前选中的收藏先应用默认配�
   });
 });
 
-// 2026-12-02 用户裁决(取代 2026-11-30「停在上次那一格」，model-selector-unified.md §1.6)：
-// 每次打开选择器默认定位到当前选中项所在的那一栏（含对应二级菜单）；未选中/跟随默认/当前供应商不在左栏时回落「全部」。
-// 同时验证：托管中的自定义路由在列表只亮自定义路由行且停在「智能路由 → 自定义路由」；多账号插件引擎（如 Antigravity）
-// 合成的合并路由归进「智能路由」二级页签，同时 Antigravity 本身照常留在左栏。Tier: unit。
 describe('统一面板 · 打开时定位到当前选中项所在栏', () => {
   const pressed = () => document.querySelector('[data-rail-item][aria-pressed="true"]')?.getAttribute('data-rail-item');
   const pressedSub = () => document.querySelector('[data-picker-sub-tab][aria-pressed="true"]')?.getAttribute('data-picker-sub-tab');
@@ -5544,12 +5202,10 @@ describe('统一面板 · 打开时定位到当前选中项所在栏', () => {
     const first = renderPanel({ recordRecentUsage: true, currentProviderId: 'anthropic', modelId: 'claude-opus-5' }, { keepInitialRail: true });
     expect(pressed()).toBe('provider:anthropic');
     expect(document.querySelector('[data-group-provider="openai"]')).toBeNull();
-    // 用户手动切到别的栏后，不再被拉回。
     await act(async () => { fireEvent.click(railCell('provider:openai')); });
     expect(pressed()).toBe('provider:openai');
     first.unmount();
 
-    // 重开且当前选中仍是 anthropic：重新定位回 anthropic；换选 openai 则定位到 openai。
     const reopenAnthropic = renderPanel({ recordRecentUsage: true, currentProviderId: 'anthropic', modelId: 'claude-opus-5' }, { keepInitialRail: true });
     expect(pressed()).toBe('provider:anthropic');
     reopenAnthropic.unmount();
@@ -5558,7 +5214,6 @@ describe('统一面板 · 打开时定位到当前选中项所在栏', () => {
     expect(pressed()).toBe('provider:openai');
     reopenOpenAi.unmount();
 
-    // 跟随默认 / 当前供应商不在左栏时回落「全部」。
     const fallback = renderPanel({ currentProviderId: 'gone-provider', modelId: 'unknown' }, { keepInitialRail: true });
     expect(pressed()).toBe('all');
     expect(screen.getAllByRole('option').length).toBeGreaterThan(0);
@@ -5658,8 +5313,6 @@ describe('统一面板 · 打开时定位到当前选中项所在栏', () => {
       ],
     };
 
-    // 1) 托管中的自定义智能路由：停在「智能路由 → 自动」（原「自定义路由」改名），且不重复渲染「智能路由」分组标题；
-    //    切回 Anthropic 栏时具体模型不再打勾。
     const managedSelection = { type: 'route' as const, id: 'my-route' };
     const managed = renderPanel({
       currentProviderId: 'anthropic',
@@ -5677,15 +5330,12 @@ describe('统一面板 · 打开时定位到当前选中项所在栏', () => {
     expect(pressedSub()).toBe(':groups');
     expect(document.querySelector('[data-picker-sub-tab=":groups"]')?.textContent).toContain('modelGroups.picker.autoTab');
     expect(document.querySelector('[role="group"][aria-label="modelGroups.title"]')?.textContent).not.toContain('modelGroups.title');
-    // Antigravity 本身仍在左栏独立显示，合并路由作为二级页签出现在「智能路由」里。
     expect(document.querySelector(`[data-rail-item="plugin-engine:${agyProviderId}"]`)).toBeTruthy();
     expect(document.querySelector('[data-picker-sub-tab="sroute:auto:antigravity"]')).toBeTruthy();
-    // 切到 Anthropic 栏，底下被路由挑出的 claude-opus-5 不再显示选中态。
     await act(async () => { fireEvent.click(railCell('provider:anthropic')); });
     expect(rowFor('Opus 5').getAttribute('aria-selected')).toBe('false');
     managed.unmount();
 
-    // 2) 选中 Antigravity 合并路由下的模型时，打开直接定位到「智能路由 → Antigravity 合并路由」二级页签。
     const mergedSelection = { type: 'route' as const, id: 'src:agy:gemini-4-neon' };
     const mergedAgy = renderPanel({
       currentProviderId: agyProviderId,
@@ -5708,7 +5358,6 @@ describe('统一面板 · 打开时定位到当前选中项所在栏', () => {
     expect(document.querySelector(`[data-rail-item="plugin-engine:${agyProviderId}"]`)).toBeTruthy();
     mergedAgy.unmount();
 
-    // 3) 直接选 Antigravity 插件引擎（无合并路由绑定）时，打开直接定位到左栏 Antigravity 格。
     const directAgy = renderPanel({
       currentProviderId: agyProviderId,
       modelId: 'gemini-4-neon',
@@ -5750,7 +5399,6 @@ describe('统一面板 · 打开时定位到当前选中项所在栏', () => {
     const routeFavorite = document.querySelector<HTMLElement>(`[data-unified-anchor="fav::${routeUid}"]`);
     expect(routeFavorite).toBeTruthy();
     expect(document.querySelector(`[data-unified-anchor="fav::${otherUid}"]`)).toBeNull();
-    // 收藏压在自己排的路由与合并后的供应商分组之前。
     const customRoute = [...document.querySelectorAll<HTMLElement>('[role="option"]')]
       .find((row) => row.textContent?.includes('顶级主力'));
     const mergedRow = document.querySelector<HTMLElement>('[data-unified-anchor="model::sroute:auto:openai::gpt-5.6"]');
@@ -5800,7 +5448,6 @@ describe('统一面板 · 打开时定位到当前选中项所在栏', () => {
       expect(button).toBeTruthy();
       return button!;
     };
-    // 在「智能路由 → 全部」收藏合并后插件引擎的模型；再到没合并的插件引擎那一格收藏一条。
     await act(async () => { fireEvent.click(railCell('model-groups')); });
     expect(pressedSub()).toBe(':all');
     await act(async () => { fireEvent.click(star('sroute:auto:antigravity#gemini-4-neon')); });
@@ -5830,7 +5477,6 @@ describe('统一面板 · 打开时定位到当前选中项所在栏', () => {
     expect(pressedSub()).toBe(':favorites');
     first.unmount();
 
-    // 重开：回到当前选中的 anthropic，不再被上次停在「全部 → 收藏」带偏。
     const second = renderPanel({ recordRecentUsage: true, currentProviderId: 'anthropic', modelId: 'claude-opus-5' }, { keepInitialRail: true });
     expect(pressed()).toBe('provider:anthropic');
     second.unmount();
@@ -5847,14 +5493,12 @@ describe('统一面板 · 打开时定位到当前选中项所在栏', () => {
     expect(pinned).toBeTruthy();
     expect(scroller).toBeTruthy();
     expect(searchRow).toBeTruthy();
-    // 二级页签在滚动容器之外(固定顶部)，搜索框在右侧滚动容器之内、但在 role="listbox" 之外。
     expect(scroller.contains(pinned)).toBe(false);
     expect(pinned.contains(document.querySelector('[data-picker-sub-tabs]'))).toBe(true);
     expect(scroller.contains(searchRow)).toBe(true);
     expect(scroller.contains(listbox)).toBe(true);
     expect(listbox.contains(searchRow)).toBe(false);
 
-    // 搜索时二级页签收起、搜索框节点保持不变且不丢焦点。
     searchInput.focus();
     expect(document.activeElement).toBe(searchInput);
     await act(async () => { fireEvent.change(searchInput, { target: { value: 'GPT' } }); });
@@ -5862,13 +5506,11 @@ describe('统一面板 · 打开时定位到当前选中项所在栏', () => {
     expect(screen.getByRole('textbox')).toBe(searchInput);
     expect(document.activeElement).toBe(searchInput);
 
-    // 清空搜索后二级页签恢复固定在顶部，焦点仍在搜索框。
     await act(async () => { fireEvent.change(searchInput, { target: { value: '' } }); });
     expect(document.querySelector('[data-pinned-sub-tabs]')).toBeTruthy();
     expect(screen.getByRole('textbox')).toBe(searchInput);
     expect(document.activeElement).toBe(searchInput);
 
-    // 二级页签锁定单行横向滚动(不换行挤压列表)，竖向滚轮在溢出时转为横向 scrollLeft。
     const tabs = document.querySelector('[data-picker-sub-tabs]') as HTMLElement;
     expect(tabs.className).toContain('flex-nowrap');
     expect(tabs.className).toContain('overflow-x-auto');
@@ -5900,7 +5542,6 @@ describe('统一面板 · 最近使用记录与陈列', () => {
     expect(listRecentModels().map((item) => `${item.providerId}:${item.modelId}`)).toEqual([
       'openai:gpt-5.6',
     ]);
-    // 最近只作为侧栏「最近」格的独立视图,不再混进全部 / 供应商列表(2026-09-16 实测裁决)。
     expect(document.querySelector('[data-group-label="最近"]')).toBeNull();
   });
 
@@ -5938,7 +5579,6 @@ describe('统一面板 · 最近使用记录与陈列', () => {
     await act(async () => {
       fireEvent.click(rowFor('GPT-5.6'));
     });
-    // 选择还在飞:用户登出 / 切到本地模式(另一个分区)。
     await act(async () => {
       setRecentModelsOwner('user-b');
     });
@@ -5946,18 +5586,15 @@ describe('统一面板 · 最近使用记录与陈列', () => {
       settle?.(true);
       await pending;
     });
-    // 异步链条(选模回调 → 记录判定)还要再让一拍,避免 act 警告。
     await act(async () => {
       await Promise.resolve();
     });
-    // 旧 Promise 落地时归属已变 → 整条丢弃,新分区看不到这条记录。
     expect(listRecentModels()).toEqual([]);
   });
 
   it('设置类入口(configurationEnabled=false)不渲染无响应的自定义按钮 / 不宣告 ←', async () => {
     renderPanel({ configurationEnabled: false });
     const row = rowFor('GPT-5.5');
-    // 之前只靠面板层 noop 中和,按钮与快捷键仍宣告存在(点了没反应)。
     expect(row.querySelector('[data-row-customize]')).toBeNull();
     expect(row.getAttribute('aria-keyshortcuts')).toBeNull();
     const contextMenu = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
@@ -5967,7 +5604,6 @@ describe('统一面板 · 最近使用记录与陈列', () => {
       fireEvent.keyDown(row, { key: 'ArrowLeft' });
     });
     expect(screen.queryByTestId('unified-model-config-flyout')).toBeNull();
-    // 选模型本身不受影响。
     await act(async () => {
       fireEvent.click(row);
     });
@@ -5990,7 +5626,6 @@ describe('统一面板 · 最近使用记录与陈列', () => {
     const list = screen.getByRole('listbox');
     expect(within(list).getByText('GPT-5.6')).toBeTruthy();
     expect(within(list).queryByText('GPT-5.5')).toBeNull();
-    // 最近面板与收藏面板一致:L2 显示 provider 来源(来源详情行),不是模型描述。
     const sourceRow = list.querySelector('[data-model-source-details]');
     expect(sourceRow?.textContent).toContain('OpenAI');
     expect(within(list).queryByText(/A very long English description/)).toBeNull();
@@ -6005,9 +5640,6 @@ describe('统一面板 · 最近使用记录与陈列', () => {
   });
 
   it('远程目录(device-link / 浏览另一台)不展示本机「最近」(2026-10-17 review P1)', async () => {
-    // 远程目录与本地同源(同 provider+modelId):不设门时本机历史会解析成远端快捷方式
-    // (点去另一台跑、点星改远端收藏)。记录没有设备字段,读侧与写侧同一道 deviceId 门。
-    // providersRef 的元素类型是 unknown(与本文件 295 行既有写法同构,需 as object)。
     remoteProvidersRef.providers = providersRef.providers.map((provider) => ({
       ...(provider as object),
       remoteInvocationEnabled: true,
@@ -6024,7 +5656,6 @@ describe('统一面板 · 最近使用记录与陈列', () => {
     } finally {
       remoteProvidersRef.providers = [];
     }
-    // 本机历史不丢:回到本机目录仍在。
     expect(listRecentModels()).toHaveLength(1);
   });
 
@@ -6040,7 +5671,6 @@ describe('统一面板 · 最近使用记录与陈列', () => {
     await act(async () => {
       fireEvent.click(rowFor('GPT-5.6'));
     });
-    // 副本存的是 cc 引擎 → 按 cc 的 wire id 与 high 档发出。
     expect(onProviderChange).toHaveBeenCalledWith(
       'openai',
       'chatgpt/gpt-5.6',
@@ -6055,7 +5685,6 @@ describe('统一面板 · 最近使用记录与陈列', () => {
     await act(async () => {
       fireEvent.click(document.querySelector('[data-picker-sub-tab=":recent"]') as HTMLElement);
     });
-    // 未收藏:悬停星是「存为收藏」,点一下把这份副本存进收藏。
     await act(async () => {
       fireEvent.click(within(screen.getByRole('listbox')).getByRole('button', { name: '存为收藏' }));
     });
@@ -6065,12 +5694,10 @@ describe('统一面板 · 最近使用记录与陈列', () => {
       modelId: 'gpt-5.6',
       agent: 'codex',
     });
-    // 星标点亮(按钮语义变为「取消收藏」)。
     expect(
       within(screen.getByRole('listbox')).getByRole('button', { name: '取消收藏' }),
     ).toBeTruthy();
 
-    // 再点一次 → 移除匹配的那条收藏,星灭。
     await act(async () => {
       fireEvent.click(within(screen.getByRole('listbox')).getByRole('button', { name: '取消收藏' }));
     });
@@ -6092,7 +5719,6 @@ describe('统一面板 · 最近使用记录与陈列', () => {
   });
 
   it('星标先圈定来源 + 模型:另一型号的收藏即使三元组巧合一致也不误命中(2026-09-16 review P0)', async () => {
-    // gpt-5.5 的收藏解析后与 gpt-5.6 的这条副本同引擎 / 同档 / 同 Fast —— 只有模型不同。
     addModelFavorite({ providerId: 'openai', modelId: 'gpt-5.5', agent: 'codex' });
     recordRecentModel({ providerId: 'openai', modelId: 'gpt-5.6', agent: 'codex' }, 1000);
     renderPanel();
@@ -6100,9 +5726,7 @@ describe('统一面板 · 最近使用记录与陈列', () => {
       fireEvent.click(document.querySelector('[data-picker-sub-tab=":recent"]') as HTMLElement);
     });
     const list = screen.getByRole('listbox');
-    // 不能点亮:本行并没有被收藏。
     expect(within(list).getByRole('button', { name: '存为收藏' })).toBeTruthy();
-    // 点星只能新增 gpt-5.6 这条,绝不能把 gpt-5.5 的收藏删掉。
     await act(async () => {
       fireEvent.click(within(list).getByRole('button', { name: '存为收藏' }));
     });
@@ -6125,9 +5749,7 @@ describe('统一面板 · 最近使用记录与陈列', () => {
     await act(async () => {
       fireEvent.click(rowFor('GPT-5.6'));
     });
-    // 选择真的应用(同引擎链路回调拿到行配置)……
     expect(onProviderChange).toHaveBeenCalledWith('openai', 'gpt-5.6', 'medium', false);
-    // ……锚点才记上命中的那条收藏(与收藏行同构;不传就是「选中态回落到模型行」)。
     expect(onSessionFavoriteAnchorChange).toHaveBeenCalledWith(
       expect.objectContaining({ uid, engine: 'codex', providerId: 'openai' }),
     );
@@ -6142,7 +5764,6 @@ describe('统一面板 · 最近使用记录与陈列', () => {
     const row = rowFor('GPT-5.6');
     expect(row.getAttribute('aria-keyshortcuts')).toBeNull();
     expect(row.querySelector('[data-row-customize]')).toBeNull();
-    // 右键不 preventDefault(不吞原生菜单),也不开浮层。
     const contextMenu = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
     await act(async () => {
       row.dispatchEvent(contextMenu);
@@ -6179,8 +5800,6 @@ describe('统一面板 · 最近使用记录与陈列', () => {
     await act(async () => {
       fireEvent.click(within(screen.getByRole('listbox')).getByRole('button', { name: '取消收藏' }));
     });
-    // 删的正是正在跑的那一份 → 先把默认配置应用出去(与收藏视图逐字同一条链路),
-    // 再删记录;否则配置与选中态会分家。
     expect(onUnifiedSelect).toHaveBeenCalledWith({
       providerId: 'xd',
       modelId: 'gpt-5.5',
@@ -6216,7 +5835,6 @@ describe('统一面板 · 最近使用记录与陈列', () => {
     await act(async () => {
       fireEvent.click(rowFor('Opus 5'));
     });
-    // 跨引擎不走 onProviderChange(selectRow 内改道),锚点随事务一起交出去。
     expect(onProviderChange).not.toHaveBeenCalled();
     expect(onCrossEngineSelect).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -6229,13 +5847,6 @@ describe('统一面板 · 最近使用记录与陈列', () => {
 });
 
 describe('模态对话框滚动锁下的面板滚轮放行', () => {
-  // 回归(2026-10-22 用户报告:添加伙伴对话框里服务商一多,左侧 rail 任何方式都滚不到,
-  // 右侧列表只能拖滚动条)。根因:Radix 模态 Dialog 用 react-remove-scroll 锁背景滚动,
-  // 其 document 冒泡段 wheel 监听把落在对话框内容(shard)之外的事件一律 preventDefault;
-  // 面板 portal 到 body,不在 shard 内,滚轮全灭。修复 = 面板各滚动面上 stopPropagation,
-  // 事件到不了 document 就不会被拦,原生滚动照常。这里挂 document 级 wheel 监听模拟
-  // react-remove-scroll 的挂载点:修复前这些 wheel 全部到达 document(断言失败),
-  // 修复后一个都不该到达。
   it('列表、rail 与配置浮层的 wheel 事件不泄露到 document', async () => {
     renderPanel();
     const reachedDocument = vi.fn();
@@ -6283,9 +5894,6 @@ describe('verified DeepSeek aliases in the actual model panel', () => {
   });
 });
 
-// Integration: chosen design C has one source average, and inspecting a reset
-// reminder must never select a model or allocate an account. Existing cases had
-// only an unconfigured pool; this uses two logged-in accounts in the real panel.
 it('shows one account-pool overview and opens reset details without changing the model', async () => {
   const onModelChange = vi.fn();
   const command = vi.fn(async ({providerId}: {providerId:string}) => ({
@@ -6307,7 +5915,6 @@ it('shows one account-pool overview and opens reset details without changing the
   expect(summary.textContent).not.toContain('subscriptionAccounts.quotaAverage');
   expect(view.container.querySelector('[data-weekly-remaining="57"]')).not.toBeNull();
   expect(summary.textContent).toMatch(/80%.*6h/);
-  // 2026-12-05：到重置时用不完是「尽情用」的邀请，时间用青绿，不用黄红。
   expect(summary.querySelector('[data-pool-reset-time]')?.className).toContain('quota-bar-spare');
   expect(summary.getAttribute('aria-label')).toContain('后重置');
   expect(summary.textContent).not.toContain('subscriptionAccounts.quotaResetSoon');
@@ -6319,9 +5926,6 @@ it('shows one account-pool overview and opens reset details without changing the
   expect(command.mock.calls.every(([value])=>['preview','read'].includes((value as any).action))).toBe(true);
 });
 
-// Bug: a one-account source repeated its account under the title that already names it
-// ("OpenAI · a@x" then "a@x · Remaining 14%"). Review #11003: a generated name truncated to
-// 50 characters holds only part of a long account, so the full account line must stay.
 it.each([
   { identity: 'only@example.test', truncated: false },
   { identity: 'a-very-long-subscription-account-name@example.test', truncated: true },
@@ -6348,12 +5952,6 @@ it.each([
   }
 });
 
-// Rule (model-selector-unified.md「已隐藏区」): hiding a provider only folds it out of the regular
-// list; it must stay reachable. The gap: every existing case builds the list from visible
-// providers, so a regression that drops hidden providers from the panel's data (the obvious way
-// to implement hiding) leaves the user unable to pick them and loses their favorites. Minimal
-// failing input: one listed provider plus one with `hidden: true`. Tier: component (real
-// ModelSelectorContent + UnifiedModelPanel, catalog from the providers mock).
 describe('providers hidden from the picker stay reachable', () => {
   const originalProviders = providersRef.providers;
   afterEach(() => { providersRef.providers = originalProviders; });
@@ -6370,7 +5968,6 @@ describe('providers hidden from the picker stay reachable', () => {
     const list = within(screen.getByRole('listbox'));
     expect(list.getByText('Listed Model')).toBeTruthy();
     expect(list.queryByText('Hidden Model')).toBeNull();
-    // The rail offers no entry for it either: hiding is about the picker's regular surface.
     expect(document.querySelector('[data-rail-item="provider:tucked"]')).toBeNull();
     const toggle = document.querySelector('[data-hidden-models-toggle]') as HTMLElement;
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
@@ -6380,9 +5977,6 @@ describe('providers hidden from the picker stay reachable', () => {
     expect(change).toHaveBeenCalledWith('tucked', 'tucked-model', expect.any(String), false);
   });
 
-  // PR #11565 review: a model whose own picker switch is off lives only in the hidden fold. Its
-  // star worked there, but favorites resolved against the regular list, so the saved favorite
-  // never appeared. Minimal input: one listed model, one switched off, starred from the fold.
   it('a model starred inside the hidden fold shows up under favorites', async () => {
     hiddenModelIds.add('quiet-model');
     try {
@@ -6397,8 +5991,6 @@ describe('providers hidden from the picker stay reachable', () => {
     } finally { hiddenModelIds.delete('quiet-model'); }
   });
 
-  // #13137, unit: expanding individually hidden models must bound interactive rows
-  // and include offscreen long names when measuring the picker.
   it('windows a large hidden section and sizes for its widest model', async () => {
     const provider = source('quiet', 'Quiet', 'Listed Model');
     const wideName = 'Long hidden model name '.repeat(5).trim();
@@ -6429,19 +6021,6 @@ describe('providers hidden from the picker stay reachable', () => {
   });
 });
 
-/**
- * 测试价值(行尾强度标 · 对话入口单击即收起)
- * - 生产入口与可观察结果:真实 ModelSelectorContent → UnifiedModelPanel → UnifiedModelRow / PluginEnginesSection
- *   → EffortQuickMenu。点行尾的强度标就地弹出「拉杆 + 速度档」,写入真的落到草稿或任务并回显在那一行上,
- *   不选中这一行、不收面板;单击 / Enter / 空格选中一行即收起且只写一次;对话入口的底栏只剩左侧入口
- *   (「配置模型」/ 远程电脑名),没有拉杆与速度按钮。
- * - Bug／规则依据:2026-11-30 用户裁决 —— 面板里不要双击、底栏不放拉杆与速度,强度和速度改从行尾标调
- *   (docs/product-rules/model-selector-unified.md §1.2)。此前 #13878 的单击留面板 + 底栏拉杆与输入框旁的
- *   强度菜单(#12952)并存,同一件事有两套入口。
- * - 现有覆盖缺口:既有用例只覆盖配置浮层(「自定义」按钮)与旧底栏,没有行尾标这一入口。
- * - 最小失败输入:草稿选中 Opus 5(中)→ 点它行尾的强度标 → 拉杆 ArrowRight;Codex 的 GPT-5.5 → 行尾标 → 快速。
- * - tier:unit(jsdom 真组件,写入用内存回调,无网络 / 计时)。
- */
 describe('统一面板 · 行尾强度标与对话入口', () => {
   type DraftSelection = { providerId: string; modelId: string; effort?: Effort; engine: 'cc' | 'codex' | 'pi'; fast: FastMode };
   function QuickDraft({ select, dismiss, quick = true }: {
@@ -6487,14 +6066,11 @@ describe('统一面板 · 行尾强度标与对话入口', () => {
     const menu = await openRowQuickMenu(rowFor('Opus 5'));
     expect(menuSlider(menu).getAttribute('aria-valuenow')).toBe('1');
     await act(async () => fireEvent.keyDown(menuSlider(menu), { key: 'ArrowRight' }));
-    // 松手后停在新档,不弹回推荐档;行尾标跟着变。
     await waitFor(() => expect(menuSlider(menu).getAttribute('aria-valuenow')).toBe('2'));
     expect(rowFor('Opus 5').querySelector('[data-unified-triple]')?.getAttribute('title')).toContain('高');
-    // Opus 5 不支持快速:小浮层里没有速度档。
     expect(speedRadio(menu, 'fast')).toBeNull();
     expect(select).not.toHaveBeenCalled();
     expect(dismiss).not.toHaveBeenCalled();
-    // 再点一次行尾标 = 收起小浮层,面板还在。
     await act(async () => fireEvent.click(rowFor('Opus 5').querySelector('[data-row-quick-config]') as HTMLElement));
     await waitFor(() => expect(document.querySelector('[data-row-quick-menu]')).toBeNull());
     expect(dismiss).not.toHaveBeenCalled();
@@ -6509,7 +6085,6 @@ describe('统一面板 · 行尾强度标与对话入口', () => {
     expect(fastChecked(menu)).toBe(false);
     await act(async () => { toggleFast(menu); });
     expect(onFastModeChange).toHaveBeenCalledExactlyOnceWith(true);
-    // 写入在途时先停在目标档,不弹回。
     expect(fastChecked(menu)).toBe(true);
     expect(dismiss).not.toHaveBeenCalled();
   });
@@ -6581,8 +6156,6 @@ describe('统一面板 · 行尾强度标与对话入口', () => {
     expect(dismiss).not.toHaveBeenCalled();
   });
 
-  // unit: 插件引擎的行没有速度档,行尾强度标只出拉杆;写入走选择器的调档出口(缺省 onSelect),
-  // 之后从配置浮层再改,行尾标与小浮层跟着同一个值。Repro: 运行中的引擎在「中」,待切换的另一个引擎在「低」。
   it('插件引擎的行:行尾强度标调待切换目标的档位,与配置浮层同一个值', async () => {
     const engines = ['running', 'target'].map((id) => ({
       key: id,
@@ -6628,7 +6201,6 @@ describe('统一面板 · 行尾强度标与对话入口', () => {
     expect(onSelect).toHaveBeenCalledWith({ providerId: engines[1]!.providerId, modelId: 'target', effort: 'medium' });
     await waitFor(() => expect(targetRow.querySelector('[data-plugin-engine-effort]')?.getAttribute('data-plugin-engine-effort')).toBe('medium'));
 
-    // 打开配置浮层会收起小浮层;浮层里的拉杆从同一个值接着调。
     await act(async () => fireEvent.click(targetRow.querySelector<HTMLElement>('[data-row-customize]')!));
     expect(document.querySelector('[data-row-quick-menu]')).toBeNull();
     const flyout = await screen.findByTestId('unified-model-config-flyout');
@@ -6650,8 +6222,6 @@ describe('统一面板 · 行尾强度标与对话入口', () => {
     expect(footer()!.textContent).not.toContain('newChat.modelSelector.source.connect');
   });
 
-  // 2026-12-06 用户反馈：远程控制时改那台电脑的供应商只能开远程桌面；底栏给直达那台远程设置的入口。
-  // 同日用户裁决：入口与本机同一个「＋ 配置模型」按钮，紧跟电脑名成一组，悬停/读屏说清是哪台。
   it.each([true, false])('远程控制:电脑名旁的「配置模型」打开那台电脑的远程设置,离线置灰(在线=%s)', (online) => {
     remoteProvidersRef.providers = providersRef.providers;
     linkedDevices.list = [{ deviceId: 'device-b', name: 'Studio Mac', online }];
@@ -6668,7 +6238,7 @@ describe('统一面板 · 行尾强度标与对话入口', () => {
     expect(manage.closest('[data-quick-config-device-group]')?.querySelector('[data-quick-config-device]')).toBeTruthy();
     expect(manage.disabled).toBe(!online);
     fireEvent.click(manage);
-    expect(onManageDeviceProviders.mock.calls).toEqual(online ? [['device-b']] : []);
+    expect(onManageDeviceProviders.mock.calls).toEqual(online ? [['device-b', undefined]] : []);
   });
 
   it('不传 onManageDeviceProviders 时电脑名旁不显示「配置模型」', () => {
@@ -6679,54 +6249,126 @@ describe('统一面板 · 行尾强度标与对话入口', () => {
     expect(footer()!.querySelector('[data-quick-config-manage-providers]')).toBeNull();
   });
 
-  // PR #16085 评审:遥控 B 时浏览第三台 C 的目录,底栏仍写 B;入口若还在,点进去改的是 B 而不是眼前的 C。
   it.each([
-    ['被控电脑自己的目录', null, true],
-    ['第三台电脑的目录', 'desk-3', false],
-  ] as const)('遥控时浏览%s:「配置模型」只在列表就是底栏那台时出现', async (_label, selectedDeviceId, shown) => {
+    ['被控电脑自己的目录', null, undefined],
+    ['被控电脑经第三台电脑用的供应商', 'desk-3', undefined],
+    ['被控电脑收到的分享', 'share:s1', { shareId: 's1' }],
+  ] as const)('遥控时浏览%s:「配置模型」打开被控那台的远程设置', async (_label, selectedDeviceId, target) => {
     remoteProvidersRef.providers = providersRef.providers.map((provider) => ({ ...provider as object, remoteInvocationEnabled: true }));
     linkedDevices.list = [
       { deviceId: 'device-b', name: 'Studio Mac', online: true },
       { deviceId: 'desk-3', name: 'Mini', online: true },
     ];
     onTestFinished(() => { remoteProvidersRef.providers = []; linkedDevices.list = null; });
+    const onManageDeviceProviders = vi.fn();
+    const onNavigateToProviders = vi.fn();
     renderPanel({
-      remoteAgent: { homeDeviceId: 'device-b', devices: [{ deviceId: 'desk-3', name: 'Mini' }], selectedDeviceId },
+      remoteAgent: {
+        homeDeviceId: 'device-b',
+        devices: [{ deviceId: 'desk-3', name: 'Mini' }, { deviceId: 'share:s1', name: '来自 Owner 的分享' }],
+        selectedDeviceId,
+      },
       onUnifiedSelect: vi.fn(),
-      quickConfig: { device: { deviceId: 'device-b', name: 'Studio Mac' }, onManageDeviceProviders: vi.fn() },
+      onNavigateToProviders,
+      quickConfig: { device: { deviceId: 'device-b', name: 'Studio Mac' }, onManageDeviceProviders },
     });
     await waitFor(() => expect(footer()!.querySelector('[data-quick-config-device]')?.textContent).toContain('Studio Mac'));
-    expect(!!footer()!.querySelector('[data-quick-config-manage-providers]')).toBe(shown);
+    const manage = footer()!.querySelector('[data-quick-config-manage-providers]') as HTMLButtonElement;
+    expect(manage.closest('[data-quick-config-device-group]')?.textContent).toContain('Studio Mac');
+    fireEvent.click(manage);
+    expect(onManageDeviceProviders.mock.calls).toEqual([['device-b', target]]);
+    expect(onNavigateToProviders).not.toHaveBeenCalled();
   });
 
-  // 2026-11-30 实机核对：Agent 在自己另一台电脑上(不是远程控制)时，底栏左侧原来留空；和远程控制一样写那台的名字。
-  it('names the other computer when the draft runs its agent there', async () => {
+  it('遥控时目录键是被控电脑上的分享组合键:「配置模型」仍打开被控那台的远程设置', () => {
+    remoteProvidersRef.providers = providersRef.providers;
+    linkedDevices.list = [{ deviceId: 'device-b', name: 'Studio Mac', online: true }];
+    onTestFinished(() => { remoteProvidersRef.providers = []; linkedDevices.list = null; });
+    const onManageDeviceProviders = vi.fn();
+    renderPanel({
+      deviceId: modelCatalogKey('share:s1', 'device-b'),
+      onNavigateToProviders: vi.fn(),
+      quickConfig: { device: { deviceId: 'device-b', name: 'Studio Mac' }, onManageDeviceProviders },
+    });
+    fireEvent.click(footer()!.querySelector('[data-quick-config-manage-providers]') as HTMLButtonElement);
+    expect(onManageDeviceProviders.mock.calls).toEqual([['device-b', { shareId: 's1' }]]);
+  });
+
+  it.each(['智能路由', '插件引擎'] as const)('遥控时任务用%s:「配置模型」打开被控那台的远程设置', (source) => {
+    remoteProvidersRef.providers = providersRef.providers;
+    linkedDevices.list = [{ deviceId: 'device-b', name: 'Studio Mac', online: true }];
+    onTestFinished(() => { remoteProvidersRef.providers = []; linkedDevices.list = null; });
+    const engine = {
+      key: 'agy', providerId: 'acp-plugin:agy', ghostId: 'agy', harnessId: 'agy', name: 'Antigravity',
+      availability: { state: 'available' as const },
+      models: [{ id: 'gemini-4', displayName: 'Gemini 4', efforts: ['low', 'medium', 'high'] as PluginEngineEffort[] }],
+      permissionModes: [], defaultPermissionMode: 'ask' as const,
+    };
+    const onManageDeviceProviders = vi.fn();
+    const onNavigateToProviders = vi.fn();
+    renderPanel({
+      deviceId: 'device-b',
+      onNavigateToProviders,
+      quickConfig: { device: { deviceId: 'device-b', name: 'Studio Mac' }, onManageDeviceProviders },
+      ...(source === '智能路由'
+        ? {
+            modelGroups: {
+              config: { routes: [{ id: 'my-route', name: '顶级主力', strategy: 'expiring' as const,
+                candidates: [{ agentKind: 'cc' as const, providerId: 'anthropic', model: 'claude-opus-5' }] }] },
+              active: { type: 'route' as const, id: 'my-route' },
+              onSelect: vi.fn(),
+            },
+          }
+        : {
+            currentProviderId: engine.providerId,
+            modelId: 'gemini-4',
+            pluginEngines: { engines: [engine], active: { providerId: engine.providerId, modelId: 'gemini-4', effort: 'high' }, onSelect: vi.fn() },
+          }),
+    }, { keepInitialRail: true });
+    fireEvent.click(footer()!.querySelector('[data-quick-config-manage-providers]') as HTMLButtonElement);
+    expect(onManageDeviceProviders.mock.calls).toEqual([['device-b', undefined]]);
+    expect(onNavigateToProviders).not.toHaveBeenCalled();
+  });
+
+  it('被控电脑是共享任务的电脑:不给「配置模型」', () => {
+    const sharedTaskDevice = sharedTaskHostPeer('task-1', 'device-b');
+    remoteProvidersRef.providers = providersRef.providers;
+    onTestFinished(() => { remoteProvidersRef.providers = []; });
+    renderPanel({
+      deviceId: sharedTaskDevice,
+      onNavigateToProviders: vi.fn(),
+      quickConfig: { device: { deviceId: sharedTaskDevice, name: 'Studio Mac' }, onManageDeviceProviders: vi.fn() },
+    });
+    expect(footer()!.querySelector('[data-quick-config-device]')?.textContent).toContain('Studio Mac');
+    expect(footer()!.querySelector('[data-quick-config-manage-providers]')).toBeNull();
+    expect(footer()!.textContent).not.toContain('newChat.modelSelector.source.connect');
+  });
+
+  it('本机会话浏览另一台电脑的目录:「配置模型」打开本机设置,那台的名字单独作说明', async () => {
     remoteProvidersRef.providers = providersRef.providers.map((provider) => ({ ...provider as object, remoteInvocationEnabled: true }));
     linkedDevices.list = [{ deviceId: 'desk-2', name: 'Studio Mac', online: true }];
     onTestFinished(() => { remoteProvidersRef.providers = []; linkedDevices.list = null; });
+    const onNavigateToProviders = vi.fn();
+    const onManageDeviceProviders = vi.fn();
     renderPanel({
       remoteAgent: { devices: [{ deviceId: 'desk-2', name: 'Studio Mac' }], selectedDeviceId: 'desk-2' },
       onUnifiedSelect: vi.fn(),
-      quickConfig: {},
+      onNavigateToProviders,
+      quickConfig: { onManageDeviceProviders },
     });
-    await waitFor(() => expect(footer()!.querySelector('[data-quick-config-device]')?.textContent).toContain('Studio Mac'));
+    const note = await waitFor(() => {
+      const found = footer()!.querySelector('[data-quick-config-browsing-device]');
+      expect(found?.textContent).toContain('Studio Mac');
+      return found as HTMLElement;
+    });
+    expect(note.closest('[data-quick-config-device-group]')).toBeNull();
+    expect(footer()!.querySelector('[data-quick-config-manage-providers]')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'newChat.modelSelector.source.connect' }));
+    expect(onNavigateToProviders).toHaveBeenCalledExactlyOnceWith(undefined);
+    expect(onManageDeviceProviders).not.toHaveBeenCalled();
   });
 });
 
-/**
- * 测试价值(非路由 w-max 入口测宽稳定 · #14947)
- * - 生产入口与可观察结果:真实 ModelSelectorContent → UnifiedModelPanel。
- *   所有非固定宽(`!quickConfig` / `w-max`)模型选择器在「全部」视图跨 400px 分界时持续保留单行
- *   `data-width-sizer`，避免 `narrowRows` 反复挂载/卸载测宽行导致浮层左右高频振荡
- *   (窄排法 `< 400px` 下来源行真实布局宽度与防溢出由 Chromium fixture `model-selector-entries/ui-page.mjs` 验证)。
- * - Bug／规则依据:#14947(继 #14740 / #14775 仅修 `route-source` 后，Subagent Claude Code 等其余
- *   `!quickConfig` 入口仍复现)；`docs/product-rules/model-selector-unified.md` §1.2 定宽规则。
- * - 现有覆盖缺口:既有测宽用例只测默认 chat 视图切回「全部」，未覆盖 `ResizeObserver` 跨 400px
- *   往返及其他 `purpose`。
- * - 最小失败输入:`purpose="model-only"`(`!quickConfig`) 在「全部」视图收到 `ResizeObserver`
- *   388px → 442px 切换时 `data-width-sizer` 卸载。
- * - tier:unit(jsdom 真组件 + 受控 `ResizeObserver` 回调，无网络 / 真实等待)。
- */
 describe('统一面板 · 非路由 w-max 入口测宽稳定 (#14947)', () => {
   function stubResizeObserver() {
     const callbacks = new Map<Element, ResizeObserverCallback>();

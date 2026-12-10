@@ -6,6 +6,7 @@ import {
   type GitSnapshotCoordinatorDeps,
 } from '../git-snapshot/gitSnapshotCoordinator';
 import { enqueueGitRepoWrite } from '../git-snapshot/gitRepoWriteQueue';
+import { SnapshotGitIsolationError } from '../git-snapshot/isolatedGitExec';
 import { SnapshotCaptureBudgetExceededError } from '../git-snapshot/snapshotFileFilter';
 import { GitExecError } from '../worktree/gitExec';
 import type {
@@ -55,8 +56,6 @@ function makeDeps(overrides: Partial<GitSnapshotCoordinatorDeps> = {}): GitSnaps
 beforeEach(() => vi.clearAllMocks());
 afterEach(() => vi.useRealTimers());
 
-// #7259, unit: Git failures degrade, but unrecorded dispatches cannot be made
-// safe after restart. A stalled intent must reject within the same total budget.
 describe('durable snapshot dispatch intent', () => {
   it('rejects a stalled intent and never starts Git after its late resolution', async () => {
     vi.useFakeTimers();
@@ -64,8 +63,6 @@ describe('durable snapshot dispatch intent', () => {
     const deps = makeDeps({ snapshotTimeoutMs: 50, recordTurnAttempt: () => pending.promise });
     const coordinator = new GitSnapshotCoordinator(deps);
     const result = coordinator.onTurnStart('s1');
-    // #10161 / unit: the stalled intent previously surfaced a generic snapshot
-    // deadline. The display error must name the send failure and keep its retry type.
     const rejected = Promise.all([
       expect(result).rejects.toBeInstanceOf(SnapshotOperationDeadlineError),
       expect(result).rejects.toThrow(/^\[SNAPSHOT_DISPATCH_INTENT_TIMEOUT\]/),
@@ -100,9 +97,6 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-// #7259 / #6901: existing tests covered successful snapshots, not stalled
-// dependencies or cancellation. Minimal inputs are one suspended stage/two
-// queued turns. Unit tier, fake timers (no real deadline waits).
 describe('automatic snapshot total budget', () => {
   it.each(['context', 'root', 'bootstrap', 'anchor', 'savepoint'] as const)(
     'bounds a stalled %s and fences late completion', async (stage) => {
@@ -146,7 +140,6 @@ describe('automatic snapshot total budget', () => {
     const coordinator = new GitSnapshotCoordinator(deps);
     const start = coordinator.onTurnStart('s1');
     await vi.advanceTimersByTimeAsync(30);
-    // A different repository remains independent while the first one is stuck.
     const other = new GitSnapshotCoordinator(makeDeps());
     await other.onTurnStart('other');
     await vi.advanceTimersByTimeAsync(20);
@@ -289,7 +282,6 @@ describe('GitSnapshotCoordinator', () => {
   });
 
   it('unconditionally creates a turn-start baseline even without pending changes', async () => {
-    // Shadow 链上的 turn-start 是每轮统一的恢复基线:clean 工作区也要建。
     const deps = makeDeps({
       getSessionContext: vi.fn().mockResolvedValue({ workingDir: '/repo', agentKind: 'codex' }),
     });
@@ -400,12 +392,12 @@ describe('GitSnapshotCoordinator', () => {
     await coordinator.onTurnStart('s1');
     await coordinator.onTurnEnd('s1');
 
-    // turn-start 失败即缺基线:after-edit 不再尝试,只补 gap marker。
     expect(deps.createShadowSavepoint).toHaveBeenCalledOnce();
     expect(deps.createShadowMarker).toHaveBeenCalledWith('/repo', {
       sessionId: 's1',
       label: 'File rewind gap: turn-start baseline unavailable',
       meta: { kind: 'rewind-blocked', anchor: 'msg-1' },
+      deadlineAtMs: expect.any(Number),
     });
     expect(deps.logger.debug).toHaveBeenCalledWith(
       '[git-snapshot] missing turn-start baseline, skip',
@@ -432,11 +424,10 @@ describe('GitSnapshotCoordinator', () => {
       sessionId: 's1',
       label: 'File rewind gap: turn-start baseline unavailable',
       meta: { kind: 'rewind-blocked', anchor: 'msg-1' },
+      deadlineAtMs: expect.any(Number),
     });
   });
 
-  // #6901 unit: a budget failure followed by Stop never reaches onTurnEnd.
-  // Existing baseline-failure coverage only exercised completed turns.
   it('fences an over-budget baseline before dispatch even when the turn is later aborted', async () => {
     const deps = makeDeps({
       getSessionContext: vi.fn().mockResolvedValue({ workingDir: '/repo', agentKind: 'pi' }),
@@ -455,8 +446,6 @@ describe('GitSnapshotCoordinator', () => {
   });
 
   it('appends a rewind gap marker when the turn introduces newly filtered paths', async () => {
-    // 本轮新出现的被过滤文件(如 Agent 写入 .env):其改动没进任何快照,
-    // 覆盖本轮的回退必须降级,链上补 gap 标记。
     const deps = makeDeps({
       getSessionContext: vi.fn().mockResolvedValue({ workingDir: '/repo', agentKind: 'codex' }),
       createShadowSavepoint: vi.fn()
@@ -472,12 +461,11 @@ describe('GitSnapshotCoordinator', () => {
       sessionId: 's1',
       label: 'File rewind gap: turn changes were partially filtered',
       meta: { kind: 'rewind-blocked', anchor: 'msg-1' },
+      deadlineAtMs: expect.any(Number),
     });
   });
 
   it('appends a rewind gap marker when a baseline-filtered path leaves the filter set', async () => {
-    // turn-start 时被过滤的文件(如 11MB untracked)本轮被缩小到可纳入快照:
-    // 基线树里没有它的原始内容,回退会删掉/覆盖它且无法恢复 → 必须打 gap。
     const deps = makeDeps({
       getSessionContext: vi.fn().mockResolvedValue({ workingDir: '/repo', agentKind: 'codex' }),
       createShadowSavepoint: vi.fn()
@@ -493,12 +481,11 @@ describe('GitSnapshotCoordinator', () => {
       sessionId: 's1',
       label: 'File rewind gap: turn changes were partially filtered',
       meta: { kind: 'rewind-blocked', anchor: 'msg-1' },
+      deadlineAtMs: expect.any(Number),
     });
   });
 
   it('does not append a gap marker for filtered paths that predate the turn unchanged', async () => {
-    // session 全程躺着一个大文件/敏感文件(两端都 skip 且 lstat 指纹一致):
-    // 不是本轮改动,不打 gap,否则常驻 dirty 的过滤文件会永久禁用文件回退。
     const deps = makeDeps({
       getSessionContext: vi.fn().mockResolvedValue({ workingDir: '/repo', agentKind: 'codex' }),
       createShadowSavepoint: vi.fn()
@@ -514,8 +501,6 @@ describe('GitSnapshotCoordinator', () => {
   });
 
   it('appends a rewind gap marker when a persistently filtered file changes fingerprint', async () => {
-    // 两端都被过滤但 lstat 指纹变化(如超限文件被 Agent 重写后仍超限):
-    // 该轮改动没有任何快照可恢复,必须打 gap。
     const deps = makeDeps({
       getSessionContext: vi.fn().mockResolvedValue({ workingDir: '/repo', agentKind: 'codex' }),
       createShadowSavepoint: vi.fn()
@@ -531,6 +516,7 @@ describe('GitSnapshotCoordinator', () => {
       sessionId: 's1',
       label: 'File rewind gap: turn changes were partially filtered',
       meta: { kind: 'rewind-blocked', anchor: 'msg-1' },
+      deadlineAtMs: expect.any(Number),
     });
   });
 
@@ -549,8 +535,6 @@ describe('GitSnapshotCoordinator', () => {
   });
 
   it('appends a rewind gap marker when a persistent filter entry changes only ctime/inode', async () => {
-    // 等长且保留 mtime 的改写(或 replace-by-rename):size/mtime 全同,
-    // 只有 ctime/inode 变——必须同样打 gap。
     const deps = makeDeps({
       getSessionContext: vi.fn().mockResolvedValue({ workingDir: '/repo', agentKind: 'codex' }),
       createShadowSavepoint: vi.fn()
@@ -566,12 +550,11 @@ describe('GitSnapshotCoordinator', () => {
       sessionId: 's1',
       label: 'File rewind gap: turn changes were partially filtered',
       meta: { kind: 'rewind-blocked', anchor: 'msg-1' },
+      deadlineAtMs: expect.any(Number),
     });
   });
 
   it('degrades overlapping turns of different sessions on the same repo to gaps', async () => {
-    // 同一仓库上两个 session 并发跑 turn:全工作区树无法归属改动,
-    // 双方的 after-edit 都必须降级为 gap 标记。
     const deps = makeDeps({
       getSessionContext: vi.fn().mockResolvedValue({ workingDir: '/repo', agentKind: 'codex' }),
     });
@@ -582,7 +565,6 @@ describe('GitSnapshotCoordinator', () => {
     await coordinator.onTurnEnd('s2');
     await coordinator.onTurnEnd('s1');
 
-    // 只有两次 turn-start,零 after-edit。
     expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(2);
     expect(deps.createShadowMarker).toHaveBeenCalledTimes(2);
     for (const sid of ['s1', 's2']) {
@@ -590,6 +572,7 @@ describe('GitSnapshotCoordinator', () => {
         sessionId: sid,
         label: 'File rewind gap: concurrent session activity in the same repository',
         meta: { kind: 'rewind-blocked', anchor: 'msg-1' },
+        deadlineAtMs: expect.any(Number),
       });
     }
   });
@@ -605,15 +588,11 @@ describe('GitSnapshotCoordinator', () => {
     await coordinator.onTurnStart('s2');
     await coordinator.onTurnEnd('s2');
 
-    // 两轮各自 turn-start + after-edit,无 gap。
     expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(4);
     expect(deps.createShadowMarker).not.toHaveBeenCalled();
   });
 
   it('unregisters in-flight turn records when the session is closed mid-turn', async () => {
-    // s1 开了 turn 却在 done/error 前被关闭(运行中切 Agent / 宿主回收):
-    // onSessionClosed 必须注销同仓并发记账,否则悬空 record 会让 s2 之后的
-    // 每一轮都被误判为并发、永久降级为 gap。
     const deps = makeDeps({
       getSessionContext: vi.fn().mockResolvedValue({ workingDir: '/repo', agentKind: 'codex' }),
     });
@@ -624,7 +603,6 @@ describe('GitSnapshotCoordinator', () => {
     await coordinator.onTurnStart('s2');
     await coordinator.onTurnEnd('s2');
 
-    // s1 turn-start + s2 turn-start + s2 after-edit,零 gap 标记。
     expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(3);
     expect(deps.createShadowMarker).not.toHaveBeenCalled();
   });
@@ -649,8 +627,6 @@ describe('GitSnapshotCoordinator', () => {
   });
 
   it('appends a rewind gap marker when the after-edit savepoint itself fails', async () => {
-    // turn-start 成功、after-edit 失败:该轮增量没有记录,后续轮次的回退会用
-    // 更晚的 baseline 做部分恢复——必须像缺基线一样在链上截断。
     const deps = makeDeps({
       getSessionContext: vi.fn().mockResolvedValue({ workingDir: '/repo', agentKind: 'codex' }),
       createShadowSavepoint: vi.fn()
@@ -667,6 +643,7 @@ describe('GitSnapshotCoordinator', () => {
       sessionId: 's1',
       label: 'File rewind gap: after-edit savepoint failed',
       meta: { kind: 'rewind-blocked', anchor: 'msg-1' },
+      deadlineAtMs: expect.any(Number),
     });
     expect(deps.logger.warn).toHaveBeenCalledWith(
       '[git-snapshot] after-edit savepoint failed',
@@ -700,6 +677,7 @@ describe('GitSnapshotCoordinator', () => {
       sessionId: 's1',
       label: 'File rewind gap: turn-start baseline unavailable',
       meta: { kind: 'rewind-blocked' },
+      deadlineAtMs: expect.any(Number),
     });
     expect(deps.resolveAnchor).not.toHaveBeenCalled();
     expect(deps.logger.debug).toHaveBeenCalledWith(
@@ -724,11 +702,11 @@ describe('GitSnapshotCoordinator', () => {
       sessionId: 's1',
       label: 'File rewind gap: turn-start baseline unavailable',
       meta: { kind: 'rewind-blocked' },
+      deadlineAtMs: expect.any(Number),
     });
   });
 
   it('marks Claude Code turns as rewind-blocked when its agent runs on another computer', async () => {
-    // 那台没有本机的文件检查点，文件回退走保存点链，缺口必须像 Codex / Pi 一样记下。
     const deps = makeDeps({
       getSessionContext: vi.fn().mockResolvedValue({ workingDir: '/repo', agentKind: 'claude-code', savepointRewind: true }),
       createShadowSavepoint: vi.fn()
@@ -744,12 +722,11 @@ describe('GitSnapshotCoordinator', () => {
       sessionId: 's1',
       label: 'File rewind gap: after-edit savepoint failed',
       meta: { kind: 'rewind-blocked', anchor: 'msg-1' },
+      deadlineAtMs: expect.any(Number),
     });
   });
 
   it('skips the rewind gap marker for agents that do not consume the savepoint chain', async () => {
-    // 默认 agentKind 为 claude-code:缺基线只打 debug 日志,不建 marker,
-    // 也不提前解析可选 metadata。
     const deps = makeDeps();
 
     await new GitSnapshotCoordinator(deps).onTurnEnd('s1');
@@ -816,7 +793,6 @@ describe('GitSnapshotCoordinator', () => {
     const turnStart2 = coordinator.onTurnStart('s1');
 
     await new Promise((resolve) => setTimeout(resolve, 20));
-    // 第一轮 turn-start 尚未完成:同 repo 写队列挡住后续所有保存点写入。
     expect(deps.createShadowSavepoint).toHaveBeenCalledOnce();
     expect(deps.createShadowMarker).not.toHaveBeenCalled();
 
@@ -834,7 +810,6 @@ describe('GitSnapshotCoordinator', () => {
       string,
       CreateShadowSavepointInput,
     ][];
-    // 两个 after-edit 各自绑定所属轮次的 turn-start 基线。
     expect(calls[1][1].meta).toMatchObject({ kind: 'after-edit', baselineCommit: 'hash-t1' });
     expect(calls[1][1].skipIfTreeEquals).toBe('hash-t1');
     expect(calls[3][1].meta).toMatchObject({ kind: 'after-edit', baselineCommit: 'hash-t2' });
@@ -862,7 +837,6 @@ describe('GitSnapshotCoordinator', () => {
       string,
       CreateShadowSavepointInput,
     ];
-    // 被中止轮次的基线已消费:after-edit 绑定第二轮的 turn-start。
     expect(afterEditInput.meta).toMatchObject({ kind: 'after-edit', baselineCommit: 'hash-t2' });
   });
 
@@ -954,7 +928,6 @@ describe('GitSnapshotCoordinator', () => {
   });
 
   it('swallows gap marker failures without breaking the turn', async () => {
-    // after-edit 失败 → 补 gap marker,marker 也失败 → 由外层 onTurnEnd 吞掉。
     const deps = makeDeps({
       getSessionContext: vi.fn().mockResolvedValue({ workingDir: '/repo', agentKind: 'codex' }),
       createShadowSavepoint: vi.fn()
@@ -1086,13 +1059,10 @@ describe('per-repo snapshot timeout backoff', () => {
       });
       const coordinator = new GitSnapshotCoordinator(deps);
 
-      // Turn 1 on /huge-repo times out → triggers 60s backoff.
       await coordinator.onTurnStart('s1');
       await coordinator.onTurnEnd('s1');
       expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(1);
 
-      // Turn 2 on /huge-repo 10s later skips createShadowSavepoint completely,
-      // yet still writes a rewind-blocked marker for codex.
       await vi.advanceTimersByTimeAsync(10_000);
       vi.mocked(deps.createShadowMarker).mockClear();
       await coordinator.onTurnStart('s1');
@@ -1101,7 +1071,6 @@ describe('per-repo snapshot timeout backoff', () => {
       expect(deps.createShadowMarker).toHaveBeenCalledOnce();
       expect(vi.mocked(deps.createShadowMarker).mock.calls[0][1].meta.kind).toBe('rewind-blocked');
 
-      // A different repo is completely unaffected by /huge-repo's backoff.
       await coordinator.onTurnStart('other');
       await coordinator.onTurnEnd('other');
       expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(3);
@@ -1125,7 +1094,6 @@ describe('per-repo snapshot timeout backoff', () => {
     await coordinator.onTurnStart('s1');
     await coordinator.onTurnEnd('s1');
 
-    // Every turn attempted createShadowSavepoint immediately (turn 3 succeeded for both start + after-edit).
     expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(4);
   });
 
@@ -1140,30 +1108,25 @@ describe('per-repo snapshot timeout backoff', () => {
     });
     const coordinator = new GitSnapshotCoordinator(deps);
 
-    // Timeout #1 → 1 min backoff.
     await coordinator.onTurnStart('s1');
     await coordinator.onTurnEnd('s1');
     expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(1);
 
-    // 59s later → still backed off.
     await vi.advanceTimersByTimeAsync(59_000);
     await coordinator.onTurnStart('s1');
     await coordinator.onTurnEnd('s1');
     expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(1);
 
-    // +1s (60s total) → probe runs and times out (#2) → 2 min backoff.
     await vi.advanceTimersByTimeAsync(1_000);
     await coordinator.onTurnStart('s1');
     await coordinator.onTurnEnd('s1');
     expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(2);
 
-    // 119s later → still backed off.
     await vi.advanceTimersByTimeAsync(119_000);
     await coordinator.onTurnStart('s1');
     await coordinator.onTurnEnd('s1');
     expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(2);
 
-    // +1s → probe #3 times out (4 min), #4 times out (8 min), #5 times out (10 min cap).
     await vi.advanceTimersByTimeAsync(1_000);
     await coordinator.onTurnStart('s1');
     await coordinator.onTurnEnd('s1');
@@ -1175,7 +1138,6 @@ describe('per-repo snapshot timeout backoff', () => {
     await coordinator.onTurnEnd('s1');
     expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(5);
 
-    // Still backed off at 9m59s, probes right at 10m cap and succeeds → resets backoff.
     await vi.advanceTimersByTimeAsync(10 * 60_000 - 1_000);
     await coordinator.onTurnStart('s1');
     await coordinator.onTurnEnd('s1');
@@ -1187,7 +1149,6 @@ describe('per-repo snapshot timeout backoff', () => {
     await coordinator.onTurnEnd('s1');
     expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(7);
 
-    // Next timeout starts fresh at 1 min (not 10 min).
     shouldTimeout = true;
     await coordinator.onTurnStart('s1');
     await coordinator.onTurnEnd('s1');
@@ -1213,10 +1174,53 @@ describe('per-repo snapshot timeout backoff', () => {
     await coordinator.onTurnEnd('s1');
     expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(2);
 
-    // Next turn immediately skips turn-start savepoint during backoff.
     await coordinator.onTurnStart('s1');
     await coordinator.onTurnEnd('s1');
     expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(2);
+    expect(deps.createShadowMarker).toHaveBeenCalledTimes(2);
+  });
+
+  it('forwards the active OperationBudget deadlineAtMs into createShadowMarker', async () => {
+    let observedBudgetDeadline: number | undefined;
+    let observedInputDeadline: number | undefined;
+    const deps = makeDeps({
+      snapshotTimeoutMs: 4_321,
+      getSessionContext: vi.fn().mockResolvedValue({ workingDir: '/repo', agentKind: 'codex' }),
+      createShadowSavepoint: vi.fn().mockRejectedValueOnce(timeoutGitError()),
+      createShadowMarker: vi.fn().mockImplementation(async (_repo, input) => {
+        observedBudgetDeadline = currentOperationBudget()?.deadlineAtMs;
+        observedInputDeadline = input.deadlineAtMs;
+        return 'marker-deadline';
+      }),
+    });
+    const coordinator = new GitSnapshotCoordinator(deps);
+
+    await coordinator.onTurnStart('s1');
+
+    expect(observedBudgetDeadline).toEqual(expect.any(Number));
+    expect(observedInputDeadline).toBe(observedBudgetDeadline);
+  });
+
+  it('enters repo backoff when config enumeration times out inside SnapshotGitIsolationError', async () => {
+    vi.useFakeTimers();
+    const isolationTimeout = new SnapshotGitIsolationError(
+      'snapshot git isolation could not read repository config; aborting automatic snapshot',
+      { cause: timeoutGitError() },
+    );
+    const deps = makeDeps({
+      getSessionContext: vi.fn().mockResolvedValue({ workingDir: '/repo', agentKind: 'codex' }),
+      createShadowSavepoint: vi.fn().mockRejectedValueOnce(isolationTimeout),
+    });
+    const coordinator = new GitSnapshotCoordinator(deps);
+
+    await coordinator.onTurnStart('s1');
+    await coordinator.onTurnEnd('s1');
+    expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    await coordinator.onTurnStart('s1');
+    await coordinator.onTurnEnd('s1');
+    expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(1);
     expect(deps.createShadowMarker).toHaveBeenCalledTimes(2);
   });
 });

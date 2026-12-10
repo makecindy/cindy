@@ -1,4 +1,3 @@
-/** Late authoritative empty finals retract only the rejected draft in real SQLite. */
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -197,7 +196,6 @@ it('removes a flushed draft from history and broadcasts deletion while preservin
   });
   expect(h.sqlite!.prepare('SELECT list_preview, list_message_count FROM sessions').get())
     .toEqual({ list_preview: null, list_message_count: null });
-  // Repeated final events must not recreate the rejected draft.
   onAssistantTextEvent('s1', { text: '', agentMessageId: 'a', isFinal: true, isFullText: true }, null);
   flushAssistantBlock('s1');
   await drainPersistQueue();
@@ -273,7 +271,6 @@ it('orders retraction cleanup after the original asynchronous PR publication hoo
     release();
     await drainPersistQueue();
     await pending;
-    // Await the hook itself too, so a late stale write cannot hide behind the assertion.
     await hook.mock.results[0].value;
     expect(await prRefsStore.listPrRefs('s1')).toHaveLength(0);
   } finally { release(); hook.mockRestore(); }
@@ -512,9 +509,6 @@ it.each(['after-update', 'during-preview', 'row-deleted'] as const)(
 );
 
 
-// Replaces sessionTaskSummary's source-spelling assertion (CI #6532): invoke
-// the production update with real SQLite and inspect the saved body/cache/push.
-// Unit tier; existing retraction cases did not cover ordinary nonempty updates.
 it.each([
   { authoritative: false, newer: false },
   { authoritative: false, newer: true },
@@ -548,7 +542,6 @@ it('publishes a null preview when an ordinary latest-message rewrite has an empt
   });
 });
 
-// Empty rows no longer win the list preview, so the push must carry what the list will show.
 it('publishes the surviving preview when an ordinary latest-message rewrite has an empty body', async () => {
   const insert = h.sqlite!.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, 's1', 'assistant', ?, ?)");
   insert.run('previous', 'previous', JSON.stringify('Previous answer'), 1);
@@ -600,13 +593,10 @@ it.each(['correction', 'retraction'])('preserves concurrent new-message PR refs 
     await snapshotTaken;
     await createMessage('s1', { clientId: 'new-user', role: 'user', content: 'https://github.com/o/r/pull/2' });
     const newMessagePrWrite = hook.mock.results.at(-1)!.value;
-    // A blocked recompute in s1 must not block another task's publication.
     h.sqlite!.prepare("INSERT INTO sessions (id) VALUES ('s2')").run();
     const otherMessage = await createMessage('s2', { clientId: 'other-task', role: 'user', content: 'https://github.com/o/r/pull/3' });
     await prRefsStore.recordPrRefsForMessage(otherMessage);
     expect((await prRefsStore.listPrRefs('s2')).map(ref => ref.prNumber)).toEqual([3]);
-    // Let a non-serialized publication finish; a correctly queued hook waits
-    // for the recompute. Do not await that hook while holding its predecessor.
     await new Promise<void>((resolve) => setImmediate(resolve));
     release();
     await newMessagePrWrite;
@@ -631,7 +621,6 @@ it('releases the PR write queue after a failed publication', async () => {
   } finally { insert.mockRestore(); }
 });
 
-// Ordinary plugin/IPC edits must update associations, including a delayed create hook.
 it.each(['user', 'assistant'] as const)('reconciles PRs after an ordinary %s rewrite with pending creation', async (role) => {
   let release!: () => void;
   const pending = new Promise<void>(resolve => { release = resolve; });
@@ -647,8 +636,6 @@ it.each(['user', 'assistant'] as const)('reconciles PRs after an ordinary %s rew
   } finally { release(); hook.mockRestore(); }
 });
 
-// A pending manual GitHub check must not hold the PR lock needed by the global
-// broadcaster FIFO. Observe another task's committed row before releasing it.
 it.each(['correction', 'retraction'] as const)('persists another task during PR verification and final %s', async mode => {
   let release!: () => void, entered!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });

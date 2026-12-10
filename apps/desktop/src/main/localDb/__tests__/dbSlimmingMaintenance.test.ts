@@ -408,9 +408,6 @@ describe('runDbSlimmingMaintenance', () => {
 
     const db = createBetterSqliteDatabase(dbFilePath, { fileMustExist: true });
     try {
-      // The archived task fell inside the scan window and had its messages purged, so it
-      // must carry cleared_at (and stay archived) for the renderer to show the
-      // "history cleared" placeholder instead of a blank pane.
       expect(
         db.prepare("SELECT status, cleared_at FROM sessions WHERE id = 'archived-boundary'").get(),
       ).toEqual({ status: 'archived', cleared_at: 2_000 });
@@ -419,11 +416,9 @@ describe('runDbSlimmingMaintenance', () => {
           .prepare("SELECT count(*) AS count FROM messages WHERE session_id = 'archived-boundary'")
           .get(),
       ).toEqual({ count: 0 });
-      // Archived tasks outside the window, or without messages, are not stamped.
       expect(
         db.prepare("SELECT cleared_at FROM sessions WHERE id = 'archived-new'").get(),
       ).toEqual({ cleared_at: null });
-      // Active tasks are only touched when includeActiveTasks is set.
       expect(db.prepare("SELECT cleared_at FROM sessions WHERE id = 'active-old'").get()).toEqual({
         cleared_at: 50,
       });
@@ -857,7 +852,6 @@ describe('runDbSlimmingMaintenance', () => {
 
     const originalWriteFileSync = fs.writeFileSync.bind(fs);
     const writeSpy = vi.spyOn(fs, 'writeFileSync').mockImplementation((candidate, data, options) => {
-      // The atomic writer writes the staged rollback marker through an open descriptor.
       if (
         typeof candidate === 'number' &&
         String(data).includes('"phase":"rollback-completed"')
@@ -1201,11 +1195,6 @@ describe('discardCancelledDbSlimmingMaintenance', () => {
     expect(readDbSlimmingRequest(tmpDir)).toMatchObject({ id: pending.id, phase: 'scheduled' });
   });
 
-  // DB tier: runDbSlimmingMaintenance + IM_SESSION_CHANNEL_SQL regression.
-  // Verifies that after DB slimming purges all messages for archived/old tasks,
-  // official Slack (source='desktop') and IM plugin tasks (source='plugin' with
-  // relay.platform or imProject) retain their IM channel classification, while
-  // desktop-origin tasks taken over by Slack stay non-IM.
   it('preserves IM channel classification for official Slack and IM plugin tasks after DB slimming purges messages', async () => {
     const db = createBetterSqliteDatabase(dbFilePath);
     try {
@@ -1258,15 +1247,12 @@ describe('discardCancelledDbSlimmingMaintenance', () => {
         'INSERT INTO plugin_task_requests (id, operation, payload) VALUES (?, ?, ?)',
       );
 
-      // 1. Official Slack archived session with persisted im_channel
       insertSession.run('slack-persisted', 'Slack Persisted', 'desktop', 'slack', 'archived', 100);
       insertMessage.run('m-slack-1', 'slack-persisted', 'user', '"check ci"', JSON.stringify({ hookSource: { im: 'slack' } }), 10);
 
-      // 2. Official Slack archived session whose im_channel was not yet populated (backfilled right before purge)
       insertSession.run('slack-unfilled', 'Slack Legacy', 'desktop', null, 'archived', 100);
       insertMessage.run('m-slack-2', 'slack-unfilled', 'user', '"deploy"', JSON.stringify({ hookSource: { im: 'slack' } }), 10);
 
-      // 3. IM plugin archived session using relay.platform (no imProject receipt)
       insertSession.run('plugin-wechat', 'WeChat Group', 'plugin', null, 'archived', 100);
       insertMessage.run(
         'm-wechat-1',
@@ -1277,12 +1263,10 @@ describe('discardCancelledDbSlimmingMaintenance', () => {
         10,
       );
 
-      // 4. IM plugin archived session with imProject receipt only
       insertSession.run('plugin-improject', 'IM Project Only', 'plugin', null, 'archived', 100);
       insertReceipt.run('plugin-improject', 'create', JSON.stringify({ imProject: 'chat' }));
       insertMessage.run('m-improject-1', 'plugin-improject', 'user', '"ping"', null, 10);
 
-      // 5. Desktop-origin archived session later taken over by Slack (must stay non-IM)
       insertSession.run('desktop-takeover', 'Desktop Takeover', 'desktop', null, 'archived', 100);
       insertMessage.run('m-takeover-1', 'desktop-takeover', 'user', '"start on desktop"', null, 10);
       insertMessage.run('m-takeover-2', 'desktop-takeover', 'user', '"reply from slack"', JSON.stringify({ hookSource: { im: 'slack' } }), 20);

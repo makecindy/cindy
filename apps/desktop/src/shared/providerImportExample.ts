@@ -1,4 +1,3 @@
-/** Public, deliberately non-working example. Never populate it from saved providers. */
 const providerImportExample = {
   kind: 'custom',
   name: 'Example AI',

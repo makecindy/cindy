@@ -247,9 +247,6 @@ describe('SlashCommandPalette project Skill rows', () => {
   });
 });
 
-// #13507 unit regression: render the real registry projection in the real palette. Existing
-// fixtures covered plugin metadata but not the built-in /goal source label.
-// Minimal failure input: registry /goal beside engine, Skill and plugin-setup rows.
 describe('SlashCommandPalette command sources', () => {
   it('labels registry commands Cindy while preserving every other source label', () => {
     const registry = new DesktopCommandRegistry();
@@ -302,7 +299,6 @@ describe('SlashCommandPalette plugin rows', () => {
     const onSelect = vi.fn();
     render(<SlashCommandPalette query="" commands={[qualified]} focusedIndex={-1}
       onFocusedIndexChange={vi.fn()} onSelect={onSelect} onClose={vi.fn()} />);
-    // The accessible name carries the source tag so same-name rows stay distinguishable.
     const row = screen.getByRole('button', { name: 'xd-sites 团队共享' });
     expect(row.textContent).toContain('团队共享');
     expect(row.textContent).not.toContain('/xd');

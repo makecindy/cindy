@@ -1,6 +1,3 @@
-// 浏览器自动化 Desktop 装配；共用主体见 browser.ts。维护者指南：
-// packages/browser-control-runtime/upstream/MAINTAINING.md
-// Set the runtime directory before the browser package reads its eager config.
 import './browser-runtime-env.js';
 import nodePath from 'node:path';
 import { app, ipcMain } from 'electron';

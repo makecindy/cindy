@@ -28,9 +28,6 @@ test('Host Pi kernel manager reports and installs an explicitly selected release
   assert.deepEqual(calls.map(([kind]) => kind), ['beforePublish', 'selection']);
 });
 
-// Unit regression for #14270: Desktop already covered #5204, but the Host
-// manager's real installer failed before writing its selection on the first EPERM.
-// Substitute only the fetch, version probe, Windows rename errors and retry clock.
 test('Host Pi install publishes and selects a version after transient Windows rename failures', async t => {
   const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'host-pi-publish-'));
   t.after(() => fs.rm(userDataDir, { recursive: true, force: true }));
@@ -43,7 +40,6 @@ test('Host Pi install publishes and selects a version after transient Windows re
   const sha256 = createHash('sha256').update(archive).digest('hex');
   t.mock.method(hostOutbound, 'outboundFetch', async () => new Response(archive));
 
-  // The publish rename is synchronous so it shares one step with the final admission.
   const rename = fsSync.renameSync.bind(fsSync);
   const transientCodes = ['EPERM', 'EBUSY', 'EACCES'];
   t.mock.method(fsSync, 'renameSync', (from: string, to: string) => {

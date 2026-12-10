@@ -24,10 +24,8 @@ export interface PluginHostToolPorts {
     caller: Extract<HostToolCaller, { kind: 'plugin' }>,
     revision?: string,
   ): HostToolRuntime | null;
-  /** A headless host may lack the service entirely rather than be starting it. */
   unavailableRuntimeError?: { errorCode: string; message: string };
   recordCall?(pluginId: string, server: string, tool: string): void;
-  /** Optional host-side pacing for repetitive background idle polling of read-only tools. */
   paceIdlePoll?(input: {
     pluginId: string;
     server: string;
@@ -35,11 +33,8 @@ export interface PluginHostToolPorts {
     argsJson: string;
     current: () => boolean;
   }): Promise<{ suppressInfoLog?: boolean }>;
-  /** Oversized payloads in Host custody; defaults to the process-local store. */
   retainedToolResults?(): ToolResultRetention;
-  /** Check whether `pluginId` is still selected for `point` on `sessionId`; defaults to task runtime settings. */
   isControlPointSelected?(sessionId: string, point: RetainedPayloadPoint, pluginId: string): boolean;
-  /** Injection point for `model-prices` tests; defaults to the live public model registry. */
   modelRegistry?(): ModelRegistry | null;
 }
 
@@ -50,18 +45,6 @@ const SERVICE_GROUPS: Readonly<Record<string, GhostHostToolGroup>> = {
 const LIFECYCLE_SERVER = 'lifecycle';
 const TOOL_NAME_PATTERN = /^[a-z][a-z0-9_:-]{0,127}$/;
 
-/**
- * Paged readback of an oversized control-point payload (`did-tool-result` or
- * `will-model-request`) held in Host custody.
- *
- * Authorization requires all three:
- * 1. The plugin holds an active install approval for the producing control point;
- * 2. The retained entry belongs to the current account owner scope;
- * 3. The task currently has this plugin selected for that control point.
- *
- * Unknown, evicted, cross-owner, or out-of-range handles return an empty page with
- * `nextOffset: null` without leaking handle existence across accounts.
- */
 async function readRetainedOriginal(
   pluginId: string,
   ghost: PluginHostToolGhost,
@@ -110,16 +93,6 @@ async function readRetainedOriginal(
 
 const MAX_HOST_TOOL_CALL_ID_LEN = 128;
 
-/**
- * Resolve the host-verified session ID(s) that may be exempted from abort when a
- * plugin invokes `cindy_scheduler:schedule_delete` / `schedule_pause`.
- *
- * - When `callId` is present on the request, bind strictly to that single live
- *   in-flight tool call for `pluginId` (no fallback if unknown/settled/foreign).
- * - When `callId` is omitted (existing installed plugins such as `xd-feishu` and
- *   `cindy-github`), refuse exemption during a fresh host-observed panel gesture
- *   and exclude any session currently executing a manual `card-action`.
- */
 export function resolvePendingGhostCallSessionIds(
   pluginId: string,
   callId: string | undefined,
@@ -140,12 +113,9 @@ export function resolvePendingGhostCallSessionIds(
   );
 }
 
-/** Both logic pages and Node workers enter here with a Host-verified installation identity. */
 export async function handlePluginHostToolRequest(id: string, payload: unknown, pageCurrent: () => boolean, ports: PluginHostToolPorts) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return fail('INVALID_PARAMS');
   const raw = payload as Partial<GhostPipeHostToolRequest>;
-  // Two built-in shapes: host.call('lifecycle', 'original', { token, offset, limit }) and
-  // host.call('model-prices', 'quote', { models }).
   const lifecycleCall = raw.server === LIFECYCLE_SERVER;
   const modelPricesCall = raw.server === MODEL_PRICES_SERVER;
   if (raw.type !== 'host-tool-request' || typeof raw.server !== 'string' || typeof raw.tool !== 'string'
@@ -153,7 +123,6 @@ export async function handlePluginHostToolRequest(id: string, payload: unknown, 
     || !raw.args || typeof raw.args !== 'object' || Array.isArray(raw.args)
     || (raw.callId !== undefined && (typeof raw.callId !== 'string' || raw.callId.length === 0 || raw.callId.length > MAX_HOST_TOOL_CALL_ID_LEN))) return fail('INVALID_PARAMS');
   const callId = raw.callId;
-  // Plugin management, owner input, app updates and feedback are outside this entry.
   if (raw.server !== 'cindy_helper' && raw.server !== 'cindy_scheduler' && !lifecycleCall && !modelPricesCall && !Object.hasOwn(SERVICE_GROUPS, raw.server ?? '')) return fail('PERMISSION_DENIED');
   const server = raw.server, tool = raw.tool;
   let args: Record<string, unknown>;
@@ -178,7 +147,6 @@ export async function handlePluginHostToolRequest(id: string, payload: unknown, 
     return isMatchingGhost(latest, requiredGroup) && isOwnerCurrent();
   };
   const current = () => pageCurrent() && installationCurrent();
-  // Pure in-memory liveness check for sleep cancellation (zero getGhost disk I/O during 250ms ticks).
   const sleepCurrent = () => pageCurrent() && isOwnerCurrent();
   if (!ghost || !isMatchingGhost(ghost) || !pageCurrent() || !isOwnerCurrent()) return fail('PERMISSION_DENIED');
   if (server === LIFECYCLE_SERVER) return readRetainedOriginal(id, ghost, tool, args, ports, current);
@@ -208,7 +176,6 @@ export async function handlePluginHostToolRequest(id: string, payload: unknown, 
     let pollControl: Awaited<ReturnType<NonNullable<PluginHostToolPorts['paceIdlePoll']>>> | undefined;
     if (ports.paceIdlePoll) {
       pollControl = await ports.paceIdlePoll({ pluginId: id, server, tool: definition.name, argsJson, current: sleepCurrent });
-      // `paceIdlePoll` is an async boundary; re-verify from disk before entering `runPluginHostToolCall`.
       assertCurrent();
     }
     const result = await runPluginHostToolCall({
@@ -218,7 +185,6 @@ export async function handlePluginHostToolRequest(id: string, payload: unknown, 
     }, () => runtime.call(definition.name, args), { preVerified: true, skipPostCheck: true });
     closeStarted = true;
     await runtime.close();
-    // Cleanup is an async boundary too; old-owner data must not escape it.
     assertCurrent();
     if (!pollControl?.suppressInfoLog) ports.recordCall?.(id, server, definition.name);
     return result;

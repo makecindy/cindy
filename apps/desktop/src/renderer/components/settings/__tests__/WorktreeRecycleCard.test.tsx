@@ -22,39 +22,75 @@ beforeEach(() => {
   useOptionalConfirmDialogMock.mockReturnValue(null);
 });
 afterEach(cleanup);
-it('shows the failure and sends a generation-bound retry, then refreshes', async () => {
+it('collapses paused recycle failures into a summary row, expands details on demand, and sends a generation-bound retry', async () => {
   const row = { id: 'resource', generation: 'g1', name: 'fixture', path: '/fixture', state: 'paused', reason: 'integrity', failures: 3 };
   const list = vi.fn().mockResolvedValue([row]);
   const control = vi.fn().mockResolvedValue(undefined);
-  Object.defineProperty(window, 'electronAPI', { value: { worktreeRecycle: { list, control } }, configurable: true });
+  const openPath = vi.fn().mockResolvedValue({ success: true });
+  Object.defineProperty(window, 'electronAPI', { value: { worktreeRecycle: { list, control }, openPath }, configurable: true });
   render(<WorktreeRecycleCard />);
+  await screen.findByText('settings.worktreeRecycle.attentionTitle');
+  expect(screen.queryByText('fixture')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'settings.worktreeRecycle.showDetails' }));
   await screen.findByText('settings.worktreeRecycle.reason.integrity', { exact: false });
+  fireEvent.click(screen.getByRole('button', { name: 'settings.worktreeRecycle.openDirectory' }));
+  expect(openPath).toHaveBeenCalledWith('/fixture');
   fireEvent.click(screen.getByRole('button', { name: 'settings.worktreeRecycle.retry' }));
   await waitFor(() => expect(control).toHaveBeenCalledWith({ id: 'resource', generation: 'g1', action: 'retry' }));
   await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
 });
+
+it('hides passive background recycle states (retrying / reference-wait), surfaces waiting changed rows, and supports batch retryAll', async () => {
+  const list = vi.fn()
+    .mockResolvedValueOnce([
+      { id: 'bg-1', generation: 'g1', name: 'happy-hawking', path: '/bg-1', state: 'retrying', reason: 'pending', failures: 0 },
+      { id: 'bg-2', generation: 'g1', name: 'sincere-leakey', path: '/bg-2', state: 'waiting', reason: 'in-use', failures: 0 },
+      { id: 'bg-3', generation: 'g1', name: 'calm-noether', path: '/bg-3', state: 'waiting', reason: 'pi-subagent-reference', failures: 0 },
+    ]);
+  const control = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(window, 'electronAPI', { value: { worktreeRecycle: { list, control } }, configurable: true });
+  const view = render(<WorktreeRecycleCard />);
+  await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+  expect(screen.queryByText('settings.worktreeRecycle.attentionTitle')).toBeNull();
+  expect(screen.queryByText('happy-hawking')).toBeNull();
+  expect(screen.queryByText('calm-noether')).toBeNull();
+  view.unmount();
+
+  const actionableList = vi.fn().mockResolvedValue([
+    { id: 'p1', generation: 'g1', name: 'sturdy-lovelace', path: '/p1', state: 'paused', reason: 'failed', failures: 3 },
+    { id: 'w1', generation: 'g2', name: 'witty-hertz', path: '/w1', state: 'waiting', reason: 'changed', failures: 0 },
+    { id: 'bg-in-use', generation: 'g3', name: 'busy-curie', path: '/bg-in-use', state: 'waiting', reason: 'in-use', failures: 0 },
+  ]);
+  Object.defineProperty(window, 'electronAPI', { value: { worktreeRecycle: { list: actionableList, control } }, configurable: true });
+  render(<WorktreeRecycleCard />);
+  await screen.findByText('settings.worktreeRecycle.attentionTitle');
+  fireEvent.click(screen.getByRole('button', { name: 'settings.worktreeRecycle.showDetails' }));
+  await screen.findByText('witty-hertz');
+  expect(screen.getByText('settings.worktreeRecycle.reason.changed', { exact: false })).toBeTruthy();
+  expect(screen.queryByText('busy-curie')).toBeNull();
+  const retryAllBtn = screen.getByRole('button', { name: 'settings.worktreeRecycle.retryAll' });
+  fireEvent.click(retryAllBtn);
+  await waitFor(() => expect(control).toHaveBeenCalledTimes(2));
+  expect(control).toHaveBeenNthCalledWith(1, { id: 'p1', generation: 'g1', action: 'retry' });
+  expect(control).toHaveBeenNthCalledWith(2, { id: 'w1', generation: 'g2', action: 'retry' });
+  await waitFor(() => expect(actionableList).toHaveBeenCalledTimes(2));
+});
+
 describe('retained directories', () => {
-  it('keeps retry available but disables repeated keep', async () => {
+  it('keeps retry available but disables repeated keep when expanded', async () => {
     Object.defineProperty(window, 'electronAPI', { value: { worktreeRecycle: {
       list: vi.fn().mockResolvedValue([{ id: 'resource', generation: 'g1', name: 'fixture', path: '/fixture', state: 'kept', reason: 'kept', failures: 0 }]),
       control: vi.fn(),
     } }, configurable: true });
     render(<WorktreeRecycleCard />);
+    await screen.findByText('settings.worktreeRecycle.attentionKeptSummary');
+    fireEvent.click(screen.getByRole('button', { name: 'settings.worktreeRecycle.showDetails' }));
     await screen.findByText('fixture');
     expect((screen.getByRole('button', { name: 'settings.worktreeRecycle.keep' }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole('button', { name: 'settings.worktreeRecycle.retry' }) as HTMLButtonElement).disabled).toBe(false);
   });
 });
 
-/*
- * Test value (engineering-conventions §3.2)
- * - Production entry: WorktreeRecycleCard remote pending worktree management in Settings → Storage.
- * - Bug/rule basis: when remote precreated worktree cleanup was deterministically refused, users had no UI
- *   visibility into remote-precreated-worktree-ledger records and no way to retry or unblock without editing files.
- * - Existing coverage gap: WorktreeRecycleCard tests previously covered only local worktreeRecycle rows.
- * - Minimal failing inputs: a pending remote ledger record failing with dirty refusal on retry, followed by
- *   confirmed keep-and-unblock calling remotePrecreatedWorktreeLedger.forget.
- */
 describe('remote pending worktrees', () => {
   it('displays remote pending records, reports specific retry failure reasons, and unblocks after confirmation', async () => {
     let records: PendingRemotePrecreatedWorktree[] = [{
@@ -100,9 +136,10 @@ describe('remote pending worktrees', () => {
     });
 
     render(<WorktreeRecycleCard />);
+    await screen.findByText('settings.worktreeRecycle.attentionTitle');
+    fireEvent.click(screen.getByRole('button', { name: 'settings.worktreeRecycle.showDetails' }));
     await screen.findByText('MacBook Pro 16');
     expect(screen.getByText('settings.worktreeRecycle.remote.preserveReason.dirty', { exact: false })).toBeTruthy();
-    expect(screen.queryByText('settings.worktreeRecycle.empty')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'settings.worktreeRecycle.retry' }));
     await waitFor(() => {
@@ -115,18 +152,13 @@ describe('remote pending worktrees', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'settings.worktreeRecycle.remote.keepUnblock' }));
     await waitFor(() => expect(ledgerForget).toHaveBeenCalledTimes(1));
-    await screen.findByText('settings.worktreeRecycle.empty');
+    await waitFor(() => {
+      expect(screen.queryByText('settings.worktreeRecycle.attentionTitle')).toBeNull();
+    });
     expect(toast.success).toHaveBeenCalledWith('settings.worktreeRecycle.remote.keepSuccess');
   });
 });
 
-/*
- * Test value (engineering-conventions §3.2)
- * - Production entry: WorktreeRecycleCard P2 "Worktree storage" auto-cleanup policy & cross-repo overview in Settings → Storage.
- * - Bug/rule basis: users had no global view of idle worktrees across repos and no opt-in auto-cleanup toggle.
- * - Existing coverage gap: WorktreeRecycleCard.test.tsx only tested failed recycle queue rows.
- * - Minimal failing inputs: toggling auto-cleanup switch calls worktreeSetAutoCleanupPolicy; clicking Clean all safe invokes worktreeCleanupIdle and refreshes.
- */
 describe('worktree storage governance (P2)', () => {
   it.each([undefined, 0, 1])('distinguishes an empty scan from an incomplete scan (unavailableCount: %s)', async (unavailableCount) => {
     const overview = vi.fn().mockResolvedValue({
@@ -208,11 +240,9 @@ describe('worktree storage governance (P2)', () => {
     expect(screen.getByText('settings.worktreeStorage.overviewSummary')).toBeTruthy();
     expect(screen.getByText('settings.worktreeStorage.overviewIncomplete')).toBeTruthy();
 
-    // Toggle auto-cleanup policy ON
     fireEvent.click(screen.getByTestId('settings-worktree-auto-clean-switch'));
     await waitFor(() => expect(setPolicy).toHaveBeenCalledWith({ enabled: true }));
 
-    // Clean all safe idle worktrees
     fireEvent.click(screen.getByTestId('settings-clean-all-safe-btn'));
     await waitFor(() =>
       expect(cleanIdle.mock.calls).toEqual([

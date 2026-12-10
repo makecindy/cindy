@@ -51,9 +51,6 @@ beforeEach(() => {
   vi.mocked(sessionService.setStatus).mockImplementation(async (id, status) => ({ ...session(id), status }));
 });
 afterEach(() => { for (const id of ['selected', 'other']) discardDraft(id); cleanup(); });
-// #9794: exercise the exact callback used by SidebarUpper (extracted unchanged
-// before the fix), real draft store; old source-count checks missed data loss.
-// Unit. One selected draft with an attachment is the minimal failing input.
 describe('sidebar multi-selection archive', () => {
   it.each(['local', 'device-link', 'cancel', 'failure'] as const)('keeps drafts on %s', async (mode) => {
     saveDraft('selected', draft);
@@ -83,9 +80,6 @@ describe('sidebar multi-selection archive', () => {
     expect(getDraft('selected')).toEqual(draft); expect(getDraft('other')).toEqual(draft);
     expect(mocks.cleanupAttachments).not.toHaveBeenCalled();
   });
-  // 2026-12-03 user decision (task-inbox.md「普通任务列表的离线归档」): a selection that includes a
-  // task on an offline computer of this account archives it as an offline intent instead of refusing
-  // the whole batch. Before the change the batch stopped at actionsUnavailable and wrote nothing.
   it('queues tasks on an offline computer and archives the rest', async () => {
     resetOfflineInboxIntents();
     const offline = { ...session('other'), deviceLinkDeviceId: 'peer',

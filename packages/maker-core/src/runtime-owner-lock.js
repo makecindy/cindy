@@ -1,7 +1,3 @@
-/**
- * SQLite-backed process ownership lock. The caller supplies the SQLite driver
- * so Desktop and Node hosts can share the same on-disk lock protocol.
- */
 export function isSqliteLockContention(error) {
   if (!error || typeof error !== 'object') return false;
   const code = 'code' in error ? String(error.code) : '';
@@ -18,10 +14,6 @@ export function isSqliteLockContention(error) {
   return /database is locked|SQLITE_BUSY|SQLITE_LOCKED/i.test(message);
 }
 
-/**
- * Hold SQLite's OS-level exclusive lock until release(). The lock database is
- * only a coordination file; it stores no profile, account, or user data.
- */
 export function createSqliteExclusiveFileLock(lockPath, openDatabase) {
   let database = null;
 
@@ -29,12 +21,10 @@ export function createSqliteExclusiveFileLock(lockPath, openDatabase) {
     try {
       handle.exec('ROLLBACK');
     } catch {
-      // No open transaction.
     }
     try {
       handle.close();
     } catch {
-      // Already closed.
     }
   };
 

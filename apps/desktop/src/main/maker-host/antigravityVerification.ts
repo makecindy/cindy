@@ -1,4 +1,3 @@
-// The URL and QR are short-lived account material. Keep them out of agent messages and logs.
 type Outcome = 'ready' | 'unavailable' | 'cancelled' | 'unconfirmed';
 
 export interface VerificationUi {
@@ -7,7 +6,6 @@ export interface VerificationUi {
   } | null>;
 }
 
-// Google may omit the browser account index (authuser), leave it empty, or send a numeric index.
 const LANDING_PARAMS = ['plt', 'continue', 'sarp', 'scc', 'flowName', 'authuser'];
 
 function providerUrl(report: Record<string, unknown>): string | null {

@@ -39,8 +39,6 @@ describe('teammates section collapse preference', () => {
   });
 });
 
-// Display preference was previously inseparable from collapse. Keep account isolation
-// and collapse independent at the production persistence boundary (unit tier).
 it('stores icon mode independently from collapse and other accounts', () => {
   writeTeammatesViewMode('owner-a', 'icons');
   writeTeammatesSectionCollapsed('owner-a', true);
@@ -50,8 +48,6 @@ it('stores icon mode independently from collapse and other accounts', () => {
   expect(readTeammatesViewMode('owner-a')).toBe('icons');
 });
 
-// Unit: the new opt-in must persist per account without changing existing fold/style
-// choices. Existing tests only cover those two preferences; two owners distinguish leakage.
 it('defaults collapsed avatars off and stores the explicit choice independently per account', () => {
   expect(readCollapsedTeammateAvatars('owner-a')).toBe(false);
   writeTeammatesSectionCollapsed('owner-a', true);
@@ -67,8 +63,6 @@ it('defaults collapsed avatars off and stores the explicit choice independently 
   expect(readCollapsedTeammateAvatars(null)).toBe(false);
 });
 
-// Issue #13461 (unit): hidden remote companion keys must persist per account, deduplicate,
-// ignore null owners, and recover from malformed stored JSON.
 it('stores hidden remote companion keys per account and tolerates malformed storage', () => {
   expect(readHiddenRemoteBotKeys('owner-a')).toEqual([]);
   writeHiddenRemoteBotKeys('owner-a', ['mac-1:bot-a', 'mac-1:bot-a', '', 'mac-2:bot-b']);
@@ -84,8 +78,6 @@ it('stores hidden remote companion keys per account and tolerates malformed stor
   expect(readHiddenRemoteBotKeys('owner-b')).toEqual([]);
 });
 
-// Unit: pinned group timestamps persist per account, drop malformed or non-positive
-// entries, ignore null owners, and match only the owning account's storage events.
 it('stores pinned group timestamps per account and tolerates malformed storage', () => {
   expect(readPinnedBotGroups('owner-a')).toEqual({});
   expect(writePinnedBotGroups('owner-a', { g1: 100, g2: 200, '': 300, badZero: 0, badNeg: -5, badNaN: Number.NaN })).toBe(true);

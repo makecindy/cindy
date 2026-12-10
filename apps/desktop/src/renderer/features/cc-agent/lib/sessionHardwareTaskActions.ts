@@ -83,7 +83,6 @@ export function useSessionHardwareTaskActions({
           (await loadActiveBoundSchedules([
             { id: sessionId, deviceLinkDeviceId, orcaRole },
           ])).get(sessionId) ?? [];
-        // 远程列表先乐观换桶；确认前保留详情，取消后恢复行。
         const preflight = await resolveWorktreeRemovalPreflight(sessionId, deviceLinkDeviceId);
         if (!isCurrent()) return false;
         return preflight === 'clean' && boundSchedules.length === 0

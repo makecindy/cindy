@@ -93,7 +93,7 @@ function makeMockHarness(initial: DurableOutboxRecord) {
     })),
     getSession: vi.fn(async () => null),
     getNewMakerWorktreeBranchPref: vi.fn(async (_baseRepo: string) => ({ baseRepo: '/repo', sourceBranch: 'release', revision: 1 })),
-    patchSessionMeta: vi.fn(async () => ({})),
+    patchSessionMeta: vi.fn(async () => ({ id: 'sess-1', status: 'deleted' })),
     worktree: {
       detectCwd: vi.fn(async () => ({
         isGitRepo: true,
@@ -122,7 +122,6 @@ function makeMockHarness(initial: DurableOutboxRecord) {
     },
   };
 
-  // Enforce strict record-identity guard like MobileOutboxBridge's invokeOwned(record).
   const makerRecordsSeen: DurableOutboxRecord[] = [];
   const maker = vi.fn((record: DurableOutboxRecord) => {
     makerRecordsSeen.push(record);
@@ -415,7 +414,6 @@ describe('createMobileOutboxCreationHandlers', () => {
     expect(harness.stored.creation?.collabApplied).toBeUndefined();
     expect(harness.enableOrca).not.toHaveBeenCalled();
 
-    // Retry succeeds on model group, then hits transient timeout on Orca enable.
     harness.applyModelGroupResult.mockResolvedValueOnce(undefined);
     harness.enableOrca.mockRejectedValueOnce(new DeviceLinkError('INVOKE_TIMEOUT', 'timed out'));
 
@@ -426,7 +424,6 @@ describe('createMobileOutboxCreationHandlers', () => {
     expect(harness.stored.creation?.collabApplied).toBeUndefined();
     expect(harness.rememberOrcaFailure).not.toHaveBeenCalled();
 
-    // Third attempt skips already-applied model group and completes Orca enable.
     harness.enableOrca.mockResolvedValueOnce({ workerSessionId: 'worker-1' });
     await harness.handlers.afterHostSessionReady(harness.stored, harness.updateRecord);
     expect(harness.applyModelGroupResult).toHaveBeenCalledTimes(2);
@@ -448,7 +445,6 @@ describe('createMobileOutboxCreationHandlers', () => {
   });
 
   it('reconciles cancellation by deleting an already-created host session or cancelling an uncreated worktree', async () => {
-    // Case 1: host session was created (reply lost) -> delete host session & forget ledger.
     const landedRecord = makeRecord(
       {
         hostCreateStarted: true,
@@ -469,7 +465,6 @@ describe('createMobileOutboxCreationHandlers', () => {
     expect(landed.host.worktree.cancelPrecreated).not.toHaveBeenCalled();
     expect(landed.forgetPrecreatedWorktree).toHaveBeenCalledTimes(1);
 
-    // Case 2: host session does NOT exist -> cancelPrecreated worktree & forget ledger.
     const absentRecord = makeRecord(
       {
         hostCreateStarted: true,
@@ -493,7 +488,18 @@ describe('createMobileOutboxCreationHandlers', () => {
     });
     expect(absent.forgetPrecreatedWorktree).toHaveBeenCalledTimes(1);
 
-    // Case 3: legacy host without cancelPrecreated falls back to discardPrecreated.
+    const unknown = makeMockHarness(absentRecord);
+    unknown.host.getSession.mockResolvedValueOnce({ id: 'different-session', status: 'active' } as never);
+    await expect(unknown.handlers.cancelUncreatedSession(unknown.stored, unknown.updateRecord)).rejects.toThrow();
+    expect(unknown.host.patchSessionMeta).not.toHaveBeenCalled();
+    expect(unknown.host.worktree.cancelPrecreated).not.toHaveBeenCalled();
+    unknown.host.worktree.cancelPrecreated.mockResolvedValueOnce({ discarded: false });
+    await expect(unknown.handlers.cancelUncreatedSession(unknown.stored, unknown.updateRecord)).rejects.toThrow();
+    expect(unknown.forgetPrecreatedWorktree).not.toHaveBeenCalled();
+    expect(unknown.stored.creation?.worktree?.recoveryKey).toBe('cancel-key-absent-1234');
+    await expect(unknown.handlers.cancelUncreatedSession(unknown.stored, unknown.updateRecord)).resolves.toBe(true);
+    expect(unknown.forgetPrecreatedWorktree).toHaveBeenCalledOnce();
+
     const legacy = makeMockHarness(absentRecord);
     legacy.host.getSession.mockRejectedValueOnce(new DeviceLinkError('NOT_FOUND', 'Session 不存在'));
     legacy.host.worktree.cancelPrecreated.mockRejectedValueOnce(

@@ -207,7 +207,6 @@ describe('mobile voice diagnostics', () => {
 
   it('tells runs apart, logs ASR readiness, and treats no_change as a normal outcome', async () => {
     const originalCrypto = globalThis.crypto;
-    // React Native has no crypto.randomUUID; ids then share a fixed prefix.
     Object.defineProperty(globalThis, 'crypto', { value: {}, configurable: true });
     try {
       const runIds: unknown[] = [];
@@ -257,7 +256,6 @@ describe('mobile voice diagnostics', () => {
       asr: new SpeakingAsr(),
       refiner: {
         async refine(): Promise<RefinementResult> {
-          // A malformed model response surfaces as an error quoting its output.
           throw new Error(`Refiner returned invalid JSON: ${REFINED}`);
         },
       },

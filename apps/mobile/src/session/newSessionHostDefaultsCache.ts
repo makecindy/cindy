@@ -5,17 +5,9 @@ import { hostDraftModelGroupFromDefaults, type NewSessionAgentKind, type NewSess
 export interface NewSessionHostDefaults {
   deviceId: string;
   byAgent: Partial<Record<NewSessionAgentKind, NewSessionRuntime | null>>;
-  /**
-   * 被控电脑当前新建任务默认选中的本机自定义路由：
-   * - `{ type: 'route', id }` = 新主机当前选中了该自定义路由；
-   * - `null` = 新主机当前明确未选中自定义路由；
-   * - `undefined` = 尚未从支持该字段的新主机读到（含旧主机与冷启动缓存）。
-   */
   selectedModelGroup?: { type: 'route'; id: string } | null;
 }
 
-// Display/default-selection snapshots only. Provider availability and submission
-// still use the live catalog. Refresh on each visit without hiding cached values.
 const cache = new Map<string, NewSessionHostDefaults>();
 type ModelGroupPushListener = (deviceId: string, selection: NonNullable<NewSessionHostDefaults['selectedModelGroup']> | null) => void;
 const modelGroupPushListeners = new Set<ModelGroupPushListener>();
@@ -52,8 +44,6 @@ export function cacheNewSessionHostDefaults(
   expected: NewSessionHostDefaults | null,
 ): NewSessionHostDefaults {
   const current = cache.get(next.deviceId);
-  // Only the engines changed during this read outrank its response. A manual
-  // Codex choice must not discard fresh Pi/Claude defaults from the same read.
   const byAgent = { ...next.byAgent };
   if (current && current !== expected) {
     for (const agent of Object.keys(current.byAgent) as NewSessionAgentKind[]) {

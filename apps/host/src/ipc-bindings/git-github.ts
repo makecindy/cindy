@@ -1,23 +1,23 @@
+import type { GithubReadMethod } from '@cindy/maker-shared';
 import { parseGithubSetupStartOptions } from '../../../desktop/src/shared/githubSetup.js';
 import { HostIpcOwnerScopeChangedError } from '../typed-error.mjs';
 import { createIpcError, isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import type { HostAssemblyContext, HostReplyScopeClaim } from '../assembly/context.js';
 import type { HostIpcBinding, HostIpcHandlerContext, HostIpcResultFields } from './index.js';
+import { GIT_WORKTREE_RESULT_FIELDS } from './git-worktree.js';
 type Github = ReturnType<typeof import('../git-context/github.js').createHostGithubService>;
 export interface GitGithubDeps { github: Github }
 
-/**
- * Every git-github reply keeps the GitHub endpoint it was answered from; app access also keeps its
- * authorization generation (github.ts captureReplyScope). Registered in assembly/manifest.ts.
- */
 export function gitGithubReplyClaim(github: (ctx: HostAssemblyContext) => Github): HostReplyScopeClaim {
   return {
     family: 'git-github',
     replyChannels: [
+      'git-context:github-item:resolve', 'git-context:github-read', 'git-context:pr-status', 'git-context:mr-status',
       'git-context:github-app:access', 'git-context:github-app:connect', 'git-context:github-app:disconnect',
       'git-context:github-app:install', 'git-context:github-app:status', 'git-context:github-setup:cancel',
       'git-context:github-setup:connection', 'git-context:github-setup:start', 'git-context:github-setup:status',
       'git-context:github-star:add', 'git-context:github-star:check',
+      'git-context:pr-refs:manage', 'git-context:unwatch', 'git-context:watch',
     ],
     replyScope: (ctx, channel) => github(ctx).captureReplyScope(channel),
   };
@@ -28,14 +28,23 @@ export function gitGithubIpcBindings({ github }: GitGithubDeps): Record<string, 
     async (args, ctx) => {
       try { return await handler(ctx, args); }
       catch (error) {
-        // Only local admission errors can be forwarded. Upstream/CLI diagnostics
-        // and response bodies can contain credentials.
         if (isIpcError(error) || error instanceof HostIpcOwnerScopeChangedError) throw error;
         ctx.signal.throwIfAborted();
         throw createIpcError('PRECONDITION_FAILED', 'GitHub operation could not be completed');
       }
     };
   return {
+    'git-context:github-read': call((ctx, [request]) => {
+      const { method, args } = request as { method: GithubReadMethod; args: unknown };
+      return github.pulls.read(ctx, method, args);
+    }),
+    'git-context:github-item:resolve': call((ctx, [repository, number]) =>
+      github.pulls.resolve(ctx, repository as string, number as number)),
+    'git-context:pr-status': call((ctx, [queries, options]) => github.pulls.statuses(ctx, queries, options)),
+    'git-context:mr-status': call((ctx, [queries, options]) => github.pulls.statuses(ctx, queries, options)),
+    'git-context:pr-refs:manage': call((ctx, [input]) => github.manageRefs(ctx, input as Parameters<Github['manageRefs']>[1])),
+    'git-context:unwatch': call((ctx, [directory, stream]) => github.watch(ctx, stream as string, directory as string, false)),
+    'git-context:watch': call((ctx, [directory, stream]) => github.watch(ctx, stream as string, directory as string, true)),
     'git-context:github-app:access': call(ctx => github.appAccess(ctx)),
     'git-context:github-app:connect': call(ctx => github.appConnect(ctx)),
     'git-context:github-app:disconnect': call(ctx => github.appDisconnect(ctx)),
@@ -66,6 +75,7 @@ const STATUS_FIELDS = { available: 'required', login: 'optional', repositories: 
 const OPENED_FIELDS = { opened: 'required' } as const;
 
 export const GIT_GITHUB_RESULT_FIELDS: HostIpcResultFields = {
+  'git-context:pr-refs:manage': GIT_WORKTREE_RESULT_FIELDS['git-context:pr-refs:list'],
   'git-context:github-app:access': {
     'result|0': ACCESS_FIELDS,
     'result|0.installations[]': INSTALLATION_FIELDS,

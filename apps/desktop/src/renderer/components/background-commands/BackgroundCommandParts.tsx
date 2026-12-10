@@ -1,8 +1,3 @@
-/**
- * 后台命令查看视图的共用小部件:状态栏「后台命令」浮层与右栏「后台任务」命令详情共用,
- * 保证两处的命令块、输出块、复制、服务地址与停止行为一致。
- */
-
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, Copy, ExternalLink, Square } from 'lucide-react';
@@ -18,7 +13,6 @@ import type { BackgroundTaskOutputTailResult } from '../../../shared/backgroundT
 const ICON_BUTTON_CLASS =
   'inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:cursor-default disabled:opacity-50';
 
-/** 复制按钮:点击后图标短暂换成对勾,文案换成「已复制」。 */
 export function CopyTextButton({ text, label }: { text: string; label: string }) {
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
@@ -35,7 +29,6 @@ export function CopyTextButton({ text, label }: { text: string; label: string })
           timerRef.current = setTimeout(() => setCopied(false), 1500);
         })
         .catch(() => {
-          // 剪贴板不可用时保持原样,不打断查看。
         });
     },
     [text],
@@ -50,7 +43,6 @@ export function CopyTextButton({ text, label }: { text: string; label: string })
   );
 }
 
-/** 单条后台命令的停止按钮:在飞防连点,状态翻转交给任务事件流收口(不改本地状态)。 */
 export function BackgroundCommandStopButton({
   sessionId,
   taskId,
@@ -60,7 +52,6 @@ export function BackgroundCommandStopButton({
   sessionId: string;
   taskId: string;
   label: string;
-  /** 带文字的次级按钮(详情页头部);缺省为图标按钮。 */
   withText?: boolean;
 }) {
   const { t } = useTranslation();
@@ -108,10 +99,6 @@ function formatHostPort(url: string): string {
   }
 }
 
-/**
- * 服务地址胶囊:点击在侧栏浏览器里打开。命令跑在另一台电脑上(device-link 远程会话)时,
- * 地址指向那台电脑,侧栏浏览器在这台电脑上打开会连错机器 —— 只展示地址并说明,不给打开。
- */
 export function ServiceUrlChip({
   sessionId,
   url,
@@ -155,7 +142,6 @@ export function ServiceUrlChip({
   );
 }
 
-/** 命令原文(保留换行,过长可滚动)。 */
 export function CommandBlock({ command, className }: { command: string; className?: string }) {
   return (
     <pre
@@ -170,7 +156,6 @@ export function CommandBlock({ command, className }: { command: string; classNam
   );
 }
 
-/** 输出末尾若干行,每行单独截断(浮层宽度有限,不折行)。 */
 export function OutputLinesBlock({ lines }: { lines: readonly string[] }) {
   return (
     <div
@@ -186,7 +171,6 @@ export function OutputLinesBlock({ lines }: { lines: readonly string[] }) {
   );
 }
 
-/** 读不到输出时的说明:按原因与会话来源给出用户能理解的一句话。 */
 export function outputUnavailableMessageKey(
   result: Extract<BackgroundTaskOutputTailResult, { ok: false }>,
   context: { remote: boolean; running: boolean },
