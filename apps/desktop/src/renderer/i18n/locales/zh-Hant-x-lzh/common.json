@@ -457,6 +457,8 @@
     "connectionFailed": "不能連共享服務或東道之機，請察網路而後再試",
     "requestTimedOut": "請求逾時，請察網路與東道之機的連線，而後再試",
     "retry": "操作未竟，請稍後再試；若仍未成，請重啟共事",
+    "hostRemoteControlOff": "東道之機已闔遠端控制，此共享差事暫不可啟。請於東道之機「規制 → 遠端連線」啟遠端控制，而後再試。",
+    "hostControlOffHere": "此機已闔對東道之機之控制。請於「規制 → 遠端連線」復許之，而後再試。",
     "upgrade": "共事須更新用戶端與伺服器。",
     "open": "啟共享",
     "host": "東道",
@@ -505,7 +507,11 @@
     "managementIntro": "理君所發起與所入之共享。",
     "returnToTasks": "歸差事錄",
     "closeAllLabel": "盡罷共享",
-    "closeAllDescription": "諸賓皆不能再存取，差事紀錄仍留。"
+    "closeAllDescription": "諸賓皆不能再存取，差事紀錄仍留。",
+    "guestDelegation": "許賓委事於他差事",
+    "guestDelegationHint": "啟之，則處賓於共享差事所發之訊時，Agent 亦可於此機新立差事，或傳訊於君此機及他機既有之差事。唯此機所發之共享從之；己所發之訊與定時差事不受其限。",
+    "guestDelegationSaveError": "存之未成，請再試。",
+    "guestDelegationLoadError": "此設未能讀取，請再試。"
   },
   "providerShare": {
     "officialRelayNote": "Agent-Net 分享循邀請所定中轉；舊版分享仍經 Cindy 官方中轉。",
@@ -27018,7 +27024,7 @@
       },
       "rotate": {
         "title": "輪值",
-        "hint": "每一新差事易一源，均其勞。"
+        "hint": "每一差事易一源，均其勞。"
       },
       "cheapest": {
         "title": "最省",
@@ -27034,7 +27040,7 @@
       },
       "weighted": {
         "title": "按比例分",
-        "hint": "新差事依各源比例交錯分派；不可用者此番不與。"
+        "hint": "差事依各源比例交錯分派；不可用者此番不與。"
       }
     },
     "picker": {
@@ -27137,7 +27143,7 @@
       "billingRecovery": "餘資不足，驗連通乃復",
       "quotaResetOn": "額盡，{{time}} 復",
       "quotaResetTime": "額盡，{{time}} 復",
-      "weightHint": "按比例分時，數愈大得新差事愈多，一至一千。",
+      "weightHint": "按比例分時，數愈大得差事愈多，一至一千。",
       "sources": "可用之源",
       "sourcesEmpty": "可納不同模型 · 實用何者皆書於差事之中 · 於下增已連線之模型",
       "sourcesEmptyMerged": "尚無源。於下增已連線之供應者。",
@@ -27151,6 +27157,8 @@
       "notConnected": "未連線",
       "remove": "逐出此路",
       "useSource": "令此路用 {{name}}",
+      "sourceOffHint": "閉之，則新差事不復用之；正用之差事不中輟，自下一言起自易他源。",
+      "sourceOffHintNoAlternative": "今無他源可代之。閉之，則正用之差事姑仍用之，待他源可用乃自易之；新差事用君初擇之模型。",
       "try": {
         "title": "試之",
         "hint": "觀今起新差事將用何者。不遣訊，不耗限額。",
@@ -27172,7 +27180,7 @@
       "exceptions": {
         "title": "例外",
         "hint": "依擇法之前，先察此數事，自上而下。",
-        "empty": "尚無例外，每一新差事皆依上之擇法。",
+        "empty": "尚無例外，每一差事皆依上之擇法。",
         "imageRule": "訊中有圖時，唯用能觀圖之源",
         "hoursRule": "{{from}}–{{to}} 改行「{{name}}」",
         "hoursRuleDays": "{{days}} {{from}}–{{to}} 改行「{{name}}」",
@@ -27293,6 +27301,7 @@
     },
     "turnSwitch": {
       "preflightUnavailable": "今源暫不可用或額已滿，發前自易他源",
+      "sourceDisabled": "君於智慧路由閉 {{source}}，已自易他源",
       "imageInput": "此輪夾圖，自易善觀圖之源",
       "cacheExpired": "久置復續，依路法重擇其源"
     },
