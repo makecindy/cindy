@@ -3,18 +3,34 @@ import { loadImageSourceBase64 } from '@/lib/annotationBurnIn';
 import {
   PORTRAIT_FINGERPRINT_SAMPLE_SIZE,
   matchPortraitFingerprint,
-  portraitFingerprint,
+  portraitFingerprintSample,
   type PortraitFingerprintTable,
   type PortraitMatch,
 } from '../../../../shared/companionPortraitFingerprint';
-import fingerprints from './portraitFingerprints.json';
 
 export const CINDY_PRESET_PORTRAIT_SENTINEL = 'cindy://avatar/preset/cindy';
+export const COMPANION_PORTRAIT_IDENTITY_CACHE_LIMIT = 64;
+
+const IDENTITY_KEY_MAX_LENGTH = 128;
 
 const HOST_READ_PROTOCOLS: ReadonlySet<string> = new Set(['cindy-media:', 'cindy-remote-media:', 'data:']);
 const DIRECT_READ_PROTOCOLS: ReadonlySet<string> = new Set(['blob:']);
 
-const table: PortraitFingerprintTable = fingerprints;
+type PortraitTableLoader = () => Promise<PortraitFingerprintTable>;
+
+const defaultTableLoader: PortraitTableLoader = () =>
+  import('./portraitFingerprints.json').then((module) => module.default as PortraitFingerprintTable);
+
+let tableLoader: PortraitTableLoader = defaultTableLoader;
+let tablePromise: Promise<PortraitFingerprintTable> | null = null;
+
+function loadPortraitFingerprintTable(): Promise<PortraitFingerprintTable> {
+  const pending = tablePromise ?? (tablePromise = tableLoader());
+  return pending.catch((error: unknown) => {
+    if (tablePromise === pending) tablePromise = null;
+    throw error;
+  });
+}
 
 function artworkUrl(artwork: string): URL | null {
   try {
@@ -33,8 +49,45 @@ function isFingerprintableArtwork(artwork: string): boolean {
   return !!url && (HOST_READ_PROTOCOLS.has(url.protocol) || readsDirectly(url));
 }
 
+function artworkDigest(value: string): string {
+  let first = 0x811c9dc5;
+  let second = 0x01000193;
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    first = Math.imul(first ^ code, 0x01000193);
+    second = Math.imul(second ^ (code + index), 0x85ebca6b);
+  }
+  return `${value.length.toString(36)}-${(first >>> 0).toString(36)}-${(second >>> 0).toString(36)}`;
+}
+
+function identityKey(artwork: string): string {
+  return artwork.length <= IDENTITY_KEY_MAX_LENGTH ? artwork : artworkDigest(artwork);
+}
+
 const pendingIdentities = new Map<string, Promise<PortraitMatch | null>>();
 const settledIdentities = new Map<string, PortraitMatch | null>();
+
+function readSettledIdentity(key: string): PortraitMatch | null | undefined {
+  if (!settledIdentities.has(key)) return undefined;
+  const match = settledIdentities.get(key) ?? null;
+  settledIdentities.delete(key);
+  settledIdentities.set(key, match);
+  return match;
+}
+
+function peekSettledIdentity(key: string): PortraitMatch | null | undefined {
+  return settledIdentities.has(key) ? (settledIdentities.get(key) ?? null) : undefined;
+}
+
+function writeSettledIdentity(key: string, match: PortraitMatch | null): void {
+  settledIdentities.delete(key);
+  settledIdentities.set(key, match);
+  while (settledIdentities.size > COMPANION_PORTRAIT_IDENTITY_CACHE_LIMIT) {
+    const oldest = settledIdentities.keys().next().value;
+    if (oldest === undefined) break;
+    settledIdentities.delete(oldest);
+  }
+}
 
 async function readArtworkBlob(artwork: string): Promise<Blob | null> {
   const url = artworkUrl(artwork);
@@ -67,26 +120,47 @@ async function readPortraitSample(artwork: string): Promise<Uint8ClampedArray | 
   }
 }
 
-async function matchArtwork(artwork: string): Promise<PortraitMatch | null> {
-  if (!isFingerprintableArtwork(artwork)) return null;
-  const sample = await readPortraitSample(artwork);
-  if (!sample) return null;
-  return matchPortraitFingerprint(
-    portraitFingerprint(sample, PORTRAIT_FINGERPRINT_SAMPLE_SIZE, PORTRAIT_FINGERPRINT_SAMPLE_SIZE),
-    table,
-  );
+interface PortraitRead {
+  settled: boolean;
+  match: PortraitMatch | null;
+}
+
+async function resolvePortraitIdentity(artwork: string): Promise<PortraitRead> {
+  if (!isFingerprintableArtwork(artwork)) return { settled: true, match: null };
+  let sample: Uint8ClampedArray | null;
+  let table: PortraitFingerprintTable;
+  try {
+    sample = await readPortraitSample(artwork);
+    if (!sample) return { settled: false, match: null };
+    table = await loadPortraitFingerprintTable();
+  } catch {
+    return { settled: false, match: null };
+  }
+  return {
+    settled: true,
+    match: matchPortraitFingerprint(
+      portraitFingerprintSample(sample, PORTRAIT_FINGERPRINT_SAMPLE_SIZE, PORTRAIT_FINGERPRINT_SAMPLE_SIZE),
+      table,
+    ),
+  };
 }
 
 export function identifyCompanionPortrait(artwork: string): Promise<PortraitMatch | null> {
-  const known = pendingIdentities.get(artwork);
+  const key = identityKey(artwork);
+  const settled = readSettledIdentity(key);
+  if (settled !== undefined) return Promise.resolve(settled);
+  const known = pendingIdentities.get(key);
   if (known) return known;
-  const pending = matchArtwork(artwork)
+  const pending = resolvePortraitIdentity(artwork)
+    .then((read) => {
+      if (read.settled) writeSettledIdentity(key, read.match);
+      return read.match;
+    })
     .catch(() => null)
-    .then((match) => {
-      settledIdentities.set(artwork, match);
-      return match;
+    .finally(() => {
+      pendingIdentities.delete(key);
     });
-  pendingIdentities.set(artwork, pending);
+  pendingIdentities.set(key, pending);
   return pending;
 }
 
@@ -95,7 +169,7 @@ function presetPortrait(avatar: string): number | null {
 }
 
 function settledIndex(artwork: string | null): number | null {
-  return artwork ? (settledIdentities.get(artwork)?.index ?? null) : null;
+  return artwork ? (peekSettledIdentity(identityKey(artwork))?.index ?? null) : null;
 }
 
 export function useCompanionPortraitIndex(avatar: string, artwork: string | null): number | null {
@@ -118,7 +192,18 @@ export function useCompanionPortraitIndex(avatar: string, artwork: string | null
   return index;
 }
 
+export function companionPortraitIdentityCacheStatsForTests(): { pending: number; settled: number } {
+  return { pending: pendingIdentities.size, settled: settledIdentities.size };
+}
+
+export function setCompanionPortraitFingerprintTableLoaderForTests(loader: PortraitTableLoader | null): void {
+  tableLoader = loader ?? defaultTableLoader;
+  tablePromise = null;
+}
+
 export function resetCompanionPortraitIdentityForTests(): void {
   pendingIdentities.clear();
   settledIdentities.clear();
+  tableLoader = defaultTableLoader;
+  tablePromise = null;
 }

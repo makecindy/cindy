@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
-import { cleanup, renderHook, waitFor } from '@testing-library/react';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { __testing as dataOwnerTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { PortraitMatch } from '../../../../shared/companionPortraitFingerprint';
 
 const MANAGED = `cindy-media://blobs/${'0f3c2a9b'.repeat(8)}.png`;
 const OTHER_MANAGED = `cindy-media://blobs/${'ab'.repeat(32)}.png`;
+
+function managedAvatar(seed: number): string {
+  return `cindy-media://blobs/${seed.toString(16).padStart(64, '0')}.png`;
+}
 
 const legacyMatch: PortraitMatch = { index: 3, source: 'gallery-17', distance: 2, margin: 20 };
 const animatedMatch: PortraitMatch = { index: 4, source: 'animated', distance: 1, margin: 30 };
@@ -39,6 +43,7 @@ vi.mock('../animated-avatar/companionPortraitArt', () => ({
 }));
 
 import {
+  companionPortraitMigrationAttemptCountForTests,
   migrateLegacyCompanionPortrait,
   resetCompanionPortraitMigrationForTests,
   useCompanionPortraitMigration,
@@ -133,6 +138,13 @@ describe('migrateLegacyCompanionPortrait', () => {
     expect(h.log.warn).toHaveBeenCalledWith('legacy portrait migration abandoned: data owner changed', { botId: 'bot-1' });
   });
 
+  it('never rewrites artwork that is not a recognised legacy portrait source', async () => {
+    const unknownSource = deps({ index: 5, source: 'gallery-99', distance: 2, margin: 20 });
+    await expect(migrateLegacyCompanionPortrait({ id: 'bot-1', avatar: MANAGED }, unknownSource)).resolves.toBe(false);
+    expect(unknownSource.render).not.toHaveBeenCalled();
+    expect(unknownSource.save).not.toHaveBeenCalled();
+  });
+
   it('abandons the write when the profile avatar changed before the write', async () => {
     const mocks = deps(legacyMatch, OTHER_MANAGED);
     await expect(migrateLegacyCompanionPortrait({ id: 'bot-1', avatar: MANAGED }, mocks)).resolves.toBe(false);
@@ -186,7 +198,7 @@ describe('useCompanionPortraitMigration', () => {
     ];
     h.identify.mockImplementation(async (artwork: string) => {
       if (artwork === MANAGED) throw new Error('scan failed');
-      return { index: 5, source: 'gallery-18', distance: 2, margin: 20 };
+      return { index: 5, source: 'gallery-26', distance: 2, margin: 20 };
     });
     h.render.mockResolvedValue('data:image/png;base64,portrait-5');
     h.save.mockResolvedValue(null);
@@ -198,7 +210,52 @@ describe('useCompanionPortraitMigration', () => {
     expect(h.log.warn).toHaveBeenCalledWith('legacy portrait migration failed', { botId: 'bot-1', error: 'Error: scan failed' });
   });
 
+  it('re-attempts every roster entry after the data owner switches', async () => {
+    h.profiles = [{ id: 'bot-1', name: 'One', avatar: MANAGED }];
+    h.identify.mockResolvedValue(legacyMatch);
+    h.render.mockResolvedValue('data:image/png;base64,portrait-3');
+    h.save.mockResolvedValue(null);
+    renderHook(() => useCompanionPortraitMigration());
+    await waitFor(() => expect(h.save).toHaveBeenCalledTimes(1));
+    expect(companionPortraitMigrationAttemptCountForTests()).toBe(1);
+    act(() => setDataOwnerGeneration('account-b'));
+    await waitFor(() => expect(h.save).toHaveBeenCalledTimes(2));
+    expect(h.identify).toHaveBeenCalledTimes(2);
+    expect(companionPortraitMigrationAttemptCountForTests()).toBe(1);
+  });
+
+  it('keeps only migratable avatars in the attempt ledger', async () => {
+    h.profiles = [
+      { id: 'bot-1', name: 'One', avatar: '🐱' },
+      { id: 'bot-2', name: 'Two', avatar: 'cindy://avatar/preset/cindy' },
+      { id: 'bot-3', name: 'Three', avatar: MANAGED },
+    ];
+    h.identify.mockResolvedValue(null);
+    renderHook(() => useCompanionPortraitMigration());
+    await waitFor(() => expect(h.identify).toHaveBeenCalledTimes(1));
+    expect(h.identify).toHaveBeenCalledWith(MANAGED);
+    expect(companionPortraitMigrationAttemptCountForTests()).toBe(1);
+  });
+
+  it('bounds the attempt ledger and retries a record it had to evict', async () => {
+    h.profiles = Array.from({ length: 129 }, (_, index) => ({
+      id: `bot-${index}`,
+      name: `Bot ${index}`,
+      avatar: managedAvatar(index),
+    }));
+    h.identify.mockResolvedValue(null);
+    const view = renderHook(() => useCompanionPortraitMigration());
+    await waitFor(() => expect(h.identify).toHaveBeenCalledTimes(129));
+    expect(companionPortraitMigrationAttemptCountForTests()).toBe(128);
+    h.profiles = [...h.profiles];
+    view.rerender();
+    await waitFor(() => expect(h.identify).toHaveBeenCalledTimes(130));
+    expect(h.identify).toHaveBeenLastCalledWith(managedAvatar(0));
+    expect(companionPortraitMigrationAttemptCountForTests()).toBe(128);
+  });
+
   it('re-identifies the saved animated artwork when the avatar changes without a second write', async () => {
+    h.profiles = [{ id: 'bot-1', name: 'One', avatar: MANAGED }];
     h.profiles = [{ id: 'bot-1', name: 'One', avatar: MANAGED }];
     h.identify.mockImplementation(async (artwork: string) => (artwork === OTHER_MANAGED ? animatedMatch : legacyMatch));
     h.render.mockResolvedValue('data:image/png;base64,portrait-3');

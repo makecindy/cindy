@@ -6,25 +6,36 @@ import fingerprints from '../animated-avatar/portraitFingerprints.json';
 import { BOT_PORTRAIT_COUNT, PORTRAIT_GALLERY_COLUMNS } from '../animated-avatar/companionPortraitArt';
 import {
   ANIMATED_PORTRAIT_SOURCE,
+  PORTRAIT_DETAIL_BYTES,
+  PORTRAIT_FINGERPRINT_BYTES,
   PORTRAIT_FINGERPRINT_SAMPLE_SIZE,
+  PORTRAIT_FINGERPRINT_TABLE_VERSION,
+  decodePortraitFingerprint,
   encodePortraitFingerprint,
+  portraitDetailFingerprint,
   portraitFingerprint,
 } from '../../../../shared/companionPortraitFingerprint';
 
 const GALLERY_PATH = resolve(__dirname, '../../../../../resources/teammate-portrait-gallery.png');
 const CINDY_PATH = resolve(__dirname, '../../../assets/bot-presets/cindy.png');
+const LEGACY_GALLERY_26 = 'gallery-26';
+const LEGACY_GALLERY_17 = 'gallery-17';
 const PORTRAIT_INDICES = Array.from({ length: BOT_PORTRAIT_COUNT }, (_, index) => index);
 const animatedEntries = fingerprints.entries.filter((entry) => entry.source === ANIMATED_PORTRAIT_SOURCE);
-const animatedByIndex = new Map(animatedEntries.map((entry) => [entry.index, entry.fingerprint]));
-const recomputed = new Map<number, string>();
+const animatedByIndex = new Map(animatedEntries.map((entry) => [entry.index, entry]));
+const legacyEntries = (source: string) => fingerprints.entries.filter((entry) => entry.source === source);
+const recomputed = new Map<number, { coarse: string; detail: string }>();
 
-async function fingerprintOf(image: Buffer): Promise<string> {
+async function sampleOf(image: Buffer): Promise<{ coarse: string; detail: string }> {
   const { data, info } = await sharp(image)
     .resize(PORTRAIT_FINGERPRINT_SAMPLE_SIZE, PORTRAIT_FINGERPRINT_SAMPLE_SIZE, { fit: 'fill' })
     .ensureAlpha()
     .raw()
     .toBuffer({ resolveWithObject: true });
-  return encodePortraitFingerprint(portraitFingerprint(data, info.width, info.height));
+  return {
+    coarse: encodePortraitFingerprint(portraitFingerprint(data, info.width, info.height)),
+    detail: encodePortraitFingerprint(portraitDetailFingerprint(data, info.width, info.height)),
+  };
 }
 
 async function galleryCells(gallery: Buffer): Promise<Buffer[]> {
@@ -47,9 +58,9 @@ async function galleryCells(gallery: Buffer): Promise<Buffer[]> {
 }
 
 beforeAll(async () => {
-  recomputed.set(0, await fingerprintOf(readFileSync(CINDY_PATH)));
+  recomputed.set(0, await sampleOf(readFileSync(CINDY_PATH)));
   const cells = await galleryCells(readFileSync(GALLERY_PATH));
-  for (const [cell, image] of cells.entries()) recomputed.set(cell + 1, await fingerprintOf(image));
+  for (const [cell, image] of cells.entries()) recomputed.set(cell + 1, await sampleOf(image));
 });
 
 describe('portrait fingerprint table', () => {
@@ -60,6 +71,40 @@ describe('portrait fingerprint table', () => {
   it.each(PORTRAIT_INDICES)('recomputes the animated fingerprint for portrait %i', (index) => {
     expect(animatedByIndex.get(index)).toBeDefined();
     expect(recomputed.get(index)).toBeDefined();
-    expect(animatedByIndex.get(index)).toBe(recomputed.get(index));
+    expect(animatedByIndex.get(index)?.fingerprint).toBe(recomputed.get(index)?.coarse);
+    expect(animatedByIndex.get(index)?.detail).toBe(recomputed.get(index)?.detail);
+  });
+
+  it('ships a full detail grid on every entry of the current table version', () => {
+    expect(fingerprints.version).toBe(PORTRAIT_FINGERPRINT_TABLE_VERSION);
+    for (const entry of fingerprints.entries) {
+      expect(decodePortraitFingerprint(entry.fingerprint)).toHaveLength(PORTRAIT_FINGERPRINT_BYTES);
+      expect(decodePortraitFingerprint(entry.detail)).toHaveLength(PORTRAIT_DETAIL_BYTES);
+    }
+  });
+
+  it('pins the gallery-26 entries to one legacy portrait per current index', () => {
+    const entries = legacyEntries(LEGACY_GALLERY_26);
+    expect(entries).toHaveLength(BOT_PORTRAIT_COUNT);
+    expect(entries.map((entry) => entry.index).sort((left, right) => left - right)).toEqual(PORTRAIT_INDICES);
+    expect(new Set(entries.map((entry) => entry.fingerprint)).size).toBe(BOT_PORTRAIT_COUNT);
+  });
+
+  it('pins every gallery-17 entry to a distinct current portrait', () => {
+    const entries = legacyEntries(LEGACY_GALLERY_17);
+    expect(entries).toHaveLength(17);
+    const indices = entries.map((entry) => entry.index);
+    expect(new Set(indices).size).toBe(entries.length);
+    for (const index of indices) expect(animatedByIndex.has(index)).toBe(true);
+    expect(new Set(entries.map((entry) => entry.fingerprint)).size).toBe(entries.length);
+  });
+
+  it('pins the table to the animated, gallery-26 and gallery-17 art sets only', () => {
+    const totals = fingerprints.entries.reduce<Record<string, number>>((counts, entry) => {
+      counts[entry.source] = (counts[entry.source] ?? 0) + 1;
+      return counts;
+    }, {});
+    expect(totals).toEqual({ animated: BOT_PORTRAIT_COUNT, [LEGACY_GALLERY_26]: BOT_PORTRAIT_COUNT, [LEGACY_GALLERY_17]: 17 });
+    expect(fingerprints.entries).toHaveLength(BOT_PORTRAIT_COUNT * 2 + 17);
   });
 });

@@ -7,10 +7,12 @@ import { chromium } from 'playwright-core';
 import sharp from 'sharp';
 import {
   PORTRAIT_FINGERPRINT_SAMPLE_SIZE,
+  PORTRAIT_FINGERPRINT_TABLE_VERSION,
   encodePortraitFingerprint,
   portraitDistance,
-  portraitFingerprint,
+  portraitFingerprintSample,
   type PortraitFingerprintEntry,
+  type PortraitFingerprintSample,
   type PortraitFingerprintTable,
 } from '../src/shared/companionPortraitFingerprint';
 
@@ -56,13 +58,22 @@ function gitBlob(rev: string, file: string): Buffer {
   return execFileSync('git', ['show', `${rev}:${file}`], { cwd: repoRoot, maxBuffer: 64 * 1024 * 1024 });
 }
 
-async function fingerprintOf(image: Buffer): Promise<Uint8Array> {
+async function fingerprintOf(image: Buffer): Promise<PortraitFingerprintSample> {
   const { data, info } = await sharp(image)
     .resize(PORTRAIT_FINGERPRINT_SAMPLE_SIZE, PORTRAIT_FINGERPRINT_SAMPLE_SIZE, { fit: 'fill' })
     .ensureAlpha()
     .raw()
     .toBuffer({ resolveWithObject: true });
-  return portraitFingerprint(data, info.width, info.height);
+  return portraitFingerprintSample(data, info.width, info.height);
+}
+
+function portraitEntry(index: number, source: string, sample: PortraitFingerprintSample): PortraitFingerprintEntry {
+  return {
+    index,
+    source,
+    fingerprint: encodePortraitFingerprint(sample.coarse),
+    detail: encodePortraitFingerprint(sample.detail),
+  };
 }
 
 async function galleryCells(gallery: Buffer, columns: number, count: number): Promise<Buffer[]> {
@@ -156,27 +167,27 @@ async function writeCindyPreset(portrait: Buffer): Promise<Buffer> {
   return preset;
 }
 
-async function legacyEntries(current: readonly { index: number; fingerprint: Uint8Array }[]): Promise<PortraitFingerprintEntry[]> {
+async function legacyEntries(current: readonly { index: number; coarse: Uint8Array }[]): Promise<PortraitFingerprintEntry[]> {
   const entries: PortraitFingerprintEntry[] = [];
   for (const legacy of LEGACY_GALLERIES) {
     const cindy = await fingerprintOf(gitBlob(legacy.rev, CINDY_PATH));
     const cells = await galleryCells(gitBlob(legacy.rev, GALLERY_PATH), legacy.columns, legacy.count);
-    const fingerprints = [cindy, ...(await Promise.all(cells.map(fingerprintOf)))];
-    fingerprints.forEach((fingerprint, legacyIndex) => {
-      const index = legacy.sameIndex ? legacyIndex : nearestIndex(fingerprint, current);
+    const samples = [cindy, ...(await Promise.all(cells.map(fingerprintOf)))];
+    samples.forEach((sample, legacyIndex) => {
+      const index = legacy.sameIndex ? legacyIndex : nearestIndex(sample, current);
       if (index === null) {
         process.stdout.write(`skip ${legacy.source}#${legacyIndex}: no confident match\n`);
         return;
       }
-      entries.push({ index, source: legacy.source, fingerprint: encodePortraitFingerprint(fingerprint) });
+      entries.push(portraitEntry(index, legacy.source, sample));
     });
   }
   return entries;
 }
 
-function nearestIndex(fingerprint: Uint8Array, references: readonly { index: number; fingerprint: Uint8Array }[]): number | null {
+function nearestIndex(sample: PortraitFingerprintSample, references: readonly { index: number; coarse: Uint8Array }[]): number | null {
   const ranked = references
-    .map((reference) => ({ index: reference.index, distance: portraitDistance(fingerprint, reference.fingerprint) }))
+    .map((reference) => ({ index: reference.index, distance: portraitDistance(sample.coarse, reference.coarse) }))
     .sort((left, right) => left.distance - right.distance);
   process.stdout.write(
     `nearest ${ranked.slice(0, 2).map((item) => `#${item.index}@${item.distance.toFixed(1)}`).join(' ')}\n`,
@@ -189,7 +200,7 @@ async function main(): Promise<void> {
   const previous = sameIndexLegacy
     ? await Promise.all(
         [gitBlob(sameIndexLegacy.rev, CINDY_PATH), ...(await galleryCells(gitBlob(sameIndexLegacy.rev, GALLERY_PATH), sameIndexLegacy.columns, sameIndexLegacy.count))].map(
-          async (image, index) => ({ index, fingerprint: await fingerprintOf(image) }),
+          async (image, index) => ({ index, ...(await fingerprintOf(image)) }),
         ),
       )
     : [];
@@ -197,13 +208,9 @@ async function main(): Promise<void> {
   const cells = await writeGallery(portraits);
   const preset = await writeCindyPreset(portraits[0]);
   const rendered = await Promise.all([preset, ...cells].map(fingerprintOf));
-  const entries: PortraitFingerprintEntry[] = rendered.map((fingerprint, index) => ({
-    index,
-    source: 'animated',
-    fingerprint: encodePortraitFingerprint(fingerprint),
-  }));
+  const entries = rendered.map((sample, index) => portraitEntry(index, 'animated', sample));
   entries.push(...(await legacyEntries(previous)));
-  const table: PortraitFingerprintTable = { version: 1, entries };
+  const table: PortraitFingerprintTable = { version: PORTRAIT_FINGERPRINT_TABLE_VERSION, entries };
   await writeFile(path.join(repoRoot, FINGERPRINTS_PATH), `${JSON.stringify(table, null, 2)}\n`);
   process.stdout.write(`rendered ${portraits.length} portraits, ${entries.length} fingerprints\n`);
 }

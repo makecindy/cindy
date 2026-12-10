@@ -1,18 +1,26 @@
 import { describe, expect, it } from 'vitest';
 import {
+  PORTRAIT_DETAIL_BYTES,
   PORTRAIT_FINGERPRINT_BYTES,
+  PORTRAIT_MATCH_MAX_DISTANCE,
   decodePortraitFingerprint,
   encodePortraitFingerprint,
   matchPortraitFingerprint,
+  portraitDetailFingerprint,
   portraitDistance,
   portraitFingerprint,
+  portraitFingerprintSample,
+  portraitMaxCellDeviation,
+  type PortraitFingerprintSample,
   type PortraitFingerprintTable,
 } from '../companionPortraitFingerprint';
 
-const SIZE = 16;
+const SIZE = 64;
+const ART_SIZE = 256;
+const BADGE = [255, 0, 255] as const;
 
-function solid(rgb: readonly [number, number, number], alpha = 255): Uint8ClampedArray {
-  const pixels = new Uint8ClampedArray(SIZE * SIZE * 4);
+function solid(rgb: readonly [number, number, number], alpha = 255, size = SIZE): Uint8ClampedArray {
+  const pixels = new Uint8ClampedArray(size * size * 4);
   for (let offset = 0; offset < pixels.length; offset += 4) pixels.set([...rgb, alpha], offset);
   return pixels;
 }
@@ -25,8 +33,46 @@ function split(left: readonly [number, number, number], right: readonly [number,
   return pixels;
 }
 
-function entry(index: number, source: string, pixels: Uint8ClampedArray) {
-  return { index, source, fingerprint: encodePortraitFingerprint(portraitFingerprint(pixels, SIZE, SIZE)) };
+function artwork(): Uint8ClampedArray {
+  const pixels = new Uint8ClampedArray(ART_SIZE * ART_SIZE * 4);
+  for (let y = 0; y < ART_SIZE; y++) {
+    for (let x = 0; x < ART_SIZE; x++) {
+      const tile = (Math.floor(x / 32) + Math.floor(y / 32)) % 2 === 0;
+      const offset = (y * ART_SIZE + x) * 4;
+      pixels[offset] = tile ? 40 + x / 4 : 210 - y / 4;
+      pixels[offset + 1] = tile ? 120 + y / 6 : 60 + x / 5;
+      pixels[offset + 2] = tile ? 200 - x / 8 : 140 + y / 7;
+      pixels[offset + 3] = 255;
+    }
+  }
+  return pixels;
+}
+
+function withBadge(pixels: Uint8ClampedArray, size: number, left: number, top: number): Uint8ClampedArray {
+  const copy = new Uint8ClampedArray(pixels);
+  for (let y = top; y < top + size; y++) {
+    for (let x = left; x < left + size; x++) copy.set([...BADGE, 255], (y * ART_SIZE + x) * 4);
+  }
+  return copy;
+}
+
+function shifted(pixels: Uint8ClampedArray, by: number): Uint8ClampedArray {
+  const copy = new Uint8ClampedArray(pixels.length);
+  for (let y = 0; y < ART_SIZE - by; y++) {
+    for (let x = 0; x < ART_SIZE - by; x++) {
+      copy.set(pixels.subarray(((y + by) * ART_SIZE + x + by) * 4, ((y + by) * ART_SIZE + x + by) * 4 + 4), (y * ART_SIZE + x) * 4);
+    }
+  }
+  return copy;
+}
+
+function entry(index: number, source: string, sample: PortraitFingerprintSample) {
+  return {
+    index,
+    source,
+    fingerprint: encodePortraitFingerprint(sample.coarse),
+    detail: encodePortraitFingerprint(sample.detail),
+  };
 }
 
 describe('companion portrait fingerprint', () => {
@@ -35,6 +81,13 @@ describe('companion portrait fingerprint', () => {
     expect(fingerprint).toHaveLength(PORTRAIT_FINGERPRINT_BYTES);
     expect([...fingerprint.slice(0, 3)]).toEqual([10, 20, 30]);
     expect(new Set(fingerprint).size).toBe(3);
+  });
+
+  it('averages the detail grid into finer cells of the same image', () => {
+    const detail = portraitDetailFingerprint(solid([10, 20, 30]), SIZE, SIZE);
+    expect(detail).toHaveLength(PORTRAIT_DETAIL_BYTES);
+    expect(new Set(detail).size).toBe(3);
+    expect(portraitFingerprintSample(solid([10, 20, 30]), SIZE, SIZE).detail).toEqual(detail);
   });
 
   it('composites transparent pixels over a neutral backdrop', () => {
@@ -56,25 +109,62 @@ describe('companion portrait fingerprint', () => {
     expect(portraitDistance(dark, light)).toBe(30);
   });
 
+  it('measures the largest deviation any single detail cell carries', () => {
+    const base = portraitDetailFingerprint(solid([0, 0, 0]), SIZE, SIZE);
+    const bumped = portraitDetailFingerprint(solid([0, 0, 0]), SIZE, SIZE);
+    bumped[33] = 12;
+    expect(portraitMaxCellDeviation(base, bumped)).toBe(12);
+    expect(() => portraitMaxCellDeviation(base, new Uint8Array(3))).toThrow('Fingerprint size mismatch');
+  });
+
   it('matches the nearest portrait and reports which art set it came from', () => {
     const table: PortraitFingerprintTable = {
       version: 1,
       entries: [
-        entry(3, 'animated', split([20, 20, 20], [240, 160, 40])),
-        entry(3, 'gallery-26', split([30, 30, 30], [230, 150, 50])),
-        entry(5, 'animated', split([200, 60, 220], [40, 200, 180])),
+        entry(3, 'animated', portraitFingerprintSample(split([20, 20, 20], [240, 160, 40]), SIZE, SIZE)),
+        entry(3, 'gallery-26', portraitFingerprintSample(split([30, 30, 30], [230, 150, 50]), SIZE, SIZE)),
+        entry(5, 'animated', portraitFingerprintSample(split([200, 60, 220], [40, 200, 180]), SIZE, SIZE)),
       ],
     };
-    const recompressed = portraitFingerprint(split([32, 31, 30], [229, 151, 49]), SIZE, SIZE);
+    const recompressed = portraitFingerprintSample(split([32, 31, 30], [229, 151, 49]), SIZE, SIZE);
     expect(matchPortraitFingerprint(recompressed, table)).toMatchObject({ index: 3, source: 'gallery-26' });
   });
 
   it('refuses distant or ambiguous matches', () => {
     const table: PortraitFingerprintTable = {
       version: 1,
-      entries: [entry(1, 'animated', solid([100, 100, 100])), entry(2, 'animated', solid([104, 104, 104]))],
+      entries: [
+        entry(1, 'animated', portraitFingerprintSample(solid([100, 100, 100]), SIZE, SIZE)),
+        entry(2, 'animated', portraitFingerprintSample(solid([104, 104, 104]), SIZE, SIZE)),
+      ],
     };
-    expect(matchPortraitFingerprint(portraitFingerprint(solid([102, 102, 102]), SIZE, SIZE), table)).toBeNull();
-    expect(matchPortraitFingerprint(portraitFingerprint(solid([250, 0, 0]), SIZE, SIZE), table)).toBeNull();
+    expect(matchPortraitFingerprint(portraitFingerprintSample(solid([102, 102, 102]), SIZE, SIZE), table)).toBeNull();
+    expect(matchPortraitFingerprint(portraitFingerprintSample(solid([250, 0, 0]), SIZE, SIZE), table)).toBeNull();
+  });
+
+  it('rejects artwork carrying a badge that the coarse grid still accepts', () => {
+    const pristine = artwork();
+    const table: PortraitFingerprintTable = {
+      version: 1,
+      entries: [entry(7, 'gallery-26', portraitFingerprintSample(pristine, ART_SIZE, ART_SIZE))],
+    };
+    const badged = portraitFingerprintSample(withBadge(pristine, 56, 144, 144), ART_SIZE, ART_SIZE);
+    expect(portraitDistance(badged.coarse, portraitFingerprintSample(pristine, ART_SIZE, ART_SIZE).coarse))
+      .toBeLessThanOrEqual(PORTRAIT_MATCH_MAX_DISTANCE);
+    expect(matchPortraitFingerprint(badged, table)).toBeNull();
+  });
+
+  it('rejects artwork carrying a small badge or an offset crop', () => {
+    const pristine = artwork();
+    const table: PortraitFingerprintTable = {
+      version: 1,
+      entries: [entry(7, 'gallery-26', portraitFingerprintSample(pristine, ART_SIZE, ART_SIZE))],
+    };
+    expect(matchPortraitFingerprint(portraitFingerprintSample(pristine, ART_SIZE, ART_SIZE), table)).toMatchObject({
+      index: 7,
+      source: 'gallery-26',
+    });
+    expect(matchPortraitFingerprint(portraitFingerprintSample(withBadge(pristine, 16, 120, 120), ART_SIZE, ART_SIZE), table)).toBeNull();
+    expect(matchPortraitFingerprint(portraitFingerprintSample(shifted(pristine, 16), ART_SIZE, ART_SIZE), table)).toBeNull();
   });
 });

@@ -1,0 +1,267 @@
+// @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
+import sharp from 'sharp';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const GALLERY_PATH = resolve(__dirname, '../../../../../resources/teammate-portrait-gallery.png');
+const PORTRAIT_INDEX = 5;
+const PORTRAIT_CELL = PORTRAIT_INDEX - 1;
+const PORTRAIT_GRID_COLUMNS = 5;
+const STORED_SIZE = 256;
+
+const h = vi.hoisted(() => ({
+  sources: new Map<string, Buffer>(),
+  failures: new Map<string, number>(),
+  reads: [] as string[],
+}));
+
+vi.mock('@/lib/annotationBurnIn', () => ({
+  loadImageSourceBase64: async (source: string) => {
+    h.reads.push(source);
+    const remaining = h.failures.get(source) ?? 0;
+    if (remaining > 0) {
+      h.failures.set(source, remaining - 1);
+      throw new Error('host image read failed');
+    }
+    const buffer = h.sources.get(source);
+    if (!buffer) throw new Error('unknown source');
+    return { base64: buffer.toString('base64'), mimeType: 'image/png' };
+  },
+}));
+
+import {
+  COMPANION_PORTRAIT_IDENTITY_CACHE_LIMIT,
+  companionPortraitIdentityCacheStatsForTests,
+  identifyCompanionPortrait,
+  resetCompanionPortraitIdentityForTests,
+  setCompanionPortraitFingerprintTableLoaderForTests,
+  useCompanionPortraitIndex,
+} from '../animated-avatar/companionPortraitIdentity';
+import fingerprintTable from '../animated-avatar/portraitFingerprints.json';
+
+class CanvasContext {
+  pixels: Uint8ClampedArray = new Uint8ClampedArray(0);
+
+  drawImage(bitmap: { data: Uint8ClampedArray }): void {
+    this.pixels = bitmap.data;
+  }
+
+  getImageData(): { data: Uint8ClampedArray } {
+    return { data: this.pixels };
+  }
+}
+
+class Canvas {
+  readonly context = new CanvasContext();
+  readonly width: number;
+  readonly height: number;
+
+  constructor(width: number, height: number) {
+    this.width = width;
+    this.height = height;
+  }
+
+  getContext(): CanvasContext {
+    return this.context;
+  }
+}
+
+function managedUrl(seed: number): string {
+  return `cindy-media://blobs/${seed.toString(16).padStart(64, '0')}.png`;
+}
+
+function readsOf(url: string): number {
+  return h.reads.filter((read) => read === url).length;
+}
+
+async function galleryCell(): Promise<Buffer> {
+  const gallery = readFileSync(GALLERY_PATH);
+  const metadata = await sharp(gallery).metadata();
+  const cellWidth = Math.floor((metadata.width ?? 0) / PORTRAIT_GRID_COLUMNS);
+  const cellHeight = Math.floor((metadata.height ?? 0) / PORTRAIT_GRID_COLUMNS);
+  return sharp(gallery)
+    .extract({
+      left: (PORTRAIT_CELL % PORTRAIT_GRID_COLUMNS) * cellWidth,
+      top: Math.floor(PORTRAIT_CELL / PORTRAIT_GRID_COLUMNS) * cellHeight,
+      width: cellWidth,
+      height: cellHeight,
+    })
+    .png()
+    .toBuffer();
+}
+
+async function storedPortrait(): Promise<Buffer> {
+  return sharp(await galleryCell())
+    .resize(STORED_SIZE, STORED_SIZE, { fit: 'fill', kernel: 'lanczos3' })
+    .png()
+    .toBuffer();
+}
+
+async function badgedPortrait(size: number, left: number, top: number): Promise<Buffer> {
+  return sharp(await storedPortrait())
+    .composite([
+      {
+        input: { create: { width: size, height: size, channels: 4, background: { r: 255, g: 0, b: 255, alpha: 1 } } },
+        left,
+        top,
+      },
+    ])
+    .png()
+    .toBuffer();
+}
+
+async function croppedPortrait(by: number): Promise<Buffer> {
+  return sharp(await storedPortrait())
+    .extract({ left: by, top: by, width: STORED_SIZE - by, height: STORED_SIZE - by })
+    .resize(STORED_SIZE, STORED_SIZE, { fit: 'fill', kernel: 'lanczos3' })
+    .png()
+    .toBuffer();
+}
+
+async function smallImage(size: number): Promise<Buffer> {
+  return sharp({
+    create: { width: size, height: size, channels: 4, background: { r: 12, g: 200, b: 90, alpha: 1 } },
+  })
+    .png()
+    .toBuffer();
+}
+
+beforeEach(async () => {
+  resetCompanionPortraitIdentityForTests();
+  h.sources.clear();
+  h.failures.clear();
+  h.reads.length = 0;
+  vi.stubGlobal('createImageBitmap', async (blob: Blob) => {
+    const bytes = Buffer.from(await blob.arrayBuffer());
+    const { data, info } = await sharp(bytes)
+      .resize(64, 64, { fit: 'fill' })
+      .ensureAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    return { data: new Uint8ClampedArray(data), width: info.width, height: info.height, close: () => undefined };
+  });
+  vi.stubGlobal('OffscreenCanvas', Canvas);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe('companion portrait identity', () => {
+  it('recognises the stored shape of a built-in portrait', async () => {
+    const url = managedUrl(1);
+    h.sources.set(url, await storedPortrait());
+    await expect(identifyCompanionPortrait(url)).resolves.toMatchObject({ index: PORTRAIT_INDEX, source: 'animated' });
+    expect(readsOf(url)).toBe(1);
+  });
+
+  it('rejects a portrait carrying a large badge over the replay corner', async () => {
+    const url = managedUrl(2);
+    h.sources.set(url, await badgedPortrait(56, 144, 144));
+    await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
+    expect(readsOf(url)).toBe(1);
+  });
+
+  it('rejects a portrait carrying a small badge or a cropped copy', async () => {
+    const small = managedUrl(3);
+    h.sources.set(small, await badgedPortrait(16, 120, 120));
+    await expect(identifyCompanionPortrait(small)).resolves.toBeNull();
+    const cropped = managedUrl(4);
+    h.sources.set(cropped, await croppedPortrait(16));
+    await expect(identifyCompanionPortrait(cropped)).resolves.toBeNull();
+  });
+
+  it('never hands a badged portrait to the animated layer', async () => {
+    const pristine = managedUrl(5);
+    h.sources.set(pristine, await storedPortrait());
+    const badged = managedUrl(6);
+    h.sources.set(badged, await badgedPortrait(56, 144, 144));
+    const clean = renderHook(() => useCompanionPortraitIndex('', pristine));
+    await act(async () => {
+      await identifyCompanionPortrait(pristine);
+    });
+    await waitFor(() => expect(clean.result.current).toBe(PORTRAIT_INDEX));
+    const altered = renderHook(() => useCompanionPortraitIndex('', badged));
+    await act(async () => {
+      await identifyCompanionPortrait(badged);
+    });
+    expect(companionPortraitIdentityCacheStatsForTests()).toEqual({ pending: 0, settled: 2 });
+    expect(altered.result.current).toBeNull();
+  });
+
+  it('retries a portrait whose artwork could not be read the first time', async () => {
+    const url = managedUrl(7);
+    h.sources.set(url, await storedPortrait());
+    h.failures.set(url, 1);
+    await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
+    expect(companionPortraitIdentityCacheStatsForTests()).toEqual({ pending: 0, settled: 0 });
+    await expect(identifyCompanionPortrait(url)).resolves.toMatchObject({ index: PORTRAIT_INDEX });
+    expect(readsOf(url)).toBe(2);
+  });
+
+  it('does not load the fingerprint table before an artwork has to be matched', async () => {
+    const load = vi.fn(async () => fingerprintTable);
+    setCompanionPortraitFingerprintTableLoaderForTests(load);
+    await expect(identifyCompanionPortrait(new URL('/assets/portrait.png', window.location.href).href)).resolves.toBeNull();
+    expect(load).not.toHaveBeenCalled();
+    const unreadable = managedUrl(9);
+    h.sources.set(unreadable, await smallImage(16));
+    h.failures.set(unreadable, 1);
+    await expect(identifyCompanionPortrait(unreadable)).resolves.toBeNull();
+    expect(load).not.toHaveBeenCalled();
+    const readable = managedUrl(10);
+    h.sources.set(readable, await storedPortrait());
+    await expect(identifyCompanionPortrait(readable)).resolves.toMatchObject({ index: PORTRAIT_INDEX });
+    expect(load).toHaveBeenCalledTimes(1);
+    await identifyCompanionPortrait(readable);
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a portrait when the fingerprint table itself failed to load', async () => {
+    const load = vi.fn(async () => {
+      if (load.mock.calls.length === 1) throw new Error('chunk load failed');
+      return fingerprintTable;
+    });
+    setCompanionPortraitFingerprintTableLoaderForTests(load);
+    const url = managedUrl(11);
+    h.sources.set(url, await storedPortrait());
+    await expect(identifyCompanionPortrait(url)).resolves.toBeNull();
+    expect(companionPortraitIdentityCacheStatsForTests()).toEqual({ pending: 0, settled: 0 });
+    await expect(identifyCompanionPortrait(url)).resolves.toMatchObject({ index: PORTRAIT_INDEX });
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(readsOf(url)).toBe(2);
+    expect(companionPortraitIdentityCacheStatsForTests()).toEqual({ pending: 0, settled: 1 });
+  });
+
+  it('shares one host read between concurrent identifications', async () => {
+    const url = managedUrl(8);
+    h.sources.set(url, await storedPortrait());
+    const [first, second] = await Promise.all([identifyCompanionPortrait(url), identifyCompanionPortrait(url)]);
+    expect(first).toMatchObject({ index: PORTRAIT_INDEX });
+    expect(second).toBe(first);
+    expect(readsOf(url)).toBe(1);
+    expect(companionPortraitIdentityCacheStatsForTests().pending).toBe(0);
+  });
+
+  it('keeps the settled cache bounded while rotating through many avatars', async () => {
+    const rotation = 200;
+    const shared = await smallImage(16);
+    for (let seed = 0; seed < rotation; seed++) {
+      const url = managedUrl(seed);
+      h.sources.set(url, shared);
+      await identifyCompanionPortrait(url);
+    }
+    const stats = companionPortraitIdentityCacheStatsForTests();
+    expect(stats.pending).toBe(0);
+    expect(stats.settled).toBeLessThanOrEqual(COMPANION_PORTRAIT_IDENTITY_CACHE_LIMIT);
+    expect(stats.settled).toBe(COMPANION_PORTRAIT_IDENTITY_CACHE_LIMIT);
+    expect(readsOf(managedUrl(0))).toBe(1);
+    await identifyCompanionPortrait(managedUrl(0));
+    expect(readsOf(managedUrl(0))).toBe(2);
+    expect(readsOf(managedUrl(rotation - 1))).toBe(1);
+  }, 60_000);
+});
