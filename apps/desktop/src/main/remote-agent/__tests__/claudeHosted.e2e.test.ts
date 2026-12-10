@@ -1,3 +1,4 @@
+import { parseRemoteAgentPollResult, parseRemoteAgentStreamItem } from '@cindy/device-link';
 import { AsyncResource } from 'node:async_hooks';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current';
 import { commitSessionPermissionModeWith, createSetSessionPlanMode } from '../../maker-ipc/sessionPermissionSettings';
@@ -860,15 +861,18 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         connect: () => { throw new Error('Fixture has no remote member'); }, now: Date.now, log: { warn() {} } }),
     });
     const otherHost = orcaInput || relayQuota || relayCold ? makeHost(donor, undefined, 'executor') : undefined;
+    const fallbackDevice = 'fixture-fallback-computer';
+    const fallbackHost = relayCold === 'removed' ? makeHost(published, undefined, 'fallback') : undefined;
     let relayHarness: ReturnType<typeof createRelayColdHarness> | undefined;
     relayHarness = relayCold ? createRelayColdHarness({
       published, executorProvider: donor, model: MODEL, owner: relayOwner, guest, executor: otherDevice,
-      scope: activeOwnerScopeKey(), allowLocal: relayCold !== 'same-device' && relayCold !== 'round-expiry',
+      scope: activeOwnerScopeKey(), allowLocal: relayCold !== 'same-device' && relayCold !== 'round-expiry' && relayCold !== 'removed',
       accountIpc: relayAccountIpc ??= captureRelaySubscriptionIpc(), executorHost: otherHost!,
-      beforeExecutorOpen: async () => {
+      ...(fallbackHost ? { fallback: { deviceId: fallbackDevice, providerId: published, host: fallbackHost } } : {}),
+      beforeExecutorOpen: async deviceId => {
         if (relayHarness!.opens.length !== 2) return;
         if (relayCold === 'revoked') relayHarness!.revoke();
-        if (relayCold === 'removed') relayHarness!.removeExecutor();
+        if (relayCold === 'removed') relayHarness!.removeMember(deviceId);
         if (relayCold === 'replacement-limited') {
           expect(relayHarness!.coolingUntil()).toBeNull();
           poolCli.weeklyLimited.add(accountDirectory('anthropic', accounts.b));
@@ -896,6 +900,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
     let live: Session | undefined;
     let releaseReplacementClose: (() => void) | undefined;
     const opens: Array<{ groupSwitchToken?: string; options: StartSessionOptions }> = [];
+    let replacementShareRunId: string | undefined;
     let sends = 0;
     let reclaimed = false;
     const unrelatedSenderContext = new AsyncResource('independent MCP invocation');
@@ -914,6 +919,10 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
             const request = JSON.parse(JSON.stringify(args[0]));
             if (request.op === 'open') {
               opens.push(request.payload.json);
+              if (opens.length === 3 && (relayCold === 'revoked' || relayCold === 'removed')) {
+                replacementShareRunId = request.runId;
+                relayHarness!.watchGuestRun(request.runId);
+              }
               if (moveDuringQuotaRecovery && opens.length === 2) {
                 expect(orcaCoordinator!.getQueueControlSnapshot(task).pendingQueue.map(item => item.clientId))
                   .toEqual(['queue-first', 'queue-second']);
@@ -950,7 +959,9 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
               if (reviewNew === 'mcp-transport-error') throw new Error('fixture connection dropped after Host accepted');
               throw new TurnDispatchUnconfirmedError('fixture ACK lost after Host accepted');
             }
-            return JSON.parse(JSON.stringify(await executingHost.handle(guest, request) ?? null));
+            const reply = await executingHost.handle(guest, request);
+            if (request.op === 'poll') relayHarness?.recordGuestPoll(request.runs, reply);
+            return JSON.parse(JSON.stringify(reply ?? null));
           },
           ...(reviewNew === 'direct-no-offer' && opens.length < 2 ? { groupAssigned: true } : {}),
           recoverSharedReconnect: reconnect,
@@ -1102,7 +1113,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         await live?.close();
         live = undefined;
         poolCli.weeklyLimited.add(originalDir);
-        if (relayCold === 'other-device' || relayCold === 'no-replacement') {
+        if (relayCold === 'other-device' || relayCold === 'no-replacement' || relayCold === 'removed') {
           poolCli.weeklyLimited.add(accountDirectory('anthropic', accounts.b));
         }
         await refreshSubscriptionPool(donor, true);
@@ -1168,6 +1179,34 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
           expect(observations.some(request => request.body.includes(continuation))).toBe(false);
           expect(opens).toHaveLength(relayCold === 'no-replacement' ? 2 : 3);
           expect(relayHarness!.opens).toHaveLength(relayCold === 'replacement-limited' ? 3 : 2);
+          if (relayCold === 'revoked' || relayCold === 'removed') {
+            const harness = relayHarness!;
+            const reason = relayCold === 'revoked' ? 'the shared task handoff is no longer authorized'
+              : 'the selected provider group member is no longer available';
+            const rejection = `[REMOTE_AGENT_INVALID] ${reason}`;
+            expect(harness.openWriteChecks).toHaveLength(3);
+            const rejectedOpen = harness.openWriteChecks[2]!;
+            expect(rejectedOpen).toEqual({
+              deviceId: relayCold === 'revoked' ? otherDevice : fallbackDevice,
+              runId: expect.any(String), rejection,
+            });
+            expect(replacementShareRunId).toEqual(expect.any(String));
+            const run = await vi.waitFor(async () => {
+              const run = await harness.readGuestRun(host, replacementShareRunId!);
+              expect(run.done).toBe(true);
+              return run;
+            });
+            const frames = run.data.toString('utf8').trimEnd().split('\n').map(line => parseRemoteAgentStreamItem(line));
+            expect(frames).toContainEqual(expect.objectContaining({
+              t: 'start-failed', error: expect.objectContaining({ code: 'REMOTE_AGENT_INVALID', message: rejection }),
+            }));
+            expect(frames).not.toContainEqual(expect.objectContaining({ t: 'started' }));
+            const executor = relayCold === 'revoked' ? otherHost! : fallbackHost!;
+            const result = parseRemoteAgentPollResult(await executor.handle(relayOwner, {
+              op: 'poll', runs: [{ runId: rejectedOpen.runId, cursor: 0 }], waitMs: 0,
+            }));
+            expect(result.runs).toEqual([expect.objectContaining({ runId: rejectedOpen.runId, missing: true })]);
+          }
           if (relayCold === 'no-replacement') {
             expect(coordinator.getProjection(task).error).toContain('SUBSCRIPTION_ACCOUNT_LIMITED');
             expect(row.sdkSessionId).toBe(oldNative);
@@ -2475,6 +2514,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
       for (const handle of handles) await handle.close({ reason: 'navigation' }).catch(() => undefined);
       await host.dispose();
       await otherHost?.dispose();
+      await fallbackHost?.dispose();
       await persistence.drainPersistQueue();
       persistence.clearSessionPersistState(task);
       await new Promise<void>(resolve => server.close(() => resolve()));

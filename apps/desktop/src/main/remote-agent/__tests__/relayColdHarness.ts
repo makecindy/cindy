@@ -1,4 +1,4 @@
-import { REMOTE_AGENT_CHANNEL } from '@cindy/device-link';
+import { parseRemoteAgentPollResult, REMOTE_AGENT_CHANNEL } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers';
 import { ipcMain } from 'electron';
 import { vi } from 'vitest';
@@ -41,15 +41,22 @@ export function createRelayColdHarness(input: {
   allowLocal: boolean;
   accountIpc: ReturnType<typeof captureRelaySubscriptionIpc>;
   executorHost: ReturnType<typeof createRemoteAgentHost>;
-  beforeExecutorOpen?(): void | Promise<void>;
+  fallback?: { deviceId: string; providerId: string; host: ReturnType<typeof createRemoteAgentHost> };
+  beforeExecutorOpen?(deviceId: string): void | Promise<void>;
 }) {
   const { published, executor, owner, model } = input;
-  const memberKey = `device:${executor}:${input.executorProvider}`;
-  const remoteMember = { key: memberKey, kind: 'device' as const, agentDeviceId: executor,
-    providerId: input.executorProvider, limit: 4, weight: 1, paused: false };
+  const members = [
+    { deviceId: executor, providerId: input.executorProvider, host: input.executorHost },
+    ...(input.fallback ? [input.fallback] : []),
+  ];
+  const remoteMembers = members.map(({ deviceId, providerId }) => ({
+    key: `device:${deviceId}:${providerId}`, kind: 'device' as const, agentDeviceId: deviceId, providerId,
+    limit: 4, weight: 1, paused: false,
+  }));
+  const memberKey = remoteMembers[0]!.key;
   const local = { key: 'local', kind: 'local' as const, agentDeviceId: null, providerId: published,
     limit: 4, weight: 1, paused: !input.allowLocal };
-  const config: ProviderGroupConfig = { strategy: 'order', autoSwitch: true, members: [remoteMember, local] };
+  const config: ProviderGroupConfig = { strategy: 'order', autoSwitch: true, members: [...remoteMembers, local] };
   const readGroup = (id: string) => id === published ? config : null;
   const view = (id: string) => ({
     id, name: id, agents: ['claude-code'], connected: true, remoteInvocationEnabled: true,
@@ -58,21 +65,32 @@ export function createRelayColdHarness(input: {
     routing: { 'claude-code': {} },
   }) as unknown as ProviderView;
   const opens: unknown[] = [];
+  const openWriteChecks: Array<{ deviceId: string; runId: string; rejection?: string }> = [];
   const accountReads: unknown[] = [];
+  let guestRun: { runId: string; data: Buffer; done: boolean } | undefined;
   let authorized = true;
   let cooling: ProviderGroupPersistedCooling = {};
   const backgroundInvoke: ProviderGroupRuntimePorts['remoteBackgroundInvoke'] = async (device, channel, args, options) => {
-    if (device !== executor) throw new Error(`Unexpected executor: ${device}`);
+    const member = members.find(({ deviceId }) => deviceId === device);
+    if (!member) throw new Error(`Unexpected executor: ${device}`);
     const request = JSON.parse(JSON.stringify(args));
-    if (channel === REMOTE_AGENT_CHANNEL && request[0]?.op === 'open') await input.beforeExecutorOpen?.();
-    options?.preSend?.();
+    if (channel === REMOTE_AGENT_CHANNEL && request[0]?.op === 'open') {
+      const check: typeof openWriteChecks[number] = { deviceId: device, runId: request[0].runId };
+      openWriteChecks.push(check);
+      await input.beforeExecutorOpen?.(device);
+      try { options?.preSend?.(); }
+      catch (error) {
+        check.rejection = error instanceof Error ? error.message : String(error);
+        throw error;
+      }
+    } else options?.preSend?.();
     options?.beforeDispatch?.();
     let result: unknown;
     if (channel === REMOTE_AGENT_CHANNEL) {
       if (request[0]?.op === 'open') opens.push(request[0]);
-      result = await input.executorHost.handle(owner, request[0]);
+      result = await member.host.handle(owner, request[0]);
     } else if (channel === 'maker:provider:list') {
-      result = { providers: [view(input.executorProvider)] };
+      result = { providers: [view(member.providerId)] };
     } else if (channel === SUBSCRIPTION_ACCOUNTS_CHANNEL || channel === 'maker:subscription-pool:quota') {
       result = await input.accountIpc(owner, channel, request);
       if (channel === SUBSCRIPTION_ACCOUNTS_CHANNEL) accountReads.push(result);
@@ -89,8 +107,10 @@ export function createRelayColdHarness(input: {
     getReceivedShares: () => [], providerShareAccessEpoch: () => 0, captureCatalogAccess: null,
     listLocalProviders: async () => [view(published)], pluginGroups: null,
     localDeviceName: () => owner, localAppVersion: () => '0.1.171',
-    listDevices: async () => [{ deviceId: executor, name: executor, platform: 'darwin', appVersion: '0.1.171',
-      lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false }],
+    listDevices: async () => members.map(({ deviceId }) => ({
+      deviceId, name: deviceId, platform: 'darwin', appVersion: '0.1.171', lastSeenAt: null,
+      online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false,
+    })),
     deviceLinkEndpoint: () => undefined, prepareGroup: async () => {}, readGroup, listBindings: () => ({}),
     readCooling: () => cooling, writeCooling: value => { cooling = value; },
   });
@@ -106,11 +126,40 @@ export function createRelayColdHarness(input: {
     }),
     canSwitchMemberAccount: probe => canSwitchRelayMemberAccount(owner, backgroundInvoke, probe),
   };
+  function recordGuestPoll(wanted: Array<{ runId: string; cursor: number }>, reply: unknown): void {
+    const watched = guestRun;
+    if (!watched || !authorized) return;
+    const request = wanted.find(run => run.runId === watched.runId);
+    if (!request) return;
+    const run = parseRemoteAgentPollResult(reply).runs.find(run => run.runId === request.runId);
+    if (!run || run.missing) return;
+    const from = run.from ?? request.cursor;
+    if (from > watched.data.length) throw new Error('Guest poll omitted part of the watched run');
+    if (run.data && run.cursor > watched.data.length) {
+      watched.data = Buffer.concat([watched.data, Buffer.from(run.data, 'base64').subarray(watched.data.length - from)]);
+    }
+    watched.done ||= run.done === true;
+  }
+
   return {
-    relay, opens, accountReads, memberKey,
+    relay, opens, openWriteChecks, accountReads, memberKey,
     isAuthorized: (controller: string) => authorized && controller === input.guest,
     revoke: () => { authorized = false; },
-    removeExecutor: () => { config.members = config.members.filter(member => member !== remoteMember); },
+    removeMember: (deviceId: string) => { config.members = config.members.filter(member => member.agentDeviceId !== deviceId); },
+    watchGuestRun: (runId: string) => { guestRun = { runId, data: Buffer.alloc(0), done: false }; },
+    recordGuestPoll,
+    readGuestRun: async (host: ReturnType<typeof createRemoteAgentHost>, runId: string) => {
+      if (!guestRun || guestRun.runId !== runId) throw new Error('Guest run was not observed');
+      const wasAuthorized = authorized;
+      authorized = true;
+      try {
+        const runs = [{ runId, cursor: guestRun.data.length }];
+        recordGuestPoll(runs, await host.handle(input.guest, { op: 'poll', runs, waitMs: 0 }));
+        return guestRun;
+      } finally {
+        authorized = wasAuthorized;
+      }
+    },
     coolingUntil: () => runtime.router.coolingUntil(published, memberKey, model),
   };
 }
