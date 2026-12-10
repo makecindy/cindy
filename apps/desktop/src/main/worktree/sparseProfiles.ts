@@ -417,11 +417,14 @@ export function expectedConeSparseCheckoutLines(sparsePaths: readonly string[]):
 
 export function isPathCoveredByConeSparsePaths(relPath: string, sparsePaths: readonly string[]): boolean {
   const normalized = relPath.replace(/^\/+/, '');
-  if (!normalized.includes('/')) return true;
+  const lastSlash = normalized.lastIndexOf('/');
+  if (lastSlash < 0) return true;
+  const parent = normalized.slice(0, lastSlash);
   for (const dir of sparsePaths) {
     const cleanDir = dir.replace(/^\/+|\/+$/g, '');
     if (!cleanDir) continue;
     if (normalized === cleanDir || normalized.startsWith(cleanDir + '/')) return true;
+    if (cleanDir.startsWith(parent + '/')) return true;
   }
   return false;
 }

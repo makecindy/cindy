@@ -1203,7 +1203,7 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     const repoDir = path.join(root, 'repo-sparse-hibernate');
     await fs.mkdir(path.join(repoDir, '.cindy'), { recursive: true });
     await fs.mkdir(path.join(repoDir, 'docs'), { recursive: true });
-    await fs.mkdir(path.join(repoDir, 'scripts'), { recursive: true });
+    await fs.mkdir(path.join(repoDir, 'scripts', 'nested'), { recursive: true });
     await fs.mkdir(path.join(repoDir, 'assets', 'heavy'), { recursive: true });
     await fs.writeFile(path.join(repoDir, '.cindy', 'worktree-profiles.json'), JSON.stringify({
       schema_version: 1,
@@ -1212,13 +1212,17 @@ describe('hibernateWorktreeCore real-Git integration', () => {
         'docs-only': {
           summary: 'Docs and scripts',
           sparse_mode: 'cone',
-          sparse_paths: ['docs', 'scripts'],
+          sparse_paths: ['docs', 'scripts/nested'],
         },
       },
     }, null, 2));
     await fs.writeFile(path.join(repoDir, 'README.md'), '# Repo\n');
     await fs.writeFile(path.join(repoDir, 'docs', 'guide.md'), 'initial guide\n');
     await fs.writeFile(path.join(repoDir, 'scripts', 'check.txt'), 'ok\n');
+    await fs.writeFile(path.join(repoDir, 'scripts', 'nested', 'included.txt'), 'included\n');
+    await fs.writeFile(path.join(repoDir, '.gitattributes'), 'assets/staged.txt text eol=crlf\n');
+    await fs.writeFile(path.join(repoDir, 'assets', 'staged.txt'), 'original\n');
+    await fs.writeFile(path.join(repoDir, 'assets', 'staged-source.txt'), 'staged edit\n');
     await fs.writeFile(path.join(repoDir, 'assets', 'heavy', 'texture.bin'), Buffer.alloc(4096, 0x5a));
     git(repoDir, 'init', '-b', 'main');
     git(repoDir, 'config', 'user.name', 'Test User');
@@ -1256,6 +1260,25 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     const preflight = await preflightHibernateManagedWorktree(sparseMeta, OWNER_ID, fs);
     expect(preflight).toEqual({ ok: true });
 
+    const materializedPath = path.join(sparsePath, 'assets', 'heavy', 'texture.bin');
+    await fs.mkdir(path.dirname(materializedPath), { recursive: true });
+    git(sparsePath, 'checkout-index', '--ignore-skip-worktree-bits', '--', 'assets/heavy/texture.bin');
+    expect(await runHibernate(sparseMeta)).toMatchObject({ ok: false, reason: 'uncovered-files' });
+    expect(await fs.readFile(materializedPath)).toEqual(Buffer.alloc(4096, 0x5a));
+    await fs.unlink(materializedPath);
+    await fs.rmdir(path.dirname(materializedPath));
+    await fs.rmdir(path.join(sparsePath, 'assets'));
+    git(sparsePath, 'update-index', '--skip-worktree', '--', 'assets/heavy/texture.bin');
+
+    const originalOid = git(sparsePath, 'rev-parse', 'HEAD:assets/staged.txt');
+    const stagedOid = git(sparsePath, 'rev-parse', 'HEAD:assets/staged-source.txt');
+    git(sparsePath, 'update-index', '--cacheinfo', '100644,' + stagedOid + ',assets/staged.txt');
+    git(sparsePath, 'update-index', '--skip-worktree', '--', 'assets/staged.txt');
+    expect(await runHibernate(sparseMeta)).toMatchObject({ ok: false, reason: 'uncovered-files' });
+    expect(git(sparsePath, 'rev-parse', ':assets/staged.txt')).toBe(stagedOid);
+    git(sparsePath, 'update-index', '--cacheinfo', '100644,' + originalOid + ',assets/staged.txt');
+    git(sparsePath, 'update-index', '--skip-worktree', '--', 'assets/staged.txt');
+
     const hibernated = await runHibernate(sparseMeta);
     expect(hibernated).toMatchObject({
       ok: true,
@@ -1271,6 +1294,7 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     expect(restored).toBe(true);
     expect(git(sparsePath, 'branch', '--show-current')).toBe('cindy/sparse-task');
     expect(await fs.readFile(path.join(sparsePath, 'docs', 'guide.md'), 'utf8')).toBe('initial guide\nuncommitted sparse edit\n');
+    expect(await fs.readFile(path.join(sparsePath, 'scripts', 'check.txt'), 'utf8')).toBe('ok\n');
     expect(await fs.access(path.join(sparsePath, 'assets', 'heavy', 'texture.bin')).then(() => true, () => false)).toBe(false);
     expect(await fs.access(path.join(fullPath, 'assets', 'heavy', 'texture.bin')).then(() => true, () => false)).toBe(true);
     expect(() => git(repoDir, 'config', '--local', '--get', 'core.sparseCheckout')).toThrow();
