@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
+import { promisify } from 'node:util';
+import { holdOriginal } from './host-package-windows-observer.ts';
 
-type HostCommand = ['serve'] | ['status', '--json'];
+type HostCommand = ['serve'] | ['stop'] | ['status', '--json'];
 const windows = process.platform === 'win32';
 
 export function releaseLauncher(dir: string, args: HostCommand) {
@@ -15,6 +17,14 @@ export function releaseLauncher(dir: string, args: HostCommand) {
     args: ['/d', '/v:off', '/s', '/c', `""${cmd}" ${args.join(' ')}"`],
     windowsVerbatimArguments: true,
   };
+}
+
+export async function releaseCommand(dir: string, args: ['stop'] | ['status', '--json'], cwd: string, env: NodeJS.ProcessEnv) {
+  const entry = releaseLauncher(dir, args);
+  const { stdout } = await promisify(execFile)(entry.command, entry.args, {
+    cwd, env, encoding: 'utf8', windowsHide: true, windowsVerbatimArguments: entry.windowsVerbatimArguments, timeout: 15_000,
+  });
+  return stdout;
 }
 
 export function readProcessIdentity(pid: number) {
@@ -60,4 +70,14 @@ export function verifyPackagedHost(dir: string, pid: number, launcherPid: number
   assert.equal(windows ? identity.parent : pid, launcherPid, 'Endpoint belongs to the spawned launcher');
   assert.ok(identity.started);
   return identity;
+}
+
+export async function holdPackagedPair(dir: string, started: { pid: number; launcherPid: number; identity: ReturnType<typeof verifyPackagedHost> }, env: NodeJS.ProcessEnv) {
+  const opened = await Promise.allSettled([started.pid, started.launcherPid].map(pid => holdOriginal(pid, env, true)));
+  try {
+    const [host, launcher] = opened.map(r => { if (r.status === 'rejected') throw r.reason; return r.value; });
+    assert.deepEqual(verifyPackagedHost(dir, started.pid, started.launcherPid), started.identity);
+    assert.ok(BigInt(launcher.identity.birth) <= BigInt(host.identity.birth), 'Launcher PID was reused');
+    return { host, launcher };
+  } catch (e) { for (const r of opened) if (r.status === 'fulfilled') r.value.detach(); throw e; }
 }

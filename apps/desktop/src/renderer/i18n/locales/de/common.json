@@ -1373,6 +1373,7 @@
     "omarchyMenu": "Omarchy",
     "reconnecting": "Verbindung wird wiederhergestellt…",
     "connectionTimeout": "Zeitüberschreitung bei der Verbindung. Prüfe dein Netzwerk und ob der Computer online ist, und verbinde dich erneut.",
+    "lockScreenServiceRequired": "Der Windows-Computer ist gesperrt und die „Steuerung des Sperrbildschirms“ ist nicht aktiv (nach einem Update oder Neustart von Cindy ist eine erneute Autorisierung erforderlich). Entsperre zuerst den Computer, autorisiere „Steuerung des Sperrbildschirms“ in Cindy unter „Einstellungen → Remote-Verbindung → Remotedesktop“ erneut und verbinde dich dann wieder.",
     "connectionBusy": "Ein anderes Gerät ist mit diesem Remotedesktop verbunden. Beende den Remotedesktop auf diesem Gerät und versuche erneut, dich zu verbinden.",
     "takeoverConnection": "Verbindung übernehmen",
     "connectionBusyTakeover": "Ein anderes Gerät ist mit diesem Desktop verbunden. Durch die Übernahme wird das Gerät getrennt.",
@@ -10343,6 +10344,8 @@
         "subscribeToolExecutionDetail": "Empfängt Werkzeugnamen, Eingaben, Ergebnisse und Fehler. Beobachtet, ohne die Ausführung zu ändern.",
         "subscribeNativeRecovery": "Native Wiederherstellungsereignisse",
         "subscribeNativeRecoveryDetail": "Empfängt den Status der Engine bei Wiederholungsversuchen, Kontextkomprimierung und Aufgabenstopps.",
+        "subscribeComposerState": "Eingabeentwurf abonnieren",
+        "subscribeComposerStateDetail": "Empfängt den noch nicht gesendeten Entwurf der geöffneten lokalen Aufgabe, Metadaten zu Anhängen, die nächsten Laufzeiteinstellungen und die Kontext-Tokenzahl.",
         "subscribeTaskState": "Ereignisse zum Aufgabenstatus",
         "subscribeTaskStateDetail": "Empfängt Änderungen bei Ausführung, Warten, Abschluss, Archivierung und ausgeblendeten Aufgaben.",
         "subscribeActivity": "Erkennt, wann die KI nachdenkt und wann sie auf dich wartet",
@@ -10498,6 +10501,7 @@
             "composer_toolbar": "Eingabe-Werkzeugleiste",
             "session_header": "Aufgabenkopf",
             "statusbar": "Statusleiste",
+            "statusbar_trailing": "rechter Bereich der Statusleiste",
             "message_actions": "Nachrichten-Aktionsleiste",
             "message_menu": "Mehr-Menü der Nachricht",
             "turn_footer": "Antwortfuß",
@@ -10672,7 +10676,9 @@
         "browserActivated": "Browsererweiterung ausgewählt",
         "browserActivationFailed": "Die Erweiterung konnte nicht ausgewählt werden. Prüfe, ob sie aktiviert ist, und bestätige gegebenenfalls den Verbindungswechsel.",
         "automationHostSelect": "Diesen Computer für die automatischen Aufgaben von {{name}} verwenden?",
+        "automationHostSelectOther": "{{device}} für die automatischen Aufgaben von {{name}} verwenden?",
         "automationHostClear": "Die Zuordnung dieses Computers für die automatischen Aufgaben von {{name}} aufheben?",
+        "automationHostClearCurrent": "Den aktuell ausgewählten Computer für die automatischen Aufgaben von {{name}} entfernen?",
         "browserSwitchTitle": "Verbindung der Browsererweiterung wechseln?",
         "browserSwitchMessage": "„{{name}}“ für diese Verbindung verwenden?",
         "browserSwitchDetail": "Instanz: {{instance}}\nRegistrierung: {{host}}\nDies ersetzt die aktuelle Registrierung. Die Erweiterung verbindet sich mit diesem Plugin.",
@@ -18889,6 +18895,24 @@
       "zoomIn": "Vergrößern",
       "close": "Schließen"
     },
+    "svg": {
+      "viewSource": "Quelltext anzeigen",
+      "viewImage": "Bild anzeigen",
+      "copy": "Kopieren",
+      "copied": "Kopiert",
+      "viewOriginal": "Original anzeigen",
+      "lossyHint": "Einige Effekte werden nicht angezeigt. Original anzeigen.",
+      "unsupported": "Kann nicht als Bild angezeigt werden",
+      "background": "Hintergrund",
+      "backgroundLight": "Hell",
+      "backgroundDark": "Dunkel",
+      "backgroundChecker": "Schachbrett",
+      "fit": "An Fenster anpassen",
+      "actualSize": "1:1",
+      "download": "Herunterladen",
+      "zoomIn": "Vergrößern",
+      "zoomOut": "Verkleinern"
+    },
     "lightbox": {
       "pathCopied": "Pfad kopiert",
       "copied": "Kopiert",
@@ -24050,6 +24074,46 @@
     }
   },
   "orca": {
+    "teamMode": {
+      "label": "Zusammenarbeitsmodus",
+      "single": "Einzeln",
+      "team": "Team",
+      "newHint": "Neu: mehrere Mitglieder auf verschiedene Computer verteilen"
+    },
+    "teamProgress": {
+      "title": "Fortschritt der Teamerstellung",
+      "summary": "{{created}} von {{total}} Mitgliedern erstellt",
+      "initialInstructionNotSent": "Erste Aufgabe wurde nicht gesendet",
+      "initialInstructionUnconfirmed": "Versand der ersten Aufgabe konnte nicht bestätigt werden",
+      "rosterCandidate": "Gleicher Name in der Liste: {{name}}",
+      "retry": "Erneut versuchen",
+      "retryFailed": "Fehlgeschlagene Mitglieder erneut versuchen",
+      "reconcile": "Mitgliederliste prüfen",
+      "edit": "Team bearbeiten",
+      "background": "Im Hintergrund fortsetzen",
+      "done": "Fertig",
+      "softLimitExceeded": "Das Team überschreitet die empfohlene Größe.",
+      "rosterUnavailable": "Die Mitgliederliste konnte nicht bestätigt werden.",
+      "noCandidates": "Keine Mitglieder mit passendem Namen gefunden.",
+      "status": {
+        "pending": "In der Warteschlange",
+        "creating": "Wird erstellt",
+        "created": "Erstellt",
+        "not-created": "Nicht erstellt",
+        "uncertain": "Ungewiss",
+        "not-started": "Nicht begonnen"
+      },
+      "reason": {
+        "owner-changed": "Das Konto wurde gewechselt.",
+        "team-changed": "Das aktive Team hat sich geändert.",
+        "device-unavailable": "Der Zugriff auf den Computer hat sich geändert.",
+        "stopped": "Die Erstellung wurde gestoppt.",
+        "state-unavailable": "Aktives Team oder freie Plätze konnten nicht bestätigt werden.",
+        "capacity": "Das Team hat die maximale Mitgliederzahl erreicht.",
+        "first-member-failed": "Das erste Mitglied wurde nicht erstellt.",
+        "first-member-uncertain": "Das Ergebnis für das erste Mitglied ist ungewiss."
+      }
+    },
     "teamView": {
       "templates": "Vorlagen",
       "developmentReview": "Entwicklung + Prüfung",
@@ -24071,6 +24135,7 @@
       "startsImmediately": "Startet sofort",
       "companionUnavailable": "Begleiter nicht verfügbar",
       "invalidMember": "Prüfe die Einstellungen des markierten Mitglieds.",
+      "permissionConflict": "Die Auswahl für andere Mitglieder in diesem Team kann diese Berechtigung ändern. Wähle die Berechtigung für dieses Mitglied aus.",
       "limitsUnavailable": "Die Teamgrenze ist nicht verfügbar.",
       "hardLimit": "Teamgrenze erreicht ({{count}}).",
       "lead": "Lead · {{name}}",
@@ -27163,7 +27228,9 @@
     "invalid": "Diese Cindy-Datei ist ungültig oder beschädigt. Lade sie erneut herunter.",
     "failed": "Diese Datei konnte nicht importiert werden. Versuche es erneut.",
     "themeInstalled": "Theme hinzugefügt. Wähle es in den Darstellungseinstellungen aus.",
-    "refreshFailed": "Das Theme wurde installiert, aber die Liste konnte nicht aktualisiert werden. Aktualisiere sie in den Darstellungseinstellungen."
+    "refreshFailed": "Das Theme wurde installiert, aber die Liste konnte nicht aktualisiert werden. Aktualisiere sie in den Darstellungseinstellungen.",
+    "installInCindy": "In Cindy installieren",
+    "packageReadyHint": "Cindy-Plugin- oder Theme-Paket, bereit zur Installation."
   },
   "modelGroups": {
     "title": "Smartes Routing",

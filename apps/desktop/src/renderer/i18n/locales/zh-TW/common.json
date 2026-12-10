@@ -1361,6 +1361,7 @@
     "omarchyMenu": "Omarchy",
     "reconnecting": "正在重新連線…",
     "connectionTimeout": "連線逾時。請檢查網路及電腦是否在線，然後重新連線。",
+    "lockScreenServiceRequired": "目標 Windows 電腦目前已鎖定，且「鎖定畫面控制」未開啟（Cindy 更新或重新啟動後需重新授權）。請先在本機解鎖，並在 Cindy「設定 → 遠端連線 → 遠端桌面 → 鎖定畫面控制」中重新授權後再重新連線。",
     "connectionBusy": "已有其他裝置連線至此遠端桌面。請先在該裝置上退出遠端桌面，再嘗試連線。",
     "takeoverConnection": "接管連線",
     "connectionBusyTakeover": "已有其他裝置連線至此遠端桌面。接管連線後，上一台裝置會中斷。",
@@ -10281,6 +10282,8 @@
         "subscribeToolExecutionDetail": "接收工具名稱、輸入、結果與錯誤；僅旁聽，不改變執行。",
         "subscribeNativeRecovery": "原生恢復事件",
         "subscribeNativeRecoveryDetail": "接收重試、上下文壓縮與任務停止的引擎狀態。",
+        "subscribeComposerState": "輸入區快照",
+        "subscribeComposerStateDetail": "接收目前本機任務的未傳送草稿、附件中繼資料、待生效執行設定及上下文 token 數。",
         "subscribeTaskState": "任務狀態事件",
         "subscribeTaskStateDetail": "接收任務的執行、等待、完成、歸檔與隱藏狀態變更。",
         "subscribeActivity": "旁聽 AI 何時在思考、何時在等你",
@@ -10436,6 +10439,7 @@
             "composer_toolbar": "輸入框工具列",
             "session_header": "任務標題列",
             "statusbar": "狀態列",
+            "statusbar_trailing": "狀態列右側",
             "message_actions": "訊息操作列",
             "message_menu": "訊息更多選單",
             "turn_footer": "回覆底部",
@@ -10609,7 +10613,9 @@
         "browserActivated": "已選擇此瀏覽器擴充功能",
         "browserActivationFailed": "無法選擇此擴充功能，請確認擴充功能已啟用，並完成連線切換確認。",
         "automationHostSelect": "要將這台電腦設為「{{name}}」的自動化主機嗎？",
+        "automationHostSelectOther": "要將「{{device}}」設為「{{name}}」的自動化主機嗎？",
         "automationHostClear": "要取消這台電腦作為「{{name}}」的自動化主機嗎？",
+        "automationHostClearCurrent": "要取消「{{name}}」目前的自動化主機嗎？",
         "browserSwitchTitle": "切換瀏覽器擴充功能連線？",
         "browserSwitchMessage": "將此瀏覽器連線交給「{{name}}」？",
         "browserSwitchDetail": "實例：{{instance}}\n註冊名稱：{{host}}\n這會取代目前的註冊，擴充功能將連線到此插件。",
@@ -18823,6 +18829,24 @@
       "zoomIn": "放大",
       "close": "關閉"
     },
+    "svg": {
+      "viewSource": "檢視原始碼",
+      "viewImage": "檢視圖片",
+      "copy": "複製",
+      "copied": "已複製",
+      "viewOriginal": "查看原圖",
+      "lossyHint": "部分效果未顯示，可查看原圖",
+      "unsupported": "無法顯示為圖片",
+      "background": "背景",
+      "backgroundLight": "淺色",
+      "backgroundDark": "深色",
+      "backgroundChecker": "棋盤格",
+      "fit": "符合視窗",
+      "actualSize": "1:1",
+      "download": "下載",
+      "zoomIn": "放大",
+      "zoomOut": "縮小"
+    },
     "lightbox": {
       "pathCopied": "路徑已複製",
       "copied": "已複製",
@@ -23912,6 +23936,46 @@
     }
   },
   "orca": {
+    "teamMode": {
+      "label": "協同方式",
+      "single": "單個",
+      "team": "團隊",
+      "newHint": "新功能：一次編排多位成員，分到多台電腦"
+    },
+    "teamProgress": {
+      "title": "團隊建立進度",
+      "summary": "已建立 {{created}} 位，共 {{total}} 位",
+      "initialInstructionNotSent": "首項任務尚未派發",
+      "initialInstructionUnconfirmed": "首項任務是否派發尚未確認",
+      "rosterCandidate": "名單中有同名成員：{{name}}",
+      "retry": "重試",
+      "retryFailed": "重試未建立的成員",
+      "reconcile": "核對名單",
+      "edit": "編輯團隊",
+      "background": "在背景繼續",
+      "done": "完成",
+      "softLimitExceeded": "團隊人數已超過建議上限。",
+      "rosterUnavailable": "暫時無法核對名單。",
+      "noCandidates": "名單中未找到同名成員。",
+      "status": {
+        "pending": "排隊中",
+        "creating": "建立中",
+        "created": "已建立",
+        "not-created": "未建立",
+        "uncertain": "待核實",
+        "not-started": "未開始"
+      },
+      "reason": {
+        "owner-changed": "帳號已切換。",
+        "team-changed": "使用中的團隊已變更。",
+        "device-unavailable": "電腦的存取權限已變更。",
+        "stopped": "建立已停止。",
+        "state-unavailable": "無法確認使用中的團隊或剩餘名額。",
+        "capacity": "已達團隊人數上限。",
+        "first-member-failed": "第一位成員未建立。",
+        "first-member-uncertain": "第一位成員的建立結果待核實。"
+      }
+    },
     "teamView": {
       "templates": "通用範本",
       "developmentReview": "開發 + 審查",
@@ -23933,6 +23997,7 @@
       "startsImmediately": "立即開始",
       "companionUnavailable": "夥伴暫時無法使用",
       "invalidMember": "請檢查標示的成員設定。",
+      "permissionConflict": "這位成員的權限會受同批其他成員的選擇影響，請明確選擇權限。",
       "limitsUnavailable": "暫時無法讀取團隊人數上限。",
       "hardLimit": "已達 {{count}} 人上限。",
       "lead": "Lead · {{name}}",
@@ -27008,7 +27073,9 @@
     "invalid": "此 Cindy 檔案無效或已損毀，請重新取得檔案",
     "failed": "無法匯入此檔案，請重試",
     "themeInstalled": "主題已加入清單，請在外觀設定中選擇",
-    "refreshFailed": "主題已載入，但清單無法重新整理，請在外觀設定中重新整理"
+    "refreshFailed": "主題已載入，但清單無法重新整理，請在外觀設定中重新整理",
+    "installInCindy": "在 Cindy 中安裝",
+    "packageReadyHint": "Cindy 插件或主題套件，可直接安裝"
   },
   "modelGroups": {
     "title": "智慧路由",

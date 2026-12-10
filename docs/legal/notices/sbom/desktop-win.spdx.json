@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-win",
-  "documentNamespace": "https://cindy.app/spdx/desktop-win/32d371674bb0894bd5c0c79a59361fc8436fd7ed79199c7bc863130e5732253d",
+  "documentNamespace": "https://cindy.app/spdx/desktop-win/2759a1da611ea0026660c882d9265bb944713b58d07198b7b331963b038a97b6",
   "creationInfo": {
-    "created": "2026-12-10T13:56:41Z",
+    "created": "2026-12-10T17:48:10Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -63,8 +63,8 @@
     },
     {
       "name": "Electron (bundled runtime)",
-      "SPDXID": "SPDXRef-Package-bf1afe61354bc40a",
-      "versionInfo": "42.11.12",
+      "SPDXID": "SPDXRef-Package-d2c9434502be1dbe",
+      "versionInfo": "42.11.16",
       "downloadLocation": "https://github.com/electron/electron",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -12360,8 +12360,8 @@
     },
     {
       "name": "dompurify",
-      "SPDXID": "SPDXRef-Package-fe4205b186c43bb8",
-      "versionInfo": "3.4.12",
+      "SPDXID": "SPDXRef-Package-c582f835482dbc82",
+      "versionInfo": "3.5.1",
       "downloadLocation": "https://github.com/cure53/DOMPurify",
       "filesAnalyzed": false,
       "licenseConcluded": "(MPL-2.0 OR Apache-2.0)",
@@ -12371,7 +12371,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/dompurify@3.4.12"
+          "referenceLocator": "pkg:npm/dompurify@3.5.1"
         }
       ]
     },
@@ -20452,8 +20452,8 @@
     },
     {
       "name": "undici",
-      "SPDXID": "SPDXRef-Package-ab79753110170e63",
-      "versionInfo": "6.27.0",
+      "SPDXID": "SPDXRef-Package-e0cb1e98be52cad1",
+      "versionInfo": "6.29.2",
       "downloadLocation": "https://github.com/nodejs/undici",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -20463,14 +20463,14 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/undici@6.27.0"
+          "referenceLocator": "pkg:npm/undici@6.29.2"
         }
       ]
     },
     {
       "name": "undici",
-      "SPDXID": "SPDXRef-Package-8f4c1bd21defbf50",
-      "versionInfo": "7.29.1",
+      "SPDXID": "SPDXRef-Package-cb3e962a6b758754",
+      "versionInfo": "7.30.5",
       "downloadLocation": "https://github.com/nodejs/undici",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -20480,14 +20480,14 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/undici@7.29.1"
+          "referenceLocator": "pkg:npm/undici@7.30.5"
         }
       ]
     },
     {
       "name": "undici",
-      "SPDXID": "SPDXRef-Package-938332292472b8fb",
-      "versionInfo": "8.7.0",
+      "SPDXID": "SPDXRef-Package-c4911ae2f19b2ff2",
+      "versionInfo": "8.14.1",
       "downloadLocation": "https://github.com/nodejs/undici",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -20497,7 +20497,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/undici@8.7.0"
+          "referenceLocator": "pkg:npm/undici@8.14.1"
         }
       ]
     },
@@ -21364,7 +21364,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-bf1afe61354bc40a"
+      "relatedSpdxElement": "SPDXRef-Package-d2c9434502be1dbe"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -25024,7 +25024,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-fe4205b186c43bb8"
+      "relatedSpdxElement": "SPDXRef-Package-c582f835482dbc82"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -27404,17 +27404,17 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-ab79753110170e63"
+      "relatedSpdxElement": "SPDXRef-Package-e0cb1e98be52cad1"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-8f4c1bd21defbf50"
+      "relatedSpdxElement": "SPDXRef-Package-cb3e962a6b758754"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-938332292472b8fb"
+      "relatedSpdxElement": "SPDXRef-Package-c4911ae2f19b2ff2"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

@@ -338,6 +338,24 @@
     "you": "君",
     "recentActivity": "近事"
   },
+  "svg": {
+    "viewSource": "观原码",
+    "viewImage": "观图",
+    "copy": "录之",
+    "copied": "已录",
+    "copyFailed": "录之未成",
+    "viewOriginal": "观原图",
+    "lossyHint": "间有未显之效，可观原图",
+    "unsupported": "不能示为图",
+    "background": "底色",
+    "backgroundLight": "素",
+    "backgroundDark": "玄",
+    "backgroundChecker": "棋格",
+    "fit": "合于窗",
+    "actualSize": "1:1",
+    "download": "取之",
+    "downloadFailed": "取之未成"
+  },
   "actions": {
     "attachmentsPrefix": "附卷：{{names}}",
     "justNow": "方才",
