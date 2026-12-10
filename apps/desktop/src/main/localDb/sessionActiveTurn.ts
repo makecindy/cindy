@@ -396,13 +396,15 @@ export function markSessionTurnEndedAfterBarrier(
   if (isEndedWriteSuppressed()) return;
   const observedAt = Date.now();
   const endedAt = captureSessionTurnEnd(sessionId, observedAt);
+  const turn = _notificationTurns.get(sessionId);
   const notifyContext = captureTurnEndedPersistedContext();
   if (endSilentContinuation(sessionId, event, observedAt, barrier, notifyContext)) return;
   const db = captureMarkerDb();
-  void barrier.then(
-    () => enqueueEndedWrite(sessionId, endedAt, notifyContext, db, true),
-    () => enqueueEndedWrite(sessionId, endedAt, notifyContext, db, true),
-  );
+  const enqueue = () => {
+    if (_notificationTurns.get(sessionId) !== turn) return;
+    void enqueueEndedWrite(sessionId, endedAt, notifyContext, db, true);
+  };
+  void barrier.then(enqueue, enqueue);
 }
 
 export async function ackSessionTurnEndedDurable(
