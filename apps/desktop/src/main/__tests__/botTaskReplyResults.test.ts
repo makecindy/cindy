@@ -70,6 +70,14 @@ it('leaves the receipt accessible when no final prose exists or a tool follows t
   sqlite.prepare('UPDATE messages SET content=? WHERE client_id=?').run(JSON.stringify('I will check'), 'final');
   row('tool', 'tool_use', 'Read'); expect(await bind()).toEqual([]);
 });
+it('records the wake snapshot even when a tool follows the last preamble', async () => {
+  receipt(); row('final', 'assistant', 'I will check'); row('tool', 'tool_use', 'Read');
+  logInfo.mockClear();
+  expect(await bind()).toEqual([]);
+  const line = String(logInfo.mock.calls.map(call => String(call[0])).find(text => text.includes('"kind":"snapshot"')) ?? '');
+  expect(line).toContain('"snapshotSize":1');
+  expect(line).toContain(createHash('sha256').update(ids.completionRun('job', 1)).digest('hex').slice(0, 12));
+});
 it.each(['task', 'scheduler'])('does not touch ordinary %s sessions', async source => {
   receipt(); row('final', 'assistant', 'Answer'); sqlite.prepare('UPDATE sessions SET source=?').run(source);
   expect(await bind()).toEqual([]);

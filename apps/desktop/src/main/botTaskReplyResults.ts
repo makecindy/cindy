@@ -119,16 +119,17 @@ export async function readTaskResultsForReply(
 ): Promise<BotCollaborationMeta[]> {
   const reply = await db.queryOne<{
     botId: string; content: string; agentMeta: string | null; createdAt: number; rowid: number; clearedAt: number | null;
+    followedByTool: number;
   }>(`
     SELECT b.bot_id AS botId, m.content, m.agent_meta AS agentMeta, m.created_at AS createdAt, m.rowid,
-      s.cleared_at AS clearedAt
+      s.cleared_at AS clearedAt,
+      EXISTS (SELECT 1 FROM messages later WHERE later.session_id = m.session_id
+        AND later.rewind_at IS NULL AND later.role IN ('tool_use', 'tool_result')
+        AND (later.created_at > m.created_at OR (later.created_at = m.created_at AND later.rowid > m.rowid))) AS followedByTool
     FROM messages m JOIN sessions s ON s.id = m.session_id
     JOIN bot_session_links b ON b.session_id = s.id
     WHERE m.session_id = ? AND m.client_id = ? AND m.role = 'assistant'
       AND m.rewind_at IS NULL AND s.source = 'bot' AND b.role IN ('canonical', 'history')
-      AND NOT EXISTS (SELECT 1 FROM messages later WHERE later.session_id = m.session_id
-        AND later.rewind_at IS NULL AND later.role IN ('tool_use', 'tool_result')
-        AND (later.created_at > m.created_at OR (later.created_at = m.created_at AND later.rowid > m.rowid)))
   `, [sessionId, replyClientId]);
   if (!reply) return [];
   const snapshot = [...new Set(inputClientIds)];
@@ -142,6 +143,7 @@ export async function readTaskResultsForReply(
       snapshotSize: snapshot.length,
     });
   }
+  if (reply.followedByTool) return [];
   if (!inputs.length) return [];
   let meta: Record<string, unknown>;
   let content: unknown;
