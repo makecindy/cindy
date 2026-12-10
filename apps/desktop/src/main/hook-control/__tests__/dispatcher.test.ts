@@ -5225,7 +5225,10 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
 
   const REOPEN_FEATURES = [HOOK_FEATURE_TURN_REOPEN];
 
-  async function failOneTask(opts?: { features?: readonly string[] }) {
+  async function failOneTask(opts?: {
+    features?: readonly string[];
+    dispatchOverrides?: Partial<TaskDispatchPayload>;
+  }) {
     const cr = continuationRunner();
     const sig = signalSource();
     const c = collector();
@@ -5237,7 +5240,7 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
       subscribeUiTurnUndispatched: sig.subscribeUndispatched,
     });
     d.onConnected('conn-1', c.send, opts?.features ?? REOPEN_FEATURES);
-    d.handleDispatch('conn-1', dispatch(), c.send);
+    d.handleDispatch('conn-1', dispatch(opts?.dispatchOverrides), c.send);
     await tick();
     const sessionId = c.last('task.ack')!.payload.sessionId!;
     cr.finish({ status: 'error', finalText: '', errorMessage: 'boom' });
@@ -5284,6 +5287,71 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
     expect(end.status).toBe('ok');
     expect(end.finalText).toBe('这次成了');
     expect(c.ofType('turn.end').filter((m) => m.payload.requestId === 'req-1')).toHaveLength(1);
+  });
+
+  it.each([true, false])('官方飞书续跑保留 Markdown 兼容帧并按协商显示计划面板 (%s)', async (negotiated) => {
+    vi.useFakeTimers();
+    try {
+      const { cr, sig, c, d, sessionId } = await failOneTask({
+        features: [...REOPEN_FEATURES, HOOK_FEATURE_MESSAGE_OPS, ...(negotiated ? ['feishu-progress-ops-v1'] : [])],
+        dispatchOverrides: { externalKey: 'feishu:dm:cli_app:ou_user:g1', source: { im: 'feishu' } },
+      });
+      sig.retry(sessionId);
+      await tick();
+      const { requestId } = c.last('turn.reopen')!.payload;
+      const watch = cr.latest();
+      const textWithoutPlan = '⚙️ 工作中 · 1 项 · 3s\n> ▸ 读取 a.ts';
+      const plan = {
+        title: '0/1 · 执行核对',
+        items: [{ content: '执行核对', status: 'in_progress' as const }],
+      };
+      const text = '**0/1 · 执行核对**\n◉ **执行核对**\n\n---\n' + textWithoutPlan;
+      const progressOps = () => c.ofType('msg.op').filter((op) =>
+        op.payload.requestId === requestId && op.payload.purpose === 'turn-progress',
+      );
+      const cardElements = (action: ReturnType<typeof progressOps>[number]['payload']['action']) => {
+        if (action.kind !== 'send' && action.kind !== 'edit') throw new Error('expected a card action');
+        return (JSON.parse(action.text) as {
+          body: { elements: Array<{ tag: string; expanded?: boolean; content?: string }> };
+        }).body.elements;
+      };
+
+      watch.onProgress(text, { textWithoutPlan, plan });
+      expect(c.last('turn.progress')?.payload).toEqual({ requestId, text });
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(progressOps()).toHaveLength(negotiated ? 1 : 0);
+      if (negotiated) {
+        const [first] = progressOps();
+        expect(first.payload.action.kind).toBe('send');
+        expect(cardElements(first.payload.action)).toEqual([
+          expect.objectContaining({ tag: 'collapsible_panel', expanded: true }),
+          expect.objectContaining({ tag: 'markdown', content: textWithoutPlan }),
+        ]);
+        d.onMessageOpResult({ opId: first.payload.opId, ok: true, messageId: '700' });
+        await tick();
+      }
+
+      watch.onProgress(textWithoutPlan, { textWithoutPlan, plan: null });
+      expect(c.last('turn.progress')?.payload).toEqual({ requestId, text: textWithoutPlan });
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(progressOps()).toHaveLength(negotiated ? 2 : 0);
+      if (negotiated) {
+        const [, edit] = progressOps();
+        expect(edit.payload.action.kind).toBe('edit');
+        expect(cardElements(edit.payload.action)).toEqual([
+          expect.objectContaining({ tag: 'markdown', content: textWithoutPlan }),
+        ]);
+        d.onMessageOpResult({ opId: edit.payload.opId, ok: true, messageId: '700' });
+      }
+      watch.onSettling?.();
+      watch.onProgress(text, { textWithoutPlan, plan });
+      expect(c.ofType('turn.progress')).toHaveLength(2);
+      watch.onEnd({ status: 'ok', finalText: '核对完成', errorMessage: null, durationMs: 1 });
+      await tick();
+      expect(c.last('turn.end')?.payload.requestId).toBe(requestId);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('server 没宣告 turn-reopen 能力时完全不启用(不记账, 信号空转)', async () => {

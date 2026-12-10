@@ -55,7 +55,6 @@ import {
   appendTelegramGroupPlainSignature,
   createTelegramMessageLifecycle,
   type StreamingProcessRecord,
-  type StreamingReplaceOptions,
   type TelegramMessageLifecycle,
 } from '@cindy/im';
 import type { AgentEvent, SendOrigin } from '@cindy/maker-core';
@@ -905,21 +904,23 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     return features.includes(HOOK_FEATURE_MESSAGE_OPS) && features.includes(feature);
   };
 
-  function telegramTurnCarrier(
+  function createTurnCarrier(
     connectionId: string,
     requestId: string,
     externalKey: string,
     accountGeneration: number,
-    channel: 'telegram' | 'feishu' = 'telegram',
+    source: TaskSource | undefined,
   ): {
-    update(markdown: string, options?: StreamingReplaceOptions): void;
+    update(text: string, meta?: TurnProgressMeta): void;
     finish(): void;
     publishFinal(
       input: ClientFinalInput,
       beforePublish?: () => boolean,
     ): Promise<TurnEndClientFinal | null>;
     close(): void;
-  } {
+  } | null {
+    const channel = source?.im;
+    if (channel !== 'telegram' && channel !== 'feishu') return null;
     let carrier: OfficialTelegramTurnCarrier | null = null;
     let progressLost = false;
     let stopped = false;
@@ -956,7 +957,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       if (carrier) activeTurnCarriers.delete(carrier);
     };
     return {
-      update(markdown, options) {
+      update(text, meta) {
         if (stopped || progressLost) return;
         const negotiated = telegramOpsNegotiated(connectionId, progressFeature);
         if (negotiated === undefined) return;
@@ -964,7 +965,12 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
           if (carrier) progressLost = true;
           return;
         }
-        ensureCarrier().update(markdown, options);
+        const target = ensureCarrier();
+        if (channel === 'feishu' && meta?.plan) {
+          target.update(meta.textWithoutPlan, { plan: meta.plan });
+        } else {
+          target.update(text);
+        }
       },
       finish() {
         carrier?.finish();
@@ -1445,14 +1451,13 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       requestId,
       entry.source,
     );
-    const turnCarrier = messageLifecycle
-      ? telegramTurnCarrier(
-          entry.connectionId,
-          requestId,
-          entry.externalKey,
-          entry.accountGeneration,
-        )
-      : null;
+    const turnCarrier = createTurnCarrier(
+      entry.connectionId,
+      requestId,
+      entry.externalKey,
+      entry.accountGeneration,
+      entry.source,
+    );
     let claimed = false;
     let settledEarly = false;
     let revoked = false;
@@ -1498,12 +1503,12 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         pendingReopens.delete(sessionId);
         runningByRequest.set(requestKey, { sessionId, connectionId: entry.connectionId });
       },
-      onProgress: (text) => {
-        if (revoked || !claimed || !isCurrentGeneration(entry.accountGeneration)) return;
+      onProgress: (text, meta) => {
+        if (revoked || !claimed || settledEarly || !isCurrentGeneration(entry.accountGeneration)) return;
         if (messageLifecycle && !messageLifecycle.acceptProgress()) return;
         const send = sendFns.get(entry.connectionId);
         if (send) send(makeTurnProgress({ requestId, text }));
-        turnCarrier?.update(text);
+        turnCarrier?.update(text, meta);
       },
       onSettling: detach,
       onEnd: (outcome) => {
@@ -1627,42 +1632,20 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       task.requestId,
       task.run.source,
     );
-    const turnCarrier = messageLifecycle
-      ? telegramTurnCarrier(
-          task.connectionId,
-          task.requestId,
-          task.externalKey,
-          task.accountGeneration,
-        )
-      : task.run.source?.im === 'feishu'
-        ? telegramTurnCarrier(
-            task.connectionId,
-            task.requestId,
-            task.externalKey,
-            task.accountGeneration,
-            'feishu',
-          )
-        : null;
+    const turnCarrier = createTurnCarrier(
+      task.connectionId,
+      task.requestId,
+      task.externalKey,
+      task.accountGeneration,
+      task.run.source,
+    );
 
-    let sentStructuredPlan = false;
     const onProgress = (text: string, meta?: TurnProgressMeta): void => {
       if (!isCurrentGeneration(task.accountGeneration)) return;
       if (messageLifecycle && !messageLifecycle.acceptProgress()) return;
       const send = sendFns.get(task.connectionId);
       if (send) send(makeTurnProgress({ requestId: task.requestId, text }));
-      if (task.run.source?.im === 'feishu' && meta) {
-        if (meta.plan) {
-          sentStructuredPlan = true;
-          turnCarrier?.update(meta.textWithoutPlan, { plan: meta.plan });
-        } else if (sentStructuredPlan) {
-          sentStructuredPlan = false;
-          turnCarrier?.update(meta.textWithoutPlan, { plan: null });
-        } else {
-          turnCarrier?.update(text);
-        }
-      } else {
-        turnCarrier?.update(text);
-      }
+      turnCarrier?.update(text, meta);
     };
     const legacyCards: OfficialTelegramCardPublisherDeps['legacy'] = {
       open(card) {
