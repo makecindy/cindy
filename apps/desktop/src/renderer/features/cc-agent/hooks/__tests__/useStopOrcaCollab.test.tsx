@@ -11,7 +11,8 @@ const mocks = vi.hoisted(() => ({
   forceRefresh: vi.fn(),
 }));
 
-vi.mock('react-i18next', () => ({
+vi.mock(import('react-i18next'), async (importOriginal) => ({
+  ...await importOriginal(),
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 

@@ -2458,6 +2458,21 @@ function getWindowSystemCards(sessionId: string): ChatMessage[] {
   return [...(windowSystemCards.get(sessionId)?.values() ?? [])];
 }
 
+function restoreWindowSystemCards(
+  sessionId: string,
+  messages: ChatMessage[],
+  oldestLoadedAt: string | undefined,
+  hasMore: boolean,
+): ChatMessage[] {
+  const cards = windowSystemCards.get(sessionId);
+  if (!cards?.size) return messages;
+  const present = new Set(messages.map(message => message.clientId));
+  const floor = oldestLoadedAt ? Date.parse(oldestLoadedAt) : Number.NaN;
+  const missing = [...cards.values()].filter(card => !present.has(card.clientId)
+    && (!hasMore || (card.createdAt && Date.parse(card.createdAt) >= floor)));
+  return missing.length > 0 ? mergeMessages(missing, messages) : messages;
+}
+
 function createInitialState(sessionId: string): SessionChatState {
   return {
     agentKind: 'claude-code',
@@ -12051,9 +12066,9 @@ function ensureInitialMessages(sessionId: string): void {
         if (!isCurrentHistoryLoad()) return;
         setState(sessionId, (s) => ({
           ...s,
-          messages: s.messages.some((m) => m.cacheHydrated === true)
+          messages: restoreWindowSystemCards(sessionId, s.messages.some((m) => m.cacheHydrated === true)
             ? s.messages.filter((m) => m.cacheHydrated !== true)
-            : s.messages,
+            : s.messages, undefined, false),
           historyLoaded: true,
           historyReadSource: confirmRawHistory(s.historyReadSource),
           hasMoreMessages: false,
@@ -12105,17 +12120,23 @@ function ensureInitialMessages(sessionId: string): void {
       if (initialHasVisibleAnchor) {
         const initialMapped = mapServerMessages(existing);
         const initialOldestId = oldestRow.id;
+        const initialOldestAt = oldestRow.createdAt;
         settleCacheHydration(sessionId);
         setState(sessionId, (s) => ({
           ...s,
           historyLoaded: false,
-          messages: mergeMessages(
-            initialMapped,
-            s.messages.some((m) => m.cacheHydrated === true)
-              ? s.messages.filter((m) => m.cacheHydrated !== true)
-              : s.messages,
-            {},
-            'newest-first',
+          messages: restoreWindowSystemCards(
+            sessionId,
+            mergeMessages(
+              initialMapped,
+              s.messages.some((m) => m.cacheHydrated === true)
+                ? s.messages.filter((m) => m.cacheHydrated !== true)
+                : s.messages,
+              {},
+              'newest-first',
+            ),
+            initialOldestAt,
+            hasMore,
           ),
           isFirstMessage: false,
           oldestMessageId:
@@ -12201,16 +12222,22 @@ function ensureInitialMessages(sessionId: string): void {
       }
       const mapped = mapServerMessages(merged);
       const oldestId = oldestRow.id;
+      const oldestAt = oldestRow.createdAt;
       settleCacheHydration(sessionId);
       if (!isCurrentHistoryLoad()) return;
       setState(sessionId, (s) => {
-        const messages = mergeMessages(
-          mapped,
-          s.messages.some((m) => m.cacheHydrated === true)
-            ? s.messages.filter((m) => m.cacheHydrated !== true)
-            : s.messages,
-          {},
-          'newest-first',
+        const messages = restoreWindowSystemCards(
+          sessionId,
+          mergeMessages(
+            mapped,
+            s.messages.some((m) => m.cacheHydrated === true)
+              ? s.messages.filter((m) => m.cacheHydrated !== true)
+              : s.messages,
+            {},
+            'newest-first',
+          ),
+          oldestAt,
+          hasMore,
         );
         return {
           ...s,
@@ -13013,6 +13040,7 @@ function loadOlderMessages(
       if (collected.length === 0) {
         setState(sessionId, (s) => ({
           ...s,
+          messages: restoreWindowSystemCards(sessionId, s.messages, undefined, hasMore),
           hasMoreMessages: hasMore ? s.hasMoreMessages : false,
           isLoadingMore: false,
         }));
@@ -13020,9 +13048,12 @@ function loadOlderMessages(
       }
 
       const mapped = mapServerMessages(collected);
+      const oldestLoadedAt = oldestMessageRow(collected, 'newest-first')?.createdAt;
       let didAdvanceWindow = false;
       setState(sessionId, (s) => {
-        const messages = mergeMessages(mapped, s.messages, {}, 'newest-first');
+        const messages = restoreWindowSystemCards(
+          sessionId, mergeMessages(mapped, s.messages, {}, 'newest-first'), oldestLoadedAt, hasMore,
+        );
         const nextOldestMessageId = oldestId ?? s.oldestMessageId;
         didAdvanceWindow =
           messages.length > s.messages.length || nextOldestMessageId !== s.oldestMessageId;

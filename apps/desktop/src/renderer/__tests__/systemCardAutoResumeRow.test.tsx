@@ -7,7 +7,8 @@ import { cleanup, render, screen } from '@testing-library/react';
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('react-i18next', () => ({
+vi.mock(import('react-i18next'), async (importOriginal) => ({
+  ...await importOriginal(),
   useTranslation: () => ({
     t: (key: string, vars?: Record<string, unknown>) =>
       vars ? `${key}(${JSON.stringify(vars)})` : key,
