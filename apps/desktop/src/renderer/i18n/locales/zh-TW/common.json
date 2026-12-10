@@ -10352,7 +10352,6 @@
         "networkSecretOrganizationIdentity": "將使用你的 Cindy 企業身份作為憑證「{{name}}」",
         "networkSecretOrganizationIdentityDetail": "Cindy 會按需簽發短時身份斷言，僅由主機傳送給明確列出的服務網域；插件程式碼無法讀取或儲存權杖。",
         "networkSecretPublicIdentity": "使用 Cindy 身分：向插件後端提供此插件專屬的固定 ID（不含電子郵件、手機號碼等聯絡方式）",
-        "networkSecretIdentity": "將使用你的 Cindy 身分作為憑證「{{name}}」",
         "identityUseTitle": "使用 Cindy 身分",
         "identityUsePersonal": "個人身分下自動提供：插件專屬 ID，不含電子郵件、手機號碼等聯絡方式",
         "networkSecretOauth": "透過 OAuth 或已連線的帳號使用 {{name}}（{{host}}）",

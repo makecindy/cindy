@@ -254,7 +254,11 @@ describe('GhostInstallConsentHost', () => {
     }
   });
 
-  it.each(['organization', 'public', undefined] as const)('lists the identity receiving hosts once in the consent (%s)', identitySource => {
+  it.each([
+    ['organization', 'settings.ghosts.perm.networkSecretOrganizationIdentity'],
+    ['public', 'settings.ghosts.perm.networkSecretPublicIdentity'],
+    [undefined, 'settings.ghosts.perm.networkSecretOrganizationIdentity'],
+  ] as const)('shows the identity row without receiving hosts, main\'s enterprise wording unless public (%s)', (identitySource, label) => {
     const manifest: GhostManifest = { schemaVersion: 3, id: 'identity', name: 'Identity', version: '1', kind: 'chip', entry: 'main.js',
       network: { hosts: ['api.example.com'], secrets: [{ key: 'cindy_identity', label: 'Cindy identity', source: 'oidc-token',
         inject: { header: 'Authorization', format: 'Bearer {value}', hosts: ['api.example.com'] } }] } };
@@ -264,10 +268,12 @@ describe('GhostInstallConsentHost', () => {
       facts={{ kind: 'install', ghostId: 'identity', name: 'Identity', version: '1', permissions: [identity] }} />);
     openFullPermissions();
     const text = view.container.textContent ?? '';
-    expect(text.split('api.example.com').length).toBe(text.split('"hosts":"api.example.com"').length);
+    expect(text).toContain(label);
+    expect(text).not.toContain('api.example.com');
     expect(text).toContain('settings.ghosts.perm.networkSecretOrganizationIdentityDetail');
     expect(JSON.stringify(identity)).toBe(before);
-    expect(identity.detail).toBe('api.example.com');
+    expect(identity.detail).toBeUndefined();
+    expect(identity.labelArgs).toEqual({ name: 'Cindy identity' });
   });
 
   it('explains host permissions without exposing or changing approval subjects', () => {

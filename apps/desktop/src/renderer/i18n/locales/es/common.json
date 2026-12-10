@@ -10514,7 +10514,6 @@
         "networkSecretOrganizationIdentity": "Usará tu identidad de organización de Cindy como credencial “{{name}}”",
         "networkSecretOrganizationIdentityDetail": "Cindy emite una afirmación de identidad de corta duración cuando es necesario y el host la envía solo a los hosts de servicio indicados explícitamente. El código del complemento no puede leer ni almacenar el token.",
         "networkSecretPublicIdentity": "Usa tu identidad de Cindy: entrega al backend del plugin un ID fijo exclusivo de este plugin (sin datos de contacto como el correo o el teléfono)",
-        "networkSecretIdentity": "Usará tu identidad de Cindy como credencial “{{name}}”",
         "identityUseTitle": "Usa la identidad de Cindy",
         "identityUsePersonal": "Se proporciona automáticamente con tu identidad personal: un ID exclusivo del plugin, sin datos de contacto como el correo o el teléfono",
         "networkSecretOauth": "Autorizar {{name}} o usar una cuenta conectada en {{host}}",

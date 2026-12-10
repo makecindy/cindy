@@ -10514,7 +10514,6 @@
         "networkSecretOrganizationIdentity": "Utilisera l'identité de votre organisation Cindy comme identifiant « {{name}} »",
         "networkSecretOrganizationIdentityDetail": "Cindy émet une assertion d'identité de courte durée en cas de besoin, et l'hôte ne l'envoie qu'aux hôtes de service explicitement listés. Le code du plugin ne peut ni lire ni stocker le jeton.",
         "networkSecretPublicIdentity": "Utilise votre identité Cindy : fournit au backend du plugin un identifiant fixe propre à ce plugin (sans coordonnées comme l'adresse e-mail ou le numéro de téléphone)",
-        "networkSecretIdentity": "Utilisera votre identité Cindy comme identifiant « {{name}} »",
         "identityUseTitle": "Utilise l'identité Cindy",
         "identityUsePersonal": "Fournie automatiquement avec votre identité personnelle : un identifiant propre au plugin, sans coordonnées comme l'adresse e-mail ou le numéro de téléphone",
         "networkSecretOauth": "Autoriser {{name}} ou utiliser un compte connecté sur {{host}}",

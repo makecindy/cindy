@@ -1301,7 +1301,7 @@ describe('confirmation sheet wording', () => {
     expect(title({ origin: 'local-file', installationSource: { kind: 'local' } })).toBe(organization);
     expect(title({ origin: 'local-file', purpose: 'ui-capability', installationSource: { kind: 'market' } })).toBe(publicWording);
     expect(title({ origin: 'local-file', purpose: 'ui-capability', installationSource: { kind: 'unknown' } }))
-      .toBe('plugins.management.permissions.networkSecretIdentity' + args);
+      .toBe(organization);
   });
 
   it('shows the organization identity row exactly as main does', () => {

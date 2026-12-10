@@ -55,9 +55,9 @@ export function permissionItemTitle(
   t: (key: string, args?: Record<string, unknown>) => string,
   identitySource?: PluginIdentitySource,
 ): string {
-  const labelKey = !isIdentityPermissionItem(item) || identitySource === 'organization' ? item.labelKey
-    : identitySource === 'public' ? 'networkSecretPublicIdentity'
-    : 'networkSecretIdentity';
+  // Only a known public-marketplace (or personal Forge debug) source gets the public wording; everything else,
+  // including an unknown source, keeps main's enterprise wording.
+  const labelKey = isIdentityPermissionItem(item) && identitySource === 'public' ? 'networkSecretPublicIdentity' : item.labelKey;
   return t('settings.ghosts.perm.' + labelKey, item.labelArgs);
 }
 

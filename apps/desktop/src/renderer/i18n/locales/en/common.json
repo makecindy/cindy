@@ -10413,7 +10413,6 @@
         "networkSecretOrganizationIdentity": "Will use your Cindy organization identity as the credential “{{name}}”",
         "networkSecretOrganizationIdentityDetail": "Cindy issues a short-lived identity assertion when needed, and the host sends it only to the explicitly listed service hosts. The plugin code cannot read or store the token.",
         "networkSecretPublicIdentity": "Uses your Cindy identity: gives the plugin's backend a fixed ID specific to this plugin (does not include contact details such as your email or phone number)",
-        "networkSecretIdentity": "Will use your Cindy identity as the credential “{{name}}”",
         "identityUseTitle": "Uses Cindy identity",
         "identityUsePersonal": "Provided automatically under your personal identity: a plugin-specific ID that does not include contact details such as your email or phone number",
         "networkSecretOauth": "Authorize {{name}} or use a connected account at {{host}}",

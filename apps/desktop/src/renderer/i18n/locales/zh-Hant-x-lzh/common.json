@@ -10318,7 +10318,6 @@
         "networkSecretOrganizationIdentity": "將以君之 Cindy 企業身分為憑證「{{name}}」",
         "networkSecretOrganizationIdentityDetail": "Cindy 按需簽發短時身分斷言，僅由主機遣至明列之服務網域；法器程式碼不能讀取或儲存令牌。",
         "networkSecretPublicIdentity": "用 Cindy 身分：予法器後端此法器專屬之固定 ID（不含郵箱、手機號等聯絡之方）",
-        "networkSecretIdentity": "將以君之 Cindy 身分為憑證「{{name}}」",
         "identityUseTitle": "用 Cindy 身分",
         "identityUsePersonal": "個人身分下自與之：法器專屬 ID，不含郵箱、手機號等聯絡之方",
         "networkSecretOauth": "以 OAuth 或既連帳號用 {{name}}（{{host}}）",

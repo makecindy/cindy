@@ -10399,7 +10399,6 @@
         "networkSecretOrganizationIdentity": "Akan menggunakan identitas organisasi Cindy-mu sebagai kredensial “{{name}}”",
         "networkSecretOrganizationIdentityDetail": "Cindy menerbitkan assertion identitas berdurasi singkat sesuai kebutuhan, dan host hanya mengirimkannya ke domain layanan yang tercantum eksplisit; kode Plugin tidak dapat membaca atau menyimpan token.",
         "networkSecretPublicIdentity": "Menggunakan identitas Cindy: memberi backend plugin ID tetap khusus plugin ini (tanpa info kontak seperti email atau nomor telepon)",
-        "networkSecretIdentity": "Akan menggunakan identitas Cindy-mu sebagai kredensial “{{name}}”",
         "identityUseTitle": "Menggunakan identitas Cindy",
         "identityUsePersonal": "Diberikan otomatis dengan identitas pribadi: ID khusus plugin tanpa info kontak seperti email atau nomor telepon",
         "networkSecretOauth": "Memakai {{name}} ({{host}}) lewat OAuth atau akun yang sudah terhubung",

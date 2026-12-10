@@ -117,9 +117,8 @@ function identityScope(consent: Consent): "public" | "organization" | undefined 
 
 function identityLabelKey(item: PluginPermissionItem, consent: Consent): string {
   if (item.labelKey !== "networkSecretOrganizationIdentity") return item.labelKey;
-  const scope = identityScope(consent);
-  return scope === "organization" ? item.labelKey
-    : scope === "public" ? "networkSecretPublicIdentity" : "networkSecretIdentity";
+  // Only a known public source gets the public wording; an unknown source keeps main's enterprise wording.
+  return identityScope(consent) === "public" ? "networkSecretPublicIdentity" : item.labelKey;
 }
 
 export function pluginConsentPresentation(consent: Consent, t: Translate, deviceName?: string,

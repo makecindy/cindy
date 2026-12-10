@@ -30,9 +30,14 @@ describe('identity permission title by install source', () => {
       .toBe('settings.ghosts.perm.networkSecretOrganizationIdentity|Cindy Identity');
   });
 
-  it('uses the neutral wording when the source is unknown', () => {
+  it('keeps main\'s organization identity label when the source is unknown', () => {
     expect(permissionItemTitle(identity, t))
-      .toBe('settings.ghosts.perm.networkSecretIdentity|Cindy Identity');
+      .toBe('settings.ghosts.perm.networkSecretOrganizationIdentity|Cindy Identity');
+  });
+
+  it('leaves main\'s login-email wording (networkSecretIdentity) untouched', () => {
+    const perm = zhCNCommon.settings.ghosts.perm;
+    expect(perm.networkSecretIdentity).toBe('将使用你的登录邮箱作为凭证「{{name}}」');
   });
 
   it('leaves other items alone', () => {
@@ -112,7 +117,7 @@ describe('identity source of an installed plugin', () => {
 
   it('does not list receiving hosts in any identity wording', () => {
     const perm = zhCNCommon.settings.ghosts.perm;
-    for (const line of [perm.networkSecretPublicIdentity, perm.networkSecretOrganizationIdentity, perm.networkSecretIdentity]) {
+    for (const line of [perm.networkSecretPublicIdentity, perm.networkSecretOrganizationIdentity]) {
       expect(line).not.toContain('{{hosts}}');
     }
     expect(perm).not.toHaveProperty('networkSecretOrganizationIdentityHosts');

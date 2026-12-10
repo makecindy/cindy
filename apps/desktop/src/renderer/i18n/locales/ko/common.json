@@ -10352,7 +10352,6 @@
         "networkSecretOrganizationIdentity": "Cindy 조직 사용자 신원을 자격 증명 \"{{name}}\"(으)로 사용합니다",
         "networkSecretOrganizationIdentityDetail": "Cindy가 필요할 때 단기 신원 어설션을 발급하며, 호스트만 명시된 서비스 호스트로 전송합니다. 플러그인 코드는 토큰을 읽거나 저장할 수 없습니다.",
         "networkSecretPublicIdentity": "Cindy 신원 사용: 플러그인 백엔드에 이 플러그인 전용 고정 ID를 제공합니다(이메일, 전화번호 등 연락처 정보는 포함되지 않음)",
-        "networkSecretIdentity": "Cindy 신원을 자격 증명 \"{{name}}\"(으)로 사용합니다",
         "identityUseTitle": "Cindy 신원 사용",
         "identityUsePersonal": "개인 신원에서는 자동으로 제공됩니다: 플러그인 전용 ID이며 이메일, 전화번호 등 연락처 정보는 포함되지 않습니다",
         "networkSecretOauth": "{{host}}에서 OAuth 또는 연결된 계정으로 {{name}} 사용",

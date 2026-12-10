@@ -10414,7 +10414,6 @@
         "networkSecretOrganizationIdentity": "Verwendet deine Cindy-Organisationsidentität als Zugangsdaten „{{name}}“",
         "networkSecretOrganizationIdentityDetail": "Cindy stellt bei Bedarf einen kurzlebigen Identitätsnachweis aus, und der Host sendet ihn nur an die ausdrücklich aufgeführten Diensthosts. Der Plugin-Code kann das Token weder lesen noch speichern.",
         "networkSecretPublicIdentity": "Verwendet deine Cindy-Identität: übermittelt dem Plugin-Backend eine feste, nur für dieses Plugin geltende ID (ohne Kontaktdaten wie E-Mail-Adresse oder Telefonnummer)",
-        "networkSecretIdentity": "Verwendet deine Cindy-Identität als Zugangsdaten „{{name}}“",
         "identityUseTitle": "Verwendet die Cindy-Identität",
         "identityUsePersonal": "Bei persönlicher Identität automatisch bereitgestellt: eine Plugin-spezifische ID ohne Kontaktdaten wie E-Mail-Adresse oder Telefonnummer",
         "networkSecretOauth": "{{name}} bei {{host}} autorisieren oder ein verbundenes Konto verwenden",
