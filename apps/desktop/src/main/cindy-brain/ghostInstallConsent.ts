@@ -1,3 +1,4 @@
+import { byokBindingMayDeferNetwork, isByokBindingBasePermission } from '../../shared/ghostInstallConsent.js';
 import { getPluginHostUi, getPluginToolUi, isInlineComposerAction, pluginHasToolUi } from '@cindy/plugin-protocol';
 import {
   declaredAutoApproveTools,
@@ -247,9 +248,8 @@ function assertByokBindingConsent(installed: InstalledGhost | null | undefined, 
     'agent:delegation', 'agent:observe', 'agent:companions', 'agent:checks',
     ...Object.values(GHOST_CONTROL_POINTS).map(point => point.permissionKey),
   ]);
-  const enginePermissions = new Set(['code', 'resident', 'node:execute', 'harnesses', 'harnesses:byok-model-relay']);
   const requiresConsent = permissions.some(item =>
-    !enginePermissions.has(item.key) && !separateApprovals.has(item.key)
+    !isByokBindingBasePermission(item.key, manifest) && !separateApprovals.has(item.key)
     && !item.key.startsWith('tool-auto:') && !item.key.startsWith('cindy:models.'));
   if (requiresConsent || (facts.kind === 'update' && (facts.builtinOauthClientChanged
     || (installed?.uiCapabilityApproved === true && facts.added.some(item => item.key === 'ui:pages'))))) {
@@ -408,8 +408,13 @@ export function verifyGhostPackageApproval(
   packageSha256: string,
 ) {
   assertGhostInstallConsent(decision, receiver, manifest, packageSha256);
+  const deferredDownloadHosts = decision.mode === 'exempt' && decision.reason === 'byok-binding'
+    && byokBindingMayDeferNetwork(manifest)
+    ? manifest.network!.hosts.filter(host => receiver?.approval.state !== 'approved' || !receiver.manifest.network?.hosts.includes(host))
+    : undefined;
   return {
     expectedPackageSha256: packageSha256,
+    ...(deferredDownloadHosts?.length ? { deferredDownloadHosts } : {}),
     taskCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest),
     targetCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'targets'),
     uiCapabilityApproved: confirmedUiCapability(decision, receiver, manifest),

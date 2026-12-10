@@ -10492,6 +10492,8 @@
         "libraryPersist": "Pode usar uma biblioteca persistente (ficheiros grandes e bases de dados)",
         "libraryPersistDetail": "Recebe uma área de armazenamento gerida por Cindy para o seu trabalho (telas, imagens, bases de dados), sem a quota normal de dados dos plugins. Todas as operações de ficheiros e bases de dados são executadas pelo anfitrião; o plugin só usa caminhos relativos dentro da sua própria biblioteca e não pode tocar nos seus outros ficheiros. Pode também pedir a Cindy para mostrar um ficheiro da biblioteca no Finder ou no Explorer, ou abrir a caixa de diálogo Guardar como do sistema para que escolha o destino de uma cópia; cancelar Guardar como não copia nada. Pode também escrever uma imagem bitmap PNG na área de transferência do sistema sem caixa de diálogo de confirmação; isto substitui o conteúdo atual da área de transferência. Desinstalar o plugin não elimina estes dados; a eliminação exige uma confirmação separada nas definições de Cindy.",
         "networkHost": "Acede ao destino de rede {{host}}",
+        "downloadHost": "Transferir de {{host}}",
+        "downloadHostApproval": "A Cindy pedirá autorização antes de transferir.",
         "networkHosts": "Destinos de rede",
         "networkSecret": "Precisa de uma credencial sua: «{{name}}»",
         "networkSecretGhostInputDetail": "Recolhida pela interface de definições do próprio plugin — a página do plugin vê o valor no momento da introdução. Em seguida, é entregue ao anfitrião num único passo para armazenamento encriptado; depois de guardada, o plugin nunca a pode voltar a ler, e o anfitrião injeta-a apenas nos domínios que declara.",
@@ -10959,6 +10961,13 @@
         "incomplete": "Há campos obrigatórios por preencher",
         "itemTitle": "{{label}} {{index}}",
         "srDescription": "O plugin “{{name}}” pede-lhe que preencha este formulário"
+      },
+      "downloadConsent": {
+        "title": "Permitir esta transferência?",
+        "facts": "Origem: {{host}}\nFicheiro: {{filename}}\nTamanho: {{size}}",
+        "unknown": "Desconhecido",
+        "pluginNote": "Nota do plugin: {{note}}",
+        "download": "Transferir"
       },
       "confirm": {
         "dialogTitle": "O plugin “{{name}}” precisa da sua confirmação"
@@ -18177,6 +18186,7 @@
     },
     "pluginEngines": {
       "byokManaged": "Gerido pelo fornecedor BYOK {{name}}",
+      "byokManagedInstallation": "Instalado pela sua organização",
       "byokPermissionsBlocked": "Indisponível: este plugin pede permissões adicionais.",
       "byokEnterpriseManaged": "Gerido pela empresa",
       "byokBindingRequired": "Esta conta não tem uma associação BYOK disponível. Peça ao administrador da empresa para verificar a associação ao fornecedor e o seu acesso aos modelos.",

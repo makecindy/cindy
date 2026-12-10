@@ -206,3 +206,10 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 - 鉴权使用独立的 `AgentNetAccount` 头：`{ deviceId, signingKey, card, proof }`。名片沿用 `audience: 'cindy-agent-net-sharing'`、`purpose: 'network-session'`，`nonce` 为 `sha256(sharingAccountPayload(deviceId, signingKey))`，签名前缀为 `cindy-agent-net/sharing-account/1`。它与 `AgentNetIdentity` 的网络会话前缀不同，两种凭证不能互相顶替。`proof` 绑定请求方法、路径与空请求体，并计入防重放。只信任本区和对区签发方，跨区账号沿用 `x:<region>:<sub>`。
 - 新客户端只在服务端声明该能力时才调用。旧服务端没有这一能力，客户端保持现有发现方式，不报错、不重试。旧客户端不受影响。自建中转与私有分享不提供此接口，接入方式不变。客户端用 `providerShareMembershipsValid` 校验应答，未知字段一律忽略。
 - 桌面端刷新收到的分享时，同时查询本区和对区的官方服务。查询成功后 5 分钟内不再查；失败时按退避重试，网络变化或唤醒后立即重试。查到的网络记为分享来源，与 `sharing-origins` 发现的来源合并。打开分享链接时如果服务端返回 `PROVIDER_SHARE_ALREADY_MEMBER`，桌面端也会记下该分享所在的网络。
+
+
+## 插件下载确认
+
+- 桌面插件桥接在支持时声明 `cindy.downloads.supportsConfirm === true`；须先探测再给 `downloads.start({ id, url, sha256, bytes?, confirm?: { body, confirmText? } })` 传新增的 `confirm`。未声明时插件可保留原有确认流程，不发送字段。旧插件无需修改调用。
+- `body` 为 1–300 个 UTF-16 单元纯文本；`confirmText` 可省略，显式传入时为 1–12 个 UTF-16 单元纯文本。确认框始终由宿主说明插件名、请求域名、URL 文件名和声明大小（没有则标未知）。插件说明不会替换这些事实，也不解析链接或富文本。同一确认框覆盖此次下载；待确认下载的域名即使没有 `confirm` 字段也必须询问。带 `confirm` 的手动安装实例同样询问。确认不产生长期联网权限，且本次下载不得跨域跳转。宿主继续校验 DNS、文件 SHA-256 和大小。
+- 用户取消返回 `{ ok: false, cancelled: true, message: string }`，不发网络请求、不发放凭证；失败不设置 `cancelled`，成功返回不变。不支持确认的宿主不会放行需要确认的下载。

@@ -1097,6 +1097,8 @@ export interface InstalledGhost {
   approvedCindyModelActions?: GhostCindyModelsAction[];
   approvedHarnesses?: string[];
   approvedByokModelRelay?: string[];
+  /** Declared download hosts kept outside the approved runtime network manifest. */
+  deferredDownloadHosts?: string[];
   approvedRuntimeDefaultOn?: boolean;
   approvedFileOpenerExtensions?: string[];
   checksCapabilityApproved?: true;
@@ -6269,14 +6271,16 @@ export type GhostPipeAgentErrandResult =
 
 export const GHOST_NODE_REQUEST_MAX_TOTAL_MS = 15 * 60_000;
 
+export interface GhostDownloadConfirmText { body: string; confirmText?: string }
+
 export type GhostPipeDownloadRequest =
-  | { type: 'download-request'; kind: 'start'; id: string; url: string; sha256: string; bytes?: number }
+  | { type: 'download-request'; kind: 'start'; id: string; url: string; sha256: string; bytes?: number; confirm?: GhostDownloadConfirmText }
   | { type: 'download-request'; kind: 'cancel'; id: string };
 
 export type GhostPipeDownloadResult =
   | { ok: true; token: string; bytes: number; sha256: string; fromCache: boolean }
   | { ok: true }
-  | { ok: false; message: string };
+  | { ok: false; message: string; cancelled?: true };
 
 export interface GhostPipeDownloadProgress {
   type: 'event';

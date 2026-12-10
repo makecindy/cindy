@@ -43,7 +43,8 @@ export class GhostConfirmDialogBridge {
 
   constructor(private readonly deps: GhostConfirmDialogBridgeDeps) {}
 
-  request(params: Omit<GhostConfirmPush, 'requestId'>, targetId?: number): Promise<boolean> {
+  request(params: Omit<GhostConfirmPush, 'requestId'>, targetId?: number, signal?: AbortSignal): Promise<boolean> {
+    if (signal?.aborted) return Promise.resolve(false);
     const requestId = randomUUID();
     return new Promise<boolean>((resolve, reject) => {
       const delivered = this.deps.sendToWindow({ requestId, ...params }, targetId);
@@ -61,14 +62,17 @@ export class GhostConfirmDialogBridge {
         this.settle(requestId, false, true);
       }, timeoutMs);
       const stopWatching = delivery.onClosed?.(() => this.settle(requestId, false, false));
+      const abort = () => this.settle(requestId, false, true);
+      signal?.addEventListener('abort', abort, { once: true });
       this.pending.set(requestId, {
         ghostId: params.ghostId,
         windowId: delivery.windowId,
         dismiss: delivery.dismiss,
-        stopWatching,
+        stopWatching: () => { stopWatching?.(); signal?.removeEventListener('abort', abort); },
         resolve, reject,
         timeoutId,
       });
+      if (signal?.aborted) abort();
     });
   }
 

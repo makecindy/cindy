@@ -10392,6 +10392,8 @@
         "libraryPersist": "Kann eine dauerhafte Bibliothek nutzen (große Dateien und Datenbanken)",
         "libraryPersistDetail": "Erhält einen von Cindy verwalteten Speicherbereich für deine Arbeit (Zeichenflächen, Bilder, Datenbanken) ohne das übliche Speicherlimit für Plugin-Daten. Alle Datei- und Datenbankoperationen werden vom Host ausgeführt. Das Plugin verwendet nur relative Pfade innerhalb seiner eigenen Bibliothek und kann nicht auf deine anderen Dateien zugreifen. Es kann Cindy außerdem bitten, eine Bibliotheksdatei im Finder oder Explorer anzuzeigen oder den Systemdialog „Speichern unter“ zu öffnen, damit du den Speicherort einer Kopie wählst. Wenn du „Speichern unter“ abbrichst, wird nichts kopiert. Es kann auch ohne Bestätigungsdialog ein PNG-Bitmap in die Systemzwischenablage schreiben; dabei wird der aktuelle Inhalt der Zwischenablage überschrieben. Bei der Deinstallation des Plugins werden diese Daten nicht gelöscht. Das Löschen erfordert eine separate Bestätigung in den Cindy-Einstellungen.",
         "networkHost": "Greift auf das Netzwerkziel {{host}} zu",
+        "downloadHost": "Von {{host}} herunterladen",
+        "downloadHostApproval": "Cindy fragt vor dem Download nach.",
         "networkHosts": "Netzwerkziele",
         "networkSecret": "Benötigt Zugangsdaten von dir: „{{name}}“",
         "networkSecretGhostInputDetail": "Wird über die eigene Einstellungsoberfläche dieses Plugins erfasst – die Plugin-Seite sieht den Wert bei der Eingabe. Anschließend wird er in einem Schritt zur verschlüsselten Speicherung an den Host übergeben. Nach dem Speichern kann das Plugin ihn nie wieder auslesen, und der Host fügt ihn nur für die vom Plugin deklarierten Domains ein.",
@@ -10858,6 +10860,13 @@
         "incomplete": "Pflichtfelder sind leer",
         "itemTitle": "{{label}} {{index}}",
         "srDescription": "Das Plugin „{{name}}“ bittet dich, dieses Formular auszufüllen"
+      },
+      "downloadConsent": {
+        "title": "Diesen Download erlauben?",
+        "facts": "Quelle: {{host}}\nDatei: {{filename}}\nGröße: {{size}}",
+        "unknown": "Unbekannt",
+        "pluginNote": "Plugin-Hinweis: {{note}}",
+        "download": "Herunterladen"
       },
       "confirm": {
         "dialogTitle": "Plugin „{{name}}“ benötigt deine Bestätigung"
@@ -18005,6 +18014,7 @@
     },
     "pluginEngines": {
       "byokManaged": "Verwaltet vom BYOK-Anbieter {{name}}",
+      "byokManagedInstallation": "Von deiner Organisation installiert",
       "byokPermissionsBlocked": "Nicht verfügbar: Dieses Plugin fordert zusätzliche Berechtigungen an.",
       "byokEnterpriseManaged": "Vom Unternehmen verwaltet",
       "byokBindingRequired": "Für dieses Konto ist keine BYOK-Zuordnung verfügbar. Bitte die Unternehmensadministration, die Anbieterzuordnung und deinen Modellzugriff zu prüfen.",

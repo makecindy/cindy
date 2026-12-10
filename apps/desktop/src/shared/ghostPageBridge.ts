@@ -2,7 +2,7 @@ import type { PluginModelPickerOptions, PluginModelPickerResult } from './plugin
 import type { GhostHostCapabilitiesResult, GhostPipeSessionStateRequest, GhostPipeSessionStateResult } from './ghost';
 import { PLUGIN_UI_STATE_BATCH_LIMIT, type PluginUiControlState, type PluginUiInterest, type PluginUiTarget } from './pluginUi';
 type HostMessageListener = (payload: unknown) => void;
-export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; id: string; nativeUiConsumers?: PluginUiInterest[] }>; send: (payload: unknown) => Promise<any> }) {
+export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; id: string; nativeUiConsumers?: PluginUiInterest[] }>; send: (payload: unknown) => Promise<any>; supportsDownloadConfirm?: true }) {
   const listeners = new Set<HostMessageListener>();
   let consumerRevision = 0;
   const uiConsumers = new Map<string, Set<string>>();
@@ -105,6 +105,7 @@ export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; i
     (req: Record<string, unknown>): Promise<unknown> => ports.send({ ...req, type: 'network-request', op }),
   ])),
   downloads: {
+    ...(ports.supportsDownloadConfirm ? { supportsConfirm: true as const } : {}),
     start: (req: Record<string, unknown>): Promise<unknown> => ports.send({ ...req, type: 'download-request', kind: 'start' }),
     cancel: (req: Record<string, unknown>): Promise<unknown> => ports.send({ ...req, type: 'download-request', kind: 'cancel' }),
   },

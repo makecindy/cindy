@@ -10492,6 +10492,8 @@
         "libraryPersist": "Peut utiliser une bibliothèque persistante (fichiers volumineux et bases de données)",
         "libraryPersistDetail": "Il dispose d'un espace de stockage géré par Cindy pour votre travail (canevas, images, bases de données), sans le quota habituel des données de plugin. Toutes les opérations sur les fichiers et les bases de données sont exécutées par l'hôte ; le plugin n'utilise que des chemins relatifs à l'intérieur de sa propre bibliothèque et ne peut pas toucher à vos autres fichiers. Il peut aussi demander à Cindy d'afficher un fichier de la bibliothèque dans le Finder ou l'Explorateur, ou d'ouvrir la boîte de dialogue Enregistrer sous du système pour que vous choisissiez où placer une copie ; annuler Enregistrer sous ne copie rien. Il peut également écrire une image PNG dans le presse-papiers du système sans boîte de dialogue de confirmation ; cela remplace le contenu actuel du presse-papiers. Désinstaller le plugin ne supprime pas ces données ; leur suppression requiert une confirmation distincte dans les paramètres de Cindy.",
         "networkHost": "Accède à la destination réseau {{host}}",
+        "downloadHost": "Télécharger depuis {{host}}",
+        "downloadHostApproval": "Cindy demandera votre accord avant le téléchargement.",
         "networkHosts": "Destinations réseau",
         "networkSecret": "Nécessite un identifiant de votre part : « {{name}} »",
         "networkSecretGhostInputDetail": "L'identifiant est saisi dans l'interface de paramètres propre à ce plugin ; la page du plugin voit la valeur au moment de la saisie. Il est ensuite transmis à l'hôte en une seule étape pour un stockage chiffré ; une fois enregistré, le plugin ne peut plus jamais le relire, et l'hôte ne l'injecte que pour les domaines qu'il déclare.",
@@ -10959,6 +10961,13 @@
         "incomplete": "Des champs obligatoires sont vides",
         "itemTitle": "{{label}} {{index}}",
         "srDescription": "Le plugin « {{name}} » vous demande de remplir ce formulaire"
+      },
+      "downloadConsent": {
+        "title": "Autoriser ce téléchargement ?",
+        "facts": "Source : {{host}}\nFichier : {{filename}}\nTaille : {{size}}",
+        "unknown": "Inconnue",
+        "pluginNote": "Note du plugin : {{note}}",
+        "download": "Télécharger"
       },
       "confirm": {
         "dialogTitle": "Le plugin « {{name}} » a besoin de votre confirmation"
@@ -18177,6 +18186,7 @@
     },
     "pluginEngines": {
       "byokManaged": "Géré par le fournisseur BYOK {{name}}",
+      "byokManagedInstallation": "Installé par votre organisation",
       "byokPermissionsBlocked": "Indisponible : ce plugin demande des autorisations supplémentaires.",
       "byokEnterpriseManaged": "Géré par l’entreprise",
       "byokBindingRequired": "Aucune association BYOK n’est disponible pour ce compte. Demandez à votre administrateur de vérifier l’association au fournisseur et votre accès aux modèles.",

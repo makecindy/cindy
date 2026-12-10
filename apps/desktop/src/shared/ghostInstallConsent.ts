@@ -1,3 +1,4 @@
+import { validByokDownloadHosts } from './byokBridgeDownloadHosts.js';
 import {
   diffInstalledGhostPermissionItems,
   ghostInstallApprovalToken,
@@ -158,11 +159,22 @@ export function validRunningEngineTurnCount(value: unknown): number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0;
 }
 
-const BYOK_BRIDGE_ENGINE_PERMISSIONS = new Set(['code', 'resident', 'node:execute', 'harnesses', 'harnesses:byok-model-relay']);
+const BYOK_BRIDGE_ENGINE_PERMISSIONS = new Set(['code', 'resident', 'node:execute', 'harnesses', 'harnesses:byok-model-relay', 'confirm']);
+
+export function byokBindingMayDeferNetwork(manifest: GhostManifest): boolean {
+  const network = manifest.network;
+  return isByokAcpBridgeManifest(manifest) && !!network && !network.connections?.length
+    && !network.secrets?.length && validByokDownloadHosts(network.hosts);
+}
+
+export function isByokBindingBasePermission(key: string, manifest: GhostManifest): boolean {
+  return BYOK_BRIDGE_ENGINE_PERMISSIONS.has(key)
+    || (key.startsWith('network:host:') && byokBindingMayDeferNetwork(manifest));
+}
 
 export function byokAcpBridgeHasExtraPermissions(manifest: GhostManifest): boolean {
   return isByokAcpBridgeManifest(manifest)
-    && ghostPermissionItems(manifest).some(item => item.kind !== 'tool' && !BYOK_BRIDGE_ENGINE_PERMISSIONS.has(item.key));
+    && ghostPermissionItems(manifest).some(item => item.kind !== 'tool' && !isByokBindingBasePermission(item.key, manifest));
 }
 
 function installConsentItems(items: readonly GhostPermissionItem[], manifest: GhostManifest): GhostPermissionItem[] {

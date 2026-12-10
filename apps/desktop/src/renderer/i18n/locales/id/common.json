@@ -10377,6 +10377,8 @@
         "libraryPersist": "Bisa memakai pustaka karya permanen (banyak berkas dan basis data)",
         "libraryPersistDetail": "Ia mendapat area penyimpanan terpisah yang dikelola Cindy untuk menyimpan data karyamu (misalnya kanvas, gambar, basis data), tanpa batas kuota data Plugin biasa. Semua operasi berkas dan basis data dijalankan host; Plugin hanya memakai path relatif di dalam pustakanya dan tidak bisa menyentuh berkas lain milikmu. Ia juga bisa meminta Cindy menampilkan berkas pustaka di folder sistem, atau memunculkan dialog Simpan sebagai milik sistem agar kamu memilih lokasi salinannya; bila dibatalkan, tidak ada berkas yang disalin keluar. Ia juga bisa menulis bitmap PNG ke clipboard sistem; tanpa dialog konfirmasi, dan ini menimpa isi clipboard saat ini. Mencopot Plugin tidak menghapus data ini; penghapusan harus dikonfirmasi terpisah di pengaturan Cindy.",
         "networkHost": "Mengakses alamat jaringan {{host}}",
+        "downloadHost": "Unduh dari {{host}}",
+        "downloadHostApproval": "Cindy akan meminta izin sebelum mengunduh.",
         "networkHosts": "Target jaringan",
         "networkSecret": "Butuh kredensial darimu: “{{name}}”",
         "networkSecretGhostInputDetail": "Kredensial dikumpulkan lewat antarmuka pengaturan Plugin ini sendiri, dan halaman Plugin melihat nilainya saat diisi; setelah itu nilainya diserahkan sekali ke host untuk disimpan dalam bentuk terenkripsi, dan setelah tersimpan Plugin tidak bisa membacanya kembali—host hanya menyuntikkannya saat domain yang dideklarasikannya diminta.",
@@ -10843,6 +10845,13 @@
         "incomplete": "Beberapa kolom wajib masih kosong",
         "itemTitle": "{{label}} {{index}}",
         "srDescription": "Plugin “{{name}}” meminta kamu mengisi formulir ini"
+      },
+      "downloadConsent": {
+        "title": "Izinkan unduhan ini?",
+        "facts": "Sumber: {{host}}\nFile: {{filename}}\nUkuran: {{size}}",
+        "unknown": "Tidak diketahui",
+        "pluginNote": "Catatan plugin: {{note}}",
+        "download": "Unduh"
       },
       "confirm": {
         "dialogTitle": "Plugin “{{name}}” meminta konfirmasimu"
@@ -17987,6 +17996,7 @@
     },
     "pluginEngines": {
       "byokManaged": "Dikelola penyedia BYOK {{name}}",
+      "byokManagedInstallation": "Diinstal oleh organisasi Anda",
       "byokPermissionsBlocked": "Tidak tersedia: plugin ini meminta izin tambahan.",
       "byokEnterpriseManaged": "Dikelola perusahaan",
       "byokBindingRequired": "Tidak ada penautan BYOK yang tersedia untuk akun ini. Minta admin perusahaan memeriksa penautan penyedia dan akses Anda ke model.",

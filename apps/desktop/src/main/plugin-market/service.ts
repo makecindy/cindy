@@ -201,7 +201,7 @@ import {
 } from './ledger.js';
 import {
   installedMarketManifestIdentity,
-  installedIdentityMatchesManifest,
+  installedIdentityMatchesEvidence,
   legacyManifestIdentityMatches,
   verifyInstalledMarketManifest,
   type InstalledMarketManifestIdentity,
@@ -3233,17 +3233,26 @@ export class PluginMarketService {
             });
             republishGhostRoster();
           };
-          if (mappedGhost && mappedRecord && serverRecordMatchesInstalledGhost(mappedRecord.pluginId, mappedGhost, mappedRecord)) {
+          const reviewNetwork = (ghost: InstalledGhost, record: PluginMarketInstallationRecord, rows: readonly ByokProvider[]) =>
+            Boolean(explicit && ghost.deferredDownloadHosts?.length && record.byokManaged &&
+              rows.some(row => readByokPluginInstallState(row) === 'confirmation-required'));
+          const markInstalled = (rows: readonly ByokProvider[], ghost?: InstalledGhost) => {
+            setByokPluginInstallState(rows.filter(row => !ghost?.deferredDownloadHosts?.length ||
+              readByokPluginInstallState(row) !== 'confirmation-required'), 'installed');
+          };
+          if (mappedGhost && mappedRecord && serverRecordMatchesInstalledGhost(mappedRecord.pluginId, mappedGhost, mappedRecord) &&
+            !reviewNetwork(mappedGhost, mappedRecord, currentRows(pluginId))) {
             verifiedGhostId = mappedRecord.ghostId;
             assertByokAcpBridgePermissions(mappedGhost.manifest);
             await rememberBinding(mappedRecord);
             this.clearAutomaticUpgradeFailure(retryKey, bindingKey);
-            setByokPluginInstallState(matchesIdentity(mappedRecord.ghostId), 'installed');
+            markInstalled(matchesIdentity(mappedRecord.ghostId), mappedGhost);
             return;
           }
           if (this.getActiveRateLimitRetryAt(owner, endpoint) !== null
             || (!explicit && (this.byokInstallReviews.has(retryKey) || this.shouldDeferAutomaticUpgrade(retryKey, bindingKey)))) return;
-          setByokPluginInstallState(currentRows(pluginId).filter(p => readByokPluginInstallState(p) !== 'identity-mismatch'), 'installing');
+          if (!mappedGhost || !mappedRecord || !reviewNetwork(mappedGhost, mappedRecord, currentRows(pluginId)))
+            setByokPluginInstallState(currentRows(pluginId).filter(p => readByokPluginInstallState(p) !== 'identity-mismatch'), 'installing');
           const detail = await this.api.detail(pluginId, { usage: 'none' });
           requireSameMarketOwner(owner);
           if (detail.scope !== 'organization' || detail.organizationId !== directory.organizationId
@@ -3262,7 +3271,26 @@ export class PluginMarketService {
             if (record?.source !== 'market' || record.organizationId !== directory.organizationId || record.namespace !== namespace
               || !serverRecordMatchesInstalledGhost(detail.id, existing, record)) throwIpcError('PRECONDITION_FAILED', 'BYOK binding conflicts with an installed Plugin');
             assertByokAcpBridgePermissions(existing.manifest);
-            await rememberBinding(record);
+            if (explicit && reviewNetwork(existing, record, eligible)) {
+              await this.installDetail(detail, {
+                consent: { mode: 'prompt', initiator: 'user', origin: 'market', prompt: explicit.prompt },
+                byokBindingId: pluginId,
+                byokBindingProviderIds: eligible.map(p => p.id).sort(),
+                installSource: 'organization_assignment',
+                expectedInstalled: true,
+                expectedInstalledApproval: ghostInstallApprovalToken(existing.approval),
+                acquireMutation: true,
+                assertCurrent: () => {
+                  if (!acceptsByokBinding(owner, detail, pluginId)) {
+                    throwIpcError('PRECONDITION_FAILED', 'BYOK binding changed during permission review');
+                  }
+                },
+              }, owner, ledger, local);
+            } else {
+              await rememberBinding(record);
+              markInstalled(eligible, existing);
+              return;
+            }
           } else {
             await this.installDetail(detail, {
               consent: { mode: 'exempt', reason: 'byok-binding' },
@@ -4227,7 +4255,7 @@ export class PluginMarketService {
       !declaredGhostHarnesses(admissionManifest.manifest).some(harness => harness.byokModelRelay?.protocol === 'anthropic-messages')) {
       throwIpcError('PRECONDITION_FAILED', 'Bound Plugin does not declare enterprise BYOK relay');
     }
-    if (options.consent.mode === 'exempt' && options.consent.reason === 'byok-binding') {
+    if (options.byokBindingId || (options.consent.mode === 'exempt' && options.consent.reason === 'byok-binding')) {
       assertByokAcpBridgePermissions(admissionManifest.manifest);
     }
     const brokerPortError = ghostBrokerRedirectPortInstallError(admissionManifest.manifest);
@@ -4748,7 +4776,7 @@ export class PluginMarketService {
       const evidence = manager.approvedInstallEvidence(physicalId);
       if (user?.membershipKind === 'org' && record.organizationId === user.orgId &&
           evidence && manager.readApprovedInstallOriginStrict(physicalId) !== 'agent-forge' &&
-          installedIdentityMatchesManifest(identity, evidence.approvedManifest)) {
+          installedIdentityMatchesEvidence(identity, evidence)) {
         needsSourceRecovery = evidence.packageSha256 === null
           ? evidence.legacyMigrated
           : record.source === 'legacy-adopted' && evidence.packageSha256 === record.sha256;
@@ -4872,7 +4900,7 @@ export class PluginMarketService {
         if (!migration || !evidence?.packageSha256 || migration.pluginId !== record.pluginId ||
             migration.previousPackageSha256 !== record.sha256) return;
         const identity = readInstalledMarketManifestIdentity(installed.dir);
-        if (!identity || !installedIdentityMatchesManifest(identity, evidence.approvedManifest)) return;
+        if (!identity || !installedIdentityMatchesEvidence(identity, evidence)) return;
         await this.withLedgerMutation(owner, () => ledger.migrateSimulatorInstallation(record, {
           ...record, ghostId: 'cindy-simulator', namespace: null,
           releaseId: migration.releaseId, version: evidence.approvedManifest.version,
@@ -4894,7 +4922,7 @@ export class PluginMarketService {
     const approvalEvidence = getGhostManager().approvedInstallEvidence?.(installedGhostPhysicalRelId(installed)) ?? null;
     if (isServerRecord && installed.approval.state === 'approved' && !approvalEvidence) return null;
     const approvedManifestMatches = Boolean(
-      approvalEvidence && installedIdentityMatchesManifest(identity, approvalEvidence.approvedManifest),
+      approvalEvidence && installedIdentityMatchesEvidence(identity, approvalEvidence),
     );
     if (isServerRecord && approvalEvidence) {
       if (!approvedManifestMatches) return null;
@@ -4952,7 +4980,7 @@ export class PluginMarketService {
           if (!evidence?.legacyMigrated || evidence.packageSha256 !== null) return;
           if (manager.readApprovedInstallOriginStrict(physicalId) === 'agent-forge') return;
           const identity = readInstalledMarketManifestIdentity(currentGhost.dir);
-          if (!identity || !installedIdentityMatchesManifest(identity, evidence.approvedManifest)) return;
+          if (!identity || !installedIdentityMatchesEvidence(identity, evidence)) return;
           const record = legacyRecordFrom(plugin, currentGhost, identity);
           const adopted = await this.withLedgerMutation(owner, () => {
             if (ledger.installationForPlugin(record)) return false;
@@ -5059,10 +5087,7 @@ export class PluginMarketService {
             }
             const identity = readInstalledMarketManifestIdentity(currentInstalled.dir);
             if (!identity) return;
-            const approvedManifestMatches = installedIdentityMatchesManifest(
-              identity,
-              approvalEvidence.approvedManifest,
-            );
+            const approvedManifestMatches = installedIdentityMatchesEvidence(identity, approvalEvidence);
             if (!approvedManifestMatches) {
               log.info('disconnected market recovery skipped', {
                 pluginId: record.pluginId,

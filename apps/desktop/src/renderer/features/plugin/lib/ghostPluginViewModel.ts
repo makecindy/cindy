@@ -289,7 +289,13 @@ export function toGhostPluginDetail(
     author: listItem.origin === 'public' && listItem.publisherKind !== 'official'
       ? null : presentation ? presentation.author : ghostFallbackDisplayAuthor(ghost),
     contents: ghostContentKeys(manifest),
-    permissions: ghostPermissionItems(manifest),
+    permissions: [
+      ...ghostPermissionItems(manifest),
+      ...(ghost.deferredDownloadHosts ?? []).map(host => ({
+        key: `network:download:${host}`, kind: 'network' as const, labelKey: 'downloadHost', labelArgs: { host },
+        detailKey: 'downloadHostApproval',
+      })),
+    ],
     tools: pluginDetailTools(manifest),
     hasSettingsUi: Boolean(manifest.settingsHtml),
     hasTaskPreferences:

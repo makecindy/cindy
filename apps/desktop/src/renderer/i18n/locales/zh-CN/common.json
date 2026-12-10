@@ -10330,6 +10330,8 @@
         "libraryPersist": "可使用持久作品库(大量文件与数据库)",
         "libraryPersistDetail": "它会获得一个由 Cindy 管理的独立存储区，用来保存你的作品数据(如画布、图片、数据库)，不受普通插件数据配额限制。文件与数据库操作全部由主机代执行，插件只能使用库内相对路径，无法触碰你的其它文件。它还可以让 Cindy 在系统文件夹中显示库内文件，或弹出系统另存为窗口由你选择拷贝位置；取消则不会拷出任何文件。它还可以把 PNG 位图写入系统剪贴板；没有确认框，会覆盖当前剪贴板内容。卸载插件不会删除这些数据；删除必须在 Cindy 设置中单独确认。",
         "networkHost": "访问网络地址 {{host}}",
+        "downloadHost": "从 {{host}} 下载",
+        "downloadHostApproval": "下载前会问你",
         "networkHosts": "访问网络地址",
         "networkSecret": "需要你提供凭证「{{name}}」",
         "networkSecretGhostInputDetail": "凭证由这个插件自己的设置界面收集，录入时会经过插件页面；随后一次性交给主机加密保管，存入后插件无法读回，主机只在请求它声明的域名时注入。",
@@ -10795,6 +10797,13 @@
         "incomplete": "还有必填项没填",
         "itemTitle": "{{label}} {{index}}",
         "srDescription": "插件「{{name}}」请你填写"
+      },
+      "downloadConsent": {
+        "title": "允许这次下载吗？",
+        "facts": "来源域名：{{host}}\n文件名：{{filename}}\n文件大小：{{size}}",
+        "unknown": "未知",
+        "pluginNote": "插件说明：{{note}}",
+        "download": "下载"
       },
       "confirm": {
         "dialogTitle": "插件「{{name}}」请你确认"
@@ -17910,6 +17919,7 @@
     },
     "pluginEngines": {
       "byokManaged": "由 BYOK 供应商 {{name}} 管理",
+      "byokManagedInstallation": "随企业配置安装",
       "byokPermissionsBlocked": "此插件申请了额外权限，无法使用。",
       "byokEnterpriseManaged": "企业管理",
       "byokBindingRequired": "当前账号没有可用的 BYOK 绑定。你可以联系企业管理员检查供应商绑定和模型使用权限。",

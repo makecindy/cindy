@@ -10492,6 +10492,8 @@
         "libraryPersist": "Puede utilizar una biblioteca duradera (archivos y bases de datos grandes)",
         "libraryPersistDetail": "Obtiene un área de almacenamiento administrada por Cindy para tu trabajo (lienzos, imágenes, bases de datos) sin la cuota normal de datos de complementos. Todas las operaciones de archivos y bases de datos las ejecuta el host; el complemento solo usa rutas relativas dentro de su propia biblioteca y no puede tocar tus otros archivos. También puede pedirle a Cindy que muestre un archivo de la biblioteca en Finder o Explorer, o abrir el cuadro de diálogo Guardar como del sistema para que elijas dónde va una copia; cancelar Guardar como no copia nada. También puede escribir un mapa de bits PNG en el portapapeles del sistema sin ningún cuadro de diálogo de confirmación; esto sobrescribe el portapapeles actual. Desinstalar el complemento no elimina estos datos; la eliminación requiere una confirmación por separado en la configuración de Cindy.",
         "networkHost": "Accede al destino de red {{host}}",
+        "downloadHost": "Descargar desde {{host}}",
+        "downloadHostApproval": "Cindy te preguntará antes de descargar.",
         "networkHosts": "Destinos de red",
         "networkSecret": "Necesita que proporciones una credencial: “{{name}}”",
         "networkSecretGhostInputDetail": "Se recopila mediante la interfaz de configuración propia de este complemento: la página del complemento ve el valor en el momento de introducirlo. Luego se entrega al host en un solo paso para almacenarlo cifrado; una vez almacenado, el complemento nunca podrá volver a leerlo y el host lo inyecta solo para los dominios que declara.",
@@ -10959,6 +10961,13 @@
         "incomplete": "Faltan campos obligatorios",
         "itemTitle": "{{label}} {{index}}",
         "srDescription": "El complemento “{{name}}” te pide que rellenes este formulario"
+      },
+      "downloadConsent": {
+        "title": "¿Permitir esta descarga?",
+        "facts": "Origen: {{host}}\nArchivo: {{filename}}\nTamaño: {{size}}",
+        "unknown": "Desconocido",
+        "pluginNote": "Nota del complemento: {{note}}",
+        "download": "Descargar"
       },
       "confirm": {
         "dialogTitle": "El complemento “{{name}}” necesita tu confirmación"
@@ -18177,6 +18186,7 @@
     },
     "pluginEngines": {
       "byokManaged": "Gestionado por el proveedor BYOK {{name}}",
+      "byokManagedInstallation": "Instalado por tu organización",
       "byokPermissionsBlocked": "No disponible: este complemento solicita permisos adicionales.",
       "byokEnterpriseManaged": "Gestionado por la empresa",
       "byokBindingRequired": "Esta cuenta no tiene ninguna vinculación BYOK disponible. Pide al administrador de tu empresa que revise la vinculación del proveedor y tu acceso a los modelos.",

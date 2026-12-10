@@ -203,7 +203,10 @@ it('releases a timed-out uninstall and hands off only after the Node worker exit
     beginGhostMutation: () => noop, requireGhostAvailableForActiveSession: noop,
     findGhostForInstanceId: () => ghost, captureManagedPluginOperation: noop,
     getBotAuthorizationService: () => null,
-    getGhostManager: () => ({ runExclusiveMutation: (run: (mutation: unknown) => Promise<void>) => run({ uninstall: remove }) }),
+    getGhostManager: () => ({
+      runExclusiveMutation: (run: (mutation: unknown) => Promise<void>) => run({ uninstall: remove }),
+      withInstallApprovalLock: (_id: string, run: () => Promise<void>) => run(),
+    }),
     pluginRetirement: { holdAdmission: () => noop, retire: async () => {} },
     getGhostRuntime: () => ({ stop: noop }),
     pluginDeviceSync: { beginMutation: () => noop },

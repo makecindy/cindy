@@ -2175,6 +2175,8 @@ function UnifiedModelPanelContent({
             <PluginEngineIcon iconDataUrl={engine.iconDataUrl} size={14} />{engine.name}
           </button>
         )) : boundPluginUnavailable(provider, model.id)}
+        {engines.length > 0 && provider.connected && provider.byokPluginInstallState === 'confirmation-required'
+          ? boundPluginUnavailable(provider, model.id) : null}
       </div>
     );
   });
@@ -2673,7 +2675,8 @@ function UnifiedModelPanelContent({
                   const provider = providers.find(item => item.id === target.entry.providerId);
                   if (!provider?.byokPluginEngine || !provider.byokPluginModels?.some(model => model.id === target.entry.modelId)) return undefined;
                   return matchingHostRoutedPluginHarnesses(pluginEngines.engines, target.entry, deviceId, provider)
-                    .some(engine => engine.boundByokModels !== undefined) ? undefined : boundPluginUnavailable(provider, target.entry.modelId);
+                    .some(engine => engine.boundByokModels !== undefined) && provider.byokPluginInstallState !== 'confirmation-required'
+                    ? undefined : boundPluginUnavailable(provider, target.entry.modelId);
                 })() : undefined}
                 pluginHarnesses={pluginEngines ? matchingHostRoutedPluginHarnesses(
                   pluginEngines.engines,

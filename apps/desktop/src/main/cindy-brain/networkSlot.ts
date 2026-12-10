@@ -55,6 +55,7 @@ import {
 
 export interface NetworkSlotDeps {
   getGhost(id: string): InstalledGhost | null;
+  onDeferredNetworkAccess?(ghost: InstalledGhost): void;
   createTransferProgress?(instanceKey: string, callId?: string): (bytes: number | undefined, total: number | undefined, message: string) => void;
   readLibraryFile?(instanceKey: string, path: string, signal: AbortSignal): Promise<Response>;
   readHandoffFile?(instanceKey: string, ref: string, signal: AbortSignal): Promise<{ bytes: Uint8Array; name: string; mimeType: string } | 'changed' | null>;
@@ -681,6 +682,10 @@ export class GhostNetworkSlot {
       const transportError = ghostNetworkTransportRejection(url);
       if (transportError) return { ok: false, errorCode: 'NETWORK_INSECURE_ORIGIN', message: transportError };
       const ghost = this.deps.getGhost(instanceKey);
+      if (ghost?.enabled && ghost.deferredDownloadHosts?.includes(url.hostname)) {
+        this.deps.onDeferredNetworkAccess?.(ghost);
+        return { ok: false, errorCode: 'PERMISSION_DENIED', message: '插件未获得联网授权；可从 BYOK 模型的插件引擎选项打开安装审阅' };
+      }
       if (!ghost?.enabled || !ghost.manifest.network?.hosts.some(pattern => ghostNetworkTargetMatches(pattern, url))) {
         return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'WebSocket 来源未在 network.hosts 中声明并批准' };
       }
@@ -989,6 +994,10 @@ export class GhostNetworkSlot {
     if ((asMode === 'library' || upload?.library.length) && ghost.manifest.library !== true) {
       return { ok: false, errorCode: 'PERMISSION_DENIED', message: '插件未声明 Library' };
     }
+    if (ghost.deferredDownloadHosts?.includes(url.hostname)) {
+      this.deps.onDeferredNetworkAccess?.(ghost);
+      return { ok: false, errorCode: 'PERMISSION_DENIED', message: '插件未获得联网授权；可从 BYOK 模型的插件引擎选项打开安装审阅' };
+    }
     const net = ghost.manifest.network;
     const hasLiveAgentAuthorization = (): boolean => {
       const callInfo = requestCallId
@@ -1035,7 +1044,8 @@ export class GhostNetworkSlot {
       declaredHosts.some(pattern => ghostNetworkTargetMatches(pattern, target)) ||
       (defaultTls(target) && connectionHosts.includes(target.hostname));
     const hostAllowed = (target: URL): boolean =>
-      hostDeclared(target) || (defaultTls(target) && hasLiveAgentAuthorization());
+      !ghost.deferredDownloadHosts?.includes(target.hostname) &&
+      (hostDeclared(target) || (defaultTls(target) && hasLiveAgentAuthorization()));
     if (nodeAuth && (!defaultTls(url) || !net || !declaredHosts.some(pattern => ghostNetworkTargetMatches(pattern, url))))
       return { ok: false, message: 'NODE_AUTH_HOST_NOT_DECLARED' };
     if (!hostAllowed(url)) {

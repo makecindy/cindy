@@ -983,7 +983,7 @@ import {
   registerByokImageChannels,
 } from './byokImageChannel.js';
 import { createCustomImageChannel, registerCustomImageChannels } from './customImageChannel.js';
-import { readByokCredential, readByokInferenceBase, readByokPluginDirectory, boundByokModelsForRecord, hasUnidentifiedByokPluginBinding } from '../model-access/byokCredentials.js';
+import { readByokCredential, readByokInferenceBase, readByokPluginDirectory, boundByokModelsForRecord, hasUnidentifiedByokPluginBinding, matchesByokBindingId, setByokPluginInstallState } from '../model-access/byokCredentials.js';
 import type { AgentKind } from '@cindy/model-providers';
 import { resolveCustomMediaConnection, isCustomVideoProvider, customMediaAgents as declaredCustomMediaAgents, customMediaGuideProtocol, mediaGuideScope, mediaGuideTarget, isCustomMediaGuideProvider } from './customMediaConnection.js';
 import { videoConnectionRevision } from '../cindy-media/customVideoProtocol.js';
@@ -4316,6 +4316,21 @@ const pluginDownloads = new PluginDownloadSlot({
     return root;
   },
   scope: activeOwnerScopeKey, send: sendToGhostLogic, download: createDownloader(),
+  confirm: ({ ghost, hostname, filename, bytes, text }, signal) => {
+    const title = t('settings.ghosts.downloadConsent.title');
+    const fields: Record<string, string> = {
+      host: hostname,
+      filename: filename ?? t('settings.ghosts.downloadConsent.unknown'),
+      size: bytes === undefined ? t('settings.ghosts.downloadConsent.unknown')
+        : new Intl.NumberFormat(getResolvedMainLocale(), { style: 'unit', unit: 'byte', unitDisplay: 'short' }).format(bytes),
+    };
+    const facts = t('settings.ghosts.downloadConsent.facts').replace(/\{\{(host|filename|size)\}\}/g, (_match, key: string) => fields[key]!);
+    return ensureGhostConfirmDialogBridge().request({
+      ghostId: installedGhostStoragePart(ghost), ghostName: ghost.manifest.name, iconDataUrl: ghost.iconDataUrl,
+      title, body: text ? facts + '\n\n' + t('settings.ghosts.downloadConsent.pluginNote').replace('{{note}}', () => text.body) : facts,
+      confirmText: text?.confirmText ?? t('settings.ghosts.downloadConsent.download'), cancelText: null, danger: false,
+    }, undefined, signal);
+  },
 });
 let networkSlotSingleton: GhostNetworkSlot | null = null;
 let notifySlotSingleton: GhostNotifySlot | null = null;
@@ -7339,6 +7354,16 @@ export function getGhostNetworkSlot(): GhostNetworkSlot {
   if (!networkSlotSingleton) {
     networkSlotSingleton = new GhostNetworkSlot({
       captureRequestGuard: captureGhostNetworkRequestGuard,
+      onDeferredNetworkAccess: ghost => {
+        if (typeof ghost.namespace !== 'string' || ghost.namespace === 'local') return;
+        const record = getPluginMarketLedger().installationForAuthorization({ ghostId: ghost.manifest.id, namespace: ghost.namespace });
+        const directory = readByokPluginDirectory();
+        if (!record?.installed || !record.byokManaged || record.sha256 !== ghost.installedPackageSha256 ||
+          !directory.live || !directory.authoritative || directory.organizationId !== record.organizationId) return;
+        setByokPluginInstallState(directory.providers.filter(provider => !provider.invalidPluginEngine &&
+          provider.pluginEngine?.ghostId === record.ghostId && matchesByokBindingId(record, provider.pluginEngine.pluginId)),
+        'confirmation-required');
+      },
       getCallSignal: (id, callId) => getGhostPipeDispatcher().getPendingCallSignal(id, callId) ?? undefined,
       resolveWebSocketAgent: createOutboundHttpAgent,
       createTransferProgress: createGhostFileTransferProgress,

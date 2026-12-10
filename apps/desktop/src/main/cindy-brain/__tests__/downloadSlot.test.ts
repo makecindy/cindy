@@ -7,6 +7,8 @@ vi.mock('../../maker-host/outbound-fetch.desktop.js', () => ({ guardedOutboundFe
 import { PluginDownloadSlot } from '../downloadSlot';
 import { PluginDownloadCache } from '../downloadCache';
 import type { InstalledGhost } from '../../../shared/ghost';
+import { createGhostPageBridge } from '../../../shared/ghostPageBridge';
+
 import { createDownloader } from '../../downloader';
 import { createHash } from 'node:crypto';
 
@@ -534,3 +536,55 @@ it('sends plugin downloads through the SSRF guard without credentials and stops 
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+// Unit: exercise the plugin bridge through the actual download slot. A withheld
+// host must not reserve disk, reach the transport or issue a token before consent.
+it.each(['decline', 'approve', 'manual-note', 'manual-legacy'] as const)(
+  'uses one host download decision and keeps legacy manual installs compatible (%s)', async mode => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-byok-download-'));
+    const deferred = mode === 'decline' || mode === 'approve';
+    const host = 'downloads.factory.ai';
+    const ghost = { enabled: true, approval: { state: 'approved', revision: 'r1' },
+      manifest: { id: 'droid', name: 'Factory Droid', node: {},
+        ...(!deferred ? { network: { hosts: [host, 'factory.ai'] } } : {}) },
+      ...(deferred ? { deferredDownloadHosts: [host] } : {}),
+    } as unknown as InstalledGhost;
+    const decision = Promise.withResolvers<boolean>();
+    const confirm = vi.fn(() => decision.promise);
+    const fetch = vi.fn(async () => ({ response: new Response('ok'), release: async () => {} }));
+    const slot = new PluginDownloadSlot({
+      getGhost: () => ghost, root: id => path.join(root, id), scope: () => 'owner',
+      send() {}, confirm, guardedFetch: fetch, download: createDownloader(),
+    });
+    const supports = mode !== 'manual-legacy';
+    const page = createGhostPageBridge({ ping: async () => ({ ok: true, id: 'droid' }), send: payload => slot.handle('droid', payload),
+      ...(supports ? { supportsDownloadConfirm: true as const } : {}),
+    }).api;
+    const request = { id: 'artifact', url: `https://${host}/droid.zip`, bytes: 2, sha256: createHash('sha256').update('ok').digest('hex') };
+    try {
+      expect('supportsConfirm' in page.downloads).toBe(supports);
+      const work = page.downloads.start({ ...request,
+        ...(mode === 'manual-note' ? { confirm: { body: '<b>Install Droid</b>', confirmText: 'Install' } } : {}),
+      });
+      if (supports) {
+        expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ghost, hostname: host, filename: 'droid.zip', bytes: 2,
+          text: mode === 'manual-note' ? { body: '<b>Install Droid</b>', confirmText: 'Install' } : undefined }), expect.any(AbortSignal));
+        expect(fetch).not.toHaveBeenCalled();
+        expect(await fs.readdir(root)).toEqual([]);
+      }
+      decision.resolve(mode !== 'decline');
+      if (mode === 'decline') {
+        expect(await work).toMatchObject({ ok: false, cancelled: true });
+        expect(fetch).not.toHaveBeenCalled();
+      } else {
+        expect(await work).toMatchObject({ ok: true, bytes: 2, sha256: request.sha256, token: expect.any(String) });
+        expect(fetch).toHaveBeenCalledOnce();
+      }
+      if (!supports) expect(confirm).not.toHaveBeenCalled();
+    } finally {
+      decision.resolve(false);
+      await slot.stopAndWait();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  },
+);
