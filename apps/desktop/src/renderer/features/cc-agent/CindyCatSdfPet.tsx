@@ -857,49 +857,50 @@ export function CindyCatStaticSvg({
       className={cn('block shrink-0 select-none', className)}
     >
       <g transform={isListening ? 'rotate(14 50 54)' : undefined}>
-        <path d="M 27 72 Q 50 90 73 72 Q 50 82 27 72 Z" fill="#f4132d" />
-        <path d="M 26 73 A 28 24 0 0 0 74 73" fill="none" stroke="#f4132d" strokeWidth="7.5" strokeLinecap="round" />
+        <path d="M 27 72 Q 50 90 73 72 Q 50 82 27 72 Z" fill="var(--companion-black-cat-collar)" />
+        <path d="M 26 73 A 28 24 0 0 0 74 73" fill="none" stroke="var(--companion-black-cat-collar)" strokeWidth="7.5" strokeLinecap="round" />
         <path
           d={
             isListening
               ? 'M 22 44 C 21 31 24 26 30 28 C 35 30 39 31 43 31 C 48 30 52 30 57 30 C 61 27 67 16 74 13 C 81 10 83 22 79 44 C 82 54 79 67 69 74 C 58 80 42 80 31 74 C 21 67 18 54 22 44 Z'
               : 'M 22 44 C 19 25 22 18 30 22 C 35 24 39 28 43 29 C 48 28 52 28 57 29 C 61 28 65 24 70 22 C 78 18 81 25 78 44 C 82 54 79 67 69 74 C 58 80 42 80 31 74 C 21 67 18 54 22 44 Z'
           }
-          fill={isDark ? '#1d1e23' : '#111114'}
-          stroke={isDark ? 'rgba(235,225,212,0.45)' : 'none'}
+          fill="var(--companion-black-cat-body)"
+          stroke={isDark ? 'var(--companion-black-cat-outline)' : 'none'}
+          strokeOpacity={0.45}
           strokeWidth={isDark ? '2' : '0'}
         />
         {isHappy ? (
           <>
-            <path d="M 32 54 Q 38 45 44 54" fill="none" stroke="#ffffff" strokeWidth="4.2" strokeLinecap="round" />
-            <path d="M 56 54 Q 62 45 68 54" fill="none" stroke="#ffffff" strokeWidth="4.2" strokeLinecap="round" />
+            <path d="M 32 54 Q 38 45 44 54" fill="none" stroke="var(--companion-black-cat-eyes)" strokeWidth="4.2" strokeLinecap="round" />
+            <path d="M 56 54 Q 62 45 68 54" fill="none" stroke="var(--companion-black-cat-eyes)" strokeWidth="4.2" strokeLinecap="round" />
           </>
         ) : isSleep ? (
           <>
-            <path d="M 32 53 Q 38 58 44 53" fill="none" stroke="#ffffff" strokeWidth="3.6" strokeLinecap="round" />
-            <path d="M 56 53 Q 62 58 68 53" fill="none" stroke="#ffffff" strokeWidth="3.6" strokeLinecap="round" />
+            <path d="M 32 53 Q 38 58 44 53" fill="none" stroke="var(--companion-black-cat-eyes)" strokeWidth="3.6" strokeLinecap="round" />
+            <path d="M 56 53 Q 62 58 68 53" fill="none" stroke="var(--companion-black-cat-eyes)" strokeWidth="3.6" strokeLinecap="round" />
           </>
         ) : isError ? (
           <>
-            <path d="M 33 47 L 43 52 L 42 58 L 33 56 Z" fill="#ffffff" />
-            <path d="M 67 47 L 57 52 L 58 58 L 67 56 Z" fill="#ffffff" />
+            <path d="M 33 47 L 43 52 L 42 58 L 33 56 Z" fill="var(--companion-black-cat-eyes)" />
+            <path d="M 67 47 L 57 52 L 58 58 L 67 56 Z" fill="var(--companion-black-cat-eyes)" />
           </>
         ) : isWorking ? (
           <>
-            <rect x="33" y="50" width="9" height="6" rx="3" fill="#ffffff" />
-            <rect x="58" y="50" width="9" height="6" rx="3" fill="#ffffff" />
-            <ellipse cx="35" cy="88" rx="7.5" ry="5.5" fill={isDark ? '#1d1e23' : '#111114'} />
-            <ellipse cx="65" cy="83" rx="6.5" ry="6.5" fill={isDark ? '#1d1e23' : '#111114'} />
+            <rect x="33" y="50" width="9" height="6" rx="3" fill="var(--companion-black-cat-eyes)" />
+            <rect x="58" y="50" width="9" height="6" rx="3" fill="var(--companion-black-cat-eyes)" />
+            <ellipse cx="35" cy="88" rx="7.5" ry="5.5" fill="var(--companion-black-cat-body)" />
+            <ellipse cx="65" cy="83" rx="6.5" ry="6.5" fill="var(--companion-black-cat-body)" />
           </>
         ) : isSearching ? (
           <>
-            <rect x="34" y="47" width="8.5" height="12" rx="4.25" fill="#ffffff" />
-            <rect x="58" y="50" width="8" height="6.5" rx="3.25" fill="#ffffff" />
+            <rect x="34" y="47" width="8.5" height="12" rx="4.25" fill="var(--companion-black-cat-eyes)" />
+            <rect x="58" y="50" width="8" height="6.5" rx="3.25" fill="var(--companion-black-cat-eyes)" />
           </>
         ) : (
           <>
-            <rect x="34" y="45" width="7.5" height="16" rx="3.75" fill="#ffffff" />
-            <rect x="58.5" y="45" width="7.5" height="16" rx="3.75" fill="#ffffff" />
+            <rect x="34" y="45" width="7.5" height="16" rx="3.75" fill="var(--companion-black-cat-eyes)" />
+            <rect x="58.5" y="45" width="7.5" height="16" rx="3.75" fill="var(--companion-black-cat-eyes)" />
           </>
         )}
       </g>

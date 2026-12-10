@@ -430,7 +430,7 @@ describe('CindyCatSdfPet, per-companion live avatar selection, and drag isolatio
     expect(dragEvent.defaultPrevented).toBe(true);
   });
 
-  it('hands off the live avatar to a fixed peek drawer inside the zero-width sidebar wrapper', () => {
+  it('hands off the live avatar to a fixed peek drawer inside the zero-width sidebar wrapper', async () => {
     const key = companionPresenceKey('peek-cat');
     let avatarTop = 35;
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
@@ -463,8 +463,7 @@ describe('CindyCatSdfPet, per-companion live avatar selection, and drag isolatio
     const { getByTestId, queryByTestId, rerender } = render(<Avatars peek={false} />);
     expect(getByTestId('header-live-cat')).toBeTruthy();
 
-    rerender(<Avatars peek />);
-    fireEvent.transitionEnd(getByTestId('scroll-area'));
+    await act(async () => { rerender(<Avatars peek />); });
     expect(getByTestId('sidebar-live-cat')).toBeTruthy();
     expect(queryByTestId('header-live-cat')).toBeNull();
 
