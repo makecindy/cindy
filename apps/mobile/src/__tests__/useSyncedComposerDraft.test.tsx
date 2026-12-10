@@ -345,6 +345,7 @@ describe('useSyncedComposerDraft', () => {
 
   it.each([
     ['retained writer', 'accepted'], ['unmounted writer', 'accepted'],
+    ['retained writer', 'accepted before peer edit'], ['unmounted writer', 'accepted before peer edit'],
     ['retained writer', 'tombstoned'], ['unmounted writer', 'tombstoned'],
     ['retained writer', 'conflict'], ['unmounted writer', 'conflict'],
   ] as const)(
@@ -353,7 +354,8 @@ describe('useSyncedComposerDraft', () => {
       const sessionKey = 'shared-text-write';
       const draft = (text: string, revision: number) => ({ sessionKey, text, revision, updatedAt: revision * 1000, attachments: [] });
       const initial = draft('queued edit', 1);
-      const peer = draft('peer edit', 2);
+      const interveningPeer = receipt === 'accepted before peer edit';
+      const peer = draft('peer edit', interveningPeer ? 3 : 2);
       let resolveGet!: (value: unknown) => void;
       let resolveWrite!: (value: unknown) => void;
       const writes: Array<{ text: string; baseRevision?: number }> = [];
@@ -369,11 +371,12 @@ describe('useSyncedComposerDraft', () => {
           const { text, baseRevision } = args[0] as { text: string; baseRevision?: number };
           writes.push({ text, baseRevision });
           if (index === 0) return new Promise(resolve => { resolveWrite = resolve; });
-          if (receipt === 'conflict' && baseRevision !== peer.revision) return { applied: false, revision: peer.revision, draft: peer };
-          return { applied: true, revision: 3, draft: draft(text, 3) };
+          if ((receipt === 'conflict' || interveningPeer) && baseRevision !== peer.revision) return { applied: false, revision: peer.revision, draft: peer };
+          const revision = interveningPeer ? 4 : 3;
+          return { applied: true, revision, draft: draft(text, revision) };
         };
         state.result = useSyncedComposerDraft({
-          deviceId, sessionKey, connected: true, invoke: invoke as RemoteInvoke,
+          deviceId, sessionKey, localDeviceId: 'mobile', connected: true, invoke: invoke as RemoteInvoke,
           getCurrentText: () => state.text, getCurrentAttachments: () => [],
           onApplyRemoteText: (text) => { state.text = text; },
           onApplyRemoteAttachments: () => {}, onRemoteCleared: () => { state.text = ''; },
@@ -400,21 +403,24 @@ describe('useSyncedComposerDraft', () => {
       expect(writes).toHaveLength(1);
 
       const older = draft('older write', 2);
-      if (mode === 'retained writer' && receipt === 'accepted') {
-        act(() => emitPush(deviceId, { sessionKey, op: 'setText', draft: older, revision: 2, updatedAt: 2000 }));
+      if ((mode === 'retained writer' && receipt === 'accepted') || interveningPeer) {
+        act(() => emitPush(deviceId, { sessionKey, op: 'setText', draft: older, revision: 2, updatedAt: 2000, sourceDeviceId: 'mobile' }));
         expect.soft(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({ text: 'queued edit', dirtyText: true });
+      }
+      if (interveningPeer) {
+        act(() => emitPush(deviceId, { sessionKey, op: 'setText', draft: peer, revision: 3, updatedAt: 3000, sourceDeviceId: 'peer' }));
       }
       expect.soft(composers[1].text).toBe('queued edit');
       await act(async () => {
-        resolveWrite(receipt === 'accepted'
+        resolveWrite(receipt === 'accepted' || interveningPeer
           ? { applied: true, revision: 2, draft: older }
           : receipt === 'conflict' ? { applied: false, revision: peer.revision, draft: peer }
             : { applied: false, revision: 2, draft: null, clearedAt: 2000 });
       });
-      const conflict = receipt === 'conflict';
-      expect(writes).toEqual([{ text: 'older write', baseRevision: 1 }, { text: 'queued edit', baseRevision: conflict ? 1 : 2 }]);
-      expect(composers[1].text).toBe(conflict ? peer.text : 'queued edit');
-      expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject(conflict ? peer : { text: 'queued edit', revision: 3 });
+      const expected = receipt === 'conflict' || interveningPeer ? peer : draft('queued edit', 3);
+      expect(writes).toEqual([{ text: 'older write', baseRevision: 1 }, { text: 'queued edit', baseRevision: expected === peer ? 1 : 2 }]);
+      expect(composers[1].text).toBe(expected.text);
+      expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject(expected === peer ? peer : { text: expected.text, revision: expected.revision });
       expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBeUndefined();
     },
   );
@@ -4389,6 +4395,43 @@ describe('useSyncedComposerDraft', () => {
       { text: 'fresh after clear', baseRevision: 2 },
     ]);
     expect(readHostDraft()?.text).toBe('fresh after clear');
+  });
+
+  it.each(['push', 'reconnect'] as const)('applies a later clear with an earlier timestamp after a confirmed write (%s)', async delivery => {
+    const deviceId = 'mac-mini';
+    const sessionKey = 'clear-after-confirmed-text';
+    let text = '';
+    let host = { sessionKey, draft: null, revision: 1, clearedAt: 110_000 };
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) return host;
+      return {
+        applied: true, revision: 2,
+        draft: { sessionKey, text: 'NEXT', attachments: [], revision: 2, updatedAt: 100_000 },
+      };
+    });
+    const hook = mountHook({
+      deviceId, sessionKey, connected: true, invoke: invoke as RemoteInvoke,
+      getCurrentText: () => text, getCurrentAttachments: () => [],
+      onApplyRemoteText: next => { text = next; }, onApplyRemoteAttachments: () => {},
+      onRemoteCleared: () => { text = ''; },
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    text = 'NEXT';
+    act(() => hook.current.syncText(text));
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({ text: 'NEXT', revision: 2 });
+    expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBeUndefined();
+
+    host = { sessionKey, draft: null, revision: 3, clearedAt: 100_500 };
+    if (delivery === 'push') {
+      act(() => emitPush(deviceId, { ...host, op: 'clear', updatedAt: host.clearedAt, sourceDeviceId: 'peer' }));
+    } else {
+      hook.rerender({ connected: false });
+      hook.rerender({ connected: true });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    }
+    expect(text).toBe('');
+    expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toBeUndefined();
   });
 
   it('preserves and syncs newer typing made while a tombstone-rejected setText is in flight', async () => {
