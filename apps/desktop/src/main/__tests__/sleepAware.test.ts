@@ -215,6 +215,37 @@ describe('sleep-aware enforcement', () => {
     else expect(listener).not.toHaveBeenCalled();
   });
 
+  it.each(['enforce', 'shadow'] as const)('accounts for awake time across suspend and waking in %s', mode => {
+    const h = harness('darwin', mode);
+    h.advance(40_000);
+    h.emit('suspend');
+    h.jump(4 * 60_000);
+    h.emit('resume');
+    h.advance(5_000);
+    expect(h.tracker.workNow()).toBe(mode === 'enforce' ? 40_000 : 285_000);
+    h.emit('unlock-screen');
+    h.advance(20_000);
+    expect(h.tracker.workNow()).toBe(mode === 'enforce' ? 60_000 : 305_000);
+    h.tracker.dispose();
+  });
+
+  it('logs ignored HID idle resets once per asleep segment while locked', () => {
+    const h = harness('darwin', 'enforce');
+    h.emit('lock-screen');
+    h.emit('suspend');
+    h.jump(66_000);
+    h.setIdle(0);
+    h.advance(9_000);
+    expect(h.tracker.getState()).toBe('asleep');
+    const inputLogs = () => h.log.mock.calls.filter(([message]) => message === 'wake input observed');
+    expect(inputLogs()).toEqual([['wake input observed', { idleSeconds: 0, screenLocked: true, reason: 'screen-locked' }]]);
+    h.jump(120_000);
+    h.advance(5_000);
+    expect(inputLogs()).toHaveLength(2);
+    expect(h.tracker.getState()).toBe('asleep');
+    h.tracker.dispose();
+  });
+
   it('keeps device-link as an observation only in the local enforcement stage', () => {
     const h = harness('darwin', 'enforce');
     h.emit('suspend');

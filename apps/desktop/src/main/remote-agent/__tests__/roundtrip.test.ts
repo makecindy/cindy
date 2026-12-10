@@ -112,6 +112,7 @@ const { historyInvoke, historyOpenLink, historyCloseEpoch, historyCloseListeners
     historyCloseListeners: new Set<(peer: string) => void>(), historyCrossRegion: vi.fn(() => false), historyLogger: logger };
 });
 vi.mock('../../device-link/index.js', () => ({
+  getSelfDeviceId: () => CONTROLLER,
   isDeviceLinkPeerOnline: vi.fn(() => false),
   remoteBackgroundInvoke: (...args: unknown[]) => historyInvoke(...args),
   openRemoteLink: (...args: unknown[]) => historyOpenLink(...args),
