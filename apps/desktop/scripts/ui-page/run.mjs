@@ -721,7 +721,7 @@ export async function runPlan(plan, options, externalSignal) {
           new Promise((_, reject) => {
             timer = setTimeout(() => {
               timedOut = true;
-              const error = new Error(`variant timed out after ${options.timeout}ms`);
+              const error = new Error(`variant timed out after ${timeout}ms`);
               reject(error);
               if (launching || (app && !electronPage)) controller.abort(error);
               else if (opened?.context) void opened.context.close().catch(() => {});
