@@ -20399,7 +20399,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               routeChangeAttribution,
             },
           ),
-        performCrossSwitch: ({ sessionId: sid, targetAgentKind, agentDeviceId, model, providerId, effort, fastMode, skipBootstrap, routeChangeAttribution, accountId, accountChanges, commitLocalRoute, modelChoiceCommit }) =>
+        performCrossSwitch: ({ sessionId: sid, targetAgentKind, agentDeviceId, model, providerId, effort, fastMode, skipBootstrap, requiresHandoffForWindow, routeChangeAttribution, accountId, accountChanges, commitLocalRoute, modelChoiceCommit }) =>
           performSessionAgentSwitch(agentSwitchDeps, {
             sessionId: sid,
             targetAgentKind,
@@ -20411,6 +20411,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             applyNow: true,
             modelChoiceCommit,
             skipBootstrap,
+            requiresHandoffForWindow,
             configStaged: true,
             preserveModelGroupBinding: true,
             routeChangeAttribution,

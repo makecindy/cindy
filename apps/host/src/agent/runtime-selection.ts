@@ -1184,7 +1184,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
               routeChangeAttribution,
             },
           ),
-        performCrossSwitch: async ({ sessionId: sid, targetAgentKind, agentDeviceId, model, providerId, effort, fastMode, skipBootstrap, routeChangeAttribution }) => {
+        performCrossSwitch: async ({ sessionId: sid, targetAgentKind, agentDeviceId, model, providerId, effort, fastMode, skipBootstrap, requiresHandoffForWindow, routeChangeAttribution }) => {
           assertRoute?.();
           if (targetAgentKind === 'acp') return { switched: false };
           return performSessionAgentSwitch(agentSwitchDeps, {
@@ -1197,6 +1197,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
             fastMode,
             applyNow: true,
             skipBootstrap,
+            requiresHandoffForWindow,
             configStaged: true,
             preserveModelGroupBinding: true,
             assertSelectionCurrent: assertRoute,

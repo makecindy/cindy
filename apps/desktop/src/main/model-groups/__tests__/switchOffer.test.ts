@@ -1064,6 +1064,95 @@ describe('model group session bindings', () => {
     },
   );
 
+  it('rebuilds an unavailable same-engine route when the target window needs a handoff', async () => {
+    const sessionId = 'presend-window-handoff';
+    const selection = { type: 'route', id: 'r1' } as const;
+    const from = { agentKind: 'pi', providerId: 'a', model: 'large' } as const;
+    const target = { agentKind: 'pi', providerId: 'b', model: 'small' } as const;
+    const row = {
+      id: sessionId, ...from, agentDeviceId: null, status: 'active', remoteHostId: null,
+      orcaRole: null, sdkSessionId: 'large-native-session', contextTokens: 48_000,
+    };
+    const targetWindow = 4_096;
+    const latest = 'Keep the latest request when continuing on the smaller model.';
+    const resolveHandoffWindow = vi.fn(async () => targetWindow);
+    const switchDeps: MakerSessionAgentSwitchHandlerDeps = {
+      getSessionRow: async () => row,
+      getLiveSession: () => null,
+      closeSession: vi.fn(async () => {}),
+      listMessagesForHandoff: async () => [
+        { role: 'user', content: 'Earlier background. '.repeat(12_000), createdAt: 1 },
+        { role: 'assistant', content: 'Earlier draft. '.repeat(12_000), createdAt: 2 },
+        { role: 'user', content: latest, createdAt: 3 },
+      ],
+      resolveHandoffWindow,
+      applyAgentSwitchToDb: vi.fn(async () => {}),
+      setSessionProvider: vi.fn(),
+      insertBoundaryMessage: vi.fn(async () => 'boundary'),
+      applyResumeFallbackAtomically: async () => {},
+      setPendingHandoff: vi.fn(),
+      bootstrapSwitchedSession: async () => {},
+      withCloseSuppressed: async (_id, run) => run(),
+      log: { info: vi.fn(), warn: vi.fn() },
+    };
+    const evaluateTurnRouting = vi.fn<RunModelGroupBeforeSendPorts['evaluateTurnRouting']>((id, current, turn) =>
+      evaluateModelGroupBeforeSend({
+        readBinding: () => ({ selection, pickedKey: modelGroupCandidateKey(from), at: NOW }),
+        config: () => ({ routes: [{ ...route('order'), candidates: [from, target] }] }),
+        candidateFacts: async () => [
+          { ...fact('A', null, false), contextWindow: 128_000 },
+          { ...fact('B', null), contextWindow: targetWindow },
+        ],
+        now: () => NOW,
+      }, id, current, turn),
+    );
+    const performCrossSwitch = vi.fn<RunModelGroupBeforeSendPorts['performCrossSwitch']>((params) =>
+      performSessionAgentSwitch(switchDeps, {
+        ...params, applyNow: true, configStaged: true, preserveModelGroupBinding: true,
+      }),
+    );
+    const applySameEngineRoute = vi.fn(async () => ({}));
+
+    try {
+      const result = await runModelGroupBeforeSend({
+        readSession: async () => ({ ...row, source: 'desktop' }),
+        evaluateTurnRouting,
+        performCrossSwitch,
+        applySameEngineRoute,
+      }, sessionId);
+
+      const decision = await evaluateTurnRouting.mock.results[0]?.value;
+      expect(decision).toMatchObject({
+        action: 'switch',
+        cause: 'preflight-unavailable',
+        target: { ...target, agentDeviceId: null },
+        crossEngine: false,
+        crossLocation: false,
+        requiresHandoffForWindow: true,
+      });
+      expect(decision).not.toHaveProperty('crossAccount');
+      expect(applySameEngineRoute).not.toHaveBeenCalled();
+      expect(performCrossSwitch).toHaveBeenCalledTimes(1);
+      expect(result.switched).toBe(true);
+      expect(resolveHandoffWindow).toHaveBeenCalledWith(expect.objectContaining({
+        model: target.model, providerId: target.providerId,
+      }));
+      expect(switchDeps.applyAgentSwitchToDb).toHaveBeenCalledWith(sessionId, expect.objectContaining({
+        ...target, sdkSessionId: null,
+      }));
+      expect(switchDeps.insertBoundaryMessage).toHaveBeenCalledWith(sessionId, expect.objectContaining({
+        handoff: expect.stringContaining(latest),
+        handoffCoverage: 'condensed',
+        attribution: expect.objectContaining({ by: 'model-group', reason: 'preflight-unavailable' }),
+      }));
+      const handoff = vi.mocked(switchDeps.setPendingHandoff).mock.calls[0]?.[1];
+      expect(handoff).toContain(latest);
+      expect(handoff?.length).toBeLessThan(targetWindow * 4);
+    } finally {
+      clearSessionRuntimeControlState(sessionId);
+    }
+  });
+
   it.each([
     { readOnlyLocal: false, agentDeviceId: null },
     { readOnlyLocal: true, agentDeviceId: null },

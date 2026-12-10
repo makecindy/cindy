@@ -122,6 +122,7 @@ export interface RunModelGroupBeforeSendPorts {
     effort?: string;
     fastMode?: boolean | 'ultrafast';
     skipBootstrap: boolean;
+    requiresHandoffForWindow: boolean;
     routeChangeAttribution: Required<SessionRuntimeRouteChangeAttribution>;
     accountId?: string;
     accountChanges?: boolean;
@@ -421,6 +422,7 @@ export async function runModelGroupBeforeSend(
             effort: crossEffort,
             fastMode: crossFastMode,
             skipBootstrap: !options.bootstrapAfterSwitch,
+            requiresHandoffForWindow: true,
             routeChangeAttribution,
             ...localRoute,
           });
@@ -451,6 +453,7 @@ export async function runModelGroupBeforeSend(
           effort: crossEffort,
           fastMode: crossFastMode,
           skipBootstrap: !options.bootstrapAfterSwitch,
+          requiresHandoffForWindow: switchDecision.requiresHandoffForWindow === true,
           routeChangeAttribution,
           ...localRoute,
         });
