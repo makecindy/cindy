@@ -1237,7 +1237,7 @@
       "scrollHint": "Faites défiler vers le haut ou le bas dans la sélection, ou choisissez Défilement auto.",
       "recordHint": "Dessinez sur l'aperçu pour annoter l'enregistrement.",
       "format": "Format",
-      "videoFormat": "Vidéo (WebM)",
+      "videoFormat": "Vidéo (MP4)",
       "prepareHint": "Démarre après un compte à rebours de 3 secondes.",
       "countdown": "L'enregistrement démarre dans {{count}}",
       "systemAudio": "Haut-parleur",
@@ -16459,7 +16459,17 @@
           "earlierSteps_many": "… {{count}} étapes précédentes non affichées",
           "recordTitle_one": "Journal d'activité · {{count}} étape · {{elapsed}}",
           "recordTitle_other": "Journal d'activité · {{count}} étapes · {{elapsed}}",
-          "recordTitle_many": "Journal d'activité · {{count}} étapes · {{elapsed}}"
+          "recordTitle_many": "Journal d'activité · {{count}} étapes · {{elapsed}}",
+          "planOmittedBefore_one": "… {{count}} étape précédente masquée",
+          "planOmittedBefore_other": "… {{count}} étapes précédentes masquées",
+          "planOmittedBefore_many": "… {{count}} étapes précédentes masquées",
+          "planOmittedAfter_one": "… {{count}} étape suivante masquée",
+          "planOmittedAfter_other": "… {{count}} étapes suivantes masquées",
+          "planOmittedAfter_many": "… {{count}} étapes suivantes masquées",
+          "planRecordTitle": "Journal d'activité · {{completed}}/{{total}} · {{elapsed}}",
+          "recordTitleWithPlan_one": "Journal d'activité · {{completed}}/{{total}} · {{count}} étape · {{elapsed}}",
+          "recordTitleWithPlan_other": "Journal d'activité · {{completed}}/{{total}} · {{count}} étapes · {{elapsed}}",
+          "recordTitleWithPlan_many": "Journal d'activité · {{completed}}/{{total}} · {{count}} étapes · {{elapsed}}"
         },
         "images": {
           "notSent_one": "{{count}} image n'a pas pu être envoyée en pièce jointe.",
@@ -20618,6 +20628,7 @@
         "custom": "Faites glisser les lignes"
       },
       "filterCreatorsHeading": "Amis",
+      "showTeammateTasks": "Afficher les tâches des amis",
       "filterCreatorsAny": "Tous",
       "hideHeading": "Masquer",
       "hideOptions": {
@@ -27294,6 +27305,8 @@
     "refresh": "Actualiser le quota"
   },
   "subscriptionAccounts": {
+    "readingUsage": "Lecture du quota restant…",
+    "usageTimedOut": "Le délai de lecture du quota est dépassé",
     "refreshUsage": "Actualiser le quota restant",
     "managementUnavailable": "Les comptes d’abonnement ne peuvent pas être gérés dans cette fenêtre.",
     "pluginLoginTimeout": "Le délai de connexion a expiré. Réessayez de vous connecter.",
