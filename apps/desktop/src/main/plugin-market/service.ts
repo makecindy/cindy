@@ -2,7 +2,7 @@ import { assertDetailMatchesSummary, createOfficialModelPager } from './official
 import { retryLedgerAdmission } from './ledgerWriteLock.js';
 import type { ByokProvider } from '@cindy/model-providers';
 import { ServerApiError } from '../serverApiClient.js';
-import { readByokPluginDirectory, setByokPluginInstallState, hasInvalidByokBinding } from '../model-access/byokCredentials.js';
+import { readByokPluginDirectory, readByokPluginInstallState, setByokPluginInstallState, hasInvalidByokBinding, hasUnverifiedByokBinding } from '../model-access/byokCredentials.js';
 import { defaultInstallSubject } from './defaultInstallSubject.js';
 import { assertConfirmedGhostUninstallOwner } from '../cindy-brain/confirmedGhostUninstall.js';
 import type { ConfirmedGhostUninstall } from '../../shared/ghost.js';
@@ -3126,14 +3126,15 @@ export class PluginMarketService {
     for (const record of explicit ? [] : Object.values(ledger.read().installations)) {
       if (record.installed && !record.byokManaged && record.byokBindingProviderIds?.length
         && record.organizationId === directory.organizationId && record.namespace === namespace
-        && !bindingReferenced(directory.providers, record)) {
+        && !bindingReferenced(directory.providers, record)
+        && !hasUnverifiedByokBinding(directory.providers, record.ghostId)) {
         await this.withCapturedLedgerMutation(ledger, () => {
           requireSameMarketOwner(owner);
           const current = readByokPluginDirectory();
-          if (!current.live || !current.authoritative || current.organizationId !== directory.organizationId
-            || bindingReferenced(current.providers, record)) return;
+          if (!current.live || !current.authoritative || current.organizationId !== directory.organizationId) return;
           const latest = ledger.installationForAuthorization(record);
-          if (!latest?.installed || latest.byokManaged || latest.pluginId !== record.pluginId || latest.sha256 !== record.sha256) return;
+          if (!latest?.installed || latest.byokManaged || latest.pluginId !== record.pluginId || latest.sha256 !== record.sha256
+            || bindingReferenced(current.providers, latest) || hasUnverifiedByokBinding(current.providers, latest.ghostId)) return;
           const { byokBindingProviderIds: _priorProviders, ...independent } = latest;
           ledger.upsertInstallation(independent);
         });
@@ -3227,7 +3228,7 @@ export class PluginMarketService {
           }
           if (this.getActiveRateLimitRetryAt(owner, endpoint) !== null
             || (!explicit && (this.byokInstallReviews.has(retryKey) || this.shouldDeferAutomaticUpgrade(retryKey, bindingKey)))) return;
-          setByokPluginInstallState(currentRows(pluginId), 'installing');
+          setByokPluginInstallState(currentRows(pluginId).filter(p => readByokPluginInstallState(p) !== 'identity-mismatch'), 'installing');
           const detail = await this.api.detail(pluginId, { usage: 'none' });
           requireSameMarketOwner(owner);
           if (detail.scope !== 'organization' || detail.organizationId !== directory.organizationId
@@ -3274,7 +3275,9 @@ export class PluginMarketService {
         if (isGhostInstallConsentRequiredError(error) || (isIpcError(error) && (error.code === 'GHOST_HOST_UNSUPPORTED' || error.code === 'MUTATION_CANCELLED'))) retry.retryAfter = Infinity;
         else if ((isIpcError(error) && error.code === 'NOT_FOUND') || (error instanceof ServerApiError && error.statusCode === 404)) retry.retryAfter = Date.now() + 30 * 60_000;
         try {
-          const rows = verifiedGhostId === undefined ? currentRows(pluginId) : matchesIdentity(verifiedGhostId);
+          const rows = verifiedGhostId === undefined
+            ? currentRows(pluginId).filter(p => readByokPluginInstallState(p) !== 'identity-mismatch')
+            : matchesIdentity(verifiedGhostId);
           setByokPluginInstallState(rows, isGhostInstallConsentRequiredError(error) || (explicit && isIpcError(error) && error.code === 'MUTATION_CANCELLED') ? 'confirmation-required' : isIpcError(error) && error.code === 'GHOST_HOST_UNSUPPORTED' ? 'unsupported' : 'failed');
         } catch { }
         log.warn('BYOK managed Plugin installation deferred', { pluginId });

@@ -2,6 +2,7 @@ import { market, official, rows, scenarios } from './officialModelMarketFixture.
 import { createServerApiClient, ServerApiError } from '../../serverApiClient.js';
 import { isIpcError } from '../../../shared/ipc-errors.js';
 import { pluginMarketIpcError } from '../ipcError.js';
+import { supportsPluginEngineHostModel } from '../../../shared/pluginEngines.js';
 import type { ByokProvider } from '@cindy/model-providers';
 import { byokProviderPresentation } from '../../model-access/byokProvider.js';
 import { boundByokModelsForRecord, readByokPluginInstallState, setByokPluginDirectoryReader } from '../../model-access/byokCredentials.js';
@@ -22,7 +23,7 @@ import { RemotePluginManagement } from '../../cindy-brain/remotePluginManagement
 import { createGhostInstallReceipt } from '../../cindy-brain/ghostInstallReceipt.js';
 import { runGhostSnapshotWorkerRequest } from '../../cindy-brain/ghostSnapshotWorkerProcess.js';
 import { writeTestCindyPackage } from '../../cindy-brain/__tests__/cindyPackageFixture.js';
-import { assertGhostInstallConsent, confirmedUiCapability, type GhostInstallConsentDecision } from '../../cindy-brain/ghostInstallConsent.js';
+import { assertGhostInstallConsent, confirmedUiCapability, verifyGhostPackageApproval, type GhostInstallConsentDecision } from '../../cindy-brain/ghostInstallConsent.js';
 import { findInstalledGhostByInstanceId, installedGhostStoragePart, parsePluginInstanceId } from '../../../shared/pluginIdentity.js';
 import { emptyPluginInstanceRegistry } from '../../cindy-brain/pluginInstanceRegistry.js';
 import { trackPluginEngineSession, trackRevokedByokEngineStop } from '../../cindy-brain/pluginHarnesses.js';
@@ -878,7 +879,7 @@ it('finds canonical root and organization instance keys without listing', () => 
 });
 
 describe('PluginMarketService migration and defaultInstall', () => {
-  it.each(['unbind', 'purge', 'late exit', 'rebound before exit', 'late Node exit', 'rebound before Node exit', 'ghostId correction', 'wrong first', 'wrong last'] as const)('maintains an ID-installed BYOK plugin through a hidden listing and %s', async (removalKind) => {
+  it.each(['unbind', 'purge', 'late exit', 'rebound before exit', 'late Node exit', 'rebound before Node exit', 'ghostId correction', 'wrong first', 'wrong last', 'manual alias', 'manual alias with prior link'] as const)('maintains an ID-installed BYOK plugin through a hidden listing and %s', async (removalKind) => {
     const item = summary({ ghostId: 'droid', scope: 'organization', organizationId: 'org-1', namespace: 'acme' });
     const items = [item];
     const removals: PluginRemovalNotice[] = [];
@@ -919,6 +920,70 @@ describe('PluginMarketService migration and defaultInstall', () => {
     try {
       await h.service.reconcileByokBindings();
       expect(h.api.detail).not.toHaveBeenCalled();
+      if (removalKind === 'manual alias' || removalKind === 'manual alias with prior link') {
+        live = true;
+        bound = false;
+        runtime.install.mockImplementationOnce(async (_file, { consent }: { consent: GhostInstallConsentDecision }) => {
+          const manifest = detailed.currentRelease.manifest as GhostManifest;
+          const { approvedByokModelRelay } = verifyGhostPackageApproval(consent, null, manifest, item.currentRelease.sha256);
+          const ghost = { manifest, approvedByokModelRelay, dir: '/fixtures/manual-droid', namespace: 'acme',
+            namespaceState: 'confirmed' as const, enabled: true };
+          runtime.ghosts = [ghost];
+          return ghost;
+        });
+        const { ghost } = await h.service.install(item.id, {
+          expectedReleaseId: item.currentRelease.id, expectedManifest: normalizedManifest(raw),
+        }, TEST_INSTALL_CONTEXT);
+        expect(ghost?.approvedByokModelRelay).toEqual(['droid']);
+        const readRecord = () => h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })!;
+        const readRoutes = () => boundByokModelsForRecord(readRecord(), readDirectory());
+        const canUse = (providerId: string, model: string) => supportsPluginEngineHostModel({
+          byokModelRelay: ghost?.approvedByokModelRelay?.includes('droid') ? true : undefined,
+          hostModelRouting: { protocols: ['anthropic-messages'], providers: ['byok'] },
+          boundByokModels: readRoutes(),
+        }, providerId, model);
+        const ordinary = { ...supplier, id: 'byok-other', pluginEngine: undefined };
+        expect(canUse(ordinary.id, modelId)).toBe(true);
+        expect(readRecord()).not.toHaveProperty('byokBindingId');
+        if (removalKind === 'manual alias with prior link') {
+          h.ledger.upsertInstallation({ ...readRecord(), byokBindingProviderIds: ['byok-prior'] });
+        }
+        suppliers = [supplier, ordinary];
+        bound = true;
+        const detailRequested = deferred();
+        const detailResponse = Promise.withResolvers<VisiblePluginDetail>();
+        h.api.detail.mockImplementationOnce(async () => {
+          detailRequested.resolve();
+          return detailResponse.promise;
+        });
+        const reconciliation = h.service.reconcileByokBindings();
+        await detailRequested.promise;
+        try {
+          expect(h.api.detail).toHaveBeenLastCalledWith(canonicalId, { usage: 'none' });
+          expect(readRoutes()).toEqual({});
+          expect(canUse(ordinary.id, modelId)).toBe(false);
+          expect(canUse(supplier.id, modelId)).toBe(false);
+        } finally {
+          detailResponse.reject(new Error('market temporarily unavailable'));
+          await reconciliation;
+        }
+        expect(readRoutes()).toEqual({});
+        expect(canUse(ordinary.id, modelId)).toBe(false);
+        expect(readRecord()).not.toHaveProperty('byokBindingId');
+        if (removalKind === 'manual alias with prior link') {
+          expect(readRecord().byokBindingProviderIds).toEqual(['byok-prior']);
+        }
+
+        await h.service.retryByokBinding(canonicalId, vi.fn(async () => true));
+        expect(readRecord()).toMatchObject({ pluginId: item.id, byokBindingId: canonicalId, byokBindingProviderIds: [supplier.id] });
+        expect(readRoutes()).toEqual({ [supplier.id]: [modelId] });
+        expect(canUse(supplier.id, modelId)).toBe(true);
+        expect(canUse(supplier.id, 'unselected-model')).toBe(false);
+        expect(canUse(ordinary.id, modelId)).toBe(false);
+        expect(runtime.install).toHaveBeenCalledOnce();
+        expect(runtime.uninstall).not.toHaveBeenCalled();
+        return;
+      }
       live = true;
       await h.service.reconcileByokBindings();
       expect(h.api.detail).toHaveBeenCalledWith(canonicalId, { usage: 'none' });
