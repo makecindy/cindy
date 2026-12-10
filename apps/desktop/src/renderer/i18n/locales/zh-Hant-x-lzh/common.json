@@ -6,6 +6,8 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "主對話法器",
+    "companionDelegationPayloadTitle": "所委之事法器",
+    "companionDelegationPayloadDescription": "允所選法器閱優化此同伴所委之事之模型請求。",
     "companionPayloadDescription": "使用本機支援的模型連線時，允許所選法器讀取並改寫此同伴主對話的模型請求正文。",
     "save": "存之",
     "promptUnsupported": "此 Pi 所在之處不支援系統提示詞片段。",
