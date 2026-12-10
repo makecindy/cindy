@@ -633,7 +633,9 @@ export function groupMentionQaFixture(id: GroupMentionQaId, stage: number): {
     append('qa-self-message', 'Alex', '我先整理本轮反馈。');
     if (stage >= 1) append('qa-first-at', 'Nana', '@Alex 第一条：你正在输入时请继续，稍后再确认这条。', true);
     if (stage >= 2) {
-      append('qa-nana-filler', 'Nana', Array.from({ length: 32 }, (_, index) => `说明 ${index + 1}：这段历史用来分隔两条提及。`).join('\n'));
+      for (let index = 0; index < 32; index++) {
+        append(`qa-nana-filler-${index + 1}`, 'Nana', `说明 ${index + 1}：这条历史消息用来分隔两条提及。`);
+      }
       append('qa-second-at', 'Nana', '@Alex 第二条：连续同作者的气泡，窄屏可以换行输入并保留草稿。', true);
     }
     if (stage >= 3) append('qa-third-at', 'Lin', '@Alex 新的提及：上一批已收起后，只提醒这一条。', true);
