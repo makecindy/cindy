@@ -192,7 +192,7 @@ it('rebuilds the Lead timeline with the original card after eviction and leaves 
   const timeline = render(<LeadTimeline sessionId={lead} />);
   await act(async () => makerChatStore.ensureInitialMessages(lead));
   expect(screen.getAllByRole('region', { name: '团队全部建好' })).toHaveLength(1);
-  expect(makerChatStore.getSnapshot(lead).messages).toEqual([card]);
+  expect(makerChatStore.getSnapshot(lead).messages).toEqual([{ ...card, restoredWindowSystemCard: true }]);
   await act(async () => makerChatStore.clearSession(lead));
   expect(clearSession).toHaveBeenCalledExactlyOnceWith(lead, expect.any(String));
   expect(screen.queryByRole('region')).toBeNull();

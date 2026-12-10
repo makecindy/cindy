@@ -552,6 +552,7 @@ export interface ChatMessage {
   askUserOptions?: Array<{ label: string; description?: string }>;
   askUserPageIndicator?: string;
   isLocalSystemCard?: boolean;
+  restoredWindowSystemCard?: true;
   systemCardType?:
     | 'plugin-model-route'
     | 'voice-call'
@@ -2489,7 +2490,9 @@ function projectWindowSystemCards(
   const outsideRange = (message: ChatMessage) => cards.has(message.clientId) && !eligible.has(message.clientId);
   const retained = replace && messages.some(outsideRange) ? messages.filter(message => !outsideRange(message)) : messages;
   for (const message of retained) eligible.delete(message.clientId);
-  return eligible.size > 0 ? mergeMessages([...eligible.values()], retained) : retained;
+  return eligible.size > 0
+    ? mergeMessages([...eligible.values()].map(card => ({ ...card, restoredWindowSystemCard: true as const })), retained)
+    : retained;
 }
 
 function createInitialState(): SessionChatState {
@@ -13149,11 +13152,21 @@ async function backfillHistoryUntil(
   let hasMoreAtEnd = true;
 
   const publishCollected = (): void => {
-    if (collected.length === 0) return;
+    if (collected.length === 0) {
+      if (!hasMoreAtEnd) {
+        setState(sessionId, (s) => ({
+          ...s,
+          messages: projectWindowSystemCards(sessionId, s.messages, [], { before, atBeginning: true }),
+          hasMoreMessages: false,
+        }));
+      }
+      return;
+    }
     const mapped = mapServerMessages(collected);
     setState(sessionId, (s) => {
       const messages = projectWindowSystemCards(
-        sessionId, mergeMessages(mapped, s.messages, { addOnly: true }, 'newest-first'), collected, { before },
+        sessionId, mergeMessages(mapped, s.messages, { addOnly: true }, 'newest-first'),
+        collected, { before, atBeginning: !hasMoreAtEnd },
       );
       return {
         ...s,
@@ -13189,7 +13202,6 @@ async function backfillHistoryUntil(
       if (rows.length === 0) {
         hasMoreAtEnd = false;
         publishCollected();
-        setState(sessionId, (s) => ({ ...s, hasMoreMessages: false }));
         return { outcome: 'exhausted', ownsPagingLock: true };
       }
 

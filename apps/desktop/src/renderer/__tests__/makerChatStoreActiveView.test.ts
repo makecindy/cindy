@@ -369,6 +369,31 @@ describe('makerChatStore active view tracking', () => {
     expect(ids).not.toContain('gap-team');
   });
 
+  it('restores a team card older than the first saved message after searching to the beginning', async () => {
+    const id = sid('team-card-before-first');
+    const moment = (second: number) => new Date(BASE_TIME.getTime() + second * 1000).toISOString();
+    const rows = Array.from({ length: 123 }, (_, index) => dbMessage(id, String(index), 'history', moment(index)));
+    makerChatStore.insertSystemCard(id, 'orca-team-enable', { runId: 'run' }, {
+      clientId: 'before-first', createdAt: moment(-0.5),
+    });
+    for (let index = 0; index < 24; index += 1) addMessage(sid('other-task'));
+
+    vi.mocked(messageService.list).mockResolvedValueOnce(rows.slice(73).reverse());
+    enter(id);
+    makerChatStore.ensureInitialMessages(id);
+    await flushPromises();
+    expect(makerChatStore.getSnapshot(id).hasMoreMessages).toBe(true);
+    expect(makerChatStore.getSnapshot(id).messages.some(row => row.clientId === 'before-first')).toBe(false);
+
+    vi.mocked(messageService.aroundClientId).mockResolvedValueOnce(rows.slice(0, 2));
+    vi.mocked(messageService.list).mockResolvedValueOnce(rows.slice(0, 73).reverse());
+    expect((await makerChatStore.loadAroundMessageClientId(id, 'client-0'))?.clientId).toBe('client-0');
+    const snapshot = makerChatStore.getSnapshot(id);
+    expect(snapshot.hasMoreMessages).toBe(false);
+    expect(snapshot.messages.slice(0, 3).map(row => row.clientId)).toEqual(['before-first', 'client-0', 'client-1']);
+    expect(snapshot.messages.at(-1)?.clientId).toBe('client-122');
+  });
+
   it('bounds the combined text budget and keeps retained histories past five minutes', async () => {
     const a = await readingWindow('budget-a', 350, 50_000); a.leave();
     const b = await readingWindow('budget-b', 350, 50_000); b.leave();

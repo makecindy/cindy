@@ -155,11 +155,18 @@ function renderedClientIds(sessionId: string): string[] {
     pendingHandoff: handoff.reconcile(snapshot, live).pending,
     precedingAssistantIds: row => row.awaitingPrecedingAssistantIds ?? row.localSendPrecedingClientIds,
     isLocalMessage: (row) => row.isLocalSystemCard === true,
+    placeBeforeLaterWork: row => row.restoredWindowSystemCard === true && row.systemCardType === 'orca-team-enable',
     isLocalUser: (row) => row.role === 'user'
       && (row.isPendingPersist === true || !!row.blockedByGhost || !!row.localSendPrecedingClientIds),
     build: (rows) => rows.map((row) => row.clientId),
     structure: {
-      placeholder: () => { throw new Error('fixture contains prose only'); },
+      placeholder: summary => ({
+        id: summary.firstMessageId,
+        clientId: summary.anchorClientId ?? summary.key,
+        role: 'thinking',
+        content: '',
+        createdAt: new Date(summary.startedAtMs).toISOString(),
+      }),
       children: () => undefined,
       sourceIds: () => [],
       rebuild: (item) => item,
@@ -220,6 +227,31 @@ it('renders a background team card in its original place when the local HistoryV
   } finally {
     leave();
     makerChatStore.purgeSession(sessionId);
+  }
+});
+
+it('renders a restored team card before a later folded work group in the local HistoryView', async () => {
+  const sessionId = sid();
+  makerChatStore.insertSystemCard(sessionId, 'orca-team-enable', { runId: 'run' }, {
+    clientId: 'before-work', createdAt: '2026-09-28T00:00:01.000Z',
+  });
+  const others = Array.from({ length: 24 }, sid);
+  for (const id of others) makerChatStore.getSnapshot(id);
+  expect(makerChatStore.getSnapshot(sessionId).messages).toEqual([]);
+  completedWork(sessionId, 8);
+
+  const leave = makerChatStore.enterView(sessionId);
+  try {
+    makerChatStore.ensureInitialMessages(sessionId);
+    await vi.waitFor(() => expect(getRemoteHistoryView(sessionId)?.getSnapshot().ready).toBe(true));
+    const snapshot = getRemoteHistoryView(sessionId)!.getSnapshot();
+    const summary = historyWorkSummaries(snapshot.items)[0];
+    expect(snapshot.expanded.has(summary.key)).toBe(false);
+    expect(renderedClientIds(sessionId)).toEqual(['before-work', summary.anchorClientId ?? summary.key, 'finished']);
+  } finally {
+    leave();
+    makerChatStore.purgeSession(sessionId);
+    for (const id of others) makerChatStore.purgeSession(id);
   }
 });
 
