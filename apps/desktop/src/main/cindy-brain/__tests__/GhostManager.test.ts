@@ -4756,6 +4756,326 @@ describe('GhostManager · uninstall', () => {
     expect('ghost' in result).toBe(true);
     expect(manager.list().map((c) => c.manifest.id)).toEqual(['hello']);
   });
+
+  it('recovers a legacy uninstall journal after its package and receipt are gone', async () => {
+    const cindy = await makeCindy('a.cindy', goodManifest());
+    const installed = await manager.install(cindy);
+    if (!('ghost' in installed)) throw new Error('expected installation');
+    const relId = installedGhostPhysicalRelId(installed.ghost);
+    const store = new GhostInstallReceiptStore(() => manager.approvalStateRoot());
+    const marker = store.pendingMutationPath(relId);
+    fs.mkdirSync(path.dirname(marker), { recursive: true });
+    fs.writeFileSync(marker, JSON.stringify({ version: 1, id: relId, kind: 'uninstall' }));
+    fs.rmSync(installed.ghost.dir, { recursive: true, force: true });
+    await store.remove(relId);
+
+    expect(await manager.install(cindy)).toHaveProperty('ghost');
+    expect(store.readPendingMutationSync(relId)).toEqual({ state: 'missing' });
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it('clears a legacy uninstall journal at startup once its package and receipt are gone', async () => {
+    const cindy = await makeCindy('a.cindy', goodManifest());
+    const installed = await manager.install(cindy);
+    if (!('ghost' in installed)) throw new Error('expected installation');
+    const relId = installedGhostPhysicalRelId(installed.ghost);
+    const store = new GhostInstallReceiptStore(() => manager.approvalStateRoot());
+    const marker = store.pendingMutationPath(relId);
+    fs.mkdirSync(path.dirname(marker), { recursive: true });
+    fs.writeFileSync(marker, JSON.stringify({ version: 1, id: relId, kind: 'uninstall' }));
+    fs.rmSync(installed.ghost.dir, { recursive: true, force: true });
+    await store.remove(relId);
+    const recovered = new GhostManager({ getRootDir: () => rootDir });
+    try {
+      await recovered.retryInterruptedMutationsAfterDbReady();
+      expect(store.readPendingMutationSync(relId)).toEqual({ state: 'missing' });
+      expect(recovered.hasPendingMutationRecovery()).toBe(false);
+    } finally {
+      recovered.disposeNotificationIndex();
+    }
+  });
+
+  it('retains a legacy uninstall journal while its approved receipt remains', async () => {
+    const cindy = await makeCindy('a.cindy', goodManifest());
+    const installed = await manager.install(cindy);
+    if (!('ghost' in installed)) throw new Error('expected installation');
+    const relId = installedGhostPhysicalRelId(installed.ghost);
+    const store = new GhostInstallReceiptStore(() => manager.approvalStateRoot());
+    const marker = store.pendingMutationPath(relId);
+    fs.mkdirSync(path.dirname(marker), { recursive: true });
+    fs.writeFileSync(marker, JSON.stringify({ version: 1, id: relId, kind: 'uninstall' }));
+    fs.rmSync(installed.ghost.dir, { recursive: true, force: true });
+
+    expect(await manager.install(cindy)).toHaveProperty('rejection.code', 'uninstall-cleanup-pending');
+    expect(store.readPendingMutationSync(relId)).not.toEqual({ state: 'missing' });
+    expect(store.readForRecovery(relId).state).toBe('approved');
+  });
+
+  it('finishes a legacy uninstall journal with private state and trash before reinstall', async () => {
+    const cleanup = vi.fn(async () => true);
+    const tombstone = vi.fn();
+    const local = new GhostManager({ getRootDir: () => rootDir, onUninstallSourceState: cleanup,
+      recordBuiltinTombstone: tombstone, isTrustedBundledId: () => true });
+    try {
+      const cindy = await makeCindy('a.cindy', goodManifest());
+      const installed = await local.install(cindy);
+      if (!('ghost' in installed)) throw new Error('expected installation');
+      const relId = installedGhostPhysicalRelId(installed.ghost);
+      const store = new GhostInstallReceiptStore(() => local.approvalStateRoot());
+      const trashId = crypto.randomUUID();
+      const trashDir = path.join(path.dirname(installed.ghost.dir), '.cindy-uninstall-' + trashId);
+      fs.renameSync(installed.ghost.dir, trashDir);
+      const marker = store.pendingMutationPath(relId);
+      fs.mkdirSync(path.dirname(marker), { recursive: true });
+      fs.writeFileSync(marker, JSON.stringify({ version: 2, id: relId, kind: 'uninstall', trashId,
+        privateStateStoragePart: installedGhostStoragePart(installed.ghost), builtinTombstone: true }));
+      await store.remove(relId);
+
+      expect(await local.install(cindy)).toHaveProperty('ghost');
+      expect(cleanup).toHaveBeenCalledOnce();
+      expect(tombstone).toHaveBeenCalledWith('hello');
+      expect(fs.existsSync(trashDir)).toBe(false);
+      expect(store.readPendingMutationSync(relId)).toEqual({ state: 'missing' });
+      expect(store.readForRecovery(relId).state).toBe('approved');
+    } finally {
+      local.disposeNotificationIndex();
+    }
+  });
+
+  it('finishes a legacy uninstall journal with private state and trash at startup', async () => {
+    const cindy = await makeCindy('a.cindy', goodManifest());
+    const installed = await manager.install(cindy);
+    if (!('ghost' in installed)) throw new Error('expected installation');
+    const relId = installedGhostPhysicalRelId(installed.ghost);
+    const store = new GhostInstallReceiptStore(() => manager.approvalStateRoot());
+    const trashId = crypto.randomUUID();
+    const trashDir = path.join(path.dirname(installed.ghost.dir), '.cindy-uninstall-' + trashId);
+    fs.renameSync(installed.ghost.dir, trashDir);
+    const marker = store.pendingMutationPath(relId);
+    fs.mkdirSync(path.dirname(marker), { recursive: true });
+    fs.writeFileSync(marker, JSON.stringify({ version: 2, id: relId, kind: 'uninstall', trashId,
+      privateStateStoragePart: installedGhostStoragePart(installed.ghost), builtinTombstone: true }));
+    await store.remove(relId);
+    const cleanup = vi.fn(async () => true);
+    const tombstone = vi.fn();
+    const recovered = new GhostManager({ getRootDir: () => rootDir, onUninstallSourceState: cleanup,
+      recordBuiltinTombstone: tombstone, isTrustedBundledId: () => true });
+    try {
+      await recovered.retryInterruptedMutationsAfterDbReady();
+      expect(cleanup).toHaveBeenCalledOnce();
+      expect(tombstone).toHaveBeenCalledWith('hello');
+      expect(fs.existsSync(trashDir)).toBe(false);
+      expect(store.readPendingMutationSync(relId)).toEqual({ state: 'missing' });
+      expect(await recovered.install(cindy)).toHaveProperty('ghost');
+    } finally {
+      recovered.disposeNotificationIndex();
+    }
+  });
+
+  it('keeps a legacy uninstall journal when private state cleanup has not finished', async () => {
+    const cleanup = vi.fn(async () => false);
+    const local = new GhostManager({ getRootDir: () => rootDir, onUninstallSourceState: cleanup });
+    try {
+      const cindy = await makeCindy('a.cindy', goodManifest());
+      const installed = await local.install(cindy);
+      if (!('ghost' in installed)) throw new Error('expected installation');
+      const relId = installedGhostPhysicalRelId(installed.ghost);
+      const store = new GhostInstallReceiptStore(() => local.approvalStateRoot());
+      fs.rmSync(installed.ghost.dir, { recursive: true, force: true });
+      const marker = store.pendingMutationPath(relId);
+      fs.mkdirSync(path.dirname(marker), { recursive: true });
+      fs.writeFileSync(marker, JSON.stringify({ version: 1, id: relId, kind: 'uninstall',
+        privateStateStoragePart: installedGhostStoragePart(installed.ghost) }));
+      await store.remove(relId);
+
+      expect(await local.install(cindy)).toHaveProperty('rejection.code', 'uninstall-cleanup-pending');
+      expect(cleanup).toHaveBeenCalledOnce();
+      expect(store.readPendingMutationSync(relId)).not.toEqual({ state: 'missing' });
+    } finally {
+      local.disposeNotificationIndex();
+    }
+  });
+
+  it.each(['package present', 'corrupt receipt'] as const)(
+    'keeps a legacy uninstall journal with a %s fail-closed', async kind => {
+      const cindy = await makeCindy('a.cindy', goodManifest());
+      const installed = await manager.install(cindy);
+      if (!('ghost' in installed)) throw new Error('expected installation');
+      const relId = installedGhostPhysicalRelId(installed.ghost);
+      const store = new GhostInstallReceiptStore(() => manager.approvalStateRoot());
+      const marker = store.pendingMutationPath(relId);
+      fs.mkdirSync(path.dirname(marker), { recursive: true });
+      fs.writeFileSync(marker, JSON.stringify({ version: 1, id: relId, kind: 'uninstall' }));
+      if (kind === 'corrupt receipt') {
+        fs.rmSync(installed.ghost.dir, { recursive: true, force: true });
+        fs.writeFileSync(path.join(manager.approvalStateRoot(), relId + '.json'), '{');
+      }
+
+      expect(await manager.install(cindy)).toHaveProperty('rejection.code',
+        kind === 'package present' ? 'uninstall-startup-cleanup-pending' : 'uninstall-cleanup-pending');
+      expect(store.readPendingMutationSync(relId)).not.toEqual({ state: 'missing' });
+      if (kind === 'package present') {
+        expect(fs.existsSync(path.join(installed.ghost.dir, 'ghost.json'))).toBe(true);
+        expect(store.readForRecovery(relId).state).toBe('approved');
+      } else {
+        expect(fs.readFileSync(path.join(manager.approvalStateRoot(), relId + '.json'), 'utf8')).toBe('{');
+      }
+    },
+  );
+
+  it('holds the cross-process lock until legacy private state cleanup finishes', async () => {
+    const cindy = await makeCindy('a.cindy', goodManifest());
+    const installed = await manager.install(cindy);
+    if (!('ghost' in installed)) throw new Error('expected installation');
+    const relId = installedGhostPhysicalRelId(installed.ghost);
+    const store = new GhostInstallReceiptStore(() => manager.approvalStateRoot());
+    const part = installedGhostStoragePart(installed.ghost);
+    const privateDir = path.join(workDir, 'ghost-private-state', part);
+    const privateFile = path.join(privateDir, 'v2-private.json');
+    fs.mkdirSync(privateDir, { recursive: true });
+    fs.writeFileSync(privateFile, 'old private state');
+    const marker = store.pendingMutationPath(relId);
+    fs.mkdirSync(path.dirname(marker), { recursive: true });
+    fs.writeFileSync(marker, JSON.stringify({ version: 1, id: relId, kind: 'uninstall',
+      privateStateStoragePart: part }));
+    fs.rmSync(installed.ghost.dir, { recursive: true, force: true });
+    await store.remove(relId);
+
+    const cleanupEntered = Promise.withResolvers<void>();
+    const releaseCleanup = Promise.withResolvers<void>();
+    const cleanup = vi.fn(async () => {
+      cleanupEntered.resolve();
+      await releaseCleanup.promise;
+      fs.rmSync(privateDir, { recursive: true, force: true });
+      return true;
+    });
+    const a = new GhostManager({ getRootDir: () => rootDir, onUninstallSourceState: cleanup });
+    const b = new GhostManager({ getRootDir: () => rootDir, onUninstallSourceState: async () => true });
+    let recovery: Promise<void> | undefined;
+    let install: Promise<Awaited<ReturnType<GhostManager['install']>>> | undefined;
+    try {
+      recovery = a.retryInterruptedMutationsAfterDbReady();
+      await cleanupEntered.promise;
+
+      let installSettled = false;
+      install = b.install(await makeCindy('a.cindy', { ...goodManifest(), version: '2.0.0' }))
+        .then(result => { installSettled = true; return result; });
+      // real-wait: observe that the concurrent reinstall cannot settle while cleanup holds the cross-process lock
+      await new Promise(resolve => setTimeout(resolve, 500));
+      expect(installSettled).toBe(false);
+
+      releaseCleanup.resolve();
+      await recovery;
+      const replacement = await install;
+      if (!('ghost' in replacement)) throw new Error(JSON.stringify(replacement));
+      expect(replacement.ghost.manifest.version).toBe('2.0.0');
+      expect(store.readForRecovery(relId)).toMatchObject({ state: 'approved' });
+      expect(store.readPendingMutationSync(relId)).toEqual({ state: 'missing' });
+      fs.mkdirSync(privateDir, { recursive: true });
+      fs.writeFileSync(privateFile, 'v2 private state');
+      expect(fs.readFileSync(privateFile, 'utf8')).toBe('v2 private state');
+    } finally {
+      releaseCleanup.resolve();
+      await Promise.allSettled([recovery, install]);
+      a.disposeNotificationIndex();
+      b.disposeNotificationIndex();
+    }
+  });
+
+  it('aborts legacy startup recovery when a replacement package and approval appear before the lock', async () => {
+    const cindy = await makeCindy('a.cindy', goodManifest());
+    const installed = await manager.install(cindy);
+    if (!('ghost' in installed)) throw new Error('expected installation');
+    const relId = installedGhostPhysicalRelId(installed.ghost);
+    const store = new GhostInstallReceiptStore(() => manager.approvalStateRoot());
+    const part = installedGhostStoragePart(installed.ghost);
+    const privateDir = path.join(workDir, 'ghost-private-state', part);
+    const privateFile = path.join(privateDir, 'v2-private.json');
+    const receiptPath = path.join(manager.approvalStateRoot(), relId + '.json');
+    const approvedBytes = fs.readFileSync(receiptPath);
+    fs.mkdirSync(privateDir, { recursive: true });
+    fs.writeFileSync(privateFile, 'old private state');
+    const marker = store.pendingMutationPath(relId);
+    fs.mkdirSync(path.dirname(marker), { recursive: true });
+    fs.writeFileSync(marker, JSON.stringify({ version: 1, id: relId, kind: 'uninstall',
+      privateStateStoragePart: part }));
+    fs.rmSync(installed.ghost.dir, { recursive: true, force: true });
+    await store.remove(relId);
+
+    const cleanup = vi.fn(async () => true);
+    let injected = false;
+    const lock = vi.spyOn(GhostManager.prototype, 'withInstallApprovalLock').mockImplementation(async (id, run) => {
+      if (id === relId && !injected) {
+        injected = true;
+        fs.mkdirSync(installed.ghost.dir, { recursive: true });
+        fs.writeFileSync(path.join(installed.ghost.dir, 'v2.json'), 'v2 package');
+        fs.writeFileSync(receiptPath, approvedBytes);
+        fs.writeFileSync(privateFile, 'v2 private state');
+      }
+      return run();
+    });
+    const recovered = new GhostManager({ getRootDir: () => rootDir, onUninstallSourceState: cleanup });
+    let recovery: Promise<void> | undefined;
+    try {
+      recovery = recovered.retryInterruptedMutationsAfterDbReady();
+      await recovery;
+
+      expect(cleanup).not.toHaveBeenCalled();
+      expect(store.readPendingMutationSync(relId)).toMatchObject({ state: 'valid', mutation: { kind: 'uninstall' } });
+      expect(fs.readFileSync(path.join(installed.ghost.dir, 'v2.json'), 'utf8')).toBe('v2 package');
+      expect(store.readForRecovery(relId).state).toBe('approved');
+      expect(fs.readFileSync(privateFile, 'utf8')).toBe('v2 private state');
+    } finally {
+      await Promise.allSettled([recovery]);
+      lock.mockRestore();
+      recovered.disposeNotificationIndex();
+    }
+  });
+
+  it('aborts legacy startup recovery when an unreadable approval receipt appears before the lock', async () => {
+    const cindy = await makeCindy('a.cindy', goodManifest());
+    const installed = await manager.install(cindy);
+    if (!('ghost' in installed)) throw new Error('expected installation');
+    const relId = installedGhostPhysicalRelId(installed.ghost);
+    const store = new GhostInstallReceiptStore(() => manager.approvalStateRoot());
+    const part = installedGhostStoragePart(installed.ghost);
+    const privateDir = path.join(workDir, 'ghost-private-state', part);
+    const privateFile = path.join(privateDir, 'v2-private.json');
+    const receiptPath = path.join(manager.approvalStateRoot(), relId + '.json');
+    fs.mkdirSync(privateDir, { recursive: true });
+    fs.writeFileSync(privateFile, 'old private state');
+    const marker = store.pendingMutationPath(relId);
+    fs.mkdirSync(path.dirname(marker), { recursive: true });
+    fs.writeFileSync(marker, JSON.stringify({ version: 1, id: relId, kind: 'uninstall',
+      privateStateStoragePart: part }));
+    fs.rmSync(installed.ghost.dir, { recursive: true, force: true });
+    await store.remove(relId);
+
+    const cleanup = vi.fn(async () => true);
+    let injected = false;
+    const lock = vi.spyOn(GhostManager.prototype, 'withInstallApprovalLock').mockImplementation(async (id, run) => {
+      if (id === relId && !injected) {
+        injected = true;
+        fs.writeFileSync(receiptPath, '{');
+      }
+      return run();
+    });
+    const recovered = new GhostManager({ getRootDir: () => rootDir, onUninstallSourceState: cleanup });
+    let recovery: Promise<void> | undefined;
+    try {
+      recovery = recovered.retryInterruptedMutationsAfterDbReady();
+      await recovery;
+
+      expect(cleanup).not.toHaveBeenCalled();
+      expect(store.readPendingMutationSync(relId)).toMatchObject({ state: 'valid', mutation: { kind: 'uninstall' } });
+      expect(store.readForRecovery(relId).state).not.toBe('missing');
+      expect(fs.readFileSync(privateFile, 'utf8')).toBe('old private state');
+    } finally {
+      await Promise.allSettled([recovery]);
+      lock.mockRestore();
+      recovered.disposeNotificationIndex();
+    }
+  });
 });
 
 describe('GhostManager · list', () => {

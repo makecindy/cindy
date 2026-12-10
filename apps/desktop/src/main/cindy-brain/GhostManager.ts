@@ -1534,11 +1534,16 @@ export class GhostManager {
           const trashDir = marker.trashId && uninstallTrashPath(finalDir, marker.trashId);
           const packageDir = trashDir || finalDir;
           const replacementPresent = () => Boolean(trashDir) && this.recoveryEntryKind(finalDir) !== 'missing';
-          const removePackage = () => {
-            if (this.recoveryEntryKind(packageDir) === 'directory') fs.rmSync(packageDir, { recursive: true, force: true });
-          };
           const current = this.receiptStore.readForRecovery(id);
-          if (marker.approval === undefined || (current.state !== 'missing' &&
+          const legacyComplete = marker.approval === undefined && current.state === 'missing' &&
+            this.recoveryEntryKind(finalDir) === 'missing';
+          const removePackage = (legacy = legacyComplete) => {
+            const target = legacy ? trashDir : packageDir;
+            if (target && this.recoveryEntryKind(target) === 'directory') {
+              fs.rmSync(target, { recursive: true, force: true });
+            }
+          };
+          if ((marker.approval === undefined && !legacyComplete) || (current.state !== 'missing' &&
               marker.approval !== approvalTokenFor(this.receiptStore.read(id)))) {
             blockedMutationIds.add(id);
             if (trashDir) removePackage();
@@ -1553,29 +1558,35 @@ export class GhostManager {
             continue;
           }
           const fromPart = this.prepareInterruptedUninstall(id, marker);
-          this.receiptStore.removeSync(id);
+          if (!legacyComplete) this.receiptStore.removeSync(id);
           if (fromPart !== undefined) {
             const recoveryKey = this.isolationKey(id);
             if (!this.pendingMutationRecoveries.has(recoveryKey)) {
               const recoveryOwner = this.currentOwnerContextKey();
               this.pendingMutationRecoveries.add(recoveryKey);
-              const recovery = this.runExclusiveMutation(async () => {
+              const recovery = this.runExclusiveMutation(() => this.withInstallApprovalLock(id, async () => {
                 if (this.currentOwnerContextKey() !== recoveryOwner ||
                     JSON.stringify(this.receiptStore.readPendingMutationSync(id)) !== JSON.stringify(markerResult)) {
                   throw new Error('uninstall recovery transaction superseded');
                 }
+                const isLegacyJournal = marker.approval === undefined;
                 const assertNoReplacement = () => {
-                  if (replacementPresent()) throw new Error('plugin installation replaced during uninstall recovery');
+                  if (replacementPresent() ||
+                      (isLegacyJournal && (this.recoveryEntryKind(finalDir) !== 'missing' ||
+                        this.receiptStore.readForRecovery(id).state !== 'missing'))) {
+                    throw new Error('plugin installation replaced during uninstall recovery');
+                  }
                 };
+                assertNoReplacement();
                 const cleanupComplete = await this.cleanupUninstallSourceState(id, fromPart, assertNoReplacement);
                 assertNoReplacement();
-                removePackage();
+                removePackage(isLegacyJournal);
                 if (!cleanupComplete) {
                   this.options.log?.warn('ghost uninstall left journal for private state cleanup', { id });
                   return;
                 }
                 this.completeInterruptedUninstall(id);
-              }).catch(error => this.options.log?.warn('ghost uninstall state cleanup failed; journal retained', {
+              })).catch(error => this.options.log?.warn('ghost uninstall state cleanup failed; journal retained', {
                 id, error: error instanceof Error ? error.message : String(error),
               }));
               this.pendingRecoverySideEffects.add(recovery);
@@ -4342,13 +4353,21 @@ export class GhostManager {
     }
     const instanceKey = placement.instanceKey;
     const relId = placement.relId;
-    const pending = this.receiptStore.readPendingMutationSync(relId);
-    if (pending.state === 'valid' && pending.mutation.kind === 'uninstall') {
-      if (this.isRealDirChildRel(relId)) return { rejection: STARTUP_UNINSTALL_CLEANUP_PENDING };
-      if (!await this.recoverUninstallBeforeInstall(relId, pending.mutation)) {
-        return { rejection: { code: 'uninstall-cleanup-pending', reason: '上次插件卸载未完成，请稍后重试安装' } };
+    const recoveryResult = await this.withInstallApprovalLock(relId, async () => {
+      const pending = this.receiptStore.readPendingMutationSync(relId);
+      if (pending.state === 'valid' && pending.mutation.kind === 'uninstall') {
+        if (this.isRealDirChildRel(relId)) return 'startup-pending';
+        if (!await this.recoverUninstallBeforeInstall(relId, pending.mutation)) return 'cleanup-pending';
+      } else if (pending.state !== 'missing') {
+        return 'io';
       }
-    } else if (pending.state !== 'missing') {
+      return 'proceed';
+    });
+    if (recoveryResult === 'startup-pending') return { rejection: STARTUP_UNINSTALL_CLEANUP_PENDING };
+    if (recoveryResult === 'cleanup-pending') {
+      return { rejection: { code: 'uninstall-cleanup-pending', reason: '上次插件卸载未完成，请稍后重试安装' } };
+    }
+    if (recoveryResult === 'io') {
       return { rejection: { code: 'io', reason: '意识正在恢复，请稍后重试' } };
     }
     if (findInstalledGhostByIdentity(preflight.ghosts, identity)) {
@@ -5492,11 +5511,12 @@ export class GhostManager {
     };
     try {
       assertCurrent();
-      if (marker.approval === undefined) return false;
+      const legacyComplete = marker.approval === undefined;
+      if (legacyComplete && this.receiptStore.readForRecovery(relId).state !== 'missing') return false;
       this.untrustedApprovals.add(this.isolationKey(relId));
       const fromPart = this.prepareInterruptedUninstall(relId, marker);
       assertCurrent();
-      await this.receiptStore.remove(relId, marker.approval);
+      if (!legacyComplete) await this.receiptStore.remove(relId, marker.approval);
       assertCurrent();
       if (this.receiptStore.readForRecovery(relId).state !== 'missing') return false;
       if (fromPart !== undefined && !await this.cleanupUninstallSourceState(relId, fromPart, assertPackageAbsent)) {
