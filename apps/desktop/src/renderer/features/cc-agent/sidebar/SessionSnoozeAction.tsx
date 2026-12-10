@@ -418,6 +418,7 @@ export function SessionSnoozeAction({
   variant = 'icon',
   buttonTestId,
   buttonClassName,
+  labelClassName,
 }: {
   session: TaskInboxState;
   action: SnoozeAction;
@@ -426,6 +427,7 @@ export function SessionSnoozeAction({
   variant?: 'icon' | 'button';
   buttonTestId?: string;
   buttonClassName?: string;
+  labelClassName?: string;
 }) {
   const { t } = useTranslation();
   const { snooze, saving } = action;
@@ -445,7 +447,7 @@ export function SessionSnoozeAction({
       onDoubleClick={(event) => event.stopPropagation()}
       className={cn(
         variant === 'button'
-          ? 'inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2 text-12 font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]'
+          ? 'inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2 text-12 font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]'
           : 'shrink-0 size-5 flex items-center justify-center rounded-full focus:outline-none disabled:opacity-40',
         variant === 'icon' &&
           (isActive
@@ -456,7 +458,7 @@ export function SessionSnoozeAction({
     >
       <Clock size={variant === 'button' ? 13 : 14} strokeWidth={2} aria-hidden />
       {variant === 'button' ? (
-        <span className="whitespace-nowrap">{t('ccAgent.sidebar.inbox.snooze')}</span>
+        <span className={cn('whitespace-nowrap', labelClassName)}>{t('ccAgent.sidebar.inbox.snooze')}</span>
       ) : null}
     </button>
   );
@@ -468,11 +470,9 @@ export function SessionSnoozeAction({
     >
       <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
         <DropdownMenuTrigger asChild>
-          {variant === 'button' ? triggerButton : (
-            <Tip text={t('ccAgent.sidebar.inbox.snooze')}>
-              {triggerButton}
-            </Tip>
-          )}
+          <Tip text={t('ccAgent.sidebar.inbox.snooze')}>
+            {triggerButton}
+          </Tip>
         </DropdownMenuTrigger>
         <DropdownMenuContent
           className="w-64 max-w-[calc(100vw-24px)]"

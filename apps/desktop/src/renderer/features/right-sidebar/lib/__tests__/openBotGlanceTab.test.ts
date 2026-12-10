@@ -196,6 +196,7 @@ describe('openBotGlanceTab', () => {
       activeSubTab: 'overview',
       selectedTaskId: null,
     });
+    expect(mocks.setActiveGlobalTabId).not.toHaveBeenCalled();
     expect(mocks.requestRightSidebarVisibility).not.toHaveBeenCalled();
   });
 

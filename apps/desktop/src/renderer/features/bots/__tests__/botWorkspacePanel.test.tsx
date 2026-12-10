@@ -1071,7 +1071,11 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
       expect(onBack).toHaveBeenCalledTimes(1);
 
       const snoozeButton = screen.getByTestId('bot-glance-task-snooze');
+      expect(snoozeButton.getAttribute('aria-label')).toBe('ccAgent.sidebar.inbox.snooze');
       expect(snoozeButton.textContent).toContain('ccAgent.sidebar.inbox.snooze');
+      expect(screen.getByTestId('bot-glance-task-header').className).toContain('[container-type:inline-size]');
+      expect(snoozeButton.querySelector('span')?.className).toContain('hidden');
+      expect(snoozeButton.querySelector('span')?.className).toContain('[@container(min-width:440px)]:inline');
       fireEvent.pointerDown(snoozeButton, { button: 0, ctrlKey: false });
       fireEvent.click(snoozeButton);
       const tomorrowItem = await screen.findByRole('menuitem', { name: /ccAgent\.sidebar\.inbox\.tomorrow/ });
@@ -1084,7 +1088,10 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
       await waitFor(() => expect(onBack).toHaveBeenCalledTimes(2));
 
       const completeButton = screen.getByTestId('bot-glance-task-complete');
+      expect(completeButton.getAttribute('aria-label')).toBe('ccAgent.sidebar.inbox.complete');
       expect(completeButton.textContent).toContain('ccAgent.sidebar.inbox.complete');
+      expect(completeButton.querySelector('span')?.className).toContain('hidden');
+      expect(completeButton.querySelector('span')?.className).toContain('[@container(min-width:440px)]:inline');
       h.runSessionAction.mockResolvedValueOnce(false);
       await act(async () => fireEvent.click(completeButton));
       await waitFor(() => expect(h.runSessionAction).toHaveBeenCalledTimes(1));

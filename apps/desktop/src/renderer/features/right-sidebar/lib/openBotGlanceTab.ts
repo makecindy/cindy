@@ -176,7 +176,6 @@ export async function ensureBotGlanceOverviewTab(
     selectedTaskDeviceId: null,
   };
   const tab = await addOrFocusSingletonTab(sessionId, 'bot-glance', initialState);
-  setActiveGlobalTabId(null);
   return tab.id;
 }
 
