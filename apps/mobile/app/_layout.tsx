@@ -18,6 +18,8 @@ import { useMobileReleaseNotice } from '@/update/useMobileReleaseNotice';
 import { PeerFileTransport } from '@/device-link/peerFileTransport';
 import { noteRootCommitted } from '@/debug/jsErrorGuard';
 import { startLocalDiagnostics } from '@/debug/localDiagnostics';
+import { startMobileStructuredDiagnostics } from '@/debug/mobileStructuredDiagnostics';
+import { StructuredDiagnosticsBridge } from '@/debug/StructuredDiagnosticsBridge';
 import { startHistoryDiskBackgroundFlush } from '@/session/historyDiskBackgroundFlush';
 import { beginBackgroundWork } from '@/notifications/backgroundWork';
 import { MobileOutboxBridge } from '@/session/MobileOutboxBridge';
@@ -498,6 +500,7 @@ function RootAfterUpdateChannel({ channel }: { channel: UpdateChannel }) {
         <UsageWidgetBridge />
         <AgentActivityBridge />
         <ShortcutsRuntimeBridge />
+        <StructuredDiagnosticsBridge />
         <HandheldModeBridge />
         <RootErrorBoundary fallback={renderErrorFallback}>
           <NavigationGate />
@@ -517,6 +520,7 @@ const PlatformWallpaperProvider = supportsAppWallpaper(Platform.OS) ? WallpaperP
 
 function RootLayout() {
   useEffect(() => startLocalDiagnostics(), []);
+  useEffect(() => startMobileStructuredDiagnostics(), []);
   useEffect(() => startHistoryDiskBackgroundFlush({ beginWork: beginBackgroundWork }), []);
   useEffect(() => {
     noteRootCommitted();

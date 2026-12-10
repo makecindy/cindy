@@ -1,4 +1,6 @@
-import { getPluginToolUi, pluginHasToolUi } from '@cindy/plugin-protocol';
+import { navIconMotion } from './navIconStatic.js';
+import { NAV_ICON_INPUT_BYTES, sanitizeNavIconFile } from '@cindy/plugin-protocol/nav-icon';
+import { getPluginToolUi, hasInvalidGhostNavIcon, pluginHasToolUi } from '@cindy/plugin-protocol';
 import { MCP_APPS_MAX_BYTES } from '../mcp-apps/protocol.js';
 import { findFeatureRetirement } from '../../shared/featureRetirements.js';
 import { FeatureRetirementStore } from './featureRetirementStore.js';
@@ -617,6 +619,7 @@ export async function readLegacyGhostApprovalProjection(
 }
 
 export interface GhostExclusiveMutation {
+  setEnabled: GhostManager['setEnabled'];
   writeDisabledMarker(id: string): void;
   publishTrustedBundledSeed(
     id: string,
@@ -630,7 +633,7 @@ export interface GhostExclusiveMutation {
   approveTrustedBundledInstall(
     manifest: GhostManifest,
     markerEnabled: boolean,
-    options: { sourceDir: string; installedRelId?: string },
+    options: { sourceDir: string; installedRelId?: string; beforeChange?: () => Promise<void> },
   ): Promise<boolean>;
   removeInstallApproval(id: string): Promise<boolean>;
   uninstall(id: string, options?: GhostUninstallOptions): Promise<UninstallResult>;
@@ -660,7 +663,10 @@ function canTakeBareKey(
   return allowInactiveRootHolder && holders.every((record) => !record.active && record.namespace === null);
 }
 
+type NavIconSources = Pick<InstalledGhost, 'navIconDataUrl' | 'navIconStaticDataUrl' | 'navIconPlaybackDurationMs'>;
+
 export class GhostManager {
+  private readonly navIcons = new Map<string, { stamp: string; icons: NavIconSources }>();
   private readonly notificationIndex = new GhostNotificationIndex({
     roots: () => this.managedRootDirs(),
     scan: () => this.listAsync(),
@@ -2232,6 +2238,13 @@ export class GhostManager {
         }
       };
       const mutation: GhostExclusiveMutation = {
+        setEnabled: async (id, enabled, approval, check, afterDisabled) => {
+          assertCapabilityActive();
+          check?.();
+          const result = await this.setEnabledUnlocked(id, enabled, approval, check);
+          if (!enabled && 'ok' in result) await afterDisabled?.();
+          return result;
+        },
         writeDisabledMarker: (id) => {
           assertCapabilityActive();
           if (!isValidPluginInstallRelId(id) || !this.isRealDirChildRel(id)) {
@@ -3322,6 +3335,7 @@ export class GhostManager {
         }
         result.push({
           manifest: localizedManifest,
+          ...this.readNavIcon(dir, localizedManifest),
           dir,
           ...this.instanceProjection(relId, identity.ghostId, approvalResult, sources, registry),
           enabled: !retired && enabled,
@@ -3404,6 +3418,7 @@ export class GhostManager {
       const localizedManifest = this.readInstalledLocalizedManifest(dir, v.manifest);
       result.push({
         manifest: localizedManifest,
+        ...this.readNavIcon(dir, localizedManifest),
         dir,
         ...this.instanceProjection(relId, identity.ghostId, approvalResult, sources, registry),
         enabled: false,
@@ -3581,12 +3596,8 @@ export class GhostManager {
     assertCurrent?: () => void,
     afterDisabled?: () => Promise<void>,
   ): Promise<{ ok: true } | { rejection: UninstallRejection }> {
-    return this.runExclusiveMutation(async () => {
-      assertCurrent?.();
-      const result = await this.setEnabledUnlocked(id, enabled, expectedInstalledApproval, assertCurrent);
-      if (!enabled && 'ok' in result) await afterDisabled?.();
-      return result;
-    });
+    return this.runExclusiveMutation(mutation =>
+      mutation.setEnabled(id, enabled, expectedInstalledApproval, assertCurrent, afterDisabled));
   }
 
   private async setEnabledUnlocked(
@@ -3704,6 +3715,40 @@ export class GhostManager {
     this.options.log?.info('ghost enabled state changed', { id, enabled });
     this.options.onChanged?.(this.list());
     return { ok: true };
+  }
+
+  private readNavIcon(dir: string, manifest: GhostManifest): NavIconSources {
+    const file = manifest.mainView?.navIcon;
+    if (!file) return {};
+    try {
+      const target = resolveGhostContentPathSync(dir, file, { expect: 'file', label: 'navigation icon' });
+      const stampOf = (stat: fs.BigIntStats) => `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+      const cached = this.navIcons.get(target);
+      if (cached && cached.stamp === stampOf(fs.lstatSync(target, { bigint: true }))) {
+        return cached.icons;
+      }
+      const read = readBoundedFileNoFollowSyncWithStat(target, NAV_ICON_INPUT_BYTES, { containWithin: fs.realpathSync(dir) });
+      if (!read) throw new Error('missing or oversized');
+      const result = sanitizeNavIconFile(read.bytes, file);
+      const icons: NavIconSources = {};
+      const dataUrl = (svg: string) => 'data:image/svg+xml;base64,' + Buffer.from(svg).toString('base64');
+      if (result.ok) {
+        const motion = navIconMotion(result.svg);
+        icons.navIconDataUrl = motion?.playback
+          ? 'data:image/svg+xml,' + encodeURIComponent(motion.playback.svg)
+          : dataUrl(motion?.staticSvg ?? result.svg);
+        if (motion) icons.navIconStaticDataUrl = dataUrl(motion.staticSvg);
+        if (motion?.playback) icons.navIconPlaybackDurationMs = motion.playback.durationMs;
+      }
+      if (!result.ok) this.options.log?.warn('ghost navigation icon skipped', { id: manifest.id, code: result.code });
+      this.navIcons.delete(target);
+      if (this.navIcons.size >= 256) this.navIcons.delete(this.navIcons.keys().next().value!);
+      this.navIcons.set(target, { stamp: stampOf(read.stat), icons });
+      return icons;
+    } catch {
+      this.options.log?.warn('ghost navigation icon unavailable', { id: manifest.id });
+      return {};
+    }
   }
 
   private readInstalledIconDataUrl(dir: string, manifest: GhostManifest): string | null {
@@ -3880,6 +3925,9 @@ export class GhostManager {
     const v = manifestSource === 'stored-release' ? validateStoredGhostManifest(manifestRaw) : validateGhostManifest(manifestRaw);
     if (!v.ok) {
       return { rejection: { code: 'file-invalid', reason: `清单不合格:${v.reason}` } };
+    }
+    if (hasInvalidGhostNavIcon(manifestRaw)) {
+      this.options.log?.warn('ghost navigation icon path ignored', { id: v.manifest.id });
     }
     const transportError = ghostDeclaredNetworkTransportRejection(v.manifest);
     if (transportError) return { rejection: { code: 'file-invalid', reason: `NETWORK_INSECURE_ORIGIN: ${transportError}` } };
@@ -4494,6 +4542,7 @@ export class GhostManager {
     });
     const ghost: InstalledGhost = {
       manifest,
+      ...this.readNavIcon(finalDir, manifest),
       dir: finalDir,
       instanceKey,
       enabled: initiallyEnabled,
@@ -4993,6 +5042,7 @@ export class GhostManager {
 
     const ghost: InstalledGhost = {
       manifest,
+      ...this.readNavIcon(finalDir, manifest),
       dir: finalDir,
       enabled,
       approval: { state: 'approved', revision: receipt.revision },
@@ -5125,7 +5175,7 @@ export class GhostManager {
   async approveTrustedBundledInstall(
     manifest: GhostManifest,
     markerEnabled: boolean,
-    options: { sourceDir: string; installedRelId?: string },
+    options: { sourceDir: string; installedRelId?: string; beforeChange?: () => Promise<void> },
   ): Promise<boolean> {
     return this.runExclusiveMutation((mutation) =>
       mutation.approveTrustedBundledInstall(manifest, markerEnabled, options),
@@ -5135,7 +5185,7 @@ export class GhostManager {
   private async approveTrustedBundledInstallUnlocked(
     manifest: GhostManifest,
     markerEnabled: boolean,
-    options: { sourceDir: string; installedRelId?: string },
+    options: { sourceDir: string; installedRelId?: string; beforeChange?: () => Promise<void> },
   ): Promise<boolean> {
     if (this.options.isTrustedBundledId?.(manifest.id) !== true) {
       throw new Error(
@@ -5225,24 +5275,10 @@ export class GhostManager {
           current.receipt,
           this.receiptStore.skillSnapshotRoot(relId, current.receipt.revision),
         ));
-      if (!snapshotHealthy) {
+      if (!snapshotHealthy || current.receipt.enabled !== enabled) {
+        await options.beforeChange?.();
         await this.receiptStore.write(
-          {
-            ...current.receipt,
-            enabled,
-          },
-          { skillSourceDir: sourceDir, relId },
-        );
-        await this.finishTrustedBundledPublish(relId, pendingPublish);
-        this.untrustedApprovals.delete(this.isolationKey(relId));
-        return true;
-      }
-      if (current.receipt.enabled !== enabled) {
-        await this.receiptStore.write(
-          {
-            ...current.receipt,
-            enabled,
-          },
+          { ...current.receipt, enabled },
           { skillSourceDir: sourceDir, relId },
         );
         await this.finishTrustedBundledPublish(relId, pendingPublish);
@@ -5253,6 +5289,7 @@ export class GhostManager {
       this.untrustedApprovals.delete(this.isolationKey(relId));
       return false;
     }
+    await options.beforeChange?.();
     await this.receiptStore.write(
       createGhostInstallReceipt({
         manifest: approvedManifest,

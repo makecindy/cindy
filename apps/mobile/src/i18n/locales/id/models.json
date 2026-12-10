@@ -26,7 +26,7 @@
     "budgetDisabledHint": "Model ini perlu API key yang dikonfigurasi di perangkat jarak jauh dulu",
     "priceLine": "Input {{input}} · Output {{output}} per 1 juta token",
     "priceTitle": "Per 1 juta token",
-    "priceAmounts": "Input {{input}} · Output {{output}}",
+    "priceAmounts": "Masukan {{input}} · Keluaran {{output}}",
     "discountedVsStandard": "Sedang diskon, hemat {{percent}}% dari harga standar",
     "contextSuffix": "Konteks {{size}}",
     "fastTag": "Cepat",

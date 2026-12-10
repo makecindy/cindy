@@ -811,7 +811,7 @@ export function MainLayout() {
         | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget }
         | { type: 'plugin-engine-settings'; engineKey: string }
         | { type: 'device-management' }
-        | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot' | 'model-groups'; focusDeviceId?: string; connect?: string; intent?: 'topup'; imGroup?: 'cindy' | 'personal' },
+        | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot' | 'model-groups'; focusDeviceId?: string; connect?: string; intent?: 'topup'; imGroup?: 'cindy' | 'personal'; imApp?: 'wechat' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'x' },
     ) => {
       if (payload.type === 'chat-message') {
         const search = new URLSearchParams({ messageId: payload.messageId });
@@ -915,10 +915,11 @@ export function MainLayout() {
             : '';
         const intent = payload.tab === 'billing' && payload.intent === 'topup' ? '&intent=topup' : '';
         const imGroup = payload.tab === 'im-bot' && payload.imGroup ? `&imGroup=${payload.imGroup}` : '';
+        const imApp = payload.tab === 'im-bot' && payload.imApp ? `&imApp=${payload.imApp}` : '';
         const device = payload.tab === 'remote-control' && payload.focusDeviceId
           ? '&section=devices&device=' + encodeURIComponent(payload.focusDeviceId)
           : '';
-        navigate(`/settings?tab=${payload.tab}${connect}${intent}${imGroup}${device}`);
+        navigate(`/settings?tab=${payload.tab}${connect}${intent}${imGroup}${imApp}${device}`);
       }
     },
   );
