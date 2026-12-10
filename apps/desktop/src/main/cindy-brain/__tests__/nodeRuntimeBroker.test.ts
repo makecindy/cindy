@@ -894,6 +894,26 @@ describe('nodeRuntimeBroker · 进程生命周期', () => {
     expect(broker.stateOf('_ns__acme__node-ghost')).toBe('running');
     broker.destroyAll();
   });
+  it('delivers one quota preview to its pending request and ignores other or late IDs', async () => {
+    const ghost = fakeGhost();
+    const child = new FakeNodeProcess();
+    const broker = new GhostNodeRuntimeBroker({ getGhost: () => ghost, spawnProcess: () => child as unknown as NodeWorkerProcess });
+    const preview = vi.fn();
+    const request = broker.handleRequest('node-ghost', rpcRequest('usage'), { usageFeedback: { onPreview: preview, retryTimedOutUsage: true } });
+    await vi.waitFor(() => expect(child.received).toHaveLength(1));
+    const sent = child.received[0]!;
+    expect(sent.cindy).toMatchObject({ usagePreview: true, retryTimedOutUsage: true });
+    const notify = (requestId: unknown, usage: unknown) => child.send({ jsonrpc: '2.0', method: 'cindy/harness-usage-preview', params: { requestId, usage } });
+    notify('unknown', 'other');
+    notify(sent.id, 'first');
+    notify(sent.id, 'duplicate');
+    child.send({ jsonrpc: '2.0', id: sent.id, result: 'complete' });
+    await expect(request).resolves.toMatchObject({ ok: true, result: 'complete' });
+    notify(sent.id, 'late');
+    expect(preview).toHaveBeenCalledExactlyOnceWith('first');
+    broker.destroyAll();
+  });
+
   it('停用式 stop 立即拒绝在途请求并关闭进程', async () => {
     const ghost = fakeGhost();
     const child = new FakeNodeProcess();

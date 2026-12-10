@@ -160,6 +160,7 @@ export function chatServerTaskCards(endpoint: string, actorId: string, current: 
 const assistantSession = z.object({
   sessionId: z.string().min(1), resolved: z.boolean().optional(), projectDir: z.string().nullable(),
   deliveredSeq: z.record(z.string(), z.string().regex(/^\d+$/)).optional(),
+  previousSessionIds: z.array(z.string().min(1)).optional(),
 });
 export type ChatAssistantSessionRecord = z.infer<typeof assistantSession>;
 export function chatServerAssistantSessions(endpoint: string, actorId: string, current: () => boolean) {

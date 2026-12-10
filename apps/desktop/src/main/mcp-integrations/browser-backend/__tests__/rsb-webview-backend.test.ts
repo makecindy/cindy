@@ -108,6 +108,42 @@ afterEach(() => {
 });
 
 describe('RsbWebviewBackend — bundled recipe sessions', () => {
+  it('preserves existing CDP input transport and binds native key events to the guest', async () => {
+    const wc = fakeWc();
+    const send = vi.fn(async (_method: string) => ({}));
+    const events: Array<{ type: string; keyCode: string; modifiers?: string[] }> = [];
+    Object.assign(wc, {
+      executeJavaScript: vi.fn(async () => ({ ok: true })),
+      sendInputEvent(this: WebContents, event: { type: string; keyCode: string; modifiers?: string[] }) {
+        expect(this).toBe(wc);
+        events.push(event);
+      },
+      removeListener: vi.fn(),
+      debugger: { isAttached: () => true, sendCommand: send, on: vi.fn(), removeListener: vi.fn() },
+    });
+    const backend = new RsbWebviewBackend({
+      registry: fakeRegistry([{ sessionId: 'owner', tabId: 't', webContentsId: 1 }], new Map([['t', wc]])),
+      getActiveSessionId: () => 'owner',
+      bridge: { getHostWebContents: () => null, logger: logger() }, logger: logger(),
+    });
+    try {
+      const begin = await backend.call({ action: 'recipeCommand', targetId: 't', recipeCommand: { method: 'Cindy.begin' } });
+      const sessionId = (begin.data as { sessionId: string }).sessionId;
+      for (const method of ['Input.dispatchKeyEvent', 'Input.insertText']) {
+        const reply = await backend.call({ action: 'recipeCommand', targetId: 't', recipeCommand: { method, sessionId, params: { key: 'Enter', text: 'text' } } });
+        expect(reply.ok).toBe(true);
+        expect(send.mock.calls.some(([sent]) => sent === method)).toBe(true);
+      }
+      const reply = await backend.call({ action: 'act', targetId: 't', request: { kind: 'press', key: 'Shift+Enter' } });
+      expect(reply.ok).toBe(true);
+      expect(events).toEqual([
+        { type: 'keyDown', keyCode: 'ENTER', modifiers: ['shift'] },
+        { type: 'char', keyCode: '\r', modifiers: ['shift'] },
+        { type: 'keyUp', keyCode: 'ENTER', modifiers: ['shift'] },
+      ]);
+    } finally { await backend.dispose(); }
+  });
+
   it('routes commands to the owning guest, rejects another session and releases listeners', async () => {
     const wc = fakeWc();
     const send = vi.fn(async (_method: string) => ({ root: { nodeId: 42 } }));

@@ -6627,9 +6627,9 @@ SECTION 2: npm packages (1740 packages)
 - bplist-creator@0.1.0 — MIT — https://github.com/nearinfinity/node-bplist-creator
 - bplist-parser@0.3.1 — MIT — https://github.com/nearinfinity/node-bplist-parser
 - bplist-parser@0.3.2 — MIT — https://github.com/nearinfinity/node-bplist-parser
-- brace-expansion@1.1.16 — MIT — https://github.com/juliangruber/brace-expansion
-- brace-expansion@2.1.2 — MIT — https://github.com/juliangruber/brace-expansion
-- brace-expansion@5.0.8 — MIT — https://github.com/juliangruber/brace-expansion
+- brace-expansion@1.1.22 — MIT — https://github.com/juliangruber/brace-expansion
+- brace-expansion@2.1.8 — MIT — https://github.com/juliangruber/brace-expansion
+- brace-expansion@5.1.4 — MIT — https://github.com/juliangruber/brace-expansion
 - braces@3.0.3 — MIT — https://github.com/micromatch/braces
 - browserslist@4.28.6 — MIT — https://github.com/browserslist/browserslist
 - bser@2.1.1 — Apache-2.0 — https://github.com/facebook/watchman
@@ -6714,7 +6714,7 @@ SECTION 2: npm packages (1740 packages)
 - crc32-stream@4.0.3 — MIT — https://github.com/archiverjs/node-crc32-stream
 - crelt@1.0.7 — MIT — https://code.haverbeke.berlin/marijn/crelt
 - cross-fetch@3.2.0 — MIT — https://github.com/lquixada/cross-fetch
-- cross-spawn@7.0.6 — MIT — https://github.com/moxystudio/node-cross-spawn
+- cross-spawn@7.1.2 — MIT — https://github.com/moxystudio/node-cross-spawn
 - crossws@0.3.5 — MIT — https://github.com/h3js/crossws
 - crypt@0.0.2 — BSD-3-Clause — https://github.com/pvorb/node-crypt
 - css-in-js-utils@3.1.0 — MIT — https://github.com/robinweser/css-in-js-utils
@@ -7577,7 +7577,7 @@ SECTION 2: npm packages (1740 packages)
 - shebang-regex@3.0.0 — MIT — https://github.com/sindresorhus/shebang-regex
 - shell-env@4.0.3 — MIT — https://github.com/sindresorhus/shell-env
 - shell-path@3.1.0 — MIT — https://github.com/sindresorhus/shell-path
-- shell-quote@1.10.0 — MIT — http://github.com/ljharb/shell-quote
+- shell-quote@1.12.0 — MIT — http://github.com/ljharb/shell-quote
 - sherpa-onnx-darwin-arm64@1.13.8 — Apache-2.0 — https://github.com/csukuangfj/sherpa-onnx
 - sherpa-onnx-darwin-x64@1.13.8 — Apache-2.0 — https://github.com/csukuangfj/sherpa-onnx
 - sherpa-onnx-linux-arm64@1.13.8 — Apache-2.0 — https://github.com/csukuangfj/sherpa-onnx
@@ -7652,7 +7652,7 @@ SECTION 2: npm packages (1740 packages)
 - supports-preserve-symlinks-flag@1.0.0 — MIT — https://github.com/inspect-js/node-supports-preserve-symlinks-flag
 - svgo@4.1.0 — MIT — https://github.com/svg/svgo
 - tailwind-merge@2.6.1 — MIT — https://github.com/dcastil/tailwind-merge
-- tar@7.5.22 — BlueOak-1.0.0 — https://github.com/isaacs/node-tar
+- tar@7.5.24 — BlueOak-1.0.0 — https://github.com/isaacs/node-tar
 - tar-fs@2.1.5 — MIT — https://github.com/mafintosh/tar-fs
 - tar-stream@2.2.0 — MIT — https://github.com/mafintosh/tar-stream
 - terminal-link@2.1.1 — MIT — https://github.com/sindresorhus/terminal-link
@@ -36270,7 +36270,7 @@ WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN 
 OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[284] Applies to: npm:brace-expansion@1.1.16, npm:brace-expansion@2.1.2
+[284] Applies to: npm:brace-expansion@1.1.22, npm:brace-expansion@2.1.8
 ------------------------------------------------------------------------------
 MIT License
 
@@ -36295,7 +36295,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[285] Applies to: npm:brace-expansion@5.0.8
+[285] Applies to: npm:brace-expansion@5.1.4
 ------------------------------------------------------------------------------
 MIT License
 
@@ -37625,7 +37625,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[316] Applies to: npm:common-ancestor-path@2.0.0, npm:lru-cache@11.5.2, npm:lru-cache@11.5.4, npm:minipass@7.1.3, npm:path-scurry@1.11.1, npm:path-scurry@2.0.2, npm:sax@1.6.0, npm:sax@1.6.1, npm:tar@7.5.22
+[316] Applies to: npm:common-ancestor-path@2.0.0, npm:lru-cache@11.5.2, npm:lru-cache@11.5.4, npm:minipass@7.1.3, npm:path-scurry@1.11.1, npm:path-scurry@2.0.2, npm:sax@1.6.0, npm:sax@1.6.1, npm:tar@7.5.24
 ------------------------------------------------------------------------------
 # Blue Oak Model License
 
@@ -38304,7 +38304,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[334] Applies to: npm:cross-spawn@7.0.6
+[334] Applies to: npm:cross-spawn@7.1.2
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -50747,7 +50747,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[682] Applies to: npm:shell-quote@1.10.0
+[682] Applies to: npm:shell-quote@1.12.0
 ------------------------------------------------------------------------------
 The MIT License
 
