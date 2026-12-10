@@ -53,6 +53,7 @@ const runState = new Map<TeamEnableRun, {
   firstAssignmentConfirmed: boolean;
   appendedAssignmentReceipts: AppendedAssignmentReceipts;
   onLeadInputSent?: () => void;
+  onLeadInputRejected?: () => void;
   noteTeamEnd: (event: TeamEndEvent) => void;
   deviceId: string | undefined;
 }>();
@@ -134,10 +135,11 @@ export const orcaTeamEnableRuns = {
     result: CreatedMember,
     form: CreateWorkerForm,
     foreground: boolean,
-  ) => void, { viewId, createsCompanionLead = false, onLeadInputSent, onAppendedCreated }: {
+  ) => void, { viewId, createsCompanionLead = false, onLeadInputSent, onLeadInputRejected, onAppendedCreated }: {
     viewId?: string;
     createsCompanionLead?: boolean;
     onLeadInputSent?: () => void;
+    onLeadInputRejected?: () => void;
     onAppendedCreated?: (result: CreatedMember, form: CreateWorkerForm) => void;
   }): TeamEnableRun | null {
     if (!isOrcaTeamModeEnabled() || input.members.length === 0) return null;
@@ -167,6 +169,7 @@ export const orcaTeamEnableRuns = {
       firstAssignmentConfirmed: false,
       appendedAssignmentReceipts: emptyAssignmentReceipts,
       onLeadInputSent,
+      onLeadInputRejected,
       noteTeamEnd,
       deviceId,
     };
@@ -248,6 +251,15 @@ export const orcaTeamEnableRuns = {
       state.leadInputSent = true;
       state.onLeadInputSent?.();
       if (runState.get(run) === state) publish({ ...snapshot });
+    };
+  },
+  captureLeadInputRejection(leadSessionId: string): (() => void) | undefined {
+    const owner = getDataOwnerGeneration();
+    const run = snapshot.runs.find(item => item.sourceSessionId === leadSessionId && runState.get(item)?.newTask);
+    const state = run && runState.get(run);
+    if (!state?.onLeadInputRejected) return;
+    return () => {
+      if (!state.leadInputSent && isDataOwnerGenerationCurrent(owner)) state.onLeadInputRejected?.();
     };
   },
   hasSentLeadInput(run: TeamEnableRun) {

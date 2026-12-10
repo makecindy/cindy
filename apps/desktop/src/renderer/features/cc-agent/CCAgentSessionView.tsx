@@ -495,6 +495,8 @@ import {
   dispatchDeferredUiAssignment,
   getRecoverableAppendedUiAssignments,
   getRecoverableDeferredUiAssignment,
+  getDeferredUiAssignmentRevision,
+  subscribeDeferredUiAssignments,
   type DeferredUiAssignment,
 } from './deferredUiAssignment';
 import { shouldFallbackVendorModel } from './lib/vendorModelFallback';
@@ -2084,6 +2086,7 @@ function CCAgentSessionContent({
   const cindyMakeInputLocked = Boolean(
     cindyMakeComposerPhase || cindyMakePendingTest || remoteMakeCards.blocked,
   );
+  const assignmentRevision = useSyncExternalStore(subscribeDeferredUiAssignments, getDeferredUiAssignmentRevision);
   useEffect(() => {
     if (!sessionId || !isOrcaLeadSessionView || !historyLoaded) return;
     const first = getRecoverableDeferredUiAssignment({
@@ -2106,7 +2109,7 @@ function CCAgentSessionContent({
     for (const assignment of appended) {
       void dispatchDeferredUiAssignment(sessionId, assignment, { appended: true }).catch(onRecoveryError);
     }
-  }, [historyLoaded, isOrcaLeadSessionView, messages, remoteConn, remoteDeviceId, sessionId, t]);
+  }, [assignmentRevision, historyLoaded, isOrcaLeadSessionView, messages, remoteConn, remoteDeviceId, sessionId, t]);
   useEffect(() => {
     return subscribeWorkLouderCodexAction((action) => {
       if (action.type !== 'command') return false;
@@ -5057,12 +5060,6 @@ function CCAgentSessionContent({
           sendOptions,
         );
         if (accepted && sessionId && replyQuote) clearSentBotReplyQuote(sessionId, replyQuote);
-        if (accepted && sessionId) {
-          void dispatchDeferredUiAssignment(sessionId, undefined).catch((err) => {
-            log.error('recover deferred Worker assignment after user message failed', err);
-            toast.error(t('newChat.collaboration.assignmentFailed'));
-          });
-        }
         return accepted;
       }
       const followStartGeneration = readSendFollowCancelGeneration(sessionId);
@@ -5078,12 +5075,6 @@ function CCAgentSessionContent({
         sendOptions,
       );
       if (accepted && sessionId && replyQuote) clearSentBotReplyQuote(sessionId, replyQuote);
-      if (accepted && sessionId) {
-        void dispatchDeferredUiAssignment(sessionId, undefined).catch((err) => {
-          log.error('recover deferred Worker assignment after user message failed', err);
-          toast.error(t('newChat.collaboration.assignmentFailed'));
-        });
-      }
       return accepted;
     },
     [

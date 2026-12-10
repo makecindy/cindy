@@ -14310,6 +14310,7 @@ type SendMessageOpts = {
   replyQuote?: import('../../shared/chatReplyQuote').ChatReplyQuote;
   beforeEnqueue?: () => Promise<boolean>;
   onInputCreated?: (clientId: string) => void;
+  onLocalInputRejected?: () => void;
   onRemoteAccepted?: () => void;
   onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
   annotationBurnFailure?: 'abort';
@@ -14611,6 +14612,7 @@ async function sendMessageCore(
             (message) => !(message.clientId === queued.clientId && message.isPendingPersist),
           ),
         }));
+        opts.onLocalInputRejected?.();
         return false;
       }
     } catch (err) {
@@ -14705,6 +14707,12 @@ async function sendMessageCore(
         recoverableError: null,
         errorRetryText: null,
       }));
+      if (opts?.onLocalInputRejected && !operation.origin) {
+        const code = extractIpcError(err)?.code;
+        if (code === 'INVALID_PARAMS' || code === 'PERMISSION_DENIED' || code === 'UNSUPPORTED_CAPABILITY') {
+          opts.onLocalInputRejected();
+        }
+      }
       return false;
     });
 }

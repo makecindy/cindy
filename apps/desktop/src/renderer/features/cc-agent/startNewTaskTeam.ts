@@ -6,9 +6,11 @@ import type { FirstMessageIdentity } from '@/state/pendingFirstMessage';
 import {
   createDeferredUiAssignment,
   dispatchDeferredUiAssignment,
+  releaseRejectedLeadInputRequirement,
   rememberDeferredUiAssignment,
   type DeferredUiAssignment,
 } from './deferredUiAssignment';
+import { buildDraftWorkerInitialTask } from './draftWorkerHandoff';
 import type { NewTaskTeamDraft } from './newTaskTeamDraft';
 import { createOrcaEnableRequest, requestCreateOrcaMember } from './orcaMemberCreation';
 import { orcaTeamEnableRuns } from './orcaTeamEnableRun';
@@ -33,6 +35,8 @@ export async function startNewTaskTeam(
   const leadInputBeforeMs = goalInputBeforeMs ?? firstMessageAtMs;
   const appendedInputBeforeMs = Number.isFinite(leadInputBeforeMs) ? leadInputBeforeMs : Date.now();
   let leadInputAccepted = false;
+  let leadInputRejected = false;
+  let supportsDeferredAssignment = !deviceId;
   let assignment: DeferredUiAssignment | undefined;
   const appendedAssignments = new Map<string, DeferredUiAssignment>();
   const onAssignmentFailure = (err: unknown) => {
@@ -60,32 +64,39 @@ export async function startNewTaskTeam(
           ? i18n.t(`orca.createWorker.templates.${member.form.role}.name`)
           : member.form.role,
     })),
-    enableFirst: request => enable({ ...request, deviceId, deferredLeadInput: leadInput }),
-    append: request => requestCreateOrcaMember({
+    enableFirst: request => enable({
       ...request,
       deviceId,
-      form: request.form.initialTask.trim() ? { ...request.form, initialTask: '' } : request.form,
+      deferredLeadInput: leadInput,
+      onRemoteDeferredAssignmentSupport: (supported) => { supportsDeferredAssignment = supported; },
     }),
+    append: request => {
+      const { form } = request;
+      if (!form.initialTask.trim()) return requestCreateOrcaMember({ ...request, deviceId });
+      const initialTask = supportsDeferredAssignment ? '' : buildDraftWorkerInitialTask(form.initialTask, leadInput);
+      return requestCreateOrcaMember({ ...request, deviceId, form: { ...form, initialTask: initialTask ?? '' } });
+    },
   }, team.draft, (result, form) => {
-    if (result.uiAssignmentSnapshotBeforeMs === undefined) return;
+    if (!supportsDeferredAssignment || result.uiAssignmentSnapshotBeforeMs === undefined) return;
     assignment = createDeferredUiAssignment({
       options: { workerAgent: form.agent, deferDelegateTask: true, delegateTask: form.initialTask },
       workerSessionId: result.workerSessionId,
       snapshotBeforeMs: Number.isFinite(leadInputBeforeMs)
         ? Math.min(leadInputBeforeMs, result.uiAssignmentSnapshotBeforeMs)
         : result.uiAssignmentSnapshotBeforeMs,
-      leadMessageClientId: firstMessageIdentity?.clientId,
+      leadMessageClientId: leadInputRejected ? undefined : firstMessageIdentity?.clientId,
       deviceId,
     });
     rememberDeferredUiAssignment(leadSessionId, assignment);
     if (leadInputAccepted) dispatchAssignment(hasFirstMessageTime);
   }, {
     onAppendedCreated: (result, form) => {
+      if (!supportsDeferredAssignment) return;
       const task = createDeferredUiAssignment({
         options: { workerAgent: form.agent, deferDelegateTask: true, delegateTask: form.initialTask },
         workerSessionId: result.workerSessionId,
         snapshotBeforeMs: appendedInputBeforeMs,
-        leadMessageClientId: firstMessageIdentity?.clientId,
+        leadMessageClientId: leadInputRejected ? undefined : firstMessageIdentity?.clientId,
         deviceId,
       });
       if (!task) return;
@@ -98,6 +109,11 @@ export async function startNewTaskTeam(
       dispatchAssignment(true);
       for (const task of appendedAssignments.values()) dispatchAppendedAssignment(task, true);
       appendedAssignments.clear();
+    },
+    onLeadInputRejected: () => {
+      if (!firstMessageIdentity || leadInputRejected) return;
+      leadInputRejected = true;
+      releaseRejectedLeadInputRequirement(leadSessionId, firstMessageIdentity.clientId);
     },
   });
   if (!run) return;

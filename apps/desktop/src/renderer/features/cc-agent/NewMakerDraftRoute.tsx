@@ -7469,6 +7469,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   mentions,
                   {
                     firstMessageIdentity,
+                    ...(shouldEnableCollab && effectiveCollab.team ? {
+                      onLocalInputRejected: orcaTeamEnableRuns.captureLeadInputRejection(newSession.id),
+                    } : {}),
                     ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
                     ...(opts?.voiceDictation ? { voiceDictation: true } : {}),
                     ...(opts?.agentReferences?.length
@@ -7959,6 +7962,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               mentions,
               {
                 ...(teamFirstMessageIdentity ? { firstMessageIdentity: teamFirstMessageIdentity } : {}),
+                ...(newTaskTeam ? {
+                  onLocalInputRejected: orcaTeamEnableRuns.captureLeadInputRejection(newSession.id),
+                } : {}),
                 ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),
                 ...(opts?.voiceDictation ? { voiceDictation: true } : {}),
                 ...(opts?.agentReferences?.length

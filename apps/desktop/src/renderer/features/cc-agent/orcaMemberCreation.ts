@@ -232,6 +232,7 @@ interface CompanionLaunch {
 interface OrcaEnableMemberInput extends OrcaMemberInput {
   companion?: CompanionLaunch;
   deferredLeadInput?: string;
+  onRemoteDeferredAssignmentSupport?: (supported: boolean) => void;
 }
 
 function createCompanionLead(form: CreateWorkerForm, companion: CompanionLaunch) {
@@ -317,8 +318,9 @@ export function createOrcaEnableRequest() {
           await enableRemoteCollabForSession(remote);
           return { status: 'single-complete', leadSessionId: targetLeadId };
         }
-        const receipt = await requestRemoteCollabForSession(remote, () => {
+        const receipt = await requestRemoteCollabForSession(remote, (supportsDeferredAssignment) => {
           assertCreationMayProceed(shouldProceed);
+          input.onRemoteDeferredAssignmentSupport?.(supportsDeferredAssignment);
           stage = 'remote-write';
         });
         return creationReceipt(receipt, targetLeadId, label);

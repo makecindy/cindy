@@ -10,6 +10,7 @@ import {
   dispatchDeferredUiAssignment,
   getRecoverableAppendedUiAssignments,
   getRecoverableDeferredUiAssignment,
+  releaseRejectedLeadInputRequirement,
   rememberDeferredUiAssignment,
   setDeferredUiAssignmentOwner,
 } from '../deferredUiAssignment';
@@ -241,6 +242,39 @@ describe('deferredUiAssignment', () => {
       { ...recovery.messages[0], isPendingPersist: true },
       { ...recovery.messages[0], clientId: 'later' },
     ] })).toEqual([]);
+  });
+
+  it('only relaxes pending assignments bound to the rejected input on its Lead', async () => {
+    const assignment = {
+      workerSessionId: 'first-worker', initialTask: 'Review', snapshotBeforeMs: 1_000, leadMessageClientId: 'original',
+    };
+    const appended = { ...assignment, workerSessionId: 'next-worker' };
+    const uncertain = { ...assignment, workerSessionId: 'uncertain-worker' };
+    const differentInput = { ...assignment, workerSessionId: 'other-worker', leadMessageClientId: 'other-original' };
+    rememberDeferredUiAssignment('first-lead', assignment);
+    rememberDeferredUiAssignment('first-lead', appended, { appended: true });
+    rememberDeferredUiAssignment('first-lead', uncertain, { appended: true });
+    rememberDeferredUiAssignment('first-lead', differentInput, { appended: true });
+    rememberDeferredUiAssignment('other-lead', assignment);
+    localDispatch.mockRejectedValueOnce(new Error('Assignment delivery unknown'));
+    await expect(dispatchDeferredUiAssignment('first-lead', uncertain, { appended: true })).rejects.toThrow('unknown');
+
+    const recovery = {
+      leadSessionId: 'first-lead',
+      messages: [{ role: 'user', clientId: 'manual', createdAt: new Date(2_000).toISOString() }],
+      remoteRouteUnavailable: false,
+    };
+    expect(getRecoverableDeferredUiAssignment(recovery)).toBeUndefined();
+    expect(getRecoverableAppendedUiAssignments(recovery)).toEqual([]);
+    releaseRejectedLeadInputRequirement('first-lead', 'original');
+
+    const first = getRecoverableDeferredUiAssignment(recovery);
+    expect(first).toMatchObject({ workerSessionId: 'first-worker', snapshotBeforeMs: 1_000 });
+    expect(first).not.toHaveProperty('leadMessageClientId');
+    expect(getRecoverableAppendedUiAssignments(recovery)).toEqual([
+      { workerSessionId: 'next-worker', initialTask: 'Review', snapshotBeforeMs: 1_000 },
+    ]);
+    expect(getRecoverableDeferredUiAssignment({ ...recovery, leadSessionId: 'other-lead' })).toBeUndefined();
   });
 
   it('deduplicates overlapping assignment recovery independently for each Worker', async () => {

@@ -17,6 +17,8 @@ const STORAGE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 let activeDataOwnerId: string | null = null;
 const dispatchesInFlight = new Map<string, Promise<void>>();
 const consumedAssignments = new Set<string>();
+const assignmentListeners = new Set<() => void>();
+let assignmentRevision = 0;
 
 interface StoredAssignment {
   assignment: DeferredUiAssignment;
@@ -71,6 +73,20 @@ export function setDeferredUiAssignmentOwner(ownerId: string | null): void {
   activeDataOwnerId = ownerId;
 }
 
+export function subscribeDeferredUiAssignments(listener: () => void): () => void {
+  assignmentListeners.add(listener);
+  return () => { assignmentListeners.delete(listener); };
+}
+
+export function getDeferredUiAssignmentRevision(): number {
+  return assignmentRevision;
+}
+
+function notifyPendingAssignmentsChanged() {
+  assignmentRevision++;
+  for (const listener of assignmentListeners) listener();
+}
+
 export function rememberDeferredUiAssignment(
   leadSessionId: string,
   assignment: DeferredUiAssignment | undefined,
@@ -82,6 +98,22 @@ export function rememberDeferredUiAssignment(
   const entryKey = appended ? appendedAssignmentKey(leadSessionId, assignment.workerSessionId) : leadSessionId;
   table[entryKey] = { assignment, state: 'pending', createdAt: Date.now() };
   writeTable(table);
+  notifyPendingAssignmentsChanged();
+}
+
+export function releaseRejectedLeadInputRequirement(leadSessionId: string, clientId: string): void {
+  const table = readTable();
+  let changed = false;
+  for (const [key, entry] of Object.entries(table)) {
+    const { leadMessageClientId, ...assignment } = entry.assignment;
+    if (entry.state !== 'pending' || leadMessageClientId !== clientId) continue;
+    if (key !== leadSessionId && key !== appendedAssignmentKey(leadSessionId, assignment.workerSessionId)) continue;
+    table[key] = { ...entry, assignment };
+    changed = true;
+  }
+  if (!changed) return;
+  writeTable(table);
+  notifyPendingAssignmentsChanged();
 }
 
 export function createDeferredUiAssignment(params: {
