@@ -455,6 +455,33 @@ test('packaged smoke forwards the native ABI request and fails when the app omit
   });
 });
 
+test('only macOS native ABI smoke passes the mock keychain switch', { skip: process.platform === 'win32' && 'POSIX shell stands in for the packaged app' }, async () => {
+  await withTemp(async dir => {
+    const smoke = fileURLToPath(new URL('../../apps/desktop/scripts/smoke-packaged.mjs', import.meta.url));
+    for (const platform of ['darwin', 'linux', 'win32']) {
+      const executable = path.join(dir, ...packagedDesktopLayout(platform, 'Cindy').executable.split('/'));
+      await mkdir(path.dirname(executable), { recursive: true });
+      await writeFile(executable, [
+        '#!/bin/sh',
+        'printf \'%s\\n\' "$@"',
+        'if [ -n "$CINDY_NATIVE_ABI_SMOKE_DIR" ]; then',
+        '  printf \'{"ok":true,"native_abi":{"schemaVersion":1}}\\n\' > "$CINDY_NATIVE_ABI_SMOKE_DIR/desktop-native-abi-result.json"',
+        'else',
+        '  printf \'{"ok":true,"schema_version":1,"tables":{"sessions":0,"messages":0,"migration_meta":0}}\\n\'',
+        'fi',
+      ].join('\n'), { mode: 0o755 });
+      for (const nativeAbi of [true, false]) {
+        const args = [smoke, `--platform=${platform}`, '--arch=arm64', `--out-dir=${dir}`];
+        if (nativeAbi) args.push(`--native-abi-out=${path.join(dir, 'native-abi.json')}`);
+        const result = spawnSync(process.execPath, args, { encoding: 'utf8' });
+        const label = `${platform} nativeAbi=${nativeAbi}`;
+        assert.equal(result.status, 0, `${label}: ${result.stderr}`);
+        assert.equal(result.stdout.split('\n').includes('--use-mock-keychain'), platform === 'darwin' && nativeAbi, label);
+      }
+    }
+  });
+});
+
 test('ordinary Desktop startup stays on its original path without both packaged smoke switches', () => {
   const mainFile = (name: string) => {
     const file = path.join(repo, 'apps/desktop/src/main', name);

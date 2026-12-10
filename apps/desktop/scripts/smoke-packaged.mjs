@@ -108,6 +108,7 @@ const child = spawn(
     `--smoke-user=${SMOKE_USER}`,
     ...(pluginStorage ? ['--smoke-plugin-storage'] : []),
     ...(nativeAbiOut ? ['--smoke-native-abi'] : []),
+    ...(nativeAbiOut && platform === 'darwin' ? ['--use-mock-keychain'] : []),
     `--user-data-dir=${tmpUserData}`,
   ],
   {
