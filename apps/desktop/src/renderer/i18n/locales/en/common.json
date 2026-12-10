@@ -1225,7 +1225,7 @@
       "scrollHint": "Scroll up or down in the selection, or choose Auto Scroll.",
       "recordHint": "Draw on the preview to annotate the recording.",
       "format": "Format",
-      "videoFormat": "Video (WebM)",
+      "videoFormat": "Video (MP4)",
       "prepareHint": "Starts after a 3-second countdown.",
       "countdown": "Recording starts in {{count}}",
       "systemAudio": "Speaker",
@@ -10378,6 +10378,8 @@
         "subscribeToolExecutionDetail": "Receives tool names, inputs, results and errors. Observes without changing execution.",
         "subscribeNativeRecovery": "Native recovery events",
         "subscribeNativeRecoveryDetail": "Receives engine status for retries, context compaction, and session stops.",
+        "subscribeComposerState": "Composer snapshot events",
+        "subscribeComposerStateDetail": "Receives unsent draft text, attachment metadata, pending runtime settings, and the context token count for the open local session.",
         "subscribeTaskState": "Session state events",
         "subscribeTaskStateDetail": "Receives changes to running, waiting, completion, archive and hidden session states.",
         "subscribeActivity": "Observes when the AI is thinking and when it is waiting on you",
@@ -10533,6 +10535,7 @@
             "composer_toolbar": "input toolbar",
             "session_header": "session header",
             "statusbar": "status bar",
+            "statusbar_trailing": "right side of the status bar",
             "message_actions": "message action bar",
             "message_menu": "message menu",
             "turn_footer": "reply footer",
@@ -16335,7 +16338,14 @@
           "earlierSteps_one": "… {{count}} earlier step not shown",
           "earlierSteps_other": "… {{count}} earlier steps not shown",
           "recordTitle_one": "Activity log · {{count}} step · {{elapsed}}",
-          "recordTitle_other": "Activity log · {{count}} steps · {{elapsed}}"
+          "recordTitle_other": "Activity log · {{count}} steps · {{elapsed}}",
+          "planOmittedBefore_one": "… {{count}} earlier step hidden",
+          "planOmittedBefore_other": "… {{count}} earlier steps hidden",
+          "planOmittedAfter_one": "… {{count}} more step hidden",
+          "planOmittedAfter_other": "… {{count}} more steps hidden",
+          "planRecordTitle": "Activity log · {{completed}}/{{total}} · {{elapsed}}",
+          "recordTitleWithPlan_one": "Activity log · {{completed}}/{{total}} · {{count}} step · {{elapsed}}",
+          "recordTitleWithPlan_other": "Activity log · {{completed}}/{{total}} · {{count}} steps · {{elapsed}}"
         },
         "images": {
           "notSent_one": "{{count}} image could not be sent as an attachment.",
@@ -17566,6 +17576,7 @@
       "inputNotSupported": "This computer does not support sending this type of message to the session.",
       "taskClearedBeforeSend": "The session was cleared or is being cleared. The message is still saved on this device.",
       "invalidInput": "The computer rejected the message because its contents are invalid.",
+      "maintenanceRetry": "The Cindy background service is preparing for maintenance. Your draft is saved. Try again later.",
       "profileInUseByDesktop": "This data is in use by the Cindy desktop app running on its own. Quit it, then send again.",
       "other": "This action did not finish. Try again in a moment.",
       "deleteConfirmTitle": "Delete this message?",
@@ -20430,6 +20441,7 @@
         "custom": "Drag project rows"
       },
       "filterCreatorsHeading": "Buddies",
+      "showTeammateTasks": "Show buddy sessions",
       "filterCreatorsAny": "All",
       "hideHeading": "Hide",
       "hideOptions": {
@@ -27005,6 +27017,8 @@
     "refresh": "Refresh quota"
   },
   "subscriptionAccounts": {
+    "readingUsage": "Reading remaining quota…",
+    "usageTimedOut": "Quota read timed out",
     "refreshUsage": "Refresh remaining quota",
     "managementUnavailable": "Subscription accounts can’t be managed in this window.",
     "pluginLoginTimeout": "Sign-in timed out. Try signing in again.",
@@ -27187,7 +27201,9 @@
     "invalid": "This Cindy file is invalid or damaged. Get a new copy.",
     "failed": "Could not import this file. Try again.",
     "themeInstalled": "Theme added. Select it in Appearance settings.",
-    "refreshFailed": "Theme installed, but the list could not refresh. Refresh it in Appearance settings."
+    "refreshFailed": "Theme installed, but the list could not refresh. Refresh it in Appearance settings.",
+    "installInCindy": "Install in Cindy",
+    "packageReadyHint": "Cindy plugin or theme package, ready to install."
   },
   "modelGroups": {
     "title": "Smart routing",

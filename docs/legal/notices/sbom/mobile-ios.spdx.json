@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-mobile-ios",
-  "documentNamespace": "https://cindy.app/spdx/mobile-ios/0307e4004afaf9c012b09b08f3acccc976244b9a155ea2c5f7dcbf0c84fa62c9",
+  "documentNamespace": "https://cindy.app/spdx/mobile-ios/f1619416f1019c228643b560dde58f0c0fb75f0af9daef506793535a5f8abea1",
   "creationInfo": {
-    "created": "2026-12-10T11:09:54Z",
+    "created": "2026-12-10T13:56:41Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -7549,23 +7549,6 @@
     },
     {
       "name": "nanoid",
-      "SPDXID": "SPDXRef-Package-80ad184a0e4c0576",
-      "versionInfo": "3.3.16",
-      "downloadLocation": "https://github.com/ai/nanoid",
-      "filesAnalyzed": false,
-      "licenseConcluded": "MIT",
-      "licenseDeclared": "MIT",
-      "copyrightText": "NOASSERTION",
-      "externalRefs": [
-        {
-          "referenceCategory": "PACKAGE-MANAGER",
-          "referenceType": "purl",
-          "referenceLocator": "pkg:npm/nanoid@3.3.16"
-        }
-      ]
-    },
-    {
-      "name": "nanoid",
       "SPDXID": "SPDXRef-Package-f1f7e9b95d53e9e2",
       "versionInfo": "3.3.18",
       "downloadLocation": "https://github.com/ai/nanoid",
@@ -8139,23 +8122,6 @@
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
           "referenceLocator": "pkg:npm/pngjs@3.4.0"
-        }
-      ]
-    },
-    {
-      "name": "postcss",
-      "SPDXID": "SPDXRef-Package-de2734fc17053fb9",
-      "versionInfo": "8.5.19",
-      "downloadLocation": "https://github.com/postcss/postcss",
-      "filesAnalyzed": false,
-      "licenseConcluded": "MIT",
-      "licenseDeclared": "MIT",
-      "copyrightText": "NOASSERTION",
-      "externalRefs": [
-        {
-          "referenceCategory": "PACKAGE-MANAGER",
-          "referenceType": "purl",
-          "referenceLocator": "pkg:npm/postcss@8.5.19"
         }
       ]
     },
@@ -12626,11 +12592,6 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-80ad184a0e4c0576"
-    },
-    {
-      "spdxElementId": "SPDXRef-DOCUMENT",
-      "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-f1f7e9b95d53e9e2"
     },
     {
@@ -12797,11 +12758,6 @@
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-f2a403c740d0c721"
-    },
-    {
-      "spdxElementId": "SPDXRef-DOCUMENT",
-      "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-de2734fc17053fb9"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

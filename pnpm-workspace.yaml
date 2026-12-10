@@ -18,7 +18,7 @@ supportedArchitectures:
 overrides:
   "@electron/rebuild": ^4.0.3
   protobufjs: 7.6.5
-  tar: ^7.5.21
+  tar: ^7.5.24
   brace-expansion@^1.0.0: ^1.1.22
   brace-expansion@^2.0.0: ^2.1.8
   brace-expansion@^5.0.0: ^5.1.4
@@ -36,6 +36,8 @@ overrides:
   shell-quote@^1.0.0: ^1.11.0
   cross-spawn@^6.0.0: ^6.0.10
   cross-spawn@^7.0.0: ^7.1.2
+  undici@^6.0.0: ^6.29.2
+  undici@^7.0.0: ^7.30.5
 patchedDependencies:
   "@earendil-works/pi-ai@0.85.1": dependency-patches/@earendil-works__pi-ai@0.85.1.patch
   "@discordjs/ws@1.2.3": dependency-patches/@discordjs__ws@1.2.3.patch

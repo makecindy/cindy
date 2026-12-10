@@ -1213,7 +1213,7 @@
       "scrollHint": "선택 영역에서 위아래로 스크롤하거나 자동 스크롤을 선택하세요",
       "recordHint": "미리 보기에 그린 주석은 녹화에 포함됩니다.",
       "format": "형식",
-      "videoFormat": "동영상 (WebM)",
+      "videoFormat": "동영상 (MP4)",
       "prepareHint": "시작을 누르면 3초 후 녹화됩니다.",
       "countdown": "{{count}}초 후 녹화 시작",
       "systemAudio": "스피커",
@@ -10317,6 +10317,8 @@
         "subscribeToolExecutionDetail": "도구 이름, 입력, 결과 및 오류를 수신합니다. 실행을 변경하지 않고 관찰만 합니다.",
         "subscribeNativeRecovery": "네이티브 복구 이벤트",
         "subscribeNativeRecoveryDetail": "재시도, 컨텍스트 압축 및 작업 중지에 대한 엔진 상태를 수신합니다.",
+        "subscribeComposerState": "입력창 초안 이벤트",
+        "subscribeComposerStateDetail": "열려 있는 로컬 작업의 미전송 텍스트, 첨부 파일 메타데이터, 다음 실행 설정 및 컨텍스트 토큰 수를 받습니다.",
         "subscribeTaskState": "작업 상태 이벤트",
         "subscribeTaskStateDetail": "작업의 실행, 대기, 완료, 보관 및 숨김 상태 변경을 수신합니다.",
         "subscribeActivity": "AI가 언제 생각하고 언제 사용자를 기다리는지 수신",
@@ -10472,6 +10474,7 @@
             "composer_toolbar": "입력창 도구 모음",
             "session_header": "작업 머리글",
             "statusbar": "상태 표시줄",
+            "statusbar_trailing": "상태 표시줄 오른쪽",
             "message_actions": "메시지 작업 모음",
             "message_menu": "메시지 더보기 메뉴",
             "turn_footer": "답변 하단",
@@ -16251,7 +16254,14 @@
           "earlierSteps_one": "… 이전 {{count}}개 항목은 표시하지 않았습니다",
           "earlierSteps_other": "… 이전 {{count}}개 항목은 표시하지 않았습니다",
           "recordTitle_one": "진행 기록 · {{count}}개 · {{elapsed}}",
-          "recordTitle_other": "진행 기록 · {{count}}개 · {{elapsed}}"
+          "recordTitle_other": "진행 기록 · {{count}}개 · {{elapsed}}",
+          "planOmittedBefore_one": "… 이전 {{count}}개 항목 숨김",
+          "planOmittedBefore_other": "… 이전 {{count}}개 항목 숨김",
+          "planOmittedAfter_one": "… 이후 {{count}}개 항목 숨김",
+          "planOmittedAfter_other": "… 이후 {{count}}개 항목 숨김",
+          "planRecordTitle": "진행 기록 · {{completed}}/{{total}} · {{elapsed}}",
+          "recordTitleWithPlan_one": "진행 기록 · {{completed}}/{{total}} · {{count}}개 · {{elapsed}}",
+          "recordTitleWithPlan_other": "진행 기록 · {{completed}}/{{total}} · {{count}}개 · {{elapsed}}"
         },
         "images": {
           "notSent_one": "이미지 {{count}}개를 첨부 파일로 보내지 못했습니다.",
@@ -17482,6 +17492,7 @@
       "inputNotSupported": "이 컴퓨터는 이 작업에 이런 유형의 메시지를 보내는 기능을 지원하지 않습니다.",
       "taskClearedBeforeSend": "작업이 비워졌거나 비워지는 중입니다. 메시지는 이 기기에 저장되어 있습니다.",
       "invalidInput": "내용이 올바르지 않아 컴퓨터에서 메시지를 거부했습니다.",
+      "maintenanceRetry": "호스트가 유지보수를 준비하고 있습니다. 초안은 보관되었습니다. 잠시 후 다시 시도해 주세요.",
       "profileInUseByDesktop": "이 데이터는 단독으로 실행 중인 Cindy 데스크톱 앱이 사용하고 있습니다. 앱을 종료한 후 다시 보내세요.",
       "other": "이 작업이 끝나지 않았습니다. 잠시 후 다시 시도해 주세요.",
       "deleteConfirmTitle": "이 메시지를 삭제할까요?",
@@ -20321,6 +20332,7 @@
         "custom": "프로젝트 행 끌기"
       },
       "filterCreatorsHeading": "동반자",
+      "showTeammateTasks": "동반자 작업 표시",
       "filterCreatorsAny": "전체",
       "hideHeading": "숨기기",
       "hideOptions": {
@@ -26852,6 +26864,8 @@
     "refresh": "할당량 새로고침"
   },
   "subscriptionAccounts": {
+    "readingUsage": "남은 할당량을 읽는 중…",
+    "usageTimedOut": "남은 할당량을 읽는 시간이 초과되었습니다",
     "refreshUsage": "남은 할당량 새로고침",
     "managementUnavailable": "이 창에서는 구독 계정을 관리할 수 없습니다.",
     "pluginLoginTimeout": "로그인 시간이 초과되었습니다. 다시 로그인하세요.",
@@ -27034,7 +27048,9 @@
     "invalid": "이 Cindy 파일이 유효하지 않거나 손상되었습니다. 파일을 다시 받으세요",
     "failed": "파일을 가져오지 못했습니다. 다시 시도하세요",
     "themeInstalled": "테마가 추가되었습니다. 모양 설정에서 선택하세요",
-    "refreshFailed": "테마가 설치되었지만 목록을 새로 고치지 못했습니다. 모양 설정에서 새로 고치세요"
+    "refreshFailed": "테마가 설치되었지만 목록을 새로 고치지 못했습니다. 모양 설정에서 새로 고치세요",
+    "installInCindy": "Cindy에 설치",
+    "packageReadyHint": "Cindy 플러그인 또는 테마 패키지입니다. 바로 설치할 수 있습니다"
   },
   "modelGroups": {
     "title": "스마트 라우팅",

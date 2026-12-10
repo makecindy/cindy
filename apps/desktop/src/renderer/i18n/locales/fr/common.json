@@ -1237,7 +1237,7 @@
       "scrollHint": "Faites défiler vers le haut ou le bas dans la sélection, ou choisissez Défilement auto.",
       "recordHint": "Dessinez sur l'aperçu pour annoter l'enregistrement.",
       "format": "Format",
-      "videoFormat": "Vidéo (WebM)",
+      "videoFormat": "Vidéo (MP4)",
       "prepareHint": "Démarre après un compte à rebours de 3 secondes.",
       "countdown": "L'enregistrement démarre dans {{count}}",
       "systemAudio": "Haut-parleur",
@@ -10479,6 +10479,8 @@
         "subscribeToolExecutionDetail": "Reçoit les noms, entrées, résultats et erreurs des outils. Observe sans modifier l’exécution.",
         "subscribeNativeRecovery": "Événements natifs de récupération",
         "subscribeNativeRecoveryDetail": "Reçoit l’état du moteur lors des nouvelles tentatives, de la compaction du contexte et de l’arrêt des tâches.",
+        "subscribeComposerState": "Événements du brouillon",
+        "subscribeComposerStateDetail": "Reçoit le texte non envoyé, les métadonnées des pièces jointes, les paramètres d’exécution en attente et le nombre de jetons de contexte de la tâche locale ouverte.",
         "subscribeTaskState": "Événements d’état des tâches",
         "subscribeTaskStateDetail": "Reçoit les changements d’exécution, d’attente, de fin, d’archivage et de masquage des tâches.",
         "subscribeActivity": "Observe quand l'IA réfléchit et quand elle attend votre intervention",
@@ -10634,6 +10636,7 @@
             "composer_toolbar": "barre d’outils de saisie",
             "session_header": "en-tête de la tâche",
             "statusbar": "barre d’état",
+            "statusbar_trailing": "côté droit de la barre d’état",
             "message_actions": "barre d’actions du message",
             "message_menu": "menu Plus du message",
             "turn_footer": "pied de la réponse",
@@ -16490,7 +16493,17 @@
           "earlierSteps_many": "… {{count}} étapes précédentes non affichées",
           "recordTitle_one": "Journal d'activité · {{count}} étape · {{elapsed}}",
           "recordTitle_other": "Journal d'activité · {{count}} étapes · {{elapsed}}",
-          "recordTitle_many": "Journal d'activité · {{count}} étapes · {{elapsed}}"
+          "recordTitle_many": "Journal d'activité · {{count}} étapes · {{elapsed}}",
+          "planOmittedBefore_one": "… {{count}} étape précédente masquée",
+          "planOmittedBefore_other": "… {{count}} étapes précédentes masquées",
+          "planOmittedBefore_many": "… {{count}} étapes précédentes masquées",
+          "planOmittedAfter_one": "… {{count}} étape suivante masquée",
+          "planOmittedAfter_other": "… {{count}} étapes suivantes masquées",
+          "planOmittedAfter_many": "… {{count}} étapes suivantes masquées",
+          "planRecordTitle": "Journal d'activité · {{completed}}/{{total}} · {{elapsed}}",
+          "recordTitleWithPlan_one": "Journal d'activité · {{completed}}/{{total}} · {{count}} étape · {{elapsed}}",
+          "recordTitleWithPlan_other": "Journal d'activité · {{completed}}/{{total}} · {{count}} étapes · {{elapsed}}",
+          "recordTitleWithPlan_many": "Journal d'activité · {{completed}}/{{total}} · {{count}} étapes · {{elapsed}}"
         },
         "images": {
           "notSent_one": "{{count}} image n'a pas pu être envoyée en pièce jointe.",
@@ -17727,6 +17740,7 @@
       "inputNotSupported": "Cet ordinateur ne prend pas en charge l’envoi de ce type de message à cette tâche.",
       "taskClearedBeforeSend": "La tâche a été vidée ou est en cours de nettoyage. Le message reste enregistré sur cet appareil.",
       "invalidInput": "L’ordinateur a refusé le message, car son contenu est invalide.",
+      "maintenanceRetry": "La machine prépare une maintenance. Votre brouillon est conservé. Réessayez plus tard.",
       "profileInUseByDesktop": "Ces données sont utilisées par l’application de bureau Cindy qui s’exécute seule. Quittez-la, puis renvoyez le message.",
       "other": "Cette action n'a pas abouti. Réessayez dans un instant.",
       "deleteConfirmTitle": "Supprimer ce message ?",
@@ -20649,6 +20663,7 @@
         "custom": "Faites glisser les lignes"
       },
       "filterCreatorsHeading": "Amis",
+      "showTeammateTasks": "Afficher les tâches des amis",
       "filterCreatorsAny": "Tous",
       "hideHeading": "Masquer",
       "hideOptions": {
@@ -27325,6 +27340,8 @@
     "refresh": "Actualiser le quota"
   },
   "subscriptionAccounts": {
+    "readingUsage": "Lecture du quota restant…",
+    "usageTimedOut": "Le délai de lecture du quota est dépassé",
     "refreshUsage": "Actualiser le quota restant",
     "managementUnavailable": "Les comptes d’abonnement ne peuvent pas être gérés dans cette fenêtre.",
     "pluginLoginTimeout": "Le délai de connexion a expiré. Réessayez de vous connecter.",
@@ -27507,7 +27524,9 @@
     "invalid": "Ce fichier Cindy est invalide ou endommagé. Obtiens une nouvelle copie.",
     "failed": "Impossible d’importer ce fichier. Réessaie.",
     "themeInstalled": "Thème ajouté. Sélectionne-le dans les paramètres d’apparence.",
-    "refreshFailed": "Le thème est installé, mais la liste n’a pas pu être actualisée. Actualise-la dans les paramètres d’apparence."
+    "refreshFailed": "Le thème est installé, mais la liste n’a pas pu être actualisée. Actualise-la dans les paramètres d’apparence.",
+    "installInCindy": "Installer dans Cindy",
+    "packageReadyHint": "Paquet de plugin ou de thème Cindy prêt à installer."
   },
   "modelGroups": {
     "title": "Routage intelligent",

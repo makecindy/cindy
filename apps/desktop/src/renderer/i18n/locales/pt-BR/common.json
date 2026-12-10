@@ -1237,7 +1237,7 @@
       "scrollHint": "Role para cima ou para baixo na seleção ou escolha Rolagem automática.",
       "recordHint": "Desenhe na prévia para anotar a gravação.",
       "format": "Formato",
-      "videoFormat": "Vídeo (WebM)",
+      "videoFormat": "Vídeo (MP4)",
       "prepareHint": "Começa após uma contagem regressiva de 3 segundos.",
       "countdown": "A gravação começa em {{count}}",
       "systemAudio": "Alto-falante",
@@ -10479,6 +10479,8 @@
         "subscribeToolExecutionDetail": "Recebe nomes, entradas, resultados e erros das ferramentas. Observa sem alterar a execução.",
         "subscribeNativeRecovery": "Eventos nativos de recuperação",
         "subscribeNativeRecoveryDetail": "Recebe o estado do mecanismo em novas tentativas, compactação do contexto e interrupção de tarefas.",
+        "subscribeComposerState": "Eventos do rascunho",
+        "subscribeComposerStateDetail": "Recebe o texto não enviado, os metadados de anexos, as configurações de execução pendentes e a contagem de tokens de contexto da tarefa local aberta.",
         "subscribeTaskState": "Eventos de estado de tarefas",
         "subscribeTaskStateDetail": "Recebe alterações de execução, espera, conclusão, arquivamento e ocultação de tarefas.",
         "subscribeActivity": "Observa quando a IA está pensando e quando está esperando por você",
@@ -10634,6 +10636,7 @@
             "composer_toolbar": "barra de ferramentas de entrada",
             "session_header": "cabeçalho da tarefa",
             "statusbar": "barra de status",
+            "statusbar_trailing": "lado direito da barra de status",
             "message_actions": "barra de ações da mensagem",
             "message_menu": "menu Mais da mensagem",
             "turn_footer": "rodapé da resposta",
@@ -16490,7 +16493,17 @@
           "earlierSteps_many": "… {{count}} passos anteriores não exibidos",
           "recordTitle_one": "Registro de atividade · {{count}} passo · {{elapsed}}",
           "recordTitle_other": "Registro de atividade · {{count}} passos · {{elapsed}}",
-          "recordTitle_many": "Registro de atividade · {{count}} passos · {{elapsed}}"
+          "recordTitle_many": "Registro de atividade · {{count}} passos · {{elapsed}}",
+          "planOmittedBefore_one": "… {{count}} passo anterior oculto",
+          "planOmittedBefore_other": "… {{count}} passos anteriores ocultos",
+          "planOmittedBefore_many": "… {{count}} passos anteriores ocultos",
+          "planOmittedAfter_one": "… {{count}} passo seguinte oculto",
+          "planOmittedAfter_other": "… {{count}} passos seguintes ocultos",
+          "planOmittedAfter_many": "… {{count}} passos seguintes ocultos",
+          "planRecordTitle": "Registro de atividade · {{completed}}/{{total}} · {{elapsed}}",
+          "recordTitleWithPlan_one": "Registro de atividade · {{completed}}/{{total}} · {{count}} passo · {{elapsed}}",
+          "recordTitleWithPlan_other": "Registro de atividade · {{completed}}/{{total}} · {{count}} passos · {{elapsed}}",
+          "recordTitleWithPlan_many": "Registro de atividade · {{completed}}/{{total}} · {{count}} passos · {{elapsed}}"
         },
         "images": {
           "notSent_one": "Não foi possível enviar {{count}} imagem como anexo.",
@@ -17727,6 +17740,7 @@
       "inputNotSupported": "Este computador não oferece suporte ao envio deste tipo de mensagem para a tarefa.",
       "taskClearedBeforeSend": "A tarefa foi limpa ou está sendo limpa. A mensagem continua salva neste dispositivo.",
       "invalidInput": "O computador recusou a mensagem porque o conteúdo é inválido.",
+      "maintenanceRetry": "O host está se preparando para manutenção. Seu rascunho foi mantido. Tente novamente mais tarde.",
       "profileInUseByDesktop": "Estes dados estão sendo usados pelo aplicativo para desktop da Cindy, que está rodando sozinho. Feche-o e envie novamente.",
       "other": "Esta ação não foi concluída. Tente novamente em instantes.",
       "deleteConfirmTitle": "Excluir esta mensagem?",
@@ -20649,6 +20663,7 @@
         "custom": "Arraste as linhas"
       },
       "filterCreatorsHeading": "Amigos",
+      "showTeammateTasks": "Mostrar tarefas de amigos",
       "filterCreatorsAny": "Todas",
       "hideHeading": "Ocultar",
       "hideOptions": {
@@ -27326,6 +27341,8 @@
     "refresh": "Atualizar cota"
   },
   "subscriptionAccounts": {
+    "readingUsage": "Consultando a cota restante…",
+    "usageTimedOut": "O tempo para consultar a cota se esgotou",
     "refreshUsage": "Atualizar cota restante",
     "managementUnavailable": "Não é possível gerenciar contas de assinatura nesta janela.",
     "pluginLoginTimeout": "O tempo para fazer login acabou. Tente novamente.",
@@ -27508,7 +27525,9 @@
     "invalid": "Este arquivo do Cindy é inválido ou está danificado. Obtenha uma nova cópia.",
     "failed": "Não foi possível importar este arquivo. Tente novamente.",
     "themeInstalled": "Tema adicionado. Selecione-o nas configurações de aparência.",
-    "refreshFailed": "O tema foi instalado, mas não foi possível atualizar a lista. Atualize-a nas configurações de aparência."
+    "refreshFailed": "O tema foi instalado, mas não foi possível atualizar a lista. Atualize-a nas configurações de aparência.",
+    "installInCindy": "Instalar no Cindy",
+    "packageReadyHint": "Pacote de plugin ou tema do Cindy, pronto para instalar."
   },
   "modelGroups": {
     "title": "Roteamento inteligente",

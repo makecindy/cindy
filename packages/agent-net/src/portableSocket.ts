@@ -765,6 +765,9 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     if (!this.uplink) this.reconnectRelayNow(false);
     else this.uplink.probeRelay?.();
   }
+  refreshLocalCandidates(): void {
+    if (!this.closed) this.transport?.refreshLocalCandidates?.();
+  }
   setStunServers(servers: readonly string[]): void {
     if (this.closed) return;
     this.transport?.setStunServers?.(servers);
