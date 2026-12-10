@@ -1098,6 +1098,9 @@ test('direct maker:send rejects a stale clear boundary and stamps the current in
     );
     assert.equal(h.maker.getSession('direct-send'), null);
 
+    for (const options of [{ reviewMode: true }, { reviewReadPaths: ['/fixture'] }, { source: 'review' }])
+      await assert.rejects(h.queue.send('direct-send', 'untrusted input', options, {}), /private review/);
+    assert.equal(h.maker.getSession('direct-send'), null);
     const stamp = await h.queue.assertRemoteInputControlBoundary('direct-send', { expectedClearBoundaryMs: 100 });
     const sendOpts = attachMainOwnedInputBoundary({ expectedClearBoundaryMs: 100 }, stamp);
     await h.queue.send('direct-send', 'fresh input', {}, sendOpts);

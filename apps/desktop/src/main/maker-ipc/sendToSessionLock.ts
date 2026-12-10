@@ -16,7 +16,9 @@ export const sendToSessionLocks = new Map<string, Promise<unknown>>();
 const restarts = new Map<string, { token: symbol; acquired: boolean }>();
 const lockWaiters = new Map<string, Set<(error: Error) => void>>();
 
-export class SessionRestartInProgressError extends Error {}
+export class SessionRestartInProgressError extends Error {
+  override readonly name = 'SessionRestartInProgressError';
+}
 
 export function assertSessionNotRestarting(sessionId: string, token?: symbol): void {
   const restart = restarts.get(sessionId);

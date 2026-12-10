@@ -382,6 +382,7 @@ export const MAKER_INVOKE = {
   CHAT_SERVER_LISTTHREADS: 'maker:chat-server:listThreads',
   CHAT_SERVER_FOLLOWTHREAD: 'maker:chat-server:followThread',
   CHAT_SERVER_REPLY: 'maker:chat-server:reply',
+  CHAT_SERVER_EDITMESSAGE: 'maker:chat-server:editMessage',
   CHAT_SERVER_SHARETOMAIN: 'maker:chat-server:shareToMain',
   CHAT_SERVER_REACT: 'maker:chat-server:react',
   CHAT_SERVER_REACTORS: 'maker:chat-server:reactors',
