@@ -34,6 +34,7 @@ export const OWNERSHIP_RULES = [
   { owner: 'W', reason: '可信窗口发出就绪信号，由桌面启动编排接收', channel: /^app:ready-for-bot$/ },
   { owner: 'W', reason: '可信窗口按白名单解密本机凭据，不给 Host 第二个读取原始秘密的入口', channel: /^safe-storage-read$/ },
   { owner: 'C', sub: 'two-phase', windowHalf: true, reason: '窗口读取实际执行设置迁移的向导状态，进度由同一服务送回发起窗口', channel: /^setup-migration:state$/ },
+  { owner: 'W', reason: '可信主窗在重载前后存取一次导航意图；唯一变更是本窗口的 WeakMap，不触及 Host 和共享存储', channel: /^setup-migration:reload-resume$/ },
   { owner: 'W', reason: '客户端仅在窗口进程记录用户并返回就绪，启动流程无需额外的 Host 握手', channel: /^local-db:ensure-ready$/ },
   {
     owner: 'C', sub: 'device-link',

@@ -85,6 +85,7 @@
 | W | 可信窗口发出就绪信号，由桌面启动编排接收 | `^app:ready-for-bot$` | — |
 | W | 可信窗口按白名单解密本机凭据，不给 Host 第二个读取原始秘密的入口 | `^safe-storage-read$` | — |
 | C-两段式（窗口半段） | 窗口读取实际执行设置迁移的向导状态，进度由同一服务送回发起窗口 | `^setup-migration:state$` | — |
+| W | 可信主窗在重载前后存取一次导航意图；唯一变更是本窗口的 WeakMap，不触及 Host 和共享存储 | `^setup-migration:reload-resume$` | — |
 | W | 客户端仅在窗口进程记录用户并返回就绪，启动流程无需额外的 Host 握手 | `^local-db:ensure-ready$` | — |
 | C-设备互联（两半已接通） | 远端调用由 Host 的 device-link 注册并执行 | <code>^maker:(session:handoff&#124;session-in-turn&#124;machine:status&#124;model-catalog:read)$</code> | — |
 | legacy | 旧版任务转向入口留作兼容，窗口现用 input:steer | `^maker:steer$` | — |
@@ -1615,7 +1616,7 @@
 | `setup-migration:host-ready` | event | R（主进程向界面要数据的回执协议：数据在界面本地存储，Host 要用需经窗口往返，先不排期） | — | 1 | `setup-migration/rendererPrefsHost.ts` |
 | `setup-migration:host-reply` | event | R（主进程向界面要数据的回执协议：数据在界面本地存储，Host 要用需经窗口往返，先不排期） | — | 0 | `setup-migration/rendererPrefsHost.ts` |
 | `setup-migration:preview` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `setup-migration/register.ts` |
-| `setup-migration:reload-resume` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `setup-migration/register.ts` |
+| `setup-migration:reload-resume` | invoke | W（可信主窗在重载前后存取一次导航意图；唯一变更是本窗口的 WeakMap，不触及 Host 和共享存储） | 两次快照都未注册（按需注册或未走到） | 0 | `setup-migration/register.ts` |
 | `setup-migration:sources` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `setup-migration/register.ts` |
 | `setup-migration:state` | invoke | C-两段式（窗口半段）（窗口读取实际执行设置迁移的向导状态，进度由同一服务送回发起窗口） | 窗口本地照常处理 | 2 | `setup-migration/register.ts` |
 | `shared-task:account` | invoke | A（设备互联与远程执行） | — | 0 | `device-link/sharedTaskIpc.ts` |

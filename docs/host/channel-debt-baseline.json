@@ -619,7 +619,6 @@
     "invoke:setup-migration:dismiss",
     "invoke:setup-migration:first-run-guide",
     "invoke:setup-migration:preview",
-    "invoke:setup-migration:reload-resume",
     "invoke:setup-migration:sources",
     "invoke:shared-task:account",
     "invoke:ssh-access:request",
