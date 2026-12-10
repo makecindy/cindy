@@ -1,4 +1,4 @@
-import { constants as fsConstants, promises as fsp, statSync } from 'node:fs';
+import { constants as fsConstants, promises as fsp } from 'node:fs';
 import type { Dirent } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -170,14 +170,6 @@ export async function dirExists(p: string): Promise<boolean> {
   return !!stat?.isDirectory();
 }
 
-export function dirExistsSync(p: string): boolean {
-  try {
-    return statSync(p).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
 export async function fileExists(p: string): Promise<boolean> {
   const stat = await fsp.stat(p).catch(() => null);
   return !!stat?.isFile();
@@ -230,28 +222,6 @@ export function stringifyOutput(value: unknown): string {
   } catch {
     return String(value);
   }
-}
-
-export function decodeDashedPath(name: string, exists: (p: string) => boolean): string | null {
-  const tokens = name.replace(/^-+/, '').split('-').filter((t) => t.length > 0);
-  if (tokens.length === 0) return null;
-  const leading = process.platform === 'win32' && /^[A-Za-z]$/.test(tokens[0]!) ? `${tokens.shift()}:` : '';
-  let best: string | null = null;
-  let budget = 4000;
-  const walk = (i: number, current: string, segment: string): void => {
-    if (best || budget-- <= 0) return;
-    if (i === tokens.length) {
-      const full = `${current}/${segment}`;
-      if (exists(full)) best = full;
-      return;
-    }
-    const token = tokens[i]!;
-    walk(i + 1, current, `${segment}-${token}`);
-    const closed = `${current}/${segment}`;
-    if (exists(closed)) walk(i + 1, closed, token);
-  };
-  walk(1, leading, tokens[0]!);
-  return best;
 }
 
 export function envDir(name: string, homeDir: string): string | null {
