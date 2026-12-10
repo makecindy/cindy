@@ -716,10 +716,10 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       expect(notices).toEqual([[topic, authNotice], [topic, expectedNotice], [topic, expectedNotice], [topic, quotaNotice]]);
       expect(mocks.persistDispatchError).not.toHaveBeenCalled();
       expect(createMessage.mock.calls.map(([id, row]) => [id, row.role, row.content])).toEqual([
-        [sessionId, 'error', { message: authNotice }],
-        [sessionId, 'error', { message: expectedNotice }],
-        [sessionId, 'error', { message: expectedNotice }],
-        [sessionId, 'error', { message: quotaNotice, source: 'session.send', reason: 'SUBSCRIPTION_ACCOUNT_LIMITED' }],
+        [sessionId, 'error', { message: authNotice, occurredAtMs: expect.any(Number) }],
+        [sessionId, 'error', { message: expectedNotice, occurredAtMs: expect.any(Number) }],
+        [sessionId, 'error', { message: expectedNotice, occurredAtMs: expect.any(Number) }],
+        [sessionId, 'error', { message: quotaNotice, source: 'session.send', reason: 'SUBSCRIPTION_ACCOUNT_LIMITED', occurredAtMs: expect.any(Number) }],
       ]);
       expect(createMessage.mock.calls.map(([, , options]) => options?.shouldBroadcast?.())).toEqual([true, true, true, true]);
       expect(JSON.stringify(mocks.logger.error.mock.calls)).not.toContain('private provider detail');
