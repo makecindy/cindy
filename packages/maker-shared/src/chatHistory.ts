@@ -596,6 +596,15 @@ export function createChatHistory(input: {
       await save(room, state);
       return state.cursor;
     }),
+    mergeMessage: (room: string, message: ChatHistoryMessage): Promise<void> => serial(room, async () => {
+      const state = states.get(room) ?? await restore(room);
+      const existing = state?.messages[message.id];
+      if (!state || !existing) return;
+      if (existing.deleted && !message.deleted) return;
+      merge(state, message);
+      state.snapshot.messages = state.snapshot.messages.map(m => state.messages[m.id] ?? m);
+      await save(room, state);
+    }),
     clear: (room: string) => serial(room, () => remove(room)),
   };
 }

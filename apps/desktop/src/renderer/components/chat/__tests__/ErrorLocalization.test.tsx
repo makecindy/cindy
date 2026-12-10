@@ -790,6 +790,7 @@ it.each(['live', 'tail', 'history'] as const)(
 it.each([
   ['session_event_loop_crashed', 'Session event loop stopped unexpectedly without a terminal event', zhCN.logic.errors.sessionInterrupted],
   ['session_closed_mid_turn', 'Session closed before the current turn delivered a terminal event', zhCN.logic.errors.sessionClosedMidTurn],
+  ['orca_worker_archived_mid_turn', 'Session closed before the current turn delivered a terminal event (Orca Lead requested Worker archive)', zhCN.logic.errors.orcaWorkerArchivedMidTurn],
 ])('names the unfinished turn instead of blaming the model (%s)', async (reason, rawMessage, expected) => {
   const i18n = createInstance();
   await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });

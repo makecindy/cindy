@@ -346,6 +346,30 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     if (run && (epoch === undefined || run.execution.epoch === epoch)) return cancelExecution(run);
   }
   const plans = createChatExecutionPlans(ports, cancelLocalRun);
+  const isSessionRestartInProgress = (error: unknown) =>
+    error instanceof Error && (
+      error.name === 'SessionRestartInProgressError'
+      || error.message.includes('Session restart is in progress')
+      || error.message.includes('Session restart is still in progress')
+    );
+
+  async function dispatchWithRestartRetry(run: Running, input: Parameters<typeof deps.dispatch>[0]) {
+    const deadline = Date.now() + 8_000;
+    let attempt = 0;
+    while (true) {
+      try {
+        return await deps.dispatch(input);
+      } catch (error) {
+        if (!isSessionRestartInProgress(error) || !current() || running.get(run.execution.id) !== run || run.settlement) {
+          throw error;
+        }
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) throw error;
+        await new Promise(resolve => setTimeout(resolve, Math.min(200 + attempt * 150, 600, remaining)));
+        attempt += 1;
+      }
+    }
+  }
 
   const claimable = (a: Actor) => a.kind === 'bot' && !a.disabled && ports.localBot(a.id)?.status === 'active'
     && !(ports.companionHome && a.homeDeviceId !== ports.selfDeviceId)
@@ -607,7 +631,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     const speaker = s.members.find(m => m.id === source.authorId);
     const lane = { sessionId: run.sessionId, inTask: run.inTask, clientId: run.clientId };
     Object.assign(run, { sessionId: card.taskId, inTask: true, clientId: botGroupCardTaskClientId(execution.id, execution.epoch) });
-    const dispatched = await deps.dispatch({ targetSessionId: card.taskId, clientId: run.clientId, message, persistedContent: message,
+    const dispatched = await dispatchWithRestartRetry(run, { targetSessionId: card.taskId, clientId: run.clientId, message, persistedContent: message,
       ...(attachments.length ? { attachments } : {}),
       autoReviewUserText: { kind: 'agent-request', request: { sessionId: card.taskId, clientId: run.clientId, plainBody: true, delegatedText: ownerText } },
       origin: { kind: 'session', senderSessionId: '', displayText: message, ...(bot ? { senderBotId: bot.id, senderBotName: bot.displayName } : {}),
@@ -830,7 +854,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           ? t('bots.groupChat.assistant.modelFallback').replaceAll('{{model}}', () => name)
           : t('bots.groupChat.assistant.modelFallbackUnnamed');
       }
-      const dispatched = await deps.dispatch({ groupAssistantTask: true, targetSessionId: sessionId, clientId: run.clientId, message, persistedContent: visible,
+      const dispatched = await dispatchWithRestartRetry(run, { groupAssistantTask: true, targetSessionId: sessionId, clientId: run.clientId, message, persistedContent: visible,
         ...(ownWords ? { autoReviewUserText: { kind: 'agent-request' as const, request: { sessionId, clientId: run.clientId, plainBody: true, delegatedText: words } } } : {}),
         origin: { kind: 'session', senderSessionId: '', displayText: visible,
           groupRequest: { groupId: s.room.id, groupName: s.room.name, speakerId: source.authorId,
@@ -1382,7 +1406,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       const rootTitleText = !run.plan && lane.name.topic ? await quotes.titleSubject(thread?.root) : '';
       if (!current() || running.get(execution.id) !== run || run.settlement) throw new Error('STALE_EXECUTOR');
       const stillContinuous = previous && laneContext(lane.sessionId)?.key === runtime?.key;
-      const dispatched = await deps.dispatch({ targetSessionId: lane.sessionId, clientId: run.clientId, message: stillContinuous ? prompt : fullPrompt,
+      const dispatched = await dispatchWithRestartRetry(run, { targetSessionId: lane.sessionId, clientId: run.clientId, message: stillContinuous ? prompt : fullPrompt,
         persistedContent: `${UI_ACTION_TRIGGER_PREFIX}${fullPrompt}`, autoReviewUserText,
         attachments, toolsDisabled: toolsOff,
         assertDispatchCurrent: () => {

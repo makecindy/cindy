@@ -6920,7 +6920,7 @@ SECTION 2: npm packages (1740 packages)
 - fast-equals@5.4.1 — MIT — https://github.com/planttheidea/fast-equals
 - fast-string-truncated-width@3.0.3 — MIT — https://github.com/fabiospampinato/fast-string-truncated-width
 - fast-string-width@3.0.2 — MIT — https://github.com/fabiospampinato/fast-string-width
-- fast-uri@3.1.4 — BSD-3-Clause — https://github.com/fastify/fast-uri
+- fast-uri@3.1.9 — BSD-3-Clause — https://github.com/fastify/fast-uri
 - fast-wrap-ansi@0.2.2 — MIT — https://github.com/43081j/fast-wrap-ansi
 - fb-dotslash@0.5.8 — (MIT OR Apache-2.0) — https://github.com/facebook/dotslash
 - fb-watchman@2.0.2 — Apache-2.0 — https://github.com/facebook/watchman
@@ -7069,7 +7069,7 @@ SECTION 2: npm packages (1740 packages)
 - internmap@2.0.3 — ISC — https://github.com/mbostock/internmap
 - invariant@2.2.4 — MIT — https://github.com/zertosh/invariant
 - invert-kv@3.0.1 — MIT — https://github.com/sindresorhus/invert-kv
-- ip-address@10.2.0 — MIT — https://github.com/beaugunderson/ip-address
+- ip-address@10.7.7 — MIT — https://github.com/beaugunderson/ip-address
 - ipaddr.js@1.9.1 — MIT — https://github.com/whitequark/ipaddr.js
 - ipaddr.js@2.4.0 — MIT — https://github.com/whitequark/ipaddr.js
 - iron-webcrypto@1.2.1 — MIT — https://github.com/brc-dd/iron-webcrypto
@@ -41623,7 +41623,7 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[425] Applies to: npm:fast-uri@3.1.4
+[425] Applies to: npm:fast-uri@3.1.9
 ------------------------------------------------------------------------------
 Copyright (c) 2011-2021, Gary Court until https://github.com/garycourt/uri-js/commit/a1acf730b4bba3f1097c9f52e7d9d3aba8cdcaae
 Copyright (c) 2021-present The Fastify team <https://github.com/fastify/fastify#team>
@@ -43529,7 +43529,7 @@ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 
 ------------------------------------------------------------------------------
-[494] Applies to: npm:ip-address@10.2.0
+[494] Applies to: npm:ip-address@10.7.7
 ------------------------------------------------------------------------------
 Copyright (C) 2011 by Beau Gunderson
 

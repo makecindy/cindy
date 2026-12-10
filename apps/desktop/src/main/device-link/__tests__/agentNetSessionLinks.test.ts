@@ -2187,4 +2187,70 @@ describe('AgentNetSessionLinks', () => {
       vi.useRealTimers();
     }
   });
+
+  it('records admission diagnostics on Agent-Net scheduler overflow and routes task mutations on control while composer catalog stays background', async () => {
+    const infoLogs: string[] = [];
+    const debugLogs: string[] = [];
+    const controllerLog = {
+      debug: (message: string) => { debugLogs.push(message); },
+      info: (message: string) => { infoLogs.push(message); },
+      warn() {},
+      error() {},
+    };
+    const { links, sessions, controllerLanes } = pair({
+      controllerLog,
+      controllerPath: () => 'direct',
+    });
+    const held: Array<{ src: string; id: string }> = [];
+    let holdInvokes = false;
+    links.host.onFrame((env) => {
+      if (env.kind === 'link-open') {
+        links.host.sendLinkAccept(env.src!, env.id!, { appVersion: 'host', allowlistHash: 'hash' });
+      }
+      if (env.kind === 'invoke') {
+        if (holdInvokes) {
+          held.push({ src: env.src!, id: env.id! });
+          return;
+        }
+        links.host.sendInvokeResult(env.src!, env.id!, { ok: true, result: [] });
+      }
+    });
+
+    try {
+      await links.controller.openLink('a-host', openPayload);
+      controllerLanes.length = 0;
+
+      await links.controller.invoke('a-host', { channel: 'local-db:sessions:patch-meta', args: ['s1', { status: 'archived' }] });
+      await links.controller.invoke('a-host', { channel: 'maker:schedule:mark-run-read', args: ['run-1'] });
+      await links.controller.invoke('a-host', { channel: 'ghosts:composer-list', args: ['/repo-a'] });
+      await links.controller.invoke('a-host', { channel: 'maker:schedule:list-sidebar-index-runs', args: [] }, undefined, { background: false });
+      expect(controllerLanes).toEqual(['control', 'control', 'background', 'normal']);
+
+      holdInvokes = true;
+      const backgroundFlood: Array<Promise<unknown>> = [];
+      for (let i = 0; i < 4 + 96; i++) {
+        backgroundFlood.push(
+          links.controller.invoke('a-host', { channel: 'git-context:pr-status', args: [i] }, 10_000).catch((err) => err),
+        );
+      }
+      await expect(
+        links.controller.invoke('a-host', { channel: 'git-context:pr-status', args: ['overflow'] }, 10_000),
+      ).rejects.toMatchObject({ code: 'BACKPRESSURE' });
+
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(held).toHaveLength(4);
+      expect(infoLogs.some((line) => line.includes('device-link diagnostic') && line.includes('"stage":"admission"') && line.includes('"reason":"full"') && line.includes('"path":"direct"'))).toBe(true);
+      expect(debugLogs.some((line) => line.includes('agent-net session invoke admission failed') && line.includes('channel=git-context:pr-status'))).toBe(true);
+
+      links.controller.stop();
+      sessions.controller?.dispose('DEVICE_OFFLINE');
+      sessions.host?.dispose('DEVICE_OFFLINE');
+      await Promise.all(backgroundFlood);
+    } finally {
+      sessions.controller?.dispose('DEVICE_OFFLINE');
+      sessions.host?.dispose('DEVICE_OFFLINE');
+      links.host.stop();
+      links.controller.stop();
+    }
+  });
 });
