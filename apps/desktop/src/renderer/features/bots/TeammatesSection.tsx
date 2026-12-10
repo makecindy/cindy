@@ -627,8 +627,8 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
         .map(({ session }) => `${session.deviceLinkDeviceId ?? ''}:${session.id}`),
     ),
     ...[...nestedTasksByGroup.values()].flatMap((summary) =>
-      summary.sidebarTasks
-        .filter(({ session }) => !session.pinnedAt)
+      [...summary.allTasks, ...summary.sidebarTasks]
+        .filter(({ session }) => session.status !== 'archived' && session.status !== 'deleted' && !session.pinnedAt)
         .map(({ session }) => `${session.deviceLinkDeviceId ?? ''}:${session.id}`),
     ),
   ])].sort());
@@ -743,11 +743,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
         });
       }
     }
-    const rankOf = (item: IconStripPartnerTaskEntry['item']) =>
-      item.status === 'error' ? 0 : item.status === 'awaiting' ? 1 : item.status === 'running' ? 2 : 3;
-    entries.sort(
-      (a, b) => rankOf(a.item) - rankOf(b.item) || b.item.activityAt - a.item.activityAt,
-    );
+    entries.sort((a, b) => b.item.activityAt - a.item.activityAt);
     return entries;
   };
   const isNestedExpanded = (rowKey: string) => nestedExpandOverrides[rowKey] ?? true;

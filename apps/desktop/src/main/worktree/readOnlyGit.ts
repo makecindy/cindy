@@ -40,6 +40,7 @@ export function readOnlyGitOptions(budget: ReadOnlyGitBudget = {}): GitExecOpts 
   return {
     repairSafeDirectory: false,
     disableAutoMaintenance: true,
+    disableFsMonitor: true,
     extraEnv: { ...READ_ONLY_GIT_ENV },
     ...(budget.signal ? { signal: budget.signal } : {}),
     ...(budget.timeoutMs !== undefined ? { timeoutMs: budget.timeoutMs } : {}),
@@ -121,9 +122,10 @@ export function readOnlyGitExec(
   budget: ReadOnlyGitBudget = {},
   overrides: GitExecOpts = {},
 ): Promise<GitExecResult> {
-  return gitExec(['-c', 'core.fsmonitor=false', ...args], cwd, {
+  return gitExec(args, cwd, {
     ...readOnlyGitOptions(budget),
     ...overrides,
+    disableFsMonitor: true,
     extraEnv: { ...READ_ONLY_GIT_ENV, ...overrides.extraEnv },
   });
 }

@@ -477,7 +477,7 @@ upload.library 与 upload.hashes 二选一，最多 4 个文件，单件 64 MiB�
 401 时的令牌重试按本章各凭证规则（exchange / OAuth 对写请求也会重试一次）；插件代码不要再自行重试
 有副作用的调用，后端仍按请求编号去重。页面调用及文件预览见[§4.23](plugin-interactive-pages.md)。
 
-### MCP Apps 页面生成手册头
+### 交互视图生成手册的请求头
 
 主机给 `cindy.fetch` 自动加 `Cindy-MCP-Apps-Manual`（手册 CDN 地址，
 `mcp-apps/manual/<客户端版本号>/<sha256>.md`）与 `Cindy-MCP-Apps-Manual-Sha256`，供后端生成页面的模型使用。

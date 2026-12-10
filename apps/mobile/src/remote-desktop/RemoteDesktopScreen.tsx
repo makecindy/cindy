@@ -121,6 +121,10 @@ import { useScreenEdgePadding } from "@/components/screenEdgeInsets";
 import { goBackGuarded } from "@/utils/backGuard";
 import { mobileDebugEnabled, mobileDebugLog } from "@/debug/mobileDebugLog";
 import {
+  recordRemoteDesktopMediaFallbackDiagnostic,
+  recordTurnConfigDiagnostic,
+} from "@/debug/structuredDiagnosticEvents";
+import {
   RTC_DIAGNOSTIC_REVISION,
   createRtcDiagnosticThrottle,
   rtcDiagnosticSummary,
@@ -140,6 +144,7 @@ import {
 } from "@/theme";
 import { remotePresentation } from "../../modules/cindy-remote-presentation/src";
 import { remoteDesktopViewerHtml } from "./viewerHtml";
+import { ANDROID_SIDE_TOOLBAR_WIDTH } from "./geometry";
 import {
   NativeRemoteDesktopView,
   nativeMediaCommands,
@@ -870,12 +875,14 @@ export function RemoteDesktopSession({
           timeoutMs: REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS,
           cache: "no-store",
         }),
-      (result) =>
+      (result) => {
         mobileDebugLog("info", "device-link", "remote desktop ICE config", {
           revision: RTC_DIAGNOSTIC_REVISION,
           attempt: attemptId.slice(0, 8),
           ...result,
-        }),
+        });
+        recordTurnConfigDiagnostic(result);
+      },
     );
   const icePrefetch = useRef<{
     at: number;
@@ -1980,6 +1987,10 @@ export function RemoteDesktopSession({
           : 0,
       rightInset: 0,
       leftInset: 0,
+      wheelRightInset:
+        Platform.OS === "android" && landscape && !screenPlugin
+          ? ANDROID_SIDE_TOOLBAR_WIDTH + spacing.xs
+          : 0,
       enabled:
         showMouseButtons &&
         !lease?.screen &&
@@ -2404,6 +2415,7 @@ export function RemoteDesktopSession({
         break;
       case "fallback":
         if (!viewerMedia.fallback(message)) return;
+        recordRemoteDesktopMediaFallbackDiagnostic(message.reason);
         mobileDebugLog("warn", "lifecycle", "remote desktop media fallback", {
           pipActive: actualPresentation.current,
           appState: AppState.currentState,

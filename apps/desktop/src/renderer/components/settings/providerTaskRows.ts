@@ -12,6 +12,7 @@ import type { AttentionKind } from '@/lib/sessionAttentionStore';
 
 export type ProviderTaskStatus = 'running' | 'awaiting' | 'error' | 'idle';
 export interface ProviderTaskRow { session: Session; status: ProviderTaskStatus; activityAt: string; modelName?: string }
+export interface ProviderTaskUsage { rows: readonly ProviderTaskRow[]; summary: ReturnType<typeof providerTaskSummary> }
 
 const priority: Record<ProviderTaskStatus, number> = { running: 0, awaiting: 1, error: 1, idle: 2 };
 

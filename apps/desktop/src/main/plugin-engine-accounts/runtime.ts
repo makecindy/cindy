@@ -2,6 +2,7 @@ import { PluginEngineAccountModelUnavailableError } from './accountSelectionFail
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 
+import { pluginPoolUnavailableMessage, type PluginPoolRejection } from '@cindy/maker-shared/error-redaction';
 import { claudeModelFamily } from '@cindy/maker-shared/subscription-usage';
 import type { GhostHarnessAccountStatus, GhostHarnessUsage } from '@cindy/plugin-protocol';
 
@@ -134,8 +135,12 @@ interface RuntimeState {
   owner: string;
   status: Map<string, StatusSnapshot>;
   statusFlights: Map<string, Promise<StatusSnapshot>>;
-  usage: Map<string, { usage: GhostHarnessUsage | null; at: number }>;
-  usageFlights: Map<string, Promise<GhostHarnessUsage | null>>;
+  usage: Map<string, { usage: GhostHarnessUsage | null; at: number; timedOut?: boolean }>;
+  usageFlights: Map<string, {
+    complete: Promise<GhostHarnessUsage | null>;
+    firstReading: Promise<GhostHarnessUsage | null>;
+    preview?: GhostHarnessUsage;
+  }>;
   running: Map<string, Map<string, QuotaDispatch | undefined>>;
   pendingStarts: Map<string, { accountId: string; token: string; until: number }>;
   lastPicked: Map<string, string>;
@@ -611,7 +616,7 @@ async function readStatus(
     }
     if (needsVerification(previous) && !needsVerification(snapshot) && snapshot.status?.state === 'signed-in')
       void (async () => {
-        await state.usageFlights.get(key)?.catch(() => {});
+        await state.usageFlights.get(key)?.complete.catch(() => {});
         const current = state.status.get(key);
         if (
           runtime !== state
@@ -657,19 +662,31 @@ async function readUsage(
   ref: { engineKey: string; ghostId: string; harnessId: string },
   accountId: string,
   force: boolean | 'usage-only' = false,
+  firstReading = force === 'usage-only',
 ): Promise<GhostHarnessUsage | null> {
   if (!liveEngine(ref.engineKey)?.reportsUsage) return null;
   const key = accountKey(ref.engineKey, accountId);
   const cached = state.usage.get(key);
   if (!force && cached && Date.now() - cached.at < USAGE_FRESH_MS) return cached.usage;
   const flight = state.usageFlights.get(key);
-  if (flight) return flight;
+  if (flight) return firstReading ? flight.firstReading : flight.complete;
+  const firstPreview = Promise.withResolvers<GhostHarnessUsage>();
   const read = (async () => {
+    let timedOut = false;
     let usage: GhostHarnessUsage | null = null;
     let probeResult: GhostHarnessUsage | null | undefined;
     try {
       usage = await readPluginHarnessUsage(ref.engineKey, dirOf(ref, accountId), {
         force: Boolean(force),
+        onTimeout: () => { timedOut = true; },
+        onPreview: value => {
+          if (runtime !== state || state.owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()
+            || blocksUsage(state.status.get(key))) return;
+          const current = state.usageFlights.get(key);
+          if (!current) return;
+          current.preview = value;
+          firstPreview.resolve(value);
+        },
         onProbeResult: result => { probeResult = result; },
       });
     } catch {
@@ -693,18 +710,23 @@ async function readUsage(
       }
     }
     if (runtime !== state || state.owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) return null;
-    if (blocksUsage(state.status.get(key))) usage = null;
+    if (blocksUsage(state.status.get(key))) {
+      usage = null;
+      timedOut = false;
+    }
     const readAt = Date.now();
     const previousUsage = state.usage.get(key)?.usage ?? null;
-    state.usage.set(key, { usage, at: readAt });
+    state.usage.set(key, { usage, at: readAt, timedOut });
     if (usage) observePluginEngineCapacityQuota(ref.engineKey, accountId, usage, readAt);
-    if (JSON.stringify(previousUsage) !== JSON.stringify(usage)) changed(ref.engineKey, 'usage');
+    if (!!cached?.timedOut !== timedOut || JSON.stringify(previousUsage) !== JSON.stringify(usage)) changed(ref.engineKey, 'usage');
     if (usage && probeResult) reconcileCoolingWithUsage(state, ref.engineKey, accountId, probeResult, readAt);
     return usage;
   })();
-  state.usageFlights.set(key, read);
-  void read.finally(() => { if (state.usageFlights.get(key) === read) state.usageFlights.delete(key); }).catch(() => {});
-  return read;
+  const pending = { complete: read, firstReading: Promise.race([read, firstPreview.promise]) };
+  state.usageFlights.set(key, pending);
+  void pending.firstReading.catch(() => {});
+  void read.finally(() => { if (state.usageFlights.get(key) === pending) state.usageFlights.delete(key); }).catch(() => {});
+  return firstReading ? pending.firstReading : read;
 }
 
 export function pluginUsageState(usage: GhostHarnessUsage | null | undefined, model: string | undefined, now: number) {
@@ -908,6 +930,28 @@ interface AcquireOptions {
   dryRun?: boolean;
 }
 
+interface SelectionMember extends SchedulableMember {
+  id: string;
+  snapshot?: StatusSnapshot;
+  fingerprint?: string;
+  eligibleBeforeModel: boolean;
+  modelSupported: boolean;
+  limited: boolean;
+  rejection: PluginPoolRejection | null;
+  retryAt: number | null;
+}
+
+function unpinnedSelectionError(candidates: SelectionMember[], now: number): Error {
+  const eligible = candidates.filter(member => member.eligibleBeforeModel);
+  if (eligible.length && eligible.every(member => !member.modelSupported)) return new PluginEngineAccountModelUnavailableError();
+  const reason = candidates[0]?.rejection;
+  if (!reason || !candidates.every(member => member.rejection === reason)) return new Error('No subscription account is available');
+  const times = candidates.map(member => member.retryAt);
+  const retryAt = times.every((at): at is number => at !== null && Number.isSafeInteger(at) && at > now && at <= 8.64e15)
+    ? Math.min(...times) : undefined;
+  return new Error(pluginPoolUnavailableMessage(reason, retryAt));
+}
+
 export async function acquirePluginEngineAccount(
   providerId: string,
   model: string | undefined,
@@ -985,20 +1029,38 @@ export async function acquirePluginEngineAccount(
       return snap?.status?.state === 'signed-in' && snap.status.fingerprint
         ? `fp:${snap.status.fingerprint}` : `id:${account.id}`;
     })).size;
-    const members = group.map((account): SchedulableMember & { id: string; snapshot?: StatusSnapshot; fingerprint?: string; limited: boolean; eligibleBeforeModel: boolean; modelSupported: boolean } => {
+    const members = group.map((account): SelectionMember => {
       const key = accountKey(engineKey, account.id);
       const snapshot = state.status.get(key);
       const usage = pluginUsageState(state.usage.get(key)?.usage, model, now);
       const loggingIn = [...state.logins.values()].some(login => login.engineKey === engineKey && login.accountId === account.id);
       const cooling = !pinnedTarget && distinctActiveAccounts >= 2 ? accountCooling(state, engineKey, account.id, model) : undefined;
-      const eligibleBeforeModel = !loggingIn && admissibleFor(snapshot, account) && !usage.limited && !cooling;
+      const admissible = admissibleFor(snapshot, account);
+      const eligibleBeforeModel = !loggingIn && admissible && !usage.limited && !cooling;
       const modelSupported = offersModel(snapshot, model);
+      let rejection: PluginPoolRejection | null = null;
+      let retryAt: number | null = null;
+      if (!loggingIn && modelSupported && snapshot?.status && !snapshot.failed) {
+        if (!admissible && !cooling && !usage.limited) {
+          if (needsVerification(snapshot)) {
+            if (signedInFor(snapshot, account)) rejection = 'verification';
+          } else if (snapshot.status.state === 'signed-out' || displayIdentity(snapshot.status)) rejection = 'login';
+        } else if (admissible && usage.limited && !cooling) {
+          rejection = 'quota';
+          retryAt = usage.resetAtMs;
+        } else if (admissible && cooling && !usage.limited) {
+          rejection = 'cooling';
+          retryAt = cooling.until;
+        }
+      }
       return {
         id: account.id,
         key: account.id,
         snapshot,
         eligibleBeforeModel,
         modelSupported,
+        rejection,
+        retryAt,
         ...(snapshot?.status?.state === 'signed-in' && snapshot.status.fingerprint ? { fingerprint: snapshot.status.fingerprint } : {}),
         limited: usage.limited,
         usable: eligibleBeforeModel && modelSupported,
@@ -1043,9 +1105,7 @@ export async function acquirePluginEngineAccount(
     if (!choice && routeMembersFull(members, { exclude })) throw new Error(PLUGIN_ENGINE_ACCOUNTS_FULL_ERROR);
     if (!choice || !member) {
       if (!pinned) {
-        const eligible = members.filter(entry => entry.eligibleBeforeModel && !entry.paused && !exclude?.has(entry.id));
-        if (eligible.length && eligible.every(entry => !entry.modelSupported)) throw new PluginEngineAccountModelUnavailableError();
-        throw new Error('No subscription account is available');
+        throw unpinnedSelectionError(members.filter(entry => !entry.paused && !exclude?.has(entry.id)), now);
       }
       throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
     }
@@ -1098,7 +1158,7 @@ export async function acquirePluginEngineAccount(
   const assertCurrent = () => {
     assertOwner(state);
     if (!effectivePluginEnginePool(engineKey).accounts.some(account => account.id === selected))
-      throw new Error('Subscription account was disconnected');
+      throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Subscription account was disconnected');
   };
   const accountDir = dirOf(ref, selected);
   let quotaLogin = state.status.get(key)?.quotaLogin;
@@ -1127,8 +1187,8 @@ export async function acquirePluginEngineAccount(
       const account = latestPool.accounts.find(entry => entry.id === selected);
       if (options.stayOnProvider && (!account || account.paused || accountSuffix(latestPool, selected) !== ref.suffix))
         throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
-      if (!account) throw new Error('Subscription account was disconnected');
-      if (account.paused) throw new Error('The task subscription account is disabled; retry to switch accounts');
+      if (!account) throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Subscription account was disconnected');
+      if (account.paused) throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is disabled; retry to switch accounts');
       if ([...state.logins.values()].some(login => login.engineKey === engineKey && login.accountId === selected))
         throw new Error('[SUBSCRIPTION_ACCOUNT_SIGNING_IN] The task subscription account is signing in');
       const snapshot = state.status.get(key);
@@ -1659,6 +1719,7 @@ export async function readPluginEnginePoolView(
   const state = currentRuntime();
   const pool = effectivePluginEnginePool(ref.engineKey);
   const accounts = engine.accounts.methods.length ? providerAccounts(pool, ref.suffix) : [DEFAULT_PLUGIN_ENGINE_ACCOUNT];
+  const displayRead = typeof refresh === 'object' && !taskId;
   if (typeof refresh === 'object' && refresh.refreshUsageAccountId !== undefined) {
     const target = accounts.find(account => account.id === refresh.refreshUsageAccountId);
     if (!engine.reportsUsage || !target || blocksUsage(state.status.get(accountKey(ref.engineKey, target.id))))
@@ -1669,13 +1730,25 @@ export async function readPluginEnginePoolView(
       const retry = typeof refresh === 'object' && (refresh.retryStatus === true || refresh.retryStatus === account.id);
       return Promise.all([
         readStatus(state, ref, account.id, retry ? 'retry' : refresh === true),
-        readUsage(state, ref, account.id, refresh === true),
+        readUsage(state, ref, account.id, refresh === true, displayRead),
       ]).catch(() => {});
     }));
   }
   assertOwner(state);
   const view = projectPluginEnginePool(state, ref, engine.accounts, pool, accounts, taskId);
-  if (engine.reportsUsage && view.pluginEngine) view.pluginEngine.canRefreshUsage = true;
+  if (engine.reportsUsage && view.pluginEngine) {
+    view.pluginEngine.canRefreshUsage = true;
+    for (const row of view.accounts) {
+      const key = accountKey(ref.engineKey, row.id);
+      if (row.authIssue || blocksUsage(state.status.get(key))) continue;
+      const preview = displayRead && (!refresh.refreshUsageAccountId || refresh.refreshUsageAccountId === row.id)
+        ? state.usageFlights.get(key)?.preview : undefined;
+      if (preview) {
+        row.usage = { plugin: preview };
+        delete row.capacity;
+      } else if (state.usage.get(key)?.timedOut) row.usageRefreshTimedOut = true;
+    }
+  }
   return view;
 }
 
@@ -1851,7 +1924,7 @@ async function runLogin(
 }
 
 async function refreshUsageAfterLogin(state: RuntimeState, ref: PluginEngineProviderRef, accountId: string): Promise<void> {
-  await state.usageFlights.get(accountKey(ref.engineKey, accountId))?.catch(() => null);
+  await state.usageFlights.get(accountKey(ref.engineKey, accountId))?.complete.catch(() => null);
   if (runtime !== state) return;
   await readUsage(state, ref, accountId, true).catch(() => null);
 }

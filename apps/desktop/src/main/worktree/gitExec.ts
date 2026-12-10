@@ -73,6 +73,7 @@ export class GitExecError extends Error {
 
 export interface GitExecOpts {
   disableAutoMaintenance?: boolean;
+  disableFsMonitor?: boolean;
   repairSafeDirectory?: boolean;
   extraEnv?: Record<string, string>;
   timeoutMs?: number;
@@ -85,6 +86,7 @@ export interface GitExecOpts {
   maxBuffer?: number;
   lowPriority?: boolean;
   input?: string | Buffer;
+  posixUmask?: number;
   spawnEnoentDiagnosticLevel?: DiagnosticFailureLevel;
 }
 
@@ -292,9 +294,16 @@ function execFileOnce(
 
     let child: ChildProcess;
     try {
+      const posixUmask = opts?.posixUmask;
+      if (posixUmask !== undefined && (process.platform === 'win32'
+        || !Number.isInteger(posixUmask) || posixUmask < 0 || posixUmask > 0o777)) {
+        throw new Error('Invalid POSIX Git file creation mask');
+      }
       child = (process.platform === 'win32' ? execFile : execDetachedGit)(
-        'git',
-        [...args],
+        posixUmask === undefined ? 'git' : '/bin/sh',
+        posixUmask === undefined
+          ? [...args]
+          : ['-c', 'umask "$1" && shift && exec git "$@"', 'cindy-git', posixUmask.toString(8), ...args],
         spawnOptions,
         (err, stdout, stderr) => {
           if (timedOut) {
@@ -677,9 +686,14 @@ export async function gitExec(
       deadlineAtMs: Math.min(opts?.deadlineAtMs ?? Infinity, operation.deadlineAtMs),
     };
   }
-  const command = opts?.disableAutoMaintenance
-    ? ['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', ...args]
-    : args;
+  const prefixArgs: string[] = [];
+  if (opts?.disableAutoMaintenance) {
+    prefixArgs.push('-c', 'gc.auto=0', '-c', 'maintenance.auto=false');
+  }
+  if (opts?.disableFsMonitor) {
+    prefixArgs.push('-c', 'core.fsmonitor=', '-c', 'core.useBuiltinFSMonitor=false');
+  }
+  const command = prefixArgs.length > 0 ? [...prefixArgs, ...args] : args;
   const execute = () => execFileOnce(command, cwd, opts);
   try {
     return await execute();

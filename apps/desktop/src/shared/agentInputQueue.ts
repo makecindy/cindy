@@ -338,7 +338,7 @@ export type AgentInputDelivery = 'turn' | 'steer';
 export type ReconnectHandoff = 'disabled' | 'exhausted';
 
 export type AgentInputRecovery =
-  | { kind: 'queue-head'; clientId: string; workdirFailureId?: string }
+  | { kind: 'queue-head'; clientId: string; workdirFailureId?: string; failedLocalCodexProviderId?: string }
   | { kind: 'active-turn'; item: AgentInputQueuedMessage }
   | null;
 
@@ -357,6 +357,7 @@ export function normalizeAgentInputClearBoundaryMs(value: unknown): number | nul
 }
 
 export interface AgentInputProjection extends InputDeliveryProjection {
+  hostProjectionVersion?: { host: string; sequence: number };
   sessionId: string;
   unsentInputs?: UnsentInput<AgentInputQueuedMessage>[];
   withdrawnQueueClientIds?: string[];
@@ -374,6 +375,7 @@ export interface AgentInputProjection extends InputDeliveryProjection {
   queueEditLocks: string[];
   queueAbortPending: boolean;
   error: string | null;
+  errorInstanceId?: string;
   errorPersistId?: string | null;
   errorReason?: string | null;
   reconnectHandoff?: ReconnectHandoff;

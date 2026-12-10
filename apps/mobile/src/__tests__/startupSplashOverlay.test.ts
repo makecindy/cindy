@@ -86,7 +86,6 @@ describe("startup splash overlay", () => {
       imageWidth: 128,
       dark: {
         backgroundColor: darkColors.brandSplashBackground,
-        image: "./assets/login/login-hero@2x.png",
       },
     });
 
@@ -97,8 +96,11 @@ describe("startup splash overlay", () => {
     expect(heroSha256("assets/login/login-hero@2x.png")).toBe(
       "4e0ce24b482ac28e1160ded2166a29a0054f497c5f63a21b7211805e9aa3ff01",
     );
-    expect(heroSha256("assets/login/login-hero@3x.png")).toBe(
-      "d3cb03089d71e8f6cb6402ebce78009e5a72555380f81eaf932b74d96be0e8da",
+    expect(heroSha256("assets/login/login-hero@2x.webp")).toBe(
+      "bea66b43c0b3f6de34ceb2c84317086607e908447123d105a4d27f6810c7d645",
+    );
+    expect(heroSha256("assets/login/login-hero@3x.webp")).toBe(
+      "3c59ae5e73687bb8659031d379247b5f35d6d179d84fcb14ecd32824c0709599",
     );
   });
 

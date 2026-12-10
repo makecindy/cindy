@@ -504,9 +504,11 @@ it('starts the official device-list check in parallel with identity setup and sc
 
 it.each([
   ['keeps offline cache mode when the directory check fails transiently', 'socket-error-0', false, null],
+  ['keeps the official route after an opaque socket error and a bare directory 401', 'directory-401', false, null],
+  ['keeps the official route after an opaque socket error and a bare directory 403', 'directory-403', false, null],
   ['closes the cached socket and falls back to Device Link when the identity is revoked (403)', 'socket-error-403', true, 'DEVICE_REVOKED'],
   ['shows removal when the encrypted-only phone cold starts with a revoked credential', 'encrypted-revoked', true, null],
-  ['converts a deferred-relay explicit 403 upgrade rejection into 1006 Device Link fallback instead of terminal 4410', 'deferred-403', true, 'AGENT_NET_UPGRADE_403'],
+  ['keeps Agent-Net enabled after a deferred 403 and an unavailable directory', 'deferred-403', false, null],
 ] as const)('verifies a failed initial relay handshake once via directory: %s', async (_label, mode, shouldRefuse, loggedReason) => {
   fake.enabled = true;
   const logged: { level: string; args: unknown[] }[] = [];
@@ -531,6 +533,9 @@ it.each([
   let rejectDeferred!: (error: Error) => void;
   let useDeferred = false;
   const directory = vi.fn(async () => {
+    if (mode === 'directory-401' || mode === 'directory-403') {
+      throw Object.assign(new Error('AGENT_NET_REQUEST_FAILED'), { status: mode === 'directory-401' ? 401 : 403 });
+    }
     const status = mode === 'socket-error-403' || mode === 'encrypted-revoked' ? 403 : 0;
     const code = status === 403 ? 'DEVICE_REVOKED' : 'AGENT_NET_NETWORK_ERROR';
     throw Object.assign(new Error(code), { status, code });
@@ -560,17 +565,25 @@ it.each([
     expect(socket).not.toBeNull();
     if (mode === 'deferred-403') expect(fake.open.mock.calls.at(-1)![0].deferRelay).toBe(true);
     const closedCode = new Promise<number>(resolve => socket!.once('close', code => resolve(code)));
-    if (mode === 'deferred-403') rejectDeferred(new Error('AGENT_NET_UPGRADE_403'));
+    if (mode === 'deferred-403') {
+      rejectDeferred(new Error('AGENT_NET_UPGRADE_403'));
+      await expect(closedCode).resolves.toBe(1006);
+      expect(directory).toHaveBeenCalledOnce();
+      expect(fake.setPreferences).not.toHaveBeenCalled();
+    }
     if (shouldRefuse) {
       await expect(closedCode).resolves.toBe(fake.onlyEncrypted ? 4410 : 1006);
       expect(mobileAgentNetIdentityRefused()).toBe(!fake.onlyEncrypted);
       expect(isMobileAgentNetActive()).toBe(fake.onlyEncrypted);
-      if (mode === 'deferred-403') expect(directory).not.toHaveBeenCalled();
     } else {
       await Promise.resolve();
       await Promise.resolve();
       expect(mobileAgentNetIdentityRefused()).toBe(false);
       expect(isMobileAgentNetActive()).toBe(true);
+      if (mode === 'directory-401' || mode === 'directory-403') {
+        expect(directory).toHaveBeenCalledOnce();
+        expect(fake.setPreferences).not.toHaveBeenCalled();
+      }
       socket?.close();
     }
     expect(saysOn()).toBe(!(shouldRefuse && !fake.onlyEncrypted));
