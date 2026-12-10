@@ -165,6 +165,7 @@ import {
 import { resolveComposerModelSelection } from './composerModelSelection';
 import { subscribeDesktopShortcutCommand } from '@/lib/desktopShortcutCommands';
 import { PluginUiComposerActionScope, PluginUiComposerActionStatus, PluginUiSlot, usePluginUiComposerCandidates } from '@/cindy-brain/PluginUiContributions';
+import { PluginComposerSnapshot } from '@/cindy-brain/PluginComposerSnapshot';
 import { usePluginUiRegions } from '@/cindy-brain/pluginUiVisibility';
 import { PluginUiCompletionBridge, type PluginUiCompletionResult, type PluginUiCompletionRequest } from '@/cindy-brain/PluginUiCompletionBridge';
 import { registerPluginUiDraftEditor } from '@/cindy-brain/pluginUiContext';
@@ -602,6 +603,7 @@ interface ChatInputProps {
   onComposerVoiceBusyChange?: (busy: boolean) => void;
   onComposerVoiceDetached?: () => (() => void) | undefined;
   sessionId?: string;
+  pluginComposerSnapshot?: { subscribers: string; contextTokens: number };
   runtimeAgentKind?: AgentKind | null;
   runtimeEffective?: SessionRuntimeProfileProjection | null;
   runtimePending?: SessionRuntimePendingProjection | null;
@@ -921,6 +923,7 @@ export function ChatInput({
   onComposerVoiceBusyChange,
   onComposerVoiceDetached,
   sessionId,
+  pluginComposerSnapshot,
   runtimeAgentKind,
   runtimeEffective,
   runtimePending,
@@ -1295,6 +1298,7 @@ export function ChatInput({
   const isRestoringRef = useRef(false);
   const editorStorageKeyRef = useRef<string | undefined>(storageKey);
   const storageKeyForDraftRef = useRef<string | undefined>(storageKey);
+  const imeCompositionTokenRef = useRef<{ token: object; localKey: string | undefined } | null>(null);
   const editorDataOwnerRef = useRef(getDataOwnerGeneration());
   const hasHydratedRef = useRef(false);
 
@@ -1972,11 +1976,22 @@ export function ChatInput({
           return false;
         },
         compositionstart: () => {
-          setComposerDraftImeComposing(true, storageKeyForDraftRef.current);
+          const previous = imeCompositionTokenRef.current;
+          const localKey = storageKeyForDraftRef.current;
+          if (previous && previous.localKey !== localKey) {
+            setComposerDraftImeComposing(false, previous.localKey, 'cancelled', undefined, previous.token);
+          }
+          const token = previous && previous.localKey === localKey ? previous.token : {};
+          imeCompositionTokenRef.current = { token, localKey };
+          setComposerDraftImeComposing(true, localKey, undefined, undefined, token);
           return false;
         },
         compositionend: (view) => {
-          setComposerDraftImeComposing(false);
+          const composition = imeCompositionTokenRef.current;
+          imeCompositionTokenRef.current = null;
+          if (composition) {
+            setComposerDraftImeComposing(false, storageKeyForDraftRef.current, 'confirmed', view.state.doc.toJSON(), composition.token);
+          }
           setTimeout(() => {
             if (view.isDestroyed || view.composing) return;
             promoteTrailingPlainListParagraph(view);
@@ -2577,9 +2592,6 @@ export function ChatInput({
   useEffect(() => {
     editorRef.current = editor;
   }, [editor]);
-  useEffect(() => () => {
-    setComposerDraftImeComposing(false);
-  }, []);
 
   useEffect(() => {
     if (!editor || editor.isDestroyed) return;
@@ -2851,6 +2863,11 @@ export function ChatInput({
       }
     };
   }, [editor]);
+  useEffect(() => () => {
+    const composition = imeCompositionTokenRef.current;
+    imeCompositionTokenRef.current = null;
+    if (composition) setComposerDraftImeComposing(false, composition.localKey, 'cancelled', undefined, composition.token);
+  }, []);
 
   const voiceInput = useVoiceInput(editor, disabled, messages, voiceInputOptions);
   if (voiceInput.isBusy) {
@@ -4301,6 +4318,13 @@ export function ChatInput({
       });
     }
     if (collaboration) {
+      if (collaboration.onOpenTeamProgress) {
+        actions.push({
+          id: 'collaboration-team-progress',
+          label: t('orca.teamProgress.title'),
+          run: collaboration.onOpenTeamProgress,
+        });
+      }
       const policyDisabled = collaboration.disabled === true;
       const retryable = policyDisabled && !!collaboration.onDisabledActivate;
       actions.push({
@@ -8274,6 +8298,21 @@ export function ChatInput({
 
   return <PluginUiComposerActionScope sessionId={composerActionSessionId} editor={editor} disabled={composerMutationLocked}>
     <div className="relative flex w-full flex-col items-center gap-4 [&>[data-plugin-composer-header]]:-mb-2" data-chat-input-root>
+      {pluginComposerSnapshot && sessionId && editor &&
+        !disabled && !sharedGuest && !remoteHostId && !deviceLinkDeviceId && !queueEditActive &&
+        hasHydratedRef.current && storageKeyForDraftRef.current === storageKey && isDataOwnerGenerationCurrent(editorDataOwnerRef.current) &&
+        <PluginComposerSnapshot editor={editor} sessionId={sessionId} owner={editorDataOwnerRef.current}
+          {...pluginComposerSnapshot} attachments={attachments}
+          runtimeConfig={{
+            agentKind: pluginEngineSwitchIntent?.target ?? (pluginEngineActive && !agentSwitchIntent ? 'acp' : composerSelection.display.agentKind),
+            model: pluginEngineSwitchIntent?.model ?? composerSelection.display.model,
+            providerId: pluginEngineSwitchIntent ? pluginEngineSwitchIntent.providerId
+              : composerSelection.display.providerId
+                ?? (!catalogDeviceId || catalogDeviceId === selfDeviceId ? effectiveSourceId : null),
+            effort: pluginEngineSwitchIntent ? pluginEngineSwitchIntent.effort ?? null : composerSelection.display.effort,
+            fastMode: pluginEngineSwitchIntent ? pluginEngineSwitchIntent.fastMode ?? false : composerSelection.display.fastMode,
+            permissionMode: activePermissionMode,
+          }} />}
       {pluginUiCandidates.completion.length > 0 && <PluginUiCompletionBridge
         entries={pluginUiCandidates.completion} sessionId={sessionId ?? null} onResult={setPluginCompletionResult}
         request={pluginCompletionKey && !composerMutationLocked && (slashOpen || typedAtOpen) && trigger.kind !== 'none'

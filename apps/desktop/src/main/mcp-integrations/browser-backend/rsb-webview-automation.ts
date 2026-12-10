@@ -1025,7 +1025,7 @@ type InputDispatcher = (
 ) => Promise<void>;
 
 type NativeKeyDispatcher = (
-  type: 'keyDown' | 'keyUp',
+  type: 'keyDown' | 'keyUp' | 'char',
   keyCode: string,
   modifiers: string[],
 ) => Promise<void>;
@@ -1565,10 +1565,17 @@ async function dispatchKey(
     nativeKeyCode(key) ?? (modifiers !== 0 && key.length === 1 ? key.toUpperCase() : undefined);
   if (nativeDispatch && keyCode) {
     const modifierNames = nativeModifiers(modifiers);
-    await dispatchInput('Input.dispatchKeyEvent', { type: 'validate' }, targetTicket);
+    await dispatchInput('Input.dispatchKeyEvent', { type: 'validate', key }, targetTicket);
     await nativeDispatch('keyDown', keyCode, modifierNames);
-    if (delayMs && delayMs > 0) await delay(Math.min(delayMs, 5_000));
-    await nativeDispatch('keyUp', keyCode, modifierNames);
+    try {
+      if (key === 'Enter' && (modifiers & 7) === 0) {
+        await dispatchInput('Input.dispatchKeyEvent', { type: 'validate', key }, targetTicket);
+        await nativeDispatch('char', '\r', modifierNames);
+      }
+      if (delayMs && delayMs > 0) await delay(Math.min(delayMs, 5_000));
+    } finally {
+      await nativeDispatch('keyUp', keyCode, modifierNames);
+    }
     return;
   }
   const text = key.length === 1 && modifiers === 0 ? key : undefined;

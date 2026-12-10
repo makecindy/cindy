@@ -13,6 +13,7 @@ import { createProviderGroupRouter, PROVIDER_GROUP_DEFAULT_COOLDOWN_MS } from '.
 import { providerGroupCodexUsageSnapshot, type ProviderGroupCodexUsageSnapshot } from '../usage';
 import {
   createProviderGroupService,
+  ProviderGroupMemberBlockedError,
   PROVIDER_GROUP_PRE_SEND_FAILED_TTL_MS,
   PROVIDER_GROUP_REBALANCE_ACCEPT_TTL_MS,
   PROVIDER_GROUP_REBALANCE_BACKOFF_MS,
@@ -2585,5 +2586,64 @@ describe('plugin group automatic recovery stays on the assigned computer', () =>
     expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
     expect(h.bindings.get('task')?.memberKey).toBe(remoteKey);
     expect(h.deps.continueSession).toHaveBeenCalledTimes(outcome === 'back' ? 1 : 0);
+  });
+
+  it('moves a plugin provider group task away from a paused member before send when autoSwitch is on', async () => {
+    const h = harness();
+    const cfg = normalizeLocalProviderGroupConfig({
+      autoSwitch: true,
+      members: [
+        { kind: 'local' },
+        { kind: 'device', agentDeviceId: 'mini', providerId: remoteEngine, paused: true },
+      ],
+    }, providerId)!;
+    const row = { agentKind: 'acp' as const, model: 'test', providerId: remoteEngine, agentDeviceId: 'mini', remoteHostId: null, sdkSessionId: 'native' };
+    h.bindings.set('task', { providerId, memberKey: remoteKey, at: 1 });
+    const pick = vi.spyOn(h.deps.router, 'pick').mockResolvedValueOnce({
+      kind: 'member',
+      member: cfg.members[0]!,
+      label: 'Local',
+      resolved: [],
+    });
+    const service = createProviderGroupService({
+      ...h.deps, readGroup: () => cfg, readSessionRow: async () => null,
+      readPluginSessionRow: async () => row, readRemoteSessionRow: async () => row,
+    });
+    await service.beforeSend('task');
+    expect(pick).toHaveBeenCalledWith(expect.objectContaining({
+      providerId, agentKind: 'acp', model: 'test', localTask: true, fresh: true,
+    }));
+    expect(h.deps.switchAgentLocation).toHaveBeenCalledWith('task', {
+      agentKind: 'acp', model: 'test', providerId, agentDeviceId: null,
+    }, expect.objectContaining({ beforeSend: true }));
+    expect(h.bindings.get('task')?.memberKey).toBe('local');
+  });
+
+  it('throws ProviderGroupMemberBlockedError for a paused plugin group member when autoSwitch is off or no replacement exists', async () => {
+    const h = harness();
+    const cfg = normalizeLocalProviderGroupConfig({
+      autoSwitch: false,
+      members: [
+        { kind: 'local' },
+        { kind: 'device', agentDeviceId: 'mini', providerId: remoteEngine, paused: true },
+      ],
+    }, providerId)!;
+    const row = { agentKind: 'acp' as const, model: 'test', providerId: remoteEngine, agentDeviceId: 'mini', remoteHostId: null, sdkSessionId: 'native' };
+    h.bindings.set('task', { providerId, memberKey: remoteKey, at: 1 });
+    const service = createProviderGroupService({
+      ...h.deps, readGroup: () => cfg, readSessionRow: async () => null,
+      readPluginSessionRow: async () => row, readRemoteSessionRow: async () => row,
+    });
+    await expect(service.beforeSend('task')).rejects.toBeInstanceOf(ProviderGroupMemberBlockedError);
+    expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+
+    const autoCfg = { ...cfg, autoSwitch: true };
+    vi.spyOn(h.deps.router, 'pick').mockResolvedValueOnce({ kind: 'unavailable', resolved: [] });
+    const autoService = createProviderGroupService({
+      ...h.deps, readGroup: () => autoCfg, readSessionRow: async () => null,
+      readPluginSessionRow: async () => row, readRemoteSessionRow: async () => row,
+    });
+    await expect(autoService.beforeSend('task')).rejects.toBeInstanceOf(ProviderGroupMemberBlockedError);
+    expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
   });
 });
