@@ -1317,7 +1317,7 @@ SECTION 2: npm packages (603 packages)
 - commander@2.20.3 — MIT — https://github.com/tj/commander.js
 - commander@7.2.0 — MIT — https://github.com/tj/commander.js
 - compressible@2.0.18 — MIT — https://github.com/jshttp/compressible
-- compression@1.8.1 — MIT — https://github.com/expressjs/compression
+- compression@1.8.2 — MIT — https://github.com/expressjs/compression
 - connect@3.7.0 — MIT — https://github.com/senchalabs/connect
 - convert-source-map@2.0.0 — MIT — https://github.com/thlorenz/convert-source-map
 - core-js-compat@3.49.0 — MIT — https://github.com/zloirock/core-js
@@ -1622,7 +1622,7 @@ SECTION 2: npm packages (603 packages)
 - slugify@1.6.9 — MIT — https://github.com/simov/slugify
 - source-map@0.5.7 — BSD-3-Clause — http://github.com/mozilla/source-map
 - source-map@0.6.1 — BSD-3-Clause — http://github.com/mozilla/source-map
-- source-map-js@1.2.1 — BSD-3-Clause — https://github.com/7rulnik/source-map-js
+- source-map-js@1.3.0 — BSD-3-Clause — https://github.com/7rulnik/source-map-js
 - source-map-support@0.5.21 — MIT — https://github.com/evanw/node-source-map-support
 - stackframe@1.3.4 — MIT — https://github.com/stacktracejs/stackframe
 - stacktrace-parser@0.1.11 — MIT — https://github.com/errwischt/stacktrace-parser
@@ -4172,7 +4172,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[70] Applies to: npm:compression@1.8.1
+[70] Applies to: npm:compression@1.8.2
 ------------------------------------------------------------------------------
 (The MIT License)
 
@@ -8721,7 +8721,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[207] Applies to: npm:source-map@0.5.7, npm:source-map@0.6.1, npm:source-map-js@1.2.1
+[207] Applies to: npm:source-map@0.5.7, npm:source-map@0.6.1, npm:source-map-js@1.3.0
 ------------------------------------------------------------------------------
 Copyright (c) 2009-2011, Mozilla Foundation and contributors
 All rights reserved.
