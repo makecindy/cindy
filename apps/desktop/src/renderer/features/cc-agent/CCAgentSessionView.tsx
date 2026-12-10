@@ -1760,12 +1760,28 @@ function CCAgentSessionContent({
   const allCommandsRef = useRef(allCommands);
   allCommandsRef.current = allCommands;
   const isRemoteSession = !!session?.remoteHostId;
+  const reviewPageRef = useRef({ connected: true });
+  const [commandConnection, setCommandConnection] = useState<number>();
+  useLayoutEffect(() => {
+    reviewPageRef.current = { connected: reviewPageRef.current.connected };
+  }, [sessionId, dataOwnerGeneration]);
+  useLayoutEffect(() => {
+    let previous: number | undefined;
+    const stop = window.electronAPI?.hostClientMode && !remoteDeviceId && window.electronAPI.hostConnection?.onStateChanged(state => {
+      const connection = state.status === 'connected' ? state.connection : -1;
+      if (connection === previous) return;
+      previous = connection;
+      reviewPageRef.current = { connected: connection !== -1 };
+      setCommandConnection(connection);
+    });
+    return () => { reviewPageRef.current = { connected: false }; if (stop) stop(); };
+  }, [remoteDeviceId]);
   useEffect(() => {
     let cancelled = false;
     const agentKind = dbToMakerAgentKind(session?.agentKind);
     const wd = session?.workingDir;
     setAllCommands([]);
-    if (awaitingCreation) return;
+    if (awaitingCreation || (!remoteDeviceId && commandConnection === -1)) return;
     const pluginEngineCommands = isPluginEngineKind(session?.agentKind);
     loadAllCommands(
       agentKind,
@@ -1787,7 +1803,7 @@ function CCAgentSessionContent({
     return () => {
       cancelled = true;
     };
-  }, [awaitingCreation, session?.id, session?.agentKind, session?.agentDeviceId, session?.workingDir, isRemoteSession, remoteDeviceId]);
+  }, [awaitingCreation, session?.id, session?.agentKind, session?.agentDeviceId, session?.workingDir, isRemoteSession, remoteDeviceId, commandConnection, dataOwnerGeneration]);
 
   useLastLocalWorkingDir(ownsRoute, session, remoteDeviceId);
 
@@ -4031,6 +4047,7 @@ function CCAgentSessionContent({
       message: string,
       files?: AttachedFile[],
       options?: {
+        captureReviewAction?: (sourceSessionId: string) => string | null;
         allowDesktopDispatch?: boolean;
         builtInSkillIntent?: BuiltInSkillDraftIntent;
         selectedSlashCommand?: UnifiedCommand;
@@ -4080,13 +4097,21 @@ function CCAgentSessionContent({
       const allowDesktopDispatch = options?.allowDesktopDispatch ?? true;
       const workingDir = options?.workingDirOverride ?? session?.workingDir;
       const cached = allCommandsRef.current;
-      const commands = options?.pendingRoute
+      const review = cmdName === 'review' && allowDesktopDispatch && window.electronAPI?.hostClientMode && !remoteDeviceId && !isRemoteSession
+        ? { owner: getDataOwnerGeneration(), page: reviewPageRef.current } : null;
+      const commands = review
+        ? !review.page.connected ? null : await loadAllCommands(agentKind, workingDir, { sessionId, requireReviewAvailability: true }).catch(() => null)
+        : options?.pendingRoute
         ? await loadAllCommands(agentKind, workingDir, { skipAgentSkills: isRemoteSession, forceReload: true }, remoteDeviceId)
         : options?.workingDirOverride
         ? []
         : cached.length > 0
           ? cached
           : await getHelpCommandsSnapshot();
+      if (!commands) {
+        toast.error(t('hostConnection.keepDraft'));
+        return { handled: true, accepted: false, message };
+      }
       let runtimeCatalogSettled = false;
       let readTargetRuntime = !options?.pendingRoute;
       const reconcileParams = {
@@ -4124,7 +4149,8 @@ function CCAgentSessionContent({
             retryDelaysMs: options.piRuntimeRetryDelaysMs,
           })
         : await reconcilePiRuntimeCommandForDispatch(reconcileParams);
-      if (!options?.pendingRoute && reconciled.commands !== commands) {
+      if (review && (review.page !== reviewPageRef.current || !isDataOwnerGenerationCurrent(review.owner))) return { handled: true, accepted: false, message };
+      if (!options?.pendingRoute && (review || reconciled.commands !== commands)) {
         allCommandsRef.current = reconciled.commands;
         setAllCommands(reconciled.commands);
       }
@@ -4161,8 +4187,12 @@ function CCAgentSessionContent({
         }
         const attachments = files?.length ? serializeAttachedFiles(files) : undefined;
         try {
+          const captureReviewAction = rightSidebarDeviceLinkDeviceId === null ? options?.captureReviewAction : undefined;
+          const reviewActionId = captureReviewAction?.(sessionId);
+          if (captureReviewAction && !reviewActionId) return { handled: true, accepted: false, message };
           const request = {
             sourceSessionId: sessionId,
+            ...(reviewActionId ? { reviewActionId } : {}),
             ...(args.trim() ? { focus: args.trim() } : {}),
             ...(attachments?.length ? { attachments } : {}),
           };
@@ -4171,6 +4201,10 @@ function CCAgentSessionContent({
         } catch (err) {
           const ipcError = extractIpcError(err);
           if (ipcError?.code === 'MUTATION_CANCELLED') return { handled: true, accepted: false, message };
+          if (ipcError?.code === 'RESULT_UNKNOWN') {
+            toast.info(t('review.toast.acceptanceUnconfirmed'));
+            return { handled: true, accepted: false, message };
+          }
           toast.error(
             ipcError
               ? t('review.toast.failed')
@@ -4613,6 +4647,7 @@ function CCAgentSessionContent({
         onDeferredAccepted?: () => void;
         annotationBurnFailure?: 'abort';
         selectedSlashCommand?: UnifiedCommand;
+        captureReviewAction?: (sourceSessionId: string) => string | null;
         firstMessageIdentity?: { clientId: string; createdAt: string };
       },
     ) => {
@@ -4795,6 +4830,7 @@ function CCAgentSessionContent({
           : opts?.literalText || opts?.builtInSkillIntent
           ? { handled: false, accepted: false, message }
           : await maybeDispatchDesktopSlashCommand(message, files, {
+              captureReviewAction: opts?.captureReviewAction,
               piRuntimeRetryDelaysMs: PI_RUNTIME_SKILL_RETRY_DELAYS_MS,
               pendingRoute,
               preparePiRuntime: () => {

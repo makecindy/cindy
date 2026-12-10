@@ -19229,6 +19229,9 @@
         "directory": "目錄：",
         "baseline": "基準分支：",
         "additionalDirectories": "另含：",
+        "deliverySent": "審閱結果已送達來源任務。",
+        "deliveryNotSent": "審閱結果未轉交給來源任務。",
+        "deliveryUnknown": "無法確認是否送達。請先查看來源任務，以免重複傳送。",
         "unverifiedResult": "以下結論已產生，但未能驗證是否仍然有效。"
       }
     },
@@ -24319,6 +24322,7 @@
     "toast": {
       "failed": "無法開始審查",
       "remoteUnsupported": "當前版本只支援審查本機任務",
+      "acceptanceUnconfirmed": "尚未確認審閱是否已開始。在目前頁面重試即可查詢這次審閱。",
       "agentDeviceUnsupported": "Agent 在另一臺電腦執行的任務暫不支援審查"
     },
     "externalArtifactConfirm": {

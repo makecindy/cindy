@@ -19498,6 +19498,9 @@
         "directory": "Répertoire : ",
         "baseline": "Branche de base : ",
         "additionalDirectories": "Également : ",
+        "deliverySent": "Conclusions transmises à la tâche d’origine.",
+        "deliveryNotSent": "Les conclusions n’ont pas été envoyées à la tâche d’origine.",
+        "deliveryUnknown": "La réception est incertaine. Consultez la tâche d’origine avant tout nouvel envoi.",
         "unverifiedResult": "Le relecteur a produit ces constats, mais leur validité n'a pas pu être vérifiée."
       }
     },
@@ -24737,6 +24740,7 @@
     "toast": {
       "failed": "Impossible de démarrer la revue",
       "remoteUnsupported": "Cette version ne peut passer en revue que les tâches locales",
+      "acceptanceUnconfirmed": "Le démarrage de la révision reste à confirmer. Réessayez sur cette page pour vérifier cette même révision.",
       "agentDeviceUnsupported": "La revue n'est pas encore disponible pour les tâches dont l'Agent s'exécute sur un autre ordinateur"
     },
     "externalArtifactConfirm": {

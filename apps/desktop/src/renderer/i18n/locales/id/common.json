@@ -19314,6 +19314,9 @@
         "directory": "Direktori: ",
         "baseline": "Branch dasar: ",
         "additionalDirectories": "Juga: ",
+        "deliverySent": "Hasil tinjauan telah diterima oleh tugas asal.",
+        "deliveryNotSent": "Hasil tinjauan tidak dikirim ke tugas asal.",
+        "deliveryUnknown": "Pengiriman belum terkonfirmasi. Periksa tugas asal sebelum mengirim ulang.",
         "unverifiedResult": "Temuan berikut sudah dihasilkan, tetapi tidak dapat diverifikasi apakah masih berlaku."
       }
     },
@@ -24420,6 +24423,7 @@
     "toast": {
       "failed": "Tidak dapat memulai tinjauan",
       "remoteUnsupported": "Versi ini hanya mendukung tinjauan untuk tugas lokal",
+      "acceptanceUnconfirmed": "Belum diketahui apakah tinjauan sudah dimulai. Coba lagi di halaman ini untuk memeriksa tinjauan yang sama.",
       "agentDeviceUnsupported": "Tinjauan belum tersedia untuk tugas yang Agent-nya berjalan di komputer lain"
     },
     "externalArtifactConfirm": {
