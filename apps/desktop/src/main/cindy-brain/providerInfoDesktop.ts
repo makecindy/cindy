@@ -102,7 +102,11 @@ function groupRoute(build: QuotaOverviewBuild | null, { providerId: id, modelId,
     ? expanded.candidates.filter(item => !item.off && (!groupAgent || item.agentKind === groupAgent)
       && (!modelId || modelId === expanded.parent?.model || modelId === id || modelId === item.model))
       .map(item => ({ providerId: item.providerId, deviceId: item.agentDeviceId, accountId: item.accountId, modelId: item.model }))
-    : (group?.kind === 'merged' ? group.members : group?.sources.flatMap(source => source.members) ?? [])
+    : group?.kind === 'custom'
+    ? group.sources.flatMap(source => source.members.flatMap(item => (item.models ?? [source.model])
+      .filter(model => !modelId || modelId === id || modelId === groupId || modelId === source.model.id || modelId === model.id)
+      .map(model => ({ providerId: item.providerId, deviceId: item.agentDeviceId, accountId: item.accountId, modelId: model.id }))))
+    : (group?.members ?? [])
       .filter(item => !modelId || !item.partial || item.models?.some(model => model.id === modelId))
       .map(item => ({ providerId: item.providerId, deviceId: item.agentDeviceId, accountId: item.accountId }));
   const distinct = new Map(members.map(item => [JSON.stringify(item), item]));

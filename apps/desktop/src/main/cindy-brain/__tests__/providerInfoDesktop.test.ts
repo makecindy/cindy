@@ -291,6 +291,33 @@ describe('provider-info Desktop cache readers', () => {
     expect(deps.list).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { name: 'uses the only physical model without a hint', candidates: ['spark'], modelId: undefined, remaining: 25 },
+    { name: 'keeps two models on the same account ambiguous', candidates: ['spark', 'sol'], modelId: undefined, remaining: null },
+    { name: 'resolves a source alias to its physical model', candidates: ['spark', 'sol'], modelId: 'choice-a', remaining: 25 },
+  ] as const)('$name in a custom route', async ({ candidates, modelId, remaining }) => {
+    const now = Date.now();
+    const models = {
+      spark: { alias: 'choice-a', id: 'chatgpt/codex-spark' },
+      sol: { alias: 'choice-b', id: 'gpt-6.2-sol' },
+    };
+    deps.latest.mockReturnValue({ input: { sources: [], routes: [{
+      id: 'custom-group', kind: 'custom', sources: candidates.map(candidate => ({
+        model: { id: models[candidate].alias }, members: [{ providerId: 'openai',
+          models: [{ id: models[candidate].id }] }],
+      })),
+    }] } });
+    deps.codex.mockResolvedValue({ appServerBuckets: {
+      codex: { updatedAt: now, primary: { usedPercent: 10, windowMinutes: 10080, resetsAt: now / 1000 + 3600 } },
+      spark: { limitName: 'Spark', updatedAt: now,
+        primary: { usedPercent: 75, windowMinutes: 300, resetsAt: now / 1000 + 3600 } },
+    } });
+
+    const snapshot = await inspect({ providerId: 'custom-group', ...(modelId ? { modelId } : {}) });
+    expect(snapshot).toMatchObject({ topology: 'group', connected: true,
+      quota: remaining === null ? null : { windows: [{ remainingPercent: remaining, windowMinutes: 300 }] } });
+  });
+
   it('uses the selected expanded route and its model-specific quota observation', async () => {
     const now = Date.now();
     const observedAt = now - 240_000;
