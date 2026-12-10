@@ -3237,6 +3237,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     selectedRoute?: import('../shared/botModelChain').BotModelRoute;
     selectedAppDefaultRoute?: import('../shared/botModelChain').BotModelRoute;
     selectedOverlay?: import('../shared/appDefaultModelSelection').AppDefaultModelOverlay;
+    selectedModelGroup?: import('../shared/modelGroups').ModelGroupSelection;
+    permissionMode?: string;
     selectedPluginEngine?: import('../shared/pluginEngines').NewTaskPluginEngineSelection;
     lastByVendor: Partial<
       Record<
