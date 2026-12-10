@@ -77,7 +77,7 @@ describe('sendToSession ordering', () => {
 
   it('routes even idle private Bot and group-lane deliveries through the durable input coordinator', () => {
     const block = extractSendToSessionSource();
-    const routing = block.indexOf("explicitClientId?.startsWith('bot-dm:') || explicitClientId?.startsWith(BOT_GROUP_CLIENT_ID_PREFIX) || explicitClientId?.startsWith('bot-authorization-resume:') || inputCoordinator.shouldQueueNewTurn(targetSessionId)");
+    const routing = block.indexOf("explicitClientId?.startsWith('bot-dm:') || explicitClientId?.startsWith(BOT_GROUP_CLIENT_ID_PREFIX) || explicitClientId?.startsWith(BOT_AUTHORIZATION_RESUME_CLIENT_ID_PREFIX) || inputCoordinator.shouldQueueNewTurn(targetSessionId)");
     expect(routing).toBeGreaterThan(0);
     expect(block.indexOf('await enqueueSendToSessionMessage({', routing)).toBeLessThan(block.indexOf('let live = maker.getSession(targetSessionId)'));
   });
