@@ -18148,7 +18148,14 @@
       "enterAnyway": "Ouvrir quand même",
       "enteredExistingToast": "worktree existant sélectionné pour {{branch}}",
       "enteredExistingDirtyToast": "worktree existant sélectionné pour {{branch}} ({{count}} non validées)",
-      "returnedToMainToast": "Retour au dossier principal ({{branch}})"
+      "returnedToMainToast": "Retour au dossier principal ({{branch}})",
+      "sparseScopeLabel": "Périmètre de checkout",
+      "sparseScopeFastBadge": "Léger",
+      "sparseScopeFullLabel": "Espace de travail complet",
+      "sparseScopeFullDesc": "Extraire tous les fichiers et caches locaux",
+      "sparsePathCount": "{{count}} dossiers",
+      "tooltipNewSparse": "Démarre dans un worktree léger ({{profile}})",
+      "tooltipOneOffSparse": "Crée un worktree léger ({{profile}}) pour cette tâche uniquement ; le défaut du projet reste inactif"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "Nettoyer worktrees et branches inactifs",

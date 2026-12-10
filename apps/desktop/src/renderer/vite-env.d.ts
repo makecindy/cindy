@@ -5209,6 +5209,7 @@ interface ElectronAPI {
     baseRepo: string;
     name: string;
     sourceBranch: string;
+    sparseProfile?: string;
   }) => Promise<import('@/lib/worktree.types').CreateWorktreeResp>;
   worktreeDetectCwd: (req: {
     cwd: string;
@@ -5236,6 +5237,9 @@ interface ElectronAPI {
   worktreeListBranches: (req: {
     baseRepo: string;
   }) => Promise<import('@/lib/worktree.types').ListBranchesResp>;
+  worktreeListSparseProfiles?: (req: {
+    baseRepo: string;
+  }) => Promise<import('@/lib/worktree.types').ListSparseProfilesResp>;
   // P1: 删除/归档确认预检
   worktreeRemovalPreview: (sessionId: string) => Promise<import('../shared/worktreeRecycle').WorktreeRemovalPreview>;
   // P1: worktree 回收后的可恢复状态 + 一键恢复

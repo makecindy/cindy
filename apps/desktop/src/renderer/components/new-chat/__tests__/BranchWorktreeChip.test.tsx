@@ -2179,4 +2179,56 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
       }),
     );
   });
+
+  it('shows sparse checkout scope picker only when worktree mode is on and repo declares profiles', async () => {
+    window.localStorage.clear();
+    setupCheckout();
+    Object.assign(window.electronAPI, {
+      worktreeListSparseProfiles: vi.fn().mockResolvedValue({
+        profiles: [
+          { id: 'docs-tools', summary: 'Docs & scripts', pathCount: 3 },
+          { id: 'ugc-code', summary: 'Code only', pathCount: 12 },
+        ],
+        defaultProfile: 'docs-tools',
+      }),
+    });
+    const onEffectiveSparseProfileChange = vi.fn();
+
+    render(
+      <WorktreeChipsRow
+        cwd="/repo"
+        enabled
+        onEnabledChange={vi.fn()}
+        sourceBranch="main"
+        onSourceBranchChange={vi.fn()}
+        onEffectiveSparseProfileChange={onEffectiveSparseProfileChange}
+        variant="advancedOnly"
+      />,
+    );
+
+    await waitFor(() => expect(onEffectiveSparseProfileChange).toHaveBeenLastCalledWith('docs-tools'));
+    expect(screen.getByTestId('create-agent-worktree-sparse-badge').textContent).toContain('docs-tools');
+
+    await openPopover();
+    expect(screen.getByTestId('worktree-sparse-profile-picker')).toBeTruthy();
+
+    cleanup();
+    Object.assign(window.electronAPI, {
+      worktreeListSparseProfiles: vi.fn().mockResolvedValue({ profiles: [] }),
+    });
+    render(
+      <WorktreeChipsRow
+        cwd="/repo"
+        enabled
+        onEnabledChange={vi.fn()}
+        sourceBranch="main"
+        onSourceBranchChange={vi.fn()}
+        variant="advancedOnly"
+      />,
+    );
+    await waitFor(() => expect(branchName()).toBe('main'));
+    expect(screen.queryByTestId('create-agent-worktree-sparse-badge')).toBeNull();
+    await openPopover();
+    expect(screen.queryByTestId('worktree-sparse-profile-picker')).toBeNull();
+  });
 });

@@ -17884,7 +17884,14 @@
       "enterAnyway": "仍径直进入",
       "enteredExistingToast": "已择入 {{branch}} 之已有 worktree",
       "enteredExistingDirtyToast": "已择入 {{branch}} 之已有 worktree（含 {{count}} 处未提交）",
-      "returnedToMainToast": "已归主目录（{{branch}}）"
+      "returnedToMainToast": "已归主目录（{{branch}}）",
+      "sparseScopeLabel": "检出所及",
+      "sparseScopeFastBadge": "轻简",
+      "sparseScopeFullLabel": "全境工作区",
+      "sparseScopeFullDesc": "悉数检出诸文与本地缓存",
+      "sparsePathCount": "{{count}} 目录",
+      "tooltipNewSparse": "将别辟轻简 worktree（{{profile}}）",
+      "tooltipOneOffSparse": "唯此役别辟轻简 worktree（{{profile}}），不改本项目旧制"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "清理闲置 worktree 与分支",

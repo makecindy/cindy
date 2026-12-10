@@ -310,7 +310,7 @@ export async function restoreRecordedWorktreeWith(
       record.phase = 'restoring';
       record.restoredGeneration ??= randomUUID();
       record.directoryIdentity = null;
-      if (!record.archive && !record.restoreCheckoutPath && await shouldUseMultibox(record.meta.baseRepo, { purpose: 'restore' })) {
+      if (!record.archive && !record.restoreCheckoutPath && !record.meta.sparseProfile && await shouldUseMultibox(record.meta.baseRepo, { purpose: 'restore' })) {
         record.multiboxRestore = true;
       }
       if (!legacyGuardHeld()) return false;

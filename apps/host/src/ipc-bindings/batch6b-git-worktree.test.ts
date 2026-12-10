@@ -551,3 +551,25 @@ test('Host branch list enforces the Git output and time ceilings', {
   }
   assert.equal(fs.existsSync(timeoutCompleted), false, 'the timed-out child was stopped');
 });
+
+test('Host worktree:list-sparse-profiles reads repo-configured profiles within read scope', { timeout: 15_000 }, async t => {
+  const { repo, otherRepo, read, invoke } = await fixture(t);
+  assert.deepEqual(await read('list-sparse-profiles', { baseRepo: repo }), {
+    profiles: [],
+  });
+  fs.mkdirSync(path.join(repo, '.cindy'), { recursive: true });
+  fs.writeFileSync(path.join(repo, '.cindy', 'worktree-profiles.json'), JSON.stringify({
+    schema_version: 1,
+    default_profile: 'docs',
+    profiles: {
+      docs: { summary: 'Docs only', sparse_mode: 'cone', sparse_paths: ['docs'] },
+    },
+  }));
+  const listed = await read('list-sparse-profiles', { baseRepo: repo });
+  assert.equal(listed.defaultProfile, 'docs');
+  assert.deepEqual(listed.profiles, [
+    { id: 'docs', summary: 'Docs only', pathCount: 1 },
+  ]);
+  const denied = await invoke('worktree:list-sparse-profiles', [{ baseRepo: otherRepo }]);
+  assert.equal(denied.status, 403);
+});

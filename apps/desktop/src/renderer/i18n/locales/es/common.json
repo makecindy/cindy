@@ -18148,7 +18148,14 @@
       "enterAnyway": "Entrar de todos modos",
       "enteredExistingToast": "worktree existente seleccionado para {{branch}}",
       "enteredExistingDirtyToast": "worktree existente seleccionado para {{branch}} ({{count}} sin confirmar)",
-      "returnedToMainToast": "De vuelta a la carpeta principal ({{branch}})"
+      "returnedToMainToast": "De vuelta a la carpeta principal ({{branch}})",
+      "sparseScopeLabel": "Alcance del checkout",
+      "sparseScopeFastBadge": "Ligero",
+      "sparseScopeFullLabel": "Espacio de trabajo completo",
+      "sparseScopeFullDesc": "Descargar todos los archivos y cachés locales",
+      "sparsePathCount": "{{count}} directorios",
+      "tooltipNewSparse": "Inicia en un worktree ligero ({{profile}})",
+      "tooltipOneOffSparse": "Crea un worktree ligero ({{profile}}) solo para esta tarea; el valor del proyecto no cambia"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "Limpiar worktrees y ramas inactivos",

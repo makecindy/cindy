@@ -6,7 +6,9 @@ const log = createLogger('UseWorktreeQueries');
 import type {
   DetectCwdResp,
   ListBranchesResp,
+  ListSparseProfilesResp,
   SuggestNameResp,
+  WorktreeSparseProfileOption,
 } from '@/lib/worktree.types';
 
 function invokeDetectCwd(cwd: string, deviceId?: string | null): Promise<DetectCwdResp> {
@@ -34,6 +36,53 @@ function invokeSuggestName(baseRepo: string, deviceId?: string | null): Promise<
     ]) as Promise<SuggestNameResp>;
   }
   return window.electronAPI.worktreeSuggestName({ baseRepo });
+}
+
+function normalizeSparseProfilesResponse(raw: unknown): ListSparseProfilesResp {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { profiles: [] };
+  }
+  const obj = raw as { profiles?: unknown; defaultProfile?: unknown };
+  if (!Array.isArray(obj.profiles)) {
+    return { profiles: [] };
+  }
+  const profiles: WorktreeSparseProfileOption[] = [];
+  for (const item of obj.profiles) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const entry = item as Record<string, unknown>;
+    if (typeof entry.id !== 'string' || !entry.id.trim()) continue;
+    const pathCount = typeof entry.pathCount === 'number' && Number.isFinite(entry.pathCount)
+      ? entry.pathCount
+      : 0;
+    profiles.push({
+      id: entry.id,
+      ...(typeof entry.label === 'string' && entry.label.trim() ? { label: entry.label } : {}),
+      ...(typeof entry.summary === 'string' && entry.summary.trim() ? { summary: entry.summary } : {}),
+      pathCount,
+    });
+  }
+  const defaultProfile = typeof obj.defaultProfile === 'string' && profiles.some((p) => p.id === obj.defaultProfile)
+    ? obj.defaultProfile
+    : undefined;
+  return {
+    profiles,
+    ...(defaultProfile ? { defaultProfile } : {}),
+  };
+}
+
+async function invokeListSparseProfiles(
+  baseRepo: string,
+  deviceId?: string | null,
+): Promise<ListSparseProfilesResp> {
+  if (deviceId) {
+    const raw = await window.electronAPI.deviceLink.invoke(deviceId, 'worktree:list-sparse-profiles', [
+      { baseRepo },
+    ]);
+    return normalizeSparseProfilesResponse(raw);
+  }
+  const fn = window.electronAPI?.worktreeListSparseProfiles;
+  if (typeof fn !== 'function') return { profiles: [] };
+  return normalizeSparseProfilesResponse(await fn({ baseRepo }));
 }
 
 export interface DetectCwdState {
@@ -313,4 +362,84 @@ export function useSuggestName(
   }, [baseRepo, deviceLinkDeviceId, tick]);
 
   return { ...suggestNameStateForTarget(snapshot, target), regenerate };
+}
+
+export interface SparseProfilesState {
+  profiles: WorktreeSparseProfileOption[];
+  defaultProfile?: string;
+  loading: boolean;
+}
+
+export interface SparseProfilesTarget {
+  baseRepo: string;
+  deviceLinkDeviceId: string | null;
+}
+
+export interface SparseProfilesSnapshot extends SparseProfilesState {
+  target: SparseProfilesTarget | null;
+}
+
+export function sparseProfilesStateForTarget(
+  snapshot: SparseProfilesSnapshot,
+  target: SparseProfilesTarget | null,
+): SparseProfilesState {
+  if (!target) return { profiles: [], loading: false };
+  if (
+    !snapshot.target
+    || snapshot.target.baseRepo !== target.baseRepo
+    || snapshot.target.deviceLinkDeviceId !== target.deviceLinkDeviceId
+  ) {
+    return { profiles: [], loading: true };
+  }
+  return {
+    profiles: snapshot.profiles,
+    ...(snapshot.defaultProfile ? { defaultProfile: snapshot.defaultProfile } : {}),
+    loading: snapshot.loading,
+  };
+}
+
+export function useSparseProfiles(
+  baseRepo: string | null,
+  deviceLinkDeviceId?: string | null,
+): SparseProfilesState {
+  const [snapshot, setSnapshot] = useState<SparseProfilesSnapshot>({
+    target: null,
+    profiles: [],
+    loading: false,
+  });
+  const target: SparseProfilesTarget | null = baseRepo
+    ? { baseRepo, deviceLinkDeviceId: deviceLinkDeviceId ?? null }
+    : null;
+
+  useEffect(() => {
+    if (!baseRepo) {
+      setSnapshot({ target: null, profiles: [], loading: false });
+      return;
+    }
+    const requestTarget: SparseProfilesTarget = {
+      baseRepo,
+      deviceLinkDeviceId: deviceLinkDeviceId ?? null,
+    };
+    let cancelled = false;
+    setSnapshot({ target: requestTarget, profiles: [], loading: true });
+    invokeListSparseProfiles(baseRepo, deviceLinkDeviceId)
+      .then((res) => {
+        if (cancelled) return;
+        setSnapshot({
+          target: requestTarget,
+          profiles: res.profiles,
+          ...(res.defaultProfile ? { defaultProfile: res.defaultProfile } : {}),
+          loading: false,
+        });
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setSnapshot({ target: requestTarget, profiles: [], loading: false });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [baseRepo, deviceLinkDeviceId]);
+
+  return sparseProfilesStateForTarget(snapshot, target);
 }

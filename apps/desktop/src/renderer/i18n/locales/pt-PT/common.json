@@ -18148,7 +18148,14 @@
       "enterAnyway": "Entrar mesmo assim",
       "enteredExistingToast": "Worktree existente selecionado para {{branch}}",
       "enteredExistingDirtyToast": "Worktree existente selecionado para {{branch}} ({{count}} por confirmar)",
-      "returnedToMainToast": "De volta à pasta principal ({{branch}})"
+      "returnedToMainToast": "De volta à pasta principal ({{branch}})",
+      "sparseScopeLabel": "Âmbito do checkout",
+      "sparseScopeFastBadge": "Leve",
+      "sparseScopeFullLabel": "Área de trabalho completa",
+      "sparseScopeFullDesc": "Fazer checkout de todos os ficheiros e caches locais",
+      "sparsePathCount": "{{count}} pastas",
+      "tooltipNewSparse": "Inicia num worktree leve ({{profile}})",
+      "tooltipOneOffSparse": "Cria um Worktree leve ({{profile}}) apenas para esta tarefa; a predefinição mantém-se desativada"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "Limpar Worktrees e branches inativos",

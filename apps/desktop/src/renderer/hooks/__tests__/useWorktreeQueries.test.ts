@@ -6,11 +6,14 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   branchesStateForTarget,
   detectCwdStateForTarget,
+  sparseProfilesStateForTarget,
   suggestNameStateForTarget,
   useBranches,
   useDetectCwd,
+  useSparseProfiles,
   type BranchesSnapshot,
   type DetectCwdSnapshot,
+  type SparseProfilesSnapshot,
   type SuggestNameSnapshot,
 } from '../useWorktreeQueries';
 
@@ -238,5 +241,51 @@ describe('useBranches stale-while-revalidate', () => {
     expect(result.current.loading).toBe(false);
     expect(result.current.failed).toBe(false);
     expect(result.current.remoteDefaultBranch).toBe('refs/remotes/origin/main');
+  });
+});
+
+describe('useSparseProfiles', () => {
+  it('fences stale profiles across repo and device switches', () => {
+    const snapshot: SparseProfilesSnapshot = {
+      target: { baseRepo: '/repo-a', deviceLinkDeviceId: 'device-a' },
+      profiles: [{ id: 'docs-tools', pathCount: 2 }],
+      defaultProfile: 'docs-tools',
+      loading: false,
+    };
+    expect(
+      sparseProfilesStateForTarget(snapshot, { baseRepo: '/repo-a', deviceLinkDeviceId: 'device-a' }),
+    ).toEqual({
+      profiles: [{ id: 'docs-tools', pathCount: 2 }],
+      defaultProfile: 'docs-tools',
+      loading: false,
+    });
+    expect(
+      sparseProfilesStateForTarget(snapshot, { baseRepo: '/repo-b', deviceLinkDeviceId: 'device-a' }),
+    ).toEqual({ profiles: [], loading: true });
+    expect(
+      sparseProfilesStateForTarget(snapshot, { baseRepo: '/repo-a', deviceLinkDeviceId: 'device-b' }),
+    ).toEqual({ profiles: [], loading: true });
+  });
+
+  it('loads sparse profiles locally and fails soft on old remote hosts', async () => {
+    const worktreeListSparseProfiles = vi.fn().mockResolvedValue({
+      profiles: [{ id: 'ugc-code', summary: 'Code only', pathCount: 8 }],
+      defaultProfile: 'ugc-code',
+    });
+    const invoke = vi.fn().mockRejectedValue(new Error('[CHANNEL_NOT_ALLOWED] unsupported'));
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: { worktreeListSparseProfiles, deviceLink: { invoke } },
+    });
+
+    const local = renderHook(() => useSparseProfiles('/repo-a'));
+    await waitFor(() => expect(local.result.current.loading).toBe(false));
+    expect(local.result.current.profiles).toEqual([{ id: 'ugc-code', summary: 'Code only', pathCount: 8 }]);
+    expect(local.result.current.defaultProfile).toBe('ugc-code');
+
+    const remote = renderHook(() => useSparseProfiles('/repo-a', 'old-host'));
+    await waitFor(() => expect(remote.result.current.loading).toBe(false));
+    expect(remote.result.current.profiles).toEqual([]);
+    expect(invoke).toHaveBeenCalledWith('old-host', 'worktree:list-sparse-profiles', [{ baseRepo: '/repo-a' }]);
   });
 });

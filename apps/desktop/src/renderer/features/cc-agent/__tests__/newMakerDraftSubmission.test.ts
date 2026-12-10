@@ -712,7 +712,8 @@ async function submit(options: {
     const worktreeState = {
       wtRef: {}, wtEnabled: true, wtOneOff: null, wtExistingWorktree: null,
       wtUseMainOnce: false, wtName: 'creator', wtBaseRepo: baseRepo,
-      wtSourceBranch: options.sourceBranch ?? '', wtBranchPreferenceReady: true,
+      wtSourceBranch: options.sourceBranch ?? '', wtSparseProfile: null,
+      wtBranchPreferenceReady: true,
       wtBranchPreferenceSaving: false, wtPreferenceSaving: false,
       wtSupportsRecoveryKeyDiscard: true, wtConfirmedIneligible: false,
       effectiveDeviceLinkDeviceId: options.deviceId,

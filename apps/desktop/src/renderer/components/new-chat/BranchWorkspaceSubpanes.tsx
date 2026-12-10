@@ -27,6 +27,7 @@ import {
   selectWorktreeCleanupFailureToastKey,
 } from '@/lib/worktreeCleanupBatches';
 import type { BranchSyncStatus } from '../../../shared/worktreeBranchSync';
+import type { WorktreeSparseProfileOption } from '../../../shared/worktreeSparseProfile';
 import {
   WORKTREE_AUTO_CLEANUP_DAYS_OPTIONS,
   type WorktreeAutoCleanupDays,
@@ -45,10 +46,15 @@ export interface WorktreeModeCardProps {
   perProjectScope?: boolean;
   disabled?: boolean;
   cantUseReason?: string;
+  sparseProfiles?: readonly WorktreeSparseProfileOption[];
+  selectedSparseProfile?: string | null;
+  onSparseProfileChange?: (profileId: string | null) => void;
   onToggle: (next: boolean) => void;
   onPromoteOneOff?: () => void;
   onCancelOneOff?: () => void;
 }
+
+const FULL_WORKTREE_SCOPE_VALUE = '__full__';
 
 export function WorktreeModeCard({
   checked,
@@ -57,6 +63,9 @@ export function WorktreeModeCard({
   perProjectScope = false,
   disabled,
   cantUseReason,
+  sparseProfiles,
+  selectedSparseProfile = null,
+  onSparseProfileChange,
   onToggle,
   onPromoteOneOff,
   onCancelOneOff,
@@ -135,6 +144,53 @@ export function WorktreeModeCard({
             <div className="shrink-0 pt-0.5">{switchEl}</div>
           )}
         </div>
+
+        {effectiveChecked && sparseProfiles && sparseProfiles.length > 0 && onSparseProfileChange && (
+          <div
+            data-testid="worktree-sparse-profile-picker"
+            className="mt-2 border-t border-[var(--border-default)] pt-2"
+          >
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <span className="text-11 font-medium text-[var(--text-secondary)]">
+                {t('newChat.workspaceCapsule.sparseScopeLabel')}
+              </span>
+              {selectedSparseProfile && (
+                <span className="rounded-full bg-[var(--surface-chip)] px-1.5 py-[1px] text-10 font-medium text-[var(--status-success)]">
+                  {t('newChat.workspaceCapsule.sparseScopeFastBadge')}
+                </span>
+              )}
+            </div>
+            <Select
+              id="worktree-sparse-profile-select"
+              size="compact"
+              width="full"
+              truncateOptions
+              disabled={disabled}
+              label={t('newChat.workspaceCapsule.sparseScopeLabel')}
+              value={selectedSparseProfile ?? FULL_WORKTREE_SCOPE_VALUE}
+              onValueChange={(value) => {
+                onSparseProfileChange(value === FULL_WORKTREE_SCOPE_VALUE ? null : value);
+              }}
+              options={[
+                {
+                  value: FULL_WORKTREE_SCOPE_VALUE,
+                  label: t('newChat.workspaceCapsule.sparseScopeFullLabel'),
+                  description: t('newChat.workspaceCapsule.sparseScopeFullDesc'),
+                },
+                ...sparseProfiles.map((profile) => ({
+                  value: profile.id,
+                  label: profile.label ? `${profile.label} (${profile.id})` : profile.id,
+                  description: profile.summary,
+                  endAdornment: profile.pathCount > 0 ? (
+                    <span className="rounded bg-[var(--surface-chip)] px-1.5 py-[1px] text-10 text-[var(--text-tertiary)]">
+                      {t('newChat.workspaceCapsule.sparsePathCount', { count: profile.pathCount })}
+                    </span>
+                  ) : undefined,
+                })),
+              ]}
+            />
+          </div>
+        )}
 
         {isOneOff && (onPromoteOneOff || onCancelOneOff) && (
           <div className="mt-2 flex items-center justify-between gap-2 border-t border-dashed border-[var(--border-default)] pt-1.5">
