@@ -14,6 +14,7 @@ let root = '';
 let remoteDir = '';
 let repoDir = '';
 let peerDir = '';
+let mappedDir = '';
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, {
@@ -46,8 +47,17 @@ beforeAll(async () => {
   git(repoDir, 'switch', '-q', '-c', 'team/feature');
   await commit(repoDir, 'b.txt', 'feature base');
   git(repoDir, 'push', '-q', '-u', 'origin', 'team/feature');
+  git(repoDir, 'branch', 'release', 'main');
+  git(repoDir, 'push', '-q', 'origin', 'release');
   git(repoDir, 'switch', '-q', 'main');
   git(root, 'clone', '-q', remoteDir, peerDir);
+  mappedDir = path.join(root, 'mapped');
+  git(root, 'clone', '-q', remoteDir, mappedDir);
+  git(mappedDir, 'config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/cache/*');
+  git(mappedDir, 'fetch', '-q', 'origin');
+  git(mappedDir, 'switch', '-q', '-c', 'release', 'origin/cache/release');
+  git(mappedDir, 'config', 'branch.release.remote', 'origin');
+  git(mappedDir, 'config', 'branch.release.merge', 'refs/heads/release');
 });
 
 afterAll(async () => {
@@ -56,6 +66,17 @@ afterAll(async () => {
 });
 
 describe('resolvePreferredSourceRef against real git', () => {
+  it('custom fetch refspec mapping → fetches the upstream branch into its mapped tracking ref', async () => {
+    git(peerDir, 'fetch', '-q', 'origin');
+    git(peerDir, 'switch', '-q', '-c', 'release', 'origin/release');
+    const newest = await commit(peerDir, 'mapped.txt', 'mapped progress');
+    git(peerDir, 'push', '-q', 'origin', 'release');
+
+    expect(await resolvePreferredSourceRef(mappedDir, 'release'))
+      .toEqual({ sourceBranch: 'refs/remotes/origin/cache/release', fetched: true });
+    expect(git(mappedDir, 'rev-parse', 'refs/remotes/origin/cache/release')).toBe(newest);
+  });
+
   it('local preference behind its remote → fetches and bases on the newest remote commit', async () => {
     git(peerDir, 'switch', '-q', 'team/feature');
     const newest = await commit(peerDir, 'c.txt', 'peer progress');

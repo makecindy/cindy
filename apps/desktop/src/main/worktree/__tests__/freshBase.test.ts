@@ -370,6 +370,7 @@ describe('freshBase in-flight single-flight coalescing', () => {
     const p1 = resolveFreshSourceBranch(REPO, 'feature-a');
     await fetchEntered;
     const p2 = resolveFreshSourceBranch(REPO, 'feature-a');
+    // real-wait: let the concurrent caller enter the single-flight map before releasing the gate.
     await new Promise((r) => setTimeout(r, 15));
     releaseFetch();
     const [r1, r2] = await Promise.all([p1, p2]);
@@ -407,6 +408,7 @@ describe('freshBase in-flight single-flight coalescing', () => {
     const p1 = refreshSelectedDefaultSource(REPO, 'refs/remotes/origin/main', 5000);
     await fetchEntered;
     const p2 = refreshSelectedDefaultSource(REPO, 'refs/remotes/origin/main', 5000);
+    // real-wait: let the concurrent caller enter the single-flight map before releasing the gate.
     await new Promise((r) => setTimeout(r, 15));
     releaseFetch();
     await Promise.all([p1, p2]);
@@ -426,6 +428,7 @@ describe('resolvePreferredSourceRef', () => {
     remotes?: string;
     local?: boolean;
     upstream?: string;
+    upstreamDetail?: { remote: string; remoteRef: string; trackingRef: string };
     fetch?: 'ok' | 'missing' | 'offline';
     staleRemote?: boolean;
     ancestors?: Array<[string, string]>;
@@ -436,7 +439,11 @@ describe('resolvePreferredSourceRef', () => {
       if (key === 'remote') return state.remotes ?? 'origin';
       if (key.startsWith('check-ref-format refs/heads/')) return '';
       if (key === verify(LOCAL)) return state.local ? 'aaa111' : undefined;
-      if (key === `for-each-ref --format=%(upstream) ${LOCAL}`) return state.upstream ?? '';
+      if (key === `for-each-ref --format=%(upstream:remotename)\t%(upstream:remoteref)\t%(upstream) ${LOCAL}`) {
+        const detail = state.upstreamDetail;
+        if (detail) return `${detail.remote}\t${detail.remoteRef}\t${detail.trackingRef}`;
+        return state.upstream ? `origin\trefs/heads/team/feature\t${state.upstream}` : '';
+      }
       if (key.startsWith('for-each-ref --format=%(refname)')) return '';
       if (args[0] === 'fetch') {
         if (state.fetch === 'ok') return '';
@@ -452,6 +459,20 @@ describe('resolvePreferredSourceRef', () => {
       return state.extra?.[key];
     };
   }
+
+  it('custom fetch mapping → fetches the real upstream branch into its own tracking ref', async () => {
+    const tracking = 'refs/remotes/origin/cache/team/feature';
+    mocks.impl = repo({
+      local: true,
+      fetch: 'ok',
+      upstreamDetail: { remote: 'origin', remoteRef: 'refs/heads/team/feature', trackingRef: tracking },
+    });
+    expect(await resolvePreferredSourceRef(REPO, 'team/feature'))
+      .toEqual({ sourceBranch: tracking, fetched: true });
+    expect(call('fetch')?.args).toEqual([
+      'fetch', '--quiet', 'origin', `+refs/heads/team/feature:${tracking}`,
+    ]);
+  });
 
   it('remembered local branch name → fetches its remote counterpart and bases on the fresh remote ref', async () => {
     mocks.impl = repo({ local: true, upstream: REMOTE, fetch: 'ok' });
@@ -574,6 +595,7 @@ describe('resolvePreferredSourceRef', () => {
     mocks.impl = async (args) => {
       if (args[0] === 'fetch') {
         fetchCalls += 1;
+        // real-wait: let the concurrent caller enter the single-flight map before releasing the gate.
         await new Promise((r) => setTimeout(r, 10));
       }
       return base(args);
