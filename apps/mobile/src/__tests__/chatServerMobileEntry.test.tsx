@@ -54,7 +54,7 @@ import { forgetChatMessages } from '@/chat/chatMessageCache';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
 import { cacheChatMessages, cacheChatThreadIndex, flushChatMessageCache, peekChatMessages, peekChatThreadIndex, readChatMessages, readChatThreadIndex } from '@/chat/chatMessageCache';
-import { isRemoteResourceUnread, clearRemoteResourceCache, failureReadScope, markRemoteResourceRead, readCachedChatRoster } from '@/device-link/remoteResourceCache';
+import { isRemoteResourceUnread, clearRemoteResourceCache, markRemoteResourceRead, readCachedChatRoster } from '@/device-link/remoteResourceCache';
 import { useBotGroupSettingsManagement } from '@/session/useBotGroupSettingsManagement';
 const id = '00000000-0000-4000-8000-000000000001';
 const self = '00000000-0000-4000-8000-000000000002';
@@ -176,176 +176,7 @@ describe('opening a group the account already knows', () => {
     });
     return { opened, frame: async (value: unknown) => { await act(async () => { opened.at(-1)!.onmessage!({ data: JSON.stringify(value) }); }); } };
   }
-  it('keeps a failure unread when notification preferences change at the same main read position', async () => {
-    const socket = sockets();
-    const updatedAt = '2026-10-10T00:00:00Z';
-    let readSequence = '1';
-    let muted = false;
-    const original = h.auth.apiFetch.getMockImplementation()!;
-    h.auth.apiFetch.mockImplementation(async (path, options) => {
-      if (path.endsWith('/executions')) return [{ id, epoch: 1, source_message_id: self, bot_id: id, requester_id: self,
-        status: 'failed', updated_at: updatedAt }];
-      const result = await original(path, options);
-      return path.endsWith('/snapshot') ? { ...result, reads: [{ thread_key: 'main', read_seq: readSequence, muted }] } : result;
-    });
-    await render();
-    await socket.frame({ type: 'ready', actorId: self });
-    const activity = () => roster.items.find(row => row.item.ref.id === id)?.item.display.teammateActivity?.phase;
-    expect(activity()).toBe('error');
-    const event = (cursor: string, data: unknown) => socket.frame({ type: 'changes', scope: `actor:${self}`, cursor,
-      changes: [{ type: 'read.changed', entityId: id, data }] });
-    muted = true;
-    await event('2', { readSeq: '1', threadRootId: null, following: false, muted });
-    expect(activity()).toBe('error');
-    await event('3', { readSeq: '2', threadRootId: self, following: true, muted: false });
-    expect(activity()).toBe('error');
-    readSequence = '2';
-    await event('4', { readSeq: '2', threadRootId: null, following: false, muted });
-    expect(activity()).toBe('error');
-  });
-  it('updates the mounted group roster from local reads even when its refresh fails', async () => {
-    const failureAt = '2026-10-10T00:00:00Z';
-    const original = h.auth.apiFetch.getMockImplementation()!;
-    h.auth.apiFetch.mockImplementation(async (path, options) => path.endsWith('/executions')
-      ? [{ id, epoch: 1, source_message_id: self, bot_id: id, requester_id: self, status: 'failed', updated_at: failureAt }]
-      : original(path, options));
-    await render();
-    const activity = () => roster.items.find(row => row.item.ref.id === id)?.item.display.teammateActivity?.phase;
-    expect(activity()).toBe('error');
-    h.auth.apiFetch.mockRejectedValue(new Error('offline'));
-    await act(async () => { await markRemoteResourceRead('owner', failureReadScope('global'), `thread:failure.${id}.${id}.1`, Date.parse(failureAt)); });
-    expect(activity()).toBe('idle');
-    await act(async () => { await roster.refresh(); });
-    expect(roster.error).toBe('CHAT_LIST_FAILED');
-    expect(activity()).toBe('idle');
-  });
-  it('keeps the roster failure until its notice is seen while an optimistic message read is in flight', async () => {
-    const failureAt = '2026-10-10T00:00:00Z';
-    const message = { id: self, seq: '2', authorId: id, author: { kind: 'human', name: 'Other' },
-      content: [{ type: 'text', text: 'hello' }], createdAt: '2026-10-09T10:00:00Z', deleted: false, threadRootId: null };
-    const started = Promise.withResolvers<void>();
-    const released = Promise.withResolvers<void>();
-    const original = h.auth.apiFetch.getMockImplementation()!;
-    h.auth.apiFetch.mockImplementation(async (path, options) => {
-      if (path.endsWith('/executions')) return [{ id, epoch: 1, source_message_id: message.id, bot_id: id, requester_id: self,
-        status: 'failed', updated_at: failureAt }];
-      if (path.endsWith('/read')) {
-        started.resolve();
-        await released.promise;
-        return { readSeq: '2' };
-      }
-      if (path.includes('/messages?')) return [message];
-      const result = await original(path, options);
-      return path.endsWith('/snapshot') ? { ...result, messages: [message], reads: [{ thread_key: 'main', read_seq: '1' }] } : result;
-    });
-    function GroupWithRoster() {
-      roster = useBotGroupRoster(h.targets, true);
-      chat = useBotGroupChat(host, id);
-      return null;
-    }
-    await render(GroupWithRoster);
-    const row = () => roster.items.find(item => item.item.ref.id === id);
-    expect(row()).toMatchObject({ chatUnread: { count: 1 }, item: { display: { teammateActivity: { phase: 'error' } } } });
-    let pending: Promise<void> | undefined;
-    try {
-      await act(async () => { pending = chat.markRead!([message.id]); await started.promise; });
-      expect(row()).toMatchObject({ chatUnread: { count: 0 }, item: { display: { teammateActivity: { phase: 'error' } } } });
-      await act(async () => { chat.markFailureRead?.(`execution-failure:${id}:1`, Date.parse(failureAt)); });
-      expect(row()).toMatchObject({ chatUnread: { count: 0 }, item: { display: { teammateActivity: { phase: 'idle' } } } });
-    } finally {
-      released.resolve();
-      await act(async () => { await pending; });
-    }
-  });
-  it.each([
-    { creatorId: self, status: 'running', ownFailure: true },
-    { creatorId: id, status: 'running', ownFailure: false },
-    { creatorId: self, status: 'dismissed', ownFailure: false },
-  ])('uses off-page plan provenance for both the roster and the group read ($status, own failure: $ownFailure)', async ({ creatorId, status, ownFailure }) => {
-    const visiblePlanId = '00000000-0000-4000-8000-000000000030';
-    const failedPlanId = '00000000-0000-4000-8000-000000000031';
-    const failureAt = '2026-10-10T00:00:00Z';
-    const message = { id: self, seq: '2', authorId: id, author: { kind: 'human', name: 'Other' },
-      content: [{ type: 'card', namespace: 'cindy.plan', schemaRevision: 1, data: { planId: visiblePlanId }, fallback: 'Visible plan' }],
-      createdAt: '2026-10-09T10:00:00Z', deleted: false, threadRootId: null };
-    const visiblePlan = { id: visiblePlanId, revision: 1, organizer_id: id, creator_id: id, status: 'running', steps: [],
-      current_step: null, created_at: message.createdAt, updated_at: message.createdAt };
-    const original = h.auth.apiFetch.getMockImplementation()!;
-    h.auth.apiFetch.mockImplementation(async (path, options) => {
-      if (path.endsWith('/executions')) return [{ id, epoch: 1, source_message_id: id, bot_id: id, plan_id: failedPlanId, status: 'failed', updated_at: failureAt }];
-      if (path.endsWith(`/plans?ids=${failedPlanId}`)) return [{ ...visiblePlan, id: failedPlanId, creator_id: creatorId, status }];
-      if (path.endsWith('/plans') || path.endsWith(`/plans?ids=${visiblePlanId}`)) return [visiblePlan];
-      if (path.endsWith('/read')) return { readSeq: '2' };
-      if (path.includes('/messages?')) return [message];
-      const result = await original(path, options);
-      return path.endsWith('/snapshot') ? { ...result, messages: [message], reads: [{ thread_key: 'main', read_seq: '1' }] } : result;
-    });
-    const activity = () => roster.items.find(row => row.item.ref.id === id)?.item.display.teammateActivity?.phase;
-    await render();
-    expect(activity()).toBe(ownFailure ? 'error' : 'idle');
-    showChat = true;
-    await render();
-    expect(chat.state).toMatchObject({ kind: 'ready', group: { plans: [{ id: visiblePlanId }] } });
-    await act(async () => { await chat.markRead!([message.id]); });
-    showChat = false;
-    await render();
-    expect(activity()).toBe(ownFailure ? 'error' : 'idle');
-  });
-  it.each([
-    { local: 'pending', receipt: '2', confirmed: '1' },
-    { local: 'pending', receipt: '3', confirmed: '1' },
-    { local: 'failed', receipt: '2', confirmed: '1' },
-    { local: 'succeeded', receipt: '2', confirmed: '3' },
-    { local: 'succeeded', receipt: '3', confirmed: '3' },
-  ])('reconciles a group failure after a $local local read and receipt $receipt', async ({ local, receipt, confirmed }) => {
-    const socket = sockets();
-    const firstFailureAt = '2026-10-10T00:00:00Z';
-    const secondFailureAt = '2026-10-10T00:00:10Z';
-    const message = { id: self, seq: '2', authorId: id, author: { kind: 'human', name: 'Other' },
-      content: [{ type: 'text', text: 'hello' }], createdAt: '2026-10-09T10:00:00Z', deleted: false, threadRootId: null };
-    let failureAt = firstFailureAt;
-    let readSequence = '1';
-    const started = Promise.withResolvers<void>();
-    const released = Promise.withResolvers<void>();
-    const original = h.auth.apiFetch.getMockImplementation()!;
-    h.auth.apiFetch.mockImplementation(async (path, options) => {
-      if (path.endsWith('/executions')) return [{ id, epoch: 1, source_message_id: self, bot_id: id, requester_id: self,
-        status: 'failed', updated_at: failureAt }];
-      if (path.endsWith('/read')) {
-        started.resolve();
-        await released.promise;
-        if (local === 'failed') throw new Error('Connection lost before sending the read');
-        return { readSeq: local === 'succeeded' ? confirmed : options.body.readSeq, following: false, muted: false };
-      }
-      if (path.includes('/messages?')) return [message];
-      const result = await original(path, options);
-      return path.endsWith('/snapshot') ? { ...result, messages: [message], reads: [{ thread_key: 'main', read_seq: readSequence }] } : result;
-    });
-    showChat = true;
-    await render();
-    let pending: Promise<void> | undefined;
-    try {
-      await act(async () => { pending = chat.markRead!([message.id]); await started.promise; });
-      if (local !== 'pending') {
-        released.resolve();
-        await act(async () => { await pending; });
-      }
-      failureAt = secondFailureAt;
-      showChat = false;
-      await render();
-      await socket.frame({ type: 'ready', actorId: self });
-      const activity = () => roster.items.find(row => row.item.ref.id === id)?.item.display.teammateActivity?.phase;
-      expect(activity()).toBe('error');
-      readSequence = receipt;
-      await socket.frame({ type: 'changes', scope: `actor:${self}`, cursor: '2',
-        changes: [{ type: 'read.changed', entityId: id, data: { readSeq: receipt, threadRootId: null, following: false, muted: false } }] });
-      expect(activity()).toBe('error');
-    } finally {
-      released.resolve();
-      await act(async () => { await pending; });
-    }
-  });
-  it.each(['actor', 'conversation'])('syncs the remote main read through the %s subscription without acknowledging failure notices', async scope => {
+  it.each(['actor', 'conversation'])('keeps group roster idle on failed executions while syncing main read through the %s subscription', async scope => {
     const socket = sockets();
     const failureAt = '2026-10-10T00:00:00Z';
     let readSeq = '1';
@@ -361,7 +192,7 @@ describe('opening a group the account already knows', () => {
     });
     await render();
     const activity = () => roster.items.find(row => row.item.ref.id === id)?.item.display.teammateActivity?.phase;
-    expect(activity()).toBe('error');
+    expect(activity()).toBe('idle');
     showChat = true;
     await render();
     await socket.frame({ type: 'ready', actorId: self });
@@ -377,7 +208,7 @@ describe('opening a group the account already knows', () => {
     showChat = false;
     await render();
     await socket.frame({ type: 'ready', actorId: self });
-    expect(activity()).toBe('error');
+    expect(activity()).toBe('idle');
   });
   it('keeps participation and refreshes links after editing a reply found only by backfill', async () => {
     const socket = sockets();

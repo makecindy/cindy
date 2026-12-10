@@ -77,6 +77,7 @@ export async function prepareReviewEvidence(
     focus?: string;
     attachments: ReviewAttachmentInput[];
     deviceLinkInvoke: boolean;
+    confirmedInlineKeys?: ReadonlySet<string>;
     releaseInputAttachments: (() => Promise<void>) | null;
   },
   ports: ReviewPreparationPorts,
@@ -99,6 +100,7 @@ export async function prepareReviewEvidence(
         workingDir: sourceWorkingDir,
         focus: input.focus,
         attachments: [...input.attachments, ...historicalAttachments],
+        confirmedInlineKeys: input.confirmedInlineKeys,
         resolvePath: (rawPath, workingDir) => ports.evidence.resolveReviewArtifactPath(rawPath, workingDir),
         confirm: (items) => ports.confirmArtifacts(items),
       });

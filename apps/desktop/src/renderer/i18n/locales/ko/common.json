@@ -10613,7 +10613,9 @@
         "browserActivated": "브라우저 확장을 선택했습니다",
         "browserActivationFailed": "확장을 선택하지 못했습니다. 플러그인을 활성화하고 연결 전환을 확인하세요.",
         "automationHostSelect": "이 컴퓨터를 {{name}} 자동 작업의 기본 기기로 지정할까요?",
+        "automationHostSelectOther": "「{{device}}」을(를) {{name}} 자동 작업의 기본 기기로 지정할까요?",
         "automationHostClear": "이 컴퓨터의 {{name}} 자동 작업 기본 기기 지정을 해제할까요?",
+        "automationHostClearCurrent": "{{name}} 자동 작업에 현재 지정된 기본 기기를 해제할까요?",
         "browserSwitchTitle": "브라우저 확장 연결을 전환할까요?",
         "browserSwitchMessage": "이 연결에 “{{name}}”을(를) 사용할까요?",
         "browserSwitchDetail": "인스턴스: {{instance}}\n등록 이름: {{host}}\n현재 등록을 바꾸고 확장을 이 플러그인에 연결합니다.",
@@ -14811,12 +14813,7 @@
       },
       "failureHint": {
         "title": "답변 실패",
-        "one": "{{name}} 답변 실패",
-        "oneAnonymous": "답변 실패 1건",
-        "many_one": "답변 실패 {{count}}건",
-        "many_other": "답변 실패 {{count}}건",
-        "inlineMany": "{{names}} 외 {{count}}명의 동반자가 답장하지 못했습니다",
-        "dismissAll": "모두 지우기"
+        "inlineMany": "{{names}} 외 {{count}}명의 동반자가 답장하지 못했습니다"
       },
       "topicCard": {
         "replyTopic": "토픽에 답글",
@@ -18828,6 +18825,24 @@
       "zoomIn": "확대",
       "close": "닫기"
     },
+    "svg": {
+      "viewSource": "소스 보기",
+      "viewImage": "이미지 보기",
+      "copy": "복사",
+      "copied": "복사됨",
+      "viewOriginal": "원본 이미지 보기",
+      "lossyHint": "일부 효과가 표시되지 않았습니다. 원본 이미지에서 확인하세요",
+      "unsupported": "이미지로 표시할 수 없습니다",
+      "background": "배경",
+      "backgroundLight": "밝게",
+      "backgroundDark": "어둡게",
+      "backgroundChecker": "체크무늬",
+      "fit": "창에 맞추기",
+      "actualSize": "1:1",
+      "download": "다운로드",
+      "zoomIn": "확대",
+      "zoomOut": "축소"
+    },
     "lightbox": {
       "pathCopied": "경로를 복사했습니다",
       "copied": "복사했습니다",
@@ -19215,6 +19230,9 @@
         "directory": "폴더: ",
         "baseline": "기준 브랜치: ",
         "additionalDirectories": "추가: ",
+        "deliverySent": "검토 결과가 원래 작업에 전달되었습니다.",
+        "deliveryNotSent": "검토 결과를 원래 작업으로 보내지 않았습니다.",
+        "deliveryUnknown": "전달 여부가 확인되지 않았습니다. 다시 보내기 전에 원래 작업을 확인하세요.",
         "unverifiedResult": "아래 결과가 생성되었지만 현재도 유효한지 확인하지 못했습니다."
       }
     },
@@ -20655,7 +20673,15 @@
       "deepLink": {
         "copied": "링크를 복사했습니다",
         "copyFailed": "복사에 실패했습니다. 수동으로 복사해주세요",
-        "projectNotFound": "해당 프로젝트를 찾을 수 없습니다. 보관되었거나 이 기기에 없을 수 있습니다"
+        "projectNotFound": "해당 프로젝트를 찾을 수 없습니다. 보관되었거나 이 기기에 없을 수 있습니다",
+        "pluginNotFound": "플러그인 \"{{plugin}}\"이(가) 설치되어 있지 않습니다. 플러그인 페이지에서 먼저 설치해주세요",
+        "pluginAmbiguous": "같은 이름의 플러그인 \"{{plugin}}\"이(가) 여러 개 있습니다. 플러그인 페이지에서 인스턴스를 선택해주세요",
+        "pluginUnavailable": "플러그인 \"{{name}}\"을(를) 현재 사용할 수 없습니다. 플러그인 페이지에서 상태를 확인해주세요",
+        "pluginNeedsSetup": "플러그인 \"{{name}}\"의 설정이 완료되지 않았습니다. 플러그인 페이지에서 먼저 설정해주세요",
+        "replaceDraftTitle": "현재 새 작업 초안을 바꿀까요?",
+        "replaceDraftDescription": "새 작업 입력창에 전송하지 않은 초안이 있습니다. 외부 링크의 질문으로 바꿀까요?",
+        "replaceDraftConfirm": "초안 바꾸기",
+        "replaceDraftCancel": "기존 초안 유지"
       },
       "railUnreadHint": "답변을 기다리는 새 메시지",
       "railNav": {
@@ -23916,6 +23942,64 @@
     }
   },
   "orca": {
+    "teamMode": {
+      "label": "협업 모드",
+      "single": "개별",
+      "team": "팀",
+      "newHint": "새 기능: 여러 멤버를 여러 컴퓨터에 배치"
+    },
+    "teamProgress": {
+      "title": "팀 생성 진행 상황",
+      "summary": "{{total}}명 중 {{created}}명 생성됨",
+      "initialInstructionNotSent": "첫 작업을 보내지 못했습니다",
+      "initialInstructionUnconfirmed": "첫 작업을 보냈는지 확인할 수 없습니다",
+      "rosterCandidate": "목록에서 같은 이름을 찾았습니다: {{name}}",
+      "retry": "다시 시도",
+      "retryFailed": "실패한 멤버 다시 시도",
+      "reconcile": "멤버 목록 확인",
+      "edit": "팀 편집",
+      "background": "백그라운드에서 계속",
+      "done": "완료",
+      "softLimitExceeded": "팀 인원이 권장 한도를 초과했습니다.",
+      "rosterUnavailable": "멤버 목록을 확인할 수 없습니다.",
+      "noCandidates": "같은 이름의 멤버를 찾지 못했습니다.",
+      "status": {
+        "pending": "대기 중",
+        "creating": "생성 중",
+        "created": "생성됨",
+        "not-created": "생성되지 않음",
+        "uncertain": "확인 필요",
+        "not-started": "시작 전"
+      },
+      "reason": {
+        "owner-changed": "계정이 변경되었습니다.",
+        "team-changed": "활성 팀이 변경되었습니다.",
+        "device-unavailable": "컴퓨터 액세스 권한이 변경되었습니다.",
+        "stopped": "생성을 중지했습니다.",
+        "state-unavailable": "활성 팀 또는 남은 자리를 확인할 수 없습니다.",
+        "capacity": "팀이 멤버 수 한도에 도달했습니다.",
+        "first-member-failed": "첫 번째 멤버를 생성하지 못했습니다.",
+        "first-member-uncertain": "첫 번째 멤버의 결과를 확인할 수 없습니다."
+      }
+    },
+    "teamChatCard": {
+      "creating": "팀 만드는 중",
+      "finished": "팀 준비 완료",
+      "partial": "팀 구성 일부 완료",
+      "incomplete": "팀 만들기 미완료",
+      "count": "{{ready}} / {{total}}명 준비 완료",
+      "readyWaiting": "준비 완료 · 대기 중",
+      "readyWorking": "준비 완료 · 작업 시작",
+      "readyQueued": "준비 완료 · 첫 작업 대기열에 추가됨",
+      "failed": "생성 실패: {{reason}}",
+      "unconfirmed": "확인 필요: {{reason}}",
+      "notStarted": "시작 안 함: {{reason}}",
+      "branchUnavailable": "브랜치를 사용할 수 없음",
+      "companionModel": "동반자의 자체 모델",
+      "leadMemberUpdates": "리드는 이후 멤버 변경 사항을 전달받고 전체 목록도 확인할 수 있습니다",
+      "viewProgress": "진행 상황 보기",
+      "retryFailed": "생성에 실패한 멤버 다시 시도"
+    },
     "teamView": {
       "templates": "공통 템플릿",
       "developmentReview": "개발 + 검토",
@@ -23937,6 +24021,7 @@
       "startsImmediately": "즉시 시작",
       "companionUnavailable": "동반자를 사용할 수 없음",
       "invalidMember": "표시된 구성원의 설정을 확인하세요.",
+      "permissionConflict": "같은 팀의 다른 멤버에게 선택한 권한이 이 멤버의 권한에 영향을 줄 수 있습니다. 이 멤버의 권한을 선택하세요.",
       "limitsUnavailable": "팀 인원 제한을 가져올 수 없습니다.",
       "hardLimit": "팀 인원 한도인 {{count}}명에 도달했습니다.",
       "lead": "Lead · {{name}}",
@@ -24237,6 +24322,7 @@
     "toast": {
       "failed": "검토를 시작할 수 없습니다",
       "remoteUnsupported": "이 버전에서는 로컬 작업만 검토할 수 있습니다",
+      "acceptanceUnconfirmed": "검토가 시작되었는지 확인되지 않았습니다. 이 화면에서 다시 시도하면 같은 검토의 상태를 확인할 수 있습니다.",
       "agentDeviceUnsupported": "Agent를 다른 컴퓨터에서 실행하는 작업은 아직 검토할 수 없습니다"
     },
     "externalArtifactConfirm": {
