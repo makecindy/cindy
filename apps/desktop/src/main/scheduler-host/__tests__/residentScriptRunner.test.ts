@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -468,12 +469,25 @@ rl.on('line', line => {
     const { instance, onExit } = executor(process.platform === 'win32' ? command : `exec ${command}`);
     instance.start();
     await instance.waitForReady(5_000);
+    const rootPid = instance.pid;
     await vi.waitFor(async () => {
       await expect(readFile(pidFile, 'utf8')).resolves.toMatch(/^\d+$/);
     }, { timeout: 5_000 });
     expect(await instance['owner']!.waitForPhysical(5_000)).toMatchObject({ kind: 'exit' });
-    await vi.waitFor(() => expect(onExit).toHaveBeenCalled(), { timeout: 10_000 });
     const pid = Number((await readFile(pidFile, 'utf8')).trim());
+    try {
+      await vi.waitFor(() => expect(onExit).toHaveBeenCalled(), { timeout: 10_000 });
+    } catch (error) {
+      if (process.platform !== 'win32') {
+        try {
+          const state = execFileSync('ps', ['-o', 'pid,ppid,pgid,stat', '-p', `${rootPid},${pid}`], { encoding: 'utf8' });
+          throw new Error(`Resident process exit was not confirmed. Process state:\n${state}`, { cause: error });
+        } catch (diagnostic) {
+          if (diagnostic instanceof Error && diagnostic.cause === error) throw diagnostic;
+        }
+      }
+      throw error;
+    }
     await vi.waitFor(() => {
       let alive = true;
       try {
