@@ -5364,7 +5364,7 @@ describe('createAiVirtualDisplayRemoteHandler generation fencing', () => {
       platform: 'linux',
       env: {},
       findExecutable: async (name) => (name === 'Xvfb' ? '/usr/bin/Xvfb' : null),
-      exists: async (target) => target.endsWith('/X99') && events.includes('arm-guardian'),
+      exists: async (target) => path.basename(target) === 'X99' && events.includes('arm-guardian'),
       mkdtemp: async () => '/tmp/cindy-xvfb-guardian-unit',
       writeFile: async () => undefined,
       rm: async () => {
