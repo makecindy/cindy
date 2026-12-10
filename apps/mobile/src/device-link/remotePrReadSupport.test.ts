@@ -27,6 +27,22 @@ describe('remotePrReadSupport', () => {
       { code: 'CHANNEL_NOT_ALLOWED', message: "channel 'git-context:mr-status' not allowed remotely" },
     ],
     [
+      'git-context:pr-refs:list',
+      new DeviceLinkError(
+        'CHANNEL_NOT_ALLOWED',
+        "[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel 'git-context:pr-refs:list' not allowed remotely",
+      ),
+      { code: 'CHANNEL_NOT_ALLOWED', message: "channel 'git-context:pr-refs:list' not allowed remotely" },
+    ],
+    [
+      'git-context:pr-status',
+      Object.assign(
+        new Error("[CHANNEL_NOT_ALLOWED] channel 'git-context:pr-status' not allowed remotely"),
+        { code: 'DEVICE_LINK_CHANNEL_NOT_ALLOWED' },
+      ),
+      { code: 'CHANNEL_NOT_ALLOWED', message: "channel 'git-context:pr-status' not allowed remotely" },
+    ],
+    [
       'git-context:github-read',
       new DeviceLinkError('CHANNEL_NOT_ALLOWED', "channel 'git-context:github-read' not allowed remotely"),
       { code: 'CHANNEL_NOT_ALLOWED', message: "channel 'git-context:github-read' not allowed remotely" },
@@ -36,6 +52,7 @@ describe('remotePrReadSupport', () => {
   });
 
   it.each([
+    ['unrelated error code with channel prefix', 'git-context:pr-refs:list', Object.assign(new Error("[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel 'git-context:pr-refs:list' not allowed remotely"), { code: 'IPC_ERROR' })],
     ['local github-read fallback', 'git-context:github-read', new Error('GITHUB_READ_UNSUPPORTED: update the target computer to use GitHub queries')],
     ['local github-read prefixed', 'git-context:github-read', new Error('[GITHUB_READ_UNSUPPORTED] GITHUB_READ_UNSUPPORTED')],
     ['policy disabled', 'git-context:pr-refs:list', new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'Transport disabled by current host policy')],
@@ -183,7 +200,10 @@ describe('remotePrReadSupport', () => {
     let hostSupportsPr = false;
     const rawInvoke = vi.fn(async (deviceId: string, channel: string) => {
       if (deviceId === 'headless' && channel === 'git-context:pr-refs:list' && !hostSupportsPr) {
-        throw new DeviceLinkError('CHANNEL_NOT_ALLOWED', "channel 'git-context:pr-refs:list' not allowed remotely");
+        throw new DeviceLinkError(
+          'CHANNEL_NOT_ALLOWED',
+          "[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel 'git-context:pr-refs:list' not allowed remotely",
+        );
       }
       if (channel === 'git-context:pr-refs:list') {
         return [{

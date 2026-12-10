@@ -45,6 +45,11 @@ export interface RemotePrReadSupportCache {
   clearAll(): void;
 }
 
+function normalizeChannelErrorCode(code: string | null): string | null {
+  if (code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED') return 'CHANNEL_NOT_ALLOWED';
+  return code;
+}
+
 function normalizeErrorParts(error: unknown): { code: string | null; message: string } | null {
   if (!error) return null;
   const rawCode = typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
@@ -58,17 +63,18 @@ function normalizeErrorParts(error: unknown): { code: string | null; message: st
         ? (error as { message: string }).message
         : null;
   if (rawMessage === null && rawCode === null) return null;
-  let code = rawCode;
+  let code = normalizeChannelErrorCode(rawCode);
   let message = (rawMessage ?? '').trim();
   const matched = IPC_ERROR_PREFIX_RE.exec(message);
   if (matched) {
-    if (!code) code = matched[1] ?? null;
-    if (!rawCode || matched[1] === rawCode) {
+    const matchedCode = normalizeChannelErrorCode(matched[1] ?? null);
+    if (!code) code = matchedCode;
+    if (!rawCode || matchedCode === code) {
       message = (matched[2] ?? '').trim();
     }
   }
   const nested = IPC_ERROR_PREFIX_RE.exec(message);
-  if (nested && code && nested[1] === code) {
+  if (nested && code && normalizeChannelErrorCode(nested[1] ?? null) === code) {
     message = (nested[2] ?? '').trim();
   }
   return { code, message };
@@ -83,7 +89,7 @@ export function extractRemotePrChannelRefusal(
   if (!parts) return null;
   const { code, message } = parts;
   if (
-    (code === 'CHANNEL_NOT_ALLOWED' || code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED')
+    code === 'CHANNEL_NOT_ALLOWED'
     && message === `channel '${channel}' not allowed remotely`
   ) {
     return { code: 'CHANNEL_NOT_ALLOWED', message };
