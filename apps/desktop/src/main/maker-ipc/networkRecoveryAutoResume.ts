@@ -1,3 +1,4 @@
+import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { isNetworkishErrorMessage } from '@cindy/maker-core';
 import { isProviderSafetyRefusalError } from '@cindy/maker-shared/error-redaction';
 import {
@@ -76,7 +77,7 @@ export function classifyNetworkRecoveryReason(
   const code = typeof signals.code === 'string' ? signals.code : '';
   const sdkError = typeof signals.sdkError === 'string' ? signals.sdkError : '';
 
-  if (signals.toolLoop || signals.outputLimit) return null;
+  if (reason === REMOTE_RUN_MANUAL_RECOVERY_REASON || signals.toolLoop || signals.outputLimit) return null;
   if (
     signals.codexErrorInfo === 'cyberPolicy' ||
     signals.codexErrorInfo === 'misalignmentPolicyViolation' ||
@@ -120,6 +121,7 @@ export function classifyNetworkRecoveryReason(
     code === 'REMOTE_AGENT_DEVICE_UNREACHABLE' ||
     reason === 'remote_agent_lost' ||
     reason === 'remote_agent_closed' ||
+    reason === REMOTE_RUN_ENDED_REASON ||
     REMOTE_DEVICE_UNREACHABLE_RE.test(message)
   ) {
     return 'remote-device';

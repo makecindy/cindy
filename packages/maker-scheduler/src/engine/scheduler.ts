@@ -2039,6 +2039,7 @@ export class Scheduler extends EventEmitter {
   async resumeInterruptedRun(
     sessionId: string,
     runner: ScheduleRunner = this.runner,
+    expectedRunId?: string,
   ): Promise<{ completion: Promise<{ runId: string; deferred?: boolean }> } | null> {
     if (!this.storage.claimInterruptedRun || !this.started) return null;
     if (this.manualContinuations.has(sessionId)) {
@@ -2047,7 +2048,7 @@ export class Scheduler extends EventEmitter {
     this.manualContinuations.add(sessionId);
     try {
       const assertFireContext = this.captureFireContext?.();
-      const run = await this.storage.claimInterruptedRun(sessionId, this.clock.now());
+      const run = await this.storage.claimInterruptedRun(sessionId, this.clock.now(), expectedRunId);
       if (!run) {
         this.manualContinuations.delete(sessionId);
         return null;

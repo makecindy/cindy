@@ -1,3 +1,4 @@
+import { REMOTE_RUN_ENDED_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -715,6 +716,29 @@ describe('createNetworkRecoveryStore', () => {
     expect(readFileSync(join(root, 'owner-a.json'), 'utf8')).toBe('{corrupt');
   });
 
+  it('preserves the original shared run and authorization across reopening the wait store', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'cindy-remote-run-wait-'));
+    dirs.push(root);
+    const makeStore = () => createNetworkRecoveryStore({
+      filePath: () => join(root, 'waits.json'), scopeKey: () => 'owner', log: { info() {}, warn() {} },
+    });
+    const remoteRead = {
+      runId: '12345678-1234-4234-8234-123456789012', cursor: 327, nativeId: 'native-id',
+      deviceId: 'share:example', target: 'shared-host', shareIdentity: 'b'.repeat(64),
+    };
+    const record: SavedNetworkRecoveryWait = {
+      id: 'remote-outage', sessionId: 'task', item: makeQueuedItem('pending-continuation', 'continue'),
+      kind: 'queue-head', error: 'waiting', errorReason: REMOTE_RUN_ENDED_REASON, reason: 'remote-device',
+      agentDeviceId: remoteRead.target, firstFailedAt: 1_100, expiresAt: 2_000, savedAt: 1_100, onlineAttempts: 0,
+      route: 'route', startupInterruptedAt: 1_000, remoteRead,
+    };
+    expect(await makeStore().save(record)).toBe(true);
+    expect(makeStore().readAll()).toEqual([record]);
+    expect(await Promise.all([makeStore().take('task', record.id), makeStore().take('task', record.id)]))
+      .toEqual(expect.arrayContaining([true, false]));
+    expect(makeStore().readAll()).toEqual([]);
+  });
+
   it('persists startup-expiry tombstones and batch followers across reloads', async () => {
     const root = mkdtempSync(join(tmpdir(), 'cindy-net-tombstone-'));
     dirs.push(root);
@@ -819,7 +843,7 @@ function loadStartupInterruptedEntry(bindings: Record<string, unknown>): Startup
 }
 
 function createStartupNetworkWake(bindings: Record<string, unknown>): NetworkRecoveryAutoResumeDeps['continueSession'] {
-  bindings = { isSleepWorkHeld: () => false, ...bindings };
+  bindings = { isSleepWorkHeld: () => false, REMOTE_RUN_ENDED_REASON, ...bindings };
   const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
   const helperStart = source.indexOf('async function resumeStartupScheduledContinuation(');
   const helperEnd = source.indexOf('async function resumeStartupInterruptedSessionNow(', helperStart);

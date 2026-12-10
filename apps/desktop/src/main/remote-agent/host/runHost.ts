@@ -715,6 +715,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   const sharedImageJobs = createSharedImageJobs();
   const remoteDecisionJobs = createRemoteDecisionJobs();
   const runs = new Map<string, Run>();
+  const unconfirmedNativeStops = new Map<string, Pick<Run, 'controller' | 'hostSessionId' | 'kind' | 'resumeSessionId'> & {
+    nativeId: string;
+  }>();
   type ArchiveGeneration = { owner: unknown; runId: string; marker: string; recovery?: true; restored?: true; outcome?: 'closed' | 'startup-ended' | 'denied' };
   const workerArchiveRuns = new Map<string, ArchiveGeneration>();
   function registerArchiveGeneration(scope: string, generation?: ArchiveGeneration): void {
@@ -1933,10 +1936,28 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       }
       const { shadowDir, mirrorRoot, shortcutLayout, sessionRoot, extraDirs, writableDirs, projectText, controllerManagedSkills } = await timing.measure('shadow-workspace', () =>
         withShadowLock(hostSessionId, async () => {
+          const resumingNativeSession = !!run.resumeSessionId;
+          const matchesSession = (other: Run) => other.controller === run.controller
+            && (other.hostSessionId === hostSessionId || (resumingNativeSession && other.kind === run.kind
+              && (other.resumeSessionId === run.resumeSessionId || other.handle?.id === run.resumeSessionId)));
           for (const other of runs.values()) {
-            if (other !== run && other.controller === run.controller && other.hostSessionId === hostSessionId && !other.closing) {
+            if (other === run) {
+              if (resumingNativeSession) break;
+              continue;
+            }
+            if (!matchesSession(other)) continue;
+            if (resumingNativeSession && startingRuns.has(other)) {
+              fail('REMOTE_AGENT_BUSY', 'The previous session is still starting');
+            }
+            if (!other.closing || (resumingNativeSession && other.closedAt === undefined)) {
               await finishRun(other, 'superseded', 'navigation');
             }
+          }
+          if (resumingNativeSession && [...unconfirmedNativeStops.values()].some(other =>
+            other.controller === run.controller && (other.hostSessionId === hostSessionId
+              || other.kind === run.kind && (other.nativeId === run.resumeSessionId || other.resumeSessionId === run.resumeSessionId)),
+          )) {
+            fail('REMOTE_AGENT_BUSY', 'The previous native session could not be confirmed stopped');
           }
           const workspacePayload = applicationMcp
             ? { ...payload, projectFiles: [], ancestorFiles: [], importFiles: [], personal: { files: [] } }
@@ -3151,11 +3172,17 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     return finishing;
   }
 
+  function rememberUnconfirmedNativeStop(run: Run, handle: AgentSessionHandle): void {
+    const { controller, hostSessionId, kind, resumeSessionId } = run;
+    unconfirmedNativeStops.set(key(controller, run.id), { controller, hostSessionId, kind, resumeSessionId, nativeId: handle.id });
+  }
+
   async function closeStartupHandle(run: Run, handle: AgentSessionHandle): Promise<void> {
     try {
       await handle.close({ reason: 'navigation' });
       await settleArchiveMarker(run, 'closed');
     } catch (error) {
+      rememberUnconfirmedNativeStop(run, handle);
       deps.log?.warn('remote agent startup handle close failed', { runId: run.id, error: String(error) });
     }
   }
@@ -3199,6 +3226,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           stopped = true;
         }
       } catch (error) {
+        rememberUnconfirmedNativeStop(run, run.handle);
         deps.log?.warn('remote agent close failed', { runId: run.id, error: String(error) });
       }
     }

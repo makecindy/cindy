@@ -87,6 +87,8 @@ export interface RemoteAgentRunHandlers {
   holdsRemote?(): boolean;
   walkApproval?(): RemoteAgentWalkApproval | undefined;
   onSend?(): void;
+  onReadInterrupted?(cursor: number): boolean;
+  onReadRestored?(): void;
   recoverAuthorization?(options?: { force?: boolean }): Promise<void>;
   canRecoverAuthorization?(): boolean;
 }
@@ -164,6 +166,14 @@ export class RemoteAgentRunClient implements PolledRun {
     this.drained = new Promise<void>((resolve) => {
       this.markDrained = resolve;
     });
+  }
+
+  onReadInterrupted(cursor: number): boolean {
+    return !this.closed && this.handlers.onReadInterrupted?.(cursor - this.splitter.bufferedBytes) === true;
+  }
+
+  onReadRestored(): void {
+    this.handlers.onReadRestored?.();
   }
 
   async recoverAuthorization(options?: { force?: boolean }): Promise<void> {

@@ -435,6 +435,36 @@ describe('idle reclaim by the provider', () => {
     return { host, handle: () => handle, pass, rows, cursor: () => cursor };
   }
 
+  it.each([false, true])('resumes a reclaimed native conversation only after its handle stops (close fails=%s)', async closeFails => {
+    const { host, handle } = await openBusy(0, { turn: true, background: 0, wake: 0 });
+    const original = handle();
+    if (closeFails) vi.spyOn(original, 'close').mockRejectedValue(new Error('native process still running'));
+    const controller = 'controller-1';
+    try {
+      clock += 181_000;
+      await vi.advanceTimersByTimeAsync(5_000);
+      await settle();
+      clock += 65_000;
+      await vi.advanceTimersByTimeAsync(5_000);
+      await settle();
+      await expect(host.handle(controller, { op: 'poll', runs: [{ runId: RUN_1, cursor: 0 }], waitMs: 0 }))
+        .resolves.toMatchObject({ runs: [{ missing: true }] });
+
+      const payload = { ...openPayload('task-1'), options: { model: 'claude-opus', resumeSessionId: original.id } };
+      const client = new RemoteAgentRunClient(RUN_2, new RemoteAgentPoller(async requests => {
+        return await host.handle(controller, requests[0]);
+      }), { onEvent() {}, onState() {}, onClosed() {}, onWs() {}, async onRequest() { throw Error('unexpected request'); } }, randomUUID);
+      if (closeFails) {
+        await expect(client.open('claude-code', payload)).rejects.toThrow('could not be confirmed stopped');
+        expect(handle()).toBe(original);
+      } else {
+        await expect(client.open('claude-code', payload)).resolves.toMatchObject({ id: original.id });
+        expect(handle()).not.toBe(original);
+        client.abandon('test-finished');
+      }
+    } finally { await host.dispose(); }
+  });
+
   it.each([true, false])('returns a Worker stop receipt only after native close (failure=%s)', async failure => {
     const busy = { turn: true, background: 0, wake: 0 };
     const { host, handle, pass } = await openBusy(0, busy);

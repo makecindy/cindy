@@ -1,3 +1,4 @@
+import { remoteReadShareIdentity, remoteRunResume, type RemoteRunReadCheckpoint } from './readRecovery';
 import { withoutScheduledModelDispatch } from './scheduledModelDispatch.js';
 import { acceptSharedTurnValue } from '../sharedTurnValue.js';
 import { lookupShareAvailability, allocateShareAvailability, reportShareAvailabilityStatus } from '../../device-link/providerShareAvailability.js';
@@ -108,6 +109,9 @@ export interface DeviceAgentServiceDeps {
   backgroundContinuation?(): RemoteExecBackgroundContinuation | null;
   backgroundCommandWork?(sessionId: string, reporterId: string, working: boolean): void;
   onRemotePluginEngineReset?(sessionId: string): void;
+  onRemoteReadInterrupted?(sessionId: string, read: RemoteRunReadCheckpoint): boolean;
+  onRemoteRunEnded?(sessionId: string, run: RemoteRunReadCheckpoint): boolean;
+  onRemoteReadRestored?(sessionId: string, runId: string): void;
   listPluginEngineSkills?: (ctx: { workingDir?: string }) => Promise<readonly PluginEngineBriefingSkill[]>;
   logger: Logger;
 }
@@ -227,6 +231,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     const initialEndpoint = getClientEndpoint('deviceLinkApiBaseUrl');
     const initialRouteCloseEpoch = getRemoteLinkCloseEpoch(input.deviceId);
     const initialOwner = initialShareId ? findReceivedShareForExecution(initialShareId) : null;
+    const shareIdentity = initialOwner ? remoteReadShareIdentity(initialOwner) : undefined;
     const initialOwnerPeer = initialShareId && initialOwner?.hostDeviceId
       ? providerShareHostPeer(initialShareId, initialOwner.hostDeviceId) : undefined;
     const initialOwnerCloseEpoch = initialOwnerPeer ? getRemoteLinkCloseEpoch(initialOwnerPeer) : undefined;
@@ -271,6 +276,12 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     }
     requireCurrent();
     const sessionId = opts.sessionId;
+    const pin = remoteRunResume.getStore();
+    const pinned = pin && pin.sessionId === sessionId ? pin : undefined;
+    if (pinned && (pinned.deviceId !== input.deviceId || pinned.nativeId !== opts.resumeSessionId
+      || pinned.shareIdentity !== shareIdentity)) {
+      throw new Error('[REMOTE_AGENT_HISTORY_UNAVAILABLE] The original remote conversation is no longer available on this device.');
+    }
     const shared = deps.isSharedProviderDevice?.(input.deviceId) === true || !!parseProviderShareAgentDeviceId(input.deviceId);
     const shareId = shared ? parseProviderShareAgentDeviceId(input.deviceId) : null;
     const pluginGroupAssigned = pluginEngine && !!sessionId && !!opts.providerId
@@ -758,11 +769,33 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     const offStartupLink = startupOwnerPeer ? onRemoteLinkClosed(startupOwnerPeer, recheckStartup) : undefined;
     const offStandbyOwner = openingDirectRoute?.standby && initialOwnerPeer && initialOwnerPeer !== startupOwnerPeer
       ? onRemoteLinkClosed(initialOwnerPeer, recheckStartup) : undefined;
+    const runTarget = target === input.deviceId && initialOwnerPeer ? initialOwnerPeer : target;
+    if (pinned && runTarget !== pinned.target) {
+      throw new Error('[REMOTE_AGENT_HISTORY_UNAVAILABLE] The original remote conversation moved to another device.');
+    }
     const handle = await startRemoteAgentSession(input.agentKind, opts, {
       startupSignal: attempt.signal,
+      ...(pinned ? { requiredNativeSessionId: pinned.nativeId } : {}),
       assertStartupCurrent: requireCurrent,
       ...(preparedAdmission ? { onStartupOpenRequest: () => { standbyOpenRequested = true; } } : {}),
       nativeHistoryBackup: !shared && !isProviderSharePeer(target) && !opts[LOCAL_AGENT_CLIENT],
+      ...(opts[LOCAL_AGENT_CLIENT] || !sessionId ? {} : {
+        remoteRunRecovery: deps.onRemoteRunEnded !== undefined,
+        onReadInterrupted: (runId: string, cursor: number, nativeId: string) => {
+          if (shared && (!shareId || !shareIdentity || runTarget === input.deviceId)) return false;
+          return deps.onRemoteReadInterrupted?.(sessionId, {
+            runId, cursor, nativeId, target: runTarget, deviceId: input.deviceId, shareIdentity,
+          }) === true;
+        },
+        onRunEnded: (runId: string, nativeId: string) => {
+          if (shared && (!shareId || !shareIdentity || runTarget === input.deviceId || findReceivedShareForExecution(shareId)?.status !== 'active'
+            || (initialAccessEpoch !== undefined && providerShareAccessEpoch(shareId) !== initialAccessEpoch))) return false;
+          return deps.onRemoteRunEnded?.(sessionId, {
+            runId, cursor: 0, nativeId, target: runTarget, deviceId: input.deviceId, shareIdentity,
+          }) === true;
+        },
+        onReadRestored: (runId: string) => deps.onRemoteReadRestored?.(sessionId, runId),
+      }),
       recoverSharedReconnect: shared && target === input.deviceId,
       canRecoverAuthorization: () => canRecoverAuthorization?.() ?? false,
       reconnectAuthorization: (isCurrent, options) => reconnectAuthorization?.(isCurrent, options) ?? Promise.resolve(),
@@ -941,6 +974,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       if (expiryTimer) clearTimeout(expiryTimer);
       const ownsDirectIdentity = !!sessionId
         && liveDirectGuestSessions.get(sessionId)?.identity === directIdentity;
+      if (pinned) throw error;
       if (target !== input.deviceId && shareId && sessionId) {
         if ((opts.resumeSessionId || standbyPlacement) && recoverLostHistoryGrant && !startupAbort.signal.aborted
           && isSharedTaskAuthorizationDenied(error)) {

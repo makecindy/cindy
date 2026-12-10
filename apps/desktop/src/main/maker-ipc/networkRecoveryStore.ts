@@ -1,3 +1,4 @@
+import { isRemoteRunReadCheckpoint, type RemoteRunReadCheckpoint } from '../remote-agent/controller/readRecovery';
 import type {
   AgentInputNetworkRecoveryReason,
   AgentInputQueuedMessage,
@@ -51,6 +52,8 @@ export interface SavedNetworkRecoveryWait extends NetworkRecoverySnapshot {
   savedAt: number;
   route: string;
   startupInterruptedAt?: number;
+  remoteRead?: RemoteRunReadCheckpoint;
+  endedRemoteRun?: RemoteRunReadCheckpoint;
   autoResumeStoppedAt?: number;
 }
 
@@ -106,6 +109,9 @@ export function createNetworkRecoveryStore(options: {
             (v.agentDeviceId !== undefined &&
               v.agentDeviceId !== null &&
               typeof v.agentDeviceId !== 'string') ||
+            (v.remoteRead !== undefined && (!isRemoteRunReadCheckpoint(v.remoteRead)
+              || v.reason !== 'remote-device' || v.startupInterruptedAt === undefined)) ||
+            (v.endedRemoteRun !== undefined && !isRemoteRunReadCheckpoint(v.endedRemoteRun)) ||
             !isRestorableQueuedMessage(v.item) ||
             (v.sleepHeld !== undefined && typeof v.sleepHeld !== 'boolean') ||
             v.item.sharedTaskAuthor
