@@ -41,7 +41,7 @@ import { AUTH_SESSION_KEY } from '../../../desktop/src/main/authCredentialKeys.t
 import { createHostHistoryReader, readMessagesList } from './history.ts';
 import { createInputQueue, holdTaskForProfile, PROFILE_HOLD_LOCK } from './input-queue.mjs';
 import { createDesktopTaskActionAuthorizer } from '../../../desktop/src/main/maker-ipc/taskActionHost.ts';
-import { bindTaskActionInput, captureTaskActionDeliveryGuard, copyLocalTaskActionDeliveryBaseline, tagLocalTaskActionDeliveryGuard, taskActionInputGuard } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
+import { bindTaskActionInput, captureTaskActionDeliveryGuard, copyLocalTaskActionDeliveryBaseline, readPersistedLocalTaskActionAuth, tagLocalTaskActionDeliveryGuard, taskActionInputGuard } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
 import { withToolCallAuthority } from '../../../../packages/lizi-mcps/src/tool-call-authority.ts';
 import { assertSshPlainContent } from '../ssh/task-dispatch.ts';
 import { collectQueuedAttachmentRefs } from '../../../desktop/src/shared/queuedAttachmentRefs.ts';
@@ -2293,6 +2293,30 @@ test('editing a local task action preserves the full delivery guard', async t =>
   await rebound();
   revoked = true;
   await assert.rejects(rebound(), /TASK_ACTION_AUTHORIZATION_EXPIRED/);
+});
+
+test('a remote edit keeps restorable auth bound to the stamped message', async t => {
+  const h = createHarness();
+  t.after(() => h.queue.dispose());
+  h.queue.orcaCoordinator().setExecutionPaused('edit-auth-remote', true);
+  await h.queue.enqueue('edit-auth-remote', {
+    clientId: 'queued',
+    text: 'Original body',
+    taskActionRequiresAuthorization: true,
+    autoReviewUserText: 'Original body',
+    origin: { kind: 'session', senderSessionId: 'sender', displayText: 'Original body' },
+  });
+  const coordinator = h.queue.orcaCoordinator();
+  const [queued] = coordinator.getQueueControlSnapshot('edit-auth-remote').pendingQueue;
+  const baseline = { senderSessionId: 'sender', senderClearedAt: null, senderClearBoundaryMs: null };
+  bindTaskActionInput('edit-auth-remote', queued, tagLocalTaskActionDeliveryGuard(async () => {}, baseline));
+  await runDeviceLinkInvokeContext({
+    controllerDeviceId: 'phone', controllerPlatform: 'ios', channel: 'maker:input:update-text',
+  }, () => h.queue.updateText('edit-auth-remote', 'queued', 'Edited body'));
+  const updated = coordinator.getQueueControlSnapshot('edit-auth-remote').pendingQueue[0];
+  const auth = readPersistedLocalTaskActionAuth('edit-auth-remote', updated);
+  assert.ok(auth, 'edited remote message must keep restorable authorization');
+  assert.equal(auth.senderSessionId, 'sender');
 });
 
 test('editing a remote task action stays fail-closed', async t => {

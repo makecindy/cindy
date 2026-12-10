@@ -1331,10 +1331,25 @@ describe('restorable local task action delivery authorization', () => {
       { ...queued, sessionRefs: [{ sessionId: 'other-task' }] },
       { ...queued, mentions: [{ type: 'file' as const, name: 'other', path: '/other' }] },
       { ...queued, chatMessage: { ...queued.chatMessage, content: 'tampered rich content' } },
+      { ...queued, origin: { ...queued.origin, displayText: 'tampered visible text' } },
     ]) {
       expect(localTaskActionAuthDigest('target', tampered, auth)).not.toBe(auth.textDigest);
       expect(readPersistedLocalTaskActionAuth('target', tampered)).toBeUndefined();
     }
+
+    const withInlineImage: AgentInputQueuedMessage = {
+      ...input(),
+      chatMessage: {
+        ...input().chatMessage,
+        images: [{ base64: 'aW1hZ2U=', mimeType: 'image/png' } as never],
+      },
+      origin: { kind: 'session', senderSessionId: 'sender-a', displayText: 'Approved body' },
+    };
+    await withToolCallAuthority(h.authorize, { ...call('send_to_session'), sessionId: 'sender-a' }, async () => {
+      bindTaskActionInput('target', withInlineImage);
+    });
+    expect(readPersistedLocalTaskActionAuth('target', withInlineImage)).toBeUndefined();
+    await expect(taskActionInputGuard('target', withInlineImage)!()).resolves.toBeUndefined();
 
     const coordinated: AgentInputQueuedMessage = {
       ...input(),

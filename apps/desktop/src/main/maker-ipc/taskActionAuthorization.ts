@@ -224,6 +224,7 @@ function digestOriginSummary(origin: AgentInputQueuedMessage['origin']) {
       'session',
       origin.senderSessionId,
       origin.senderBotId ?? null,
+      origin.displayText ?? null,
       origin.groupThread ?? null,
       origin.groupRequest ?? null,
       origin.pluginReply ?? null,
@@ -237,6 +238,12 @@ function digestOriginSummary(origin: AgentInputQueuedMessage['origin']) {
     ];
   }
   return ['scheduler', origin.scheduleId, origin.runId ?? null];
+}
+
+function hasUnpersistableChatImagePayload(item: AgentInputQueuedMessage): boolean {
+  return (item.chatMessage?.images ?? []).some(
+    (image) => !!image && typeof image === 'object' && 'base64' in image,
+  );
 }
 
 function digestChatMessageSummary(chatMessage: AgentInputQueuedMessage['chatMessage']) {
@@ -350,12 +357,16 @@ export function isLocalTaskActionRestorableItem(item: AgentInputQueuedMessage): 
     && !(item.origin?.kind === 'orca' && item.origin.senderSessionId?.includes('::'));
 }
 
+function isPersistableLocalTaskActionItem(item: AgentInputQueuedMessage): boolean {
+  return isLocalTaskActionRestorableItem(item) && !hasUnpersistableChatImagePayload(item);
+}
+
 export function readPersistedLocalTaskActionAuth(
   target: string,
   item: AgentInputQueuedMessage,
 ): PersistedLocalTaskActionAuth | undefined {
   const bound = (item as GuardedInput)[LOCAL_TASK_ACTION_INPUT_AUTH];
-  if (!bound || !isLocalTaskActionRestorableItem(item)) return undefined;
+  if (!bound || !isPersistableLocalTaskActionItem(item)) return undefined;
   if (
     bound.target !== target
     || bound.clientId !== item.clientId
@@ -637,7 +648,7 @@ export function bindTaskActionInput(
   (item as GuardedInput)[TASK_ACTION_INPUT_GUARD]![TASK_ACTION_RAW_DELIVERY_GUARD] = validate as TaskActionDeliveryGuard;
   (item as GuardedInput)[TASK_ACTION_INPUT_GUARD]!.onSettled = onSettled;
   (item as GuardedInput)[TASK_ACTION_INPUT_GUARD]!.onRecordedDispatchRejected = onRecordedDispatchRejected;
-  if (baseline && isLocalTaskActionRestorableItem(item)) {
+  if (baseline && isPersistableLocalTaskActionItem(item)) {
     (item as GuardedInput)[LOCAL_TASK_ACTION_INPUT_AUTH] = {
       target,
       clientId,
@@ -680,7 +691,7 @@ export function taskActionInputGuard(
       bound
       && bound.target === target
       && bound.clientId === item.clientId
-      && isLocalTaskActionRestorableItem(item)
+      && isPersistableLocalTaskActionItem(item)
       && bound.auth.textDigest === localTaskActionAuthDigest(target, item, bound.auth)
     ) {
       const { textDigest: _ignored, ...baseline } = bound.auth;

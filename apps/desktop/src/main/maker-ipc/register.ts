@@ -25592,13 +25592,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     updated: AgentInputQueuedMessage,
     remote: boolean,
     editor: ReturnType<typeof readQueuedEditorProvenance>,
+    previous?: AgentInputQueuedMessage,
   ): AgentInputQueuedMessage {
     const stamped = stampTrustedDeviceLinkQueuedOrigin(
       stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, editor.isMobile), remote, true),
       remote,
       editor.sourceDevice,
     );
-    const rebind = getDeviceLinkInvokeContext()?.sharedTask ? undefined : taskActionInputEditGuard(sessionId, updated);
+    const rebind = getDeviceLinkInvokeContext()?.sharedTask
+      ? undefined
+      : taskActionInputEditGuard(sessionId, previous ?? stamped);
     if (rebind) {
       const owner = captureDataOwnerBroadcastScope();
       const generation = inputCoordinator.getGeneration(sessionId);
@@ -25645,7 +25648,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         refs,
         contexts,
         remote,
-        (updated) => stampQueuedEditProvenance(sid, updated, remote, editor),
+        (updated, previous) => stampQueuedEditProvenance(sid, updated, remote, editor, previous),
         sanitizeSessionRefDevices((opts as AgentInputTextEditOpts | null)?.sessionRefDevices),
       );
     },
@@ -25726,7 +25729,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           sid,
           cid,
           update,
-          (updated) => stampQueuedEditProvenance(sid, updated, remote, editor),
+          (updated, previous) => stampQueuedEditProvenance(sid, updated, remote, editor, previous),
         );
         acceptedByCoordinator = result.updated;
         if (result.updated) {

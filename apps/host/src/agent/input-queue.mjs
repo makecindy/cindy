@@ -1709,24 +1709,32 @@ export function createInputQueue(deps) {
           assertEditBoundary(id, boundary);
           assertLearnRevisionAvailable(id);
           return coordinator.updateText(id, clientId, text, undefined, undefined, remote,
-            updated => {
-              const rebind = getDeviceLinkInvokeContext()?.sharedTask ? undefined : taskActionInputEditGuard(id, updated);
+            (updated, previous) => {
+              const stamped = remote
+                ? stampTrustedDeviceLinkQueuedOrigin(
+                    stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, true),
+                    true,
+                    source,
+                  )
+                : updated;
+              const rebind = getDeviceLinkInvokeContext()?.sharedTask ? undefined : taskActionInputEditGuard(id, previous);
               if (rebind) {
                 const generation = coordinator.getGeneration(id);
-                bindTaskActionInput(id, updated, copyLocalTaskActionDeliveryBaseline(async () => {
+                bindTaskActionInput(id, stamped, copyLocalTaskActionDeliveryBaseline(async () => {
                   if (closing || !isCurrent() || !coordinator.isGenerationCurrent(id, generation)) {
                     throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
                   }
                   await rebind();
                 }, rebind));
               }
-              if (!remote) return updated;
-              const edited = stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, true);
-              return stampTrustedDeviceLinkQueuedOrigin(edited, true, source);
+              return stamped;
             }, sessionRefDevices);
         }, boundary);
       },
       updateContent(id, clientId, item) {
+        const remote = isDeviceLinkInvoke();
+        const source = readDeviceLinkInvokeSourceDevice();
+        const mobile = isMobileControllerInvoke();
         const boundary = parseControlBoundary(id);
         return command(id, async (state, admission) => {
           const assertEditAdmitted = () => {
@@ -1748,18 +1756,25 @@ export function createInputQueue(deps) {
           const pausedBeforeWrite = pauseForWrite(id);
           try {
             assertEditAdmitted();
-            const result = coordinator.updateContentWithResult(id, clientId, prepared.item, updated => {
-              const rebind = getDeviceLinkInvokeContext()?.sharedTask ? undefined : taskActionInputEditGuard(id, updated);
+            const result = coordinator.updateContentWithResult(id, clientId, prepared.item, (updated, previous) => {
+              const stamped = remote
+                ? stampTrustedDeviceLinkQueuedOrigin(
+                    stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, true),
+                    true,
+                    source,
+                  )
+                : updated;
+              const rebind = getDeviceLinkInvokeContext()?.sharedTask ? undefined : taskActionInputEditGuard(id, previous);
               if (rebind) {
                 const generation = coordinator.getGeneration(id);
-                bindTaskActionInput(id, updated, copyLocalTaskActionDeliveryBaseline(async () => {
+                bindTaskActionInput(id, stamped, copyLocalTaskActionDeliveryBaseline(async () => {
                   if (closing || !isCurrent() || !coordinator.isGenerationCurrent(id, generation)) {
                     throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
                   }
                   await rebind();
                 }, rebind));
               }
-              return updated;
+              return stamped;
             });
             accepted = result.updated;
             if (accepted) {

@@ -14893,6 +14893,9 @@ describe('AgentInputCoordinator queue mutations', () => {
       clientId: item.clientId,
       text: 'pi remove npm:context-mode',
       persistedContent: 'pi remove npm:context-mode',
+    }), expect.objectContaining({
+      clientId: item.clientId,
+      text: 'old text',
     }));
     expect(h.coordinator.getQueueControlSnapshot(sid).pendingQueue[0]?.text)
       .toBe('pi remove npm:context-mode');

@@ -4254,7 +4254,10 @@ export class AgentInputCoordinator {
     sessionRefs?: AgentInputQueuedMessage['sessionRefs'],
     trustedSessionReferenceContexts?: AgentInputSessionReferenceContext[],
     requireTrustedSnapshot = false,
-    finalizeUpdatedMessage?: (updated: AgentInputQueuedMessage) => AgentInputQueuedMessage,
+    finalizeUpdatedMessage?: (
+      updated: AgentInputQueuedMessage,
+      previous: AgentInputQueuedMessage,
+    ) => AgentInputQueuedMessage,
     sessionRefDevices?: AgentInputQueuedMessage['sessionRefDevices'],
   ): AgentInputProjection {
     const trimmed = newText.trim();
@@ -4280,7 +4283,7 @@ export class AgentInputCoordinator {
         || updated.sessionRefs !== entry.sessionRefs;
       if (textOrRefsChanged) clearLocalTaskActionInputAuth(updated);
       const replacement = finalizeUpdatedMessage && newText !== entry.text
-        ? finalizeUpdatedMessage(updated)
+        ? finalizeUpdatedMessage(updated, entry)
         : updated;
       this.deps.assertQueuedInputAdmissible?.(replacement);
       return this.preserveRestoredQueueProvenance(entry, replacement);
@@ -4324,7 +4327,10 @@ export class AgentInputCoordinator {
     sessionId: string,
     clientId: string,
     next: AgentInputQueuedMessage,
-    finalizeUpdatedMessage?: (updated: AgentInputQueuedMessage) => AgentInputQueuedMessage,
+    finalizeUpdatedMessage?: (
+      updated: AgentInputQueuedMessage,
+      previous: AgentInputQueuedMessage,
+    ) => AgentInputQueuedMessage,
   ): { projection: AgentInputProjection; updated: boolean } {
     if (!next.text.trim() && !(next.files && next.files.length > 0)) {
       return { projection: this.getProjection(sessionId), updated: false };
@@ -4347,7 +4353,7 @@ export class AgentInputCoordinator {
     if (authorizationContentChanged) clearLocalTaskActionInputAuth(updated);
     const nextQueue = [...state.pendingQueue];
     nextQueue[index] = this.preserveRestoredQueueProvenance(current, finalizeUpdatedMessage && authorizationContentChanged
-      ? finalizeUpdatedMessage(updated)
+      ? finalizeUpdatedMessage(updated, current)
       : updated);
     state.pendingQueue = nextQueue;
     this.emit(sessionId);
