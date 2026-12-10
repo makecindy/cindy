@@ -15016,13 +15016,7 @@
       },
       "failureHint": {
         "title": "Respuestas fallidas",
-        "one": "{{name}} no pudo responder",
-        "oneAnonymous": "1 respuesta fallida",
-        "many_one": "{{count}} respuesta fallida",
-        "many_many": "{{count}} respuestas fallidas",
-        "many_other": "{{count}} respuestas fallidas",
-        "inlineMany": "{{names}} y {{count}} amigos no pudieron responder",
-        "dismissAll": "Borrar todo"
+        "inlineMany": "{{names}} y {{count}} amigos no pudieron responder"
       },
       "topicCard": {
         "replyTopic": "Responder al tema",
@@ -19504,6 +19498,9 @@
         "directory": "Directorio: ",
         "baseline": "Rama base: ",
         "additionalDirectories": "Además: ",
+        "deliverySent": "Resultados entregados a la tarea de origen.",
+        "deliveryNotSent": "Los resultados no se enviaron a la tarea de origen.",
+        "deliveryUnknown": "La entrega es incierta. Revisa la tarea de origen antes de volver a enviarlos.",
         "unverifiedResult": "El revisor produjo estos hallazgos, pero no se pudo verificar su validez."
       }
     },
@@ -21015,7 +21012,15 @@
       "deepLink": {
         "copied": "Enlace copiado",
         "copyFailed": "No se pudo copiar; copia manualmente",
-        "projectNotFound": "No se encontró el proyecto: puede que se haya archivado o que no exista en este dispositivo"
+        "projectNotFound": "No se encontró el proyecto: puede que se haya archivado o que no exista en este dispositivo",
+        "pluginNotFound": "El complemento «{{plugin}}» no está instalado. Instálalo primero desde Complementos.",
+        "pluginAmbiguous": "Hay varias instancias del complemento «{{plugin}}». Elige una en Complementos.",
+        "pluginUnavailable": "El complemento «{{name}}» no está disponible ahora. Revisa su estado en Complementos.",
+        "pluginNeedsSetup": "El complemento «{{name}}» requiere configuración antes de usarlo. Complétala en Complementos.",
+        "replaceDraftTitle": "¿Reemplazar el borrador actual?",
+        "replaceDraftDescription": "Ya tienes un borrador sin enviar en la nueva tarea. ¿Quieres reemplazarlo por la pregunta de este enlace?",
+        "replaceDraftConfirm": "Reemplazar borrador",
+        "replaceDraftCancel": "Conservar borrador"
       },
       "railUnreadHint": "Nuevo mensaje pendiente de respuesta",
       "railNav": {
@@ -24390,6 +24395,24 @@
         "first-member-uncertain": "El resultado del primer miembro es incierto."
       }
     },
+    "teamChatCard": {
+      "creating": "Creando el equipo",
+      "finished": "Equipo listo",
+      "partial": "Parte del equipo está lista",
+      "incomplete": "Creación del equipo incompleta",
+      "count": "{{ready}} / {{total}} listos",
+      "readyWaiting": "Listo · En espera",
+      "readyWorking": "Listo · Ya está trabajando",
+      "readyQueued": "Listo · Primera tarea en cola",
+      "failed": "No se creó: {{reason}}",
+      "unconfirmed": "Sin confirmar: {{reason}}",
+      "notStarted": "No iniciado: {{reason}}",
+      "branchUnavailable": "Rama no disponible",
+      "companionModel": "Modelo propio del amigo",
+      "leadMemberUpdates": "El Lead recibirá avisos sobre los cambios en el equipo y podrá consultar la lista completa de miembros",
+      "viewProgress": "Ver progreso",
+      "retryFailed": "Reintentar con los miembros que no se crearon"
+    },
     "teamView": {
       "templates": "Plantillas",
       "developmentReview": "Desarrollo + revisión",
@@ -24717,6 +24740,7 @@
     "toast": {
       "failed": "No se pudo iniciar la revisión",
       "remoteUnsupported": "Esta versión solo puede revisar tareas locales",
+      "acceptanceUnconfirmed": "Aún no se sabe si se inició la revisión. Vuelve a intentarlo aquí para consultar esa misma revisión.",
       "agentDeviceUnsupported": "La revisión aún no está disponible para tareas cuyo Agent se ejecuta en otra computadora"
     },
     "externalArtifactConfirm": {

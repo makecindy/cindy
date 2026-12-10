@@ -14866,12 +14866,7 @@
       },
       "failureHint": {
         "title": "Rekan gagal membalas",
-        "one": "{{name}} tidak dapat membalas",
-        "oneAnonymous": "Rekan tidak dapat membalas",
-        "many_one": "{{count}} kegagalan balasan",
-        "many_other": "{{count}} kegagalan balasan",
-        "inlineMany": "{{names}} dan lainnya ({{count}} Rekan) tidak dapat membalas",
-        "dismissAll": "Hapus semua"
+        "inlineMany": "{{names}} dan lainnya ({{count}} Rekan) tidak dapat membalas"
       },
       "topicCard": {
         "replyTopic": "Balas topik",
@@ -19319,6 +19314,9 @@
         "directory": "Direktori: ",
         "baseline": "Branch dasar: ",
         "additionalDirectories": "Juga: ",
+        "deliverySent": "Hasil tinjauan telah diterima oleh tugas asal.",
+        "deliveryNotSent": "Hasil tinjauan tidak dikirim ke tugas asal.",
+        "deliveryUnknown": "Pengiriman belum terkonfirmasi. Periksa tugas asal sebelum mengirim ulang.",
         "unverifiedResult": "Temuan berikut sudah dihasilkan, tetapi tidak dapat diverifikasi apakah masih berlaku."
       }
     },
@@ -20768,7 +20766,15 @@
       "deepLink": {
         "copied": "Tautan disalin",
         "copyFailed": "Gagal menyalin. Salin secara manual.",
-        "projectNotFound": "Proyek tidak ditemukan — mungkin sudah diarsipkan atau tidak ada di perangkat ini"
+        "projectNotFound": "Proyek tidak ditemukan — mungkin sudah diarsipkan atau tidak ada di perangkat ini",
+        "pluginNotFound": "Plugin \"{{plugin}}\" belum terpasang. Pasang terlebih dahulu di halaman Plugin.",
+        "pluginAmbiguous": "Ada beberapa instans plugin \"{{plugin}}\". Pilih salah satu di halaman Plugin.",
+        "pluginUnavailable": "Plugin \"{{name}}\" sedang tidak tersedia. Periksa statusnya di halaman Plugin.",
+        "pluginNeedsSetup": "Plugin \"{{name}}\" perlu dikonfigurasi sebelum digunakan. Selesaikan pengaturan di halaman Plugin.",
+        "replaceDraftTitle": "Ganti draf tugas baru saat ini?",
+        "replaceDraftDescription": "Kolom input tugas baru sudah memiliki draf yang belum dikirim. Ganti dengan pertanyaan dari tautan ini?",
+        "replaceDraftConfirm": "Ganti draf",
+        "replaceDraftCancel": "Pertahankan draf"
       },
       "railUnreadHint": "Ada pesan baru yang menunggu balasan",
       "railNav": {
@@ -24076,6 +24082,24 @@
         "first-member-uncertain": "Hasil pembuatan anggota pertama belum pasti."
       }
     },
+    "teamChatCard": {
+      "creating": "Sedang membuat tim",
+      "finished": "Tim siap",
+      "partial": "Sebagian tim sudah siap",
+      "incomplete": "Pembuatan tim belum selesai",
+      "count": "{{ready}} / {{total}} siap",
+      "readyWaiting": "Siap · Menunggu",
+      "readyWorking": "Siap · Mulai bekerja",
+      "readyQueued": "Siap · Tugas pertama masuk antrean",
+      "failed": "Gagal dibuat: {{reason}}",
+      "unconfirmed": "Belum dikonfirmasi: {{reason}}",
+      "notStarted": "Belum dimulai: {{reason}}",
+      "branchUnavailable": "Cabang tidak tersedia",
+      "companionModel": "Model bawaan rekan",
+      "leadMemberUpdates": "Lead akan menerima pemberitahuan tentang perubahan anggota dan dapat melihat daftar lengkapnya",
+      "viewProgress": "Lihat progres",
+      "retryFailed": "Coba lagi untuk anggota yang gagal dibuat"
+    },
     "teamView": {
       "templates": "Templat tim",
       "developmentReview": "Pengembangan + tinjauan",
@@ -24399,6 +24423,7 @@
     "toast": {
       "failed": "Tidak dapat memulai tinjauan",
       "remoteUnsupported": "Versi ini hanya mendukung tinjauan untuk tugas lokal",
+      "acceptanceUnconfirmed": "Belum diketahui apakah tinjauan sudah dimulai. Coba lagi di halaman ini untuk memeriksa tinjauan yang sama.",
       "agentDeviceUnsupported": "Tinjauan belum tersedia untuk tugas yang Agent-nya berjalan di komputer lain"
     },
     "externalArtifactConfirm": {

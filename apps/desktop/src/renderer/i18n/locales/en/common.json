@@ -14881,12 +14881,7 @@
       },
       "failureHint": {
         "title": "Buddy failed to reply",
-        "one": "{{name}} couldn’t reply",
-        "oneAnonymous": "Buddy couldn’t reply",
-        "many_one": "{{count}} failed reply",
-        "many_other": "{{count}} failed replies",
-        "inlineMany": "{{names}} and {{count}} buddies failed to reply",
-        "dismissAll": "Clear all"
+        "inlineMany": "{{names}} and {{count}} buddies failed to reply"
       },
       "topicCard": {
         "replyTopic": "Reply to topic",
@@ -19335,6 +19330,9 @@
         "directory": "Directory: ",
         "baseline": "Base branch: ",
         "additionalDirectories": "Also: ",
+        "deliverySent": "Findings delivered to the source session.",
+        "deliveryNotSent": "Findings were not sent to the source session.",
+        "deliveryUnknown": "Delivery is uncertain. Check the source session before sending again.",
         "unverifiedResult": "The reviewer produced these findings, but their validity could not be verified."
       }
     },
@@ -20784,7 +20782,15 @@
       "deepLink": {
         "copied": "Link copied",
         "copyFailed": "Couldn’t copy the link. Copy it manually.",
-        "projectNotFound": "Project not found — it may have been archived or doesn't exist on this device"
+        "projectNotFound": "Project not found — it may have been archived or doesn't exist on this device",
+        "pluginNotFound": "Plugin “{{plugin}}” is not installed. Install it from Plugins first.",
+        "pluginAmbiguous": "Multiple instances of plugin “{{plugin}}” are installed. Choose one in Plugins.",
+        "pluginUnavailable": "Plugin “{{name}}” is currently unavailable. Check its status in Plugins.",
+        "pluginNeedsSetup": "Plugin “{{name}}” needs setup before use. Complete setup in Plugins.",
+        "replaceDraftTitle": "Replace current new-session draft?",
+        "replaceDraftDescription": "Your new session already has an unsent draft. Replace it with the question from this link?",
+        "replaceDraftConfirm": "Replace draft",
+        "replaceDraftCancel": "Keep current draft"
       },
       "railUnreadHint": "New message awaiting reply",
       "railNav": {
@@ -24112,6 +24118,24 @@
         "first-member-uncertain": "The first member’s result is uncertain."
       }
     },
+    "teamChatCard": {
+      "creating": "Creating the team",
+      "finished": "Team ready",
+      "partial": "Part of the team is ready",
+      "incomplete": "Team creation incomplete",
+      "count": "{{ready}} / {{total}} ready",
+      "readyWaiting": "Ready · Standing by",
+      "readyWorking": "Ready · Work started",
+      "readyQueued": "Ready · First instruction queued",
+      "failed": "Not created: {{reason}}",
+      "unconfirmed": "Unconfirmed: {{reason}}",
+      "notStarted": "Not started: {{reason}}",
+      "branchUnavailable": "Branch unavailable",
+      "companionModel": "Buddy’s own model",
+      "leadMemberUpdates": "Lead will receive member updates and can view the full list",
+      "viewProgress": "View progress",
+      "retryFailed": "Retry failed members"
+    },
     "teamView": {
       "templates": "Templates",
       "developmentReview": "Develop + review",
@@ -24435,6 +24459,7 @@
     "toast": {
       "failed": "Couldn't start review",
       "remoteUnsupported": "This version can only review local sessions",
+      "acceptanceUnconfirmed": "Review status is unconfirmed. Retry here to check the same review.",
       "agentDeviceUnsupported": "Review isn't available yet for sessions whose Agent runs on another computer"
     },
     "externalArtifactConfirm": {

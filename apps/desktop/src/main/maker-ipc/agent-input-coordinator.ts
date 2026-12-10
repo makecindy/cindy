@@ -51,7 +51,8 @@ import { decideProviderGroupFailure, ProviderGroupMemberBlockedError, ProviderGr
 import { MCP_APP_MESSAGE_GUARD, isUnrestorableMcpAppMessage, queuedAppMessageGuard, type McpAppMessageGuard } from '../mcp-apps/message.js';
 import { isOwnerOwnMessage } from '../input-handoff/ownerMessage.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
-import { isHiddenPendingQueueClientId, visibleSessionQueueBlock } from '@cindy/maker-shared/queue';
+import { isHiddenPendingQueueClientId, visibleSessionQueueBlock, QUEUE_MOVE_ANCHOR_STALE, type QueueMoveAnchor } from '@cindy/maker-shared/queue';
+import { throwIpcError } from '../utils/ipcValidate.js';
 
 import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON, parseAgentErrorCode, redactSensitiveText, requiresAgentErrorConfigurationChange } from '@cindy/maker-shared/error-redaction';
 import { isUnsupportedResponsesImageErrorPayload } from '@cindy/responses-chat-bridge';
@@ -4517,13 +4518,29 @@ export class AgentInputCoordinator {
     return { merged: true, projection: this.getProjection(sessionId) };
   }
 
-  move(sessionId: string, clientId: string, targetIndex: number): AgentInputProjection {
+  move(sessionId: string, clientId: string, targetIndex: number, anchor?: QueueMoveAnchor): AgentInputProjection {
     const state = this.getState(sessionId);
     if (state.steeringQueueClientIds.includes(clientId)) return this.getProjection(sessionId);
     const fromIndex = state.pendingQueue.findIndex((q) => q.clientId === clientId);
     if (fromIndex < 0) return this.getProjection(sessionId);
+    if (anchor) {
+      const before = 'beforeClientId' in anchor;
+      const anchorId = before ? anchor.beforeClientId : anchor.afterClientId;
+      const anchorIndex = state.pendingQueue.findIndex((q) => q.clientId === anchorId);
+      if (anchorIndex === fromIndex) throwIpcError('INVALID_PARAMS', 'a queued input cannot be anchored to itself');
+      if (anchorIndex < 0) {
+        throwIpcError('PRECONDITION_FAILED', `${QUEUE_MOVE_ANCHOR_STALE}: ${anchorId} is no longer queued`);
+      }
+      targetIndex = before ? anchorIndex : anchorIndex + 1;
+    }
     const stopIndex = state.pendingQueue.findIndex((q) => q.held === true);
     if (stopIndex >= 0) {
+      const crossesHold = fromIndex < stopIndex
+        ? targetIndex > stopIndex
+        : fromIndex > stopIndex && targetIndex <= stopIndex;
+      if (anchor && crossesHold) {
+        throwIpcError('PRECONDITION_FAILED', `${QUEUE_MOVE_ANCHOR_STALE}: a held input now sits between`);
+      }
       if (fromIndex < stopIndex) {
         targetIndex = Math.min(targetIndex, stopIndex);
       } else if (fromIndex > stopIndex) {

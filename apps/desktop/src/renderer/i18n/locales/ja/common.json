@@ -14813,12 +14813,7 @@
       },
       "failureHint": {
         "title": "返信に失敗",
-        "one": "{{name}} の返信に失敗",
-        "oneAnonymous": "1 件の返信に失敗",
-        "many_one": "{{count}} 件の返信に失敗",
-        "many_other": "{{count}} 件の返信に失敗",
-        "inlineMany": "{{names}}ほか{{count}}人の仲間が返信できませんでした",
-        "dismissAll": "すべてクリア"
+        "inlineMany": "{{names}}ほか{{count}}人の仲間が返信できませんでした"
       },
       "topicCard": {
         "replyTopic": "トピックに返信",
@@ -19235,6 +19230,9 @@
         "directory": "ディレクトリ：",
         "baseline": "基準ブランチ：",
         "additionalDirectories": "ほかに：",
+        "deliverySent": "レビュー結果が元のタスクに届きました。",
+        "deliveryNotSent": "レビュー結果は元のタスクに送信されませんでした。",
+        "deliveryUnknown": "届いたかどうか確認できません。再送する前に元のタスクを確認してください。",
         "unverifiedResult": "以下の指摘は生成されましたが、現在も有効か確認できませんでした。"
       }
     },
@@ -20675,7 +20673,15 @@
       "deepLink": {
         "copied": "リンクをコピーしました",
         "copyFailed": "コピーに失敗しました。手動でコピーしてください",
-        "projectNotFound": "対応するプロジェクトが見つかりません。アーカイブされたか、このデバイスに存在しない可能性があります"
+        "projectNotFound": "対応するプロジェクトが見つかりません。アーカイブされたか、このデバイスに存在しない可能性があります",
+        "pluginNotFound": "プラグイン「{{plugin}}」がインストールされていません。プラグインページからインストールしてください",
+        "pluginAmbiguous": "同名のプラグイン「{{plugin}}」が複数あります。プラグインページから使用するインスタンスを選択してください",
+        "pluginUnavailable": "プラグイン「{{name}}」は現在利用できません。プラグインページで状態を確認してください",
+        "pluginNeedsSetup": "プラグイン「{{name}}」の設定が完了していません。プラグインページで設定を完了してください",
+        "replaceDraftTitle": "現在の新規タスク下書きを置き換えますか？",
+        "replaceDraftDescription": "新規タスクの入力欄に未送信の下書きがあります。外部リンクからの質問で置き換えますか？",
+        "replaceDraftConfirm": "下書きを置き換える",
+        "replaceDraftCancel": "元の下書きを残す"
       },
       "railUnreadHint": "返信待ちの新着メッセージ",
       "railNav": {
@@ -23976,6 +23982,24 @@
         "first-member-uncertain": "最初のメンバーの結果を確認できません。"
       }
     },
+    "teamChatCard": {
+      "creating": "チームを作成中",
+      "finished": "チームの準備が完了",
+      "partial": "チームの一部が準備完了",
+      "incomplete": "チームの作成が未完了",
+      "count": "{{ready}} / {{total}} 人が準備完了",
+      "readyWaiting": "準備完了 · 待機中",
+      "readyWorking": "準備完了 · 作業を開始",
+      "readyQueued": "準備完了 · 最初のタスクは順番待ち",
+      "failed": "作成できませんでした：{{reason}}",
+      "unconfirmed": "未確認：{{reason}}",
+      "notStarted": "未開始：{{reason}}",
+      "branchUnavailable": "ブランチを利用できません",
+      "companionModel": "仲間のモデル",
+      "leadMemberUpdates": "メンバーの変更は今後リードに通知され、メンバー全員の一覧も確認できます",
+      "viewProgress": "進捗を表示",
+      "retryFailed": "作成できなかったメンバーを再試行"
+    },
     "teamView": {
       "templates": "共通テンプレート",
       "developmentReview": "開発とレビュー",
@@ -24298,6 +24322,7 @@
     "toast": {
       "failed": "レビューを開始できませんでした",
       "remoteUnsupported": "このバージョンではローカルタスクのみレビューできます",
+      "acceptanceUnconfirmed": "レビューが開始されたか確認できません。この画面で再試行すると、同じレビューの状態を確認できます。",
       "agentDeviceUnsupported": "Agent を別のパソコンで実行しているタスクは、まだレビューできません"
     },
     "externalArtifactConfirm": {

@@ -15016,13 +15016,7 @@
       },
       "failureHint": {
         "title": "Respostas falhadas",
-        "one": "{{name}} falhou ao responder",
-        "oneAnonymous": "1 resposta falhada",
-        "many_one": "{{count}} resposta falhada",
-        "many_many": "{{count}} respostas falhadas",
-        "many_other": "{{count}} respostas falhadas",
-        "inlineMany": "{{names}} e {{count}} amigos falharam ao responder",
-        "dismissAll": "Limpar tudo"
+        "inlineMany": "{{names}} e {{count}} amigos falharam ao responder"
       },
       "topicCard": {
         "replyTopic": "Responder ao tópico",
@@ -19504,6 +19498,9 @@
         "directory": "Diretório: ",
         "baseline": "Branch base: ",
         "additionalDirectories": "Também: ",
+        "deliverySent": "Resultados entregues à tarefa de origem.",
+        "deliveryNotSent": "Os resultados não foram enviados à tarefa de origem.",
+        "deliveryUnknown": "A entrega é incerta. Consulte a tarefa de origem antes de voltar a enviar.",
         "unverifiedResult": "O revisor apresentou estas conclusões, mas não foi possível verificar a sua validade."
       }
     },
@@ -21015,7 +21012,15 @@
       "deepLink": {
         "copied": "Ligação copiada",
         "copyFailed": "Falha ao copiar. Copie manualmente.",
-        "projectNotFound": "Projeto não encontrado — pode ter sido arquivado ou não existir neste dispositivo"
+        "projectNotFound": "Projeto não encontrado — pode ter sido arquivado ou não existir neste dispositivo",
+        "pluginNotFound": "O plugin «{{plugin}}» não está instalado. Instale-o primeiro em Plugins.",
+        "pluginAmbiguous": "Existem várias instâncias do plugin «{{plugin}}». Escolha uma em Plugins.",
+        "pluginUnavailable": "O plugin «{{name}}» está indisponível de momento. Verifique o estado em Plugins.",
+        "pluginNeedsSetup": "O plugin «{{name}}» precisa de configuração antes de ser usado. Conclua a configuração em Plugins.",
+        "replaceDraftTitle": "Substituir o rascunho atual?",
+        "replaceDraftDescription": "A nova tarefa já tem um rascunho por enviar. Substituir pela pergunta desta ligação?",
+        "replaceDraftConfirm": "Substituir rascunho",
+        "replaceDraftCancel": "Manter rascunho"
       },
       "railUnreadHint": "Nova mensagem a aguardar resposta",
       "railNav": {
@@ -24390,6 +24395,24 @@
         "first-member-uncertain": "O resultado do primeiro membro é incerto."
       }
     },
+    "teamChatCard": {
+      "creating": "A criar a equipa",
+      "finished": "Equipa pronta",
+      "partial": "Parte da equipa está pronta",
+      "incomplete": "Criação da equipa incompleta",
+      "count": "{{ready}} / {{total}} prontos",
+      "readyWaiting": "Pronto · Em espera",
+      "readyWorking": "Pronto · Começou a trabalhar",
+      "readyQueued": "Pronto · Primeira tarefa em fila",
+      "failed": "Não foi criado: {{reason}}",
+      "unconfirmed": "Por confirmar: {{reason}}",
+      "notStarted": "Não iniciado: {{reason}}",
+      "branchUnavailable": "Ramo indisponível",
+      "companionModel": "Modelo próprio do amigo",
+      "leadMemberUpdates": "O líder receberá avisos sobre alterações na equipa e poderá consultar a lista completa de membros",
+      "viewProgress": "Ver progresso",
+      "retryFailed": "Tentar criar novamente os membros que falharam"
+    },
     "teamView": {
       "templates": "Modelos de equipa",
       "developmentReview": "Desenvolvimento + revisão",
@@ -24717,6 +24740,7 @@
     "toast": {
       "failed": "Não foi possível iniciar a revisão",
       "remoteUnsupported": "Esta versão só permite rever tarefas locais",
+      "acceptanceUnconfirmed": "Ainda não foi possível confirmar se a revisão começou. Tente novamente nesta página para consultar a mesma revisão.",
       "agentDeviceUnsupported": "A revisão ainda não está disponível para tarefas cujo Agent é executado noutro computador"
     },
     "externalArtifactConfirm": {

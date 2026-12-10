@@ -14813,12 +14813,7 @@
       },
       "failureHint": {
         "title": "復語未遂",
-        "one": "{{name}} 未克作復",
-        "oneAnonymous": "一語未復",
-        "many_one": "{{count}} 語未復",
-        "many_other": "{{count}} 語未復",
-        "inlineMany": "{{names}} 等 {{count}} 同伴未克作復",
-        "dismissAll": "盡釋"
+        "inlineMany": "{{names}} 等 {{count}} 同伴未克作復"
       },
       "topicCard": {
         "replyTopic": "續議此題",
@@ -19226,6 +19221,9 @@
         "directory": "目錄：",
         "baseline": "基準分支：",
         "additionalDirectories": "兼有：",
+        "deliverySent": "審議之所得，已達原務。",
+        "deliveryNotSent": "審議之所得，未傳原務。",
+        "deliveryUnknown": "未審其達否。重傳之前，請先察原務。",
         "unverifiedResult": "以下之論已生，然未能驗其是否仍有效。"
       }
     },
@@ -20675,7 +20673,15 @@
       "deepLink": {
         "copied": "連結已錄",
         "copyFailed": "錄之未成，請親手錄之",
-        "projectNotFound": "尋所對之案不得，或已封存，或不在此機"
+        "projectNotFound": "尋所對之案不得，或已封存，或不在此機",
+        "pluginNotFound": "未裝法器「{{plugin}}」，請先往法器頁裝之",
+        "pluginAmbiguous": "同名法器「{{plugin}}」有數具，請往法器頁擇其一",
+        "pluginUnavailable": "法器「{{name}}」今不可用，請先往法器頁察之",
+        "pluginNeedsSetup": "法器「{{name}}」尚未設妥，請先往法器頁設之",
+        "replaceDraftTitle": "易今新差事之草稿乎？",
+        "replaceDraftDescription": "新差事輸入框尚有未發之辭，欲以外部連結之問易之乎？",
+        "replaceDraftConfirm": "易之",
+        "replaceDraftCancel": "留原稿"
       },
       "railUnreadHint": "有新訊待答",
       "railNav": {
@@ -23976,6 +23982,24 @@
         "first-member-uncertain": "首員之結果待核。"
       }
     },
+    "teamChatCard": {
+      "creating": "正籌團隊",
+      "finished": "團隊盡置",
+      "partial": "團隊已置數員",
+      "incomplete": "團隊未置畢",
+      "count": "{{ready}} / {{total}} 員已置",
+      "readyWaiting": "已置 · 候命",
+      "readyWorking": "已置 · 已任事",
+      "readyQueued": "已置 · 首務已列次",
+      "failed": "未置：{{reason}}",
+      "unconfirmed": "待核：{{reason}}",
+      "notStarted": "未始：{{reason}}",
+      "branchUnavailable": "分支不可用",
+      "companionModel": "同伴自備模型",
+      "leadMemberUpdates": "Lead 此後得悉成員之變，亦可閱全冊",
+      "viewProgress": "觀進度",
+      "retryFailed": "再試未置之員"
+    },
     "teamView": {
       "templates": "通用範式",
       "developmentReview": "營造與審閱",
@@ -24298,6 +24322,7 @@
     "toast": {
       "failed": "無從起審",
       "remoteUnsupported": "今版唯能審此機之差事",
+      "acceptanceUnconfirmed": "審閱始否未明。於此頁再試，可察前議。",
       "agentDeviceUnsupported": "Agent 行於他機之差事，暫不可審"
     },
     "externalArtifactConfirm": {

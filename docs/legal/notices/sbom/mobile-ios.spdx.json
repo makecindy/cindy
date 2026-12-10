@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-mobile-ios",
-  "documentNamespace": "https://cindy.app/spdx/mobile-ios/a09e352a2fab76475cfa25eba5da00f550b4f69029b0c92dc700a9873ef3e382",
+  "documentNamespace": "https://cindy.app/spdx/mobile-ios/70e343361e7100c4ece2489300c6f3ddd232b4119fab26ac108ccfb6edf00987",
   "creationInfo": {
-    "created": "2026-12-10T16:17:13Z",
+    "created": "2026-12-10T20:54:18Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -6461,8 +6461,8 @@
     },
     {
       "name": "js-yaml",
-      "SPDXID": "SPDXRef-Package-8ff1ec13f286f8b7",
-      "versionInfo": "4.3.0",
+      "SPDXID": "SPDXRef-Package-474aade1ac197e42",
+      "versionInfo": "4.3.3",
       "downloadLocation": "https://github.com/nodeca/js-yaml",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -6472,7 +6472,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/js-yaml@4.3.0"
+          "referenceLocator": "pkg:npm/js-yaml@4.3.3"
         }
       ]
     },
@@ -9555,8 +9555,8 @@
     },
     {
       "name": "terser",
-      "SPDXID": "SPDXRef-Package-c1253ee1f0f6ec6f",
-      "versionInfo": "5.49.0",
+      "SPDXID": "SPDXRef-Package-efb485adc05dbff2",
+      "versionInfo": "5.51.4",
       "downloadLocation": "https://github.com/terser/terser",
       "filesAnalyzed": false,
       "licenseConcluded": "BSD-2-Clause",
@@ -9566,7 +9566,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/terser@5.49.0"
+          "referenceLocator": "pkg:npm/terser@5.51.4"
         }
       ]
     },
@@ -12272,7 +12272,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-8ff1ec13f286f8b7"
+      "relatedSpdxElement": "SPDXRef-Package-474aade1ac197e42"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -13182,7 +13182,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-c1253ee1f0f6ec6f"
+      "relatedSpdxElement": "SPDXRef-Package-efb485adc05dbff2"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

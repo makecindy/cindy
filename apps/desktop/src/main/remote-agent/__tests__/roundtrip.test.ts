@@ -89,7 +89,7 @@ import {
 } from '../../../shared/providerShareCredentialConsent';
 import { DEFAULT_REMOTE_AGENT_LIMITS, type RemoteAgentLimits } from '../../../shared/remoteAgentLimits';
 import { installDesktopInteractionHandler } from '../../maker-ipc/interactionRouter';
-import { sharedTaskRecoveryError } from '../../../shared/sharedTaskRecovery.js';
+import { attachStartupRecoveryRemainingMs, readStartupReplayScope, sharedTaskRecoveryError } from '../../../shared/sharedTaskRecovery.js';
 import { authorizeSharedTaskExecutor, authorizeSharedTaskHistory, hasActiveSharedTaskTarget, liveSharedTaskTarget,
   forgetSharedTaskAuthorization, rememberSharedTaskAuthorization, releaseSharedTaskAuthorization } from '../controller/providerShareTaskLocation';
 import { isPeerRestarting as mockIsPeerRestarting, onPeerRestartRecovered as mockOnPeerRestartRecovered } from '../../device-link/index.js';
@@ -5034,8 +5034,11 @@ describe('shared startup lease budget', () => {
     historyCrossRegion.mockReturnValue(false);
     return { owner, target, generation, state, calls, wireCalls, openOptions, runs, disposed, mcpSessionCount: (sessionId = 'historical') => Number(mcpSessions.has(sessionId)),
       pendingClose, prepare, allocation, capsReply, emit, started, guestSwitch, renewals, start,
-      open: (sessionId = 'pending', deviceId = owner, model = 'm', resumeSessionId?: string) => start({ agentKind: 'codex', deviceId,
-        options: { sessionId, workingDir: project, model, ...(resumeSessionId ? { resumeSessionId } : {}) } }) };
+      open: (sessionId = 'pending', deviceId = owner, model = 'm', resumeSessionId?: string, remainingMs?: number) => {
+        const options = { sessionId, workingDir: project, model, ...(resumeSessionId ? { resumeSessionId } : {}) };
+        if (remainingMs !== undefined) attachStartupRecoveryRemainingMs(options, remainingMs);
+        return start({ agentKind: 'codex', deviceId, options });
+      } };
   }
   beforeEach(() => {
     for (const id of ['pending', 'history', 'legacy', 'historical', 'historical-local-close', 'fresh-after-circuit-open',
@@ -5427,7 +5430,7 @@ describe('shared startup lease budget', () => {
         : mode === 'capability-offline'
           ? sharedTaskRecoveryError('capability', 'offline', { code: 'DEVICE_OFFLINE' })
           : mode === 'owner-offline'
-            ? sharedTaskRecoveryError('owner', 'offline', { code: 'DEVICE_OFFLINE' })
+            ? sharedTaskRecoveryError('owner', 'timeout', { code: 'DEVICE_OFFLINE' })
             : mode === 'allocation-denied'
               ? sharedTaskRecoveryError('allocation', 'denied')
               : sharedTaskRecoveryError('authorization', 'unknown');
@@ -5447,7 +5450,10 @@ describe('shared startup lease budget', () => {
         readSessionRow: async () => row, readBinding: () => null, now: () => Date.now(), log: historyLogger,
         router: { resetTurn() {} },
       } as unknown as ProviderGroupServiceDeps);
-      await expect(f.open('historical-restore', f.owner, 'm', row.sdkSessionId!)).rejects.toThrow(restoreError.message);
+      const failed = expect(f.open('historical-restore', f.owner, 'm', row.sdkSessionId!,
+        mode === 'owner-offline' ? 1_250 : undefined)).rejects.toThrow(restoreError.message);
+      if (mode === 'owner-offline') await vi.advanceTimersByTimeAsync(2_000);
+      await failed;
       const eligible = !['owner-offline', 'allocation-denied'].includes(mode);
       expect(liveDirectGuestSession('historical-restore') !== null).toBe(eligible);
       f.state.switchAvailable = mode !== 'no-spare';
@@ -5635,9 +5641,16 @@ describe('shared startup lease budget', () => {
 
   it('reports a failed owner lookup without allocating or opening another executor', async () => {
     const f = fixture();
-    historyInvoke.mockRejectedValueOnce(Object.assign(new Error('owner unavailable'), { code: 'DEVICE_OFFLINE' }));
-    await expect(authorizeSharedTaskHistory(f.owner, 'missing-owner', 'codex', 'm'))
-      .rejects.toThrow('[SHARED_TASK_RECOVERY_offline] [SHARED_TASK_STAGE_owner]');
+    historyInvoke.mockImplementation(async (_device, _channel, [request]) => {
+      expect(request.op).toBe('direct-locate');
+      throw Object.assign(new Error('owner unavailable'), { code: 'DEVICE_OFFLINE' });
+    });
+    const failed = expect(authorizeSharedTaskHistory(f.owner, 'missing-owner', 'codex', 'm',
+      undefined, null, performance.now() + 1_250))
+      .rejects.toThrow('[SHARED_TASK_RECOVERY_timeout] [SHARED_TASK_STAGE_owner] [SHARED_TASK_CODE_DEVICE_OFFLINE]');
+    await vi.advanceTimersByTimeAsync(2_000);
+    await failed;
+    expect(historyInvoke.mock.calls.length).toBeGreaterThan(1);
     expect(f.calls.filter(call => call.op === 'allocate' || call.op === 'open')).toHaveLength(0);
   });
 
@@ -6404,7 +6417,10 @@ describe('shared startup lease budget', () => {
     expect(liveSharedTaskTarget('historical', f.owner)).toBeNull();
     expect(f.disposed).toEqual(['historical']);
     guestPermission.status = 'active'; guestPermission.epoch++; f.state.ownerOffline = true;
-    await expect(f.open('historical', f.owner, 'm', 'native-original')).rejects.toThrow('[SHARED_TASK_RECOVERY_relay] [SHARED_TASK_STAGE_owner] [SHARED_TASK_CODE_NOT_CONNECTED]');
+    const failed = expect(f.open('historical', f.owner, 'm', 'native-original', 1_250))
+      .rejects.toThrow('[SHARED_TASK_RECOVERY_timeout] [SHARED_TASK_STAGE_owner] [SHARED_TASK_CODE_NOT_CONNECTED]');
+    await vi.advanceTimersByTimeAsync(2_000);
+    await failed;
     expect(f.calls.filter(call => call.op === 'open')).toHaveLength(1);
     await handle.close();
   });
@@ -6477,8 +6493,11 @@ describe('shared startup lease budget', () => {
     if (boundary === 'explicit-link-close') historyCloseEpoch.mockReturnValue(1);
     if (boundary === 'wall-expiry') vi.setSystemTime(Date.now() + 30 * 60_000);
     const before = f.calls.filter(call => call.op === 'open').length;
-    await expect(f.open(boundary === 'task' ? 'unrelated' : 'historical', f.owner,
-      boundary === 'model' ? 'other-model' : 'm', 'native-only-on-m')).rejects.toThrow('[SHARED_TASK_RECOVERY_relay] [SHARED_TASK_STAGE_owner] [SHARED_TASK_CODE_NOT_CONNECTED]');
+    const failed = expect(f.open(boundary === 'task' ? 'unrelated' : 'historical', f.owner,
+      boundary === 'model' ? 'other-model' : 'm', 'native-only-on-m', 1_250))
+      .rejects.toThrow('[SHARED_TASK_RECOVERY_timeout] [SHARED_TASK_STAGE_owner] [SHARED_TASK_CODE_NOT_CONNECTED]');
+    await vi.advanceTimersByTimeAsync(2_000);
+    await failed;
     expect(f.calls.filter(call => call.op === 'open')).toHaveLength(before);
   });
 
@@ -6893,6 +6912,106 @@ describe('shared startup lease budget', () => {
     expect(f.disposed).toEqual(['ordinary', 'ordinary']);
   });
 
+  it.each([
+    ['relay disconnect', () => { throw new Error('[DEVICE_LINK_NOT_CONNECTED] sample details'); }],
+    ['structured relay disconnect', () => ({ ok: false, error: { code: 'IPC_ERROR', message: '[LINK_NOT_OPEN] sample details' } })],
+    ['device offline', () => ({ ok: false, error: { code: 'DEVICE_LINK_DEVICE_OFFLINE', message: 'sample details' } })],
+  ] as const)('retries read-only shared history location without a restart marker after %s', async (_case, failure) => {
+    const f = fixture();
+    let calls = 0;
+    historyInvoke.mockImplementation(async (_device, _channel, [request]) => {
+      if (request.op !== 'direct-locate') throw new Error('unexpected operation');
+      calls += 1;
+      return calls < 3 ? failure() : { ok: true, result: null };
+    });
+    const outcome = authorizeSharedTaskHistory(f.owner, 'temporary-link', 'codex', 'm');
+    await expect(outcome).resolves.toEqual({ target: f.owner, direct: false });
+    expect(calls).toBe(3);
+  });
+
+  it('ends read-only shared history location at the deadline and retains the link code', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const f = fixture();
+    historyInvoke.mockImplementation(async (_device, _channel, [request]) => {
+      if (request.op !== 'direct-locate') throw new Error('unexpected operation');
+      throw new Error('[DEVICE_LINK_NOT_CONNECTED] sample details');
+    });
+    const outcome = authorizeSharedTaskHistory(f.owner, 'offline-deadline', 'codex', 'm',
+      undefined, null, performance.now() + 1_250).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(2_000);
+    const error = await outcome;
+    expect(error).toBeInstanceOf(Error);
+    expect(String(error)).toContain('[SHARED_TASK_STAGE_owner]');
+    expect(String(error)).toContain('[SHARED_TASK_CODE_NOT_CONNECTED]');
+    expect(String(error)).not.toContain('sample details');
+    expect(readStartupReplayScope(error)).toBe('none');
+    const callsAtDeadline = historyInvoke.mock.calls.length;
+    expect(callsAtDeadline).toBeGreaterThanOrEqual(2);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(historyInvoke).toHaveBeenCalledTimes(callsAtDeadline);
+  });
+
+  it.each([undefined, 300_000])('caps shared history relay retries at two minutes with caller budget %s', async callerBudget => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const f = fixture();
+    historyInvoke.mockImplementation(async (_device, _channel, [request]) => {
+      if (request.op !== 'direct-locate') throw new Error('unexpected operation');
+      throw new Error('[DEVICE_LINK_NOT_CONNECTED] sample details');
+    });
+    const settled = vi.fn();
+    const callerDeadline = callerBudget === undefined ? undefined : performance.now() + callerBudget;
+    void authorizeSharedTaskHistory(f.owner, 'relay-deadline', 'codex', 'm', undefined, null, callerDeadline)
+      .then(settled, settled);
+
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toHaveBeenCalledOnce();
+    const error = settled.mock.calls[0]?.[0];
+    expect(String(error)).toContain('[SHARED_TASK_STAGE_owner]');
+    expect(String(error)).toContain('[SHARED_TASK_CODE_NOT_CONNECTED]');
+    expect(readStartupReplayScope(error)).toBe('none');
+  });
+
+  it('keeps retrying shared history location timeouts beyond two minutes when the peer is restarting', async () => {
+    const f = fixture();
+    vi.mocked(mockIsPeerRestarting).mockImplementation(deviceId => deviceId === f.owner);
+    const recoveryAt = performance.now() + 145_000;
+    historyInvoke.mockImplementation(async (_device, _channel, [request]) => {
+      if (request.op !== 'direct-locate') throw new Error('unexpected operation');
+      if (performance.now() < recoveryAt) {
+        throw Object.assign(new Error('locate timed out'), { code: 'INVOKE_TIMEOUT' });
+      }
+      return { ok: true, result: null };
+    });
+    const settled = vi.fn();
+    void authorizeSharedTaskHistory(f.owner, 'restart-location-deadline', 'codex', 'm')
+      .then(settled, settled);
+
+    try {
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(settled).toHaveBeenCalledExactlyOnceWith({ target: f.owner, direct: false });
+    } finally {
+      vi.mocked(mockIsPeerRestarting).mockReturnValue(false);
+    }
+  });
+
+  it.each([
+    ['NOT_A_TRANSPORT_CODE', 'unknown'],
+    ['ACCESS_REVOKED', 'denied'],
+  ] as const)('does not retry shared history location on %s', async (code, reason) => {
+    const f = fixture();
+    historyInvoke.mockImplementation(async (_device, _channel, [request]) => {
+      if (request.op !== 'direct-locate') throw new Error('unexpected operation');
+      return { ok: false, error: { code, message: '[DEVICE_LINK_NOT_CONNECTED] sample details' } };
+    });
+    await expect(authorizeSharedTaskHistory(f.owner, 'terminal-location-error', 'codex', 'm'))
+      .rejects.toThrow('[SHARED_TASK_RECOVERY_' + reason + ']');
+    expect(historyInvoke).toHaveBeenCalledOnce();
+  });
+
   it('stops direct-locate retries immediately on account switch even without an AbortSignal', async () => {
     vi.useFakeTimers();
     const prevSession = getActiveAppSession();
@@ -7022,6 +7141,7 @@ describe('shared startup lease budget', () => {
       const settled = await pending;
       expect('error' in settled).toBe(true);
       expect(String((settled as { error: unknown }).error)).toContain('[SHARED_TASK_RECOVERY_timeout]');
+      expect(readStartupReplayScope((settled as { error: unknown }).error)).toBe('none');
       expect(ownerCapsCalls).toBe(3);
       expect(allocateCalls).toBe(1);
     } finally {
