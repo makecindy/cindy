@@ -320,7 +320,12 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     : nativeHeader ? nativeHeaderHeight : insets.top + CHAT_HEADER_MIN_HEIGHT;
   const stickToBottom = useRef(!messageId && !threadRootId);
   const jumpingToBottom = useRef(false);
-  const [jumpTarget, setJumpTarget] = useState(messageId ?? '');
+  const [jumpTarget, setJumpTargetState] = useState(messageId ?? '');
+  const pendingLocateTarget = useRef(messageId ?? '');
+  const setJumpTarget = useCallback((id: string) => {
+    pendingLocateTarget.current = id;
+    setJumpTargetState(id);
+  }, []);
   const [highlightId, setHighlightId] = useState('');
   const [highlightIsMention, setHighlightIsMention] = useState(false);
   const [mentionReading, setMentionReading] = useState(!mentionLocate);
@@ -786,7 +791,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     jumpAttempts.current = 0;
     setJumpTarget(id);
     pauseMentionReading();
-  }, [pauseMentionReading]);
+  }, [pauseMentionReading, setJumpTarget]);
   useEffect(() => {
     if (!messageId) return;
     if (mentionLocate) {
@@ -810,11 +815,13 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     locateMessage(mention.messageId);
   }, [pauseMentionReading, threadRootId, router, groupId, deviceId, deviceName, locateMessage]);
   const positionAtMessage = useCallback((id: string, y: number) => {
+    if (pendingLocateTarget.current !== id) return;
     jumpingToBottom.current = false; stickToBottom.current = false;
     const restoring = restoreOffset.current;
     const original = previewVisibility.layoutFor(personalMentionVisibilityKey(id));
     const isMention = personalLocate.current === id;
     if (isMention && (!original || original.height <= 0 || locateSpace === 0)) return;
+    setJumpTarget('');
     const top = floatingHeader ? headerHeight : 0;
     const centered = isMention && original && original.height > 0
       ? original.y + original.height / 2 - (top + viewport.current.viewportHeight) / 2
@@ -827,8 +834,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     }
     personalLocate.current = null;
     restoreOffset.current = null;
-    setJumpTarget('');
-  }, [floatingHeader, headerHeight, previewVisibility, locateSpace]);
+  }, [floatingHeader, headerHeight, previewVisibility, locateSpace, setJumpTarget]);
   useEffect(() => {
     if (!highlightId) return;
     const timer = setTimeout(() => { setHighlightId(''); setLocateSpace(0); }, 2000);
@@ -908,7 +914,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     return () => subscriptions.forEach(unsubscribe => unsubscribe());
   }, [focused, foreground, timelineCovered, group, previewVisibility, markFailureRead, threadRootId]);
   useEffect(() => {
-    if (jumpTarget && mask.mentions.some(mention => mention.messageId === jumpTarget) && personalLocate.current !== jumpTarget) {
+    if (jumpTarget && pendingLocateTarget.current === jumpTarget && mask.mentions.some(mention => mention.messageId === jumpTarget) && personalLocate.current !== jumpTarget) {
       personalLocate.current = jumpTarget;
       setLocateSpace(Math.max(0, viewport.current.viewportHeight));
     }
@@ -918,7 +924,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const dismissFailureKeysRef = useRef<(keys: readonly string[]) => void>(() => {});
   const [jumpPass, setJumpPass] = useState(0);
   useEffect(() => {
-    if (!jumpTarget || !group || loadForJump.current) return;
+    if (!jumpTarget || pendingLocateTarget.current !== jumpTarget || !group || loadForJump.current) return;
     if (group.messages.some(message => message.id === jumpTarget && message.deleted)) {
       Alert.alert(t('groupChat.quote.deleted'));
       personalLocate.current = null; setLocateSpace(0); setJumpTarget('');
@@ -943,10 +949,11 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     }
     loadForJump.current = true; jumpAttempts.current++;
     void chat.loadOlder().catch(error => {
+      if (pendingLocateTarget.current !== jumpTarget) return;
       if (pendingLocateFailureRef.current?.messageId === jumpTarget) pendingLocateFailureRef.current = null;
       report(error, 'groupChat.loadFailedTitle'); personalLocate.current = null; setLocateSpace(0); setJumpTarget('');
     }).finally(() => { loadForJump.current = false; setJumpPass(pass => pass + 1); });
-  }, [jumpTarget, group, chat.verified, chat.loadOlder, positionAtMessage, report, t, jumpPass, floatingHeader, headerHeight, viewportOwner]);
+  }, [jumpTarget, group, chat.verified, chat.loadOlder, positionAtMessage, report, t, jumpPass, floatingHeader, headerHeight, viewportOwner, setJumpTarget]);
 
   const rememberGroupPosition = useCallback((fallbackId: string) => {
     const top = viewport.current.offsetY + (floatingHeader ? headerHeight : 0);
@@ -1221,7 +1228,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     restoreOffset.current = anchor.offset;
     jumpAttempts.current = 0;
     setJumpTarget(anchor.id);
-  }, [focused, viewportOwner, threadRootId]);
+  }, [focused, viewportOwner, threadRootId, setJumpTarget]);
 
   const hidePending = useRef(false);
   const hideScope = useRef('');
