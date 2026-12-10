@@ -1017,6 +1017,40 @@ describe('AppServerClient SSH recovery', () => {
     }
   });
 
+  it.each([
+    { timing: 'before', expected: [item.id] },
+    { timing: 'after', expected: ['item-2', item.id] },
+  ])('matches legacy IDs only for completions received $timing the snapshot response', async ({ timing, expected }) => {
+    const snapshotItem = { ...item, id: 'item-2' };
+    const { client, transport, replacement, fail } = await startCase('inProgress', {
+      items: [snapshotItem], withSecondRoot: true, idleSecondRoot: true,
+    });
+    const delivered: string[] = [];
+    client.onNotification('item/completed', (params) => {
+      delivered.push((params as { item: { id: string } }).item.id);
+    });
+    const write = replacement.writeLine.bind(replacement);
+    replacement.writeLine = async (line) => {
+      const { id, method } = JSON.parse(line) as { id: number; method: string };
+      if (method !== Method.ThreadTurnsList) {
+        await write(line);
+        return;
+      }
+      const completion = { method: 'item/completed', params: { threadId, turnId, item } };
+      if (timing === 'before') replacement.emitLine(completion);
+      replacement.emitLine({ id, result: { data: [{ id: turnId, status: 'inProgress', items: [snapshotItem] }] } });
+      if (timing === 'after') replacement.emitLine(completion);
+    };
+    try {
+      transport.emitClose({ reason: 'SSH dropped', reconnectable: true });
+      await client.request(Method.ConfigRead, {});
+      expect(delivered).toEqual(expected);
+      expect(fail).not.toHaveBeenCalled();
+    } finally {
+      await client.close();
+    }
+  });
+
   it.each([false, true])('delivers one MCP anchor before the recovered result (start seen: %s)', async (startSeen) => {
     const mcp = { id: 'mcp-call', type: 'mcpToolCall', server: 'fixture', tool: 'lookup' };
     const { client, transport, fail } = await startCase('completed', { items: [mcp] });

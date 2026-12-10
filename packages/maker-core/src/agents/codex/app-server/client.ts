@@ -35,7 +35,11 @@ type ObservedTurn = {
   completedItems: Map<string, string | undefined>;
   restoredItems: Set<string>;
 };
-type RecoveryMessage = { line: string; message: { id?: JsonRpcId; method: string; params?: unknown } };
+type RecoveryMessage = {
+  index: number;
+  line: string;
+  message: { id?: JsonRpcId; method: string; params?: unknown };
+};
 type RecoveryInterrupt = {
   params: TurnInterruptParams;
   result: ReturnType<typeof Promise.withResolvers<unknown>>;
@@ -635,6 +639,7 @@ export class AppServerClient {
     method: string,
     params?: unknown,
     opts?: AppServerRequestOptions,
+    onResponse?: () => void,
   ): Promise<R> {
     if (this.closed) {
       return Promise.reject(new Error(`AppServerClient.request(${method}) after close()`));
@@ -673,7 +678,10 @@ export class AppServerClient {
       ? (params as { threadId?: unknown } | undefined)?.threadId : undefined;
     return new Promise<R>((resolve, reject) => {
       const pending: PendingRequest = {
-        resolve: resolve as (v: unknown) => void,
+        resolve: (value) => {
+          onResponse?.();
+          resolve(value as R);
+        },
         reject,
         method,
         credentialGeneration,
@@ -776,7 +784,7 @@ export class AppServerClient {
       const recovery = this.recovery;
       recovery.size += line.length;
       if (recovery.size > this.maxLineBytes) recovery.controller.abort();
-      else recovery.messages.push({ line, message: msg });
+      else recovery.messages.push({ index: recovery.messages.length, line, message: msg });
       return;
     }
     if ('id' in msg && 'method' in msg) {
@@ -994,13 +1002,18 @@ export class AppServerClient {
     const signal = AbortSignal.any([
       recovery.controller.signal, AbortSignal.timeout(SSH_TURN_RESTORE_TIMEOUT_MS),
     ]);
-    const request = <R>(method: string, params: unknown): Promise<R> => {
+    const request = <R>(method: string, params: unknown, onResponse?: () => void): Promise<R> => {
       signal.throwIfAborted();
-      return this.sendRequest<R>(method, params, { timeoutMs: Math.max(1, deadline - Date.now()) });
+      return this.sendRequest<R>(method, params, { timeoutMs: Math.max(1, deadline - Date.now()) }, onResponse);
     };
     this.attachTransport(replacement);
     await request(Method.Initialize, init);
-    const snapshots: Array<{ threadId: string; turn: RecoveredTurn; observed: ObservedTurn }> = [];
+    const snapshots: Array<{
+      threadId: string;
+      turn: RecoveredTurn;
+      observed: ObservedTurn;
+      snapshotMessageCount: number;
+    }> = [];
     let recoveryFailure: Error | undefined;
     const interactiveThreads = new Set<string>();
     for (const threadId of recovery.ownedThreads) {
@@ -1015,8 +1028,11 @@ export class AppServerClient {
         }
         if (thread.status.activeFlags?.length) interactiveThreads.add(threadId);
         if (!observed) continue;
+        let snapshotMessageCount = 0;
         const { data } = await request<{ data: RecoveredTurn[] }>(Method.ThreadTurnsList, {
           threadId, limit: 1, sortDirection: 'desc', itemsView: 'full',
+        }, () => {
+          snapshotMessageCount = recovery.messages.length;
         });
         const [turn] = data;
         if (!turn || turn.id !== observed.id ||
@@ -1025,7 +1041,7 @@ export class AppServerClient {
             turn.items.some((item) => typeof item?.id !== 'string' || typeof item.type !== 'string')) {
           throw new Error('SSH recovery could not find the original Codex turn');
         }
-        snapshots.push({ threadId, turn, observed });
+        snapshots.push({ threadId, turn, observed, snapshotMessageCount });
       } catch (error) {
         if (!observed && isExactNoRolloutThreadResumeError(error, threadId)) continue;
         recoveryFailure ??= error instanceof Error ? error : new Error(String(error));
@@ -1102,7 +1118,7 @@ export class AppServerClient {
       if (recoveryFailure) return [];
       throw new Error('SSH recovery could not confirm the acknowledged turn start');
     });
-    const itemAliases = deliverable.map(({ threadId, turn, observed }) => {
+    const itemAliases = deliverable.map(({ threadId, turn, observed, snapshotMessageCount }) => {
       const messages = turn.items.filter((item) => item.type === 'agentMessage');
       const delivered = [...observed.completedItems].filter(([, text]) => typeof text === 'string');
       const aliases = new Map<string, string>();
@@ -1118,7 +1134,8 @@ export class AppServerClient {
         aliases.set(item.id, id);
       }
       const seen = new Set(observed.completedItems.keys());
-      for (const { message } of replayMessages) {
+      for (const { index, message } of replayMessages) {
+        if (index >= snapshotMessageCount) break;
         if (message.method !== 'item/completed') continue;
         const event = message.params as { threadId?: string; turnId?: string; item?: RecoveredItem } | undefined;
         if (event?.threadId !== threadId || event.turnId !== turn.id || event.item?.type !== 'agentMessage') continue;
