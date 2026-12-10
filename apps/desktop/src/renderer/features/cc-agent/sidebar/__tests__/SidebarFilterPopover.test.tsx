@@ -242,7 +242,10 @@ describe('sidebar display settings menu', () => {
     expect(screen.getByRole('menuitem', { name: /^筛选/ }).textContent).toContain('1 项生效');
     const submenu = await openSubmenu(/^筛选/);
     expect(within(submenu).queryByText('任务状态')).toBeNull();
-    expect(within(submenu).queryByRole('menuitemcheckbox')).toBeNull();
+    const showTeammates = within(submenu).getByRole('menuitemcheckbox', { name: '显示伙伴任务' });
+    expect(showTeammates.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(showTeammates);
+    expect(filter.setCreatorsNone).toHaveBeenCalledOnce();
     const harness = await openSubmenu(/^Harness/);
     const checked = (name: string) =>
       within(harness).getByRole('menuitemcheckbox', { name }).getAttribute('aria-checked');
@@ -258,11 +261,9 @@ describe('sidebar display settings menu', () => {
     const hidden = await openSubmenu(/^隐藏/);
     expect(
       within(hidden).getAllByRole('menuitemcheckbox').map((row) => [row.textContent, row.getAttribute('aria-checked')]),
-    ).toEqual([['自动化任务', 'true'], ['由其他任务创建的任务', 'false'], ['伙伴的任务', 'false']]);
+    ).toEqual([['自动化任务', 'true'], ['由其他任务创建的任务', 'false']]);
     fireEvent.click(within(hidden).getByRole('menuitemcheckbox', { name: '由其他任务创建的任务' }));
     expect(filter.setHideTaskCreated).toHaveBeenCalledWith(true);
-    fireEvent.click(within(hidden).getByRole('menuitemcheckbox', { name: '伙伴的任务' }));
-    expect(filter.setCreatorsNone).toHaveBeenCalledOnce();
   });
 
   it('reads plugin names from the Agent computer, including a share routed through the task computer', async () => {
@@ -360,13 +361,15 @@ it('keeps the creator submenu open for multiple selections and exposes an all re
   expect(within(submenu).queryByRole('menuitem', { name: '都不显示' })).toBeNull();
 });
 
-it('shows hidden teammates as a checked hide option that returns to all', async () => {
-  const filter = makeFilter({ creators: 'none' });
+it('keeps teammate tasks unchecked by default under Filter without marking filters active, and enables them on click', async () => {
+  const filter = makeFilter({ creators: 'none', isFilterActive: false });
   render(<Preview filter={filter} />);
   expect(screen.getByRole('menuitem', { name: /^筛选/ }).textContent).toContain('无');
-  const hidden = await openSubmenu(/^隐藏/);
-  const teammates = within(hidden).getByRole('menuitemcheckbox', { name: '伙伴的任务' });
-  expect(teammates.getAttribute('aria-checked')).toBe('true');
-  fireEvent.click(teammates);
+  expect(screen.getByRole('menuitem', { name: /^隐藏/ }).textContent).toContain('无');
+  const submenu = await openSubmenu(/^筛选/);
+  const showTeammates = within(submenu).getByRole('menuitemcheckbox', { name: '显示伙伴任务' });
+  expect(showTeammates.getAttribute('aria-checked')).toBe('false');
+  expect(within(submenu).queryByRole('menuitem', { name: /^伙伴/ })).toBeNull();
+  fireEvent.click(showTeammates);
   expect(filter.setCreatorsAll).toHaveBeenCalledOnce();
 });

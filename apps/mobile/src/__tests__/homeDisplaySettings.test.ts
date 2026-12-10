@@ -193,8 +193,18 @@ describe('home content filters (desktop 筛选 parity)', () => {
       hideTaskCreated: true,
     };
     expect(activeNarrowFilterCount(combined)).toBe(1);
-    expect(activeHideCount(combined)).toBe(3);
-    expect(activeContentFilterCount(combined)).toBe(4);
+    expect(activeHideCount(combined)).toBe(2);
+    expect(activeContentFilterCount(combined)).toBe(3);
+
+    const defaultHiddenTeammates: HomeContentFilters = {
+      ...NO_FILTERS,
+      teammates: 'none',
+      teammateKey: (row) => (row.session.id === 'bot-task' ? 'cindy' : undefined),
+    };
+    expect(activeContentFilterCount(defaultHiddenTeammates)).toBe(0);
+    const botTask = item('bot-task');
+    const filteredDefault = applyHomeContentFilters(home({ projects: [project('p', [regular, botTask])] }), defaultHiddenTeammates, NOW);
+    expect(filteredDefault.projects[0]).toMatchObject({ sessions: [regular], sessionCount: 1 });
   });
 
   it('keeps awaiting and errored task-created rows visible under hideTaskCreated in tasks and inbox modes', () => {

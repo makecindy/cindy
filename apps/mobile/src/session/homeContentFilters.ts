@@ -3,7 +3,6 @@ import { isSessionRightStatusWaitingOrError } from '@cindy/maker-shared/session-
 import { groupAutomationListItems, isAutomationHiddenSidebarSession, isImSidebarSession } from '@cindy/maker-shared/session-list';
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import {
-  activeContentFilterCount,
   DAY_MS,
   HOME_DIALOGUE_FILTER_KEY,
   isTaskCreatedSession,
@@ -114,8 +113,8 @@ export function applyHomeContentFilters(
   filters: HomeContentFilters,
   nowMs: number,
 ): MobileHomePresentation {
-  if (activeContentFilterCount(filters) === 0) return home;
   const filter = createHomeContentFilter(filters, nowMs);
+  if (!filter && filters.projects === 'all') return home;
   const narrow = (items: readonly RemoteSessionListItem[]) => (filter ? filterItems(items, filter) : [...items]);
   const projects = home.projects.flatMap((project) => {
     if (!projectFilterIncludes(filters.projects, project.key)) return [];

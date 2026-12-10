@@ -391,18 +391,57 @@ export function useSessionFollowers(session: Session): TaskBotIdentity[] {
         : profiles.find(bot => bot.id === session.companion!.id && !bot.hiddenAt && bot.status !== 'deleting');
       return owner ? [{ ...owner, taskRelation: 'created' as const }] : [];
     }
+    const findBotById = (id: string, deviceId?: string): TaskBotIdentity | undefined => {
+      if (deviceId) {
+        return remote.find(bot => bot.deviceId === deviceId && bot.id === id);
+      }
+      return profiles.find(bot => bot.id === id && !bot.hiddenAt && bot.status !== 'deleting');
+    };
+    const findBotByFolder = (folder: string, deviceId?: string): TaskBotIdentity | undefined => {
+      if (deviceId) {
+        return remote.find(bot => bot.deviceId === deviceId && teammateFolderName(bot.id) === folder);
+      }
+      return profiles.find(bot => teammateFolderName(bot.id) === folder && !bot.hiddenAt && bot.status !== 'deleting');
+    };
+    const fallbackOriginBot = (): TaskBotIdentity | undefined => {
+      if (session.status !== 'active' && session.status !== 'archived') return undefined;
+      if (session.orcaRole === 'worker') return undefined;
+      const createdByBotId = session.createdBySession?.botId;
+      if (createdByBotId) {
+        return findBotById(createdByBotId, session.createdBySession?.deviceId ?? session.deviceLinkDeviceId)
+          ?? findBotById(createdByBotId, session.deviceLinkDeviceId)
+          ?? findBotById(createdByBotId);
+      }
+      const folder = teammateFolderOfProjectPath(sessionProjectDirectory(session));
+      if (folder !== null) {
+        return findBotByFolder(folder, session.deviceLinkDeviceId);
+      }
+      return undefined;
+    };
     if (!session.deviceLinkDeviceId) {
       const identities = new Map<string, TaskBotIdentity>(local.map(bot => [bot.id, bot]));
       for (const bot of localCreators) identities.set(bot.id, { ...bot, taskRelation: 'created' });
+      if (![...identities.values()].some(bot => bot.taskRelation === 'created' || bot.taskRelation === 'owned')) {
+        const origin = fallbackOriginBot();
+        if (origin) identities.set(origin.id, { ...origin, taskRelation: 'created' });
+      }
       return [...identities.values()].sort(order);
     }
     if ((session.status !== 'active' && session.status !== 'archived') || session.source === 'bot' || session.orcaRole === 'worker'
       || !isWorkbenchTaskSource(session.source)) return [];
-    return remote.filter((bot: RemoteBot) => bot.deviceId === session.deviceLinkDeviceId
+    const matchedRemote = remote.filter((bot: RemoteBot) => bot.deviceId === session.deviceLinkDeviceId
       && ((session.status === 'active' && bot.followingSessionIds?.includes(session.id)) || bot.delegatedSessionIds?.includes(session.id)))
-      .map((bot): TaskBotIdentity => ({ ...bot, taskRelation: bot.delegatedSessionIds?.includes(session.id) ? 'created' : undefined }))
-      .sort(order);
-  }, [local, localCreators, remote, profiles, session.companion, session.deviceLinkDeviceId, session.status, session.source, session.orcaRole, session.id]);
+      .map((bot): TaskBotIdentity => ({ ...bot, taskRelation: bot.delegatedSessionIds?.includes(session.id) ? 'created' : undefined }));
+    if (!matchedRemote.some(bot => bot.taskRelation === 'created' || bot.taskRelation === 'owned')) {
+      const origin = fallbackOriginBot();
+      if (origin) {
+        const existingIndex = matchedRemote.findIndex(bot => bot.id === origin.id && bot.deviceId === origin.deviceId);
+        if (existingIndex >= 0) matchedRemote[existingIndex] = { ...matchedRemote[existingIndex]!, taskRelation: 'created' };
+        else matchedRemote.push({ ...origin, taskRelation: 'created' });
+      }
+    }
+    return matchedRemote.sort(order);
+  }, [local, localCreators, remote, profiles, session.companion, session.createdBySession, session.projectDir, session.workingDir, session.deviceLinkDeviceId, session.status, session.source, session.orcaRole, session.id]);
 }
 
 export function useSessionDelegatingBot(session: Session): BotProfile | null {

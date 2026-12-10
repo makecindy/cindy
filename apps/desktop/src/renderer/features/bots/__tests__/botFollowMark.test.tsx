@@ -426,3 +426,28 @@ it('hides group assistant tasks and group-spawned children under creators=none w
   expect(visibility.knownSessionIds).toContain(ownTask.id);
   expect(visibility.hiddenSessionIds).toEqual([groupMain.id, groupGrandchild.id]);
 });
+
+it('resolves originating partner badge from createdBySession.botId and teammate workspace folder even without followScopes', async () => {
+  h.profiles = [
+    { id: 'bot-a', name: 'Alpha', avatar: '', avatarColor: 'blue', enabled: true, status: 'active' },
+    { id: 'bot-b', name: 'Beta', avatar: '', avatarColor: 'green', enabled: true, status: 'active' },
+  ];
+  const createdInProject = session({
+    id: 'proj-task-1',
+    workingDir: '/tmp/user-repo',
+    createdBySession: { kind: 'session', sessionId: 'bot-a-chat', botId: 'bot-a', botName: 'Alpha' },
+  });
+  const folderTask = session({
+    id: 'folder-task-1',
+    workingDir: '/tmp/cindy-home/owners/u1/bots/bot-b/workspace',
+  });
+  const { result: createdResult } = renderHook(() => useSessionFollowers(createdInProject));
+  const { result: folderResult } = renderHook(() => useSessionFollowers(folderTask));
+  await act(async () => {});
+  expect(createdResult.current).toEqual([
+    expect.objectContaining({ id: 'bot-a', name: 'Alpha', taskRelation: 'created' }),
+  ]);
+  expect(folderResult.current).toEqual([
+    expect.objectContaining({ id: 'bot-b', name: 'Beta', taskRelation: 'created' }),
+  ]);
+});
