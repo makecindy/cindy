@@ -183,10 +183,12 @@ import type { DeviceLinkSettings, readDeviceLinkSettings } from './settings-stor
 import type { noteControllerAccessAllowed, noteControllerAccessDenied, syncRemoteControlAccessGeneration } from './remoteControlAccess.js';
 import {
   CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
+  CATALOG_SOURCE_PUSH_CHANNELS,
   PLUGIN_ENGINES_CHANGED_CHANNEL,
   PLUGIN_OAUTH_CHANNEL,
   PROVIDER_GROUP_CHANGED_CHANNEL,
   PROVIDER_GROUP_REMOTE_CHANNEL,
+  REMOTE_RESOURCE_CHANGED_CHANNEL,
 } from '@cindy/device-link';
 import { CONTROLLED_MODEL_CATALOG_CHANGED } from '../../shared/controlledModelCatalog.js';
 import type { requestPluginOauth, invalidatePluginOauth } from '../plugin-oauth/runtime.js';
@@ -1405,6 +1407,38 @@ const inFlightRemoteInvokeResults = new Map<string, InFlightRemoteInvoke>();
 let inFlightRemoteInvokeBytes = 0;
 let inFlightCoalescedWaiterCount = 0;
 const remoteListingFlights = new Map<string, InFlightRemoteInvoke>();
+const HOST_CATALOG_LISTING_CHANNELS: ReadonlySet<string> = new Set([
+  'maker:provider:list',
+  'maker:get-capabilities',
+  'maker:model-catalog:read',
+  'maker:list-available-agents',
+  'maker:list-plugin-engines',
+  'maker:list-agent-commands',
+  'maker:list-agent-skills',
+]);
+const HOST_RESOURCE_LISTING_CHANNELS: ReadonlySet<string> = new Set([
+  'ghosts:composer-list',
+  'maker:remote-resources:manifest',
+  'maker:list-agent-commands',
+  'maker:list-agent-skills',
+]);
+
+function invalidateHostRemoteListingFlights(
+  pushChannel: string,
+): void {
+  const channels = CATALOG_SOURCE_PUSH_CHANNELS.has(pushChannel)
+    || pushChannel === CONTROLLED_MODEL_CATALOG_CHANGED
+    || pushChannel === PLUGIN_ENGINES_CHANGED_CHANNEL
+    || pushChannel === CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL
+    ? HOST_CATALOG_LISTING_CHANNELS
+    : pushChannel === REMOTE_RESOURCE_CHANGED_CHANNEL
+      ? HOST_RESOURCE_LISTING_CHANNELS
+      : undefined;
+  if (!channels) return;
+  for (const [key, flight] of remoteListingFlights) {
+    if (flight.channel !== undefined && channels.has(flight.channel)) remoteListingFlights.delete(key);
+  }
+}
 const remoteInvokeResultOutbox = new Map<string, QueuedRemoteInvokeResult>();
 let remoteInvokeResultOutboxBytes = 0;
 let remoteInvokeResultOutboxCoalescedWaiterCount = 0;
@@ -2786,6 +2820,7 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
   if (!requiresOrcaWorkerActivity) {
     remoteExecutionTracker.observeBroadcast(channel, payload);
   }
+  invalidateHostRemoteListingFlights(channel);
   if (
     channel === PROVIDER_GROUP_CHANGED_CHANNEL
     || (BACKGROUND_CATALOG_CHANNELS.has(channel) && !PLUGIN_CATALOG_INVALIDATION_CHANNELS.has(channel))

@@ -229,6 +229,7 @@ function draftKey(sessionId: string): string {
 export function setComposerDraftOwner(ownerId: string | null): void {
   const ownerChanged = activeDataOwnerId !== ownerId;
   if (ownerChanged) {
+    syncBridge.stageConfirmedImeText({ captured: true });
     pendingDraftAttachments.clear();
     setBotGroupThreadAttachmentUrls([]);
     for (const timer of persistTimers.values()) clearTimeout(timer);
@@ -422,8 +423,14 @@ export function watchRemoteComposerDraft(deviceId: string, sessionKey: string): 
   return syncBridge.watchRemoteDraft(deviceId, sessionKey);
 }
 
-export function setComposerDraftImeComposing(active: boolean, sessionId?: string | null): void {
-  syncBridge.setImeComposing(active, sessionId);
+export function setComposerDraftImeComposing(
+  active: boolean,
+  sessionId?: string | null,
+  endReason?: 'confirmed' | 'cancelled',
+  confirmedText?: JSONContent | null,
+  token?: object,
+): void {
+  syncBridge.setImeComposing(active, sessionId, endReason, confirmedText, token);
 }
 
 export function onRemoteNewSessionDraftCleared(listener: () => void): () => void {
@@ -792,6 +799,10 @@ function saveDraftAtKey(
   const { builtInSkillIntent: _previousIntent, ...withoutIntent } = withQuotes;
   const permissionModeOverride = withoutIntent.permissionModeOverride ?? drafts.get(key)?.permissionModeOverride;
   const nextDraft = permissionModeOverride === undefined ? withoutIntent : { ...withoutIntent, permissionModeOverride };
+  if (key === draftKey(sessionId) && isHostComposerDraftBridgeAvailable() &&
+      JSON.stringify(drafts.get(key)?.text ?? null) !== JSON.stringify(nextDraft.text ?? null)) {
+    syncBridge.stageLocalTextEdit(sessionId, nextDraft.text ?? null);
+  }
   drafts.set(key, intent && leadingSlashInvocation(leadingText)?.name === intent.commandName
     ? { ...nextDraft, builtInSkillIntent: intent }
     : nextDraft);

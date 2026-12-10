@@ -233,6 +233,7 @@ export interface HostRuntimeSelectionDeps {
     readBeforeSendSessionRow(sessionId: string): Promise<RunModelGroupBeforeSendSessionRow | null>;
     evaluateTurnRouting: RunModelGroupBeforeSendPorts['evaluateTurnRouting'];
     describeTurnSwitchCause: NonNullable<RunModelGroupBeforeSendPorts['describeCause']>;
+    commitTurnRoutePick: RunModelGroupBeforeSendPorts['commitRoutePick'];
   };
   log: Logger;
 }
@@ -1166,7 +1167,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         readSession: (sid) => modelGroups.readBeforeSendSessionRow(sid),
         evaluateTurnRouting: (sid, current, turn) => modelGroups.evaluateTurnRouting(sid, current, turn),
         retireScheduledBaseline,
-        applySameEngineRoute: ({ sessionId: sid, model, providerId, effort, fastMode, effortExplicit, fastExplicit, routeChangeAttribution }) =>
+        applySameEngineRoute: ({ sessionId: sid, model, providerId, effort, fastMode, effortExplicit, fastExplicit, applyingUnattendedSelection, routeChangeAttribution }) =>
           applySessionRuntimeSelection(
             sid,
             model,
@@ -1174,6 +1175,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
             { effort: (effort || null) as SessionRuntimeProfile['effort'], fastMode },
             {
               source: 'fallback',
+              applyingUnattendedSelection,
               sessionLockHeld: true,
               configStaged: true,
               persistRoute: true,
@@ -1212,7 +1214,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
             agentMeta: { pluginModelRoute: note },
           });
         },
-        describeCause: (cause) => modelGroups.describeTurnSwitchCause(cause),
+        describeCause: (cause, detail) => modelGroups.describeTurnSwitchCause(cause, detail),
+        commitRoutePick: (decisionId) => modelGroups.commitTurnRoutePick(decisionId),
         runAsOwner: (work) => runOutsideDeviceLinkInvokeContext(work),
       },
       sessionId,
