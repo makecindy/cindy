@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { checkHostDeviceRegistrations, checkRegisteredOwners } from '../host-device-link-coverage.mjs';
 import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -800,6 +801,71 @@ test('scanIpcRegistrations resolves wrapper/object-map patterns and fails closed
     'channels.req',
     'channels.req',
   ]);
+});
+
+test('device-link and retained Desktop entries keep their individual owners', () => {
+  const expected = [
+    ...['maker:session:handoff', 'maker:session-in-turn', 'maker:machine:status', 'maker:model-catalog:read']
+      .map(channel => [channel, 'C', 'device-link']),
+    ...['maker:steer', 'maker:run', 'maker:list-customizations', 'maker:export-session-html',
+      'workspace:scan-at-resources', 'workspace:scan-slash-commands'].map(channel => [channel, 'legacy']),
+    ['media:read-image-bytes', 'B'],
+  ];
+  const rows = expected.map(([channel, category, sub]) => {
+    const registration = { channel, kind: 'invoke', file: main('example.ts') };
+    const row = { ...registration, ...classify(registration, new Set()) };
+    assert.equal(row.category, category, channel);
+    assert.equal(row.sub, sub, channel);
+    assert.equal(isHostWork(row), false, channel);
+    return row;
+  });
+  assert.deepEqual(checkRegisteredOwners(rows), []);
+  for (const row of rows) {
+    const regressed = rows.map(entry => entry === row ? { ...entry, category: 'A' } : entry);
+    assert.deepEqual(checkRegisteredOwners(regressed).map(issue => issue.startsWith(row.channel + ':')), [true]);
+  }
+  for (const channel of ['maker:run:new', 'maker:steer-next', 'workspace:scan-slash-commands-v2']) {
+    assert.equal(classify({ channel, kind: 'invoke', file: main('example.ts') }, new Set()).category, 'A');
+  }
+});
+
+test('remote coverage requires the Host registry and both delegated registrars', () => {
+  const ts = createRequire(import.meta.url)('typescript');
+  const host = `
+    function createHostDeviceLink() {
+      const ipcRegistry = { handle: (channel, handler) => registry.register(channel, args => handler(undefined, ...args)) };
+      registry.register('maker:session-in-turn', handler);
+      registry.register('maker:machine:status', handler);
+      registerSessionHandoffHandlers(ipcRegistry, deps);
+      registerHostUsageAndPluginChannels({ registry });
+    }`;
+  const handoff = `function registerSessionHandoffHandlers() { registry.handle('maker:session:handoff', handler); }`;
+  const catalog = `function registerHostUsageAndPluginChannels() { registry.register('maker:model-catalog:read', handler); }`;
+  const start = 'if (enabled) { function startDeviceLink() { createHostDeviceLink({ sessionHandoff, readMachineStatus }); } }';
+  function issues(hostSource, handoffSource = handoff, catalogSource = catalog, mainSource = start) {
+    const sources = {
+      'apps/host/src/main.ts': mainSource,
+      'apps/host/src/device-link.ts': hostSource,
+      'apps/host/src/device-link-usage-plugins.ts': catalogSource,
+      'apps/desktop/src/main/maker-ipc/sessionHandoffCore.ts': handoffSource,
+    };
+    return checkHostDeviceRegistrations(ts, file => ts.createSourceFile(file, sources[file], ts.ScriptTarget.Latest),
+      expr => ts.isStringLiteral(expr) ? [expr.text] : null);
+  }
+  assert.deepEqual(issues(host), []);
+  for (const channel of ['maker:session-in-turn', 'maker:machine:status']) {
+    assert.deepEqual(issues(host.replace(channel, 'some:other-channel')), [channel + ': missing Host device-link registration']);
+  }
+  for (const [channel, result] of [
+    ['maker:machine:status', issues(host, handoff, catalog, start.replace('readMachineStatus', 'otherPort'))],
+    ['maker:session:handoff', issues(host, handoff.replace('registry.handle', 'other.handle'))],
+    ['maker:session:handoff', issues(host.replace('Handlers(ipcRegistry', 'Handlers(otherRegistry'))],
+    ['maker:session:handoff', issues(host.replace('registry.register(channel, args => handler(undefined, ...args))', 'undefined'))],
+    ['maker:session:handoff', issues(host.replace('registry.register(channel,', 'otherRegistry.register(channel,'))],
+    ['maker:session:handoff', issues(host.replace('registry.register(channel,', 'registry.register(otherChannel,'))],
+    ['maker:model-catalog:read', issues(host, handoff, catalog.replace('registry.register', 'other.register'))],
+    ['maker:model-catalog:read', issues(host.replace('{ registry }', '{ otherRegistry }'))],
+  ]) assert.deepEqual(result, [channel + ': missing Host device-link registration']);
 });
 
 test('five global registrations incur debt across method forms and injected receiver names', () => {

@@ -50,7 +50,7 @@ function validProcess(p: ProcessIdentity) {
     && p.executablePath.trim().length > 0;
 }
 
-function validTarget(target: MaintenanceTarget) {
+export function isValidMaintenanceTarget(target: MaintenanceTarget) {
   const { receipt, host, ownerGeneration } = target;
   return /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(receipt.receiptId)
     && Boolean(receipt.ownerId.trim() && receipt.botId.trim() && receipt.profileIdentity.trim() && host.instanceId.trim())
@@ -92,7 +92,7 @@ function createAttempt(target: MaintenanceTarget) {
       return true;
     },
     bindLaunchedHost(next: MaintenanceTarget) {
-      if (phase !== 'tree-exited' || !validTarget(next) || !sameReceipt(target.receipt, next.receipt)
+      if (phase !== 'tree-exited' || !isValidMaintenanceTarget(next) || !sameReceipt(target.receipt, next.receipt)
         || target.host.instanceId === next.host.instanceId
         || (target.host.pid === next.host.pid && target.host.startedAtMs === next.host.startedAtMs)) return false;
       successor = pin(next);
@@ -128,7 +128,7 @@ export function createMaintenanceRestartCoordinator() {
   let active: { target: MaintenanceTarget; attempt: ReturnType<typeof createAttempt> } | undefined;
   return {
     prepareOnClick(target: MaintenanceTarget, receiptPhase: 'pending' | 'other', exitedRegistrar?: ProcessIdentity) {
-      if (!validTarget(target) || receiptPhase !== 'pending'
+      if (!isValidMaintenanceTarget(target) || receiptPhase !== 'pending'
         || (!sameProcess(target.host, target.receipt.registrar) && (!exitedRegistrar || !sameProcess(target.receipt.registrar, exitedRegistrar)))) return undefined;
       if (active) {
         switch (active.attempt.phase) {

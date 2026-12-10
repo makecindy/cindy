@@ -1531,6 +1531,7 @@
     "openPermissionInNewWindow": "Ouvrir dans une autre fenêtre"
   },
   "ipcError": {
+    "CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED": "L’ancien réglage de désactivation n’est associé à aucun compte. Déconnectez-vous du service d’arrière-plan de Cindy, puis rétablissez la valeur par défaut avec le même compte dans l’application de bureau ayant un accès exclusif à ce profil.",
     "TERMINAL_JOB_LIMIT": "La limite de terminaux en cours d’exécution est atteinte. Fermez-en un et réessayez.",
     "taskActionSourceControlOff": "Le contrôle à distance est désactivé sur l’ordinateur qui a lancé cette action. Ouvrez la tâche cible et effectuez l’action directement dans celle-ci.",
     "DEVICE_LINK_STANDBY": "Une autre instance de Cindy sur cet ordinateur utilise la connexion à distance. Fermez-la et cette instance prendra automatiquement le relais.",
@@ -6112,7 +6113,11 @@
         "userScope": "À votre sujet",
         "userScopeNote": "S'applique à tous les projets",
         "deleteConfirm": "Cindy ne fera plus référence à « {{title}} ».",
-        "changed": "Cindy vient de mettre à jour cette mémoire"
+        "changed": "Cindy vient de mettre à jour cette mémoire",
+        "openInSettings": "Ouvrir dans Souvenirs enregistrés",
+        "missing": "Ce souvenir a été supprimé ou n’existe plus.",
+        "remoteUnsupported": "Cindy sur cet ordinateur ne prend pas encore en charge l’affichage à distance des souvenirs enregistrés. Mettez-le à jour pour les consulter et les modifier ici.",
+        "remoteScopeNote": "Enregistré sur un autre ordinateur"
       },
       "maker": {
         "label": "Cindy",
@@ -6720,6 +6725,7 @@
         "description": "Un navigateur dédié aux Agents, distinct de votre Chrome habituel",
         "toggleAria": "Activer ou désactiver l'automatisation du navigateur",
         "toggleHint": "Le réglage du navigateur de ce projet s’applique au démarrage ou au redémarrage de ses sessions Agent.",
+        "userDefaultScopeHint": "Ce réglage modifie la valeur par défaut sur cet ordinateur. Pour modifier le réglage d’un projet distant, ouvre les paramètres sur l’ordinateur où le projet s’exécute.",
         "userDefaultToggleHint": "Quand le réglage par défaut du navigateur change, Codex local se met à jour automatiquement dès qu’il est inactif. Vos sessions et l’historique du chat sont conservés. Codex recharge les réglages de tous les outils intégrés, en donnant la priorité à ceux du projet. Pi et les autres Agents appliquent le réglage par défaut du navigateur au démarrage ou au redémarrage de leurs sessions.",
         "noProjectHint": "Ouvrez les Paramètres depuis une session de projet pour activer ou désactiver l'automatisation du navigateur pour ce projet.",
         "detected": "{{browser}} détecté",
@@ -11571,6 +11577,7 @@
         "conflict": "Conflits de fusion non résolus",
         "submodule": "Contient des sous-modules Git initialisés",
         "missing": "Données Git introuvables",
+        "locked": "Bloqué par un fichier de verrouillage Git",
         "failed": "Le nettoyage n'a pas pu aboutir",
         "pending": "En file d'attente"
       },
@@ -14859,6 +14866,8 @@
         "hide": "Retirer de ma liste",
         "hiddenGroups": "Discussions de groupe masquées",
         "hiddenGroupsEmpty": "Aucune discussion de groupe masquée",
+        "checkingRestore": "La discussion de groupe a peut-être déjà été restaurée. Vérification de la liste en cours…",
+        "restoreUnverified": "Impossible de vérifier si la discussion de groupe a été restaurée. Réessayez pour actualiser la liste.",
         "unhide": "Afficher",
         "hideNote": "Retire cette conversation de votre liste sur tous vos appareils. Cela ne modifie pas l'appartenance au groupe, ne supprime pas l'historique, n'arrête pas le travail en cours et n'affecte pas les autres membres.",
         "leave": "Quitter le groupe",
@@ -15701,6 +15710,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "Les fils de discussion des conversations privées avec des amis sont indisponibles en mode client.",
       "newReply": "Nouvelle réponse",
       "you": "Vous",
       "rootNotLoaded": "Le message d'origine ne figure pas dans l'historique chargé",
@@ -20961,6 +20971,7 @@
           "worktreeRecycleConflictDesc": "Des conflits de fusion Git non résolus ont arrêté le nettoyage automatique. Résolvez-les ou conservez le répertoire.",
           "worktreeRecycleSubmoduleDesc": "Des sous-modules Git initialisés ont arrêté le nettoyage automatique. Supprimez-les ou conservez le répertoire.",
           "worktreeRecycleMissingDesc": "Les données Git du répertoire sont introuvables ; le système les a peut-être effacées ou le répertoire a été déplacé. Le nettoyage automatique est arrêté. Supprimez-le vous-même s’il n’est plus utile, ou conservez le répertoire.",
+          "worktreeRecycleLockedDesc": "Un fichier de verrouillage Git (comme index.lock ou locked) a arrêté le nettoyage automatique. Vérifiez qu’aucun processus Git ne s’exécute, supprimez le fichier de verrouillage résiduel, puis réessayez ou conservez le répertoire.",
           "worktreeRecycleIdentityDesc": "L’identité du répertoire doit être vérifiée avant de poursuivre le nettoyage automatique.",
           "worktreeRecycleStorageDesc": "L’espace disque ou les autorisations ont bloqué le nettoyage automatique.",
           "worktreeRecycleIntegrityDesc": "La vérification de la sauvegarde a échoué ; le répertoire a été conservé intact.",
