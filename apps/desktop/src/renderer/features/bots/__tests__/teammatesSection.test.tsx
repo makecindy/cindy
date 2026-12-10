@@ -1776,6 +1776,52 @@ it('keeps a collapsed active partner tasks entry reachable when the teammates se
   expect(screen.getByText('Build partner release')).toBeTruthy();
 });
 
+it('resets a target partner glance tab back to overview on click even when switching from another partner', async () => {
+  const glanceModule = await import('@/features/right-sidebar/lib/openBotGlanceTab');
+  const resetSpy = vi.spyOn(glanceModule, 'resetBotGlanceToOverview').mockResolvedValue(undefined);
+  try {
+    mocks.profiles = [
+      bot({ id: 'partner-a', name: 'Partner A' }),
+      bot({ id: 'partner-b', name: 'Partner B' }),
+      { ...bot({ id: 'partner-hidden', name: 'Partner Hidden' }), hiddenAt: 2 },
+    ];
+    mocks.remoteBots = [
+      {
+        id: 'remote-hidden',
+        deviceId: 'studio',
+        deviceName: 'Studio',
+        name: 'Remote Hidden',
+        avatar: '🤖',
+        avatarColor: 'violet',
+        description: '',
+        preview: 'Hi',
+        activityAt: 1,
+        sessionId: 'remote-hidden-chat',
+        online: true,
+      },
+    ];
+    writeHiddenRemoteBotKeys('fixture-owner', ['studio:remote-hidden']);
+    writeTeammatesViewMode('fixture-owner', 'list');
+    writeTeammatesSectionCollapsed('fixture-owner', false);
+
+    mocks.params = { botId: 'partner-a' };
+    await renderSidebar();
+    fireEvent.click(await screen.findByText('Partner B'));
+    expect(resetSpy).toHaveBeenCalledExactlyOnceWith('partner-b-chat');
+
+    resetSpy.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.list.hidden:{"count":2}' }));
+    fireEvent.click(await screen.findByText('Partner Hidden'));
+    expect(resetSpy).toHaveBeenCalledExactlyOnceWith('partner-hidden-chat');
+
+    resetSpy.mockClear();
+    fireEvent.click(await screen.findByText('Remote Hidden'));
+    expect(resetSpy).toHaveBeenCalledExactlyOnceWith('remote-hidden-chat');
+  } finally {
+    resetSpy.mockRestore();
+  }
+});
+
 it('does not expand a collapsed teammates section or steal scroll when opening a partner task from the lower list', async () => {
   const runningTask = {
     id: 'partner-active-open',
