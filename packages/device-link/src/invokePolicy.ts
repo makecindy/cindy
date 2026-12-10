@@ -58,11 +58,14 @@ const BACKGROUND_INVOKE_CHANNELS = new Set([
   REMOTE_DESKTOP_THUMBNAIL_CHANNEL,
 ]);
 
+export function isViewPackageBlockRequest(channel: string | undefined, args?: readonly unknown[]): boolean {
+  const operation = args?.[1];
+  return channel === 'maker:mcp-apps:v1' && !!operation && typeof operation === 'object' &&
+    'op' in operation && operation.op === 'package-read';
+}
+
 export function isBackgroundInvoke(channel: string, args?: readonly unknown[]): boolean {
-  if (BACKGROUND_INVOKE_CHANNELS.has(channel)) return true;
-  const appOperation = args?.[1];
-  if (channel === 'maker:mcp-apps:v1' && appOperation && typeof appOperation === 'object' &&
-      'op' in appOperation && appOperation.op === 'package-read') return true;
+  if (BACKGROUND_INVOKE_CHANNELS.has(channel) || isViewPackageBlockRequest(channel, args)) return true;
   if (channel === REMOTE_DESKTOP_CHANNEL) {
     const request = args?.[0];
     if (!request || typeof request !== 'object' || Array.isArray(request)) return false;

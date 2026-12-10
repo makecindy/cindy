@@ -1624,7 +1624,7 @@ interface ElectronAPI {
     getControlPoints: (id: string) => Promise<import('../shared/ghost').GhostControlPointInfo[]>;
     listControlPointCandidates: (point: import('../shared/ghost').GhostControlPointId) => Promise<import('../shared/ghost').GhostControlPointCandidate[]>;
     listEventSources: () => Promise<import('../shared/ghost').GhostEventSourceCandidate[]>;
-    companionPayloadPlugins: (botId: string, pluginId?: string, enabled?: boolean) => Promise<string[]>;
+    companionPayloadPlugins: (botId: string, pluginId?: string, enabled?: boolean, scope?: import('../shared/pluginRuntime').CompanionPayloadScope) => Promise<string[]>;
     runtimePlugins: (sessionId: string, settings?: import('../shared/pluginRuntime').RuntimePluginSettings) => Promise<import('../shared/pluginRuntime').RuntimePluginSettings>;
     listPickerModels: () => Promise<import('../shared/ghost').GhostPickerModel[]>;
     routeNewTask: (pluginId: string, data: import('../shared/ghost').GhostStartTaskPointData) => Promise<import('../shared/ghost').GhostStartTaskRouteResult>;
@@ -1888,7 +1888,10 @@ interface ElectronAPI {
     resolveModelPicker: (
       requestId: string,
       route: import('../shared/pluginTasks').PluginTaskRoute | null,
-      options?: { cleared?: true },
+      options?: {
+        cleared?: true;
+        decisionChoice?: import('../shared/pluginModelPicker').PluginDecisionModelPickerChoice;
+      },
     ) => Promise<{ handled: boolean; accepted: boolean }>;
     answerRemoteModelPicker: (viewId: string, requestId: string, route: import('../shared/pluginTasks').PluginTaskRoute | null) => Promise<{ handled: boolean; accepted: boolean }>;
     /** taskView 槽:插件请求在指定任务的右侧栏打开 / 聚焦它的任务页页签(main 已资格审)。 */
@@ -1931,8 +1934,10 @@ interface ElectronAPI {
     libraryOverview: (id: string) => Promise<import('../shared/ghost').GhostLibraryOverview>;
     reusableAccounts: (id: string) => Promise<import('../shared/pluginAccountReuse').GhostAccountReuseGroup[]>;
     reuseAccount: (id: string, request: import('../shared/pluginAccountReuse').GhostAccountReuseAction) => Promise<import('../shared/pluginAccountReuse').GhostAccountReuseResult>;
-    handoffList: (id: string) => Promise<import('../shared/ghost').GhostHandoffFile[]>;
-    handoffFolder: (id: string) => Promise<string | null>;
+    handoffList(id: string): Promise<import('../shared/ghost').GhostHandoffFile[]>;
+    handoffList(id: string, releaseSource: string): Promise<void>;
+    handoffList(id: string, withSource: true): Promise<{ files: import('../shared/ghost').GhostHandoffFile[]; source: string | null }>;
+    handoffFolder: (id: string, source?: string, open?: true) => Promise<string | null>;
     handoffDelete: (id: string, ref: string) => Promise<{ existed: boolean }>;
     libraryPickLocation: (id: string) => Promise<{
       ok: boolean;
@@ -3645,7 +3650,7 @@ interface ElectronAPI {
         | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget }
         | { type: 'plugin-engine-settings'; engineKey: string }
         | { type: 'device-management' }
-        | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot' | 'model-groups'; focusDeviceId?: string; connect?: string; intent?: 'topup'; imGroup?: 'cindy' | 'personal' },
+        | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot' | 'model-groups'; focusDeviceId?: string; connect?: string; intent?: 'topup'; imGroup?: 'cindy' | 'personal'; imApp?: 'wechat' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'x' },
     ) => void,
   ) => () => void;
 
@@ -3674,7 +3679,7 @@ interface ElectronAPI {
     | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget }
     | { type: 'plugin-engine-settings'; engineKey: string }
     | { type: 'device-management' }
-    | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot' | 'model-groups'; focusDeviceId?: string; connect?: string; intent?: 'topup'; imGroup?: 'cindy' | 'personal' }
+    | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot' | 'model-groups'; focusDeviceId?: string; connect?: string; intent?: 'topup'; imGroup?: 'cindy' | 'personal'; imApp?: 'wechat' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'x' }
     | null
   >;
 
@@ -4620,10 +4625,12 @@ interface ElectronAPI {
       deadDirNames: string[];
       cleanTmpFiles: boolean;
     }) => Promise<{
+      protectionComplete?: boolean;
       zeroRef: { deleted: number; freedBytes: number; skipped: number };
       cacheEvicted: { deleted: number; freedBytes: number; skipped: number };
       deadDirs: { removed: string[]; skipped: string[]; freedBytes: number };
       tmpFilesRemoved: number;
+      tmpFilesSkipped?: number;
       freedBytes: number;
     }>;
     reconcile: () => Promise<{
@@ -5213,6 +5220,7 @@ interface ElectronAPI {
     baseRepo: string;
     name: string;
     sourceBranch: string;
+    sparseProfile?: string;
   }) => Promise<import('@/lib/worktree.types').CreateWorktreeResp>;
   worktreeDetectCwd: (req: {
     cwd: string;
@@ -5240,6 +5248,9 @@ interface ElectronAPI {
   worktreeListBranches: (req: {
     baseRepo: string;
   }) => Promise<import('@/lib/worktree.types').ListBranchesResp>;
+  worktreeListSparseProfiles?: (req: {
+    baseRepo: string;
+  }) => Promise<import('@/lib/worktree.types').ListSparseProfilesResp>;
   // P1: 删除/归档确认预检
   worktreeRemovalPreview: (sessionId: string) => Promise<import('../shared/worktreeRecycle').WorktreeRemovalPreview>;
   // P1: worktree 回收后的可恢复状态 + 一键恢复
@@ -5738,6 +5749,7 @@ interface ElectronAPI {
       ) => () => void;
     };
     migration: {
+      observeHost?: import('../shared/localDbMigration').ObserveHostMigration;
       getStartupProgress: () => Promise<
         import('../shared/localDbMigration').DbMigrationStartupProgress | null
       >;
@@ -5849,6 +5861,7 @@ interface ElectronAPI {
       setPinnedCardSummaries: (enabled: boolean) => Promise<void>;
       /** interrupted-turn-resume:「疑似中断」(startedAt > endedAt)的 active 会话 id。 */
       interruptedPending: () => Promise<string[]>;
+      interruptedAwaitingAnswer?: () => Promise<import('../shared/interruptedTurn').InterruptedAwaitingAnswer[]>;
       /** 启动「继续上次中断的任务」弹窗:中断会话 + 中断时间 + 中断前正在做的事。 */
       interruptedResumeCandidates: () => Promise<
         { sessionId: string; interruptedAt: number; activity: string | null }[]
@@ -5943,6 +5956,7 @@ interface ElectronAPI {
       ) => Promise<import('../shared/botLifecycle').BotHistorySearchResponse>;
       create: (body: unknown) => Promise<unknown>;
       update: (body: unknown) => Promise<unknown>;
+      retryInvitation: (botId: string) => Promise<void>;
       createCanonicalSession: (body: {
         botId: string;
         expectedCanonicalSessionId: string | null;
@@ -7192,6 +7206,8 @@ interface ElectronAPI {
       unavailable: Array<'browser-tabs' | 'desktop-windows'>;
     }>;
 
+    resolveWorkspaceKind: (workingDir: string) => Promise<'project' | 'dialogue'>;
+
     createSession: (opts: {
       /** 可选: 复用外部 sessionId(本端 chat 用 local-db:sessions:create 拿到的 id) */
       id?: string;
@@ -7439,11 +7455,11 @@ interface ElectronAPI {
       retryImageDelivery: (sessionId: string, imageId: string) => Promise<void>;
       retryLastError: (
         sessionId: string,
-        opts?: { expectedClearBoundaryMs?: number | null; expectedQueueHeadClientId?: string; expectedSwitchRevision?: number; ownerConfirmed?: boolean; confirmedRecoveryClientId?: string },
+        opts?: { expectedClearBoundaryMs?: number | null; expectedQueueHeadClientId?: string; expectedSwitchRevision?: number; ownerConfirmed?: boolean; confirmedRecoveryClientId?: string; expectedTailRecoveryId?: string },
       ) => Promise<import('../shared/agentInputQueue').AgentInputProjection>;
       clearError: (
         sessionId: string,
-        opts?: { expectedClearBoundaryMs?: number | null },
+        opts?: { expectedClearBoundaryMs?: number | null; expectedTailRecoveryId?: string },
       ) => Promise<import('../shared/agentInputQueue').AgentInputProjection>;
       /** 取消账号限额重置后的自动继续(错误与重试保留)。 */
       cancelUsageLimitWait: (

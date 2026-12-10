@@ -216,6 +216,33 @@ const shards = new Map<string, DeviceShard>();
 const deviceSessionListMutationEpochs = new Map<string, number>();
 let deviceSessionListMutationEpochFloor = 0;
 let nextDeviceSessionListMutationEpoch = 0;
+const deviceSessionListMembershipEpochs = new Map<string, number>();
+let deviceSessionListMembershipEpochFloor = 0;
+let nextDeviceSessionListMembershipEpoch = 0;
+
+const SESSION_LIST_MEMBERSHIP_PATCH_KEYS: ReadonlySet<string> = new Set([
+  'status',
+  'archivedAt',
+  'hiddenAt',
+  'pinnedAt',
+  'snoozedUntil',
+  'snoozedAt',
+  'source',
+  'orcaRole',
+  'sideChatPromoted',
+  'tags',
+  'workingDir',
+  'projectDir',
+  'remoteHostId',
+  'canonicalDeviceId',
+]);
+
+function sessionPatchAffectsListMembership(patch: Record<string, unknown>): boolean {
+  for (const key of Object.keys(patch)) {
+    if (SESSION_LIST_MEMBERSHIP_PATCH_KEYS.has(key)) return true;
+  }
+  return false;
+}
 
 function bumpDeviceSessionListMutationEpoch(deviceId: string): void {
   if (!deviceId) return;
@@ -224,6 +251,15 @@ function bumpDeviceSessionListMutationEpoch(deviceId: string): void {
 
 function readDeviceSessionListMutationEpoch(deviceId: string): number {
   return deviceSessionListMutationEpochs.get(deviceId) ?? deviceSessionListMutationEpochFloor;
+}
+
+function bumpDeviceSessionListMembershipEpoch(deviceId: string): void {
+  if (!deviceId) return;
+  deviceSessionListMembershipEpochs.set(deviceId, ++nextDeviceSessionListMembershipEpoch);
+}
+
+function readDeviceSessionListMembershipEpoch(deviceId: string): number {
+  return deviceSessionListMembershipEpochs.get(deviceId) ?? deviceSessionListMembershipEpochFloor;
 }
 const newMakerWorktreePreferences = new Map<string, RemoteNewMakerWorktreePreference>();
 const orcaWorkerActivityHosts = new Set<string>();
@@ -3924,7 +3960,12 @@ export const remoteSessionStore = {
   },
 
   applySessionPatch(deviceId: string, sessionId: string, patch: Partial<RemoteSession>): void {
-    if (patch.status === 'deleted' || patch.status === 'archived') bumpDeviceSessionListMutationEpoch(deviceId);
+    if (patch.status === 'deleted' || patch.status === 'archived') {
+      bumpDeviceSessionListMutationEpoch(deviceId);
+    }
+    if (sessionPatchAffectsListMembership(patch as Record<string, unknown>)) {
+      bumpDeviceSessionListMembershipEpoch(deviceId);
+    }
     const shard = shards.get(deviceId);
     const idx = shard?.sessions.findIndex((s) => s.id === sessionId) ?? -1;
     if (!shard || idx === -1) {
@@ -4704,6 +4745,10 @@ export const remoteSessionStore = {
     return readDeviceSessionListMutationEpoch(deviceId) === epoch;
   },
 
+  captureDeviceSessionListMembershipEpoch(deviceId: string): number {
+    return readDeviceSessionListMembershipEpoch(deviceId);
+  },
+
   setActiveSessionSnapshots(
     deviceId: string,
     response: unknown,
@@ -4972,6 +5017,7 @@ export const remoteSessionStore = {
     }
     if (channel === 'local-db:sessions:created') {
       bumpDeviceSessionListMutationEpoch(deviceId);
+      bumpDeviceSessionListMembershipEpoch(deviceId);
       reseedHandlers.get(deviceId)?.forEach((handler) => handler());
       return;
     }
@@ -4981,6 +5027,7 @@ export const remoteSessionStore = {
     }
     if (channel === 'local-db:task-tags:changed' && isRecord(payload)) {
       bumpDeviceSessionListMutationEpoch(deviceId);
+      bumpDeviceSessionListMembershipEpoch(deviceId);
       const shard = shards.get(deviceId);
       if (!shard) return;
       const catalog = normalizeTaskTags(payload.tags, 256);
@@ -4998,6 +5045,9 @@ export const remoteSessionStore = {
         applyMobileSessionRebalancePreferencePatch(deviceId, sessionId, patch);
         bumpDeviceSessionListMutationEpoch(deviceId);
         const localRow = shards.get(deviceId)?.sessions.find((s) => s.id === sessionId);
+        if (!localRow || sessionPatchAffectsListMembership(patch)) {
+          bumpDeviceSessionListMembershipEpoch(deviceId);
+        }
         const filtered = sessionPendingWrites.filterPatch(
           sessionId,
           patch,
@@ -5668,6 +5718,7 @@ export const remoteSessionStore = {
     void clearHistoryDisk(deviceId);
     clearRemoteHistoryViews(deviceId);
     bumpDeviceSessionListMutationEpoch(deviceId);
+    bumpDeviceSessionListMembershipEpoch(deviceId);
     const hadShard = shards.delete(deviceId);
     const hadWorktreePreference = newMakerWorktreePreferences.delete(deviceId);
     const hadWorktreeBranchPreferences = newMakerWorktreeBranchPreferences.delete(deviceId);
@@ -5741,6 +5792,8 @@ export const remoteSessionStore = {
     clearRemoteHistoryViews();
     deviceSessionListMutationEpochFloor = ++nextDeviceSessionListMutationEpoch;
     deviceSessionListMutationEpochs.clear();
+    deviceSessionListMembershipEpochFloor = ++nextDeviceSessionListMembershipEpoch;
+    deviceSessionListMembershipEpochs.clear();
     shards.clear();
     newMakerWorktreePreferences.clear();
     orcaWorkerActivityHosts.clear();

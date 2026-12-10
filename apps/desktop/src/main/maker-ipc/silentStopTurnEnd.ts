@@ -13,6 +13,7 @@ import type { SilentStopFailureCause } from './silentStopFailure.js';
 type SilentStopSession = NonNullable<ReturnType<Maker['getSession']>>;
 
 export interface SilentStopTurnEndPorts {
+  sleepInterrupted?: boolean;
   silentStopTurnLeaseGate: Pick<SilentStopTurnLeaseGate, 'claim'>;
   agentInputCoordinatorHolder: Pick<
     AgentInputCoordinator,
@@ -46,7 +47,7 @@ export async function handleSilentStopTurnEndWithPorts(
   {
     silentStopTurnLeaseGate, agentInputCoordinatorHolder, silentStopAutoResumeGuard, sessionListActivityTracker,
     productTurnWallClockTracker, advanceRuntimeRecoveryNotice, createDbMessage, settleSilentStopDone,
-    surfaceSilentStopExhaustedBanner, log,
+    surfaceSilentStopExhaustedBanner, sleepInterrupted, log,
   }: SilentStopTurnEndPorts,
   startContinuationMarker?: (generation: number, signal?: AbortSignal) => Promise<(() => void) | undefined>,
 ): Promise<void> {
@@ -66,7 +67,7 @@ export async function handleSilentStopTurnEndWithPorts(
     return;
   }
   const breakerAlreadyWarned = silentStopAutoResumeGuard.isBreakerWarned(session.id);
-  const decision = silentStopAutoResumeGuard.onSilentStop(session.id, doneAt);
+  const decision = silentStopAutoResumeGuard.onSilentStop(session.id, doneAt, ...(sleepInterrupted ? [true] as const : []));
   if (decision.action === 'resume') {
     const discardEndedActivity = sessionListActivityTracker.captureContinuation(session.id);
     const binding = bindSilentStopContinuationGeneration(session.id, {
