@@ -1211,8 +1211,8 @@ export class DiscordIM extends BaseIM implements ChannelIM {
 
   inboxGroupAuthority(event: IMMessageEvent): string | undefined {
     const lane = decodeDiscordLaneUserId(event.senderId);
-    if (!lane || event.contextId !== this.gateway.appId || event.speaker?.id !== this.ownerUserId ||
-        !event.speaker.isOwner || event.chatId !== (lane.threadId || lane.channelId) || !this.laneAdmits(lane, true)) return;
+    if (!lane || event.contextId !== this.gateway.appId || !event.speaker || event.speaker.isOwner !== (event.speaker.id === this.ownerUserId) ||
+        event.chatId !== (lane.threadId || lane.channelId) || !this.laneAdmits(lane, event.speaker.isOwner)) return;
     const store = this.opts.finalTextStorage?.();
     store?.assertCurrent();
     return store?.authorizationStamp(event.senderId);

@@ -565,7 +565,6 @@ export interface AgentInputCoordinatorDeps {
   ) => void | Promise<void>;
   loadClearBoundary?: (sessionId: string) => Promise<unknown>;
   loadQueueSnapshot?: (sessionId: string) => Promise<AgentInputQueuedMessage[] | AgentInputQueueSnapshotState>;
-  /** Runtime-owned facts must be discarded at the same owner boundary as the durable queue. */
   discardTransientInbox?: () => void;
   getPersistedClientIds?: (sessionId: string, clientIds: string[], batchRecoveryIds?: ReadonlySet<string>) => Promise<Set<string>>;
   getQueueAttachmentReceipts?: (sessionId: string, clientId: string) => QueuedAttachmentReceipt[];
@@ -1081,12 +1080,10 @@ function isSchedulerManagedInput(item: AgentInputQueuedMessage | null | undefine
   return isSchedulerOriginItem(item) && !isIndependentSchedulerOrigin(item?.origin);
 }
 
-/** These producers own recovery; a snapshot flush cannot acknowledge their input. */
 function isQueueSnapshotOwnedInput(item: AgentInputQueuedMessage): boolean {
   return !isSchedulerManagedInput(item) && !isRemoteExecBackgroundWakeupClientId(item.clientId);
 }
 
-/** Runtime-only authorization and source-owned recovery must not be acknowledged as restart-safe. */
 export function isRestartRecoverableInput(item: AgentInputQueuedMessage): boolean {
   return isQueueSnapshotOwnedInput(item)
     && !isUnrestorableLegacyBotQueueClientId(item.clientId)
@@ -2179,8 +2176,6 @@ export class AgentInputCoordinator {
 
   async flushQueueSnapshot(sessionId: string): Promise<void> {
     if (!this.deps.awaitQueuePersistence) throw new Error('Durable input is unavailable');
-    // A duplicate enqueue does not emit a new snapshot. Retry an earlier failed
-    // write before issuing a persistence receipt for the existing queue.
     this.maybePersistQueueSnapshot(sessionId);
     await this.deps.awaitQueuePersistence(sessionId);
   }

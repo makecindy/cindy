@@ -13,7 +13,7 @@ export interface TextChannelIM {
   readonly name: string;
 
   onMessage(handler: (e: IMMessageEvent) => void): () => void;
-  installInboundAdmission?(admit: (event: IMMessageEvent) => Promise<boolean>): () => void;
+  installInboundAdmission?(admit: (event: IMMessageEvent) => Promise<boolean>, retained?: (contextId: string, messageIds: string[]) => Promise<string[]>): () => void;
   restoreInboxInput?(event: IMMessageEvent): void;
   releaseInboxInput?(event: IMMessageEvent): void;
   inboxGroupAuthority?(event: IMMessageEvent): string | undefined;

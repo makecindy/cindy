@@ -644,7 +644,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     }
     const envelope = parseInboundEnvelope(raw);
     if (!envelope || envelope.robotCode !== this.appKey) { acknowledge(); return; }
-    const durableCandidate = this.hasInboundAdmission && (envelope.senderId === this.ownerUserId || (!this.ownerUserId && envelope.conversationType === "1"));
+    const durableCandidate = this.hasInboundAdmission && (envelope.conversationType !== "1" || envelope.senderId === this.ownerUserId || !this.ownerUserId);
     if (!durableCandidate) acknowledge();
     if (this.isDuplicate(envelope.messageId)) {
       if (durableCandidate) {

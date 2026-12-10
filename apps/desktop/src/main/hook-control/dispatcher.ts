@@ -1878,8 +1878,6 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       return;
     }
     const wasCancelled = cancelRequested.delete(requestKey);
-    // An unstarted reservation may have been reclaimed by a new owner. Fence
-    // the terminal publication as well, so the old runner cannot send a false failure.
     if (task.durable?.needsSeal && !wasCancelled) {
       let sealed = false;
       try { sealed = await task.durable.sealClaim?.() === true; } catch { log.warn('hook inbox terminal reservation unavailable'); }

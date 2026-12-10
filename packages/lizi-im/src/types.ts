@@ -156,8 +156,8 @@ export interface IMMessageEvent {
   replyThread?: { rootMessageId: string; threadId: string; parentMessageId?: string };
   raw?: unknown;
   groupContextLane?: { chatId: string; threadId: string };
-  /** Stable logical-message identity when a transport delivers multiple native copies. */
   inboxIdentity?: string;
+  inboxAliases?: string[];
   telegramHistoryTrigger?: { message_id: number; date: number; media_group_id?: string; reply_to_message?: { message_id: number } };
 }
 

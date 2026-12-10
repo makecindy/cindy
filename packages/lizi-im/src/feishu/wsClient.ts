@@ -722,7 +722,6 @@ async function handleIncomingMessage(
 
   const key = `${botAppId}:${messageId}`;
   if (!claimInboundMessage(botAppId, messageId)) {
-    // A duplicate must not be acknowledged ahead of the original durable admission.
     if (getScope().admitInbound)
       await S().inboundInFlight.get(key)?.processing;
     log.info(
@@ -944,7 +943,7 @@ async function processClaimedMessage(
     unsupported,
     raw: data,
   };
-  if (senderIsOwner && getScope().admitInbound) {
+  if ((senderIsOwner || isGroup) && getScope().admitInbound) {
     try {
       if (await getScope().admitInbound?.(event)) return;
     } catch (error) {

@@ -553,12 +553,13 @@ export async function normalizeMessage(m: TgMessage, ctx: NormalizeContext): Pro
     chatId,
     contextId: ctx.contextId,
     messageId: encodeMessageId(chatId, String(m.message_id)),
+    ...(ctx.siblings?.length ? { inboxAliases: ctx.siblings.map(sibling => encodeMessageId(chatId, String(sibling.message_id))) } : {}),
     text,
     attachments,
     unsupported,
     threadTs: undefined,
     scopeKey: undefined,
-    ...(m.has_protected_content === true ? { protectedContent: true } : {}),
+    ...(m.has_protected_content === true || ctx.siblings?.some(s => s.has_protected_content === true) ? { protectedContent: true } : {}),
     ...(reply
       ? {
           replyContext: {

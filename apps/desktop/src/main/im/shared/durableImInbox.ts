@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { decodeDingTalkLaneUserId, decodeFeishuLaneUserId, decodeWecomLane, type IMMessageEvent, type TextChannelIM } from '@cindy/im';
+import { decodeDingTalkLaneUserId, decodeFeishuLaneUserId, decodeTelegramMessageId, decodeWecomLane, type IMMessageEvent, type TextChannelIM } from '@cindy/im';
 import { captureImAccountGeneration, isImAccountGenerationCurrent, runInImAccountGeneration } from '../accountBoundary.js';
 import { ownerScopedImSecretRevision } from '../ownerScopedStorage.js';
 import { getTaskInboxIngress, type InboxIngressRecord, type TaskInboxIngress } from '../../localDb/taskInboxIngress.js';
@@ -22,10 +22,10 @@ const secretKeys = {
 type SupportedChannel = keyof typeof secretKeys;
 interface Binding { contextId: string; ownerId: string; authority: string }
 type StoredEvent = Omit<IMMessageEvent, 'raw' | 'delivery' | 'assertCurrent'>;
-type StoredInput = { version: 1; event: StoredEvent; sessionId?: string; clientId?: string };
+type StoredInput = { version: 1; event: StoredEvent; sessionId?: string; clientId?: string; gatePending?: boolean; queuedNotified?: boolean; queuedReactionId?: string };
 export type PrepareDurableImReceipt = (sessionId: string) => Promise<ImInputReceipt>;
 
-function ownerInput(event: IMMessageEvent, channel: string, binding: Binding): boolean {
+function ordinaryInput(event: IMMessageEvent, channel: string, binding: Binding): boolean {
   if (event.channelName !== channel || event.contextId !== binding.contextId || event.ambient ||
       event.protectedContent || event.delivery || event.threadTs || event.groupContextLane ||
       isStopCommand(event.text) || event.text.startsWith('/') ||
@@ -37,7 +37,7 @@ function ownerInput(event: IMMessageEvent, channel: string, binding: Binding): b
         event.scopeKey !== ['feishu-topic', thread.rootMessageId, thread.threadId, event.chatId].join(':')) return false;
   }
   if (!event.speaker) return event.senderId === binding.ownerId && !event.invoked;
-  if (!event.invoked || !event.speaker.isOwner || event.speaker.id !== binding.ownerId) return false;
+  if (!event.invoked || event.speaker.isOwner !== (event.speaker.id === binding.ownerId)) return false;
   if (channel === 'feishu') return decodeFeishuLaneUserId(event.senderId)?.chatId === event.chatId;
   if (channel === 'dingtalk') return decodeDingTalkLaneUserId(event.senderId)?.conversationId === event.chatId;
   if (channel === 'wecom') {
@@ -55,10 +55,10 @@ function inboxMessageId(event: Pick<IMMessageEvent, 'contextId' | 'messageId' | 
   return JSON.stringify([event.contextId, event.inboxIdentity ?? event.messageId]);
 }
 
-function encode(event: IMMessageEvent): string {
+function encode(event: IMMessageEvent, gatePending = false): string {
   const { channelName, senderId, chatId, contextId, messageId, text, interactionSource, speaker,
     invoked, attachments, unsupported, replyContext, feishuReplyAttachments, telegramHistoryTrigger, inboxIdentity, scopeKey, replyThread } = event;
-  return JSON.stringify({ version: 1, event: { channelName, senderId, chatId, contextId, messageId, text,
+  return JSON.stringify({ version: 1, ...(gatePending ? { gatePending } : {}), event: { channelName, senderId, chatId, contextId, messageId, text,
     interactionSource, speaker, invoked, attachments, unsupported, replyContext, feishuReplyAttachments, telegramHistoryTrigger, inboxIdentity, scopeKey, replyThread },
   } satisfies StoredInput);
 }
@@ -78,11 +78,11 @@ function decode(row: InboxIngressRecord): StoredInput | undefined {
     return { version: 1, event: { channelName, senderId, chatId, contextId, messageId, text, interactionSource,
       speaker, invoked, attachments, unsupported, replyContext, feishuReplyAttachments, telegramHistoryTrigger, inboxIdentity, scopeKey, replyThread },
       sessionId: typeof value.sessionId === 'string' ? value.sessionId : undefined,
-      clientId: typeof value.clientId === 'string' ? value.clientId : undefined };
+      clientId: typeof value.clientId === 'string' ? value.clientId : undefined, gatePending: value.gatePending === true, queuedNotified: value.queuedNotified === true,
+      queuedReactionId: typeof value.queuedReactionId === 'string' ? value.queuedReactionId : undefined };
   } catch { return; }
 }
 
-/** A connection's persisted credential and owner revisions survive restart, unlike transport generations. */
 export function durableImBinding(im: TextChannelIM, channel: string, instanceKey: string): (() => Binding | undefined) | undefined {
   if (!Object.hasOwn(secretKeys, channel) || !im.installInboundAdmission) return;
   const keys = secretKeys[channel as SupportedChannel];
@@ -106,20 +106,30 @@ export function durableImBinding(im: TextChannelIM, channel: string, instanceKey
   };
 }
 
-/** The DB owns pending bodies; TaskEventInbox holds at most a lightweight availability notification. */
+export interface ImInboxAvailability {
+  defer(event: TaskEvent): void;
+  clear(): void;
+}
+
 export function createDurableImInbox(options: {
   source: string; channel: string; binding(): Binding | undefined;
   process(event: IMMessageEvent, prepare: PrepareDurableImReceipt): Promise<void>;
-  isInteractionReply(event: IMMessageEvent): boolean;
+  isInteractionReply(event: IMMessageEvent): boolean | Promise<boolean>;
   groupAuthority?(event: IMMessageEvent): string | undefined;
-  onRetained?(event: IMMessageEvent): void;
+  guestAuthority?(event: IMMessageEvent): string | undefined;
+  applyGate?(event: IMMessageEvent, messageId: string): Promise<boolean>;
+  guestQueueLimit?: (event: IMMessageEvent) => number;
+  notifyQueued?(event: IMMessageEvent, position: number): Promise<string | null>;
+  removeQueuedReaction?(event: IMMessageEvent, reactionId: string): Promise<void>;
   inbox?: () => TaskInboxIngress;
+  availability?: (resume: () => Promise<void>) => ImInboxAvailability;
 }) {
   const readInbox = options.inbox ?? getTaskInboxIngress;
   let closed = false, requested = false;
   let running: Promise<void> | undefined;
-  const wake = new TaskEventInbox<TaskEvent>({
-    policy: { eligible: () => !closed, deliver: async () => { await drain().catch(retryDrain); return { ok: true }; } },
+  const resume = async () => { await drain().catch(retryDrain); };
+  const wake = options.availability?.(resume) ?? new TaskEventInbox<TaskEvent>({
+    policy: { eligible: () => !closed, deliver: async () => { await resume(); return { ok: true }; } },
     settleMs: 10_000, availabilitySettleMs: 0, maxAttempts: 1, log,
   });
 
@@ -128,10 +138,32 @@ export function createDurableImInbox(options: {
   }
 
   function authority(event: IMMessageEvent, binding: Binding): string | undefined {
-    if (!ownerInput(event, options.channel, binding)) return;
-    if (!event.speaker || !['discord', 'telegram'].includes(options.channel)) return binding.authority;
-    const stamp = options.groupAuthority?.(event);
-    return stamp ? createHash('sha256').update(JSON.stringify([binding.authority, stamp, event.senderId])).digest('hex') : undefined;
+    if (!ordinaryInput(event, options.channel, binding)) return;
+    const guest = event.speaker?.isOwner === false;
+    const guestStamp = guest ? options.guestAuthority?.(event) : undefined;
+    if (guest && (!guestStamp || !options.applyGate)) return;
+    const needsTransportStamp = !!event.speaker && ['discord', 'telegram'].includes(options.channel);
+    const stamp = needsTransportStamp ? options.groupAuthority?.(event) : undefined;
+    if (needsTransportStamp && !stamp) return;
+    if (guest) return createHash('sha256').update(JSON.stringify([binding.authority, stamp, event.senderId, event.speaker?.id, guestStamp])).digest('hex');
+    return stamp ? createHash('sha256').update(JSON.stringify([binding.authority, stamp, event.senderId])).digest('hex') : binding.authority;
+  }
+
+  async function notifyQueued(inbox: TaskInboxIngress, row: InboxIngressRecord, position: number, check: () => void) {
+    if (!options.notifyQueued) return;
+    const latest = await inbox.read(row.source, row.messageId);
+    if (!latest || latest.phase !== 'pending') return;
+    const input = decode(latest);
+    if (!input || input.queuedNotified) return;
+    const marked = JSON.stringify({ ...input, queuedNotified: true });
+    if (!await inbox.updatePayload(latest, marked, check)) return;
+    check();
+    const reaction = await options.notifyQueued(input.event, position);
+    if (!reaction) return;
+    const persisted = await inbox.updatePayload({ ...latest, payload: marked }, JSON.stringify({
+      ...input, queuedNotified: true, queuedReactionId: reaction,
+    }), check);
+    if (!persisted) await options.removeQueuedReaction?.(input.event, reaction);
   }
 
   async function processRow(inbox: TaskInboxIngress, row: InboxIngressRecord, input: StoredInput, binding: Binding, generation: number): Promise<string | undefined> {
@@ -142,6 +174,15 @@ export function createDurableImInbox(options: {
     if (row.phase === 'claimed') {
       if (input.sessionId && input.clientId) await inbox.settleIfDelivered(row, { sessionId: input.sessionId, clientId: input.clientId }, check);
       return;
+    }
+    if (input.queuedReactionId) {
+      const reaction = input.queuedReactionId;
+      const payload = JSON.stringify({ ...input, queuedReactionId: undefined, queuedNotified: false });
+      if (!await inbox.updatePayload(row, payload, check)) return;
+      row = { ...row, payload };
+      input = { ...input, queuedReactionId: undefined, queuedNotified: false };
+      check();
+      await options.removeQueuedReaction?.(input.event, reaction);
     }
     let sessionId = input.sessionId, awaiting = false, accepted = false;
     const event: IMMessageEvent = { ...input.event, attachments: input.event.attachments.map(a => ({ ...a })), assertCurrent: check,
@@ -161,7 +202,6 @@ export function createDurableImInbox(options: {
     const latest = await inbox.read(row.source, row.messageId);
     if (!latest || latest.phase !== 'pending') return;
     if (accepted || !awaiting) { await inbox.settleRecord(latest, check); return; }
-    // Only pending inputs are retried; a claimed provider outcome is never replayed.
     return sessionId ?? options.source;
   }
 
@@ -177,7 +217,9 @@ export function createDurableImInbox(options: {
         if (!binding) return;
         const inbox = readInbox();
         const blockedLanes = new Set<string>();
-        for (const row of await inbox.pending(options.source, true)) {
+        const queuedGuests = new Map<string, number>();
+        const positions = new Map<string, number>();
+        for (let row of await inbox.pending(options.source, true)) {
           current(binding, generation);
           const input = decode(row);
           if (!input || authority(input.event, binding) !== row.authority) {
@@ -185,10 +227,42 @@ export function createDurableImInbox(options: {
             continue;
           }
           const lane = inputLane(input.event);
-          if (blockedLanes.has(lane)) continue;
+          const check = () => {
+            current(binding, generation);
+            if (authority(input.event, binding) !== row.authority) throw new Error('IM lane authorization changed');
+          };
+          const guest = input.event.speaker?.isOwner === false;
+          const count = queuedGuests.get(lane) ?? 0;
+          if (row.phase === 'pending' && input.gatePending) {
+            check();
+            if (!await options.applyGate?.(input.event, createHash('sha256').update(JSON.stringify([row.authority, row.messageId])).digest('hex'))) {
+              await inbox.settleRecord(row, check);
+              continue;
+            }
+            const payload = JSON.stringify({ ...input, gatePending: false });
+            if (!await inbox.updatePayload(row, payload, check)) continue;
+            row = { ...row, payload };
+            input.gatePending = false;
+          }
+          if (row.phase === 'pending' && guest && count >= (options.guestQueueLimit?.(input.event) ?? Infinity)) {
+            await inbox.settleRecord(row, check);
+            continue;
+          }
+          if (blockedLanes.has(lane)) {
+            if (row.phase === 'pending') {
+              if (guest) queuedGuests.set(lane, count + 1);
+              const position = (positions.get(lane) ?? 0) + 1;
+              positions.set(lane, position);
+              await notifyQueued(inbox, row, position, check);
+            }
+            continue;
+          }
           const blocked = await processRow(inbox, row, input, binding, generation);
           if (blocked) {
             blockedLanes.add(lane);
+            positions.set(lane, 1);
+            await notifyQueued(inbox, row, 1, check);
+            if (guest) queuedGuests.set(lane, count + 1);
             wake.defer({ sessionId: blocked, clientId: options.source + ':' + lane, isCurrent: () => !closed && isImAccountGenerationCurrent(generation) });
           }
         }
@@ -205,7 +279,6 @@ export function createDurableImInbox(options: {
     log.warn('durable IM inbox drain deferred');
     const generation = captureImAccountGeneration();
     if (closed || generation === null) return;
-    // A retry carries no message body. Re-read the persisted inbox and authority.
     wake.defer({ sessionId: options.source, clientId: options.source, isCurrent: () => !closed && isImAccountGenerationCurrent(generation) });
   }
   function requestDrain(): void { void drain().catch(retryDrain); }
@@ -215,7 +288,7 @@ export function createDurableImInbox(options: {
       const generation = captureImAccountGeneration();
       if (generation === null || closed) return false;
       const binding = options.binding();
-      if (!binding || options.isInteractionReply(event)) return false;
+      if (!binding || await options.isInteractionReply(event)) return false;
       const stamp = authority(event, binding);
       if (!stamp) return false;
       return runInImAccountGeneration(generation, async () => {
@@ -224,22 +297,42 @@ export function createDurableImInbox(options: {
         const messageId = inboxMessageId(event);
         const existing = await inbox.read(options.source, messageId);
         if (existing && existing.authority !== stamp) {
-          // Known old authorization is never replayed or reassigned to a new grant.
           current(binding, generation);
           if (existing.phase === 'pending') await inbox.settleRecord(existing, () => current(binding, generation));
           return true;
         }
-        await inbox.retain(options.source, messageId, stamp, encode(event), () => {
-          current(binding, generation);
-          if (authority(event, binding) === stamp) options.onRetained?.(event);
-        });
+        const aliases = options.channel === 'telegram' ? (event.inboxAliases ?? []).map(alias => {
+          if (decodeTelegramMessageId(alias).chatId !== event.chatId) throw new Error('IM aggregate identity changed');
+          return inboxMessageId({ contextId: event.contextId, messageId: alias });
+        }) : [];
+        await inbox.retain(options.source, messageId, stamp, encode(event, Boolean(event.speaker && options.applyGate)), aliases);
         current(binding, generation);
         if (authority(event, binding) !== stamp) throw new Error('IM lane authorization changed');
         requestDrain();
         return true;
       });
     },
+    async retained(contextId: string, ids: string[]): Promise<string[]> {
+      const generation = captureImAccountGeneration(), binding = options.binding();
+      if (generation === null || !binding || closed || contextId !== binding.contextId) throw new Error('IM input binding changed');
+      const keys = ids.map(messageId => inboxMessageId({ contextId, messageId }));
+      const known = new Set(await readInbox().retainedIdentities(options.source, keys));
+      current(binding, generation);
+      return ids.filter((_, index) => known.has(keys[index]!));
+    },
     restore() { wake.clear(); return drain().catch(retryDrain); },
+    async pendingGuests(event: IMMessageEvent): Promise<number> {
+      const generation = captureImAccountGeneration(), binding = options.binding();
+      if (generation === null || !binding || closed) return 0;
+      let count = 0;
+      for (const row of await readInbox().pending(options.source)) {
+        current(binding, generation);
+        const input = decode(row);
+        if (input?.event.speaker?.isOwner === false && inputLane(input.event) === inputLane(event) &&
+            authority(input.event, binding) === row.authority) count++;
+      }
+      return count;
+    },
     async cancelPending(event: IMMessageEvent): Promise<number> {
       const generation = captureImAccountGeneration(), binding = options.binding();
       if (generation === null || !binding || closed || event.contextId !== binding.contextId || (!event.speaker ? event.senderId !== binding.ownerId : !event.speaker.isOwner || event.speaker.id !== binding.ownerId)) return 0;
@@ -247,7 +340,13 @@ export function createDurableImInbox(options: {
       for (const row of await inbox.pending(options.source)) {
         const input = decode(row);
         if (input && inputLane(input.event) === inputLane(event) && authority(input.event, binding) === row.authority &&
-            await inbox.settleRecord(row, () => current(binding, generation))) count++;
+            await inbox.settleRecord(row, () => current(binding, generation))) {
+          count++;
+          if (input.queuedReactionId) {
+            current(binding, generation);
+            await options.removeQueuedReaction?.(input.event, input.queuedReactionId);
+          }
+        }
       }
       requestDrain();
       return count;

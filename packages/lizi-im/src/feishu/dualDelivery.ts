@@ -171,7 +171,6 @@ function abandonTopicRoute(key: string, rec: RecentFlatRecord): void {
   }
 }
 
-// The transport has not acknowledged a failed durable admission; let a replay compete again.
 function retryAdmission(key: string, lease: RecentFlatRecord): void {
   if (S().topicLeases.get(key) !== lease && S().recentFlats.get(key) !== lease) return;
   if (S().topicLeases.get(key) === lease) S().topicLeases.delete(key);

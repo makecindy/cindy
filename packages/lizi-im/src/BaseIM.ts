@@ -12,16 +12,25 @@ export abstract class BaseIM {
   }
 
   private inboundAdmission?: (event: IMMessageEvent) => Promise<boolean>;
+  private inboundRetention?: (contextId: string, messageIds: string[]) => Promise<string[]>;
 
-  installInboundAdmission(admit: (event: IMMessageEvent) => Promise<boolean>): () => void {
+  installInboundAdmission(admit: (event: IMMessageEvent) => Promise<boolean>, retained?: (contextId: string, messageIds: string[]) => Promise<string[]>): () => void {
     if (this.inboundAdmission) throw new Error('Inbound admission already installed');
     this.inboundAdmission = admit;
-    return () => { if (this.inboundAdmission === admit) this.inboundAdmission = undefined; };
+    this.inboundRetention = retained;
+    return () => {
+      if (this.inboundAdmission !== admit) return;
+      this.inboundAdmission = undefined;
+      this.inboundRetention = undefined;
+    };
+  }
+
+  protected retainedInboundMessages(contextId: string, ids: string[]): Promise<string[]> | undefined {
+    return ids.length ? this.inboundRetention?.(contextId, ids) : undefined;
   }
 
   protected get hasInboundAdmission(): boolean { return this.inboundAdmission !== undefined; }
 
-  /** True means the durable inbox now owns the event; do not enqueue it again. */
   protected async admitInbound(event: IMMessageEvent): Promise<boolean> {
     return this.inboundAdmission?.(event) ?? false;
   }

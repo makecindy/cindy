@@ -409,7 +409,6 @@ export function removePendingReplyAnchor(laneUserId: string, messageId: string):
   if (state) state.queue = state.queue.filter(id => id !== messageId);
 }
 
-/** A durable input selects its own reply anchor, not the oldest transient callback. */
 export function selectInboxReplyAnchor(laneUserId: string, messageId: string, token: string): void {
   pushReplyAnchor(laneUserId, messageId);
   const state = S().laneAnchors.get(laneUserId)!;

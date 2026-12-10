@@ -1,5 +1,5 @@
 import { createDurableImInbox, durableImBinding, type PrepareDurableImReceipt } from './durableImInbox';
-import { findImQuestionReply, isExplicitImQuestionReply, imQuestionRespondent } from './questionPresentation';
+import { findImQuestionReply, isExplicitImQuestionReply, isKnownImQuestionQuote, imQuestionRespondent } from './questionPresentation';
 
 import type { IMMessageEvent, InteractiveCardSpec, TextChannelIM } from '@cindy/im';
 import { buildInboundMessageFacts } from '@cindy/im';
@@ -22,6 +22,7 @@ import { tokenizeBotCommand } from './botCommands';
 import type { ImRunAgentTurnArgs, ImTurnRunner } from './turnRunner';
 import type { ImChannelAdapter } from './types';
 import type { PersonalGuestGate } from './guestGate';
+import { IM_CHAT_MEMBER_QUEUE_LIMIT } from '../../../shared/imChatSettings.js';
 import { describeInteractionSource } from './interactionSource';
 import { buildImReplyContextBlock } from './replyContext';
 import { captureImContext } from '../../../shared/imMessageSource';
@@ -109,7 +110,7 @@ export function createMessageHandler(
     if (options.guestGate && event.speaker && !turnRunner.companionBotIdFor?.(event.contextId)) {
       if (event.speaker.isOwner === true) {
         if (!prepareDurableReceipt) options.guestGate.ownerSpoke(event);
-      } else if (!(await options.guestGate.admit(event, async (text) => {
+      } else if (!prepareDurableReceipt && !(await options.guestGate.admit(event, async (text) => {
         await im.sendMarkdownText(event.senderId, text, { threadTs: event.scopeKey });
       }))) {
         log.info(
@@ -461,6 +462,8 @@ export function createMessageHandler(
         ...(messageOrigin ? { messageOrigin } : {}),
         text: event.text,
         ...(event.protectedContent === true ? { protectedContent: true } : {}),
+        ...(!prepareDurableReceipt && event.speaker?.isOwner === false && durable
+          ? { pendingDurableGuests: await durable.pendingGuests(event) } : {}),
         ...(turnPermissionPolicy ? { turnPermissionPolicy } : {}),
         ...(groupHistoryAccess ? { groupHistoryAccess } : {}),
         ...(channelToolScope ? { channelToolScope } : {}),
@@ -523,7 +526,8 @@ export function createMessageHandler(
           },
         });
         if (dispatch.kind === 'busy') {
-          if (dispatch.reason !== 'receipt_uncertain') event.delivery.defer();
+          if (dispatch.reason === 'guest_queue_full') event.delivery.accept();
+          else if (dispatch.reason !== 'receipt_uncertain') event.delivery.defer();
         }
         else if (dispatch.kind === 'rejected' && dispatch.reason === 'aborted') event.delivery.accept();
         else if (dispatch.kind === 'rejected') {
@@ -596,9 +600,10 @@ export function createMessageHandler(
         .catch(() => {
         })
         .then(() =>
-          runInImAccountGeneration(accountGeneration, () =>
-            processOne(im, event, accountGeneration, prepare),
-          ).catch((err) => {
+          runInImAccountGeneration(accountGeneration, async () => {
+            if (!prepare && event.replyContext?.messageId && await isKnownImQuestionQuote(im, event)) { event.delivery?.accept(); return; }
+            await processOne(im, event, accountGeneration, prepare);
+          }).catch((err) => {
             if (prepare) throw err;
             if (isImAccountScopeClosedError(err)) {
               log.info(`drop inbound message from stale account generation channel=${channel}`);
@@ -619,13 +624,38 @@ export function createMessageHandler(
     const binding = durableImBinding(im, channel, instanceKey);
     if (!binding) return offMessage;
     durable = createDurableImInbox({
+      availability: turnRunner.createInboxAvailability,
       groupAuthority: event => im.inboxGroupAuthority?.(event),
-      onRetained: event => {
-        if (event.speaker?.isOwner && !turnRunner.companionBotIdFor?.(event.contextId)) options.guestGate?.ownerSpoke(event);
+      guestAuthority: event => {
+        const companion = turnRunner.companionBotIdFor?.(event.contextId);
+        return companion ? `companion:${companion}` : options.guestGate?.authority?.(event);
+      },
+      applyGate: async (event, messageId) => {
+        if (turnRunner.companionBotIdFor?.(event.contextId)) return true;
+        if (event.speaker?.isOwner) {
+          options.guestGate?.ownerSpoke(event);
+          return true;
+        }
+        return options.guestGate?.admit(event, async text => {
+          await im.sendMarkdownText(event.senderId, text, { threadTs: event.scopeKey });
+        }, messageId) ?? false;
+      },
+      guestQueueLimit: event => turnRunner.companionBotIdFor?.(event.contextId) ? Infinity : Math.max(0, IM_CHAT_MEMBER_QUEUE_LIMIT - (turnRunner.countVolatileGuests?.(event.senderId, event.scopeKey) ?? 0)),
+      notifyQueued: adapter.silentQueue ? undefined : async (event, position) => {
+        try {
+          if (adapter.queuedEmoji) return await im.reactToMessage?.(event.messageId, adapter.queuedEmoji) ?? null;
+          await im.sendMarkdownText(event.senderId, ui.agent.queuedNotice(position), {
+            threadTs: event.scopeKey, replyToMessageId: event.messageId,
+          });
+        } catch { log.warn('IM queued notice failed'); }
+        return null;
+      },
+      removeQueuedReaction: async (event, reaction) => {
+        await im.removeMessageReaction?.(event.messageId, reaction).catch(() => undefined);
       },
       channel, source: `im:${instanceKey}`,
       binding,
-      isInteractionReply: event => isInControl(event.contextId, event.senderId) || isExplicitImQuestionReply(event.text) || Boolean(findImQuestionReply(im, event)),
+      isInteractionReply: async event => isInControl(event.contextId, event.senderId) || isExplicitImQuestionReply(event.text) || Boolean(findImQuestionReply(im, event)) || await isKnownImQuestionQuote(im, event),
       process: async (event, prepare) => {
         event.assertCurrent?.();
         im.restoreInboxInput?.(event);
@@ -635,11 +665,11 @@ export function createMessageHandler(
           await work;
         } finally {
           try { event.assertCurrent?.(); im.releaseInboxInput?.(event); }
-          catch { /* Account boundary already invalidated this input. */ }
+          catch { }
         }
       },
     });
-    const offAdmission = im.installInboundAdmission(event => durable!.admit(event));
+    const offAdmission = im.installInboundAdmission(event => durable!.admit(event), (context, ids) => durable!.retained(context, ids));
     const restore = () => { void durable?.restore().catch(() => log.warn('durable IM inbox restore deferred')); };
     const offStatus = im.onStatusChange(status => { if (status.kind === 'connected') restore(); });
     if (im.getStatus().kind === 'connected') restore();

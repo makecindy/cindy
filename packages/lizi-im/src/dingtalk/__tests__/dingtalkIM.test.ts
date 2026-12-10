@@ -604,7 +604,6 @@ describe("DingTalkIM", () => {
       await vi.waitFor(() => expect(admit).toHaveBeenCalledTimes(1));
       reject(new Error("storage unavailable"));
       await vi.waitFor(() => {
-        // Redelivery is eligible again once the first attempt is released.
         client.emit(directMessage(), "retry");
         expect(admit).toHaveBeenCalledTimes(2);
       });

@@ -159,7 +159,6 @@ export function wireIMessageOrchestrator(im: BlueBubblesIM, config: ImOrchestrat
     },
     turnPolicyOptionalForMode: mode => mode === 'bypassPermissions',
     async prepareInputReceipt(event, sessionId) {
-      // BlueBubbles already persists and re-fetches the original message. Do not copy its content into SQLite.
       const delivery = event.delivery;
       const ownerChat = im.getOwnerUserId();
       const group = im.isGroup(event.chatId);

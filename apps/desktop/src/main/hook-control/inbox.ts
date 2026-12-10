@@ -80,7 +80,6 @@ export function hookInboxTicket(inbox: TaskInboxIngress, row: InboxIngressRecord
   };
 }
 
-/** An absent receipt is not evidence that the provider never started. */
 export async function reconcileClaimedHookInput(
   inbox: TaskInboxIngress, row: InboxIngressRecord,
   readReceipt: InboxDeliveryReader,
@@ -92,7 +91,6 @@ export async function reconcileClaimedHookInput(
   return inbox.settleIfDelivered(row, { sessionId: target.sessionId, clientId: target.inputClientId }, assertAuthorized, readReceipt);
 }
 
-/** Only a fenced reservation that never reached the provider may be recovered. */
 export async function recoverUnstartedHookInput(inbox: TaskInboxIngress, row: InboxIngressRecord, owner: string,
   assertAuthorized: () => void): Promise<InboxIngressRecord | undefined> {
   if (row.phase !== 'claimed') return;

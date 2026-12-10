@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import { getTaskInboxIngress, type InboxIngressRecord, type TaskInboxIngress } from '../../localDb/taskInboxIngress.js';
 import type { ImInputReceipt } from './types.js';
 
-/** The transport retains the message; the inbox only retains the route and input receipt. */
 export async function prepareImInputReceipt(identity: { source: string; messageId: string; authority: string },
   sessionId: string, assertAuthorized: () => void): Promise<ImInputReceipt> {
   assertAuthorized();
@@ -12,7 +11,6 @@ export async function prepareImInputReceipt(identity: { source: string; messageI
   return prepareStoredImInputReceipt(inbox, row, sessionId, assertAuthorized);
 }
 
-/** The enclosing ingress keeps its original body until an atomic admission receipt exists. */
 export async function prepareStoredImInputReceipt(inbox: TaskInboxIngress, initial: InboxIngressRecord,
   sessionId: string, assertAuthorized: () => void): Promise<ImInputReceipt> {
   let row = initial;

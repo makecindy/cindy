@@ -1,11 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
-/**
- * Host-local events awaiting admission to the task's input queue.
- * A retained receipt is not a durable input receipt or a provider acceptance.
- * Sources own facts, authorization and terminal receipts. The inbox owns pending
- * payloads, identity coalescing, withdrawal, eligibility and retry.
- */
 export interface TaskEvent {
   sessionId: string;
   clientId: string;
@@ -46,12 +40,10 @@ interface SessionEvents<T> {
 type WaitingInbox = { notifyAvailability(sessionId: string): void };
 const waitingInboxes = new Map<string, Set<WaitingInbox>>();
 
-/** A level-triggered hint, not a guarantee that a task can start a turn. */
 export function notifyTaskInboxAvailability(sessionId: string): void {
   for (const inbox of waitingInboxes.get(sessionId) ?? []) inbox.notifyAvailability(sessionId);
 }
 
-/** Retains events until an availability signal, then rechecks at the admission boundary. */
 export class TaskEventInbox<T extends TaskEvent> {
   private readonly sessions = new Map<string, SessionEvents<T>>();
   private generation = 0;
@@ -60,6 +52,7 @@ export class TaskEventInbox<T extends TaskEvent> {
     policy: TaskEventPolicy<T>;
     settleMs: number;
     availabilitySettleMs?: number;
+    fallbackDelayMs?: (event: T) => number;
     maxAttempts: number;
     pollWhileBlocked?: boolean | ((sessionId: string) => boolean);
     unref?: boolean;
@@ -69,7 +62,6 @@ export class TaskEventInbox<T extends TaskEvent> {
     };
   }) {}
 
-  /** Retain an actual pending message, without claiming provider acceptance. */
   enqueue(event: T, front = false): void {
     const { session, entry } = this.retain(event, true);
     if (front && entry) {
@@ -78,7 +70,6 @@ export class TaskEventInbox<T extends TaskEvent> {
     }
   }
 
-  /** For sources whose native runtime has no complete availability signal. */
   defer(event: T): void {
     this.enqueue(event);
     this.wakeAfterDelay(event.sessionId);
@@ -91,8 +82,12 @@ export class TaskEventInbox<T extends TaskEvent> {
     this.schedule(sessionId, true);
   }
 
-  count(sessionId: string): number {
-    return this.sessions.get(sessionId)?.entries.size ?? 0;
+  count(sessionId: string, matches?: (event: T) => boolean): number {
+    const entries = this.sessions.get(sessionId)?.entries;
+    if (!matches) return entries?.size ?? 0;
+    let count = 0;
+    for (const entry of entries?.values() ?? []) if (entry && matches(entry.event)) count++;
+    return count;
   }
 
   pending(sessionId: string): T[] {
@@ -110,7 +105,6 @@ export class TaskEventInbox<T extends TaskEvent> {
     }
   }
 
-  /** Atomically withdraw pending messages; the caller settles their source receipts. */
   removePending(sessionId: string | undefined, matches: (event: T) => boolean): T[] {
     const removed: T[] = [];
     const sessions = sessionId === undefined ? this.sessions : [[sessionId, this.sessions.get(sessionId)]] as const;
@@ -127,8 +121,7 @@ export class TaskEventInbox<T extends TaskEvent> {
     return removed;
   }
 
-  /** Synchronous handoff at a source's terminal boundary, preserving its original context. */
-  takeNext(sessionId: string, accept: (event: T) => void): boolean {
+  takeNext(sessionId: string, accept: (event: T) => void, matches?: (event: T) => boolean): boolean {
     const session = this.sessions.get(sessionId);
     if (!session) return false;
     for (const [id, entry] of session.entries) {
@@ -137,10 +130,10 @@ export class TaskEventInbox<T extends TaskEvent> {
         session.entries.delete(id);
         continue;
       }
+      if (matches && !matches(entry.event)) continue;
       entry.inSourceContext(() => {
         entry.event.assertDispatchCurrent?.();
         session.entries.delete(id);
-        // The receiving turn owns its terminal wake, including async final output.
         this.disarm(sessionId, session);
         this.prune(sessionId, session);
         accept(entry.event);
@@ -197,7 +190,6 @@ export class TaskEventInbox<T extends TaskEvent> {
     return this.deliver(session, entry);
   }
 
-  /** Only a proven withdrawal permits the source to merge the old facts into a new event. */
   withdrawQueued(sessionId: string, clientId: string): TaskEventWithdrawal {
     const session = this.sessions.get(sessionId);
     if (session?.entries.delete(clientId)) {
@@ -227,7 +219,8 @@ export class TaskEventInbox<T extends TaskEvent> {
 
   private schedule(sessionId: string, fallback: boolean): void {
     const session = this.sessions.get(sessionId);
-    if (!session || !this.next(session)) return;
+    const next = session && this.next(session);
+    if (!session || !next) return;
     if (session.timer) {
       if (fallback || !session.fallbackTimer || this.opts.availabilitySettleMs === undefined) return;
       clearTimeout(session.timer);
@@ -238,7 +231,7 @@ export class TaskEventInbox<T extends TaskEvent> {
       void this.drain(sessionId, session).catch(error => {
         this.opts.log?.warn('Task inbox drain failed', { sessionId, error: String(error) });
       });
-    }, fallback ? this.opts.settleMs : (this.opts.availabilitySettleMs ?? this.opts.settleMs));
+    }, fallback ? (this.opts.fallbackDelayMs?.(next.event) ?? this.opts.settleMs) : (this.opts.availabilitySettleMs ?? this.opts.settleMs));
     if (this.opts.unref !== false) session.timer.unref?.();
   }
 
@@ -310,8 +303,6 @@ export class TaskEventInbox<T extends TaskEvent> {
   private async deliver(session: SessionEvents<T>, entry: PendingEvent<T>): Promise<TaskEventReceipt> {
     const { event } = entry;
     const { sessionId, clientId } = event;
-    // While delivery is in flight the source cannot claim it was withdrawn
-    // for merging. The final assertion still invalidates it before admission.
     session.entries.delete(clientId);
     session.active = entry;
     if (entry.sourceHandoff) this.disarm(sessionId, session);
@@ -319,9 +310,7 @@ export class TaskEventInbox<T extends TaskEvent> {
     const revision = entry.inSourceContext(() => event.revision?.());
     try {
       try {
-        const result = await entry.inSourceContext(() => this.opts.policy.deliver({
-          ...event,
-          assertDispatchCurrent: () => {
+        const deliveryEvent = entry.inSourceContext(() => ({ ...event, assertDispatchCurrent: (): void => {
             try {
               if (this.sessions.get(sessionId) !== session || event.isCurrent?.() === false) {
                 throw new Error('Task inbox event expired');
@@ -332,7 +321,6 @@ export class TaskEventInbox<T extends TaskEvent> {
               throw error;
             }
             if (entry.inSourceContext(() => event.revision?.()) !== revision) {
-              // Facts changed during preparation; retry with the current payload, not the stale snapshot.
               delivery.outcome = 'blocked';
               session.wakeRequested = true;
               throw new Error('Task inbox event changed before admission');
@@ -343,17 +331,19 @@ export class TaskEventInbox<T extends TaskEvent> {
             }
           },
         }));
+        for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(event))) {
+          if (key !== 'assertDispatchCurrent' && descriptor.get) Object.defineProperty(deliveryEvent, key, descriptor);
+        }
+        const result = await entry.inSourceContext(() => this.opts.policy.deliver(deliveryEvent));
         if (result.ok) return result;
       } catch (error) {
         if (delivery.outcome === 'stale') throw error;
         this.opts.log?.debug?.('Task inbox delivery deferred', { sessionId, clientId, error: String(error) });
       }
-      // Do not retain an event invalidated during the asynchronous handoff.
       if (this.sessions.get(sessionId) !== session || entry.inSourceContext(() => event.isCurrent?.() === false)) return { ok: false };
       entry.inSourceContext(() => event.assertDispatchCurrent?.());
       if (delivery.outcome === 'rejected') entry.attempts++;
       if (!session.entries.has(clientId)) {
-        // A tombstone can still be withdrawn for merging, without retaining the event or its context.
         if (entry.attempts < this.opts.maxAttempts) session.entries.set(clientId, entry);
         else if (!entry.sourceHandoff) session.entries.set(clientId, null);
       }

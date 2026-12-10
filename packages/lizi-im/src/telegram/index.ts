@@ -1633,10 +1633,11 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     const backoff = new ConnectionBackoff({ jitterMinRatio: 1 });
     while (!abort.signal.aborted && this.configVersion === generation) {
       try {
-        const updates = await api.call<TgUpdate[]>(
+        const requestedOffset = this.cappedOffset();
+        const batch = await api.call<TgUpdate[]>(
           'getUpdates',
           {
-            offset,
+            offset: requestedOffset,
             timeout: POLL_TIMEOUT_SEC,
             allowed_updates: ['message', 'callback_query', 'my_chat_member'],
           },
@@ -1646,6 +1647,17 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         if (this.status.kind !== 'connected') {
           this.setStatus({ kind: 'connected', appId: String(this.botId) });
         }
+        const unseen = requestedOffset < offset ? batch.filter(update => update.update_id >= offset) : batch;
+        if (batch.length && !unseen.length) {
+          await sleep(100, abort.signal);
+          continue;
+        }
+        const nativeIdentity = (update: TgUpdate) => update.message
+          ? encodeMessageId(String(update.message.chat.id), String(update.message.message_id)) : '';
+        const lookup = this.retainedInboundMessages(String(this.botId), unseen.map(nativeIdentity).filter(Boolean));
+        const retained = lookup ? new Set(await lookup) : undefined;
+        if (abort.signal.aborted || this.configVersion !== generation) return;
+        const updates = retained?.size ? unseen.filter(update => !retained.has(nativeIdentity(update))) : unseen;
         const consumedIndices = new Set<number>();
         for (let i = 0; i < updates.length; i += 1) {
           const update = updates[i]!;
@@ -1697,7 +1709,11 @@ export class TelegramIM extends BaseIM implements ChannelIM {
           offset = Math.max(offset, update.update_id + 1);
           this.lastSeenOffset = offset;
         }
-        if (updates.length > 0) this.persistOffsetCapped();
+        if (unseen.length) {
+          for (const update of unseen) offset = Math.max(offset, update.update_id + 1);
+          this.lastSeenOffset = offset;
+          this.persistOffsetCapped();
+        }
       } catch (err) {
         if (abort.signal.aborted || this.configVersion !== generation) return;
         if (err instanceof TelegramGroupAdmissionStorageError) {
@@ -1774,7 +1790,8 @@ export class TelegramIM extends BaseIM implements ChannelIM {
   inboxGroupAuthority(event: IMMessageEvent): string | undefined {
     const lane = decodeLaneUserId(event.senderId);
     if (!lane || lane.chatId !== event.chatId || event.contextId !== String(this.botId) ||
-        event.speaker?.id !== this.ownerUserId || !event.speaker.isOwner) return;
+        !event.speaker || event.speaker.isOwner !== (event.speaker.id === this.ownerUserId) ||
+        (!event.speaker.isOwner && !this.groupAdmission().allows(Number(lane.chatId)))) return;
     return this.groupAdmission().authorityStamp(lane.chatId);
   }
 
@@ -1787,13 +1804,27 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     this.startTypingLoop(event.chatId, lane?.threadId ? Number(lane.threadId) : undefined);
   }
 
-  private durableInputCandidate(m: TgMessage): boolean {
-    if (!this.hasInboundAdmission || String(m.from?.id) !== this.ownerUserId ||
-        !Boolean(m.text?.trim() || m.caption?.trim() || hasDownloadableMedia(m)) || m.media_group_id ||
-        isStandaloneForwardedMedia(m) || m.has_protected_content) return false;
-    if (m.chat.type === 'private') return !m.message_thread_id;
+  private durableInputCandidate(m: TgMessage, aggregate = false): boolean {
+    if (!this.hasInboundAdmission || !m.from ||
+        !Boolean(m.text?.trim() || m.caption?.trim() || hasDownloadableMedia(m)) ||
+        (!aggregate && (m.media_group_id || isStandaloneForwardedMedia(m))) || m.has_protected_content) return false;
+    if (m.chat.type === 'private') return String(m.from.id) === this.ownerUserId && !m.message_thread_id;
     return (m.chat.type === 'group' || m.chat.type === 'supergroup') &&
       Boolean(detectGroupTrigger(m, this.botId, this.botUsername, this.botDisplayName));
+  }
+
+  private async admitAggregate(event: IMMessageEvent, generation: number): Promise<boolean> {
+    const signal = this.pollAbort?.signal;
+    const backoff = new ConnectionBackoff({ jitterMinRatio: 1 });
+    while (!this.disposing && this.configVersion === generation && !signal?.aborted) {
+      try {
+        return await this.admitInbound(event);
+      } catch {
+        this.log.warn('telegram aggregate admission deferred');
+        await sleep(backoff.nextDelay(), signal);
+      }
+    }
+    return true;
   }
 
   private async handleUpdate(
@@ -2283,7 +2314,9 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         await this.discardStagedMedia(stagedDiscards);
         return;
       }
-      if (opts.awaitAdmission && siblings.length === 0 && this.durableInputCandidate(m) && await this.admitInbound(event)) return;
+      const aggregate = siblings.length > 0 || Boolean(m.media_group_id) || isStandaloneForwardedMedia(m);
+      if ((opts.awaitAdmission || aggregate) && !event.protectedContent && this.durableInputCandidate(m, aggregate) &&
+          (aggregate ? await this.admitAggregate(event, acceptedConfigVersion) : await this.admitInbound(event))) return;
       if (this.behaviorOf().replyQuoteDm === 'first') {
         this.queueReplyTarget(String(m.from.id), String(m.message_id));
       }
@@ -2324,7 +2357,8 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         if (isCommand && (!isOwner || ambient)) return;
       }
       const laneUserId = this.resolveGroupLane(m);
-      const durableCandidate = opts.awaitAdmission && siblings.length === 0 && this.durableInputCandidate(m);
+      const aggregate = siblings.length > 0 || Boolean(m.media_group_id) || isStandaloneForwardedMedia(m);
+      const durableCandidate = (opts.awaitAdmission || aggregate) && this.durableInputCandidate(m, aggregate);
       if (!durableCandidate && this.behaviorOf().replyQuoteGroup !== 'off') {
         this.queueReplyTarget(laneUserId, String(m.message_id));
       }
@@ -2373,7 +2407,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
           ...(m.reply_to_message ? { reply_to_message: { message_id: m.reply_to_message.message_id } } : {}) },
       };
       if (durableCandidate) {
-        if (await this.admitInbound(normalized)) return;
+        if (!normalized.protectedContent && (aggregate ? await this.admitAggregate(normalized, acceptedConfigVersion) : await this.admitInbound(normalized))) return;
         if (this.behaviorOf().replyQuoteGroup !== 'off') this.queueReplyTarget(laneUserId, String(m.message_id));
       }
       this.emitMessage(normalized);
@@ -3078,7 +3112,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     }
   }
 
-  private persistOffsetCapped(): void {
+  private cappedOffset(): number {
     let floor = Number.POSITIVE_INFINITY;
     for (const album of this.albumsInFlight) {
       floor = Math.min(floor, album.firstUpdateId);
@@ -3089,7 +3123,11 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     for (const updateId of this.inflightUpdates.values()) {
       floor = Math.min(floor, updateId);
     }
-    this.persistOffset(Math.min(this.lastSeenOffset, floor));
+    return Math.min(this.lastSeenOffset, floor);
+  }
+
+  private persistOffsetCapped(): void {
+    this.persistOffset(this.cappedOffset());
   }
 
   private maybeSendStrangerNotice(

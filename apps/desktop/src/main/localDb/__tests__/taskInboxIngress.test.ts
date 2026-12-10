@@ -7,7 +7,8 @@ import { makeTaskDispatch } from '@cindy/slack-hook-protocol';
 import { hookInboxTicket, readHookInput, reconcileClaimedHookInput, recoverUnstartedHookInput, serializeHookInput } from '../../hook-control/inbox.js';
 import { loadAllQueueSnapshotPayloads, readInputDeliveryReceipts } from '../agentInputQueueSnapshots.js';
 import { createDurableImInbox } from '../../im/shared/durableImInbox.js';
-import type { IMMessageEvent } from '@cindy/im';
+import type { IMMessageEvent, TextChannelIM } from '@cindy/im';
+import { isKnownImQuestionQuote } from '../../im/shared/questionPresentation.js';
 import { prepareImInputReceipt } from '../../im/shared/inputReceipt.js';
 import { describe, expect, it, vi } from 'vitest';
 import type { DbClient } from '../client/DbClient.js';
@@ -334,6 +335,87 @@ describe('persistent task inbox ingress', () => {
     } finally { inbox.close(); db.close(); rmSync(folder, { force: true, recursive: true }); }
   });
 
+  it('atomically retains Telegram aggregate members and can skip acknowledged constituents after restart', async () => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'inbox-album-'));
+    const file = path.join(folder, 'test.sqlite');
+    let db = connect(file, true);
+    const source = 'im:telegram';
+    const key = (id: string) => JSON.stringify(['bot', 'owner|' + id]);
+    const process = vi.fn(async (event: IMMessageEvent) => { event.delivery!.defer(); });
+    const create = () => createDurableImInbox({ source, channel: 'telegram',
+      binding: () => ({ contextId: 'bot', ownerId: 'owner', authority: 'binding' }), process, isInteractionReply: () => false });
+    let inbox = create();
+    try {
+      expect(await inbox.admit({ channelName: 'telegram', contextId: 'bot', chatId: 'owner', senderId: 'owner',
+        messageId: 'owner|45', inboxAliases: ['owner|46'], text: 'album', attachments: [], unsupported: [] })).toBe(true);
+      await inbox.restore();
+      expect(await getTaskInboxIngress().pending(source)).toHaveLength(1);
+      expect(await getTaskInboxIngress().read(source, key('46'))).toMatchObject({ phase: 'settled', payload: '' });
+      inbox.close(); db.close(); db = connect(file);
+      inbox = create();
+      expect(await inbox.retained('bot', ['owner|45', 'owner|46', 'owner|47'])).toEqual(['owner|45', 'owner|46']);
+      await expect(getTaskInboxIngress().retain(source, key('47'), 'binding', 'overlap', [key('46')])).rejects.toThrow();
+      expect(await getTaskInboxIngress().read(source, key('47'))).toBeUndefined();
+    } finally { inbox.close(); db.close(); rmSync(folder, { force: true, recursive: true }); }
+  });
+
+  it('keeps only a question anchor after restart and rejects stale quotes in that lane', async () => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'inbox-question-'));
+    const file = path.join(folder, 'test.sqlite');
+    let db = connect(file, true);
+    const im = { name: 'telegram' } as TextChannelIM;
+    const quote = { contextId: 'bot', senderId: 'lane', replyContext: { messageId: '45', author: 'Cindy', text: 'old question' } };
+    try {
+      await getTaskInboxIngress().rememberIdentity('im-question:telegram', JSON.stringify(['bot', 'lane', '45']));
+      db.close(); db = connect(file);
+      expect(await isKnownImQuestionQuote(im, quote)).toBe(true);
+      expect(await isKnownImQuestionQuote(im, { ...quote, senderId: 'other' })).toBe(false);
+      expect(await getTaskInboxIngress().pending('im-question:telegram')).toEqual([]);
+      expect(await getTaskInboxIngress().read('im-question:telegram', JSON.stringify(['bot', 'lane', '45']))).toMatchObject({ phase: 'settled', payload: '' });
+    } finally { db.close(); rmSync(folder, { force: true, recursive: true }); }
+  });
+
+  it('recovers admitted group members without repeating the breaker or queue feedback', async () => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'durable-im-guests-'));
+    const file = path.join(folder, 'test.sqlite');
+    let db = connect(file, true);
+    const source = 'im:discord';
+    const binding = { contextId: 'bot', ownerId: 'owner', authority: 'binding' };
+    const guest: IMMessageEvent = { channelName: 'discord', contextId: 'bot', chatId: 'channel',
+      senderId: 'g/guild/channel', speaker: { id: 'guest', name: 'Guest', isOwner: false }, invoked: true,
+      messageId: 'guest', text: 'hello', attachments: [], unsupported: [] };
+    let grant = 'member-1', busy = true;
+    const applyGate = vi.fn(async () => true);
+    const notifyQueued = vi.fn(async () => null);
+    const process = vi.fn(async (event: IMMessageEvent) => {
+      if (busy) event.delivery!.defer();
+      else event.delivery!.accept();
+    });
+    const create = () => createDurableImInbox({ source, channel: 'discord', binding: () => binding, process,
+      groupAuthority: () => 'group', guestAuthority: () => grant, applyGate,
+      guestQueueLimit: () => 5, notifyQueued, isInteractionReply: () => false });
+    let inbox = create();
+    try {
+      for (let i = 0; i < 7; i++) expect(await inbox.admit({ ...guest, messageId: String(i) })).toBe(true);
+      await inbox.restore();
+      await vi.waitFor(async () => expect(await getTaskInboxIngress().pending(source)).toHaveLength(5));
+      expect(applyGate).toHaveBeenCalledTimes(7);
+      expect(notifyQueued).toHaveBeenCalledTimes(5);
+      inbox.close(); db.close();
+      db = connect(file);
+      inbox = create();
+      await inbox.restore();
+      expect(applyGate).toHaveBeenCalledTimes(7);
+      expect(notifyQueued).toHaveBeenCalledTimes(5);
+      grant = 'member-2'; busy = false; process.mockClear();
+      await inbox.restore();
+      expect(process).not.toHaveBeenCalled();
+      expect(await getTaskInboxIngress().pending(source)).toEqual([]);
+      expect(await inbox.admit({ ...guest, messageId: 'protected', protectedContent: true })).toBe(false);
+      expect(await getTaskInboxIngress().read(source, JSON.stringify(['bot', 'protected']))).toBeUndefined();
+    } finally { inbox.close(); db.close(); rmSync(folder, { force: true, recursive: true }); }
+  });
+
   it('preserves Feishu thread routes and logical aliases through restart and scoped cancellation', async () => {
     const folder = mkdtempSync(path.join(tmpdir(), 'durable-im-thread-'));
     const file = path.join(folder, 'test.sqlite');
@@ -351,16 +433,15 @@ describe('persistent task inbox ingress', () => {
       if (event.replyThread && busy) event.delivery!.defer();
       else event.delivery!.accept();
     });
-    const onRetained = vi.fn();
     const create = () => createDurableImInbox({ source, channel: 'feishu', binding: () => binding, process,
-      onRetained, isInteractionReply: () => false });
+      isInteractionReply: () => false });
     let inbox = create();
     try {
       expect(await inbox.admit({ ...thread, scopeKey: 'wrong' })).toBe(false);
       expect(await inbox.admit(alias)).toBe(true);
       expect(await inbox.admit({ ...alias, messageId: 'duplicate' })).toBe(true);
       expect(await inbox.admit(dm)).toBe(true);
-      expect(onRetained).toHaveBeenCalledTimes(2);
+      expect(db.sqlite.prepare("SELECT count(*) AS count FROM agent_input_queue_snapshots WHERE source = ?").get(source)).toEqual({ count: 2 });
       await inbox.restore();
       await vi.waitFor(async () => expect(await getTaskInboxIngress().read(source, JSON.stringify(['bot', 'direct']))).toMatchObject({ phase: 'settled' }));
       expect(await inbox.cancelPending({ ...dm, text: '!stop' })).toBe(0);
@@ -368,7 +449,7 @@ describe('persistent task inbox ingress', () => {
       busy = false; process.mockClear(); inbox = create();
       await inbox.restore();
       expect(process.mock.calls).toHaveLength(1);
-      expect(onRetained).toHaveBeenCalledTimes(2);
+      expect(db.sqlite.prepare("SELECT count(*) AS count FROM agent_input_queue_snapshots WHERE source = ?").get(source)).toEqual({ count: 2 });
       expect(process.mock.calls[0][0]).toMatchObject({ messageId: 'thread-one', scopeKey: thread.scopeKey, replyThread: thread.replyThread });
     } finally { inbox.close(); db.close(); rmSync(folder, { force: true, recursive: true }); }
   });

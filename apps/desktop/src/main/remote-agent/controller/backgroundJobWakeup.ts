@@ -208,7 +208,6 @@ export class RemoteExecBackgroundNotifier {
           return formatBackgroundJobContinuationMessage([...batch.jobs.values()]);
         },
         isCurrent: () => !this.isBatchSuperseded(batch),
-        revision: () => batch.jobs.size,
         assertDispatchCurrent: () => {
           if (this.isBatchSuperseded(batch)) {
             throw new BackgroundContinuationSupersededError('Background job continuation superseded before enqueue');

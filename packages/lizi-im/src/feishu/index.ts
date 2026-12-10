@@ -400,7 +400,7 @@ export class FeishuIM extends BaseIM implements ChannelIM {
   restoreInboxInput(event: IMMessageEvent): void {
     const status = this.getStatus();
     if (status.kind !== 'connected' || status.appId !== event.contextId || event.channelName !== 'feishu' ||
-        (event.speaker ? !event.speaker.isOwner || event.speaker.id !== this.getOwnerOpenId() ||
+        (event.speaker ? event.speaker.isOwner !== (event.speaker.id === this.getOwnerOpenId()) ||
           decodeLaneUserId(event.senderId)?.chatId !== event.chatId : event.senderId !== this.getOwnerOpenId())) {
       throw new Error('Feishu input binding changed');
     }

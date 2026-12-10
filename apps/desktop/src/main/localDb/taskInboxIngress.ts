@@ -17,8 +17,6 @@ export interface InboxIngressRecord {
   acceptedAt: number;
 }
 
-// The same payload column holds task snapshots or a legacy-safe ingress envelope.
-// Older snapshot readers ignore the unknown marker; settled inputs keep only their source identity.
 const BODY = "COALESCE(json_extract(payload, '$[0].value'), '')";
 const SELECT = `SELECT source, message_id AS messageId, authority, ${BODY} AS payload, phase, updated_at AS acceptedAt FROM agent_input_queue_snapshots`;
 const encode = (payload: string) => payload ? JSON.stringify([{ type: 'task-inbox-ingress', value: payload }]) : '[]';
@@ -38,13 +36,26 @@ export class TaskInboxIngress {
     return row;
   }
 
-  async retain(source: string, messageId: string, authority: string, payload: string, onInserted?: () => void): Promise<InboxIngressRecord> {
+  async retain(source: string, messageId: string, authority: string, payload: string, aliases: string[] = []): Promise<InboxIngressRecord> {
     this.assertCurrent();
     if (!source || !messageId || !authority || !payload || Buffer.byteLength(payload) > MAX_PENDING_BYTES) {
       throw new Error('Invalid task inbox message');
     }
     const size = Buffer.byteLength(payload);
-    const inserted = await this.owner.client.exec(`INSERT INTO agent_input_queue_snapshots(source, message_id, authority, payload, updated_at, phase)
+    if (aliases.length) {
+      const ids = [...new Set(aliases.filter(id => id !== messageId))];
+      await this.owner.client.exec(`WITH candidate(id, body, phase) AS (
+        SELECT ?, ?, 'pending' UNION ALL SELECT value, '[]', 'settled' FROM json_each(?)
+      ), eligible AS MATERIALIZED (
+        SELECT * FROM candidate WHERE ? + COALESCE((SELECT SUM(length(CAST(${BODY} AS BLOB)))
+          FROM agent_input_queue_snapshots WHERE source IS NOT NULL AND phase <> 'settled'), 0) <= ?
+          AND NOT EXISTS (SELECT 1 FROM agent_input_queue_snapshots WHERE source = ?
+            AND message_id IN (SELECT id FROM candidate))
+      )
+      INSERT INTO agent_input_queue_snapshots(source, message_id, authority, payload, updated_at, phase)
+      SELECT ?, id, ?, body, ?, phase FROM eligible WHERE true`,
+      [messageId, encode(payload), JSON.stringify(ids), size, MAX_PENDING_BYTES, source, source, authority, Date.now()], this.assertCurrent);
+    } else await this.owner.client.exec(`INSERT INTO agent_input_queue_snapshots(source, message_id, authority, payload, updated_at, phase)
       SELECT ?, ?, ?, ?, ?, 'pending' WHERE ? + COALESCE((SELECT SUM(length(CAST(${BODY} AS BLOB)))
       FROM agent_input_queue_snapshots WHERE source IS NOT NULL AND phase <> 'settled'), 0) <= ?
       ON CONFLICT(source, message_id) DO NOTHING`,
@@ -52,8 +63,25 @@ export class TaskInboxIngress {
     const row = await this.read(source, messageId);
     if (!row) throw new Error('Task inbox capacity exceeded');
     if (row.authority !== authority) throw new Error('Task inbox message authority changed');
-    if (inserted.changes === 1) onInserted?.();
     return row;
+  }
+
+  async retainedIdentities(source: string, messageIds: string[]): Promise<string[]> {
+    if (!messageIds.length) return [];
+    this.assertCurrent();
+    const rows = await this.owner.client.query<{ messageId: string }>(
+      'SELECT message_id AS messageId FROM agent_input_queue_snapshots WHERE source = ? AND message_id IN (SELECT value FROM json_each(?))',
+      [source, JSON.stringify(messageIds)]);
+    this.assertCurrent();
+    return rows.map(row => row.messageId);
+  }
+
+  async rememberIdentity(source: string, messageId: string): Promise<void> {
+    this.assertCurrent();
+    await this.owner.client.exec(`INSERT INTO agent_input_queue_snapshots(source, message_id, authority, payload, updated_at, phase)
+      VALUES (?, ?, 'identity', '[]', ?, 'settled') ON CONFLICT(source, message_id) DO NOTHING`,
+      [source, messageId, Date.now()], this.assertCurrent);
+    this.assertCurrent();
   }
 
   async pending(source: string, includeClaimed = false): Promise<InboxIngressRecord[]> {

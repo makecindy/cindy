@@ -2147,8 +2147,6 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       if (teamId && pendingSlackUnlinks.has(teamId)) return;
       const team = teams.find(b => b.teamId === teamId);
       const principalId = team?.slackUserId ?? (!serverMultiTeam() && binding?.state === 'confirmed' ? binding.slackUserId : null);
-      // Old servers prove only the current principal, not that a binding survived a restart.
-      // Retain on authenticated transport delivery; never passively replay this authority.
       if (principalId) return JSON.stringify(['transport-only', provider, teamId ?? null, principalId]);
       return;
     }
@@ -2814,7 +2812,6 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
               if (disposed || !accountActive || generation !== accountGeneration || source !== dispatchId(provider)
                 || inboxTransport(provider) !== connection) return;
               if (existing) return;
-              // Legacy transports lacking a stable binding retain their original live-only path.
               if (!inboxAuthority(provider, msg.payload)) {
                 handleBusinessMessage(provider, msg, send, null);
               } else handleBusinessMessage(provider, msg, send);
