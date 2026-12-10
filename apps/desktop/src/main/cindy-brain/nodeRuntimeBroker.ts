@@ -50,6 +50,7 @@ import {
 const DEFAULT_IDLE_TIMEOUT_MS = 2 * 60_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_START_TIMEOUT_MS = 10_000;
+const CHILD_PROXY_PREPARE_TIMEOUT_MS = 5_000;
 const PROCESS_STOP_GRACE_MS = 2_000;
 const PROCESS_STOP_WAIT_TIMEOUT_MS = PROCESS_STOP_GRACE_MS + 1_000;
 const WORKER_START_ATTEMPTS = 3;
@@ -311,7 +312,20 @@ function harnessIdentity(ghost: InstalledGhost): string {
 }
 
 function nodeInstallIdentity(ghost: InstalledGhost): string {
-  return JSON.stringify([ghost.dir, ghostInstallApprovalToken(ghost.approval), ghost.manifest.version, ghost.manifest.node]);
+  const node = ghost.manifest.node;
+  const normalized = node?.secretBindings
+    ? {
+        ...node,
+        secretBindings: node.secretBindings.map((binding) => ({
+          oauthSecret: binding.oauthSecret,
+          key: binding.key,
+          methods: binding.methods,
+          entry: binding.entry,
+          url: binding.url,
+        })),
+      }
+    : node;
+  return JSON.stringify([ghost.dir, ghostInstallApprovalToken(ghost.approval), ghost.manifest.version, normalized]);
 }
 
 interface StartingChildProcEntry {
@@ -1173,12 +1187,14 @@ export class GhostNodeRuntimeBroker {
       return;
     }
     this.childReservations.set(ghostId, reserved + 1);
+    this.clearIdleTimer(entry);
     try {
       await this.spawnChildReserved(entry, message, ghostId);
     } finally {
       const left = (this.childReservations.get(ghostId) ?? 1) - 1;
       if (left <= 0) this.childReservations.delete(ghostId);
       else this.childReservations.set(ghostId, left);
+      this.scheduleIdleStop(entry);
     }
   }
 
@@ -1194,12 +1210,36 @@ export class GhostNodeRuntimeBroker {
     try {
       const pendingProxy = this.deps.prepareLocalHarnessProxy?.();
       if (!pendingProxy) return undefined;
-      const harnessProxy = await pendingProxy;
+      const harnessProxy = await this.boundProxyPrepare(pendingProxy);
+      if (!harnessProxy) return undefined;
       const current = this.deps.getGhost(ghostId);
       return this.childEntryIsApprovedHarness(current, entryRel) ? harnessProxy : undefined;
     } catch {
       return undefined;
     }
+  }
+
+  private boundProxyPrepare(promise: Promise<string | undefined>): Promise<string | undefined> {
+    return new Promise((resolve) => {
+      let settled = false;
+      const timer = this.setTimer(() => {
+        if (settled) return;
+        settled = true;
+        resolve(undefined);
+      }, CHILD_PROXY_PREPARE_TIMEOUT_MS);
+      timer.unref?.();
+      promise.then((value) => {
+        if (settled) return;
+        settled = true;
+        this.clearTimer(timer);
+        resolve(value);
+      }, () => {
+        if (settled) return;
+        settled = true;
+        this.clearTimer(timer);
+        resolve(undefined);
+      });
+    });
   }
 
   private async spawnChildReserved(

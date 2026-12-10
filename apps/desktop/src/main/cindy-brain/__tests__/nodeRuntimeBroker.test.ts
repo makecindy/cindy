@@ -3098,6 +3098,82 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
     } finally { broker.destroyAll(); }
   });
 
+  it('keeps child launches valid when node secret binding labels are localized', async () => {
+    const ghost = childSpawnGhost();
+    ghost.manifest.schemaVersion = 3;
+    ghost.manifest.node!.entries = ['node/engine.cjs'];
+    ghost.manifest.node!.secretBindings = [{ key: 'token', label: 'Token', methods: ['read'] }];
+    ghost.manifest.harnesses = [{ id: 'dsh', name: 'DSH', protocol: 'acp', entry: 'node/engine.cjs' }];
+    ghost.approval = { state: 'approved', revision: 'r1' };
+    ghost.approvedHarnesses = ['dsh'];
+    const prepareLocalHarnessProxy = vi.fn(async () => 'http://127.0.0.1:8080');
+    const { broker, worker, spawned } = await bootWorker(
+      ghost, undefined, true, undefined, undefined, undefined, prepareLocalHarnessProxy,
+    );
+    try {
+      ghost.manifest.node!.secretBindings![0].label = 'Token (localized)';
+      ghost.manifest.node!.secretBindings![0].hint = 'localized hint';
+      worker.emitControl({ type: 'spawn-child', reqId: 'localized-child', entry: 'node/engine.cjs' });
+      await vi.waitFor(() => expect(worker.lastOf('spawn-child-result')).toMatchObject({ reqId: 'localized-child', ok: true }));
+      expect(spawned).toHaveLength(1);
+      expect(spawned[0].harnessProxy).toBe('http://127.0.0.1:8080');
+    } finally { broker.destroyAll(); }
+  });
+
+  it('bounds child proxy preparation and forks without the bridge on timeout', async () => {
+    vi.useFakeTimers();
+    const ghost = childSpawnGhost();
+    ghost.manifest.schemaVersion = 3;
+    ghost.manifest.node!.entries = ['node/engine.cjs'];
+    ghost.manifest.harnesses = [{ id: 'dsh', name: 'DSH', protocol: 'acp', entry: 'node/engine.cjs' }];
+    ghost.approval = { state: 'approved', revision: 'r1' };
+    ghost.approvedHarnesses = ['dsh'];
+    const prepareLocalHarnessProxy = vi.fn(() => new Promise<string>(() => {}));
+    const { broker, worker, spawned } = await bootWorker(
+      ghost, undefined, true, undefined, undefined, undefined, prepareLocalHarnessProxy,
+    );
+    try {
+      worker.emitControl({ type: 'spawn-child', reqId: 'slow-proxy', entry: 'node/engine.cjs' });
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(worker.lastOf('spawn-child-result')).toMatchObject({ reqId: 'slow-proxy', ok: true });
+      expect(spawned).toHaveLength(1);
+      expect(spawned[0].harnessProxy).toBeUndefined();
+    } finally {
+      broker.destroyAll();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the parent worker alive while the child proxy is pending', async () => {
+    vi.useFakeTimers();
+    const ghost = childSpawnGhost();
+    ghost.manifest.schemaVersion = 3;
+    ghost.manifest.node!.idleTimeoutSeconds = 30;
+    ghost.manifest.node!.entries = ['node/engine.cjs'];
+    ghost.manifest.harnesses = [{ id: 'dsh', name: 'DSH', protocol: 'acp', entry: 'node/engine.cjs' }];
+    ghost.approval = { state: 'approved', revision: 'r1' };
+    ghost.approvedHarnesses = ['dsh'];
+    let ready!: (url: string) => void;
+    const prepareLocalHarnessProxy = vi.fn(() => new Promise<string>(resolve => { ready = resolve; }));
+    const { broker, worker, spawned } = await bootWorker(
+      ghost, undefined, true, undefined, undefined, undefined, prepareLocalHarnessProxy,
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(29_500);
+      worker.emitControl({ type: 'spawn-child', reqId: 'late-spawn', entry: 'node/engine.cjs' });
+      await vi.advanceTimersByTimeAsync(600);
+      expect(worker.killed).toBe(false);
+      ready('http://127.0.0.1:8080');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(worker.lastOf('spawn-child-result')).toMatchObject({ reqId: 'late-spawn', ok: true });
+      expect(spawned).toHaveLength(1);
+    } finally {
+      broker.destroyAll();
+      vi.useRealTimers();
+    }
+  });
+
   it.each([false, true])('routes autonomous Host tools through the shared gateway and fences install changes: %s', async stale => {
     const ghost = childSpawnGhost();
     ghost.approval = { state: 'approved', revision: 'r1' };
