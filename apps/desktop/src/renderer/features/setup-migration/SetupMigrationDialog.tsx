@@ -498,13 +498,7 @@ function SetupMigrationDialogBody({
 
   const startApply = () => {
     if (consentPlugins.length > 0) {
-      setApprovedConsentKeys(
-        new Set(
-          consentPlugins
-            .filter((item) => item.publicIdentity !== true)
-            .map((item) => item.key),
-        ),
-      );
+      setApprovedConsentKeys(new Set(consentPlugins.map((item) => item.key)));
       setPhase('permissions');
     } else {
       void runApply([]);
@@ -607,8 +601,8 @@ function SetupMigrationDialogBody({
       const nextPlan: SetupMigrationPlan = next.rendererPrefs
         ? { ...next, rendererPrefs: resolveRendererPrefsItem(next.rendererPrefs) }
         : next;
-      const readyNow = new Set(readyKeys(nextPlan));
-      const retryKeys = new Set([...failedKeys].filter((key) => readyNow.has(key)));
+      const readyKeys = new Set(defaultSelection(nextPlan));
+      const retryKeys = new Set([...failedKeys].filter((key) => readyKeys.has(key)));
       const retryingSecrets = retryKeys.has(SETUP_MIGRATION_SECRETS_KEY);
       if (retryingSecrets && filterEffectiveSecrets(nextPlan, retryKeys).length === 0) {
         retryKeys.delete(SETUP_MIGRATION_SECRETS_KEY);
@@ -1192,7 +1186,7 @@ function SetupMigrationDialogBody({
   );
 }
 
-function readyKeys(plan: SetupMigrationPlan): string[] {
+export function defaultSelection(plan: SetupMigrationPlan): string[] {
   return [
     ...plan.plugins,
     ...plan.skills,
@@ -1207,11 +1201,6 @@ function readyKeys(plan: SetupMigrationPlan): string[] {
   ]
     .filter((item) => item.state === 'ready')
     .map((item) => item.key);
-}
-
-export function defaultSelection(plan: SetupMigrationPlan): string[] {
-  const optIn = new Set(plan.plugins.filter((item) => item.reenablesIdentity === true).map((item) => item.key));
-  return readyKeys(plan).filter((key) => !optIn.has(key));
 }
 
 function secretName(item: SetupMigrationSecretRef): string {

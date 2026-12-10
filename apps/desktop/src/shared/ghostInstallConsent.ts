@@ -5,7 +5,6 @@ import {
   ghostPermissionItems,
   isByokAcpBridgeManifest,
   ghostPermissionProjectionKey,
-  isOidcTokenPermissionItem,
   type GhostManifest,
   type GhostTrustLevel,
   type GhostPermissionItem,
@@ -159,10 +158,6 @@ export interface GhostInstallConsentRequest {
 
 export function validRunningEngineTurnCount(value: unknown): number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0;
-}
-
-export function ghostInstallConsentDeclaresIdentity(facts: GhostInstallConsentFacts): boolean {
-  return (facts.kind === 'install' ? facts.permissions : facts.added).some(isOidcTokenPermissionItem);
 }
 
 const BYOK_BRIDGE_ENGINE_PERMISSIONS = new Set(['code', 'resident', 'node:execute', 'harnesses', 'harnesses:byok-model-relay', 'confirm']);

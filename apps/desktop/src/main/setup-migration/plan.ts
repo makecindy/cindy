@@ -37,7 +37,6 @@ export interface TargetGhostFact {
   instanceKey: string;
   enabled: boolean;
   builtin: boolean;
-  publicIdentity?: boolean;
 }
 
 export interface TargetCatalogFact {
@@ -45,7 +44,6 @@ export interface TargetCatalogFact {
   releaseId: string;
   version: string;
   consent: GhostInstallConsentFacts | null;
-  publicIdentity?: true;
 }
 
 export interface TargetSettingsFact {
@@ -116,12 +114,7 @@ export function buildSetupPlan(input: SetupPlanInputs): SetupMigrationPlan {
       consent: null,
     };
     if (local) {
-      const reenablesIdentity = !local.enabled && plugin.enabled && local.publicIdentity === true;
-      plugins.push({
-        ...base,
-        state: local.enabled === plugin.enabled ? 'present' : 'ready',
-        ...(reenablesIdentity ? { reenablesIdentity: true as const } : {}),
-      });
+      plugins.push({ ...base, state: local.enabled === plugin.enabled ? 'present' : 'ready' });
       continue;
     }
     if (plugin.source === 'builtin') continue;
@@ -138,8 +131,7 @@ export function buildSetupPlan(input: SetupPlanInputs): SetupMigrationPlan {
         continue;
       }
       const catalog = plugin.pluginId ? input.catalog.get(plugin.pluginId) : undefined;
-      plugins.push({ ...base, state: 'ready', consent: catalog?.consent ?? null,
-        ...(catalog?.publicIdentity ? { publicIdentity: true as const } : {}) });
+      plugins.push({ ...base, state: 'ready', consent: catalog?.consent ?? null });
       continue;
     }
     const catalog = plugin.pluginId ? input.catalog.get(plugin.pluginId) : undefined;
@@ -147,8 +139,7 @@ export function buildSetupPlan(input: SetupPlanInputs): SetupMigrationPlan {
       plugins.push({ ...base, state: 'unavailable', reason: 'not-in-catalog' });
       continue;
     }
-    plugins.push({ ...base, state: 'ready', consent: catalog.consent, version: catalog.version,
-      ...(catalog.publicIdentity ? { publicIdentity: true as const } : {}) });
+    plugins.push({ ...base, state: 'ready', consent: catalog.consent, version: catalog.version });
   }
 
   const transferable = snapshot.transfer >= SETUP_TRANSFER_VERSION;

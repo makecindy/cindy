@@ -13,7 +13,7 @@ import type {
   SetupMigrationReloadResume,
   SetupMigrationProgress,
 } from '../../../../shared/setupMigration';
-import { buildReviewGroups, defaultSelection, SetupMigrationDialog } from '../SetupMigrationDialog';
+import { buildReviewGroups, SetupMigrationDialog } from '../SetupMigrationDialog';
 import { SetupMigrationHost } from '../SetupMigrationHost';
 import { SetupMigrationSection } from '@/components/settings/SetupMigrationSection';
 import {
@@ -180,102 +180,6 @@ describe('SetupMigrationDialog', () => {
     await screen.findByText('setupMigration.done.checklistTitle');
     expect(screen.getByText('setupMigration.checklist.plugin-setup.title')).toBeTruthy();
     expect(screen.getByText('setupMigration.checklist.provider-key.title')).toBeTruthy();
-  });
-
-  it('leaves public plugins that declare a Cindy identity unchecked until the user approves them, and keeps enterprise ones checked', async () => {
-    const { setupMigration } = installApi();
-    const identityConsent = (ghostId: string, name: string) => ({
-      kind: 'install' as const,
-      ghostId,
-      name,
-      version: '1.0.0',
-      permissions: [{
-        key: 'network:secret:id:oidc-token', kind: 'network' as const, labelKey: 'networkSecretOrganizationIdentity',
-        labelArgs: { name: 'Cindy Identity', hosts: 'api.weather.test' }, detail: 'api.weather.test',
-      }],
-    });
-    const identityPlan: SetupMigrationPlan = {
-      ...plan,
-      plugins: [
-        plan.plugins[0]!,
-        {
-          ...plan.plugins[0]!,
-          key: 'plugin:_root:weather',
-          ghostId: 'weather',
-          name: 'Weather',
-          pluginId: 'plg_weather',
-          consent: identityConsent('weather', 'Weather'),
-          publicIdentity: true,
-        },
-        {
-          ...plan.plugins[0]!,
-          key: 'plugin:acme:ledger',
-          ghostId: 'ledger',
-          name: 'Ledger',
-          namespace: 'acme',
-          pluginId: 'plg_ledger',
-          consent: identityConsent('ledger', 'Ledger'),
-        },
-      ],
-    };
-    setupMigration.preview.mockResolvedValue(identityPlan);
-    render(<SetupMigrationDialog />);
-    await openAndChooseSource();
-
-    await screen.findByText('Weather');
-    fireEvent.click(screen.getByRole('button', { name: 'setupMigration.review.start' }));
-    await screen.findByText('setupMigration.permissions.description');
-    expect((screen.getByRole('checkbox', { name: 'Gmail' }) as HTMLInputElement).checked).toBe(true);
-    expect((screen.getByRole('checkbox', { name: 'Weather' }) as HTMLInputElement).checked).toBe(false);
-    expect((screen.getByRole('checkbox', { name: 'Ledger' }) as HTMLInputElement).checked).toBe(true);
-    fireEvent.click(screen.getByRole('button', { name: 'setupMigration.permissions.confirm' }));
-
-    await waitFor(() => expect(setupMigration.apply).toHaveBeenCalledTimes(1));
-    expect(setupMigration.apply.mock.calls[0]?.[0]).toMatchObject({ approvedPluginKeys: ['plugin:_root:gmail', 'plugin:acme:ledger'] });
-    expect(setupMigration.apply.mock.calls[0]?.[0]?.keys).not.toContain('plugin:_root:weather');
-  });
-
-  it('leaves a Cindy identity plugin the user turned off here unchecked instead of turning it back on', async () => {
-    const { setupMigration } = installApi();
-    const reenablePlan: SetupMigrationPlan = {
-      ...plan,
-      plugins: [
-        plan.plugins[0]!,
-        {
-          ...plan.plugins[0]!,
-          key: 'plugin:_root:weather',
-          ghostId: 'weather',
-          name: 'Weather',
-          pluginId: 'plg_weather',
-          consent: null,
-          reenablesIdentity: true,
-        },
-        {
-          ...plan.plugins[0]!,
-          key: 'plugin:_root:notes',
-          ghostId: 'notes',
-          name: 'Notes',
-          pluginId: 'plg_notes',
-          consent: null,
-        },
-      ],
-    };
-    expect(defaultSelection(reenablePlan)).not.toContain('plugin:_root:weather');
-    expect(defaultSelection(reenablePlan)).toContain('plugin:_root:notes');
-    setupMigration.preview.mockResolvedValue(reenablePlan);
-    render(<SetupMigrationDialog />);
-    await openAndChooseSource();
-
-    await screen.findByText('Weather');
-    expect((screen.getByRole('checkbox', { name: 'Weather' }) as HTMLInputElement).checked).toBe(false);
-    expect((screen.getByRole('checkbox', { name: 'Notes' }) as HTMLInputElement).checked).toBe(true);
-    fireEvent.click(screen.getByRole('button', { name: 'setupMigration.review.start' }));
-    await screen.findByText('setupMigration.permissions.description');
-    fireEvent.click(screen.getByRole('button', { name: 'setupMigration.permissions.confirm' }));
-
-    await waitFor(() => expect(setupMigration.apply).toHaveBeenCalledTimes(1));
-    expect(setupMigration.apply.mock.calls[0]?.[0]?.keys).toContain('plugin:_root:notes');
-    expect(setupMigration.apply.mock.calls[0]?.[0]?.keys).not.toContain('plugin:_root:weather');
   });
 
   it('skips the permission step and approves nothing when no plugin is selected', async () => {

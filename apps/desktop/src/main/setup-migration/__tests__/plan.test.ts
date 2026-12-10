@@ -43,52 +43,6 @@ describe('buildSetupPlan', () => {
     expect(plan.plugins[0]).toMatchObject({ state: 'ready', consent: null, enabledOnSource: false });
   });
 
-  it('marks turning a public Cindy identity plugin back on so it is not selected by default', () => {
-    const plan = buildSetupPlan(
-      planInputs({
-        snapshot: snapshot({ plugins: [plugin({ ghostId: 'x', enabled: true }), plugin({ ghostId: 'y', enabled: true }),
-          plugin({ ghostId: 'z', enabled: false })] }),
-        ghosts: [
-          { ghostId: 'x', namespace: null, instanceKey: '_root__x', enabled: false, builtin: false, publicIdentity: true },
-          { ghostId: 'y', namespace: null, instanceKey: '_root__y', enabled: false, builtin: false, publicIdentity: false },
-          { ghostId: 'z', namespace: null, instanceKey: '_root__z', enabled: true, builtin: false, publicIdentity: true },
-        ],
-      }),
-    );
-    expect(plan.plugins[0]).toMatchObject({ state: 'ready', enabledOnSource: true, reenablesIdentity: true });
-    expect(plan.plugins[1]).toMatchObject({ state: 'ready', enabledOnSource: true });
-    expect(plan.plugins[1]).not.toHaveProperty('reenablesIdentity');
-    expect(plan.plugins[2]).toMatchObject({ state: 'ready', enabledOnSource: false });
-    expect(plan.plugins[2]).not.toHaveProperty('reenablesIdentity');
-  });
-
-  it('carries the public identity mark of a catalog plugin into its install item only', () => {
-    const plan = buildSetupPlan(
-      planInputs({
-        snapshot: snapshot({ plugins: [plugin({ ghostId: 'pub', pluginId: 'plg_pub' }), plugin({ ghostId: 'org', pluginId: 'plg_org' })] }),
-        catalog: new Map([
-          ['plg_pub', { pluginId: 'plg_pub', releaseId: 'r', version: '1.0.0', consent: installFacts('pub'), publicIdentity: true as const }],
-          ['plg_org', { pluginId: 'plg_org', releaseId: 'r', version: '1.0.0', consent: installFacts('org') }],
-        ]),
-      }),
-    );
-    expect(plan.plugins[0]).toMatchObject({ state: 'ready', publicIdentity: true });
-    expect(plan.plugins[1]).toMatchObject({ state: 'ready' });
-    expect(plan.plugins[1]).not.toHaveProperty('publicIdentity');
-  });
-
-  it('turns an enterprise Cindy identity plugin back on exactly as before', () => {
-    const plan = buildSetupPlan(
-      planInputs({
-        snapshot: snapshot({ plugins: [plugin({ ghostId: 'x', namespace: 'acme', enabled: true })] }),
-        ghosts: [{ ghostId: 'x', namespace: 'acme', instanceKey: '_ns__acme__x', enabled: false, builtin: false, publicIdentity: false }],
-      }),
-    );
-    expect(plan.plugins[0]).toMatchObject({ state: 'ready', enabledOnSource: true });
-    expect(plan.plugins[0]).not.toHaveProperty('reenablesIdentity');
-  });
-
-
   it('keeps root and organization installs with the same id apart', () => {
     const plan = buildSetupPlan(
       planInputs({

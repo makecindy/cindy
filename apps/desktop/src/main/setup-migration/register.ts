@@ -20,8 +20,7 @@ import {
 import { isByokProviderId, isOrganizationManagedProvider } from '@cindy/model-providers';
 
 import { ghostInstallApprovalToken, type InstalledGhost } from '../../shared/ghost.js';
-import { evaluateGhostInstallConsent, ghostInstallConsentDeclaresIdentity } from '../../shared/ghostInstallConsent.js';
-import { installedPluginIdentitySource } from '../../shared/ghostPermissionDetail.js';
+import { evaluateGhostInstallConsent } from '../../shared/ghostInstallConsent.js';
 import { isManagedSidecarProviderId } from '../../shared/localModelRuntime.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { PROVIDER_SECRET_IDS, type ProviderSecretId } from '../../shared/providerSecrets.js';
@@ -203,14 +202,6 @@ function ghostFact(ghost: InstalledGhost): TargetGhostFact {
     instanceKey: installedGhostStoragePart(ghost),
     enabled: ghost.enabled,
     builtin: ghost.builtin === true,
-  };
-}
-
-function targetGhostFact(ghost: InstalledGhost): TargetGhostFact {
-  return {
-    ...ghostFact(ghost),
-    publicIdentity: (ghost.manifest.network?.secrets ?? []).some((secret) => secret.source === 'oidc-token')
-      && installedPluginIdentitySource(ghost) === 'public',
   };
 }
 
@@ -566,7 +557,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
       if (reply.ok) return reply.result;
       throw Object.assign(new Error(reply.error.message), { code: reply.error.code });
     },
-    targetGhosts: () => listGhosts().map(targetGhostFact),
+    targetGhosts: () => listGhosts().map(ghostFact),
     catalog: async (plugins: SetupSnapshotPlugin[]) => {
       const out = new Map<string, TargetCatalogFact>();
       const ids = [...new Set(plugins.map(plugin => plugin.ghostId))];
@@ -581,14 +572,11 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
       await mapLimit(wanted, 4, async (plugin) => {
         try {
           const detail = await market().detail(plugin.pluginId!);
-          const consent = evaluateGhostInstallConsent(null, detail.manifest);
           out.set(plugin.pluginId!, {
             pluginId: plugin.pluginId!,
             releaseId: detail.releaseId,
             version: detail.version,
-            consent,
-            ...(consent && detail.sourceType === 'server' && detail.scope === 'public' && ghostInstallConsentDeclaresIdentity(consent)
-              ? { publicIdentity: true as const } : {}),
+            consent: evaluateGhostInstallConsent(null, detail.manifest),
           });
         } catch (error) {
           log.warn('setup plugin detail unavailable', {
