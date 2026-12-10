@@ -18177,6 +18177,8 @@
     },
     "pluginEngines": {
       "byokManaged": "Gerido pelo fornecedor BYOK {{name}}",
+      "byokPermissionsBlocked": "Indisponível: este plugin pede permissões adicionais.",
+      "byokEnterpriseManaged": "Gerido pela empresa",
       "byokInstalling": "A instalar",
       "byokInstallFailed": "Falha na instalação",
       "byokUnsupported": "Não suportado neste dispositivo",

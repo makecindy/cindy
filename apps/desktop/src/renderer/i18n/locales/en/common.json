@@ -18003,6 +18003,8 @@
     },
     "pluginEngines": {
       "byokManaged": "Managed by BYOK provider {{name}}",
+      "byokPermissionsBlocked": "Unavailable: this plugin requests additional permissions.",
+      "byokEnterpriseManaged": "Enterprise managed",
       "byokInstalling": "Installing",
       "byokInstallFailed": "Installation failed",
       "byokUnsupported": "Unsupported on this device",

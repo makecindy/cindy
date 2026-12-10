@@ -12,6 +12,7 @@ import {
 } from '../../shared/ghost.js';
 import type { PluginTaskCapability } from './taskCapability.js';
 import {
+  byokAcpBridgeHasExtraPermissions,
   evaluateGhostInstallConsent,
   ghostInstallConsentKey,
   ghostInstallConsentReceiverIdentity,
@@ -225,7 +226,19 @@ function describeConsentUi(manifest: GhostManifest | undefined): GhostInstallUiP
   };
 }
 
+export class ByokAcpBridgePermissionsError extends Error {
+  constructor() {
+    super('The BYOK ACP bridge requests permissions beyond running the engine.');
+    this.name = 'ByokAcpBridgePermissionsError';
+  }
+}
+
+export function assertByokAcpBridgePermissions(manifest: GhostManifest): void {
+  if (byokAcpBridgeHasExtraPermissions(manifest)) throw new ByokAcpBridgePermissionsError();
+}
+
 function assertByokBindingConsent(installed: InstalledGhost | null | undefined, manifest: GhostManifest): void {
+  assertByokAcpBridgePermissions(manifest);
   const facts = evaluateGhostInstallConsent(installed, manifest);
   if (!facts) return;
   const permissions = facts.kind === 'install' ? facts.permissions : facts.added;

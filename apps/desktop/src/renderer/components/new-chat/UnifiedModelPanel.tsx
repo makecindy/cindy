@@ -2093,7 +2093,8 @@ function UnifiedModelPanelContent({
     <div className="flex items-center justify-between gap-2 px-2 py-1 text-12 text-[var(--text-secondary)]">
       <span className="min-w-0">
         {provider.byokPluginEngine?.name || t('newChat.pluginEngines.genericName')} · {t(provider.byokPluginBindingInvalid ? 'newChat.pluginEngines.unavailable' : provider.byokPluginInstallState === 'installing'
-          ? 'newChat.pluginEngines.byokInstalling' : provider.byokPluginInstallState === 'unsupported'
+          ? 'newChat.pluginEngines.byokInstalling' : provider.byokPluginInstallState === 'permissions-blocked'
+            ? 'newChat.pluginEngines.byokPermissionsBlocked' : provider.byokPluginInstallState === 'unsupported'
             ? 'newChat.pluginEngines.byokUnsupported' : provider.byokPluginInstallState === 'confirmation-required' ? 'newChat.pluginEngines.byokConfirmationRequired' : provider.byokPluginInstallState === 'failed'
               ? 'newChat.pluginEngines.byokInstallFailed' : 'newChat.pluginEngines.unavailable')}
       </span>

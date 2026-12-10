@@ -2,7 +2,7 @@ import { market, official, rows, scenarios } from './officialModelMarketFixture.
 import { createServerApiClient, ServerApiError } from '../../serverApiClient.js';
 import { isIpcError } from '../../../shared/ipc-errors.js';
 import { pluginMarketIpcError } from '../ipcError.js';
-import { supportsPluginEngineHostModel } from '../../../shared/pluginEngines.js';
+import { isByokRelayOnlyPluginEngine, supportsPluginEngineHostModel } from '../../../shared/pluginEngines.js';
 import type { ByokProvider } from '@cindy/model-providers';
 import { byokProviderPresentation } from '../../model-access/byokProvider.js';
 import { boundByokModelsForRecord, readByokPluginInstallState, setByokPluginDirectoryReader } from '../../model-access/byokCredentials.js';
@@ -26,7 +26,7 @@ import { writeTestCindyPackage } from '../../cindy-brain/__tests__/cindyPackageF
 import { assertGhostInstallConsent, confirmedUiCapability, verifyGhostPackageApproval, type GhostInstallConsentDecision } from '../../cindy-brain/ghostInstallConsent.js';
 import { findInstalledGhostByInstanceId, installedGhostStoragePart, parsePluginInstanceId } from '../../../shared/pluginIdentity.js';
 import { emptyPluginInstanceRegistry } from '../../cindy-brain/pluginInstanceRegistry.js';
-import { trackPluginEngineSession, trackRevokedByokEngineStop } from '../../cindy-brain/pluginHarnesses.js';
+import { configurePluginHarnessRegistry, getPluginHarnessRegistry, reconcilePluginHarnesses, trackPluginEngineSession, trackRevokedByokEngineStop } from '../../cindy-brain/pluginHarnesses.js';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -926,8 +926,8 @@ describe('PluginMarketService migration and defaultInstall', () => {
         bound = false;
         runtime.install.mockImplementationOnce(async (_file, { consent }: { consent: GhostInstallConsentDecision }) => {
           const manifest = detailed.currentRelease.manifest as GhostManifest;
-          const { approvedByokModelRelay } = verifyGhostPackageApproval(consent, null, manifest, item.currentRelease.sha256);
-          const ghost = { manifest, approvedByokModelRelay, dir: '/fixtures/manual-droid', namespace: 'acme',
+          verifyGhostPackageApproval(consent, null, manifest, item.currentRelease.sha256);
+          const ghost = { manifest, approvedByokModelRelay: ['droid'], dir: '/fixtures/manual-droid', namespace: 'acme',
             namespaceState: 'confirmed' as const, enabled: true };
           runtime.ghosts = [ghost];
           return ghost;
@@ -1189,7 +1189,108 @@ describe('PluginMarketService migration and defaultInstall', () => {
     }
   });
 
-  it('retries hidden BYOK delivery after a 404, reviews extra permissions, and uninstalls the confirmed managed copy on unbind', async () => {
+  it.each(['new install', 'old receipt'] as const)('opens a hidden bridge by exact ID, and projects only authorized routes (%s)', async scenario => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'byok-market-bridge-'));
+    roots.push(root);
+    const manager = new GhostManager({
+      getRootDir: () => path.join(root, 'ghosts'),
+      mutateSnapshot: async ({ parentDir, ...request }) => runGhostSnapshotWorkerRequest(request, parentDir),
+    });
+    runtime.receiptManager = manager;
+    setCurrentOrganization();
+    const item = summary({ ghostId: 'droid-bridge', scope: 'organization', organizationId: 'org-1', namespace: 'acme' });
+    const { notify: _notify, ...baseManifest } = manifest(item.ghostId, '1.0.0');
+    const raw = {
+      ...baseManifest, schemaVersion: 3, settingsHtml: 'settings.html',
+      node: { entry: 'worker.js', protocol: 'json-rpc-stdio', entries: ['engine.js'] },
+      harnesses: [{ id: 'droid', name: 'Droid', protocol: 'acp', entry: 'engine.js', byokModelRelay: { protocol: 'anthropic-messages' },
+        hostModelRouting: { protocols: ['anthropic-messages'], providers: ['byok'] } }],
+    };
+    const file = await writeTestCindyPackage(path.join(root, 'bridge.cindy'), raw, {
+      'main.js': '', 'worker.js': '', 'engine.js': '', 'settings.html': '<html>Settings</html>',
+    });
+    const bytes = fs.readFileSync(file);
+    item.currentRelease = { ...item.currentRelease, sha256: crypto.createHash('sha256').update(bytes).digest('hex'), sizeBytes: bytes.length };
+    const h = harness([]);
+    h.api.resolve.mockImplementation(async targets => ({ schemaVersion: 2, removals: [], currentOrganization: runtime.currentOrganization,
+      results: targets.map(target => target.pluginId === item.id
+        ? { key: target.key, status: 'available', plugin: item, matchesQuery: true }
+        : { key: target.key, status: 'unavailable' }),
+    }));
+    h.api.detail.mockImplementation(async () => parsedDetail(item, { ...raw, namespace: 'acme' }));
+    h.api.download.mockResolvedValue({ url: 'https://downloads.test.invalid/plugin.cindy', expiresAt: '2099-01-01T00:00:00.000Z',
+      sha256: item.currentRelease.sha256, sizeBytes: bytes.length, pluginId: item.id, releaseId: item.currentRelease.id,
+      ghostId: item.ghostId, namespace: 'acme' });
+    vi.mocked(downloadVerifiedPlugin).mockImplementation(async (_url, _expected, target) => { fs.copyFileSync(file, target); });
+    runtime.install.mockImplementation(async (packagePath: string, opts: { consent: GhostInstallConsentDecision; assertCurrent?: () => void }) => {
+      opts.assertCurrent?.();
+      const inspected = await manager.inspect(packagePath, 'stored-release');
+      if ('rejection' in inspected) throw new Error(inspected.rejection.reason);
+      const approved = verifyGhostPackageApproval(opts.consent, null, inspected.manifest, inspected.packageSha256);
+      const result = await manager.install(packagePath, { ...approved, namespace: 'acme', manifestSource: 'stored-release', initiallyEnabled: true });
+      if ('rejection' in result) throw new Error(result.rejection.reason);
+      return result.ghost;
+    });
+    const prompt = vi.fn(async (request: Parameters<typeof TEST_INSTALL_CONTEXT.consent.prompt>[0]) => {
+      expect(request.facts).toMatchObject({ kind: 'install', permissions: expect.arrayContaining([{ key: 'harnesses', kind: 'agent',
+        labelKey: 'harnesses', labelArgs: expect.any(Object), detailKey: 'harnessesDetail' }]) });
+      if (request.facts.kind === 'install') expect(request.facts.permissions.map(item => item.key)).not.toContain('harnesses:byok-model-relay');
+      return true;
+    });
+    if (scenario === 'old receipt') {
+      const seeded = await manager.install(file, { namespace: 'acme', manifestSource: 'stored-release', initiallyEnabled: true,
+        approvedHarnesses: ['droid'], approvedByokModelRelay: ['droid'] });
+      if ('rejection' in seeded) throw new Error(seeded.rejection.reason);
+      h.ledger.upsertInstallation(recordForTest(item, { namespace: 'acme' }));
+    } else {
+      const detail = await h.service.detail(item.id);
+      await h.service.install(item.id, { expectedReleaseId: detail.releaseId, expectedManifest: detail.manifest }, { consent: { initiator: 'user', prompt } });
+      expect(prompt).toHaveBeenCalledOnce();
+      expect(h.api.catalog).not.toHaveBeenCalled();
+      expect(h.api.detail).toHaveBeenCalledWith(item.id, expect.anything());
+    }
+    const installed = manager.list()[0]!;
+    expect(installed.manifest.settingsHtml).toBe('settings.html');
+    expect(manager.readApprovedInstallReceipt(installedGhostStoragePart(installed))?.approvedByokModelRelay)
+      .toEqual(scenario === 'old receipt' ? ['droid'] : undefined);
+    const supplier: ByokProvider = { id: 'byok-fixture', name: 'Enterprise', connectionRevision: 1,
+      pluginEngine: { market: 'organization', pluginId: item.id, ghostId: item.ghostId, name: item.name },
+      models: [{ id: 'sonnet', name: 'Sonnet', mode: 'chat', agents: [], perAgent: {}, pluginEngine: { wireProtocol: 'anthropic-messages' } }],
+    };
+    let providers: ByokProvider[] = [];
+    const directory = () => ({ organizationId: 'org-1', live: true, authoritative: true, providers });
+    setByokPluginDirectoryReader(directory);
+    try {
+      configurePluginHarnessRegistry({
+        listGhosts: () => manager.list(), isAvailable: () => true, uiLocale: () => 'en',
+        readAvailability: () => ({ harnesses: [{ id: 'droid', available: true }] }),
+        spawn: async () => { throw new Error('Unexpected engine spawn'); }, canRelayByokModels: () => true,
+        boundByokModels: () => boundByokModelsForRecord(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })!, directory()),
+      });
+      const unbound = getPluginHarnessRegistry().list();
+      if (scenario === 'old receipt') {
+        expect(unbound[0]).toMatchObject({ byokModelRelay: true });
+        expect(supportsPluginEngineHostModel(unbound[0]!, supplier.id, 'sonnet')).toBe(true);
+        return;
+      }
+      expect(unbound).toEqual([]);
+      providers = [supplier];
+      await h.service.reconcileByokBindings();
+      reconcilePluginHarnesses();
+      const bound = getPluginHarnessRegistry().list();
+      expect(bound[0]).toMatchObject({ byokModelRelay: true, boundByokModels: { [supplier.id]: ['sonnet'] } });
+      expect(isByokRelayOnlyPluginEngine({ ...bound[0]!, models: [] })).toBe(true);
+      expect(supportsPluginEngineHostModel(bound[0]!, supplier.id, 'sonnet')).toBe(true);
+      expect(supportsPluginEngineHostModel(bound[0]!, supplier.id, 'another')).toBe(false);
+      expect(runtime.install).toHaveBeenCalledOnce();
+    } finally {
+      setByokPluginDirectoryReader(() => ({ organizationId: null, live: false, authoritative: false, providers: [] }));
+      configurePluginHarnessRegistry({ listGhosts: () => [], isAvailable: () => false,
+        uiLocale: () => 'en', readAvailability: () => ({}), spawn: async () => { throw new Error('Unexpected engine spawn'); } });
+    }
+  });
+
+  it.each([false, true])('retries hidden BYOK delivery after a 404; only non-bridge installs may ask about extra permissions (bridge=%s)', async (bridge) => {
     const item = summary({ ghostId: 'droid', scope: 'organization', organizationId: 'org-1', namespace: 'acme' });
     const h = harness([item]);
     const raw = {
@@ -1197,7 +1298,7 @@ describe('PluginMarketService migration and defaultInstall', () => {
       description: item.description, author: item.author, version: item.currentRelease.version,
       entry: 'main.js', node: { entry: 'worker.js', protocol: 'json-rpc-stdio', entries: ['engine.js'] },
       harnesses: [{ id: 'droid', name: 'Droid', protocol: 'acp', entry: 'engine.js',
-        byokModelRelay: { protocol: 'anthropic-messages' }, hostModelRouting: { protocols: ['anthropic-messages'], providers: ['byok'] } }],
+        byokModelRelay: { protocol: 'anthropic-messages' }, ...(!bridge ? { standaloneProvider: true } : {}), hostModelRouting: { protocols: ['anthropic-messages'], providers: ['byok'] } }],
       network: { hosts: ['api.example.com'] },
     };
     const detail = parsedDetail(item, raw);
@@ -1232,6 +1333,14 @@ describe('PluginMarketService migration and defaultInstall', () => {
       const decline = vi.fn(async () => false);
       await h.service.retryByokBinding(item.id, decline);
       expect(h.api.detail).toHaveBeenCalledTimes(3);
+      if (bridge) {
+        expect(decline).not.toHaveBeenCalled();
+        expect(runtime.install).not.toHaveBeenCalled();
+        expect(h.api.download).not.toHaveBeenCalled();
+        expect(byokProviderPresentation({ id: 'byok-fixture', name: 'Enterprise', connectionRevision: 1, models: [], pluginEngine: binding }))
+          .toMatchObject({ byokPluginInstallState: 'permissions-blocked' });
+        return;
+      }
       expect(decline).toHaveBeenCalledOnce();
       expect(runtime.install).not.toHaveBeenCalled();
       expect(readByokPluginInstallState({ id: 'byok-fixture', pluginEngine: binding })).toBe('confirmation-required');

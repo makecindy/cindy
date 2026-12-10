@@ -17910,6 +17910,8 @@
     },
     "pluginEngines": {
       "byokManaged": "BYOK 공급자 {{name}}에서 관리",
+      "byokPermissionsBlocked": "사용할 수 없음: 이 플러그인이 추가 권한을 요청합니다.",
+      "byokEnterpriseManaged": "기업에서 관리",
       "byokInstalling": "설치 중",
       "byokInstallFailed": "설치 실패",
       "byokUnsupported": "이 기기에서 지원하지 않음",

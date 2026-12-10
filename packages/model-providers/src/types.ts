@@ -258,7 +258,7 @@ export interface Provider {
   byokPluginEngine?: import("./byok.js").ByokPluginEngineBinding;
   byokPluginModels?: CatalogModel[];
   byokPluginBindingInvalid?: true;
-  byokPluginInstallState?: "installing" | "failed" | "unsupported" | "installed" | "confirmation-required";
+  byokPluginInstallState?: "installing" | "failed" | "unsupported" | "installed" | "confirmation-required" | "permissions-blocked";
   id: string;
   name: string;
   source: ProviderSource;

@@ -17910,6 +17910,8 @@
     },
     "pluginEngines": {
       "byokManaged": "BYOK プロバイダー {{name}} による管理",
+      "byokPermissionsBlocked": "利用できません。このプラグインは追加の権限を要求しています。",
+      "byokEnterpriseManaged": "企業が管理",
       "byokInstalling": "インストール中",
       "byokInstallFailed": "インストールに失敗しました",
       "byokUnsupported": "この端末では非対応",

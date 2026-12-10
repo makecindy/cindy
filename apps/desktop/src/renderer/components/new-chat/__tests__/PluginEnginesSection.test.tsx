@@ -45,6 +45,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
         'newChat.pluginEngines.defaultModelHint': 'Uses the engine’s own default',
         'newChat.pluginEngines.unavailable': 'Unavailable',
         'newChat.pluginEngines.byokReviewInstall': 'Review and install',
+        'newChat.pluginEngines.byokPermissionsBlocked': 'Unavailable: this plugin requests additional permissions.',
         'newChat.pluginEngines.byokBindingUnconfirmed': 'Could not confirm the provider binding. Try again later.',
         'newChat.pluginEngines.engineMissing': 'The plugin that provides this engine is turned off or uninstalled.',
         'todaySpend.unit.day': 'd',
@@ -1083,6 +1084,24 @@ describe('BYOK host-routed plugin engine trigger', () => {
       warning.mockRestore();
       window.electronAPI = prevApi;
     }
+  });
+
+  it('explains a blocked bridge without offering member approval or selecting its engine', () => {
+    const provider: ProviderView = {
+      ...byok, agents: [], routing: {}, models: {}, byokPluginInstallState: 'permissions-blocked',
+      byokPluginEngine: { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Factory Droid' },
+      byokPluginModels: [{ ...row(sonnetId, 'Bound Sonnet'), byokPluginEngine: { wireProtocol: 'anthropic-messages' } }],
+    };
+    render(React.createElement(ModelSelectorContent, {
+      purpose: 'chat', modelId: 'claude-opus-5', effort: 'high', vendorKey: 'cc', remoteAgent: undefined,
+      onModelChange: vi.fn(), onEffortChange: vi.fn(), providersOverride: [provider],
+      pluginEngines: { engines: [], active: null, onSelect: vi.fn() },
+    }));
+    showAllModels();
+    const list = within(screen.getByRole('listbox', { name: 'Models' }));
+    expect(list.getByText(/Unavailable: this plugin requests additional permissions/)).toBeTruthy();
+    expect(list.queryByRole('button', { name: 'Review and install' })).toBeNull();
+    expect(list.queryByRole('option', { name: 'Factory Droid' })).toBeNull();
   });
 
   it('keeps the unavailable label when only another source knows the model', () => {

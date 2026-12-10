@@ -17987,6 +17987,8 @@
     },
     "pluginEngines": {
       "byokManaged": "Dikelola penyedia BYOK {{name}}",
+      "byokPermissionsBlocked": "Tidak tersedia: plugin ini meminta izin tambahan.",
+      "byokEnterpriseManaged": "Dikelola perusahaan",
       "byokInstalling": "Menginstal",
       "byokInstallFailed": "Instalasi gagal",
       "byokUnsupported": "Tidak didukung di perangkat ini",

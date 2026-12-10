@@ -360,7 +360,9 @@ export function GhostPluginDetailView({
           iconDataUrl={detail.iconDataUrl}
           onIconLoadError={onIconLoadError}
           sourceNotice={detail.byokManagedBy ? (
-            <p className="mt-3 text-12 leading-[1.667] text-[var(--text-tertiary)]">{t('newChat.pluginEngines.byokManaged', { name: detail.byokManagedBy.join(' · ') })}</p>
+            <p className="mt-3 text-12 leading-[1.667] text-[var(--text-tertiary)]">{detail.byokManagedBy.length
+              ? t('newChat.pluginEngines.byokManaged', { name: detail.byokManagedBy.join(' · ') })
+              : t('newChat.pluginEngines.byokEnterpriseManaged')}</p>
           ) : marketItem && marketItem.sourceType !== 'server' ? (
             <p className="mt-3 text-12 leading-[1.667] text-[var(--text-tertiary)]">
               {t('settings.ghosts.installConsent.customMarketSourceNotice')}

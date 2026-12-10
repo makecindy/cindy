@@ -17910,6 +17910,8 @@
     },
     "pluginEngines": {
       "byokManaged": "由 BYOK 供應商 {{name}} 管理",
+      "byokPermissionsBlocked": "此法器另求权限，未可用。",
+      "byokEnterpriseManaged": "企业所管",
       "byokInstalling": "安装中",
       "byokInstallFailed": "安装未成",
       "byokUnsupported": "此机不支持",

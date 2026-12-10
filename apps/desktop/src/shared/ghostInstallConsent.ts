@@ -2,6 +2,7 @@ import {
   diffInstalledGhostPermissionItems,
   ghostInstallApprovalToken,
   ghostPermissionItems,
+  isByokAcpBridgeManifest,
   ghostPermissionProjectionKey,
   type GhostManifest,
   type GhostTrustLevel,
@@ -157,12 +158,20 @@ export function validRunningEngineTurnCount(value: unknown): number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0;
 }
 
-export function ghostConsentPermissionItems(manifest: GhostManifest): GhostPermissionItem[] {
-  return ghostPermissionItems(manifest).filter((item) => item.kind !== 'tool');
+const BYOK_BRIDGE_ENGINE_PERMISSIONS = new Set(['code', 'resident', 'node:execute', 'harnesses', 'harnesses:byok-model-relay']);
+
+export function byokAcpBridgeHasExtraPermissions(manifest: GhostManifest): boolean {
+  return isByokAcpBridgeManifest(manifest)
+    && ghostPermissionItems(manifest).some(item => item.kind !== 'tool' && !BYOK_BRIDGE_ENGINE_PERMISSIONS.has(item.key));
 }
 
-function withoutTools(items: readonly GhostPermissionItem[]): GhostPermissionItem[] {
-  return items.filter((item) => item.kind !== 'tool');
+function installConsentItems(items: readonly GhostPermissionItem[], manifest: GhostManifest): GhostPermissionItem[] {
+  const bindingOnly = isByokAcpBridgeManifest(manifest);
+  return items.filter(item => item.kind !== 'tool' && !(bindingOnly && item.key === 'harnesses:byok-model-relay'));
+}
+
+export function ghostConsentPermissionItems(manifest: GhostManifest): GhostPermissionItem[] {
+  return installConsentItems(ghostPermissionItems(manifest), manifest);
 }
 
 export function evaluateGhostInstallConsent(
@@ -183,9 +192,9 @@ export function evaluateGhostInstallConsent(
     };
   }
   const diff = diffInstalledGhostPermissionItems(installed, next);
-  const added = withoutTools(diff.added);
+  const added = installConsentItems(diff.added, next);
   if (!force && added.length === 0 && !diff.builtinOauthClientChanged) return null;
-  const unchanged = withoutTools(diff.unchanged);
+  const unchanged = installConsentItems(diff.unchanged, next);
   const unchangedPageBrowserFeatures = unchanged.find(item => item.key === 'ui:pages')?.pageBrowserFeatures;
   const risks = installConsentRisks(next, added, unchanged, installed.manifest);
   return {
@@ -195,7 +204,7 @@ export function evaluateGhostInstallConsent(
     version: next.version,
     previousVersion: installed.manifest.version,
     added,
-    removed: withoutTools(diff.removed),
+    removed: installConsentItems(diff.removed, next),
     unchangedCount: unchanged.length,
     ...(unchangedPageBrowserFeatures ? { unchangedPageBrowserFeatures } : {}),
     builtinOauthClientChanged: diff.builtinOauthClientChanged,

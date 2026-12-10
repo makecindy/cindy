@@ -18,7 +18,8 @@ import {
 } from '@cindy/plugin-protocol';
 import { AcpConnectionClosedError, AgentStartupStoppedError } from '@cindy/maker-core';
 
-import { approvedGhostHarnesses, type InstalledGhost } from '../../shared/ghost.js';
+import { approvedGhostHarnesses, isByokAcpBridgeManifest, type InstalledGhost } from '../../shared/ghost.js';
+import { byokAcpBridgeHasExtraPermissions } from '../../shared/ghostInstallConsent.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { OTHER_PLUGIN, PLUGIN_SOURCE_RE } from '../product-token-usage/dimensions.js';
 import {
@@ -164,7 +165,11 @@ function projectHarnesses(deps: PluginHarnessRegistryDeps, ghosts: InstalledGhos
     const boundByokModels = deps.boundByokModels?.(ghostId);
     const canRelayByok = (boundByokModels !== undefined || ghost.approvedByokModelRelay?.length)
       && deps.canRelayByokModels?.(ghostId);
+    const bridge = isByokAcpBridgeManifest(ghost.manifest);
+    if (bridge && boundByokModels !== undefined && byokAcpBridgeHasExtraPermissions(ghost.manifest)) continue;
     for (const harness of harnesses) {
+      if (bridge && !ghost.approvedByokModelRelay?.includes(harness.id)
+        && !Object.values(boundByokModels ?? {}).some(models => models.length > 0)) continue;
       const status = published.find((item) => item.id === harness.id);
       const text = ghostHarnessText(harness, locale);
       const available = status?.available === true;

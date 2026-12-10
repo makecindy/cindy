@@ -222,14 +222,14 @@ it.each([false, true])('projects approved enterprise-market engines through the 
     reconcilePluginHarnesses();
     expect(pick(modelId)).toEqual([]);
     expect(relay.byokRelay?.current()).toBe(false);
-    expect(getPluginHarnessRegistry().list().find(engine => engine.key === key)).not.toHaveProperty('boundByokModels');
+    expect(getPluginHarnessRegistry().list().find(engine => engine.key === key)).toBeUndefined();
     await expect(admit(body)).rejects.toThrow();
     await expect(openDesktopByokModelRelay(key, { providerId, model: modelId }, 'fixture-task')).rejects.toThrow();
 
     ledger.upsertInstallation(record);
     state.fetch.mockResolvedValueOnce({ ...directory, revision: '2', providers: [] });
     await expect(runtime.sync()).resolves.toBe(true);
-    expect(getPluginHarnessRegistry().list().find(engine => engine.key === key)).toMatchObject({ boundByokModels: {} });
+    expect(getPluginHarnessRegistry().list().find(engine => engine.key === key)).toBeUndefined();
 
   } finally {
     await relay.close();

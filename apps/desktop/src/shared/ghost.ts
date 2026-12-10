@@ -1325,6 +1325,18 @@ export function declaredGhostHarnesses(manifest: Pick<GhostManifest, 'harnesses'
   return activeGhostHarnesses(manifest);
 }
 
+export function isByokAcpBridgeManifest(manifest: Pick<GhostManifest, 'schemaVersion' | 'models' | 'harnesses' | 'node'>): boolean {
+  return manifest.schemaVersion === 3 && manifest.models === undefined && !!manifest.node
+    && !!manifest.harnesses?.length && manifest.harnesses.every(harness => {
+      const protocols = harness.hostModelRouting?.protocols;
+      return harness.protocol === 'acp' && harness.byokModelRelay?.protocol === 'anthropic-messages'
+        && harness.standaloneProvider !== true && harness.accounts == null
+        && !(Array.isArray(harness.models) && harness.models.length > 0)
+        && !(Array.isArray(harness.disabledModels) && harness.disabledModels.length > 0)
+        && !!protocols?.length && protocols.every(protocol => protocol === 'anthropic-messages');
+    });
+}
+
 export function approvedGhostHarnesses(
   ghost: Pick<InstalledGhost, 'enabled' | 'manifest' | 'approval' | 'approvedHarnesses'>,
 ): GhostHarnessDecl[] {

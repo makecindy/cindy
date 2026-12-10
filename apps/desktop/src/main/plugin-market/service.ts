@@ -165,6 +165,8 @@ import {
 } from '../../shared/pluginIdentity.js';
 import { ghostBrokerRedirectPortInstallError } from '../cindy-brain/ghostBrokerRedirectPort.js';
 import {
+  assertByokAcpBridgePermissions,
+  ByokAcpBridgePermissionsError,
   isGhostInstallConsentRequiredError,
   obtainGhostInstallConsent,
   type GhostInstallConsentDecision,
@@ -3222,6 +3224,8 @@ export class PluginMarketService {
             republishGhostRoster();
           };
           if (mappedGhost && mappedRecord && serverRecordMatchesInstalledGhost(mappedRecord.pluginId, mappedGhost, mappedRecord)) {
+            verifiedGhostId = mappedRecord.ghostId;
+            assertByokAcpBridgePermissions(mappedGhost.manifest);
             await rememberBinding(mappedRecord);
             this.clearAutomaticUpgradeFailure(retryKey, bindingKey);
             setByokPluginInstallState(matchesIdentity(mappedRecord.ghostId), 'installed');
@@ -3247,6 +3251,7 @@ export class PluginMarketService {
           if (existing) {
             if (record?.source !== 'market' || record.organizationId !== directory.organizationId || record.namespace !== namespace
               || !serverRecordMatchesInstalledGhost(detail.id, existing, record)) throw new Error('BYOK binding conflicts with an installed Plugin');
+            assertByokAcpBridgePermissions(existing.manifest);
             await rememberBinding(record);
           } else {
             await this.installDetail(detail, {
@@ -3273,13 +3278,17 @@ export class PluginMarketService {
         }
       } catch (error) {
         const retry = this.recordAutomaticUpgradeFailure(retryKey, bindingKey);
-        if (isGhostInstallConsentRequiredError(error) || (isIpcError(error) && (error.code === 'GHOST_HOST_UNSUPPORTED' || error.code === 'MUTATION_CANCELLED'))) retry.retryAfter = Infinity;
-        else if ((isIpcError(error) && error.code === 'NOT_FOUND') || (error instanceof ServerApiError && error.statusCode === 404)) retry.retryAfter = Date.now() + 30 * 60_000;
+        if (isGhostInstallConsentRequiredError(error)
+          || (isIpcError(error) && (error.code === 'GHOST_HOST_UNSUPPORTED' || error.code === 'MUTATION_CANCELLED'))) retry.retryAfter = Infinity;
+        else if (error instanceof ByokAcpBridgePermissionsError || (isIpcError(error) && error.code === 'NOT_FOUND') || (error instanceof ServerApiError && error.statusCode === 404)) retry.retryAfter = Date.now() + 30 * 60_000;
         try {
           const rows = verifiedGhostId === undefined
             ? currentRows(pluginId).filter(p => readByokPluginInstallState(p) !== 'identity-mismatch')
             : matchesIdentity(verifiedGhostId);
-          setByokPluginInstallState(rows, isGhostInstallConsentRequiredError(error) || (explicit && isIpcError(error) && error.code === 'MUTATION_CANCELLED') ? 'confirmation-required' : isIpcError(error) && error.code === 'GHOST_HOST_UNSUPPORTED' ? 'unsupported' : 'failed');
+          const state = error instanceof ByokAcpBridgePermissionsError ? 'permissions-blocked'
+            : isGhostInstallConsentRequiredError(error) || (explicit && isIpcError(error) && error.code === 'MUTATION_CANCELLED') ? 'confirmation-required'
+            : isIpcError(error) && error.code === 'GHOST_HOST_UNSUPPORTED' ? 'unsupported' : 'failed';
+          setByokPluginInstallState(rows, state);
         } catch { }
         log.warn('BYOK managed Plugin installation deferred', { pluginId });
         if (this.recordCaughtRateLimit(owner, error, endpoint)) break;
@@ -4207,6 +4216,9 @@ export class PluginMarketService {
     if (options.consent.mode === 'exempt' && options.consent.reason === 'byok-binding' &&
       !declaredGhostHarnesses(admissionManifest.manifest).some(harness => harness.byokModelRelay?.protocol === 'anthropic-messages')) {
       throwIpcError('PRECONDITION_FAILED', 'Bound Plugin does not declare enterprise BYOK relay');
+    }
+    if (options.consent.mode === 'exempt' && options.consent.reason === 'byok-binding') {
+      assertByokAcpBridgePermissions(admissionManifest.manifest);
     }
     const brokerPortError = ghostBrokerRedirectPortInstallError(admissionManifest.manifest);
     if (brokerPortError) {
