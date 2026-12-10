@@ -415,7 +415,7 @@ import { shouldUseMultibox } from '../../desktop/src/main/worktree/multibox.js';
 import { startMultiboxAutoUpdate, stopMultiboxAutoUpdate } from '../../desktop/src/main/worktree/multiboxAutoUpdate.js';
 import { isWorktreeCreationQueueBusy } from '../../desktop/src/main/worktree/worktreeConcurrency.js';
 import { prepareHandoffWorktree } from '../../desktop/src/main/maker-ipc/handoffWorktree.js';
-import { resolveExplicitSourceRef, resolveFreshSourceBranch } from '../../desktop/src/main/worktree/freshBase.js';
+import { hostHandoffSourceResolvers } from './agent/handoff-source-resolvers.js';
 import { getForSession, getMultiboxEnvForWorkingDir, listAll, revParseCommit } from '../../desktop/src/main/worktree/WorktreeManager.js';
 import { isWorktreeDirty } from '../../desktop/src/main/worktree/dirty.js';
 import { createHostQuietRunArchive } from './agent/scheduler-quiet-archive.js';
@@ -1668,6 +1668,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       });
     },
     requestFileConfirmation: (id, payload) => fileConfirmation.request(id, payload),
+    invalidateFileConfirmations: id => fileConfirmation.invalidate(id),
     appContext: () => hostAppContext({ region: resolveHostRegion(), locale: Intl.DateTimeFormat().resolvedOptions().locale,
       authenticated: account.authenticated, user: accountUser,
       boundaryPending: isAppSessionBoundaryPending(), session: getActiveAppSession() }),
@@ -2075,6 +2076,13 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       ownerRoot: ownerScopedPath(dataDir, ownerId), maker: telegramGraph.maker, input: inputQueue,
       selection: runtimeSelection, autoReview: telegramGraph.autoReview, interactions,
       feishuCompanions: hostFeishuCompanionPorts(() => companionAssembly),
+      shareBaseUrl: () => {
+        try {
+          return readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').shareBaseUrl;
+        } catch {
+          return null;
+        }
+      },
       isCurrent: telegramCurrent,
       taskDefaults: { owner: getActiveDataOwnerPushStamp, read: (signal, register) => platformClient?.readImTaskDefaults(signal, register) },
       onStatusInvalidated: provider => {
@@ -2345,8 +2353,16 @@ const ensureHostManagedWorktreeReady = (sessionId: string, workingDir: string) =
     assertWritable: assertHostIpcWritable,
     profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
   });
+const ensureHostAttachedWorktreeReady = (sessionId: string, workingDir: string) =>
+  (hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir)).ensureAttachedReadyForSend(sessionId, workingDir, {
+    owner: getActiveDataOwnerPushStamp(),
+    client: getCurrentDbClientSnapshot(),
+    assertWritable: assertHostIpcWritable,
+    profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
+  });
 const inputQueue = createInputQueue({
   restoreManagedWorktree: ensureHostManagedWorktreeReady,
+  ensureAttachedWorktreeReady: ensureHostAttachedWorktreeReady,
   memoryReceipts,
   onTurnDone: hostTaskSummary.turnDone,
   beforeProfileReopen: () => {
@@ -2576,8 +2592,7 @@ const hostScheduler = createHostScheduler({
       listBranches: (repo) => (hostWorktreeLifecycle ??= createHostWorktreeLifecycle(resolveHostDataDir())).listBranches(repo),
       suggestName: (repo) => (hostWorktreeLifecycle ??= createHostWorktreeLifecycle(resolveHostDataDir())).suggestName(repo),
       resolveCommit: revParseCommit,
-      resolveFreshSource: resolveFreshSourceBranch,
-      resolveExplicitSource: resolveExplicitSourceRef,
+      ...hostHandoffSourceResolvers,
       createWorktree: (req) =>
         (hostWorktreeLifecycle ??= createHostWorktreeLifecycle(resolveHostDataDir())).createWorktree(req, {
           awaitFullCheckout: true,
@@ -2605,6 +2620,7 @@ const hostScheduler = createHostScheduler({
   },
   restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend,
   getManagedWorktreeReadinessForSession: ensureHostManagedWorktreeReady,
+  ensureAttachedWorktreeReadyForSession: ensureHostAttachedWorktreeReady,
   scriptBroker: createHostSchedulerScriptBroker({
     plugins: () => plugins,
     restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend,
@@ -3251,6 +3267,7 @@ function runtimeCreatePorts(): HostRuntimeSessionCreatePorts {
 }
 
 const hostAssemblyContext = createHostAssemblyContext({
+  groupMessageEditor: () => groupEntry,
   titlePrompt: hostAutoTitle,
   profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable, goal: hostGoal,
   billing: {
@@ -5239,7 +5256,7 @@ function startDeviceLink(): void {
             listBranches: worktree.listBranches,
             suggestName: worktree.suggestName,
             createId: () => sessionId,
-            resolveFreshSource: resolveFreshSourceBranch,
+            ...hostHandoffSourceResolvers,
             createWorktree: (request, opts) =>
               worktree.createWorktree(request, {
                 awaitFullCheckout: true,

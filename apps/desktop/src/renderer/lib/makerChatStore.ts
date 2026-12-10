@@ -2408,6 +2408,7 @@ export type SessionChatLightState = Pick<
   historyWindowHasIsland: boolean;
   queueHeadRetry: boolean;
   inputNotDispatched: boolean;
+  failedLocalCodexProviderId?: string;
   worktreeRestoreRecheckKey: string | null;
 };
 
@@ -9509,6 +9510,8 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
     errorRetryText: state.errorRetryText,
     inputNotDispatched: state.inputRecovery?.kind === 'queue-head'
       && queueHead?.clientId === state.inputRecovery.clientId,
+    failedLocalCodexProviderId: state.inputRecovery?.kind === 'queue-head' && queueHead?.clientId === state.inputRecovery.clientId
+      ? state.inputRecovery.failedLocalCodexProviderId : undefined,
     worktreeRestoreRecheckKey: worktreeRestoreRecheckKey(state.error, state.inputRecovery),
     queueHeadRetry: state.inputRecovery?.kind === 'queue-head'
       && queueHead?.clientId === state.inputRecovery.clientId
@@ -9577,6 +9580,7 @@ function lightStateEquals(a: SessionChatLightState, b: SessionChatLightState): b
     a.worktreeRestoreRecheckKey === b.worktreeRestoreRecheckKey &&
     a.queueHeadRetry === b.queueHeadRetry &&
     a.inputNotDispatched === b.inputNotDispatched &&
+    a.failedLocalCodexProviderId === b.failedLocalCodexProviderId &&
     a.errorCanContinue === b.errorCanContinue &&
     a.errorPersistId === b.errorPersistId &&
     a.disposedErrorPersistId === b.disposedErrorPersistId &&

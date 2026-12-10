@@ -28,6 +28,7 @@ function createPortableAccelerateFixture(options: {
   now?: () => number;
   mediaRoute?: DirectMediaRouteState;
   grantAccelerate?: boolean;
+  preferAccelerate?: () => boolean;
   directReadHedgeDelayMs?: number;
   directReadHeaderTimeoutMs?: number;
   directReadBodyTimeoutMs?: number;
@@ -65,15 +66,26 @@ function createPortableAccelerateFixture(options: {
     if (method === 'POST' && url.pathname.endsWith('/media')) {
       const body = JSON.parse(String(init!.body));
       totalExpected = body.size;
-      return jsonResponse({ id: 'obj-1', chunkBytes: 8 * 1024 * 1024, ...(body.transfer === MEDIA_TRANSFER_DIRECT ? { transfer: MEDIA_TRANSFER_DIRECT } : {}) });
+      const prefer = options.grantAccelerate !== false && options.preferAccelerate?.() === true;
+      return jsonResponse({
+        id: 'obj-1',
+        chunkBytes: 8 * 1024 * 1024,
+        ...(body.transfer === MEDIA_TRANSFER_DIRECT
+          ? { transfer: MEDIA_TRANSFER_DIRECT, ...(prefer ? { preferAccelerate: true } : {}) }
+          : {}),
+      });
     }
     if (url.pathname.endsWith('/upload')) {
       const body = JSON.parse(String(init!.body));
       const expiresAt = (options.now?.() ?? Date.now()) + 60_000;
+      const prefer = options.grantAccelerate !== false && options.preferAccelerate?.() === true;
       return jsonResponse({
         request: { method: 'POST', url: `https://storage.example.test/${id}?position=${body.offset}`, headers: { 'content-md5': body.md5 }, expiresAt },
         ...(options.grantAccelerate !== false
-          ? { accelerate: { method: 'POST', url: `https://storage-acc.example.test/${id}?position=${body.offset}`, headers: { 'content-md5': body.md5 }, expiresAt } }
+          ? {
+            accelerate: { method: 'POST', url: `https://storage-acc.example.test/${id}?position=${body.offset}`, headers: { 'content-md5': body.md5 }, expiresAt },
+            ...(prefer ? { preferAccelerate: true } : {}),
+          }
           : {}),
       });
     }
@@ -94,12 +106,18 @@ function createPortableAccelerateFixture(options: {
       return new Response(new Uint8Array(object.subarray(start, end + 1)), { status: 206, headers: { 'content-range': `bytes ${start}-${end}/${object.length}` } });
     }
     const expiresAt = (options.now?.() ?? Date.now()) + 60_000;
+    const prefer = options.grantAccelerate !== false && options.preferAccelerate?.() === true;
     return jsonResponse(
       {
         transfer: MEDIA_TRANSFER_DIRECT,
         size: stored.get(id)?.length ?? 10,
         request: { method: 'GET', url: `https://storage.example.test/${id}`, headers: {}, expiresAt },
-        accelerate: { method: 'GET', url: `https://storage-acc.example.test/${id}`, headers: {}, expiresAt },
+        ...(options.grantAccelerate !== false
+          ? {
+            accelerate: { method: 'GET', url: `https://storage-acc.example.test/${id}`, headers: {}, expiresAt },
+            ...(prefer ? { preferAccelerate: true } : {}),
+          }
+          : {}),
       },
       { [MEDIA_TRANSFER_HEADER]: MEDIA_TRANSFER_DIRECT },
     );
@@ -489,5 +507,103 @@ describe('mobile PortableAgentNetClient direct media acceleration and nativeMedi
     expect(fRead.calls.filter(c => c.includes('storage'))).toEqual([
       'GET storage.example.test/obj-1',
     ]);
+  });
+
+  it('passes standalone ArrayBuffer chunks directly to fetch without copying while slicing subarray views safely', async () => {
+    const receivedBodies: Array<{ kind: 'primary' | 'accelerate'; body: unknown }> = [];
+    let failPrimary = true;
+    const f = createPortableAccelerateFixture({
+      onStorage: (kind, _url, init) => {
+        receivedBodies.push({ kind, body: init.body });
+        if (kind === 'primary' && failPrimary) {
+          failPrimary = false;
+          return new Response('ServiceUnavailable', { status: 503 });
+        }
+        return undefined;
+      },
+    });
+    const created = await f.api.createMedia('peer', 9);
+    const standalone = new Uint8Array([104, 101, 108, 108, 111]);
+    await expect(f.api.putMediaChunk(created.id, 0, standalone)).resolves.toEqual({ received: 5, complete: false });
+    expect(receivedBodies).toHaveLength(2);
+    expect(receivedBodies[0]!.body).toBe(standalone);
+    expect(receivedBodies[1]!.body).toBe(standalone);
+
+    const backing = new Uint8Array([0, 0, 119, 111, 114, 108, 0, 0]);
+    const view = backing.subarray(2, 6);
+    await expect(f.api.putMediaChunk(created.id, 5, view)).resolves.toEqual({ received: 9, complete: true });
+    const thirdBody = receivedBodies[2]!.body as Uint8Array;
+    expect(thirdBody).not.toBe(view);
+    expect(thirdBody.byteOffset).toBe(0);
+    expect(thirdBody.byteLength).toBe(4);
+    expect(thirdBody.buffer.byteLength).toBe(4);
+    expect(f.stored.get('obj-1')?.toString('utf8')).toBe('helloworl');
+  });
+
+  it('uses accelerate on packet 1 for mobile upload and download when server hints preferAccelerate, returns to primary when hint clears, and suppresses broken accelerate', async () => {
+    let now = 500_000;
+    let preferHint = true;
+    let refuseAccelerate = false;
+    let slowPrimary = false;
+    const f = createPortableAccelerateFixture({
+      now: () => now,
+      preferAccelerate: () => preferHint,
+      onStorage: (kind) => {
+        if (kind === 'primary' && slowPrimary) now += 5_000;
+        if (kind === 'accelerate' && refuseAccelerate) return new Response('AccessDenied', { status: 403 });
+        return undefined;
+      },
+    });
+    const created1 = await f.api.createMedia('peer', 3 * MEDIA_PLAINTEXT_CHUNK_BYTES);
+    expect(f.api.directUploadChunkLimit(created1.id, created1.chunkBytes, 3 * MEDIA_PLAINTEXT_CHUNK_BYTES, 0)).toBe(created1.chunkBytes);
+    await expect(f.api.putMediaChunk(created1.id, 0, Buffer.from('hello'))).resolves.toEqual({ received: 5, complete: false });
+    expect(f.calls.filter(c => c.includes('storage'))).toEqual(['POST storage-acc.example.test/obj-1']);
+
+    f.stored.set('obj-1', Buffer.from('helloworld'));
+    f.calls.length = 0;
+    await expect(f.api.withMediaResponse('obj-1', 'bytes=0-4', r => r.text())).resolves.toBe('hello');
+    expect(f.calls.filter(c => c.includes('storage'))).toEqual(['GET storage-acc.example.test/obj-1']);
+
+    preferHint = false;
+    f.stored.clear();
+    f.calls.length = 0;
+    const created2 = await f.api.createMedia('peer', 3 * MEDIA_PLAINTEXT_CHUNK_BYTES);
+    expect(f.api.directUploadChunkLimit(created2.id, created2.chunkBytes, 3 * MEDIA_PLAINTEXT_CHUNK_BYTES, 0)).toBe(DIRECT_UPLOAD_PROBE_CHUNK_BYTES);
+    await expect(f.api.putMediaChunk(created2.id, 0, Buffer.from('hello'))).resolves.toEqual({ received: 5, complete: false });
+    expect(f.calls.filter(c => c.includes('storage'))).toEqual(['POST storage.example.test/obj-1']);
+
+    f.api.resetMediaRoutes();
+    preferHint = true;
+    refuseAccelerate = true;
+    f.stored.clear();
+    f.calls.length = 0;
+    const created3 = await f.api.createMedia('peer', 5);
+    await expect(f.api.putMediaChunk(created3.id, 0, Buffer.from('hello'))).resolves.toEqual({ received: 5, complete: true });
+    expect(f.calls.filter(c => c.includes('storage'))).toEqual([
+      'POST storage-acc.example.test/obj-1',
+      'POST storage.example.test/obj-1',
+    ]);
+
+    slowPrimary = true;
+    f.stored.clear();
+    f.calls.length = 0;
+    const created4 = await f.api.createMedia('peer', 5);
+    await expect(f.api.putMediaChunk(created4.id, 0, Buffer.from('hello'))).resolves.toEqual({ received: 5, complete: true });
+    expect(f.calls.filter(c => c.includes('storage'))).toEqual(['POST storage.example.test/obj-1']);
+
+    f.stored.clear();
+    f.calls.length = 0;
+    const created4b = await f.api.createMedia('peer', 5);
+    await expect(f.api.putMediaChunk(created4b.id, 0, Buffer.from('hello'))).resolves.toEqual({ received: 5, complete: true });
+    expect(f.calls.filter(c => c.includes('storage'))).toEqual(['POST storage.example.test/obj-1']);
+
+    slowPrimary = false;
+    refuseAccelerate = false;
+    now += DIRECT_ACCELERATE_PREFERENCE_TTL_MS + 1;
+    f.stored.clear();
+    f.calls.length = 0;
+    const created5 = await f.api.createMedia('peer', 5);
+    await expect(f.api.putMediaChunk(created5.id, 0, Buffer.from('hello'))).resolves.toEqual({ received: 5, complete: true });
+    expect(f.calls.filter(c => c.includes('storage'))).toEqual(['POST storage-acc.example.test/obj-1']);
   });
 });

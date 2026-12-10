@@ -72,6 +72,19 @@ it('delivers cindy://settings/builtin-tools through the live bridge and cold-sta
   expect(takePendingDeepLink()).toEqual({ type: 'settings', tab: 'builtin-tools' });
 });
 
+it('delivers cindy://settings/im-bot with group and app through the live bridge and cold-start buffer and drops invalid imApp', () => {
+  const { received, deliver } = connect();
+  const expected = { type: 'settings', tab: 'im-bot', imGroup: 'cindy', imApp: 'feishu' };
+  handleIncomingDeepLink('cindy://settings/im-bot?group=cindy&app=feishu', 'open-url');
+  deliver({ type: 'settings', tab: 'im-bot', imGroup: 'cindy', imApp: 'invalid-app' });
+  deliver({ type: 'settings', tab: 'remote-control', imApp: 'feishu' });
+  expect(received).toEqual([expected]);
+  setDeepLinkMainWindow(null);
+  handleIncomingDeepLink('cindy://settings/im-bot?group=cindy&app=feishu', 'argv');
+  expect(takePendingDeepLink()).toEqual(expected);
+  expect(takePendingDeepLink()).toBeNull();
+});
+
 it('delivers cindy://plugins links through the live bridge and cold-start buffer', () => {
   const { received } = connect();
   handleIncomingDeepLink('cindy://plugins/my-browser', 'open-url');

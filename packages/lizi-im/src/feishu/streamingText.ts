@@ -55,32 +55,41 @@ function planSnapshotKey(plan: StreamingPlanSnapshot | null): string {
   return plan && plan.items.length > 0 ? JSON.stringify(plan) : '';
 }
 
+function readShareBaseUrl(getter?: () => string | null | undefined): string | null {
+  if (!getter) return null;
+  try {
+    return getter() ?? null;
+  } catch {
+    return null;
+  }
+}
+
 function fitIntermediateCard(
   text: string,
   footerNote?: string,
+  shareBaseUrl: string | null = null,
   plan?: StreamingPlanSnapshot | null,
 ): unknown {
   const effectiveFooter = footerNote && !hasTrailingSharedBotSignature(text) ? footerNote : undefined;
   const activePlan = plan && plan.items.length > 0 ? plan : null;
-  const full = buildMarkdownCardV2(text, effectiveFooter, activePlan);
+  const cardOf = (markdown: string, snapshot?: StreamingPlanSnapshot | null): unknown =>
+    buildMarkdownCardV2(markdown, effectiveFooter, shareBaseUrl, snapshot);
+  const full = cardOf(text, activePlan);
   if (fitsOneCard(full, text)) return full;
   const suffix = transportMessages.streaming.replyContinues;
   const cut = cutMarkdownPrefix(text, (chunk) =>
-    fitsOneCard(buildMarkdownCardV2(`${chunk}${suffix}`, effectiveFooter, activePlan), chunk),
+    fitsOneCard(cardOf(`${chunk}${suffix}`, activePlan), chunk),
   );
-  if (cut) return buildMarkdownCardV2(`${cut.chunk}${suffix}`, effectiveFooter, activePlan);
+  if (cut) return cardOf(`${cut.chunk}${suffix}`, activePlan);
   if (activePlan) {
-    const planOnly = buildMarkdownCardV2(suffix.trim(), effectiveFooter, activePlan);
+    const planOnly = cardOf(suffix.trim(), activePlan);
     if (fitsOneCard(planOnly, suffix.trim())) return planOnly;
     const cutWithoutPlan = cutMarkdownPrefix(text, (chunk) =>
-      fitsOneCard(buildMarkdownCardV2(`${chunk}${suffix}`, effectiveFooter), chunk),
+      fitsOneCard(cardOf(`${chunk}${suffix}`), chunk),
     );
-    return buildMarkdownCardV2(
-      cutWithoutPlan ? `${cutWithoutPlan.chunk}${suffix}` : suffix.trim(),
-      effectiveFooter,
-    );
+    return cardOf(cutWithoutPlan ? `${cutWithoutPlan.chunk}${suffix}` : suffix.trim());
   }
-  return buildMarkdownCardV2(suffix.trim(), effectiveFooter);
+  return cardOf(suffix.trim());
 }
 
 interface FinalPart {
@@ -94,6 +103,7 @@ function buildFinalCardsAttempt(
   extraImageKeys: readonly string[],
   process: StreamingProcessRecord | undefined,
   effectiveFooter: string | undefined,
+  shareBaseUrl: string | null,
   expandedPlan: StreamingPlanSnapshot | undefined,
 ): { cards: unknown[]; overflowed: boolean } {
   const cardOf = (part: FinalPart, first: boolean, partNote?: string, cardFooter?: string): unknown =>
@@ -105,6 +115,7 @@ function buildFinalCardsAttempt(
       ...(first && !process && expandedPlan ? { plan: expandedPlan } : {}),
       ...(partNote ? { partNote } : {}),
       ...(cardFooter ? { footerNote: cardFooter } : {}),
+      shareBaseUrl,
     });
   const whole = cardOf({ text, extras: extraImageKeys }, true, undefined, effectiveFooter);
   if (fitsOneCard(whole, text)) return { cards: [whole], overflowed: false };
@@ -143,7 +154,7 @@ function buildFinalCardsAttempt(
   const total = parts.length;
   if (total === 0) {
     return {
-      cards: [buildMarkdownCardV2(transportMessages.streaming.deliveryFailed, effectiveFooter)],
+      cards: [buildMarkdownCardV2(transportMessages.streaming.deliveryFailed, effectiveFooter, shareBaseUrl)],
       overflowed: true,
     };
   }
@@ -161,6 +172,7 @@ function buildFinalCardsAttempt(
     return buildMarkdownCardV2(
       transportMessages.streaming.deliveryFailed,
       isLast ? effectiveFooter : undefined,
+      shareBaseUrl,
     );
   });
   return { cards, overflowed };
@@ -172,6 +184,7 @@ function buildFinalCards(
   extraImageKeys: readonly string[],
   process: StreamingProcessRecord | undefined,
   footerNote?: string,
+  shareBaseUrl: string | null = null,
   expandedPlan?: StreamingPlanSnapshot,
 ): unknown[] {
   const effectiveFooter = footerNote && !hasTrailingSharedBotSignature(text) ? footerNote : undefined;
@@ -181,6 +194,7 @@ function buildFinalCards(
     extraImageKeys,
     process,
     effectiveFooter,
+    shareBaseUrl,
     expandedPlan,
   );
   if (!primary.overflowed) return primary.cards;
@@ -191,6 +205,7 @@ function buildFinalCards(
       extraImageKeys,
       { title: process.title, lines: process.lines },
       effectiveFooter,
+      shareBaseUrl,
       undefined,
     );
     if (!withoutPlan.overflowed) return withoutPlan.cards;
@@ -202,6 +217,7 @@ function buildFinalCards(
       extraImageKeys,
       undefined,
       effectiveFooter,
+      shareBaseUrl,
       undefined,
     );
     if (!withoutHeader.overflowed) return withoutHeader.cards;
@@ -224,6 +240,7 @@ export interface FeishuStreamingDeps {
   };
   log: { debug(message: string): void; warn(message: string): void; error(message: string): void };
   footerNote?: string;
+  shareBaseUrl?: () => string | null | undefined;
   bind?<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R;
 }
 
@@ -353,7 +370,8 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
     const snapshot = this.buffer;
     this.inFlight = (async () => {
       try {
-        const card = fitIntermediateCard(text, this.deps.footerNote, planSnapshot);
+        const shareBaseUrl = readShareBaseUrl(this.deps.shareBaseUrl);
+        const card = fitIntermediateCard(text, this.deps.footerNote, shareBaseUrl, planSnapshot);
         if (this.messageIdValue === null) this.messageIdValue = await this.deps.createCard(card);
         else await this.deps.updateCard(this.messageIdValue, card);
         this.flushed = snapshot;
@@ -469,6 +487,7 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
     const fileOnly = cardTextTrimmed.length === 0 && !hasAnyImage && fileLinks.length > 0;
     let cards: unknown[];
     let answered = true;
+    const shareBaseUrl = readShareBaseUrl(deps.shareBaseUrl);
     if (fileOnly) {
       cards = buildFinalCards(
         transportMessages.streaming.fileSentDone(fileLinks.length),
@@ -476,6 +495,7 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
         [],
         this.process,
         deps.footerNote,
+        shareBaseUrl,
         this.finalPlan,
       );
     } else if (hasAnyImage) {
@@ -485,6 +505,7 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
         extraImageKeys,
         this.process,
         deps.footerNote,
+        shareBaseUrl,
         this.finalPlan,
       );
     } else if (cardTextTrimmed.length > 0 || hasStructuredPlan) {
@@ -494,10 +515,11 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
         [],
         this.process,
         deps.footerNote,
+        shareBaseUrl,
         this.finalPlan,
       );
     } else {
-      cards = [buildMarkdownCardV2(transportMessages.streaming.deliveryFailed, deps.footerNote)];
+      cards = [buildMarkdownCardV2(transportMessages.streaming.deliveryFailed, deps.footerNote, shareBaseUrl)];
       answered = false;
     }
     try {
@@ -588,6 +610,7 @@ function personalDeps(
       },
     },
     log,
+    shareBaseUrl: () => readShareBaseUrl(scope.shareBaseUrl),
     bind: (fn) => bindScope(scope, fn),
   };
 }

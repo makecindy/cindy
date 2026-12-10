@@ -62,6 +62,21 @@ function setup(
 const PLAN = { kind: 'claude-code' as const, model: 'opus', providerId: 'anthropic', exclude: new Set<string>() };
 
 describe('provider group guest relay planner', () => {
+  it.each([
+    { agentDeviceId: 'other-device' },
+    { providerId: 'other-provider' },
+    { kind: 'share' as const },
+    { paused: true },
+    { key: 'other-member' },
+  ])('rejects a selected device when its current group entry changes to %j', (change) => {
+    const current = { ...MINI };
+    const { relay } = setup([current], { ...CONFIG, members: [current] });
+    const selected = { memberKey: MINI.key, agentDeviceId: 'mini', providerId: MINI.providerId, sameAccount: true };
+    expect(relay.isSwitchMemberCurrent?.(PLAN.providerId, selected)).toBe(true);
+    Object.assign(current, change);
+    expect(relay.isSwitchMemberCurrent?.(PLAN.providerId, selected)).toBe(false);
+  });
+
   it('avoids a confirmed full executor across guests and restores it on live capacity', async () => {
     const env = setup([MINI, FRIEND]);
     let available = false;

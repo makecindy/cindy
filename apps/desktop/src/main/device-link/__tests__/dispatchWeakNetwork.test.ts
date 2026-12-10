@@ -110,7 +110,7 @@ import { setRemoteBotSessionLookup } from '../remoteBotSessionBoundary';
 import { registerRemoteResourceHandlers } from '../remoteResourcesCore.js';
 import { remoteResourceRegistry } from '../remoteResourceRegistry.js';
 import * as subscriptions from '../subscriptions';
-import { tapWindowBroadcast, tapRemoteModelCatalogChange } from '../broadcast-tap';
+import { setBroadcastTapListener, tapWindowBroadcast, tapRemoteModelCatalogChange } from '../broadcast-tap';
 import { guardViewPackageReply } from '../../mcp-apps/viewPackage.js';
 import { createOrcaCatalogAuthority } from '../orcaCatalogAuthority';
 import { beginAppSessionBoundary } from '../../appSessionState';
@@ -142,6 +142,13 @@ function mkClient(
 
 const backpressure = () => new DeviceLinkError('BACKPRESSURE', 'websocket send buffer is full');
 const notConnected = () => new DeviceLinkError('NOT_CONNECTED', 'not connected to relay');
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
 
 type LinkedWsHandler = (...args: never[]) => void;
 
@@ -672,6 +679,36 @@ describe('[1] link-accept 发送失败的有限重试', () => {
       ['source-c', 'maker:model-catalog:changed', {}],
       ['controller-a', 'maker:model-catalog:changed', {}],
     ]);
+  });
+
+  it('starts a fresh host catalog read after an invalidation arrives during an in-flight read', async () => {
+    const client = mkClient();
+    const first = deferred<unknown>();
+    const second = deferred<unknown>();
+    const read = vi.fn()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    invokeRegistry.register('maker:model-catalog:read', read);
+    __testing.setActiveClient(client as never);
+    setBroadcastTapListener(__testing.forwardPush);
+    try {
+      const payload = { channel: 'maker:model-catalog:read', args: [{ op: 'locations' }] };
+      const firstInvoke = __testing.handleInvoke(client as never, 'controller-a', 'catalog-1', payload);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledOnce();
+
+      tapWindowBroadcast('maker:model-catalog:changed', {});
+      const secondInvoke = __testing.handleInvoke(client as never, 'controller-a', 'catalog-2', payload);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledTimes(2);
+
+      first.resolve({ version: 1 });
+      second.resolve({ version: 2 });
+      await Promise.all([firstInvoke, secondInvoke]);
+    } finally {
+      setBroadcastTapListener(null);
+      invokeRegistry.reset();
+    }
   });
 
   it('notifies only the successfully accepted ordinary peer after a failed inbound open', () => {

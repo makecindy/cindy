@@ -299,6 +299,7 @@ export interface HookDispatcher {
 export const HOOK_ROUTE_UNAVAILABLE_PREFIX = 'hook session route unavailable:';
 
 const HOOK_LOGGABLE_ERROR_REASONS: ReadonlyMap<string, string> = new Map([
+  ['orca_worker_archived_mid_turn', 'orca_worker_archived_mid_turn'],
   ['upstream-overload', 'upstream-overload'],
   ['UPSTREAM_OVERLOADED', 'upstream-overload'],
   ['codex_reconnect_stalled', 'codex_reconnect_stalled'],

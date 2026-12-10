@@ -112,6 +112,7 @@ const { historyInvoke, historyOpenLink, historyCloseEpoch, historyCloseListeners
     historyCloseListeners: new Set<(peer: string) => void>(), historyCrossRegion: vi.fn(() => false), historyLogger: logger };
 });
 vi.mock('../../device-link/index.js', () => ({
+  getSelfDeviceId: () => CONTROLLER,
   isDeviceLinkPeerOnline: vi.fn(() => false),
   remoteBackgroundInvoke: (...args: unknown[]) => historyInvoke(...args),
   openRemoteLink: (...args: unknown[]) => historyOpenLink(...args),
@@ -2518,6 +2519,43 @@ describe('a plugin engine of another computer', () => {
     },
   );
 
+  it.each([
+    ['ordinary', undefined, true],
+    ['project-context', teammateProfile(true), true],
+    ['isolated', teammateProfile(false), false],
+  ] as const)('carries the %s ACP Skill grant to the executing host', async (_name, botRuntimeProfile, allowed) => {
+    const { host, started } = createPluginEngineHost();
+    try {
+      const handle = await startRemoteAgentSession('acp', {
+        sessionId: 'acp-grant', workingDir: project, model: 'default', providerId: ENGINE, botRuntimeProfile,
+      }, makeDeps(host));
+      try {
+        expect(hostedStartOptions(started[0]).deviceHosted?.acpSkillsAllowed === true).toBe(allowed);
+        expect(started[0].options).not.toHaveProperty('botRuntimeProfile');
+      } finally {
+        await handle.close({ reason: 'navigation' });
+      }
+    } finally {
+      host.dispose();
+    }
+  });
+
+  it('requires a policy-aware host before opening isolated ACP with hosted Skills', async () => {
+    const { host, started } = createPluginEngineHost();
+    const deps = makeDeps(host);
+    try {
+      await expect(startRemoteAgentSession('acp', {
+        sessionId: 'acp-legacy', workingDir: project, model: 'default', providerId: ENGINE, botRuntimeProfile: teammateProfile(false),
+      }, { ...deps, invoke: async args => {
+        const result = await deps.invoke(args);
+        return (args[0] as { op: string }).op === 'caps' ? { ...result as object, pluginEngineSkillPolicy: undefined } : result;
+      } })).rejects.toThrow(/REMOTE_AGENT_PEER_TOO_OLD/);
+      expect(started).toHaveLength(0);
+    } finally {
+      host.dispose();
+    }
+  });
+
   it.skipIf(process.platform === 'win32')('returns overlapping plugin Bash searches to their callers in completion order', async () => {
     fs.writeFileSync(path.join(project, 'match.txt'), 'CINDY_RG_PROBE');
     const { host, started } = createPluginEngineHost();
@@ -2999,9 +3037,11 @@ describe('a plugin engine of another computer', () => {
 
     const handle = await startRemoteAgentSession('acp', {
       sessionId: 'guest-plugin-task', workingDir: project, model: 'deepseek-v4', providerId: ENGINE, permissionMode: 'default',
+      botRuntimeProfile: teammateProfile(false),
     }, makeDeps(host));
     expect(started).toHaveLength(2);
     expect(started[1].guest).toBe(true);
+    expect(hostedStartOptions(started[1]).deviceHosted?.acpSkillsAllowed).toBeUndefined();
     expect(hostInputs).toHaveLength(0);
 
     handle.setInteractionResolver(async (): Promise<InteractionDecision> => ({ kind: 'permission', behavior: 'allow' }));

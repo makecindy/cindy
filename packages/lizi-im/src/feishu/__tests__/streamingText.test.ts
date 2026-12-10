@@ -36,7 +36,7 @@ function requestBytes(card: unknown): number {
   return Buffer.byteLength(JSON.stringify({ content: JSON.stringify(card) }), 'utf8');
 }
 
-type CardElement = { tag: string; content?: string; img_key?: string };
+type CardElement = { tag: string; content?: string; img_key?: string; elements?: CardElement[] };
 
 function cardElements(card: unknown): CardElement[] {
   return (card as { body: { elements: CardElement[] } }).body.elements;
