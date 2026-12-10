@@ -31,16 +31,23 @@ export async function startNewTaskTeam(
   const firstMessageAtMs = firstMessageIdentity ? Date.parse(firstMessageIdentity.createdAt) : NaN;
   const hasFirstMessageTime = Number.isFinite(firstMessageAtMs);
   const leadInputBeforeMs = goalInputBeforeMs ?? firstMessageAtMs;
+  const appendedInputBeforeMs = Number.isFinite(leadInputBeforeMs) ? leadInputBeforeMs : Date.now();
   let leadInputAccepted = false;
   let assignment: DeferredUiAssignment | undefined;
+  const appendedAssignments = new Map<string, DeferredUiAssignment>();
+  const onAssignmentFailure = (err: unknown) => {
+    log.warn('Could not dispatch a Worker assignment', err);
+    if (isDataOwnerGenerationCurrent(owner)) toast.error(i18n.t('newChat.collaboration.assignmentFailed'));
+  };
   const dispatchAssignment = (waitForLeadHistory: boolean) => {
     if (!assignment || !isDataOwnerGenerationCurrent(owner)) return;
     const task = assignment;
     assignment = undefined;
-    void dispatchDeferredUiAssignment(leadSessionId, task, { waitForLeadHistory }).catch(err => {
-      log.warn('Could not dispatch the first Worker assignment', err);
-      if (isDataOwnerGenerationCurrent(owner)) toast.error(i18n.t('newChat.collaboration.assignmentFailed'));
-    });
+    void dispatchDeferredUiAssignment(leadSessionId, task, { waitForLeadHistory }).catch(onAssignmentFailure);
+  };
+  const dispatchAppendedAssignment = (assignment: DeferredUiAssignment, waitForLeadHistory: boolean) => {
+    if (!isDataOwnerGenerationCurrent(owner)) return;
+    void dispatchDeferredUiAssignment(leadSessionId, assignment, { appended: true, waitForLeadHistory }).catch(onAssignmentFailure);
   };
   const run = orcaTeamEnableRuns.start({
     leadSessionId,
@@ -54,7 +61,11 @@ export async function startNewTaskTeam(
           : member.form.role,
     })),
     enableFirst: request => enable({ ...request, deviceId, deferredLeadInput: leadInput }),
-    append: request => requestCreateOrcaMember({ ...request, deviceId }),
+    append: request => requestCreateOrcaMember({
+      ...request,
+      deviceId,
+      form: request.form.initialTask.trim() ? { ...request.form, initialTask: '' } : request.form,
+    }),
   }, team.draft, (result, form) => {
     if (result.uiAssignmentSnapshotBeforeMs === undefined) return;
     assignment = createDeferredUiAssignment({
@@ -69,9 +80,24 @@ export async function startNewTaskTeam(
     rememberDeferredUiAssignment(leadSessionId, assignment);
     if (leadInputAccepted) dispatchAssignment(hasFirstMessageTime);
   }, {
+    onAppendedCreated: (result, form) => {
+      const task = createDeferredUiAssignment({
+        options: { workerAgent: form.agent, deferDelegateTask: true, delegateTask: form.initialTask },
+        workerSessionId: result.workerSessionId,
+        snapshotBeforeMs: appendedInputBeforeMs,
+        leadMessageClientId: firstMessageIdentity?.clientId,
+        deviceId,
+      });
+      if (!task) return;
+      rememberDeferredUiAssignment(leadSessionId, task, { appended: true });
+      if (leadInputAccepted) dispatchAppendedAssignment(task, hasFirstMessageTime);
+      else appendedAssignments.set(task.workerSessionId, task);
+    },
     onLeadInputSent: () => {
       leadInputAccepted = true;
       dispatchAssignment(true);
+      for (const task of appendedAssignments.values()) dispatchAppendedAssignment(task, true);
+      appendedAssignments.clear();
     },
   });
   if (!run) return;

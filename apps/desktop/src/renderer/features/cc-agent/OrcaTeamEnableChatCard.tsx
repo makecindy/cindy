@@ -14,15 +14,19 @@ import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 
 export const OrcaTeamProgressViewContext = createContext<string | null>(null);
 
-function MemberStatus({ member, progress }: { member: TeamEnableMember; progress: OrcaQueuedMemberProgress['progress'] }) {
+function MemberStatus({ member, progress, assignmentReceipt }: {
+  member: TeamEnableMember;
+  progress: OrcaQueuedMemberProgress['progress'];
+  assignmentReceipt?: 'queued' | 'accepted';
+}) {
   const { t } = useTranslation();
   const { form } = member;
   switch (progress.status) {
     case 'created': {
       const outcome = progress.dispatchOutcome;
       const confirmed = outcome?.kind === 'session-dispatch' && outcome.dispatched;
-      const queued = confirmed && 'wakeKind' in outcome && outcome.wakeKind === 'queued';
-      const dispatched = progress.dispatched === true || confirmed;
+      const queued = assignmentReceipt === 'queued' || (confirmed && 'wakeKind' in outcome && outcome.wakeKind === 'queued');
+      const dispatched = progress.dispatched === true || confirmed || assignmentReceipt !== undefined;
       const showDispatchWarning = Boolean(form.initialTask?.trim()) && !dispatched;
       const rejected = outcome?.kind === 'host-send' && outcome.code !== 'DELIVERY_UNKNOWN'
         || outcome?.kind === 'session-dispatch' && !outcome.dispatched;
@@ -68,6 +72,7 @@ function TeamCreationCard({ run }: { run: TeamEnableRun }) {
   const viewId = useContext(OrcaTeamProgressViewContext);
   const { queue } = run;
   const snapshot = useSyncExternalStore(queue.subscribe, queue.getSnapshot);
+  const assignmentReceipts = useSyncExternalStore(orcaTeamEnableRuns.subscribe, () => orcaTeamEnableRuns.getAppendedAssignmentReceipts(run));
   useSyncExternalStore(revokedDevicesStore.subscribe, revokedDevicesStore.getSnapshot);
   const running = snapshot.status !== 'finished';
   const ready = snapshot.members.filter(({ progress }) => progress.status === 'created').length;
@@ -113,7 +118,9 @@ function TeamCreationCard({ run }: { run: TeamEnableRun }) {
                 </div>
               </div>
               <div className="ml-auto max-w-full text-right text-12 [overflow-wrap:anywhere]">
-                <MemberStatus member={member} progress={progress} />
+                <MemberStatus member={member} progress={progress} assignmentReceipt={
+                  progress.status === 'created' ? assignmentReceipts.get(progress.workerSessionId) : undefined
+                } />
               </div>
             </li>
           );

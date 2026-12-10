@@ -32,6 +32,9 @@ interface TeamEnableRun {
 }
 
 type TeamChatCard = { leadSessionId: string; clientId: string; createdAt: string };
+type CreatedMember = Extract<OrcaMemberCreationResult, { status: 'created' }>;
+type AppendedAssignmentReceipts = ReadonlyMap<string, 'queued' | 'accepted'>;
+const emptyAssignmentReceipts: AppendedAssignmentReceipts = new Map();
 
 let snapshot: {
   runs: readonly TeamEnableRun[];
@@ -48,6 +51,7 @@ const runState = new Map<TeamEnableRun, {
   pendingNewTaskView: boolean;
   leadInputSent: boolean;
   firstAssignmentConfirmed: boolean;
+  appendedAssignmentReceipts: AppendedAssignmentReceipts;
   onLeadInputSent?: () => void;
   noteTeamEnd: (event: TeamEndEvent) => void;
   deviceId: string | undefined;
@@ -127,13 +131,14 @@ export const orcaTeamEnableRuns = {
     return snapshot.runs.find(run => run.id === runId && runState.get(run)?.card?.leadSessionId === sessionId);
   },
   start(input: EnableTeamInput, draft: WorkerTeamDraft, onFirstCreated: (
-    result: Extract<OrcaMemberCreationResult, { status: 'created' }>,
+    result: CreatedMember,
     form: CreateWorkerForm,
     foreground: boolean,
-  ) => void, { viewId, createsCompanionLead = false, onLeadInputSent }: {
+  ) => void, { viewId, createsCompanionLead = false, onLeadInputSent, onAppendedCreated }: {
     viewId?: string;
     createsCompanionLead?: boolean;
     onLeadInputSent?: () => void;
+    onAppendedCreated?: (result: CreatedMember, form: CreateWorkerForm) => void;
   }): TeamEnableRun | null {
     if (!isOrcaTeamModeEnabled() || input.members.length === 0) return null;
     const previousRuns = snapshot.runs.filter(run => isTeamEnableRunForSession(run, input.leadSessionId));
@@ -160,6 +165,7 @@ export const orcaTeamEnableRuns = {
       pendingNewTaskView: viewId === undefined,
       leadInputSent: false,
       firstAssignmentConfirmed: false,
+      appendedAssignmentReceipts: emptyAssignmentReceipts,
       onLeadInputSent,
       noteTeamEnd,
       deviceId,
@@ -192,7 +198,8 @@ export const orcaTeamEnableRuns = {
     function onQueueChange() {
       if (!isDataOwnerGenerationCurrent(owner) || !snapshot.runs.includes(run)) return;
       const current = queue.getSnapshot();
-      const changed = current.leadSessionId !== observed.leadSessionId || current.status !== observed.status;
+      const previous = observed;
+      const changed = current.leadSessionId !== previous.leadSessionId || current.status !== previous.status;
       observed = current;
       const first = current.members[0]?.progress;
       if ((first?.status === 'created' || first?.status === 'uncertain') && first.leadSessionId
@@ -200,6 +207,15 @@ export const orcaTeamEnableRuns = {
       if (createsCompanionLead && first?.status === 'created' && current.leadSessionId === first.leadSessionId
         && first.leadSessionId !== input.leadSessionId) insertChatCard(first.leadSessionId);
       if (changed) publish({ ...snapshot });
+      if (onAppendedCreated) {
+        for (let index = 1; index < current.members.length; index++) {
+          const { progress } = current.members[index];
+          if (progress.status === 'created' && previous.members[index].progress.status !== 'created'
+            && current.leadSessionId === progress.leadSessionId) {
+            onAppendedCreated(progress, input.members[index].form);
+          }
+        }
+      }
       if (notifiedFirstCreated || first?.status !== 'created' || current.leadSessionId !== first.leadSessionId) return;
       notifiedFirstCreated = true;
       queueMicrotask(() => {
@@ -250,6 +266,18 @@ export const orcaTeamEnableRuns = {
   },
   hasConfirmedFirstAssignment(run: TeamEnableRun) {
     return runState.get(run)?.firstAssignmentConfirmed === true;
+  },
+  confirmAppendedAssignment(leadSessionId: string, workerSessionId: string, queued: boolean) {
+    const run = snapshot.runs.find(item => item.sourceSessionId === leadSessionId && runState.get(item)?.newTask
+      && item.queue.getSnapshot().members.slice(1).some(({ progress }) =>
+        progress.status === 'created' && progress.workerSessionId === workerSessionId));
+    const state = run && runState.get(run);
+    if (!state || state.appendedAssignmentReceipts.has(workerSessionId)) return;
+    state.appendedAssignmentReceipts = new Map(state.appendedAssignmentReceipts).set(workerSessionId, queued ? 'queued' : 'accepted');
+    publish({ ...snapshot });
+  },
+  getAppendedAssignmentReceipts(run: TeamEnableRun): AppendedAssignmentReceipts {
+    return runState.get(run)?.appendedAssignmentReceipts ?? emptyAssignmentReceipts;
   },
   view(run: TeamEnableRun, viewId: string) {
     if (isOrcaTeamModeEnabled() && snapshot.runs.includes(run)) publish({ ...snapshot, viewing: { run, viewId } });

@@ -34,6 +34,10 @@ function assignmentKey(leadSessionId: string, workerSessionId: string): string {
   return `${activeDataOwnerId ?? ''}\u0000${leadSessionId}\u0000${workerSessionId}`;
 }
 
+function appendedAssignmentKey(leadSessionId: string, workerSessionId: string): string {
+  return `${leadSessionId}\u0000${workerSessionId}`;
+}
+
 function readTable(): Record<string, StoredAssignment> {
   try {
     const raw = window.localStorage.getItem(storageKey());
@@ -70,11 +74,13 @@ export function setDeferredUiAssignmentOwner(ownerId: string | null): void {
 export function rememberDeferredUiAssignment(
   leadSessionId: string,
   assignment: DeferredUiAssignment | undefined,
+  { appended = false }: { appended?: boolean } = {},
 ): void {
   if (!assignment) return;
   consumedAssignments.delete(assignmentKey(leadSessionId, assignment.workerSessionId));
   const table = readTable();
-  table[leadSessionId] = { assignment, state: 'pending', createdAt: Date.now() };
+  const entryKey = appended ? appendedAssignmentKey(leadSessionId, assignment.workerSessionId) : leadSessionId;
+  table[entryKey] = { assignment, state: 'pending', createdAt: Date.now() };
   writeTable(table);
 }
 
@@ -97,7 +103,7 @@ export function createDeferredUiAssignment(params: {
   };
 }
 
-export function getRecoverableDeferredUiAssignment(params: {
+interface RecoveryInput {
   leadSessionId: string;
   messages: ReadonlyArray<{
     clientId?: string;
@@ -107,8 +113,9 @@ export function getRecoverableDeferredUiAssignment(params: {
   }>;
   deviceId?: string;
   remoteRouteUnavailable: boolean;
-}): DeferredUiAssignment | undefined {
-  const stored = readTable()[params.leadSessionId];
+}
+
+function recoverAssignment(stored: StoredAssignment | undefined, params: RecoveryInput): DeferredUiAssignment | undefined {
   if (stored?.state !== 'pending') return undefined;
   if (
     stored.assignment.deviceId
@@ -131,17 +138,36 @@ export function getRecoverableDeferredUiAssignment(params: {
   return hasDurableUserAfterSnapshot ? stored.assignment : undefined;
 }
 
+export function getRecoverableDeferredUiAssignment(params: RecoveryInput): DeferredUiAssignment | undefined {
+  return recoverAssignment(readTable()[params.leadSessionId], params);
+}
+
+export function getRecoverableAppendedUiAssignments(params: RecoveryInput): DeferredUiAssignment[] {
+  return Object.entries(readTable()).flatMap(([key, stored]) => {
+    if (key !== appendedAssignmentKey(params.leadSessionId, stored.assignment.workerSessionId)) return [];
+    const recovered = recoverAssignment(stored, params);
+    return recovered ? [recovered] : [];
+  });
+}
+
 export function dispatchDeferredUiAssignment(
   leadSessionId: string,
   assignment: DeferredUiAssignment | undefined,
-  options: { waitForLeadHistory?: boolean } = {},
+  options: { waitForLeadHistory?: boolean; appended?: boolean } = {},
 ): Promise<void> {
-  const existing = dispatchesInFlight.get(leadSessionId);
+  if (options.appended && !assignment) return Promise.resolve();
+  const entryKey = options.appended && assignment
+    ? appendedAssignmentKey(leadSessionId, assignment.workerSessionId)
+    : leadSessionId;
+  const dispatchKey = options.appended && assignment
+    ? assignmentKey(leadSessionId, assignment.workerSessionId)
+    : leadSessionId;
+  const existing = dispatchesInFlight.get(dispatchKey);
   if (existing) return existing;
 
   const operation = (async () => {
     const table = readTable();
-    const stored = table[leadSessionId];
+    const stored = table[entryKey];
     if (stored?.state === 'uncertain') return;
     if (
       !stored
@@ -150,7 +176,7 @@ export function dispatchDeferredUiAssignment(
     ) return;
     const target = stored?.state === 'pending' ? stored.assignment : assignment;
     if (!target) return;
-    table[leadSessionId] = {
+    table[entryKey] = {
       assignment: target,
       state: 'uncertain',
       createdAt: stored?.createdAt ?? Date.now(),
@@ -170,18 +196,22 @@ export function dispatchDeferredUiAssignment(
     );
     if (!isDataOwnerGenerationCurrent(owner)) return;
     if (receipt && typeof receipt === 'object' && 'ok' in receipt && receipt.ok === true) {
-      orcaTeamEnableRuns.confirmFirstAssignment(leadSessionId, target.workerSessionId);
+      if (options.appended) {
+        orcaTeamEnableRuns.confirmAppendedAssignment(leadSessionId, target.workerSessionId, 'wakeKind' in receipt && receipt.wakeKind === 'queued');
+      } else {
+        orcaTeamEnableRuns.confirmFirstAssignment(leadSessionId, target.workerSessionId);
+      }
     }
     const latest = readTable();
-    if (latest[leadSessionId]?.assignment.workerSessionId === target.workerSessionId) {
-      delete latest[leadSessionId];
+    if (latest[entryKey]?.assignment.workerSessionId === target.workerSessionId) {
+      delete latest[entryKey];
       writeTable(latest);
     }
   })();
-  dispatchesInFlight.set(leadSessionId, operation);
+  dispatchesInFlight.set(dispatchKey, operation);
   void operation.finally(() => {
-    if (dispatchesInFlight.get(leadSessionId) === operation) {
-      dispatchesInFlight.delete(leadSessionId);
+    if (dispatchesInFlight.get(dispatchKey) === operation) {
+      dispatchesInFlight.delete(dispatchKey);
     }
   }).catch(() => undefined);
   return operation;

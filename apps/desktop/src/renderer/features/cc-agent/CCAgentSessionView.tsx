@@ -493,6 +493,7 @@ import { createOrcaEnableRequest } from './orcaMemberCreation';
 import { submitSingleOrcaEnable } from './singleOrcaEnable';
 import {
   dispatchDeferredUiAssignment,
+  getRecoverableAppendedUiAssignments,
   getRecoverableDeferredUiAssignment,
   type DeferredUiAssignment,
 } from './deferredUiAssignment';
@@ -2085,17 +2086,26 @@ function CCAgentSessionContent({
   );
   useEffect(() => {
     if (!sessionId || !isOrcaLeadSessionView || !historyLoaded) return;
-    const recoveredAssignment = getRecoverableDeferredUiAssignment({
+    const first = getRecoverableDeferredUiAssignment({
       leadSessionId: sessionId,
       messages,
       deviceId: remoteDeviceId,
       remoteRouteUnavailable: remoteConn !== 'connected',
     });
-    if (!recoveredAssignment) return;
-    void dispatchDeferredUiAssignment(sessionId, undefined).catch((err) => {
+    const onRecoveryError = (err: unknown) => {
       log.error('recover persisted deferred Worker assignment after session mount failed', err);
       toast.error(t('newChat.collaboration.assignmentFailed'));
+    };
+    if (first) void dispatchDeferredUiAssignment(sessionId, undefined).catch(onRecoveryError);
+    const appended = getRecoverableAppendedUiAssignments({
+      leadSessionId: sessionId,
+      messages,
+      deviceId: remoteDeviceId,
+      remoteRouteUnavailable: remoteConn !== 'connected',
     });
+    for (const assignment of appended) {
+      void dispatchDeferredUiAssignment(sessionId, assignment, { appended: true }).catch(onRecoveryError);
+    }
   }, [historyLoaded, isOrcaLeadSessionView, messages, remoteConn, remoteDeviceId, sessionId, t]);
   useEffect(() => {
     return subscribeWorkLouderCodexAction((action) => {

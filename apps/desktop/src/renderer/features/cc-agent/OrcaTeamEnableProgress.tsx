@@ -19,6 +19,7 @@ export function OrcaTeamEnableProgress({ run, onBackground, onDismiss, onDone, o
   const { queue, members } = run;
   const leadInputSent = useSyncExternalStore(orcaTeamEnableRuns.subscribe, () => orcaTeamEnableRuns.hasSentLeadInput(run));
   const firstAssignmentConfirmed = useSyncExternalStore(orcaTeamEnableRuns.subscribe, () => orcaTeamEnableRuns.hasConfirmedFirstAssignment(run));
+  const appendedAssignmentReceipts = useSyncExternalStore(orcaTeamEnableRuns.subscribe, () => orcaTeamEnableRuns.getAppendedAssignmentReceipts(run));
   const snapshot = useSyncExternalStore(queue.subscribe, queue.getSnapshot);
   useSyncExternalStore(revokedDevicesStore.subscribe, revokedDevicesStore.getSnapshot);
   const [checking, setChecking] = useState(false);
@@ -59,6 +60,7 @@ export function OrcaTeamEnableProgress({ run, onBackground, onDismiss, onDone, o
                 const candidate = snapshot.reconciliation?.find(match => match.memberId === id);
                 const outcome = progress.status === 'created' ? progress.dispatchOutcome : undefined;
                 const accepted = (index === 0 && firstAssignmentConfirmed)
+                  || (progress.status === 'created' && appendedAssignmentReceipts.has(progress.workerSessionId))
                   || (outcome?.kind === 'session-dispatch' && outcome.dispatched);
                 const rejected = outcome?.kind === 'host-send' && outcome.code !== 'DELIVERY_UNKNOWN'
                   || outcome?.kind === 'session-dispatch' && !outcome.dispatched;
