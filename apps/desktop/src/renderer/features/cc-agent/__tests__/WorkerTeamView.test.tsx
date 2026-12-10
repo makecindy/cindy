@@ -7,8 +7,10 @@ import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { listOrcaTeamFavorites, saveOrcaTeamFavorite, type OrcaTeamFavoriteMember } from '@/state/orcaTeamFavorites';
 import { dataOwnerStorageKey } from '../../../../main/dataOwnerPath';
 import type { UseFieldVoiceInputOptions } from '@/voice-input/useFieldVoiceInput';
+import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES } from '../../../../shared/orca-worker-project';
 import { WorkerTeamMemberFields, type WorkerTeamEditorProps } from '../WorkerTeamMemberFields';
 import { WorkerTeamView } from '../WorkerTeamView';
+import { createOrcaEnableRequest } from '../orcaMemberCreation';
 import { createWorkerDraft, type WorkerMemberDraft } from '../workerFormDraft';
 import type { WorkerTeamDevice, WorkerTeamDraft, WorkerTeamLimits } from '../workerTeamDraft';
 import { restoreWorkerTeamFavoriteMember, snapshotWorkerTeamMember, type WorkerTeamFavoritesContext } from '../workerTeamFavoriteDraft';
@@ -514,6 +516,39 @@ describe('team favorites', () => {
         .toBe('orca.teamView.favorites.fix.worktree');
       expect(submit).not.toHaveBeenCalled();
     }
+  });
+
+  it('keeps the detached worktree commit until creation can reject the exact saved commit', async () => {
+    setUpFavoriteStorage();
+    const sourceBranch = 'a123456789'.repeat(4);
+    const error = new Error(`[INVALID_PARAMS] ${ORCA_WORKER_PROJECT_REJECTION_MESSAGES.sourceBranchMissing}`);
+    const enableOrca = vi.fn().mockRejectedValueOnce(error);
+    Object.assign(window.electronAPI, { maker: { enableOrca } });
+    await makeFavorite('Detached worktree', '/repo', { worktree: { sourceBranch } });
+    const { submit } = openFavorites();
+    const create = createOrcaEnableRequest();
+    const report = vi.fn();
+    submit.mockImplementation(async ([{ values }]) => {
+      report(await create({
+        leadSessionId: 'lead',
+        label: 'reviewer',
+        form: {
+          role: 'reviewer', agent: values.agent, model: values.model, providerId: values.providerSource,
+          initialTask: values.initialTask, worktree: { sourceBranch: values.project.sourceBranch },
+        },
+      }));
+    });
+
+    await act(async () => fireEvent.click(within(screen.getByRole('navigation')).getByRole('button', { name: 'Detached worktree' })));
+    expect(window.electronAPI.worktreeListBranches).not.toHaveBeenCalled();
+    const start = screen.getByRole('button', { name: 'orca.teamView.start 1' }) as HTMLButtonElement;
+    expect(start.disabled).toBe(false);
+    await act(async () => fireEvent.click(start));
+    expect(enableOrca).toHaveBeenCalledExactlyOnceWith('lead', expect.objectContaining({ worktree: { sourceBranch } }));
+    expect(report).toHaveBeenCalledExactlyOnceWith({
+      status: 'not-created', leadSessionId: 'lead', error: { code: 'OTHER', ipcCode: 'INVALID_PARAMS', cause: error },
+    });
+    expect(submit.mock.calls[0][0][0].values.project.sourceBranch).toBe(sourceBranch);
   });
 
   it('prevents a late project result from applying a previous account’s favorite', async () => {

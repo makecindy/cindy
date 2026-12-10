@@ -212,7 +212,7 @@ export function createFavoriteProjectCheck(context: WorkerTeamFavoritesContext) 
       if (!selected?.exists || !selected.baseRepo || selected.headState === 'unborn'
         || (project?.dialogue && selected.directory === project.inherited.directory) || !sourceBranch) {
         fields.push('worktree');
-      } else {
+      } else if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(sourceBranch)) {
         const available = (selected.branch && qualifyLocalWorkerBranch(selected.branch) === sourceBranch)
           || (await readBranches(selected.baseRepo)).some((name) => name === sourceBranch || qualifyLocalWorkerBranch(name) === sourceBranch);
         if (!available) fields.push('worktree');
