@@ -351,3 +351,81 @@ it('keeps draining cleanup hooks alive when shared leases release before a pendi
   await overflowLease.release();
   expect(overflowRecord.destroy).toHaveBeenCalledTimes(1);
 });
+
+it('preserves a freshly created shared crypto engine when drain runs between creation callback and awaiting continuations', async () => {
+  issuedAt = Date.now() - 13.5 * 24 * 60 * 60_000;
+  const first = await ensureMobileAgentNetIdentity(options);
+  let releaseCreate!: () => void;
+  let gatePromise!: Promise<void>;
+  let blocked = false;
+  const blockedId = state.created.length + 1;
+  state.createGate = (nextId) => {
+    if (nextId === blockedId && !blocked) {
+      blocked = true;
+      gatePromise = new Promise<void>((resolve) => { releaseCreate = resolve; });
+      return gatePromise;
+    }
+    return undefined;
+  };
+
+  const leaseAPromise = first.acquireCryptoEngine();
+  const leaseBPromise = first.acquireCryptoEngine();
+  await vi.waitFor(() => expect(blocked).toBe(true));
+
+  const events: string[] = [];
+  let drainPromise!: Promise<void>;
+  void gatePromise.then(() => Promise.resolve().then(() => {
+    events.push('drain-start');
+    drainPromise = first.dispose({ drain: true });
+  }));
+  void leaseAPromise.then(() => { events.push('leaseA-resolved'); }, () => { events.push('leaseA-rejected'); });
+  void leaseBPromise.then(() => { events.push('leaseB-resolved'); }, () => { events.push('leaseB-rejected'); });
+
+  state.createGate = null;
+  releaseCreate();
+
+  const [leaseA, leaseB] = await Promise.all([leaseAPromise, leaseBPromise]);
+  await drainPromise;
+  expect(events[0]).toBe('drain-start');
+  expect(leaseA.engine).toBe(leaseB.engine);
+  const sharedRecord = state.created[blockedId - 1]!;
+  expect(sharedRecord.destroyed).toBe(false);
+  expect(() => leaseA.engine.assertCurrent()).not.toThrow();
+
+  await leaseA.release();
+  expect(sharedRecord.destroyed).toBe(false);
+  await leaseB.release();
+  expect(sharedRecord.destroyed).toBe(true);
+  expect(sharedRecord.destroy).toHaveBeenCalledTimes(1);
+
+  const second = await ensureMobileAgentNetIdentity(options);
+  let releaseSecond!: () => void;
+  let secondGate!: Promise<void>;
+  let secondBlocked = false;
+  const secondBlockedId = state.created.length + 1;
+  state.createGate = (nextId) => {
+    if (nextId === secondBlockedId && !secondBlocked) {
+      secondBlocked = true;
+      secondGate = new Promise<void>((resolve) => { releaseSecond = resolve; });
+      return secondGate;
+    }
+    return undefined;
+  };
+  let failExtra = false;
+  const failedAcquire = second.acquireCryptoEngine(() => {
+    if (failExtra) throw new Error('CALLER_ABORTED');
+  });
+  await vi.waitFor(() => expect(secondBlocked).toBe(true));
+  let secondDrain!: Promise<void>;
+  void secondGate.then(() => Promise.resolve().then(() => {
+    failExtra = true;
+    secondDrain = second.dispose({ drain: true });
+  }));
+  state.createGate = null;
+  releaseSecond();
+  await expect(failedAcquire).rejects.toThrow('CALLER_ABORTED');
+  await secondDrain;
+  const abandonedRecord = state.created[secondBlockedId - 1]!;
+  expect(abandonedRecord.destroyed).toBe(true);
+  expect(abandonedRecord.destroy).toHaveBeenCalledTimes(1);
+});

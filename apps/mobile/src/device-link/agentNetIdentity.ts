@@ -246,7 +246,8 @@ function prepared(scope: string, base: string, signer: MobileAgentNetEngine, nat
         if (remaining === 0) leases.delete(engine);
         else leases.set(engine, remaining);
         if (broken && sharedCrypto === engine) sharedCrypto = null;
-        if (sharedCrypto !== engine && (remaining === 0 || hardDisposed || engine.isDestroyed === true)) {
+        const waitingForThisEngine = settlingShared === engine && sharedPendingWaiters > 0;
+        if (sharedCrypto !== engine && ((!waitingForThisEngine && remaining === 0) || hardDisposed || engine.isDestroyed === true)) {
           await destroyEngine(engine);
         }
         maybeFinishDrain();
@@ -385,7 +386,8 @@ function prepared(scope: string, base: string, signer: MobileAgentNetEngine, nat
       if (hardDisposed) return;
       if (options?.drain) {
         retired = true;
-        const idleShared = sharedCrypto && (leases.get(sharedCrypto) ?? 0) === 0 ? sharedCrypto : null;
+        const hasPendingSharedHandover = sharedCrypto !== null && sharedCrypto === settlingShared && sharedPendingWaiters > 0;
+        const idleShared = sharedCrypto && (leases.get(sharedCrypto) ?? 0) === 0 && !hasPendingSharedHandover ? sharedCrypto : null;
         sharedCrypto = null;
         drainingDisposers.add(hardDispose);
         await Promise.all([
