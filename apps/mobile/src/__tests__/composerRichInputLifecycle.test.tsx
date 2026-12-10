@@ -12,6 +12,7 @@ import { createComposerDraftSource } from '@/session/composerDraftSource';
 import { createComposerVoiceDictationMarks } from '@/session/composerVoiceDictation';
 import { applyNewSessionVoiceDictation } from '@/session/useNewSessionVoiceDictation';
 import { createGhostCardTaskAutoArchive } from '@cindy/maker-shared/ghost-card-task-archive';
+import { hasUncreatedHostSession } from '@/session/durableOutbox';
 
 const pageSource = ts.createSourceFile('session.tsx', readFileSync('app/sessions/[sessionId].tsx', 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const newSessionSource = ts.createSourceFile('new.tsx', readFileSync('app/sessions/new.tsx', 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -770,6 +771,8 @@ it.each(['ios-native', 'android-webview', 'message-edit-resend'] as const)('only
   taskAutoArchive.setArmed(currentSession.id, 'card', true);
   const sendFn = pageCallback('send', {
     ...voiceDictationBindings(),
+    getCurrentMobileOutboxRecords: () => [],
+    hasUncreatedHostSession,
     messageEditSubmittingRef: { current: editorKind === 'message-edit-resend' },
     composerDraftHydrated: true,
     voiceState: 'idle',

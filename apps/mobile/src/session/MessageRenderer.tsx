@@ -654,6 +654,7 @@ interface MessageActions {
   companionThreads?: CompanionThreads;
   onCompanionReadThrough?: (at: number) => void;
   onOpenCompanionSettings?: (page: 'memory' | 'capabilities') => void;
+  onOpenMemoryEntry?: (entry: { key: string; title: string; scope?: 'user' | 'project' }) => void;
   companionAvatar?: ReactNode;
   companionTurnContinuation?: boolean;
   companionTimeGroups?: ReadonlyMap<string, number>;
@@ -728,6 +729,7 @@ export function MessageRenderer({
   companionWorkingLabel,
   companionAttentionLabel,
   onOpenCompanionSettings,
+  onOpenMemoryEntry,
   companionAvatar,
   companionPluginInvocations,
   remoteDeviceId,
@@ -809,6 +811,7 @@ export function MessageRenderer({
   companionThreads?: CompanionThreads;
   conversationHeader?: ReactNode;
   onOpenCompanionSettings?: (page: 'memory' | 'capabilities') => void;
+  onOpenMemoryEntry?: (entry: { key: string; title: string; scope?: 'user' | 'project' }) => void;
   companionWorkingLabel?: string | null;
   companionAttentionLabel?: string;
   companionAvatar?: ReactNode;
@@ -1838,6 +1841,9 @@ export function MessageRenderer({
   const subagentOpenAction = sessionId && remoteDeviceId && !isScopedPeer(remoteDeviceId)
     ? openSubagent : undefined;
   const stableOpenCompanionSettings = useLatestHandler(onOpenCompanionSettings);
+  const openMemoryEntryAction = useLatestHandler(
+    remoteDeviceId && isScopedPeer(remoteDeviceId) ? undefined : onOpenMemoryEntry,
+  );
   const stableAddMessageToComposer = useLatestHandler(onAddMessageToComposer);
   const stableSideChatMessage = useLatestHandler(onSideChatMessage);
   const stableDiagnoseError = useLatestHandler(onDiagnoseError);
@@ -1866,6 +1872,7 @@ export function MessageRenderer({
     companionQuoteActions,
     companionThreads,
     onOpenCompanionSettings: stableOpenCompanionSettings,
+    onOpenMemoryEntry: openMemoryEntryAction,
     companionAvatar,
     companionTimeGroups,
     companionPluginWork,
@@ -1921,6 +1928,7 @@ export function MessageRenderer({
     companionQuoteActions,
     companionThreads,
     stableOpenCompanionSettings,
+    openMemoryEntryAction,
     companionAvatar,
     companionTimeGroups,
     companionPluginWork,
@@ -4811,10 +4819,16 @@ function MessageBubble({
       ) : null}
       {item.message.kind === 'assistant' && item.message.body.trim() ? (
         <CompanionLearningFooter receipts={item.message.source.agentMeta?.botLearning}
-          onOpenSettings={actions.companion ? actions.onOpenCompanionSettings : undefined} />
+          onOpenSettings={actions.companion ? actions.onOpenCompanionSettings : undefined}
+          onOpenMemoryEntry={actions.onOpenMemoryEntry} />
       ) : null}
       {item.message.kind === 'assistant' && item.message.body.trim() ? (
-        <MemoryReadsFooter reads={item.message.source.agentMeta?.memoryReads} />
+        <MemoryReadsFooter reads={item.message.source.agentMeta?.memoryReads}
+          onOpenMemoryEntry={actions.onOpenMemoryEntry}
+          companion={Boolean(actions.companion)}
+          onOpenCompanionMemory={actions.onOpenMemoryEntry && actions.onOpenCompanionSettings
+            ? () => actions.onOpenCompanionSettings?.('memory')
+            : undefined} />
       ) : null}
       {actions.companion && item.message.kind === 'assistant' && item.message.turnCompleted === true
         && item.message.body.trim() ? readBotTaskResults(item.message.source.agentMeta?.botTaskResults).map(

@@ -176,11 +176,13 @@ import {
   decideChannelFallbackRecovery,
   formatChannelRecoveryNotice,
   formatChannelSourceSwitchNotice,
+  isAcpTransientRetryableChannelError,
   isChannelFallbackCandidateError,
   isChannelOverloadError,
   isChannelOverloadRetryable,
   isPreDispatchAccountSwitchError,
   isPreDispatchFallbackCandidateError,
+  requiresAcpTransientRuntimeRebuild,
 } from './overloadAutoRetry';
 import type { ModelGroupSwitchCause } from '../../maker-ipc/botCandidateRecovery.js';
 import type {
@@ -322,6 +324,9 @@ interface SessionState {
   waitingForAuthRetry?: boolean;
   disposalIntent?: 'runtime' | 'observation';
   makerSession: MakerSession;
+  providerId?: string | null;
+  hasObservedProgress: boolean;
+  runtimeClosedDuringRetry?: boolean;
   userId: string;
   workingDir: string;
   queue: TurnState[];
@@ -637,6 +642,20 @@ export function createTurnRunner(
         state && event.reason === 'runtime-refresh' &&
         deps.acquirePendingAgentSwitch
       ) return;
+      const headTurn = state?.queue[0];
+      if (
+        state &&
+        state.makerSession === event.session &&
+        event.reason === 'unexpected' &&
+        event.session.wasClosedByRuntime?.() === true &&
+        headTurn &&
+        !headTurn.done &&
+        !headTurn.stopRequested &&
+        (headTurn.overloadRetryPending || headTurn.overloadRetryTimer !== null)
+      ) {
+        state.runtimeClosedDuringRetry = true;
+        return;
+      }
       const suppression = expectedSessionCloses.get(event.sessionId);
       if (
         suppression &&
@@ -1909,9 +1928,19 @@ export function createTurnRunner(
             'SESSION_CLOSED', `session ${rowId} closed while refreshing deferred agent switch`,
           );
         }
-        await refreshSessionAfterPendingAgentSwitch(state, rowId, userId);
+        await refreshSessionAfterPendingAgentSwitch(
+          state,
+          rowId,
+          userId,
+          state.runtimeClosedDuringRetry ? { allowRebuildOnClosed: true } : undefined,
+        );
       } else {
-        await refreshSessionAfterPendingAgentSwitch(state, rowId, userId);
+        await refreshSessionAfterPendingAgentSwitch(
+          state,
+          rowId,
+          userId,
+          state.runtimeClosedDuringRetry ? { allowRebuildOnClosed: true } : undefined,
+        );
       }
       if (sessionStates.get(rowId) !== state) {
         throw createSessionUnavailableError(
@@ -2609,7 +2638,7 @@ export function createTurnRunner(
     state: SessionState,
     sessionId: string,
     userId: string,
-    options?: { forceRefresh?: boolean },
+    options?: { forceRefresh?: boolean; forceRebuildSession?: MakerSession; allowRebuildOnClosed?: boolean },
   ): Promise<void> {
     const preparation = prepareSessionRuntime(state, sessionId, userId, options);
     runtimePreparations.set(sessionId, preparation);
@@ -2624,11 +2653,19 @@ export function createTurnRunner(
     state: SessionState,
     sessionId: string,
     userId: string,
-    options?: { forceRefresh?: boolean },
+    options?: { forceRefresh?: boolean; forceRebuildSession?: MakerSession; allowRebuildOnClosed?: boolean },
   ): Promise<void> {
-    if (!deps.acquirePendingAgentSwitch && !options?.forceRefresh) return;
-    const previous = state.makerSession;
     const maker = getMaker();
+    const liveBeforeCheck = maker.getSession(sessionId);
+    const shouldForceClose =
+      Boolean(options?.forceRebuildSession) &&
+      liveBeforeCheck === options?.forceRebuildSession &&
+      describeUnusableRuntime(liveBeforeCheck) === null;
+    const needsRebuildWithoutSwitch =
+      shouldForceClose ||
+      (options?.allowRebuildOnClosed === true && describeUnusableRuntime(liveBeforeCheck) !== null);
+    if (!deps.acquirePendingAgentSwitch && !options?.forceRefresh && !needsRebuildWithoutSwitch) return;
+    const previous = state.makerSession;
     const [row] = await getDbClient()
       .drizzle.select()
       .from(sessionsTable)
@@ -2641,7 +2678,21 @@ export function createTurnRunner(
       );
       throw createSessionUnavailableError('SESSION_CLOSED', `session ${sessionId} is not active after deferred agent switch`);
     }
+    const rowAgentKind = toCoreEngineKind(row.agentKind);
+    const rowStartOverride = rowAgentKind === 'acp'
+      ? {}
+      : getSessionRuntimeStartOverride(sessionId, rowAgentKind, row.agentDeviceId);
+    state.providerId = rowStartOverride.providerId === undefined ? row.providerId ?? null : rowStartOverride.providerId;
     let current = maker.getSession(sessionId);
+    if (current && options?.forceRebuildSession === current && describeUnusableRuntime(current) === null) {
+      rebuildingRuntimeCloses.add(current);
+      if (typeof maker.closeSessionIfCurrent === 'function') {
+        await maker.closeSessionIfCurrent(current, 'runtime-refresh');
+      } else {
+        await maker.closeSession(sessionId, 'runtime-refresh');
+      }
+      current = maker.getSession(sessionId);
+    }
     const unusable = describeUnusableRuntime(current);
     if (unusable) {
       log.info(`rebuilding ${unusable} runtime before send session=${sessionId.slice(-8)}`);
@@ -2650,10 +2701,8 @@ export function createTurnRunner(
       if (!row.workingDir) {
         throw createSessionUnavailableError('SESSION_CLOSED', `session ${sessionId} missing after deferred agent switch`);
       }
-      const agentKind = toCoreEngineKind(row.agentKind);
-      const startOverride = agentKind === 'acp'
-        ? {}
-        : getSessionRuntimeStartOverride(sessionId, agentKind, row.agentDeviceId);
+      const agentKind = rowAgentKind;
+      const startOverride = rowStartOverride;
       if (agentKind !== 'acp') {
         const nextProviderId = startOverride.providerId === undefined ? row.providerId ?? null : startOverride.providerId;
         if (options?.forceRefresh) {
@@ -2791,6 +2840,7 @@ export function createTurnRunner(
     }
     state.unsubscribers = [];
     state.makerSession = current;
+    state.runtimeClosedDuringRetry = false;
     state.workingDir = current.workDir;
     state.unsubscribers.push(current.onEvent(handleEventFor(current.id, userId)));
   }
@@ -3021,6 +3071,8 @@ export function createTurnRunner(
 
     const state: SessionState = {
       makerSession,
+      providerId: startOverride.providerId === undefined ? row.providerId : startOverride.providerId,
+      hasObservedProgress: Boolean(row.sdkSessionId) || makerSession.resumedFromNativeSession === true,
       preserveSessionConfig,
       userId,
       workingDir: row.workingDir,
@@ -3410,7 +3462,7 @@ export function createTurnRunner(
       }
       switch (event.type) {
         case 'text':
-          return handleTextEvent(turn, event);
+          return handleTextEvent(state, turn, event);
         case 'thinking': {
           const data = event.data as { text?: unknown; stage?: unknown } | null;
           if (
@@ -3419,13 +3471,14 @@ export function createTurnRunner(
               (typeof data.text === 'string' && data.text.trim().length > 0))
           ) {
             turn.hadOutput = true;
+            state.hasObservedProgress = true;
           }
           return;
         }
         case 'tool_use':
-          return handleToolUseEvent(turn, event);
+          return handleToolUseEvent(state, turn, event);
         case 'tool_result_full':
-          return handleToolResultFullEvent(turn, event);
+          return handleToolResultFullEvent(state, turn, event);
         case 'done':
           if (isTurnContinuationBoundaryEvent(event)) return;
           if ((event.data as { silentStop?: boolean } | null)?.silentStop === true) {
@@ -3449,10 +3502,11 @@ export function createTurnRunner(
                   Boolean(deps.canSwitchAccount) ||
                   Boolean(deps.canUseModelGroupOverloadFallback) ||
                   Boolean(deps.canUseBotRuntimeFallback))) ||
-              (isChannelFallbackCandidateError(event.data) &&
+              (isChannelFallbackCandidateError(event.data, undefined, state.providerId) &&
                 (Boolean(deps.canSwitchAccount) ||
                   Boolean(deps.canUseModelGroupOverloadFallback) ||
-                  Boolean(deps.canUseBotRuntimeFallback)))
+                  Boolean(deps.canUseBotRuntimeFallback))) ||
+              isAcpTransientRetryableChannelError(event.data, undefined, state.providerId)
             )
           ) {
             void tryScheduleOverloadRetry(state, userId, turn, event.data);
@@ -3522,8 +3576,9 @@ export function createTurnRunner(
     return Array.from(new Set(urls));
   }
 
-  function handleToolResultFullEvent(turn: TurnState, event: AgentEvent): void {
+  function handleToolResultFullEvent(state: SessionState, turn: TurnState, event: AgentEvent): void {
     turn.hadOutput = true;
+    state.hasObservedProgress = true;
     if (turn.allowedFileRoots.length === 0) return;
     const extraAbsPaths = collectToolResultImages(turn.mediaAbsPaths, event);
     if (extraAbsPaths.length === 0) return;
@@ -3568,9 +3623,10 @@ export function createTurnRunner(
     });
   }
 
-  function handleToolUseEvent(turn: TurnState, event: AgentEvent): void {
+  function handleToolUseEvent(state: SessionState, turn: TurnState, event: AgentEvent): void {
     if (!turn.presenter.applyToolUse(event)) return;
     turn.hadOutput = true;
+    state.hasObservedProgress = true;
     ensureActivityTicker(turn);
     void ensureStreamingHandle(turn).then((h) => h?.replace(composeStreamingView(turn)));
   }
@@ -4447,10 +4503,13 @@ export function createTurnRunner(
     };
   }
 
-  function handleTextEvent(turn: TurnState, event: AgentEvent): void {
+  function handleTextEvent(state: SessionState, turn: TurnState, event: AgentEvent): void {
     if (!turn.presenter.applyText(event)) return;
     const textData = event.data as { text?: unknown } | null;
-    if (typeof textData?.text === 'string' && textData.text.trim().length > 0) turn.hadOutput = true;
+    if (typeof textData?.text === 'string' && textData.text.trim().length > 0) {
+      turn.hadOutput = true;
+      state.hasObservedProgress = true;
+    }
     void ensureStreamingHandle(turn).then((h) => h?.replace(composeStreamingView(turn)));
   }
 
@@ -4580,11 +4639,38 @@ export function createTurnRunner(
     ) {
       return;
     }
+    let resolvedProviderId = state.providerId;
+    if (resolvedProviderId === undefined && state.makerSession.agentKind === 'acp') {
+      const persisted = await repo.peekSessionById(rowId).catch(() => null);
+      const dbRow = persisted
+        ? null
+        : await getDbClient()
+            .drizzle.select({ providerId: sessionsTable.providerId })
+            .from(sessionsTable)
+            .where(eq(sessionsTable.id, rowId))
+            .limit(1)
+            .then((rows) => rows[0] ?? null)
+            .catch(() => null);
+      if (
+        sessionStates.get(rowId) !== state ||
+        state.queue[0] !== turn ||
+        turn.done ||
+        turn.stopRequested ||
+        turn.overloadRetryGeneration !== generation
+      ) {
+        return;
+      }
+      resolvedProviderId = persisted?.providerId ?? dbRow?.providerId ?? null;
+      state.providerId = resolvedProviderId;
+    }
     const decision = decideChannelFallbackRecovery({
       errorData: errData,
       sameSourceAttempt: turn.sameSourceOverloadRetryCount,
       totalAttempt: turn.overloadRetryCount,
       hasOutput: turn.hadOutput,
+      hasRecoverableSessionContext:
+        turn.hadOutput || state.hasObservedProgress || state.makerSession.resumedFromNativeSession === true,
+      providerId: resolvedProviderId,
       hadInTurnOverloadRetry: turn.hadInTurnOverloadRetry,
       canSwitchAccount,
       modelGroupAutoSwitch,
@@ -4624,12 +4710,16 @@ export function createTurnRunner(
     log.warn(
       `[${channel}/turn] hit upstream-overload; scheduling retry (session=...${rowId.slice(-8)}, attempt=${decision.attempt}/${decision.maxAttempts}, hasOutput=${turn.hadOutput}, canSwitchAccount=${canSwitchAccount}, delayMs=${delayMs})`,
     );
+    const failingSession = state.makerSession;
+    const acpTransientRebuild = requiresAcpTransientRuntimeRebuild(errData, undefined, resolvedProviderId);
     turn.overloadRetryTimer = setTimeout(() => {
       turn.overloadRetryTimer = null;
       void executeOverloadRetryAsync(state, userId, turn, errData, generation, {
         mode: 'retry-same-source',
         maxAttempts: decision.maxAttempts,
         requireAccountSwitch: decision.requireAccountSwitch,
+        acpTransientRebuild,
+        failingSession,
       });
     }, delayMs);
     turn.overloadRetryTimer.unref?.();
@@ -4650,6 +4740,8 @@ export function createTurnRunner(
       cause?: ModelGroupSwitchCause;
       allowBotFallback?: boolean;
       requireAccountSwitch?: boolean;
+      acpTransientRebuild?: boolean;
+      failingSession?: MakerSession;
     },
   ): Promise<void> {
     const rowId = state.makerSession.id;
@@ -4765,7 +4857,13 @@ export function createTurnRunner(
           state,
           rowId,
           userId,
-          preparedUnhealthy ? { forceRefresh: true } : undefined,
+          {
+            ...(preparedUnhealthy ? { forceRefresh: true } : {}),
+            ...(plan.acpTransientRebuild && !preparedUnhealthy && plan.failingSession
+              ? { forceRebuildSession: plan.failingSession }
+              : {}),
+            allowRebuildOnClosed: true,
+          },
         );
       }
       if (!isStillCurrent()) return;
@@ -5003,6 +5101,7 @@ export function createTurnRunner(
   async function handleTurnDoneAsync(state: SessionState, userId: string): Promise<void> {
     const turn = state.queue.shift();
     if (!turn) return;
+    state.hasObservedProgress = true;
     userId = turn.userId;
     clearOverloadRetryTimer(turn);
     clearSilentStopSettleWait(turn);
@@ -5185,6 +5284,7 @@ export function createTurnRunner(
     }
     if (turn) settleTurnTerminal(turn);
     if (finishDeferredDetachIfIdle(state)) return;
+    if (forgetIfClosedAndIdle(state, 'maker session closed after terminal turn error')) return;
     maybeDispatchNextQueued(state, userId);
   }
 
@@ -5679,7 +5779,8 @@ export function createTurnRunner(
     }
     await completeTurnCallbackAfterAck(turn);
     settleTurnTerminal(turn);
-    finishDeferredDetachIfIdle(state);
+    if (finishDeferredDetachIfIdle(state)) return;
+    forgetIfClosedAndIdle(state, 'maker session closed after stop during retry');
   }
 
   async function stopActiveTurn(args: {
@@ -5761,6 +5862,19 @@ export function createTurnRunner(
       const msg = err instanceof Error ? err.message : String(err);
       log.warn(`disposeOneSession close failed (non-fatal): ${msg}`);
     }
+  }
+
+  function forgetIfClosedAndIdle(state: SessionState, reason: string): boolean {
+    if (
+      sessionStates.get(state.makerSession.id) === state &&
+      state.queue.length === 0 &&
+      state.sendQueue.length === 0 &&
+      describeUnusableRuntime(state.makerSession) !== null
+    ) {
+      forgetClosedSession(state.makerSession.id, reason);
+      return true;
+    }
+    return false;
   }
 
   function forgetClosedSession(sessionId: string, reason: string): void {
@@ -5846,6 +5960,8 @@ export function createTurnRunner(
       ensureMakerCloseSubscription(getMaker());
       const state: SessionState = {
         makerSession: session,
+        providerId: session.agentKind === 'acp' ? undefined : (getSessionProvider(session.id) ?? undefined),
+        hasObservedProgress: session.resumedFromNativeSession === true,
         preserveSessionConfig: route?.attached === true || route?.companionChannel === true || route?.replyInputBound === true,
         replyInputBound: route?.replyInputBound === true,
         replyInputRequest: route?.replyRequest,

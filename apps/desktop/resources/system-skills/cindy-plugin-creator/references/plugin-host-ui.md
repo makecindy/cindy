@@ -55,7 +55,7 @@ Desktop 本机、同账号另一台电脑和手机都在当前查看端导航，
 
 页面也可成为 [插件任务的主页面](plugin-agent-tasks.md#4112a-新建插件页面任务)。
 
-原生按钮可额外声明 `presentation:"popover"`，在入口旁打开同一 MCP App 资源；缺省仍打开侧栏页签。
+原生按钮可额外声明 `presentation:"popover"`，在入口旁打开同一插件交互视图资源；缺省仍打开侧栏页签。
 仅适用于 `composer.header/composer.toolbar/session.header/statusbar/workdir.menu/message.actions/turn.footer` 的页面按钮；
 正文位置与更多菜单保持各自承载方式。页面在弹层打开后才加载，关闭、入口离开视口或区域隐藏即释放。
 弹层方式在安装/更新时随声明展示，不需要为入口单独授权。例：
@@ -211,7 +211,7 @@ await app.callServerTool({ name: 'cindy.ui.draft', arguments: {
 | `settings.section` | Cindy 设置页中的插件配置页面 |
 | `composer.completion` | 输入 `/` 或 `@` 后的文本补全提供者 |
 | `composer.attachment` | 用户新添加附件的处理提供者 |
-| `sidebar.section` | 侧栏中的折叠 MCP App 分区 |
+| `sidebar.section` | 侧栏中的折叠插件交互视图分区 |
 | `window.titlebar` | 窗口标题区的原生图标按钮 |
 
 `statusbar` 等原生控件位置支持 `button`、`select` 和 `status`。需要点击打开页面或调用工具时，
@@ -245,7 +245,7 @@ await app.callServerTool({ name: 'cindy.ui.draft', arguments: {
 系统窗口控件、菜单和快捷键保留原行为；没有任务时，引用任务 view 的按钮不可用。
 
 任务列表的每行内容、内置分组和任意布局面板不开放贡献位：前者处于长列表性能路径，后者由宿主布局树管理。
-插件可用全局 MCP App 和侧栏入口呈现自己的任务视图及分组，不向宿主列表逐行挂载组件。
+插件可用全局插件交互视图和侧栏入口呈现自己的任务视图及分组，不向宿主列表逐行挂载组件。
 
 `sidebar.section` 必须引用具名 view，默认收起；用户展开且侧栏可见时才加载页面，收起、隐藏或撤权后释放。
 分区按钮默认显示「标题 · 插件名」。在该入口声明 `"showPluginName": false` 可只显示标题；
@@ -323,7 +323,7 @@ Host 填入 `attachment:{name,size,mimeType}` 元数据；媒体复用原媒体�
 
 Cindy 设置页展示原生字段，搜索可按插件名、字段及选项定位。Agent 使用原 app-settings 的
 `plugins.<物理实例>` section 进行 list/get/update/reset。同名 root/local/企业实例分开，不能用裸插件 id 合并。
-MCP App 页面可调用 `cindy.ui.settings({operation:"get"|"update"|"reset",patch?})`，Host 固定到该页面的实例。
+插件交互视图可调用 `cindy.ui.settings({operation:"get"|"update"|"reset",patch?})`，Host 固定到该页面的实例。
 读取返回 `state:{value,defaults,customizedKeys}`；只保存用户覆盖，恢复默认删除已登记键。
 值仍为原插件 `/kv` 的同名键，不做第二份配置；未登记私有键不进入统一设置，也不会被恢复默认删除。
 `/kv` 整体写入仍保留原语义，已登记字段须满足相同约束；插件读取缺失键时也应应用声明 default。
@@ -388,7 +388,7 @@ if (app.getHostContext()?.cindy?.capabilities?.includes('draft')) {
 | `appearance` | `cindy.ui.appearance({patch?,reset?,ifRevision?})`，沿原外观设置读写 |
 | `visibility` | `cindy.ui.visibility({visible?,regions?})`，读取或修改窗口及 workspace/sidebar/header/messages/composer/tools/windowControls 的显隐 |
 
-原工具卡片仍沿原 MCP Apps 契约。任务页面也可使用标准 `ui/message` 与 `ui/update-model-context`；
+原工具卡片仍沿用既有交互视图契约。任务页面也可使用标准 `ui/message` 与 `ui/update-model-context`；
 全局页面不能自行选任务发送。任务清空/归档、批准或 owner 变化后旧操作失效。
 区域显隐是临时的窗口状态，停用、撤权或卸载后释放；权限提示保持可操作。
 
@@ -502,7 +502,7 @@ await publish();
 
 工具卡片需要处理初始结果时，在 `app.connect()` 前注册回调。声明了 `assetRoot` 的页面仅在运行插件的电脑上打开。远程打开时，新宿主会在读取入口 HTML 前提示用户前往该电脑，卡片仍可展示已有的文字摘要。要在手机、远程电脑或旧宿主上提供完整功能，请提供不声明该字段的单文件页面。设置或调整目录沿用页面原有批准，联网域与页面工具仍单独核对。
 
-## 交互视图中的后台计算与音频处理
+## 页面内的后台计算与音频处理
 
 执行电脑本机的插件页面可以在对应的 `mcpApps.ui.resources[]` 声明 `"browserFeatures": ["worker", "wasm"]`。按需选择其中一项或两项。只有该页面会开启所选能力，原有联网域和工具授权继续生效。必须依赖这些能力的插件，应按首个包含该功能的实际发行版本填写 `minCindyVersion`。
 

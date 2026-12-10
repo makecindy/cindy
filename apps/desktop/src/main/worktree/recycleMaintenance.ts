@@ -23,7 +23,9 @@ import { recycleManagedWorktree } from './managedRecycle';
 import { loadWorktreeReferenceDiagnostics, pathKey } from './liveSessionRefs';
 import * as store from './worktreeStore';
 import { physicalWorktreeKey, withWorktreeResourceLock, withWorktreeResourceLocks } from './resourceLock';
-import { formatDirectoryIdentity, gitMetadataUsable, isSameDirectoryIdentity } from './resourceSafety';
+import {
+  detectWorktreeGitLock, formatDirectoryIdentity, gitMetadataUsable, isSameDirectoryIdentity,
+} from './resourceSafety';
 import { subscribeWorktreeRecycleEvents } from './recycleEvents';
 import { retryPendingWorktreeRuntimeLeaseReleases } from './runtimeLeases';
 
@@ -48,7 +50,7 @@ export interface WorktreeMaintenanceOptions {
 
 const unsafeResourceReasons = new Set([
   'legacy-quarantine-needs-review', 'legacy-identity-unprovable', 'directory-replaced', 'unmanaged-path', 'redirected-worktree-parent',
-  'unmerged-conflict', 'submodule-unsupported',
+  'unmerged-conflict', 'submodule-unsupported', 'git-locked',
 ]);
 
 function candidateForDeviceIdDriftRetry(record: WorktreeRecycleRecord): boolean {
@@ -91,6 +93,13 @@ function candidateForMissingGitMaintenance(record: WorktreeRecycleRecord): boole
     && (record.phase === 'pending' || record.phase === 'snapshotted')
     && recyclePolicy(record).state === 'paused'
     && record.reason !== undefined && !unsafeResourceReasons.has(record.reason)
+    && typeof record.directoryIdentity === 'string';
+}
+
+function candidateForGitLockRelabel(record: WorktreeRecycleRecord): boolean {
+  return record.reason === 'recycle-failed'
+    && ['pending', 'snapshotted', 'removing'].includes(record.phase)
+    && recyclePolicy(record).state === 'paused'
     && typeof record.directoryIdentity === 'string';
 }
 
@@ -441,6 +450,39 @@ export class WorktreeRecycleMaintenance {
     return changed;
   }
 
+  private async reconcileGitLockPauses(records: readonly WorktreeRecycleRecord[]): Promise<boolean> {
+    let changed = false;
+    for (const candidate of records) {
+      if (!candidateForGitLockRelabel(candidate)) continue;
+      try {
+        await withWorktreeResourceLock(candidate.meta.path, async () => {
+          const record = await readRecycleRecord(candidate.meta.path);
+          if (!record || record.id !== candidate.id || record.generation !== candidate.generation
+            || !candidateForGitLockRelabel(record)) return;
+          let stat;
+          try { stat = await fs.lstat(record.meta.path, { bigint: true }); } catch { return; }
+          if (!stat.isDirectory() || stat.isSymbolicLink()
+            || !(await isSameDirectoryIdentity(record.directoryIdentity!, formatDirectoryIdentity(stat), record.meta.baseRepo))) return;
+          const lockName = await detectWorktreeGitLock(record.meta);
+          if (!lockName) return;
+          record.reason = 'git-locked';
+          await writeRecycleRecord(record);
+          log.info('reclassified paused worktree recycle as git-locked', {
+            resourceId: record.id,
+            lockName,
+          });
+          changed = true;
+        });
+      } catch (error) {
+        log.warn('worktree git-lock reclassification postponed', {
+          resourceId: candidate.id,
+          code: (error as NodeJS.ErrnoException).code ?? 'unavailable',
+        });
+      }
+    }
+    return changed;
+  }
+
   private async releaseObsoleteSnapshots(): Promise<void> {
     try {
       const db = getDbClient();
@@ -466,6 +508,7 @@ export class WorktreeRecycleMaintenance {
     if (pendingLeaseReleases > 0) this.schedule(Date.now() + retryDelay(1));
     let records = await listRecycleRecords();
     if (this.initialPass) {
+      if (await this.reconcileGitLockPauses(records)) records = await listRecycleRecords();
       if (await this.retireRecoveryArchives(records)) records = await listRecycleRecords();
       if (await this.unpauseDeviceIdDriftRecords(records)) records = await listRecycleRecords();
       if (await this.unpauseSparseOrSubmoduleRecords(records)) records = await listRecycleRecords();

@@ -111,7 +111,8 @@ let credentialEncryptionUnavailable = false;
 let lastAcceptedRefreshToken = null, persistedRefreshTokenNeedsIdentityCheck = false;
 let foreignDeviceLocalSignOut = false;
 let refreshPromise = null, sessionInvalidationPromise = null;
-let authRefreshOverride = null, delegatedAuthState = null;
+let authRefreshOverride = null;
+const delegatedHostAuth = { state: null };
 const refreshBackoff = new AuthRefreshBackoff();
 const uncertainResourceRefreshTokens = new Map();
 const pendingResourcePassportRecoveries = new Map();
@@ -194,7 +195,7 @@ return {
     confirmedAccountDeletionCredential,
     accountDeletionRestoredNoticePending,
     loginFlowState,
-    delegatedAuthState,
+    delegatedAuthState: delegatedHostAuth.state,
   }),
   invalidateSession,
   activateRuntime: () => { accessToken = 'test-expired'; currentUser = { id: 'original' }; },
