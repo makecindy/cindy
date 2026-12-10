@@ -13,7 +13,7 @@ sources:
   - "apps/mobile/src/session/BotGroupRuntimeFailureNotice.tsx"
   - "apps/mobile/src/session/InlineQueueSection.tsx"
   - "apps/mobile/src/session/inputProjectionError.ts"
-verified: 2026-12-11
+verified: 2026-12-10
 verifiedRevision: bf953bcb04411d85484e3b80c836e5e89c5e2377
 ---
 
