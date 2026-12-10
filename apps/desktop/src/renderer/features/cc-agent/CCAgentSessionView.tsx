@@ -7514,7 +7514,6 @@ function CCAgentSessionContent({
           leadSessionId: session.id,
           leadHostDeviceId: remoteDeviceId ?? session.deviceLinkDeviceId ?? undefined,
           leadIsOnCurrentComputer: !remoteDeviceId && !session.deviceLinkDeviceId && !session.remoteHostId,
-          capabilities: realSessionCaps,
         } : undefined}
         open={createWorkerOpen}
         onClose={() => setCreateWorkerOpen(false)}

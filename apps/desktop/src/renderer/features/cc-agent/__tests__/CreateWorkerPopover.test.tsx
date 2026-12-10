@@ -13,6 +13,7 @@ import { __resetStickySessionOriginForTest } from '@/features/device-link/sticky
 import { toast } from '@/lib/toast';
 import { recentWorkdirsStore } from '@/lib/recentWorkdirsStore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { beginLocalCapabilitiesRefresh, commitLocalCapabilitiesSnapshot } from '@/hooks/useAgentCapabilities';
 import { listOrcaTeamFavorites, saveOrcaTeamFavorite } from '@/state/orcaTeamFavorites';
 import { setRemoteBotsSnapshot } from '@/features/bots/remoteBotsSnapshot';
 import {
@@ -253,7 +254,8 @@ vi.mock('react-i18next', () => ({
 
 vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: { insertSystemCard: vi.fn(), forgetWindowSystemCard: vi.fn() } }));
 
-vi.mock('@/hooks/useAgentCapabilities', () => ({
+vi.mock('@/hooks/useAgentCapabilities', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/hooks/useAgentCapabilities')>(),
   useAgentCapabilities: (agent: 'codex' | 'claude-code' | null, deviceId?: string) => ({
     ...(agent ? (mocks.capabilityReads.push({ agent, deviceId }), {}) : {}),
     capabilities: agent ? mocks.capabilitiesByAgent[agent] : null,
@@ -729,6 +731,62 @@ describe('CreateWorkerPopover', () => {
       [expect.objectContaining({ form: expect.objectContaining({ role: 'reviewer', model: 'codex/gpt-5.5', effort: 'high' }) })],
       expect.objectContaining({ members: [expect.objectContaining({ values: expect.objectContaining({ initialTask: '' }) })] }),
     );
+  });
+
+  it('enables favorites for a local ACP Lead using the task computer snapshot', async () => {
+    vi.stubEnv('DEV', true);
+    const owner = 'local-acp-favorites';
+    setDataOwnerGeneration(owner);
+    vi.stubGlobal('navigator', {
+      locks: { request: async <T,>(_key: string, run: () => T) => run() },
+    });
+    const getCapabilities = vi.fn();
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      workerPrefsOwnerScopeKey,
+      maker: { listAvailableAgents: async () => ['codex'], getCapabilities },
+      localDb: { orcaWorkflows: {
+        getCollaborationSettings: async () => ({ workerHardLimit: 5, workerSoftLimit: 3 }),
+        listWorkersByLeads: async () => ({ lead: [] }),
+      } },
+    };
+    onTestFinished(() => {
+      commitLocalCapabilitiesSnapshot(beginLocalCapabilitiesRefresh(), []);
+      vi.unstubAllGlobals();
+      setDataOwnerGeneration(null);
+    });
+    expect((await saveOrcaTeamFavorite(owner, {
+      name: 'Release review', members: [{ role: 'reviewer', agent: 'codex', model: 'codex/gpt-5.5', providerId: null, effort: 'high' }],
+    })).ok).toBe(true);
+    mocks.capabilitiesByAgent.codex = { availableModels: [{ id: 'codex/gpt-5.5' }], supportsOrcaWorkerProject: true };
+
+    render(<OrcaTeamEnableDialog
+      viewId="acp-lead-view"
+      leadSessionId="lead"
+      leadName="ACP task"
+      leadModel={{ agent: 'acp', model: 'plugin-model', providerId: 'plugin' }}
+      favoritesContext={{ leadSessionId: 'lead', leadIsOnCurrentComputer: true }}
+      eligible
+      open
+      onClose={vi.fn()}
+      onCreate={vi.fn()}
+      projectSelectionEnabled={false}
+      enableFirst={createOrcaEnableRequest()}
+      onFirstCreated={vi.fn()}
+    />);
+    fireEvent.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+    expect(screen.queryByRole('button', { name: 'Release review' })).toBeNull();
+
+    act(() => {
+      commitLocalCapabilitiesSnapshot(beginLocalCapabilitiesRefresh(), [['codex', {
+        availableModels: [], hasFastMode: false, effortLevels: [], permissionModes: [], supportsOrcaWorkerProject: true,
+      }]]);
+    });
+    const favorite = await screen.findByRole('button', { name: 'Release review' }) as HTMLButtonElement;
+    await waitFor(() => expect(favorite.disabled).toBe(false));
+    await act(async () => fireEvent.click(favorite));
+    expect(await screen.findByRole('button', { name: 'orca.createWorker.templates.reviewer.name' })).toBeTruthy();
+    expect(favorite.getAttribute('aria-pressed')).toBe('true');
+    expect(getCapabilities).not.toHaveBeenCalled();
   });
 
   it.each([

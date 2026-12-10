@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react';
 import type { JSONContent } from '@tiptap/core';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { useCachedLocalWorkerHostCapabilities } from '@/hooks/useAgentCapabilities';
 import {
   clearDraftAndNotify,
   draftHasContent,
@@ -19,6 +20,7 @@ import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 import { composerDocPlainText } from './provisionalDraftTask';
 import type { CreateWorkerForm } from './workerFormDraft';
 import type { WorkerTeamDraft } from './workerTeamDraft';
+import type { WorkerTeamFavoritesContext } from './workerTeamFavoriteDraft';
 
 const log = createLogger('OrcaTeamEnableDialog');
 
@@ -58,14 +60,15 @@ function captureAdoptedDraft(draftKey: string, submittedTask: string | undefined
 }
 
 export function OrcaTeamEnableDialog({
-  eligible, leadName, enableFirst, onFirstCreated, companionDraftKey, viewId, viewVisible = true, ...popover
-}: Omit<CreateWorkerPopoverProps, 'teamEnable'> & {
+  eligible, leadName, enableFirst, onFirstCreated, companionDraftKey, favoritesContext, viewId, viewVisible = true, ...popover
+}: Omit<CreateWorkerPopoverProps, 'teamEnable' | 'favoritesContext'> & {
   eligible: boolean;
   viewId: string;
   viewVisible?: boolean;
   leadName: string;
   enableFirst: OrcaTeamFirstRequest;
   companionDraftKey?: string;
+  favoritesContext?: Omit<WorkerTeamFavoritesContext, 'capabilities'>;
   onFirstCreated: (result: Extract<OrcaMemberCreationResult, { status: 'created' }>, form: CreateWorkerForm) => void;
 }) {
   const { leadSessionId, open, onClose } = popover;
@@ -77,6 +80,9 @@ export function OrcaTeamEnableDialog({
   const [edit, setEdit] = useState<{ leadSessionId: string; owner: DataOwnerGeneration; draft: WorkerTeamDraft } | null>(null);
   const canPlan = !!leadSessionId && eligible && isOrcaTeamModeEnabled() && !blockingRun;
   const editDraft = edit && edit.leadSessionId === leadSessionId && isDataOwnerGenerationCurrent(edit.owner) ? edit.draft : undefined;
+  const favoriteHostCapabilities = useCachedLocalWorkerHostCapabilities(
+    Boolean(favoritesContext?.leadIsOnCurrentComputer && canPlan && (open || editDraft)),
+  );
   const closeDialog = () => {
     setEdit(null);
     onClose();
@@ -86,6 +92,7 @@ export function OrcaTeamEnableDialog({
     <>
       <CreateWorkerPopover
         {...popover}
+        favoritesContext={favoritesContext ? { ...favoritesContext, capabilities: favoriteHostCapabilities } : undefined}
         open={(open && !viewing) || Boolean(canPlan && editDraft)}
         onClose={closeDialog}
         teamEnable={canPlan ? {
