@@ -3,7 +3,7 @@ import { taskFileHandoffRoot } from '../../maker-ipc/taskFileHandoff';
 import { getImMaker as getMaker, listImProviders, readImRuntimePorts } from './runtimePorts.js';
 import { refineCreatedTaskTitle } from '../../maker-ipc/createdTaskTitles.js';
 import { captureChannelAccount } from './openChannelSession';
-import { beginTemporaryImPermission } from './temporaryTurnPermission';
+import { beginTemporaryImPermission, withDingTalkPermissionAttempt } from './temporaryTurnPermission';
 import { imText } from './imText';
 import { taskMoveImNotice } from './taskMoveNotice.js';
 import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
@@ -573,15 +573,16 @@ export function createTurnRunner(
   const richIm = output.kind === 'rich-card' ? output.im : null;
 
   async function sendWithDirectTurn<T extends { accepted: boolean }>(
-    sessionId: string,
+    session: MakerSession,
     send: (prepare: () => Promise<void>) => Promise<T>,
   ): Promise<T> {
     const prepared: { abandon?: () => Promise<void> } = {};
     let accepted = false;
     try {
-      const result = await send(async () => {
-        prepared.abandon = (await runtime.prepareDirectTurn?.(sessionId)) || undefined;
+      const dispatch = () => send(async () => {
+        prepared.abandon = (await runtime.prepareDirectTurn?.(session.id)) || undefined;
       });
+      const result = await (channel === 'dingtalk' ? withDingTalkPermissionAttempt(session, dispatch) : dispatch());
       accepted = result.accepted;
       return result;
     } finally {
@@ -2107,7 +2108,7 @@ export function createTurnRunner(
         runtime.readAutoReviewHistory,
       );
       failureSource = 'session.send';
-      const sendResult = await sendWithDirectTurn(rowId, prepare => state.makerSession.send(outgoingMessage as typeof item.userMessage, {
+      const sendResult = await sendWithDirectTurn(state.makerSession, prepare => state.makerSession.send(outgoingMessage as typeof item.userMessage, {
         planMode: false,
         origin: channel === 'telegram' && ownsChannelOutput(state) && !item.turn.notificationReply
           ? telegramOriginForTurn(state, userId, item.turn.scopeKey, item.requesterIsOwner === true, effectiveTurnPolicy) : { kind: 'user', surface: 'im' },
@@ -4892,7 +4893,7 @@ export function createTurnRunner(
         runtime.readAutoReviewHistory,
         { hadOutput: useContinuationPrompt },
       );
-      const sendResult = await sendWithDirectTurn(rowId, prepare => state.makerSession.send(retryOutgoing as typeof item.userMessage, {
+      const sendResult = await sendWithDirectTurn(state.makerSession, prepare => state.makerSession.send(retryOutgoing as typeof item.userMessage, {
         planMode: false,
         origin: channel === 'telegram' && ownsChannelOutput(state) && !turn.notificationReply
           ? telegramOriginForTurn(state, userId, turn.scopeKey, item.requesterIsOwner === true, effectiveTurnPolicy)
