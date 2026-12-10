@@ -8,7 +8,7 @@ import type {
   RegionScreenshotPinInit,
   RegionScreenshotPinState,
 } from '../../../shared/regionScreenshot';
-import type { RegionCaptureBegin, RegionCaptureFrame, RegionCaptureMode } from '../../../shared/regionCapture';
+import type { RegionCaptureBegin, RegionCaptureFrame, RegionCaptureMode, RegionRecordingFormat } from '../../../shared/regionCapture';
 
 export interface RegionScreenshotOverlayBridge {
   startAudio(token: string, options: import('../../../shared/recordingAudio').RecordingAudioOptions): Promise<import('../../../shared/recordingAudio').RecordingAudioError | null>;
@@ -18,13 +18,13 @@ export interface RegionScreenshotOverlayBridge {
   onTranslationLanguageChanged?(callback: (payload: { token: string; preference: import('../../../shared/screenshotTranslation').ScreenshotTranslationPreference }) => void): () => void;
   setTranslationLanguage(token: string, value: import('../../../shared/screenshotTranslation').ScreenshotTranslationPreference): Promise<boolean>;
   recordingControls(token: string, expanded: boolean, point?: { x: number; y: number }, dragging?: boolean): Promise<RegionRect | null>;
-  previewRecording(token: string, bytes: Uint8Array, format: 'webm' | 'gif'): Promise<boolean>;
+  previewRecording(token: string, bytes: Uint8Array, format: RegionRecordingFormat): Promise<boolean>;
   autoScroll(token: string, enabled: boolean): Promise<boolean | 'accessibility'>;
   restoreEditor(token: string, image: RegionScreenshotBitmap): Promise<boolean>;
   holdCapture(token: string): Promise<void>;
   startLive(token: string, mode: RegionCaptureMode, selection: RegionRect): Promise<RegionCaptureBegin | null>;
   liveFrame(token: string, keys: boolean, previewHeight?: number): Promise<RegionCaptureFrame | null>;
-  saveRecording(token: string, bytes: Uint8Array, format: 'webm' | 'gif'): Promise<boolean>;
+  saveRecording(token: string, bytes: Uint8Array, format: RegionRecordingFormat): Promise<boolean>;
   shellReady(): void;
   onBegin(callback: (payload: RegionScreenshotBegin) => void): () => void;
   onEnd(callback: () => void): () => void;
