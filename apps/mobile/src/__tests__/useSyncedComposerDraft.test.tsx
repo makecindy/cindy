@@ -794,12 +794,14 @@ describe('useSyncedComposerDraft', () => {
     expect(writes).toEqual(['stale offline edit']);
   });
 
-  it.each(['', '  '])('does not broadcast a clear for an unmounted empty no-op (%j)', async (emptyText) => {
+  it.each([['unmounted', ''], ['unmounted', '  '], ['mounted', ''], ['mounted', '  ']] as const)('replays an empty no-op as text without broadcasting a clear (%s, %j)', async (mode, emptyText) => {
     const deviceId = 'mac-mini';
     const sessionKey = 'unmounted-empty-noop';
     const retainedClear = vi.fn();
+    let retainedText = '';
     const writes: string[] = [];
     let writer!: UseSyncedComposerDraftResult;
+    let retainedComposer!: UseSyncedComposerDraftResult;
     function Composer({ retained }: { retained?: boolean }) {
       const result = useSyncedComposerDraft({
         deviceId, sessionKey, connected: true,
@@ -808,11 +810,12 @@ describe('useSyncedComposerDraft', () => {
           writes.push((args[0] as { text: string }).text);
           return { applied: false, draft: null, revision: 2, clearedAt: 2000 };
         }) as RemoteInvoke,
-        getCurrentText: () => '', getCurrentAttachments: () => [],
-        onApplyRemoteText: () => {}, onApplyRemoteAttachments: () => {},
+        getCurrentText: () => retained ? retainedText : '', getCurrentAttachments: () => [],
+        onApplyRemoteText: next => { if (retained) retainedText = next; }, onApplyRemoteAttachments: () => {},
         onRemoteCleared: retained ? retainedClear : () => {},
       });
-      if (!retained) writer = result;
+      if (retained) retainedComposer = result;
+      else writer = result;
       return null;
     }
     const render = (showWriter: boolean) => act(() => root.render(<>
@@ -821,11 +824,17 @@ describe('useSyncedComposerDraft', () => {
     </>));
     render(true);
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-    act(() => { writer.syncText('typed'); writer.syncText(emptyText); });
-    render(false);
+    act(() => {
+      retainedText = 'A';
+      retainedComposer.syncText(retainedText);
+      writer.syncText('typed');
+      writer.syncText(emptyText);
+    });
+    if (mode === 'unmounted') render(false);
     await act(async () => { await vi.advanceTimersByTimeAsync(500); });
 
     expect(writes).toEqual([emptyText]);
+    expect(retainedText).toBe('');
     expect(retainedClear).not.toHaveBeenCalled();
     expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toBeUndefined();
   });
@@ -3194,7 +3203,9 @@ describe('useSyncedComposerDraft', () => {
     ['mounted', 'older success without echo'], ['unmounted', 'older success without echo'],
     ['mounted', 'timeout'], ['unmounted', 'timeout'],
     ['mounted', 'missing receipt'], ['unmounted', 'missing receipt'],
-  ] as const)('settles accepted text against a superseded clear (%s, %s)', async (writer, outcome) => {
+    ['mounted', 'matching text no-op'], ['unmounted', 'matching text no-op'],
+    ['mounted', 'text conflict'], ['unmounted', 'text conflict'],
+  ] as const)('settles a definitive text receipt against a superseded clear (%s, %s)', async (writer, outcome) => {
     const race = mountSentDraftRace('mobile', true, 0);
     await race.beginClear();
     await race.beginClear();
@@ -3202,9 +3213,12 @@ describe('useSyncedComposerDraft', () => {
     await race.resolve({ applied: true, revision: 2, draft: null, clearedAt: 2000 }, 1);
     await act(async () => { await vi.advanceTimersByTimeAsync(500); });
     const peerBeforeCallback = outcome === 'older success with peer' || outcome === 'timeout' || outcome === 'missing receipt';
+    if (outcome === 'matching text no-op' && writer === 'unmounted') race.push(4, 'peer draft', 'peer');
     if (writer === 'unmounted' && !peerBeforeCallback) race.hook.rerender({ sessionKey: 'other' });
-    await race.resolveText({ applied: true, revision: 3, draft: race.draft(3, 'NEXT') });
-    if (peerBeforeCallback || (outcome === 'conflict' && writer === 'mounted')) {
+    await race.resolveText(outcome === 'text conflict'
+      ? { applied: false, revision: 4, draft: race.draft(4, 'peer draft') }
+      : { applied: outcome !== 'matching text no-op', revision: 3, draft: race.draft(3, 'NEXT') });
+    if (peerBeforeCallback || ((outcome === 'conflict' || outcome === 'matching text no-op') && writer === 'mounted')) {
       race.push(4, 'peer draft', 'peer');
     }
     if (writer === 'unmounted' && peerBeforeCallback) race.hook.rerender({ sessionKey: 'other' });
