@@ -1,6 +1,6 @@
 import path from 'node:path';
 import os from 'node:os';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({ rows: [] as unknown[][], snapshots: [] as Array<{ resolvedJson: string }> }));
@@ -12,6 +12,7 @@ vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzl
 } }, tx: async (_name: string, payload: { snapshot: { resolvedJson: string } }) => { state.snapshots.push(payload.snapshot); } }) }));
 
 import { hydrateBotProfileRuntime } from '../botProfileRuntime';
+import { prepareBotWorkspaceRuntime } from '../botWorkspaceRuntime.js';
 import { MemoryStorage, memoryScopeDirName, resolveMemoryScopeKey } from '@cindy/maker-core';
 import type { MakerSessionCreateOpts } from '../sessionRequest';
 import { BOT_IM_CHANNELS_VENDOR_KEY, type BotImChannel } from '../../../shared/botImConnection';
@@ -37,6 +38,70 @@ function prompt(opts: MakerSessionCreateOpts): string {
 }
 
 describe('IM channel lanes hydrate the full Bot profile', () => {
+  it('isolates a plugin IM guest workspace and private memory while paired and canonical lanes retain native memory', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'plugin-im-workspace-'));
+    try {
+      const home = path.join(root, 'bot');
+      const workspace = path.join(home, 'workspace');
+      const memory = path.join(workspace, '.cindy', 'memory');
+      await mkdir(memory, { recursive: true });
+      await writeFile(path.join(memory, 'user_private.md'), 'PRIVATE USER MEMORY');
+      await writeFile(path.join(memory, 'feedback_private.md'), 'PRIVATE FEEDBACK MEMORY');
+      const capabilities = { projectMode: true, memory: true, userContextSource: 'PRIVATE USER PROFILE' };
+      const profile = {
+        homeDir: home, systemPromptOverride: 'PRIVATE PROFILE PROMPT', workspaceRules: 'PRIVATE WORKSPACE RULES',
+        contentWritableDirs: [workspace], coreMemorySummary: 'PRIVATE FEEDBACK MEMORY',
+      };
+      const deps = { readProfileFolder: vi.fn(async () => profile), readMemoryIndex: vi.fn(async () => 'PRIVATE USER MEMORY') };
+      const guestRoute = `im:plugin:0123456789ab:guest:${'0'.repeat(64)}`;
+      const guest: MakerSessionCreateOpts = {
+        id: 'guest', agentKind: 'pi', workingDir: workspace, model: 'm', workspaceKind: 'project', projectDir: workspace,
+        permissionMode: 'bypassPermissions', userPrompt: 'PRIVATE GLOBAL PROMPT', extraDirs: [workspace],
+        writableDirs: [workspace], makerMemoryIndexSnapshot: 'PRIVATE USER MEMORY', makerMemoryProjectDir: workspace,
+      };
+      seed('channel', guestRoute, capabilities);
+      await prepareBotWorkspaceRuntime(guest, { ownerUserDataPath: () => root });
+      expect(guest.workingDir).not.toBe(workspace);
+      expect(path.dirname(guest.workingDir)).toBe(path.join(root, 'chat-workspaces'));
+      expect(await readdir(guest.workingDir)).toEqual([]);
+      seed('channel', guestRoute, capabilities);
+      await hydrateBotProfileRuntime(guest, deps, { persistSnapshot: false });
+      expect(guest).toMatchObject({
+        workspaceKind: 'dialogue', permissionMode: 'ask', makerMemoryEnabled: false,
+        makerMemoryIndexSnapshot: '', extraDirs: [], writableDirs: [], botUserProfilePrompt: '',
+      });
+      expect(guest.projectDir).toBeUndefined();
+      expect(guest.userPrompt).toBeUndefined();
+      expect(guest.makerMemoryProjectDir).toBeUndefined();
+      expect(guest.botRuntimeProfile?.projectContext).toBeUndefined();
+      expect(guest.botRuntimeProfile?.mcpPolicy.configured).not.toContain('cindy_memory');
+      expect(prompt(guest)).not.toContain('PRIVATE');
+      expect(deps.readProfileFolder).not.toHaveBeenCalled();
+      expect(deps.readMemoryIndex).not.toHaveBeenCalled();
+
+      const ownerRoute = `im:plugin:0123456789ab:owner:${'1'.repeat(64)}`;
+      for (const [role, routeKey, basePermission, permissionMode] of [
+        ['channel', `${ownerRoute}:auto`, 'bypassPermissions', 'auto'],
+        ['channel', `${ownerRoute}:bypassPermissions`, 'ask', 'ask'],
+        ['canonical', null, 'bypassPermissions', 'bypassPermissions'],
+      ] as const) {
+        seed(role, routeKey, capabilities);
+        const opts: MakerSessionCreateOpts = {
+          id: 'private', agentKind: 'pi', workingDir: workspace, model: 'm', permissionMode: basePermission,
+        };
+        await hydrateBotProfileRuntime(opts, deps, { persistSnapshot: false });
+        expect(opts).toMatchObject({ workingDir: workspace, makerMemoryEnabled: true, permissionMode,
+          botRuntimeProfile: { projectContext: true } });
+        expect(opts.writableDirs).toContain(workspace);
+        expect(opts.botUserProfilePrompt).toContain('PRIVATE USER PROFILE');
+        expect(await readFile(path.join(opts.workingDir, '.cindy', 'memory', 'feedback_private.md'), 'utf8')).toBe('PRIVATE FEEDBACK MEMORY');
+        expect(await readFile(path.join(opts.workingDir, '.cindy', 'memory', 'user_private.md'), 'utf8')).toBe('PRIVATE USER MEMORY');
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it.each(['pi', 'codex'] as const)('scopes teammate group posting guidance to private chats on %s', async agentKind => {
     for (const [role, routeKey, privateChat] of [
       ['canonical', null, true],

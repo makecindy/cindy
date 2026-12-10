@@ -518,12 +518,13 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
         run.status = 'running';
       }
       await save(row, run);
+      if (run.imAdmission) await assertLane(row.pluginId, taskId, run.imAdmission);
     } catch (error) {
       if ((JSON.parse(pending.payload) as StoredPluginTaskRun).imAdmission) throw error;
     }
   };
   const prepareFollowUp = async (sender: string, target: string, deliveryKey?: string):
-    Promise<{ followUp: PluginTaskFollowUp; receipt?: PluginTaskReceipt } | undefined> => {
+    Promise<{ followUp: PluginTaskFollowUp; receipt?: PluginTaskReceipt; admission?: PluginImTaskAdmission } | undefined> => {
     if (deliveryKey) {
       const prior = await deps.store.findRemoteFollowUp(target, deliveryKey);
       deps.assertCurrent();
@@ -548,7 +549,7 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
         view = admission ? await assertDispatch(link.pluginId, target, undefined, admission) : await ownTask(link.pluginId, target);
       }
       catch (error) {
-        if (admission) throw error;
+        if (admission) throw new PluginFollowUpLookupError('IM follow-up authorization changed', { cause: error });
         if (deliveryKey && !(error instanceof PluginTaskError && ['TASK_NOT_FOUND', 'PERMISSION_DENIED'].includes(error.code))) throw error;
         continue;
       }
@@ -570,6 +571,7 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
       return {
         followUp: { runId, clientId: run.inputMessageId, pluginId: link.pluginId, ...(relay ? { relay } : {}) },
         receipt: newReceipt(link.pluginId, 'send', target, deliveryKey || `follow-up:${runId}`, '', run, runId),
+        ...(admission ? { admission } : {}),
       };
     }
     return undefined;
@@ -1293,11 +1295,22 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
           prepared = await prepareFollowUp(senderTaskId, targetTaskId, deliveryKey);
           deps.assertCurrent();
           if (prepared?.receipt) deps.assertAuthorized(prepared.receipt.pluginId);
+          if (prepared?.admission) {
+            try { await assertLane(prepared.followUp.pluginId, targetTaskId, prepared.admission); }
+            catch (error) { throw new PluginFollowUpLookupError('IM follow-up authorization changed', { cause: error }); }
+          }
         } catch (error) {
+          if (error instanceof PluginFollowUpLookupError) throw error;
           if (deliveryKey) throw new PluginFollowUpLookupError('Plugin follow-up lookup unavailable', { cause: error });
           throw error;
         }
-        if (prepared?.receipt) await deps.store.insert(prepared.receipt);
+        try {
+          if (prepared?.receipt) await deps.store.insert(prepared.receipt);
+          if (prepared?.admission) await assertLane(prepared.followUp.pluginId, targetTaskId, prepared.admission);
+        } catch (error) {
+          if (prepared?.admission) throw new PluginFollowUpLookupError('IM follow-up could not be admitted', { cause: error });
+          throw error;
+        }
         return prepared?.followUp;
       }),
     abandonFollowUp: (runId: string) =>

@@ -1002,12 +1002,24 @@ it('requires paired direct sender and exact session before canonical dispatch', 
 
 it.each(['unbound', 'disabled'] as const)('immediately denies %s connections and rejects previously queued dispatch', async state => {
   const f = companionImFixture('group', 'channel');
-  const run = await f.service.send('p', f.request);
+  const request = { ...f.request, followUps: true } as const;
+  const run = await f.service.send('p', request);
+  await f.service.noteOpenedTask(f.lane.sessionId, [run.inputMessageId], 'child');
+  const followUp = await f.service.openFollowUp('child', f.lane.sessionId);
+  expect(followUp).toBeDefined();
   f.setState(state);
-  await expect(f.service.send('p', f.request)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  await expect(f.service.send('p', request)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
   await expect(f.service.getRun('p', run.runId, f.ref)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
   await expect(f.service.cancel('p', run.runId, f.ref)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
   await expect(f.service.readDispatchAdmission(f.lane.sessionId, run.inputMessageId, 'p')).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  await expect(f.service.accept(f.lane.sessionId, { clientId: run.inputMessageId }, f.execution))
+    .rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  await expect(f.service.readDispatchAdmission(f.lane.sessionId, followUp!.clientId))
+    .rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  await expect(f.service.openFollowUp('child', f.lane.sessionId))
+    .rejects.toThrow('IM follow-up authorization changed');
+  await expect(f.service.openFollowUp('child', f.lane.sessionId, 'remote-return'))
+    .rejects.toThrow('IM follow-up authorization changed');
   expect(f.deps.dispatch).toHaveBeenCalledTimes(1);
   expect(f.deps.cancel).not.toHaveBeenCalled();
 });
@@ -3049,7 +3061,8 @@ it.each([
       expect(await store.read(task.taskId)).toBeNull();
       expect(readModelGroupSessionBinding(task.taskId)).toMatchObject({ selection: route, pickedKey: modelGroupCandidateKey(b) });
       const host = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
-      const readStart = host.indexOf('      readSession: async taskId =>');
+      const readStart = host.indexOf('      readSession: async (taskId, imLane) =>');
+      expect(readStart).toBeGreaterThan(-1);
       const readProperty = host.slice(readStart, host.indexOf('      scheduleAutoTitle:', readStart)).trim().replace(/,$/, '');
       f.deps.readSession = compile('return ({' + readProperty + '}).readSession;', {
         assertCurrent: () => {}, snapshot: { client: db }, sessions: schema.sessions, eq,
