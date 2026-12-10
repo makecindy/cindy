@@ -23979,6 +23979,24 @@
         "first-member-uncertain": "最初のメンバーの結果を確認できません。"
       }
     },
+    "teamChatCard": {
+      "creating": "チームを作成中",
+      "finished": "チームの準備が完了",
+      "partial": "チームの一部が準備完了",
+      "incomplete": "チームの作成が未完了",
+      "count": "{{ready}} / {{total}} 人が準備完了",
+      "readyWaiting": "準備完了 · 待機中",
+      "readyWorking": "準備完了 · 作業を開始",
+      "readyQueued": "準備完了 · 最初のタスクは順番待ち",
+      "failed": "作成できませんでした：{{reason}}",
+      "unconfirmed": "未確認：{{reason}}",
+      "notStarted": "未開始：{{reason}}",
+      "branchUnavailable": "ブランチを利用できません",
+      "companionModel": "仲間のモデル",
+      "leadMemberUpdates": "メンバーの変更は今後リードに通知され、メンバー全員の一覧も確認できます",
+      "viewProgress": "進捗を表示",
+      "retryFailed": "作成できなかったメンバーを再試行"
+    },
     "teamView": {
       "templates": "共通テンプレート",
       "developmentReview": "開発とレビュー",
