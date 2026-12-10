@@ -1330,6 +1330,7 @@ it('pairs bounded usable IPv6 candidates with udpPortV6 in priority order and em
       { address: '2400:cb00:2048:1::2', port: 40006 },
       { address: '192.168.68.59', port: 40000 },
       { address: 'fd7a:115c:a1e0::1', port: 40006 },
+      { address: 'fd7a:115c:a1e0::2', port: 40006 },
     ]);
 
     await vi.advanceTimersByTimeAsync(21_000);
@@ -1356,6 +1357,8 @@ it('pairs bounded usable IPv6 candidates with udpPortV6 in priority order and em
     await vi.advanceTimersByTimeAsync(120);
     expect(transport.candidates()).toContainEqual({ address: '2400:cb00:2048:1::1', port: 41006 });
     expect(transport.candidates()).toContainEqual({ address: '192.168.68.59', port: 41001 });
+    expect(transport.candidates()).toContainEqual({ address: 'fd7a:115c:a1e0::1', port: 41006 });
+    expect(transport.candidates()).toContainEqual({ address: 'fd7a:115c:a1e0::2', port: 41006 });
 
     let finishStaleRead!: (addresses: string[]) => void;
     readAddresses.mockReturnValueOnce(new Promise<string[]>((resolve) => { finishStaleRead = resolve; }));

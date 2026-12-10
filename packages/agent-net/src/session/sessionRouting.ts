@@ -252,7 +252,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
       try {
         links.noteDeviceLinkLink(dst, 'outbound');
         const accepted = await target.openLink(dst, payload, timeoutMs, options);
-        outbound.accepted = true;
+        outbound.accepted = target.isLinkReady(dst) || target.needsLinkRecovery(dst);
         return accepted;
       } finally {
         outbound.pending--;
@@ -337,13 +337,16 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
       || (reason === 'transport-timeout' && targetIsSuperseded(env.src))
       || (reason === 'user' && links.ownsInbound(env.src) && targetIsSuperseded(env.src));
     targetCloseDecisions.set(env, suppress);
-    if (reason !== 'transport-timeout') targetOutboundPeers.delete(env.src);
     return suppress;
   };
   const merged: Pick<PeerLinks, PeerLinkMergedMethod> = {
     onFrame: (cb: (env: Envelope) => unknown) => both(
       () => target.onFrame((env) => {
         if (shouldSuppressTargetLinkClose(env)) return;
+        if (env.kind === 'link-close' && env.src
+          && (env.payload as LinkClosePayload | undefined)?.reason !== 'transport-timeout') {
+          targetOutboundPeers.delete(env.src);
+        }
         return cb(env);
       }),
       () => links.onFrame((env) => {
@@ -358,7 +361,11 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
           if (targetIsSuperseded(change.deviceId)) return;
           cb(change);
         }),
-        () => links.onPeerRouteStateChanged(cb),
+        () => links.onPeerRouteStateChanged((change) => {
+          if (change.state === 'offline' && !links.ownsOutbound(change.deviceId)
+            && targetOutboundPeers.has(change.deviceId)) return;
+          cb(change);
+        }),
       ),
     onPeerStreamAccepted: (cb: (peer: string, streamId: string) => void) =>
       both(() => target.onPeerStreamAccepted(cb), () => links.onPeerStreamAccepted(cb)),

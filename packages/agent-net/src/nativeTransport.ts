@@ -100,7 +100,7 @@ export type NativeAddresses = string[] | (() => Promise<string[]>);
 const MAX_PENDING = 16 * 1024 * 1024;
 const MAX_CANDIDATES = 16;
 const MAX_LOCAL_IPV6_PUBLIC_CANDIDATES = 2;
-const MAX_LOCAL_IPV6_PRIVATE_CANDIDATES = 1;
+const MAX_LOCAL_IPV6_PRIVATE_CANDIDATES = 2;
 const NATIVE_REPROBE_MS = 10_000;
 const MAX_STUN_SERVERS = 4;
 const UDP_SERVER_REFRESH_MS = 5 * 60_000;
