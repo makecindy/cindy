@@ -20,7 +20,7 @@ import {
   type OrcaTeamFavoriteWriteResult,
 } from '@/state/orcaTeamFavorites';
 import { cn } from '@/lib/utils';
-import type { WorkerMemberDraft } from './workerFormDraft';
+import type { WorkerFavoriteProjectIssue, WorkerMemberDraft } from './workerFormDraft';
 import {
   canUseWorkerTeamFavorites,
   createFavoriteProjectCheck,
@@ -32,7 +32,6 @@ import {
 } from './workerTeamFavoriteDraft';
 
 type Members = readonly WorkerMemberDraft[];
-type FavoriteIssue = { field: FavoriteMemberField; value: string };
 type Failure = Extract<OrcaTeamFavoriteWriteResult<unknown>, { ok: false }>['reason'];
 type Selection = { favoriteId: string | null; signature: string };
 interface FavoriteDraft {
@@ -63,7 +62,7 @@ export function useWorkerTeamFavorites({
   const [list, setList] = useState<{ scope: string; entries: OrcaTeamFavorite[] }>();
   const [selection, setSelection] = useState<Selection>();
   const [scratch, setScratch] = useState<FavoriteDraft>();
-  const [issues, setIssues] = useState<ReadonlyMap<string, readonly FavoriteIssue[]>>(new Map());
+  const [issues, setIssues] = useState<ReadonlyMap<string, readonly WorkerFavoriteProjectIssue[]>>(new Map());
   const [marked, setMarked] = useState<ReadonlySet<string>>(new Set());
   const [failure, setFailure] = useState<Failure>();
   const [pending, setPending] = useState(false);
@@ -133,25 +132,21 @@ export function useWorkerTeamFavorites({
     };
   };
 
+  const keepScratchIssues = () => setIssues((previous) => new Map((scratch?.members ?? []).flatMap(({ id }) => {
+    const remaining = previous.get(id);
+    return remaining ? [[id, remaining] as const] : [];
+  })));
+
   const markTemplate = (next: Members) => {
     setScratch((previous) => previous ? { ...previous, editing: false } : previous);
     setSelection({ favoriteId: null, signature: teamSignature(next) });
-    setIssues((previous) => new Map((scratch?.members ?? []).flatMap(({ id }) => {
-      const remaining = previous.get(id);
-      return remaining ? [[id, remaining] as const] : [];
-    })));
+    keepScratchIssues();
   };
 
-  const getIssues = ({ id, values, favoriteDirectoryIssue }: WorkerMemberDraft): FavoriteMemberField[] => {
-    const fields = scope
-      ? (issues.get(id) ?? []).filter(({ field, value }) => favoriteFieldValue(values, field) === value).map(({ field }) => field)
-      : [];
-    if (favoriteDirectoryIssue && values.executionDeviceId === favoriteDirectoryIssue.deviceId
-      && values.remoteDirMode === 'path' && values.remoteDir.trim() === favoriteDirectoryIssue.path) {
-      fields.push(favoriteDirectoryIssue.field);
-    }
-    return fields;
-  };
+  const getIssues = ({ id, values, favoriteProjectIssues }: WorkerMemberDraft): FavoriteMemberField[] => [
+    ...(favoriteProjectIssues ?? []),
+    ...(scope ? issues.get(id) ?? [] : []),
+  ].filter(({ field, value }) => favoriteFieldValue(values, field) === value).map(({ field }) => field);
 
   const apply = async (
     favorite: OrcaTeamFavorite,
@@ -171,31 +166,18 @@ export function useWorkerTeamFavorites({
       })));
       const current = draftSignature(latest.current.members);
       if (!transaction.current() || (current !== original && current !== settled)) return;
-      const next = restored.map(({ values, fields }): WorkerMemberDraft => {
-        const field = fields.find((item) => item === 'directoryUnchecked' || item === 'project');
-        const member = { id: createId(), values };
-        if (!field || !values.executionDeviceId || values.remoteDirMode !== 'path') return member;
-        return {
-          ...member,
-          favoriteDirectoryIssue: { deviceId: values.executionDeviceId, path: values.remoteDir.trim(), field },
-        };
-      });
+      const next = restored.map(({ values, fields }): WorkerMemberDraft => ({
+        id: createId(),
+        values,
+        ...(fields.length ? { favoriteProjectIssues: fields.map((field) => ({ field, value: favoriteFieldValue(values, field) })) } : {}),
+      }));
       if (!commit(next)) return;
       setScratch((previous) => previous ? {
         members: previous.editing ? settledMembers : previous.members,
         editing: false,
       } : previous);
       setSelection({ favoriteId: favorite.id, signature: teamSignature(next) });
-      setIssues((previous) => {
-        const remaining = (scratch?.members ?? []).flatMap(({ id }) => {
-          const memberIssues = previous.get(id);
-          return memberIssues ? [[id, memberIssues] as const] : [];
-        });
-        return new Map<string, readonly FavoriteIssue[]>([...remaining, ...restored.map(({ values, fields }, index): [string, FavoriteIssue[]] => [
-          next[index].id, fields.filter((field) => field !== next[index].favoriteDirectoryIssue?.field)
-            .map((field) => ({ field, value: favoriteFieldValue(values, field) })),
-        ])]);
-      });
+      keepScratchIssues();
       setMarked((previous) => {
         const after = new Set(previous);
         if (restored.some(({ fields }) => fields.length)) after.add(favorite.id);
@@ -222,7 +204,7 @@ export function useWorkerTeamFavorites({
       }));
       if (!transaction.current()) return;
       if (checked.some(({ fields }) => fields.length)) {
-        setIssues((previous) => new Map([...previous, ...checked.map(({ fields }, index): [string, FavoriteIssue[]] => [
+        setIssues((previous) => new Map([...previous, ...checked.map(({ fields }, index): [string, WorkerFavoriteProjectIssue[]] => [
           target[index].id, fields.map((field) => ({ field, value: favoriteFieldValue(target[index].values, field) })),
         ])]));
         setFailure('invalid-input');

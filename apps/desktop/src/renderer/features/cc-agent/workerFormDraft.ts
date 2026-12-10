@@ -61,10 +61,15 @@ export interface WorkerDraftValues {
   restoredModelSelection: boolean;
 }
 
+export interface WorkerFavoriteProjectIssue {
+  field: 'project' | 'directoryUnchecked' | 'worktree';
+  value: string;
+}
+
 export interface WorkerMemberDraft {
   readonly id: string;
   values: WorkerDraftValues;
-  favoriteDirectoryIssue?: { deviceId: string; path: string; field: 'directoryUnchecked' | 'project' };
+  favoriteProjectIssues?: readonly WorkerFavoriteProjectIssue[];
 }
 
 export interface CreateWorkerForm {

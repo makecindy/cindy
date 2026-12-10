@@ -340,6 +340,36 @@ describe('team favorites', () => {
     expect(submit).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { field: 'project', settings: { projectPath: '/expected-repo' } },
+    { field: 'worktree', settings: { worktree: { sourceBranch: 'missing-branch' } } },
+  ])('keeps an invalid local $field blocked through capability loss and reopening the same draft', async ({ field, settings }) => {
+    const projectContext = setUpFavoriteStorage();
+    await makeFavorite('Local setup', '/repo/service', settings);
+    const { result, submit } = openFavorites();
+    const start = () => screen.getByRole('button', { name: 'orca.teamView.start 1' }) as HTMLButtonElement;
+    const updateContext = (favoritesContext: WorkerTeamFavoritesContext) => result.rerender(
+      <Planner onSubmit={submit} limits={limitsWithRoom} favoritesContext={favoritesContext} />,
+    );
+    await act(async () => fireEvent.click(within(screen.getByRole('navigation')).getByRole('button', { name: 'Local setup' })));
+    expect(start().disabled).toBe(true);
+    const checksAfterApply = projectContext.mock.calls.length;
+
+    updateContext({ ...localFavoriteContext, capabilities: null });
+    expect(start().disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.close' }));
+    updateContext(localFavoriteContext);
+    fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+
+    const card = screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' });
+    expect(document.getElementById(card.getAttribute('aria-describedby')!)?.textContent)
+      .toBe('orca.teamView.favorites.fix.' + field);
+    expect(start().disabled).toBe(true);
+    fireEvent.click(start());
+    expect(projectContext).toHaveBeenCalledTimes(checksAfterApply);
+    expect(submit).not.toHaveBeenCalled();
+  });
+
   it('keeps the restored remote directory blocked after reconnecting until it is checked successfully', async () => {
     setUpFavoriteStorage();
     const invoke = vi.fn().mockResolvedValueOnce({ kind: 'missing' }).mockResolvedValueOnce({ kind: 'dir' });

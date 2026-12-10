@@ -6,7 +6,7 @@ import { qualifyLocalWorkerBranch, type WorkerProjectContext } from '../../../sh
 import { workingDirEquals } from '../../../shared/workingDir';
 import type { PluginEngineEffort } from '../../../shared/pluginEngines';
 import type { SelectableCompanion } from './WorkerFormFields';
-import { createWorkerDraft, isAbsoluteRemoteDir, type WorkerDraftValues } from './workerFormDraft';
+import { createWorkerDraft, isAbsoluteRemoteDir, type WorkerDraftValues, type WorkerFavoriteProjectIssue } from './workerFormDraft';
 import type { WorkerTeamDevice } from './workerTeamDraft';
 
 export interface WorkerTeamFavoritesContext {
@@ -20,7 +20,8 @@ export function canUseWorkerTeamFavorites(context: WorkerTeamFavoritesContext | 
   return context?.leadIsOnCurrentComputer === true && context.capabilities?.supportsOrcaWorkerProject === true;
 }
 
-export type FavoriteMemberField = 'executionDevice' | 'companion' | 'model' | 'project' | 'directoryUnchecked' | 'worktree';
+type ProjectField = WorkerFavoriteProjectIssue['field'];
+export type FavoriteMemberField = 'executionDevice' | 'companion' | 'model' | ProjectField;
 
 export function snapshotWorkerTeamMember(values: WorkerDraftValues): OrcaTeamFavoriteMember {
   const { pluginEngine, executionDeviceId, project } = values;
@@ -108,20 +109,14 @@ export function unavailableFavoriteMemberFields(
   return fields;
 }
 
-export function favoriteFieldValue(values: WorkerDraftValues, field: FavoriteMemberField): string {
+export function favoriteFieldValue(values: WorkerDraftValues, field: ProjectField): string {
   switch (field) {
     case 'project':
-      return JSON.stringify([values.executionDeviceId, values.remoteDirMode, values.remoteDir, values.project.target]);
+      return JSON.stringify([values.executionDeviceId, values.remoteDirMode, values.remoteDir.trim(), values.project.target]);
     case 'directoryUnchecked':
-      return JSON.stringify([values.executionDeviceId, values.remoteDirMode, values.remoteDir]);
+      return JSON.stringify([values.executionDeviceId, values.remoteDirMode, values.remoteDir.trim()]);
     case 'worktree':
       return JSON.stringify([values.executionDeviceId, values.project.target, values.project.worktreeChecked, values.project.sourceBranch]);
-    case 'model':
-      return JSON.stringify([values.executionDeviceId, values.agentDeviceId, values.agent, values.model, values.modelGroup, values.providerSource, values.pluginEngine]);
-    case 'executionDevice':
-      return JSON.stringify(values.executionDeviceId);
-    case 'companion':
-      return JSON.stringify([values.executionDeviceId, values.selectedBotKey]);
   }
 }
 
@@ -177,9 +172,9 @@ export function createFavoriteProjectCheck(context: WorkerTeamFavoritesContext) 
 
   return async (snapshot: OrcaTeamFavoriteMember, deviceAvailable: boolean, saving = false): Promise<{
     snapshot: OrcaTeamFavoriteMember;
-    fields: FavoriteMemberField[];
+    fields: ProjectField[];
   }> => {
-    const fields: FavoriteMemberField[] = [];
+    const fields: ProjectField[] = [];
     const { executionDeviceId, workerDialogue, workingDir, projectPath, worktree } = snapshot;
     if (executionDeviceId) {
       if (worktree) fields.push('worktree');
