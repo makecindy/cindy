@@ -1,37 +1,52 @@
 import { useState, useSyncExternalStore } from 'react';
+import type { JSONContent } from '@tiptap/core';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   clearDraftAndNotify,
+  draftHasContent,
   flushDraft,
   getDraft,
   hasPendingDraftAttachments,
 } from '@/lib/composerDraftStore';
+import { createLogger } from '@/lib/logger';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { CreateWorkerPopover, type CreateWorkerPopoverProps } from './CreateWorkerPopover';
 import { OrcaTeamEnableProgress } from './OrcaTeamEnableProgress';
 import { requestCreateOrcaMember, type OrcaMemberCreationResult } from './orcaMemberCreation';
 import type { OrcaMemberCreationQueueInput } from './orcaMemberCreationQueue';
-import { orcaTeamEnableRuns } from './orcaTeamEnableRun';
+import { isTeamEnableRunBlocking, isTeamEnableRunForSession, orcaTeamEnableRuns } from './orcaTeamEnableRun';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 import { composerDocPlainText } from './provisionalDraftTask';
 import type { CreateWorkerForm } from './workerFormDraft';
 import type { WorkerTeamDraft } from './workerTeamDraft';
 
+const log = createLogger('OrcaTeamEnableDialog');
+
 export function useOrcaTeamEnableRun(sessionId: string | undefined) {
   const { runs, viewing } = useSyncExternalStore(orcaTeamEnableRuns.subscribe, orcaTeamEnableRuns.getSnapshot, orcaTeamEnableRuns.getSnapshot);
-  const run = isOrcaTeamModeEnabled() && sessionId
-    ? runs.find(item => item.sourceSessionId === sessionId || item.queue.getSnapshot().leadSessionId === sessionId)
-    : undefined;
-  return { run, viewing: run !== undefined && viewing === run };
+  const matching = isOrcaTeamModeEnabled() && sessionId
+    ? runs.filter(item => isTeamEnableRunForSession(item, sessionId))
+    : [];
+  const blockingRun = matching.find(isTeamEnableRunBlocking);
+  const run = viewing && matching.includes(viewing) ? viewing : (blockingRun ?? matching.at(-1));
+  return { run, blockingRun, viewing: run !== undefined && viewing === run };
 }
 
 export type OrcaTeamFirstRequest = NonNullable<OrcaMemberCreationQueueInput['enableFirst']>;
+
+function isPlainDraftText(node: JSONContent): boolean {
+  if (node.marks?.length) return false;
+  if (node.type === 'text' || node.type === 'hardBreak') return true;
+  return (node.type === 'doc' || node.type === 'paragraph' || node.type === 'heading')
+    && (node.content?.every(isPlainDraftText) ?? true);
+}
 
 function captureAdoptedDraft(draftKey: string, submittedTask: string | undefined) {
   if (!submittedTask?.trim()) return;
   flushDraft(draftKey);
   const draft = getDraft(draftKey);
-  if (!draft || draft.attachments.length || hasPendingDraftAttachments(draftKey)
+  if (!draft?.text || !isPlainDraftText(draft.text) || draftHasContent({ ...draft, text: null })
+    || hasPendingDraftAttachments(draftKey)
     || composerDocPlainText(draft.text) !== submittedTask.trim()) return;
   const submitted = JSON.stringify(draft);
   return () => {
@@ -52,9 +67,9 @@ export function OrcaTeamEnableDialog({
   onFirstCreated: (result: Extract<OrcaMemberCreationResult, { status: 'created' }>, form: CreateWorkerForm) => void;
 }) {
   const { leadSessionId, open, onClose } = popover;
-  const { run, viewing } = useOrcaTeamEnableRun(leadSessionId);
+  const { run, blockingRun, viewing } = useOrcaTeamEnableRun(leadSessionId);
   const [edit, setEdit] = useState<{ leadSessionId: string; owner: DataOwnerGeneration; draft: WorkerTeamDraft } | null>(null);
-  const canPlan = !!leadSessionId && eligible && isOrcaTeamModeEnabled() && !run;
+  const canPlan = !!leadSessionId && eligible && isOrcaTeamModeEnabled() && !blockingRun;
   const editDraft = edit && edit.leadSessionId === leadSessionId && isDataOwnerGenerationCurrent(edit.owner) ? edit.draft : undefined;
   const closeDialog = () => {
     setEdit(null);
@@ -83,12 +98,14 @@ export function OrcaTeamEnableDialog({
               append: requestCreateOrcaMember,
             }, draft, (result, form, foreground) => {
               if (!foreground) {
-                void sessionsStore.forceRefresh('active');
+                void sessionsStore.forceRefresh('active').catch(error => {
+                  log.warn('Could not refresh sessions after team creation', error);
+                });
                 return;
               }
               if (result.dispatched === true) clearAdoptedDraft?.();
               onFirstCreated(result, form);
-            });
+            }, { createsCompanionLead: Boolean(popover.companionLaunchContext) });
             if (started) closeDialog();
             return !!started;
           },

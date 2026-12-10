@@ -521,11 +521,12 @@ describe('CreateWorkerPopover', () => {
     let stopFromOtherView: () => Promise<boolean>;
     function Harness() {
       const [open, setOpen] = useState(false);
-      const { run } = useOrcaTeamEnableRun('lead');
+      const { run, blockingRun } = useOrcaTeamEnableRun('lead');
       const { requestStop } = useStopOrcaCollabWithoutNavigation({ leadSessionId: 'lead' });
       stopFromOtherView = requestStop;
       return <>
-        <button onClick={() => run ? orcaTeamEnableRuns.view(run) : setOpen(true)}>Open collaboration</button>
+        <button onClick={() => blockingRun ? orcaTeamEnableRuns.view(blockingRun) : setOpen(true)}>Open collaboration</button>
+        {run && <button onClick={() => orcaTeamEnableRuns.view(run)}>View progress</button>}
         <OrcaTeamEnableDialog
           leadSessionId="lead"
           leadName="Task"
@@ -597,9 +598,9 @@ describe('CreateWorkerPopover', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     await act(async () => { releaseFirst.resolve(); });
     await waitFor(() => expect(createWorker).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ leadSessionId: 'lead', label: 'reviewer' })));
-    await user.click(screen.getByRole('button', { name: 'Open collaboration' }));
-    await screen.findByRole('button', { name: 'orca.teamProgress.done' });
     if (scenario === 'uncertain') {
+      await user.click(screen.getByRole('button', { name: 'Open collaboration' }));
+      await screen.findByRole('button', { name: 'orca.teamProgress.done' });
       expect(screen.queryByRole('button', { name: 'orca.teamProgress.edit' })).toBeNull();
       expect(screen.getByText('orca.teamProgress.status.uncertain')).toBeTruthy();
       await act(async () => { expect(await stopFromOtherView()).toBe(true); });
@@ -610,16 +611,21 @@ describe('CreateWorkerPopover', () => {
       expect(createWorker).toHaveBeenCalledTimes(1);
       return;
     }
+    workers = [];
+    await user.click(screen.getByRole('button', { name: 'Open collaboration' }));
+    expect(screen.getByRole('radio', { name: 'orca.teamMode.team' })).toBeTruthy();
+    await user.keyboard('{Escape}');
+    await user.click(screen.getByRole('button', { name: 'View progress' }));
+    await screen.findByRole('button', { name: 'orca.teamProgress.done' });
     expect(screen.getAllByText('orca.teamProgress.status.created')).toHaveLength(2);
     expect(enableOrca).toHaveBeenCalledTimes(1);
     expect(onCreateSingle).not.toHaveBeenCalled();
-    await act(async () => { expect(await stopFromOtherView()).toBe(true); });
-    await waitFor(() => expect(orcaTeamEnableRuns.getSnapshot().runs).toHaveLength(0));
-    await user.click(screen.getByRole('button', { name: 'Open collaboration' }));
-    expect(screen.getByRole('radio', { name: 'orca.teamMode.team' })).toBeTruthy();
   });
 
-  it.each(['default task', 'adopted draft', 'existing attachment', 'draft edited', 'attachment added', 'background', 'not dispatched'] as const)(
+  it.each([
+    'default task', 'adopted draft', 'existing attachment', 'draft edited', 'attachment added',
+    'browser comment', 'composer quote', 'background', 'background refresh failed', 'not dispatched',
+  ] as const)(
     'finishes a companion team without losing an unsent draft or taking over the route (%s)', async scenario => {
       const source = 'companion-team-source';
       const initialTask = scenario === 'default task' ? 'orca.createWorker.companionDefaultContinueTask' : 'Use the original draft';
@@ -627,11 +633,27 @@ describe('CreateWorkerPopover', () => {
       const attachment = {
         id: 'attachment', name: 'notes.txt', path: '/notes.txt', ext: 'txt', size: 8, category: 'text' as const, mimeType: 'text/plain',
       };
-      saveDraft(source, { text, attachments: scenario === 'existing attachment' ? [attachment] : [] });
+      saveDraft(source, {
+        text,
+        quotes: scenario === 'composer quote' ? [{ text: 'This quote was not copied into the task' }] : undefined,
+        attachments: scenario === 'existing attachment' ? [attachment] : [],
+        browserComments: scenario === 'browser comment' ? [{
+          id: 'comment', markerNumber: 1, pageUrl: 'https://example.test', comment: 'Comment on the page',
+          target: {
+            kind: 'element', markerNumber: 1, point: { x: 8, y: 8 }, viewport: { width: 100, height: 100 },
+            region: null, selectedText: null, immediate: false, targetTag: null, targetLabel: null, targetRole: null,
+            targetSelector: null, targetPath: null, nearbyText: null, themeVariant: null, designBaseline: null,
+          },
+          screenshot: { ...attachment, name: 'screenshot.png', ext: 'png', category: 'image', mimeType: 'image/png' },
+        }] : undefined,
+      });
       const firstWrite = Promise.withResolvers<string>();
       const releaseFirst = Promise.withResolvers<void>();
       const onFirstCreated = vi.fn();
-      const listSessions = vi.fn(async () => []);
+      const listSessions = vi.fn(async () => {
+        if (scenario === 'background refresh failed') throw new Error('Session list unavailable');
+        return [];
+      });
       const actualLead = 'companion-team-lead';
       (window as unknown as { electronAPI: unknown }).electronAPI = {
         workerPrefsOwnerScopeKey,
@@ -693,12 +715,13 @@ describe('CreateWorkerPopover', () => {
       expect(await firstWrite.promise).toBe(initialTask);
       if (scenario === 'draft edited') saveDraft(source, { text: plainTextToTiptapDoc('A newer draft'), attachments: [] });
       if (scenario === 'attachment added') saveDraft(source, { text, attachments: [attachment] });
-      if (scenario === 'background') {
+      const background = scenario === 'background' || scenario === 'background refresh failed';
+      if (background) {
         await user.click(screen.getByRole('button', { name: 'orca.teamProgress.background' }));
       }
       const expectedDraft = getDraft(source);
       await act(async () => { releaseFirst.resolve(); });
-      if (scenario === 'background') {
+      if (background) {
         expect(onFirstCreated).not.toHaveBeenCalled();
         expect(listSessions).toHaveBeenCalledOnce();
       } else {

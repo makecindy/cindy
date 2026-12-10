@@ -1,0 +1,103 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { requestCreateOrcaMember, type OrcaMemberCreationResult } from '../orcaMemberCreation';
+import type { OrcaActiveTeamCreationState } from '../orcaMemberCreationQueue';
+import { orcaTeamEnableRuns } from '../orcaTeamEnableRun';
+import type { CreateWorkerForm } from '../workerFormDraft';
+import type { WorkerTeamDraft } from '../workerTeamDraft';
+
+const form: CreateWorkerForm = {
+  role: 'reviewer', agent: 'codex', model: 'gpt-5.5', providerId: null, initialTask: '',
+};
+const members = [{ id: 'first', form }, { id: 'next', form }];
+const draft: WorkerTeamDraft = { members: [], pinnedDevices: [], customRoles: [] };
+const noTeam: OrcaActiveTeamCreationState = { teamId: null, hardLimit: 5, workers: [] };
+
+function firstCreated(leadSessionId: string): Extract<OrcaMemberCreationResult, { status: 'created' }> {
+  return {
+    status: 'created', leadSessionId, workerId: 'first-worker', workerSessionId: 'first-session',
+    label: 'reviewer', dispatched: true,
+  };
+}
+
+function teamWithFirst(): OrcaActiveTeamCreationState {
+  return {
+    teamId: 'old-team', hardLimit: 5,
+    workers: [{ workerId: 'first-worker', sessionId: 'first-session', label: 'reviewer', status: 'idle' }],
+  };
+}
+
+function hostCreation() {
+  vi.stubEnv('DEV', true);
+  const createWorker = vi.fn(async () => ({
+    workerId: 'next-worker', workerSessionId: 'next-session', dispatched: false,
+  }));
+  vi.stubGlobal('window', { electronAPI: { localDb: { orcaWorkflows: { createWorker } } } });
+  return createWorker;
+}
+
+afterEach(() => {
+  setDataOwnerGeneration(null);
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
+
+describe('Orca team enable progress', () => {
+  it('does not append after the team ends, even when the old roster arrives after a replacement team exists', async () => {
+    const createWorker = hostCreation();
+    const readStarted = Promise.withResolvers<void>();
+    const roster = Promise.withResolvers<OrcaActiveTeamCreationState>();
+    const leadSessionId = 'task-lead';
+    const enableFirst = vi.fn(async () => firstCreated(leadSessionId));
+    const run = orcaTeamEnableRuns.start({
+      leadSessionId, members, enableFirst, append: requestCreateOrcaMember,
+      readActiveTeamState: async () => {
+        if (!enableFirst.mock.calls.length) return noTeam;
+        readStarted.resolve();
+        return roster.promise;
+      },
+    }, draft, vi.fn())!;
+    const finishing = run.queue.start();
+    await readStarted.promise;
+    orcaTeamEnableRuns.confirmTeamEnd(leadSessionId);
+    roster.resolve(teamWithFirst());
+
+    const result = await finishing;
+    expect(createWorker).not.toHaveBeenCalled();
+    expect(result.members[1].progress).toEqual({ status: 'not-started', reason: 'team-changed' });
+    expect(orcaTeamEnableRuns.getSnapshot().runs).toContain(run);
+  });
+
+  it.each(['local', 'companion Lead', 'companion source'] as const)(
+    'checks the actual Lead when the team ends before the first creation receipt (%s)', async scenario => {
+      const createWorker = hostCreation();
+      const source = 'source';
+      const companion = scenario !== 'local';
+      const actualLead = companion ? 'separate-lead' : source;
+      const ended = scenario !== 'companion source';
+      const firstWrite = Promise.withResolvers<void>();
+      const receipt = Promise.withResolvers<OrcaMemberCreationResult>();
+      const enableFirst = vi.fn(() => { firstWrite.resolve(); return receipt.promise; });
+      const onFirstCreated = vi.fn();
+      const run = orcaTeamEnableRuns.start({
+        leadSessionId: source, members, enableFirst, append: requestCreateOrcaMember,
+        readActiveTeamState: async () => enableFirst.mock.calls.length ? teamWithFirst() : noTeam,
+      }, draft, onFirstCreated, { createsCompanionLead: companion })!;
+      const finishing = run.queue.start();
+      await firstWrite.promise;
+      const confirm = orcaTeamEnableRuns.captureTeamEnd(ended ? actualLead : source);
+      confirm();
+      const first = firstCreated(actualLead);
+      receipt.resolve(first);
+
+      const result = await finishing;
+      expect(onFirstCreated).toHaveBeenCalledExactlyOnceWith(first, form, !ended);
+      if (ended) {
+        expect(createWorker).not.toHaveBeenCalled();
+        expect(result.members[1].progress).toEqual({ status: 'not-started', reason: 'team-changed' });
+      } else {
+        expect(createWorker).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ leadSessionId: actualLead }));
+      }
+    },
+  );
+});

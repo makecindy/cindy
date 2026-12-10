@@ -216,6 +216,7 @@ void mountPage({
         },
       },
       localDb: {
+        ...(teamEntry ? { sessions: { list: async () => [] } } : {}),
         ...(ctx.case === 'buddies' ? { bots: { list: async () => buddies } } : {}),
         orcaWorkflows: {
           ...(teamEntry ? {

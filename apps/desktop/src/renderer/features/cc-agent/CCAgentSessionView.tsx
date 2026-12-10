@@ -3505,7 +3505,7 @@ function CCAgentSessionContent({
     );
     prevCollabEnabledRef.current = baseline;
     if (!edge || !collabSessionId) return;
-    if (edge === 'disabled') orcaTeamEnableRuns.releaseEndedTeam(collabSessionId);
+    if (edge === 'disabled') orcaTeamEnableRuns.confirmTeamEnd(collabSessionId);
     if (isCompactRail) return;
 
     if (edge === 'enabled') {
@@ -3572,7 +3572,7 @@ function CCAgentSessionContent({
     if (orcaDeviceId) await refreshRemoteDeviceSessions(orcaDeviceId);
   }, [botChatIdentity, collabSessionId, companionLaunchContext, isCompactRail, navigate]);
 
-  const { run: teamEnableRun } = useOrcaTeamEnableRun(collabSessionId);
+  const { run: teamEnableRun, blockingRun: blockingTeamEnableRun, viewing: viewingTeamEnableRun } = useOrcaTeamEnableRun(collabSessionId);
   const teamEnableEligible = isOrcaTeamModeEnabled() && Boolean(
     allowCollabToggle && !enableBusy && !collabEnabled && !readOnly && session?.status === 'active' && session.id === collabSessionId
     && !remoteDeviceId && !session?.deviceLinkDeviceId && !session?.remoteHostId && !window.electronAPI?.hostClientMode,
@@ -3594,8 +3594,12 @@ function CCAgentSessionContent({
     void finishOrcaEnabled(form, result.leadSessionId);
   };
   const openCollaborationDialog = () => {
-    if (teamEnableRun) orcaTeamEnableRuns.view(teamEnableRun);
-    else setCreateWorkerOpen(true);
+    if (blockingTeamEnableRun) {
+      orcaTeamEnableRuns.view(blockingTeamEnableRun);
+    } else {
+      if (teamEnableRun && viewingTeamEnableRun) orcaTeamEnableRuns.background(teamEnableRun);
+      setCreateWorkerOpen(true);
+    }
   };
 
   const requestEnableCollab = useCallback(
@@ -7094,7 +7098,7 @@ function CCAgentSessionContent({
                             if (enableBusy) return;
                             openCollaborationDialog();
                           },
-                          onOpenTeamProgress: teamEnableRun ? openCollaborationDialog : undefined,
+                          onOpenTeamProgress: teamEnableRun ? () => orcaTeamEnableRuns.view(teamEnableRun) : undefined,
                           onDisabledActivate: collabPolicy.unavailable
                             ? () => {
                                 if (enableBusy) return;

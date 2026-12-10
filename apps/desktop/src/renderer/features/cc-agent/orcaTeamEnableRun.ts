@@ -19,7 +19,7 @@ const listeners = new Set<() => void>();
 const runState = new Map<TeamEnableRun, {
   unsubscribe: () => void;
   backgrounded: boolean;
-  teamEnded: boolean;
+  noteTeamEnd: (leadSessionId: string) => void;
 }>();
 
 function publish(next: typeof snapshot) {
@@ -36,9 +36,13 @@ subscribeDataOwnerGeneration(() => {
   publish({ runs: [], viewing: null });
 });
 
-function canDismiss(run: TeamEnableRun) {
+export function isTeamEnableRunBlocking(run: TeamEnableRun) {
   const current = run.queue.getSnapshot();
-  return current.status === 'finished' && current.members.every(({ progress }) => progress.status !== 'uncertain');
+  return current.status !== 'finished' || current.members.some(({ progress }) => progress.status === 'uncertain');
+}
+
+export function isTeamEnableRunForSession(run: TeamEnableRun, sessionId: string) {
+  return run.sourceSessionId === sessionId || run.queue.getSnapshot().leadSessionId === sessionId;
 }
 
 function removeRun(run: TeamEnableRun) {
@@ -63,33 +67,48 @@ export const orcaTeamEnableRuns = {
     result: Extract<OrcaMemberCreationResult, { status: 'created' }>,
     form: CreateWorkerForm,
     foreground: boolean,
-  ) => void): TeamEnableRun | null {
-    if (!isOrcaTeamModeEnabled() || input.members.length === 0
-      || snapshot.runs.some(run => run.sourceSessionId === input.leadSessionId
-        || run.queue.getSnapshot().leadSessionId === input.leadSessionId)) return null;
+  ) => void, { createsCompanionLead = false } = {}): TeamEnableRun | null {
+    if (!isOrcaTeamModeEnabled() || input.members.length === 0) return null;
+    const previousRuns = snapshot.runs.filter(run => isTeamEnableRunForSession(run, input.leadSessionId));
+    if (previousRuns.some(isTeamEnableRunBlocking)) return null;
+    for (const previous of previousRuns) previous.queue.stop('team-changed');
     const owner = getDataOwnerGeneration();
     const queue = createOrcaMemberCreationQueue(input);
     const run = { sourceSessionId: input.leadSessionId, members: input.members, queue, draft };
-    let observedLead: string | null = input.leadSessionId;
+    let observed = queue.getSnapshot();
     let notifiedFirstCreated = false;
-    const state = { unsubscribe: queue.subscribe(onQueueChange), backgrounded: false, teamEnded: false };
+    let teamEnded = false;
+    const earlyCompanionTeamEnds = new Set<string>();
+    const state = { unsubscribe: queue.subscribe(onQueueChange), backgrounded: false, noteTeamEnd };
+    function stopEndedTeam() {
+      teamEnded = true;
+      queue.stop('team-changed');
+    }
+    function noteTeamEnd(leadSessionId: string) {
+      const first = queue.getSnapshot().members[0]?.progress;
+      if (first?.status === 'created' && first.leadSessionId === leadSessionId) {
+        stopEndedTeam();
+      } else if (first?.status === 'creating') {
+        if (createsCompanionLead) {
+          if (leadSessionId !== input.leadSessionId) earlyCompanionTeamEnds.add(leadSessionId);
+        } else if (leadSessionId === input.leadSessionId) {
+          stopEndedTeam();
+        }
+      }
+    }
     function onQueueChange() {
       if (!isDataOwnerGenerationCurrent(owner) || !snapshot.runs.includes(run)) return;
       const current = queue.getSnapshot();
-      if (state.teamEnded && canDismiss(run)) {
-        removeRun(run);
-        return;
-      }
-      if (current.leadSessionId !== observedLead) {
-        observedLead = current.leadSessionId;
-        publish({ ...snapshot });
-      }
+      const changed = current.leadSessionId !== observed.leadSessionId || current.status !== observed.status;
+      observed = current;
       const first = current.members[0]?.progress;
+      if (first?.status === 'created' && earlyCompanionTeamEnds.delete(first.leadSessionId)) stopEndedTeam();
+      if (changed) publish({ ...snapshot });
       if (notifiedFirstCreated || first?.status !== 'created' || current.leadSessionId !== first.leadSessionId) return;
       notifiedFirstCreated = true;
       queueMicrotask(() => {
         if (isDataOwnerGenerationCurrent(owner)) {
-          onFirstCreated(first, input.members[0].form, !state.backgrounded && !state.teamEnded && snapshot.viewing === run);
+          onFirstCreated(first, input.members[0].form, !state.backgrounded && !teamEnded && snapshot.viewing === run);
         }
       });
     }
@@ -103,16 +122,18 @@ export const orcaTeamEnableRuns = {
   },
   background: backgroundRun,
   dismiss(run: TeamEnableRun) {
-    if (canDismiss(run)) removeRun(run);
-    else backgroundRun(run);
+    if (isTeamEnableRunBlocking(run)) backgroundRun(run);
+    else removeRun(run);
   },
-  releaseEndedTeam(leadSessionId: string) {
+  captureTeamEnd(leadSessionId: string) {
+    const runs = snapshot.runs;
+    return () => {
+      for (const run of runs) runState.get(run)?.noteTeamEnd(leadSessionId);
+    };
+  },
+  confirmTeamEnd(leadSessionId: string) {
     for (const run of snapshot.runs) {
-      const current = run.queue.getSnapshot();
-      const state = runState.get(run);
-      if (!state || current.leadSessionId !== leadSessionId || current.members[0]?.progress.status !== 'created') continue;
-      state.teamEnded = true;
-      if (canDismiss(run)) removeRun(run);
+      runState.get(run)?.noteTeamEnd(leadSessionId);
     }
   },
 };

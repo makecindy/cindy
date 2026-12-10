@@ -3,7 +3,6 @@ import { matchPath, useNavigate, type NavigateFunction } from 'react-router-dom'
 import { useTranslation } from 'react-i18next';
 
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
@@ -50,9 +49,9 @@ function useStopOrcaCollabCore(
     if (!ok) return false;
     setBusy(true);
     try {
-      const owner = getDataOwnerGeneration();
+      const confirmTeamEnd = orcaTeamEnableRuns.captureTeamEnd(leadSessionId);
       await makerApiForSticky(leadSessionId).disableOrca(leadSessionId);
-      if (isDataOwnerGenerationCurrent(owner)) orcaTeamEnableRuns.releaseEndedTeam(leadSessionId);
+      confirmTeamEnd();
       void sessionsStore.forceRefresh('active');
       if (navigateOnSuccess && navigate && isLeadChatRouteCurrent(leadSessionId)) {
         navigate(`/cc-agent/${leadSessionId}`, { replace: true });
