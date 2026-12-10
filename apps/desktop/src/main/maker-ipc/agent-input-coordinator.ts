@@ -405,11 +405,13 @@ export interface AgentInputCoordinatorDeps {
     candidateToken: number,
     providerGroupOnly?: true,
   ) => void;
+  shouldHoldTurnForSleep?: (sessionId: string, item: AgentInputQueuedMessage, signals: NetworkRecoveryErrorSignals) => boolean;
   onNetworkRecoverableError?: (
     sessionId: string,
     signals: NetworkRecoveryErrorSignals,
     item: AgentInputQueuedMessage,
     candidateToken: number,
+    sleepHeld?: boolean,
   ) => void;
   isScheduledQuotaInput?: (item: AgentInputQueuedMessage) => boolean;
   providerGroupSwitchCandidate?: (
@@ -608,6 +610,7 @@ type ActiveTurnTerminalEvent =
       message?: string;
       signals?: Omit<InterruptedTurnErrorSignals, 'message'>;
       resumableCandidate?: boolean;
+      sleepHeld?: boolean;
       supersededByUser?: boolean;
     };
 
@@ -673,6 +676,7 @@ interface SessionInputState {
     recovery: NonNullable<AgentInputRecovery>;
   } | null;
   networkRecoveryWait: {
+    sleepHeld?: boolean;
     expiresAt: number | null;
     reason: AgentInputNetworkRecoveryReason | null;
     token: number;
@@ -998,7 +1002,8 @@ function markPendingTerminalSupersededByUser(active: ActiveTurn | null): void {
 
 function recordPendingTerminalEvent(active: ActiveTurn, event: ActiveTurnTerminalEvent): void {
   if (event.type === 'error') {
-    active.pendingTerminalEvent = event;
+    const held = active.pendingTerminalEvent?.type === 'error' && active.pendingTerminalEvent.sleepHeld === true;
+    active.pendingTerminalEvent = held ? { ...event, sleepHeld: true } : event;
     return;
   }
   if (!active.pendingTerminalEvent) {
@@ -4975,6 +4980,7 @@ export class AgentInputCoordinator {
         state.error = message ?? state.error;
         setErrorProjectionSignals(state, signals);
         this.setActiveTurnRecovery(state, directGroupOnlyItem);
+        if (this.tryHoldTurnForSleep(sessionId, state, directGroupOnlyItem, message, signals)) return;
         this.holdForProviderGroupSwitch(sessionId, state, directGroupOnlyItem, message, signals);
         if (state.providerGroupSwitchHold) {
           this.markPendingExternalTerminalDone(sessionId, state);
@@ -5023,6 +5029,7 @@ export class AgentInputCoordinator {
           this.scheduleDrainAfterExternalTurnSettles(sessionId, 'scheduler-prompt-terminal-error');
           return;
         }
+        if (outcome === 'kept' && item && this.tryHoldTurnForSleep(sessionId, state, item, message, signals)) return;
         const previousError = state.error;
         const preferProviderGroup =
           outcome === 'kept' && item
@@ -5070,11 +5077,13 @@ export class AgentInputCoordinator {
       }
       if (active?.persisting) {
         const resumableCandidate = this.isResumableTurnErrorCandidate(sessionId, message, signals, active.item);
+        const sleepHeld = active.item && this.deps.shouldHoldTurnForSleep?.(sessionId, active.item, { ...signals, message });
         recordPendingTerminalEvent(active, {
           type: 'error',
           message,
           signals,
           ...(resumableCandidate ? { resumableCandidate: true } : {}),
+          ...(sleepHeld ? { sleepHeld: true } : {}),
         });
         const stickyError = state.stickyError;
         state.error = resumableCandidate
@@ -8772,6 +8781,7 @@ export class AgentInputCoordinator {
     signals?: Omit<InterruptedTurnErrorSignals, 'message'>,
     preferProviderGroup = true,
   ): AutoResumeInfo | null {
+    if (this.deps.shouldHoldTurnForSleep?.(sessionId, item, { ...signals, message })) return null;
     if (this.providerGroupOnlyDirectInputs.has(item)) return null;
     if (signals?.reason === 'codex_reconnect_stalled') {
       const recovery = this.states.get(sessionId)?.recovery;
@@ -8801,7 +8811,13 @@ export class AgentInputCoordinator {
   }
 
   isAutoResumePending(sessionId: string): boolean {
-    return (this.states.get(sessionId)?.autoResumePending ?? null) !== null;
+    const state = this.states.get(sessionId);
+    return state?.autoResumePending != null || this.isSleepRecoveryPending(sessionId);
+  }
+
+  isSleepRecoveryPending(sessionId: string, token?: number): boolean {
+    const state = this.states.get(sessionId);
+    return state?.networkRecoveryWait?.sleepHeld === true && isNetworkRecoveryCandidateCurrent(state, token);
   }
 
   markSharedReconnectPending(sessionId: string, clientId: string): void {
@@ -8886,6 +8902,7 @@ export class AgentInputCoordinator {
     signals?: Omit<InterruptedTurnErrorSignals, 'message'>,
     item?: AgentInputQueuedMessage | null,
   ): boolean {
+    if (item && this.deps.shouldHoldTurnForSleep?.(sessionId, item, { ...signals, message })) return true;
     if (!this.deps.isResumableTurnErrorCandidate) return false;
     try {
       return this.deps.isResumableTurnErrorCandidate(
@@ -9017,25 +9034,45 @@ export class AgentInputCoordinator {
     );
   }
 
+  private tryHoldTurnForSleep(
+    sessionId: string,
+    state: SessionInputState,
+    item: AgentInputQueuedMessage,
+    message?: string,
+    signals?: Omit<NetworkRecoveryErrorSignals, 'message'>,
+    beforeDispatch = false,
+    sleepHeld = this.deps.shouldHoldTurnForSleep?.(sessionId, item, { ...signals, message }) === true,
+  ): boolean {
+    if (this.isExecutionPaused(sessionId) || !sleepHeld) return false;
+    state.error = message ?? state.error ?? signals?.reason ?? null;
+    if (state.error === null) return false;
+    this.notifyNetworkRecoverableError(sessionId, item, message, signals, beforeDispatch, true);
+    if (!isNetworkRecoveryCandidateCurrent(state)) return false;
+    this.emit(sessionId);
+    return true;
+  }
+
   private notifyNetworkRecoverableError(
     sessionId: string,
     item: AgentInputQueuedMessage,
     message?: string,
     signals?: Omit<NetworkRecoveryErrorSignals, 'message'>,
     beforeDispatch = false,
+    sleepHeld = this.deps.shouldHoldTurnForSleep?.(sessionId, item, { ...signals, message }) === true,
   ): void {
     const state = this.states.get(sessionId);
     if (!state || !this.willNotifyNetworkRecoverableError(state, item, beforeDispatch)) return;
-    if (classifyNetworkRecoveryReason({ ...(signals ?? {}), message, isOffline: true }) === null) return;
+    if (!sleepHeld && classifyNetworkRecoveryReason({ ...(signals ?? {}), message, isOffline: true }) === null) return;
     const token = ++this.networkRecoveryWaitSeq;
     state.networkRecoveryWait = {
       expiresAt: null,
       reason: null,
       token,
       recovery: state.recovery!,
+      ...(sleepHeld ? { sleepHeld: true } : {}),
     };
     try {
-      this.deps.onNetworkRecoverableError!(sessionId, { ...(signals ?? {}), message }, item, token);
+      this.deps.onNetworkRecoverableError!(sessionId, { ...(signals ?? {}), message }, item, token, ...(sleepHeld ? [true] as const : []));
     } catch (err) {
       log.warn('onNetworkRecoverableError failed', { sessionId, error: errorMessage(err) });
       if (state.networkRecoveryWait?.token === token) state.networkRecoveryWait = null;
@@ -9083,6 +9120,7 @@ export class AgentInputCoordinator {
   ): void {
     const state = this.states.get(sessionId);
     if (!state || !this.willNotifyUsageLimitedTurnError(state, item, beforeDispatch)) return;
+    if (this.tryHoldTurnForSleep(sessionId, state, item, message, signals, beforeDispatch)) return;
     if (item.autoResumeInfo?.geminiInputRetry && parseGeminiInputRateLimit(message) !== null) {
       state.errorReason = 'gemini-input-retry-exhausted';
       if (!this.releaseProviderGroupSwitchHold(sessionId)) this.emit(sessionId);
@@ -9139,6 +9177,7 @@ export class AgentInputCoordinator {
     signals?: Omit<InterruptedTurnErrorSignals, 'message'>,
     consumeBudget = false,
   ): AutoResumeAgentSwitchCause | null {
+    if (this.deps.shouldHoldTurnForSleep?.(sessionId, item, { ...signals, message })) return null;
     if (!this.deps.onUsageLimitedTurnError || ((isSchedulerManagedInput(item) || this.quotaScheduleOrigins.has(item))
       && !isScheduledRestartRecovery(item, signals))) return null;
     try {
@@ -9447,6 +9486,7 @@ export class AgentInputCoordinator {
             origin: item.origin ?? this.quotaScheduleOrigins.get(item),
           }),
           error,
+          ...(state.networkRecoveryWait?.sleepHeld ? { sleepHeld: true } : {}),
           ...(errorReason ? { errorReason } : {}),
           ...(batch?.followers.length
             ? {
@@ -9507,7 +9547,7 @@ export class AgentInputCoordinator {
     state.error = snapshot.error;
     state.errorReason = snapshot.errorReason ?? null;
     const token = ++this.networkRecoveryWaitSeq;
-    state.networkRecoveryWait = { token, expiresAt: null, reason: null, recovery: state.recovery };
+    state.networkRecoveryWait = { token, expiresAt: null, reason: null, recovery: state.recovery, ...(snapshot.sleepHeld ? { sleepHeld: true } : {}) };
     this.restoredUsageLimitRecoveries.add(state.recovery);
     this.emit(sessionId);
     return token;
@@ -10113,6 +10153,17 @@ export class AgentInputCoordinator {
         this.markPendingExternalTerminalDone(sessionId, state);
         this.emit(sessionId);
         this.scheduleDrainAfterExternalTurnSettles(sessionId, 'scheduler-prompt-terminal-error');
+        return;
+      }
+      if (outcome === 'kept' && active.item && terminalEvent.supersededByUser !== true &&
+          this.tryHoldTurnForSleep(sessionId, state, active.item, terminalEvent.message, terminalEvent.signals, false,
+            terminalEvent.sleepHeld || this.deps.shouldHoldTurnForSleep?.(sessionId, active.item, { ...terminalEvent.signals, message: terminalEvent.message }) === true)) {
+        if (deferredPersistSuppressed) {
+          this.notifyResumableTurnErrorDiscarded(sessionId, {
+            surfaceError: false,
+            owner: { generation: active.generation, clientId: active.item.clientId },
+          });
+        }
         return;
       }
       const previousError = state.error;
