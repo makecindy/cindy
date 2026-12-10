@@ -669,23 +669,23 @@ it('keeps throttled keys and cooldown-only rows normal across the graph and deta
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   try {
     const view = render(<SettingsEscapeHarness><ModelGroupsSection /></SettingsEscapeHarness>);
-    await screen.findByRole('button', { name: /spent.*quotaResetTime/ });
+    await screen.findByRole('button', { name: /spent.*quotaReset/ });
     expect(command).toHaveBeenCalledWith({ action: 'read', providerId: 'openai' });
     const graph = screen.getByTestId('model-groups-map');
     expect(graph.querySelectorAll('svg path[stroke-dasharray]')).toHaveLength(1);
     for (const model of ['sol', 'terra', 'tight']) {
       const cell = graph.querySelector(`[data-model-group-node*="${model}"]`)!;
-      expect(cell.getAttribute('aria-label')).not.toMatch(/unavailable|quotaResetTime|rateLimited/i);
+      expect(cell.getAttribute('aria-label')).not.toMatch(/unavailable|quotaReset|rateLimited/i);
     }
     fireEvent.click(screen.getByRole('button', { name: 'modelGroups.overview.openRoute' }));
     const detail = await screen.findByTestId('model-group-route-detail');
     for (const i of [0, 1, 3]) {
       const row = detail.querySelector(`[data-model-group-candidate="${i}"]`)!;
       expect(row.className).not.toContain('opacity-60');
-      expect(row.textContent).not.toMatch(/unavailable|quotaResetTime|rateLimited/i);
+      expect(row.textContent).not.toMatch(/unavailable|quotaReset|rateLimited/i);
       expect(row.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('true');
     }
-    expect(detail.querySelector('[data-model-group-candidate="2"]')?.textContent).toContain('modelGroups.settings.quotaResetTime');
+    expect(detail.querySelector('[data-model-group-candidate="2"]')?.textContent).toContain('modelGroups.settings.quotaReset');
     fireEvent.click(within(detail).getByRole('button', { name: 'modelGroups.settings.back' }));
     await screen.findByRole('button', { name: 'modelGroups.overview.openRoute' });
     expect(resolve).toHaveBeenCalledTimes(2);
@@ -892,5 +892,73 @@ describe('ModelGroupsSection route edits', () => {
     await Promise.resolve();
     fireEvent.keyDown(name, { key: 'Enter' });
     await waitFor(() => expect(saveSpy).toHaveBeenCalledTimes(2));
+  });
+});
+
+describe('local subscription accounts that ran out of quota', () => {
+  const spentAccount = (credits: { hasCredits: boolean; unlimited: boolean; balance: string | null } | null) => {
+    const now = Date.now();
+    return {
+      id: 'sub', identity: 'sub@example.com', accountKey: 'codex:sub', paused: false, directory: 'sub', status: 'limited', running: 0,
+      usage: { codex: {
+        buckets: { codex: { limitId: 'codex', limitName: null, updatedAt: now - 1_000,
+          primary: { usedPercent: 40, windowMinutes: 300, resetsAt: Math.floor((now + 3_600_000) / 1000) },
+          secondary: { usedPercent: 100, windowMinutes: 10_080, resetsAt: Math.floor((now + 3 * 86_400_000) / 1000) } } },
+        credits,
+      } },
+    };
+  };
+  const renderSpent = async (credits: Parameters<typeof spentAccount>[0]) => {
+    const previous = config;
+    config = { routes: [{ ...previous.routes[0]!, candidates: [SOL] }] };
+    const token = beginProvidersRefresh();
+    commitProvidersSnapshot(token, { dataOwnerId: token.owner.dataOwnerId, ownerGeneration: 1, providerOrder: [],
+      providers: [{ id: 'openai', name: 'OpenAI', connected: true, subscriptionAccountPool: 'openai', models: {} } as ProviderView] });
+    const command = vi.fn().mockResolvedValue({ providerId: 'openai', kind: 'openai', configured: true, strategy: 'auto', accounts: [spentAccount(credits)] });
+    const resolve = vi.fn().mockResolvedValue({ trace: [{ ...SOL, modelName: 'sol', sourceName: 'OpenAI', accountId: 'sub', state: 'skipped', why: 'limited',
+      quota: { usedPercent: 100, resetAtMs: Date.now() + 3 * 86_400_000, windowMs: 7 * 86_400_000 } }] });
+    Object.assign(window, { electronAPI: { modelGroups: { decisions: async () => [], resolve }, subscriptionAccounts: { command, onChanged: () => () => {} } } });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const view = render(<SettingsEscapeHarness><ModelGroupsSection /></SettingsEscapeHarness>);
+    await waitFor(() => expect(command).toHaveBeenCalledWith({ action: 'read', providerId: 'openai' }));
+    await waitFor(() => expect(resolve).toHaveBeenCalled());
+    const cell = () => screen.getByTestId('model-groups-map').querySelector<HTMLElement>('[data-model-group-node^="source:"]')!;
+    await waitFor(() => expect(cell().querySelector('[data-model-group-node-left]')).not.toBeNull());
+    return {
+      cell,
+      cleanup: () => {
+        view.unmount();
+        config = previous;
+        act(() => invalidateProvidersSnapshot());
+      },
+    };
+  };
+
+  it('keeps the source usable and shows the remaining credits in the warning tone', async () => {
+    const { cell, cleanup } = await renderSpent({ hasCredits: true, unlimited: false, balance: '33804.31' });
+    try {
+      await waitFor(() => expect(cell().querySelector('[data-model-group-node-credits]')?.textContent).toBe('modelGroups.overview.balance.creditsLeft'));
+      expect(cell().className).not.toContain('opacity-60');
+      expect(cell().getAttribute('aria-label')).not.toMatch(/quotaReset/);
+      expect(cell().querySelector('[data-model-group-node-left]')!.className).toContain('--quota-bar-warn');
+      expect(screen.getByTestId('model-groups-map').querySelector('path[stroke-dasharray]')).toBeNull();
+      const route = screen.getByTestId('model-groups-map').querySelector('[data-model-group-node^="route:"] [data-model-group-node-left]')!;
+      expect(route.textContent).toBe('0%');
+      expect(route.className).toContain('--quota-bar-warn');
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('greys the source out with the reset time once credits run out', async () => {
+    const { cell, cleanup } = await renderSpent({ hasCredits: false, unlimited: false, balance: '0' });
+    try {
+      await waitFor(() => expect(cell().getAttribute('aria-label')).toMatch(/quotaReset/));
+      expect(cell().className).toContain('opacity-60');
+      expect(cell().querySelector('[data-model-group-node-credits]')).toBeNull();
+      expect(cell().querySelector('[data-model-group-node-left]')!.className).toContain('--quota-bar-crit');
+    } finally {
+      cleanup();
+    }
   });
 });

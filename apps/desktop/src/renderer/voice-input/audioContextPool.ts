@@ -1,3 +1,10 @@
+import {
+  AUDIO_WORKLET_LOAD_TIMEOUT_MS,
+  AudioWorkletLoadTimeoutError,
+  isAudioWorkletLoadTimeoutError,
+  loadAudioWorkletModule,
+} from './audioWorkletLoader';
+
 const PCM16K_WORKLET_NAME = 'pcm16k-worklet';
 
 type SharedAudioState = {
@@ -8,32 +15,70 @@ type SharedAudioState = {
 
 let sharedState: SharedAudioState | null = null;
 
-export async function prewarmVoiceInputAudio(workletUrl: string): Promise<SharedAudioState> {
-  if (sharedState && sharedState.workletUrl === workletUrl) {
-    await sharedState.workletReady;
-    return sharedState;
+function closeAudioContextQuietly(context: AudioContext | null | undefined): Promise<void> {
+  if (!context || context.state === 'closed' || typeof context.close !== 'function') {
+    return Promise.resolve();
+  }
+  return Promise.resolve()
+    .then(() => context.close())
+    .catch(() => undefined);
+}
+
+export async function prewarmVoiceInputAudio(
+  workletUrl: string,
+  options?: { timeoutMs?: number },
+): Promise<SharedAudioState> {
+  if (
+    sharedState &&
+    sharedState.workletUrl === workletUrl &&
+    sharedState.context.state !== 'closed'
+  ) {
+    const existing = sharedState;
+    await existing.workletReady;
+    return existing;
   }
 
-  if (sharedState && sharedState.workletUrl !== workletUrl) {
+  if (sharedState) {
+    const previous = sharedState;
     sharedState = null;
+    void closeAudioContextQuietly(previous.context);
   }
 
   const context = new AudioContext();
-
-  const workletReady = context.audioWorklet
-    .addModule(workletUrl)
-    .catch((error) => {
-      sharedState = null;
+  const entry: SharedAudioState = {
+    context,
+    workletReady: Promise.resolve(),
+    workletUrl,
+  };
+  entry.workletReady = loadAudioWorkletModule(context, workletUrl, options?.timeoutMs).catch(
+    (error) => {
+      if (sharedState === entry) {
+        sharedState = null;
+      }
+      void closeAudioContextQuietly(context);
       throw error;
-    });
+    },
+  );
 
-  sharedState = { context, workletReady, workletUrl };
-  await workletReady;
-  return sharedState;
+  sharedState = entry;
+  await entry.workletReady;
+  return entry;
 }
 
 export function getSharedVoiceInputAudio(): SharedAudioState | null {
   return sharedState;
 }
 
-export { PCM16K_WORKLET_NAME };
+export function disposeSharedVoiceInputAudio(): Promise<void> {
+  const current = sharedState;
+  sharedState = null;
+  return closeAudioContextQuietly(current?.context);
+}
+
+export {
+  AUDIO_WORKLET_LOAD_TIMEOUT_MS,
+  AudioWorkletLoadTimeoutError,
+  PCM16K_WORKLET_NAME,
+  isAudioWorkletLoadTimeoutError,
+  loadAudioWorkletModule,
+};

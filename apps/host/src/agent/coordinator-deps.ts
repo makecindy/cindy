@@ -360,6 +360,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
       });
     },
     onUsageLimitedTurnError: undefined,
+    shouldHoldTurnForSleep: () => false,
     onNetworkRecoverableError: undefined,
     isScheduledQuotaInput: undefined,
     onSchedulerQueueHeadRetryClaim: undefined,

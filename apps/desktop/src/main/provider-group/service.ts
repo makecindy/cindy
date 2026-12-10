@@ -47,6 +47,7 @@ import {
 } from './router.js';
 import {
   PROVIDER_GROUP_SUPERSEDED_ERROR,
+  ProviderGroupMemberBlockedError,
   decideProviderGroupFailure,
   describeProviderGroupFailure,
   providerGroupUnavailableError,
@@ -56,23 +57,11 @@ import {
   type ProviderGroupFailurePhase,
 } from './failurePolicy.js';
 
-export { PROVIDER_GROUP_SUPERSEDED_ERROR, PROVIDER_GROUP_UNAVAILABLE_ERROR } from './failurePolicy.js';
-
-export class ProviderGroupMemberBlockedError extends Error {
-  readonly code = 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE' as const;
-  readonly reason: 'paused' | 'removed';
-
-  constructor(reason: 'paused' | 'removed', cause?: unknown) {
-    super(
-      reason === 'paused'
-        ? '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The assigned provider group member is paused and no replacement is available'
-        : '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The assigned provider group member was removed from the group and no replacement is available',
-      { cause },
-    );
-    this.name = 'ProviderGroupMemberBlockedError';
-    this.reason = reason;
-  }
-}
+export {
+  PROVIDER_GROUP_SUPERSEDED_ERROR,
+  PROVIDER_GROUP_UNAVAILABLE_ERROR,
+  ProviderGroupMemberBlockedError,
+} from './failurePolicy.js';
 
 export type { ProviderGroupSessionRow } from './sessionGroupCore.js';
 export { PROVIDER_GROUP_ADOPT_TIMEOUT_MS } from './sessionGroupCore.js';
@@ -881,14 +870,15 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       row = { ...row, providerId };
     }
     const located = await locatedMemberKey(source, binding.providerId, row);
-    const key = located !== null && config.members.some((m) => m.key === located) ? located : null;
-    if (key === null) {
+    const member = located !== null ? config.members.find((m) => m.key === located) ?? null : null;
+    const isLocalSelfUse = source.ownerDeviceId === null && located === 'local';
+    if (!member || (member.key !== binding.memberKey && member.paused && !isLocalSelfUse)) {
       await deps.writeBinding(sessionId, null);
-      if (located === binding.memberKey) await deps.markReleased(sessionId, groupOf(source, binding.providerId));
+      if (!member && located === binding.memberKey) await deps.markReleased(sessionId, groupOf(source, binding.providerId));
       return null;
     }
-    if (key !== binding.memberKey) await deps.writeBinding(sessionId, bindingFor(source, binding.providerId, key));
-    return config.members.find((m) => m.key === key) ?? null;
+    if (member.key !== binding.memberKey) await deps.writeBinding(sessionId, bindingFor(source, binding.providerId, member.key));
+    return member;
   }
 
   function switchExclusion(
@@ -2040,9 +2030,15 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
             await deps.writeBinding(sessionId, null);
             return;
           }
-          if (key !== pluginBinding.memberKey) await deps.writeBinding(sessionId, {
-            providerId: pluginBinding.providerId, memberKey: member.key,
-          });
+          if (key !== pluginBinding.memberKey) {
+            if (member.paused && member.kind !== 'local') {
+              await deps.writeBinding(sessionId, null);
+              return;
+            }
+            await deps.writeBinding(sessionId, {
+              providerId: pluginBinding.providerId, memberKey: member.key,
+            });
+          }
           if (member.paused && member.kind !== 'local') throw new ProviderGroupMemberBlockedError('paused');
         }
         return;

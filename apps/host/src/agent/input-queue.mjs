@@ -32,6 +32,7 @@ import { createQueuedAcceptedCallbacks } from '../../../desktop/src/main/maker-i
 import { bindTaskActionInput } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
 import { readTaskActionInput } from '../../../desktop/src/main/maker-ipc/taskActionInput.ts';
 import { QueuedAttachmentOwnershipRegistry } from '../../../desktop/src/main/maker-ipc/queuedAttachmentOwnership.ts';
+import { directoryGrantsForRuntime } from '../../../desktop/src/main/maker-ipc/extraDirsValidator.ts';
 import { createLogger } from '../../../desktop/src/main/logger.ts';
 import { isSessionErrorSuppressed } from '../../../desktop/src/main/maker-ipc/sessionErrorSuppression.ts';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.ts';
@@ -1086,7 +1087,15 @@ export function createInputQueue(deps) {
       }),
       restoreSession: (id, check) => commandWithRouteLock(id, async () => {
         await check(); assertCurrent();
-        const session = await executor.restoreSession(id, storedSessionOptions(await deps.readSession(id)), check);
+        const options = storedSessionOptions(await deps.readSession(id));
+        await check(); assertCurrent();
+        const [extraDirs, writableDirs] = await Promise.all([
+          deps.readSessionExtraDirs?.(id), deps.readSessionWritableDirs?.(id),
+        ]);
+        await check(); assertCurrent();
+        if (extraDirs?.length) Object.assign(options, directoryGrantsForRuntime(extraDirs));
+        if (writableDirs?.length) options.writableDirs = writableDirs;
+        const session = await executor.restoreSession(id, options, check);
         await check(); assertCurrent(); return session;
       }),
       enqueueDurableWrite: (id, label, fn) => command(id, () => executor.enqueueDurableWrite(id, label, fn)),

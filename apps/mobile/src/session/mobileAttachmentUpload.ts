@@ -5,9 +5,18 @@ import {
   prepareMobileAgentNetMedia,
   tryUploadEncryptedMobileMedia,
 } from '@/device-link/agentNetMediaRegistry';
+import {
+  DIRECT_UPLOAD_PRIMARY_CUTOFF_MAX_MS,
+  DIRECT_UPLOAD_PRIMARY_CUTOFF_MIN_MS,
+  DIRECT_UPLOAD_SLOW_FLOOR_BYTES_PER_SEC,
+  directUploadPrimaryCutoffMs,
+  isSlowDirectUpload,
+  type DirectMediaRouteState,
+} from '@cindy/agent-net-protocol';
 import { fromBase64Url } from '@cindy/agent-net/portable';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
-import { canMobilePeerUpload, tryMobilePeerUpload } from '@/device-link/peerFileRegistry';
+import { mobileAgentNetMediaRoute } from '@/device-link/agentNetMediaRouteStore';
+import { canAttemptMobilePeerUpload, canMobilePeerUpload, tryMobilePeerUpload } from '@/device-link/peerFileRegistry';
 import { DEVICE_LINK_API_BASE_URL, getOfficialDeviceLinkApiBaseUrl } from '@/config/env';
 import { deviceLinkMediaApiBaseUrl, getSelfHostedRelayRouteGeneration } from '@/device-link/selfHostedRelayRouting';
 import { i18n } from '@/i18n';
@@ -27,6 +36,7 @@ import {
   sha256MobileAttachmentBody,
   sha256MobileAttachmentFile,
   type MobileAttachmentChunkReader,
+  type MobileAttachmentFileOpener,
 } from '@/session/mobileAttachmentSha256';
 
 export interface MobileAttachmentUploadCandidate {
@@ -56,6 +66,7 @@ interface UploadDeps {
   fetch?: typeof fetch;
   uploadFile?: MobileAttachmentFileUploader;
   readFileChunk?: MobileAttachmentChunkReader;
+  openFile?: MobileAttachmentFileOpener;
   snapshotFile?: (uri: string) => Promise<{ uri: string; size: number; cleanup?: () => Promise<void> }>;
   retainImage?: (ref: string, uri: string) => Promise<void>;
 }
@@ -65,11 +76,28 @@ const PRESIGN_MAX_ATTEMPTS = 2;
 
 export { effectiveUploadMimeType } from '@/session/attachments';
 
+function isLegacyPresignCleanupAllowed(
+  owner: ReturnType<typeof getMobileAuthOwner>,
+  route: number,
+): boolean {
+  if (!isMobileAuthOwnerCurrent(owner) || route !== getSelfHostedRelayRouteGeneration()) {
+    return false;
+  }
+  try {
+    assertMobileLegacyMediaAllowed();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function presignMobileAttachmentUpload(
   candidate: MobileAttachmentUploadCandidate,
   options: { token: string | null; sharedTaskId?: string; deps?: UploadDeps },
   prepared?: () => void,
 ): Promise<MobileAttachmentPresignResult> {
+  const owner = getMobileAuthOwner();
+  const route = getSelfHostedRelayRouteGeneration();
   const guard = prepared ?? await prepareMobileAgentNetMedia();
   const apiFetch = options.deps?.apiFetch ?? apiFetchRaw;
   const result = await withTransientRemoteRetry(
@@ -91,8 +119,58 @@ export async function presignMobileAttachmentUpload(
     },
     { maxAttempts: PRESIGN_MAX_ATTEMPTS },
   );
-  guard();
-  return normalizePresignResult(result);
+  const normalized = normalizePresignResult(result);
+  try {
+    guard();
+  } catch (error) {
+    if (isLegacyPresignCleanupAllowed(owner, route)) {
+      await deleteMobileAttachmentUpload(normalized.key, options).catch(() => undefined);
+    }
+    throw error;
+  }
+  return normalized;
+}
+
+async function hashAndPresignAttachment(
+  sha256Promise: Promise<string>,
+  candidate: MobileAttachmentUploadCandidate,
+  options: { token: string | null; sharedTaskId?: string; deps?: UploadDeps },
+  prepared: () => void,
+  owner: ReturnType<typeof getMobileAuthOwner>,
+  route: number,
+  onPresignFailure?: () => void,
+): Promise<[string, MobileAttachmentPresignResult]> {
+  const discardKey = async (key: string) => {
+    if (isLegacyPresignCleanupAllowed(owner, route)) {
+      await deleteMobileAttachmentUpload(key, options).catch(() => undefined);
+    }
+  };
+  let parallelFailed = false;
+  let presignedKey: string | null = null;
+  const presignPromise = presignMobileAttachmentUpload(candidate, options, prepared).then(
+    (result) => {
+      presignedKey = result.key;
+      if (parallelFailed) {
+        void discardKey(result.key);
+      }
+      return result;
+    },
+    (error) => {
+      onPresignFailure?.();
+      throw error;
+    },
+  );
+  void sha256Promise.catch(() => undefined);
+  void presignPromise.catch(() => undefined);
+  try {
+    return await Promise.all([sha256Promise, presignPromise]);
+  } catch (error) {
+    parallelFailed = true;
+    if (presignedKey) {
+      await discardKey(presignedKey);
+    }
+    throw error;
+  }
 }
 
 export async function putMobileAttachmentUpload(
@@ -100,7 +178,7 @@ export async function putMobileAttachmentUpload(
   body: MobileAttachmentUploadBody,
   mimeType: string | undefined,
   deps: UploadDeps = {},
-  opts: Pick<UploadRecoveryOptions, 'accelerateUrl' | 'assertCurrent'> = {},
+  opts: Pick<UploadRecoveryOptions, 'accelerateUrl' | 'assertCurrent' | 'sizeBytes' | 'mediaRoute'> = {},
 ): Promise<void> {
   const fetchImpl = deps.fetch ?? fetch;
   await putAttachmentWithRecovery(putUrl, async (url, signal) => {
@@ -195,6 +273,16 @@ interface UploadRecoveryOptions {
   assertCurrent?(): void;
   onLateSuccess?: () => void;
   accelerateUrl?: string;
+  sizeBytes?: number;
+  mediaRoute?: DirectMediaRouteState;
+  onProgress?: (loaded: number, total: number) => void;
+}
+
+function primaryUploadCutoffMs(sizeBytes: number | undefined, reportsProgress: boolean): number {
+  if (reportsProgress) return directUploadPrimaryCutoffMs(sizeBytes ?? 1);
+  if (sizeBytes === undefined) return DIRECT_UPLOAD_PRIMARY_CUTOFF_MAX_MS;
+  const scaled = Math.ceil(Math.max(1, sizeBytes) / DIRECT_UPLOAD_SLOW_FLOOR_BYTES_PER_SEC) * 1000;
+  return Math.max(directUploadPrimaryCutoffMs(sizeBytes), Math.min(PUT_ATTEMPT_TIMEOUT_MS, scaled));
 }
 
 async function putAttachmentWithRecovery(
@@ -205,12 +293,22 @@ async function putAttachmentWithRecovery(
 ): Promise<void> {
   let terminalFailure = false;
   let lastError: unknown;
+  const hasAccelerate = !!opts.accelerateUrl;
+  const preferAccelerateFirst = hasAccelerate && (opts.mediaRoute?.prefersAccelerate() ?? false);
+  const primaryCutoffMs = hasAccelerate ? primaryUploadCutoffMs(opts.sizeBytes, reportsProgress) : undefined;
+  const plan: Array<{ viaAccelerate: boolean; probingPrimary: boolean }> = hasAccelerate
+    ? (preferAccelerateFirst
+        ? [{ viaAccelerate: true, probingPrimary: false }, { viaAccelerate: false, probingPrimary: false }]
+        : [{ viaAccelerate: false, probingPrimary: true }, { viaAccelerate: true, probingPrimary: false }])
+    : Array.from({ length: UPLOAD_TRANSPORT_ATTEMPTS }, () => ({ viaAccelerate: false, probingPrimary: false }));
+  let primaryProbeAborted = false;
   try {
-    for (let attempt = 0; attempt < UPLOAD_TRANSPORT_ATTEMPTS; attempt += 1) {
+    for (let attempt = 0; attempt < plan.length; attempt += 1) {
       if (opts.signal?.aborted) throw new Error(uploadAbortedMessage());
       opts.assertCurrent?.();
-      const viaAccelerate = attempt > 0 && !!opts.accelerateUrl;
+      const { viaAccelerate, probingPrimary } = plan[attempt]!;
       const url = viaAccelerate ? opts.accelerateUrl! : putUrl;
+      const attemptStartedAt = Date.now();
       const controller = new AbortController();
       let rejectWait!: (error: Error) => void;
       const interrupted = new Promise<never>((_resolve, reject) => { rejectWait = reject; });
@@ -219,19 +317,43 @@ async function putAttachmentWithRecovery(
         controller.abort();
       };
       opts.signal?.addEventListener('abort', cancel);
+      let timedOutByProbe = false;
       const expire = () => {
+        if (probingPrimary) timedOutByProbe = true;
         rejectWait(createRetryableUploadError(uploadTimeoutMessage(), 'REQUEST_TIMEOUT'));
         controller.abort();
       };
-      const timer = reportsProgress ? undefined : setTimeout(expire, PUT_ATTEMPT_TIMEOUT_MS);
-      let idleTimer = setTimeout(expire, reportsProgress ? PUT_IDLE_TIMEOUT_MS : PUT_ATTEMPT_TIMEOUT_MS);
+      const attemptTimeoutMs = probingPrimary ? primaryCutoffMs! : PUT_ATTEMPT_TIMEOUT_MS;
+      const idleTimeoutMs = probingPrimary ? primaryCutoffMs! : (reportsProgress ? PUT_IDLE_TIMEOUT_MS : PUT_ATTEMPT_TIMEOUT_MS);
+      const timer = reportsProgress ? undefined : setTimeout(expire, attemptTimeoutMs);
+      let idleTimer = setTimeout(expire, idleTimeoutMs);
       let lastBytesSent = 0;
       let settled = false;
+      const slowProbeTimer = probingPrimary && reportsProgress
+        ? setTimeout(() => {
+            if (settled || controller.signal.aborted) return;
+            const elapsedMs = Date.now() - attemptStartedAt;
+            const fullySent = opts.sizeBytes !== undefined && lastBytesSent >= opts.sizeBytes;
+            if (!fullySent && (lastBytesSent === 0 || isSlowDirectUpload(lastBytesSent, elapsedMs))) {
+              expire();
+            }
+          }, DIRECT_UPLOAD_PRIMARY_CUTOFF_MIN_MS)
+        : undefined;
       const onProgress = (bytesSent: number) => {
         if (settled || controller.signal.aborted || !Number.isFinite(bytesSent) || bytesSent <= lastBytesSent) return;
         lastBytesSent = bytesSent;
+        if (opts.onProgress && opts.sizeBytes !== undefined) {
+          try { opts.onProgress(Math.min(bytesSent, opts.sizeBytes), opts.sizeBytes); } catch {}
+        }
         clearTimeout(idleTimer);
-        idleTimer = setTimeout(expire, PUT_IDLE_TIMEOUT_MS);
+        idleTimer = setTimeout(expire, idleTimeoutMs);
+        if (probingPrimary) {
+          const elapsedMs = Date.now() - attemptStartedAt;
+          const fullySent = opts.sizeBytes !== undefined && bytesSent >= opts.sizeBytes;
+          if (!fullySent && elapsedMs >= DIRECT_UPLOAD_PRIMARY_CUTOFF_MIN_MS && isSlowDirectUpload(bytesSent, elapsedMs)) {
+            expire();
+          }
+        }
       };
       let result: { status: number; body?: string };
       try {
@@ -244,6 +366,7 @@ async function putAttachmentWithRecovery(
         ]);
       } catch (error) {
         if (opts.signal?.aborted) throw new Error(uploadAbortedMessage());
+        if (timedOutByProbe) primaryProbeAborted = true;
         lastError = controller.signal.aborted
           ? createRetryableUploadError(uploadTimeoutMessage(), 'REQUEST_TIMEOUT', error)
           : createRetryableUploadError(
@@ -256,11 +379,32 @@ async function putAttachmentWithRecovery(
         settled = true;
         clearTimeout(timer);
         clearTimeout(idleTimer);
+        clearTimeout(slowProbeTimer);
         opts.signal?.removeEventListener('abort', cancel);
       }
       if (result.status >= 200 && result.status < 300) {
-        if (viaAccelerate) mobileDebugLog('info', 'device-link', 'attachment upload recovered via accelerate route');
+        const elapsedMs = Math.max(0, Date.now() - attemptStartedAt);
+        if (viaAccelerate) {
+          if (attempt > 0) {
+            opts.mediaRoute?.preferAccelerate();
+            mobileDebugLog('info', 'device-link', 'attachment upload recovered via accelerate route');
+          } else {
+            opts.mediaRoute?.noteAccelerateHealthy();
+          }
+        } else if (attempt > 0) {
+          opts.mediaRoute?.notePrimaryHealthy();
+        } else if (opts.sizeBytes !== undefined) {
+          opts.mediaRoute?.notePrimaryUploadOutcome(opts.sizeBytes, elapsedMs, hasAccelerate);
+        } else {
+          opts.mediaRoute?.notePrimaryHealthy();
+        }
         return;
+      }
+      if (viaAccelerate) {
+        opts.mediaRoute?.clearAccelerate();
+        if (primaryProbeAborted && attempt + 1 === plan.length) {
+          plan.push({ viaAccelerate: false, probingPrimary: false });
+        }
       }
       if (result.status !== 0) {
         const code = extractOssErrorCode(result.body);
@@ -271,10 +415,14 @@ async function putAttachmentWithRecovery(
         lastError = retryableHttp
           ? createRetryableUploadError(message, 'UPLOAD_RETRYABLE_HTTP')
           : new Error(message);
-        if (!retryableHttp) throw lastError;
+        const fallbackFromAccelerate = viaAccelerate && attempt + 1 < plan.length;
+        if (!retryableHttp && !fallbackFromAccelerate) throw lastError;
       }
-      if (attempt + 1 < UPLOAD_TRANSPORT_ATTEMPTS) {
-        await new Promise<void>((resolve) => setTimeout(resolve, PUT_RETRY_DELAY_MS));
+      if (attempt + 1 < plan.length) {
+        const nextViaAccelerate = plan[attempt + 1]!.viaAccelerate;
+        if (nextViaAccelerate === viaAccelerate) {
+          await new Promise<void>((resolve) => setTimeout(resolve, PUT_RETRY_DELAY_MS));
+        }
       }
     }
     throw lastError;
@@ -313,6 +461,8 @@ export async function uploadMobileAttachment(
   body: MobileAttachmentUploadBody,
   options: { token: string | null; sharedTaskId?: string; deviceId?: string; id?: string; deps?: UploadDeps },
 ): Promise<RemoteSerializedAttachment> {
+  const owner = getMobileAuthOwner();
+  const route = getSelfHostedRelayRouteGeneration();
   assertMobileDocumentSize(candidate.size);
   const prepared = await prepareMobileAgentNetMedia({ deviceId: options.deviceId });
   const encrypted = await tryUploadEncryptedMobileMedia({ deviceId: options.deviceId,
@@ -328,11 +478,21 @@ export async function uploadMobileAttachment(
     return attachment;
   }
   assertMobileOssAttachmentSize(candidate.size);
-  const sha256 = await sha256MobileAttachmentBody(body, candidate.size);
-  const presigned = await presignMobileAttachmentUpload(candidate, options, prepared);
+  const mediaBase = options.sharedTaskId ? getOfficialDeviceLinkApiBaseUrl() : DEVICE_LINK_API_BASE_URL;
+  const sha256Promise = sha256MobileAttachmentBody(body, candidate.size);
+  const [sha256, presigned] = await hashAndPresignAttachment(
+    sha256Promise,
+    candidate,
+    options,
+    prepared,
+    owner,
+    route,
+  );
   await putMobileAttachmentUpload(presigned.putUrl, body, candidate.mimeType, options.deps, {
     accelerateUrl: presigned.accelerateUrl,
     assertCurrent: prepared,
+    sizeBytes: candidate.size,
+    mediaRoute: mobileAgentNetMediaRoute(mediaBase),
   });
   const attachment = buildMobileUploadedAttachment({
     id: options.id,
@@ -359,6 +519,7 @@ export async function uploadMobileAttachmentFromFile(
     deps?: UploadDeps;
     signal?: AbortSignal;
     isActive?: () => boolean;
+    onProgress?: (loaded: number, total: number) => void;
   },
 ): Promise<RemoteSerializedAttachment> {
   const owner = getMobileAuthOwner();
@@ -399,36 +560,87 @@ export async function uploadMobileAttachmentFromFile(
     if (snapshot.size !== candidate.size) {
       throw new Error(`Attachment size changed: expected ${candidate.size}, actual ${snapshot.size}`);
     }
-    const encrypted = await tryUploadEncryptedMobileMedia({ deviceId: options.deviceId,
-      size: candidate.size, contentType: effectiveUploadMimeType(candidate.mimeType), signal: options.signal,
-      assertCurrent,
-      read: async (offset, length) => {
-        const base64 = options.deps?.readFileChunk ? await options.deps.readFileChunk(snapshot.uri, offset, length)
-          : await (await import('expo-file-system/legacy')).readAsStringAsync(snapshot.uri, { encoding: 'base64', position: offset, length });
-        return fromBase64Url(base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''));
-      } }, prepared);
+    let nativeEncryptedReadHandle: { offset: number | null; readBytes(length: number): Promise<Uint8Array>; close(): void } | undefined;
+    let encrypted: { key: string; sha256: string } | null;
+    try {
+      encrypted = await tryUploadEncryptedMobileMedia({ deviceId: options.deviceId,
+        size: candidate.size, contentType: effectiveUploadMimeType(candidate.mimeType), signal: options.signal,
+        assertCurrent,
+        read: async (offset, length) => {
+          if (!options.deps?.readFileChunk && (options.deps?.openFile || snapshot.uri.startsWith('file://'))) {
+            if (!nativeEncryptedReadHandle) {
+              if (options.deps?.openFile) {
+                nativeEncryptedReadHandle = await options.deps.openFile(snapshot.uri);
+              } else {
+                const { File } = await import('expo-file-system');
+                nativeEncryptedReadHandle = new File(snapshot.uri).open();
+              }
+            }
+            nativeEncryptedReadHandle.offset = offset;
+            return await nativeEncryptedReadHandle.readBytes(length);
+          }
+          const base64 = options.deps?.readFileChunk ? await options.deps.readFileChunk(snapshot.uri, offset, length)
+            : await (await import('expo-file-system/legacy')).readAsStringAsync(snapshot.uri, { encoding: 'base64', position: offset, length });
+          return fromBase64Url(base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''));
+        } }, prepared);
+    } finally {
+      try {
+        nativeEncryptedReadHandle?.close();
+      } catch {
+      }
+    }
     if (encrypted) {
       const attachment = buildMobileUploadedAttachment({ ...candidate, id: options.id, ossKey: encrypted.key, sha256: encrypted.sha256 });
       if (!attachment) throw new Error(i18n.t('composer.upload.noFileRead'));
       return await retain(attachment);
     }
-    const sha256 = await sha256MobileAttachmentFile(snapshot.uri, candidate.size, {
-      readChunk: options.deps?.readFileChunk,
-      signal: options.signal,
-    });
-    if (peerCandidate) {
+    const mediaBase = options.sharedTaskId ? getOfficialDeviceLinkApiBaseUrl() : DEVICE_LINK_API_BASE_URL;
+    const attemptPeer = peerCandidate && canAttemptMobilePeerUpload(options.deviceId!, candidate.size);
+    let sha256: string;
+    let presigned: MobileAttachmentPresignResult;
+    if (attemptPeer) {
+      sha256 = await sha256MobileAttachmentFile(snapshot.uri, candidate.size, {
+        readChunk: options.deps?.readFileChunk,
+        openFile: options.deps?.openFile,
+        signal: options.signal,
+      });
       prepared();
       const peerRef = await tryMobilePeerUpload(options.deviceId!, snapshot.uri, {
         size: candidate.size, sha256, mimeType: candidate.mimeType, originalName: candidate.name,
-      }, options.signal);
+      }, options.signal, options.onProgress);
       if (peerRef) {
         const attachment = buildMobileUploadedAttachment({ ...candidate, sha256, peerRef, id: options.id });
         if (!attachment) throw new Error(i18n.t('composer.upload.noFileRead'));
         return await retain(attachment);
       }
       assertMobileOssAttachmentSize(candidate.size);
+      presigned = await presignMobileAttachmentUpload(candidate, options, prepared);
+    } else {
+      assertMobileOssAttachmentSize(candidate.size);
+      const hashAbort = new AbortController();
+      const forwardAbort = () => hashAbort.abort();
+      if (options.signal?.aborted) hashAbort.abort();
+      else options.signal?.addEventListener('abort', forwardAbort, { once: true });
+      const sha256Promise = sha256MobileAttachmentFile(snapshot.uri, candidate.size, {
+        readChunk: options.deps?.readFileChunk,
+        openFile: options.deps?.openFile,
+        signal: hashAbort.signal,
+      });
+      try {
+        [sha256, presigned] = await hashAndPresignAttachment(
+          sha256Promise,
+          candidate,
+          options,
+          prepared,
+          owner,
+          route,
+          () => hashAbort.abort(),
+        );
+      } finally {
+        options.signal?.removeEventListener('abort', forwardAbort);
+        await sha256Promise.catch(() => undefined);
+      }
     }
-    const presigned = await presignMobileAttachmentUpload(candidate, options, prepared);
     const discard = async () => {
       if (isMobileAuthOwnerCurrent(owner) && route === getSelfHostedRelayRouteGeneration()) {
         await deleteMobileAttachmentUpload(presigned.key, options).catch(() => undefined);
@@ -444,6 +656,9 @@ export async function uploadMobileAttachmentFromFile(
           signal: options.signal,
           assertCurrent: prepared,
           accelerateUrl: presigned.accelerateUrl,
+          sizeBytes: candidate.size,
+          mediaRoute: mobileAgentNetMediaRoute(mediaBase),
+          onProgress: options.onProgress,
           onLateSuccess: () => { void discard(); },
         },
       );

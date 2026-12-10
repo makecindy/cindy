@@ -1,5 +1,5 @@
 # Node test file wall time in ms, including startup. See test-file-timings.ts to refresh.
-# Source: b0bd565f6999, macOS arm64, Node 22.23.5, concurrent files=6.
+# Sources: b0bd565f6999 and d0c029b8d41f (six additional files), macOS arm64, Node 22.23.5, concurrent files=6.
 # Files under 1s and new files use a 1000ms estimate.
 src/agent/agent-graph.test.mjs	13566
 src/agent/auth-service.test.mjs	1101
@@ -17,6 +17,7 @@ src/agent/companion-stream.test.mjs	2795
 src/agent/companion-work.test.mjs	1356
 src/agent/diagnostics.test.mjs	9201
 src/agent/engine-deps.test.mjs	9559
+src/agent/fork-request-recovery.test.ts	46379
 src/agent/git-snapshot.test.mjs	2140
 src/agent/group-execution.integration.test.mjs	21525
 src/agent/idle-release.test.mjs	4635
@@ -102,12 +103,16 @@ src/ipc-bindings/batch5c2-outbox.test.mjs	1008
 src/ipc-bindings/batch5d-subscription-memory.test.mjs	12707
 src/ipc-bindings/batch5e1b-im-binding-reads.test.ts	4172
 src/ipc-bindings/batch5f-turn-active.test.mjs	11766
+src/ipc-bindings/batch5g2-bot-resources.test.ts	26126
 src/ipc-bindings/batch6a-git-worktree-guards.test.mjs	17989
 src/ipc-bindings/batch6a-git-worktree.test.mjs	4638
 src/ipc-bindings/batch6b-git-worktree.test.ts	27896
+src/ipc-bindings/batch6c1a-worktree-lifecycle.test.ts	51439
 src/ipc-bindings/batch6f-memory-settings.test.ts	11008
 src/ipc-bindings/batch6ig-cloud-computer.test.mjs	5930
 src/ipc-bindings/batch6j-media.test.ts	2398
+src/ipc-bindings/batch6k2-git-review.test.ts	32405
+src/ipc-bindings/batch6k3-git-review-ssh.test.ts	38895
 src/ipc-bindings/batch6p1-owner-location.test.ts	2331
 src/ipc-bindings/batch6q1-builtin-api-key.test.ts	4525
 src/ipc-bindings/batch6q2-builtin-api-key.test.ts	4374
@@ -122,6 +127,7 @@ src/plugins-installed.test.mjs	1507
 src/plugins.test.mjs	7583
 src/plugins/gateway-delivery.test.mjs	2492
 src/plugins/managed-skills.test.mjs	20972
+src/plugins/official-model-pages.test.mjs	39148
 src/plugins/plugin-engines.test.mjs	11521
 src/plugins/profile-pause.test.mjs	12743
 src/plugins/remote-management-classic.test.mjs	6894

@@ -314,6 +314,7 @@ interface View {
   viewPackage?: {
     description: McpAppViewPackage;
     bytes?: Buffer;
+    mountAuthorized?: true;
     expiresAt: number;
     generation: number;
   };
@@ -886,7 +887,7 @@ export class McpAppsHost {
               const capabilities = result.hostCapabilities as Record<string, unknown>;
               const experimental = {
                 ...(capabilities.experimental as Record<string, unknown> | undefined),
-                ...(view.assets ? { 'cindy/package-assets': { version: 1 } } : {}),
+                ...(view.assets || view.viewPackage?.mountAuthorized ? { 'cindy/package-assets': { version: 1 } } : {}),
                 ...(features?.length ? { 'cindy/browser-features': {
                   version: 1, ...Object.fromEntries(features.map(feature => [feature, true])),
                 } } : {}),
@@ -1482,6 +1483,7 @@ export class McpAppsHost {
     if (!isCurrent()) throw new Error('MCP_APP_VIEW_UNAVAILABLE');
     const { bytes } = state;
     if (offset === undefined) {
+      state.mountAuthorized = true;
       state.bytes = undefined;
       this.preparedViewPackages.delete(view);
       return guardViewPackageReply({ ok: true }, isCurrent);
