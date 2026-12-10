@@ -1732,4 +1732,60 @@ describe('useDeviceLinkDeviceList permission denied and stopped gating', () => {
     expect(listDevices).toHaveBeenCalledTimes(1);
     unmount();
   });
+
+  it('aborts scheduled retry cleanly without unhandled rejection or further timers when electronAPI.deviceLink is cleared', async () => {
+    vi.useFakeTimers();
+    const getState = vi.fn().mockResolvedValue({ linkStatus: 'online' });
+    const listDevices = vi.fn().mockRejectedValueOnce(new Error('transient offline'));
+    const electronAPI: { deviceLink?: Record<string, unknown> } = {
+      deviceLink: {
+        getState,
+        listDevices,
+        onPresenceChanged: vi.fn(),
+        onStatusChanged: vi.fn(),
+        onControlTargetChanged: vi.fn(),
+      },
+    };
+    vi.stubGlobal('electronAPI', electronAPI);
+
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const { useDeviceLinkDeviceList, nextDeviceListRetryDelay } = await import(
+        '@/features/device-link/useDeviceLinkDeviceList'
+      );
+      const { unmount } = renderHook(() => useDeviceLinkDeviceList());
+      for (let i = 0; i < 6; i += 1) {
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
+      expect(listDevices).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(1);
+
+      electronAPI.deviceLink = undefined;
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(nextDeviceListRetryDelay(0));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(unhandled).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+        await Promise.resolve();
+      });
+      expect(unhandled).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+      unmount();
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
 });

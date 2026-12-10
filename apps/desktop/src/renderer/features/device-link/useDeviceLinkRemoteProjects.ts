@@ -1068,13 +1068,10 @@ export function useDeviceLinkRemoteProjects(
         if (disposed || !isDataOwnerGenerationCurrent(initialOwner)) return;
         initialStateSettled = true;
         applyDeviceLinkStateSnapshot(state);
-        const statusFresh = initialStatusRevision === statusRevision && !linkStatusPushSeen;
-        if (statusFresh) {
-          linkOnline = state.linkStatus === 'online';
-          linkStopped = state.linkStatus === 'stopped';
-        }
-        if (statusFresh) directDataDevices = new Set(state.directDataDeviceIds ?? []);
-        if (statusFresh && !linkOnline) {
+        if (!linkStatusPushSeen) linkOnline = state.linkStatus === 'online';
+        if (!linkStatusPushSeen) linkStopped = state.linkStatus === 'stopped';
+        if (!linkStatusPushSeen) directDataDevices = new Set(state.directDataDeviceIds ?? []);
+        if (!linkStatusPushSeen && !linkOnline) {
           linkExpectedToConnect = state.remoteControlEnabled && !state.standby;
           if (linkExpectedToConnect) markAllConnecting();
           else remoteProjectsStore.markAllDisconnected((deviceId) => !isSharedTaskPeer(deviceId) && !directDataDevices.has(deviceId));
@@ -1091,7 +1088,7 @@ export function useDeviceLinkRemoteProjects(
             untrustedTransportDevicesStore.apply(deviceId, true);
           }
         }
-        if (linkStopped || directoryInvalidated || (!statusFresh && linkOnline === true)) return;
+        if (linkStopped || directoryInvalidated || (linkStatusPushSeen && linkOnline === true)) return;
         return reseed();
       })
       .catch((err) => {

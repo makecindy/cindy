@@ -412,7 +412,15 @@ function ensureStarted(): void {
       enterLoading();
     }
 
-    const getStateFn = window.electronAPI.deviceLink.getState;
+    const deviceLink = typeof window !== 'undefined' ? window.electronAPI?.deviceLink : undefined;
+    if (!deviceLink || typeof deviceLink.listDevices !== 'function') {
+      directoryRetireReplayPending = false;
+      clearPendingRetryState();
+      finishRefresh(gen, background);
+      return;
+    }
+
+    const getStateFn = deviceLink.getState;
     if ((probeState || linkStatus === null) && typeof getStateFn === 'function') {
       try {
         const state = await getStateFn();
@@ -449,7 +457,13 @@ function ensureStarted(): void {
     try {
       const requestedAt = { wall: Date.now(), mono: performance.now() };
       const apiAtStart = typeof window !== 'undefined' ? (window.electronAPI?.deviceLink ?? null) : null;
-      const result = await window.electronAPI.deviceLink.listDevices();
+      if (!apiAtStart || typeof apiAtStart.listDevices !== 'function') {
+        directoryRetireReplayPending = false;
+        clearPendingRetryState();
+        finishRefresh(gen, background);
+        return;
+      }
+      const result = await apiAtStart.listDevices();
       if (gen !== loadGeneration || !isDataOwnerGenerationCurrent(ownerAtStart)) {
         finishRefresh(gen, background);
         return;
