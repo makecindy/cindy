@@ -379,16 +379,8 @@ function applyUpwardRegimeShift(samples: SubscriptionCapacitySample[]): Subscrip
   const splitIndex = samples.length - CAPACITY_REGIME_SHIFT_CONFIRM_SAMPLES;
   const prior = samples.slice(0, splitIndex);
   const recent = samples.slice(splitIndex);
-  const priorUsd = prior
-    .map((sample) => sampleCapacityMetric(sample, false))
-    .filter((value): value is number => value !== null)
-    .sort((a, b) => a - b);
-  const recentUsd = recent.map((sample) => sampleCapacityMetric(sample, false));
-  if (priorUsd.length >= CAPACITY_REGIME_SHIFT_MIN_PRIOR_SAMPLES && recentUsd.every((value) => value !== null)) {
-    const threshold = percentileSorted(priorUsd, 0.75) * CAPACITY_REGIME_SHIFT_RATIO;
-    return recentUsd.every((value) => value! >= threshold) ? recent : samples;
-  }
-  return hasUpwardRegimeShift(prior, recent, true) ? recent : samples;
+  const hasPriorUsd = prior.some((sample) => sampleCapacityMetric(sample, false) !== null);
+  return hasUpwardRegimeShift(prior, recent, !hasPriorUsd) ? recent : samples;
 }
 
 function isSpecificClaudeMaxTier(tier: string): boolean {

@@ -761,4 +761,41 @@ describe('subscriptionCapacity', () => {
     expect(estimate.status).toBe('ready');
     expect(estimate.fullUsd).toBeCloseTo(615, 1);
   });
+
+  it('preserves priced history when an unpriced recent sample leaves USD shift confirmation incomplete', () => {
+    const pool = {
+      accountScopeKey: 'plugin:antigravity:agy:default',
+      poolKey: capacityGroupPoolKey('Gemini'),
+      resetsAtMs: RESET_MS,
+      windowMinutes: WEEK_MINUTES,
+    };
+    let record = observeCapacityQuota(undefined, { ...pool, usedPercent: 0, atMs: BASE_MS }).record;
+    let t = BASE_MS + 10_000;
+    let used = 0;
+
+    const addSegment = (usd: number, delta: number, weightedTokens: number) => {
+      record = recordCapacityTurn(record, {
+        accountScopeKey: pool.accountScopeKey,
+        poolKey: pool.poolKey,
+        usd,
+        tokens: weightedTokens,
+        weightedTokens,
+        atMs: t,
+      })!;
+      t += 10_000;
+      used += delta;
+      ({ record } = observeCapacityQuota(record, { ...pool, usedPercent: used, atMs: t }));
+      t += 10_000;
+    };
+
+    addSegment(5, 5, 250_000);
+    addSegment(5, 5, 250_000);
+    expect(record.samples).toHaveLength(2);
+    expect(computeCapacityEstimate(record, { remainingPercent: 90, nowMs: t }).fullUsd).toBeCloseTo(100, 1);
+
+    addSegment(2.5, 5, 1_000_000);
+    addSegment(0, 5, 1_000_000);
+    expect(record.samples).toHaveLength(4);
+    expect(computeCapacityEstimate(record, { remainingPercent: 80, nowMs: t }).fullUsd).toBeCloseTo(100, 1);
+  });
 });
