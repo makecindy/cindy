@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useCallback, useMemo } from 'react';
 import { Settings2 } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -9,7 +9,8 @@ import {
   useRightSidebarHost,
   type RightSidebarHostBridge,
 } from '@/features/right-sidebar/lib/rightSidebarHostContext';
-import { useAgentIslandActivityMap } from '@/state/agentIslandActivity';
+import { useAgentIslandActivitySelection } from '@/state/agentIslandActivity';
+import type { AgentIslandSessionActivity } from '../../../shared/agentIsland';
 import { useRegisterContentHeader } from '../feature-context';
 import { BotAddToGroupMenu } from './BotAddToGroupMenu';
 import { BotAvatar } from './BotAvatar';
@@ -17,6 +18,7 @@ import {
   companionAvatarOwnerKey,
   type CompanionAvatarActivity,
 } from './animated-avatar/companionAvatarState';
+import { sameCompanionActivity } from './animated-avatar/companionPortraitRuntime';
 import { BotChatContentActions } from './BotChatContentActions';
 import { BotGlanceButton } from './BotGlancePopover';
 import { preloadBotSettingsDrawer } from './botRoutePreload';
@@ -82,18 +84,30 @@ function BotSessionActions({
 }
 
 function useHeaderCompanionActivity(bot: BotChatIdentity): CompanionAvatarActivity | null {
-  const activities = useAgentIslandActivityMap();
   const profiles = useBotProfiles();
   const remoteBots = useRemoteBots();
-  return useMemo(() => {
-    const sessionActivity = activities.get(bot.sessionId ?? '') ?? null;
-    if (bot.deviceId) {
-      const remote = remoteBots.find((candidate) => candidate.id === bot.id && candidate.deviceId === bot.deviceId);
-      return remote ? remoteCompanionAvatarActivity(remote) : sessionActivity;
-    }
-    const profile = profiles.find((candidate) => candidate.id === bot.id);
-    return profile ? localCompanionAvatarActivity(profile, activities) : sessionActivity;
-  }, [activities, bot.deviceId, bot.id, bot.sessionId, profiles, remoteBots]);
+  const profile = useMemo(
+    () => (bot.deviceId ? null : profiles.find((candidate) => candidate.id === bot.id) ?? null),
+    [bot.deviceId, bot.id, profiles],
+  );
+  const remote = useMemo(
+    () => (bot.deviceId
+      ? remoteBots.find((candidate) => candidate.id === bot.id && candidate.deviceId === bot.deviceId) ?? null
+      : null),
+    [bot.deviceId, bot.id, remoteBots],
+  );
+  const select = useCallback(
+    (activities: ReadonlyMap<string, AgentIslandSessionActivity>) => (profile
+      ? localCompanionAvatarActivity(profile, activities)
+      : activities.get(bot.sessionId ?? '') ?? null),
+    [bot.sessionId, profile],
+  );
+  const localActivity = useAgentIslandActivitySelection(select, sameCompanionActivity);
+  const remoteActivity = useMemo(
+    () => (remote ? remoteCompanionAvatarActivity(remote) : undefined),
+    [remote],
+  );
+  return remoteActivity !== undefined ? remoteActivity : localActivity;
 }
 
 export function BotSessionContentHeader({

@@ -95,6 +95,33 @@ function installWindowHiddenBridge(): (hidden: boolean) => void {
   return (hidden) => notify?.(hidden);
 }
 
+class FakeIntersectionObserver {
+  static instances: FakeIntersectionObserver[] = [];
+  private target: Element | null = null;
+
+  constructor(private readonly callback: IntersectionObserverCallback) {
+    FakeIntersectionObserver.instances.push(this);
+  }
+
+  observe(target: Element): void {
+    this.target = target;
+  }
+
+  unobserve(): void {}
+
+  disconnect(): void {}
+
+  takeRecords(): IntersectionObserverEntry[] {
+    return [];
+  }
+
+  trigger(isIntersecting: boolean): void {
+    this.callback([
+      { isIntersecting, target: this.target } as unknown as IntersectionObserverEntry,
+    ], this as unknown as IntersectionObserver);
+  }
+}
+
 beforeEach(() => {
   motionPreference.reduced = false;
   portraitRuntime.hubs.length = 0;
@@ -167,6 +194,29 @@ describe('BotAvatar companion motion', () => {
       vi.advanceTimersByTime(COMPANION_AVATAR_DONE_MS + 1);
     });
     expect(portrait()).toBeNull();
+  });
+});
+
+describe('BotAvatar companion motion element visibility', () => {
+  it('releases the portrait hub while its hosting surface is hidden by layout and resumes the current state when it is shown again', async () => {
+    vi.stubGlobal('IntersectionObserver', FakeIntersectionObserver);
+    FakeIntersectionObserver.instances.length = 0;
+    renderAvatar({ phase: 'running' });
+    await act(async () => {});
+    expect(lastHub()?.mounted).toBe(1);
+    expect(lastHub()?.states).toEqual(['thinking']);
+
+    const observer = FakeIntersectionObserver.instances.at(-1)!;
+    act(() => observer.trigger(false));
+    expect(lastHub()?.mounted).toBe(0);
+    expect(lastHub()?.destroyed).toBe(true);
+    expect(document.querySelector('[data-companion-portrait-art]')).toBeNull();
+
+    act(() => observer.trigger(true));
+    await act(async () => {});
+    expect(portraitRuntime.hubs).toHaveLength(2);
+    expect(lastHub()?.mounted).toBe(1);
+    expect(lastHub()?.states).toEqual(['thinking']);
   });
 });
 

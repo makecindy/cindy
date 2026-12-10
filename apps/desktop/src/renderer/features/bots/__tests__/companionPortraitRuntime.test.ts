@@ -4,15 +4,17 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import {
   acquireCompanionPortraitHub,
+  companionPortraitHubKey,
   loadCompanionPortraitSdk,
   portraitPartnerId,
   releaseCompanionPortraitHub,
+  sameCompanionActivity,
 } from '../animated-avatar/companionPortraitRuntime';
 
 const URL_REFERENCE = /url\(#([^)"']+)\)/g;
 const HREF_REFERENCE = /href="#([^"]+)"/g;
 
-const OWNER_KEYS = ['surface:first', 'surface:second', 'surface:lease'];
+const OWNER_KEYS = ['surface:first', 'surface:second', 'surface:lease', 'cloud:cindy', 'cloud:cindy#session:chat-a', 'cloud:cindy#session:chat-b'];
 
 function idsIn(node: Element): string[] {
   return Array.from(node.querySelectorAll('[id]'), (element) => element.id);
@@ -75,5 +77,55 @@ describe('companion portrait hub leases', () => {
     releaseCompanionPortraitHub('surface:lease');
     releaseCompanionPortraitHub('surface:lease');
     expect(acquireCompanionPortraitHub(sdk, 'surface:lease')).not.toBe(first);
+  });
+
+  it('never lets a live session bubble alias the partner-level hub', () => {
+    const partner = companionPortraitHubKey('cloud:cindy');
+    const firstSession = companionPortraitHubKey('cloud:cindy', 'chat-a');
+    const secondSession = companionPortraitHubKey('cloud:cindy', 'chat-b');
+    expect(partner).toBe('cloud:cindy');
+    expect(firstSession).not.toBe(partner);
+    expect(secondSession).not.toBe(partner);
+    expect(firstSession).not.toBe(secondSession);
+  });
+
+  it('treats two activities as one avatar source only when every state-machine field matches', () => {
+    const summary = (currentActionSummary: string) => ({ phase: 'running', currentActionSummary });
+    expect(sameCompanionActivity(null, null)).toBe(true);
+    expect(sameCompanionActivity(null, { phase: 'running' })).toBe(false);
+    expect(sameCompanionActivity({ phase: 'running' }, { phase: 'running' })).toBe(true);
+    expect(sameCompanionActivity(summary('a'), summary('b'))).toBe(true);
+    expect(sameCompanionActivity({ phase: 'running', workingPhase: 'thinking' }, { phase: 'running', workingPhase: 'reading-file' })).toBe(false);
+    expect(sameCompanionActivity({ phase: 'completed', lastActivityAtMs: 5 }, { phase: 'completed', lastActivityAtMs: 6 })).toBe(false);
+    expect(sameCompanionActivity({ phase: 'running', gracefulStopState: 'none' }, { phase: 'running', gracefulStopState: 'requested' })).toBe(false);
+  });
+
+  it('gives a session bubble hub its own document-unique fragments next to the partner hub', async () => {
+    const sdk = await loadCompanionPortraitSdk();
+    const partnerKey = 'cloud:cindy';
+    const sessionKey = companionPortraitHubKey(partnerKey, 'chat-a');
+    const partnerId = portraitPartnerId(sdk, 0);
+    if (!partnerId) throw new Error('missing partner');
+    const partnerHub = acquireCompanionPortraitHub(sdk, partnerKey);
+    const sessionHub = acquireCompanionPortraitHub(sdk, sessionKey);
+    expect(partnerHub).not.toBe(sessionHub);
+
+    const partnerHost = document.createElement('span');
+    const sessionHost = document.createElement('span');
+    document.body.append(partnerHost, sessionHost);
+    const partnerSlot = partnerHub.mount(partnerHost, partnerId, { mode: 'live' });
+    const sessionSlot = sessionHub.mount(sessionHost, partnerId, { mode: 'live' });
+    partnerHub.setState(partnerId, 'coding');
+    sessionHub.setState(partnerId, 'done');
+    expect(partnerHub.getState(partnerId)).toBe('coding');
+    expect(sessionHub.getState(partnerId)).toBe('done');
+
+    const ids = idsIn(document.body);
+    expect(ids.length).toBeGreaterThan(0);
+    expect(new Set(ids).size).toBe(ids.length);
+
+    sessionSlot.unmount();
+    expect(partnerHub.getState(partnerId)).toBe('coding');
+    partnerSlot.unmount();
   });
 });

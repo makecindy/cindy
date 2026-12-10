@@ -1,5 +1,6 @@
 import type * as CindyAvatars from '@/vendor/cindy-avatars/cindy-avatars.js';
 import type { CindyAvatarHub, PartnerId } from '@/vendor/cindy-avatars/cindy-avatars.js';
+import type { CompanionAvatarActivity } from './companionAvatarState';
 
 export type CompanionPortraitSdk = typeof CindyAvatars;
 
@@ -7,6 +8,8 @@ interface HubLease {
   hub: CindyAvatarHub;
   holders: number;
 }
+
+const SESSION_HUB_SEPARATOR = '#session:';
 
 let sdkLoad: Promise<CompanionPortraitSdk> | null = null;
 let hubLeases: ReadonlyMap<string, HubLease> = new Map();
@@ -21,6 +24,23 @@ export function loadCompanionPortraitSdk(): Promise<CompanionPortraitSdk> {
 
 export function portraitPartnerId(sdk: CompanionPortraitSdk, index: number): PartnerId | null {
   return sdk.PARTNER_BY_CLIENT_INDEX[index] ?? null;
+}
+
+export function companionPortraitHubKey(ownerKey: string, sessionId?: string | null): string {
+  return sessionId ? `${ownerKey}${SESSION_HUB_SEPARATOR}${sessionId}` : ownerKey;
+}
+
+export function sameCompanionActivity(
+  left: CompanionAvatarActivity | null | undefined,
+  right: CompanionAvatarActivity | null | undefined,
+): boolean {
+  if (!left || !right) return !left && !right;
+  return (
+    left.phase === right.phase
+    && left.workingPhase === right.workingPhase
+    && left.lastActivityAtMs === right.lastActivityAtMs
+    && left.gracefulStopState === right.gracefulStopState
+  );
 }
 
 export function acquireCompanionPortraitHub(sdk: CompanionPortraitSdk, ownerKey: string): CindyAvatarHub {

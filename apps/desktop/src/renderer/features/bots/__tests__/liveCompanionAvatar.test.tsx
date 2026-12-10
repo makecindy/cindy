@@ -1,0 +1,300 @@
+// @vitest-environment jsdom
+
+import { Profiler } from 'react';
+import { act, cleanup, render } from '@testing-library/react';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const motionPreference = vi.hoisted(() => ({ reduced: false }));
+
+const portraitRuntime = vi.hoisted(() => ({
+  hubs: new Map<string, {
+    ownerKey: string;
+    holders: number;
+    mounted: number;
+    destroyed: boolean;
+    states: Map<string, string>;
+    stateLog: string[];
+    partners: string[];
+  }>(),
+  sdk: { PARTNER_BY_CLIENT_INDEX: { 0: 'cindy' } as Record<number, string> },
+}));
+
+vi.mock('@/hooks/useReducedMotion', () => ({ useReducedMotion: () => motionPreference.reduced }));
+vi.mock('../animated-avatar/companionPortraitArt', () => ({ useCompanionPortraitArt: () => null }));
+vi.mock('../animated-avatar/companionPortraitRuntime', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../animated-avatar/companionPortraitRuntime')>();
+  const hubs = portraitRuntime.hubs;
+  return {
+    ...actual,
+    loadCompanionPortraitSdk: () => Promise.resolve(portraitRuntime.sdk),
+    portraitPartnerId: (sdk: typeof portraitRuntime.sdk, index: number) =>
+      sdk.PARTNER_BY_CLIENT_INDEX[index] ?? null,
+    acquireCompanionPortraitHub: (_sdk: unknown, ownerKey: string) => {
+      const known = hubs.get(ownerKey);
+      const record = known && !known.destroyed
+        ? known
+        : { ownerKey, holders: 0, mounted: 0, destroyed: false, states: new Map<string, string>(), stateLog: [] as string[], partners: [] as string[] };
+      record.holders += 1;
+      hubs.set(ownerKey, record);
+      return {
+        mount: (host: HTMLElement, partnerId: string) => {
+          record.mounted += 1;
+          record.partners.push(partnerId);
+          host.innerHTML = '<svg data-companion-portrait-art=""></svg>';
+          return {
+            partnerId,
+            unmount: () => {
+              record.mounted -= 1;
+              host.innerHTML = '';
+            },
+          };
+        },
+        setState: (partnerId: string, state: string) => {
+          record.states.set(partnerId, state);
+          record.stateLog.push(state);
+        },
+        getState: (partnerId: string) => record.states.get(partnerId) ?? 'idle',
+        destroy: () => {
+          record.destroyed = true;
+        },
+      };
+    },
+    releaseCompanionPortraitHub: (ownerKey: string) => {
+      const record = hubs.get(ownerKey);
+      if (!record || record.destroyed) return;
+      record.holders -= 1;
+      if (record.holders <= 0) record.destroyed = true;
+    },
+  };
+});
+
+import { BotAvatar } from '../BotAvatar';
+import { AnimatedCompanionPortrait } from '../animated-avatar/AnimatedCompanionPortrait';
+import { LiveCompanionAvatar } from '../animated-avatar/LiveCompanionAvatar';
+import { companionAvatarOwnerKey } from '../animated-avatar/companionAvatarState';
+import { companionPortraitHubKey } from '../animated-avatar/companionPortraitRuntime';
+import { resetCompanionAvatarCacheForTests } from '../companionAvatarCache';
+import { resetCompanionPortraitIdentityForTests } from '../animated-avatar/companionPortraitIdentity';
+import { __resetAgentIslandActivityForTests, ensureAgentIslandActivitySubscribed } from '@/state/agentIslandActivity';
+import {
+  applyRemoteSessionActivity,
+  clearRemoteSessionActivity,
+} from '@/features/device-link/remoteSessionActivityStore';
+import type { AgentIslandSessionActivity } from '../../../../shared/agentIsland';
+
+const CINDY = { id: 'cindy-default', name: 'Cindy', avatar: 'cindy://avatar/preset/cindy' };
+const REMOTE_A = { ...CINDY, id: 'cindy-office', deviceId: 'device-a', name: 'Cindy' };
+const REMOTE_B = { ...CINDY, id: 'cindy-home', deviceId: 'device-b', name: 'Cindy' };
+const PARTNER_KEY = companionAvatarOwnerKey(CINDY);
+
+const activityBridge = {
+  registrations: 0,
+  listeners: [] as Array<(list: AgentIslandSessionActivity[]) => void>,
+};
+
+beforeAll(() => {
+  Object.defineProperty(window, 'electronAPI', {
+    configurable: true,
+    value: {
+      agentIsland: {
+        onSessionActivity: (listener: (list: AgentIslandSessionActivity[]) => void) => {
+          activityBridge.registrations += 1;
+          activityBridge.listeners.push(listener);
+          return () => {
+            activityBridge.listeners = activityBridge.listeners.filter((known) => known !== listener);
+          };
+        },
+      },
+    },
+  });
+});
+
+afterAll(() => {
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: undefined });
+});
+
+beforeEach(() => {
+  motionPreference.reduced = false;
+});
+
+afterEach(() => {
+  cleanup();
+  __resetAgentIslandActivityForTests();
+  clearRemoteSessionActivity();
+  portraitRuntime.hubs.clear();
+  resetCompanionAvatarCacheForTests();
+  resetCompanionPortraitIdentityForTests();
+});
+
+function sessionActivity(
+  sessionId: string,
+  overrides: Partial<AgentIslandSessionActivity> = {},
+): AgentIslandSessionActivity {
+  return {
+    sessionId,
+    phase: 'running',
+    workingPhase: 'thinking',
+    recordStatus: 'active',
+    startedAtMs: 1,
+    lastActivityAtMs: 2,
+    currentActionSummary: null,
+    attention: false,
+    workflow: null,
+    turnGeneration: 1,
+    gracefulStopState: 'none',
+    source: 'live',
+    compactDetail: '',
+    ...overrides,
+  };
+}
+
+function pushActivities(list: AgentIslandSessionActivity[]): void {
+  ensureAgentIslandActivitySubscribed();
+  act(() => {
+    for (const listener of activityBridge.listeners) listener(list);
+  });
+}
+
+function hub(ownerKey: string) {
+  return portraitRuntime.hubs.get(ownerKey);
+}
+
+function portraitState(): string | null {
+  return document.querySelector<HTMLElement>('[data-companion-portrait-state]')
+    ?.getAttribute('data-companion-portrait-state') ?? null;
+}
+
+async function flushPortraitSdk(): Promise<void> {
+  await act(async () => {});
+}
+
+describe('live companion avatar activity source', () => {
+  it('keeps ordinary tasks out of the companion activity subscription', () => {
+    expect(activityBridge.registrations).toBe(0);
+    render(<LiveCompanionAvatar companion={null} sessionId="task-1" />);
+    expect(activityBridge.registrations).toBe(0);
+    expect(portraitState()).toBeNull();
+    expect(portraitRuntime.hubs.size).toBe(0);
+  });
+
+  it('leaves the session root alone and keeps non-motion activity fields out of the avatar', async () => {
+    pushActivities([sessionActivity('live-1')]);
+    let rootRenders = 0;
+    let avatarCommits = 0;
+    function SessionRoot() {
+      rootRenders += 1;
+      return (
+        <Profiler id="live-avatar" onRender={() => { avatarCommits += 1; }}>
+          <LiveCompanionAvatar companion={CINDY} sessionId="live-1" />
+        </Profiler>
+      );
+    }
+    render(<SessionRoot />);
+    await flushPortraitSdk();
+    const sessionKey = companionPortraitHubKey(PARTNER_KEY, 'live-1');
+    const settledCommits = avatarCommits;
+    expect(rootRenders).toBe(1);
+    expect(hub(sessionKey)?.states.get('cindy')).toBe('thinking');
+
+    pushActivities([sessionActivity('live-1', {
+      currentActionSummary: 'reading the plan',
+      compactDetail: 'reading the plan',
+      attention: true,
+      turnGeneration: 2,
+    })]);
+    expect(rootRenders).toBe(1);
+    expect(avatarCommits).toBe(settledCommits);
+    expect(hub(sessionKey)?.stateLog).toEqual(['thinking']);
+
+    pushActivities([sessionActivity('live-1', { workingPhase: 'reading-file' })]);
+    expect(rootRenders).toBe(1);
+    expect(avatarCommits).toBeGreaterThan(settledCommits);
+    expect(hub(sessionKey)?.states.get('cindy')).toBe('coding');
+  });
+
+  it('never lets a local activity of the same session id feed a remote companion bubble', async () => {
+    pushActivities([sessionActivity('shared-1', { phase: 'running', workingPhase: 'thinking' })]);
+    applyRemoteSessionActivity('device-a', { sessionId: 'shared-1', phase: 'running', workingPhase: 'replying' });
+    applyRemoteSessionActivity('device-b', { sessionId: 'shared-1', phase: 'running', workingPhase: 'thinking' });
+    render(<LiveCompanionAvatar companion={REMOTE_A} sessionId="shared-1" remoteDeviceId="device-a" />);
+    render(<LiveCompanionAvatar companion={REMOTE_B} sessionId="shared-1" remoteDeviceId="device-b" />);
+    await flushPortraitSdk();
+    const officeKey = companionPortraitHubKey(companionAvatarOwnerKey(REMOTE_A), 'shared-1');
+    const homeKey = companionPortraitHubKey(companionAvatarOwnerKey(REMOTE_B), 'shared-1');
+    expect(hub(officeKey)?.states.get('cindy')).toBe('coding');
+    expect(hub(homeKey)?.states.get('cindy')).toBe('thinking');
+
+    pushActivities([sessionActivity('shared-1', { phase: 'completed', lastActivityAtMs: Date.now() })]);
+    expect(hub(officeKey)?.states.get('cindy')).toBe('coding');
+    expect(hub(homeKey)?.states.get('cindy')).toBe('thinking');
+  });
+});
+
+describe('live companion avatar panel visibility', () => {
+  it('releases the bubble hub while a preserved panel is hidden and resumes the current state when shown again', async () => {
+    pushActivities([sessionActivity('live-2')]);
+    const view = render(<LiveCompanionAvatar companion={CINDY} sessionId="live-2" />);
+    await flushPortraitSdk();
+    const sessionKey = companionPortraitHubKey(PARTNER_KEY, 'live-2');
+    expect(hub(sessionKey)?.mounted).toBe(1);
+    expect(hub(sessionKey)?.states.get('cindy')).toBe('thinking');
+    expect(portraitState()).toBe('thinking');
+
+    view.rerender(<LiveCompanionAvatar companion={CINDY} sessionId="live-2" visible={false} />);
+    expect(hub(sessionKey)?.mounted).toBe(0);
+    expect(hub(sessionKey)?.destroyed).toBe(true);
+    expect(portraitState()).toBeNull();
+    expect(document.querySelector('img')).not.toBeNull();
+
+    pushActivities([sessionActivity('live-2', { workingPhase: 'reading-file' })]);
+    expect(portraitState()).toBeNull();
+    expect(portraitRuntime.hubs.size).toBe(1);
+
+    view.rerender(<LiveCompanionAvatar companion={CINDY} sessionId="live-2" />);
+    await flushPortraitSdk();
+    expect(hub(sessionKey)?.destroyed).toBe(false);
+    expect(hub(sessionKey)?.mounted).toBe(1);
+    expect(hub(sessionKey)?.states.get('cindy')).toBe('coding');
+    expect(portraitState()).toBe('coding');
+  });
+});
+
+describe('live companion avatar hub isolation', () => {
+  it('keeps a partner-level surface on its own hub while another session bubble shows a terminal state', async () => {
+    pushActivities([sessionActivity('session-done', { phase: 'completed', lastActivityAtMs: Date.now() })]);
+    render(
+      <BotAvatar
+        bot={CINDY}
+        size="sm"
+        motion={{ ownerKey: PARTNER_KEY, activity: { phase: 'running', workingPhase: 'reading-file' }, animateWhenIdle: true }}
+      />,
+    );
+    await flushPortraitSdk();
+    expect(hub(PARTNER_KEY)?.states.get('cindy')).toBe('coding');
+
+    const bubble = render(<LiveCompanionAvatar companion={CINDY} sessionId="session-done" />);
+    await flushPortraitSdk();
+    const sessionKey = companionPortraitHubKey(PARTNER_KEY, 'session-done');
+    expect(hub(sessionKey)?.states.get('cindy')).toBe('done');
+    expect(hub(PARTNER_KEY)?.states.get('cindy')).toBe('coding');
+
+    bubble.unmount();
+    expect(hub(PARTNER_KEY)?.states.get('cindy')).toBe('coding');
+    expect(hub(PARTNER_KEY)?.destroyed).toBe(false);
+    expect(portraitState()).toBe('coding');
+  });
+
+  it('keeps the selector hover preview out of the partner-level hub state cell', async () => {
+    render(<AnimatedCompanionPortrait portraitIndex={0} ownerKey="portrait-picker" state="idle" />);
+    render(
+      <BotAvatar
+        bot={CINDY}
+        size="sm"
+        motion={{ ownerKey: PARTNER_KEY, activity: { phase: 'running', workingPhase: 'reading-file' }, animateWhenIdle: true }}
+      />,
+    );
+    await flushPortraitSdk();
+    expect(hub('portrait-picker')?.states.get('cindy')).toBe('idle');
+    expect(hub(PARTNER_KEY)?.states.get('cindy')).toBe('coding');
+  });
+});

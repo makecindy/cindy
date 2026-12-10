@@ -33,10 +33,24 @@ export function AnimatedCompanionPortrait({
   const hostRef = useRef<HTMLSpanElement | null>(null);
   const previousState = useRef<CompanionAvatarState | null>(null);
   const [binding, setBinding] = useState<PortraitBinding | null>(null);
+  const [inView, setInView] = useState(true);
   const windowShown = useWindowShown();
 
   useEffect(() => {
-    if (!windowShown) return;
+    const host = hostRef.current;
+    if (!host || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => setInView(entries.some((entry) => entry.isIntersecting)),
+      { rootMargin: '128px 0px' },
+    );
+    observer.observe(host);
+    return () => observer.disconnect();
+  }, []);
+
+  const attached = windowShown && inView;
+
+  useEffect(() => {
+    if (!attached) return;
     let active = true;
     let release: (() => void) | null = null;
     void loadCompanionPortraitSdk().then(
@@ -60,7 +74,7 @@ export function AnimatedCompanionPortrait({
       previousState.current = null;
       setBinding(null);
     };
-  }, [ownerKey, portraitIndex, pokeOnClick, windowShown]);
+  }, [attached, ownerKey, portraitIndex, pokeOnClick]);
 
   useEffect(() => {
     if (!binding) return;
