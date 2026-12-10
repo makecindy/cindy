@@ -1975,4 +1975,28 @@ describe('peekMeteredProviderAccountUsage', () => {
     expect(peekMeteredProviderAccountUsage(request)).toBeNull();
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
+
+  it('treats an evicted credential identity as a miss even when its old balance is still cached', async () => {
+    const provider = mkProvider();
+    const request = { providerId: provider.id, agent: 'codex' as const };
+    let key = 'initial-fixture-key';
+    setAccountUsageProviderReader(() => provider);
+    setAccountUsageKeyReader(() => key);
+    const fetcher = vi.fn(async () => jsonRes(DEEPSEEK_BALANCE));
+    setAccountUsageFetch(fetcher);
+    await readProviderAccountUsage(request);
+
+    for (let index = 0; index < 256; index += 1) {
+      key = `rotation-fixture-${index}`;
+      const pending = readProviderAccountUsage(request);
+      key = 'initial-fixture-key';
+      await expect(pending).resolves.toMatchObject({ status: 'unavailable', error: 'updating' });
+    }
+
+    expect(peekMeteredProviderAccountUsage(request)).toBeNull();
+    const fetches = fetcher.mock.calls.length;
+    await expect(readProviderAccountUsage(request)).resolves.toMatchObject({ status: 'ready' });
+    expect(fetcher).toHaveBeenCalledTimes(fetches + 1);
+    expect(peekMeteredProviderAccountUsage(request)).toMatchObject({ balances: [{ totalBalance: '194.06' }] });
+  });
 });
