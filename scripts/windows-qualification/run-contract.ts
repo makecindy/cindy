@@ -40,8 +40,8 @@ export function guard(owner: Identity, profile: string | null, now: Snapshot, al
   for (const p of now.writers) assert.ok(allowed.some(a => a.pid === p.pid && a.birth === p.birth), 'foreign-writer');
 }
 export type Phase = 'new' | 'installing' | 'installed' | 'removing' | 'removed' | 'reinstalling' | 'reinstalled';
-export type State = { phase: Phase; intermediate?: Outcome; reinstallCount: number };
-type Ports = { read(): Promise<Snapshot>; save(s: State): Promise<void>; setup(): Promise<void>; uninstall(): Promise<void>;
+export type State = { phase: Phase; intermediate?: Outcome; reinstallCount: number; installId?: string };
+type Ports = { read(): Promise<Snapshot & { installId: string | null }>; save(s: State): Promise<void>; setup(): Promise<void>; uninstall(): Promise<void>;
   qualify(): Promise<void>; version(): Promise<void> };
 export async function installation(s: State, ports: Ports) {
   async function phase(value: Phase) { s.phase = value; await ports.save(s); }
@@ -65,6 +65,7 @@ export async function installation(s: State, ports: Ports) {
   }
   if (s.phase === 'removed') {
     const n = await ports.read(); assert.ok(s.intermediate === 'passed' && !n.exe && !n.uninstaller && n.registry === 'absent' && n.profile);
+    if (n.installId === null) delete s.installId;
     s.reinstallCount++; await phase('reinstalling'); await ports.setup();
   }
   if (s.phase === 'reinstalling') {

@@ -19,7 +19,7 @@ type LockEvidence = { status: string; source?: string; sourceErrorCode?: number;
   oldHandle?: string; differentParent?: string; crossVolume?: string; reason?: string };
 type Journal = State & { owner: Identity; profile: string | null; input: string; hash: string; runId: string; owned?: ProcessId;
   stopAccepted?:boolean; lockId?:string; holder?:Holder; host?:Host; released?:Outcome; stopped?:Outcome; candidate?: Candidate; trust?: PeRow[]; locks?: ReturnType<typeof lockRow>[]; lifecycle?: Outcome; auth?: ReturnType<typeof authResults>;
-  cleanup?: Outcome; failed?: boolean; failureReason?: string; plan?: Record<string, string>; cleaning?: boolean; clean?: boolean; installId?: string };
+  cleanup?: Outcome; failed?: boolean; failureReason?: string; plan?: Record<string, string>; cleaning?: boolean; clean?: boolean };
 const nativeFailureReasons = new Set(['foreign-writer','registration-changed','installer-changed','installer-failed','interactive-desktop-required']);
 const failureReasons = new Set([...nativeFailureReasons,'native-operation-failed','artifact-mismatch','uninstall-left-residue',
   'installation-incomplete','reinstall-incomplete','cleanup-incomplete','changed-cleanup-plan','lock-probe-failed','observation-mismatch']);
@@ -164,7 +164,7 @@ export async function execute(action: string, runId: string, probe?: (op:string)
     if (installId && j.installId) check(installId === j.installId, 'install-root-replaced');
     if (installId && !j.installId && !['installing','reinstalling'].includes(j.phase)) throw Error('unclaimed-install');
     if (!j.installId && installId && n.registry === 'ours' && n.exe && n.uninstaller) j.installId = installId;
-    return n;
+    return { ...n, installId };
   }
   async function stop() {
     const j = state(), n = await ready(j.owned ? [j.owned] : []);

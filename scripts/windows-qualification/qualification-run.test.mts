@@ -29,7 +29,7 @@ test('生命周期只接受同轮、同区、同一归档及两个完整封存',
     assert.throws(() => pair(candidate,candidate,{...receipt,...change}));
 });
 const owner = {runId:'fixture',sid:'current',root:'work',fileId:'1/2'};
-const clean: Snapshot = {owner,profile:'1/3',registry:'absent',exe:false,uninstaller:false,writers:[]};
+const clean: Snapshot & { installId: string | null } = {owner,profile:'1/3',registry:'absent',exe:false,uninstaller:false,writers:[],installId:null};
 test('卸载后的磁盘、登记与专用目录均须核实，失败重入仍是零次重装', async () => {
   for (const residue of [{},{exe:true},{registry:'ours' as const},{uninstaller:true},{profile:null}]) {
     const s:State = {phase:'new',reinstallCount:0}, seen:State[] = []; let n = clean, setups = 0;
@@ -41,6 +41,28 @@ test('卸载后的磁盘、登记与专用目录均须核实，失败重入仍�
       await assert.rejects(installation(s,ports),/uninstall-left-residue/);
       assert.equal(s.intermediate,'failed'); assert.equal(setups,1); assert.equal(s.reinstallCount,0);
     } else { await installation(s,ports); await installation(s,ports); assert.equal(setups,2); assert.equal(s.phase,'reinstalled'); }
+  }
+});
+test('卸载后重入先持久化目录身份再重装', async () => {
+  for (const phase of ['removing','removed'] as const) {
+    for (const remainingId of [null, '1/4']) {
+      const state: State = { phase, intermediate:'passed', reinstallCount:0, installId:'1/4' };
+      let snapshot = {...clean,installId:remainingId};
+      let saved: typeof state = {...state};
+      await installation(state,{
+        read:async () => snapshot,
+        save:async () => { saved = {...state}; },
+        setup:async () => {
+          assert.equal(saved.phase,'reinstalling');
+          assert.equal(saved.installId,remainingId ?? undefined);
+          snapshot = {...snapshot,registry:'ours',exe:true,uninstaller:true,installId:remainingId ?? '1/5'};
+        },
+        uninstall:async () => { assert.fail('verified uninstall must not repeat'); },
+        qualify:async () => {},version:async () => {},
+      });
+      assert.equal(state.phase,'reinstalled');
+      assert.equal(state.reinstallCount,1);
+    }
   }
 });
 test('删除前身份或写者改变时保留无关进程及文件', async t => {
