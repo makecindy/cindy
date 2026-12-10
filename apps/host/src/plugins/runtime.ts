@@ -387,8 +387,12 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     fetchImpl: (url, init) => hostOutbound.outboundFetch(url, { ...init, signal: AbortSignal.any([...(init?.signal ? [init.signal] : []), stopSignal.signal]) } as RequestInit),
     fetchPublicImpl: (url, init, before) => hostOutbound.guardedOutboundFetch(url, { ...init, signal: AbortSignal.any([...(init?.signal ? [init.signal] : []), stopSignal.signal]) } as RequestInit, before),
     readHandoffFile: (id, ref) => { assertCurrent(); return handoff.read(id, ref); },
+    readHandoffFileRange: (id, ref, offset, length, maxBytes) => { assertCurrent(); return handoff.readRange(id, ref, offset, length, maxBytes); },
     touchHandoffFiles: (id, refs) => handoff.touch(id, refs),
-    readLibraryFile: (id, file, signal) => files.read(id, `library:${file}`, new Request('https://cindy.invalid/', { signal })),
+    readLibraryFile: (id, file, signal, rangeHeader) => files.read(id, `library:${file}`, new Request('https://cindy.invalid/', {
+      signal,
+      ...(rangeHeader ? { headers: { Range: rangeHeader } } : {}),
+    })),
     saveLibraryStream: (id, input) => library.importStream(id, input),
     isSupportedMediaMime: hostBlobStore.supportedMime,
     readGhostMedia: async (id, hash) => {

@@ -7342,8 +7342,9 @@ export interface GhostPipeEventVerdict {
 export const GHOST_FETCH_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const;
 export type GhostFetchMethod = (typeof GHOST_FETCH_METHODS)[number];
 
-export const GHOST_FETCH_BODY_MAX_BYTES = 256 * 1024;
-export const GHOST_NODE_NETWORK_REQUEST_MAX_CHARS = 2 * 1024 * 1024;
+export const GHOST_FETCH_BODY_MAX_BYTES = 5 * 1024 * 1024;
+export const GHOST_NODE_NETWORK_REQUEST_MAX_CHARS = 8 * 1024 * 1024;
+export const GHOST_FETCH_RAW_FILE_MAX_BYTES = 16 * 1024 * 1024;
 export const GHOST_FETCH_RESPONSE_MAX_BYTES = 50 * 1024 * 1024;
 export const GHOST_FETCH_TIMEOUT_DEFAULT_MS = 30_000;
 export const GHOST_FETCH_TIMEOUT_MIN_MS = 1_000;
@@ -7745,6 +7746,8 @@ export interface GhostPipeFetchRequest {
   method?: GhostFetchMethod;
   headers?: Record<string, string>;
   body?: string;
+  rawFile?: { ref: string; offset?: number; length?: number };
+  auth?: 'auto' | 'none';
   upload?: { hashes?: string[]; library?: string[]; handoff?: string[]; field?: string; fields?: Record<string, string> };
   uploadDir?: {
     token: string;

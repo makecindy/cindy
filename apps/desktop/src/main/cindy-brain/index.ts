@@ -7302,13 +7302,20 @@ export function getGhostNetworkSlot(): GhostNetworkSlot {
           libraryMime: mediaTypeForLibraryPath,
         }).describe(id, `library:${value}`))?.size;
       },
-      readLibraryFile: (id, relativePath, signal) => createPluginFileAccess({
+      readLibraryFile: (id, relativePath, signal, rangeHeader) => createPluginFileAccess({
         libraryPath: (instance, file) => getGhostLibrarySlot().resolvePanelFilePath(instance, file),
         libraryMime: mediaTypeForLibraryPath,
-      }).read(id, `library:${relativePath}`, new Request('https://cindy.invalid/', { signal })),
+      }).read(id, `library:${relativePath}`, new Request('https://cindy.invalid/', {
+        signal,
+        ...(rangeHeader ? { headers: { Range: rangeHeader } } : {}),
+      })),
       readHandoffFile: async (id, ref, signal) => {
         signal.throwIfAborted();
         return getGhostHandoffStore().read(id, ref);
+      },
+      readHandoffFileRange: async (id, ref, offset, length, maxBytes, signal) => {
+        signal.throwIfAborted();
+        return getGhostHandoffStore().readRange(id, ref, offset, length, maxBytes);
       },
       touchHandoffFiles: (id, refs) => getGhostHandoffStore().touch(id, refs),
       getGhost: (id) => {

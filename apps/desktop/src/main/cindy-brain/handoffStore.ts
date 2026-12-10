@@ -303,6 +303,44 @@ export class GhostHandoffStore {
     }
   }
 
+  async readRange(
+    instance: string,
+    ref: string,
+    offset: number,
+    length?: number,
+    maxBytes?: number,
+  ): Promise<{ bytes: Buffer; totalSize: number; name: string; mimeType: string } | 'changed' | 'range_invalid' | 'too_large' | null> {
+    if (!Number.isSafeInteger(offset) || offset < 0 ||
+        (length !== undefined && (!Number.isSafeInteger(length) || length < 1))) {
+      return 'range_invalid';
+    }
+    const opened = await this.open(instance, ref);
+    if (!opened) return null;
+    try {
+      const totalSize = opened.info.size;
+      if ((totalSize === 0 ? offset > 0 : offset >= totalSize) ||
+          (length !== undefined && offset + length > totalSize)) {
+        return 'range_invalid';
+      }
+      const count = length ?? (totalSize - offset);
+      if (maxBytes !== undefined && count > maxBytes) {
+        return 'too_large';
+      }
+      const bytes = Buffer.allocUnsafe(count);
+      let read = 0;
+      while (read < count) {
+        const { bytesRead } = await opened.file.read(bytes, read, count - read, offset + read);
+        if (bytesRead === 0) break;
+        read += bytesRead;
+      }
+      const after = await opened.file.stat({ bigint: true });
+      if (read !== count || after.size !== BigInt(totalSize)) return 'changed';
+      return { bytes, totalSize, name: opened.info.name, mimeType: opened.info.mimeType };
+    } finally {
+      await opened.file.close();
+    }
+  }
+
   async openForPage(instance: string, ref: string): Promise<{ file: fs.FileHandle; size: number; mimeType: string } | null> {
     const opened = await this.open(instance, ref);
     if (!opened) return null;
