@@ -50,9 +50,10 @@ import {
   expectedConeSparseCheckoutLines,
   foldGitPathCase,
   isPathCoveredByConeSparsePaths,
+  readSparseCheckoutIgnoreCase,
   resolveWorktreeSparseProfile,
   WORKTREE_SPARSE_PROFILE_GIT_CONFIG_KEY,
-  type ResolvedWorktreeSparseProfile,
+  type SparseWorktreeCheckoutProfile,
 } from './sparseProfiles';
 import { isManagedWorktreePath } from './safety';
 import type { WorktreeMeta } from './types';
@@ -224,11 +225,9 @@ function fail(code: HibernateFailureCode, reason: string, message: string): Hibe
   return { ok: false, code, reason, message };
 }
 
-async function readGitConfigValue(cwd: string, key: string, type?: 'bool', fromGitDir = false): Promise<string | null> {
+async function readGitConfigValue(worktreePath: string, key: string): Promise<string | null> {
   try {
-    const { stdout } = await gitExec([
-      ...(fromGitDir ? ['--git-dir=.'] : []), 'config', ...(type ? [`--type=${type}`] : []), '--get', key,
-    ], cwd);
+    const { stdout } = await gitExec(['config', '--get', key], worktreePath);
     return stdout.trim();
   } catch (error) {
     if (error instanceof GitExecError && error.exitCode === 1) return null;
@@ -286,7 +285,7 @@ async function readSmallRegularFileUtf8(
 async function verifySparseWorktreeConfig(
   gitDir: string,
   configPath: string,
-  sparseProfile: ResolvedWorktreeSparseProfile,
+  sparseProfile: SparseWorktreeCheckoutProfile,
   fsOps: HibernateFsOps,
 ): Promise<HibernateFailureResult | null> {
   const rawText = await readSmallRegularFileUtf8(configPath, fsOps);
@@ -328,6 +327,7 @@ async function verifySparseWorktreeConfig(
       return fail("WORKTREE_UNSUPPORTED_STATE", "uncaptured-git-state", `Worktree config.worktree contains duplicate key "${key}".`);
     }
     seen.set(key, value);
+    if (key === 'core.ignorecase' && sparseProfile.ignoreCase !== undefined && value === String(sparseProfile.ignoreCase)) continue;
     if (key === "index.sparse") {
       if (value !== "true" && value !== "false") {
         return fail("WORKTREE_UNSUPPORTED_STATE", "uncaptured-git-state", "Worktree config.worktree has unexpected index.sparse value.");
@@ -363,7 +363,7 @@ async function verifySparseWorktreeConfig(
 
 async function verifySparseCheckoutRulesFile(
   rulesPath: string,
-  sparseProfile: ResolvedWorktreeSparseProfile,
+  sparseProfile: SparseWorktreeCheckoutProfile,
   fsOps: HibernateFsOps,
   ignoreCase: boolean,
 ): Promise<HibernateFailureResult | null> {
@@ -396,8 +396,8 @@ async function verifySparseCheckoutRulesFile(
 }
 
 async function resolveExpectedSparseProfile(
-  meta: Pick<WorktreeMeta, "baseRepo" | "sparseProfile">,
-): Promise<{ ok: true; sparseProfile?: ResolvedWorktreeSparseProfile } | HibernateFailureResult> {
+  meta: Pick<WorktreeMeta, 'baseRepo' | 'path' | 'sparseProfile'>,
+): Promise<{ ok: true; sparseProfile?: SparseWorktreeCheckoutProfile & { ignoreCase: boolean } } | HibernateFailureResult> {
   if (meta.sparseProfile === undefined) return { ok: true, sparseProfile: undefined };
   const resolved = await resolveWorktreeSparseProfile(meta.baseRepo, meta.sparseProfile);
   if (!resolved) {
@@ -407,7 +407,8 @@ async function resolveExpectedSparseProfile(
       `Declared sparse profile "${meta.sparseProfile}" cannot be resolved from repository config for lossless restore.`,
     );
   }
-  return { ok: true, sparseProfile: resolved };
+  const { id, sparsePaths, lfsInclude, lfsExclude } = resolved;
+  return { ok: true, sparseProfile: { id, sparsePaths, lfsInclude, lfsExclude, ignoreCase: await readSparseCheckoutIgnoreCase(meta.path) } };
 }
 
 async function readSkipWorktreePaths(worktreePath: string): Promise<Set<string>> {
@@ -443,7 +444,7 @@ async function readChangedPathsAgainstBaselines(
 export async function assertNoUncapturedGitDirState(
   gitDir: string,
   fsOps: HibernateFsOps,
-  options?: { allowMissing?: boolean; platform?: NodeJS.Platform; sparseProfile?: ResolvedWorktreeSparseProfile },
+  options?: { allowMissing?: boolean; platform?: NodeJS.Platform; sparseProfile?: SparseWorktreeCheckoutProfile },
 ): Promise<HibernateFailureResult | null> {
   let gitDirStat: fsSync.BigIntStats;
   try {
@@ -518,7 +519,10 @@ export async function assertNoUncapturedGitDirState(
           const isSparseRulesFile = Boolean(options?.sparseProfile) && lower === "info"
             && (caseInsensitivePlatform ? rel.toLowerCase() === "sparse-checkout" : rel === "sparse-checkout");
           if (isSparseRulesFile && options?.sparseProfile) {
-            const ignoreCase = await readGitConfigValue(gitDir, 'core.ignoreCase', 'bool', true) === 'true';
+            const ignoreCase = await readSparseCheckoutIgnoreCase(gitDir, true);
+            if (options.sparseProfile.ignoreCase !== undefined && options.sparseProfile.ignoreCase !== ignoreCase) {
+              return fail('WORKTREE_BUSY', 'worktree-changed-during-verify', 'Git core.ignoreCase changed while verifying the sparse worktree.');
+            }
             const rulesFailure = await verifySparseCheckoutRulesFile(full, options.sparseProfile, fsOps, ignoreCase);
             if (rulesFailure) return rulesFailure;
             continue;
@@ -542,7 +546,7 @@ export async function assertNoUncapturedGitDirState(
 export async function assertNoUncapturedWorktreeGitState(
   worktreePath: string,
   fsOps: HibernateFsOps,
-  options?: { platform?: NodeJS.Platform; sparseProfile?: ResolvedWorktreeSparseProfile },
+  options?: { platform?: NodeJS.Platform; sparseProfile?: SparseWorktreeCheckoutProfile },
 ): Promise<{ ok: true; gitDir: string } | HibernateFailureResult> {
   let stdout: string;
   try {
@@ -808,7 +812,7 @@ async function verifyLosslessWorktreeCoverageInternal(
     allowExtraFile?: (relPath: string) => Promise<boolean>;
     platform?: NodeJS.Platform;
     checkPermissions?: boolean;
-    sparseProfile?: Pick<ResolvedWorktreeSparseProfile, 'sparsePaths'>;
+    sparseProfile?: Pick<SparseWorktreeCheckoutProfile, 'sparsePaths' | 'ignoreCase'>;
     sparseBaselines?: readonly string[];
   },
 ): Promise<{ ok: true; diskEntries: Map<string, DiskEntry> } | HibernateFailureResult> {
@@ -843,7 +847,10 @@ async function verifyLosslessWorktreeCoverageInternal(
 
   const sparseProfile = options?.sparseProfile;
   const isRestore = options?.mode === 'restore';
-  const ignoreCase = sparseProfile ? await readGitConfigValue(worktreePath, 'core.ignoreCase', 'bool') === 'true' : false;
+  const ignoreCase = sparseProfile ? await readSparseCheckoutIgnoreCase(worktreePath) : false;
+  if (sparseProfile?.ignoreCase !== undefined && sparseProfile.ignoreCase !== ignoreCase) {
+    return fail('WORKTREE_BUSY', 'worktree-changed-during-verify', 'Git core.ignoreCase differs from the captured sparse worktree setting.');
+  }
   const changedFromBaselines = sparseProfile && options?.sparseBaselines?.length
     ? await readChangedPathsAgainstBaselines(baseRepo, options.sparseBaselines, snapshotTree)
     : null;
@@ -853,11 +860,11 @@ async function verifyLosslessWorktreeCoverageInternal(
     const present = diskEntries.has(relPath);
     const outsideCone = sparseProfile && !isPathCoveredByConeSparsePaths(relPath, sparseProfile.sparsePaths, ignoreCase);
     const omittedOnRestore = outsideCone && changedFromBaselines !== null && !changedFromBaselines.has(relPath);
-    if (present && !isRestore && omittedOnRestore) {
+    if (present && omittedOnRestore && (!isRestore || sparseProfile?.ignoreCase !== undefined)) {
       return fail(
         'WORKTREE_UNSUPPORTED_STATE',
         'uncovered-files',
-        `Materialized file "${relPath}" is outside the sparse profile and would be omitted on restore.`,
+        `Materialized file "${relPath}" is outside the sparse profile and is not part of the lossless restore.`,
       );
     }
     if (!present && !(omittedOnRestore && (isRestore || skipWorktreePaths?.has(relPath)))) {
@@ -1027,7 +1034,7 @@ export async function verifyLosslessWorktreeCoverage(
     allowExtraFile?: (relPath: string) => Promise<boolean>;
     platform?: NodeJS.Platform;
     checkPermissions?: boolean;
-    sparseProfile?: Pick<ResolvedWorktreeSparseProfile, 'sparsePaths'>;
+    sparseProfile?: Pick<SparseWorktreeCheckoutProfile, 'sparsePaths' | 'ignoreCase'>;
     sparseBaselines?: readonly string[];
   },
 ): Promise<LosslessCoverageCheckResult> {
@@ -1177,7 +1184,7 @@ export async function residualFilesCovered(
   meta: WorktreeMeta,
   snapshot: NonNullable<WorktreeRecycleRecord['snapshot']>,
   fsOps: HibernateFsOps,
-  options?: { gitDir?: string; platform?: NodeJS.Platform; headHistory?: WorktreeHeadHistory; checkPermissions?: boolean; sparseProfile?: ResolvedWorktreeSparseProfile },
+  options?: { gitDir?: string; platform?: NodeJS.Platform; headHistory?: WorktreeHeadHistory; checkPermissions?: boolean; sparseProfile?: SparseWorktreeCheckoutProfile },
 ): Promise<boolean> {
   const stagedSnapshot = options?.headHistory ? { ...snapshot, conflictTree: undefined } : snapshot;
   const checkPermissions = process.platform !== 'win32' && options?.checkPermissions === true;
@@ -1583,10 +1590,7 @@ export async function hibernateManagedWorktreeWith(
             const record = await newRecycleRecord(meta);
             record.directoryIdentity = identity;
             record.losslessVerify = { preserveBranch: true };
-            if (expectedSparseProfile) {
-              const { id, sparsePaths, lfsInclude, lfsExclude } = expectedSparseProfile;
-              record.losslessSparseProfile = { id, sparsePaths, lfsInclude, lfsExclude };
-            }
+            if (expectedSparseProfile) record.losslessSparseProfile = expectedSparseProfile;
             const checkPermissions = process.platform !== 'win32';
             if (checkPermissions) record.standardPosixCheckoutPermissions = true;
 
