@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { McpAppCard } from '@/components/chat/McpAppCard';
+import { getPluginToolUi } from '@cindy/plugin-protocol';
 import { getApprovedGhostHostUi, type InstalledGhost } from '../../shared/ghost';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity';
 import { pluginUiSelection } from './pluginUiContext';
@@ -15,16 +16,40 @@ function sameContext(left: unknown, right: unknown, depth = 1): boolean {
     sameContext((left as Record<string, unknown>)[key], (right as Record<string, unknown>)[key], depth - 1));
 }
 
-export function PluginUiView({ ghost, viewId, composerPlacement, composerAction, sessionId: requestedSessionId, input, context, onUnavailable, chrome = 'card', sizing = 'content' }: {
+function canonicalValue(value: unknown, depth = 3): unknown {
+  if (depth < 0 || !value || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map(item => canonicalValue(item, depth - 1));
+  if (Object.getPrototypeOf(value) !== Object.prototype) return value;
+  const sorted: Record<string, unknown> = {};
+  for (const key of Object.keys(value).sort()) {
+    const entry = (value as Record<string, unknown>)[key];
+    if (entry !== undefined) sorted[key] = canonicalValue(entry, depth - 1);
+  }
+  return sorted;
+}
+
+function inputCacheKey(input: Record<string, unknown> | undefined): string | undefined {
+  if (!input) return undefined;
+  const entries = Object.entries(input).filter(([, value]) => value !== undefined);
+  if (!entries.length) return undefined;
+  try {
+    return JSON.stringify(canonicalValue(input));
+  } catch {
+    return undefined;
+  }
+}
+export function PluginUiView({ ghost, viewId, composerPlacement, composerAction, sessionId: requestedSessionId, input, context, onUnavailable, onRevealStateChange, chrome = 'card', sizing = 'content' }: {
   ghost: InstalledGhost; viewId: string; sessionId: string | null; context?: Record<string, unknown> | (() => Record<string, unknown>);
   input?: Record<string, unknown>;
   composerPlacement?: string;
   composerAction?: McpAppResourceSource['composerAction'];
   onUnavailable?(): void;
-  chrome?: 'card' | 'panel'; sizing?: 'content' | 'fill' | 'sidebar-section';
+  onRevealStateChange?(state: 'loading' | 'ready' | 'error'): void;
+  chrome?: 'card' | 'panel'; sizing?: 'content' | 'fill' | 'sidebar-section' | 'popover';
 }) {
   const host = getApprovedGhostHostUi(ghost);
   const view = host?.views?.find(view => view.id === viewId);
+  const resource = view ? getPluginToolUi(ghost.manifest)?.resources.find(item => item.uri === view.resourceUri) : undefined;
   const sessionId = view?.scope === 'task' ? requestedSessionId : null;
   const instanceId = installedGhostStoragePart(ghost);
   const contextRef = useRef(context); contextRef.current = context;
@@ -65,9 +90,14 @@ export function PluginUiView({ ghost, viewId, composerPlacement, composerAction,
     },
   }), [sessionId, hasContext]);
   if (!view) return null;
-  return <McpAppCard key={`${instanceId}:${viewId}:${ghost.approval.state === 'approved' ? ghost.approval.revision : ''}`}
+  const revision = ghost.approval.state === 'approved' ? ghost.approval.revision : undefined;
+  const panelHeightDiscriminator = inputCacheKey(input);
+  return <McpAppCard key={`${instanceId}:${viewId}:${revision ?? ''}`}
     source={{ instanceId, viewId, ...(composerAction ? { composerAction } : {}) }} composerPlacement={composerPlacement}
-    contextSource={contextSource} onUnavailable={onUnavailable}
+    revision={revision}
+    panelHeightDiscriminator={panelHeightDiscriminator}
+    contextSource={contextSource} onUnavailable={onUnavailable} onRevealStateChange={onRevealStateChange}
+    initialHeight={resource?.initialHeight}
     sessionId={view.scope === 'task' ? sessionId : null} clientId={`${instanceId}:${viewId}`}
     chrome={chrome} sizing={sizing} title={view.title} plugin={{ name: ghost.manifest.name, source: ghost.installationSource ?? { kind: 'unknown' } }} />;
 }

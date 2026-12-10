@@ -441,8 +441,59 @@ function InlineComposerActionButton({ entry, active, disabled, title, controlTit
   return <Tip text={header ? controlTitle : title} contentClassName={header ? HEADER_TOOLTIP_CLASS : undefined}>{button}</Tip>;
 }
 
-function WorkdirPopoverPage({ entry, sessionId, path, close }: {
+const POPOVER_REVEAL_FALLBACK_MS = 250;
+
+function PluginUiPopoverContent({ open, side, title, onCloseAutoFocus, children }: {
+  open: boolean;
+  side: 'top' | 'bottom';
+  title: string;
+  onCloseAutoFocus?: React.ComponentProps<typeof PopoverContent>['onCloseAutoFocus'];
+  children: (onRevealStateChange: (state: 'loading' | 'ready' | 'error') => void) => ReactNode;
+}) {
+  const [phase, setPhase] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [fallbackVisible, setFallbackVisible] = useState(false);
+
+  useEffect(() => {
+    if (!open) {
+      setPhase('loading');
+      setFallbackVisible(false);
+      return;
+    }
+    if (phase !== 'loading') {
+      setFallbackVisible(false);
+      return;
+    }
+    const timer = setTimeout(() => setFallbackVisible(true), POPOVER_REVEAL_FALLBACK_MS);
+    return () => clearTimeout(timer);
+  }, [open, phase]);
+
+  const visible = phase !== 'loading' || fallbackVisible;
+  const showFallbackSpinner = open && phase === 'loading' && fallbackVisible;
+  return (
+    <PopoverContent
+      align="start"
+      side={side}
+      aria-label={title}
+      data-popover-reveal-state={visible ? phase : 'pending'}
+      onCloseAutoFocus={onCloseAutoFocus}
+      className={`relative w-[min(26rem,calc(100vw-2rem))] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto p-2 transition-opacity duration-[var(--motion-fast)] motion-reduce:transition-none ${visible ? 'opacity-100' : 'pointer-events-none opacity-0 data-[state=open]:animate-none'}`}
+    >
+      {open ? children(setPhase) : null}
+      {showFallbackSpinner && (
+        <div
+          data-popover-loading-fallback=""
+          className="pointer-events-none absolute inset-0 grid place-items-center"
+        >
+          <Spinner size={16} />
+        </div>
+      )}
+    </PopoverContent>
+  );
+}
+
+function WorkdirPopoverPage({ entry, sessionId, path, close, onRevealStateChange }: {
   entry: PluginUiEntry; sessionId: string; path: string; close(): void;
+  onRevealStateChange?(state: 'loading' | 'ready' | 'error'): void;
 }) {
   const { id, view, arguments: input } = entry.contribution;
   const context = useMemo(() => ({ workingDir: path }), [path]);
@@ -451,8 +502,9 @@ function WorkdirPopoverPage({ entry, sessionId, path, close }: {
   const unavailable = !view || state?.disabled || state?.visible === false;
   useEffect(() => { if (unavailable) close(); }, [unavailable, close]);
   if (unavailable) return null;
-  return <Suspense fallback={<Spinner size={16} />}><PluginUiView chrome="panel" ghost={entry.ghost} viewId={view}
-    sessionId={sessionId} composerPlacement={JSON.stringify([id])} input={input} context={context} onUnavailable={close} /></Suspense>;
+  return <Suspense fallback={<div className="h-12" />}><PluginUiView chrome="panel" sizing="popover" ghost={entry.ghost} viewId={view}
+    sessionId={sessionId} composerPlacement={JSON.stringify([id, ...(entry.item ? [entry.item.id] : [])])} input={input} context={context}
+    onUnavailable={close} onRevealStateChange={onRevealStateChange} /></Suspense>;
 }
 
 export function PluginUiWorkdirButton({ sessionId, path, children, onOpenDirectory }: {
@@ -489,11 +541,11 @@ export function PluginUiWorkdirButton({ sessionId, path, children, onOpenDirecto
           else void runPluginUiEntry(entry, sessionId, undefined, path).catch(() => toast.error(t('pluginUi.actionFailed')));
         }} />)}
     </DropdownMenuContent></DropdownMenu>
-    {page && page.contribution.view && <PopoverContent align="start" side="top" aria-label={page.contribution.title}
-      className="w-[min(26rem,calc(100vw-2rem))] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto p-2"
+    {page && page.contribution.view && <PluginUiPopoverContent open={!!page} side="top" title={page.contribution.title}
       onCloseAutoFocus={event => { event.preventDefault(); trigger.current?.focus(); }}>
-      <WorkdirPopoverPage entry={page} sessionId={sessionId} path={path} close={close} />
-    </PopoverContent>}
+      {onRevealStateChange => <WorkdirPopoverPage entry={page} sessionId={sessionId} path={path} close={close}
+        onRevealStateChange={onRevealStateChange} />}
+    </PluginUiPopoverContent>}
   </Popover>;
 }
 
@@ -555,12 +607,13 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
       <Button variant="secondary" tone={header && !iconOnly ? 'default' : 'quiet'} size={header ? 'xs' : 'sm'} compact={header} disabled={state?.disabled}
         className={buttonClass} aria-label={iconOnly ? title : undefined} title={header ? undefined : controlTitle}>{label}</Button>
     </Tip></PopoverTrigger>
-    <PopoverContent align="start" side={action.position === 'composer.header' || action.position === 'composer.toolbar' || action.position === 'statusbar' ? 'top' : 'bottom'}
-      aria-label={title} className="w-[min(26rem,calc(100vw-2rem))] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto p-2">
-      {open && active && <Suspense fallback={<Spinner size={16} />}><PluginUiView chrome="panel" ghost={entry.ghost} viewId={action.view}
-        sessionId={sessionId} composerPlacement={JSON.stringify([action.id, clientId])}
-        input={{ ...action.arguments, ...(entry.item ? { value: entry.item.id } : {}) }} onUnavailable={() => setOpen(false)} /></Suspense>}
-    </PopoverContent>
+    <PluginUiPopoverContent open={open && active} side={action.position === 'composer.header' || action.position === 'composer.toolbar' || action.position === 'statusbar' ? 'top' : 'bottom'}
+      title={title}>
+      {onRevealStateChange => <Suspense fallback={<div className="h-12" />}><PluginUiView chrome="panel" sizing="popover" ghost={entry.ghost} viewId={action.view!}
+        sessionId={sessionId} composerPlacement={JSON.stringify([action.id, clientId, ...(entry.item ? [entry.item.id] : [])])}
+        input={{ ...action.arguments, ...(entry.item ? { value: entry.item.id } : {}) }}
+        onUnavailable={() => setOpen(false)} onRevealStateChange={onRevealStateChange} /></Suspense>}
+    </PluginUiPopoverContent>
   </Popover>;
   const button = <Button variant="secondary" tone={header && !iconOnly ? 'default' : 'quiet'} size={header ? 'xs' : 'sm'} compact={header}
     disabled={pending || state?.disabled} title={header ? undefined : controlTitle} aria-label={iconOnly ? title : undefined}

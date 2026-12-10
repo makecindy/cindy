@@ -16,16 +16,25 @@ import { PluginUiHost } from '../PluginUiHost';
 const installed = vi.hoisted(() => ({ ghosts: [] as InstalledGhost[] }));
 const translation = vi.hoisted(() => ({ read: vi.fn(() => ({ t: (key: string) => key })) }));
 const page = vi.hoisted(() => ({ mounted: vi.fn(), released: vi.fn(),
-  bindings: [] as { id: string; contributionId: string }[], inputs: [] as unknown[] }));
+  bindings: [] as { id: string; contributionId: string }[], inputs: [] as unknown[],
+  placements: [] as Array<string | undefined>,
+  revealCallbacks: [] as Array<(state: 'loading' | 'ready' | 'error') => void>,
+  sizings: [] as Array<string | undefined> }));
 vi.mock('../useInstalledGhosts', () => ({ useInstalledGhosts: (enabled = true) => enabled ? installed.ghosts : [],
   readInstalledGhostsSnapshot: () => installed.ghosts }));
 vi.mock('react-i18next', () => ({ useTranslation: translation.read }));
 vi.mock('../PluginUiView', async () => {
   const { useEffect } = await import('react');
-  return { PluginUiView: ({ context, input, composerAction }: { context?: unknown; input?: unknown; composerAction?: (typeof page.bindings)[number] }) => {
+  return { PluginUiView: ({ context, input, composerPlacement, composerAction, sizing, onRevealStateChange }: {
+    context?: unknown; input?: unknown; composerPlacement?: string; composerAction?: (typeof page.bindings)[number];
+    sizing?: string; onRevealStateChange?: (state: 'loading' | 'ready' | 'error') => void;
+  }) => {
     useEffect(() => {
       page.mounted(context);
       page.inputs.push(input);
+      page.placements.push(composerPlacement);
+      page.sizings.push(sizing);
+      if (onRevealStateChange) page.revealCallbacks.push(onRevealStateChange);
       if (composerAction) page.bindings.push(composerAction);
       return page.released;
     }, []);
@@ -45,6 +54,9 @@ beforeEach(() => {
   page.mounted.mockClear(); page.released.mockClear();
   page.bindings.length = 0;
   page.inputs.length = 0;
+  page.placements.length = 0;
+  page.revealCallbacks.length = 0;
+  page.sizings.length = 0;
   installed.ghosts = [];
   const authority = {};
   host = new NativePluginUiState({ owner: () => 'owner', authority: () => authority, demand: () => {},
@@ -821,4 +833,132 @@ it.each([100, 1000])('subscribes only visible native controls among %i mounted h
   view.unmount();
   expect(elements.size).toBe(0);
   expect(disconnect).toHaveBeenCalledTimes(1);
+});
+
+it('keeps plugin popover concealed until ready and renders wrapper spinner synchronously at 250ms fallback', async () => {
+  vi.useFakeTimers();
+  try {
+    const ghost: InstalledGhost = {
+      enabled: true,
+      dir: '/fixture',
+      approval: { state: 'approved', revision: 'one' },
+      manifest: {
+        schemaVersion: 3,
+        id: 'quota-pop',
+        name: 'QuotaPop',
+        kind: 'chip',
+        entry: 'main.js',
+        version: '1',
+        tools: [],
+        mcpApps: {
+          ui: { resources: [{ uri: 'ui://view', file: 'view.html', initialHeight: 168 }], tools: {} },
+          host: {
+            views: [{ id: 'view', title: 'Quota', resourceUri: 'ui://view', scope: 'task' }],
+            contributions: [{ id: 'open', title: '剩余 60%', position: 'statusbar', view: 'view', presentation: 'popover' }],
+          },
+        },
+      },
+    };
+    installed.ghosts = [ghost];
+    render(<PluginUiProvider><PluginUiSlot position="statusbar" sessionId="task-a" /></PluginUiProvider>);
+    const trigger = screen.getByRole('button', { name: '剩余 60%' });
+
+    await act(async () => { fireEvent.click(trigger); });
+    const dialog = screen.getByRole('dialog', { name: '剩余 60%' });
+    expect(page.sizings.at(-1)).toBe('popover');
+    expect(dialog.getAttribute('data-popover-reveal-state')).toBe('pending');
+    expect(dialog.className).toContain('opacity-0');
+    expect(dialog.querySelector('[data-popover-loading-fallback]')).toBeNull();
+    await act(async () => { page.revealCallbacks.at(-1)?.('ready'); });
+    expect(dialog.getAttribute('data-popover-reveal-state')).toBe('ready');
+    expect(dialog.className).toContain('opacity-100');
+    expect(dialog.querySelector('[data-popover-loading-fallback]')).toBeNull();
+
+    await act(async () => { fireEvent.click(trigger); });
+    await act(async () => { fireEvent.click(trigger); });
+    const reopened = screen.getByRole('dialog', { name: '剩余 60%' });
+    expect(reopened.getAttribute('data-popover-reveal-state')).toBe('pending');
+    expect(reopened.querySelector('[data-popover-loading-fallback]')).toBeNull();
+    await act(async () => { vi.advanceTimersByTime(250); });
+    expect(reopened.getAttribute('data-popover-reveal-state')).toBe('loading');
+    expect(reopened.className).toContain('opacity-100');
+    expect(reopened.querySelector('[data-popover-loading-fallback]')).not.toBeNull();
+
+    await act(async () => { page.revealCallbacks.at(-1)?.('ready'); });
+    expect(reopened.getAttribute('data-popover-reveal-state')).toBe('ready');
+    expect(reopened.querySelector('[data-popover-loading-fallback]')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('partitions composerPlacement and reveal lifecycle across dynamicItems popovers', async () => {
+  vi.useFakeTimers();
+  const editor = new Editor({ extensions: [Document, Paragraph, Text] });
+  try {
+    installed.ghosts = [{
+      enabled: true,
+      dir: '/fixture',
+      approval: { state: 'approved', revision: 'one' },
+      manifest: {
+        schemaVersion: 3,
+        id: 'collection',
+        name: 'Collection',
+        kind: 'chip',
+        entry: 'main.js',
+        version: '1',
+        tools: [],
+        mcpApps: {
+          ui: { resources: [{ uri: 'ui://view', file: 'view.html' }], tools: {} },
+          host: {
+            views: [{ id: 'view', title: 'View', resourceUri: 'ui://view', scope: 'task' }],
+            contributions: [{
+              id: 'actions',
+              title: 'Template',
+              position: 'composer.header',
+              dynamicItems: true,
+              presentation: 'popover',
+              view: 'view',
+              arguments: { fixed: 'same' },
+            }],
+          },
+        },
+      },
+    }];
+    const view = render(<PluginUiProvider><PluginUiComposerActionScope sessionId="task-a" editor={editor} disabled={false}>
+      <PluginUiSlot position="composer.header" sessionId="task-a" />
+    </PluginUiComposerActionScope></PluginUiProvider>);
+    await act(async () => { await Promise.resolve(); });
+    expect(host.consumers('collection')).toHaveLength(1);
+    await act(async () => {
+      host.publish('collection', 'actions', { sessionId: 'task-a' }, () => ({
+        visible: true,
+        items: [{ id: 'item-a', title: 'Item A' }, { id: 'item-b', title: 'Item B' }],
+      }));
+    });
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Item A' })); });
+    const dialogA = screen.getByRole('dialog', { name: 'Item A' });
+    expect(dialogA.getAttribute('data-popover-reveal-state')).toBe('pending');
+    await act(async () => { page.revealCallbacks.at(-1)?.('ready'); });
+    expect(dialogA.getAttribute('data-popover-reveal-state')).toBe('ready');
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Item A' })); });
+    await act(async () => { vi.advanceTimersByTime(0); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Item B' })); });
+    const dialogB = screen.getByRole('dialog', { name: 'Item B' });
+    expect(dialogB.getAttribute('data-popover-reveal-state')).toBe('pending');
+    expect(dialogB.className).toContain('opacity-0');
+    await act(async () => { vi.advanceTimersByTime(250); });
+    expect(dialogB.getAttribute('data-popover-reveal-state')).toBe('loading');
+    expect(dialogB.className).toContain('opacity-100');
+    expect(dialogB.querySelector('[data-popover-loading-fallback]')).not.toBeNull();
+
+    expect(page.inputs).toEqual([{ fixed: 'same', value: 'item-a' }, { fixed: 'same', value: 'item-b' }]);
+    expect(page.placements).toEqual(['["actions",null,"item-a"]', '["actions",null,"item-b"]']);
+    view.unmount();
+  } finally {
+    editor.destroy();
+    vi.useRealTimers();
+  }
 });

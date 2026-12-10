@@ -4,18 +4,28 @@ import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { type InstalledGhost } from '../../../shared/ghost';
 
-const presenter = vi.hoisted(() => ({ active: true, updates: [] as Array<Record<string, unknown>> }));
-vi.mock('@/components/chat/McpAppCard', () => ({ McpAppCard: ({ contextSource }: {
+const presenter = vi.hoisted(() => ({
+  active: true,
+  updates: [] as Array<Record<string, unknown>>,
+  lastProps: null as Record<string, unknown> | null,
+}));
+vi.mock('@/components/chat/McpAppCard', () => ({ McpAppCard: (props: {
   contextSource: { read(): Record<string, unknown>; subscribe(changed: () => void): () => void };
+  initialHeight?: unknown;
+  revision?: string;
+  panelHeightDiscriminator?: string;
+  sizing?: string;
+  onRevealStateChange?: (state: 'loading' | 'ready' | 'error') => void;
 }) => {
+  presenter.lastProps = props;
   useEffect(() => {
-    if (presenter.active) return contextSource.subscribe(() => presenter.updates.push(contextSource.read()));
-  }, [contextSource, presenter.active]);
+    if (presenter.active) return props.contextSource.subscribe(() => presenter.updates.push(props.contextSource.read()));
+  }, [props.contextSource, presenter.active]);
   return null;
 } }));
 import { PluginUiView } from '../PluginUiView';
 
-afterEach(() => { cleanup(); vi.useRealTimers(); presenter.active = true; presenter.updates = []; });
+afterEach(() => { cleanup(); vi.useRealTimers(); presenter.active = true; presenter.updates = []; presenter.lastProps = null; });
 const ghost: InstalledGhost = { enabled: true, dir: '/fixture',
   approval: { state: 'approved', revision: 'one' }, manifest: { schemaVersion: 3, id: 'planner', name: 'Planner',
     kind: 'chip', entry: 'main.js', version: '1', tools: [], mcpApps: {
@@ -56,4 +66,63 @@ it('does no context work without a visible presenter and cancels a pending updat
   h.unmount(); const count = presenter.updates.length;
   act(() => vi.runAllTimers());
   expect(presenter.updates).toHaveLength(count);
+});
+
+it('forwards declared resource initialHeight, sizing, and reveal callback to McpAppCard', () => {
+  const onRevealStateChange = vi.fn();
+  const withInitialHeight: InstalledGhost = {
+    ...ghost,
+    manifest: {
+      ...ghost.manifest,
+      mcpApps: {
+        ui: { resources: [{ uri: 'ui://view', file: 'view.html', initialHeight: 184 }], tools: {} },
+        host: { views: [{ id: 'view', title: 'View', resourceUri: 'ui://view', scope: 'task' }], capabilities: ['context'] },
+      },
+    },
+  };
+  const view = render(
+    <PluginUiView
+      ghost={withInitialHeight}
+      viewId="view"
+      sessionId="task"
+      chrome="panel"
+      sizing="popover"
+      input={{ fixed: 'same', value: 'item-a' }}
+      onRevealStateChange={onRevealStateChange}
+    />,
+  );
+  expect(presenter.lastProps?.initialHeight).toBe(184);
+  expect(presenter.lastProps?.revision).toBe('one');
+  expect(presenter.lastProps?.sizing).toBe('popover');
+  expect(presenter.lastProps?.onRevealStateChange).toBe(onRevealStateChange);
+  const keyA = presenter.lastProps?.panelHeightDiscriminator;
+  expect(keyA).toBe('{"fixed":"same","value":"item-a"}');
+
+  view.rerender(
+    <PluginUiView
+      ghost={withInitialHeight}
+      viewId="view"
+      sessionId="task"
+      chrome="panel"
+      sizing="popover"
+      input={{ value: 'item-a', fixed: 'same' }}
+      onRevealStateChange={onRevealStateChange}
+    />,
+  );
+  expect(presenter.lastProps?.panelHeightDiscriminator).toBe(keyA);
+
+  view.rerender(
+    <PluginUiView
+      ghost={{ ...withInitialHeight, approval: { state: 'approved', revision: 'two' } }}
+      viewId="view"
+      sessionId="task"
+      chrome="panel"
+      sizing="popover"
+      input={{ fixed: 'same', value: 'item-b' }}
+      onRevealStateChange={onRevealStateChange}
+    />,
+  );
+  expect(presenter.lastProps?.revision).toBe('two');
+  expect(presenter.lastProps?.panelHeightDiscriminator).toBe('{"fixed":"same","value":"item-b"}');
+  expect(presenter.lastProps?.panelHeightDiscriminator).not.toBe(keyA);
 });
