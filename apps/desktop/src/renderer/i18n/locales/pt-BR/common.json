@@ -21009,7 +21009,15 @@
       "deepLink": {
         "copied": "Link copiado",
         "copyFailed": "Falha ao copiar. Copie manualmente",
-        "projectNotFound": "Projeto não encontrado — ele pode ter sido arquivado ou não existir neste dispositivo"
+        "projectNotFound": "Projeto não encontrado — ele pode ter sido arquivado ou não existir neste dispositivo",
+        "pluginNotFound": "O plugin “{{plugin}}” não está instalado. Instale-o primeiro em Plugins.",
+        "pluginAmbiguous": "Há várias instâncias do plugin “{{plugin}}”. Escolha uma em Plugins.",
+        "pluginUnavailable": "O plugin “{{name}}” está indisponível no momento. Verifique o status em Plugins.",
+        "pluginNeedsSetup": "O plugin “{{name}}” precisa ser configurado antes de usar. Conclua a configuração em Plugins.",
+        "replaceDraftTitle": "Substituir o rascunho atual?",
+        "replaceDraftDescription": "A nova tarefa já tem um rascunho não enviado. Substituir pela pergunta deste link?",
+        "replaceDraftConfirm": "Substituir rascunho",
+        "replaceDraftCancel": "Manter rascunho"
       },
       "railUnreadHint": "Nova mensagem aguardando resposta",
       "railNav": {

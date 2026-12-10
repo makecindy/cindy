@@ -21009,7 +21009,15 @@
       "deepLink": {
         "copied": "Enlace copiado",
         "copyFailed": "No se pudo copiar; copia manualmente",
-        "projectNotFound": "No se encontró el proyecto: puede que se haya archivado o que no exista en este dispositivo"
+        "projectNotFound": "No se encontró el proyecto: puede que se haya archivado o que no exista en este dispositivo",
+        "pluginNotFound": "El complemento «{{plugin}}» no está instalado. Instálalo primero desde Complementos.",
+        "pluginAmbiguous": "Hay varias instancias del complemento «{{plugin}}». Elige una en Complementos.",
+        "pluginUnavailable": "El complemento «{{name}}» no está disponible ahora. Revisa su estado en Complementos.",
+        "pluginNeedsSetup": "El complemento «{{name}}» requiere configuración antes de usarlo. Complétala en Complementos.",
+        "replaceDraftTitle": "¿Reemplazar el borrador actual?",
+        "replaceDraftDescription": "Ya tienes un borrador sin enviar en la nueva tarea. ¿Quieres reemplazarlo por la pregunta de este enlace?",
+        "replaceDraftConfirm": "Reemplazar borrador",
+        "replaceDraftCancel": "Conservar borrador"
       },
       "railUnreadHint": "Nuevo mensaje pendiente de respuesta",
       "railNav": {
