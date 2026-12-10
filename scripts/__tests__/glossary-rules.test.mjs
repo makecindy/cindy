@@ -65,9 +65,12 @@ test('stripNonProse: 剥离 URL、邮箱与文件名', () => {
   assert.equal(occursIn(stripNonProse('联系 agent@example.com'), 'agent'), false);
 });
 
-test('stripNonProse: 剥离 Trans 占位与 $t 引用', () => {
+test('stripNonProse: 剥离 Trans 占位、$t 引用与独立斜杠命令', () => {
   assert.equal(stripNonProse('前<0>中</0>后').includes('<0>'), false);
   assert.equal(stripNonProse('$t(common.agent) 之后').includes('$t('), false);
+  assert.equal(occursIn(stripNonProse('Commandes : /new, /session, /help'), 'session'), false);
+  assert.equal(occursIn(stripNonProse('Agent/Worker 协作'), 'Worker'), true);
+  assert.equal(occursIn(stripNonProse('Voir /usr/session/log'), 'session'), true);
 });
 
 test('findCaseMismatch: 命中错误形态时返回实际拼写,正确时返回 null', () => {
@@ -358,8 +361,8 @@ test('glossary.json: exempt 路径带来源前缀,不是裸 key', () => {
     for (const item of term.exempt ?? []) {
       assert.match(
         item,
-        /^(desktop|mobile\/[a-zA-Z]+):.+$/,
-        `术语 ${term.id} 的豁免 "${item}" 缺来源前缀(desktop: / mobile/<ns>:)`,
+        /^(desktop(?:\/[a-zA-Z]+)?|mobile\/[a-zA-Z]+):.+$/,
+        `术语 ${term.id} 的豁免 "${item}" 缺来源前缀(desktop: / desktop/<ns>: / mobile/<ns>:)`,
       );
     }
   }

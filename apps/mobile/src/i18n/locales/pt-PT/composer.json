@@ -34,7 +34,7 @@
     "mediaFetchCancelled": "Obtenção de conteúdo multimédia remoto cancelada",
     "fileMenu": {
       "openBrowser": "Abrir explorador de ficheiros",
-      "sendToSession": "Enviar para a sessão",
+      "sendToSession": "Enviar para a tarefa",
       "copyPath": "Copiar caminho",
       "quickPreview": "Pré-visualização rápida",
       "revealInBrowser": "Mostrar no explorador de ficheiros",
