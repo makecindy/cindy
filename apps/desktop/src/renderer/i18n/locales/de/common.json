@@ -22894,6 +22894,7 @@
       "raise": "Das Fenster ließ sich nicht öffnen. Wechsle am Computer dorthin.",
       "decision": "Das hat nicht geklappt. Versuch es erneut.",
       "stale": "Der Bildschirm hat sich geändert. Verwende die neueste Version.",
+      "clockSkew": "Die Geräteuhren weichen ab. Synchronisiere die Systemzeit auf beiden Geräten und versuche es erneut.",
       "submit": "Deine Eingabe wurde nicht übermittelt. Versuche es erneut."
     },
     "terminal": {

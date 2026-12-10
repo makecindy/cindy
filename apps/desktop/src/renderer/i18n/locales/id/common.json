@@ -22856,6 +22856,7 @@
       "raise": "Tidak bisa membuka jendela. Beralih ke jendela itu di komputer.",
       "decision": "Tindakan tidak terkirim. Coba lagi.",
       "stale": "Layar sudah berubah. Ikuti tampilan terbaru.",
+      "clockSkew": "Waktu perangkat berbeda. Sinkronkan waktu sistem di kedua perangkat, lalu coba lagi.",
       "submit": "Input tidak terkirim. Coba lagi."
     },
     "terminal": {

@@ -23151,6 +23151,7 @@
       "raise": "Impossible d'ouvrir la fenêtre. Passez-y depuis l'ordinateur.",
       "decision": "Cela n'a pas abouti. Réessayez.",
       "stale": "L'écran a changé. Utilisez la version la plus récente.",
+      "clockSkew": "Les horloges des appareils diffèrent. Synchronisez l’heure système des deux appareils, puis réessayez.",
       "submit": "Votre saisie n'a pas abouti. Réessayez."
     },
     "terminal": {

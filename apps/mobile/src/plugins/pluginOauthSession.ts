@@ -2,6 +2,7 @@ import * as SecureStore from "expo-secure-store";
 import { accountVaultKey } from "@cindy/auth-client";
 import {
   parsePluginOauthPeerIdentity,
+  pluginOauthIdentityDeadline,
   type PluginOauthAction,
 } from "@cindy/device-link";
 import type { MobileAuthOwnerGeneration } from "@/auth/authOwnerGeneration";
@@ -18,6 +19,7 @@ export async function openMobilePluginOauthSession(input: {
   invoke(raw: unknown, cleanup?: boolean): Promise<unknown>;
   assertCurrent(): void;
 }) {
+  const requestedAt = Date.now();
   const target = parsePluginOauthPeerIdentity(
     await input.invoke({ op: "identity", version: 3 }),
   );
@@ -31,7 +33,10 @@ export async function openMobilePluginOauthSession(input: {
     throw new Error("OAUTH_BRIDGE_UNAVAILABLE");
   return authenticateMobilePluginOauth({
     crypto: pluginOauthPlatformCrypto,
-    target,
+    target: {
+      ...target,
+      expiresAtMs: pluginOauthIdentityDeadline(target, requestedAt, Date.now()),
+    },
     peer: input.peer,
     ghostId: input.ghostId,
     action: input.action,

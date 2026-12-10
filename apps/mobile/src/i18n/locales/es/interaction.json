@@ -355,6 +355,7 @@
     "error": {
       "decision": "No se pudo enviar. Inténtalo de nuevo.",
       "stale": "La pantalla cambió. Usa la versión más reciente.",
+      "clockSkew": "Los relojes de los dispositivos no coinciden. Sincroniza la hora del sistema en ambos y vuelve a intentarlo.",
       "submit": "No se pudo enviar lo que escribiste. Inténtalo de nuevo."
     },
     "terminal": {

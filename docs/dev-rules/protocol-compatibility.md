@@ -4,6 +4,16 @@
 > **适用路径**：`packages/{device-link*,*-protocol}/**`、`apps/{desktop/src/main,mobile/src}/device-link/**`
 
 - 客户端与服务端独立发布、不共享代码仓。新增字段必须 append-only 且带旧端降级；不兼容变更须声明升级窗口并同步两端校验器与 fixture。
+
+## 安全输入与插件授权的时钟边界
+
+- `device-link:plugin-oauth:v3` 的身份与签名交接允许执行端时间领先控制端最多 5 秒，容纳正常的小幅校时偏差（[#17472](https://github.com/makecindy/cindy/issues/17472)）。桌面与手机共用 `pluginOauthAuthentication.ts` 的时间判据，不各自维护偏差值。
+- 这不是延长授权：身份描述的 60 秒有效期与执行端自己的 5 分钟截止校验不变；控制端将身份截止时间限制在本机发现请求开始后 60 秒以内，并取签名截止时间与本机握手开始后 5 分钟的较早者，在信任确认后、请求前及回包后复核。执行端时间落后时仍保守地提前结束，不给过期时间增加宽限。
+- 超出未来偏差上限时，控制端显示同步两端系统时间的固定提示；Desktop 主日志只记 `clock-skew` 原因，不记身份、时间戳、表单值或错误正文。签名、nonce、账号／设备／区域与身份 pin 约束不变。
+- 不改变 v3 帧或身份字段，也不迁移存量密钥／pin。修复需要更新提交输入的控制端；旧执行端可继续使用，旧控制端仍可能按原来 1 秒的门槛拒绝。回归见 Desktop `identityIntegration.test.ts`、`authentication.test.ts` 与 `pluginOauthCrypto.test.ts`。
+
+## 兼容与授权约束
+
 - Ghost manifest（`packages/plugin-protocol/src/manifest.ts` 与 `apps/desktop/src/shared/ghost.ts`）必须保留未知扩展字段/能力动作不拒绝，仅校验已知结构与安全路径；客户端不含内置插件种子。
 - **自建中转同步维护（硬性要求）**：任何影响 `packages/device-link-relay` 的改动须在同一次改动完成适配并运行 `pnpm --filter @cindy/device-link-relay run interop`。
 - **绑定飞书对话的自动化**：官方通道发送前复核用户授权、计划定义和当前对话。文字沿用 `im.send_message`；双方都声明 `feishu-cards-v1` 和 `feishu-bound-card-v1` 时才用 `feishu.create_bound_card` 新建卡片。外层请求标识关联本次调用，内层 `bound:<UUID>` 随同一张卡及其提交保存，结果未知时按原标识重放。旧服务端仍可接收文字。运行记录分别显示文字和卡片结果，静默结束记为“静默，未发送”。个人飞书仍由原转发器发送文字、失败原因和附件，定时卡片沿用同一目标，无需另行确认。

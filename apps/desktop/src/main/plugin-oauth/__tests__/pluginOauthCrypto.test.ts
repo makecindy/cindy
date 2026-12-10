@@ -92,7 +92,7 @@ describe("mobile native plugin authorization cryptography", () => {
       desktop.open(mobile.publicKey, "transaction", "callback", offer),
     ).toThrow();
   });
-  it("verifies the actual signed Host handshake before transmitting authenticated requests", async () => {
+  it.each([-2000, 0, 1480, 2000, 5000])("verifies the actual signed Host handshake with %ims clock skew before transmitting authenticated requests", async (offset) => {
     const identity = new OauthHostIdentity(),
       now = Date.now(),
       raw: unknown[] = [];
@@ -108,13 +108,13 @@ describe("mobile native plugin authorization cryptography", () => {
       identity: () => scope,
       bind: async () => ({ ghostId: "practice", current: () => true }),
       request: async (_peer, request) => ({ received: request }),
-      now: () => now,
+      now: () => now + offset,
     });
     const target: PluginOauthPeerIdentity = {
       ...identity.descriptor,
       ...scope,
-      observedAtMs: now,
-      expiresAtMs: now + 60000,
+      observedAtMs: now + offset,
+      expiresAtMs: now + offset + 60000,
     };
     let trusted = false;
     const client = await authenticateMobilePluginOauth({

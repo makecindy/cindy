@@ -23151,6 +23151,7 @@
       "raise": "No se pudo abrir la ventana. Cambia a ella en la computadora.",
       "decision": "No se pudo completar. Vuelve a intentarlo.",
       "stale": "La pantalla cambió. Usa la versión más reciente.",
+      "clockSkew": "Los relojes de los dispositivos no coinciden. Sincroniza la hora del sistema en ambos y vuelve a intentarlo.",
       "submit": "No se pudo enviar lo que escribiste. Vuelve a intentarlo."
     },
     "terminal": {

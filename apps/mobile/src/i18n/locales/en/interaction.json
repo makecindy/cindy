@@ -355,6 +355,7 @@
     "error": {
       "decision": "That didn't go through. Try again.",
       "stale": "The screen has changed. Use the latest version.",
+      "clockSkew": "The device clocks differ. Sync the system time on both devices, then retry.",
       "submit": "Your input didn't go through. Try again."
     },
     "terminal": {

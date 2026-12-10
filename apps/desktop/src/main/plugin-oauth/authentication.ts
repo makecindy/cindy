@@ -9,6 +9,9 @@ import {
 } from 'node:crypto';
 import {
   PLUGIN_OAUTH_TTL_MS,
+  assertPluginOauthIdentityTime,
+  pluginOauthIdentityDeadline,
+  pluginOauthControllerDeadline,
   pluginOauthTranscript,
   oauthExact,
   oauthNonce,
@@ -307,13 +310,8 @@ export async function authenticateOauthController(deps: {
 }): Promise<(request: PluginOauthRequest) => Promise<unknown>> {
   const now = deps.now ?? Date.now;
   deps.assertCurrent();
-  if (
-    deps.target.observedAtMs > now() + 1000 ||
-    now() - deps.target.observedAtMs > 60_000 ||
-    deps.target.expiresAtMs <= now() ||
-    deps.target.expiresAtMs > deps.target.observedAtMs + 60_000
-  )
-    throw fail();
+  const startedAt = now();
+  const identityDeadline = pluginOauthIdentityDeadline(deps.target, startedAt, startedAt);
   const key = new OauthBox();
   const hello: PluginOauthHello = {
     op: 'hello',
@@ -324,18 +322,18 @@ export async function authenticateOauthController(deps: {
   };
   const reply = parsePluginOauthHelloReply(await deps.invoke(hello));
   deps.assertCurrent();
+  assertPluginOauthIdentityTime(deps.target, now());
+  const deadline = pluginOauthControllerDeadline(reply.expiresAtMs, startedAt, now());
   const pub = createPublicKey({
     key: Buffer.from(deps.target.publicKey, 'base64url'),
     type: 'spki',
     format: 'der',
   });
   if (
-    deps.target.expiresAtMs <= now() ||
+    identityDeadline <= now() ||
     pub.asymmetricKeyType !== 'ed25519' ||
     reply.bootId !== deps.target.bootId ||
     reply.ghostId !== deps.ghostId ||
-    reply.expiresAtMs <= now() ||
-    reply.expiresAtMs > now() + PLUGIN_OAUTH_TTL_MS + 1000 ||
     !verify(
       null,
       transcript(hello, reply, deps.target, deps.peer),
@@ -346,9 +344,10 @@ export async function authenticateOauthController(deps: {
     throw fail();
   await deps.trustIdentity(deps.target, deps.assertCurrent);
   deps.assertCurrent();
+  if (now() >= deadline) throw fail();
   return async (request) => {
     if (request.op !== 'cancel') deps.assertCurrent();
-    if (now() >= reply.expiresAtMs) throw fail();
+    if (now() >= deadline) throw fail();
     const requestNonce = nonce();
     const response = oauthExact(
       await deps.invoke({
@@ -362,6 +361,7 @@ export async function authenticateOauthController(deps: {
       ['box'],
     );
     if (request.op !== 'cancel') deps.assertCurrent();
+    if (now() >= deadline) throw fail();
     if (typeof response.box !== 'string') throw fail();
     const opened = key.open(reply.publicKey, domain(reply.id), 'offer', response.box) as {
       ok?: unknown;
