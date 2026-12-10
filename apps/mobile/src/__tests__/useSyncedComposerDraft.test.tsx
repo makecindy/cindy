@@ -352,6 +352,7 @@ describe('useSyncedComposerDraft', () => {
     ['unmounted editor', 'accepted before empty attachment snapshot'],
     ['unmounted editor', 'accepted before whitespace attachment snapshot'],
     ['unmounted editor', 'accepted before reconnect attachment removal'],
+    ['unmounted editor', 'accepted before rejected attachment add'],
     ['retained writer', 'accepted before crossed hydration'], ['unmounted editor', 'accepted before crossed hydration'],
     ['retained writer', 'accepted before local attachment hydration'], ['unmounted editor', 'accepted before local attachment hydration'],
     ['unmounted writer', 'accepted before tombstone hydration'],
@@ -365,19 +366,20 @@ describe('useSyncedComposerDraft', () => {
       const draft = (text: string, revision: number, attachments: ComposerDraftAttachment[] = []) =>
         ({ sessionKey, text, revision, updatedAt: revision * 1000, attachments });
       const reconnectRemoval = receipt === 'accepted before reconnect attachment removal';
+      const rejectedAdd = receipt === 'accepted before rejected attachment add';
       const emptyAttachmentText = receipt === 'accepted before empty attachment snapshot' ? ''
         : receipt === 'accepted before whitespace attachment snapshot' ? ' ' : undefined;
       const attachmentSnapshot = receipt === 'accepted before attachment snapshot' || emptyAttachmentText !== undefined;
       const tombstoneHydration = receipt === 'accepted before tombstone hydration';
       const localAttachmentHydration = receipt === 'accepted before local attachment hydration';
       const hydrationSnapshot = receipt === 'accepted before crossed hydration' || localAttachmentHydration;
-      const interveningPeer = reconnectRemoval || attachmentSnapshot || hydrationSnapshot || receipt === 'accepted before peer edit' || receipt === 'accepted before host-local edit';
+      const interveningPeer = reconnectRemoval || rejectedAdd || attachmentSnapshot || hydrationSnapshot || receipt === 'accepted before peer edit' || receipt === 'accepted before host-local edit';
       const matchingConflict = receipt === 'matching peer conflict';
       const conflict = receipt === 'conflict' || matchingConflict;
       const attachment: ComposerDraftAttachment = { id: 'file', name: 'image.png', mimeType: 'image/png', size: 123, ext: '.png', category: 'image', addedAt: 5000 };
       const initial = draft('queued edit', 1, reconnectRemoval ? [attachment] : []);
       const peerText = matchingConflict ? 'older write' : emptyAttachmentText ?? 'peer edit';
-      const peer = draft(peerText, reconnectRemoval || emptyAttachmentText !== undefined ? 5 : attachmentSnapshot || localAttachmentHydration ? 4 : interveningPeer ? 3 : 2,
+      const peer = draft(peerText, reconnectRemoval || rejectedAdd || emptyAttachmentText !== undefined ? 5 : attachmentSnapshot || localAttachmentHydration ? 4 : interveningPeer ? 3 : 2,
         emptyAttachmentText !== undefined ? [attachment] : []);
       const older = draft('older write', 2);
       const tombstone = { draft: null, revision: 3, clearedAt: 3000 };
@@ -386,6 +388,7 @@ describe('useSyncedComposerDraft', () => {
       let resolveWrite!: (value: unknown) => void;
       let peerCleared = false;
       const removals: string[] = [];
+      let adds = 0;
       const writes: Array<{ text: string; baseRevision?: number }> = [];
       const composers = Array.from({ length: 2 }, () => ({ text: '', result: undefined as UseSyncedComposerDraftResult | undefined }));
       function Composer({ index, connected = true }: { index: number; connected?: boolean }) {
@@ -404,6 +407,10 @@ describe('useSyncedComposerDraft', () => {
           if (op === 'removeAttachment') {
             removals.push(attachmentId);
             return { applied: true, revision: peer.revision, draft: peer };
+          }
+          if (op === 'addAttachment') {
+            adds++;
+            return { applied: false, revision: peer.revision, draft: peer };
           }
           writes.push({ text, baseRevision });
           if (writes.length === 1) return new Promise(resolve => { resolveWrite = resolve; });
@@ -466,6 +473,10 @@ describe('useSyncedComposerDraft', () => {
         await act(async () => { await vi.advanceTimersByTimeAsync(0); });
         expect(removals).toEqual([attachment.id]);
         expect(resolveWriterGet).toBeDefined();
+      } else if (rejectedAdd) {
+        const path = buildAttachmentOssRef({ ossKey: 'uploads/image.png', mimeType: attachment.mimeType, originalName: attachment.name, size: attachment.size, sha256: 'f'.repeat(64) });
+        await act(async () => { composers[0].result!.syncUploadedAttachment({ ...attachment, path, url: path, category: 'image' }); });
+        expect(adds).toBe(1);
       } else if (interveningPeer) {
         const sourceDeviceId = receipt === 'accepted before peer edit' ? 'peer' : undefined;
         act(() => emitPush(deviceId, {
@@ -900,6 +911,7 @@ describe('useSyncedComposerDraft', () => {
     ['unmounted', '', false, false], ['unmounted', '  ', false, false], ['mounted', '', false, false], ['mounted', '  ', false, false],
     ['unmounted', '', true, false], ['mounted', '', true, false],
     ['unmounted', '', false, true], ['unmounted', '  ', false, true],
+    ['mounted', '', false, true], ['mounted', '  ', false, true],
   ] as const)('replays an empty text settlement without broadcasting a clear (%s, %j, clear ACK: %s, applied: %s)', async (mode, emptyText, afterClear, applied) => {
     const deviceId = 'mac-mini';
     const sessionKey = 'unmounted-empty-noop';
@@ -948,6 +960,7 @@ describe('useSyncedComposerDraft', () => {
       writer.syncText(emptyText);
     });
     if (mode === 'unmounted') render(false);
+    else act(() => writer.flushPendingText());
     await act(async () => { await vi.advanceTimersByTimeAsync(500); });
 
     expect(writes).toEqual([emptyText]);
