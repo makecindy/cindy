@@ -1,9 +1,9 @@
 import { execFile, spawn } from 'node:child_process';
 import { constants } from 'node:fs';
 import { access, readdir, stat } from 'node:fs/promises';
-import { MAX_NEXT_CHECK_AHEAD_MS, type PreRunHookRunResult, type ScheduleWebhookEvent } from '@cindy/maker-scheduler';
+import { MAX_NEXT_CHECK_AHEAD_MS, type PreRunHookRunResult } from '@cindy/maker-scheduler';
 import { capAppend as capAppendBase, ownProcess, assertSchedulerProcessScopeOpen } from './proc-util';
-import { PRE_RUN_HOOK_SKIP_EXIT_CODE } from './pre-run-hook-protocol.js';
+import { PRE_RUN_HOOK_SKIP_EXIT_CODE, type PreRunHookStdinPayload } from './pre-run-hook-protocol.js';
 import { readPrCheckDiagnosis } from '@cindy/maker-shared/schedule-model';
 import { deviceName } from '../device-link/deviceName.js';
 import os from 'node:os';
@@ -20,18 +20,7 @@ export function configurePreRunNodeScriptSpawner(spawner: typeof spawnNodeScript
 
 const OUTPUT_CAP = 8 * 1024;
 
-export interface PreRunHookStdinPayload {
-  event: 'schedule-pre-run';
-  scheduleId: string;
-  scheduleName: string;
-  runId: string;
-  firedAt: number;
-  workingDir?: string;
-  lastFinishedAt?: number;
-  webhook?: { events: ScheduleWebhookEvent[]; omitted: number };
-  trigger?: { kind: 'watch'; source: string; detail?: string; reason?: 'reconcile' };
-  webhookHealthy?: boolean;
-}
+export type { PreRunHookStdinPayload } from './pre-run-hook-protocol.js';
 
 export interface PreRunHookInput {
   command: string;

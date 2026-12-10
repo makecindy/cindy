@@ -19,6 +19,7 @@ import { TASK_MOVING_DEFER_REASON } from '@cindy/maker-scheduler';
 import { sessions } from '../localDb/schema';
 import { readTaskMoveStateSafely, taskMoveInputMessage } from '../task-migration/moveFence';
 import { buildSkipResultText, executePreRunHook, formatPreRunHookFailure } from './pre-run-hook';
+import { buildPreRunHookPayload } from './pre-run-hook-protocol.js';
 import { remapMissingPluginSkillProjection, type PluginSkillProjectionRemapTarget } from './hookCommandCore';
 import { withPreRunHookDiagnosis, type DiagnosePreRunHookFailure } from './pre-run-hook-diagnosis';
 import { capAppend, ownProcess, assertSchedulerProcessScopeOpen, type ProcessCompletion } from './proc-util';
@@ -259,18 +260,7 @@ export class ScriptScheduleRunner {
         cwd: schedule.workingDir,
         signal: ctx.signal,
         env: this.deps.hookEnv?.(),
-        stdinPayload: {
-          event: 'schedule-pre-run',
-          scheduleId: schedule.id,
-          scheduleName: schedule.name,
-          runId: ctx.runId,
-          firedAt: ctx.firedAt,
-          ...(ctx.webhook ? { webhook: ctx.webhook } : {}),
-          workingDir: schedule.workingDir,
-          lastFinishedAt: schedule.lastFinishedAt,
-          ...(ctx.trigger ? { trigger: ctx.trigger } : {}),
-          ...(webhookHealthy ? { webhookHealthy: true } : {}),
-        },
+        stdinPayload: buildPreRunHookPayload(schedule, ctx, schedule.workingDir, webhookHealthy),
       }), effectiveHookCommand, this.deps.diagnosePreRunHookFailure);
       const hookOutcome = await ctx.onPreRunHookCompleted?.(hook);
       hookState.preRunHookResult = hook;

@@ -112,6 +112,7 @@ import type { SchedulerDrizzleDb } from './storage.desktop';
 import { backfillSessionMeta } from './runners/_shared';
 import { canDeferScheduledFire, skippedInvalidatedProjectFire } from './fireAdmissionCore';
 import { buildSkipResultText, executePreRunHook, formatPreRunHookFailure } from './pre-run-hook';
+import { buildPreRunHookPayload } from './pre-run-hook-protocol.js';
 import { remapMissingPluginSkillProjection, type PluginSkillProjectionRemapTarget } from './hookCommandCore';
 import { withPreRunHookDiagnosis, type DiagnosePreRunHookFailure } from './pre-run-hook-diagnosis';
 import { beginHeadlessGhostSetupTurn } from '../mcp-integrations/ghostSetupInteractionSurface.js';
@@ -1219,18 +1220,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         cwd: effectiveHookCwd,
         signal: ctx.signal,
         env: this.deps.hookEnv?.(),
-        stdinPayload: {
-          event: 'schedule-pre-run',
-          scheduleId: schedule.id,
-          scheduleName: schedule.name,
-          runId: ctx.runId,
-          firedAt: ctx.firedAt,
-          workingDir: effectiveHookCwd,
-          lastFinishedAt: schedule.lastFinishedAt,
-          ...(ctx.webhook ? { webhook: ctx.webhook } : {}),
-          ...(ctx.trigger ? { trigger: ctx.trigger } : {}),
-          ...(webhookHealthy ? { webhookHealthy: true } : {}),
-        },
+        stdinPayload: buildPreRunHookPayload(schedule, ctx, effectiveHookCwd, webhookHealthy),
       }), effectiveHookCommand, this.deps.diagnosePreRunHookFailure);
       const hookOutcome = await ctx.onPreRunHookCompleted?.(hook);
       if (hook.status === 'aborted' || ctx.signal.aborted) {
