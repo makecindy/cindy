@@ -13800,6 +13800,7 @@
       "threadClosed": "本轮同伴言谈已毕 · 仅供览"
     },
     "groupChat": {
+      "attentionTitle": "提醒",
       "mask": {
         "toolAccess": "工具权柄",
         "catchup": {

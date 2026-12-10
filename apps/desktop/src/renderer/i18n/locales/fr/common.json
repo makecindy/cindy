@@ -13990,6 +13990,7 @@
       "exchangeCountShort_many": "{{count}} messages"
     },
     "groupChat": {
+      "attentionTitle": "Notifications",
       "mask": {
         "toolAccess": "Accès aux outils",
         "catchup": {

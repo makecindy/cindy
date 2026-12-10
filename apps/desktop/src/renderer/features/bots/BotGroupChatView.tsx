@@ -159,21 +159,19 @@ import {
 } from './botGroupPresentation';
 import { applyOptimisticBotGroupMainRead, botGroupApi, editBotGroupPlanStep, getBotGroupListSnapshot, runBotGroupPlanAction, setBotGroupAutoContinue, subscribeOptimisticBotGroupThreadRead, syncBotGroupSummaryFromDetail, useBotGroupSummary } from './botGroupStore';
 import {
-  dismissAllGroupFailures,
   dismissGroupFailureKeys,
   getPendingInChatGroupFailures,
-  pinGroupFailureBaseline,
-  resolveGroupFailureBaseline,
   useBotGroupFailureAlertsRevision,
 } from './botGroupFailureAlerts';
+import { groupFailureReadKey } from '@cindy/maker-shared/teammate-status';
 import {
   isRecoverableOnAuthStateChange,
   isSameOwnerAuthenticatedState,
   nonRetryableChatAuthErrorCode,
 } from './chatError';
 import { preloadBotGroupSettingsDrawer } from './botRoutePreload';
-import { botGroupReadKey, getBotLastReadAt, markBotRead } from './botReadState';
-import { useGroupMentionHistory, useReadLocatedMention, type GroupMaskMention } from './groupMaskPresentation';
+import { acknowledgeGroupFailure, botGroupReadKey, getBotLastReadAt, markBotRead } from './botReadState';
+import { useGroupMentionHistory, useReadVisibleMentions, useReadLocatedMention, type GroupMaskMention } from './groupMaskPresentation';
 import {
   enqueueBotGroupSend, botGroupSendSignature, beginBotGroupTimelineRead, discardBotGroupOutbox, getBotGroupOutboxClaims,
   getBotGroupOutboxPreviews, interleaveBotGroupOutbox, mergeBotGroupLocalAttachments,
@@ -1384,7 +1382,9 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     speakingBotIds: mainHeaderSpeakers.map(speaker => speaker.botId),
     round: { ...headerGroup.round!, speakers: mainHeaderSpeakers },
   } : headerGroup, displayName, t) : null;
+  const [mentionListOpen, setMentionListOpen] = useState(false);
   const mentionHistory = useGroupMentionHistory(groupId);
+  useReadVisibleMentions(groupId, null, scrollRef, !!group && focused && !sharing && !mentionListOpen);
   const readLocatedMention = useReadLocatedMention(groupId);
   const showInviteMenu = !!headerGroup?.serverBacked && !direct && !headerGroup.dissolvedAt && !headerGroup.archived;
   const onOpenThread = useCallback((messageId: string, focusMessageId?: string) => {
@@ -1423,47 +1423,24 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     else void actionsRef.current.locateQuoted({ messageId: entry.messageId, sequence: null });
   }, [onOpenThread]);
   const failureAlertsRevision = useBotGroupFailureAlertsRevision();
-  const failureBaseline = group ? resolveGroupFailureBaseline(group) : 0;
   const pendingFailures = useMemo(
     () => (group && !direct ? getPendingInChatGroupFailures(group) : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [group, direct, failureAlertsRevision],
   );
-  useEffect(() => {
-    if (group && !direct && pendingFailures.length > 0) {
-      pinGroupFailureBaseline(group.id, failureBaseline);
+  const readFailures = useCallback((alerts: readonly BotGroupFailureAlert[]) => {
+    if (!group || !alerts.length) return;
+    dismissGroupFailureKeys(group.id, alerts);
+    for (const alert of alerts) {
+      if (!alert.executionId) continue;
+      void acknowledgeGroupFailure(
+        groupFailureReadKey(group.id, alert.executionId, alert.epoch),
+        alert.updatedAt > 0 ? alert.updatedAt : Date.now(),
+      );
     }
-  }, [group, direct, pendingFailures.length, failureBaseline]);
-  const failurePillVisible = Boolean(
-    group && !direct && !sharing && !group.archived && !messageNavigationVisible && pendingFailures.length > 0,
-  );
-  const seenFailuresOnVisitRef = useRef<{
-    groupId: string;
-    owner: ReturnType<typeof getDataOwnerGeneration>;
-    alerts: Map<string, BotGroupFailureAlert>;
-    baseline: number;
-  } | null>(null);
-  const recordSeenFailures = useCallback(() => {
-    if (!group || !failurePillVisible || document.visibilityState !== 'visible' || !document.hasFocus()) return;
-    const current = seenFailuresOnVisitRef.current;
-    const alerts = current && current.groupId === group.id ? current.alerts : new Map<string, BotGroupFailureAlert>();
-    for (const alert of pendingFailures) alerts.set(alert.key, alert);
-    seenFailuresOnVisitRef.current = {
-      groupId: group.id,
-      owner: getDataOwnerGeneration(),
-      alerts,
-      baseline: current && current.groupId === group.id ? current.baseline : failureBaseline,
-    };
-  }, [group, failurePillVisible, pendingFailures, failureBaseline]);
-  useEffect(() => () => {
-    const seen = seenFailuresOnVisitRef.current;
-    seenFailuresOnVisitRef.current = null;
-    if (!seen || seen.groupId !== groupId || seen.alerts.size === 0 || !isDataOwnerGenerationCurrent(seen.owner)) return;
-    dismissAllGroupFailures(seen.groupId, [...seen.alerts.values()], seen.baseline);
-  }, [groupId, direct]);
+  }, [group]);
   const dismissVisibleFailures = useCallback(() => {
     if (!group || pendingFailures.length === 0 || document.visibilityState !== 'visible' || !document.hasFocus()) return;
-    recordSeenFailures();
     const scroller = scrollRef.current;
     const scrollRect = scroller?.getBoundingClientRect();
     const hasViewport = !!scrollRect && scrollRect.height > 0;
@@ -1484,8 +1461,10 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         visible.push(alert);
       }
     }
-    if (visible.length > 0) dismissGroupFailureKeys(group.id, visible, failureBaseline);
-  }, [group, pendingFailures, effectiveThreadRootId, failureBaseline, recordSeenFailures]);
+    if (visible.length > 0) {
+      readFailures(visible);
+    }
+  }, [group, pendingFailures, effectiveThreadRootId, readFailures]);
   const scrollDismissRafRef = useRef<number | null>(null);
   const scheduleDismissVisibleFailures = useCallback(() => {
     if (scrollDismissRafRef.current !== null) return;
@@ -1502,7 +1481,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   }, []);
   useEffect(() => {
     if (!pendingFailures.length) return;
-    recordSeenFailures();
     const frame = requestAnimationFrame(dismissVisibleFailures);
     window.addEventListener('focus', dismissVisibleFailures);
     document.addEventListener('visibilitychange', dismissVisibleFailures);
@@ -1511,19 +1489,20 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       window.removeEventListener('focus', dismissVisibleFailures);
       document.removeEventListener('visibilitychange', dismissVisibleFailures);
     };
-  }, [pendingFailures.length, recordSeenFailures, dismissVisibleFailures, realMessages.length]);
+  }, [pendingFailures.length, dismissVisibleFailures, realMessages.length]);
   const locateFailure = useCallback((alert: BotGroupFailureAlert) => {
     if (!group) return;
     const locateOwner = getDataOwnerGeneration();
+    const markLocated = () => {
+      readFailures([alert]);
+    };
     const navigateMain = () => {
-      void actionsRef.current.locateQuoted({ messageId: alert.sourceMessageId, sequence: null }).then((found) => {
-        if (found && isDataOwnerGenerationCurrent(locateOwner)) {
-          dismissGroupFailureKeys(group.id, [alert], failureBaseline);
-        }
+      void actionsRef.current.locateQuoted({ messageId: alert.sourceMessageId, sequence: null }).then(() => {
+        if (isDataOwnerGenerationCurrent(locateOwner)) markLocated();
       });
     };
     if (typeof alert.threadRootId === 'string') {
-      dismissGroupFailureKeys(group.id, [alert], failureBaseline);
+      markLocated();
       onOpenThread(alert.threadRootId, alert.sourceMessageId);
       return;
     }
@@ -1534,24 +1513,20 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     const loaded = realMessages.find(message => message.id === alert.sourceMessageId);
     if (loaded) {
       if (loaded.deleted) {
-        dismissGroupFailureKeys(group.id, [alert], failureBaseline);
+        markLocated();
         toast.info(t('bots.groupChat.quote.deleted'));
         return;
       }
       if (loaded.threadRootId) {
-        dismissGroupFailureKeys(group.id, [alert], failureBaseline);
+        markLocated();
         onOpenThread(loaded.threadRootId, alert.sourceMessageId);
       } else {
         navigateMain();
       }
       return;
     }
-    void loadRef.current();
-  }, [group, failureBaseline, onOpenThread, realMessages, t]);
-  const dismissFailures = useCallback(() => {
-    if (!group || pendingFailures.length === 0) return;
-    dismissAllGroupFailures(group.id, pendingFailures, failureBaseline);
-  }, [group, pendingFailures, failureBaseline]);
+    navigateMain();
+  }, [group, readFailures, onOpenThread, realMessages, t]);
   const locateLoadedHistoryMention = useCallback((entry: GroupMaskMention) => {
     const current = stateRef.current;
     if (entry.threadRootId || current.kind !== 'ready' ||
@@ -2413,16 +2388,28 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       <div className="relative shrink-0">
         <div data-group-bottom-bubbles inert={messageNavigationVisible}
           className={cn('shrink-0', messageNavigationVisible && 'invisible')}>
-          {(group.threads?.length || mentionHistory || pendingFailures.length > 0) && !sharing && !group.archived ? (
+          {!sharing && !group.archived ? (
             <div className="relative h-0 shrink-0">
               <div className="pointer-events-none relative mx-auto h-0 w-full max-w-[var(--cindy-message-width)] px-2">
-                <BotGroupThreadHint suppressed={messageNavigationVisible || (effectiveThreadListOpen && !pendingFailures.length && !mentionHistory?.unreadMentions.length && !mentionHistory?.retryRead)} key={group.id} threads={group.threads ?? []} openRootId={effectiveThreadRootId}
+                <BotGroupThreadHint
+                  groupId={group.id}
+                  members={group.members}
+                  suppressed={messageNavigationVisible}
+                  threadListOpen={effectiveThreadListOpen}
+                  key={group.id}
+                  threads={group.threads ?? []}
+                  openRootId={effectiveThreadRootId}
                   onOpen={(rootId, focusMessageId) => onOpenThread(rootId, focusMessageId)}
-                  onOpenList={group.serverBacked && !direct ? openThreadList : undefined}
-                  mentions={mentionHistory?.unreadMentions} onLocateMention={locateMention}
-                  onReadMentions={mentionHistory ? () => mentionHistory.markMentionsRead() : undefined}
-                  onRetryMentionRead={mentionHistory?.retryRead} saving={mentionHistory?.saving}
-                  failures={pendingFailures} onLocateFailure={locateFailure} onDismissFailures={dismissFailures} />
+                  mentions={mentionHistory?.unreadMentions}
+                  onLocateMention={locateMention}
+                  onMentionListOpenChange={setMentionListOpen}
+                  onReadMentions={mentionHistory?.markMentionsRead}
+                  onRetryMentionRead={mentionHistory?.retryRead}
+                  saving={mentionHistory?.saving}
+                  failures={pendingFailures}
+                  onLocateFailure={locateFailure}
+                  onReadFailures={readFailures}
+                />
               </div>
             </div>
           ) : null}

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
-import type { BotGroupExecutionFailureView, BotGroupFailureAlert } from '../../../../shared/botGroupChat';
+import type { BotGroupExecutionFailureView, BotGroupFailureAlert, BotGroupThreadSummary } from '../../../../shared/botGroupChat';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -13,18 +13,23 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
+const ownerState = vi.hoisted(() => ({
+  current: 'owner-a',
+  listeners: new Set<() => void>(),
+}));
+
 vi.mock('@/contexts/dataOwnerGeneration', () => ({
-  getDataOwnerGeneration: () => ({ dataOwnerId: 'owner-a', generation: 1 }),
-  subscribeDataOwnerGeneration: () => () => {},
+  getDataOwnerGeneration: () => ({ dataOwnerId: ownerState.current, generation: 1 }),
+  subscribeDataOwnerGeneration: (listener: () => void) => {
+    ownerState.listeners.add(listener);
+    return () => { ownerState.listeners.delete(listener); };
+  },
 }));
 
 import {
-  dismissAllGroupFailures,
   dismissGroupFailureKeys,
   getPendingInChatGroupFailures,
-  pinGroupFailureBaseline,
   resetBotGroupFailureAlertsForTest,
-  resolveGroupFailureBaseline,
 } from '../botGroupFailureAlerts';
 import { BotGroupThreadHint } from '../BotGroupThreadHint';
 import { BotGroupInlineFailureNote } from '../BotGroupRuntimeFailureNotice';
@@ -43,80 +48,40 @@ const makeAlert = (over: Partial<BotGroupFailureAlert> = {}): BotGroupFailureAle
   ...over,
 });
 
-describe('botGroupFailureAlerts (in-chat locate state)', () => {
+describe('botGroupFailureAlerts (optimistic in-chat hide state)', () => {
   beforeEach(() => {
-    window.localStorage.clear();
+    ownerState.current = 'owner-a';
     resetBotGroupFailureAlertsForTest();
   });
 
-  it('hides buried pre-baseline failures on first sight, dismisses single located alerts, and clears all with dismissAll', () => {
+  it('keeps all unacknowledged failures pending, hides dismissed keys optimistically, and resets on account switch', () => {
     const oldBuried = makeAlert({ key: 'old:1', updatedAt: 1_000 });
     const recentMain = makeAlert({ key: 'main:1', updatedAt: 2_500 });
     const recentThread = makeAlert({ key: 'thread:1', updatedAt: 3_000, threadRootId: 'root-1' });
-    const group = {
-      id: 'g-1',
-      lastMessage: { authorKind: 'user' as const, authorName: 'Me', preview: 'hi', createdAt: 2_500 },
-      failureAlerts: [recentThread, recentMain, oldBuried],
-    };
+    const group = { id: 'g-1', failureAlerts: [recentThread, recentMain, oldBuried] };
 
-    expect(getPendingInChatGroupFailures(group)).toEqual([recentThread, recentMain]);
+    expect(getPendingInChatGroupFailures(group)).toEqual([recentThread, recentMain, oldBuried]);
 
-    dismissGroupFailureKeys('g-1', [recentThread], 2_499);
-    expect(getPendingInChatGroupFailures(group)).toEqual([recentMain]);
+    dismissGroupFailureKeys('g-1', [recentThread]);
+    expect(getPendingInChatGroupFailures(group)).toEqual([recentMain, oldBuried]);
 
-    dismissAllGroupFailures('g-1', [recentMain], 2_499);
+    dismissGroupFailureKeys('g-1', [recentMain, oldBuried]);
     expect(getPendingInChatGroupFailures(group)).toEqual([]);
 
     const brandNew = makeAlert({ key: 'new:1', updatedAt: 4_000 });
     expect(getPendingInChatGroupFailures({ ...group, failureAlerts: [brandNew, recentThread, recentMain] }))
       .toEqual([brandNew]);
-  });
 
-  it('pins the first-sight baseline so subsequent ordinary messages never hide an unviewed failure', () => {
-    const failure = makeAlert({ key: 'unviewed:1', updatedAt: 2_000 });
-    const initialGroup = {
-      id: 'g-baseline-pin',
-      lastMessage: { authorKind: 'user' as const, authorName: 'Me', preview: 'hi', createdAt: 2_000 },
-      failureAlerts: [failure],
-    };
-    const baseline = resolveGroupFailureBaseline(initialGroup);
-    expect(baseline).toBe(1_999);
-    expect(getPendingInChatGroupFailures(initialGroup)).toEqual([failure]);
-    pinGroupFailureBaseline(initialGroup.id, baseline);
-
-    const afterNewMessages = {
-      ...initialGroup,
-      lastMessage: { authorKind: 'user' as const, authorName: 'Peer', preview: 'chatting', createdAt: 5_000 },
-    };
-    expect(getPendingInChatGroupFailures(afterNewMessages)).toEqual([failure]);
-  });
-
-  it('keeps unsaved in-memory dismissal authoritative when localStorage.setItem throws over stale disk state', () => {
-    const failure = makeAlert({ key: 'quota:1', updatedAt: 2_000 });
-    const group = {
-      id: 'g-quota',
-      lastMessage: { authorKind: 'user' as const, authorName: 'Me', preview: 'hi', createdAt: 2_000 },
-      failureAlerts: [failure],
-    };
-    pinGroupFailureBaseline(group.id, 1_999);
-    expect(getPendingInChatGroupFailures(group)).toEqual([failure]);
-
-    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
-      throw new DOMException('QuotaExceededError', 'QuotaExceededError');
-    });
-    try {
-      dismissAllGroupFailures(group.id, [failure], 1_999);
-      expect(getPendingInChatGroupFailures(group)).toEqual([]);
-    } finally {
-      setItemSpy.mockRestore();
-    }
+    ownerState.current = 'owner-b';
+    for (const listener of ownerState.listeners) listener();
+    expect(getPendingInChatGroupFailures(group)).toEqual([recentThread, recentMain, oldBuried]);
   });
 });
 
 describe('BotGroupThreadHint failure locate pill', () => {
-  it('locates directly on single failure click and expands popover for multiple failures', () => {
+  it('marks snapped failures read immediately on open while keeping them visible to locate, and orders failure -> mention -> thread', () => {
     const onLocate = vi.fn();
-    const onDismiss = vi.fn();
+    const onReadFailures = vi.fn();
     const single = makeAlert({ key: 't1:1', botName: '小满', threadRootId: 'root-1' });
 
     const { rerender } = render(
@@ -126,30 +91,95 @@ describe('BotGroupThreadHint failure locate pill', () => {
         onOpen={vi.fn()}
         failures={[single]}
         onLocateFailure={onLocate}
-        onDismissFailures={onDismiss}
+        onReadFailures={onReadFailures}
       />,
     );
-    const pill = screen.getByTestId('group-failure-hint');
-    expect(pill.textContent).toContain('bots.groupChat.failureHint.one:name=小满');
-    expect(pill.textContent).toContain('bots.groupChat.mask.catchup.thread');
+    const pill = screen.getByTestId('group-attention-hint');
+    expect(pill.getAttribute('data-count')).toBe('1');
+    expect(pill.textContent).toContain('bots.groupChat.failureHint.title');
     fireEvent.click(pill);
-    expect(onLocate).toHaveBeenCalledExactlyOnceWith(single);
+    expect(onReadFailures).toHaveBeenCalledExactlyOnceWith([single]);
+    expect(onLocate).not.toHaveBeenCalled();
 
-    const second = makeAlert({ key: 'm1:1', botName: 'Cindy', threadRootId: null, code: 'AUTH_REQUIRED' });
     rerender(
       <BotGroupThreadHint
         threads={[]}
         openRootId={null}
         onOpen={vi.fn()}
-        failures={[single, second]}
+        failures={[]}
         onLocateFailure={onLocate}
-        onDismissFailures={onDismiss}
+        onReadFailures={onReadFailures}
       />,
     );
-    fireEvent.click(screen.getByTestId('group-failure-hint'));
-    expect(screen.getByTestId('group-failure-list')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.failureHint.dismissAll' }));
-    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('group-attention-hint').getAttribute('data-count')).toBe('1');
+    expect(screen.getByTestId('group-attention-hint').textContent).toContain('bots.groupChat.failureHint.title');
+    fireEvent.click(screen.getByTestId('group-attention-hint'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByTestId('group-attention-hint').getAttribute('data-count')).toBe('1');
+    fireEvent.click(screen.getByTestId('group-attention-hint'));
+    expect(onReadFailures).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByText('小满'));
+    expect(onLocate).toHaveBeenCalledExactlyOnceWith(single);
+    expect(screen.queryByTestId('group-attention-hint')).toBeNull();
+
+    const second = makeAlert({ key: 'm1:1', botName: 'Cindy', threadRootId: null, code: 'AUTH_REQUIRED' });
+    const mention = { messageId: 'm-1', authorName: 'Nana', text: 'Please check' };
+    const followedThread = {
+      rootId: 'root-followed',
+      rootText: 'Follow up',
+      replyCount: 2,
+      following: true,
+      unread: { count: 1, mentioned: false, latest: 10 },
+    } as BotGroupThreadSummary;
+    onReadFailures.mockClear();
+    rerender(
+      <BotGroupThreadHint
+        threads={[followedThread]}
+        openRootId={null}
+        onOpen={vi.fn()}
+        failures={[single, second]}
+        mentions={[mention]}
+        onLocateFailure={onLocate}
+        onReadFailures={onReadFailures}
+      />,
+    );
+    const capsule = screen.getByTestId('group-attention-hint');
+    expect(capsule.getAttribute('data-count')).toBe('4');
+    expect([...capsule.querySelectorAll('[data-attention-kind]')].map(el => el.getAttribute('data-attention-kind')))
+      .toEqual(['failure', 'mention', 'thread']);
+    fireEvent.click(capsule);
+    expect(onReadFailures).toHaveBeenCalledExactlyOnceWith([single, second]);
+    const sections = [...screen.getByRole('dialog').querySelectorAll('section')].map(el => el.getAttribute('data-testid'));
+    expect(sections).toEqual(['group-failure-list', 'group-mention-list', 'group-thread-updates']);
+
+    const later = makeAlert({ key: 'later:1', botName: 'LaterBot', updatedAt: 9_000 });
+    rerender(
+      <BotGroupThreadHint
+        threads={[followedThread]}
+        openRootId={null}
+        onOpen={vi.fn()}
+        failures={[later]}
+        mentions={[]}
+        onLocateFailure={onLocate}
+        onReadFailures={onReadFailures}
+      />,
+    );
+    expect(screen.getByTestId('group-attention-hint').getAttribute('data-count')).toBe('5');
+    expect(screen.queryByText('LaterBot')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.server.thread.hintDismiss' }));
+    expect(onReadFailures).toHaveBeenLastCalledWith([later]);
+    rerender(
+      <BotGroupThreadHint
+        threads={[followedThread]}
+        openRootId={null}
+        onOpen={vi.fn()}
+        failures={[]}
+        mentions={[]}
+        onLocateFailure={onLocate}
+        onReadFailures={onReadFailures}
+      />,
+    );
+    expect(screen.queryByTestId('group-attention-hint')).toBeNull();
   });
 });
 

@@ -13,7 +13,7 @@ import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { flashThreadTarget } from './BotGroupThreadViews';
-import { useGroupMask, useReadLocatedMention } from './groupMaskPresentation';
+import { useGroupMask, useReadLocatedMention, useReadVisibleMentions } from './groupMaskPresentation';
 import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Tip } from '@/components/ui/tooltip';
@@ -191,6 +191,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const readOnly = Boolean(group.archived || group.dissolvedAt);
   const contentRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  useReadVisibleMentions(group.id, rootId, scrollRef, visible && paneFocused && !sharing);
   const stickToBottomRef = useRef(true);
   const processScroll = useProcessDisclosureScroll(scrollRef, contentRef, stickToBottomRef, STICK_TO_BOTTOM_PX);
   const { resumeFollow } = processScroll;

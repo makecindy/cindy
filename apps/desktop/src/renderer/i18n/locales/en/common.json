@@ -13868,6 +13868,7 @@
       "threadClosed": "This buddy conversation has ended · view only"
     },
     "groupChat": {
+      "attentionTitle": "Reminders",
       "mask": {
         "toolAccess": "Tool access",
         "catchup": {

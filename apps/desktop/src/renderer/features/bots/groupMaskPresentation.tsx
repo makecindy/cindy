@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type RefObject } from 'react';
 import { BOT_GROUP_PERSONAL_REPLIES_ENABLED } from '@cindy/maker-shared/botGroupChat';
 import type { BotAvatarProps } from './BotAvatar';
 
@@ -99,4 +99,53 @@ export function useReadLocatedMention(groupId: string) {
     };
   }, [located, groupId]);
   return useCallback((messageId: string, element: HTMLElement) => setLocated({ groupId, messageId, element }), [groupId]);
+}
+
+export function useReadVisibleMentions(groupId: string, threadRootId: string | null, scroller: RefObject<HTMLDivElement | null>, active: boolean) {
+  const history = useGroupMentionHistory(groupId);
+  useEffect(() => {
+    const root = scroller.current;
+    if (!active || !root || !history || history.retryRead || !history.unreadMentions.length) return;
+    const unread = new Set(history.unreadMentions.filter(m => (m.threadRootId ?? null) === threadRootId
+      || m.messageId === threadRootId).map(m => m.messageId));
+    if (!unread.size) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const check = () => {
+      if (!root.isConnected || document.visibilityState !== 'visible' || !document.hasFocus()) return;
+      const rect = root.getBoundingClientRect();
+      const ids: string[] = [];
+      for (const row of root.querySelectorAll<HTMLElement>('[data-share-message-id]')) {
+        const id = row.dataset.shareMessageId;
+        if (!id || !unread.has(id)) continue;
+        const box = row.getBoundingClientRect();
+        const top = Math.max(box.top, rect.top, 0), bottom = Math.min(box.bottom, rect.bottom, window.innerHeight);
+        const left = Math.max(box.left, rect.left, 0), right = Math.min(box.right, rect.right, window.innerWidth);
+        if (!box.height || right <= left || bottom - top < Math.min(24, box.height)) continue;
+        if (typeof document.elementFromPoint === 'function'
+          && !row.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2))) continue;
+        ids.push(id);
+        unread.delete(id);
+      }
+      if (ids.length) history.markMentionsRead(ids);
+    };
+    const schedule = () => { clearTimeout(timer); timer = setTimeout(check, 300); };
+    const mutation = new MutationObserver(records => {
+      if (records.some(record => [...record.addedNodes].some(node => node instanceof Element
+        && (node.matches('[data-share-message-id]') || node.querySelector('[data-share-message-id]'))))) schedule();
+    });
+    mutation.observe(root, { childList: true, subtree: true });
+    const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedule);
+    resize?.observe(root);
+    if (root.firstElementChild) resize?.observe(root.firstElementChild);
+    root.addEventListener('scroll', schedule, { passive: true });
+    window.addEventListener('focus', schedule);
+    document.addEventListener('visibilitychange', schedule);
+    schedule();
+    return () => {
+      mutation.disconnect(); resize?.disconnect(); clearTimeout(timer);
+      root.removeEventListener('scroll', schedule);
+      window.removeEventListener('focus', schedule);
+      document.removeEventListener('visibilitychange', schedule);
+    };
+  }, [groupId, threadRootId, scroller, active, history]);
 }

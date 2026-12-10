@@ -13800,6 +13800,7 @@
       "threadClosed": "今回の仲間同士の会話は終了しました · 閲覧のみ"
     },
     "groupChat": {
+      "attentionTitle": "お知らせ",
       "mask": {
         "toolAccess": "ツールの権限",
         "catchup": {

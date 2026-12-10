@@ -13853,6 +13853,7 @@
       "threadClosed": "Obrolan Rekan di giliran ini telah berakhir · hanya untuk dilihat"
     },
     "groupChat": {
+      "attentionTitle": "Pengingat",
       "mask": {
         "toolAccess": "Izin tool",
         "catchup": {

@@ -13800,6 +13800,7 @@
       "threadClosed": "이번 동반자 간 대화가 끝났습니다 · 보기 전용"
     },
     "groupChat": {
+      "attentionTitle": "알림",
       "mask": {
         "toolAccess": "도구 권한",
         "catchup": {

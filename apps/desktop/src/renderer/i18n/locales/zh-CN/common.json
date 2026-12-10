@@ -13800,6 +13800,7 @@
       "threadClosed": "本轮伙伴对话已结束 · 只供查看"
     },
     "groupChat": {
+      "attentionTitle": "提醒",
       "mask": {
         "toolAccess": "工具权限",
         "catchup": {

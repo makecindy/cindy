@@ -69,7 +69,9 @@ import {
   type BotGroupPlanStepView,
   type BotGroupPlanView,
   type BotGroupRemoteChatData,
+  type BotGroupThreadSummary,
 } from '@cindy/maker-shared/botGroupChat';
+import { groupFailureReadKey } from '@cindy/maker-shared/teammate-status';
 import {
   BOT_GROUP_JOIN_SUMMARY_NAMES,
   botGroupComposerPlanState,
@@ -103,6 +105,7 @@ import { markRemoteResourceRead, peekRemoteResourceReadAt, readRemoteResourceRea
 import { useIsFocused } from 'expo-router';
 import { AppState } from 'react-native';
 import { useAuth } from '@/auth/AuthContext';
+import { getActiveMobileSessionRealm } from '@/config/env';
 import { Text } from '@/components/AppText';
 import { MainWindowActionButton, MainWindowEmptyState } from '@/components/MobilePrimitives';
 import { readRemoteCollectionCache } from '@/device-link/remoteResourceAvailability';
@@ -123,7 +126,7 @@ import { HomeHeaderGlassButton } from './HomeHeaderGlassButton';
 import { BotGroupThreadListSheet } from './BotGroupThreadListSheet';
 import { SessionHeaderNativeBlur } from './SessionHeaderNativeControls';
 import { CompanionEntering } from './CompanionEntering';
-import { BotGroupFailurePill, BotGroupFailureSheet, BotGroupInlineFailureNote, BotGroupInlineFailureSheet } from './BotGroupFailureHint';
+import { BotGroupAttentionCapsule, BotGroupInlineFailureNote, BotGroupInlineFailureSheet } from './BotGroupFailureHint';
 import { BotGroupRuntimeFailureNotice } from './BotGroupRuntimeFailureNotice';
 import { BotGroupComposer, type BotGroupComposerHandle, type BotGroupSendInput } from './BotGroupComposer';
 import { BotGroupAssistantDeviceCard } from './BotGroupAssistantDeviceCard';
@@ -275,8 +278,19 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const openGroupSettings = useCallback(() => setSettings(true), []);
   const [threadsOpen, setThreadsOpen] = useState(false);
   const [threadListFilter, setThreadListFilter] = useState<BotGroupThreadFilter>('mine');
-  const [maskSettings, setMaskSettings] = useState(false), [catchup, setCatchup] = useState<'unread' | 'history' | null>(null);
-  const afterSettings = useRef<'mask' | 'history' | null>(null), locateAfterCatchup = useRef<ChatMaskMention | null>(null);
+  const [maskSettings, setMaskSettings] = useState(false);
+  const [catchup, setCatchup] = useState<
+    | { kind: 'history' }
+    | { kind: 'attention'; failures: readonly BotGroupFailureAlert[]; mentions: readonly ChatMaskMention[] }
+    | null
+  >(null);
+  const afterSettings = useRef<'mask' | 'history' | null>(null);
+  const afterCatchup = useRef<
+    | { kind: 'failure'; alert: BotGroupFailureAlert }
+    | { kind: 'mention'; mention: ChatMaskMention }
+    | { kind: 'thread'; thread: BotGroupThreadSummary }
+    | null
+  >(null);
   const openThreadAfterIndex = useRef<{ rootId: string; messageId?: string } | null>(null);
   const [readTarget, setReadTarget] = useState(messageId ?? '');
   const [replyTo, setReplyTo] = useState<BotGroupQuoteView | null>(null);
@@ -820,17 +834,10 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     return () => subscriptions.forEach(unsubscribe => unsubscribe());
   }, [focused, foreground, timelineCovered, group, previewVisibility, markFailureRead, threadRootId]);
   const loadForJump = useRef(false);
-  const pendingLocateFailureRef = useRef<{ owner: string; messageId: string; key: string } | null>(null);
-  const dismissFailureKeysRef = useRef<(keys: readonly string[]) => void>(() => {});
   const [jumpPass, setJumpPass] = useState(0);
   useEffect(() => {
     if (!jumpTarget || !group || loadForJump.current) return;
     if (group.messages.some(message => message.id === jumpTarget)) {
-      if (pendingLocateFailureRef.current?.owner === viewportOwner && pendingLocateFailureRef.current.messageId === jumpTarget) {
-        const key = pendingLocateFailureRef.current.key;
-        pendingLocateFailureRef.current = null;
-        dismissFailureKeysRef.current([key]);
-      }
       const y = messagePositions.current.get(jumpTarget);
       if (y !== undefined) positionAtMessage(jumpTarget, y);
       else scrollToGroupMessage(activeScroll(), jumpTarget,
@@ -839,15 +846,13 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     }
     if (chat.verified === false) return;
     if (!group.hasMoreBefore || !chat.loadOlder || jumpAttempts.current >= 5) {
-      if (pendingLocateFailureRef.current?.messageId === jumpTarget) pendingLocateFailureRef.current = null;
       Alert.alert(t('groupChat.quote.unavailable')); setJumpTarget(''); return;
     }
     loadForJump.current = true; jumpAttempts.current++;
     void chat.loadOlder().catch(error => {
-      if (pendingLocateFailureRef.current?.messageId === jumpTarget) pendingLocateFailureRef.current = null;
       report(error, 'groupChat.loadFailedTitle'); setJumpTarget('');
     }).finally(() => { loadForJump.current = false; setJumpPass(pass => pass + 1); });
-  }, [jumpTarget, group, chat.verified, chat.loadOlder, positionAtMessage, report, t, jumpPass, floatingHeader, headerHeight, viewportOwner]);
+  }, [jumpTarget, group, chat.verified, chat.loadOlder, positionAtMessage, report, t, jumpPass, floatingHeader, headerHeight]);
 
   const rememberGroupPosition = useCallback((fallbackId: string) => {
     const top = viewport.current.offsetY + (floatingHeader ? headerHeight : 0);
@@ -875,13 +880,21 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     const route = botGroupRoute(host, groupId);
     router.push({ ...route, params: { ...route.params, threadRootId: rootId, ...(target ? { messageId: target } : {}) } });
   }, [deviceId, chat.server, threadRootId, openThread, rememberGroupPosition, host, groupId, router]);
-  const [failureSheetOpen, setFailureSheetOpen] = useState(false);
-  const locateAfterFailureSheet = useRef<BotGroupFailureAlert | null>(null);
   const [inlineFailures, setInlineFailures] = useState<readonly BotGroupExecutionFailureView[] | null>(null);
   const [localDismissedFailures, setLocalDismissedFailures] = useState<{ owner: string; keys: ReadonlySet<string> }>({
     owner: '',
     keys: new Set(),
   });
+  const [dismissedAttention, setDismissedAttention] = useState<{
+    owner: string;
+    mentions: ReadonlySet<string>;
+    threads: ReadonlyMap<string, number>;
+  }>({ owner: '', mentions: new Set(), threads: new Map() });
+  const [retainedAttention, setRetainedAttention] = useState<{
+    owner: string;
+    failures: readonly BotGroupFailureAlert[];
+    mentions: readonly ChatMaskMention[];
+  }>({ owner: '', failures: [], mentions: [] });
   const failureCacheRevision = useSyncExternalStore(
     listener => {
       try {
@@ -902,18 +915,6 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       }
     },
   );
-  const failureBaselineAt = (() => {
-    if (!group) return 0;
-    try {
-      if (typeof remoteResourceCache.resolveRemoteGroupFailureBaseline === 'function') {
-        return remoteResourceCache.resolveRemoteGroupFailureBaseline(user?.id ?? '', deviceId, groupId, group.lastMessage?.createdAt);
-      }
-    } catch {
-    }
-    return group.lastMessage?.createdAt && Number.isFinite(group.lastMessage.createdAt) && group.lastMessage.createdAt > 0
-      ? Math.floor(group.lastMessage.createdAt) - 1
-      : 0;
-  })();
   const pendingFailures = useMemo(() => {
     void failureCacheRevision;
     if (!group || group.conversationKind === 'direct' || group.archived || group.dissolvedAt) return [];
@@ -921,126 +922,54 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     if (!alerts?.length) return [];
     const scoped = threadRootId ? alerts.filter(alert => alert.threadRootId === threadRootId) : alerts;
     if (!scoped.length) return [];
-    let filtered = scoped;
+    const userId = user?.id ?? '';
+    let scope: string | undefined;
     try {
-      if (typeof remoteResourceCache.filterPendingRemoteGroupFailures === 'function') {
-        filtered = remoteResourceCache.filterPendingRemoteGroupFailures(user?.id ?? '', deviceId, groupId, scoped, group.lastMessage?.createdAt);
+      if (typeof remoteResourceCache.failureReadScope === 'function') {
+        scope = remoteResourceCache.failureReadScope(getActiveMobileSessionRealm());
       }
     } catch {
+      scope = undefined;
     }
-    if (localDismissedFailures.owner !== viewportOwner || !localDismissedFailures.keys.size) return filtered;
-    return filtered.filter(alert => !localDismissedFailures.keys.has(alert.key));
-  }, [failureCacheRevision, group, threadRootId, user?.id, deviceId, groupId, localDismissedFailures, viewportOwner]);
-  useEffect(() => {
-    if (!pendingFailures.length) return;
-    try {
-      if (typeof remoteResourceCache.pinRemoteGroupFailureBaseline === 'function') {
-        void remoteResourceCache.pinRemoteGroupFailureBaseline(user?.id ?? '', deviceId, groupId, failureBaselineAt);
+    return scoped.filter(alert => {
+      if (localDismissedFailures.owner === viewportOwner && localDismissedFailures.keys.has(alert.key)) return false;
+      if (userId && scope && alert.executionId) {
+        const readAt = peekRemoteResourceReadAt(userId, scope, groupFailureReadKey(groupId, alert.executionId, alert.epoch));
+        if ((readAt ?? 0) > 0) return false;
       }
-    } catch {
-    }
-  }, [pendingFailures.length, user?.id, deviceId, groupId, failureBaselineAt]);
-  const accountGenerationRef = useRef(accountGeneration);
-  accountGenerationRef.current = accountGeneration;
-  const seenFailuresOnVisitRef = useRef<{
-    owner: string;
-    accountGeneration: number;
-    userId: string;
-    deviceId: string;
-    groupId: string;
-    threadRootId?: string;
-    alerts: Map<string, BotGroupFailureAlert>;
-    baseline: number;
-  } | null>(null);
-  useEffect(() => {
-    if (!focused || !foreground || timelineCovered || hasActiveNativeModal() || imageSelectionActive || !pendingFailures.length) return;
-    const current = seenFailuresOnVisitRef.current;
-    const alerts = current && current.owner === viewportOwner ? current.alerts : new Map<string, BotGroupFailureAlert>();
-    for (const alert of pendingFailures) alerts.set(alert.key, alert);
-    seenFailuresOnVisitRef.current = {
-      owner: viewportOwner,
-      accountGeneration,
-      userId: user?.id ?? '',
-      deviceId,
-      groupId,
-      threadRootId,
-      alerts,
-      baseline: current && current.owner === viewportOwner ? current.baseline : failureBaselineAt,
-    };
-  }, [focused, foreground, timelineCovered, imageSelectionActive, pendingFailures, viewportOwner, accountGeneration, user?.id, deviceId, groupId, threadRootId, failureBaselineAt]);
-  useEffect(() => () => {
-    const seen = seenFailuresOnVisitRef.current;
-    seenFailuresOnVisitRef.current = null;
-    if (!seen || seen.owner !== viewportOwner || seen.alerts.size === 0 || accountGenerationRef.current !== seen.accountGeneration) return;
-    try {
-      const list = [...seen.alerts.values()];
-      if (seen.threadRootId) {
-        if (typeof remoteResourceCache.dismissRemoteGroupFailureKeys === 'function') {
-          void remoteResourceCache.dismissRemoteGroupFailureKeys(seen.userId, seen.deviceId, seen.groupId, list.map(a => a.key), seen.baseline);
-        }
-      } else if (typeof remoteResourceCache.dismissAllRemoteGroupFailures === 'function') {
-        void remoteResourceCache.dismissAllRemoteGroupFailures(seen.userId, seen.deviceId, seen.groupId, list, seen.baseline);
-      }
-    } catch {
-    }
-  }, [viewportOwner]);
-  const dismissFailureKeys = useCallback((keys: readonly string[]) => {
-    if (!keys.length) return;
+      return true;
+    });
+  }, [failureCacheRevision, group, threadRootId, user?.id, groupId, localDismissedFailures, viewportOwner]);
+  const readFailures = useCallback((alerts: readonly BotGroupFailureAlert[]) => {
+    if (!alerts.length) return;
     setLocalDismissedFailures(previous => {
       const next = new Set(previous.owner === viewportOwner ? previous.keys : undefined);
       let added = false;
-      for (const key of keys) {
-        if (!next.has(key)) { next.add(key); added = true; }
+      for (const alert of alerts) {
+        if (alert.key && !next.has(alert.key)) { next.add(alert.key); added = true; }
       }
       return added ? { owner: viewportOwner, keys: next } : previous;
     });
-    try {
-      if (typeof remoteResourceCache.dismissRemoteGroupFailureKeys === 'function') {
-        void remoteResourceCache.dismissRemoteGroupFailureKeys(user?.id ?? '', deviceId, groupId, keys, failureBaselineAt);
+    if (markFailureRead) {
+      for (const alert of alerts) {
+        if (!alert.executionId) continue;
+        markFailureRead(
+          `execution-failure:${alert.executionId}:${alert.epoch}`,
+          alert.updatedAt > 0 ? alert.updatedAt : Date.now(),
+          alert.sourceMessageId,
+        );
       }
-    } catch {
     }
-  }, [viewportOwner, user?.id, deviceId, groupId, failureBaselineAt]);
-  dismissFailureKeysRef.current = dismissFailureKeys;
-  const dismissAllFailures = useCallback(() => {
-    if (!pendingFailures.length) return;
-    const keys = pendingFailures.map(alert => alert.key);
-    setLocalDismissedFailures(previous => {
-      const next = new Set(previous.owner === viewportOwner ? previous.keys : undefined);
-      for (const key of keys) next.add(key);
-      return { owner: viewportOwner, keys: next };
-    });
-    try {
-      if (threadRootId) {
-        if (typeof remoteResourceCache.dismissRemoteGroupFailureKeys === 'function') {
-          void remoteResourceCache.dismissRemoteGroupFailureKeys(user?.id ?? '', deviceId, groupId, keys, failureBaselineAt);
-        }
-      } else if (typeof remoteResourceCache.dismissAllRemoteGroupFailures === 'function') {
-        void remoteResourceCache.dismissAllRemoteGroupFailures(user?.id ?? '', deviceId, groupId, pendingFailures, failureBaselineAt);
-      }
-    } catch {
-    }
-  }, [pendingFailures, viewportOwner, threadRootId, user?.id, deviceId, groupId, failureBaselineAt]);
+  }, [viewportOwner, markFailureRead]);
   const locateFailure = useCallback((alert: BotGroupFailureAlert) => {
-    const locateOnCurrentTimeline = (targetMessageId: string) => {
-      if (groupMessagesRef.current?.some(message => message.id === targetMessageId)) {
-        dismissFailureKeys([alert.key]);
-      } else {
-        pendingLocateFailureRef.current = { owner: viewportOwner, messageId: targetMessageId, key: alert.key };
-      }
-      locateMessage(targetMessageId);
-    };
+    readFailures([alert]);
     const navigateTo = (resolvedThreadRootId: string | null) => {
       if (resolvedThreadRootId && resolvedThreadRootId !== threadRootId) {
-        if (!deviceId && chat.server) {
-          dismissFailureKeys([alert.key]);
-          openTopic(resolvedThreadRootId, alert.sourceMessageId);
-        } else {
-          locateOnCurrentTimeline(resolvedThreadRootId);
-        }
+        if (!deviceId && chat.server) openTopic(resolvedThreadRootId, alert.sourceMessageId);
+        else locateMessage(resolvedThreadRootId);
         return;
       }
-      locateOnCurrentTimeline(alert.sourceMessageId);
+      locateMessage(alert.sourceMessageId);
     };
     if (alert.threadRootId !== undefined) {
       navigateTo(alert.threadRootId);
@@ -1049,7 +978,6 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     const loaded = groupMessagesRef.current?.find(message => message.id === alert.sourceMessageId);
     if (loaded) {
       if (loaded.deleted) {
-        dismissFailureKeys([alert.key]);
         Alert.alert(t('groupChat.quote.unavailable'));
         return;
       }
@@ -1061,7 +989,6 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       void chat.resolveMessage(alert.sourceMessageId).then(resolved => {
         if (viewport.current.owner !== expectedOwner) return;
         if (!resolved || resolved.deleted) {
-          dismissFailureKeys([alert.key]);
           Alert.alert(t('groupChat.quote.unavailable'));
           return;
         }
@@ -1073,19 +1000,19 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       return;
     }
     Alert.alert(t('groupChat.quote.unavailable'));
-  }, [dismissFailureKeys, threadRootId, deviceId, chat.server, chat.resolveMessage, openTopic, locateMessage, viewportOwner, report, t]);
+  }, [readFailures, threadRootId, deviceId, chat.server, chat.resolveMessage, openTopic, locateMessage, viewportOwner, report, t]);
   const usesInlineFailures = group?.executionFailures !== undefined;
   useEffect(() => {
     if (!focused || !foreground || timelineCovered || !pendingFailures.length) return;
     const keyFor = (alert: BotGroupFailureAlert) => (usesInlineFailures ? inlineFailureVisibilityKey(alert.sourceMessageId) : alert.sourceMessageId);
     const dismissVisible = () => {
       if (hasActiveNativeModal() || AppState.currentState !== 'active') return;
-      const visibleKeys: string[] = [];
+      const visibleAlerts: BotGroupFailureAlert[] = [];
       for (const alert of pendingFailures) {
         if ((alert.threadRootId ?? undefined) !== threadRootId) continue;
-        if (previewVisibility.isVisible(keyFor(alert))) visibleKeys.push(alert.key);
+        if (previewVisibility.isVisible(keyFor(alert))) visibleAlerts.push(alert);
       }
-      if (visibleKeys.length) dismissFailureKeys(visibleKeys);
+      if (visibleAlerts.length) readFailures(visibleAlerts);
     };
     const subscriptions = [
       previewVisibility.onViewportChange(dismissVisible),
@@ -1095,7 +1022,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     ];
     dismissVisible();
     return () => subscriptions.forEach(unsubscribe => unsubscribe());
-  }, [focused, foreground, timelineCovered, usesInlineFailures, pendingFailures, threadRootId, previewVisibility, dismissFailureKeys]);
+  }, [focused, foreground, timelineCovered, usesInlineFailures, pendingFailures, threadRootId, previewVisibility, readFailures]);
   const revealShare = useCallback((target: string | null) => {
     if (!target) return;
     if (!threadRootId) { locateMessage(target); return; }
@@ -1366,6 +1293,61 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     () => (canBrowseThreads ? (group?.threads ?? []).filter(thread => isBotGroupThreadActionable(thread)) : []),
     [canBrowseThreads, group?.threads],
   );
+  const visibleMentions = useMemo(
+    () => mask.mentions.filter(entry => dismissedAttention.owner !== viewportOwner || !dismissedAttention.mentions.has(entry.messageId)),
+    [mask.mentions, dismissedAttention, viewportOwner],
+  );
+  const visibleThreads = useMemo(
+    () => actionableThreads.filter(thread => dismissedAttention.owner !== viewportOwner
+      || (thread.unread.latest ?? 0) > (dismissedAttention.threads.get(thread.rootId) ?? -1)),
+    [actionableThreads, dismissedAttention, viewportOwner],
+  );
+  const pillFailures = useMemo(() => {
+    const kept = retainedAttention.owner === viewportOwner ? retainedAttention.failures : [];
+    if (!kept.length) return pendingFailures;
+    if (!pendingFailures.length) return kept;
+    const seen = new Set(pendingFailures.map(item => item.key));
+    return [...pendingFailures, ...kept.filter(item => !seen.has(item.key))];
+  }, [pendingFailures, retainedAttention, viewportOwner]);
+  const pillMentions = useMemo(() => {
+    const kept = retainedAttention.owner === viewportOwner ? retainedAttention.mentions : [];
+    if (!kept.length) return visibleMentions;
+    if (!visibleMentions.length) return kept;
+    const seen = new Set(visibleMentions.map(item => item.messageId));
+    return [...visibleMentions, ...kept.filter(item => !seen.has(item.messageId))];
+  }, [visibleMentions, retainedAttention, viewportOwner]);
+  const openAttentionInbox = useCallback(() => {
+    setRetainedAttention({ owner: viewportOwner, failures: pillFailures, mentions: pillMentions });
+    setCatchup({ kind: 'attention', failures: pillFailures, mentions: pillMentions });
+    if (pendingFailures.length) readFailures(pendingFailures);
+    if (visibleMentions.length) void mask.markRead(visibleMentions.map(entry => entry.messageId));
+  }, [viewportOwner, pillFailures, pillMentions, pendingFailures, visibleMentions, readFailures, mask]);
+  const visitRetainedFailure = useCallback((key: string) => {
+    setRetainedAttention(previous => {
+      if (previous.owner !== viewportOwner || !previous.failures.some(item => item.key === key)) return previous;
+      return { ...previous, failures: previous.failures.filter(item => item.key !== key) };
+    });
+  }, [viewportOwner]);
+  const visitRetainedMention = useCallback((id: string) => {
+    setRetainedAttention(previous => {
+      if (previous.owner !== viewportOwner || !previous.mentions.some(item => item.messageId === id)) return previous;
+      return { ...previous, mentions: previous.mentions.filter(item => item.messageId !== id) };
+    });
+  }, [viewportOwner]);
+  const dismissAttention = useCallback(() => {
+    setRetainedAttention({ owner: viewportOwner, failures: [], mentions: [] });
+    setDismissedAttention(previous => {
+      const base = previous.owner === viewportOwner
+        ? previous
+        : { owner: viewportOwner, mentions: new Set<string>(), threads: new Map<string, number>() };
+      const mentions = new Set(base.mentions);
+      for (const entry of visibleMentions) mentions.add(entry.messageId);
+      const threads = new Map(base.threads);
+      for (const thread of visibleThreads) threads.set(thread.rootId, thread.unread.latest ?? 0);
+      return { owner: viewportOwner, mentions, threads };
+    });
+    if (pendingFailures.length) readFailures(pendingFailures);
+  }, [viewportOwner, visibleMentions, visibleThreads, pendingFailures, readFailures]);
   const hasUnreadThreads = canBrowseThreads && hasActionableGroupThreads(group?.threads);
   const openThreadsIndex = (filter?: BotGroupThreadFilter) => {
     Keyboard.dismiss();
@@ -1789,14 +1771,15 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       </ChatMediaTintColor.Provider>
       </ProcessDisclosureViewport.Provider>
       {separate && page.failed && page.loaded ? <MainWindowActionButton action={{ label: t('groupChat.thread.retryOlder'), onPress: loadForward }} /> : null}
-      {!imageSelectionActive && (separate || isAwayFromBottom || newMessageCount > 0 || mask.mentions.length > 0 || actionableThreads.length > 0 || pendingFailures.length > 0) ? <View
+      {!imageSelectionActive && (separate || isAwayFromBottom || newMessageCount > 0 || pillMentions.length > 0 || visibleThreads.length > 0 || pillFailures.length > 0) ? <View
         style={styles.newMessages} pointerEvents="box-none" accessibilityLiveRegion="polite">
-        {pendingFailures.length > 0 ? <BotGroupFailurePill
-          failures={pendingFailures}
-          onLocate={locateFailure}
-          onOpenList={() => setFailureSheetOpen(true)}
-          onDismiss={dismissAllFailures}
-        /> : null}
+        <BotGroupAttentionCapsule
+          failureCount={pillFailures.length}
+          mentionCount={pillMentions.length}
+          threadCount={visibleThreads.length}
+          onPress={openAttentionInbox}
+          onDismiss={dismissAttention}
+        />
         {separate || isAwayFromBottom || newMessageCount > 0 ? <MessageScrollToBottomButton
           hasNewMessages={newMessageCount > 0}
           testID={newMessageCount > 0 ? 'botGroup.newMessages' : 'botGroup.jumpToLatest'}
@@ -1823,23 +1806,6 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
               activeScroll()?.scrollToEnd({ animated: true });
             }
           }} /> : null}
-        {mask.mentions.length > 0 ? <MainWindowActionButton density="compact" style={styles.newMessagesButton} action={{
-          label: `@ · ${mask.mentions.length}`, accessibilityLabel: t('groupChat.mask.catchup.title'), testID: 'botGroup.mentions', onPress: () => setCatchup('unread'),
-        }} /> : actionableThreads.length > 0 ? <MainWindowActionButton density="compact" style={styles.newMessagesButton} action={{
-          label: actionableThreads.some(thread => thread.unread.mentioned)
-            ? `@ · ${actionableThreads.length}`
-            : t(actionableThreads.length === 1 ? 'groupChat.thread.hintOne' : 'groupChat.thread.hintMany', { count: actionableThreads.length }),
-          accessibilityLabel: t('groupChat.thread.openIndex'),
-          testID: 'botGroup.threadHint',
-          onPress: () => {
-            if (actionableThreads.length === 1) {
-              const single = actionableThreads[0]!;
-              openTopic(single.rootId, single.unread.mentioned ? single.lastMention?.messageId : undefined);
-            } else {
-              openThreadsIndex('mine');
-            }
-          },
-        }} /> : null}
       </View> : null}
       </View>
       {!imageSelectionActive && shareDeliveries.length ? <ScrollView style={styles.shareDeliveries} nestedScrollEnabled>
@@ -1914,7 +1880,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       onRefresh={chat.reload}
       onClosed={() => {
         if (afterSettings.current === 'mask') setMaskSettings(true);
-        if (afterSettings.current === 'history') setCatchup('history');
+        if (afterSettings.current === 'history') setCatchup({ kind: 'history' });
         afterSettings.current = null;
         if (leaveAfterSettings.current) { leaveAfterSettings.current = false; leave(); }
       }}
@@ -1945,34 +1911,46 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       />
     ) : null}
     <GroupMaskSettingsSheet visible={maskSettings && !!replyControls} mask={mask} onClose={() => setMaskSettings(false)} />
-    <GroupMaskCatchupSheet key={viewportOwner} history={catchup === 'history'} visible={catchup !== null} mask={mask} onClose={() => setCatchup(null)}
+    <GroupMaskCatchupSheet
+      key={viewportOwner}
+      history={catchup?.kind === 'history'}
+      visible={catchup !== null}
+      mask={mask}
+      failures={catchup?.kind === 'attention' ? catchup.failures : []}
+      mentions={catchup?.kind === 'attention' ? catchup.mentions : undefined}
+      threads={catchup?.kind === 'attention' ? visibleThreads : []}
+      onClose={() => setCatchup(null)}
       hasOriginalOnScreen={mention => (mention.threadRootId ?? '') === (threadRootId ?? '')
         && !!group?.messages.some(message => message.id === mention.messageId)}
-      onLocate={mention => { locateAfterCatchup.current = mention; setCatchup(null); }} onClosed={() => {
-        const mention = locateAfterCatchup.current; locateAfterCatchup.current = null;
-        if (!mention) return;
+      onSelectFailure={alert => {
+        visitRetainedFailure(alert.key);
+        afterCatchup.current = { kind: 'failure', alert };
+        setCatchup(null);
+      }}
+      onLocate={mention => {
+        visitRetainedMention(mention.messageId);
+        afterCatchup.current = { kind: 'mention', mention };
+        setCatchup(null);
+      }}
+      onSelectThread={thread => { afterCatchup.current = { kind: 'thread', thread }; setCatchup(null); }}
+      onClosed={() => {
+        const action = afterCatchup.current;
+        afterCatchup.current = null;
+        if (!action) return;
+        if (action.kind === 'failure') {
+          locateFailure(action.alert);
+          return;
+        }
+        if (action.kind === 'thread') {
+          openTopic(action.thread.rootId, action.thread.unread.mentioned ? action.thread.lastMention?.messageId : undefined);
+          return;
+        }
+        const { mention } = action;
         if ((mention.threadRootId ?? '') === (threadRootId ?? '')) locateMessage(mention.messageId);
         else router.push({ pathname: '/companions/groups/[groupId]', params: { groupId, deviceId, deviceName,
           messageId: mention.messageId, ...(mention.threadRootId ? { threadRootId: mention.threadRootId } : {}) } } as never);
-      }} />
-      <BotGroupFailureSheet
-        visible={failureSheetOpen}
-        failures={pendingFailures}
-        onSelect={alert => {
-          locateAfterFailureSheet.current = alert;
-          setFailureSheetOpen(false);
-        }}
-        onDismissAll={() => {
-          dismissAllFailures();
-          setFailureSheetOpen(false);
-        }}
-        onClose={() => setFailureSheetOpen(false)}
-        onClosed={() => {
-          const alert = locateAfterFailureSheet.current;
-          locateAfterFailureSheet.current = null;
-          if (alert) locateFailure(alert);
-        }}
-      />
+      }}
+    />
       <BotGroupInlineFailureSheet
         visible={inlineFailures !== null}
         members={group?.members ?? []}
@@ -3056,7 +3034,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   overlayPane: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 },
   hiddenComposer: { display: 'none' },
   newMessages: { position: 'absolute', bottom: spacing.lg - spacing.xs, right: spacing.lg - spacing.xs, padding: spacing.xs, alignItems: 'flex-end', gap: spacing.sm, maxWidth: '90%' },
-  newMessagesButton: { backgroundColor: colors.surfaceElevated },
   locatedMessage: { backgroundColor: colors.surfaceElevated, borderRadius: radius.container },
   replyDraft: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm,
     backgroundColor: colors.surfaceElevated, borderColor: colors.border, borderWidth: StyleSheet.hairlineWidth,
