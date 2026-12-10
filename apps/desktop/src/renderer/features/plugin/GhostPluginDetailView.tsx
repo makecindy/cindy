@@ -79,6 +79,7 @@ import {
 } from '@/features/right-sidebar/pluginPlacement';
 import { useTabGroupAssignments } from '@/features/right-sidebar/tabGroups';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
+import { useOptionalAuthUser } from '@/contexts/AuthContext';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import { ghostPluginSummary } from './lib/ghostPluginDetailModel';
 import { ghostPrimaryAction } from './lib/ghostPluginViewModel';
@@ -243,7 +244,9 @@ export function GhostPluginDetailView({
     ghost ? `${detail.id}@${ghost.manifest.version}@${uiLanguage}` : null,
     ghost?.manifest.readme && !remote ? () => window.electronAPI.ghosts.readme(detail.id, uiLanguage) : null,
   );
-  const permissionFacts = usePluginDetailPermissionFacts(detail.permissions.filter(item => item.kind !== 'tool'), ghost?.manifest, pluginIdentitySourceOfOrigin(presentationOrigin));
+  const membershipKind = useOptionalAuthUser()?.membershipKind;
+  const identitySource = pluginIdentitySourceOfOrigin(presentationOrigin, ghost && !remote ? { ghost, membershipKind } : undefined);
+  const permissionFacts = usePluginDetailPermissionFacts(detail.permissions.filter(item => item.kind !== 'tool'), ghost?.manifest, identitySource);
   const toolUiDeclared = Boolean(ghost && pluginHasToolUi(ghost.manifest));
   const accountReuseDeclared = ghost?.manifest.network?.secrets?.some(
     secret => !secret.source || secret.source === 'user' || secret.source === 'oauth',

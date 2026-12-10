@@ -48,9 +48,10 @@ vi.mock('@/cindy-brain/GhostSettingsWebview', () => ({
 }));
 
 const ownerGeneration = vi.hoisted(() => ({ value: 1 }));
+const authUser = vi.hoisted(() => ({ value: null as { membershipKind: 'personal' | 'org' } | null }));
 vi.mock('@/contexts/AuthContext', () => ({
-  useAuth: () => ({ user: null }),
-  useOptionalAuthUser: () => null,
+  useAuth: () => ({ user: authUser.value }),
+  useOptionalAuthUser: () => authUser.value,
   useOptionalAuthDeviceId: () => null,
   useOptionalDataOwnerGeneration: () => ownerGeneration.value,
 }));
@@ -649,6 +650,40 @@ describe('Ghost plugin detail sections', () => {
       onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()}
       onUpdateFromFile={vi.fn()} onUninstall={vi.fn()} toggleDisabled={false} />);
     expect(Boolean(screen.queryByText('settings.ghosts.perm.identityUseTitle'))).toBe(!remote);
+  });
+
+  it.each([
+    ['an enterprise-space Forge copy', 'org', { namespace: 'acme', namespaceState: 'confirmed', installationSource: { kind: 'local' },
+      publishingSource: { kind: 'local', source: 'agent-forge' } }, false, 'networkSecretOrganizationIdentityHosts'],
+    ['a root legacy enterprise install', 'personal', { namespace: null, namespaceState: 'confirmed', installationSource: { kind: 'unknown' } },
+      false, 'networkSecretOrganizationIdentityHosts'],
+    ['a local Forge copy under an enterprise identity', 'org', { namespace: 'local', namespaceState: 'confirmed',
+      installationSource: { kind: 'local' }, publishingSource: { kind: 'local', source: 'agent-forge' } }, false,
+    'networkSecretOrganizationIdentityHosts'],
+    ['a local Forge copy under a personal identity', 'personal', { namespace: 'local', namespaceState: 'confirmed',
+      installationSource: { kind: 'local' }, publishingSource: { kind: 'local', source: 'agent-forge' } }, false,
+    'networkSecretPublicIdentity'],
+    ['a local Forge copy on another device', 'personal', { namespace: 'local', namespaceState: 'confirmed',
+      installationSource: { kind: 'local' }, publishingSource: { kind: 'local', source: 'agent-forge' } }, true,
+    'networkSecretOrganizationIdentityHosts'],
+    ['a public market install', 'org', { namespace: null, namespaceState: 'confirmed', installationSource: { kind: 'market' },
+      publishingSource: { kind: 'public-market', pluginId: 'p1' } }, false, 'networkSecretPublicIdentity'],
+  ] as const)('words the Cindy identity permission of %s', (_name, membershipKind, source, remote, labelKey) => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    authUser.value = { membershipKind };
+    const ghost = { enabled: true, dir: '/fixture', approval: { state: 'approved', revision: 'one' }, ...source,
+      manifest: { schemaVersion: 3, id: 'identity-demo', name: 'Identity Demo', version: '1', kind: 'chip', entry: 'main.js',
+        tools: [], network: { hosts: ['api.example.com'], secrets: [{ key: 'cindy_identity', label: 'Cindy identity',
+          source: 'oidc-token', inject: { header: 'Authorization', format: 'Bearer {value}', hosts: ['api.example.com'] } }] } } } as InstalledGhost;
+    try {
+      render(<GhostPluginDetailView remote={remote} ghost={ghost} detail={toGhostPluginDetail(ghost)} panelStatus={null}
+        onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()}
+        onUpdateFromFile={vi.fn()} onUninstall={vi.fn()} toggleDisabled={false} />);
+      expect(screen.getAllByText('settings.ghosts.perm.' + labelKey).length).toBeGreaterThan(0);
+      expect(screen.queryByText('settings.ghosts.perm.networkSecretIdentityHosts')).toBeNull();
+    } finally {
+      authUser.value = null;
+    }
   });
 
   it.each([false, true])('shows shared counts without personal usage for an installation (remote=%s)', remote => {

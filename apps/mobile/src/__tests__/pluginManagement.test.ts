@@ -1305,13 +1305,19 @@ describe('confirmation sheet wording', () => {
       .toBe('plugins.management.permissions.networkSecretOrganizationIdentityHosts' + args);
     expect(title({ installationSource: { kind: 'organization', namespace: 'acme' } }))
       .toBe('plugins.management.permissions.networkSecretOrganizationIdentityHosts' + args);
-    expect(title({ trust: 'cindy-official', installationSource: { kind: 'official' } }))
-      .toBe('plugins.management.permissions.networkSecretIdentityHosts' + args);
-    expect(title({ installationSource: { kind: 'market' } }))
-      .toBe('plugins.management.permissions.networkSecretIdentityHosts' + args);
+    for (const installationSource of [{ kind: 'official' }, { kind: 'market' }, { kind: 'unknown' }]) {
+      expect(title({ trust: 'cindy-official', installationSource }))
+        .toBe('plugins.management.permissions.networkSecretOrganizationIdentityHosts' + args);
+    }
+    expect(title({ origin: 'forge', installationSource: { kind: 'local' } }))
+      .toBe('plugins.management.permissions.networkSecretOrganizationIdentityHosts' + args);
+    expect(title({ origin: 'forge', pluginScope: 'public', installationSource: { kind: 'local' } }))
+      .toBe('plugins.management.permissions.networkSecretPublicIdentity' + args);
+    expect(title({ origin: 'local-file', installationSource: { kind: 'local' } }))
+      .toBe('plugins.management.permissions.networkSecretOrganizationIdentityHosts' + args);
     expect(title({ origin: 'local-file', purpose: 'ui-capability', installationSource: { kind: 'market' } }))
       .toBe('plugins.management.permissions.networkSecretPublicIdentity' + args);
-    expect(title({ installationSource: { kind: 'unknown' } }))
+    expect(title({ origin: 'local-file', purpose: 'ui-capability', installationSource: { kind: 'unknown' } }))
       .toBe('plugins.management.permissions.networkSecretIdentityHosts' + args);
     expect(title({}, { ...identity, labelArgs: { name: 'Cindy Identity' } as typeof identity.labelArgs }))
       .toBe('plugins.management.permissions.networkSecretOrganizationIdentity(name=Cindy Identity)');

@@ -25,29 +25,25 @@ export type PluginIdentitySource = 'public' | 'organization';
 export interface PluginIdentityConsentFacts {
   origin?: string;
   pluginScope?: PluginIdentitySource;
-  installationSource?: { kind?: string; namespace?: string };
-  target?: { namespace: string | null } | null;
+  installationSource?: { kind?: string };
 }
 
 export function consentPluginIdentitySource(request: PluginIdentityConsentFacts): PluginIdentitySource | undefined {
   if (request.pluginScope === 'public' || request.pluginScope === 'organization') return request.pluginScope;
+  if (request.origin === 'market' || request.origin === 'forge') return 'organization';
   const kind = request.installationSource?.kind;
-  if (kind === 'organization') return 'organization';
-  if (request.origin === 'market') return undefined;
   if (kind === 'market') return 'public';
-  return request.origin === 'forge' && request.target?.namespace === LOCAL_PLUGIN_NAMESPACE ? 'public' : undefined;
+  return kind === 'official' || kind === 'unknown' || kind === undefined ? undefined : 'organization';
 }
 
 export function installedPluginIdentitySource(ghost: {
   installationSource?: { kind?: string };
   namespace?: string | null;
   publishingSource?: { kind: string; source?: string };
-}): PluginIdentitySource | undefined {
-  const kind = ghost.installationSource?.kind;
-  if (kind === 'organization') return 'organization';
-  if (kind === 'market') return 'public';
-  return ghost.namespace === LOCAL_PLUGIN_NAMESPACE && ghost.publishingSource?.kind === 'local'
-    && ghost.publishingSource.source === 'agent-forge' ? 'public' : undefined;
+}, membershipKind?: 'personal' | 'org' | null): PluginIdentitySource {
+  if (ghost.installationSource?.kind === 'market' || ghost.publishingSource?.kind === 'public-market') return 'public';
+  return membershipKind === 'personal' && ghost.namespace === LOCAL_PLUGIN_NAMESPACE
+    && ghost.publishingSource?.kind === 'local' && ghost.publishingSource.source === 'agent-forge' ? 'public' : 'organization';
 }
 
 export function permissionItemTitle(

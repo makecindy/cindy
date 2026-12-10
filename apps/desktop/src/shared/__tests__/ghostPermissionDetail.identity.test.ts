@@ -53,42 +53,61 @@ describe('identity source of an install or update confirmation', () => {
       .toBe('organization');
   });
 
-  it('never words an organization market plugin as a public one when the scope is missing', () => {
-    expect(consentPluginIdentitySource({ origin: 'market', installationSource: { kind: 'market' } })).toBeUndefined();
-    expect(consentPluginIdentitySource({ origin: 'market', installationSource: { kind: 'official' } })).toBeUndefined();
-    expect(consentPluginIdentitySource({ origin: 'market', installationSource: { kind: 'organization', namespace: 'acme' } }))
+  it('keeps the enterprise wording for market and Forge confirmations that carry no scope', () => {
+    for (const kind of ['market', 'official', 'organization', undefined]) {
+      expect(consentPluginIdentitySource({ origin: 'market', installationSource: { kind } })).toBe('organization');
+    }
+    expect(consentPluginIdentitySource({ origin: 'forge', installationSource: { kind: 'local' } })).toBe('organization');
+  });
+
+  it('follows the scope the desktop attaches to a Forge install', () => {
+    expect(consentPluginIdentitySource({ origin: 'forge', pluginScope: 'public', installationSource: { kind: 'local' } }))
+      .toBe('public');
+    expect(consentPluginIdentitySource({ origin: 'forge', pluginScope: 'organization', installationSource: { kind: 'local' } }))
       .toBe('organization');
   });
 
-  it('uses the installed source for capability confirmations of installed plugins', () => {
-    expect(consentPluginIdentitySource({ origin: 'local-file', installationSource: { kind: 'market' } })).toBe('public');
-    expect(consentPluginIdentitySource({ origin: 'local-file', installationSource: { kind: 'organization' } })).toBe('organization');
-    for (const kind of ['official', 'third-party', 'local', 'unknown', undefined]) {
-      expect(consentPluginIdentitySource({ origin: 'local-file', installationSource: { kind } })).toBeUndefined();
+  it('keeps the enterprise wording for local files and third-party sources, which are never public market plugins', () => {
+    for (const kind of ['local', 'third-party', 'organization']) {
+      expect(consentPluginIdentitySource({ origin: 'local-file', installationSource: { kind } })).toBe('organization');
+      expect(consentPluginIdentitySource({ origin: 'custom-market', installationSource: { kind } })).toBe('organization');
     }
   });
 
-  it('treats only a Forge copy into the local namespace as a debug copy', () => {
-    expect(consentPluginIdentitySource({ origin: 'forge', installationSource: { kind: 'local' }, target: { namespace: 'local' } }))
-      .toBe('public');
-    expect(consentPluginIdentitySource({ origin: 'forge', installationSource: { kind: 'local' }, target: { namespace: 'acme' } }))
-      .toBeUndefined();
-    expect(consentPluginIdentitySource({ origin: 'local-file', installationSource: { kind: 'local' }, target: { namespace: 'local' } }))
-      .toBeUndefined();
-    expect(consentPluginIdentitySource({ origin: 'forge', installationSource: { kind: 'local' } })).toBeUndefined();
+  it('uses the installed source for capability confirmations and stays neutral only when it may be public', () => {
+    expect(consentPluginIdentitySource({ origin: 'local-file', installationSource: { kind: 'market' } })).toBe('public');
+    for (const kind of ['official', 'unknown', undefined]) {
+      expect(consentPluginIdentitySource({ origin: 'local-file', installationSource: { kind } })).toBeUndefined();
+    }
   });
 });
 
 describe('identity source of an installed plugin', () => {
-  it('maps installation sources and recognises Forge debug copies', () => {
+  it('uses the public wording only for public market installs and personal Forge debug copies', () => {
     expect(installedPluginIdentitySource({ installationSource: { kind: 'market' } })).toBe('public');
-    expect(installedPluginIdentitySource({ installationSource: { kind: 'organization' } })).toBe('organization');
+    expect(installedPluginIdentitySource({ publishingSource: { kind: 'public-market' } })).toBe('public');
+    const forgeLocal = { installationSource: { kind: 'local' }, namespace: 'local',
+      publishingSource: { kind: 'local', source: 'agent-forge' } };
+    expect(installedPluginIdentitySource(forgeLocal, 'personal')).toBe('public');
+    expect(installedPluginIdentitySource(forgeLocal, 'org')).toBe('organization');
+    expect(installedPluginIdentitySource(forgeLocal)).toBe('organization');
+  });
+
+  it('keeps the enterprise wording for every other installed plugin', () => {
+    expect(installedPluginIdentitySource({ installationSource: { kind: 'organization' } }, 'personal')).toBe('organization');
+    expect(installedPluginIdentitySource({ installationSource: { kind: 'local' }, namespace: 'acme',
+      publishingSource: { kind: 'local', source: 'agent-forge' } }, 'personal')).toBe('organization');
     expect(installedPluginIdentitySource({ installationSource: { kind: 'local' }, namespace: 'local',
-      publishingSource: { kind: 'local', source: 'agent-forge' } })).toBe('public');
-    expect(installedPluginIdentitySource({ installationSource: { kind: 'local' }, namespace: 'local',
-      publishingSource: { kind: 'local', source: 'manual' } })).toBeUndefined();
-    expect(installedPluginIdentitySource({ installationSource: { kind: 'official' } })).toBeUndefined();
-    expect(installedPluginIdentitySource({ installationSource: { kind: 'unknown' } })).toBeUndefined();
-    expect(installedPluginIdentitySource({})).toBeUndefined();
+      publishingSource: { kind: 'local', source: 'manual' } }, 'personal')).toBe('organization');
+    expect(installedPluginIdentitySource({ installationSource: { kind: 'unknown' }, namespace: null }, 'personal')).toBe('organization');
+    expect(installedPluginIdentitySource({ installationSource: { kind: 'official' } }, 'personal')).toBe('organization');
+    expect(installedPluginIdentitySource({}, 'personal')).toBe('organization');
+  });
+
+  it('renders the enterprise row exactly like main plus the receiving hosts', () => {
+    const zh = (key: string, args?: Record<string, unknown>) => key === 'settings.ghosts.perm.networkSecretOrganizationIdentityHosts'
+      ? `将使用你的 Cindy 企业身份作为凭证「${String(args?.name)}」，仅发送给 ${String(args?.hosts)}` : key;
+    expect(permissionItemTitle(identity, zh, installedPluginIdentitySource({ installationSource: { kind: 'local' }, namespace: 'acme' }, 'org')))
+      .toBe('将使用你的 Cindy 企业身份作为凭证「Cindy Identity」，仅发送给 a.x.test, b.x.test');
   });
 });

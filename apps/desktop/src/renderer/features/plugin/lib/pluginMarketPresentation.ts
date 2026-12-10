@@ -7,7 +7,7 @@ import {
   installedGhostStoragePart,
 } from '../../../../shared/pluginIdentity';
 import type { PluginMarketItem } from '../../../../shared/pluginMarket';
-import type { PluginIdentitySource } from '../../../../shared/ghostPermissionDetail';
+import { installedPluginIdentitySource, type PluginIdentitySource } from '../../../../shared/ghostPermissionDetail';
 import { isLegacySimulatorListing, isSimulatorMigrationTarget, LEGACY_SIMULATOR_ID, SIMULATOR_ID } from '../../../../shared/simulatorIdentityMigration';
 
 export type PluginPresentationOrigin = 'public' | 'organization' | 'local' | 'custom';
@@ -38,8 +38,13 @@ export function pluginPresentationOrigin(
   return 'local';
 }
 
-export function pluginIdentitySourceOfOrigin(origin: PluginPresentationOrigin | undefined): PluginIdentitySource | undefined {
-  return origin === 'public' || origin === 'organization' ? origin : undefined;
+export function pluginIdentitySourceOfOrigin(
+  origin: PluginPresentationOrigin | undefined,
+  installed?: { ghost: Parameters<typeof installedPluginIdentitySource>[0]; membershipKind: 'personal' | 'org' | null | undefined },
+): PluginIdentitySource {
+  if (origin === 'public') return 'public';
+  if (origin !== 'organization' && installed) return installedPluginIdentitySource(installed.ghost, installed.membershipKind);
+  return 'organization';
 }
 
 export function isOrganizationAdoptedPlugin(

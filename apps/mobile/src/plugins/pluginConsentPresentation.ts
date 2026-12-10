@@ -109,10 +109,10 @@ function sourceNotice(consent: Consent, t: Translate): string | undefined {
 
 function identityScope(consent: Consent): "public" | "organization" | undefined {
   if (consent.pluginScope === "public" || consent.pluginScope === "organization") return consent.pluginScope;
+  if (consent.origin === "market" || consent.origin === "forge") return "organization";
   const kind = consent.installationSource?.kind;
-  if (kind === "organization") return "organization";
-  if (consent.origin === "market") return undefined;
-  return kind === "market" ? "public" : undefined;
+  if (kind === "market") return "public";
+  return kind === "official" || kind === "unknown" || kind === undefined ? undefined : "organization";
 }
 
 function identityLabelKey(item: PluginPermissionItem, consent: Consent): string {
