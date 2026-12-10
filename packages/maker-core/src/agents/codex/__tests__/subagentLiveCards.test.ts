@@ -1300,37 +1300,102 @@ describe('createSubagentLiveCardTracker', () => {
     expect(tracker.handleDescendantNotification('t-child', 'item/started', toolItem('x-1'))).toBeNull();
   });
 
-  it('reopens tracked cards and recovers untracked cards on followup_task sendInput', () => {
-    const tracker = createSubagentLiveCardTracker({ now: () => 1_000 });
+  it('reopens tracked cards only on confirmed followup_task completion and emits deltas for recovered cards', () => {
+    let clock = 1_000;
+    const tracker = createSubagentLiveCardTracker({ now: () => clock });
     tracker.noteSpawnItem(v2SpawnItem('card-1', 't-child', '/root/tester'));
     tracker.handleDescendantNotification('t-child', 'turn/completed', { turn: { status: 'failed' } });
     expect(tracker.getRunningChildThreadIds()).toEqual([]);
+
+    expect(tracker.noteFollowupItem({
+      type: 'collabAgentToolCall',
+      id: 'followup-fail',
+      tool: 'sendInput',
+      status: 'inProgress',
+      receiverThreadIds: ['t-child'],
+    }, 'started')).toEqual([]);
+    expect(tracker.getRunningChildThreadIds()).toEqual([]);
+    expect(tracker.noteFollowupItem({
+      type: 'collabAgentToolCall',
+      id: 'followup-fail',
+      tool: 'sendInput',
+      status: 'failed',
+      receiverThreadIds: ['t-child'],
+    }, 'completed')).toEqual([]);
+    expect(tracker.getRunningChildThreadIds()).toEqual([]);
+    expect(tracker.hasRunning).toBe(false);
 
     const reopened = tracker.noteFollowupItem({
       type: 'collabAgentToolCall',
       id: 'followup-1',
       tool: 'sendInput',
-      status: 'inProgress',
+      status: 'completed',
       receiverThreadIds: ['t-child'],
-    }, 'started');
+    }, 'completed');
     expect(reopened).toHaveLength(1);
     expect(reopened[0]).toMatchObject({ taskId: 'card-1', status: 'running' });
+    expect(reopened[0].usageDelta).toBeUndefined();
     expect(tracker.getRunningChildThreadIds()).toEqual(['t-child']);
     expect(tracker.getCardThreadIds('card-1')).toEqual(['t-child']);
     expect(tracker.isRecoveredFollowupCard('card-1')).toBe(false);
 
     tracker.clear();
+    expect(tracker.noteFollowupItem({
+      type: 'collabAgentToolCall',
+      id: 'followup-2-fail',
+      tool: 'sendInput',
+      status: 'inProgress',
+      receiverThreadIds: ['t-reopened'],
+    }, 'started')).toEqual([]);
+    expect(tracker.noteFollowupItem({
+      type: 'collabAgentToolCall',
+      id: 'followup-2-fail',
+      tool: 'sendInput',
+      status: 'failed',
+      receiverThreadIds: ['t-reopened'],
+    }, 'completed')).toEqual([]);
+    expect(tracker.hasRunning).toBe(false);
+
+    clock = 2_000;
     const recovered = tracker.noteFollowupItem({
       type: 'collabAgentToolCall',
       id: 'followup-2',
       tool: 'sendInput',
-      status: 'inProgress',
+      status: 'completed',
       receiverThreadIds: ['t-reopened'],
-    }, 'started');
+    }, 'completed');
     expect(recovered).toHaveLength(1);
-    expect(recovered[0]).toMatchObject({ taskId: 't-reopened', status: 'running' });
+    expect(recovered[0]).toMatchObject({
+      taskId: 't-reopened',
+      status: 'running',
+      usageDelta: { totalTokens: 0, toolUses: 0, durationMs: 0 },
+    });
     expect(tracker.isRecoveredFollowupCard('t-reopened')).toBe(true);
     expect(tracker.getCardThreadIds('t-reopened')).toEqual(['t-reopened']);
     expect(tracker.getRunningChildThreadIds()).toEqual(['t-reopened']);
+
+    clock = 4_000;
+    const afterTool = tracker.handleDescendantNotification('t-reopened', 'item/started', toolItem('followup-tool-1'));
+    expect(afterTool).toMatchObject({
+      toolUses: 1,
+      durationMs: 2_000,
+      usageDelta: { totalTokens: 0, toolUses: 1, durationMs: 2_000 },
+    });
+    const afterUsage = tracker.handleDescendantNotification('t-reopened', 'thread/tokenUsage/updated', {
+      tokenUsage: { total: { totalTokens: 500 } },
+    });
+    expect(afterUsage).toMatchObject({
+      totalTokens: 500,
+      toolUses: 1,
+      usageDelta: { totalTokens: 500, toolUses: 0, durationMs: 0 },
+    });
+    clock = 4_500;
+    const afterDone = tracker.handleDescendantNotification('t-reopened', 'turn/completed', {
+      turn: { status: 'completed' },
+    });
+    expect(afterDone).toMatchObject({
+      status: 'completed',
+      usageDelta: { totalTokens: 0, toolUses: 0, durationMs: 500 },
+    });
   });
 });

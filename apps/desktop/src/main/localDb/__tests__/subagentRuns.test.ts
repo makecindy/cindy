@@ -1427,7 +1427,7 @@ describe('durable Subagent runs', () => {
     });
   });
 
-  it('reopens Codex runs across followup_task, refreshes endedAt, and appends transcript via child alias', async () => {
+  it('reopens Codex runs across followup_task, preserves cumulative usage, refreshes endedAt, and appends transcript via child alias', async () => {
     insertMessage('codex-followup-spawn-msg', 'tool_use', '{}', 'codex-followup-spawn', 900);
     const spawned = await persistSubagentTaskUpdate(
       'session-1',
@@ -1453,6 +1453,7 @@ describe('durable Subagent runs', () => {
           parentToolUseId: 'codex-followup-spawn',
           status: 'failed',
           summary: 'First attempt failed',
+          usage: { toolUses: 7, totalTokens: 1_000, durationMs: 12_000 },
           updatedAt: '1970-01-01T00:00:02.000Z',
         },
         { kind: 'terminal' },
@@ -1463,6 +1464,7 @@ describe('durable Subagent runs', () => {
       status: 'failed',
       summary: 'First attempt failed',
       endedAt: 2_000,
+      usage: { toolUses: 7, totalTokens: 1_000, durationMs: 12_000 },
     });
 
     await persistSubagentTaskUpdate(
@@ -1471,6 +1473,8 @@ describe('durable Subagent runs', () => {
         provider: 'codex',
         taskId: 'codex-followup-child',
         status: 'running',
+        usage: { durationMs: 0 },
+        subagentUsageDelta: { totalTokens: 0, toolUses: 0, durationMs: 0 },
         subagentObservation: {
           kind: 'progress',
           logicalSubagentId: 'codex-followup-child',
@@ -1494,6 +1498,7 @@ describe('durable Subagent runs', () => {
     expect(reopened).toMatchObject({
       status: 'running',
       parentToolUseId: 'codex-followup-spawn',
+      usage: { toolUses: 7, totalTokens: 1_000, durationMs: 12_000 },
     });
     expect(reopened?.endedAt).toBeUndefined();
     expect(reopened?.summary).toBeUndefined();
@@ -1504,8 +1509,32 @@ describe('durable Subagent runs', () => {
       {
         provider: 'codex',
         taskId: 'codex-followup-child',
+        status: 'running',
+        usage: { toolUses: 1, totalTokens: 500, durationMs: 2_000 },
+        subagentUsageDelta: { toolUses: 1, totalTokens: 500, durationMs: 2_000 },
+        subagentObservation: {
+          kind: 'progress',
+          logicalSubagentId: 'codex-followup-child',
+          identityAliases: ['codex-followup-child'],
+        },
+        updatedAt: '1970-01-01T00:00:04.000Z',
+      },
+      'codex',
+    );
+    expect(await getSubagentRunDetail('session-1', 'codex', spawned!.runId)).toMatchObject({
+      status: 'running',
+      usage: { toolUses: 8, totalTokens: 1_500, durationMs: 14_000 },
+    });
+
+    await persistSubagentTaskUpdate(
+      'session-1',
+      {
+        provider: 'codex',
+        taskId: 'codex-followup-child',
         status: 'completed',
         summary: 'All checks passed',
+        usage: { toolUses: 1, totalTokens: 500, durationMs: 2_500 },
+        subagentUsageDelta: { toolUses: 0, totalTokens: 0, durationMs: 500 },
         subagentObservation: {
           kind: 'terminal',
           logicalSubagentId: 'codex-followup-child',
@@ -1530,6 +1559,7 @@ describe('durable Subagent runs', () => {
       summary: 'All checks passed',
       endedAt: 5_000,
       parentToolUseId: 'codex-followup-spawn',
+      usage: { toolUses: 8, totalTokens: 1_500, durationMs: 14_500 },
     });
     const transcript = await createSubagentReadService({
       getUserDataDir: () => '',

@@ -80,6 +80,45 @@ function boundedNumber(value: number | undefined): number | undefined {
     : undefined;
 }
 
+function readCodexUsageDelta(data: unknown): {
+  totalTokens?: number;
+  toolUses?: number;
+  durationMs?: number;
+} | null {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  const raw = (data as Record<string, unknown>).subagentUsageDelta;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  const totalTokens = boundedNumber(typeof record.totalTokens === 'number' ? record.totalTokens : undefined);
+  const toolUses = boundedNumber(typeof record.toolUses === 'number' ? record.toolUses : undefined);
+  const durationMs = boundedNumber(typeof record.durationMs === 'number' ? record.durationMs : undefined);
+  if (totalTokens === undefined && toolUses === undefined && durationMs === undefined) return null;
+  return { totalTokens, toolUses, durationMs };
+}
+
+function mergeUsageMetric(
+  existingValue: number | null | undefined,
+  incomingValue: number | undefined,
+  deltaValue: number | undefined,
+  options: { isCodex: boolean; hasDelta: boolean; resetOnResume: boolean },
+): number | null {
+  if (options.hasDelta) {
+    const delta = deltaValue ?? 0;
+    if (existingValue != null) {
+      return Math.min(Number.MAX_SAFE_INTEGER, existingValue + delta);
+    }
+    return delta > 0 ? delta : null;
+  }
+  const incoming = boundedNumber(incomingValue);
+  if (incoming !== undefined) {
+    if (options.isCodex && existingValue != null && !options.resetOnResume) {
+      return Math.max(existingValue, incoming);
+    }
+    return incoming;
+  }
+  return options.resetOnResume ? null : (existingValue ?? null);
+}
+
 function boundedCost(value: number | undefined): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
@@ -636,6 +675,14 @@ export async function persistSubagentTaskUpdate(
     boundedText(observation.parentToolUseId, TEXT_LIMITS.id) ??
     existing?.parentToolUseId ??
     null;
+  const codexUsageDelta = source === 'codex' && update.provider === 'codex'
+    ? readCodexUsageDelta(data)
+    : null;
+  const usageMergeOptions = {
+    isCodex: update.provider === 'codex',
+    hasDelta: codexUsageDelta !== null,
+    resetOnResume: resetUsageOnResume,
+  };
   const values = {
     parentToolUseId,
     aliases: JSON.stringify(aliases),
@@ -654,11 +701,24 @@ export async function persistSubagentTaskUpdate(
       boundedText(update.reasoningEffort, TEXT_LIMITS.reasoningEffort) ??
       existing?.reasoningEffort ??
       null,
-    totalTokens:
-      boundedNumber(update.usage?.totalTokens) ?? (resetUsageOnResume ? null : existing?.totalTokens ?? null),
-    toolUses: boundedNumber(update.usage?.toolUses) ?? (resetUsageOnResume ? null : existing?.toolUses ?? null),
-    durationMs:
-      boundedNumber(update.usage?.durationMs) ?? (resetUsageOnResume ? null : existing?.durationMs ?? null),
+    totalTokens: mergeUsageMetric(
+      existing?.totalTokens,
+      update.usage?.totalTokens,
+      codexUsageDelta?.totalTokens,
+      usageMergeOptions,
+    ),
+    toolUses: mergeUsageMetric(
+      existing?.toolUses,
+      update.usage?.toolUses,
+      codexUsageDelta?.toolUses,
+      usageMergeOptions,
+    ),
+    durationMs: mergeUsageMetric(
+      existing?.durationMs,
+      update.usage?.durationMs,
+      codexUsageDelta?.durationMs,
+      usageMergeOptions,
+    ),
     costUsd: isPiDurable
       ? boundedCost(update.usage?.costUsd) ?? (resumed ? null : existing?.costUsd ?? null)
       : existing?.costUsd ?? null,

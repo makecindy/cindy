@@ -35,6 +35,11 @@ export interface SubagentLiveCardUpdate {
   totalTokens: number;
   toolUses: number;
   durationMs: number;
+  usageDelta?: {
+    totalTokens: number;
+    toolUses: number;
+    durationMs: number;
+  };
   lastToolName?: string;
   lastToolSummary?: string;
   recentActivities?: SubagentRecentActivity[];
@@ -527,6 +532,9 @@ interface TrackedCard {
   threads: Map<string, ThreadState>;
   spawnFailed: boolean;
   recoveredFollowup?: boolean;
+  reportedTotalTokens?: number;
+  reportedToolUses?: number;
+  reportedDurationMs?: number;
 }
 
 interface PendingNotification {
@@ -618,6 +626,24 @@ export function createSubagentLiveCardTracker(opts: {
     latestActivity ??= recentActivities.at(-1);
     const lastToolName = latestActivity?.toolName;
     const lastToolSummary = latestActivity?.detail ?? latestActivity?.error;
+    const durationMs = Math.max(0, now() - card.startedAt);
+    let usageDelta: SubagentLiveCardUpdate['usageDelta'];
+    if (card.recoveredFollowup) {
+      const prevTokens = card.reportedTotalTokens ?? 0;
+      const prevToolUses = card.reportedToolUses ?? 0;
+      const prevDurationMs = card.reportedDurationMs ?? 0;
+      const deltaTokens = Math.max(0, totalTokens - prevTokens);
+      const deltaToolUses = Math.max(0, card.toolUses - prevToolUses);
+      const deltaDurationMs = Math.max(0, durationMs - prevDurationMs);
+      card.reportedTotalTokens = prevTokens + deltaTokens;
+      card.reportedToolUses = prevToolUses + deltaToolUses;
+      card.reportedDurationMs = prevDurationMs + deltaDurationMs;
+      usageDelta = {
+        totalTokens: deltaTokens,
+        toolUses: deltaToolUses,
+        durationMs: deltaDurationMs,
+      };
+    }
     return {
       taskId: card.taskId,
       ...(card.pendingTranscript.length ? { subagentTranscript: card.pendingTranscript.splice(0) } : {}),
@@ -626,7 +652,8 @@ export function createSubagentLiveCardTracker(opts: {
       ...(model !== undefined ? { model } : {}),
       totalTokens,
       toolUses: card.toolUses,
-      durationMs: Math.max(0, now() - card.startedAt),
+      durationMs,
+      ...(usageDelta ? { usageDelta } : {}),
       ...(lastToolName ? { lastToolName } : {}),
       ...(lastToolSummary ? { lastToolSummary } : {}),
       ...(recentActivities.length > 0 ? { recentActivities } : {}),
@@ -1078,10 +1105,8 @@ export function createSubagentLiveCardTracker(opts: {
       phase: SubagentSpawnItemPhase = 'started',
     ): SubagentLiveCardUpdate[] {
       const followup = readCodexSubagentFollowupTargets(item);
-      if (!followup || followup.failed) return [];
-      const states = phase === 'completed'
-        ? (item as { agentsStates?: unknown }).agentsStates
-        : undefined;
+      if (!followup || followup.failed || phase !== 'completed') return [];
+      const states = (item as { agentsStates?: unknown }).agentsStates;
       const stateByThread = states && typeof states === 'object' && !Array.isArray(states)
         ? states as Record<string, unknown>
         : undefined;
@@ -1104,7 +1129,7 @@ export function createSubagentLiveCardTracker(opts: {
               thread.status = terminal;
               changed = true;
             }
-          } else if (phase !== 'completed' || spawnItemHasRunningAgentState(item)) {
+          } else {
             if (card.spawnFailed) {
               card.spawnFailed = false;
               changed = true;
@@ -1131,6 +1156,9 @@ export function createSubagentLiveCardTracker(opts: {
           threads: new Map<string, ThreadState>(),
           spawnFailed: false,
           recoveredFollowup: true,
+          reportedTotalTokens: 0,
+          reportedToolUses: 0,
+          reportedDurationMs: 0,
         };
         pruneCards();
         cards.set(card.taskId, card);

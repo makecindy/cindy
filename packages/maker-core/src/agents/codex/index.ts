@@ -5738,6 +5738,7 @@ assertRouteCurrent();
           ...(update.lastToolName ? { lastToolName: update.lastToolName } : {}),
           ...(update.lastToolSummary ? { lastToolSummary: update.lastToolSummary } : {}),
           ...(update.recentActivities ? { recentActivities: update.recentActivities } : {}),
+          ...(update.usageDelta ? { subagentUsageDelta: update.usageDelta } : {}),
           usage: {
             ...(update.totalTokens > 0 ? { totalTokens: update.totalTokens } : {}),
             ...(update.toolUses > 0 ? { toolUses: update.toolUses } : {}),
