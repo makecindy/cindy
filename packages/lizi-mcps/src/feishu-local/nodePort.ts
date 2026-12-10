@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -82,6 +82,11 @@ interface BoundCredentials {
   read(): Promise<string | null>;
   write: CredentialWriter;
   assertCurrent(): void;
+}
+
+interface CredentialSnapshot {
+  archive: string | null;
+  loginGeneration: string;
 }
 
 class OwnerBindingChangedError extends Error {}
@@ -266,6 +271,10 @@ function sameCredentialArchive(a: string, b: string): boolean {
   return left !== null && left === right;
 }
 
+function archiveFingerprint(archive: string | null): string | null {
+  return archive === null ? null : createHash('sha256').update(archive).digest('hex');
+}
+
 async function archiveDir(dir: string): Promise<string | null> {
   const files: ArchiveFile[] = [];
   let total = 0;
@@ -343,6 +352,7 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
   const nvmCli = nvmBin && path.join(nvmBin, 'lark-cli');
   let cachedProbe: { expiresAt: number; value: FeishuLocalBinaryProbe } | null = null;
   let loginGeneration = randomUUID();
+  let knownArchiveFingerprint: string | null | undefined;
 
   function currentCredentials(): BoundCredentials | null {
     const bound = options.credentials.bind?.();
@@ -362,21 +372,33 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
     return value;
   }
 
+  async function readCredentialSnapshot(bound: BoundCredentials): Promise<CredentialSnapshot> {
+    const archive = await readBound(bound);
+    const fingerprint = archiveFingerprint(archive);
+    if (knownArchiveFingerprint !== undefined && knownArchiveFingerprint !== fingerprint) {
+      loginGeneration = randomUUID();
+    }
+    knownArchiveFingerprint = fingerprint;
+    return { archive, loginGeneration };
+  }
+
   async function commitCredentialArchive(
     bound: BoundCredentials,
-    expected: string | null,
+    expected: CredentialSnapshot,
     archive: string,
-    kind: 'refresh' | 'setup' = 'refresh',
+    kind: 'refresh' | 'setup',
   ): Promise<boolean> {
     return withCredentialQueue(queueKey, async () => {
-      const current = await readBound(bound);
-      if (current !== expected) return false;
+      const current = await readCredentialSnapshot(bound);
+      if (current.loginGeneration !== expected.loginGeneration) return false;
+      if (kind === 'refresh' && current.archive !== expected.archive) return false;
       const assertCanCommit = () => assertBound(bound);
       assertCanCommit();
       await bound.write(archive, assertCanCommit).catch(error => {
         assertCanCommit();
         throw error;
       });
+      knownArchiveFingerprint = archiveFingerprint(archive);
       if (kind === 'setup') loginGeneration = randomUUID();
       assertBound(bound);
       return true;
@@ -626,33 +648,33 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
     bound: BoundCredentials,
     run: (home: string) => Promise<FeishuLocalCliResult>,
   ): Promise<FeishuLocalCliResult | null> {
-    let raw: string | null = null;
+    let snapshot: CredentialSnapshot | null;
     let tempHome: string | null = null;
     try {
       assertBound(bound);
-      await withCredentialQueue(queueKey, async () => {
-        raw = await readBound(bound);
-        if (!raw) return;
+      snapshot = await withCredentialQueue(queueKey, async () => {
+        const expected = await readCredentialSnapshot(bound);
+        if (!expected.archive) return null;
         tempHome = await createCredentialHome(queueKey, 'home');
         assertBound(bound);
-        await materializeDir(raw, configDir(tempHome, platform));
+        await materializeDir(expected.archive, configDir(tempHome, platform));
+        return expected;
       });
       assertBound(bound);
     } catch {
       if (tempHome) await removeCredentialHome(tempHome);
       return null;
     }
-    const profile = raw;
     const home = tempHome;
-    if (!profile || !home) return null;
+    if (!snapshot?.archive || !home) return null;
     try {
       assertBound(bound);
       const result = await run(home);
       assertBound(bound);
       if (result.ok) {
         const refreshed = await archiveDir(configDir(home, platform)).catch(() => null);
-        if (refreshed && !sameCredentialArchive(refreshed, profile)) {
-          await commitCredentialArchive(bound, profile, refreshed).catch(() => {});
+        if (refreshed && !sameCredentialArchive(refreshed, snapshot.archive)) {
+          await commitCredentialArchive(bound, snapshot, refreshed, 'refresh').catch(() => {});
         }
       }
       return result;
@@ -806,7 +828,7 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
         });
         assertBound(connectBound);
         await reapAbandonedCredentialHomes(queueKey);
-        const expected = await withCredentialQueue(queueKey, () => readBound(connectBound));
+        const expected = await withCredentialQueue(queueKey, () => readCredentialSnapshot(connectBound));
         const resolved = await resolveBoundBinary(connectBound);
         if (!resolved) return { ok: false as const, reasonCode: 'LOCAL_CLI_NOT_INSTALLED' as const };
         const binary = resolved.path;

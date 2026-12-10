@@ -714,8 +714,8 @@ describe('Feishu local CLI Node port', () => {
   });
 
   function loginSpawn(url: string, {
-    scope = 'sheets:spreadsheet drive:drive', version = '1.0.57',
-  }: { scope?: string; version?: string } = {}) {
+    scope = 'sheets:spreadsheet drive:drive', version = '1.0.57', refreshProfile,
+  }: { scope?: string; version?: string; refreshProfile?: (authFile: string) => Promise<void> } = {}) {
     return fakeSpawn((argv, env, child) => {
       void (async () => {
         if (argv[0] === '--version') {
@@ -724,6 +724,10 @@ describe('Feishu local CLI Node port', () => {
             child.emit('close', 0);
           });
         } else if (argv[0] === 'auth' && argv[1] === 'status') {
+          const home = env.HOME ?? '';
+          if (refreshProfile && path.basename(home).startsWith('feishu-local-home-')) {
+            await refreshProfile(path.join(home, '.config', 'lark-cli', 'auth.json'));
+          }
           const payload = JSON.stringify({ identities: { user: { available: true, tokenStatus: 'valid', scope } } });
           setImmediate(() => {
             child.stdout.emit('data', Buffer.from(payload));
@@ -847,6 +851,97 @@ describe('Feishu local CLI Node port', () => {
     expect(result.reasonCode).toBe('SETUP_REQUIRED');
     expect(credentials.value).toBe(archive('fixture-new-login'));
     expect(credentials.writes).toEqual([archive('fixture-new-login')]);
+  });
+
+  it.each([
+    ['login', 'fixture-new-login-profile'],
+    ['import-terminal', 'fixture-terminal-profile'],
+  ] as const)('keeps pending %s valid across assessment and command refreshes', async (mode, newProfile) => {
+    let refreshCount = 0;
+    const spawnFn = loginSpawn('https://open.feishu.cn/verify?user_code=ABC', {
+      refreshProfile: file => fs.writeFile(file, `fixture-refresh-${++refreshCount}`),
+    });
+    const { port, credentials } = await createPort({ spawnFn, initial: archive('fixture-original-profile') });
+    const pendingWrite = port.bindOperation!('write')!;
+    const result = await port.connect({
+      mode,
+      beforeCommit: async () => {
+        await expect(port.readAuth()).resolves.toMatchObject({ state: 'ready' });
+        await expect(port.runCli({
+          argv: ['auth', 'status', '--json'], withCredential: true, operation: pendingWrite,
+        })).resolves.toMatchObject({ ok: true });
+        expect(pendingWrite.assertCurrent).not.toThrow();
+        expect(credentials.value).toBe(archive('fixture-refresh-2'));
+      },
+    });
+    expect(result.ok).toBe(true);
+    expect(credentials.value).toBe(archive(newProfile));
+    expect(credentials.writes).toEqual([
+      archive('fixture-refresh-1'), archive('fixture-refresh-2'), archive(newProfile),
+    ]);
+    expect(pendingWrite.assertCurrent).toThrow();
+  });
+
+  it.each([
+    ['login', 'fixture-new-login-profile'],
+    ['import-terminal', 'fixture-terminal-profile'],
+  ] as const)('does not let pending %s supersede a setup with an unchanged archive', async (mode, profile) => {
+    const initial = archive(profile);
+    const { port, credentials } = await createPort({
+      spawnFn: loginSpawn('https://open.feishu.cn/verify?user_code=ABC'), initial,
+    });
+    const result = await port.connect({
+      mode,
+      beforeCommit: async () => {
+        await expect(port.connect({ mode })).resolves.toMatchObject({ ok: true });
+      },
+    });
+    expect(result).toMatchObject({ ok: false, reasonCode: 'SETUP_REQUIRED' });
+    expect(credentials.writes).toEqual([initial]);
+  });
+
+  it('does not let a refresh of replaced credentials revive a stale setup', async () => {
+    const { port, credentials } = await createPort({
+      spawnFn: loginSpawn('https://open.feishu.cn/verify?user_code=ABC', {
+        refreshProfile: file => fs.writeFile(file, 'fixture-refreshed-replacement'),
+      }),
+      initial: archive('fixture-original-profile'),
+    });
+    const result = await port.connect({
+      mode: 'login',
+      beforeCommit: async () => {
+        await credentials.write(archive('fixture-replacement'));
+        await expect(port.readAuth()).resolves.toMatchObject({ state: 'ready' });
+      },
+    });
+    expect(result).toMatchObject({ ok: false, reasonCode: 'SETUP_REQUIRED' });
+    expect(credentials.writes).toEqual([archive('fixture-replacement'), archive('fixture-refreshed-replacement')]);
+  });
+
+  it('discards a stale refresh after a same-archive reauthorization', async () => {
+    const refreshStarted = Promise.withResolvers<void>();
+    const releaseRefresh = Promise.withResolvers<void>();
+    const initial = archive('fixture-new-login-profile');
+    const { port, credentials } = await createPort({
+      spawnFn: loginSpawn('https://open.feishu.cn/verify?user_code=ABC', {
+        refreshProfile: async file => {
+          await fs.writeFile(file, 'fixture-stale-profile');
+          refreshStarted.resolve();
+          await releaseRefresh.promise;
+        },
+      }),
+      initial,
+    });
+    const pending = port.readAuth();
+    try {
+      await refreshStarted.promise;
+      await expect(port.connect({ mode: 'login' })).resolves.toMatchObject({ ok: true });
+    } finally {
+      releaseRefresh.resolve();
+      await pending;
+    }
+    expect(credentials.value).toBe(initial);
+    expect(credentials.writes).toEqual([initial]);
   });
 
   it('drops a login commit when the owner changes before credential write', async () => {
