@@ -13,6 +13,7 @@ export const BOT_GROUP_PERSONAL_REPLIES_ENABLED: boolean = false;
 export const BOT_GROUP_MIN_MEMBERS = 2;
 export const BOT_GROUP_MAX_MEMBERS = 6;
 export const BOT_GROUP_NAME_MAX_CHARS = 40;
+export const BOT_GROUP_TOPIC_TITLE_MAX_CHARS = 80;
 export const BOT_GROUP_MESSAGE_MAX_CHARS = 8_000;
 export const BOT_GROUP_PAGE_SIZE = 100;
 export const BOT_GROUP_PLAN_MAX_STEPS = 6;
@@ -24,6 +25,9 @@ export const BOT_GROUP_NO_REPLY_SENTINEL = 'NO_REPLY';
 
 export type BotGroupReplyMode = 'all' | 'mentioned';
 export type BotGroupSpeakingMode = 'auto' | 'sequential';
+export type BotGroupChatMode = 'standard' | 'topic';
+export type BotGroupTopicPostPermission = 'all' | 'managers';
+export type BotGroupMemberRole = 'owner' | 'admin' | 'member' | 'guest';
 export type BotGroupAuthorKind = 'user' | 'bot' | 'system';
 export type BotGroupMessageKind = 'message' | 'round-end' | 'notice' | 'plan' | 'plan-end';
 export type BotGroupNoticeCode =
@@ -256,6 +260,11 @@ export interface BotGroupMemberView {
   status: BotGroupMemberStatus;
 }
 
+export function botGroupModelRecoveryTarget(member?: Pick<BotGroupMemberView, 'assistant' | 'actorKind'>): 'assistant' | 'buddy' | 'unknown' {
+  if (member?.assistant) return 'assistant';
+  return member?.actorKind === 'bot' ? 'buddy' : 'unknown';
+}
+
 export function botGroupStopRunEpoch(execution: { epoch?: number; status: string }): number | undefined {
   const epoch = execution.epoch;
   if (typeof epoch !== 'number' || !Number.isSafeInteger(epoch) || epoch < 0) return undefined;
@@ -279,16 +288,21 @@ export function canStopBotGroupPlan(plan: { creator_id: string; steps?: Array<{ 
     && plan.steps.every(step => ['done', 'skipped'].includes(step.status) || canStop(step.botId, plan.creator_id));
 }
 
+export type BotGroupLiveTaskItem = BotGroupLiveTaskView & { openable?: boolean; here?: boolean };
+
 export interface BotGroupMessageView {
   process?: BotGroupProcessRef;
   maskAttribution?: { self: ChatMaskIdentity; companion: ChatMaskIdentity; sourceMessageId: string };
   deleted?: boolean;
+  canDelete?: boolean;
   isSelf?: boolean;
   threadRootId?: string | null;
+  title?: string | null;
   replyCount?: number;
   quote?: BotGroupQuoteView;
   task?: BotGroupTaskCardView;
-  liveTask?: BotGroupLiveTaskView & { openable?: boolean; here?: boolean };
+  liveTask?: BotGroupLiveTaskItem;
+  liveTasks?: BotGroupLiveTaskItem[];
   reactions?: Array<{ emoji: string; count: number; me: boolean }>;
   id: string;
   sequence: number;
@@ -349,6 +363,7 @@ export type BotGroupThreadRootKind = 'task' | 'image' | 'video' | 'audio' | 'fil
 
 export interface BotGroupThreadSummary {
   rootId: string;
+  rootDeleted?: true;
   rootAuthorName: string;
   rootAuthorBotId: string | null;
   rootText: string;
@@ -444,7 +459,7 @@ export function mergeBotGroupServerThreadHeadPage(
     ? new Set([...options.deletedRootIds].map(id => id.toLowerCase()))
     : null;
   const freshThreads = deletedLower
-    ? fresh.threads.filter(item => !deletedLower.has(item.rootId.toLowerCase()))
+    ? fresh.threads.filter(item => item.rootDeleted || !deletedLower.has(item.rootId.toLowerCase()))
     : fresh.threads;
   if (options?.resetPagination || !fresh.hasMore || (previous.olderItems.length === 0 && !previous.loadingMore)) {
     return {
@@ -677,6 +692,13 @@ export function mergeBotGroupLiveThreadOverlay(
   const seen = new Set<string>();
   const merged: BotGroupThreadSummary[] = [];
   for (const item of serverItems) {
+    const live = liveById.get(item.rootId);
+    const tombstone = live?.rootDeleted ? live : item.rootDeleted ? item : undefined;
+    if (tombstone) {
+      seen.add(item.rootId);
+      merged.push(tombstone);
+      continue;
+    }
     if (deletedRootIds.has(item.rootId.toLowerCase())) continue;
     seen.add(item.rootId);
     const read = parsedReads?.get(item.rootId.toLowerCase());
@@ -687,7 +709,6 @@ export function mergeBotGroupLiveThreadOverlay(
       : item.following !== undefined && read !== undefined
         ? read.following
         : item.following;
-    const live = liveById.get(item.rootId);
     if (!live) {
       if (reconciledUnread === item.unread && reconciledFollowing === item.following) {
         merged.push(item);
@@ -729,7 +750,7 @@ export function mergeBotGroupLiveThreadOverlay(
   }
   if (includeLiveOnly) {
     for (const live of liveThreads) {
-      if (seen.has(live.rootId) || deletedRootIds.has(live.rootId.toLowerCase())) continue;
+      if (seen.has(live.rootId) || (!live.rootDeleted && deletedRootIds.has(live.rootId.toLowerCase()))) continue;
       if (filter === 'mine' && !(live.participated || live.mentionedMe || live.following || live.unread.mentioned)) continue;
       merged.unshift(live);
     }
@@ -970,6 +991,10 @@ export interface BotGroupSummary {
   allowMemberMentionAll?: boolean;
   supportsMentionAudiences?: boolean;
   allowMentionAllBots?: boolean;
+  supportsTopicMode?: boolean;
+  supportsMessageDelete?: boolean;
+  chatMode?: BotGroupChatMode;
+  topicPostPermission?: BotGroupTopicPostPermission;
   teammateActivity?: { phase: string };
   failureAlerts?: BotGroupFailureAlert[];
   conversationKind?: 'direct' | 'group';
@@ -1088,6 +1113,10 @@ export type BotGroupErrorCode =
   | 'PLAN_CLOSED'
   | 'TURN_ALREADY_STARTED'
   | 'QUOTE_UNAVAILABLE'
+  | 'TOPIC_POST_FORBIDDEN'
+  | 'THREAD_SHARE_FORBIDDEN'
+  | 'TOPIC_ROOT_DELETED'
+  | 'MESSAGE_DELETE_FORBIDDEN'
   | 'INTERNAL';
 
 export interface BotGroupFailure {
@@ -1114,6 +1143,8 @@ export interface BotGroupUpdateInput {
   allowMemberInvites?: boolean;
   allowMemberMentionAll?: boolean;
   allowMentionAllBots?: boolean;
+  chatMode?: BotGroupChatMode;
+  topicPostPermission?: BotGroupTopicPostPermission;
   groupId: string;
   expectedRevision?: number;
   name?: string;
@@ -1135,6 +1166,7 @@ export interface BotGroupSendInput {
   conversationKind?: 'direct';
   groupId: string;
   text: string;
+  title?: string | null;
   mentions: BotGroupMention;
   clientId: string;
   division?: boolean;
@@ -1269,6 +1301,7 @@ export type BotGroupRemoteActionId =
   | 'add-member'
   | 'remove-member'
   | 'delete'
+  | 'deleteMessage'
   | 'dissolve'
   | 'leave'
   | 'hide'
@@ -1441,7 +1474,8 @@ export type ChatGroupAction =
   | { type: 'assistantDevice'; deviceId: string }
   | { type: 'cancelAssistantDeviceWait'; executionId: string }
   | { type: 'notifications'; mode: ChatGroupNotificationMode }
-  | { type: 'update'; name: string; topic: string; description: string; expectedRevision: number; responseMode?: BotGroupReplyMode; speakingMode?: BotGroupSpeakingMode; allowMentionAllBots?: boolean; allowMemberMentionAll?: boolean; allowMemberInvites?: boolean; assistant?: boolean }
+  | { type: 'update'; name: string; topic: string; description: string; expectedRevision: number; responseMode?: BotGroupReplyMode; speakingMode?: BotGroupSpeakingMode; allowMentionAllBots?: boolean; allowMemberMentionAll?: boolean; allowMemberInvites?: boolean; assistant?: boolean; chatMode?: BotGroupChatMode; topicPostPermission?: BotGroupTopicPostPermission }
+  | { type: 'deleteMessage'; messageId: string }
   | { type: 'nickname'; actorId: string; nickname: string | null }
   | { type: 'avatar'; actorId: string; avatar: { type: 'keep' | 'reset' } | { type: 'set'; data: Uint8Array; mimeType: string } }
   | { type: 'groupAvatar'; avatar: { type: 'reset' } | { type: 'set'; data: Uint8Array; mimeType: string } }
@@ -1569,4 +1603,77 @@ export function readGroupRepository(value: unknown): GroupRepository | null {
     return parsed?.kind === 'git' ? parsed : null;
   }
   return null;
+}
+
+export function normalizeBotGroupTopicTitle(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const collapsed = raw.replace(/\s+/g, ' ').trim();
+  if (!collapsed) return null;
+  const chars = Array.from(collapsed);
+  return chars.length > BOT_GROUP_TOPIC_TITLE_MAX_CHARS
+    ? chars.slice(0, BOT_GROUP_TOPIC_TITLE_MAX_CHARS).join('').trimEnd()
+    : collapsed;
+}
+
+export function resolveBotGroupEffectiveThreadRootId(input: {
+  chatMode?: BotGroupChatMode | null;
+  sourceMessageId: string;
+  sourceThreadRootId?: string | null;
+  targetThreadRootId?: string | null;
+}): string | null {
+  if (input.targetThreadRootId !== undefined) return input.targetThreadRootId;
+  if (input.chatMode === 'topic') return input.sourceThreadRootId ?? input.sourceMessageId;
+  return input.sourceThreadRootId ?? null;
+}
+
+export function botGroupExecutionThreadScope(
+  chatMode: BotGroupChatMode | undefined,
+  execution: { source_message_id: string; plan_id?: string | null; target_thread_root_id?: string | null },
+  source?: { threadRootId?: string | null } | null,
+): string | null | undefined {
+  if (execution.plan_id) return null;
+  if (!source && execution.target_thread_root_id === undefined) return undefined;
+  return resolveBotGroupEffectiveThreadRootId({
+    chatMode, sourceMessageId: execution.source_message_id, sourceThreadRootId: source?.threadRootId,
+    targetThreadRootId: execution.target_thread_root_id,
+  });
+}
+
+export function canPostNewBotGroupTopic(input: {
+  chatMode?: BotGroupChatMode | null;
+  topicPostPermission?: BotGroupTopicPostPermission | null;
+  viewerRole?: BotGroupMemberRole | null;
+}): boolean {
+  if (input.chatMode !== 'topic' || input.topicPostPermission !== 'managers') return true;
+  return input.viewerRole === 'owner' || input.viewerRole === 'admin';
+}
+
+export function isBotGroupThreadShareAllowed(chatMode?: BotGroupChatMode | null): boolean {
+  return chatMode !== 'topic';
+}
+
+export function canDeleteBotGroupMessage(input: {
+  supportsMessageDelete?: boolean;
+  viewerActorId?: string | null;
+  viewerRole?: BotGroupMemberRole | null;
+  messageAuthorId?: string | null;
+  messageAuthorRole?: BotGroupMemberRole | null;
+  messageAuthorKind?: 'human' | 'bot' | 'integration' | 'system' | null;
+  messageOrigin?: string | null;
+  deleted?: boolean;
+}): boolean {
+  if (!input.supportsMessageDelete || input.deleted || input.messageOrigin === 'system' || input.messageAuthorKind === 'system') {
+    return false;
+  }
+  if (input.viewerActorId && input.viewerActorId === input.messageAuthorId) return true;
+  if (input.viewerRole === 'owner') return true;
+  if (input.viewerRole === 'admin') {
+    if (input.messageAuthorKind === 'bot' || input.messageAuthorKind === 'integration') return true;
+    return input.messageAuthorRole !== 'owner' && input.messageAuthorRole !== 'admin';
+  }
+  return false;
+}
+
+export function botGroupMessageHeadline(message: { title?: string | null; content: string }): string {
+  return normalizeBotGroupTopicTitle(message.title) ?? message.content;
 }

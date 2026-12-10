@@ -37232,7 +37232,7 @@ describe('CodexAgent compaction storm escalation', () => {
     expect(message).not.toContain('model-b');
   });
 
-  it('开着 Maker Memory 时同样熔断(改成无条件回调没打断 flush 路径)', async () => {
+  it('开着 Maker Memory 时同样熔断(压缩边界回调与 Maker Memory 开关无关)', async () => {
     const debugMessages: string[] = [];
     const spyLogger: Logger = {
       trace() {}, debug(msg: string) { debugMessages.push(msg); }, info() {},
@@ -37245,9 +37245,7 @@ describe('CodexAgent compaction storm escalation', () => {
         {
           logger: spyLogger,
           makerMemory: {
-            async getStore() {
-              return { async getIndex() { return ''; } };
-            },
+            async getPromptIndex() { return ''; },
           },
         } as never,
       ),
@@ -38217,10 +38215,10 @@ describe('Codex startup memory preparation overlap', () => {
         {
           registerCodexMcpThreadContext,
           makerMemory: {
-            async getStore(scopeKey: string) {
+            async getPromptIndex(scopeKey: string) {
               memoryStarted = true;
               await memoryGate;
-              return { async getIndex() { return `# Index for ${scopeKey}`; } };
+              return `# Index for ${scopeKey}`;
             },
           },
         } as never,
@@ -38289,9 +38287,9 @@ describe('Codex startup memory preparation overlap', () => {
         { makerMemoryEnabled: true },
         {
           makerMemory: {
-            async getStore() {
+            async getPromptIndex() {
               await memoryGate;
-              return { async getIndex() { return ''; } };
+              return '';
             },
           },
         } as never,
@@ -38329,12 +38327,12 @@ describe('Codex startup memory preparation overlap', () => {
       let resolveScope!: (scopeKey: string) => void;
       const scopeGate = new Promise<string>((resolve) => { resolveScope = resolve; });
       let receivedSignal: AbortSignal | undefined;
-      const getStore = vi.fn(async () => ({ async getIndex() { return ''; } }));
+      const getPromptIndex = vi.fn(async () => '');
       const agent = new CodexAgent(
         createDeps(
           { makerMemoryEnabled: true },
           {
-            makerMemory: { getStore },
+            makerMemory: { getPromptIndex },
           } as never,
         ),
       );
@@ -38393,7 +38391,7 @@ describe('Codex startup memory preparation overlap', () => {
           expect(await handledStart).toBeInstanceOf(Error);
         }
         await new Promise<void>((resolve) => setImmediate(resolve));
-        expect(getStore).not.toHaveBeenCalled();
+        expect(getPromptIndex).not.toHaveBeenCalled();
       } finally {
         resolveScope('/repo');
         await agent.dispose();

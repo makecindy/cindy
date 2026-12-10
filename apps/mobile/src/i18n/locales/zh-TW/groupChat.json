@@ -22,7 +22,7 @@
   "memberCount_one": "{{count}} 位成員",
   "memberCount_other": "{{count}} 位成員",
   "organizer": "負責人",
-  "waitingConfirm": "{{name}}在等你確認",
+  "waitingConfirm": "{{name}} 正在等你確認",
   "assistantDevice": {
     "title": "群裡的 Cindy 在等你選電腦",
     "onlyYou": "只有你看得到",
@@ -93,7 +93,14 @@
     "placeholderPlanProposed": "想換人或改步驟，直接說…",
     "placeholderPlanWaiting": "想讓{{name}}改改，直接說…",
     "placeholderPlanRunning": "說的話會帶給正在做的{{name}}…",
-    "send": "傳送"
+    "send": "傳送",
+    "topicPlaceholder": "發起新話題…",
+    "titlePlaceholder": "新增標題（選填）",
+    "addTitle": "新增標題",
+    "removeTitle": "移除標題",
+    "managersOnlyTopicNotice": "目前僅群主和管理員可發起新話題，你可以開啟既有話題參與討論。",
+    "newTopic": "新增話題",
+    "closeNewTopic": "收合發文框"
   },
   "timeline": {
     "newMessages_one": "{{count}} 則新訊息",
@@ -108,7 +115,7 @@
     "nextStep": "下一步：",
     "continuePlan": "繼續",
     "continuePlanFailed": "沒能繼續下一步，請再試一次",
-    "stepFailed": "{{name}}沒做完",
+    "stepFailed": "{{name}} 沒做完",
     "retryStep": "重試",
     "retryFailed": "沒能重試這一步，請再試一次",
     "endPlan": "結束分工",
@@ -125,93 +132,103 @@
     "unavailable": "無法找到這則訊息。"
   },
   "notice": {
-    "memberJoined": "{{name}}加入了群聊",
-    "memberJoinedList": "{{names}}加入了群聊",
+    "memberJoined": "{{name}} 加入了群聊",
+    "memberJoinedList": "{{names}} 加入了群聊",
     "memberJoinedSummary": "{{names}} 及另外 {{others}} 人加入了群聊",
-    "memberFailed": "{{name}}這次沒能回覆",
-    "memberTimeout": "{{name}}太久沒有回覆，這次先跳過",
-    "memberUnavailable": "{{name}}現在無法使用，這次沒有發言",
-    "planFailed": "{{name}}沒排出分工，可以再試一次",
+    "memberFailed": "{{name}} 這次沒能回覆",
+    "memberTimeout": "{{name}} 太久沒回覆，這次先跳過",
+    "memberUnavailable": "{{name}} 暫時無法使用，這次沒有發言",
+    "planFailed": "{{name}} 沒排好分工，可以再試一次",
     "planStopped": "分工已停止",
-    "workdirUnavailable": "{{name}}找不到工作目錄",
-    "stepFailed": "{{name}}這一步出錯了，沒做完",
-    "stepTimeout": "{{name}}太久沒做完，這一步先停下",
-    "stepUnavailable": "{{name}}現在無法使用，這一步沒辦法做",
+    "workdirUnavailable": "{{name}} 找不到工作目錄",
+    "stepFailed": "{{name}} 這一步出錯了，沒做完",
+    "stepTimeout": "{{name}} 這一步逾時了，先停下",
+    "stepUnavailable": "{{name}} 暫時無法使用，這一步沒辦法做",
     "runtimeFailureReason": {
       "unclaimed_timeout": {
-        "summary": "{{name}}未能在等待期限內開始處理，本次請求已結束。",
-        "advice": "請該夥伴的所屬成員檢查對應電腦上的 Cindy 是否正常執行、網路是否連線。",
+        "summary": "{{name}} 未能在等待期限內開始處理，這次請求已結束。",
+        "advice": "請這位夥伴的所屬成員檢查電腦上的 Cindy 是否正常執行、網路是否連線。",
         "details": "確認 Cindy 和網路恢復正常後，請重新傳送訊息。"
+      }
+    },
+    "modelUnavailableRecovery": {
+      "assistant": {
+        "advice": "請發起請求的成員在群組設定中確認自己的執行電腦。",
+        "details": "請發起請求的成員在群組設定中確認自己的執行電腦，在該電腦的「新建任務」中選擇可用模型或智慧路由，再到新話題重試。"
+      },
+      "unknown": {
+        "advice": "請確認是哪位成員在回覆。",
+        "details": "請確認是哪位成員在回覆，檢查該成員的模型可用後再傳送。"
       }
     },
     "runtimeFailure": {
       "REMOTE_DEVICE_LIMIT": {
-        "summary": "{{name}}無法回覆：夥伴所在裝置保留的遠端任務數已達上限。",
-        "advice": "請該夥伴的所屬成員封存不用的任務。",
-        "details": "請該夥伴的所屬成員封存暫時不用的任務，或請遠端電腦的擁有者在「遠端與分享」中提高上限。"
+        "summary": "{{name}} 暫時無法回覆，夥伴所在裝置保留的遠端任務數已達上限。",
+        "advice": "請該夥伴的所屬成員歸檔暫時不用的任務，或請遠端電腦的擁有者在「遠端與分享」裡調高上限。",
+        "details": "請該夥伴的所屬成員歸檔暫時不用的任務，或請遠端電腦的擁有者在「遠端與分享」裡調高上限。"
       },
       "REMOTE_TOTAL_LIMIT": {
-        "summary": "{{name}}無法回覆：遠端電腦保留的任務總數已達上限。",
-        "advice": "請遠端電腦的擁有者釋放不用的任務或提高上限。",
-        "details": "請那台電腦的擁有者釋放暫時不用的任務，或在「遠端與分享」中提高上限。"
+        "summary": "{{name}} 暫時無法回覆，遠端電腦保留的任務總數已達上限。",
+        "advice": "請那台電腦的擁有者清理暫時不用的任務，或在「遠端與分享」裡調高上限。",
+        "details": "請那台電腦的擁有者清理暫時不用的任務，或在「遠端與分享」裡調高上限。"
       },
       "IMAGE_INPUT_UNSUPPORTED": {
-        "summary": "{{name}}無法回覆：目前模型不支援圖片。",
-        "advice": "請切換至支援圖片的模型。",
-        "details": "請切換至支援圖片的模型。"
+        "summary": "{{name}} 暫時無法回覆，目前模型不支援圖片。",
+        "advice": "請切換到支援圖片的模型後再試。",
+        "details": "請切換到支援圖片的模型後再試。"
       },
       "MODEL_UNAVAILABLE": {
-        "summary": "{{name}}無法回覆：目前沒有可用模型。",
-        "advice": "請在夥伴設定中選擇可用模型。",
-        "details": "請在夥伴設定中選擇已連線的可用模型後重新傳送。"
+        "summary": "{{name}} 暫時無法回覆，目前沒有可用模型。",
+        "advice": "請在夥伴設定裡選擇已連線的可用模型，再重新傳送。",
+        "details": "請在夥伴設定裡選擇已連線的可用模型，再重新傳送。"
       },
       "AUTH_REQUIRED": {
-        "summary": "{{name}}無法回覆：模型連線需要重新驗證。",
-        "advice": "請重新連線對應的模型供應商。",
-        "details": "請在設定中重新連線對應的模型供應商後重新傳送。"
+        "summary": "{{name}} 暫時無法回覆，模型連線需要重新驗證。",
+        "advice": "請在設定裡重新連線對應的模型來源，再重新傳送。",
+        "details": "請在設定裡重新連線對應的模型來源，再重新傳送。"
       },
       "RATE_LIMITED": {
-        "summary": "{{name}}無法回覆：模型請求過於頻繁。",
-        "advice": "請稍後重新傳送。",
-        "details": "請稍後重新傳送，或選擇其他可用模型。"
+        "summary": "{{name}} 暫時無法回覆，模型請求太頻繁了。",
+        "advice": "稍後再試，或換一個其他可用模型。",
+        "details": "稍後再試，或換一個其他可用模型。"
       },
       "UPSTREAM_OVERLOADED": {
-        "summary": "{{name}}無法回覆：模型服務暫時繁忙。",
-        "advice": "請稍後重新傳送。",
-        "details": "請稍後重新傳送，或選擇其他可用模型。"
+        "summary": "{{name}} 暫時無法回覆，模型服務暫時繁忙。",
+        "advice": "請稍後重新傳送，或換一個其他可用模型。",
+        "details": "請稍後重新傳送，或換一個其他可用模型。"
       },
       "QUOTA_EXCEEDED": {
-        "summary": "{{name}}無法回覆：模型用量已達上限。",
-        "advice": "請檢查配額或選擇其他模型。",
-        "details": "請檢查對應供應商的配額，或選擇其他可用模型。"
+        "summary": "{{name}} 暫時無法回覆，模型用量已達上限。",
+        "advice": "請檢查對應來源的配額，或換一個其他可用模型。",
+        "details": "請檢查對應來源的配額，或換一個其他可用模型。"
       },
       "NETWORK_ERROR": {
-        "summary": "{{name}}無法回覆：網路連線失敗。",
-        "advice": "請檢查網路或 Proxy。",
-        "details": "請檢查網路或 Proxy 後重新傳送。"
+        "summary": "{{name}} 暫時無法回覆，網路連線失敗。",
+        "advice": "請檢查網路或 Proxy 設定後再重新傳送。",
+        "details": "檢查執行這位夥伴的裝置能否連上模型服務。"
       },
       "RUNTIME_TIMEOUT": {
-        "summary": "{{name}}本次回覆逾時。",
-        "advice": "請重新傳送訊息。",
-        "details": "請重新傳送訊息，或選擇其他可用模型。"
+        "summary": "{{name}} 這次回覆逾時了。",
+        "advice": "請重新傳送訊息，或換一個其他可用模型。",
+        "details": "請重新傳送訊息，或換一個其他可用模型。"
       },
       "RUNTIME_ERROR": {
-        "summary": "{{name}}這次未能回覆。",
-        "advice": "請重新傳送訊息。",
-        "details": "請重新傳送訊息；若仍失敗，請查看記錄並回報問題。"
+        "summary": "{{name}} 這次沒能回覆。",
+        "advice": "可以試著重新傳送訊息。",
+        "details": "如果還是失敗，可以回報問題，並附上出錯的時間。"
       }
     },
     "runtimeFailureSetupHint": "如需調整模型或設定，請在夥伴所屬電腦上處理。",
     "capability": {
-      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} 的工具呼叫未執行：群內授權已失效或不允許此操作。請由該夥伴的所屬成員在目前群組重新發起。",
-      "GROUP_AUTHORIZATION_UNAVAILABLE": "暫時無法核驗 {{name}} 的群聊授權，這次工具呼叫未執行。請在連線恢復後重試。",
-      "ATTACHMENTS_UNAVAILABLE": "部分附件未交給 {{name}}（下載失敗或數量限制）。請重新傳送這次需要的附件。",
-      "ATTACHMENTS_DOWNLOAD_FAILED": "部分附件下載失敗，未能交給 {{name}}。請重新傳送需要的附件。",
-      "ATTACHMENTS_LIMIT_REACHED": "本輪附件數量超過上限，部分附件未能交給 {{name}}。請分批傳送需要的附件。",
-      "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "部分附件下載失敗，另一些超出本輪數量上限，未能交給 {{name}}。請分批重新傳送需要的附件。",
-      "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}，連接你的 Cindy 後才能讓 Cindy 替你工作（你的電腦上現在沒有在線的 Cindy）。",
-      "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}，請先選擇本群組的執行電腦，選好後會繼續這項請求。",
-      "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 在本群組選擇的執行電腦已離線。",
+      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} 沒能執行這個操作，群內授權已失效或未開啟。\n請由該夥伴的所屬成員在群裡重新發起。",
+      "GROUP_AUTHORIZATION_UNAVAILABLE": "暫時無法核驗 {{name}} 的群聊授權，這次操作沒有執行。\n請等連線恢復後再試。",
+      "ATTACHMENTS_UNAVAILABLE": "部分附件未交給 {{name}}，可能是下載失敗或超過數量限制。\n請重新傳送這次需要的附件。",
+      "ATTACHMENTS_DOWNLOAD_FAILED": "部分附件下載失敗，未能交給 {{name}}。\n請重新傳送需要的附件。",
+      "ATTACHMENTS_LIMIT_REACHED": "本輪附件數量超過上限，部分附件未能交給 {{name}}。\n請分批傳送需要的附件。",
+      "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "部分附件下載失敗，另一些超出數量上限，未能交給 {{name}}。\n請分批重新傳送需要的附件。",
+      "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} 的電腦上現在沒有在線的 Cindy，暫時沒法替你工作。\n開啟並連線電腦上的 Cindy 後再試。",
+      "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} 還沒選定這個群的執行電腦。\n先選一台電腦，選好後會自動繼續處理。",
+      "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 為這個群選的執行電腦已離線。\n請先確認那台電腦上的 Cindy 已上線，或改選其他電腦。",
       "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} 目前的模型不支援唯讀查閱專案，這次無法回覆。請該夥伴的所屬成員在本群組為它改用其電腦上的 Codex、Claude Code 或 Pi 模型。"
     }
   },
@@ -360,7 +377,17 @@
     "allowMemberMentionAll": "允許所有成員 @所有人",
     "allowMemberMentionAllHint": "開啟後，所有成員都可 @所有人；關閉時僅群主和管理員可用。僅群主和管理員可變更。",
     "allowMentionAllBots": "允許 @所有夥伴",
-    "allowMentionAllBotsHint": "僅群主可更改。夥伴可能都會回覆，大群請謹慎開啟。此開關不影響 AI 代答。"
+    "allowMentionAllBotsHint": "僅群主可更改。夥伴可能都會回覆，大群請謹慎開啟。此開關不影響 AI 代答。",
+    "topicModeSection": "話題模式",
+    "topicMode": "話題模式",
+    "topicModeHint": "開啟後，群組首頁按新話題排列，回覆留在各自話題內，不支援將話題回覆同步到群組首頁。",
+    "topicModeSwitchTitle": "開啟話題模式？",
+    "topicModeSwitchMessage": "目前群組的夥伴自動回覆為「所有夥伴回覆」。為避免洗版，開啟話題模式後將同時切換為「只有被 @ 的夥伴回覆」。",
+    "topicModeSwitchConfirm": "開啟話題模式",
+    "topicPostPermission": "誰可以發起新話題",
+    "topicPostPermissionAll": "所有成員",
+    "topicPostPermissionManagers": "僅群主和管理員",
+    "replyModeTopicAllNote": "話題模式下，自動回覆僅對群組首頁新話題生效；話題內回覆需 @ 提及或引用對應夥伴。"
   },
   "errors": {
     "memberLimit": "一個群聊需要 2–6 位夥伴",
@@ -381,7 +408,7 @@
     "requestTimeout": "還未確認操作結果，請重新整理查看後再重試。",
     "permissionDenied": "你沒有執行此操作的群管理權限。",
     "serviceError": "群聊服務處理失敗，請稍後重試。",
-    "groupArchived": "本群已封存，無法執行此操作。",
+    "groupArchived": "本群已歸檔，無法執行此操作。",
     "quoteUnavailable": "引用的訊息已刪除或無法查看，已取消引用，請再傳送一次",
     "lifecycleUnavailable": "目前伺服器或電腦尚不支援此操作。",
     "groupDissolved": "群聊已解散，仍可查看有權存取的歷史訊息。",
@@ -390,7 +417,11 @@
     "allHumansMentionForbidden": "僅群主和管理員可以 @所有人。",
     "turnAlreadyStarted": "這位夥伴已開始執行，不能略過",
     "stopOwnershipUnknown": "部分工作未能停止：無法確認由誰發起",
-    "nothingToStop": "目前沒有可停止的工作"
+    "nothingToStop": "目前沒有可停止的工作",
+    "topicPostForbidden": "目前僅群主和管理員可以發起新話題。",
+    "threadShareForbidden": "話題模式下不支援將話題回覆同步到群組首頁。",
+    "topicRootDeleted": "原話題已刪除，無法繼續回覆。",
+    "messageDeleteForbidden": "你沒有權限刪除這則訊息。"
   },
   "followUp": {
     "next": "分工 · 下一步",
@@ -445,7 +476,7 @@
     "remoteUnavailable": "透過電腦連線暫不支援開啟話題。你可以返回這台電腦上的群聊。",
     "unavailableTitle": "暫時無法開啟這個話題",
     "rootUnavailable": "原訊息已刪除或無法查看，暫時不能回覆。",
-    "archived": "群聊已封存，暫時不能傳送訊息。",
+    "archived": "群聊已歸檔，暫時不能傳送訊息。",
     "follow": "追蹤",
     "following": "已追蹤",
     "alsoSend": "同時發到群聊",
@@ -512,7 +543,14 @@
       "card": "卡片"
     },
     "selectText": "選取文字",
-    "repliedToTopic": "回覆了話題"
+    "repliedToTopic": "回覆了話題",
+    "rootDeletedReadOnly": "原話題已刪除，目前僅可瀏覽歷史回覆。",
+    "deleteMessage": "刪除訊息",
+    "deleteMessageTitle": "刪除這則訊息？",
+    "deleteMessageBody": "刪除後無法復原，群組內所有成員都不會再看到這則訊息。",
+    "deleteTopicTitle": "刪除這個話題？",
+    "deleteTopicMessage": "原話題將被刪除且無法復原，既有回覆將保留為唯讀紀錄。",
+    "deleteMessageConfirm": "刪除"
   },
   "mask": {
     "toolAccess": "工具權限",
@@ -614,8 +652,8 @@
     "myTeammates": "我的夥伴",
     "myTeammatesCaption": "決定群組裡其他人能怎樣使用你的夥伴。",
     "manage": "群組管理",
-    "manageHintOwner": "接話方式、負責人、分工、封存與解散",
-    "manageHintAdmin": "接話方式、負責人、分工、封存",
+    "manageHintOwner": "接話方式、負責人、分工、歸檔與解散",
+    "manageHintAdmin": "接話方式、負責人、分工、歸檔",
     "manageCaption": "這一頁只有群主和管理員看得到。",
     "hideHint": "不退出群組，只是不在你的列表中顯示",
     "leaveRowHint": "你的夥伴會和你一起退出",
@@ -638,15 +676,15 @@
     "work": "分工",
     "organizerHint": "安排誰做哪一步；預設是第一位夥伴。",
     "ownFolder": "自動選擇",
-    "archive": "封存群組",
-    "unarchive": "取消封存",
-    "archiveHint": "封存會對所有成員停用本群組，停止新訊息與夥伴執行。歷史記錄保留，之後可透過搜尋找到本群組、查看歷史並取消封存。",
-    "unarchiveHint": "取消封存後，本群組對所有成員恢復新訊息與夥伴執行。",
+    "archive": "歸檔群組",
+    "unarchive": "取消歸檔",
+    "archiveHint": "歸檔會對所有成員停用本群組，停止新訊息與夥伴執行。歷史記錄保留，之後可透過搜尋找到本群組、查看歷史並取消歸檔。",
+    "unarchiveHint": "取消歸檔後，本群組對所有成員恢復新訊息與夥伴執行。",
     "archiveRowHint": "全群停用，保留歷史，之後可以恢復",
     "unarchiveRowHint": "恢復新訊息和夥伴工作",
     "dissolveRowHint": "無法復原，所有人都不能再傳訊息",
-    "archived": "本群已封存，可繼續查看歷史記錄。",
-    "soleOwnerHint": "群組裡只剩你。可以封存群組，保留歷史記錄，以後再恢復使用。",
+    "archived": "本群已歸檔，可繼續查看歷史記錄。",
+    "soleOwnerHint": "群組裡只剩你。可以歸檔群組，保留歷史記錄，以後再恢復使用。",
     "editTitle": "編輯群組資料",
     "name": "群組名稱",
     "topic": "群組主題",
@@ -769,5 +807,10 @@
     "many_other": "{{count}} 則回覆失敗",
     "inlineMany": "{{names}} 等 {{count}} 位夥伴未能回覆",
     "dismissAll": "全部清除"
+  },
+  "topicCard": {
+    "replyTopic": "回覆話題",
+    "expand": "展開",
+    "collapse": "收合"
   }
 }

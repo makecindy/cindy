@@ -7,6 +7,8 @@ import { hostAppSdkAsset } from './hostSdk.js';
 import { GHOST_PIPE_CALL_MAX_TOTAL_MS } from '../../shared/ghost.js';
 import { pagePermissionGrants } from './pagePermissions.js';
 import { createPluginAssets } from './pluginAssets.js';
+import { buildViewPackage, guardViewPackageReply, viewPackagesEnabled } from './viewPackage.js';
+import { MCP_APP_VIEW_PACKAGE_BLOCK_BYTES, type McpAppViewPackage } from '@cindy/maker-shared/mcp-apps';
 import { PluginAppFiles, grantViewResource, type PluginFileAccess } from './pluginFiles.js';
 import { withPluginPageTicket, createPageProgressRelay } from './pluginPageCall.js';
 import type { saveAppDownload } from './downloadFile.js';
@@ -27,7 +29,7 @@ import {
   type ProgressNotification,
 } from '@modelcontextprotocol/sdk/types.js';
 import type { McpAppRecord, McpAppDocument } from '../../shared/mcpApps.js';
-import { hasExecutionComputerFile, MCP_APP_LINK_GRANT_MS, type McpAppLinkAuthorization } from '../../shared/mcpApps.js';
+import { MCP_APP_OFFSCREEN_KEEP_MS, MCP_APP_WINDOW_RETENTION_LIMIT, hasExecutionComputerFile, MCP_APP_LINK_GRANT_MS, type McpAppLinkAuthorization } from '../../shared/mcpApps.js';
 import type { McpAppMessageGuard, McpAppMessageSource } from './message.js';
 import { AppConnection, sharedPluginConnection, type AppServerConfig } from './connection.js';
 import {
@@ -41,6 +43,9 @@ import {
   MCP_APPS_MAX_REMOTE_BYTES,
 } from './protocol.js';
 import { OwnerScopedAppResourceCache } from './appResourceCache.js';
+
+const VIEW_PACKAGE_TTL_MS = 60_000;
+const MAX_PREPARED_VIEW_PACKAGES = 4;
 
 const MCP_APP_TOOL_TIMEOUT_MS = 30 * 60_000;
 export const MCP_APP_COMPOSER_ATTACHMENT_KEY = 'cindy/composer-attachment';
@@ -131,7 +136,13 @@ async function readResourceBytes(result: unknown, uri: string): Promise<{ bytes:
   throw new Error('MCP_APP_COMPOSER_ATTACHMENT_INVALID_RESOURCE');
 }
 
+export interface LocalPluginEnvironment {
+  read(): { region: 'cn' | 'global'; window: { visible: boolean; focused: boolean } };
+  subscribe(changed: () => void): () => void;
+}
+
 export interface McpAppsHostDeps {
+  localPluginEnvironment(caller: string): LocalPluginEnvironment | undefined;
   pluginFiles?: PluginFileAccess;
   owner(): object | undefined;
   config(id: string): AppServerConfig | undefined;
@@ -300,6 +311,13 @@ interface View {
 
   files?: PluginAppFiles;
   assets?: ReturnType<typeof createPluginAssets>;
+  viewPackage?: {
+    description: McpAppViewPackage;
+    bytes?: Buffer;
+    mountAuthorized?: true;
+    expiresAt: number;
+    generation: number;
+  };
   openId?: string;
   owner: object;
   caller: string;
@@ -324,6 +342,7 @@ interface View {
   lastUsed: number;
   unlisten: (() => void)[];
   stopContext?: () => void;
+  localEnvironment?: LocalPluginEnvironment;
   links: Map<string, { url: string; claim: () => void; resolve: (success: boolean) => void }>;
   parseCindyLink?: (url: string) => string | undefined;
   composerDrag?: ComposerDragTickets;
@@ -335,6 +354,7 @@ interface View {
   composerDuplicateReceipts: Set<string>;
 }
 
+const DESKTOP_RETENTION_LIMIT = 4;
 const transientRevisionKey = randomBytes(32).toString('hex');
 export function appServerRevision(config: AppServerConfig, key = transientRevisionKey): string {
   return createHmac('sha256', key)
@@ -345,6 +365,8 @@ export function appServerRevision(config: AppServerConfig, key = transientRevisi
 
 export class McpAppsHost {
   private readonly views = new Map<string, View>();
+  private readonly retainedViews = new Map<View, { offscreenSince: number; finish(evict: boolean): void }>();
+  private readonly waitingForRetention = new Set<{ owner: object; caller: string }>();
   private readonly opening = new Map<
     string,
     { owner: object; caller: string; abort: AbortController }
@@ -375,6 +397,7 @@ export class McpAppsHost {
     policy: ReturnType<typeof appCsp>;
   }>();
   private sweepTimer?: ReturnType<typeof setInterval>;
+  private readonly preparedViewPackages = new Set<View>();
   constructor(private readonly deps: McpAppsHostDeps) {}
 
   serverRevision(config: AppServerConfig): string {
@@ -446,8 +469,9 @@ export class McpAppsHost {
     hostContext: McpUiHostContext,
     openId?: string,
     resolveSdkRef?: (sdk: NonNullable<McpAppDocument['sdk']>) => string | undefined,
+    acceptsViewPackage = false,
   ): Promise<McpAppDocument> {
-    return this.openSource(caller, sessionId, clientId, hostContext, openId, undefined, resolveSdkRef);
+    return this.openSource(caller, sessionId, clientId, hostContext, openId, undefined, resolveSdkRef, acceptsViewPackage);
   }
 
   async openResource(
@@ -457,8 +481,9 @@ export class McpAppsHost {
     hostContext: McpUiHostContext,
     openId?: string,
     resolveSdkRef?: (sdk: NonNullable<McpAppDocument['sdk']>) => string | undefined,
+    acceptsViewPackage = false,
   ): Promise<McpAppDocument> {
-    return this.openSource(caller, sessionId, binding.id, hostContext, openId, binding, resolveSdkRef);
+    return this.openSource(caller, sessionId, binding.id, hostContext, openId, binding, resolveSdkRef, acceptsViewPackage);
   }
 
   private async openSource(
@@ -469,6 +494,7 @@ export class McpAppsHost {
     openId?: string,
     resourceBinding?: McpAppResourceBinding,
     resolveSdkRef?: (sdk: NonNullable<McpAppDocument['sdk']>) => string | undefined,
+    acceptsViewPackage = false,
   ): Promise<McpAppDocument> {
     const owner = this.captureOwner();
     const key = JSON.stringify([caller, sessionId, openId ?? randomUUID()]);
@@ -485,7 +511,7 @@ export class McpAppsHost {
     });
     try {
       return await Promise.race([
-        this.openView(caller, sessionId, clientId, hostContext, pending.abort.signal, openId, resourceBinding, resolveSdkRef),
+        this.openView(caller, sessionId, clientId, hostContext, pending.abort.signal, openId, resourceBinding, resolveSdkRef, acceptsViewPackage),
         cancelled,
       ]);
     } finally {
@@ -516,6 +542,7 @@ export class McpAppsHost {
   }
 
   async releaseCaller(caller: string): Promise<void> {
+    for (const waiter of this.waitingForRetention) if (waiter.caller === caller) this.waitingForRetention.delete(waiter);
     for (const pending of this.opening.values())
       if (pending.caller === caller) pending.abort.abort(new Error('MCP_APP_OPEN_CANCELLED'));
     await Promise.allSettled(
@@ -540,15 +567,13 @@ export class McpAppsHost {
     openId?: string,
     resourceBinding?: McpAppResourceBinding,
     resolveSdkRef?: (sdk: NonNullable<McpAppDocument['sdk']>) => string | undefined,
+    acceptsViewPackage = false,
   ): Promise<McpAppDocument> {
     await this.sweep();
     signal.throwIfAborted();
     const owner = this.deps.owner();
     if (!owner) throw new Error('MCP_APP_OWNER_UNAVAILABLE');
-    if (
-      [...this.views.values()].filter((view) => view.caller === caller).length >=
-      (caller.startsWith('device:') ? 4 : 16)
-    )
+    if (this.callerAtViewLimit(caller))
       throw new Error('MCP_APP_VIEW_LIMIT');
     if (!resourceBinding && sessionId === null) throw new Error('MCP_APP_SESSION_UNAVAILABLE');
     let record = resourceBinding ? undefined : await this.deps.readCard(sessionId!, clientId);
@@ -564,7 +589,8 @@ export class McpAppsHost {
     config.plugin?.assertCurrent(sessionId ?? undefined);
     const remote = caller.startsWith('device:');
     const page = config.plugin?.assetPage(resourceUri);
-    if (remote && page) throw new Error('MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY');
+    const packagePage = remote && acceptsViewPackage && viewPackagesEnabled() ? page : undefined;
+    if (remote && page && !packagePage) throw new Error('MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY');
     if (remote && config.plugin && hasExecutionComputerFile(record))
       throw new Error('MCP_APP_FILES_LOCAL_ONLY');
     const connectionId = record?.connectionId;
@@ -614,19 +640,17 @@ export class McpAppsHost {
       const allowComposerDrag = composerAttachment && sessionId !== null && await this.deps.composerDrag?.(sessionId);
       await resourceBinding?.assertCurrent();
       if (owner !== this.deps.owner()) throw new Error('MCP_APP_OWNER_CHANGED');
-      if (
-        [...this.views.values()].filter((view) => view.caller === caller).length >=
-        (caller.startsWith('device:') ? 4 : 16)
-      )
+      if (this.callerAtViewLimit(caller))
         throw new Error('MCP_APP_VIEW_LIMIT');
       const viewId = randomUUID();
+      const features = caller.startsWith('renderer:') ? config.plugin?.browserFeatures(resourceUri) : undefined;
       const document: McpAppDocument = {
         sdk: { source: hostAppSdkAsset.source, addons: remote ? {
           'cindy/view-state': hostAppSdkAsset.addons['cindy/view-state'],
         } : hostAppSdkAsset.addons },
         viewId,
-        html: resource.html,
-        csp: policy.header,
+        html: packagePage ? '' : resource.html,
+        csp: features?.length ? appCsp(resource.meta, features).header : policy.header,
         policy: policy.csp,
         prefersBorder: resource.meta.prefersBorder !== false,
         ...(resourceBinding?.pluginSession && resourceBinding.readyWhen === 'document-load'
@@ -653,9 +677,13 @@ export class McpAppsHost {
       }, signal);
       signal.throwIfAborted();
       const { toolInfo: _untrustedToolInfo, cindy: _untrustedCindy, ...environmentContext } = hostContext;
+      const localEnvironment = config.plugin && caller.startsWith('renderer:')
+        ? this.deps.localPluginEnvironment(caller) : undefined;
       const context: McpUiHostContext = {
         ...environmentContext,
-        ...(resourceBinding?.projectContext ? { cindy: resourceBinding.projectContext(hostContext) } : {}),
+        ...(resourceBinding?.projectContext || localEnvironment ? {
+          cindy: { ...resourceBinding?.projectContext?.(hostContext), ...localEnvironment?.read() },
+        } : {}),
         ...(tool ? { toolInfo: { tool, id: clientId } } : {}),
         displayMode: 'inline',
         availableDisplayModes:
@@ -728,6 +756,7 @@ export class McpAppsHost {
         resultSent: false,
         lastUsed: Date.now(),
         unlisten: [],
+        localEnvironment,
         stopContext,
         links: new Map(),
         composerDrag: allowComposerDrag ? new ComposerDragTickets() : undefined,
@@ -741,6 +770,17 @@ export class McpAppsHost {
       this.views.set(viewId, view);
       liveView = view;
       stopContext = undefined;
+      if (localEnvironment) {
+        const stopBinding = view.stopContext;
+        const stopWindow = localEnvironment.subscribe(() => {
+          if (!view.closing && this.views.get(viewId) === view && view.owner === this.deps.owner()) {
+            this.applyContext(view, { ...view.context, cindy: {
+              ...(view.context.cindy as Record<string, unknown>), ...localEnvironment.read(),
+            } });
+          }
+        });
+        view.stopContext = () => { stopWindow(); stopBinding?.(); };
+      }
       if (!this.sweepTimer) {
         this.sweepTimer = setInterval(() => {
           void this.sweep().catch(() => {});
@@ -822,6 +862,7 @@ export class McpAppsHost {
           async start() {},
           send: async (message) => {
             if (this.views.get(viewId) !== view || view.generation !== generation) return;
+            if (!view.initialized && 'method' in message && message.method === 'ui/notifications/host-context-changed') return;
             if ('id' in message && message.id === initializeId && 'result' in message && restored) {
               const result = message.result as Record<string, unknown>;
               const capabilities = result.hostCapabilities as Record<string, unknown>;
@@ -841,7 +882,10 @@ export class McpAppsHost {
               const capabilities = result.hostCapabilities as Record<string, unknown>;
               const experimental = {
                 ...(capabilities.experimental as Record<string, unknown> | undefined),
-                ...(view.assets ? { 'cindy/package-assets': { version: 1 } } : {}),
+                ...(view.assets || view.viewPackage?.mountAuthorized ? { 'cindy/package-assets': { version: 1 } } : {}),
+                ...(features?.length ? { 'cindy/browser-features': {
+                  version: 1, ...Object.fromEntries(features.map(feature => [feature, true])),
+                } } : {}),
                 ...(composerAttachment
                   ? { [MCP_APP_COMPOSER_ATTACHMENT_KEY]: { version: 1, maxBytes: MCP_APP_COMPOSER_ATTACHMENT_MAX_BYTES, ...(view.composerDrag ? { drag: { version: 1 } } : {}) } }
                   : {}),
@@ -1291,6 +1335,25 @@ export class McpAppsHost {
         await bridge.connect(scopedTransport);
       };
       try {
+        if (packagePage && config.plugin) {
+          const assertPackageSource = () => {
+            signal.throwIfAborted();
+            if (!viewPackagesEnabled() || owner !== this.deps.owner() || this.views.get(viewId) !== view || view.closing)
+              throw new Error('MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY');
+          };
+          if (this.preparedViewPackages.size >= MAX_PREPARED_VIEW_PACKAGES)
+            throw new Error('MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY');
+          this.preparedViewPackages.add(view);
+          const packed = await buildViewPackage(config.plugin.directory, packagePage, resource.html, assertPackageSource);
+          await this.assertCurrentView(viewId, view);
+          assertPackageSource();
+          const description: McpAppViewPackage = {
+            format: 'tar+gzip', ticket: randomUUID(), entry: packed.entry, size: packed.bytes.length,
+            sha256: packed.sha256, installSha256: config.plugin.packageSha256,
+          };
+          view.viewPackage = { description, bytes: packed.bytes, generation: view.generation, expiresAt: Date.now() + VIEW_PACKAGE_TTL_MS };
+          document.viewPackage = description;
+        }
         await (view.documentReady = connectDocument(bridge));
         if (resourceBinding) {
           await resourceBinding.assertCurrent();
@@ -1400,6 +1463,31 @@ export class McpAppsHost {
       throw new Error('MCP_APP_CARD_UNAVAILABLE');
   }
 
+  async viewPackageOperation(caller: string, sessionId: string | null, id: string, ticket: string, offset?: number) {
+    const view = this.view(caller, sessionId, id);
+    const state = view.viewPackage;
+    const isCurrent = () => {
+      if (!state || view.viewPackage !== state || view.closing || view.generation !== state.generation ||
+          state.description.ticket !== ticket || state.expiresAt <= Date.now() || !viewPackagesEnabled()) return false;
+      try { return this.view(caller, sessionId, id) === view; }
+      catch { return false; }
+    };
+    if (!state || !isCurrent()) throw new Error('MCP_APP_VIEW_UNAVAILABLE');
+    await this.assertCurrentView(id, view);
+    await view.resourceBinding?.assertOperation?.();
+    if (!isCurrent()) throw new Error('MCP_APP_VIEW_UNAVAILABLE');
+    const { bytes } = state;
+    if (offset === undefined) {
+      state.mountAuthorized = true;
+      state.bytes = undefined;
+      this.preparedViewPackages.delete(view);
+      return guardViewPackageReply({ ok: true }, isCurrent);
+    }
+    if (!bytes || offset >= bytes.length) throw new Error('MCP_APP_VIEW_UNAVAILABLE');
+    const data = bytes.subarray(offset, offset + MCP_APP_VIEW_PACKAGE_BLOCK_BYTES).toString('base64');
+    return guardViewPackageReply({ offset, data }, () => !!state.bytes && isCurrent());
+  }
+
   localPackageAssets(viewId: string) { return this.views.get(viewId)?.assets; }
 
   async readPluginFile(viewId: string, token: string, request: Request): Promise<Response> {
@@ -1471,11 +1559,68 @@ export class McpAppsHost {
     if (this.views.get(id) !== view || view.owner !== this.deps.owner() || view.closing && !closingPoll && !view.closingSave) throw new Error('MCP_APP_VIEW_UNAVAILABLE');
   }
 
+  private finishRetention(view: View, evict: boolean): void {
+    const entry = this.retainedViews.get(view);
+    this.retainedViews.delete(view);
+    entry?.finish(evict);
+  }
+
+  private oldestRetainedView(caller?: string): View | undefined {
+    const owner = this.deps.owner();
+    let oldest: View | undefined;
+    let earliest = Infinity;
+    for (const [view, entry] of this.retainedViews) {
+      if ((!caller || view.caller === caller) && view.owner === owner && entry.offscreenSince < earliest) {
+        oldest = view;
+        earliest = entry.offscreenSince;
+      }
+    }
+    return oldest;
+  }
+
+  private callerAtViewLimit(caller: string): boolean {
+    return [...this.views.values()].filter(view => view.caller === caller).length >= (caller.startsWith('device:') ? 4 : 16);
+  }
+
+  requestRetainedViewSlot(caller: string): () => void {
+    if (!this.callerAtViewLimit(caller)) return () => {};
+    const owner = this.captureOwner();
+    const oldest = this.oldestRetainedView(caller);
+    if (oldest) {
+      this.finishRetention(oldest, true);
+      return () => {};
+    }
+    const waiter = { owner, caller };
+    this.waitingForRetention.add(waiter);
+    return () => { this.waitingForRetention.delete(waiter); };
+  }
+
+  async waitForRetentionRelease(caller: string, sessionId: string | null, id: string, offscreenSince: number): Promise<boolean> {
+    const view = this.ownedView(caller, sessionId, id);
+    if (!caller.startsWith('renderer:') || !view.connection.config.plugin || !view.suspended || view.resuming || view.closing)
+      return false;
+    if (this.retainedViews.has(view)) throw new Error('MCP_APP_INVALID_REQUEST');
+    const waiter = [...this.waitingForRetention].find(item => item.caller === caller && item.owner === view.owner);
+    if (waiter) this.waitingForRetention.delete(waiter);
+    const now = Date.now();
+    for (const [retained, entry] of this.retainedViews) {
+      if (retained.owner !== view.owner || entry.offscreenSince + MCP_APP_OFFSCREEN_KEEP_MS <= now) this.finishRetention(retained, true);
+    }
+    if (waiter || offscreenSince + MCP_APP_OFFSCREEN_KEEP_MS <= now) return true;
+    return new Promise(resolve => {
+      this.retainedViews.set(view, { offscreenSince: Math.min(offscreenSince, now), finish: resolve });
+      if ([...this.retainedViews.keys()].filter(retained => retained.caller === caller).length > MCP_APP_WINDOW_RETENTION_LIMIT)
+        this.finishRetention(this.oldestRetainedView(caller)!, true);
+      if (this.retainedViews.size > DESKTOP_RETENTION_LIMIT) this.finishRetention(this.oldestRetainedView()!, true);
+    });
+  }
+
   async setSuspended(caller: string, sessionId: string | null, id: string, suspended: boolean): Promise<void> {
     if (!caller.startsWith('renderer:')) throw new Error('MCP_APP_OWNER_ONLY');
     const view = this.ownedView(caller, sessionId, id);
     if (view.closing || view.suspended === suspended) return;
     if (suspended) { view.assets?.invalidatePending(); view.composerDrag?.invalidate(); view.suspended = true; return; }
+    this.finishRetention(view, false);
     view.resuming = true;
     try { await this.assertCurrentView(id, view); }
     catch (error) { await this.disposeView(id, view); throw error; }
@@ -1564,6 +1709,7 @@ export class McpAppsHost {
       await view.initializeState(message.id);
       if (view.generation !== generation) return;
       this.view(caller, sessionId, id);
+      if (view.localEnvironment) view.bridge.setHostContext(view.context);
     }
     if ('method' in message && message.method.startsWith('ui/notifications/sandbox-')) return;
     if ('method' in message && 'id' in message) {
@@ -1602,13 +1748,16 @@ export class McpAppsHost {
       'safeAreaInsets',
       'deviceCapabilities',
     ] as const;
-    const update = Object.fromEntries(
+    const update: McpUiHostContext = Object.fromEntries(
       allowed.filter((key) => Object.hasOwn(patch, key)).map((key) => [key, patch[key]]),
     );
     if (view.resourceBinding?.projectContext && Object.hasOwn(patch, 'cindy'))
-      update.cindy = view.resourceBinding.projectContext(patch);
-    const next = { ...old, ...update };
-    const changed = JSON.stringify(next) !== JSON.stringify(old);
+      update.cindy = { ...view.resourceBinding.projectContext(patch), ...view.localEnvironment?.read() };
+    this.applyContext(view, { ...old, ...update });
+  }
+
+  private applyContext(view: View, next: McpUiHostContext): void {
+    const changed = JSON.stringify(next) !== JSON.stringify(view.context);
     view.context = next;
     if (!changed) return;
     if (view.suspended || view.resuming) { view.contextDirty = true; return; }
@@ -1669,7 +1818,13 @@ export class McpAppsHost {
     id: string,
     alreadyNotified = false,
   ): Promise<void> {
-    const view = this.view(caller, sessionId, id);
+    const view = this.ownedView(caller, sessionId, id);
+    try { this.view(caller, sessionId, id); }
+    catch (error) {
+      if (view.suspended && view.connection.config.plugin) await this.disposeView(id, view);
+      throw error;
+    }
+    this.finishRetention(view, false);
     view.composerDrag?.invalidate();
     view.composerDrag = undefined;
     const deadline = Date.now() + 1_000;
@@ -1731,6 +1886,9 @@ export class McpAppsHost {
 
   private async disposeView(id: string, view: View, notify?: true | 'MCP_PLUGIN_UNAVAILABLE'): Promise<void> {
     if (this.views.get(id) !== view) return;
+    this.preparedViewPackages.delete(view);
+    view.viewPackage = undefined;
+    this.finishRetention(view, false);
     view.composerDrag?.invalidate();
     view.composerDrag = undefined;
     if (notify && view.initialized && !view.suspended) {
@@ -1870,6 +2028,7 @@ export class McpAppsHost {
   async reset(): Promise<void> {
     pagePermissionGrants.clearServers();
     this.cancelledOpens.clear();
+    this.waitingForRetention.clear();
     for (const pending of this.opening.values())
       pending.abort.abort(new Error('MCP_APP_OWNER_CHANGED'));
     clearInterval(this.sweepTimer);
@@ -1892,6 +2051,10 @@ export class McpAppsHost {
 
   private async sweep(): Promise<void> {
     for (const [id, view] of this.views) {
+      if (view.viewPackage && (view.viewPackage.expiresAt <= Date.now() || !viewPackagesEnabled())) {
+        view.viewPackage.bytes = undefined;
+        this.preparedViewPackages.delete(view);
+      }
       if (view.suspended && view.owner === this.deps.owner()) continue;
       let config: AppServerConfig | undefined;
       try {

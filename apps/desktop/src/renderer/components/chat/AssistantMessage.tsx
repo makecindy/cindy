@@ -4,6 +4,7 @@ import { useBotChatQuote } from '@/features/bots/botChatQuoteContext';
 import { botReplyQuoteFor } from '@/features/bots/botDmQuote';
 import { hasRichAnswer, richAnswerText } from '@cindy/maker-shared/rich-answer';
 import { BotLearningFooter } from '@/features/bots/BotLearningFooter';
+import { MemoryReadsFooter } from '@/components/memory/MemoryReadsFooter';
 import { BotStarterOptions } from '@/features/bots/BotStarterOptions';
 import { stripStarterOptionList } from '../../../shared/botStarterOptions';
 import { BotSessionTaskResultCard } from '@/features/bots/BotSessionTaskResultCard';
@@ -123,6 +124,7 @@ interface AssistantMessageProps {
   simplifiedBotConversation?: boolean;
   failedSamplingAttempt?: boolean;
   botLearning?: unknown;
+  memoryReads?: unknown;
   botStarterOptions?: string[];
   starterOptionsLocked?: boolean;
   botTaskResults?: BotCollaborationMeta[];
@@ -163,6 +165,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   botStartedTasks,
   replyAccess,
   botLearning,
+  memoryReads,
   botStarterOptions,
   starterOptionsLocked,
   turnMoney,
@@ -191,8 +194,15 @@ export const AssistantMessage = memo(function AssistantMessage({
     pluginEngineTask ? null : makerKind,
     currentSessionId ? originDeviceId(sessionFileOrigin) : undefined,
   );
+  const remoteDeviceId = originDeviceId(sessionFileOrigin) ?? null;
   const isRemote = Boolean(remoteHostId);
-  const sharedGuest = isSharedTaskPeer(originDeviceId(sessionFileOrigin) ?? '');
+  const sharedGuest = isSharedTaskPeer(remoteDeviceId ?? '');
+  const learningSurface = sharedGuest
+    ? 'task-readonly'
+    : simplifiedBotConversation
+      ? 'teammate'
+      : 'task';
+  const memoryTargetDeviceId = sharedGuest ? null : remoteDeviceId;
   const forkSupported =
     !isRemote && (pluginEngineTask || !agentKind || (capabilities?.fork?.supported ?? true));
   const handleFork = useForkAtMessage({
@@ -371,7 +381,24 @@ export const AssistantMessage = memo(function AssistantMessage({
       ) : null}
       {simplifiedBotConversation && !isStreaming && content.trim() && botStarterOptions?.length
         ? <BotStarterOptions options={botStarterOptions} locked={starterOptionsLocked === true} /> : null}
-      {simplifiedBotConversation && !isStreaming && content.trim() && <BotLearningFooter receipts={botLearning} />}
+      {!isStreaming && content.trim()
+        && (simplifiedBotConversation || (Array.isArray(botLearning) && botLearning.length > 0)) && (
+        <BotLearningFooter
+          receipts={botLearning}
+          surface={learningSurface}
+          task={workingDir ? { workingDir, remoteHostId } : undefined}
+          remoteDeviceId={memoryTargetDeviceId}
+        />
+      )}
+      {!isStreaming && content.trim() && Array.isArray(memoryReads) && memoryReads.length > 0 && (
+        <MemoryReadsFooter
+          reads={memoryReads}
+          surface={learningSurface}
+          task={workingDir ? { workingDir, remoteHostId } : undefined}
+          remoteDeviceId={memoryTargetDeviceId}
+          compactTop={Array.isArray(botLearning) && botLearning.length > 0}
+        />
+      )}
       {simplifiedBotConversation && !isStreaming && botTaskResults?.length ? (
         <div className="w-full max-w-[560px] min-w-0" data-bot-task-results>
           {botTaskResults.map(card => <BotSessionTaskResultCard key={botTaskResultKey(card)}

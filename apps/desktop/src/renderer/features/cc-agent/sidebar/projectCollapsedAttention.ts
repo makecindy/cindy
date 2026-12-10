@@ -4,6 +4,7 @@ import {
   type SessionInterruptionState,
 } from '@cindy/maker-shared/session-activity';
 import type { RemoteSessionActivityPhase } from '@/features/device-link/remoteSessionActivityStore';
+import { isInterruptedAwaitingAnswer } from '@/hooks/usePendingAlertAttention';
 
 export type CollapsedAttentionTone = 'error' | 'done';
 export type CollapsedProjectAttentionTone = CollapsedAttentionTone;
@@ -40,7 +41,7 @@ export function resolveCollapsedAttention({
   const errorSessionIds: string[] = [];
 
   for (const session of sessions) {
-    if (hasPendingSessionInterruption(session)) {
+    if (hasPendingSessionInterruption(session) && !isInterruptedAwaitingAnswer(session.id)) {
       errorSessionIds.push(session.id);
       continue;
     }

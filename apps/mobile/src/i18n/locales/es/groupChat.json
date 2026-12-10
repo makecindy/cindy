@@ -95,7 +95,14 @@
     "placeholderPlanProposed": "Para cambiar quién hace qué, solo dilo…",
     "placeholderPlanWaiting": "¿Quieres que {{name}} cambie algo? Solo dilo…",
     "placeholderPlanRunning": "Lo que dices va para {{name}}, que está trabajando en ello…",
-    "send": "Enviar"
+    "send": "Enviar",
+    "topicPlaceholder": "Iniciar un tema nuevo…",
+    "titlePlaceholder": "Añadir título (opcional)",
+    "addTitle": "Añadir título",
+    "removeTitle": "Quitar título",
+    "managersOnlyTopicNotice": "Solo el dueño del grupo y los administradores pueden iniciar temas nuevos. Abre un tema existente para responder.",
+    "newTopic": "Nuevo tema",
+    "closeNewTopic": "Cerrar cuadro de tema"
   },
   "timeline": {
     "newMessages_one": "{{count}} nuevo mensaje",
@@ -148,16 +155,26 @@
         "details": "Cuando Cindy y la conexión vuelvan a funcionar, envía el mensaje de nuevo."
       }
     },
+    "modelUnavailableRecovery": {
+      "assistant": {
+        "advice": "Comprueba en los ajustes del grupo en qué equipo se ejecuta el asistente.",
+        "details": "Si enviaste la solicitud, comprueba en los ajustes del grupo qué equipo elegiste para el asistente. En ese equipo, elige un modelo disponible o una ruta inteligente en Nueva tarea y vuelve a probar en un tema nuevo."
+      },
+      "unknown": {
+        "advice": "Comprueba qué miembro iba a responder.",
+        "details": "Comprueba qué miembro iba a responder y si su modelo está disponible. Después, reenvía el mensaje."
+      }
+    },
     "runtimeFailure": {
       "REMOTE_DEVICE_LIMIT": {
-        "summary": "{{name}} no puede responder: el dispositivo del amigo ha alcanzado su límite de sesión remota.",
-        "advice": "Pídale al propietario del amigo que archive las sesiones no utilizadas.",
-        "details": "Pídale al propietario del amigo que archive las sesiones no utilizadas o pídale al propietario de la computadora remota que aumente el límite en Remoto y compartido."
+        "summary": "{{name}} no puede responder: el dispositivo del amigo ha alcanzado su límite de tareas remotas.",
+        "advice": "Pídale al propietario del amigo que archive las tareas no utilizadas.",
+        "details": "Pídale al propietario del amigo que archive las tareas no utilizadas o pídale al propietario de la computadora remota que aumente el límite en Remoto y compartido."
       },
       "REMOTE_TOTAL_LIMIT": {
-        "summary": "{{name}} no puede responder: la computadora remota ha alcanzado su límite total de sesiones remotas.",
-        "advice": "Pide al propietario de la computadora remota que libere las sesiones no utilizadas o aumente el límite.",
-        "details": "Pide al propietario de esa computadora que libere las sesiones no utilizadas o aumente el límite en Remoto y compartido."
+        "summary": "{{name}} no puede responder: la computadora remota ha alcanzado su límite total de tareas remotas.",
+        "advice": "Pide al propietario de la computadora remota que libere las tareas no utilizadas o aumente el límite.",
+        "details": "Pide al propietario de esa computadora que libere las tareas no utilizadas o aumente el límite en Remoto y compartido."
       },
       "IMAGE_INPUT_UNSUPPORTED": {
         "summary": "{{name}} no pudo responder: el modelo actual no admite imágenes.",
@@ -207,15 +224,15 @@
     },
     "runtimeFailureSetupHint": "Para cambiar el modelo o la configuración, use la computadora donde se ejecuta este amigo.",
     "capability": {
-      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} no pudo ejecutar la herramienta: la autorización del grupo ha caducado o no permite esta acción. La persona propietaria del amigo puede volver a solicitarla en este grupo.",
-      "GROUP_AUTHORIZATION_UNAVAILABLE": "No se pudo verificar la autorización de grupo de {{name}}, por lo que la herramienta no se ejecutó. Vuelve a intentarlo cuando se restablezca la conexión.",
-      "ATTACHMENTS_UNAVAILABLE": "Algunos adjuntos no llegaron a {{name}} por un fallo de descarga o por el límite de adjuntos. Vuelve a enviar los archivos necesarios para esta solicitud.",
-      "ATTACHMENTS_DOWNLOAD_FAILED": "Algunos adjuntos no llegaron a {{name}} por un fallo de descarga. Vuelve a enviar los archivos necesarios para esta solicitud.",
-      "ATTACHMENTS_LIMIT_REACHED": "Algunos adjuntos no llegaron a {{name}} por el límite de adjuntos. Vuelve a enviar los archivos necesarios para esta solicitud.",
-      "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Algunos adjuntos no llegaron a {{name}} por un fallo de descarga y por el límite de adjuntos. Vuelve a enviar los archivos necesarios para esta solicitud.",
-      "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, conecta tu Cindy para que Cindy pueda trabajar por ti (ahora no tienes ningún Cindy conectado).",
-      "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}, elige un equipo para este grupo para continuar con la solicitud.",
-      "GROUP_ASSISTANT_DEVICE_OFFLINE": "El equipo que {{name}} eligió para este grupo está desconectado.",
+      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} no pudo ejecutar esta acción porque el permiso del grupo venció o no está permitido.\nPide a la persona propietaria del amigo que vuelva a enviarla en este grupo.",
+      "GROUP_AUTHORIZATION_UNAVAILABLE": "No se pudo verificar el permiso del grupo para {{name}}, así que la acción no se ejecutó.\nVuelve a intentarlo cuando se recupere la conexión.",
+      "ATTACHMENTS_UNAVAILABLE": "Algunos adjuntos no llegaron a {{name}} por un fallo de descarga o el límite de adjuntos.\nVuelve a enviar los archivos necesarios.",
+      "ATTACHMENTS_DOWNLOAD_FAILED": "Algunos adjuntos no se pudieron descargar y no llegaron a {{name}}.\nVuelve a enviar los archivos necesarios.",
+      "ATTACHMENTS_LIMIT_REACHED": "Se superó el límite de adjuntos en este turno y algunos no llegaron a {{name}}.\nEnvía el resto en tandas más pequeñas.",
+      "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Algunos adjuntos fallaron al descargarse y otros superaron el límite para {{name}}.\nVuelve a enviarlos en tandas más pequeñas.",
+      "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} no tiene ningún Cindy en línea en una computadora ahora mismo.\nAbre y conecta Cindy en tu computadora y vuelve a intentarlo.",
+      "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} aún no ha elegido una computadora para este grupo.\nElige una computadora y esta solicitud continuará automáticamente.",
+      "GROUP_ASSISTANT_DEVICE_OFFLINE": "La computadora que {{name}} eligió para este grupo está desconectada.\nConecta Cindy en esa computadora o elige otra.",
       "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} no puede responder aquí: su modelo actual no admite abrir el proyecto en modo de solo lectura. La persona propietaria del amigo puede cambiarlo en este grupo a un modelo de Codex, Claude Code o Pi de su equipo."
     }
   },
@@ -367,7 +384,17 @@
       "noneHint": "Desactiva todos los avisos del sistema de este grupo. Los mensajes no leídos se conservan.",
       "saving": "Guardando…",
       "saveFailed": "No se pudieron guardar las notificaciones. Inténtalo de nuevo."
-    }
+    },
+    "topicModeSection": "Modo temas",
+    "topicMode": "Modo temas",
+    "topicModeHint": "Organiza el canal principal en temas. Las respuestas permanecen dentro de cada tema y no pueden compartirse en el canal principal.",
+    "topicModeSwitchTitle": "¿Activar el modo temas?",
+    "topicModeSwitchMessage": "La respuesta automática está en «Todos los amigos responden». Al activar el modo temas también cambiará a «Solo responden los @mencionados».",
+    "topicModeSwitchConfirm": "Activar modo temas",
+    "topicPostPermission": "Quién puede iniciar nuevos temas",
+    "topicPostPermissionAll": "Todos los miembros",
+    "topicPostPermissionManagers": "Solo dueño del grupo y administradores",
+    "replyModeTopicAllNote": "En modo temas, la respuesta automática solo aplica a temas nuevos del canal principal. Las respuestas dentro de un tema requieren una @mención o cita."
   },
   "errors": {
     "memberLimit": "Un chat grupal necesita de 2 a 6 amigos",
@@ -397,7 +424,11 @@
     "allHumansMentionForbidden": "Solo el dueño del grupo y los administradores pueden usar @todos.",
     "turnAlreadyStarted": "Este amigo ya ha empezado y no se puede omitir",
     "stopOwnershipUnknown": "No se pudo detener parte del trabajo porque no se pudo verificar quién lo solicitó.",
-    "nothingToStop": "No hay trabajo activo que detener."
+    "nothingToStop": "No hay trabajo activo que detener.",
+    "topicPostForbidden": "Solo el dueño del grupo y los administradores pueden iniciar temas nuevos.",
+    "threadShareForbidden": "No se pueden compartir respuestas al canal principal en modo temas.",
+    "topicRootDeleted": "Este tema fue eliminado y ya no acepta respuestas.",
+    "messageDeleteForbidden": "No tienes permiso para eliminar este mensaje."
   },
   "followUp": {
     "next": "Plan · Siguiente paso",
@@ -522,7 +553,14 @@
       "card": "Tarjeta"
     },
     "selectText": "Seleccionar texto",
-    "repliedToTopic": "Respondió al tema"
+    "repliedToTopic": "Respondió al tema",
+    "rootDeletedReadOnly": "Se eliminó el tema original. Las respuestas anteriores quedan en modo de solo lectura.",
+    "deleteMessage": "Eliminar mensaje",
+    "deleteMessageTitle": "¿Eliminar este mensaje?",
+    "deleteMessageBody": "Este mensaje se eliminará de forma permanente para todos los miembros del grupo.",
+    "deleteTopicTitle": "¿Eliminar este tema?",
+    "deleteTopicMessage": "El tema original se eliminará de forma permanente. Las respuestas existentes quedarán en solo lectura.",
+    "deleteMessageConfirm": "Eliminar"
   },
   "mask": {
     "toolAccess": "Acceso a herramientas",
@@ -781,5 +819,10 @@
     "many_other": "{{count}} respuestas fallidas",
     "inlineMany": "{{names}} y {{count}} amigos no pudieron responder",
     "dismissAll": "Borrar todo"
+  },
+  "topicCard": {
+    "replyTopic": "Responder al tema",
+    "expand": "Expandir",
+    "collapse": "Contraer"
   }
 }

@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { createHostPullRequestReader, type GitlabCredentialReader } from './github-pr-read.js';
 import { captureReplyIdentity } from '../assembly/reply-scope.js';
+import { createHostGitWatcher, type WatchHeadDirectory } from './git-watch.js';
+import type { SessionPrRefAction } from '@cindy/maker-shared';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { beginGithubConnect } from '../../../desktop/src/main/scheduler-host/webhook/githubConnect.js';
 import { checkGhBinary, createGithubSetup, type GithubSetup } from '../../../desktop/src/main/git-context/githubSetup.js';
@@ -19,13 +21,15 @@ import { ownerStoragePrefix } from '../../../desktop/src/main/secrets/providerSe
 import { ghostSecretStorageKey, providerOAuthStorageKey } from '../../../desktop/src/shared/providerSecrets.js';
 import { createPluginLogicalIdentity, pluginInstallStoragePart, pluginNewInstallRelId } from '../../../desktop/src/shared/pluginIdentity.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { managePrRefs } from '../../../desktop/src/main/git-context/prRefsStore.js';
+import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import type { GithubAppConnectionState, GithubSetupStartOptions } from '../../../desktop/src/shared/githubSetup.js';
 import { RequestNotSentError, ServerApiError } from '../../../desktop/src/main/serverApiClient.js';
 import { hostOutbound } from '../outbound.mjs';
 import { createCredentialStore } from '../credentials/store.mjs';
 import { readAuthEndpoints } from '../auth/endpoints.mjs';
 import { HostIpcOwnerScopeChangedError } from '../typed-error.mjs';
-import { addHostIpcReplyCheck } from '../ipc-reply-checks.js';
+import { addHostIpcReplyCheck, getHostIpcReplyChecks } from '../ipc-reply-checks.js';
 import { limitHostApiResponse, type createHostServerApi, type GithubRotationReceipt } from '../server-api.js';
 
 type Context = Pick<HostIpcHandlerContext, 'owner' | 'signal'>;
@@ -48,6 +52,8 @@ export interface GithubHostDeps {
   deviceId?: () => string;
   readGitlabToken?: (host: string) => string | null;
   captureGitlabCredentialReader?: () => GitlabCredentialReader | null;
+  watchDirectory?: WatchHeadDirectory;
+  headChanged?: Parameters<typeof createHostGitWatcher>[0]['publish'];
   readGhToken?: () => ReturnType<ReturnType<typeof getSharedGhCliTokenSource>['readTokenDetailed']>;
   setup?: GithubSetup;
   outbound?: Pick<typeof hostOutbound, 'outboundFetch' | 'guardedOutboundFetch'>;
@@ -233,7 +239,12 @@ export function createHostGithubService(deps: GithubHostDeps) {
             },
           });
         },
-        changed: () => { appAccessGeneration++; deps.changed(ctx.owner); },
+        changed: () => {
+          appAccessGeneration++;
+          watches.pause();
+          watches.resume();
+          deps.changed(ctx.owner);
+        },
         now: Date.now,
       });
       return { read, store, credentials, key: secretKey };
@@ -387,15 +398,50 @@ export function createHostGithubService(deps: GithubHostDeps) {
     },
   });
 
+  function captureReplyScope(channel: string) {
+    const credentialScoped = [
+      'git-context:github-app:access', 'git-context:github-read', 'git-context:github-item:resolve',
+      'git-context:pr-refs:manage', 'git-context:watch', 'git-context:unwatch',
+    ].includes(channel);
+    return credentialScoped ? captureReplyIdentity(webhookBaseUrl, () => appAccessGeneration)
+      : captureReplyIdentity(webhookBaseUrl);
+  }
+  const watches = createHostGitWatcher({
+    owner: deps.owner, boundaryPending: deps.isBoundaryPending, held: deps.held, watchDirectory: deps.watchDirectory,
+    captureScope: () => captureReplyScope('git-context:watch'),
+    publish: (stream, owner, change) => deps.headChanged?.(stream, owner, change),
+  });
+
   return {
     managedGhReady,
     pulls,
-    captureReplyScope(channel: string) {
-      const credentialScoped = [
-        'git-context:github-app:access', 'git-context:github-read', 'git-context:github-item:resolve',
-      ].includes(channel);
-      return credentialScoped ? captureReplyIdentity(webhookBaseUrl, () => appAccessGeneration)
-        : captureReplyIdentity(webhookBaseUrl);
+    captureReplyScope,
+    watches,
+    watch(ctx: HostIpcHandlerContext, stream: string, directory: string, enabled: boolean) {
+      admit(ctx);
+      return watches.change(ctx, stream, directory, enabled);
+    },
+    async manageRefs(ctx: Context, { sessionId, ...operation }: { sessionId: string } & (SessionPrRefAction | { action: 'list' })) {
+      const write = operation.action !== 'list';
+      const op = admit(ctx, write);
+      const client = getCurrentDbClientSnapshot();
+      if (!client || client.userId !== ctx.owner.dataOwnerId) throwIpcError('PERMISSION_DENIED', 'No active account owns this request');
+      const scopeIsCurrent = captureReplyScope('git-context:pr-refs:manage');
+      const check = () => {
+        if (!scopeIsCurrent() || client !== getCurrentDbClientSnapshot()) throw new HostIpcOwnerScopeChangedError();
+        op.check();
+        for (const isCurrent of getHostIpcReplyChecks(ctx) ?? []) {
+          if (!isCurrent()) throw new HostIpcOwnerScopeChangedError();
+        }
+      };
+      const refs = await managePrRefs(sessionId, operation as SessionPrRefAction | { action: 'list' }, async ref => {
+        const [status] = await pulls.statuses(ctx, [ref], undefined);
+        check();
+        if (!status?.ok) throwIpcError(status?.reason === 'not-found' ? 'NOT_FOUND' : 'PRECONDITION_FAILED',
+          status?.reason === 'glab-missing' || status?.reason === 'glab-not-logged-in'
+            ? status.reason : 'Unable to verify PR or MR');
+      }, 'ui', check, op.checkWrite);
+      return refs.map(row => ({ ...row, pinned: Boolean(row.pinned), manuallyAdded: Boolean(row.manuallyAdded) }));
     },
     cancelBackground() {
       pending?.close();

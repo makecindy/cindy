@@ -243,7 +243,10 @@
     "liveActivityHint": "進行中のタスクをロック画面とDynamic Islandに表示します。通知とは別の設定で、互いに影響しません。",
     "liveActivitySystemOff": "iOSの設定で{{appName}}のライブアクティビティがオフになっています。表示するには設定でオンにしてください。",
     "liveActivityOpenSystem": "設定を開く",
-    "liveActivitySaveFailed": "この設定は今回の使用中は有効ですが、保存できませんでした。"
+    "liveActivitySaveFailed": "この設定は今回の使用中は有効ですが、保存できませんでした。",
+    "liveUpdates": "ライブアップデート",
+    "liveUpdatesHint": "進行中のタスクをロック画面とステータスバーに表示します。通知とは別の設定で、互いに影響しません。",
+    "liveUpdatesSystemOff": "Androidの設定で{{appName}}のライブアップデートがオフになっています。表示するには設定でオンにしてください。"
   },
   "about": {
     "sectionTitle": "このスマートフォンについて",
@@ -257,8 +260,8 @@
     "connecting": "Relay に接続中",
     "stopped": "Relay 未接続",
     "lastSynced": "最終同期 {{time}}",
-    "canSync": "リモートセッションを同期できます。",
-    "reconnectHint": "ネットワーク回復後、リモートセッションは自動的に再購読されます。",
+    "canSync": "リモートタスクを同期できます。",
+    "reconnectHint": "ネットワーク回復後、リモートタスクは自動的に再購読されます。",
     "resumeHint": "アプリに戻るか再ログインすると接続が回復します。"
   },
   "header": {
@@ -322,8 +325,8 @@
   },
   "account": {
     "logoutConfirmTitle": "ログアウトしますか？",
-    "logoutConfirmRunning": "実行中のセッションがあります。セッションはパソコンで実行を続けますが、このスマートフォンでは受信・操作できなくなり、保存されたアカウントとローカルのリモートミラーも削除されます。",
-    "logoutHint": "このスマホのすべてのアカウントとリモートミラーを削除します。パソコン側のセッションには影響しません。",
+    "logoutConfirmRunning": "実行中のタスクがあります。タスクはパソコンで実行を続けますが、このスマートフォンでは受信・操作できなくなり、保存されたアカウントとローカルのリモートミラーも削除されます。",
+    "logoutHint": "このスマホのすべてのアカウントとリモートミラーを削除します。パソコン側のタスクには影響しません。",
     "logout": "ログアウト",
     "loggingOut": "ログアウト中",
     "loggingOutAccessibility": "ログアウトしています"
@@ -518,7 +521,7 @@
       "triggerScrollKeys": "L2 / R2 ＋ 十字キー上下",
       "triggerScroll": "表示中の内容をスクロール",
       "sendText": "入力した文字を送信",
-      "taskHint": "これらの操作はセッション画面で使えます。音声キーに設定したボタンは音声入力が優先され、離すと文字が入力欄に残ります。"
+      "taskHint": "これらの操作はタスク画面で使えます。音声キーに設定したボタンは音声入力が優先され、離すと文字が入力欄に残ります。"
     }
   },
   "projectInfo": {
@@ -690,5 +693,45 @@
   },
   "sharing": {
     "title": "共有とギフトカード"
+  },
+  "community": {
+    "sectionTitle": "コミュニティ",
+    "officialGroupLabel": "Cindy 公式コミュニティ",
+    "officialGroupHint": "Cindy 内の公式グループチャットに参加して、チームや他のユーザーとフィードバックや活用法を共有できます。"
+  },
+  "autoDiagnostics": {
+    "sectionTitle": "診断とフィードバック",
+    "toggle": "クラッシュとエラーの診断を自動送信",
+    "footer": "ストア版では既定でオフ、TestFlight・Beta・Canary などのテスト版では既定でオンです。いつでもオフにできます。送信するのは匿名化したエラーの種類・エラーコード・件数のみで、チャット内容・添付ファイル・端末内の詳細なデバッグログは送信しません。",
+    "unconfigured": "このビルドでは診断の送信が設定されていません。",
+    "status": {
+      "idle": "送信待ちの診断はありません",
+      "uploading": "送信中…",
+      "pending": "送信待ち {{n}} 件",
+      "lastUpload": "前回の送信 {{time}}",
+      "lastUploadCode": "前回の送信 {{time}} · #{{code}}",
+      "waitingNetwork": "オンラインになると自動で再送します"
+    },
+    "snapshot": "現在の状態スナップショットを送信",
+    "upload": "診断記録を送信",
+    "sending": "送信中…",
+    "enabledFeedback": "オンにしました。クラッシュやエラーが起きると診断を自動送信します。",
+    "disabledFeedback": "オフにしました。端末内の送信待ち診断を消去しました。",
+    "saveFailed": "設定を保存できませんでした。再起動すると元に戻る場合があります。",
+    "result": {
+      "uploaded": "送信しました。番号 #{{code}}",
+      "uploadedCopied": "送信しました。番号 #{{code}} をコピーしました",
+      "uploadedNoCode": "送信しました",
+      "queuedOffline": "ネットワークに接続できません。オンラインになると自動で送信します。",
+      "queuedRetry": "まだ送信できていません。自動で再試行します。",
+      "offline": "ネットワークに接続できません。オンラインで再試行してください。",
+      "unconfigured": "このビルドでは診断の送信が設定されていません。",
+      "consentRequired": "診断を送信する前にプライバシーポリシーに同意してください。",
+      "consentUnknown": "プライバシーへの同意状態を確認できません。しばらくしてから再試行してください。",
+      "authPending": "ログイン状態を確認中です。しばらくしてから再試行してください。",
+      "busy": "送信中です。しばらくお待ちください。",
+      "disabled": "先にクラッシュとエラーの診断の自動送信をオンにしてください。",
+      "failed": "送信に失敗しました。しばらくしてから再試行してください。"
+    }
   }
 }

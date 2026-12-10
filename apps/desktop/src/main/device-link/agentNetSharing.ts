@@ -20,6 +20,7 @@ import { serverApiFetch } from '../serverApiClient.desktop.js';
 import { agentNetClientForRelay, agentNetPeerSnapshot, agentNetRelayConnected, agentNetRelayRoute, currentAgentNetClient, currentAgentNetScopedTarget, isAgentNetActive, openScopedAgentNetAppSocket,
   outgoingAgentNetClient, outgoingAgentNetClientForRelay, setAgentNetScopedSessionRoute } from './agentNetRuntime.js';
 import { currentOfficialAgentNetClient, officialAgentNetBase, outgoingOfficialAgentNetClient } from './agentNetOfficial.js';
+import { desktopAgentNetMediaRoute } from './agentNetMediaRouteStore.js';
 import type { DeviceLinkPeerLinkView, DeviceLinkProviderShareRouteView } from '../../shared/deviceLinkIpc.js';
 import { relayDataPath, secureStorageAvailable, readRelayConfig } from './selfHostedRelayConfig.js';
 import { activeSelfHostedRelay } from './selfHostedRelayRouting.js';
@@ -75,6 +76,7 @@ interface TransportBackoffControl {
   wakeRenew?: () => void;
 }
 interface ProviderListHealth {
+  directoryScope?: string;
   revision: number;
   evidenceRevision?: number;
   invalidatedRevision?: number;
@@ -1451,6 +1453,7 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
   }
   const selected = selectedAgentNetSharingRoute('provider-share');
   const selection = agentNetSelectionKey(), endpoint = getClientEndpoint('deviceLinkApiBaseUrl');
+  const directoryScope = JSON.stringify([selection, endpoint]);
   const assertListScope = () => {
     state.guard();
     if (session !== state || agentNetSelectionKey() !== selection || getClientEndpoint('deviceLinkApiBaseUrl') !== endpoint) {
@@ -1578,6 +1581,7 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
     values[i] = result;
     const health = { ...currentHealth };
     if (result.status === 'fulfilled') {
+      health.directoryScope = directoryScope;
       health.confirmed = { wall: requested.wall, mono: requested.mono }; health.failed = undefined; health.failures = 0;
       health.evidenceRevision = revisions[i];
     } else {
@@ -1618,7 +1622,11 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
         ...known.filter(route => source.route && listIdentityKey(route) === listIdentityKey(source.route)).map(route => route.resourceId),
       ]) };
       publishProviderShareAuthorityObservation({ received, shareIds: new Set(), incomplete: !remaining, isCurrent,
-        ...(received ? { receivedList: { ...snapshot, shares: result.value as ProviderShareReceived[] } }
+        ...(received ? { receivedList: { ...snapshot, shares: result.value as ProviderShareReceived[],
+          previouslyListedShareIds: currentHealth.directoryScope === directoryScope
+            ? new Set(previous.map(item => (item as ProviderShareReceived).shareId)) : undefined,
+          previousConfirmation: currentHealth.directoryScope === directoryScope && !currentHealth.failed
+            && (currentHealth.invalidatedRevision ?? 0) <= (currentHealth.evidenceRevision ?? 0) ? currentHealth.confirmed : undefined } }
           : { owned: { ...snapshot, shares: result.value as ProviderShareOwned[] } }),
       });
     }
@@ -1911,7 +1919,8 @@ function installRoute(state: Session, route: AgentNetSharingRoute): void {
               if (control) { control.failures = 0; control.retryAt = 0; control.serverRetryAt = 0; }
               diagnostic({ stage, outcome: 'ok', grant: delegation, startedAt });
               api = new AgentNetClient(route.server, identity, delegation.issuerCertificate, route.rootPublicKey, delegation, { fetch: outboundFetch,
-                createWebSocket: (url, options) => openLinkWebSocket('agent-net', url, options) });
+                createWebSocket: (url, options) => openLinkWebSocket('agent-net', url, options),
+                mediaRoute: desktopAgentNetMediaRoute(route.server) });
             }
             if (!api) throw new Error('AGENT_NET_SHARING_HOST_UNAVAILABLE');
             stage = 'connect'; startedAt = Date.now();

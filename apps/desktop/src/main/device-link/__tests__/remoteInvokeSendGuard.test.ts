@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
-import { DL_REMOTE_TERMINAL_CHANNEL, DeviceLinkError, FILE_PEER_CHANNEL, ProviderShareScopeChangedError, parseProviderSharePeer, providerShareHostPeer, type DeviceLinkClient, type InvokeResultPayload } from '@cindy/device-link';
+import { DL_REMOTE_TERMINAL_CHANNEL, DL_VOICE_CALL_CHANNEL, DeviceLinkError, FILE_PEER_CHANNEL, ProviderShareScopeChangedError, parseProviderSharePeer, providerShareHostPeer, type DeviceLinkClient, type InvokeResultPayload } from '@cindy/device-link';
 import { routeSessionPeers, type AgentNetSessionLinks } from '@cindy/agent-net';
 import { ServerApiError } from '../../serverApiClient';
 import { ensureInvokeLinkReady, invokeWithClosedLinkRecovery } from '../linkRecovery';
@@ -19,7 +19,8 @@ vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'ht
 const source = ts.createSourceFile('index.ts', readFileSync(new URL('../index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
 const declarations = source.statements.filter((node): node is ts.FunctionDeclaration =>
   ts.isFunctionDeclaration(node) && ['remoteInvoke', 'remoteInvokeLive', 'remoteBackgroundInvoke',
-    'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink', 'onRemoteLinkClosed'].includes(node.name?.text ?? ''));
+    'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink', 'onRemoteLinkClosed',
+    'notifyRemoteLinkClosed'].includes(node.name?.text ?? ''));
 const compiled = ts.transpileModule(declarations.map(node => node.getText(source).replace(/^export /, '')).join('\n'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText;
@@ -29,7 +30,7 @@ type PeerInvoke = (peer: string, channel: string, args: unknown[]) => Promise<un
 function loadAdapters(overrides: Record<string, unknown>) {
   const epochs = overrides.openLinkCloseEpochs as Map<string, number> ?? new Map<string, number>();
   const dependencies = {
-    DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, FILE_PEER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
+    DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, DL_VOICE_CALL_CHANNEL, FILE_PEER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
     parseProviderSharePeer, providerShareHostPeer,
     isLiveShareCatalogRead,
     parseProviderShareAgentDeviceId: (id: string) => id.startsWith('share:') ? id.slice(6) : null,
@@ -74,6 +75,26 @@ function loadAdapters(overrides: Record<string, unknown>) {
 
 const loadRemoteInvoke = (overrides: Record<string, unknown>) => loadAdapters(overrides).remoteInvoke;
 const loadBackgroundInvoke = (overrides: Record<string, unknown>) => loadAdapters(overrides).remoteBackgroundInvoke;
+
+it.each(['direct', 'daemon'] as const)('forwards handoff write receipts through remoteInvoke (%s)', async transport => {
+  const written = vi.fn();
+  const invoke = vi.fn<DeviceLinkClient['invoke']>(async (_peer, _payload, _timeout, options) => {
+    options?.preSend?.();
+    options?.onRequestWritten?.();
+    throw Object.assign(new DeviceLinkError('LINK_NOT_OPEN', 'lost after write'), { inFlight: true });
+  });
+  const reopen = vi.fn();
+  const remoteInvoke = loadRemoteInvoke({
+    client: { invoke }, invokeOutboundViaRemoteDaemon: invoke,
+    isDelegatedToLiveDaemon: () => transport === 'daemon', daemonOutboundLinks: new Set(['peer']), openRemoteLink: reopen,
+  });
+  await expect(remoteInvoke('peer', 'maker:session:handoff', [{}], {
+    preSend: () => {}, onRequestWritten: written,
+  })).rejects.toMatchObject({ inFlight: true });
+  expect(written).toHaveBeenCalledOnce();
+  expect(invoke).toHaveBeenCalledOnce();
+  expect(reopen).not.toHaveBeenCalled();
+});
 
 it.each(['signal', 'stop'] as const)('preserves shared input delivery across %s at the dispatch boundary', async cancel => {
   for (const phase of ['queued', 'sent'] as const) {
@@ -546,7 +567,7 @@ it.each([
     const withOpenLinkDecls = source.statements.filter((node): node is ts.FunctionDeclaration =>
       ts.isFunctionDeclaration(node) && [
         'openRemoteLink', 'remoteInvoke', 'remoteInvokeLive', 'remoteBackgroundInvoke',
-        'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink',
+        'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink', 'notifyRemoteLinkClosed',
       ].includes(node.name?.text ?? ''));
     const withOpenLinkCode = ts.transpileModule(
       withOpenLinkDecls.map(node => node.getText(source).replace(/^export /, '')).join('\n'),
@@ -570,7 +591,7 @@ it.each([
     const epochs = new Map<string, number>();
     let onlineWaitCount = 0;
     const dependencies = {
-      DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, FILE_PEER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
+      DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, DL_VOICE_CALL_CHANNEL, FILE_PEER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
       parseProviderSharePeer, providerShareHostPeer,
       parseProviderShareAgentDeviceId: () => null,
       findReceivedShareForExecution: () => null,
@@ -666,7 +687,7 @@ it.each(['revoked', 'closed', 'valid'] as const)(
     const withOpenLinkDecls = source.statements.filter((node): node is ts.FunctionDeclaration =>
       ts.isFunctionDeclaration(node) && [
         'openRemoteLink', 'remoteInvoke', 'remoteInvokeLive', 'remoteBackgroundInvoke',
-        'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink',
+        'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink', 'notifyRemoteLinkClosed',
       ].includes(node.name?.text ?? ''));
     const withOpenLinkCode = ts.transpileModule(
       withOpenLinkDecls.map(node => node.getText(source).replace(/^export /, '')).join('\n'),
@@ -765,7 +786,7 @@ it.each(['revoked', 'closed', 'valid'] as const)(
     const epochs = new Map<string, number>();
     let authorized = true;
     const dependencies = {
-      DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, FILE_PEER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
+      DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, DL_VOICE_CALL_CHANNEL, FILE_PEER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
       parseProviderSharePeer, providerShareHostPeer,
       parseProviderShareAgentDeviceId: () => null,
       findReceivedShareForExecution: () => null,
@@ -852,7 +873,7 @@ it.each(['both-valid', 'first-revoked', 'both-revoked'] as const)(
     const withOpenLinkDecls = source.statements.filter((node): node is ts.FunctionDeclaration =>
       ts.isFunctionDeclaration(node) && [
         'openRemoteLink', 'remoteInvoke', 'remoteInvokeLive', 'remoteBackgroundInvoke',
-        'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink',
+        'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink', 'notifyRemoteLinkClosed',
       ].includes(node.name?.text ?? ''));
     const withOpenLinkCode = ts.transpileModule(
       withOpenLinkDecls.map(node => node.getText(source).replace(/^export /, '')).join('\n'),
@@ -877,7 +898,7 @@ it.each(['both-valid', 'first-revoked', 'both-revoked'] as const)(
     const epochs = new Map<string, number>();
     let waitCalls = 0;
     const dependencies = {
-      DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, FILE_PEER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
+      DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, DL_VOICE_CALL_CHANNEL, FILE_PEER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
       parseProviderSharePeer, providerShareHostPeer,
       parseProviderShareAgentDeviceId: () => null,
       findReceivedShareForExecution: () => null,
@@ -994,7 +1015,7 @@ it.each(['open-revoked', 'invoke-revoked', 'valid'] as const)(
     const withOpenLinkDecls = source.statements.filter((node): node is ts.FunctionDeclaration =>
       ts.isFunctionDeclaration(node) && [
         'openRemoteLink', 'remoteInvoke', 'remoteInvokeLive', 'remoteBackgroundInvoke',
-        'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink',
+        'backgroundInvokeDevice', 'backgroundInvokeDeviceLive', 'closeRemoteLink', 'notifyRemoteLinkClosed',
       ].includes(node.name?.text ?? ''));
     const withOpenLinkCode = ts.transpileModule(
       withOpenLinkDecls.map(node => node.getText(source).replace(/^export /, '')).join('\n'),
@@ -1017,7 +1038,7 @@ it.each(['open-revoked', 'invoke-revoked', 'valid'] as const)(
 
     const epochs = new Map<string, number>();
     const dependencies = {
-      DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, FILE_PEER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
+      DeviceLinkError, ServerApiError, DL_REMOTE_TERMINAL_CHANNEL, DL_VOICE_CALL_CHANNEL, FILE_PEER_CHANNEL, ensureInvokeLinkReady, invokeWithClosedLinkRecovery,
       parseProviderSharePeer, providerShareHostPeer,
       parseProviderShareAgentDeviceId: () => null,
       findReceivedShareForExecution: () => null,
@@ -1094,3 +1115,22 @@ it.each(['open-revoked', 'invoke-revoked', 'valid'] as const)(
     }
   },
 );
+
+it('refuses to reopen a closed link for remote voice call end cleanup', async () => {
+  const openRemoteLink = vi.fn();
+  const invoke = vi.fn();
+  const remoteInvoke = loadRemoteInvoke({
+    openRemoteLink,
+    client: {
+      isLinkReady: () => false,
+      needsLinkRecovery: () => true,
+      invoke,
+    },
+  });
+
+  await expect(
+    remoteInvoke('peer-voice', DL_VOICE_CALL_CHANNEL, [{ op: 'end', callId: 'call-1' }]),
+  ).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+  expect(openRemoteLink).not.toHaveBeenCalled();
+  expect(invoke).not.toHaveBeenCalled();
+});

@@ -71,12 +71,12 @@ it('lists a teammate task only while it needs the user or runs', () => {
   expect(taskInboxSection({ status: 'archived' }, teammate, now)).toBe('archived');
 });
 
-it('keeps only a teammate\'s own conversations and project tasks with the teammate', () => {
+it('keeps background teammate work out of Pending without excluding ordinary tasks in that workspace', () => {
   const project = '/Users/me/Library/Application Support/Cindy/owners/o1/bots/bot_mia/workspace';
   expect(isTeammateOwnInboxTask({ source: 'bot', companion: { role: 'channel' } })).toBe(true);
   expect(isTeammateOwnInboxTask({ source: 'bot', companion: { role: 'group' } })).toBe(true);
   expect(isTeammateOwnInboxTask({ source: 'scheduler', workingDir: project })).toBe(true);
-  expect(isTeammateOwnInboxTask({ source: 'desktop', projectDir: project, workingDir: '/tmp/elsewhere' })).toBe(true);
+  expect(isTeammateOwnInboxTask({ source: 'desktop', projectDir: project, workingDir: '/tmp/elsewhere' })).toBe(false);
   expect(isTeammateOwnInboxTask({ source: 'desktop', workingDir: '/Users/me/code/app' })).toBe(false);
   expect(isTeammateOwnInboxTask({ source: 'desktop', workingDir: '/Users/me/code/app/.cindy-worktrees/calm-ada' })).toBe(false);
   const now = Date.now();

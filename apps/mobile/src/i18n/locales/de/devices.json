@@ -35,7 +35,7 @@
     "notFound": "Dieses Gerät gehört nicht mehr zu deinem Konto.",
     "deleteDevice": "Gerät löschen",
     "deleteTitle": "{{name}} löschen?",
-    "deleteMessage": "Dieses Gerät aus deinem Konto entfernen und den Fernzugriff trennen. Seine Sitzungen und Dateien bleiben erhalten. Tippe auf dem Gerät auf „Wieder beitreten“, um es zurückzuholen.",
+    "deleteMessage": "Dieses Gerät aus deinem Konto entfernen und den Fernzugriff trennen. Seine Aufgaben und Dateien bleiben erhalten. Tippe auf dem Gerät auf „Wieder beitreten“, um es zurückzuholen.",
     "deleteFailed": "Das Gerät konnte nicht gelöscht werden.",
     "deleteOnline": "Dieser Server unterstützt das Entfernen von Online-Geräten noch nicht. Versuche es nach der Aktualisierung des Dienstes erneut.",
     "deleteRejectedWhileOffline": "Das Gerät konnte nicht gelöscht werden: Der Server führt es noch als online, obwohl es hier als offline angezeigt wird.",
@@ -140,7 +140,7 @@
       "confirm": {
         "title": "Cindy auf „{{name}}“ aktualisieren?",
         "description": "Cindy wird von {{from}} auf {{to}} aktualisiert und auf diesem Gerät neu gestartet. Die Fernverbindung wird kurz unterbrochen.",
-        "busyWarning": "Laufende Aufgaben oder Hintergrundprozesse auf diesem Gerät werden durch den Neustart unterbrochen.",
+        "busyWarning": "Auf diesem Gerät laufen Aufgaben oder Hintergrundarbeiten. Geeignete Gesprächsaufgaben werden nach dem Neustart automatisch fortgesetzt, während Hintergrundbefehle und laufende Generierungen beendet werden.",
         "linuxPermissionHint": "Bei verwalteten Linux-Installationen ist auf dem Zielcomputer ggf. ein Systempasswort erforderlich.",
         "windowsPermissionHint": "Bei Installationen in einem geschützten Ordner ist auf dem Zielcomputer ggf. eine Systemberechtigung erforderlich.",
         "action": "Jetzt aktualisieren"
@@ -239,9 +239,9 @@
     "emptyCopy": "Dieser Computer hat hier noch keine Elemente bereitgestellt.",
     "loadFailed": "Diese Elemente konnten nicht geladen werden",
     "noHosts": "Kein kompatibler Computer verfügbar.",
-    "noConversation": "Für dieses Element gibt es derzeit keine Sitzung zum Öffnen.",
-    "openFailed": "Die Sitzung konnte nicht geöffnet werden",
-    "resolving": "Neueste Sitzung wird geöffnet…",
+    "noConversation": "Für dieses Element gibt es derzeit keine Aufgabe zum Öffnen.",
+    "openFailed": "Die Aufgabe konnte nicht geöffnet werden",
+    "resolving": "Neueste Aufgabe wird geöffnet…",
     "retry": "Erneut versuchen",
     "hostCount": "{{count}} Computer",
     "stale": "Diese Elemente sind möglicherweise veraltet. Aktualisierung nicht möglich."
@@ -295,7 +295,7 @@
       "filterWithCount": "{{label}} {{count}}",
       "controlsSummary": "{{filter}} · Gruppiert nach {{group}}",
       "automation": "Automatisierung",
-      "sessionCount": "{{count}} Sitzungen",
+      "sessionCount": "{{count}} Aufgaben",
       "messageCount": "{{count}} Nachrichten",
       "status": {
         "archived": "Archiviert",
@@ -310,32 +310,32 @@
         "running": "Wird ausgeführt"
       },
       "context": {
-        "matchingTasks": "{{count}} passende Sitzungen",
-        "tasks": "{{count}} Sitzungen",
-        "noMatchingTasks": "Keine passenden Sitzungen",
+        "matchingTasks": "{{count}} passende Aufgaben",
+        "tasks": "{{count}} Aufgaben",
+        "noMatchingTasks": "Keine passenden Aufgaben",
         "noResults": "Keine Ergebnisse für diesen Filter",
         "rows": " · {{count}} Zeilen",
         "detail": "{{result}}{{rows}} · {{filter}} · Gruppiert nach {{group}}",
         "searchResults": "Suchergebnisse",
         "title": {
-          "active": "Aktive Sitzungen",
-          "waiting": "Ausstehende Sitzungen",
-          "automation": "Automatisierungssitzungen",
-          "archived": "Archivierte Sitzungen",
-          "all": "Alle Sitzungen"
+          "active": "Aktive Aufgaben",
+          "waiting": "Ausstehende Aufgaben",
+          "automation": "Automatisierungsaufgaben",
+          "archived": "Archivierte Aufgaben",
+          "all": "Alle Aufgaben"
         },
         "hint": {
           "search": "Die Suche umfasst Titel, Projektpfade, Modelle, Automatisierungsnamen und Nachrichtenvorschauen.",
-          "active": "Öffne eine Sitzung, um sie weiter zu steuern, oder halte sie gedrückt, um mehrere Sitzungen auszuwählen.",
+          "active": "Öffne eine Aufgabe, um sie weiter zu steuern, oder halte sie gedrückt, um mehrere Aufgaben auszuwählen.",
           "waiting": "Berechtigungen, Planprüfungen und Fragen, die du auf deinem Smartphone bestätigen musst, erscheinen hier.",
-          "automation": "Automatisierungssitzungen sind nach Aufgabe gruppiert. Klappe eine Gruppe auf, um einen einzelnen Durchlauf zu öffnen.",
-          "archived": "Halte eine archivierte Sitzung gedrückt, um mehrere Sitzungen auf einmal aus dem Archiv wiederherzustellen oder zu löschen.",
-          "all": "Aktive, archivierte und Automatisierungssitzungen werden für die schnelle Suche gemeinsam angezeigt."
+          "automation": "Automatisierungsaufgaben sind nach Aufgabe gruppiert. Klappe eine Gruppe auf, um einen einzelnen Durchlauf zu öffnen.",
+          "archived": "Halte eine archivierte Aufgabe gedrückt, um mehrere Aufgaben auf einmal aus dem Archiv wiederherzustellen oder zu löschen.",
+          "all": "Aktive, archivierte und Automatisierungsaufgaben werden für die schnelle Suche gemeinsam angezeigt."
         }
       },
       "empty": {
         "search": {
-          "title": "Keine passenden Sitzungen",
+          "title": "Keine passenden Aufgaben",
           "copy": "Versuche es mit einem anderen Titel, Projektpfad, Modell oder Suchbegriff aus einer Nachricht."
         },
         "waiting": {
@@ -343,16 +343,16 @@
           "copy": "Berechtigungsanfragen, Planprüfungen und Fragen erscheinen hier."
         },
         "automation": {
-          "title": "Keine Automatisierungssitzungen",
-          "copy": "Von Automatisierungen erstellte Sitzungen werden nach einem Durchlauf hier gruppiert."
+          "title": "Keine Automatisierungsaufgaben",
+          "copy": "Von Automatisierungen erstellte Aufgaben werden nach einem Durchlauf hier gruppiert."
         },
         "archived": {
-          "title": "Keine archivierten Sitzungen",
-          "copy": "Halte eine Sitzung gedrückt, um mehrere Sitzungen auf einmal zu archivieren oder zu löschen."
+          "title": "Keine archivierten Aufgaben",
+          "copy": "Halte eine Aufgabe gedrückt, um mehrere Aufgaben auf einmal zu archivieren oder zu löschen."
         },
         "active": {
-          "title": "Keine aktiven Sitzungen auf diesem Computer",
-          "copy": "Erstelle eine Sitzung auf deinem Computer oder setze eine fort, dann erscheint sie hier."
+          "title": "Keine aktiven Aufgaben auf diesem Computer",
+          "copy": "Erstelle eine Aufgabe auf deinem Computer oder setze eine fort, dann erscheint sie hier."
         }
       },
       "time": {
@@ -383,23 +383,23 @@
       "empty": {
         "search": {
           "title": "Keine Treffer",
-          "copy": "Versuche es mit einem anderen Projektnamen, Sitzungstitel, Computernamen oder Suchbegriff aus einer Nachricht."
+          "copy": "Versuche es mit einem anderen Projektnamen, Aufgabentitel, Computernamen oder Suchbegriff aus einer Nachricht."
         },
         "waiting": {
           "title": "Keine ausstehenden Anfragen",
           "copy": "Berechtigungsanfragen, Planprüfungen und Fragen erscheinen hier."
         },
         "automation": {
-          "title": "Keine Automatisierungssitzungen",
-          "copy": "Von Automatisierungen erstellte Sitzungen werden hier nach Projekt gruppiert."
+          "title": "Keine Automatisierungsaufgaben",
+          "copy": "Von Automatisierungen erstellte Aufgaben werden hier nach Projekt gruppiert."
         },
         "archived": {
-          "title": "Keine archivierten Sitzungen",
-          "copy": "Wechsle zu „Alle“ oder „Aktiv“, um deine aktuellen Projekte und Sitzungen weiter zu durchsuchen."
+          "title": "Keine archivierten Aufgaben",
+          "copy": "Wechsle zu „Alle“ oder „Aktiv“, um deine aktuellen Projekte und Aufgaben weiter zu durchsuchen."
         },
         "noSession": {
-          "title": "Noch keine Sitzungen",
-          "copy": "Erstelle eine Sitzung auf deinem Computer oder setze eine fort, dann erscheint ihr Projekt hier."
+          "title": "Noch keine Aufgaben",
+          "copy": "Erstelle eine Aufgabe auf deinem Computer oder setze eine fort, dann erscheint ihr Projekt hier."
         }
       },
       "noDevice": {
@@ -429,9 +429,9 @@
         "restore": "Aus Archiv wiederherstellen",
         "unpin": "Lösen"
       },
-      "title": "{{action}}: {{count}} Sitzungen",
-      "description": "Wende {{action}} auf die {{count}} ausgewählten Sitzungen an.",
-      "descriptionWithSkipped": "Wende {{action}} auf {{count}} ausgewählte Sitzungen an; {{skippedCount}} nicht geeignete Sitzungen werden übersprungen."
+      "title": "{{action}}: {{count}} Aufgaben",
+      "description": "Wende {{action}} auf die {{count}} ausgewählten Aufgaben an.",
+      "descriptionWithSkipped": "Wende {{action}} auf {{count}} ausgewählte Aufgaben an; {{skippedCount}} nicht geeignete Aufgaben werden übersprungen."
     }
   },
   "list": {
@@ -447,11 +447,11 @@
       "title": "Nicht am Computer?\nDu kannst trotzdem loslegen.",
       "copy": "Lass Cindy auf deinem Computer arbeiten und verfolge den Fortschritt auf deinem Smartphone.",
       "footerTitle": "Wobei kann dein Computer dir als Nächstes helfen?",
-      "footerCopy": "Starte eine neue Sitzung und verfolge hier ihren Fortschritt.",
-      "newTask": "Neue Sitzung",
+      "footerCopy": "Starte eine neue Aufgabe und verfolge hier ihren Fortschritt.",
+      "newTask": "Neue Aufgabe",
       "tryThese": "Neue Aufgabe ausprobieren",
       "shuffle": "Mehr Ideen anzeigen",
-      "syncHint": "Auf deinem Computer gestartete Sitzungen erscheinen ebenfalls hier.",
+      "syncHint": "Auf deinem Computer gestartete Aufgaben erscheinen ebenfalls hier.",
       "items": {
         "findFile": {
           "label": "Eine Datei auf deinem Computer finden",
@@ -486,17 +486,17 @@
       }
     },
     "thisComputer": "Dieses Gerät",
-    "allConversations": "Alle Sitzungen",
+    "allConversations": "Alle Aufgaben",
     "syncFailed": "Synchronisierung fehlgeschlagen",
     "requestFailed": "Anfrage fehlgeschlagen",
     "loading": "Verfügbare Geräte werden geladen",
-    "untitled": "Unbenannte Sitzung",
+    "untitled": "Unbenannte Aufgabe",
     "connection": {
       "connecting": "Verbindung wird hergestellt",
       "disconnected": "Getrennt"
     },
     "error": {
-      "sessionDeviceNotFound": "Das Gerät dieser Sitzung wurde nicht gefunden. Synchronisiere erneut und versuche es noch einmal.",
+      "sessionDeviceNotFound": "Das Gerät dieser Aufgabe wurde nicht gefunden. Synchronisiere erneut und versuche es noch einmal.",
       "taskDeviceNotFound": "Das Gerät dieser Aufgabe wurde nicht gefunden. Synchronisiere erneut und versuche es noch einmal.",
       "noDevice": "Kein Gerät verfügbar. Aktiviere die Fernsteuerung am Computer und synchronisiere erneut."
     },
@@ -505,11 +505,11 @@
       "cacheSaveFailedDetail": "Prüfe den verfügbaren Speicherplatz auf deinem Smartphone. Du kannst online fortfahren, aber einige Inhalte sind möglicherweise offline nicht verfügbar.",
       "actionFailed": "Aktion fehlgeschlagen",
       "renameFailed": "Umbenennen fehlgeschlagen",
-      "deleteTitle": "Sitzung löschen?",
+      "deleteTitle": "Aufgabe löschen?",
       "deleteMessage": "Dadurch wird „{{title}}“ unwiderruflich gelöscht."
     },
     "a11y": {
-      "selectScope": "Sitzungsumfang auswählen",
+      "selectScope": "Aufgabenumfang auswählen",
       "openMenu": "Menü öffnen",
       "closeMenu": "Menü schließen",
       "openDisplaySettings": "Anzeigeeinstellungen öffnen",
@@ -518,15 +518,15 @@
       "openSettings": "Einstellungen öffnen",
       "syncing": "Synchronisierung läuft",
       "sync": "Erneut synchronisieren",
-      "pinnedConversations": "{{count}} angeheftete Sitzungen",
-      "newRemoteConversation": "Neue Sitzung",
+      "pinnedConversations": "{{count}} angeheftete Aufgaben",
+      "newRemoteConversation": "Neue Aufgabe",
       "renameDevice": "{{label}} umbenennen",
       "project": "Projekt {{title}}",
       "dialogue": "Chat",
       "automation": "Automatisierungen",
-      "openAutomationLatest": "Neueste Sitzung der Automatisierung {{title}} öffnen",
+      "openAutomationLatest": "Neueste Aufgabe der Automatisierung {{title}} öffnen",
       "automationTask": "Automatisierung {{title}}",
-      "openConversation": "Sitzung {{title}} öffnen",
+      "openConversation": "Aufgabe {{title}} öffnen",
       "followedBy": ", betreut von {{names}}",
       "collapse": "{{title}} einklappen",
       "expand": "{{title}} ausklappen",
@@ -549,7 +549,7 @@
       "add": "Bei einem anderen Konto anmelden",
       "syncFailed": "Kontoinformationen konnten nicht aktualisiert werden",
       "runningTitle": "Konto wechseln?",
-      "runningMessage": "Einige Sitzungen laufen noch. Sie werden auf deinem Computer fortgesetzt, aber nach dem Wechsel kannst du sie auf diesem Smartphone nicht mehr empfangen oder steuern.",
+      "runningMessage": "Einige Aufgaben laufen noch. Sie werden auf deinem Computer fortgesetzt, aber nach dem Wechsel kannst du sie auf diesem Smartphone nicht mehr empfangen oder steuern.",
       "switchConfirm": "Weiter"
     },
     "menu": {
@@ -701,7 +701,7 @@
       "sortByHeading": "Sortieren nach",
       "groupHint": {
         "device": "Äußerste Ebene",
-        "dialogue": "Sitzungen ohne Projekt",
+        "dialogue": "Aufgaben ohne Projekt",
         "automation": "Automatisierungsläufe",
         "im": "Aufgaben aus IM-Kanälen"
       },
@@ -723,7 +723,7 @@
         "im": "IM-Aufgaben"
       },
       "taskInfoSection": {
-        "identity": "Sitzungskennzeichen",
+        "identity": "Aufgabenkennzeichen",
         "meta": "Details rechts · in Auswahlreihenfolge"
       },
       "groupIm": "IM",
@@ -781,17 +781,17 @@
     "renameSession": {
       "aiAction": "Mit KI umbenennen",
       "aiGenerate": "Mit KI erstellen",
-      "title": "Sitzung umbenennen",
-      "placeholder": "Sitzungstitel",
-      "savingA11y": "Sitzungstitel wird gespeichert",
-      "saveA11y": "Sitzungstitel speichern"
+      "title": "Aufgabe umbenennen",
+      "placeholder": "Aufgabentitel",
+      "savingA11y": "Aufgabentitel wird gespeichert",
+      "saveA11y": "Aufgabentitel speichern"
     },
     "revoked": {
       "title": "Zugriff widerrufen",
       "body": "„{{deviceName}}“ hat den Fernzugriff dieses Geräts widerrufen. Autorisiere dieses Gerät erneut in den Einstellungen von {{appName}} auf jenem Computer und tippe dann auf „Zugriff erneut versuchen“.",
       "retry": "Zugriff erneut versuchen"
     },
-    "viewAllConversations": "Alle {{count}} Sitzungen anzeigen",
+    "viewAllConversations": "Alle {{count}} Aufgaben anzeigen",
     "viewAllRuns": "Alle {{count}} Ausführungen anzeigen",
     "preview": {
       "needAttention": "{{count}} benötigen Aufmerksamkeit",
@@ -809,27 +809,27 @@
       "manageSection": "Projektverwaltung",
       "projectTitle": "Alle Aufgaben in „{{name}}“ archivieren?",
       "archiveTitle": "Alle Aufgaben archivieren?",
-      "unarchiveTitle": "Alle archivierten Sitzungen wiederherstellen",
+      "unarchiveTitle": "Alle archivierten Aufgaben wiederherstellen",
       "archiveConfirm": "Alle archivieren",
       "unarchiveConfirm": "Alle wiederherstellen",
       "archiveDescription": "{{count}} Aufgaben in „{{name}}“ archivieren.",
       "archiveDescriptionWithSkip": "{{count}} Aufgaben in „{{name}}“ archivieren ({{skip}} bleiben erhalten).",
-      "unarchiveDescription": "{{count}} archivierte Sitzungen in diesem Projekt wiederherstellen? Sie werden von „Archiviert“ nach „Aktiv“ verschoben.",
+      "unarchiveDescription": "{{count}} archivierte Aufgaben in diesem Projekt wiederherstellen? Sie werden von „Archiviert“ nach „Aktiv“ verschoben.",
       "skipRunning": "{{count}} laufende",
       "skipPinned": "{{count}} angeheftete",
       "skipAttached": "{{count}} mit IM verknüpft",
       "skipSeparator": ", ",
       "dirtyWorktreeWarning": "{{count}} worktree(s) enthalten nicht committete Änderungen, die beim Archivieren als Schnappschuss gesichert werden.",
-      "allPinnedOrRunning": "Alle Sitzungen in diesem Projekt sind angeheftet oder laufen. Nichts zu archivieren.",
-      "allPinned": "Alle Sitzungen in diesem Projekt sind angeheftet. Keine wird archiviert.",
-      "allRunning": "Alle Sitzungen in diesem Projekt laufen. Beende sie vor dem Archivieren.",
-      "archiveEmpty": "Keine Sitzungen zum Archivieren in diesem Projekt",
-      "unarchiveEmpty": "Keine archivierten Sitzungen zum Wiederherstellen in diesem Projekt",
+      "allPinnedOrRunning": "Alle Aufgaben in diesem Projekt sind angeheftet oder laufen. Nichts zu archivieren.",
+      "allPinned": "Alle Aufgaben in diesem Projekt sind angeheftet. Keine wird archiviert.",
+      "allRunning": "Alle Aufgaben in diesem Projekt laufen. Beende sie vor dem Archivieren.",
+      "archiveEmpty": "Keine Aufgaben zum Archivieren in diesem Projekt",
+      "unarchiveEmpty": "Keine archivierten Aufgaben zum Wiederherstellen in diesem Projekt",
       "archivePartialFailure": "{{ok}} archiviert, {{fail}} fehlgeschlagen. Bitte erneut versuchen.",
       "unarchivePartialFailure": "{{ok}} wiederhergestellt, {{fail}} fehlgeschlagen. Bitte erneut versuchen.",
       "previewFailed": "Projektaufgaben konnten nicht geladen werden. Bitte erneut versuchen.",
       "unsupported": "Auf diesem Computer ist eine neuere Cindy-Version für die Projektarchivierung erforderlich.",
-      "skippedNotice": "{{skip}} Sitzungen übersprungen"
+      "skippedNotice": "{{skip}} Aufgaben übersprungen"
     }
   },
   "detail": {
@@ -839,7 +839,7 @@
       "automation": "Automatisierung",
       "archived": "Archiviert",
       "all": "Alle",
-      "a11y": "Sitzungen nach {{label}} filtern"
+      "a11y": "Aufgaben nach {{label}} filtern"
     },
     "group": {
       "project": "Projekt",
@@ -851,13 +851,13 @@
       "active": "Aktiv",
       "waiting": "Ausstehend",
       "automation": "Automatisierung",
-      "activeA11y": "Aktive Sitzungen filtern",
-      "waitingA11y": "Ausstehende Sitzungen filtern",
-      "automationA11y": "Automatisierungssitzungen filtern"
+      "activeA11y": "Aktive Aufgaben filtern",
+      "waitingA11y": "Ausstehende Aufgaben filtern",
+      "automationA11y": "Automatisierungsaufgaben filtern"
     },
     "search": {
-      "openA11y": "Remote-Sitzungen durchsuchen",
-      "closeA11y": "Suche nach Remote-Sitzungen schließen",
+      "openA11y": "Remote-Aufgaben durchsuchen",
+      "closeA11y": "Suche nach Remote-Aufgaben schließen",
       "label": "Suchen",
       "placeholder": "Titel oder Inhalte durchsuchen…",
       "clearA11y": "Suche leeren",
@@ -866,15 +866,15 @@
       "close": "Schließen"
     },
     "filters": {
-      "collapseA11y": "Sitzungsfilter einklappen",
-      "expandA11y": "Sitzungsfilter ausklappen",
+      "collapseA11y": "Aufgabenfilter einklappen",
+      "expandA11y": "Aufgabenfilter ausklappen",
       "label": "Filter"
     },
     "selection": {
-      "count": "{{count}} Sitzungen ausgewählt",
+      "count": "{{count}} Aufgaben ausgewählt",
       "canAct": "Aktionen verfügbar",
       "cannotAct": "Keine Aktionen verfügbar",
-      "clearA11y": "Sitzungsauswahl aufheben"
+      "clearA11y": "Aufgabenauswahl aufheben"
     },
     "bulk": {
       "pinning": "Wird angeheftet",
@@ -882,38 +882,38 @@
       "archiving": "Wird archiviert",
       "restoring": "Wird wiederhergestellt",
       "deleting": "Wird gelöscht",
-      "pinA11y": "Ausgewählte Sitzungen anheften",
-      "unpinA11y": "Ausgewählte Sitzungen lösen",
-      "archiveA11y": "Ausgewählte Sitzungen archivieren",
-      "restoreA11y": "Ausgewählte Sitzungen aus Archiv wiederherstellen",
-      "deleteA11y": "Ausgewählte Sitzungen löschen",
+      "pinA11y": "Ausgewählte Aufgaben anheften",
+      "unpinA11y": "Ausgewählte Aufgaben lösen",
+      "archiveA11y": "Ausgewählte Aufgaben archivieren",
+      "restoreA11y": "Ausgewählte Aufgaben aus Archiv wiederherstellen",
+      "deleteA11y": "Ausgewählte Aufgaben löschen",
       "cancelA11y": "Sammelaktion abbrechen",
       "partialFailure": "{{done}} verarbeitet, {{failed}} fehlgeschlagen (wiederhergestellt, du kannst es erneut versuchen).",
-      "noArchivable": "Keine archivierbaren aktiven Sitzungen in der Auswahl.",
-      "noPinnable": "Keine anheftbaren aktiven Sitzungen in der Auswahl.",
-      "noRestorable": "Keine archivierten Sitzungen in der Auswahl.",
-      "noUnpinnable": "Keine angehefteten Sitzungen in der Auswahl.",
-      "noDeletable": "Keine löschbaren Sitzungen in der Auswahl.",
-      "noneModifiable": "Keine der ausgewählten Sitzungen kann geändert werden."
+      "noArchivable": "Keine archivierbaren aktiven Aufgaben in der Auswahl.",
+      "noPinnable": "Keine anheftbaren aktiven Aufgaben in der Auswahl.",
+      "noRestorable": "Keine archivierten Aufgaben in der Auswahl.",
+      "noUnpinnable": "Keine angehefteten Aufgaben in der Auswahl.",
+      "noDeletable": "Keine löschbaren Aufgaben in der Auswahl.",
+      "noneModifiable": "Keine der ausgewählten Aufgaben kann geändert werden."
     },
     "automationScope": {
       "eyebrow": "Automatisierung",
       "title": "Automatisierung",
-      "emptyCopy": "Nach der Ausführung der Aufgabe erscheint hier die Sitzung jeder Ausführung.",
+      "emptyCopy": "Nach der Ausführung der Aufgabe erscheint hier die Aufgabe jeder Ausführung.",
       "emptyTitle": "Diese Aufgabe hat noch keinen Ausführungsverlauf"
     },
     "projectScope": {
       "eyebrow": "Projekt",
-      "emptyCopy": "Starte eine neue Sitzung in diesem Projekt.",
-      "emptyTitle": "Dieses Projekt hat noch keine Sitzungen"
+      "emptyCopy": "Starte eine neue Aufgabe in diesem Projekt.",
+      "emptyTitle": "Dieses Projekt hat noch keine Aufgaben"
     },
     "subtitle": {
-      "deviceActive": "{{deviceName}} · {{count}} aktive Sitzungen",
-      "activeAndProjects": "{{count}} aktive Sitzungen · {{projects}} Projekte"
+      "deviceActive": "{{deviceName}} · {{count}} aktive Aufgaben",
+      "activeAndProjects": "{{count}} aktive Aufgaben · {{projects}} Projekte"
     },
     "row": {
       "a11yAutomationGroup": "Automatisierungsgruppe {{title}}",
-      "a11ySession": "Sitzung {{title}}",
+      "a11ySession": "Aufgabe {{title}}",
       "a11yCollapse": "{{title}} einklappen",
       "a11yExpand": "{{title}} ausklappen",
       "collapse": "Einklappen",
@@ -922,13 +922,13 @@
     "badge": {
       "waiting": "Ausstehend {{count}}",
       "automationPrefix": "Automatisierung",
-      "sessionCount": "{{count}} Sitzungen",
+      "sessionCount": "{{count}} Aufgaben",
       "aggregate": "Gruppiert",
       "running": "Wird ausgeführt",
       "unread": "Ungelesen {{count}}"
     },
     "child": {
-      "openA11y": "Automatisierungssitzung {{title}} öffnen"
+      "openA11y": "Automatisierungsaufgabe {{title}} öffnen"
     },
     "viewAllRuns": "Alle {{count}} Ausführungen anzeigen"
   },
@@ -1098,7 +1098,7 @@
     "deleteReceiptMissing": "Es ist keine Bestätigung eingegangen. Der Freund wurde möglicherweise bereits gelöscht.",
     "deleteCheckList": "Kehre zur Liste zurück und aktualisiere sie. Prüfe vor einem erneuten Versuch, ob der Assistent noch angezeigt wird.",
     "artifactsEmpty": "Noch keine Artefakte. Bitte deinen Freund, etwas zu erstellen.",
-    "openSourceTask": "Ursprüngliche Sitzung öffnen",
+    "openSourceTask": "Ursprüngliche Aufgabe öffnen",
     "modelFollowsDefault": "Standard-Modellkette verwenden",
     "modelOverride": "Eigene Modellkette dieses Freundes wird verwendet",
     "modelsUnavailable": "Keine nutzbaren Modelle. Prüfe die Modelleinstellungen dieses Freundes auf deinem Computer und aktualisiere dann.",
@@ -1271,10 +1271,10 @@
     "sendUnreachable": "Deine Nachricht hat den Hauptcomputer „{{device}}“ nicht erreicht; er ist möglicherweise offline. Du kannst auf einem anderen Computer fortfahren."
   },
   "sessionImport": {
-    "search": "Sitzungen oder Ordner suchen",
+    "search": "Aufgaben oder Ordner suchen",
     "rescan": "Erneut suchen",
-    "emptyDescription": "Cindy kann Sitzungen aus diesen Werkzeugen importieren. Nach der Nutzung eines Werkzeugs hier erneut suchen.",
-    "noMatch": "Keine passenden Sitzungen",
+    "emptyDescription": "Cindy kann Aufgaben aus diesen Werkzeugen importieren. Nach der Nutzung eines Werkzeugs hier erneut suchen.",
+    "noMatch": "Keine passenden Aufgaben",
     "dialogue": "Chat",
     "archived": "Archiviert",
     "unsupported": "Format noch nicht unterstützt",
@@ -1297,32 +1297,32 @@
     "queued": "Wartet",
     "copy": "Originalverlauf wird kopiert",
     "verify": "Fortsetzung wird geprüft",
-    "groupTasks_one": "{{count}} Sitzung",
+    "groupTasks_one": "{{count}} Aufgabe",
     "selected_one": "{{count}} ausgewählt · {{size}}",
-    "importCount_one": "{{count}} Sitzung importieren",
-    "progressTitle_one": "{{count}} Sitzung wird importiert",
+    "importCount_one": "{{count}} Aufgabe importieren",
+    "progressTitle_one": "{{count}} Aufgabe wird importiert",
     "messages_one": "{{count}} Nachricht wird gespeichert",
-    "resultTitle_one": "{{count}} Sitzung importiert",
+    "resultTitle_one": "{{count}} Aufgabe importiert",
     "sumReady_one": "{{count}} bereit zum Fortsetzen",
     "sumAction_one": "{{count}} benötigt Aufmerksamkeit",
     "sumFailed_one": "{{count}} fehlgeschlagen",
-    "groupTasks_other": "{{count}} Sitzungen",
+    "groupTasks_other": "{{count}} Aufgaben",
     "selected_other": "{{count}} ausgewählt · {{size}}",
-    "importCount_other": "{{count}} Sitzungen importieren",
-    "progressTitle_other": "{{count}} Sitzungen werden importiert",
+    "importCount_other": "{{count}} Aufgaben importieren",
+    "progressTitle_other": "{{count}} Aufgaben werden importiert",
     "messages_other": "{{count}} Nachrichten werden gespeichert",
-    "resultTitle_other": "{{count}} Sitzungen importiert",
+    "resultTitle_other": "{{count}} Aufgaben importiert",
     "sumReady_other": "{{count}} bereit zum Fortsetzen",
     "sumAction_other": "{{count}} benötigen Aufmerksamkeit",
     "sumFailed_other": "{{count}} fehlgeschlagen",
     "entry": "Aus anderen Werkzeugen importieren",
-    "found_one": "{{count}} Sitzung auf {{device}} gefunden",
-    "found_other": "{{count}} Sitzungen auf {{device}} gefunden",
-    "scanning": "Sitzungen auf dem Computer werden gesucht…",
-    "loadFailed": "Sitzungen auf dem Computer konnten nicht gelesen werden. Erneut versuchen.",
-    "emptyTitle": "Keine Sitzungen zum Importieren auf dem Computer",
-    "confirmBody_one": "Importiert {{count}} Sitzung und benötigt bis zu {{size}} Speicherplatz. Der Import läuft im Hintergrund auf dem Computer und kann jederzeit gestoppt werden. Zum Starten erneut tippen.",
-    "confirmBody_other": "Importiert {{count}} Sitzungen und benötigt bis zu {{size}} Speicherplatz. Der Import läuft im Hintergrund auf dem Computer und kann jederzeit gestoppt werden. Zum Starten erneut tippen.",
+    "found_one": "{{count}} Aufgabe auf {{device}} gefunden",
+    "found_other": "{{count}} Aufgaben auf {{device}} gefunden",
+    "scanning": "Aufgaben auf dem Computer werden gesucht…",
+    "loadFailed": "Aufgaben auf dem Computer konnten nicht gelesen werden. Erneut versuchen.",
+    "emptyTitle": "Keine Aufgaben zum Importieren auf dem Computer",
+    "confirmBody_one": "Importiert {{count}} Aufgabe und benötigt bis zu {{size}} Speicherplatz. Der Import läuft im Hintergrund auf dem Computer und kann jederzeit gestoppt werden. Zum Starten erneut tippen.",
+    "confirmBody_other": "Importiert {{count}} Aufgaben und benötigt bis zu {{size}} Speicherplatz. Der Import läuft im Hintergrund auf dem Computer und kann jederzeit gestoppt werden. Zum Starten erneut tippen.",
     "background": "Dieses Panel kann geschlossen werden. Der Import läuft auf dem Computer weiter.",
     "missingDir": "Der ursprüngliche Ordner existiert nicht mehr. Zum Fortsetzen einen Ordner auf dem Computer auswählen.",
     "title": "Aus anderen Werkzeugen importieren"

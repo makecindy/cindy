@@ -43,6 +43,8 @@ import { dbToMakerAgentKind } from '../../../desktop/src/shared/agentKindConvers
 import { DEFAULT_MODEL_COMPACTION_PCT } from '../../../desktop/src/shared/modelContextLimit.ts';
 import { MESSAGE_METADATA_REFRESH } from '../events.mjs';
 import { explicitPorts } from './explicit-ports.ts';
+import { isSessionSharedTaskActive } from '../../../desktop/src/main/device-link/sharedTaskDispatch.js';
+import { sharedNativeSessionNeedsAccountIndexScrub } from '../../../desktop/src/main/im/shared/channelSessionLanes.ts';
 
 type Log = ContextOverflowRolloverDeps['log'];
 
@@ -111,7 +113,8 @@ export function createHostContextRecoveryRollover(host: HostRecoveryPorts, runti
     listCompanionSessionIds: (sessionId) => listBotRecallSessionIds(sessionId, COMPANION_SESSION_IDS_LIMIT),
     sendToSessionHint: undefined,
     needsNativeSessionHandoff: undefined,
-    getRuntimeSession: undefined,
+    needsSharedAccountIndexRebuild: (id, row) => sharedNativeSessionNeedsAccountIndexScrub(id, row, isSessionSharedTaskActive(id)),
+    getRuntimeSession: sessionId => host.getMaker().getSession(sessionId),
     rehydrateColdPiRuntimeForWindowVerification: host.rehydrateColdPiRuntimeForWindowVerification,
     getSessionRow: readSession,
     classifyCodexHistory: (threadId: string) => classifyCodexHistoryWithPorts({

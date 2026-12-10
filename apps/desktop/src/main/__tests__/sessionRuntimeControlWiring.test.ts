@@ -143,6 +143,50 @@ function handlerBody(source: string, channel: string, nextChannel: string): stri
   return source.slice(start, end);
 }
 
+describe('live shared quota route admissions', () => {
+  it('revokes recovery before credential registration can wait on persistence', async () => {
+    const controller = new AbortController();
+    const owner = { cancelLiveQuotaRecovery: vi.fn(() => controller.abort()) };
+    const registerPending = vi.fn(async () => { expect(controller.signal.aborted).toBe(true); });
+    const source = handlerBody(registerSource, 'export async function registerPendingCredentialSwitchForSession(',
+      'export function clearPendingCredentialSwitchForSession(').replace('export ', '');
+    const compiled = ts.transpileModule(source + '\nreturn registerPendingCredentialSwitchForSession;', {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+    const register = new Function('agentInputCoordinatorHolder', 'registerPendingCredentialSwitchWith',
+      'pendingCredentialSwitchPorts', compiled)(owner, registerPending, () => ({}));
+
+    await register('task', { model: 'alternative', providerId: 'provider' });
+    expect(owner.cancelLiveQuotaRecovery).toHaveBeenCalledExactlyOnceWith('task');
+    expect(registerPending).toHaveBeenCalledOnce();
+  });
+
+  it('revokes recovery before an admitted provider-group reassignment waits for the old turn', async () => {
+    const controller = new AbortController();
+    const owner = { cancelLiveQuotaRecovery: vi.fn(() => controller.abort()) };
+    const superseded = 'Provider group switch superseded';
+    const waiting = new Error('Reached the idle boundary');
+    const waitForIdle = vi.fn(async () => {
+      expect(controller.signal.aborted).toBe(true);
+      throw waiting;
+    });
+    const source = handlerBody(registerSource, '    switchAgentLocation: async (sessionId, route, switchOptions) => {',
+      '    isTurnRunning: (sessionId) => maker.getSession(sessionId)?.isTurnRunning() ?? false,');
+    const compiled = ts.transpileModule('return ({' + source + '}).switchAgentLocation;', {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+    const reassign = new Function('agentInputCoordinatorHolder', 'waitForProviderGroupTurnIdle',
+      'PROVIDER_GROUP_SUPERSEDED_ERROR', compiled)(owner, waitForIdle, superseded);
+
+    await expect(reassign('task', {}, { isCurrent: () => false })).rejects.toThrow(superseded);
+    expect(owner.cancelLiveQuotaRecovery).not.toHaveBeenCalled();
+    await expect(reassign('task', {}, { isCurrent: () => true })).rejects.toBe(waiting);
+    expect(owner.cancelLiveQuotaRecovery).toHaveBeenCalledExactlyOnceWith('task');
+    expect(waitForIdle).toHaveBeenCalledExactlyOnceWith('task');
+  });
+});
+
+
 const axisHandlers = new Map<string, string>();
 const registerAst = ts.createSourceFile('register.ts', registerSource, ts.ScriptTarget.Latest, true);
 const switchAst = ts.createSourceFile('sessionAgentSwitchHandler.ts', readFileSync(
@@ -2225,6 +2269,48 @@ describe('Desktop recovery assembly ordering and fences', () => {
     h.pendingSwitch.set('s', { targetAgentKind: 'claude-code', sameAgentSelection: true });
     expect(deps.sendToSessionHint('s')).toBe(hint);
     expect(registerSource).toMatch(/new AgentInputCoordinator\(\{\s*sendToSessionHint: confirmedSendToSessionHint,/);
+  });
+
+  it('preserves initiatorSessionId when confirmedSendToSessionHint dynamically reads an ACP session hint', async () => {
+    const h = recoveryFixture(); const deps = await recoveryAssembly(h.bindings);
+    let helperEnabled = true;
+    const acpSession = {
+      sendToSessionInitiatorId: 'initiator-1',
+      sendToSessionHint: { agentKind: 'acp', supportsRemote: false, initiatorSessionId: 'initiator-1' },
+      readSendToSessionHint: vi.fn(async () => helperEnabled ? { agentKind: 'acp', supportsRemote: false } : undefined),
+    };
+    const getSession = (h.bindings.maker as { getSession: ReturnType<typeof vi.fn> }).getSession;
+    getSession.mockReturnValue(acpSession);
+
+    expect(await deps.sendToSessionHint('s', 'send')).toEqual({
+      agentKind: 'acp',
+      supportsRemote: false,
+      initiatorSessionId: 'initiator-1',
+    });
+    expect(await deps.sendToSessionHint('s', 'live')).toEqual({
+      agentKind: 'acp',
+      supportsRemote: false,
+      initiatorSessionId: 'initiator-1',
+    });
+
+    helperEnabled = false;
+    expect(await deps.sendToSessionHint('s', 'send')).toBeUndefined();
+
+    helperEnabled = true;
+    h.pendingSwitch.set('s', { targetAgentKind: 'codex' });
+    expect(await deps.sendToSessionHint('s', 'send')).toBeUndefined();
+    expect(await deps.sendToSessionHint('s', 'live')).toEqual({
+      agentKind: 'acp',
+      supportsRemote: false,
+      initiatorSessionId: 'initiator-1',
+    });
+    h.pendingSwitch.clear();
+
+    acpSession.readSendToSessionHint.mockImplementationOnce(async () => {
+      getSession.mockReturnValue({ id: 'replacement' });
+      return { agentKind: 'acp', supportsRemote: false };
+    });
+    expect(await deps.sendToSessionHint('s', 'send')).toBeUndefined();
   });
 
   it('reads an active companion role only while its link and profile are active', async () => {

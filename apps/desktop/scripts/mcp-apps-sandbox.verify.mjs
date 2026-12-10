@@ -235,6 +235,7 @@ try {
       const composerDrag = process.env.CINDY_MCP_APP_TEST_COMPOSER_DRAG === '1';
       const dragAttachments = [], dragTray = new Map();
       host=new McpAppsHost({
+        localPluginEnvironment: () => undefined,
         composerDrag: composerDrag ? () => supportsComposerDrag(process.platform, process.versions.electron) : undefined,
         hasComposerAttachment: composerDrag ? async ({resourceKey}) => dragTray.has(resourceKey) : undefined,
         sendComposerAttachment: composerDrag ? async ({name,resourceKey,bytes}) => {

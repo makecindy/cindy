@@ -42,12 +42,13 @@ vi.mock('@/lib/memorySettingsStore', () => ({
   getMakerMemoryEnabled: () => true,
 }));
 
+const errorBannerLog = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/logger', () => ({
-  createLogger: () => ({
+  createLogger: (name: string) => ({
     debug: vi.fn(),
     info: vi.fn(),
     warn: vi.fn(),
-    error: vi.fn(),
+    error: name === 'maker/error-banner' ? errorBannerLog : vi.fn(),
   }),
 }));
 
@@ -4158,6 +4159,172 @@ describe('makerChatStore text delta batching', () => {
     expect(messageService.dismissError).not.toHaveBeenCalled();
   });
 
+  it('Host error receipts cannot attach an old projection or dirty row to a newer equal-text error', () => {
+    Object.assign(window.electronAPI, { hostClientMode: true });
+    const error = 'worker turn failed';
+    const emit = (errorInstanceId: string) => onEvent?.({
+      sessionId: SESSION_ID, event: { type: 'error', source: 'claude-code', data: { isTerminal: true, message: error, errorInstanceId } },
+    });
+    emit('first');
+    emit('second');
+    onInputProjection?.({ ...projection(SESSION_ID, { error }), errorInstanceId: 'first', errorPersistId: 'row-a' });
+    for (const detail of [{ errorInstanceId: 'first' }, {}]) {
+      onErrorPersisted?.({ sessionId: SESSION_ID, persistId: 'row-a', ...detail });
+      expect(makerChatStore.getSnapshot(SESSION_ID)).toMatchObject({ errorInstanceId: 'second', errorPersistId: null });
+    }
+    onErrorPersisted?.({ sessionId: SESSION_ID, persistId: 'row-b', errorInstanceId: 'second' });
+    expect(makerChatStore.getSnapshot(SESSION_ID).errorPersistId).toBe('row-b');
+  });
+
+  it.each(['committed', 'write failed'] as const)('dismisses only the receipt row for a synthetic Host error (%s)', async (outcome) => {
+    Object.assign(window.electronAPI, { hostClientMode: true });
+    const receipt = Promise.withResolvers<string>();
+    const message = '检测到空响应，自动续跑已暂停。';
+    if (outcome === 'committed') input.persistTurnErrorDeferred.mockReturnValueOnce(receipt.promise);
+    onEvent?.({ sessionId: SESSION_ID, event: { type: 'error', source: 'claude-code', data: {
+      isTerminal: true, message, reason: 'silent-stop-exhausted',
+      ...(outcome === 'committed' ? { errorInstanceId: 'first' } : {}),
+    } } });
+    const dismissed = makerChatStore.clearError(SESSION_ID);
+    onEvent?.({ sessionId: SESSION_ID, event: { type: 'error', source: 'claude-code', data: {
+      isTerminal: true, message, errorInstanceId: 'second',
+    } } });
+    receipt.resolve('first-row');
+    await expect(dismissed).resolves.toBe(outcome === 'committed');
+    expect(makerChatStore.getSnapshot(SESSION_ID)).toMatchObject({ errorInstanceId: 'second', errorPersistId: null });
+    if (outcome === 'committed') expect(messageService.dismissError).toHaveBeenCalledExactlyOnceWith(SESSION_ID, 'first-row');
+    else {
+      expect(input.persistTurnErrorDeferred).not.toHaveBeenCalled();
+      expect(messageService.dismissError).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(['native', 'coordinator'] as const)('dismisses an unbound %s error through its Host recovery ID', async (source) => {
+    Object.assign(window.electronAPI, { hostClientMode: true });
+    const message = 'ordinary terminal error';
+    const emit = (errorInstanceId: string) => onEvent?.({ sessionId: SESSION_ID,
+      event: { type: 'error', source: 'claude-code', data: { isTerminal: true, message, errorInstanceId } } });
+    onInputProjection?.({ ...projection(SESSION_ID, { error: message }),
+      errorInstanceId: source === 'native' ? 'first' : undefined,
+      tailRecovery: { id: 'first-recovery', action: 'dismiss' },
+    });
+    if (source === 'native') emit('first');
+    expect(makerChatStore.getSnapshot(SESSION_ID)).toMatchObject({ error: message, errorPersistId: null });
+    expect(input.persistTurnErrorDeferred).not.toHaveBeenCalled();
+    const dismissal = makerChatStore.clearError(SESSION_ID);
+    expect(makerChatStore.getSnapshot(SESSION_ID).error).toBeNull();
+    await dismissal;
+    expect(input.clearError).toHaveBeenCalledExactlyOnceWith(SESSION_ID, { expectedTailRecoveryId: 'first-recovery' });
+    emit('second');
+    onErrorPersisted?.({ sessionId: SESSION_ID, persistId: 'row-a', errorInstanceId: 'first' });
+    await flushPromises();
+    expect(makerChatStore.getSnapshot(SESSION_ID)).toMatchObject({ error: message, errorInstanceId: 'second', errorPersistId: null });
+    expect(messageService.dismissError).not.toHaveBeenCalled();
+  });
+
+  it.each(['same session', 'new owner generation', 'reopened session'] as const)(
+    'keeps a late Host receipt for the clicked error only in the %s',
+    async (boundary) => {
+      Object.assign(window.electronAPI, { hostClientMode: true });
+      let resolveReceipt = (_id: string): void => {};
+      input.persistTurnErrorDeferred.mockImplementationOnce(() => new Promise((resolve) => {
+        resolveReceipt = resolve;
+      }));
+      emitGatewayProxyTokenFailure({
+        isTerminal: true, reason: 'gateway-proxy-token-invalid',
+        message: LITELLM_INVALID_PROXY_TOKEN, errorInstanceId: 'first',
+      });
+      expect(input.persistTurnErrorDeferred).toHaveBeenCalledTimes(1);
+      expect(makerChatStore.getSnapshot(SESSION_ID)).toMatchObject({ errorInstanceId: 'first', errorPersistId: null });
+
+      const dismissed = makerChatStore.clearError(SESSION_ID);
+      expect(makerChatStore.getSnapshot(SESSION_ID).error).toBeNull();
+      await flushPromises();
+      if (boundary === 'new owner generation') setDataOwnerGeneration('owner-a', 2);
+      if (boundary === 'reopened session') makerChatStore.purgeSession(SESSION_ID);
+      onInputProjection?.({ ...projection(SESSION_ID, { error: LITELLM_INVALID_PROXY_TOKEN }), errorInstanceId: 'second' });
+
+      resolveReceipt('row-a');
+      await expect(dismissed).resolves.toBe(boundary === 'same session');
+      expect(makerChatStore.getSnapshot(SESSION_ID)).toMatchObject({ errorInstanceId: 'second', errorPersistId: null });
+      if (boundary === 'same session') {
+        expect(messageService.dismissError).toHaveBeenCalledExactlyOnceWith(SESSION_ID, 'row-a');
+      } else {
+        expect(messageService.dismissError).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it.each(['replacement', 'replacement without recovery', 'accepted', 'same recovery', 'owner changed', 'session reopened'] as const)(
+    'settles the in-flight receipt exactly once when a guarded Host dismissal is %s',
+    async (outcome) => {
+      Object.assign(window.electronAPI, { hostClientMode: true });
+      const receipt = Promise.withResolvers<string>();
+      input.persistTurnErrorDeferred.mockReturnValueOnce(receipt.promise);
+      const error = LITELLM_INVALID_PROXY_TOKEN;
+      emitGatewayProxyTokenFailure({
+        isTerminal: true, reason: 'gateway-proxy-token-invalid', message: error, errorInstanceId: 'first',
+      });
+      const first = projection(SESSION_ID, { error, errorInstanceId: 'first',
+        tailRecovery: { id: 'first-recovery', action: 'dismiss' } });
+      const second = projection(SESSION_ID, { error, errorInstanceId: 'second',
+        tailRecovery: { id: 'second-recovery', action: 'dismiss' } });
+      onInputProjection?.(first);
+      expect(input.persistTurnErrorDeferred).toHaveBeenCalledTimes(1);
+      expect(makerChatStore.getSnapshot(SESSION_ID)).toMatchObject({
+        errorInstanceId: 'first', errorPersistId: null, hostErrorTailRecoveryId: 'first-recovery',
+      });
+      const reply = outcome === 'accepted' ? projection(SESSION_ID) : outcome === 'same recovery' ? first :
+        outcome === 'replacement without recovery' ? { ...second, tailRecovery: undefined } : second;
+      input.clearError.mockResolvedValueOnce(reply);
+      const dismissed = makerChatStore.clearError(SESSION_ID);
+      await flushPromises();
+      expect(input.clearError).toHaveBeenCalledExactlyOnceWith(SESSION_ID, { expectedTailRecoveryId: 'first-recovery' });
+      expect(messageService.dismissError).not.toHaveBeenCalled();
+      if (outcome === 'owner changed') setDataOwnerGeneration('owner-a', 2);
+      if (outcome === 'session reopened') makerChatStore.purgeSession(SESSION_ID);
+      if (outcome === 'owner changed' || outcome === 'session reopened') onInputProjection?.(second);
+
+      receipt.resolve('row-a');
+      const disposesOriginal = outcome === 'replacement' || outcome === 'replacement without recovery';
+      await expect(dismissed).resolves.toBe(disposesOriginal);
+      if (disposesOriginal) {
+        expect(messageService.dismissError).toHaveBeenCalledExactlyOnceWith(SESSION_ID, 'row-a');
+      } else {
+        expect(messageService.dismissError).not.toHaveBeenCalled();
+      }
+      expect(makerChatStore.getSnapshot(SESSION_ID)).toMatchObject({
+        errorInstanceId: reply.errorInstanceId, errorPersistId: null,
+      });
+    },
+  );
+
+  it('Host snapshots repair missed terminal events and keep the newest complete projection', () => {
+    Object.assign(window.electronAPI, { hostClientMode: true });
+    const version = (sequence: number) => ({ host: 'fixture', sequence });
+    onEvent?.({ sessionId: SESSION_ID, event: { type: 'error', source: 'claude-code',
+      data: { isTerminal: true, message: 'previous error', errorInstanceId: 'first', hostProjectionVersion: version(1) } } });
+    const show = (sequence: number, instance: string, error: string, persistId: string) =>
+      onInputProjection?.({ ...projection(SESSION_ID, { error }), errorInstanceId: instance,
+        errorPersistId: persistId, hostProjectionVersion: version(sequence) });
+    show(3, 'second', 'current error', 'row-b');
+    show(2, 'first', 'previous error', 'row-a');
+    expect(makerChatStore.getSnapshot(SESSION_ID)).toMatchObject({
+      error: 'current error', errorInstanceId: 'second', errorPersistId: 'row-b',
+    });
+  });
+
+  it('Host snapshots publish a queue pause without an error instance', () => {
+    Object.assign(window.electronAPI, { hostClientMode: true });
+    onInputProjection?.({ ...projection(SESSION_ID, { error: 'provider failed' }), errorInstanceId: 'first',
+      errorPersistId: 'row-a', hostProjectionVersion: { host: 'fixture', sequence: 4 } });
+    onInputProjection?.({ ...projection(SESSION_ID, { error: 'write failed', queuePaused: true }),
+      hostProjectionVersion: { host: 'fixture', sequence: 5 } });
+    expect(makerChatStore.getSnapshot(SESSION_ID)).toMatchObject({
+      error: 'write failed', queuePaused: true, errorPersistId: null, errorInstanceId: undefined,
+    });
+  });
+
   async function closeSameTextErrorBeforeItPersists(
     message: string,
     extra: Partial<AgentInputProjection> = {},
@@ -4616,9 +4783,33 @@ describe('makerChatStore text delta batching', () => {
     );
   });
 
-  it('keeps remote auth retry side effects in the primary renderer', async () => {
+  it('logs the Claude exit diagnostic without logging the preceding user message', async () => {
+    makerChatStore.ensureInitialMessages(SESSION_ID);
+    await flushPromises();
+    emitDbMessageCreated({
+      id: 'private-user-row', clientId: 'private-user-client', role: 'user',
+      content: 'private prompt sentinel', createdAt: '2026-01-01T00:00:01.000Z',
+    });
+    const message = 'Claude Code process exited (exit code: 1, last event: message_delta). Cause unknown.';
+    onEvent?.({ sessionId: SESSION_ID, event: {
+      type: 'error', source: 'claude-code',
+      data: { reason: 'sdk_stream_crashed', sdkError: 'unknown', message, isTerminal: true },
+    } });
+    await flushPromises();
+    expect(errorBannerLog).toHaveBeenCalledWith('SDK error surfaced to user', expect.stringContaining(message));
+    expect(JSON.stringify(errorBannerLog.mock.lastCall)).not.toContain('private prompt sentinel');
+    expect(makerChatStore.getSnapshot(SESSION_ID).error).toBe(message);
+  });
+
+  it.each([
+    { ownsRemoteAuthRetry: false, data: { sdkError: 'authentication_failed', message: '401 expired' } },
+    { ownsRemoteAuthRetry: true, data: {
+      sdkError: 'unknown', message: 'Claude Code process exited (pid: 14012, last request ID: req_401). Cause unknown.',
+      processExit: { pid: 14012, lastRequestId: 'req_401', exitCode: 1 },
+    } },
+  ])('avoids remote auth retry for $data.message with retry ownership $ownsRemoteAuthRetry', async ({ ownsRemoteAuthRetry, data }) => {
     makerChatStore.__teardownGlobalListeners();
-    makerChatStore.initGlobalListeners({ ownsRemoteAuthRetry: false });
+    makerChatStore.initGlobalListeners({ ownsRemoteAuthRetry });
     vi.mocked(sessionService.get).mockResolvedValue({
       agentKind: 'cc',
       remoteHostId: 'remote-host',
@@ -4647,7 +4838,7 @@ describe('makerChatStore text delta batching', () => {
       event: {
         type: 'error',
         source: 'claude-code',
-        data: { sdkError: 'authentication_failed', message: '401 expired' },
+        data,
         agentMeta: { sdkSessionId: 'sdk-1' },
       },
     });
@@ -4657,7 +4848,7 @@ describe('makerChatStore text delta batching', () => {
     expect(window.electronAPI.maker.closeSession).not.toHaveBeenCalled();
     expect(input.enqueue).not.toHaveBeenCalled();
     expect(input.persistTurnErrorDeferred).not.toHaveBeenCalled();
-    expect(makerChatStore.getSnapshot(SESSION_ID).error).toBe('401 expired');
+    expect(makerChatStore.getSnapshot(SESSION_ID).error).toBe(data.message);
   });
 
   it('persists the original remote auth error when retry enqueue rejects asynchronously', async () => {

@@ -42,6 +42,7 @@ import { persistNewSessionCreationDraft } from '@/session/persistNewSessionCreat
 import { noteLocalSend } from '@/session/localSendMotion';
 import { useLocalNetworkStatus } from '@/device-link/localNetworkStatus';
 import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
+import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
 import { incomingShareSlotOrder } from '@/session/mobileLocalAttachmentUpload';
 import { outboxCreationRetryIdentity } from '@/session/cancelledCreationDraft';
 import { prepareNewSessionCreation, reserveNewSessionCreation, type NewSessionCreationPreparationInput } from '@/session/prepareNewSessionCreation';
@@ -59,6 +60,7 @@ import {
 } from '@/session/newSessionForm';
 import {
   useNewSessionStashedDraft,
+  useStableNewSessionDefaultDeviceOptions,
   useNewSessionWorkspacePreferences,
   useNewSessionWorkspaceActions,
   useNewSessionInitialWorkspace,
@@ -110,6 +112,11 @@ import { simpleScreenSafeAreaEdges } from '@/platform/chrome/SimpleStackHeader';
 import { NativeChromeBackButton } from '@/platform/chrome/NativeChromeBackButton';
 import { SystemNavigationBack, useSystemNavigationBack } from '@/platform/chrome/SystemNavigationBack';
 import { NewSessionLayout } from '@/session/NewSessionLayout';
+import {
+  createdSessionRouteParams,
+  releaseCreatedSessionEditorState,
+  replaceCreatedSessionRoute,
+} from '@/session/sessionDrawerNavigation';
 import { useSessionPaneLayout } from '@/session/ResidentHomeList';
 import { readComposerEntry, useComposerDock } from '@/session/composerMorph';
 import { useComposerPillOpen } from '@/session/useComposerPillOpen';
@@ -307,6 +314,7 @@ import {
   shouldRetryRemoteBrowseDrives,
   normalizeCreateSessionResult,
   isNewSessionDraftMissingPayloadOnly,
+  mergeLiveNewSessionDeviceOptions,
   parseNewSessionDeviceOptions,
   pickAgentDefaultRuntime,
   pickNewSessionDefaultDevice,
@@ -566,6 +574,7 @@ interface WorktreeBranchListSnapshot {
   target: { deviceId: string; workingDir: string };
   branches: string[];
   remoteDefaultBranch?: string;
+  remoteBranches?: string[];
   loading: boolean;
   failed: boolean;
 }
@@ -652,6 +661,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     getConnectionEpoch,
     getDevicePresenceEpoch,
     getPresenceAvailability,
+    getPresenceSnapshots,
     invoke,
     openLink,
     holdBackgroundConnection,
@@ -661,21 +671,52 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     status: deviceLinkStatus,
     connectionEpoch,
     presenceVersion,
+    availabilityVersion,
+    rosterVersion,
+    lastPresenceBatch,
   } = useDeviceLink();
+  const revokedDevices = useRevokedDevices();
   const deviceLinkStatusRef = useRef(deviceLinkStatus);
   deviceLinkStatusRef.current = deviceLinkStatus;
   const routeDeviceFallback = useMemo<NewSessionDeviceOption | null>(
     () => routeDeviceId ? { deviceId: routeDeviceId, name: deviceDisplayName(routeDeviceId, routeDeviceName) } : null,
     [routeDeviceId, routeDeviceName],
   );
-  const deviceOptions = useMemo(
+  const routeDeviceOptions = useMemo(
     () => parseNewSessionDeviceOptions(params.deviceOptions, routeDeviceFallback),
     [params.deviceOptions, routeDeviceFallback],
   );
   const routeDeviceExplicit = !!routeDeviceId
-    && (readRouteString(params.deviceExplicit) === '1' || !!initialWorkingDir || deviceOptions.length <= 1);
+    && (readRouteString(params.deviceExplicit) === '1' || !!initialWorkingDir || routeDeviceOptions.length <= 1);
   const [selectedDeviceId, setSelectedDeviceId] = useState(routeDeviceId);
   const [selectedDeviceName, setSelectedDeviceName] = useState(routeDeviceName);
+  const deviceOptions = useMemo(
+    () => {
+      void presenceVersion;
+      void availabilityVersion;
+      void rosterVersion;
+      void lastPresenceBatch;
+      return mergeLiveNewSessionDeviceOptions({
+        routeOptions: routeDeviceOptions,
+        presenceSnapshots: getPresenceSnapshots?.() ?? [],
+        revokedDeviceIds: revokedDevices,
+        selfDeviceId: auth.deviceId,
+        pinnedDeviceIds: selectedDeviceId ? [selectedDeviceId] : (routeDeviceId ? [routeDeviceId] : []),
+      });
+    },
+    [
+      auth.deviceId,
+      availabilityVersion,
+      getPresenceSnapshots,
+      lastPresenceBatch,
+      presenceVersion,
+      revokedDevices,
+      rosterVersion,
+      routeDeviceId,
+      routeDeviceOptions,
+      selectedDeviceId,
+    ],
+  );
   const [newSessionPreferences, setNewSessionPreferences] = useState<NewSessionStoredPreferences | null>(null);
   const newSessionPreferencesRef = useRef(newSessionPreferences);
   newSessionPreferencesRef.current = newSessionPreferences;
@@ -683,14 +724,27 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const workspaceKindPreferenceOverridesRef = useRef<Record<string, NewSessionWorkspaceKind>>({});
   const [newSessionPreferencesLoaded, setNewSessionPreferencesLoaded] = useState(false);
   const [devicePickerOpen, setDevicePickerOpen] = useState(false);
+  const defaultDeviceScopeKey = [
+    auth.deviceId ?? '',
+    routeDeviceId,
+    routeDeviceName,
+    initialWorkingDir ?? '',
+    routeDeviceExplicit ? 'explicit' : 'default',
+  ].join('|');
+  const defaultDeviceOptions = useStableNewSessionDefaultDeviceOptions({
+    routeDeviceOptions,
+    deviceOptions,
+    newSessionPreferencesLoaded,
+    scopeKey: defaultDeviceScopeKey,
+  });
   const preferredDefaultDevice = useMemo(
     () => pickNewSessionDefaultDevice({
-      deviceOptions,
+      deviceOptions: defaultDeviceOptions,
       preferredDeviceId: newSessionPreferences?.device?.deviceId,
       routeDevice: routeDeviceFallback,
       routeDeviceExplicit,
     }),
-    [deviceOptions, newSessionPreferences?.device?.deviceId, routeDeviceExplicit, routeDeviceFallback],
+    [defaultDeviceOptions, newSessionPreferences?.device?.deviceId, routeDeviceExplicit, routeDeviceFallback],
   );
   const selectedDeviceOption = useMemo(
     () => deviceOptions.find((option) => option.deviceId === selectedDeviceId) ?? routeDeviceFallback,
@@ -1618,12 +1672,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     routeDeviceId,
     routeDeviceName,
     routeDeviceExplicit,
-    deviceOptions,
+    devicePickerOpen,
     appliedDefaultDeviceKeyRef,
     preferredDefaultDevice,
     setSelectedDeviceId,
     setSelectedDeviceName,
-    setDevicePickerOpen,
   });
 
   useNewSessionDefaultSelection({
@@ -3839,6 +3892,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           target,
           branches,
           remoteDefaultBranch,
+          remoteBranches: result.remoteBranches,
           loading: false,
           failed: false,
         });
@@ -5525,9 +5579,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           deferredWorktree: Boolean(worktreeCreationIntent),
         });
         if (navigation.isFocused()) {
-          router.replace({
-            pathname: '/sessions/[sessionId]',
-            params: { sessionId: fastSessionId, deviceId: deviceAtCreate, deviceName: selectedDeviceName },
+          replaceCreatedSessionRoute(navigation, router, {
+            sessionId: fastSessionId,
+            deviceId: deviceAtCreate,
+            deviceName: selectedDeviceName,
           });
         }
         return;
@@ -5884,8 +5939,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           releaseNavigationListener?.();
           releaseNavigationListener = undefined;
           if (index < 0 || index >= state.index) return;
-          navigation.dispatch({ type: 'RESET', target: state.key, payload: { ...state, index: state.index - 1,
-            routes: state.routes.filter(route => route.key !== origin) } });
+          const nextState = releaseCreatedSessionEditorState(state, origin);
+          if (!nextState) return;
+          navigation.dispatch({ type: 'RESET', target: state.key, payload: nextState });
         };
         const resetEditor = () => {
           releaseNavigationListener?.();
@@ -6022,10 +6078,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         syncedComposerDraftRef.current?.clearSyncedDraft('sent');
       }
       if (navigation.isFocused()) {
-        const destination = { pathname: '/sessions/[sessionId]' as const,
-          params: { sessionId, deviceId: deviceIdSnapshot, deviceName: selectedDeviceName } };
-        if (finishingAttachments) router.push(destination);
-        else router.replace(destination);
+        const destinationParams = { sessionId, deviceId: deviceIdSnapshot, deviceName: selectedDeviceName };
+        if (finishingAttachments) {
+          const pushParams = createdSessionRouteParams(navigation.getState(), destinationParams);
+          router.push({ pathname: '/sessions/[sessionId]' as const, params: pushParams });
+        } else {
+          replaceCreatedSessionRoute(navigation, router, destinationParams);
+        }
       }
     } catch (err) {
       if (!isCurrentOwner()) return;
@@ -6691,19 +6750,19 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       setComposerVoiceHoldArmed(false);
       firstMessageInputRef.current?.blur();
       Keyboard.dismiss();
-      router.replace({
-        pathname: '/sessions/[sessionId]',
-        params: {
-          sessionId: result.sessionId,
-          deviceId: selectedDeviceId,
-          deviceName: selectedDeviceName,
-          ...(goalSetError ? {
-            goalError: goalSetError,
-            goalObjective: input.objective,
-            ...(input.limits ? { goalLimits: JSON.stringify(input.limits) } : {}),
-          } : {}),
-        },
-      });
+      const goalDestinationParams = {
+        sessionId: result.sessionId,
+        deviceId: selectedDeviceId,
+        deviceName: selectedDeviceName,
+        ...(goalSetError ? {
+          goalError: goalSetError,
+          goalObjective: input.objective,
+          ...(input.limits ? { goalLimits: JSON.stringify(input.limits) } : {}),
+        } : {}),
+      };
+      if (navigation.isFocused()) {
+        replaceCreatedSessionRoute(navigation, router, goalDestinationParams);
+      }
       handedOff = true;
     } catch (err) {
       if (!isCurrentOwner()) return;
@@ -6800,6 +6859,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     goalBusy,
     leaveForeignOutboxRecovery,
     maker,
+    navigation,
     openLink,
     patchDraft,
     router,
@@ -7813,6 +7873,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         supportsCheckout={worktreeHostSupportsCheckout}
         activeBranch={displayedWorktreeBranch}
         remoteDefaultBranch={worktreeBranchListMatchesTarget ? worktreeBranchList?.remoteDefaultBranch : undefined}
+        remoteBranches={worktreeBranchListMatchesTarget && branchSelectsWorktreeSource ? worktreeBranchList.remoteBranches : undefined}
         branches={worktreeBranchListMatchesTarget ? worktreeBranchList.branches : []}
         loading={Boolean(worktreeBranchList?.loading)}
         failed={Boolean(worktreeBranchList?.failed)}

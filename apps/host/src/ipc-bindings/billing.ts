@@ -11,6 +11,8 @@ import { captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from '
 import type { createHostServerApi } from '../server-api.js';
 import type { HostIpcBinding, HostIpcHandlerContext } from './index.js';
 
+type HostBillingChannel = BillingServerChannel | 'billing:open-subscription-portal';
+
 export interface HostBillingPorts extends HostTaskWriteAdmissionDeps {
   readonly request: ReturnType<typeof createHostServerApi>;
   readonly token: () => string | null;
@@ -28,7 +30,7 @@ export function billingIpcBindings(ports: HostBillingPorts | undefined): Record<
     return stamp.dataOwnerId ? { owner: stamp.dataOwnerId, generation: stamp.ownerGeneration } : null;
   });
 
-  function bind(channel: BillingServerChannel, write: boolean): HostIpcBinding {
+  function bind(channel: HostBillingChannel, write: boolean): HostIpcBinding {
     return async ([payload], ctx: HostIpcHandlerContext) => {
       if (!ports || !limited) throw createIpcError('UNSUPPORTED_CAPABILITY', 'Billing is unavailable on this Host');
       const beforeDispatch = write ? captureHostTaskWriteAdmission(ports, ctx) : undefined;
@@ -42,7 +44,7 @@ export function billingIpcBindings(ports: HostBillingPorts | undefined): Record<
       if (!baseUrl) throw createIpcError('UNSUPPORTED_CAPABILITY', 'Billing is unavailable for the Host account');
       const shareBaseUrl = ports.shareBaseUrl() ?? '';
       let refused: RequestNotSentError | undefined;
-      let unauthorized = false;
+      let reauth: ReturnType<typeof createIpcError> | undefined;
       const fetch: BillingServerFetch = async (path, options) => {
         ctx.signal.throwIfAborted();
         if (ports.isOwnerBoundaryPending() || !matchesHostIpcOwnerStamp(ctx.owner, ports.readOwnerStamp())) {
@@ -55,26 +57,28 @@ export function billingIpcBindings(ports: HostBillingPorts | undefined): Record<
           });
         } catch (error) {
           if (error instanceof RequestNotSentError) refused = error;
-          if (error instanceof ServerApiError && error.statusCode === 401) unauthorized = true;
+          if (error instanceof ServerApiError && error.statusCode === 401 && !ctx.signal.aborted) {
+            reauth = createIpcError('ACCOUNT_REAUTH_REQUIRED', 'The Host account session needs to be renewed');
+            throw reauth;
+          }
           throw error;
         }
       };
-      const { requests } = createBillingOperations({
+      const core = createBillingOperations({
         fetch, getBaseUrl: () => baseUrl, getShareBaseUrl: () => shareBaseUrl,
         now: ports.now, paymentHistoryFallbacks,
       });
       try {
-        return await requests[channel](payload);
+        if (channel === 'billing:open-subscription-portal') return await core.requestSubscriptionPortalSession(payload);
+        return await core.requests[channel](payload);
       } catch (error) {
         if (refused) throw refused.cause ?? refused;
-        if (unauthorized && !ctx.signal.aborted) {
-          throw createIpcError('ACCOUNT_REAUTH_REQUIRED', 'The Host account session needs to be renewed');
-        }
+        if (reauth && !ctx.signal.aborted) throw reauth;
         throw error;
       }
     };
   }
 
   return Object.fromEntries((HOST_IPC_FAMILIES.billing ?? [])
-    .map(entry => [entry.channel, bind(entry.channel as BillingServerChannel, entry.access === 'write')]));
+    .map(entry => [entry.channel, bind(entry.channel as HostBillingChannel, entry.access === 'write')]));
 }

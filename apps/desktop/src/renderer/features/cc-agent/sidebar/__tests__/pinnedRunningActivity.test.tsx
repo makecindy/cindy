@@ -249,3 +249,37 @@ it('reveals a collapsed pinned section for a locate request', () => {
     vi.useRealTimers();
   }
 });
+
+it('reveals a collapsed pinned Windows UNC project from a link copied before its first task', () => {
+  const original = 'device:win://server/share/Repo';
+  const current = 'device:win://SERVER/SHARE/Repo';
+  const task = { ...session('regular-task', 'win'), workspaceKind: 'project' } as Session;
+  const project = {
+    projectKey: current, displayName: 'Network Repo', workingDir: '//SERVER/SHARE/Repo',
+    scope: 'remote', segments: 1, latestActivityAt: '', sessions: [task],
+    remoteHostId: null, deviceLinkDeviceId: 'win', deviceLinkDeviceName: 'Windows',
+    deviceLinkConnectionStatus: 'connected',
+  } satisfies Extract<PinnedSidebarEntry, { kind: 'project' }>['project'];
+  const projectEntry: PinnedSidebarEntry = {
+    kind: 'project', id: 'project:' + current, project, displaySessions: [task],
+  };
+  localStorage.setItem('cc-agent.sidebar.pinnedSectionCollapsed', 'true');
+  const page = render(<PinnedSection
+    {...props([projectEntry])}
+    renderProject={item => <span>{item.displayName}</span>}
+    projectKeyScope={{
+      localPlatform: 'linux',
+      remotePlatforms: new Map([['win', { platform: 'win32' }]]),
+    }}
+  />);
+  try {
+    expect(screen.queryByText('Network Repo')).toBeNull();
+    act(() => requestProjectFocus('device:other://server/share/Repo'));
+    expect(screen.queryByText('Network Repo')).toBeNull();
+    act(() => requestProjectFocus(original));
+    expect(screen.getByText('Network Repo')).toBeTruthy();
+  } finally {
+    page.unmount();
+    consumePendingProjectFocus();
+  }
+});

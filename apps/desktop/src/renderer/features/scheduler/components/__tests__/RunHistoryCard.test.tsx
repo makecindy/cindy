@@ -42,7 +42,31 @@ vi.mock('react-i18next', () => ({
 
 vi.mock('@/lib/errorDiagnosisPrompt', () => ({
   buildErrorDiagnosisPrompt: (_t: unknown, url: string | null, source: { details: string }) => `${url ?? 'no session'}\n${source.details}`,
-  prefillErrorDiagnosisDraft: vi.fn(),
+  prefillErrorDiagnosisDraft: vi.fn((_prompt: string, target?: { deviceId?: string | null; deviceName?: string | null }) => ({
+    workspacePrompt: 'dialogue',
+    workspaceTargetRequest: {
+      requestId: 'mock-req',
+      deviceId: target?.deviceId ?? null,
+      deviceName: target?.deviceName ?? null,
+      workingDir: null,
+      explicitNoProject: true,
+    },
+  })),
+  resolveErrorDiagnosisTarget: vi.fn((target?: { deviceId?: string | null; deviceName?: string | null }) => ({
+    deviceId: target?.deviceId ?? null,
+    deviceName: target?.deviceName ?? null,
+    draftKey: target?.deviceId ? `__new_maker_draft__:device:${target.deviceId}` : '__new_maker_draft__',
+    routeState: {
+      workspacePrompt: 'dialogue',
+      workspaceTargetRequest: {
+        requestId: 'mock-req',
+        deviceId: target?.deviceId ?? null,
+        deviceName: target?.deviceName ?? null,
+        workingDir: null,
+        explicitNoProject: true,
+      },
+    },
+  })),
 }));
 afterEach(cleanup);
 
@@ -133,6 +157,7 @@ describe('RunHistoryPane diagnosis ownership', () => {
     fireEvent.click(screen.getByText('chat.errorBanner.diagnose'));
     expect(prefillErrorDiagnosisDraft).toHaveBeenLastCalledWith(
       expect.stringContaining('no session\nscheduleId: schedule-a\nrunId: early-run'),
+      { deviceId: null },
     );
   });
 });
@@ -239,7 +264,38 @@ describe('RunHistoryCard 前置检查结果', () => {
     expect(screen.queryByText('provider mismatch')).toBeNull();
     fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
     fireEvent.click(screen.getByText('chat.errorBanner.diagnose'));
-    expect(prefillErrorDiagnosisDraft).toHaveBeenLastCalledWith(expect.stringContaining('no session\nscheduleId: schedule-1\nrunId: early-run'));
+    expect(prefillErrorDiagnosisDraft).toHaveBeenLastCalledWith(
+      expect.stringContaining('no session\nscheduleId: schedule-1\nrunId: early-run'),
+      { deviceId: null },
+    );
+  });
+
+  it('forwards the remote device identity when diagnosing a remote automation failure', () => {
+    vi.mocked(prefillErrorDiagnosisDraft).mockClear();
+    render(
+      <MemoryRouter>
+        <RunHistoryCard
+          run={{
+            id: 'remote-run',
+            scheduleId: 'schedule-1',
+            sessionId: 'remote-session',
+            firedAt: 1,
+            finishedAt: 2,
+            status: 'failed',
+            errorMsg: 'remote execution error',
+          }}
+          agentKind="codex"
+          deviceId="remote-dev-1"
+          deviceName="Remote Box"
+        />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
+    fireEvent.click(screen.getByText('chat.errorBanner.diagnose'));
+    expect(prefillErrorDiagnosisDraft).toHaveBeenLastCalledWith(
+      expect.stringContaining('device=remote-dev-1'),
+      { deviceId: 'remote-dev-1', deviceName: 'Remote Box' },
+    );
   });
   it('通过结果显示摘要且默认折叠', () => {
     const { container } = renderRun({

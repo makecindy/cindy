@@ -10,6 +10,7 @@ import { requestBotRuntimeEpochRefresh } from './botRuntimeEpochRefreshSignal.js
 import { and, eq, or } from 'drizzle-orm';
 
 import { migrateBotSkillsIntoProfileFolder } from './botProfileFolder.js';
+import { BotSkillMigrationAdmissionError } from './botSkillMigrationAdmission.js';
 import { readTeammateProjectMode } from './botWorkspaceRuntime.js';
 import {
   BotSkillStoreError,
@@ -27,9 +28,9 @@ import {
   saveBotSkill,
   saveBotSkillSource,
   setBotSkillEnabled,
-  type BotSkillSummary,
 } from './botSkillStore.js';
 import type { BotSkillFile, LocalBotSkillFile } from './botSkillFiles.js';
+import { botSkillSettingsSummary } from './botSkillSettingsCore.js';
 import type {
   BotSkillDetail,
   BotSkillSummary as SharedBotSkillSummary,
@@ -47,16 +48,6 @@ export type BotSkillResult<T extends Record<string, unknown>> =
   | { ok: false; errorCode: string; message: string };
 
 export type BotSkillWireSummary = SharedBotSkillSummary;
-
-function toWire(item: BotSkillSummary): BotSkillWireSummary {
-  return {
-    slug: item.slug,
-    name: item.name,
-    description: item.description,
-    updatedAt: item.updatedAt,
-    ...(item.enabled === false ? { enabled: false } : {}),
-  };
-}
 
 export interface BotSkillServiceDeps {
   userDataDir?: string;
@@ -108,7 +99,12 @@ async function skillHomeOf(
     dir,
     botId,
     deps.userDataDir ? undefined : getUserDataDir(),
-  ).catch(() => {});
+    () => assertOwnerBoundary(deps, boundary),
+  ).catch(error => {
+    assertOwnerBoundary(deps, boundary);
+    if (error instanceof BotSkillMigrationAdmissionError
+      || (error instanceof Error && /^MIGRATION_(BUSY|LOCK_UNAVAILABLE)$/.test(error.message))) throw error;
+  });
   const readProjectMode = deps.readProjectMode ?? (deps.userDataDir ? undefined : readTeammateProjectMode);
   if (readProjectMode) {
     const projectMode = await readProjectMode(botId).catch(() => null);
@@ -248,7 +244,7 @@ export async function listBotSkillsForBot(
   deps: BotSkillServiceDeps = {},
 ): Promise<BotSkillWireSummary[]> {
   const boundary = captureOwnerBoundary(deps);
-  const result = (await listBotSkills(await skillHomeOf(deps, botId, boundary), botId)).map(toWire);
+  const result = (await listBotSkills(await skillHomeOf(deps, botId, boundary), botId)).map(botSkillSettingsSummary);
   assertOwnerBoundary(deps, boundary);
   return result;
 }
@@ -328,7 +324,8 @@ export async function deleteBotSkillForBot(
   deps: BotSkillServiceDeps = {},
 ): Promise<boolean> {
   const boundary = captureOwnerBoundary(deps);
-  const deleted = await deleteBotSkill(await skillHomeOf(deps, botId, boundary), botId, slug);
+  const deleted = await deleteBotSkill(await skillHomeOf(deps, botId, boundary), botId, slug, undefined,
+    () => assertOwnerBoundary(deps, boundary));
   assertOwnerBoundary(deps, boundary);
   return deleted;
 }
