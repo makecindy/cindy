@@ -12,6 +12,8 @@ import {
 import WebSocket, { type ClientOptions } from 'ws';
 import { beginGithubConnect } from './githubConnect';
 import type { WebhookAccountOverview } from '../../../shared/webhookAccount';
+import { currentManualEndpoint, manualEndpointProblem, type RemoteEndpointProblem, type RemoteEndpointView } from './webhookEndpointCore.js';
+export type { RemoteEndpointProblem, RemoteEndpointView } from './webhookEndpointCore.js';
 
 const CLOSE_TOKEN_EXPIRED = 4401;
 const CLOSE_ACCOUNT_SUSPENDED = 4403;
@@ -23,19 +25,6 @@ const SOCKET_HEALTH_MS = 70_000;
 const GITHUB_OVERFLOW_COOLDOWN_MS = 5 * 60_000;
 const REFRESH_FRESH_MS = 60_000;
 const LAST_KNOWN_GOOD_MS = 10 * 60_000;
-
-export interface RemoteEndpointView {
-  id: string;
-  url: string;
-  scheduleId: string;
-  events: string[];
-  format: WebhookFormat | null;
-  hasSecret: boolean;
-  status: 'active' | 'suspended';
-  lastReceivedAt: string | null;
-  scheduleName?: string | null;
-  deviceName?: string | null;
-}
 
 interface WantedEndpoint {
   identity: string;
@@ -52,8 +41,6 @@ export interface RemoteWebhookBatch {
   events: ScheduleWebhookEvent[];
   omitted: number;
 }
-
-export type RemoteEndpointProblem = 'limit' | 'failed' | 'unsupported' | 'released';
 
 export interface RemoteWebhookQuota {
   limit: number;
@@ -340,9 +327,9 @@ export class ScheduleWebhookRemote {
   }
 
   private currentManualEndpoint(scheduleId: string): RemoteEndpointView | undefined {
-    const wanted = this.wanted.get(scheduleId);
-    if (!wanted || this.releases.has(scheduleId) || this.identities.get(scheduleId) !== wanted.identity) return undefined;
-    return this.views.get(scheduleId);
+    return currentManualEndpoint(scheduleId, {
+      wanted: this.wanted, releases: this.releases, identities: this.identities, views: this.views,
+    });
   }
 
   canDeliver(scheduleId: string): boolean {
@@ -386,11 +373,12 @@ export class ScheduleWebhookRemote {
 
   problem(scheduleId: string): RemoteEndpointProblem | 'suspended' | undefined {
     if (this.githubAutomations.has(scheduleId)) return this.canDeliverGithub(scheduleId) ? undefined : 'failed';
-    const problem = this.problems.get(scheduleId);
-    if (problem || !this.loaded || this.endpointsUsable()) return problem;
-    const expired = this.currentManualEndpoint(scheduleId);
-    if (!expired) return undefined;
-    return expired.status === 'suspended' ? 'suspended' : 'failed';
+    return manualEndpointProblem({
+      problem: this.problems.get(scheduleId),
+      loaded: this.loaded,
+      usable: this.endpointsUsable(),
+      endpoint: this.currentManualEndpoint(scheduleId),
+    });
   }
 
   isSuspended(): boolean {
