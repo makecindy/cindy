@@ -33,6 +33,8 @@ import { SideChatTaskBoundary } from './SideChatTaskBoundary';
 import type { RemoteSession } from './types';
 import { resolveSessionLinkDeviceId } from './sessionLinks';
 import { goBackGuarded } from '@/utils/backGuard';
+import { useGuardedBack } from '@/utils/useGuardedBack';
+import { useConfirmedCreationCancellation } from './useConfirmedCreationCancellation';
 
 export interface SessionTaskChrome {
   beforeSessionSwitchRef: RefObject<(() => void) | null>;
@@ -81,16 +83,19 @@ export function SessionTaskLayout({ children }: {
   const sidebarWidthPreference = useSessionSidebarWidthPreference();
   const floatingWidth = buildWideSessionNavLayout({ windowWidth: adaptiveWindow.width,
     preferredWidth: sidebarWidthPreference.width, trailingReserve: sharedStatusRowTrailingReserve(adaptiveWindow, nativeHeaderHeight) }).drawerWidth;
-  const shareDrawer = Platform.OS === 'ios' && adaptiveWindow.regularWidth && adaptiveWindow.reservedRegionsSupported
-    && (adaptiveWindow.barEdge !== 'none' || adaptiveWindow.regions.some(region => region.kind === 'occlusion'));
+  const shareDrawer = Platform.OS === 'ios' && (paneLayout.persistent || floatingWidth > 0);
   const { t } = useTranslation();
   const beforeSessionSwitchRef = useRef<(() => void) | null>(null);
   const deferSendNavigationRef = useRef<((leave: () => void) => boolean) | null>(null);
   const newSessionActionRef = useRef<(() => void) | null>(null);
+  const goBack = useGuardedBack();
   const persistentRef = useRef(paneLayout.persistent);
   persistentRef.current = paneLayout.persistent;
   const focusedRef = useRef(focused);
   focusedRef.current = focused;
+  useConfirmedCreationCancellation(sessionId, deviceId, () => focusedRef.current, () => {
+    if (!deferSendNavigationRef.current?.(goBack)) goBack();
+  });
   const currentSessionIdentityRef = useRef<SessionRemovalIdentity>({
     sessionId,
     deviceId: deviceId || null,

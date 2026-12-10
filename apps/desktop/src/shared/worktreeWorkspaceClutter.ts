@@ -45,6 +45,11 @@ export interface WorktreeCleanupCandidatesResponse {
   totalIdleBytes: number;
   safeReclaimableBytes: number;
   isMacOs: boolean;
+  usesMultibox?: boolean;
+  diskFreeBytes?: number;
+  diskTotalBytes?: number;
+  mainBranch?: string;
+  defaultBranch?: string;
 }
 
 export const WORKTREE_DIRECT_CLEANUP_MAX_PATHS = 200;
@@ -53,6 +58,7 @@ export interface WorktreeDirectCleanupRequest {
   baseRepo: string;
   paths: string[];
   allowUnpushed?: boolean;
+  force?: boolean;
   deleteMergedBranches?: boolean;
 }
 
@@ -64,6 +70,8 @@ export type WorktreeDirectCleanupSkipReason =
   | 'dirty'
   | 'unpushed'
   | 'missing'
+  | 'busy'
+  | 'file-locked'
   | 'failed';
 
 export interface WorktreeDirectCleanupItemResult {
@@ -125,6 +133,21 @@ export interface WorktreeStorageOverviewResponse {
   safeReclaimableBytes: number;
   unavailableCount?: number;
   isMacOs: boolean;
+}
+
+export interface WorktreeOpenMultiboxUiRequest {
+  baseRepo: string;
+}
+
+export type WorktreeOpenMultiboxUiFailureReason =
+  | 'invalid-repo'
+  | 'unavailable'
+  | 'missing-ui'
+  | 'failed';
+
+export interface WorktreeOpenMultiboxUiResult {
+  ok: boolean;
+  reason?: WorktreeOpenMultiboxUiFailureReason;
 }
 
 export interface WorkspaceClutterCounts {
