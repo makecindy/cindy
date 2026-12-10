@@ -29,6 +29,7 @@ import { MAKER_COMPACTION_IPC } from './hostIpcEntries/makerCompaction.js';
 import { MAKER_CONTEXT_WINDOW_IPC } from './hostIpcEntries/makerContextWindow.js';
 import { MAKER_CORE_SETTINGS_IPC } from './hostIpcEntries/makerCoreSettings.js';
 import { MAKER_GOAL_IPC } from './hostIpcEntries/makerGoal.js';
+import { MAKER_INPUT_EDIT_IPC } from './hostIpcEntries/makerInputEdit.js';
 import { MAKER_MCP_IPC } from './hostIpcEntries/makerMcp.js';
 import { MAKER_MEMORY_IPC } from './hostIpcEntries/makerMemory.js';
 import { MAKER_MEMORY_ENTRIES_IPC } from './hostIpcEntries/makerMemoryEntries.js';
@@ -44,6 +45,7 @@ import { MAKER_RUNTIME_ROUTES_IPC } from './hostIpcEntries/makerRuntimeRoutes.js
 import { MAKER_SCHEDULE_IPC } from './hostIpcEntries/makerSchedule.js';
 import { MAKER_SESSION_BACKGROUND_ACTIVITY_IPC } from './hostIpcEntries/makerSessionBackgroundActivity.js';
 import { MAKER_SESSION_BACKGROUND_TASKS_IPC } from './hostIpcEntries/makerSessionBackgroundTasks.js';
+import { MAKER_SESSION_LIFECYCLE_IPC } from './hostIpcEntries/makerSessionLifecycle.js';
 import { MAKER_SESSION_STOP_IPC } from './hostIpcEntries/makerSessionStop.js';
 import { MAKER_SIDE_CHAT_IPC } from './hostIpcEntries/makerSideChat.js';
 import { MAKER_SUBSCRIPTION_ACCOUNTS_IPC } from './hostIpcEntries/makerSubscriptionAccounts.js';
@@ -236,6 +238,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'maker-context-window': MAKER_CONTEXT_WINDOW_IPC,
   'maker-core-settings': MAKER_CORE_SETTINGS_IPC,
   'maker-goal': MAKER_GOAL_IPC,
+  'maker-input-edit': MAKER_INPUT_EDIT_IPC,
   'maker-mcp': MAKER_MCP_IPC,
   'maker-memory': MAKER_MEMORY_IPC,
   'maker-memory-entries': MAKER_MEMORY_ENTRIES_IPC,
@@ -251,6 +254,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'maker-schedule': MAKER_SCHEDULE_IPC,
   'maker-session-background-activity': MAKER_SESSION_BACKGROUND_ACTIVITY_IPC,
   'maker-session-background-tasks': MAKER_SESSION_BACKGROUND_TASKS_IPC,
+  'maker-session-lifecycle': MAKER_SESSION_LIFECYCLE_IPC,
   'maker-session-stop': MAKER_SESSION_STOP_IPC,
   'maker-side-chat': MAKER_SIDE_CHAT_IPC,
   'maker-subscription-accounts': MAKER_SUBSCRIPTION_ACCOUNTS_IPC,

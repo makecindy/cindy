@@ -176,6 +176,12 @@ export class InvokeScheduler {
     });
   }
 
+  hasForegroundBacklog(peerId: string): boolean {
+    const state = this.peers.get(capacityKey(peerId));
+    return !!state && (state.jobs.some(job => job.priority !== 'background')
+      || [...state.running].some(job => job.priority === 'interactive'));
+  }
+
   hasQueued(peerId: string): boolean {
     const state = this.peers.get(capacityKey(peerId));
     return !!state && state.jobs.some((job) => job.peerId === peerId);

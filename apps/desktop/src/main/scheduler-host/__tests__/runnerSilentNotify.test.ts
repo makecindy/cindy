@@ -1,3 +1,4 @@
+import os from 'node:os';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 
 import type { AgentEvent, Maker, Session, SessionSendResult } from '@cindy/maker-core';
@@ -34,6 +35,7 @@ vi.mock('../../localDb/ipc/messages.js', () => ({
 
 vi.mock('../../localDb/ipc/sessions.js', () => ({
   getSessionRowSnapshot: mocks.getSessionRowSnapshot,
+  getSessionRowSnapshotStrict: mocks.getSessionRowSnapshot,
   getSessionFsSnapshot: vi.fn(async () => ({ permissionMode: 'default', planModeEnabled: false })),
   touchUserSendInDb: mocks.touchUserSendInDb,
 }));
@@ -1089,7 +1091,7 @@ describe('MakerScheduleRunner pre-dispatch model/route refusal notification', ()
     vi.clearAllMocks();
     mocks.getSessionRowSnapshot.mockResolvedValue({
       status: 'active',
-      workingDir: '/repo/project',
+      workingDir: os.tmpdir(),
       agentKind: 'cc',
       model: 'claude-opus-5-5',
       providerId: 'anthropic',
@@ -1151,7 +1153,7 @@ describe('MakerScheduleRunner pre-dispatch model/route refusal notification', ()
       },
     });
     vi.mocked(boundMaker.getSessionMeta).mockResolvedValue({
-      workDir: '/repo/project',
+      workDir: os.tmpdir(),
       agentKind: 'codex',
       model: 'gpt-6-astra',
     } as never);
