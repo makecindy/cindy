@@ -88,7 +88,6 @@ interface HostTelegramRuntimePorts extends Pick<HostTelegramPorts,
   official?: OfficialTelegramPorts;
   onStatusInvalidated?(provider: 'telegram' | 'feishu' | 'discord'): void;
   feishuCompanions?: FeishuCompanionPorts;
-  shareBaseUrl?: () => string | null | undefined;
   createFeishuIm?: HostFeishuPorts['createIm'];
   discordMakeRequest?: HostDiscordPorts['makeRequest'];
 }

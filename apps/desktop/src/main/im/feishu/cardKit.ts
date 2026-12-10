@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { CardText, FeishuCard, FeishuCardAction, FeishuCardField, FeishuCardFields, FeishuCardRequest } from '@cindy/slack-hook-protocol';
-import { FeishuApiError, rewriteCindySessionUrl, rewriteFeishuSessionLinks, type FeishuIM } from '@cindy/im';
+import { FeishuApiError, type FeishuIM } from '@cindy/im';
 
 type Element = Record<string, unknown>;
 const streamElement = 'cindy_stream';
@@ -28,24 +28,12 @@ export function nativeFormFields(card: FeishuCard, action: FeishuCardAction, raw
   }
   return fields;
 }
-export function renderFeishuCard(
-  card: FeishuCard,
-  cardId: string,
-  revision: number,
-  streaming: boolean,
-  consumed: string[] = [],
-  status?: CardText,
-  shareBaseUrl?: string | null,
-) {
+export function renderFeishuCard(card: FeishuCard, cardId: string, revision: number, streaming: boolean, consumed: string[] = [], status?: CardText) {
   const locales = new Set<string>();
   function text(t: CardText, tag = 'plain_text') {
-    const map = (value: string) => (tag === 'markdown' ? rewriteFeishuSessionLinks(value, shareBaseUrl) : value);
-    if (typeof t === 'string') return { tag, content: map(t) };
-    const i18n = tag === 'markdown'
-      ? Object.fromEntries(Object.entries(t.i18n).map(([locale, value]) => [locale, map(value)]))
-      : t.i18n;
-    Object.keys(i18n).forEach(locale => locales.add(locale));
-    return { tag, content: map(t.text), i18n_content: i18n };
+    if (typeof t === 'string') return { tag, content: t };
+    Object.keys(t.i18n).forEach(locale => locales.add(locale));
+    return { tag, content: t.text, i18n_content: t.i18n };
   }
   function field(form: string, f: FeishuCardField): Element {
     const component = { tag: tags[f.type], name: fieldKey(card, form, f.name), required: Boolean(f.required) };
@@ -61,10 +49,7 @@ export function renderFeishuCard(
   });
   if (card.markdown !== undefined || streaming) elements.push({ ...text(card.markdown ?? '', 'markdown'), element_id: streamElement });
   if (!streaming) {
-    for (const l of card.links ?? []) {
-      const url = rewriteCindySessionUrl(l.url, shareBaseUrl) ?? l.url;
-      elements.push({ tag: 'button', text: text(l.label), behaviors: [{ type: 'open_url', default_url: url }] });
-    }
+    for (const l of card.links ?? []) elements.push({ tag: 'button', text: text(l.label), behaviors: [{ type: 'open_url', default_url: l.url }] });
     for (const a of card.actions ?? []) if (!a.form) elements.push(button(a));
     for (const f of card.forms ?? []) elements.push({ tag: 'form', name: f.name,
       elements: [...f.fields.map(v => field(f.name, v)), ...(card.actions ?? []).filter(a => a.form === f.name).map(button)] });
@@ -81,11 +66,10 @@ export interface CardEntity {
 }
 type Target = { chatId: string; replyTo?: string; thread?: boolean };
 export async function applyCardKit(
-  im: Pick<FeishuIM, 'callApi'> & { getShareBaseUrl?: () => string | null }, target: Target, state: CardEntity, req: FeishuCardRequest,
+  im: Pick<FeishuIM, 'callApi'>, target: Target, state: CardEntity, req: FeishuCardRequest,
   save: () => Promise<void>, assertCurrent: () => void, consumed: string[], sequence: number,
 ) {
   const root = '/open-apis/cardkit/v1/cards';
-  const shareBaseUrl = im.getShareBaseUrl?.() ?? null;
   const api: typeof im.callApi = async args => {
     assertCurrent();
     try {
@@ -103,7 +87,7 @@ export async function applyCardKit(
     return v;
   };
   const json = (card: FeishuCard, streaming: boolean) => ({ type: 'card_json',
-    data: JSON.stringify(renderFeishuCard(card, req.cardId, req.revision, streaming, consumed, undefined, shareBaseUrl)) });
+    data: JSON.stringify(renderFeishuCard(card, req.cardId, req.revision, streaming, consumed)) });
   if (req.op === 'create') {
     if (!state.entityId) {
       state.entityId = native('card_id', await api({ path: root, method: 'POST', data: json(req.card, !!req.streaming) }));
@@ -140,7 +124,7 @@ export async function applyCardKit(
     return;
   }
   await api({ path: endpoint + '/elements/' + streamElement + '/content', method: 'PUT',
-    data: { content: rewriteFeishuSessionLinks(req.text, shareBaseUrl), sequence: seq, uuid: req.operationId } });
+    data: { content: req.text, sequence: seq, uuid: req.operationId } });
   if (req.op === 'close') {
     await api({ path: endpoint + '/settings', method: 'PATCH', data: { sequence: seq + 1,
       uuid: createHash('sha256').update(req.operationId + '/close').digest('hex').slice(0, 32),
