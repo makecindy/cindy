@@ -7,7 +7,7 @@ import { configureUndiciHttp1GlobalDispatcher } from './maker-host/undiciHttp1Po
 import { createCompanyTokenReporting } from './usage/companyTokenReporting.desktop.js';
 import { LOCKED_SECURE_WEB_PREFERENCES } from './security/secureWebPreferences.js';
 import { APP_SETTINGS_CHANGED } from '../shared/appPreferenceControl.js';
-import { isDataOwnerPushStamp } from '../shared/dataOwnerPush.js';
+import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush.js';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 import { findHostIpcEntry, isHostGhostMirrorPush, isOwnerLocationChooser, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { configureHostRosterNotifications } from './cindy-brain/hostRosterNotifications.js';
@@ -1525,7 +1525,7 @@ import { StableOwnerPostCommitStep } from './stableOwnerPostCommit.js';
 import { registerPluginContributionsIpc } from './plugin-contributions/registerIpc.js';
 import { registerPluginPublisherIpc } from './plugin-publisher/registerIpc.js';
 import { registerPluginAuthorIpc } from './plugin-author/registerIpc.js';
-import { notifyPendingCindyInstall, queuePendingCindyInstall } from './cindy-brain/openFileInstall.js';
+import { attachStartupCindyInstallWindow, notifyPendingCindyInstall, queueOsCindyInstall, queuePendingCindyInstall } from './cindy-brain/openFileInstall.js';
 import { isMainShellWindowUrl } from './cindy-brain/scheduleSlot.js';
 import { registerCindyFileAssociation } from './cindy-brain/fileAssociation.js';
 import { runPluginStorageSmoke } from './smoke/pluginStorageSmoke.js';
@@ -1576,7 +1576,7 @@ import { registerGoalHandlers, broadcastGoalStatus } from './maker-ipc/goal.js';
 import { createLogger as createSchedulerLogger } from './logger.js';
 import { forwardProjectWrite } from './host-platform/project-writes.desktop.js';
 import { EventEmitter, once } from 'node:events';
-import { readDelegatedMigrationScope, refreshDelegatedMigrationAuth } from './delegatedHostAuth.js';
+import { delegatedHostAuth, readDelegatedMigrationScope, refreshDelegatedMigrationAuth } from './delegatedHostAuth.js';
 import { registerMigrationWindow } from './localDb/migrationWindow.js';
 import { registerWindowImTaskDefaults } from './im/taskDefaultsAdmission.js';
 import { createWindowImTaskDefaults } from '../shared/imTaskDefaultsCore.js';
@@ -4233,7 +4233,6 @@ let mainWindowRef: BrowserWindow | null = null;
 const personalLoadFailures = new WeakMap<BrowserWindow, number>();
 let mainWindowMaximizeRecoveryController: MainWindowMaximizeRecoveryController | null = null;
 let startupWindowCreationAllowed = false;
-let startupCindyFile: { filePath: string; source: string } | null = null;
 let appFocusSyncTimer: ReturnType<typeof setTimeout> | null = null;
 const providerModelFocusRefreshTracker = createAppFocusAutoRefreshTracker({
   now: Date.now,
@@ -4904,7 +4903,6 @@ function focusMainWindow(): boolean {
 async function openLocalCindyPackageInMainWindow(
   filePath: string,
   requestIsCurrent: () => boolean,
-  reveal = true,
 ): Promise<'not-package' | { success: boolean; error?: string }> {
   if (!isCindyPackageFilePath(filePath)) return 'not-package';
   const owner = readCindyInstallOwner();
@@ -4925,36 +4923,46 @@ async function openLocalCindyPackageInMainWindow(
   if (!queuePendingCindyInstall(resolved.targetPath, targetWindow, owner, readCindyInstallOwner)) {
     return { success: false, error: 'Failed to open path' };
   }
-  if (reveal) focusMainWindow();
+  focusMainWindow();
   return { success: true };
 }
 
-function readCindyInstallOwner() {
-  if (isAppSessionBoundaryPending() || (hostClientMode && authManager.getAuthState().ownerBoundaryPending)) return null;
-  return projectWindowOwnerStamp();
+function readHostCindyInstallOwner(): DataOwnerPushStamp | null {
+  const state = delegatedHostAuth.state;
+  if (!state || state.ownerBoundaryPending || state.hostUnavailable || !isDataOwnerPushStamp(state)) return null;
+  return { dataOwnerId: state.dataOwnerId, ownerGeneration: state.ownerGeneration };
 }
 
-onAppSessionStable(notifyPendingCindyInstall);
-if (hostClientMode) authManager.onAuthStateChange(notifyPendingCindyInstall);
+let lastStableHostCindyInstallOwner = readHostCindyInstallOwner();
 
-function openCindyFileFromOs(filePath: string, source: string, reveal = true): void {
-  if (!startupWindowCreationAllowed) {
-    startupCindyFile = { filePath, source };
-    return;
-  }
-  const installOwner = readCindyInstallOwner();
-  if (!installOwner && reveal) return;
-  if (!installOwner?.dataOwnerId) {
-    if ((!mainWindowRef || mainWindowRef.isDestroyed()) && reveal) createWindow();
-    if (mainWindowRef && queuePendingCindyInstall(filePath, mainWindowRef, null, readCindyInstallOwner) && reveal) {
-      focusMainWindow();
-    }
-    return;
-  }
-  const owner = activeOwnerScopeKey();
-  const isCurrent = () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner;
-  if (!isCurrent()) return;
-  void openLocalCindyPackageInMainWindow(filePath, isCurrent, reveal).catch(() => {
+function readCindyInstallOwner(): DataOwnerPushStamp | null {
+  if (isAppSessionBoundaryPending()) return null;
+  return hostClientMode ? readHostCindyInstallOwner() : getActiveDataOwnerPushStamp();
+}
+
+onAppSessionStable(() => {
+  if (hostClientMode) queueMicrotask(notifyPendingCindyInstall);
+  else notifyPendingCindyInstall();
+});
+if (hostClientMode) delegatedHostAuth.subscribe(() => {
+  const owner = readHostCindyInstallOwner();
+  if (owner) lastStableHostCindyInstallOwner = owner;
+  notifyPendingCindyInstall();
+});
+
+function openCindyFileFromOs(filePath: string, source: string): void {
+  const owner = hostClientMode ? lastStableHostCindyInstallOwner : getActiveDataOwnerPushStamp();
+  const reveal = startupWindowCreationAllowed;
+  if (reveal && (!mainWindowRef || mainWindowRef.isDestroyed())) createWindow();
+  const targetWindow = mainWindowRef;
+  void queueOsCindyInstall(
+    targetWindow,
+    owner?.dataOwnerId ? owner : null,
+    readCindyInstallOwner,
+    () => resolveLocalCindyPackageForOpen(filePath, isPathAllowed),
+  ).then((queued) => {
+    if (queued && reveal && targetWindow === mainWindowRef) focusMainWindow();
+  }).catch(() => {
     createLogger('ghosts:open-file').warn('Failed to open Cindy package', { source });
   });
 }
@@ -10827,11 +10835,7 @@ app.on('ready', async () => {
   }
   startupWindowCreationAllowed = true;
   createWindow();
-  if (startupCindyFile) {
-    const { filePath, source } = startupCindyFile;
-    startupCindyFile = null;
-    openCindyFileFromOs(filePath, source, false);
-  }
+  if (mainWindowRef) attachStartupCindyInstallWindow(mainWindowRef);
   markStartupMilestone('main-window-created');
   prewarmSessionDragReleaseHelper();
   setTimeout(() => {

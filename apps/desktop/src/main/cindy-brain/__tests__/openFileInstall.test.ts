@@ -1,12 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  attachStartupCindyInstallWindow,
   claimPendingCindyInstall,
   notifyPendingCindyInstall,
   peekPendingCindyInstall,
+  queueOsCindyInstall,
   queuePendingCindyInstall,
 } from '../openFileInstall.js';
 import type { DataOwnerPushStamp } from '../../../shared/dataOwnerPush';
+import { resolveLocalCindyPackageForOpen, type CindyPackageOpenResolution } from '../../shellOpenPath.js';
 
 const ownerA = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
 const ownerB = { dataOwnerId: 'owner-b', ownerGeneration: 2 };
@@ -61,5 +64,107 @@ describe('pending Cindy file install', () => {
     mainWindow.isDestroyed.mockReturnValue(true);
     expect(peekPendingCindyInstall(10)).toBeNull();
     expect(queuePendingCindyInstall(packagePath, mainWindow as never, ownerA, () => ownerA)).toBe(false);
+  });
+});
+
+describe('OS Cindy file install', () => {
+  const resolvedPath = '/tmp/resolved.cindy';
+  const resolvedPackage = { kind: 'package', targetPath: resolvedPath } as const;
+
+  it('validates the resolved path during startup and delivers it after the first stable sign-in and window attachment', async () => {
+    const mainWindow = makeWindow(10);
+    let owner: DataOwnerPushStamp | null = null;
+    const { promise, resolve } = Promise.withResolvers<string>();
+    const realpath = vi.fn(() => promise);
+    const queued = queueOsCindyInstall(null, null, () => owner, () =>
+      resolveLocalCindyPackageForOpen(packagePath, () => true, {
+        realpath, stat: async () => ({ isFile: () => true }),
+      }));
+    expect(realpath).toHaveBeenCalledExactlyOnceWith(packagePath);
+    owner = ownerA;
+    notifyPendingCindyInstall();
+    expect(peekPendingCindyInstall(10)).toBeNull();
+    resolve(resolvedPath);
+    expect(await queued).toBe(true);
+    attachStartupCindyInstallWindow(mainWindow as never);
+    expect(mainWindow.webContents.send).toHaveBeenCalledExactlyOnceWith('ghosts:install-requested');
+    const pending = peekPendingCindyInstall(10)!;
+    expect(pending.owner).toEqual(ownerA);
+    expect(claimPendingCindyInstall(10, pending.id)).toBe(resolvedPath);
+    expect(claimPendingCindyInstall(10, pending.id)).toBeNull();
+  });
+
+  it.each(['rollback', 'switch'] as const)('holds a file opened during a boundary until %s', async (outcome) => {
+    const mainWindow = makeWindow(10);
+    let owner: DataOwnerPushStamp | null = null;
+    expect(await queueOsCindyInstall(mainWindow as never, ownerA, () => owner, async () => resolvedPackage)).toBe(true);
+    expect(peekPendingCindyInstall(10)).toBeNull();
+    expect(mainWindow.webContents.send).not.toHaveBeenCalled();
+    owner = outcome === 'rollback' ? ownerA : ownerB;
+    notifyPendingCindyInstall();
+    if (outcome === 'rollback') {
+      const pending = peekPendingCindyInstall(10)!;
+      expect(mainWindow.webContents.send).toHaveBeenCalledExactlyOnceWith('ghosts:install-requested');
+      expect(claimPendingCindyInstall(10, pending.id)).toBe(resolvedPath);
+    } else {
+      owner = ownerA;
+      notifyPendingCindyInstall();
+      expect(mainWindow.webContents.send).not.toHaveBeenCalled();
+      expect(peekPendingCindyInstall(10)).toBeNull();
+    }
+  });
+
+  it('does not rebind a cold-start file if a second account signs in before validation completes', async () => {
+    const mainWindow = makeWindow(10);
+    let owner: DataOwnerPushStamp | null = null;
+    const { promise, resolve } = Promise.withResolvers<CindyPackageOpenResolution>();
+    const queued = queueOsCindyInstall(null, null, () => owner, () => promise);
+    owner = ownerA;
+    notifyPendingCindyInstall();
+    owner = ownerB;
+    notifyPendingCindyInstall();
+    attachStartupCindyInstallWindow(mainWindow as never);
+    resolve(resolvedPackage);
+    expect(await queued).toBe(false);
+    expect(mainWindow.webContents.send).not.toHaveBeenCalled();
+    expect(peekPendingCindyInstall(10)).toBeNull();
+  });
+
+  it.each(['blocked', 'not-package'] as const)('does not expose a %s OS path after sign-in', async (kind) => {
+    const mainWindow = makeWindow(10);
+    let owner: DataOwnerPushStamp | null = null;
+    expect(await queueOsCindyInstall(mainWindow as never, null, () => owner, async () => ({ kind }))).toBe(false);
+    owner = ownerA;
+    notifyPendingCindyInstall();
+    expect(mainWindow.webContents.send).not.toHaveBeenCalled();
+    expect(peekPendingCindyInstall(10)).toBeNull();
+  });
+
+  it('does not hand a validated file to a replacement window after its original window closes', async () => {
+    const mainWindow = makeWindow(10);
+    const replacement = makeWindow(20);
+    const { promise, resolve } = Promise.withResolvers<CindyPackageOpenResolution>();
+    const queued = queueOsCindyInstall(mainWindow as never, ownerA, () => ownerA, () => promise);
+    mainWindow.isDestroyed.mockReturnValue(true);
+    attachStartupCindyInstallWindow(replacement as never);
+    resolve(resolvedPackage);
+    expect(await queued).toBe(false);
+    expect(mainWindow.webContents.send).not.toHaveBeenCalled();
+    expect(replacement.webContents.send).not.toHaveBeenCalled();
+    expect(peekPendingCindyInstall(20)).toBeNull();
+  });
+
+  it('ignores a late validation result after a newer open replaces it', async () => {
+    const mainWindow = makeWindow(10);
+    const { promise, resolve } = Promise.withResolvers<CindyPackageOpenResolution>();
+    const previous = queueOsCindyInstall(mainWindow as never, ownerA, () => ownerA, () => promise);
+    const latestPath = '/tmp/latest.cindy';
+    expect(await queueOsCindyInstall(mainWindow as never, ownerA, () => ownerA, async () => ({
+      kind: 'package', targetPath: latestPath,
+    }))).toBe(true);
+    resolve(resolvedPackage);
+    expect(await previous).toBe(false);
+    expect(mainWindow.webContents.send).toHaveBeenCalledExactlyOnceWith('ghosts:install-requested');
+    expect(claimPendingCindyInstall(10, peekPendingCindyInstall(10)!.id)).toBe(latestPath);
   });
 });
