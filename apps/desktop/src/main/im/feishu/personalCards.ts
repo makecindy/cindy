@@ -28,7 +28,7 @@ export function attachPersonalCards(im: FeishuIM, id: string | undefined, bindin
   const patch = async (row: CardRecord, save: () => Promise<void>) => {
     if (!current(row) || !row.statusPatch) return;
     const card = renderFeishuCard(row.card, row.cardId, row.revision, false, row.submissions.filter(s => s.once).map(s => s.action),
-      { text: '已提交', i18n: { en_us: 'Submitted' } });
+      { text: '已提交', i18n: { en_us: 'Submitted' } }, im.getShareBaseUrl?.() ?? null);
     await im.callApi({ method: 'PUT', path: '/open-apis/cardkit/v1/cards/' + encodeURIComponent(row.entityId!), data: {
       card: { type: 'card_json', data: JSON.stringify(card) }, ...row.statusPatch,
     } });
