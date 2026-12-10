@@ -172,7 +172,7 @@ async function fixture(t: TestContext, names: string[], settingsAuthority: 'desk
     getWsUrl: () => relay.url, getToken: async () => 'synthetic-host', canRegister: () => true,
     invoke: async () => ({ status: 404, body: {} }), subscribe: () => () => {},
     disableShareAvailability: noWrite, send: noWrite, preparePiSkillRuntime: noWrite, createRuntimeSession: noWrite, publish: noWrite,
-    closeRuntimeSession: noWrite, abortRuntimeSession: noWrite, onProjectTaskStatus: noWrite, assertRemoteInputControlBoundary: noWrite, setExtraDirs: noWrite,
+    closeRuntimeSession: noWrite, atContext: noWrite, abortRuntimeSession: noWrite, onProjectTaskStatus: noWrite, assertRemoteInputControlBoundary: noWrite, setExtraDirs: noWrite,
     piSubagent: { control: noWrite, stopDetachedTask: noWrite, getLiveSession: () => undefined },
     isBusyForProjectArchive: () => false, sessionInTurn: () => false, hasPendingInteraction: () => false,
     isSessionClaimed: async () => false,
