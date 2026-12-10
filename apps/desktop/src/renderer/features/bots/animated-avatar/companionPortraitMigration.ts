@@ -6,31 +6,32 @@ import {
   subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { isManagedBotAvatarUrl } from '../../../../shared/botAvatarValue';
-import { type PortraitMatch } from '../../../../shared/companionPortraitFingerprint';
 import { chooseBotAvatar, getBotProfiles, useBotProfiles, type BotProfile } from '../botStore';
 import { galleryPortrait } from './companionPortraitArt';
-import { identifyCompanionPortrait } from './companionPortraitIdentity';
+import { identifyLegacyPortraitSignature, type LegacyPortraitSignatureMatch } from './companionPortraitIdentity';
 
 const log = createLogger('companion-portrait-migration');
-const ATTEMPTED_LIMIT = 128;
-const LEGACY_PORTRAIT_SOURCES: ReadonlySet<string> = new Set(['gallery-26', 'gallery-17']);
 
 let attemptedOwner = getDataOwnerGeneration();
 const attempted = new Set<string>();
 
 export interface CompanionPortraitMigrationDeps {
-  identify(artwork: string): Promise<PortraitMatch | null>;
+  verify(artwork: string): Promise<LegacyPortraitSignatureMatch | null>;
   render(index: number): Promise<string>;
   save(botId: string, imageBase64: string, expectedAvatar: string): Promise<unknown>;
   readAvatar(botId: string): string | null;
 }
 
 const defaultDeps: CompanionPortraitMigrationDeps = {
-  identify: (artwork) => identifyCompanionPortrait(artwork),
+  verify: (artwork) => identifyLegacyPortraitSignature(artwork),
   render: galleryPortrait,
   save: chooseBotAvatar,
   readAvatar: (botId) => getBotProfiles().find((profile) => profile.id === botId)?.avatar ?? null,
 };
+
+function hostClientMode(): boolean {
+  return typeof window !== 'undefined' && window.electronAPI?.hostClientMode === true;
+}
 
 function migratableAvatar(bot: Pick<BotProfile, 'avatar'>): boolean {
   return isManagedBotAvatarUrl(bot.avatar.trim());
@@ -40,12 +41,17 @@ export async function migrateLegacyCompanionPortrait(
   bot: Pick<BotProfile, 'id' | 'avatar'>,
   deps: CompanionPortraitMigrationDeps = defaultDeps,
 ): Promise<boolean> {
+  if (hostClientMode()) return false;
   const avatar = bot.avatar.trim();
   if (!isManagedBotAvatarUrl(avatar)) return false;
   const owner = getDataOwnerGeneration();
-  const match = await deps.identify(avatar);
-  if (!match || !LEGACY_PORTRAIT_SOURCES.has(match.source)) return false;
-  const portrait = await deps.render(match.index);
+  const signature = await deps.verify(avatar);
+  if (!signature) return false;
+  if (!isDataOwnerGenerationCurrent(owner)) {
+    log.warn('legacy portrait migration abandoned: data owner changed', { botId: bot.id });
+    return false;
+  }
+  const portrait = await deps.render(signature.index);
   if (!isDataOwnerGenerationCurrent(owner)) {
     log.warn('legacy portrait migration abandoned: data owner changed', { botId: bot.id });
     return false;
@@ -76,26 +82,26 @@ function attemptsForCurrentOwner(): Set<string> {
   return attempted;
 }
 
-function recordAttempt(keys: Set<string>, key: string): void {
-  keys.delete(key);
-  keys.add(key);
-  while (keys.size > ATTEMPTED_LIMIT) {
-    const oldest = keys.keys().next().value;
-    if (oldest === undefined) break;
-    keys.delete(oldest);
-  }
+function pruneAttempts(keys: Set<string>, bots: readonly Pick<BotProfile, 'id' | 'avatar'>[]): void {
+  const live = new Set<string>();
+  for (const bot of bots) if (migratableAvatar(bot)) live.add(attemptKey(bot));
+  for (const key of keys) if (!live.has(key)) keys.delete(key);
 }
 
 export function useCompanionPortraitMigration(): void {
   const bots = useBotProfiles();
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   useEffect(() => {
+    if (hostClientMode()) return;
     const keys = attemptsForCurrentOwner();
+    pruneAttempts(keys, bots);
     const pending = bots.filter((bot) => migratableAvatar(bot) && !keys.has(attemptKey(bot)));
     if (pending.length === 0) return;
-    for (const bot of pending) recordAttempt(keys, attemptKey(bot));
+    for (const bot of pending) keys.add(attemptKey(bot));
     void (async () => {
       for (const bot of pending) {
+        if (!isDataOwnerGenerationCurrent(owner)) return;
+        if (!keys.has(attemptKey(bot))) continue;
         try {
           if (await migrateLegacyCompanionPortrait(bot)) log.info('migrated legacy portrait', { botId: bot.id });
         } catch (error) {

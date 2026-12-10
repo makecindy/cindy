@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
+import { webcrypto } from 'node:crypto';
 import { resolve } from 'node:path';
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import sharp from 'sharp';
@@ -35,10 +36,20 @@ import {
   COMPANION_PORTRAIT_IDENTITY_CACHE_LIMIT,
   companionPortraitIdentityCacheStatsForTests,
   identifyCompanionPortrait,
+  identifyLegacyPortraitSignature,
   resetCompanionPortraitIdentityForTests,
   setCompanionPortraitFingerprintTableLoaderForTests,
   useCompanionPortraitIndex,
 } from '../animated-avatar/companionPortraitIdentity';
+import {
+  PORTRAIT_FINGERPRINT_TABLE_VERSION,
+  encodePortraitFingerprint,
+  matchPortraitFingerprint,
+  portraitFingerprintSample,
+  portraitPixelSignature,
+  type PortraitFingerprintSample,
+  type PortraitFingerprintTable,
+} from '../../../../shared/companionPortraitFingerprint';
 import fingerprintTable from '../animated-avatar/portraitFingerprints.json';
 
 class CanvasContext {
@@ -133,16 +144,19 @@ beforeEach(async () => {
   h.sources.clear();
   h.failures.clear();
   h.reads.length = 0;
-  vi.stubGlobal('createImageBitmap', async (blob: Blob) => {
+  vi.stubGlobal('createImageBitmap', async (blob: Blob, options?: { resizeWidth?: number; resizeHeight?: number }) => {
     const bytes = Buffer.from(await blob.arrayBuffer());
-    const { data, info } = await sharp(bytes)
-      .resize(64, 64, { fit: 'fill' })
+    const width = options?.resizeWidth ?? 0;
+    const height = options?.resizeHeight ?? 0;
+    const pipeline = width > 0 && height > 0 ? sharp(bytes).resize(width, height, { fit: 'fill' }) : sharp(bytes);
+    const { data, info } = await pipeline
       .ensureAlpha()
       .raw()
       .toBuffer({ resolveWithObject: true });
     return { data: new Uint8ClampedArray(data), width: info.width, height: info.height, close: () => undefined };
   });
   vi.stubGlobal('OffscreenCanvas', Canvas);
+  vi.stubGlobal('crypto', webcrypto);
 });
 
 afterEach(() => {
@@ -264,4 +278,95 @@ describe('companion portrait identity', () => {
     expect(readsOf(managedUrl(0))).toBe(2);
     expect(readsOf(managedUrl(rotation - 1))).toBe(1);
   }, 60_000);
+});
+
+describe('write-safe legacy portrait signature', () => {
+  async function signatureOf(image: Buffer): Promise<string> {
+    const { data, info } = await sharp(image).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    const signature = await portraitPixelSignature(info.width, info.height, data);
+    if (!signature) throw new Error('signature unavailable');
+    return signature;
+  }
+
+  async function displaySample(image: Buffer): Promise<PortraitFingerprintSample> {
+    const { data, info } = await sharp(image)
+      .resize(64, 64, { fit: 'fill' })
+      .ensureAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    return portraitFingerprintSample(data, info.width, info.height);
+  }
+
+  function signedTable(signature: string | null, sample: PortraitFingerprintSample): PortraitFingerprintTable {
+    return {
+      version: PORTRAIT_FINGERPRINT_TABLE_VERSION,
+      entries: [
+        {
+          index: PORTRAIT_INDEX,
+          source: 'gallery-26',
+          fingerprint: encodePortraitFingerprint(sample.coarse),
+          detail: encodePortraitFingerprint(sample.detail),
+          ...(signature ? { signatures: [signature] } : {}),
+        },
+      ],
+    };
+  }
+
+  async function register(image: Buffer, seed: number): Promise<string> {
+    const url = managedUrl(seed);
+    h.sources.set(url, image);
+    return url;
+  }
+
+  it('recognises exactly the stored export bytes the old picker produced', async () => {
+    const pristine = await storedPortrait();
+    const url = await register(pristine, 20);
+    await expect(identifyCompanionPortrait(url)).resolves.toMatchObject({ index: PORTRAIT_INDEX, source: 'animated' });
+    setCompanionPortraitFingerprintTableLoaderForTests(async () => signedTable(await signatureOf(pristine), await displaySample(pristine)));
+    await expect(identifyLegacyPortraitSignature(url)).resolves.toEqual({ index: PORTRAIT_INDEX, source: 'gallery-26' });
+  });
+
+  it('refuses any locally modified export', async () => {
+    const pristine = await storedPortrait();
+    const sample = await displaySample(pristine);
+    setCompanionPortraitFingerprintTableLoaderForTests(async () => signedTable(await signatureOf(pristine), sample));
+    const editedPixel = await sharp(pristine)
+      .composite([{ input: { create: { width: 1, height: 1, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 1 } } }, left: 144, top: 144 }])
+      .png()
+      .toBuffer();
+    const square = await sharp(pristine)
+      .composite([{ input: { create: { width: 32, height: 32, channels: 4, background: { r: 255, g: 255, b: 255, alpha: 1 } } }, left: 96, top: 96 }])
+      .png()
+      .toBuffer();
+    const recoloured = await sharp(pristine).modulate({ brightness: 1.07 }).png().toBuffer();
+    const recropped = await sharp(pristine)
+      .extract({ left: 12, top: 12, width: STORED_SIZE - 12, height: STORED_SIZE - 12 })
+      .resize(STORED_SIZE, STORED_SIZE)
+      .png()
+      .toBuffer();
+    const recompressed = await sharp(pristine).jpeg({ quality: 92 }).toBuffer();
+    expect(matchPortraitFingerprint(await displaySample(editedPixel), signedTable(await signatureOf(pristine), sample))).not.toBeNull();
+    for (const [seed, image] of [editedPixel, square, recoloured, recropped, recompressed].entries()) {
+      const url = await register(image, 30 + seed);
+      await expect(identifyLegacyPortraitSignature(url)).resolves.toBeNull();
+    }
+  });
+
+  it('refuses artwork the table does not sign', async () => {
+    const pristine = await storedPortrait();
+    setCompanionPortraitFingerprintTableLoaderForTests(async () => signedTable(null, await displaySample(pristine)));
+    const url = await register(pristine, 40);
+    await expect(identifyLegacyPortraitSignature(url)).resolves.toBeNull();
+  });
+
+  it('stays quiet when the artwork cannot be read and skips the table load', async () => {
+    const load = vi.fn(async () => signedTable('0'.repeat(32), await displaySample(await storedPortrait())));
+    setCompanionPortraitFingerprintTableLoaderForTests(load);
+    const url = await register(await storedPortrait(), 41);
+    h.failures.set(url, 1);
+    await expect(identifyLegacyPortraitSignature(url)).resolves.toBeNull();
+    expect(load).not.toHaveBeenCalled();
+    await expect(identifyLegacyPortraitSignature(url)).resolves.toBeNull();
+    expect(load).toHaveBeenCalledTimes(1);
+  });
 });

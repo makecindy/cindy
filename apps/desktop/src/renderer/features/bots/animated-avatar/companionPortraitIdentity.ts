@@ -2,8 +2,11 @@ import { useEffect, useState } from 'react';
 import { loadImageSourceBase64 } from '@/lib/annotationBurnIn';
 import {
   PORTRAIT_FINGERPRINT_SAMPLE_SIZE,
+  PORTRAIT_SIGNATURE_MAX_PIXELS,
+  findByPortraitSignature,
   matchPortraitFingerprint,
   portraitFingerprintSample,
+  portraitPixelSignature,
   type PortraitFingerprintTable,
   type PortraitMatch,
 } from '../../../../shared/companionPortraitFingerprint';
@@ -120,9 +123,50 @@ async function readPortraitSample(artwork: string): Promise<Uint8ClampedArray | 
   }
 }
 
+export interface LegacyPortraitSignatureMatch {
+  index: number;
+  source: string;
+}
+
 interface PortraitRead {
   settled: boolean;
   match: PortraitMatch | null;
+}
+
+async function readArtworkPixels(
+  artwork: string,
+): Promise<{ width: number; height: number; rgba: Uint8ClampedArray } | null> {
+  const blob = await readArtworkBlob(artwork);
+  if (!blob) return null;
+  const bitmap = await createImageBitmap(blob);
+  try {
+    const { width, height } = bitmap;
+    if (width <= 0 || height <= 0 || width * height > PORTRAIT_SIGNATURE_MAX_PIXELS) return null;
+    const canvas = new OffscreenCanvas(width, height);
+    const context = canvas.getContext('2d');
+    if (!context) return null;
+    context.drawImage(bitmap, 0, 0);
+    return { width, height, rgba: context.getImageData(0, 0, width, height).data };
+  } finally {
+    bitmap.close();
+  }
+}
+
+export async function identifyLegacyPortraitSignature(
+  artwork: string,
+): Promise<LegacyPortraitSignatureMatch | null> {
+  if (!isFingerprintableArtwork(artwork)) return null;
+  try {
+    const pixels = await readArtworkPixels(artwork);
+    if (!pixels) return null;
+    const signature = await portraitPixelSignature(pixels.width, pixels.height, pixels.rgba);
+    if (!signature) return null;
+    const table = await loadPortraitFingerprintTable();
+    const entry = findByPortraitSignature(table, signature);
+    return entry ? { index: entry.index, source: entry.source } : null;
+  } catch {
+    return null;
+  }
 }
 
 async function resolvePortraitIdentity(artwork: string): Promise<PortraitRead> {

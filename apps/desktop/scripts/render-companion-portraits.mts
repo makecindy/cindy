@@ -3,14 +3,16 @@ import { existsSync } from 'node:fs';
 import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { chromium } from 'playwright-core';
+import { chromium, type Page } from 'playwright-core';
 import sharp from 'sharp';
 import {
   PORTRAIT_FINGERPRINT_SAMPLE_SIZE,
   PORTRAIT_FINGERPRINT_TABLE_VERSION,
+  PORTRAIT_SIGNATURE_MAX_PIXELS,
   encodePortraitFingerprint,
   portraitDistance,
   portraitFingerprintSample,
+  portraitPixelSignature,
   type PortraitFingerprintEntry,
   type PortraitFingerprintSample,
   type PortraitFingerprintTable,
@@ -89,6 +91,7 @@ const GALLERY_COLUMNS = 5;
 const GALLERY_CELL = 314;
 const PRESET_SIZE = 256;
 const RENDER_SCALE = 2;
+const LEGACY_EXPORT_SIZE = 256;
 const LEGACY_NEAREST_LIMIT = 6;
 const EDGE_RING_INNER = 0.9;
 const EDGE_RING_OUTER = 0.96;
@@ -301,6 +304,126 @@ async function galleryCells(gallery: Buffer, columns: number, count: number): Pr
   );
 }
 
+interface LegacySignatureRgba {
+  readonly width: number;
+  readonly height: number;
+  readonly rgba: Uint8ClampedArray;
+}
+
+async function legacyExportBytes(page: Page, image: Buffer, columns: number, cell: number | null): Promise<Buffer> {
+  const dataUrl = await page.evaluate(
+    async ({ imageUrl, columns: columnCount, cell: cellIndex, size }) => {
+      const source = new Image();
+      source.src = imageUrl;
+      await source.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      const context = canvas.getContext('2d');
+      if (!context) throw new Error('Portrait export unavailable');
+      if (cellIndex === null) {
+        context.drawImage(source, 0, 0, source.width, source.height, 0, 0, size, size);
+      } else {
+        context.drawImage(
+          source,
+          ((cellIndex % columnCount) * source.width) / columnCount,
+          (Math.floor(cellIndex / columnCount) * source.height) / columnCount,
+          source.width / columnCount,
+          source.height / columnCount,
+          0,
+          0,
+          size,
+          size,
+        );
+      }
+      return canvas.toDataURL('image/png');
+    },
+    {
+      imageUrl: `data:image/png;base64,${image.toString('base64')}`,
+      columns,
+      cell,
+      size: LEGACY_EXPORT_SIZE,
+    },
+  );
+  return Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64');
+}
+
+async function legacyDecodedRgba(page: Page, image: Buffer): Promise<LegacySignatureRgba | null> {
+  const decoded = await page.evaluate(async (imageUrl) => {
+    const blob = await (await fetch(imageUrl)).blob();
+    const bitmap = await createImageBitmap(blob);
+    try {
+      const width = bitmap.width;
+      const height = bitmap.height;
+      const canvas = new OffscreenCanvas(width, height);
+      const context = canvas.getContext('2d');
+      if (!context) return null;
+      context.drawImage(bitmap, 0, 0);
+      const { data } = context.getImageData(0, 0, width, height);
+      let binary = '';
+      for (let index = 0; index < data.length; index += 8192) {
+        binary += String.fromCharCode(...data.subarray(index, index + 8192));
+      }
+      return { width, height, base64: btoa(binary) };
+    } finally {
+      bitmap.close();
+    }
+  }, `data:image/png;base64,${image.toString('base64')}`);
+  if (!decoded || decoded.width * decoded.height > PORTRAIT_SIGNATURE_MAX_PIXELS) return null;
+  return { width: decoded.width, height: decoded.height, rgba: Uint8ClampedArray.from(Buffer.from(decoded.base64, 'base64')) };
+}
+
+async function legacyDefaultPortraitBytes(gallery: Buffer, columns: number, cell: number): Promise<Buffer> {
+  const meta = await sharp(gallery).metadata();
+  const width = meta.width ?? 0;
+  const height = meta.height ?? 0;
+  const left = Math.floor(((cell % columns) * width) / columns);
+  const top = Math.floor((Math.floor(cell / columns) * height) / columns);
+  return sharp(gallery)
+    .extract({
+      left,
+      top,
+      width: Math.floor((((cell % columns) + 1) * width) / columns) - left,
+      height: Math.floor(((Math.floor(cell / columns) + 1) * height) / columns) - top,
+    })
+    .resize(LEGACY_EXPORT_SIZE, LEGACY_EXPORT_SIZE)
+    .png()
+    .toBuffer();
+}
+
+async function legacySignatureOf(page: Page, image: Buffer): Promise<string | null> {
+  const decoded = await legacyDecodedRgba(page, image);
+  if (!decoded) return null;
+  return portraitPixelSignature(decoded.width, decoded.height, decoded.rgba);
+}
+
+async function legacySignatures(executable: string): Promise<Map<string, readonly string[]>> {
+  const signatures = new Map<string, readonly string[]>();
+  const browser = await chromium.launch({ executablePath: executable });
+  try {
+    const page = await browser.newPage();
+    await page.setContent('<!doctype html><html><body></body></html>');
+    for (const legacy of LEGACY_GALLERIES) {
+      const gallery = gitBlob(legacy.rev, GALLERY_PATH);
+      const cells = await galleryCells(gallery, legacy.columns, legacy.count);
+      for (const [cell, image] of cells.entries()) {
+        const picker = await legacySignatureOf(page, await legacyExportBytes(page, image, legacy.columns, cell));
+        const fallback = await legacySignatureOf(page, await legacyDefaultPortraitBytes(gallery, legacy.columns, cell));
+        const legacyIndex = cell + 1;
+        const collected = [picker, fallback].filter((value): value is string => value !== null);
+        if (collected.length > 0) signatures.set(`${legacy.source}#${legacyIndex}`, collected);
+      }
+      if (legacy.sameIndex) {
+        const cindy = await legacySignatureOf(page, await legacyExportBytes(page, gitBlob(legacy.rev, CINDY_PATH), legacy.columns, null));
+        if (cindy) signatures.set(`${legacy.source}#0`, [cindy]);
+      }
+    }
+  } finally {
+    await browser.close();
+  }
+  return signatures;
+}
+
 async function edgeColor(portrait: Buffer): Promise<{ r: number; g: number; b: number }> {
   const { data, info } = await sharp(portrait).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
   const center = info.width / 2;
@@ -378,12 +501,13 @@ async function buildCindyPreset(portrait: Buffer): Promise<Buffer> {
 async function buildArtifacts(
   portraits: readonly Buffer[],
   previous: readonly { index: number; coarse: Uint8Array }[],
+  executable: string,
 ): Promise<{ artifacts: PortraitArtifact[]; entries: PortraitFingerprintEntry[] }> {
   const { gallery, cells } = await buildGallery(portraits);
   const preset = await buildCindyPreset(portraits[0]);
   const rendered = await Promise.all([preset, ...cells].map(fingerprintOf));
   const entries = rendered.map((sample, index) => portraitEntry(index, 'animated', sample));
-  entries.push(...(await legacyEntries(previous)));
+  entries.push(...(await legacyEntries(previous, await legacySignatures(executable))));
   const table: PortraitFingerprintTable = { version: PORTRAIT_FINGERPRINT_TABLE_VERSION, entries };
   return {
     artifacts: [
@@ -397,7 +521,10 @@ async function buildArtifacts(
   };
 }
 
-async function legacyEntries(current: readonly { index: number; coarse: Uint8Array }[]): Promise<PortraitFingerprintEntry[]> {
+async function legacyEntries(
+  current: readonly { index: number; coarse: Uint8Array }[],
+  signatures: ReadonlyMap<string, readonly string[]>,
+): Promise<PortraitFingerprintEntry[]> {
   const entries: PortraitFingerprintEntry[] = [];
   for (const legacy of LEGACY_GALLERIES) {
     const cindy = await fingerprintOf(gitBlob(legacy.rev, CINDY_PATH));
@@ -409,7 +536,9 @@ async function legacyEntries(current: readonly { index: number; coarse: Uint8Arr
         process.stdout.write(`skip ${legacy.source}#${legacyIndex}: no confident match\n`);
         return;
       }
-      entries.push(portraitEntry(index, legacy.source, sample));
+      const signed = signatures.get(`${legacy.source}#${legacyIndex}`);
+      const entry = portraitEntry(index, legacy.source, sample);
+      entries.push(signed && signed.length > 0 ? { ...entry, signatures: signed } : entry);
     });
   }
   return entries;
@@ -442,7 +571,7 @@ async function main(argv: readonly string[]): Promise<void> {
       )
     : [];
   const portraits = await renderPortraits(executable);
-  const { artifacts, entries } = await buildArtifacts(portraits, previous);
+  const { artifacts, entries } = await buildArtifacts(portraits, previous, executable);
   await commitArtifacts(repoRoot, artifacts, { dryRun: options.dryRun });
   process.stdout.write(
     `rendered ${portraits.length} portraits, ${entries.length} fingerprints; ${options.dryRun ? 'dry run, no files written' : `wrote ${artifacts.length} files`}\n`,

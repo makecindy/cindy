@@ -10,6 +10,7 @@ import {
   PORTRAIT_FINGERPRINT_BYTES,
   PORTRAIT_FINGERPRINT_SAMPLE_SIZE,
   PORTRAIT_FINGERPRINT_TABLE_VERSION,
+  PORTRAIT_SIGNATURE_CHARS,
   decodePortraitFingerprint,
   encodePortraitFingerprint,
   portraitDetailFingerprint,
@@ -106,5 +107,33 @@ describe('portrait fingerprint table', () => {
     }, {});
     expect(totals).toEqual({ animated: BOT_PORTRAIT_COUNT, [LEGACY_GALLERY_26]: BOT_PORTRAIT_COUNT, [LEGACY_GALLERY_17]: 17 });
     expect(fingerprints.entries).toHaveLength(BOT_PORTRAIT_COUNT * 2 + 17);
+  });
+
+  it('signs only the legacy entries and keeps every signature unique', () => {
+    const signed = fingerprints.entries.filter((entry) => entry.signatures);
+    expect(signed.every((entry) => entry.source !== ANIMATED_PORTRAIT_SOURCE)).toBe(true);
+    const signatures = signed.flatMap((entry) => entry.signatures ?? []);
+    expect(signatures).toHaveLength(83);
+    for (const signature of signatures) expect(signature).toMatch(new RegExp(`^[0-9a-f]{${PORTRAIT_SIGNATURE_CHARS}}$`));
+    expect(new Set(signatures).size).toBe(signatures.length);
+  });
+
+  it('pins the export variants each legacy art set must match exactly', () => {
+    const gallery26 = legacyEntries(LEGACY_GALLERY_26);
+    expect(gallery26.every((entry) => (entry.signatures ?? []).length >= 1)).toBe(true);
+    expect(gallery26.filter((entry) => (entry.signatures ?? []).length === 1)).toHaveLength(1);
+    const gallery17 = legacyEntries(LEGACY_GALLERY_17);
+    expect(gallery17.filter((entry) => entry.signatures === undefined).map((entry) => entry.index)).toEqual([0]);
+    expect(gallery17.filter((entry) => (entry.signatures ?? []).length === 2)).toHaveLength(16);
+  });
+
+  it('pins the generated signatures so a drifting export path fails here', () => {
+    expect(legacyEntries(LEGACY_GALLERY_26)[0].signatures).toEqual(['0add7fce5ad9850b5795194f1735cb1a']);
+    expect(legacyEntries(LEGACY_GALLERY_26)[1].signatures).toEqual([
+      '61179674c3e3dbc6b6c12f1a7ecdacad',
+      '6201b854f3d9ea435f7f7a9836b22ac5',
+    ]);
+    const gallery17Signed = legacyEntries(LEGACY_GALLERY_17).find((entry) => entry.index === 1);
+    expect(gallery17Signed?.signatures).toEqual(['88bd5b217bad92d2d6c860e587440726', '3a07cf838bc2e5afde12df6d823085eb']);
   });
 });

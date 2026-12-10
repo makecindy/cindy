@@ -6,7 +6,9 @@ export const PORTRAIT_DETAIL_BYTES = PORTRAIT_DETAIL_GRID * PORTRAIT_DETAIL_GRID
 export const PORTRAIT_MATCH_MAX_DISTANCE = 10;
 export const PORTRAIT_MATCH_MIN_MARGIN = 6;
 export const PORTRAIT_MATCH_MAX_CELL_DEVIATION = 32;
-export const PORTRAIT_FINGERPRINT_TABLE_VERSION = 2;
+export const PORTRAIT_FINGERPRINT_TABLE_VERSION = 3;
+export const PORTRAIT_SIGNATURE_CHARS = 32;
+export const PORTRAIT_SIGNATURE_MAX_PIXELS = 4096 * 4096;
 
 const TRANSPARENT_BACKDROP = 128;
 
@@ -15,6 +17,7 @@ export interface PortraitFingerprintEntry {
   source: string;
   fingerprint: string;
   detail: string;
+  signatures?: readonly string[];
 }
 
 export interface PortraitFingerprintTable {
@@ -117,6 +120,41 @@ export function decodePortraitFingerprint(encoded: string): Uint8Array {
   const bytes = new Uint8Array(binary.length);
   for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
   return bytes;
+}
+
+function hexOf(bytes: Uint8Array): string {
+  let hex = '';
+  for (const byte of bytes) hex += byte.toString(16).padStart(2, '0');
+  return hex;
+}
+
+export async function portraitPixelSignature(
+  width: number,
+  height: number,
+  rgba: ArrayLike<number>,
+): Promise<string | null> {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) return null;
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) return null;
+  if (width * height > PORTRAIT_SIGNATURE_MAX_PIXELS) return null;
+  if (rgba.length < width * height * 4) return null;
+  const payload = new Uint8Array(8 + width * height * 4);
+  const header = new DataView(payload.buffer);
+  header.setUint32(0, width);
+  header.setUint32(4, height);
+  for (let index = 0; index < payload.length - 8; index++) payload[index + 8] = rgba[index];
+  const digest = await subtle.digest('SHA-256', payload);
+  return hexOf(new Uint8Array(digest)).slice(0, PORTRAIT_SIGNATURE_CHARS);
+}
+
+export function findByPortraitSignature(
+  table: PortraitFingerprintTable,
+  signature: string,
+): PortraitFingerprintEntry | null {
+  for (const entry of table.entries) {
+    if (entry.signatures?.includes(signature)) return entry;
+  }
+  return null;
 }
 
 export function matchPortraitFingerprint(

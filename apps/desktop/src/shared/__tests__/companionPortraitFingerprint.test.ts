@@ -3,14 +3,18 @@ import {
   PORTRAIT_DETAIL_BYTES,
   PORTRAIT_FINGERPRINT_BYTES,
   PORTRAIT_MATCH_MAX_DISTANCE,
+  PORTRAIT_SIGNATURE_CHARS,
+  PORTRAIT_SIGNATURE_MAX_PIXELS,
   decodePortraitFingerprint,
   encodePortraitFingerprint,
+  findByPortraitSignature,
   matchPortraitFingerprint,
   portraitDetailFingerprint,
   portraitDistance,
   portraitFingerprint,
   portraitFingerprintSample,
   portraitMaxCellDeviation,
+  portraitPixelSignature,
   type PortraitFingerprintSample,
   type PortraitFingerprintTable,
 } from '../companionPortraitFingerprint';
@@ -166,5 +170,45 @@ describe('companion portrait fingerprint', () => {
     });
     expect(matchPortraitFingerprint(portraitFingerprintSample(withBadge(pristine, 16, 120, 120), ART_SIZE, ART_SIZE), table)).toBeNull();
     expect(matchPortraitFingerprint(portraitFingerprintSample(shifted(pristine, 16), ART_SIZE, ART_SIZE), table)).toBeNull();
+  });
+});
+
+describe('portrait pixel signature', () => {
+  it('hashes the decoded pixels together with the dimensions', async () => {
+    const pixels = artwork();
+    const signature = await portraitPixelSignature(ART_SIZE, ART_SIZE, pixels);
+    expect(signature).toMatch(new RegExp(`^[0-9a-f]{${PORTRAIT_SIGNATURE_CHARS}}$`));
+    expect(await portraitPixelSignature(ART_SIZE, ART_SIZE, pixels)).toBe(signature);
+    expect(await portraitPixelSignature(ART_SIZE - 1, ART_SIZE, pixels)).not.toBe(signature);
+    expect(await portraitPixelSignature(ART_SIZE, ART_SIZE - 1, pixels)).not.toBe(signature);
+    expect(await portraitPixelSignature(64, 1024, pixels)).not.toBe(await portraitPixelSignature(1024, 64, pixels));
+  });
+
+  it('changes when a single pixel changes', async () => {
+    const pixels = artwork();
+    const signature = await portraitPixelSignature(ART_SIZE, ART_SIZE, pixels);
+    const edited = new Uint8ClampedArray(pixels);
+    edited[(144 * ART_SIZE + 144) * 4] ^= 1;
+    expect(await portraitPixelSignature(ART_SIZE, ART_SIZE, edited)).not.toBe(signature);
+  });
+
+  it('refuses samples it cannot hash exactly', async () => {
+    const pixels = artwork();
+    expect(await portraitPixelSignature(0, 0, pixels)).toBeNull();
+    expect(await portraitPixelSignature(1.5, ART_SIZE, pixels)).toBeNull();
+    expect(await portraitPixelSignature(ART_SIZE, ART_SIZE, pixels.subarray(0, 16))).toBeNull();
+    expect(await portraitPixelSignature(PORTRAIT_SIGNATURE_MAX_PIXELS, 2, pixels)).toBeNull();
+  });
+
+  it('looks a signature up in the table', () => {
+    const table: PortraitFingerprintTable = {
+      version: 3,
+      entries: [
+        { ...entry(1, 'animated', portraitFingerprintSample(solid([1, 2, 3]), SIZE, SIZE)) },
+        { ...entry(4, 'gallery-26', portraitFingerprintSample(solid([4, 5, 6]), SIZE, SIZE)), signatures: ['aaaa'] },
+      ],
+    };
+    expect(findByPortraitSignature(table, 'aaaa')).toMatchObject({ index: 4, source: 'gallery-26' });
+    expect(findByPortraitSignature(table, 'bbbb')).toBeNull();
   });
 });
