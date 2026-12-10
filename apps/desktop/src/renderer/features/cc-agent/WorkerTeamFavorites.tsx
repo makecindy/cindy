@@ -155,7 +155,7 @@ export function useWorkerTeamFavorites({
       && favoriteFieldValue(values, field) === value).map(({ field }) => field);
 
   const canSave = (target: Members) => {
-    const validated = scratch?.members === target && !scratch.editing
+    const validated = target !== members && scratch?.members === target && !scratch.editing
       ? scratch.validated === true : target.every(validateMember);
     return validated && target.every((member) => memberAvailable(member) && getIssues(member, false).length === 0);
   };

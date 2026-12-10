@@ -361,7 +361,12 @@ describe('team favorites', () => {
     expect(submit).not.toHaveBeenCalled();
   });
 
-  it.each(['capabilities', 'closed panel'])('rechecks an unsaved team directory after a save failure and resetting %s', async (reset) => {
+  it.each([
+    { reset: 'capabilities', edited: false },
+    { reset: 'closed panel', edited: false },
+    { reset: 'capabilities', edited: true },
+    { reset: 'closed panel', edited: true },
+  ])('rechecks the unsaved team directory after resetting $reset with edited=$edited', async ({ reset, edited }) => {
     setUpFavoriteStorage();
     const invoke = vi.fn().mockRejectedValueOnce(new Error('Unavailable')).mockResolvedValueOnce({ kind: 'dir' });
     Object.assign(window.electronAPI, { deviceLink: { invoke } });
@@ -369,8 +374,12 @@ describe('team favorites', () => {
     const directory = '/remote/project';
     const options = { devices: [device], directory, directoryDeviceId: device.deviceId };
     const { result, submit } = openFavorites(localFavoriteContext, options);
-    const save = () => screen.getByRole('button', { name: 'orca.teamView.favorites.save' });
-    const start = () => screen.getByRole('button', { name: 'orca.teamView.start 2' }) as HTMLButtonElement;
+    if (edited) {
+      const reviewer = screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' });
+      fireEvent.click(within(reviewer.parentElement!).getByRole('button', { name: 'orca.teamView.removeMember' }));
+    }
+    const save = () => screen.getAllByRole('button', { name: 'orca.teamView.favorites.save' }).at(-1)! as HTMLButtonElement;
+    const start = () => screen.getByRole('button', { name: `orca.teamView.start ${edited ? 1 : 2}` }) as HTMLButtonElement;
 
     await act(async () => fireEvent.click(save()));
     expect(invoke).toHaveBeenCalledTimes(1);
@@ -389,7 +398,11 @@ describe('team favorites', () => {
     expect(start().disabled).toBe(true);
     expect(invoke).toHaveBeenCalledTimes(1);
 
-    await act(async () => fireEvent.click(save()));
+    expect(save().disabled).toBe(false);
+    const retry = edited
+      ? within(screen.getByRole('navigation')).getByRole('button', { name: 'orca.teamView.favorites.save' })
+      : save();
+    await act(async () => fireEvent.click(retry));
     expect(invoke).toHaveBeenCalledTimes(2);
     expect(invoke).toHaveBeenLastCalledWith(device.deviceId, 'fs:stat-path', [{ path: directory, canonicalDirectory: true }]);
     const [favorite] = listOrcaTeamFavorites(ownerId);
