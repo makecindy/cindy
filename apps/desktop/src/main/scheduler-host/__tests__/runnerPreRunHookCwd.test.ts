@@ -59,6 +59,8 @@ vi.mock('../runners/_shared', () => ({
 }));
 
 import { MakerScheduleRunner } from '../runner.desktop';
+import { resolveNeutralPreRunHookCwd } from '../runner';
+import { MainProcessWorkdirProbeClient } from '../../workdir-probe-host/MainProcessWorkdirProbeClient';
 
 function baseSchedule(overrides: Partial<Schedule> = {}): Schedule {
   return {
@@ -726,6 +728,341 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
         );
       } finally {
         await fs.rm(tempRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('falls back to a temporary workspace for a missing non-managed directory without mkdir on the original path', async () => {
+      const { tempRoot, ownerRoot } = await setupOwnerRoot();
+      const sessionId = 'missing-external-dir-owner';
+      const missingExternalDir = path.join(tempRoot, 'external-pr-worktree-17037');
+      const expectedFallback = worktreeConversationFallbackDir(
+        path.join(ownerRoot, 'dialogues'),
+        sessionId,
+        missingExternalDir,
+      );
+      mocks.getSessionRowSnapshot.mockImplementation(async () => ({
+        status: 'active',
+        workingDir: missingExternalDir,
+      }));
+
+      const { runner, maker } = createRunner(
+        vi.fn(async () => ({ workDir: missingExternalDir })) as never,
+      );
+
+      await expect(
+        runner.fire(baseSchedule({ targetSessionId: sessionId }), createFireContext()),
+      ).resolves.toMatchObject({ skipped: true });
+
+      expect(mocks.executePreRunHook).toHaveBeenCalledWith(
+        expect.objectContaining({
+          cwd: expectedFallback,
+          stdinPayload: expect.objectContaining({ workingDir: expectedFallback }),
+        }),
+      );
+      expect((await fs.stat(expectedFallback)).isDirectory()).toBe(true);
+      await expect(fs.stat(missingExternalDir)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(maker.createSession).not.toHaveBeenCalled();
+
+      await fs.mkdir(missingExternalDir, { recursive: true });
+      await expect(
+        runner.fire(baseSchedule({ targetSessionId: sessionId }), createFireContext()),
+      ).resolves.toMatchObject({ skipped: true });
+      expect(mocks.executePreRunHook).toHaveBeenLastCalledWith(
+        expect.objectContaining({ cwd: expectedFallback }),
+      );
+
+      workingDirectoryRecovery.clear();
+      await expect(
+        runner.fire(baseSchedule({ targetSessionId: sessionId }), createFireContext()),
+      ).resolves.toMatchObject({ skipped: true });
+      expect(mocks.executePreRunHook).toHaveBeenLastCalledWith(
+        expect.objectContaining({ cwd: missingExternalDir }),
+      );
+    });
+
+    it('keeps expectedPreRunWorkingDir enforcement against the persisted non-managed path and wakes bound sessions in fallback without mkdir', async () => {
+      const { tempRoot, ownerRoot } = await setupOwnerRoot();
+      const sessionId = 'missing-external-send-owner';
+      const missingExternalDir = path.join(tempRoot, 'external-pr-worktree-17058');
+      const expectedFallback = worktreeConversationFallbackDir(
+        path.join(ownerRoot, 'dialogues'),
+        sessionId,
+        missingExternalDir,
+      );
+      mocks.getSessionRowSnapshot.mockImplementation(async () => ({
+        status: 'active',
+        workingDir: missingExternalDir,
+      }));
+      mocks.executePreRunHook.mockResolvedValue({
+        status: 'passed',
+        decision: 'run',
+        exitCode: 0,
+        timedOut: false,
+        aborted: false,
+        durationMs: 4,
+        stdout: 'ci failed',
+        stderr: '',
+        stdoutTruncated: false,
+        stderrTruncated: false,
+      });
+
+      const sentContents: string[] = [];
+      const listeners: Array<(event: AgentEvent) => void> = [];
+      const fakeSession = {
+        id: sessionId,
+        agentKind: 'codex',
+        model: 'gpt-6-astra',
+        workDir: expectedFallback,
+        send: vi.fn(async (msg: { content: string }, opts?: { onAccepted?: () => Promise<void> }): Promise<SessionSendResult> => {
+          sentContents.push(msg.content);
+          await opts?.onAccepted?.();
+          queueMicrotask(() => {
+            for (const listener of [...listeners]) listener({ type: 'done', data: {} });
+          });
+          return { accepted: true };
+        }),
+        onEvent(listener: (event: AgentEvent) => void) {
+          listeners.push(listener);
+          return () => {
+            const idx = listeners.indexOf(listener);
+            if (idx >= 0) listeners.splice(idx, 1);
+          };
+        },
+        abort: vi.fn(async () => undefined),
+        close: vi.fn(async () => undefined),
+      } as unknown as Session;
+
+      const { runner, maker } = createRunner(
+        vi.fn(async () => ({ workDir: missingExternalDir, agentKind: 'codex', model: 'gpt-6-astra' })) as never,
+      );
+      (maker.createSession as ReturnType<typeof vi.fn>).mockResolvedValue(fakeSession);
+
+      await expect(
+        runner.fire(baseSchedule({ targetSessionId: sessionId, model: 'gpt-6-astra' }), {
+          ...createFireContext(),
+          expectedPreRunWorkingDir: path.join(tempRoot, 'different-approved-dir'),
+        }),
+      ).rejects.toThrow(/execution directory changed/i);
+      expect(mocks.executePreRunHook).not.toHaveBeenCalled();
+
+      await runner.fire(baseSchedule({ targetSessionId: sessionId, model: 'gpt-6-astra' }), {
+        ...createFireContext(),
+        expectedPreRunWorkingDir: missingExternalDir,
+      });
+
+      expect(mocks.executePreRunHook).toHaveBeenCalledWith(
+        expect.objectContaining({ cwd: expectedFallback }),
+      );
+      expect(maker.createSession).toHaveBeenCalledWith(
+        expect.objectContaining({ id: sessionId, workingDir: expectedFallback }),
+      );
+      expect(sentContents).toHaveLength(1);
+      expect(sentContents[0]).toContain('[Working directory recovery]');
+      expect(sentContents[0]).toContain(JSON.stringify(missingExternalDir));
+      expect(sentContents[0]).toContain(JSON.stringify(expectedFallback));
+      await expect(fs.stat(missingExternalDir)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
+    it('re-reads refreshed remoteHostId and workingDir under route lock so remote targets are not locally recovered', async () => {
+      const { tempRoot } = await setupOwnerRoot();
+      const sessionId = 'became-remote-owner';
+      const missingExternalDir = path.join(tempRoot, 'external-dir-now-remote');
+      mocks.getSessionRowSnapshot
+        .mockResolvedValueOnce({ status: 'active', workingDir: missingExternalDir, remoteHostId: null })
+        .mockResolvedValue({ status: 'active', workingDir: '/remote/only/path', remoteHostId: 'ssh-box' });
+
+      const { runner } = createRunner(
+        vi.fn(async () => ({ workDir: '/remote/only/path' })) as never,
+      );
+
+      await expect(
+        runner.fire(baseSchedule({ targetSessionId: sessionId }), createFireContext()),
+      ).resolves.toMatchObject({ skipped: true });
+
+      expect(workingDirectoryRecovery.isFallback(sessionId, '/remote/only/path')).toBe(false);
+      expect(workingDirectoryRecovery.isFallback(sessionId, missingExternalDir)).toBe(false);
+      expect(mocks.executePreRunHook).toHaveBeenCalledWith(
+        expect.objectContaining({ cwd: '/remote/only/path' }),
+      );
+    });
+
+    it('decouples cwd-independent PR gate hooks from missing bound workdirs on skip and restores target only after exit 0', async () => {
+      const savedNodeOptions = process.env.NODE_OPTIONS;
+      delete process.env.NODE_OPTIONS;
+      try {
+      const { tempRoot, ownerRoot } = await setupOwnerRoot();
+      const sessionId = 'pr-decoupled-owner';
+      const missingExternalDir = path.join(tempRoot, 'removed-pr-worktree-17287');
+      const expectedFallback = worktreeConversationFallbackDir(
+        path.join(ownerRoot, 'dialogues'),
+        sessionId,
+        missingExternalDir,
+      );
+      const prUrl = 'https://github.com/makecindy/cindy/pull/17287';
+      const gateLauncher = path.join(tempRoot, 'skills', 'cindy-github--pr', 'scripts', 'pr-node.cjs');
+      const prSchedule = baseSchedule({
+        targetSessionId: sessionId,
+        workingDir: undefined,
+        prTrigger: { url: prUrl, change: 'any' },
+        preRunHook: { command: `node "${gateLauncher}" pr-heartbeat-gate.mjs ${prUrl}` },
+        model: 'gpt-6-astra',
+      });
+      mocks.getSessionRowSnapshot.mockImplementation(async () => ({
+        status: 'active',
+        workingDir: missingExternalDir,
+        remoteHostId: null,
+      }));
+      const getSessionMeta = vi.fn(async () => ({
+        workDir: missingExternalDir,
+        agentKind: 'codex',
+        model: 'gpt-6-astra',
+      }));
+      const { runner, maker } = createRunner(getSessionMeta as never);
+
+      await expect(runner.fire(prSchedule, createFireContext())).resolves.toMatchObject({ skipped: true });
+      const skipCall = mocks.executePreRunHook.mock.calls.at(-1)?.[0] as {
+        cwd?: string;
+        stdinPayload: Record<string, unknown>;
+      };
+      expect(skipCall.cwd).toBe(os.tmpdir());
+      expect(skipCall.stdinPayload).not.toHaveProperty('workingDir');
+      expect(getSessionMeta).not.toHaveBeenCalled();
+      expect(workingDirectoryRecovery.isFallback(sessionId, missingExternalDir)).toBe(false);
+      await expect(fs.stat(expectedFallback)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(fs.stat(missingExternalDir)).rejects.toMatchObject({ code: 'ENOENT' });
+
+      const genericPrSchedule = baseSchedule({
+        targetSessionId: sessionId,
+        workingDir: undefined,
+        prTrigger: { url: prUrl, change: 'any' },
+        preRunHook: { command: `node scripts/custom-pr-check.mjs ${prUrl}` },
+      });
+      await expect(runner.fire(genericPrSchedule, createFireContext())).resolves.toMatchObject({ skipped: true });
+      expect(mocks.executePreRunHook).toHaveBeenLastCalledWith(
+        expect.objectContaining({ cwd: expectedFallback }),
+      );
+      expect(maker.createSession).not.toHaveBeenCalled();
+      } finally {
+        if (savedNodeOptions === undefined) delete process.env.NODE_OPTIONS;
+        else process.env.NODE_OPTIONS = savedNodeOptions;
+      }
+    });
+
+    it('re-validates decoupled PR target admission after hook exit 0 before restoring or waking the bound session', async () => {
+      const savedNodeOptions = process.env.NODE_OPTIONS;
+      delete process.env.NODE_OPTIONS;
+      try {
+      const { tempRoot } = await setupOwnerRoot();
+      const sessionId = 'pr-decoupled-retired-mid-hook';
+      const missingExternalDir = path.join(tempRoot, 'removed-pr-worktree-mid-hook');
+      const prUrl = 'https://github.com/makecindy/cindy/pull/17288';
+      const gateLauncher = path.join(tempRoot, 'skills', 'cindy-github--pr', 'scripts', 'pr-node.cjs');
+      let targetRow: Record<string, unknown> = {
+        status: 'active',
+        workingDir: missingExternalDir,
+        remoteHostId: null,
+      };
+      mocks.getSessionRowSnapshot.mockImplementation(async () => ({ ...targetRow }));
+      mocks.executePreRunHook.mockImplementation(async () => {
+        targetRow = {
+          status: 'active',
+          workingDir: missingExternalDir,
+          remoteHostId: 'moved-to-remote-host',
+        };
+        return {
+          status: 'passed',
+          decision: 'run',
+          exitCode: 0,
+          timedOut: false,
+          aborted: false,
+          durationMs: 5,
+          stdout: 'event',
+          stderr: '',
+          stdoutTruncated: false,
+          stderrTruncated: false,
+        };
+      });
+      const { runner, maker } = createRunner(vi.fn(async () => ({ workDir: missingExternalDir })) as never);
+      const prSchedule = baseSchedule({
+        targetSessionId: sessionId,
+        workingDir: undefined,
+        primaryHostKey: 'primary-host',
+        prTrigger: { url: prUrl, change: 'any' },
+        preRunHook: { command: `node "${gateLauncher}" pr-heartbeat-gate.mjs ${prUrl}` },
+      });
+
+      await expect(runner.fire(prSchedule, createFireContext())).resolves.toMatchObject({ skipped: true });
+      expect(workingDirectoryRecovery.isFallback(sessionId, missingExternalDir)).toBe(false);
+      expect(maker.createSession).not.toHaveBeenCalled();
+      } finally {
+        if (savedNodeOptions === undefined) delete process.env.NODE_OPTIONS;
+        else process.env.NODE_OPTIONS = savedNodeOptions;
+      }
+    });
+
+    it('bounds and deduplicates neutral hook cwd stat probes across aborted and timed-out callers', async () => {
+      const client = new MainProcessWorkdirProbeClient({
+        log: { warn: vi.fn() },
+        maxInFlight: 2,
+      });
+      const runBounded = client.runBounded.bind(client);
+      const pendingResolvers: Array<() => void> = [];
+      let statCalls = 0;
+      const hungStat = () => {
+        statCalls += 1;
+        return new Promise<{ isDirectory(): boolean }>((resolve) => {
+          pendingResolvers.push(() => resolve({ isDirectory: () => true }));
+        });
+      };
+
+      try {
+        for (let batch = 0; batch < 3; batch += 1) {
+          const controller = new AbortController();
+          const pending = Promise.all(
+            Array.from({ length: 8 }, () =>
+              resolveNeutralPreRunHookCwd(controller.signal, {
+                candidateDir: '/mnt/hung-tmpdir',
+                fallbackDir: '/fallback/home',
+                timeoutMs: 25,
+                statDir: hungStat,
+                runBounded,
+              }),
+            ),
+          );
+          controller.abort();
+          const resolved = await pending;
+          expect(resolved).toEqual(Array(8).fill('/fallback/home'));
+        }
+        expect(statCalls).toBe(1);
+
+        const distinct = await Promise.all([
+          resolveNeutralPreRunHookCwd(undefined, {
+            candidateDir: '/mnt/hung-tmpdir-a',
+            fallbackDir: '/fallback/home',
+            timeoutMs: 25,
+            statDir: hungStat,
+            runBounded,
+          }),
+          resolveNeutralPreRunHookCwd(undefined, {
+            candidateDir: '/mnt/hung-tmpdir-b',
+            fallbackDir: '/fallback/home',
+            timeoutMs: 25,
+            statDir: hungStat,
+            runBounded,
+          }),
+          resolveNeutralPreRunHookCwd(undefined, {
+            candidateDir: '/mnt/hung-tmpdir-c',
+            fallbackDir: '/fallback/home',
+            timeoutMs: 25,
+            statDir: hungStat,
+            runBounded,
+          }),
+        ]);
+        expect(distinct).toEqual(['/fallback/home', '/fallback/home', '/fallback/home']);
+        expect(statCalls).toBeLessThanOrEqual(2);
+      } finally {
+        for (const release of pendingResolvers) release();
+        client.dispose();
       }
     });
   });

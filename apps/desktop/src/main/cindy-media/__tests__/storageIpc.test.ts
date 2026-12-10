@@ -1,3 +1,4 @@
+import { useIsolatedOutboxRoot } from './isolatedOutboxRoot.js';
 import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -53,6 +54,7 @@ afterAll(() => {
 beforeEach(() => {
   db = freshDb();
   fs.rmSync(path.join(tmpUserData, 'cindy-media'), { recursive: true, force: true });
+  useIsolatedOutboxRoot(tmpUserData);
   legacyRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-storage-legacy-'));
 });
 
@@ -137,6 +139,7 @@ function makeHandlers(overrides?: {
   queueTexts?: string[];
   snapshotPayloads?: string[];
   registeredDraftUrls?: string[];
+  getRegisteredDraftUrls?: () => string[];
   openLegacyImagesDir?: () => Promise<boolean>;
   clearLegacyImagesDir?: () => Promise<void>;
   openChatAttachmentsDir?: () => Promise<boolean>;
@@ -148,7 +151,7 @@ function makeHandlers(overrides?: {
   return createStorageIpcHandlers({
     getQueueScanTexts: () => overrides?.queueTexts ?? [],
     loadSnapshotPayloads: async () => overrides?.snapshotPayloads ?? [],
-    getRegisteredDraftUrls: () => overrides?.registeredDraftUrls ?? [],
+    getRegisteredDraftUrls: overrides?.getRegisteredDraftUrls ?? (() => overrides?.registeredDraftUrls ?? []),
     db,
     legacyRootDir: legacyRoot,
     openLegacyImagesDir: overrides?.openLegacyImagesDir ?? (async () => false),
@@ -203,6 +206,43 @@ describe('stats(占用总览)', () => {
 });
 
 describe('scan(清理预检:三个暂存区保护贯通)', () => {
+  it.each([
+    ['no active account', 'Outbox requires an account'],
+    ['account boundary pending', 'Account boundary is changing'],
+    ['corrupt outbox file', 'Unexpected end of JSON input'],
+  ] as const)('continues storage operations in a protected mode for %s', async (state, _message) => {
+    const { createDesktopRemoteOutboxStore } = await import('../../maker-host/remoteOutboxStoreCore.js');
+    const dir = path.join(tmpUserData, 'owners', state.replaceAll(' ', '-'));
+    const file = path.join(dir, 'desktop-remote-outbox.json');
+    if (state === 'corrupt outbox file') {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(file, '{');
+    }
+    const store = createDesktopRemoteOutboxStore({
+      resolveOwnerScope: () => 'owner-a',
+      resolveFilePath: () => {
+        if (state === 'no active account') throw new Error('Outbox requires an account');
+        return file;
+      },
+      isBoundaryPending: () => state === 'account boundary pending',
+    });
+    const doomed = await seedBlob('protected-' + state, { aged: true });
+    const handlers = makeHandlers({ getRegisteredDraftUrls: () => store.getAllProtectedMediaUrlsSync() });
+    const scan = await handlers.scan({ draftUrls: [] });
+    try {
+      expect(scan).toMatchObject({ success: true, protectionComplete: false, zeroRef: { hashes: [doomed.hash] } });
+      const cleanup = await handlers.cleanup({
+        draftUrls: [], zeroRefHashes: [doomed.hash], evictCacheHashes: [],
+        deadDirNames: [], cleanTmpFiles: false,
+      });
+      expect(cleanup.protectionComplete).toBe(false);
+      expect(cleanup.zeroRef).toEqual({ deleted: 0, freedBytes: 0, skipped: 1 });
+      expect(await ledger.getBlobInfo(doomed.hash, db)).not.toBeNull();
+    } finally {
+      fs.rmSync(path.join(tmpUserData, 'owners'), { recursive: true, force: true });
+    }
+  });
+
   it('草稿 URL / 内存队列 / 快照 payload 里的指纹全部被保护', async () => {
     const doomed = await seedBlob('scan-doomed', { aged: true });
     const inDraft = await seedBlob('scan-draft', { aged: true });
@@ -231,6 +271,61 @@ describe('scan(清理预检:三个暂存区保护贯通)', () => {
 });
 
 describe('cleanup(执行:全类别 + 执行时重新取证)', () => {
+  it('withholds legacy directories and tmp files while protection is incomplete', async () => {
+    const { createDesktopRemoteOutboxStore } = await import('../../maker-host/remoteOutboxStoreCore.js');
+    const outboxDir = path.join(tmpUserData, 'owners', 'queued-owner');
+    const outboxFile = path.join(outboxDir, 'desktop-remote-outbox.json');
+    const legacyDir = path.join(legacyRoot, 'mivo');
+    const queuedAttachment = path.join(legacyDir, 'queued.txt');
+    fs.mkdirSync(legacyDir, { recursive: true });
+    fs.writeFileSync(queuedAttachment, 'queued-bytes');
+    const stale = new Date(Date.now() - 45 * 24 * 60 * 60 * 1000);
+    fs.utimesSync(queuedAttachment, stale, stale);
+    const tmpBucket = path.join(tmpUserData, 'cindy-media', 'blobs', 'ab');
+    fs.mkdirSync(tmpBucket, { recursive: true });
+    const staleTmp = path.join(tmpBucket, '.tmp-stale');
+    fs.writeFileSync(staleTmp, 'tmp');
+    fs.utimesSync(staleTmp, stale, stale);
+
+    let boundaryPending = false;
+    const store = createDesktopRemoteOutboxStore({
+      resolveOwnerScope: () => 'owner-a',
+      resolveFilePath: () => outboxFile,
+      isBoundaryPending: () => boundaryPending,
+    });
+    await store.upsert({
+      kind: 'message', id: 'message:s:c', deviceId: 'device', sessionId: 's', clientId: 'c',
+      createdAt: Date.now(), updatedAt: Date.now(), localSeq: 0, deliveryMode: 'queue', state: 'queued',
+      queued: {
+        clientId: 'c', content: '', createdAt: 'now',
+        attachments: [{
+          id: 'att', name: 'queued.txt', path: queuedAttachment, ext: '.txt', size: 12,
+          category: 'file', mimeType: 'text/plain',
+        }],
+      },
+    });
+    boundaryPending = true;
+    const handlers = makeHandlers({
+      getRegisteredDraftUrls: () => store.getAllProtectedMediaUrlsSync(),
+    });
+
+    const cleanup = await handlers.cleanup({
+      draftUrls: [], zeroRefHashes: [], evictCacheHashes: [],
+      deadDirNames: ['mivo'], cleanTmpFiles: true,
+    });
+
+    expect(cleanup.protectionComplete).toBe(false);
+    expect(cleanup.deadDirs).toEqual({ removed: [], skipped: ['mivo'], freedBytes: 0 });
+    expect(cleanup.tmpFilesRemoved).toBe(0);
+    expect(cleanup.tmpFilesSkipped).toBe(1);
+    expect(fs.readFileSync(queuedAttachment, 'utf8')).toBe('queued-bytes');
+    expect(fs.existsSync(staleTmp)).toBe(true);
+    expect(JSON.parse(fs.readFileSync(outboxFile, 'utf8')).records).toHaveLength(1);
+
+    boundaryPending = false;
+    expect(await store.list()).toHaveLength(1);
+  });
+
   it('零引用/缓存逐出/死目录/tmp 一次执行,汇总释放量', async () => {
     const doomed = await seedBlob('clean-doomed', { aged: true });
     const cacheBlob = await seedBlob('clean-cache', { isCache: true });
