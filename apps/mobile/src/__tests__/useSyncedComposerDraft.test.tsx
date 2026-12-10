@@ -512,6 +512,51 @@ describe('useSyncedComposerDraft', () => {
 
   it.each(['receipt first', 'peer first'])('accepts a peer draft across an empty no-op without a matching push (%s)', async (order) => {
     const deviceId = 'mac-mini';
+    const sessionKey = 'uncommitted-handoff';
+    const draft = (text: string, revision: number) => ({ sessionKey, text, revision, updatedAt: revision * 1000, attachments: [] });
+    let hostDraft = draft('initial', 1);
+    const writes: Array<{ text: string; baseRevision?: number }> = [];
+    const composers = Array.from({ length: 2 }, () => ({ text: '', result: undefined as UseSyncedComposerDraftResult | undefined }));
+    function Composer({ index }: { index: number }) {
+      const state = composers[index];
+      const invoke = async (_deviceId: string, channel: string, args: unknown[]) => {
+        if (channel === COMPOSER_DRAFT_GET_CHANNEL) return { sessionKey, revision: hostDraft.revision, draft: hostDraft };
+        const { text, baseRevision } = args[0] as { text: string; baseRevision?: number };
+        writes.push({ text, baseRevision });
+        hostDraft = draft(text, 2);
+        return { applied: true, revision: 2, draft: hostDraft };
+      };
+      state.result = useSyncedComposerDraft({
+        deviceId, sessionKey, connected: true, invoke: invoke as RemoteInvoke,
+        getCurrentText: () => state.text, getCurrentAttachments: () => [],
+        onApplyRemoteText: text => { state.text = text; },
+        onApplyRemoteAttachments: () => {}, onRemoteCleared: () => { state.text = ''; },
+      });
+      return null;
+    }
+    const render = (showWriter: boolean) => act(() => root.render(<>
+      {showWriter && <Composer key="writer" index={0} />}
+      <Composer key="retained" index={1} />
+    </>));
+    render(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    composers[0].text = 'A';
+    composers[0].result!.syncText('A');
+    render(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(writes).toEqual([{ text: 'A', baseRevision: 1 }]);
+    expect.soft(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBeUndefined();
+
+    const peer = draft('B', 3);
+    hostDraft = peer;
+    act(() => emitPush(deviceId, { sessionKey, op: 'setText', draft: peer, revision: 3, updatedAt: 3000 }));
+    expect(composers[1].text).toBe('B');
+    expect(writes).toHaveLength(1);
+    expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({ text: 'B', revision: 3 });
+  });
+
+  it.each(['receipt first', 'peer first'])('accepts a peer draft across an empty no-op without a matching push (%s)', async (order) => {
+    const deviceId = 'mac-mini';
     const sessionKey = 'empty-no-op';
     const peerDraft = { sessionKey, text: 'newer peer draft', revision: 2, updatedAt: 2000, attachments: [] };
     let hostDraft: typeof peerDraft | null = null;
@@ -2385,6 +2430,23 @@ describe('useSyncedComposerDraft', () => {
     expect(race.text()).toBe('');
     race.push(5, 'new remote draft');
     expect(race.text()).toBe('new remote draft');
+  });
+
+  it('does not replay a buffered draft superseded by a newer clear before the second send acknowledgement', async () => {
+    const race = mountSentDraftRace();
+    await race.beginClear();
+    race.type('second message');
+    await race.beginClear();
+    await race.resolve({ applied: true, revision: 2, draft: null, clearedAt: 2000 }, 1);
+    expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)?.pendingClear).toBeUndefined();
+    await race.beginClear();
+    expect.soft(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)?.pendingClear).toMatchObject({ requiresAck: true });
+    await race.reject();
+    race.push(3, null);
+    expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)?.pendingClear).toBeDefined();
+    await race.resolve({ applied: true, revision: 4, draft: null, clearedAt: 4000 }, 0);
+    expect(readSyncedComposerDraftSync(race.deviceId, race.sessionKey)?.pendingClear).toBeDefined();
+    expect(race.text()).toBe('');
   });
 
   it('does not replay a buffered draft superseded by a newer clear before the second send acknowledgement', async () => {

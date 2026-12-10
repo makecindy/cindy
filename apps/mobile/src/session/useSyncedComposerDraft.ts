@@ -444,6 +444,28 @@ export function useSyncedComposerDraft(
     return true;
   }, [notifyLocalComposerScope]);
 
+  const submitSharedTextOnUnmount = useCallback((targetDeviceId: string, targetSessionKey: string) => {
+    const scope = localDraftScopes.get(localDraftScopeKey(targetDeviceId, targetSessionKey));
+    const pending = getPendingText(targetDeviceId, targetSessionKey);
+    if (!scope || !pending || scope.pending || scope.submittedEdit || scope.submittedText !== undefined) return;
+    if (!optionsRef.current.connected || optionsRef.current.paused) return;
+    scope.submittedEdit = pending;
+    scope.submittedText = pending.text;
+    const baseRevision = revisionRef.current;
+    void invokeMutate(targetDeviceId, {
+      op: 'setText',
+      sessionKey: targetSessionKey,
+      text: pending.text,
+      baseRevision: baseRevision || undefined,
+      updatedAt: pending.updatedAt,
+    }).then((res) => {
+      if (scope.submittedText === pending.text) delete scope.submittedText;
+      if (res) settleSharedTextReceipt(targetDeviceId, targetSessionKey, pending, res);
+    }).catch(() => {
+      if (scope.submittedText === pending.text) delete scope.submittedText;
+    });
+  }, [getPendingText, invokeMutate, settleSharedTextReceipt]);
+
 
   const canConfirmDraftText = useCallback((targetDeviceId: string, targetSessionKey: string, text: string) => {
     const scope = localDraftScopes.get(localDraftScopeKey(targetDeviceId, targetSessionKey));
@@ -1080,6 +1102,12 @@ export function useSyncedComposerDraft(
     };
   }, [deviceId, sessionKey, paused, applyRecord, clearPresentation, getPendingText, mergeAttachmentsWithLocal, observeLocalClear, restorePendingText]);
 
+  useEffect(() => () => {
+    const targetDeviceId = optionsRef.current.deviceId;
+    const targetSessionKey = optionsRef.current.sessionKey;
+    if (targetDeviceId && targetSessionKey) submitSharedTextOnUnmount(targetDeviceId, targetSessionKey);
+  }, [submitSharedTextOnUnmount]);
+
   useEffect(() => {
     if (!deviceId || !sessionKey || paused || !connected) return undefined;
     const epoch = scopeEpochRef.current;
@@ -1508,7 +1536,8 @@ export function useSyncedComposerDraft(
       clearEpochRef.current += 1;
       const baseRevision = revisionRef.current || undefined;
       const clearedAt = Date.now();
-      const supersedesPendingClear = Boolean(getPendingClearFlight(targetDeviceId, targetSessionKey));
+      const supersedesPendingClear = Boolean(getPendingClearFlight(targetDeviceId, targetSessionKey))
+        || (localDraftScopes.get(localDraftScopeKey(targetDeviceId, targetSessionKey))?.outstanding ?? 0) > 0;
       forgetLocalDraftTextEdit(targetDeviceId, targetSessionKey);
       pendingTextRef.current = null;
       deferredRemoteTextRef.current = null;
