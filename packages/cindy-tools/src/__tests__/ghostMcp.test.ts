@@ -2749,5 +2749,9 @@ it('routes model_decisions and model_rerank through MCP and returns their struct
     expect(result).toMatchObject({ content: [{ type: 'text', text: expect.stringContaining('"q":true') }] });
     await client.callTool({ name: 'model_rerank', arguments: { action: 'list_models', model_id: 'ignored' } });
     expect(callEvaluate).toHaveBeenLastCalledWith({ action: 'list_models', api: 'rerank' }, expect.any(AbortSignal));
+    await client.callTool({ name: 'model_decisions', arguments: { action: 'list_models', include_remote: true } });
+    expect(callEvaluate).toHaveBeenLastCalledWith({ action: 'list_models', api: 'decisions', include_remote: true }, expect.any(AbortSignal));
+    await client.callTool({ name: 'model_decisions', arguments: { action: 'request', ...args, provider_id: 'openai', agent_device_id: 'dev-mac' } });
+    expect(callEvaluate).toHaveBeenLastCalledWith({ action: 'decisions', ...args, provider_id: 'openai', agent_device_id: 'dev-mac' }, expect.any(AbortSignal));
   } finally { await client.close(); await server.close(); }
 });

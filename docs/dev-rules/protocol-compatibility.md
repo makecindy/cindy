@@ -149,6 +149,12 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 - `maker:event` 的前台 `status`、`done`、`error` 事件在事件根上追加可选字段 `hostTurn: { runtime: string; seq: number }`。`runtime` 是宿主由内部会话实例派生的不透明标识（1–64 位 URL 安全字符），不外露原值，会话实例重建后改变；`seq` 是该实例内单调递增的轮次代次（正整数）。字段在 `redactEventForRenderer` 边界标注，Desktop 与 Node Host 共用该边界；后台事件、无轮次代次的事件及宿主合成事件不带该字段。自建中转按原通道透传。
 - 客户端用 `@cindy/maker-shared` 的 `createHostTurnTracker` 判断，只看这三类事件上的字段：同一 `runtime` 内按 `seq` 排序，较小的是旧轮次，其读数、结束与错误一律忽略，不改变运行状态，不推进活动时间，也不修改未指明轮次的计划卡片；较大的是新轮次，清零 token 用量与生成速度，可直接打开运行状态。客户端仍认为上一轮在运行（漏收结束）时重新计时，否则保留已有起始时间；流式回复与子任务卡片只在确实收到上一轮结束时才按轮次开始收尾，漏收时保持原样，以免误收新轮次先到的内容。`runtime` 变化时只有运行中的 `status` 才切换，之后该任务所有旧 `runtime` 的事件按旧轮次处理；其余无法排序的事件按原规则处理。同一轮次结束后补发的最终用量照常接收。
 - `seq` 按发送计数：Claude Code 未经发送自行唤醒的轮次沿用上一次发送的 `seq`，客户端对它按原规则识别轮次开始。
+
+## Agent-Net 媒体直传加速备选路线
+
+- `media-direct-v1` 的直传签发响应（上传 `POST /api/agent-net/media/:id/upload` 返回 `{ request, accelerate? }`，下载 `GET /api/agent-net/media/:id` 带 `x-agent-net-media-transfer: direct-v1` 返回 `{ transfer, size, request, accelerate? }`）追加可选 append-only 字段 `accelerate?: DirectMediaRequest`，结构与 `request` 同源（`method`、`url`、`headers`、`expiresAt`），由服务端用 OSS 传输加速域名独立签名。
+- 旧客户端仅读取 `request` 自动忽略 `accelerate`；旧服务端不返回 `accelerate` 时新客户端沿用单地址直传与中转降级；`accelerate` 校验非法、与 `request.url` 相同或 `method` 不一致时客户端静默忽略，不阻断 `request`。自建中转 `RelayDirectMedia` 追加可选 `appendAccelerate` / `readAccelerate` 钩子，缺省保持原单地址响应。
+- 新客户端（Desktop/Host `AgentNetClient` 与 Mobile `PortableAgentNetClient` 共用 `DirectMediaRouteState`）在存在 `accelerate` 时：下载首读在普通直传 1.5s 无响应头或失败时并行竞速 `accelerate`；上传首块未校准时探测 1 MiB 并在普通直传超时/出错或低速（< 128 KiB/s）时经 `/commit` 对齐写入位置后切 `accelerate`，胜出后记忆 30 分钟并在 `networkChanged` / `resetMediaRoutes` 时清空；双直传均不可达仍按原链路降级到 Agent-Net 服务端中转。
 - 旧宿主不发送该字段，事件按原规则处理；旧客户端忽略未知字段。手机端已接入；桌面端作为远程控制端暂未使用该字段。不新增通道、往返或中转帧。
 
 ### 本机 Host 的插件名册通知
@@ -173,3 +179,10 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 
 - `HostTaskActivity`（`PUT /api/device-link/task-activity` 与前台 `agent-island:task-activity` 快照）追加可选字段 `ongoingSelected?: { sessionId: string; title: string; status: 'attention' | 'running' } | null`。仅在存在未读终态同时仍有运行中任务（`waitingCount === 0 && unreadCount > 0 && runningCount > 0`）时由 Desktop 与 Node Host 附带，用于 Android 16 仅展示进行中任务的 Live Updates 指向真实运行中的任务。旧宿主不发该字段时，服务端与手机端在 `runningCount > 0` 下自然回退为通用运行中摘要；旧服务端忽略该未知字段。
 - `PUT /api/device-link/live-activity` 追加可选字段 `platform?: 'ios' | 'android'`（缺省视为 `'ios'`，旧 iOS 端不变）。Android 16+ 端传 `platform: 'android'`、`fcmToken`（nullable）、`directStream`（布尔）与 `active`（布尔）；服务端经 FCM data-only（`category: 'live-activity'`）与 `/api/device-link/push-stream?liveActivity=1` 的独立 `event: live-activity` 仅推送进行中状态（`attention` / `running`）及 `event: 'end'` 收起信号。未带 `liveActivity=1` 的旧 Android 客户端不接收该 SSE 事件，不改变原有 `notification` 流与游标语义。
+
+## 远程决策模型（`maker:remote-agent:v1` 的 `decisions`）
+
+- 沿用 `maker:remote-agent:v1` 通道与版本，不新增 channel 或 relay frame，自建中转原样透传。
+- 执行端在 `caps` 追加可选字段 `decisions: true` 表示支持 `{ op: 'decisions', action: 'list' | 'start' | 'read' | 'release' }`。旧端缺位时控制端不发送远程列表与执行请求；调用方显式指定远程模型且目标端未声明 `decisions: true` 时在发出前拒绝。
+- 同账号与共享供应商均复用既有 `providerAccess` 与成员预算校验；共享访客列表隐藏执行端内部供应商名称，实际消耗（含失败尝试与组转发）按访客成员计入共享用量账本。供应商组转发沿用 `groupRelay` 与 `reshare` 授权校验，为每个访客派生独立 `requestId` 并在 `start` / `read` / `release` 上统一携带 `relay` 隔离作业、回收中转用量。
+- 插件 `cindy-request` 的 `list_models(api: 'decisions')` 仅在显式传入 `includeRemote: true` 时追加 `source: 'remote'` 条目（带 `agentDeviceId`、`deviceName`、`shared`），避免不认识 `agentDeviceId` 的旧插件误将远程模型发往本机同名供应商。
