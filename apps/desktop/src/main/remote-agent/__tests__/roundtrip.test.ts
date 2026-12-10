@@ -6951,6 +6951,28 @@ describe('shared startup lease budget', () => {
     expect(historyInvoke).toHaveBeenCalledTimes(callsAtDeadline);
   });
 
+  it.each([undefined, 300_000])('caps shared history relay retries at two minutes with caller budget %s', async callerBudget => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const f = fixture();
+    historyInvoke.mockImplementation(async (_device, _channel, [request]) => {
+      if (request.op !== 'direct-locate') throw new Error('unexpected operation');
+      throw new Error('[DEVICE_LINK_NOT_CONNECTED] sample details');
+    });
+    const settled = vi.fn();
+    const callerDeadline = callerBudget === undefined ? undefined : performance.now() + callerBudget;
+    void authorizeSharedTaskHistory(f.owner, 'relay-deadline', 'codex', 'm', undefined, null, callerDeadline)
+      .then(settled, settled);
+
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toHaveBeenCalledOnce();
+    const error = settled.mock.calls[0]?.[0];
+    expect(String(error)).toContain('[SHARED_TASK_STAGE_owner]');
+    expect(String(error)).toContain('[SHARED_TASK_CODE_NOT_CONNECTED]');
+    expect(readStartupReplayScope(error)).toBe('none');
+  });
+
   it.each([
     ['NOT_A_TRANSPORT_CODE', 'unknown'],
     ['ACCESS_REVOKED', 'denied'],

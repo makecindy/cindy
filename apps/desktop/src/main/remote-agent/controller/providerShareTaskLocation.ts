@@ -27,6 +27,7 @@ import { readAgentNetStandbyPlacement, type AgentNetStandbyPlacement } from './a
 
 type SharedTaskAuthorization = { availability?: boolean; standby?: boolean; directStatusBatch?: boolean; target: string; direct: boolean; reused?: boolean; generation?: string; leaseDeadline?: number; wallDeadline?: number; authorizedUntil?: number; renewAt?: number };
 const GRANT_ID = /^[0-9a-f-]{36}$/;
+const SHARED_TASK_LOCATION_RETRY_BUDGET_MS = 120_000;
 type RetainedTask = SharedTaskAuthorization & { agentKind: RemoteAgentKind; model: string; current(): boolean };
 const retainedTasks = new Map<string, RetainedTask>();
 const taskKey = (ownerRoute: string, sessionId: string) => JSON.stringify([ownerRoute, sessionId]);
@@ -389,6 +390,7 @@ export async function authorizeSharedTaskHistory(
   try {
     const saved = await lookupShareAvailability(shareId, sessionId);
     assertHistoryCurrent();
+    const locateDeadlineAt = Math.min(deadlineAt ?? Infinity, performance.now() + SHARED_TASK_LOCATION_RETRY_BUDGET_MS);
     const locateOnce = async () => {
       assertHistoryCurrent();
       try {
@@ -413,7 +415,7 @@ export async function authorizeSharedTaskHistory(
         isRestarting: () => isPeerRestarting(agentDeviceId),
         onRecovered: (wake) => onPeerRestartRecovered(agentDeviceId, wake),
         retryOfflineWithoutRestart,
-        ...(deadlineAt !== undefined ? { deadlineAt } : {}),
+        deadlineAt: locateDeadlineAt,
         shouldRetryError: (error) => retryOfflineWithoutRestart
           ? locateRelayFailure(sharedTaskLocationCode(error)) !== undefined
           : !isShareStateError(error),
