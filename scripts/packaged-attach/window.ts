@@ -101,7 +101,7 @@ export async function launchWindow(pkg: Awaited<ReturnType<typeof prepareWindow>
       await appendTimeline(runDir, { event: 'attached', ...receipt });
       return { receipt, page, alive: () => child.exitCode === null && child.signalCode === null, async writers(dbPrefix: string) {
         checkWriterFiles([...observed, ...await readdir(profile)], dbPrefix);
-        const writers = writerDescendants(pid, listProcesses());
+        const writers = writerDescendants(pid, listProcesses(pid));
         await appendTimeline(runDir, { event: 'desktop-writer-check', desktopPid: pid, writerPids: writers });
         assert.deepEqual(writers, [], 'A9 Desktop started another writer');
       }, close() {

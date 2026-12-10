@@ -17,7 +17,7 @@ import { readEventFrames, spawnWithHostLog } from '../packaged-attach/host.mts';
 import { checkCounts, countReplies, Latch, replyText, taskInput } from '../packaged-attach/latch.mts';
 import { assertRunAllowed, claimRunDir, EXIT, exitCodeOf, settleExit, until, writeJsonAtomic } from '../packaged-attach/run-dir.mts';
 import { checkHostIdentity, checkRetainedMessages, checkStaleSubscription, checkWriterFiles, compareSnapshot, privateTerminalExit, triggerPrivateTerminal, windowCoverage, writerDescendants } from '../packaged-attach/window-checks.ts';
-import { listProcesses, readProcessIdentity } from '../../apps/host/scripts/host-package-launch.ts';
+import { listProcesses, parsePosixProcessList, readProcessIdentity } from '../../apps/host/scripts/host-package-launch.ts';
 import { isolatedEnv } from '../shared/packaged-env.mts';
 
 async function withTemp(run: (dir: string) => Promise<void>) {
@@ -531,7 +531,34 @@ test('writer detection covers transient owner DB sidecars and nested Desktop chi
   assert.deepEqual(writerDescendants(32, [
     { pid: 3, parent: 1, name: '/bin/node' }, { pid: 10, parent: 41, name: '/bin/node' },
     { pid: 41, parent: 32, name: 'Cindy Helper' }, { pid: 42, parent: 32, name: 'cindy-host.exe' },
+    { pid: 99, parent: 1, name: 'protectedd', pathError: 'proc_pidpath(99) failed: ret=0, errno=1 (EPERM)' },
   ]), [42, 10]);
+  assert.throws(() => writerDescendants(32, [
+    { pid: 32, parent: 1, name: 'Cindy', pathError: 'proc_pidpath(32) failed: ret=0, errno=1 (EPERM)' },
+  ]), /A9 target process 32 path unreadable.*EPERM/);
+  assert.throws(() => writerDescendants(32, [
+    { pid: 32, parent: 1, name: 'Cindy' },
+    { pid: 41, parent: 32, name: 'Cindy Helper' },
+    { pid: 43, parent: 41, name: 'node', pathError: 'proc_pidpath(43) failed: ret=0, errno=1 (EPERM)' },
+  ]), /A9 descendant process 43 path unreadable.*EPERM/);
+});
+
+test('POSIX process list parsing drops zombies while preserving live commands with spaces or z', () => {
+  assert.deepEqual(parsePosixProcessList([
+    'Ss     1     0 systemd',
+    'Sl  1001     1 Cindy Helper  ',
+    'Z+  1002  1001 node <defunct>',
+    'ZN+ 1003  1001 cindy-host',
+    'Zs  1004     1 python3',
+    'R+  1005  1001 zsh',
+    'S   1006  1001 ZipHelper',
+    '',
+  ].join('\n')), [
+    { pid: 1, parent: 0, name: 'systemd' },
+    { pid: 1001, parent: 1, name: 'Cindy Helper' },
+    { pid: 1005, parent: 1001, name: 'zsh' },
+    { pid: 1006, parent: 1001, name: 'ZipHelper' },
+  ]);
 });
 
 test('an admitted model request stays held until the window exits and Host identity is rechecked', async () => {
@@ -584,11 +611,16 @@ test('process identity and process tree queries track live Node children and cle
     const row = rows.find(entry => entry.pid === child.pid);
     assert.ok(row && row.parent === process.pid);
     assert.ok(writerDescendants(process.pid, rows).includes(child.pid!));
+    const scopedRows = listProcesses(process.pid);
+    const scopedRow = scopedRows.find(entry => entry.pid === child.pid);
+    assert.ok(scopedRow && scopedRow.parent === process.pid);
+    assert.ok(writerDescendants(process.pid, scopedRows).includes(child.pid!));
     assert.equal(readProcessIdentity(999_999_999), null);
     child.kill('SIGKILL');
     await closed;
     assert.equal(readProcessIdentity(child.pid!), null);
     assert.equal(listProcesses().some(entry => entry.pid === child.pid), false);
+    assert.equal(listProcesses(process.pid).some(entry => entry.pid === child.pid), false);
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     await closed;
@@ -647,5 +679,10 @@ test('macOS process identity fails closed on EPERM while process tree includes s
   const init = rows.find(entry => entry.pid === 1);
   assert.ok(init && init.parent === 0 && init.name.length > 0);
   const self = rows.find(entry => entry.pid === process.pid);
-  assert.ok(self && self.parent === process.ppid && self.name.length > 0);
+  assert.ok(self && self.parent === process.ppid && self.name.length > 0 && !self.pathError);
+  const scoped = listProcesses(process.pid);
+  const scopedSelf = scoped.find(entry => entry.pid === process.pid);
+  assert.ok(scopedSelf && scopedSelf.parent === process.ppid && scopedSelf.name === self.name);
+  assert.throws(() => listProcesses(0));
+  assert.throws(() => listProcesses(-1));
 });

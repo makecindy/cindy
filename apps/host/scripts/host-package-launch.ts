@@ -5,7 +5,7 @@ import path from 'node:path';
 
 type HostCommand = ['serve'] | ['status', '--json'];
 export type ProcessIdentity = { executable: string; parent: number; started: string };
-export type ProcessEntry = { pid: number; parent: number; name: string };
+export type ProcessEntry = { pid: number; parent: number; name: string; pathError?: string };
 const windows = process.platform === 'win32';
 const darwin = process.platform === 'darwin';
 
@@ -73,7 +73,7 @@ const DARWIN_LIBPROC_SCRIPT = [
   '  executable = buf.raw[:plen].split(b"\\x00", 1)[0].decode("utf-8", "replace")',
   '  if not executable: fail(f"proc_pidpath({pid}) returned empty path")',
   '  return {"executable": executable, "parent": int(info.pbi_ppid), "started": f"{info.pbi_start_tvsec}.{info.pbi_start_tvusec:06d}"}',
-  'def list_processes():',
+  'def list_processes(root_pid=None):',
   '  ctypes.set_errno(0)',
   '  nbytes = lib.proc_listpids(PROC_ALL_PIDS, 0, None, 0)',
   '  err = ctypes.get_errno()',
@@ -90,10 +90,10 @@ const DARWIN_LIBPROC_SCRIPT = [
   '    if count < cap: break',
   '    cap *= 2',
   '  else: fail("proc_listpids buffer exhausted after 4 attempts")',
-  '  rows = []',
   '  info = ProcBsdShortInfo()',
   '  size = ctypes.sizeof(info)',
-  '  buf = ctypes.create_string_buffer(PROC_PIDPATHINFO_MAXSIZE)',
+  '  entries = []',
+  '  children = {}',
   '  seen = set()',
   '  for i in range(count):',
   '    pid = int(arr[i])',
@@ -107,19 +107,42 @@ const DARWIN_LIBPROC_SCRIPT = [
   '      fail(f"proc_pidinfo({pid}, short) failed: ret={ret}, errno={err} ({err_name(err)})")',
   '    if info.pbsi_status == SZOMB: continue',
   '    if info.pbsi_pid != pid: fail(f"proc_pidinfo({pid}, short) returned mismatched pid {info.pbsi_pid}")',
+  '    ppid = int(info.pbsi_ppid)',
+  '    comm = info.pbsi_comm.decode("utf-8", "replace")',
+  '    entries.append((pid, ppid, comm))',
+  '    children.setdefault(ppid, []).append(pid)',
+  '  subtree = None',
+  '  if root_pid is not None:',
+  '    subtree = {root_pid}',
+  '    queue = [root_pid]',
+  '    for current in queue:',
+  '      for child in children.get(current, ()):',
+  '        if child not in subtree:',
+  '          subtree.add(child)',
+  '          queue.append(child)',
+  '  rows = []',
+  '  buf = ctypes.create_string_buffer(PROC_PIDPATHINFO_MAXSIZE)',
+  '  for pid, ppid, comm in entries:',
+  '    if subtree is not None and pid not in subtree:',
+  '      rows.append({"pid": pid, "parent": ppid, "name": comm})',
+  '      continue',
   '    ctypes.set_errno(0)',
   '    plen = lib.proc_pidpath(pid, buf, PROC_PIDPATHINFO_MAXSIZE)',
   '    err = ctypes.get_errno()',
   '    if plen > PROC_PIDPATHINFO_MAXSIZE: fail(f"proc_pidpath({pid}) returned length {plen} exceeding {PROC_PIDPATHINFO_MAXSIZE}")',
-  '    if plen > 0: name = buf.raw[:plen].split(b"\\x00", 1)[0].decode("utf-8", "replace") or info.pbsi_comm.decode("utf-8", "replace")',
+  '    if plen > 0:',
+  '      name = buf.raw[:plen].split(b"\\x00", 1)[0].decode("utf-8", "replace")',
+  '      if not name: fail(f"proc_pidpath({pid}) returned empty path")',
+  '      rows.append({"pid": pid, "parent": ppid, "name": name})',
   '    elif err == errno.ESRCH: continue',
-  '    elif err == errno.ENOENT: name = info.pbsi_comm.decode("utf-8", "replace")',
+  '    elif err == errno.ENOENT: rows.append({"pid": pid, "parent": ppid, "name": comm})',
+  '    elif subtree is None and err in (errno.EPERM, errno.EACCES):',
+  '      rows.append({"pid": pid, "parent": ppid, "name": comm, "pathError": f"proc_pidpath({pid}) failed: ret={plen}, errno={err} ({err_name(err)})"})',
   '    else: fail(f"proc_pidpath({pid}) failed: ret={plen}, errno={err} ({err_name(err)})")',
-  '    rows.append({"pid": int(info.pbsi_pid), "parent": int(info.pbsi_ppid), "name": name})',
   '  return rows',
   'mode = sys.argv[1]',
   'if mode == "identity": print(json.dumps(read_identity(int(sys.argv[2]))))',
-  'elif mode == "list": print(json.dumps(list_processes()))',
+  'elif mode == "list": print(json.dumps(list_processes(int(sys.argv[2]) if len(sys.argv) > 2 else None)))',
   'else: sys.exit(2)',
 ].join('\n');
 
@@ -193,7 +216,17 @@ export function readProcessIdentity(pid: number): ProcessIdentity | null {
   return { executable, parent: Number(row[2]), started: row[3] };
 }
 
-export function listProcesses(): ProcessEntry[] {
+export function parsePosixProcessList(output: string): ProcessEntry[] {
+  return output.split(/\r?\n/).flatMap(line => {
+    const m = /^\s*(\S+)\s+(\d+)\s+(\d+)\s+(.+)$/.exec(line);
+    if (!m || m[1].includes('Z')) return [];
+    const name = m[4].trim();
+    return name ? [{ pid: Number(m[2]), parent: Number(m[3]), name }] : [];
+  });
+}
+
+export function listProcesses(rootPid?: number): ProcessEntry[] {
+  if (rootPid !== undefined) assert.ok(Number.isSafeInteger(rootPid) && rootPid > 0);
   if (windows) {
     const json = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
       'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name | ConvertTo-Json -Compress'], { encoding: 'utf8', timeout: 15_000, windowsHide: true }).trim();
@@ -203,13 +236,11 @@ export function listProcesses(): ProcessEntry[] {
     return rows.map(p => ({ pid: p.ProcessId, parent: p.ParentProcessId, name: p.Name }));
   }
   if (darwin) {
-    return runDarwinLibproc<ProcessEntry[]>(['list'], 15_000, 8 * 1024 * 1024);
+    return runDarwinLibproc<ProcessEntry[]>(rootPid === undefined ? ['list'] : ['list', String(rootPid)], 15_000, 8 * 1024 * 1024);
   }
-  return execFileSync('ps', ['-axo', 'pid=,ppid=,comm='], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 })
-    .split('\n').flatMap(line => {
-      const m = /^\s*(\d+)\s+(\d+)\s+(.+)$/.exec(line);
-      return m ? [{ pid: Number(m[1]), parent: Number(m[2]), name: m[3] }] : [];
-    });
+  return parsePosixProcessList(
+    execFileSync('ps', ['-axo', 'stat=,pid=,ppid=,comm='], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, env: { ...process.env, LANG: 'C' } }),
+  );
 }
 
 export function verifyPackagedHost(dir: string, pid: number, launcherPid: number) {

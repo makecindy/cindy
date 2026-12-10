@@ -3,14 +3,18 @@ import path from 'node:path';
 import { until } from './run-dir.mts';
 import type { Message, Projection } from './renderer.ts';
 
-export function writerDescendants(pid: number, rows: { pid: number; parent: number; name: string }[]) {
+export function writerDescendants(pid: number, rows: { pid: number; parent: number; name: string; pathError?: string }[]) {
   const queue = [pid];
   const visited = new Set(queue);
   const writers: number[] = [];
+  for (const row of rows) {
+    if (row.pid === pid && row.pathError) throw new Error(`A9 target process ${pid} path unreadable: ${row.pathError}`);
+  }
   for (const parent of queue) {
     for (const row of rows) {
       if (row.parent !== parent || visited.has(row.pid)) continue;
       visited.add(row.pid);
+      if (row.pathError) throw new Error(`A9 descendant process ${row.pid} path unreadable: ${row.pathError}`);
       queue.push(row.pid);
       if (/^(node|cindy-host)(\.exe)?$/i.test(path.basename(row.name))) writers.push(row.pid);
     }
