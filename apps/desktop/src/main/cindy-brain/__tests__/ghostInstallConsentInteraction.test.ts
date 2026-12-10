@@ -107,7 +107,7 @@ describe('plugin install confirmation card', () => {
     const text = renderGhostInstallConsentText({ ...INSTALL, ...scope, facts: { ...INSTALL.facts, permissions: [identity] } },
       key => t(key, 'en'));
     expect(text.description).toContain(wording);
-    expect(text.description.includes('no email')).toBe(personalInfoClaim);
+    expect(text.description.includes('does not include contact details')).toBe(personalInfoClaim);
   });
 
   it.each([
@@ -131,7 +131,7 @@ describe('plugin install confirmation card', () => {
     });
     const capabilities = JSON.stringify(detail.blocks?.find(block => block.id === 'capabilities')?.data);
     expect(capabilities).toContain(wording);
-    expect(capabilities.includes('no email')).toBe(wording === 'a fixed ID specific to this plugin');
+    expect(capabilities.includes('does not include contact details')).toBe(wording === 'a fixed ID specific to this plugin');
   });
 
   it('renders host permissions as readable text in task installation confirmation', () => {

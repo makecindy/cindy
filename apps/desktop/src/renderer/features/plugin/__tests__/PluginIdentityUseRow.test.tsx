@@ -3,6 +3,9 @@ import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { GhostManifest } from '../../../../shared/ghost';
+import enCommon from '../../../i18n/locales/en/common.json';
+import zhCNCommon from '../../../i18n/locales/zh-CN/common.json';
+import zhTWCommon from '../../../i18n/locales/zh-TW/common.json';
 import { pluginIdentityUse } from '../lib/pluginIdentityUse';
 import { PluginIdentityUseRow } from '../PluginIdentityUseRow';
 
@@ -98,5 +101,18 @@ describe('PluginIdentityUseRow', () => {
     auth.user = { membershipKind: 'org', orgName: 'Acme', orgSlug: 'acme' };
     render(<PluginIdentityUseRow manifest={manifestWith(['a.x.test'])} origin="public" organizationAdopted={false} />);
     expect(screen.getByText('settings.ghosts.perm.identityUseOrganizationNotAdopted')).toBeTruthy();
+  });
+});
+
+describe('Cindy identity privacy wording', () => {
+  it.each([
+    ['zh-CN', zhCNCommon.settings.ghosts.perm, /不含邮箱、手机号等联系方式/, /个人信息/],
+    ['zh-TW', zhTWCommon.settings.ghosts.perm, /不含電子郵件、手機號碼等聯絡方式/, /個人資訊/],
+    ['en', enCommon.settings.ghosts.perm, /contact details such as your email or phone number/, /personal information/],
+  ])('%s says only contact details are left out, not all personal information', (_locale, perm, contact, personal) => {
+    for (const line of [perm.identityUsePersonal, perm.networkSecretPublicIdentity]) {
+      expect(line).toMatch(contact);
+      expect(line).not.toMatch(personal);
+    }
   });
 });

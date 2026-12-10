@@ -1629,6 +1629,17 @@ describe('confirmation sheet wording', () => {
     expect([official, community, organization, custom].map((extra) => pluginMarketShowsCommunityNotice(item(extra))))
       .toEqual([false, true, false, false]);
   });
+  it('says the public Cindy identity leaves out contact details, not all personal information', () => {
+    const locales = resolve(process.cwd(), 'src/i18n/locales');
+    const line = (language: string): string =>
+      JSON.parse(readFileSync(resolve(locales, language, 'plugins.json'), 'utf8')).management.permissions.networkSecretPublicIdentity;
+    expect(line('zh-CN')).toContain('不含邮箱、手机号等联系方式');
+    expect(line('zh-TW')).toContain('不含電子郵件、手機號碼等聯絡方式');
+    expect(line('en')).toContain('does not include contact details such as your email or phone number');
+    expect(line('zh-CN')).not.toContain('个人信息');
+    expect(line('zh-TW')).not.toContain('個人資訊');
+    expect(line('en')).not.toContain('personal information');
+  });
   it('names a plugin update the way the computer does', () => {
     const locales = resolve(process.cwd(), 'src/i18n/locales');
     const plugins = (language: string) => JSON.parse(readFileSync(resolve(locales, language, 'plugins.json'), 'utf8'));

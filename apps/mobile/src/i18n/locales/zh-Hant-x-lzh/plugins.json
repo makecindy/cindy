@@ -293,7 +293,7 @@
       "networkSecretGhCliDetail": "主機按需讀本機 gh 登入令牌，且唯注入 GitHub API 請求；法器程式碼不能讀取或儲存令牌。若 gh 不可用，可於法器規制中設備用之 Personal Access Token。",
       "networkSecretOrganizationIdentity": "將以君之 Cindy 企業身分為憑證「{{name}}」",
       "networkSecretOrganizationIdentityDetail": "Cindy 將按需簽發短時之身分斷言，唯由主機遣予明列之服務域名；法器程式碼不能讀取或儲存令牌。",
-      "networkSecretPublicIdentity": "用 Cindy 身分：向 {{hosts}} 予此法器專屬之固定 ID（不含郵箱、手機號等私人資訊）",
+      "networkSecretPublicIdentity": "用 Cindy 身分：向 {{hosts}} 予此法器專屬之固定 ID（不含郵箱、手機號等聯絡之方）",
       "networkSecretOrganizationIdentityHosts": "將以君之 Cindy 企業身分為憑證「{{name}}」，僅傳送至 {{hosts}}",
       "networkSecretIdentityHosts": "將以君之 Cindy 身分為憑證「{{name}}」，僅傳送至 {{hosts}}",
       "networkSecretOauth": "將導君於 {{host}} 竟 OAuth 授權({{name}})",

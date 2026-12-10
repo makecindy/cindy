@@ -295,7 +295,7 @@
       "networkSecretGhCliDetail": "O anfitrião lê o token de início de sessão local de gh apenas quando necessário e injeta-o apenas em pedidos à API do GitHub; o código do plugin não pode ler nem guardar o token. Se gh não estiver disponível, pode configurar um Personal Access Token alternativo nas definições do plugin.",
       "networkSecretOrganizationIdentity": "Usará a sua identidade de organização de Cindy como credencial «{{name}}»",
       "networkSecretOrganizationIdentityDetail": "Cindy emite uma asserção de identidade de curta duração quando necessário, e o anfitrião envia-a apenas aos anfitriões de serviço explicitamente indicados. O código do plugin não pode ler nem guardar o token.",
-      "networkSecretPublicIdentity": "Usa a sua identidade Cindy: fornece a {{hosts}} um ID fixo exclusivo deste plugin (sem e-mail, telefone ou outros dados pessoais)",
+      "networkSecretPublicIdentity": "Usa a sua identidade Cindy: fornece a {{hosts}} um ID fixo exclusivo deste plugin (sem dados de contacto como e-mail ou telefone)",
       "networkSecretOrganizationIdentityHosts": "Usará a sua identidade de organização de Cindy como credencial «{{name}}», enviada apenas para {{hosts}}",
       "networkSecretIdentityHosts": "Usará a sua identidade de Cindy como credencial «{{name}}», enviada apenas para {{hosts}}",
       "networkSecretOauth": "Irá guiá-lo na autorização OAuth em {{host}} ({{name}})",

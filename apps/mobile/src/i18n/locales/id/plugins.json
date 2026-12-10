@@ -293,7 +293,7 @@
       "networkSecretGhCliDetail": "Host membaca token login gh lokal sesuai kebutuhan dan hanya menyuntikkannya ke permintaan GitHub API; kode Plugin tidak dapat membaca atau menyimpan token. Jika gh tidak tersedia, kamu dapat mengatur Personal Access Token cadangan di pengaturan Plugin.",
       "networkSecretOrganizationIdentity": "Akan menggunakan identitas organisasi Cindy-mu sebagai kredensial “{{name}}”",
       "networkSecretOrganizationIdentityDetail": "Cindy menerbitkan assertion identitas berdurasi singkat sesuai kebutuhan, dan host hanya mengirimkannya ke domain layanan yang tercantum eksplisit; kode Plugin tidak dapat membaca atau menyimpan token.",
-      "networkSecretPublicIdentity": "Menggunakan identitas Cindy: memberi {{hosts}} ID tetap khusus plugin ini (tanpa email, nomor telepon, atau informasi pribadi lainnya)",
+      "networkSecretPublicIdentity": "Menggunakan identitas Cindy: memberi {{hosts}} ID tetap khusus plugin ini (tanpa info kontak seperti email atau nomor telepon)",
       "networkSecretOrganizationIdentityHosts": "Akan menggunakan identitas organisasi Cindy-mu sebagai kredensial “{{name}}”, hanya dikirim ke {{hosts}}",
       "networkSecretIdentityHosts": "Akan menggunakan identitas Cindy-mu sebagai kredensial “{{name}}”, hanya dikirim ke {{hosts}}",
       "networkSecretOauth": "Akan memandu kamu menyelesaikan otorisasi OAuth di {{host}} ({{name}})",
