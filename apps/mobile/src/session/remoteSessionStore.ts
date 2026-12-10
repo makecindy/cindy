@@ -5506,18 +5506,17 @@ export const remoteSessionStore = {
     if (type === 'error') {
       const data = isRecord(event.data) ? event.data : null;
       const current = readSessionRunStatus(sessionId);
-      const retryableError = data?.willRetry === true;
-      if ((!newHostTurn || !retryableError) && !current.isRunning && (current.runtimeTurnRunning === false || current.hasTerminalError)) {
+      if (!newHostTurn && !current.isRunning && (current.runtimeTurnRunning === false || current.hasTerminalError)) {
         if (hostTurnReset || textFlushed) emit();
         return;
       }
       const retry = readModelRequestRetry(data);
       const counts = modelRetryCounts(retry?.attempt, retry?.maxAttempts);
-      const reconnectAttempt = retryableError
+      const reconnectAttempt = data?.willRetry === true
         ? parseReconnectAttemptMessage(readString(data, 'message') ?? '', readString(data, 'reason'), counts)
           ?? (retry ? { kind: 'retry' as const, ...retry } : null)
         : null;
-      const opensHostTurn = retryableError && (newHostTurn || hostTurn === 'first');
+      const opensHostTurn = newHostTurn || hostTurn === 'first';
       const turnOpened = opensHostTurn && writeMakerTurnRunning(sessionId, true);
       const taskUpdatesCleared = turnOpened && newHostTurn && previousTurnEndSeen && sweepStaleTaskUpdates(sessionId);
       const changed = writeSessionRunStatus(sessionId, {
