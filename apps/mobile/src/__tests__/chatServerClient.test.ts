@@ -455,25 +455,33 @@ describe('group list activity', () => {
     expect(resolveRemoteText(own.item.display.preview!, 'zh-CN')).toBe('你：20');
   });
 
-  it('quotes the main-chat page while a busy topic fills the snapshot, reading it once per room', async () => {
+  it('finds the last main-chat message behind a page of joins and caches the result', async () => {
     const main = { ...message(20), createdAt: '2026-10-10T12:00:00Z' };
     const topic = { ...message(21), threadRootId: main.id, createdAt: '2026-10-11T12:00:00Z' };
-    const request = vi.fn().mockImplementation(async (path: string) => path.includes('/messages?') ? [main] : []);
+    const joins = Array.from({ length: 20 }, (_, i) => ({ ...message(41 - i), origin: 'system' as const }));
+    const request = vi.fn().mockImplementation(async (path: string) => {
+      if (path.endsWith('/messages?limit=20')) return joins;
+      if (path.endsWith('/messages?limit=20&before=9007199254741014')) return [main];
+      return [];
+    });
     const client = createChatServerClient(request);
     const busy = { ...snapshot(), messages: [topic] };
     const reads = () => request.mock.calls.filter(([path]) => String(path).includes('/messages?')).map(([path]) => path);
     const mainChat = await client.rowMainChat(id(1), busy);
     await client.rowMainChat(id(1), busy);
-    expect(reads()).toEqual([`/conversations/${id(1)}/messages?limit=20`]);
+    expect(reads()).toEqual([
+      `/conversations/${id(1)}/messages?limit=20`,
+      `/conversations/${id(1)}/messages?limit=20&before=9007199254741014`,
+    ]);
     const row = chatRoomRow(room(), busy, id(11), undefined, mainChat).item.display;
     expect(row.timestamp).toBe(Date.parse(main.createdAt));
     expect(resolveRemoteText(row.preview!, 'en')).toBe('Other member: 20');
     expect(await client.rowMainChat(id(1), { ...busy, messages: [main, topic] })).toBeUndefined();
     await client.rowMainChat(id(1), busy);
-    expect(reads()).toHaveLength(2);
+    expect(reads()).toHaveLength(4);
   });
 
-  it('localizes shared joins for every reader without adding unread replies, then yields to a new message', () => {
+  it('keeps shared joins out of the list row preview and timestamp without affecting later or user messages', () => {
     const reply = { ...message(20), createdAt: '2026-10-10T12:00:00Z' };
     const joined: ChatMessage = { ...message(21), origin: 'system', createdAt: '2026-10-11T12:00:00Z',
       content: [{ type: 'card', namespace: 'cindy.membership', schemaRevision: 1, fallback: 'Taylor joined the group',
@@ -482,10 +490,13 @@ describe('group list activity', () => {
     for (const self of [id(11), id(12)]) {
       const display = chatRoomRow(room(), value, self).item.display;
       expect(display).toMatchObject({
-        timestamp: Date.parse(joined.createdAt), lastReplyAt: Date.parse(reply.createdAt),
+        timestamp: Date.parse(reply.createdAt), lastReplyAt: Date.parse(reply.createdAt),
       });
-      expect(resolveRemoteText(display.preview!, 'zh-CN')).toBe('Taylor 加入了群聊');
+      expect(resolveRemoteText(display.preview!, 'en')).toBe('Other member: 20');
     }
+    const joinOnly = chatRoomRow(room(), { ...snapshot(), messages: [joined] }, id(11)).item.display;
+    expect(joinOnly.preview).toBe('');
+    expect(joinOnly.timestamp).toBe(Date.parse(room().created_at));
     const later = { ...message(22), createdAt: '2026-10-12T12:00:00Z' };
     const afterJoin = chatRoomRow(room(), { ...value, messages: [reply, joined, later] }).item.display;
     expect(afterJoin.timestamp).toBe(Date.parse(later.createdAt));
@@ -665,7 +676,7 @@ describe('direct Chat Server client', () => {
       const single = chatGroupView({ snapshot: snapshot(), messages: [onlyCard], before: null }, id(11));
       expect(single.messages[0]).toMatchObject({ content: '', task: { state, title: 'Launch post' } });
       expect(single.lastMessage?.preview).toBe('Launch post');
-      expect(resolveRemoteText(chatRoomRow(room(), { ...snapshot(), messages: [onlyCard] }, id(11)).item.display.preview!, 'en')).toBe('Bot: [Task] Launch post');
+      expect(resolveRemoteText(chatRoomRow(room(), { ...snapshot(), messages: [onlyCard] }, id(11)).item.display.preview!, 'en')).toBe('Bot: [Session] Launch post');
       const quote = botGroupQuoteFromMessage(single.messages[0]);
       expect(quote.excerpt).toBe('Launch post');
       expect(resolveBotGroupQuote({ ...quote, excerpt: 'stale' }, single.messages)).toMatchObject({ state: 'live', excerpt: 'Launch post' });

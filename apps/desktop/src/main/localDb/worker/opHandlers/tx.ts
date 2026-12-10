@@ -1980,8 +1980,9 @@ function messageDelete(
 
   const transaction = db.transaction(() => {
     const scoped = payload.requestedClientId !== undefined;
+    const hashTool = (tool: string) => createHash('sha256').update(tool).digest('hex');
     const proof = scoped ? planMessageDelete(db, sessionId, expectString(payload.requestedClientId, 'requestedClientId'),
-      tool => createHash('sha256').update(tool).digest('hex'), UI_ACTION_TRIGGER_PREFIX) : null;
+      hashTool, UI_ACTION_TRIGGER_PREFIX) : null;
     if (scoped && (!proof || subagentTurnWindow || proof.target.deletedClientIds.length !== clientIds.length
       || proof.target.deletedClientIds.some((id, index) => id !== clientIds[index]))) {
       throw Object.assign(new Error('Deletion targets changed'), { code: 'PRECONDITION_FAILED' });
@@ -2000,6 +2001,7 @@ function messageDelete(
       }
       return target;
     });
+    const evidence = proof?.evidence ?? planMessageDelete(db, sessionId, clientIds, hashTool, UI_ACTION_TRIGGER_PREFIX);
 
     for (const target of targets) {
       const jobs = db.prepare(
@@ -2108,7 +2110,7 @@ function messageDelete(
       "UPDATE messages SET role = 'message_tombstone', content = 'null', tool_use_id = NULL, agent_meta = ?, agent_kind = NULL, rewind_at = ? WHERE id = ? AND session_id = ? AND client_id = ? AND role IN ('user', 'assistant', 'tool_use', 'tool_result', 'ask_user', 'plan_review', 'thinking', 'error') AND rewind_at IS NULL",
     );
     for (const target of targets) {
-      const scrubbed = scrubTarget.run(proof?.evidence.get(target.id) ?? null, updatedAt, target.id, sessionId, target.clientId);
+      const scrubbed = scrubTarget.run(evidence?.get(target.id) ?? null, updatedAt, target.id, sessionId, target.clientId);
       deleteState.run(target.id);
       if (scrubbed.changes !== 1) {
         throw Object.assign(new Error(`Message 删除竞态: ${target.clientId}`), {

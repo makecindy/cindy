@@ -10,7 +10,7 @@ import {
   useRightSidebarVisibleTabId,
   type RightSidebarHostBridge,
 } from '@/features/right-sidebar/lib/rightSidebarHostContext';
-import { toggleBotGlanceTab } from '@/features/right-sidebar/lib/openBotGlanceTab';
+import { ensureBotGlanceOverviewTab, toggleBotGlanceTab } from '@/features/right-sidebar/lib/openBotGlanceTab';
 import { getBucket as getSidebarTabBucket, subscribe as subscribeSidebarTabs } from '@/features/right-sidebar/store';
 
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
@@ -506,6 +506,24 @@ export function BotGlanceButton({
     () => (rightSidebarHost && sessionId ? getSidebarTabBucket(sessionId) : null),
     () => null,
   );
+  const ensuredSessionRef = useRef<string | null>(null);
+  const botIdentityRef = useRef(bot);
+  botIdentityRef.current = bot;
+  useEffect(() => {
+    if (!rightSidebarHost || rightSidebarDetached || rightSidebarCollapsed || !sessionId) {
+      if (rightSidebarCollapsed || rightSidebarDetached) ensuredSessionRef.current = null;
+      return;
+    }
+    if (ensuredSessionRef.current === sessionId) return;
+    ensuredSessionRef.current = sessionId;
+    const currentBot = botIdentityRef.current;
+    const availabilityInput = rightSidebarHost.getTabAvailabilityInput?.(sessionId) ?? undefined;
+    void ensureBotGlanceOverviewTab({
+      sessionId,
+      bot: currentBot,
+      ...(availabilityInput ? { availabilityInput } : {}),
+    });
+  }, [rightSidebarCollapsed, rightSidebarDetached, rightSidebarHost, sessionId]);
   if (!sessionId) return null;
 
   const label = t('bots.glance.open', { name: bot.name });

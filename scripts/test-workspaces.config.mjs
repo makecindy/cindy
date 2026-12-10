@@ -126,6 +126,7 @@ const desktopGuardInclude = [
   'src/main/maker-host/__tests__/hostDesktopSourceContracts.guard.test.ts',
   'src/main/maker-orchestration/__tests__/orchestrationNodeLoadable.guard.test.ts',
   'src/main/maker-ipc/__tests__/silentStopRegisterWiring.guard.test.ts',
+  'src/main/mcp-integrations/__tests__/sharedTaskDispatchWiring.guard.test.ts',
   'src/main/__tests__/usageCorePortWiring.guard.test.ts',
   'src/main/cindy-brain/__tests__/nodeRuntimePackaging.test.ts',
   'src/renderer/components/settings/__tests__/settingsSearchCatalog.guard.test.ts',

@@ -78,6 +78,7 @@ export const BOT_DIRECTORY_RESULT_FIELDS = {
       createdAt: 'required',
       updatedAt: 'required',
       teammateActivity: 'optional',
+      assistantSessionIds: 'optional',
       projectDir: 'required',
       speakingBotIds: 'required',
       planningBotId: 'required',
