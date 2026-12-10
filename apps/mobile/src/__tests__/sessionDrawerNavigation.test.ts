@@ -3,11 +3,11 @@ import { StackRouter } from 'expo-router/build/react-navigation/routers/StackRou
 import { reduceStack } from './navigationFixture';
 import {
   createdSessionNavigationState,
+  createdSessionRouteParams,
   pushSessionDrillDown,
   releaseCreatedSessionEditorState,
   replaceCreatedSessionRoute,
   sessionSwipeReturnsToSource,
-  shouldStampCreatedSessionTaskListEntry,
   switchDrawerSessionInPlace,
 } from '@/session/sessionDrawerNavigation';
 import {
@@ -165,7 +165,7 @@ describe('new session handoff stack collapsing', () => {
     });
   });
 
-  it('preserves drill-down return stack when new session was opened as a drill-down', () => {
+  it('keeps the diagnostic source through handoff, failure and retry', () => {
     const dispatch = vi.fn();
     const replace = vi.fn();
     const state = {
@@ -177,16 +177,31 @@ describe('new session handoff stack collapsing', () => {
         { key: 'new-1', name: 'sessions/new', params: { deviceId: 'mac', sessionEntry: 'drillDown' } },
       ],
     };
-    expect(createdSessionNavigationState(state, { sessionId: 'diag', deviceId: 'mac' })).toBeNull();
+    const destination = { sessionId: 'diag', deviceId: 'mac', deviceName: 'Mac' };
+    expect(createdSessionNavigationState(state, destination)).toBeNull();
+    expect(createdSessionRouteParams(state, destination)).toEqual({ ...destination, sessionEntry: 'drillDown' });
     replaceCreatedSessionRoute(
       { getState: () => state, dispatch },
       { replace },
-      { sessionId: 'diag', deviceId: 'mac', deviceName: 'Mac' },
+      destination,
     );
     expect(dispatch).not.toHaveBeenCalled();
     expect(replace).toHaveBeenCalledWith({
       pathname: '/sessions/[sessionId]',
-      params: { sessionId: 'diag', deviceId: 'mac', deviceName: 'Mac' },
+      params: { ...destination, sessionEntry: 'drillDown' },
+    });
+    const { sessionEntry } = replace.mock.calls[0][0].params;
+    const retryState = {
+      ...state,
+      routes: [
+        ...state.routes.slice(0, -1),
+        { key: 'retry', name: 'sessions/new', params: { recoverySessionId: 'diag', sessionEntry } },
+      ],
+    };
+    replaceCreatedSessionRoute({ getState: () => retryState, dispatch }, { replace }, destination);
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(replace).toHaveBeenLastCalledWith({
+      pathname: '/sessions/[sessionId]', params: { ...destination, sessionEntry: 'drillDown' },
     });
   });
 
@@ -202,7 +217,6 @@ describe('new session handoff stack collapsing', () => {
         { key: 'new-1', name: 'sessions/new', params: { deviceId: 'mac' } },
       ],
     };
-    expect(shouldStampCreatedSessionTaskListEntry(state)).toBe(false);
     replaceCreatedSessionRoute(
       { getState: () => state, dispatch },
       { replace },
@@ -220,6 +234,39 @@ describe('new session handoff stack collapsing', () => {
         { key: 'created', name: 'sessions/[sessionId]', params: { sessionId: 'plugin-task' } },
       ],
     }, 'created')).toBe(true);
+  });
+
+  it('collapses stacked task routes from Plugins without redirecting swipe-back to the task list', () => {
+    const dispatch = vi.fn();
+    const replace = vi.fn();
+    const state = {
+      type: 'stack',
+      index: 4,
+      routes: [
+        { key: 'home', name: 'index' },
+        { key: 'plugins', name: 'plugins/index' },
+        { key: 'task-1', name: 'sessions/[sessionId]' },
+        { key: 'task-2', name: 'sessions/[sessionId]' },
+        { key: 'editor', name: 'sessions/new' },
+      ],
+    };
+    const destination = { sessionId: 'plugin-task', deviceId: 'mac', deviceName: 'Mac' };
+    replaceCreatedSessionRoute({ getState: () => state, dispatch }, { replace }, destination);
+    expect(replace).not.toHaveBeenCalled();
+    const payload = dispatch.mock.calls[0][0].payload as NonNullable<ReturnType<typeof createdSessionNavigationState>>;
+    expect(payload.routes.map(route => route.name)).toEqual(['index', 'plugins/index', 'sessions/[sessionId]']);
+    expect(payload.routes[2]?.params).toEqual(destination);
+    expect(sessionSwipeReturnsToSource(payload, payload.routes[2]!.key)).toBe(true);
+
+    const attachmentParams = createdSessionRouteParams(state, destination);
+    expect(attachmentParams).toEqual(destination);
+    const released = releaseCreatedSessionEditorState({
+      ...state,
+      index: 5,
+      routes: [...state.routes, { key: 'created', name: 'sessions/[sessionId]', params: attachmentParams }],
+    }, 'editor');
+    expect(released?.routes.map(route => route.key)).toEqual(['home', 'plugins', 'created']);
+    expect(sessionSwipeReturnsToSource(released!, 'created')).toBe(true);
   });
 
   it('collapses stacked task routes on attachment-in-flight editor release and satisfies StackRouter RESET', () => {

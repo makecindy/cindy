@@ -113,10 +113,9 @@ import { NativeChromeBackButton } from '@/platform/chrome/NativeChromeBackButton
 import { SystemNavigationBack, useSystemNavigationBack } from '@/platform/chrome/SystemNavigationBack';
 import { NewSessionLayout } from '@/session/NewSessionLayout';
 import {
-  createdSessionNavigationState,
+  createdSessionRouteParams,
   releaseCreatedSessionEditorState,
   replaceCreatedSessionRoute,
-  shouldStampCreatedSessionTaskListEntry,
 } from '@/session/sessionDrawerNavigation';
 import { useSessionPaneLayout } from '@/session/ResidentHomeList';
 import { readComposerEntry, useComposerDock } from '@/session/composerMorph';
@@ -6081,9 +6080,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       if (navigation.isFocused()) {
         const destinationParams = { sessionId, deviceId: deviceIdSnapshot, deviceName: selectedDeviceName };
         if (finishingAttachments) {
-          const pushParams = shouldStampCreatedSessionTaskListEntry(navigation.getState())
-            ? { ...destinationParams, sessionEntry: 'taskList' as const }
-            : destinationParams;
+          const pushParams = createdSessionRouteParams(navigation.getState(), destinationParams);
           router.push({ pathname: '/sessions/[sessionId]' as const, params: pushParams });
         } else {
           replaceCreatedSessionRoute(navigation, router, destinationParams);
@@ -6763,22 +6760,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           ...(input.limits ? { goalLimits: JSON.stringify(input.limits) } : {}),
         } : {}),
       };
-      if (typeof navigation === 'undefined' || !navigation.isFocused || navigation.isFocused()) {
-        const goalNavState = typeof navigation !== 'undefined' ? navigation.getState?.() : undefined;
-        const goalResetState = typeof createdSessionNavigationState === 'function'
-          ? createdSessionNavigationState(goalNavState, goalDestinationParams)
-          : null;
-        if (goalResetState && typeof navigation !== 'undefined' && navigation.dispatch) {
-          navigation.dispatch({ type: 'RESET', payload: goalResetState });
-        } else {
-          const stampTaskList = typeof shouldStampCreatedSessionTaskListEntry === 'function'
-            ? shouldStampCreatedSessionTaskListEntry(goalNavState)
-            : false;
-          router.replace({
-            pathname: '/sessions/[sessionId]',
-            params: stampTaskList ? { ...goalDestinationParams, sessionEntry: 'taskList' } : goalDestinationParams,
-          });
-        }
+      if (navigation.isFocused()) {
+        replaceCreatedSessionRoute(navigation, router, goalDestinationParams);
       }
       handedOff = true;
     } catch (err) {

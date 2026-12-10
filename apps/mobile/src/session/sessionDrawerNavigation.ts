@@ -90,21 +90,29 @@ function isTaskListOriginRoute(name: string | undefined): boolean {
   return name === 'index' || name === 'devices/index' || name === 'devices/[deviceId]';
 }
 
-export function shouldStampCreatedSessionTaskListEntry(
-  state: CreatedSessionNavigationState | undefined,
-): boolean {
-  if (!state) return false;
-  const routes = state.routes.slice(0, state.index + 1);
-  const current = routes[routes.length - 1];
-  if (!current || current.name !== 'sessions/new') return false;
-  const currentParams = current.params as { sessionEntry?: string } | undefined;
-  if (currentParams?.sessionEntry === 'drillDown') return false;
-  let keptEnd = routes.length - 1;
+function createdSessionOrigin(routes: CreatedSessionNavigationState['routes'], editorIndex: number) {
+  const editor = routes[editorIndex];
+  if (editor?.name !== 'sessions/new') return null;
+  const editorParams = editor.params as { sessionEntry?: string } | undefined;
+  if (editorParams?.sessionEntry === 'drillDown') {
+    return { keptEnd: editorIndex, sessionEntry: 'drillDown' as const };
+  }
+  let keptEnd = editorIndex;
   while (keptEnd > 0 && routes[keptEnd - 1]!.name === 'sessions/[sessionId]') {
     keptEnd -= 1;
   }
-  if (keptEnd < routes.length - 1) return true;
-  return keptEnd > 0 && isTaskListOriginRoute(routes[keptEnd - 1]!.name);
+  return {
+    keptEnd,
+    sessionEntry: isTaskListOriginRoute(routes[keptEnd - 1]?.name) ? 'taskList' as const : undefined,
+  };
+}
+
+export function createdSessionRouteParams(
+  state: CreatedSessionNavigationState | undefined,
+  params: Record<string, string | undefined>,
+): Record<string, string | undefined> {
+  const origin = state && createdSessionOrigin(state.routes, state.index);
+  return origin?.sessionEntry ? { ...params, sessionEntry: origin.sessionEntry } : params;
 }
 
 export function createdSessionNavigationState(
@@ -117,24 +125,16 @@ export function createdSessionNavigationState(
   routes: Array<{ key: string; name: string; params?: object }>;
 } & Record<string, unknown>) | null {
   if (!state || state.type !== 'stack') return null;
-  const routes = state.routes.slice(0, state.index + 1);
-  const current = routes[routes.length - 1];
-  if (!current || current.name !== 'sessions/new') return null;
-  const currentParams = current.params as { sessionEntry?: string } | undefined;
-  if (currentParams?.sessionEntry === 'drillDown') return null;
-  let keptEnd = routes.length - 1;
-  while (keptEnd > 0 && routes[keptEnd - 1]!.name === 'sessions/[sessionId]') {
-    keptEnd -= 1;
-  }
-  if (keptEnd === routes.length - 1) return null;
+  const origin = createdSessionOrigin(state.routes, state.index);
+  if (!origin || origin.keptEnd === state.index) return null;
+  const { keptEnd, sessionEntry } = origin;
   const routeKey = `sessions/[sessionId]-created-${Date.now().toString(36)}-${++createdSessionRouteSequence}`;
-  const nextParams = { ...params, sessionEntry: 'taskList' as const };
   return {
     ...state,
     index: keptEnd,
     routes: [
-      ...routes.slice(0, keptEnd),
-      { key: routeKey, name: 'sessions/[sessionId]', params: nextParams },
+      ...state.routes.slice(0, keptEnd),
+      { key: routeKey, name: 'sessions/[sessionId]', params: sessionEntry ? { ...params, sessionEntry } : params },
     ],
   };
 }
@@ -151,13 +151,9 @@ export function releaseCreatedSessionEditorState(
   if (!state) return null;
   const index = state.routes.findIndex(route => route.key === originKey);
   if (index < 0 || index >= state.index) return null;
-  const originParams = state.routes[index]!.params as { sessionEntry?: string } | undefined;
-  let keptEnd = index;
-  if (originParams?.sessionEntry !== 'drillDown') {
-    while (keptEnd > 0 && state.routes[keptEnd - 1]!.name === 'sessions/[sessionId]') {
-      keptEnd -= 1;
-    }
-  }
+  const origin = createdSessionOrigin(state.routes, index);
+  if (!origin) return null;
+  const { keptEnd } = origin;
   const removedCount = index - keptEnd + 1;
   return {
     ...state,
@@ -180,10 +176,9 @@ export function replaceCreatedSessionRoute(
     navigation.dispatch({ type: 'RESET', payload: resetState });
     return;
   }
-  const stampTaskList = shouldStampCreatedSessionTaskListEntry(state);
   router.replace({
     pathname: '/sessions/[sessionId]',
-    params: stampTaskList ? { ...params, sessionEntry: 'taskList' } : params,
+    params: createdSessionRouteParams(state, params),
   });
 }
 
