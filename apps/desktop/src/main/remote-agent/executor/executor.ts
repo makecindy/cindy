@@ -137,6 +137,7 @@ export class RemoteExecutor {
     this.gate = opts.gate;
     this.rg = createRipgrepRunner(opts.rgPath);
     this.shell = new ShellSession({
+      env: () => this.forwardedBashEnv(),
       workingDir: opts.workspace.workingDir,
       isAllowedCwd: (cwd) => opts.workspace.contains(cwd),
       tempDir: opts.tempDir,
@@ -575,6 +576,18 @@ export class RemoteExecutor {
     const decision = await this.decide({ kind: 'fetch', url: raw }, signal);
     if (!decision.ok) throw new ExecutorDenied(decision.reason ?? 'Not allowed.');
     return fetchWebPage(fetchImpl, { url, startIndex, allowPrivateNetwork: decision.elevated === true, signal });
+  }
+
+  private forwardedBashEnv(): NodeJS.ProcessEnv {
+    const dir = path.dirname(this.opts.rgPath);
+    if (!path.isAbsolute(dir) || dir.includes(path.delimiter)) return process.env;
+    const key = process.platform === 'win32'
+      ? Object.keys(process.env).find(name => name.toLowerCase() === 'path') ?? 'Path'
+      : 'PATH';
+    const inherited = process.env[key];
+    if (inherited === undefined || inherited.split(path.delimiter).includes(dir)) return process.env;
+    if (this.workspace.toAgentPath(dir) === dir) this.workspace.virtualizeDirs([dir]);
+    return { ...process.env, [key]: inherited ? inherited + path.delimiter + dir : dir };
   }
 
   private async bash(args: Record<string, unknown>, signal?: AbortSignal, startedEpoch?: number): Promise<ToolResult> {

@@ -284,6 +284,7 @@ function SettingsViewContent() {
         next.delete('wizard');
         next.delete('intent');
         next.delete('route');
+        next.delete('buddyDevice');
         if (tab === 'general') {
           next.delete('tab');
         } else {

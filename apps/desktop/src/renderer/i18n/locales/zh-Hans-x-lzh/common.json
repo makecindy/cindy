@@ -1499,6 +1499,7 @@
     "openPermissionInNewWindow": "另启一窗"
   },
   "ipcError": {
+    "CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED": "旧版停用之设尚无所属账号。请断开与 Cindy 后台服务之连接，以原账号于独用此配置之桌面端复其默认。",
     "TERMINAL_JOB_LIMIT": "并行终端数已满。请关闭其一，再试。",
     "taskActionSourceControlOff": "发起操作之电脑已关闭远程控制。请开目标差事，于其中直接操作。",
     "DEVICE_LINK_STANDBY": "此机另一 Cindy 实例方用远程连接。阖之后，此实例将自行接管。",
@@ -5973,7 +5974,11 @@
         "userScope": "关于君",
         "userScopeNote": "诸案皆用",
         "deleteConfirm": "此后 Cindy 不复参「{{title}}」。",
-        "changed": "Cindy 方更此记忆"
+        "changed": "Cindy 方更此记忆",
+        "openInSettings": "于忆录页览之",
+        "missing": "此条记忆已删或已不存。",
+        "remoteUnsupported": "此机上 Cindy 版本暂未支持遥览所存记忆，更新后即可径直阅修。",
+        "remoteScopeNote": "存诸他机"
       },
       "maker": {
         "label": "Cindy",
@@ -6579,6 +6584,7 @@
         "description": "Agent 专用之独立浏览器，与君日常之 Chrome 两不相扰",
         "toggleAria": "切换代操浏览器",
         "toggleHint": "本案之浏览器设定，于本案 Agent 会话开启或重启时生效。",
+        "userDefaultScopeHint": "此处所改，乃本机常例。欲改遥端项目之设置，须往该项目所在之机开启设置。",
         "userDefaultToggleHint": "更易浏览器常例，Cindy 待本机 Codex 闲时自动更新。原差事与对话纪录悉存。Codex 重读诸内置工具之设定，先从各案覆写。Pi 等其余 Agent 俟再启之时从浏览器常例。",
         "noProjectHint": "自案中差事开「规制」，可为该案开关代操浏览器。",
         "detected": "已侦得 {{browser}}",
@@ -11406,6 +11412,7 @@
         "conflict": "尚有未解之合并冲突",
         "submodule": "含已启用之 Git 子模块",
         "missing": "Git 信息已失",
+        "locked": "为 Git 锁文件所阻",
         "failed": "回收未能毕",
         "pending": "已入队列"
       },
@@ -14657,6 +14664,8 @@
         "hide": "自我列表移除",
         "hiddenGroups": "已隐群聊",
         "hiddenGroupsEmpty": "并无已隐群聊",
+        "checkingRestore": "群聊或已复，正核其表。",
+        "restoreUnverified": "群聊复否未明，可再取其表。",
         "unhide": "复显",
         "hideNote": "自君所有设备之列表移除此群议。不改成员之属，不删旧讯、不止进行中之役，亦不涉他成员。",
         "leave": "退出群议",
@@ -15493,6 +15502,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "客端之下，同伴私谈话题不可用。",
       "newReply": "有新答",
       "you": "君",
       "rootNotLoaded": "原讯不在已载之录中",
@@ -20613,6 +20623,7 @@
           "worktreeRecycleConflictDesc": "尚有未解之 Git 合并冲突，自动回收已停。请解冲突或留存目录。",
           "worktreeRecycleSubmoduleDesc": "含已启用之 Git 子模块，自动回收已停。请手动清理或留存目录。",
           "worktreeRecycleMissingDesc": "目录之 Git 信息已失，或遭系统清理，或经移动，自动回收已停。若不复需，请手动删除，或留存目录。",
+          "worktreeRecycleLockedDesc": "目录有 Git 锁文件（如 index.lock 或 locked），自动回收已停。确无 Git 进程运行后，请清除残留锁文件再重试，或留存目录。",
           "worktreeRecycleIdentityDesc": "目录身分需查，自动回收已停。",
           "worktreeRecycleStorageDesc": "磁盘余量或权限不足，自动回收已停。",
           "worktreeRecycleIntegrityDesc": "备份校验未过，原目录已留存待查。",

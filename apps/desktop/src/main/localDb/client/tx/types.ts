@@ -1,3 +1,4 @@
+import type { ReviewStartReceipt, ReviewStartTransaction } from '../../worker/opHandlers/reviewStartReceiptTx.js';
 import type { ProjectArchiveGuard } from '../../projectArchiveGuard.js';
 import type { PluginUsageTransaction, PluginUsageHandle } from '../../../../shared/pluginUsage.js';
 import type { TaskTagRequest, TaskTagResult } from '@cindy/maker-shared';
@@ -42,9 +43,11 @@ export type DbTxName =
   | 'context.rebuild'
   | 'message.insert'
   | 'message.updateContent'
+  | 'reviewStart.receipt'
   | 'message.leaseMutate'
   | 'message.rewindUserAfterClear'
   | 'message.purgeRewoundSchedulerPrompts'
+  | 'message.deleteTarget'
   | 'message.delete'
   | 'im.deleteBindings'
   | 'im.replaceBinding'
@@ -365,6 +368,11 @@ export interface ContextRebuildArgs {
   };
 }
 
+export interface MessagePublicationGuard {
+  sdkSessionId: string | null;
+  clearedAt: number | null;
+}
+
 export interface MessageInsertArgs {
   id: string;
   clientId: string;
@@ -379,6 +387,7 @@ export interface MessageInsertArgs {
   expectedClearBoundaryMs?: number | null;
   requireNoUserMessage?: boolean;
   publication?: 'stage' | 'publish' | 'discard' | 'rollback';
+  publicationGuard?: MessagePublicationGuard;
 }
 
 export interface MessageUpdateContentArgs {
@@ -416,6 +425,7 @@ export interface MessagePurgeRewoundSchedulerPromptsResult {
 }
 
 export interface MessageDeleteArgs {
+  requestedClientId?: string;
   sessionId: string;
   clientIds: string[];
   subagentTurnWindow?: {
@@ -1274,9 +1284,11 @@ export type DbTxArgsByName = {
   'context.rebuild': ContextRebuildArgs;
   'message.insert': MessageInsertArgs;
   'message.updateContent': MessageUpdateContentArgs;
+  'reviewStart.receipt': ReviewStartTransaction;
   'message.leaseMutate': MessageLeaseMutateArgs;
   'message.rewindUserAfterClear': MessageRewindUserAfterClearArgs;
   'message.purgeRewoundSchedulerPrompts': MessagePurgeRewoundSchedulerPromptsArgs;
+  'message.deleteTarget': { sessionId: string; clientId: string };
   'message.delete': MessageDeleteArgs;
   'im.deleteBindings': ImDeleteBindingsArgs;
   'im.replaceBinding': ImReplaceBindingArgs;
@@ -1392,9 +1404,11 @@ export type DbTxResultByName = {
   'context.rebuild': undefined;
   'message.insert': { changes: number };
   'message.updateContent': { changes: number };
+  'reviewStart.receipt': ReviewStartReceipt | null;
   'message.leaseMutate': { changes: number };
   'message.rewindUserAfterClear': { changes: number };
   'message.purgeRewoundSchedulerPrompts': MessagePurgeRewoundSchedulerPromptsResult;
+  'message.deleteTarget': { role: 'user' | 'assistant'; deletedClientIds: string[] } | null;
   'message.delete': MessageDeleteResult;
   'im.deleteBindings': undefined;
   'im.replaceBinding': undefined;
