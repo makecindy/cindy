@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { assertPluginTaskResult, resolvePluginSessionTokenUsage } from '../pluginTaskService.js';
+import { assertPluginTaskResult } from '../pluginTaskService.js';
+import { resolvePluginSessionTokenUsage } from '../pluginTaskCore.js';
 import { handlePluginTaskRequest } from '../../cindy-brain/taskSlot.js';
 import type { InstalledGhost } from '../../../shared/ghost.js';
 
