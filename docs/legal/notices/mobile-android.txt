@@ -1251,7 +1251,7 @@ SECTION 2: npm packages (600 packages)
 - @types/yargs@17.0.35 — MIT — https://github.com/DefinitelyTyped/DefinitelyTyped
 - @types/yargs-parser@21.0.3 — MIT — https://github.com/DefinitelyTyped/DefinitelyTyped
 - @ungap/structured-clone@1.3.3 — ISC — https://github.com/ungap/structured-clone
-- @xmldom/xmldom@0.8.13 — MIT — https://github.com/xmldom/xmldom
+- @xmldom/xmldom@0.8.15 — MIT — https://github.com/xmldom/xmldom
 - @xmldom/xmldom@0.9.10 — MIT — https://github.com/xmldom/xmldom
 - 2g@1.0.1 — MIT — https://github.com/kitten/2g
 - abort-controller@3.0.0 — MIT — https://github.com/mysticatea/abort-controller
@@ -2433,7 +2433,7 @@ OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 
 ------------------------------------------------------------------------------
-[30] Applies to: npm:@xmldom/xmldom@0.8.13, npm:@xmldom/xmldom@0.9.10
+[30] Applies to: npm:@xmldom/xmldom@0.8.15, npm:@xmldom/xmldom@0.9.10
 ------------------------------------------------------------------------------
 Copyright 2019 - present Christopher J. Brody and other contributors, as listed in: https://github.com/xmldom/xmldom/graphs/contributors
 Copyright 2012 - 2017 @jindw <jindw@xidea.org> and other contributors, as listed in: https://github.com/jindw/xmldom/graphs/contributors
