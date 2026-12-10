@@ -71,7 +71,7 @@ const emptyCreators = new Map<string, ReadonlySet<string>>();
 describe('partner tasks in sidebar project groups', () => {
   const partner = makeSession({
     id: 'delegated', deviceLinkDeviceId: 'host', projectDir: '/project/P',
-    workingDir: '/checkout/task', createdBySession: { sessionId: 'buddy-chat', botId: 'buddy' },
+    workingDir: '/checkout/task', createdBySession: { kind: 'session', sessionId: 'buddy-chat', botId: 'buddy' },
   });
   const dialogue = makeSession({ id: 'conversation', workspaceKind: 'dialogue' });
   const otherDevice = { ...dialogue, deviceLinkDeviceId: 'other-host' };
