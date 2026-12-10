@@ -26,6 +26,13 @@ describe('ghost card iframe canvas styling', () => {
     expect(source).toContain('useGhostCardThemeVars()');
   });
 
+
+  it('gives every iframe image open a distinct request identity', () => {
+    expect(source).toContain('imageRequestIdRef');
+    expect(source).toContain('requestId: ++imageRequestIdRef.current');
+    expect(source).toContain('imageSourceSnapshotFields(displayed)');
+  });
+
   it('bridges iframe images into the host conversation gallery without widening the sandbox', () => {
     expect(source).toContain('extractGhostCardGallerySrcs(renderedCardHtml)');
     expect(source).toContain('data-gallery-src={src}');

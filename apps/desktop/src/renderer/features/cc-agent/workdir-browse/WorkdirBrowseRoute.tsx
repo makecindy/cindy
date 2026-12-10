@@ -1,12 +1,13 @@
 import { readBindingActionState } from '../lib/sessionBindingAction';
 
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useParams, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
 import { useCCSessions } from '@/hooks/useCCSessions';
 import { InteractionPromptSlot } from '@/components/interaction-portal';
+import { focusAnnotationPreviewForHost } from '@/components/chat/messageStreamAnnotationGuard';
 import { createLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
@@ -28,6 +29,7 @@ import { isAgentIslandSupported } from '@/hooks/useAgentIslandSettings';
 import { resolveAgentIslandVisibleSessionIdForWorkdirBrowseRail } from '@/lib/agentIslandVisibleSessionRoute';
 import type { AgentKind } from '@/lib/ccAgent.types';
 import { CCAgentSessionView } from '../CCAgentSessionView';
+import { useGuardedSessionNavigate } from '../embeddedSessionNavigation';
 import { CindyMakeSessionGate } from '../CindyMakeSessionGate';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import {
@@ -71,7 +73,12 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
   const { t } = useTranslation();
   const { sessionId } = useParams<{ sessionId: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
-  const navigate = useNavigate();
+  const navigate = useGuardedSessionNavigate();
+  const fileBodyHostId = sessionId ?? 'workdir-route';
+  const blockDocumentLeave = useCallback(
+    () => focusAnnotationPreviewForHost(fileBodyHostId),
+    [fileBodyHostId],
+  );
 
   const sessionsHook = useCCSessions({ includeArchived: 'all' });
   const { confirmThree } = useConfirmDialog();
@@ -161,7 +168,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
     };
   }, [activeSessionIsOrcaLead, syncAgentIslandVisibleSession]);
 
-  const confirmSwitchAway = useConfirmSwitchAwayIfDirty();
+  const confirmSwitchAway = useConfirmSwitchAwayIfDirty(sessionId ?? null);
 
   const handleActivate = useCallback(
     async (relPath: string) => {
@@ -192,6 +199,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
     async (relPath: string): Promise<boolean> => {
       if (relPath !== selectedPath) return true;
       const handle = fileBodyRef.current;
+      if (handle?.hasUnsavedAnnotationPreview()) return false;
       if (!handle || !handle.isDirty()) return true;
       const choice = await confirmThree({
         title: t('ccAgent.workdirBrowse.confirmSwitchAway.title'),
@@ -217,8 +225,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
   );
 
   const handleCreateNewSession = useCallback(async (agentKind: AgentKind) => {
-    if (!browsableWorkdir) return;
-    if (deviceId) return;
+    if (!browsableWorkdir || deviceId || blockDocumentLeave()) return;
     const owner = getDataOwnerGeneration();
     try {
       const defaults = resolveDirectLocalSessionDefaults(agentKind, {
@@ -250,10 +257,11 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
     } catch (err) {
       log.error('failed to create session in doc mode', err);
     }
-  }, [navigate, searchParams, sessionsHook, browsableWorkdir, remoteHostId, deviceId]);
+  }, [navigate, searchParams, sessionsHook, browsableWorkdir, remoteHostId, deviceId, blockDocumentLeave]);
 
   const handleCloseSession = useCallback(
     async (closingId: string, neighborId: string | null) => {
+      if (closingId === sessionId && blockDocumentLeave()) return;
       const closing = sessionsHook.sessions.find((s) => s.id === closingId);
       const closingTitle = closing?.title?.trim() || t('ccAgent.common.unnamedSession');
       const runningSnapshot = makerChatStore.getRunningSnapshot();
@@ -284,7 +292,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
           },
         ),
       );
-      if (!confirmation.confirmed) return;
+      if (!confirmation.confirmed || (closingId === sessionId && blockDocumentLeave())) return;
 
       try {
         if (confirmation.discardWorktreeChanges) {
@@ -326,7 +334,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
         }
       }
     },
-    [confirmTaskArchive, navigate, searchParams, sessionId, sessionsHook, t],
+    [blockDocumentLeave, confirmTaskArchive, navigate, searchParams, sessionId, sessionsHook, t],
   );
 
   const handleRenameSession = useCallback(
@@ -400,6 +408,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
             <FileBodyView
               ref={fileBodyRef}
               workdir={browsableWorkdir}
+              hostId={fileBodyHostId}
               remoteHostId={remoteHostId}
               deviceId={deviceId}
               sessionId={sessionId}

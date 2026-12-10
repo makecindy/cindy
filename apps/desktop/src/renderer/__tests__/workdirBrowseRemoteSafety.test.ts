@@ -40,6 +40,160 @@ const fileContentSource = readFileSync(
   'utf8',
 );
 
+const fileBodySource = readFileSync(
+  resolve(__dirname, '..', 'features', 'cc-agent', 'workdir-browse', 'FileBodyView.tsx'),
+  'utf8',
+);
+
+const markdownImageHostSource = readFileSync(
+  resolve(__dirname, '..', 'components', 'markdown', 'MarkdownImageLightboxHost.tsx'),
+  'utf8',
+);
+
+const imagePreviewSource = readFileSync(
+  resolve(__dirname, '..', 'features', 'cc-agent', 'workdir-browse', 'ImagePreview.tsx'),
+  'utf8',
+);
+
+const generatedFilesCardSource = readFileSync(
+  resolve(__dirname, '..', 'components', 'chat', 'GeneratedFilesCard.tsx'),
+  'utf8',
+);
+
+const composerAttachmentsSource = readFileSync(
+  resolve(__dirname, '..', 'components', 'new-chat', 'ComposerAttachments.tsx'),
+  'utf8',
+);
+
+const userMessageSource = readFileSync(
+  resolve(__dirname, '..', 'components', 'chat', 'UserMessage.tsx'),
+  'utf8',
+);
+
+const rightSidebarShellSource = readFileSync(
+  resolve(__dirname, '..', 'features', 'right-sidebar', 'RightSidebarShell.tsx'),
+  'utf8',
+);
+
+const sidebarUpperSource = readFileSync(
+  resolve(__dirname, '..', 'features', 'cc-agent', 'CCAgentSidebarUpper.tsx'),
+  'utf8',
+);
+
+const messageStreamSource = readFileSync(
+  resolve(__dirname, '..', 'components', 'chat', 'MessageStream.tsx'),
+  'utf8',
+);
+
+const retainedTabHostsSource = readFileSync(
+  resolve(
+    __dirname,
+    '..',
+    'features',
+    'right-sidebar',
+    'hooks',
+    'useRetainedBrowserTabHosts.ts',
+  ),
+  'utf8',
+);
+
+const annotationGuardSource = readFileSync(
+  resolve(__dirname, '..', 'components', 'chat', 'messageStreamAnnotationGuard.ts'),
+  'utf8',
+);
+
+const embeddedNavigationSource = readFileSync(
+  resolve(__dirname, '..', 'features', 'cc-agent', 'embeddedSessionNavigation.tsx'),
+  'utf8',
+);
+
+const sessionLinkSource = readFileSync(
+  resolve(__dirname, '..', 'components', 'chat', 'SessionLinkChip.tsx'),
+  'utf8',
+);
+
+const handoffCardSource = readFileSync(
+  resolve(__dirname, '..', 'components', 'chat', 'SessionHandoffCard.tsx'),
+  'utf8',
+);
+
+const automationBadgeSource = readFileSync(
+  resolve(__dirname, '..', 'components', 'chat', 'AutomationOriginBadge.tsx'),
+  'utf8',
+);
+
+const sessionViewSource = readFileSync(
+  resolve(__dirname, '..', 'features', 'cc-agent', 'CCAgentSessionView.tsx'),
+  'utf8',
+);
+
+const featureLayoutSource = readFileSync(
+  resolve(__dirname, '..', 'features', 'cc-agent', 'CCAgentFeatureLayout.tsx'),
+  'utf8',
+);
+
+const workerPanelSource = readFileSync(
+  resolve(__dirname, '..', 'features', 'cc-agent', 'OrcaWorkerPanel.tsx'),
+  'utf8',
+);
+
+const workerAnnotationGuardSource = readFileSync(
+  resolve(__dirname, '..', 'features', 'cc-agent', 'lib', 'orcaWorkerAnnotationGuard.ts'),
+  'utf8',
+);
+
+const workGroupBlockSource = readFileSync(
+  resolve(__dirname, '..', 'components', 'chat', 'WorkGroupBlock.tsx'),
+  'utf8',
+);
+
+const imageLightboxSource = readFileSync(
+  resolve(__dirname, '..', 'components', 'chat', 'ImageLightbox.tsx'),
+  'utf8',
+);
+
+const activeFileBodyHandleSource = readFileSync(
+  resolve(
+    __dirname,
+    '..',
+    'features',
+    'cc-agent',
+    'workdir-browse',
+    'lib',
+    'activeFileBodyHandle.ts',
+  ),
+  'utf8',
+);
+
+const mainLayoutSource = readFileSync(
+  resolve(__dirname, '..', 'components', 'layout', 'MainLayout.tsx'),
+  'utf8',
+);
+
+const sessionSlashDispatchSource = readFileSync(
+  resolve(
+    __dirname,
+    '..',
+    'features',
+    'cc-agent',
+    '__tests__',
+    'sessionSlashDispatch.guard.test.ts',
+  ),
+  'utf8',
+);
+
+const sessionBaselineRecoverySource = readFileSync(
+  resolve(
+    __dirname,
+    '..',
+    'features',
+    'cc-agent',
+    '__tests__',
+    'sessionBaselineRecovery.test.ts',
+  ),
+  'utf8',
+);
+
 let sessionSeq = 0;
 function session(partial: Partial<Session>): Session {
   sessionSeq += 1;
@@ -232,6 +386,226 @@ describe('workdir browse remote safety', () => {
     expect(sidebarBrowseSource).not.toContain('__nav-away__');
     expect(sidebarBrowseSource).toContain('confirmSwitchAway(currentSelectedFile, null)');
     expect(dirtyConfirmSource).toContain('nextRelPath: string | null');
+  });
+
+
+  it('checks the active file body preview before every file-switch host unmount', () => {
+    expect(dirtyConfirmSource).toContain('hasUnsavedAnnotationPreview()');
+    expect(routeSource).toContain('hasUnsavedAnnotationPreview()');
+    expect(fileBodySource).toContain('focusAnnotationPreviewForHost(fileBodyHostId)');
+    expect(fileBodySource).toContain('hostId={fileBodyHostId}');
+    expect(markdownImageHostSource).toContain('PreviewHostScope.Provider value={hostId}');
+    expect(markdownImageHostSource).toContain('requestId: ++requestIdRef.current');
+    expect(markdownImageHostSource).toContain('imageSourceSnapshotFields(opening)');
+    expect(imagePreviewSource).toContain('PreviewHostScope.Provider value={hostId ?? null}');
+    const imagePreviewCalls = fileBodySource.match(/<ImagePreview[\s\S]*?\/>/g) ?? [];
+    expect(imagePreviewCalls.length).toBe(3);
+    for (const call of imagePreviewCalls) {
+      expect(call).toMatch(/hostId=\{(fileBodyHostId|hostId)\}/);
+    }
+  });
+
+  it('guards every SVG source-mode transition before unmounting the preview host', () => {
+    const guardCalls = fileBodySource.match(/focusAnnotationPreviewForHost\(fileBodyHostId\)/g) ?? [];
+    expect(guardCalls.length).toBeGreaterThanOrEqual(4);
+    expect(fileBodySource).toContain(
+      'if (mermaidModalOpen() || getTextPreviewHost() || focusAnnotationPreviewForHost(fileBodyHostId))',
+    );
+    expect(fileBodySource).toContain('if (focusAnnotationPreviewForHost(fileBodyHostId)) return;');
+    expect(fileBodySource).toContain('setSvgSource((value) => !value)');
+  });
+
+  it('guards generated-file folds and gives tray activations a fresh request', () => {
+    const foldGuardCalls =
+      generatedFilesCardSource.match(/focusAnnotationPreviewForHosts\(/g) ?? [];
+    expect(foldGuardCalls.length).toBe(3);
+    expect(generatedFilesCardSource).toContain('hostId={chipHostId(file)}');
+    expect(generatedFilesCardSource).toContain('hostId={chipHostId(f)}');
+    expect(
+      generatedFilesCardSource.match(/hostId=\{chipHostId\((file|f)\)\}/g)?.length,
+    ).toBe(4);
+    expect(generatedFilesCardSource).toContain('PreviewHostScope.Provider value={hostId}');
+    expect(composerAttachmentsSource).toContain('setImageRequestId((id) => id + 1)');
+    expect(composerAttachmentsSource).toContain('requestId={imageRequestId}');
+  });
+
+  it('scopes generated-file fold guards to chips being removed', () => {
+    expect(generatedFilesCardSource).toContain(
+      'const chipHostId = (file: GeneratedFileRef): string =>',
+    );
+    expect(generatedFilesCardSource).toContain(
+      'primary.slice(MAX_VISIBLE_BOT_ARTIFACTS).map(chipHostId)',
+    );
+    expect(generatedFilesCardSource).toContain(
+      'focusAnnotationPreviewForHosts(hiddenPrimaryHostIds)',
+    );
+    expect(generatedFilesCardSource).toContain(
+      'focusAnnotationPreviewForHosts(related.map(chipHostId))',
+    );
+    expect(generatedFilesCardSource).toContain(
+      'filesForList.slice(MAX_VISIBLE_FILES).map(chipHostId)',
+    );
+  });
+
+  it('guards companion edit transitions that move image attachment hosts', () => {
+    expect(userMessageSource).toContain('const userMessageHostId = useId();');
+    expect(userMessageSource).toContain(
+      '<PreviewHostScope.Provider value={userMessageHostId}>',
+    );
+    expect(userMessageSource).toContain(
+      'focusAnnotationPreviewForHost(userMessageHostId)',
+    );
+    expect(userMessageSource).toContain('setEditingWithPreviewGuard(true)');
+    expect(
+      userMessageSource.match(/setEditingWithPreviewGuard\(false\)/g)?.length,
+    ).toBeGreaterThanOrEqual(2);
+  });
+
+  it('guards sidebar tab teardown with one tab-scoped preview predicate', () => {
+    expect(rightSidebarShellSource).toContain(
+      'if (focusAnnotationPreviewForHost(tabId)) return;',
+    );
+    expect(
+      rightSidebarShellSource.match(/focusAnnotationPreviewForHosts\(targets\)/g)?.length,
+    ).toBe(2);
+    expect(rightSidebarShellSource).toContain(
+      '<WorkGroupPreviewAncestors.Provider value={previewAncestorHosts}>',
+    );
+    expect(rightSidebarShellSource).toContain(
+      '<PreviewHostScope.Provider value={tab.id}>',
+    );
+  });
+
+  it('publishes the owning session to sidebar preview guards', () => {
+    expect(rightSidebarShellSource).toContain(
+      '[...parentPreviewAncestors, sessionId, tab.id]',
+    );
+    expect(retainedTabHostsSource).toContain(
+      'hasUnsavedAnnotationPreviewForHosts([host.sessionId, host.tab.id])',
+    );
+    expect(retainedTabHostsSource).toContain(
+      'previous.current = hosts;',
+    );
+    expect(annotationGuardSource).toContain(
+      'export function hasUnsavedAnnotationPreviewForHosts(',
+    );
+    expect(annotationGuardSource).toContain(
+      'matchesUnsavedPreviewHosts(candidate, ids)',
+    );
+  });
+
+  it('routes background session navigation through one annotation guard', () => {
+    expect(embeddedNavigationSource).toContain(
+      'export function useGuardedSessionNavigate(',
+    );
+    expect(embeddedNavigationSource).toContain(
+      'focusAnnotationPreviewForHost(currentSessionId)',
+    );
+    expect(embeddedNavigationSource).toContain(
+      "window.location.hash.slice(1).split(/[?#]/, 1)[0]",
+    );
+    expect(embeddedNavigationSource).not.toContain('useLocation()');
+    expect(sessionLinkSource).toContain('useGuardedSessionNavigate()');
+    expect(handoffCardSource).toContain('useGuardedSessionNavigate()');
+    expect(automationBadgeSource).toContain('useGuardedSessionNavigate()');
+    expect(sessionViewSource).toContain('navigate: guardedNavigate,');
+  });
+
+  it('guards the previews in replaced Worker panes for both route and toolbar navigation', () => {
+    expect(featureLayoutSource).toContain(
+      'focusOrcaWorkerPreviewBeforeSelection(leadSessionId, workerIntent.workerSessionId)',
+    );
+    expect(workerPanelSource).toContain(
+      'focusOrcaWorkerPreviewBeforeSelection(leadSessionId, target?.sessionId ?? null)',
+    );
+    expect(workerAnnotationGuardSource).toContain(
+      'focusAnnotationPreviewForHosts(replacedHosts)',
+    );
+  });
+
+  it('binds guarded navigation in extracted session-view send harnesses', () => {
+    expect(sessionSlashDispatchSource).toContain('guardedNavigate: vi.fn()');
+    expect(sessionBaselineRecoverySource).toContain('guardedNavigate: navigate');
+  });
+
+  it('keeps preview replacement guards tied to their single owners', () => {
+    expect(retainedTabHostsSource).toContain('previous.current = hosts;');
+    expect(workGroupBlockSource).toContain(
+      'const blockDisclosureChange = useCallback((nextExpanded: boolean)',
+    );
+    expect(workGroupBlockSource).toContain(
+      '(effectiveExpanded || isLivePreviewVisible) && focusAnnotationPreviewForHost(blockId)',
+    );
+    expect(imageLightboxSource).toContain(
+      'const externalRemoved = previousPublished.filter(',
+    );
+    expect(imageLightboxSource).not.toContain(
+      'const externalRemoved = baselineStrokesRef.current.filter(',
+    );
+  });
+
+  it('deduplicates reconciled strokes against the parent base', () => {
+    expect(imageLightboxSource).toContain('...added.filter(');
+    expect(imageLightboxSource).toContain(
+      '!parentBase.some((base) => sameStrokePoints(base, stroke))',
+    );
+    expect(imageLightboxSource).not.toContain('reconciled = [...parentBase, ...added];');
+  });
+
+  it('keeps tail-mode and companion-route guards wired to their owners', () => {
+    expect(workGroupBlockSource).toContain('tailChangesMode && focusPersistentAnnotationPreviewForHost(blockId)');
+    expect(workGroupBlockSource).toContain(
+      'if (blockDisclosureChange(!effectiveExpanded)) return false;',
+    );
+    expect(workGroupBlockSource).toContain('if (!target || blockDisclosureChange(true)) return;');
+    expect(workGroupBlockSource).toContain('immediateReveal === undefined && blockDisclosureChange(true)');
+    expect(annotationGuardSource).toContain(
+      'export function focusPersistentAnnotationPreviewForHost(',
+    );
+    expect(embeddedNavigationSource).toContain('view?.sessionId ?? getSessionRouteOwnerId(ownerPath)');
+  });
+
+  it('ties preview guards to the exact host and navigation event', () => {
+    expect(activeFileBodyHandleSource).toContain('const handles = new Map<string, FileBodyHandle>();');
+    expect(activeFileBodyHandleSource).toContain(
+      'export function setActiveFileBodyHandle(hostId: string, handle: FileBodyHandle | null): void',
+    );
+    expect(mainLayoutSource).toContain('focusAnnotationPreviewForHost(tabId)');
+    expect(embeddedNavigationSource).toContain(
+      'function isSameSessionMessageJump(',
+    );
+    expect(embeddedNavigationSource).toContain('!sameSessionMessageJump &&');
+  });
+
+  it('guards single-pane session navigation with one session-scoped predicate', () => {
+    expect(sidebarUpperSource).toContain(
+      'const guardedNavigate = useGuardedSessionNavigate(',
+    );
+    expect(sidebarUpperSource).toContain(
+      'sessionId: viewedSessionId ?? viewedBotSessionId',
+    );
+    expect(sidebarUpperSource.match(/guardedNavigate\(/g)?.length).toBeGreaterThanOrEqual(15);
+    expect(sidebarUpperSource.match(/navigate=\{guardedNavigate\}/g)?.length).toBeGreaterThanOrEqual(4);
+    expect(messageStreamSource).toContain(
+      '<WorkGroupPreviewAncestors.Provider value={sessionPreviewAncestors}>',
+    );
+    expect(messageStreamSource).toContain(
+      '<PreviewHostScope.Provider value={sessionId ?? null}>',
+    );
+  });
+
+  it('guards only teardown that removes an annotation host', () => {
+    expect(userMessageSource).toContain('const orcaBodyHostId = useId();');
+    expect(userMessageSource).toContain(
+      'onClick={() => setOrcaExpandedWithPreviewGuard((value) => !value)}',
+    );
+    expect(userMessageSource).toContain(
+      '<PreviewHostScope.Provider value={orcaBodyHostId}>',
+    );
+    expect(embeddedNavigationSource).toContain('const retainedInSplitPane = !documentMode && targetSessionId');
+    expect(embeddedNavigationSource).toContain(
+      'getSplitPanes(splitGroupStore.getSnapshot().root).some(',
+    );
   });
 
   it('keeps empty workdir from reading local files', () => {

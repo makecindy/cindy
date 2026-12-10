@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => ({
   writeText: vi.fn(async () => undefined),
   error: vi.fn(),
   navigate: vi.fn(),
+  focusAnnotationPreviewForHost: vi.fn((..._args: unknown[]) => false),
+  splitPanes: [] as Array<{ sessionId: string }>,
   remoteSessions: [] as Array<{ id: string; title: string; deviceLinkDeviceId: string; orcaRole: 'lead' | 'worker' | null }>,
   pinSessionOrigin: vi.fn(),
   readOnDevice: vi.fn(async (id: string) => ({ id })),
@@ -48,8 +50,27 @@ vi.mock('@/features/cc-agent/hooks/workerProjectionStore', async (original) => (
 
 vi.mock('react-router-dom', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react-router-dom')>();
-  return { ...actual, useNavigate: () => mocks.navigate };
+  return {
+    ...actual,
+    useNavigate: () => mocks.navigate,
+    useLocation: () => ({
+      pathname: '/cc-agent/current-session',
+      search: '',
+      hash: '',
+      state: null,
+      key: 'current',
+    }),
+  };
 });
+vi.mock('@/components/chat/messageStreamAnnotationGuard', async (original) => ({
+  ...await original<typeof import('@/components/chat/messageStreamAnnotationGuard')>(),
+  focusAnnotationPreviewForHost: (...args: unknown[]) =>
+    mocks.focusAnnotationPreviewForHost(...args),
+}));
+vi.mock('@/features/cc-agent/splitGroupStore', () => ({
+  getSplitPanes: () => mocks.splitPanes,
+  splitGroupStore: { getSnapshot: () => ({ root: null }) },
+}));
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({
@@ -87,14 +108,19 @@ vi.mock('@/lib/sessionMessageText', () => ({
 vi.mock('@/lib/orcaSessionIdentity', async (original) => ({
   ...await original<object>(),
   resolveSessionRoute: mocks.resolveSessionRoute,
-  getSessionRouteOwnerId: (route: string) => /^\/cc-agent\/([^/?#]+)/.exec(route)?.[1] ?? null,
+  getSessionRouteOwnerId: (route: string) =>
+    /^\/cc-agent\/([^/?#]+)/.exec(route)?.[1] ??
+    /^\/bots\/(?:remote\/[^/?#]+\/[^/?#]+\/|[^/?#]+\/)(?:session|history)\/([^/?#]+)/.exec(route)?.[1] ??
+    null,
 }));
 
 import {
   isInteractiveSessionNavigationMode,
   SessionNavigationModeProvider,
+  useGuardedSessionNavigate,
   useSidebarTargetSessionId,
 } from '@/features/cc-agent/embeddedSessionNavigation';
+import { orcaWorkerPreviewHost } from '@/features/cc-agent/lib/orcaWorkerAnnotationGuard';
 import { __resetStickySessionOriginForTest } from '@/features/device-link/stickySessionOrigin';
 import { tryHandleNavigationCommand } from '@/lib/navigationCommands';
 import { AutomationOriginBadge } from '../AutomationOriginBadge';
@@ -136,6 +162,8 @@ describe('sidebar-embedded session navigation boundary', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.remoteSessions = [];
+    mocks.splitPanes = [];
+    mocks.focusAnnotationPreviewForHost.mockReturnValue(false);
     mocks.getSessionDeviceId.mockReset();
     __resetStickySessionOriginForTest();
     Object.defineProperty(window, 'electronAPI', {
@@ -267,6 +295,58 @@ describe('sidebar-embedded session navigation boundary', () => {
       fireEvent.click(toggle);
       expect(toggle.getAttribute('aria-expanded')).toBe('false');
       expect(screen.queryByText('designer')).toBeNull();
+    } finally {
+      workerProjection.workers = [];
+    }
+  });
+
+  it.each(['primary', 'secondary'] as const)('protects an unsaved %s Worker preview when opening a receipt', async (slot) => {
+    const lead = 'receipt-lead';
+    const primary = { workerId: 'old-focus', sessionId: 'old-session', role: 'test', label: 'old', focused: true };
+    const target = { workerId: 'worker-id', sessionId: 'worker-session', role: 'test', label: 'tester', focused: false };
+    workerProjection.workers = [primary, target];
+    hostSwitchFocus.mockResolvedValueOnce({ ok: true, workerId: target.workerId });
+    refreshProjection.mockResolvedValueOnce({
+      status: 'applied',
+      workers: [{ ...primary, focused: false }, { ...target, focused: true }],
+    });
+    const footer = (unsaved: boolean) => (
+      <>
+        <div
+          data-orca-worker-lead={lead}
+          data-orca-worker-primary={primary.sessionId}
+          data-orca-worker-secondary={target.sessionId}
+          data-orca-worker-secondary-pinned="true"
+        >
+          <div
+            tabIndex={-1}
+            data-testid="worker-preview"
+            data-preview-host={orcaWorkerPreviewHost(lead, slot)}
+            data-preview-annotation-unsaved={unsaved ? 'true' : undefined}
+          />
+        </div>
+        <BotStartedTasksFooter hostSessionId={lead} tasks={[
+          { sessionId: target.sessionId, title: target.label, created: true, orcaDispatch: true },
+        ]} />
+      </>
+    );
+    try {
+      const view = render(footer(true));
+      const receiptButton = screen.getByRole('button');
+      await act(async () => { fireEvent.click(receiptButton); });
+      expect(document.activeElement).toBe(screen.getByTestId('worker-preview'));
+      expect(hostSwitchFocus).not.toHaveBeenCalled();
+      expect(refreshProjection).not.toHaveBeenCalled();
+      expect(mocks.navigate).not.toHaveBeenCalled();
+
+      view.rerender(footer(false));
+      fireEvent.click(receiptButton);
+      await waitFor(() => expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith(
+        '/cc-agent/receipt-lead',
+        { state: { orcaWorkersReveal: { leadSessionId: lead, focusWorkerSessionId: null } } },
+      ));
+      expect(hostSwitchFocus).toHaveBeenCalledExactlyOnceWith({ leadSessionId: lead, workerIdOrLabel: target.workerId });
+      expect(refreshProjection).toHaveBeenCalledExactlyOnceWith(lead);
     } finally {
       workerProjection.workers = [];
     }
@@ -826,6 +906,105 @@ describe('sidebar-embedded session navigation boundary', () => {
     ));
     expect(mocks.getSession).toHaveBeenCalledExactlyOnceWith('session-d');
     expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/session-d', undefined);
+  });
+
+  it('guards chat-body session links unless the target stays in a split pane', async () => {
+    window.history.pushState({}, '', '/');
+    window.location.hash = '#/cc-agent/current-session';
+    mocks.focusAnnotationPreviewForHost.mockReturnValue(true);
+    const blocked = render(
+      <SessionLinkChip href="xdt-maker://session/session-d" label="Session D" />,
+    );
+    fireEvent.click(screen.getByRole('button'));
+    await waitFor(() => expect(mocks.resolveSessionRoute).toHaveBeenCalled());
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    expect(mocks.focusAnnotationPreviewForHost).toHaveBeenCalledWith('current-session');
+    blocked.unmount();
+
+    mocks.navigate.mockClear();
+    mocks.splitPanes = [{ sessionId: 'session-d' }];
+    render(<SessionLinkChip href="xdt-maker://session/session-d" label="Session D again" />);
+    fireEvent.click(screen.getByRole('button'));
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/session-d', undefined));
+    window.location.hash = '';
+    window.history.pushState({}, '', '/');
+  });
+
+  it('guards companion-session chat links by the owning session id', async () => {
+    window.history.pushState({}, '', '/');
+    window.location.hash = '#/bots/bot-a/session/companion-session';
+    mocks.focusAnnotationPreviewForHost.mockReturnValue(true);
+    try {
+      render(<SessionLinkChip href="xdt-maker://session/session-d" label="Session D" />);
+      fireEvent.click(screen.getByRole('button'));
+      await waitFor(() => expect(mocks.resolveSessionRoute).toHaveBeenCalled());
+      expect(mocks.navigate).not.toHaveBeenCalled();
+      expect(mocks.focusAnnotationPreviewForHost).toHaveBeenCalledWith('companion-session');
+    } finally {
+      window.location.hash = '';
+      window.history.pushState({}, '', '/');
+    }
+  });
+
+  it.each([false, true])('guards file-mode departure even when the target is a split pane: %s', (passView) => {
+    window.history.pushState({}, '', '/');
+    window.location.hash = '#/cc-agent/files/document-task?file=diagram.png';
+    mocks.splitPanes = [{ sessionId: 'session-d' }];
+    mocks.focusAnnotationPreviewForHost.mockImplementation((hostId) => hostId === 'document-task');
+    function NavigationButtons() {
+      const navigate = useGuardedSessionNavigate(
+        passView ? { pathname: '/cc-agent/files/document-task', sessionId: 'document-task' } : undefined,
+      );
+      return (
+        <>
+          <button type="button" onClick={() => navigate('/cc-agent/new')}>New task</button>
+          <button type="button" onClick={() => navigate('/cc-agent/session-d')}>Pinned task</button>
+        </>
+      );
+    }
+    try {
+      render(<NavigationButtons />);
+      fireEvent.click(screen.getByRole('button', { name: 'New task' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Pinned task' }));
+      expect(mocks.focusAnnotationPreviewForHost.mock.calls).toEqual([
+        ['document-task'],
+        ['document-task'],
+      ]);
+      expect(mocks.navigate).not.toHaveBeenCalled();
+      mocks.focusAnnotationPreviewForHost.mockReturnValue(false);
+      fireEvent.click(screen.getByRole('button', { name: 'Pinned task' }));
+      expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/session-d');
+    } finally {
+      window.history.replaceState({}, '', '/');
+    }
+  });
+
+  it('allows same-session message jumps without a session teardown guard', async () => {
+    window.history.pushState({}, '', '/');
+    window.location.hash = '#/cc-agent/current-session';
+    mocks.focusAnnotationPreviewForHost.mockReturnValue(true);
+    try {
+      render(
+        <SessionLinkChip
+          href="cindy://session/current-session?message=message-1"
+          label="Current message"
+        />,
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Current message' }));
+      await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith(
+        '/cc-agent/current-session',
+        expect.objectContaining({ state: expect.objectContaining({ searchJump: expect.anything() }) }),
+      ));
+
+      mocks.navigate.mockClear();
+      render(<SessionLinkChip href="xdt-maker://session/other-session" label="Other task" />);
+      fireEvent.click(screen.getByRole('button', { name: 'Other task' }));
+      await waitFor(() => expect(mocks.resolveSessionRoute).toHaveBeenCalled());
+      expect(mocks.navigate).not.toHaveBeenCalled();
+    } finally {
+      window.location.hash = '';
+      window.history.pushState({}, '', '/');
+    }
   });
 
   it('renders anchored links from message content and preserves jump navigation', async () => {

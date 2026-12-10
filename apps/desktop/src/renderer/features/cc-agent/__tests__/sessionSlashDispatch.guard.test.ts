@@ -53,7 +53,7 @@ function harness(agentKind = 'pi', remoteDeviceId?: string, runtimeOnly = false)
     readOnly: false, cindyMakeInputLocked: false, awaitingSessionCreation: false, creationFailed: false,
     invalidateHistoryRecoveryNavigation: vi.fn(),
     matchNavigationCommandName: () => null, tryHandleNavigationCommand: async () => false,
-    navigate: vi.fn(), t: (key: string) => key, canNavigateSession: true, navigationMode: 'default',
+    navigate: vi.fn(), guardedNavigate: vi.fn(), t: (key: string) => key, canNavigateSession: true, navigationMode: 'default',
     maybeShowContextUsage: async () => false, sessionRef: { current: session },
     displayAgentKind: agentKind, isCodex: agentKind === 'codex', agentSwitchIntent: null,
     vendorAuthGate: { checkAndConfirm: async () => ({ proceed: true }) },

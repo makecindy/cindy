@@ -4,7 +4,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string, fallback?: string) => fallback ?? key }),
+  useTranslation: () => ({
+    t: (key: string, fallback?: string | { defaultValue?: string }) =>
+      typeof fallback === 'string' ? fallback : fallback?.defaultValue ?? key,
+  }),
 }));
 
 vi.mock('@/hooks/useRemoteMediaUrl', () => ({
@@ -23,6 +26,11 @@ vi.mock('@google/model-viewer', () => {
 
 import { ChatImageView } from '../components/chat/ChatImageView';
 import { ModelLightbox } from '../components/chat/ModelLightbox';
+import {
+  activateLightboxLayer,
+  isLightboxCovered,
+  lightboxOwnsShortcutTarget,
+} from '@/lib/lightboxLayer';
 import { toast } from '@/lib/toast';
 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.clearAllMocks(); });
@@ -133,5 +141,39 @@ describe('ChatImageView 键盘交互(真实 ImageLightbox / ModelLightbox)', () 
     await waitFor(() => expect(document.activeElement).toBe(trigger));
     expect(document.body.querySelector('model-viewer')).toBeNull();
     expect(screen.getByRole('button', { name: 'model-preview.png' })).toBeTruthy();
+  });
+});
+
+describe('lightbox shortcut ownership', () => {
+  it('leaves body/documentElement keyboard targets to the background conversation', () => {
+    const panel = document.createElement('div');
+    panel.setAttribute('data-lightbox-layer', '');
+    const child = document.createElement('button');
+    panel.append(child);
+    document.body.append(panel);
+    activateLightboxLayer(panel);
+    try {
+      expect(lightboxOwnsShortcutTarget(document.body, panel)).toBe(false);
+      expect(lightboxOwnsShortcutTarget(document.documentElement, panel)).toBe(false);
+      expect(lightboxOwnsShortcutTarget(child, panel)).toBe(true);
+    } finally {
+      panel.remove();
+    }
+  });
+
+  it('does not treat a nested preview card as a covering layer', () => {
+    const outer = document.createElement('div');
+    outer.setAttribute('data-text-lightbox-overlay', '');
+    outer.setAttribute('data-lightbox-layer', '');
+    const card = document.createElement('div');
+    card.setAttribute('data-text-lightbox-card', '');
+    outer.append(card);
+    document.body.append(outer);
+    try {
+      expect(isLightboxCovered(outer)).toBe(false);
+      expect(lightboxOwnsShortcutTarget(card, outer)).toBe(true);
+    } finally {
+      outer.remove();
+    }
   });
 });

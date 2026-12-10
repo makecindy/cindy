@@ -2,7 +2,11 @@
 import { act, cleanup, render, renderHook, screen } from '@testing-library/react';
 import { memo, useContext, useMemo } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { collectSessionImageSrcs } from '@/components/chat/MessageStream';
+import {
+  collectSessionImageSrcs,
+  toolMediaImageItemId,
+} from '@/components/chat/MessageStream';
+import type { ToolMediaItem } from '@/components/chat/AgentActionRow';
 import { ImageGalleryContext } from '@/components/chat/ImageGalleryContext';
 import { createRenderItemMetadataProjection } from '@/components/chat/streamingMessageProjection';
 import { usePrevUserMessageInView } from '@/components/chat/usePrevUserMessageInView';
@@ -173,4 +177,15 @@ describe('derived consumers during a text stream', () => {
       flush();
     },
   );
+});
+
+it('uses image-only ordinals for tool media collection IDs', () => {
+  const items: ToolMediaItem[] = [
+    { kind: 'video', url: 'cindy-media://blobs/video.mp4' },
+    { kind: 'image', url: 'cindy-media://blobs/a.png' },
+    { kind: 'image', url: 'cindy-media://blobs/b.png' },
+  ];
+  expect(toolMediaImageItemId('segment', items, 0)).toBeUndefined();
+  expect(toolMediaImageItemId('segment', items, 1)).toBe('segment:image:0');
+  expect(toolMediaImageItemId('segment', items, 2)).toBe('segment:image:1');
 });

@@ -8,6 +8,10 @@ import { Spinner } from '@/components/ui/spinner';
 import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { Tip } from '@/components/ui/tooltip';
 import { useAuth } from '@/contexts/AuthContext';
+import {
+  focusUnsavedAnnotationPreview,
+  UnsavedAnnotationPreviewError,
+} from '@/components/chat/messageStreamAnnotationGuard';
 import type { DesktopSavedAccount } from '@/lib/authService';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
@@ -55,6 +59,7 @@ export function AccountSwitcherDialog({
   triggerRef,
 }: AccountSwitcherDialogProps) {
   const { listAccounts, syncAccounts, switchAccount } = useAuth();
+  const restoreAnnotationFocusRef = useRef(false);
   const confirmDialog = useOptionalConfirmDialog();
   const { t } = useTranslation();
   const [accounts, setAccounts] = useState<DesktopSavedAccount[]>([]);
@@ -131,6 +136,11 @@ export function AccountSwitcherDialog({
       }
       onOpenChange(false);
     } catch (error) {
+      if (error instanceof UnsavedAnnotationPreviewError) {
+        restoreAnnotationFocusRef.current = true;
+        onOpenChange(false);
+        return;
+      }
       const holdKey = hostProfileHoldI18nKey(error);
       toast.error(t(holdKey ?? 'sidebar.accountSwitcher.switchFailed'));
     } finally {
@@ -173,6 +183,10 @@ export function AccountSwitcherDialog({
           }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
+            if (restoreAnnotationFocusRef.current) {
+              restoreAnnotationFocusRef.current = false;
+              if (focusUnsavedAnnotationPreview()) return;
+            }
             triggerRef.current?.focus();
           }}
         >

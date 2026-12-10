@@ -1,5 +1,6 @@
 import { appendPendingQueueItems } from './pendingQueueItems';
 import { AttachmentCollectionContext, type AttachmentCollectionItem } from './AttachmentCollection';
+import { PreviewHostScope, WorkGroupPreviewAncestors } from './AttachmentCollectionContext';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { attachmentPreviewKind, previewSourceName } from '@cindy/maker-shared/attachment-preview';
 import { TeammateProcessStatus } from '@/features/bots/TeammateProcessStatus';
@@ -23,7 +24,9 @@ import { describeToolUse, sourcePathCandidatesFromDescriptor } from '@cindy/make
 import {
   memo,
   useCallback,
+  useContext,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -353,6 +356,8 @@ import { GhostFulfillmentContext, type GhostCallSummary } from './GhostSummonCar
 import { ChatSessionFileProvider, useChatSessionFileValue } from './ChatSessionFileContext';
 import { FilePreviewLightboxProvider } from './FilePreviewLightboxHost';
 import { MemoryEntryInspectorProvider } from '@/components/memory/MemoryEntryInspectorDialog';
+import { MessageStreamPreviewRowScope } from './AttachmentCollectionContext';
+import { focusBlockingAnnotationPreview } from './messageStreamAnnotationGuard';
 import { toRemoteMediaOrigin } from '@/lib/sessionFileOrigin';
 import { rewriteToRemoteMediaOrigin, type RemoteMediaOrigin } from '@/../shared/remoteMediaUrl';
 import { isGhostCallToolName, isGhostStartupToolCallName, isTurnEndGhostCardHtml } from '@/../shared/ghost';
@@ -2538,7 +2543,30 @@ function renderItemKeyForClientId(items: readonly RenderItem[], clientId: string
   return item?.key ?? null;
 }
 
-export function ToolMediaList({ items, sessionId }: { items: ToolMediaItem[]; sessionId?: string }) {
+export function toolMediaImageItemId(
+  renderItemKey: string | undefined,
+  items: readonly ToolMediaItem[],
+  mediaIndex: number,
+): string | undefined {
+  const item = items[mediaIndex];
+  if (!renderItemKey || item?.kind !== 'image' || opensModelViewer(item.modelFile)) return undefined;
+  let imageIndex = 0;
+  for (let i = 0; i < mediaIndex; i += 1) {
+    const previous = items[i];
+    if (previous?.kind === 'image' && !opensModelViewer(previous.modelFile)) imageIndex += 1;
+  }
+  return `${renderItemKey}:image:${imageIndex}`;
+}
+
+export function ToolMediaList({
+  items,
+  sessionId,
+  renderItemKey,
+}: {
+  items: ToolMediaItem[];
+  sessionId?: string;
+  renderItemKey?: string;
+}) {
   const mediaKeyCounts = new Map<string, number>();
   const galleryItems = items.filter(
     (m) => m.kind === 'image' && m.url && !opensModelViewer(m.modelFile),
@@ -2558,6 +2586,7 @@ export function ToolMediaList({ items, sessionId }: { items: ToolMediaItem[]; se
             <div key={mediaKey} className="flex flex-col gap-1.5">
               <ChatImageView
                 src={m.url}
+                itemId={toolMediaImageItemId(renderItemKey, items, i)}
                 filename={`tool-image-${i + 1}`}
                 variant="tool-output"
                 modelFile={m.modelFile}
@@ -2629,9 +2658,9 @@ function ShareableToolMedia({
       {shareable && selectionActive ? <ShareMessageCheckbox clientId={shareId} /> : null}
       {replyColumnSpacer ? withAssistantAvatar(replyColumnSpacer, (
         <div className="flex flex-col gap-2">
-          <ToolMediaList items={items} sessionId={sessionId} />
+          <ToolMediaList items={items} sessionId={sessionId} renderItemKey={renderItemKey} />
         </div>
-      )) : <ToolMediaList items={items} sessionId={sessionId} />}
+      )) : <ToolMediaList items={items} sessionId={sessionId} renderItemKey={renderItemKey} />}
     </div>
   );
 }
@@ -2693,6 +2722,7 @@ function renderWorkGroupChild(
       )}
     >
       <MessageItem
+        renderItemKey={item.key}
         pluginUi={props.pluginUi}
         message={item.message}
         toolResult={props.singleResultMap.get(item.message.clientId)}
@@ -2890,6 +2920,12 @@ export function MessageStream({
   ownsHardwareScrollActions = true,
   onInlinePlanVisibilityChange,
 }: MessageStreamProps) {
+  const streamInstanceId = useId();
+  const parentPreviewAncestors = useContext(WorkGroupPreviewAncestors);
+  const sessionPreviewAncestors = useMemo(
+    () => sessionId ? [...parentPreviewAncestors, sessionId] : parentPreviewAncestors,
+    [parentPreviewAncestors, sessionId],
+  );
   const { i18n, t } = useTranslation();
   const pluginUi = usePluginUiMessageCandidates(sessionId);
   const historyView = sessionId ? getRemoteHistoryView(sessionId) : undefined;
@@ -3026,6 +3062,20 @@ export function MessageStream({
   const [anchoredForwardItems, setAnchoredForwardItems] = useState(() => {
     return resolveRestoredRenderWindow(restoreSnapshotRef.current).forwardItems;
   });
+  const firstVisibleItemKeyRef = useRef(firstVisibleItemKey);
+  firstVisibleItemKeyRef.current = firstVisibleItemKey;
+  const defaultTailKeysRef = useRef<ReadonlySet<string>>(new Set());
+  const retainedWindowKeysRef = useRef<
+    (anchorKey: string | null, forwardItems?: number) => ReadonlySet<string>
+  >(() => new Set());
+  const blockAnnotationRenderWindowTrim = useCallback(
+    (
+      hostWillBeTrimmed = firstVisibleItemKeyRef.current !== null,
+      retainedKeys = defaultTailKeysRef.current,
+    ) =>
+      focusBlockingAnnotationPreview(hostWillBeTrimmed, streamInstanceId, retainedKeys),
+    [streamInstanceId],
+  );
   const [highlightMessageClientId, setHighlightMessageClientId] = useState<string | null>(null);
   useEffect(() => {
     if (!highlightMessageClientId) return;
@@ -3263,6 +3313,24 @@ export function MessageStream({
     messages,
     botTailReplyIds,
   ]);
+  retainedWindowKeysRef.current = (anchorKey, forwardItems = RENDER_WINDOW_FIRST_PAINT_ITEMS) => {
+    if (allRenderItems.length === 0) return new Set();
+    if (anchorKey === null) {
+      const startIdx = snapRenderWindowStartIdx(
+        allRenderItems,
+        Math.max(0, allRenderItems.length - defaultWindowItems),
+      );
+      return new Set(allRenderItems.slice(startIdx).map((item) => item.key));
+    }
+    const anchorIdx = allRenderItems.findIndex((item) => item.key === anchorKey);
+    if (anchorIdx < 0) return new Set();
+    const startIdx = snapRenderWindowStartIdx(allRenderItems, anchorIdx);
+    const count = resolveAnchoredWindowItemCount(startIdx, anchorIdx, forwardItems);
+    return new Set(
+      allRenderItems.slice(startIdx, startIdx + count).map((item) => item.key),
+    );
+  };
+  defaultTailKeysRef.current = retainedWindowKeysRef.current(null, defaultWindowItems);
   const renderMetadataItems = renderMetadataProjection(allRenderItems);
   const botContinuationKeys = useMemo(
     () => simplifiedBotConversation ? botTurnContinuations(allRenderItems) : new Set<string>(),
@@ -3870,6 +3938,7 @@ export function MessageStream({
       setIsTurnTopAnchored(false);
     }
     if (!visibleRenderItems.some((item) => item.key === targetKey)) {
+      if (blockAnnotationRenderWindowTrim(true, retainedWindowKeysRef.current(targetKey))) return;
       setFirstVisibleItemKey(targetKey);
       setAnchoredForwardItems(RENDER_WINDOW_FIRST_PAINT_ITEMS);
       return;
@@ -3919,6 +3988,7 @@ export function MessageStream({
     focusRequestKey,
     focusedRenderItemKey,
     visibleRenderItems,
+    blockAnnotationRenderWindowTrim,
     beginProgrammaticScroll,
     cancelFocusJump,
     settleFocusJump,
@@ -4061,8 +4131,21 @@ export function MessageStream({
 
   const windowCoversEndRef = useRef(windowCoversEnd);
   windowCoversEndRef.current = windowCoversEnd;
-  const firstVisibleItemKeyRef = useRef(firstVisibleItemKey);
-  firstVisibleItemKeyRef.current = firstVisibleItemKey;
+  const clearHistoryWindowAnchor = useCallback(
+    (sync = false) => {
+      if (
+        blockAnnotationRenderWindowTrim(
+          firstVisibleItemKeyRef.current !== null,
+          defaultTailKeysRef.current,
+        )
+      )
+        return false;
+      if (sync) flushSync(() => setFirstVisibleItemKey(null));
+      else setFirstVisibleItemKey(null);
+      return true;
+    },
+    [blockAnnotationRenderWindowTrim],
+  );
   const anchoredForwardItemsRef = useRef(anchoredForwardItems);
   anchoredForwardItemsRef.current = anchoredForwardItems;
 
@@ -4078,10 +4161,10 @@ export function MessageStream({
       wasFollowingTail: isNearBottomRef.current,
     });
     if (coverageLossAction === 'handoff-to-tail') {
+      if (!clearHistoryWindowAnchor()) return;
       isNearBottomRef.current = true;
       setIsNearBottom(true);
       setUnreadKeys(NO_UNREAD_KEYS);
-      setFirstVisibleItemKey(null);
       return;
     }
     if (coverageLossAction === 'preserve-anchor') {
@@ -4097,6 +4180,7 @@ export function MessageStream({
       if (!el) return;
       const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
       if (distanceFromBottom <= REPIN_AT_BOTTOM_PX) {
+        if (!clearHistoryWindowAnchor()) return;
         if (typeof explicitBottomOverrideKeyRef !== 'undefined' && typeof latestTurnReplyKeyRef !== 'undefined') {
           explicitBottomOverrideKeyRef.current = latestTurnReplyKeyRef.current;
         }
@@ -4109,10 +4193,9 @@ export function MessageStream({
         isNearBottomRef.current = true;
         setIsNearBottom(true);
         setUnreadKeys(NO_UNREAD_KEYS);
-        setFirstVisibleItemKey(null);
       }
     }
-  }, [firstVisibleItemKey, windowCoversEnd]);
+  }, [clearHistoryWindowAnchor, firstVisibleItemKey, windowCoversEnd]);
 
   useLayoutEffect(() => {
     if (!restoringRef.current) return;
@@ -4487,9 +4570,10 @@ export function MessageStream({
   }, [sessionId]);
 
   const pinAutoFollowForUserDownIntent = useCallback(() => {
-    restoringRef.current = false;
     if (!windowCoversEndRef.current) return;
     if (isNearBottomRef.current) return;
+    if (!clearHistoryWindowAnchor()) return;
+    restoringRef.current = false;
     if (typeof explicitBottomOverrideKeyRef !== 'undefined' && typeof latestTurnReplyKeyRef !== 'undefined') {
       explicitBottomOverrideKeyRef.current = latestTurnReplyKeyRef.current;
     }
@@ -4503,8 +4587,7 @@ export function MessageStream({
     isNearBottomRef.current = true;
     setIsNearBottom(true);
     setUnreadKeys(NO_UNREAD_KEYS);
-    setFirstVisibleItemKey(null);
-  }, []);
+  }, [clearHistoryWindowAnchor]);
 
   const scrollbarDragStartTopRef = useRef<number | null>(null);
   const endScrollbarDrag = useCallback(() => {
@@ -5060,6 +5143,7 @@ export function MessageStream({
   useLayoutEffect(() => {
     if (prevFollowLatestRequestKeyRef.current === followLatestRequestKey) return;
     prevFollowLatestRequestKeyRef.current = followLatestRequestKey;
+    if (!clearHistoryWindowAnchor()) return;
     explicitBottomOverrideKeyRef.current = latestTurnReplyKeyRef.current;
     if (typeof turnTopAnchoredKeyRef !== 'undefined') {
       turnTopAnchoredKeyRef.current = null;
@@ -5078,7 +5162,6 @@ export function MessageStream({
       : null;
     lastMissingFocusRef.current = null;
     restoreCancelledRef.current = true;
-    setFirstVisibleItemKey(null);
     restoringRef.current = false;
     isNearBottomRef.current = true;
     setIsNearBottom(true);
@@ -5086,6 +5169,7 @@ export function MessageStream({
     if (contentRef.current) contentRef.current.style.minHeight = '';
     pinToBottom(true);
   }, [
+    clearHistoryWindowAnchor,
     cancelFocusJump,
     finishChipJump,
     focusMessageClientId,
@@ -5095,6 +5179,7 @@ export function MessageStream({
   ]);
 
   const scrollToBottomSmooth = useCallback(() => {
+    if (!clearHistoryWindowAnchor(true)) return;
     const el = scrollRef.current;
     if (!el) return;
     if (typeof explicitBottomOverrideKeyRef !== 'undefined' && typeof latestTurnReplyKeyRef !== 'undefined') {
@@ -5117,7 +5202,6 @@ export function MessageStream({
     setIsNearBottom(true);
     isNearBottomRef.current = true;
     const generation = beginProgrammaticScroll();
-    flushSync(() => setFirstVisibleItemKey(null));
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
     syncMessageViewport();
     window.setTimeout(() => {
@@ -5125,6 +5209,7 @@ export function MessageStream({
     }, CHIP_JUMP_SAFETY_MS);
   }, [
     beginProgrammaticScroll,
+    clearHistoryWindowAnchor,
     cancelFocusJump,
     finishChipJump,
     finishProgrammaticScroll,
@@ -5279,25 +5364,34 @@ export function MessageStream({
       hasWindowAnchor: firstVisibleItemKey !== null,
       windowCoversEnd,
     });
+    let windowHandoffBlocked = false;
     if (windowHandoff.clearWindowAnchor) {
-      setFirstVisibleItemKey(null);
-      isNearBottomRef.current = true;
-      setIsNearBottom(true);
-      setUnreadKeys(NO_UNREAD_KEYS);
+      if (clearHistoryWindowAnchor()) {
+        isNearBottomRef.current = true;
+        setIsNearBottom(true);
+        setUnreadKeys(NO_UNREAD_KEYS);
+      } else {
+        windowHandoffBlocked = true;
+      }
     }
 
     if (userMessageObservation.isNewUserSend && lastUserMsg) {
       lastUserMsgIdRef.current = lastUserMsg.clientId;
     }
-    if (decision.clearRestoring) {
+    if (decision.clearRestoring && !windowHandoffBlocked) {
       restoringRef.current = false;
       isNearBottomRef.current = true;
     }
-    if (decision.pinToBottom && !windowHandoff.deferPinToNextRender) pinToBottom(true);
+    if (
+      decision.pinToBottom &&
+      !windowHandoff.deferPinToNextRender &&
+      !windowHandoffBlocked
+    ) pinToBottom(true);
 
     const el = scrollRef.current;
     if (el) prevScrollTopRef.current = el.scrollTop;
   }, [
+    clearHistoryWindowAnchor,
     visibleRenderItems,
     bottomPadding,
     pinToBottom,
@@ -5772,24 +5866,25 @@ export function MessageStream({
         }
       }
       if (effectiveNearBottom !== isNearBottomRef.current) {
-        if (effectiveNearBottom) {
-          if (typeof explicitBottomOverrideKeyRef !== 'undefined' && typeof latestTurnReplyKeyRef !== 'undefined') {
-            explicitBottomOverrideKeyRef.current = latestTurnReplyKeyRef.current;
+        const shouldReturnToTail =
+          effectiveNearBottom && firstVisibleItemKey !== null && windowCoversEnd;
+        const tailReturnAllowed =
+          !shouldReturnToTail || clearHistoryWindowAnchor();
+        if (tailReturnAllowed) {
+          if (effectiveNearBottom) {
+            if (typeof explicitBottomOverrideKeyRef !== 'undefined' && typeof latestTurnReplyKeyRef !== 'undefined') {
+              explicitBottomOverrideKeyRef.current = latestTurnReplyKeyRef.current;
+            }
+            if (typeof turnTopAnchoredKeyRef !== 'undefined') {
+              turnTopAnchoredKeyRef.current = null;
+            }
+            if (typeof setIsTurnTopAnchored !== 'undefined') {
+              setIsTurnTopAnchored(false);
+            }
           }
-          if (typeof turnTopAnchoredKeyRef !== 'undefined') {
-            turnTopAnchoredKeyRef.current = null;
-          }
-          if (typeof setIsTurnTopAnchored !== 'undefined') {
-            setIsTurnTopAnchored(false);
-          }
-        }
-        isNearBottomRef.current = effectiveNearBottom;
-        setIsNearBottom(effectiveNearBottom);
-        if (effectiveNearBottom) {
-          setUnreadKeys(NO_UNREAD_KEYS);
-          if (firstVisibleItemKey !== null && windowCoversEnd) {
-            setFirstVisibleItemKey(null);
-          }
+          isNearBottomRef.current = effectiveNearBottom;
+          setIsNearBottom(effectiveNearBottom);
+          if (effectiveNearBottom) setUnreadKeys(NO_UNREAD_KEYS);
         }
       }
       updateJumpDown(delta, effectiveNearBottom);
@@ -5853,7 +5948,7 @@ export function MessageStream({
     anchoredForwardItems,
     visibleStartIdx,
     allRenderItems.length,
-    setFirstVisibleItemKey,
+    clearHistoryWindowAnchor,
     setAnchoredForwardItems,
     sessionId,
     unpinAutoFollowForUserUpIntent,
@@ -5974,6 +6069,7 @@ export function MessageStream({
       return;
     }
     if (!visibleRenderItems.some((item) => item.key === targetKey)) {
+      if (blockAnnotationRenderWindowTrim(true, retainedWindowKeysRef.current(targetKey))) return;
       if (typeof turnTopAnchoredKeyRef !== 'undefined') {
         turnTopAnchoredKeyRef.current = null;
       }
@@ -6007,7 +6103,13 @@ export function MessageStream({
       (el.getBoundingClientRect().top - root.getBoundingClientRect().top) -
       NAV_RAIL_JUMP_TOP_OFFSET_PX;
     root.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
-  }, [railJumpRequest, allRenderItems, visibleRenderItems, beginChipJump]);
+  }, [
+    blockAnnotationRenderWindowTrim,
+    railJumpRequest,
+    allRenderItems,
+    visibleRenderItems,
+    beginChipJump,
+  ]);
 
   const firstUserMessageClientId = useMemo(
     () => findFirstUserMessageClientId(metadataMessages, Boolean(hasMoreMessages)),
@@ -6185,8 +6287,10 @@ export function MessageStream({
   const ghostCallsByUserTurn = ghostCallsCacheRef.current;
 
   return (
-    <ChatSessionFileProvider value={sessionFileValue}>
-      <FilePreviewLightboxProvider key={sessionId}>
+    <WorkGroupPreviewAncestors.Provider value={sessionPreviewAncestors}>
+      <PreviewHostScope.Provider value={sessionId ?? null}>
+        <ChatSessionFileProvider value={sessionFileValue}>
+      <FilePreviewLightboxProvider key={sessionId} messageStreamId={streamInstanceId}>
       <MemoryEntryInspectorProvider key={`memory-inspector:${sessionId ?? ''}`}>
       <GhostFulfillmentContext.Provider value={ghostCallsByUserTurn}>
         <>
@@ -6238,8 +6342,8 @@ export function MessageStream({
                   )}
                 >
                   {visibleRenderItems.map((item, itemIndex) => (
+                        <MessageStreamPreviewRowScope.Provider key={item.key} value={item.key}>
                         <AttachmentCollectionContext.Provider
-                          key={item.key}
                           value={messageAttachmentCollections.get(item.key) ?? null}
                         >
                           <ImageGalleryContext.Provider value={sessionImageGallery}>
@@ -6404,6 +6508,7 @@ export function MessageStream({
                           />
                           {item.media && item.media.length > 0 ? (
                             <ShareableToolMedia
+                              renderItemKey={item.key}
                               shareId={`${item.key}:media`}
                               items={item.media}
                               sessionId={sessionId}
@@ -6452,6 +6557,7 @@ export function MessageStream({
                     const shareable = !pending && Boolean(sessionId) && Boolean(msg.clientId) && isShareableMessage(msg);
                     const messageNode = pending && renderPendingMessage ? renderPendingMessage(msg, pluginUi) : (
                       <MessageItem
+                        renderItemKey={item.key}
                         pluginUi={pluginUi}
                         message={msg}
                         toolResult={singleResultMap.get(msg.clientId)}
@@ -6569,6 +6675,7 @@ export function MessageStream({
                           </ImageGalleryScopeContext.Provider>
                           </ImageGalleryContext.Provider>
                         </AttachmentCollectionContext.Provider>
+                        </MessageStreamPreviewRowScope.Provider>
                       ))}
                 </div>
                   )}</MessageViewport>
@@ -6618,7 +6725,9 @@ export function MessageStream({
       </GhostFulfillmentContext.Provider>
       </MemoryEntryInspectorProvider>
       </FilePreviewLightboxProvider>
-    </ChatSessionFileProvider>
+        </ChatSessionFileProvider>
+      </PreviewHostScope.Provider>
+    </WorkGroupPreviewAncestors.Provider>
   );
 }
 
@@ -6640,6 +6749,7 @@ export function withAssistantAvatar(
 }
 
 const MessageItem = memo(function MessageItem({
+  renderItemKey,
   pluginUi,
   message,
   toolResult,
@@ -6673,6 +6783,7 @@ const MessageItem = memo(function MessageItem({
   reopenAskFollowUp = false,
   onJumpToMessage,
 }: {
+  renderItemKey?: string;
   pluginUi: PluginUiMessageCandidates;
   message: ChatMessage;
   toolResult?: string;
@@ -6733,6 +6844,7 @@ const MessageItem = memo(function MessageItem({
       return (
         <>
           <UserMessage
+            messageItemKey={renderItemKey}
             pluginUi={pluginUi}
             sharedAuthorName={message.sharedAuthorName}
             sharedAuthorMemberId={message.sharedAuthorMemberId}

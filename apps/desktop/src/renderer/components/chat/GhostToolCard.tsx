@@ -24,7 +24,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useId, useMemo, useRef, 
 import { useTranslation } from 'react-i18next';
 import { Check, ChevronDown, Copy, FolderOpen, Ghost, Loader2 } from 'lucide-react';
 
-import { ImageLightbox } from './ImageLightbox';
+import { ImageLightbox, imageSourceSnapshotFields } from './ImageLightbox';
 import { mailCardFooterHtml, updateGhostCardDocument } from './mailCardFooter';
 import { ModelLightbox } from './ModelLightbox';
 import { GhostCardPromptPanel } from './GhostCardHostPrompts';
@@ -320,7 +320,8 @@ function GhostCardCanvas({
       setFormBusy(false);
     }
   }, [html, mail]);
-  const [lightbox, setLightbox] = useState<{ src: string; galleryId?: string } | null>(null);
+  const [lightbox, setLightbox] = useState<ReturnType<typeof imageSourceSnapshotFields> | null>(null);
+  const imageRequestIdRef = useRef(0);
   const [modelView, setModelView] = useState<{ url: string; poster: string } | null>(null);
   const [promptAsk, setPromptAsk] = useState<{
     actionId: string;
@@ -607,10 +608,15 @@ function GhostCardCanvas({
           return;
         }
         const index = getGhostCardGalleryImages(img.ownerDocument).indexOf(img);
-        setLightbox({
-          src: img.src,
-          galleryId: index < 0 ? undefined : ghostCardGalleryId(callIdRef.current, index),
-        });
+        setLightbox(
+          imageSourceSnapshotFields({
+            src: img.src,
+            requestId: ++imageRequestIdRef.current,
+            sessionId,
+            galleryId: index < 0 ? undefined : ghostCardGalleryId(callIdRef.current, index),
+            enableGallery: true,
+          }),
+        );
       });
       img.addEventListener('contextmenu', (e) => {
         e.preventDefault();
@@ -1074,11 +1080,15 @@ function GhostCardCanvas({
 
       {lightbox ? (
         <ImageLightbox
-          src={lightbox.src}
+          {...imageSourceSnapshotFields(lightbox)}
           galleryId={lightbox.galleryId}
-          enableGallery
+          enableGallery={lightbox.enableGallery}
           onClose={() => setLightbox(null)}
-          sessionId={sessionId}
+          onSourceChangeCancelled={(displayed) =>
+            setLightbox((current) =>
+              current ? imageSourceSnapshotFields(displayed) : current,
+            )
+          }
         />
       ) : null}
       {modelView ? (

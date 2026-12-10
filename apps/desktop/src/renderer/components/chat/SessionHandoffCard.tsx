@@ -1,6 +1,5 @@
 import { ArrowUpRight, CornerDownRight, History } from 'lucide-react';
 import { useEffect, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
@@ -8,6 +7,7 @@ import { getSessionRouteOwnerId, resolveSessionRoute } from '@/lib/orcaSessionId
 import { shortSessionId } from '@/lib/sessionId';
 import { Badge } from '@/components/ui/badge';
 import {
+  useGuardedSessionNavigate,
   useSessionNavigationIntent,
   useSessionNavigationMode,
 } from '@/features/cc-agent/embeddedSessionNavigation';
@@ -33,7 +33,7 @@ export function SessionHandoffCard({
   dispatcherSessionId,
   dispatcherTitle,
 }: SessionHandoffCardProps) {
-  const navigate = useNavigate();
+  const navigate = useGuardedSessionNavigate();
   const navigationMode = useSessionNavigationMode();
   const reportSessionNavigation = useSessionNavigationIntent();
   const navigationRequestVersionRef = useRef(0);

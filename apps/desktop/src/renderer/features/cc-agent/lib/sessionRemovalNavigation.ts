@@ -2,7 +2,9 @@ import { useCallback, useContext } from 'react';
 import {
   matchPath, UNSAFE_DataRouterContext, UNSAFE_LocationContext, useLocation, useNavigate,
 } from 'react-router-dom';
+import { focusAnnotationPreviewForHosts } from '@/components/chat/messageStreamAnnotationGuard';
 import { sessionBrowseHistory } from '../sessionBrowseHistory';
+import { getSplitPanes, splitGroupStore } from '../splitGroupStore';
 
 export function useSessionRemovalOriginKey(): string | undefined {
   const visit = useContext(UNSAFE_LocationContext);
@@ -62,6 +64,20 @@ export function isSessionRemovalRouteCurrent(sessionId: string): boolean {
     '/bots/:botId/session/:sessionId',
     '/bots/:botId/history/:sessionId',
   ].some((path) => matchPath(path, pathname)?.params.sessionId === sessionId);
+}
+
+export function focusAnnotationPreviewBeforeSessionRemoval(
+  sessionIds: readonly string[],
+  activeSessionId: string | null | undefined,
+): boolean {
+  const removed = new Set(sessionIds);
+  const panes = getSplitPanes(splitGroupStore.getSnapshot().root);
+  const removedPanes = panes.filter((pane) => removed.has(pane.sessionId));
+  const leavesActiveRoute = activeSessionId && removed.has(activeSessionId) &&
+    isSessionRemovalRouteCurrent(activeSessionId);
+  const collapsesSplit = removedPanes.length > 0 && panes.length - removedPanes.length < 2;
+  const affectedPanes = leavesActiveRoute || collapsesSplit ? panes : removedPanes;
+  return focusAnnotationPreviewForHosts([...removed, ...affectedPanes.map((pane) => pane.key)]);
 }
 
 const SESSION_ROW = '[data-sidebar-session-row="true"][data-session-id]';

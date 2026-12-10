@@ -4,7 +4,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string, fallback?: string) => fallback ?? key }),
+  useTranslation: () => ({
+    t: (key: string, fallback?: string | { defaultValue?: string }) =>
+      typeof fallback === 'string' ? fallback : fallback?.defaultValue ?? key,
+  }),
 }));
 
 vi.mock('@/hooks/useRemoteMediaUrl', () => ({
@@ -12,8 +15,13 @@ vi.mock('@/hooks/useRemoteMediaUrl', () => ({
 }));
 
 vi.mock('../components/chat/ImageLightbox', () => ({
-  ImageLightbox: ({ onClose, enableGallery }: { onClose: () => void; enableGallery?: boolean }) => React.createElement(
-    'button', { 'data-testid': 'image-lightbox', 'data-gallery-enabled': String(enableGallery), onClick: onClose }, 'close preview',
+  ImageLightbox: ({ onClose, enableGallery, requestId }: { onClose: () => void; enableGallery?: boolean; requestId?: number }) => React.createElement(
+    'button', {
+      'data-testid': 'image-lightbox',
+      'data-gallery-enabled': String(enableGallery),
+      'data-request-id': String(requestId ?? 0),
+      onClick: onClose,
+    }, 'close preview',
   ),
 }));
 
@@ -453,5 +461,19 @@ describe('ChatImageView', () => {
     close.focus();
     fireEvent.click(close);
     expect(document.activeElement).toBe(trigger);
+  });
+
+  it('gives repeated image opens a new request identity', () => {
+    render(React.createElement(ChatImageView, {
+      src: 'xdt-image://control/repeat.png', filename: 'repeat.png', variant: 'tool-output',
+    }));
+    const image = screen.getByAltText('repeat.png');
+    fireEvent.load(image);
+    fireEvent.click(image);
+    const first = screen.getByTestId('image-lightbox').getAttribute('data-request-id');
+    fireEvent.click(image);
+    const second = screen.getByTestId('image-lightbox').getAttribute('data-request-id');
+    expect(first).not.toBeNull();
+    expect(second).not.toBe(first);
   });
 });

@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useLayoutEffect } from 'react';
+import { useContext, useLayoutEffect, type ReactNode } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
 import { ApiError } from '@/lib/httpClient';
+import { WorkGroupPreviewAncestors } from '@/components/chat/AttachmentCollectionContext';
 import { SplitGroup } from '../SplitGroup';
 import { getSplitPanes, splitGroupStore } from '../splitGroupStore';
 
@@ -49,7 +50,10 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
 }));
 
 vi.mock('@/lib/orcaSessionIdentity', () => ({
-  getSessionRouteOwnerId: (route: string) => /^\/cc-agent\/([^/?#]+)/.exec(route)?.[1] ?? null,
+  getSessionRouteOwnerId: (route: string) =>
+    /^\/cc-agent\/([^/?#]+)/.exec(route)?.[1] ??
+    /^\/bots\/(?:remote\/[^/?#]+\/[^/?#]+\/|[^/?#]+\/)(?:session|history)\/([^/?#]+)/.exec(route)?.[1] ??
+    null,
   resolveSessionRoute: resolveSessionRouteMock,
 }));
 
@@ -133,14 +137,43 @@ vi.mock('../CCAgentSessionView', () => ({
   },
 }));
 
-function renderSplitGroup(activeSessionId: string) {
+function renderSplitGroup(activeSessionId: string, children: ReactNode = <div data-testid="route-outlet" />) {
   return render(
     <MemoryRouter>
       <SplitGroup activeSessionId={activeSessionId}>
-        <div data-testid="route-outlet" />
+        {children}
       </SplitGroup>
     </MemoryRouter>,
   );
+}
+
+function UnsavedSinglePaneOutlet({ sessionId }: { sessionId: string }) {
+  const ancestors = useContext(WorkGroupPreviewAncestors);
+  return (
+    <div data-testid="route-outlet">
+      <button
+        type="button"
+        data-testid="unsaved-pane-preview"
+        data-preview-host={sessionId}
+        data-preview-annotation-unsaved="true"
+        data-preview-ancestor-hosts={JSON.stringify(ancestors)}
+      >
+        Unsaved image
+      </button>
+    </div>
+  );
+}
+
+function unsavedPanePreview(pane: Element, asAncestor = false): HTMLElement {
+  const marker = document.createElement('div');
+  const host = pane.getAttribute('data-split-pane-key') ?? '';
+  marker.dataset.testid = 'unsaved-pane-preview';
+  marker.dataset.previewAnnotationUnsaved = 'true';
+  if (asAncestor) marker.dataset.previewAncestorHosts = JSON.stringify([host]);
+  else marker.dataset.previewHost = host;
+  marker.tabIndex = -1;
+  document.body.appendChild(marker);
+  return marker;
 }
 
 describe('SplitGroup', () => {
@@ -159,6 +192,9 @@ describe('SplitGroup', () => {
 
   afterEach(() => {
     cleanup();
+    document
+      .querySelectorAll('[data-testid="unsaved-pane-preview"]')
+      .forEach((node) => node.remove());
     splitGroupStore.__resetForTest();
   });
 
@@ -167,6 +203,52 @@ describe('SplitGroup', () => {
 
     expect(screen.getByTestId('route-outlet')).toBeTruthy();
     expect(view.container.querySelector('[data-split-drop-target="single"]')).toBeTruthy();
+  });
+
+  it.each([
+    ['session-a', 'session-a'],
+    ['/bots/teammate-a', 'teammate-task'],
+    ['/bots/groups/team-a?conversationKind=direct', 'group-task'],
+  ])('首次拖入分栏前保留 %s 的未保存标注预览', async (activeRouteOwner, sessionId) => {
+    const view = renderSplitGroup(activeRouteOwner, <UnsavedSinglePaneOutlet sessionId={sessionId} />);
+    const dropTarget = view.container.querySelector('[data-split-drop-target="single"]');
+    if (!(dropTarget instanceof HTMLElement)) throw new Error('single drop target missing');
+    vi.spyOn(dropTarget, 'getBoundingClientRect').mockReturnValue({
+      left: 100,
+      right: 500,
+      top: 50,
+      bottom: 350,
+      width: 400,
+      height: 300,
+      x: 100,
+      y: 50,
+      toJSON: () => ({}),
+    });
+    const marker = screen.getByTestId('unsaved-pane-preview');
+    const dataTransfer = {
+      types: ['application/x-cindy-session-id'],
+      dropEffect: 'none',
+      getData: (format: string) => (format === 'application/x-cindy-session-id' ? 'session-b' : ''),
+    };
+
+    await act(async () => {
+      fireEvent.dragOver(screen.getByTestId('route-outlet'), {
+        clientX: 490,
+        clientY: 200,
+        dataTransfer,
+      });
+      fireEvent.drop(screen.getByTestId('route-outlet'), {
+        clientX: 490,
+        clientY: 200,
+        dataTransfer,
+      });
+      await Promise.resolve();
+    });
+
+    expect(getSplitPanes(splitGroupStore.getSnapshot().root)).toEqual([]);
+    expect(view.container.querySelector('[data-split-drop-target="single"]')).toBeTruthy();
+    expect(resolveSessionRouteMock).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(marker);
   });
 
   it('会话目录加载完成后清理已删除 session 的持久化 pane', async () => {
@@ -466,6 +548,40 @@ describe('SplitGroup', () => {
     );
   });
 
+  it('guards sidebar route replacement without an in-pane navigation intent', () => {
+    act(() => {
+      splitGroupStore.addSession('session-b', 'session-a', 'right');
+    });
+    const ownerPane = getSplitPanes(splitGroupStore.getSnapshot().root).find(
+      (pane) => pane.sessionId === 'session-a',
+    );
+    if (!ownerPane) throw new Error('session-a owner pane missing');
+    const marker = document.createElement('div');
+    marker.dataset.testid = 'unsaved-pane-preview';
+    marker.dataset.previewAnnotationUnsaved = 'true';
+    marker.dataset.previewAncestorHosts = JSON.stringify([ownerPane.key]);
+    marker.tabIndex = -1;
+    document.body.appendChild(marker);
+    try {
+      const view = renderSplitGroup('session-a');
+      act(() => {
+        view.rerender(
+          <MemoryRouter>
+            <SplitGroup activeSessionId="session-c">
+              <div data-testid="route-outlet" />
+            </SplitGroup>
+          </MemoryRouter>,
+        );
+      });
+      expect(
+        getSplitPanes(splitGroupStore.getSnapshot().root).map((pane) => pane.sessionId),
+      ).toEqual(['session-a', 'session-b']);
+      expect(document.activeElement).toBe(marker);
+    } finally {
+      marker.remove();
+    }
+  });
+
   it('从非首个 owner 进入新建页再创建任务时保留原 owner pane', () => {
     act(() => {
       splitGroupStore.addSession('session-b', 'session-a', 'right');
@@ -679,6 +795,97 @@ describe('SplitGroup', () => {
     });
 
     expect(navigateMock).not.toHaveBeenCalled();
+  });
+
+  it('关闭 pane 时保留该 pane 的未保存标注预览', () => {
+    useCCSessionsMock.mockReturnValue({
+      sessions: [
+        { id: 'session-a', title: 'Session A', status: 'active' },
+        { id: 'session-b', title: 'Session B', status: 'active' },
+      ],
+      isLoading: false,
+      error: null,
+    });
+    act(() => {
+      splitGroupStore.addSession('session-b', 'session-a', 'right');
+    });
+    const view = renderSplitGroup('session-a');
+    const sessionBPane = view.container.querySelector('[data-split-pane-session-id="session-b"]');
+    if (!(sessionBPane instanceof HTMLElement)) throw new Error('session-b pane missing');
+    const marker = unsavedPanePreview(sessionBPane, true);
+    const closeButton = sessionBPane.querySelector('button[aria-label="splitGroup.closeAria"]');
+    if (!(closeButton instanceof HTMLElement)) throw new Error('session-b close button missing');
+
+    act(() => {
+      fireEvent.click(closeButton);
+    });
+
+    expect(
+      getSplitPanes(splitGroupStore.getSnapshot().root).map((pane) => pane.sessionId),
+    ).toEqual(['session-a', 'session-b']);
+    expect(screen.getByTestId('session-view-session-b')).toBeTruthy();
+    expect(document.activeElement).toBe(marker);
+  });
+
+  it('关闭双栏中的干净 pane 时保留存活 pane 的未保存标注预览', () => {
+    useCCSessionsMock.mockReturnValue({
+      sessions: [
+        { id: 'session-a', title: 'Session A', status: 'active' },
+        { id: 'session-b', title: 'Session B', status: 'active' },
+      ],
+      isLoading: false,
+      error: null,
+    });
+    act(() => {
+      splitGroupStore.addSession('session-b', 'session-a', 'right');
+    });
+    const view = renderSplitGroup('session-a');
+    const sessionAPane = view.container.querySelector('[data-split-pane-session-id="session-a"]');
+    const sessionBPane = view.container.querySelector('[data-split-pane-session-id="session-b"]');
+    if (!(sessionAPane instanceof HTMLElement) || !(sessionBPane instanceof HTMLElement)) {
+      throw new Error('two-pane fixture missing');
+    }
+    const marker = unsavedPanePreview(sessionAPane, true);
+    const closeButton = sessionBPane.querySelector('button[aria-label="splitGroup.closeAria"]');
+    if (!(closeButton instanceof HTMLElement)) throw new Error('session-b close button missing');
+
+    act(() => {
+      fireEvent.click(closeButton);
+    });
+
+    expect(
+      getSplitPanes(splitGroupStore.getSnapshot().root).map((pane) => pane.sessionId),
+    ).toEqual(['session-a', 'session-b']);
+    expect(screen.getByTestId('session-view-session-a')).toBeTruthy();
+    expect(document.activeElement).toBe(marker);
+  });
+
+  it('关闭全部分屏时保留任一 pane 的未保存标注预览', () => {
+    useCCSessionsMock.mockReturnValue({
+      sessions: [
+        { id: 'session-a', title: 'Session A', status: 'active' },
+        { id: 'session-b', title: 'Session B', status: 'active' },
+      ],
+      isLoading: false,
+      error: null,
+    });
+    act(() => {
+      splitGroupStore.addSession('session-b', 'session-a', 'right');
+    });
+    const view = renderSplitGroup('session-a');
+    const sessionAPane = view.container.querySelector('[data-split-pane-session-id="session-a"]');
+    if (!(sessionAPane instanceof HTMLElement)) throw new Error('session-a pane missing');
+    const marker = unsavedPanePreview(sessionAPane);
+
+    act(() => {
+      fireEvent.click(screen.getByRole('button', { name: 'splitGroup.closeAll' }));
+    });
+
+    expect(
+      getSplitPanes(splitGroupStore.getSnapshot().root).map((pane) => pane.sessionId),
+    ).toEqual(['session-a', 'session-b']);
+    expect(screen.getByTestId('session-view-session-a')).toBeTruthy();
+    expect(document.activeElement).toBe(marker);
   });
 
   it('关闭 pane 时会取消该 pane 仍在解析的焦点请求', async () => {

@@ -50,7 +50,7 @@ describe('通用「新建」保留 newMakerDraft 选择', () => {
   it('折叠态 CCAgentSidebarUpper.handleNewCCS 只 navigate、不清空 workingDir', () => {
     const block = extractHandlerBlock(sidebarUpperSource, 'handleNewCCS');
     expect(block).toMatch(
-      /navigate\(['`]\/cc-agent\/new['`],\s*\{\s*state:\s*makeGenericNewMakerRouteState\(location.pathname\)\s*\}\)/,
+      /guardedNavigate\(['`]\/cc-agent\/new['`],\s*\{\s*state:\s*makeGenericNewMakerRouteState\(location.pathname\)\s*\}\)/,
     );
     expect(block).not.toContain('workingDir: null');
   });

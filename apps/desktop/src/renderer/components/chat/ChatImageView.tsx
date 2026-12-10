@@ -58,6 +58,7 @@ interface ChatImageViewProps {
   sessionId?: string;
   annotationSourceUrl?: string;
   annotationStrokes?: Array<{ points: Array<{ x: number; y: number }> }>;
+  itemId?: string;
   galleryOccurrence?: GalleryOccurrence;
   tileHeight?: number;
 }
@@ -90,12 +91,14 @@ export function ChatImageView({
   sessionId,
   annotationSourceUrl,
   annotationStrokes,
+  itemId,
   galleryOccurrence,
   tileHeight,
 }: ChatImageViewProps) {
   const { t } = useTranslation();
   const displaySrc = useRemoteMediaUrl(src, sessionId);
-  const [lightboxOpen, setLightboxOpen] = useState<{ kind: 'image' | 'model'; src?: string } | null>(null);
+  const [lightboxOpen, setLightboxOpen] = useState<{ kind: 'image' | 'model'; src?: string; requestId: number } | null>(null);
+  const previewRequestId = useRef(0);
   const previewTriggerRef = useRef<HTMLImageElement>(null);
   const longImageHintId = useId();
   const [imageSize, setImageSize] = useState<{ src: string; width: number; height: number } | null>(null);
@@ -122,6 +125,7 @@ export function ChatImageView({
     imageSize?.src === displaySrc && imageSize.width > 0 &&
     imageSize.height / imageSize.width > 3;
   const closePreview = () => {
+    previewRequestId.current += 1;
     setLightboxOpen(null);
     previewTriggerRef.current?.focus({ preventScroll: true });
   };
@@ -253,11 +257,22 @@ export function ChatImageView({
           }}
           draggable={false}
           data-gallery-src={displaySrc}
-          onClick={() => {
-            const next = opensModelViewer(modelFile) ? 'model' : 'image';
-            if (resolveImage) {
-              void resolveImage().then(resolved => setLightboxOpen({ kind: next, src: resolved }), () => undefined);
-            } else setLightboxOpen({ kind: next });
+          onClick={(event) => {
+            const kind = opensModelViewer(modelFile) ? 'model' : 'image';
+            const requestId = ++previewRequestId.current;
+            const trigger = event.currentTarget;
+            if (!resolveImage) {
+              setLightboxOpen({ kind, requestId });
+              return;
+            }
+            void resolveImage().then((resolved) => {
+              if (
+                previewRequestId.current !== requestId ||
+                previewTriggerRef.current !== trigger ||
+                trigger.dataset.gallerySrc !== displaySrc
+              ) return;
+              setLightboxOpen({ kind, src: resolved, requestId });
+            }, () => undefined);
           }}
           onContextMenu={(e) => {
             if (!showMenu) return;
@@ -353,8 +368,10 @@ export function ChatImageView({
           <ImageLightbox
             filename={filename}
             src={annotationSourceUrl}
+            requestId={lightboxOpen.requestId}
+            initialItemId={itemId}
             initialStrokes={annotationStrokes}
-            annotationFallbackSrc={displaySrc}
+            annotationFallbackSrc={lightboxOpen.src ?? displaySrc}
             galleryOccurrence={galleryOccurrence}
             enableGallery
             onClose={closePreview}
@@ -364,6 +381,8 @@ export function ChatImageView({
             filename={filename}
             src={lightboxOpen.src ?? displaySrc}
             resolveOpeningSource={recoverImage ? resolveImage : undefined}
+            requestId={lightboxOpen.requestId}
+            initialItemId={itemId}
             galleryOccurrence={galleryOccurrence}
             enableGallery
             onClose={closePreview}

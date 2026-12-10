@@ -304,18 +304,13 @@ describe('OrcaWorkflowRoute source invariants', () => {
   });
 
   it('reveals draft-created Orca worker tabs from route state after the lead route owns the session', () => {
-    expect(sessionViewSource).toContain('function parseOrcaWorkersRevealState(state: unknown)');
-    expect(sessionViewSource).toContain('reveal?.leadSessionId && reveal.leadSessionId !== sessionId');
-    expect(sessionViewSource).toContain('const hasWorkerSearchJump = Boolean(');
-    expect(sessionViewSource).toContain('routeWorkerHint.hasWorkerParam || !!orcaWorkersReveal || hasWorkerSearchJump');
+    expect(sessionViewSource).toContain('resolveOrcaWorkerRouteIntent(sessionId, location.search, location.state, searchJump)');
+    expect(sessionViewSource).toContain('const hasExplicitOrcaWorkersReveal = routeWorkerIntent !== null;');
     expect(sessionViewSource).toContain('const shouldRevealWorkersTab = hasExplicitOrcaWorkersReveal || shouldPassiveRevealWorkersTab;');
     expect(sessionViewSource).toContain(
       'if (!ownsRoute || !collabEnabled || isCompactRail || !sessionId) return;',
     );
-    expect(sessionViewSource).toContain('orcaWorkersReveal?.focusWorkerSessionId ??');
-    expect(sessionViewSource).toMatch(
-      /hasWorkerSearchJump\s*\?\s*\(?searchJump\?\.sessionId\s*\?\?\s*null\)?\s*:\s*null/,
-    );
+    expect(sessionViewSource).toContain('const focusWorkerSessionId = routeWorkerIntent?.workerSessionId ?? null;');
     expect(sessionViewSource).toContain('orcaWorkersReveal: undefined');
     expect(sessionViewSource).toContain("routeResult === 'stale-context' && shouldRevealWorkersTab");
     expect(sessionViewSource).toContain("routeResult !== 'attached' && routeResult !== 'routed'");
@@ -337,8 +332,6 @@ describe('OrcaWorkflowRoute source invariants', () => {
     expect(sessionViewSource).toContain('shouldRevealOrcaWorkersAfterPaint({');
     expect(sessionViewSource).toContain('const shouldPassiveRevealWorkersTab =');
     expect(sessionViewSource).toContain('passiveOrcaWorkersRevealSessionRef.current = sessionId;');
-    expect(sessionViewSource).toContain('const focusWorkerSessionId = hasExplicitOrcaWorkersReveal');
-    expect(sessionViewSource).toContain(': null;');
     expect(sessionViewSource).toContain(
       '...(shouldFirstFrameRevealOrcaWorkers ? { animate: false } : {}),',
     );

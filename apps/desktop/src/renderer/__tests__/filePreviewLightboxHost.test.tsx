@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useContext } from 'react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -7,8 +8,15 @@ import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContri
 import { readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import { AgentActionRow } from '@/components/chat/AgentActionRow';
 import { ChatSessionFileProvider } from '@/components/chat/ChatSessionFileContext';
+import {
+  FilePreviewLightboxProvider,
+  useFilePreviewLightbox,
+  type FilePreviewRequest,
+} from '@/components/chat/FilePreviewLightboxHost';
+import {
+  MessageStreamPreviewScope,
+} from '@/components/chat/AttachmentCollectionContext';
 import { TextLightbox } from '@/components/chat/TextLightbox';
-import { FilePreviewLightboxProvider } from '@/components/chat/FilePreviewLightboxHost';
 import { i18n } from '@/i18n';
 import { makerChatStore, type ChatMessage } from '@/lib/makerChatStore';
 import { LOCAL_FILE_ORIGIN } from '@/lib/sessionFileOrigin';
@@ -26,7 +34,61 @@ vi.mock('@/components/markdown/PlaintextEditor', async () => {
   };
 });
 vi.mock('@/components/chat/MarkdownRenderer', () => ({ MarkdownRenderer: () => <div /> }));
-vi.mock('@/components/chat/ImageLightbox', () => ({ ImageLightbox: () => null }));
+const imageGuardState = vi.hoisted(() => ({
+  calls: 0,
+  resolve: null as null | (() => void),
+  outcome: 'applied' as 'applied' | 'busy',
+  settle: null as null | (() => void),
+}));
+vi.mock('@/components/chat/ImageLightbox', async () => {
+  const { createElement, useContext, useEffect } = await import('react');
+  const { MessageStreamPreviewScope } = await import('@/components/chat/AttachmentCollectionContext');
+  return {
+    ImageLightbox: ({ src, leaveGuardRef, onLeaveSettled }: {
+      src?: string;
+      leaveGuardRef?: { current: unknown };
+      onLeaveSettled?: () => void;
+    }) => {
+      const scope = useContext(MessageStreamPreviewScope);
+      useEffect(() => {
+        if (!leaveGuardRef) return;
+        imageGuardState.settle = onLeaveSettled ?? null;
+        leaveGuardRef.current = (leave: () => void) =>
+          new Promise((resolve) => {
+            imageGuardState.calls += 1;
+            if (imageGuardState.outcome === 'busy') {
+              resolve('busy');
+              return;
+            }
+            imageGuardState.resolve = () => {
+              leave();
+              resolve('applied');
+            };
+          });
+        return () => {
+          leaveGuardRef.current = null;
+        };
+      }, [leaveGuardRef, onLeaveSettled]);
+      return createElement('div', {
+        'data-image-lightbox': '',
+        'data-src': src ?? '',
+        'data-host-scope': String(scope),
+      });
+    },
+    imageSourceSnapshotFields: (request: Record<string, unknown>) => ({
+      src: request.src,
+      sessionId: request.sessionId,
+      filename: request.filename,
+      galleryId: request.galleryId ?? null,
+      galleryTarget: request.galleryTarget ?? null,
+      galleryOccurrence: request.galleryOccurrence ?? null,
+      enableGallery: request.enableGallery ?? false,
+      annotationFallbackSrc: request.annotationFallbackSrc ?? null,
+      autoAnnotate: request.autoAnnotate ?? false,
+      annotationDisabled: request.annotationDisabled ?? false,
+    }),
+  };
+});
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({ useInstalledGhosts: () => [] }));
 vi.mock('@/components/chat/useFileChipContextMenu', () => ({
   useFileChipContextMenu: () => ({
@@ -40,6 +102,30 @@ vi.mock('@/components/chat/useFileChipContextMenu', () => ({
 const SESSION_ID = 'preview-session';
 const WORKDIR = '/repo';
 const FILE_PATH = '/repo/notes.txt';
+
+function imageRequest(src: string): FilePreviewRequest {
+  return {
+    kind: 'image',
+    src,
+    sessionId: SESSION_ID,
+    filename: src,
+    galleryId: undefined,
+    galleryTarget: undefined,
+    galleryOccurrence: undefined,
+    enableGallery: false,
+    annotationFallbackSrc: undefined,
+    autoAnnotate: false,
+    annotationDisabled: false,
+    file: {
+      sessionId: SESSION_ID,
+      workingDir: WORKDIR,
+      origin: LOCAL_FILE_ORIGIN,
+    },
+    images: null,
+    scope: null,
+    attachments: null,
+  };
+}
 
 const mkTool = (id: string, toolName: string, toolInput: unknown): ChatMessage => ({
   clientId: id,
@@ -123,6 +209,10 @@ function RemoteHarness({ message, result }: { message?: ChatMessage; result?: st
 beforeEach(() => {
   sessionMessages = [];
   notifyStore = null;
+  imageGuardState.calls = 0;
+  imageGuardState.resolve = null;
+  imageGuardState.outcome = 'applied';
+  imageGuardState.settle = null;
   scrollToLine.mockClear();
   readTextFilePreview.mockReset();
   readTextFilePreview.mockResolvedValue({ success: true, data: 'v1', size: 2 });
@@ -288,6 +378,36 @@ it('flags the preview as changed only after the edit finishes, and refreshes on 
   expect(screen.queryByText(i18n.t('chat.filePreview.changed'))).toBeNull();
 });
 
+it('keeps the document content when an embedded unsaved image preview blocks refresh', async () => {
+  render(<Harness message={readMessage} />);
+  fireEvent.click(screen.getByRole('button'));
+  await waitFor(() => expect(document.querySelector('[data-text-lightbox-overlay]')).toBeTruthy());
+
+  sessionMessages = [editMessage, editResult];
+  act(() => notifyStore?.());
+  await waitFor(() => expect(screen.getByText(i18n.t('chat.filePreview.changed'))).toBeTruthy());
+
+  const preview = document.body.appendChild(document.createElement('div'));
+  preview.dataset.previewAnnotationUnsaved = 'true';
+  preview.dataset.previewHost = FILE_PATH;
+  preview.tabIndex = -1;
+  const focusSpy = vi.spyOn(preview, 'focus');
+  const callsBeforeRefresh = readTextFilePreview.mock.calls.length;
+  readTextFilePreview.mockResolvedValue({ success: true, data: 'v2', size: 2 });
+  try {
+    fireEvent.click(screen.getByText(i18n.t('chat.filePreview.changed')));
+    expect(screen.getByText('v1')).toBeTruthy();
+    expect(readTextFilePreview.mock.calls.length).toBe(callsBeforeRefresh);
+    expect(screen.getByText(i18n.t('chat.filePreview.changed'))).toBeTruthy();
+    expect(focusSpy).toHaveBeenCalled();
+  } finally {
+    preview.remove();
+  }
+
+  fireEvent.click(screen.getByText(i18n.t('chat.filePreview.changed')));
+  await waitFor(() => expect(screen.getByText('v2')).toBeTruthy());
+});
+
 it('flags the preview when an edit that was already running finishes', async () => {
   sessionMessages = [editMessage];
   render(<Harness message={readMessage} />);
@@ -365,6 +485,234 @@ it('keeps the changed prompt when a new edit lands while the refresh is in fligh
   expect(screen.queryByText(i18n.t('chat.filePreview.changed'))).toBeNull();
 });
 
+it('settles the image leave guard before switching preview kind', async () => {
+  imageGuardState.calls = 0;
+  imageGuardState.resolve = null;
+  imageGuardState.outcome = 'applied';
+  imageGuardState.settle = null;
+  function Controls() {
+    const preview = useFilePreviewLightbox();
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() =>
+            preview?.open({
+              kind: 'image',
+              src: 'cindy-media://blobs/a.png',
+              sessionId: SESSION_ID,
+              filename: 'a.png',
+              galleryId: undefined,
+              galleryTarget: undefined,
+              galleryOccurrence: undefined,
+              enableGallery: false,
+              annotationFallbackSrc: undefined,
+              autoAnnotate: false,
+              annotationDisabled: false,
+              file: {
+                sessionId: SESSION_ID,
+                workingDir: WORKDIR,
+                origin: LOCAL_FILE_ORIGIN,
+              },
+              images: null,
+              scope: null,
+              attachments: null,
+            })
+          }
+        >
+          open image
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            preview?.open({
+              kind: 'document',
+              sessionId: SESSION_ID,
+              filePath: FILE_PATH,
+              fileName: 'notes.txt',
+            })
+          }
+        >
+          open document
+        </button>
+      </>
+    );
+  }
+  render(
+    <ChatSessionFileProvider
+      value={{ sessionId: SESSION_ID, workingDir: WORKDIR, origin: LOCAL_FILE_ORIGIN }}
+    >
+      <FilePreviewLightboxProvider>
+        <Controls />
+      </FilePreviewLightboxProvider>
+    </ChatSessionFileProvider>,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'open image' }));
+  await waitFor(() => expect(document.querySelector('[data-image-lightbox]')).toBeTruthy());
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'open document' }));
+  });
+  expect(imageGuardState.calls).toBe(1);
+  expect(document.querySelector('[data-text-lightbox-overlay]')).toBeNull();
+  expect(document.querySelector('[data-image-lightbox]')).toBeTruthy();
+
+  await act(async () => {
+    imageGuardState.resolve?.();
+  });
+  await waitFor(() => expect(document.querySelector('[data-text-lightbox-overlay]')).toBeTruthy());
+});
+
+  it('retains a cross-kind request when the image leave guard is busy', async () => {
+    imageGuardState.outcome = 'busy';
+    function Controls() {
+      const preview = useFilePreviewLightbox();
+      return (
+        <>
+          <button type="button" onClick={() => preview?.open(imageRequest('a.png'))}>
+            open image
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              preview?.open({
+                kind: 'document',
+                sessionId: SESSION_ID,
+                filePath: FILE_PATH,
+                fileName: 'notes.txt',
+              })
+            }
+          >
+            open document
+          </button>
+        </>
+      );
+    }
+    render(
+      <ChatSessionFileProvider
+        value={{ sessionId: SESSION_ID, workingDir: WORKDIR, origin: LOCAL_FILE_ORIGIN }}
+      >
+        <FilePreviewLightboxProvider>
+          <Controls />
+        </FilePreviewLightboxProvider>
+      </ChatSessionFileProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'open image' }));
+    await waitFor(() => expect(document.querySelector('[data-image-lightbox]')).toBeTruthy());
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'open document' }));
+    });
+    expect(document.querySelector('[data-text-lightbox-overlay]')).toBeNull();
+    expect(document.querySelector('[data-image-lightbox]')).toBeTruthy();
+
+    await act(async () => {
+      imageGuardState.outcome = 'applied';
+      imageGuardState.settle?.();
+    });
+    await act(async () => {
+      imageGuardState.resolve?.();
+    });
+    await waitFor(() =>
+      expect(document.querySelector('[data-text-lightbox-overlay]')).toBeTruthy(),
+    );
+  });
+
+  it('keeps the stable host preview outside the row trim scope', async () => {
+  function ScopeControls() {
+    const preview = useFilePreviewLightbox();
+    const scope = useContext(MessageStreamPreviewScope);
+    return (
+      <>
+        <div data-child-scope={String(scope)} />
+        <button
+          type="button"
+          onClick={() => preview?.open(imageRequest('a.png'))}
+        >
+          open image
+        </button>
+      </>
+    );
+  }
+  render(
+    <ChatSessionFileProvider
+      value={{ sessionId: SESSION_ID, workingDir: WORKDIR, origin: LOCAL_FILE_ORIGIN }}
+    >
+      <FilePreviewLightboxProvider messageStreamId="stream-A">
+        <ScopeControls />
+      </FilePreviewLightboxProvider>
+    </ChatSessionFileProvider>,
+  );
+  expect(document.querySelector('[data-child-scope]')?.getAttribute('data-child-scope')).toBe('stream-A');
+  fireEvent.click(screen.getByRole('button', { name: 'open image' }));
+  await waitFor(() => expect(document.querySelector('[data-image-lightbox]')).toBeTruthy());
+  expect(
+    document.querySelector('[data-image-lightbox]')?.getAttribute('data-host-scope'),
+  ).toBe('null');
+});
+
+it('applies the newest request after an in-flight file preview guard', async () => {
+  function Controls() {
+    const preview = useFilePreviewLightbox();
+    return (
+      <>
+        <button type="button" onClick={() => preview?.open(imageRequest('a.png'))}>
+          open image A
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            preview?.open({
+              kind: 'document',
+              sessionId: SESSION_ID,
+              filePath: FILE_PATH,
+              fileName: 'notes.txt',
+            })
+          }
+        >
+          open document
+        </button>
+        <button type="button" onClick={() => preview?.open(imageRequest('b.png'))}>
+          open image B
+        </button>
+      </>
+    );
+  }
+  render(
+    <ChatSessionFileProvider
+      value={{ sessionId: SESSION_ID, workingDir: WORKDIR, origin: LOCAL_FILE_ORIGIN }}
+    >
+      <FilePreviewLightboxProvider>
+        <Controls />
+      </FilePreviewLightboxProvider>
+    </ChatSessionFileProvider>,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'open image A' }));
+  await waitFor(() =>
+    expect(document.querySelector('[data-image-lightbox]')?.getAttribute('data-src')).toBe('a.png'),
+  );
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'open document' }));
+  });
+  expect(imageGuardState.calls).toBe(1);
+  expect(document.querySelector('[data-text-lightbox-overlay]')).toBeNull();
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'open image B' }));
+  });
+  expect(document.querySelector('[data-image-lightbox]')?.getAttribute('data-src')).toBe('a.png');
+  expect(document.querySelector('[data-text-lightbox-overlay]')).toBeNull();
+
+  await act(async () => {
+    imageGuardState.resolve?.();
+  });
+  await waitFor(() =>
+    expect(document.querySelector('[data-image-lightbox]')?.getAttribute('data-src')).toBe('b.png'),
+  );
+  expect(document.querySelector('[data-text-lightbox-overlay]')).toBeNull();
+});
+
 it('opens a CSV citation at the requested source line', async () => {
   const csv = 'name,count\nfirst,1\nsecond,2';
   readTextFilePreview.mockResolvedValue({ success: true, data: csv, size: csv.length });
@@ -375,4 +723,5 @@ it('opens a CSV citation at the requested source line', async () => {
   const tableLabel = i18n.t('ccAgent.workdirBrowse.fileBody.spreadsheet.tableView');
   fireEvent.click(screen.getByRole('radio', { name: tableLabel }));
   expect(screen.getByRole('table')).toBeTruthy();
+
 });

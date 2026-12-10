@@ -845,7 +845,12 @@ describe('MessageStream send-window handoff wiring', () => {
     expect(source).toContain("if (coverageLossAction === 'handoff-to-tail')");
     expect(source).toContain("if (coverageLossAction === 'preserve-anchor')");
     expect(source).toContain('if (windowHandoff.clearWindowAnchor)');
-    expect(source).toContain('if (decision.pinToBottom && !windowHandoff.deferPinToNextRender)');
+    expect(source).toContain('windowHandoffBlocked = false');
+    expect(source).toContain('if (clearHistoryWindowAnchor())');
+    expect(source).toContain('decision.pinToBottom &&');
+    expect(source).toContain('!windowHandoff.deferPinToNextRender &&');
+    expect(source).toContain('!windowHandoffBlocked');
+    expect(source).toContain('pinToBottom(true);');
     expect(source).not.toContain('realTailUserSendOutsideWindow');
     expect(source).toContain('followLatestRequestKey');
     expect(source).toContain('subscribeFollowLatestRequests');

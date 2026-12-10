@@ -178,7 +178,7 @@ describe('Mixed main list (sidebar-redesign D 期)', () => {
       'state: consumeNewMakerDialogueTargetRequest(location.state)',
     );
     expect(newMakerDraftRouteSource).toContain('replace: true');
-    expect(handler).toContain("navigate('/cc-agent/new'");
+    expect(handler).toContain("guardedNavigate('/cc-agent/new'");
     expect(sidebarSource).toContain('onCreateDialogue={handleCreateDialogue}');
     expect(sidebarSource).toContain('isCreateDialogueDisabled={dialogueCreatePending}');
   });

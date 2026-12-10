@@ -249,9 +249,9 @@ export function ToolPayloadLightbox({
 
   const overlay = (
     <div
+      data-lightbox-layer
       ref={overlayRef}
       data-tool-payload-lightbox-overlay
-      data-lightbox-layer
       style={{
         position: 'fixed',
         inset: 0,

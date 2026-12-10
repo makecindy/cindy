@@ -38,6 +38,7 @@ import { standardSessionRoute } from '@/lib/orcaSessionIdentity';
 import { useExpandedBlockMemory } from '@/hooks/useExpandedBlockMemory';
 import { useSessionNavigationMode } from '@/features/cc-agent/embeddedSessionNavigation';
 import { revalidateWorkersProjection, useWorkerProjection } from '@/features/cc-agent/hooks/workerProjectionStore';
+import { focusOrcaWorkerPreviewBeforeSelection } from '@/features/cc-agent/lib/orcaWorkerAnnotationGuard';
 import { switchOrcaWorkerFocus } from '@/features/cc-agent/lib/workerSelectionActions';
 import type { RenderItem } from './messageWorkGroups';
 
@@ -423,6 +424,7 @@ function OrcaDispatchLine({ tasks, hostSessionId, messageClientId }: {
             const canOpen = hostSessionId && worker && navigationMode !== 'sidebar-embedded';
             const open = () => {
               if (!hostSessionId || !worker) return;
+              if (focusOrcaWorkerPreviewBeforeSelection(hostSessionId, worker.sessionId)) return;
               const version = ++clickVersion.current;
               const owner = getDataOwnerGeneration();
               const isCurrent = () => clickVersion.current === version && isDataOwnerGenerationCurrent(owner);

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { ImageLightbox } from '@/components/chat/ImageLightbox';
+import { PreviewHostScope } from '@/components/chat/AttachmentCollectionContext';
 import { toLocalFileUrl } from '@/lib/localPathResolver';
 import { cn } from '@/lib/utils';
 
@@ -14,6 +15,7 @@ export interface ImagePreviewProps {
   size: number;
   mtimeMs: number;
   sessionId?: string;
+  hostId?: string;
   src?: string;
   remote?: boolean;
 }
@@ -24,6 +26,7 @@ export function ImagePreview({
   size,
   mtimeMs,
   sessionId,
+  hostId,
   src: providedSrc,
   remote = false,
 }: ImagePreviewProps) {
@@ -48,7 +51,9 @@ export function ImagePreview({
         />
       </div>
       {lightboxOpen ? (
-        <ImageLightbox src={src} sessionId={sessionId} onClose={() => setLightboxOpen(false)} />
+        <PreviewHostScope.Provider value={hostId ?? null}>
+          <ImageLightbox src={src} sessionId={sessionId} onClose={() => setLightboxOpen(false)} />
+        </PreviewHostScope.Provider>
       ) : null}
       <div className="shrink-0 text-xs text-[var(--text-secondary)]">
         {name} · {formatBytes(size)} ·{' '}

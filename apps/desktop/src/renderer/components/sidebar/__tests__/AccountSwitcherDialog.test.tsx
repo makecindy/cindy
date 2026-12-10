@@ -3,6 +3,7 @@
 import { createRef, useState } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { UnsavedAnnotationPreviewError } from '@/components/chat/messageStreamAnnotationGuard';
 
 const { confirm, listAccounts, runningSnapshot, syncAccounts, switchAccount, toastError, translate } =
   vi.hoisted(() => ({
@@ -73,6 +74,32 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('AccountSwitcherDialog', () => {
+  it('closes the blocked account dialog and restores focus to the image draft', async () => {
+    switchAccount.mockRejectedValueOnce(new UnsavedAnnotationPreviewError());
+    const triggerRef = createRef<HTMLButtonElement>();
+    function Harness() {
+      const [open, setOpen] = useState(true);
+      return (
+        <>
+          <button type="button" ref={triggerRef}>Switch account</button>
+          <button type="button" data-preview-annotation-unsaved="true">Image draft</button>
+          <AccountSwitcherDialog
+            open={open}
+            onOpenChange={setOpen}
+            onAddAccount={vi.fn()}
+            triggerRef={triggerRef}
+          />
+        </>
+      );
+    }
+    render(<Harness />);
+    fireEvent.click(await screen.findByRole('button', { name: /Example CorpOrganization Cindy/ }));
+
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByText('Image draft')));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
   it('focuses the dialog surface on open instead of triggering the close tooltip', async () => {
     render(
       <AccountSwitcherDialog

@@ -13,6 +13,7 @@ import {
   shouldBoostDefaultWindow,
   clampTailWindowStartByBudget,
   estimateRenderItemMountCost,
+  toolMediaImageItemId,
   RENDER_WINDOW_INITIAL_ITEMS,
   RENDER_WINDOW_FIRST_PAINT_ITEMS,
   RENDER_WINDOW_FIRST_PAINT_BUDGET,
@@ -22,6 +23,7 @@ import {
   shouldAutoExpandRenderWindow,
   shouldAutoLoadMoreHistory,
 } from '../components/chat/viewportFillDetect';
+import type { ToolMediaItem } from '../components/chat/AgentActionRow';
 import type { ChatMessage } from '@/lib/makerChatStore';
 
 const DEFAULT_PERF_BUDGET_MS = 100;
@@ -585,5 +587,23 @@ describe('restored reading position', () => {
     expect(resolveSavedViewportKey([source, card], snapshot)).toBe(card.key);
     expect(resolveSavedViewportKey([source], snapshot)).toBe(source.key);
     expect(resolveSavedViewportKey([], snapshot)).toBeNull();
+  });
+});
+
+describe('tool media collection ids', () => {
+  it('numbers only gallery images and skips 3D model posters', () => {
+    const items = [
+      {
+        kind: 'image',
+        url: 'cindy-media://blobs/poster.png',
+        modelFile: { provider: 'cindy', url: 'cindy-media://blobs/model.glb', format: 'GLB' },
+      },
+      { kind: 'image', url: 'cindy-media://blobs/a.png' },
+      { kind: 'image', url: 'cindy-media://blobs/b.png' },
+    ] as ToolMediaItem[];
+
+    expect(toolMediaImageItemId('row', items, 0)).toBeUndefined();
+    expect(toolMediaImageItemId('row', items, 1)).toBe('row:image:0');
+    expect(toolMediaImageItemId('row', items, 2)).toBe('row:image:1');
   });
 });

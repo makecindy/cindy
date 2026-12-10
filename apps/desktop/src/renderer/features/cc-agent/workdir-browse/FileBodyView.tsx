@@ -7,6 +7,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useId,
   useImperativeHandle,
   useLayoutEffect,
   useMemo,
@@ -37,6 +38,7 @@ import {
 import { MermaidLightboxHost } from '@/components/markdown/MermaidLightboxHost';
 import { MermaidSourceEditorHost } from '@/components/markdown/MermaidSourceEditor';
 import { MarkdownImageLightboxHost } from '@/components/markdown/MarkdownImageLightboxHost';
+import { focusAnnotationPreviewForHost } from '@/components/chat/messageStreamAnnotationGuard';
 import { SelectionQuoteButton } from '@/components/chat/SelectionQuoteButton';
 import { hasOpenLightboxLayer } from '@/lib/lightboxLayer';
 import { resolveLocalPath, toLocalFileUrl } from '@/lib/localPathResolver';
@@ -122,6 +124,7 @@ export interface FileBodyViewProps {
   remoteHostId?: string | null;
   deviceId?: string | null;
   sessionId?: string;
+  hostId?: string;
   relPath: string | null;
   content: FileContent;
   allowEdit?: boolean;
@@ -140,6 +143,7 @@ export interface FileBodyViewProps {
 export interface FileBodyHandle {
   isDirty(): boolean;
   save(): Promise<boolean>;
+  hasUnsavedAnnotationPreview(): boolean;
 }
 
 export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(function FileBodyView(
@@ -148,6 +152,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     remoteHostId = null,
     deviceId = null,
     sessionId,
+    hostId,
     relPath,
     content,
     onSaved,
@@ -160,6 +165,8 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   },
   ref,
 ) {
+  const generatedHostId = useId();
+  const fileBodyHostId = hostId ?? generatedHostId;
   const { t } = useTranslation();
   const saveFileShortcut = useAppShortcutDisplay('save-file');
   const bodyRootRef = useRef<HTMLDivElement>(null);
@@ -503,17 +510,19 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     () => ({
       isDirty: () => allowEdit && editMode && dirty,
       save: () => (allowEdit ? writeToDisk() : Promise.resolve(true)),
+      hasUnsavedAnnotationPreview: () => focusAnnotationPreviewForHost(fileBodyHostId),
     }),
-    [allowEdit, editMode, dirty, writeToDisk],
+    [allowEdit, editMode, dirty, fileBodyHostId, writeToDisk],
   );
 
   useEffect(() => {
-    setActiveFileBodyHandle({
+    setActiveFileBodyHandle(fileBodyHostId, {
       isDirty: () => allowEdit && editMode && dirty,
       save: () => (allowEdit ? writeToDisk() : Promise.resolve(true)),
+      hasUnsavedAnnotationPreview: () => focusAnnotationPreviewForHost(fileBodyHostId),
     });
-    return () => setActiveFileBodyHandle(null);
-  }, [allowEdit, editMode, dirty, writeToDisk]);
+    return () => setActiveFileBodyHandle(fileBodyHostId, null);
+  }, [allowEdit, editMode, dirty, fileBodyHostId, writeToDisk]);
 
   const ownsDocumentFind = visible && isText;
   useEffect(() => {
@@ -526,7 +535,8 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   useAppShortcut(
     'find-in-page',
     () => {
-      if (mermaidModalOpen() || getTextPreviewHost()) return false;
+      if (mermaidModalOpen() || getTextPreviewHost() || focusAnnotationPreviewForHost(fileBodyHostId))
+        return false;
       setSvgSource(true);
       setCsvSource(true);
       setBarVisible(true);
@@ -632,6 +642,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     if (!relPath || content.kind !== 'text' || !jumpQuery) return;
     const jumpKey = `${relPath}|${jumpQuery}|${jumpLine ?? ''}`;
     if (lastJumpKeyRef.current === jumpKey) return;
+    if (focusAnnotationPreviewForHost(fileBodyHostId)) return;
     setSvgSource(true);
     setCsvSource(true);
 
@@ -712,6 +723,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
         workdir={workdir}
         stat={content.stat}
         cachePath={content.cachePath}
+        hostId={fileBodyHostId}
         stale={content.stale === true}
         progress={content.progress}
         visible={visible}
@@ -761,6 +773,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
           size={content.stat.size}
           mtimeMs={content.stat.mtimeMs}
           sessionId={sessionId}
+          hostId={fileBodyHostId}
         />
       );
     }
@@ -853,7 +866,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
       ) : null}
       <MermaidLightboxHost />
       <MermaidSourceEditorHost />
-      <MarkdownImageLightboxHost sessionId={sessionId} />
+      <MarkdownImageLightboxHost sessionId={sessionId} hostId={fileBodyHostId} />
       <div
         className={cn(
           'absolute right-[18px] z-raised flex items-center gap-2',
@@ -968,6 +981,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
             variant="secondary"
             size="md"
             onClick={() => {
+              if (focusAnnotationPreviewForHost(fileBodyHostId)) return;
               closeSearch();
               setSvgSource((value) => !value);
             }}
@@ -1027,6 +1041,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
               size={content.size}
               mtimeMs={content.mtimeMs}
               sessionId={sessionId}
+              hostId={fileBodyHostId}
               remote={!!remoteHostId || !!deviceId}
               src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(dirty && svgDraft !== null ? svgDraft : content.content)}`}
             />
@@ -1287,11 +1302,13 @@ function CachedFileView({
   stale,
   progress,
   visible,
+  hostId,
 }: {
   workdir: string;
   stat: { relPath: string; size: number; mtimeMs: number };
   cachePath: string;
   visible: boolean;
+  hostId: string;
   stale?: boolean;
   progress?: Extract<FileContent, { kind: 'fetching' }>;
 }) {
@@ -1310,7 +1327,7 @@ function CachedFileView({
         </div>
       )}
       <div className="min-h-0 flex-1">
-        <CachedFileBody workdir={workdir} stat={stat} cachePath={cachePath} visible={visible} />
+        <CachedFileBody workdir={workdir} stat={stat} cachePath={cachePath} visible={visible} hostId={hostId} />
       </div>
     </div>
   );
@@ -1377,11 +1394,13 @@ function CachedFileBody({
   stat,
   cachePath,
   visible,
+  hostId,
 }: {
   workdir: string;
   stat: { relPath: string; size: number; mtimeMs: number };
   cachePath: string;
   visible: boolean;
+  hostId: string;
 }) {
   const sep = Math.max(cachePath.lastIndexOf('/'), cachePath.lastIndexOf('\\'));
   const cacheDir = cachePath.slice(0, sep);
@@ -1416,7 +1435,7 @@ function CachedFileBody({
   }, [cachePath, isImg, isPdf, isVideo, isXlsx]);
 
   if (isImg) {
-    return <ImagePreview workdir={cacheDir} relPath={cacheBase} size={stat.size} mtimeMs={stat.mtimeMs} />;
+    return <ImagePreview workdir={cacheDir} relPath={cacheBase} size={stat.size} mtimeMs={stat.mtimeMs} hostId={hostId} />;
   }
   if (isPdf) {
     return <PdfPreview workdir={cacheDir} relPath={cacheBase} size={stat.size} mtimeMs={stat.mtimeMs} />;

@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useContext, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { sharedTaskHostPeer } from '@cindy/device-link';
+import { WorkGroupPreviewAncestors } from '@/components/chat/AttachmentCollectionContext';
 import { OrcaWorkerPanel } from '../OrcaWorkerPanel';
 import { requestNewWorkerFromShortcut } from '../lib/newWorkerShortcut';
 import { OrcaWorkersTabBody } from '../../right-sidebar/plugins/orca-workers/OrcaWorkersTabBody';
@@ -14,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   setCreateOpen: vi.fn(),
   toastError: vi.fn(),
   toolbarProps: {} as Record<string, unknown>,
+  annotationSessionId: null as string | null,
   createProps: {} as Record<string, unknown>,
   sessionViewProps: null as Record<string, unknown> | null,
   remotePaneProps: null as Record<string, unknown> | null,
@@ -92,8 +95,17 @@ vi.mock('../../right-sidebar/lib/mergeSidebarWindowBack', () => ({
 vi.mock('@/lib/toast', () => ({ toast: { error: mocks.toastError } }));
 vi.mock('../CCAgentSessionView', () => ({
   CCAgentSessionView: (props: Record<string, unknown>) => {
+    const hosts = useContext(WorkGroupPreviewAncestors);
     mocks.sessionViewProps = { ...props, originAtMount: origins.map.get(props.sessionIdProp as string) ?? null };
-    return null;
+    return mocks.annotationSessionId && props.sessionIdProp === mocks.annotationSessionId ? (
+      <button
+        type="button"
+        data-preview-annotation-unsaved="true"
+        data-preview-ancestor-hosts={JSON.stringify(hosts)}
+      >
+        Worker image draft
+      </button>
+    ) : null;
   },
 }));
 vi.mock('../hooks/useWorkerAgentDevices', () => ({
@@ -117,7 +129,7 @@ vi.mock('../RemoteWorkerSessionPane', () => ({
 vi.mock('../RolePillDropdown', () => ({
   WorkerListToolbar: (props: Record<string, unknown>) => {
     mocks.toolbarProps = props;
-    return null;
+    return <>{props.trailingActions as ReactNode}</>;
   },
 }));
 vi.mock('../hooks/useOrcaWorkerSelection', () => ({
@@ -156,6 +168,71 @@ function deferred<T>() {
   });
   return { promise, resolve };
 }
+
+describe('OrcaWorkerPanel annotation protection', () => {
+  const primary = { workerId: 'worker-a', sessionId: 'session-a', role: 'A' };
+  const secondary = { workerId: 'worker-b', sessionId: 'session-b', role: 'B' };
+  const handleSwitchFocus = vi.fn();
+  const handleArchiveWorker = vi.fn();
+
+  beforeEach(() => {
+    handleSwitchFocus.mockClear();
+    handleArchiveWorker.mockClear();
+    mocks.selection = {
+      workers: [primary, secondary],
+      focusedWorker: primary,
+      selectedWorkerRecord: primary,
+      selectedWorkerId: primary.workerId,
+      workerSessionId: primary.sessionId,
+      handleSwitchFocus,
+      handleArchiveWorker,
+    };
+  });
+
+  afterEach(() => {
+    cleanup();
+    mocks.annotationSessionId = null;
+    mocks.selection = {};
+    mocks.sessionViewProps = null;
+    mocks.remotePaneProps = null;
+  });
+
+  it('keeps the current Worker and blocks archive before either action can discard its draft', () => {
+    mocks.annotationSessionId = primary.sessionId;
+    render(<OrcaWorkerPanel leadSessionId="lead-1" viewVisible />);
+    const draft = screen.getByRole('button', { name: 'Worker image draft' });
+    const switchFocus = mocks.toolbarProps.onSwitchFocus as (workerId: string) => void;
+    const archiveWorker = mocks.toolbarProps.onArchiveWorker as (workerId: string) => void;
+
+    act(() => switchFocus(secondary.workerId));
+    act(() => archiveWorker(primary.workerId));
+
+    expect(handleSwitchFocus).not.toHaveBeenCalled();
+    expect(handleArchiveWorker).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(draft);
+
+    draft.removeAttribute('data-preview-annotation-unsaved');
+    act(() => switchFocus(secondary.workerId));
+    expect(handleSwitchFocus).toHaveBeenCalledWith(secondary.workerId);
+  });
+
+  it('guards both controls that collapse the secondary Worker until its draft is cleared', () => {
+    mocks.annotationSessionId = secondary.sessionId;
+    render(<OrcaWorkerPanel leadSessionId="lead-1" viewVisible />);
+    fireEvent.click(screen.getByRole('button', { name: 'orca.split.expandSplitWorkers' }));
+    const draft = screen.getByRole('button', { name: 'Worker image draft' });
+    const collapseButtons = screen.getAllByRole('button', { name: 'orca.split.collapseSplitWorkers' });
+    expect(collapseButtons).toHaveLength(2);
+    for (const button of collapseButtons) {
+      fireEvent.click(button);
+      expect(screen.getByRole('button', { name: 'Worker image draft' })).toBe(draft);
+      expect(document.activeElement).toBe(draft);
+    }
+    draft.removeAttribute('data-preview-annotation-unsaved');
+    fireEvent.click(collapseButtons[1]);
+    expect(screen.queryByRole('button', { name: 'Worker image draft' })).toBeNull();
+  });
+});
 
 describe('OrcaWorkerPanel New Maker shortcut', () => {
   beforeEach(() => {

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ToolPayloadLightbox } from '@/components/chat/ToolPayloadLightbox';
 import { Tooltip } from '@/components/ui/tooltip';
+import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
 
 vi.mock('react-i18next', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react-i18next')>();
@@ -162,6 +163,19 @@ describe('ToolPayloadLightbox editable text mode', () => {
 
     expect(textPreview.selectionStart).toBe(0);
     expect(textPreview.selectionEnd).toBe(textPreview.value.length);
+  });
+
+  it('registers the viewer as the active foreground layer', () => {
+    vi.useFakeTimers();
+    renderEditable();
+
+    const overlay = document.querySelector<HTMLElement>(
+      '[data-tool-payload-lightbox-overlay]',
+    );
+    expect(overlay).not.toBeNull();
+    expect(overlay?.hasAttribute('data-lightbox-layer')).toBe(true);
+    expect(overlay?.hasAttribute('data-preview-active')).toBe(true);
+    expect(Number(overlay?.style.zIndex)).toBe(Z_INDEX_LAYERS['modal']);
   });
 });
 

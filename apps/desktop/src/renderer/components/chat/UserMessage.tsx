@@ -15,7 +15,7 @@ import { hasEmbeddedImPrompt } from './userMessageDisplayText';
 
 import { ChatBubble, CHAT_BUBBLE_COLUMN_CLASS } from './ChatBubble';
 import { MarkdownRenderer } from './MarkdownRenderer';
-import { type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -77,6 +77,8 @@ import {
 } from '@/lib/chatQuotes';
 import { quoteSegmentsToComposerDocument } from '@/lib/composerQuoteDocument';
 import { ChatImageView } from './ChatImageView';
+import { PreviewHostScope } from './AttachmentCollectionContext';
+import { focusAnnotationPreviewForHost } from './messageStreamAnnotationGuard';
 import { UserImageStrip } from './UserImageStrip';
 import { userImageTileHeight } from '@cindy/maker-shared/user-image-strip';
 import { repeatIndexes, structuredImageOccurrence } from './ImageGalleryContext';
@@ -165,6 +167,7 @@ interface UserMessageProps {
   remoteHostId?: string | null;
   messageClientId?: string;
   clientId?: string;
+  messageItemKey?: string;
   sessionRunning?: boolean;
   delivery?: 'turn' | 'steer';
   queuedBatchHeadClientId?: string;
@@ -691,6 +694,7 @@ export function UserMessage({
   remoteHostId,
   messageClientId,
   clientId,
+  messageItemKey,
   sessionRunning,
   delivery,
   queuedBatchHeadClientId,
@@ -709,6 +713,8 @@ export function UserMessage({
   inputNotice,
 }: UserMessageProps) {
   const { t } = useTranslation();
+  const userMessageHostId = useId();
+  const orcaBodyHostId = useId();
   const makerKind: MakerAgentKind =
     agentKind === 'codex' || agentKind === 'pi' ? agentKind : 'claude-code';
   const pluginEngineTask = isPluginEngineKind(agentKind);
@@ -976,6 +982,22 @@ export function UserMessage({
     makerChatStore.stopSession(sessionId, { keepQueue: true, pauseQueue: true });
   }, [sessionId]);
 
+  const setEditingWithPreviewGuard = useCallback(
+    (next: boolean) => {
+      if (focusAnnotationPreviewForHost(userMessageHostId)) return;
+      setEditing(next);
+    },
+    [userMessageHostId],
+  );
+
+  const setOrcaExpandedWithPreviewGuard = useCallback(
+    (next: boolean | ((current: boolean) => boolean)) => {
+      if (focusAnnotationPreviewForHost(orcaBodyHostId)) return;
+      setOrcaExpanded(next);
+    },
+    [orcaBodyHostId],
+  );
+
   const handleEdit = useCallback(() => {
     if (
       sessionId &&
@@ -986,10 +1008,13 @@ export function UserMessage({
       toast.error(t('chat.userMessage.editQueueNotEmpty'));
       return;
     }
-    setEditing(true);
-  }, [sessionId, t]);
+    setEditingWithPreviewGuard(true);
+  }, [sessionId, t, setEditingWithPreviewGuard]);
 
-  const exitEditing = useCallback(() => setEditing(false), []);
+  const exitEditing = useCallback(
+    () => setEditingWithPreviewGuard(false),
+    [setEditingWithPreviewGuard],
+  );
 
   useEffect(() => {
     if (!editing || !sessionId) return;
@@ -1001,8 +1026,8 @@ export function UserMessage({
   }, [editing, exitEditing, sessionId]);
 
   useEffect(() => {
-    if (editing && (!isLastUserMessage || batchFollower)) setEditing(false);
-  }, [editing, isLastUserMessage, batchFollower]);
+    if (editing && (!isLastUserMessage || batchFollower)) setEditingWithPreviewGuard(false);
+  }, [editing, isLastUserMessage, batchFollower, setEditingWithPreviewGuard]);
 
   const botLetter =
     simplifiedBotConversation && !editing && !orcaCommunication && !hookSource
@@ -1067,29 +1092,32 @@ export function UserMessage({
   const imageAttachmentNodes =
     !orcaCommunication && hasImages
       ? (
-          <UserImageStrip
-            tileHeight={imageTileHeight}
-            align={hookSource || botLetter || attachmentsInBubble ? 'start' : 'end'}
-          >
-            {images.map((img, idx) => {
-              const isUrlMode = 'url' in img;
-              const src = imageSrcs[idx]!;
-              const filename = isUrlMode ? img.originalName : (img.originalName ?? `image-${idx + 1}`);
-              return (
-                <ChatImageView
-                  key={`img-${idx}`}
-                  src={src}
-                  filename={filename ?? `image-${idx + 1}`}
-                  variant="user-attached"
-                  tileHeight={imageTileHeight}
-                  sessionId={sessionId}
-                  annotationSourceUrl={isUrlMode ? img.annotationSourceUrl : undefined}
-                  annotationStrokes={isUrlMode ? img.annotationStrokes : undefined}
-                  galleryOccurrence={structuredImageOccurrence(imageRepeats[idx]!)}
-                />
-              );
-            })}
-          </UserImageStrip>
+          <PreviewHostScope.Provider value={userMessageHostId}>
+            <UserImageStrip
+              tileHeight={imageTileHeight}
+              align={hookSource || botLetter || attachmentsInBubble ? 'start' : 'end'}
+            >
+              {images.map((img, idx) => {
+                const isUrlMode = 'url' in img;
+                const src = imageSrcs[idx]!;
+                const filename = isUrlMode ? img.originalName : (img.originalName ?? `image-${idx + 1}`);
+                return (
+                  <ChatImageView
+                    key={`img-${idx}`}
+                    itemId={messageItemKey ? `${messageItemKey}:image:${idx}` : undefined}
+                    src={src}
+                    filename={filename ?? `image-${idx + 1}`}
+                    variant="user-attached"
+                    tileHeight={imageTileHeight}
+                    sessionId={sessionId}
+                    annotationSourceUrl={isUrlMode ? img.annotationSourceUrl : undefined}
+                    annotationStrokes={isUrlMode ? img.annotationStrokes : undefined}
+                    galleryOccurrence={structuredImageOccurrence(imageRepeats[idx]!)}
+                  />
+                );
+              })}
+            </UserImageStrip>
+          </PreviewHostScope.Provider>
         )
       : null;
 
@@ -1214,7 +1242,7 @@ export function UserMessage({
                   'hover:bg-[var(--cmd-palette-item-hover)] transition-colors',
                 )}
                 aria-expanded={orcaExpanded}
-                onClick={() => setOrcaExpanded((value) => !value)}
+                onClick={() => setOrcaExpandedWithPreviewGuard((value) => !value)}
               >
                 <OrcaMessageHeading source={orcaCommunication.orcaSource} origin={automationOrigin} />
                 {orcaExpanded ? (
@@ -1229,12 +1257,14 @@ export function UserMessage({
                     data-selection-quote-body=""
                     className="chat-content-text min-w-0 text-13 text-foreground [&_.msg-markdown>*:first-child]:mt-0 [&_.msg-markdown>*:last-child]:mb-0"
                   >
-                    <MarkdownRenderer
-                      content={displayContent}
-                      workingDir={workingDir}
-                      currentSessionId={sessionId}
-                      allowPrivilegedLinks={allowPrivilegedLinks}
-                    />
+                    <PreviewHostScope.Provider value={orcaBodyHostId}>
+                      <MarkdownRenderer
+                        content={displayContent}
+                        workingDir={workingDir}
+                        currentSessionId={sessionId}
+                        allowPrivilegedLinks={allowPrivilegedLinks}
+                      />
+                    </PreviewHostScope.Provider>
                   </div>
                 </div>
               )}
@@ -1597,6 +1627,9 @@ export function UserMessage({
         <ImageLightbox
           src={rewriteToRemoteMediaOrigin(lightboxSrc, remoteMediaOrigin)}
           onClose={() => setLightboxSrc(null)}
+          onSourceChangeCancelled={(displayed) =>
+            setLightboxSrc(rewriteToRemoteMediaOrigin(displayed.src, remoteMediaOrigin))
+          }
         />
       )}
       {textLightboxFile && (

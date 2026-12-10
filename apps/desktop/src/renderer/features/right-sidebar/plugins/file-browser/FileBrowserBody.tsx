@@ -12,7 +12,8 @@ import { cn } from '@/lib/utils';
 import { isGlobalDropIntercepted } from '@/lib/globalDropIntercept';
 import { useFileBrowserPreference } from '@/hooks/useFileBrowserPreference';
 import { toast } from '@/lib/toast';
-import { ImageLightbox } from '@/components/chat/ImageLightbox';
+import { ImageLightbox, imageSourceSnapshotFields } from '@/components/chat/ImageLightbox';
+import { focusAnnotationPreviewForHost } from '@/components/chat/messageStreamAnnotationGuard';
 import {
   useSessionScopedTreeWidth,
   TREE_MIN_WIDTH,
@@ -107,6 +108,10 @@ function FileBrowserBodyWithWorkdir({
   const [windowHidden, setWindowHidden] = useState(isWindowHidden);
   useEffect(() => window.electronAPI?.onWindowHiddenChange?.(setWindowHidden), []);
   const visible = active !== false && shellVisible !== false && documentVisible && !windowHidden;
+  useEffect(
+    () => ctx.setCloseInterceptor(() => !focusAnnotationPreviewForHost(ctx.tabId)),
+    [ctx, ctx.tabId],
+  );
   const { showIgnoredDirs } = useFileBrowserPreference();
   const directory = state.currentDirectory ?? dirname(state.selectedFilePath ?? '');
   const tree = useFileTree({
@@ -121,11 +126,20 @@ function FileBrowserBodyWithWorkdir({
   const [directoryFilter, setDirectoryFilter] = useState('');
   const [grid, setGrid] = useState(false);
   const [externalFile, setExternalFile] = useState<ExternalFileSelection | null>(null);
-  const [imageLightboxSrc, setImageLightboxSrc] = useState<string | null>(null);
+  const [imageLightbox, setImageLightbox] = useState<{
+    src: string;
+    sessionId?: string;
+    galleryId?: string;
+    filename?: string;
+    enableGallery?: boolean;
+    annotationFallbackSrc?: string;
+    autoAnnotate?: boolean;
+    annotationDisabled?: boolean;
+  } | null>(null);
   const externalFileContent = useFileContent(externalFile?.workdir ?? workdir, externalFile?.relPath ?? null, null, null, visible);
   const fileDragDepthRef = useRef(0);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
-  const confirmSwitchAway = useConfirmSwitchAwayIfDirty();
+  const confirmSwitchAway = useConfirmSwitchAwayIfDirty(ctx.tabId);
   const [mode, setMode] = useState<TreeMode>('tree');
   const [searchQuery, setSearchQuery] = useState('');
   const [searchCaseSensitive, setSearchCaseSensitive] = useState(false);
@@ -276,9 +290,9 @@ function FileBrowserBodyWithWorkdir({
         toast.warning(t('ccAgent.workdirBrowse.unrenderable.remoteNotSupported'));
         return;
       }
-      setImageLightboxSrc(src);
+      setImageLightbox({ src, sessionId: ctx.sessionId });
     },
-    [deviceId, remoteHostId, t, workdir],
+    [ctx.sessionId, deviceId, remoteHostId, t, workdir],
   );
 
   const handleRevealInFolder = useCallback(
@@ -581,6 +595,7 @@ function FileBrowserBodyWithWorkdir({
               visible={visible}
               autosaveReady={fileContent.autosaveReady}
               workdir={activeWorkdir}
+              hostId={ctx.tabId}
               remoteHostId={externalFile ? null : remoteHostId}
               deviceId={externalFile ? null : deviceId}
               sessionId={externalFile ? undefined : ctx.sessionId}
@@ -686,11 +701,20 @@ function FileBrowserBodyWithWorkdir({
           aria-hidden="true"
         />
       )}
-      {imageLightboxSrc ? (
+      {imageLightbox ? (
         <ImageLightbox
-          src={imageLightboxSrc}
-          sessionId={ctx.sessionId}
-          onClose={() => setImageLightboxSrc(null)}
+          src={imageLightbox.src}
+          galleryId={imageLightbox.galleryId}
+          filename={imageLightbox.filename}
+          enableGallery={imageLightbox.enableGallery}
+          annotationFallbackSrc={imageLightbox.annotationFallbackSrc}
+          autoAnnotate={imageLightbox.autoAnnotate}
+          annotationDisabled={imageLightbox.annotationDisabled}
+          sessionId={imageLightbox.sessionId}
+          onClose={() => setImageLightbox(null)}
+          onSourceChangeCancelled={(displayed) =>
+            setImageLightbox(imageSourceSnapshotFields(displayed))
+          }
         />
       ) : null}
     </div>

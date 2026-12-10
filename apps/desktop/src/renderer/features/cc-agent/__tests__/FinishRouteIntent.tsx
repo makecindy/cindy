@@ -9,7 +9,7 @@ export function FinishRouteIntent({ worker = false }: { worker?: boolean }) {
   const clearRouteIntent = useClearSessionRouteIntent();
   const finish = () => worker
     ? sessionCallback('clearConsumedIntent', {
-        location, clearRouteIntent, routeWorkerHint: { hasWorkerParam: true }, workerSearchJump: true,
+        location, clearRouteIntent, routeWorkerIntent: { shouldClearRoute: true }, workerSearchJump: true,
       })()
     : sessionCallback('clearSearchJumpState', { location, clearRouteIntent, searchJumpProp: undefined })();
   return <button onClick={finish}>Finish jump</button>;

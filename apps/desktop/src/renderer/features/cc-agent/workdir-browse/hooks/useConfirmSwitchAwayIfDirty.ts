@@ -5,14 +5,15 @@ import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 
 import { getActiveFileBodyHandle } from '../lib/activeFileBodyHandle';
 
-export function useConfirmSwitchAwayIfDirty() {
+export function useConfirmSwitchAwayIfDirty(hostId: string | null) {
   const { t } = useTranslation();
   const { confirmThree } = useConfirmDialog();
 
   return useCallback(
     async (currentRelPath: string | null, nextRelPath: string | null): Promise<boolean> => {
       if (!currentRelPath || (nextRelPath !== null && currentRelPath === nextRelPath)) return true;
-      const handle = getActiveFileBodyHandle();
+      const handle = getActiveFileBodyHandle(hostId);
+      if (handle?.hasUnsavedAnnotationPreview()) return false;
       if (!handle || !handle.isDirty()) return true;
       const choice = await confirmThree({
         title: t('ccAgent.workdirBrowse.confirmSwitchAway.title'),
@@ -25,6 +26,6 @@ export function useConfirmSwitchAwayIfDirty() {
       if (choice === 'tertiary') return true;
       return await handle.save();
     },
-    [confirmThree, t],
+    [confirmThree, hostId, t],
   );
 }

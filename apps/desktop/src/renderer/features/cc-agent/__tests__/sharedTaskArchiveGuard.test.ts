@@ -55,6 +55,7 @@ function harness(result: unknown, reject = false, sharedTaskId: string | undefin
     archiveBlockedByRunning, confirmTaskArchive: confirmDialog,
     viewedSessionIdRef: { current: 'other' }, viewedSessionId: 'other',
     resolveSessionRemovalRedirect: vi.fn(), unarchiveSession: vi.fn(),
+    guardedNavigate: vi.fn(),
     runSessionAction: async (id: string, action: string, options: { prepareArchive?: (isCurrent: () => boolean) => Promise<boolean> }) => {
       if (options.prepareArchive && !(await options.prepareArchive(() => true))) return;
       const { prepareArchive: _, ...confirmedOptions } = options;
@@ -192,7 +193,7 @@ describe('sidebar inbox Done with a bound automation', () => {
   function done(names: Map<string, string[]>, current = true, rows = ['before', 'task', 'after'], remaining = rows) {
     const runSessionAction = vi.fn(async (_id: string, _action: string): Promise<boolean> => true);
     const handleSessionClick = vi.fn();
-    const navigate = vi.fn();
+    const guardedNavigate = vi.fn();
     const makeGenericNewMakerRouteState = vi.fn(() => ({ workspacePrompt: 'generic', restoreLastCreatedWorkspace: true }));
     const markSessionsRead = vi.fn(async () => true);
     const markCompletedTaskHandled = vi.fn(async (_id: string, _session: unknown) => true);
@@ -209,7 +210,8 @@ describe('sidebar inbox Done with a bound automation', () => {
       sessionsByIdRef: { current: new Map([['task', session]]) }, attachedSessionIdsRef: { current: new Set() },
       isRemoteSessionWriteBlocked: () => false, archiveBlockedByRunning: () => false,
       shouldKeepCompletedTaskActive, markSessionsRead, markCompletedTaskHandled,
-      viewedSessionIdRef: { current: 'task' }, handleSessionClick, navigate, pickSessionIdAfterRemoval, makeGenericNewMakerRouteState,
+      viewedSessionIdRef: { current: 'task' }, handleSessionClick, guardedNavigate, pickSessionIdAfterRemoval,
+      makeGenericNewMakerRouteState,
       sidebarScrollRef: { current: { querySelector: () => ({ isConnected: true }) } },
       getVisibleInboxTargets: vi.fn(() => targets(remaining)).mockReturnValueOnce(targets(rows)),
       isSessionRemovalRouteCurrent: () => current,
@@ -220,7 +222,7 @@ describe('sidebar inbox Done with a bound automation', () => {
       return fromPartner
         ? callback('handlePartnerTaskComplete', { handleActionClick: handler, inboxCompletionSettlement, activeSessionIdRef: { current: 'task' } })(session)
         : handler('task', 'complete');
-    }, runSessionAction, markSessionsRead, markCompletedTaskHandled, toast, handleSessionClick, navigate, settleMarkedRead };
+    }, runSessionAction, markSessionsRead, markCompletedTaskHandled, toast, handleSessionClick, guardedNavigate, makeGenericNewMakerRouteState, settleMarkedRead };
   }
   it('marks the task read and keeps it when an active automation is bound', async () => {
     const h = done(new Map([['task', ['Nightly check']]]));
@@ -264,7 +266,7 @@ describe('sidebar inbox Done with a bound automation', () => {
     expect(await ordinary.run(true)).toBe('handled');
     expect(ordinary.runSessionAction).toHaveBeenCalledWith('task', 'archive');
     expect(ordinary.handleSessionClick).not.toHaveBeenCalled();
-    expect(ordinary.navigate).not.toHaveBeenCalled();
+    expect(ordinary.guardedNavigate).not.toHaveBeenCalled();
     expect(ordinary.settleMarkedRead).not.toHaveBeenCalled();
 
     const scheduled = done(new Map([['task', ['Follow-up']]]));
@@ -272,7 +274,7 @@ describe('sidebar inbox Done with a bound automation', () => {
     expect(scheduled.markCompletedTaskHandled).toHaveBeenCalledWith('task', scheduled.session);
     expect(scheduled.runSessionAction).not.toHaveBeenCalled();
     expect(scheduled.handleSessionClick).not.toHaveBeenCalled();
-    expect(scheduled.navigate).not.toHaveBeenCalled();
+    expect(scheduled.guardedNavigate).not.toHaveBeenCalled();
     expect(scheduled.settleMarkedRead).toHaveBeenCalledExactlyOnceWith(scheduled.session, 'task');
 
     const blocked = done(new Map([['task', ['Follow-up']]]));
@@ -286,7 +288,8 @@ describe('sidebar inbox Done with a bound automation', () => {
     expect(last.handleSessionClick).toHaveBeenCalledWith('before');
     const only = done(new Map(), true, ['task']);
     await only.run();
-    expect(only.navigate).toHaveBeenCalledWith('/cc-agent/new', {
+    expect(only.makeGenericNewMakerRouteState).toHaveBeenCalledWith('/cc-agent/new');
+    expect(only.guardedNavigate).toHaveBeenCalledWith('/cc-agent/new', {
       state: { workspacePrompt: 'generic', restoreLastCreatedWorkspace: true },
     });
   });
@@ -300,7 +303,7 @@ describe('sidebar inbox Done with a bound automation', () => {
     cancelled.runSessionAction.mockResolvedValue(false);
     await cancelled.run();
     expect(cancelled.handleSessionClick).not.toHaveBeenCalled();
-    expect(cancelled.navigate).not.toHaveBeenCalled();
+    expect(cancelled.guardedNavigate).not.toHaveBeenCalled();
     const unread = done(new Map([['task', ['Follow-up']]]));
     unread.markSessionsRead.mockResolvedValue(false);
     await unread.run();
@@ -308,7 +311,7 @@ describe('sidebar inbox Done with a bound automation', () => {
     const moved = done(new Map(), false);
     await moved.run();
     expect(moved.handleSessionClick).not.toHaveBeenCalled();
-    expect(moved.navigate).not.toHaveBeenCalled();
+    expect(moved.guardedNavigate).not.toHaveBeenCalled();
   });
 });
 
@@ -482,6 +485,7 @@ describe('archive preserves the current task until preflight and confirmation fi
       confirmTaskArchive: confirmDialog,
       viewedSessionIdRef: { current: 'task' }, viewedSessionId: 'task',
       resolveSessionRemovalRedirect: vi.fn(), unarchiveSession: vi.fn(),
+    guardedNavigate: vi.fn(),
       runSessionAction: async (id: string, action: string, options: { prepareArchive?: (isCurrent: () => boolean) => Promise<boolean> }) => {
         rowVisible = false;
         if (options.prepareArchive && !(await options.prepareArchive(() => true))) {

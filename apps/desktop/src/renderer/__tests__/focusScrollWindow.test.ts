@@ -27,6 +27,7 @@ function fixture(windowAtTop: boolean) {
     TOP_HISTORY_TRIGGER_PX: 50, windowAtTop, prevScrollHeightRef: { current: 0 },
     prevScrollTopAtLoadRef: { current: 0 }, expandWindow: vi.fn(),
     isLoadingMore: false, onLoadMore: vi.fn(), hasMoreMessages: true,
+    clearHistoryWindowAnchor: vi.fn(() => true),
   };
   const scroll = new Function(...Object.keys(bindings), code)(...Object.values(bindings)) as () => void;
   return { ...bindings, scroll };
@@ -51,12 +52,18 @@ it.each([false, true])('only repins a window extended to the tail outside progra
   const code = ts.transpileModule(`return (${callback.getText(source)});`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
+  const setFirstVisibleItemKey = vi.fn();
+  const clearHistoryWindowAnchor = vi.fn(() => {
+    setFirstVisibleItemKey(null);
+    return true;
+  });
   const bindings = {
     prevWindowCoversEndRef: { current: false }, windowCoversEnd: true,
     firstVisibleItemKey: 'search-window', isNearBottomRef: { current: false },
     programmaticScrollRef: { current: navigating }, restoringRef: { current: false },
     scrollRef: { current: { scrollHeight: 600, scrollTop: 0, clientHeight: 600 } },
-    setIsNearBottom: vi.fn(), setUnreadKeys: vi.fn(), NO_UNREAD_KEYS: new Set(), setFirstVisibleItemKey: vi.fn(),
+    setIsNearBottom: vi.fn(), setUnreadKeys: vi.fn(), NO_UNREAD_KEYS: new Set(),
+    setFirstVisibleItemKey, clearHistoryWindowAnchor,
     resolveWindowCoverageLossAction, REPIN_AT_BOTTOM_PX,
   };
   new Function(...Object.keys(bindings), code)(...Object.values(bindings))();

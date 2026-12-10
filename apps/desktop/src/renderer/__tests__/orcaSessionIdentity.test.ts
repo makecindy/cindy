@@ -110,6 +110,15 @@ describe('orcaSessionIdentity', () => {
     expect(getSessionRouteOwnerId('/cc-agent')).toBeNull();
   });
 
+  it('extracts the chat session owner from companion routes', () => {
+    expect(getSessionRouteOwnerId('/bots/bot-a/session/session%20one?message=m1')).toBe('session one');
+    expect(getSessionRouteOwnerId('/bots/bot-a/history/session-1#tail')).toBe('session-1');
+    expect(getSessionRouteOwnerId('/bots/remote/mac%20studio/bot-a/session/session-2')).toBe('session-2');
+    expect(getSessionRouteOwnerId('/bots/remote/mac%20studio/bot-a/history/session-3')).toBe('session-3');
+    expect(getSessionRouteOwnerId('/bots/bot-a')).toBeNull();
+    expect(getSessionRouteOwnerId('/bots/remote/mac/bot-a')).toBeNull();
+  });
+
   it('retains the original device and query when a Worker entry redirects to its Lead', () => {
     const target = new URL(orcaWorkerSessionRoute('lead/1', 'worker/1', '?device=studio&worker=stale&source=notification'), 'https://cindy.invalid');
     expect(target.pathname).toBe('/cc-agent/lead%2F1');

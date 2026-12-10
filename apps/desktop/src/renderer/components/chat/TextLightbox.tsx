@@ -11,7 +11,8 @@ import { attachmentPreviewKind } from '@cindy/maker-shared/attachment-preview';
 import { FocusScope } from '@radix-ui/react-focus-scope';
 import { isFileUrlHostHref, normalizeMarkdownImageSrc, toLocalFileUrl } from '@/lib/localPathResolver';
 import { rewriteToRemoteMediaOrigin } from '../../../shared/remoteMediaUrl';
-import { AttachmentCollectionContext } from './AttachmentCollectionContext';
+import { AttachmentCollectionContext, PreviewHostScope } from './AttachmentCollectionContext';
+import { focusAnnotationPreviewForHost } from './messageStreamAnnotationGuard';
 import { ImageGalleryContext, ImageGalleryScopeContext, type GalleryImage } from './ImageGalleryContext';
 import {
   assignMarkdownGalleryOccurrences,
@@ -186,9 +187,18 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   const [match, setMatch] = useState(0);
   const searchInput = useRef<HTMLInputElement>(null);
   const [retry, setRetry] = useState(0);
+  const textHostGuardActive =
+    !showSource &&
+    (renderable.kind === 'markdown' || /\.(mmd|mermaid)$/i.test(filePath));
+  const leaveMarkdownView = useCallback((leave: () => void) => {
+    if (textHostGuardActive && focusAnnotationPreviewForHost(filePath)) return;
+    leave();
+  }, [filePath, textHostGuardActive]);
   const openSearch = () => {
-    setShowSource(true);
-    setSearch(true);
+    leaveMarkdownView(() => {
+      setShowSource(true);
+      setSearch(true);
+    });
   };
   useEffect(() => {
     if (!search) {
@@ -216,6 +226,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
 
   const handleClose = useCallback(() => {
     if (isClosingRef.current) return;
+    if (textHostGuardActive && focusAnnotationPreviewForHost(filePath)) return;
     isClosingRef.current = true;
     setIsVisible(false);
     setTimeout(() => {
@@ -228,7 +239,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
       }
       onClose();
     }, 200);
-  }, [onClose, triggerRef]);
+  }, [filePath, onClose, textHostGuardActive, triggerRef]);
 
   useEffect(() => {
     initialLineScrollKeyRef.current = null;
@@ -245,11 +256,13 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   useAppShortcut('find-in-page', (event) => {
     if (event.defaultPrevented || event.keyCode === 229 || isCovered() ||
         (renderable.kind === 'markdown' && !showSource)) return false;
-    setShowSource(true);
-    setSearch(true);
-    queueMicrotask(() => {
-      searchInput.current?.focus();
-      searchInput.current?.select();
+    leaveMarkdownView(() => {
+      setShowSource(true);
+      setSearch(true);
+      queueMicrotask(() => {
+        searchInput.current?.focus();
+        searchInput.current?.select();
+      });
     });
     return true;
   }, { stopImmediate: true });
@@ -297,7 +310,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
       document.removeEventListener('fullscreenchange', onFullscreenChange);
       window.removeEventListener('keyup', onKeyUp, true);
     };
-  }, [handleClose, search, renderable.kind, showSource]);
+  }, [handleClose, search]);
 
   useEffect(() => {
     const container = document.querySelector('[data-scroll-container]') as HTMLElement | null;
@@ -585,7 +598,13 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
                 </DropdownMenuItem>
               ) : null}
               {renderable.kind === 'markdown' || isCsv ? (
-                <DropdownMenuItem onClick={() => setShowSource((value) => !value)}>
+                <DropdownMenuItem
+                  onClick={() =>
+                    isCsv
+                      ? setShowSource((value) => !value)
+                      : leaveMarkdownView(() => setShowSource((value) => !value))
+                  }
+                >
                   {t(
                     isCsv
                       ? showSource
@@ -783,14 +802,16 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
                 <AttachmentCollectionContext.Provider value={null}>
                   <ImageGalleryContext.Provider value={documentGalleryImages}>
                     <ImageGalleryScopeContext.Provider value={filePath}>
-                      <MarkdownRenderer
+                      <PreviewHostScope.Provider value={filePath}>
+                        <MarkdownRenderer
                         workingDir={fileParentDir}
                         content={loadState.content}
                         emitSourceLines={initialLine != null}
                         remoteMediaOrigin={previewRemoteMediaOrigin}
                         enableDocumentGallery
                         gallerySection={filePath}
-                      />
+                        />
+                      </PreviewHostScope.Provider>
                     </ImageGalleryScopeContext.Provider>
                   </ImageGalleryContext.Provider>
                 </AttachmentCollectionContext.Provider>
@@ -808,7 +829,16 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
       {overlay}
     </FocusScope>, document.body);
   if (/\.(mmd|mermaid)$/i.test(filePath) && loadState.phase === 'ready' && !showSource)
-    return <MarkdownMermaidBlock raw={loadState.content} fullscreen fullscreenFallback={documentView} onClose={handleClose} />;
+    return (
+      <PreviewHostScope.Provider value={filePath}>
+        <MarkdownMermaidBlock
+          raw={loadState.content}
+          fullscreen
+          fullscreenFallback={documentView}
+          onClose={handleClose}
+        />
+      </PreviewHostScope.Provider>
+    );
   return documentView;
 }
 

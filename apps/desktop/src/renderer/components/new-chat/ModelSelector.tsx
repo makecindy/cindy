@@ -20,6 +20,7 @@ import {
 } from '@/state/modelDisplayNameCache';
 import {
   useCallback,
+  useContext,
   useState,
   useMemo,
   useEffect,
@@ -58,6 +59,7 @@ import {
   Lock,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { UNSAFE_DataRouterContext } from 'react-router-dom';
 
 import { cn } from '@/lib/utils';
 import { flashScrollbar } from '@/lib/scrollbarAutoHide';
@@ -1044,6 +1046,7 @@ function ModelSelectorContentView({
   modelAccessAccountTier: ModelAccessAccountTier | null;
 }) {
   const confirmDialog = useOptionalConfirmDialog();
+  const dataRouter = useContext(UNSAFE_DataRouterContext);
   const hasPluginEngines = (pluginEngines?.engines.length ?? 0) > 0;
   const readCatalogue = pluginEngines?.readCatalogue
     ?? (hasPluginEngines ? requestPluginEnginesRefresh : undefined);
@@ -2707,7 +2710,8 @@ function ModelSelectorContentView({
       })
       .then((accepted) => {
         if (!accepted) return;
-        window.location.hash = '#/settings?tab=billing';
+        if (dataRouter) void dataRouter.router.navigate('/settings?tab=billing');
+        else window.location.hash = '#/settings?tab=billing';
       });
   };
 

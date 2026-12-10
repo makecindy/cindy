@@ -2,7 +2,7 @@
 
 import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { createHashRouter, RouterProvider } from 'react-router-dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '@cindy/maker-shared/device-link-contract';
 import { clearSessionScroll, readSessionScroll, saveSessionScroll, sessionScrollKey } from '@/lib/sessionScrollStore';
 
@@ -120,6 +120,7 @@ import { useSessionLifecycleActions } from '../useSessionLifecycleActions';
 import { beginOfflineArchiveReplayWrite } from '@/features/device-link/offlineInboxIntentsStore';
 import { undoQueuedOfflineArchive } from '../../lib/offlineSessionArchive';
 import { isSessionRemovalRouteCurrent } from '../../lib/sessionRemovalNavigation';
+import { getSplitPanes, splitGroupStore } from '../../splitGroupStore';
 import { clearRemoteSessionActivity, applyRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { discardDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -176,6 +177,74 @@ beforeEach(() => {
   });
   discardDraft('session-1');
   mocks.cleanupStagedChatAttachments.mockClear();
+});
+
+const imagePreviews: HTMLElement[] = [];
+
+function addImagePreview(hostId: string) {
+  const preview = document.body.appendChild(document.createElement('button'));
+  preview.dataset.previewAnnotationUnsaved = 'true';
+  preview.dataset.previewAncestorHosts = JSON.stringify([hostId]);
+  imagePreviews.push(preview);
+  return preview;
+}
+
+afterEach(() => {
+  for (const preview of imagePreviews.splice(0)) preview.remove();
+  splitGroupStore.clear();
+  splitGroupStore.__resetForTest();
+});
+
+describe('session removal with unsaved image annotations', () => {
+  it.each(['archive', 'delete'] as const)('blocks %s before closing or writing', async (action) => {
+    const preview = addImagePreview('session-1');
+    const { result } = renderHook(() => useSessionLifecycleActions());
+
+    await act(() => result.current.runSessionAction('session-1', action, { activeSessionId: 'session-1' }));
+
+    expect(document.activeElement).toBe(preview);
+    expect(mocks.closeSessionQuery).not.toHaveBeenCalled();
+    expect(mocks.beginStatusTransitionWhenReady).not.toHaveBeenCalled();
+    expect(mocks.setStatus).not.toHaveBeenCalled();
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    expect(mocks.purgeSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { kind: 'local' },
+    { kind: 'device-link', deviceId: 'peer' },
+  ] as const)('rechecks after asynchronous archive preparation for $kind', async (statusWriteTarget) => {
+    const { result } = renderHook(() => useSessionLifecycleActions());
+
+    await act(() => result.current.runSessionAction('session-1', 'archive', {
+      activeSessionId: 'session-1',
+      statusWriteTarget,
+      prepareArchive: async () => {
+        addImagePreview('session-1');
+        return true;
+      },
+    }));
+
+    expect(document.activeElement).toBe(imagePreviews[0]);
+    expect(mocks.setStatus).not.toHaveBeenCalled();
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    expect(mocks.purgeSession).not.toHaveBeenCalled();
+    if (statusWriteTarget.kind === 'device-link') expect(mocks.rollbackPendingStatus).toHaveBeenCalledOnce();
+  });
+
+  it.each(['session-1', 'session-2'])('protects the other preview when archive would collapse the split: %s', async (removed) => {
+    splitGroupStore.addSession('session-2', 'session-1', 'right');
+    const otherPane = getSplitPanes(splitGroupStore.getSnapshot().root).find((pane) => pane.sessionId !== removed);
+    if (!otherPane) throw new Error('Expected a remaining split pane');
+    const preview = addImagePreview(otherPane.key);
+    const { result } = renderHook(() => useSessionLifecycleActions());
+
+    await act(() => result.current.runSessionAction(removed, 'archive', { activeSessionId: 'session-1' }));
+
+    expect(document.activeElement).toBe(preview);
+    expect(mocks.setStatus).not.toHaveBeenCalled();
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  });
 });
 
 it('preserves the newest Archive when it follows an in-flight offline Undo of the same task', async () => {

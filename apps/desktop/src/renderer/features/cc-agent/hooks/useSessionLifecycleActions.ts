@@ -2,7 +2,11 @@ import { useCallback } from 'react';
 import { flushSync } from 'react-dom';
 import { sessionRowKey } from '../sidebar/sessionRowKey';
 import { useSidebarNavigate } from '../sidebar/sidebarNavigation';
-import { isSessionRemovalRouteCurrent, useCanRedirectAfterDelete } from '../lib/sessionRemovalNavigation';
+import {
+  focusAnnotationPreviewBeforeSessionRemoval,
+  isSessionRemovalRouteCurrent,
+  useCanRedirectAfterDelete,
+} from '../lib/sessionRemovalNavigation';
 import { makeGenericNewMakerRouteState } from '../lib/genericNewMakerRouteState';
 import { resolveDocModeFilesSession } from '../workdir-browse/lib/docModeSwitchProjects';
 import { getPendingOfflineArchiveUndo, queueOfflineArchiveForSession, undoQueuedOfflineArchive } from '../lib/offlineSessionArchive';
@@ -153,6 +157,9 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
         if (!isDataOwnerGenerationCurrent(owner)) return;
       }
       if (action === 'archive' && archiveBlockedByRunning(sessionId, deviceId)) return;
+      const blockedByPreview = () =>
+        focusAnnotationPreviewBeforeSessionRemoval([sessionId], activeSessionId);
+      if (blockedByPreview()) return;
       let statusTransition: SessionStatusTransitionToken | null = null;
       let remoteStatus: RemotePendingStatusToken | null = null;
       let discardWorktreeChanges: true | undefined;
@@ -168,7 +175,7 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
               () => !remoteStatus || remoteProjectsStore.isPendingStatusCurrent(remoteStatus),
             ),
           );
-          if (!confirmation.confirmed || archiveBlockedByRunning(sessionId, deviceId)) {
+          if (!confirmation.confirmed || archiveBlockedByRunning(sessionId, deviceId) || blockedByPreview()) {
             if (remoteStatus) remoteProjectsStore.rollbackPendingStatus(remoteStatus);
             return;
           }
@@ -199,7 +206,7 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
             archivedAt: new Date().toISOString(),
           },
           (begin) => {
-            if (archiveBlockedByRunning(sessionId, deviceId)) return null;
+            if (archiveBlockedByRunning(sessionId, deviceId) || blockedByPreview()) return null;
             if (archivedRowStaysInList) leaveArchivedSession();
             let transition: SessionStatusTransitionToken | null = null;
             flushSync(() => {
@@ -368,6 +375,7 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
       const pendingUndo = deviceId ? getPendingOfflineArchiveUndo(deviceId, session.id) : undefined;
       if (pendingUndo) await pendingUndo.catch(() => {});
       if (!isDataOwnerGenerationCurrent(owner) || archiveBlockedByRunning(session.id, deviceId)) return false;
+      if (focusAnnotationPreviewBeforeSessionRemoval([session.id], activeSessionId)) return false;
       const result = await queueOfflineArchiveForSession(session);
       if (!isDataOwnerGenerationCurrent(owner)) return false;
       if (result === 'automation') {

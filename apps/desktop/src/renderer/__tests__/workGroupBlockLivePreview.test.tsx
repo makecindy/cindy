@@ -66,6 +66,10 @@ import {
   collectLiveWorkActivities,
   type WorkGroupChild,
 } from '@/components/chat/WorkGroupBlock';
+import {
+  focusAnnotationPreviewForHost,
+  focusAnnotationPreviewForHosts,
+} from '@/components/chat/messageStreamAnnotationGuard';
 import { __test_internals as expandMemory } from '@/hooks/useExpandedBlockMemory';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { groupWorkRuns, type RenderItem, type WorkGroupChildItem } from '@/components/chat/messageWorkGroups';
@@ -333,6 +337,54 @@ describe('running work fold (P4-2)', () => {
     expect(fold.querySelector('button')!.getAttribute('aria-expanded')).toBe('true');
     expect(onJump).toHaveBeenCalledTimes(2);
   });
+
+  it.each(['header', 'rhythm', 'requested reveal'] as const)(
+    'retains an annotated detail tail when opening a running summary through %s',
+    (entry) => {
+      vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+      const onJumpToMessage = vi.fn();
+      const props = {
+        pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+        blockId: 'work:summary-reveal',
+        isStreaming: true,
+        summary: true,
+        openTail: 1,
+        onJumpToMessage,
+        childItems: [
+          group('older', 1000, [tools('older-tools', [mkTool('old-step')])]),
+          group('live-tail', 1000, [tools('tail-tools', [mkTool('live-step')])], true),
+        ],
+      };
+      const view = render(createElement(WorkGroupBlock, props));
+      const summary = view.container.querySelector('[data-work-summary]')!;
+      const tail = summary.querySelector('[data-work-group-headless]');
+      expect(tail).not.toBeNull();
+      const preview = document.body.appendChild(document.createElement('div'));
+      preview.tabIndex = -1;
+      preview.dataset.previewAnnotationUnsaved = 'true';
+      preview.dataset.previewHost = 'work:live-tail';
+      preview.dataset.previewAncestorHosts = JSON.stringify([props.blockId, 'work:live-tail']);
+      preview.dataset.previewPersistentNarration = props.blockId;
+      const open = (requestKey: string) => {
+        if (entry === 'header') fireEvent.click(summary.querySelector('button')!);
+        else if (entry === 'rhythm') fireEvent.click(summary.querySelector('.work-rhythm-cluster')!);
+        else view.rerender(createElement(WorkGroupBlock, { ...props, expandRequestKey: requestKey }));
+      };
+      try {
+        open('blocked');
+        expect(summary.querySelector('[data-work-group-headless]')).toBe(tail);
+        expect(document.activeElement).toBe(preview);
+        expect(onJumpToMessage).not.toHaveBeenCalled();
+        preview.remove();
+        open('new-request');
+        expect(summary.querySelector('[data-work-group-headless]')).toBeNull();
+        expect(summary.querySelector('button')?.getAttribute('aria-expanded')).toBe('true');
+        if (entry === 'rhythm') expect(onJumpToMessage).toHaveBeenCalledOnce();
+      } finally {
+        preview.remove();
+      }
+    },
+  );
 });
 
 describe('WorkGroupBlock — running latest-three preview', () => {
@@ -352,6 +404,192 @@ describe('WorkGroupBlock — running latest-three preview', () => {
     expect(screen.getByTestId('assistant-progress')).toBeTruthy();
     clickGroup('chat.workGroup.workDetails');
     await waitFor(() => expect(screen.queryByTestId('assistant-progress')).toBeNull());
+  });
+
+  it('finds a portaled unsaved preview by work-group identity before collapsing', () => {
+    const makePortalPreview = (workGroupPreview: string) => {
+      const preview = document.body.appendChild(document.createElement('div'));
+      preview.dataset.previewAnnotationUnsaved = 'true';
+      preview.dataset.workGroupPreview = workGroupPreview;
+      preview.tabIndex = -1;
+      return preview;
+    };
+    const portalPreview = makePortalPreview('work:annotation');
+    const childItems: WorkGroupChild[] = [rendered('progress', 'Checking the market')];
+    try {
+      render(createElement(WorkGroupBlock, {
+        pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+        compact: true,
+        blockId: 'work:annotation',
+        isStreaming: false,
+        durationMs: 3000,
+        childItems,
+      }));
+      fireEvent.click(screen.getByRole('button'));
+      expect(screen.getByRole('button').getAttribute('aria-expanded')).toBe('true');
+
+      fireEvent.click(screen.getByRole('button'));
+      expect(screen.getByRole('button').getAttribute('aria-expanded')).toBe('true');
+      expect(document.activeElement).toBe(portalPreview);
+
+      portalPreview.remove();
+      makePortalPreview('work:other');
+      fireEvent.click(screen.getByRole('button'));
+      expect(screen.getByRole('button').getAttribute('aria-expanded')).toBe('false');
+    } finally {
+      document.querySelectorAll('[data-preview-annotation-unsaved="true"]').forEach((node) => node.remove());
+    }
+  });
+
+  it('keeps an outer group expanded for a nested descendant preview', () => {
+    const preview = document.body.appendChild(document.createElement('div'));
+    preview.dataset.previewAnnotationUnsaved = 'true';
+    preview.dataset.workGroupPreview = 'work:inner';
+    preview.dataset.previewAncestorHosts = JSON.stringify(['work:outer', 'work:inner']);
+    preview.tabIndex = -1;
+    try {
+      expect(focusAnnotationPreviewForHost('work:outer')).toBe(true);
+      expect(document.activeElement).toBe(preview);
+    } finally {
+      preview.remove();
+    }
+  });
+
+  it('limits persistent-tail exemptions to the retaining summary', () => {
+    const preview = document.body.appendChild(document.createElement('div'));
+    preview.dataset.previewAnnotationUnsaved = 'true';
+    preview.dataset.workGroupPreview = 'work:inner';
+    preview.dataset.previewAncestorHosts = JSON.stringify(['work:outer', 'work:inner']);
+    preview.dataset.previewPersistentNarration = 'work:outer';
+    preview.tabIndex = -1;
+    try {
+      expect(focusAnnotationPreviewForHost('work:outer')).toBe(false);
+      expect(focusAnnotationPreviewForHost('work:inner')).toBe(true);
+      expect(document.activeElement).toBe(preview);
+      delete preview.dataset.previewPersistentNarration;
+      expect(focusAnnotationPreviewForHost('work:outer')).toBe(true);
+      expect(document.activeElement).toBe(preview);
+    } finally {
+      preview.remove();
+    }
+  });
+
+  it('keeps a summary expanded while its tail owns an unsaved portaled preview', () => {
+    const { container } = render(createElement(WorkGroupBlock, {
+      pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      blockId: 'work:summary-tail',
+      isStreaming: true,
+      summary: true,
+      openTail: 1,
+      childItems: [
+        rendered('previous', 'Previous phase'),
+        group('tail', 3000, [rendered('tail-text', 'Tail image')], true),
+      ],
+    }));
+    const summaryHeader = () => container.querySelector<HTMLButtonElement>('[data-work-summary] button');
+    fireEvent.click(summaryHeader()!);
+    expect(summaryHeader()?.getAttribute('aria-expanded')).toBe('true');
+
+    const preview = document.body.appendChild(document.createElement('div'));
+    preview.tabIndex = -1;
+    preview.dataset.previewAnnotationUnsaved = 'true';
+    preview.dataset.previewHost = 'work:tail';
+    preview.dataset.previewAncestorHosts = JSON.stringify(['work:summary-tail', 'work:tail']);
+    preview.dataset.previewPersistentNarration = 'work:summary-tail';
+    try {
+      expect(focusAnnotationPreviewForHost('work:summary-tail')).toBe(false);
+      fireEvent.click(summaryHeader()!);
+      expect(summaryHeader()?.getAttribute('aria-expanded')).toBe('true');
+      expect(document.activeElement).toBe(preview);
+      expect(container.querySelector('[data-work-fold-tail]')).not.toBeNull();
+      expect(container.querySelector('[data-work-group-headless]')).toBeNull();
+
+      preview.remove();
+      fireEvent.click(summaryHeader()!);
+      expect(summaryHeader()?.getAttribute('aria-expanded')).toBe('false');
+    } finally {
+      document.querySelectorAll('[data-preview-annotation-unsaved="true"]').forEach((node) => node.remove());
+    }
+  });
+
+  it('focuses only previews owned by the requested host set', () => {
+    const makePreview = (hostId: string) => {
+      const preview = document.body.appendChild(document.createElement('div'));
+      preview.dataset.previewAnnotationUnsaved = 'true';
+      preview.dataset.previewHost = hostId;
+      preview.tabIndex = -1;
+      return preview;
+    };
+    const retained = makePreview('chip:retained');
+    let removed: HTMLElement | null = null;
+    try {
+      expect(focusAnnotationPreviewForHosts(['chip:removed'])).toBe(false);
+      removed = makePreview('chip:removed');
+      expect(focusAnnotationPreviewForHosts(['chip:removed'])).toBe(true);
+      expect(document.activeElement).toBe(removed);
+    } finally {
+      retained.remove();
+      removed?.remove();
+    }
+  });
+
+  it('scopes journal collapse guards to the subtree that owns the unsaved preview', async () => {
+    const makePortalPreview = (workGroupPreview: string, previewHost?: string) => {
+      const preview = document.body.appendChild(document.createElement('div'));
+      preview.dataset.previewAnnotationUnsaved = 'true';
+      preview.dataset.workGroupPreview = workGroupPreview;
+      if (previewHost) preview.dataset.previewHost = previewHost;
+      preview.tabIndex = -1;
+      return preview;
+    };
+    const childItems: WorkGroupChild[] = [
+      rendered('progress', 'Checking the market'),
+      tools('tools', [mkTool('search')], new Map([['search', 'ok']]), new Set(['search'])),
+    ];
+    try {
+      const { container } = render(createElement(WorkGroupBlock, {
+        pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+        journal: true,
+        blockId: 'work:journal',
+        isStreaming: false,
+        autoExpand: false,
+        expandable: true,
+        childItems,
+      }));
+      const header = container.querySelector('[data-teammate-process] > button') as HTMLElement;
+      fireEvent.click(header);
+      expect(header.getAttribute('aria-expanded')).toBe('true');
+      const segmentRoot = container.querySelector('[data-teammate-segment]') as HTMLElement;
+      const segmentHost = segmentRoot.dataset.workGroupSegmentHost as string;
+      const segment = segmentRoot.querySelector('button') as HTMLElement;
+      fireEvent.click(segment);
+      expect(segment.getAttribute('aria-expanded')).toBe('true');
+
+      const bodyPreview = makePortalPreview('work:journal', 'work:journal');
+      fireEvent.click(header);
+      expect(header.getAttribute('aria-expanded')).toBe('true');
+      expect(document.activeElement).toBe(bodyPreview);
+      fireEvent.click(segment);
+      await waitFor(() => expect(segment.getAttribute('aria-expanded')).toBe('false'));
+
+      bodyPreview.remove();
+      fireEvent.click(segment);
+      expect(segment.getAttribute('aria-expanded')).toBe('true');
+      const segmentPreview = makePortalPreview('work:journal', segmentHost);
+      fireEvent.click(header);
+      expect(header.getAttribute('aria-expanded')).toBe('true');
+      expect(document.activeElement).toBe(segmentPreview);
+      fireEvent.click(segment);
+      expect(segment.getAttribute('aria-expanded')).toBe('true');
+      expect(document.activeElement).toBe(segmentPreview);
+
+      segmentPreview.remove();
+      makePortalPreview('work:other');
+      fireEvent.click(header);
+      await waitFor(() => expect(header.getAttribute('aria-expanded')).toBe('false'));
+    } finally {
+      document.querySelectorAll('[data-preview-annotation-unsaved="true"]').forEach((node) => node.remove());
+    }
   });
 
   it('keeps lazy teammate history load and retry controls reachable without a live preview', () => {
@@ -579,6 +817,45 @@ describe('WorkGroupBlock — running latest-three preview', () => {
     clickGroup('chat.workGroup.worked:12s');
     expect(screen.getByTestId('direct-tool').textContent).toBe('git status');
     expect(screen.getByText('checking the current state')).toBeTruthy();
+  });
+
+  it('keeps a live preview mounted when expansion would replace its unsaved image editor', () => {
+    const preview = document.body.appendChild(document.createElement('div'));
+    preview.dataset.previewAnnotationUnsaved = 'true';
+    preview.dataset.workGroupPreview = 'work:live-annotation';
+    preview.tabIndex = -1;
+    try {
+      render(
+        createElement(WorkGroupBlock, {
+          pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+          blockId: 'work:live-annotation',
+          isStreaming: true,
+          childItems: [
+            tools('seg-1', [mkTool('t1'), mkTool('t2'), mkTool('t3'), mkTool('t4')]),
+          ],
+        }),
+      );
+      const header = screen.getByText('chat.workGroup.working').closest('button');
+      if (!header) throw new Error('Missing work-group header button');
+      const expandedTools = () =>
+        Array.from(document.querySelectorAll('[data-testid="direct-tool"]')).filter(
+          (node) => !node.closest('[data-live-work-preview="true"]'),
+        );
+      expect(document.querySelector('[data-live-work-preview="true"]')).toBeTruthy();
+
+      fireEvent.click(header);
+
+      expect(document.querySelector('[data-live-work-preview="true"]')).toBeTruthy();
+      expect(expandedTools()).toHaveLength(0);
+      expect(document.activeElement).toBe(preview);
+
+      preview.remove();
+      fireEvent.click(header);
+      expect(expandedTools()).toHaveLength(4);
+    } finally {
+      preview.remove();
+      document.querySelectorAll('[data-preview-annotation-unsaved="true"]').forEach((node) => node.remove());
+    }
   });
 
   it('shares thinking expansion state between the live preview and full work-group view', () => {

@@ -30,12 +30,16 @@ export function formatOrcaWorkerTitle(title: string | null | undefined): string 
 }
 
 export function getSessionRouteOwnerId(route: string): string | null {
-  const match = /^\/cc-agent\/([^/?#]+)(?:[?#]|$)/.exec(route);
-  if (!match?.[1]) return null;
+  const pathname = route.split(/[?#]/, 1)[0];
+  const match =
+    /^\/cc-agent\/([^/]+)$/.exec(pathname) ??
+    /^\/bots\/(?:remote\/[^/]+\/[^/]+\/|[^/]+\/)(?:session|history)\/([^/]+)$/.exec(pathname);
+  const sessionId = match?.[1];
+  if (!sessionId) return null;
   try {
-    return decodeURIComponent(match[1]);
+    return decodeURIComponent(sessionId);
   } catch {
-    return match[1];
+    return sessionId;
   }
 }
 

@@ -19,6 +19,10 @@ import { useTranslation } from 'react-i18next';
 import { soleLoginMethod } from '@cindy/auth-client';
 
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import {
+  focusUnsavedAnnotationPreview,
+  UnsavedAnnotationPreviewError,
+} from '@/components/chat/messageStreamAnnotationGuard';
 import { clearWorkersCache } from '@/features/cc-agent/hooks/useWorkers';
 import { setSelectedMachineOwner } from '@/features/device-link/selectedMachineStore';
 import { setCurrentAuthDeviceId, useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
@@ -531,12 +535,16 @@ export function AuthProvider({
   const syncAccounts = useCallback(() => authServiceRef.current!.syncAccounts(), []);
 
   const switchAccount = useCallback(
-    (accountKey: string, options?: { interruptConfirmed?: boolean }) =>
-      runDataOwnerBoundary(() =>
+    async (accountKey: string, options?: { interruptConfirmed?: boolean }) => {
+      if (focusUnsavedAnnotationPreview()) {
+        throw new UnsavedAnnotationPreviewError('Finish the image annotation before switching accounts');
+      }
+      await runDataOwnerBoundary(() =>
         options === undefined
           ? authServiceRef.current!.switchAccount(accountKey)
           : authServiceRef.current!.switchAccount(accountKey, options),
-      ),
+      );
+    },
     [runDataOwnerBoundary],
   );
 

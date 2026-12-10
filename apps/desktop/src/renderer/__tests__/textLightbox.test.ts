@@ -149,6 +149,33 @@ describe('TextLightbox — scroll lock parity', () => {
   });
 });
 
+
+describe('TextLightbox — source view host guard', () => {
+  it('routes every rendered-to-source transition through the annotation host guard', () => {
+    expect(source).toContain('const leaveMarkdownView = useCallback(');
+    expect(source).toContain('focusAnnotationPreviewForHost(filePath)');
+    expect(source.match(/setShowSource\(true\)/g)?.length).toBe(2);
+    expect(source.match(/leaveMarkdownView\(/g)?.length).toBe(3);
+    expect(source).toContain('<PreviewHostScope.Provider value={filePath}>');
+  });
+});
+
+describe('TextLightbox — standalone Mermaid annotation host', () => {
+  it('gives the fullscreen diagram branch the same host id and teardown guard', () => {
+    expect(detectRenderable('/x/diagram.mmd')).toEqual({ kind: 'text' });
+    expect(source).toContain('const textHostGuardActive =');
+    expect(source).toContain(
+      "renderable.kind === 'markdown' || /\\.(mmd|mermaid)$/i.test(filePath)",
+    );
+    expect(
+      source.match(/textHostGuardActive && focusAnnotationPreviewForHost\(filePath\)/g)?.length,
+    ).toBe(2);
+    expect(source).toMatch(
+      /<PreviewHostScope\.Provider value=\{filePath\}>\s*<MarkdownMermaidBlock/,
+    );
+  });
+});
+
 describe('TextLightbox — formatBytes', () => {
   it('formats sub-KB as bytes', () => {
     expect(formatBytes(0)).toBe('0 B');

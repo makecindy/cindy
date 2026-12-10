@@ -1,7 +1,7 @@
 import { openHtmlFileByPreference } from '@/components/chat/messageLinkActions';
 import { resolveSessionFileOrigin } from '@/lib/sessionFileOrigin';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Check, ChevronDown } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -21,6 +21,7 @@ import { createLogger } from '@/lib/logger';
 import { useFileTree, type DirEntry } from './hooks/useFileTree';
 import { fileBrowserApiFor } from '@/lib/fileBrowserTransport';
 import { useConfirmSwitchAwayIfDirty } from './hooks/useConfirmSwitchAwayIfDirty';
+import { useGuardedSessionNavigate } from '../embeddedSessionNavigation';
 import { useProjectFileList } from './hooks/useProjectFileList';
 import { useFileBrowserPreference } from '@/hooks/useFileBrowserPreference';
 import { FileTreeView, type FileTreeViewHandle, type PendingCreate } from './FileTreeView';
@@ -84,7 +85,7 @@ export function WorkdirBrowseSidebar({
   switchProjects,
 }: WorkdirBrowseSidebarProps) {
   const { t } = useTranslation();
-  const navigate = useNavigate();
+  const navigate = useGuardedSessionNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { confirm: confirmDialog } = useConfirmDialog();
   const [pendingCreate, setPendingCreate] = useState<PendingCreate | null>(null);
@@ -180,7 +181,7 @@ export function WorkdirBrowseSidebar({
     storeAddTab(workdir, remembered);
   }, [selectedPath, setSearchParams, workdir]);
 
-  const confirmSwitchAway = useConfirmSwitchAwayIfDirty();
+  const confirmSwitchAway = useConfirmSwitchAwayIfDirty(sessionId);
   const currentSelectedFile = searchParams.get('file');
   const canSwitchProject = hasSwitchableDocModeProject(
     switchProjects,

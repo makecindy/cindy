@@ -24,7 +24,8 @@ import { loadSidebarCallback } from '@/features/cc-agent/__tests__/loadSidebarCa
 import { clearLastView, saveLastChatView } from '@/features/cc-agent/lib/lastViewStore';
 import { isRemoteSessionWriteBlocked } from '@/features/cc-agent/lib/remoteSessionWriteGuard';
 import {
-  getVisibleSidebarSessionIds, pickSessionIdAfterRemoval, useCanRedirectAfterDelete, useDeletedSessionExit,
+  focusAnnotationPreviewBeforeSessionRemoval, getVisibleSidebarSessionIds, pickSessionIdAfterRemoval,
+  useCanRedirectAfterDelete, useDeletedSessionExit,
 } from '@/features/cc-agent/lib/sessionRemovalNavigation';
 
 vi.mock('@/hooks/useCCSessions', () => {
@@ -131,7 +132,8 @@ describe('useRemoteSessionExit (real remoteProjectsStore)', () => {
       const run = loadSidebarCallback('handleBulkDelete', {
         bulkActionPending: null, selectedSessions: selected, viewedSessionId: 'active',
         sidebarScrollRef: sidebar, getVisibleSidebarSessionIds, resolveSessionRemovalRedirect,
-        canRedirectAfterDelete, navigate, remoteProjectsStore, sessionService,
+        canRedirectAfterDelete, guardedNavigate: navigate, remoteProjectsStore, sessionService,
+        focusAnnotationPreviewBeforeSessionRemoval,
         confirmDialog: async () => true, summarizeWorktreesForRemoval: async () => ({}),
         isRemoteSessionWriteBlocked, makerChatStore: { closeSessionQuery: vi.fn(), purgeSession: vi.fn() },
         discardComposerDraft: vi.fn(), cleanupSessionLayoutPrefs: vi.fn(), setBulkActionPending: vi.fn(),

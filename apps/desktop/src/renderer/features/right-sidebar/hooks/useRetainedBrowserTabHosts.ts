@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
+import { hasUnsavedAnnotationPreviewForHosts } from '@/components/chat/messageStreamAnnotationGuard';
 import { browserWebviewPool } from '../lib/browserWebviewPool';
 import { isTabHostedHere } from '../lib/tabHosting';
 import { getBucket, subscribe } from '../store';
@@ -35,6 +36,10 @@ export function useRetainedBrowserTabHosts(
     };
   }, []);
 
+  function ownsUnsavedPreview(host: TabBodyHostDescriptor): boolean {
+    return hasUnsavedAnnotationPreviewForHosts([host.sessionId, host.tab.id]);
+  }
+
   const hosts: TabBodyHostDescriptor[] = [];
   const remaining = new Map(current.map((host) => [host.tab.id, host]));
   for (const host of previous.current) {
@@ -45,15 +50,17 @@ export function useRetainedBrowserTabHosts(
       continue;
     }
     if (!host.sessionId || !isTabHostedHere(host.tab.id)) continue;
-    if (!browserWebviewPool.peek(host.tab.id)) continue;
+    const hasPooledGuest = Boolean(browserWebviewPool.peek(host.tab.id));
+    const hasUnsavedPreview = ownsUnsavedPreview(host);
+    if (!hasPooledGuest && !hasUnsavedPreview) continue;
     const bucket = getBucket(host.sessionId);
     const tab = bucket.hydrated && bucket.tabs.find((candidate) => candidate.id === host.tab.id);
-    if (tab && canHostGuest(tab)) hosts.push({ ...host, tab });
+    if (tab && (hasUnsavedPreview || canHostGuest(tab))) hosts.push({ ...host, tab });
   }
   hosts.push(...remaining.values());
 
   useLayoutEffect(() => {
-    previous.current = hosts.filter(({ tab }) => canHostGuest(tab));
+    previous.current = hosts;
   });
 
   return hosts;

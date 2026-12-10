@@ -4,7 +4,7 @@ import { FileTypeIcon } from '@/components/ui/file-type-icon';
 import { GeneratedPluginPackage } from './GeneratedPluginPackage';
 import { useSessionQuickSend } from './SessionQuickSendContext';
 import { CHAT_FOCUS_CLASS, CHAT_COLOR_TRANSITION_CLASS } from './chatChrome';
-import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { ChevronDown, ChevronUp, Globe2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -32,6 +32,8 @@ import { useChatSessionFile } from './ChatSessionFileContext';
 import { useFileChipContextMenu } from './useFileChipContextMenu';
 import { activateInlineLinkFromKeyboard } from './linkInteraction';
 import { ImageLightbox } from './ImageLightbox';
+import { PreviewHostScope } from './AttachmentCollectionContext';
+import { focusAnnotationPreviewForHosts } from './messageStreamAnnotationGuard';
 import { TextLightbox } from './lazyPreviewLightboxes';
 import { ModelLightbox } from './ModelLightbox';
 import { isHtmlFilePath, openHtmlFileByPreference } from './messageLinkActions';
@@ -214,10 +216,12 @@ type GeneratedFilePresentation = 'default' | 'bot-primary' | 'bot-related';
 
 function GeneratedFileChip({
   file,
+  hostId,
   presentation = 'default',
   pending = false,
 }: {
   file: GeneratedFileRef;
+  hostId: string;
   presentation?: GeneratedFilePresentation;
   pending?: boolean;
 }) {
@@ -428,7 +432,15 @@ function GeneratedFileChip({
         )}
       </button>
       {ctxMenu.menu}
-      {lightboxSrc && <ImageLightbox src={lightboxSrc} onClose={() => setLightboxSrc(null)} />}
+      {lightboxSrc && (
+        <PreviewHostScope.Provider value={hostId}>
+          <ImageLightbox
+            src={lightboxSrc}
+            onClose={() => setLightboxSrc(null)}
+            onSourceChangeCancelled={(displayed) => setLightboxSrc(displayed.src)}
+          />
+        </PreviewHostScope.Provider>
+      )}
       {textLightboxOpen && (
         <TextLightbox
           filePath={file.path}
@@ -705,6 +717,9 @@ export const GeneratedFilesCard = memo(function GeneratedFilesCard({
   onVisibilityChange?: (checkKey: string, visible: boolean) => void;
 }) {
   const { t } = useTranslation();
+  const generatedFilesHostId = useId();
+  const chipHostId = (file: GeneratedFileRef): string =>
+    `${generatedFilesHostId}:${file.path}`;
   const fileCtx = useChatSessionFile();
   const writableSession = useSessionQuickSend();
   const remoteOrigin = isRemoteFileOrigin(fileCtx.origin) ? fileCtx.origin : null;
@@ -886,6 +901,7 @@ export const GeneratedFilesCard = memo(function GeneratedFilesCard({
     const { primary, related } = partitionBotGeneratedFiles(existing, fileCtx.workingDir);
     const visiblePrimary = expanded ? primary : primary.slice(0, MAX_VISIBLE_BOT_ARTIFACTS);
     const hiddenPrimaryCount = primary.length - visiblePrimary.length;
+    const hiddenPrimaryHostIds = primary.slice(MAX_VISIBLE_BOT_ARTIFACTS).map(chipHostId);
 
     const card = (
       <div
@@ -903,6 +919,7 @@ export const GeneratedFilesCard = memo(function GeneratedFilesCard({
                 <GeneratedFileChip
                   key={file.path}
                   file={file}
+                  hostId={chipHostId(file)}
                   presentation="bot-primary"
                   pending={pendingPaths.has(file.path)}
                 />
@@ -921,7 +938,10 @@ export const GeneratedFilesCard = memo(function GeneratedFilesCard({
             {expanded && primary.length > MAX_VISIBLE_BOT_ARTIFACTS ? (
               <button
                 type="button"
-                onClick={() => setExpanded(false)}
+                onClick={() => {
+                  if (focusAnnotationPreviewForHosts(hiddenPrimaryHostIds)) return;
+                  setExpanded(false);
+                }}
                 className="flex h-7 w-fit items-center gap-1 rounded-full px-2.5 py-1.5 text-13 text-[var(--text-secondary)] transition-colors hover:bg-[var(--cmd-palette-item-hover)]"
               >
                 {t('chat.generatedFiles.showLess')}
@@ -934,7 +954,10 @@ export const GeneratedFilesCard = memo(function GeneratedFilesCard({
           <div className="flex flex-col items-start gap-2">
             <button
               type="button"
-              onClick={() => setRelatedExpanded((value) => !value)}
+              onClick={() => {
+                if (relatedExpanded && focusAnnotationPreviewForHosts(related.map(chipHostId))) return;
+                setRelatedExpanded((value) => !value);
+              }}
               aria-expanded={relatedExpanded}
               className="flex h-7 items-center gap-1 rounded-full px-2.5 py-1.5 text-12 text-[var(--text-tertiary)] transition-colors hover:bg-[var(--cmd-palette-item-hover)] hover:text-[var(--text-secondary)]"
             >
@@ -951,6 +974,7 @@ export const GeneratedFilesCard = memo(function GeneratedFilesCard({
                   <GeneratedFileChip
                     key={file.path}
                     file={file}
+                    hostId={chipHostId(file)}
                     presentation="bot-related"
                     pending={pendingPaths.has(file.path)}
                   />
@@ -981,7 +1005,7 @@ export const GeneratedFilesCard = memo(function GeneratedFilesCard({
     <div data-render-item-key={renderItemKey} className="my-1 flex flex-col gap-2">
       {installSessionId && candidates.map((file) => (
         <GeneratedPluginPackage key={JSON.stringify([file.path, file.packageToolUseId])} path={file.path} sessionId={installSessionId}>
-          <GeneratedFileChip file={file} />
+          <GeneratedFileChip file={file} hostId={chipHostId(file)} />
         </GeneratedPluginPackage>
       ))}
       {!hasOnlyArtifacts && (
@@ -994,6 +1018,7 @@ export const GeneratedFilesCard = memo(function GeneratedFilesCard({
           <GeneratedFileChip
             key={f.path}
             file={f}
+            hostId={chipHostId(f)}
             pending={pendingPaths.has(f.path)}
           />
         ))}
@@ -1014,7 +1039,15 @@ export const GeneratedFilesCard = memo(function GeneratedFilesCard({
         {expanded && filesForList.length > MAX_VISIBLE_FILES && (
           <button
             type="button"
-            onClick={() => setExpanded(false)}
+            onClick={() => {
+              if (
+                focusAnnotationPreviewForHosts(
+                  filesForList.slice(MAX_VISIBLE_FILES).map(chipHostId),
+                )
+              )
+                return;
+              setExpanded(false);
+            }}
             className={cn(
               'inline-flex items-center gap-1 h-7 px-2.5 py-1.5 rounded-full',
               'text-13 text-[var(--text-secondary)]',

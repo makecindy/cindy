@@ -76,10 +76,12 @@ export function ThumbnailStrip({
   attachments,
   onRemove,
   onUpdate,
+  annotationDisabled = false,
 }: {
   attachments: AttachedFile[];
   onRemove: (id: string) => void;
   onUpdate: (id: string, patch: Partial<AttachedFile>) => void;
+  annotationDisabled?: boolean;
 }) {
   const collection: AttachmentCollectionItem[] = attachments.flatMap((file) => {
     const media = file.category === 'image' && Boolean(file.url || file.base64);
@@ -94,11 +96,17 @@ export function ThumbnailStrip({
             media,
             image: media
               ? {
-                  annotationEdit: {
-                    initialStrokes: file.annotationStrokes,
-                    onSave: (result: { strokes: ImageAnnotationStroke[] }) =>
-                      applyAnnotationEdit(file, result, onUpdate),
-                  },
+                  initialStrokes: file.annotationStrokes,
+                  annotationDisabled,
+                  annotationEdit: annotationDisabled
+                    ? undefined
+                    : {
+                        initialStrokes: file.annotationStrokes,
+                        onDraftChange: (result: { strokes: ImageAnnotationStroke[] }) =>
+                          applyAnnotationEdit(file, result, onUpdate),
+                        onSave: (result: { strokes: ImageAnnotationStroke[] }) =>
+                          applyAnnotationEdit(file, result, onUpdate),
+                      },
                 }
               : undefined,
           },
@@ -109,7 +117,13 @@ export function ThumbnailStrip({
     <AttachmentCollectionContext.Provider value={collection}>
       <div className="scrollbar-hide flex items-center gap-2 overflow-x-auto pb-2 pl-0 pr-2 pt-2">
       {attachments.map((file) => (
-        <ThumbnailItem key={file.id} file={file} onRemove={onRemove} onUpdate={onUpdate} />
+        <ThumbnailItem
+          key={file.id}
+          file={file}
+          onRemove={onRemove}
+          onUpdate={onUpdate}
+          annotationDisabled={annotationDisabled}
+        />
       ))}
     </div>
     </AttachmentCollectionContext.Provider>
@@ -120,10 +134,12 @@ function ThumbnailItem({
   file,
   onRemove,
   onUpdate,
+  annotationDisabled,
 }: {
   file: AttachedFile;
   onRemove: (id: string) => void;
   onUpdate: (id: string, patch: Partial<AttachedFile>) => void;
+  annotationDisabled: boolean;
 }) {
   const { t } = useTranslation();
   const [isHovered, setIsHovered] = useState(false);
@@ -131,6 +147,7 @@ function ThumbnailItem({
   const [popoverPos, setPopoverPos] = useState<{ top: number; left: number } | null>(null);
 
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
+  const [imageRequestId, setImageRequestId] = useState(0);
   const [textLightboxOpen, setTextLightboxOpen] = useState(false);
   const [thumbNaturalSize, setThumbNaturalSize] = useState<{
     src: string;
@@ -156,7 +173,10 @@ function ThumbnailItem({
     setIsHovered(false);
     if (file.category === 'image') {
       const src = file.url ?? (file.base64 ? `data:${file.mimeType};base64,${file.base64}` : null);
-      if (src) setLightboxSrc(src);
+      if (src) {
+        setImageRequestId((id) => id + 1);
+        setLightboxSrc(src);
+      }
       return;
     }
     if (isDownloadOnly) return;
@@ -312,11 +332,17 @@ function ThumbnailItem({
       {lightboxSrc && (
         <ImageLightbox
           src={lightboxSrc}
+          requestId={imageRequestId}
+          initialItemId={file.id}
           onClose={() => setLightboxSrc(null)}
+          onSourceChangeCancelled={(displayed) => setLightboxSrc(displayed.src)}
+          annotationDisabled={annotationDisabled}
+          initialStrokes={file.annotationStrokes}
           annotationEdit={
-            file.category === 'image' && (file.url || file.base64)
+            !annotationDisabled && file.category === 'image' && (file.url || file.base64)
               ? {
                   initialStrokes: file.annotationStrokes,
+                  onDraftChange: (result) => applyAnnotationEdit(file, result, onUpdate),
                   onSave: (result) => applyAnnotationEdit(file, result, onUpdate),
                 }
               : undefined

@@ -12,6 +12,7 @@ import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
 import { readBindingActionState } from '../lib/sessionBindingAction';
 import { isRemoteSessionWriteBlocked } from '../lib/remoteSessionWriteGuard';
+import { focusAnnotationPreviewBeforeSessionRemoval } from '../lib/sessionRemovalNavigation';
 import {
   canQueueOfflineSessionArchive,
   queueOfflineArchiveForSession,
@@ -114,7 +115,7 @@ export function useBulkSessionArchive({
       confirmText: t('ccAgent.sidebar.bulkSelection.confirmArchive.confirm'),
       cancelText: t('ccAgent.sidebar.bulkSelection.confirmArchive.cancel'),
     });
-    if (!ok) return;
+    if (!ok || focusAnnotationPreviewBeforeSessionRemoval(candidates.map((session) => session.id), viewedSessionId)) return;
 
     setBulkActionPending('archive');
     const failed: string[] = [];
@@ -122,6 +123,10 @@ export function useBulkSessionArchive({
     try {
       for (const session of candidates) {
         if (canQueueOfflineSessionArchive(session)) {
+          if (focusAnnotationPreviewBeforeSessionRemoval([session.id], viewedSessionId)) {
+            failed.push(session.id);
+            continue;
+          }
           const queued = (await queueOfflineArchiveForSession(session)) === 'queued';
           if (queued) {
             queuedOffline += 1;
@@ -133,6 +138,10 @@ export function useBulkSessionArchive({
         }
         try {
           const statusWriteTarget = await sessionService.resolveStatusWriteTarget(session.id);
+          if (focusAnnotationPreviewBeforeSessionRemoval([session.id], viewedSessionId)) {
+            failed.push(session.id);
+            continue;
+          }
           await sessionService.setStatus(session.id, 'archived', statusWriteTarget);
           makerChatStore.closeSessionQuery(session.id, undefined, { onlyIfIdle: true });
           if (statusWriteTarget.kind === 'local') {

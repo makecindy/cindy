@@ -362,8 +362,8 @@ export function useOrcaWorkerSelection({
 
   const handleSwitchFocus = useCallback(
     (workerId: string) => {
-      clearSelectionHints();
       const worker = workersRef.current.find((item) => item.workerId === workerId);
+      clearSelectionHints();
       void switchOrcaWorkerFocus(leadSessionId, workerId, {
         isDone: worker?.status === 'done',
         acknowledgeDone: viewVisible ? acknowledgeDoneWorker : undefined,

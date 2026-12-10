@@ -11,7 +11,10 @@ vi.mock('@/components/markdown/PlaintextEditor', async () => {
   const { forwardRef, useImperativeHandle } = await import('react');
   return {
     PlaintextEditor: forwardRef(({ initialValue }: { initialValue: string }, ref) => {
-      useImperativeHandle(ref, () => ({ scrollToLine: vi.fn(), search: { clear: vi.fn(), findAll: vi.fn(() => 0), setActive: vi.fn() } }));
+      useImperativeHandle(ref, () => ({
+        scrollToLine: vi.fn(),
+        search: { clear: vi.fn(), findAll: vi.fn(() => 0), setActive: vi.fn() },
+      }));
       return <pre>{initialValue}</pre>;
     }),
   };
@@ -117,6 +120,93 @@ describe('TextLightbox Markdown document image preview', () => {
       await vi.advanceTimersByTimeAsync(250);
     });
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it('keeps an unsaved annotated image host mounted before leaving Markdown view', async () => {
+    vi.useFakeTimers();
+    setupElectronApi(SAMPLE_MD);
+    render(<TextLightbox filePath="/repo/docs/guide.md" onClose={vi.fn()} />);
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync();
+    });
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('chat.media.nextImage') }));
+    fireEvent.click(screen.getByRole('button', { name: 'Light 1' }));
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync();
+    });
+    const imagePreview = document.querySelector('[data-preview-window-mode]') as HTMLElement;
+    expect(imagePreview.dataset.previewHost).toBe('/repo/docs/guide.md');
+    imagePreview.dataset.previewAnnotationUnsaved = 'true';
+
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('attachmentPreview.find') }));
+    expect(document.querySelector('[data-text-lightbox-search-root]')).not.toBeNull();
+    expect(document.querySelector('pre')?.textContent).not.toBe(SAMPLE_MD);
+    expect(document.activeElement).toBe(imagePreview);
+
+    const textHeaderMore = document.querySelector(
+      `[data-text-lightbox-card] button[aria-label="${i18n.t('attachmentPreview.more')}"]`,
+    ) as HTMLElement;
+    fireEvent.keyDown(textHeaderMore, { key: 'Enter' });
+    fireEvent.click(screen.getByText(i18n.t('attachmentPreview.source')));
+    expect(document.querySelector('[data-text-lightbox-search-root]')).not.toBeNull();
+    expect(document.querySelector('pre')?.textContent).not.toBe(SAMPLE_MD);
+    expect(document.activeElement).toBe(imagePreview);
+  });
+
+
+  it.each(['close button', 'scrim'])('keeps the document host open before an unsaved image preview closes via %s', async (entry) => {
+    vi.useFakeTimers();
+    setupElectronApi(SAMPLE_MD);
+    const onClose = vi.fn();
+    render(<TextLightbox filePath="/repo/docs/guide.md" onClose={onClose} />);
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync();
+    });
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('chat.media.nextImage') }));
+    fireEvent.click(screen.getByRole('button', { name: 'Light 1' }));
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync();
+    });
+    const imagePreview = document.querySelector('[data-preview-window-mode]') as HTMLElement;
+    imagePreview.dataset.previewAnnotationUnsaved = 'true';
+    const target = entry === 'close button'
+      ? document.querySelector(`[data-text-lightbox-card] button[aria-label="${i18n.t('chat.lightbox.close')}"]`)
+      : document.querySelector('[data-preview-scrim]');
+    fireEvent.click(target as HTMLElement);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(document.querySelector('[data-text-lightbox-overlay]')).not.toBeNull();
+    expect(document.activeElement).toBe(imagePreview);
+  });
+
+  it('resets the gallery to the clicked image when the same source is reopened', async () => {
+    vi.useFakeTimers();
+    setupElectronApi(SAMPLE_MD);
+    render(<TextLightbox filePath="/repo/docs/guide.md" onClose={vi.fn()} />);
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync();
+    });
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('chat.media.nextImage') }));
+    fireEvent.click(screen.getByRole('button', { name: 'Light 1' }));
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync();
+    });
+    const imagePreview = document.querySelector('[data-preview-window-mode]') as HTMLElement;
+    expect(screen.getByText('2 / 3')).toBeTruthy();
+    fireEvent.click(
+      imagePreview.querySelector(`button[aria-label="${i18n.t('chat.media.nextImage')}"]`) as HTMLElement,
+    );
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync();
+    });
+    expect(screen.getByText('3 / 3')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Light 1' }));
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync();
+    });
+    expect(screen.getByText('2 / 3')).toBeTruthy();
   });
 
   it('rewrites Markdown document images to cindy-remote-media:// in remote device sessions', async () => {

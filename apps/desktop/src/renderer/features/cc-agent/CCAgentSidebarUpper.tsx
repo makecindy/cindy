@@ -41,7 +41,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useNavigate, useMatch, useLocation } from 'react-router-dom';
+import { useMatch, useLocation, type NavigateFunction } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { projectDraftSessionTitle } from '@cindy/maker-shared/session-title';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
@@ -206,6 +206,7 @@ import {
   useRemoteHostProjectOrders,
 } from './hooks/useRemoteHostProjectOrders';
 import { isTaskListSession, isOrcaWorkerSession, orcaWorkerSessionRoute, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
+import { useGuardedSessionNavigate } from './embeddedSessionNavigation';
 import {
   buildProjectKeyComparisonSet,
   findProjectRepresentativeKey,
@@ -234,6 +235,7 @@ import {
 import { advanceViewedPriorityHold, partitionCindyMakeSessions, sortSessionsForMainList } from './lib/mainListModel';
 import { toStoredSessionTitle } from './lib/sessionDisplayTitle';
 import {
+  focusAnnotationPreviewBeforeSessionRemoval,
   getVisibleInboxTargets,
   getVisibleSidebarSessionIds,
   isSessionRemovalRouteCurrent,
@@ -762,9 +764,11 @@ export function CCAgentSidebarUpper() {
     }
     return next;
   }, [scheduleSessionIndex, remoteScheduleIndex]);
-  const navigate = useNavigate();
-
-  const { search } = useLocation();
+  const { pathname, search } = useLocation();
+  const guardedNavigate = useGuardedSessionNavigate({
+    pathname,
+    sessionId: viewedSessionId ?? viewedBotSessionId,
+  });
   const filesDeviceId = filesSessionId ? new URLSearchParams(search).get('device') : null;
   const filesSession = useMemo(
     () => resolveDocModeFilesSession(allSessionsForAttention, filesSessionId, remoteProjectSessions, filesDeviceId),
@@ -958,7 +962,7 @@ export function CCAgentSidebarUpper() {
                 allSessionsForAttention={allSessionsForAttention}
                 allSessionsForNotification={allSessionsForAttentionRaw}
                 remoteSessionsForNotification={remoteProjectSessionsRaw}
-                navigate={navigate}
+                navigate={guardedNavigate}
                 activeSessionId={activeSessionId}
                 viewedSessionId={viewedSessionId}
                 viewedSessionSource={viewedSessionSource}
@@ -983,7 +987,7 @@ export function CCAgentSidebarUpper() {
             )}
           >
             <CollapsedView
-              navigate={navigate}
+              navigate={guardedNavigate}
               allSearchProjects={visibleSearchProjects}
               pinnedSearchSessions={searchProjectGroups.pinned}
               searchableSessionIds={visibleSearchSessionIds}
@@ -1014,7 +1018,7 @@ interface ExpandedProps {
   allSessionsForAttention: Session[];
   allSessionsForNotification: Session[];
   remoteSessionsForNotification: Session[];
-  navigate: ReturnType<typeof useNavigate>;
+  navigate: NavigateFunction;
   activeSessionId: string | undefined;
   viewedSessionId: string | undefined;
   viewedSessionSource: string | null | undefined;
@@ -1072,6 +1076,7 @@ function ExpandedView({
   searchResultTaskMenu,
   searchTaskMenuHandlersRef,
 }: ExpandedProps) {
+  const guardedNavigate = navigate;
   const { t, i18n } = useTranslation();
   const location = useLocation();
   const localPlatform = window.electronAPI.platform;
@@ -1117,7 +1122,7 @@ function ExpandedView({
         viewedSessionId &&
         affectedSessionIds.includes(viewedSessionId)
       ) {
-        navigate('/cc-agent');
+        guardedNavigate('/cc-agent');
       }
     },
   );
@@ -1156,7 +1161,7 @@ function ExpandedView({
       if (deviceId && (action === 'edit' || action === 'delete')) return;
 
       if (action === 'edit') {
-        navigate(`/cc-agent/scheduled?focus=${encodeURIComponent(scheduleId)}&edit=${Date.now()}`);
+        guardedNavigate(`/cc-agent/scheduled?focus=${encodeURIComponent(scheduleId)}&edit=${Date.now()}`);
         return;
       }
 
@@ -1213,7 +1218,7 @@ function ExpandedView({
           cleanup();
           void (async () => {
             const target = sessionsRef.current.find((s) => s.id === sessionId);
-            navigate(await resolveSessionRoute(sessionId, target));
+            guardedNavigate(await resolveSessionRoute(sessionId, target));
           })();
         });
         timer = setTimeout(cleanup, 15_000);
@@ -2721,7 +2726,7 @@ function ExpandedView({
         if (worker) {
           makerChatStore.setAskUserViewerState(worker.chatSessionId, 'expanded');
           const search = target.deviceLinkDeviceId ? new URLSearchParams({ device: target.deviceLinkDeviceId }).toString() : '';
-          navigate(orcaWorkerSessionRoute(id, worker.workerSessionId, search));
+          guardedNavigate(orcaWorkerSessionRoute(id, worker.workerSessionId, search));
           return;
         }
         if (makerChatStore.getRunningSnapshot().get(id)?.hasPendingAskUser) {
@@ -2730,7 +2735,7 @@ function ExpandedView({
       }
       if (id === activeSessionIdRef.current) return;
       if (import.meta.env.DEV) perfLog.debug(`sidebar:click sid=${id}`);
-      navigate(await resolveSessionRoute(id, target));
+      guardedNavigate(await resolveSessionRoute(id, target));
     },
   );
 
@@ -2752,12 +2757,12 @@ function ExpandedView({
       const target = pickAdjacentSessionId(visibleIds, activeId, direction);
       if (!target) return;
       if (target.kind === 'new-task') {
-        navigate('/cc-agent/new', { state: makeGenericNewMakerRouteState(location.pathname) });
+        guardedNavigate('/cc-agent/new', { state: makeGenericNewMakerRouteState(location.pathname) });
         return;
       }
       void handleSessionClick(target.sessionId);
     });
-  }, [handleSessionClick, location.pathname, navigate, sessionSwitchEnabled]);
+  }, [handleSessionClick, guardedNavigate, location.pathname, sessionSwitchEnabled]);
 
   useAppShortcut('switch-session-1', () => handleSwitchSessionSlot(0), {
     enabled: sessionSwitchEnabled,
@@ -2850,7 +2855,7 @@ function ExpandedView({
           workingDir: project.workingDir,
         },
       );
-      navigate('/cc-agent/new', {
+      guardedNavigate('/cc-agent/new', {
         state: makeProjectNewMakerRouteState({
           deviceId: project.deviceLinkDeviceId ?? null,
           deviceName: project.deviceLinkDeviceName ?? null,
@@ -2876,13 +2881,13 @@ function ExpandedView({
         target = deviceTarget;
       }
       handleClearSelection();
-      navigate('/cc-agent/new', {
+      guardedNavigate('/cc-agent/new', {
         state: makeDialogueNewMakerRouteState(target),
       });
     });
 
   const handleImportFromTools = useStableCallback((project: ProjectNode) => {
-    navigate(`/settings?tab=import&project=${encodeURIComponent(project.workingDir)}`);
+    guardedNavigate(`/settings?tab=import&project=${encodeURIComponent(project.workingDir)}`);
   });
 
   const handleOpenInExplorer = useStableCallback(async (workingDir: string) => {
@@ -2900,7 +2905,7 @@ function ExpandedView({
   const handleBrowseFiles = useStableCallback((project: ProjectNode) => {
       const candidates = project.deviceLinkDeviceId ? remoteProjectSessions : sessions;
       const href = projectFilesRoute(project, activeSessionId, candidates, localPlatform);
-      if (href) navigate(href);
+      if (href) guardedNavigate(href);
       else toast.warning(t('ccAgent.sidebar.browseEmpty'));
     });
 
@@ -3167,7 +3172,7 @@ function ExpandedView({
         const key = pickSessionIdAfterRemoval(queue, removed, anchor) ?? remaining[0];
         const next = key ? available.get(key) : undefined;
         if (next) void handleSessionClick(next.sessionId);
-        else navigate('/cc-agent/new', { state: makeGenericNewMakerRouteState('/cc-agent/new') });
+        else guardedNavigate('/cc-agent/new', { state: makeGenericNewMakerRouteState('/cc-agent/new') });
       };
       if (action === 'complete' && canHandleOfflineInbox && offlineDeviceId && session) {
         const rawHostSession =
@@ -3430,7 +3435,7 @@ function ExpandedView({
       cancelText: t('ccAgent.sidebar.bulkSelection.confirmDelete.cancel'),
       confirmVariant: 'destructive',
     });
-    if (!ok) return;
+    if (!ok || focusAnnotationPreviewBeforeSessionRemoval(candidates.map((session) => session.id), viewedSessionId)) return;
 
     const orderedSessionIdsBeforeDelete = getVisibleSidebarSessionIds(sidebarScrollRef.current);
     setBulkActionPending('delete');
@@ -3439,9 +3444,13 @@ function ExpandedView({
     let localTaskDeleted = false;
     try {
       for (const session of candidates) {
-        makerChatStore.closeSessionQuery(session.id);
         try {
           const statusWriteTarget = await sessionService.resolveStatusWriteTarget(session.id);
+          if (focusAnnotationPreviewBeforeSessionRemoval([session.id], viewedSessionId)) {
+            failed.add(session.id);
+            continue;
+          }
+          makerChatStore.closeSessionQuery(session.id);
           await sessionService.setStatus(session.id, 'deleted', statusWriteTarget, undefined,
             session.sideChatPromoted ? 'task' : undefined);
           if (statusWriteTarget.kind === 'device-link') {
@@ -3474,7 +3483,7 @@ function ExpandedView({
           viewedSessionId,
           orderedSessionIdsBeforeDelete,
         );
-        if (canRedirectAfterDelete()) navigate(redirectRoute ?? '/cc-agent');
+        if (canRedirectAfterDelete()) guardedNavigate(redirectRoute ?? '/cc-agent');
       }
 
       setSelectedSessionIds((prev) => {
@@ -3504,7 +3513,7 @@ function ExpandedView({
 
   const handleBulkArchive = useBulkSessionArchive({
     bulkActionPending, selectedSessions, runningSessionIds, confirmDialog,
-    patchLocal, refreshSessions, viewedSessionId, navigate, setBulkActionPending,
+    patchLocal, refreshSessions, viewedSessionId, navigate: guardedNavigate, setBulkActionPending,
     setSelectedSessionIds, setSelectionAnchorSessionId,
   });
 
@@ -3516,7 +3525,7 @@ function ExpandedView({
     refreshSessions,
     patchLocal,
     viewedSessionId,
-    navigate,
+    navigate: guardedNavigate,
   });
 
   const handleRemoveProject = useStableCallback(async (project: ProjectNode) => {
@@ -3639,7 +3648,7 @@ function ExpandedView({
                 workingDir: directory,
               },
             );
-            navigate('/cc-agent/new', {
+            guardedNavigate('/cc-agent/new', {
               state: makeProjectNewMakerRouteState({
                 deviceId: targetDeviceId,
                 deviceName: creatingProject.target?.deviceName ?? null,
@@ -3786,7 +3795,7 @@ function ExpandedView({
               onAction={handleActionClick} onRename={handleRename} onTogglePin={handleTogglePin}
               onMoveSession={handleMoveSession} projectOptions={projectPickerOptions} onSelect={(id) => {
               clearNotification(id);
-              navigate('/cc-agent/' + encodeURIComponent(id));
+              guardedNavigate('/cc-agent/' + encodeURIComponent(id));
             }} />
             {remoteSessionBootstrapFailures.length > 0 && !hasVisibleSidebarContent ? (
               <>
@@ -4087,7 +4096,7 @@ function ExpandedView({
 }
 
 interface CollapsedProps {
-  navigate: ReturnType<typeof useNavigate>;
+  navigate: NavigateFunction;
   allSearchProjects: ProjectNode[];
   pinnedSearchSessions: readonly Session[];
   searchableSessionIds: string[];
@@ -4121,6 +4130,7 @@ function CollapsedView({
   onReorderPinned,
   searchResultTaskMenu,
 }: CollapsedProps) {
+  const guardedNavigate = navigate;
   const location = useLocation();
   const isCollapsed = useSidebarCollapsedState();
   const projectFilterRequest = useConversationSearchRequest();
@@ -4149,7 +4159,7 @@ function CollapsedView({
         handleOpenNewInNewWindow();
         return;
       }
-      navigate('/cc-agent/new', { state: makeGenericNewMakerRouteState(location.pathname) });
+      guardedNavigate('/cc-agent/new', { state: makeGenericNewMakerRouteState(location.pathname) });
     });
 
   const attachedSessionIds = useAttachedSessionIds();
@@ -4181,7 +4191,7 @@ function CollapsedView({
           forceSearch={isCollapsed && projectFilterRequest != null}
           renderSearch={({ defaultOpen, onOpenChange }) => (
             <ConversationSearchBox
-              navigate={navigate}
+              navigate={guardedNavigate}
               allKnownProjects={allSearchProjects}
               pinnedSessions={pinnedSearchSessions}
               allowedSessionIds={searchableSessionIds}
@@ -4223,7 +4233,7 @@ function CollapsedView({
       <div className="my-1.5 h-px w-[22px] shrink-0 bg-sidebar-border" aria-hidden />
 
       <RailNav
-        navigate={navigate}
+        navigate={guardedNavigate}
         sessions={sessions}
         activeSessionId={activeSessionId}
         manualPinnedOrder={manualPinnedOrder}

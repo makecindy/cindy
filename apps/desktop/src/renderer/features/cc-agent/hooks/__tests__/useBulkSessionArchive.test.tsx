@@ -52,6 +52,26 @@ beforeEach(() => {
 });
 afterEach(() => { for (const id of ['selected', 'other']) discardDraft(id); cleanup(); });
 describe('sidebar multi-selection archive', () => {
+  it('does not start archive writes when a selected task gains an annotation during confirmation', async () => {
+    const preview = document.createElement('button');
+    preview.dataset.previewAnnotationUnsaved = 'true';
+    preview.dataset.previewHost = 'selected';
+    mocks.confirm.mockImplementationOnce(async () => {
+      document.body.append(preview);
+      return true;
+    });
+    const { result } = mount([session('selected'), session('other')]);
+    try {
+      await act(() => result.current.archive());
+      expect(document.activeElement).toBe(preview);
+      expect(sessionService.setStatus).not.toHaveBeenCalled();
+      expect(mocks.navigate).not.toHaveBeenCalled();
+      expect([...result.current.selected]).toEqual(['selected', 'other']);
+    } finally {
+      preview.remove();
+    }
+  });
+
   it.each(['local', 'device-link', 'cancel', 'failure'] as const)('keeps drafts on %s', async (mode) => {
     saveDraft('selected', draft);
     if (mode === 'device-link') vi.mocked(sessionService.resolveStatusWriteTarget).mockResolvedValue({ kind: 'device-link', deviceId: 'peer' });

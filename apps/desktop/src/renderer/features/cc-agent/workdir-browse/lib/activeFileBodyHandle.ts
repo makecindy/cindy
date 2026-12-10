@@ -1,11 +1,12 @@
 import type { FileBodyHandle } from '../FileBodyView';
 
-let activeHandle: FileBodyHandle | null = null;
+const handles = new Map<string, FileBodyHandle>();
 
-export function setActiveFileBodyHandle(handle: FileBodyHandle | null): void {
-  activeHandle = handle;
+export function setActiveFileBodyHandle(hostId: string, handle: FileBodyHandle | null): void {
+  if (handle) handles.set(hostId, handle);
+  else handles.delete(hostId);
 }
 
-export function getActiveFileBodyHandle(): FileBodyHandle | null {
-  return activeHandle;
+export function getActiveFileBodyHandle(hostId: string | null): FileBodyHandle | null {
+  return hostId ? handles.get(hostId) ?? null : null;
 }

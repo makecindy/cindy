@@ -1,11 +1,11 @@
 import { useSyncExternalStore, type ReactNode } from 'react';
 import { MessageSquare, Send, Timer } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import { BotAvatar } from '@/features/bots/BotAvatar';
 import { useBotProfiles } from '@/features/bots/botStore';
 import {
+  useGuardedSessionNavigate,
   useSessionNavigationIntent,
   useSessionNavigationMode,
 } from '@/features/cc-agent/embeddedSessionNavigation';
@@ -105,7 +105,7 @@ export function AutomationOriginBadge({
   hookIm?: string;
 }) {
   const { t } = useTranslation();
-  const navigate = useNavigate();
+  const navigate = useGuardedSessionNavigate();
   const navigationMode = useSessionNavigationMode();
   const reportSessionNavigation = useSessionNavigationIntent();
   const senderSessionId =

@@ -10,6 +10,7 @@ import type { FileBrowserState } from '../index';
 import '../index';
 import { getTabKind } from '../../../registry';
 import { saveExpandedSet } from '@/features/cc-agent/workdir-browse/lib/expandedStore';
+import type { TabCloseInterceptor } from '../../../store';
 
 vi.mock('@/components/chat/ImageLightbox', () => ({ ImageLightbox: () => null }));
 vi.mock('@/features/cc-agent/workdir-browse/hooks/useConfirmSwitchAwayIfDirty', () => ({
@@ -17,7 +18,12 @@ vi.mock('@/features/cc-agent/workdir-browse/hooks/useConfirmSwitchAwayIfDirty', 
 }));
 afterEach(() => vi.unstubAllGlobals());
 
-function mountBrowser(workdir: string, initial: FileBrowserState, save = (_state: FileBrowserState) => {}) {
+function mountBrowser(
+  workdir: string,
+  initial: FileBrowserState,
+  save = (_state: FileBrowserState) => {},
+  setCloseInterceptor: (interceptor: TabCloseInterceptor | null) => () => void = () => () => {},
+) {
   function Tab() {
     const [state, setState] = useState(initial);
     return <FileBrowserBody
@@ -26,12 +32,45 @@ function mountBrowser(workdir: string, initial: FileBrowserState, save = (_state
           const next = Object.assign({}, state, patch);
           save(next);
           setState(next);
-        }, onVisibilityChange: vi.fn(), setCloseInterceptor: () => () => {} }}
+        }, onVisibilityChange: vi.fn(), setCloseInterceptor }}
       state={state}
     />;
   }
   return render(<Tab />);
 }
+
+it('keeps a file-browser tab open while its unsaved annotation preview is open', async () => {
+  let interceptor: TabCloseInterceptor | undefined;
+  const setCloseInterceptor = vi.fn((next: TabCloseInterceptor | null) => {
+    interceptor = next ?? undefined;
+    return () => {
+      if (interceptor === next) interceptor = undefined;
+    };
+  });
+  vi.stubGlobal('electronAPI', {
+    fileBrowser: {
+      listDir: async () => [], onEvent: () => () => {}, startWatch: vi.fn(), stopWatch: vi.fn(),
+    },
+    search: { onEvent: () => () => {} },
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const marker = document.createElement('div');
+  marker.dataset.previewAnnotationUnsaved = 'true';
+  marker.dataset.previewHost = 'browser';
+  marker.dataset.previewAncestorHosts = JSON.stringify(['browser']);
+  marker.tabIndex = -1;
+  document.body.append(marker);
+  try {
+    const view = mountBrowser('/project', { selectedFilePath: null }, undefined, setCloseInterceptor);
+    await waitFor(() => expect(interceptor).toBeTypeOf('function'));
+    const outcome = await interceptor?.();
+    expect(outcome).toBe(false);
+    expect(document.activeElement).toBe(marker);
+    view.unmount();
+  } finally {
+    marker.remove();
+  }
+});
 
 it('retries from the displayed subdirectory when the root read failed', async () => {
   const workdir = '/project';

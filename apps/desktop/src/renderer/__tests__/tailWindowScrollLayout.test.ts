@@ -21,8 +21,13 @@ const code = ts.transpileModule(`return (${initializer.arguments[0].getText(sour
 
 const NO_UNREAD_KEYS: ReadonlySet<string> = new Set();
 
-function fixture(following: boolean, delta: number, distance = 0, coversEnd = true) {
+function fixture(following: boolean, delta: number, distance = 0, coversEnd = true, allowWindowTrim = true) {
   const setFirstVisibleItemKey = vi.fn();
+  const clearHistoryWindowAnchor = vi.fn(() => {
+    if (!allowWindowTrim) return false;
+    setFirstVisibleItemKey(null);
+    return true;
+  });
   const setAnchoredForwardItems = vi.fn();
   const setUnreadKeys = vi.fn();
   const onLoadMore = vi.fn();
@@ -37,7 +42,12 @@ function fixture(following: boolean, delta: number, distance = 0, coversEnd = tr
     programmaticScrollRef: { current: false }, isLoadingMore: false,
     prevScrollHeightRef: { current: 0 }, saveRafRef: { current: 1 },
     firstVisibleItemKey: 'msg-qa5406-340', windowCoversEnd: coversEnd,
-    setFirstVisibleItemKey, anchoredForwardItems: 160, setAnchoredForwardItems,
+    latestTurnReplyKeyRef: { current: 'latest-reply' },
+    turnTopAnchoredKeyRef: { current: 'latest-reply' as string | null },
+    explicitBottomOverrideKeyRef: { current: null as string | null },
+    setIsTurnTopAnchored: vi.fn(),
+    setFirstVisibleItemKey, clearHistoryWindowAnchor,
+    anchoredForwardItems: 160, setAnchoredForwardItems,
     updateJumpDown: vi.fn(),
     SCROLL_DIRECTION_DEAD_ZONE_PX: 1, RENDER_WINDOW_GROWTH_ITEMS: 80,
     TOP_HISTORY_TRIGGER_PX: 50, onLoadMore, expandWindow,
@@ -46,7 +56,7 @@ function fixture(following: boolean, delta: number, distance = 0, coversEnd = tr
     bumpSendFollowCancelGeneration: vi.fn(), sessionId: 'restored-tail',
   };
   const scroll = new Function(...Object.keys(bindings), code)(...Object.values(bindings)) as () => void;
-  return { scroll, isNearBottomRef, setFirstVisibleItemKey, setAnchoredForwardItems, setUnreadKeys, onLoadMore, expandWindow };
+  return { scroll, ...bindings };
 }
 
 describe('tail window during layout scrolls', () => {
@@ -65,6 +75,20 @@ describe('tail window during layout scrolls', () => {
     expect(state.isNearBottomRef.current).toBe(true);
     expect(state.setFirstVisibleItemKey).toHaveBeenCalledExactlyOnceWith(null);
     expect(state.setUnreadKeys).toHaveBeenCalledExactlyOnceWith(NO_UNREAD_KEYS);
+    expect(state.explicitBottomOverrideKeyRef.current).toBe(state.latestTurnReplyKeyRef.current);
+    expect(state.turnTopAnchoredKeyRef.current).toBeNull();
+    expect(state.setIsTurnTopAnchored).toHaveBeenCalledExactlyOnceWith(false);
+  });
+  it('preserves the reply anchor when an annotation prevents returning to the default tail', () => {
+    const state = fixture(false, 1605, 0, true, false);
+    state.scroll();
+    expect(state.clearHistoryWindowAnchor).toHaveBeenCalledTimes(1);
+    expect(state.isNearBottomRef.current).toBe(false);
+    expect(state.setFirstVisibleItemKey).not.toHaveBeenCalled();
+    expect(state.setUnreadKeys).not.toHaveBeenCalled();
+    expect(state.explicitBottomOverrideKeyRef.current).toBeNull();
+    expect(state.turnTopAnchoredKeyRef.current).toBe(state.latestTurnReplyKeyRef.current);
+    expect(state.setIsTurnTopAnchored).not.toHaveBeenCalled();
   });
   it('does not shrink history when scrolling up close to the tail', () => {
     const state = fixture(false, -40, 40);

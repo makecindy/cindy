@@ -568,6 +568,30 @@ describe('useFileTree refresh scheduling', () => {
     } finally { view.unmount(); }
   });
 
+  it('retains a displayed image across visibility revalidation', async () => {
+    const workdir = '/image-visibility-revalidation';
+    const relPath = 'photo.png';
+    const stat = { relPath, type: 'file' as const, size: 12, mtimeMs: 7 };
+    const readFile = vi.fn(async () => ({ ok: false, code: 'BINARY_FILE', message: 'binary' }));
+    const statFn = vi.fn(async () => stat);
+    mocks.fileBrowserApiFor.mockReturnValue({ readFile, stat: statFn });
+    const view = renderHook(
+      ({ visible }) => useFileContent(workdir, relPath, null, null, visible),
+      { initialProps: { visible: true } },
+    );
+    try {
+      await waitFor(() => expect(view.result.current.content).toMatchObject({ kind: 'binary', stat }));
+      view.rerender({ visible: false });
+      view.rerender({ visible: true });
+      expect(view.result.current.content.kind).toBe('binary');
+      await waitFor(() => expect(view.result.current.content).toMatchObject({ kind: 'binary', stat }));
+      expect(readFile).toHaveBeenCalledTimes(2);
+      expect(statFn).toHaveBeenCalledTimes(2);
+    } finally {
+      view.unmount();
+    }
+  });
+
   it('refreshes alias previews and invalidates alias content cached while another file is open', async () => {
     const workdir = '/alias-content-events';
     mocks.listDir.mockResolvedValue([

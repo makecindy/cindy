@@ -8,6 +8,7 @@ import {
 } from '../../store';
 import { requestRightSidebarVisibility } from '../../lib/sidebarCommands';
 import { routeSidebarCommand } from '../../lib/detachedSidebarRouting';
+import { focusOrcaWorkerPreviewBeforeSelection } from '@/features/cc-agent/lib/orcaWorkerAnnotationGuard';
 import {
   parseConversationSearchJump,
   type ConversationSearchJump,
@@ -102,8 +103,14 @@ async function routeDetachedOrcaWorkersCommand(
 async function ensureOrcaWorkersTabLocal(
   leadSessionId: string,
   opts: OrcaWorkersTabOptions,
-): Promise<void> {
+): Promise<boolean> {
   await ensureHydrated(leadSessionId);
+  const workerSessionId = opts.focusWorkerSessionId !== undefined
+    ? opts.focusWorkerSessionId
+    : parseConversationSearchJump(opts.searchJump)?.sessionId;
+  if (workerSessionId !== undefined && focusOrcaWorkerPreviewBeforeSelection(leadSessionId, workerSessionId)) {
+    return false;
+  }
   const bucket = getBucket(leadSessionId);
   const existing = bucket.tabs.find((candidate) => candidate.kind === 'orca-workers');
   if (existing) {
@@ -113,10 +120,11 @@ async function ensureOrcaWorkersTabLocal(
     if (opts.focusTab && bucket.activeTabId !== existing.id) {
       await setActiveTab(leadSessionId, existing.id);
     }
-    return;
+    return true;
   }
 
   await addTab(leadSessionId, 'orca-workers', withWorkerOpenIntent({}, opts));
+  return true;
 }
 
 export async function ensureOrcaWorkersTab(
@@ -139,7 +147,8 @@ export async function revealOrcaWorkersTab(
   const revealOpts = { ...opts, focusTab: true };
   const routeResult = await routeDetachedOrcaWorkersCommand(leadSessionId, revealOpts, true);
   if (routeResult === 'attached') {
-    await ensureOrcaWorkersTabLocal(leadSessionId, revealOpts);
+    const allowed = await ensureOrcaWorkersTabLocal(leadSessionId, revealOpts);
+    if (!allowed) return routeResult;
   } else if (routeResult !== 'routed') {
     return routeResult;
   }
@@ -171,6 +180,7 @@ export async function writeOrcaWorkersFocusIntent(
   tabId: string,
   workerSessionId: string,
 ): Promise<number | null> {
+  if (focusOrcaWorkerPreviewBeforeSelection(leadSessionId, workerSessionId)) return null;
   let revision: number | null = null;
   await patchTabState(leadSessionId, tabId, (state) => {
     const next = withWorkerOpenIntent(state, { focusWorkerSessionId: workerSessionId });

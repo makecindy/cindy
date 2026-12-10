@@ -105,7 +105,7 @@ function attentionSidebar() {
     remoteWaitingRowsRef: { current: new Set<string>() },
     holdSidebarViewedPriority: vi.fn(), sidebarPriorityContext: (context: unknown) => context,
     clearNotification: vi.fn(), activeSessionIdRef: { current: 'shown' },
-    navigate: vi.fn(), resolveSessionRoute: async () => '/cc-agent/clicked',
+    navigate: vi.fn(), guardedNavigate: vi.fn(), resolveSessionRoute: async () => '/cc-agent/clicked',
     importMeta: { env: { DEV: false } }, perfLog: { debug: vi.fn() },
   };
   const consume = new Function(...Object.keys(bindings), 'viewedSessionId', 'viewedSessionSource',

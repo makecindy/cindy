@@ -3,6 +3,7 @@ import { openFirstRunGuide, parkFirstRunGuide, getFirstRunGuideState } from '@/f
 
 import { act, cleanup, render, renderHook, screen, waitFor } from '@testing-library/react';
 import type { AuthState, DesktopLoginActionResult } from '@/lib/authService';
+import { UnsavedAnnotationPreviewError } from '@/components/chat/messageStreamAnnotationGuard';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -15,6 +16,7 @@ const mocks = vi.hoisted(() => ({
     beginAddAccount: vi.fn<() => Promise<DesktopLoginActionResult>>(),
     cancelAddAccount: vi.fn(async () => {}),
     logout: vi.fn(async () => {}),
+    switchAccount: vi.fn(async (_accountKey: string, _options?: { interruptConfirmed?: boolean }) => {}),
     enterLocalMode: vi.fn<() => Promise<never>>(),
   },
   logError: vi.fn(),
@@ -107,6 +109,39 @@ describe('initial auth decision', () => {
     isCanary: false, deviceId: 'device', hasAccountDeletionReceipt: false,
     accountDeletionRestored: false, credentialStoreUnavailable: false,
   };
+
+  it.each([undefined, { interruptConfirmed: true }])(
+    'protects unsaved annotations before a saved-account switch (%j)',
+    async (options) => {
+      mocks.service.initialize.mockResolvedValue({
+        ...signedOut, mode: 'cloud', dataOwnerId: 'current-account',
+        isAuthenticated: true, canEnterApp: true, user: { id: 'current-user' },
+      });
+      mocks.service.switchAccount.mockClear();
+      const { result } = renderHook(() => useAuth(), { wrapper: AuthProvider });
+      await waitFor(() => expect(result.current.isInitializing).toBe(false));
+      render(<button type="button" data-preview-annotation-unsaved="true">Image draft</button>);
+      const draft = screen.getByRole('button', { name: 'Image draft' });
+
+      await act(async () => {
+        await expect(result.current.switchAccount('other-account', options))
+          .rejects.toBeInstanceOf(UnsavedAnnotationPreviewError);
+      });
+
+      expect(document.activeElement).toBe(draft);
+      expect(mocks.service.switchAccount).not.toHaveBeenCalled();
+      expect(result.current.dataOwnerId).toBe('current-account');
+
+      draft.removeAttribute('data-preview-annotation-unsaved');
+      await act(async () => { await result.current.switchAccount('other-account', options); });
+      if (options) {
+        expect(mocks.service.switchAccount).toHaveBeenCalledExactlyOnceWith('other-account', options);
+      } else {
+        expect(mocks.service.switchAccount).toHaveBeenCalledExactlyOnceWith('other-account');
+      }
+    },
+  );
+
   it('publishes the real provider device identity to readers outside AuthProvider', async () => {
     setCurrentAuthDeviceId(null);
     let push!: (state: AuthState) => void;

@@ -1035,7 +1035,7 @@ describe('Shared create project picker', () => {
     const handler = sidebarUpperSource.slice(
       sidebarUpperSource.indexOf('const handleCreateInProject = useStableCallback('),
     );
-    const body = handler.slice(0, handler.indexOf('navigate('));
+    const body = handler.slice(0, handler.indexOf('guardedNavigate('));
     for (const call of [
       'prefetchDeviceCapabilities(targetDeviceId)',
       'prefetchDeviceProviders(targetDeviceId)',
