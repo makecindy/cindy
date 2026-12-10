@@ -506,7 +506,7 @@ it.each([
   ['keeps offline cache mode when the directory check fails transiently', 'socket-error-0', false, null],
   ['closes the cached socket and falls back to Device Link when the identity is revoked (403)', 'socket-error-403', true, 'DEVICE_REVOKED'],
   ['shows removal when the encrypted-only phone cold starts with a revoked credential', 'encrypted-revoked', true, null],
-  ['converts a deferred-relay explicit 403 upgrade rejection into 1006 Device Link fallback instead of terminal 4410', 'deferred-403', true, 'AGENT_NET_UPGRADE_403'],
+  ['keeps Agent-Net enabled after a deferred 403 and an unavailable directory', 'deferred-403', false, null],
 ] as const)('verifies a failed initial relay handshake once via directory: %s', async (_label, mode, shouldRefuse, loggedReason) => {
   fake.enabled = true;
   const logged: { level: string; args: unknown[] }[] = [];
@@ -560,12 +560,16 @@ it.each([
     expect(socket).not.toBeNull();
     if (mode === 'deferred-403') expect(fake.open.mock.calls.at(-1)![0].deferRelay).toBe(true);
     const closedCode = new Promise<number>(resolve => socket!.once('close', code => resolve(code)));
-    if (mode === 'deferred-403') rejectDeferred(new Error('AGENT_NET_UPGRADE_403'));
+    if (mode === 'deferred-403') {
+      rejectDeferred(new Error('AGENT_NET_UPGRADE_403'));
+      await expect(closedCode).resolves.toBe(1006);
+      expect(directory).toHaveBeenCalledOnce();
+      expect(fake.setPreferences).not.toHaveBeenCalled();
+    }
     if (shouldRefuse) {
       await expect(closedCode).resolves.toBe(fake.onlyEncrypted ? 4410 : 1006);
       expect(mobileAgentNetIdentityRefused()).toBe(!fake.onlyEncrypted);
       expect(isMobileAgentNetActive()).toBe(fake.onlyEncrypted);
-      if (mode === 'deferred-403') expect(directory).not.toHaveBeenCalled();
     } else {
       await Promise.resolve();
       await Promise.resolve();

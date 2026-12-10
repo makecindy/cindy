@@ -486,7 +486,7 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
   let rtc: ReturnType<typeof createMobileAgentNetWebRtc>;
   try {
     const socket = await AgentNetSocket.openWithBindings({
-      client: identity.api, assertCurrent: guard, userId: owner.accountId,
+      client: identity.api, assertCurrent: guard, userId: owner.accountId, verifyUpgradeRefusal: official,
       cachedDirectory, directoryExpiresAt: cached?.expiresAt,
       ...(initialCandidates.size > 0 ? { initialCandidates, deferRelay: true } : {}),
       ...(official ? { peerRule: membership.rule() } : {}),
@@ -700,6 +700,9 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
     rtc?.dispose();
     if (mobileWebRtc === rtc) mobileWebRtc = undefined;
     await engine.destroy();
+    if (official && scopeCurrent() && isRevocation(error) && mobileAgentNetRequiresEncryption()) {
+      throw new DeviceLinkRegistrationRemovedError();
+    }
     if (scopeCurrent() && isMobileIdentityRefusal(error)) noteMobileIdentityRefused(refusalReason(error));
     throw error;
   }
