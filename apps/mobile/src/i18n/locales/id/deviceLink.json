@@ -109,6 +109,7 @@
     "linkNotOpen": "Koneksi ke komputer jarak jauh terputus dan sedang menyambung ulang.",
     "accountChanged": "Akun atau workspace Codex berubah. Muat ulang kuota lalu konfirmasi lagi.",
     "offerExpired": "Kredensial reset Codex sudah tidak berlaku. Muat ulang kuota lalu konfirmasi lagi.",
+    "taskBusyArchiveBlocked": "Tugas ini masih berjalan atau memiliki pekerjaan latar belakang. Hentikan dulu sebelum mengarsipkan.",
     "preconditionFailed": "Kondisi operasi berubah. Muat ulang lalu konfirmasi lagi.",
     "transient": "Jaringan atau komputer jarak jauh sementara tidak tersedia. Sinkronkan lagi nanti.",
     "callFailed": "Panggilan jarak jauh tidak selesai. Coba lagi nanti.",

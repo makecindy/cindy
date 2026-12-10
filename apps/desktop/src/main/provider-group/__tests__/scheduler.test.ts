@@ -1,6 +1,3 @@
-/**
- * 组策略(provider-groups.md §5)：只分给可用、未暂停、没试过、未满载的电脑；最急着用的额度先用。
- */
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -13,7 +10,6 @@ import { ROUTE_STRATEGIES, routeStrategyOf, legacyPoolStrategy } from '../../../
 import { applyRouteWeightStep, pickRouteMember, routeMembersFull, type PickOptions, type SchedulableMember } from '../scheduler';
 import type { RouteStrategy } from '../../../shared/routeStrategy';
 
-/** 账号池与供应商组用的就是智能路由那一个选择函数(2026-11-26 起不再另传「配额先比」)。 */
 const pickProviderGroupMember = (members: readonly SchedulableMember[], strategy: RouteStrategy, options: PickOptions = {}) =>
   pickRouteMember(members, strategy, options).key;
 
@@ -39,14 +35,12 @@ describe('pickProviderGroupMember', () => {
     expect(pickProviderGroupMember([m('a', { running: 2 }), m('b', { running: 1 }), m('c', { running: 1 })], 'expiring')).toBe('b');
   });
 
-  // 2026-11-11 用户裁决：达到并发上限就不再分新任务(取代「都满了时分给最空的」)。
   it('assigns only computers under their limit and reports when every candidate is full', () => {
     const members = [m('a', { running: 4 }), m('b', { running: 3 })];
     expect(pickProviderGroupMember(members, 'order')).toBe('b');
     const full = [m('a', { running: 5 }), m('b', { running: 4 }), m('off', { usable: false })];
     expect(pickProviderGroupMember(full, 'order')).toBeNull();
     expect(routeMembersFull(full)).toBe(true);
-    // 没有能接的电脑不是满载；排除掉唯一未满的那台后才算满载。
     expect(routeMembersFull([m('off', { usable: false })])).toBe(false);
     expect(routeMembersFull([m('a', { running: 4 }), m('b')], { exclude: new Set(['b']) })).toBe(true);
   });
@@ -64,7 +58,6 @@ describe('pickProviderGroupMember', () => {
     expect(pickProviderGroupMember(members, 'rotate', { lastPicked: 'c' })).toBe('a');
   });
 
-  // 2026-11-24 起按权重与智能路由同一种分法：按比例交错分配，不再随机(随机时可能连着分给同一个)。
   it('weighted interleaves picks in proportion to the weights once each pick is recorded', () => {
     const members = [m('a', { weight: 1 }), m('b', { weight: 3 })];
     let counters: Map<string, number> | undefined;
@@ -75,7 +68,6 @@ describe('pickProviderGroupMember', () => {
       counters = applyRouteWeightStep(counters, pick.weightStep!);
     }
     expect(picks.join('')).toBe('babbbabb');
-    // 只看不采用(预览、只读摘要)不推进计数：没记下的那一步不影响下一次。
     expect(pickRouteMember(members, 'weighted', { weightCounters: counters }).key).toBe('b');
     expect(pickRouteMember(members, 'weighted', { weightCounters: counters }).key).toBe('b');
   });
@@ -92,7 +84,6 @@ describe('pickProviderGroupMember', () => {
     expect(pickRouteMember([m('a'), m('b')], 'headroom')).toEqual({ key: 'a', plain: true });
   });
 
-  // 列表顺序就是用户的意思：只有「快作废的先用」按配额排。
   it('keeps the listed order and applies the quota band only to expiring picks', () => {
     const members = [m('first', { urgency: 0.2 }), m('urgent', { urgency: 4 })];
     expect(pickRouteMember(members, 'order').key).toBe('first');
@@ -100,7 +91,6 @@ describe('pickProviderGroupMember', () => {
     expect(pickRouteMember(members, 'expiring').key).toBe('urgent');
   });
 
-  // 升级：旧版存下的四种分配方式换成对应的选法；发给旧版电脑时写回它认识的名字。
   it('reads the four former pool strategies as their route strategies and writes old names for old peers', () => {
     expect(['least', 'usage', 'round', 'order', 'weight', 'bogus', undefined].map((value) => routeStrategyOf(value)))
       .toEqual(['expiring', 'expiring', 'rotate', 'order', 'weighted', 'expiring', 'expiring']);
@@ -114,7 +104,6 @@ describe('pickProviderGroupMember', () => {
   });
 });
 
-// 2026-11-11 用户裁决：没设置过并发上限的不限制；旧版存下的默认 4 视为没设置过，设置过的值照旧生效。
 describe('effective concurrency limit', () => {
   it('treats unset and legacy-default limits as unlimited and keeps chosen limits', () => {
     expect(effectiveConcurrencyLimit({ limit: 4 })).toBe(Number.POSITIVE_INFINITY);
@@ -131,16 +120,12 @@ describe('effective concurrency limit', () => {
     expect(effectiveConcurrencyLimit(chosen.members[0])).toBe(4);
     const cleared = normalizeProviderGroupConfig(JSON.parse(JSON.stringify({ ...chosen,
       members: [{ ...chosen.members[0], ...concurrencyLimitPatch(null) }] })), 'anthropic')!;
-    // Old clients read the legacy default and keep their former behavior.
     expect(cleared.members[0]).toMatchObject({ limit: 4 });
     expect(cleared.members[0]).not.toHaveProperty('limitSet');
     expect(effectiveConcurrencyLimit(cleared.members[0])).toBe(Number.POSITIVE_INFINITY);
   });
 });
 
-// 2026-11-26 用户裁决：智能路由接管账号与电脑以后全部按路由的规则(取代 10-21 的「不论选哪种组策略都先用最急的额度」)。
-// 只有「快作废的先用」按配额收窄；别的选法完全按用户选的来，额度用完的成员由调用方标成不能用。
-// 回归：选了「按顺序」「用完再换」时，别的账号额度更急就被换走，选法形同虚设。
 describe('only the expiring strategy ranks by quota; every other strategy is what the user chose', () => {
   it.each([
     ['expiring', {}, 'urgent'],
@@ -165,15 +150,12 @@ describe('only the expiring strategy ranks by quota; every other strategy is wha
     expect(pickProviderGroupMember(similar, 'order')).toBe('far');
   });
 
-  // 默认(账号池等)：「快作废的先用」时只要有一台读得到，读不到的就不参与；全部读不到时都留下。
   it('drops unreadable members for expiring once one is known, and keeps them for other strategies', () => {
     expect(pickProviderGroupMember([m('shared'), m('own', { urgency: 0.2, running: 3 })], 'expiring')).toBe('own');
     expect(pickProviderGroupMember([m('shared'), m('own', { urgency: 0.2, running: 3 })], 'order')).toBe('shared');
     expect(pickProviderGroupMember([m('a', { running: 1 }), m('b')], 'expiring')).toBe('b');
   });
 
-  // 2026-11-19 用户裁决(provider-groups.md §5)：供应商组里读不到用量的电脑(未开放额度的分享)也能被自动分到。
-  // 回归：组里 DP(3 个任务)、DHL(2 个)读得到额度，空闲的分享电脑 David 读不到，最少占用却从来分不到 David。
   it.each([
     ['expiring', {}, 'david'],
     ['order', {}, 'dp'],
@@ -190,8 +172,6 @@ describe('only the expiring strategy ranks by quota; every other strategy is wha
     expect(pickProviderGroupMember(members.slice(0, 2), 'expiring', { keepUnknownQuota: true })).toBe('urgent');
   });
 
-  // 2026-10-21 用户裁决：「快作废的先用」时 5 小时配额快满、离重置还早的先不分新任务，都是这样时照常分。
-  // 别的选法按用户选的来(2026-11-26)。
   it('avoids a nearly full 5-hour window for expiring, even ahead of urgency and of unreadable computers, unless all are like that', () => {
     const tight = m('tight', { urgency: 9, fiveHourTight: true });
     expect(pickProviderGroupMember([tight, m('calm', { urgency: 1 })], 'expiring')).toBe('calm');
@@ -200,18 +180,13 @@ describe('only the expiring strategy ranks by quota; every other strategy is wha
     expect(pickProviderGroupMember([tight, m('calm', { urgency: 1 })], 'order')).toBe('tight');
   });
 
-  // 2026-11-26(dash 建议)：5 小时剩余按正在跑的任务平摊，剩余 ÷ (在跑 + 1) ≤ 15% 就先避开。此前只看固定 85% 线，
-  // 最急的账号 5 小时已用 60%、已有 2 个任务在跑时仍会接第 3 个，几个任务一起撞上限换号。
   it('spreads the 5-hour window over running tasks before handing the most urgent member another task', () => {
     const busy = m('busy', { urgency: 9, fiveHourLeft: 40, running: 2 });
     expect(pickProviderGroupMember([busy, m('calm', { urgency: 1, fiveHourLeft: 90 })], 'expiring')).toBe('calm');
-    // 没有任务在跑时仍是原来的 85% 线：剩 40% 不算快满。
     expect(pickProviderGroupMember([m('idle', { urgency: 9, fiveHourLeft: 40 }), m('calm', { urgency: 1, fiveHourLeft: 90 })], 'expiring')).toBe('idle');
-    // 旧版本只报布尔值时照旧。
     expect(pickProviderGroupMember([m('old', { urgency: 9, fiveHourTight: true }), m('calm', { urgency: 1 })], 'expiring')).toBe('calm');
   });
 
-  // 2026-11-26(dash 建议，与本机账号池 #12279 一致)：套餐用完、只能花 credits 的排到最后，只剩它时照常用。
   it('puts members whose plan is spent after the others under every strategy, and still uses them when alone', () => {
     const spent = m('spent', { urgency: 9, quotaSpent: true });
     for (const strategy of ['expiring', 'order', 'rotate', 'weighted', 'headroom'] as const) {
@@ -220,8 +195,6 @@ describe('only the expiring strategy ranks by quota; every other strategy is wha
     expect(pickProviderGroupMember([spent, m('plan', { usable: false })], 'order')).toBe('spent');
   });
 
-  // 2026-12-02 回归：9 台等价机器在 expiring 下均 running=0 时，原 leastBusy 平局固定回落 members[0]（宿主机），
-  // 导致宿主机单点堆积数十个空闲进程。生产入口 pickRouteMember + routeMembersFull；tier: unit。
   describe('balanced tie-breaking and resident load under expiring', () => {
     it('rotates tied running=0 picks after lastPicked when rotateTies is enabled, and keeps list order otherwise', () => {
       const members = [m('local'), m('b'), m('c')];
@@ -233,11 +206,9 @@ describe('only the expiring strategy ranks by quota; every other strategy is wha
         last = picked;
       }
       expect(rotated).toEqual(['local', 'b', 'c', 'local', 'b', 'c']);
-      // 上一次选中的 b 此刻正在运行(running=1)，平局候选为 [local, c]：应继续向后选 c，而非跳回 local。
       expect(pickProviderGroupMember([m('local'), m('b', { running: 1 }), m('c')], 'expiring', {
         lastPicked: 'b', rotateTies: true,
       })).toBe('c');
-      // 未开启 rotateTies（如同机账号池调用方）仍保持列表顺序。
       expect(pickProviderGroupMember(members, 'expiring', { lastPicked: 'local' })).toBe('local');
     });
 
@@ -247,16 +218,13 @@ describe('only the expiring strategy ranks by quota; every other strategy is wha
         m('b', { residentLoad: 0 }),
         m('c', { residentLoad: 0 }),
       ];
-      // 运行数同为 0 时优先避开高驻留负载的 local，在低驻留候选间按 lastPicked 轮转。
       expect(pickProviderGroupMember(tiedRunning, 'expiring', { lastPicked: null, rotateTies: true })).toBe('b');
       expect(pickProviderGroupMember(tiedRunning, 'expiring', { lastPicked: 'b', rotateTies: true })).toBe('c');
       expect(pickProviderGroupMember(tiedRunning, 'expiring', { lastPicked: 'c', rotateTies: true })).toBe('b');
-      // 活跃 running 始终优先于 residentLoad：其他机器都在跑任务时，高驻留的 local 立即接新任务。
       expect(pickProviderGroupMember([
         m('local', { running: 0, residentLoad: 50 }),
         m('b', { running: 1, residentLoad: 0 }),
       ], 'expiring', { lastPicked: 'local', rotateTies: true })).toBe('local');
-      // residentLoad 绝不触发满载拒绝：只剩高驻留成员时照常分配，且 routeMembersFull 为 false。
       const alone = [m('local', { running: 0, limit: 4, residentLoad: 99 })];
       expect(pickProviderGroupMember(alone, 'expiring', { lastPicked: 'local', rotateTies: true })).toBe('local');
       expect(routeMembersFull(alone)).toBe(false);

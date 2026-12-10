@@ -1,19 +1,21 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { safeStorage } from 'electron';
-import { findCatalogModel, getModel, isModelSelectableForNewRoute, providerModelRecord, type AgentKind, type CatalogModel, type Provider } from '@cindy/model-providers';
+import { findCatalogModel, getModel, type AgentKind, type CatalogModel, type Provider } from '@cindy/model-providers';
 import { readProviderBillingCode, type ProviderBillingCode } from '@cindy/maker-shared/error-redaction';
 import { isOpenAiApiEndpoint, openAiAccountGroupKind, type OpenAiGroupAccount, type OpenAiGroupApiAgent, type OpenAiGroupProbeResult } from '../../shared/openAiAccountGroup.js';
-import { isProviderGroupProviderId } from '../../shared/providerGroup.js';
+import { isProviderGroupProviderId, type LocalProviderKeyChecks } from '../../shared/providerGroup.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { runProviderProbe, resolveSavedProbeSpec, type ProviderProbeSpec } from '../maker-host/provider-diagnostics.js';
 import { fetchProviderModels, invalidateOpenAiModelList, openAiModelsRequestKey, recentOpenAiModelList, type ProviderModelsFetchSpec } from '../maker-host/provider-model-fetch.js';
-import { customProviderCredentialFingerprint, getProviderRouteCredentialRevision, isProviderRouteMutationInProgress, providerRoutingForModel, routingServesWireModel } from '../maker-host/provider-route.js';
+import { customProviderCredentialFingerprint, getProviderRouteCredentialRevision, isProviderRouteMutationInProgress } from '../maker-host/provider-route.js';
+import { isOpenAiGroupApiModel, openAiGroupApiAgents as agents, selectOpenAiGroupProbe } from './openAiAccountProjection.js';
 import { PROVIDER_GROUP_DEFAULT_COOLDOWN_MS } from './router.js';
 
-const agents: readonly OpenAiGroupApiAgent[] = ['codex', 'pi'];
+export { isOpenAiGroupApiModel, selectOpenAiGroupProbe } from './openAiAccountProjection.js';
+
 type Hold = ({ code: 'AUTH_INVALID' } | { code: 'QUOTA_EXCEEDED'; billingCode: ProviderBillingCode })
   & { version?: string; credential?: string };
 type Health = { blocked: Record<string, Hold> };
@@ -48,42 +50,13 @@ const store = createOverrideSettingsFile<Health>({
   },
 });
 
-function openAiGroupApiRoute(provider: Provider, agent: AgentKind, model: CatalogModel) {
-  if (!agents.some(item => item === agent) || openAiAccountGroupKind(provider) !== 'apiKey'
-    || model.capabilities?.toolCall === false || !isModelSelectableForNewRoute(model, { userProvider: true })) return;
-  const route = providerRoutingForModel(provider, agent, model.id);
-  if (route && routingServesWireModel(route, model.id) && route.authStrategy === 'api-key-header' && isOpenAiApiEndpoint(route.upstream)
-    && (route.wireProtocol === undefined || route.wireProtocol === 'openai-responses')
-    && (route.requestPath === undefined || route.requestPath === '/responses')) return route;
+function readHealth(): Health {
+  store.invalidateIfChanged();
+  return store.read();
 }
 
-export function isOpenAiGroupApiModel(provider: Provider, agent: AgentKind, model: CatalogModel): boolean {
-  return openAiGroupApiRoute(provider, agent, model) !== undefined;
-}
-
-export function selectOpenAiGroupProbe(provider: Provider, preferredAgent?: OpenAiGroupApiAgent,
-  accept: (model: CatalogModel) => boolean = () => true): { agent: OpenAiGroupApiAgent; model: CatalogModel; disableReasoning: boolean } | undefined {
-  // Settings tests the primary configured runtime. Use a model with known
-  // no-reasoning behavior first, then verified prices within that set.
-  for (const agent of preferredAgent ? [preferredAgent] : agents) {
-    const choices = (provider.models[agent] ?? []).flatMap(model => {
-      if (!accept(model)) return [];
-      const route = openAiGroupApiRoute(provider, agent, model);
-      if (!route) return [];
-      const record = providerModelRecord(model.id, route.upstream, 'openai-responses');
-      const noReasoning = record?.reasoning === false || (record?.reasoning === undefined
-        && (model.reasoning === false || model.capabilities?.reasoning === false));
-      const off = record?.execution.pi.thinkingLevelMap?.off;
-      const disableReasoning = !noReasoning && !model.reasoningRequired && (off === 'none'
-        || (off === undefined && model.reasoningEfforts?.some(effort => String(effort) === 'none') === true));
-      const input = model.cost?.input ?? record?.cost?.input;
-      const output = model.cost?.output ?? record?.cost?.output;
-      const cost = input !== undefined && output !== undefined ? input * 8 + output * 16 : Infinity;
-      return [{ model, disableReasoning, avoidsReasoning: noReasoning || disableReasoning, cost }];
-    });
-    const choice = choices.sort((a, b) => Number(b.avoidsReasoning) - Number(a.avoidsReasoning) || a.cost - b.cost)[0];
-    if (choice) return { agent, model: choice.model, disableReasoning: choice.disableReasoning };
-  }
+function holdResult(hold: Hold): OpenAiGroupProbeResult {
+  return hold.code === 'QUOTA_EXCEEDED' ? { ok: false, code: hold.code, billingCode: hold.billingCode } : { ok: false, code: hold.code };
 }
 
 const inFlight = new Map<string, Promise<OpenAiGroupProbeResult>>();
@@ -113,8 +86,6 @@ function makeScope(id: string, agent: AgentKind) {
     const headers = new Headers(routing?.[runtime]?.headerOverride);
     const project = headers.get('openai-project');
     const organization = headers.get('openai-organization');
-    // One key can be dispatched with different project/organization headers.
-    // Preserve older fingerprints when neither override is set.
     return project || organization
       ? createHash('sha256').update(JSON.stringify([hash, project, organization])).digest('hex') : hash;
   };
@@ -132,7 +103,7 @@ function makeScope(id: string, agent: AgentKind) {
 
 type CredentialScope = ReturnType<typeof makeScope>;
 
-function matchingHolds(scope: CredentialScope, health: Health): [string, Hold][] {
+function matchingHolds(scope: CredentialScope, health: Health, requireVerifiedCredential = false): [string, Hold][] {
   return agents.flatMap<[string, Hold]>(agent => {
     const key = `${scope.id}:${agent}`;
     const hold = health.blocked[key];
@@ -140,16 +111,12 @@ function matchingHolds(scope: CredentialScope, health: Health): [string, Hold][]
     if (hold.credential && scope.fingerprint) {
       try {
         return safeStorage.decryptString(Buffer.from(hold.credential, 'base64')) === scope.fingerprint ? [[key, hold]] : [];
-      } catch { /* Same-slot hold remains in effect if the encrypted identity cannot be read. */ }
+      } catch { }
     }
-    return scope.keys.includes(key) ? [[key, hold]] : [];
+    return !requireVerifiedCredential && scope.keys.includes(key) ? [[key, hold]] : [];
   });
 }
 
-function readHealth(): Health {
-  store.invalidateIfChanged();
-  return store.read();
-}
 
 function effectiveHold(holds: [string, Hold][]): Hold | undefined {
   return holds.find(([, hold]) => hold.code === 'QUOTA_EXCEEDED')?.[1] ?? holds[0]?.[1];
@@ -163,9 +130,6 @@ function visibleHoldCode(hold: Hold | undefined): string | undefined {
   return hold?.code === 'QUOTA_EXCEEDED' ? hold.billingCode : hold?.code;
 }
 
-function holdResult(hold: Hold): OpenAiGroupProbeResult {
-  return hold.code === 'QUOTA_EXCEEDED' ? { ok: false, code: hold.code, billingCode: hold.billingCode } : { ok: false, code: hold.code };
-}
 
 export function isOpenAiGroupAccountUnavailable(id: string, agent: AgentKind): boolean {
   const account = provider(id);
@@ -194,6 +158,27 @@ export function openAiGroupAccountResult(row: Provider): Pick<OpenAiGroupAccount
     checks.push({ agent, ...(hold ? { blocked: true } : {}), ...(result ? { result } : {}) });
   }
   return { checks };
+}
+
+export function localOpenAiKeyChecks(): LocalProviderKeyChecks[] {
+  const health = readHealth();
+  const ids = new Set(Object.keys(health.blocked).map(key => key.split(':')[0]!));
+  if (!ids.size) return [];
+  return getActiveCatalog().providers.flatMap(row => {
+    if (!ids.has(row.id) || openAiAccountGroupKind(row) !== 'apiKey') return [];
+    const active = row.agents.filter(agent => !row.routing[agent]?.disabled);
+    if (active.some(agent => agent !== 'codex' && agent !== 'pi')) return [];
+    const checks = agents.filter(agent => active.includes(agent)).map(agent => {
+      const scope = makeScope(row.id, agent);
+      const route = row.routing[agent];
+      if (!scope.fingerprint || !scope.isCurrent() || route?.authStrategy !== 'api-key-header'
+        || !isOpenAiApiEndpoint(route.upstream)
+        || row.models[agent]?.some(model => model.route && !isOpenAiApiEndpoint(model.route.baseUrl))) return { agent };
+      const hold = effectiveHold(matchingHolds(scope, health, true));
+      return hold ? { agent, hold: hold.code } : { agent };
+    });
+    return checks.some(check => check.hold) ? [{ providerId: row.id, checks }] : [];
+  });
 }
 
 function accountHasApiModel(account: Provider, modelId: string, agent: AgentKind): boolean {
@@ -225,7 +210,7 @@ async function setHold(scope: CredentialScope, hold: Hold | undefined, testedHol
   let credential: string | undefined;
   if (hold && scope.fingerprint && safeStorage.isEncryptionAvailable()) {
     try { credential = safeStorage.encryptString(scope.fingerprint).toString('base64'); }
-    catch { /* Fall back to the current credential slots. */ }
+    catch { }
   }
   await store.updateAtomic(({ value }) => {
     if (!scope.isCurrent()) return {};
@@ -234,8 +219,6 @@ async function setHold(scope: CredentialScope, hold: Hold | undefined, testedHol
     applied = true;
     const blocked = { ...value.blocked };
     if (hold) {
-      // Keep a known billing cause visible, but invalidate an overlapping
-      // success when the same credential also returns a fresh 401.
       const priorBilling = hold.code === 'AUTH_INVALID' && matching.find(([, saved]) => saved.code === 'QUOTA_EXCEEDED')?.[1];
       const next = { ...(priorBilling || hold), version: randomUUID(), ...(credential ? { credential } : {}) };
       for (const key of scope.keys) blocked[key] = next;
@@ -272,12 +255,10 @@ export function captureOpenAiGroupApiResponse(id: string, agent: AgentKind) {
   };
 }
 
-/** The upstream proxy sees the structured body before the engine emits its terminal turn. */
 export async function settleOpenAiGroupAccountHealth(id: string, agent: AgentKind): Promise<void> {
   await Promise.allSettled(pendingHealth.get(makeScope(id, agent).scopedKey) ?? []);
 }
 
-/** Capture before dispatch. A newer authentication or billing refusal wins. */
 export function captureOpenAiGroupDirectRecovery(id: string, agent: AgentKind, modelId: string) {
   const row = provider(id);
   const model = row && findCatalogModel(row, modelId, agent, { exact: true });
@@ -295,8 +276,6 @@ function captureObservation(scope: CredentialScope, testedHolds?: string) {
   const latest = () => (latestObservation.get(scope.scopedKey) ?? 0) <= sequence;
   return async (result: OpenAiGroupProbeResult, retryAt?: number, defaultCooldownMs = PROVIDER_GROUP_DEFAULT_COOLDOWN_MS) => {
     if (!scope.isCurrent()) return false;
-    // A confirmed refusal must survive ordinary successes, including those
-    // arriving out of order. An overlapping test may only clear its snapshot.
     if (result.billingCode) {
       return setHold(scope, { code: 'QUOTA_EXCEEDED', billingCode: result.billingCode });
     }
@@ -355,8 +334,6 @@ export async function testOpenAiGroupApiAccount(id: string, fetchImpl?: typeof f
     if (!listingKey) return { ok: false, code: 'AUTH_INVALID' };
     let listing = recentOpenAiModelList(listingKey, fetchImpl);
     if (!listing) {
-      // A restricted key can be allowed to generate without being allowed to list.
-      // Only the Responses request can decide the connection's billing/auth state.
       await fetchProviderModels(listingSpec(initialSpec), fetchImpl);
       if (!scope.isCurrent()) return { ok: false, code: 'UNKNOWN' };
       listing = recentOpenAiModelList(listingKey, fetchImpl);

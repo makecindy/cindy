@@ -37,11 +37,6 @@ import type { PeerUpdateEntry } from './peerAppUpdateStore';
 
 const REFRESH_HIT_SLOP = { top: 10, bottom: 10, left: 10, right: 10 };
 
-/**
- * Bento-style live telemetry dashboard for an online controllable desktop computer.
- * Integrates hardware identity (CPU model, total RAM, total disk) directly with live load
- * so the device detail page never duplicates CPU/Memory specs in a second static table.
- */
 export function DeviceLiveStatusSection({
   cpuModel,
   entry,
@@ -53,7 +48,6 @@ export function DeviceLiveStatusSection({
   entry: MachineStatusEntry | undefined;
   refreshing: boolean;
   onRefresh(): void;
-  /** iOS 原生分组列表自己画分组标题与刷新按钮时传 false。 */
   showHeader?: boolean;
 }) {
   const { t } = useTranslation();
@@ -166,7 +160,6 @@ export function DeviceLiveStatusSection({
     <View style={styles.section} testID="deviceInformation.liveStatus.section">
       {header}
       <View style={styles.bentoGrid} testID="deviceInformation.liveStatus.metrics">
-        {/* Top Full-Width CPU Instrument Card */}
         <View style={styles.cpuCard} testID="deviceInformation.liveStatus.cpu">
           <View style={styles.cpuHeader}>
             <View style={styles.cpuIdentity}>
@@ -218,7 +211,6 @@ export function DeviceLiveStatusSection({
           </View>
         </View>
 
-        {/* Bottom 2-Column Side-by-Side Memory & Disk Cards */}
         <View style={styles.bentoRow}>
           <View style={styles.halfCard} testID="deviceInformation.liveStatus.memory">
             <View style={styles.eyebrowRow}>
@@ -315,11 +307,6 @@ export function DeviceLiveStatusSection({
   );
 }
 
-/**
- * High-signal remote update banner: renders ONLY when an update is actually available
- * or in progress (downloading / relaunching). Up-to-date status lives quietly inside the
- * unified Cindy Version row below so there is zero version duplication or visual noise.
- */
 export function DevicePeerUpdateBanner({
   entry,
   feedbackMessage,
@@ -435,10 +422,6 @@ export function DevicePeerUpdateBanner({
   );
 }
 
-/**
- * Unified Cindy version row inside System & Version: merges static appVersion with
- * live up-to-date / checking / retry state so version is shown in one single place.
- */
 export function DeviceAppVersionRow({
   appVersion,
   entry,

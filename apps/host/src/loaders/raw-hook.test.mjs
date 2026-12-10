@@ -11,15 +11,6 @@ const exec = promisify(execFile);
 const loader = new URL('./register-raw.mjs', import.meta.url).href;
 let results;
 
-// Architecture §5: run Node's real loader against synthetic assets and Desktop
-// module aliases. Asset-only cases miss shared owner/userData identities and
-// require() companions. The frozen companion below must keep CommonJS resolution
-// and run (database-and-migrations.md). No real profile/database is opened.
-// A quoted typed NODE_OPTIONS preload covers #14564's missed import parsing
-// branch: the real default registrar must choose compatibility mode. Custom
-// import/require conditions also exercise ESM and createRequire without allowing
-// a user condition to change the loader kind. Unit tier:
-// one shared fixture, one child per hook API, no source-string checks.
 before(async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'cindy raw-'));
   try {

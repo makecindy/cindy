@@ -52,12 +52,10 @@ vi.mock('../../security/trustedAppRenderer', () => ({
 }));
 import { registerCloudSettingsClientIpc } from '../runtime';
 
-// Window creation fails: the IPC cases must never reach a usable login window.
 const createWindow = vi.fn<() => never>(() => { throw Error('fixture login window unavailable'); });
 let f: ReturnType<typeof fixture>;
 let sender: EventEmitter & { id: number; isDestroyed(): boolean };
 let event: { sender: typeof sender; trusted: boolean };
-// Main registers the bridge once per process; the tests drive the handlers it registered.
 const handlers = new Map<string, (event: unknown, raw: unknown) => unknown>();
 let quit: () => void;
 beforeAll(() => {
@@ -95,7 +93,6 @@ beforeEach(() => {
     device: 'controller-a',
     baseUrl: 'https://cis.example.test',
   });
-  // The restored account is announced like any auth change, so the bridge binds to it afresh.
   mock.authChanged!();
   f = fixture();
   sender = Object.assign(new EventEmitter(), { id: 1, isDestroyed: () => false });
@@ -113,12 +110,10 @@ beforeEach(() => {
   });
 });
 afterEach(() => {
-  // Quitting ends every cloud settings session and the login window.
   quit();
   f.stop();
   vi.useRealTimers();
 });
-// A throttled access check tells the renderer how long the service asked it to wait.
 it('passes the service\'s Retry-After of a throttled access check to the renderer', async () => {
   mock.fetch.mockResolvedValueOnce(new Response(null, { status: 429, headers: { 'Retry-After': '30' } }));
   await expect(call('instanceAccess', {})).rejects.toThrow('CLOUD_SETTINGS_BUSY retryAfterMs=30000');
@@ -127,8 +122,6 @@ it('passes the service\'s Retry-After of a throttled access check to the rendere
   expect(error.message).toContain('CLOUD_SETTINGS_BUSY');
   expect(error.message).not.toContain('retryAfterMs');
 });
-// An admitted account that only chats locally gets no hidden login window; the first instance
-// that needs a sign-in creates it.
 it('creates the login window only when an instance first needs a sign-in', async () => {
   mock.fetch.mockResolvedValueOnce(Response.json({ schemaVersion: 1, allowed: true }));
   await expect(call('instanceAccess', {})).resolves.toMatchObject({ allowed: true });
@@ -138,12 +131,9 @@ it('creates the login window only when an instance first needs a sign-in', async
       image: 'registry.example.test/cloud:0.1.113', readiness: { ready: false }, updateAvailable: false,
       latestReleaseTag: null, upgrade: { state: 'idle' }, loginRequired: true } };
   mock.fetch.mockResolvedValueOnce(Response.json({ instances: [target] }));
-  // Fixture window creation deliberately fails, after the window was asked for once.
   await expect(handler(CLOUD_LOGIN_WINDOW.open)(event, { deviceId: 'cloud-a' })).rejects.toThrow('CLOUD_SETTINGS_UNAVAILABLE');
   expect(createWindow).toHaveBeenCalledTimes(1);
 });
-// Ordinary clients: the access check of a region without a cloud instance service says so, so
-// the renderer stops asking; it still refuses an untrusted sender first and never reaches CIS.
 it('reports the access check of a client without a cloud instance service as unsupported', async () => {
   mock.baseUrl = '';
   await expect(call('instanceAccess', {})).rejects.toThrow('[CLOUD_SETTINGS_UNSUPPORTED]');
@@ -177,8 +167,6 @@ it.each(['signed-out', 'local', 'mismatch', 'boundary'])(
     expect(mock.fetch).not.toHaveBeenCalled();
   },
 );
-// A signed-out client must never reach CIS, whichever entry point the renderer calls.
-// Valid payloads, so each call is refused for the missing identity, not by validation.
 it('makes no CIS request from any entry point while signed out', async () => {
   Object.assign(mock, { mode: 'signed-out', authenticated: false, token: '' });
   mock.authChanged!();
@@ -280,8 +268,6 @@ it.each(['destroyed', 'render-process-gone', 'navigation'])(
   },
 );
 
-// The auxiliary window has its own capability surface: even a trusted main
-// renderer must not submit/poll another window's login or bypass input validation.
 it('rejects cross-window login actions and invalid open parameters before network access', async () => {
   const invoke = (channel: string, raw: unknown) => handler(channel)(event, raw);
   await expect(invoke(CLOUD_LOGIN_WINDOW.open, { deviceId: 'cloud-a', owner: 'forged' })).rejects.toThrow('INVALID_PARAMS');
@@ -301,8 +287,6 @@ it('checks the owned login-required target without requesting maintenance or wak
   const open = handler(CLOUD_LOGIN_WINDOW.open);
   await expect(open(event, { deviceId: 'cloud-a' })).rejects.toThrow('CONFLICT');
   mock.fetch.mockResolvedValueOnce(Response.json({ instances: [{ ...target, status: { ...target.status, loginRequired: true } }] }));
-  // Fixture window creation deliberately fails. Reaching that stage proves an
-  // uninitialized instance doesn't need a maintenance runtime to open login.
   await expect(open(event, { deviceId: 'cloud-a' })).rejects.toThrow('CLOUD_SETTINGS_UNAVAILABLE');
   expect(mock.fetch).toHaveBeenCalledTimes(2);
   expect(mock.fetch.mock.calls.every(([url, init]) => String(url).endsWith('/manage/instances') && init?.method === 'GET')).toBe(true);

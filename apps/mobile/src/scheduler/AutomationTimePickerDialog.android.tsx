@@ -20,11 +20,6 @@ function dateToClock(date: Date): string | null {
   return `${hh}:${mm}`;
 }
 
-/**
- * Native Android Material 3 TimePickerDialog via `@expo/ui/jetpack-compose`.
- * Mirrors iOS's compact `DatePicker(hourAndMinute)` popup without adding extra
- * quick-chip rows or native dependencies.
- */
 export function AutomationTimePickerDialog({
   visible,
   clock,

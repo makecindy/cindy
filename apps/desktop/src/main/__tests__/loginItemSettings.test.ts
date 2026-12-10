@@ -23,7 +23,6 @@ function fixture(platform: NodeJS.Platform = 'win32', isPackaged = true, executa
     isPackaged,
     getLoginItemSettings: vi.fn((options: Parameters<App['getLoginItemSettings']>[0]) => {
       if (platform !== 'win32') return native;
-      // Electron 41 parses the lookup as a command line, not as a raw path.
       const lookup = options?.path ?? execPath;
       const program = lookup.startsWith('"') ? lookup.split('"')[1] : lookup.split(' ')[0];
       const launchItems = native.launchItems.filter(
@@ -38,7 +37,6 @@ function fixture(platform: NodeJS.Platform = 'win32', isPackaged = true, executa
     setLoginItemSettings: vi.fn((settings: Settings) => {
       native = {
         ...native,
-        // On Windows openAtLogin reads only the AppUserModelID entry, not Cindy.
         openAtLogin: platform !== 'win32' && settings.openAtLogin === true,
         executableWillLaunchAtLogin: settings.openAtLogin === true,
         status: settings.openAtLogin ? 'enabled' : 'not-registered',
@@ -115,7 +113,6 @@ describe('native login startup preference', () => {
     expect((await service.read()).enabled).toBe(false);
   });
 
-  // #11220: a stalled smd request must yield to the event loop and remain bounded.
   it('times out a stalled macOS query, shares it across focus events and recovers', async () => {
     vi.useFakeTimers();
     try {
@@ -208,7 +205,6 @@ describe('native login startup preference', () => {
     async (platform, packaged) => {
       const { service, app } = fixture(platform, packaged);
       expect((await service.read()).available).toBe(false);
-      // Linux settings are asynchronous; IPC treats a throw and a rejection alike.
       await expect(Promise.resolve().then(() => service.set(true))).rejects.toThrow(
         '[UNSUPPORTED_CAPABILITY]',
       );

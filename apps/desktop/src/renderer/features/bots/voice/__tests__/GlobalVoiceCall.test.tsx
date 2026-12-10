@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { useState } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({
     i18n: { language: 'en', resolvedLanguage: 'en' },
     t: (key: string) => key,
@@ -40,7 +41,15 @@ vi.mock('../PcmSpeechPlayer', () => ({
   },
 }));
 const chat = vi.hoisted(() => ({
-  light: { pendingPermission: null as unknown, pendingAskUser: null as unknown },
+  light: {
+    pendingPermission: null as unknown,
+    pendingAskUser: null as unknown,
+    isStreaming: false,
+    agentStatus: { isRunning: false },
+    pendingQueue: [] as { clientId: string }[],
+    queuePaused: false,
+    steeringQueueClientIds: [] as string[],
+  },
   full: { messages: [] },
   listeners: new Set<() => void>(),
 }));
@@ -55,8 +64,12 @@ vi.mock('@/lib/makerChatStore', () => ({
     getSnapshot: () => chat.full,
   },
 }));
+const sessionBindingCalls = vi.hoisted(() => ({ spy: vi.fn() }));
 vi.mock('@/hooks/useSessionBinding', () => ({
-  useSessionBinding: () => ({ attached: false }),
+  useSessionBinding: (sessionId?: string) => {
+    sessionBindingCalls.spy(sessionId);
+    return { attached: false };
+  },
 }));
 
 import type { VoiceCallCommand } from '@/../shared/voiceConversation';
@@ -67,7 +80,7 @@ import {
   VoiceCallComposerSlot,
   VoiceCallFloatingSlot,
 } from '../GlobalVoiceCall';
-import { sendVoiceCallCommand } from '../voiceCallStore';
+import { sendVoiceCallCommand, useVoiceCallSummary } from '../voiceCallStore';
 
 const start = vi.fn(async (input: { callId: string }) => ({ callId: input.callId }));
 const end = vi.fn(async () => {});
@@ -85,8 +98,15 @@ const startCommand = (sessionId: string, name = 'Partner'): VoiceCallCommand => 
 
 beforeEach(() => {
   vi.clearAllMocks();
-  chat.light = { pendingPermission: null, pendingAskUser: null };
-  // Main arbitrates starts and hands the accepted one to the host window.
+  chat.light = {
+    pendingPermission: null,
+    pendingAskUser: null,
+    isStreaming: false,
+    agentStatus: { isRunning: false },
+    pendingQueue: [],
+    queuePaused: false,
+    steeringQueueClientIds: [],
+  };
   coordinator = new VoiceCallCoordinator();
   coordinator.configure({
     hostSender: () => 1,
@@ -130,7 +150,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-/** The main window: a host beside a route that can swap task pages. */
 function MainWindow() {
   const [page, setPage] = useState<string | null>('a');
   return (
@@ -164,9 +183,6 @@ const begin = async (sessionId = 'a') => {
 };
 const phase = () => screen.getByRole('status').textContent;
 
-// User requirement 2026-11-01: a call is independent of the task page, and only
-// one exists at a time. The old panel lived in the page, so route unmount ended
-// it. jsdom with the real host, panel and controller; fake audio and IPC.
 it('keeps capture running while task pages unmount and draws the bar where it can', async () => {
   render(<MainWindow />);
   expect(await begin()).toBe(true);
@@ -181,7 +197,10 @@ it('keeps capture running while task pages unmount and draws the bar where it ca
   expect(
     document.querySelector('.companion-voice-floating-slot .companion-voice-toolbar'),
   ).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'bots.voiceMode.openConversation' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.showDetails' }));
   expect(screen.getByRole('button', { name: 'bots.voiceMode.openConversation' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.hideDetails' }));
 
   fireEvent.click(screen.getByText('go-a'));
   await act(async () => {});
@@ -192,7 +211,6 @@ it('keeps capture running while task pages unmount and draws the bar where it ca
   expect(end).not.toHaveBeenCalled();
 });
 
-// Review finding: both starts used to be acknowledged before the host rendered.
 it('gives the line to one of two starts sent in the same tick', async () => {
   render(<MainWindow />);
   let results: boolean[] = [];
@@ -208,7 +226,6 @@ it('gives the line to one of two starts sent in the same tick', async () => {
   expect(screen.getByTestId('page-a').querySelector('.companion-voice-toolbar')).toBeTruthy();
 });
 
-// Review finding: a page-local pause was a one-shot command that Resume could undo.
 it('keeps Resume unavailable while the page still holds the call paused', async () => {
   function Page({ blocked }: { blocked: boolean }) {
     return (
@@ -241,8 +258,6 @@ it('keeps Resume unavailable while the page still holds the call paused', async 
   expect(resume.disabled).toBe(true);
 });
 
-// Review finding: the pause reason lived only in the page's slot, so leaving the
-// task dropped it and enabled Resume while the operation was still running.
 it('keeps the call paused after the page holding the pause unmounts', async () => {
   function Shell({ show }: { show: boolean }) {
     return (
@@ -265,7 +280,6 @@ it('keeps the call paused after the page holding the pause unmounts', async () =
   expect(resume.disabled).toBe(true);
 });
 
-// Review finding: a settings drawer covering the card must not take spoken answers.
 it('treats a question card without a bridge as off screen', async () => {
   function Page() {
     return <VoiceCallComposerSlot sessionId="a" blocked={false} openTask={vi.fn()} />;
@@ -307,8 +321,6 @@ it('refuses a second call and ends the first only when asked', async () => {
   expect(start).toHaveBeenCalledTimes(2);
 });
 
-// With the page gone nothing else would release the microphone for a pending
-// approval: the host has to read that from the store.
 it('pauses for a permission prompt of a task that is not on screen', async () => {
   render(<MainWindow />);
   await begin();
@@ -335,7 +347,6 @@ it('routes speech normally while the question card is off screen', async () => {
   expect(audio.stop).not.toHaveBeenCalled();
 });
 
-// A secondary window has no capture: its controls must reach the main window.
 it('forwards operations from a window that only shows the call', async () => {
   let receive: (update: unknown) => void = () => {};
   window.electronAPI.voiceConversation.onCallStatus = (callback) => {
@@ -411,7 +422,6 @@ it('highlights reconnecting and disconnected error states with distinct status, 
     questionElsewhere: false,
   };
 
-  // Reconnecting state shows warning bar state and reconnecting status.
   await act(async () => {
     receive({
       status: {
@@ -437,7 +447,6 @@ it('highlights reconnecting and disconnected error states with distinct status, 
   );
   expect(phase()).toBe('bots.voiceMode.status.reconnecting');
 
-  // Exhausted error state highlights error bar, renders alert banner, and offers Reconnect button.
   await act(async () => {
     receive({
       status: {
@@ -467,3 +476,259 @@ it('highlights reconnecting and disconnected error states with distinct status, 
     sessionId: 'a',
   });
 });
+
+it('navigates ordinary floating calls back to /cc-agent/:sessionId and system voice settings', async () => {
+  function LocationEcho() {
+    const location = useLocation();
+    return <output data-testid="location">{`${location.pathname}${location.search}`}</output>;
+  }
+  render(
+    <MemoryRouter initialEntries={['/settings']}>
+      <LocationEcho />
+      <VoiceCallFloatingSlot />
+      <GlobalVoiceCallHost />
+    </MemoryRouter>,
+  );
+  await act(async () => {
+    await sendVoiceCallCommand({
+      type: 'start',
+      sessionId: 'task-42',
+      bot: { id: '', name: 'Fix voice bar', kind: 'session' },
+    });
+  });
+  await act(async () => {});
+
+  fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.showDetails' }));
+  fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.openConversation' }));
+  expect(screen.getByTestId('location').textContent).toBe('/cc-agent/task-42');
+  expect(screen.queryByRole('dialog')).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.showDetails' }));
+  fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.openSettings' }));
+  expect(screen.getByTestId('location').textContent).toBe('/settings?tab=voice-input');
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('keeps the desktop voice toolbar focused on call controls while the task runs', async () => {
+  render(<MainWindow />);
+  expect(await begin('a')).toBe(true);
+
+  await act(async () => {
+    chat.light = { ...chat.light, isStreaming: true, agentStatus: { isRunning: true } };
+    for (const listener of chat.listeners) listener();
+  });
+
+  expect(screen.queryByRole('button', { name: 'bots.voiceMode.stopTask' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'bots.voiceMode.mute' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'bots.voiceMode.end' })).toBeTruthy();
+});
+
+function parseTranslate3d(transform: string): { x: number; y: number } {
+  const match = /translate3d\((-?\d+(?:\.\d+)?)px,\s*(-?\d+(?:\.\d+)?)px,\s*0(?:px)?\)/.exec(
+    transform,
+  );
+  if (!match) throw new Error(`Expected translate3d transform, got: ${transform}`);
+  return { x: Number(match[1]), y: Number(match[2]) };
+}
+
+function setWindowSize(width: number, height: number): () => void {
+  const prevWidth = window.innerWidth;
+  const prevHeight = window.innerHeight;
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
+  Object.defineProperty(window, 'innerHeight', { configurable: true, value: height });
+  return () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: prevWidth });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: prevHeight });
+  };
+}
+
+it('floats out-of-flow with route avoidance when entering Settings and never shifts the Settings container', async () => {
+  const restoreSize = setWindowSize(1280, 800);
+  try {
+    function RoutedWindow() {
+      const navigate = useNavigate();
+      const location = useLocation();
+      const onTaskA = location.pathname === '/cc-agent/a';
+      return (
+        <>
+          <main data-testid="main-column">
+            <button onClick={() => navigate('/cc-agent/b')}>go-chat-b</button>
+            <button onClick={() => navigate('/settings?tab=voice-input')}>go-settings</button>
+            {onTaskA ? (
+              <VoiceCallComposerSlot
+                sessionId="a"
+                questionBridge={bridge}
+                blocked={false}
+                openTask={vi.fn()}
+              />
+            ) : (
+              <div data-testid="routed-content">{location.pathname}</div>
+            )}
+          </main>
+          <VoiceCallFloatingSlot />
+          <GlobalVoiceCallHost />
+        </>
+      );
+    }
+
+    render(
+      <MemoryRouter initialEntries={['/cc-agent/a']}>
+        <RoutedWindow />
+      </MemoryRouter>,
+    );
+    expect(await begin('a')).toBe(true);
+    expect(document.querySelector('.companion-voice-floating-slot')).toBeNull();
+
+    fireEvent.click(screen.getByText('go-chat-b'));
+    await act(async () => {});
+    const slot = document.querySelector('.companion-voice-floating-slot') as HTMLElement;
+    expect(slot).toBeTruthy();
+    expect(screen.getByTestId('main-column').contains(slot)).toBe(false);
+    expect(slot.getAttribute('data-floating-anchor')).toBe('top-center');
+    expect(slot.hasAttribute('data-no-drag')).toBe(true);
+    expect(parseTranslate3d(slot.style.transform)).toEqual({ x: 380, y: 54 });
+
+    fireEvent.click(screen.getByText('go-settings'));
+    await act(async () => {});
+    expect(screen.getByTestId('routed-content').textContent).toBe('/settings');
+    expect(slot.getAttribute('data-floating-anchor')).toBe('bottom-right');
+    const settingsPos = parseTranslate3d(slot.style.transform);
+    expect(settingsPos.x).toBeGreaterThan(260);
+    expect(settingsPos.y).toBeGreaterThan(400);
+
+    fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.showDetails' }));
+    expect(screen.getByRole('dialog').getAttribute('data-side')).toBe('top');
+  } finally {
+    restoreSize();
+  }
+});
+
+it('supports dragging, safe viewport clamping, popover collapse on drag, click-vs-drag guard, keyboard nudge, and double-click reset', async () => {
+  const restoreSize = setWindowSize(1280, 800);
+  try {
+    render(
+      <MemoryRouter initialEntries={['/settings']}>
+        <VoiceCallFloatingSlot />
+        <GlobalVoiceCallHost />
+      </MemoryRouter>,
+    );
+    expect(await begin('a')).toBe(true);
+
+    const slot = document.querySelector('.companion-voice-floating-slot') as HTMLElement;
+    const handle = screen.getByRole('button', { name: 'bots.voiceMode.dragFloatingBar' });
+    const detailsTrigger = screen.getByRole('button', { name: 'bots.voiceMode.showDetails' });
+    const initial = parseTranslate3d(slot.style.transform);
+
+    fireEvent.click(detailsTrigger);
+    expect(screen.getByRole('dialog')).toBeTruthy();
+
+    fireEvent.pointerDown(handle, { button: 0, clientX: 800, clientY: 740, pointerId: 1 });
+    fireEvent.pointerMove(window, { clientX: -100, clientY: -200, pointerId: 1 });
+    expect(slot.getAttribute('data-dragging')).toBe('true');
+    expect(slot.getAttribute('data-floating-anchor')).toBe('custom');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(parseTranslate3d(slot.style.transform)).toEqual({ x: 12, y: 54 });
+    fireEvent.pointerUp(window, { clientX: -100, clientY: -200, pointerId: 1 });
+    expect(slot.getAttribute('data-dragging')).toBeNull();
+
+    fireEvent.pointerDown(detailsTrigger, { button: 0, clientX: 100, clientY: 80, pointerId: 2 });
+    fireEvent.pointerMove(window, { clientX: 220, clientY: 160, pointerId: 2 });
+    fireEvent.pointerUp(window, { clientX: 220, clientY: 160, pointerId: 2 });
+    fireEvent.click(detailsTrigger);
+    expect(parseTranslate3d(slot.style.transform)).toEqual({ x: 132, y: 134 });
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    const muteBtn = screen.getByRole('button', { name: 'bots.voiceMode.mute' });
+    const posBeforeMute = parseTranslate3d(slot.style.transform);
+    fireEvent.pointerDown(muteBtn, { button: 0, clientX: 400, clientY: 150, pointerId: 3 });
+    fireEvent.pointerMove(window, { clientX: 500, clientY: 250, pointerId: 3 });
+    fireEvent.pointerUp(window, { clientX: 500, clientY: 250, pointerId: 3 });
+    expect(parseTranslate3d(slot.style.transform)).toEqual(posBeforeMute);
+
+    fireEvent.keyDown(handle, { key: 'ArrowRight', shiftKey: true });
+    expect(parseTranslate3d(slot.style.transform)).toEqual({
+      x: posBeforeMute.x + 48,
+      y: posBeforeMute.y,
+    });
+    const restoreNarrow = setWindowSize(560, 420);
+    fireEvent(window, new Event('resize'));
+    const clampedNarrow = parseTranslate3d(slot.style.transform);
+    expect(clampedNarrow.x).toBeLessThanOrEqual(560 - 520 - 12);
+    expect(clampedNarrow.y).toBeGreaterThanOrEqual(54);
+    restoreNarrow();
+    fireEvent(window, new Event('resize'));
+
+    fireEvent.doubleClick(handle);
+    expect(slot.getAttribute('data-floating-anchor')).toBe('bottom-right');
+    expect(parseTranslate3d(slot.style.transform)).toEqual(initial);
+  } finally {
+    restoreSize();
+  }
+});
+
+it.each([
+  {
+    label: 'ordinary remote task',
+    sessionId: 'remote-task-1',
+    bot: {
+      id: '',
+      name: 'Mac Studio Task',
+      kind: 'session' as const,
+      deviceId: 'mac-studio',
+      deviceName: 'Dash Mac Studio',
+    },
+    expectedConversationPath: '/cc-agent/remote-task-1?device=mac-studio',
+  },
+  {
+    label: 'remote companion',
+    sessionId: 'remote-bot-sess',
+    bot: {
+      id: 'cindy-default',
+      name: 'Cindy',
+      deviceId: 'mac-studio',
+      deviceName: 'Dash Mac Studio',
+    },
+    expectedConversationPath: '/bots/remote/mac-studio/cindy-default/session/remote-bot-sess',
+  },
+])(
+  'routes $label floating calls and skips local session binding',
+  async ({ sessionId, bot, expectedConversationPath }) => {
+    sessionBindingCalls.spy.mockClear();
+    function Echo() {
+      const location = useLocation();
+      const summary = useVoiceCallSummary();
+      return (
+        <>
+          <output data-testid="location">{`${location.pathname}${location.search}`}</output>
+          <output data-testid="summary-device">{summary.deviceId ?? ''}</output>
+        </>
+      );
+    }
+    render(
+      <MemoryRouter initialEntries={['/settings']}>
+        <Echo />
+        <VoiceCallFloatingSlot />
+        <GlobalVoiceCallHost />
+      </MemoryRouter>,
+    );
+
+    await act(async () => {
+      await sendVoiceCallCommand({
+        type: 'start',
+        sessionId,
+        bot,
+      });
+    });
+    await act(async () => {});
+
+    expect(screen.getByTestId('summary-device').textContent).toBe('mac-studio');
+    expect(sessionBindingCalls.spy).toHaveBeenCalledWith(undefined);
+    fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.showDetails' }));
+    fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.openConversation' }));
+    expect(screen.getByTestId('location').textContent).toBe(expectedConversationPath);
+
+    fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.showDetails' }));
+    fireEvent.click(screen.getByRole('button', { name: 'bots.voiceMode.openSettings' }));
+    expect(screen.getByTestId('location').textContent).toBe('/settings?tab=voice-input');
+  },
+);

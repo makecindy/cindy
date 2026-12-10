@@ -11,6 +11,9 @@
   "widgetGuideDismiss": "Got it",
   "usageOther": "Other",
   "usageTitle": "Usage overview",
+  "usageAllComputers": "All computers",
+  "usageAllWaitingNotice": "Waiting for data: {{names}}",
+  "usageAllOutdatedNotice": "Update Cindy on: {{names}}",
   "usageOnlyDevice": "{{name}} only",
   "usagePlans": "Plan allowances",
   "usageBudget": "Remaining period budget",
@@ -53,6 +56,36 @@
       "memory": "Memory",
       "lastSeen": "Last online",
       "deviceId": "Device ID"
+    },
+    "platform": {
+      "macos": "macOS",
+      "linux": "Linux",
+      "windows": "Windows",
+      "cloud": "Cloud computer",
+      "unknown": "Computer"
+    },
+    "connection": {
+      "direct": "E2EE Direct",
+      "relay": "E2EE Relay",
+      "deviceLink": "Device Link",
+      "offline": "Offline",
+      "pending": "Route unknown"
+    },
+    "signal": {
+      "excellent": "Excellent",
+      "good": "Good",
+      "fair": "Fair",
+      "slow": "Slow",
+      "unavailable": "Latency unavailable",
+      "rttUnavailable": "—",
+      "rtt": "{{value}} ms"
+    },
+    "transport": {
+      "udp": "UDP",
+      "webrtc": "WebRTC",
+      "websocket": "WebSocket",
+      "peerRelay": "Peer {{transport}}",
+      "turn": "WebRTC (TURN)"
     },
     "quickActionsSection": "Quick actions",
     "infoSection": "Device info",
@@ -107,7 +140,7 @@
       "confirm": {
         "title": "Update Cindy on “{{name}}”?",
         "description": "Cindy will update from {{from}} to {{to}} and restart on that device. Remote connections will drop briefly.",
-        "busyWarning": "Running tasks or background work on that device will be interrupted by the restart.",
+        "busyWarning": "Sessions or background work are running on that device. Eligible conversation sessions will continue automatically after restarting, while background commands and in-flight generation will be stopped.",
         "linuxPermissionHint": "Managed Linux installations may prompt for a system password on the target computer.",
         "windowsPermissionHint": "Installations in a protected folder may prompt for system permission on the target computer.",
         "action": "Update now"
@@ -121,7 +154,75 @@
         "failed": "Could not update Cindy on “{{name}}”."
       }
     },
-    "systemSection": "System & version"
+    "systemSection": "System & version",
+    "wol": {
+      "wakeButton": "Wake",
+      "wakeA11y": "Wake {{name}} over LAN",
+      "wakingShort": "Waking…",
+      "waitingShort": "Waiting…",
+      "feedback": {
+        "alreadyOnline": "“{{name}}” is already online.",
+        "proxyUpdateRequired": "Update Cindy on an online computer in the same LAN to enable Wake-on-LAN.",
+        "rateLimited": "Too many wake requests. Wait a moment and try again.",
+        "noLanProxy": "No online Cindy computer in the same LAN can wake this device right now.",
+        "failed": "Could not wake “{{name}}”."
+      }
+    },
+    "iconEditor": {
+      "title": "Edit device icon",
+      "edit": "Edit icon",
+      "sectionLabel": "Icon",
+      "default": "Reset to default",
+      "defaultPlatformHint": "Default (OS platform)",
+      "defaultCloudHint": "Default (Cindy Cloud)",
+      "ownImage": "Custom image",
+      "saveError": "Could not save the device icon. Try again.",
+      "imageError": "Could not read that image. Try a PNG, JPG, or WebP file.",
+      "cancel": "Cancel",
+      "save": "Save",
+      "presets": {
+        "cindy": "Cindy Cloud",
+        "laptop": "Laptop",
+        "desktop": "Desktop",
+        "pc-case": "Workstation",
+        "server": "Server",
+        "cloud": "Cloud",
+        "smartphone": "Phone",
+        "tablet": "Tablet",
+        "terminal": "Terminal",
+        "apple": "Apple",
+        "windows": "Windows",
+        "linux": "Linux",
+        "android": "Android",
+        "home": "Home",
+        "building": "Office",
+        "briefcase": "Work",
+        "globe": "Remote region",
+        "sparkles": "Primary",
+        "rocket": "Build & release",
+        "wrench": "Dev & debug",
+        "shield": "Secure",
+        "bot": "AI host",
+        "gamepad": "Test device",
+        "macbook": "MacBook",
+        "mac-studio": "Mac Studio",
+        "mac-mini": "Mac mini",
+        "imac": "iMac",
+        "mac-pro": "Mac Pro",
+        "nas": "NAS",
+        "raspberry-pi": "Raspberry Pi",
+        "docker": "Docker",
+        "ubuntu": "Ubuntu",
+        "debian": "Debian",
+        "arch": "Arch Linux",
+        "fedora": "Fedora",
+        "nixos": "NixOS",
+        "alpine": "Alpine Linux",
+        "mini-pc": "Mini PC",
+        "handheld": "Handheld"
+      },
+      "defaultDetectedHint": "Default · Detected {{label}}"
+    }
   },
   "common": {
     "cancel": "Cancel",
@@ -173,7 +274,7 @@
         "accessRevoked": "Restore this phone’s access on the computer",
         "remoteDisabled": "Enable remote control in the computer’s settings",
         "self": "Current phone",
-        "busy": "The computer is working on a task",
+        "busy": "The computer is running a session",
         "ready": "Remote control is allowed"
       },
       "lastSeen": {
@@ -337,7 +438,9 @@
     "projectActions": {
       "newTask": "New session",
       "allTasks": "All sessions",
-      "search": "Search"
+      "search": "Search",
+      "archiveAll": "Archive all sessions",
+      "unarchiveAll": "Restore all archived sessions"
     },
     "taskSuggestions": {
       "connected": "Computer connected",
@@ -346,7 +449,7 @@
       "footerTitle": "What can your computer help with next?",
       "footerCopy": "Start a new session and follow its progress here.",
       "newTask": "New session",
-      "tryThese": "Try a new task",
+      "tryThese": "Try a new session",
       "shuffle": "Show more ideas",
       "syncHint": "Sessions started on your computer will appear here too.",
       "items": {
@@ -394,7 +497,7 @@
     },
     "error": {
       "sessionDeviceNotFound": "Can’t find the device this session belongs to. Sync again and retry.",
-      "taskDeviceNotFound": "Can’t find the device this task belongs to. Sync again and retry.",
+      "taskDeviceNotFound": "Can’t find the device this session belongs to. Sync again and retry.",
       "noDevice": "No device available. Turn on remote control on the desktop, then sync again."
     },
     "alert": {
@@ -427,7 +530,7 @@
       "followedBy": ", looked after by {{names}}",
       "collapse": "Collapse {{title}}",
       "expand": "Expand {{title}}",
-      "taskError": "Task failed",
+      "taskError": "Session failed",
       "awaitingYou": "Waiting for you",
       "doneUnread": "Completed, unread",
       "running": "Running",
@@ -436,9 +539,10 @@
       "createdBy": "Created by {{name}}",
       "ownedBy": "Belongs to {{name}}",
       "orcaRemoteLead": "Collaboration from {{device}}",
-      "createdByTask": "Opened by another task",
-      "createdByTaskNamed": "Opened by task “{{title}}”",
-      "unknownDevice": "another computer"
+      "createdByTask": "Opened by another session",
+      "createdByTaskNamed": "Opened by session “{{title}}”",
+      "unknownDevice": "another computer",
+      "im": "IM group"
     },
     "accounts": {
       "title": "Switch account",
@@ -460,9 +564,9 @@
       "groupHeading": "Group",
       "sortHeading": "Session sorting",
       "projectOrderHeading": "Project sorting",
-      "projectOrderManualTip": "Touch and hold a project row, then drag to reorder. Tasks inside still follow the sort above.",
-      "pinnedOrderManualTip": "Touch and hold a pinned task, then drag to reorder.",
-      "statusHeading": "Task status",
+      "projectOrderManualTip": "Touch and hold a project row, then drag to reorder. Sessions inside still follow the sort above.",
+      "pinnedOrderManualTip": "Touch and hold a pinned session, then drag to reorder.",
+      "statusHeading": "Session status",
       "showDeviceTasks": "Show sessions",
       "openDevice": "Open",
       "renameDevice": "Rename",
@@ -475,7 +579,7 @@
       },
       "sortByPriorityTip": "Waiting on you first, then unread, then running, then by time",
       "projectOrder": {
-        "activity": "Follow tasks",
+        "activity": "Follow sessions",
         "custom": "Manual"
       },
       "status": {
@@ -516,9 +620,12 @@
       },
       "taskInfoHeading": "Session info",
       "taskInfo": {
-        "teammate": "Buddy avatar",
-        "project": "Project icon and name",
+        "project": "Project icon",
+        "projectName": "Project name",
         "harness": "Harness icon",
+        "automation": "Automation icon",
+        "teammate": "Buddy avatar",
+        "remote": "Remote device icon",
         "time": "Time",
         "pr": "PR status",
         "tokens": "Tokens",
@@ -529,7 +636,7 @@
       "filterEmptyCopy": "Adjust or reset Filters in Display settings.",
       "filterTeammatesHeading": "Buddies",
       "filterAnySource": "All",
-      "filterHideAutomations": "Hide automation tasks",
+      "filterHideAutomations": "Hide automation sessions",
       "filterHideAllTeammates": "Hide all",
       "filterSelectedTeammates": "{{count}} selected",
       "inbox": {
@@ -537,10 +644,10 @@
         "working": "Working",
         "snoozed": "Snoozed",
         "archived": "Processed",
-        "snooze": "Snooze task",
+        "snooze": "Snooze session",
         "complete": "Done",
         "wake": "Bring back now",
-        "restore": "Restore task",
+        "restore": "Restore session",
         "process": "Mark processed (archive)",
         "empty": "Inbox is clear",
         "cleared": {
@@ -553,7 +660,7 @@
             "body": "Everything that needed you is handled. Step outside and catch some sun."
           },
           "moon": {
-            "title": "Time to rest easy",
+            "title": "Enjoy a quiet moment",
             "body": "Nothing is waiting on you. New results will show up here."
           },
           "sprout": {
@@ -569,7 +676,7 @@
             "body": "Your work is wrapped up for now. Put on your headphones and enjoy."
           }
         },
-        "snoozeFailed": "Could not save the snooze time. Check the connection and update the computer hosting this task.",
+        "snoozeFailed": "Could not save the snooze time. Check the connection and update the computer hosting this session.",
         "hours": "In {{count}} hours",
         "hours_one": "In {{count}} hour",
         "hours_other": "In {{count}} hours",
@@ -583,19 +690,20 @@
         "pendingArchiveSync": "Will archive when computer is online",
         "offlineCompleteRejectedDirty": "“{{title}}” returned to Pending: uncommitted changes in its worktree need confirmation before archiving.",
         "offlineCompleteRejectedNewActivity": "“{{title}}” returned to Pending: new activity arrived on its computer while offline.",
-        "offlineCompleteRejectedRunning": "“{{title}}” returned to Pending: the task is currently running.",
-        "offlineCompleteRejectedAttached": "“{{title}}” returned to Pending: the task is currently attached or shared and could not be archived automatically.",
+        "offlineCompleteRejectedRunning": "“{{title}}” returned to Pending: the session is currently running.",
+        "offlineCompleteRejectedAttached": "“{{title}}” returned to Pending: the session is currently attached or shared and could not be archived automatically.",
         "offlineCompleteRejectedPreflight": "“{{title}}” returned to Pending: could not verify its worktree before archiving."
       },
       "taskListMode": {
         "enterInbox": "Switch to inbox",
-        "leaveInbox": "Switch to task list"
+        "leaveInbox": "Switch to session list"
       },
       "sortByHeading": "Sort by",
       "groupHint": {
         "device": "Outermost",
         "dialogue": "Sessions without a project",
-        "automation": "Automation runs"
+        "automation": "Automation runs",
+        "im": "Sessions from IM channels"
       },
       "sortByHint": {
         "priority": "Waiting on you first",
@@ -609,14 +717,19 @@
       "filterVendorPluginHeading": "From plugins",
       "hideHeading": "Hide",
       "hideOptions": {
-        "automations": "Automation tasks",
-        "taskCreated": "Tasks from other tasks",
-        "teammates": "Buddy tasks"
+        "automations": "Automation sessions",
+        "taskCreated": "Sessions from other sessions",
+        "teammates": "Buddy sessions",
+        "im": "IM sessions"
       },
       "taskInfoSection": {
         "identity": "Session markers",
         "meta": "Right-side details · shown in the order you select"
-      }
+      },
+      "groupIm": "IM",
+      "imFolder": "IM",
+      "manageDevices": "Manage devices",
+      "automationGenerated": "Created by automation"
     },
     "search": {
       "placeholder": "Search titles or content…",
@@ -691,6 +804,32 @@
       "nextRunDays": "Runs in {{count}}d",
       "imminent": "Running soon",
       "stopped": "Stopped"
+    },
+    "projectArchive": {
+      "manageSection": "Project management",
+      "projectTitle": "Archive all sessions in “{{name}}”?",
+      "archiveTitle": "Archive all sessions?",
+      "unarchiveTitle": "Restore all archived sessions",
+      "archiveConfirm": "Archive all",
+      "unarchiveConfirm": "Restore all",
+      "archiveDescription": "Archive {{count}} sessions in “{{name}}”. They’ll be removed from the list.",
+      "archiveDescriptionWithSkip": "Archive {{count}} sessions in “{{name}}” ({{skip}} will stay).",
+      "unarchiveDescription": "Restore {{count}} archived sessions in this Project? They'll leave the Archived list and return to Active.",
+      "skipRunning": "{{count}} running",
+      "skipPinned": "{{count}} pinned",
+      "skipAttached": "{{count}} linked to IM",
+      "skipSeparator": ", ",
+      "dirtyWorktreeWarning": "{{count}} worktree(s) have uncommitted changes that will be saved as snapshots when archived.",
+      "allPinnedOrRunning": "All sessions in this Project are pinned or running, nothing to archive",
+      "allPinned": "All sessions in this Project are pinned, none will be archived",
+      "allRunning": "All sessions in this project are running. Stop them before archiving.",
+      "archiveEmpty": "No sessions to archive in this Project",
+      "unarchiveEmpty": "No archived sessions to restore in this Project",
+      "archivePartialFailure": "Archived {{ok}}, {{fail}} failed. Try again.",
+      "unarchivePartialFailure": "Restored {{ok}}, {{fail}} failed. Try again.",
+      "previewFailed": "Failed to inspect project sessions. Try again.",
+      "unsupported": "This computer needs a newer version of Cindy to archive whole projects.",
+      "skippedNotice": "Skipped {{skip}} sessions"
     }
   },
   "detail": {
@@ -822,7 +961,7 @@
     "messages": "Messages",
     "readOnly": "Read only",
     "directEmpty": "There are no messages to view yet.",
-    "directLimitReached": "This buddy conversation reached its limit; both buddies returned to their main tasks",
+    "directLimitReached": "This buddy conversation reached its limit; both buddies returned to their main sessions",
     "directUnavailable": "This buddy conversation is no longer available.",
     "unread": "New reply",
     "status": {
@@ -982,7 +1121,7 @@
     "showReplyTargetHint": "Above a buddy’s reply, show which of your messages it answers. Applies to all buddies. Older replies don’t show this.",
     "channels": "Messaging platforms",
     "channelsEmpty": "No messaging platforms connected",
-    "channelTasksEmpty": "No tasks yet",
+    "channelTasksEmpty": "No sessions yet",
     "channelPlatforms": {
       "telegram": "Telegram",
       "feishu": "Feishu",
@@ -997,7 +1136,7 @@
   "companionImport": {
     "title": "Import a buddy",
     "entry": "Import an Agent",
-    "description": "Choose what to bring from Hermes or OpenClaw.",
+    "description": "Choose what to bring from Hermes, OpenClaw, or Grok Bot.",
     "empty": "No installed Agent was found on this computer.",
     "personality": "Personality and habits",
     "memory": "Memories",
@@ -1061,7 +1200,12 @@
     "bots": "Messaging bots",
     "botsNote": "After import, these bots stop in {{source}} and the buddy takes them over.",
     "sourceDisabled": "Already off",
-    "botOwner": "Owner ID {{id}}"
+    "botOwner": "Owner ID {{id}}",
+    "grokBotExportInvalid": "Could not read a valid Grok Bot export. Copy the Bot’s full JSON reply or choose an export file (.json / .zip).",
+    "grokBotExportSecrets": "This export appears to contain secrets or tokens and was blocked. Remove sensitive values and export again.",
+    "grokBotReviewNote": "Unchecked memories and automations won’t be written blindly—your new buddy will help you review and adapt their context in chat.",
+    "grokBotPausedNote": "Directly imported automations start paused. Turn off the originals in Grok Bot before enabling them here.",
+    "loading": "Checking installed Agents…"
   },
   "glance": {
     "open": "{{name}} at a glance",
@@ -1077,7 +1221,7 @@
     "doneCount_one": "{{count}} done",
     "doneCount_other": "{{count}} done",
     "checkMeta": "Look for new todos in connected mail and chats",
-    "recentTasks": "Recent tasks",
+    "recentTasks": "Recent sessions",
     "unread": "Unread result",
     "openFailed": "Couldn’t open this link",
     "outputs": "Outputs",

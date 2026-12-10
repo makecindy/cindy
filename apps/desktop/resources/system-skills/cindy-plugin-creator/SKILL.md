@@ -12,11 +12,11 @@ Build a Cindy plugin from the user's request, or update an existing plugin. This
 ## Workflow
 
 1. Read [host version and source verification](references/plugin-source-verification.md). Identify the Cindy computer that will execute the plugin, obtain its version through available read-only host information, and resolve that release's tag or the build's source commit in the official repository. Inspect the relevant public API and its host implementation at that exact commit before relying on a capability. Do not substitute latest main or an unrelated local checkout. If the version or source cannot be verified, follow the reference's fallback and state the limitation.
-2. Read the [authoring overview](references/plugin-overview.md), [design alignment](references/plugin-design.md), [structure](references/plugin-structure.md), and [manifest and capabilities](references/plugin-manifest.md). For an existing plugin, inspect its ghost.json and source first. Ask only about decisions the request leaves open; use option cards when available. Summarize the intended behavior, UI, permissions and acceptance criteria before implementation, following the design reference.
+2. Read the [authoring overview](references/plugin-overview.md), [design alignment](references/plugin-design.md), [structure](references/plugin-structure.md), and [manifest and capabilities](references/plugin-manifest.md). For an existing plugin, inspect its ghost.json and source first. Before implementation, summarize how users will find and use it, what they need to configure, which languages the UI will support, permissions and acceptance criteria. For a new plugin without an icon choice, propose a specific icon concept based on its purpose and resolve the source with the user. Ask only about material decisions the request leaves open, using option cards when available.
 3. Before writing code, read the [sandbox boundaries](references/plugin-sandbox.md) and [packaging workflow](references/plugin-packaging.md). Read the capability references below as needed; do not load the whole manual at once.
-4. For a new plugin, prefer ghost_forge_scaffold with the appropriate plain, agent-action, node-json-rpc or node-mcp template, then edit the generated files. The scaffold does not create an icon: follow [icon sources and user choice (§7.1)](references/plugin-packaging.md) to use a supplied image or generate one with the user's consent; never create a placeholder image. For an existing plugin, preserve its identity, data and compatible behavior. Use schemaVersion: 3 for new manifests and set minCindyVersion as described in the manifest reference.
-5. Implement and validate the requested behavior, including Light and Dark modes for any UI. Separate current Agent tool-call operations from autonomous plugin capabilities, as described in the manifest and Agent-call references. Use [tool discovery](references/plugin-tool-discovery.md) and [manuals](references/plugin-manual.md) for authoring the plugin's own discovery and workflow documentation.
-6. Call ghost_forge_pack to validate and produce the .cindy artifact. Report what was tested and what remains unverified. Packaging does not install or publish: use ghost_forge_install only when installation is requested. For publication, follow [public marketplace publication and attribution (§7.3–7.4)](references/plugin-packaging.md) or [publication to the current organization (§7.2)](references/plugin-packaging.md) for the user's chosen destination, and read [publishing signatures and review (§8)](references/plugin-publishing.md) as applicable. Read the releaseNotes contract in [manifest (§2)](references/plugin-manifest.md) before submitting a version.
+4. For a new plugin, prefer ghost_forge_scaffold with the appropriate plain, agent-action, node-json-rpc or node-mcp template, then edit the generated files. Follow [icon sources and user choice (§7.1)](references/plugin-packaging.md) to use the selected source. Get consent before generating an image and leave the icon field unset when using the client's default symbol. For an existing plugin, preserve its identity, data, icon and compatible behavior unless the request calls for a change. Use schemaVersion: 3 for new manifests and set minCindyVersion as described in the manifest reference.
+5. Implement the requested behavior and run available source checks. Once installed, validate through the actual user entry points, including the agreed locales and Light and Dark modes for UI. Separate current Agent tool-call operations from autonomous plugin capabilities, as described in the manifest and Agent-call references. For plugins with Agent tools, use [tool discovery](references/plugin-tool-discovery.md) and [manuals](references/plugin-manual.md) as needed.
+6. Choose the [Forge delivery path (§7.2)](references/plugin-packaging.md) from the user's request. Use ghost_forge_pack for a .cindy artifact. When installation or update is requested, call ghost_forge_install directly. It validates and packs the current source itself. Report the actual outcome, what was tested and what remains unverified. For publication, follow [public marketplace publication and attribution (§7.3–7.4)](references/plugin-packaging.md) or [publication to the current organization (§7.2)](references/plugin-packaging.md) for the user's chosen destination, and read [publishing signatures and review (§8)](references/plugin-publishing.md) as applicable. Read the releaseNotes contract in [manifest (§2)](references/plugin-manifest.md) before submitting a version.
 
 Cindy supplies the Forge tools. If they are unavailable in the current environment, explain the missing capability and continue any local source work that is possible; do not claim to have packaged, installed or published. The legacy ghost_forge_guide tool serves these same references by section number or title when needed. It is a compatibility entry point, not a second source of documentation.
 
@@ -47,6 +47,7 @@ Use when implementing plugin code, calling host APIs or declaring access to reso
 - [插件处理 Agent 在途调用：网络与工作目录（§4.2）](references/plugin-agent-call-context.md)
 - [插件读取可用 Agent 模型列表（§4.0.3a）](references/plugin-agent-models.md)
 - [插件打开宿主统一模型选择器 pickModel（§4.0.3b）](references/plugin-agent-models.md)
+- [插件调用决策与重排模型 decisions / rerank（§4.0.3c）](references/plugin-decisions-rerank.md)
 - [插件接入媒体模型与生成结果（§4.0.4）](references/plugin-media.md)
 - [插件联网与凭证代发 network（§4.7）](references/plugin-network.md)
 - [插件文件操作、持久作品库与对话文件交接 fs / library / cindy_handoff_files（§4.10）](references/plugin-files-and-library.md)
@@ -56,11 +57,11 @@ Use when implementing plugin code, calling host APIs or declaring access to reso
 
 Use for the UI surfaces and interactions the plugin actually exposes; mobile pages are optional.
 
-- [插件界面扩展：具名 MCP Apps 页面、原生入口、上下文与宿主操作](references/plugin-host-ui.md)
+- [插件界面扩展：具名插件交互视图、原生入口、上下文与宿主操作](references/plugin-host-ui.md)
 
-- [插件交互页面：生成首屏、SDK 交互与完整示例（§4.23）](references/plugin-interactive-pages.md)
+- [插件交互视图：生成首屏、SDK 交互与完整示例（§4.23）](references/plugin-interactive-pages.md)
 - [插件面板与主题适配（§5）](references/plugin-panels.md)
-- [插件一级主视图 mainView（§4.20）](references/plugin-main-view.md)
+- [插件一级主视图与导航 SVG（mainView.navIcon，§4.20）](references/plugin-main-view.md)
 - [插件跟对话的任务页 taskView（§4.22）](references/plugin-task-view.md)
 - [插件移动端页面接入与操作来源（§5.1）](references/plugin-mobile-pages.md)
 - [插件聊天卡片 card（§4.5）](references/plugin-chat-cards.md)
@@ -85,6 +86,7 @@ Use when the plugin listens for events, screens automation runs or interacts wit
 - [插件控制节点：自动化运行前、新任务选模型时先问插件（§4.6.2）](references/plugin-control-points.md)
 - [给模型选择器提供模型 models（§4.6.3）](references/plugin-models.md)
 - [提供任务执行引擎 harnesses（ACP Agent，§4.6.4）](references/plugin-harnesses.md)
+- [用 Forge 预演事件与控制节点（§4.6.5）](references/plugin-forge-simulation.md)
 - [插件发起 Agent 任务、请求自动化与查看伙伴（§4.11）](references/plugin-agent-tasks.md)
 - [插件调用与 Agent 共用的宿主工具 cindy.host.call](references/plugin-host-tools.md)
 - [插件管理所有来源的输入队列与共享运行控制](references/plugin-queue-control.md)

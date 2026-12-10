@@ -1,26 +1,34 @@
-/**
- * What this computer keeps for a chat server's groups: project choices and prepared workspaces, the
- * task cards it posted, and each group's Cindy task. Device-local; never shared chat state.
- */
-import { mkdirSync, statSync } from 'node:fs';
+import { mkdirSync, realpathSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { z } from 'zod';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
+import { readBoundedFileNoFollowSync } from '../utils/readBoundedFile.js';
+
+function readPrimary<T>(file: string, schema: z.ZodType<T>): T | null {
+  try {
+    const raw = readBoundedFileNoFollowSync(file, 4 * 1024 * 1024, { containWithin: realpathSync(ownerScopedUserDataPath()) });
+    if (!raw) throw new Error('WORKSPACE_UNVERIFIED');
+    return schema.parse(JSON.parse(raw.toString('utf8')));
+  }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
 const workspace = z.object({ projectDir: z.string().nullable().optional(), workDir: z.string(), branch: z.string().nullable(), ownerSessionId: z.string().nullable() });
-// autoContinue: 分工 started here (startedHere, the latest 50) go on to the next step by themselves (bot-group-chat.md §7.4).
 const record = z.object({ projectDir: z.string().nullable(), fallbackDir: z.string().optional(), plans: z.record(z.string(), workspace), autoContinue: z.boolean().optional(),
   startedHere: z.array(z.string()).max(50).optional(),
-  // Successful attachment progress belongs to the exact authorization/Thread Session.
-  // Optional for existing files; sequence strings must remain precise beyond Number.MAX_SAFE_INTEGER.
   attachmentAfter: z.record(z.string(), z.string().regex(/^\d+$/)).optional(),
-  rejectedHistory: z.record(z.string(), z.record(z.string(), z.string().regex(/^\d+$/))).optional() });
+  rejectedHistory: z.record(z.string(), z.record(z.string(), z.string().regex(/^\d+$/))).optional(),
+  errorReadAt: z.number().int().nonnegative().optional() });
 export function chatServerWorkspaces(endpoint: string, actorId: string, current: () => boolean) {
   const root = ownerScopedUserDataPath('chat-workspace-settings', createHash('sha256').update(`${endpoint}\n${actorId}`).digest('hex'));
   const file = (room: string) => path.join(root, `${z.string().uuid().parse(room)}.json`);
   const check = () => { if (!current()) throw new Error('OWNER_CHANGED'); };
   return {
+    readPrimary(room: string) { check(); return readPrimary(file(room), record); },
     read(room: string): z.infer<typeof record> | null {
       check(); const raw = readAtomicFileSync(file(room));
       return raw ? record.parse(JSON.parse(raw)) : null;
@@ -32,13 +40,13 @@ export function chatServerWorkspaces(endpoint: string, actorId: string, current:
   };
 }
 
-/** Host rooms with unfinished local auto-continue plans, for resubscribing after a restart. */
 export function chatServerAutoContinueRooms(endpoint: string, actorId: string, current: () => boolean) {
   const root = ownerScopedUserDataPath('chat-workspace-settings', createHash('sha256').update(`${endpoint}\n${actorId}`).digest('hex'));
   const file = path.join(root, 'auto-continue-rooms.json');
   const rooms = z.array(z.string().uuid());
   const check = () => { if (!current()) throw new Error('OWNER_CHANGED'); };
   return {
+    readPrimary() { check(); return readPrimary(file, rooms) ?? []; },
     read(): string[] {
       check();
       const raw = readAtomicFileSync(file);
@@ -54,57 +62,55 @@ export function chatServerAutoContinueRooms(endpoint: string, actorId: string, c
 const quote = z.object({ messageId: z.string().uuid(), authorName: z.string(), authorKind: z.enum(['user', 'bot']), excerpt: z.string(),
   attachmentCount: z.number().int().nonnegative(), attachmentName: z.string().nullable(), sequence: z.number().int().positive().nullable() });
 const liveTaskCard = z.object({
-  /** Where the card is: the group, the teammate it was posted as, and the Thread it was posted in (null: the main group). */
+  messageId: z.string().uuid().optional(),
+  embedded: z.boolean().optional(),
+  allowsTaskReturn: z.boolean().optional(),
   roomId: z.string().uuid(), botId: z.string().uuid(), threadRootId: z.string().uuid().nullable(),
-  /** The card as last posted. `summary` is the line after its state. */
   taskId: z.string(), deviceId: z.string().nullable(), title: z.string(), requesterName: z.string(), botName: z.string(),
   state: z.enum(['running', 'waiting', 'idle', 'failed']), prUrl: z.string().optional(), summary: z.string().optional(),
-  /** The posted message's server revision; the next edit expects it. */
   revision: z.number().int().positive(), createdAt: z.number(),
-  /** The request the task came from, quoted by its main-group results; absent when it could not be read. */
   quote: quote.optional(),
-  /** Who asked, named by the results; null when they are no longer in the group. */
   requesterId: z.string().uuid().nullable(),
-  /** The first line of the latest turn's reply: the card's `summary` once the task is not running. */
   lastLine: z.string().optional(),
-  /** The task's latest turn ends, newest last: a turn end seen again posts nothing again. */
   turns: z.array(z.string()).optional(),
-  /**
-   * Messages a turn end left for the group, oldest first, until the group has them: the `reply` in
-   * the card's Thread and the short `result` in the main group. Each keeps its own operation, so a
-   * retry is the same message.
-   */
   outbox: z.array(z.object({ op: z.string(), kind: z.enum(['reply', 'result']), text: z.string(),
+    deduplicateRequester: z.literal(true).optional(),
+    postText: z.string().optional(),
     attempts: z.number().int().nonnegative().optional(), retryAt: z.number().optional() })).optional(),
-  /** The task that opened this card's task: its answers to word the task sends back go to the group. */
   openerTaskId: z.string().optional(),
-  /** Answers already handed to the outbox, so the same turn end seen again posts nothing again. */
   answers: z.array(z.string()).optional(),
-  /**
-   * The newest message of the card's Thread the task has been told about: other members' words are
-   * not delivered to the task, its owner's next words from the Thread carry what came after this.
-   */
   threadSeenSeq: z.string().regex(/^\d+$/).optional(),
-  /** Until when an edit of the card waits after the server refused one (a rate limit's own wait). */
   editRetryAt: z.number().optional(),
 });
 export type ChatLiveTaskCardRecord = z.infer<typeof liveTaskCard>;
-/**
- * The cards file last read, while the file on disk is still that one: a sync pass reads the store once
- * per card and step, and re-reading and checking the whole file each time is what it costs. One file
- * only (the account and server in use), dropped when its owner is gone. Callers replace a card rather
- * than change it in place, so the cards are shared and only the map is copied.
- */
+const privateTaskReturns = z.record(z.string(), z.object({
+  openerTaskId: z.string(), deviceId: z.string().nullable(), createdAt: z.number(),
+  target: z.object({ roomId: z.string().uuid(), botId: z.string().uuid(), requesterId: z.string().uuid().nullable() }),
+}));
+export type ChatPrivateTaskReturnRecord = z.infer<typeof privateTaskReturns>[string];
+const pendingTaskTerminal = z.object({
+  sessionId: z.string(), activeInputClientId: z.string().nullable(), outcome: z.enum(['done', 'error']),
+  resultText: z.string(), resultMessageClientId: z.string().nullable().optional(),
+});
+const pendingTaskCards = z.record(z.string(), z.object({
+  taskId: z.string().optional(), openerTaskId: z.string(), deviceId: z.string().nullable(), createdAt: z.number(),
+  target: privateTaskReturns.valueType.shape.target.nullable(),
+  reply: liveTaskCard.pick({ taskId: true, title: true, deviceId: true, requesterName: true, botName: true, state: true,
+    roomId: true, botId: true, requesterId: true, threadRootId: true }).extend({
+    executionId: z.string(), epoch: z.number().int(), contextSeq: z.string().regex(/^\d+$/).optional(),
+  }).optional(),
+  turns: z.array(z.tuple([pendingTaskTerminal, z.boolean()])),
+  answers: z.array(pendingTaskTerminal),
+}));
+export type ChatPendingTaskCardRecord = z.infer<typeof pendingTaskCards>[string];
 let taskCardsRead: { file: string; stamp: string; cards: Record<string, ChatLiveTaskCardRecord> } | null = null;
 const fileStamp = (file: string) => {
   try { const s = statSync(file); return `${s.ino}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`; } catch { return null; }
 };
-/**
- * Task cards this computer posted (bot-group-chat.md §10), by message ID: it keeps each card and the
- * group in step with the card's task (`groupTaskCards.ts`). Local only; the card itself is in the group.
- */
 export function chatServerTaskCards(endpoint: string, actorId: string, current: () => boolean) {
   const file = ownerScopedUserDataPath('chat-workspace-settings', createHash('sha256').update(`${endpoint}\n${actorId}`).digest('hex'), 'task-cards.json');
+  const privateFile = path.join(path.dirname(file), 'private-task-returns.json');
+  const pendingFile = path.join(path.dirname(file), 'pending-task-cards.json');
   const forget = () => { if (taskCardsRead?.file === file) taskCardsRead = null; };
   const check = () => { if (!current()) { forget(); throw new Error('OWNER_CHANGED'); } };
   return {
@@ -126,24 +132,36 @@ export function chatServerTaskCards(endpoint: string, actorId: string, current: 
       forget();
       atomicWriteFileSync(file, JSON.stringify(value));
     },
+    readPrivateOpeners(): Record<string, ChatPrivateTaskReturnRecord> {
+      check();
+      const raw = readAtomicFileSync(privateFile);
+      if (!raw) return {};
+      const parsed = privateTaskReturns.safeParse(JSON.parse(raw));
+      return parsed.success ? parsed.data : {};
+    },
+    savePrivateOpeners(value: Record<string, ChatPrivateTaskReturnRecord>) {
+      check(); mkdirSync(path.dirname(privateFile), { recursive: true, mode: 0o700 });
+      atomicWriteFileSync(privateFile, JSON.stringify(value));
+    },
+    readPendingCards(): Record<string, ChatPendingTaskCardRecord> {
+      check();
+      const raw = readAtomicFileSync(pendingFile);
+      if (!raw) return {};
+      const parsed = pendingTaskCards.safeParse(JSON.parse(raw));
+      return parsed.success ? parsed.data : {};
+    },
+    savePendingCards(value: Record<string, ChatPendingTaskCardRecord>) {
+      check(); mkdirSync(path.dirname(pendingFile), { recursive: true, mode: 0o700 });
+      atomicWriteFileSync(pendingFile, JSON.stringify(pendingTaskCards.parse(value)));
+    },
   };
 }
 
 const assistantSession = z.object({
-  /** The group's ordinary task on this computer, and the project folder it was opened in (null: under 「对话」). */
   sessionId: z.string().min(1), resolved: z.boolean().optional(), projectDir: z.string().nullable(),
-  /**
-   * The group's newest message already delivered into the task, per conversation (`main` or a
-   * Thread's root ID): the next request carries only what came after it. Sequences stay strings.
-   */
   deliveredSeq: z.record(z.string(), z.string().regex(/^\d+$/)).optional(),
 });
 export type ChatAssistantSessionRecord = z.infer<typeof assistantSession>;
-/**
- * The group's Cindy on this computer (bot-group-chat.md「群里的 Cindy」): one ordinary visible task
- * per conversation: room ID for the main group (including legacy records), room ID + Thread root
- * for a Thread. Local only; another computer of the same account keeps its own.
- */
 export function chatServerAssistantSessions(endpoint: string, actorId: string, current: () => boolean) {
   const file = ownerScopedUserDataPath('chat-workspace-settings', createHash('sha256').update(`${endpoint}\n${actorId}`).digest('hex'), 'group-cindy-sessions.json');
   const check = () => { if (!current()) throw new Error('OWNER_CHANGED'); };

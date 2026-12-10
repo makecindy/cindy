@@ -1,3 +1,4 @@
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { BUNDLED_CATALOG } from '@cindy/model-providers';
 import { providerReferencePriceQuote, subscriptionDirectPriceQuote } from '../../../shared/modelPriceQuote';
@@ -294,8 +295,6 @@ describe('computeGatewayTurnCost', () => {
     ).toBe(5);
   });
 
-  // PR #14194 (unit): a dropped-frame delta may span two 150k requests. The
-  // production quote path must keep their tokens without guessing a 300k tariff.
   it('leaves a cumulative gap unpriced for request-size tariffs', () => {
     const baseline = quote('m', 5, 30);
     const banded = {
@@ -365,8 +364,6 @@ describe('computePriceQuoteTurnMoney', () => {
     cacheCreateTokens: 0,
   };
 
-  // Claude Code subscriptions write prompt cache with a 1h TTL. Pricing those
-  // writes at the 5m tariff understated a new task's first-turn value by ~40%.
   it('prices 1h cache writes at the declared 1h tariff and falls back to 5m when none is quoted', () => {
     const segments = normalizeTurnUsageSegments([{
       id: 'claude:1:__main__', model: 'claude-opus-5-5', priceVariant: 'standard', complete: true,
@@ -378,7 +375,6 @@ describe('computePriceQuoteTurnMoney', () => {
       'anthropic', 'claude-opus-5-5', BUNDLED_CATALOG.modelRegistry,
       { agent: 'claude-code', at: '2026-11-05' },
     );
-    // 1_400 × $4 + 501 × $20 + 106_846 × $8 (1h), per Mtok.
     expect(computePriceQuoteTurnMoney(totals, reference, segments)?.amount).toBeCloseTo(0.870388, 6);
     const without1h = quote('claude-opus-5-5', 4, 20, { cacheCreatePerMtok: 5 });
     expect(computePriceQuoteTurnMoney(totals, without1h, segments)?.amount).toBeCloseTo(0.54985, 6);
@@ -416,7 +412,6 @@ describe('computePriceQuoteTurnMoney', () => {
         cacheReadPerMtok: 0.5,
       }),
     );
-    // 179.3k * $2 + 9.3k * $6 + 1.6M * $0.50 = $0.3586 + $0.0558 + $0.80
     expect(money).toMatchObject({
       amount: 1.2144,
       currency: 'USD',
@@ -524,8 +519,6 @@ describe('resolveTurnCost', () => {
   });
 
   it('omits the SDK USD fallback for a CNY-settled account (wrong currency, no discount)', () => {
-    // CNY 账本下 SDK 的 USD 既不是该账号的报价口径、也不含 costDiscount，
-    // 折算进去只会误记，这一轮宁可不记。
     const result = resolveTurnCost({
       rawModel: 'unquoted-model',
       tokens: { inputTokens: 1_000, outputTokens: 100, cacheReadTokens: 0, cacheCreateTokens: 0 },
@@ -565,9 +558,6 @@ describe('resolveTurnCost', () => {
   });
 
   it('keeps a USD Gateway quote unconverted on a CN build (XD enterprise settles in USD)', () => {
-    // 存在恒以 USD 结算的账号,即便客户端是 CN 构建也不能按
-    // USD_TO_CNY_FIXED_RATE 折成人民币:账号配额那条路径(gatewayMoney)保留 USD 原值,
-    // turn 若被换算就会在同一行出现 $ / ¥ 混排,且金额差一个汇率倍数、无法与账单核对。
     const result = resolveTurnCost({
       rawModel: 'gpt-5.5',
       tokens: { inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 },
@@ -620,7 +610,6 @@ describe('resolveTurnCost', () => {
         cacheReadTokens: 118_000,
         cacheCreateTokens: 0,
       },
-      // 模拟 SDK 把 12 万输入 token 全按 cache miss 估出的高值。
       sdkCostDelta: 0.052635,
       pricing: catalog(
         quote('deepseek-v4-pro', 0.435, 0.87, {
@@ -688,8 +677,6 @@ describe('resolveTurnCost', () => {
     expect(result).toEqual({ model: 'deepseek-v4-pro', source: 'reference', money: null });
   });
 
-  // 回归价值：2026-11-19 #11456；此前仅 deepseek 优先用供应商报价，其余第三方在 Claude Code 下都被
-  // SDK 客户端估值覆盖；Anthropic 官方参考价仍保留 SDK 账单，仅用户覆盖可改写。tier: unit。
   it.each([
     {
       providerId: 'custom-magpie',
@@ -749,8 +736,6 @@ describe('resolveTurnCost', () => {
     },
   );
 
-  // 回归价值：2026-11-19 #11456；opaqueModelId（如网关混合分组）缺少报价时不得把 SDK 兜底
-  // 估值记成 actual-cost，有报价时仍按报价估价。最小失效输入：unpriced vs quoted opaque model。tier: unit。
   it.each([
     {
       name: 'unpriced via opaqueModelId flag with tokens',
@@ -816,9 +801,6 @@ describe('resolveTurnCost', () => {
     }
   });
 
-  // 回归价值：2026-11-19 #11456 Greptile P1；用户选定不透明模型（如 magpie-mix），上游返回实际后端
-  // 模型名（如 claude-sonnet-4-6）时，仍必须按所选路由判定 opaque，不得按返回名落入 SDK actual-cost。
-  // 最小失效输入：selectedModel='magpie-mix' + rawModel='claude-sonnet-4-6'。tier: unit。
   it.each([
     {
       name: 'unpriced selected opaque route ignores distinct returned backend model and blocks SDK fallback',
@@ -914,8 +896,6 @@ describe('resolveTurnCost', () => {
   });
 
   it('does not apply a Gateway discount to provider SDK cost facts', () => {
-    // 本例只验"折扣不落到第三方 SDK 实报值上",所以把账号币种显式钉成 USD:
-    // 否则 CNY 账本会按固定汇率投影,金额不再等于 SDK 原值,验的就不是折扣了。
     try {
       setActiveLedgerCurrency('USD');
       const result = resolveTurnCost({
@@ -1139,10 +1119,6 @@ describe('resolveClaudeTurnCostSinks', () => {
   });
 
   it('keeps one provider request when a proxied response repeats its usage across cycles', () => {
-    // The translator merges duplicated cycles into one request segment. The SDK's
-    // cumulative usage can still lag that segment (its per-message dedupe keeps the
-    // first cycle's output). Accounting must take the observed request, not add a
-    // residual from the repeated cumulative aggregate.
     const pricing = catalog(quote('gpt-5.5', 5, 30, { cacheReadPerMtok: 0.5 }));
     const result = resolveClaudeTurnCostSinks(
       [delta('gpt-5.5', { inputTokensDelta: 1000, outputTokensDelta: 1, cacheReadTokensDelta: 50_000 })],
@@ -1377,9 +1353,6 @@ describe('enterprise BYOK reported SDK costs', () => {
   });
 });
 
-// 回归价值：2026-11-22 PR #11464 Codex P2 (PRRT_kwDOTgdRUs66ehqz / PRRT_kwDOTgdRUs66ehq0)；
-// 覆盖缺口：官方 Anthropic API 的 endpoint 校验不依赖 providerId === 'anthropic' 或 preset ID，
-// 且 Claude 子代理段（claude:<seq>:<parentToolUseId>）不继承主模型的 selectedModel / opaqueModelId。tier: unit。
 describe('PR #11464 Codex P2 regressions', () => {
   it.each([
     { baseUrl: 'https://api.anthropic.com', wireProtocol: undefined, requestPath: undefined, expected: true },
@@ -1430,7 +1403,6 @@ describe('PR #11464 Codex P2 regressions', () => {
       quote('relay-opus', 4, 20, { providerId: 'anthropic-work', source: 'provider-reference', approximate: true }),
       quote('claude-sonnet-4-6', 3, 15, { providerId: 'anthropic-api', source: 'provider-reference', approximate: true }),
     );
-    // Official custom-ID Anthropic connection keeps SDK billing over reference price.
     expect(
       resolveTurnCost({
         rawModel: 'claude-sonnet-4-6',
@@ -1450,7 +1422,6 @@ describe('PR #11464 Codex P2 regressions', () => {
       money: { amount: 2.75, currency: 'USD', approximate: false, kind: 'actual-cost' },
       source: 'sdk',
     });
-    // Per-model relay route on the same provider still prefers the reference quote.
     expect(
       resolveTurnCost({
         rawModel: 'relay-opus',
@@ -1470,7 +1441,6 @@ describe('PR #11464 Codex P2 regressions', () => {
       money: { amount: 4, kind: 'value-estimate' },
       source: 'reference',
     });
-    // A relay saved under preset ID 'anthropic-api' (officialAnthropicApi: false) uses quotes.
     expect(
       resolveTurnCost({
         rawModel: 'claude-sonnet-4-6',
@@ -1541,7 +1511,6 @@ describe('PR #11464 Codex P2 regressions', () => {
   });
 
   it('separates opaque main usage from an unquoted subagent model and same-model backend collisions', () => {
-    // Subagent on a non-opaque unquoted model keeps SDK fallback while unpriced opaque main stays suppressed.
     const distinctResult = resolveClaudeTurnCostSinks(
       [
         delta('claude-sonnet-4-6', { inputTokensDelta: 1_000_000, costUsdDelta: 9.99 }),
@@ -1583,7 +1552,6 @@ describe('PR #11464 Codex P2 regressions', () => {
       { model: 'claude-haiku-4-5', money: { amount: 0.4, kind: 'actual-cost' }, source: 'sdk' },
     ]);
 
-    // Collision: main (opaque magpie-mix -> backend sonnet) + subagent (explicit sonnet).
     const collisionPricing = catalog(
       quote('magpie-mix', 2, 10, { providerId: 'custom-magpie', source: 'provider-reference', approximate: true }),
       quote('claude-sonnet-4-6', 3, 15, { providerId: 'custom-magpie', source: 'provider-reference', approximate: true }),
@@ -1631,5 +1599,155 @@ describe('PR #11464 Codex P2 regressions', () => {
         collisionResult.perModel,
       )?.model,
     ).toBe('claude-sonnet-4-6');
+  });
+});
+
+describe('properties from fix history', () => {
+  const tokenArb = fc.nat(2_000_000);
+  const tokensArb = fc.record({
+    inputTokens: tokenArb,
+    outputTokens: tokenArb,
+    cacheReadTokens: tokenArb,
+    cacheCreateTokens: tokenArb,
+  }).chain((tokens) => fc.nat(tokens.cacheCreateTokens).map((oneHour) => ({ ...tokens, cacheCreate1hTokens: oneHour })));
+  const priceArb = fc.integer({ min: 0, max: 10_000 }).map((cents) => cents / 100);
+  const flatQuoteArb = fc.record({
+    inputPerMtok: priceArb,
+    outputPerMtok: priceArb,
+    cacheReadPerMtok: priceArb,
+    cacheCreatePerMtok: priceArb,
+    cacheCreate1hPerMtok: fc.option(priceArb, { nil: undefined }),
+  }).map((prices): ModelPriceQuote => ({
+    providerId: 'byok-acme',
+    modelId: 'm',
+    currency: 'USD',
+    source: 'gateway',
+    approximate: false,
+    ...prices,
+  }));
+  const close = (actual: number | null, expected: number) => {
+    expect(actual).not.toBeNull();
+    expect(Math.abs((actual as number) - expected)).toBeLessThanOrEqual(1e-11 * Math.max(1, Math.abs(expected)));
+  };
+
+  it('1h cache writes cost exactly their own price difference over 5m writes (1a3c99cf91b)', () => {
+    fc.assert(
+      fc.property(tokensArb, flatQuoteArb, (tokens, quote) => {
+        const allFiveMinute = computeGatewayTurnCost({ ...tokens, cacheCreate1hTokens: 0 }, quote);
+        const split = computeGatewayTurnCost(tokens, quote);
+        const oneHourPrice = quote.cacheCreate1hPerMtok ?? (quote.cacheCreatePerMtok as number);
+        close(split, (allFiveMinute as number)
+          + tokens.cacheCreate1hTokens * (oneHourPrice - (quote.cacheCreatePerMtok as number)) / 1_000_000);
+        close(computeGatewayTurnCost({ ...tokens, cacheCreate1hTokens: tokens.cacheCreateTokens + 1_000 }, quote),
+          computeGatewayTurnCost({ ...tokens, cacheCreate1hTokens: tokens.cacheCreateTokens }, quote) as number);
+      }),
+      { seed: 0x6a01, numRuns: 200 },
+    );
+  });
+
+  it('band-free quotes are additive, monotone and segment-invariant (57ea397951d)', () => {
+    fc.assert(
+      fc.property(fc.array(tokensArb, { minLength: 1, maxLength: 4 }), flatQuoteArb, (segments, quote) => {
+        const perSegment = segments.map((segment) => computeGatewayTurnCost(segment, quote) as number);
+        for (const amount of perSegment) expect(amount).toBeGreaterThanOrEqual(0);
+        const summed = segments.reduce((sum, segment) => ({
+          inputTokens: sum.inputTokens + segment.inputTokens,
+          outputTokens: sum.outputTokens + segment.outputTokens,
+          cacheReadTokens: sum.cacheReadTokens + segment.cacheReadTokens,
+          cacheCreateTokens: sum.cacheCreateTokens + segment.cacheCreateTokens,
+          cacheCreate1hTokens: sum.cacheCreate1hTokens + segment.cacheCreate1hTokens,
+        }));
+        const total = perSegment.reduce((sum, amount) => sum + amount, 0);
+        close(computeGatewayTurnCost(summed, quote), total);
+        close(computeGatewaySegmentedTurnCost(segments, quote), total);
+        for (const amount of perSegment) expect(total + 1e-12).toBeGreaterThanOrEqual(amount);
+      }),
+      { seed: 0x6a02, numRuns: 200 },
+    );
+  });
+
+  it('cumulative usage with unknown request boundaries never guesses a price band (7c48fd129a2)', () => {
+    fc.assert(
+      fc.property(
+        tokensArb,
+        flatQuoteArb,
+        fc.integer({ min: 1, max: 400_000 }),
+        priceArb,
+        (tokens, quote, threshold, bandPrice) => {
+          const banded: ModelPriceQuote = {
+            ...quote,
+            inputTokenPriceBands: [{ minInputTokens: threshold, inputPerMtok: bandPrice, outputPerMtok: bandPrice }],
+          };
+          expect(computeGatewayTurnCost({ ...tokens, requestBoundaryUnknown: true }, banded)).toBeNull();
+          close(computeGatewayTurnCost({ ...tokens, requestBoundaryUnknown: true }, quote),
+            computeGatewayTurnCost(tokens, quote) as number);
+        },
+      ),
+      { seed: 0x6a03, numRuns: 150 },
+    );
+  });
+
+  it('gateway and BYOK reference discounts scale the bill by exactly (1 - discount) (ab06696ebdb)', () => {
+    fc.assert(
+      fc.property(
+        tokensArb,
+        flatQuoteArb,
+        fc.constantFrom('gateway', 'provider-reference', 'subscription-reference', 'user-override'),
+        fc.oneof(fc.stringMatching(/^byok-[a-z0-9]{1,6}$/), fc.constantFrom('openai', 'deepseek', 'xd')),
+        fc.integer({ min: 1, max: 100 }).map((percent) => percent / 100),
+        (tokens, quote, source, providerId, costDiscount) => {
+          const listPrice = computePriceQuoteTurnMoney(tokens, { ...quote, source, providerId });
+          const discounted = computePriceQuoteTurnMoney(tokens, { ...quote, source, providerId, costDiscount });
+          expect(listPrice).not.toBeNull();
+          const applies = source === 'gateway' || (source === 'provider-reference' && providerId.startsWith('byok-'));
+          close(discounted?.amount ?? null, (listPrice as RegionalMoney).amount * (applies ? 1 - costDiscount : 1));
+          expect(discounted?.amount).toBeGreaterThanOrEqual(0);
+        },
+      ),
+      { seed: 0x6a04, numRuns: 200 },
+    );
+  });
+
+  it('normalizing usage segments is idempotent and only keeps finite non-negative buckets (57ea397951d, 1a3c99cf91b)', () => {
+    const rawNumber = fc.oneof(fc.nat(1_000_000), fc.double(), fc.constantFrom(-1, Number.NaN, Infinity), fc.string({ maxLength: 3 }));
+    fc.assert(
+      fc.property(
+        fc.array(fc.oneof(
+          fc.record({
+            inputTokens: rawNumber,
+            outputTokens: rawNumber,
+            cacheReadTokens: rawNumber,
+            cacheCreateTokens: rawNumber,
+            cacheCreate1hTokens: rawNumber,
+            costUsd: rawNumber,
+          }, { requiredKeys: [] }),
+          fc.constantFrom(null, 'segment', [1]),
+        ), { maxLength: 6 }),
+        (raw) => {
+          const segments = normalizeTurnUsageSegments(raw);
+          expect(normalizeTurnUsageSegments(segments)).toEqual(segments);
+          for (const segment of segments) {
+            const buckets = [segment.inputTokens, segment.outputTokens, segment.cacheReadTokens, segment.cacheCreateTokens];
+            for (const value of buckets) expect(Number.isFinite(value) && value >= 0).toBe(true);
+            expect(buckets.some((value) => value > 0) || (segment.costUsd ?? 0) > 0).toBe(true);
+            expect(segment.cacheCreate1hTokens ?? 0).toBeLessThanOrEqual(segment.cacheCreateTokens);
+          }
+        },
+      ),
+      { seed: 0x6a05, numRuns: 200 },
+    );
+  });
+
+  it('accepts a bounded request model and drops invalid pricing identities', () => {
+    const tokens = { inputTokens: 1, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 };
+    const rows = normalizeTurnUsageSegments([
+      { ...tokens, model: 'served', requestModel: '  byok-company/model  ', extra: 'ignored' },
+      { ...tokens, requestModel: 'x'.repeat(513) },
+      { ...tokens, requestModel: 42 },
+    ]);
+    expect(rows[0]).toMatchObject({ model: 'served', requestModel: 'byok-company/model' });
+    expect(rows[0]).not.toHaveProperty('extra');
+    expect(rows[1]).not.toHaveProperty('requestModel');
+    expect(rows[2]).not.toHaveProperty('requestModel');
   });
 });

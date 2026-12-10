@@ -12,22 +12,18 @@ import { MobileAgentNetEngine, type NativeAgentNetOptions } from './agentNetNati
 import { verifyMobileAgentNetCertificate, verifyMobileAgentNetDelegation } from './agentNetProtocol';
 import { completeSelfHostedAgentNetMembership } from './selfHostedRelay';
 import { getActiveSelfHostedRelay, getSelfHostedRelayRouteGeneration } from './selfHostedRelayRouting';
+import { clearMobileAgentNetMediaRoutes, mobileAgentNetMediaRoute } from './agentNetMediaRouteStore';
 
 export interface MobileAgentNetEnrollmentOptions {
   deviceId: string;
   deviceName: string;
   getAccessToken(): Promise<string | null>;
-  /**
-   * The person tapped 「重新加入」 on this removed phone (official network only): enroll now with `rejoin: true`, also while
-   * the stored certificate is unexpired (it was revoked on removal), and never fall back to that certificate on failure.
-   */
   rejoin?: boolean;
 }
 export interface PreparedMobileAgentNetIdentity {
   scope: string;
   api: PortableAgentNetClient;
   signer: MobileAgentNetEngine;
-  /** Trusted app memory only, for a synchronous V1 transport-mode assertion. */
   seed: string;
   context: string;
   legacySigning: boolean;
@@ -53,13 +49,12 @@ export function currentMobileAgentNetModeIdentity(): typeof modeIdentity {
 }
 export async function clearMobileAgentNetIdentity(): Promise<void> {
   const previous = cached; cached = null; modeIdentity = null;
+  clearMobileAgentNetMediaRoutes();
   await previous?.dispose();
 }
 function officialSlot(owner: MobileAuthOwnerGeneration, base: string): string {
   return bytesToHex(sha256(utf8(JSON.stringify(['cindy-agent-net/mobile-official-vault/2', owner.accountKey, base]))));
 }
-/** Loading an existing V2 key for an explicit V1 mode proof does not enroll a
- * device, enable V2, contact a service or require a new native binary. */
 export async function loadExistingMobileAgentNetModeIdentity(deviceId: string): Promise<void> {
   if (getActiveSelfHostedRelay()) return;
   const base = getOfficialAgentNetApiBaseUrl();
@@ -78,7 +73,6 @@ export async function loadExistingMobileAgentNetModeIdentity(deviceId: string): 
   }
   modeIdentity = { seed: record.seed, context, deviceId, guard };
 }
-/** Whether this account already enrolled an official Agent-Net identity on this phone (read only; never enrolls). */
 export async function hasStoredMobileOfficialAgentNetIdentity(): Promise<boolean> {
   const base = getOfficialAgentNetApiBaseUrl(), owner = getMobileAuthOwner();
   if (getActiveSelfHostedRelay() || !base || !owner.accountKey) return false;
@@ -147,6 +141,7 @@ function prepared(scope: string, base: string, signer: MobileAgentNetEngine, nat
     assertCurrent: guard, verifyCertificate: verifyMobileAgentNetCertificate, verifyDelegation: verifyMobileAgentNetDelegation,
     sha256: value => toBase64Url(sha256(value)), md5: value => md5(value), createWebSocket: binarySocket, ownerPinnedHttp: privateHttp,
     relayUdpEnabled: () => getMobileAgentNetPreferences().enabled,
+    mediaRoute: mobileAgentNetMediaRoute(base),
   });
   if (existing) existing.replaceCredentials(signer, certificate);
   return { scope, api, signer, seed: native.seed, context: native.context, legacySigning: native.legacySigning === true,
@@ -165,7 +160,6 @@ export async function ensureMobileAgentNetIdentity(options: MobileAgentNetEnroll
   if (!rejoin && cached?.scope === scope && cached.api.certificate.expiresAt - Date.now() > 24 * 60 * 60_000) return cached;
   const flightKey = rejoin ? scope + '\0rejoin' : scope;
   const existing = inflight.get(flightKey); if (existing) return existing;
-  // A routine load still in flight would install the revoked certificate after the rejoin; let it settle first.
   const routine = rejoin ? inflight.get(scope)?.catch(() => undefined) : undefined;
   const work = (async () => {
     await routine; guard();
@@ -192,8 +186,6 @@ export async function ensureMobileAgentNetIdentity(options: MobileAgentNetEnroll
           await completeSelfHostedAgentNetMembership({ owner, relayId: route.relayId, seed: signing.seed,
             expectedTransportKey: signer.identity.transportKey, expectedSigningKey: signer.identity.signingKey, membership: { version: 2,
               networkId: membership.networkId, rootPublicKey: membership.rootPublicKey, certificate: result.certificate } });
-          // Persisting the new certificate publishes a new route generation.
-          // Recreate its guard instead of keeping the superseded route's signer.
           await signer.destroy();
           return ensureMobileAgentNetIdentity(options);
         }
@@ -235,8 +227,6 @@ export async function ensureMobileAgentNetIdentity(options: MobileAgentNetEnroll
           const signature = await signer.sign(enrollmentPayload(request));
           const token = await options.getAccessToken(); guard();
           if (!token) throw new Error('AGENT_NET_ACCOUNT_AUTH_REQUIRED');
-          // `rejoin` is outside the signed enrollment payload: the account token already authorizes it, and services that
-          // predate it ignore the field and keep refusing a revoked device (403 DEVICE_REENROLLMENT_REQUIRES_APPROVAL).
           const result = await post(base, '/enroll', { ...request, signature, ...(rejoin ? { rejoin: true } : { reportRevocation: true }) }, guard,
             'Bearer ' + token) as {
             rootPublicKey?: string; certificate?: DeviceCertificate;
@@ -250,9 +240,6 @@ export async function ensureMobileAgentNetIdentity(options: MobileAgentNetEnroll
           await setSecureItem(key, JSON.stringify(record), { thisDeviceOnly: true }); guard();
         } catch (error) {
           guard();
-          // Keep the exact stored certificate only while it remains valid;
-          // the runtime already retries early renewal on its existing timer.
-          // A rejoin never falls back: the stored certificate is the one revoked on removal.
           if (rejoin || !old || old.expiresAt <= Date.now() || !enrollmentUnavailable(error)) throw error;
           if (cached?.scope === scope && cached.api.certificate.signature === old.signature) {
             cached.signer.assertCurrent();

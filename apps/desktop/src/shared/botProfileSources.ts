@@ -1,6 +1,5 @@
 import { createIpcError } from './ipc-errors.js';
 
-/** After trimming, measured in JavaScript UTF-16 code units, as in the writer. */
 export const BOT_PROFILE_SOURCE_MAX_LENGTH = 12000;
 
 export interface BotProfileSourceFailure {
@@ -8,7 +7,6 @@ export interface BotProfileSourceFailure {
   maxLength: number;
 }
 
-/** A deterministic rejection of the source text, not an arbitrary INVALID_PARAMS. */
 export class BotProfileSourceTooLong extends Error {
   readonly code = 'INVALID_PARAMS';
   readonly failure: BotProfileSourceFailure;
@@ -19,7 +17,6 @@ export class BotProfileSourceTooLong extends Error {
   }
 }
 
-/** Shared by the real profile writer and cloud take-over preflight. No truncation. */
 export function readBotProfileSource(value: unknown, field: BotProfileSourceFailure['field']): string {
   if (value === undefined || value === null) return '';
   if (typeof value !== 'string') throw createIpcError('INVALID_PARAMS', `${field} 必须是字符串`);

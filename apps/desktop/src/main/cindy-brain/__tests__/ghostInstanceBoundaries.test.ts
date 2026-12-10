@@ -31,7 +31,16 @@ function harness() {
   const ghosts = [organization, root];
   let storedId = 'helper';
   const send = vi.fn(() => true);
-  const setEnabled = vi.fn(async () => ({}));
+  const recordAcceptedPluginUsage = vi.fn();
+  const reportOperation = vi.fn();
+  let receiptEnabled = true;
+  const setEnabled = vi.fn(async (_id: string, enabled: boolean, _approval: string, guard: () => void, committed: () => Promise<void>) => {
+    guard();
+    organization.enabled = enabled;
+    receiptEnabled = enabled;
+    if (!enabled) await committed();
+    return { ok: true };
+  });
   const stop = vi.fn();
   const cancelModelPicker = vi.fn();
   const ghostCanRead = vi.fn(async () => true);
@@ -41,7 +50,8 @@ function harness() {
   const api = load({ availableGhosts: () => ghosts, findInstalledGhostByInstanceId, resolveInstalledGhost,
     installedGhostPhysicalKeys,
     modelPickerSingleton: { cancel: cancelModelPicker },
-    requireGhostAvailableForActiveSession: vi.fn(), getGhostManager: () => ({ setEnabled,
+    requireGhostAvailableForActiveSession: vi.fn(), getGhostManager: () => ({
+      setEnabled, readApprovedInstallReceipt: () => ({ enabled: receiptEnabled }),
       findInstalledInstance: (key: string) => ghosts.find((ghost) => installedGhostStoragePart(ghost) === key) }),
     beginGhostMutation: () => vi.fn(), captureGhostMutationOwner: vi.fn(),
     pluginDeviceSync: { beginMutation: vi.fn(() => vi.fn()) },
@@ -50,6 +60,7 @@ function harness() {
     getGhostLibrarySlot: () => ({ disposeGhost: vi.fn() }),
     suspendGhostUnreadProjection: vi.fn(), refreshMivoLibraryExtraDirGrant: async () => {},
     broadcastGhostsChanged: vi.fn(),
+    captureManagedPluginOperation: () => reportOperation,
     throwIpcError: (code: string) => { throw new Error(code); },
     installedGhostLogicalIdentity, installedGhostStoragePart, pluginStoragePart, parsePluginStoragePart,
     resolveGhostWebviewPartitionClaim, ownerScopedGhostPartitionForInstalledGhost, ghostWebviewEntryPaths,
@@ -59,17 +70,17 @@ function harness() {
     getGhostCard: async () => ({ ghostId: storedId, sessionId: 'old-user-task' }),
     getGhostRuntime: () => ({ stateOf: () => 'running', spawn: vi.fn(async () => ({ ok: true })), stop }),
     sendToGhostLogic: send, getGhostAgentSlot: () => ({ issueUserActionToken: () => null, clearGhost: vi.fn() }),
+    recordAcceptedPluginUsage,
+    getCardActionPendingTracker: () => ({ isLocked: () => false, begin: () => undefined, cancel: vi.fn() }),
     getGhostSessionActivityTracker: () => ({ begin: vi.fn() }), ghostOwnerScope: undefined,
     ghostInstallApprovalToken, log: { info: vi.fn(), warn: vi.fn() },
     getGhostPreviewGate: () => preview, prepareMailAttachmentUpload, isPluginModelRouteAvailableNow: async () => false,
   });
-  return { ...api, root, organization, ghosts, send, setEnabled, stop, cancelModelPicker, ghostCanRead, setStoredId: (id: string) => { storedId = id; } };
+  return { ...api, root, organization, ghosts, send, setEnabled, stop, cancelModelPicker, ghostCanRead,
+    reportOperation, recordAcceptedPluginUsage, setStoredId: (id: string) => { storedId = id; } };
 }
 
 describe('production plugin instance boundaries', () => {
-  // The disable callback now cancels pending model picks. Inject that dependency
-  // and verify it uses the same physical installation gate as stopping runtime
-  // (plugin-security §3/§5). Existing tests previously omitted the picker fixture.
   it('rejects a confirmed close after source replacement before stopping any runtime', async () => {
     const fixture = harness();
     const confirmedApproval = ghostInstallApprovalToken(fixture.organization.approval);
@@ -80,13 +91,13 @@ describe('production plugin instance boundaries', () => {
     expect(fixture.cancelModelPicker).not.toHaveBeenCalled();
     const currentApproval = ghostInstallApprovalToken(fixture.organization.approval);
     await fixture.setGhostEnabledForUser('helper', false, currentApproval);
-    expect(fixture.setEnabled).toHaveBeenCalledExactlyOnceWith('helper', false, currentApproval, undefined, expect.any(Function));
+    expect(fixture.setEnabled).toHaveBeenCalledExactlyOnceWith('helper', false, currentApproval, expect.any(Function), expect.any(Function));
     expect(fixture.cancelModelPicker).toHaveBeenCalledExactlyOnceWith(installedGhostStoragePart(fixture.organization));
   });
   it('does not disable a logical twin after the original physical target disappears', async () => {
     const fixture = harness();
     await fixture.setGhostEnabledForUser('helper', false);
-    expect(fixture.setEnabled).toHaveBeenCalledWith('helper', false, ghostInstallApprovalToken(fixture.organization.approval), undefined, expect.any(Function));
+    expect(fixture.setEnabled).toHaveBeenCalledWith('helper', false, ghostInstallApprovalToken(fixture.organization.approval), expect.any(Function), expect.any(Function));
     expect(fixture.cancelModelPicker).toHaveBeenCalledExactlyOnceWith(installedGhostStoragePart(fixture.organization));
     fixture.setEnabled.mockClear();
     fixture.stop.mockClear();
@@ -96,6 +107,12 @@ describe('production plugin instance boundaries', () => {
     expect(fixture.setEnabled).not.toHaveBeenCalled();
     expect(fixture.stop).not.toHaveBeenCalled();
     expect(fixture.cancelModelPicker).not.toHaveBeenCalled();
+  });
+  it('records the durable true-to-false transition once across repeated disables', async () => {
+    const fixture = harness();
+    await fixture.setGhostEnabledForUser('helper', false);
+    await fixture.setGhostEnabledForUser('helper', false);
+    expect(fixture.reportOperation).toHaveBeenCalledExactlyOnceWith({ kind: 'disable' });
   });
   it.each(['root', 'in-place', 'organization'])('opens Mobile media with the protocol host and %s physical authority', async (layout) => {
     const fixture = harness();
@@ -123,20 +140,20 @@ describe('production plugin instance boundaries', () => {
     const fixture = harness(), dispatcher = fixture.getGhostCardActionDispatcher();
     await expect(dispatcher.dispatch('old-card', 'continue', 'private input')).resolves.toEqual({ ok: true });
     expect(fixture.send).toHaveBeenLastCalledWith('helper', expect.objectContaining({ prompt: 'private input' }));
+    expect(fixture.recordAcceptedPluginUsage).toHaveBeenCalledExactlyOnceWith('helper', 'card-action', 'user', 'old-user-task');
     fixture.send.mockClear();
     fixture.ghosts.splice(0, 1);
     await expect(dispatcher.dispatch('old-card', 'continue', 'private input')).resolves.toEqual({ ok: false, reason: 'ghost-unavailable' });
     expect(fixture.send).not.toHaveBeenCalled();
+    expect(fixture.recordAcceptedPluginUsage).toHaveBeenCalledTimes(1);
     fixture.setStoredId('_root__helper');
     await expect(dispatcher.dispatch('root-card', 'continue')).resolves.toEqual({ ok: true });
     expect(fixture.send).toHaveBeenLastCalledWith('_root__helper', expect.any(Object));
+    expect(fixture.recordAcceptedPluginUsage).toHaveBeenNthCalledWith(2, '_root__helper', 'card-action', 'user', 'old-user-task');
   });
 });
 
 describe('usage binding instance revalidation', () => {
-  // Unit regression: a market refresh used to rescan every plugin once per
-  // binding. Read the committed target inside the lock and retain fallback for
-  // missing registry entries, without binding a same-name replacement instance.
   it('skips rebinding when the installed revision already has a usage handle', async () => {
     const { organization } = harness();
     const bind = vi.fn(async () => {});

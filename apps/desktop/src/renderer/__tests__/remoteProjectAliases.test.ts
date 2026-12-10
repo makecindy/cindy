@@ -1,9 +1,3 @@
-/**
- * Test value: the public renderer mirror must show host aliases without crossing account/link scopes.
- * The shared mirror suite cannot cover Desktop owner stamps or authenticated preload ingress.
- * Minimal regressions: one stale read after account/revocation, or generation 8 -> reset -> 1;
- * an older read must not lower a newer push watermark. Unit tier; no DOM or real transport needed.
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { resetRemoteDataOwnerPushFence } from '@/lib/remoteDataOwnerPushFence';
@@ -31,7 +25,6 @@ afterEach(() => {
 });
 
 describe('Desktop project alias mirror adapter', () => {
-  // Unit: restore one offline shard, then process a host rename and clear before a late cache read.
   it('keeps an offline name until sync replaces or clears it', async () => {
     const cached = { aliases: snapshot('Cached').aliases, platform: 'darwin' };
     remoteProjectAliases.hydrate('a', cached);

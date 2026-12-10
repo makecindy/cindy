@@ -2,9 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { PassThrough } from 'node:stream';
 import { createCodexCollaborationMarkerTransform, prepareCodexPlaintextCollaborationRequest } from '../codex-collaboration-marker.js';
 
-// #9183: the production SSE boundary must mark plaintext before native Codex
-// classifies it. Existing null-array/exec tests do not cover this field. Unit
-// tier: in-memory streams only; native forwarding is covered by integration.
 const response = { contentType: 'text/event-stream; charset=utf-8', contentEncoding: '' };
 const item = { type: 'function_call', namespace: 'collaboration', name: 'spawn_agent', arguments: '{"message":"正文"}' };
 const frame = (event: unknown) => `data: ${JSON.stringify(event)}\n\n`;
@@ -39,9 +36,6 @@ describe('Codex collaboration plaintext marker (#9183)', () => {
     expect(prepareCodexPlaintextCollaborationRequest(prepared)).toBe(prepared);
   });
 
-  // #11584 regression: a native Responses call can omit the field while carrying
-  // ciphertext. Only the host's translation boundary proves plaintext; payload
-  // text (including a token-looking but literal task) cannot establish provenance.
   it('preserves missing markers on unclassified Responses, across all delivery snapshots', async () => {
     const events = ['spawn_agent', 'send_message', 'followup_task'].flatMap(name => {
       const call = { ...item, name, arguments: '{"message":"synthetic opaque encrypted payload"}' };

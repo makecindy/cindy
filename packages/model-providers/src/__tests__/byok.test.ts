@@ -44,8 +44,6 @@ const credentials = {
 };
 
 describe("BYOK wire contract", () => {
-  // Unit: the BYOK v2 member directory adds a bounded icon and ignores future display
-  // fields at the three directory levels. A single extra field previously rejected the snapshot.
   it("reads v2 artwork and drops unknown directory, provider and image-binding fields", () => {
     const icon = '<svg>' + 'a'.repeat(6133) + '</svg>';
     const imageBinding = {
@@ -97,14 +95,6 @@ describe("BYOK wire contract", () => {
     expect(parseByokProvidersResponse(response)).toEqual(parseByokProvidersResponse(directory));
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：parseByokProvidersResponse 对 v3 `upstreamAccess` 的接受 / 拒绝，
-  //   决定该供应商的模型是锁定展示还是照常可选。
-  // - 规则依据：docs/dev-rules/protocol-compatibility/model-access-byok-upstream-access.md；有效 / 无效 fixture
-  //   与 model-access-server contracts/byok.ts 的 upstreamAccess validator 一一对应。
-  // - 现有覆盖缺口：此前只有 v1 / v2，没有供应商级的锁定字段。
-  // - 最小失败输入：v2 响应带 upstreamAccess；或 applyUrl 为 http:。
-  // - tier：unit（纯解析，进程内）。
   const v3 = (upstreamAccess?: unknown, schemaVersion = 3) => ({
     ...directory,
     schemaVersion,

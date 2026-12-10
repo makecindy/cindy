@@ -99,7 +99,6 @@ describe('messageAttachmentPayload', () => {
     const payload = buildUserMessageAttachmentPayload([burned, draft]);
 
     expect(payload.serializedFiles?.[0]).toMatchObject({ annotated: true, annotationRegions: regions });
-    // 编辑期元数据(原图 / 笔迹)不上 wire。
     expect(payload.serializedFiles?.[0]).not.toHaveProperty('annotationSourceUrl');
     expect(payload.serializedFiles?.[0]).not.toHaveProperty('annotationStrokes');
     expect(payload.serializedFiles?.[1]).not.toHaveProperty('annotationRegions');

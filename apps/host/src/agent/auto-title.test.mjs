@@ -323,6 +323,7 @@ test('Mixed session update records manual rename before async follow-up writes s
     restoreTaskToActive: async () => {},
     setModel: async () => ({}),
     onManualTitleWrite: id => f.autoTitle.markManuallyRenamed(id),
+    onPinned: () => {},
     move: {
       lookupSessionWorktreeBinding: async () => null,
       closeIdleSessionForMove: async () => true,

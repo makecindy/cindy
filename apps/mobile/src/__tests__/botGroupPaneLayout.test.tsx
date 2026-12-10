@@ -51,9 +51,6 @@ afterEach(() => {
   state.width = 1000; state.mounts = 0; state.unmounts = 0; state.drawer = null;
 });
 
-// Unit regression for #8303 review: drive the real group route and its pane
-// layout, not a stand-in. Before the fix the route rendered the chat full
-// width with no sidebar; folding must not remount the chat.
 it('places the routed group chat beside a persistent sidebar and keeps it mounted through fold and unfold', () => {
   const host = document.createElement('div'), root = createRoot(host); roots.push(root);
   const render = () => act(() => root.render(<BotGroupChatRoute />));
@@ -65,7 +62,7 @@ it('places the routed group chat beside a persistent sidebar and keeps it mounte
   expect(Number(pane().getAttribute('data-margin-right'))).toBe(1000 - wide.detail.x - wide.detail.width);
   expect(state.drawer).toMatchObject({ persistent: true, open: true, width: wide.sidebarWidth });
   expect(state.drawer.onSelectSession).toBeUndefined();
-  expect(state.drawer.topInset).toBeUndefined(); // Persistent columns must not add the group header height.
+  expect(state.drawer.topInset).toBeUndefined();
 
   state.width = 430; state.drawer = null; render();
   expect(pane().getAttribute('data-margin-left')).toBe('0');

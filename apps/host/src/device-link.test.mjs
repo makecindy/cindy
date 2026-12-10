@@ -16,15 +16,16 @@ import { eq, getTableColumns, getTableName } from 'drizzle-orm';
 import {
   DL_TELEGRAM_SET_ONLINE_CHANNEL, DL_TELEGRAM_STATUS_CHANNEL,
   REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_MANIFEST_CHANNEL, REMOTE_RESOURCE_PROTOCOL_VERSION,
-  REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL, SSH_ACCESS_CHANNEL, botGroupViewTopic,
+  REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL, SSH_ACCESS_CHANNEL, WOL_WAKE_CHANNEL, botGroupViewTopic,
 } from '@cindy/device-link';
 import { BOT_SETTINGS_ACTION_ID, BOT_SETTINGS_PROTOCOL_VERSION } from '../../desktop/src/shared/botRemoteSettings.ts';
 import { CLOUD_IM_SETTINGS_CHANNEL } from '../../desktop/src/shared/cloudImSettings.ts';
 import { DeviceLinkClient, DeviceLinkError, PROTOCOL_VERSION, FILE_PEER_CHANNEL, REMOTE_AGENT_CHANNEL, REMOTE_DESKTOP_CHANNEL,
-  CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+  CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1, CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
   DL_HISTORY_MESSAGES_CHANNEL, DL_SESSION_HANDOFF_CHANNEL, ORCA_REMOTE_WORKER_MODELS_CHANNEL, PROVIDER_GROUP_CHANGED_CHANNEL,
   CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1, SESSION_DELETE_STATUS_CHANNEL,
   ORCA_REMOTE_WORKER_CAPS_CHANNEL, MACHINE_STATUS_CHANNEL, parseMachineStatus,
+  RECENT_WORKDIRS_CHANGED_CHANNEL,
   PROVIDER_SHARE_RELAY_CAPABILITY, isProviderSharePeer, providerShareGuestPeer, providerShareHostPeer, PLUGIN_OAUTH_CHANNEL, SESSION_ACTIVITY_CHANNEL, TASK_ACTIVITY_SNAPSHOT,
   SHARED_TASK_CAPABILITY, SHARED_TASK_RELAY_CAPABILITY, sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import { parseTransportPayload } from '../../../packages/device-link/src/transport.ts';
@@ -34,6 +35,9 @@ import { AgentNetWorkerSocket } from '@cindy/agent-net';
 import { createSchedulerMcpServer } from '@cindy/mcps';
 import { createPrivateNetwork, generateIdentity, issueCertificate } from '@cindy/agent-net-relay';
 import { readDeviceLinkInvokeSourceDevice, readDeviceLinkModelSelectionOrigin } from '../../desktop/src/main/device-link/invoke-context.ts';
+import { updateTrustedWolProxyMapForAccount } from '../../desktop/src/main/device-link/wolServiceCore.ts';
+import { setRemoteBotSessionLookup } from '../../desktop/src/main/device-link/remoteBotSessionBoundary.ts';
+import { readRemoteBotSessionAccess, readRemoteBotSessionAccessBatch } from '../../desktop/src/main/localDb/ipc/botRemoteSessionAccess.ts';
 import { setSharedTaskDispatchHost } from '../../desktop/src/main/device-link/sharedTaskDispatch.ts';
 import { getOfficialAgentNetPeerBase, parseAgentNetUdpPort } from '../../desktop/src/main/device-link/agentNetStunDiscovery.ts';
 import { createHostDeviceLink, HOST_DISPATCH_PORTS_WHILE_HELD } from './device-link.ts';
@@ -44,8 +48,14 @@ import { BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_READ
 import { createHostPiSubagentControl } from './agent/pi-subagent-control.ts';
 import { createHostSessionHandoff } from './agent/session-handoff.ts';
 import { createHostSessionControl } from './agent/session-control.ts';
+import { createInteractionBroker } from './agent/interactions.mjs';
+import { GhostGrantConfirmBridge } from '../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.ts';
+import { GhostSetupInteractionBridge } from '../../desktop/src/main/cindy-brain/ghostSetupInteractionBridge.ts';
+import { MAKER_PUSH } from '../../desktop/src/main/maker-ipc/channels.ts';
 import { createInputQueue } from './agent/input-queue.mjs';
 import { createHostScheduler } from './agent/scheduler.ts';
+import { createHostWorkingDirectory, hostSchedulerWorkingDirectoryPorts } from './agent/working-directory.ts';
+import { createHostScheduleAgentLocation } from './agent/scheduler-agent-location.ts';
 import scheduleUnsupportedReceipts from './test-support/schedule-unsupported-receipts.json' with { type: 'json' };
 import { createIpcError } from '../../desktop/src/shared/ipc-errors.ts';
 import { createMainI18n } from '../../desktop/src/main/i18n.ts';
@@ -62,19 +72,21 @@ import { createHostService } from './service.mjs';
 import { createHostServer } from './server.mjs';
 import { MCP_APPS_INVOKE } from '../../desktop/src/shared/mcpApps.ts';
 import { createEventHub } from './events.mjs';
+import { applySidebarSettingsChange } from './sidebar-settings-change.ts';
+import { loadSidebarSettingsSnapshot } from '../../desktop/src/main/sidebarSettingsStoreCore.ts';
 import { configureHostOwner } from './agent/claude-auth.mjs';
 import { configureAppDataDir } from '../../desktop/src/main/userDataPath.ts';
 import { ownerScopedPath } from '../../desktop/src/main/ownerContext.ts';
 import { teammateWorkspaceDir } from '../../desktop/src/main/maker-ipc/botProjectMemory.ts';
 import { bindModelGroupSession } from '../../desktop/src/main/model-groups/sessionBindings.ts';
 import { writeAccountBindings } from '../../desktop/src/main/subscription-accounts/store.ts';
-import { beginAppSessionBoundary, commitVolatileAppSession, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.ts';
+import { beginAppSessionBoundary, commitVolatileAppSession, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.ts';
 import { getControllerPlatform } from '../../desktop/src/main/device-link/controllerPlatform.ts';
 import { getCurrentDbClientSnapshot, setCurrentDbClient, clearCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { messageToCamel } from '../../desktop/src/main/localDb/mapper.ts';
 import { startHostEventBridge } from '../../desktop/src/main/host-delegation.ts';
-import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, botProfileVersions, botDelegations, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns, agentInputQueueSnapshots } from '../../desktop/src/main/localDb/schema.ts';
+import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, botProfileVersions, botDelegations, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns, agentInputQueueSnapshots, pluginTaskRequests } from '../../desktop/src/main/localDb/schema.ts';
 import { readHostDeviceName } from './platform/machine-status.ts';
 import { readHostSessionList, readHostSession } from './session-reads.ts';
 import { publishAgentEvent } from './agent/turn-executor.mjs';
@@ -83,7 +95,6 @@ import { createHostHistoryReader, dismissHostErrorMessage, readHostHistoryView, 
 import { setHistoryWorkPageReader } from '../../desktop/src/main/device-link/historyViewPush.ts';
 import { ackSessionTurnEndedDurable, markSessionTurnEnded, drainSessionActiveTurnWrites, setOnSessionTurnEndedPersisted } from '../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import * as broadcastTap from '../../desktop/src/main/device-link/broadcast-tap.ts';
-import { PHASE1_UNFORWARDED_USAGE_CHANNELS } from './agent/usage-push-channels.ts';
 import { redactEventForRenderer } from '../../desktop/src/main/maker-ipc/rendererEventRedaction.ts';
 import { ServerApiError } from '../../desktop/src/main/serverApiClient.ts';
 import { createInboundDispatch } from '../../desktop/src/main/device-link/dispatch.ts';
@@ -102,9 +113,14 @@ const waitFor = async condition => {
   }
 };
 
+async function withoutTaskActionLease(args, pending) {
+  const reply = await pending;
+  if (args[0]?.action !== 'task-action-capability' || !reply.ok || !reply.result) return reply;
+  const { taskActionLease: _lease, ...result } = reply.result;
+  return { ...reply, result };
+}
+
 function loadMobileOutbox() {
-  // Only the test imports Mobile's state machine. Resolve its Metro aliases
-  // without changing the resolver for the Host and its other tests.
   const previous = process.env.TSX_TSCONFIG_PATH;
   process.env.TSX_TSCONFIG_PATH = fileURLToPath(new URL('../../mobile/tsconfig.json', import.meta.url));
   try {
@@ -123,9 +139,6 @@ function loadMobileOutbox() {
   }
 }
 
-// Real Node WebSockets + shared production client/dispatcher + SQLite. The local
-// relay authenticates synthetic tokens and stamps src; it is NOT official-relay
-// or physical iOS/Android acceptance, and does not make a model call.
 const personalTelegramInvokes = () => [
   { channel: DL_TELEGRAM_STATUS_CHANNEL, args: [] },
   { channel: DL_TELEGRAM_SET_ONLINE_CHANNEL, args: [{ online: false, expectedAppId: '123' }] },
@@ -149,6 +162,84 @@ const discordListOp = 'channels.im.personalDiscord.listChannels';
 const discordEditOp = 'channels.im.personalDiscord.setChannelAccess';
 const discordConnection = 'fixture-discord-connection';
 
+test('forwards cloud project creation and stamped removal to the desktop project list', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-project-catalog-'));
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-project-catalog-owner' });
+  const relay = await startClassicDeviceLinkRelay({ devices: ['host', 'desktop'] });
+  const hub = createEventHub();
+  const listing = [{ path: '/fixture/project', lastUsedAt: '2026-12-01T00:00:00.000Z' }];
+  let projects = listing;
+  const settingsPath = ownerScopedUserDataPath('sidebar-settings.json');
+  fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
+  fs.writeFileSync(settingsPath, '{}\n');
+  const invoke = createHostService({
+    settings: { setSidebar: value => applySidebarSettingsChange(value, hub.publish) },
+    listRecentWorkdirs: async () => {
+      const { hiddenProjectKeys } = loadSidebarSettingsSnapshot();
+      return projects.map(row => hiddenProjectKeys.includes(`local:${row.path}`) ? { ...row, hidden: true } : row);
+    },
+  });
+  const host = createHostDeviceLink({
+    profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test',
+    getWsUrl: () => relay.url, getToken: async () => 'synthetic-host', canRegister: () => true,
+    invoke, subscribe: hub.subscribe,
+    createWebSocket: (address, headers) => new WebSocket(address, { headers }),
+  });
+  const desktop = new DeviceLinkClient({
+    getWsUrl: () => relay.url, getToken: async () => 'synthetic-desktop',
+    getHello: () => ({ deviceName: 'desktop', platform: 'darwin', appVersion: 'test', remoteControlEnabled: false }),
+    createWebSocket: (address, headers) => new WebSocket(address, { headers }),
+  });
+  t.after(async () => {
+    desktop.stop();
+    await host.stop();
+    await relay.close();
+    commitVolatileAppSession('signed-out', null, true);
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  await host.setEnabled(true);
+  desktop.start();
+  await waitFor(() => host.state().status === 'online' && desktop.getStatus() === 'online');
+  await desktop.openLink('host', { controllerName: 'desktop', protocolVersion: PROTOCOL_VERSION, appVersion: 'test' });
+  assert.equal((await desktop.invoke('host', { channel: 'device-link:subscribe', args: [{ topics: ['sessions'] }] })).ok, true);
+  const seen = [];
+  t.after(desktop.onFrame(frame => {
+    if (frame.kind === 'push' && frame.payload?.channel === RECENT_WORKDIRS_CHANGED_CHANNEL) seen.push(frame.payload.payload);
+  }));
+  const read = () => desktop.invoke('host', { channel: 'local-db:recent-workdirs:list', args: [] }, undefined, { noResultCache: true });
+  hub.publish({ type: 'project_aliases_changed', catalogChanged: true });
+  await waitFor(() => seen.length === 1);
+  assert.deepEqual(await read(), { ok: true, result: listing });
+
+  const ownerStamp = getActiveDataOwnerPushStamp();
+  const setHidden = hidden => invoke('/api/settings/sidebar/set', {
+    op: 'projectHidden', dataOwnerId: ownerStamp.dataOwnerId, projectKey: listing[0].path, hidden,
+  });
+  hub.publish({ type: 'settings_changed', domain: 'sidebar', projectVisibilityOwner: { ...ownerStamp, ownerGeneration: -1 } });
+  hub.publish({ type: 'settings_changed', domain: 'layout', projectVisibilityOwner: ownerStamp });
+  assert.equal((await invoke('/api/settings/sidebar/set', {
+    op: 'pinnedOrder', dataOwnerId: ownerStamp.dataOwnerId,
+    mutation: { kind: 'promote', entryId: 'local:/fixture/pinned' },
+  })).status, 200);
+  assert.equal((await setHidden(true)).status, 200);
+  await waitFor(() => seen.length >= 2);
+  assert.deepEqual(await read(), { ok: true, result: [{ ...listing[0], hidden: true }] });
+  await setHidden(true);
+  await setHidden(false);
+  await waitFor(() => seen.length >= 3);
+  assert.deepEqual(await read(), { ok: true, result: listing });
+
+  projects = [];
+  hub.publish({ type: 'plugin_push', channel: RECENT_WORKDIRS_CHANGED_CHANNEL,
+    payload: { path: '/fixture/project' }, ownerStamp: { ...ownerStamp, ownerGeneration: -1 } });
+  hub.publish({ type: 'plugin_push', channel: RECENT_WORKDIRS_CHANGED_CHANNEL,
+    payload: { path: '/fixture/project' }, ownerStamp });
+  await waitFor(() => seen.length >= 4);
+  assert.deepEqual(seen, [{}, {}, {}, {}]);
+  assert.deepEqual(await read(), { ok: true, result: [] });
+});
+
 test('headless dispatcher serves multiple clients and enforces owner and per-device revocation', async t => {
   const previousDeviceName = process.env.CINDY_HOST_DEVICE_NAME;
   const deviceName = 'Fixture cloud computer';
@@ -161,9 +252,8 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   configureAppDataDir(profile);
   configureHostOwner({ userDataDir: profile, ownerId: 'test-headless-owner' });
   const sqlite = new Database(':memory:');
-  for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, botProfileVersions, botDelegations, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns, agentInputQueueSnapshots]) {
+  for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, botProfileVersions, botDelegations, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns, agentInputQueueSnapshots, pluginTaskRequests]) {
     const columns = Object.values(getTableColumns(table)).map(column => {
-      // Match the production prompt constraint when a controller omits it.
       const required = table === schedules && column.name === 'prompt' && column.notNull;
       return `"${column.name}" ${column.getSQLType()}${required ? ' NOT NULL' : ''}`;
     });
@@ -183,8 +273,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     INSERT INTO bot_profile_versions(id,bot_id,version,capabilities_json)
     VALUES ('home-bot-v1','home-bot',1,'{"projectMode":true}')`);
   const db = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
-  // The in-memory fixture has no database filename for the production all-database scan.
-  // Project the same current-database rows explicitly for the Worktree live-reference guard.
   db.readLocalWorktreeReferences = async () => {
     const rows = await db.drizzle.select({
       id: sessions.id, status: sessions.status, source: sessions.source,
@@ -206,7 +294,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   };
   let hostHello;
   let source;
-  // Coexistence plan A: the refusal while a desktop uses the profile (null: not held).
   let held = null;
   let telegramStatus = { kind: 'idle' };
   let telegramOfflineCalls = 0;
@@ -216,11 +303,19 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const discordChannels = { connectionId: discordConnection, accessVersion: 2, online: true,
     guilds: [], access: { channels: [] } };
   const projectHold = 'HOST_PROFILE_IN_USE_BY_DESKTOP: project profile held for this test';
-  // This part exercises the actual scheduled CRUD over the same relay. The separate
-  // runtime smoke fires an Agent turn; only manual definitions are saved here.
   const cannotRun = () => { throw new Error('This fixture does not run an Agent'); };
+  let scheduleAgentDevice;
+  const scheduleAgentLocation = createHostScheduleAgentLocation(() => host);
+  const scheduleWorkingDirectory = createHostWorkingDirectory({
+    readBoundWorkingDir: async () => [],
+    listActiveSessions: () => [],
+    isProfileHeld: () => held !== null,
+    log: { debug() {}, info() {}, warn() {} },
+  });
   const scheduleRuntime = createHostScheduler({
+    get agentLocation() { return scheduleAgentDevice && scheduleAgentLocation; },
     readyWaitMs: 50,
+    workingDirectory: hostSchedulerWorkingDirectoryPorts(() => scheduleWorkingDirectory),
     teammateProjects: { readModelChain: async () => [], captureHome: cannotRun },
     schedulerQueue: () => ({ isSessionBusy: () => false, hasQueuedPrompt: () => false, enqueuePrompt: cannotRun }),
     profileHold: () => held, listProviders: async () => handoffProviders, agents: () => ['claude-code'],
@@ -232,6 +327,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     touchUserSendInDb: cannotRun, wireSessionToIpc: cannotRun, isSessionInTurn: () => false,
     noteSilentStopUserSend: cannotRun, onSilentStopSettled: cannotRun,
     agentHandoffPending: { peek: cannotRun, consume: cannotRun },
+    getManagedWorktreeReadinessForSession: async (_id, dir) => (fs.existsSync(dir) ? 'ready' : 'retry'),
   });
   await scheduleRuntime.start({ maker: {}, getDb: () => db.drizzle });
   let holdBeforeProjectWrite = false;
@@ -252,7 +348,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const relay = await startClassicDeviceLinkRelay({
     dropFrame: (...args) => cutOutboxFrame(...args),
     notifyDisconnect: socket => socket === outboxDisconnectSocket,
-    devices: ['host', 'legacy-host', 'ios', 'android', 'desktop', 'receipt-source', 'receipt-desktop', 'schedule-controller'],
+    devices: ['host', 'legacy-host', 'ios', 'android', 'desktop', 'receipt-source', 'receipt-desktop', 'schedule-controller', 'observer'],
     onHello: (id, payload) => { if (id === 'host') hostHello = payload; },
     duplicateInvoke: () => { if (!duplicateNext) return false; duplicateNext = false; return true; },
   });
@@ -269,7 +365,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     profileHold: () => held,
     capabilities: async agentKind => ({ agentKind, ...scheduleRuntime.capabilities() }),
     historyView: (id, before, opts) => readHostHistoryView(outboxHistory, id, before, opts),
-    // One USD and one CNY quote: the device-link v1 projection keeps only USD (usageHandlers.ts).
     modelPricing: async () => ({ xd: {
       'usd-model': { providerId: 'xd', modelId: 'usd-model', currency: 'USD', source: 'gateway', approximate: false, inputPerMtok: 3, outputPerMtok: 15 },
       'cny-model': { providerId: 'xd', modelId: 'cny-model', currency: 'CNY', source: 'gateway', approximate: false, inputPerMtok: 20, outputPerMtok: 80 },
@@ -313,22 +408,51 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       return projection;
     } },
   });
-  // The real lifecycle, with createWorktree recording what the channel asks of it.
   const worktreeCreates = [];
-  const worktreeLifecycle = { ...createHostWorktreeLifecycle(profile), createWorktree: async (request, options) => {
+  let afterWorktreeCommit = null;
+  const realWorktreeLifecycle = createHostWorktreeLifecycle(profile);
+  const worktreeLifecycle = { ...realWorktreeLifecycle, createWorktree: async (request, options) => {
     worktreeCreates.push({ request, options });
+    afterWorktreeCommit?.();
     return { ok: true, meta: { sessionId: request.sessionId, path: path.join(profile, 'created-worktree'),
       sourceBranch: request.sourceBranch } };
+  }, discardPrecreatedWorktreeByRecoveryKey: async (...args) => {
+    if (!afterWorktreeCommit) return realWorktreeLifecycle.discardPrecreatedWorktreeByRecoveryKey(...args);
+    if (afterWorktreeCommit() === 'mismatch') return { status: 'path-mismatch' };
+    return { status: 'discarded', branchDeleted: true };
   } };
+  const activeTurns = new Set(['status-running', 'status-waiting']);
+  const settlingTurns = new Set();
+  const broadcast = (channel, payload) => hub.publish({ ...payload,
+    type: channel === MAKER_PUSH.INTERACTION_REQUEST ? 'interaction_request' : 'interaction_dismissed' });
+  const fileConfirmation = new GhostGrantConfirmBridge({ broadcast });
+  const setupBridge = new GhostSetupInteractionBridge({ broadcast });
+  const interactions = createInteractionBroker({ hub });
+  const fileGrant = { ghostId: 'fixture', ghostName: 'Fixture', lane: 'fs_write', items: [] };
+  const coldFileDecision = fileConfirmation.request('status-file-cold', fileGrant);
+  t.after(() => fileConfirmation.cleanupAll('session_closed'));
+  const setup = { kind: 'plugin_setup', requestId: 'status-setup', revision: 1,
+    ghost: { id: 'fixture', name: 'Fixture' }, steps: [] };
+  let setupTargetChecks = 0;
+  setupBridge.open('status-setup-cold', setup, () => {}, undefined, undefined, () => { setupTargetChecks++; return true; });
+  const pendingQuestion = interactions.requestHost('status-waiting', { kind: 'permission', requestId: 'status-question' },
+    new AbortController().signal, { isCurrent: () => true });
+  t.after(() => interactions.dispose());
+
   const handoffQueue = [];
-  // The production Host control factory is deliberately mounted on the real relay.
-  // Its runtime and coordinator ports are deterministic, while task identity and
-  // admission still come from the same SQLite row the Host uses in production.
   const controlItems = [];
   let controlQueueRestored = true;
   const controlMutations = [];
   let controlGeneration = 0;
   let controlPaused = false;
+  let controlOwnerPaused = false;
+  let controlWriteHolders = 0;
+  const syncControlPause = () => {
+    const held = controlOwnerPaused || controlWriteHolders > 0;
+    if (held === controlPaused) return;
+    controlPaused = held;
+    controlMutations.push(held ? 'pause' : 'resume');
+  };
   let controlTurnRunning = true;
   let beforeControlMetaRead;
   let controlProviderGroupBound = false;
@@ -340,6 +464,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     requestGracefulStop: async () => { controlMutations.push('stop-turn'); return { status: 'requested', turnGeneration: 1 }; },
     getTurnControlSnapshot: () => ({ turnGeneration: 1, gracefulStopState: 'none' }),
   };
+  let visibleQueueBlock;
   const controlCoordinator = {
     ensureQueueRestored: async () => { controlQueueRestored = true; },
     isQueueRestored: () => controlQueueRestored,
@@ -360,9 +485,13 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     steerControlInput: async () => { controlMutations.push('queue-steer'); return 'steered'; },
     move: (_id, clientId, targetIndex) => { const index = controlItems.findIndex(item => item.clientId === clientId);
       if (index >= 0) { controlItems.splice(targetIndex, 0, controlItems.splice(index, 1)[0]); controlMutations.push('queue-move'); } },
-    setExecutionPaused: (_id, paused) => { controlPaused = paused; controlMutations.push(paused ? 'pause' : 'resume'); },
-    isExecutionPaused: () => controlPaused, getWorkdirBlockedQueueHead: () => undefined,
-    resume: () => {}, retryLastError: async () => { controlMutations.push('retry'); },
+    setExecutionPaused: (_id, paused) => { controlOwnerPaused = paused; syncControlPause(); },
+    setInputWritePause: (_id, active) => {
+      controlWriteHolders = Math.max(0, controlWriteHolders + (active ? 1 : -1));
+      syncControlPause();
+    },
+    isExecutionPaused: () => controlPaused, getQueueBlock: () => undefined, getVisibleQueueBlock: () => visibleQueueBlock,
+    resume: () => {}, retryLastErrorWithOutcome: async () => { controlMutations.push('retry'); return { outcome: 'resumed' }; },
   };
   const controlInput = {
     profileHoldReason: () => held, profileHoldGeneration: () => 0,
@@ -395,6 +524,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const control = createHostSessionControl({ input: controlInput, runtime: controlRuntime,
     getMaker: () => ({ getSessionMeta: async id => {
       beforeControlMetaRead?.();
+      if (id === 'acp-control') return { ...controlProfile, agentKind: 'acp', permissionMode: 'ask' };
       return ['task', 'worker-control', 'proxy-control', 'deleted-control', 'deleted-with-error'].includes(id) ? { ...controlProfile, permissionMode: 'ask' } : null;
     },
       getSession: id => id === 'task' ? controlLive : null }),
@@ -458,8 +588,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     routing: { 'claude-code': { authStrategy: 'api-key' } },
     models: { 'claude-code': [{ id: 'fixture-model', name: 'Fixture model', efforts: [] }] },
   }];
-  // Model-service IO is synthetic. The Host adapter still performs repository
-  // model checks, real session opening, SQLite writes and queue admission.
   setSessionOpeningModelAdmission(async body => body);
   let chatDeviceId = 'host';
   let companionDeviceId = 'host';
@@ -528,7 +656,11 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     if (route === `/conversations/${groupId}/messages?limit=100`) return groupMessages;
     assert.fail(`unexpected group route ${route}`);
   };
-  host = createHostDeviceLink({ profileDir: profile, worktree: worktreeLifecycle, version: 'test', sessionInTurn: () => false, getWsUrl: () => url,
+  const hostOptions = { profileDir: profile, worktree: worktreeLifecycle, version: 'test', getWsUrl: () => url,
+    readMachineStatus: () => assert.fail('Session status must not query machine status'),
+    sessionInTurn: (id, options) => activeTurns.has(id) && !(options?.excludeSettling && settlingTurns.has(id)),
+    hasPendingInteraction: id => interactions.hasPending(id) || fileConfirmation.pendingSnapshots(id).length > 0
+      || setupBridge.pendingSnapshots(id).length > 0,
     companionEntry,
     piKernel: createHostPiKernelProvider({ manager: piKernelManager, assertRead: () => {}, assertWrite: () => {} }),
     groupEntry: (captureAccess, hasViewer) => {
@@ -589,6 +721,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     }),
     invoke: service, subscribe: hub.subscribe,
     schedules: scheduleRuntime.operations,
+    listAccountDeviceViews: async () => ({ devices: scheduleAgentDevice ? [scheduleAgentDevice] : [] }),
     piSubagent: piSubagentControl,
     send: async (sessionId, message, createOpts, sendOpts) => ({ accepted: true, sessionId, message, createOpts, sendOpts }),
     assertRemoteInputControlBoundary: async () => ({ expectedClearBoundaryMs: null, expectedInputGeneration: 0 }),
@@ -622,22 +755,30 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     },
     requestPluginOauth: async () => { oauthCalls++; return { ok: true }; },
     invalidatePluginOauth: peer => { oauthCancelled.push(peer ?? 'all'); },
-  });
+  };
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  try {
+    host = createHostDeviceLink(hostOptions);
+  } finally {
+    t.mock.timers.reset();
+  }
   assert.equal(host.state().enabled, false);
   assert.equal(sockets.has('host'), false);
   await host.setEnabled(true);
   await waitFor(() => host.state().status === 'online');
-  async function connect(id) {
+  async function startClient(id) {
     const client = new DeviceLinkClient({ getWsUrl: () => url, getToken: async () => `synthetic-${id}`,
-      getHello: () => ({ deviceName: id, platform: id === 'desktop' || id === 'schedule-controller' ? 'darwin' : id, appVersion: 'test', remoteControlEnabled: false }),
+      getHello: () => ({ deviceName: id, platform: id === 'ios' || id === 'android' ? id : 'darwin', appVersion: 'test', remoteControlEnabled: false }),
       createWebSocket: (address, headers) => new WebSocket(address, { headers }),
     });
     client.start();
     await waitFor(() => client.getStatus() === 'online');
+    return client;
+  }
+  async function connect(id) {
+    const client = await startClient(id);
     await client.openLink('host', { controllerName: id, protocolVersion: PROTOCOL_VERSION, appVersion: 'test',
       ...(id === 'ios' ? { capabilities: [CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1] } : {}) });
-    // The first invocation uses one of the last registered ordinary handlers (no startup delay).
-    // Assigning old-peer "unsupported" here would survive the end of startup in a controller cache.
     const first = await client.invoke('host', { channel: 'maker:session:prewarm', args: ['task', {}] });
     assert.deepEqual(first, { ok: true, result: { accepted: false } });
     const reply = await client.invoke('host', { channel: 'local-db:sessions:list', args: [] });
@@ -645,15 +786,98 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.deepEqual(reply.result.map(row => row.id), ['task']);
     return client;
   }
+  await t.test('serves live and persisted sidebar statuses through a background owner link', async t => {
+    const observer = await startClient('observer');
+    t.after(() => observer.stop());
+    const accepted = await observer.openLink('host', { controllerName: 'observer', protocolVersion: PROTOCOL_VERSION,
+      appVersion: 'test', capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1] });
+    assert.ok(accepted.capabilities?.includes(DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1));
+    const channel = 'local-db:sessions:get-many';
+    const status = ids => observer.invoke('host', { channel, args: [{ projection: 'sidebar-status', ids }] }, undefined,
+      { noResultCache: true, background: true });
+    const expectStatus = async (id, expected) => assert.deepEqual(await status([id]), {
+      ok: true, result: { sessions: [{ id, status: expected }] },
+    });
+    sqlite.exec('SAVEPOINT sidebar_status');
+    try {
+      sqlite.exec(`INSERT INTO sessions(id,source,status,workspace_kind,hidden_at) VALUES
+          ('status-running','desktop','active','project',NULL), ('status-waiting','desktop','active','dialogue',NULL),
+          ('status-hidden','desktop','active','dialogue',1), ('status-error','desktop','active','dialogue',NULL),
+          ('status-done','scheduler','active','dialogue',NULL), ('status-live','desktop','active','dialogue',NULL),
+          ('status-file-cold','desktop','active','dialogue',NULL), ('status-setup-cold','desktop','active','dialogue',NULL);
+        INSERT INTO messages(session_id,role,content,created_at) VALUES ('status-error','error','private fixture detail',10);
+        INSERT INTO schedules(id,source,prompt) VALUES ('user-schedule','user','Test only');
+        -- The latest mapped success recovers the older failure. Its legacy zero timestamp counts as unread.
+        INSERT INTO schedule_runs(id,schedule_id,session_id,fired_at,status,read_at) VALUES
+          ('previous-run','user-schedule','status-done',5,'failed',NULL),
+          ('unread-run','user-schedule','status-done',10,'success',0);
+        INSERT INTO schedule_session_latest_runs(session_id,run_id) VALUES ('status-done','unread-run');
+        UPDATE sessions SET status='archived', last_turn_ended_at=20 WHERE id='task';`);
+      assert.deepEqual(await status(['status-waiting', 'status-hidden', 'missing', 'status-running', 'task', 'status-error', 'status-done', 'task']), {
+        ok: true, result: { sessions: [
+          { id: 'status-waiting', status: 'awaiting' }, { id: 'status-running', status: 'running' },
+          { id: 'task', status: 'idle' }, { id: 'status-error', status: 'error' }, { id: 'status-done', status: 'done' },
+        ] },
+      });
+      sqlite.prepare("UPDATE schedule_runs SET read_at=20 WHERE id='unread-run'").run();
+      await expectStatus('status-done', 'idle');
+      await expectStatus('status-file-cold', 'awaiting');
+      fileConfirmation.cleanupForSession('status-file-cold', 'session_aborted');
+      await coldFileDecision;
+      await expectStatus('status-file-cold', 'idle');
+      assert.equal(setupTargetChecks, 0, 'queries for other sessions must not check this setup target');
+      setRemoteBotSessionLookup(null);
+      try {
+        const unavailable = await status(['status-setup-cold']);
+        assert.equal(setupTargetChecks, 0, 'a status read must wait for visibility before evaluating a setup target');
+        assert.match(unavailable.error?.message ?? '', /^\[PRECONDITION_FAILED\]/);
+      } finally {
+        setRemoteBotSessionLookup(readRemoteBotSessionAccess, readRemoteBotSessionAccessBatch);
+      }
+      await expectStatus('status-setup-cold', 'awaiting');
+      assert.ok(setupTargetChecks > 0);
+      setupBridge.close(setup.requestId, 'cancelled');
+      await expectStatus('status-setup-cold', 'idle');
+      activeTurns.add('status-live');
+      hub.publish({ sessionId: 'status-live', event: { type: 'status', data: { isRunning: true } } });
+      const fileDecision = fileConfirmation.request('status-live', fileGrant);
+      await expectStatus('status-live', 'awaiting');
+      fileConfirmation.cleanupForSession('status-live', 'session_aborted');
+      await fileDecision;
+      await expectStatus('status-live', 'running');
+      setupBridge.open('status-live', setup, () => {});
+      await expectStatus('status-live', 'awaiting');
+      setupBridge.update({ ...setup, revision: 2, terminal: true });
+      setupBridge.complete(setup.requestId);
+      await expectStatus('status-live', 'running');
+      setupBridge.close(setup.requestId, 'completed');
+      settlingTurns.add('status-live');
+      hub.publish({ sessionId: 'status-live', event: { type: 'done', data: {} } });
+      hub.publish({ sessionId: 'status-running', event: { type: 'error', data: { message: 'fixture error', isTerminal: true } } });
+      assert.deepEqual(await status(['status-live', 'status-running']), { ok: true, result: { sessions: [
+        { id: 'status-live', status: 'done' }, { id: 'status-running', status: 'error' },
+      ] } });
+      await host.acknowledgeSessionRead('status-live', 'explicit');
+      await expectStatus('status-live', 'idle');
+      settlingTurns.delete('status-live');
+      activeTurns.delete('status-live');
+      const oversized = await status(Array(201).fill('task'));
+      assert.match(oversized.error?.message ?? '', /^\[INVALID_PARAMS\]/);
+      const legacy = await observer.invoke('host', { channel, args: [['task']] });
+      assert.equal(legacy.error?.code, 'CHANNEL_NOT_ALLOWED', 'legacy clients fall back to their existing single-session reads');
+      assert.deepEqual(host.state().controllers, []);
+    } finally {
+      interactions.respond('status-waiting', 'status-question', { behavior: 'deny' });
+      await pendingQuestion;
+      await host.acknowledgeSessionRead('status-running', 'explicit');
+      sqlite.exec('ROLLBACK TO sidebar_status; RELEASE sidebar_status');
+    }
+  });
   for (const id of ['ios', 'android', 'desktop']) clients.push(await connect(id));
-  // The real desktop controller probes this capability before every runtime/queue action.
-  // The old Host has the handoff channel but omitted the complete control service.
   const controlCapability = await clients[2].invoke('host', {
     channel: DL_SESSION_HANDOFF_CHANNEL, args: [{ action: 'task-action-capability' }],
   });
   assert.equal(controlCapability.result?.sessionControlVersion, 1);
-  // Production entry: both controller platforms invoke Host handlers over Device Link.
-  // Without the Node registration even listing the new definition was denied.
   const scheduleCall = (peer, action, ...args) => peer.invoke('host', { channel: 'maker:schedule:' + action, args });
   const draft = {
     name: 'Cloud device timer', prompt: 'Test only', kind: 'cron', cronExpr: '0 9 * * *', timezone: 'UTC',
@@ -669,8 +893,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   held = null;
   assert.equal((await scheduleCall(clients[0], 'list')).result.some(row => row.name === 'Must not persist while held'), false);
   const scheduleId = scheduleCreated.result.id;
-  // Replayed by both controller suites. Pin the actual wire replies from
-  // Host CRUD so the clients cannot pass against an invented error message.
   const notificationDenied = await scheduleCall(clients[0], 'create', {
     ...draft, name: 'Must not persist desktop notifications', notify: { desktop: true, feishu: false },
   });
@@ -706,9 +928,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       return clients[2].invoke(deviceId, { channel, args });
     },
   });
-  // Regression from #13806 US Host acceptance. Exercise the real Desktop Agent
-  // tool and adapter over the existing Device Link WebSocket/SQLite fixture.
-  // Raw Host CRUD above could not catch a bad MCP default or a misclassified receipt.
   const desktopSchedulerTools = createSchedulerMcpServer({
     getScheduler: () => assert.fail('a remote call must not use the local scheduler'),
     remote: desktopScheduler,
@@ -730,6 +949,99 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.equal(stored.result?.recurring, false);
     assert.equal((await scheduleCall(clients[2], 'delete', created.data.id)).ok, true);
   });
+  await t.test('cloud schedules save and read back the selected Agent computer over Device Link', async () => {
+    const peerId = 'receipt-desktop';
+    const executor = new DeviceLinkClient({ getWsUrl: () => url, getToken: async () => 'synthetic-' + peerId,
+      getHello: () => ({ deviceName: peerId, platform: 'darwin', appVersion: 'test', remoteControlEnabled: true }),
+      createWebSocket: (address, headers) => new WebSocket(address, { headers }),
+    });
+    const readDeviceLinkSettings = () => ({
+      remoteControlEnabled: true, remoteDesktopEnabled: false, revokedControllers: [],
+      disabledControlDeviceIds: [], lastKnownDeviceNames: {}, keepAwake: false,
+    });
+    const registry = createInvokeRegistry();
+    registry.register('maker:provider:list', () => ({
+      providers: handoffProviders.map(provider => ({ ...provider, remoteInvocationEnabled: true })),
+    }));
+    const dispatch = createInboundDispatch({
+      app: { getVersion: () => 'test' }, readDeviceLinkSettings,
+      ...createRemoteControlAccess({ readDeviceLinkSettings }),
+      ...botBoundary, ...sharedTaskDispatch, broadcastTap, setBroadcastTapListener: () => {},
+      hasLocalChannel: registry.has, dispatchLocalInvoke: registry.dispatch,
+    });
+    let virtualWorkspace = true;
+    const pollEntered = Promise.withResolvers();
+    const pollReply = Promise.withResolvers();
+    dispatch.setRemoteAgentHandler({
+      handle: async (peer, request) => {
+        assert.equal(peer, 'host');
+        if (request.op === 'poll') {
+          pollEntered.resolve();
+          return pollReply.promise;
+        }
+        assert.equal(request.op, 'caps');
+        return { version: 1, maxRuns: 4, uploadChunkBytes: 64 * 1024, maxPayloadBytes: 4 * 1024 * 1024,
+          virtualWorkspace, agents: [{ kind: 'claude-code', available: true }] };
+      },
+    });
+    const off = dispatch.wireInboundDispatch(executor);
+    executor.start();
+    try {
+      await executor.waitUntilOnline(4000);
+      scheduleAgentDevice = { deviceId: peerId, name: 'Fixture executor', platform: 'darwin',
+        online: true, remoteControlEnabled: true };
+      virtualWorkspace = false;
+      const oldModels = await scheduleRuntime.mcp.listModels({ agent: 'claude-code', agentDeviceId: peerId });
+      assert.equal(oldModels.errorCode, 'UNSUPPORTED_CAPABILITY');
+      virtualWorkspace = true;
+      const models = await scheduleRuntime.mcp.listModels({ agent: 'claude-code', agentDeviceId: peerId });
+      assert.equal(models.ok, true);
+      assert.equal(models.claude_code[0].providers[0].id, 'fixture-provider');
+      const result = await createFromDesktopAgent({
+        name: 'Cloud timer using a third computer', agentKind: 'claude-code',
+        modelAgentKind: 'claude-code', modelAgentDeviceId: peerId,
+        model: 'fixture-model', providerId: 'fixture-provider',
+      });
+      assert.equal(result.ok, true, JSON.stringify(result));
+      const id = result.data.id;
+      const get = async () => (await scheduleCall(clients[2], 'get', id)).result;
+      assert.equal((await get()).modelAgentDeviceId, peerId);
+      assert.equal((await get()).providerId, 'fixture-provider');
+      const edited = await scheduleCall(clients[2], 'update', id, {
+        providerId: 'selected-provider', modelAgentDeviceId: peerId,
+      });
+      assert.equal(edited.ok, true, JSON.stringify(edited));
+      assert.equal((await get()).modelAgentDeviceId, peerId);
+      assert.equal((await get()).providerId, 'selected-provider');
+      scheduleAgentDevice.online = false;
+      const denied = await scheduleCall(clients[2], 'update', id, {
+        providerId: 'fixture-provider', modelAgentDeviceId: peerId,
+      });
+      assert.equal(denied.ok, false);
+      assert.match(denied.error.message, /offline/i);
+      assert.equal((await get()).providerId, 'selected-provider');
+      assert.equal((await scheduleCall(clients[2], 'update', id, { name: 'Still editable offline' })).ok, true);
+      const oldEdit = await scheduleCall(clients[2], 'update', id, { providerId: 'fixture-provider', model: 'fixture-model' });
+      assert.equal(oldEdit.ok, false, 'a controller that omits an explicitly chosen location cannot change the route');
+      assert.equal((await get()).modelAgentDeviceId, peerId);
+      const local = await scheduleCall(clients[2], 'update', id, { providerId: 'fixture-provider', modelAgentDeviceId: '' });
+      assert.equal(local.ok, true, JSON.stringify(local));
+      assert.equal((await get()).modelAgentDeviceId, '');
+      assert.equal((await scheduleCall(clients[2], 'delete', id)).ok, true);
+      const poll = host.invokeRemoteAgent(peerId, REMOTE_AGENT_CHANNEL, [{ op: 'poll', runs: [], waitMs: 0 }]);
+      const deniedPoll = assert.rejects(poll, { code: 'PRECONDITION_FAILED' });
+      await pollEntered.promise;
+      held = projectHold;
+      pollReply.resolve({ items: [] });
+      await deniedPoll;
+    } finally {
+      held = null;
+      pollReply.resolve({ items: [] });
+      scheduleAgentDevice = undefined;
+      off();
+      executor.stop();
+    }
+  });
   await t.test('Desktop Agent gets a definite refusal for explicit desktop notifications', async () => {
     const name = 'Unsupported desktop notification';
     const refused = await createFromDesktopAgent({ name, notify: { desktop: true, feishu: false } });
@@ -739,11 +1051,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     const listed = await scheduleCall(clients[2], 'list');
     assert.equal(listed.result.some(row => row.name === name), false);
   });
-  // Regression from the cloud acceptance: script-only remote writes did not
-  // get the empty prompt already supplied by the local Agent path.
   const { prompt: _prompt, ...scriptDraft } = toolDraft;
-  // The Desktop Agent already sends an empty string. A controller can omit the
-  // field on the wire and must still get a committed script definition (SQLite).
   await t.test('Device Link can save a cloud script when the wire omits prompt', async () => {
     const name = 'Raw remote script with omitted prompt';
     const { result, ...receipt } = await scheduleCall(clients[0], 'create', {
@@ -772,11 +1080,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       assert.equal((await scheduleCall(clients[2], 'delete', receipt.data.id)).ok, true);
     });
   }
-  // #14006 P2 (Device Link/SQLite integration): stored project mutations
-  // must publish the same ID through the live push channel, even after deletion.
   await t.test('scopes saved project schedule changes to the owning buddy', async () => {
-    // An explicit sessions subscription changes legacy push routing for that
-    // controller, so use a separate link and leave the other clients' state intact.
     const controller = await connect('schedule-controller');
     t.after(() => controller.stop());
     assert.equal((await controller.invoke('host', {
@@ -853,9 +1157,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   assert.equal((await scheduleCall(clients[2], 'delete', scheduleId)).ok, true);
   assert.deepEqual(await scheduleCall(clients[0], 'get', scheduleId), { ok: true, result: null });
 
-  // Integration regression: exercise the public Telegram projection and the
-  // desktop's buddy management contract through a real Host relay connection.
-  // Before the Host implements either entry, no controller can discover them.
   await t.test('personal Telegram status and offline have the same wire contract for phones and desktops', async () => {
     const reply = await clients[0].invoke('host', { channel: DL_TELEGRAM_STATUS_CHANNEL, args: [] });
     assert.deepEqual(reply, { ok: true, result: { kind: 'idle', appId: null, reason: null, code: null } });
@@ -874,9 +1175,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.deepEqual(await offline('123'), { ok: true, result: { ...connected, kind: 'offline' } });
     assert.equal(telegramOfflineCalls, 1);
   });
-  // Integration: Docked Desktop and Mobile peers both consume the Host's
-  // existing status channel. Old hosts omit the new field; native bind material
-  // must never appear even if an internal source has additional fields.
   await t.test('same-account peers get the official status projection without authorization material', async t => {
     t.after(() => { officialTelegram = undefined; });
     const official = { enabled: true, status: 'connected', bindingState: 'confirmed', available: true };
@@ -906,8 +1204,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.equal(reply.ok, false);
     assert.equal(reply.error.code, 'CHANNEL_NOT_ALLOWED');
   });
-  // Production entry: the same Host registry serves the Pi manager to both a desktop and phone
-  // controller. The client sends only a source and explicit version; paths and URLs stay local.
   await t.test('Host Pi kernel resource exposes status and explicit install through Device Link', async () => {
     const client = { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: ['status', 'form'], locale: 'en' };
     const manifest = await clients[2].invoke('host', { channel: REMOTE_RESOURCE_MANIFEST_CHANNEL, args: [{ client }] });
@@ -929,13 +1225,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.equal(installed.ok, true, JSON.stringify(installed));
     assert.deepEqual(piKernelCalls, [{ source: 'official', version: '1.2.3' }]);
   });
-  /*
-   * Production entry: a same-account phone and desktop read the Host's group resource through
-   * the real relay, and management is admitted only before the profile is held. The existing
-   * Desktop provider tests never mount createHostDeviceLink. Minimal failure: omit groupEntry
-   * from this fixture; manifest and list then report the old Host's unsupported collection.
-   * Tier: integration, using this file's isolated SQLite and loopback relay.
-   */
   await t.test('Host group resource serves a bounded list and timeline and guards management', async () => {
     const client = { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION,
       primitives: [BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE], locale: 'en' };
@@ -1055,8 +1344,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       assert.match(result.error.message, /^\[UNSUPPORTED_CAPABILITY\]/);
     }
 
-    // A same-account link can still be open when the Host loses its login authority.
-    // Both collections must return the stable resource error, including after an admitted read.
     let snapshotStarted, unblockSnapshot;
     const reading = new Promise(resolve => { snapshotStarted = resolve; });
     beforeGroupSnapshot = () => { snapshotStarted(); return new Promise(resolve => { unblockSnapshot = resolve; }); };
@@ -1065,9 +1352,10 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     canRegister = false;
     try {
       unblockSnapshot();
-      const teammates = await clients[2].invoke('host', { channel: REMOTE_RESOURCE_LIST_CHANNEL,
-        args: [{ client, collectionId: 'teammates' }] });
-      for (const denied of [await staleGroup, teammates]) {
+      const deniedReplies = await Promise.all([staleGroup, clients[2].invoke('host', {
+        channel: REMOTE_RESOURCE_LIST_CHANNEL, args: [{ client, collectionId: 'teammates' }],
+      })]);
+      for (const denied of deniedReplies) {
         assert.equal(denied.ok, false);
         assert.match(denied.error.message, /^\[PERMISSION_DENIED\]/);
       }
@@ -1105,9 +1393,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     });
     assert.equal((await ask('channels.im.add')).result.result.code, 'INVALID_PARAMS');
   });
-  // Integration. Personal Discord settings use the production owner-authorized
-  // relay, independently of the buddy connection settings. The CLI loopback
-  // in telegram.test.mjs exercises the real Discord runtime and persisted ACL.
   await t.test('both same-account controllers use personal Discord settings for the current connection', async () => {
     const ask = async (controller, op, args) => {
       const reply = await controller.invoke('host', discordSettings(op, args));
@@ -1137,13 +1422,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.deepEqual(await ask(clients[2], discordListOp, connection), { ok: true, value: { ...discordChannels, access } });
     assert.equal(discordWrites, 1);
   });
-  /*
-   * Test value (engineering-conventions §3.2): the real Host Device Link entry must expose a
-   * companion only when Chat Server's owner-scoped actor names this Host as home. The existing
-   * Desktop roster tests never enter the Node Host. Minimal failure: one local profile whose
-   * actor is homed here, beside an identical profile homed elsewhere. Tier: integration; this
-   * file already owns the real loopback relay and isolated SQLite fixture.
-   */
   await t.test('advertises the owner-bound teammate collection through the Host relay', async t => {
     t.after(() => { chatDeviceId = 'host'; companionDeviceId = 'host'; companionHome = true;
       homeBotDeviceId = 'host'; onChatActors = () => {}; held = null; });
@@ -1166,7 +1444,10 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.equal(manifest.ok, true, JSON.stringify(manifest));
     assert.ok(manifest.result.collections.some(collection => collection.id === 'teammates'));
     assert.deepEqual(chatRoutes, [], 'manifest does not need a Chat Server read');
-    // Delay the actor response so simultaneous requests from two controllers share one refresh.
+    const sidebar = await clients[2].invoke('host', { channel: 'local-db:sessions:get-many',
+      args: [{ projection: 'sidebar-status', ids: ['home-session', 'away-session', 'task'] }] });
+    assert.deepEqual(sidebar, { ok: true, result: { sessions: [{ id: 'task', status: 'idle' }] } });
+    assert.deepEqual(chatRoutes, [], 'sidebar status does not need a Chat Server read');
     onChatActors = () => new Promise(resolve => setTimeout(resolve, 20));
     const [roster, concurrentDetail] = await Promise.all([list(), get()]);
     onChatActors = () => {};
@@ -1225,16 +1506,8 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     onChatActors = () => {};
     assert.equal((await list()).result.items.length, 1, 'the next read uses a fresh snapshot');
   });
-  // Task tags have a dedicated dispatch port, separate from the ordinary IPC registry.
   const tags = await clients[2].invoke('host', { channel: 'local-db:task-tags:execute', args: [{ action: 'list' }] });
   assert.deepEqual(tags, { ok: true, result: { tags: [], sessions: [] } });
-  /*
-   * Test value (engineering-conventions §3.2): the production Device Link dispatcher must
-   * send Pi child control and the task-card exact stop to this Host's runtime. Existing
-   * subagent read tests do not exercise either write. The mobile-shaped same-account
-   * request is only a wire fixture; the Mobile production adapter is checked below. Tier:
-   * integration, reusing this file's real relay, profile and controller fixture.
-   */
   await t.test('routes remote Pi subagent control and exact stop to the owning Host', async () => {
     const command = { sessionId: 'task', taskId: 'child-run', action: 'steer', message: 'continue here' };
     const controlled = await clients[0].invoke('host', {
@@ -1250,8 +1523,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.deepEqual(piLiveStops, []);
     assert.deepEqual(piSubagentControls.map(({ runId, action }) => ({ runId, action })),
       [{ runId: 'child-run', action: 'steer' }, { runId: 'child-run', action: 'stop' }]);
-    // When no detached run remains, the same Device Link channel reaches the
-    // Host's live exact-stop wrapper rather than reporting a false success.
     hidePiRunAfterDiscovery = true;
     try {
       const liveStopped = await clients[0].invoke('host', {
@@ -1270,9 +1541,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
         args: [{ sessionId: 'task', taskId: 'child-run', childId: 'child-1', action: 'resume', message: 'resume here' }] });
       assert.deepEqual(resumed, { ok: true, result: { ok: true, controlled: 1 } });
       assert.deepEqual(piResumes, [['child-run', 'resume here', 'child-1']]);
-      // The real Device Link entry must carry its captured hold generation
-      // through the shared control into the async Pi resume path. A Desktop
-      // takeover after dispatch must return a refusal, not a success receipt.
       holdDuringPiResume = true;
       try {
         const takeover = await clients[0].invoke('host', { channel: 'maker:pi-subagent:control',
@@ -1293,14 +1561,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       assert.equal(piSubagentControls.length, heldBeforeControl);
     } finally { held = null; }
   });
-  /*
-   * Test value (engineering-conventions §3.2): the Mobile production adapter used by
-   * the Pi control sheet must route each action through a real loopback Device Link
-   * to Host's production piSubagentControlCore. The previous fixture hand-built the
-   * wire envelope, so a broken Mobile adapter stayed green. Minimal failure: a Pi
-   * child on the remote owner; an old peer returns CHANNEL_NOT_ALLOWED while a new
-   * peer can refuse an ineligible run with UNSUPPORTED_CAPABILITY. Tier: integration.
-   */
   await t.test('mobile Pi control adapter routes four actions and separates old channel from capability refusal', async t => {
     const target = { provider: 'pi', deviceId: 'host', sessionId: 'task', runIdOrAlias: 'child-run' };
     const detail = { provider: 'pi', parentToolUseId: 'child-run', logicalAgentId: 'child-run' };
@@ -1352,13 +1612,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       error.code === 'CHANNEL_NOT_ALLOWED' && isRemoteSubagentControlUpdateRequired(error));
     assert.deepEqual(oldChannels, ['maker:pi-subagent:control']);
   });
-  /*
-   * Production Host assembly: the same owner/generation capture that main.ts supplies
-   * protects both the detached mailbox and the exact-stop live-session fallback.
-   * Switching either boundary after the awaited run lookup was previously untested;
-   * mutation of the capture or exact-stop wrapper must permit a write here.
-   * Tier: integration, using the real loopback Device Link and Host assembly.
-   */
   await t.test('refuses Pi control and exact stop after an owner or hold generation change', async () => {
     const command = { sessionId: 'task', taskId: 'child-run', action: 'steer', message: 'must not write' };
     for (const boundary of ['account', 'profile']) {
@@ -1370,9 +1623,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
         const control = await clients[0].invoke('host', { channel: 'maker:pi-subagent:control', args: [command] });
         assert.equal(control.ok, false, JSON.stringify(control));
         assert.equal(piSubagentControls.length, beforeMailbox);
-        // The exact-stop wrapper is captured during Host assembly before the
-        // detached lookup's await. Change the boundary after that capture and
-        // assert the live session never sees the stop.
         changePiOwnerAfterDiscovery = false;
         changePiGenerationAfterDiscovery = false;
         const liveStop = piSubagentControl.getLiveSession('task');
@@ -1389,24 +1639,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       }
     }
   });
-  /*
-   * Test value (engineering-conventions §3.2)
-   * - Production entry and observable result: createHostDeviceLink over the real loopback relay;
-   *   a mobile controller can create a project directory, list its parent, stat it, read and update
-   *   draft/worktree defaults, invoke maker:send, change task settings and read Git safety state.
-   * - Bug/rule basis: the Host returned NOT_FOUND for fs:list-dir and maker:get-new-maker-defaults
-   *   despite the existing allowlist and desktop implementation; architecture-invariants §5 requires
-   *   both launchers to be wired, including the draft step that follows adding a project.
-   * - Existing coverage gap: this integration covered tasks and model controls, not the mobile
-   *   project/draft workflow, direct send, session settings or the hold behavior of those writes.
-   *   Real Git lifecycle behavior is covered by scripts/worktree-lifecycle.git-integration.mjs.
-   * - Minimal failing input: mkdir-p followed by list-dir on the parent and maker:get-new-maker-defaults;
-   *   an unpatched Host fails before any filesystem work or returns NOT_FOUND for the draft defaults.
-   *   maker:send, draft/worktree writes and session settings use the same registry, and writes must
-   *   also be rejected during a desktop profile hold.
-   * - Tier: integration (real relay + temporary profile/filesystem); the whole file takes about
-   *   10 seconds because it also reuses the existing multi-client/database/connection fixtures.
-   */
   const createdDir = path.join(profile, 'mobile-created-project');
   const made = await clients[0].invoke('host', { channel: 'fs:mkdir-p', args: [{ path: createdDir }] });
   assert.equal(made.ok, true, JSON.stringify(made));
@@ -1419,21 +1651,95 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   assert.deepEqual(stat.result, { kind: 'dir', resolvedPath: createdDir });
   const refused = await clients[2].invoke('host', { channel: 'maker:set-model', args: ['task', 'release-refusal'] });
   assert.deepEqual(refused, { ok: false, error: { code: 'IPC_ERROR', message: '[PRECONDITION_FAILED] ' + releaseFailure().message } });
-  // Regression (Greptile P1 on #12125): on the Host nothing else waits for the background checkout, and
-  // the controller starts the task as soon as worktree:create answers, so the channel must ask the
-  // manager to answer only after the whole tree is checked out. Before the fix the option was absent.
+  await t.test('offers fetched branches to a phone without adding them to the local branch list', async () => {
+    const seed = path.join(profile, 'branch-origin');
+    const repo = path.join(profile, 'branch-picker');
+    const git = (cwd, ...args) => execFileSync('git', [
+      '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args,
+    ], {
+      cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : os.devNull, GIT_CONFIG_NOSYSTEM: '1' },
+    }).trim();
+    git(profile, 'init', '-b', 'main', seed);
+    git(seed, 'commit', '--allow-empty', '-m', 'base');
+    git(profile, 'clone', seed, repo);
+    git(seed, 'switch', '-c', 'feature/example');
+    git(seed, 'commit', '--allow-empty', '-m', 'feature');
+    git(repo, 'fetch', 'origin');
+    git(repo, 'remote', 'add', 'upstream', seed);
+    git(repo, 'fetch', 'upstream');
+    git(repo, 'symbolic-ref', 'refs/remotes/upstream/alias', 'refs/remotes/upstream/feature/example');
+    const ref = 'refs/remotes/origin/feature/example';
+    assert.notEqual(git(repo, 'rev-parse', ref), git(repo, 'rev-parse', 'HEAD'));
+    const request = { channel: 'worktree:list-branches', args: [{ baseRepo: repo }] };
+    const phone = await clients[0].invoke('host', request);
+    assert.equal(phone.ok, true, JSON.stringify(phone));
+    assert.deepEqual(phone.result.branches, ['main']);
+    assert.equal(phone.result.current, 'main');
+    assert.deepEqual(phone.result.remoteBranches, [
+      ref, 'refs/remotes/origin/main', 'refs/remotes/upstream/feature/example', 'refs/remotes/upstream/main',
+    ]);
+    const desktop = await clients[2].invoke('host', request);
+    assert.deepEqual(desktop.result, { branches: ['main'], current: 'main', remoteDefaultBranch: 'refs/remotes/origin/main' });
+  });
   const createdWorktree = await clients[0].invoke('host', { channel: 'worktree:create', args: [{
     sessionId: 'remote-worktree', baseRepo: profile, name: 'remote', sourceBranch: 'main' }] });
   assert.equal(createdWorktree.ok, true, JSON.stringify(createdWorktree));
   assert.equal(worktreeCreates.length, 1);
   assert.equal(worktreeCreates[0].options.awaitFullCheckout, true);
+  const replacementSqlite = new Database(sqlite.serialize());
+  t.after(() => replacementSqlite.close());
+  const replacementDb = createDbClientForHandle({ db: replacementSqlite, drizzle: drizzle(replacementSqlite) });
+  const lateWorktreeCalls = [
+    { channel: 'worktree:create', args: [{ sessionId: 'remote-worktree-late', baseRepo: profile, name: 'late', sourceBranch: 'main' }] },
+    { channel: 'worktree:discard-precreated', args: [{ sessionId: 'remote-worktree-late', recoveryKey: 'fixture-recovery-key-0002' }] },
+  ];
+  for (const call of lateWorktreeCalls) {
+    try {
+      afterWorktreeCommit = () => { held = projectHold; };
+      const heldAfterCommit = await clients[0].invoke('host', call);
+      assert.equal(heldAfterCommit.ok, true, `${call.channel} after a hold: ${JSON.stringify(heldAfterCommit)}`);
+      if (call.channel === 'worktree:discard-precreated') {
+        assert.deepEqual(heldAfterCommit.result, { discarded: true, branchDeleted: true });
+      }
+      held = null;
+      afterWorktreeCommit = () => setCurrentDbClient(replacementDb, 'test-headless-owner');
+      const switchedAfterCommit = await clients[0].invoke('host', call);
+      assert.deepEqual(switchedAfterCommit, { ok: false, error: { code: 'IPC_ERROR',
+        message: '[OWNER_CHANGED] Worktree request belongs to an inactive account' } }, call.channel);
+      setCurrentDbClient(db, 'test-headless-owner');
+      let endBoundary = null;
+      try {
+        afterWorktreeCommit = () => { endBoundary = beginAppSessionBoundary(); return 'mismatch'; };
+        const boundaryReply = await clients[0].invoke('host', call);
+        assert.deepEqual(boundaryReply, { ok: false, error: { code: 'IPC_ERROR',
+          message: '[OWNER_CHANGED] Worktree request belongs to an inactive account' } }, `${call.channel} across an account boundary`);
+      } finally {
+        endBoundary?.();
+      }
+      if (call.channel === 'worktree:discard-precreated') {
+        setCurrentDbClient(db, 'test-headless-owner');
+        afterWorktreeCommit = () => 'mismatch';
+        const businessError = await clients[0].invoke('host', call);
+        assert.equal(businessError.ok, false);
+        assert.match(businessError.error.message, /^\[PERMISSION_DENIED\]/, JSON.stringify(businessError));
+        afterWorktreeCommit = () => { setCurrentDbClient(replacementDb, 'test-headless-owner'); return 'mismatch'; };
+        const switchedError = await clients[0].invoke('host', call);
+        assert.deepEqual(switchedError, { ok: false, error: { code: 'IPC_ERROR',
+          message: '[OWNER_CHANGED] Worktree request belongs to an inactive account' } });
+      }
+    } finally {
+      afterWorktreeCommit = null;
+      held = null;
+      setCurrentDbClient(db, 'test-headless-owner');
+    }
+  }
   const detected = await clients[0].invoke('host', { channel: 'worktree:detect-cwd', args: [{ cwd: profile }] });
   assert.equal(detected.ok, true, JSON.stringify(detected));
   assert.equal(detected.result.gitInstalled, true);
   assert.equal(detected.result.isGitRepo, false);
   assert.equal(detected.result.supportsRecoveryKeyDiscard, true);
   assert.equal(detected.result.supportsCheckout, false);
-  // Adding a project continues into the remote draft: providers + defaults.
   const [providers, defaults] = await Promise.all([
     clients[0].invoke('host', { channel: 'maker:provider:list', args: [] }),
     clients[0].invoke('host', { channel: 'maker:get-new-maker-defaults', args: ['pi'] }),
@@ -1516,7 +1822,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const extraDirs = await clients[0].invoke('host', { channel: 'maker:set-extra-dirs', args: ['task', ['/project/library']] });
   assert.equal(extraDirs.ok, true, JSON.stringify(extraDirs));
   assert.deepEqual(extraDirs.result, ['/project/library']);
-  // A full round trip from the desktop controller must preview and mutate the Host's project.
   const projectArchive = input => clients[2].invoke('host', { channel: 'local-db:sessions:project-archive',
     args: [{ directory: '/project', ...input }] });
   const removal = await projectArchive({ action: 'archiveOnRemoval', operation: 'apply', sessionId: 'task' });
@@ -1530,9 +1835,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.equal(result.result, 'updated');
     assert.equal(sqlite.prepare("SELECT status FROM sessions WHERE id='task'").pluck().get(), expected);
   }
-  // Device Link integration: unlike the upstream round trip above, the Host can
-  // share a profile with Desktop. §3.2: guard the read/write split and the race
-  // after entry using the existing remote dispatcher and a byte-for-byte DB check.
   await t.test('project archive allows previews while held and refuses writes at entry and after preflight', async () => {
     const before = sqlite.serialize();
     const assertRefused = async action => {
@@ -1549,7 +1851,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       await assertRefused('archive');
       await assertRefused('unarchive');
       held = null;
-      // Discover occupation during the shared membership check inside the task lock.
       holdBeforeProjectWrite = true;
       await assertRefused('archive');
     } finally {
@@ -1557,8 +1858,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       held = null;
     }
   });
-  // 2026-11-18: exercise the real Host registry over the existing integration relay.
-  // A positive controller window on either picker channel or Skill preparation must fail before applying it.
   const numericSelections = [
     { channel: 'maker:set-model', args: ['task', 'small', null, null, { effort: null, fastMode: false, confirmedContextWindow: 100 }] },
     { channel: 'maker:switch-session-agent', args: ['task', 'claude-code', 'small', null, null, false, { confirmedContextWindow: 100 }] },
@@ -1584,7 +1883,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     args: ['task', { purpose: 'pi-skill-dispatch', workingDir: '/project', model: 'pi-test', pendingPiRoute: { agentDeviceId: 'other' } }] });
   assert.equal(unsupported.ok, false);
 
-  // PR 13686 / integration: Desktop falls back to update-text after full editing is declined.
   const editOpts = { expectedClearBoundaryMs: null };
   const editArgs = ['task', 'queued'];
   const controller = clients[2];
@@ -1595,7 +1893,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const edit = await controller.invoke('host', { channel: 'maker:input:update-text', args: [...editArgs, 'edited', null, null, editOpts] });
   assert.deepEqual(edit.result, { sessionId: 'task', clientId: 'queued', text: 'edited', opts: editOpts });
 
-  // A phone asks the v1 channel, as the desktop answers it: flat USD fields, CNY quotes left out.
   const v1 = await clients[0].invoke('host', { channel: 'maker:usage:model-pricing', args: [] });
   assert.deepEqual(v1.result, { 'usd-model': { inputUsdPerMtok: 3, outputUsdPerMtok: 15 } }, JSON.stringify(v1));
   const received = clients.map(() => []);
@@ -1607,21 +1904,29 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   assert.equal(source.deviceId, 'ios');
   assert.equal(source.platform, 'mobile');
   await waitFor(() => received.every(frames => frames.some(frame => frame.payload.channel === 'maker:input:projection')));
-  // Saved error rows must reach the channel desktop and mobile already listen on.
   hub.publish({ type: 'error_persisted', sessionId: 'task', persistId: 'err' });
   await waitFor(() => received.every(frames => frames.some(frame => frame.payload.channel === 'local-db:session:error-persisted')));
-  // Phase 1 (release table row 13, 3d): the usage pushes the desktop's usage cores send on the tap are not
-  // forwarded through the Host's device-link wiring (agent/usage-push-channels.ts); another push on the same
-  // tap still is. A usage frame would arrive before the probe that follows it.
   const tapScope = broadcastTap.captureDataOwnerBroadcastScope();
-  for (const channel of PHASE1_UNFORWARDED_USAGE_CHANNELS) broadcastTap.tapWindowBroadcast(channel, { sessionId: 'task' }, tapScope.ownerStamp);
+  const forwardedUsageProbes = [
+    'usage:session-spend-changed',
+    'usage:session-tokens-changed',
+    'usage:message-turn-cost',
+    'usage:codex-account-changed',
+    'usage:claude-subscription-changed',
+  ];
+  for (const channel of forwardedUsageProbes) broadcastTap.tapWindowBroadcast(channel, { sessionId: 'task' }, tapScope.ownerStamp);
   broadcastTap.tapWindowBroadcast('local-db:session:error-persisted', { sessionId: 'task', persistId: 'tap-probe' }, tapScope.ownerStamp);
   await waitFor(() => received.every(frames => frames.some(frame => JSON.stringify(frame).includes('tap-probe'))));
+  await waitFor(() => received.every(frames => {
+    const receivedUsageChannels = frames.filter(frame => String(frame.payload?.channel ?? '').startsWith('usage:')).map(frame => frame.payload.channel);
+    return forwardedUsageProbes.every(channel => receivedUsageChannels.includes(channel));
+  }));
   for (const frames of received) {
-    assert.deepEqual(frames.filter(frame => String(frame.payload?.channel ?? '').startsWith('usage:')).map(frame => frame.payload.channel), []);
+    const receivedUsageChannels = frames.filter(frame => String(frame.payload?.channel ?? '').startsWith('usage:')).map(frame => frame.payload.channel);
+    for (const channel of forwardedUsageProbes) {
+      assert.ok(receivedUsageChannels.includes(channel), `expected ${channel} to be forwarded`);
+    }
   }
-  // An agent event reaches every controller as the Host publishes it for its clients: the desktop's
-  // renderer-boundary projection, without the proxy credential or Host lifecycle fields.
   const browserEvent = { type: 'tool_use', sessionTurnGeneration: 3, sessionInstanceId: 'fixture-runtime', turnAttemptToken: 'fixture-attempt',
     data: { toolUseId: 'browse-remote', toolName: 'mcp__cindy_browser__call_tool',
       input: { name: 'browser', args: { action: 'open', proxyServer: 'http://fixture-user:fixture-pass@proxy.test:8080' } } } };
@@ -1634,9 +1939,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.equal(JSON.stringify(pushed).includes('fixture-attempt'), false);
     assert.ok(JSON.stringify(pushed).includes(JSON.stringify(redactEventForRenderer(browserEvent).data)));
   }
-  // Desktop connection lifetime must not own the Host/mobile connection. Keep a
-  // mobile write admitted while the old desktop disconnects; the replacement
-  // reads the same Host without replaying the mobile operation.
   hold = new Promise(resolve => { release = resolve; });
   const mobileWrite = clients[0].invoke('host', { channel: 'maker:input:enqueue', args: ['task', { clientId: 'during-handoff', text: 'still connected' }] });
   await waitFor(() => writes === 2);
@@ -1657,32 +1959,23 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   sqlite.prepare('UPDATE sessions SET last_turn_ended_at=? WHERE id=?').run(startedAt + 252731, 'task');
   assert.equal(writes, 2, 'reattaching the desktop must not replay mobile writes');
   hold = undefined;
-  // Coexistence plan A: while a desktop uses the profile, a phone's send, a new task and a plugin
-  // page's call are refused with the typed reason, and none reaches its handler; reads still answer.
   held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: held for this test';
   for (const [channel, args] of [['maker:input:enqueue', ['task', { clientId: 'held', text: 'refused' }]],
     ['maker:send', ['task', 'held']], ['maker:set-extra-dirs', ['task', []]], ['maker:create-session', [{}]], ['fs:mkdir-p', [{ path: path.join(profile, 'held-project') }]], ['maker:session:prewarm', ['task', { purpose: 'pi-skill-dispatch', workingDir: '/project' }]],
     [MCP_APPS_INVOKE, ['task', {}]], [PLUGIN_OAUTH_CHANNEL, [{}]]]) {
     const reply = await clients[0].invoke('host', { channel, args });
     assert.equal(reply.ok, false, `${channel}: ${JSON.stringify(reply)}`);
-    // The dispatcher answers every plugin OAuth failure with its own fixed text (dispatch.ts:5148).
     if (channel !== PLUGIN_OAUTH_CHANNEL)
       assert.ok(JSON.stringify(reply.error).includes('HOST_PROFILE_IN_USE_BY_DESKTOP'), `${channel}: ${JSON.stringify(reply)}`);
   }
   assert.deepEqual([writes, created, appCalls, oauthCalls, piPrewarms], [2, 0, 0, 0, 2], 'nothing reached a handler while held');
   assert.equal((await clients[0].invoke('host', { channel: 'local-db:sessions:get', args: ['task'] })).ok, true, 'reads still answer');
-  // A controller closing its link still cancels its pending plugin authorizations while held: that
-  // cancel only drops in-memory requests (plugin-oauth/runtime.ts invalidatePluginOauth), no stored sign-in.
   clients[2].closeLink('host', 'user');
   await waitFor(() => oauthCancelled.includes('desktop'));
   await clients[2].openLink('host', { controllerName: 'desktop', protocolVersion: PROTOCOL_VERSION, appVersion: 'test' });
   held = null;
-  // Released, a remote plugin authorization reaches the plugin OAuth entry again.
   assert.equal((await clients[0].invoke('host', { channel: PLUGIN_OAUTH_CHANNEL, args: [{}] })).ok, true);
   assert.equal(oauthCalls, 1);
-  // L343 / integration: a metadata refresh reaches the attached window through
-  // SSE. A detail subscriber gets the original and next rows without the
-  // refresh, which older Mobile code can mistake for a delayed input.
   await t.test('keeps a context recovery notice off Device Link and in attached windows and history', async t => {
     const [ios, android] = clients;
     const subscribe = (client, topics) => client.invoke('host', {
@@ -1690,7 +1983,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     });
     assert.equal((await subscribe(ios, ['session:task'])).ok, true);
     assert.equal((await subscribe(android, ['session:other-task'])).ok, true);
-    // A view acknowledgement only extends the group that is actually open, and never reads Chat Server.
     const viewTopic = botGroupViewTopic(groupId);
     const readsBeforeView = groupReads.length;
     assert.equal((await subscribe(ios, [viewTopic])).ok, true);
@@ -1755,8 +2047,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.equal(await recovery.tryRecover('task', { reason: 'context-overflow' }, claim), true);
     await Promise.all(writes);
 
-    // Later rows on both subscribed topics are barriers, including for the
-    // mobile diagnostic replay of these exact frames.
     const next = { ...original, id: 'next-row', clientId: 'next', content: 'the actual question',
       createdAt: '2026-01-01T00:00:03.000Z' };
     publish(next);
@@ -1783,10 +2073,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       ['local-db:messages:created', 'other-task'],
     ]);
   });
-  // Integration: the existing v1 matrix accepted every reverse link and called
-  // the verifier directly. This case runs the source's real inbound dispatcher
-  // with control off, exercising the rejection before validation or mutation.
-  await t.test('source control-off is explained for desktop and Host handoffs before any write', async () => {
+  await t.test('source control-off is explained for older targets and does not block a one-way send to a current one', async () => {
     const connectPeer = (id, enabled) => new DeviceLinkClient({ getWsUrl: () => url,
       getToken: async () => `synthetic-${id}`,
       getHello: () => ({ deviceName: id, platform: 'darwin', appVersion: 'test', remoteControlEnabled: enabled }),
@@ -1796,6 +2083,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     const desktop = connectPeer('receipt-desktop', true);
     let sourceValidators = 0;
     let desktopWrites = 0;
+    let acceptWrites = false;
     const bindDesktop = (peer, remoteControlEnabled, deps) => {
       const registry = createInvokeRegistry();
       registerSessionHandoffHandlers({
@@ -1817,7 +2105,11 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       });
       return dispatch.wireInboundDispatch(peer);
     };
-    const write = async () => { desktopWrites++; throw new Error('receipt refusal must precede writing'); };
+    const write = async () => {
+      desktopWrites++;
+      if (!acceptWrites) throw new Error('receipt refusal must precede writing');
+      return { ok: true, agentKind: 'codex', wakeKind: 'queued', targetTitle: null, targetLastUserSendAt: null };
+    };
     const offSource = bindDesktop(source, false, { send: write });
     const offDesktop = bindDesktop(desktop, true, {
       send: write, sessionControl: { steerSession: write, updateQueuedMessage: write },
@@ -1840,9 +2132,10 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
         options?.preSend?.();
         return source.invoke(deviceId, { channel, args });
       };
+      const legacyInvoke = (...input) => withoutTaskActionLease(input[2], invoke(...input));
       const sender = async () => ({ sessionId: 'receipt-source-task', title: 'Receipt test' });
-      const send = createRemoteSessionHandoff({ captureAccess: () => () => {}, invoke });
-      const remote = createRemoteSessionControl({ captureAccess: () => () => {}, resolveSender: sender, invoke });
+      const send = createRemoteSessionHandoff({ captureAccess: () => () => {}, invoke: legacyInvoke });
+      const remote = createRemoteSessionControl({ captureAccess: () => () => {}, resolveSender: sender, invoke: legacyInvoke });
       const sqliteChanges = () => sqlite.prepare('SELECT total_changes() AS count').get().count;
       const before = { sqlite: sqliteChanges(), control: controlMutations.length, writes };
       async function expectSourceControlOff() {
@@ -1871,23 +2164,24 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       assert.equal(sourceValidators, 0);
       assert.deepEqual({ sqlite: sqliteChanges(), control: controlMutations.length, writes }, before);
       assert.equal(desktopWrites, 0);
+
+      acceptWrites = true;
+      const oneWay = createRemoteSessionHandoff({ captureAccess: () => () => {}, invoke, inboundAccessBlock: () => 'remote-control' });
+      const delivered = await oneWay({ kind: 'remote', deviceId: 'receipt-desktop', sessionId: 'task' }, { sender, message: 'One way' });
+      assert.equal(delivered.ok, true, JSON.stringify(delivered));
+      assert.equal(delivered.replyAccess, 'remote-control');
+      assert.equal(desktopWrites, 1);
+      assert.equal(sourceValidators, 0);
+      assert.equal(denials, 6, 'a leased send never calls the source back');
     } finally {
       offSource(); offDesktop(); source.stop(); desktop.stop();
     }
   });
-  /*
-   * Test value (engineering-conventions §3.2)
-   * Production entry: desktop createRemoteSessionHandoff → real Device Link → Node Host
-   * registry and session opener. Earlier relay tests only covered direct controller
-   * sends and returned CHANNEL_NOT_ALLOWED for a desktop capability probe.
-   * Contract: cross-computer-task-action-receipt.md. Minimal input is that probe;
-   * create, jump, revoked receipt and catalogs each have a different observable result.
-   * Tier: integration, using the existing loopback relay and synthetic owner DB.
-   */
   await t.test('desktop handoff negotiates catalogs, creates and queues with a live reverse receipt', async t => {
     const desktop = clients[2];
     const releases = [];
     const denyNextValidation = new Set();
+    let validateFrames = 0;
     let beforeReceiptValidation = () => {};
     const off = desktop.onFrame(frame => {
       if (frame.kind === 'link-open') desktop.sendLinkAccept(frame.src, frame.id, {
@@ -1896,6 +2190,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       if (frame.kind !== 'invoke' || frame.payload.channel !== DL_SESSION_HANDOFF_CHANNEL) return;
       const [input] = frame.payload.args;
       assert.equal(input.action, 'validate-task-action');
+      validateFrames++;
       if (!input.release) beforeReceiptValidation(input.targetSessionId);
       const validation = !input.release && denyNextValidation.delete(input.targetSessionId)
         ? Promise.resolve(false)
@@ -1959,7 +2254,11 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
             return desktop.invoke('host', { channel, args });
           },
         });
+        visibleQueueBlock = { code: 'NOT_FOUND', queuedMessageId: 'queue-head', nextAction: 'list_session_queue' };
         const read = await remote.getSessionRuntime('host', 'task');
+        assert.deepEqual(read.runtime?.queueBlock, visibleQueueBlock);
+        visibleQueueBlock = undefined;
+        assert.equal((await remote.getSessionRuntime('host', 'task')).runtime?.queueBlock, undefined);
         assert.equal(read.ok, true, JSON.stringify(read));
         assert.equal(read.runtime.effectiveProfile.model, 'fixture-model');
         const written = await remote.setSessionRuntime({ deviceId: 'host', sessionId: 'task',
@@ -2005,11 +2304,17 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
         assert.deepEqual(read.runtime.routeSource, {
           kind: 'local', providerDeviceId: 'local', providerDeviceName: readHostDeviceName(), managedBy: null,
         });
+        await db.drizzle.insert(sessions).values({ id: 'acp-control', source: 'desktop', status: 'active',
+          agentKind: 'acp', model: 'fixture-model', title: 'Plugin engine fixture',
+          workingDir: '/project', createdAt: 1, updatedAt: 1 }).run();
+        const writesBefore = controlMutations.length;
+        const pluginWrite = await remote.setSessionRuntime({ deviceId: 'host', sessionId: 'acp-control',
+          patch: { effort: 'high' } });
+        assert.equal(pluginWrite.ok, false, JSON.stringify(pluginWrite));
+        assert.equal(pluginWrite.errorCode, 'UNSUPPORTED_CAPABILITY', JSON.stringify(pluginWrite));
+        assert.equal(controlMutations.length, writesBefore, 'no runtime write for a plugin-engine task');
       });
 
-      // Integration on the existing live relay: the earlier v1 matrix exercised only
-      // an open write gate. Hold a profile with a durable queue, switch owner mid-call,
-      // or target a local-looking Worker with a remote execution row.
       await t.test('a held profile serves v1 reads without restoring or writing the queue', async () => {
         const item = { clientId: 'held-item', text: 'Saved queue input', persistedContent: 'Saved queue input',
           createOpts: { agentKind: 'pi' }, chatMessage: { role: 'user', content: 'Saved queue input' } };
@@ -2038,7 +2343,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
               [['held-item', 'Saved queue input'], ['bot-delegation-completion:valid', 'Saved queue input']]);
             assert.equal(controlQueueRestored, false, 'the read does not restore the cold coordinator');
           };
-          // A cold read uses the durable snapshot even with the write gate open.
           await assertSnapshotQueue();
           assert.equal(sqliteChanges(), beforeSql);
           held = projectHold;
@@ -2138,7 +2442,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
             lastWrite = args[0];
             handoffWrites++;
           }
-          const reply = await desktop.invoke('host', { channel, args });
+          const reply = await withoutTaskActionLease(args, desktop.invoke('host', { channel, args }));
           if (args[0].taskActionReceipt && args[0].sessionId === droppedReceiptTarget) {
             droppedReceiptTarget = undefined;
             throw Object.assign(new DeviceLinkError('INVOKE_TIMEOUT', 'Synthetic lost acknowledgement'), { inFlight: true });
@@ -2148,8 +2452,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       });
       const id = randomUUID();
       const sender = async () => ({ sessionId: 'source-task', title: 'Desktop task' });
-      // Integration regression: when two connected sources serve the same model,
-      // the persisted draft's provider must win over the catalog's default.
       const draft = await clients[0].invoke('host', { channel: 'maker:apply-new-maker-draft-pref', args: [{
         agent: 'claude-code', providerId: 'selected-provider', modelId: 'fixture-model',
         active: true, markModelChoice: true, selectDraftAgent: true,
@@ -2173,10 +2475,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       assert.deepEqual(handoffQueue.map(({ id, item, handoff }) => [id, item.text, handoff.origin.senderSessionId]), [
         [id, 'First delegated message', 'desktop::source-task'], [id, 'Follow-up message', 'desktop::source-task'],
       ]);
-      // Cross-device history is the read-only recovery path after DELIVERY_UNKNOWN.
-      // Direct renderer history above does not exercise the MCP request, cursors,
-      // or qualified IDs. One production sender read on a stored reply reproduces
-      // the old CHANNEL_NOT_ALLOWED with this same loopback relay (integration tier).
       await db.drizzle.insert(messages).values([
         { id: 'handoff-user', sessionId: id, role: 'user', content: JSON.stringify('First delegated message'), createdAt: 10 },
         { id: 'handoff-reply', sessionId: id, role: 'assistant', content: JSON.stringify('Result from the Host'), createdAt: 10 },
@@ -2209,7 +2507,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       const bypassPlugin = createRemoteSessionHandoff({
         captureAccess: () => () => {},
         invoke: async (_id, channel, args) => {
-          const res = await desktop.invoke('host', { channel, args });
+          const res = await withoutTaskActionLease(args, desktop.invoke('host', { channel, args }));
           if (args[0]?.action === 'task-action-capability' && res.ok && res.result)
             return { ...res, result: { ...res.result, ordinaryCreatePluginEngine: 1 } };
           return res;
@@ -2228,8 +2526,26 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       assert.equal((await handoff([lastWrite])).result?.errorCode, 'UNSUPPORTED_CAPABILITY');
       assert.equal(handoffQueue.length, 2);
 
-      // Integration: the existing desktop sender/loopback fixture covered ordinary
-      // targets. A visible companion must reject without appearing to be missing.
+      await t.test('a leased send reaches the Host without calling the desktop back, and the desktop can revoke it', async () => {
+        const leased = createRemoteSessionHandoff({ captureAccess: () => () => {},
+          invoke: async (_id, channel, args) => desktop.invoke('host', { channel, args }) });
+        const queued = handoffQueue.length;
+        const validationsBefore = validateFrames;
+        try {
+          const delivered = await leased({ deviceId: 'host', sessionId: id }, { sender, message: 'One way to the Host' });
+          assert.equal(delivered.ok, true, JSON.stringify(delivered));
+          const [{ handoff: item }] = handoffQueue.slice(queued);
+          const receipt = item.clientId.replace('remote-task-action:', '');
+          await item.taskActionDeliveryGuard();
+          const revoked = await handoff([{ action: 'task-action-lease', renew: [], revoke: [receipt] }]);
+          assert.deepEqual(revoked.result, { settled: [], unknown: [] });
+          await assert.rejects(item.taskActionDeliveryGuard(), /TASK_ACTION_AUTHORIZATION_EXPIRED/);
+          assert.equal(validateFrames, validationsBefore);
+        } finally {
+          handoffQueue.splice(queued);
+        }
+      });
+
       await t.test('a visible buddy target reports unsupported without enqueueing', async () => {
         const targets = [
           { id: 'visible-buddy', source: 'bot', hiddenAt: null },
@@ -2264,13 +2580,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
         }
       });
 
-      /*
-       * Test value (engineering-conventions §3.2): the real Desktop sender over Device Link must
-       * deliver to an active canonical task only when this Host is the account's registered home.
-       * The B1 receiver rejects every buddy even when its own actor names this device. The
-       * smallest missing input is one active canonical task and one same-account sender. Tier:
-       * integration, reusing this file's relay and isolated SQLite owner fixture.
-       */
       await t.test('delivers to a buddy canonical task only at its registered home', async () => {
         const sessionId = 'b2-home-canonical';
         const persisted = [];
@@ -2291,7 +2600,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
         });
         enqueueHandoff = input.enqueue;
         try {
-          // Exercise admission and queue persistence; the fixture does not start any model.
           await input.setInteractionLock(sessionId, 'test-runtime-busy', true);
           const delivered = await send({ deviceId: 'host', sessionId }, {
             sender, message: 'Continue the buddy task',
@@ -2332,7 +2640,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
           let validations = 0;
           beforeReceiptValidation = target => {
             if (target === sessionId && ++validations === 2) {
-              // The second proof is requested after target validation and before enqueue.
               homeBotDeviceId = 'laptop';
               companionEntry.invalidate();
             }
@@ -2376,9 +2683,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
         }
       });
 
-      // Integration: ordinary creation already works over this loopback. The
-      // smallest missing case is a real profile hold between SQLite creation
-      // and the first enqueue. Check the sender result and both ends of release.
       await t.test('a hold after creation refuses the first message and releases the receipt', async () => {
         const sessionId = randomUUID();
         holdAfterHandoffCreation = sessionId;
@@ -2402,16 +2706,9 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
         const history = await readHistory(sessionId);
         assert.equal(history.ok, true, JSON.stringify(history));
         assert.deepEqual(history.page.items, []);
-        // A retained receiver claim would return DELIVERY_UNKNOWN before it
-        // revalidates this already-released receipt with the sender.
         assert.equal((await handoff([lastWrite])).result?.errorCode, 'UNSUPPORTED_CAPABILITY');
       });
 
-      // Integration (2026-11-28): `create.baseRef` over the real relay. The opener is shared with
-      // Desktop, so this loopback is where the key crosses the wire into the Host's own worktree
-      // preparation; the cases above never ask for a worktree. A project whose work branch is not
-      // the default one otherwise starts every new task from the default branch. Minimal input: a
-      // real repository and one create per outcome; createWorktree only records its request.
       await t.test('creates the task worktree from the requested base and reports what took effect', async () => {
         assert.equal(support.result.ordinaryCreateBaseRef, 1);
         const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-base-')));
@@ -2436,7 +2733,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
           assert.equal(worktreeCreates.at(-1).request.sessionId, sessionId);
           assert.equal(created.worktreeBaseRef, 'release/2.x');
           assert.equal(created.worktreePath, path.join(profile, 'created-worktree'));
-          // null = the Host's own provider; a caller must be able to tell it from "not reported".
           assert.equal(created.agentDeviceId, null);
           const [stored] = await db.drizzle.select().from(sessions).where(eq(sessions.id, sessionId));
           assert.equal(stored.worktreePath, path.join(profile, 'created-worktree'));
@@ -2460,8 +2756,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
         }
       });
 
-      // This also uses the actual Node queue. The hold case does not reach it;
-      // inject one failing boundary at a time after the task row exists.
       await t.test('settles pre-acceptance rejections but retains receipts after uncertain queue writes', async () => {
         let failure;
         let stopping;
@@ -2507,17 +2801,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       });
     } finally { off(); }
   });
-  /*
-   * Test value (engineering-conventions §3.2): the real Mobile outbox uses the
-   * same loopback Device Link and Host service as other sends. Start with one
-   * committed user message whose outbox confirmation is pending. The existing
-   * enqueue test can't observe the second record waiting behind it. The Host
-   * must confirm the first without re-enqueueing it and persist the second once.
-   * The legacy peer sends the original CHANNEL_NOT_ALLOWED over the same wire and offers the
-   * historical page route without the newer capability. Exercise the same bounded read that
-   * Mobile uses and count its requests along with actual committed SQLite rows.
-   * Tier: integration with synthetic engine IO and an in-memory SQLite DB.
-   */
   await t.test('confirms an already committed mobile input and sends the next exactly once', async t => {
     const { createDurableOutbox, createDurableOutboxDelivery, readLegacyOutboxHistory,
       invokeWithHistoryViewCapability } = loadMobileOutbox();
@@ -2674,8 +2957,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       assert.equal(count(f.next), 1);
     });
 
-    // Integrate the new Host's structured miss with the Mobile ledger. Both
-    // branches cross the same real dispatcher and SQLite history read.
     for (const inQueue of [false, true]) {
       await t.test(`rechecks a missing history row ${inQueue ? 'still in' : 'absent from'} the Host queue`, async t => {
         const f = await followup('host', 'failed', { saved: false, suffix: inQueue ? 'pending' : 'missing' });
@@ -2708,10 +2989,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       });
     }
 
-    // Integration, cloud status gap 9: the existing pre-seeded ledger cases do
-    // not disconnect a controller during delivery. Close only its real socket
-    // before enqueue reaches Host or after the DB commit but before the reply.
-    // Confirmation by original client ID must settle without a second write.
     await t.test('socket close distinguishes committed and undelivered mobile input', async t => {
       for (const committed of [true, false]) {
         const f = await followup('host', 'failed', {
@@ -2768,7 +3045,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       }
     });
 
-    // An upgraded Host can repair a phone ledger whose first confirmation already failed.
     const f = await followup('host', 'failed');
     t.after(f.stop);
     for (let pass = 0; pass < 4; ++pass) await f.run();
@@ -2779,8 +3055,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.deepEqual(f.store.getSnapshot(), []);
     assert.equal(f.calls.some(([, name]) => name === view), false);
 
-    // The same read works during a profile hold and respects the desktop's
-    // exact session/client identity, persisted visibility and content limit.
     held = projectHold;
     try {
       const around = await rpc('host', channel, [sessionId, first, { radius: 0, contentCharLimit: 5 }]);
@@ -2839,8 +3113,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   assert.equal(host.state().controllers.length, 0);
   await host.setEnabled(true);
   await waitFor(() => host.state().status === 'online');
-  // Production-entry regression: a provisioned Host with an overlong name must still
-  // advertise a relay-safe hello and reconnect through the real dispatcher.
   const previousLongName = process.env.CINDY_HOST_DEVICE_NAME;
   process.env.CINDY_HOST_DEVICE_NAME = 'x'.repeat(100);
   try {
@@ -2870,21 +3142,6 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   clients[1].stop(); await inFlight;
 });
 
-// Test value (engineering-conventions §3.2)
-// - Production entry and observable result: createHostDeviceLink (the dispatcher the Host starts
-//   after sign-in, main.ts startDeviceLink), reached by real DeviceLinkClients through a local
-//   relay. A provider-share guest gets the typed ACCESS_REVOKED result on any channel and never
-//   reaches the Host service; a same-account controller asking for a file peer or remote desktop
-//   gets a typed refusal instead of a session.
-// - Rule: release table row 乙 6. The Host never calls setProviderShareAccess, so the first gate of
-//   runProviderShareInvoke (dispatch.ts providerShareGuestAccess) is always empty; requestFilePeer and
-//   requestRemoteDesktop are not passed, so the dispatcher's unavailable() defaults apply
-//   (dispatch.ts:494-496). Passing either port later must be a decision, not an accident.
-// - Coverage gap: the test above only drives same-account controllers on the contract channels;
-//   nothing ran a share-guest peer or these two platform channels against the Host assembly.
-// - Minimal failing input: a share access port that admits the guest, or a requestRemoteDesktop
-//   that resolves, in the Host's createInboundDispatch ports.
-// - Tier: unit with loopback sockets in-process, as the test above (no relay, no network, no model).
 test('Host device-link refuses provider-share guests and the platform features it does not wire', async t => {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-remote-refusals-'));
   configureAppDataDir(profile);
@@ -2909,9 +3166,6 @@ test('Host device-link refuses provider-share guests and the platform features i
   const reached = [];
   let chatReads = 0;
   let scopedGroupReads = 0;
-  // A valid Shared Task grant must not imply full roster access.
-  // list_machines opens a background link with no subscriptions. Keep the
-  // fixture's status reader explicit so a guest cannot reach the OS probes.
   let machineReads = 0;
   let telegramCalls = 0;
   let discordCalls = 0;
@@ -2933,7 +3187,6 @@ test('Host device-link refuses provider-share guests and the platform features i
     commitVolatileAppSession('signed-out', null, true);
     fs.rmSync(profile, { recursive: true, force: true });
   });
-  // The relay stamps src (and the share source for scoped frames); the guest belongs to another account.
   wss.on('connection', (socket, request) => {
     const id = /^Bearer synthetic-(host|desktop|guest)$/.exec(request.headers.authorization ?? '')?.[1];
     if (!id) { socket.close(1008); return; }
@@ -2951,7 +3204,6 @@ test('Host device-link refuses provider-share guests and the platform features i
       } else if (frame.kind === 'ping') socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' }));
       else if (frame.dst && sockets.get(frame.dst)?.readyState === WebSocket.OPEN) {
         if (id === 'host' && frame.kind === 'push') hostPushTargets.push(frame.dst);
-        // Like the relay, author scoped identities from the sender's authenticated identity.
         const source = id === 'guest' ? { role: 'guest', memberId: 'member-fixture' } : { role: 'host' };
         const providerShare = frame.providerShare && { ...frame.providerShare, source };
         const sharedTask = frame.sharedTask && { ...frame.sharedTask, source };
@@ -2984,7 +3236,6 @@ test('Host device-link refuses provider-share guests and the platform features i
   });
   await host.setEnabled(true);
   await waitFor(() => host.state().status === 'online');
-  // The directory gets hardware and OS labels from hello, before it requests live status.
   assert.ok(hostDeviceInfo?.osVersion, 'the Host hello must include the OS version');
   if (os.cpus()[0]?.model.trim()) assert.ok(hostDeviceInfo.cpuLabel, 'the Host hello must include the CPU label');
   const client = id => {
@@ -2998,24 +3249,19 @@ test('Host device-link refuses provider-share guests and the platform features i
   desktop = client('desktop');
   guest = client('guest');
   await waitFor(() => desktop.getStatus() === 'online' && guest.getStatus() === 'online');
-  // Production loopback entry and regression for cindy-machines §3: a desktop
-  // opens a regular relay background link and reads a valid status. Without the
-  // capability or handler, the directory reports update_required.
   const accepted = await desktop.openLink('host', { controllerName: 'desktop', protocolVersion: PROTOCOL_VERSION,
     appVersion: 'test', capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1] });
   assert.ok(accepted.capabilities?.includes(DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1));
   assert.ok(accepted.capabilities?.includes(DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1));
+  assert.ok(accepted.capabilities?.includes(CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1));
   const status = await desktop.invoke('host', { channel: MACHINE_STATUS_CHANNEL, args: [] });
   assert.deepEqual(status, { ok: true, result: machineStatus });
   assert.deepEqual(parseMachineStatus(status.result), machineStatus);
   assert.deepEqual(host.state().controllers, [], 'background probe does not control the computer');
 
-  // The genuine relay invoke path used to report IPC_ERROR when an allowlisted handler was absent.
-  // Clients cache only CHANNEL_NOT_ALLOWED as unsupported. Extend the existing loopback fixture
-  // with one request per affected capability, including the goal write that must not reach a handler.
   for (const channel of [
-    'maker:subscription-accounts', 'maker:goal:get-status', 'maker:goal:set',
-    'maker:model-context-limit:get', 'maker:api-key:present',
+    'maker:goal:get-status', 'maker:goal:set',
+    'maker:model-context-limit:get',
   ]) {
     const reply = await desktop.invoke('host', { channel, args: [] });
     assert.deepEqual(reply, {
@@ -3038,8 +3284,6 @@ test('Host device-link refuses provider-share guests and the platform features i
     assert.equal(reply.ok, false, `${channel}: ${JSON.stringify(reply)}`);
     assert.equal(reply.error.code, 'ACCESS_REVOKED', `${channel}: ${JSON.stringify(reply)}`);
   }
-  // Reach the real dispatcher with relay-authored scopes. A working shared-task
-  // link is deliberately not a same-account device-management link.
   await t.test('a provider-scoped peer cannot manage personal Telegram or Discord', async () => {
     for (const request of [...personalTelegramInvokes(), discordSettings(discordStatusOp),
       discordSettings(discordEditOp, { connectionId: discordConnection, access: { channels: [] } })]) {
@@ -3069,13 +3313,14 @@ test('Host device-link refuses provider-share guests and the platform features i
   });
   assert.equal(telegramCalls, 0, 'no scoped caller may reach the Telegram reader or writer');
   assert.equal(discordCalls, 0, 'no scoped caller may reach the Discord connection');
-  // A normal roster request must be denied on both scoped routes, including when a
-  // Shared Task guest has current authority to read that task. Neither may see the manifest.
   const resourceClient = { protocolVersion: 1, primitives: [], locale: 'en' };
   const resourceRef = { collectionId: 'teammates', kind: 'bot', id: 'home-bot' };
   const groupResourceRef = { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, kind: 'bot-group',
     id: '10000000-0000-4000-8000-000000000001' };
+  const statusChannel = 'local-db:sessions:get-many';
+  const statusRequest = { projection: 'sidebar-status', ids: ['task'] };
   for (const [channel, request] of [
+    [statusChannel, statusRequest],
     [REMOTE_RESOURCE_MANIFEST_CHANNEL, { client: resourceClient }],
     [REMOTE_RESOURCE_LIST_CHANNEL, { client: resourceClient, collectionId: 'teammates' }],
     [REMOTE_RESOURCE_GET_CHANNEL, { client: resourceClient, ref: resourceRef }],
@@ -3091,13 +3336,14 @@ test('Host device-link refuses provider-share guests and the platform features i
     assert.equal(taskGuest.ok, false, channel);
     assert.match(taskGuest.error.message, /PERMISSION_DENIED/, channel);
   }
+  setSharedTaskDispatchHost(null);
+  const unavailable = await guest.invoke(taskHostKey, { channel: statusChannel, args: [statusRequest] });
+  assert.equal(unavailable.error?.code, 'NOT_CONNECTED', JSON.stringify(unavailable));
   assert.equal(chatReads, 0, 'scoped requests cannot refresh the companion identity cache');
   assert.equal(scopedGroupReads, 0, 'scoped requests cannot read or write group data');
   assert.equal(machineReads, 1, 'only the same-account machine status request reached the reader');
   assert.deepEqual(reached, [], 'no refused channel may reach the Host service');
 
-  // Host WebSocket loopback: a genuinely admitted shared-task guest and the
-  // provider-scoped guest stay outside the group notification's target set.
   let groupPush;
   const stopPushes = desktop.onFrame(frame => {
     if (frame.kind === 'push' && frame.payload?.channel === PROVIDER_GROUP_CHANGED_CHANNEL)
@@ -3114,7 +3360,6 @@ test('Host device-link refuses provider-share guests and the platform features i
     const endBoundary = beginAppSessionBoundary();
     try {
       broadcastTap.tapWindowBroadcast(PROVIDER_GROUP_CHANGED_CHANNEL, {}, owner.ownerStamp);
-      // A bounded real socket checkpoint makes a leaked frame observable.
       await new Promise(resolve => setImmediate(resolve));
       assert.deepEqual(hostPushTargets, ['desktop']);
     } finally { endBoundary(); }
@@ -3125,16 +3370,6 @@ test('Host device-link refuses provider-share guests and the platform features i
   } finally { stopPushes(); }
 });
 
-// Test value (engineering-conventions §3.2)
-// - Production entry: createHostDeviceLink with a fake machine (temporary home, sshd answering, fixed endpoint): a
-//   same-account desktop's device-link:ssh-access:v1 through the loopback relay, and the `cindy-host remote ssh-access` /
-//   `ssh-key` commands (deviceLink.sshAccess). Observable: replies, device-link-settings.json, ~/.ssh/authorized_keys.
-// - Rule: spec item 4 (only the person's choice is stored; "default" deletes it), the Host wires the same shared target
-//   (architecture-invariants §5), coexistence plan A (writes refused while a desktop holds the profile).
-// - Coverage gap: the target core tests run without the Host assembly; nothing checked the Host's dispatch port, its
-//   settings store binding or the hold.
-// - Minimal failing input: `ssh-access-default` leaving sshAccessEnabled in the file; an enrolment accepted while held.
-// - Tier: unit with loopback sockets in-process, as the tests above (no real ~/.ssh, no sshd, no network).
 test('Host SSH access: same-account enrolment, the remote commands and the profile hold', async t => {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-ssh-access-'));
   const home = path.join(profile, 'home');
@@ -3201,7 +3436,6 @@ test('Host SSH access: same-account enrolment, the remote commands and the profi
   const settingsFile = () => JSON.parse(fs.readFileSync(path.join(profile, 'device-link-settings.json'), 'utf8'));
   const authorizedKeys = () => fs.readFileSync(path.join(home, '.ssh', 'authorized_keys'), 'utf8');
 
-  // Off by default on an ordinary machine: the desktop is told so and cannot enrol.
   const { revision: _revision, ...off } = (await ssh({ action: 'status' })).result;
   assert.deepEqual(off, { version: 1, enabled: false, blocked: null, authorized: false, endpoint: null });
   const enroll = { action: 'enroll', requestId: 'host-test-0001', publicKey: KEY_A };
@@ -3218,7 +3452,6 @@ test('Host SSH access: same-account enrolment, the remote commands and the profi
   assert.match(authorizedKeys(), /cindy-manual:work/);
   await assert.rejects(host.sshAccess('ssh-key-remove', { fingerprint: 'not-a-fingerprint' }), /SHA256 fingerprint/);
 
-  // A desktop holding the profile owns the files: the Host refuses changes but still answers status.
   held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: The desktop window is using this profile.';
   assert.match((await ssh({ action: 'withdraw', requestId: 'host-test-0002' })).error.message, /^\[SSH_ACCESS_UNAVAILABLE\]/);
   await assert.rejects(host.sshAccess('ssh-access-off', {}));
@@ -3231,20 +3464,6 @@ test('Host SSH access: same-account enrolment, the remote commands and the profi
   assert.equal(authorizedKeys(), '');
 });
 
-/*
- * Test value (engineering-conventions §3.2)
- * - Production entry: createHostDeviceLink checks, before it creates the shared inbound dispatch, that
- *   every port it passes has a class in HOST_DISPATCH_PORTS_WHILE_HELD and that `unbound` ports are
- *   the ones left undefined (the tests above construct it through that path; a mismatch throws there).
- * - Rule: coexistence plan A (reviewer, 2026-11-17). While a desktop uses this profile each port the
- *   Host hands the dispatcher is read-only, behind the service gate, refused at its entry, or unbound;
- *   the list is pinned here so a port is only added, or moved between classes, by changing this table.
- * - Coverage gap: the service gate test covers /api/* paths only; the dispatcher's own ports
- *   (plugin OAuth, the invoke registry) were not listed anywhere.
- * - Minimal failing input: an extra port in the Host's dispatch ports without a class, or a class
- *   changed in device-link.ts and not here.
- * - Tier: guard (the table compared with the production list; no IO).
- */
 const PINNED_DISPATCH_PORTS = {
   read: ['sameAccountCapabilities', 'allowBotGroupViewTopics', 'TASK_TAG_CHANNEL', 'app', 'readDeviceLinkSettings', 'noteControllerAccessAllowed',
     'noteControllerAccessDenied', 'syncRemoteControlAccessGeneration', 'invalidatePluginOauth', 'hasLocalChannel',
@@ -3254,7 +3473,7 @@ const PINNED_DISPATCH_PORTS = {
     'releaseSharedTaskWatchesOnWorkdirChange', 'admitSharedTaskFsWatchTopics', 'setBroadcastTapListener', 'broadcastTap',
     'RECOVERY_CHECKPOINT_MARKER', 'sanitizeBotAuthorizationMetaForRemote', 'projectInteractionDismissedForRemote',
     'projectInteractionRequestForRemote', 'remoteWorkingDirRejectionToIpcError', 'readTelegramRemoteStatus', 'stopFilePeers'],
-  'service-gate': ['executeTaskTags', 'dispatchLocalInvoke'],
+  'service-gate': ['executeTaskTags', 'dispatchLocalInvoke', 'captureMessageDeleteAccess'],
   'refused-at-entry': ['requestPluginOauth', 'requestFilePeer', 'sshAccessTarget', 'setTelegramRemoteOnline'],
   unbound: ['readUsageWidgetSnapshot', 'configureStandbyGuestCleanup', 'prepareShareAvailability',
     'readZhipuCodingPlanAccountUsage', 'isRemoteProviderInvocationAllowed',
@@ -3263,7 +3482,7 @@ const PINNED_DISPATCH_PORTS = {
     'delegatedProviderShareLeases', 'invalidateProviderShareDelegation',
     'remoteDesktop', 'requestRemoteDesktop', 'remoteCredentialHost', 'fetchLocalMediaToOss', 'transcribeRemoteVoiceInput',
     'adviseAndRecordVoiceInputDictionaryLearning',
-    'buildMobileDictionarySnapshot', 'mutateMobileDictionary', 'remoteVoiceCall'],
+    'buildMobileDictionarySnapshot', 'mutateMobileDictionary', 'remoteVoiceCall', 'remoteTerminal'],
 };
 
 test('every port the Host passes the inbound dispatch has the class pinned here', () => {
@@ -3272,7 +3491,6 @@ test('every port the Host passes the inbound dispatch has the class pinned here'
   assert.deepEqual(sorted(HOST_DISPATCH_PORTS_WHILE_HELD), sorted(pinned));
 });
 
-// An outage on the main connection must release only its own MCP App views and OAuth callers.
 test('keeps compatibility app callers alive when only the Agent-Net connection drops', async t => {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-app-routes-'));
   configureAppDataDir(profile);
@@ -3358,10 +3576,6 @@ test('keeps compatibility app callers alive when only the Agent-Net connection d
   assert.deepEqual(releasedAuth, ['device:desktop', 'device:phone']);
 });
 
-// §3.2 integration: drive the Host's real dispatch over one simulated relay.
-// A backpressured reply must stay in the outbox while its route is known offline.
-// Removing either offline notification wiring allows the next full sweep to
-// write to that peer. Another controller and the directed relink flush stay live.
 for (const offlineSignal of ['presence', 'relay error']) {
   test(`Host outbox skips an offline controller after ${offlineSignal} and flushes it on relink`, async t => {
     const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-offline-outbox-'));
@@ -3449,9 +3663,6 @@ for (const offlineSignal of ['presence', 'relay error']) {
     assert.equal(relay.sent.filter(frame => frame.kind === 'link-accept' && frame.dst === 'peer-b').length, 1);
 
     if (offlineSignal === 'presence') {
-      // §3.2: the production presence handler must still clear the controller's
-      // platform, App caller, and accepted subscription during an owner boundary.
-      // This is distinct from recording a new offline outbox gate for that owner.
       relay.push({ kind: 'presence-changed', payload: { deviceId: 'peer-b', online: true, platform: 'ios' } });
       assert.equal(getControllerPlatform('peer-b'), 'ios');
       subscribe('peer-b', 'waiting-b', ['session:task']);
@@ -3476,8 +3687,6 @@ for (const offlineSignal of ['presence', 'relay error']) {
   });
 }
 
-// Unit: the authenticated transport determines who can ask Desktop Main for project
-// evidence. Persisted profile fields never select the privileged write adapter.
 test('routes project writes by their authenticated caller', async () => {
   const writes = [];
   const service = createHostService({ updateProjectInfo: (...args) => { writes.push(args); return {}; } });
@@ -3495,8 +3704,6 @@ test('routes project writes by their authenticated caller', async () => {
   assert.deepEqual(writes.pop(), [input, { desktopRequest: 'from-main' }]);
 });
 
-// §3.2 integration: the authenticated CLI control handler bypasses the service
-// gate, and its formerly pre-queue-only owner check missed a queued account change.
 test('Agent-Net control refuses profile hold and rechecks the owner inside the settings lock', async t => {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'host-agent-net-setting-'));
   configureHostOwner({ userDataDir: profile, ownerId: 'first-owner' });
@@ -3528,8 +3735,6 @@ test('Agent-Net control refuses profile hold and rechecks the owner inside the s
     headers: { authorization: 'Bearer fake-token', 'content-type': 'application/json' },
     body: JSON.stringify({ instanceId: 'fixture', action }),
   });
-  // Turning remote control on writes the same settings file through the same bypass (`/control/remote`);
-  // before this it skipped the hold. Minimal failure: drop refuseWhileHeld() from setEnabled.
   await t.test('CLI commands that turn something on, or Agent-Net off, refuse a held profile', async () => {
     canRegister = true;
     for (const action of ['enable', 'agent-net-on', 'agent-net-off']) {
@@ -3561,14 +3766,6 @@ test('Agent-Net control refuses profile hold and rechecks the owner inside the s
   });
 });
 
-// Test value (engineering-conventions §3.2)
-// - Production entry and observable result: `cindy-host remote rejoin` reaches createHostDeviceLink `rejoin` through the
-//   authenticated `/control/remote` route; the command line prints the `rejoin` result and its hint, and fails unless rejoined.
-// - Rule: 2026-11-23, a device removed in Cindy comes back by asking on that device (deviceRejoin.ts; protocol record
-//   agent-net-device-removal.md). The control channel turns thrown errors into a bare status, so every outcome is a result.
-// - Coverage gap: deviceRejoin.test.ts covers the order with injected ports, not the Host assembly or its hints.
-// - Minimal failing input: an older service answering 404, a profile held by the desktop, a service that supports rejoin.
-// - Tier: unit with an in-process loopback control server; the Device Link client stays stopped (remote control off).
 test('cindy-host remote rejoin reports why it could not rejoin, and asks the official service only when it may', async t => {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'host-rejoin-'));
   configureHostOwner({ userDataDir: profile, ownerId: 'rejoin-owner' });
@@ -3599,11 +3796,9 @@ test('cindy-host remote rejoin reports why it could not rejoin, and asks the off
     assert.equal(response.status, 200);
     return (await response.json()).rejoin;
   };
-  // The desktop window owns this profile: nothing is asked of the service.
   assert.deepEqual(await rejoin(), { result: 'failed', hint: `Could not rejoin: [PRECONDITION_FAILED] ${held}` });
   assert.equal(requests.length, 0);
   held = null;
-  // An older service without the endpoint: signing in again is still the way back there.
   answer = async () => { throw new ServerApiError('NOT_FOUND', 404, 'Not Found'); };
   assert.deepEqual(await rejoin(), { result: 'unsupported',
     hint: 'The Cindy service does not support rejoining yet. Sign in again with cindy-host login.' });
@@ -3613,24 +3808,14 @@ test('cindy-host remote rejoin reports why it could not rejoin, and asks the off
     [['/api/device-link/rejoin', 'POST', {}], ['/api/device-link/rejoin', 'POST', {}]]);
 });
 
-// Test value (engineering-conventions §3.2)
-// - Production entry and observable result: `cindy-host remote agent-net-on` (createHostDeviceLink `setAgentNetEnabled`, with the
-//   real shared agentNetNode): whether it asks the official service, rejoins first, and turns Agent-Net on; the `rejoin` result.
-// - Rule: 2026-11-26, a device removed from the account must be able to come back by turning Agent-Net on on that device
-//   (signing in again restores only Device Link; agent-net-device-removal.md).
-// - Coverage gap: the rejoin test above covers `cindy-host remote rejoin` only; turning the switch on never looked at revocation.
-// - Minimal failing input: an enrolled Host whose `/directory` answers 401 DEVICE_REVOKED, or missing from the account's Device Link
-//   device list, turned on again; offline; never enrolled.
-// - Tier: unit, fake official services in process (real certificates), the Device Link client stays stopped.
 test('cindy-host remote agent-net-on rejoins a Host removed from the account before turning Agent-Net on', async t => {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'host-agent-net-on-'));
   configureHostOwner({ userDataDir: profile, ownerId: 'agent-net-on-owner' });
-  // On, so that the first rejoin below enrolls the identity this Host had before it was removed.
   fs.writeFileSync(path.join(profile, 'device-link-settings.json'), '{"agentNetEnabled":true,"remoteControlEnabled":false}');
   const { root, bootstrap } = createPrivateNetwork('Test Host network', generateIdentity('root-agent-net-on'));
   const secrets = new Map(), rejoins = [], enrollments = [];
   let directory = async () => new Response(JSON.stringify({ rootPublicKey: bootstrap.rootPublicKey, devices: [] }), { status: 200 });
-  let directoryReads = 0, listed = null;
+  let directoryReads = 0, listed = null, enrollmentNeedsApproval = false;
   const host = createHostDeviceLink({
     profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test', getWsUrl: () => 'ws://127.0.0.1:9',
     getToken: async () => null, canRegister: () => true, profileHold: () => null,
@@ -3642,6 +3827,7 @@ test('cindy-host remote agent-net-on rejoins a Host removed from the account bef
       writeSecret: async (key, value) => { secrets.set(key, value); },
       enroll: async (_base, body) => {
         enrollments.push(body.rejoin === true ? 'rejoin' : 'enroll');
+        if (enrollmentNeedsApproval) throw new ServerApiError('DEVICE_REENROLLMENT_REQUIRES_APPROVAL', 403, 'Approval required');
         return { rootPublicKey: bootstrap.rootPublicKey,
           certificate: issueCertificate(root, { networkId: 'account:test', subject: 'agent-net-on-owner', identity: body, role: 'member' }) };
       },
@@ -3659,29 +3845,24 @@ test('cindy-host remote agent-net-on rejoins a Host removed from the account bef
   });
   const turnOn = async () => { await host.setAgentNetEnabled(false); const result = await host.setAgentNetEnabled(true); return result.rejoin; };
 
-  // Never enrolled on this account's service: nothing to ask.
   await host.setAgentNetEnabled(false);
   secrets.clear();
   assert.equal(await turnOn(), undefined);
   assert.equal(directoryReads, 0);
-  assert.equal((await host.rejoin()).rejoin.agentNet, 'rejoined'); // Enrolls the identity this Host had.
+  assert.equal((await host.rejoin()).rejoin.agentNet, 'rejoined');
   rejoins.length = 0; enrollments.length = 0;
 
-  // Removed from the account: its certificate is revoked. Turning Agent-Net on brings it back first, then turns it on.
   directory = async () => new Response(JSON.stringify({ error: { code: 'DEVICE_REVOKED' } }), { status: 401 });
   assert.deepEqual(await turnOn(), { result: 'rejoined', agentNet: 'rejoined' });
   assert.deepEqual([rejoins, enrollments], [['/api/device-link/rejoin'], ['rejoin']]);
   assert.equal(host.state().agentNet.enabled, true);
 
-  // Signed in again after a removal: not on the account's device list (every computer refuses it on Agent-Net), even with no
-  // stored Agent-Net secret yet: turning Agent-Net on still forces Agent-Net rejoin (never 'skipped').
   directory = async () => new Response(JSON.stringify({ rootPublicKey: bootstrap.rootPublicKey, devices: [] }), { status: 200 });
   rejoins.length = 0; enrollments.length = 0; listed = ['desktop']; secrets.clear();
   assert.deepEqual(await turnOn(), { result: 'rejoined', agentNet: 'rejoined' });
   assert.deepEqual([rejoins, enrollments], [['/api/device-link/rejoin'], ['rejoin']]);
   listed = ['desktop', 'host'];
 
-  // Offline, or not removed: turned on as before, without asking anyone to rejoin.
   for (const answer of [async () => { throw new TypeError('fetch failed'); },
     async () => new Response(JSON.stringify({ rootPublicKey: bootstrap.rootPublicKey, devices: [] }), { status: 200 })]) {
     directory = answer;
@@ -3689,16 +3870,15 @@ test('cindy-host remote agent-net-on rejoins a Host removed from the account bef
     assert.equal(host.state().agentNet.enabled, true);
   }
   assert.deepEqual([rejoins, enrollments], [['/api/device-link/rejoin'], ['rejoin']]);
+
+  enrollmentNeedsApproval = true;
+  assert.deepEqual((await host.rejoin()).rejoin, {
+    result: 'rejoined',
+    agentNet: 'requires-approval',
+    hint: 'Rejoined on Device Link. Agent-Net needs approval. Remove this Host from My Devices on another signed-in device, then run cindy-host remote rejoin again.',
+  });
 });
 
-// Test value (engineering-conventions §3.2)
-// - Production entry and observable result: Node Host's shared `parseAgentNetUdpPort` (`CINDY_AGENT_NET_UDP_PORT`) and
-//   `getOfficialAgentNetPeerBase` helpers run without Electron, validate 1..65535 (warning and falling back to ephemeral on
-//   invalid input), and map official CN <-> Global bases while returning null for self-hosted/custom URLs.
-// - Rule: architecture-invariants §5 (shared core tested under Host runtime); dual-region STUN privacy boundary.
-// - Coverage gap: desktop Vitest tests run under desktop's toolchain; Host's Node runner verifies zero-Electron import and env parsing.
-// - Minimal failing input: valid port '41641', '0'/empty, invalid '70000'/'abc', and official vs self-hosted URLs.
-// - Tier: unit, pure functions in Node Host runner.
 test('Node Host parses CINDY_AGENT_NET_UDP_PORT and pairs only official Agent-Net regions', () => {
   const warnings = [];
   const log = { warn: msg => warnings.push(msg) };
@@ -3852,7 +4032,6 @@ test('Host device-link pushes session activity, turn-ended patches, and serves h
   await host.setEnabled(true);
   await waitFor(() => host.state().status === 'online');
 
-  // An attached Desktop consumes this same turn over SSE while the two controllers use Device Link.
   const attached = [];
   const server = createHostServer({ instanceId: 'fixture', token: 'synthetic-stream', events: hub, service });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -3913,6 +4092,18 @@ test('Host device-link pushes session activity, turn-ended patches, and serves h
   hub.publish({ sessionId: 'task-1', event: { type: 'done', data: {} } });
   await waitFor(() => c1Pushes.some(p => p.ch === SESSION_ACTIVITY_CHANNEL && p.payload?.phase === 'completed' && p.payload?.attention === true));
 
+  const ownerStamp = broadcastTap.captureDataOwnerBroadcastScope().ownerStamp;
+  assert.ok(ownerStamp?.dataOwnerId);
+  const staleStamp = { ...ownerStamp, ownerGeneration: ownerStamp.ownerGeneration - 1 };
+  const beforeSessionAction = c1Pushes.length;
+  for (const [stamp, sentAt] of [[staleStamp, 300], [ownerStamp, 400]]) {
+    hub.publish({ type: 'session_changed', sessionAction: true, ownerStamp: stamp,
+      sessionId: 'task-1', patch: { userSendAt: new Date(sentAt).toISOString() } });
+  }
+  await waitFor(() => c1Pushes.slice(beforeSessionAction).some(p => p.payload?.patch?.userSendAt === new Date(400).toISOString()));
+  assert.deepEqual(c1Pushes.slice(beforeSessionAction).filter(p => p.ch === 'local-db:sessions:patched' && p.payload?.patch?.userSendAt)
+    .map(p => p.payload), [{ sessionId: 'task-1', patch: { userSendAt: new Date(400).toISOString() } }]);
+
   markSessionTurnEnded('task-1', 2000);
   await drainSessionActiveTurnWrites('task-1');
   await waitFor(() => c1Pushes.some(p => p.ch === 'local-db:sessions:patched' && p.payload?.sessionId === 'task-1' && p.payload?.patch?.lastTurnEndedAt === 2000));
@@ -3944,7 +4135,6 @@ test('Host device-link pushes session activity, turn-ended patches, and serves h
 
   await waitFor(() => !attached.at(-1).some(item => item.sessionId === 'task-1' && item.attention));
 
-  // An HTTP acknowledgement from another attached client clears this Desktop's unread state too.
   hub.publish({ sessionId: 'task-1', event: { type: 'status', data: { isRunning: true } } });
   hub.publish({ sessionId: 'task-1', event: { type: 'done', data: {} } });
   await waitFor(() => attached.at(-1)?.some(item => item.sessionId === 'task-1' && item.attention));
@@ -4001,4 +4191,844 @@ test('Host device-link pushes session activity, turn-ended patches, and serves h
   const dismissMissing = await c1.invoke('host', { channel: 'local-db:messages:dismiss-error', args: ['task-1', 'c-reply'] });
   assert.equal(dismissMissing.ok, false);
   assert.match(dismissMissing.error?.message ?? '', /NOT_FOUND/);
+});
+
+test('Host stop() prioritizes active executing remote-agent controller for shutdown notice over 64 idle peers', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-shutdown-priority-'));
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-shutdown-priority-owner' });
+  const sockets = new Map();
+  const shutdownTargets = [];
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  let host;
+  let activeClient;
+  t.after(async () => {
+    activeClient?.stop();
+    await host?.stop().catch(() => {});
+    wss.close();
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  wss.on('connection', (socket, req) => {
+    const id = req.headers.authorization?.replace('Bearer synthetic-', '');
+    sockets.set(id, socket);
+    socket.on('close', () => { if (sockets.get(id) === socket) sockets.delete(id); });
+    socket.on('message', raw => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.kind === 'hello') {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'hello-ack',
+          payload: {
+            serverProtocolVersion: PROTOCOL_VERSION,
+            deviceId: id,
+            userId: 'synthetic-same-user',
+            capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY, SHARED_TASK_RELAY_CAPABILITY],
+          },
+        }));
+      } else if (frame.kind === 'ping') {
+        socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' }));
+      } else if (frame.kind === 'link-close' && id === 'host' && frame.payload?.reason === 'shutdown') {
+        shutdownTargets.push(frame.dst);
+        if (frame.dst && sockets.get(frame.dst)?.readyState === WebSocket.OPEN) {
+          sockets.get(frame.dst).send(JSON.stringify({ ...frame, src: id }));
+        }
+      } else if (frame.dst && sockets.get(frame.dst)?.readyState === WebSocket.OPEN) {
+        sockets.get(frame.dst).send(JSON.stringify({ ...frame, src: id }));
+      }
+    });
+  });
+  await once(wss, 'listening');
+  const url = `ws://127.0.0.1:${wss.address().port}`;
+  host = createHostDeviceLink({
+    profileDir: profile,
+    worktree: createHostWorktreeLifecycle(profile),
+    version: 'test',
+    sessionInTurn: () => false,
+    getWsUrl: () => url,
+    getToken: async () => 'synthetic-host',
+    canRegister: () => true,
+    invoke: async () => ({ status: 404, body: {} }),
+    subscribe: () => () => {},
+    createRuntimeSession: async () => { throw new Error('unused'); },
+    closeRuntimeSession: async () => {},
+    remoteAgentPluginEngines: {
+      isOffered: () => true,
+      getMaker: () => ({
+        startHostedAgentSession: async (_kind, options) => ({
+          id: options.sessionId || 'hosted-session-1',
+          model: 'fixture-model',
+          onEvent: () => () => {},
+          send: async () => {},
+          abort: async () => {},
+          close: async () => {},
+        }),
+      }),
+    },
+  });
+  await host.setEnabled(true);
+  await waitFor(() => host.state().status === 'online');
+
+  const hostSocket = sockets.get('host');
+  assert.ok(hostSocket);
+  for (let i = 0; i < 64; i += 1) {
+    hostSocket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'link-open',
+      id: `link-idle-${i}`,
+      src: `idle-${i}`,
+      dst: 'host',
+      payload: { controllerName: `idle-${i}`, protocolVersion: PROTOCOL_VERSION, appVersion: 'test' },
+    }));
+  }
+  await waitFor(() => host.state().controllers.length >= 64);
+
+  activeClient = new DeviceLinkClient({
+    getWsUrl: () => url,
+    getToken: async () => 'synthetic-active-ctrl',
+    getHello: () => ({ deviceName: 'active-ctrl', platform: 'darwin', appVersion: 'test', remoteControlEnabled: false }),
+    createWebSocket: (address, headers) => new WebSocket(address, { headers }),
+  });
+  activeClient.start();
+  await waitFor(() => activeClient.getStatus() === 'online');
+  await activeClient.openLink('host', { controllerName: 'active-ctrl', protocolVersion: PROTOCOL_VERSION, appVersion: 'test' });
+  const opened = await activeClient.invoke('host', {
+    channel: REMOTE_AGENT_CHANNEL,
+    args: [{
+      op: 'open',
+      runId: randomUUID(),
+      agentKind: 'acp',
+      payload: {
+        json: {
+          sessionId: 'sess-shutdown-1',
+          virtualWorkspace: true,
+          workspace: {
+            workingDir: profile,
+            platform: process.platform,
+          },
+          options: {
+            providerId: 'plugin-engine-1',
+            model: 'fixture-model',
+            permissionMode: 'ask',
+            workingDir: profile,
+          },
+        },
+      },
+    }],
+  });
+  assert.equal(opened.ok, true, JSON.stringify(opened));
+
+  await host.stop();
+  assert.ok(
+    shutdownTargets.includes('active-ctrl'),
+    `expected active-ctrl in shutdown targets (got ${shutdownTargets.length} targets, first 3: ${shutdownTargets.slice(0, 3).join(',')})`,
+  );
+});
+
+test('Host syncs online peer WOL profile on connect and persists it to profileDir registry', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-wol-sync-'));
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-wol-sync-owner' });
+  const sockets = new Map();
+  let profileRequested = false;
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  let host;
+  t.after(async () => {
+    await host?.stop().catch(() => {});
+    wss.close();
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  wss.on('connection', (socket, req) => {
+    const id = req.headers.authorization?.replace('Bearer synthetic-', '');
+    sockets.set(id, socket);
+    socket.on('close', () => { if (sockets.get(id) === socket) sockets.delete(id); });
+    socket.on('message', raw => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.kind === 'hello') {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'hello-ack',
+          payload: {
+            serverProtocolVersion: PROTOCOL_VERSION,
+            deviceId: id,
+            userId: 'synthetic-same-user',
+            capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+          },
+        }));
+      } else if (frame.kind === 'ping') {
+        socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' }));
+      } else if (frame.kind === 'link-open' && frame.dst === 'peer-pc') {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'link-accept',
+          id: frame.id,
+          src: 'peer-pc',
+          dst: id,
+          payload: { accepted: true, protocolVersion: PROTOCOL_VERSION, appVersion: 'test' },
+        }));
+      } else if (frame.kind === 'invoke' && frame.dst === 'peer-pc' && frame.payload?.channel === WOL_WAKE_CHANNEL) {
+        if (frame.payload?.args?.[0]?.op === 'profile') {
+          profileRequested = true;
+          socket.send(JSON.stringify({
+            v: PROTOCOL_VERSION,
+            kind: 'invoke-result',
+            id: frame.id,
+            src: 'peer-pc',
+            dst: id,
+            payload: {
+              ok: true,
+              result: {
+                version: 1,
+                interfaces: [
+                  { mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+                ],
+                remotePowerEnabled: false,
+              },
+            },
+          }));
+        }
+      }
+    });
+  });
+  await once(wss, 'listening');
+  const url = `ws://127.0.0.1:${wss.address().port}`;
+  host = createHostDeviceLink({
+    profileDir: profile,
+    worktree: createHostWorktreeLifecycle(profile),
+    version: 'test',
+    sessionInTurn: () => false,
+    getWsUrl: () => url,
+    getToken: async () => 'synthetic-host',
+    canRegister: () => true,
+    listAccountDeviceViews: async () => ({
+      devices: [
+        { deviceId: 'host', name: 'Host', platform: 'linux', online: true, remoteControlEnabled: true },
+        { deviceId: 'peer-pc', name: 'Peer PC', platform: 'win32', online: true, remoteControlEnabled: true },
+      ],
+    }),
+    invoke: async () => ({ status: 404, body: {} }),
+    subscribe: () => () => {},
+    createRuntimeSession: async () => { throw new Error('unused'); },
+    closeRuntimeSession: async () => {},
+  });
+  await host.setEnabled(true);
+  await waitFor(() => host.state().status === 'online');
+  const registryPath = path.join(profile, 'device-link-wol-registry.json');
+  await waitFor(() => profileRequested && fs.existsSync(registryPath));
+  const saved = fs.readFileSync(registryPath, 'utf8');
+  assert.ok(saved.includes('peer-pc'), 'expected peer-pc to be persisted in Host WOL registry');
+  assert.ok(saved.includes('A4:83:E7:12:34:56'), 'expected peer-pc MAC profile to be persisted');
+  await host.stop();
+});
+
+test('Host scopes trusted WOL proxy grants by ownerId so switching accounts denies same proxy deviceId', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-wol-account-scope-'));
+  configureAppDataDir(profile);
+  const trustedByAccount = updateTrustedWolProxyMapForAccount(undefined, 'wol-owner-a', 'proxy-pc', true);
+  fs.writeFileSync(
+    path.join(profile, 'device-link-settings.json'),
+    JSON.stringify({ remoteControlEnabled: true, wolTrustedProxyDeviceIdsByAccount: trustedByAccount }, null, 2),
+  );
+
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  let host;
+  let hostSocket = null;
+  const invokeResults = new Map();
+  t.after(async () => {
+    await host?.stop().catch(() => {});
+    wss.close();
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  wss.on('connection', (socket, req) => {
+    const id = req.headers.authorization?.replace('Bearer synthetic-', '');
+    hostSocket = socket;
+    socket.on('message', raw => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.kind === 'hello') {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'hello-ack',
+          payload: {
+            serverProtocolVersion: PROTOCOL_VERSION,
+            deviceId: id,
+            userId: 'synthetic-same-user',
+            capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+          },
+        }));
+      } else if (frame.kind === 'ping') {
+        socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' }));
+      } else if (frame.kind === 'invoke-result' && frame.id) {
+        invokeResults.set(frame.id, frame.payload);
+      }
+    });
+  });
+  await once(wss, 'listening');
+  const url = `ws://127.0.0.1:${wss.address().port}`;
+
+  const invokeProfileFromProxy = async (ownerId, reqId) => {
+    configureHostOwner({ userDataDir: profile, ownerId });
+    hostSocket = null;
+    host = createHostDeviceLink({
+      profileDir: profile,
+      worktree: createHostWorktreeLifecycle(profile),
+      version: 'test',
+      sessionInTurn: () => false,
+      getWsUrl: () => url,
+      getToken: async () => 'synthetic-host',
+      canRegister: () => true,
+      listAccountDeviceViews: async () => ({
+        devices: [
+          { deviceId: 'host', name: 'Host', platform: 'linux', online: true, remoteControlEnabled: true },
+          { deviceId: 'proxy-pc', name: 'Proxy PC', platform: 'darwin', online: true, remoteControlEnabled: true },
+        ],
+      }),
+      invoke: async () => ({ status: 404, body: {} }),
+      subscribe: () => () => {},
+      createRuntimeSession: async () => { throw new Error('unused'); },
+      closeRuntimeSession: async () => {},
+    });
+    await host.setEnabled(true);
+    await waitFor(() => host.state().status === 'online' && hostSocket !== null);
+    hostSocket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'link-open',
+      id: `open-${reqId}`,
+      src: 'proxy-pc',
+      dst: 'host',
+      payload: { protocolVersion: PROTOCOL_VERSION, appVersion: 'test', platform: 'darwin' },
+    }));
+    hostSocket.send(JSON.stringify({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      id: reqId,
+      src: 'proxy-pc',
+      dst: 'host',
+      payload: { channel: WOL_WAKE_CHANNEL, args: [{ op: 'profile' }] },
+    }));
+    await waitFor(() => invokeResults.has(reqId));
+    const payload = invokeResults.get(reqId);
+    await host.stop();
+    host = undefined;
+    return payload;
+  };
+
+  const ownerAResult = await invokeProfileFromProxy('wol-owner-a', 'req-owner-a');
+  assert.equal(ownerAResult.ok, true, `expected Owner A profile request to succeed, got: ${JSON.stringify(ownerAResult)}`);
+  assert.equal(ownerAResult.result?.version, 1);
+
+  const ownerBResult = await invokeProfileFromProxy('wol-owner-b', 'req-owner-b');
+  assert.equal(ownerBResult.ok, false, 'expected Owner B to deny proxy-pc by default');
+  assert.match(String(ownerBResult.error?.message ?? ownerBResult.error?.code ?? ''), /WOL_PROFILE_FORBIDDEN/);
+});
+
+test('Host onPresenceChanged purges WOL profile on authenticated online-disabled presence and retains normal offline peer', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-wol-presence-'));
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-wol-presence-owner' });
+  let hostSocket = null;
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  let host;
+  t.after(async () => {
+    await host?.stop().catch(() => {});
+    wss.close();
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  wss.on('connection', (socket, req) => {
+    const id = req.headers.authorization?.replace('Bearer synthetic-', '');
+    hostSocket = socket;
+    socket.on('message', raw => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.kind === 'hello') {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'hello-ack',
+          payload: {
+            serverProtocolVersion: PROTOCOL_VERSION,
+            deviceId: id,
+            userId: 'synthetic-same-user',
+            capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+          },
+        }));
+      } else if (frame.kind === 'ping') {
+        socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' }));
+      } else if (frame.kind === 'link-open' && (frame.dst === 'peer-disabled' || frame.dst === 'peer-normal')) {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'link-accept',
+          id: frame.id,
+          src: frame.dst,
+          dst: id,
+          payload: { accepted: true, protocolVersion: PROTOCOL_VERSION, appVersion: 'test' },
+        }));
+      } else if (frame.kind === 'invoke' && frame.payload?.channel === WOL_WAKE_CHANNEL && frame.payload?.args?.[0]?.op === 'profile') {
+        const mac = frame.dst === 'peer-disabled' ? 'A4:83:E7:12:34:56' : 'A4:83:E7:12:34:57';
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'invoke-result',
+          id: frame.id,
+          src: frame.dst,
+          dst: id,
+          payload: {
+            ok: true,
+            result: {
+              version: 1,
+              interfaces: [
+                { mac, broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+              ],
+              remotePowerEnabled: false,
+            },
+          },
+        }));
+      }
+    });
+  });
+  await once(wss, 'listening');
+  const url = `ws://127.0.0.1:${wss.address().port}`;
+  host = createHostDeviceLink({
+    profileDir: profile,
+    worktree: createHostWorktreeLifecycle(profile),
+    version: 'test',
+    sessionInTurn: () => false,
+    getWsUrl: () => url,
+    getToken: async () => 'synthetic-host',
+    canRegister: () => true,
+    listAccountDeviceViews: async () => ({
+      devices: [
+        { deviceId: 'host', name: 'Host', platform: 'linux', online: true, remoteControlEnabled: true },
+        { deviceId: 'peer-disabled', name: 'Peer Disabled', platform: 'win32', online: true, remoteControlEnabled: true },
+        { deviceId: 'peer-normal', name: 'Peer Normal', platform: 'win32', online: true, remoteControlEnabled: true },
+      ],
+    }),
+    invoke: async () => ({ status: 404, body: {} }),
+    subscribe: () => () => {},
+    createRuntimeSession: async () => { throw new Error('unused'); },
+    closeRuntimeSession: async () => {},
+  });
+  await host.setEnabled(true);
+  await waitFor(() => host.state().status === 'online' && hostSocket !== null);
+  const registryPath = path.join(profile, 'device-link-wol-registry.json');
+  await waitFor(() => {
+    if (!fs.existsSync(registryPath)) return false;
+    const raw = fs.readFileSync(registryPath, 'utf8');
+    return raw.includes('peer-disabled') && raw.includes('peer-normal');
+  });
+
+  hostSocket.send(JSON.stringify({
+    v: PROTOCOL_VERSION,
+    kind: 'presence-changed',
+    payload: { deviceId: 'peer-disabled', online: true, remoteControlEnabled: false, platform: 'win32' },
+  }));
+  hostSocket.send(JSON.stringify({
+    v: PROTOCOL_VERSION,
+    kind: 'presence-changed',
+    payload: { deviceId: 'peer-disabled', online: false, platform: 'win32' },
+  }));
+  hostSocket.send(JSON.stringify({
+    v: PROTOCOL_VERSION,
+    kind: 'presence-changed',
+    payload: { deviceId: 'peer-normal', online: false, platform: 'win32' },
+  }));
+
+  await waitFor(() => {
+    const raw = fs.readFileSync(registryPath, 'utf8');
+    return !raw.includes('peer-disabled') && raw.includes('peer-normal');
+  });
+  const afterPresence = fs.readFileSync(registryPath, 'utf8');
+  assert.ok(!afterPresence.includes('peer-disabled'), 'expected peer-disabled WOL profile to be purged immediately on online-disabled presence');
+  assert.ok(afterPresence.includes('peer-normal'), 'expected peer-normal WOL profile to be retained on normal offline presence');
+  await host.stop();
+});
+
+test('Host preserves cached WOL profiles when listAccountDeviceViews returns a partial directory', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-wol-partial-'));
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-wol-partial-owner' });
+  let hostSocket = null;
+  let partialMode = false;
+  let peerOtherSyncCount = 0;
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  let host;
+  t.after(async () => {
+    await host?.stop().catch(() => {});
+    wss.close();
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  wss.on('connection', (socket, req) => {
+    const id = req.headers.authorization?.replace('Bearer synthetic-', '');
+    hostSocket = socket;
+    socket.on('message', raw => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.kind === 'hello') {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'hello-ack',
+          payload: {
+            serverProtocolVersion: PROTOCOL_VERSION,
+            deviceId: id,
+            userId: 'synthetic-same-user',
+            capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+          },
+        }));
+      } else if (frame.kind === 'ping') {
+        socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' }));
+      } else if (frame.kind === 'link-open' && (frame.dst === 'peer-missing' || frame.dst === 'peer-other')) {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'link-accept',
+          id: frame.id,
+          src: frame.dst,
+          dst: id,
+          payload: { accepted: true, protocolVersion: PROTOCOL_VERSION, appVersion: 'test' },
+        }));
+      } else if (frame.kind === 'invoke' && frame.payload?.channel === WOL_WAKE_CHANNEL && frame.payload?.args?.[0]?.op === 'profile') {
+        if (frame.dst === 'peer-other') peerOtherSyncCount += 1;
+        const mac = frame.dst === 'peer-missing' ? 'A4:83:E7:12:34:56' : 'A4:83:E7:12:34:58';
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'invoke-result',
+          id: frame.id,
+          src: frame.dst,
+          dst: id,
+          payload: {
+            ok: true,
+            result: {
+              version: 1,
+              interfaces: [
+                { mac, broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+              ],
+              remotePowerEnabled: false,
+            },
+          },
+        }));
+      }
+    });
+  });
+  await once(wss, 'listening');
+  const url = `ws://127.0.0.1:${wss.address().port}`;
+  host = createHostDeviceLink({
+    profileDir: profile,
+    worktree: createHostWorktreeLifecycle(profile),
+    version: 'test',
+    sessionInTurn: () => false,
+    getWsUrl: () => url,
+    getToken: async () => 'synthetic-host',
+    canRegister: () => true,
+    listAccountDeviceViews: async () => partialMode
+      ? {
+          partial: true,
+          devices: [
+            { deviceId: 'host', name: 'Host', platform: 'linux', online: true, remoteControlEnabled: true },
+            { deviceId: 'peer-other', name: 'Peer Other', platform: 'win32', online: true, remoteControlEnabled: true },
+          ],
+        }
+      : {
+          devices: [
+            { deviceId: 'host', name: 'Host', platform: 'linux', online: true, remoteControlEnabled: true },
+            { deviceId: 'peer-missing', name: 'Peer Missing', platform: 'win32', online: true, remoteControlEnabled: true },
+          ],
+        },
+    invoke: async () => ({ status: 404, body: {} }),
+    subscribe: () => () => {},
+    createRuntimeSession: async () => { throw new Error('unused'); },
+    closeRuntimeSession: async () => {},
+  });
+  await host.setEnabled(true);
+  await waitFor(() => host.state().status === 'online' && hostSocket !== null);
+  const registryPath = path.join(profile, 'device-link-wol-registry.json');
+  await waitFor(() => fs.existsSync(registryPath) && fs.readFileSync(registryPath, 'utf8').includes('peer-missing'));
+
+  partialMode = true;
+  hostSocket.send(JSON.stringify({
+    v: PROTOCOL_VERSION,
+    kind: 'presence-changed',
+    payload: { deviceId: 'peer-other', online: true, remoteControlEnabled: true, platform: 'win32' },
+  }));
+  await waitFor(() => peerOtherSyncCount >= 1 && fs.readFileSync(registryPath, 'utf8').includes('peer-other'));
+  const saved = fs.readFileSync(registryPath, 'utf8');
+  assert.ok(saved.includes('peer-missing'), 'expected partial directory to preserve cached peer-missing WOL profile');
+  assert.ok(saved.includes('peer-other'), 'expected newly synced peer-other WOL profile to be persisted');
+  await host.stop();
+});
+
+test('Host reads fresh authoritative empty directory while first-time WOL profile sync is hung and blocks late write-back', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-wol-hung-'));
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-wol-hung-owner' });
+  let hostSocket = null;
+  let dirMode = 'existing';
+  let dirReadCount = 0;
+  let hungProfileFrame = null;
+  let pongCount = 0;
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  let host;
+  t.after(async () => {
+    await host?.stop().catch(() => {});
+    wss.close();
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  wss.on('connection', (socket, req) => {
+    const id = req.headers.authorization?.replace('Bearer synthetic-', '');
+    hostSocket = socket;
+    socket.on('message', raw => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.kind === 'hello') {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'hello-ack',
+          payload: {
+            serverProtocolVersion: PROTOCOL_VERSION,
+            deviceId: id,
+            userId: 'synthetic-same-user',
+            capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+          },
+        }));
+      } else if (frame.kind === 'ping') {
+        pongCount += 1;
+        socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' }));
+      } else if (frame.kind === 'link-open' && (frame.dst === 'peer-existing' || frame.dst === 'peer-hung')) {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'link-accept',
+          id: frame.id,
+          src: frame.dst,
+          dst: id,
+          payload: { accepted: true, protocolVersion: PROTOCOL_VERSION, appVersion: 'test' },
+        }));
+      } else if (frame.kind === 'invoke' && frame.payload?.channel === WOL_WAKE_CHANNEL && frame.payload?.args?.[0]?.op === 'profile') {
+        if (frame.dst === 'peer-hung') {
+          hungProfileFrame = { id: frame.id, src: frame.dst, dst: id, socket };
+          return;
+        }
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'invoke-result',
+          id: frame.id,
+          src: frame.dst,
+          dst: id,
+          payload: {
+            ok: true,
+            result: {
+              version: 1,
+              interfaces: [
+                { mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+              ],
+              remotePowerEnabled: false,
+            },
+          },
+        }));
+      }
+    });
+  });
+  await once(wss, 'listening');
+  const url = `ws://127.0.0.1:${wss.address().port}`;
+  host = createHostDeviceLink({
+    profileDir: profile,
+    worktree: createHostWorktreeLifecycle(profile),
+    version: 'test',
+    sessionInTurn: () => false,
+    getWsUrl: () => url,
+    getToken: async () => 'synthetic-host',
+    canRegister: () => true,
+    listAccountDeviceViews: async () => {
+      dirReadCount += 1;
+      if (dirMode === 'existing') {
+        return {
+          devices: [
+            { deviceId: 'host', name: 'Host', platform: 'linux', online: true, remoteControlEnabled: true },
+            { deviceId: 'peer-existing', name: 'Peer Existing', platform: 'win32', online: true, remoteControlEnabled: true },
+          ],
+        };
+      }
+      if (dirMode === 'with-hung') {
+        return {
+          devices: [
+            { deviceId: 'host', name: 'Host', platform: 'linux', online: true, remoteControlEnabled: true },
+            { deviceId: 'peer-existing', name: 'Peer Existing', platform: 'win32', online: true, remoteControlEnabled: true },
+            { deviceId: 'peer-hung', name: 'Peer Hung', platform: 'win32', online: true, remoteControlEnabled: true },
+          ],
+        };
+      }
+      return { devices: [] };
+    },
+    invoke: async () => ({ status: 404, body: {} }),
+    subscribe: () => () => {},
+    createRuntimeSession: async () => { throw new Error('unused'); },
+    closeRuntimeSession: async () => {},
+  });
+  await host.setEnabled(true);
+  await waitFor(() => host.state().status === 'online' && hostSocket !== null);
+  const registryPath = path.join(profile, 'device-link-wol-registry.json');
+  await waitFor(() => fs.existsSync(registryPath) && fs.readFileSync(registryPath, 'utf8').includes('peer-existing'));
+
+  dirMode = 'with-hung';
+  hostSocket.send(JSON.stringify({
+    v: PROTOCOL_VERSION,
+    kind: 'presence-changed',
+    payload: { deviceId: 'peer-hung', online: true, remoteControlEnabled: true, platform: 'win32' },
+  }));
+  await waitFor(() => hungProfileFrame !== null);
+  const readsBeforeEmpty = dirReadCount;
+
+  dirMode = 'empty';
+  hostSocket.send(JSON.stringify({
+    v: PROTOCOL_VERSION,
+    kind: 'presence-changed',
+    payload: { deviceId: 'peer-trigger', online: true, remoteControlEnabled: true, platform: 'win32' },
+  }));
+  await waitFor(() => dirReadCount > readsBeforeEmpty && !fs.readFileSync(registryPath, 'utf8').includes('peer-existing'));
+
+  hungProfileFrame.socket.send(JSON.stringify({
+    v: PROTOCOL_VERSION,
+    kind: 'invoke-result',
+    id: hungProfileFrame.id,
+    src: hungProfileFrame.src,
+    dst: hungProfileFrame.dst,
+    payload: {
+      ok: true,
+      result: {
+        version: 1,
+        interfaces: [
+          { mac: 'A4:83:E7:12:34:99', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+        ],
+        remotePowerEnabled: false,
+      },
+    },
+  }));
+  const readsAfterRelease = dirReadCount;
+  hostSocket.send(JSON.stringify({
+    v: PROTOCOL_VERSION,
+    kind: 'presence-changed',
+    payload: { deviceId: 'peer-flush', online: true, remoteControlEnabled: true, platform: 'win32' },
+  }));
+  await waitFor(() => dirReadCount > readsAfterRelease);
+  const finalSaved = fs.readFileSync(registryPath, 'utf8');
+  assert.ok(!finalSaved.includes('peer-existing'), 'expected peer-existing to remain purged after authoritative empty directory');
+  assert.ok(!finalSaved.includes('peer-hung'), 'expected late first-time profile reply for peer-hung to be discarded');
+  assert.ok(pongCount >= 0);
+  await host.stop();
+});
+
+test('Host discards late WOL profile reply started from a partial official directory after complete official directory removes the peer', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-wol-partial-removed-'));
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-wol-partial-removed-owner' });
+  let hostSocket = null;
+  let dirMode = 'partial-with-peer';
+  let dirReadCount = 0;
+  let pendingProfileFrame = null;
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  let host;
+  t.after(async () => {
+    await host?.stop().catch(() => {});
+    wss.close();
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  wss.on('connection', (socket, req) => {
+    const id = req.headers.authorization?.replace('Bearer synthetic-', '');
+    hostSocket = socket;
+    socket.on('message', raw => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.kind === 'hello') {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'hello-ack',
+          payload: {
+            serverProtocolVersion: PROTOCOL_VERSION,
+            deviceId: id,
+            userId: 'synthetic-same-user',
+            capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
+          },
+        }));
+      } else if (frame.kind === 'link-open' && frame.dst === 'peer-partial-removed') {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'link-accept',
+          id: frame.id,
+          src: frame.dst,
+          dst: id,
+          payload: { accepted: true, protocolVersion: PROTOCOL_VERSION, appVersion: 'test' },
+        }));
+      } else if (frame.kind === 'invoke' && frame.payload?.channel === WOL_WAKE_CHANNEL && frame.payload?.args?.[0]?.op === 'profile') {
+        if (frame.dst === 'peer-partial-removed' && !pendingProfileFrame) {
+          pendingProfileFrame = { socket, id: frame.id, src: frame.dst, dst: id };
+        }
+      }
+    });
+  });
+  await once(wss, 'listening');
+  const url = `ws://127.0.0.1:${wss.address().port}`;
+  host = createHostDeviceLink({
+    profileDir: profile,
+    worktree: createHostWorktreeLifecycle(profile),
+    version: 'test',
+    sessionInTurn: () => false,
+    getWsUrl: () => url,
+    getToken: async () => 'synthetic-host',
+    canRegister: () => true,
+    listAccountDeviceViews: async () => {
+      dirReadCount += 1;
+      if (dirMode === 'partial-with-peer') {
+        return {
+          partial: true,
+          devices: [
+            { deviceId: 'host', name: 'Host', platform: 'linux', online: true, remoteControlEnabled: true },
+            { deviceId: 'peer-partial-removed', name: 'Peer Partial', platform: 'win32', online: true, remoteControlEnabled: true },
+          ],
+        };
+      }
+      return {
+        devices: [
+          { deviceId: 'host', name: 'Host', platform: 'linux', online: true, remoteControlEnabled: true },
+        ],
+      };
+    },
+    invoke: async () => ({ status: 404, body: {} }),
+    subscribe: () => () => {},
+    createRuntimeSession: async () => { throw new Error('unused'); },
+    closeRuntimeSession: async () => {},
+  });
+  await host.setEnabled(true);
+  await waitFor(() => host.state().status === 'online' && hostSocket !== null);
+  await waitFor(() => pendingProfileFrame !== null);
+
+  const readsBeforeRemoval = dirReadCount;
+  dirMode = 'official-removed';
+  hostSocket.send(JSON.stringify({
+    v: PROTOCOL_VERSION,
+    kind: 'presence-changed',
+    payload: { deviceId: 'peer-trigger', online: true, remoteControlEnabled: true, platform: 'win32' },
+  }));
+  await waitFor(() => dirReadCount > readsBeforeRemoval);
+
+  pendingProfileFrame.socket.send(JSON.stringify({
+    v: PROTOCOL_VERSION,
+    kind: 'invoke-result',
+    id: pendingProfileFrame.id,
+    src: pendingProfileFrame.src,
+    dst: pendingProfileFrame.dst,
+    payload: {
+      ok: true,
+      result: {
+        version: 1,
+        interfaces: [
+          { mac: 'A4:83:E7:55:66:77', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+        ],
+        remotePowerEnabled: false,
+      },
+    },
+  }));
+  const readsAfterReply = dirReadCount;
+  hostSocket.send(JSON.stringify({
+    v: PROTOCOL_VERSION,
+    kind: 'presence-changed',
+    payload: { deviceId: 'peer-flush', online: true, remoteControlEnabled: true, platform: 'win32' },
+  }));
+  await waitFor(() => dirReadCount > readsAfterReply);
+
+  const registryPath = path.join(profile, 'device-link-wol-registry.json');
+  const saved = fs.existsSync(registryPath) ? fs.readFileSync(registryPath, 'utf8') : '';
+  assert.ok(
+    !saved.includes('peer-partial-removed'),
+    'expected late profile reply from partial official directory to be discarded after complete official directory removal',
+  );
+  await host.stop();
 });

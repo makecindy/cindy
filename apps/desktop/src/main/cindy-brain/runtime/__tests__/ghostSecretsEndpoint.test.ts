@@ -8,10 +8,6 @@ import {
   type GhostSecretsVault,
 } from '../ghostSecretsEndpoint.js';
 
-/**
- * 内存假保险库:端点层只关心分派与折叠,不碰 safeStorage。
- * tail 语义与真身(providerSecretStore)对齐:入库即截、读时只回预截值。
- */
 function memVault(saved: Record<string, string> = {}): GhostSecretsVault & {
   data: Record<string, string>;
 } {
@@ -98,7 +94,7 @@ function call(args: {
 
 describe('cindy-brain · ghostSecretsEndpoint(user 凭证只写通道,意识收单)', () => {
   it('GET /secrets → 200 + 每条 user 凭证的 {key, saved}(无明文;短值无 tail)', async () => {
-    const vault = memVault({ api_key: 'sk-secret' }); // 9 字符 < 12,不产指纹
+    const vault = memVault({ api_key: 'sk-secret' });
     const out = await call({
       method: 'GET',
       pathname: '/secrets',
@@ -110,7 +106,7 @@ describe('cindy-brain · ghostSecretsEndpoint(user 凭证只写通道,意识收�
       { key: 'api_key', saved: true },
       { key: 'other', saved: false },
     ]);
-    expect(out.body).not.toContain('sk-secret'); // 只写通道:状态回查绝不带值
+    expect(out.body).not.toContain('sk-secret');
   });
 
   it('GET /secrets 长值 → 附尾 4 位指纹 tail;明文其余部分绝不出现', async () => {
@@ -118,7 +114,7 @@ describe('cindy-brain · ghostSecretsEndpoint(user 凭证只写通道,意识收�
     const out = await call({ method: 'GET', pathname: '/secrets', keys: ['api_key'], vault });
     expect(out.status).toBe(200);
     expect(JSON.parse(out.body ?? '')).toEqual([{ key: 'api_key', saved: true, tail: '1234' }]);
-    expect(out.body).not.toContain('mivo_abcdefgh'); // 指纹之外一个字符都不多给
+    expect(out.body).not.toContain('mivo_abcdefgh');
   });
 
   it('未存值的键即便保险库留有孤儿指纹也不回 tail', async () => {
@@ -241,7 +237,6 @@ describe('cindy-brain · ghostSecretsEndpoint(user 凭证只写通道,意识收�
   });
 
   it('onStored 通知钩子:入库成功才触发,失败/DELETE 不触发;钩子抛错不影响 204', async () => {
-    // 成功 → 触发一次,带 secretKey
     const onStored = vi.fn();
     const okOut = await handleGhostSecretsRequest({
       method: 'PUT',
@@ -256,7 +251,6 @@ describe('cindy-brain · ghostSecretsEndpoint(user 凭证只写通道,意识收�
     expect(onStored).toHaveBeenCalledTimes(1);
     expect(onStored).toHaveBeenCalledWith('api_key');
 
-    // 写失败 → 不触发
     const onStoredFail = vi.fn();
     const failing: GhostSecretsVault = {
       saved: () => false,
@@ -275,7 +269,6 @@ describe('cindy-brain · ghostSecretsEndpoint(user 凭证只写通道,意识收�
     });
     expect(onStoredFail).not.toHaveBeenCalled();
 
-    // DELETE → 不触发(清除不是值得全局提示的事件)
     const onStoredDel = vi.fn();
     await handleGhostSecretsRequest({
       method: 'DELETE',
@@ -288,7 +281,6 @@ describe('cindy-brain · ghostSecretsEndpoint(user 凭证只写通道,意识收�
     });
     expect(onStoredDel).not.toHaveBeenCalled();
 
-    // 钩子抛错 → 入库结果仍是 204(提示挂了不折叠真成功)
     const out = await handleGhostSecretsRequest({
       method: 'PUT',
       pathname: '/secrets/api_key',

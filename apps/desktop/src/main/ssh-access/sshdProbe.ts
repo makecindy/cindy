@@ -1,10 +1,3 @@
-/**
- * What the SSH access target reports about this machine's own sshd: whether it answers on loopback, its port, its host
- * keys and the addresses another device can try. Read-only, no root, no sudo, never changes system settings (macOS
- * Remote Login is only detected, the person turns it on). Shared by the desktop and the Node Host.
- *
- * The banner probe reads at most one line. The target checks loopback; a controller may check a peer's reported addresses.
- */
 import fs from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
@@ -17,7 +10,6 @@ const MAX_CONFIG_BYTES = 256 * 1024;
 const HOST_KEY_TYPES = ['ed25519', 'ecdsa', 'rsa'] as const;
 const HOST_KEY_LINE = /^(ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa) ([A-Za-z0-9+/]{16,1400}={0,2})(?:\s.*)?$/;
 
-/** True when the given host and port greet with an SSH identification line (`SSH-2.0-…`). */
 export function probeSshBanner(port: number, options: { timeoutMs?: number; host?: string } = {}): Promise<boolean> {
   return new Promise((resolve) => {
     let received = '';
@@ -52,10 +44,6 @@ async function readBounded(file: string): Promise<string | null> {
   }
 }
 
-/**
- * The first `Port` in sshd_config (following `Include` of files and `dir/*.conf` globs, as Ubuntu ships), or 22 when the
- * configuration is unreadable or sets none. Parsing stops at the first `Match` block, where Port is not allowed anyway.
- */
 export async function readSshdPort(configFile = '/etc/ssh/sshd_config'): Promise<number> {
   const visited = new Set<string>();
   const scan = async (file: string, depth: number): Promise<number | null> => {
@@ -65,7 +53,6 @@ export async function readSshdPort(configFile = '/etc/ssh/sshd_config'): Promise
     if (content === null) return null;
     for (const raw of content.split('\n')) {
       const line = raw.replace(/#.*/, '').trim();
-      // `Keyword value` or `Keyword=value` (sshd_config(5)).
       const [keyword, value] = line.split(/\s*=\s*|\s+/, 2) as [string, string | undefined];
       const name = keyword?.toLowerCase();
       if (name === 'match') return null;
@@ -90,7 +77,6 @@ export async function readSshdPort(configFile = '/etc/ssh/sshd_config'): Promise
   return (await scan(configFile, 0)) ?? 22;
 }
 
-/** `<type> <base64>` of the readable sshd host public keys (ed25519 first), at most SSH_ACCESS_MAX_HOST_KEYS. */
 export async function readSshHostKeys(dir = '/etc/ssh'): Promise<string[]> {
   const keys: string[] = [];
   for (const type of HOST_KEY_TYPES) {
@@ -102,7 +88,6 @@ export async function readSshHostKeys(dir = '/etc/ssh'): Promise<string[]> {
   return keys;
 }
 
-/** LAN addresses: non-internal IPv4 first, then global or unique-local IPv6 (link-local needs a zone, so it is left out). */
 export function readLanAddresses(interfaces: NodeJS.Dict<os.NetworkInterfaceInfo[]> = os.networkInterfaces()): SshAccessAddress[] {
   const v4: SshAccessAddress[] = [];
   const v6: SshAccessAddress[] = [];
@@ -116,7 +101,6 @@ export function readLanAddresses(interfaces: NodeJS.Dict<os.NetworkInterfaceInfo
   return [...v4, ...v6];
 }
 
-/** The Bonjour name other Macs on the network can resolve; only macOS advertises it by default. */
 export function readMdnsName(platform: NodeJS.Platform | string, hostname = os.hostname()): string | null {
   if (platform !== 'darwin') return null;
   const base = hostname.replace(/\.local\.?$/i, '').split('.')[0] ?? '';

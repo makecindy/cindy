@@ -18,7 +18,6 @@ import { CloudClientError } from './transport';
 import { cloudBusyMessage } from '../../shared/cloudSettingsErrors';
 import type { CloudClientCaller, createCloudSettingsService } from './service';
 
-/** Thin, injectable IPC handlers; the Electron adapter supplies the trusted caller. */
 export function cloudSettingsClientHandlers(
   service: ReturnType<typeof createCloudSettingsService>,
 ) {

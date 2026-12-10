@@ -34,7 +34,7 @@
     "mediaFetchCancelled": "Recuperación remota de medios cancelada",
     "fileMenu": {
       "openBrowser": "Abrir explorador de archivos",
-      "sendToSession": "Enviar a la sesión",
+      "sendToSession": "Enviar a la tarea",
       "copyPath": "Copiar ruta",
       "quickPreview": "Vista previa rápida",
       "revealInBrowser": "Mostrar en el explorador de archivos",
@@ -44,7 +44,7 @@
     }
   },
   "upload": {
-    "shareReceiveFailed": "No se pudo terminar de recibir los archivos compartidos. Libera espacio de almacenamiento y vuelve a abrir esta pantalla para reintentarlo.",
+    "shareReceiveFailed": "No se pudo terminar de recibir el contenido compartido. Vuelve a abrir esta pantalla para reintentarlo.",
     "emptyFile": "Este archivo está vacío y no se puede enviar como archivo adjunto.",
     "fileTooLarge": "El archivo supera {{limit}}, por lo que solo se puede enviar mediante una conexión directa con la computadora, que no está disponible en este momento. Asegúrate de que Cindy esté actualizado en la computadora, mantén esta aplicación abierta y vuelve a intentarlo.",
     "cancelled": "Carga de archivos adjuntos cancelada.",
@@ -103,7 +103,6 @@
     "missingRefinerTargetProvider": "El refinamiento de voz no está disponible. Vuelve a iniciar sesión en {{appName}} e inténtalo de nuevo.",
     "emptyTranscript": "El reconocimiento de voz no devolvió ningún texto. Vuelve a grabar.",
     "speakerFiltered": "Se ignoró la voz de otra persona",
-    "undoRefinement": "Restaurar original",
     "connectionInterrupted": "Se interrumpió la conexión de voz. Comprueba tu red y vuelve a intentarlo.",
     "recognitionStalled": "El reconocimiento de voz dejó de devolver resultados. Inténtalo de nuevo.",
     "transcriptKept": "{{message}} Se conservó el texto reconocido hasta ahora; puedes editarlo directamente.",
@@ -128,5 +127,25 @@
     "noMatches": "No hay destinos coincidentes",
     "clearSearch": "Borrar búsqueda",
     "loadingDevices": "Cargando computadoras…"
+  },
+  "holdToTalk": {
+    "releaseToSend": "Suelta para enviar",
+    "releaseToCancel": "Suelta para cancelar",
+    "releaseToEdit": "Suelta para editar",
+    "secondsLeft": "Quedan {{seconds}} s",
+    "tapToSend": "Cuando termines, toca «Enviar»",
+    "tapLimitReached": "Llegaste a {{seconds}} s. Toca «Enviar»",
+    "cancel": "Cancelar",
+    "edit": "Editar",
+    "send": "Enviar",
+    "listening": "Escuchando",
+    "preparing": "Preparando el reconocimiento de voz…",
+    "accessibilityAction": "Mantener pulsado para hablar",
+    "notice": {
+      "notHeard": "No se entendió. Inténtalo de nuevo",
+      "micDenied": "Primero permite el acceso al micrófono",
+      "unsupported": "El reconocimiento de voz en el dispositivo no está disponible aquí",
+      "failed": "No se pudo empezar a escuchar. Mantén pulsado de nuevo"
+    }
   }
 }

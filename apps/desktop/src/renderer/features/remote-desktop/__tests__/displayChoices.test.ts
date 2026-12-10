@@ -52,7 +52,6 @@ describe('fitted sizes', () => {
 
   it('merges sizes the host limit collapses and keeps a larger-text one', () => {
     const qhd = { width: 2560, height: 1440 };
-    // More space would exceed the host's 2560 limit and lands on the same size.
     expect(listed(fittedChoices(qhd, qhd, qhd, 1.5))).toEqual([
       ['2048x1152', 'larger', false],
       ['2560x1440', 'same', true],

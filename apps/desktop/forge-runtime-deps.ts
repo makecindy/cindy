@@ -3,7 +3,6 @@ import * as path from 'node:path';
 
 type ResolvePackage = (name: string, fromDirs?: string[]) => string;
 
-/** Copy runtime closures, reusing only the exact source package visible to Node. */
 export function copyRuntimeDependencyTrees(
   deps: readonly string[],
   destModules: string,
@@ -16,8 +15,6 @@ export function copyRuntimeDependencyTrees(
     fromDirs?: string[],
   ): void {
     const local = new Map<string, string>();
-    // Reserve all siblings before descending: Node can resolve a sibling even
-    // when it is copied later. The nearest version wins, just as in Node.
     for (const name of names) {
       const source = fs.realpathSync(resolvePackage(name, fromDirs));
       const visible = ancestors.find((level) => level.has(name))?.get(name);

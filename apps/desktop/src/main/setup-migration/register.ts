@@ -1,14 +1,10 @@
-/**
- * Wires new-computer setup to the real installers, stores and device link
- * (docs/product-rules/new-device-setup-migration.md). Business rules live in
- * service/plan/apply/snapshot; this file only adapts existing host modules.
- */
+import { projectSkillList } from '../skillhub/customizationScanHost';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os, { hostname as osHostname } from 'node:os';
 import path from 'node:path';
 
-import { BrowserWindow, ipcMain } from 'electron';
+import { BrowserWindow, ipcMain, type WebContents } from 'electron';
 import type { Maker } from '@cindy/maker-core';
 import {
   SETUP_SNAPSHOT_CHANNEL,
@@ -33,6 +29,7 @@ import {
   type SetupMigrationApplyRequest,
   type SetupMigrationChecklistItem,
   type SetupMigrationDismissRequest,
+  type SetupMigrationReloadResume,
 } from '../../shared/setupMigration.js';
 import {
   activeOwnerScopeKey,
@@ -60,6 +57,7 @@ import { ownerScopedImSecrets } from '../im/ownerScopedStorage.js';
 import { listBotImConnections } from '../im/shared/botImConnectionStore.js';
 import { createLogger } from '../logger.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
+import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
 import { listCustomMcpNamesForSetup, listCustomMcpServers } from '../maker-host/custom-mcp-store.desktop.js';
 import { hydrateCustomProviderHeaders } from '../maker-host/custom-provider-header-secrets.js';
 import { listCustomProviders } from '../maker-host/custom-provider-store.js';
@@ -88,8 +86,8 @@ import {
 } from '../secrets/providerSecretStore.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { setCindySkillEnabled } from '../skillhub/activationPreferences.js';
-import { importLocalSkill, inspectLocalSkill } from '../skillhub/importLocalSkill.js';
-import * as skillInstallService from '../skillhub/installService.js';
+import { importLocalSkill, inspectLocalSkill } from '../skillhub/importLocalSkill.desktop.js';
+import * as skillInstallService from '../skillhub/installService.desktop.js';
 import { tryAcquireSkillInstallLock } from '../skillhub/installLock.js';
 import { scanAllSkills, type Skill } from '../skillhub/scanner.js';
 import { joinSharedSkillPreparation } from '../skillhub/sharedSkillPreparation.js';
@@ -111,17 +109,13 @@ import { BUILTIN_SECRET_NAMES } from '../../shared/setupMigration.js';
 const log = createLogger('setup-migration');
 
 export interface RegisterSetupMigrationOptions {
+  hostClient?: boolean;
+  setHostPluginEnabled?: ReturnType<typeof import('./apply.js').hostSetupPluginEnable>;
   getMaker(): Maker;
   getManagedSkillRoots(): readonly string[];
   getBuiltInSkills(): readonly BuiltInSkillDescriptor[];
-  /**
-   * Joins the shared Skill preparation before installed Skills are scanned, for both the
-   * snapshot this computer sends and the plan it builds. Startup only warms it up.
-   */
   prepareSharedSkills?(): Promise<void>;
-  /** Window the keys/SSH question is shown over on this computer. */
   getMainWindow(): BrowserWindow | null;
-  /** Earlier-version data was brought over during this process's sign-in. */
   getLegacyMigrated(): boolean;
 }
 
@@ -168,12 +162,19 @@ function normalizeState(raw: unknown): PersistedSetupMigrationState {
         }).slice(0, 200)
       : [];
     lastRun = {
+      ...(typeof lastRunRaw.sourceDeviceId === 'string' && lastRunRaw.sourceDeviceId.length > 0 && lastRunRaw.sourceDeviceId.length <= 512
+        ? { sourceDeviceId: lastRunRaw.sourceDeviceId }
+        : {}),
       sourceName: typeof lastRunRaw.sourceName === 'string' ? lastRunRaw.sourceName.slice(0, 200) : '',
       finishedAt: typeof lastRunRaw.finishedAt === 'number' ? lastRunRaw.finishedAt : 0,
       checklist,
     };
   }
-  return { lastRun, suggestionDismissed: value.suggestionDismissed === true };
+  return {
+    lastRun,
+    suggestionDismissed: value.suggestionDismissed === true,
+    ...(value.pendingMigrationOffer === true ? { pendingMigrationOffer: true } : {}),
+  };
 }
 
 const stateFile = createOverrideSettingsFile<PersistedSetupMigrationState>({
@@ -259,25 +260,38 @@ function broadcastSkillsChanged(): void {
     try {
       win.webContents.send('skillhub:local-state-changed');
     } catch {
-      // Window closed.
     }
   }
 }
 
-/** `SHA256:…` of an OpenSSH public key line, as `ssh-keygen -lf` prints it. */
 function sshPublicKeyFingerprint(line: string): string | null {
   const blob = line.split(' ')[1];
   if (!blob) return null;
   return `SHA256:${createHash('sha256').update(Buffer.from(blob, 'base64')).digest('base64').replace(/=+$/, '')}`;
 }
 
-/** Key comment the other computer and the servers show for this computer's new key. */
 function setupSshKeyComment(): string {
   const host = osHostname().replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 100) || 'computer';
   return `cindy-setup@${host}`;
 }
 
-/** IM channels configured on this computer (personal secrets, bot connections, and official hooks). */
+async function listConnectedBuiltinOAuthProviders(): Promise<Array<{ id: string; name: string }>> {
+  try {
+    const providers = await getDesktopProviderService().listProviders({ allowSideEffects: false });
+    return providers
+      .filter(
+        (provider) =>
+          provider.source === 'builtin' &&
+          provider.id !== 'xd' &&
+          provider.auth?.method === 'oauth' &&
+          provider.connected,
+      )
+      .map((provider) => ({ id: provider.id, name: provider.name }));
+  } catch {
+    return [];
+  }
+}
+
 function configuredImChannels(): string[] {
   const channels = new Set<string>();
   for (const [channel, key] of IM_CHANNEL_SECRETS) {
@@ -288,27 +302,22 @@ function configuredImChannels(): string[] {
       if (connection.channel) channels.add(connection.channel);
     }
   } catch {
-    // Ignore unreadable/unavailable bot IM store during setup hint collection.
   }
   try {
     for (const channel of readConfiguredOfficialImChannelsForSetup()) {
       channels.add(channel);
     }
   } catch {
-    // Ignore uninitialized hook control store during setup hint collection.
   }
   return [...channels];
 }
 
-/** Other computer: copies only keys of the requested items that it actually has. */
 async function collectSetupSecrets(request: SetupTransferSecretsRequest): Promise<SetupSecretBundle> {
   const bundle: SetupSecretBundle = { providers: [], mcpServers: [], builtinKeys: [], plugins: [] };
   if (request.providers.length > 0) {
     const wanted = new Set(request.providers);
     for (const config of await listCustomProviders()) {
       if (!wanted.has(config.id) || !isUserProvider(config.id)) continue;
-      // OAuth and subscription connections are signed in again; nothing of theirs is copied.
-      // `auth.method === 'none'` is still allowed so URL credentials and custom headers can move.
       if (config.auth && config.auth.method !== 'apiKey' && config.auth.method !== 'none') continue;
       const keys: Record<string, string> = {};
       for (const agent of CUSTOM_PROVIDER_AGENTS) {
@@ -350,7 +359,6 @@ async function collectSetupSecrets(request: SetupTransferSecretsRequest): Promis
   return bundle;
 }
 
-/** Other computer: the names its person is asked about, from its own data only. */
 async function describeSetupSecrets(request: SetupTransferSecretsRequest): Promise<string[]> {
   const names: string[] = [];
   if (request.providers.length > 0) {
@@ -378,8 +386,39 @@ async function describeSetupSecrets(request: SetupTransferSecretsRequest): Promi
   return names;
 }
 
+function readReloadResume(raw: unknown): SetupMigrationReloadResume | null {
+  if (!raw || typeof raw !== 'object' || !('action' in raw)) return null;
+  const isItemId = (id: unknown): id is string => typeof id === 'string' && id.length > 0 && id.length <= 1024;
+  const record = raw as Record<string, unknown>;
+  switch (raw.action) {
+    case 'guide':
+      return {
+        action: 'guide',
+        manual: record.manual === true,
+        migration: record.migration === true,
+        legacyMigrated: record.legacyMigrated === true,
+        hasOtherDesktops: record.hasOtherDesktops === true,
+      };
+    case 'open-item':
+      return isItemId(record.itemId) ? { action: 'open-item', itemId: record.itemId } : null;
+    case 'walkthrough':
+      return Array.isArray(record.itemIds) && record.itemIds.length <= 200 && record.itemIds.every(isItemId)
+        ? { action: 'walkthrough', itemIds: record.itemIds }
+        : null;
+    case 'checklist-banner':
+      return { action: 'checklist-banner' };
+    default:
+      return null;
+  }
+}
+
 export function registerSetupMigration(options: RegisterSetupMigrationOptions): void {
   const rendererHost = registerSetupMigrationRendererHost();
+  const resumeByWindow = new WeakMap<WebContents, {
+    generation: number;
+    expiresAt: number;
+    resume: SetupMigrationReloadResume;
+  }>();
   const market = () => getPluginMarketService();
 
   const globalSkills = async (): Promise<Skill[]> => {
@@ -389,6 +428,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
       options.getMaker(),
       options.getManagedSkillRoots(),
       options.getBuiltInSkills(),
+      projectSkillList,
     );
     const byName = new Map<string, Skill>();
     for (const skill of result.skills) {
@@ -416,6 +456,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
     let skillNamesPromise: Promise<Set<string>> | null = null;
     let marketSourceNamesPromise: Promise<Set<string>> | null = null;
     let builtinToolsPromise: ReturnType<ReturnType<typeof getPluginRegistry>['listPlugins']> | null = null;
+    let connectedBuiltinOAuthPromise: Promise<Set<string>> | null = null;
     let imChannels: Set<string> | null = null;
     let deviceLinkSettings: ReturnType<typeof readDeviceLinkSettings> | null = null;
 
@@ -429,6 +470,10 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
         .listSources()
         .then((sources) => new Set(sources.map((source) => source.name))));
     const getBuiltinTools = () => (builtinToolsPromise ??= getPluginRegistry().listPlugins(undefined, true));
+    const getConnectedBuiltinOAuthIds = () =>
+      (connectedBuiltinOAuthPromise ??= listConnectedBuiltinOAuthProviders().then(
+        (providers) => new Set(providers.map((provider) => provider.id)),
+      ));
     const getImChannels = () => (imChannels ??= new Set(configuredImChannels()));
     const getDeviceLinkSettings = () => (deviceLinkSettings ??= readDeviceLinkSettings());
 
@@ -457,9 +502,9 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
         case 'provider-sign-in':
           if (!item.ref) return null;
           if (hasGenericOAuthLogin(item.ref)) return true;
-          return item.ref === 'xai' ? hasGrokOAuthLogin(item.ref) : null;
+          if (item.ref === 'xai' && hasGrokOAuthLogin(item.ref)) return true;
+          return getConnectedBuiltinOAuthIds().then((ids) => (ids.has(item.ref!) ? true : null));
         case 'mcp-token':
-          // Unknown/failed copies remain actionable; manual and existing done are kept by service.
           return item.mcpCredentialsCopied === true;
         case 'builtin-key':
           return item.ref && (PROVIDER_SECRET_IDS as readonly string[]).includes(item.ref)
@@ -473,9 +518,11 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
           const toolId = item.ref ?? 'computer';
           return getBuiltinTools().then((items) => items.find((tool) => tool.id === toolId)?.effectiveEnabled === true);
         }
+        case 'android-automation': {
+          const toolId = item.ref ?? 'android';
+          return getBuiltinTools().then((items) => items.find((tool) => tool.id === toolId)?.effectiveEnabled === true);
+        }
         case 'ssh-host': {
-          // Configured here since (by the user, or a later setup run). If an earlier run left
-          // an unverified entry after rollback failure, require a live ready connection.
           if (!item.ref) return null;
           const host = getRemoteSshPool().get(item.ref);
           if (!host) return null;
@@ -583,6 +630,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
       return complete;
     },
     sshHostIds: localSshHostIds,
+    connectedBuiltinOAuthIds: async () => new Set((await listConnectedBuiltinOAuthProviders()).map((p) => p.id)),
     transfer: (deviceId) => ({
       transfer: (input) =>
         requestSetupTransfer(
@@ -636,6 +684,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
       setSkillEnabled,
     }),
     settingsGroups: SETUP_SETTINGS_GROUPS,
+    hostClient: options.hostClient,
     apply: {
       marketNames: async () => new Set((await market().listSources()).map((source) => source.name)),
       addMarketSource: async (source) => {
@@ -653,7 +702,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
         const result = await market().install(
           pluginId,
           { ...installOptions, allowSourceReplacement: false },
-          { consent: { prompt, initiator: 'user' } },
+          { consent: { prompt, initiator: 'user' }, installSource: 'migration_restore' },
         );
         return ghostRef(result.ghost);
       },
@@ -662,6 +711,10 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
         return ghost ? ghostRef(ghost) : null;
       },
       setPluginEnabled: async (ghost, enabled) => {
+        if (options.hostClient) {
+          if (!options.setHostPluginEnabled) throw new Error('HOST_NOT_READY');
+          return options.setHostPluginEnabled(ghost, enabled);
+        }
         await setGhostEnabledForUser(ghost.instanceKey, enabled, ghost.approval);
       },
       installSkill: async (name, catalogScope) => {
@@ -690,15 +743,23 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
     createChecklistDoneChecker,
     legacyMigrated: () => options.getLegacyMigrated(),
     looksNew: async () => {
-      // A cloud instance is set up by its provisioning, not as a new computer; Settings still opens migration.
       if (getInstanceConfig() !== null) return false;
       const ghosts = listGhosts().filter((ghost) => ghost.builtin !== true);
       if (ghosts.length > 0) {
         const snapshot = await market().snapshot({ discoveryOnly: true });
-        const defaults = new Set(
-          snapshot.items.filter((item) => item.defaultInstall).map((item) => item.ghostId),
-        );
-        if (ghosts.some((ghost) => !defaults.has(ghost.manifest.id))) return false;
+        if (snapshot.unavailableReason === null) {
+          const defaults = new Set(
+            snapshot.items.filter((item) => item.defaultInstall).map((item) => item.ghostId),
+          );
+          if (ghosts.some((ghost) => !defaults.has(ghost.manifest.id))) return false;
+        } else {
+          const knownNonDefaults = new Set(
+            snapshot.items.filter((item) => !item.defaultInstall).map((item) => item.ghostId),
+          );
+          if (ghosts.some((ghost) => ghost.namespace === 'local' || knownNonDefaults.has(ghost.manifest.id))) {
+            return false;
+          }
+        }
       }
       if ((await listCustomProviders()).some((provider) => isUserProvider(provider.id))) return false;
       return (await listCustomMcpServers()).length === 0;
@@ -710,8 +771,6 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
       readRendererPrefs: () => rendererHost.read(),
       readPlugins: async () => {
         const snapshot = await market().snapshot({ discoveryOnly: true });
-        // Without the official catalog only custom-market items come back; the local
-        // install records still know which plugins came from the official market.
         const catalogUnavailable = snapshot.unavailableReason !== null;
         const installedServerRecords = catalogUnavailable
           ? await market().installedServerMarketRecords().catch((error: unknown) => {
@@ -778,7 +837,14 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
       },
       readHints: async () => {
         const secretStore = getProviderSecretStore();
-        const builtinKeys = PROVIDER_SECRET_IDS.filter((id) => id !== 'xd' && secretStore.has(id));
+        const installedGhostIds = new Set(listGhosts().map((ghost) => ghost.manifest.id));
+        const builtinKeys = PROVIDER_SECRET_IDS.filter((id) => {
+          if (id === 'xd' || id === 'xai') return false;
+          if ((id === 'brave' || id === 'tavily') && installedGhostIds.has('cindy-web-search')) return false;
+          if (id === 'mivo' && installedGhostIds.has('xd-mivo')) return false;
+          return secretStore.has(id);
+        });
+        const builtinOAuthProviders = await listConnectedBuiltinOAuthProviders();
         const imChannels = configuredImChannels();
         let sshHostCount = 0;
         try {
@@ -786,7 +852,12 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
         } catch {
           sshHostCount = 0;
         }
-        return { builtinKeys, imChannels, sshHostCount };
+        return {
+          builtinKeys,
+          imChannels,
+          sshHostCount,
+          ...(builtinOAuthProviders.length > 0 ? { builtinOAuthProviders } : {}),
+        };
       },
       readSshHosts: listSetupSshHosts,
     },
@@ -838,12 +909,14 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
     assertTrustedAppRendererEvent(event);
     return service.sources();
   });
-  ipcMain.handle(SETUP_MIGRATION_IPC.PREVIEW, (event, deviceId: unknown) => {
+  ipcMain.handle(SETUP_MIGRATION_IPC.PREVIEW, (event, deviceId: unknown, rawOptions?: unknown) => {
     assertTrustedAppRendererEvent(event);
     if (typeof deviceId !== 'string' || deviceId.length === 0 || deviceId.length > 200) {
       throwIpcError('INVALID_PARAMS', 'deviceId required');
     }
-    return service.preview(deviceId, event.sender.id);
+    const forceRefresh =
+      Boolean(rawOptions && typeof rawOptions === 'object' && (rawOptions as { forceRefresh?: unknown }).forceRefresh === true);
+    return service.preview(deviceId, event.sender.id, forceRefresh ? { forceRefresh: true } : undefined);
   });
   ipcMain.handle(SETUP_MIGRATION_IPC.APPLY, (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);
@@ -862,13 +935,34 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
     assertTrustedAppRendererEvent(event);
     return service.state();
   });
+  ipcMain.handle(SETUP_MIGRATION_IPC.RELOAD_RESUME, (event, generation: unknown, raw?: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const active = getActiveAppSession();
+    if (event.sender !== options.getMainWindow()?.webContents || !active.dataOwnerId ||
+        isAppSessionBoundaryPending() || generation !== active.generation) return null;
+    if (raw !== undefined) {
+      const resume = readReloadResume(raw);
+      if (resume) resumeByWindow.set(event.sender, { generation: active.generation, expiresAt: Date.now() + 30_000, resume });
+      return null;
+    }
+    const entry = resumeByWindow.get(event.sender);
+    resumeByWindow.delete(event.sender);
+    return entry && entry.generation === active.generation && entry.expiresAt > Date.now() ? entry.resume : null;
+  });
   ipcMain.handle(SETUP_MIGRATION_IPC.DISMISS, (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);
     return service.dismiss(parseDismissRequest(raw));
   });
-  ipcMain.handle(SETUP_MIGRATION_IPC.FIRST_RUN_GUIDE, (event) => {
+  ipcMain.handle(SETUP_MIGRATION_IPC.FIRST_RUN_GUIDE, (event, rawOptions?: unknown) => {
     assertTrustedAppRendererEvent(event);
-    return service.firstRunGuide();
+    const options =
+      rawOptions && typeof rawOptions === 'object'
+        ? {
+            recheck: (rawOptions as { recheck?: unknown }).recheck === true,
+            pendingOnly: (rawOptions as { pendingOnly?: unknown }).pendingOnly === true,
+          }
+        : undefined;
+    return service.firstRunGuide(options?.recheck || options?.pendingOnly ? options : undefined);
   });
 }
 
@@ -895,6 +989,7 @@ export function parseApplyRequest(raw: unknown): SetupMigrationApplyRequest {
 export function parseDismissRequest(raw: unknown): SetupMigrationDismissRequest {
   const value = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   if (value.kind === 'checklist') return { kind: 'checklist' };
+  if (value.kind === 'pending-offer') return { kind: 'pending-offer' };
   if (value.kind === 'checklist-item' && typeof value.id === 'string' && value.id.length <= 600) {
     return { kind: 'checklist-item', id: value.id };
   }

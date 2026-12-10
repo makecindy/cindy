@@ -4,10 +4,6 @@ import { ExternalLink } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/lib/toast';
 
-/**
- * A setting this page leaves to the instance's own settings: one step to its remote desktop
- * instead of a dead end. Navigation only; the instance's own page makes the change.
- */
 export function CloudDesktopFallback({
   deviceId,
   name,
@@ -16,10 +12,8 @@ export function CloudDesktopFallback({
   disabled = false,
 }: {
   deviceId: string;
-  /** The instance's display name. */
   name: string;
   label?: string;
-  /** What to change there; defaults to a generic note. */
   description?: ReactNode;
   disabled?: boolean;
 }) {
@@ -39,7 +33,6 @@ export function CloudDesktopFallback({
       )}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="min-w-0 flex-1 text-12 leading-[1.6] text-[var(--settings-section-desc)]">
-          {/* As the client asks to finish on the other computer. */}
           {description ?? t('bots.remoteSettings.finishOnHost', { device: name })}
         </p>
         <Button

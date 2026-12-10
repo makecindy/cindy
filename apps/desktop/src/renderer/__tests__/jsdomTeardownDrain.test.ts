@@ -1,13 +1,4 @@
 // @vitest-environment jsdom
-// Tier: unit/jsdom. Protects the jsdom teardown barrier against React 19
-// scheduler `setImmediate` callbacks racing with Vitest's `setTimeout(0)`
-// environment teardown (`ReferenceError: window is not defined`).
-// Failure modes covered:
-// 1. Queued `setImmediate` callbacks — including continuations re-queued from
-//    within a callback (e.g. React scheduler yielding on `hasMoreWork`) — must
-//    execute while `window` is still defined before the drain resolves.
-// 2. Self-requeueing loops must terminate cleanly at the `maxTurns` bound.
-// 3. Active fake timers must not stall teardown draining.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { drainPendingJsdomImmediates } from '../../test/vitest/jsdom-teardown-setup';

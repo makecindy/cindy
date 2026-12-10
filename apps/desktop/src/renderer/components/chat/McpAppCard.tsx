@@ -1,4 +1,4 @@
-import { mcpAppInitialHeight } from '@cindy/maker-shared/mcp-apps';
+import { MCP_APP_OFFSCREEN_KEEP_MS, MCP_APP_WINDOW_RETENTION_LIMIT, mcpAppInitialHeight } from '../../../shared/mcpApps';
 import { Maximize2 } from 'lucide-react';
 import { parseMcpAppSource, parseMcpAppCustomMcp, isExceptionalPluginSource } from '@cindy/maker-shared/mcp-apps';
 import { McpAppPermissionPrompt } from './McpAppPermissionPrompt';
@@ -31,10 +31,8 @@ import { getDraft } from '@/lib/composerDraftStore';
 import { getDataOwnerGeneration, isDataOwnerIdCurrent } from '@/contexts/dataOwnerGeneration';
 import { appendMcpAppComposerAttachment } from '@/lib/mcpAppComposerAttachment';
 
-// Local diagnostics only: renderer logs remain excluded from log uploads. Never
-// log the original exception; it may contain HTML, tool data or credential URLs.
 const appFailureCodes = new Set([
-  'MCP_APP_FILES_LOCAL_ONLY', 'MCP_APP_REQUEST_FAILED', 'MCP_APP_SANDBOX_FAILED',
+  'MCP_APP_FILES_LOCAL_ONLY', 'MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY', 'MCP_APP_REQUEST_FAILED', 'MCP_APP_SANDBOX_FAILED',
   'MCP_APP_INITIALIZATION_FAILED', 'MCP_APP_INITIALIZE_FAILED', 'MCP_APP_INITIALIZATION_TIMEOUT',
   'MCP_APP_OPEN_TIMEOUT', 'MCP_APP_OPEN_CANCELLED', 'MCP_APP_CARD_UNAVAILABLE',
   'MCP_APP_CARD_TOO_LARGE', 'MCP_APP_DOCUMENT_TOO_LARGE', 'MCP_APP_INVALID_DOCUMENT',
@@ -52,8 +50,6 @@ const MCP_APP_LOADING_INDICATOR_DELAY_MS = 400;
 const MCP_APP_HEIGHT_FALLBACK_DELAY_MS = 500;
 const MCP_APP_RESTORED_SHRINK_GRACE_MS = 2_000;
 const MCP_APP_INITIAL_TOOL_LAYOUT_LIMIT_MS = 15_000;
-// A history page can mount several cards in one React commit. Read all settled
-// column widths before React commits any of their restored heights.
 const pendingHeightRestores = new Set<() => void>();
 function afterCardLayout(restore: () => void): () => void {
   if (!pendingHeightRestores.size) queueMicrotask(() => {
@@ -66,10 +62,7 @@ function afterCardLayout(restore: () => void): () => void {
   return () => { pendingHeightRestores.delete(restore); };
 }
 
-const MCP_APP_OFFSCREEN_KEEP_MS = 5_000;
-const MCP_APP_OFFSCREEN_KEEP_LIMIT = 2;
-// §8.7: one renderer-wide expiry timer, at most two five-second local leases.
-const retainedLocalViews = new Map<object, { expiresAt: number; release(): void }>();
+const retainedLocalViews = new Map<object, { offscreenSince: number; release(): void }>();
 let retainedLocalViewsTimer: ReturnType<typeof setTimeout> | undefined;
 function scheduleRetainedLocalViews(): void {
   clearTimeout(retainedLocalViewsTimer);
@@ -78,19 +71,19 @@ function scheduleRetainedLocalViews(): void {
   if (!next) return;
   retainedLocalViewsTimer = setTimeout(() => {
     const now = Date.now();
-    for (const [key, item] of retainedLocalViews) if (item.expiresAt <= now) {
+    for (const [key, item] of retainedLocalViews) if (item.offscreenSince + MCP_APP_OFFSCREEN_KEEP_MS <= now) {
       retainedLocalViews.delete(key); item.release();
     }
     scheduleRetainedLocalViews();
-  }, Math.max(0, next.expiresAt - Date.now()));
+  }, Math.max(0, next.offscreenSince + MCP_APP_OFFSCREEN_KEEP_MS - Date.now()));
 }
 function forgetRetainedLocalView(key: object): void {
   if (retainedLocalViews.delete(key)) scheduleRetainedLocalViews();
 }
 function retainLocalView(key: object, release: () => void): void {
-  if (retainedLocalViews.has(key)) return; // Repeated observer events never renew the lease.
-  retainedLocalViews.set(key, { expiresAt: Date.now() + MCP_APP_OFFSCREEN_KEEP_MS, release });
-  while (retainedLocalViews.size > MCP_APP_OFFSCREEN_KEEP_LIMIT) {
+  if (retainedLocalViews.has(key)) return;
+  retainedLocalViews.set(key, { offscreenSince: Date.now(), release });
+  while (retainedLocalViews.size > MCP_APP_WINDOW_RETENTION_LIMIT) {
     const [oldest, item] = retainedLocalViews.entries().next().value!;
     retainedLocalViews.delete(oldest); item.release();
   }
@@ -108,7 +101,6 @@ function logAppFailure(error: unknown, phase: 'open' | 'sandbox' | 'initialize' 
   const stage = code.endsWith('_TIMEOUT') ? 'timeout' : code === 'MCP_APP_SANDBOX_FAILED' ? 'sandbox' : phase;
   const event = phase === 'exit-fullscreen' ? 'App fullscreen exit not delivered' : 'App View failed';
   const write = (card: string) => createLogger('mcp-apps').warn(event, { code, stage, card });
-  // A stable digest supports correlation without writing task/card identifiers.
   void (async () => {
     try {
       const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([sessionId, clientId])));
@@ -117,11 +109,63 @@ function logAppFailure(error: unknown, phase: 'open' | 'sandbox' | 'initialize' 
   })();
 }
 
-function hostContext(locale: string, element: HTMLElement, fixed = false): Record<string, unknown> {
-  const style = getComputedStyle(document.documentElement);
+let cachedHostClassName: string | undefined;
+let cachedHostDataTheme: string | undefined;
+let cachedHostStyleCssText: string | undefined;
+let cachedThemeVarsText: string | undefined;
+let cachedHostStyleVariables: Record<string, string> | undefined;
+
+function readHostStyleVariables(root: HTMLElement): Record<string, string> {
+  const className = root.className;
+  const dataTheme = root.dataset.theme ?? '';
+  const cssText = root.style.cssText;
+  const themeVarsText = document.getElementById('theme-vars')?.textContent ?? '';
+  if (
+    cachedHostStyleVariables &&
+    cachedHostClassName === className &&
+    cachedHostDataTheme === dataTheme &&
+    cachedHostStyleCssText === cssText &&
+    cachedThemeVarsText === themeVarsText
+  ) {
+    return cachedHostStyleVariables;
+  }
+  const style = getComputedStyle(root);
   const variable = (name: string) => style.getPropertyValue(name).trim();
+  const variables: Record<string, string> = {
+    '--color-background-primary': variable('--surface'),
+    '--color-background-secondary': variable('--surface-elevated'),
+    '--color-background-tertiary': variable('--surface-hover'),
+    '--color-text-primary': variable('--text-primary'),
+    '--color-text-secondary': variable('--text-secondary'),
+    '--color-text-tertiary': variable('--text-tertiary'),
+    '--color-border-primary': variable('--border-default'),
+    '--color-border-secondary': variable('--border-subtle'),
+    '--color-text-danger': variable('--error-fg'),
+    '--color-text-warning': variable('--warning-fg'),
+    '--font-sans': variable('--font-sans') || style.fontFamily,
+    '--font-mono': variable('--font-mono'),
+    '--border-radius-md': '8px',
+  };
+  cachedHostClassName = className;
+  cachedHostDataTheme = dataTheme;
+  cachedHostStyleCssText = cssText;
+  cachedThemeVarsText = themeVarsText;
+  cachedHostStyleVariables = variables;
+  return variables;
+}
+
+function invalidateHostStyleVariablesCache(): void {
+  cachedHostClassName = undefined;
+  cachedHostDataTheme = undefined;
+  cachedHostStyleCssText = undefined;
+  cachedThemeVarsText = undefined;
+  cachedHostStyleVariables = undefined;
+}
+
+function hostContext(locale: string, element: HTMLElement, fixed = false): Record<string, unknown> {
+  const root = document.documentElement;
   return {
-    theme: document.documentElement.classList.contains('dark') ? 'dark' : 'light',
+    theme: root.classList.contains('dark') ? 'dark' : 'light',
     locale,
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     platform: 'desktop',
@@ -132,21 +176,7 @@ function hostContext(locale: string, element: HTMLElement, fixed = false): Recor
     },
     ...(!fixed || element.clientWidth > 0 && element.clientHeight > 0 ? { containerDimensions: { width: Math.round(element.clientWidth), ...(fixed ? { height: Math.round(element.clientHeight) } : { maxHeight: MCP_APP_MAX_HEIGHT }) } } : {}),
     styles: {
-      variables: {
-        '--color-background-primary': variable('--surface'),
-        '--color-background-secondary': variable('--surface-elevated'),
-        '--color-background-tertiary': variable('--surface-hover'),
-        '--color-text-primary': variable('--text-primary'),
-        '--color-text-secondary': variable('--text-secondary'),
-        '--color-text-tertiary': variable('--text-tertiary'),
-        '--color-border-primary': variable('--border-default'),
-        '--color-border-secondary': variable('--border-subtle'),
-        '--color-text-danger': variable('--error-fg'),
-        '--color-text-warning': variable('--warning-fg'),
-        '--font-sans': variable('--font-sans') || style.fontFamily,
-        '--font-mono': variable('--font-mono'),
-        '--border-radius-md': '8px',
-      },
+      variables: readHostStyleVariables(root),
     },
   };
 }
@@ -163,7 +193,6 @@ interface McpAppCardProps {
   chrome?: 'card' | 'panel';
   sizing?: 'content' | 'fill' | 'sidebar-section';
   source?: McpAppResourceSource | 'session';
-  /** Explicit origin for a Session page. null is the local provider. */
   pageSessionDeviceId?: string | null;
   onPageReady?(ready: boolean): void;
   onManagePlugin?(): void;
@@ -189,7 +218,6 @@ export function McpAppCard(props: McpAppCardProps) {
       : props.sessionId === null ? undefined : getStickySessionDeviceId(props.sessionId),
     () => undefined,
   );
-  // Shared-task peers can read history, but must not create an interactive View.
   if (isSharedTaskPeer(deviceId) && props.source !== 'session') {
     const title = props.title ? t('mcpApps.cardTitle', { title: props.title }) : t('mcpApps.appName');
     return (
@@ -207,7 +235,6 @@ export function McpAppCard(props: McpAppCardProps) {
   return <InteractiveMcpAppCard {...props} deviceId={deviceId} />;
 }
 
-/** Untrusted HTML always sits across an origin boundary, without Cindy's preload. */
 function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, deviceId, plugin, source, composerPlacement, contextSource, onUnavailable, onPageReady, onManagePlugin, customMcp, initialHeight, chrome = 'card', sizing = 'content' }: McpAppCardProps & { deviceId?: string }) {
   const { t, i18n } = useTranslation();
   const [canFullscreen, setCanFullscreen] = useState(false);
@@ -215,6 +242,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
   const isPageSession = source === 'session';
   const declaredSource = isPageSession ? undefined : source;
   const composerActionId = declaredSource?.composerAction?.id;
+  const localPlugin = deviceId === undefined && Boolean(plugin || source);
   const pageReady = useRef(onPageReady); pageReady.current = onPageReady;
   const card = useRef<HTMLDialogElement>(null);
   const root = useRef<HTMLDivElement>(null);
@@ -254,15 +282,12 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     if (fixed) return;
     if (sidebarHeightKey) { setHeight(sidebarHeights?.get(sidebarHeightKey)); return; }
     if (!rememberLayout) { setHeight(undefined); return; }
-    // The session sets its column width in a parent layout effect, after the
-    // card's effect. Read the settled width and apply the height before paint.
     return afterCardLayout(() => {
       if (root.current) setHeight(heights.get(heightKey, root.current.clientWidth));
     });
   }, [heightKey, heights, rememberLayout, fixed, sidebarHeights, sidebarHeightKey]);
 
   useEffect(() => {
-    // A failed View collapses; observe the card so its retry stays visible.
     const element = card.current;
     if (!element) return;
     let intersecting = !!composerActionId;
@@ -272,9 +297,10 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       const regionVisible = isPluginUiElementVisible(element);
       const next = intersecting && windowVisible && regionVisible;
       if (composerActionId && !next) unavailableRef.current?.();
+      const wasVisible = visibleRef.current;
       visibleRef.current = next;
       if (!windowVisible) releaseAllRetainedLocalViews();
-      if (!composerActionId && !next && windowVisible && regionVisible && deviceId === undefined && controllerRef.current?.document) {
+      if ((wasVisible || retainedLocalViews.has(retentionKey)) && !composerActionId && !next && windowVisible && regionVisible && deviceId === undefined && controllerRef.current?.document) {
         retainLocalView(retentionKey, () => setRetained(false));
         setRetained(true);
       } else {
@@ -283,8 +309,6 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       }
       setVisible(next);
     };
-    // The native button already passed the visible composer gate. Its inert
-    // action frame has no viewport share to observe and can never be retained.
     const observer = composerActionId ? undefined : new IntersectionObserver(([entry]) => {
       intersecting = entry.isIntersecting;
       update();
@@ -294,8 +318,6 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     document.addEventListener('visibilitychange', update);
     const stopWindowHidden = window.electronAPI?.onWindowHiddenChange?.((hidden) => { windowHidden = hidden; update(); });
     const stopRegions = subscribePluginUiRegions(() => {
-      // Sidebar/panel visibility updates the document data attribute rather than
-      // the theme class. Repaint this card without observing the whole document.
       backdropPaintRef.current?.();
       update();
     });
@@ -349,8 +371,6 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     const scheduleRestoredShrink = () => {
       if (restoredHeight === undefined || revealedAt === undefined) return;
       const limit = revealedAt + MCP_APP_INITIAL_TOOL_LAYOUT_LIMIT_MS;
-      // The reply goes to the guest first. Give its promise handler and the SDK's
-      // layout observer time to report. If nothing changes, use the last report.
       const deadline = initialToolActive ? limit : Math.min(limit, Math.max(
         revealedAt + MCP_APP_RESTORED_SHRINK_GRACE_MS,
         (toolSettledAt ?? -Infinity) + MCP_APP_HEIGHT_FALLBACK_DELAY_MS,
@@ -379,15 +399,10 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         `cindy-mcp-app://${localViewId}`,
       );
     };
-    // The same declared View may be placed on multiple messages in one task.
     const draftResourceKey = (key: string) => composerPlacement ? JSON.stringify([composerPlacement, key]) : key;
-    // Drafts are stored per data owner. A delivery that arrives after an account
-    // switch belongs to the previous owner and must not enter the new one's draft.
     const draftOwner = getDataOwnerGeneration();
     const stopComposerAttachment = !isPageSession && deviceId === undefined && sessionId !== null
       ? window.electronAPI?.maker?.onMcpAppComposerAttachment?.((payload) => {
-          // Accept a delivery that crosses teardown: the listener lives until close()
-          // settles, after which Main can no longer send for this View.
           if (payload.sessionId !== sessionId || payload.viewId !== localViewId) return;
           const sameOwner = isDataOwnerIdCurrent(draftOwner);
           if ('requestId' in payload) {
@@ -403,7 +418,8 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         })
       : undefined;
     const invoke: AppInvoker = (id, input) =>
-      window.electronAPI.maker.mcpApps(id, deviceId ? { ...input, deviceId } : input);
+      window.electronAPI.maker.mcpApps(id, deviceId ? { ...input, deviceId }
+        : localPlugin && input.op === 'wait-for-view-slot' ? { ...input, yieldRetainedPluginView: true } : input);
     const post = (message: AppRpc) => frame?.contentWindow?.postMessage(message, '*');
     const fail = (error: unknown) => {
       if (!disposed) {
@@ -433,8 +449,6 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         if (message.method === 'ui/notifications/sandbox-result-delivered') resultDelivered = true;
         if (message.method === 'ui/notifications/initialized') { phase = 'active'; initialized = true; }
         if (message.method === 'ui/notifications/size-changed') {
-          // Only a size observed after both readiness gates is allowed to reveal
-          // the page; the automatic pre-result size can still show the old frame.
           if (initialized && resultDelivered) sizeDelivered = true;
           const value = message.params?.height;
           if (!fixedRef.current && visibleRef.current && typeof value === 'number' && Number.isFinite(value) && value > 0) {
@@ -503,9 +517,6 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       clearTimeout(revealTimer); clearTimeout(staticTimer); clearTimeout(maxTimer);
       clearTimeout(loadingTimer);
       if (frame) { frame.style.opacity = '1'; frame.style.pointerEvents = 'auto'; }
-      // Result delivery can precede an SDK page's first content render. Give a
-      // restored frame one fixed window from reveal before accepting a shrink.
-      // Repeated spinner sizes update latestHeight but never restart the timer.
       if (!initialized || fixedRef.current ||
           (restoredHeight !== undefined && latestHeight !== undefined && latestHeight >= restoredHeight)) {
         restoredHeight = undefined;
@@ -515,8 +526,6 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       else if (!fixedRef.current && initialized && !sizeDelivered && latestHeight !== undefined) {
         heightFallbackTimer = setTimeout(finishHeightFallback, MCP_APP_HEIGHT_FALLBACK_DELAY_MS);
       }
-      // A sidebar already waiting on a reported size keeps its compact footprint.
-      // Give pages with no size notification the standard viewport once visible.
       if (sidebarSection && latestHeight === undefined) {
         setHeight(current => current ?? MCP_APP_DEFAULT_HEIGHT);
       }
@@ -540,7 +549,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
           pendingContext = undefined;
           await controller.context(latest);
         }
-      } catch { /* Optional state cannot break the original content. */ }
+      } catch { }
       finally { sending = false; }
     };
     const update = () => {
@@ -564,15 +573,11 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     const initialContext = readContext();
     lastContext = JSON.stringify(initialContext);
     let opened = false;
-    // Keep the existing preload margin for ordinary opens. A quota waiter needs a real
-    // viewport intersection so a nearby offscreen card cannot take the available slot.
     let waitingObserver: IntersectionObserver | undefined;
     let reopenOnEntry = false;
     let firstIntersection: ((visible: boolean) => void) | undefined;
     const checkWaitingCard = () => new Promise<boolean>(resolve => {
       firstIntersection = resolve;
-      // Ask Chromium for a fresh intersection on admission too. A scroll can
-      // precede the last observer notification in the frame that freed a slot.
       waitingObserver?.disconnect();
       const observer = new IntersectionObserver(([entry]) => {
         if (disposed || observer !== waitingObserver) return;
@@ -595,7 +600,6 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         if (disposed || !visibleRef.current) return false;
         clearTimeout(loadingTimer);
         if (!waiting) {
-          // Measure the compact waiting card before expanding the loading placeholder.
           if (!await checkWaitingCard() || disposed || !visibleRef.current) return false;
           const latest = readContext();
           lastContext = JSON.stringify(latest);
@@ -614,14 +618,13 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         phase = 'sandbox';
         localViewId = document.viewId;
         setBorder(document.prefersBorder);
+        const initialBackdrop = findMcpAppBackdropColor(element);
         frame = window.document.createElement('iframe');
         frame.title = appTitle;
         frame.addEventListener('load', () => {
           if (disposed) return;
-          // A theme change during navigation can precede the wrapper's message listener.
           syncSandboxScheme();
           if (phase === 'sandbox') phase = 'initialize';
-          // This fallback only renders the frame. The controller owns Session readiness.
           staticTimer = setTimeout(() => { if (!handshakeStarted) reveal(); }, 150);
         }, { once: true });
         frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms');
@@ -630,17 +633,16 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
           "camera 'none'; microphone 'none'; geolocation 'none'; clipboard-write 'none'",
         );
         frame.style.cssText = 'width:100%;height:100%;display:block;border:0;opacity:0;pointer-events:none';
+        frame.style.backgroundColor = initialBackdrop;
         frame.src = `cindy-mcp-app://${localViewId}/sandbox?scheme=${readHostColorScheme()}`;
         element.appendChild(frame);
-        paintFrameBackdrop();
         maxTimer = setTimeout(reveal, 1_500);
       })
       .catch((error) => {
         fail(error);
       });
-    // Same-mode theme switches change only data-theme and the token stylesheet,
-    // so watch the full host theme surface, as plugin panels do.
     const stopThemeObserver = observeHostTheme(() => {
+      invalidateHostStyleVariablesCache();
       syncSandboxScheme();
       paintFrameBackdrop();
       update();
@@ -658,19 +660,13 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       clearTimeout(revealTimer); clearTimeout(staticTimer); clearTimeout(maxTimer); clearTimeout(heightFallbackTimer);
       clearTimeout(loadingTimer);
       controllerRef.current = undefined;
-      // Notify before hiding the frame; close() retains the View until the
-      // teardown response arrives or the bounded wait expires.
       controller.prepareNativeClose();
       unsubscribeContext?.();
       pendingContext = undefined;
       stopThemeObserver();
       sizeObserver.disconnect();
       if (backdropPaintRef.current === paintFrameBackdrop) backdropPaintRef.current = undefined;
-      // Layout cleanup runs before React removes the ancestor message tree.
-      // Keep a live frame connected for the bounded teardown, including on failure.
       if (frame) {
-        // Keep the outgoing iframe at its current size so the App can receive
-        // ui/resource-teardown and reply while the task is unmounting.
         const { top, left, width, height } = frame.getBoundingClientRect();
         Object.assign(frame.style, {
           position: 'fixed', top: `${top}px`, left: `${left}px`,
@@ -685,8 +681,6 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
           try {
             body.moveBefore?.(frame, null);
           } catch {
-            // A rejected atomic move must not prevent close/listener cleanup.
-            // Never reinsert a disconnected frame: that would reload the App.
           }
         }
       }
@@ -701,19 +695,31 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         });
     }
     return dispose;
-  }, [sessionId, clientId, attempt, appTitle, enabled, deviceId, isPageSession, declaredSource?.instanceId, declaredSource?.viewId, composerActionId, composerPlacement, sidebarSection, heights, heightKey, rememberLayout, sidebarHeights, sidebarHeightKey]);
+  }, [sessionId, clientId, attempt, appTitle, enabled, deviceId, localPlugin, isPageSession, declaredSource?.instanceId, declaredSource?.viewId, composerActionId, composerPlacement, sidebarSection, heights, heightKey, rememberLayout, sidebarHeights, sidebarHeightKey]);
 
   useLayoutEffect(() => {
     const controller = controllerRef.current;
     if (!controller || deviceId !== undefined || !enabled) return;
     if (retained && !visible) {
-      void controller.suspend().catch(() => { forgetRetainedLocalView(retentionKey); setRetained(false); });
+      const entry = retainedLocalViews.get(retentionKey);
+      const release = () => {
+        if (!entry || retainedLocalViews.get(retentionKey) !== entry) return;
+        forgetRetainedLocalView(retentionKey);
+        entry.release();
+      };
+      void controller.suspend().then(async () => {
+        if (!localPlugin || !entry || retainedLocalViews.get(retentionKey) !== entry || !controller.document) return;
+        const evict = await window.electronAPI.maker.mcpApps(sessionId, {
+          op: 'wait-for-retention-release', viewId: controller.document.viewId, offscreenSince: entry.offscreenSince,
+        });
+        if (evict === true) release();
+      }).catch(release);
     } else {
       void controller.resume().then(() => updateContextRef.current?.()).catch(() => {
         forgetRetainedLocalView(retentionKey); setRetained(false); setVisible(false);
       });
     }
-  }, [enabled, retained, visible, deviceId, retentionKey]);
+  }, [enabled, retained, visible, deviceId, localPlugin, sessionId, retentionKey]);
 
   useEffect(() => {
     if (visibleRef.current) updateContextRef.current?.();
@@ -723,9 +729,6 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     const dialog = card.current;
     if (!dialog) return;
     const previousFocus = document.activeElement as HTMLElement | null;
-    // The same native dialog stays mounted inline and fullscreen. Its modal
-    // top layer supplies inert background and cross-frame Tab containment
-    // without moving or remounting the live, cross-origin App document.
     dialog.close();
     dialog.showModal();
     dialog.querySelector<HTMLButtonElement>('button[data-exit-fullscreen]')?.focus();
@@ -736,11 +739,8 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       if (previousFocus?.isConnected) previousFocus.focus();
     };
   }, [mode]);
-  // The card keeps one live iframe while switching between inline and fullscreen.
-  // Repaint its fallback only after those layout-driving props change.
   useLayoutEffect(() => { backdropPaintRef.current?.(); }, [fixed, mode, chrome, sizing]);
   useLayoutEffect(() => { updateContextRef.current?.(); }, [fixed, mode]);
-  // Exit locally; the modal blocks the window.
   const exitFullscreen = () => {
     setMode('inline');
     void controllerRef.current?.displayMode('inline').catch((error) => logAppFailure(error, 'exit-fullscreen', sessionId, clientId));
@@ -748,6 +748,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
   const showSpinner = loading && visible && !revealed;
   const pluginUnavailable = isPageSession &&
     (error === 'mcpApps.sessionDisabled' || error === 'mcpApps.sessionUninstalled');
+  const canRetryHere = error && error !== 'mcpApps.openOnPluginComputer';
   const frameHeight = height ?? (rememberLayout ? mcpAppInitialHeight(initialHeight) : undefined) ?? MCP_APP_DEFAULT_HEIGHT;
   const sidebarHeight = height ?? MCP_APP_SIDEBAR_LOADING_HEIGHT;
   const frameMount = (
@@ -766,7 +767,6 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
           ? 'mcp-app-fullscreen fixed inset-4 z-float m-0 flex h-auto max-h-none w-auto max-w-none flex-col rounded-xl border border-border bg-[var(--surface-elevated)] p-0 text-inherit'
           : chrome === 'panel' ? `static m-0 flex w-full min-h-0 max-w-none flex-col border-0 bg-transparent p-0 text-inherit ${fixed ? 'h-full flex-1' : ''}` : `static mx-0 my-3 w-full max-w-none overflow-hidden rounded-xl bg-transparent p-0 text-inherit ${border ? 'border border-border' : 'border-0'}`
       }
-      // The modal's top layer still shares the macOS window controls and drag geometry.
       style={mode === 'fullscreen' && window.electronAPI?.platform === 'darwin'
         ? { marginTop: CONTENT_HEADER_HEIGHT_PX }
         : undefined}
@@ -782,7 +782,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         <McpAppIdentity title={title} plugin={plugin} customMcp={customMcp} />
         <div className="ml-auto flex shrink-0 items-center gap-1">
           {showSpinner && <Spinner size={14} />}
-          {error && error !== 'mcpApps.filesOnExecutionComputer' && <Button variant="secondary" size="sm" onClick={() => setAttempt(value => value + 1)}>{t('mcpApps.retry')}</Button>}
+          {canRetryHere && error !== 'mcpApps.filesOnExecutionComputer' && <Button variant="secondary" size="sm" onClick={() => setAttempt(value => value + 1)}>{t('mcpApps.retry')}</Button>}
           {!error && (mode === 'fullscreen' || revealed && canFullscreen) && <Button variant="secondary" tone="quiet" size="sm" className={mode === 'fullscreen' ? undefined : 'h-7 w-7 p-0'}
             data-exit-fullscreen={mode === 'fullscreen' ? true : undefined}
             style={mode === 'fullscreen' ? WINDOW_NO_DRAG_STYLE : undefined}
@@ -794,7 +794,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         </div>
       </div>}
       {chrome === 'panel' && mode !== 'fullscreen' && !sidebarSection && showSpinner && <div className="flex justify-center p-3"><Spinner size={16} /></div>}
-      {chrome === 'panel' && mode !== 'fullscreen' && error && error !== 'mcpApps.sessionDisabled' && error !== 'mcpApps.sessionUninstalled' && <div className="p-3"><Button variant="secondary" size="sm" onClick={() => setAttempt(value => value + 1)}>{t('mcpApps.retry')}</Button></div>}
+      {chrome === 'panel' && mode !== 'fullscreen' && canRetryHere && error !== 'mcpApps.sessionDisabled' && error !== 'mcpApps.sessionUninstalled' && <div className="p-3"><Button variant="secondary" size="sm" onClick={() => setAttempt(value => value + 1)}>{t('mcpApps.retry')}</Button></div>}
       {!isPageSession && sessionId !== null && !composerActionId && <McpAppPermissionPrompt sessionId={sessionId} clientId={clientId} />}
       {error && (
         <p role="alert" className="px-3 pb-3 text-13 text-[var(--text-secondary)]">
@@ -810,7 +810,6 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         </p>
       )}
       {sidebarSection ? (
-        // Clip the frame during the transition so the guest receives only the final viewport size.
         <div
           className={fixed ? 'flex min-h-0 flex-1' : 'relative shrink-0 overflow-hidden transition-[height] duration-[var(--motion-base)] ease-[var(--motion-ease-move)] motion-reduce:transition-none'}
           style={{ height: error ? 0 : fixed ? undefined : sidebarHeight }}

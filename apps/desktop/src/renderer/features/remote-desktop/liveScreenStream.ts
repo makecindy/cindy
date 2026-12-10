@@ -1,12 +1,3 @@
-/**
- * A plugin live screen as a video track: H.264 messages are decoded with
- * WebCodecs (hardware when available), drawn upright on a canvas and handed to
- * the existing WebRTC sender, which keeps owning bitrate, loss recovery and
- * background tiers. Still images are the plugin's fallback path.
- *
- * Messages are `[type][payload]`: 0x01 avcC, 0x02 keyframe, 0x03 delta,
- * 0x04 JPEG, 0x06 PNG, 0x10 `{"type":"screen","width","height","rotation"}`.
- */
 const DESCRIPTION = 0x01;
 const KEY = 0x02;
 const DELTA = 0x03;
@@ -14,18 +5,15 @@ const JPEG = 0x04;
 const PNG = 0x06;
 const SCREEN = 0x10;
 const FIRST_PICTURE_MS = 10_000;
-/** A still screen sends nothing; repeat the picture so a joining encoder has one. */
 const REFRESH_MS = 1_000;
 const MAX_DECODE_QUEUE = 8;
 
-/** `avc1.PPCCLL` from an avcC record (profile, compatibility, level). */
 export function avcCodec(description: Uint8Array): string | null {
   if (description.length < 7 || description[0] !== 1) return null;
   const hex = (value: number) => value.toString(16).padStart(2, '0');
   return `avc1.${hex(description[1])}${hex(description[2])}${hex(description[3])}`;
 }
 
-/** Quarter turns clockwise from a `screen` message; anything else keeps the current one. */
 export function screenRotation(payload: Uint8Array, current: number): number {
   try {
     const value = JSON.parse(new TextDecoder().decode(payload)) as {
@@ -58,13 +46,11 @@ export async function liveScreenStream(
   let stopped = false;
   let rotation = 0;
   let decoder: VideoDecoder | null = null;
-  /** The plugin sends the avcC once per stream, so a rebuilt decoder needs ours. */
   let description: Uint8Array | null = null;
   let awaitingKey = true;
   let wantKey = false;
   let timestamp = 0;
   let painted = false;
-  /** Still pictures: one decode at a time, newest waiting, so a slow decode never queues up. */
   let imageBusy = false;
   let imageNext: { type: number; payload: Uint8Array<ArrayBuffer> } | null = null;
   let resolveFirst: (() => void) | null = null;
@@ -95,18 +81,14 @@ export async function liveScreenStream(
     try {
       decoder?.close();
     } catch {
-      /* already closed */
     }
     decoder = null;
     awaitingKey = true;
     wantKey = true;
-    // Rebuild from the last configuration: the keyframe asked for next has
-    // nothing to decode it otherwise and the picture would stay stuck.
     if (description && !stopped) {
       try {
         configure(description);
       } catch {
-        /* stays without a decoder until the plugin sends a new configuration */
       }
     }
   };
@@ -117,7 +99,6 @@ export async function liveScreenStream(
     try {
       decoder?.close();
     } catch {
-      /* already closed */
     }
     const current = new VideoDecoder({
       output: (frame) => {
@@ -148,7 +129,6 @@ export async function liveScreenStream(
     else if (type === KEY || type === DELTA) {
       if (!decoder || decoder.state !== 'configured') return;
       if (type === DELTA && awaitingKey) return;
-      // A decoder that cannot keep up would only add delay: start over from a keyframe.
       if (type === DELTA && decoder.decodeQueueSize > MAX_DECODE_QUEUE) {
         awaitingKey = true;
         wantKey = true;
@@ -184,7 +164,6 @@ export async function liveScreenStream(
             bitmap.close();
           }
         } catch {
-          /* a bad picture is skipped */
         }
       }
     } finally {
@@ -198,7 +177,6 @@ export async function liveScreenStream(
     try {
       decoder?.close();
     } catch {
-      /* already closed */
     }
     decoder = null;
     track.stop();
@@ -206,8 +184,6 @@ export async function liveScreenStream(
   };
   const refresh = setInterval(() => {
     if (!painted || stopped) return;
-    // A canvas that has not been drawn on since its last capture gives no frame,
-    // whatever is requested: draw the picture onto itself so there is one to take.
     context.save();
     context.setTransform(1, 0, 0, 1, 0, 0);
     context.globalCompositeOperation = 'copy';

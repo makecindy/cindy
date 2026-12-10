@@ -75,10 +75,6 @@ function writeLegacySecret(name: string, value: string): string {
 }
 
 describe('IM owner-scoped storage', () => {
-  // #11600 review: an unchanged legacy encrypted file must keep the exact
-  // revision stored by the previous binary. Unit tier: persist with the old
-  // metadata stamp, recreate the production outbox, and observe real delivery
-  // or cancellation after credential replacement / target revoke-and-regrant.
   it.each(['personal', 'companion'] as const)('recovers pre-upgrade %s outbox entries without reviving revoked output', async kind => {
     setSession('local', 'local-v1');
     const lane = 'g/1/20';
@@ -125,8 +121,6 @@ describe('IM owner-scoped storage', () => {
     }
   });
 
-  // #10002: restored credential bytes have new file metadata; retain text only for an unchanged grant.
-  // Unit: real credential revisions + atomic outbox persistence + process recreation, without a network.
   it.each([false, true])('restores rollback metadata across restart without restoring revoked grants (revoked=%s)', async revoked => {
     setSession('local', 'local-v1');
     const access = { channels: [{ guildId: '1', channelId: '20' }] };
@@ -154,8 +148,6 @@ describe('IM owner-scoped storage', () => {
       expect(JSON.parse(storage.read()!).entries[0].state).toBe(revoked ? 'cancelled' : 'delivered');
     } finally { restarted.stop(); }
   });
-  // unit: actual access-store mutations and disk-backed outbox recovery. File-wide mtime invalidation
-  // lost authorized output after an unrelated edit; target generations must preserve it and still revoke old output.
   it.each(['personal', 'companion'] as const)('preserves %s pending text across unrelated grants, but never across target revoke/regrant', async kind => {
     setSession('local', 'local-v1');
     const lane = 'g/1/20/30';
@@ -189,9 +181,6 @@ describe('IM owner-scoped storage', () => {
     expect(send).toHaveBeenCalledTimes(1); expect(last.hasCompleted('accepted-2', lane)).toBe(true);
     expect(JSON.parse(storage.read()!).entries.at(-1)).toMatchObject({ state: 'cancelled', segments: [] }); last.stop();
   });
-  // unit: the real terminal store must survive process recreation, fail closed across owner switches,
-  // and invalidate old output when the same bot credential is replaced. Existing credential tests
-  // do not cover the metadata-only revision or atomic terminal-output file.
   it('persists Discord terminal output under one owner and tracks credential replacement without exposing it', () => {
     setSession('local', 'local-v1');
     ownerScopedImSecrets.write('discord-bot-token', 'invalid-test-token');
@@ -231,8 +220,6 @@ describe('IM owner-scoped storage', () => {
     expect(fs.existsSync(`${target}.bak`)).toBe(false);
     expect(ownerScopedImSecrets.read('discord-bot-token')).toBeNull();
   });
-  // Unit: confirm real file removal, including a backup or legacy copy that could
-  // otherwise be restored by the next read. Only the selected unlink is faulted.
   it.each(['primary', 'backup', 'legacy'] as const)('reports a failed unlink of the %s secret copy', copy => {
     setSession('cloud', 'cloud-a');
     const key = 'telegram-bot-token';
@@ -280,9 +267,6 @@ describe('IM owner-scoped storage', () => {
   });
 
   it('assertOwnerScopeSettledForWrite fail-closes owner switches and in-flight boundaries', () => {
-    // 写设置前的账号边界校验(PR #5155 review P1): scope 未变且无 boundary 在途才
-    // 允许写 owner 域存储 —— 登出/切号过渡期间写入会落进登出命名空间或下一个
-    // 账号; 不满足即抛错让保存失败重试。
     expect(() => assertOwnerScopeSettledForWrite(mocks.ownerScopeKey)).not.toThrow();
 
     mocks.boundaryPending = true;
@@ -344,7 +328,6 @@ describe('IM owner-scoped storage', () => {
     expect(ownerScopedImSecrets.readResult?.('telegram-bot-offline')).toEqual({ kind: 'error' });
     expect(() => ownerScopedImSecretRevision('telegram-bot-offline')).toThrow('IM_SECRET_FILE_INVALID');
 
-    // 旧 read 契约保持兼容：调用方若不需要区分，错误仍折叠为 null。
     expect(ownerScopedImSecrets.read('telegram-bot-offline')).toBeNull();
   });
 

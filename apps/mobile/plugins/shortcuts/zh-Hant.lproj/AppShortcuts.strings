@@ -1,0 +1,14 @@
+"Start a voice task in ${applicationName}" = "用 ${applicationName} 語音新建任務";
+"Voice task in ${applicationName}" = "${applicationName} 語音任務";
+"Dictate a task in ${applicationName}" = "給 ${applicationName} 語音派任務";
+"Talk to ${applicationName}" = "和 ${applicationName} 語音通話";
+"Start a voice call in ${applicationName}" = "用 ${applicationName} 開始語音通話";
+"Call my Buddy in ${applicationName}" = "在 ${applicationName} 給夥伴語音通話";
+"Send a task to ${applicationName}" = "給 ${applicationName} 發送任務";
+"Ask ${applicationName} to work on something" = "讓 ${applicationName} 處理任務";
+"Check task status in ${applicationName}" = "查看 ${applicationName} 任務進度";
+"What is ${applicationName} working on" = "${applicationName} 現在在做什麼";
+"Check subscription quota in ${applicationName}" = "查看 ${applicationName} 訂閱餘量";
+"How much quota is left in ${applicationName}" = "${applicationName} 還剩多少餘量";
+"Open pending tasks in ${applicationName}" = "打開 ${applicationName} 待處理任務";
+"Show ${destination} in ${applicationName}" = "在 ${applicationName} 打開 ${destination}";

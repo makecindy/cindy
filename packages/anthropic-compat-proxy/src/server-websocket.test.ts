@@ -28,8 +28,6 @@ afterEach(async () => {
   while (cleanups.length) await cleanups.pop()!();
 });
 
-// Exercise the production deadline without a 15-second real wait. Real HTTP,
-// DNS-pending sockets and callbacks still run; only expiry is triggered manually.
 function captureHandshakeDeadlines() {
   const timers = vi.spyOn(globalThis, 'setTimeout');
   cleanups.push(() => {
@@ -193,7 +191,6 @@ function startUpgradeUpstream(opts: { handshakeDelayMs?: number; stallRequest?: 
         socket.write('PONG');
       }
     });
-    // 模拟正常的 WebSocket 对端:收到 TCP FIN 后也结束自己的写侧,完成双向关闭。
     socket.on('end', () => socket.end());
   });
   return listenOnAvailableLoopbackPort(server).then((port) => {
@@ -418,7 +415,6 @@ describe('anthropic-compat-proxy websocket upgrades', () => {
     expect(first.head).toContain('HTTP/1.1 101 Switching Protocols');
     expect(upstream.requests).toHaveLength(1);
 
-    // Drop the established path and stop accepting new upstream connections, matching a network cut.
     first.socket.destroy();
     for (const connection of upstream.connections) connection.destroy();
     await new Promise<void>((resolve) => upstream.server.close(() => resolve()));
@@ -438,7 +434,6 @@ describe('anthropic-compat-proxy websocket upgrades', () => {
     );
     expect(upstream.requests).toHaveLength(1);
 
-    // A different thread has no successful-101 proof and must not be captured by this recovery path.
     const otherThread = await readUpgradeFailure(
       proxy.url,
       '/v1/responses',
@@ -448,7 +443,6 @@ describe('anthropic-compat-proxy websocket upgrades', () => {
       'HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n',
     );
 
-    // Write while offline. The proxy pauses reads instead of accumulating an unbounded user-space queue.
     reconnect.socket.write('PING_AFTER_RECONNECT');
     await new Promise<void>((resolve, reject) => {
       const onError = (error: Error): void => reject(error);
@@ -583,8 +577,6 @@ describe('anthropic-compat-proxy websocket upgrades', () => {
   });
 
   it('returns 502 instead of falling back on pre-handshake network errors', async () => {
-    // A closed loopback port deterministically produces ECONNREFUSED. DNS ENOTFOUND,
-    // ECONNRESET and TLS failures enter the same ClientRequest error branch.
     const unavailable = createServer();
     const port = await listenOnAvailableLoopbackPort(unavailable);
     await new Promise<void>((resolve) => unavailable.close(() => resolve()));
@@ -606,7 +598,6 @@ describe('anthropic-compat-proxy websocket upgrades', () => {
     const originalCreateConnection = globalAgent.createConnection;
     let pendingSocket: Socket | undefined;
     const createConnection = vi.spyOn(globalAgent, 'createConnection').mockImplementationOnce(options => {
-      // Real ClientRequest/socket, but no external DNS or network fault timing.
       const socket = originalCreateConnection.call(globalAgent, { ...options, lookup: () => {} });
       if (!(socket instanceof Socket)) throw new Error('fixture requires a real pending socket');
       pendingSocket = socket;
@@ -643,14 +634,10 @@ describe('anthropic-compat-proxy websocket upgrades', () => {
     let upstreamClosed: Promise<void> | undefined;
     upstream.on('upgrade', (_req, socket) => {
       sockets.add(socket);
-      // The deadline destroys the proxy's request. Windows may reset this raw
-      // fixture socket (#7683); collect errors until close so other failures
-      // still fail the test instead of escaping into the next test.
       upstreamClosed = new Promise<void>((resolve) => socket.once('close', resolve));
       socket.on('error', (error) => upstreamErrors.push(error));
       socket.once('end', () => socket.end());
       socket.resume();
-      // Network activity cannot renew the phase deadline indefinitely.
       socket.write('HTTP/1.1 101 Switching Protocols\r\nX-Partial: waiting\r\n');
       handshakeStarted = true;
     });
@@ -757,7 +744,6 @@ describe('anthropic-compat-proxy websocket upgrades', () => {
           reject(new Error('timed out waiting for failed upgrade socket to close'));
         }, 2_000);
         socket.once('error', () => {
-          // Server-side simulated EPIPE may surface as a reset to this test client.
         });
         socket.once('close', () => {
           clearTimeout(timeout);
@@ -900,9 +886,6 @@ describe('anthropic-compat-proxy websocket upgrades', () => {
     expect(response).toContain(`{"error":{"status":${status}}}`);
   });
 
-  // Regression #7427: host OAuth handling must see complete 401/403 upgrade
-  // bodies, including 403 responses mapped to native HTTP fallback. Collection
-  // is bounded and observer failures never replace the original response.
   it.each([
     { status: 401, bytes: 128, observed: true },
     { status: 403, bytes: 128, observed: true },
@@ -930,8 +913,6 @@ describe('anthropic-compat-proxy websocket upgrades', () => {
   });
 
   it('does not impose a local websocket capacity limit', async () => {
-    // 容量由 Codex / 上游控制。proxy 自设连接上限会凭空制造 503,让 Cindy 的
-    // at-capacity 行为与官方 Codex 不一致。
     const upstream = await startUpgradeUpstream({ handshakeDelayMs: 25 });
     proxy = await createAnthropicCompatProxy({
       upstream: 'http://unused.invalid',
@@ -1001,10 +982,7 @@ describe('anthropic-compat-proxy websocket upgrades', () => {
     expect(proxy.hasProvenWebSocketForThread?.('thread-other')).toBe(false);
     expect(proxy.hasProvenWebSocketForThread?.('')).toBe(false);
 
-    // Codex closing its own socket (client-close) leaves nothing to disconnect,
-    // but the proof that this thread runs on a thread-scoped socket stays.
     proven.socket.destroy();
-    // The proxy tears the upstream half down once it sees the client close.
     await vi.waitFor(() => {
       expect(upstream.connections.every((connection) => connection.destroyed)).toBe(true);
     });

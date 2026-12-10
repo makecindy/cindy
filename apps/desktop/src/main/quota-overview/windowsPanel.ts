@@ -11,8 +11,6 @@ import { sanitizeMenubarSettingsPatch } from '../menubar/settingsStore.js';
 import { placeTrayCard } from './trayCardPlacement.js';
 
 function withoutWindowAnimation(changeVisibility: () => void): void {
-  // A Chromium hide fade leaves the reused layer transparent if the next show
-  // skips its fade. Both transitions must use the same animation policy.
   const flag = 'wm-window-animations-disabled';
   if (app.commandLine.hasSwitch(flag)) return changeVisibility();
   app.commandLine.appendSwitch(flag);
@@ -23,6 +21,17 @@ function withoutWindowAnimation(changeVisibility: () => void): void {
   }
 }
 
+export function widestQuotaPanelTubes(view: MenubarView | null): number {
+  if (!view || view.gate) return 0;
+  const routing = view.routing;
+  if (!routing) return view.sources.filter(source => source.fill !== null).length;
+  const measured = (ids: readonly string[]) => ids.filter(id => routing.nodes[id]?.cell.fill !== null && routing.nodes[id]?.cell.fill !== undefined).length;
+  let tubes = 0;
+  for (const scope of routing.scopes) tubes = Math.max(tubes, measured(scope.nodeIds));
+  for (const node of Object.values(routing.nodes)) tubes = Math.max(tubes, measured(node.childIds));
+  return routing.allModels ? Math.max(tubes, 5) : tubes;
+}
+
 export class WindowsQuotaPanel {
   private window: BrowserWindow | null = null;
   private active = false;
@@ -30,6 +39,7 @@ export class WindowsQuotaPanel {
   private pendingHover?: NodeJS.Timeout;
   private hoverWatch?: NodeJS.Timeout;
   private anchor?: Rectangle;
+  private openAnchor?: Rectangle;
   private contentHeight = 580;
   private readonly panel = new QuotaPanelController({
     publish: view => this.send(view),
@@ -39,6 +49,7 @@ export class WindowsQuotaPanel {
     createWindow: () => this.createWindow(),
     isOpenSender: sender => sender === this.owner()?.webContents,
     resolveNativeTitle: () => 'Cindy',
+    prewarmWork: false,
     onBeforeShow: win => this.position(win),
     showWindow: win => withoutWindowAnimation(() => {
       if (this.preview) {
@@ -57,13 +68,18 @@ export class WindowsQuotaPanel {
         this.panel.handle({ type: 'panel', open: true });
       } else {
         this.clearHover();
+        this.openAnchor = undefined;
         this.panel.handle({ type: 'panel', open: false });
       }
     },
     onUnavailable: focusMainWindow,
   });
 
-  constructor(private readonly owner: () => BrowserWindow | null, private readonly openNewTask: () => void) {
+  constructor(
+    private readonly owner: () => BrowserWindow | null,
+    private readonly openNewTask: () => void,
+    private readonly onEnabledChanged?: (enabled: boolean) => void,
+  ) {
     ipcMain.on(TRAY_EVENT, this.onEvent);
   }
 
@@ -78,9 +94,9 @@ export class WindowsQuotaPanel {
       else {
         this.dismiss();
         this.panel.stop();
-        // Reuse the mounted renderer on the next enable, without retaining account data.
         this.send(null);
       }
+      this.onEnabledChanged?.(this.panel.settings.enabled);
     }
     return this.state;
   }
@@ -139,6 +155,7 @@ export class WindowsQuotaPanel {
 
   dismiss(): void {
     this.clearHover();
+    this.openAnchor = undefined;
     this.controller.hideWithOwner();
   }
 
@@ -148,8 +165,20 @@ export class WindowsQuotaPanel {
     this.present(anchor);
   }
 
+  toggle(anchor?: Rectangle): void {
+    if (!this.panel.settings.enabled) return;
+    if (this.active || this.window?.isVisible()) this.dismiss();
+    else this.open(anchor);
+  }
+
   private present(anchor?: Rectangle): void {
     this.anchor = anchor;
+    if (anchor?.width && anchor.height) {
+      this.openAnchor = anchor;
+    } else {
+      const cursor = screen.getCursorScreenPoint();
+      this.openAnchor = { x: cursor.x, y: cursor.y, width: 0, height: 0 };
+    }
     const owner = this.owner();
     if (owner && !owner.isDestroyed()) this.controller.open(owner.webContents);
     else focusMainWindow();
@@ -188,14 +217,13 @@ export class WindowsQuotaPanel {
         this.panel.handle({ type: 'refresh' });
       } else if (action === 'settings' && this.panel.view && !this.panel.view.gate) {
         const patch = sanitizeMenubarSettingsPatch(id);
-        // The tray remains the app's entry point. Its visibility/text belong to the OS.
         delete patch.enabled;
         delete patch.statusText;
         this.panel.handle({ type: 'settings', patch });
       } else if (action === 'detail-action' && typeof id === 'string' && this.panel.view?.details[id]) {
         this.panel.handle({ type: 'detail-action', sourceId: id });
         this.dismiss();
-      } else if (action === 'open-provider-settings' || action === 'open-remote-control-settings') {
+      } else if (action === 'open-provider-settings' || action === 'open-device-management') {
         this.panel.handle({ type: action });
         this.dismiss();
       } else if (action === 'open-session' && typeof id === 'string') {
@@ -218,7 +246,10 @@ export class WindowsQuotaPanel {
     win.setAlwaysOnTop(true, 'pop-up-menu');
     win.setResizable(false);
     win.on('focus', () => this.clearHover());
-    win.on('hide', () => this.controller.resetPresentation());
+    win.on('hide', () => {
+      this.openAnchor = undefined;
+      this.controller.resetPresentation();
+    });
     win.on('blur', () => {
       if (win.isVisible() && !win.isFocused()) this.controller.hideWithOwner();
     });
@@ -226,6 +257,7 @@ export class WindowsQuotaPanel {
       if (this.window === win) {
         this.window = null;
         this.clearHover();
+        this.openAnchor = undefined;
         this.active = false;
         this.panel.stop();
       }
@@ -240,12 +272,14 @@ export class WindowsQuotaPanel {
   }
 
   private position(win: BrowserWindow): void {
-    const cursor = screen.getCursorScreenPoint();
-    // Without an icon (the low-quota alert opens the card) the pointer stands in for it.
-    const anchor = this.anchor?.width && this.anchor.height ? this.anchor : { ...cursor, width: 0, height: 0 };
+    const anchor =
+      this.openAnchor ??
+      (this.anchor?.width && this.anchor.height
+        ? this.anchor
+        : { ...screen.getCursorScreenPoint(), width: 0, height: 0 });
     const area = screen.getDisplayNearestPoint({ x: anchor.x + anchor.width / 2, y: anchor.y + anchor.height / 2 }).workArea;
     const zoom = win.webContents.getZoomFactor();
-    const width = Math.min(Math.ceil(quotaPanelWidth(this.panel.view?.sources.filter(source => source.fill !== null).length ?? 0) * zoom), area.width);
+    const width = Math.min(Math.ceil(quotaPanelWidth(widestQuotaPanelTubes(this.panel.view)) * zoom), area.width);
     const height = Math.min(Math.ceil(this.contentHeight * zoom), Math.floor(area.height * QUOTA_PANEL_DESIGN.metrics.heightShare));
     const next = placeTrayCard({ anchor, area, width, height });
     const current = win.getBounds();

@@ -91,7 +91,6 @@ vi.mock('@/session/BotGroupAvatars', () => ({
   useBotGroupIdentities: () => (botId: string, fallbackName = '') => ({ botId, name: fallbackName || botId }),
 }));
 vi.mock('@/session/useHostTeammates', () => ({ useHostTeammates: () => h.teammates }));
-// This suite exercises host-backed creation; cloud roster behavior is covered by BotGroupCreateSheet.test.tsx.
 vi.mock('@/session/useBotGroupSettingsManagement', () => ({ useCloudGroupCandidates: () => ({ rows: [], loading: false, failed: false }) }));
 vi.mock('@/session/useTeammateRoster', () => ({ TEAMMATE_COLLECTION_ID: 'teammates' }));
 
@@ -99,7 +98,6 @@ import { BotGroupListRow } from '@/session/BotGroupList';
 import { useTeammateCreateController } from '@/session/TeammateCreateController';
 import { HomeHeaderGlassButton } from '@/session/HomeHeaderGlassButton';
 
-/** The home teammate section's create trigger: the caller's button inside the controller's menu. */
 function CreateTrigger(props: Parameters<typeof useTeammateCreateController>[0]) {
   const create = useTeammateCreateController(props);
   return el('div', null, create.renderTrigger(el(HomeHeaderGlassButton, { accessibilityLabel: create.label, testID: 'teammates.create', onPress: create.press, children: null })), create.sheets);
@@ -172,7 +170,6 @@ describe('group row', () => {
     expect(offline.querySelector('[data-testid="duo"]')?.getAttribute('data-working')).toBe('false');
   });
 
-  // Basis: bot-group-chat.md §5; External badge renders only when display.badges carries tone='external' (unit tier).
   it('shows the External badge only on groups marked external for enterprise viewers', async () => {
     const ext = row('mac', 'g-ext', { timestamp: 10, preview: 'hi', badges: [{ tone: 'external', label: '外部', accessibilityLabel: '外部' }] });
     const internal = row('mac', 'g-int', { timestamp: 9, preview: 'hi' });
@@ -206,8 +203,6 @@ describe('create from the home teammate section + menu', () => {
     expect(node.textContent).not.toContain('groupChat.create.minMembers');
     expect(h.invoke).not.toHaveBeenCalled();
     await act(async () => { h.inputs['botGroup.create.name'].onChangeText('  官网  '); });
-    // Equal timestamps now have a stable identity tie-breaker. Select in the
-    // reverse order so the assertion still proves list order, not click order.
     expect([...node.querySelectorAll('[data-testid^="botGroup.create.member."]')]
       .map(entry => entry.getAttribute('data-testid'))).toEqual([
       'botGroup.create.member.abu', 'botGroup.create.member.mimi', 'botGroup.create.member.xiaoman',
@@ -227,9 +222,6 @@ describe('create from the home teammate section + menu', () => {
     expect(onGroupCreated).toHaveBeenCalledWith(mac, 'g9');
   });
 
-  // Regression: the real create sheet used to block 0/1 selected bots and render
-  // required-name errors in neutral text. Existing coverage only exercised 2 bots.
-  // Tier: unit (rendered form + outgoing remote-resource request, no network).
   it.each([0, 1])('creates with %i selected teammates and no minimum-count notice', async (count) => {
     if (count === 0) h.teammates.rows = [];
     const onGroupCreated = await render();
@@ -266,7 +258,6 @@ describe('create from the home teammate section + menu', () => {
     expect(node.querySelector('[role="alert"]')).toBeNull();
   });
 
-  // #7658: six selected is a cap, not a truncation of the available roster.
   it('focuses the name and can select a teammate beyond the sixth row', async () => {
     h.teammates.rows = Array.from({ length: 12 }, (_, index) => teammate(`bot-${index}`, `Bot ${index}`));
     await render();
@@ -312,7 +303,6 @@ describe('create from the home teammate section + menu', () => {
     await click('teammates.create');
     expect(byId('teammates.createChooser')).not.toBeNull();
     await click('teammates.createChooser.group.pc');
-    // The create sheet opens only after the chooser has closed.
     expect(byId('teammates.createChooser')).toBeNull();
     expect(byId('botGroup.create')).not.toBeNull();
     expect(node.textContent).not.toContain('groupChat.create.computerNote');

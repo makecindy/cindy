@@ -1,7 +1,3 @@
-/**
- * 插件详情页「后台任务」IPC 业务体:只列本插件经有效创建回执拥有、仍在后台且未删除的任务;
- * 显示到任务列表复用宿主写入口并复核归属。
- */
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -66,7 +62,6 @@ describe('revealing every plugin background task', () => {
     expect(reveal).toHaveBeenCalledTimes(5);
     expect(new Set(reveal.mock.calls.map(([id]) => id)).size).toBe(5);
     expect(await selectPluginHiddenTaskRows(db, 'bulk')).toEqual([]);
-    // 其它插件的后台任务不受影响。
     expect((await selectPluginHiddenTaskRows(db, 'demo')).map((row) => row.taskId)).toEqual(['bg-new', 'bg-old']);
   });
 

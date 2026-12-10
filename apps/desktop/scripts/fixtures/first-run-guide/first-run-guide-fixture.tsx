@@ -10,7 +10,6 @@ import {
   type FirstRunGuideContext,
 } from '../../../src/renderer/features/first-run-guide/firstRunGuideStore';
 
-// Fixture data only: tool counts, agent and computer names are generic examples.
 const data = ctx.data as {
   surface?: 'settings';
   context?: FirstRunGuideContext;
@@ -24,18 +23,19 @@ const data = ctx.data as {
 };
 
 const MB = 1024 * 1024;
-const candidates = (data.tasks ?? []).flatMap((group) =>
+const NOW = Date.parse('2026-11-11T12:00:00.000Z');
+const candidates = (data.tasks ?? []).flatMap((group, groupIndex) =>
   Array.from({ length: group.count }, (_, index) => ({
     key: `${group.source}:fixture-${index}`,
     source: group.source,
     id: `fixture-${index}`,
-    title: `Fixture task ${index + 1}`,
-    cwd: null,
-    groupKey: 'dialogue',
-    groupName: '',
-    groupPath: null,
-    dialogue: true,
-    updatedAt: 0,
+    title: `${group.source} task ${index + 1}`,
+    cwd: `/workspace/project-${(index % 3) + 1}`,
+    groupKey: `/workspace/project-${(index % 3) + 1}`,
+    groupName: `project-${(index % 3) + 1}`,
+    groupPath: `/workspace/project-${(index % 3) + 1}`,
+    dialogue: false,
+    updatedAt: NOW - (index * 3 + groupIndex) * 3600_000,
     archived: false,
     sizeBytes: Math.round((group.mb * MB) / group.count),
     missingDir: false,
@@ -53,10 +53,6 @@ const candidates = (data.tasks ?? []).flatMap((group) =>
 
 const fresh: FirstRunGuideContext = { manual: false, migration: false, legacyMigrated: false };
 
-/**
- * Preview-only controls: after the guide is closed, open it again from the start on any of
- * its paths. Hidden in screenshots; the product's own way back is Settings → General.
- */
 function ReopenControls() {
   const paths: Array<[string, FirstRunGuideContext]> = [
     ['重新打开引导（新用户）', fresh],
@@ -102,6 +98,8 @@ mountPage({
           scannedAt: 0,
         }),
         start: async () => ({ requestId: 'fixture-job', status: 'running', items: [], startedAt: 0, finishedAt: null }),
+        status: async () => null,
+        onProgress: () => () => undefined,
         cancel: forbid('localDb.sessionImport.cancel'),
       },
     },
@@ -122,6 +120,13 @@ mountPage({
           : null,
       }),
       apply: forbid('setupMigration.apply'),
+      firstRunGuide: async () => ({
+        show: true,
+        migration: false,
+        legacyMigrated: false,
+        hasOtherDesktops: true,
+        otherDesktops: data.context?.otherDesktops ?? [],
+      }),
     },
     billing: {
       getBalance: async () => data.balance ?? {

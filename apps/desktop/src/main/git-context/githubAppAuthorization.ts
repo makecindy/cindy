@@ -1,4 +1,3 @@
-/** Main-only OAuth material. Never use this type in renderer/device-link contracts. */
 export interface GithubUserGrant {
   userId: string;
   login: string;
@@ -8,7 +7,7 @@ export interface GithubUserGrant {
   refreshExpiresAt: number;
 }
 
-/** Opaque server-sealed rotated pair; GitHub already spent the previous refresh token. */
+export const GITHUB_REFRESH_UNSPENT = Symbol('GITHUB_REFRESH_UNSPENT');
 export type GithubRefreshCredential = { refreshToken: string } | { recovery: string };
 const isRecovery = (value: unknown): value is { recovery: string } => !!value && typeof value === 'object'
   && typeof (value as { recovery?: unknown }).recovery === 'string' && (value as { recovery: string }).recovery.length > 0
@@ -23,15 +22,18 @@ export function isGithubUserGrant(value: unknown): value is GithubUserGrant {
     && Number.isSafeInteger(grant.expiresAt) && Number.isSafeInteger(grant.refreshExpiresAt);
 }
 
-/** Serialized encrypted IO, including rotated-token refresh, prevents a second process
- * from spending the same refresh token or restoring credentials after disconnect. */
 export function createGithubAppAuthorization(deps: {
   scope(): string;
   read(): string | null;
   write(value: string): boolean;
   remove(): boolean;
   lock<T>(work: () => Promise<T>): Promise<T>;
-  refresh(credential: GithubRefreshCredential): Promise<unknown>;
+  refresh(
+    credential: GithubRefreshCredential,
+    beforeDispatch?: () => void,
+    settleReceipt?: (renewed: unknown) => void,
+  ): Promise<unknown>;
+  settleRotation?(expected: string, value: string): boolean;
   changed(): void;
   now(): number;
 }) {
@@ -52,9 +54,10 @@ export function createGithubAppAuthorization(deps: {
         deps.changed();
       });
     },
-    clear(): Promise<void> {
+    clear(beforeRemove?: () => Promise<void>): Promise<void> {
       pending = undefined;
       return serialized(async () => {
+        if (beforeRemove) await beforeRemove();
         if (!deps.remove()) throw new Error('GITHUB_CREDENTIAL_STORAGE_UNAVAILABLE');
         deps.changed();
       });
@@ -70,26 +73,58 @@ export function createGithubAppAuthorization(deps: {
         try { stored = JSON.parse(raw); } catch { throw new Error('GITHUB_INVALID_USER_GRANT'); }
         if (!isGithubUserGrant(stored)) throw new Error('GITHUB_INVALID_USER_GRANT');
         if (stored.expiresAt > deps.now() + 120_000) return stored.accessToken;
-        if (stored.refreshExpiresAt <= deps.now()) return null;
-        const recovery = (stored as { recovery?: unknown }).recovery;
-        let renewed: unknown;
-        try { renewed = await deps.refresh(isRecovery({ recovery }) ? { recovery: recovery as string } : { refreshToken: stored.refreshToken }); }
-        catch { throw new Error('GITHUB_AUTHORIZATION_REFRESH_FAILED'); }
+        const { recovery, refreshPending } = stored as GithubUserGrant & { recovery?: string; refreshPending?: boolean };
+        if (refreshPending) {
+          if (stored.expiresAt > deps.now()) return stored.accessToken;
+          throw new Error('GITHUB_AUTHORIZATION_REFRESH_PENDING');
+        }
+        const credential = isRecovery({ recovery }) ? { recovery: recovery! } : { refreshToken: stored.refreshToken };
+        if (!('recovery' in credential) && stored.refreshExpiresAt <= deps.now()) return null;
+        let expected = raw;
+        const markDispatched = () => {
+          if (!deps.settleRotation || 'recovery' in credential) return;
+          const marked = JSON.stringify({ ...stored, refreshPending: true });
+          if (!deps.write(marked)) throw new Error('GITHUB_CREDENTIAL_STORAGE_UNAVAILABLE');
+          expected = marked;
+        };
+        const settle = (value: string) => deps.settleRotation
+          ? deps.settleRotation(expected, value)
+          : deps.write(value);
+        const applyReceipt = (renewed: unknown): string | null => {
+          if (!deps.settleRotation || renewed === null) current(scope);
+          if (renewed === GITHUB_REFRESH_UNSPENT) {
+            if (expected !== raw && !settle(raw)) throw new Error('GITHUB_CREDENTIAL_STORAGE_UNAVAILABLE');
+            throw new Error('GITHUB_AUTHORIZATION_REFRESH_FAILED');
+          }
+          if (isRecovery(renewed)) {
+            if (!settle(JSON.stringify({ ...stored, recovery: renewed.recovery })))
+              throw new Error('GITHUB_CREDENTIAL_STORAGE_UNAVAILABLE');
+            throw new Error('GITHUB_AUTHORIZATION_REFRESH_FAILED');
+          }
+          if (renewed === null) {
+            if (!deps.remove()) throw new Error('GITHUB_CREDENTIAL_STORAGE_UNAVAILABLE');
+            deps.changed();
+            return null;
+          }
+          if (!isGithubUserGrant(renewed) || renewed.userId !== stored.userId
+            || renewed.expiresAt <= deps.now() || renewed.refreshExpiresAt <= deps.now())
+            throw new Error('GITHUB_INVALID_USER_GRANT');
+          if (!settle(JSON.stringify(renewed))) throw new Error('GITHUB_CREDENTIAL_STORAGE_UNAVAILABLE');
+          return renewed.accessToken;
+        };
+        if (!deps.settleRotation) {
+          let renewed: unknown;
+          try { renewed = await deps.refresh(credential); }
+          catch { throw new Error('GITHUB_AUTHORIZATION_REFRESH_FAILED'); }
+          return applyReceipt(renewed);
+        }
+        let token: string | null | undefined;
+        try {
+          await deps.refresh(credential, markDispatched, renewed => { token = applyReceipt(renewed); });
+        } catch { throw new Error('GITHUB_AUTHORIZATION_REFRESH_FAILED'); }
         current(scope);
-        if (isRecovery(renewed)) {
-          // Keep the sealed pair before reporting a temporary failure; the old refresh token is no longer valid.
-          if (!deps.write(JSON.stringify({ ...stored, recovery: renewed.recovery }))) throw new Error('GITHUB_CREDENTIAL_STORAGE_UNAVAILABLE');
-          throw new Error('GITHUB_AUTHORIZATION_REFRESH_FAILED');
-        }
-        if (renewed === null) {
-          if (!deps.remove()) throw new Error('GITHUB_CREDENTIAL_STORAGE_UNAVAILABLE');
-          deps.changed();
-          return null;
-        }
-        if (!isGithubUserGrant(renewed) || renewed.userId !== stored.userId
-          || renewed.expiresAt <= deps.now() || renewed.refreshExpiresAt <= deps.now()) throw new Error('GITHUB_INVALID_USER_GRANT');
-        if (!deps.write(JSON.stringify(renewed))) throw new Error('GITHUB_CREDENTIAL_STORAGE_UNAVAILABLE');
-        return renewed.accessToken;
+        if (token === undefined) throw new Error('GITHUB_AUTHORIZATION_REFRESH_FAILED');
+        return token;
       });
       pending = { scope: requestScope, promise };
       const finished = () => { if (pending?.promise === promise) pending = undefined; };

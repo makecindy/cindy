@@ -20,15 +20,6 @@ import { runMobilePluginAuthorization } from "@/plugins/pluginAuthorizationContr
 import { openMobilePluginOauthSession } from "@/plugins/pluginOauthSession";
 import { pluginOauthPlatformCrypto } from "@/plugins/pluginOauthPlatformCrypto";
 
-/**
- * Sends one 代输入 step answer to the execution computer through the signed,
- * end-to-end sealed v3 channel. The values never use the generic interaction
- * resolve path, so they never enter the relay's plain payloads or any store.
- *
- * `submit` sends a prepared form answer. `openPicture` asks for the step's
- * screenshot: it arrives inside the sealed offer, `answer` gets it, and the
- * tap or typing it resolves with goes back on the same exchange.
- */
 export function useInputHandoffSubmit(deviceId: string) {
   const auth = useAuth(),
     link = useDeviceLink(),

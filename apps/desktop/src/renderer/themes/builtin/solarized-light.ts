@@ -1,19 +1,5 @@
 import type { Theme } from '../types';
 
-/*
- * Solarized Light — 温暖 ivory 底 (base3 #fdf6e3) + Solarized 官方 green accent
- * (#859900,8 个官方 accent 之一)。
- *
- * 文本色不用 Solarized 的 base00/base01 (H=194°,带青/teal 色相),改用纯中性
- * 灰阶 (H=0 / S=0%)。原因是在米黄底上,带青调的灰会被互补色对比拉偏,视觉
- * 上呈"绿灰";中性灰与 base3 配色温更协调、阅读不抢色。primary 刻意较淡,
- * secondary/tertiary 留出合理梯度避免过淡。
- */
-
-// 保留官方鲜活感优先于 WCAG AA 数字合规:#859900 vs base3/white 对比度 ~3,
-// 但 H=68 与中性灰 H=0 色相对比强,视觉区分度反而高于加深版。要强制合规改 #5e6a00。
-// 既有分组/对比度/否决依据：docs/design-rules/design-decision-log.md
-// 「2026-09-11 DS-8 内置主题依据迁移」→ solarized-light（生成区外保留）。
 // BEGIN GENERATED DS-8: theme
 const GENERATED_OVERRIDES = {
   "surface": "#fdf6e3",
@@ -52,7 +38,7 @@ const GENERATED_OVERRIDES = {
   "accent-soft": "#5e6a00",
   "accent-hover": "#5e6a00",
   "accent-pure-cta-fg": "#FFFFFF",
-  "switch-track-on": "#5e6a00", // 官方绿 #859900 对 thumb 2.97/对 surface 2.62 低于 3:1,取深绿变体(用户裁决 2026-08-05)
+  "switch-track-on": "#5e6a00",
   "accent": "46 42% 88%",
   "agent-actions-rail": "#e1dcc4",
   "ask-checkbox-border": "#999999",
@@ -92,11 +78,11 @@ const GENERATED_OVERRIDES = {
   "msg-user-bg": "#eee8d5",
   "muted": "46 42% 88%",
   "muted-foreground": "0 0% 51%",
-  "perm-auto-selected-text": "#859900", // 自动审批的色相标识,与 bypass 橙拉开
+  "perm-auto-selected-text": "#859900",
   "perm-allow-btn-bg": "#859900",
   "perm-allow-btn-text": "#FFFFFF",
-  "perm-allow-kbd-bg": "rgba(0, 0, 0, 0.40)", // kbd bg：叠黑 40%，键帽比按钮更深，白字才看得清（主人 2026-11-27 裁决：原页面级 chip 色在彩色允许按钮上字底几乎同亮）
-  "perm-allow-kbd-border": "rgba(0, 0, 0, 0.52)", // 边框：叠黑 52%，同上
+  "perm-allow-kbd-bg": "rgba(0, 0, 0, 0.40)",
+  "perm-allow-kbd-border": "rgba(0, 0, 0, 0.52)",
   "perm-code-bg": "#eee8d5",
   "perm-item-selected-bg": "#eee8d5",
   "plan-outline-active-bg": "#eee8d5",

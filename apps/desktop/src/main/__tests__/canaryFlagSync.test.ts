@@ -11,7 +11,6 @@ const REQUEST = {
   expectedUserId: 'user-1',
 };
 
-/** Builds deterministic dependencies for one canary synchronization test. */
 function makeDeps(
   result: FeatureFlagsFetchResult,
   current: { authEpoch: number; userId: string | null } = {

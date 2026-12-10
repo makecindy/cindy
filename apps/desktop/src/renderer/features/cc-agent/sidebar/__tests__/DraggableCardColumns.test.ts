@@ -40,7 +40,6 @@ describe('DraggableCardColumns ordering helpers', () => {
     col0.append(card('a'), card('c'), card('e'));
     col1.append(card('b'), card('d'));
 
-    // SortableJS has already moved e upward inside the same column before onEnd.
     col0.insertBefore(col0.children[2], col0.children[0]);
     expect(ids(col0)).toEqual(['e', 'a', 'c']);
 

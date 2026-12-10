@@ -12,7 +12,6 @@ import { knownRouteStrategy } from '../../shared/routeStrategy.js';
 import { accountIdValid } from './store.js';
 import { GHOST_HARNESS_ACCOUNT_SECRET_MAX } from '@cindy/plugin-protocol';
 
-/** A plugin engine sign-in choice; secrets only for plugin engines (the caller restricts origins). */
 function pluginLoginFields(value: Record<string, unknown>, providerId: string): { methodId?: string; secret?: string } {
   const { methodId, secret } = value;
   if (methodId === undefined && secret === undefined) return {};
@@ -24,7 +23,6 @@ function pluginLoginFields(value: Record<string, unknown>, providerId: string): 
   return { ...(typeof methodId === 'string' ? { methodId } : {}), ...(typeof secret === 'string' ? { secret } : {}) };
 }
 
-/** null when `raw` is not a session read; it never reaches the management command executor. */
 export function parseSubscriptionSessionAccountQuery(
   raw: unknown,
 ): SubscriptionSessionAccountQuery | PluginEngineSessionAccountQuery | null {
@@ -85,10 +83,7 @@ export function parseSubscriptionAccountCommand(raw: unknown, localSettings = fa
   if (!raw || typeof raw !== 'object' || Array.isArray(raw))
     throwIpcError('INVALID_PARAMS', 'Invalid account command');
   const value = raw as Record<string, unknown>;
-  // Built-in providers own the CLI default login; detection, connecting and creating start there.
-  // Other commands may name any provider that owns accounts (2026-11-13); the executing host
-  // resolves it against its own records and rejects unknown ones.
-  const builtinOnly = value.action === 'preview' || value.action === 'connect' || value.action === 'create';
+  const builtinOnly = value.action === 'preview' || value.action === 'connect';
   if (builtinOnly ? !isSubscriptionProvider(value.providerId) : !isAccountProviderIdShape(value.providerId))
     throwIpcError('INVALID_PARAMS', 'Invalid subscription provider');
   const providerId = value.providerId as string;
@@ -101,6 +96,11 @@ export function parseSubscriptionAccountCommand(raw: unknown, localSettings = fa
     return { action: 'read', providerId, taskId: value.taskId };
   }
   if (value.action === 'read') {
+    if (value.refreshUsageAccountId !== undefined) {
+      if (!localSettings || !isPluginEngineProviderIdShape(providerId) || !accountIdValid(value.refreshUsageAccountId))
+        throwIpcError('INVALID_PARAMS', 'Invalid account usage refresh');
+      return { action: 'read', providerId, refreshUsageAccountId: value.refreshUsageAccountId };
+    }
     if (localSettings && isPluginEngineProviderIdShape(providerId)
       && (value.retryStatus === true || accountIdValid(value.retryStatus))) {
       return { action: 'read', providerId, retryStatus: value.retryStatus };
@@ -115,9 +115,8 @@ export function parseSubscriptionAccountCommand(raw: unknown, localSettings = fa
     (value.target === 'default' || value.target === 'new')
   )
     return { action: 'connect', providerId, loginKey, target: value.target };
-  if (value.action === 'create' && isSubscriptionProvider(providerId) && validLoginKey)
-    return { action: 'create', providerId, loginKey };
-  // Plugin engines may move their original login too: it is an ordinary account there.
+  if (value.action === 'create' && (isSubscriptionProvider(providerId) || isPluginEngineProviderIdShape(providerId)) && validLoginKey)
+    return { action: 'create', providerId, loginKey, ...pluginLoginFields(value, providerId) };
   if (value.action === 'place' && accountIdValid(accountId)
     && (accountId !== 'default' || isPluginEngineProviderIdShape(providerId))
     && (value.target === null || isAccountProviderIdShape(value.target)))
@@ -156,7 +155,6 @@ export function parseSubscriptionAccountCommand(raw: unknown, localSettings = fa
       ['limit', 16],
       ['weight', 100],
     ] as const) {
-      // limit: null clears the setting (unlimited concurrency).
       if (key === 'limit' && value.limit === null) continue;
       if (
         value[key] !== undefined &&
@@ -184,7 +182,6 @@ export function parseSubscriptionAccountCommand(raw: unknown, localSettings = fa
       action: 'configure',
       providerId,
       accountId,
-      // Old controllers and scripts still send the four former names.
       ...(value.strategy !== undefined ? { strategy: knownRouteStrategy(value.strategy)! } : {}),
       paused: value.paused,
       limit: value.limit,

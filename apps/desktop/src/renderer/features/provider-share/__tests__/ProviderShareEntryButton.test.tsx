@@ -1,8 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 「允许被远程调用」一行的「远程与分享」入口：有组时写组的台数，没有组时写「远程与分享」；
- * 始终可点(供应商组不依赖远程调用)；有待审批申请时带提示点。
- */
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 

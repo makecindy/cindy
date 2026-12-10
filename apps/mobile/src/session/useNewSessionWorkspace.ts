@@ -2,6 +2,8 @@ import {
   useCallback,
   useEffect,
   useRef,
+  useState,
+  useSyncExternalStore,
   type Dispatch,
   type RefObject,
   type SetStateAction,
@@ -13,12 +15,20 @@ import {
   type NewSessionDraft,
   type NewSessionStoredPreferences,
   type NewSessionWorkspaceKind,
+  type RegisteredProjectRow,
   type buildRecentWorkspaceOptions,
 } from "./newSession";
 import {
   readNewSessionPreferences,
   saveNewSessionPreferences,
 } from "./newSessionPreferenceStore";
+import type { DeviceLinkInvokeOptions } from "../device-link/DeviceLinkContext";
+import { withTransientRemoteRetry } from "../device-link/remoteRetry";
+import { unresponsiveDevicesStore } from "../device-link/unresponsiveDevicesStore";
+import { isHostProjectOrderChannelMissing } from "@cindy/maker-shared/project-order-sync";
+import { isWorktreeChannelNotAllowedError } from "./newSessionWorktree";
+import { isRemoteRecentWorkdirRow, type RemoteRecentWorkdirRow } from "./remoteRecentWorkdirs";
+import { workspacePathsEqual } from "./workspaceSelection";
 import type { drainStashedNewSessionDraft as drainStashedDraft } from "./newSessionCreation";
 import type { restoreNewSessionDraft } from "./newSessionForm";
 
@@ -27,7 +37,6 @@ type RestoredDraftArgs =
     ? Rest
     : never;
 
-/** Consume only the failed task addressed by this form, then protect it from late defaults. */
 export function useNewSessionStashedDraft(input: {
   sessionId?: string;
   deviceId: string;
@@ -91,6 +100,40 @@ interface WorkspaceIdentity {
   loadBrowsePath: (path: string) => Promise<void>;
 }
 
+export function useStableNewSessionDefaultDeviceOptions(input: {
+  routeDeviceOptions: NewSessionDeviceOption[];
+  deviceOptions: NewSessionDeviceOption[];
+  newSessionPreferencesLoaded: boolean;
+  scopeKey: string;
+}): NewSessionDeviceOption[] {
+  const frozenRef = useRef<{
+    scopeKey: string;
+    options: NewSessionDeviceOption[];
+  }>({ scopeKey: input.scopeKey, options: [] });
+  if (
+    frozenRef.current.scopeKey !== input.scopeKey ||
+    input.routeDeviceOptions.length > 0
+  ) {
+    frozenRef.current = { scopeKey: input.scopeKey, options: [] };
+  }
+  if (input.routeDeviceOptions.length > 0) {
+    return input.routeDeviceOptions;
+  }
+  if (
+    input.newSessionPreferencesLoaded &&
+    frozenRef.current.options.length === 0 &&
+    input.deviceOptions.length > 0
+  ) {
+    frozenRef.current = {
+      scopeKey: input.scopeKey,
+      options: input.deviceOptions,
+    };
+  }
+  return frozenRef.current.options.length > 0
+    ? frozenRef.current.options
+    : input.deviceOptions;
+}
+
 export interface NewSessionWorkspacePreferencesInput extends Pick<
   WorkspaceIdentity,
   | "selectedDeviceId"
@@ -105,18 +148,17 @@ export interface NewSessionWorkspacePreferencesInput extends Pick<
   | "setNewSessionPreferences"
 > {
   setNewSessionPreferencesLoaded: Setter<boolean>;
+  deferDefaultDevice?: boolean;
   setDraft: Setter<NewSessionDraft>;
   routeDeviceId: string;
   routeDeviceName: string;
   routeDeviceExplicit: boolean;
-  deviceOptions: NewSessionDeviceOption[];
+  devicePickerOpen: boolean;
   appliedDefaultDeviceKeyRef: RefObject<string | null>;
   setSelectedDeviceId: Setter<string>;
   setSelectedDeviceName: Setter<string>;
-  setDevicePickerOpen: Setter<boolean>;
 }
 
-/** The initial async preference read never replaces a choice made in this form. */
 export function useNewSessionWorkspacePreferences(
   input: NewSessionWorkspacePreferencesInput,
 ): void {
@@ -125,6 +167,7 @@ export function useNewSessionWorkspacePreferences(
     newSessionPreferences,
     setNewSessionPreferences,
     newSessionPreferencesLoaded,
+    deferDefaultDevice,
     setNewSessionPreferencesLoaded,
     workingDirPreferenceOverridesRef,
     workspaceKindPreferenceOverridesRef,
@@ -135,12 +178,11 @@ export function useNewSessionWorkspacePreferences(
     routeDeviceId,
     routeDeviceName,
     routeDeviceExplicit,
-    deviceOptions,
+    devicePickerOpen,
     appliedDefaultDeviceKeyRef,
     preferredDefaultDevice,
     setSelectedDeviceId,
     setSelectedDeviceName,
-    setDevicePickerOpen,
   } = input;
   const appliedInitialWorkspaceKindRef = useRef(false);
   useEffect(() => {
@@ -149,7 +191,6 @@ export function useNewSessionWorkspacePreferences(
     void readNewSessionPreferences()
       .then((preferences) => {
         if (cancelled) return;
-        // A late initial read must not replace directories explicitly chosen while it was pending.
         setNewSessionPreferences({
           ...preferences,
           workingDirByDevice: {
@@ -170,7 +211,7 @@ export function useNewSessionWorkspacePreferences(
     };
   }, []);
   useEffect(() => {
-    if (!newSessionPreferencesLoaded) return;
+    if (!newSessionPreferencesLoaded || deferDefaultDevice || devicePickerOpen) return;
     if (userTouchedDeviceRef.current) return;
     const key = [
       routeDeviceId,
@@ -178,7 +219,7 @@ export function useNewSessionWorkspacePreferences(
       initialWorkingDir ?? "",
       routeDeviceExplicit ? "explicit" : "default",
       newSessionPreferences?.device?.deviceId ?? "",
-      deviceOptions.map((option) => option.deviceId).join(","),
+      preferredDefaultDevice?.deviceId ?? "",
     ].join("|");
     if (appliedDefaultDeviceKeyRef.current === key) return;
     appliedDefaultDeviceKeyRef.current = key;
@@ -186,9 +227,9 @@ export function useNewSessionWorkspacePreferences(
     setSelectedDeviceName(
       preferredDefaultDevice?.name ?? preferredDefaultDevice?.deviceId ?? "",
     );
-    setDevicePickerOpen(false);
   }, [
-    deviceOptions,
+    deferDefaultDevice,
+    devicePickerOpen,
     initialWorkingDir,
     newSessionPreferences?.device?.deviceId,
     newSessionPreferencesLoaded,
@@ -198,8 +239,6 @@ export function useNewSessionWorkspacePreferences(
     routeDeviceId,
     routeDeviceName,
   ]);
-  // Apply the settled device's own remembered workspace mode once preferences load,
-  // preserving explicit entry (initialWorkingDir) and restored/manual workspace choices.
   useEffect(() => {
     if (!newSessionPreferencesLoaded || appliedInitialWorkspaceKindRef.current) {
       return;
@@ -251,7 +290,6 @@ export interface NewSessionWorkspaceActionsInput extends Pick<
   setWorkspacePickerOpen: Setter<boolean>;
 }
 
-/** All explicit workspace choices update the same per-device preference. */
 export function useNewSessionWorkspaceActions(
   input: NewSessionWorkspaceActionsInput,
 ) {
@@ -354,7 +392,6 @@ export function useNewSessionWorkspaceActions(
   const selectRecentProject = useCallback(
     (workingDir: string) => {
       userTouchedWorkspaceRef.current = true;
-      // 显式点选最近项目 = 该设备的目录记忆(#4103);设备未定时只记模式。
       const remembered = rememberWorkingDirForDevice(workingDir);
       void saveNewSessionPreferences({
         workspaceKind: "project",
@@ -373,7 +410,6 @@ export function useNewSessionWorkspaceActions(
     patchDraft({ workspaceKind: "project" });
     setWorkspacePickerOpen(false);
     setBrowseOpen(true);
-    // 用户显式选择浏览时,消费初始工作区决策,避免 auto-select effect 关掉浏览改选最近项目。
     initialWorkspaceKeyRef.current = `${selectedDeviceId}:${initialWorkingDir ?? ""}`;
     void loadBrowsePath(draft.workingDir.trim() || "~");
   }, [
@@ -407,10 +443,230 @@ export interface NewSessionInitialWorkspaceInput extends Pick<
   | "loadBrowsePath"
 > {
   recentWorkspaces: ReturnType<typeof buildRecentWorkspaceOptions>;
+  registeredProjectsSettled: boolean;
+  explicitSelectionOpen?: boolean;
   selectWorkingDir: (path: string) => void;
 }
 
-/** Apply the initial directory only after the default computer has settled. */
+const REGISTERED_PROJECTS_CHANNEL = "local-db:recent-workdirs:list";
+
+const NO_REGISTERED_PROJECTS: RegisteredProjectRow[] = [];
+const NO_HOST_RECENT_WORKDIRS: RemoteRecentWorkdirRow[] = [];
+
+const REGISTERED_PROJECTS_MAX_ATTEMPTS = 3;
+
+export const INITIAL_WORKSPACE_WAIT_MS = 3000;
+
+interface RegisteredProjectsRead {
+  promise: Promise<unknown>;
+  done: boolean;
+  failed: boolean;
+  epoch: number;
+  cancelled: boolean;
+  dirty?: boolean;
+}
+
+export type RegisteredProjectsInvoke = (
+  deviceId: string,
+  channel: string,
+  args?: unknown[],
+  opts?: DeviceLinkInvokeOptions,
+) => Promise<unknown>;
+
+export interface RegisteredProjectsCatalog {
+  rows: RegisteredProjectRow[];
+  allRows: RemoteRecentWorkdirRow[];
+  authoritative: boolean;
+  settled: boolean;
+  refresh: () => void;
+  removeLocalRow: (path: string) => void;
+}
+
+function parseStrictHostRecentWorkdirs(value: unknown): { ok: true; rows: RemoteRecentWorkdirRow[] } | { ok: false } {
+  if (!Array.isArray(value) || !value.every(isRemoteRecentWorkdirRow)) {
+    return { ok: false };
+  }
+  return { ok: true, rows: value };
+}
+
+function parseRegisteredProjects(value: unknown): RegisteredProjectRow[] {
+  if (!Array.isArray(value)) return [];
+  const rows: RegisteredProjectRow[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const { path, lastUsedAt, exists } = item as { path?: unknown; lastUsedAt?: unknown; exists?: unknown };
+    if (typeof path !== "string" || !path.trim()) continue;
+    if (typeof lastUsedAt !== "string") continue;
+    if (exists === false) continue;
+    rows.push({ path, lastUsedAt });
+  }
+  return rows;
+}
+
+export function useRegisteredProjects(
+  deviceId: string | undefined,
+  invoke: RegisteredProjectsInvoke,
+  availability?: boolean | null,
+  connectionEpoch?: number,
+): RegisteredProjectsCatalog {
+  const [state, setState] = useState<{
+    deviceId: string;
+    rows: RegisteredProjectRow[];
+    allRows: RemoteRecentWorkdirRow[];
+    authoritative: boolean;
+    settled: boolean;
+  } | null>(null);
+  const unresponsiveDevices = useSyncExternalStore(
+    unresponsiveDevicesStore.subscribe,
+    unresponsiveDevicesStore.getSnapshot,
+  );
+  const breakerOpen = deviceId ? unresponsiveDevices.has(deviceId) : false;
+  const readsRef = useRef(new Map<string, RegisteredProjectsRead>());
+  const [refreshToken, setRefreshToken] = useState(0);
+  const refresh = useCallback(() => {
+    if (!deviceId) return;
+    const current = readsRef.current.get(deviceId);
+    if (current && !current.done) {
+      current.dirty = true;
+      return;
+    }
+    readsRef.current.delete(deviceId);
+    setRefreshToken((token) => token + 1);
+  }, [deviceId]);
+  const removeLocalRow = useCallback((path: string) => {
+    if (!deviceId) return;
+    setState((previous) => (
+      previous?.deviceId === deviceId
+        ? {
+            ...previous,
+            rows: previous.rows.filter((row) => !workspacePathsEqual(row.path, path)),
+            allRows: previous.allRows.filter((row) => !workspacePathsEqual(row.path, path)),
+          }
+        : previous
+    ));
+  }, [deviceId]);
+  const unmountedRef = useRef(false);
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => { unmountedRef.current = true; };
+  }, []);
+  useEffect(() => {
+    if (!deviceId) return;
+    if (availability === false) {
+      const stale = readsRef.current.get(deviceId);
+      if (stale) {
+        stale.cancelled = true;
+        readsRef.current.delete(deviceId);
+      }
+      setState((previous) => previous?.deviceId === deviceId
+        ? { ...previous, settled: true }
+        : { deviceId, rows: [], allRows: [], authoritative: false, settled: true });
+      return;
+    }
+    let disposed = false;
+    const cached = readsRef.current.get(deviceId);
+    const reusable = cached
+      && !cached.failed
+      && (!cached.done || cached.epoch === (connectionEpoch ?? 0))
+      ? cached
+      : null;
+    let read = reusable;
+    if (!read) {
+      setState((previous) => (
+        previous?.deviceId === deviceId && previous.settled
+          ? { ...previous, settled: false }
+          : previous
+      ));
+      const created: RegisteredProjectsRead = {
+        promise: Promise.resolve(),
+        done: false,
+        failed: false,
+        epoch: connectionEpoch ?? 0,
+        cancelled: false,
+      };
+      created.promise = withTransientRemoteRetry(
+        async () => {
+          if (unmountedRef.current || created.cancelled) throw new Error("registered projects read abandoned");
+          return invoke(deviceId, REGISTERED_PROJECTS_CHANNEL, []);
+        },
+        { maxAttempts: REGISTERED_PROJECTS_MAX_ATTEMPTS },
+      );
+      created.promise.then(
+        () => { created.done = true; },
+        () => { created.done = true; created.failed = true; },
+      );
+      readsRef.current.set(deviceId, created);
+      read = created;
+    }
+    const followUpIfDirty = () => {
+      if (disposed) return;
+      const current = readsRef.current.get(deviceId);
+      if (!current?.dirty) return;
+      current.dirty = false;
+      readsRef.current.delete(deviceId);
+      setRefreshToken((token) => token + 1);
+    };
+    read.promise.then(
+      (result) => {
+        if (!disposed) {
+          const strict = parseStrictHostRecentWorkdirs(result);
+          setState(
+            strict.ok
+              ? {
+                  deviceId,
+                  rows: parseRegisteredProjects(strict.rows),
+                  allRows: strict.rows,
+                  authoritative: true,
+                  settled: true,
+                }
+              : {
+                  deviceId,
+                  rows: parseRegisteredProjects(result),
+                  allRows: [],
+                  authoritative: false,
+                  settled: true,
+                },
+          );
+        }
+        followUpIfDirty();
+      },
+      (error) => {
+        if (disposed) return;
+        if (isHostProjectOrderChannelMissing(error) || isWorktreeChannelNotAllowedError(error)) {
+          setState({ deviceId, rows: [], allRows: [], authoritative: false, settled: true });
+          followUpIfDirty();
+          return;
+        }
+        setState((previous) => previous?.deviceId === deviceId
+          ? { ...previous, settled: true }
+          : { deviceId, rows: [], allRows: [], authoritative: false, settled: true });
+        followUpIfDirty();
+      },
+    );
+    return () => {
+      disposed = true;
+    };
+  }, [deviceId, invoke, availability, connectionEpoch, breakerOpen, refreshToken]);
+  if (!state || state.deviceId !== deviceId) {
+    return {
+      rows: NO_REGISTERED_PROJECTS,
+      allRows: NO_HOST_RECENT_WORKDIRS,
+      authoritative: false,
+      settled: !deviceId || availability === false,
+      refresh,
+      removeLocalRow,
+    };
+  }
+  return {
+    rows: state.rows,
+    allRows: state.allRows,
+    authoritative: state.authoritative,
+    settled: state.settled,
+    refresh,
+    removeLocalRow,
+  };
+}
+
 export function useNewSessionInitialWorkspace(
   input: NewSessionInitialWorkspaceInput,
 ): void {
@@ -423,41 +679,87 @@ export function useNewSessionInitialWorkspace(
     initialWorkingDir,
     initialWorkspaceKeyRef,
     recentWorkspaces,
+    registeredProjectsSettled,
+    explicitSelectionOpen = false,
     newSessionPreferences,
     selectWorkingDir,
     setBrowseOpen,
     loadBrowsePath,
   } = input;
+  const waitTimerRef = useRef<{
+    key: string;
+    timer: ReturnType<typeof setTimeout>;
+  } | null>(null);
+  const clearWaitTimer = useCallback(() => {
+    const pending = waitTimerRef.current;
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    waitTimerRef.current = null;
+  }, []);
+  useEffect(() => () => {
+    clearWaitTimer();
+  }, [clearWaitTimer]);
   useEffect(() => {
     if (
       !selectedDeviceId ||
       draft.workspaceKind !== "project" ||
       draft.workingDir.trim()
-    )
+    ) {
+      clearWaitTimer();
       return;
-    // 恢复项目模式后，等默认设备同步完成再选目录，避免借用上一台电脑的路径。
-    if (!newSessionPreferencesLoaded) return;
+    }
+    if (!newSessionPreferencesLoaded) {
+      clearWaitTimer();
+      return;
+    }
     if (
       !userTouchedDeviceRef.current &&
       selectedDeviceId !== preferredDefaultDevice?.deviceId
-    )
+    ) {
+      clearWaitTimer();
       return;
+    }
 
     const key = `${selectedDeviceId}:${initialWorkingDir ?? ""}`;
-    if (initialWorkspaceKeyRef.current === key) return;
-    initialWorkspaceKeyRef.current = key;
-
-    // 先用该设备记住的上次显式选择(#4103),没有再取最近项目首项。
+    if (initialWorkspaceKeyRef.current === key) {
+      clearWaitTimer();
+      return;
+    }
+    if (waitTimerRef.current?.key !== key) clearWaitTimer();
+    const rememberedWorkingDir =
+      newSessionPreferences?.workingDirByDevice?.[selectedDeviceId] ?? null;
     const initialWorkspace = pickInitialNewSessionWorkspace(
       draft.workingDir,
       recentWorkspaces,
-      newSessionPreferences?.workingDirByDevice?.[selectedDeviceId] ?? null,
+      rememberedWorkingDir,
     );
     if (initialWorkspace) {
+      clearWaitTimer();
+      initialWorkspaceKeyRef.current = key;
       selectWorkingDir(initialWorkspace);
       return;
     }
 
+    if (explicitSelectionOpen) {
+      clearWaitTimer();
+      return;
+    }
+
+    if (!registeredProjectsSettled) {
+      if (waitTimerRef.current?.key !== key) {
+        const timer = setTimeout(() => {
+          waitTimerRef.current = null;
+          if (initialWorkspaceKeyRef.current === key) return;
+          initialWorkspaceKeyRef.current = key;
+          setBrowseOpen(true);
+          void loadBrowsePath("~");
+        }, INITIAL_WORKSPACE_WAIT_MS);
+        waitTimerRef.current = { key, timer };
+      }
+      return;
+    }
+    clearWaitTimer();
+    initialWorkspaceKeyRef.current = key;
     setBrowseOpen(true);
     void loadBrowsePath("~");
   }, [
@@ -467,9 +769,12 @@ export function useNewSessionInitialWorkspace(
     initialWorkingDir,
     loadBrowsePath,
     recentWorkspaces,
+    registeredProjectsSettled,
+    explicitSelectionOpen,
     selectWorkingDir,
     newSessionPreferencesLoaded,
     newSessionPreferences?.workingDirByDevice,
     preferredDefaultDevice?.deviceId,
+    clearWaitTimer,
   ]);
 }

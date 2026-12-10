@@ -43,16 +43,12 @@ it('keeps final usage after oversized or malformed SSE content without retaining
   expect(resolve(usage)).toBe('priority');
 });
 
-// Codex subscription HTTP fallback permits SSE without Content-Type (the proxy
-// already forwards it). The old observer parsed the entire stream as JSON and
-// silently lost the receipt. Exercise the production observer with split bytes.
 it.each(['', '  Text/Event-Stream; charset=utf-8  '])('reads streamed receipts with MIME %j', contentType => {
   const resolve = registerUsagePricing('session');
   const sink = createUsagePricingObserver(contentType, captureUsagePricing('session', 'standard'));
   const wire = '\uFEFF: keepalive\r\n\r\nevent: response.completed\r\ndata: '
     + JSON.stringify({ type: 'response.completed', response }) + '\r\n\r\ndata: [DONE]\r\n\r\n';
   for (const byte of Buffer.from(wire)) sink.onData?.(Buffer.from([byte]));
-  // Settle while the connection is still open, so the next request sees usage.
   expect(resolve(usage)).toBe('standard');
   sink.onEnd?.();
   expect(resolve(usage)).toBeUndefined();

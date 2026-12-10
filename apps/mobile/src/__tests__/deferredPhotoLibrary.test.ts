@@ -49,8 +49,6 @@ function makeController() {
 }
 
 describe('deferred photo library', () => {
-  // unit: mixed native selections must retain the deferred iCloud lifecycle,
-  // while videos bypass image conversion and keep their file metadata.
   it('resolves a mixed selection as an image and a video file without converting the video', async () => {
     mock.native.pick.mockResolvedValue([selection('still'), {
       id: 'movie', name: 'clip', previewUri: '', mediaType: 'video',
@@ -104,7 +102,6 @@ describe('deferred photo library', () => {
     ['en', 'No uploadable image was read.', 'Attachment upload cancelled.'],
   ])('localizes native failures using the current %s app language', async (locale, failed, cancelled) => {
     const candidates = (await pickDeferredLibraryPhotos(1))!;
-    // A language change after selection must also apply to a later load/retry.
     await i18n.changeLanguage(locale);
     for (const code of ['ERR_PHOTO_PICKER_BUSY', 'ERR_PHOTO_PICKER_PRESENTER']) {
       mock.native.pick.mockRejectedValueOnce(Object.assign(new Error('Native English message'), { code }));

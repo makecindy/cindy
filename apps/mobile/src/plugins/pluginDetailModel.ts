@@ -25,7 +25,6 @@ export interface PluginDetailModel {
     labelKey?: string;
   }>;
   description?: string;
-  /** Host declared a detailed introduction; content is fetched only when opened. Older Hosts omit it. */
   readme?: boolean;
   version?: string;
   status?: PluginDetailStatus;
@@ -45,7 +44,6 @@ export interface PluginDetailModel {
   configuration?: PluginConfigurationSummary;
 }
 
-/** Presentation only. Every write still uses the existing Host action and authorization checks. */
 export function pluginDetailModel(
   row: HostedRemoteCollectionItem,
   resource: RemoteResource | undefined,
@@ -107,7 +105,6 @@ export function pluginDetailModel(
               ? "reconnect"
               : "settings"
             : undefined;
-  // Older Hosts have no usage facts; preserve their existing task entry, without claiming readiness.
   const taskUsable = usage?.taskUsable ?? true;
   const tools =
     Array.isArray(capabilities?.tools) &&
@@ -169,7 +166,6 @@ export function pluginDetailModel(
     status,
     statusAction,
     taskUsable,
-    // Setup facts guide configuration; they do not remove task entry for an enabled plugin.
     canUseTasks: taskUsable && (!status || status === "setupRequired" || (status === "setupUnknown" && !!usage)) && usage?.runtimeIssue !== "fused",
     canToggle:
       online &&

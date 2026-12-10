@@ -11,6 +11,9 @@
   "widgetGuideDismiss": "知道了",
   "usageOther": "其他",
   "usageTitle": "用量概览",
+  "usageAllComputers": "全部电脑",
+  "usageAllWaitingNotice": "暂未同步：{{names}}",
+  "usageAllOutdatedNotice": "需更新 Cindy：{{names}}",
   "usageOnlyDevice": "仅 {{name}}",
   "usagePlans": "套餐余量",
   "usageBudget": "本期预算剩余",
@@ -53,6 +56,36 @@
       "memory": "内存",
       "lastSeen": "最近在线",
       "deviceId": "设备 ID"
+    },
+    "platform": {
+      "macos": "macOS",
+      "linux": "Linux",
+      "windows": "Windows",
+      "cloud": "云主机",
+      "unknown": "电脑"
+    },
+    "connection": {
+      "direct": "E2EE 直连",
+      "relay": "E2EE 中继",
+      "deviceLink": "Device Link",
+      "offline": "离线",
+      "pending": "路径待确认"
+    },
+    "signal": {
+      "excellent": "极佳",
+      "good": "良好",
+      "fair": "一般",
+      "slow": "较慢",
+      "unavailable": "暂无延迟数据",
+      "rttUnavailable": "—",
+      "rtt": "{{value}} ms"
+    },
+    "transport": {
+      "udp": "UDP",
+      "webrtc": "WebRTC",
+      "websocket": "WebSocket",
+      "peerRelay": "对端 {{transport}}",
+      "turn": "WebRTC (TURN)"
     },
     "quickActionsSection": "快捷操作",
     "infoSection": "设备信息",
@@ -107,7 +140,7 @@
       "confirm": {
         "title": "更新「{{name}}」上的 Cindy？",
         "description": "将把 Cindy 从 {{from}} 更新到 {{to}}。更新完成后该设备会重启 Cindy，远程连接会短暂断开。",
-        "busyWarning": "该设备当前有运行中的任务或后台工作，重启会将其打断。",
+        "busyWarning": "该设备当前有运行中的任务或后台工作。符合条件的对话任务会在更新重启后自动继续，后台命令与在途生成会被中止。",
         "linuxPermissionHint": "Linux 受管安装可能需要在目标设备上输入系统密码。",
         "windowsPermissionHint": "若安装在受保护目录，可能需要在目标设备上确认系统权限。",
         "action": "立即更新"
@@ -121,7 +154,75 @@
         "failed": "未能更新「{{name}}」上的 Cindy。"
       }
     },
-    "systemSection": "系统与版本"
+    "systemSection": "系统与版本",
+    "wol": {
+      "wakeButton": "远程唤醒",
+      "wakeA11y": "通过局域网远程唤醒 {{name}}",
+      "wakingShort": "唤醒中…",
+      "waitingShort": "等待上线…",
+      "feedback": {
+        "alreadyOnline": "“{{name}}”已在线。",
+        "proxyUpdateRequired": "请先升级同一局域网内在线电脑上的 Cindy，再使用局域网远程唤醒。",
+        "rateLimited": "操作过于频繁，请稍后再试。",
+        "noLanProxy": "当前同一局域网内没有可用的在线 Cindy 电脑可唤醒该设备。",
+        "failed": "未能唤醒“{{name}}”。"
+      }
+    },
+    "iconEditor": {
+      "title": "编辑设备图标",
+      "edit": "编辑图标",
+      "sectionLabel": "图标",
+      "default": "恢复默认",
+      "defaultPlatformHint": "默认（系统平台）",
+      "defaultCloudHint": "默认（官方云主机）",
+      "ownImage": "自定义图片",
+      "saveError": "未能保存设备图标，请重试。",
+      "imageError": "无法读取该图片，请换一张 PNG、JPG 或 WebP 图片。",
+      "cancel": "取消",
+      "save": "保存",
+      "presets": {
+        "cindy": "Cindy 云主机",
+        "laptop": "笔记本",
+        "desktop": "台式显示器",
+        "pc-case": "主机",
+        "server": "服务器",
+        "cloud": "云端",
+        "smartphone": "手机",
+        "tablet": "平板",
+        "terminal": "终端",
+        "apple": "Apple",
+        "windows": "Windows",
+        "linux": "Linux",
+        "android": "Android",
+        "home": "家里",
+        "building": "办公室",
+        "briefcase": "工作",
+        "globe": "海外节点",
+        "sparkles": "主力机",
+        "rocket": "构建与发布",
+        "wrench": "开发调试",
+        "shield": "安全专用",
+        "bot": "AI 主机",
+        "gamepad": "测试机",
+        "macbook": "MacBook",
+        "mac-studio": "Mac Studio",
+        "mac-mini": "Mac mini",
+        "imac": "iMac",
+        "mac-pro": "Mac Pro",
+        "nas": "NAS",
+        "raspberry-pi": "树莓派",
+        "docker": "Docker",
+        "ubuntu": "Ubuntu",
+        "debian": "Debian",
+        "arch": "Arch Linux",
+        "fedora": "Fedora",
+        "nixos": "NixOS",
+        "alpine": "Alpine Linux",
+        "mini-pc": "迷你主机",
+        "handheld": "掌机"
+      },
+      "defaultDetectedHint": "默认 · 自动识别为 {{label}}"
+    }
   },
   "common": {
     "cancel": "取消",
@@ -337,7 +438,9 @@
     "projectActions": {
       "newTask": "新建任务",
       "allTasks": "全部任务",
-      "search": "搜索"
+      "search": "搜索",
+      "archiveAll": "归档全部任务",
+      "unarchiveAll": "恢复全部已归档任务"
     },
     "taskSuggestions": {
       "connected": "电脑已连接",
@@ -438,7 +541,8 @@
       "orcaRemoteLead": "来自 {{device}} 的协同",
       "createdByTask": "由其他任务创建",
       "createdByTaskNamed": "由任务「{{title}}」创建",
-      "unknownDevice": "另一台电脑"
+      "unknownDevice": "另一台电脑",
+      "im": "IM 分组"
     },
     "accounts": {
       "title": "切换账号",
@@ -516,9 +620,12 @@
       },
       "taskInfoHeading": "任务信息",
       "taskInfo": {
-        "teammate": "伙伴头像",
-        "project": "项目图标和名称",
+        "project": "项目图标",
+        "projectName": "项目名称",
         "harness": "Harness 图标",
+        "automation": "自动化图标",
+        "teammate": "伙伴头像",
+        "remote": "远程设备图标",
         "time": "时间",
         "pr": "PR 状态",
         "tokens": "Token",
@@ -553,7 +660,7 @@
             "body": "需要你动手的事都处理完了，起来走走，晒晒太阳。"
           },
           "moon": {
-            "title": "可以安心休息了",
+            "title": "享受片刻宁静",
             "body": "暂时没有等你处理的任务，有新进展会再出现在这里。"
           },
           "sprout": {
@@ -595,7 +702,8 @@
       "groupHint": {
         "device": "最外层",
         "dialogue": "没有项目的任务",
-        "automation": "自动化运行的任务"
+        "automation": "自动化运行的任务",
+        "im": "来自 IM 渠道的任务"
       },
       "sortByHint": {
         "priority": "等你处理的在前",
@@ -611,12 +719,17 @@
       "hideOptions": {
         "automations": "自动化任务",
         "taskCreated": "由其他任务创建的任务",
-        "teammates": "伙伴的任务"
+        "teammates": "伙伴的任务",
+        "im": "IM 任务"
       },
       "taskInfoSection": {
         "identity": "任务标识",
         "meta": "右侧信息 · 按勾选顺序显示"
-      }
+      },
+      "groupIm": "IM",
+      "imFolder": "IM",
+      "manageDevices": "管理设备",
+      "automationGenerated": "由自动化创建"
     },
     "search": {
       "placeholder": "搜索标题或内容…",
@@ -691,6 +804,32 @@
       "nextRunDays": "{{count}} 天后运行",
       "imminent": "即将运行",
       "stopped": "已停止"
+    },
+    "projectArchive": {
+      "manageSection": "项目管理",
+      "projectTitle": "归档「{{name}}」下的所有任务？",
+      "archiveTitle": "归档全部任务？",
+      "unarchiveTitle": "恢复全部已归档任务",
+      "archiveConfirm": "归档全部",
+      "unarchiveConfirm": "全部恢复",
+      "archiveDescription": "将归档「{{name}}」下 {{count}} 个任务，归档后将从列表移除。",
+      "archiveDescriptionWithSkip": "将归档「{{name}}」下 {{count}} 个任务，{{skip}}会保留。",
+      "unarchiveDescription": "将恢复该项目下 {{count}} 个已归档任务。恢复后将从“已归档”列表移除，并回到“活跃”列表。",
+      "skipRunning": "{{count}} 个运行中",
+      "skipPinned": "{{count}} 个已置顶",
+      "skipAttached": "{{count}} 个已绑定 IM",
+      "skipSeparator": "、",
+      "dirtyWorktreeWarning": "其中 {{count}} 个 worktree 有未提交改动，归档时会先保存更改快照再回收目录。",
+      "allPinnedOrRunning": "该项目下任务全部已置顶或在运行中，无可归档项",
+      "allPinned": "该项目下任务全部已置顶，不会归档",
+      "allRunning": "该项目下所有任务都在运行中，请先停止后再归档",
+      "archiveEmpty": "该项目下没有可归档的任务",
+      "unarchiveEmpty": "该项目下没有可恢复的任务",
+      "archivePartialFailure": "已归档 {{ok}} 个，{{fail}} 个失败，请重试",
+      "unarchivePartialFailure": "已恢复 {{ok}} 个，{{fail}} 个失败，请重试",
+      "previewFailed": "读取项目任务失败，请稍后重试。",
+      "unsupported": "这台电脑上的 Cindy 版本暂不支持整项目归档，请先更新电脑端。",
+      "skippedNotice": "已跳过{{skip}}的任务"
     }
   },
   "detail": {
@@ -997,7 +1136,7 @@
   "companionImport": {
     "title": "导入伙伴",
     "entry": "从其他 Agent 导入",
-    "description": "选择要从 Hermes 或 OpenClaw 带来的内容。",
+    "description": "选择要从 Hermes、OpenClaw 或 Grok Bot 带来的内容。",
     "empty": "这台电脑上没有找到已安装的 Agent。",
     "personality": "性格与做事习惯",
     "memory": "关于你的记忆",
@@ -1052,7 +1191,7 @@
     "automationInvalid": "自动化定义无法转换，尚未创建。",
     "itemFailed": "此项未完成，可重试或查看导入详情。",
     "chatPartial": "伙伴已创建，但部分资料未完整保存。以下项目仍需处理；其他内容和对话可以正常使用。",
-    "imBotOwnerMissing": "没找到主人的用户 ID，请到伙伴的「消息平台」页把这个机器人连上。",
+    "imBotOwnerMissing": "没找到绑定用户的 ID，请到伙伴的「消息平台」页把这个机器人连上。",
     "imBotGatewayRunning": "原来的网关还在用这个机器人。先停掉它，再到「消息平台」页连接。",
     "imBotInUse": "这个机器人已经在这台电脑上用了：在 设置 → IM 机器人 里，或者在另一位伙伴那里。",
     "imBotConnectFailed": "没能连上这个机器人，请到伙伴的「消息平台」页重试。",
@@ -1061,7 +1200,12 @@
     "bots": "消息机器人",
     "botsNote": "导入后，{{source}} 里的这些机器人会停用，由伙伴接管。",
     "sourceDisabled": "原来已停用",
-    "botOwner": "主人 ID {{id}}"
+    "botOwner": "绑定用户 ID {{id}}",
+    "grokBotExportInvalid": "没有识别到有效的 Grok Bot 导出内容。请复制 Bot 的完整 JSON 回复，或选择导出文件（.json / .zip）。",
+    "grokBotExportSecrets": "导出内容包含密钥或令牌字段，已拒绝读取。请移除敏感信息后再重新导出。",
+    "grokBotReviewNote": "未勾选的记忆与自动化不会直接写入，创建后将交由这位伙伴陪你核对上下文再整理落地。",
+    "grokBotPausedNote": "直接导入的自动化默认暂停，请先在 Grok Bot 中关闭原任务后再启用。",
+    "loading": "正在查找已安装的 Agent…"
   },
   "glance": {
     "open": "{{name}}的近况",

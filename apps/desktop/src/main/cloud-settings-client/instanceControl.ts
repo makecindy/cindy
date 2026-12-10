@@ -16,8 +16,6 @@ import type { CloudClientCaller } from './service';
 import { isCloudRefusal } from '../../shared/cloudSettingsErrors';
 import { CloudClientError, type CloudClientHttp, type CloudClientIdentity } from './transport';
 
-/** Lifecycle reads stay available while the runtime is asleep. No runtime session,
- * auto-creation, cookie auth, privileged admin endpoint or settings fallback. */
 export function createCloudInstanceControl(deps: {
   identity(): CloudClientIdentity | null;
   http: CloudClientHttp;
@@ -102,7 +100,6 @@ export function createCloudInstanceControl(deps: {
         const current = parse(cloudUpgradeStatusSchema, await call(path));
         if (current.instanceId !== target.instanceId)
           throw new CloudClientError('CLOUD_SETTINGS_SCOPE_CHANGED');
-        // Read back an existing request; never launch a parallel upgrade.
         if (current.operation?.active) return current.operation;
         if (!current.manualUpgrade) throw new CloudClientError('CLOUD_SETTINGS_UNSUPPORTED');
         if (
@@ -115,8 +112,6 @@ export function createCloudInstanceControl(deps: {
         )
           throw new CloudClientError('CLOUD_SETTINGS_CONFLICT');
         try {
-          // Only the owner request ID is sent. CIS selects the qualified version
-          // and runs its existing task protection, backup and maintenance queue.
           return parse(cloudUpgradeReceiptSchema, await call(path, 'POST', { requestId }))
             .operation;
         } catch (error) {
@@ -135,7 +130,6 @@ export function createCloudInstanceControl(deps: {
     },
     power(caller: CloudClientCaller, deviceId: string, action: 'wake' | 'sleep') {
       return perform(caller, deviceId, true, async (call, target) => {
-        // Always send the resolved explicit ID; never create a default instance.
         const desired = action === 'wake' ? 'running' : 'stopped';
         if (target.status.desiredState === desired) return;
         try {
@@ -150,7 +144,6 @@ export function createCloudInstanceControl(deps: {
               {},
             );
         } catch (error) {
-          // A refusal (suspended, transferred, being transferred) was certainly not carried out.
           if (
             error instanceof CloudClientError &&
             (error.code === 'CLOUD_SETTINGS_SCOPE_CHANGED' || isCloudRefusal(error.code))
@@ -172,7 +165,6 @@ export function createCloudInstanceControl(deps: {
           current.defaultsRevision !== change.defaultsRevision
         )
           throw new CloudClientError('CLOUD_SETTINGS_CONFLICT');
-        // The client cannot silently alter an existing deferred-task policy.
         if (current.raw.scheduledTaskPolicy !== 'protect')
           throw new CloudClientError('CLOUD_SETTINGS_UNSUPPORTED');
         try {

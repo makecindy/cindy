@@ -1,13 +1,9 @@
 import { createAuxiliaryUsageRecorder } from '../usage/auxiliaryUsage.js';
-// The one-shot requests live in oneShotCandidatesCore.ts (shared with the Node Host). This
-// module builds the single Desktop instance; its ports resolve the Desktop modules when
-// called, never when this module loads.
 export { isProviderModelRouteDisabled, isProviderRouteSuspended } from '../maker-host/model-route-availability.js';
 import { readClaudeApiKey } from '../maker-host/auth-adapters.js';
 import { getChatgptBridgeAuth, getChatgptBridgeAuthForDispatch } from '../maker-host/anthropic-responses-bridge-host.js';
 import { getGrokAccessToken, getGrokOAuthCredentialGeneration } from '../maker-host/grok-oauth-login.desktop.js';
 import { readCachedGenericOAuthAccessToken, readGenericOAuthAccessToken, getGenericOAuthLoginGeneration } from '../maker-host/generic-oauth.desktop.js';
-// undici 的 fetch,但 per-request 现取系统代理(裸 undici 不吃代理设置)。
 import { outboundUndiciFetch as undiciFetch } from '../maker-host/outbound-fetch.desktop.js';
 import { claudeUpstreamEndpoint } from '../maker-host/runtime-configs.js';
 import { reportCindyGatewayKeyRejected } from '../model-access/gatewayKeyRejection.js';
@@ -16,7 +12,6 @@ import { ensureManagedOllamaReadyForSession } from '../local-model-runtime/prefl
 import { getUtilityModelChainProfiles } from './UtilityModelSelection.js';
 import { getEffectiveAuxiliaryModelChain } from './resolveAuxiliaryModelChain.js';
 import { reportAuxiliaryChainOutcome } from './auxiliaryChainOutcomeSink.js';
-// After the Desktop modules, so module evaluation keeps the former order.
 import { createOneShotCandidates } from './oneShotCandidatesCore.js';
 import { getDesktopSelectableCatalog } from '../maker-host/createDesktopProviderService.js';
 import { acquireSubscriptionAccount } from '../subscription-accounts/runtime.js';
@@ -41,7 +36,6 @@ const desktopOneShot = createOneShotCandidates({
   acquireSubscriptionAccount: async (...args) => {
     const lease = await acquireSubscriptionAccount(...args);
     if (!lease) return null;
-    // Tasks may follow a moved account; a new one-shot must keep its selected source.
     const membership = accountProviderId('openai', lease.accountId);
     return { ...lease, assertDispatchable: () => {
       lease.assertDispatchable();

@@ -117,7 +117,6 @@ function PluginSetupPromptStateful({
     ((pending.remoteOauth && commandInFlight.action === 'run_action') ||
       ((pending.remoteSecret || pending.remoteConnection) && commandInFlight.action === 'submit_form')));
   const connectionForm = (step = currentStep) => remote && pending.remoteConnection && step?.action?.kind === 'manage_connection';
-  // Steps that only the target computer can finish: offer its remote desktop.
   const remoteDesktopTarget =
     remote && remoteDeviceId && !terminal && !connectionForm() && !isSharedTaskPeer(remoteDeviceId) &&
     !(pending.remoteSecret && currentStep?.action?.kind === 'inline_form')
@@ -254,8 +253,6 @@ function PluginSetupPromptStateful({
     onCommand(pending.requestId, 'submit_form', context.action.id, {
       value: context.value,
     });
-    // Secret values live only in this component and are dropped immediately
-    // after handoff to the local-only preload API.
     setFormValues((values) => {
       const next = { ...values };
       delete next[context.action.id];
@@ -679,7 +676,6 @@ function PluginSetupPromptStateful({
   );
 }
 
-/** Transcript variant shares all setup controls without the floating prompt chrome. */
 function AuthorizationShell({ headerLeading, footer, children }: ComponentProps<typeof InteractionPromptCardShell>) {
   return <section className="rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-4">
     {headerLeading}

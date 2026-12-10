@@ -81,11 +81,6 @@ describe('ChatInput session switch focus contract', () => {
     expect(firstMountHydrationBlock).toContain("editor.commands.focus('end');");
   });
 
-  // Guard tier, #11517 security regression: background companion approvals and composer
-  // commands must not be consumed. Evaluate the production ownership predicate,
-  // shared by approval/text/voice/scroll subscribers, rather than a copied formula.
-  // Existing focus guards covered only header ownership. Smallest failure input
-  // is an unfocused visible companion with navigationMode='route-owner'.
   it.each([
     [false, false, 'route-owner', true, false],
     [false, true, 'route-owner', true, false],
@@ -97,7 +92,7 @@ describe('ChatInput session switch focus contract', () => {
   ])('hardware ownership with focus=%s route=%s mode=%s visible=%s is %s',
     (paneFocused, ownsRoute, navigationMode, viewVisible, expected) => {
       const predicate = extractBetween(sessionViewSource,
-        'const ownsHardwareTaskActions =', 'const showComposerControlledBanner');
+        'const ownsHardwareTaskActions =', 'const isMac =');
       expect(runInNewContext(
         '(function () { ' + predicate + '; return ownsHardwareTaskActions; })()',
         { paneFocused, ownsRoute, navigationMode, viewVisible, sessionId: 'companion-chat' },
@@ -110,8 +105,9 @@ describe('ChatInput session switch focus contract', () => {
       'const ownsRoute = paneFocused && (routeOwner ?? (!sessionIdProp && !isCompactRail && !isOrcaMode));',
     );
     expect(sessionViewSource).toContain('focusOnStorageKeyChange={ownsRoute || focusComposerOnOpen}');
+    expect(sessionViewSource).toContain('keyboardShortcutsEnabled={ownsHardwareTaskActions}');
     expect(sessionViewSource).toContain(
-      'ownsHardwareComposerActions={ownsHardwareTaskActions && !voiceModeOpen}',
+      'ownsHardwareComposerActions={ownsHardwareTaskActions}',
     );
     expect(chatInputSource).toContain('workLouderVoiceGestureRef.current?.cancelHeldPress();');
     expect(sessionViewSource).toContain(
@@ -145,16 +141,14 @@ describe('ChatInput session switch focus contract', () => {
     expect(newMakerDraftRouteSource).toContain('focusOnStorageKeyChange');
   });
 
-  it('lets only the route-owned session update the shared project scope', () => {
+  it('passes route ownership and device origin to the local project scope hook', () => {
     const projectScopeEffect = extractBetween(
       sessionViewSource,
-      '// Keep lastWorkingDir in sync',
-      '// (订阅 desktop-command-triggered',
+      '}, [awaitingCreation, session?.id, session?.agentKind, session?.agentDeviceId, session?.workingDir, isRemoteSession, remoteDeviceId]);',
+      'const pendingSendRef = useRef<{',
     );
 
-    expect(projectScopeEffect).toContain('if (!ownsRoute) return;');
-    expect(projectScopeEffect).toContain('setLastWorkingDir(session.workingDir);');
-    expect(projectScopeEffect).toContain('setLastWorkingDir(null);');
+    expect(projectScopeEffect).toContain('useLastLocalWorkingDir(ownsRoute, session, remoteDeviceId);');
   });
 
   it('keeps deferred editor mount autofocus at the draft end', () => {
@@ -170,7 +164,7 @@ describe('ChatInput session switch focus contract', () => {
   it('wires local send locking through the behavior-tested focus restore hook', () => {
     const localSendLockBlock = extractBetween(
       chatInputSource,
-      '// Local/SSH lock the live composer only while the click-time document',
+      'const lockCurrentComposer =',
       'try {\n        let serializedContent',
     );
 
@@ -237,9 +231,7 @@ describe('ChatInput session switch focus contract', () => {
     expect(chatInputSource).toContain('findGhostByCommand(eligibleGhosts, ghostCommandToken.word, ghostCommandToken.namespace)');
     expect(chatInputSource).toContain('onAccepted: markRecentPluginUsage');
     expect(successfulSendBlock).toContain('markRecentPluginUsage();');
-    // 本机首条 / worktree 首条 / 远程普通首条直接发送 / 远程普通视图交接 /
-    // 本机插件引擎（普通 / 独立工作区）/ 远程插件引擎直接发送 / 远程视图交接 八处受理点。
-    expect(newMakerDraftRouteSource.match(/opts\?\.onAccepted\?\.\(\);/g)).toHaveLength(8);
+    expect(newMakerDraftRouteSource.match(/opts\?\.onAccepted\?\.\(\);/g)).toHaveLength(10);
     expect(newMakerDraftRouteSource).toContain('if (accepted) opts?.onAccepted?.();\n              else restoreEngineFirstMessageDraft();');
     expect(newMakerDraftRouteSource).toContain(
       'if (accepted) {\n                remoteProjectsStore.clearCreationPreview(remoteSessionId);\n                opts?.onAccepted?.();\n                return;\n              }',
@@ -252,14 +244,19 @@ describe('ChatInput session switch focus contract', () => {
   });
 
   it('clears the live composer before awaiting local or remote send', () => {
+    const restoreHelperStart = chatInputSource.indexOf(
+      'const restoreRemoteComposerAndRelease = () => {',
+    );
+    expect(restoreHelperStart).toBeGreaterThanOrEqual(0);
     const optimisticClear = chatInputSource.indexOf(
-      '// Click-time composer must disappear before any await that can surface',
+      'if (sourceSessionId) {',
+      restoreHelperStart,
     );
     const clearCall = chatInputSource.indexOf('clearSentComposer();', optimisticClear);
     const onSend = chatInputSource.indexOf('result = await onSend(', optimisticClear);
     const failedRestore = chatInputSource.indexOf('restoreRemoteComposerAndRelease();', onSend);
 
-    expect(optimisticClear).toBeGreaterThanOrEqual(0);
+    expect(optimisticClear).toBeGreaterThan(restoreHelperStart);
     expect(clearCall).toBeGreaterThan(optimisticClear);
     expect(onSend).toBeGreaterThan(clearCall);
     expect(failedRestore).toBeGreaterThan(onSend);
@@ -269,11 +266,18 @@ describe('ChatInput session switch focus contract', () => {
   });
 
   it('keeps send and settings locked after optimistic clear while allowing typing', () => {
-    const unlockAfterClear = extractBetween(
-      chatInputSource,
-      '// Click-time composer must disappear before any await that can surface',
-      'result = await onSend(',
+    const restoreHelperStart = chatInputSource.indexOf(
+      'const restoreRemoteComposerAndRelease = () => {',
     );
+    expect(restoreHelperStart).toBeGreaterThanOrEqual(0);
+    const optimisticClearStart = chatInputSource.indexOf(
+      'if (sourceSessionId) {',
+      restoreHelperStart,
+    );
+    const onSendStart = chatInputSource.indexOf('result = await onSend(', optimisticClearStart);
+    expect(optimisticClearStart).toBeGreaterThan(restoreHelperStart);
+    expect(onSendStart).toBeGreaterThan(optimisticClearStart);
+    const unlockAfterClear = chatInputSource.slice(optimisticClearStart, onSendStart);
     expect(unlockAfterClear).toContain('dispatchSendClearedKeysRef.current.add(sendInFlightKey);');
     expect(unlockAfterClear).toContain('setAllowTypeDuringSend(true);');
     expect(unlockAfterClear.indexOf('dispatchSendClearedKeysRef.current.add(sendInFlightKey);')).toBeLessThan(
@@ -345,19 +349,21 @@ describe('ChatInput session switch focus contract', () => {
     const transitionBegin = chatInputSource.indexOf(
       'makerChatStore.beginRemoteOptimisticComposerTransition(',
     );
+    const restoreHelperStart = chatInputSource.indexOf(
+      'const restoreRemoteComposerAndRelease = () => {',
+    );
+    expect(restoreHelperStart).toBeGreaterThanOrEqual(0);
     const optimisticClear = chatInputSource.indexOf(
-      '// Click-time composer must disappear before any await that can surface',
+      'if (sourceSessionId) {',
+      restoreHelperStart,
     );
     const frozenReferenceHydration = chatInputSource.search(
       /agentReferences\s*=\s*await resolveSerializedSessionMessageReferencesForSend\(agentReferences\);/,
     );
     const onSend = chatInputSource.indexOf('result = await onSend(', optimisticClear);
     const failedRestore = chatInputSource.indexOf('restoreRemoteComposerAndRelease();', onSend);
-    const restoreAndReleaseBlock = extractBetween(
-      chatInputSource,
-      'const restoreRemoteComposerAndRelease = () => {',
-      '// Click-time composer must disappear before any await that can surface',
-    );
+    expect(optimisticClear).toBeGreaterThan(restoreHelperStart);
+    const restoreAndReleaseBlock = chatInputSource.slice(restoreHelperStart, optimisticClear);
 
     expect(chatInputSource).toContain('deviceLinkDeviceId && sourceSessionId');
     expect(transitionBegin).toBeGreaterThanOrEqual(0);
@@ -436,8 +442,6 @@ describe('ChatInput session switch focus contract', () => {
     expect(pluginPageSource).toContain(
       'window.electronAPI.ghosts.onRecentUsageChanged(({ ids }) => {',
     );
-    // Ranking runs over the (searched) installed set, not the raw ghost list, and feeds
-    // recent-use + unread signals into the shared pure sorter.
     expect(pluginPageSource).toMatch(/sortInstalledForDisplay\(searchedInstalledItems, \{/);
     expect(pluginPageSource).toContain('recentIds: recentGhostIds');
     expect(pluginPageSource).not.toContain('sortInstalledForDisplay(ghosts');
@@ -470,10 +474,9 @@ it.each([
     if (special === 'duplicate-first') remoteRows[0].id = 'local-0';
     const visible = makeRows(archived, 'archived', 'archived');
     const publishTasks = vi.fn().mockResolvedValue(undefined);
-    // 编译并执行真实发布回调，隔离侧栏组件依赖，检查实际传给 publishTasks 的载荷。
     const callback = extractBetween(
       sidebarUpperSource,
-      'const publishSidebarTasks = useCallback(',
+      'const publishSidebarTasks = useStableCallback(',
       '  useEffect(() => {',
     );
     runInNewContext(
@@ -490,8 +493,7 @@ it.each([
               ? [special]
               : visible.map((row) => row.id),
         isSecondaryWindow: () => false,
-        useCallback: (publish: () => void) => publish,
-        // 发布器用真实的实现，这样载荷的截断与去重都在沙箱里同样生效。
+        useStableCallback: (publish: () => void) => publish,
         taskPublisherRef: { current: null },
         createSidebarTaskPublisher,
         WORKLOUDER_CREATOR_LIT_TASK_KEY_COUNT,

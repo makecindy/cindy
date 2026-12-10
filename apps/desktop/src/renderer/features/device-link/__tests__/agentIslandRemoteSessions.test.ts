@@ -9,7 +9,7 @@ import {
   buildAgentIslandSidebarVisibilityInput,
 } from '../agentIslandRemoteSessions';
 import { acknowledgeSharedTaskCompletion, applyRemoteSessionActivity, clearRemoteSessionActivity, getRemoteSessionActivity, type RemoteSessionActivity } from '../remoteSessionActivityStore';
-import { parseAgentIslandRemoteSessions } from '../../../../shared/agentIsland';
+import { parseAgentIslandRemoteSessions, parseAgentIslandSidebarVisibility } from '../../../../shared/agentIsland';
 import { agentIslandCompletionToken, buildAgentIslandDisplayState, createAgentIslandState, syncAgentIslandDeviceSessions } from '../../../../main/agent-island/state';
 import { normalizeActivityText } from '../../../../main/agent-island/activityTextStream';
 import { SessionActivityRelay } from '../../../../main/agent-island/sessionActivityRelay';
@@ -57,9 +57,32 @@ const readActivity = (sessionId: string): RemoteSessionActivity | undefined =>
   activities.get(sessionId);
 
 describe('buildAgentIslandRemoteSessionInputs', () => {
-  // PR #11120 regression (unit): the former receipt test checked only attention,
-  // missing consumers that interpret any terminal activity as unread. Exercise
-  // the actual lamp and renderer -> IPC -> island projection after read/reconnect.
+  it('lights the remote Worker row but does not project it into the island notification pipeline', () => {
+    clearRemoteSessionActivity();
+    const worker = remoteSession('worker', 'device', { orcaRole: 'worker', orcaLeadSessionId: 'lead' });
+    const state = createAgentIslandState();
+    const sync = () => syncAgentIslandDeviceSessions(state, parseAgentIslandRemoteSessions(
+      buildAgentIslandRemoteSessionInputs([worker], MACHINE_ALL, getRemoteSessionActivity),
+    )!, 2000);
+    try {
+      applyRemoteSessionActivity('device', { sessionId: worker.id, phase: 'running', compactDetail: '', attention: false });
+      expect(remoteLampOf(worker.id, 'device')).toEqual({ running: true, tone: null });
+      expect(buildAgentIslandRemoteSessionInputs([worker], MACHINE_ALL, getRemoteSessionActivity)).toEqual([]);
+      sync();
+      expect(state.sessions.size).toBe(0);
+      applyRemoteSessionActivity('device', { sessionId: worker.id, phase: 'needs-interaction', interactionKind: 'permission', compactDetail: '', attention: false });
+      expect(remoteLampOf(worker.id, 'device')).toEqual({ running: false, tone: 'awaiting' });
+      sync();
+      expect(state.sessions.size).toBe(0);
+      applyRemoteSessionActivity('device', { sessionId: worker.id, phase: 'completed', compactDetail: '', attention: false });
+      expect(remoteLampOf(worker.id, 'device')).toBeNull();
+      sync();
+      expect(state.sessions.size).toBe(0);
+    } finally {
+      clearRemoteSessionActivity();
+    }
+  });
+
   it('keeps shared replay tombstones out of lamps and island cards after reconnect', () => {
     clearRemoteSessionActivity();
     const peer = sharedTaskHostPeer('shared-task', 'host-device');
@@ -93,8 +116,6 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
       clearRemoteSessionActivity();
     }
   });
-  // Unit regression #7972: the selected project must survive renderer -> IPC
-  // parsing -> island state, including a later explicit move clearing membership.
   it('carries project membership through the complete remote island projection', () => {
     const state = createAgentIslandState();
     const session = remoteSession('a-1', 'device-a', {
@@ -111,8 +132,6 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
     expect(buildAgentIslandDisplayState(state, 2000).sessions[0]?.projectName).toBe('Moved · Mac device-a');
   });
 
-  // #7566 review, unit: new host plain text survives the complete transport chain;
-  // an old/unknown format still uses Markdown compatibility on the same text.
   it('preserves literal code through relay, store, IPC and running/completed cards', () => {
     clearRemoteSessionActivity();
     const state = createAgentIslandState();
@@ -131,7 +150,6 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
         relay.publish([{ ...activity, phase }]);
         expect(buildAgentIslandDisplayState(state, 2000).sessions[0]?.compactDetail).toBe(plain);
       }
-      // The text itself does not change: format changes must invalidate relay/store signatures.
       relay.publish([{ ...activity, phase: 'completed', summaryFormat: undefined }]);
       expect(buildAgentIslandDisplayState(state, 2000).sessions[0]?.compactDetail).toBe('foo_bar literal');
       relay.publish([{ ...activity, phase: 'completed' }]);
@@ -141,8 +159,6 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
       clearRemoteSessionActivity();
     }
   });
-  // Full production projection chain: a second completion with identical text
-  // must replace the owner token, while an old host must not gain swipe actions.
   it('preserves completion identity through relay, store, parser and native projection', () => {
     clearRemoteSessionActivity();
     const state = createAgentIslandState();
@@ -173,7 +189,6 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
     remoteSession('b-2', 'device-b', { title: '  ' }),
   ];
 
-  // Older hosts send pending, then teammate (or nothing) for a V1 background task's completion.
   it.each([true, false])('carries an older host notification ownership through store, IPC parsing and remote events (%s)', handled => {
     clearRemoteSessionActivity();
     const state = createAgentIslandState();
@@ -259,8 +274,6 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
     );
   });
 
-  // A companion whose main computer is another device never reached the island: its chat is a
-  // hidden Bot Session, skipped with the task list. It is account-wide, so the task scope does not apply.
   it('shows a remote companion chat as the companion, whatever the task scope', () => {
     const bot = {
       id: 'opus', deviceId: 'device-a', deviceName: 'Mac Studio', name: 'Opus',
@@ -271,11 +284,9 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
     const inputs = buildAgentIslandRemoteSessionInputs(
       [remoteSession('a-1', 'device-a', { source: 'bot' })], [MACHINE_LOCAL], readActivity, [bot, offline],
     );
-    // A local path is not a companion avatar value: it never reaches main.
     const parsed = parseAgentIslandRemoteSessions([
       ...inputs,
       { ...inputs[0], sessionId: 'x-1', companion: { name: 'X', avatar: '/etc/passwd', avatarColor: 'red' } },
-      // Oversized values are dropped before any trimming or grapheme parsing.
       { ...inputs[0], sessionId: 'x-2', companion: { name: 'Y', avatar: '🦊'.repeat(3_000_000), avatarColor: 'red' } },
     ]);
     expect(parsed?.[0]).toMatchObject({
@@ -292,7 +303,6 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
     expect(state.sessions.get('a-1')).toMatchObject({ companion, title: 'Opus', projectName: 'Mac Studio' });
   });
 
-  // Review of #6436: companions are prepended, so near the parser cap one extra entry voided the whole payload.
   it('never exceeds the IPC cap, trimming tasks before companions', () => {
     const many = Array.from({ length: 600 }, (_, index) => remoteSession(`t-${index}`, 'device-a'));
     const everyActivity = (sessionId: string): RemoteSessionActivity => ({ sessionId, phase: 'running', compactDetail: '', attention: false });
@@ -303,15 +313,12 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
     expect(parseAgentIslandRemoteSessions(inputs)).not.toBeNull();
   });
 
-  // Review (#8381): a relay reconnect now leaves sessions `connecting` instead of
-  // `disconnected`; their retained running / waiting activity must not stay live in the island.
   it('skips Bot tasks and disconnected or still-reconnecting devices', () => {
     expect(
       buildAgentIslandRemoteSessionInputs(
         [
           remoteSession('a-1', 'device-a', { source: 'bot' }),
           remoteSession('b-1', 'device-b', { deviceLinkConnectionStatus: 'disconnected' }),
-          // b-2 has retained activity; while its device reconnects it must not be shown as live.
           remoteSession('b-2', 'device-c', { deviceLinkConnectionStatus: 'connecting' }),
         ],
         MACHINE_ALL,
@@ -320,8 +327,6 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
     ).toEqual([]);
   });
 
-  // #13473: activity can remain in the mirror or arrive after an archive. Only restoring
-  // the task should make that activity eligible for the island again.
   it('keeps archived remote errors off the island until the task is restored', () => {
     clearRemoteSessionActivity();
     const state = createAgentIslandState();
@@ -355,7 +360,6 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
       expect(cardIds()).toEqual(['a-1', 'a-2']);
 
       remoteProjectsStore.applyPatch(deviceId, 'a-1', { status: 'archived' });
-      // The error activity outlives the archive, exactly like the truncated turn does.
       expect(getRemoteSessionActivity('a-1', deviceId)?.phase).toBe('error');
       sync();
       expect(cardIds()).toEqual(['a-2']);
@@ -378,12 +382,6 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
     }
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：buildAgentIslandRemoteSessionInputs + buildAgentIslandSidebarVisibilityInput →
-  //   parseAgentIslandRemoteSessions → syncAgentIslandDeviceSessions → buildAgentIslandDisplayState。
-  // - 需求依据：远端与本机任务在左侧栏隐藏规则下通过完整协议链传递 sidebarHidden，运行中与提问保留、完成/审批隐藏、伙伴主对话不受影响。
-  // - 现有覆盖缺口：此前仅测试设备范围裁剪，未覆盖左侧栏隐藏/筛选规则对远端与本机岛面投影的影响。
-  // - 最小失败输入：1 条远端自动化任务 + 1 条远端 AI 发起任务 + 1 个远端伙伴主对话，经完整解析与状态机投影；tier=unit。
   it('propagates sidebarHidden through remote IPC parsing and island display, while building bounded local visibility snapshots', () => {
     const context: SidebarVisibilityContext = {
       rules: {
@@ -435,14 +433,12 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
 
     const state = createAgentIslandState();
     syncAgentIslandDeviceSessions(state, parsed!, 2_000);
-    // r-auto (completed & hidden) stays off the island; r-child (ask_user_question) & r-normal & bot-main remain visible.
     expect(buildAgentIslandDisplayState(state, 2_000).sessions.map((s) => s.sessionId).sort()).toEqual([
       'bot-main',
       'r-child',
       'r-normal',
     ]);
 
-    // Local visibility snapshot excludes archived & Orca worker rows and preserves fallback rules.
     const localVisibility = buildAgentIslandSidebarVisibilityInput(
       [
         { id: 'l-normal', status: 'active', workingDir: '/repo', workspaceKind: 'project', agentKind: 'cc', source: 'desktop' } as Session,
@@ -460,9 +456,114 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
       knownSessionIds: ['l-normal', 'l-auto'],
       fallbackRules: {
         hideAutomations: true,
+        hideIm: false,
         hideTaskCreated: true,
         hideTeammates: false,
       },
     });
+  });
+
+  it('does not mark awaiting or errored task-created sessions as sidebarHidden on island sync', () => {
+    const childOrigin = { kind: 'session' as const, sessionId: 'parent', title: 'Parent' };
+    const remotePerm = remoteSession('r-child-perm', 'device-a', { createdBySession: childOrigin });
+    const remoteErr = remoteSession('r-child-err', 'device-a', { createdBySession: childOrigin });
+    const remoteDone = remoteSession('r-child-done', 'device-a', { createdBySession: childOrigin });
+    const remoteRunning = remoteSession('r-child-running', 'device-a', { createdBySession: childOrigin });
+    const remoteActMap = new Map<string, RemoteSessionActivity>([
+      ['r-child-perm', { sessionId: 'r-child-perm', phase: 'needs-interaction', interactionKind: 'permission', compactDetail: 'Approve', attention: true }],
+      ['r-child-err', { sessionId: 'r-child-err', phase: 'error', compactDetail: 'Failed', attention: true }],
+      ['r-child-done', { sessionId: 'r-child-done', phase: 'completed', compactDetail: 'Done', attention: true }],
+      ['r-child-running', { sessionId: 'r-child-running', phase: 'running', compactDetail: 'Working', attention: false }],
+    ]);
+
+    const context: SidebarVisibilityContext = {
+      rules: {
+        mode: 'tasks',
+        hideAutomations: false,
+        hideIm: false,
+        hideTaskCreated: true,
+        creators: 'all',
+        projects: 'all',
+        vendor: 'all',
+        lastActivity: 'all',
+      },
+      hiddenProjectKeys: new Set(),
+      pinnedProjectKeys: new Set(),
+      taskCreatorIndex: new Map(),
+      localPlatform: 'darwin',
+      now: 2_000,
+      attention: {
+        attentionKinds: new Map([
+          ['l-child-perm', 'awaiting'],
+          ['l-child-err', 'error'],
+          ['l-child-lead-q', 'awaiting'],
+        ]),
+        orcaLeadAttentionKinds: new Map([
+          ['l-child-lead-q', 'awaiting'],
+        ]),
+        urgentSessionIds: new Set(['l-child-sched-err']),
+        failedWorktreeSessionIds: new Set(['l-child-worktree-err']),
+        pendingIssueConfirmSessionIds: new Set(['l-child-issue-confirm']),
+        localActivities: new Map([
+          ['l-child-perm', { phase: 'needs-interaction', interactionKind: 'permission', attention: true }],
+          ['l-child-err', { phase: 'error', attention: true }],
+        ]),
+        remoteActivities: (id) => remoteActMap.get(id),
+      },
+    };
+
+    const isHidden = createSidebarVisibilityMatcher(context);
+    const inputs = buildAgentIslandRemoteSessionInputs(
+      [remotePerm, remoteErr, remoteDone, remoteRunning],
+      MACHINE_ALL,
+      (id) => remoteActMap.get(id),
+      [],
+      isHidden,
+    );
+    const parsed = parseAgentIslandRemoteSessions(inputs);
+    expect(parsed?.find((item) => item.sessionId === 'r-child-perm')?.sidebarHidden).toBeUndefined();
+    expect(parsed?.find((item) => item.sessionId === 'r-child-err')?.sidebarHidden).toBeUndefined();
+    expect(parsed?.find((item) => item.sessionId === 'r-child-done')?.sidebarHidden).toBe(true);
+    expect(parsed?.find((item) => item.sessionId === 'r-child-running')?.sidebarHidden).toBe(true);
+
+    const state = createAgentIslandState();
+    syncAgentIslandDeviceSessions(state, parsed!, 2_000);
+    expect(buildAgentIslandDisplayState(state, 2_000).sessions.map((s) => s.sessionId).sort()).toEqual([
+      'r-child-err',
+      'r-child-perm',
+      'r-child-running',
+    ]);
+
+    const localVisibility = buildAgentIslandSidebarVisibilityInput(
+      [
+        { id: 'l-child-perm', status: 'active', workingDir: '/repo', workspaceKind: 'project', agentKind: 'cc', source: 'desktop', createdBySession: childOrigin } as Session,
+        { id: 'l-child-err', status: 'active', workingDir: '/repo', workspaceKind: 'project', agentKind: 'cc', source: 'desktop', createdBySession: childOrigin } as Session,
+        { id: 'l-child-done', status: 'active', workingDir: '/repo', workspaceKind: 'project', agentKind: 'cc', source: 'desktop', createdBySession: childOrigin } as Session,
+        { id: 'l-child-lead-q', status: 'active', workingDir: '/repo', workspaceKind: 'project', agentKind: 'cc', source: 'desktop', createdBySession: childOrigin } as Session,
+        { id: 'l-child-sched-err', status: 'active', workingDir: '/repo', workspaceKind: 'project', agentKind: 'cc', source: 'desktop', createdBySession: childOrigin } as Session,
+        { id: 'l-child-worktree-err', status: 'active', workingDir: '/repo', workspaceKind: 'project', agentKind: 'cc', source: 'desktop', createdBySession: childOrigin } as Session,
+        { id: 'l-child-issue-confirm', status: 'active', workingDir: '/repo', workspaceKind: 'project', agentKind: 'cc', source: 'desktop', createdBySession: childOrigin } as Session,
+        { id: 'l-auto-child', status: 'active', workingDir: '/repo', workspaceKind: 'project', agentKind: 'cc', source: 'scheduler', createdBySession: childOrigin } as Session,
+      ],
+      { ...context, rules: { ...context.rules, hideAutomations: true } },
+      { dataOwnerId: 'owner-1', ownerGeneration: 3 },
+    );
+    expect(localVisibility.hiddenSessionIds).toEqual(['l-child-perm', 'l-child-err', 'l-child-done', 'l-auto-child']);
+    expect(localVisibility.taskCreatedOnlyHiddenSessionIds).toEqual(['l-child-perm', 'l-child-err', 'l-child-done']);
+    expect(localVisibility.knownSessionIds).toEqual([
+      'l-child-perm',
+      'l-child-err',
+      'l-child-done',
+      'l-child-lead-q',
+      'l-child-sched-err',
+      'l-child-worktree-err',
+      'l-child-issue-confirm',
+      'l-auto-child',
+    ]);
+    expect(parseAgentIslandSidebarVisibility(localVisibility)).toMatchObject({
+      hiddenSessionIds: ['l-child-perm', 'l-child-err', 'l-child-done', 'l-auto-child'],
+      taskCreatedOnlyHiddenSessionIds: ['l-child-perm', 'l-child-err', 'l-child-done'],
+    });
+    expect(parseAgentIslandSidebarVisibility({ ...localVisibility, taskCreatedOnlyHiddenSessionIds: [123] })).toBeNull();
   });
 });

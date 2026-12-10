@@ -1,17 +1,21 @@
 import { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import type { Session } from '@/lib/ccAgent.types';
 import type { ConfirmDialogCheckboxItem } from '@/components/ui/confirm-dialog';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import {
   archiveConfirmDescription,
   archiveDeleteScheduleWarning,
   archiveScheduleWarning,
+  loadActiveBoundSchedules,
   type ActiveBoundSchedule,
 } from '@/features/scheduler/lib/archiveScheduleWarning';
 import {
   isDirtyWorktree,
+  isGitOperationWorktree,
   isUnmergedWorktree,
+  resolveWorktreeRemovalPreflight,
   type WorktreeRemovalPreflight,
 } from '@/lib/worktreeRemovalWarning';
 
@@ -49,6 +53,29 @@ export function normalizeTaskArchiveConfirmation(
   };
 }
 
+export const prepareSessionArchive = async ({
+  sessionId, session, includeSchedules, bindingBlocked, isCurrent, confirmArchive,
+}: {
+  sessionId: string;
+  session?: Pick<Session, 'deviceLinkDeviceId' | 'orcaRole'>;
+  includeSchedules: boolean;
+  bindingBlocked: () => Promise<boolean>;
+  isCurrent: () => boolean;
+  confirmArchive: ReturnType<typeof useConfirmTaskArchive>;
+}): Promise<TaskArchiveConfirmation> => {
+  const schedules = includeSchedules
+    ? loadActiveBoundSchedules([{ id: sessionId, deviceLinkDeviceId: session?.deviceLinkDeviceId, orcaRole: session?.orcaRole }])
+        .then((map) => map.get(sessionId) ?? [])
+    : Promise.resolve([]);
+  const [blocked, boundSchedules] = await Promise.all([bindingBlocked(), schedules]);
+  if (blocked || !isCurrent()) return false;
+  const preflight = await resolveWorktreeRemovalPreflight(sessionId, session?.deviceLinkDeviceId);
+  if (!isCurrent()) return false;
+  return preflight === 'clean' && boundSchedules.length === 0
+    ? true
+    : confirmArchive(preflight, boundSchedules);
+};
+
 function normalizeSchedules(
   items: readonly (string | ActiveBoundSchedule)[],
 ): ActiveBoundSchedule[] {
@@ -83,12 +110,24 @@ export function useConfirmTaskArchive() {
       cancelText: t('ccAgent.sidebar.confirmArchive.cancel'),
     };
     const unmerged = isUnmergedWorktree(preflight);
+    const gitOperation = isGitOperationWorktree(preflight);
+    const worktreeCheckStatus =
+      preflight === 'timed-out' || preflight === 'unknown' ? preflight : undefined;
     const saveWarning = unmerged
       ? t('ccAgent.sidebar.confirmArchive.unmergedWorktreeWarning')
-      : isDirtyWorktree(preflight)
-        ? t('ccAgent.sidebar.confirmArchive.dirtyWorktreeWarning')
-        : '';
-    const canDiscard = preflight === 'dirty-discardable' || preflight === 'unmerged-discardable';
+      : gitOperation
+        ? t('ccAgent.sidebar.confirmArchive.gitOperationWorktreeWarning')
+        : worktreeCheckStatus === 'timed-out'
+          ? t('ccAgent.sidebar.confirmArchive.timedOutWorktreeWarning')
+          : worktreeCheckStatus === 'unknown'
+            ? t('ccAgent.sidebar.confirmArchive.unknownWorktreeWarning')
+            : isDirtyWorktree(preflight)
+              ? t('ccAgent.sidebar.confirmArchive.dirtyWorktreeWarning')
+              : '';
+    const canDiscard =
+      preflight === 'dirty-discardable'
+      || preflight === 'git-operation-discardable'
+      || preflight === 'unmerged-discardable';
     const canDeleteSchedules = deletableSchedules.length > 0;
 
     if (!canDiscard && !canDeleteSchedules) {
@@ -96,7 +135,13 @@ export function useConfirmTaskArchive() {
         ...options,
         description: archiveConfirmDescription(
           t,
-          { dirtyWorktree: Boolean(saveWarning), unmergedWorktree: unmerged, scheduleNames: allScheduleNames },
+          {
+            dirtyWorktree: isDirtyWorktree(preflight),
+            unmergedWorktree: unmerged,
+            gitOperationWorktree: gitOperation,
+            worktreeCheckStatus,
+            scheduleNames: allScheduleNames,
+          },
           target?.description,
         ),
       });
@@ -122,7 +167,13 @@ export function useConfirmTaskArchive() {
       ? [saveWarning, scheduleWarning].filter(Boolean).join(' ')
       : archiveConfirmDescription(
           t,
-          { dirtyWorktree: Boolean(saveWarning), unmergedWorktree: unmerged, scheduleNames: allScheduleNames },
+          {
+            dirtyWorktree: isDirtyWorktree(preflight),
+            unmergedWorktree: unmerged,
+            gitOperationWorktree: gitOperation,
+            worktreeCheckStatus,
+            scheduleNames: allScheduleNames,
+          },
           target?.description,
         );
 

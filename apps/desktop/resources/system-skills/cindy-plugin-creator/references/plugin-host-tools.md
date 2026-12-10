@@ -79,7 +79,7 @@ const archived = await cindy.host.call('cindy_helper', 'archive_sessions', {
 
 整体安装批准有效、已启用且 manifest 声明对应组时，插件直接进入同一个 Host 工具处理器，不套用 Agent 的 MCP Full/Auto/Ask 逐次策略，也不自动弹出确认框或权限卡。真实 Agent 执行继续使用它自己的权限机制。调用仍核对账号、安装目录与批准版本、启用状态和声明组；停用、卸载、撤销安装批准或账号变化使旧请求失效，Host 原有业务准入与写入检查继续执行。
 
-本入口仅支持表中服务的已声明组。插件管理（`ghost_*` 等）、主人代输入或 `ask_owner`、应用更新和反馈不开放。Node 子进程不提供此 API；应由声明的插件 Node 工作进程调用。
+本入口仅支持表中服务的已声明组。插件管理（`ghost_*` 等）、用户代输入或 `ask_owner`、应用更新和反馈不开放。Node 子进程不提供此 API；应由声明的插件 Node 工作进程调用。
 
 其他 AI 工具历史的 `scan_importable_sessions`、`get_session_import_status`、`import_sessions` 对插件统一返回 `UNSUPPORTED_CAPABILITY`，即使已批准 `control` 或 `history`。扫描和状态查询会触发宿主既有的中断导入恢复，因此本入口不将它们作为只读查询开放；Agent 和设置页保留原行为。
 
@@ -98,6 +98,68 @@ const page = await cindy.host.call('lifecycle', 'original', {
 仍选中该插件时可调用；每页最多 20 000 字符，越界、跨账号或已淘汰的句柄返回空串 + `nextOffset: null`
 （不是错误）。原文由宿主私有受控目录保存并按会话隔离，不暴露宿主机路径，退出最近一次模型请求、触及全宿主磁盘限额跳过、任务关闭、切号或宿主重启后失效。
 完整语义见 [控制节点](plugin-control-points.md#大结果预览--分页读回)。
+
+## 模型参考价查询
+
+模型参考价是公开目录数据（无用户内容、无凭证、无副作用），与 lifecycle 同级作为内建只读通道开放，
+不需要在 manifest 声明宿主工具组；调用仍要求插件已安装、已批准且启用：
+
+```js
+const page = await cindy.host.call('model-prices', 'quote', {
+  models: ['glm-5.3-flash', 'z-ai/glm-5.4']
+});
+// content[0].text 是 { ok, at, source, quotes }。
+// quotes 是数组：每个查询名一个条目 { model, quotes }；未收录的模型 quotes 为空数组。
+```
+
+数据正本是宿主模型目录的公开参考价层（`source: 'model-registry'`）。刻意不包含连接自带价与
+用户覆盖价：那两层属于用户配置数据，不出仓。同一模型名可能命中多个 provider 的报价
+（`quotes[].providerId` 区分），按 providerId 选择需要的条目；目录未收录时该条目的 `quotes`
+为空数组，不会伪装成零价。
+
+名称匹配自带归一化：Claude Code 的日期型 wire id（`claude-sonnet-4-6-20260701`，含或不含
+`anthropic/` 前缀）会归一到稳定路由 id；裸家族别名（`opus` / `sonnet` / `haiku`）按目录
+声明序取第一条 `claude-<family>-` 路由（服务端策展的当前家族）。传原始上报名即可，不需要
+插件侧预处理；但同一个名字在目录真不存在时返回空数组，不要把空数组当异常重试。
+
+同一 `providerId + modelId` 在不同引擎下可能有不同价目，因此每条报价带 `agents`：只列这份价目
+在其下已确认的引擎（`claude-code` / `codex`，来自目录的 route 维度），`pi` 表示引擎无关解析
+（按 provider/模型路由，不限引擎档）。各引擎价目一致时合并为一条并列出全部引擎；价目不同则分别
+成条，按客户端手上的引擎自选，不把其中一个引擎的价格当成通用的。
+
+匹配大小写不敏感，支持 `provider/model` 写法：先按原名查，未命中时只剥最外一层前缀再查
+（`vendor/glm-5.4` → `glm-5.4`；`a/b/c` → `b/c`，不会削成尾段 `c`）。provider 前缀命中时优先
+返回该 provider 的报价。单次最多 64 个名字，非字符串与空名字被跳过。每条报价的未定价字段
+（`cacheReadPerMtok`、`cacheCreatePerMtok` 等）返回显式 `null`；报价自身的 `source` 固定为
+`provider-reference`，快照级 `at` 是这次投影的时间。承载进程没有接上公开目录时返回 `ok: false`
+与 `pricing_directory_unavailable`，不会用空 `quotes` 冒充「目录未收录」——后者会被算成零价。
+
+报价完整保留目录的计价结构：`inputTokenPriceBands` 是上下文长度分档价（`minInputTokens`
+含、`maxInputTokens` 不含，未列的字段沿用基线价），`priority` 是目录声明的快/优先档价目
+（同样可带分档）。估算长上下文或快档运行的费用时必须用这两项，只用基线价会算错。分档与
+快档也计入价目身份：分档不同的报价不会跟基线报价合并成一条。
+
+执行环境没有接上公开目录时（例如尚未接线的承载进程），调用返回 `INVALID_PARAMS`，
+`message` 为 `pricing_directory_unavailable`，而不是“全部未收录”的空成功。
+
+调用前先看能力位，避免在旧宿主上盲目试错：
+
+```js
+const caps = await cindy.host.capabilities();
+const canQuotePrices = caps?.ok && caps.features['models.publicPrices'] === true;
+```
+
+- `models.publicPrices` 与 `model-prices` 通道由同一个目录接线状态决定：位为 true 时调用可用，
+  位为 false 或宿主尚未接上目录时调用得到 `INVALID_PARAMS`，`message` 为
+  `pricing_directory_unavailable`。
+- 远程与多机场景以**执行任务的宿主**为准：插件逻辑页跑在哪台电脑，`capabilities()` 反映的就是
+  那台电脑宿主的能力；手机或另一台电脑上的界面只是展示层，不代表逻辑页所在宿主支持该位。
+- 旧宿主不认识 `models.publicPrices` 时该键缺失（undefined），按不支持处理：保留插件内置的
+  价格快照兜底，并在展示层注明快照来源与日期。该通道的任何错误都按「通道不可用」降级：
+  不当致命错误、不重试、不提示用户重新授权。已知形态供诊断参考——旧宿主对未知服务名返回
+  `PERMISSION_DENIED`（与「插件未批准/未启用」同码，所以更不能当成权限问题）；新宿主对未知
+  工具名返回 `UNKNOWN_TOOL`；目录未接线返回 `INVALID_PARAMS` 与
+  `pricing_directory_unavailable`。
 
 ## 项目、任务和应用默认模型
 
@@ -182,7 +244,7 @@ const document = await cindy.host.call('cindy_docs', 'make_docx', {
 浏览器使用用户已选择的后端；切换到「我的浏览器」、recipe、upload 等保留现有参数与业务校验，插件不追加风险确认。
 插件没有任务归属，选中侧边栏 `rsb-webview` 时返回 `BROWSER_RUNTIME_ACTION_FAILED` 并明确不支持；
 不会借用当前界面任务。专用浏览器与「我的浏览器」仍可用，原 Agent 和 UI 行为不变。
-页面中的主人私密输入保护保持生效，插件不能调用代输入确认或取得秘密。依赖真实任务的文件授权
+页面中的用户私密输入保护保持生效，插件不能调用代输入确认或取得秘密。依赖真实任务的文件授权
 仍须由原工具确认上下文；缺少上下文时保留其错误，不借用正在前台的任务。
 电脑观察快照按插件实例保留，停用、换版或账号变化后失效。录制等文件操作和文档工具的根目录
 为本插件私有文件目录；文档不能用路径参数越界。需要读取产物字节时另声明 `fs:true`，
@@ -276,7 +338,17 @@ await cindy.host.call('cindy_helper', 'set_provider_share_model_access', {
 模型名单 `null` 跟随供应商范围，`[]` 禁止所有模型；不改成员预算等其它设置。调用超时或失败可能已产生
 副作用，先查询，不自动重发。插件不借用任务身份，也不新增逐次审批或分项补批；受邀者不能通过该入口
 获得分享者的管理权限。未装配供应商分享服务的 Host 不提供这些工具。
-共享任务中的 Agent 按任务权限可管理主人的分享成员。
+共享任务中的 Agent 按任务权限可管理用户的分享成员。
+
+`settings` 组还提供供应组与供应商级开关，规则与设置页相同，改的是供应商所在电脑上的全局设置：
+`configure_provider_group({providerId,device?,change})` 的 `change.action` 为 `get`、`candidates`、
+`save`(选法 `expiring`/`order`、`autoSwitch`、`allowFast`、`add` 候选 key、`remove`、`update` 成员的
+`paused`/`limit`/`weight`、`order`)或 `delete`。`save` 与 `delete` 按刚读到的组条件写入，期间组被改过时返回
+`PROVIDER_GROUP_CHANGED` 且不写入；提交前被拒绝的修改返回 `INVALID_CHANGE`。
+`configure_provider_policy({providerId,device?,change})` 用 `{action:'get'}` 读取 `allowFast` 与
+`shareVisibility`，用 `{action:'set',setting:'allowFast',value}` 或
+`{action:'set',setting:'shareVisibility',value:{quota?,usage?}}` 修改；供应商没有 Fast 开关时返回
+`UNSUPPORTED_CAPABILITY`。返回给插件的组视图与候选沿用 `get_provider_group` 的投影，不含订阅账号身份。
 
 ### 读取订阅用量
 
@@ -509,7 +581,7 @@ Agent 导入传 `file_path`，
 项目任务还可传 `working_dir` 和 `use_worktree`；相对路径按调用任务的本机工作目录解析，SSH 路径不支持。
 导入复用原生校验、事务、资源补偿和通知，默认不覆盖；`overwrite:true` 表示按原生规则替换冲突任务，须明确有此意图。
 
-加密包，或未提供目标目录的项目包，会打开同一个原生导入向导，由主人填写密码或选择目录。
-此时返回 `status: 'awaiting_user'` 和 `reason`，不代表已导入；向导里的目录、模型、worktree 与覆盖选择以主人实际填写为准。
-工具不收密码、不代替主人确认。直接导入完成才返回 `status: 'imported'`、`session_id`、`fidelity`、`notes` 和 `orca_workers`。
+加密包，或未提供目标目录的项目包，会打开同一个原生导入向导，由用户填写密码或选择目录。
+此时返回 `status: 'awaiting_user'` 和 `reason`，不代表已导入；向导里的目录、模型、worktree 与覆盖选择以用户实际填写为准。
+工具不收密码、不代替用户确认。直接导入完成才返回 `status: 'imported'`、`session_id`、`fidelity`、`notes` 和 `orca_workers`。
 引用失效返回 `HANDOFF_UNAVAILABLE`；冲突返回 `SHARE_CONFLICT`，不会自动覆盖或重试。结果不明时先查任务历史，避免重复导入。

@@ -34,9 +34,8 @@ function harness(
   const getRemoteCapabilities = vi.fn(async () => ({ hasFastMode: true }));
   const executionMakerForDevice = vi.fn((_deviceId: string) => ({ getCapabilities: getRemoteCapabilities }));
   const env = {
-    // These fixtures exercise ordinary tasks; Orca admission has its own suite.
-    // Built-in tasks only; plugin-engine picks are covered by pluginEngines.test.ts.
     pluginEngineTask:false,
+    pluginEngineSwitchIntent:null,
     hostSupportsRemoteModelWindowRebuild:false, modelSelectionUsesWindowIntent:false, orcaModelSelectionUsesIntent:false,orcaRemoteAgentDeviceId:null,executionMakerForDevice,
     isProviderShareAgentDeviceId:(id:unknown)=>typeof id === 'string' && id.startsWith('share:'),
     agentLocationMovable:true,
@@ -77,8 +76,6 @@ it('does not change the browsed Harness when intent registration fails', async (
   expect(h.state.intent).toBeNull();
 });
 
-// Unit: 按 2026-11-18 裁决，生产选择回调点选即登记换机意图，且不会立刻改模型。
-// 单测只需当前本机任务和一行另一台电脑的模型，单纯的设备判定测试无法覆盖登记时机。
 const studio = { deviceId: 'device-studio-mac' };
 const studioConfig = { ...config, agent: 'codex', providerId: 'studio-account' };
 it('switches directly between models of the same computer', async () => {
@@ -86,7 +83,6 @@ it('switches directly between models of the same computer', async () => {
   expect(await h.render()(studioConfig, studio)).toBe(true);
   expect(h.writeSessionAgentSwitchIntent).not.toHaveBeenCalled();
   expect(h.setComposerModel).toHaveBeenCalledWith(expect.objectContaining({ model: 'model', providerId: 'studio-account' }));
-  // 能力按这一行所属电脑的目录核对。
   expect(h.resolveAgentCapability).toHaveBeenCalledWith(studioProviders, 'studio-account', 'model', 'codex');
   expect(h.executionMakerForDevice).toHaveBeenCalledWith(studio.deviceId);
   expect(h.getRemoteCapabilities).toHaveBeenCalledWith('codex');
@@ -100,7 +96,6 @@ it('registers the selected computer for the next message without changing the ru
     targetAgentKind: 'codex', model: 'model', providerId: 'studio-account', effort: 'high', fastMode: false,
     agentDeviceId: 'device-studio-mac',
   });
-  // 改选同一台电脑上的另一个模型，意图仍带这台电脑。
   expect(await h.render()({ ...studioConfig, modelId: 'other-model' }, studio)).toBe(true);
   expect(h.state.intent).toMatchObject({ model: 'other-model', agentDeviceId: 'device-studio-mac' });
 });
@@ -131,10 +126,33 @@ it('registers a single intent for a combined Harness and computer switch', async
   expect(h.state.agent).toBe('pi');
 });
 it('does not move the Agent when the controller may not change its location', async () => {
-  // 共享任务访客 / 不支持切换 / 旧被控端:agentLocationMovable=false,只接受被控电脑的目录。
   const h = harness(true, {}, { agentLocationMovable: false });
   expect(await h.render()(studioConfig, studio)).toBe(false);
   expect(h.writeSessionAgentSwitchIntent).not.toHaveBeenCalled();
   expect(await h.render()({ ...config, agent: 'codex' })).toBe(true);
   expect(h.setComposerModel).toHaveBeenCalled();
+});
+
+it('forwards fresh targetCapabilities hostGuardSupported and clears pluginEngineSwitchIntent on built-in reselection', async () => {
+  const patches: unknown[] = [];
+  const h = harness(true, {}, {
+    pluginEngineSwitchIntent: { targetAgentKind: 'acp', providerId: 'acp-plugin:demo', model: 'default' },
+    maker: {
+      getCapabilities: vi.fn(async () => ({ hasFastMode: true, supportsModelWindowSwitchGuard: true })),
+      setEffort: vi.fn(),
+      setFastMode: vi.fn(),
+    },
+    runControlAction: async (action: () => Promise<boolean>, patch: unknown) => {
+      const ok = await action();
+      if (ok) patches.push(patch);
+      return ok;
+    },
+  });
+  expect(await h.render()({ ...config, agent: 'codex' })).toBe(true);
+  expect(h.setComposerModel).toHaveBeenCalledWith(expect.objectContaining({
+    model: 'model',
+    providerId: 'account',
+    hostGuardSupported: true,
+  }));
+  expect(patches).toEqual([expect.objectContaining({ pluginEngineSwitchIntent: null })]);
 });

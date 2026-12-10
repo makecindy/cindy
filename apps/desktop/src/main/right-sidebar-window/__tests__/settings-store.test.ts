@@ -1,13 +1,8 @@
-// right-sidebar-window settings-store:
-//  - normalize 兜底(坏类型 / 缺字段 / 非对象一律回默认)
-//  - read / writePatch round-trip(override 文件落在 os.tmpdir 下的假 userData)
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-// 凭证不入仓红线(规则 23):userData 一律指到 os.tmpdir 下的临时目录。
 const tmpUserData = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-rsb-window-settings-'));
 
 vi.mock('electron', () => ({

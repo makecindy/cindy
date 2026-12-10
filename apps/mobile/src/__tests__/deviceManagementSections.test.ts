@@ -11,7 +11,6 @@ function row(id: string, online: boolean, state: DeviceAccessState, lastSeenAt: 
 
 describe('buildDeviceManagementSections', () => {
   it('groups by the device being online, not by the access state label', () => {
-    // 状态先判「已撤销访问」再判离线:已撤销且离线的设备 state 是 access_revoked。
     const sections = buildDeviceManagementSections([
       row('ready', true, 'ready'),
       row('revoked-online', true, 'access_revoked'),

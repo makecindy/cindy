@@ -1,8 +1,3 @@
-/**
- * mediaToolResultFallback 单测:媒体结果暂存池的记录 / 按 args 确定性认领 /
- * 一次性消费语义。背景:tool_result 的 stdout echo 可能被日志污染损坏丢失,
- * 池子是 turn 末兜底落库的数据源(见实现文件头注释)。
- */
 import { describe, expect, it, beforeEach, vi } from 'vitest';
 
 vi.mock('../logger.js', () => ({
@@ -27,7 +22,7 @@ describe('mediaToolResultFallback', () => {
     recordMediaToolResult({ args: { jobId: '6a47bf88' }, resultText: MIVO_RESULT });
     const got = takeMediaToolResult({
       name: 'poll_result',
-      args: { jobId: '6a47bf88', timeout: 30 }, // 额外键(timeout)允许
+      args: { jobId: '6a47bf88', timeout: 30 },
     });
     expect(got).toBe(MIVO_RESULT);
   });
@@ -35,19 +30,15 @@ describe('mediaToolResultFallback', () => {
   it('art 直接参数形态:request 全键匹配 input', () => {
     const request = { model: 'gpt-image-2', prompt: '画一只猫', size: '1536x1024', quality: 'high', n: 1 };
     recordMediaToolResult({ args: request, resultText: ART_RESULT });
-    // art 经 call_tool 包装:input.args 就是 request 同构对象
     expect(takeMediaToolResult({ name: 'image_generate', args: { ...request } })).toBe(ART_RESULT);
   });
 
   it('mivo_button_action 形态:按 {messageId, customId} 认领(prompt 等额外键允许)', () => {
-    // 按钮动作的 tool_use args 没有 jobId 键 — 只能靠工具自己按
-    // {messageId, customId} 二次登记的条目认领(2026-07 实踩回归)。
     const CUSTOM_ID = 'NANOBANANA::image::imgPrompt::0::6a47ef05b43f1554f668c562';
     recordMediaToolResult({
       args: { messageId: '6a47eeec1e560c75c5ba3f91', customId: CUSTOM_ID },
       resultText: MIVO_RESULT,
     });
-    // drain 内部登记的 { jobId } 条目(新任务 id,与 messageId 不同)不该被误认领
     recordMediaToolResult({ args: { jobId: '6a47ef241f2ee905cdba417e' }, resultText: 'wrong' });
     const got = takeMediaToolResult({
       name: 'mivo_button_action',
@@ -61,8 +52,6 @@ describe('mediaToolResultFallback', () => {
   });
 
   it('同键重复登记(同按钮 TTL 内二次触发)→ 认领最近一次的结果', () => {
-    // 同一按钮 15 分钟内点两次、第二次 echo 丢失:认领必须拿到第二次的
-    // 结果,不能命中第一次遗留的旧条目(greptile P1 / codex P2 场景)。
     const KEY = { messageId: 'msg-1', customId: 'MJ::image::reroll::0::abc' };
     recordMediaToolResult({ args: { ...KEY }, resultText: 'stale-first' });
     recordMediaToolResult({ args: { ...KEY }, resultText: MIVO_RESULT });
@@ -73,11 +62,9 @@ describe('mediaToolResultFallback', () => {
     const BASE = { messageId: 'msg-2', customId: 'NANOBANANA::image::imgPrompt::0::def' };
     recordMediaToolResult({ args: { ...BASE, prompt: '变成男生' }, resultText: 'stale-first' });
     recordMediaToolResult({ args: { ...BASE, prompt: '变成女生' }, resultText: MIVO_RESULT });
-    // 第二次点击的 tool_use(prompt=变成女生)只能配上第二份条目
     expect(
       takeMediaToolResult({ name: 'mivo_button_action', args: { ...BASE, prompt: '变成女生' } }),
     ).toBe(MIVO_RESULT);
-    // 旧条目仍在池中且只配得上旧 prompt 的 tool_use,不会串
     expect(
       takeMediaToolResult({ name: 'mivo_button_action', args: { ...BASE, prompt: '变成男生' } }),
     ).toBe('stale-first');

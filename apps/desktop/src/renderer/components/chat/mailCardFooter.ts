@@ -1,7 +1,5 @@
 import { readMailCard } from '@cindy/maker-shared/ghost-card-form';
 
-/** Native mail fields are rendered by the parent. Their hidden serialized copy
- * must not navigate the footer iframe on every keystroke, including conflicts. */
 export function mailCardFooterHtml(html: string): string {
   if (!readMailCard(html)) return html;
   const fragment = document.createElement('template');
@@ -10,7 +8,6 @@ export function mailCardFooterHtml(html: string): string {
   return fragment.innerHTML;
 }
 
-/** Attributes whose change alters host bridge listeners or managed slot identity. */
 const REPLACE_ON_ATTR_CHANGE = [
   'data-ghost-action',
   'data-ghost-submit',
@@ -52,13 +49,6 @@ function shouldReplaceElement(oldEl: Element, nextEl: Element): boolean {
   return false;
 }
 
-/**
- * Reconcile a loaded sandboxed card document in place without navigating its
- * iframe browsing context. Matching interactive nodes stay mounted, host-owned
- * markers (`data-xdt-*`) and managed subtrees (filled icons, live PR status,
- * mounted audio scrubbers, host-injected styles) are preserved, and stale
- * transient attributes (such as non-mail click locks) are cleared immediately.
- */
 export function updateGhostCardDocument(
   doc: Document,
   srcDoc: string,
@@ -136,9 +126,6 @@ export function updateGhostCardDocument(
   update(doc.body, next.body);
 }
 
-/** Update the host-authored mail footer without navigating its browsing context.
- * Matching action nodes stay in place so a save between pointerdown and click
- * cannot discard the user's send gesture. */
 export function updateMailCardDocument(doc: Document, srcDoc: string): void {
   updateGhostCardDocument(doc, srcDoc, { preserveSubmitLock: true });
 }

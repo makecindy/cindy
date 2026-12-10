@@ -1,14 +1,3 @@
-/**
- * 主连接走自建中转时,跨账号 peer(共享任务 / 供应商分享)改走一条专用的官方连接。
- *
- * V1 自建中转只认一个账号,也不知道共享成员,所以旧跨账号帧经官方中转
- * (docs/self-hosted-relay-plan.md §7)。host 继续只面对一个 client:带 peer 的调用按 peer 路由,
- * 事件从两条连接汇总;官方线路下专用连接不启动,全部调用落回基类,行为不变。
- *
- * 已验证的 V2 分享按资源安装独立连接,优先于兼容线路,撤下后也不回落。
- * 各条连接的故障互不牵连:状态与连接问题只反映主连接;同账号 presence 取承载该设备的连接。
- * host 要看承载某个 peer 的连接时用 `connectionFor` / `crossAccountConnection`。
- */
 import {
   DeviceLinkClient,
   type DeviceLinkClientOptions,
@@ -17,7 +6,9 @@ import {
   type DeviceLinkPeerTransportReset,
   type DeviceLinkReplacedEvent,
   type DeviceLinkStatus,
+  type DeviceLinkTransportAttestationRejected,
   type InboundFrameHandler,
+  type OutboundSendGuard,
 } from './client.js';
 import type { DeviceLinkPeerLinkSnapshot } from './directPath.js';
 import {
@@ -44,31 +35,19 @@ function scopedKey(peer: string): string | null {
 }
 
 export interface CrossAccountConnectionOptions {
-  /** 主连接这一轮是否走自建中转。 */
   active(): boolean;
-  /** On the official V2 route, old scoped and ordinary peers share the one V1
-   * socket. Opening two sockets with the same device identity would kick both. */
   useLegacyConnection?(): boolean;
-  /** 官方连接的配置。设备签名与直连只属于自建中转的同账号链路,这里不接受。 */
   options: Omit<DeviceLinkClientOptions, 'scopedPeersOnly' | 'frameAuth' | 'directRuntime'>;
 }
 
-/** Optional compatibility path for peers which have not enabled the newer transport. */
 export interface LegacyPeerConnectionOptions {
   active(): boolean;
   useForPeer(peer: string): boolean;
-  /** Probe only the authenticated link handshake before selecting compatibility for a known newer peer. */
   probeForPeer?(peer: string): boolean;
   primaryCapability?: string;
-  /** The host verifies the attestation in the base client before this classifier runs. */
   prefersPrimary?(payload: unknown): boolean;
-  /**
-   * After a probe found that the peer prefers the main connection, how to re-open it there. Absent: the main connection's own
-   * link-open, as before. A host with its own channel to that peer (Agent-Net sessions) may open it there, and calls
-   * `primary` otherwise.
-   */
   openOnPrimary?(peer: string, payload: unknown, timeoutMs: number | undefined,
-    primary: () => Promise<LinkAcceptPayload>): Promise<LinkAcceptPayload>;
+    primary: () => Promise<LinkAcceptPayload>, options?: { preSend?: () => void }): Promise<LinkAcceptPayload>;
   options: DeviceLinkClientOptions;
 }
 
@@ -82,7 +61,7 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
   private readonly legacyOptions?: LegacyPeerConnectionOptions;
   private legacyRunning = false;
   private readonly legacyRoutes = new Set<string>();
-  private readonly legacyPrefersPrimary = new Set<string>();
+  private readonly legacyPrefersPrimary = new Map<string, 'primary' | 'capability-only'>();
   private readonly legacyReplies = new Set<string>();
   private readonly observedLegacyFrames = new WeakSet<Envelope>();
   private readonly blockedLegacyFrames = new WeakSet<Envelope>();
@@ -93,8 +72,6 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
 
   constructor(options: DeviceLinkClientOptions, crossAccount?: CrossAccountConnectionOptions, legacy?: LegacyPeerConnectionOptions) {
     super(options);
-    // A retired pin remains an explicit stopped destination. A transient loss
-    // must never reroute private business data to an account-wide fallback.
     this.retiredScopedConnection = new DeviceLinkClient({ ...options, scopedPeersOnly: true });
     this.crossAccount = crossAccount
       ? new DeviceLinkClient({ ...crossAccount.options, scopedPeersOnly: true })
@@ -102,13 +79,13 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     this.crossAccountActive = crossAccount ? () => crossAccount.active() : () => false;
     this.crossAccountUsesLegacy = crossAccount?.useLegacyConnection ? () => crossAccount.useLegacyConnection!() : () => false;
     this.legacyOptions = legacy;
-    this.legacy = legacy ? new DeviceLinkClient(legacy.options) : null;
-    // 账号作用域与中转设置可能在 start 之后才就绪,主连接每轮建连都按实际线路再核对一次;
-    // 主连接连不上自建中转时,跨账号连接照常起来。中转移除本设备只停主连接,这里不跟着停。
+    this.legacy = legacy ? new DeviceLinkClient({
+      ...legacy.options,
+      shouldCloseRevokedLinkAccept: (accepted) => this.legacyAcceptPrefersPrimary(accepted),
+    }) : null;
     this.onStatusChange((status) => {
       if (status !== 'stopped') this.syncCrossAccount();
     });
-    // 先于任何 host 订阅登记:快照在交给 host 之前已经记下。
     this.trackPresence(this, (cb) => super.onPresenceChanged(cb));
     if (this.legacy) {
       const legacy = this.legacy;
@@ -116,9 +93,6 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     }
   }
 
-  /** Installed only after the host verifies a resource's pinned network/root.
-   * Resource identity remains independent from the currently selected relay.
-   * Returning the disposer retires, rather than forgets, that routing decision. */
   registerScopedConnection(scope: ScopedConnectionScope, options: DeviceLinkClientOptions | DeviceLinkClient | 'primary' | 'blocked'): () => void {
     if (!['shared-task', 'provider-share'].includes(scope.kind) || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(scope.resourceId))
       throw new Error('INVALID_SCOPED_CONNECTION');
@@ -139,6 +113,15 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
       entry.live = false;
       this.releaseScopedConnection(connection);
     };
+  }
+
+  releaseScopedConnectionPin(scope: ScopedConnectionScope): void {
+    if (!['shared-task', 'provider-share'].includes(scope.kind) || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(scope.resourceId)) return;
+    const key = scope.kind + ':' + scope.resourceId;
+    const previous = this.scopedConnections.get(key);
+    if (!previous) return;
+    this.scopedConnections.delete(key);
+    this.releaseScopedConnection(previous.connection);
   }
 
   private extraScopedConnections(): DeviceLinkClient[] {
@@ -191,27 +174,14 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     return this.routed(peer) ?? this;
   }
 
-  /**
-   * The compatibility connection while it runs (the newer transport is the main connection and older connections are
-   * allowed); null otherwise. For what only it reaches, such as phones that never registered on the newer transport.
-   */
   legacyConnection(): DeviceLinkClient | null {
     return this.legacyRunning ? this.legacy : null;
   }
 
-  /**
-   * The compatibility connection's own connection problems (a rejected token there, for example); the main connection's go to
-   * onConnectionIssue. A host without a separate cross-account connection watches this, or a token rejected on the
-   * compatibility connection is never refreshed and the devices only it reaches stay away (2026-11-17: Node Host).
-   */
   onLegacyConnectionIssue(cb: (issue: DeviceLinkConnectionIssue | null) => void): () => void {
     return this.legacy?.onConnectionIssue(cb) ?? (() => undefined);
   }
 
-  /**
-   * The cross-account and compatibility connections register the same device identity on the official relay, so another
-   * computer with that identity replaces them too. Both the signal and the host's cool-down cover every such connection.
-   */
   override onReplaced(cb: (event: DeviceLinkReplacedEvent, onOfficialCrossAccount?: boolean) => void): () => void {
     const offs = [super.onReplaced(cb), this.crossAccount?.onReplaced((event) => cb(event, true)), this.legacy?.onReplaced(cb)];
     return () => { for (const off of offs) off?.(); };
@@ -234,8 +204,6 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     return () => { if (this.primaryScopedPreference === check) this.primaryScopedPreference = () => false; };
   }
 
-  /** Includes connections registered after this observer; the source identifies
-   * which peers need recovery without coupling independent resource relays. */
   onScopedConnectionStatus(cb: (connection: DeviceLinkClient, status: DeviceLinkStatus) => void): () => void {
     return this.both(super.onStatusChange(status => cb(this, status)),
       connection => connection.onStatusChange(status => cb(connection, status)));
@@ -253,8 +221,6 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     return () => { a?.(); b?.(); };
   }
 
-  // ─── 生命周期 ───────────────────────────────────────────────────────────────
-
   override start(): void {
     this.started = true;
     super.start();
@@ -269,7 +235,6 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     for (const connection of this.extraScopedConnections()) connection.stop();
   }
 
-  /** stop 之后 host 也可以用它重新拉起主连接(如回到前台)。 */
   override connectNow(reason?: string, opts?: Parameters<DeviceLinkClient['connectNow']>[1]): void {
     const wasStarted = this.started;
     this.started = true;
@@ -278,10 +243,6 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     if (!wasStarted) for (const connection of this.extraScopedConnections()) connection.start();
   }
 
-  /**
-   * 下面三个入口只由 host 调用,基类内部的重连仍只作用于自己那条连接,
-   * 一条线路的故障恢复不会打断另一条。
-   */
   override notifyNetworkChanged(options?: { urgent?: boolean }): void {
     super.notifyNetworkChanged(options);
     if (this.crossAccountRunning) this.crossAccount?.notifyNetworkChanged(options);
@@ -289,10 +250,6 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     for (const connection of this.extraScopedConnections()) connection.notifyNetworkChanged(options);
   }
 
-  /**
-   * `keepPrimary`：主连接是 Agent-Net 时由 host 传入（手机换网）。它自己从新地址继续发、在内部重连中转
-   * （AgentNetSocket），在这里重建只会关掉所有会话再从头连；其余走 Device Link 中转的连接照旧重建。
-   */
   override restartConnections(reason?: string, options?: { keepPrimary?: boolean }): void {
     if (!options?.keepPrimary) this.restartConnection(reason);
     if (this.crossAccountRunning) this.crossAccount?.restartConnection(reason);
@@ -300,11 +257,11 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     for (const connection of this.extraScopedConnections()) connection.restartConnection(reason);
   }
 
-  override suspendConnectionsForSystemSleep(reason?: string): void {
-    this.suspendForSystemSleep(reason);
-    if (this.crossAccountRunning) this.crossAccount?.suspendForSystemSleep(reason);
-    if (this.legacyRunning) this.legacy?.suspendForSystemSleep(reason);
-    for (const connection of this.extraScopedConnections()) connection.suspendForSystemSleep(reason);
+  override suspendConnectionsForSystemSleep(reason?: string, onHoldExpired?: () => void): void {
+    this.suspendForSystemSleep(reason, onHoldExpired);
+    if (this.crossAccountRunning) this.crossAccount?.suspendForSystemSleep(reason, onHoldExpired);
+    if (this.legacyRunning) this.legacy?.suspendForSystemSleep(reason, onHoldExpired);
+    for (const connection of this.extraScopedConnections()) connection.suspendForSystemSleep(reason, onHoldExpired);
   }
 
   override connectAllNow(reason?: string, opts?: Parameters<DeviceLinkClient['connectNow']>[1]): void {
@@ -320,8 +277,6 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     }
   }
 
-  // ─── 汇总事件 ───────────────────────────────────────────────────────────────
-
   private both(off: () => void, subscribe?: (connection: DeviceLinkClient) => () => void): () => void {
     const offCrossAccount = this.crossAccount && subscribe ? subscribe(this.crossAccount) : null;
     const offLegacy = this.legacy && subscribe ? subscribe(this.legacy) : null;
@@ -335,27 +290,13 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     };
   }
 
-  /**
-   * 同账号设备的在线状态只取承载它的那条连接:走兼容连接的设备用兼容连接上的 presence,
-   * 主连接对它的看法(例如新协议连接重建时对尚未建立通道的设备报的离线)不作数;反之亦然。
-   * 2026-11-17:兼容连接设备的真实 presence 被丢弃,host 只能靠一次唤醒时恰好失败的目录读取
-   * 判断它在线,界面因此误报离线 40 多分钟。
-   * 共享任务 / 供应商分享等范围化 peer 维持原语义,只看主连接。兼容连接未运行时一切照旧。
-   */
   override onPresenceChanged(cb: (snap: PresenceSnapshot) => void): () => void {
-    // 范围化 peer:只看主连接,原样转交。
     const offScoped = super.onPresenceChanged((snap) => { if (isScopedPeer(snap.deviceId)) cb(snap); });
     const subscriber = { cb, delivered: new Map<string, PresenceSnapshot>() };
     this.presenceSubscribers.add(subscriber);
     return () => { offScoped(); this.presenceSubscribers.delete(subscriber); };
   }
 
-  /**
-   * 每条连接各自记下同账号 peer 最近一次 presence。承载连接可能晚于 presence 才确定或之后切换
-   * (兼容连接先就绪、Agent-Net 名单晚到;入站 link-open / 出站探测改变路由),所以不在到达时
-   * 一次性决定取舍,而是每当 presence、连接状态或路由变化时,把承载连接上的最新快照交给 host;
-   * 已交过的同一份快照不重复。连接离线时它的快照作废,不会在之后被当作在线补发。
-   */
   private readonly presenceByConnection = new Map<DeviceLinkClient, Map<string, PresenceSnapshot>>();
   private readonly presenceSubscribers = new Set<{ cb: (snap: PresenceSnapshot) => void; delivered: Map<string, PresenceSnapshot> }>();
 
@@ -371,7 +312,6 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
       if (status !== 'online') {
         const lost = connection === this ? [] : [...cache.values()];
         cache.clear();
-        // The host clears its online view when the primary disconnects. Replay any still-valid legacy snapshots on reconnect.
         if (connection === this) for (const subscriber of this.presenceSubscribers) subscriber.delivered.clear();
         if (this.started) for (const snap of lost) this.routePresence(snap.deviceId, snap);
         return;
@@ -386,7 +326,6 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     return peers;
   }
 
-  /** 把承载该 peer 的连接上的最新快照交给 host;承载连接还没有快照时不猜测。 */
   private routePresence(peer: string, lost?: PresenceSnapshot): void {
     const carrier = this.connectionFor(peer);
     const current = this.presenceByConnection.get(carrier)?.get(peer);
@@ -404,7 +343,6 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
       try {
         subscriber.cb(snap);
       } catch {
-        // 与基类一致:一个订阅方抛错不影响其它订阅方。
       }
     }
   }
@@ -420,7 +358,7 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
         if (frame.kind === 'link-open') {
           const caps = (frame.payload as { capabilities?: string[] } | undefined)?.capabilities;
           if (this.legacyOptions?.prefersPrimary?.(frame.payload) ?? (this.legacyOptions?.primaryCapability && caps?.includes(this.legacyOptions.primaryCapability))) {
-            this.legacyPrefersPrimary.add(frame.src); this.legacyRoutes.delete(frame.src);
+            this.notePrimaryPreference(frame.src, frame.payload); this.legacyRoutes.delete(frame.src);
           } else { this.legacyPrefersPrimary.delete(frame.src); this.legacyRoutes.add(frame.src); }
           this.routePresence(frame.src);
         }
@@ -463,6 +401,11 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
       connection => connection.onPeerTransportReset(change => { if (this.acceptsScopedEvent(connection, change.deviceId)) cb(change); }));
   }
 
+  override onTransportAttestationRejected(cb: (event: DeviceLinkTransportAttestationRejected) => void): () => void {
+    return this.both(super.onTransportAttestationRejected(event => { if (this.acceptsScopedEvent(this, event.deviceId)) cb(event); }),
+      connection => connection.onTransportAttestationRejected(event => { if (this.acceptsScopedEvent(connection, event.deviceId)) cb(event); }));
+  }
+
   override onInboundPeerReleased(cb: (peer: string) => void): () => void {
     return this.both(super.onInboundPeerReleased(peer => { if (this.acceptsScopedEvent(this, peer)) cb(peer); }),
       connection => connection.onInboundPeerReleased(peer => { if (this.acceptsScopedEvent(connection, peer)) cb(peer); }));
@@ -478,11 +421,8 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
       connection => connection.onReliableFrameBeforeLink(peer => this.acceptsScopedEvent(connection, peer) ? cb(peer) : undefined));
   }
 
-  // ─── 按 peer 路由 ───────────────────────────────────────────────────────────
-
   override sendPresence(patch: PresenceSetPayload): void {
     super.sendPresence(patch);
-    // 官方中转按这份 presence 决定是否放行受邀者,开关与 busy 必须同步。
     if (this.crossAccountRunning) this.crossAccount?.sendPresence(patch);
     if (this.legacyRunning) this.legacy?.sendPresence(patch);
     for (const connection of this.extraScopedConnections()) connection.sendPresence(patch);
@@ -496,8 +436,8 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     return this.routed(dst)?.needsLinkRecovery(dst) ?? super.needsLinkRecovery(dst);
   }
 
-  override canSendPush(dst: string): boolean {
-    return this.routed(dst)?.canSendPush(dst) ?? super.canSendPush(dst);
+  override canSendPush(dst: string, hasStagedPush?: () => boolean): boolean {
+    return this.routed(dst)?.canSendPush(dst, hasStagedPush) ?? super.canSendPush(dst, hasStagedPush);
   }
 
   override hasPendingRequestsTo(dst: string): boolean {
@@ -512,6 +452,14 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     return this.routed(deviceId)?.getPeerLinkGeneration(deviceId) ?? super.getPeerLinkGeneration(deviceId);
   }
 
+  override hasBackgroundTransferPressure(dst: string): boolean {
+    return this.routed(dst)?.hasBackgroundTransferPressure(dst) ?? super.hasBackgroundTransferPressure(dst);
+  }
+
+  override hasPendingInvokeResult(dst: string, requestId: string): boolean {
+    return this.routed(dst)?.hasPendingInvokeResult(dst, requestId) ?? super.hasPendingInvokeResult(dst, requestId);
+  }
+
   override getReliableSendQueueDepth(dst: string): number {
     return this.routed(dst)?.getReliableSendQueueDepth(dst) ?? super.getReliableSendQueueDepth(dst);
   }
@@ -520,7 +468,6 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     return this.routed(dst)?.hasReliableSendProgress(dst) ?? super.hasReliableSendProgress(dst);
   }
 
-  /** 两条连接上的链路合在一起；跨账号 peer 只在专用连接上。relay 往返不覆盖：它是主连接的。 */
   override getPeerLinkSnapshots(): DeviceLinkPeerLinkSnapshot[] {
     const own = super.getPeerLinkSnapshots().filter((s) => this.routed(s.deviceId) === null);
     const combined = this.crossAccountRunning && this.crossAccount ? own.concat(this.crossAccount.getPeerLinkSnapshots().filter(s => this.routed(s.deviceId) === this.crossAccount)) : own;
@@ -529,26 +476,49 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     return compatible.concat(...this.extraScopedConnections().map(connection => connection.getPeerLinkSnapshots().filter(s => this.routed(s.deviceId) === connection)));
   }
 
-  override openLink(dst: string, payload: unknown, timeoutMs?: number): Promise<LinkAcceptPayload> {
+  private legacyAcceptPrefersPrimary(accepted: LinkAcceptPayload | undefined): boolean {
+    return this.legacyOptions?.prefersPrimary?.(accepted)
+      ?? (!!this.legacyOptions?.primaryCapability && accepted?.capabilities?.includes(this.legacyOptions.primaryCapability) === true);
+  }
+
+  private notePrimaryPreference(peer: string, payload: unknown): void {
+    const proof = (payload as { transportAttestation?: { enabled?: unknown } } | null)?.transportAttestation;
+    const hintOnly = proof?.enabled !== true && this.legacyPrefersPrimary.get(peer) !== 'primary';
+    this.legacyPrefersPrimary.set(peer, hintOnly ? 'capability-only' : 'primary');
+  }
+
+  override openLink(
+    dst: string,
+    payload: unknown,
+    timeoutMs?: number,
+    options?: { preSend?: () => void },
+  ): Promise<LinkAcceptPayload> {
+    options?.preSend?.();
     const route = this.routed(dst);
     if (this.legacyRunning && this.legacy && !isScopedPeer(dst)
-      && (route === this.legacy || this.legacyOptions?.probeForPeer?.(dst))) {
-      return this.legacy.openLink(dst, payload, timeoutMs).then((accepted) => {
-        if (this.legacyOptions?.prefersPrimary?.(accepted) ?? (this.legacyOptions?.primaryCapability && accepted.capabilities?.includes(this.legacyOptions.primaryCapability))) {
-          this.legacyRoutes.delete(dst); this.legacyPrefersPrimary.add(dst);
+      && (route === this.legacy || this.legacyOptions?.probeForPeer?.(dst)
+        || (this.legacyPrefersPrimary.get(dst) === 'capability-only' && !super.isLinkReady(dst) && this.legacyOptions?.useForPeer(dst)))) {
+      return this.legacy.openLink(dst, payload, timeoutMs, options).then((accepted) => {
+        options?.preSend?.();
+        if (this.legacyAcceptPrefersPrimary(accepted)) {
+          this.legacyRoutes.delete(dst); this.notePrimaryPreference(dst, accepted);
           this.routePresence(dst);
-          // Close the temporary probe link on the legacy connection so its direct-link
-          // negotiator does not stay active retrying WebRTC against an Agent-Net peer.
           this.legacy?.closeLink(dst, 'user');
-          const primary = () => super.openLink(dst, payload, timeoutMs);
-          return this.legacyOptions?.openOnPrimary ? this.legacyOptions.openOnPrimary(dst, payload, timeoutMs, primary) : primary();
+          options?.preSend?.();
+          const primary = () => {
+            options?.preSend?.();
+            return super.openLink(dst, payload, timeoutMs, options);
+          };
+          return this.legacyOptions?.openOnPrimary
+            ? this.legacyOptions.openOnPrimary(dst, payload, timeoutMs, primary, options)
+            : primary();
         }
         this.legacyPrefersPrimary.delete(dst); this.legacyRoutes.add(dst);
         this.routePresence(dst);
         return accepted;
       });
     }
-    return route?.openLink(dst, payload, timeoutMs) ?? super.openLink(dst, payload, timeoutMs);
+    return route?.openLink(dst, payload, timeoutMs, options) ?? super.openLink(dst, payload, timeoutMs, options);
   }
 
   override closeLink(dst: string, reason: LinkClosePayload['reason'], direction?: 'outbound' | 'inbound'): void {
@@ -566,10 +536,16 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     return this.routed(dst)?.invoke(dst, payload, timeoutMs, options) ?? super.invoke(dst, payload, timeoutMs, options);
   }
 
-  override sendInvokeResult(dst: string, requestId: string, payload: InvokeResultPayload): void {
+  override sendInvokeResult(
+    dst: string,
+    requestId: string,
+    payload: InvokeResultPayload,
+    sendGuard?: OutboundSendGuard,
+    allowClosedLegacyResponse?: boolean,
+  ): void {
     const connection = this.legacyReplies.delete(dst + '\0' + requestId) ? this.legacy : this.routed(dst);
-    if (connection) connection.sendInvokeResult(dst, requestId, payload);
-    else super.sendInvokeResult(dst, requestId, payload);
+    if (connection) connection.sendInvokeResult(dst, requestId, payload, sendGuard, allowClosedLegacyResponse);
+    else super.sendInvokeResult(dst, requestId, payload, sendGuard, allowClosedLegacyResponse);
   }
 
   override sendLinkAccept(dst: string, requestId: string, payload: LinkAcceptPayload): boolean {
@@ -577,9 +553,22 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     return connection ? connection.sendLinkAccept(dst, requestId, payload) : super.sendLinkAccept(dst, requestId, payload);
   }
 
-  override sendPush(dst: string, channel: string, payload: unknown, ownerStamp?: PushOwnerStamp): void {
+  override sendPush(
+    dst: string,
+    channel: string,
+    payload: unknown,
+    ownerStamp?: PushOwnerStamp,
+    sendGuard?: OutboundSendGuard,
+    allowClosedLegacyResponse?: boolean,
+  ): void {
     const connection = this.routed(dst);
-    if (connection) connection.sendPush(dst, channel, payload, ownerStamp);
-    else super.sendPush(dst, channel, payload, ownerStamp);
+    if (connection) connection.sendPush(dst, channel, payload, ownerStamp, sendGuard, allowClosedLegacyResponse);
+    else super.sendPush(dst, channel, payload, ownerStamp, sendGuard, allowClosedLegacyResponse);
+  }
+
+  override scrubUnauthorizedPending(): void {
+    super.scrubUnauthorizedPending();
+    this.crossAccount?.scrubUnauthorizedPending();
+    this.legacy?.scrubUnauthorizedPending();
   }
 }

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { app } from 'electron';
 
 import type { PluginMarketSnapshot } from '../../../shared/pluginMarket';
 import {
@@ -11,6 +12,7 @@ const foreground = vi.hoisted(() => ({
   pending: false,
   refresh: vi.fn<() => Promise<'completed' | 'failed'>>(),
   snapshot: vi.fn(),
+  background: vi.fn<() => Promise<null>>(),
   notify: vi.fn(),
   warn: vi.fn(),
   debug: vi.fn(),
@@ -22,6 +24,7 @@ vi.mock('../service.js', () => ({ getPluginMarketService: () => ({
   refreshCatalogForForeground: foreground.refresh,
   hasPendingRemovalNotice: () => foreground.pending,
   snapshot: foreground.snapshot,
+  refreshCustomGitSourcesForBackground: foreground.background,
 }) }));
 vi.mock('../../cindy-brain/index.js', () => ({
   sendToTrustedAppWindows: foreground.notify,
@@ -33,7 +36,8 @@ vi.mock('../../cindy-brain/index.js', () => ({
 beforeEach(() => {
   foreground.pending = false;
   foreground.refresh.mockReset().mockResolvedValue('completed');
-  foreground.snapshot.mockReset();
+  foreground.snapshot.mockReset().mockResolvedValue(snapshot(null));
+  foreground.background.mockReset().mockResolvedValue(null);
   foreground.notify.mockReset();
   foreground.warn.mockReset();
   foreground.debug.mockReset();
@@ -83,8 +87,52 @@ describe('defaultMarketPluginSyncOutcome', () => {
   });
 });
 
-// PR #6667: foreground removals used to bypass the trusted notification path.
-// Exercise the production entry with no additional snapshot or scan to signal a notice.
+describe('startup does not await custom Git network work', () => {
+  it.each([false, true])('settles initialization before background work finishes (reject=%s)', async reject => {
+    let finish!: () => void;
+    const background = new Promise<null>((resolve, fail) => {
+      finish = () => reject ? fail(new Error('offline fixture')) : resolve(null);
+    });
+    foreground.background.mockImplementationOnce(() => background);
+    let result: string | undefined;
+    const startup = syncDefaultMarketPlugins().then(outcome => { result = outcome; });
+    try {
+      await new Promise(resolve => setImmediate(resolve));
+      expect(foreground.background).toHaveBeenCalledOnce();
+      expect(result).toBe('completed');
+    } finally {
+      finish();
+      await startup;
+      await new Promise(resolve => setImmediate(resolve));
+    }
+  });
+});
+
+describe('background Git refresh respects shared-passive ownership', () => {
+  it.each([
+    { name: 'shared passive preview', packaged: false, sharedPassive: '1', schedulerPassive: '1', refreshes: 0 },
+    { name: 'primary dev instance', packaged: false, sharedPassive: undefined, schedulerPassive: undefined, refreshes: 2 },
+    { name: 'isolated scheduler-passive instance', packaged: false, sharedPassive: undefined, schedulerPassive: '1', refreshes: 2 },
+    { name: 'packaged app with ambient passive flags', packaged: true, sharedPassive: '1', schedulerPassive: '1', refreshes: 2 },
+  ])('$name preserves reconciliation and permits $refreshes background calls', async scenario => {
+    const packagedDescriptor = Object.getOwnPropertyDescriptor(app, 'isPackaged');
+    Object.defineProperty(app, 'isPackaged', { configurable: true, value: scenario.packaged });
+    vi.stubEnv('XDT_PASSIVE_SHARED_USER_DATA', scenario.sharedPassive);
+    vi.stubEnv('XDT_SCHEDULER_PASSIVE', scenario.schedulerPassive);
+    try {
+      expect(await syncDefaultMarketPlugins()).toBe('completed');
+      expect(await syncDefaultMarketPlugins()).toBe('completed');
+      expect(foreground.snapshot).toHaveBeenCalledTimes(2);
+      expect(foreground.background).toHaveBeenCalledTimes(scenario.refreshes);
+    } finally {
+      await new Promise(resolve => setImmediate(resolve));
+      vi.unstubAllEnvs();
+      if (packagedDescriptor) Object.defineProperty(app, 'isPackaged', packagedDescriptor);
+      else Reflect.deleteProperty(app, 'isPackaged');
+    }
+  });
+});
+
 describe('foreground removal notification', () => {
   it.each(['completed', 'failed', 'rejected'] as const)('signals an existing removal notice after %s maintenance', async (outcome) => {
     const error = new Error('maintenance failed after removal');

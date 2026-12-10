@@ -1,15 +1,7 @@
-/**
- * Logic of a quota panel, shared by every platform's presentation.
- *
- * The overview (`service.ts`) collects quota and usage; this controller turns it into the
- * complete panel view (task activity, remote-control indicator), raises the low-quota
- * notification and carries out what the user does in the panel. A presentation only draws
- * the view it is given and reports the user's commands: the macOS menu bar helper today
- * (`menubar/service.ts`), a tray panel on another platform later.
- */
-
 import { app, Notification } from 'electron';
 import { QUOTA_PANEL_DESIGN } from '../../shared/quotaPanelDesign.js';
+import { dismissLocalDesktopNotification, showLocalDesktopNotification } from '../localDesktopNotification.js';
+import { isLocalPrivacyScreenActive } from '../remote-desktop/privacyScreenPresence.js';
 
 import type {
   MenubarGate,
@@ -25,10 +17,12 @@ import {
   focusMainWindow,
   openMainWindowBillingTopUp,
   openMainWindowSession,
-  openMainWindowRemoteControlSettings,
+  openMainWindowDeviceManagement,
   openMainWindowVoiceSettings,
 } from '../deepLink.js';
 import { getActiveControllers } from '../device-link/dispatch.desktop.js';
+import { deviceName } from '../device-link/deviceName.js';
+import { getSelfDeviceId } from '../device-link/index.js';
 import { getResolvedMainLocale, mainStringKeysUnder, rawMainString } from '../i18n.desktop.js';
 import { createLogger } from '../logger.js';
 import {
@@ -42,6 +36,8 @@ import { getDesktopNotificationsEnabled } from '../notificationService.js';
 import { emptyMenubarInputs } from '../menubar/collect.js';
 import { MENUBAR_HARNESS_LOGOS } from '../menubar/logos.js';
 import { buildMenubarActivities } from '../menubar/activity.js';
+import { menubarDeviceIconPrefs } from '../menubar/deviceIcons.js';
+import { buildMenubarDevices } from '../menubar/devices.js';
 import { buildMenubarView, isLowOnEverything, type MenubarBuildInput } from '../menubar/snapshot.js';
 import { buildMenubarUiStrings, createMenubarTranslate } from '../menubar/strings.js';
 import { currentLedgerCurrency } from '../usage/ledgerCurrency.js';
@@ -49,47 +45,25 @@ import { getQuotaOverviewService, type QuotaOverviewBuild, type QuotaOverviewSer
 
 const log = createLogger('quota-panel');
 
-/**
- * A hover card keeps the overview this long after it starts or closes, so that sweeping the
- * pointer back over the icon reuses every reading instead of collecting from scratch. Nothing is
- * polled meanwhile: all sources were read within their closed cadences, which are longer.
- */
 const HOVER_CARD_KEEP_WARM_MS = 3 * 60_000;
-/** Opening by hover refreshes at most this often, the cadence of a card left open. */
 const HOVER_CARD_REFRESH_MIN_MS = 60_000;
 
-/** What the user does in a panel; the macOS helper sends these as messages. */
 export type QuotaPanelCommand = Exclude<MenubarHelperMessage, { type: 'ready' } | { type: 'error' }>;
 
-/** A platform's way of showing the panel. */
 export interface QuotaPanelPresenter {
-  /** Draws the complete view; called on every change. */
   publish(view: MenubarView): void;
-  /** Brings the panel up, for the low-quota notification. */
   open(): void;
 }
 
 export interface QuotaPanelDeps {
-  /**
-   * The Windows tray card: it opens when the pointer merely rests on the icon and shows no quota
-   * while closed, unlike the macOS status item. A hidden card is not a reader of the overview
-   * (engineering-conventions §8.3), so it holds it only while it is on screen, briefly afterwards,
-   * or while the low-quota alert needs the readings; and since pointer movement alone opens it,
-   * opening refreshes at a bounded rate. The last view stays as the next opening's first frame
-   * (§8.7): one view in memory, replaced on opening and dropped at an owner change.
-   */
   hoverCard?: boolean;
-  /** Opens a new task in the main window (the app menu's "New Task" command). */
   openNewTask(): void;
-  /** Settings written from the panel; a presentation stops when it is switched off. */
   onSettingsChanged?(settings: MenubarSettings): void;
-  /** Defaults to the app-wide overview. */
   overview?: QuotaOverviewService;
 }
 
 const running = new Set<QuotaPanelController>();
 
-/** Remote-control activity changed; every running panel updates its indicator. */
 export function refreshQuotaPanelsControlState(): void {
   for (const panel of running) panel.refreshControlState();
 }
@@ -98,7 +72,7 @@ export class QuotaPanelController {
   private readonly overview: QuotaOverviewService;
   private started = false;
   private lastView: MenubarView | null = null;
-  /** Null until the first build, so launching while low does not notify. */
+  private deviceDirectory: QuotaOverviewBuild['devices'] = null;
   private wasLow: boolean | null = null;
   private lowNotification: Notification | null = null;
   private disposers: (() => void)[] = [];
@@ -107,7 +81,6 @@ export class QuotaPanelController {
   private warmTimer: ReturnType<typeof setTimeout> | null = null;
   private openRefreshedAtMs = -Infinity;
   private releaseOverview: (() => void) | null = null;
-  /** Owner of the last view; without a hold there is no build to tell an owner change by. */
   private viewOwnerId: string | null = null;
 
   constructor(private readonly presenter: QuotaPanelPresenter, private readonly deps: QuotaPanelDeps) {
@@ -125,7 +98,6 @@ export class QuotaPanelController {
     return settings;
   }
 
-  /** The view last handed to the presentation. */
   get view(): MenubarView | null {
     return this.lastView;
   }
@@ -138,19 +110,13 @@ export class QuotaPanelController {
     this.disposers.push(this.overview.subscribe((build) => this.publish(build)));
     const island = getAgentIslandService();
     if (island) this.disposers.push(island.subscribeTaskOverview(() => this.publishTaskOverview()));
-    // The last view belongs to the old owner (received shares included): clear it at the account
-    // boundary or sign-out instead of waiting for the next owner's first build.
     this.disposers.push(
       onAppSessionInvalidated(() => this.publishUnavailableOverview()),
       onAuthStateChange(() => {
-        // A panel that released the overview has no build by design; a token refresh must not
-        // blank its first frame, only a different owner does.
         if (this.overview.latest()) return;
         if (this.releaseOverview || getActiveAppSession().dataOwnerId !== this.viewOwnerId) this.publishUnavailableOverview();
       }),
     );
-    // Subscribed first, so the first build after acquiring reaches the presentation.
-    // A hover card reads once now for its first frame.
     if (this.deps.hoverCard) this.keepWarm();
     else this.syncHold();
     const current = this.overview.latest();
@@ -167,16 +133,13 @@ export class QuotaPanelController {
     this.syncHold();
   }
 
-  /** Holds the overview exactly while this panel needs its readings. */
   private syncHold(): void {
     const wanted = this.started && (
       !this.deps.hoverCard || this.panelOpen || Date.now() < this.warmUntilMs
-      // The alert is raised from builds made while the panel is closed, so it is a reader too.
       || this.overview.settings.lowAlert
     );
     if (wanted === (this.releaseOverview !== null)) return;
     if (wanted) {
-      // The first build after a gap is a first build again: it must not notify.
       this.wasLow = null;
       this.releaseOverview = this.overview.acquire();
     } else {
@@ -197,24 +160,22 @@ export class QuotaPanelController {
       try {
         dispose();
       } catch {
-        // Listener already gone.
       }
     }
     this.syncHold();
     this.overview.setInteractive(false);
     this.lastView = null;
     this.viewOwnerId = null;
-    this.lowNotification?.close();
-    this.lowNotification = null;
+    if (this.lowNotification) dismissLocalDesktopNotification(this.lowNotification);
   }
 
-  /** Remote activity updates the indicator immediately, independently of usage collection. */
   refreshControlState(): void {
     if (!this.started || !this.lastView || this.lastView.gate) return;
-    const control = controlState();
+    const control = this.controlState();
     if (
       this.lastView.remotelyControlled === control.remotelyControlled
-      && JSON.stringify(this.lastView.remoteControllerNames) === JSON.stringify(control.remoteControllerNames)
+      && JSON.stringify(this.lastView.devices) === JSON.stringify(control.devices)
+      && JSON.stringify(this.lastView.deviceIcons) === JSON.stringify(control.deviceIcons)
     ) return;
     this.show({ ...this.lastView, ...control });
   }
@@ -225,7 +186,6 @@ export class QuotaPanelController {
         if (!this.started) return;
         this.panelOpen = command.open;
         if (command.open) {
-          // Held before going interactive, so that opening can refresh.
           this.syncHold();
           const now = Date.now();
           const refresh = !this.deps.hoverCard || now - this.openRefreshedAtMs >= HOVER_CARD_REFRESH_MIN_MS;
@@ -255,8 +215,8 @@ export class QuotaPanelController {
       case 'open-provider-settings':
         openMainWindowVoiceSettings('providers');
         return;
-      case 'open-remote-control-settings':
-        openMainWindowRemoteControlSettings();
+      case 'open-device-management':
+        openMainWindowDeviceManagement();
         return;
       case 'settings':
         this.updateSettings(command.patch);
@@ -272,16 +232,15 @@ export class QuotaPanelController {
   private publish(build: QuotaOverviewBuild): void {
     const gate = build.view.gate ?? undefined;
     this.viewOwnerId = build.ownerId;
-    this.show({ ...build.view, ...this.taskOverview(gate), ...controlState(gate) });
+    this.deviceDirectory = build.devices ?? null;
+    this.show({ ...build.view, ...this.taskOverview(gate), ...this.controlState(gate) });
     if (gate) {
-      // The first real build after signing in counts as a first build again.
       this.wasLow = null;
       return;
     }
     this.updateLowAlert(isLowOnEverything(build.input), build.input);
   }
 
-  /** Identity invalidation cannot wait for an overview still collecting the old owner's data. */
   private publishUnavailableOverview(): void {
     if (!this.started) return;
     const nowMs = Date.now();
@@ -297,10 +256,27 @@ export class QuotaPanelController {
     });
     this.wasLow = null;
     this.viewOwnerId = getActiveAppSession().dataOwnerId;
-    this.show({ ...view, ...this.taskOverview('sign-in'), ...controlState('sign-in') });
+    this.deviceDirectory = null;
+    this.show({ ...view, ...this.taskOverview('sign-in'), ...this.controlState('sign-in') });
   }
 
-  /** Unread changes must not wait for quota/history/network reads to finish. */
+  private controlState(gate?: MenubarGate): Pick<MenubarView, 'remotelyControlled' | 'devices' | 'deviceIcons'> {
+    if (gate) return { remotelyControlled: false, devices: [], deviceIcons: {} };
+    const controllers = getActiveControllers();
+    const locale = getResolvedMainLocale();
+    const { devices, deviceIcons } = buildMenubarDevices({
+      directory: this.deviceDirectory ?? null,
+      controllers,
+      selfName: deviceName(),
+      selfPlatform: process.platform,
+      selfDeviceId: getSelfDeviceId(),
+      iconPrefs: menubarDeviceIconPrefs(getActiveAppSession()),
+      privacy: this.overview.settings.privacy,
+      t: createMenubarTranslate(locale, key => rawMainString(key, locale)),
+    });
+    return { remotelyControlled: controllers.length > 0, devices, deviceIcons };
+  }
+
   private taskOverview(gate?: MenubarGate): Pick<MenubarView, 'activities' | 'attentionCount'> {
     const locale = getResolvedMainLocale();
     const activities = gate ? [] : buildMenubarActivities(
@@ -317,16 +293,14 @@ export class QuotaPanelController {
     this.show({ ...this.lastView, ...overview });
   }
 
-  /** Notifies once when everything usable drops to nearly empty; never on the first build. */
   private updateLowAlert(low: boolean, input: MenubarBuildInput): void {
     const previous = this.wasLow;
     this.wasLow = low;
     if (!low) {
-      this.lowNotification?.close();
-      this.lowNotification = null;
+      if (this.lowNotification) dismissLocalDesktopNotification(this.lowNotification);
       return;
     }
-    if (previous !== false || !this.overview.settings.lowAlert || !getDesktopNotificationsEnabled()) return;
+    if (previous !== false || !this.overview.settings.lowAlert || !getDesktopNotificationsEnabled() || isLocalPrivacyScreenActive()) return;
     if (!Notification.isSupported()) return;
     const notification = new Notification({
       title: input.t('notify.lowTitle'),
@@ -337,15 +311,12 @@ export class QuotaPanelController {
       if (this.lowNotification === notification) this.lowNotification = null;
     };
     notification.on('click', () => {
-      release();
       if (this.started) this.presenter.open();
     });
-    notification.on('close', release);
     notification.on('failed', (_event, error) => {
       log.warn('quota low alert failed', { error: String(error) });
-      release();
     });
-    notification.show();
+    showLocalDesktopNotification(notification, release);
   }
 
   private async runDetailAction(sourceId: string): Promise<void> {
@@ -369,7 +340,6 @@ export class QuotaPanelController {
     }
   }
 
-  /** New task preselected on this account: the default model when it already uses it. */
   private async openTaskWith(providerId: string): Promise<void> {
     try {
       if (pluginEngineKeyFromProviderId(providerId)) {
@@ -390,9 +360,9 @@ export class QuotaPanelController {
         return;
       }
       const { current, available } = await inspectAppDefaultModel();
-      const route = current && current.providerId === providerId
+      const route = current && current.harness !== 'acp' && !current.agentDeviceId && current.providerId === providerId
         ? current
-        : available.find((option) => option.route.providerId === providerId)?.route ?? null;
+        : available.find((option) => option.route.harness !== 'acp' && !option.route.agentDeviceId && option.route.providerId === providerId)?.route ?? null;
       if (route) applyNewMakerDraftRoute(route);
       else log.info('no model available for quota panel task', { providerId });
     } catch (error) {
@@ -400,14 +370,6 @@ export class QuotaPanelController {
     }
     this.deps.openNewTask();
   }
-}
-
-function controlState(gate?: MenubarGate): Pick<MenubarView, 'remotelyControlled' | 'remoteControllerNames'> {
-  const controllers = gate ? [] : getActiveControllers();
-  return {
-    remotelyControlled: controllers.length > 0,
-    remoteControllerNames: controllers.map(controller => controller.name),
-  };
 }
 
 function showMainWindow(): void {

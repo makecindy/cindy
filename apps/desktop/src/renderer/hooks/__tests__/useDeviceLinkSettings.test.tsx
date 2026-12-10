@@ -3,6 +3,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { setDataOwnerGeneration, __testing as ownerTesting } from '@/contexts/dataOwnerGeneration';
 import { useDeviceLinkSettings } from '../useDeviceLinkSettings';
 
 const translate = vi.hoisted(() => (key: string) => key);
@@ -126,8 +127,6 @@ describe('useDeviceLinkSettings deletion', () => {
     unmount();
   });
 
-  // #10671: the encrypted write may commit before the legacy write fails.
-  // Unit tier through the real hook; success-only tests miss reconciliation.
   it.each(['rename', 'delete'] as const)('refreshes actual state after a partial %s failure without claiming success', async op => {
     const subscribe = vi.fn(() => vi.fn());
     const listed = (name: string) => ({ devices: [{ deviceId: 'target', name, platform: 'darwin',
@@ -156,7 +155,6 @@ describe('useDeviceLinkSettings deletion', () => {
     unmount();
   });
 
-  // 服务端以「在线」拒绝删除(409 → ALREADY_EXISTS)：列出 target 后点删除，返回 remove() 的结果。
   async function removeAfterOnlineRejection(
     onlineBefore: boolean,
     refreshed: 'offline' | 'online' | 'gone' | 'fails' | 'never returns' | 'gone after the timeout',
@@ -194,7 +192,6 @@ describe('useDeviceLinkSettings deletion', () => {
     try {
       await act(async () => {
         const removing = result.current.remove('target').then((value) => { deleted = value; });
-        // 「一直不返回」靠超时收口；其余情况不需要推进时间也已结束。
         await vi.advanceTimersByTimeAsync(60_000);
         await removing;
       });
@@ -208,10 +205,6 @@ describe('useDeviceLinkSettings deletion', () => {
   }
   const late = deferred<{ devices: never[] }>();
 
-  // 被拒后先刷新列表再选提示，提示要跟此刻界面上的列表一致：仍显示离线的设备不能再提示「尚不
-  // 支持移除在线设备」；点删除时与刷新后状态不同，以刷新后的为准。刷新一直不返回时界面仍是原
-  // 列表，按原列表选提示；刷新失败时界面换成错误块，沿用原提示。没有截止时间的请求也不能让
-  // 删除一直不返回。
   it.each([
     [false, 'offline', 'settings.devices.toast.deleteRejectedWhileOffline'],
     [true, 'online', 'settings.devices.toast.deleteOnline'],
@@ -226,10 +219,6 @@ describe('useDeviceLinkSettings deletion', () => {
     expect(effects.removeDevice).not.toHaveBeenCalled();
   });
 
-  // 被拒之后设备被别处删掉：刷新后的列表里已经没有它，界面那一行已消失。确认框要按已删除关闭，
-  // 不能报「在线设备」错误、留下一个指向不存在设备的确认框。
-  // 补拉超时后才返回、且已不含目标：提示与返回值按超时时的列表给出，迟到结果不能再把设备行删掉，
-  // 否则确认框（remove 返回 false 时保持打开）会指向一个已经消失的设备。
   it('ignores a refresh that answers after the timeout so the row stays with the open dialog', async () => {
     const deleted = await removeAfterOnlineRejection(false, 'gone after the timeout', async (devices) => {
       await act(async () => { late.resolve({ devices: [] }); });
@@ -240,8 +229,6 @@ describe('useDeviceLinkSettings deletion', () => {
     expect(effects.removeDevice).not.toHaveBeenCalled();
   });
 
-  // 服务端拒绝了删除：补拉的列表里暂时没有这台设备（在线设备可能被单次列表偶发漏掉）也不能报成
-  // 已删除、清缓存，只报删除失败。
   it('reports a failure, not a deletion, when the refreshed list happens to miss the device', async () => {
     expect(await removeAfterOnlineRejection(false, 'gone')).toBe(false);
     expect(effects.error).toHaveBeenCalledWith('settings.devices.toast.deleteFailed');
@@ -249,8 +236,6 @@ describe('useDeviceLinkSettings deletion', () => {
     expect(effects.removeDevice).not.toHaveBeenCalled();
   });
 
-  // 被拒后的补拉挂起时又发起了更新的刷新：超时只作废被拒后的那次，更新的刷新晚到也要更新列表；
-  // 它还没回来时列表的在线状态未定，提示不能断言「列表显示离线」。
   it('keeps a newer refresh that answers after the rejected refresh timed out', async () => {
     const subscribe = vi.fn(() => vi.fn());
     const device = (online: boolean, name = 'MacBook') => ({ deviceId: 'target', name, platform: 'darwin', appVersion: null,
@@ -287,5 +272,177 @@ describe('useDeviceLinkSettings deletion', () => {
     await act(async () => { newer.resolve({ devices: [device(true, 'Renamed')] }); });
     expect(result.current.devices?.[0]).toMatchObject({ name: 'Renamed', online: true });
     unmount();
+  });
+
+  it('preserves cached devices across active=false close/reopen without flashing empty, and clears on owner switch', async () => {
+    setDataOwnerGeneration('owner-a', 1);
+    try {
+      const subscribe = vi.fn(() => vi.fn());
+      const device = (name: string) => ({
+        deviceId: 'mac-1',
+        name,
+        platform: 'darwin',
+        appVersion: '0.1.155',
+        lastSeenAt: null,
+        online: true,
+        busy: false,
+        remoteControlEnabled: true,
+        controlEnabled: true,
+        isSelf: false,
+      });
+      const secondLoad = deferred<{ devices: ReturnType<typeof device>[] }>();
+      const api = {
+        getState: vi.fn(async () => ({
+          remoteControlEnabled: true,
+          keepAwake: false,
+          linkStatus: 'online' as const,
+          connectionIssue: null,
+          standby: false,
+          controlledBy: [],
+          revokedControllers: [],
+          disabledControlDeviceIds: [],
+          unresponsiveDeviceIds: [],
+        })),
+        listDevices: vi.fn()
+          .mockResolvedValueOnce({ devices: [device('Studio Mac')] })
+          .mockReturnValueOnce(secondLoad.promise),
+        onOwnershipChanged: subscribe,
+        onControlEnabledChanged: subscribe,
+        onPresenceChanged: subscribe,
+        onStatusChanged: subscribe,
+        onConnectionIssue: subscribe,
+        onControlledState: subscribe,
+        onControlTargetChanged: subscribe,
+      };
+      (window as unknown as { electronAPI: { deviceLink: typeof api } }).electronAPI = { deviceLink: api };
+
+      const { result, rerender, unmount } = renderHook(
+        ({ active }: { active: boolean }) => useDeviceLinkSettings(active),
+        { initialProps: { active: true } },
+      );
+      await waitFor(() => expect(result.current.devices?.[0]?.name).toBe('Studio Mac'));
+      expect(result.current.enabled).toBe(true);
+
+      rerender({ active: false });
+      expect(result.current.devices?.[0]?.name).toBe('Studio Mac');
+
+      rerender({ active: true });
+      expect(result.current.devices?.[0]?.name).toBe('Studio Mac');
+      expect(result.current.enabled).toBe(true);
+
+      await act(async () => {
+        secondLoad.resolve({ devices: [device('Studio Mac Renamed')] });
+        await secondLoad.promise;
+      });
+      expect(result.current.devices?.[0]?.name).toBe('Studio Mac Renamed');
+
+      const ownerBLoad = deferred<{ devices: ReturnType<typeof device>[] }>();
+      api.listDevices.mockReturnValueOnce(ownerBLoad.promise);
+      api.getState.mockResolvedValueOnce({
+        remoteControlEnabled: false,
+        keepAwake: false,
+        linkStatus: 'online' as const,
+        connectionIssue: null,
+        standby: false,
+        controlledBy: [],
+        revokedControllers: [],
+        disabledControlDeviceIds: [],
+        unresponsiveDeviceIds: [],
+      });
+      act(() => setDataOwnerGeneration('owner-b', 2));
+      expect(result.current.devices).toBeNull();
+      expect(result.current.enabled).toBe(false);
+
+      await act(async () => {
+        ownerBLoad.resolve({ devices: [device('Owner B Mac')] });
+        await ownerBLoad.promise;
+      });
+      expect(result.current.devices?.[0]?.name).toBe('Owner B Mac');
+      unmount();
+    } finally {
+      ownerTesting.reset();
+    }
+  });
+
+  it('does not corrupt cached enabled/revoked state when listDevices settles before getState or across stopped -> online', async () => {
+    setDataOwnerGeneration('owner-a', 1);
+    try {
+      let statusCb: ((p: { status: 'stopped' | 'connecting' | 'online' }) => void) | undefined;
+      const makeDevice = (name: string) => ({
+        deviceId: 'mac-self',
+        name,
+        platform: 'darwin',
+        appVersion: '0.1.155',
+        lastSeenAt: null,
+        online: true,
+        busy: false,
+        remoteControlEnabled: true,
+        controlEnabled: true,
+        isSelf: true,
+      });
+      const slowState = deferred<{
+        remoteControlEnabled: boolean;
+        linkStatus: 'stopped' | 'connecting' | 'online';
+        controlledBy: never[];
+        revokedControllers: string[];
+        disabledControlDeviceIds: string[];
+      }>();
+      const getState = vi.fn().mockReturnValueOnce(slowState.promise).mockResolvedValue({
+        remoteControlEnabled: true,
+        linkStatus: 'online',
+        controlledBy: [],
+        revokedControllers: ['peer-revoked'],
+        disabledControlDeviceIds: [],
+      });
+      const listDevices = vi.fn().mockResolvedValue({
+        devices: [makeDevice('Studio Mac')],
+      });
+      (window as unknown as { electronAPI: { deviceLink: unknown } }).electronAPI = {
+        deviceLink: {
+          getState,
+          listDevices,
+          onOwnershipChanged: () => () => {},
+          onControlEnabledChanged: () => () => {},
+          onControlledState: () => () => {},
+          onPresenceChanged: () => () => {},
+          onStatusChanged: (cb: (p: { status: 'stopped' | 'connecting' | 'online' }) => void) => {
+            statusCb = cb;
+            return () => { statusCb = undefined; };
+          },
+          onConnectionIssue: () => () => {},
+          onControlTargetChanged: () => () => {},
+        },
+      };
+
+      const { result, rerender, unmount } = renderHook(({ active }) => useDeviceLinkSettings(active), {
+        initialProps: { active: true },
+      });
+
+      await waitFor(() => expect(result.current.devices).toHaveLength(1));
+      await act(async () => {
+        slowState.resolve({
+          remoteControlEnabled: true,
+          linkStatus: 'online',
+          controlledBy: [],
+          revokedControllers: ['peer-revoked'],
+          disabledControlDeviceIds: [],
+        });
+        await slowState.promise;
+      });
+      expect(result.current.enabled).toBe(true);
+      expect(result.current.revokedControllers).toEqual(['peer-revoked']);
+
+      act(() => statusCb?.({ status: 'stopped' }));
+      act(() => statusCb?.({ status: 'online' }));
+      await waitFor(() => expect(getState).toHaveBeenCalledTimes(2));
+
+      rerender({ active: false });
+      rerender({ active: true });
+      expect(result.current.enabled).toBe(true);
+      expect(result.current.revokedControllers).toEqual(['peer-revoked']);
+      unmount();
+    } finally {
+      ownerTesting.reset();
+    }
   });
 });

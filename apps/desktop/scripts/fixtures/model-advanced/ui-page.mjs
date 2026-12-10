@@ -11,6 +11,8 @@ export default {
     'image-mixed':{about:'Different engine defaults require an explicit common choice'},
     'image-inherited':{about:'Mixed override provenance with the same effective image capability'},
     default:{about:'GPT-6 Astra with Codex Ultrafast entitlement'},
+    'claude-400k':{about:'Claude Opus 4.6 defaults to 400K with 400K / 700K / 1M quick presets'},
+    'gpt-presets':{about:'GPT-6 Astra defaults to 272K with 272K / 525K / 1.05M quick presets and single-line current caption'},
     narrow:{about:'Model compaction at phone width', viewport:{width:320,height:800}},
     sol:{about:'GPT-6.1 Sol with Codex Ultrafast entitlement'},
     'legacy-sol':{about:'GPT-6 Sol reasoning metadata'},
@@ -19,6 +21,32 @@ export default {
     'owner-repair':{about:'Same-owner generation change recovers an in-flight image capability save'},
   },
   async check(page,ui) {
+    if (ui.case === 'claude-400k' || ui.case === 'gpt-presets') {
+      const presets = page.locator('[data-context-limit-presets]');
+      await presets.waitFor();
+      const section = presets.locator('xpath=ancestor::section[1]');
+      await section.scrollIntoViewIfNeeded();
+      await ui.capture(`${ui.case}-default`);
+      await ui.capture(`${ui.case}-section-default`, { locator: section });
+      const [first, mid, max] = ui.case === 'claude-400k'
+        ? ['400000', '700000', '1000000']
+        : ['272000', '525000', '1050000'];
+      const btnDefault = page.locator(`[data-context-limit-preset="${first}"]`);
+      const btnMid = page.locator(`[data-context-limit-preset="${mid}"]`);
+      const btnMax = page.locator(`[data-context-limit-preset="${max}"]`);
+      if (await btnDefault.getAttribute('aria-pressed') !== 'true') throw Error('Default preset is not active');
+      if (await btnMid.count() !== 1 || await btnMax.count() !== 1) throw Error('Mid / Max presets missing');
+      const contextInput = section.getByRole('textbox', { name: await ui.t('settings.providers.models.advanced.contextLimitAria') });
+      await contextInput.fill('600000');
+      await btnDefault.click();
+      if (await contextInput.inputValue() !== first) throw Error('Default preset did not discard the pending input');
+      await btnMax.click();
+      await page.waitForFunction((target) => document.querySelector(`[data-context-limit-preset="${target}"]`)?.getAttribute('aria-pressed') === 'true', max);
+      await ui.capture(`${ui.case}-section-max`, { locator: section });
+      await btnDefault.click();
+      await page.waitForFunction((target) => document.querySelector(`[data-context-limit-preset="${target}"]`)?.getAttribute('aria-pressed') === 'true', first);
+      return;
+    }
     if (ui.case === 'third-party-speed') {
       const speed = page.getByText(await ui.t('newChat.modelSelector.speed.ultrafast'), { exact: true });
       const row = speed.locator('..');
@@ -80,7 +108,6 @@ export default {
     };
     await imageInput.scrollIntoViewIfNeeded();
     await imageInput.click();
-    // A disabled first row may describe a mixed or legacy current state; only two values are choosable.
     if (await page.locator('[role=option]:not([data-disabled])').count() !== 2) throw Error('Image input must have exactly two choices');
     await ui.capture('image-input-options');
     await page.getByRole('option', { name: await label(false), exact: true }).click();
@@ -102,14 +129,12 @@ export default {
     await page.keyboard.press('Escape');
     const compaction = page.locator('[data-model-compaction]');
     await compaction.locator('summary').click();
-    // 滑杆用键盘驱动（与 model-speed fixture 同一手法）：90 → 80 共十次 ArrowLeft。
     const thumb = compaction.getByRole('slider');
     await thumb.focus();
     await ui.capture('compaction-slider');
     for (let step = 0; step < 10; step += 1) {
       const before = await thumb.getAttribute('aria-valuenow');
       await thumb.press('ArrowLeft');
-      // 等数值真的前进一步再按下一格，不靠固定时序赌写入快慢。
       await page.waitForFunction(
         (prev) => document.querySelector('[data-model-compaction] [role="slider"]')?.getAttribute('aria-valuenow') !== prev,
         before,

@@ -1,6 +1,5 @@
 import type { GithubReadMethod } from '@cindy/maker-shared';
 
-/** One Host registration; MCP and scripts must not import the IPC registration graph. */
 interface GithubReadRuntime {
   read(method: GithubReadMethod, args: unknown): Promise<Record<string, unknown>>;
   find(args: unknown, remote: boolean): Promise<Record<string, unknown>>;

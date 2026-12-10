@@ -9,6 +9,9 @@
     }
   },
   "voiceCall": {
+    "readAloud": "Vorlesen",
+    "stopReadAloud": "Vorlesen stoppen",
+    "readAloudFailed": "Diese Antwort konnte nicht vorgelesen werden",
     "title": "Sprachanruf",
     "saved": "Anruftranskript gespeichert",
     "you": "Du",
@@ -38,18 +41,24 @@
     },
     "hint": {
       "speakNow": "Einfach lossprechen",
-      "muted": "Stumm – zum Sprechen Mikrofon antippen"
+      "muted": "Stumm – zum Sprechen Mikrofon antippen",
+      "tapForMore": "Einfach sprechen · Tippen für Verlauf & Einstellungen"
     },
     "actions": {
       "mute": "Stumm",
       "unmute": "Stummschaltung aufheben",
       "interrupt": "Unterbrechen",
+      "stopTask": "Aktuelle Aufgabe stoppen",
       "end": "Auflegen",
       "reconnect": "Neu verbinden",
       "dismiss": "Schließen",
       "showTranscript": "Transkript anzeigen",
       "hideTranscript": "Transkript schließen",
-      "openConversation": "Unterhaltung öffnen"
+      "openConversation": "Unterhaltung öffnen",
+      "collapse": "Anrufleiste einklappen",
+      "expand": "Anrufleiste ausklappen",
+      "sendUtterance": "Aussage jetzt senden",
+      "more": "Mehr"
     },
     "notice": {
       "reconnecting": "Sprachverbindung unterbrochen – automatische Wiederverbindung ({{attempt}}/{{max}})…",
@@ -66,10 +75,11 @@
       "permission": "Mikrofonberechtigung erforderlich. Aktiviere sie in den Systemeinstellungen und versuche es erneut.",
       "microphone": "Mikrofon konnte nicht gestartet werden. Prüfe dein Audiogerät und versuche es erneut.",
       "busy": "Es läuft bereits ein anderer Sprachanruf. Beende ihn zuerst.",
-      "modelUnavailable": "Auf deinem Computer ist kein Echtzeit-Sprachmodell verfügbar. Prüfe die Spracheinstellungen auf dem Desktop.",
+      "modelUnavailable": "Auf dem Computer ist kein Sprachmodell verfügbar. Prüfe Einstellungen → Sprache.",
       "hostOffline": "Dein Computer ist offline oder getrennt. Stelle die Verbindung wieder her und versuche es erneut.",
       "invalidCompanion": "Sprachanrufe sind in dieser Unterhaltung nicht verfügbar.",
-      "connection": "Sprachverbindung getrennt. Tippe auf „Neu verbinden“."
+      "connection": "Sprachverbindung getrennt. Tippe auf „Neu verbinden“.",
+      "invalidSession": "Diese Aufgabe ist nicht verfügbar oder unterstützt keinen Sprachanruf."
     },
     "settings": {
       "title": "Sprachanruf-Einstellungen",
@@ -79,8 +89,8 @@
       "cindyProvider": "Cindy AI",
       "cindyStandard": "Echtzeit-Sprache · Cindy AI",
       "cindyPro": "Echtzeit-Sprache Pro · Cindy AI",
-      "cindyStandardHint": "Standardstufe · schnelle Antwort und geringere Kosten",
-      "cindyProHint": "Pro-Stufe · besseres Verständnis zu höherem Nutzungstarif auf eigene Kosten",
+      "cindyStandardHint": "Standard-Stufe · ca. {{price}}/Min. (schnelle Antwort, nutzungsbasiert)",
+      "cindyProHint": "Pro-Stufe · ca. {{price}}/Min. (besseres Verständnis, höherer Nutzungstarif)",
       "byokBadge": "Eigener API-Schlüssel (BYOK)",
       "modelSection": "Echtzeit-Sprachmodell",
       "protocolSection": "Echtzeit-API-Protokoll",
@@ -95,13 +105,26 @@
       "manualVoice": "Stimmen-ID manuell eingeben",
       "manualVoicePlaceholder": "Stimmen-ID eingeben, z. B. marin",
       "applyVoice": "Speichern",
-      "scopeFootnote": "Modell und Stimme gelten nur für diesen Buddy und werden zwischen Mobilgerät und Computer synchronisiert.",
+      "scopeFootnote": "Modell und Stimme gelten nur für diesen Freund und werden zwischen Mobilgerät und Computer synchronisiert.",
       "nextCallHint": "Änderungen gelten ab dem nächsten Sprachanruf, ohne das laufende Gespräch zu unterbrechen.",
       "offline": "„{{device}}“ ist offline. Stelle die Verbindung wieder her, um die Spracheinstellungen zu ändern.",
       "hostUpgrade": "Cindy auf „{{device}}“ unterstützt noch keine Spracheinstellungen vom Mobilgerät. Aktualisiere die Desktop-App.",
       "loadFailed": "Spracheinstellungen konnten nicht geladen werden. Bitte erneut versuchen.",
       "saveFailed": "Speichern fehlgeschlagen. Bitte erneut versuchen.",
-      "retry": "Erneut versuchen"
+      "retry": "Erneut versuchen",
+      "globalCurrentSection": "Aktuelle globale Spracheinstellungen",
+      "editGlobalVoice": "Globale Spracheinstellungen bearbeiten",
+      "voiceFallbackNotice": "Die gespeicherte Stimme passt nicht zum globalen Modell und nutzt vorübergehend die globale Stimme.",
+      "companionModeSection": "Gesprächsmodus des Freundes",
+      "companionVoiceSection": "Stimme des Freundes",
+      "followGlobal": "Global folgen",
+      "modeRealtime": "Echtzeit-Sprache",
+      "modeRealtimeShort": "Vollduplex-Audio mit geringer Latenz",
+      "modeSpeech": "Sprachsynthese",
+      "modeSpeechShort": "Nutzt das Chatmodell mit TTS",
+      "restoreFollowGlobal": "Global folgen wiederherstellen",
+      "companionOverrideFootnote": "Hier werden nur Modus und Stimme gespeichert. Modelle, Tempo und satzweise Wiedergabe liegen in den globalen Spracheinstellungen.",
+      "estimatedPerMinute": "Ca. {{price}} / Min., nutzungsabhängig"
     }
   },
   "piSubagentControl": {
@@ -126,7 +149,7 @@
     "followUp": "Folgeanweisung einreihen",
     "steer": "Nach aktuellen Tools steuern",
     "stop": "Diese Aufgabe stoppen",
-    "upgrade": "Die App-Version auf dem Remote-Gerät ist zu alt, um diesen Befehl in Remote-Sitzungen zu unterstützen. Aktualisiere {{appName}} auf diesem Gerät.",
+    "upgrade": "Die App-Version auf dem Remote-Gerät ist zu alt, um diesen Befehl in Remote-Aufgaben zu unterstützen. Aktualisiere {{appName}} auf diesem Gerät.",
     "controlFailed": "Die Anweisung konnte nicht zugestellt werden. Prüfe, ob der Subagent noch verfügbar ist, und versuche es erneut.",
     "childEndedControlHint": "Dieser Subagent ist beendet. Wähle „Übersicht“ oder einen laufenden Subagent, um eine weitere Anweisung zu senden.",
     "remoteStopUnsupported": "Die Version von {{appName}} auf dem Remote-Rechner ist zu alt, um Hintergrundaufgaben von hier aus zu stoppen. Aktualisiere sie und versuche es erneut",
@@ -159,16 +182,16 @@
     "expand": "Aufklappen",
     "automationOriginNamed": "Gesendet von Automatisierungsaufgabe „{{name}}“",
     "automationOrigin": "Gesendet von einer Automatisierungsaufgabe",
-    "sessionOriginNamed": "Gesendet von Sitzung „{{name}}“",
+    "sessionOriginNamed": "Gesendet von Aufgabe „{{name}}“",
     "botOriginNamed": "Gesendet von Freund „{{name}}“",
-    "sessionOrigin": "Von einer anderen Sitzung gesendet",
-    "openSessionOrigin": "Öffnet die Ursprungssitzung",
+    "sessionOrigin": "Von einer anderen Aufgabe gesendet",
+    "openSessionOrigin": "Öffnet die Ursprungsaufgabe",
     "sourceDeviceMobileNamed": "Gesendet von Smartphone „{{name}}“",
     "sourceDeviceMobile": "Gesendet von einem Smartphone",
     "sourceDeviceDesktopNamed": "Gesendet von Computer „{{name}}“",
     "sourceDeviceDesktop": "Gesendet von einem Computer",
     "sourceDeviceId": "Geräte-ID: {{id}}",
-    "sourceSessionId": "Sitzungs-ID: {{id}}",
+    "sourceSessionId": "Aufgaben-ID: {{id}}",
     "sourceTeammateId": "Freund-ID: {{id}}",
     "sourceAutomationId": "Automatisierungs-ID: {{id}}",
     "sourcePluginId": "Plugin-ID: {{id}}",
@@ -236,11 +259,11 @@
     "handoffCoverageComplete": "Vollständiger Chatverlauf übernommen",
     "handoffCoverageCondensed": "Ältere Nachrichten wurden verdichtet. Der vollständige Chatverlauf bleibt verfügbar.",
     "handoffContentTitle": "Inhalt der Übergabe",
-    "sessionResumedPill": "Ursprüngliche Sitzung fortgesetzt",
+    "sessionResumedPill": "Ursprüngliche Aufgabe fortgesetzt",
     "handoffContentDesc": "Übergabe — Kontextzusammenfassung, die beim Wechsel an die neue Engine gesendet wird (nicht Teil des Chatverlaufs; wird nur hier angezeigt)",
     "handoffContentDescEnglishSource": "Übergabe — Kontextzusammenfassung, die beim Wechsel an die neue Engine gesendet wird (nicht Teil des Chatverlaufs; wird nur hier angezeigt)",
     "openDiagramDetail": "Diagrammdetails öffnen",
-    "sessionChipFallback": "Eine Sitzung",
+    "sessionChipFallback": "Eine Aufgabe",
     "messageChipFallback": "Zitierte Nachricht",
     "imageFallbackTitle": "Bild",
     "mermaidExportFailedTitle": "Export fehlgeschlagen",
@@ -293,8 +316,9 @@
     "mediaDeviceLinkHint": "Vor dem Öffnen fordert dein Smartphone das Remote-Gerät auf, diese Medien hochzuladen.",
     "controlDelete": "Nachricht löschen",
     "controlEdit": "Bearbeiten",
+    "editQueuedBatchFollower": "Diese Nachricht wurde zusammen mit früheren Nachrichten im selben Durchlauf gesendet. Gehe zu dessen Anfang zurück und sende sie erneut.",
     "controlRewind": "Zurück hierher",
-    "controlFork": "Neue Sitzung ab hier starten",
+    "controlFork": "Neue Aufgabe ab hier starten",
     "markdownDocAriaLabel": "Nachrichtentext",
     "toolOutputTitle": "Ausgabe von {{label}}",
     "toolInputTitle": "Eingabe von {{label}}",
@@ -307,6 +331,9 @@
     "groupSentNamed": "Aus der Gruppe „{{name}}“ gesendet",
     "groupSent": "Aus einer Gruppe gesendet",
     "sourceGroupId": "Gruppen-ID: {{id}}",
+    "groupRequestSent": "Aus der Gruppe „{{group}}“ · {{name}}",
+    "groupThreadSent": "Von „{{name}}“ in einem Thread von „{{group}}“ gesendet",
+    "groupViewChat": "Gruppenchat anzeigen",
     "selectText": "Text auswählen",
     "you": "Du",
     "recentActivity": "Letzte Aktivität"
@@ -357,7 +384,10 @@
     "clearError": "Fehler zurücksetzen",
     "usageLimitAutoContinueAt": "Wird um {{time}} automatisch fortgesetzt",
     "usageLimitAutoContinueCancel": "Automatisches Fortsetzen abbrechen",
+    "networkRecoveryAutoContinue": "Wird automatisch fortgesetzt, sobald das Netzwerk zurück ist",
+    "networkRecoveryRemoteDeviceAutoContinue": "Wird automatisch fortgesetzt, sobald das Gerät wieder verbunden ist",
     "noRetryContent": "Es gibt keinen Inhalt zum erneuten Senden. Setze den Fehler zurück und gib deine Eingabe erneut ein.",
+    "piRestoreTimeoutQueued": "Pi konnte die Aufgabe nicht rechtzeitig fortsetzen. Deine Nachricht wurde noch nicht gesendet und steht weiterhin in der Warteschlange.",
     "piImageInputUnsupported": "Bildeingaben sind für das aktuelle Pi-Modell nicht aktiviert. Wechsle zu einem Modell, das Bilder unterstützt. Aktiviere bei einem benutzerdefinierten Modell „Unterstützt Bildeingaben“ in den Anbietereinstellungen und starte dann eine neue Pi-Aufgabe.",
     "codexResumeNotReady": "Codex kann diese Aufgabe gerade nicht fortsetzen. Versuch es in Kürze erneut.",
     "credentialSwitchWait": "Wartet auf den Abschluss einer anderen Codex-Aufgabe; wird danach automatisch gesendet",
@@ -420,7 +450,7 @@
       "handoffTitleEnglishSource": "Übergabe — die Kontextzusammenfassung für den nächsten Abschnitt dieser Unterhaltung (nicht Teil des Chatverlaufs; nur hier angezeigt)"
     },
     "compact": {
-      "savedTokens": "{{tokens}} Tokens gespart",
+      "tokensBeforeAfter": "{{before}} → {{after}} Tokens",
       "manual": "Manuelle Komprimierung",
       "auto": "Automatische Komprimierung",
       "aria": "Chat komprimiert"
@@ -434,15 +464,16 @@
       "failed": "Erneute Verbindung fehlgeschlagen",
       "neutral": "Erneut verbinden",
       "usageReset": "Nutzung zurückgesetzt, automatisch fortgesetzt",
+      "networkRecovered": "Netzwerk wiederhergestellt — automatisch fortgesetzt",
       "pending": "Verbindung wird wiederhergestellt…",
       "continuingWithProgress": "Automatische Fortsetzung ({{attempt}}/{{total}})…",
       "pendingWithProgress": "Verbindung wird wiederhergestellt {{attempt}}/{{total}}…",
       "groupSwitchPending": "Wechsel zu einem anderen Computer…",
-      "details": "Versuch {{attempt}}/{{total}} · {{count}} erneute Verbindungen in dieser Sitzung",
+      "details": "Versuch {{attempt}}/{{total}} · {{count}} erneute Verbindungen in dieser Aufgabe",
       "detail": {
         "reason": "Unterbrechungsgrund",
         "attempt": "Versuch {{attempt}}/{{total}}",
-        "sessionTotal": "{{count}} erneute Verbindungen in dieser Sitzung"
+        "sessionTotal": "{{count}} erneute Verbindungen in dieser Aufgabe"
       },
       "agentSwitch": {
         "usage-limit": "{{from}} hat das Nutzungslimit erreicht; mit {{to}} fortgesetzt",
@@ -458,7 +489,7 @@
       "groupSwitch": "Automatisch auf einem anderen Computer fortgesetzt"
     },
     "modelLabel": "Modell",
-    "sessionLabel": "Sitzung",
+    "sessionLabel": "Aufgabe",
     "sessionResumed": "Fortgesetzt",
     "agentSwitch": "Von {{from}} zu {{to}} gewechselt",
     "agentSwitchLocation": "Agent ist zu {{device}} gewechselt",
@@ -470,7 +501,13 @@
     "learnFailed": "Skill-Lernen konnte nicht gestartet werden",
     "learnBusyBody": "Es läuft bereits eine Lernaufgabe. Versuche es nach deren Abschluss erneut.",
     "learnFailedBody": "Start fehlgeschlagen: {{detail}}",
-    "unknownError": "Unbekannter Fehler"
+    "unknownError": "Unbekannter Fehler",
+    "goalNetworkResumed": "Netzwerk wiederhergestellt — Ziel wird fortgesetzt",
+    "taskMove": {
+      "moved": "Von {{from}} nach {{to}} verschoben",
+      "modelChanged": "{{from}} ist hier nicht verfügbar, daher geht es mit {{to}} weiter",
+      "anotherComputer": "einem anderen Computer"
+    }
   },
   "queuePresentation": {
     "panel": {
@@ -564,7 +601,19 @@
   "learning": {
     "memory": "Gemerkt: {{title}}",
     "skillCreated": "Skill erstellt: {{title}}",
-    "skillUpdated": "Skill aktualisiert: {{title}}"
+    "skillUpdated": "Skill aktualisiert: {{title}}",
+    "memoryReads_one": "{{count}} Erinnerung gelesen",
+    "memoryReads_other": "{{count}} Erinnerungen gelesen",
+    "memoryScopeUser": "Über dich",
+    "memoryScopeProject": "Projekt",
+    "memoryHostUnsupported": "Cindy auf diesem Computer unterstützt das Anzeigen gespeicherter Erinnerungen aus der Ferne noch nicht. Aktualisiere Cindy dort, um sie hier anzuzeigen und zu bearbeiten.",
+    "memoryDeleteTitle": "Diese Erinnerung löschen?",
+    "memoryDeleteConfirm": "Cindy wird „{{title}}“ nicht mehr berücksichtigen.",
+    "memoryTitleLabel": "Titel",
+    "memoryBodyLabel": "Inhalt",
+    "memoryTypeFeedback": "Deine Vorlieben",
+    "memoryTypeProject": "Projekte",
+    "memoryTypeReference": "Referenzen"
   },
   "richAnswer": {
     "send": "Nachricht senden",
@@ -770,6 +819,13 @@
     "untitled": "Unbenannte Aufgabe",
     "startedOne": "Gestartet",
     "handedToOne": "Übergeben an",
+    "orcaHandedTo": "Übergeben an",
+    "orcaSeparator": ", ",
+    "orcaAnd": " und ",
+    "orcaUnnamed_one": "{{count}} unbenannten Worker",
+    "orcaUnnamed_other": "{{count}} unbenannte Worker",
+    "orcaMore": "insgesamt {{count}} Worker",
+    "orcaCollapse": "Weniger anzeigen",
     "status": {
       "running": "Läuft",
       "needsAction": "Wartet auf dich",

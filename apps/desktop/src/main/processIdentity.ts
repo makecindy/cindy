@@ -1,10 +1,5 @@
 import { execFile } from 'node:child_process';
 
-/**
- * OS-reported identity of a live PID. A PID alone cannot tell an old Cindy process from an
- * unrelated program that later received the same number: macOS and Windows reuse PIDs
- * routinely. Kept dependency-free so early startup code can use it.
- */
 export interface ProcessIdentitySnapshot {
   startedAtMs: number;
   command: string;
@@ -49,11 +44,6 @@ function execFileUtf8(
   });
 }
 
-/**
- * Read all candidate process identities asynchronously with one OS query per scan.
- * PIDs whose identity cannot be read are absent from the result; callers must treat that
- * as "unknown", never as proof that the process is gone.
- */
 export async function readProcessIdentities(
   pids: readonly number[],
 ): Promise<ReadonlyMap<number, ProcessIdentitySnapshot | null>> {
@@ -119,19 +109,10 @@ export async function readProcessIdentities(
       if (identity) result.set(pid, identity);
     }
   } catch {
-    // Missing entries keep the caller fail-closed when provenance is ambiguous.
   }
   return result;
 }
 
-/**
- * Read only OS process start times, for background checks that run off the startup path.
- *
- * Unlike readProcessIdentities, Windows uses `Win32_Process.CreationDate`: `Get-Process`
- * cannot read `StartTime` of service or elevated processes from a non-elevated caller, and
- * those are exactly the programs that tend to inherit a PID for days. PIDs without a readable
- * start time are absent from the result and must be treated as "unknown".
- */
 export async function readProcessStartTimes(
   pids: readonly number[],
   options: { timeoutMs: number },
@@ -187,7 +168,6 @@ export async function readProcessStartTimes(
         result.set(Number(match[1]), startedAtMs);
     }
   } catch {
-    // Missing entries keep the caller fail-closed when provenance is ambiguous.
   }
   return result;
 }

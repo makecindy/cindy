@@ -4,6 +4,7 @@ import { eq } from 'drizzle-orm';
 import { readBotDeletionSessions } from '../../../desktop/src/main/localDb/botDeletionSessions.js';
 import { commitBotProfileDeletion } from '../../../desktop/src/main/localDb/botProfileDeletionStore.js';
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
+import type { BotProfileDeletionSessionState } from '../../../desktop/src/main/localDb/client/tx/types.js';
 import { removeRecentWorkdir } from '../../../desktop/src/main/localDb/ipc/recentWorkdirsCore.js';
 import { botProfiles } from '../../../desktop/src/main/localDb/schema.js';
 import { withSessionRouteLocks } from '../../../desktop/src/main/localDb/sessionRouteLock.js';
@@ -21,7 +22,7 @@ export function createHostCompanionRemoval(ports: {
   stopTask(id: string, assertCurrent: () => void): Promise<unknown>;
   closeTask(id: string): Promise<unknown>;
   withTaskInputSuspended<T>(ids: string[], work: () => Promise<T>): Promise<T>;
-  tasksChanged(sessionIds: string[], status: 'archived' | 'deleted'): void;
+  tasksChanged(states: ReadonlyArray<BotProfileDeletionSessionState>): void;
   onProjectChanged(): void;
 }) {
   return (botId: string, assertRetired: () => void) => withBotProfileLocks([botId], async () => {
@@ -36,8 +37,6 @@ export function createHostCompanionRemoval(ports: {
     assertCurrent();
     if (!profile || profile.status === 'deleting') return;
 
-    // Shut down admission before waiting for task or scheduler cleanup. Keep the
-    // archived profile until cleanup commits so startup can retry partial work.
     const at = Date.now();
     if (profile.status !== 'archived') await owner.client.tx('bots.retireCloudCopy', { botId, at });
     assertCurrent();
@@ -46,11 +45,8 @@ export function createHostCompanionRemoval(ports: {
       assertCurrent,
       async finish() {
         assertCurrent();
-        // Scheduler deletion has settled any in-flight run that could add a task to this project.
         const { sessionIds, projectSessionIds } = await readBotDeletionSessions(owner.client.drizzle, owner.userDataDir, botId);
         const taskIds = [...sessionIds, ...projectSessionIds];
-        // Ordinary project tasks can still accept input after the companion has lost authority.
-        // Hold their queues through the terminal write, and drain before waiting for route locks.
         await ports.withTaskInputSuspended(taskIds, async () => {
           for (const id of taskIds) await ports.stopTask(id, assertCurrent);
           await withSessionRouteLocks(taskIds, async () => {
@@ -60,8 +56,6 @@ export function createHostCompanionRemoval(ports: {
             }
             assertCurrent();
             await removeRecentWorkdir(projectDir);
-            // Removing a workspace symlink unlinks it. Refuse a redirected parent before entering
-            // the managed teammate tree, since rm would otherwise traverse that parent.
             const parent = await lstat(path.dirname(botProfileDir(owner.userDataDir, botId))).catch(error => {
               if (error.code !== 'ENOENT') throw error;
               return null;
@@ -71,8 +65,10 @@ export function createHostCompanionRemoval(ports: {
             await removeBotProfileFolder(owner.userDataDir, botId);
             const result = await commitBotProfileDeletion({ botId, sessionIds, projectSessionIds, keepTaskHistory: true, assertCurrent });
             owner.assertCurrent();
-            for (const id of result.sessionIds) cleanupSessionRuntimeForTerminalStatus(id, result.status);
-            ports.tasksChanged(result.sessionIds, result.status);
+            for (const state of result.sessionStates) {
+              cleanupSessionRuntimeForTerminalStatus(state.id, state.status);
+            }
+            ports.tasksChanged(result.sessionStates);
           });
         });
         ports.onProjectChanged();

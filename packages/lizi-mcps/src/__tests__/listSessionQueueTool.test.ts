@@ -150,13 +150,6 @@ describe("list_session_queue", () => {
     });
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：list_session_queue 支持 local:: 归一与 deviceId::sessionId 跨电脑查询，
-  //   透传 callerSessionId、拒绝畸形前缀并原样保留 REMOTE_UNSUPPORTED / REMOTE_DEVICE_OFFLINE（不再吞成 INTERNAL）。
-  // - Bug／规则依据：docs/product-rules/agent-user-parity.md（跨电脑输入队列查询与旧端报错边界）。
-  // - 现有覆盖缺口：此前 list_session_queue 仅覆盖本机且把非 NOT_FOUND/HOST_NOT_READY 错误全吞为 INTERNAL。
-  // - 最小失败输入：studio::r-1 返回 REMOTE_UNSUPPORTED、local::s-1 归一、a::b::c 拒参。
-  // - tier：unit（内存 mock，无网络与数据库）。
   it("supports cross-computer session ids and preserves remote error codes", async () => {
     const listSessionQueue = vi
       .fn<SessionQueueDeps["listSessionQueue"]>()

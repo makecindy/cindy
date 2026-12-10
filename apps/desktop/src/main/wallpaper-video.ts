@@ -42,7 +42,6 @@ export function matchesWallpaperVideo(bytes: Buffer, asset: Asset): boolean {
   );
 }
 
-/** The cache key is the content hash, never the app version or account. Upgrades reuse it offline. */
 async function ensureWallpaperAsset(
   id: unknown,
   kind: 'image' | 'video',
@@ -59,8 +58,6 @@ async function ensureWallpaperAsset(
   if (!transfer) {
     const progress: ProgressBytes = { loaded: 0, total: asset.bytes };
     const listeners = new Set<(progress: ProgressBytes) => void>();
-    // `loaded` stays the raw byte count the tile draws (a retry truthfully restarts from
-    // zero); `download` adds the standard phase so assistive text can say why it restarted.
     const reporter = createDownloadProgressReporter({
       initialPhase: 'downloading',
       total: asset.bytes,
@@ -78,7 +75,6 @@ async function ensureWallpaperAsset(
         const url = blobUrl(asset.sha256, ext, 'client-wallpaper');
         const cachedPath = resolveHashRef(asset.sha256, ext, 'client-wallpaper').absPath;
         const cached = await readBoundedFileNoFollow(cachedPath, asset.bytes).catch(() => null);
-        // Check durable media before even resolving the CDN: offline upgrades need no network config.
         if (cached && matchesWallpaperVideo(cached, asset)) {
           reporter.setPhase('completed');
           report(asset.bytes);
@@ -104,12 +100,9 @@ async function ensureWallpaperAsset(
             try {
               return await guardedOutboundFetch(url, { ...init, credentials: 'omit' }, () => {}, {
                 targetUrl: source.href,
-                // Manifest assets only; the transport binds this to the exact URL/host.
                 allowBenchmarkFakeIp: true,
               });
             } catch (error) {
-              // Capture before the downloader's privacy-preserving NETWORK wrapper.
-              // Never log raw errors: even nested messages may contain signed URLs.
               let cause: unknown = error;
               let reason = 'Network request failed';
               let code: string | undefined;
@@ -143,7 +136,6 @@ async function ensureWallpaperAsset(
             reporter.callbacks.onProgress(event);
             report(event.loaded);
           },
-          // These small files restart from zero after a failed attempt; report that truthfully.
           onRetry: (event) => {
             reporter.callbacks.onRetry(event);
             report(0);
@@ -180,7 +172,6 @@ async function ensureWallpaperAsset(
     try {
       onProgress?.({ wallpaperId: id, kind, ...progress });
     } catch {
-      // A closing requester must not interrupt the shared transfer or other windows.
     }
   };
   if (onProgress) {

@@ -83,7 +83,6 @@ it('keeps an offline unknown owner share hidden until its ordinary source is con
     expect(state.invoke).toHaveBeenCalledTimes(1);
     expect(screen.queryByText(item.title)).toBeNull();
     state.invoke.mockResolvedValue({ id: item.sessionId });
-    // Window focus is ignored to avoid HTTP poll amplification; the 30s active poller recovers it.
     await act(async () => { fireEvent(window, new Event('focus')); await Promise.resolve(); });
     expect(state.invoke).toHaveBeenCalledTimes(1);
     await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
@@ -300,9 +299,6 @@ it('opens joined and owned shared tasks in a new window on primary-mod click', a
   expect(openSessionInNewWindow).toHaveBeenNthCalledWith(2, 'host-task', undefined, undefined);
   expect(select).not.toHaveBeenCalled();
 });
-// Regression for B5: a peer returning DEVICE_LINK_REMOTE_DISABLED must not be
-// polled every 30s / on focus while healthy peers keep syncing, and must recover
-// immediately on presence re-enable or explicit ownership change.
 it('cools down REMOTE_DISABLED owner peers across 30s ticks and focus, then recovers immediately on presence re-enable', async () => {
   vi.useFakeTimers();
   try {
@@ -343,9 +339,6 @@ it('cools down REMOTE_DISABLED owner peers across 30s ticks and focus, then reco
     expect(screen.queryByText(disabledItem.title)).toBeNull();
     expect(screen.getByText(healthyItem.title)).toBeTruthy();
 
-    // Multiple 30s polls and window focus events must not re-invoke the REMOTE_DISABLED peer.
-    // The healthy peer's immutable session.source is cached after the first confirmation, so it
-    // also does not need repeat local-db:sessions:get probes across subsequent polls.
     await act(async () => { await vi.advanceTimersByTimeAsync(90_000); });
     await act(async () => { fireEvent(window, new Event('focus')); await Promise.resolve(); await Promise.resolve(); });
     expect(disabledCalls()).toBe(1);
@@ -353,7 +346,6 @@ it('cools down REMOTE_DISABLED owner peers across 30s ticks and focus, then reco
     expect(screen.queryByText(disabledItem.title)).toBeNull();
     expect(screen.getByText(healthyItem.title)).toBeTruthy();
 
-    // Re-enabling remote control via presence immediately clears cooldown and recovers the share.
     remoteDisabled = false;
     await act(async () => {
       presenceListener?.({ deviceId: disabledItem.hostDeviceId, online: true, remoteControlEnabled: true });
@@ -367,8 +359,6 @@ it('cools down REMOTE_DISABLED owner peers across 30s ticks and focus, then reco
   }
 });
 
-// Unit, A4 5.1: uncontrollable same-account hosts skip local-db:sessions:get entirely
-// (zero IPC errors), server-provided sessionSource skips RPC, and empty lists back off to 60s.
 it('skips uncontrollable same-account hosts without RPC, uses sessionSource fast-path, and slows idle polls to 60s', async () => {
   vi.useFakeTimers();
   try {
@@ -399,28 +389,22 @@ it('skips uncontrollable same-account hosts without RPC, uses sessionSource fast
     const view = render(<SharedTasksSection onSelect={vi.fn()} />);
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
 
-    // Server-supplied sessionSource is immediately visible; untagged task on remoteControlEnabled=false
-    // host is skipped BEFORE invoking local-db:sessions:get (0 RPC calls!).
     expect(state.invoke).not.toHaveBeenCalled();
     expect(screen.getByText(serverSourceItem.title)).toBeTruthy();
     expect(screen.queryByText(disabledHostItem.title)).toBeNull();
 
-    // Flipping the device to controllable recovers the untagged task immediately and caches its source.
     state.devices = [makeDevice(true)];
     view.rerender(<SharedTasksSection onSelect={vi.fn()} />);
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     expect(state.invoke).toHaveBeenCalledExactlyOnceWith('ios24-mac', 'local-db:sessions:get', ['sess-disabled']);
     expect(screen.getByText(disabledHostItem.title)).toBeTruthy();
 
-    // Once confirmed, even if the host later becomes uncontrollable, the cached immutable source
-    // keeps the task visible without re-probing.
     state.devices = [makeDevice(false)];
     view.rerender(<SharedTasksSection onSelect={vi.fn()} />);
     await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
     expect(state.invoke).toHaveBeenCalledTimes(1);
     expect(screen.getByText(disabledHostItem.title)).toBeTruthy();
 
-    // When the owned list becomes empty, poller slows from 30s to 60s and ignores window.focus.
     state.account.mockResolvedValue([]);
     await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
     const countAfterEmpty = state.account.mock.calls.length;

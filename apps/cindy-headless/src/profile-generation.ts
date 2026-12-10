@@ -36,9 +36,6 @@ const DEFAULT_MODELS: Record<keyof typeof HARNESS_FILES, HeadlessProfile['model'
   pi: { provider: 'cindy', requestedId: 'claude-sonnet-4-6', contextLimit: 200_000, maxOutputTokens: 32_000, effort: 'high' },
 };
 
-// This is implementation coverage, not a second capability catalog. Adding a
-// registry entry without teaching the generator how to materialize it must fail
-// closed instead of being advertised and silently ignored.
 export const PROFILE_GENERATION_FEATURES = new Set([
   'projectContext', 'makerMemory', 'nativeMemory', 'attachments', 'piProjectSkills',
 ]);

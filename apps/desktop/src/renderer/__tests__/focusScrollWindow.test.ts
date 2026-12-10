@@ -38,7 +38,6 @@ it.each([false, true])('does not load older history when a search lands on the t
   expect(f.expandWindow).not.toHaveBeenCalled();
   expect(f.onLoadMore).not.toHaveBeenCalled();
   expect(f.prevScrollHeightRef.current).toBe(0);
-  // Once focus navigation releases ownership, the existing history path resumes.
   f.focusJumpRef.current = null;
   f.scroll();
   expect(windowAtTop ? f.onLoadMore : f.expandWindow).toHaveBeenCalledOnce();

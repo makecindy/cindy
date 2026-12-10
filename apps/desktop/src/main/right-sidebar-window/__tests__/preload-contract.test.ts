@@ -1,10 +1,3 @@
-/**
- * sidebarWindowPreload 闈欐€佸绾︽祴璇曘€?
- *
- * 楠岃瘉 RSB 涓撶敤 preload 鏆撮湶鐨?bridge 鏂规硶涓?SidebarWindowLayout + RightSidebarShell
- * 鍙婂叾渚濊禆鏍戠殑瀹為檯 window.electronAPI.* 璋冪敤瀹屽叏鍖归厤銆?
- */
-
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -23,15 +16,28 @@ const PRELOAD_PATH = path.resolve(
   'src/preload/sidebarWindowPreload.ts',
 );
 
-const bridge = vi.hoisted(() => ({ expose: vi.fn(), invoke: vi.fn(), sendSync: vi.fn() }));
+const bridge = vi.hoisted(() => ({ on: vi.fn(), removeListener: vi.fn(), expose: vi.fn(), invoke: vi.fn(), sendSync: vi.fn() }));
 vi.mock('electron', () => ({
   contextBridge: { exposeInMainWorld: bridge.expose },
-  ipcRenderer: { invoke: bridge.invoke, on: vi.fn(), sendSync: bridge.sendSync },
+  ipcRenderer: { invoke: bridge.invoke, on: bridge.on, removeListener: bridge.removeListener, sendSync: bridge.sendSync },
   webUtils: { getPathForFile: vi.fn() },
 }));
 
-// #11392: the detached window uses its own preload. Exercise its public methods,
-// since checking the main preload alone misses a disabled preview and missing thumbnails.
+it('delivers the original member notification generation to the detached sidebar', async () => {
+  const previous = process.argv;
+  process.argv = [...previous, '--cindy-host-client-mode'];
+  try { await import('../../../preload/sidebarWindowPreload'); } finally { process.argv = previous; }
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  const receive = vi.fn();
+  const release = api.localDb.orcaWorkflows.onHostMembersChanged(receive);
+  const [channel, deliver] = bridge.on.mock.calls.findLast(([channel]) => channel === 'host-client:orca-members-changed')!;
+  const owner = { dataOwnerId: 'account', ownerGeneration: 3 };
+  deliver({}, ['lead'], owner);
+  expect(receive).toHaveBeenCalledExactlyOnceWith(['lead'], owner);
+  release();
+  expect(bridge.removeListener).toHaveBeenCalledWith(channel, deliver);
+});
+
 it('routes detached file previews and thumbnails through their dedicated IPCs', async () => {
   await import('../../../preload/sidebarWindowPreload');
   const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
@@ -45,7 +51,16 @@ it('routes detached file previews and thumbnails through their dedicated IPCs', 
   ]);
 });
 
-// Unit: the actual detached model picker preload admits a catalog retry and still rejects share mutations.
+it('reads indexed thread pages through the detached sidebar preload', async () => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  const input = { groupId: 'group-1', scope: 'mine', before: '100', limit: 20 };
+  const page = { ok: true, threads: [], hasMore: false, nextBefore: null };
+  bridge.invoke.mockClear().mockResolvedValueOnce(page);
+  await expect(api.maker.chatServer.listThreads(input)).resolves.toBe(page);
+  expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith('maker:chat-server:listThreads', input);
+});
+
 it('lets the sidebar retry a shared model catalog without exposing share mutations', async () => {
   await import('../../../preload/sidebarWindowPreload');
   const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
@@ -60,7 +75,6 @@ let source = '';
 try {
   source = readFileSync(PRELOAD_PATH, 'utf-8').replace(/\r\n/g, '\n');
 } catch {
-  // skip on bundled builds
 }
 
 function exposedTopLevelKeys(src: string): string[] {
@@ -76,13 +90,10 @@ function exposedNestedKeys(src: string, parent: string): string[] {
   return body === null ? [] : objectKeys(body);
 }
 
-// Electron 边界 §4/5：同一个 App/Host 组件也挂在分离侧栏，须提供同一组用途受限的桥。
-// 纯跨窗口协议契约（guard）；缺口是无插件时 Host 订阅也会调用缺失方法，具名页面无法打开。
 it('exposes the same bound plugin App operations to the detached renderer', () => {
   expect(exposedNestedKeys(source, 'maker')).toEqual(expect.arrayContaining(['mcpApps', 'onPluginUiAction', 'onPluginUiState']));
 });
 
-// Guard the real detached preload: this is the same panel that renders CreateWorkerPopover.
 it('derives Worker preference scope through the detached preload', async () => {
   bridge.sendSync.mockImplementation(channel => channel === 'worker-prefs:owner-scope-key' ? 'a'.repeat(20) : null);
   await import('../../../preload/sidebarWindowPreload');
@@ -181,6 +192,8 @@ describe('sidebarWindowPreload 椤跺眰濂戠害', () => {
     expect(topLevel).toEqual(expect.arrayContaining(['platform']));
     expect(topLevel).toEqual(expect.arrayContaining(['windowMinimize']));
     expect(topLevel).toEqual(expect.arrayContaining(['windowMaximize']));
+    expect(topLevel).toEqual(expect.arrayContaining(['onWindowMaximizedChange']));
+    expect(topLevel).toEqual(expect.arrayContaining(['getWindowMaximizedState']));
     expect(topLevel).toEqual(expect.arrayContaining(['windowClose']));
     expect(topLevel).toEqual(expect.arrayContaining(['logToMain']));
     expect(topLevel).toEqual(expect.arrayContaining(['appearanceSettings']));
@@ -244,7 +257,7 @@ describe('sidebarWindowPreload 椤跺眰濂戠害', () => {
       'listDir', 'listAllFiles', 'readFile', 'writeFile', 'createFile', 'createFolder',
       'deleteEntry', 'renameEntry', 'stat', 'startWatch', 'stopWatch', 'onEvent',
       'fetchRemote', 'readCached', 'cachePut', 'onTransferProgress', 'chatFetch', 'chatDownload',
-      'chatCancel', 'chatStat',
+      'chatCancel', 'chatStat', 'chatResolveHome',
     ]));
     expect(terminalKeys).toEqual(expect.arrayContaining([
       'create', 'write', 'resize', 'dispose', 'restart', 'onData', 'onExit',
@@ -261,7 +274,7 @@ describe('sidebarWindowPreload 椤跺眰濂戠害', () => {
       'claim', 'setBounds', 'command', 'close', 'onEvent',
     ]));
     expect(ghostKeys).toEqual(expect.arrayContaining([
-      'listSync', 'reload', 'setEnabled', 'resolvePanelMedia', 'runtimeStates',
+      'listSync', 'reload', 'setEnabled', 'resolvePanelMedia', 'acquirePanelSlot', 'releasePanelSlot', 'runtimeStates',
       'onChanged', 'onRuntimeChanged', 'onPreviewMedia',
       'unreadSync', 'clearUnread', 'onBadge', 'onUnreadSnapshot',
     ]));
@@ -366,23 +379,26 @@ describe('sidebar nested namespace contract', () => {
   it('maker capability contract', () => {
     expect(makerKeys).toEqual(expect.arrayContaining([
       'getTurnChangeSets', 'getWorkflowProgress', 'listSessionBackgroundTasks', 'stopAgentTask',
-      'getPendingInteractions',
+      'getPendingInteractions', 'listBotGroups', 'getBotGroup', 'stopBotGroupRound',
+      'onBotGroupChanged', 'chatServer', 'send', 'input',
     ]));
+    expect(localDbKeys).toEqual(expect.arrayContaining(['bots']));
     expect(makerKeys).not.toContain('iosSimulator');
+    expect(source).toContain("action?.type !== 'retryAttachment'");
+    for (const channel of [
+      'maker:event',
+      'maker:status-changed',
+      'maker:input:projection',
+      'maker:interaction-request',
+      'maker:interaction-dismissed',
+    ]) {
+      expect(source).toContain(`onPayloadWithMetadata('${channel}', cb)`);
+    }
   });
 });
 
-/**
- * 通道名一致性回归（2026-10-20）：
- * 子窗口 preload 曾经按不存在的 `maker:push:rsb-window:*` 订阅，而 main 端
- * MAKER_PUSH.RSB_WINDOW_* 发的是 `maker:rsb-window:*`，导致主窗转发过来的
- * open-web-browser 命令（链接触发 / 插件预览 / 文件审查）静默丢失，
- * 分离侧栏表现为“点了没反应、页签不出现”(#3390 / #4403)。这里锁定两侧同源。
- */
 describe('RSB 子窗口通道名与 main 推送一致', () => {
   it('preload 的订阅调用使用 main 实际发送的 state/context/command 通道', () => {
-    // 断言的是真实的 onPayload(...) 调用点,而不是"文件里出现过常量名" ——
-    // 后者只靠 import 就能满足,订阅写错(如 maker:rsb-window:commad)时不会失败。
     const rightSidebarWindowBody = extractBlock(source, 'rightSidebarWindow') ?? '';
     expect(rightSidebarWindowBody).toContain('onPayload(RSB_WINDOW_STATE_CHANGED_CHANNEL, cb)');
     expect(rightSidebarWindowBody).toContain('onPayload(RSB_WINDOW_CONTEXT_CHANGED_CHANNEL, cb)');

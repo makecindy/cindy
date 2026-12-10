@@ -2,6 +2,11 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { Rectangle } from 'electron';
 
 import { createLogger } from '../logger.js';
+import {
+  executeGuardedClipboardPaste,
+  type GuardedClipboardPort,
+  type GuardedPasteResult,
+} from './guardedClipboardPaste.js';
 import { normalizeFocusedWindowFrame } from './overlayPlacement.js';
 
 const log = createLogger('voice-input-windows-insertion');
@@ -18,7 +23,6 @@ export type WindowsPasteTarget = {
   processName: string;
   bundleId: string;
   pid?: number;
-  /** Win32 HWND serialized as decimal string to avoid precision loss on 64-bit handles. */
   hwnd?: string;
 };
 
@@ -33,7 +37,6 @@ export type WindowsPasteContext = {
 export type WindowsCapturedOverlayTarget = {
   target: WindowsPasteTarget;
   context: WindowsPasteContext | null;
-  /** Physical screen coordinates returned by Win32 GetWindowRect (converted to DIP by caller). */
   frame: Rectangle | null;
 };
 
@@ -92,16 +95,6 @@ export interface WindowsHelperTransport {
   stop(): void;
 }
 
-/**
- * Resident PowerShell script that compiles a minimal Win32 + UIAutomationClient
- * helper once per process and serves JSON-line commands over stdin/stdout.
- *
- * Security & privacy invariants:
- * - Never reads AutomationElement text when IsPassword is true.
- * - Verifies foreground HWND/PID before issuing Win32 SendInput Ctrl+V so a
- *   focus shift never pastes dictated text into the wrong window.
- * - Never writes user dictated text to stdout/stderr logs.
- */
 const WINDOWS_HELPER_POWERSHELL_SCRIPT = [
   "$ErrorActionPreference = 'Stop'",
   '[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)',
@@ -416,12 +409,6 @@ function clampTail(value: unknown, maxChars: number): string {
   return value.length <= maxChars ? value : value.slice(value.length - maxChars);
 }
 
-/**
- * Normalize UIA text context returned from Windows helper.
- *
- * Security invariant: password fields (`isPassword: true`) ALWAYS normalize to
- * null so credentials never enter the dictation refiner or prompt context.
- */
 export function normalizeWindowsPasteContext(
   raw: HelperRawResponse['context'],
 ): WindowsPasteContext | null {
@@ -440,10 +427,6 @@ export function normalizeWindowsPasteContext(
   };
 }
 
-/**
- * Convert a Win32 physical-pixel window rectangle into Electron DIP coordinates
- * so `screen.getDisplayMatching` selects the right monitor under per-monitor DPI scaling.
- */
 export function normalizeWindowsFocusedFrame(
   rawFrame: unknown,
   physicalToDip?: (rect: Rectangle) => Rectangle,
@@ -631,12 +614,10 @@ class PowerShellWindowsHelperTransport implements WindowsHelperTransport {
       try {
         child.stdin.end();
       } catch {
-        // ignore
       }
       try {
         if (!child.killed && child.exitCode === null) child.kill();
       } catch {
-        // ignore
       }
     }
   }
@@ -755,34 +736,18 @@ export class WindowsTextInsertionClient {
     try {
       return await this.transport.send(payload, timeoutMs);
     } catch (firstError) {
-      // A lost acknowledgement does not prove SendInput was skipped.
       if (payload.command === 'paste-verified') throw firstError;
       if (this.transport.isAlive) throw firstError;
-      // Resident helper exited unexpectedly; spawn a clean instance once.
       const retryPayload = { ...payload, id: this.nextRequestId++ };
       return await this.transport.send(retryPayload, timeoutMs);
     }
   }
 }
 
-export type WindowsClipboardPort = {
-  writeText(text: string): void;
-  readText(): string;
-  clear(): void;
-};
+export type WindowsClipboardPort = GuardedClipboardPort;
 
-export type WindowsPasteGuardResult =
-  | { ok: true; currentProcessName?: string }
-  | { ok: false; code: 'unavailable' | 'failed'; message: string; detail: string };
+export type WindowsPasteGuardResult = GuardedPasteResult;
 
-/**
- * Execute a guarded Windows paste critical section:
- * 1. Write temporary dictated text to clipboard and confirm read-back matches.
- * 2. Verify foreground focus matches the captured target (restoring if still alive)
- *    before issuing Win32 SendInput Ctrl+V.
- * 3. On any failure or focus mismatch, synchronously restore the prior clipboard
- *    snapshot (or clear the temporary text if no snapshot was captured).
- */
 export async function executeWindowsGuardedPaste<TSnapshot>(params: {
   text: string;
   target: WindowsPasteTarget | null;
@@ -792,76 +757,16 @@ export async function executeWindowsGuardedPaste<TSnapshot>(params: {
   restoreSnapshotSync: (snapshot: TSnapshot, expectedTemporaryText: string) => void;
   scheduleSnapshotRestore: (snapshot: TSnapshot | null, expectedTemporaryText: string) => void;
 }): Promise<WindowsPasteGuardResult> {
-  const { text, target, client, clipboard, captureSnapshot, restoreSnapshotSync, scheduleSnapshotRestore } = params;
-  const snapshot = captureSnapshot();
-  const rollbackClipboard = (): void => {
-    if (snapshot) {
-      restoreSnapshotSync(snapshot, text);
-      return;
-    }
-    try {
-      if (clipboard.readText() === text) {
-        clipboard.clear();
-      }
-    } catch {
-      // ignore tombstone errors
-    }
-  };
-
-  try {
-    clipboard.writeText(text);
-    if (clipboard.readText() !== text) {
-      rollbackClipboard();
-      return {
-        ok: false,
-        code: 'unavailable',
-        message: 'Could not prepare clipboard for automatic input.',
-        detail: 'clipboard_readback_mismatch',
-      };
-    }
-  } catch (error) {
-    rollbackClipboard();
-    return {
-      ok: false,
-      code: 'failed',
-      message: 'Could not write dictated text to clipboard.',
-      detail: error instanceof Error ? error.message : String(error),
-    };
-  }
-
-  let result: WindowsPasteVerificationResult;
-  try {
-    result = await client.pasteVerified(target);
-  } catch (error) {
-    rollbackClipboard();
-    return {
-      ok: false,
-      code: 'failed',
-      message: 'Could not paste into the current app.',
-      detail: error instanceof Error ? error.message : String(error),
-    };
-  }
-
-  if (!result.ok) {
-    rollbackClipboard();
-    if (result.outcome === 'target_changed') {
-      return {
-        ok: false,
-        code: 'unavailable',
-        message: 'The target window changed before automatic input completed.',
-        detail: result.reason || 'target_changed',
-      };
-    }
-    return {
-      ok: false,
-      code: 'failed',
-      message: 'Could not paste into the current app.',
-      detail: result.reason || 'windows_paste_failed',
-    };
-  }
-
-  scheduleSnapshotRestore(snapshot, text);
-  return { ok: true, currentProcessName: result.currentProcessName };
+  return executeGuardedClipboardPaste({
+    text: params.text,
+    target: params.target,
+    pasteVerified: (target) => params.client.pasteVerified(target),
+    clipboard: params.clipboard,
+    captureSnapshot: params.captureSnapshot,
+    restoreSnapshotSync: params.restoreSnapshotSync,
+    scheduleSnapshotRestore: params.scheduleSnapshotRestore,
+    defaultFailureDetail: 'windows_paste_failed',
+  });
 }
 
 export const windowsTextInsertionClient = new WindowsTextInsertionClient();

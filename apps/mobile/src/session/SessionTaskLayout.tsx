@@ -4,8 +4,8 @@ import { forwardNavigationLock } from '@/utils/navigationLock';
 import type { Href } from 'expo-router';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import { useCallback, useEffect, useRef, type ReactNode, type RefObject } from 'react';
-import { Alert, Platform, StyleSheet, View } from 'react-native';
-import { useLocalSearchParams, useNavigation } from 'expo-router';
+import { Alert, Keyboard, Platform, StyleSheet, View } from 'react-native';
+import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { useIsFocused } from 'expo-router/react-navigation';
 import { useTranslation } from 'react-i18next';
 import { useAdaptiveWindow, useAdaptiveWindowDimensions } from '@/platform/AdaptiveWindowContext';
@@ -19,19 +19,33 @@ import { useSessionPaneLayout, useSessionSidebarWidthPreference } from './Reside
 import { remoteSessionStore, useRemoteSessionDetail, useRemoteSessionLinkTarget } from './remoteSessionStore';
 import { SessionListDrawer } from './SessionListDrawer';
 import { switchDrawerSessionInPlace, taskListSessionTarget, type SessionRouteParamsNavigation } from './sessionDrawerNavigation';
+import {
+  isSameSessionRemovalTarget,
+  pickNextSessionAfterRemoval,
+  sessionRemovalIdentityKey,
+  type SessionRemovalAdvanceHandle,
+  type SessionRemovalAdvanceOptions,
+  type SessionRemovalIdentity,
+  type SidebarSessionRemovalBridge,
+} from './sessionRemovalNavigation';
 import type { RemoteSessionListItem } from './sessionList';
 import { SideChatTaskBoundary } from './SideChatTaskBoundary';
 import type { RemoteSession } from './types';
 import { resolveSessionLinkDeviceId } from './sessionLinks';
+import { goBackGuarded } from '@/utils/backGuard';
+import { useGuardedBack } from '@/utils/useGuardedBack';
+import { useConfirmedCreationCancellation } from './useConfirmedCreationCancellation';
 
 export interface SessionTaskChrome {
   beforeSessionSwitchRef: RefObject<(() => void) | null>;
   deferSendNavigationRef: RefObject<((leave: () => void) => boolean) | null>;
   newSessionActionRef: RefObject<(() => void) | null>;
+  prepareSessionRemovalAdvance: (
+    target: SessionRemovalIdentity,
+    options?: SessionRemovalAdvanceOptions,
+  ) => SessionRemovalAdvanceHandle | null;
 }
 
-/** Keep sidebar chrome outside the task lifetime. The keyed detail owns all
- * task-local state and pending completions, including when switching computers. */
 export function SessionTaskLayout({ children }: {
   children(chrome: SessionTaskChrome): ReactNode;
 }) {
@@ -49,6 +63,7 @@ export function SessionTaskLayout({ children }: {
   })) ?? '';
   const session = useRemoteSessionDetail(deviceId, sessionId);
   const navigation = useNavigation<SessionRouteParamsNavigation>();
+  const router = useRouter();
   const legacyHistory = readRouteParam(params.resourceHistorySessionId) === sessionId && !!sessionId;
   useEffect(() => {
     if (legacyHistory && deviceId) switchDrawerSessionInPlace(navigation, {
@@ -74,6 +89,112 @@ export function SessionTaskLayout({ children }: {
   const beforeSessionSwitchRef = useRef<(() => void) | null>(null);
   const deferSendNavigationRef = useRef<((leave: () => void) => boolean) | null>(null);
   const newSessionActionRef = useRef<(() => void) | null>(null);
+  const goBack = useGuardedBack();
+  const persistentRef = useRef(paneLayout.persistent);
+  persistentRef.current = paneLayout.persistent;
+  const focusedRef = useRef(focused);
+  focusedRef.current = focused;
+  useConfirmedCreationCancellation(sessionId, deviceId, () => focusedRef.current, () => {
+    if (!deferSendNavigationRef.current?.(goBack)) goBack();
+  });
+  const currentSessionIdentityRef = useRef<SessionRemovalIdentity>({
+    sessionId,
+    deviceId: deviceId || null,
+    source: session?.source ?? null,
+  });
+  currentSessionIdentityRef.current = {
+    sessionId,
+    deviceId: deviceId || null,
+    source: session?.source ?? null,
+  };
+  const sessionRemovalBridgeRef = useRef<SidebarSessionRemovalBridge>({
+    readSnapshot: null,
+    prepareNextSelection: null,
+    prepareAdvance: null,
+  });
+  const pendingLocalRemovalsRef = useRef(new Map<string, Set<object>>());
+  const isLocalRemovalPending = useCallback((ownerDeviceId: string, removedSessionId: string) => {
+    const key = sessionRemovalIdentityKey({
+      sessionId: removedSessionId,
+      deviceId: ownerDeviceId,
+      source: 'side-chat',
+    });
+    return (pendingLocalRemovalsRef.current.get(key)?.size ?? 0) > 0;
+  }, []);
+  const prepareSessionRemovalAdvance = useCallback((
+    target: SessionRemovalIdentity,
+    options?: SessionRemovalAdvanceOptions,
+  ): SessionRemovalAdvanceHandle | null => {
+    if (!persistentRef.current && !options?.returnToParent) return null;
+    const isCurrent = () => focusedRef.current && isSameSessionRemovalTarget(currentSessionIdentityRef.current, target);
+    if (!isCurrent()) return null;
+    const before = options?.returnToParent ? undefined
+      : sessionRemovalBridgeRef.current.readSnapshot?.({ includeArchived: options?.includeArchived });
+    const targetKey = sessionRemovalIdentityKey(target);
+    const token = {};
+    let activeTokens = pendingLocalRemovalsRef.current.get(targetKey);
+    if (!activeTokens) {
+      activeTokens = new Set();
+      pendingLocalRemovalsRef.current.set(targetKey, activeTokens);
+    }
+    activeTokens.add(token);
+    let settled = false;
+    const releasePendingRemoval = () => {
+      const tokens = pendingLocalRemovalsRef.current.get(targetKey);
+      if (!tokens) return;
+      tokens.delete(token);
+      if (tokens.size === 0) pendingLocalRemovalsRef.current.delete(targetKey);
+    };
+    return {
+      cancel: () => {
+        if (settled) return;
+        settled = true;
+        releasePendingRemoval();
+      },
+      commit: () => {
+        if (settled) return false;
+        settled = true;
+        releasePendingRemoval();
+        if (!isCurrent()) return false;
+        if (options?.returnToParent) {
+          options.returnToParent();
+          return true;
+        }
+        const live = persistentRef.current ? sessionRemovalBridgeRef.current.readSnapshot?.({
+          includeArchived: options?.includeArchived,
+          excludedTarget: target,
+        }) : undefined;
+        const nextItem = before && live && pickNextSessionAfterRemoval(before, live, target, {
+          ...options,
+          canSelect: (item) => taskListSessionTarget(item, id => remoteSessionStore.getSessionDeviceId(id)) !== null,
+        });
+        const preparedItem = nextItem && (sessionRemovalBridgeRef.current.prepareNextSelection?.(nextItem) ?? nextItem);
+        const destination = preparedItem && nextItem && (
+          taskListSessionTarget(preparedItem, id => remoteSessionStore.getSessionDeviceId(id))
+          ?? taskListSessionTarget(nextItem, id => remoteSessionStore.getSessionDeviceId(id))
+        );
+        if (!destination && !options?.onNoNext) return false;
+        const performNavigation = () => {
+          if (!isCurrent()) return;
+          if (!destination) {
+            options?.onNoNext?.();
+            return;
+          }
+          beforeSessionSwitchRef.current?.();
+          switchDrawerSessionInPlace(navigation, destination);
+        };
+        if (!deferSendNavigationRef.current?.(performNavigation)) performNavigation();
+        return !!destination;
+      },
+    };
+  }, [navigation]);
+  const dismissRemovedSidebarTask = useCallback(() => {
+    Keyboard.dismiss();
+    goBackGuarded(router);
+  }, [router]);
+  sessionRemovalBridgeRef.current.prepareAdvance = useCallback((target, options) =>
+    prepareSessionRemovalAdvance(target, { onNoNext: dismissRemovedSidebarTask, ...options }),
+  [dismissRemovedSidebarTask, prepareSessionRemovalAdvance]);
   const runSidebarNavigation = useCallback((action: () => void) => {
     if (!deferSendNavigationRef.current?.(action)) action();
   }, []);
@@ -90,7 +211,6 @@ export function SessionTaskLayout({ children }: {
     if (!deferSendNavigationRef.current?.(performSwitch)) performSwitch();
     return true;
   }, [navigation, deviceId, sessionId, params.resourceId]);
-  // In-place navigation has no native transitionEnd. Release after the new identity commits.
   const committedIdentity = useRef(JSON.stringify([deviceId, sessionId]));
   useEffect(() => {
     const identity = JSON.stringify([deviceId, sessionId]);
@@ -124,6 +244,7 @@ export function SessionTaskLayout({ children }: {
         <SessionListDrawer
           currentSessionId={sessionId}
           newSessionActionRef={newSessionActionRef}
+          sessionRemovalBridgeRef={sessionRemovalBridgeRef}
           newSessionInSystemBar={Platform.OS === 'ios' && adaptiveWindow.barEdge !== 'none'}
           onClose={ignoreClose}
           onSelectSession={selectSession}
@@ -134,11 +255,13 @@ export function SessionTaskLayout({ children }: {
         />
       }>
       <SideChatTaskBoundary key={JSON.stringify([deviceId, sessionId])} deviceId={deviceId}
-        sessionId={sessionId} enabled={session?.source === 'side-chat'}>
+        sessionId={sessionId} enabled={session?.source === 'side-chat'}
+        isRemovalDeferred={isLocalRemovalPending}>
         <CindyMakeSessionGate sessionId={sessionId} deviceId={deviceId || undefined} ownsSessionSubscription
           renderPage={readRouteParam(params.focusClientId) ? undefined : (page, sourceDevice) =>
-            <PluginSessionPage key={JSON.stringify([sourceDevice, page.id])} session={page} deviceId={sourceDevice} />}>
-          {children({ beforeSessionSwitchRef, deferSendNavigationRef, newSessionActionRef })}
+            <PluginSessionPage key={JSON.stringify([sourceDevice, page.id])} session={page} deviceId={sourceDevice}
+              prepareSessionRemovalAdvance={prepareSessionRemovalAdvance} />}>
+          {children({ beforeSessionSwitchRef, deferSendNavigationRef, newSessionActionRef, prepareSessionRemovalAdvance })}
         </CindyMakeSessionGate>
       </SideChatTaskBoundary>
     </SessionTaskDrawerProvider>

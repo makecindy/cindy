@@ -11,6 +11,9 @@
   "widgetGuideDismiss": "閉じる",
   "usageOther": "その他",
   "usageTitle": "使用量",
+  "usageAllComputers": "すべてのコンピュータ",
+  "usageAllWaitingNotice": "未同期：{{names}}",
+  "usageAllOutdatedNotice": "Cindy のアップデートが必要：{{names}}",
   "usageOnlyDevice": "{{name}} のみ",
   "usagePlans": "プランの残り利用枠",
   "usageBudget": "今期の残り予算",
@@ -32,7 +35,7 @@
     "notFound": "このデバイスはアカウントに登録されていません。",
     "deleteDevice": "デバイスを削除",
     "deleteTitle": "「{{name}}」を削除しますか？",
-    "deleteMessage": "アカウントからこのデバイスを削除し、リモート接続を切断します。デバイス上のセッションとファイルは保持されます。そのデバイスで「再参加」をタップすると戻せます。",
+    "deleteMessage": "アカウントからこのデバイスを削除し、リモート接続を切断します。デバイス上のタスクとファイルは保持されます。そのデバイスで「再参加」をタップすると戻せます。",
     "deleteFailed": "デバイスを削除できませんでした。",
     "deleteOnline": "現在のサーバーはオンラインのデバイス削除に未対応です。サービス更新後に再試行してください。",
     "deleteRejectedWhileOffline": "デバイスを削除できませんでした。一覧ではオフラインですが、サーバーではまだオンラインとして記録されています。",
@@ -53,6 +56,36 @@
       "memory": "メモリ",
       "lastSeen": "最終オンライン",
       "deviceId": "デバイス ID"
+    },
+    "platform": {
+      "macos": "macOS",
+      "linux": "Linux",
+      "windows": "Windows",
+      "cloud": "クラウドコンピュータ",
+      "unknown": "コンピュータ"
+    },
+    "connection": {
+      "direct": "E2EE 直接接続",
+      "relay": "E2EE リレー",
+      "deviceLink": "Device Link",
+      "offline": "オフライン",
+      "pending": "経路未確認"
+    },
+    "signal": {
+      "excellent": "非常に良好",
+      "good": "良好",
+      "fair": "普通",
+      "slow": "遅い",
+      "unavailable": "遅延は未計測",
+      "rttUnavailable": "—",
+      "rtt": "{{value}} ms"
+    },
+    "transport": {
+      "udp": "UDP",
+      "webrtc": "WebRTC",
+      "websocket": "WebSocket",
+      "peerRelay": "相手側 {{transport}}",
+      "turn": "WebRTC (TURN)"
     },
     "quickActionsSection": "クイック操作",
     "infoSection": "デバイス情報",
@@ -107,7 +140,7 @@
       "confirm": {
         "title": "「{{name}}」の Cindy を更新しますか？",
         "description": "Cindy を {{from}} から {{to}} に更新し、対象のパソコンで再起動します。リモート接続は一時的に切断されます。",
-        "busyWarning": "実行中のタスクやバックグラウンド処理は再起動により中断されます。",
+        "busyWarning": "このデバイスではタスクまたはバックグラウンド処理が実行中です。再開条件を満たす会話タスクは更新後の再起動で自動的に再開されますが、バックグラウンドコマンドや進行中の生成は停止されます。",
         "linuxPermissionHint": "Linux の管理対象インストールでは、対象パソコンでシステムパスワードの入力が必要な場合があります。",
         "windowsPermissionHint": "保護されたフォルダーにインストールされている場合、対象パソコンで権限の確認が必要な場合があります。",
         "action": "今すぐ更新"
@@ -121,7 +154,75 @@
         "failed": "「{{name}}」の Cindy を更新できませんでした。"
       }
     },
-    "systemSection": "システムとバージョン"
+    "systemSection": "システムとバージョン",
+    "wol": {
+      "wakeButton": "リモート起動",
+      "wakeA11y": "LAN 経由で {{name}} を起動",
+      "wakingShort": "起動中…",
+      "waitingShort": "接続待ち…",
+      "feedback": {
+        "alreadyOnline": "「{{name}}」はすでにオンラインです。",
+        "proxyUpdateRequired": "Wake-on-LAN を使用するには、同じ LAN 内のオンラインコンピューターの Cindy をアップデートしてください。",
+        "rateLimited": "起動リクエストが多すぎます。しばらくしてから再試行してください。",
+        "noLanProxy": "同じ LAN 内にこのデバイスを起動できるオンラインの Cindy コンピューターがありません。",
+        "failed": "「{{name}}」を起動できませんでした。"
+      }
+    },
+    "iconEditor": {
+      "title": "デバイスアイコンを編集",
+      "edit": "アイコンを編集",
+      "sectionLabel": "アイコン",
+      "default": "デフォルトに戻す",
+      "defaultPlatformHint": "デフォルト（OS プラットフォーム）",
+      "defaultCloudHint": "デフォルト（Cindy クラウド）",
+      "ownImage": "カスタム画像",
+      "saveError": "デバイスのアイコンを保存できませんでした。もう一度お試しください。",
+      "imageError": "画像を読み込めませんでした。PNG、JPG、または WebP ファイルをお試しください。",
+      "cancel": "キャンセル",
+      "save": "保存",
+      "presets": {
+        "cindy": "Cindy クラウド",
+        "laptop": "ノート PC",
+        "desktop": "デスクトップ",
+        "pc-case": "ワークステーション",
+        "server": "サーバー",
+        "cloud": "クラウド",
+        "smartphone": "スマートフォン",
+        "tablet": "タブレット",
+        "terminal": "ターミナル",
+        "apple": "Apple",
+        "windows": "Windows",
+        "linux": "Linux",
+        "android": "Android",
+        "home": "自宅",
+        "building": "オフィス",
+        "briefcase": "仕事",
+        "globe": "海外リージョン",
+        "sparkles": "メイン機",
+        "rocket": "ビルド・リリース",
+        "wrench": "開発・デバッグ",
+        "shield": "セキュア",
+        "bot": "AI ホスト",
+        "gamepad": "テスト機",
+        "macbook": "MacBook",
+        "mac-studio": "Mac Studio",
+        "mac-mini": "Mac mini",
+        "imac": "iMac",
+        "mac-pro": "Mac Pro",
+        "nas": "NAS",
+        "raspberry-pi": "Raspberry Pi",
+        "docker": "Docker",
+        "ubuntu": "Ubuntu",
+        "debian": "Debian",
+        "arch": "Arch Linux",
+        "fedora": "Fedora",
+        "nixos": "NixOS",
+        "alpine": "Alpine Linux",
+        "mini-pc": "ミニ PC",
+        "handheld": "ハンドヘルド"
+      },
+      "defaultDetectedHint": "デフォルト · {{label}} を自動認識"
+    }
   },
   "common": {
     "cancel": "キャンセル",
@@ -138,9 +239,9 @@
     "emptyCopy": "このコンピューターには、ここに表示する項目がまだありません。",
     "loadFailed": "項目を読み込めませんでした",
     "noHosts": "対応するコンピューターを利用できません。",
-    "noConversation": "この項目には現在、開けるセッションがありません。",
-    "openFailed": "セッションを開けませんでした",
-    "resolving": "最新のセッションを開いています…",
+    "noConversation": "この項目には現在、開けるタスクがありません。",
+    "openFailed": "タスクを開けませんでした",
+    "resolving": "最新のタスクを開いています…",
     "retry": "もう一度試す",
     "hostCount": "{{count}} 台のコンピューター",
     "stale": "内容が古い可能性があります。更新できません。"
@@ -194,7 +295,7 @@
       "filterWithCount": "{{label}} {{count}}",
       "controlsSummary": "{{filter}} · {{group}}別にグループ化",
       "automation": "自動化",
-      "sessionCount": "{{count}} 件のセッション",
+      "sessionCount": "{{count}} 件のタスク",
       "messageCount": "{{count}} 件のメッセージ",
       "status": {
         "archived": "アーカイブ済み",
@@ -209,32 +310,32 @@
         "running": "実行中"
       },
       "context": {
-        "matchingTasks": "一致するセッション {{count}} 件",
-        "tasks": "セッション {{count}} 件",
-        "noMatchingTasks": "一致するセッションはありません",
+        "matchingTasks": "一致するタスク {{count}} 件",
+        "tasks": "タスク {{count}} 件",
+        "noMatchingTasks": "一致するタスクはありません",
         "noResults": "現在のフィルターに結果はありません",
         "rows": " · {{count}} 行",
         "detail": "{{result}}{{rows}} · {{filter}} · {{group}}別にグループ化",
         "searchResults": "検索結果",
         "title": {
-          "active": "アクティブなセッション",
-          "waiting": "保留中のセッション",
-          "automation": "自動化セッション",
-          "archived": "アーカイブ済みセッション",
-          "all": "すべてのセッション"
+          "active": "アクティブなタスク",
+          "waiting": "保留中のタスク",
+          "automation": "自動化タスク",
+          "archived": "アーカイブ済みタスク",
+          "all": "すべてのタスク"
         },
         "hint": {
           "search": "タイトル、プロジェクトパス、モデル、自動化名、メッセージプレビューを検索します。",
-          "active": "セッションを開いて操作を続けるか、長押しして複数選択します。",
+          "active": "タスクを開いて操作を続けるか、長押しして複数選択します。",
           "waiting": "スマートフォンで確認が必要な権限、計画、質問がここに表示されます。",
-          "automation": "自動化セッションはタスクごとにまとめられ、展開すると各実行を開けます。",
-          "archived": "アーカイブ済みセッションを長押しすると、一括でアーカイブ解除または削除できます。",
-          "all": "アクティブ、アーカイブ済み、自動化セッションをまとめて表示します。"
+          "automation": "自動化タスクは計画ごとにまとめられ、展開すると各実行を開けます。",
+          "archived": "アーカイブ済みタスクを長押しすると、一括でアーカイブ解除または削除できます。",
+          "all": "アクティブ、アーカイブ済み、自動化タスクをまとめて表示します。"
         }
       },
       "empty": {
         "search": {
-          "title": "一致するセッションはありません",
+          "title": "一致するタスクはありません",
           "copy": "別のタイトル、プロジェクトパス、モデル、またはメッセージのキーワードを試してください。"
         },
         "waiting": {
@@ -242,16 +343,16 @@
           "copy": "権限の確認、計画レビュー、質問がここに表示されます。"
         },
         "automation": {
-          "title": "自動化セッションはありません",
-          "copy": "自動化の実行後に作成されたセッションがここにまとめられます。"
+          "title": "自動化タスクはありません",
+          "copy": "自動化の実行後に作成されたタスクがここにまとめられます。"
         },
         "archived": {
-          "title": "アーカイブ済みセッションはありません",
-          "copy": "セッションを長押しすると、一括でアーカイブまたは削除できます。"
+          "title": "アーカイブ済みタスクはありません",
+          "copy": "タスクを長押しすると、一括でアーカイブまたは削除できます。"
         },
         "active": {
-          "title": "このコンピューターにアクティブなセッションはありません",
-          "copy": "コンピューターでセッションを作成または再開すると、ここに表示されます。"
+          "title": "このコンピューターにアクティブなタスクはありません",
+          "copy": "コンピューターでタスクを作成または再開すると、ここに表示されます。"
         }
       },
       "time": {
@@ -282,23 +383,23 @@
       "empty": {
         "search": {
           "title": "一致する結果はありません",
-          "copy": "別のプロジェクト名、セッション名、コンピューター名、またはメッセージのキーワードを試してください。"
+          "copy": "別のプロジェクト名、タスク名、コンピューター名、またはメッセージのキーワードを試してください。"
         },
         "waiting": {
           "title": "保留中のリクエストはありません",
           "copy": "権限の確認、計画レビュー、質問がここに表示されます。"
         },
         "automation": {
-          "title": "自動化セッションはありません",
-          "copy": "自動化の実行後に作成されたセッションがプロジェクト別にまとめられます。"
+          "title": "自動化タスクはありません",
+          "copy": "自動化の実行後に作成されたタスクがプロジェクト別にまとめられます。"
         },
         "archived": {
-          "title": "アーカイブ済みセッションはありません",
-          "copy": "［すべて］または［アクティブ］に切り替えて、現在のプロジェクトとセッションを確認してください。"
+          "title": "アーカイブ済みタスクはありません",
+          "copy": "［すべて］または［アクティブ］に切り替えて、現在のプロジェクトとタスクを確認してください。"
         },
         "noSession": {
-          "title": "セッションはまだありません",
-          "copy": "コンピューターでセッションを作成または再開すると、対応するプロジェクトとセッションがここに表示されます。"
+          "title": "タスクはまだありません",
+          "copy": "コンピューターでタスクを作成または再開すると、対応するプロジェクトとタスクがここに表示されます。"
         }
       },
       "noDevice": {
@@ -328,27 +429,29 @@
         "restore": "アーカイブ解除",
         "unpin": "ピン留め解除"
       },
-      "title": "{{count}} 件のセッションを{{action}}",
-      "description": "選択した {{count}} 件のセッションを{{action}}します。",
-      "descriptionWithSkipped": "選択した {{count}} 件のセッションを{{action}}します。対象外の {{skippedCount}} 件はスキップされます。"
+      "title": "{{count}} 件のタスクを{{action}}",
+      "description": "選択した {{count}} 件のタスクを{{action}}します。",
+      "descriptionWithSkipped": "選択した {{count}} 件のタスクを{{action}}します。対象外の {{skippedCount}} 件はスキップされます。"
     }
   },
   "list": {
     "projectActions": {
       "newTask": "新しいタスク",
       "allTasks": "すべてのタスク",
-      "search": "検索"
+      "search": "検索",
+      "archiveAll": "すべてのタスクをアーカイブ",
+      "unarchiveAll": "アーカイブ済みタスクをすべて復元"
     },
     "taskSuggestions": {
       "connected": "コンピューターに接続済み",
       "title": "コンピューターから離れていても、\n始められます。",
       "copy": "コンピューターでの作業を Cindy に頼んで、進捗をスマートフォンで確認できます。",
       "footerTitle": "次は何を手伝いましょうか？",
-      "footerCopy": "新しいセッションを始めて、ここで進捗を確認できます。",
-      "newTask": "新しいセッション",
+      "footerCopy": "新しいタスクを始めて、ここで進捗を確認できます。",
+      "newTask": "新しいタスク",
       "tryThese": "こんなタスクはいかがですか",
       "shuffle": "別の候補",
-      "syncHint": "コンピューターで始めたセッションもここに表示されます。",
+      "syncHint": "コンピューターで始めたタスクもここに表示されます。",
       "items": {
         "findFile": {
           "label": "コンピューターのファイルを探す",
@@ -383,17 +486,17 @@
       }
     },
     "thisComputer": "このデバイス",
-    "allConversations": "すべてのセッション",
+    "allConversations": "すべてのタスク",
     "syncFailed": "同期に失敗しました",
     "requestFailed": "リクエストに失敗しました",
     "loading": "操作可能なデバイスを読み込み中",
-    "untitled": "無題のセッション",
+    "untitled": "無題のタスク",
     "connection": {
       "connecting": "接続中",
       "disconnected": "切断されました"
     },
     "error": {
-      "sessionDeviceNotFound": "このセッションが属するデバイスが見つかりません。再同期してからもう一度お試しください。",
+      "sessionDeviceNotFound": "このタスクが属するデバイスが見つかりません。再同期してからもう一度お試しください。",
       "taskDeviceNotFound": "このタスクが属するデバイスが見つかりません。再同期してからもう一度お試しください。",
       "noDevice": "利用できるデバイスがありません。デスクトップでリモート操作をオンにしてから、再同期してください。"
     },
@@ -402,11 +505,11 @@
       "cacheSaveFailedDetail": "端末の空き容量を確認してください。オンラインでは引き続き利用できますが、一部の内容はオフラインで表示できない場合があります。",
       "actionFailed": "操作に失敗しました",
       "renameFailed": "名前の変更に失敗しました",
-      "deleteTitle": "セッションを削除しますか？",
+      "deleteTitle": "タスクを削除しますか？",
       "deleteMessage": "「{{title}}」を削除します。削除すると元に戻せません。"
     },
     "a11y": {
-      "selectScope": "セッションの範囲を選択",
+      "selectScope": "タスクの範囲を選択",
       "openMenu": "メニューを開く",
       "closeMenu": "メニューを閉じる",
       "openDisplaySettings": "表示設定を開く",
@@ -415,15 +518,15 @@
       "openSettings": "設定を開く",
       "syncing": "再同期中",
       "sync": "再同期",
-      "pinnedConversations": "ピン留めしたセッション {{count}} 件",
-      "newRemoteConversation": "新しいセッション",
+      "pinnedConversations": "ピン留めしたタスク {{count}} 件",
+      "newRemoteConversation": "新しいタスク",
       "renameDevice": "{{label}} の名前を変更",
       "project": "プロジェクト {{title}}",
       "dialogue": "チャット",
       "automation": "自動化",
-      "openAutomationLatest": "自動化タスク {{title}} の最新セッションを開く",
+      "openAutomationLatest": "自動化 {{title}} の最新タスクを開く",
       "automationTask": "自動化タスク {{title}}",
-      "openConversation": "セッション {{title}} を開く",
+      "openConversation": "タスク {{title}} を開く",
       "followedBy": "、担当: {{names}}",
       "collapse": "{{title}} を折りたたむ",
       "expand": "{{title}} を展開",
@@ -438,14 +541,15 @@
       "orcaRemoteLead": "{{device}} からの協同",
       "createdByTask": "他のタスクから作成",
       "createdByTaskNamed": "タスク「{{title}}」から作成",
-      "unknownDevice": "別のコンピューター"
+      "unknownDevice": "別のコンピューター",
+      "im": "IM グループ"
     },
     "accounts": {
       "title": "アカウントを切り替え",
       "add": "別のアカウントでログイン",
       "syncFailed": "アカウント情報を更新できませんでした",
       "runningTitle": "アカウントを切り替えますか？",
-      "runningMessage": "実行中のセッションがあります。切り替え後もコンピューターでは実行が続きますが、このスマートフォンでは受信や操作ができなくなります。",
+      "runningMessage": "実行中のタスクがあります。切り替え後もコンピューターでは実行が続きますが、このスマートフォンでは受信や操作ができなくなります。",
       "switchConfirm": "切り替える"
     },
     "menu": {
@@ -516,9 +620,12 @@
       },
       "taskInfoHeading": "タスク情報",
       "taskInfo": {
-        "teammate": "仲間のアバター",
-        "project": "プロジェクトのアイコンと名前",
+        "project": "プロジェクトアイコン",
+        "projectName": "プロジェクト名",
         "harness": "Harness アイコン",
+        "automation": "自動化アイコン",
+        "teammate": "仲間のアバター",
+        "remote": "リモートデバイスアイコン",
         "time": "時間",
         "pr": "PR ステータス",
         "tokens": "トークン",
@@ -553,7 +660,7 @@
             "body": "あなたの対応が必要なものはすべて終わりました。少し外の空気を吸ってきましょう。"
           },
           "moon": {
-            "title": "ゆっくり休めます",
+            "title": "静かなひとときを",
             "body": "あなたを待っているタスクはありません。新しい結果はここに届きます。"
           },
           "sprout": {
@@ -594,8 +701,9 @@
       "sortByHeading": "並び替え",
       "groupHint": {
         "device": "最上位",
-        "dialogue": "プロジェクトのないセッション",
-        "automation": "自動化の実行"
+        "dialogue": "プロジェクトのないタスク",
+        "automation": "自動化の実行",
+        "im": "IM チャンネルのタスク"
       },
       "sortByHint": {
         "priority": "要対応を先頭に",
@@ -611,12 +719,17 @@
       "hideOptions": {
         "automations": "自動化タスク",
         "taskCreated": "他のタスクから作成されたタスク",
-        "teammates": "仲間のタスク"
+        "teammates": "仲間のタスク",
+        "im": "IM タスク"
       },
       "taskInfoSection": {
-        "identity": "セッションの目印",
+        "identity": "タスクの目印",
         "meta": "右側の情報 · 選択した順に表示"
-      }
+      },
+      "groupIm": "IM",
+      "imFolder": "IM",
+      "manageDevices": "デバイスを管理",
+      "automationGenerated": "自動化により作成"
     },
     "search": {
       "placeholder": "タイトルまたは内容を検索…",
@@ -668,17 +781,17 @@
     "renameSession": {
       "aiAction": "AI で名前を変更",
       "aiGenerate": "AI で生成",
-      "title": "セッションの名前を変更",
-      "placeholder": "セッションのタイトル",
-      "savingA11y": "セッションのタイトルを保存中",
-      "saveA11y": "セッションのタイトルを保存"
+      "title": "タスクの名前を変更",
+      "placeholder": "タスクのタイトル",
+      "savingA11y": "タスクのタイトルを保存中",
+      "saveA11y": "タスクのタイトルを保存"
     },
     "revoked": {
       "title": "アクセス権が取り消されました",
       "body": "「{{deviceName}}」がこの端末のリモートアクセスを取り消しました。そのパソコンの {{appName}} 設定でこの端末を再度承認し、「再試行」をタップしてください。",
       "retry": "再試行"
     },
-    "viewAllConversations": "すべてのセッション {{count}} 件を表示",
+    "viewAllConversations": "すべてのタスク {{count}} 件を表示",
     "viewAllRuns": "すべての実行 {{count}} 回を表示",
     "preview": {
       "needAttention": "要対応 {{count}} 件",
@@ -691,6 +804,32 @@
       "nextRunDays": "{{count}} 日後に実行",
       "imminent": "まもなく実行",
       "stopped": "停止中"
+    },
+    "projectArchive": {
+      "manageSection": "プロジェクト管理",
+      "projectTitle": "「{{name}}」のすべてのタスクをアーカイブしますか？",
+      "archiveTitle": "すべてのタスクをアーカイブしますか？",
+      "unarchiveTitle": "すべてのタスクのアーカイブを解除",
+      "archiveConfirm": "すべてアーカイブ",
+      "unarchiveConfirm": "すべてアーカイブ解除",
+      "archiveDescription": "「{{name}}」の {{count}} 件のタスクをアーカイブします。",
+      "archiveDescriptionWithSkip": "「{{name}}」の {{count}} 件のタスクをアーカイブします（{{skip}}は残ります）。",
+      "unarchiveDescription": "このプロジェクトのアーカイブ済みタスク {{count}} 件を復元します。復元後は「アーカイブ済み」リストから消え、「アクティブ」リストに戻ります。",
+      "skipRunning": "実行中の {{count}} 件",
+      "skipPinned": "ピン留め済みの {{count}} 件",
+      "skipAttached": "{{count}} 件が IM 連携中",
+      "skipSeparator": "、",
+      "dirtyWorktreeWarning": "{{count}} 件の worktree に未コミットの変更があります。アーカイブ時にスナップショットを保存して回収します。",
+      "allPinnedOrRunning": "このプロジェクトのタスクはすべてピン留めまたは実行中で、アーカイブできる項目がありません",
+      "allPinned": "このプロジェクトのタスクはすべてピン留めされており、アーカイブされません",
+      "allRunning": "このプロジェクトのすべてのタスクが実行中です。停止してからアーカイブしてください",
+      "archiveEmpty": "このプロジェクトにはアーカイブできるタスクがありません",
+      "unarchiveEmpty": "このプロジェクトにはアーカイブを解除できるタスクがありません",
+      "archivePartialFailure": "{{ok}} 件アーカイブ、{{fail}} 件失敗。再試行してください",
+      "unarchivePartialFailure": "{{ok}} 件を復元、{{fail}} 件が失敗しました。再試行してください",
+      "previewFailed": "プロジェクトタスクの取得に失敗しました。再試行してください。",
+      "unsupported": "このコンピュータの Cindy はプロジェクト一括アーカイブに未対応です。最新版へ更新してください。",
+      "skippedNotice": "{{skip}}のタスクをスキップしました"
     }
   },
   "detail": {
@@ -700,7 +839,7 @@
       "automation": "自動化",
       "archived": "アーカイブ",
       "all": "すべて",
-      "a11y": "{{label}} のセッションで絞り込み"
+      "a11y": "{{label}} のタスクで絞り込み"
     },
     "group": {
       "project": "プロジェクト",
@@ -712,13 +851,13 @@
       "active": "アクティブ",
       "waiting": "対応待ち",
       "automation": "自動化",
-      "activeA11y": "アクティブなセッションで絞り込み",
-      "waitingA11y": "対応待ちのセッションで絞り込み",
-      "automationA11y": "自動化のセッションで絞り込み"
+      "activeA11y": "アクティブなタスクで絞り込み",
+      "waitingA11y": "対応待ちのタスクで絞り込み",
+      "automationA11y": "自動化のタスクで絞り込み"
     },
     "search": {
-      "openA11y": "リモートセッションを検索",
-      "closeA11y": "リモートセッションの検索を閉じる",
+      "openA11y": "リモートタスクを検索",
+      "closeA11y": "リモートタスクの検索を閉じる",
       "label": "検索",
       "placeholder": "タイトルまたは内容を検索…",
       "clearA11y": "検索をクリア",
@@ -727,15 +866,15 @@
       "close": "閉じる"
     },
     "filters": {
-      "collapseA11y": "セッションの絞り込みを折りたたむ",
-      "expandA11y": "セッションの絞り込みを展開",
+      "collapseA11y": "タスクの絞り込みを折りたたむ",
+      "expandA11y": "タスクの絞り込みを展開",
       "label": "絞り込み"
     },
     "selection": {
-      "count": "{{count}} 件のセッションを選択中",
+      "count": "{{count}} 件のタスクを選択中",
       "canAct": "実行できる操作あり",
       "cannotAct": "実行できる操作なし",
-      "clearA11y": "セッションの選択を解除"
+      "clearA11y": "タスクの選択を解除"
     },
     "bulk": {
       "pinning": "ピン留め中",
@@ -743,38 +882,38 @@
       "archiving": "アーカイブ中",
       "restoring": "アーカイブ解除中",
       "deleting": "削除中",
-      "pinA11y": "選択したセッションを一括でピン留め",
-      "unpinA11y": "選択したセッションのピン留めを一括で解除",
-      "archiveA11y": "選択したセッションを一括でアーカイブ",
-      "restoreA11y": "選択したセッションを一括でアーカイブ解除",
-      "deleteA11y": "選択したセッションを一括で削除",
+      "pinA11y": "選択したタスクを一括でピン留め",
+      "unpinA11y": "選択したタスクのピン留めを一括で解除",
+      "archiveA11y": "選択したタスクを一括でアーカイブ",
+      "restoreA11y": "選択したタスクを一括でアーカイブ解除",
+      "deleteA11y": "選択したタスクを一括で削除",
       "cancelA11y": "一括操作をキャンセル",
       "partialFailure": "{{done}} 件を処理し、{{failed}} 件が失敗しました（復元済みで再試行できます）。",
-      "noArchivable": "選択の中にアーカイブできるアクティブなセッションがありません。",
-      "noPinnable": "選択の中にピン留めできるアクティブなセッションがありません。",
-      "noRestorable": "選択の中にアーカイブ解除できるセッションがありません。",
-      "noUnpinnable": "選択の中にピン留め済みのセッションがありません。",
-      "noDeletable": "選択の中に削除できるセッションがありません。",
-      "noneModifiable": "選択したセッションはいずれも変更できません。"
+      "noArchivable": "選択の中にアーカイブできるアクティブなタスクがありません。",
+      "noPinnable": "選択の中にピン留めできるアクティブなタスクがありません。",
+      "noRestorable": "選択の中にアーカイブ解除できるタスクがありません。",
+      "noUnpinnable": "選択の中にピン留め済みのタスクがありません。",
+      "noDeletable": "選択の中に削除できるタスクがありません。",
+      "noneModifiable": "選択したタスクはいずれも変更できません。"
     },
     "automationScope": {
       "eyebrow": "自動化",
       "title": "自動化",
-      "emptyCopy": "タスクを実行すると、各実行のセッションがここに表示されます。",
+      "emptyCopy": "自動化を実行すると、各実行のタスクがここに表示されます。",
       "emptyTitle": "このタスクにはまだ実行履歴がありません"
     },
     "projectScope": {
       "eyebrow": "プロジェクト",
-      "emptyCopy": "このプロジェクトで新しいセッションを始めましょう。",
-      "emptyTitle": "このプロジェクトにはまだセッションがありません"
+      "emptyCopy": "このプロジェクトで新しいタスクを始めましょう。",
+      "emptyTitle": "このプロジェクトにはまだタスクがありません"
     },
     "subtitle": {
-      "deviceActive": "{{deviceName}} · アクティブなセッション {{count}} 件",
-      "activeAndProjects": "アクティブなセッション {{count}} 件 · プロジェクト {{projects}} 件"
+      "deviceActive": "{{deviceName}} · アクティブなタスク {{count}} 件",
+      "activeAndProjects": "アクティブなタスク {{count}} 件 · プロジェクト {{projects}} 件"
     },
     "row": {
       "a11yAutomationGroup": "自動化グループ {{title}}",
-      "a11ySession": "セッション {{title}}",
+      "a11ySession": "タスク {{title}}",
       "a11yCollapse": "{{title}} を折りたたむ",
       "a11yExpand": "{{title}} を展開",
       "collapse": "折りたたむ",
@@ -783,13 +922,13 @@
     "badge": {
       "waiting": "対応待ち {{count}}",
       "automationPrefix": "自動化",
-      "sessionCount": "{{count}} 件のセッション",
+      "sessionCount": "{{count}} 件のタスク",
       "aggregate": "集約",
       "running": "実行中",
       "unread": "未読 {{count}}"
     },
     "child": {
-      "openA11y": "自動化セッション {{title}} を開く"
+      "openA11y": "自動化タスク {{title}} を開く"
     },
     "viewAllRuns": "すべての実行 {{count}} 回を表示"
   },
@@ -822,7 +961,7 @@
     "messages": "メッセージ",
     "readOnly": "閲覧のみ",
     "directEmpty": "表示できるメッセージはまだありません。",
-    "directLimitReached": "今回の会話は上限に達し、双方がそれぞれのメインセッションに戻りました",
+    "directLimitReached": "今回の会話は上限に達し、双方がそれぞれのメインタスクに戻りました",
     "directUnavailable": "この仲間同士の会話は利用できません。",
     "unread": "新しい返信",
     "status": {
@@ -959,7 +1098,7 @@
     "deleteReceiptMissing": "削除結果が届きませんでした。仲間はすでに削除されている可能性があります。",
     "deleteCheckList": "一覧に戻って更新し、仲間がまだ表示されていることを確認してから再試行してください。",
     "artifactsEmpty": "成果物はまだありません。仲間に作成を頼んでみましょう。",
-    "openSourceTask": "元のセッションを開く",
+    "openSourceTask": "元のタスクを開く",
     "modelFollowsDefault": "現在のデフォルトモデル候補を使用",
     "modelOverride": "この仲間固有のモデル候補を使用",
     "modelsUnavailable": "利用可能なモデルがありません。パソコンでこの仲間のモデル設定を確認し、更新してください。",
@@ -997,7 +1136,7 @@
   "companionImport": {
     "title": "仲間をインポート",
     "entry": "Agent からインポート",
-    "description": "Hermes または OpenClaw から引き継ぐ内容を選びます。",
+    "description": "Hermes、OpenClaw、または Grok Bot から引き継ぐ内容を選んでください。",
     "empty": "このコンピュータに Agent が見つかりません。",
     "personality": "性格と仕事の習慣",
     "memory": "記憶",
@@ -1061,7 +1200,12 @@
     "bots": "メッセージボット",
     "botsNote": "インポート後、{{source}} のこれらのボットは停止し、仲間が引き継ぎます。",
     "sourceDisabled": "元から停止中",
-    "botOwner": "オーナー ID {{id}}"
+    "botOwner": "オーナー ID {{id}}",
+    "grokBotExportInvalid": "有効な Grok Bot エクスポートを読み取れませんでした。Bot の JSON 返信全文をコピーするか、エクスポートファイル（.json / .zip）を選んでください。",
+    "grokBotExportSecrets": "エクスポートに秘密鍵やトークンが含まれているため読み込みを中止しました。機密情報を除いて再エクスポートしてください。",
+    "grokBotReviewNote": "未選択の記憶と自動化はそのまま書き込まず、作成後にチャットでコンテキストを確認しながら一緒に整理します。",
+    "grokBotPausedNote": "直接インポートした自動化は一時停止状態で作成されます。有効化する前に Grok Bot 側の元のタスクをオフにしてください。",
+    "loading": "インストール済みの Agent を確認中…"
   },
   "glance": {
     "open": "{{name}}の近況",
@@ -1077,7 +1221,7 @@
     "doneCount_one": "完了 {{count}}",
     "doneCount_other": "完了 {{count}}",
     "checkMeta": "接続済みのメールやメッセージから新しい Todo を探します",
-    "recentTasks": "最近のセッション",
+    "recentTasks": "最近のタスク",
     "unread": "未読の結果",
     "openFailed": "リンクを開けませんでした",
     "outputs": "成果物",
@@ -1131,14 +1275,14 @@
     "title": "ほかのツールからインポート",
     "found_one": "{{device}} で {{count}} 件見つかりました",
     "found_other": "{{device}} で {{count}} 件見つかりました",
-    "search": "セッションまたはフォルダを検索",
-    "scanning": "コンピューターのセッションを探しています…",
-    "loadFailed": "コンピューターのセッションを読み取れませんでした。もう一度お試しください。",
+    "search": "タスクまたはフォルダを検索",
+    "scanning": "コンピューターのタスクを探しています…",
+    "loadFailed": "コンピューターのタスクを読み取れませんでした。もう一度お試しください。",
     "retry": "再試行",
     "rescan": "再スキャン",
-    "emptyTitle": "コンピューターにインポートできるセッションはありません",
-    "emptyDescription": "Cindy は以下のツールのセッションをインポートできます。ツールを使ったあとで、もう一度スキャンしてください。",
-    "noMatch": "条件に合うセッションはありません",
+    "emptyTitle": "コンピューターにインポートできるタスクはありません",
+    "emptyDescription": "Cindy は以下のツールのタスクをインポートできます。ツールを使ったあとで、もう一度スキャンしてください。",
+    "noMatch": "条件に合うタスクはありません",
     "dialogue": "会話",
     "folderMissing": "元のフォルダなし",
     "groupTasks_one": "{{count}} 件",
@@ -1152,8 +1296,8 @@
     "importCount_one": "{{count}} 件をインポート",
     "importCount_other": "{{count}} 件をインポート",
     "import": "インポート",
-    "progressTitle_one": "{{count}} 件のセッションをインポート中",
-    "progressTitle_other": "{{count}} 件のセッションをインポート中",
+    "progressTitle_one": "{{count}} 件のタスクをインポート中",
+    "progressTitle_other": "{{count}} 件のタスクをインポート中",
     "background": "このパネルを閉じても、インポートはコンピューターで続きます。",
     "stop": "停止",
     "done": "完了",
@@ -1162,8 +1306,8 @@
     "messages_one": "{{count}} 件のメッセージを保存中",
     "messages_other": "{{count}} 件のメッセージを保存中",
     "verify": "続けられるか確認中",
-    "resultTitle_one": "{{count}} 件のセッションをインポートしました",
-    "resultTitle_other": "{{count}} 件のセッションをインポートしました",
+    "resultTitle_one": "{{count}} 件のタスクをインポートしました",
+    "resultTitle_other": "{{count}} 件のタスクをインポートしました",
     "sumReady_one": "{{count}} 件はすぐ続けられます",
     "sumReady_other": "{{count}} 件はすぐ続けられます",
     "sumAction_one": "{{count}} 件は対応が必要です",

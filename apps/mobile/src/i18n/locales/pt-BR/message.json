@@ -9,6 +9,9 @@
     }
   },
   "voiceCall": {
+    "readAloud": "Ler em voz alta",
+    "stopReadAloud": "Parar leitura",
+    "readAloudFailed": "Não foi possível ler esta resposta em voz alta",
     "title": "Chamada de voz",
     "saved": "Registro salvo",
     "you": "Você",
@@ -38,18 +41,24 @@
     },
     "hint": {
       "speakNow": "Fale quando quiser",
-      "muted": "Silenciado — toque no microfone para falar"
+      "muted": "Silenciado — toque no microfone para falar",
+      "tapForMore": "Fale quando quiser · Toque para histórico e ajustes"
     },
     "actions": {
       "mute": "Silenciar",
       "unmute": "Ativar som",
       "interrupt": "Interromper",
+      "stopTask": "Parar tarefa atual",
       "end": "Encerrar",
       "reconnect": "Reconectar",
       "dismiss": "Fechar",
       "showTranscript": "Ver transcrição",
       "hideTranscript": "Ocultar transcrição",
-      "openConversation": "Abrir conversa"
+      "openConversation": "Abrir conversa",
+      "collapse": "Recolher barra de chamada",
+      "expand": "Expandir barra de chamada",
+      "sendUtterance": "Enviar frase agora",
+      "more": "Mais"
     },
     "notice": {
       "reconnecting": "Conexão de voz perdida — reconectando ({{attempt}}/{{max}})…",
@@ -66,10 +75,11 @@
       "permission": "Permissão de microfone necessária. Ative nos ajustes do sistema e tente novamente.",
       "microphone": "Não foi possível iniciar o microfone. Verifique o dispositivo de áudio e tente novamente.",
       "busy": "Já existe outra chamada de voz ativa. Encerre-a primeiro.",
-      "modelUnavailable": "Nenhum modelo de voz em tempo real está disponível no computador. Verifique os ajustes de voz no desktop.",
+      "modelUnavailable": "Nenhum modelo de voz configurado no computador. Verifique Configurações → Voz.",
       "hostOffline": "Seu computador está offline ou desconectado. Reconecte e tente novamente.",
       "invalidCompanion": "Chamadas de voz não estão disponíveis nesta conversa.",
-      "connection": "Conexão de voz perdida. Toque em Reconectar para tentar novamente."
+      "connection": "Conexão de voz perdida. Toque em Reconectar para tentar novamente.",
+      "invalidSession": "Esta tarefa não está disponível ou não oferece chamada de voz."
     },
     "settings": {
       "title": "Configurações de chamada de voz",
@@ -79,8 +89,8 @@
       "cindyProvider": "Cindy AI",
       "cindyStandard": "Voz em tempo real · Cindy AI",
       "cindyPro": "Voz em tempo real Pro · Cindy AI",
-      "cindyStandardHint": "Nível padrão · resposta rápida e menor custo",
-      "cindyProHint": "Nível Pro · compreensão mais forte, tarifa mais alta cobrada conforme o uso",
+      "cindyStandardHint": "Nível padrão · cerca de {{price}}/min (resposta rápida, cobrado por uso)",
+      "cindyProHint": "Nível Pro · cerca de {{price}}/min (compreensão mais forte, tarifa maior por uso)",
       "byokBadge": "Chave de API própria (BYOK)",
       "modelSection": "Modelo de voz em tempo real",
       "protocolSection": "Protocolo da API em tempo real",
@@ -95,13 +105,26 @@
       "manualVoice": "Inserir ID da voz manualmente",
       "manualVoicePlaceholder": "Digite o ID da voz, ex.: marin",
       "applyVoice": "Salvar",
-      "scopeFootnote": "Modelo e voz são salvos apenas para este parceiro e sincronizados entre celular e computador.",
+      "scopeFootnote": "Modelo e voz são salvos apenas para este amigo e sincronizados entre celular e computador.",
       "nextCallHint": "As alterações valem na próxima chamada de voz sem interromper a atual.",
       "offline": "“{{device}}” está offline. Reconecte para alterar as configurações de voz.",
       "hostUpgrade": "O Cindy em “{{device}}” ainda não oferece suporte a configurações de voz pelo celular. Atualize o app para computador.",
       "loadFailed": "Não foi possível carregar as configurações de voz. Tente novamente.",
       "saveFailed": "Não foi possível salvar. Tente novamente.",
-      "retry": "Tentar novamente"
+      "retry": "Tentar novamente",
+      "globalCurrentSection": "Configurações globais de voz atuais",
+      "editGlobalVoice": "Editar configurações globais",
+      "voiceFallbackNotice": "A voz personalizada salva não é compatível com o modelo global atual e voltou para a voz global.",
+      "companionModeSection": "Modo de conversa do amigo",
+      "companionVoiceSection": "Voz do amigo",
+      "followGlobal": "Seguir global",
+      "modeRealtime": "Voz em tempo real",
+      "modeRealtimeShort": "Áudio bidirecional de baixa latência",
+      "modeSpeech": "Síntese de voz",
+      "modeSpeechShort": "Usa o modelo de chat com TTS",
+      "restoreFollowGlobal": "Restaurar seguir global",
+      "companionOverrideFootnote": "Apenas modo e voz ficam salvos aqui. Modelos e velocidade ficam nas configurações globais de voz.",
+      "estimatedPerMinute": "Cerca de {{price}} / min conforme o uso"
     }
   },
   "piSubagentControl": {
@@ -126,7 +149,7 @@
     "followUp": "Enfileirar continuação",
     "steer": "Orientar após as ferramentas atuais",
     "stop": "Parar esta tarefa",
-    "upgrade": "A versão do aplicativo no dispositivo remoto é antiga demais para oferecer suporte a este comando em sessões remotas. Atualize o {{appName}} nesse dispositivo.",
+    "upgrade": "A versão do aplicativo no dispositivo remoto é antiga demais para oferecer suporte a este comando em tarefas remotas. Atualize o {{appName}} nesse dispositivo.",
     "controlFailed": "Não foi possível entregar a instrução. Verifique se o Subagent ainda está disponível e tente novamente.",
     "childEndedControlHint": "Este Subagent filho foi encerrado. Escolha Visão geral ou um Subagent filho em execução para enviar outra instrução.",
     "remoteStopUnsupported": "A versão do {{appName}} no computador remoto é antiga demais para parar tarefas em segundo plano por aqui. Atualize e tente novamente",
@@ -159,16 +182,16 @@
     "expand": "Expandir",
     "automationOriginNamed": "Enviado pela tarefa de automação “{{name}}”",
     "automationOrigin": "Enviado por uma tarefa de automação",
-    "sessionOriginNamed": "Enviado pela sessão “{{name}}”",
+    "sessionOriginNamed": "Enviado pela tarefa “{{name}}”",
     "botOriginNamed": "Enviado pelo amigo “{{name}}”",
-    "sessionOrigin": "Enviado por outra sessão",
-    "openSessionOrigin": "Abre a sessão de origem",
+    "sessionOrigin": "Enviado por outra tarefa",
+    "openSessionOrigin": "Abre a tarefa de origem",
     "sourceDeviceMobileNamed": "Enviado do celular “{{name}}”",
     "sourceDeviceMobile": "Enviado de um celular",
     "sourceDeviceDesktopNamed": "Enviado do computador “{{name}}”",
     "sourceDeviceDesktop": "Enviado de um computador",
     "sourceDeviceId": "ID do dispositivo: {{id}}",
-    "sourceSessionId": "ID da sessão: {{id}}",
+    "sourceSessionId": "ID da tarefa: {{id}}",
     "sourceTeammateId": "ID do amigo: {{id}}",
     "sourceAutomationId": "ID da automação: {{id}}",
     "sourcePluginId": "ID do plugin: {{id}}",
@@ -236,11 +259,11 @@
     "handoffCoverageComplete": "Todo o histórico da conversa foi transferido",
     "handoffCoverageCondensed": "As mensagens mais antigas foram condensadas. O histórico completo continua disponível.",
     "handoffContentTitle": "Conteúdo da transferência",
-    "sessionResumedPill": "Sessão original retomada",
+    "sessionResumedPill": "Tarefa original retomada",
     "handoffContentDesc": "Transferência — resumo de contexto enviado ao novo mecanismo ao trocar (não faz parte da transcrição da conversa; exibido apenas aqui)",
     "handoffContentDescEnglishSource": "Transferência — resumo de contexto enviado ao novo mecanismo ao trocar (não faz parte da transcrição da conversa; exibido apenas aqui)",
     "openDiagramDetail": "Abrir detalhes do diagrama",
-    "sessionChipFallback": "Uma sessão",
+    "sessionChipFallback": "Uma tarefa",
     "messageChipFallback": "Mensagem citada",
     "imageFallbackTitle": "Imagem",
     "mermaidExportFailedTitle": "Falha na exportação",
@@ -293,8 +316,9 @@
     "mediaDeviceLinkHint": "Antes de abrir, seu celular solicita ao dispositivo remoto o upload desta mídia.",
     "controlDelete": "Excluir mensagem",
     "controlEdit": "Editar",
+    "editQueuedBatchFollower": "Esta mensagem foi enviada no mesmo turno que as anteriores. Volte ao início desse turno antes de reenviá-la.",
     "controlRewind": "Voltar até aqui",
-    "controlFork": "Iniciar nova sessão daqui",
+    "controlFork": "Iniciar nova tarefa daqui",
     "markdownDocAriaLabel": "Corpo da mensagem",
     "toolOutputTitle": "Saída de {{label}}",
     "toolInputTitle": "Entrada de {{label}}",
@@ -307,6 +331,9 @@
     "groupSentNamed": "Enviado do grupo “{{name}}”",
     "groupSent": "Enviado de um grupo",
     "sourceGroupId": "ID do grupo: {{id}}",
+    "groupRequestSent": "Do grupo “{{group}}” · {{name}}",
+    "groupThreadSent": "Enviado por “{{name}}” em um tópico de “{{group}}”",
+    "groupViewChat": "Ver conversa em grupo",
     "selectText": "Selecionar texto",
     "you": "Você",
     "recentActivity": "Atividade recente"
@@ -357,7 +384,10 @@
     "clearError": "Limpar erro",
     "usageLimitAutoContinueAt": "Continua automaticamente às {{time}}",
     "usageLimitAutoContinueCancel": "Cancelar continuação automática",
+    "networkRecoveryAutoContinue": "Continua automaticamente quando a rede voltar",
+    "networkRecoveryRemoteDeviceAutoContinue": "Continua automaticamente quando o dispositivo reconectar",
     "noRetryContent": "Não há conteúdo disponível para reenviar. Limpe o erro e insira sua entrada novamente.",
+    "piRestoreTimeoutQueued": "O tempo para o Pi retomar a tarefa se esgotou. Sua mensagem ainda não foi enviada e continua na fila.",
     "piImageInputUnsupported": "A entrada de imagens não está habilitada para o modelo Pi atual. Mude para um modelo compatível com imagens. Para um modelo personalizado, habilite “Suporta entrada de imagens” nas configurações do provedor e inicie uma nova tarefa Pi.",
     "codexResumeNotReady": "O Codex não pode retomar esta tarefa agora. Tente novamente daqui a pouco.",
     "credentialSwitchWait": "Aguardando outra tarefa do Codex terminar; o envio será automático quando ela terminar",
@@ -405,6 +435,11 @@
     "imagesNotUploaded_many": "{{count}} imagens não foram enviadas"
   },
   "systemCard": {
+    "taskMove": {
+      "moved": "Movida de {{from}} para {{to}}",
+      "modelChanged": "{{from}} não está disponível aqui, então continua com {{to}}",
+      "anotherComputer": "outro computador"
+    },
     "pluginModelRoute": {
       "routed": "{{plugin}} escolheu {{model}} para esta tarefa",
       "kept": {
@@ -421,7 +456,7 @@
       "handoffTitleEnglishSource": "Transferência — o resumo do contexto enviado à próxima etapa desta conversa (não faz parte do histórico da conversa; exibido apenas aqui)"
     },
     "compact": {
-      "savedTokens": "{{tokens}} tokens economizados",
+      "tokensBeforeAfter": "{{before}} → {{after}} tokens",
       "manual": "Compactação manual",
       "auto": "Compactação automática",
       "aria": "Conversa compactada"
@@ -435,15 +470,16 @@
       "failed": "Falha ao reconectar",
       "neutral": "Reconectar",
       "usageReset": "Limite de uso redefinido, continuação automática",
+      "networkRecovered": "Rede restabelecida — continuado automaticamente",
       "pending": "Reconectando…",
       "continuingWithProgress": "Continuando automaticamente ({{attempt}}/{{total}})…",
       "pendingWithProgress": "Reconectando {{attempt}}/{{total}}…",
       "groupSwitchPending": "Mudando para outro computador…",
-      "details": "Tentativa {{attempt}}/{{total}} · {{count}} reconexões nesta sessão",
+      "details": "Tentativa {{attempt}}/{{total}} · {{count}} reconexões nesta tarefa",
       "detail": {
         "reason": "Motivo da interrupção",
         "attempt": "Tentativa {{attempt}}/{{total}}",
-        "sessionTotal": "{{count}} reconexões nesta sessão"
+        "sessionTotal": "{{count}} reconexões nesta tarefa"
       },
       "agentSwitch": {
         "usage-limit": "{{from}} atingiu o limite de uso; continuou em {{to}}",
@@ -459,7 +495,7 @@
       "groupSwitch": "Continuou em outro computador automaticamente"
     },
     "modelLabel": "Modelo",
-    "sessionLabel": "Sessão",
+    "sessionLabel": "Tarefa",
     "sessionResumed": "Retomado",
     "agentSwitch": "Alterado de {{from}} para {{to}}",
     "agentSwitchLocation": "Agent transferido para {{device}}",
@@ -471,7 +507,8 @@
     "learnFailed": "Não foi possível iniciar o aprendizado de Skill",
     "learnBusyBody": "Uma tarefa de aprendizado já está em execução. Tente novamente quando ela terminar.",
     "learnFailedBody": "Falha ao iniciar: {{detail}}",
-    "unknownError": "Erro desconhecido"
+    "unknownError": "Erro desconhecido",
+    "goalNetworkResumed": "Rede restabelecida — retomando o objetivo"
   },
   "queuePresentation": {
     "panel": {
@@ -565,7 +602,20 @@
   "learning": {
     "memory": "Memorizado: {{title}}",
     "skillCreated": "Skill criada: {{title}}",
-    "skillUpdated": "Skill atualizada: {{title}}"
+    "skillUpdated": "Skill atualizada: {{title}}",
+    "memoryReads_one": "Leu {{count}} memória",
+    "memoryReads_other": "Leu {{count}} memórias",
+    "memoryReads_many": "Leu {{count}} memórias",
+    "memoryScopeUser": "Sobre você",
+    "memoryScopeProject": "Projeto",
+    "memoryHostUnsupported": "O Cindy neste computador ainda não oferece suporte à visualização remota de memórias salvas. Atualize o Cindy nesse computador para ver e editar memórias aqui.",
+    "memoryDeleteTitle": "Excluir esta memória?",
+    "memoryDeleteConfirm": "O Cindy não consultará mais “{{title}}”.",
+    "memoryTitleLabel": "Título",
+    "memoryBodyLabel": "Conteúdo",
+    "memoryTypeFeedback": "Suas preferências",
+    "memoryTypeProject": "Projetos",
+    "memoryTypeReference": "Referências"
   },
   "richAnswer": {
     "send": "Enviar mensagem",
@@ -771,6 +821,14 @@
     "untitled": "Tarefa sem título",
     "startedOne": "Iniciada",
     "handedToOne": "Repassada a",
+    "orcaHandedTo": "Atribuído a",
+    "orcaSeparator": ", ",
+    "orcaAnd": " e ",
+    "orcaUnnamed_one": "{{count}} Worker sem nome",
+    "orcaUnnamed_many": "{{count}} Workers sem nome",
+    "orcaUnnamed_other": "{{count}} Workers sem nome",
+    "orcaMore": "{{count}} Workers no total",
+    "orcaCollapse": "Mostrar menos",
     "status": {
       "running": "Em execução",
       "needsAction": "Aguardando você",

@@ -174,7 +174,6 @@ async function harness(options: { failStore?: boolean; holdStore?: boolean; save
     trustIdentity: async () => {},
     identity: async () => {
       const identity = (await publishedPluginOauthIdentity())!;
-      // Both timestamps must share an instant or the fixture can exceed the 60s TTL.
       const observedAtMs = Date.now();
       return {
         ...identity,
@@ -224,7 +223,6 @@ describe('signed remote inline setup through the actual Host executor', () => {
     expect(h.values).toEqual(new Map([['demo:api_key', input]]));
     expect(h.openExternal).not.toHaveBeenCalled();
     expect(JSON.stringify([h.wire, h.messages])).not.toContain(input);
-    // Replaying the same authenticated packet returns its old reply, never a second write.
     const exchanges = h.wire.filter((e) => (e.request as { op: string }).op === 'exchange');
     for (const entry of exchanges)
       await expect(requestPluginOauth('desktop', entry.request)).resolves.toEqual(entry.response);

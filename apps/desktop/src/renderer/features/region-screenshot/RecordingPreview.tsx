@@ -50,7 +50,6 @@ export function RecordingPreview({ document: clip, bridge }: { document: Recordi
         void document.exitFullscreen().catch(() => {});
         return;
       }
-      // Chromium may exit fullscreen before delivering this same Esc to the page.
       if (performance.now() - exitedFullscreenAt < 250) return;
       bridge.close(clip.token);
     };

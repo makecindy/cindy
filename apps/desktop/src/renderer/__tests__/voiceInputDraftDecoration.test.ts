@@ -1,25 +1,3 @@
-/**
- * voiceInputDraftDecoration.test.ts — 语音草稿装饰的"反闪动契约"回归测试
- * ---------------------------------------------------------------------------
- * 背景:多行语音草稿在润色 token 流式更新时出现"换行后文字概率性闪动"。根因是
- * 鬼文字 widget 的 key 含 text,每个 token 都让 ProseMirror 判定 widget 不相等,
- * 销毁重建整个 DOM 节点 → 浏览器对换行后所有行重排重绘(叠加相邻动画 caret 的
- * 合成层后被放大成可见闪动)。
- *
- * 修复后的契约(本测试在 ProseMirror state 层锁死,无需挂载真实编辑器):
- *   1. draft widget 的 key 与 text / source 无关 → 流式更新跨版本相等。
- *      prosemirror-view `WidgetType.eq` 的判定就是 `spec.key` 相同即相等
- *      (见其 dist 源码),key 稳定 ⇒ DOM 节点保留 ⇒ 不整段重绘。
- *   2. caret widget 的 key 与 text 无关,仅随 caretState / 锚点位置变化
- *      (切换图形时才允许重建;流式 token 不得打断其 CSS 动画)。
- *   3. plugin view 把流式 text / source 原地同步进存活节点(textContent 赋值,
- *      浏览器只重绘真正变化的字形)。
- *   4. caret-only(尚无草稿字)阶段 decoration 仍存在;text 与 caretState 都空
- *      则为空集。
- *   5. setVoiceInputDraftDecoration 对相同入参去重,不重复 dispatch(热路径)。
- *
- * META_KEY 字面量与实现保持一致;若实现改名,本测试同步失败提醒更新——有意为之。
- */
 import { describe, expect, it } from 'vitest';
 import type { Editor } from '@tiptap/core';
 import { Schema } from '@tiptap/pm/model';
@@ -90,7 +68,6 @@ describe('voice input draft decoration anti-flicker contract', () => {
     const from = 1;
     const to = replace ? state.doc.content.size - 1 : 1;
     const draft = applyDraftMeta(state, { text: '最终文字', source: 'stable', from, to, caretState: 'processing' });
-    // Reproduce the old two-phase path: the widget survives the document write.
     const oldCommit = draft.apply(draft.tr.insertText('最终文字', from, to));
     expect(plugin.getState(oldCommit)?.text).toBe('最终文字');
     const committed = draft.apply(clearVoiceInputDraftInTransaction(draft.tr.insertText('最终文字', from, to)));
@@ -127,11 +104,8 @@ describe('voice input draft decoration anti-flicker contract', () => {
     const second = widgetKeys(plugin, moreText);
     const third = widgetKeys(plugin, stable);
     expect(first.draft).not.toBeNull();
-    // text 变化、source 变化都不得换 key —— key 一变 ProseMirror 就重建 DOM,
-    // 多行草稿的换行后整段重绘就是闪动来源。
     expect(second.draft).toBe(first.draft);
     expect(third.draft).toBe(first.draft);
-    // caret 同样跨流式更新保持稳定,CSS 动画不被打断。
     expect(second.caret).toBe(first.caret);
     expect(third.caret).toBe(first.caret);
   });
@@ -212,7 +186,6 @@ describe('voice input draft decoration anti-flicker contract', () => {
       caretState: 'listening',
     });
 
-    // 最小化伪造 EditorView:plugin view 只消费 state 与 dom.querySelector。
     const node = { textContent: '旧文本', dataset: {} as Record<string, string | undefined> };
     const fakeView = {
       state: updated,
@@ -227,7 +200,6 @@ describe('voice input draft decoration anti-flicker contract', () => {
     expect(node.textContent).toBe('新的流式文本');
     expect(node.dataset.voiceDraftSource).toBe('stable');
 
-    // source 清空时,已写入的 dataset 标记也要原地移除。
     const cleared = applyDraftMeta(updated, {
       text: '新的流式文本',
       source: null,
@@ -240,10 +212,6 @@ describe('voice input draft decoration anti-flicker contract', () => {
     expect(node.dataset.voiceDraftSource).toBeUndefined();
   });
 
-  // 录音期间输入框文档被整段重建(外部草稿通知走 setContent → replace(0, size))时,
-  // 折叠锚点跨整篇映射会被推到 block 边界:widget 的 pos 落在 doc 层,ProseMirror 就
-  // 把这个 inline span 渲染到 <p> 外面,浏览器给它单独一行 —— 表现为"第一句话出现前
-  // 先多一个换行"。锚点必须留在段落内的 inline 位置。
   it('keeps the caret anchor inside the paragraph when the document is rebuilt wholesale', () => {
     const { plugin, state } = makeState('');
     const listening = applyDraftMeta(state, {
@@ -286,14 +254,10 @@ describe('voice input draft decoration anti-flicker contract', () => {
       ),
     );
     const anchor = plugin.getState(rebuilt);
-    // 膨胀成区间会让 voice-input-draft-replaced 把正文整段 display:none 隐藏掉。
     expect(anchor?.from).toBe(anchor?.to);
     expect(rebuilt.doc.resolve(anchor!.from).parent.isTextblock).toBe(true);
   });
 
-  // 全选(AllSelection)后开始听写:替换区间就是 0..content.size,两端必须原样保留,
-  // 否则外层节点(列表包装等)留在替换范围外、上屏文字塞进列表项而不是替换整篇。
-  // 但 widget 是 inline 的,渲染位置要单独吸附回段落内,不然又变成段落外的裸 span。
   it('keeps a whole-document replacement range while rendering widgets inline', () => {
     const { plugin, state } = makeState('已经上屏的文字');
     const full = { from: 0, to: state.doc.content.size };
@@ -335,7 +299,6 @@ describe('voice input draft decoration anti-flicker contract', () => {
 
     setVoiceInputDraftDecoration(fakeEditor, '草稿', 'partial', { from: 1, to: 1 }, 'listening');
     expect(dispatches).toBe(1);
-    // 入参完全相同的重复调用(ChatInput effect 重跑的常态)不得再次 dispatch。
     setVoiceInputDraftDecoration(fakeEditor, '草稿', 'partial', { from: 1, to: 1 }, 'listening');
     expect(dispatches).toBe(1);
     setVoiceInputDraftDecoration(fakeEditor, '草稿更新', 'partial', { from: 1, to: 1 }, 'listening');

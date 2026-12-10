@@ -40,7 +40,6 @@ function harness(startAt = 1_000_000) {
 
 type Breaker = ReturnType<typeof harness>['breaker'];
 
-/** closed 态一次「acquire→settle」;acquire 必须是 allow。 */
 function settleOnce(
   breaker: Breaker,
   outcome: 'timeout' | 'responded' | 'inconclusive',
@@ -55,13 +54,11 @@ function timeoutOnce(breaker: Breaker, deviceId = DEV): void {
   settleOnce(breaker, 'timeout', deviceId);
 }
 
-/** 打开熔断:连续 threshold 次超时。 */
 function openBreaker(h: ReturnType<typeof harness>): void {
   for (let i = 0; i < BREAKER_FAILURE_THRESHOLD; i++) timeoutOnce(h.breaker);
   expect(h.breaker.isOpen(DEV)).toBe(true);
 }
 
-/** 到点探测:acquire 必须拿到 probe 席位,返回票据供 settle。 */
 function acquireProbe(h: ReturnType<typeof harness>, deviceId = DEV): BreakerSendSlot {
   const slot = h.breaker.acquire(deviceId, undefined, { allowProbe: true });
   expect(slot.decision).toBe('probe');
@@ -79,7 +76,6 @@ describe('deviceResponsivenessBreaker', () => {
     expect(h.breaker.isOpen(DEV)).toBe(true);
     expect(h.onOpenChanged).toHaveBeenCalledTimes(1);
     expect(h.onOpenChanged).toHaveBeenCalledWith(DEV, true);
-    // open 后、探测窗口内:新请求快速失败
     expect(h.breaker.acquire(DEV).decision).toBe('reject');
   });
 
@@ -97,7 +93,6 @@ describe('deviceResponsivenessBreaker', () => {
     for (const slot of batch) h.breaker.settle(DEV, slot, 'timeout');
     expect(h.breaker.isOpen(DEV)).toBe(false);
 
-    // 后续普通请求没有显式共享 cohort,各自代表新的独立故障观测。
     timeoutOnce(h.breaker);
     expect(h.breaker.isOpen(DEV)).toBe(false);
     timeoutOnce(h.breaker);
@@ -147,7 +142,6 @@ describe('deviceResponsivenessBreaker', () => {
     timeoutOnce(h.breaker);
     timeoutOnce(h.breaker);
     settleOnce(h.breaker, 'responded');
-    // 重置后再来 2 次超时仍不该 open(等价于从零累计)
     timeoutOnce(h.breaker);
     timeoutOnce(h.breaker);
     expect(h.breaker.isOpen(DEV)).toBe(false);
@@ -161,7 +155,6 @@ describe('deviceResponsivenessBreaker', () => {
     timeoutOnce(h.breaker);
     settleOnce(h.breaker, 'inconclusive');
     expect(h.breaker.isOpen(DEV)).toBe(false);
-    // 计数保留:第 3 次超时直接 open
     timeoutOnce(h.breaker);
     expect(h.breaker.isOpen(DEV)).toBe(true);
   });
@@ -169,10 +162,8 @@ describe('deviceResponsivenessBreaker', () => {
   it('half-open:退避窗口(Date.now 差值驱动)到点放行单个探测,单飞互斥', () => {
     const h = harness();
     openBreaker(h);
-    // 窗口未到:一律 reject
     h.advance(BREAKER_PROBE_BACKOFF_BASE_MS - 1);
     expect(h.breaker.acquire(DEV).decision).toBe('reject');
-    // 到点:仅第一个 acquire 拿到探测席位,其余照旧 reject
     h.advance(1);
     acquireProbe(h);
     expect(h.breaker.acquire(DEV).decision).toBe('reject');
@@ -193,7 +184,6 @@ describe('deviceResponsivenessBreaker', () => {
     const h = harness();
     openBreaker(h);
     let backoff = BREAKER_PROBE_BACKOFF_BASE_MS;
-    // 连续探测失败,窗口每轮翻倍直至封顶(时间单调推进,纯 Date.now 差值驱动)
     for (let round = 0; round < 6; round++) {
       h.advance(backoff - 1);
       expect(h.breaker.acquire(DEV).decision).toBe('reject');
@@ -208,11 +198,9 @@ describe('deviceResponsivenessBreaker', () => {
 
   it('open 期间旧请求(非探测)超时不推进退避窗口', () => {
     const h = harness();
-    // open 前已在途的请求(同一代,尚未有 responded 翻篇)
     const older1 = h.breaker.acquire(DEV);
     const older2 = h.breaker.acquire(DEV);
     openBreaker(h);
-    // 旧请求陆续超时(非探测):不影响 10s 首个探测窗口
     h.breaker.settle(DEV, older1, 'timeout');
     h.breaker.settle(DEV, older2, 'timeout');
     h.advance(BREAKER_PROBE_BACKOFF_BASE_MS);
@@ -225,7 +213,6 @@ describe('deviceResponsivenessBreaker', () => {
     h.advance(BREAKER_PROBE_BACKOFF_BASE_MS);
     const probe = acquireProbe(h);
     h.breaker.settle(DEV, probe, 'inconclusive');
-    // 窗口基准未动(早已到点),新的探测立即放行
     acquireProbe(h);
   });
 
@@ -245,7 +232,6 @@ describe('deviceResponsivenessBreaker', () => {
     expect(h.breaker.isOpen(DEV)).toBe(false);
     expect(h.breaker.acquire(DEV).decision).toBe('allow');
     expect(h.onOpenChanged).toHaveBeenCalledWith(DEV, false);
-    // resetAll 前派出的请求超时不再计数(切号后旧账不入新账)
     h.breaker.settle(DEV, inFlight, 'timeout');
     h.breaker.settle(DEV, inFlight, 'timeout');
     h.breaker.settle(DEV, inFlight, 'timeout');
@@ -256,23 +242,18 @@ describe('deviceResponsivenessBreaker', () => {
 describe('generation:恢复前派出的旧请求结果不采信(review P1)', () => {
   it('探测成功关熔断后,恢复前在途的长超时请求陆续超时不会重新 open', () => {
     const h = harness();
-    // 事故场景:30/40s 长通道请求先在途(尚未落定)
     const longA = h.breaker.acquire(DEV);
     const longB = h.breaker.acquire(DEV);
     const longC = h.breaker.acquire(DEV);
-    // 3 条 15s 请求先超时 → open
     openBreaker(h);
-    // 探测成功 → close(设备已恢复)
     h.advance(BREAKER_PROBE_BACKOFF_BASE_MS);
     const probe = acquireProbe(h);
     h.breaker.settle(DEV, probe, 'responded');
     expect(h.breaker.isOpen(DEV)).toBe(false);
-    // 恢复前派出的长请求这才等满超时:属旧代,一律忽略,不得把刚恢复的熔断再打开
     h.breaker.settle(DEV, longA, 'timeout');
     h.breaker.settle(DEV, longB, 'timeout');
     h.breaker.settle(DEV, longC, 'timeout');
     expect(h.breaker.isOpen(DEV)).toBe(false);
-    // 新一代请求照常计数:3 次新超时仍能 open
     openBreaker(h);
   });
 
@@ -281,11 +262,11 @@ describe('generation:恢复前派出的旧请求结果不采信(review P1)', () 
     const stale = h.breaker.acquire(DEV);
     timeoutOnce(h.breaker);
     timeoutOnce(h.breaker);
-    settleOnce(h.breaker, 'responded'); // 设备活着,计数清零 + 翻篇
-    h.breaker.settle(DEV, stale, 'timeout'); // 晚到的旧超时:忽略
+    settleOnce(h.breaker, 'responded');
+    h.breaker.settle(DEV, stale, 'timeout');
     timeoutOnce(h.breaker);
     timeoutOnce(h.breaker);
-    expect(h.breaker.isOpen(DEV)).toBe(false); // 新代只累计了 2 次
+    expect(h.breaker.isOpen(DEV)).toBe(false);
   });
 
   it('健康并发里一个快回包后,同批慢请求一起超时仍只算一个故障批次', () => {
@@ -295,12 +276,11 @@ describe('generation:恢复前派出的旧请求结果不采信(review P1)', () 
     const slow2 = h.breaker.acquire(DEV, cohort);
     const slow3 = h.breaker.acquire(DEV, cohort);
     const fast = h.breaker.acquire(DEV, cohort);
-    h.breaker.settle(DEV, fast, 'responded'); // 设备当时没有失败状态,不翻代
+    h.breaker.settle(DEV, fast, 'responded');
     h.breaker.settle(DEV, slow1, 'timeout');
     h.breaker.settle(DEV, slow2, 'timeout');
     h.breaker.settle(DEV, slow3, 'timeout');
     expect(h.breaker.isOpen(DEV)).toBe(false);
-    // 后续两轮独立超时仍会补足三次阈值,没有把真实持续卡死静默掉。
     timeoutOnce(h.breaker);
     timeoutOnce(h.breaker);
     expect(h.breaker.isOpen(DEV)).toBe(true);
@@ -317,7 +297,6 @@ describe('generation:恢复前派出的旧请求结果不采信(review P1)', () 
     h.breaker.clear(DEV);
     for (const slot of stale) h.breaker.settle(DEV, slot, 'timeout');
     expect(h.breaker.isOpen(DEV)).toBe(false);
-    // 清理不影响之后真正的独立故障检测。
     timeoutOnce(h.breaker);
     timeoutOnce(h.breaker);
     expect(h.breaker.isOpen(DEV)).toBe(false);
@@ -328,23 +307,21 @@ describe('generation:恢复前派出的旧请求结果不采信(review P1)', () 
   it('旧代 responded 同样不采信(不会误关新一代已 open 的熔断)', () => {
     const h = harness();
     const stale = h.breaker.acquire(DEV);
-    timeoutOnce(h.breaker); // 产生失败计数,让下面的 responded 构成清理性翻篇
-    settleOnce(h.breaker, 'responded'); // 翻篇:stale 变旧代
-    openBreaker(h); // 新代 open
-    h.breaker.settle(DEV, stale, 'responded'); // 旧代晚到成功:忽略
+    timeoutOnce(h.breaker);
+    settleOnce(h.breaker, 'responded');
+    openBreaker(h);
+    h.breaker.settle(DEV, stale, 'responded');
     expect(h.breaker.isOpen(DEV)).toBe(true);
   });
 
   it('resetAll 覆盖「仅 acquire 过、无任何 settle」的设备(review:切号旧账不入新账)', () => {
     const h = harness();
-    // dev-2 只发放过席位,从未 settle:没有 state,代数登记必须发生在 acquire 时
     const stale = h.breaker.acquire('dev-2');
     h.breaker.resetAll();
     h.breaker.settle('dev-2', stale, 'timeout');
     h.breaker.settle('dev-2', stale, 'timeout');
     h.breaker.settle('dev-2', stale, 'timeout');
     expect(h.breaker.isOpen('dev-2')).toBe(false);
-    // 新代请求照常计数
     for (let i = 0; i < BREAKER_FAILURE_THRESHOLD; i++) timeoutOnce(h.breaker, 'dev-2');
     expect(h.breaker.isOpen('dev-2')).toBe(true);
   });
@@ -379,7 +356,6 @@ describe('probeDue(只读探测窗口判定,给 rehydrate 主动探测用)', () 
     expect(h.breaker.probeDue(DEV)).toBe(true);
     expect(h.breaker.probeDue(DEV)).toBe(true);
     const probe = acquireProbe(h);
-    // 探测在途时 probeDue 收回 false(rehydrate 不应重复带上该设备)
     expect(h.breaker.probeDue(DEV)).toBe(false);
     h.breaker.settle(DEV, probe, 'responded');
     expect(h.breaker.probeDue(DEV)).toBe(false);

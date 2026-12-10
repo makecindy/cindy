@@ -1,12 +1,3 @@
-/**
- * 免签写入客户端的锁。
- *
- * 重点两条：
- *  - **URL / 载荷形状**：project 走子域、logstore 走路径、原始时间戳作为普通字段携带
- *    （不依赖服务端的 `__time__`，否则崩溃时间线会被上报时刻覆盖）。
- *  - **部分成功算失败**：调用方靠「确实传成功且非空」才清除待补传标记，部分成功当成功会让
- *    剩下的记录永远补不上。
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import { MAX_BATCH_BYTES, MAX_LOGS_PER_BATCH } from '../limits';
@@ -122,12 +113,7 @@ describe('splitBatches', () => {
     expect(splitBatches([], META.uploadCode)).toEqual([]);
   });
 
-  /**
-   * 2026-08-04 review P2 的回归锁：原先按 `JSON.stringify(log).length`（UTF-16 码元数）算
-   * 预算，中文一个字符算 1 而实际 3 字节——**低估**，会让批在编码后超过服务端上限被整批拒收。
-   */
   it('⚠️ 中文正文按 UTF-8 字节算预算：编码后的真实 body 不超过上限', () => {
-    // 30 万个中文字符 ≈ 90 万 UTF-8 字节,但只有 30 万 UTF-16 码元 —— 按码元算会判成一批。
     const cjk = '中'.repeat(300 * 1024);
     const batches = splitBatches([record(1, cjk), record(2, cjk)], META.uploadCode);
     for (const batch of batches) {
@@ -142,7 +128,7 @@ describe('splitBatches', () => {
   });
 
   it('emoji（代理对）同样按字节算', () => {
-    const emoji = '🙂'.repeat(200 * 1024); // 2 码元 / 4 字节
+    const emoji = '🙂'.repeat(200 * 1024);
     const batches = splitBatches([record(1, emoji)], META.uploadCode);
     expect(batches).toHaveLength(1);
     expect(
@@ -163,7 +149,6 @@ describe('sendLogs', () => {
   });
 
   it('POST 到 track 端点，带 JSON content-type 与 API 版本头', async () => {
-    // 显式标注签名:否则 vi.fn 从无参实现推出 `[]` 参数元组,读 mock.calls 时无法断言。
     const fetchImpl = vi.fn<(input: string, init?: RequestInit) => Promise<Response>>(
       async () => okResponse(),
     );
@@ -183,25 +168,17 @@ describe('sendLogs', () => {
     expect(body.__source__).toBe('darwin-arm64');
   });
 
-  /**
-   * 2026-08-04 review P1 的回归锁：PutWebtracking 的两个必选头之一是 `x-log-bodyrawsize`
-   * （未压缩正文的字节数），缺它部分区域直接 400。且必须按 **UTF-8 字节**（不是 body.length
-   * 的 UTF-16 码元），否则中文正文会报小、和真实 body 对不上。
-   */
   it('⚠️ 带 x-log-bodyrawsize，且值 = body 的 UTF-8 字节数', async () => {
     const fetchImpl = vi.fn<(input: string, init?: RequestInit) => Promise<Response>>(
       async () => okResponse(),
     );
-    // 中文正文:UTF-8 字节数明显大于 UTF-16 码元数(body.length)。
     await sendLogs({ fetchImpl }, TARGET, META, [record(1, '中文日志正文占多字节')]);
 
     const init = fetchImpl.mock.calls[0][1]!;
     const headers = init.headers as Record<string, string>;
     const body = init.body as string;
     expect(headers['x-log-bodyrawsize']).toBe(String(Buffer.byteLength(body, 'utf8')));
-    // 不压缩就不发 compresstype(发了服务端会按压缩解,反而坏)。
     expect(headers['x-log-compresstype']).toBeUndefined();
-    // 证明确实按字节而非码元:两者对中文正文不相等。
     expect(Buffer.byteLength(body, 'utf8')).toBeGreaterThan(body.length);
     expect(headers['x-log-bodyrawsize']).not.toBe(String(body.length));
   });
@@ -222,7 +199,6 @@ describe('sendLogs', () => {
       sentRecords: MAX_LOGS_PER_BATCH,
       status: 403,
     });
-    // 第三批不该被发出去。
     expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 
@@ -235,5 +211,174 @@ describe('sendLogs', () => {
 
     expect(result).toEqual({ ok: false, batches: 0, sentRecords: 0, status: 0,
       error: 'getaddrinfo ENOTFOUND' });
+  });
+});
+
+describe('崩溃锚点优先发批', () => {
+  function recordAt(tsMs: number, msg: string): UploadRecord {
+    return {
+      ts: new Date(tsMs).toISOString(),
+      level: 'info',
+      src: 'main',
+      scope: 'lifecycle',
+      msg,
+    };
+  }
+
+  function sentPayloads(fetchImpl: ReturnType<typeof vi.fn>): Array<{
+    logs: Array<Record<string, string>>;
+    rawBody: string;
+    headers: Record<string, string>;
+  }> {
+    return fetchImpl.mock.calls.map(([, init]) => {
+      const request = init as RequestInit;
+      const rawBody = request.body as string;
+      const parsed = JSON.parse(rawBody) as { __logs__: Array<Record<string, string>> };
+      return {
+        logs: parsed.__logs__,
+        rawBody,
+        headers: request.headers as Record<string, string>,
+      };
+    });
+  }
+
+  it('单锚点（crash-immediate / meta.crashAtMs）：第 1 批即装满最靠近崩溃的 500 条且批内保持时间正序', async () => {
+    const baseMs = Date.parse('2026-12-04T00:00:00.000Z');
+    const total = MAX_LOGS_PER_BATCH * 2 + 1;
+    const records = Array.from({ length: total }, (_, i) =>
+      recordAt(baseMs + i * 30_000, i === total - 1 ? 'CRASH-FATAL-LINE' : `rec-${i}`),
+    );
+    const crashAtMs = baseMs + (total - 1) * 30_000 + 500;
+    const fetchImpl = vi.fn<(input: string, init?: RequestInit) => Promise<Response>>(
+      async () => okResponse(),
+    );
+
+    const result = await sendLogs(
+      { fetchImpl },
+      TARGET,
+      { ...META, reason: 'crash-immediate', crashToken: '4516e779f7ac', crashAtMs },
+      records,
+    );
+
+    expect(result).toEqual({ ok: true, batches: 3, records: total });
+    const payloads = sentPayloads(fetchImpl);
+    expect(payloads).toHaveLength(3);
+
+    expect(payloads[0].logs).toHaveLength(MAX_LOGS_PER_BATCH);
+    expect(payloads[0].logs[0].msg).toBe('rec-501');
+    expect(payloads[0].logs[MAX_LOGS_PER_BATCH - 1].msg).toBe('CRASH-FATAL-LINE');
+    for (let i = 1; i < payloads[0].logs.length; i += 1) {
+      expect(Date.parse(payloads[0].logs[i].ts)).toBeGreaterThanOrEqual(
+        Date.parse(payloads[0].logs[i - 1].ts),
+      );
+    }
+
+    expect(payloads[1].logs[0].msg).toBe('rec-1');
+    expect(payloads[1].logs[MAX_LOGS_PER_BATCH - 1].msg).toBe('rec-500');
+    expect(payloads[2].logs.map((l) => l.msg)).toEqual(['rec-0']);
+
+    for (const p of payloads) {
+      expect(p.headers['x-log-bodyrawsize']).toBe(String(Buffer.byteLength(p.rawBody, 'utf8')));
+    }
+  });
+
+  it('多锚点（crash-backfill）：第 1 批同时优先送达各崩溃锚点现场，不因 meta.crashAtMs 只含最早一次而遗漏', async () => {
+    const baseMs = Date.parse('2026-12-04T00:00:00.000Z');
+    const total = MAX_LOGS_PER_BATCH * 3;
+    const crashAIdx = 250;
+    const crashBIdx = 1250;
+    const records = Array.from({ length: total }, (_, i) => {
+      const msg =
+        i === crashAIdx ? 'CRASH-A-SCENE' : i === crashBIdx ? 'CRASH-B-SCENE' : `rec-${i}`;
+      return recordAt(baseMs + i * 10_000, msg);
+    });
+    const anchorA = baseMs + crashAIdx * 10_000;
+    const anchorB = baseMs + crashBIdx * 10_000;
+    const fetchImpl = vi.fn<(input: string, init?: RequestInit) => Promise<Response>>(
+      async () => okResponse(),
+    );
+
+    const result = await sendLogs(
+      { fetchImpl },
+      TARGET,
+      { ...META, reason: 'crash-backfill', crashToken: 'tok-a', crashAtMs: anchorA },
+      records,
+      { anchors: [anchorA, anchorB] },
+    );
+
+    expect(result).toEqual({ ok: true, batches: 3, records: total });
+    const payloads = sentPayloads(fetchImpl);
+    const batch0Msgs = payloads[0].logs.map((l) => l.msg);
+    expect(batch0Msgs).toContain('CRASH-A-SCENE');
+    expect(batch0Msgs).toContain('CRASH-B-SCENE');
+    expect(batch0Msgs.indexOf('CRASH-A-SCENE')).toBeLessThan(batch0Msgs.indexOf('CRASH-B-SCENE'));
+    for (let i = 1; i < payloads[0].logs.length; i += 1) {
+      expect(Date.parse(payloads[0].logs[i].ts)).toBeGreaterThanOrEqual(
+        Date.parse(payloads[0].logs[i - 1].ts),
+      );
+    }
+  });
+
+  it('第 2 批中断（503）：第 1 批已送达崩溃现场，仍立刻止步并返回 ok: false 保留待补传标记', async () => {
+    const baseMs = Date.parse('2026-12-04T00:00:00.000Z');
+    const total = MAX_LOGS_PER_BATCH * 3;
+    const records = Array.from({ length: total }, (_, i) =>
+      recordAt(baseMs + i * 10_000, i === total - 1 ? 'CRASH-FATAL-LINE' : `rec-${i}`),
+    );
+    const crashAtMs = baseMs + (total - 1) * 10_000;
+    const fetchImpl = vi
+      .fn<(input: string, init?: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(okResponse(200))
+      .mockResolvedValueOnce(okResponse(503))
+      .mockResolvedValue(okResponse(200));
+
+    const result = await sendLogs(
+      { fetchImpl },
+      TARGET,
+      { ...META, reason: 'crash-backfill', crashToken: 'tok-1', crashAtMs },
+      records,
+      { anchors: [crashAtMs] },
+    );
+
+    expect(result).toEqual({
+      ok: false,
+      batches: 1,
+      sentRecords: MAX_LOGS_PER_BATCH,
+      status: 503,
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    const payloads = sentPayloads(fetchImpl);
+    expect(payloads[0].logs.some((l) => l.msg === 'CRASH-FATAL-LINE')).toBe(true);
+  });
+
+  it('无有效锚点（manual 或全 NaN/Infinity）与含无效时间戳记录：顺序清晰且不丢记录', () => {
+    const baseMs = Date.parse('2026-12-04T00:00:00.000Z');
+    const records = Array.from({ length: MAX_LOGS_PER_BATCH + 2 }, (_, i) =>
+      recordAt(baseMs + i * 1000, `rec-${i}`),
+    );
+
+    const manualBatches = splitBatches(records, META.uploadCode);
+    const invalidAnchorBatches = splitBatches(records, META.uploadCode, [
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+    ]);
+    expect(manualBatches[0][0].msg).toBe('rec-0');
+    expect(manualBatches[1][0].msg).toBe(`rec-${MAX_LOGS_PER_BATCH}`);
+    expect(invalidAnchorBatches).toEqual(manualBatches);
+
+    const mixed: UploadRecord[] = [
+      { ts: 'not-a-timestamp', level: 'info', src: 'main', scope: 'lifecycle', msg: 'bad-ts-1' },
+      ...Array.from({ length: MAX_LOGS_PER_BATCH }, (_, i) =>
+        recordAt(baseMs + (i + 1) * 1000, `valid-${i}`),
+      ),
+      { ts: '', level: 'info', src: 'main', scope: 'lifecycle', msg: 'bad-ts-2' },
+    ];
+    const mixedBatches = splitBatches(mixed, META.uploadCode, [
+      baseMs + MAX_LOGS_PER_BATCH * 1000,
+    ]);
+    expect(mixedBatches).toHaveLength(2);
+    expect(mixedBatches[0]).toHaveLength(MAX_LOGS_PER_BATCH);
+    expect(mixedBatches[0][MAX_LOGS_PER_BATCH - 1].msg).toBe(`valid-${MAX_LOGS_PER_BATCH - 1}`);
+    expect(mixedBatches[1].map((l) => l.msg)).toEqual(['bad-ts-1', 'bad-ts-2']);
   });
 });

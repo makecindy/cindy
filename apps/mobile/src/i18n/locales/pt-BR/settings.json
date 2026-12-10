@@ -73,6 +73,8 @@
       "saveFailed": "Não foi possível salvar a configuração do papel de parede.",
       "static": "Estático",
       "dynamic": "Dinâmico",
+      "visibilityLabel": "Visibilidade do papel de parede",
+      "blurLabel": "Desfoque do papel de parede",
       "motionLabel": "Exibição",
       "options": {
         "none": "Nenhum",
@@ -204,7 +206,10 @@
     "checkFailedDetail": "Falha ao verificar atualizações: {{detail}}",
     "checkFailed": "Falha ao verificar atualizações. Tente novamente mais tarde.",
     "currentLabel": "Versão atual",
-    "pairedDesktopLabel": "Versão do computador pareado"
+    "pairedDesktopLabel": "Versão do computador pareado",
+    "tryBetaHint": "Quer testar versões prévias? Veja no site oficial ›",
+    "tryBetaHintAccessibility": "Abrir a página oficial de download no navegador para versões prévias",
+    "releaseNotesAction": "Notas da versão"
   },
   "betaChannel": {
     "title": "Canal beta",
@@ -233,7 +238,15 @@
     "actionReplyPlaceholder": "Digite uma resposta",
     "actionNotDelivered": "Isso não chegou ao seu computador. Abra o Cindy para responder.",
     "actionReplyNotDelivered": "Sua resposta não foi enviada. Abra o Cindy para enviá-la novamente: {{text}}",
-    "actionRequestEnded": "Esta solicitação já foi respondida ou expirou."
+    "actionRequestEnded": "Esta solicitação já foi respondida ou expirou.",
+    "liveActivity": "Atividades ao Vivo",
+    "liveActivityHint": "Mostra tarefas em andamento na Tela Bloqueada e na Dynamic Island. É separado das notificações; desativar um não afeta o outro.",
+    "liveActivitySystemOff": "As Atividades ao Vivo do {{appName}} estão desativadas nos Ajustes do iOS. Ative-as lá para ver as tarefas.",
+    "liveActivityOpenSystem": "Abrir Ajustes",
+    "liveActivitySaveFailed": "A configuração vale por enquanto, mas não foi possível salvá-la.",
+    "liveUpdates": "Atualizações ao Vivo",
+    "liveUpdatesHint": "Mostra tarefas em andamento na Tela Bloqueada e na barra de status. É separado das notificações; desativar um não afeta o outro.",
+    "liveUpdatesSystemOff": "As Atualizações ao Vivo do {{appName}} estão desativadas nas Configurações do Android. Ative-as lá para ver as tarefas."
   },
   "about": {
     "sectionTitle": "Sobre este celular",
@@ -247,8 +260,8 @@
     "connecting": "Conectando ao Relay",
     "stopped": "Relay desconectado",
     "lastSynced": "Última sincronização: {{time}}",
-    "canSync": "As sessões remotas podem ser sincronizadas.",
-    "reconnectHint": "As sessões remotas retomarão as assinaturas automaticamente quando a rede for restabelecida.",
+    "canSync": "As tarefas remotas podem ser sincronizadas.",
+    "reconnectHint": "As tarefas remotas retomarão as assinaturas automaticamente quando a rede for restabelecida.",
     "resumeHint": "A conexão é retomada quando você volta ao app ou entra novamente."
   },
   "header": {
@@ -312,8 +325,8 @@
   },
   "account": {
     "logoutConfirmTitle": "Sair?",
-    "logoutConfirmRunning": "Algumas sessões ainda estão em execução. Elas continuam no computador, mas este celular deixa de recebê-las e controlá-las, e todas as contas e cópias locais salvas neste celular são apagadas.",
-    "logoutHint": "Apaga todas as contas e a cópia remota neste celular. As sessões no computador não são afetadas.",
+    "logoutConfirmRunning": "Algumas tarefas ainda estão em execução. Elas continuam no computador, mas este celular deixa de recebê-las e controlá-las, e todas as contas e cópias locais salvas neste celular são apagadas.",
+    "logoutHint": "Apaga todas as contas e a cópia remota neste celular. As tarefas no computador não são afetadas.",
     "logout": "Sair",
     "loggingOut": "Saindo",
     "loggingOutAccessibility": "Saindo"
@@ -326,7 +339,7 @@
   "voiceDictionary": {
     "sectionTitle": "Dicionário de voz",
     "label": "Ver dicionário",
-    "hint": "Edite o dicionário em um computador; ele é sincronizado automaticamente. Apenas leitura neste celular.",
+    "hint": "Edite termos online com sincronização automática; offline você ainda pode consultar o dicionário em cache.",
     "openAccessibility": "Ver dicionário de voz",
     "screenTitle": "Dicionário de voz",
     "entryCount": "{{count}} termos",
@@ -366,7 +379,7 @@
     "title": "Reconhecer minha voz",
     "sectionTitle": "Filtro de impressão vocal",
     "label": "Reconhecer minha voz",
-    "entryHint": "Silencia outras pessoas durante a entrada de voz. Sua impressão vocal permanece neste celular.",
+    "entryHint": "Silencia outras vozes na conversa e entrada por voz. Sua impressão vocal fica só neste telefone.",
     "openAccessibility": "Abrir configurações de reconhecimento da minha voz",
     "on": "Ativado",
     "off": "Desativado",
@@ -508,7 +521,7 @@
       "triggerScrollKeys": "L2 / R2 + direcional cima/baixo",
       "triggerScroll": "Rolar conteúdo visível",
       "sendText": "Enviar texto digitado",
-      "taskHint": "Estes atalhos funcionam nas páginas de sessão. Um botão atribuído à voz tem prioridade; ao soltá-lo, o texto fica na caixa de mensagem."
+      "taskHint": "Estes atalhos funcionam nas páginas de tarefa. Um botão atribuído à voz tem prioridade; ao soltá-lo, o texto fica na caixa de mensagem."
     }
   },
   "projectInfo": {
@@ -551,7 +564,32 @@
     "keepEditing": "Continuar editando",
     "discard": "Descartar",
     "colors": {
-      "default": "Padrão (seguir tema)"
+      "default": "Padrão (seguir tema)",
+      "soft": "Suaves",
+      "vivid": "Vivas",
+      "gradient": "Gradiente",
+      "peach": "Pêssego",
+      "apricot": "Damasco",
+      "butter": "Manteiga",
+      "lime": "Lima",
+      "mint": "Menta",
+      "aqua": "Água",
+      "sky": "Céu",
+      "periwinkle": "Pervinca",
+      "lilac": "Lilás",
+      "orchid": "Orquídea",
+      "sakura": "Sakura",
+      "rosy": "Rosado",
+      "gradient-sunset": "Pôr do sol",
+      "gradient-glow": "Crepúsculo",
+      "gradient-grape": "Uva",
+      "gradient-ocean": "Oceano",
+      "gradient-forest": "Floresta",
+      "gradient-lime": "Lima",
+      "gradient-rainbow": "Arco-íris",
+      "gradient-holo": "Holográfico",
+      "gradient-polar": "Polar",
+      "gradient-tropic": "Tropical"
     },
     "directories": "Diretórios do projeto",
     "directoriesHint": "Aplica-se a todas as tarefas deste projeto a partir do próximo turno. Os diretórios específicos de cada tarefa são mantidos.",
@@ -582,12 +620,22 @@
     "sourceShort_blank": "Novo",
     "sourceShort_existing": "Pasta",
     "sourceShort_repository": "Repositório",
-    "automaticMain": "Principal · Automático",
+    "folderExists": "A pasta já existe",
+    "pathOccupied": "Nome em uso",
+    "useExistingFolder": "Usar pasta existente",
+    "createNamedFolder": "Criar {{name}}",
+    "checkLocationFailed": "Não foi possível verificar o local. Tente novamente.",
+    "automaticMain": "Local previsto. Se a pasta já existir, a Cindy acrescentará -2, -3 e assim por diante ao nome.",
     "source_local": "Pasta local",
     "sourceShort_local": "Pasta local",
     "sourceHint_local": "Digite um nome para criar uma pasta ou escolha uma existente.",
     "chooseExistingFolder": "Escolher pasta existente",
-    "changeMainDirectory": "Alterar"
+    "changeMainDirectory": "Alterar",
+    "muteNotifications": "Silenciar notificações",
+    "unmuteNotifications": "Permitir notificações",
+    "muteNotificationsHint": "As tarefas deste projeto ficam silenciosas por padrão: conclusões normais não enviam notificações, não mostram ponto de não lido nem entram em Pendentes. Erros e confirmações continuam alertando normalmente.",
+    "muteFailed": "Não foi possível atualizar a configuração de notificações do projeto. Tente novamente.",
+    "mutedBadge": "Silenciado"
   },
   "navigation": {
     "unavailable": "Não foi possível abrir as configurações do computador de destino. Verifique se está online e permite controle remoto; atualize o Cindy se estiver em uma versão antiga."
@@ -600,5 +648,55 @@
     "grantCamera": "Permitir câmera",
     "openSettings": "Abrir Ajustes",
     "wrongCode": "Este não é um código de entrada do Cindy"
+  },
+  "voice": {
+    "sectionTitle": "Voz",
+    "label": "Conversa e reconhecimento de voz",
+    "screenTitle": "Voz",
+    "entryHint": "Gerencie modo global, modelos e vozes, além do dicionário pessoal e filtro vocal.",
+    "openAccessibility": "Abrir configurações de voz",
+    "hostSection": "Computador sincronizado",
+    "hostHint": "As configurações de conversa por voz ficam salvas no computador selecionado.",
+    "hostOnline": "Online",
+    "hostOffline": "Offline",
+    "noOnlineHost": "Nenhum computador está online. Reconecte para configurar modelos e vozes.",
+    "conversationModeTitle": "Modo de conversa padrão",
+    "conversationModeHint": "Voz em tempo real tem menor latência; síntese de voz usa o modelo do chat com TTS.",
+    "realtimeModelTitle": "Modelo de voz em tempo real",
+    "speechModelTitle": "Modelo de síntese de voz",
+    "speechModelHint": "Usado em chamadas de síntese e leitura no computador.",
+    "speedTitle": "Velocidade",
+    "sentencePlayback": "Reprodução frase a frase",
+    "sentencePlaybackHint": "Começa a falar cada frase concluída imediatamente para reduzir a espera.",
+    "callPromptsTitle": "Avisos de chamada",
+    "callPromptsHint": "Reproduz um sinal curto ao iniciar a gravação e, em seguida, uma breve saudação falada para indicar que você pode falar. Em celulares com VoiceOver ou TalkBack ativado, a saudação falada é pausada automaticamente.",
+    "interactionSound": "Sinais sonoros",
+    "openingGreeting": "Saudação inicial",
+    "secondaryModeHint": "Configure opcionalmente o modelo e a voz do modo alternativo.",
+    "configureSpeechFallback": "Configurar síntese de reserva",
+    "configureRealtimeFallback": "Configurar voz em tempo real de reserva",
+    "restoreDefaults": "Restaurar configurações de voz padrão",
+    "sharedSectionTitle": "Reconhecimento compartilhado",
+    "sharedSectionHint": "Dicionário pessoal e filtro vocal valem tanto para chamadas quanto para ditado.",
+    "realtimeTierStandard": "Padrão",
+    "realtimeTierPro": "Alta qualidade (Pro)",
+    "realtimeTierCustom": "Personalizado",
+    "realtimeTierCustomHint": "Escolha um modelo de voz em tempo real da Cindy AI ou BYOK compatível",
+    "realtimeTierOptionWithPrice": "{{model}} · cerca de {{price}} / min",
+    "realtimeCustomModelTitle": "Modelo de voz em tempo real personalizado"
+  },
+  "connection": {
+    "title": "Conexão"
+  },
+  "aboutCindy": {
+    "title": "Sobre o {{appName}}"
+  },
+  "sharing": {
+    "title": "Compartilhamento e vales-presente"
+  },
+  "community": {
+    "sectionTitle": "Comunidade",
+    "officialGroupLabel": "Comunidade Cindy",
+    "officialGroupHint": "Entre no grupo oficial no Cindy para compartilhar feedback e dicas com a equipe e outros usuários."
   }
 }

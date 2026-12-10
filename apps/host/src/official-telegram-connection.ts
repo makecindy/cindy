@@ -5,6 +5,7 @@ import {
 import { createSlackHookStore, type SlackHookStore } from '../../desktop/src/main/hook-control/store.js';
 import { fetchOfficialGroupImage } from '../../desktop/src/main/hook-control/groupImageBridge.js';
 import { projectOfficialTelegramStatus } from '../../desktop/src/main/hook-control/officialTelegramStatus.js';
+import { resolveOfficialOwnerDisplayName } from '../../desktop/src/main/hook-control/providerRouting.js';
 import { retiredAliasPairs } from '../../desktop/src/main/hook-control/projectWorkspaces.js';
 import { projectSharedOntoChannel, settleSharedProjectPrefs } from '../../desktop/src/main/hook-control/sharedProjectPrefs.js';
 import { createHookTransport, type HookIdentityRejection } from '../../desktop/src/main/hook-control/transport.js';
@@ -43,7 +44,6 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
   const logger = createLogger('host:official-telegram');
   const feishuLogger = createLogger('host:official-feishu');
   const discordLogger = createLogger('host:official-discord');
-  // Server diagnostics may contain provider responses or authorization material.
   const log = {
     info() {},
     warn() { logger.warn('Official Telegram operation failed'); },
@@ -111,8 +111,6 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
       discord?.notify(discordView);
       if (view.status === 'connected') identityRejection = null;
       const current = attempt;
-      // The shared manager creates an optimistic pending row with no attempt
-      // ID only when it actually writes a local start frame.
       if (current && view.binding?.state === 'pending' && view.binding.attemptId === null) {
         current.started = true;
       }
@@ -121,7 +119,6 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
         if (current.id === view.binding.attemptId && view.binding.state === 'awaiting_confirmation' &&
             !current.replacement) {
           current.replacement = true;
-          // The shared manager is still applying this provider frame.
           queueMicrotask(() => {
             try {
               if (listening && ports.isCurrent() && manager.snapshot().telegram.binding?.attemptId === current.id) {
@@ -235,8 +232,6 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
     const current = { started: false, id: null as string | null, replacement: false };
     bindingCommandRunning = true;
     try {
-      // On an enabled lane, let any reconnect retire the cache before acting.
-      // The shared toggle starts a new attempt only after authoritative none.
       if (enabled) await waitForBinding(signal, view => !view.enabled || manager.providerBindingIsCurrent(telegram));
       assertCurrent();
       const before = snapshot();
@@ -287,7 +282,6 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
   }
 
   return {
-    /** Only an owner-local control endpoint may call this function. */
     async control(action: string, bindingId?: unknown) {
       assertCurrent();
       switch (action) {
@@ -331,9 +325,14 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
           throwIpcError('INVALID_PARAMS', 'Unknown official Telegram operation');
       }
     },
+    hasFeishuConnection: () => feishu?.hasConnection() === true,
     feishuControl: (action: string, value: unknown) => feishu!.control(action, value),
     discordControl: (action: string, value: unknown) => discord!.control(action, value),
     status: () => projectOfficialTelegramStatus(snapshot()),
+    ownerDisplayName: (externalKey: string): string | null =>
+      listening && ports.isCurrent()
+        ? resolveOfficialOwnerDisplayName(manager.snapshot(), externalKey)
+        : null,
     projectsChanged({ mappingChanged, releasedNames }: { mappingChanged: boolean; releasedNames: readonly string[] }) {
       assertCurrent();
       try {

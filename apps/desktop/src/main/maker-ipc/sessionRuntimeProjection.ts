@@ -1,31 +1,23 @@
-/**
- * The runtime projection of a task that the desktop broadcasts after a runtime change (model,
- * provider, effort, fast mode), the projector every task read goes through (mapper.ts
- * setSessionRuntimeProjector), the cleanup at a task's archive or delete (sessionRuntimeCleanup.ts
- * setSessionRuntimeCleanup), and the update of a scheduled task's saved preferences. Moved
- * verbatim out of register.ts so the Node Host runs the same steps; register.ts binds the ports.
- *
- * - A task with a saved scheduled baseline projects that baseline (scheduled preferences win over the
- *   task row); otherwise the task row, or the caller's baseline, through projectSessionRuntimeControl.
- * - updateScheduledPreference writes the saved baseline only when it is still the one the caller read
- *   (or when the caller passed none), then broadcasts the projection.
- *
- * The broadcast itself (localDb/ipc/sessions.ts, which loads Electron) comes in as a port.
- */
 import { and, eq } from 'drizzle-orm';
 import { dbToMakerAgentKind, isPluginEngineKind, makerToDbAgentKind } from '../../shared/agentKindConversion.js';
-import type { ModelGroupSessionBindingView } from '../../shared/modelGroups.js';
-import { parseScheduledModelBaseline, type ScheduledModelBaseline } from '../../shared/scheduledModelBaseline';
+import type { ModelGroupAgentKind, ModelGroupSessionBindingView } from '../../shared/modelGroups.js';
+import {
+  parseScheduledModelBaseline,
+  type ScheduledBaselinePermissionMode,
+  type ScheduledModelBaseline,
+} from '../../shared/scheduledModelBaseline';
 import { getDbClient } from '../localDb/client/current.js';
 import type { SessionRuntimeProjector } from '../localDb/mapper.js';
 import { sessions } from '../localDb/schema.js';
 import { clearModelGroupSessionState } from '../model-groups/sessionBindings.js';
-import type { ScheduledModelSelection } from './scheduledModelSelection';
+import type { ScheduledModelPreferencePatch } from './scheduledModelSelection';
 import { clearSessionProvider } from '../maker-host/session-provider-store.js';
 import { setSessionEffort, setSessionFastMode } from '../maker-host/session-effort-store.js';
 import {
+  captureSessionRuntimeControlOwnerEpoch,
   clearSessionRuntimeControlState,
   projectSessionRuntimeControl,
+  sessionRuntimeControlOwnerEpochMatches,
   type SessionRuntimeProfile,
 } from './sessionRuntimeControl.js';
 
@@ -37,13 +29,13 @@ export interface SessionRuntimeProjectionPorts {
   ) => ModelGroupSessionBindingView | null | undefined;
 }
 
-/** broadcastSessionRuntimeProjection and projectScheduledPreferences, as register.ts declared them. */
 export function createSessionRuntimeProjection(ports: SessionRuntimeProjectionPorts) {
   const { broadcastSessionPatched, projectModelGroupBinding } = ports;
 
   const broadcastSessionRuntimeProjection = async (
     sessionId: string,
     baselineOverride?: SessionRuntimeProfile,
+    opts?: { publishRowRoute?: boolean },
   ): Promise<void> => {
     const [saved] = await getDbClient().drizzle
       .select({ value: sessions.scheduledModelBaseline, pendingModelChoice: sessions.pendingModelChoice }).from(sessions)
@@ -57,7 +49,9 @@ export function createSessionRuntimeProjection(ports: SessionRuntimeProjectionPo
         agentKind: effective ? makerToDbAgentKind(effective.agentKind) : (projected.agentKind as string | null | undefined),
         providerId: effective ? effective.providerId : (projected.providerId as string | null | undefined),
         model: effective ? effective.model : (projected.model as string | null | undefined),
-        agentDeviceId: (effective?.agentDeviceId ?? (projected.agentDeviceId as string | null | undefined)) ?? null,
+        agentDeviceId: (effective?.agentDeviceId !== undefined
+          ? effective.agentDeviceId
+          : (projected.agentDeviceId as string | null | undefined)) ?? null,
       });
       broadcastSessionPatched(
         sessionId,
@@ -67,6 +61,7 @@ export function createSessionRuntimeProjection(ports: SessionRuntimeProjectionPo
     }
     let baseline = baselineOverride;
     let agentDeviceId = baseline?.agentDeviceId;
+    let rowPermissionMode: string | null | undefined;
     if (!baseline) {
       const [row] = await getDbClient()
         .drizzle.select({
@@ -76,22 +71,38 @@ export function createSessionRuntimeProjection(ports: SessionRuntimeProjectionPo
           providerId: sessions.providerId,
           effort: sessions.effort,
           fastMode: sessions.fastMode,
+          permissionMode: sessions.permissionMode,
         })
         .from(sessions)
         .where(eq(sessions.id, sessionId))
         .limit(1);
       if (!row) return;
-      // Plugin-engine tasks have no catalog runtime profile, but they still carry smart-routing
-      // binding state (e.g. pending switch into a route, ACP member in a route, or detaching after
-      // switching to ACP) so the renderer refreshes its managed-route indicator immediately.
+      rowPermissionMode = row.permissionMode;
       if (row.agentKind === 'acp') {
         const binding = projectModelGroupBinding?.(sessionId, {
-        pendingModelChoice: saved?.pendingModelChoice,
+          pendingModelChoice: saved?.pendingModelChoice,
           agentKind: row.agentKind,
           providerId: row.providerId?.trim() || null,
           model: row.model,
           agentDeviceId: row.agentDeviceId ?? null,
         });
+        if (opts?.publishRowRoute) {
+          broadcastSessionPatched(sessionId, {
+            agentKind: 'acp',
+            agentDeviceId: row.agentDeviceId ?? null,
+            model: row.model,
+            providerId: row.providerId?.trim() || null,
+            effort: row.effort ?? '',
+            fastMode: false as const,
+            ...(row.permissionMode ? { permissionMode: row.permissionMode } : {}),
+            runtimeBaseline: null,
+            runtimeEffective: null,
+            runtimePending: null,
+            runtimeBaselineRecoveryPending: false,
+            ...(binding !== undefined ? { modelGroupBinding: binding } : {}),
+          });
+          return;
+        }
         if (binding !== undefined) {
           broadcastSessionPatched(sessionId, { modelGroupBinding: binding });
         }
@@ -109,15 +120,25 @@ export function createSessionRuntimeProjection(ports: SessionRuntimeProjectionPo
     const projected = projectSessionRuntimeControl(sessionId, baseline, agentDeviceId) as Record<string, unknown>;
     const effective = (projected.runtimeEffective as SessionRuntimeProfile | undefined) ?? baseline;
     const binding = projectModelGroupBinding?.(sessionId, {
-        pendingModelChoice: saved?.pendingModelChoice,
+      pendingModelChoice: saved?.pendingModelChoice,
       agentKind: makerToDbAgentKind(effective.agentKind),
       providerId: effective.providerId,
       model: effective.model,
-      agentDeviceId: effective.agentDeviceId ?? agentDeviceId ?? null,
+      agentDeviceId: (effective.agentDeviceId !== undefined ? effective.agentDeviceId : agentDeviceId) ?? null,
     });
+    const rowRoutePatch = opts?.publishRowRoute
+      ? {
+          agentDeviceId: agentDeviceId ?? null,
+          ...(rowPermissionMode ? { permissionMode: rowPermissionMode } : {}),
+        }
+      : null;
     broadcastSessionPatched(
       sessionId,
-      binding === undefined ? projected : { ...projected, modelGroupBinding: binding },
+      {
+        ...projected,
+        ...(rowRoutePatch ?? {}),
+        ...(binding !== undefined ? { modelGroupBinding: binding } : {}),
+      },
     );
   };
   const projectScheduledPreferences = (sessionId: string, saved: ScheduledModelBaseline): ReturnType<SessionRuntimeProjector> => {
@@ -131,8 +152,8 @@ export function createSessionRuntimeProjection(ports: SessionRuntimeProjectionPo
         effort: saved.effort ?? '',
         fastMode: false as const,
         ...permissionProjection,
-        runtimeBaseline: undefined,
-        runtimeEffective: undefined,
+        runtimeBaseline: null,
+        runtimeEffective: null,
         runtimePending: null,
         runtimeBaselineRecoveryPending: false,
       };
@@ -162,24 +183,14 @@ export function createSessionRuntimeProjection(ports: SessionRuntimeProjectionPo
 
 export interface SessionRuntimeProjectorPorts {
   pendingWorkerQuestion?(sessionId: string): boolean | undefined;
-  /** createSessionRuntimeProjection's projectScheduledPreferences. */
   projectScheduledPreferences(sessionId: string, saved: ScheduledModelBaseline): ReturnType<SessionRuntimeProjector>;
-  /** Whether the task has its own runtime plugin selection (the desktop reads runtime-plugin-settings). */
   runtimePluginsSelected(sessionId: string): boolean;
-  /** Optional smart-routing binding view; omitted when undefined (e.g. guest/shared viewer or unbound). */
   projectModelGroupBinding?(
     sessionId: string,
     target: { agentKind?: string | null; providerId?: string | null; model?: string | null; agentDeviceId?: string | null; pendingModelChoice?: string | null },
   ): ModelGroupSessionBindingView | null | undefined;
 }
 
-/**
- * The task read projector, as register.ts passed it to setSessionRuntimeProjector: a task with a saved
- * scheduled baseline reads that baseline, any other task its row through projectSessionRuntimeControl
- * (the accepted runtime override, when there is one, is what it reads as effective).
- * Plugin-engine tasks have no catalog runtime profile, so the row's engine kind and model stay as
- * stored; projecting them would turn the task into Claude Code.
- */
 export function createSessionRuntimeProjector(ports: SessionRuntimeProjectorPorts): SessionRuntimeProjector {
   const { projectScheduledPreferences, projectModelGroupBinding } = ports;
   return (session) => {
@@ -204,13 +215,21 @@ export function createSessionRuntimeProjector(ports: SessionRuntimeProjectorPort
       effort: session.effort as SessionRuntimeProfile['effort'],
       fastMode: session.fastMode,
     }, session.agentDeviceId);
-    const effective = projection.runtimeEffective;
+    const effective = projection.runtimeEffective as SessionRuntimeProfile | null | undefined;
+    const projectedAgentDeviceId =
+      effective?.agentDeviceId !== undefined
+        ? effective.agentDeviceId
+        : projection.agentDeviceId !== undefined
+          ? projection.agentDeviceId
+          : session.agentDeviceId;
     const binding = projectModelGroupBinding?.(session.id, {
       pendingModelChoice: session.pendingModelChoice,
-      agentKind: effective ? makerToDbAgentKind(effective.agentKind) : session.agentKind,
-      providerId: effective ? effective.providerId : session.providerId,
-      model: effective ? effective.model : session.model,
-      agentDeviceId: session.agentDeviceId ?? null,
+      agentKind: effective ? makerToDbAgentKind(effective.agentKind) : (projection.agentKind ?? session.agentKind),
+      providerId: effective
+        ? effective.providerId
+        : (projection.providerId !== undefined ? projection.providerId : session.providerId?.trim() || null),
+      model: effective ? effective.model : (projection.model ?? session.model),
+      agentDeviceId: projectedAgentDeviceId ?? null,
     });
     return { ...projection, ...status, ...(binding ? { modelGroupBinding: binding } : {}) };
   };
@@ -218,27 +237,17 @@ export function createSessionRuntimeProjector(ports: SessionRuntimeProjectorPort
 
 export interface SessionRuntimeCleanupPorts {
   forgetPendingModelSelection?: (sessionId: string) => void;
-  /** A start of the task still in progress on another computer (remote-agent startRemote.ts). */
   cancelPendingRemoteStart(sessionId: string): void;
-  /** Cancel any in-flight asynchronous worktree provisioning and clear its lock/state. */
   cancelWorktreeProvisioning?(sessionId: string): void;
-  /** The working-directory recovery's memory of the task (workingDirectoryRecovery.discard). */
   discardWorkingDirectoryRecovery(sessionId: string): void;
   clearDeferredCredentialSelection(sessionId: string): void;
-  /** createSessionRuntimeProjection's broadcastSessionRuntimeProjection. */
   broadcastSessionRuntimeProjection(sessionId: string): Promise<void>;
   log: { debug(message: string, context?: Record<string, unknown>): void };
 }
 
-/**
- * The cleanup at a task's archive or delete, as register.ts passed it to setSessionRuntimeCleanup
- * (cleanupSessionRuntimeForTerminalStatus runs it): the task's runtime control state (an accepted
- * runtime override included), provider, effort and Fast go, and the projection is pushed again.
- */
 export function createSessionRuntimeCleanup(ports: SessionRuntimeCleanupPorts): (sessionId: string) => void {
   const { cancelPendingRemoteStart, broadcastSessionRuntimeProjection, log } = ports;
   return (sessionId) => {
-    // 任务在另一台电脑上还没启动完：让那台停下，不再迟到地启动、跑完这一轮。
     cancelPendingRemoteStart(sessionId);
     ports.cancelWorktreeProvisioning?.(sessionId);
     ports.discardWorkingDirectoryRecovery(sessionId);
@@ -257,13 +266,13 @@ export function createSessionRuntimeCleanup(ports: SessionRuntimeCleanupPorts): 
     });
   };
 }
-/** updateScheduledPreference, as register.ts declared it. */
 export function createUpdateScheduledPreference(ports: {
   broadcastSessionRuntimeProjection: ReturnType<typeof createSessionRuntimeProjection>['broadcastSessionRuntimeProjection'];
 }) {
   const { broadcastSessionRuntimeProjection } = ports;
   const updateScheduledPreference = async (
-    sessionId: string, patch: { effort?: ScheduledModelSelection['effort']; fastMode?: ScheduledModelSelection['fastMode'] } | null,
+    sessionId: string,
+    patch: ScheduledModelPreferencePatch | null,
     expectedBaseline?: string | null,
   ) => {
     const db = getDbClient().drizzle;
@@ -277,8 +286,70 @@ export function createUpdateScheduledPreference(ports: {
     }).where(and(eq(sessions.id, sessionId), eq(sessions.scheduledModelBaseline, row.baseline!)))
       .returning({ id: sessions.id });
     if (!updated.length) return false;
-    await broadcastSessionRuntimeProjection(sessionId);
+    await broadcastSessionRuntimeProjection(
+      sessionId,
+      undefined,
+      patch === null ? { publishRowRoute: true } : undefined,
+    );
     return true;
   };
   return updateScheduledPreference;
+}
+
+export interface RetireScheduledBaselineTarget {
+  agentKind: ModelGroupAgentKind;
+  providerId: string;
+  model: string;
+  agentDeviceId: string | null;
+}
+
+export function createRetireScheduledBaseline(ports: {
+  broadcastSessionRuntimeProjection: ReturnType<typeof createSessionRuntimeProjection>['broadcastSessionRuntimeProjection'];
+  resolvePermissionMode: (
+    target: RetireScheduledBaselineTarget,
+    savedMode: ScheduledBaselinePermissionMode,
+  ) => Promise<ScheduledBaselinePermissionMode | undefined> | ScheduledBaselinePermissionMode | undefined;
+  getLiveSession?: (sessionId: string) => {
+    stablePermissionModeState?: { mode?: string | null } | null;
+    setPermissionMode(mode: ScheduledBaselinePermissionMode): Promise<unknown>;
+  } | null | undefined;
+  closeSession: (sessionId: string) => Promise<unknown>;
+}) {
+  return async (
+    sessionId: string,
+    expectedBaseline: string,
+    target: RetireScheduledBaselineTarget,
+  ): Promise<boolean> => {
+    const owner = captureSessionRuntimeControlOwnerEpoch();
+    const db = getDbClient().drizzle;
+    const [current] = await db.select({
+      baseline: sessions.scheduledModelBaseline,
+      permissionMode: sessions.permissionMode,
+    }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
+    if (!current || current.baseline !== expectedBaseline) return false;
+    const savedMode = parseScheduledModelBaseline(expectedBaseline)?.permissionMode;
+    const nextPermissionMode = savedMode === undefined ? undefined : await ports.resolvePermissionMode(target, savedMode);
+    if (!sessionRuntimeControlOwnerEpochMatches(owner)) return false;
+    const updated = await db.update(sessions).set({
+      scheduledModelBaseline: null,
+      ...(nextPermissionMode && nextPermissionMode !== current.permissionMode
+        ? { permissionMode: nextPermissionMode }
+        : {}),
+    }).where(and(
+      eq(sessions.id, sessionId),
+      eq(sessions.status, 'active'),
+      eq(sessions.scheduledModelBaseline, expectedBaseline),
+    )).returning({ id: sessions.id });
+    if (!updated.length) return false;
+    if (nextPermissionMode) {
+      const live = ports.getLiveSession?.(sessionId);
+      if (live && live.stablePermissionModeState?.mode !== nextPermissionMode) {
+        let rejected = false;
+        await live.setPermissionMode(nextPermissionMode).catch(() => { rejected = true; });
+        if (rejected && ports.getLiveSession?.(sessionId) === live) await ports.closeSession(sessionId);
+      }
+    }
+    await ports.broadcastSessionRuntimeProjection(sessionId, undefined, { publishRowRoute: true });
+    return true;
+  };
 }

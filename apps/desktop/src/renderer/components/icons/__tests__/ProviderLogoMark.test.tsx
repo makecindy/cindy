@@ -6,7 +6,6 @@ import { describe, expect, it } from 'vitest';
 import { BUNDLED_CATALOG } from '@cindy/model-providers';
 import { hasProviderLogo, ProviderLogoMark } from '../ProviderLogoMark';
 
-/** 供应商目录里的每张预设卡都必须有真实 Logo，不能静默退回首字母。 */
 describe('ProviderLogoMark', () => {
   it('covers every bundled provider and preset id', () => {
     const entries = [...BUNDLED_CATALOG.providers, ...(BUNDLED_CATALOG.presets ?? [])];
@@ -33,7 +32,6 @@ describe('ProviderLogoMark', () => {
 
   it('keeps preset-backed provider logos after the user-facing id changes', () => {
     for (const preset of BUNDLED_CATALOG.presets ?? []) {
-      // Editable self-hosted endpoints have no stable vendor hostname after a rename.
       if (Object.values(preset.runtimes).some((runtime) => runtime?.baseUrlEditable)) continue;
       const routing: Record<string, { upstream: string }> = {};
       for (const [agent, runtime] of Object.entries(preset.runtimes)) {

@@ -1,13 +1,3 @@
-/**
- * Local Goal + Worktree preparation as a compensated transaction.
- *
- * The local worktree API needs a session id, so the renderer first creates an
- * empty session against the base repository. If worktree creation or the
- * managed-path update fails, that brand-new session must be soft-deleted before
- * the caller lets the user retry; otherwise each retry leaves another empty
- * base-repo task behind.
- */
-
 export type LocalGoalWorktreeCreateResponse =
   | { ok: true; meta: { path: string; branch: string } }
   | { ok: false; error: { kind: string; message?: string } };

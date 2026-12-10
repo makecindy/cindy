@@ -17,7 +17,6 @@ import {
 
 export const BOT_PORTRAIT_COUNT = 26;
 
-/** Cindy first, followed by the 5×5 sheet in row-major order. */
 export async function galleryPortrait(index: number): Promise<string> {
   if (!Number.isInteger(index) || index < 0 || index >= BOT_PORTRAIT_COUNT) {
     throw new Error('Unknown portrait');
@@ -57,10 +56,8 @@ export function BotPortraitPicker({
   token?: string;
   disabled?: boolean;
   onChange: (value: string) => void;
-  /** Synchronous navigation guard while decoding a selection or reading a file. */
   onPreparingChange?: (pending: boolean) => void;
   trigger?: ReactElement;
-  /** Current avatar artwork or glyph when there is no image draft. */
   fallback?: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -146,8 +143,6 @@ export function BotPortraitPicker({
     setError(false);
     setOpen(false);
     try {
-      // Bot source preparation shares account avatars' HDR conversion but is
-      // local-only: local-mode users do not need a Cindy account to pick a file.
       const result = await window.electronAPI.localDb.bots.chooseAvatarSource();
       if (request !== generation.current || result.canceled || !result.previewDataUrl) return;
       const source = await loadAvatarSource(result.previewDataUrl);
@@ -292,9 +287,9 @@ export function BotPortraitPicker({
                   onChange(candidate);
                   setOpen(false);
                 }}
-                className="mt-2 w-full h-auto min-h-12 justify-start p-1 gap-3"
+                className="mt-2 w-full h-auto min-h-12 justify-start whitespace-normal text-left p-1 gap-3"
               >
-                <img src={candidate} alt="" className="h-10 w-10 rounded-full" />
+                <img src={candidate} alt="" className="h-10 w-10 shrink-0 rounded-full" />
                 <span>{t('bots.guided.useAvatar')}</span>
                 <Check size={14} />
               </Button>

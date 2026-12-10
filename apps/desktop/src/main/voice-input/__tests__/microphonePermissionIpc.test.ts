@@ -16,10 +16,6 @@ import {
 } from '../microphonePermissionIpc.js';
 import { isAppContentWindow, markAppContentWindow } from '../../windowFocusClassifier.js';
 
-// Unit regression, PR #8493: shared preload bootstraps auxiliary voice windows.
-// Existing preload tests replace IPC and cannot catch main's sender rejection.
-// This new IPC module needs real window registration and URL/frame validation,
-// unlike permissions.test.ts (OS status mapping) or the heavy global shortcut harness.
 const snapshot = { ok: true as const, status: 'granted' };
 const read = vi.fn(() => snapshot);
 const disposers: Array<() => void> = [];

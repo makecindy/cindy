@@ -1,10 +1,3 @@
-/**
- * Regression: a shared-profile preview must not announce global bot presence.
- * Calls the runtime predicate used by both Desktop Feishu factories; existing
- * transport tests do not know Electron's resolved profile. Minimal input is
- * dev + XDT_PASSIVE_SHARED_USER_DATA=1. Unit tier, no external resources;
- * standalone wall time: 274ms.
- */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { shouldAnnounceFeishuLifecycle } from '../feishu/lifecycleAnnouncements';
 

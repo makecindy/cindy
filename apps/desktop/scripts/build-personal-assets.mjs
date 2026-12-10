@@ -1,5 +1,3 @@
-// Run only in the unused candidate checkout. Use the package build of the same
-// Forge Vite plugin as releases (all main, preload and renderer entries).
 import { createRequire } from 'node:module';
 import { createJiti } from 'jiti';
 import path from 'node:path';

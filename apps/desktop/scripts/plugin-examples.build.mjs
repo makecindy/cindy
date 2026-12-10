@@ -1,4 +1,3 @@
-/** Build reviewable demo packages with the production Forge packer; never install them. */
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { authorFixture, packAuthorFixture } from './plugin-author-fixture.mjs';

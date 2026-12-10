@@ -9,12 +9,6 @@ const { default: migration } = (await import(
 
 const FTS_ROLE_WHITELIST = "('user', 'assistant', 'ask_user', 'plan_review')";
 
-/**
- * #3841 存量补建：0100 应用后，worker 连接的 TEMP 触发器曾被
- * temp_store pragma 静默清除，增量消息进了 messages 主表但没进 FTS
- * （messages_fts_rows 缺行）。0101 只把缺口行按字补进索引，不整表重建。
- */
-
 function setupPost0100Db(): Database.Database {
   const db = new Database(':memory:');
   registerCjkSeg(db);
@@ -54,7 +48,6 @@ function setupPost0100Db(): Database.Database {
   return db;
 }
 
-/** 模拟 #3841 现场消息表：TEMP 触发器失效期间写入的行（主表有、FTS/映射无）。 */
 function insertOrphanMessage(db: Database.Database, id: string, content: string): void {
   db.prepare(
     "INSERT INTO messages (id, session_id, role, content) VALUES (?, 's', 'user', ?)",
@@ -80,7 +73,7 @@ describe('0101 repair cjk fts missing rows', () => {
     ).toEqual({ content: 'foo 登 录 bar' });
     expect(
       (db.prepare('SELECT count(*) AS n FROM messages_fts WHERE messages_fts MATCH ?').get('"登 录"') as { n: number } | undefined)?.n,
-    ).toBe(2); // gap1 与 gap2 都含「登录」
+    ).toBe(2);
     const rowsBefore = db.prepare(
       'SELECT fts_rowid, message_id FROM messages_fts_rows ORDER BY fts_rowid',
     ).all();

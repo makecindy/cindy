@@ -1,19 +1,7 @@
 #!/usr/bin/env node
 
-/**
- * Download official ripgrep release binaries from BurntSushi/ripgrep.
- *
- * Usage:
- *   node tools/ripgrep/update.mjs
- *   node tools/ripgrep/update.mjs 15.1.0
- *   node tools/ripgrep/update.mjs --version=15.1.0 --force
- *
- * The script intentionally uses only the official GitHub release assets and
- * verifies each archive against the matching official .sha256 asset.
- */
-
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,6 +9,8 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+
+import { verifyFileSha256OrRemove } from '../shared/verify-sha256.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '../..');
@@ -47,16 +37,12 @@ const PLATFORMS = [
   },
   {
     key: 'linux-x64',
-    // Verified 2026-06-17 from the official BurntSushi/ripgrep release asset
-    // list: x86_64 Linux includes a musl tarball and not a gnu/glibc tarball.
     triple: 'x86_64-unknown-linux-musl',
     archiveExt: 'tar.gz',
     binFile: 'rg',
   },
   {
     key: 'linux-arm64',
-    // Verified 2026-07-24 from the official BurntSushi/ripgrep release asset
-    // list: aarch64 Linux only ships a gnu/glibc tarball (no musl variant).
     triple: 'aarch64-unknown-linux-gnu',
     archiveExt: 'tar.gz',
     binFile: 'rg',
@@ -155,6 +141,11 @@ function saveCache(meta, version) {
     prerelease: meta.prerelease,
     draft: meta.draft,
     published_at: meta.published_at,
+    runtimeAssets: Object.fromEntries(PLATFORMS.flatMap((platform) => {
+      const asset = meta.assets?.find((a) => a.name === archiveName(version, platform));
+      const sha256 = /^sha256:([0-9a-f]{64})$/.exec(asset?.digest ?? '')?.[1];
+      return asset && sha256 ? [[platform.key, { url: asset.browser_download_url, sha256, size: asset.size }]] : [];
+    })),
   };
   fs.mkdirSync(__dirname, { recursive: true });
   fs.writeFileSync(CACHE_FILE, JSON.stringify(cache, null, 2) + '\n');
@@ -166,11 +157,6 @@ function formatMB(bytes) {
 
 const LFS_POINTER_HEADER = 'version https://git-lfs.github.com/spec/v1';
 
-/**
- * 缓存文件是否可用——存在、≥1KB、且不是 Git LFS pointer。
- * 只判 existsSync 会把旧 checkout 残留的 LFS pointer / 截断文件当成有效缓存，
- * 导致 ensure 反复复制坏文件且无法自修复（见 PR review）。
- */
 function isUsableCache(filePath) {
   try {
     if (fs.statSync(filePath).size < 1024) return false;
@@ -200,8 +186,6 @@ function findAsset(meta, name) {
   return asset;
 }
 
-// A transient GitHub asset 5xx should not immediately send CI to a CDN that
-// may not contain this pin. Bound retries; permanent errors still fail normally.
 export async function fetchReleaseAsset(url, { fetchImpl = fetch, wait = delay } = {}) {
   for (let attempt = 1; ; attempt++) {
     const res = await fetchImpl(url, { headers: ghHeaders() });
@@ -390,7 +374,7 @@ async function downloadPlatform(meta, version, platform, { force = false } = {})
 
     fs.copyFileSync(extractedBin, finalBinPath);
     if (!platform.binFile.endsWith('.exe')) {
-      try { fs.chmodSync(finalBinPath, 0o755); } catch { /* ignore */ }
+      try { fs.chmodSync(finalBinPath, 0o755); } catch { }
     }
 
     const size = fs.statSync(finalBinPath).size;
@@ -422,11 +406,10 @@ function promoteOnePlatform(version, platform) {
     throw err;
   }
   if (!platform.binFile.endsWith('.exe')) {
-    try { fs.chmodSync(destPath, 0o755); } catch { /* ignore */ }
+    try { fs.chmodSync(destPath, 0o755); } catch { }
   }
 
-  // 写版本标记，供 scripts/ensure-agent-binaries.mjs 判断是否需要随 pin 升级刷新
-  try { fs.writeFileSync(path.join(destDir, '.version'), version + '\n'); } catch { /* ignore */ }
+  try { fs.writeFileSync(path.join(destDir, '.version'), version + '\n'); } catch { }
 
   const size = fs.statSync(destPath).size;
   console.log(`  [${platform.key}] -> ${destPath} (${formatMB(size)})`);
@@ -446,17 +429,10 @@ async function downloadAll(meta, version, force, platforms = PLATFORMS) {
   }
 }
 
-// ── Programmatic API（供 scripts/ensure-agent-binaries.mjs 复用） ─────────────
-
-/** 读 latest.json 里 pin 的版本号（按需下载以此为准，不取 upstream latest）。 */
 export function readPinnedVersion() {
   return readCachedVersion();
 }
 
-/**
- * 确保单个平台的二进制就位：解析对应 release、校验 SHA256、下载并 promote 到 apps/ripgrep-bin/<platformKey>/。
- * downloadPlatform 对已存在文件会自动跳过（除非 force）。
- */
 export async function ensurePlatform({ version, platformKey, force = false }) {
   const v = normalizeVersion(version);
   const platform = PLATFORMS.find((p) => p.key === platformKey);
@@ -464,6 +440,54 @@ export async function ensurePlatform({ version, platformKey, force = false }) {
   const meta = await fetchReleaseMeta(v);
   await downloadPlatform(meta, v, platform, { force });
   promoteOnePlatform(v, platform);
+}
+
+export async function installPinnedPlatform(platformKey, { pin = JSON.parse(fs.readFileSync(CACHE_FILE, 'utf8')), fetchImpl = fetch, platforms = PLATFORMS } = {}) {
+  const version = normalizeVersion(pin.version ?? '');
+  const platform = platforms.find((p) => p.key === platformKey);
+  if (!platform) throw new Error(`Unknown platform key for ripgrep: ${platformKey}`);
+  const asset = pin.runtimeAssets?.[platformKey];
+  const label = `ripgrep ${version} ${platformKey} pinned archive`;
+  const officialUrl = `https://github.com/${REPO}/releases/download/${version}/${archiveName(version, platform)}`;
+  if (asset?.url !== officialUrl) throw new Error(`${label}: pin url ${asset?.url ?? '(none)'} is not ${officialUrl}`);
+
+  const destDir = path.join(BIN_DIR, platformKey);
+  if (fs.lstatSync(destDir, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`${destDir} is a symlink; refusing to stage ripgrep into it`);
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), `ripgrep-pinned-${platformKey}-`));
+  const tmpArchive = path.join(tmpRoot, archiveName(version, platform));
+  const extractDir = path.join(tmpRoot, 'extract');
+  const tmpSuffix = `.pinned-${randomUUID()}`;
+  const writes = [];
+  try {
+    const res = await fetchReleaseAsset(asset.url, { fetchImpl });
+    if (!res.body) throw new Error(`Download returned no body: ${asset.url}`);
+    await pipeline(Readable.fromWeb(res.body), fs.createWriteStream(tmpArchive));
+    verifyFileSha256OrRemove(tmpArchive, asset.sha256, label);
+    const size = fs.statSync(tmpArchive).size;
+    if (asset.size != null && size !== asset.size) throw new Error(`Size mismatch for ${label}: expected ${asset.size}, got ${size}`);
+
+    fs.mkdirSync(extractDir);
+    await extractArchive(tmpArchive, platform.archiveExt, extractDir);
+    const extractedBin = findFileRecursive(extractDir, platform.binFile);
+    if (!extractedBin) throw new Error(`No ${platform.binFile} found in ${label}`);
+
+    fs.mkdirSync(destDir, { recursive: true });
+    const stagedBin = path.join(destDir, platform.binFile);
+    const tmpBin = `${stagedBin}${tmpSuffix}`;
+    const tmpMarker = path.join(destDir, `.version${tmpSuffix}`);
+    writes.push(tmpBin, tmpMarker);
+    fs.copyFileSync(extractedBin, tmpBin, fs.constants.COPYFILE_EXCL);
+    if (!platform.binFile.endsWith('.exe')) fs.chmodSync(tmpBin, 0o755);
+    fs.writeFileSync(tmpMarker, `${version}\n`, { flag: 'wx' });
+    fs.renameSync(tmpBin, stagedBin);
+    fs.renameSync(tmpMarker, path.join(destDir, '.version'));
+    if (sha256File(stagedBin) !== sha256File(extractedBin)) throw new Error(`Staged ${stagedBin} differs from ${label}`);
+    console.log(`  [${platformKey}] -> ${stagedBin} (${formatMB(fs.statSync(stagedBin).size)}, pinned sha256 ok)`);
+    return stagedBin;
+  } finally {
+    for (const file of writes) fs.rmSync(file, { force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
 }
 
 async function main() {
@@ -484,7 +508,6 @@ async function main() {
     }
     await downloadAll(meta, version, force, targets);
     promoteToVendorBin(version, targets);
-    // 指定版本 == bump pin：写回 latest.json，使其成为唯一真相源（install / ensure 据此对齐）。
     saveCache(meta, version);
     console.log('');
     console.log('=== Done ===');

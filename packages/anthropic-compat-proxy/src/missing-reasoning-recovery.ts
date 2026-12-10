@@ -9,10 +9,6 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 type StatelessReplay = Record<string, unknown> & { input: unknown[] };
 
-function isFullReplay(request: StatelessReplay): boolean {
-  return request.previous_response_id == null && request.conversation == null;
-}
-
 function readStatelessReplay(body: Buffer): StatelessReplay | null {
   let request: unknown;
   try {
@@ -50,6 +46,33 @@ function unverifiableReasoningId(text?: string): string | undefined {
 const hasCiphertext = (item: Record<string, unknown>): boolean =>
   typeof item.encrypted_content === 'string' && item.encrypted_content.length > 0;
 
+const isFullReplay = (request: StatelessReplay): boolean =>
+  request.previous_response_id == null && request.conversation == null;
+
+const isSealedReasoning = (item: Record<string, unknown>): boolean =>
+  item.type === 'reasoning' && hasCiphertext(item);
+
+function withoutUnverifiableReasoning(body: Buffer, id: string | undefined): Buffer | null {
+  if (!id) return null;
+  const request = readStatelessReplay(body);
+  if (!request || !request.input.some((item) => isRecord(item) && item.id === id && isSealedReasoning(item))) return null;
+
+  if (!isFullReplay(request)) {
+    return withoutItems(request, (item) => item.id === id && isSealedReasoning(item));
+  }
+
+  const removedIds = new Set<string>();
+  for (const item of request.input) {
+    if (isRecord(item) && isSealedReasoning(item) && typeof item.id === 'string' && reasoningItemId.test(item.id)) {
+      removedIds.add(item.id);
+    }
+  }
+  return withoutItems(request, (item) =>
+    typeof item.id === 'string' && removedIds.has(item.id) &&
+    (isSealedReasoning(item) || item.type === 'item_reference'),
+  );
+}
+
 function withoutMissingReasoning(body: Buffer, id: string | undefined): Buffer | null {
   if (!id) return null;
   const request = readStatelessReplay(body);
@@ -59,9 +82,6 @@ function withoutMissingReasoning(body: Buffer, id: string | undefined): Buffer |
   if (!request.input.some((item) => isRecord(item) && item.id === id && isUnsealedReasoning(item))) return null;
 
   const ids = new Set([id]);
-  // A full stateless replay can carry several reasoning items with upstream IDs
-  // and no ciphertext. Drop them together to stay within the existing retry budget.
-  // Requests linked to upstream state retain the original, named-item-only recovery.
   if (isFullReplay(request)) {
     for (const item of request.input) {
       if (isRecord(item) && item.type === 'reasoning' && typeof item.id === 'string' &&
@@ -75,21 +95,6 @@ function withoutMissingReasoning(body: Buffer, id: string | undefined): Buffer |
   );
 }
 
-function withoutUnverifiableReasoning(body: Buffer, id: string | undefined): Buffer | null {
-  if (!id) return null;
-  const request = readStatelessReplay(body);
-  if (!request) return null;
-  const isSealedReasoning = (item: Record<string, unknown>) =>
-    item.type === 'reasoning' && hasCiphertext(item);
-  if (!request.input.some((item) => isRecord(item) && item.id === id && isSealedReasoning(item))) return null;
-
-  // The provider can reject sealed items one at a time. A full replay has no
-  // server-side history link, so remove the remaining candidates in the last retry.
-  const fullReplay = isFullReplay(request);
-  return withoutItems(request, (item) => isSealedReasoning(item) &&
-    (item.id === id || (fullReplay && typeof item.id === 'string' && reasoningItemId.test(item.id))));
-}
-
 export function createMissingReasoningItemRecoveryRule(isEncryptedRetryEnabled: () => boolean): RecoveryRule {
   return {
     id: 'missing_reasoning_item',
@@ -99,8 +104,6 @@ export function createMissingReasoningItemRecoveryRule(isEncryptedRetryEnabled: 
     allowExtraRules: false,
     applyOnUnmatchedRetry: false,
     strip: (body, errorText) => withoutMissingReasoning(body, errorText?.match(missingReasoningItem)?.[1]),
-    // Real DeepSeek history can contain both an unsaved item and foreign ciphertext.
-    // The second upstream response must point to a sealed reasoning item in the request.
     followUpRule: {
       id: 'unverifiable_reasoning_after_missing',
       statusCodes: [400],

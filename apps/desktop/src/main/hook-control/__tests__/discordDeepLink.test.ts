@@ -1,13 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果: discordDeepLink 的公开解析 / 生成函数, 即 main 在 shell.openExternal
- *   前与 pending 快照进入 renderer 前的唯一 URL 闸门; 返回规范链接或抛 DiscordLinkValidationError。
- * - 规则依据: Electron 安全边界(renderer 不是 URL 权威)与官方 Discord 关联契约
- *   (connectUrl 只能是本应用的「添加应用」页, 机器人 / 加服务器链接由 scopeId 生成)。
- * - 现有覆盖缺口: Telegram / X / 飞书各有自己的白名单, Discord 是新模块, 没有任何覆盖。
- * - 最小失败输入: 换主机 / 带端口 / 带凭据 / 带片段 / 多余或重复参数 / 非 snowflake 的应用 id。
- * - tier: unit(纯函数, 无 I/O)。
- */
 import { describe, expect, it } from 'vitest';
 
 import {

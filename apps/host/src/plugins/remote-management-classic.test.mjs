@@ -30,16 +30,6 @@ async function until(read, ready = Boolean) {
   assert.fail('Timed out waiting for plugin management receipt');
 }
 
-/**
- * Test value (engineering conventions §3.2): the production Host Device Link dispatcher
- * reaches its production plugin-management provider through the classic loopback relay.
- * The relay stamps src from its synthetic Bearer identity; request-body identity is ignored.
- * A real peer inbox binds an issued package ticket to that src. The signed Agent-Net test
- * covers certificate authentication, encrypted transport and Chromium delivery separately.
- * Regression input: another admitted controller submits the first controller's ticket,
- * then the issuing controller uses the same ticket; an unlinked or revoked peer invokes.
- * Tier: Host integration, with no browser, account service, or native Agent-Net socket.
- */
 test('classic Host loopback admits plugin management and binds package tickets to transport identity', async t => {
   const cleanup = lifoCleanup(t);
   const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-plugin-classic-')));
@@ -67,7 +57,6 @@ test('classic Host loopback admits plugin management and binds package tickets t
     captureReceipt: () => () => true,
     takePackage: (peer, ref, destination, check) => inbox.takePeerAttachment(peer, ref, destination, check),
   });
-  // Host's generic resource port accepts the same production provider as its runtime assembly.
   const host = createHostDeviceLink({
     profileDir: profile, version: 'test', worktree: createHostWorktreeLifecycle(profile),
     sessionInTurn: () => false, getWsUrl: () => relay.url,
@@ -98,7 +87,6 @@ test('classic Host loopback admits plugin management and binds package tickets t
       invoke,
       management: (action, input) => invoke(REMOTE_RESOURCE_INVOKE_CHANNEL, {
         collectionId: PLUGIN_COLLECTION, actionId: `management:${action}`, client: clientOptions, input,
-        // This is deliberately false on phone: the Host must use relay-stamped src.
         src: 'desktop', controllerDeviceId: 'desktop',
       }),
     };

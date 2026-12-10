@@ -14,8 +14,6 @@ export const recentGroupReactions = createDesktopRecentGroupReactions();
 
 type Reactions = NonNullable<BotGroupMessageView['reactions']>;
 const empty: Reactions = [];
-// A successful write can beat an older timeline read. Hold the local choice until
-// the echo arrives, but let another device's conflicting choice win if it never does.
 const ECHO_TIMEOUT_MS = 10_000;
 export type ReactionGesture = { emoji: string; from?: { x: number; y: number } };
 type Edit = { desired: boolean; writing: boolean; expiresAt?: number; stopWaiting?: () => void };
@@ -23,7 +21,6 @@ type Edit = { desired: boolean; writing: boolean; expiresAt?: number; stopWaitin
 type ReactionRow = Pick<BotGroupMessageView, 'id' | 'reactions'>;
 type SettleRead = (row: ReactionRow) => boolean;
 
-/** Only reads started after the write may settle its local choice. */
 export class ChatReactionReads {
   private readonly waiting = new Map<SettleRead, string>();
 
@@ -98,7 +95,6 @@ export function useChatReactions(groupId: string | undefined, message: BotGroupM
     return () => {
       writes.views.delete(update);
       if (!writes.views.size) {
-        // Discard unsent choices on navigation, but serialize with a remount while the request is in flight.
         for (const write of writes.pending.values()) write.desired = write.sent;
         if (!writes.pending.size) messageWrites.delete(scope);
       }
@@ -156,7 +152,6 @@ export function useChatReactions(groupId: string | undefined, message: BotGroupM
     writes.pending.delete(emoji);
     if (!writes.views.size && !writes.pending.size) messageWrites.delete(scope);
     if (isDataOwnerGenerationCurrent(owner)) {
-      // Navigation can discard an unsent undo while the original addition is in flight.
       if (accepted && write.sent) (write.added ?? sentAddition)?.();
       for (const view of writes.views) view(emoji, write.sent, accepted);
     }
@@ -174,7 +169,6 @@ export function useChatReactions(groupId: string | undefined, message: BotGroupM
     else if (count === 0) reactions.splice(index, 1);
     else reactions[index] = next;
   }
-  // Snapshots carry counts and ownership, but no reaction timestamps.
   if (reactions.length > 1 && displayOrder.emojis.length && reactions.some((r, i) => r.emoji !== displayOrder.emojis[i])) {
     const positions = new Map(displayOrder.emojis.map((emoji, i) => [emoji, i]));
     reactions = [...reactions].sort((a, b) => (positions.get(a.emoji) ?? -1) - (positions.get(b.emoji) ?? -1));

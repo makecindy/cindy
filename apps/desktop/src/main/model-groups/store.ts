@@ -1,15 +1,18 @@
-/**
- * 模型组配置的 main 进程事实源。文件：<userData>/model-groups.json，按账号分开。
- * 默认没有任何路线；只保存用户建的内容，全部删光即恢复默认(删除文件)。
- * 读取时带上供应商路由(用户建的与同一家自动合成的)及其在每个模型上的展开(sourceRoutes.ts，展开结果不存盘)：
- * 设置页、选择器、伙伴、撞配额换来源等所有读取方看到的是同一份。
- */
 import {
+  MODEL_GROUP_SOURCE_PREFERENCE_LIMIT,
+  DEFAULT_MODEL_GROUP_TIER,
   MODEL_GROUPS_DEFAULTS,
+  SOURCE_ROUTE_METADATA_FIELDS,
+  findModelGroupRoute,
+  modelGroupSourceKey,
+  replaceModelGroupSources,
+  type ModelGroupSourceRowEdit,
   normalizeModelGroupsConfig,
   type ModelGroupsConfig,
+  type ModelGroupSourceRoute,
+  type ModelGroupSourceRouteEdit,
 } from '../../shared/modelGroups.js';
-import { effectiveModelGroupsConfig, type SourceCatalog } from './sourceRoutes.js';
+import { effectiveModelGroupsConfig, flattenManualSourceRoute, type SourceCatalog } from './sourceRoutes.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { ownerScopedPath } from '../ownerContext.js';
@@ -24,6 +27,7 @@ const store = createOverrideSettingsFile<ModelGroupsConfig>({
     ...(next.routes.length > 0 ? { routes: next.routes } : {}),
     ...(next.sourceRoutes?.length ? { sourceRoutes: next.sourceRoutes } : {}),
     ...(next.hiddenAuto?.length ? { hiddenAuto: next.hiddenAuto } : {}),
+    ...(next.autoName && Object.keys(next.autoName).length > 0 ? { autoName: next.autoName } : {}),
     ...(next.autoStrategy && Object.keys(next.autoStrategy).length > 0 ? { autoStrategy: next.autoStrategy } : {}),
     ...(next.autoSwitchOff?.length ? { autoSwitchOff: next.autoSwitchOff } : {}),
     ...(next.autoSources && Object.keys(next.autoSources).length > 0 ? { autoSources: next.autoSources } : {}),
@@ -33,45 +37,40 @@ const store = createOverrideSettingsFile<ModelGroupsConfig>({
   log,
   label: 'model groups',
   maxBytes: 512 * 1024,
-  // 名称是用户自己起的，可能含私人信息；日志只记数量。
   logLoadedValue: false,
 });
 
-/** 账号范围：配置文件按账号分开存，它的路径就是账号的标识。 */
 const ownerScope = () => ownerScopedPath('model-groups.json');
 
-/** 最近一次读到的供应商目录，按账号记：换账号后不沿用上一个账号的。供应商路由按它合成和展开。 */
 let catalog: { scope: string; value: SourceCatalog } | null = null;
 let effective: { stored: ModelGroupsConfig; catalog: SourceCatalog | null; config: ModelGroupsConfig } | null = null;
 let forSelected: { stored: ModelGroupsConfig; catalog: SourceCatalog | null; config: ModelGroupsConfig } | null = null;
 
 
-/** 供应商目录读出来后由读取方(设置页／选择器取配置、解析路由)交进来。 */
 export function setModelGroupSourceCatalog(value: SourceCatalog): void {
   catalog = { scope: ownerScope(), value };
 }
 
-function readStored(): ModelGroupsConfig {
+export function onModelGroupsStoredChanged(listener: () => void): () => void {
+  return store.onChanged(listener);
+}
+
+export function readStoredModelGroupsConfig(): ModelGroupsConfig {
   store.invalidateIfChanged();
   return store.read();
 }
 
 export function readModelGroupsConfig(): ModelGroupsConfig {
-  const stored = readStored();
+  const stored = readStoredModelGroupsConfig();
   const current = catalog?.scope === ownerScope() ? catalog.value : null;
-  // 同一份存盘配置、同一份目录只展开一次：伙伴、任务绑定等同步读取方会频繁读。
   if (effective?.stored !== stored || effective.catalog !== current) {
     effective = { stored, catalog: current, config: effectiveModelGroupsConfig(stored, current) };
   }
   return effective.config;
 }
 
-/**
- * 按已选的路由解析时读这一份(新任务与伙伴的选路、任务里换来源、是否自动换来源)：比 readModelGroupsConfig 多出
- * 只剩一个能用连接的自动路由的隐藏展开，已选了它们的任务与设置照样能解析、接替。列表与设置页不用它。
- */
 export function readModelGroupsConfigForSelected(): ModelGroupsConfig {
-  const stored = readStored();
+  const stored = readStoredModelGroupsConfig();
   const current = catalog?.scope === ownerScope() ? catalog.value : null;
   if (forSelected?.stored !== stored || forSelected.catalog !== current) {
     forSelected = { stored, catalog: current, config: effectiveModelGroupsConfig(stored, current, { forSelected: true }) };
@@ -79,24 +78,108 @@ export function readModelGroupsConfigForSelected(): ModelGroupsConfig {
   return forSelected.config;
 }
 
-/** 写入时没带就沿用已存值的那些字段(见 writeModelGroupsConfig 的 `keep`)。 */
-export const MODEL_GROUPS_KEPT_FIELDS = ['sourceRoutes', 'hiddenAuto', 'autoStrategy', 'autoSwitchOff', 'autoSources', 'autoExceptions', 'autoModelShown'] as const;
+export function hasModelGroup(groupId: string): boolean {
+  return findModelGroupRoute(readModelGroupsConfigForSelected(), { type: 'route', id: groupId }) !== null;
+}
+
+export const MODEL_GROUPS_KEPT_FIELDS = ['sourceRoutes', 'hiddenAuto', 'autoName', 'autoStrategy', 'autoSwitchOff', 'autoSources', 'autoExceptions', 'autoModelShown'] as const;
 export type ModelGroupsKeptField = typeof MODEL_GROUPS_KEPT_FIELDS[number];
 
-/**
- * 只存用户建的内容：自己排的路由、自己建的供应商路由、隐藏了哪些自动供应商路由、给它们改的选法。
- * `keep` 里列的字段这次写入没带(只改路由的界面、旧界面)，沿用已存的。
- */
+function applySourceRowEdit(
+  original: ModelGroupSourceRoute, next: ModelGroupSourceRoute, edit: ModelGroupSourceRowEdit, catalog: SourceCatalog | null,
+): ModelGroupSourceRoute {
+  const current = catalog ? flattenManualSourceRoute(original, catalog) : original;
+  if (edit.change === 'order') {
+    const rows = new Map(current.sources.map(source => [modelGroupSourceKey(source), source]));
+    const ordered = next.sources.map(modelGroupSourceKey);
+    if (ordered.some(key => !rows.has(key))) throw new Error('Source rows changed before the order was saved');
+    const moved = new Set(ordered);
+    let index = 0;
+    const reorder = (keys: string[]) => keys.map(key => moved.has(key) ? ordered[index++]! : key);
+    if (current === original) {
+      return { ...original, sources: reorder(original.sources.map(modelGroupSourceKey)).map(key => rows.get(key)!) };
+    }
+    const keys = [...new Set([...(original.sourceOrder ?? []), ...current.sources.map(modelGroupSourceKey)])];
+    if (keys.length > MODEL_GROUP_SOURCE_PREFERENCE_LIMIT) throw new Error('Source order exceeds the route preference limit');
+    return { ...original, sourceOrder: reorder(keys) };
+  }
+  const row = current.sources.find(source => modelGroupSourceKey(source) === edit.key);
+  const desired = next.sources.find(source => modelGroupSourceKey(source) === edit.key);
+  if (!row || !desired) throw new Error('Source row changed before the setting was saved');
+  const patched = { ...row, [edit.field]: desired[edit.field] };
+  const wholeVisible = current.sources.some(source => !source.accountId && !source.agentDeviceId && source.providerId === row.providerId);
+  const parent = original.sources.find(source => modelGroupSourceKey(source) === edit.key
+    || (!wholeVisible && row.accountId && !source.agentDeviceId && !source.accountId && row.providerId === source.providerId));
+  if (!parent) return original;
+  if (modelGroupSourceKey(parent) === edit.key) {
+    return { ...original, sources: original.sources.map(source => source === parent ? patched : source) };
+  }
+  if (!row.accountId) return original;
+  const saved = original.accountSettings ?? [];
+  const settings = saved.filter(source => modelGroupSourceKey(source) !== edit.key);
+  const previous = saved.find(source => modelGroupSourceKey(source) === edit.key);
+  const override = { ...previous, providerId: parent.providerId, accountId: row.accountId };
+  if (edit.field === 'tier') {
+    const account = catalog?.localAccounts?.get(parent.providerId)?.find(account => account.id === row.accountId);
+    const inherited = account?.apiConnectionId ? DEFAULT_MODEL_GROUP_TIER : parent.tier ?? DEFAULT_MODEL_GROUP_TIER;
+    override.tier = (desired.tier ?? DEFAULT_MODEL_GROUP_TIER) === inherited ? undefined : desired.tier ?? DEFAULT_MODEL_GROUP_TIER;
+  } else if (edit.field === 'weight') {
+    override.weight = (desired.weight ?? 1) === (parent.weight ?? 1) ? undefined : desired.weight ?? 1;
+  } else {
+    override.off = Boolean(desired.off) === Boolean(parent.off) ? undefined : Boolean(desired.off);
+  }
+  if (override.off !== undefined || override.weight !== undefined || override.tier !== undefined) settings.push(override);
+  if (settings.length > MODEL_GROUP_SOURCE_PREFERENCE_LIMIT) throw new Error('Account settings exceed the route preference limit');
+  return { ...original, accountSettings: settings };
+}
+
+function applySourceRouteEdits(
+  before: ModelGroupSourceRoute[],
+  next: readonly ModelGroupSourceRoute[],
+  edits: readonly ModelGroupSourceRouteEdit[],
+): ModelGroupSourceRoute[] {
+  if (!edits.length) return before;
+  const stored = new Map(before.map(route => [route.id, route]));
+  const edited = new Map(next.map(route => [route.id, route]));
+  for (const edit of edits) {
+    const { id, change } = edit;
+    const route = edited.get(id);
+    if (change === 'remove') {
+      stored.delete(id);
+    } else if (route && !route.auto) {
+      const original = stored.get(id);
+      if (edit.change === 'setting' || edit.change === 'order') {
+        if (!original) throw new Error('Source route removed before the edit was saved');
+        stored.set(id, applySourceRowEdit(original, route, edit, catalog?.scope === ownerScope() ? catalog.value : null));
+      } else if (edit.metadataFields) {
+        if (!original) continue;
+        const fields = SOURCE_ROUTE_METADATA_FIELDS.filter(key => edit.metadataFields?.includes(key));
+        const updated = { ...original, ...Object.fromEntries(fields.map(key => [key, route[key]])) };
+        stored.set(id, change === 'members' ? replaceModelGroupSources(updated, route.sources) : updated);
+      } else if (change === 'members') {
+        stored.set(id, replaceModelGroupSources(route, route.sources));
+      } else if (original) {
+        stored.set(id, { ...route, sources: original.sources, accountSettings: original.accountSettings, sourceOrder: original.sourceOrder });
+      }
+    }
+  }
+  return [...stored.values()];
+}
+
 export function writeModelGroupsConfig(
   config: ModelGroupsConfig,
   keep: readonly ModelGroupsKeptField[] = [],
+  sourceRouteEdits?: readonly ModelGroupSourceRouteEdit[],
 ): ModelGroupsConfig {
-  const before = readStored();
+  const before = readStoredModelGroupsConfig();
   const pick = <K extends ModelGroupsKeptField>(key: K) => (keep.includes(key) ? before[key] : config[key]);
   store.writePatch({
     routes: config.routes.filter((route) => !route.parent),
-    sourceRoutes: (pick('sourceRoutes') ?? []).filter((route) => !route.auto),
+    sourceRoutes: sourceRouteEdits
+      ? applySourceRouteEdits(before.sourceRoutes ?? [], config.sourceRoutes ?? [], sourceRouteEdits)
+      : (pick('sourceRoutes') ?? []).filter((route) => !route.auto),
     hiddenAuto: pick('hiddenAuto') ?? [],
+    autoName: pick('autoName') ?? {},
     autoStrategy: pick('autoStrategy') ?? {},
     autoSwitchOff: pick('autoSwitchOff') ?? [],
     autoSources: pick('autoSources') ?? {},

@@ -1,12 +1,4 @@
-/**
- * 设置 → IM 机器人 → 某平台 的「项目」与「谁来回复」(个人机器人)。
- *
- *   - imPersonalChannel:get           这个平台此刻的选择 + 可选的侧栏项目;
- *   - imPersonalChannel:set-project   只能选侧栏里的本机项目(或 null = 对话目录);
- *   - imPersonalChannel:set-companion 交给哪位伙伴(null = Cindy)。个人微信沿用 wechatBot:set-companion。
- * 改动广播 imPersonalChannel:changed, 设置页与主页列表据此刷新。
- */
-
+import { assertDesktopImWritable } from '../clientImControl.js';
 import { BrowserWindow, ipcMain } from 'electron';
 import { eq } from 'drizzle-orm';
 
@@ -42,7 +34,6 @@ async function listProjects(): Promise<PersonalChannelState['projects']> {
   const projects = await listProjectsForControl({ projectsOnly: true, all: true });
   return projects.map((project) => ({
     dir: project.workingDir,
-    // 与「项目与模型」同一个名字(跟随侧栏); 名表还没建起来时用目录名。
     name: imProjectAliasForDir(project.workingDir) ?? project.displayName,
   }));
 }
@@ -52,7 +43,6 @@ async function stateOf(channel: PersonalChannel, ownerKey = activeOwnerScopeKey(
   const projects = await listProjects();
   assertOwnerScopeSettledForWrite(ownerKey);
   const choice = readPersonalChannelChoice(channel);
-  // 只解析选中的那一个项目(可能要问另一台电脑), 没选项目不发请求。
   const alias = choice.projectDir ? imProjectAliasForDir(choice.projectDir) : null;
   const projectModel = alias ? (await resolveImProjectRoute(alias))?.model ?? null : null;
   assertOwnerScopeSettledForWrite(ownerKey);
@@ -75,11 +65,11 @@ function channelOf(payload: unknown): PersonalChannel {
 }
 
 async function setProject(channel: PersonalChannel, projectDir: unknown): Promise<PersonalChannelState> {
+  assertDesktopImWritable(channel);
   const ownerKey = activeOwnerScopeKey();
   assertOwnerScopeSettledForWrite(ownerKey);
   if (projectDir !== null && typeof projectDir !== 'string') throwIpcError('INVALID_PARAMS', 'projectDir is invalid');
   if (typeof projectDir === 'string') {
-    // 只认侧栏里的本机项目: 这份选择同时是「IM 能驱动哪个目录」的授权。
     const normalized = normalizeWorkingDirForStorage(projectDir);
     const projects = await listProjectsForControl({ projectsOnly: true, all: true });
     if (!normalized || !projects.some((p) => normalizeWorkingDirForStorage(p.workingDir) === normalized)) {
@@ -92,6 +82,7 @@ async function setProject(channel: PersonalChannel, projectDir: unknown): Promis
 }
 
 async function setCompanion(channel: PersonalChannel, botId: unknown): Promise<PersonalChannelState> {
+  assertDesktopImWritable(channel);
   const ownerKey = activeOwnerScopeKey();
   assertOwnerScopeSettledForWrite(ownerKey);
   if (channel === 'wechat') throwIpcError('INVALID_PARAMS', 'wechat uses wechatBot:set-companion');
@@ -115,7 +106,6 @@ async function setCompanion(channel: PersonalChannel, botId: unknown): Promise<P
   return broadcast(channel, ownerKey);
 }
 
-/** 仅广播某个个人渠道状态变化(例如移交伙伴后外部已清盘)。 */
 export async function broadcastPersonalChannelState(channel: PersonalChannel): Promise<void> {
   try {
     await broadcast(channel, activeOwnerScopeKey());
@@ -124,7 +114,6 @@ export async function broadcastPersonalChannelState(channel: PersonalChannel): P
   }
 }
 
-/** 解绑或移交个人机器人后清空该平台的项目与伙伴归属，并广播刷新设置页。 */
 export async function clearPersonalChannelState(channel: PersonalChannel, ownerKey: string): Promise<void> {
   try {
     assertOwnerScopeSettledForWrite(ownerKey);
@@ -135,7 +124,6 @@ export async function clearPersonalChannelState(channel: PersonalChannel, ownerK
   }
 }
 
-/** 伙伴被删除时，把设置页里交给这位伙伴的个人机器人安全切回普通任务并刷新界面。 */
 export async function clearPersonalChannelsForCompanion(botId: string, ownerKey: string): Promise<void> {
   assertOwnerScopeSettledForWrite(ownerKey);
   const channels = listPersonalChannelsForCompanion(botId);
@@ -151,7 +139,6 @@ export async function clearPersonalChannelsForCompanion(botId: string, ownerKey:
       try {
         await switchPersonalBotReplyTarget(channel, clear, { allowWhileBusy: true });
       } catch {
-        // 传输层尚未启动或正在切换时直接落盘，不阻塞伙伴删除。
         clear();
       }
       await broadcast(channel, ownerKey);

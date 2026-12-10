@@ -4,7 +4,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-/** Use the legacy hosted-search name only after the upstream advertises it in a schema rejection. */
 export function createCodexWebSearchDialectRecoveryRule(): RecoveryRule {
   return {
     id: 'responses_web_search_preview_dialect',
@@ -23,10 +22,14 @@ export function createCodexWebSearchDialectRecoveryRule(): RecoveryRule {
       const asPreview = (tool: unknown): unknown => isRecord(tool) && tool.type === 'web_search'
         ? { ...tool, type: 'web_search_preview' }
         : tool;
+      const choice = request.tool_choice;
+      const previewChoice = isRecord(choice) && choice.type === 'allowed_tools' && Array.isArray(choice.tools)
+        ? { ...choice, tools: choice.tools.map(asPreview) }
+        : asPreview(choice);
       return Buffer.from(JSON.stringify({
         ...request,
         tools: request.tools.map(asPreview),
-        ...(isRecord(request.tool_choice) ? { tool_choice: asPreview(request.tool_choice) } : {}),
+        ...(choice !== previewChoice ? { tool_choice: previewChoice } : {}),
       }));
     },
     applyOnUnmatchedRetry: false,

@@ -1,9 +1,19 @@
-import { isTerminalAgentErrorEvent, type AgentEvent, type Session } from '@cindy/maker-core';
-import type { RegionalMoney } from '../../shared/regionalMoney.js';
+import { acpHostProviderIdFromProviderId, isTerminalAgentErrorEvent, type AgentEvent, type Session } from '@cindy/maker-core';
+import { sumMoneyByCurrency, type RegionalMoney } from '../../shared/regionalMoney.js';
 import { buildTurnUsageDetails } from '../../shared/turnUsageDetails.js';
 import { captureDataOwnerBroadcastScope } from '../device-link/broadcast-tap.js';
+import { getSessionProvider } from '../maker-host/session-provider-store.js';
 import { mayRecordTurnUsage } from '../usage/turnUsageAdmission.js';
-import { rebroadcastTodaySpend, recordModelTurnUsage, recordTurnUsageOnMessage } from './turnUsagePorts.js';
+import {
+  rebroadcastTodaySpend,
+  recordModelTurnUsage,
+  recordSchedulerTurnCost,
+  recordSubscriptionCapacityTurn,
+  recordTurnUsageOnMessage,
+} from './turnUsagePorts.js';
+import type { UsageAttribution } from '../localDb/worker/opHandlers/modelUsageTx.js';
+import { takeCompanyTurn } from '../usage/companyTokenFacts.js';
+import { OTHER_PLUGIN } from '../product-token-usage/dimensions.js';
 
 function referenceValue(raw: unknown, tokens: number[]): RegionalMoney | undefined {
   if (!raw || typeof raw !== 'object') return;
@@ -52,9 +62,11 @@ export function recordSessionAcpTurnUsage(
   session: Session,
   event: AgentEvent,
   turnAssistantPersistId?: string,
+  tokenAttribution?: (model: string) => UsageAttribution,
+  pluginEngine?: { providerId: string; engineName?: string },
 ): void {
-  // The controller owns the task ledger even when another device hosts its engine.
   if (session.agentKind !== 'acp' || session.remoteHostId || event.runtimeRecovery) return;
+  if (acpHostProviderIdFromProviderId(pluginEngine?.providerId ?? getSessionProvider(session.id))?.startsWith('byok-')) return;
   const data = event.data as {
     type?: string;
     usageParts?: unknown;
@@ -71,8 +83,6 @@ export function recordSessionAcpTurnUsage(
   const total = usageDelta(data);
   if (!total) return;
   let deltas = [total];
-  // Verification or multi-prompt continuations can change the model or quote.
-  // The per-prompt receipts must collectively cover the reported total.
   if (Array.isArray(data.usageParts) && data.usageParts.length >= 2) {
     const parsed = data.usageParts.map(usageDelta);
     if (
@@ -85,24 +95,59 @@ export function recordSessionAcpTurnUsage(
     }
   }
 
+  const generation = event.sessionTurnGeneration ?? session.getTurnGeneration();
   if (isPromptEnd) {
-    const generation = event.sessionTurnGeneration ?? session.getTurnGeneration();
     if (generation <= (lastRecordedGeneration.get(session) ?? -1)) return;
     lastRecordedGeneration.set(session, generation);
   }
 
   const scope = captureDataOwnerBroadcastScope();
-  // ACP has already separated cache tokens from input in the prompt response.
   if (!mayRecordTurnUsage()) return;
+  const recordedAt = Date.now();
+  const recordCompanyUsage = isPromptEnd && !session.agentDeviceId ? takeCompanyTurn(session, generation) : undefined;
+  recordCompanyUsage?.(deltas.filter(delta => delta.model !== 'unknown').map(delta => ({
+    model: delta.model,
+    input: delta.inputTokensDelta,
+    output: delta.outputTokensDelta,
+    cacheRead: delta.cacheReadTokensDelta,
+    cacheWrite: delta.cacheCreateTokensDelta,
+  })));
   void Promise.all(deltas.map(delta => recordModelTurnUsage({
-    ...delta, agentKind: 'acp', sessionId: session.id,
+    ...delta, ...pluginEngine, agentKind: 'acp', sessionId: session.id,
+    attribution: session.agentDeviceId ? undefined
+      : tokenAttribution?.(delta.model) ?? { provider: OTHER_PLUGIN, billingSource: 'unknown' },
   }))).then(() => {
     if (mayRecordTurnUsage()) return rebroadcastTodaySpend(scope);
   });
+  if (!session.agentDeviceId) {
+    const providerId = getSessionProvider(session.id) ?? null;
+    for (const delta of deltas) {
+      recordSubscriptionCapacityTurn({
+        sessionId: session.id,
+        agentKind: 'acp',
+        providerId,
+        model: delta.model,
+        billingRoute: 'subscription',
+        money: delta.money,
+        tokens: {
+          inputTokens: delta.inputTokensDelta,
+          outputTokens: delta.outputTokensDelta,
+          cacheReadTokens: delta.cacheReadTokensDelta,
+          cacheCreateTokens: delta.cacheCreateTokensDelta,
+        },
+        atMs: recordedAt,
+      });
+    }
+  }
 
   if (!isPromptEnd || !turnAssistantPersistId) return;
   const models = deltas.map(delta => delta.model).filter(model => model !== 'unknown');
+  const acpProviderId = pluginEngine?.providerId ?? getSessionProvider(session.id) ?? undefined;
+  const acpProviderName = pluginEngine?.engineName?.trim() || undefined;
   const turnUsageDetails = buildTurnUsageDetails({
+    ...(acpProviderId ? { providerId: acpProviderId } : {}),
+    ...(acpProviderName ? { providerName: acpProviderName } : {}),
+    billingSource: 'subscription',
     inputTokens: total.inputTokensDelta,
     outputTokens: total.outputTokensDelta,
     cacheReadTokens: total.cacheReadTokensDelta,
@@ -114,10 +159,23 @@ export function recordSessionAcpTurnUsage(
     trace: data.generationTrace,
   });
   if (!turnUsageDetails) return;
-  void recordTurnUsageOnMessage({
+  const message = {
     sessionId: session.id,
     clientId: turnAssistantPersistId,
     turnUsageDetails,
     ...(event.turnOrigin?.kind === 'scheduler' ? { turnOrigin: event.turnOrigin } : {}),
-  });
+  };
+  const estimatedAmounts = sumMoneyByCurrency(deltas.flatMap(delta => delta.money ? [delta.money] : []))
+    .filter(money => money.amount >= 1e-10);
+  const [money] = estimatedAmounts;
+  if (money) {
+    void recordSchedulerTurnCost({
+      ...message,
+      money,
+      estimatedAmounts,
+      requireMessage: true,
+    });
+  } else {
+    void recordTurnUsageOnMessage(message);
+  }
 }
