@@ -4,6 +4,7 @@ import {
   buildCompletedPlanGuardNote,
   buildPlanReconcileNote,
   summarizeOpenPlan,
+  toPlanSourceMessages,
   type PlanReconcileCandidateRow,
 } from '../planReconcile';
 
@@ -116,6 +117,39 @@ describe('summarizeOpenPlan', () => {
     ]);
 
     expect(summary?.openSteps).toEqual(['Current work', 'Current next']);
+  });
+
+  it('preserves top-level SQLite toolUseId and JSON-parsed tool_result payloads in toPlanSourceMessages', () => {
+    const sourceMessages = toPlanSourceMessages([
+      {
+        clientId: 'tr-1',
+        role: 'tool_result',
+        content: 'Task #1 created successfully: Inspect logs',
+        createdAt: 1_700_000_001_000,
+        toolUseId: 'tc-1',
+      },
+      {
+        clientId: 'tr-2',
+        role: 'tool_result',
+        content: { tasks: [{ id: '1', subject: 'Inspect logs', status: 'in_progress' }] },
+        createdAt: 1_700_000_002_000,
+        toolUseId: 'tl-1',
+      },
+      {
+        clientId: 'tr-3',
+        role: 'tool_result',
+        content: { id: '2', text: 'Backup', status: 'completed' },
+        createdAt: 1_700_000_003_000,
+        toolUseId: 'tg-1',
+      },
+    ]);
+    expect(sourceMessages[0]?.toolUseId).toBe('tc-1');
+    expect(sourceMessages[1]?.toolUseId).toBe('tl-1');
+    expect(sourceMessages[1]?.content).toBe(
+      '{"tasks":[{"id":"1","subject":"Inspect logs","status":"in_progress"}]}',
+    );
+    expect(sourceMessages[2]?.toolUseId).toBe('tg-1');
+    expect(sourceMessages[2]?.content).toBe('{"id":"2","text":"Backup","status":"completed"}');
   });
 });
 

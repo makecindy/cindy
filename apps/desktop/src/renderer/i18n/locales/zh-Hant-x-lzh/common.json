@@ -16097,7 +16097,14 @@
           "earlierSteps_one": "… 前此 {{count}} 項未列",
           "earlierSteps_other": "… 前此 {{count}} 項未列",
           "recordTitle_one": "行跡 · {{count}} 項 · {{elapsed}}",
-          "recordTitle_other": "行跡 · {{count}} 項 · {{elapsed}}"
+          "recordTitle_other": "行跡 · {{count}} 項 · {{elapsed}}",
+          "planOmittedBefore_one": "… 前尚有 {{count}} 項",
+          "planOmittedBefore_other": "… 前尚有 {{count}} 項",
+          "planOmittedAfter_one": "… 後尚有 {{count}} 項",
+          "planOmittedAfter_other": "… 後尚有 {{count}} 項",
+          "planRecordTitle": "行跡 · {{completed}}/{{total}} · {{elapsed}}",
+          "recordTitleWithPlan_one": "行跡 · {{completed}}/{{total}} · {{count}} 項 · {{elapsed}}",
+          "recordTitleWithPlan_other": "行跡 · {{completed}}/{{total}} · {{count}} 項 · {{elapsed}}"
         },
         "images": {
           "notSent_one": "有 {{count}} 圖未能附而遣之。",

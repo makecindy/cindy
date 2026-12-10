@@ -55,6 +55,7 @@ import {
   appendTelegramGroupPlainSignature,
   createTelegramMessageLifecycle,
   type StreamingProcessRecord,
+  type StreamingReplaceOptions,
   type TelegramMessageLifecycle,
 } from '@cindy/im';
 import type { AgentEvent, SendOrigin } from '@cindy/maker-core';
@@ -75,6 +76,7 @@ import {
   REMOTE_AGENT_LOGGABLE_ERROR_REASONS,
   remoteAgentFailureLogReason,
 } from '../im/shared/turnRetryNotice.js';
+import type { TurnProgressMeta } from '../im/shared/turnPresenter.js';
 import { imText } from '../im/shared/imText.js';
 import { groupHistoryAccessForExternalKey } from './groupHistoryScope.js';
 import { isPathWithin } from './paths.js';
@@ -121,7 +123,7 @@ export interface HookContinuationWatchRequest {
   laneKind?: 'dm' | 'group';
   isDirAuthorized?: (dir: string) => boolean;
   onClaim: () => void;
-  onProgress: (text: string) => void;
+  onProgress: (text: string, meta?: TurnProgressMeta) => void;
   onSettling?: (origin?: SendOrigin, completion?: AgentEvent) => void;
   onEnd: (outcome: HookRunOutcome) => void;
   onAbandon: () => void;
@@ -165,7 +167,7 @@ export interface HookRunRequest {
   groupHistoryAccess?: GroupHistoryAccessScope;
   onProviderAccepted?: () => void | Promise<void>;
   onTurnTerminal?: () => void;
-  onProgress?: (text: string) => void;
+  onProgress?: (text: string, meta?: TurnProgressMeta) => void;
   onRuntimeRecovery?: (text: string) => Promise<boolean>;
   onQuestion?: (request: QuestionRequest, controls: QuestionControls) => Promise<void>;
   onInteraction?: (card: {
@@ -910,7 +912,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     accountGeneration: number,
     channel: 'telegram' | 'feishu' = 'telegram',
   ): {
-    update(markdown: string): void;
+    update(markdown: string, options?: StreamingReplaceOptions): void;
     finish(): void;
     publishFinal(
       input: ClientFinalInput,
@@ -954,7 +956,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       if (carrier) activeTurnCarriers.delete(carrier);
     };
     return {
-      update(markdown) {
+      update(markdown, options) {
         if (stopped || progressLost) return;
         const negotiated = telegramOpsNegotiated(connectionId, progressFeature);
         if (negotiated === undefined) return;
@@ -962,7 +964,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
           if (carrier) progressLost = true;
           return;
         }
-        ensureCarrier().update(markdown);
+        ensureCarrier().update(markdown, options);
       },
       finish() {
         carrier?.finish();
@@ -1616,12 +1618,25 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
           )
         : null;
 
-    const onProgress = (text: string): void => {
+    let sentStructuredPlan = false;
+    const onProgress = (text: string, meta?: TurnProgressMeta): void => {
       if (!isCurrentGeneration(task.accountGeneration)) return;
       if (messageLifecycle && !messageLifecycle.acceptProgress()) return;
       const send = sendFns.get(task.connectionId);
       if (send) send(makeTurnProgress({ requestId: task.requestId, text }));
-      turnCarrier?.update(text);
+      if (task.run.source?.im === 'feishu' && meta) {
+        if (meta.plan) {
+          sentStructuredPlan = true;
+          turnCarrier?.update(meta.textWithoutPlan, { plan: meta.plan });
+        } else if (sentStructuredPlan) {
+          sentStructuredPlan = false;
+          turnCarrier?.update(meta.textWithoutPlan, { plan: null });
+        } else {
+          turnCarrier?.update(text);
+        }
+      } else {
+        turnCarrier?.update(text);
+      }
     };
     const legacyCards: OfficialTelegramCardPublisherDeps['legacy'] = {
       open(card) {

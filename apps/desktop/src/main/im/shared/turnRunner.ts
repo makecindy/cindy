@@ -81,7 +81,7 @@ import type {
   IMAttachment,
   IMMessageEvent,
   InteractiveCardSpec,
-  StreamingProcessRecord,
+  StreamingFinalizeOptions,
   StreamingTextHandle,
 } from '@cindy/im';
 import { decodeFeishuLaneUserId, transformXdtRefs } from '@cindy/im';
@@ -106,7 +106,11 @@ import {
 import { beginGroupHistoryAccess, type GroupHistoryAccessScope } from './groupHistoryAccess';
 import { beginFeishuReplyFileScope, beginTelegramReplyMediaScope, beginChannelToolScope, readChannelToolScope, type ChannelToolScope } from './channelToolScope';
 import { prependHandoffToUserMessage, prependNoteToWireUserMessage } from '../../maker-ipc/agentHandoff';
-import { buildPlanReconcileNote, summarizeOpenPlan } from '../../maker-ipc/planReconcile';
+import {
+  buildPlanReconcileNote,
+  summarizeOpenPlan,
+  toPlanSourceMessages,
+} from '../../maker-ipc/planReconcile';
 import { peekGoalInactiveNote } from '../../goal-host/inactiveNote';
 import { isSilencedTurnEvent } from '../../maker-ipc/turnNotificationState';
 import { captureImAccountGeneration, isImAccountGenerationCurrent } from '../accountBoundary';
@@ -145,13 +149,17 @@ import {
   projectOutboundImText,
 } from './outboundRichAnswer';
 import {
+  applyPlanTerminalSnapshot,
   applyStatusTokenRate,
+  applyToolResultToActivity,
   buildActivityRecord,
+  buildPlanSnapshot,
   clearRunningIndicators,
   createTurnActivity,
   markActivityWriting,
   pushToolStep,
   renderActivity,
+  renderPlanMarkdown,
   setActivityNotice,
   setActivityTokenRate,
   tokenRateFromStatus,
@@ -252,6 +260,7 @@ interface TurnState {
   streamingHandlePromise: Promise<StreamingTextHandle | null> | null;
   streamingStartFailed: boolean;
   streamingOutputInvalidated: boolean;
+  sentStructuredPlan: boolean;
   outboundTurnToken: string | null;
   presenter: TurnPresenter;
   mediaAbsPaths: string[];
@@ -359,6 +368,7 @@ interface ScheduledTranspond {
   finalRouteCurrent?: () => Promise<boolean>;
   activity: TurnActivityState;
   activityTicker: ReturnType<typeof setInterval> | null;
+  sentStructuredPlan: boolean;
   buffer: string;
   mediaAbsPaths: string[];
   streamingHandle: StreamingTextHandle | null;
@@ -1364,6 +1374,7 @@ export function createTurnRunner(
       streamingHandle: null,
       streamingHandlePromise: null,
       streamingStartFailed: false,
+      sentStructuredPlan: false,
       outboundTurnToken: null,
       streamingOutputInvalidated: false,
       presenter: createTurnPresenter({ mode: 'buffer-replace', channel }),
@@ -1998,6 +2009,7 @@ export function createTurnRunner(
           const rows = await enqueueDurableWrite(rowId, `plan-reconcile-read:${rowId}`, () =>
             listMessagesForAgentHandoff(rowId, 1000),
           );
+          item.turn.presenter.seedPlanHistory(toPlanSourceMessages(rows));
           const summary = summarizeOpenPlan(rows);
           return summary ? buildPlanReconcileNote(summary) : null;
         } catch {
@@ -2981,7 +2993,7 @@ export function createTurnRunner(
   async function finalizeTurnStream(
     turn: TurnState,
     finalView: string,
-    process?: StreamingProcessRecord,
+    options?: StreamingFinalizeOptions,
   ): Promise<void> {
     const handle = turn.streamingHandle;
     if (!handle) return;
@@ -2989,7 +3001,7 @@ export function createTurnRunner(
       if (output.kind === 'rich-card') {
         for (const absPath of turn.mediaAbsPaths) handle.addExtraImageAbsPath?.(absPath);
       }
-      if (process) await handle.finalize(finalView, { process });
+      if (options && (options.process || options.plan)) await handle.finalize(finalView, options);
       else await handle.finalize(finalView);
     } catch (err) {
       if (output.kind === 'chunked-text') {
@@ -3484,7 +3496,7 @@ export function createTurnRunner(
           if ((event.data as { silentStop?: boolean } | null)?.silentStop === true) {
             return handleSilentStopDone(state, userId);
           }
-          return handleTurnDoneAsync(state, userId);
+          return handleTurnDoneAsync(state, userId, event);
         case 'error':
           if (!isTerminalAgentErrorEvent(event)) {
             return handleRetryNoticeEvent(turn, event);
@@ -3579,6 +3591,10 @@ export function createTurnRunner(
   function handleToolResultFullEvent(state: SessionState, turn: TurnState, event: AgentEvent): void {
     turn.hadOutput = true;
     state.hasObservedProgress = true;
+    if (turn.presenter.applyToolResultFull(event)) {
+      ensureActivityTicker(turn);
+      void ensureStreamingHandle(turn).then((h) => replaceTurnStream(h, turn));
+    }
     if (turn.allowedFileRoots.length === 0) return;
     const extraAbsPaths = collectToolResultImages(turn.mediaAbsPaths, event);
     if (extraAbsPaths.length === 0) return;
@@ -3605,13 +3621,53 @@ export function createTurnRunner(
     return extraAbsPaths;
   }
 
-  function composeStreamingView(turn: TurnState, final = turn.done): string {
+  function usesStructuredPlanPanel(turn: TurnState): boolean {
+    return channel === 'feishu' && turn.outputCardMessageId === null;
+  }
+
+  function composeStreamingView(
+    turn: TurnState,
+    final = turn.done,
+    options?: { includePlan?: boolean },
+  ): string {
     const rawBody = turn.outputCardPrefix
       ? turn.outputCardPrefix + turn.presenter.wholeText()
       : turn.presenter.wholeText();
     const body = composeOutboundBody(rawBody, final);
     if (turn.done) return body;
-    return turn.presenter.composeRunning(body);
+    return turn.presenter.composeRunning(body, options);
+  }
+
+  function hasVisibleTurnStreamContent(turn: TurnState): boolean {
+    return (
+      turn.sentStructuredPlan ||
+      turn.presenter.planSnapshot() !== null ||
+      turn.presenter.activity.totalSteps > 0 ||
+      turn.presenter.wholeText().trim().length > 0 ||
+      turn.presenter.activity.notice !== null ||
+      turn.presenter.activity.interactionNotice !== null
+    );
+  }
+
+  function replaceTurnStream(
+    handle: StreamingTextHandle | null | undefined,
+    turn: TurnState,
+  ): void {
+    if (!handle) return;
+    if (usesStructuredPlanPanel(turn)) {
+      const plan = turn.presenter.planSnapshot();
+      if (plan) {
+        turn.sentStructuredPlan = true;
+        handle.replace(composeStreamingView(turn, false, { includePlan: false }), { plan });
+        return;
+      }
+      if (turn.sentStructuredPlan) {
+        turn.sentStructuredPlan = false;
+        handle.replace(composeStreamingView(turn, false, { includePlan: false }), { plan: null });
+        return;
+      }
+    }
+    handle.replace(composeStreamingView(turn));
   }
 
   function composeOutboundBody(source: string, final: boolean): string {
@@ -3627,21 +3683,22 @@ export function createTurnRunner(
     if (!turn.presenter.applyToolUse(event)) return;
     turn.hadOutput = true;
     state.hasObservedProgress = true;
+    if (!hasVisibleTurnStreamContent(turn)) return;
     ensureActivityTicker(turn);
-    void ensureStreamingHandle(turn).then((h) => h?.replace(composeStreamingView(turn)));
+    void ensureStreamingHandle(turn).then((h) => replaceTurnStream(h, turn));
   }
 
   function showRecoveryNotice(turn: TurnState, notice: string): void {
     if (!setActivityNotice(turn.presenter.activity, notice)) return;
     ensureActivityTicker(turn);
-    void ensureStreamingHandle(turn).then((h) => h?.replace(composeStreamingView(turn)));
+    void ensureStreamingHandle(turn).then((h) => replaceTurnStream(h, turn));
   }
 
   function handleRetryNoticeEvent(turn: TurnState, event: AgentEvent): void {
     if (countsAsInTurnOverloadRetry(event.data)) turn.hadInTurnOverloadRetry = true;
     if (!turn.presenter.applyRetryNotice(event)) return;
     ensureActivityTicker(turn);
-    void ensureStreamingHandle(turn).then((h) => h?.replace(composeStreamingView(turn)));
+    void ensureStreamingHandle(turn).then((h) => replaceTurnStream(h, turn));
   }
 
   function ensureActivityTicker(turn: TurnState): void {
@@ -3651,7 +3708,7 @@ export function createTurnRunner(
         clearActivityTicker(turn);
         return;
       }
-      turn.streamingHandle?.replace(composeStreamingView(turn));
+      replaceTurnStream(turn.streamingHandle, turn);
     }, ACTIVITY_TICK_MS);
   }
 
@@ -3672,7 +3729,7 @@ export function createTurnRunner(
     if (turn.presenter.setInteractionNotice(notice)) {
       ensureActivityTicker(turn);
       void ensureStreamingHandle(turn).then((h) => {
-        if (!turn.done && state.queue[0] === turn) h?.replace(composeStreamingView(turn));
+        if (!turn.done && state.queue[0] === turn) replaceTurnStream(h, turn);
       });
     }
   }
@@ -3686,7 +3743,7 @@ export function createTurnRunner(
     let next: string | null = null;
     for (const value of turn.pendingInteractionNotices.values()) next = value;
     if (turn.presenter.setInteractionNotice(next) && !turn.done && state.queue[0] === turn) {
-      turn.streamingHandle?.replace(composeStreamingView(turn));
+      replaceTurnStream(turn.streamingHandle, turn);
     }
   }
 
@@ -3695,7 +3752,12 @@ export function createTurnRunner(
     turn.presenter.setInteractionNotice(null);
   }
 
-  function composeTranspondView(state: SessionState, t: ScheduledTranspond, final: boolean): string {
+  function composeTranspondView(
+    state: SessionState,
+    t: ScheduledTranspond,
+    final: boolean,
+    options?: { includePlan?: boolean },
+  ): string {
     const header = t.header;
     const publicBody = composeOutboundBody(t.buffer, final);
     const body = state.makerSession.remoteHostId
@@ -3704,12 +3766,34 @@ export function createTurnRunner(
     if (final) {
       return [header, body].filter(Boolean).join('\n\n');
     }
-    const act = renderActivity(t.activity, Date.now());
+    const act = renderActivity(t.activity, Date.now(), options);
     const parts: string[] = header ? [header] : [];
     if (act) parts.push(act);
     if (body) parts.push(body);
     if (header && parts.length > 1) return `${header}\n${parts.slice(1).join('\n\n')}`;
     return parts.join('\n\n');
+  }
+
+  function replaceTranspondStream(
+    handle: StreamingTextHandle | null | undefined,
+    state: SessionState,
+    t: ScheduledTranspond,
+  ): void {
+    if (!handle) return;
+    if (channel === 'feishu') {
+      const plan = buildPlanSnapshot(t.activity);
+      if (plan) {
+        t.sentStructuredPlan = true;
+        handle.replace(composeTranspondView(state, t, false, { includePlan: false }), { plan });
+        return;
+      }
+      if (t.sentStructuredPlan) {
+        t.sentStructuredPlan = false;
+        handle.replace(composeTranspondView(state, t, false, { includePlan: false }), { plan: null });
+        return;
+      }
+    }
+    handle.replace(composeTranspondView(state, t, false));
   }
 
   function ensureTranspondHandle(
@@ -3743,7 +3827,7 @@ export function createTurnRunner(
     if (!t || !richIm || t.held) return;
     void ensureTranspondHandle(state, t)
       .then((h) => {
-        if (state.scheduledTranspond === t) h.replace(composeTranspondView(state, t, false));
+        if (state.scheduledTranspond === t) replaceTranspondStream(h, state, t);
       })
       .catch((err) => log.warn('transpond refresh failed (non-fatal)', err));
   }
@@ -3774,6 +3858,7 @@ export function createTurnRunner(
         held: !!state.finalRouteCurrent || isSilencedTurnEvent(state.makerSession.id, event),
         activity: createTurnActivity(Date.now()),
         activityTicker: null,
+        sentStructuredPlan: false,
         buffer: '',
         mediaAbsPaths: [],
         streamingHandle: null,
@@ -3785,6 +3870,18 @@ export function createTurnRunner(
     const t = state.scheduledTranspond;
     switch (event.type) {
       case 'tool_result_full': {
+        const resultData = event.data as { toolUseId?: unknown; fullText?: unknown } | null;
+        if (
+          resultData &&
+          typeof resultData.fullText === 'string' &&
+          applyToolResultToActivity(
+            t.activity,
+            typeof resultData.toolUseId === 'string' ? resultData.toolUseId : undefined,
+            resultData.fullText,
+          )
+        ) {
+          refreshTranspondCard(state);
+        }
         if (state.makerSession.remoteHostId) return;
         const paths = collectToolResultImages(t.mediaAbsPaths, event);
         if (paths.length && richIm && !t.held) {
@@ -3811,15 +3908,19 @@ export function createTurnRunner(
           input?: unknown;
         } | null;
         if (!data || typeof data.toolName !== 'string') return;
-        pushToolStep(
-          t.activity,
-          data.toolName,
-          data.input,
-          typeof data.toolUseId === 'string' ? data.toolUseId : undefined,
-        );
+        if (
+          !pushToolStep(
+            t.activity,
+            data.toolName,
+            data.input,
+            typeof data.toolUseId === 'string' ? data.toolUseId : undefined,
+          )
+        ) {
+          return;
+        }
         if (richIm && !t.held && !t.activityTicker) {
           t.activityTicker = setInterval(() => {
-            t.streamingHandle?.replace(composeTranspondView(state, t, false));
+            replaceTranspondStream(t.streamingHandle, state, t);
           }, ACTIVITY_TICK_MS);
         }
         refreshTranspondCard(state);
@@ -3844,7 +3945,7 @@ export function createTurnRunner(
         {
           const notice = turnRetryNotice(event.data, { channel });
           if (notice !== null && setActivityNotice(t.activity, notice)) {
-            t.streamingHandle?.replace(composeTranspondView(state, t, false));
+            replaceTranspondStream(t.streamingHandle, state, t);
           }
         }
         return;
@@ -3910,7 +4011,22 @@ export function createTurnRunner(
       const handle = await ensureTranspondHandle(state, t);
       if (sessionStates.get(state.makerSession.id) !== state) return;
       if (t.held) for (const absPath of t.mediaAbsPaths) handle.addExtraImageAbsPath?.(absPath);
-      await handle.finalize(body);
+      const completionPlan = (completion?.data as { plan?: unknown } | null | undefined)?.plan;
+      if (Array.isArray(completionPlan)) applyPlanTerminalSnapshot(t.activity, completionPlan);
+      const transpondProcess =
+        !errMsg && channel === 'feishu' && body.trim() && t.activity.plan.length > 0
+          ? buildActivityRecord(t.activity, Date.now())
+          : null;
+      const transpondErrorPlan = errMsg ? buildPlanSnapshot(t.activity) : null;
+      const structuredTranspondErrorPlan =
+        transpondErrorPlan && channel === 'feishu' ? transpondErrorPlan : null;
+      const finalBody =
+        transpondErrorPlan && !structuredTranspondErrorPlan
+          ? [renderPlanMarkdown(transpondErrorPlan), body].filter(Boolean).join('\n\n')
+          : body;
+      if (transpondProcess) await handle.finalize(finalBody, { process: transpondProcess });
+      else if (structuredTranspondErrorPlan) await handle.finalize(finalBody, { plan: structuredTranspondErrorPlan });
+      else await handle.finalize(finalBody);
     } catch (err) {
       if (deliveryGeneration !== null && isImAccountGenerationCurrent(deliveryGeneration) &&
           sessionStates.get(state.makerSession.id) === state) {
@@ -4510,7 +4626,7 @@ export function createTurnRunner(
       turn.hadOutput = true;
       state.hasObservedProgress = true;
     }
-    void ensureStreamingHandle(turn).then((h) => h?.replace(composeStreamingView(turn)));
+    void ensureStreamingHandle(turn).then((h) => replaceTurnStream(h, turn));
   }
 
   function ensureStreamingHandle(turn: TurnState): Promise<StreamingTextHandle | null> {
@@ -5098,9 +5214,21 @@ export function createTurnRunner(
     }
   }
 
-  async function handleTurnDoneAsync(state: SessionState, userId: string): Promise<void> {
+  async function handleTurnDoneAsync(
+    state: SessionState,
+    userId: string,
+    completion?: AgentEvent,
+  ): Promise<void> {
     const turn = state.queue.shift();
     if (!turn) return;
+    if (completion) turn.presenter.applyDone(completion);
+    const completionData = completion?.data as { cancelled?: unknown; stopReason?: unknown } | null | undefined;
+    const aborted =
+      turn.stopRequested === true ||
+      turn.terminalKind === 'aborted' ||
+      completionData?.cancelled === true ||
+      completionData?.stopReason === 'cancelled';
+    if (aborted) clearRunningIndicators(turn.presenter.activity);
     state.hasObservedProgress = true;
     userId = turn.userId;
     clearOverloadRetryTimer(turn);
@@ -5119,7 +5247,13 @@ export function createTurnRunner(
     if (!turn.streamingHandle && turn.mediaAbsPaths.length > 0) {
       await ensureStreamingHandle(turn);
     }
-    const finalView = composeStreamingView(turn);
+    const abortedPlan = aborted ? turn.presenter.planSnapshot() : null;
+    const structuredAbortedPlan = abortedPlan && usesStructuredPlanPanel(turn) ? abortedPlan : null;
+    const rawFinalView = composeStreamingView(turn);
+    const finalView =
+      abortedPlan && !structuredAbortedPlan
+        ? [renderPlanMarkdown(abortedPlan), rawFinalView].filter(Boolean).join('\n\n')
+        : rawFinalView;
     if (turn.streamingOutputInvalidated) {
     } else if (output.kind === 'rich-card' && output.commitFinal && turn.userMessageId) {
       turn.streamingHandle?.close();
@@ -5131,11 +5265,23 @@ export function createTurnRunner(
         log.warn(`[${channel}/turn] durable final output failed: ${error instanceof Error ? error.message : 'unknown'}`);
       }
     } else if (turn.streamingHandle) {
-      const process =
-        output.kind === 'rich-card' && finalView.trim()
-          ? buildActivityRecord(turn.presenter.activity, Date.now())
-          : null;
-      await finalizeTurnStream(turn, finalView.trim() ? finalView : '', process ?? undefined);
+      if (structuredAbortedPlan) {
+        await finalizeTurnStream(
+          turn,
+          finalView.trim() ? finalView : '',
+          { plan: structuredAbortedPlan },
+        );
+      } else {
+        const process =
+          !aborted && output.kind === 'rich-card' && finalView.trim()
+            ? buildActivityRecord(turn.presenter.activity, Date.now())
+            : null;
+        await finalizeTurnStream(
+          turn,
+          finalView.trim() ? finalView : '',
+          process ? { process } : undefined,
+        );
+      }
     } else if (!finalView.trim() && turn.mediaAbsPaths.length === 0) {
       try {
         if (output.kind === 'chunked-text') {
@@ -5251,10 +5397,11 @@ export function createTurnRunner(
         log.warn(`[${channel}/turn] durable final output failed: ${error instanceof Error ? error.message : 'unknown'}`);
       }
     } else if (turn?.streamingHandle) {
-      const view = composeStreamingView(turn, true);
+      const plan = usesStructuredPlanPanel(turn) ? turn.presenter.planSnapshot() : null;
+      const view = composeStreamingView(turn, true, { includePlan: !plan });
       const errorLine = imText('imBot.text.shared.turn.error', { message: msg });
       const body = view ? `${view}\n\n${errorLine}` : errorLine;
-      await finalizeTurnStream(turn, body);
+      await finalizeTurnStream(turn, body, plan ? { plan } : undefined);
     } else {
       try {
         if (output.kind === 'chunked-text') {
@@ -5764,8 +5911,9 @@ export function createTurnRunner(
       }
     }
     if (turn.streamingHandle) {
-      const view = composeStreamingView(turn, true);
-      await finalizeTurnStream(turn, view);
+      const plan = usesStructuredPlanPanel(turn) ? turn.presenter.planSnapshot() : null;
+      const view = composeStreamingView(turn, true, { includePlan: !plan });
+      await finalizeTurnStream(turn, view, plan ? { plan } : undefined);
     } else if (output.kind === 'chunked-text' && turn.chunkedReplyBegun) {
       try {
         await output.commitFinal({

@@ -6109,6 +6109,57 @@ describe('官方 Telegram 进度消息由客户端渲染(telegram-progress-ops-v
       vi.useRealTimers();
     }
   });
+
+  it('官方飞书进度带 plan 元数据时在 msg.op 卡片里拆成独立展开面板，turn.progress 仍带完整 Markdown', async () => {
+    vi.useFakeTimers();
+    try {
+      const fr = fakeRunner();
+      const { d } = makeDispatcher({ runner: fr.runner });
+      const c = collector();
+      d.onConnected('conn-1', c.send, [
+        HOOK_FEATURE_MESSAGE_OPS,
+        'feishu-progress-ops-v1',
+        'feishu-final-ops-v1',
+      ]);
+      d.handleDispatch(
+        'conn-1',
+        dispatch({
+          externalKey: 'feishu:dm:cli_app:ou_user:g1',
+          source: { im: 'feishu' },
+        }),
+        c.send,
+      );
+      await tick();
+      const plan = {
+        title: '1/2 · 执行核对',
+        items: [
+          { content: '准备环境', status: 'completed' as const },
+          { content: '执行核对', status: 'in_progress' as const },
+        ],
+      };
+      fr.calls[0].onProgress!(
+        '**1/2 · 执行核对**\n☑ 准备环境\n◉ **执行核对**\n\n---\n⚙️ 工作中 · 1 项 · 3s\n> ▸ 读取 a.ts',
+        {
+          textWithoutPlan: '⚙️ 工作中 · 1 项 · 3s\n> ▸ 读取 a.ts',
+          plan,
+        },
+      );
+      expect(c.ofType('turn.progress')[0]?.payload.text).toContain('☑ 准备环境');
+      await vi.advanceTimersByTimeAsync(1_500);
+
+      const [op] = progressOps(c.sent);
+      expect(op).toBeDefined();
+      const action = op!.payload.action as { kind: 'send'; text: string };
+      const card = JSON.parse(action.text) as { body: { elements: Array<{ tag: string; expanded?: boolean; content?: string }> } };
+      expect(card.body.elements.map((el) => el.tag)).toEqual(['collapsible_panel', 'markdown']);
+      expect(card.body.elements[0]?.expanded).toBe(true);
+      expect(card.body.elements[1]?.content).toBe('⚙️ 工作中 · 1 项 · 3s\n> ▸ 读取 a.ts');
+      fr.finish();
+      await tick();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('official IM question capability', () => {

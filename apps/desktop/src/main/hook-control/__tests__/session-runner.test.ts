@@ -2966,6 +2966,81 @@ describe('进度快照(turn.progress 链路)', () => {
     }
   });
 
+  it('任务进度清单与日常工具流水区分输出，并在终稿 process 记录中保留最终计划', async () => {
+    setMainLocale('zh-CN');
+    vi.useFakeTimers();
+    try {
+      fakeMaker.createSession.mockImplementationOnce(async (opts: { id?: string }) =>
+        makeManualSession(opts.id ?? 'sess-plan'),
+      );
+      const frames: Array<{ text: string; meta?: { textWithoutPlan: string; plan: unknown } }> = [];
+      const runner = createMakerHookSessionRunner({ log });
+      const p = runner.run(
+        baseReq({
+          source: { im: 'feishu' },
+          onProgress: (text, meta) => {
+            frames.push({ text, meta });
+          },
+        }),
+      );
+      await flush();
+      const cb = h.eventCbs.get('sess-new')!;
+      expect(cb).toBeTypeOf('function');
+
+      cb({
+        type: 'tool_use',
+        data: {
+          toolUseId: 'plan:t-hook',
+          toolName: 'update_plan',
+          input: {
+            plan: [
+              { step: '准备环境', status: 'completed' },
+              { step: '运行核对', status: 'in_progress' },
+            ],
+          },
+        },
+      });
+      cb({
+        type: 'tool_use',
+        data: { toolUseId: 'read-1', toolName: 'Read', input: { file_path: 'D:/repo/a.ts' } },
+      });
+      await vi.advanceTimersByTimeAsync(1500);
+
+      expect(frames.length).toBeGreaterThanOrEqual(1);
+      const latest = frames.at(-1)!;
+      expect(latest.text).toContain('**1/2 · 运行核对**');
+      expect(latest.text).toContain('☑ 准备环境');
+      expect(latest.text).toContain('◉ **运行核对**');
+      expect(latest.text).toContain('\n\n---\n⚙️ ');
+      expect(latest.meta?.plan).toEqual({
+        title: '1/2 · 运行核对',
+        items: [
+          { content: '准备环境', status: 'completed' },
+          { content: '运行核对', status: 'in_progress' },
+        ],
+      });
+      expect(latest.meta?.textWithoutPlan).toContain('> ▸ 读取 a.ts');
+      expect(latest.meta?.textWithoutPlan).not.toContain('☑ 准备环境');
+
+      cb({ type: 'text', data: { text: '全部完成。', isFinal: true } });
+      cb({
+        type: 'done',
+        data: {
+          plan: [
+            { step: '准备环境', status: 'completed' },
+            { step: '运行核对', status: 'completed' },
+          ],
+        },
+      });
+      const outcome = await p;
+      expect(outcome.status).toBe('ok');
+      expect(outcome.process?.plan?.title).toBe('2/2 · 运行核对');
+      expect(outcome.process?.lines).toEqual(['✓ 读取 a.ts']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('官方 Telegram 运行中累计多段正文，done 立即冲刷节流窗里的最后答案', async () => {
     setMainLocale('zh-CN');
     vi.useFakeTimers();

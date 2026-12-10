@@ -225,9 +225,9 @@ export function createOfficialFeishuTurnCarrier(
   };
 
   return {
-    update(markdown) {
+    update(markdown, options) {
       if (!isProgressLive()) return;
-      carrier.replace(markdown);
+      carrier.replace(markdown, options);
     },
     finish: close,
     async publishFinal(input: ClientFinalInput) {

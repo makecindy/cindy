@@ -16182,7 +16182,14 @@
           "earlierSteps_one": "… {{count}} früherer Schritt nicht angezeigt",
           "earlierSteps_other": "… {{count}} frühere Schritte nicht angezeigt",
           "recordTitle_one": "Verlauf · {{count}} Schritt · {{elapsed}}",
-          "recordTitle_other": "Verlauf · {{count}} Schritte · {{elapsed}}"
+          "recordTitle_other": "Verlauf · {{count}} Schritte · {{elapsed}}",
+          "planOmittedBefore_one": "… {{count}} früherer Schritt ausgeblendet",
+          "planOmittedBefore_other": "… {{count}} frühere Schritte ausgeblendet",
+          "planOmittedAfter_one": "… {{count}} weiterer Schritt ausgeblendet",
+          "planOmittedAfter_other": "… {{count}} weitere Schritte ausgeblendet",
+          "planRecordTitle": "Verlauf · {{completed}}/{{total}} · {{elapsed}}",
+          "recordTitleWithPlan_one": "Verlauf · {{completed}}/{{total}} · {{count}} Schritt · {{elapsed}}",
+          "recordTitleWithPlan_other": "Verlauf · {{completed}}/{{total}} · {{count}} Schritte · {{elapsed}}"
         },
         "images": {
           "notSent_one": "{{count}} Bild konnte nicht als Anhang gesendet werden.",

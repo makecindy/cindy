@@ -55,7 +55,11 @@ import {
   prependHandoffToUserMessage,
   prependNoteToWireUserMessage,
 } from '../maker-ipc/agentHandoff.js';
-import { summarizeOpenPlan, buildPlanReconcileNote } from '../maker-ipc/planReconcile.js';
+import {
+  summarizeOpenPlan,
+  buildPlanReconcileNote,
+  toPlanSourceMessages,
+} from '../maker-ipc/planReconcile.js';
 import { peekGoalInactiveNote } from '../goal-host/inactiveNote.js';
 import { toDesktopSessionDispatchOutcome } from '../maker-host/send-outcome.js';
 import {
@@ -1968,6 +1972,7 @@ export function createMakerHookSessionRunner(
               const rows = await readImRuntimePorts().enqueueDurableWrite(session.id, `plan-reconcile-read:${session.id}`, () =>
                 listMessagesForAgentHandoff(session.id, 1000),
               );
+              sharedPresenter.seedPlanHistory(toPlanSourceMessages(rows));
               const summary = summarizeOpenPlan(rows);
               return summary ? buildPlanReconcileNote(summary) : null;
             } catch {
@@ -2776,8 +2781,8 @@ function beginContinuationWatch(
   const observer = observeHookTurn(session, {
     onTurnTerminal: req.onSettling,
     renderCapabilities: EXTERNAL_IM_RENDER_CAPABILITIES,
-    onProgress: (text) => {
-      if (claimed) req.onProgress(text);
+    onProgress: (text, meta) => {
+      if (claimed) req.onProgress(text, meta);
     },
     ...(useTelegramProgressParity
       ? { progressBodyMode: 'whole' as const, flushProgressOnDone: true }
