@@ -1,5 +1,5 @@
 import { useId, type ReactNode } from 'react';
-import { CornerDownRight, MessageSquare } from 'lucide-react';
+import { ChevronRight, CornerDownRight, MessageSquare } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { formatBotMessageGroupTime } from '@cindy/maker-shared/botTimeline';
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
@@ -82,6 +82,91 @@ export function BotGroupThreadPreview({ message, members, onOpen }: {
         <time className="min-w-0 truncate text-12 text-[var(--text-tertiary)]" dateTime={lastReplyIso} title={formatAbsolute(lastReplyIso)}>
           {formatBotMessageGroupTime(lastReplyAt, i18n.language)}
         </time>
+      ) : null}
+      {replies.length ? (
+        <span id={linesId} className="sr-only">
+          {replies.slice(-2).map(reply => <span key={reply.id}>{reply.authorName}: <ReplySummary reply={reply} />. </span>)}
+        </span>
+      ) : null}
+    </button>
+  );
+}
+
+export function BotGroupTopicCardFooter({ message, members, onOpen }: {
+  message: BotGroupMessageView; members: readonly BotGroupMemberView[]; onOpen: () => void;
+}) {
+  const { t, i18n } = useTranslation();
+  const linesId = useId();
+  const count = message.replyCount ?? 0;
+  const replies = message.threadPreview?.replies ?? [];
+  const latestAt = replies.at(-1)?.createdAt;
+  const unreadCount = message.threadUnread?.count ?? 0;
+  const lastReplyAt = !unreadCount && latestAt !== undefined ? latestAt : undefined;
+  const lastReplyIso = lastReplyAt !== undefined ? new Date(lastReplyAt).toISOString() : undefined;
+  const repliers = message.threadPreview?.responders ?? replies.filter((reply, index) =>
+    replies.findIndex(other => (other.authorBotId ?? other.authorName) === (reply.authorBotId ?? reply.authorName)) === index).slice(-3);
+
+  return (
+    <button
+      type="button"
+      data-testid="bot-group-topic-reply-bar"
+      data-thread-preview={count > 0 ? message.id : undefined}
+      {...{ [SHARE_EXCLUDE_ATTR]: '' }}
+      aria-label={count > 0 ? t(key('open'), { count }) : t('bots.groupChat.topicCard.replyTopic')}
+      aria-describedby={replies.length ? linesId : undefined}
+      onClick={onOpen}
+      className={cn(
+        'group/topic-footer flex w-full min-w-0 select-none items-center justify-between gap-3 border-t border-[var(--border-default)] px-4 py-2.5 text-left text-12 leading-[1.667] transition-colors hover:bg-[var(--surface-hover-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] sm:px-5',
+      )}
+    >
+      <span className="flex min-w-0 flex-1 items-center gap-2">
+        {count > 0 ? (
+          <>
+            {repliers.length ? (
+              <span aria-hidden className="flex shrink-0 items-center -space-x-1.5">
+                {repliers.map(reply => {
+                  const member = memberFor(members, reply.authorBotId);
+                  return (
+                    <BotAvatar
+                      key={reply.id}
+                      size="xs"
+                      className="h-[18px] w-[18px] text-11 ring-2 ring-[var(--surface-elevated)]"
+                      bot={{ name: reply.authorName, avatar: member?.avatar ?? null, avatarUrl: member?.avatarUrl, avatarColor: member?.avatarColor ?? null }}
+                    />
+                  );
+                })}
+              </span>
+            ) : (
+              <MessageSquare size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />
+            )}
+            <span className="shrink-0 font-medium tabular-nums text-[var(--text-primary)]">
+              {t('bots.groupChat.server.replyCount', { count })}
+            </span>
+            {unreadCount > 0 ? (
+              <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 text-11 font-medium tabular-nums text-[var(--text-primary)]">
+                {t('bots.groupChat.server.thread.newReplies', { count: unreadCount })}
+              </span>
+            ) : null}
+            {lastReplyAt !== undefined ? (
+              <time className="min-w-0 truncate text-12 text-[var(--text-tertiary)]" dateTime={lastReplyIso} title={formatAbsolute(lastReplyIso)}>
+                {formatBotMessageGroupTime(lastReplyAt, i18n.language)}
+              </time>
+            ) : null}
+          </>
+        ) : (
+          <>
+            <MessageSquare size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)] transition-colors group-hover/topic-footer:text-[var(--text-secondary)]" />
+            <span className="text-12 text-[var(--text-secondary)] transition-colors group-hover/topic-footer:text-[var(--text-primary)]">
+              {t('bots.groupChat.topicCard.replyTopic')}
+            </span>
+          </>
+        )}
+      </span>
+      {count > 0 ? (
+        <span className="inline-flex shrink-0 items-center gap-0.5 text-12 text-[var(--text-tertiary)] transition-colors group-hover/topic-footer:text-[var(--text-secondary)]">
+          <span>{t('bots.groupChat.topicCard.replyTopic')}</span>
+          <ChevronRight size={13} aria-hidden />
+        </span>
       ) : null}
       {replies.length ? (
         <span id={linesId} className="sr-only">

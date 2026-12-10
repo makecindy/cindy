@@ -3,7 +3,9 @@ import {
   UDP_RELAY_DOWN, UDP_RELAY_PROBE_ACK, UDP_RELAY_REGISTER_ACK, encodeUdpProbe, encodeUdpRegister, encodeUdpUp, isUdpRelayPacket,
   udpRelayPeerHash, verifyUdpDown, verifyUdpProbeAck, verifyUdpRegisterAck, type UdpRelayCredentials,
 } from '@cindy/agent-net-relay/client';
-import { resolveUdpHost, splitHostPort } from './stun.js';
+import { selectRelayServerAddress } from './doh.js';
+import { resolveUdpHosts, splitHostPort } from './stun.js';
+export { selectRelayServerAddress } from './doh.js';
 
 const REGISTER_RETRY_MS = 1_000;
 const REGISTER_SLOW_RETRY_MS = 5_000;
@@ -31,6 +33,7 @@ const STALL_COUNT = 2;
 const RETRANSMIT_WINDOW_MS = 5_000;
 const RETRANSMIT_MIN_SEGMENTS = 6;
 const RETRANSMIT_MIN_SHARE = 0.25;
+const HEALTHY_PEER_MIN_ACK_BYTES = 1_200;
 const HIGH_RTT_MS = 500;
 const MIN_HEALTHY_PROGRESS_WINDOWS = 3;
 export const RELAY_UDP_DATA_COOLDOWNS_MS = [30_000, 5 * 60_000, 30 * 60_000] as const;
@@ -53,6 +56,7 @@ export interface RelayUdpOptions {
   peers(): readonly string[];
   deliver(relayId: string, datagram: Uint8Array): void;
   resolveHost?(host: string): Promise<string>;
+  resolveHosts?(host: string): Promise<readonly string[]>;
   relayedSendCounters?(): SendCounters;
 }
 
@@ -101,6 +105,7 @@ export interface RelayUdpSuspension { reason: 'data-silence' | 'request-timeouts
 
 export class RelayUdpPath {
   private server: Address | null = null;
+  private preferAlternateServer = false;
   private credentials: UdpRelayCredentials | null = null;
   private counter = 0n;
   private upCounter = 0n;
@@ -135,6 +140,7 @@ export class RelayUdpPath {
   private suspensionReason: RelayUdpSuspension['reason'] = 'data-silence';
   private suspensions = 0;
   private stalls: number[] = [];
+  private readonly stalledPeers = new Map<string, number>();
   private receivedUdpDatagrams = 0;
   private healthySince: number | null = null;
   private lastHealthyProgressAt = Number.NEGATIVE_INFINITY;
@@ -184,7 +190,9 @@ export class RelayUdpPath {
     const now = performance.now();
     this.suspendedUntil = Number.NEGATIVE_INFINITY;
     this.suspensions = 0;
+    this.preferAlternateServer = false;
     this.stalls = [];
+    this.stalledPeers.clear();
     this.silentSince = null;
     this.silentResends = 0;
     this.provenAddress = false;
@@ -205,13 +213,21 @@ export class RelayUdpPath {
     if (this.server && this.credentials) this.register();
   }
 
-  noteStall(): void {
+  noteStall(peerId?: string): void {
     if (!this.up) return;
     const now = performance.now();
     this.clearHealthyProgress();
     this.stalls = this.stalls.filter((at) => now - at < STALL_WINDOW_MS);
+    for (const [id, at] of this.stalledPeers) {
+      if (now - at >= STALL_WINDOW_MS) this.stalledPeers.delete(id);
+    }
     this.stalls.push(now);
-    if (this.stalls.length >= STALL_COUNT) this.reportAnomaly('request-timeouts', now);
+    if (peerId) this.stalledPeers.set(peerId, now);
+    const multiPeer = this.stalledPeers.size >= 2;
+    if (this.stalls.length >= STALL_COUNT || multiPeer) {
+      this.stalls = [];
+      this.reportAnomaly('request-timeouts', now, multiPeer);
+    }
   }
 
   noteInbound(viaUdp: boolean): void {
@@ -317,6 +333,7 @@ export class RelayUdpPath {
     this.silentSince = null;
     this.silentResends = 0;
     this.stalls = [];
+    this.stalledPeers.clear();
     this.unackedStreakAt = Number.NEGATIVE_INFINITY;
     this.resetSendWindow();
     if (!wasUp && this.up) this.register();
@@ -340,9 +357,9 @@ export class RelayUdpPath {
     this.options.sendUdp(this.server, encodeUdpProbe(this.credentials, this.probeCounter));
   }
 
-  private reportAnomaly(reason: Exclude<RelayUdpSuspension['reason'], 'probe-failed'>, now: number): void {
+  private reportAnomaly(reason: Exclude<RelayUdpSuspension['reason'], 'probe-failed'>, now: number, multiPeer = false): void {
     if (!this.probeSupported) {
-      if (reason === 'request-timeouts' && now - this.lastHealthyPeerAt <= RETRANSMIT_WINDOW_MS) {
+      if (reason === 'request-timeouts' && !multiPeer && now - this.lastHealthyPeerAt <= RETRANSMIT_WINDOW_MS) {
         this.stalls = [];
         return;
       }
@@ -352,6 +369,7 @@ export class RelayUdpPath {
     this.silentSince = null;
     this.silentResends = 0;
     this.stalls = [];
+    this.stalledPeers.clear();
     this.unackedStreakAt = Number.NEGATIVE_INFINITY;
     if (now - this.probeAckedAt < PROBE_FRESH_MS) {
       this.resetSendWindow();
@@ -367,14 +385,26 @@ export class RelayUdpPath {
     if (!host || !Number.isInteger(port) || port < 1 || port > 65_535) { this.nextResolveAt = Number.POSITIVE_INFINITY; return; }
     this.resolving = true;
     try {
-      const address = this.options.resolveHost ? await this.options.resolveHost(host) : await resolveUdpHost(host);
+      const candidates = this.options.resolveHosts
+        ? await this.options.resolveHosts(host)
+        : this.options.resolveHost
+          ? [await this.options.resolveHost(host)]
+          : await resolveUdpHosts(host);
       if (this.closed) return;
       const now = performance.now();
+      const unackedDown = this.unackedSince !== null && now - this.unackedSince >= UNACKED_DOWN_MS;
+      const preferAlt = this.preferAlternateServer || unackedDown;
+      const address = selectRelayServerAddress(this.server?.port === port ? this.server.address : null, candidates, preferAlt);
+      if (!address) throw new Error(`NO_UDP_HOST_ADDRESS: ${host}`);
       this.resolvedAt = now;
       this.nextResolveAt = now + RESOLVE_REFRESH_MS;
       this.resolveRetryMs = RESOLVE_RETRY_FIRST_MS;
-      if (this.server?.address === address && this.server.port === port) return;
+      if (this.server?.address === address && this.server.port === port) {
+        if (preferAlt && candidates.length <= 1) this.preferAlternateServer = false;
+        return;
+      }
       this.server = { address, port };
+      this.preferAlternateServer = false;
       this.resetRegistration();
       this.tick();
     } catch {
@@ -387,6 +417,8 @@ export class RelayUdpPath {
     this.resetSendWindow();
     this.silentSince = null;
     this.silentResends = 0;
+    this.stalls = [];
+    this.stalledPeers.clear();
     this.cookie = null;
     this.provenAddress = false;
     this.probeVerified = false;
@@ -403,7 +435,8 @@ export class RelayUdpPath {
   private tick(): void {
     if (this.closed) return;
     const now = performance.now();
-    const downTooLong = this.server !== null && this.credentials !== null && !this.up && now - this.resolvedAt >= RESOLVE_WHEN_DOWN_MS
+    const downTooLong = this.server !== null && this.credentials !== null && !this.up && now >= this.suspendedUntil
+      && now - this.resolvedAt >= RESOLVE_WHEN_DOWN_MS
       && (this.unackedSince === null || now - this.unackedSince >= RESOLVE_WHEN_DOWN_MS);
     const canRefreshEarly = downTooLong && this.resolveRetryMs === RESOLVE_RETRY_FIRST_MS;
     if (!this.resolving && (now >= this.nextResolveAt || canRefreshEarly)) void this.resolve();
@@ -435,16 +468,21 @@ export class RelayUdpPath {
       if (now - this.registeredAt >= KEEPALIVE_MS) this.register();
       return;
     }
+    if (this.suspendedUntil > Number.NEGATIVE_INFINITY) {
+      const expiredAt = this.suspendedUntil;
+      this.suspendedUntil = Number.NEGATIVE_INFINITY;
+      if (this.preferAlternateServer && !this.resolving) this.nextResolveAt = now;
+      if (!this.probeSupported && this.registeredAt < expiredAt) {
+        this.register();
+        return;
+      }
+    }
     if (this.probeSupported && !this.probeVerified) {
       const regInterval = this.unackedSince !== null || !this.provenAddress
         ? (this.unackedSince !== null && now - this.unackedSince >= SLOW_RETRY_AFTER_MS ? REGISTER_SLOW_RETRY_MS : REGISTER_RETRY_MS)
         : KEEPALIVE_MS;
       if (now - this.registeredAt >= regInterval) this.register();
       if (this.provenAddress && now - this.ackedAt < ACK_FRESH_MS && this.probeTiming === null) this.startProbe(now);
-      return;
-    }
-    if (this.suspendedUntil > Number.NEGATIVE_INFINITY && this.registeredAt < this.suspendedUntil) {
-      this.register();
       return;
     }
     const interval = this.unackedSince !== null || !this.up
@@ -459,7 +497,8 @@ export class RelayUdpPath {
     const last = this.sendSamples.at(-1);
     if (last && (now - last.at >= RETRANSMIT_WINDOW_MS || counters.retransmitted < last.retransmitted
       || counters.sent < last.sent || counters.acknowledgedBytes < last.acknowledgedBytes)) {
-      this.resetSendWindow();
+      this.sendSamples.length = 0;
+      this.unackedStreakAt = Number.NEGATIVE_INFINITY;
     }
     this.sendSamples.push({ at: now, received: this.receivedUdpDatagrams, ...counters });
     while (this.sendSamples.length > 1 && now - this.sendSamples[1].at >= RETRANSMIT_WINDOW_MS) this.sendSamples.shift();
@@ -468,21 +507,23 @@ export class RelayUdpPath {
     const retransmitted = counters.retransmitted - first.retransmitted;
     const sent = counters.sent - first.sent;
     const acked = counters.acknowledgedBytes - first.acknowledgedBytes;
-    const anotherPeerHealthy = this.hasHealthyRelayedPeer(first.peers, counters.peers);
+    const { healthyPeers, degradedPeers } = this.classifyRelayedPeers(first.peers, counters.peers);
+    const anotherPeerHealthy = (counters.peers?.size ?? 0) >= 2 && healthyPeers > 0 && degradedPeers <= 1;
     if (anotherPeerHealthy) this.lastHealthyPeerAt = now;
+    else if (degradedPeers >= 2) this.lastHealthyPeerAt = Number.NEGATIVE_INFINITY;
     const highRetransmit = retransmitted >= RETRANSMIT_MIN_SEGMENTS && retransmitted >= RETRANSMIT_MIN_SHARE * Math.max(sent, 1);
     if (highRetransmit && !anotherPeerHealthy) {
       this.clearHealthyProgress();
       const highRtt = (this.recentRttMs ?? 0) >= HIGH_RTT_MS;
       if (acked === 0 && !highRtt) {
-        this.reportAnomaly('unacked-sends', now);
+        this.reportAnomaly('unacked-sends', now, degradedPeers >= 2);
         return;
       }
       if (this.unackedStreakAt === Number.NEGATIVE_INFINITY) {
         this.unackedStreakAt = now;
       } else if (now - this.unackedStreakAt >= RETRANSMIT_WINDOW_MS) {
         this.unackedStreakAt = Number.NEGATIVE_INFINITY;
-        this.reportAnomaly('unacked-sends', now);
+        this.reportAnomaly('unacked-sends', now, degradedPeers >= 2);
       }
       return;
     }
@@ -503,25 +544,30 @@ export class RelayUdpPath {
     this.healthyProgressWindows += 1;
     if (this.healthyProgressWindows >= MIN_HEALTHY_PROGRESS_WINDOWS && this.lastHealthyProgressAt - this.healthySince >= STALL_WINDOW_MS) {
       this.suspensions = 0;
+      this.preferAlternateServer = false;
       this.clearHealthyProgress();
     }
   }
 
-  private hasHealthyRelayedPeer(
+  private classifyRelayedPeers(
     first: SendCounters['peers'],
     current: SendCounters['peers'],
-  ): boolean {
-    if (!first || !current || current.size < 2) return false;
+  ): { healthyPeers: number; degradedPeers: number } {
+    if (!first || !current || current.size === 0) return { healthyPeers: 0, degradedPeers: 0 };
+    let healthyPeers = 0;
+    let degradedPeers = 0;
     for (const [id, nowPeer] of current) {
       const prevPeer = first.get(id);
       if (!prevPeer) continue;
       const dAck = nowPeer.acknowledgedBytes - prevPeer.acknowledgedBytes;
-      if (dAck <= 0) continue;
       const dRetrans = nowPeer.retransmitted - prevPeer.retransmitted;
       const dSent = nowPeer.sent - prevPeer.sent;
-      if (!(dRetrans >= RETRANSMIT_MIN_SEGMENTS && dRetrans >= RETRANSMIT_MIN_SHARE * Math.max(dSent, 1))) return true;
+      const peerDegraded = (dRetrans >= RETRANSMIT_MIN_SEGMENTS && dRetrans >= RETRANSMIT_MIN_SHARE * Math.max(dSent, 1))
+        || (dSent >= RETRANSMIT_MIN_SEGMENTS && dAck <= 0);
+      if (peerDegraded) degradedPeers += 1;
+      else if (dAck >= HEALTHY_PEER_MIN_ACK_BYTES) healthyPeers += 1;
     }
-    return false;
+    return { healthyPeers, degradedPeers };
   }
 
   private clearHealthyProgress(): void {
@@ -543,12 +589,14 @@ export class RelayUdpPath {
     this.suspensionReason = reason;
     this.suspensions += 1;
     this.suspendedUntil = now + this.suspendedFor;
+    this.preferAlternateServer = true;
     this.probeVerified = false;
     this.probeTiming = null;
     this.pendingProbes.clear();
     this.silentSince = null;
     this.silentResends = 0;
     this.stalls = [];
+    this.stalledPeers.clear();
     this.resetSendWindow();
     this.register();
   }

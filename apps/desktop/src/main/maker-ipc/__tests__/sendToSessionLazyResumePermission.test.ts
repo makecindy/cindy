@@ -1,3 +1,4 @@
+import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { syncNewMakerDraftCache, getSelectedAppDefaultRoute, getSelectedNewMakerPermissionMode, getSelectedNewMakerModelGroup, getGroupAssistantPluginSelection, getSelectedNewMakerRoute, GroupCindyRemoteEngineError } from '../../maker-host/newMakerDefaultsCache.js';
 import { admitPluginEngineSwitchTarget } from '../pluginEngineSessionAdmission.js';
 import { resolveSessionExecutionSelection, SessionModelUnavailableError, type SessionModelSelection } from '../sessionExecutionSelection.js';
@@ -16,8 +17,7 @@ import { withRemoteAccountReads } from '../../subscription-accounts/remotePrefli
 import { deliverRemotePluginTaskReturn } from '../remotePluginTaskReturn.js';
 import { createSessionHandoffHandler, type SessionHandoffSendParams, type SessionHandoffSendResult } from '../sessionHandoffCore.js';
 import {
-  assertSessionNotRestarting, sendToSessionLocks, trackSendToSessionLockRun, SessionRestartInProgressError,
-  waitForSendToSessionLock, withSessionRestartLock,
+  assertSessionNotRestarting, SessionRestartInProgressError, withSendToSessionLock, withSessionRestartLock,
 } from '../sendToSessionLock.js';
 import { createOrcaInterAgentDispatcher, type OrcaInterAgentSendToSessionInternalResult } from '../orcaInterAgentDispatcher.js';
 import { INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX, UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
@@ -35,7 +35,6 @@ import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
 import { canRecoverDirectSessionOrigin } from '../queuedInputOrigin.js';
-import { sessionQueueOriginForDispatcher } from '../sessionControlService.js';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, AUTO_REVIEW_DELEGATED_CONTINUATION, TurnDispatchRejectedError, toSessionDispatchOutcome, type SendOptions, type SessionSendOptions } from '@cindy/maker-core';
 import { assertDesktopSendDispatched } from '../../maker-host/send-outcome.js';
@@ -123,9 +122,8 @@ function botTaskDispatchSlice(): string {
     expect(end, endMarker).toBeGreaterThan(start);
     return registerSource.slice(start, end);
   };
-  const lockReturn = 'return trackSendToSessionLockRun(targetSessionId, run, () => lockStage);';
   const sendToSessionInternal =
-    slice('async function sendToSessionInternal(params: {', lockReturn) + `${lockReturn}\n}`;
+    slice('async function sendToSessionInternal(params: {', '\n  const welcomeDispatchReceipts');
   const sendWithBaseline = slice('async function sendUserMessageWithAwaitedGitBaseline(', '\n  async function readSenderIdentity(');
   const dispatchBotSessionMessage = slice(
     'const dispatchBotSessionMessage = async (params: {',
@@ -265,6 +263,7 @@ function botTaskDispatchHarness(
     gitSnapshotCoordinator: null,
     deferredProductTurnFailureGate: { clearSession: noop },
     withCindyMakeProjectUse: (_root: string, _workdir: string, dispatch: () => Promise<unknown>) => dispatch(),
+    isProviderShareAgentDeviceId,
     assertTaskActionCurrent, hasTaskActionAuthorization, TurnDispatchRejectedError, toSessionDispatchOutcome,
     BotRouteWaitingForIdleError, BotCapabilityRefreshDeferredError,
     AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, AUTO_REVIEW_DELEGATED_CONTINUATION,
@@ -323,9 +322,7 @@ function botTaskDispatchHarness(
     modelChoiceStore: { read: async () => null },
     refreshBotCapabilityEpochBeforeSend: asyncNoop,
     assertSessionNotRestarting: noop,
-    sendToSessionLocks: new Map(),
-    waitForSendToSessionLock: async () => undefined,
-    trackSendToSessionLockRun: (_id: string, run: Promise<unknown>) => run,
+    withSendToSessionLock: (_id: string, run: () => Promise<unknown>) => run(),
     handoffProvisioningHolder: null,
     inputCoordinator: {
       ensureQueueRestored: asyncNoop,
@@ -388,8 +385,7 @@ it('settles a created handoff refused at the desktop restart fence', async () =>
   const id = '22222222-2222-4222-8222-222222222222';
   const enqueue = vi.fn();
   const h = botTaskDispatchHarness({}, {}, {
-    assertSessionNotRestarting, sendToSessionLocks, trackSendToSessionLockRun,
-    waitForSendToSessionLock, SessionRestartInProgressError, enqueueSendToSessionMessage: enqueue,
+    assertSessionNotRestarting, withSendToSessionLock, SessionRestartInProgressError, enqueueSendToSessionMessage: enqueue,
   });
   let releaseRestart!: () => void;
   let enterRestart!: () => void;
@@ -1026,7 +1022,7 @@ describe('companion internal delivery after automation', () => {
       getDbClient: () => ({ drizzle: { select: () => dbChain } }),
       isShadowedCompanionSession, isCompanionShadowed: () => shadowed,
       scheduledModelScope: { restoreBeforeSend: restore }, reconcileBotModelRoute: reconcile,
-      waitForSendToSessionLock: async () => { shadowed = true; },
+      withSendToSessionLock: async (_id: string, send: () => Promise<unknown>) => { shadowed = true; return send(); },
     });
     expect(await h.dispatchBotSessionMessage({ targetSessionId: 'child', message: 'Late cloud input' }))
       .toMatchObject({ ok: false, errorCode: 'AGENT_NOT_READY' });
@@ -1872,6 +1868,7 @@ describe('group dispatch cancellation during preparation', () => {
 function dispatchColdLeadInput(h: ReturnType<typeof botTaskDispatchHarness>) {
   const unexpectedQueue = () => { throw new Error('Expected the cold non-queued Orca fallback'); };
   const dispatcher = createOrcaInterAgentDispatcher({
+    planOrcaRosterNote: async () => null,
     createId: () => 'orca-cold-input',
     getSessionMeta: async () => ({ agentKind: 'claude-code', workDir: '/fixture', model: 'fixture-model' }),
     getSessionRowSnapshot: async () => ({ title: 'child', status: 'active', userSendAt: null }),

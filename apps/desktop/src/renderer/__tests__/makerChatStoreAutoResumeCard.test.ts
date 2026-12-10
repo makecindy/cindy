@@ -50,6 +50,8 @@ import * as messageService from '@/lib/messageService';
 import type { Message } from '@/lib/ccAgent.types';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { getSessionAttentionKind } from '@/lib/sessionAttentionStore';
+import { drainPersistQueue, recordStartupError } from '../../main/messagePersistBroadcaster.desktop';
+import * as messages from '../../main/localDb/ipc/messages';
 import { startHostEventBridge } from '../../main/host-delegation';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '../../shared/interruptedTurn.js';
 
@@ -249,6 +251,44 @@ describe('mapServerMessages auto-resume 分隔线', () => {
     expect(row('question-reply:answered:q1:digest')).toMatchObject({ content: '', isSyntheticTrigger: true });
     expect(row('question-reply:q1:digest')?.content).toBe('> Install?\n\nYes');
     expect(row('question-reply:q1:digest')?.isSyntheticTrigger).toBeUndefined();
+  });
+
+  it('shows a standalone Feishu startup error in the open task and keeps one row after reload', async () => {
+    const incoming = serverMessage({ sessionId: SID, clientId: 'mention', role: 'user', content: '@Cindy' });
+    const history = [incoming];
+    const list = vi.mocked(messageService.list).mockImplementation(async () => [...history]);
+    const write = vi.spyOn(messages, 'createMessage').mockImplementation(async (sessionId, row, options) => {
+      const message = serverMessage({
+        sessionId, clientId: row.clientId, role: row.role, content: row.content,
+        agentMeta: row.agentMeta ?? null, createdAt: new Date().toISOString(),
+      });
+      history.push(message);
+      if (options?.shouldBroadcast?.() !== false) messageCreatedCb?.({ sessionId, message });
+      return message;
+    });
+    const leave = makerChatStore.enterView(SID);
+    const snapshot = () => makerChatStore.getSnapshot(SID);
+    try {
+      makerChatStore.ensureInitialMessages(SID);
+      await vi.waitFor(() => expect(snapshot().historyLoaded).toBe(true));
+      expect(snapshot().messages.map(row => row.clientId)).toEqual([incoming.clientId]);
+      const notice = 'Missing credentials for this task.';
+      recordStartupError(SID, notice, 'feishu-start:test');
+      await drainPersistQueue();
+      expect(write).toHaveBeenCalledTimes(1);
+      const expected = [expect.objectContaining({ clientId: history[1]!.clientId, role: 'error', content: notice })];
+      const errors = () => snapshot().messages.filter(row => row.role === 'error');
+      expect(errors()).toEqual(expected);
+      expect(list).toHaveBeenCalledTimes(1);
+      makerChatStore.reloadMessages(SID);
+      await vi.waitFor(() => expect(snapshot().historyLoaded).toBe(true));
+      expect(errors()).toEqual(expected);
+      expect(list).toHaveBeenCalledTimes(2);
+    } finally {
+      leave();
+      write.mockRestore();
+      list.mockResolvedValue([]);
+    }
   });
 
   it.each(['reopened', 'attached window', 'local window'] as const)('projects the context-full notice in %s history', async (entry) => {

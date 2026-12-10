@@ -42,13 +42,9 @@ export function createHostAttachments(deps: {
     const scope = journal.captureMediaRefCompensationScope(`${owner.userId}:${owner.clientEpoch}`);
     return {
       imageCacheStore: images,
-      cindyMediaBlobStore: {
-        ...blobs,
-        deleteBlobFile: async () => { throw new Error('Host media recycling is not connected'); },
-      },
+      cindyMediaBlobStore: blobs,
       cindyMediaLedger: {
         removeRefById: id => ledger.removeRefById(id, owner.client.drizzle),
-        deleteZeroRefBlobRecord: async () => false,
       },
       ingestMedia: async params => {
         try {

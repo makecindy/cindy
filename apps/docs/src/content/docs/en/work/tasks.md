@@ -4,6 +4,10 @@ description: "Choose a folder, isolate changes and continue in the same task."
 sidebar:
   order: 1
 sources:
+  - "apps/mobile/app/sessions/new.tsx"
+  - "apps/mobile/src/session/prepareNewSessionCreation.ts"
+  - "apps/mobile/src/session/durableOutboxDelivery.ts"
+  - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
   - "apps/desktop/src/renderer/components/new-chat/WorktreeChipsRow.tsx"
   - "apps/desktop/src/main/goal-host/controller.ts"
   - "apps/desktop/src/renderer/components/chat/MessageSourceLabels.tsx"
@@ -13,17 +17,30 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskMoveSubmenu.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/runningTaskMove.ts"
   - "apps/desktop/src/main/task-migration/service.ts"
+  - "apps/desktop/src/renderer/components/chat/errorReasonI18n.ts"
   - "apps/desktop/src/main/task-migration/moveBindings.ts"
+  - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
+  - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
-verified: 2026-12-05
-verifiedRevision: 75820bf157dedb0e7c233e129d507a0e0e1e6076
+verified: 2026-12-09
+verifiedRevision: d180e8c3ced358eac0bf52eda7cbc9e16cac66fe
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
-2. In a Git project, open the branch control and turn on **Run in isolated copy** to give the task its own worktree. This is useful when two tasks change the same project at once.
+2. In a Git project, open the branch control and turn on **Run in isolated copy** to give the task its own worktree. This is useful when two tasks change the same project at once. On a phone, tap **Use worktree**, open the source branch picker, and choose a local branch or a remote branch the computer has already fetched, such as `origin/feature/example`.
 3. Review the result in the task and send follow-up instructions there. For work with several steps, give a completion condition, such as “continue until these three tests pass”.
 
 For independent pieces of work, ask Cindy to create Workers and give each a scope. Open a Worker's task to see progress or add a request. With the GitHub or GitLab plugin connected, you can also ask Cindy to follow a particular PR or MR.
+
+If your phone says the selected computer has no available engine, install an engine on that computer, restart Cindy there, and tap **Retry** in the task. If you already returned to the home screen, reopen **New session**, check the saved message and computer, and tap Send.
+
+## Restore an archived task’s worktree
+
+Open the archived task and select **Restore worktree** in the banner. If Cindy cannot verify whether another task still uses the worktree, recovery pauses and the saved draft stays in the snapshot. You can retry from the same button later. After recovery, open the original worktree to continue editing the draft.
+
+## Return to an earlier question
+
+In a desktop task or a private conversation with a buddy, tick marks appear to the left of the messages when at least four questions are loaded and there is room in the margin. Hover over a tick to preview the turn, or click it to jump to the original message. To hide the ticks in both places, search Settings for **Show question navigation rail** and turn it off.
 
 ## See where a message came from
 
@@ -40,6 +57,7 @@ If the task is running, Cindy asks how to move it first. **Move when this turn e
 In the task menu, open **Move session**, pick a computer under **Continue on another computer**, check the dialog and select **Move to <computer>**. The task moves there with its conversation and project files, and continues on that computer. The task on the original computer becomes read-only; a notice at the top says where it continues, and **Open on <computer>** takes you there.
 
 - By default the task continues as soon as it arrives. To have it wait for your next message instead, clear **Continue automatically when it arrives** in the dialog; Cindy remembers your choice.
+- If a moved Pi task reports that its model source is disconnected, open the task on the destination computer, choose a connected source in the model picker, and select **Retry**. The original continuation is still at the front of the queue.
 - If the task is running, choose whether to move it when the current turn ends or to stop it now and move it. Sending a new message while it waits keeps the task where it is.
 - The model, reasoning effort and permission mode stay the same. If the other computer doesn’t have the same model, the task continues with one that is available, and the divider in the conversation says so.
 - Automations and the goal attached to the task move with it and keep working on the new computer; on the original computer those automations are removed and the goal stops. Script automations and automations that run a command before starting, use a custom webhook, or send results to a configured Cindy group stay paused on the original computer. Teammate routines also stay there and skip the moved task when they run. The dialog lists what moves along and what stays.

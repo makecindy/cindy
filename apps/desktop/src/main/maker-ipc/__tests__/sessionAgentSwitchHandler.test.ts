@@ -3355,6 +3355,26 @@ describe('relocateForFreshStart (opening a task elsewhere when its own computer 
     expect(deps.setPendingHandoff).toHaveBeenCalledTimes(1);
   });
 
+  it('rechecks the deferred handoff generation at publication, before publishing its pending text', async () => {
+    let generation = 0;
+    const { deps } = makeDeps({
+      readPendingHandoffGeneration: () => generation,
+      insertBoundaryMessage: vi.fn(async (_id, _body, publication) => {
+        generation++;
+        publication!.beforePublish();
+        publication!.onPublished();
+        return 'boundary';
+      }),
+    });
+    const relocation = await relocateForFreshStart(deps, {
+      sessionId: 's1', agentDeviceId: 'share:s1', providerId: 'anthropic',
+      sharedRelocation: true, deferSharedCommit: true,
+    });
+    await expect(relocation.commit!()).rejects.toThrow('Session history changed during agent relocation');
+    expect(deps.insertBoundaryMessage).toHaveBeenCalledOnce();
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+  });
+
   it('allows shared fresh-start handoff for a shared plugin engine while keeping non-shared acp relocation rejected', async () => {
     const shared = makeDeps({
       getSessionRow: vi.fn(async () => makeRow({
