@@ -961,7 +961,7 @@
 | `maker:file-browser:write-file` | invoke | C-后台（任务范围内的文件操作：换窗口时不能断，网页和手机也要用，路径授权跟着运行时） | — | 0 | `file-browser/index.ts` |
 | `maker:fork` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/fork.ts` |
 | `maker:fork-strip-encrypted` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/fork.ts` |
-| `maker:generate-title` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/title.ts` |
+| `maker:generate-title` | invoke | contract | — | 0 | `maker-ipc/title.ts` 等 2 个文件 |
 | `maker:get-capabilities` | invoke | contract | — | 15 | `maker-ipc/register.ts` |
 | `maker:get-context-breakdown` | invoke | contract | — | 0 | `maker-ipc/contextBreakdown.ts` 等 2 个文件 |
 | `maker:get-context-usage` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
@@ -1143,7 +1143,7 @@
 | `maker:plugins:list` | invoke | contract | — | 1 | `maker-ipc/pluginListHandler.ts` 等 2 个文件 |
 | `maker:plugins:set-enabled` | invoke | contract | — | 0 | `maker-ipc/pluginEnableHandlers.ts` 等 2 个文件 |
 | `maker:plugins:set-project-enabled` | invoke | contract | — | 0 | `maker-ipc/projectPluginPolicyHandlers.ts` 等 2 个文件 |
-| `maker:predict-prompt` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/title.ts` |
+| `maker:predict-prompt` | invoke | contract | — | 0 | `maker-ipc/title.ts` 等 2 个文件 |
 | `maker:project-automation:list-consents` | invoke | contract | — | 0 | `maker-ipc/project-automation.ts` 等 2 个文件 |
 | `maker:project-automation:pending-imports` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 1 | `maker-ipc/project-automation.ts` |
 | `maker:project-automation:reconcile` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/project-automation.ts` |
@@ -1182,7 +1182,7 @@
 | `maker:provider:test-connection` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |
 | `maker:redeem-composer-attachment-drag` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `mcp-apps/ipc.ts` |
 | `maker:refresh-plugin-engines` | invoke | contract | — | 0 | `maker-ipc/pluginEnginesIpc.ts` |
-| `maker:regenerate-title` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/title.ts` |
+| `maker:regenerate-title` | invoke | contract | — | 0 | `maker-ipc/title.ts` 等 2 个文件 |
 | `maker:remote-resources:get` | invoke | A（设备互联与远程执行） | — | 0 | `device-link/remoteResourcesCore.ts` |
 | `maker:remote-resources:invoke` | invoke | A（设备互联与远程执行） | — | 0 | `device-link/remoteResourcesCore.ts` |
 | `maker:remote-resources:list` | invoke | A（设备互联与远程执行） | — | 0 | `device-link/remoteResourcesCore.ts` |
@@ -1365,7 +1365,7 @@
 | `maker:worker:project-label` | invoke | A（Orca） | — | 0 | `maker-ipc/register.ts` |
 | `maker:worker:switch-focus` | invoke | A（Orca） | — | 0 | `maker-ipc/orcaTeamUiHandlers.ts` |
 | `maker:worker:update` | invoke | A（Orca） | — | 0 | `maker-ipc/orcaWorkerControlHandlers.ts` |
-| `maker:working-status` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/workingStatus.ts` |
+| `maker:working-status` | invoke | contract | — | 0 | `maker-ipc/workingStatus.ts` 等 2 个文件 |
 | `maker:write-plan-file` | invoke | contract | — | 0 | `maker-ipc/plan-write.ts` 等 2 个文件 |
 | `maker:xai-oauth:cancel` | invoke | A（账号与凭据） | — | 0 | `bootstrap-electron.ts` |
 | `maker:xai-oauth:login` | invoke | A（账号与凭据） | — | 0 | `bootstrap-electron.ts` |
