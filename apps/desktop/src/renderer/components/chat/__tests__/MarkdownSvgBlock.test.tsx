@@ -10,7 +10,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
 }));
 
 import { MarkdownRenderer } from '../MarkdownRenderer';
-import { MarkdownSvgBlock, isOpenTrailingSvgFence } from '../MarkdownSvgBlock';
+import { MarkdownSvgBlock, unclosedSvgFenceBodies } from '../MarkdownSvgBlock';
 
 afterEach(() => {
   cleanup();
@@ -36,12 +36,23 @@ const drawing = (container: HTMLElement) => container.querySelector('svg[data-ch
 const frameOf = (container: HTMLElement) => container.querySelector<HTMLElement>('[data-chat-svg-drawing]')!;
 const canvasOf = (container: HTMLElement) => container.querySelector<HTMLElement>('[data-svg-canvas]');
 
-describe('isOpenTrailingSvgFence', () => {
-  it('is true only for the trailing svg fence that has not closed', () => {
-    expect(isOpenTrailingSvgFence('text\n```svg\n<svg>', '<svg>')).toBe(true);
-    expect(isOpenTrailingSvgFence('```svg\n<svg></svg>\n```', '<svg></svg>')).toBe(false);
-    expect(isOpenTrailingSvgFence('```svg\n<svg></svg>\n```\nmore\n```js\nx', '<svg></svg>')).toBe(false);
-    expect(isOpenTrailingSvgFence('```js\nx', 'x')).toBe(false);
+describe('unclosedSvgFenceBodies', () => {
+  it('lists only svg fences that have not closed', () => {
+    expect(unclosedSvgFenceBodies('text\n```svg\n<svg>')).toEqual(['<svg>']);
+    expect(unclosedSvgFenceBodies('```svg\n<svg></svg>\n```')).toEqual([]);
+    expect(unclosedSvgFenceBodies('```svg\n<svg></svg>\n```\nmore\n```js\nx')).toEqual([]);
+    expect(unclosedSvgFenceBodies('```js\nx')).toEqual([]);
+    expect(unclosedSvgFenceBodies('````svg\n<svg>\n```')).toEqual(['<svg>\n```']);
+    expect(unclosedSvgFenceBodies('~~~svg\n<svg></svg>\n~~~')).toEqual([]);
+  });
+
+  it('reads fences inside quotes and list items the way the renderer does', () => {
+    expect(unclosedSvgFenceBodies('> ```svg\n> <svg>')).toEqual(['<svg>']);
+    expect(unclosedSvgFenceBodies('> ```svg\n> <svg></svg>\n> ```')).toEqual([]);
+    expect(unclosedSvgFenceBodies('> ```svg\n> <svg>\n\nafter')).toEqual(['<svg>']);
+    expect(unclosedSvgFenceBodies('1. Step\n   ```svg\n   <svg>\n     <rect/>')).toEqual(['<svg>\n  <rect/>']);
+    expect(unclosedSvgFenceBodies('1. Step\n   ```svg\n   <svg></svg>\n   ```')).toEqual([]);
+    expect(unclosedSvgFenceBodies('- a\n  - b\n    ```svg\n    <svg>')).toEqual(['<svg>']);
   });
 });
 
@@ -200,6 +211,20 @@ describe('MarkdownRenderer svg fences', () => {
     const { container } = render(<MarkdownRenderer workingDir="" content={reply(false)} isStreaming={false} />);
     expect(drawing(container)).toBeNull();
     expect(container.textContent).toContain('<rect');
+  });
+
+  it.each([
+    ['a quote', (closed: boolean) => `> \`\`\`svg\n${FLOWCHART.split('\n').map((line) => `> ${line}`).join('\n')}\n${closed ? '> ```\n' : ''}`],
+    ['a list item', (closed: boolean) => `1. Draw it:\n   \`\`\`svg\n${FLOWCHART.split('\n').map((line) => `   ${line}`).join('\n')}\n${closed ? '   ```\n' : ''}`],
+  ])('keeps an open fence inside %s as source until it closes', async (_, nested) => {
+    const { container, rerender } = render(<MarkdownRenderer workingDir="" content={nested(false)} isStreaming />);
+    expect(drawing(container)).toBeNull();
+    expect(container.textContent).toContain('<rect');
+    rerender(<MarkdownRenderer workingDir="" content={nested(false)} isStreaming={false} />);
+    expect(drawing(container)).toBeNull();
+    expect(container.textContent).toContain('<rect');
+    rerender(<MarkdownRenderer workingDir="" content={nested(true)} isStreaming={false} />);
+    await waitFor(() => expect(drawing(container)).not.toBeNull());
   });
 
   it('leaves bare svg text and other languages alone', () => {

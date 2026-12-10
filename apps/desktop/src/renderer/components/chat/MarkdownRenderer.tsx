@@ -129,7 +129,7 @@ import { ChatVideoView } from './ChatVideoView';
 import { isManagedMarkdownVideoUrl, markdownMediaFilename } from './markdownMedia';
 import { MarkdownDiffBlock } from './MarkdownDiffBlock';
 import { MarkdownMermaidBlock } from './MarkdownMermaidBlock';
-import { MarkdownSvgBlock, openTrailingSvgFenceBody } from './MarkdownSvgBlock';
+import { MarkdownSvgBlock, unclosedSvgFenceBodies } from './MarkdownSvgBlock';
 import { MarkdownCarouselBlock } from './MarkdownCarouselBlock';
 import { isCarouselFenceLanguage } from '@cindy/maker-shared/markdown-carousel';
 import { TextLightbox } from './lazyPreviewLightboxes';
@@ -1491,13 +1491,13 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
 }: MarkdownRendererProps) {
   const embeddedMediaStreaming = mediaStreaming ?? isStreaming;
   const throttledContent = content;
-  const openSvgBody = useMemo(
-    () => (svgPreview ? openTrailingSvgFenceBody(throttledContent) : null),
+  const unclosedSvgBodies = useMemo(
+    () => (svgPreview ? unclosedSvgFenceBodies(throttledContent) : []),
     [svgPreview, throttledContent],
   );
-  const openSvgBodyRef = useRef<string | null>(null);
-  openSvgBodyRef.current = openSvgBody;
-  const svgFenceOpen = openSvgBody !== null;
+  const unclosedSvgBodiesRef = useRef<string[]>([]);
+  unclosedSvgBodiesRef.current = unclosedSvgBodies;
+  const svgFenceOpen = unclosedSvgBodies.length > 0;
   const remarkPlugins = useMemo(() => {
     const plugins = allowPrivilegedLinks ? REMARK_PLUGINS_PRIVILEGED : REMARK_PLUGINS;
     return preserveGroupMessageLines ? [...plugins, remarkGroupMessageLines] : plugins;
@@ -1629,8 +1629,8 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
         if (svgPreview && isSvgCodeChild(firstChild)) {
           const codeChildren = (firstChild as { props: { children?: ReactNode } }).props.children;
           const raw = nodeToText(codeChildren);
-          const openBody = svgFenceOpen ? openSvgBodyRef.current : null;
-          return <MarkdownSvgBlock raw={raw} open={openBody !== null && openBody.trimEnd() === raw.trimEnd()} />;
+          const open = svgFenceOpen && unclosedSvgBodiesRef.current.some((body) => body.trimEnd() === raw.trimEnd());
+          return <MarkdownSvgBlock raw={raw} open={open} />;
         }
         const basePre = baseComponents.pre;
         return basePre

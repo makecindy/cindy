@@ -3,6 +3,9 @@ import { Check, Code2, Copy, Expand, Eye } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { svgSourceInfo, svgToRichVector } from '@cindy/maker-shared/svg-to-rich-vector';
 import type { RichNode } from '@cindy/maker-shared/rich-answer';
+import remarkParse from 'remark-parse';
+import { unified } from 'unified';
+import { visit } from 'unist-util-visit';
 
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
@@ -11,29 +14,31 @@ import { useIsDarkMode } from '../markdown/useIsDarkMode';
 import { RichVectorSvg } from './RichVectorSvg';
 import { SvgOriginalLightbox } from './SvgOriginalLightbox';
 
-const FENCE_LINE = /^\s{0,3}(`{3,}|~{3,})(.*)$/;
+const FENCE_OPENER = /^[ \t]*(`{3,}|~{3,})/;
+const FENCE_CLOSER = /^[ \t>]*(`{3,}|~{3,})[ \t]*$/;
+let fenceParser: ReturnType<typeof createFenceParser> | undefined;
 
-export function isOpenTrailingSvgFence(source: string, raw: string): boolean {
-  const body = openTrailingSvgFenceBody(source);
-  return body !== null && body.trimEnd() === raw.trimEnd();
+function createFenceParser() {
+  return unified().use(remarkParse);
 }
 
-export function openTrailingSvgFenceBody(source: string): string | null {
-  if (!/svg/i.test(source)) return null;
-  let open: { marker: string; svg: boolean; body: string[] } | null = null;
-  for (const line of source.split(/\r?\n/)) {
-    const m = FENCE_LINE.exec(line);
-    if (!open) {
-      if (m) open = { marker: m[1], svg: /^svg(?:\s|$)/i.test(m[2].trim()), body: [] };
-      continue;
-    }
-    if (m && m[1][0] === open.marker[0] && m[1].length >= open.marker.length && /^[ \t]*$/.test(m[2])) {
-      open = null;
-      continue;
-    }
-    open.body.push(line);
-  }
-  return open?.svg ? open.body.join('\n') : null;
+function fenceClosed(fence: string): boolean {
+  const lastBreak = fence.lastIndexOf('\n');
+  const opener = FENCE_OPENER.exec(fence)?.[1];
+  const closer = lastBreak < 0 ? undefined : FENCE_CLOSER.exec(fence.slice(lastBreak + 1))?.[1];
+  return opener !== undefined && closer !== undefined && closer[0] === opener[0] && closer.length >= opener.length;
+}
+
+export function unclosedSvgFenceBodies(source: string): string[] {
+  if (!/svg/i.test(source) || (!source.includes('```') && !source.includes('~~~'))) return [];
+  const bodies: string[] = [];
+  visit((fenceParser ??= createFenceParser()).parse(source), 'code', (node) => {
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (node.lang?.toLowerCase() !== 'svg' || start === undefined || end === undefined) return;
+    if (!fenceClosed(source.slice(start, end))) bodies.push(node.value);
+  });
+  return bodies;
 }
 
 const toolbarButton = cn(
