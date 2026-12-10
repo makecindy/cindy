@@ -371,12 +371,11 @@ export class MemoryStorage {
         let fileText: string;
         if (filename === INDEX_FILENAME && !current.hasFrontmatter) {
           const body = changes.body.trimEnd();
-          const heading = /^#[ \t]+([^\r\n]+)/m;
-          const match = heading.exec(body);
+          const heading = findCoreHeading(body);
           const title = changes.title.replace(/\s+/g, ' ').trim();
-          const headingTitle = match?.[1]?.trim().replace(/\s+/g, ' ').slice(0, this.config.maxTitleLen).trim();
-          const updated = match
-            ? headingTitle === title ? body : body.replace(heading, () => `# ${title}`)
+          const headingTitle = heading?.title.replace(/\s+/g, ' ').slice(0, this.config.maxTitleLen).trim();
+          const updated = heading
+            ? headingTitle === title ? body : body.slice(0, heading.start) + `${heading.indent}# ${title}` + body.slice(heading.end)
             : title === INDEX_FILENAME.slice(0, -3) ? body : `# ${title}\n\n${body}`;
           if (Buffer.byteLength(updated, 'utf8') > maxBytes) {
             throw new MemoryError('shard-too-large', `body ${Buffer.byteLength(updated, 'utf8')} bytes > 上限 ${maxBytes}`);
@@ -854,6 +853,31 @@ function inferFreeformType(filename: string, rawType: unknown): MemoryType {
   return 'project';
 }
 
+function findCoreHeading(body: string): { start: number; end: number; indent: string; title: string } | null {
+  let fence: string | null = null;
+  for (const match of body.matchAll(/[^\r\n]+/g)) {
+    const line = match[0];
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && /^[ \t]*$/.test(marker[2])) {
+        fence = null;
+      }
+      continue;
+    }
+    if (marker && (marker[1][0] !== '`' || !marker[2].includes('`'))) {
+      fence = marker[1];
+      continue;
+    }
+    const heading = /^( {0,3})#[ \t]+(.+)$/.exec(line);
+    const title = heading?.[2]?.trim();
+    if (heading && title) {
+      const start = match.index ?? 0;
+      return { start, end: start + line.length, indent: heading[1], title };
+    }
+  }
+  return null;
+}
+
 function parseFreeformShard(
   raw: string,
   filename: string,
@@ -877,11 +901,13 @@ function parseFreeformShard(
     }
   }
   const trimmedBody = content.trim();
-  const headingMatch = /^#\s+(.+?)\s*$/m.exec(trimmedBody);
+  const headingTitle = filename === INDEX_FILENAME
+    ? findCoreHeading(content)?.title
+    : /^#\s+(.+?)\s*$/m.exec(trimmedBody)?.[1]?.trim();
   const stemTitle = filename.replace(/\.md$/i, '').replace(/[_-]+/g, ' ').trim() || filename;
   const rawTitle = typeof data.title === 'string' && data.title.trim()
     ? data.title.trim()
-    : headingMatch?.[1]?.trim() || stemTitle;
+    : headingTitle || stemTitle;
   const title = rawTitle.replace(/\s+/g, ' ').slice(0, config.maxTitleLen).trim() || stemTitle;
   const firstLine = trimmedBody
     .replace(/^#+\s+/gm, '')
