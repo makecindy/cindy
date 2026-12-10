@@ -471,18 +471,79 @@ describe('local-db:messages:list cursor', () => {
       sqlite.transaction(() => {
         for (let index = 0; index < 2001; index++) add.run('tool-' + index, 'tool-' + index, 's1', 2, 'tool_result', '"ok"', null);
       })();
-      add.run('new', 'new', 's1', 3, 'user', 'New instruction.', JSON.stringify({ delivery: 'turn', autoReviewUserText: 'New instruction.' }));
+      add.run('new', 'new', 's1', 3, 'user', 'New instruction.', JSON.stringify({
+        delivery: 'turn', autoReviewUserText: 'New instruction.', agentFacingWireContent: { content: 'Wire-only instructions.' },
+        executionModel: { agentKind: 'pi', model: 'test', providerId: null }, origin: { kind: 'desktop' },
+        uuid: 'input-uuid', sdkSessionId: 'sdk-session', transcriptParentUuid: 'assistant-uuid', piEntryId: 'pi-entry',
+        queuedBatchHeadClientId: 'new', voiceDictation: true, dispatchRoute: { agentKind: 'pi', model: 'test' },
+        sourceDevice: { platform: 'mobile', deviceId: 'device', name: 'Phone' },
+        cindyLearnInvocation: { version: 1, sessionInstanceId: 's1', resolvedSkillPath: 'skill' }, cindyLearnInvocationConsumed: 1,
+        mediaCosts: [{ amount: 1, currency: 'USD', approximate: false, kind: 'actual-cost' }], mediaCostDetails: [],
+      }));
       const prepare = vi.spyOn(sqlite, 'prepare');
       const page = await readReplayHistoryPage('s1');
       expect(page.complete).toBe(false);
       expect(page.messages.some(message => message.clientId === 'new')).toBe(true);
       expect(page.messages.some(message => message.clientId === 'old')).toBe(false);
-      expect(prepare.mock.calls).toHaveLength(2);
+      expect(prepare.mock.calls).toHaveLength(3);
+      expect(prepare.mock.calls.filter(([query]) => query.includes('json_valid("messages"."agent_meta")') && !query.includes('acceptedAt'))).toHaveLength(0);
       const handoff = buildHandoffText(page.messages, {
         fromLabel: 'Codex', toLabel: 'Codex', sessionId: 's1', reason: 'message-rewind', targetContextWindow: null,
       });
       expect(handoff).toContain('New instruction.');
-      expect(handoff).not.toContain('Old instruction.');
+      expect(handoff).not.toMatch(/Old instruction|Wire-only/);
+    } finally { sqlite.close(); }
+  });
+
+  it('restores blocking question and plan decisions by acceptance time without a delivery row', async () => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const put = (id: string, role: string, content: string, at: number, meta: object | null = null) =>
+        add.run(id, id, role, content, at, meta && JSON.stringify(meta));
+      sqlite.transaction(() => {
+        put('question', 'ask_user', '{}', 1);
+        put('plan', 'plan_review', '{}', 2);
+        for (let index = 0; index < 201; index++) put('timeout-' + index, 'error', 'network timeout', 3);
+        for (let index = 0; index < 2000; index++) put('tool-' + index, 'tool_result', 'ok', 4);
+        put('direct', 'user', 'Latest input.', 5, { delivery: 'turn', autoReviewUserText: 'Latest input.' });
+      })();
+      await updateMessageContent('s1', 'question', { status: 'answered', question: 'Which tree?', reply: 'Only staging.' },
+        { text: 'Only staging.', acceptedAt: 6 });
+      await updateMessageContent('s1', 'plan', { status: 'approved', plan: 'Keep backups.' },
+        { text: 'Keep backups.', acceptedAt: 7 });
+      const render = async (before?: { createdAt: number; rowid: number }) =>
+        buildHandoffText((await readReplayHistoryPage('s1', before)).messages, { fromLabel: 'A', toLabel: 'B' });
+      const handoff = await render();
+      expect(handoff.match(/Only staging[.]/g)).toHaveLength(1);
+      expect(handoff.match(/Keep backups[.]/g)).toHaveLength(1);
+      expect(handoff).toContain('historical decision only');
+      expect(await render({ createdAt: 7, rowid: 1 })).not.toContain('Keep backups.');
+      put('stop', 'error', '{"reason":"provider-safety-refusal"}', 2);
+      expect(await render()).not.toMatch(/Only staging|Keep backups/);
+    } finally { sqlite.close(); }
+  });
+
+  it('applies the refusal boundary before counting accepted cards', async () => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const card = (id: string, reply: string, acceptedAt: number) => add.run(id, id, 'ask_user',
+        JSON.stringify({ status: 'answered', question: 'Which tree?', reply }), 1,
+        JSON.stringify({ autoReviewUserText: { text: reply, acceptedAt } }));
+      sqlite.transaction(() => {
+        for (let index = 0; index < 200; index++) card('obsolete-' + index, 'Obsolete restriction.', 5);
+        add.run('stop', 'stop', 'error', '{"reason":"provider-safety-refusal"}', 1, null);
+        card('valid', 'Use staging only.', 4);
+        for (let index = 0; index < 2000; index++) add.run('tool-' + index, 'tool-' + index, 'tool_result', 'ok', 3, null);
+        add.run('direct', 'direct', 'user', 'Latest input.', 6, JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Latest input.' }));
+      })();
+      const page = await readReplayHistoryPage('s1');
+      expect(page.complete).toBe(false);
+      const handoff = buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B' });
+      expect(handoff.match(/Use staging only[.]/g) ?? []).toHaveLength(1);
+      expect(handoff).not.toContain('Obsolete restriction.');
+      expect(page.messages.some(row => row.clientId.startsWith('obsolete-'))).toBe(false);
     } finally { sqlite.close(); }
   });
 
@@ -502,7 +563,7 @@ describe('local-db:messages:list cursor', () => {
       const prepare = vi.spyOn(sqlite, 'prepare');
       const page = await readReplayHistoryPage('s1');
       expect(page.complete).toBe(false);
-      expect(prepare.mock.calls).toHaveLength(3);
+      expect(prepare.mock.calls).toHaveLength(4);
       const handoff = buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B' });
       expect(handoff.match(/Alphabetically[.]/g)).toHaveLength(1);
       expect(handoff.includes('Keep the labels.')).toBe(withDirectInput);
@@ -516,6 +577,9 @@ describe('local-db:messages:list cursor', () => {
       const add = sqlite.prepare('INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, ?, ?, ?, ?, ?)');
       sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1')").run();
       add.run('legal', 'legal', 's1', 1, 'user', 'Allowed instruction.', JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Allowed instruction.', piEntryId: 'pi-user-entry' }));
+      add.run('wire', 'wire', 's1', 1, 'user', 'Mismatched receipt.', JSON.stringify({
+        delivery: 'turn', agentFacingWireContent: 'Wire-only command.', autoReviewUserText: 'Wire-only command.',
+      }));
       add.run('voice', 'voice', 's1', 1, 'user', 'Voice instruction.', JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Voice instruction.', voiceCall: true }));
       sqlite.transaction(() => {
         for (let index = 0; index < 32; index++) {
@@ -530,6 +594,7 @@ describe('local-db:messages:list cursor', () => {
       expect(page.complete).toBe(false);
       expect(page.messages.map(message => message.clientId)).toContain('legal');
       expect(page.messages.map(message => message.clientId)).not.toContain('voice');
+      expect(page.messages.map(message => message.clientId)).not.toContain('wire');
       const handoff = buildHandoffText(page.messages, {
         fromLabel: 'Codex', toLabel: 'Codex', sessionId: 's1', reason: 'message-rewind', targetContextWindow: null,
       });
@@ -588,7 +653,7 @@ describe('local-db:messages:list cursor', () => {
       const ports = { getMaker: () => ({ getSessionMeta: vi.fn(), getSession: vi.fn(), closeSession: vi.fn() }),
         resolveHandoffWindow: vi.fn(), setLastAssistantTranscriptUuid: vi.fn() };
       const reset = await buildNativeContextReset(ports, 's1', { agentKind: 'codex', targetCreatedAt: 2, targetRowid: Number(boundary.lastInsertRowid) });
-      expect(prepare.mock.calls).toHaveLength(toolCount === 1999 ? 2 : 4);
+      expect(prepare.mock.calls).toHaveLength(toolCount === 1999 ? 2 : 5);
       const marker = JSON.parse(reset.markerContent);
       const coverage = toolCount === 1999 ? 'complete' : 'condensed';
       expect(marker.handoffCoverage).toBe(coverage);
