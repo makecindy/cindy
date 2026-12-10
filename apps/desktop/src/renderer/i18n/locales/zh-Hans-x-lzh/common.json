@@ -5021,7 +5021,14 @@
           "writeFailed": "运处未能存，请再试。"
         },
         "sameAccountConnections": "此账号已存之连线",
-        "sameAccountConnectionsHint": "同一账号仅列一项。择连线则切换所管设定；既有任务仍循原连线。"
+        "sameAccountConnectionsHint": "同一账号仅列一项。择连线则切换所管设定；既有任务仍循原连线。",
+        "googleAiPlan": {
+          "title": "Google AI Pro / Ultra 月度 API 筹",
+          "description": "个人订阅月可于 AI Studio 领 $10（Pro）或 $40–$100（Ultra）API 筹，余款可于 Google Cloud Billing 察看。",
+          "viewBilling": "察看账目与余款",
+          "openAntigravity": "察看 Antigravity",
+          "connectAntigravity": "通 Antigravity 订阅"
+        }
       },
       "detect": {
         "groupLabel": "察得此机 CLI",
@@ -5130,7 +5137,48 @@
           "signInWithGoogle": "以 Google 名籍登录",
           "addAnotherAccount": "登录他个 Google 名籍",
           "signingInHint": "请于所启浏览器视窗竟 Google 登录。",
-          "cliSetupHint": "于下安装本机 Antigravity CLI 后，将自进 Google 登录。"
+          "cliSetupHint": "于下安装本机 Antigravity CLI 后，将自进 Google 登录。",
+          "planSubtitle": "择合于君 Google AI Pro / Ultra 订阅之通途。",
+          "pathGroupLabel": "Google AI 订阅通途",
+          "recommendedBadge": "荐用",
+          "perMonth": "/ 月",
+          "pathAntigravity": {
+            "title": "Antigravity 法器",
+            "desc": "直用 Google AI 订阅周限额，兼持多籍调度。",
+            "point1": "周限额更丰 · 免七日复连",
+            "point2": "兼得联网检索与绘图"
+          },
+          "pathApiCredits": {
+            "title": "月度 API 筹",
+            "desc": "领 Pro / Ultra 所附月筹，系付费 API key 以直通内置引擎。",
+            "point1": "Pro $10 · Ultra $40 / $100 每月",
+            "point2": "无须装 CLI · 遍通诸内置引擎"
+          },
+          "setupSteps": {
+            "plugin": "安装官方法器",
+            "cli": "查验本机 CLI",
+            "signIn": "以 Google 名籍登录"
+          },
+          "creditsTier": {
+            "pro": "Google AI Pro",
+            "ultra5x": "AI Ultra (5x)",
+            "ultra20x": "AI Ultra (20x)"
+          },
+          "creditsSteps": {
+            "claimTitle": "赴 Google AI Studio 领月度 API 筹",
+            "claimDesc": "系以 Cloud Billing 计费之籍（Prepay 至少 $5 启之，每笔效期十二月且先抵）。",
+            "keyTitle": "立或录付费 Gemini API key",
+            "keyDesc": "取同一所系计费工程下之 API key。",
+            "connectTitle": "归 Cindy 填录 API key",
+            "connectDesc": "即可于 Pi、Claude Code、Codex 用 Gemini 4，兼行绘图与检索。"
+          },
+          "claimCreditsAction": "领取月筹",
+          "continueApiKey": "续填 API key"
+        },
+        "googleGeminiApi": {
+          "planHintTitle": "已有 Google AI Pro / Ultra 订阅乎？",
+          "planHintDesc": "个人 Pro 月含 $10、Ultra 月含 $40 / $100 Gemini API 筹（每笔效期十二月）；填付费 API key 即直通诸内置引擎。",
+          "switchToAntigravity": "改用 Antigravity 法器"
         }
       },
       "local": {
