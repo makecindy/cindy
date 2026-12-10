@@ -59,12 +59,11 @@ export function clearMobileAgentNetIdentityRefusal(): void {
   clearMobileAgentNetRefusal();
   membership.reset();
 }
-function isMobileIdentityRefusal(error: unknown): boolean {
+function isMobileIdentityRefusal(error: unknown, requireExplicitReason = false): boolean {
   const message = error instanceof Error ? error.message : '';
   const status = (error as { status?: unknown } | null)?.status;
   const code = (error as { code?: unknown } | null)?.code;
-  return /^AGENT_NET_UPGRADE_(401|403)$/.test(message)
-    || status === 401 || status === 403
+  return (!requireExplicitReason && (/^AGENT_NET_UPGRADE_(401|403)$/.test(message) || status === 401 || status === 403))
     || code === 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL'
     || code === 'DEVICE_REVOKED';
 }
@@ -688,7 +687,7 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
         if (!scopeCurrent() || current?.socket !== socket || mobileAgentNetIdentityRefused() || socket.relayConnected?.() !== false) return;
         try { await identity.api.directory!(); }
         catch (error) {
-          if (!scopeCurrent() || current?.socket !== socket || !isMobileIdentityRefusal(error)) return;
+          if (!scopeCurrent() || current?.socket !== socket || !isMobileIdentityRefusal(error, official)) return;
           if (official && isRevocation(error)) turnOffMobileAgentNetAfterRemoval();
           if (noteMobileIdentityRefused(refusalReason(error))) socket.close(1006);
           else if (official && isRevocation(error)) socket.close(4410);

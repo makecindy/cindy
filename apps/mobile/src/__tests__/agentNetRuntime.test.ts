@@ -504,6 +504,8 @@ it('starts the official device-list check in parallel with identity setup and sc
 
 it.each([
   ['keeps offline cache mode when the directory check fails transiently', 'socket-error-0', false, null],
+  ['keeps the official route after an opaque socket error and a bare directory 401', 'directory-401', false, null],
+  ['keeps the official route after an opaque socket error and a bare directory 403', 'directory-403', false, null],
   ['closes the cached socket and falls back to Device Link when the identity is revoked (403)', 'socket-error-403', true, 'DEVICE_REVOKED'],
   ['shows removal when the encrypted-only phone cold starts with a revoked credential', 'encrypted-revoked', true, null],
   ['keeps Agent-Net enabled after a deferred 403 and an unavailable directory', 'deferred-403', false, null],
@@ -531,6 +533,9 @@ it.each([
   let rejectDeferred!: (error: Error) => void;
   let useDeferred = false;
   const directory = vi.fn(async () => {
+    if (mode === 'directory-401' || mode === 'directory-403') {
+      throw Object.assign(new Error('AGENT_NET_REQUEST_FAILED'), { status: mode === 'directory-401' ? 401 : 403 });
+    }
     const status = mode === 'socket-error-403' || mode === 'encrypted-revoked' ? 403 : 0;
     const code = status === 403 ? 'DEVICE_REVOKED' : 'AGENT_NET_NETWORK_ERROR';
     throw Object.assign(new Error(code), { status, code });
@@ -575,6 +580,10 @@ it.each([
       await Promise.resolve();
       expect(mobileAgentNetIdentityRefused()).toBe(false);
       expect(isMobileAgentNetActive()).toBe(true);
+      if (mode === 'directory-401' || mode === 'directory-403') {
+        expect(directory).toHaveBeenCalledOnce();
+        expect(fake.setPreferences).not.toHaveBeenCalled();
+      }
       socket?.close();
     }
     expect(saysOn()).toBe(!(shouldRefuse && !fake.onlyEncrypted));
