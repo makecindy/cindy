@@ -218,8 +218,8 @@ it('shows enterprise management instead of team sharing in the installed detail 
 
 // Unit: the installed detail uses the host's binding display hint, not a
 // missing route or a generic unavailable state.
-it('explains what the administrator must do only for a bridge awaiting a binding', () => {
-  const heading = 'This BYOK ACP engine plugin can be used after an enterprise administrator binds it to a BYOK provider.';
+it('explains the current account’s missing BYOK access without claiming the administrator has not bound the plugin', () => {
+  const heading = 'This account has no available BYOK binding. Ask your enterprise administrator to check the provider binding and your model access.';
   const element = (patch: Partial<GhostPluginDetail>) => <GhostPluginDetailView ghost={null}
     detail={{ ...detail, ...patch }} panelStatus={null}
     onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()}

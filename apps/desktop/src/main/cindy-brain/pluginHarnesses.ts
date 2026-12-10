@@ -10,6 +10,7 @@ import {
   type GhostHarnessAccountLoginResult,
   type GhostHarnessAccountMethod,
   type GhostHarnessAccountStatus,
+  type GhostHarnessAvailability,
   type GhostHarnessHostModelRouting,
   type GhostHarnessMode,
   type GhostHarnessModel,
@@ -138,6 +139,18 @@ export interface ReconcilablePluginHarnessRegistry extends PluginHarnessRegistry
   invalidate(): void;
 }
 
+function publishedHarnessAccounts(ghost: InstalledGhost, status?: GhostHarnessAvailability) {
+  return ghost.manifest.node?.protocol === 'json-rpc-stdio' ? status?.accounts : undefined;
+}
+
+function publishesNativeRoute(ghost: InstalledGhost, status?: GhostHarnessAvailability): boolean {
+  return Boolean(status?.models?.length || publishedHarnessAccounts(ghost, status));
+}
+
+export function hasPublishedNativePluginRoute(ghost: InstalledGhost, statuses: readonly GhostHarnessAvailability[]): boolean {
+  return approvedGhostHarnesses(ghost).some(harness => publishesNativeRoute(ghost, statuses.find(status => status.id === harness.id)));
+}
+
 function projectHarnesses(deps: PluginHarnessRegistryDeps, ghosts: InstalledGhost[]): PluginHarness[] {
   const locale = deps.uiLocale();
   const result: PluginHarness[] = [];
@@ -169,10 +182,10 @@ function projectHarnesses(deps: PluginHarnessRegistryDeps, ghosts: InstalledGhos
     if (bridge && boundByokModels !== undefined && byokAcpBridgeHasExtraPermissions(ghost.manifest)) continue;
     for (const harness of harnesses) {
       const status = published.find((item) => item.id === harness.id);
-      const accounts = ghost.manifest.node?.protocol === 'json-rpc-stdio' ? status?.accounts : undefined;
+      const accounts = publishedHarnessAccounts(ghost, status);
       // An ordinary harness approval still covers its own models and accounts, even
       // when a bridge-shaped manifest has no enterprise BYOK grant.
-      if (bridge && !status?.models?.length && !accounts && !ghost.approvedByokModelRelay?.includes(harness.id)
+      if (bridge && !publishesNativeRoute(ghost, status) && !ghost.approvedByokModelRelay?.includes(harness.id)
         && !Object.values(boundByokModels ?? {}).some(models => models.length > 0)) continue;
       const text = ghostHarnessText(harness, locale);
       const available = status?.available === true;

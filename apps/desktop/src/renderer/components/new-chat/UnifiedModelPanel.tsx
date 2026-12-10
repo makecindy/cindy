@@ -346,7 +346,7 @@ function BoundByokPluginSettingsButton({ instanceId }: { instanceId: string }) {
   const navigate = useNavigate();
   return (
     <Button size="lg" compact variant="secondary" className="ml-auto"
-      onClick={() => navigate(`/plugins?ghost=${encodeURIComponent(instanceId)}&section=settings`)}>
+      onClick={() => navigate(`/plugins?ghost=${encodeURIComponent(instanceId)}&section=settings&device=local`)}>
       {t('pluginUi.settings')}
     </Button>
   );
@@ -2121,7 +2121,8 @@ function UnifiedModelPanelContent({
   const boundPluginUnavailable = (provider: ProviderView, modelId: string) => {
     // The selectable route filter deliberately excludes these entries. Read only
     // the registered instance for this exact binding to explain why it is unavailable.
-    const unavailable = provider.source === 'organization' && !provider.byokPluginBindingInvalid && pluginEngines?.engines.find(engine =>
+    const unavailable = provider.byokPluginInstallState === 'installed' && provider.source === 'organization'
+      && !provider.byokPluginBindingInvalid && pluginEngines?.engines.find(engine =>
       !engine.deviceId && !engine.accountProviderOf && !engine.key.includes('~') &&
       !engine.hidden && !engine.suspended && engine.availability.state === 'unavailable' &&
       engine.boundByokModels?.[provider.id]?.includes(modelId) &&

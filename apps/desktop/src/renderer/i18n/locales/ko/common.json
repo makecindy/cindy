@@ -17909,14 +17909,14 @@
       "switchToQueue": "기본값을 대기열 추가로"
     },
     "pluginEngines": {
-      "byokManaged": "BYOK 공급자 {{name}}에서 관리",
+      "byokManaged": "BYOK 제공자 {{name}}에서 관리",
       "byokPermissionsBlocked": "사용할 수 없음: 이 플러그인이 추가 권한을 요청합니다.",
       "byokEnterpriseManaged": "기업에서 관리",
-      "byokBindingRequired": "이 BYOK ACP 엔진 플러그인은 기업 관리자가 BYOK 공급자에 연결한 후에 사용할 수 있습니다.",
+      "byokBindingRequired": "현재 계정에서 사용할 수 있는 BYOK 연결이 없습니다. 기업 관리자에게 제공자 연결과 모델 사용 권한을 확인해 달라고 요청하세요.",
       "byokInstalling": "설치 중",
       "byokInstallFailed": "설치 실패",
       "byokUnsupported": "이 기기에서 지원하지 않음",
-      "byokBindingUnconfirmed": "공급자 연결을 확인할 수 없습니다. 잠시 후 다시 시도하세요.",
+      "byokBindingUnconfirmed": "제공자 연결을 확인할 수 없습니다. 잠시 후 다시 시도하세요.",
       "byokConfirmationRequired": "설치 승인 필요",
       "byokReviewInstall": "검토 후 설치",
       "byokRetryInstall": "설치 재시도",

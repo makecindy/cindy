@@ -18179,7 +18179,7 @@
       "byokManaged": "Géré par le fournisseur BYOK {{name}}",
       "byokPermissionsBlocked": "Indisponible : ce plugin demande des autorisations supplémentaires.",
       "byokEnterpriseManaged": "Géré par l’entreprise",
-      "byokBindingRequired": "Ce plugin de moteur ACP pour BYOK est utilisable dès qu’un administrateur de l’entreprise le lie à un fournisseur BYOK.",
+      "byokBindingRequired": "Aucune association BYOK n’est disponible pour ce compte. Demandez à votre administrateur de vérifier l’association au fournisseur et votre accès aux modèles.",
       "byokInstalling": "Installation en cours",
       "byokInstallFailed": "Échec de l’installation",
       "byokUnsupported": "Non pris en charge sur cet appareil",

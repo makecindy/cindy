@@ -2,7 +2,7 @@ import { assertDetailMatchesSummary, createOfficialModelPager } from './official
 import { retryLedgerAdmission } from './ledgerWriteLock.js';
 import type { ByokProvider } from '@cindy/model-providers';
 import { ServerApiError } from '../serverApiClient.js';
-import { readByokPluginDirectory, readByokPluginInstallState, setByokPluginInstallState, matchesByokBindingId, referencesByokBinding } from '../model-access/byokCredentials.js';
+import { readByokPluginDirectory, readByokPluginInstallState, setByokPluginInstallState, matchesByokBindingId, referencesByokBinding, hasUnidentifiedByokPluginBinding } from '../model-access/byokCredentials.js';
 import { defaultInstallSubject } from './defaultInstallSubject.js';
 import { assertConfirmedGhostUninstallOwner } from '../cindy-brain/confirmedGhostUninstall.js';
 import type { ConfirmedGhostUninstall } from '../../shared/ghost.js';
@@ -3119,7 +3119,7 @@ export class PluginMarketService {
     const mayRemove = (record: PluginMarketInstallationRecord) => {
       const current = readByokPluginDirectory();
       return current.authoritative && current.organizationId === directory.organizationId
-        && !current.providers.some(p => p.invalidPluginEngine && !p.invalidPluginEngine.ghostId && !p.invalidPluginEngine.pluginId)
+        && !hasUnidentifiedByokPluginBinding(current.providers)
         && !referencesByokBinding(current.providers, record);
     };
     for (const record of explicit ? [] : Object.values(ledger.read().installations)) {

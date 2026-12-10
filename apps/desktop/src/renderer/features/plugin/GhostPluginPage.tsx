@@ -385,7 +385,8 @@ export function GhostPluginPage(props: { embedded?: boolean; active?: boolean; o
     if (ghost) next.set('ghost', installedGhostStoragePart(ghost));
     setSearchParams(next, { replace: true });
   };
-  return <CatalogDeviceScope>{(device, online, generation, deviceControl) => snapshotId !== null
+  const openLocalSettings = searchParams.has('ghost') && searchParams.get('section') === 'settings' && searchParams.get('device') === 'local';
+  return <CatalogDeviceScope selectLocal={openLocalSettings}>{(device, online, generation, deviceControl) => snapshotId !== null
     ? <LocalPluginShareView key={`${generation}:${snapshotId}:${device?.deviceId ?? 'local'}`} snapshotId={snapshotId}
         deviceControl={deviceControl} onBack={() => closeShare()} onInstalled={closeShare} />
     : device
@@ -838,6 +839,7 @@ function LocalPluginCatalogSource({
       setSettingsTarget(target);
       setMarketDetail(null);
       next.delete('section');
+      if (next.get('device') === 'local') next.delete('device');
     } else {
       setSettingsTarget(null);
     }

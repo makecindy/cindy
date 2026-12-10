@@ -352,7 +352,7 @@ export async function requestPluginUiApproval(id: string, sender?: WebContents, 
   return { granted, state: granted ? 'enabled' as const : declined ? 'declined' as const : 'pending' as const };
 }
 
-import { getPluginHostUi, isValidPluginNamespace, supportsCindyVersion, PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES, pluginHasToolUi } from '@cindy/plugin-protocol';
+import { getPluginHostUi, isValidPluginNamespace, supportsCindyVersion, PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES, pluginHasToolUi, storedGhostHarnessAvailability } from '@cindy/plugin-protocol';
 import { buildGhostRecommendationSnapshot } from './ghostRecommendationSnapshot.js';
 import { readGhostReadmeFromDir } from './ghostReadme.js';
 import {
@@ -536,6 +536,7 @@ import {
   configurePluginHarnessRegistry,
   getPluginHarnessRegistry,
   hasRunningPluginEngineTurn,
+  hasPublishedNativePluginRoute,
   onPluginEngineTurnActivity,
   PLUGIN_USAGE_TIMEOUT,
   PLUGIN_USAGE_WORKER_FAILURE,
@@ -982,7 +983,7 @@ import {
   registerByokImageChannels,
 } from './byokImageChannel.js';
 import { createCustomImageChannel, registerCustomImageChannels } from './customImageChannel.js';
-import { readByokCredential, readByokInferenceBase, readByokPluginDirectory, boundByokModelsForRecord } from '../model-access/byokCredentials.js';
+import { readByokCredential, readByokInferenceBase, readByokPluginDirectory, boundByokModelsForRecord, hasUnidentifiedByokPluginBinding } from '../model-access/byokCredentials.js';
 import type { AgentKind } from '@cindy/model-providers';
 import { resolveCustomMediaConnection, isCustomVideoProvider, customMediaAgents as declaredCustomMediaAgents, customMediaGuideProtocol, mediaGuideScope, mediaGuideTarget, isCustomMediaGuideProvider } from './customMediaConnection.js';
 import { videoConnectionRevision } from '../cindy-media/customVideoProtocol.js';
@@ -1525,7 +1526,11 @@ function projectGhostForRenderer(ghost: InstalledGhost): InstalledGhost {
       && isByokAcpBridgeManifest(runtimeManifest)
       && record?.source === 'market' && record.scope === 'organization' && record.installed && !record.byokManaged
       && record.sha256 === ghost.installedPackageSha256 && directory.live && directory.authoritative
-      && directory.organizationId === record.organizationId && boundByokModelsForRecord(record, directory) === undefined;
+      && directory.organizationId === record.organizationId && !hasUnidentifiedByokPluginBinding(directory.providers)
+      && boundByokModelsForRecord(record, directory) === undefined
+      && !hasPublishedNativePluginRoute(ghost, storedGhostHarnessAvailability(
+        publishedHarnessesStore().read(storeId), runtimeManifest.harnesses?.map(harness => harness.id) ?? [],
+      ));
     return {
       ...ghost,
       ...(managedBy ? { byokManagedBy: managedBy } : {}),
@@ -9946,7 +9951,13 @@ export function registerGhostIpc(
       ghostId, method, readBodyText, isCurrent,
       declared: () => (ghost ? ghost.manifest.harnesses : null),
       store: publishedHarnessesStore(),
-      onChanged: () => reconcilePluginHarnesses(),
+      onChanged: (previous, current) => {
+        reconcilePluginHarnesses();
+        if (ghost && isByokAcpBridgeManifest(ghost.manifest)
+          && hasPublishedNativePluginRoute(ghost, previous) !== hasPublishedNativePluginRoute(ghost, current)) {
+          republishGhostRoster({ projectionOnly: true });
+        }
+      },
     });
   });
   setGhostEngineSettingsHandler(({ ghostId, method, readBodyText, isCurrent }) => {

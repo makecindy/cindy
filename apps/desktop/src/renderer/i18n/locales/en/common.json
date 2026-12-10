@@ -18005,7 +18005,7 @@
       "byokManaged": "Managed by BYOK provider {{name}}",
       "byokPermissionsBlocked": "Unavailable: this plugin requests additional permissions.",
       "byokEnterpriseManaged": "Enterprise managed",
-      "byokBindingRequired": "This BYOK ACP engine plugin can be used after an enterprise administrator binds it to a BYOK provider.",
+      "byokBindingRequired": "This account has no available BYOK binding. Ask your enterprise administrator to check the provider binding and your model access.",
       "byokInstalling": "Installing",
       "byokInstallFailed": "Installation failed",
       "byokUnsupported": "Unsupported on this device",

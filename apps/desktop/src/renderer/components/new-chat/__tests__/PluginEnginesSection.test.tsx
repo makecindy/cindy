@@ -46,6 +46,8 @@ vi.mock('react-i18next', async (importOriginal) => ({
         'newChat.pluginEngines.defaultModel': 'Default model',
         'newChat.pluginEngines.defaultModelHint': 'Uses the engine’s own default',
         'newChat.pluginEngines.unavailable': 'Unavailable',
+        'newChat.pluginEngines.byokRetryInstall': 'Retry installation',
+        'newChat.pluginEngines.byokInstallFailed': 'Plugin installation failed',
         'newChat.pluginEngines.byokReviewInstall': 'Review and install',
         'newChat.pluginEngines.byokPermissionsBlocked': 'Unavailable: this plugin requests additional permissions.',
         'newChat.pluginEngines.byokBindingUnconfirmed': 'Could not confirm the provider binding. Try again later.',
@@ -1068,13 +1070,13 @@ describe('BYOK host-routed plugin engine trigger', () => {
     { reason: 'not-installed', message: '未找到 Droid。请先通过 Factory 官方渠道安装 Droid 1.27.0 或更高版本。', settings: true },
     { reason: 'not-signed-in', message: 'Droid 尚未登录。请在终端运行 droid 并选择 Login，然后重试。 <a href="https://example.invalid">Login</a>', settings: false },
     { reason: 'not-signed-in', message: undefined, settings: true },
-  ])('shows an unavailable bound Droid ($reason, settings=$settings, message=$message)', ({ reason, message, settings }) => {
+    { reason: 'not-installed', message: 'Droid CLI missing', settings: true, failed: true },
+  ])('shows an unavailable bound Droid ($reason, settings=$settings, message=$message)', async ({ reason, message, settings, failed }) => {
     const wrongScopeId = 'byok-unrelated';
     const ghost: InstalledGhost = {
       manifest: { schemaVersion: 3, id: 'droid', name: 'Factory Droid', version: '1.0.0', kind: 'chip',
         entry: 'main.js', launch: 'resident',
         node: { entry: 'node/worker.cjs', protocol: 'json-rpc-stdio', lifecycle: 'on-demand', entries: ['node/entry.cjs'] },
-
         ...(settings ? { settingsHtml: 'settings.html' } : {}),
         harnesses: [{ id: 'droid', name: 'Factory Droid', protocol: 'acp', entry: 'node/entry.cjs',
           byokModelRelay: { protocol: 'anthropic-messages' } }],
@@ -1086,12 +1088,13 @@ describe('BYOK host-routed plugin engine trigger', () => {
       manifest: { ...ghost.manifest, settingsHtml: 'settings.html' } };
     const instanceId = installedGhostStoragePart(ghost);
     const makeProvider = (id: string, models: CatalogModel[]): ProviderView => ({
-      ...byok, id, name: id, agents: [], routing: {}, models: {}, byokPluginInstallState: 'installed',
+      ...byok, id, name: id, agents: [], routing: {}, models: {}, byokPluginInstallState: failed && id === byok.id ? 'failed' : 'installed',
       byokPluginEngine: { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Factory Droid' },
       byokPluginModels: models.map(model => ({ ...model, byokPluginEngine: { wireProtocol: 'anthropic-messages' } })),
     });
     const previous = window.electronAPI;
-    window.electronAPI = { ...previous, ghosts: {
+    const retryByok = vi.fn(async () => ({ state: 'ready' as const, providers: [] }));
+    window.electronAPI = { ...previous, modelAccess: { ...previous?.modelAccess, retryByok }, ghosts: {
       ...previous?.ghosts,
       listSync: () => ({ ghosts: [decoy, ghost] }),
       onChanged: () => () => {},
@@ -1125,16 +1128,24 @@ describe('BYOK host-routed plugin engine trigger', () => {
       showAllModels();
       const list = within(screen.getByRole('listbox', { name: 'Models' }));
       expect(list.getByText('Bound Sonnet')).toBeTruthy();
-      const explanation = list.getAllByText(`Factory Droid · ${message ?? 'Unavailable'}`);
-      expect(explanation).toHaveLength(message ? 1 : 3);
+      if (failed) {
+        expect(list.getAllByText('Factory Droid · Plugin installation failed')).toHaveLength(2);
+        expect(list.queryByText(message!, { exact: false })).toBeNull();
+        await act(async () => { fireEvent.click(list.getAllByRole('button', { name: 'Retry installation' })[0]!); });
+        expect(retryByok).toHaveBeenCalledExactlyOnceWith('c' + 'a'.repeat(24));
+      } else {
+        const explanation = list.getAllByText(`Factory Droid · ${message ?? 'Unavailable'}`);
+        expect(explanation).toHaveLength(message ? 1 : 3);
+        expect(list.queryByRole('button', { name: 'Retry installation' })).toBeNull();
+      }
       expect(list.getByText('Other model')).toBeTruthy();
       expect(list.getByText('Other provider')).toBeTruthy();
       expect(list.queryByText(/Different instance/)).toBeNull();
       expect(list.queryByRole('link')).toBeNull();
       expect(list.queryByRole('option', { name: 'Factory Droid' })).toBeNull();
-      if (settings) {
+      if (settings && !failed) {
         fireEvent.click(list.getByRole('button', { name: 'Plugin settings' }));
-        expect(screen.getByLabelText('location').textContent).toBe(`/plugins?ghost=${instanceId}&section=settings`);
+        expect(screen.getByLabelText('location').textContent).toBe(`/plugins?ghost=${instanceId}&section=settings&device=local`);
       } else {
         expect(list.queryByRole('button', { name: 'Plugin settings' })).toBeNull();
       }

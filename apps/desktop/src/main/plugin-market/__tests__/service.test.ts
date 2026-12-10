@@ -3,11 +3,11 @@ import { createServerApiClient, ServerApiError } from '../../serverApiClient.js'
 import { isIpcError } from '../../../shared/ipc-errors.js';
 import { pluginMarketIpcError } from '../ipcError.js';
 import { isByokRelayOnlyPluginEngine, matchingHostRoutedPluginHarnesses, pluginEngineHostRoutedProviderId, supportsPluginEngineHostModel } from '../../../shared/pluginEngines.js';
-import type { ByokProvider } from '@cindy/model-providers';
+import { BYOK_PLUGIN_ENGINES_CAPABILITY, parseByokProvidersResponse, type ByokProvider } from '@cindy/model-providers';
 import { byokProviderPresentation } from '../../model-access/byokProvider.js';
-import { boundByokModelsForRecord, readByokPluginDirectory, readByokPluginInstallState, setByokPluginDirectoryReader } from '../../model-access/byokCredentials.js';
+import { boundByokModelsForRecord, hasUnidentifiedByokPluginBinding, readByokPluginDirectory, readByokPluginInstallState, setByokPluginDirectoryReader } from '../../model-access/byokCredentials.js';
 import { MarketSourceStore } from '../sources/store';
-import { compareCindyVersions, getPluginToolUi, parsePluginResolveRequest, pluginHasToolUi, pluginToolVisible } from '@cindy/plugin-protocol';
+import { compareCindyVersions, getPluginToolUi, parsePluginResolveRequest, pluginHasToolUi, pluginToolVisible, storedGhostHarnessAvailability } from '@cindy/plugin-protocol';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -16,6 +16,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { listPluginEngineViews, pluginEngineDescriptors, pluginEngineModelsOf } from '../../maker-ipc/pluginEnginesIpc.js';
 import { admitPluginEngineSession } from '../../maker-ipc/pluginEngineSessionAdmission.js';
 import { createGhostBackgroundRefresh } from '../../cindy-brain/ghostBackgroundRefresh.js';
+import { handleGhostHarnessesRequest } from '../../cindy-brain/runtime/ghostHarnessesEndpoint.js';
 import { createGhostProductionCallbacks } from '../../cindy-brain/__tests__/ghostProductionCallbacksFixture.js';
 import { readInitializedGhostUninstallRoster, uninstallGhostAndCleanup } from '../../cindy-brain/index.js';
 import { GhostManager } from '../../cindy-brain/GhostManager.js';
@@ -28,7 +29,7 @@ import { writeTestCindyPackage } from '../../cindy-brain/__tests__/cindyPackageF
 import { assertGhostInstallConsent, confirmedUiCapability, verifyGhostPackageApproval, type GhostInstallConsentDecision } from '../../cindy-brain/ghostInstallConsent.js';
 import { findInstalledGhostByInstanceId, installedGhostStoragePart, parsePluginInstanceId } from '../../../shared/pluginIdentity.js';
 import { emptyPluginInstanceRegistry } from '../../cindy-brain/pluginInstanceRegistry.js';
-import { configurePluginHarnessRegistry, getPluginHarnessRegistry, reconcilePluginHarnesses, trackPluginEngineSession, trackRevokedByokEngineStop } from '../../cindy-brain/pluginHarnesses.js';
+import { configurePluginHarnessRegistry, getPluginHarnessRegistry, hasPublishedNativePluginRoute, reconcilePluginHarnesses, trackPluginEngineSession, trackRevokedByokEngineStop } from '../../cindy-brain/pluginHarnesses.js';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -1276,12 +1277,19 @@ describe('PluginMarketService migration and defaultInstall', () => {
     let authoritative = true;
     const directory = () => ({ organizationId: 'org-1', live: true, authoritative, providers });
     setByokPluginDirectoryReader(directory);
-    let nativePublication: { models?: unknown; accounts?: unknown } = {};
+    const basePublication = { id: 'droid', available: true,
+      hostModelRouting: { protocols: ['anthropic-messages'], providers: ['byok'] } };
+    let publishedAvailability: Record<string, unknown> = { harnesses: [basePublication] };
+    const store = {
+      read: () => publishedAvailability,
+      write: (_id: string, value: Record<string, unknown>) => { publishedAvailability = value; },
+    };
     try {
       const { projectGhostForRenderer } = createGhostProductionCallbacks<{
         projectGhostForRenderer(ghost: InstalledGhost): InstalledGhost;
       }>({ functions: ['projectGhostForRenderer'] })({
-        boundByokModelsForRecord, isByokAcpBridgeManifest, readByokPluginDirectory,
+        boundByokModelsForRecord, hasUnidentifiedByokPluginBinding, isByokAcpBridgeManifest, readByokPluginDirectory,
+        hasPublishedNativePluginRoute, storedGhostHarnessAvailability, publishedHarnessesStore: () => store,
         getPluginMarketLedger: () => h.ledger,
         getGhostOauthAccountManager: () => ({}), getGhostOauthReauthSuggest: () => undefined,
         log: { warn: vi.fn() },
@@ -1290,10 +1298,26 @@ describe('PluginMarketService migration and defaultInstall', () => {
       authoritative = false;
       expect(projectGhostForRenderer(installed).byokBindingRequired).toBeUndefined();
       authoritative = true;
+      if (scenario === 'new install') {
+        // No identity hints: this malformed row cannot prove the member's bridge is unbound.
+        const caps = [BYOK_PLUGIN_ENGINES_CAPABILITY];
+        const invalid = parseByokProvidersResponse({ schemaVersion: 3, organizationId: 'org-1', revision: 'invalid',
+          capabilities: caps, providers: [{ ...supplier, pluginEngine: { market: 'other' },
+            models: supplier.models.map(model => ({ ...model, contextWindow: 200000, currency: 'USD',
+              inputCostPerToken: 0, outputCostPerToken: 0 })),
+          }] }, caps);
+        if (!invalid.ok) throw new Error(invalid.error);
+        providers = invalid.value.providers;
+        expect(providers[0]?.invalidPluginEngine).toEqual({});
+        const record = h.ledger.installationForAuthorization({ ghostId: item.ghostId, namespace: 'acme' })!;
+        expect(boundByokModelsForRecord(record, directory())).toBeUndefined();
+        expect(projectGhostForRenderer(installed).byokBindingRequired).toBeUndefined();
+        providers = [];
+        expect(projectGhostForRenderer(installed).byokBindingRequired).toBe(true);
+      }
       configurePluginHarnessRegistry({
         listGhosts: () => manager.list(), isAvailable: () => true, uiLocale: () => 'en',
-        readAvailability: () => ({ harnesses: [{ id: 'droid', available: true,
-          hostModelRouting: { protocols: ['anthropic-messages'], providers: ['byok'] }, ...nativePublication }] }),
+        readAvailability: store.read,
         spawn: async () => { throw new Error('Unexpected engine spawn'); }, canRelayByokModels: () => true,
         boundByokModels: () => boundByokModelsForRecord(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })!, directory()),
       });
@@ -1308,9 +1332,14 @@ describe('PluginMarketService migration and defaultInstall', () => {
       if (scenario === 'default install') {
         const model = { id: 'vendor-native', name: 'Vendor native' };
         const account = { id: 'vendor-login', label: 'Vendor sign-in', kind: 'browser' };
+        const publish = async (native: object) => handleGhostHarnessesRequest({
+          ghostId: installedGhostStoragePart(installed), method: 'PUT', isCurrent: () => true,
+          declared: () => installed.manifest.harnesses, store, onChanged: () => reconcilePluginHarnesses(),
+          readBodyText: async () => JSON.stringify({ harnesses: [{ ...basePublication, ...native }] }),
+        });
         for (const published of [{ models: [model] }, { accounts: { methods: [account] } }]) {
-          nativePublication = published;
-          reconcilePluginHarnesses();
+          expect((await publish(published)).status).toBe(200);
+          expect(projectGhostForRenderer(installed).byokBindingRequired).toBeUndefined();
           const harnesses = getPluginHarnessRegistry().list();
           const views = listPluginEngineViews();
           expect(views).toHaveLength(1);
@@ -1329,6 +1358,9 @@ describe('PluginMarketService migration and defaultInstall', () => {
             providerId: pluginEngineHostRoutedProviderId(view!.key, supplier.id), model: 'sonnet',
           }, harnesses, pluginEngineModelsOf)).toThrow('不支持绑定 Cindy 模型供应商');
         }
+        expect((await publish({})).status).toBe(200);
+        expect(listPluginEngineViews()).toEqual([]);
+        expect(projectGhostForRenderer(installed).byokBindingRequired).toBe(true);
         return;
       }
       providers = [supplier];

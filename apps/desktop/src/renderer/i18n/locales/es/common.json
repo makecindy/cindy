@@ -18179,7 +18179,7 @@
       "byokManaged": "Gestionado por el proveedor BYOK {{name}}",
       "byokPermissionsBlocked": "No disponible: este complemento solicita permisos adicionales.",
       "byokEnterpriseManaged": "Gestionado por la empresa",
-      "byokBindingRequired": "Podrás usar este complemento de motor ACP para BYOK cuando un administrador de la empresa lo vincule a un proveedor BYOK.",
+      "byokBindingRequired": "Esta cuenta no tiene ninguna vinculación BYOK disponible. Pide al administrador de tu empresa que revise la vinculación del proveedor y tu acceso a los modelos.",
       "byokInstalling": "Instalando",
       "byokInstallFailed": "Error de instalación",
       "byokUnsupported": "No compatible con este dispositivo",

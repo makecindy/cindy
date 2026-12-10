@@ -17989,7 +17989,7 @@
       "byokManaged": "Dikelola penyedia BYOK {{name}}",
       "byokPermissionsBlocked": "Tidak tersedia: plugin ini meminta izin tambahan.",
       "byokEnterpriseManaged": "Dikelola perusahaan",
-      "byokBindingRequired": "Plugin mesin ACP untuk BYOK ini dapat digunakan setelah admin perusahaan menautkannya ke penyedia BYOK.",
+      "byokBindingRequired": "Tidak ada penautan BYOK yang tersedia untuk akun ini. Minta admin perusahaan memeriksa penautan penyedia dan akses Anda ke model.",
       "byokInstalling": "Menginstal",
       "byokInstallFailed": "Instalasi gagal",
       "byokUnsupported": "Tidak didukung di perangkat ini",
