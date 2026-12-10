@@ -2290,7 +2290,21 @@ export class AcpSession {
       this.autoReviewAgentText.observe(finalStatus);
       this.queue.push(finalStatus);
     }
-    for (const event of this.translator.finish(outcome, receipt, timing)) {
+    const finishOutcome: AcpTurnOutcome = 'error' in outcome
+      ? outcome
+      : {
+          ...outcome,
+          aborted: Boolean(turn.cancelTimer || this.closing),
+          hasRunningSubagent: this.subagents.hasRunningChild,
+        };
+    for (const event of this.translator.finish(finishOutcome, receipt, timing)) {
+      if (event.type === 'done' && (event.data as { silentStop?: boolean } | null)?.silentStop === true) {
+        this.logger?.warn('acp: turn settled without a user-facing assistant reply', {
+          stopReason: 'error' in outcome ? undefined : outcome.stopReason,
+          inputTokens: receipt?.usage.inputTokens,
+          outputTokens: receipt?.usage.outputTokens,
+        });
+      }
       this.autoReviewAgentText.observe(event);
       this.queue.push(event);
     }

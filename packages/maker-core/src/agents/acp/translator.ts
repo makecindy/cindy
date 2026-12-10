@@ -53,8 +53,21 @@ export interface AcpUpdateTranslatorOptions {
 }
 
 export type AcpTurnOutcome =
-  | { stopReason: AcpStopReason; denialSummary?: string }
+  | { stopReason: AcpStopReason; denialSummary?: string; aborted?: boolean; hasRunningSubagent?: boolean }
   | { error: string; reason?: string; signals?: Record<string, unknown> };
+
+const CONFIRMED_WORKER_WAKE_KINDS = new Set(['resumed', 'already-active', 'queued']);
+
+function confirmsWorkerDispatch(text: string): boolean {
+  try {
+    const receipt = JSON.parse(text) as { ok?: unknown; wake_kind?: unknown } | null;
+    return receipt?.ok === true
+      && typeof receipt.wake_kind === 'string'
+      && CONFIRMED_WORKER_WAKE_KINDS.has(receipt.wake_kind);
+  } catch {
+    return false;
+  }
+}
 
 function clip(text: string): string {
   return clipMcpToolResultText(text, MAX_TOOL_OUTPUT_CHARS);
@@ -168,6 +181,9 @@ export class AcpUpdateTranslator {
   private segmentMessageId: string | undefined;
   private idleFlushedText = '';
   private lastText = '';
+  private hasFinalReplyText = false;
+  private permissionRejectedWithoutFollowup = false;
+  private workerDispatched = false;
   private flushedAnswerSegments = 0;
   private thinking: ThinkingBlock | null = null;
   private thinkingSeq = 0;
@@ -182,6 +198,10 @@ export class AcpUpdateTranslator {
   }
 
   beginPrompt(): void {
+    this.lastText = '';
+    this.hasFinalReplyText = false;
+    this.permissionRejectedWithoutFollowup = false;
+    this.workerDispatched = false;
     this.flushedAnswerSegments = 0;
   }
 
@@ -305,6 +325,7 @@ export class AcpUpdateTranslator {
     if (!tool || tool.settled) return [];
     tool.settled = true;
     tool.status = 'failed';
+    this.permissionRejectedWithoutFollowup = true;
     this.recentPermissionRejections.add(toolCallId);
     if (this.recentPermissionRejections.size > MAX_RECENT_PERMISSION_REJECTIONS) {
       this.recentPermissionRejections.delete(this.recentPermissionRejections.values().next().value!);
@@ -356,7 +377,13 @@ export class AcpUpdateTranslator {
       this.tools.delete(toolCallId);
     }
     const result = this.lastText;
+    const hasFinalReplyText = this.hasFinalReplyText;
+    const permissionRejectedWithoutFollowup = this.permissionRejectedWithoutFollowup;
+    const workerDispatched = this.workerDispatched;
     this.lastText = '';
+    this.hasFinalReplyText = false;
+    this.permissionRejectedWithoutFollowup = false;
+    this.workerDispatched = false;
     if ('error' in outcome) {
       const safetyRefusal =
         outcome.reason === PROVIDER_SAFETY_REFUSAL_REASON || isProviderSafetyRefusalError(outcome.error);
@@ -396,13 +423,22 @@ export class AcpUpdateTranslator {
     if (denialSummary) {
       events.push({ type: 'text', data: { text: denialSummary, isFinal: true, isFullText: true } });
     }
+    const silentStop = outcome.stopReason === 'end_turn'
+      && !outcome.aborted
+      && !outcome.hasRunningSubagent
+      && !denialSummary
+      && !hasFinalReplyText
+      && !permissionRejectedWithoutFollowup
+      && !workerDispatched
+      && this.openToolCount() === 0;
     events.push({
       type: 'done',
       data: {
         type: 'acp/prompt_end',
         status: outcome.stopReason === 'cancelled' ? 'cancelled' : 'completed',
-        result: denialSummary ?? (outcome.stopReason === 'cancelled' ? '' : result),
+        result: denialSummary ?? (outcome.stopReason === 'cancelled' || silentStop ? '' : result),
         stopReason: outcome.stopReason,
+        ...(silentStop ? { silentStop: true } : {}),
         ...receipt,
         ...timing,
         ...planOwner,
@@ -521,6 +557,16 @@ export class AcpUpdateTranslator {
         }
       }
     }
+    if (result !== 'interrupted') {
+      this.hasFinalReplyText = false;
+      if (result === 'done') this.permissionRejectedWithoutFollowup = false;
+      if (!isError) {
+        const mcp = this.mountedMcpTool(tool);
+        if (mcp?.serverName === 'cindy_orca' && mcp.toolName === 'send_to_worker' && confirmsWorkerDispatch(rendered)) {
+          this.workerDispatched = true;
+        }
+      }
+    }
     const fullText = result === 'interrupted' && !rendered ? 'Interrupted before the tool finished.' : rendered;
     events.push({
       type: 'tool_result_full',
@@ -540,6 +586,7 @@ export class AcpUpdateTranslator {
     this.segmentMessageId = undefined;
     if (replyText.trim().length > 0) {
       this.lastText = replyText;
+      this.hasFinalReplyText = true;
       this.flushedAnswerSegments += 1;
     }
   }
