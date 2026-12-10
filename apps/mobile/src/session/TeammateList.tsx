@@ -179,6 +179,7 @@ export function useTeammateRowRenderer({
     const groupUnread = groupUnreadCount !== undefined ? groupUnreadCount > 0 : groupMainUnread;
     const groupActivity =
       entry.row.item.display.teammateActivity?.phase === 'running'
+      || entry.row.item.display.teammateActivity?.phase === 'error'
         ? undefined
         : entry.row.item.display.teammateActivity;
     const groupBaseStatus = resolveTeammateStatus({

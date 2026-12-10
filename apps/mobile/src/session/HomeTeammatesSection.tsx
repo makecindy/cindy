@@ -618,7 +618,7 @@ function useAttentionSummary(
       ? activeTasksByTeammate.get(teammateKeyForRow(row))
       : undefined;
     if (summary && summary.awaitingCount > 0) return { unread, waiting: true, errorLabel: '' };
-    const hasError = (online && (row.item.display.teammateActivity?.phase === 'error' || activities.get(row.key) === 'error'))
+    const hasError = (kind !== 'group' && online && (row.item.display.teammateActivity?.phase === 'error' || activities.get(row.key) === 'error'))
       || Boolean(summary && summary.errorCount > 0);
     errorLabel ||= attention || (hasError ? t('devices.companions.avatarStatus.error') : '');
   }
@@ -703,7 +703,9 @@ function GroupStripCell({ entry, online, connected, quiet, onPress }: StripCellP
     ? (mainUnread ? row.chatUnread.count : row.chatUnread.threadCount) > 0 : mainUnread;
   const group = entry.kind === 'group';
   const working = !group && online && !!display.generation;
-  const activity = group && display.teammateActivity?.phase === 'running' ? undefined : display.teammateActivity;
+  const activity = group && (display.teammateActivity?.phase === 'running' || display.teammateActivity?.phase === 'error')
+    ? undefined
+    : display.teammateActivity;
   const status = resolveTeammateStatus({ online, unread, working, activities: [activity] });
   const dimmed = group ? !online : connected === false && !quiet;
   const offline = dimmed ? t('devices.resources.hostOffline') : '';

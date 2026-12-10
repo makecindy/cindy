@@ -226,15 +226,18 @@ describe('TeammatesSection group chats', () => {
     expect(hiddenGroups.mock.calls).toEqual([[{ type: 'list' }], [{ type: 'restore', id: 'hidden-group', revision: 3 }], [{ type: 'list' }]]);
   });
 
-  it('uses the server group result after stopping while preserving new failures and decisions', async () => {
+  it('never shows an error dot on group rows while preserving awaiting decisions', async () => {
     mocks.profiles = [bot('mimi', '咪咪', [{ id: 'failed-step', kind: 'group', role: 'group', groupId: 'g1' }])];
     mocks.islandActivity = new Map([['failed-step', { sessionId: 'failed-step', phase: 'error' }]]);
     mocks.groups = [group({ serverBacked: true, serverUnread: { count: 0, mentioned: false },
       teammateActivity: { phase: 'error' } })];
     const view = await renderSidebar();
     const status = () => view.container.querySelector('[data-bot-group-id="g1"] [data-teammate-status]')?.getAttribute('data-teammate-status');
-    expect(status()).toBe('error');
-    mocks.groups = [{ ...mocks.groups[0]!, teammateActivity: { phase: 'idle' } }];
+    expect(status()).toBeUndefined();
+    mocks.groups = [{ ...mocks.groups[0]!, serverBacked: false, teammateActivity: { phase: 'error' } }];
+    view.rerender(<TeammatesSection />);
+    expect(status()).toBeUndefined();
+    mocks.groups = [{ ...mocks.groups[0]!, serverBacked: true, teammateActivity: { phase: 'idle' } }];
     view.rerender(<TeammatesSection />);
     expect(status()).toBeUndefined();
     mocks.profiles = [];
@@ -242,7 +245,7 @@ describe('TeammatesSection group chats', () => {
     expect(status()).toBeUndefined();
     mocks.groups = [{ ...mocks.groups[0]!, teammateActivity: { phase: 'error' } }];
     view.rerender(<TeammatesSection />);
-    expect(status()).toBe('error');
+    expect(status()).toBeUndefined();
     mocks.groups = [{ ...mocks.groups[0]!, teammateActivity: { phase: 'needs-interaction' } }];
     view.rerender(<TeammatesSection />);
     expect(status()).toBe('awaiting');

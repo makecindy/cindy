@@ -117,8 +117,7 @@ import { readChannelToolScope } from '../im/shared/channelToolScope.js';
 import { sharedNativeSessionNeedsAccountIndexScrub } from '../im/shared/channelSessionLanes.js';
 import { FORWARDED_REQUEST_RECEIPT, verifiedOwnerRequestText, type AgentRequestReceipt } from '../../shared/forwardedRequest.js';
 import { onBotRemoteResourceChanged, scheduleBotRemoteResourceChangedForFollowedSession, scheduleBotRemoteResourceChangedForSession } from './botRemoteResourceInvalidation.js';
-import { onBotReadStateChanged, loadAcknowledgedBotReadState } from './botReadStateStore.js';
-import { GROUP_FAILURE_READ_PREFIX } from '@cindy/maker-shared/teammate-status';
+import { onBotReadStateChanged } from './botReadStateStore.js';
 import { assertBotTaskCoordination } from './botTaskCoordination.js';
 import type { BotTaskCoordination } from '../../shared/botTaskCoordination.js';
 import { openSession, setSessionOpeningModelAdmission } from '../localDb/sessionOpening.js';
@@ -16261,14 +16260,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     onAccountPreferenceChanged: (key) => desktopAccountPreferenceChanges.notify(key),
     onAccountChangesResumed: (missed) => desktopProviderUseResumed(missed),
-    readGroupFailureAcknowledgements: () => {
-      try { return loadAcknowledgedBotReadState(); } catch { return {}; }
-    },
-    onGroupFailureAcknowledged: (listener) => onBotReadStateChanged((keys) => {
-      const groupIds = new Set(keys.flatMap(key => key.startsWith(GROUP_FAILURE_READ_PREFIX)
-        ? [key.slice(GROUP_FAILURE_READ_PREFIX.length).split('.', 1)[0]] : []));
-      if (groupIds.size) listener([...groupIds]);
-    }),
     onChatMessageNotification: (event, current) => {
       if (!current() || !getDesktopNotificationsEnabled()) return;
       if (event.conversationKind !== 'direct' && getAgentIslandService()?.notifyGroupChat(event.groupId)) return;
