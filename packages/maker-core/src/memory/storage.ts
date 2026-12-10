@@ -271,7 +271,10 @@ export class MemoryStorage {
 
   async readCoreMemory(): Promise<MemoryRecord | null> {
     if (!this.nativeFileEdits) return null;
-    const record = await this.readRecord(INDEX_FILENAME);
+    const record = await this.readRecord(INDEX_FILENAME).catch((error: unknown) => {
+      if (error instanceof MemoryError && error.code === 'io-error') return null;
+      throw error;
+    });
     if (!record?.body.trim() || record.body.includes(LEGACY_EMPTY_INDEX_MARKER)) return null;
     return record;
   }
@@ -366,8 +369,19 @@ export class MemoryStorage {
         }
         const fullPath = path.join(this.dir, filename);
         let fileText: string;
-        if (filename === INDEX_FILENAME) {
-          fileText = `${changes.body.trimEnd()}\n`;
+        if (filename === INDEX_FILENAME && !current.hasFrontmatter) {
+          const body = changes.body.trimEnd();
+          const heading = /^#[ \t]+([^\r\n]+)/m;
+          const match = heading.exec(body);
+          const title = changes.title.replace(/\s+/g, ' ').trim();
+          const headingTitle = match?.[1]?.trim().replace(/\s+/g, ' ').slice(0, this.config.maxTitleLen).trim();
+          const updated = match
+            ? headingTitle === title ? body : body.replace(heading, () => `# ${title}`)
+            : title === INDEX_FILENAME.slice(0, -3) ? body : `# ${title}\n\n${body}`;
+          if (Buffer.byteLength(updated, 'utf8') > maxBytes) {
+            throw new MemoryError('shard-too-large', `body ${Buffer.byteLength(updated, 'utf8')} bytes > 上限 ${maxBytes}`);
+          }
+          fileText = `${updated}\n`;
         } else if (!current.hasFrontmatter) {
           const trimmedBody = changes.body.trim();
           const cleanTitle = changes.title.replace(/\r?\n/g, ' ').trim();

@@ -514,6 +514,15 @@ function MemoryEditor({
             expectedUpdatedAt: saved.current.updatedAt,
           });
           saved.current = result;
+          const reconcile = (value: typeof next) => ({
+            title: value.title === next.title ? result.title : value.title,
+            body: value.body === next.body ? result.body : value.body,
+          });
+          draft.current = reconcile(draft.current);
+          const updatedShown = reconcile(shown.current);
+          if (updatedShown.title !== shown.current.title) setTitle(updatedShown.title);
+          if (updatedShown.body !== shown.current.body) setBody(updatedShown.body);
+          shown.current = updatedShown;
           onSaved(result);
         }
         setState('saved');

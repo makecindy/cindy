@@ -8,6 +8,7 @@ import {
   DEFAULT_MEMORY_CONFIG,
   loadMemoryContext,
   MakerMemoryManager,
+  MemoryError,
   MemoryStorage,
   type Logger,
   type MakerMemoryStore,
@@ -156,6 +157,28 @@ describe('bot memory service', () => {
     const entries = await service.list('bot-1', ' 核实 ');
     expect(store.search).toHaveBeenCalledWith('核实', { limit: 50, excludeTypes: ['digest'] });
     expect(entries.map((entry) => entry.filename)).toEqual(['feedback_verify-before-claiming.md']);
+  });
+
+  it('keeps readable V2 topic memories available if the core file cannot be read, without suppressing scope errors', async () => {
+    const v2Storage = new MemoryStorage(dir, DEFAULT_MEMORY_CONFIG, undefined, true);
+    await fs.writeFile(path.join(dir, 'MEMORY.md'), '# Core\n- private fixture');
+    const readFile = fs.readFile.bind(fs);
+    const spy = vi.spyOn(fs, 'readFile').mockImplementation(async (...args: Parameters<typeof fs.readFile>) => {
+      if (args[0] === path.join(dir, 'MEMORY.md')) throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+      return readFile(...args);
+    });
+    const { service, store } = setup({ bot: { canonicalSessionId: null, scopeKey: '/project' } });
+    const coreRead = vi.spyOn(store, 'readCoreMemory').mockImplementation(() => v2Storage.readCoreMemory());
+    try {
+      expect((await service.list('bot-1')).map(item => item.filename)).toEqual(['feedback_verify-before-claiming.md']);
+      hits = [{ filename: 'feedback_verify-before-claiming.md', type: 'feedback', title: '', snippet: '', score: 0 }];
+      expect((await service.list('bot-1', '核实')).map(item => item.filename)).toEqual(['feedback_verify-before-claiming.md']);
+      coreRead.mockRejectedValueOnce(new MemoryError('not-ready', 'owner changed'));
+      await expect(service.list('bot-1')).rejects.toThrow('[PRECONDITION_FAILED]');
+    } finally {
+      spy.mockRestore();
+      coreRead.mockRestore();
+    }
   });
 
   it('rejects unknown teammates and internal memories', async () => {
@@ -591,6 +614,35 @@ describe('cloud companion restore', () => {
       timers.splice(0).forEach((fn) => fn());
       expect(requestRefresh).toHaveBeenCalledTimes(2);
       expect(await fs.readFile(path.join(v2Dir, 'MEMORY.md'), 'utf8')).toContain('Keep answers concise');
+      const updatedCore = await service.read('bot-v2', 'MEMORY.md');
+      const renamed = await service.update({
+        botId: 'bot-v2',
+        filename: 'MEMORY.md',
+        title: 'Release rules',
+        body: updatedCore.body,
+        expectedUpdatedAt: updatedCore.updatedAt,
+      });
+      expect(renamed).toMatchObject({
+        title: 'Release rules',
+        body: '# Release rules\n- Always double check tags\n- Keep answers concise',
+      });
+      expect(await fs.readFile(path.join(v2Dir, 'MEMORY.md'), 'utf8')).toBe(`${renamed.body}\n`);
+      expect(await service.read('bot-v2', 'MEMORY.md')).toEqual(renamed);
+      const newerBody = await service.update({ ...renamed, botId: 'bot-v2', expectedUpdatedAt: renamed.updatedAt, body: '# Core\n- New rule' });
+      expect(newerBody).toMatchObject({ title: 'Release rules', body: '# Release rules\n- New rule' });
+
+      await v2Storage.writeRaw('MEMORY.md', '- Unheaded native memory\n');
+      const unheaded = await service.read('bot-v2', 'MEMORY.md');
+      const edited = await service.update({ ...unheaded, botId: 'bot-v2', expectedUpdatedAt: unheaded.updatedAt, body: '- Edited without a heading' });
+      expect(edited.body).toBe('- Edited without a heading');
+      const named = await service.update({ ...edited, botId: 'bot-v2', expectedUpdatedAt: edited.updatedAt, title: 'New heading' });
+      expect(named.body).toBe('# New heading\n\n- Edited without a heading');
+
+      await v2Storage.writeRaw('MEMORY.md', '---\ntitle: Existing title\ncustom: keep me\n---\n- Native note\n');
+      const metadata = await service.read('bot-v2', 'MEMORY.md');
+      const renamedMetadata = await service.update({ ...metadata, botId: 'bot-v2', expectedUpdatedAt: metadata.updatedAt, title: 'Updated title' });
+      expect(renamedMetadata).toMatchObject({ title: 'Updated title', body: '- Native note' });
+      expect(await fs.readFile(path.join(v2Dir, 'MEMORY.md'), 'utf8')).toContain('custom: keep me');
     } finally {
       await fs.rm(v2Dir, { recursive: true, force: true });
     }

@@ -82,6 +82,9 @@ beforeEach(() => {
   for (const fn of Object.values(api)) fn.mockClear();
   api.list.mockImplementation(async () => summaries);
   api.read.mockImplementation(async () => detail);
+  api.update.mockReset().mockImplementation(async (input) => ({
+    ...detail, ...input, updatedAt: '2026-09-23T10:00:00.000Z',
+  }));
   mocks.confirm.mockReset().mockResolvedValue(true);
   mocks.toastSuccess.mockReset();
   mocks.toastError.mockReset();
@@ -183,6 +186,50 @@ describe('BotMemorySettings', () => {
     expect(api.update).toHaveBeenLastCalledWith(expect.objectContaining({
       body: 'Second edit', expectedUpdatedAt: '2026-09-23T12:00:00.000Z',
     }));
+  });
+
+  it('finishes a core title save when the stored Markdown heading is normalized', async () => {
+    const core: BotMemoryDetail = { ...detail, filename: 'MEMORY.md', type: 'project', title: 'Core', body: '# Core\n- Fixture' };
+    api.list.mockResolvedValueOnce([{ ...core, preview: core.body }]);
+    api.read.mockResolvedValueOnce(core);
+    api.update.mockResolvedValueOnce({ ...core, title: 'New title', body: '# New title\n- Fixture', updatedAt: '2026-09-23T12:00:00.000Z' });
+    api.update.mockRejectedValueOnce(new Error('unexpected repeated save'));
+    const { leaveRef } = renderMemory();
+    fireEvent.click(await screen.findByRole('button', { name: /Core/ }));
+    await screen.findByTestId('markdown');
+    fireEvent.click(screen.getByRole('button', { name: 'bots.memory.edit' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'bots.memory.titleLabel' }), { target: { value: 'New title' } });
+    await act(async () => { expect(await leaveRef.current?.()).toBe(true); });
+    expect(api.update).toHaveBeenCalledTimes(1);
+    expect((screen.getByRole('textbox', { name: 'bots.memory.bodyLabel' }) as HTMLTextAreaElement).value).toBe('# New title\n- Fixture');
+    expect(screen.getByText('bots.autosave.saved')).toBeTruthy();
+    expect(mocks.confirm).not.toHaveBeenCalled();
+  });
+
+  it('preserves a newer body edit while a core heading rename is in flight', async () => {
+    const core: BotMemoryDetail = { ...detail, filename: 'MEMORY.md', type: 'project', title: 'Core', body: '# Core\n- Fixture' };
+    api.list.mockResolvedValueOnce([{ ...core, preview: core.body }]);
+    api.read.mockResolvedValueOnce(core);
+    let finish!: (value: BotMemoryDetail) => void;
+    api.update.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const saved = { ...core, title: 'New title', body: '# New title\n- Fixture', updatedAt: '2026-09-23T12:00:00.000Z' };
+    api.update.mockResolvedValueOnce({ ...saved, body: '# New title\n- Newer fixture', updatedAt: '2026-09-23T12:01:00.000Z' });
+    api.update.mockRejectedValueOnce(new Error('unexpected repeated save'));
+    const { leaveRef } = renderMemory();
+    fireEvent.click(await screen.findByRole('button', { name: /Core/ }));
+    await screen.findByTestId('markdown');
+    fireEvent.click(screen.getByRole('button', { name: 'bots.memory.edit' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'bots.memory.titleLabel' }), { target: { value: 'New title' } });
+    let leaving!: Promise<boolean>;
+    await act(async () => { leaving = leaveRef.current!(); });
+    fireEvent.change(screen.getByRole('textbox', { name: 'bots.memory.bodyLabel' }), { target: { value: '# Core\n- Newer fixture' } });
+    await act(async () => { finish(saved); expect(await leaving).toBe(true); });
+    expect(api.update).toHaveBeenCalledTimes(2);
+    expect(api.update).toHaveBeenLastCalledWith(expect.objectContaining({
+      title: 'New title', body: '# Core\n- Newer fixture', expectedUpdatedAt: saved.updatedAt,
+    }));
+    expect((screen.getByRole('textbox', { name: 'bots.memory.bodyLabel' }) as HTMLTextAreaElement).value).toBe('# New title\n- Newer fixture');
+    expect(mocks.confirm).not.toHaveBeenCalled();
   });
 
   it('does not save an over-limit body', async () => {
