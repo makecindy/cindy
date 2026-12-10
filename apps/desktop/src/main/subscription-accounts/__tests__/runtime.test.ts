@@ -3876,6 +3876,124 @@ it('seeds new-tier Codex capacity baseline only from windows belonging to that t
   }
 });
 
+it('preserves same-tier Claude endpoint authority, Codex event progress ahead of stale RPC, and named Codex bucket priority', async () => {
+  vi.useFakeTimers();
+  try {
+    const baseNow = Date.UTC(2026, 11, 10, 12, 0, 0);
+    vi.setSystemTime(baseNow);
+    const resetsAt = Math.floor(baseNow / 1000) + 86_400;
+    const store = getSubscriptionCapacityStore();
+
+    h.pools.anthropic = { strategy: 'expiring', accounts: [account('default')] };
+    let claudeSevenDay = 70;
+    h.read.mockImplementation(async () => ({
+      authenticated: true, identity: 'claude-endpoint@example.test', plan: 'pro',
+    }));
+    h.usage.mockImplementation(async () => ({
+      claudeUsage: {
+        source: 'oauth-endpoint',
+        updatedAt: Date.now(),
+        sevenDay: { utilization: claudeSevenDay, resetsAt, utilizationSource: 'oauth-endpoint' },
+      },
+    }));
+    const claudeScope = 'anthropic:default';
+    store.clearAccount(claudeScope);
+    await readSubscriptionPool('anthropic');
+    const claudeLease = await acquireSubscriptionAccount('anthropic', undefined, []);
+    try {
+      vi.setSystemTime(baseNow + 1_000);
+      observeSubscriptionAccountUsage(claudeLease!.account, {
+        status: 'allowed', rateLimitType: 'seven_day', utilization: 0.5, resetsAt,
+      });
+      expect(store.readPoolRecords(claudeScope).find((r) => r.poolKey === 'weekly')?.active?.baselineUsedPercent).toBe(70);
+      vi.setSystemTime(baseNow + 2_000);
+      store.recordTurn({ accountScopeKey: claudeScope, poolKey: 'weekly', usd: 12, tokens: 100_000, cacheReadTokens: 0, atMs: Date.now() });
+      vi.setSystemTime(baseNow + 3_000);
+      claudeSevenDay = 90;
+      await refreshSubscriptionPool('anthropic', true);
+      expect(store.readEstimate(claudeScope, 'weekly')).toMatchObject({ status: 'ready', fullUsd: 60 });
+    } finally {
+      claudeLease?.release();
+      store.clearAccount(claudeScope);
+    }
+
+    h.pools.openai = { strategy: 'expiring', accounts: [account('default')] };
+    h.read.mockImplementation(async () => ({
+      authenticated: true, identity: 'codex-same-tier@example.test', plan: 'plus', planType: 'plus',
+    }));
+    h.tokens.mockImplementation(async () => ({ chatgptAccountId: 'ws-same-tier', canDispatch: () => true }));
+    h.usage.mockImplementation(async () => ({
+      codexPlan: 'plus',
+      codexUsage: {
+        appServerBuckets: {
+          codex: {
+            limitId: 'codex', updatedAt: Date.now(), primary: null,
+            secondary: { usedPercent: 10, windowMinutes: 10_080, resetsAt },
+          },
+        },
+      },
+    }));
+    const codexScope = codexCapacityAccountKey('default');
+    store.clearAccount(codexScope);
+    await readSubscriptionPool('openai');
+
+    const codexLease = await acquireSubscriptionAccount('openai', undefined, []);
+    try {
+      vi.setSystemTime(baseNow + 4_000);
+      store.recordTurn({ accountScopeKey: codexScope, poolKey: 'weekly', usd: 12, tokens: 60_000, cacheReadTokens: 0, atMs: Date.now() });
+      vi.setSystemTime(baseNow + 5_000);
+      observeSubscriptionAccountUsage(codexLease!.account, {
+        secondary: { usedPercent: 80, windowMinutes: 10_080, resetsAt },
+      });
+      expect(store.readEstimate(codexScope, 'weekly')).toMatchObject({ status: 'warming', fullUsd: null });
+      expect(store.readPoolRecords(codexScope).find((r) => r.poolKey === 'weekly')?.active?.baselineUsedPercent).toBe(10);
+
+      vi.setSystemTime(baseNow + 6_000);
+      let finishStaleRpc!: () => void;
+      const staleGate = new Promise<void>((resolve) => { finishStaleRpc = resolve; });
+      h.usage.mockImplementationOnce(async () => {
+        await staleGate;
+        return {
+          codexPlan: 'plus',
+          codexUsage: {
+            appServerBuckets: {
+              codex: {
+                limitId: 'codex', updatedAt: Date.now(), primary: null,
+                secondary: { usedPercent: 10, windowMinutes: 10_080, resetsAt },
+              },
+            },
+          },
+        };
+      });
+      store.clearAccount(codexScope);
+      vi.setSystemTime(baseNow + 7_000);
+      const pending = refreshSubscriptionPool('openai', true);
+      await vi.waitFor(() => expect(h.usage).toHaveBeenCalledTimes(4));
+      observeSubscriptionAccountUsage(codexLease!.account, {
+        limitId: 'codex',
+        secondary: { usedPercent: 30, windowMinutes: 10_080, resetsAt },
+      });
+      finishStaleRpc();
+      await pending;
+      expect(store.readPoolRecords(codexScope).find((r) => r.poolKey === 'weekly')?.active?.baselineUsedPercent).toBe(30);
+
+      vi.setSystemTime(baseNow + 8_000);
+      store.recordTurn({ accountScopeKey: codexScope, poolKey: 'weekly', usd: 12, tokens: 60_000, cacheReadTokens: 0, atMs: Date.now() });
+      vi.setSystemTime(baseNow + 9_000);
+      observeSubscriptionAccountUsage(codexLease!.account, {
+        limitId: 'codex',
+        secondary: { usedPercent: 50, windowMinutes: 10_080, resetsAt },
+      });
+      expect(store.readEstimate(codexScope, 'weekly')).toMatchObject({ status: 'ready', fullUsd: 60 });
+    } finally {
+      codexLease?.release();
+      store.clearAccount(codexScope);
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('reconciles a Claude auth plan change without seeding the new tier baseline from reused cached usage', async () => {
   vi.useFakeTimers();
   try {

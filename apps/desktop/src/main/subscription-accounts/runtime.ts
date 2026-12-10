@@ -127,6 +127,7 @@ import {
   readCodexCapacityEstimates,
   reconcileClaudeAccountCapacityPlan,
   reconcileCodexAccountCapacityPlan,
+  selectCodexGenericCapacityBucket,
   type CodexCapacityUsageInput,
 } from '../usage/subscriptionCapacityQuota.js';
 import {
@@ -944,12 +945,17 @@ export function observeSubscriptionAccountUsage(
       });
     }
   }
+  const observedAtNow = Date.now();
   const observedCodexBucket = codexEvent && ('primary' in codexEvent || 'secondary' in codexEvent)
     ? codexUsage?.appServerBuckets?.[bucketKey]
     : undefined;
-  const freshCodexUsage: CodexCapacityUsageInput = codexEvent && observedCodexBucket
+  const selectedCodexBucket = observedCodexBucket && codexUsage
+    ? selectCodexGenericCapacityBucket(codexUsage, null, observedAtNow)
+    : null;
+  const freshCodexUsage: CodexCapacityUsageInput = codexEvent && observedCodexBucket && selectedCodexBucket === observedCodexBucket
     ? {
         appServerBuckets: {
+          ...codexUsage?.appServerBuckets,
           [bucketKey]: {
             ...observedCodexBucket,
             primary: 'primary' in codexEvent ? observedCodexBucket.primary : null,
@@ -958,12 +964,19 @@ export function observeSubscriptionAccountUsage(
         },
       }
     : undefined;
+  const freshClaudeUsage = provider === 'anthropic' && incoming && next.usage?.claudeUsage
+    ? {
+        ...next.usage.claudeUsage,
+        fiveHour: incoming.fiveHour ? next.usage.claudeUsage.fiveHour : null,
+        sevenDay: incoming.sevenDay ? next.usage.claudeUsage.sevenDay : null,
+      }
+    : null;
   const accountId = key.slice(provider.length + 1);
   if (provider === 'openai' && !next.usage?.codexUsage && typeof codexEvent?.planType === 'string') {
-    reconcileCodexAccountCapacityPlan(accountId, codexEvent.planType, Date.now());
+    reconcileCodexAccountCapacityPlan(accountId, codexEvent.planType, observedAtNow);
   }
   void persistUsage(state, provider, accountId, next, {
-    capacity: provider === 'anthropic' ? { claude: incoming } : { codex: freshCodexUsage },
+    capacity: provider === 'anthropic' ? { claude: freshClaudeUsage } : { codex: freshCodexUsage },
   });
   changed(provider, undefined, 'usage');
   const currentTokenVersion = provider === 'anthropic' && cached.auth.authenticated
@@ -1439,6 +1452,14 @@ async function snapshot(
         if (reuseUsage || !readSucceeded) {
           capacityPersistOption = { capacity: 'reconcile-only' };
         } else if (eventDuringRead && provider === 'openai') {
+          const previousCodexTier = sameAccount(current)
+            ? resolveCapacityObservedPlanTier('codex', [
+                current?.usage?.codexUsagePlan,
+                current?.auth.planType,
+                current?.auth.plan,
+                current?.usage?.codexPlan,
+              ])
+            : null;
           const eventCodexTier = resolveCapacityObservedPlanTier('codex', [eventReportedCodexPlan]);
           const rpcCodexTier = resolveCapacityObservedPlanTier('codex', [rpcReportedCodexPlan]);
           if (eventReportedCodexPlan) {
@@ -1446,18 +1467,10 @@ async function snapshot(
               ? undefined
               : { capacity: 'reconcile-only' };
           } else if (rpcReportedCodexPlan) {
-            capacityPersistOption = rpcCodexUsage
-              ? { capacity: { codex: rpcCodexUsage } }
-              : { capacity: 'reconcile-only' };
+            capacityPersistOption = previousCodexTier && rpcCodexTier && previousCodexTier === rpcCodexTier
+              ? undefined
+              : (rpcCodexUsage ? { capacity: { codex: rpcCodexUsage } } : { capacity: 'reconcile-only' });
           } else {
-            const previousCodexTier = sameAccount(current)
-              ? resolveCapacityObservedPlanTier('codex', [
-                  current?.usage?.codexUsagePlan,
-                  current?.auth.planType,
-                  current?.auth.plan,
-                  current?.usage?.codexPlan,
-                ])
-              : null;
             const nextCodexTier = resolveCapacityObservedPlanTier('codex', [
               codexUsagePlan,
               result.auth.planType,
