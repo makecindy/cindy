@@ -22,7 +22,7 @@ import {
   isPluginEngineOfferedToGuests,
 } from '../../maker-host/pluginEngineRemoteUse.js';
 import type { Maker } from '@cindy/maker-core';
-import { hostedStartOptions, type HostedContextWindowBudgetResolver } from './hostedStartOptions.js';
+import { hostedStartOptions, startHostedAfterFastPolicy, type HostedContextWindowBudgetResolver } from './hostedStartOptions.js';
 export { hostedStartOptions } from './hostedStartOptions.js';
 
 import { getDeviceId } from '../../authManager.js';
@@ -56,6 +56,7 @@ import { SUBSCRIPTION_ACCOUNTS_CHANNEL, isPluginEngineProviderIdShape, parseSubs
 import { canSwitchHostedPluginEngineAccount } from '../../plugin-engine-accounts/runtime.js';
 import { canSwitchHostedSubscriptionAccount } from '../../subscription-accounts/runtime.js';
 import { hostSessionIdFor } from './sessionIdentity.js';
+import { canSwitchRelayMemberAccount } from './relayMemberAccountProbe.js';
 import { getSessionProvider } from '../../maker-host/session-provider-store.js';
 import { remoteAgentPollerFor } from '../controller/service';
 import { RemoteAgentRunClient, type RemoteAgentInvoke } from '../controller/runClient.js';
@@ -1035,15 +1036,13 @@ export function installRemoteAgentHost(options: {
         hostedStartOptions(input)),
     },
     ...(options.managedSkills ? { managedSkills: options.managedSkills } : {}),
-    startHosted: async (input) => {
-      if (input.groupProviderId) await bindLocalHostedGroupFastPolicy(input.groupProviderId, input.hostSessionId);
-      return options.getMaker().startHostedAgentSession(input.kind, {
+    startHosted: (input) => startHostedAfterFastPolicy(input, bindLocalHostedGroupFastPolicy,
+      () => options.getMaker().startHostedAgentSession(input.kind, {
         ...hostedStartOptions(input),
         ...(input.options.contextWindowBudget !== undefined ? { contextWindowBudget: input.options.contextWindowBudget } : {}),
         fastModePolicy: createSubscriptionFastPolicy(input.hostSessionId,
           () => getSessionProvider(input.hostSessionId) ?? input.options.providerId, input.requireGroupFastPolicy),
-      });
-    },
+      })),
     settleContextWindowBudget: options.settleContextWindowBudget,
     readHostedSessionProvider: (hostSessionId) => getSessionProvider(hostSessionId),
     forkHosted: (kind, opts) => options.getMaker().forkSdkSession(kind, opts),
@@ -1161,7 +1160,10 @@ export function installRemoteAgentHost(options: {
       else if (!peer) recordDeviceUsage(controller, sample, 'relay');
     },
     recordOwnerUsage: (controller, sample) => recordDeviceUsage(controller, sample, 'device'),
-    groupRelay,
+    groupRelay: {
+      ...groupRelay,
+      canSwitchMemberAccount: input => canSwitchRelayMemberAccount(getSelfDeviceId(), remoteBackgroundInvoke, input),
+    },
     generateSharedImage: generateSharedSubscriptionImage,
     sharedImageMemberAllowed: (providerId, member, reshareKey) => {
       const current = readProviderGroup(providerId)?.members.find(candidate => candidate.key === member.memberKey);

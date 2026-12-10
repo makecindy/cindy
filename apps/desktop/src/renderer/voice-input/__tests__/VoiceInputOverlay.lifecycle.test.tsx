@@ -191,4 +191,27 @@ describe('cached global overlay cancellation (#6656 / discussion_r4526952168)', 
     await act(async () => { await vi.advanceTimersByTimeAsync(8000); });
     expect(h.api.closeGlobalOverlay).toHaveBeenCalledOnce();
   });
+
+  it('cancels a late-resolving ASR run immediately after cancel while microphone capture is still pending', async () => {
+    const h = mount();
+    const capture = deferred<{ ok: true; drainPendingChunks: () => void }>();
+    const start = deferred<{ ok: true; runId: string }>();
+    mocks.capture.mockImplementationOnce((options) => {
+      const engine = { stop: vi.fn().mockResolvedValue(undefined), drainBufferedAudio: vi.fn().mockResolvedValue(undefined) };
+      h.engines.push(engine);
+      options.setEngine(engine);
+      return capture.promise;
+    });
+    h.api.start.mockReturnValueOnce(start.promise);
+
+    await act(async () => h.command('start'));
+    await act(async () => h.command('cancel'));
+    h.api.cancel.mockClear();
+
+    await act(async () => { start.resolve({ ok: true, runId: 'overlay-late-run' }); });
+    expect(h.api.cancel).toHaveBeenCalledExactlyOnceWith({ runId: 'overlay-late-run' });
+
+    await act(async () => { capture.resolve({ ok: true, drainPendingChunks: vi.fn() }); });
+    expect(h.api.cancel).toHaveBeenCalledTimes(1);
+  });
 });

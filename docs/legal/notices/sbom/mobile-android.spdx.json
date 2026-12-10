@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-mobile-android",
-  "documentNamespace": "https://cindy.app/spdx/mobile-android/71212de75375febeb58cb69b7cd36d2d345fc27b86ae45f8930ab27c3d2692a7",
+  "documentNamespace": "https://cindy.app/spdx/mobile-android/1106b91d4b6e52a67e7d0d4ea537ed63ffdf869e402d33ebc85a15eebf75fd79",
   "creationInfo": {
-    "created": "2026-12-10T03:42:37Z",
+    "created": "2026-12-10T08:53:25Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -9140,8 +9140,8 @@
     },
     {
       "name": "shell-quote",
-      "SPDXID": "SPDXRef-Package-a9954eb7d8fdfdd1",
-      "versionInfo": "1.10.0",
+      "SPDXID": "SPDXRef-Package-783aa54d5d99dba6",
+      "versionInfo": "1.12.0",
       "downloadLocation": "http://github.com/ljharb/shell-quote",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -9151,7 +9151,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/shell-quote@1.10.0"
+          "referenceLocator": "pkg:npm/shell-quote@1.12.0"
         }
       ]
     },
@@ -13106,7 +13106,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-a9954eb7d8fdfdd1"
+      "relatedSpdxElement": "SPDXRef-Package-783aa54d5d99dba6"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

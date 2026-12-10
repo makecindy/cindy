@@ -1,11 +1,11 @@
 import fs from 'node:fs';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 
 import { isProviderSharePeer, parseRemoteAgentPollResult, parseRemoteAgentStreamItem, providerShareGuestPeer, REMOTE_AGENT_MAX_RUNS_PER_CONTROLLER } from '@cindy/device-link';
-import { AgentStartupStoppedError, TurnDispatchRejectedError, TurnDispatchUnconfirmedError, TurnPermissionPolicyUnsupportedError, type AgentEvent, type AgentSessionHandle } from '@cindy/maker-core';
+import { AgentNotAuthenticatedError, AgentStartupStoppedError, TurnDispatchRejectedError, TurnDispatchUnconfirmedError, TurnPermissionPolicyUnsupportedError, type AgentEvent, type AgentSessionHandle } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createProviderGroupGuestRelay } from '../../provider-group/guestRelay';
@@ -13,12 +13,13 @@ import { createProviderGroupExternalLoad } from '../../provider-group/externalLo
 import type { ProviderGroupRouter } from '../../provider-group/router';
 import { decideProviderGroupFailure } from '../../provider-group/failurePolicy';
 
-import { RemoteAgentPoller } from '../controller/poller';
+import { RemoteAgentPoller, type RemoteAgentInvoke } from '../controller/poller';
 import { RemoteAgentRemoteError, RemoteAgentRunClient, type RemoteAgentRunHandlers } from '../controller/runClient';
 import { createRemoteAgentHandle, parseStartedInfo } from '../controller/proxyHandle';
 import { ExecutorWorkspace } from '../executor/workspace';
 import { LineSplitter } from '../eventLog';
 import { relayConnId, relayKeyFor, relaySessionIdFor, reshareKeyFor, type RelayRunFailure } from '../host/groupRelay';
+import { startHostedAfterFastPolicy } from '../host/hostedStartOptions';
 import { createGuestProviderRouteBinder, resolveGuestProviderId } from '../host/providerAccess';
 import { guestProviderRouteForToken } from '../../maker-host/guest-provider-route-store';
 import { createProviderShareUsageStore } from '../../device-link/providerShareUsageStore';
@@ -83,61 +84,63 @@ function fakeAgentHost(name: string, started: Started[], options: {
     isAgentAvailable: options.isAgentAvailable ?? (() => true),
     startHosted: async (input) => {
       if (options.failStart) throw new Error('the agent could not start');
-      await options.beforeStart?.(input);
-      const queue: AgentEvent[] = [];
-      let wake: (() => void) | null = null;
-      let ended = false;
-      let endError: Error | undefined;
-      const record: Started = {
-        input,
-        sends: [],
-        modelChanges: [],
-        modelProbes: [],
-        running: false,
-        emit(event) {
-          queue.push(event);
-          wake?.();
-          wake = null;
-        },
-        end(error) {
-          ended = true;
-          endError = error;
-          wake?.();
-          wake = null;
-        },
-      };
-      started.push(record);
-      const handle: AgentSessionHandle = {
-        id: `sdk-${name}-${input.hostSessionId}`,
-        agentKind: input.kind,
-        model: input.options.model,
-        validateSendOptions: options.validateSendOptions,
-        async send(message, opts) {
-          if (opts) options.validateSendOptions?.(opts);
-          record.sends.push(message);
-          await options.onSend?.(record);
-        },
-        async steer() {},
-        async setModel(...args: unknown[]) { record.modelChanges.push(args); },
-        requiresModelSwitchRebuild(...args: unknown[]) { record.modelProbes.push(args); return false; },
-        async abort() {},
-        isTurnRunning: () => record.running,
-        async close() {},
-        events: () => ({
-          [Symbol.asyncIterator]: (): AsyncIterator<AgentEvent> => ({
-            next: async () => {
-              if (options.endImmediately) return { value: undefined as unknown as AgentEvent, done: true };
-              while (queue.length === 0 && !ended) await new Promise<void>((resolve) => { wake = resolve; });
-              if (queue.length === 0 && endError) throw endError;
-              if (queue.length === 0) return { value: undefined as unknown as AgentEvent, done: true };
-              return { value: queue.shift()!, done: false };
-            },
+      if (!input.groupProviderId) await options.beforeStart?.(input);
+      return startHostedAfterFastPolicy(input, async () => options.beforeStart?.(input), async () => {
+        const queue: AgentEvent[] = [];
+        let wake: (() => void) | null = null;
+        let ended = false;
+        let endError: Error | undefined;
+        const record: Started = {
+          input,
+          sends: [],
+          modelChanges: [],
+          modelProbes: [],
+          running: false,
+          emit(event) {
+            queue.push(event);
+            wake?.();
+            wake = null;
+          },
+          end(error) {
+            ended = true;
+            endError = error;
+            wake?.();
+            wake = null;
+          },
+        };
+        started.push(record);
+        const handle: AgentSessionHandle = {
+          id: `sdk-${name}-${input.hostSessionId}`,
+          agentKind: input.kind,
+          model: input.options.model,
+          validateSendOptions: options.validateSendOptions,
+          async send(message, opts) {
+            if (opts) options.validateSendOptions?.(opts);
+            record.sends.push(message);
+            await options.onSend?.(record);
+          },
+          async steer() {},
+          async setModel(...args: unknown[]) { record.modelChanges.push(args); },
+          requiresModelSwitchRebuild(...args: unknown[]) { record.modelProbes.push(args); return false; },
+          async abort() {},
+          isTurnRunning: () => record.running,
+          async close() {},
+          events: () => ({
+            [Symbol.asyncIterator]: (): AsyncIterator<AgentEvent> => ({
+              next: async () => {
+                if (options.endImmediately) return { value: undefined as unknown as AgentEvent, done: true };
+                while (queue.length === 0 && !ended) await new Promise<void>((resolve) => { wake = resolve; });
+                if (queue.length === 0 && endError) throw endError;
+                if (queue.length === 0) return { value: undefined as unknown as AgentEvent, done: true };
+                return { value: queue.shift()!, done: false };
+              },
+            }),
           }),
-        }),
-        getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
-        setInteractionResolver() {},
-      };
-      return handle;
+          getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
+          setInteractionResolver() {},
+        };
+        return handle;
+      });
     },
     isControllerAuthorized: () => true,
     ...(options.canSwitchLocalAccount ? { canSwitchLocalAccount: options.canSwitchLocalAccount } : {}),
@@ -250,16 +253,17 @@ function startFailurePolicy(
 }
 
 function setup(options: {
-  plans?: GroupRelayPlan[];
+  plans?: Array<GroupRelayPlan | null>;
+  canSwitchMemberAccount?: (input: { member: GroupRelayMember; relay: string; sessionId: string; model: string }) => Promise<boolean>;
   miniCapable?: boolean;
   isMemberAllowed?: (providerId: string, memberKey: string) => boolean;
   switchWorthy?: (failure: RelayRunFailure) => boolean;
-  mini?: { failStart?: boolean; endImmediately?: boolean; onSend?: (record: Started) => void | Promise<void>;
+  mini?: { beforeStart?: (input: HostedStartInput) => Promise<void>; failStart?: boolean; endImmediately?: boolean; onSend?: (record: Started) => void | Promise<void>;
     validateSendOptions?: AgentSessionHandle['validateSendOptions'];
     isAgentAvailable?: Parameters<typeof createRemoteAgentHost>[0]['isAgentAvailable'] };
     log?: Parameters<typeof createRemoteAgentHost>[0]['log'];
   memberBinder?: Parameters<typeof createRemoteAgentHost>[0]['bindGuestProviderRoute'];
-  owner?: { failStart?: boolean; onSend?: (record: Started) => void | Promise<void>;
+  owner?: { isOwnerCurrent?: (owner: unknown) => boolean; failStart?: boolean; onSend?: (record: Started) => void | Promise<void>;
     beforeStart?: (input: HostedStartInput) => Promise<void>;
     canSwitchLocalAccount?: (input: { providerId: string; hostSessionId: string; model: string }) => Promise<boolean>;
     validateSendOptions?: AgentSessionHandle['validateSendOptions'];
@@ -283,15 +287,22 @@ function setup(options: {
     }),
     studio: fakeAgentHost('studio', memberStarted.studio, { trust: () => 'owner', purge: async () => undefined }),
   };
-  const memberInvoke = (agentDeviceId: string) => async (args: unknown[]) => {
+  const memberInvoke = (agentDeviceId: string): RemoteAgentInvoke => async (args, invokeOptions) => {
     const request = jsonRoundTrip(args[0]) as Record<string, unknown>;
-    const forward = async () => jsonRoundTrip(await members[agentDeviceId as keyof typeof members].handle(OWNER_DEVICE, request));
+    const forward = async () => {
+      invokeOptions?.preSend?.();
+      return jsonRoundTrip(await members[agentDeviceId as keyof typeof members].handle(OWNER_DEVICE, request));
+    };
     return options.intercept ? options.intercept(agentDeviceId, request, forward) : forward();
   };
   const pollers = new Map<string, RemoteAgentPoller>();
   const plans = [...(options.plans ?? [{ kind: 'member', ...MEMBER_MINI }])];
   const relay = {
-    plan: vi.fn(async () => plans.shift() ?? null),
+    ...(options.canSwitchMemberAccount ? {
+      canSwitchMemberAccount: options.canSwitchMemberAccount,
+      isSwitchMemberCurrent: (id: string, member: GroupRelayMember) => options.isMemberAllowed?.(id, member.memberKey) ?? true,
+    } : {}),
+    plan: vi.fn<RemoteAgentGroupRelayDeps['plan']>(async () => plans.shift() ?? null),
     connect: vi.fn((agentDeviceId: string) => {
       let poller = pollers.get(agentDeviceId);
       if (!poller) {
@@ -334,8 +345,11 @@ function runId(): string {
   return `11111111-1111-4111-8111-${String(runSeq).padStart(12, '0')}`;
 }
 
-async function openAsGuest(env: ReturnType<typeof setup>, guest: string, payload: Record<string, unknown>, observer?: Partial<RemoteAgentRunHandlers>) {
-  const poller = new RemoteAgentPoller(async (args) => jsonRoundTrip(await env.owner.handle(guest, jsonRoundTrip(args[0]))));
+async function openAsGuest(env: ReturnType<typeof setup>, guest: string, payload: Record<string, unknown>, observer?: Partial<RemoteAgentRunHandlers>, startupSignal?: AbortSignal) {
+  const poller = new RemoteAgentPoller(async (args) => {
+    const request = jsonRoundTrip(args[0]) as { op: string };
+    return jsonRoundTrip(await env.owner.handle(guest, request, request.op === 'open' ? startupSignal : undefined));
+  });
   let counter = 0;
   const stream: Array<{ t: 'event'; event: AgentEvent } | { t: 'state'; state: Record<string, unknown> }> = [];
   const client = new RemoteAgentRunClient(runId(), poller, {
@@ -373,6 +387,316 @@ function switchTokenIn(stream: Awaited<ReturnType<typeof openAsGuest>>['stream']
 }
 
 describe('provider group relay for shared users', () => {
+  it.each(['removed-before-local-start', 'removed-before-started', 'budget-rejected-after-reserve', 'local-auth-rejected', 'local-limited'] as const)(
+    'checks local relay replacement authority and failure (%s)', async scenario => {
+      const limited = new AgentStartupStoppedError(new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] fixture'));
+      let localAllowed = true;
+      let localReached = false;
+      let budgetRejected = false;
+      const load = { release: vi.fn(), setRunning: vi.fn() };
+      const env = setup({
+        plans: [{ kind: 'member', ...MEMBER_MINI }],
+        canSwitchMemberAccount: async () => false,
+        isMemberAllowed: (_id, member) => member !== 'local' || localAllowed,
+        mini: { beforeStart: async ({ options }) => { if (options.resumeSessionId) throw limited; } },
+        owner: {
+          modelAccess: { isAllowed: () => {
+            if (budgetRejected) throw new Error('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED] guest budget');
+            return true;
+          } },
+          beforeStart: async () => {
+            await Promise.resolve();
+            localReached = true;
+            if (scenario === 'removed-before-local-start') localAllowed = false;
+            else if (scenario === 'local-auth-rejected') throw new AgentNotAuthenticatedError('claude-code', 'Not logged in');
+            else if (scenario === 'local-limited') throw limited;
+          },
+        },
+      });
+      const rename = fs.promises.rename.bind(fs.promises);
+      let registrationRevoked = false;
+      const registration = scenario === 'removed-before-started' ? vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+        if (to === path.join(root, 'owner', 'guest-sessions.json') && env.ownerStarted.length === 1) {
+          registrationRevoked = true;
+          localAllowed = false;
+        }
+        return rename(from, to);
+      }) : undefined;
+      try {
+        const first = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+        await first.client.close('close', 'navigation');
+        env.relay.plan.mockImplementation(async ({ reserve }) => {
+          if (reserve && scenario === 'budget-rejected-after-reserve') budgetRejected = true;
+          return { kind: 'local', ...(reserve ? { load } : {}) };
+        });
+        let token: string | undefined;
+        await expect(openAsGuest(env, GUEST_A, openPayload(SESSION, {
+          acceptsGroupSwitch: true, options: { resumeSessionId: first.started.id },
+        }), { onState: state => {
+          if (typeof state.providerGroupSwitch === 'string') token = state.providerGroupSwitch;
+        } })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LIMITED');
+        expect(token).toEqual(expect.any(String));
+        const planCalls = env.relay.plan.mock.calls.length;
+        const replacement = openAsGuest(env, GUEST_A, openPayload(SESSION, {
+          acceptsGroupSwitch: true, groupSwitchToken: token,
+        }));
+        if (scenario === 'budget-rejected-after-reserve') {
+          await expect(replacement).rejects.toThrow('REMOTE_AGENT_MEMBER_BUDGET_PAUSED');
+          expect(load.release).toHaveBeenCalledOnce();
+          expect(localReached).toBe(false);
+          expect(env.ownerStarted).toHaveLength(0);
+          expect(env.relay.plan).toHaveBeenCalledTimes(planCalls + 1);
+          return;
+        }
+        await expect(replacement).rejects.toThrow(scenario.startsWith('removed-') ? 'selected provider group member'
+          : scenario === 'local-auth-rejected' ? 'Not logged in' : 'SUBSCRIPTION_ACCOUNT_LIMITED');
+        expect(localReached).toBe(true);
+        expect(env.relay.plan).toHaveBeenCalledTimes(planCalls + 1);
+        if (scenario === 'removed-before-local-start') expect(env.ownerStarted).toHaveLength(0);
+        else if (scenario === 'removed-before-started') {
+          expect(registrationRevoked).toBe(true);
+          expect(env.ownerStarted).toHaveLength(1);
+          expect(env.ownerStarted[0]!.sends).toEqual([]);
+        } else expect(env.relay.noteStartFailure).toHaveBeenLastCalledWith('shared-provider',
+          expect.objectContaining({ memberKey: 'local' }), expect.any(Error), 'claude-opus');
+      } finally {
+        registration?.mockRestore();
+        await env.owner.dispose();
+        await Promise.all(Object.values(env.members).map(member => member.dispose()));
+      }
+    },
+  );
+
+  it('starts a new replacement round 30 minutes after the first offer despite an intervening blocked resume', async () => {
+    let elapsed = 0;
+    const dateNow = Date.now.bind(Date);
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => dateNow() + elapsed);
+    const candidate = { kind: 'member', ...MEMBER_MINI } as const;
+    const env = setup({
+      plans: [candidate], canSwitchMemberAccount: async () => true,
+      mini: { beforeStart: async ({ options }) => {
+        if (options.resumeSessionId) throw new AgentStartupStoppedError(new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] resetAtMs=1797141600000'));
+      } },
+    });
+    try {
+      const first = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+      await first.client.close('close', 'navigation');
+      env.relay.plan.mockResolvedValue(candidate);
+      const resume = async () => {
+        let token: string | undefined;
+        await expect(openAsGuest(env, GUEST_A, openPayload(SESSION, {
+          acceptsGroupSwitch: true, options: { resumeSessionId: first.started.id },
+        }), { onState: state => {
+          if (typeof state.providerGroupSwitch === 'string') token = state.providerGroupSwitch;
+        } })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LIMITED');
+        return token;
+      };
+      expect(await resume()).toEqual(expect.any(String));
+      elapsed = 25 * 60000;
+      expect(await resume()).toBeUndefined();
+      elapsed = 31 * 60000;
+      expect(await resume()).toEqual(expect.any(String));
+    } finally {
+      clock.mockRestore();
+      await env.owner.dispose();
+      await Promise.all(Object.values(env.members).map(member => member.dispose()));
+    }
+  });
+
+  it.each(['during-upload', 'during-open-write', 'fallback-member-removed'] as const)('checks replacement authority immediately before open (%s)', async scenario => {
+    let originalAllowed = true;
+    let studioAllowed = true;
+    let replacing = false;
+    let induced = false;
+    let memberOpens = 0;
+    const load = { release: vi.fn(), setRunning: vi.fn() };
+    const limited = new AgentStartupStoppedError(new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] resetAtMs=1797141600000'));
+    const env = setup({
+      canSwitchMemberAccount: async () => scenario !== 'fallback-member-removed',
+      isMemberAllowed: (_providerId, key) => key !== MEMBER_STUDIO.memberKey || studioAllowed,
+      owner: { modelAccess: { isAllowed: () => originalAllowed } },
+      mini: { beforeStart: async ({ options }) => {
+        if (options.resumeSessionId) throw limited;
+      } },
+      intercept: async (device, request, forward) => {
+        if (replacing && scenario === 'during-upload' && device === 'mini' && request.op === 'upload') {
+          induced = true;
+          originalAllowed = false;
+        }
+        if (replacing && scenario === 'fallback-member-removed' && device === 'studio' && request.op === 'caps') {
+          induced = true;
+          studioAllowed = false;
+        }
+        if (replacing && scenario === 'during-open-write' && device === 'mini' && request.op === 'open') {
+          induced = true;
+          originalAllowed = false;
+        }
+        const reply = await forward();
+        if (replacing && request.op === 'open') memberOpens++;
+        return reply;
+      },
+    });
+    try {
+      const first = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+      await first.client.close('close', 'navigation');
+      env.relay.plan.mockImplementation(async ({ reserve }) => ({
+        kind: 'member',
+        ...(scenario === 'fallback-member-removed' ? MEMBER_STUDIO : MEMBER_MINI),
+        ...(reserve ? { load } : {}),
+      }));
+      let offer: string | undefined;
+      await expect(openAsGuest(env, GUEST_A, openPayload(SESSION, {
+        acceptsGroupSwitch: true, options: { resumeSessionId: first.started.id },
+      }), { onState: state => {
+        if (typeof state.providerGroupSwitch === 'string') offer = state.providerGroupSwitch;
+      } })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LIMITED');
+      expect(offer).toEqual(expect.any(String));
+      replacing = true;
+      const result = await openAsGuest(env, GUEST_A, openPayload(SESSION, {
+        groupSwitchToken: offer, acceptsGroupSwitch: true,
+        ...(scenario === 'during-upload' ? { projectFiles: [{ path: 'CLAUDE.md', data: randomBytes(120000).toString('base64') }] } : {}),
+      })).then(async run => {
+        await run.client.close('close', 'navigation');
+        return 'started';
+      }, error => error instanceof Error ? error.name : 'failed');
+      expect(induced).toBe(true);
+      expect.soft(result).not.toBe('started');
+      expect(memberOpens).toBe(0);
+      expect(load.release).toHaveBeenCalledOnce();
+    } finally {
+      await env.owner.dispose();
+      await Promise.all(Object.values(env.members).map(member => member.dispose()));
+    }
+  });
+
+  it.each(['ready', 'already-tried', 'no-account', 'full', 'unknown', 'timeout', 'revoked', 'changed', 'failed', 'cancelled', 'superseded', 'none'] as const)(
+    'recovers a stopped relay resume using the original pool before moving devices (%s)', async (scenario) => {
+      const limited = '[SUBSCRIPTION_ACCOUNT_LIMITED] resetAtMs=1797141600000';
+      let allowed = true;
+      let current = true;
+      let resumes = 0;
+      let replacements = 0;
+      const cancel = new AbortController();
+      const redeemProbe = Promise.withResolvers<void>();
+      let probes = 0;
+      let releaseProbe: (() => void) | undefined;
+      const probeWaiting = new Promise<void>(resolve => { releaseProbe = resolve; });
+      const alternative = scenario === 'no-account' || scenario === 'full';
+      const offers = !['unknown', 'timeout', 'revoked', 'changed', 'none'].includes(scenario);
+      const candidate = { kind: 'member', ...MEMBER_MINI } as const;
+      const canSwitchMemberAccount = vi.fn(async () => {
+        if (scenario === 'no-account' || scenario === 'none' || (scenario === 'already-tried' && resumes === 1)) return false;
+        if (scenario === 'revoked') allowed = false;
+        if (scenario === 'changed') current = false;
+        if (scenario === 'cancelled' && ++probes === 2) {
+          redeemProbe.resolve();
+          await probeWaiting;
+        }
+        return true;
+      });
+      const env = setup({
+        plans: [candidate],
+        canSwitchMemberAccount,
+        owner: { modelAccess: { isAllowed: () => allowed }, isOwnerCurrent: () => current },
+        mini: { beforeStart: async ({ options }) => {
+          if (options.resumeSessionId) {
+            resumes++;
+            if (scenario === 'unknown') throw new Error(limited);
+            if (scenario === 'timeout') throw new Error('[TIMEOUT] startup result unknown');
+            throw new AgentStartupStoppedError(new Error(limited));
+          }
+          if (resumes !== 0) {
+            replacements++;
+            if (scenario === 'failed') throw new AgentStartupStoppedError(new Error(limited));
+            await probeWaiting;
+          }
+        } },
+      });
+      try {
+        const first = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+        await first.client.close('close', 'navigation');
+        env.relay.plan.mockImplementation(async (input) => {
+          if (input.exclude.has(MEMBER_MINI.memberKey)) {
+            return alternative ? { kind: 'member', ...MEMBER_STUDIO } : null;
+          }
+          return scenario === 'full' ? { kind: 'unavailable', full: true } : candidate;
+        });
+        let offer: string | undefined;
+        const resume = () => openAsGuest(env, GUEST_A, openPayload(SESSION, {
+          acceptsGroupSwitch: true, options: { resumeSessionId: first.started.id },
+        }), { onState: state => {
+          if (typeof state.providerGroupSwitch === 'string') offer = state.providerGroupSwitch;
+        } });
+        if (scenario === 'already-tried') {
+          await expect(resume()).rejects.toThrow(limited);
+          expect(offer).toBeUndefined();
+        }
+        await expect(resume()).rejects.toThrow(scenario === 'timeout' ? '[REMOTE_AGENT_UNAVAILABLE]' : limited);
+        if (!offers) {
+          expect(offer).toBeUndefined();
+          if (scenario === 'unknown' || scenario === 'timeout') expect(canSwitchMemberAccount).not.toHaveBeenCalled();
+          return;
+        }
+        expect(offer).toEqual(expect.any(String));
+        expect(canSwitchMemberAccount).toHaveBeenCalledWith(expect.objectContaining({
+          member: MEMBER_MINI, relay: relayKeyFor(GUEST_A), sessionId: relaySessionIdFor(GUEST_A, SESSION), model: 'claude-opus',
+        }));
+        if (scenario !== 'no-account') expect(env.relay.plan).toHaveBeenCalledWith(expect.objectContaining({
+          onlyMember: MEMBER_MINI.memberKey, exclude: new Set(),
+        }));
+        const replacement = () => openAsGuest(env, GUEST_A, openPayload(SESSION,
+          { acceptsGroupSwitch: true, groupSwitchToken: offer }), undefined, cancel.signal);
+        if (scenario === 'cancelled') {
+          const result = expect(replacement()).rejects.toThrow('handoff');
+          await redeemProbe.promise;
+          cancel.abort();
+          releaseProbe?.();
+          await result;
+          expect(replacements).toBe(0);
+          await expect(replacement()).rejects.toThrow('handoff');
+          return;
+        }
+        if (scenario === 'superseded') {
+          const oldOffer = offer;
+          await expect(resume()).rejects.toThrow(limited);
+          expect(offer).toBe(oldOffer);
+          await expect(replacement()).rejects.toThrow('handoff');
+          expect(replacements).toBe(0);
+          return;
+        }
+        if (scenario === 'failed') {
+          await expect(replacement()).rejects.toThrow(limited);
+          expect(replacements).toBe(1);
+          expect(env.relay.noteStartFailure).toHaveBeenCalledTimes(2);
+          expect(env.relay.noteStartFailure).toHaveBeenLastCalledWith(
+            'shared-provider', MEMBER_MINI, expect.objectContaining({ message: limited }), 'claude-opus',
+          );
+          await expect(replacement()).rejects.toThrow('handoff');
+          return;
+        }
+        const replacementRun = replacement();
+        const duplicate = alternative ? undefined : expect(replacement()).rejects.toThrow('handoff');
+        releaseProbe?.();
+        const restarted = await replacementRun;
+        await duplicate;
+        await restarted.client.call('send', [{ type: 'user', content: 'First queued message' }]);
+        await restarted.client.call('send', [{ type: 'user', content: 'Second queued message' }]);
+        const receiving = alternative ? env.memberStarted.studio : env.memberStarted.mini.slice(1);
+        expect(receiving).toHaveLength(1);
+        expect(receiving[0].sends).toEqual([
+          { type: 'user', content: 'First queued message' },
+          { type: 'user', content: 'Second queued message' },
+        ]);
+        await restarted.client.close('close', 'navigation');
+        await expect(replacement()).rejects.toThrow('handoff');
+      } finally {
+        releaseProbe?.();
+        await env.owner.dispose();
+        await Promise.all(Object.values(env.members).map(member => member.dispose()));
+      }
+    },
+  );
+
   it('renews only the current member connection while a guest walk prompt is open', async () => {
     const observed: Array<{ connId: string; requestId: number }> = [];
     const env = setup({ intercept: async (_device, request, forward) => {

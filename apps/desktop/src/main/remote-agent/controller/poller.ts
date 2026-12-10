@@ -48,6 +48,12 @@ interface RemoteReadSleepGate {
   subscribeAwake(listener: () => void): () => void;
 }
 
+interface RemoteReadSleepGate {
+  now(): number;
+  hold(): boolean;
+  subscribeAwake(listener: () => void): () => void;
+}
+
 interface Entry {
   run: PolledRun;
   cursor: number;

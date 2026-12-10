@@ -176,7 +176,7 @@ async function fixture(t, { executable, resident = true, node = false, services 
     profileDir: profile, ownerId, manager, assets, log, isProfileHeld: () => desktopPresent,
     credentials: { read: key => secrets.get(key) ?? null, write: (key, value) => secrets.set(key, value),
       remove: key => secrets.delete(key) }, hostToolRequest: hostTools?.request,
-    getLoginEmail: () => null, getSession: () => undefined, requestFileConfirmation: async () => false,
+    getLoginEmail: () => null, getSession: () => undefined, invalidateFileConfirmations() {}, requestFileConfirmation: async () => false,
     modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
     appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
     onPluginStopped: id => terminalCleanup.push(id),

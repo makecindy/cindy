@@ -1,4 +1,5 @@
-import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import { execFileSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import path from 'node:path';
 import os from 'node:os';
@@ -22,6 +23,7 @@ import { Method, type CodexErrorInfo, type TurnStartParams } from './app-server/
 import type { Effort } from '../../types/common.js';
 import type { AppServerHost, ThreadEventHandlers } from './app-server/host.js';
 import {
+  REVIEW_LIVE_DELIVERY,
   AUTO_REVIEW_SOURCE_CONTENT,
   INHERITED_CAPABILITY_SELECTION,
   MAIN_OWNED_SEND_CONTEXT,
@@ -38443,4 +38445,187 @@ describe('Codex startup memory preparation overlap', () => {
       }
     },
   );
+});
+
+describe('live review app-server transport', () => {
+  it.each(['healthy', 'missing', 'disconnect', 'capacity-empty', 'capacity-history', 'yield', 'ordinary-yield', 'ordinary-missing', 'ordinary-capacity',
+    '429-empty', '429-history', 'ordinary-429-empty', 'ordinary-429-history'])(
+    '%s counts wire starts, native history and actual receipts independently', async fault => {
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'review-rpc-'));
+      const ledger = path.join(dir, 'receipts');
+      const server = fileURLToPath(new URL('./__tests__/liveReviewServer.ts', import.meta.url));
+      const ordinary = fault.startsWith('ordinary-');
+      const behavior = fault === 'ordinary-capacity' ? 'capacity-empty' : fault.replace('ordinary-', '');
+      const deps = createDeps();
+      const agent = new CodexAgent(deps);
+      vi.useFakeTimers();
+      try {
+        MockCodexTransport.onCreate = transport => {
+          const write = transport.writeLine.bind(transport);
+          vi.spyOn(transport, 'writeLine').mockImplementation(async line => {
+            const request = JSON.parse(line);
+            if (request.method !== Method.TurnStart) return write(line);
+            const wire = execFileSync(process.execPath, [server, ledger, behavior],
+              { input: line, encoding: 'utf8' });
+            if (!wire) { await transport.close('lost acknowledgement'); return; }
+            const [reply, ...notifications] = JSON.parse(wire);
+            transport.emitMockLine(reply);
+            setTimeout(() => { for (const frame of notifications) transport.emitMockLine(frame); }, 1);
+          });
+        };
+        const handle = await agent.startSession({ sessionId: 'source', workingDir: dir, model: 'gpt-5.4' });
+        const session = new Session({ id: 'source', workDir: dir, agentKind: 'codex', handle,
+          capabilities: {} as never, logger: deps.logger, turnStallMs: 0 });
+        const received = vi.fn();
+        const result = session.send('review findings', { throwOnStartFailure: true, ...(!ordinary && {
+          [REVIEW_LIVE_DELIVERY]: { threadId: handle.id, check() {}, received },
+        }) }).catch((error: Error) => error);
+        await vi.advanceTimersByTimeAsync(5);
+        await result;
+        await vi.advanceTimersByTimeAsync(60_000);
+        const read = async () => (await fs.readFile(ledger, 'utf8')).trimEnd().split('\n').map(line => JSON.parse(line));
+        if (fault === 'disconnect') {
+          const previous = createdTransports.at(-1);
+          await agent.startSession({ sessionId: 'independent', workingDir: dir, model: 'gpt-5.4' });
+          expect(createdTransports.at(-1)).not.toBe(previous);
+          await vi.advanceTimersByTimeAsync(60_000);
+        }
+        const entries = await read();
+        expect(entries.length).toBe(ordinary ? 2 : 1);
+        expect(entries[0]).toMatchObject({ threadId: 'thread-1', accepted: !['capacity-empty', '429-empty', 'missing'].includes(behavior) });
+        expect(JSON.stringify(entries[0].input)).toContain('review findings');
+        expect(received.mock.calls).toHaveLength((ordinary || ['missing', 'disconnect', 'capacity-empty', '429-empty'].includes(fault)) ? 0 : 1);
+        if (ordinary && behavior.startsWith('429')) expect(entries[1].input).toEqual(behavior === '429-history' ? [] : entries[0].input);
+        if (fault === 'yield') {
+          await session.send('independent user action');
+          expect(await read()).toHaveLength(2);
+          expect(JSON.stringify((await read())[1].input)).toContain('independent user action');
+        }
+      } finally {
+        vi.useRealTimers();
+        await agent.dispose();
+        await fs.rm(dir, { recursive: true, force: true });
+      }
+    });
+
+  it('confirms receipt when buffered userMessage and turnCompleted arrive before turn/start reply', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'review-buffered-rpc-'));
+    const deps = createDeps();
+    const agent = new CodexAgent(deps);
+    let starts = 0;
+    try {
+      MockCodexTransport.onCreate = transport => {
+        const write = transport.writeLine.bind(transport);
+        vi.spyOn(transport, 'writeLine').mockImplementation(async line => {
+          const request = JSON.parse(line);
+          if (request.method !== Method.TurnStart) return write(line);
+          starts++;
+          if (starts === 1) {
+            transport.emitMockLine({ id: request.id, error: { code: -32000, message: 'temporary start failure' } });
+            return;
+          }
+          const { threadId, input } = request.params;
+          const turnId = 'buffered-review-turn';
+          transport.emitMockLine({ method: 'turn/started', params: { threadId, turn: { id: turnId, status: 'inProgress' } } });
+          transport.emitMockLine({ method: 'item/completed', params: { threadId, turnId,
+            item: { id: 'user-buffered', type: 'userMessage', content: input } } });
+          transport.emitMockLine({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed' } } });
+          transport.emitMockLine({ id: request.id, result: { turn: { id: turnId } } });
+        });
+      };
+      const handle = await agent.startSession({ sessionId: 'source', workingDir: dir, model: 'gpt-5.4' });
+      const session = new Session({ id: 'source', workDir: dir, agentKind: 'codex', handle,
+        capabilities: {} as never, logger: deps.logger, turnStallMs: 0 });
+      const settled = Promise.withResolvers<void>();
+      session.onEvent(event => {
+        if (event.type === 'status' && (event.data as { isRunning?: boolean } | undefined)?.isRunning === false) settled.resolve();
+      });
+      await expect(session.send('trigger start failure', { throwOnStartFailure: true })).rejects.toThrow();
+      await settled.promise;
+      const received = vi.fn();
+      await session.send('buffered review findings', {
+        throwOnStartFailure: true,
+        [REVIEW_LIVE_DELIVERY]: { threadId: handle.id, check() {}, received },
+      });
+      expect(starts).toBe(2);
+      expect(received).toHaveBeenCalledTimes(1);
+      expect(received).toHaveBeenCalledWith('buffered-review-turn');
+    } finally {
+      await agent.dispose();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('clears reviewGeneration on return so later originless turns continue yielded cells while the review turn does not', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'review-yield-cleanup-'));
+    const deps = createDeps();
+    const agent = new CodexAgent(deps);
+    const starts: { input: unknown }[] = [];
+    let activeTransport: InstanceType<typeof MockCodexTransport> | undefined;
+    try {
+      MockCodexTransport.onCreate = transport => {
+        activeTransport = transport;
+        const write = transport.writeLine.bind(transport);
+        vi.spyOn(transport, 'writeLine').mockImplementation(async line => {
+          const request = JSON.parse(line);
+          if (request.method !== Method.TurnStart) return write(line);
+          starts.push({ input: request.params.input });
+          const { threadId, input } = request.params;
+          const turnId = `turn-${starts.length}`;
+          transport.emitMockLine({ id: request.id, result: { turn: { id: turnId } } });
+          transport.emitMockLine({ method: 'turn/started', params: { threadId, turn: { id: turnId, status: 'inProgress' } } });
+          transport.emitMockLine({ method: 'item/completed', params: { threadId, turnId,
+            item: { id: `user-${starts.length}`, type: 'userMessage', content: input } } });
+          if (starts.length > 1) {
+            transport.emitMockLine({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed' } } });
+          }
+        });
+      };
+      const handle = await agent.startSession({ sessionId: 'source', workingDir: dir, model: 'gpt-5.4' });
+      const session = new Session({ id: 'source', workDir: dir, agentKind: 'codex', handle,
+        capabilities: {} as never, logger: deps.logger, turnStallMs: 0 });
+      const received = vi.fn();
+      await session.send('review findings', {
+        throwOnStartFailure: true,
+        [REVIEW_LIVE_DELIVERY]: { threadId: handle.id, check() {}, received },
+      });
+      expect(received).toHaveBeenCalledWith('turn-1');
+      expect(starts).toHaveLength(1);
+      expect(activeTransport).toBeDefined();
+
+      activeTransport!.emitMockLine({ method: 'item/completed', params: { threadId: handle.id, turnId: 'turn-1',
+        item: { id: 'exec-review', type: 'commandExecution', command: 'example', status: 'completed',
+          aggregatedOutput: 'Script running with cell ID 226\nWall time 1.0 seconds\nOutput:\n' } } });
+      activeTransport!.emitMockLine({ method: 'turn/completed', params: { threadId: handle.id, turn: { id: 'turn-1', status: 'completed' } } });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(starts).toHaveLength(1);
+
+      activeTransport!.emitMockLine({ method: 'turn/started', params: { threadId: handle.id, turn: { id: 'originless-started', status: 'inProgress' } } });
+      activeTransport!.emitMockLine({ method: 'item/completed', params: { threadId: handle.id, turnId: 'originless-started',
+        item: { id: 'exec-started', type: 'commandExecution', command: 'example', status: 'completed',
+          aggregatedOutput: 'Script running with cell ID 337\nWall time 1.0 seconds\nOutput:\n' } } });
+      activeTransport!.emitMockLine({ method: 'turn/completed', params: { threadId: handle.id, turn: { id: 'originless-started', status: 'completed' } } });
+      await vi.waitFor(() => expect(starts).toHaveLength(2));
+      expect(JSON.stringify(starts[1].input)).toContain('337');
+
+      await session.send('second review findings', {
+        throwOnStartFailure: true,
+        [REVIEW_LIVE_DELIVERY]: { threadId: handle.id, check() {}, received },
+      });
+      activeTransport!.emitMockLine({ method: 'turn/completed', params: { threadId: handle.id, turn: { id: 'turn-3', status: 'completed' } } });
+      await Promise.resolve();
+      expect(starts).toHaveLength(3);
+
+      activeTransport!.emitMockLine({ method: 'item/completed', params: { threadId: handle.id, turnId: 'originless-direct',
+        item: { id: 'exec-direct', type: 'commandExecution', command: 'example', status: 'completed',
+          aggregatedOutput: 'Script running with cell ID 448\nWall time 1.0 seconds\nOutput:\n' } } });
+      activeTransport!.emitMockLine({ method: 'turn/completed', params: { threadId: handle.id, turn: { id: 'originless-direct', status: 'completed' } } });
+      await vi.waitFor(() => expect(starts).toHaveLength(4));
+      expect(JSON.stringify(starts[3].input)).toContain('448');
+    } finally {
+      await agent.dispose();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
 });

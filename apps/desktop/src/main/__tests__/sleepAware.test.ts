@@ -414,15 +414,22 @@ describe('sleep-aware enforcement', () => {
     if (reason === 'clock-fallback') h.advance(SLEEP_CLOCK_FALLBACK_MS);
     expect(h.tracker.isHeld()).toBe(false);
     h.setIdle(300);
-    h.advance(SLEEP_UNCONFIRMED_WAKE_OBSERVE_MS - 1_000);
-    h.jump(60_000);
+    const awakeBudgetUsed = SLEEP_UNCONFIRMED_WAKE_OBSERVE_MS - SLEEP_SAMPLE_INTERVAL_MS;
+    h.advance(awakeBudgetUsed);
+    expect(h.tracker.workNow()).toBe(awakeBudgetUsed);
+    h.jump(220_000);
     expect(h.tracker.isHeld()).toBe(true);
+    expect(h.tracker.workNow()).toBe(awakeBudgetUsed);
     expect(listener.mock.calls).toEqual([['asleep'], ['awake'], ['asleep']]);
-    expect(h.log).toHaveBeenCalledWith('false wake reverted', { reason, durationMs: 60_000 });
+    expect(h.log).toHaveBeenCalledWith('false wake reverted', { reason, durationMs: 220_000 });
     expect(h.log).toHaveBeenLastCalledWith('state changed', { from: 'awake', to: 'asleep', reason: 'false-wake-reverted' });
     h.emit('resume');
+    h.advance(5_000);
     h.emit('unlock-screen');
     expect(h.tracker.getState()).toBe('awake');
+    expect(h.tracker.workNow()).toBe(awakeBudgetUsed);
+    h.advance(1_000);
+    expect(h.tracker.workNow()).toBe(awakeBudgetUsed + 1_000);
   });
 
   it('stops the no-resume observation after 120 stable seconds and never infers a new sleep from a later gap', () => {

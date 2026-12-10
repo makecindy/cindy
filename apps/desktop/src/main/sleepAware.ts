@@ -112,15 +112,16 @@ export function createSleepAware(deps: SleepAwareDeps) {
     observeWakeUntil = undefined;
     recentInputSince = undefined;
     state = next;
-    continuousSince = lastSampleAt = deps.now();
+    const transitionAt = deps.now();
     if (mode === 'enforce') {
       if (previous === 'awake') {
-        sleepStartedAt = lastSampleAt;
+        sleepStartedAt = reason === 'false-wake-reverted' ? Math.min(lastSampleAt, transitionAt) : transitionAt;
       } else if (next === 'awake' && sleepStartedAt !== undefined) {
-        elapsedSleepMs += Math.max(0, lastSampleAt - sleepStartedAt);
+        elapsedSleepMs += Math.max(0, transitionAt - sleepStartedAt);
         sleepStartedAt = undefined;
       }
     }
+    continuousSince = lastSampleAt = transitionAt;
     log('state changed', {
       from: previous, to: next, reason,
       ...(previous === 'waking' && next === 'awake' ? { sinceResumeMs: Math.max(0, lastSampleAt - resumedAt) } : {}),
