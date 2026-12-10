@@ -1442,7 +1442,14 @@ export function createTurnExecutor(deps) {
     replay,
     async drainHistories() { await Promise.all([...histories.values()].map(history => history.drain())); },
     resetWireNotes: id => wireNotes.reset(id),
-    closeRuntime: (id, reason = 'requested') => closeRuntime(id, false, reason),
+    closeRuntime: id => closeRuntime(id),
+    async archiveWorkerRuntime(id, origin, assertAuthority) {
+      const turn = turns.get(id);
+      deps.interactions?.cancelHostWaits?.(id);
+      await turn?.preparing?.catch(() => {});
+      assertAuthority();
+      await closeRuntime(id, false, origin);
+    },
     refreshRuntimeIfIdle,
     boundSession: id => bindings.get(id)?.session,
     startGitBaseline,

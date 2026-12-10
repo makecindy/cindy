@@ -139,9 +139,7 @@ export function createHostRemoteWorker(ports: HostRemoteWorkerPorts, request: Ho
     },
     async closeRuntime(id, origin) {
       assertWrite();
-      await ports.input.stop(id);
-      assertWrite();
-      await ports.input.closeRuntime(id, origin);
+      await ports.input.archiveWorkerRuntime(id, origin, assertWrite);
     },
     async writeRemoteLead(sessionId, lead) {
       assertWrite();

@@ -671,7 +671,6 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     await until(() => archiving.sent.length > sent);
     const currentTurn = { sessionInstanceId: archiving.instanceId, sessionTurnGeneration: archiving.getTurnGeneration() };
     archiving.emit({ ...currentTurn, type: 'text', source: 'codex', data: { text: 'Partial output before archive' } });
-    t.mock.method(archiving, 'abort', async () => {});
     const closeSession = runtime.maker.closeSession.bind(runtime.maker);
     const close = t.mock.method(runtime.maker, 'closeSession', async (id, reason) => {
       assert.equal(reason, 'orca-archive');
@@ -684,6 +683,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     assert.deepEqual(await call(desktop, ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL, { sessionId }), { runtimeClosed: true });
     assert.deepEqual(close.mock.calls.map(call => call.arguments), [[sessionId, 'orca-archive']]);
     close.mock.restore();
+    assert.equal(archiving.aborted, 0);
     const countErrors = sql.prepare("SELECT count(*) AS n FROM messages WHERE session_id = ? AND role = 'error' AND json_extract(content, '$.reason') = 'orca_worker_archived_mid_turn'");
     await until(() => countErrors.get(sessionId).n === 1);
     assert.deepEqual(await call(desktop, ORCA_REMOTE_WORKER_RELEASE_CHANNEL, { sessionId }), { released: true });
