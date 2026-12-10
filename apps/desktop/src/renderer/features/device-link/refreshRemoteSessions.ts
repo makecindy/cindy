@@ -175,6 +175,7 @@ export interface RefreshOptions {
   snapshotMode?: 'replace' | 'merge';
   status?: RemoteSessionStatus;
   coalescingMode?: 'strong' | 'weak';
+  background?: boolean;
 }
 
 export type RefreshResult = 'ok' | 'revoked' | 'superseded' | 'gave-up';
@@ -415,7 +416,11 @@ async function drainRefreshTask(
 
 export function refreshRemoteScheduleMirror(
   deviceId: string,
-  opts: Pick<RefreshOptions, 'sleep' | 'maxAttempts' | 'coalescingMode'> & { background?: boolean } = {},
+  opts: Pick<RefreshOptions, 'sleep' | 'maxAttempts' | 'coalescingMode'> & {
+    background?: boolean;
+    includeBindings?: boolean;
+    maxTimeoutAttempts?: number;
+  } = {},
 ): Promise<ScheduleRefreshOutcome> {
   return refreshRemoteDeviceSchedule(deviceId, opts);
 }
@@ -438,6 +443,21 @@ async function refreshRemoteDeviceSchedule(
     const nextAttempts = opts.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
     const prevTimeoutAttempts = existing.opts.maxTimeoutAttempts ?? MAX_TIMEOUT_ATTEMPTS;
     const nextTimeoutAttempts = opts.maxTimeoutAttempts ?? MAX_TIMEOUT_ATTEMPTS;
+    const existingForeground = existing.opts.background !== true;
+    const nextForeground = opts.background !== true;
+    const mergedAttempts = existingForeground === nextForeground
+      ? (nextForeground ? Math.min(prevAttempts, nextAttempts) : Math.max(prevAttempts, nextAttempts))
+      : nextForeground ? nextAttempts : prevAttempts;
+    const mergedTimeoutAttempts = existingForeground === nextForeground
+      ? (nextForeground
+        ? Math.min(prevTimeoutAttempts, nextTimeoutAttempts)
+        : Math.max(prevTimeoutAttempts, nextTimeoutAttempts))
+      : nextForeground ? nextTimeoutAttempts : prevTimeoutAttempts;
+    const prevBindings = existing.opts.includeBindings ?? true;
+    const nextBindings = opts.includeBindings ?? true;
+    const mergedBindings = existingForeground === nextForeground
+      ? (nextForeground ? prevBindings && nextBindings : prevBindings || nextBindings)
+      : nextForeground ? nextBindings : prevBindings;
     if (opts.coalescingMode === 'weak') {
       const coversRequest =
         (opts.includeBindings === false || existing.opts.includeBindings !== false) &&
@@ -456,20 +476,15 @@ async function refreshRemoteDeviceSchedule(
     existing.rerun = true;
     Object.assign(existing.opts, {
       sleep: opts.sleep ?? existing.opts.sleep,
-      maxAttempts: Math.max(prevAttempts, nextAttempts),
-      maxTimeoutAttempts: Math.min(
-        existing.opts.maxTimeoutAttempts ?? MAX_TIMEOUT_ATTEMPTS,
-        opts.maxTimeoutAttempts ?? MAX_TIMEOUT_ATTEMPTS,
-      ),
+      maxAttempts: mergedAttempts,
+      maxTimeoutAttempts: mergedTimeoutAttempts,
       background:
         existing.opts.background === false || opts.background === false
           ? false
           : (opts.background ?? existing.opts.background),
       coalescingMode: undefined,
       tolerateIndexFailure: Boolean(existing.opts.tolerateIndexFailure && opts.tolerateIndexFailure),
-      includeBindings: Boolean(
-        (existing.opts.includeBindings ?? true) || (opts.includeBindings ?? true),
-      ),
+      includeBindings: mergedBindings,
     });
     existing.rerunEpoch = remoteProjectsStore.nextScheduleSnapshotEpoch(deviceId);
     return existing.promise;
@@ -677,11 +692,10 @@ async function runRefreshRemoteDeviceSchedule(
   opts: ScheduleRefreshOptions = {},
 ): Promise<ScheduleRefreshOutcome> {
   const sleep = opts.sleep ?? realSleep;
-  const maxAttempts = opts.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
   const epoch = remoteProjectsStore.nextScheduleSnapshotEpoch(deviceId);
   let timeoutAttempts = 0;
 
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+  for (let attempt = 0; attempt < (opts.maxAttempts ?? DEFAULT_MAX_ATTEMPTS); attempt++) {
     if (unresponsiveDevicesStore.has(deviceId)) return { result: 'gave-up' };
     if (!remoteProjectsStore.isLatestScheduleSnapshotEpoch(deviceId, epoch))
       return { result: 'superseded' };
@@ -760,7 +774,7 @@ async function runRefreshRemoteDeviceSchedule(
       const message = err instanceof Error ? err.message : String(err);
       if (isSlowTransientError(message)) timeoutAttempts++;
       const canRetry =
-        attempt < maxAttempts - 1 &&
+        attempt < (opts.maxAttempts ?? DEFAULT_MAX_ATTEMPTS) - 1 &&
         timeoutAttempts < (opts.maxTimeoutAttempts ?? MAX_TIMEOUT_ATTEMPTS) &&
         isTransientRemoteError(message);
       if (!canRetry) {
@@ -768,7 +782,7 @@ async function runRefreshRemoteDeviceSchedule(
         return { result: 'gave-up', error: err, ...(optionalIndexFailure ? { failure: 'optional-index' } : {}) };
       }
       log.debug(
-        `refreshRemoteDeviceSchedule transient for ${deviceId.slice(0, 8)} (attempt ${attempt + 1}/${maxAttempts}), retrying`,
+        `refreshRemoteDeviceSchedule transient for ${deviceId.slice(0, 8)} (attempt ${attempt + 1}/${opts.maxAttempts ?? DEFAULT_MAX_ATTEMPTS}), retrying`,
         message,
       );
       await sleep(backoffMs(attempt));

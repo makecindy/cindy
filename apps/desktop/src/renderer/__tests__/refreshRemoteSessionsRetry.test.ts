@@ -1287,6 +1287,7 @@ describe('remote schedule mirror', () => {
 
     const backgroundRefresh = refreshRemoteDeviceSessions(device, undefined, {
       scope: 'schedule',
+      background: true,
       maxAttempts: 1,
       sleep: noSleep,
     });
@@ -1295,6 +1296,24 @@ describe('remote schedule mirror', () => {
     await expect(backgroundRefresh).resolves.toBe('gave-up');
     await expect(foregroundRead).rejects.toThrow('DEVICE_LINK_TIMEOUT');
     expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:schedule:list-sidebar-index-runs')).toHaveLength(2);
+  });
+
+  it('keeps the foreground retry budget and skips bindings when it joins an existing refresh', async () => {
+    const device = did();
+    invoke.mockRejectedValue(new Error('[DEVICE_LINK_BUSY] local remote invoke queue is full'));
+
+    const backgroundRefresh = refreshRemoteDeviceSessions(device, undefined, {
+      scope: 'schedule',
+      background: true,
+      maxAttempts: 6,
+      sleep: noSleep,
+    });
+    const foregroundRead = readAndSyncRemoteScheduleIndex(device);
+
+    await expect(backgroundRefresh).resolves.toBe('gave-up');
+    await expect(foregroundRead).rejects.toThrow('DEVICE_LINK_BUSY');
+    expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:schedule:list-sidebar-index-runs')).toHaveLength(4);
+    expect(invoke.mock.calls.some(([, channel]) => channel === 'maker:schedule:list')).toBe(false);
   });
 
   it('retries DEVICE_LINK_BUSY during session refresh while capping slow queue expirations', async () => {
