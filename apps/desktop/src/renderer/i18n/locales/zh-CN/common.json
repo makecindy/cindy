@@ -6,6 +6,8 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "主对话插件",
+    "companionDelegationPayloadTitle": "委派任务插件",
+    "companionDelegationPayloadDescription": "允许选中的插件读取并优化该伙伴委派的任务所发送的模型请求。",
     "companionPayloadDescription": "使用本机支持的模型连接时，允许所选插件读取并改写此伙伴主对话的模型请求正文。",
     "save": "保存",
     "promptUnsupported": "当前 Pi 运行位置不支持系统提示词片段。",
@@ -1584,7 +1586,19 @@
     "description": "渲染这个界面时遇到了问题。你可以重新加载试试；如果反复出现，请把错误详情反馈给开发团队。",
     "reload": "重新加载",
     "backHome": "回到主界面",
-    "details": "错误详情"
+    "details": "错误详情",
+    "diagnostics": {
+      "autoSending": "正在自动发送错误诊断…",
+      "autoSent": "已自动发送错误诊断 #{{batchId}}",
+      "autoQueued": "错误诊断已记录，联网后自动发送",
+      "summarySending": "正在发送错误摘要…",
+      "summarySent": "错误摘要已发送，上传编号 {{code}}",
+      "summaryConsentRequired": "需要先在设置中同意《隐私政策》才能发送",
+      "summaryUnavailable": "当前无法发送错误摘要，请稍后重试",
+      "summaryFailed": "错误摘要发送失败",
+      "sendSummaryHint": "可以把脱敏后的错误摘要发给我们，帮助尽快修复",
+      "sendSummary": "发送错误摘要"
+    }
   },
   "localDbFatal": {
     "runtimeCorrupt": {
@@ -3144,10 +3158,11 @@
       "openLogsDir": "打开",
       "openLogsDirTooltip": "在系统文件管理器中打开日志目录",
       "logUpload": {
-        "crashAutoLabel": "崩溃时自动上传日志",
-        "crashAutoDescription": "开启后，Cindy 崩溃时会自动把崩溃前后的运行记录送到我们的后台，你不用再手动上传。默认关闭，随时可关；关闭后已经排队等待上传的崩溃记录会被立即清除。",
-        "crashAutoEnabledToast": "已开启崩溃时自动上传日志",
-        "crashAutoDisabledToast": "已关闭崩溃时自动上传日志",
+        "crashAutoLabel": "自动发送崩溃与异常诊断",
+        "crashAutoDescription": "开启后，Cindy 崩溃或出现异常时，会自动把崩溃前后的运行记录和脱敏后的错误摘要（错误码、错误类型、出错的界面位置）发送到我们的后台，你不用再手动上传。不包含对话、文件内容、提示词和路径。正式版默认关闭，随时可关；关闭或退出登录后，排队中的诊断会被立即清除。",
+        "crashAutoPrereleaseDefault": "你正在使用测试版，因此默认开启：Cindy 崩溃或出现异常时，会自动把崩溃前后的运行记录和脱敏后的错误摘要发送到我们的后台，帮助我们尽快修复。不包含对话、文件内容、提示词和路径。随时可关；关闭或退出登录后，排队中的诊断会被立即清除。",
+        "crashAutoEnabledToast": "已开启自动发送崩溃与异常诊断",
+        "crashAutoDisabledToast": "已关闭自动发送崩溃与异常诊断，排队中的诊断已清除",
         "saveFailed": "保存日志上传设置失败",
         "uploadLabel": "上传日志",
         "uploadButton": "上传",
@@ -3194,7 +3209,31 @@
           "filterWarn": "警告 ({{count}})",
           "filterError": "错误 ({{count}})",
           "noMatches": "没有匹配的记录。",
-          "showMore": "显示更多（剩余 {{count}} 条）"
+          "showMore": "显示更多（剩余 {{count}} 条）",
+          "tabLogs": "运行日志",
+          "tabEvents": "结构化事件",
+          "tabsAria": "选择预览内容",
+          "eventsDescription": "自动诊断会发送的脱敏结构化事件（主题 {{topic}}），包括待发送和最近已发送的事件。本地预览不会发送任何网络请求。",
+          "eventsContextNote": "每批上传还会附带应用版本、系统版本和设备标识；登录后还会附带账号标识。",
+          "eventsEmpty": "目前没有结构化诊断事件。",
+          "eventsDisabledNotice": "自动发送崩溃与异常诊断已关闭，不会记录新的结构化事件。",
+          "eventsLoadFailed": "加载结构化事件失败",
+          "eventSent": "已发送",
+          "eventPending": "待发送",
+          "eventRepeat": "重复 {{count}} 次"
+        },
+        "status": {
+          "pending": "待发送 {{count}} 条",
+          "uploading": "发送中…",
+          "awaitingNetwork": "等待网络恢复后重试",
+          "lastUploaded": "上次发送 {{time}} #{{batchId}}",
+          "noUploads": "尚未发送",
+          "snapshotButton": "发送当前状态快照",
+          "snapshotTooltip": "只发送计数类状态（待发送数量、窗口数、运行时长、网络状态、系统平台），不含任何内容",
+          "snapshotSent": "状态快照已发送 #{{batchId}}",
+          "snapshotQueued": "暂时无法连接，快照已排队，联网后自动发送",
+          "snapshotUnavailable": "暂时无法发送状态快照",
+          "aria": "自动诊断发送状态"
         }
       },
       "openLogsDirError": "打开日志目录失败",
@@ -10704,7 +10743,10 @@
       "modelPicker": {
         "useConfiguration": "使用此配置",
         "title": "为插件「{{name}}」选择模型",
-        "unavailable": "这个模型配置暂时不可用，请重新选择后确认。"
+        "unavailable": "这个模型配置暂时不可用，请重新选择后确认。",
+        "otherOptions": "其他选项",
+        "loadingRemote": "正在读取远程与分享供应商…",
+        "remoteSearchResults": "远程与分享供应商"
       },
       "workspace": {
         "dialogTitle": "选择项目文件夹",
@@ -17469,6 +17511,7 @@
         "openSettings": "去设置"
       },
       "permissionSwitchFailed": "权限模式切换失败，已保留原设置",
+      "permissionSwitched": "权限模式已切换为「{{mode}}」",
       "retryPluginWriteAccess": "重新确认插件写权限",
       "fullAccessConfirmation": {
         "title": "开启 Full access？",
@@ -17852,7 +17895,7 @@
       "guideLocalDesc": "想接着你电脑上还没上传的改动继续往下做时选它。",
       "guideProHint": "熟悉 Git 的开发者可在同步状态栏点「技术详情」随时查看提交计数与执行命令。",
       "worktreeOneOffDesc": "仅本次任务新建副本，不改本项目的默认开关",
-      "worktreeExistingDesc": "本次将直接进入已有 worktree，不新建副本",
+      "worktreeExistingDesc": "开启后改为新建副本，不再进入原目录",
       "oneOffBadge": "仅本次",
       "oneOffDefaultUnchanged": "默认开关未变",
       "setAsDefault": "设为默认",
@@ -17861,11 +17904,10 @@
       "compareExistingNote": "进入原目录接着改，保留未提交改动",
       "compareIsolatedNote": "另建独立副本，多任务互不打扰",
       "pillExisting": "已有 worktree",
-      "pillNew": "新建 worktree",
+      "pillNew": "worktree",
       "pillOneOff": "本次 worktree",
-      "exitExistingAria": "退出 worktree，回到主目录",
-      "exitNewAria": "关闭新建 worktree，回到主目录",
-      "exitOneOffAria": "取消本次 worktree，回到主目录",
+      "existingActiveTitle": "当前进入已有 worktree",
+      "returnToMainAction": "回到主目录",
       "tooltipExisting": "将直接进入已有 worktree（{{path}}）",
       "tooltipOneOff": "仅本次任务新建 worktree，不影响本项目默认开关",
       "dirtySourceTitle": "该分支在已有 worktree 里有 {{count}} 个未提交改动",
@@ -17884,7 +17926,16 @@
       "enterAnyway": "仍直接进入",
       "enteredExistingToast": "已选定进入 {{branch}} 的已有 worktree",
       "enteredExistingDirtyToast": "已选定进入 {{branch}} 的已有 worktree（含 {{count}} 个未提交改动）",
-      "returnedToMainToast": "已回到主目录（{{branch}}）"
+      "returnedToMainToast": "已回到主目录（{{branch}}）",
+      "sparseScopeLabel": "检出范围",
+      "sparseScopeFastBadge": "轻量",
+      "sparseScopeFullLabel": "完整工作区",
+      "sparseScopeFullDesc": "检出全部文件与本地缓存",
+      "sparsePathCount": "{{count}} 个目录",
+      "sparseScopeLoadFailed": "暂时无法读取这个仓库的检出范围。可以重试，或改用完整工作区。",
+      "sparseScopeRetry": "重试",
+      "tooltipNewSparse": "将新建轻量 worktree（{{profile}}）",
+      "tooltipOneOffSparse": "仅本次任务新建轻量 worktree（{{profile}}），不影响本项目默认开关"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "清理闲置 worktree 与分支",
@@ -19604,6 +19655,8 @@
       "retryIn": "{{seconds}} 秒后自动重试"
     },
     "subscriptionAccountError": {
+      "poolCooling": "此模型的订阅账号正在冷却。请在冷却结束后重试。",
+      "poolVerification": "请在执行任务的电脑上打开模型供应商设置，完成订阅账号验证后重试。",
       "unreachable": "暂时连不上 Codex 账号服务。",
       "rechecking": "暂时连不上 Codex 账号服务，将于 {{resetAt}} 自动重试。",
       "poolModelLimited": "当前模型的订阅额度已达上限。可以先切换模型。",
@@ -23661,6 +23714,7 @@
       "turnFailed": "任务执行失败（模型未返回错误详情），请重试。",
       "sessionInterrupted": "任务意外中断，本轮未确认完成，请先核对已有结果。",
       "sessionClosedMidTurn": "任务已关闭，本轮未确认完成，请先核对已有结果。",
+      "orcaWorkerArchivedMidTurn": "Orca Lead 在本轮结束前请求归档此 Worker，请核对已经完成的工作。",
       "sendFailed": "发送失败：{{message}}",
       "steerNoActiveTurn": "当前没有正在执行的任务，无法插话",
       "steerRequiresRestart": "插话功能需要重启桌面端后生效；这条消息未被清空",
@@ -23773,6 +23827,35 @@
     }
   },
   "orca": {
+    "teamView": {
+      "templates": "通用模板",
+      "developmentReview": "开发 + 审查",
+      "developmentTest": "开发 + 测试",
+      "delivery": "完整交付",
+      "members": "团队成员",
+      "memberCount_one": "{{count}} 个成员",
+      "memberCount_other": "{{count}} 个成员",
+      "computerCount_one": "{{count}} 台电脑",
+      "computerCount_other": "{{count}} 台电脑",
+      "addMember": "添加成员",
+      "addToComputer": "添加成员到 {{name}}",
+      "removeMember": "移除 {{name}}",
+      "removeComputer": "撤掉电脑 {{name}}",
+      "anotherComputer": "用另一台电脑",
+      "memberSettings": "成员设置",
+      "selectMember": "点一个成员，在这里设置它",
+      "selectMemberHint": "任务、模型、权限、项目和运行设备都可以在这里修改。点画布空白处可取消选择。",
+      "startsImmediately": "立即开始",
+      "companionUnavailable": "伙伴暂不可用",
+      "invalidMember": "请检查标出的成员设置。",
+      "limitsUnavailable": "暂时无法读取团队人数上限。",
+      "hardLimit": "已达到 {{count}} 人上限。",
+      "lead": "Lead · {{name}}",
+      "changeRole": "更改 {{name}} 的角色",
+      "start_one": "开启协同 · {{count}} 个成员",
+      "start_other": "开启协同 · {{count}} 个成员",
+      "close": "关闭团队编排"
+    },
     "createWorker": {
       "title": "创建新 Worker",
       "submit": "创建 Worker",
@@ -26974,6 +27057,7 @@
       "invalidKey": "密钥失效",
       "temporarilyUnavailable": "暂时不能用",
       "billingRecovery": "余额不足，测试连接成功后恢复",
+      "quotaResetOn": "配额用完，{{time}} 重置",
       "quotaResetTime": "配额用完，{{time}} 重置",
       "weightHint": "按比例分配时，比例数值越大分到的新任务越多，1–1000。",
       "sources": "可以用的来源",
@@ -27062,7 +27146,9 @@
         "paygNote": "按量计费，没有订阅余额",
         "unreadable": "读不到余额",
         "off": "没在用",
-        "memberNote": "{{name}}：{{note}}"
+        "memberNote": "{{name}}：{{note}}",
+        "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsUnlimited": "{{left}}% · credits 不限"
       },
       "recentTitle": "最近的选择",
       "recentEmpty": "还没有任务用过路由。",

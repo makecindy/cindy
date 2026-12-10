@@ -1,3 +1,4 @@
+import { PluginLifecycleInvalidated, type PluginOperation } from './pluginRetirement.js';
 import type { InstalledGhost } from '../../shared/ghost.js';
 import {
   GHOST_FORM_MIN_INTERVAL_MS,
@@ -17,6 +18,7 @@ export interface GhostFormShowParams {
 }
 
 export interface FormSlotDeps {
+  beginOperation?(id: string): PluginOperation;
   getGhost(id: string): InstalledGhost | null;
   hasFocusedWindow(): boolean;
   showForm(params: GhostFormShowParams): Promise<GhostFormAnswer>;
@@ -41,6 +43,19 @@ export class GhostFormSlot {
   constructor(private readonly deps: FormSlotDeps) {}
 
   async handleRequest(ghostId: string, payload: unknown): Promise<GhostPipeFormResult> {
+    let operation: PluginOperation | undefined;
+    try {
+      operation = this.deps.beginOperation?.(ghostId);
+      const result = await this.handleCurrentRequest(ghostId, payload);
+      if (operation && !operation.current()) throw new PluginLifecycleInvalidated();
+      return result;
+    } catch (error) {
+      if (error instanceof PluginLifecycleInvalidated) return fail('LIFECYCLE_INVALIDATED', error.message);
+      throw error;
+    } finally { operation?.release(); }
+  }
+
+  private async handleCurrentRequest(ghostId: string, payload: unknown): Promise<GhostPipeFormResult> {
     const ghost = this.deps.getGhost(ghostId);
     if (!ghost?.enabled || ghost.manifest.form !== true) {
       return fail('PERMISSION_DENIED', '插件未申请表单弹窗权限(form),或当前未启用');
@@ -73,6 +88,7 @@ export class GhostFormSlot {
         spec,
       });
     } catch (error) {
+      if (error instanceof PluginLifecycleInvalidated) throw error;
       this.deps.log?.warn('ghost form dialog failed', {
         ghostId,
         err: error instanceof Error ? error.message : String(error),

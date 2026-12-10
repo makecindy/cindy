@@ -16,6 +16,7 @@ import { learnAssembly } from './learn.js';
 import { localDbRecordsAssembly } from './local-db-records.js';
 import { makerAgentBinariesFamily } from './maker-agent-binaries.js';
 import { makerAgentResourceSettingsFamily } from './maker-agent-resource-settings.js';
+import { makerAtContextAssembly } from './maker-at-context.js';
 import { makerAuxiliaryModelsFamily } from './maker-auxiliary-models.js';
 import { makerBackgroundTaskControlAssembly } from './maker-background-task-control.js';
 import { makerChatEmbeddingAssembly } from './maker-chat-embedding.js';
@@ -55,6 +56,7 @@ const families = [
   localDbRecordsAssembly,
   makerAgentBinariesFamily,
   makerAgentResourceSettingsFamily,
+  makerAtContextAssembly,
   makerAuxiliaryModelsFamily,
   makerBackgroundTaskControlAssembly,
   makerChatEmbeddingAssembly,

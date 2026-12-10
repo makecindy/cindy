@@ -6,6 +6,8 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "Plugins da conversa principal",
+    "companionDelegationPayloadTitle": "Plugins de tarefas delegadas",
+    "companionDelegationPayloadDescription": "Permita que os plugins selecionados leiam e otimizem os pedidos ao modelo nas tarefas delegadas por este amigo.",
     "companionPayloadDescription": "Ao utilizar uma ligação a um modelo compatível neste computador, permite que os plugins selecionados leiam e alterem o conteúdo dos pedidos ao modelo na conversa principal deste amigo.",
     "save": "Guardar",
     "promptUnsupported": "Este local de execução do Pi não suporta fragmentos de instruções de sistema.",
@@ -1616,7 +1618,19 @@
     "description": "Não foi possível apresentar esta vista. Tente recarregar — se o problema persistir, partilhe os detalhes do erro abaixo com a equipa.",
     "reload": "Recarregar",
     "backHome": "Voltar ao início",
-    "details": "Detalhes do erro"
+    "details": "Detalhes do erro",
+    "diagnostics": {
+      "autoSending": "A enviar o diagnóstico do erro automaticamente…",
+      "autoSent": "Diagnóstico do erro enviado automaticamente #{{batchId}}",
+      "autoQueued": "Diagnóstico do erro guardado. Será enviado quando estiver online",
+      "summarySending": "A enviar o resumo do erro…",
+      "summarySent": "Resumo do erro enviado. Código de envio {{code}}",
+      "summaryConsentRequired": "Aceite a Política de Privacidade nas Definições antes de enviar",
+      "summaryUnavailable": "Não é possível enviar o resumo do erro agora. Tente novamente mais tarde",
+      "summaryFailed": "Falha ao enviar o resumo do erro",
+      "sendSummaryHint": "Envie-nos um resumo do erro anonimizado para nos ajudar a corrigir mais depressa",
+      "sendSummary": "Enviar resumo do erro"
+    }
   },
   "localDbFatal": {
     "runtimeCorrupt": {
@@ -3230,10 +3244,11 @@
       "openLogsDir": "Abrir",
       "openLogsDirTooltip": "Abrir o diretório de registos no gestor de ficheiros do sistema",
       "logUpload": {
-        "crashAutoLabel": "Enviar registos automaticamente em caso de falha",
-        "crashAutoDescription": "Quando ativado, o Cindy envia automaticamente para o nosso backend os registos de execução próximos de uma falha, para que não tenha de os enviar manualmente. Está desativado por predefinição e pode ser desativado a qualquer momento; ao fazê-lo, todos os registos de falhas ainda em fila para envio são imediatamente eliminados.",
-        "crashAutoEnabledToast": "Envio automático de registos em caso de falha ativado",
-        "crashAutoDisabledToast": "Envio automático de registos em caso de falha desativado",
+        "crashAutoLabel": "Enviar diagnósticos de falhas e erros automaticamente",
+        "crashAutoDescription": "Quando ativado, o Cindy envia automaticamente para o nosso backend os registos de execução próximos de uma falha e um resumo do erro anonimizado (código, tipo de erro e local da app onde ocorreu), para que não tenha de enviar nada manualmente. Conversas, conteúdo de ficheiros, prompts e caminhos nunca são incluídos. Desativado por predefinição nas versões estáveis e pode ser desativado a qualquer momento; ao desativar ou terminar sessão, os diagnósticos em fila são imediatamente eliminados.",
+        "crashAutoPrereleaseDefault": "Ativado por predefinição porque está a utilizar uma versão de pré-lançamento: quando o Cindy falha ou encontra um erro, os registos de execução próximos do ocorrido e um resumo do erro anonimizado são enviados automaticamente para o nosso backend para corrigirmos mais depressa. Conversas, conteúdo de ficheiros, prompts e caminhos nunca são incluídos. Pode ser desativado a qualquer momento; ao desativar ou terminar sessão, os diagnósticos em fila são imediatamente eliminados.",
+        "crashAutoEnabledToast": "Envio automático de diagnósticos de falhas e erros ativado",
+        "crashAutoDisabledToast": "Envio automático de diagnósticos de falhas e erros desativado. Os diagnósticos em fila foram eliminados",
         "saveFailed": "Não foi possível guardar as definições de envio de registos",
         "uploadLabel": "Enviar registos",
         "uploadButton": "Enviar",
@@ -3280,7 +3295,31 @@
           "filterWarn": "Avisos ({{count}})",
           "filterError": "Erros ({{count}})",
           "noMatches": "Sem registos correspondentes.",
-          "showMore": "Mostrar mais ({{count}} restantes)"
+          "showMore": "Mostrar mais ({{count}} restantes)",
+          "tabLogs": "Registos de execução",
+          "tabEvents": "Eventos estruturados",
+          "tabsAria": "Escolha o que pré-visualizar",
+          "eventsDescription": "Eventos estruturados anonimizados enviados pelos diagnósticos automáticos (tópico {{topic}}), incluindo os pendentes e os enviados recentemente. A pré-visualização é local e não envia nada.",
+          "eventsContextNote": "Cada lote enviado inclui também a versão da app, a versão do sistema e o ID do dispositivo, bem como o ID da sua conta quando tem sessão iniciada.",
+          "eventsEmpty": "Nenhum evento de diagnóstico estruturado de momento.",
+          "eventsDisabledNotice": "O envio automático de diagnósticos de falhas e erros está desativado, pelo que nenhum novo evento estruturado é registado.",
+          "eventsLoadFailed": "Falha ao carregar os eventos estruturados",
+          "eventSent": "Enviado",
+          "eventPending": "Pendente",
+          "eventRepeat": "×{{count}}"
+        },
+        "status": {
+          "pending": "{{count}} pendentes",
+          "uploading": "A enviar…",
+          "awaitingNetwork": "Nova tentativa quando a ligação voltar",
+          "lastUploaded": "Último envio {{time}} #{{batchId}}",
+          "noUploads": "Ainda nada enviado",
+          "snapshotButton": "Enviar resumo de estado",
+          "snapshotTooltip": "Envia apenas contagens (itens pendentes, janelas, tempo de execução, estado da rede, plataforma). Nenhum conteúdo é incluído.",
+          "snapshotSent": "Resumo de estado enviado #{{batchId}}",
+          "snapshotQueued": "Sem ligação de momento. O resumo ficou em fila e será enviado quando estiver online",
+          "snapshotUnavailable": "Não foi possível enviar o resumo de estado agora",
+          "aria": "Estado dos diagnósticos automáticos"
         }
       },
       "openLogsDirError": "Não foi possível abrir o diretório de registos",
@@ -10868,7 +10907,10 @@
       "modelPicker": {
         "useConfiguration": "Usar esta configuração",
         "title": "Escolher um modelo para o plugin “{{name}}”",
-        "unavailable": "Esta configuração de modelo não está disponível. Escolha novamente e confirme."
+        "unavailable": "Esta configuração de modelo não está disponível. Escolha novamente e confirme.",
+        "otherOptions": "Outras opções",
+        "loadingRemote": "A carregar fornecedores remotos e partilhados…",
+        "remoteSearchResults": "Fornecedores remotos e partilhados"
       },
       "workspace": {
         "dialogTitle": "Escolher uma pasta de projeto",
@@ -17715,6 +17757,7 @@
         "openSettings": "Abrir definições"
       },
       "permissionSwitchFailed": "Falha ao alterar o modo de permissões; a definição anterior foi mantida",
+      "permissionSwitched": "Modo de permissões alterado para {{mode}}",
       "retryPluginWriteAccess": "Confirmar novamente a permissão de escrita do plugin",
       "fullAccessConfirmation": {
         "title": "Ativar o acesso total?",
@@ -18116,7 +18159,7 @@
       "guideLocalDesc": "Melhor para continuar alterações que ainda estão só no seu computador.",
       "guideProHint": "Familiarizado com Git? Abra “Detalhes técnicos” no status quando quiser.",
       "worktreeOneOffDesc": "Cria uma cópia só para esta tarefa sem mudar a predefinição do projeto",
-      "worktreeExistingDesc": "Trabalha diretamente no Worktree selecionado sem criar outra cópia",
+      "worktreeExistingDesc": "Ative para criar uma nova cópia em vez de entrar na pasta existente",
       "oneOffBadge": "Só desta vez",
       "oneOffDefaultUnchanged": "Predefinição inalterada",
       "setAsDefault": "Definir predefinição",
@@ -18125,11 +18168,10 @@
       "compareExistingNote": "Continua na cópia existente mantendo alterações por confirmar",
       "compareIsolatedNote": "Cria uma cópia separada para tarefas em paralelo",
       "pillExisting": "Worktree existente",
-      "pillNew": "Novo Worktree",
+      "pillNew": "Worktree",
       "pillOneOff": "Worktree único",
-      "exitExistingAria": "Sair do Worktree e voltar à pasta principal",
-      "exitNewAria": "Desativar novo Worktree e voltar à pasta principal",
-      "exitOneOffAria": "Cancelar Worktree único e voltar à pasta principal",
+      "existingActiveTitle": "A usar Worktree existente",
+      "returnToMainAction": "Voltar à pasta principal",
       "tooltipExisting": "Executa diretamente no Worktree existente ({{path}})",
       "tooltipOneOff": "Cria um Worktree apenas para esta tarefa; predefinição mantém-se desativada",
       "dirtySourceTitle": "{{count}} alterações por confirmar no Worktree existente desta branch",
@@ -18148,7 +18190,16 @@
       "enterAnyway": "Entrar mesmo assim",
       "enteredExistingToast": "Worktree existente selecionado para {{branch}}",
       "enteredExistingDirtyToast": "Worktree existente selecionado para {{branch}} ({{count}} por confirmar)",
-      "returnedToMainToast": "De volta à pasta principal ({{branch}})"
+      "returnedToMainToast": "De volta à pasta principal ({{branch}})",
+      "sparseScopeLabel": "Âmbito do checkout",
+      "sparseScopeFastBadge": "Leve",
+      "sparseScopeFullLabel": "Área de trabalho completa",
+      "sparseScopeFullDesc": "Fazer checkout de todos os ficheiros e caches locais",
+      "sparsePathCount": "{{count}} pastas",
+      "sparseScopeLoadFailed": "Não foi possível ler os âmbitos de checkout deste repositório. Tente novamente ou continue com a área de trabalho completa.",
+      "sparseScopeRetry": "Tentar novamente",
+      "tooltipNewSparse": "Inicia num worktree leve ({{profile}})",
+      "tooltipOneOffSparse": "Cria um Worktree leve ({{profile}}) apenas para esta tarefa; a predefinição mantém-se desativada"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "Limpar Worktrees e branches inativos",
@@ -19927,6 +19978,8 @@
       "retryIn": "Nova tentativa automática dentro de {{seconds}} s"
     },
     "subscriptionAccountError": {
+      "poolCooling": "As contas deste modelo estão num período de espera. Tente novamente quando terminar.",
+      "poolVerification": "Abra as definições do fornecedor de modelos no computador que executa a tarefa, conclua a verificação da conta e tente novamente.",
       "unreachable": "O serviço de contas do Codex está temporariamente indisponível.",
       "rechecking": "O serviço de contas do Codex está temporariamente indisponível. Nova tentativa às {{resetAt}}.",
       "poolModelLimited": "Foi atingido o limite de utilização da subscrição para este modelo. Pode mudar de modelo.",
@@ -24071,6 +24124,7 @@
       "turnFailed": "A tarefa falhou (o modelo não devolveu detalhes do erro) — tente novamente.",
       "sessionInterrupted": "A tarefa foi interrompida inesperadamente antes de este turno terminar — não é possível confirmar que foi concluída. Verifique o que já foi feito.",
       "sessionClosedMidTurn": "A tarefa foi fechada antes de este turno terminar — não é possível confirmar que foi concluída. Verifique o que já foi feito.",
+      "orcaWorkerArchivedMidTurn": "O Lead do Orca pediu o arquivamento deste Worker antes do fim do turno. Verifique o trabalho já realizado.",
       "sendFailed": "Falha no envio: {{message}}",
       "steerNoActiveTurn": "Não há nenhuma tarefa em execução, pelo que esta mensagem não pode ser usada para a orientar",
       "steerRequiresRestart": "É necessário reiniciar a aplicação de computador para que a orientação tenha efeito; esta mensagem não foi limpa",
@@ -24184,6 +24238,38 @@
     }
   },
   "orca": {
+    "teamView": {
+      "templates": "Modelos de equipa",
+      "developmentReview": "Desenvolvimento + revisão",
+      "developmentTest": "Desenvolvimento + testes",
+      "delivery": "Entrega completa",
+      "members": "Membros da equipa",
+      "memberCount_one": "{{count}} membro",
+      "memberCount_many": "{{count}} membros",
+      "memberCount_other": "{{count}} membros",
+      "computerCount_one": "{{count}} computador",
+      "computerCount_many": "{{count}} computadores",
+      "computerCount_other": "{{count}} computadores",
+      "addMember": "Adicionar membro",
+      "addToComputer": "Adicionar um membro em {{name}}",
+      "removeMember": "Remover {{name}}",
+      "removeComputer": "Remover o computador {{name}}",
+      "anotherComputer": "Usar outro computador",
+      "memberSettings": "Definições do membro",
+      "selectMember": "Selecione um membro para editar",
+      "selectMemberHint": "Altere aqui a tarefa, o modelo, as permissões, o projeto e o computador. Clique numa zona vazia para limpar a seleção.",
+      "startsImmediately": "Começa de imediato",
+      "companionUnavailable": "Amigo indisponível",
+      "invalidMember": "Verifique as definições do membro assinalado.",
+      "limitsUnavailable": "O limite de membros está indisponível.",
+      "hardLimit": "Limite da equipa atingido ({{count}}).",
+      "lead": "Lead · {{name}}",
+      "changeRole": "Alterar a função de {{name}}",
+      "start_one": "Iniciar colaboração · {{count}} membro",
+      "start_many": "Iniciar colaboração · {{count}} membros",
+      "start_other": "Iniciar colaboração · {{count}} membros",
+      "close": "Fechar planeamento da equipa"
+    },
     "createWorker": {
       "title": "Criar novo Worker",
       "submit": "Criar Worker",
@@ -27448,6 +27534,7 @@
       "invalidKey": "Chave de API inválida",
       "temporarilyUnavailable": "Temporariamente indisponível",
       "billingRecovery": "Saldo insuficiente. A distribuição é retomada após um teste de ligação bem-sucedido.",
+      "quotaResetOn": "Quota esgotada, reposição: {{time}}",
       "quotaResetTime": "Quota esgotada, será reposta às {{time}}",
       "weightHint": "Com «Distribuir por proporção», um valor maior recebe mais tarefas novas. 1–1000.",
       "sources": "Fontes que pode usar",
@@ -27536,7 +27623,9 @@
         "paygNote": "Pagamento por utilização, sem quota de subscrição",
         "unreadable": "Não é possível ler a quota",
         "off": "Fora de uso",
-        "memberNote": "{{name}}: {{note}}"
+        "memberNote": "{{name}}: {{note}}",
+        "creditsLeft": "{{left}}% · {{credits}} créditos",
+        "creditsUnlimited": "{{left}}% · créditos ilimitados"
       },
       "recentTitle": "Escolhas recentes",
       "recentEmpty": "Ainda nenhuma tarefa usou uma rota.",

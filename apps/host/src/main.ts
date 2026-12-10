@@ -68,14 +68,16 @@ import { createBotGroupPlanDecider } from '../../desktop/src/main/maker-ipc/botG
 import { chatErrorDiagnostic } from '../../desktop/src/main/maker-ipc/chatServerErrors.js';
 import { getRemoteNewMakerDefaults, getSelectedNewMakerRoute } from '../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
-import { connectedProvidersForAgent, isModelSelectableForNewRoute, type AgentKind, type ProviderView } from '@cindy/model-providers';
+import { connectedProvidersForAgent, isModelSelectableForNewRoute, isModelVisible, type AgentKind, type ProviderView } from '@cindy/model-providers';
 import { createHostCompanionAssembly, createHostCompanionUserInput, createHostSessionReader, holdHostCompanionProfile, subscribeHostCompanionAuth } from './agent/companion-assembly.js';
+import { recoverHostCompanionInvitations, type CompanionProfileIpcPorts } from './ipc-bindings/companion-profile.js';
 import { createHostCompanionStart } from './agent/companion-start.js';
 import { disposeBotSkillRuntimeCache } from '../../desktop/src/main/maker-ipc/botSkillRuntimeCache.js';
 import { createHostCompanionProjectNamer, type HostCompanionProfilePorts } from './agent/companion-local.js';
 import { createCompanionProjectIo } from '../../desktop/src/main/companion-cloud/projectHostCore.js';
 import { prepareBotProjectWorkspace } from '../../desktop/src/main/maker-ipc/botProjectMode.js';
 import { createBotModelChainStore } from '../../desktop/src/main/maker-host/bot-model-chain-settingsCore.js';
+import { modelGroupCandidateRoute } from '../../desktop/src/main/model-groups/botRoutes.js';
 import {
   REMOTE_DESKTOP_ICE_CONFIG_PATH,
   REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS, resolveDesktopIceServers,
@@ -158,7 +160,7 @@ import { MODEL_PRICING_CHANGED_CHANNEL } from '../../desktop/src/main/usage/mode
 import { notifyUsagePricingChanged } from '../../desktop/src/main/usage/pricingChanges.js';
 import { getReferenceModelPricing, REFERENCE_MODEL_PRICING_CHANGED_CHANNEL } from '../../desktop/src/main/usage/referenceModelPricingCore.js';
 import { readProviderOrder } from '../../desktop/src/main/maker-host/provider-order-store.js';
-import { clearModelVisibilityMirror, getModelVisibilityMirrorSnapshot } from '../../desktop/src/main/maker-host/model-visibility-mirror.js';
+import { clearModelVisibilityMirror, getModelVisibilityMirrorSnapshot, getModelVisibilityOverride, waitForModelVisibilityMirror } from '../../desktop/src/main/maker-host/model-visibility-mirror.js';
 import { clearClaudeSessionRoutes, onClaudeSessionRouteChange } from '../../desktop/src/main/maker-host/claude-session-route-registry.js';
 import { createMediaTransfer, type MediaTransferPorts } from '../../desktop/src/main/device-link/mediaTransfer.js';
 import { configureHostComposerDraftAttachmentDownloader } from './agent/composer-drafts.js';
@@ -267,6 +269,7 @@ import { createSkillhubPackageUpload } from './skills/skillhub-publication.js';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
 import { createHostProfile } from './ipc-bindings/profile.js';
 import { assembleDatabaseSizeWarning } from './assembly/database-size-warning.js';
+import { assembleAtContext } from './assembly/maker-at-context.js';
 import { createHostAssemblyContext } from './assembly/context.js';
 import { hostBackgroundTaskReadSources } from './assembly/maker-background-task-control.js';
 import { createHostReplyScopes } from './assembly/manifest.js';
@@ -412,7 +415,7 @@ import { shouldUseMultibox } from '../../desktop/src/main/worktree/multibox.js';
 import { startMultiboxAutoUpdate, stopMultiboxAutoUpdate } from '../../desktop/src/main/worktree/multiboxAutoUpdate.js';
 import { isWorktreeCreationQueueBusy } from '../../desktop/src/main/worktree/worktreeConcurrency.js';
 import { prepareHandoffWorktree } from '../../desktop/src/main/maker-ipc/handoffWorktree.js';
-import { resolveExplicitSourceRef, resolveFreshSourceBranch } from '../../desktop/src/main/worktree/freshBase.js';
+import { hostHandoffSourceResolvers } from './agent/handoff-source-resolvers.js';
 import { getForSession, getMultiboxEnvForWorkingDir, listAll, revParseCommit } from '../../desktop/src/main/worktree/WorktreeManager.js';
 import { isWorktreeDirty } from '../../desktop/src/main/worktree/dirty.js';
 import { createHostQuietRunArchive } from './agent/scheduler-quiet-archive.js';
@@ -771,6 +774,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       publishMemorySettingsChanged();
       void agentGraph?.refreshNativeMemoryAfterHold().catch(error => hostLog.warn('native memory reapply postponed', { error }));
       refreshCompanionRuntime?.();
+      resumeCompanionInvitations();
       usageRecording.onProfileReleased();
       recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
       modelAccess?.resumeAfterProfileHold();
@@ -1664,6 +1668,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       });
     },
     requestFileConfirmation: (id, payload) => fileConfirmation.request(id, payload),
+    invalidateFileConfirmations: id => fileConfirmation.invalidate(id),
     appContext: () => hostAppContext({ region: resolveHostRegion(), locale: Intl.DateTimeFormat().resolvedOptions().locale,
       authenticated: account.authenticated, user: accountUser,
       boundaryPending: isAppSessionBoundaryPending(), session: getActiveAppSession() }),
@@ -2123,6 +2128,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   });
   if (!inputQueue.isHeldForDesktop()) await migrateAssembledBotResources(hostAssemblyContext).catch(reportSkillRecoveryError);
   runtime.state = 'ready';
+  resumeCompanionInvitations();
   hostLearn.recover();
   recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
   recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
@@ -2340,8 +2346,16 @@ const ensureHostManagedWorktreeReady = (sessionId: string, workingDir: string) =
     assertWritable: assertHostIpcWritable,
     profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
   });
+const ensureHostAttachedWorktreeReady = (sessionId: string, workingDir: string) =>
+  (hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir)).ensureAttachedReadyForSend(sessionId, workingDir, {
+    owner: getActiveDataOwnerPushStamp(),
+    client: getCurrentDbClientSnapshot(),
+    assertWritable: assertHostIpcWritable,
+    profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
+  });
 const inputQueue = createInputQueue({
   restoreManagedWorktree: ensureHostManagedWorktreeReady,
+  ensureAttachedWorktreeReady: ensureHostAttachedWorktreeReady,
   memoryReceipts,
   onTurnDone: hostTaskSummary.turnDone,
   beforeProfileReopen: () => {
@@ -2571,8 +2585,7 @@ const hostScheduler = createHostScheduler({
       listBranches: (repo) => (hostWorktreeLifecycle ??= createHostWorktreeLifecycle(resolveHostDataDir())).listBranches(repo),
       suggestName: (repo) => (hostWorktreeLifecycle ??= createHostWorktreeLifecycle(resolveHostDataDir())).suggestName(repo),
       resolveCommit: revParseCommit,
-      resolveFreshSource: resolveFreshSourceBranch,
-      resolveExplicitSource: resolveExplicitSourceRef,
+      ...hostHandoffSourceResolvers,
       createWorktree: (req) =>
         (hostWorktreeLifecycle ??= createHostWorktreeLifecycle(resolveHostDataDir())).createWorktree(req, {
           awaitFullCheckout: true,
@@ -2600,6 +2613,7 @@ const hostScheduler = createHostScheduler({
   },
   restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend,
   getManagedWorktreeReadinessForSession: ensureHostManagedWorktreeReady,
+  ensureAttachedWorktreeReadyForSession: ensureHostAttachedWorktreeReady,
   scriptBroker: createHostSchedulerScriptBroker({
     plugins: () => plugins,
     restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend,
@@ -3119,12 +3133,18 @@ function publishMemorySettingsChanged() {
   }
 }
 
+let ensureHostCompanionExecutionAuthority: CompanionProfileIpcPorts['ensureExecutionAuthority'] = async () => {
+  throw new Error('Host companion runtime is not ready');
+};
+
 const companionProfilePorts: Omit<HostCompanionProfilePorts, 'onChanged'> & {
   readProviderViews: () => Promise<ProviderView[]>;
+  ensureExecutionAuthority: CompanionProfileIpcPorts['ensureExecutionAuthority'];
 } = {
   profileDir,
   readEffectiveBotModelChain: botModelChainStore.readEffectiveBotModelChain,
   readProviderViews: () => providerConfig?.publicViewsReadOnly(Boolean(currentGateway())) ?? Promise.resolve([]),
+  ensureExecutionAuthority: (...args) => ensureHostCompanionExecutionAuthority(...args),
   async validateTaskModel(route) {
     if (route.harness === 'acp') return false;
     const { providers } = await listProviders({ gateway: currentGateway(), ownerId: runtime.owner });
@@ -3135,6 +3155,11 @@ const companionProfilePorts: Omit<HostCompanionProfilePorts, 'onChanged'> & {
   onProjectAliasesChanged: () => eventHub.publish({ type: 'project_aliases_changed' }),
   log: companionLog,
 };
+function isHostCompanionModelVisible(provider: ProviderView, agent: AgentKind, modelId: string): boolean {
+  const model = provider.models[agent]?.find(candidate => candidate.id === modelId);
+  return !!model && isModelSelectableForNewRoute(model, { userProvider: provider.source === 'user' })
+    && isModelVisible(getModelVisibilityOverride(agent, provider.id, model.id), model.defaultEnabled);
+}
 const publishCompanionProfileChanged = (botId: string, change: 'created' | 'updated' = 'updated') =>
   eventHub.publish({ type: 'plugin_push', channel: MAKER_PUSH.BOT_PROFILE_CHANGED,
     payload: { botId, change }, ownerStamp: getActiveDataOwnerPushStamp() });
@@ -3265,6 +3290,8 @@ const hostAssemblyContext = createHostAssemblyContext({
     getImBindingWrites: () => telegram?.bindingWrites,
   },
   remoteSsh: { getSshRuntime: () => hostSsh },
+  atContext: { readSession: readSessionForRun, liveSession: id => agentGraph?.maker.getSession(id),
+    restoreSession: (id, check) => inputQueue.restoreSession(id, check) },
   mediaPlan: {
     recover: generatedImages.retry, pending: interactionBroker.pending,
     readSession: readSessionForRun, control: inputQueue.assertRemoteInputControlBoundary,
@@ -3277,7 +3304,31 @@ const hostAssemblyContext = createHostAssemblyContext({
   profile: hostProfile,
   companionProfile: {
     ...taskWriteAdmission, ...companionProfilePorts,
-    onChanged: publishCompanionProfileChanged,
+    insertMessage: insertSessionMessage,
+    async resolveTaskModel(route) {
+      if (route.modelGroup) {
+        await waitForModelVisibilityMirror();
+        const picked = await hostModelGroups.pickModelGroupRoute(route.modelGroup, {
+          dryRun: true, readOnlyLocal: true, acceptLocalModel: isHostCompanionModelVisible,
+        });
+        if (picked) return modelGroupCandidateRoute(picked.route, route.modelGroup, picked.route.effort);
+      }
+      if (route.harness === 'acp' || route.agentDeviceId) return null;
+      const agent = route.harness === 'claude' ? 'claude-code' : route.harness;
+      if (!agentGraph?.agents.includes(agent)) return null;
+      await waitForModelVisibilityMirror();
+      const { providers } = await listProviders({ gateway: currentGateway(), ownerId: runtime.owner });
+      const available = agentGraph?.agents.includes(agent) === true && connectedProvidersForAgent(providers, agent).some(provider =>
+        (!route.providerId || provider.id === route.providerId) && isHostCompanionModelVisible(provider, agent, route.model)
+        && (provider.models[agent] ?? []).some(model => model.id === route.model
+          && (!route.effort || model.efforts.some(effort => effort === route.effort))
+          && (!route.fastMode || model.supportsFastMode)));
+      return available ? route : null;
+    },
+    onChanged(id, change) {
+      publishCompanionProfileChanged(id, change);
+      if (change === 'created') companionAssembly?.refresh();
+    },
   },
   github: {
     owner: taskWriteAdmission.readOwnerStamp, isBoundaryPending: taskWriteAdmission.isOwnerBoundaryPending,
@@ -3366,6 +3417,12 @@ const hostAssemblyContext = createHostAssemblyContext({
   },
 });
 const hostLearn = learnRuntimeFor(hostAssemblyContext);
+
+function resumeCompanionInvitations(): void {
+  if (runtime.state !== 'ready' || !account.authenticated || authClosed || hostWriteRefusal()) return;
+  void recoverHostCompanionInvitations(profileDir, hostAssemblyContext.companionProfile).catch(error =>
+    companionLog.warn('companion invitation recovery postponed', { error: error instanceof Error ? error.name : typeof error }));
+}
 const ipcRoute = createSkillhubHostIpcRoute({
   instanceId,
   silentChannels: BUILTIN_API_KEY_SILENT_CHANNELS,
@@ -5191,7 +5248,7 @@ function startDeviceLink(): void {
             listBranches: worktree.listBranches,
             suggestName: worktree.suggestName,
             createId: () => sessionId,
-            resolveFreshSource: resolveFreshSourceBranch,
+            ...hostHandoffSourceResolvers,
             createWorktree: (request, opts) =>
               worktree.createWorktree(request, {
                 awaitFullCheckout: true,
@@ -5249,6 +5306,25 @@ function startDeviceLink(): void {
   };
   const chatEndpoint = () => chatEndpoints(chatRealm()).chatApiBaseUrl;
   const chatRequest = createHostGroupChatRequest({ endpoint: chatEndpoint, serverApi });
+  ensureHostCompanionExecutionAuthority = async (botId, displayName, assertCurrent) => {
+    const endpoint = chatEndpoint();
+    if (!endpoint) throw new Error('CHAT_ENDPOINT_UNAVAILABLE');
+    const signal = AbortSignal.timeout(10_000);
+    const actors = await chatRequest(endpoint, '/actors', signal, 'GET', undefined, undefined, assertCurrent, true);
+    assertCurrent();
+    if (!Array.isArray(actors)) throw new Error('COMPANION_AUTHORITY_UNAVAILABLE');
+    if (!actors.some(actor => actor?.kind === 'bot' && actor.externalId === botId)) {
+      await chatRequest(endpoint, '/actors', signal, 'POST',
+        { operationId: randomUUID(), kind: 'bot', externalId: botId, name: displayName || '伙伴' },
+        undefined, assertCurrent);
+    }
+    assertCurrent();
+    if (!companionAssembly?.runtime()) companionAssembly?.refresh();
+    const home = await companionAssembly?.runtime()?.captureInvitationHome(botId, assertCurrent);
+    assertCurrent();
+    if (!home) throw new Error('COMPANION_AUTHORITY_UNAVAILABLE');
+    home.assertCurrent();
+  };
   const accountPreferenceChanges = createAccountPreferenceChanges({
     onListenerError: () => hostLog.warn('account preference change listener failed'),
   });
@@ -5620,6 +5696,7 @@ function startDeviceLink(): void {
     ),
     hasPendingInteraction: hostHasPendingInteraction,
     deleteMessage: (sid, cid, access) => messageTurn.erase(sid, cid, undefined, access),
+    atContext: check => assembleAtContext(hostAssemblyContext, undefined, check),
     abortRuntimeSession: (id, assertAuthority) => inputQueue.abortSession(id, assertAuthority),
     closeRuntimeSession: (id, rawOpts) => hostSessionStop.close(id, rawOpts),
     onProjectTaskStatus: (sessionId, status) => {

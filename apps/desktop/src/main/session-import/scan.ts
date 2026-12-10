@@ -6,7 +6,8 @@ import { app } from 'electron';
 import { getCurrentDbClientSnapshot, getCurrentDbClientUserId, getDbClient } from '../localDb/client/current.js';
 import { dialogueWorkspaceRoots } from '../localDb/dialogueWorkspace.js';
 import { createLogger } from '../logger.js';
-import { createWorktreeResolver, defaultClassifyEnv, groupFor, hiddenCategoryFor, type ClassifyEnv } from './classify.js';
+import { defaultClassifyEnv, groupFor, hiddenCategoryFor, type ClassifyEnv } from './classify.js';
+import { scanCandidateDirectories } from './scanCandidateDirectories.js';
 import { SOURCE_ADAPTERS } from './sources/index.js';
 import { isTimestampTitle } from './sources/common.js';
 import type { ImportCandidate, ImportScanResult, ImportSourceId, SourceSession } from './types.js';
@@ -196,13 +197,12 @@ export function mergeScannedSessions(params: {
   settled: Array<{ adapter: { id: ImportSourceId; label: string }; result: { sessions: SourceSession[]; internalCount: number } | null; error: string | null }>;
   existing: ExistingKeyIndex;
   env: ClassifyEnv;
-  resolveWorktree: (cwd: string) => string | null;
 }): {
   result: ImportScanResult;
   sessions: Map<string, SourceSession>;
   imported: Set<string>;
 } {
-  const { settled, existing, env, resolveWorktree } = params;
+  const { settled, existing, env } = params;
   const imported = new Set(existing.imported);
   const sessions = new Map<string, SourceSession>();
   const candidatesByKey = new Map<string, ImportCandidate>();
@@ -220,7 +220,7 @@ export function mergeScannedSessions(params: {
     const isDeletedCindyNative = existing.nativeDeleted.has(key);
     const hidden = s.ranByCindy || isDeletedCindyNative ? 'cindy' : hiddenCategoryFor(s.cwd, env);
     if (hidden) hiddenCounts[hidden] += 1;
-    const group = groupFor(s.cwd, s.dialogue === true, env, resolveWorktree);
+    const group = groupFor(s.cwd, s.dialogue === true, env);
     const candidate: ImportCandidate = {
       key,
       source: s.source,
@@ -231,7 +231,7 @@ export function mergeScannedSessions(params: {
       updatedAt: s.updatedAt,
       archived: s.archived,
       sizeBytes: s.sizeBytes,
-      missingDir: !!s.cwd && !group.dialogue && !env.exists(s.cwd),
+      missingDir: false,
       hidden,
       unsupportedVersion: s.unsupportedVersion ?? null,
     };
@@ -309,7 +309,6 @@ export function mergeScannedSessions(params: {
 async function runScan(scopeKey: string): Promise<ScanSnapshot> {
   const startedAt = Date.now();
   const env = classifyEnv();
-  const resolveWorktree = createWorktreeResolver(env);
   const ctx = { homeDir: os.homedir(), cindyUserDataDir: safeUserData() };
   const [settled, existing] = await Promise.all([
     Promise.all(SOURCE_ADAPTERS.map(async (adapter) => {
@@ -321,7 +320,8 @@ async function runScan(scopeKey: string): Promise<ScanSnapshot> {
     })),
     readExistingKeys(scopeKey),
   ]);
-  const { result, sessions, imported } = mergeScannedSessions({ settled, existing, env, resolveWorktree });
+  const { result, sessions, imported } = mergeScannedSessions({ settled, existing, env });
+  await scanCandidateDirectories(result.candidates, env);
   log.info('session import scan complete', {
     ms: Date.now() - startedAt,
     candidates: result.candidates.length,

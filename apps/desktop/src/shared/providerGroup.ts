@@ -321,6 +321,24 @@ export function providerGroupMemberKey(agentDeviceId: string | null, providerId:
   return `device:${agentDeviceId}:${providerId}`;
 }
 
+export function providerGroupBindingMatchesLocation(
+  binding: { providerId: string; memberKey: string; groupDeviceId?: string | null },
+  location: { agentDeviceId: string | null; providerId: string | null },
+  localDeviceId?: string | null,
+): boolean {
+  if (!location.providerId) return false;
+  const ownerDeviceId = binding.groupDeviceId ?? null;
+  if (location.agentDeviceId === ownerDeviceId) {
+    if (location.providerId === binding.providerId) return binding.memberKey === PROVIDER_GROUP_LOCAL_MEMBER_KEY;
+    return ownerDeviceId === null && binding.memberKey === providerGroupLocalAccountKey(location.providerId);
+  }
+  if (location.agentDeviceId !== null) {
+    return binding.memberKey === providerGroupMemberKey(location.agentDeviceId, location.providerId);
+  }
+  if (!localDeviceId) return false;
+  return binding.memberKey === providerGroupMemberKey(localDeviceId, location.providerId);
+}
+
 function isAgentDeviceIdFor(kind: ProviderGroupMemberKind, value: unknown): boolean {
   if (kind === 'local') return value === null;
   if (typeof value !== 'string') return false;

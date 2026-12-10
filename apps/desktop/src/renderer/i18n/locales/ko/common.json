@@ -6,6 +6,8 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "기본 대화 플러그인",
+    "companionDelegationPayloadTitle": "위임 작업 플러그인",
+    "companionDelegationPayloadDescription": "선택한 플러그인이 이 동반자가 위임한 작업의 모델 요청을 읽고 최적화하도록 허용합니다.",
     "companionPayloadDescription": "이 컴퓨터에서 지원되는 모델 연결을 사용할 때 선택한 플러그인이 이 동반자의 기본 대화에서 모델 요청 본문을 읽고 수정하도록 허용합니다.",
     "save": "저장",
     "promptUnsupported": "이 Pi 실행 위치는 시스템 지시 추가를 지원하지 않습니다.",
@@ -1584,7 +1586,19 @@
     "description": "이 화면을 렌더링하는 중 문제가 발생했습니다. 다시 로드해 보세요. 문제가 계속되면 아래 오류 정보를 개발팀에 알려주세요.",
     "reload": "다시 로드",
     "backHome": "홈으로 돌아가기",
-    "details": "오류 정보"
+    "details": "오류 정보",
+    "diagnostics": {
+      "autoSending": "오류 진단을 자동으로 전송하는 중…",
+      "autoSent": "오류 진단을 자동으로 전송했습니다 #{{batchId}}",
+      "autoQueued": "오류 진단을 기록했습니다. 온라인이 되면 전송합니다",
+      "summarySending": "오류 요약을 전송하는 중…",
+      "summarySent": "오류 요약을 전송했습니다. 업로드 번호 {{code}}",
+      "summaryConsentRequired": "전송하려면 먼저 설정에서 「개인정보 처리방침」에 동의하세요",
+      "summaryUnavailable": "지금은 오류 요약을 전송할 수 없습니다. 잠시 후 다시 시도하세요",
+      "summaryFailed": "오류 요약을 전송하지 못했습니다",
+      "sendSummaryHint": "마스킹된 오류 요약을 보내 주시면 더 빨리 수정하는 데 도움이 됩니다",
+      "sendSummary": "오류 요약 전송"
+    }
   },
   "localDbFatal": {
     "runtimeCorrupt": {
@@ -3144,10 +3158,11 @@
       "openLogsDir": "열기",
       "openLogsDirTooltip": "시스템 파일 관리자에서 로그 디렉터리 열기",
       "logUpload": {
-        "crashAutoLabel": "크래시 시 로그 자동 업로드",
-        "crashAutoDescription": "켜면 Cindy가 크래시할 때 그 전후의 실행 기록을 자동으로 백엔드에 전송하므로 직접 업로드할 필요가 없습니다. 기본값은 꺼짐이며 언제든지 끌 수 있습니다. 끄면 업로드 대기 중인 크래시 기록이 즉시 삭제됩니다.",
-        "crashAutoEnabledToast": "크래시 시 로그 자동 업로드를 켰습니다",
-        "crashAutoDisabledToast": "크래시 시 로그 자동 업로드를 껐습니다",
+        "crashAutoLabel": "크래시 및 오류 진단 자동 전송",
+        "crashAutoDescription": "켜면 Cindy가 크래시하거나 오류가 발생했을 때 그 전후의 실행 기록과 마스킹된 오류 요약(오류 코드, 오류 유형, 발생한 화면 위치)을 자동으로 백엔드에 전송하므로 직접 업로드할 필요가 없습니다. 대화, 파일 내용, 프롬프트, 경로는 포함되지 않습니다. 정식 버전에서는 기본값이 꺼짐이며 언제든지 끌 수 있습니다. 끄거나 로그아웃하면 대기 중인 진단이 즉시 삭제됩니다.",
+        "crashAutoPrereleaseDefault": "프리릴리스 버전을 사용 중이므로 기본값이 켜짐입니다. Cindy가 크래시하거나 오류가 발생하면 그 전후의 실행 기록과 마스킹된 오류 요약을 자동으로 백엔드에 전송해 더 빨리 수정할 수 있도록 돕습니다. 대화, 파일 내용, 프롬프트, 경로는 포함되지 않습니다. 언제든지 끌 수 있으며, 끄거나 로그아웃하면 대기 중인 진단이 즉시 삭제됩니다.",
+        "crashAutoEnabledToast": "크래시 및 오류 진단 자동 전송을 켰습니다",
+        "crashAutoDisabledToast": "크래시 및 오류 진단 자동 전송을 껐습니다. 대기 중인 진단을 삭제했습니다",
         "saveFailed": "로그 업로드 설정을 저장하지 못했습니다",
         "uploadLabel": "로그 업로드",
         "uploadButton": "업로드",
@@ -3194,7 +3209,31 @@
           "filterWarn": "경고 ({{count}})",
           "filterError": "오류 ({{count}})",
           "noMatches": "일치하는 기록이 없습니다.",
-          "showMore": "더 보기 ({{count}}개 남음)"
+          "showMore": "더 보기 ({{count}}개 남음)",
+          "tabLogs": "실행 로그",
+          "tabEvents": "구조화된 이벤트",
+          "tabsAria": "미리 볼 내용 선택",
+          "eventsDescription": "자동 진단이 전송하는 마스킹된 구조화 이벤트(토픽 {{topic}})로, 전송 대기 중인 이벤트와 최근 전송한 이벤트를 포함합니다. 로컬 미리 보기는 네트워크 요청을 보내지 않습니다.",
+          "eventsContextNote": "업로드할 때마다 앱 버전, OS 버전, 기기 ID가 함께 포함되며 로그인한 경우 계정 ID도 포함됩니다.",
+          "eventsEmpty": "현재 구조화된 진단 이벤트가 없습니다.",
+          "eventsDisabledNotice": "크래시 및 오류 진단 자동 전송이 꺼져 있어 새 구조화 이벤트를 기록하지 않습니다.",
+          "eventsLoadFailed": "구조화된 이벤트를 불러오지 못했습니다",
+          "eventSent": "전송됨",
+          "eventPending": "대기 중",
+          "eventRepeat": "×{{count}}"
+        },
+        "status": {
+          "pending": "전송 대기 {{count}}건",
+          "uploading": "전송 중…",
+          "awaitingNetwork": "네트워크가 복구되면 다시 시도합니다",
+          "lastUploaded": "마지막 전송 {{time}} #{{batchId}}",
+          "noUploads": "아직 전송한 항목이 없습니다",
+          "snapshotButton": "현재 상태 스냅샷 전송",
+          "snapshotTooltip": "개수 정보만 전송합니다(대기 중인 항목, 창 수, 실행 시간, 네트워크 상태, 플랫폼). 내용은 포함되지 않습니다.",
+          "snapshotSent": "상태 스냅샷을 전송했습니다 #{{batchId}}",
+          "snapshotQueued": "지금은 연결할 수 없습니다. 스냅샷을 대기열에 넣었으며 온라인이 되면 전송합니다",
+          "snapshotUnavailable": "지금은 상태 스냅샷을 전송할 수 없습니다",
+          "aria": "자동 진단 전송 상태"
         }
       },
       "openLogsDirError": "로그 디렉터리를 열지 못했습니다",
@@ -10704,7 +10743,10 @@
       "modelPicker": {
         "useConfiguration": "이 설정 사용",
         "title": "플러그인 \"{{name}}\"에 사용할 모델 선택",
-        "unavailable": "현재 이 모델 설정을 사용할 수 없습니다. 다시 선택한 후 확인해 주세요."
+        "unavailable": "현재 이 모델 설정을 사용할 수 없습니다. 다시 선택한 후 확인해 주세요.",
+        "otherOptions": "기타 옵션",
+        "loadingRemote": "원격 및 공유 제공자 불러오는 중…",
+        "remoteSearchResults": "원격 및 공유 제공자"
       },
       "workspace": {
         "dialogTitle": "프로젝트 폴더 선택",
@@ -17469,6 +17511,7 @@
         "openSettings": "설정 열기"
       },
       "permissionSwitchFailed": "권한 모드 변경에 실패해 이전 설정을 유지했습니다",
+      "permissionSwitched": "권한 모드 전환: {{mode}}",
       "retryPluginWriteAccess": "플러그인 쓰기 권한 다시 확인",
       "fullAccessConfirmation": {
         "title": "전체 접근을 활성화할까요?",
@@ -17852,7 +17895,7 @@
       "guideLocalDesc": "내 PC에만 있는 미업로드 작업을 이어서 진행할 때 선택합니다.",
       "guideProHint": "Git에 익숙하다면 상태 영역의 ‘상세 정보’에서 ref와 명령을 언제든 확인할 수 있습니다.",
       "worktreeOneOffDesc": "이번 작업에만 새 복사본을 만들며 프로젝트 기본 설정은 바뀌지 않습니다",
-      "worktreeExistingDesc": "새 복사본 없이 선택한 기존 worktree에서 바로 작업합니다",
+      "worktreeExistingDesc": "켜면 기존 디렉터리 대신 새 복사본을 만듭니다",
       "oneOffBadge": "이번만",
       "oneOffDefaultUnchanged": "기본 설정 유지",
       "setAsDefault": "기본값으로 설정",
@@ -17861,11 +17904,10 @@
       "compareExistingNote": "커밋하지 않은 변경을 유지하며 이어서 작업",
       "compareIsolatedNote": "별도 복사본을 만들어 여러 작업을 동시에 진행",
       "pillExisting": "기존 worktree",
-      "pillNew": "새 worktree",
+      "pillNew": "worktree",
       "pillOneOff": "일회성 worktree",
-      "exitExistingAria": "worktree에서 나와 메인 디렉터리로 돌아가기",
-      "exitNewAria": "새 worktree를 끄고 메인 디렉터리로 돌아가기",
-      "exitOneOffAria": "이번 worktree를 취소하고 메인 디렉터리로 돌아가기",
+      "existingActiveTitle": "기존 worktree 사용 중",
+      "returnToMainAction": "메인 디렉터리로 돌아가기",
       "tooltipExisting": "기존 worktree({{path}})에서 바로 실행합니다",
       "tooltipOneOff": "이번 작업에만 worktree를 생성하며 프로젝트 기본 설정은 그대로 유지됩니다",
       "dirtySourceTitle": "이 브랜치의 기존 worktree에 커밋되지 않은 변경이 {{count}}개 있습니다",
@@ -17884,7 +17926,16 @@
       "enterAnyway": "그래도 들어가기",
       "enteredExistingToast": "{{branch}}의 기존 worktree를 선택했습니다",
       "enteredExistingDirtyToast": "{{branch}}의 기존 worktree 선택됨 (미커밋 {{count}}개)",
-      "returnedToMainToast": "메인 디렉터리({{branch}})로 돌아왔습니다"
+      "returnedToMainToast": "메인 디렉터리({{branch}})로 돌아왔습니다",
+      "sparseScopeLabel": "체크아웃 범위",
+      "sparseScopeFastBadge": "경량",
+      "sparseScopeFullLabel": "전체 작업 공간",
+      "sparseScopeFullDesc": "모든 파일과 로컬 캐시 체크아웃",
+      "sparsePathCount": "{{count}}개 디렉터리",
+      "sparseScopeLoadFailed": "이 저장소의 체크아웃 범위를 읽지 못했습니다. 다시 시도하거나 전체 작업 공간으로 계속하세요.",
+      "sparseScopeRetry": "다시 시도",
+      "tooltipNewSparse": "경량 worktree({{profile}})에서 시작합니다",
+      "tooltipOneOffSparse": "이번 작업에만 경량 worktree({{profile}})를 생성하며 프로젝트 기본값은 유지됩니다"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "유휴 worktree 및 브랜치 정리",
@@ -19604,6 +19655,8 @@
       "retryIn": "{{seconds}}초 후 자동 재시도"
     },
     "subscriptionAccountError": {
+      "poolCooling": "이 모델의 계정은 대기 중입니다. 대기 시간이 끝나면 다시 시도하세요.",
+      "poolVerification": "작업을 실행하는 컴퓨터의 모델 제공자 설정에서 계정 인증을 완료한 후 다시 시도하세요.",
       "unreachable": "현재 Codex 계정 서비스에 연결할 수 없습니다.",
       "rechecking": "현재 Codex 계정 서비스에 연결할 수 없습니다. {{resetAt}}에 다시 시도합니다.",
       "poolModelLimited": "이 모델의 구독 사용량이 한도에 도달했습니다. 다른 모델로 전환할 수 있습니다.",
@@ -23661,6 +23714,7 @@
       "turnFailed": "작업 실행에 실패했습니다(모델이 오류 상세 정보를 반환하지 않았습니다). 다시 시도해 주세요.",
       "sessionInterrupted": "이번 턴이 끝나기 전에 작업이 예기치 않게 중단되었습니다. 완료 여부를 확인할 수 없으니 지금까지 한 내용을 확인하세요.",
       "sessionClosedMidTurn": "이번 턴이 끝나기 전에 작업이 종료되었습니다. 완료 여부를 확인할 수 없으니 지금까지 한 내용을 확인하세요.",
+      "orcaWorkerArchivedMidTurn": "이번 턴이 끝나기 전에 Orca Lead가 이 Worker의 보관을 요청했습니다. 이미 완료된 작업을 확인하세요.",
       "sendFailed": "전송 실패: {{message}}",
       "steerNoActiveTurn": "현재 실행 중인 작업이 없어 끼어들어 보낼 수 없습니다",
       "steerRequiresRestart": "끼어들기 기능은 데스크톱을 재시작해야 적용됩니다. 이 메시지는 지워지지 않았습니다",
@@ -23773,6 +23827,35 @@
     }
   },
   "orca": {
+    "teamView": {
+      "templates": "공통 템플릿",
+      "developmentReview": "개발 + 검토",
+      "developmentTest": "개발 + 테스트",
+      "delivery": "완전 배포",
+      "members": "팀 구성원",
+      "memberCount_one": "구성원 {{count}}명",
+      "memberCount_other": "구성원 {{count}}명",
+      "computerCount_one": "컴퓨터 {{count}}대",
+      "computerCount_other": "컴퓨터 {{count}}대",
+      "addMember": "구성원 추가",
+      "addToComputer": "{{name}}에 구성원 추가",
+      "removeMember": "{{name}} 제거",
+      "removeComputer": "컴퓨터 {{name}} 제거",
+      "anotherComputer": "다른 컴퓨터 사용",
+      "memberSettings": "구성원 설정",
+      "selectMember": "설정할 구성원을 선택하세요",
+      "selectMemberHint": "여기서 작업, 모델, 권한, 프로젝트와 실행 컴퓨터를 변경할 수 있습니다. 캔버스의 빈 공간을 클릭하면 선택이 해제됩니다.",
+      "startsImmediately": "즉시 시작",
+      "companionUnavailable": "동반자를 사용할 수 없음",
+      "invalidMember": "표시된 구성원의 설정을 확인하세요.",
+      "limitsUnavailable": "팀 인원 제한을 가져올 수 없습니다.",
+      "hardLimit": "팀 인원 한도인 {{count}}명에 도달했습니다.",
+      "lead": "Lead · {{name}}",
+      "changeRole": "{{name}}의 역할 변경",
+      "start_one": "협업 시작 · {{count}}명",
+      "start_other": "협업 시작 · {{count}}명",
+      "close": "팀 구성 닫기"
+    },
     "createWorker": {
       "title": "새 Worker 만들기",
       "submit": "Worker 만들기",
@@ -26975,6 +27058,7 @@
       "invalidKey": "유효하지 않은 API 키",
       "temporarilyUnavailable": "일시적으로 사용할 수 없음",
       "billingRecovery": "잔액이 부족합니다. 연결 테스트에 성공하면 재개됩니다",
+      "quotaResetOn": "한도를 모두 사용했습니다. {{time}}에 초기화됩니다",
       "quotaResetTime": "한도를 모두 사용했습니다. {{time}}에 초기화됩니다",
       "weightHint": "비율대로 배분할 때 숫자가 클수록 새 작업을 더 많이 받습니다. 1–1000.",
       "sources": "쓸 수 있는 소스",
@@ -27063,7 +27147,9 @@
         "paygNote": "종량제라 구독 잔여량이 없습니다",
         "unreadable": "잔여량을 읽을 수 없습니다",
         "off": "사용 안 함",
-        "memberNote": "{{name}}: {{note}}"
+        "memberNote": "{{name}}: {{note}}",
+        "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsUnlimited": "{{left}}% · credits 무제한"
       },
       "recentTitle": "최근 선택",
       "recentEmpty": "아직 라우트를 사용한 작업이 없습니다.",

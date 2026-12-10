@@ -3,7 +3,7 @@ import { Alert, Platform } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import type { MobileScheduleDraft } from '@cindy/maker-shared/schedule-form';
-import { findCatalogModel } from '@cindy/model-providers';
+import { findCatalogModel } from '@cindy/model-providers/unified-selection';
 import type { AgentKind } from '@cindy/model-providers/types';
 import { useAuth } from '@/auth/AuthContext';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';

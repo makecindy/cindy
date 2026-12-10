@@ -331,6 +331,8 @@ async function createProductionSchedulerHarness(t, groupPorts = {}) {
     readBoundWorkingDir: async () => [],
     listActiveSessions: () => [],
     isProfileHeld: () => holdNow || holdOnSelect,
+    restoreManagedWorktree: async () => 'ready',
+    ensureAttachedWorktreeReady: async () => ({ status: 'ready' }),
     log: { debug() {}, info() {}, warn() {} },
   });
   const runtime = createHostScheduler({
@@ -364,6 +366,7 @@ async function createProductionSchedulerHarness(t, groupPorts = {}) {
     onSilentStopSettled: () => {},
     agentHandoffPending: { peek: () => false, consume: () => {} },
     getManagedWorktreeReadinessForSession: async (_id, dir) => (fs.existsSync(dir) ? 'ready' : 'retry'),
+    ensureAttachedWorktreeReadyForSession: async () => ({ status: 'ready' }),
   });
   await runtime.start({ maker: {}, getDb: () => dbClient.drizzle });
   t.after(async () => {

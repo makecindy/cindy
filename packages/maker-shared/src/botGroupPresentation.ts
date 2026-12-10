@@ -332,6 +332,7 @@ const hasWords = (value: unknown) => typeof value === 'string' && value.trim() !
 
 export function isBotGroupListMessage(message: BotGroupListCandidate): boolean {
   if (message.deleted === true || (message.threadRootId !== null && message.threadRootId !== undefined)) return false;
+  if (message.origin === 'system' || message.author?.kind === 'system') return false;
   if (message.content.some(block => block.namespace === 'cindy.group-notice')) return false;
   if (readImportedBotGroupRuntimeFailureCode(message)) return false;
   if (readBotGroupAssistantNotice(message) || readBotGroupCapabilityNotice(message)) return false;
@@ -343,7 +344,6 @@ export function isBotGroupListMessage(message: BotGroupListCandidate): boolean {
     if (block.type === 'media') return true;
     if (block.type === 'text') return hasWords(block.text);
     if (block.namespace === 'cindy.local-history') return (block.data as { activity?: unknown } | undefined)?.activity === true && hasWords(block.fallback);
-    if (block.namespace === 'cindy.membership') return (block.data as { type?: unknown } | undefined)?.type === 'member.joined';
     return hasWords(block.fallback);
   });
 }
@@ -354,6 +354,29 @@ export function botGroupListMessage<T extends BotGroupListCandidate>(messages: r
     if (isBotGroupListMessage(message) && (!latest || BigInt(message.seq) > BigInt(latest.seq))) latest = message;
   }
   return latest;
+}
+
+const BOT_GROUP_LIST_PAGE_LIMIT = 20;
+const BOT_GROUP_LIST_MAX_PAGES = 10;
+
+export async function readBotGroupListMessagePage<T extends BotGroupListCandidate>(
+  read: (query: URLSearchParams) => Promise<T[]>,
+  maxPages = BOT_GROUP_LIST_MAX_PAGES,
+): Promise<T[]> {
+  const limit = BOT_GROUP_LIST_PAGE_LIMIT;
+  const pages = Math.max(1, Math.trunc(maxPages));
+  const query = new URLSearchParams({ limit: String(limit) });
+  for (let page = 0; page < pages; page++) {
+    const messages = await read(query);
+    if (!Array.isArray(messages)) throw new Error('INVALID_CHAT_RESPONSE');
+    if (botGroupListMessage(messages)) return messages;
+    if (messages.length < limit) return [];
+    const next = messages.at(-1)?.seq;
+    const before = query.get('before');
+    if (!next || !/^\d+$/.test(next) || (before !== null && BigInt(next) >= BigInt(before))) throw new Error('CHAT_PAGINATION_STALLED');
+    query.set('before', next);
+  }
+  return [];
 }
 
 export function botGroupListTaskTitle(message: Pick<BotGroupListCandidate, 'author' | 'content'>): string | undefined {

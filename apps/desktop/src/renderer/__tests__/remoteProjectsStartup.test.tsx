@@ -3,6 +3,7 @@ import { act, cleanup, render, renderHook } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
+  authOwner: 'owner',
   refresh: vi.fn(async () => 'ok'),
   translate: (key: string) => key,
   readCache: vi.fn(async (): Promise<import('@/features/device-link/mirrorCacheClient').CachedDeviceSessionsSnapshot[]> => []),
@@ -22,7 +23,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
 }));
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock('@/contexts/AuthContext', () => ({
-  useAuth: () => ({ isAuthenticated: true, deviceId: 'self', dataOwnerId: 'owner' }),
+  useAuth: () => ({ isAuthenticated: true, deviceId: 'self', dataOwnerId: state.authOwner }),
 }));
 vi.mock('@/features/device-link/refreshRemoteSessions', () => ({
   refreshRemoteDeviceSessions: state.refresh,
@@ -66,6 +67,7 @@ afterEach(() => {
   vi.useRealTimers();
   state.refresh.mockReset().mockResolvedValue('ok');
   state.readCache.mockReset().mockResolvedValue([]);
+  state.authOwner = 'owner';
   state.navigate.mockReset();
   state.localSessions = [{ id: 'local-B', status: 'active', source: 'desktop' }] as import('@/lib/ccAgent.types').Session[];
   clearLastView();
@@ -111,6 +113,31 @@ function setupStartup() {
   return { cache, link, directory, status: (status: string) => onStatus({ status }), stop: () => onStatus({ status: 'stopped' }),
     dataStatus: (status: string, directDataDeviceIds: string[], dataPathChangedDeviceId?: string) => onStatus({ status, directDataDeviceIds, dataPathChangedDeviceId }) };
 }
+
+it('keeps the new cached aliases when the auth render follows the owner event', async () => {
+  setDataOwnerGeneration('owner', 1);
+  const { link } = setupStartup();
+  const cachedAlias = (alias: string) => ({
+    deviceId: 'peer',
+    deviceName: 'Peer',
+    projectAliases: { aliases: [{ projectKey: 'local:/repo', alias }], platform: 'darwin' },
+    sessions: [],
+  });
+  state.readCache.mockResolvedValue([cachedAlias('Previous project')]);
+  const { rerender } = renderHook(() => useDeviceLinkRemoteProjects());
+  await act(async () => link.resolve({ linkStatus: 'stopped' }));
+  const readAlias = () => remoteProjectAliases.getSnapshot().get('peer')?.aliases[0]?.alias;
+  expect(readAlias()).toBe('Previous project');
+
+  state.readCache.mockResolvedValue([cachedAlias('Current project')]);
+  await act(async () => setDataOwnerGeneration('next-owner', 2));
+  expect(readAlias()).toBe('Current project');
+
+  state.authOwner = 'next-owner';
+  rerender();
+  expect(readAlias()).toBe('Current project');
+  expect(state.readCache).toHaveBeenCalledTimes(2);
+});
 
 it('preserves only the authenticated direct mirror across relay loss and disconnects it when that data path ends', async () => {
   const f = setupStartup();
@@ -241,9 +268,6 @@ it.each(['empty', 'failed'] as const)('ends the initial wait when discovery is %
     if (outcome === 'failed') {
       cache.resolve([]);
       link.reject(new Error('state unavailable'));
-      await Promise.resolve();
-      await Promise.resolve();
-      directory.reject(new Error('directory unavailable'));
     } else {
       cache.resolve([]);
       link.resolve({ linkStatus: 'connecting' });
@@ -614,6 +638,11 @@ it.each(['connecting', 'unknown', 'late-subscribe', 'late-snapshot', 'circuit-su
     return;
   }
   if (initialStatus === 'unknown') {
+    expect(subscribe).not.toHaveBeenCalled();
+    await act(async () => {
+      listeners.Status({ status: 'online' });
+      await vi.advanceTimersByTimeAsync(0);
+    });
     expect(subscribe).toHaveBeenCalledTimes(1);
     await act(async () => { release(); await vi.advanceTimersByTimeAsync(0); });
     expect(state.refresh).toHaveBeenCalledTimes(1);

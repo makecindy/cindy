@@ -6,6 +6,19 @@ import { sha256File } from './verify-sha256.mjs';
 export const DIR_DIST_MANIFEST_FILE = '.manifest';
 const MARKER_FILES = new Set(['.version', DIR_DIST_MANIFEST_FILE]);
 
+export function missingDirDistFile(destDir, requiredFiles) {
+  const root = path.resolve(destDir);
+  return requiredFiles.find(file => {
+    const fullPath = path.resolve(root, file);
+    if (!fullPath.startsWith(`${root}${path.sep}`)) return true;
+    try {
+      return !fs.statSync(fullPath).isFile();
+    } catch {
+      return true;
+    }
+  });
+}
+
 export function writeDirDistManifest(destDir) {
   const files = [];
   const walk = (dir) => {

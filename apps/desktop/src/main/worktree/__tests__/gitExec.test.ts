@@ -1162,4 +1162,32 @@ describe('gitExec spawn ENOENT diagnostics and availability epoch', () => {
       'multibox: checking out ...',
     ]);
   });
+
+  it('prepends core.fsmonitor overrides when disableFsMonitor is set alongside disableAutoMaintenance', async () => {
+    setPlatform('linux');
+    const state = installExecFileMock();
+    const pending = gitExec(['status', '--porcelain=v1', '-z'], '/repo', {
+      disableAutoMaintenance: true,
+      disableFsMonitor: true,
+    });
+    expect(mocks.spawn).toHaveBeenCalledWith(
+      'git',
+      [
+        '-c',
+        'gc.auto=0',
+        '-c',
+        'maintenance.auto=false',
+        '-c',
+        'core.fsmonitor=',
+        '-c',
+        'core.useBuiltinFSMonitor=false',
+        'status',
+        '--porcelain=v1',
+        '-z',
+      ],
+      expect.objectContaining({ cwd: '/repo', detached: true }),
+    );
+    state.child.emit('close', 0, null);
+    await expect(pending).resolves.toEqual({ stdout: '', stderr: '' });
+  });
 });
