@@ -205,6 +205,20 @@ function toAttachedFile(
   };
 }
 
+function resolveHostAttachmentSource(
+  file: { url?: string; path?: string },
+  targetKind: DraftSyncTarget['kind'],
+): { mediaUrl?: string; stagedPath?: string } {
+  const mediaUrl = file.url && isValidComposerDraftBlobUrl(file.url) ? file.url : undefined;
+  const stagedPath =
+    file.path &&
+    !file.path.startsWith('clipboard://') &&
+    (targetKind === 'remote' || !file.path.startsWith('cindy-media://'))
+      ? file.path
+      : undefined;
+  return { mediaUrl, stagedPath };
+}
+
 function toHostAttachmentInput(
   file: AttachedFile,
   target: DraftSyncTarget,
@@ -215,26 +229,8 @@ function toHostAttachmentInput(
     if (isRemoteMaterializationValid(file, target.deviceId)) {
       return null;
     }
-    const localUrl = file.url && isValidComposerDraftBlobUrl(file.url) ? file.url : undefined;
-    const localPath = file.path && !file.path.startsWith('clipboard://') ? file.path : undefined;
-    if (!localUrl && !localPath) return null;
-    return {
-      id: file.id,
-      name: file.name,
-      mimeType: file.mimeType,
-      size: file.size,
-      ext: file.ext,
-      category,
-      ...(localUrl ? { mediaUrl: localUrl } : {}),
-      ...(localPath ? { stagedPath: localPath } : {}),
-      ...(file.originalName ? { originalName: file.originalName } : {}),
-    };
   }
-  const mediaUrl = file.url && isValidComposerDraftBlobUrl(file.url) ? file.url : undefined;
-  const stagedPath =
-    file.path && !file.path.startsWith('clipboard://') && !file.path.startsWith('cindy-media://')
-      ? file.path
-      : undefined;
+  const { mediaUrl, stagedPath } = resolveHostAttachmentSource(file, target.kind);
   if (!mediaUrl && !stagedPath) return null;
   return {
     id: file.id,
@@ -322,16 +318,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     return Boolean(ownerId) && generation === ownerGeneration && adapter.getActiveOwnerId() === ownerId;
   }
 
-  function attachmentSignature(file: {
-    url?: string;
-    path?: string;
-  }): string {
-    const mediaUrl = file.url && isValidComposerDraftBlobUrl(file.url) ? file.url : '';
-    const stagedPath =
-      file.path && !file.path.startsWith('clipboard://') && !file.path.startsWith('cindy-media://')
-        ? file.path
-        : '';
-    return `${mediaUrl}\u0000${stagedPath}\u0000${file.url ?? ''}`;
+  function attachmentSignature(
+    file: { url?: string; path?: string },
+    targetKind: DraftSyncTarget['kind'],
+  ): string {
+    const { mediaUrl, stagedPath } = resolveHostAttachmentSource(file, targetKind);
+    return `${mediaUrl ?? ''}\u0000${stagedPath ?? ''}\u0000${file.url ?? ''}`;
   }
 
   function rememberRemotePeer(deviceId: string, peer: RemoteDraftPeerState): void {
@@ -521,7 +513,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       ? record.attachments.filter((att) => !pendingRemovedIds?.has(att.id) && !cancelledAddIds?.has(att.id))
       : record.attachments;
     const attachments = filtered.map((att) => toAttachedFile(att, remoteDeviceId));
-    syncedAttachmentIdsByKey.set(key, new Map(attachments.map((att) => [att.id, attachmentSignature(att)])));
+    const targetKind: DraftSyncTarget['kind'] = remoteDeviceId ? 'remote' : 'local';
+    syncedAttachmentIdsByKey.set(
+      key,
+      new Map(attachments.map((att) => [att.id, attachmentSignature(att, targetKind)])),
+    );
 
     const update: Parameters<DraftSyncAdapter['applySyncedState']>[1] = {
       op: syncText ? op : 'addAttachment',
@@ -1084,7 +1080,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     target: DraftSyncTarget,
     synced: ReadonlyMap<string, string> | undefined,
   ) {
-    const signature = attachmentSignature(file);
+    const signature = attachmentSignature(file, target.kind);
     if (synced?.get(file.id) === signature) return null;
     const input = toHostAttachmentInput(file, target);
     return input ? { input, signature } : null;

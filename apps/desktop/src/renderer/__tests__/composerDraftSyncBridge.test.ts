@@ -2295,4 +2295,70 @@ describe('composerDraftSyncBridge', () => {
       }),
     );
   });
+
+  it('includes cindy-media stagedPath in remote attachment signatures so updated remote blob paths still upload', async () => {
+    const firstPath = `cindy-media://blobs/${'1'.repeat(64)}.png`;
+    const secondPath = `cindy-media://blobs/${'2'.repeat(64)}.png`;
+    const remoteKey = remoteNewMakerDraftKey('mac-mini');
+    remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel !== COMPOSER_DRAFT_MUTATE_CHANNEL) return null;
+      const mutation = args[0] as ComposerDraftMutation;
+      if (mutation.op !== 'addAttachment') return { applied: true, draft: null, revision: 1 };
+      const revision = remoteInvoke.mock.calls.length;
+      return {
+        applied: true,
+        revision,
+        attachment: {
+          id: mutation.attachment.id,
+          name: mutation.attachment.name,
+          mimeType: mutation.attachment.mimeType,
+          size: mutation.attachment.size,
+          ext: mutation.attachment.ext,
+          category: mutation.attachment.category,
+          mediaUrl: `cindy-media://blobs/${String(revision).repeat(64)}.png`,
+          addedAt: 1000 + revision,
+        },
+        draft: null,
+      };
+    });
+
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+
+    const baseAttachment: AttachedFile = {
+      id: 'remote-blob-1',
+      name: 'shot.png',
+      path: firstPath,
+      ext: '.png',
+      size: 128,
+      category: 'image',
+      mimeType: 'image/png',
+    };
+
+    await bridge.syncAttachmentDiff(remoteKey, [baseAttachment]);
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
+
+    await bridge.syncAttachmentDiff(remoteKey, [
+      {
+        ...baseAttachment,
+        annotationStrokes: [{ points: [{ x: 0.2, y: 0.2 }, { x: 0.5, y: 0.5 }] }],
+      },
+    ]);
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
+
+    await bridge.syncAttachmentDiff(remoteKey, [
+      {
+        ...baseAttachment,
+        path: secondPath,
+      },
+    ]);
+    expect(remoteInvoke).toHaveBeenCalledTimes(2);
+    expect(remoteInvoke).toHaveBeenLastCalledWith('mac-mini', COMPOSER_DRAFT_MUTATE_CHANNEL, [
+      expect.objectContaining({
+        op: 'addAttachment',
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+        attachment: expect.objectContaining({ id: baseAttachment.id, stagedPath: secondPath }),
+      }),
+    ]);
+  });
 });
