@@ -394,10 +394,10 @@ describe('explaining why the Connection audience resolver gave no identity', () 
   });
 
   it.each([
-    ['a manually imported package', null, {}, 'not-from-market'],
     ['a git market install', publicRecord(manifest, { source: 'git-market' }), {}, 'not-from-market'],
     ['files that differ from the reviewed release', publicRecord(manifest), { rawSha: 'e'.repeat(64) }, 'package-mismatch'],
     ['a package hash that differs from the approved one', publicRecord(manifest), { readApprovedPackageSha256: () => 'd'.repeat(64) }, 'package-mismatch'],
+    ['plugin files that are gone', publicRecord(manifest), { installedManifest: null }, 'package-mismatch'],
     ['a record without a release id', publicRecord(manifest, { releaseId: undefined }), {}, 'reinstall-required'],
     ['a declaration that also asks for the login email', publicRecord(manifestOf({ network: { hosts: ['service-a.x.test'], secrets: [
       ...manifestOf().network!.secrets!, { key: 'email', label: 'Email', source: 'login-email' as const,
@@ -405,9 +405,13 @@ describe('explaining why the Connection audience resolver gave no identity', () 
     { installedManifest: manifestOf({ network: { hosts: ['service-a.x.test'], secrets: [
       ...manifestOf().network!.secrets!, { key: 'email', label: 'Email', source: 'login-email' as const,
         inject: { header: 'X-Email', format: '{value}', hosts: ['service-a.x.test'] } }] } }) }, 'declaration-invalid'],
-    ['an unreadable ledger', null, { readMarketInstallation: () => { throw new Error('locked'); } }, 'unavailable'],
-  ] as const)('explains %s under a personal identity', (_name, record, overrides, rejection) => {
+    ['a manifest that cannot be read right now', publicRecord(manifest), { readInstalledManifestIdentity: () => { throw new Error('busy'); } }, 'unavailable'],
+  ] as const)('explains a public market plugin with %s by its own reason', (_name, record, overrides, rejection) => {
     expect(build(manifest, record as PluginMarketInstallationRecord | null, overrides as never).explain('plugin-a', personal)).toBe(rejection);
+  });
+
+  it('explains a public plugin under an enterprise identity by its own reason', () => {
+    expect(build(manifest, publicRecord(manifest), { rawSha: 'e'.repeat(64) }).explain('plugin-a', enterprise)).toBe('package-mismatch');
   });
 
   it('keeps the enterprise explanation for organization plugins under either identity', () => {
@@ -416,21 +420,53 @@ describe('explaining why the Connection audience resolver gave no identity', () 
     expect(build(manifest, record).explain('plugin-a', enterprise)).toBe('organization');
     expect(build(manifest, null, { readInstallNamespace: () => 'org-example' }).explain('_ns__org-example__plugin-a', personal))
       .toBe('organization');
+    expect(build(manifest, null, { readInstallNamespace: () => 'org-example' }).explain('_ns__org-example__plugin-a', enterprise))
+      .toBe('organization');
   });
 
-  it('keeps the enterprise explanation for any non-public plugin under an enterprise identity', () => {
-    expect(build(manifest, null).explain('plugin-a', enterprise)).toBe('organization');
-    expect(build(manifest, null).explain('plugin-member-publisher', enterprise)).toBe('organization');
+  it.each([
+    ['a root plugin with no market record', null, {}],
+    ['an invalid ledger', null, { readMarketInstallation: () => ({ kind: 'invalid' }) }],
+    ['an unreadable ledger', null, { readMarketInstallation: () => { throw new Error('locked'); } }],
+    ['an unreadable install namespace', publicRecord(manifest), { readInstallNamespace: () => { throw new Error('locked'); } }],
+    ['a public record installed outside the root namespace', publicRecord(manifest, { namespace: 'org-example' }), {}],
+    ['an uninstalled public record', publicRecord(manifest, { installed: false }), {}],
+  ] as const)('keeps the enterprise explanation when the plugin may not be public: %s', (_name, record, overrides) => {
+    for (const identity of [personal, enterprise]) {
+      expect(build(manifest, record as PluginMarketInstallationRecord | null, overrides as never).explain('plugin-a', identity))
+        .toBe('organization');
+    }
   });
 
-  it('explains a public plugin under an enterprise identity by its own reason', () => {
-    expect(build(manifest, publicRecord(manifest), { rawSha: 'e'.repeat(64) }).explain('plugin-a', enterprise)).toBe('package-mismatch');
+  it('keeps the enterprise explanation for reserved plugin ids under either identity', () => {
+    const canvas = manifestOf({ id: 'mivo-canvas', hosts: ['mivo-canvas.dsworks.cn'] });
+    for (const identity of [personal, enterprise]) {
+      expect(build(canvas, publicRecord(canvas)).explain('mivo-canvas', identity)).toBe('organization');
+      expect(build(manifest, null).explain('plugin-member-publisher', identity)).toBe('organization');
+    }
   });
 
-  it('explains a Forge development copy by its debug reason', () => {
+  it('keeps the enterprise explanation for a Forge local copy under an enterprise identity', () => {
+    expect(build(manifest, null, debugOptions).explain('_ns__local__plugin-a', enterprise)).toBe('organization');
+  });
+
+  it('explains a Forge development copy by its debug reason under a personal identity', () => {
     expect(build(manifest, null, debugOptions).explain('_ns__local__plugin-a', personal)).toBe('debug-not-confirmed');
-    expect(build(manifest, null, debugOptions).explain('_ns__local__plugin-a', enterprise)).toBe('debug-personal-only');
     expect(build(manifest, null, { ...debugOptions, readInstallOrigin: () => 'manual' }).explain('_ns__local__plugin-a', personal))
       .toBe('not-from-market');
+  });
+
+  it('asks a signed-out user to sign in only for public market plugins and local copies', () => {
+    expect(build(manifest, publicRecord(manifest)).explain('plugin-a', null)).toBe('signed-out');
+    expect(build(manifest, null, debugOptions).explain('_ns__local__plugin-a', null)).toBe('signed-out');
+    expect(build(manifest, null).explain('plugin-a', null)).toBe('organization');
+    expect(build(manifest, publicRecord(manifest, { scope: 'organization', organizationId: 'org-id-1' })).explain('plugin-a', null))
+      .toBe('organization');
+    expect(build(manifest, null, { readInstallNamespace: () => 'org-example' }).explain('_ns__org-example__plugin-a', null))
+      .toBe('organization');
+  });
+
+  it('keeps the enterprise explanation for an enterprise identity whose membership id is missing', () => {
+    expect(build(manifest, null).explain('plugin-a', { ...enterprise, membershipId: '' })).toBe('organization');
   });
 });

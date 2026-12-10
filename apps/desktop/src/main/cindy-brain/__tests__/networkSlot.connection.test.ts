@@ -123,10 +123,8 @@ describe('networkSlot Connection identity', () => {
     ['package-mismatch', '与插件市场审核的版本不一致'],
     ['reinstall-required', '请从插件市场更新或重新安装'],
     ['declaration-invalid', 'Cindy 身份声明无效'],
-    ['debug-personal-only', '调试身份只在个人身份下提供'],
     ['debug-not-confirmed', '没有确认使用调试身份'],
     ['unavailable', '暂时无法确认此插件能否使用 Cindy 身份'],
-    [null, '当前 Cindy 身份不可用于此插件'],
   ] as const)('explains a %s rejection by its own reason instead of a catch-all', async (rejection, text) => {
     const explain = vi.fn(() => rejection);
     const h = makeSlot({
@@ -140,12 +138,30 @@ describe('networkSlot Connection identity', () => {
     expect(h.fetchImpl).not.toHaveBeenCalled();
   });
 
-  it('falls back to a neutral rejection when the explanation itself fails', async () => {
+  it.each([
+    ['fails', () => { throw new Error('disk'); }],
+    ['finds the plugin usable again', () => null],
+    ['is unavailable', undefined],
+  ] as const)('keeps the enterprise rejection text when the explanation %s', async (_name, explain) => {
     const h = makeSlot({
-      connectionTokens: { resolve: () => null, explain: () => { throw new Error('disk'); }, getToken: vi.fn(), invalidate: vi.fn() },
+      connectionTokens: { resolve: () => null, ...(explain ? { explain } : {}), getToken: vi.fn(), invalidate: vi.fn() },
     });
     const result = await h.slot.handleFetchRequest('plugin-a', { url: URL });
-    expect(JSON.stringify(result)).toContain('当前 Cindy 身份不可用于此插件');
+    expect(result).toEqual({ ok: false, message: '当前 Cindy 企业身份不可用于此插件，请确认已登录正确的企业账号' });
+  });
+
+  it('keeps the enterprise text when the identity channel is missing', async () => {
+    const h = makeSlot({ connectionTokens: undefined });
+    const result = await h.slot.handleFetchRequest('plugin-a', { url: URL });
+    expect(result).toEqual({ ok: false, message: 'Cindy 企业身份通道未就绪，请升级应用或反馈' });
+  });
+
+  it('keeps the enterprise text when the audience resolver throws', async () => {
+    const h = makeSlot({
+      connectionTokens: { resolve: () => { throw new Error('disk'); }, getToken: vi.fn(), invalidate: vi.fn() },
+    });
+    const result = await h.slot.handleFetchRequest('plugin-a', { url: URL });
+    expect(result).toEqual({ ok: false, message: 'Cindy 企业身份暂时不可用，请稍后重试或反馈' });
   });
 
   it('keeps the enterprise wording for a host outside the organization allowlist', async () => {
@@ -277,7 +293,7 @@ describe('networkSlot Connection identity', () => {
       .mockReturnValueOnce(INPUT)
       .mockReturnValueOnce({ ...INPUT, membershipId: 'membership-2' });
     const result = await h.slot.handleFetchRequest('plugin-a', { url: URL });
-    expect(result.ok).toBe(false);
+    expect(result).toEqual({ ok: false, message: 'Cindy 企业账号已切换，本次请求已取消，请重试' });
     expect(h.fetchImpl).not.toHaveBeenCalled();
     expect(JSON.stringify(result)).not.toContain('connection.jwt.value');
   });
@@ -420,7 +436,7 @@ describe('networkSlot Cindy public and debug identity', () => {
       .mockReturnValueOnce(PUBLIC_INPUT as never)
       .mockReturnValueOnce({ ...PUBLIC_INPUT, releaseId: 'release-8' } as never);
     const result = await h.slot.handleFetchRequest('plugin-a', { url: URL });
-    expect(result.ok).toBe(false);
+    expect(result).toEqual({ ok: false, message: 'Cindy 账号或插件版本已变化，本次请求已取消，请重试' });
     expect(h.fetchImpl).not.toHaveBeenCalled();
   });
 

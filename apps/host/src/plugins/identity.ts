@@ -143,7 +143,7 @@ export function createHostPluginIdentity(options: {
       assertCurrent();
       const user = options.getUser();
       return user ? audience.explain(id, { membershipId: user.id, membershipKind: user.membershipKind,
-        orgId: user.orgId, orgSlug: user.orgSlug }) : 'signed-out' as const;
+        orgId: user.orgId, orgSlug: user.orgSlug }) : audience.explain(id, null);
     },
   };
 }

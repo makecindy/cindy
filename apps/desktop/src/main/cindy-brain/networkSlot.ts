@@ -1389,9 +1389,13 @@ export class GhostNetworkSlot {
                   && current.allowedHosts.includes(input.hostname),
               );
             if (!stillCurrent) {
+              const organizationOnly = [...currentConnectionInjected.values()]
+                .every((input) => (input.kind ?? 'organization') === 'organization');
               return {
                 ok: false,
-                message: 'Cindy 账号或插件版本已变化，本次请求已取消，请重试',
+                message: organizationOnly
+                  ? 'Cindy 企业账号已切换，本次请求已取消，请重试'
+                  : 'Cindy 账号或插件版本已变化，本次请求已取消，请重试',
               };
             }
           }
@@ -1927,24 +1931,24 @@ export class GhostNetworkSlot {
     if (secret.source === 'oidc-token') {
       const manager = this.deps.connectionTokens;
       if (!manager) {
-        return { error: 'Cindy 身份通道未就绪，请升级应用或反馈' };
+        return { error: 'Cindy 企业身份通道未就绪，请升级应用或反馈' };
       }
       let resolution: ConnectionTokenResolution | null;
       try {
         resolution = manager.resolve(instanceKey);
       } catch {
         this.deps.log?.warn('ghost Connection audience resolver unavailable', { ghostId: instanceKey});
-        return { error: 'Cindy 身份暂时不可用，请稍后重试或反馈' };
+        return { error: 'Cindy 企业身份暂时不可用，请稍后重试或反馈' };
       }
       if (!resolution) {
         this.deps.log?.warn('ghost Connection audience resolution returned no result', { ghostId: instanceKey,
           host: hostname,
         });
-        let rejection: ConnectionAudienceRejection | null = null;
+        let rejection: ConnectionAudienceRejection = 'organization';
         try {
-          rejection = manager.explain?.(instanceKey) ?? null;
+          rejection = manager.explain?.(instanceKey) ?? 'organization';
         } catch {
-          rejection = null;
+          rejection = 'organization';
         }
         return { error: connectionAudienceRejectionMessage(rejection) };
       }

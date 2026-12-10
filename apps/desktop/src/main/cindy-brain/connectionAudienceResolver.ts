@@ -44,7 +44,6 @@ export type ConnectionAudienceRejection =
   | 'package-mismatch'
   | 'reinstall-required'
   | 'declaration-invalid'
-  | 'debug-personal-only'
   | 'debug-not-confirmed'
   | 'unavailable';
 
@@ -55,7 +54,7 @@ export interface ConnectionAudienceResolver {
   ): ConnectionAudienceResolution | null;
   explain(
     ghostId: string,
-    identity: ConnectionAudienceIdentity,
+    identity: ConnectionAudienceIdentity | null,
   ): ConnectionAudienceRejection | null;
 }
 
@@ -63,6 +62,7 @@ const PUBLIC_REJECTIONS: Readonly<Record<string, ConnectionAudienceRejection>> =
   'public-market-package-untrusted': 'package-mismatch',
   'installed-manifest-identity-mismatch': 'package-mismatch',
   'plugin-id-mismatch': 'package-mismatch',
+  'plugin-not-installed': 'package-mismatch',
   'public-raw-manifest-sha-missing': 'reinstall-required',
   'public-release-id-missing': 'reinstall-required',
   'oidc-with-login-email': 'declaration-invalid',
@@ -70,7 +70,6 @@ const PUBLIC_REJECTIONS: Readonly<Record<string, ConnectionAudienceRejection>> =
 };
 
 const DEBUG_REJECTIONS: Readonly<Record<string, ConnectionAudienceRejection>> = {
-  'debug-requires-personal-identity': 'debug-personal-only',
   'debug-confirmation-missing': 'debug-not-confirmed',
   'debug-requires-forge-install': 'not-from-market',
   'oidc-with-login-email': 'declaration-invalid',
@@ -162,9 +161,49 @@ type ConnectionAudienceEvaluation =
   | { resolution: ConnectionAudienceResolution; rejection?: undefined }
   | { resolution: null; rejection: ConnectionAudienceRejection | null };
 
+type MarketInstallationRead = () => PluginMarketInstallationRecord | MarketInstallationLookup | null;
+
+function marketRecordFrom(read: MarketInstallationRead): PluginMarketInstallationRecord | null {
+  try {
+    const lookup = read();
+    if (lookup && typeof lookup === 'object' && 'kind' in lookup) {
+      return lookup.kind === 'found' ? lookup.record : null;
+    }
+    return lookup;
+  } catch {
+    return null;
+  }
+}
+
 export function loadConnectionAudienceResolver(
   options: LoadConnectionAudienceResolverOptions,
 ): ConnectionAudienceResolver {
+  const requestKindOf = (
+    ghostId: string,
+    membershipKind: ConnectionAudienceIdentity['membershipKind'] | null,
+    readInstallation: MarketInstallationRead,
+  ): ConnectionAudienceKind => {
+    const parsed = parsePluginInstanceId(ghostId);
+    const pluginSlug = parsed?.ghostId ?? ghostId;
+    if (isReservedConnectionPluginSlug(pluginSlug) || PUBLIC_IDENTITY_RESERVED_GHOST_IDS.includes(pluginSlug)) {
+      return 'organization';
+    }
+    const parsedNamespace = parsed?.namespace ?? null;
+    let recordedNamespace: string | null | undefined;
+    try {
+      recordedNamespace = options.readInstallNamespace?.(ghostId);
+    } catch {
+      return 'organization';
+    }
+    const namespace = recordedNamespace !== undefined ? recordedNamespace : parsedNamespace;
+    if (namespace === LOCAL_PLUGIN_NAMESPACE) return membershipKind === 'org' ? 'organization' : 'debug';
+    if (namespace !== null || parsedNamespace !== null) return 'organization';
+    const installation = marketRecordFrom(readInstallation);
+    return installation?.installed === true && installation.scope === 'public' && installation.namespace == null
+      ? 'public'
+      : 'organization';
+  };
+
   const evaluate = (
     ghostId: string,
     identity: ConnectionAudienceIdentity,
@@ -172,9 +211,12 @@ export function loadConnectionAudienceResolver(
   ): ConnectionAudienceEvaluation => {
     const log = quiet ? undefined : options.log;
     const pluginSlug = parsePluginInstanceId(ghostId)?.ghostId ?? ghostId;
+    const readMarketInstallationOnce = once(() => options.readMarketInstallation(ghostId));
     const earlyRejection = (): ConnectionAudienceEvaluation => ({
       resolution: null,
-      rejection: identity.membershipKind === 'org' ? 'organization' : null,
+      rejection: requestKindOf(ghostId, identity.membershipKind, readMarketInstallationOnce) === 'organization'
+        ? 'organization'
+        : 'unavailable',
     });
     const warnRejected = (reason: string): ConnectionAudienceEvaluation => {
       log?.warn('ghost Connection audience resolution rejected', {
@@ -198,7 +240,6 @@ export function loadConnectionAudienceResolver(
       return null;
     };
     const readInstalledManifestIdentityOnce = once(() => options.readInstalledManifestIdentity(ghostId));
-    const readMarketInstallationOnce = once(() => options.readMarketInstallation(ghostId));
 
     const resolveOrganization = (): ConnectionAudienceResolution | null => {
       if (identity.membershipKind !== 'org') return reject('membership-not-org');
@@ -505,45 +546,24 @@ export function loadConnectionAudienceResolver(
       ...(attempts.length > 1 ? { otherReasons: attempts.slice(1).join(',') } : {}),
     });
 
-    const classify = (): ConnectionAudienceRejection | null => {
-      let namespace: string | null;
-      try {
-        const recorded = options.readInstallNamespace?.(ghostId);
-        namespace = recorded !== undefined ? recorded : (parsePluginInstanceId(ghostId)?.namespace ?? null);
-      } catch {
-        return 'unavailable';
-      }
-      if (namespace === LOCAL_PLUGIN_NAMESPACE) {
-        return debugReason && DEBUG_REJECTIONS[debugReason] ? DEBUG_REJECTIONS[debugReason] : 'unavailable';
-      }
-      if (namespace !== null) return 'organization';
-      let installation: PluginMarketInstallationRecord | null = null;
-      try {
-        const lookup = readMarketInstallationOnce();
-        if (lookup && typeof lookup === 'object' && 'kind' in lookup) {
-          if (lookup.kind === 'invalid') return 'unavailable';
-          if (lookup.kind === 'found') installation = lookup.record;
-        } else {
-          installation = lookup;
-        }
-      } catch {
-        return 'unavailable';
-      }
-      const publicMarketInstall = installation !== null && installation.installed
-        && installation.scope === 'public' && installation.source === 'market';
-      if (!publicMarketInstall) {
-        return identity.membershipKind === 'org' || installation?.scope === 'organization'
-          ? 'organization'
-          : 'not-from-market';
-      }
-      if (publicReason && PUBLIC_REJECTIONS[publicReason]) return PUBLIC_REJECTIONS[publicReason];
-      if (publicReason === 'plugin-id-reserved-for-public') return null;
-      return 'unavailable';
+    const classify = (): ConnectionAudienceRejection => {
+      const requestKind = requestKindOf(ghostId, identity.membershipKind, readMarketInstallationOnce);
+      if (requestKind === 'organization') return 'organization';
+      if (requestKind === 'debug') return (debugReason && DEBUG_REJECTIONS[debugReason]) || 'unavailable';
+      if (marketRecordFrom(readMarketInstallationOnce)?.source !== 'market') return 'not-from-market';
+      return (publicReason && PUBLIC_REJECTIONS[publicReason]) || 'unavailable';
     };
     return { resolution: null, rejection: classify() };
   };
   return {
     resolve: (ghostId, identity) => evaluate(ghostId, identity, false).resolution,
-    explain: (ghostId, identity) => evaluate(ghostId, identity, true).rejection ?? null,
+    explain: (ghostId, identity) => {
+      if (identity === null) {
+        return requestKindOf(ghostId, null, () => options.readMarketInstallation(ghostId)) === 'organization'
+          ? 'organization'
+          : 'signed-out';
+      }
+      return evaluate(ghostId, identity, true).rejection ?? null;
+    },
   };
 }

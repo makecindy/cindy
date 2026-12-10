@@ -4510,7 +4510,7 @@ function resolveConnectionAudienceForGhost(ghostId: string): ConnectionAudienceR
 function explainConnectionAudienceForGhost(ghostId: string): ConnectionAudienceRejection | null {
   const state = getAuthState();
   const user = state.isAuthenticated ? state.user : null;
-  if (!user) return 'signed-out';
+  if (!user) return getConnectionAudienceResolver().explain(ghostId, null);
   return getConnectionAudienceResolver().explain(ghostId, {
     membershipId: user.id,
     membershipKind: user.membershipKind,
