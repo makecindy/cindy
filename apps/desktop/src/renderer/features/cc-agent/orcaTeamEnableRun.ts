@@ -71,7 +71,11 @@ export const orcaTeamEnableRuns = {
     if (!isOrcaTeamModeEnabled() || input.members.length === 0) return null;
     const previousRuns = snapshot.runs.filter(run => isTeamEnableRunForSession(run, input.leadSessionId));
     if (previousRuns.some(isTeamEnableRunBlocking)) return null;
-    for (const previous of previousRuns) previous.queue.stop('team-changed');
+    for (const previous of previousRuns) {
+      const first = previous.queue.getSnapshot().members[0]?.progress;
+      if (first?.status === 'created' && first.leadSessionId !== input.leadSessionId) continue;
+      previous.queue.stop('team-changed');
+    }
     const owner = getDataOwnerGeneration();
     const queue = createOrcaMemberCreationQueue(input);
     const run = { sourceSessionId: input.leadSessionId, members: input.members, queue, draft };

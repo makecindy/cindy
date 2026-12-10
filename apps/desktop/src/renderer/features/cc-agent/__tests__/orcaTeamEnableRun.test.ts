@@ -43,6 +43,39 @@ afterEach(() => {
 });
 
 describe('Orca team enable progress', () => {
+  it('retries a rejected member on its original Lead after the same companion creates another team', async () => {
+    const createWorker = hostCreation().mockRejectedValueOnce(new Error('[WORKER_LIMIT_HARD_EXCEEDED] No slot'));
+    const source = 'companion-source';
+    const leadA = 'companion-lead-a';
+    const leadB = 'companion-lead-b';
+    const readTeamA = vi.fn(async (id: string) => id === source ? noTeam : teamWithFirst());
+    const teamA = orcaTeamEnableRuns.start({
+      leadSessionId: source, members, enableFirst: async () => firstCreated(leadA),
+      append: requestCreateOrcaMember, readActiveTeamState: readTeamA,
+    }, draft, vi.fn(), { createsCompanionLead: true })!;
+
+    const firstAttempt = await teamA.queue.start();
+    expect(firstAttempt.members.map(({ progress }) => progress.status)).toEqual(['created', 'not-created']);
+    expect(createWorker).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ leadSessionId: leadA }));
+    expect(teamA.queue.canRetry('next')).toBe(true);
+
+    const teamB = orcaTeamEnableRuns.start({
+      leadSessionId: source, members: members.slice(0, 1), enableFirst: async () => firstCreated(leadB),
+      append: requestCreateOrcaMember, readActiveTeamState: async () => noTeam,
+    }, draft, vi.fn(), { createsCompanionLead: true })!;
+    expect((await teamB.queue.start()).leadSessionId).toBe(leadB);
+    createWorker.mockClear();
+    readTeamA.mockClear();
+    orcaTeamEnableRuns.view(teamA);
+
+    expect(orcaTeamEnableRuns.getSnapshot().viewing).toBe(teamA);
+    expect(teamA.queue.canRetry('next')).toBe(true);
+    const retried = await teamA.queue.retry(['next']);
+    expect(readTeamA).toHaveBeenCalledExactlyOnceWith(leadA);
+    expect(createWorker).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ leadSessionId: leadA }));
+    expect(retried.members.map(({ progress }) => progress.status)).toEqual(['created', 'created']);
+  });
+
   it('does not append after the team ends, even when the old roster arrives after a replacement team exists', async () => {
     const createWorker = hostCreation();
     const readStarted = Promise.withResolvers<void>();
