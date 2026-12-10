@@ -131,7 +131,7 @@ type TransportRecovery = {
   size: number;
   ownedThreads: ReadonlySet<string>;
   reconnected: boolean;
-  replacementFailure?: Error;
+  streamFailure?: Error;
   replaying?: boolean;
   interrupts: Map<string, RecoveryInterrupt>;
   ready: ReturnType<typeof Promise.withResolvers<Error | undefined>>;
@@ -728,7 +728,7 @@ export class AppServerClient {
     opts?: AppServerRequestOptions,
     onResponse?: () => void,
   ): Promise<R> {
-    if (this.recovery?.replacementFailure) return Promise.reject(this.recovery.replacementFailure);
+    if (this.recovery?.streamFailure) return Promise.reject(this.recovery.streamFailure);
     if (this.closed) {
       return Promise.reject(new Error(`AppServerClient.request(${method}) after close()`));
     }
@@ -842,10 +842,10 @@ export class AppServerClient {
   }
 
   private handleLine(line: string, replayingRecovery = false): void {
-    if (!line || (this.recovery?.replacementFailure && !replayingRecovery)) return;
+    if (!line || (this.recovery?.streamFailure && !replayingRecovery)) return;
     if (line.length > this.maxLineBytes) {
       if (this.recovery) {
-        this.handleTransportFailure(new Error('Codex SSH recovery exceeded the line limit'));
+        this.stopRecoveryInput(this.recovery, new Error('Codex SSH recovery exceeded the line limit'));
       } else {
         this.handleOversizedLine(line);
       }
@@ -870,9 +870,12 @@ export class AppServerClient {
 
     if ('method' in msg && this.recovery && !replayingRecovery) {
       const recovery = this.recovery;
-      recovery.size += line.length;
-      if (recovery.size > this.maxLineBytes) recovery.controller.abort();
-      else recovery.messages.push({ index: recovery.messages.length, line, message: msg });
+      if (line.length > this.maxLineBytes - recovery.size) {
+        this.stopRecoveryInput(recovery, new Error('Codex SSH recovery exceeded the buffer limit'));
+      } else {
+        recovery.size += line.length;
+        recovery.messages.push({ index: recovery.messages.length, line, message: msg });
+      }
       return;
     }
     if ('id' in msg && 'method' in msg) {
@@ -972,8 +975,7 @@ export class AppServerClient {
     const failure = new Error(`codex app-server transport closed: ${info.reason}`);
     if (this.recovery) {
       if (this.recovery.reconnected) {
-        this.recovery.replacementFailure ??= failure;
-        this.rejectPendingRequests(failure);
+        this.stopRecoveryInput(this.recovery, failure);
         return;
       }
       this.recovery.controller.abort();
@@ -1027,13 +1029,20 @@ export class AppServerClient {
     void this.recoverTransport(transport, init, recovery).catch((error: unknown) => {
       if (this.closed) return;
       this.handleTransportFailure(recovery.reconnected
-        ? recovery.replacementFailure ?? failure
+        ? recovery.streamFailure ?? failure
         : new Error(
           'Codex SSH did not reconnect; the remote turn status could not be confirmed' +
             (error instanceof Error ? `: ${error.message}` : ''),
           { cause: error },
         ));
     });
+  }
+
+  private stopRecoveryInput(recovery: TransportRecovery, error: Error): void {
+    if (recovery.streamFailure) return;
+    recovery.streamFailure = error;
+    this.rejectPendingRequests(error);
+    if (!recovery.reconnected) recovery.controller.abort(error);
   }
 
   private observeTurn(method: string, raw: unknown): boolean {
@@ -1123,7 +1132,7 @@ export class AppServerClient {
     let recoveryFailure: Error | undefined;
     const resumedStatus = new Map<string, { waiting: boolean; messageCount: number }>();
     for (const threadId of recovery.ownedThreads) {
-      if (signal.aborted || recovery.replacementFailure) break;
+      if (signal.aborted || recovery.streamFailure) break;
       const observed = this.activeTurns.get(threadId);
       try {
         let resumeMessageCount = 0;
@@ -1158,7 +1167,7 @@ export class AppServerClient {
     }
     const settledStops = new Map<string, string>();
     for (const { params, result } of recovery.interrupts.values()) {
-      if (signal.aborted || recovery.replacementFailure) break;
+      if (signal.aborted || recovery.streamFailure) break;
       const snapshot = snapshots.find(({ threadId }) => threadId === params.threadId);
       if (snapshot?.turn.id !== params.turnId) {
         recoveryFailure ??= new Error('SSH recovery could not confirm the turn to stop');
@@ -1186,7 +1195,7 @@ export class AppServerClient {
       settledStops.set(params.threadId, params.turnId);
     }
     recovery.controller.signal.throwIfAborted();
-    recoveryFailure ??= recovery.replacementFailure;
+    recoveryFailure ??= recovery.streamFailure;
     if (signal.aborted) recoveryFailure ??= new Error('SSH turn recovery timed out', { cause: signal.reason });
     const liveTerminals = new Map<string, string>();
     const outstandingRequests = new Map<JsonRpcId, string>();
@@ -1245,16 +1254,18 @@ export class AppServerClient {
         return [{ ...snapshot, aliases: alignLegacyAgentMessages(snapshot, replayableMessages) }];
       } catch (error) {
         recoveryFailure ??= error instanceof Error ? error : new Error(String(error));
-        liveTerminals.delete(snapshot.threadId);
         return [];
       }
     });
+    const verifiedLiveTerminals = new Map(aligned
+      .filter(({ threadId, turn }) => liveTerminals.get(threadId) === turn.id)
+      .map(({ threadId, turn }) => [threadId, turn.id]));
     const deliverable = recoveryFailure ? aligned.filter(({ threadId, turn }) =>
-      terminalSnapshots.has(threadId) || liveTerminals.get(threadId) === turn.id) : aligned;
+      terminalSnapshots.has(threadId) || verifiedLiveTerminals.get(threadId) === turn.id) : aligned;
     const replayMessages = recoveryFailure ? replayableMessages.filter(({ message }) => {
       const params = message.params as { threadId?: string; turnId?: string; turn?: { id: string } } | undefined;
       if (!params?.threadId) return false;
-      const turnId = liveTerminals.get(params.threadId);
+      const turnId = verifiedLiveTerminals.get(params.threadId);
       return turnId !== undefined && (message.method === 'turn/completed'
         ? params.turn?.id === turnId
         : message.method.startsWith('item/') && params.turnId === turnId);
@@ -1278,7 +1289,7 @@ export class AppServerClient {
     }
     for (const { line } of replayMessages) this.handleLine(line, true);
     for (const { threadId, turn } of deliverable) {
-      if (terminalSnapshots.has(threadId) && liveTerminals.get(threadId) !== turn.id) {
+      if (terminalSnapshots.has(threadId) && verifiedLiveTerminals.get(threadId) !== turn.id) {
         this.handleLine(JSON.stringify({ method: 'turn/completed', params: { threadId, turn } }), true);
         if (this.restoredTerminals.size >= MAX_RECOVERY_THREADS) {
           const oldest = this.restoredTerminals.keys().next().value;
@@ -1292,7 +1303,7 @@ export class AppServerClient {
       const snapshot = deliverable.find(({ threadId: id, turn }) => id === threadId && turn.id === turnId);
       if (snapshot) request.resolve({ turn: snapshot.turn });
     }
-    const failure = recoveryFailure ?? recovery.replacementFailure;
+    const failure = recoveryFailure ?? recovery.streamFailure;
     if (failure) throw failure;
     this.recovery = undefined;
     recovery.ready.resolve(undefined);

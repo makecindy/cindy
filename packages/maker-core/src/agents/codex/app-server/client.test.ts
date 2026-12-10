@@ -1200,9 +1200,16 @@ describe('AppServerClient SSH recovery', () => {
     }
   });
 
-  it.each(['snapshot', 'notification'] as const)('delivers a verified %s result before reporting replacement close', async source => {
+  it.each([
+    { source: 'snapshot', failure: 'close' },
+    { source: 'notification', failure: 'close' },
+    { source: 'snapshot', failure: 'buffer limit' },
+    { source: 'notification', failure: 'line limit' },
+  ] as const)('delivers a verified $source result before reporting $failure', async ({ source, failure }) => {
     const { client, transport, replacement, fail, completedThreads, received } = await startCase(
-      source === 'snapshot' ? 'completed' : 'inProgress', { withSecondRoot: true, secondStatus: 'inProgress' },
+      source === 'snapshot' ? 'completed' : 'inProgress', {
+        withSecondRoot: true, secondStatus: 'inProgress', onOversizedNotification: () => false,
+      },
     );
     const write = replacement.writeLine.bind(replacement);
     replacement.writeLine = async line => {
@@ -1214,7 +1221,16 @@ describe('AppServerClient SSH recovery', () => {
       if (source === 'notification') {
         replacement.emitLine({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed', items: [] } } });
       }
-      replacement.emitClose({ reason: 'replacement SSH dropped', reconnectable: true });
+      if (failure === 'close') {
+        replacement.emitClose({ reason: 'replacement SSH dropped', reconnectable: true });
+      } else {
+        const delta = 'x'.repeat(failure === 'line limit' ? 5000 : 2500);
+        const progress = { method: 'item/agentMessage/delta', params: {
+          threadId: 'second-root', turnId: 'second-turn', itemId: 'sibling-item', delta,
+        } };
+        replacement.emitLine(progress);
+        if (failure === 'buffer limit') replacement.emitLine(progress);
+      }
       replacement.emitLine({ id, result: { data: [{ id: 'second-turn', status: 'completed', items: [item] }] } });
     };
     fail.mockImplementation(() => { received.push('failure'); });
@@ -1290,6 +1306,7 @@ describe('AppServerClient SSH recovery', () => {
       if (method === Method.ThreadTurnsList && params.threadId === 'second-root') {
         replacement.emitLine({ method: 'item/completed', params: { threadId, turnId, item } });
         replacement.emitLine({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed', items: [] } } });
+        replacement.emitLine({ method: 'turn/completed', params: { threadId: 'second-root', turn: { id: 'second-turn', status: 'completed', items: [] } } });
         replacement.emitLine({ method: 'turn/completed', params: { threadId: 'second-root', turn: { id: 'foreign', status: 'completed', items: [] } } });
       }
       await write(line);
