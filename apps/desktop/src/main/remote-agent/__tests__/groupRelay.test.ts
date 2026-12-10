@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -13,7 +13,7 @@ import { createProviderGroupExternalLoad } from '../../provider-group/externalLo
 import type { ProviderGroupRouter } from '../../provider-group/router';
 import { decideProviderGroupFailure } from '../../provider-group/failurePolicy';
 
-import { RemoteAgentPoller } from '../controller/poller';
+import { RemoteAgentPoller, type RemoteAgentInvoke } from '../controller/poller';
 import { RemoteAgentRemoteError, RemoteAgentRunClient, type RemoteAgentRunHandlers } from '../controller/runClient';
 import { createRemoteAgentHandle, parseStartedInfo } from '../controller/proxyHandle';
 import { ExecutorWorkspace } from '../executor/workspace';
@@ -284,9 +284,12 @@ function setup(options: {
     }),
     studio: fakeAgentHost('studio', memberStarted.studio, { trust: () => 'owner', purge: async () => undefined }),
   };
-  const memberInvoke = (agentDeviceId: string) => async (args: unknown[]) => {
+  const memberInvoke = (agentDeviceId: string): RemoteAgentInvoke => async (args, invokeOptions) => {
     const request = jsonRoundTrip(args[0]) as Record<string, unknown>;
-    const forward = async () => jsonRoundTrip(await members[agentDeviceId as keyof typeof members].handle(OWNER_DEVICE, request));
+    const forward = async () => {
+      invokeOptions?.preSend?.();
+      return jsonRoundTrip(await members[agentDeviceId as keyof typeof members].handle(OWNER_DEVICE, request));
+    };
     return options.intercept ? options.intercept(agentDeviceId, request, forward) : forward();
   };
   const pollers = new Map<string, RemoteAgentPoller>();
@@ -294,7 +297,7 @@ function setup(options: {
   const relay = {
     ...(options.canSwitchMemberAccount ? {
       canSwitchMemberAccount: options.canSwitchMemberAccount,
-      canReplaceMemberAccount: () => true,
+      isSwitchMemberCurrent: (id: string, member: GroupRelayMember) => options.isMemberAllowed?.(id, member.memberKey) ?? true,
     } : {}),
     plan: vi.fn<RemoteAgentGroupRelayDeps['plan']>(async () => plans.shift() ?? null),
     connect: vi.fn((agentDeviceId: string) => {
@@ -381,6 +384,108 @@ function switchTokenIn(stream: Awaited<ReturnType<typeof openAsGuest>>['stream']
 }
 
 describe('provider group relay for shared users', () => {
+  it('starts a new replacement round 30 minutes after the first offer despite an intervening blocked resume', async () => {
+    let elapsed = 0;
+    const dateNow = Date.now.bind(Date);
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => dateNow() + elapsed);
+    const candidate = { kind: 'member', ...MEMBER_MINI } as const;
+    const env = setup({
+      plans: [candidate], canSwitchMemberAccount: async () => true,
+      mini: { beforeStart: async ({ options }) => {
+        if (options.resumeSessionId) throw new AgentStartupStoppedError(new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] resetAtMs=1797141600000'));
+      } },
+    });
+    try {
+      const first = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+      await first.client.close('close', 'navigation');
+      env.relay.plan.mockResolvedValue(candidate);
+      const resume = async () => {
+        let token: string | undefined;
+        await expect(openAsGuest(env, GUEST_A, openPayload(SESSION, {
+          acceptsGroupSwitch: true, options: { resumeSessionId: first.started.id },
+        }), { onState: state => {
+          if (typeof state.providerGroupSwitch === 'string') token = state.providerGroupSwitch;
+        } })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LIMITED');
+        return token;
+      };
+      expect(await resume()).toEqual(expect.any(String));
+      elapsed = 25 * 60000;
+      expect(await resume()).toBeUndefined();
+      elapsed = 31 * 60000;
+      expect(await resume()).toEqual(expect.any(String));
+    } finally {
+      clock.mockRestore();
+      await env.owner.dispose();
+      await Promise.all(Object.values(env.members).map(member => member.dispose()));
+    }
+  });
+
+  it.each(['during-upload', 'during-open-write', 'fallback-member-removed'] as const)('checks replacement authority immediately before open (%s)', async scenario => {
+    let originalAllowed = true;
+    let studioAllowed = true;
+    let replacing = false;
+    let induced = false;
+    let memberOpens = 0;
+    const load = { release: vi.fn(), setRunning: vi.fn() };
+    const limited = new AgentStartupStoppedError(new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] resetAtMs=1797141600000'));
+    const env = setup({
+      canSwitchMemberAccount: async () => scenario !== 'fallback-member-removed',
+      isMemberAllowed: (_providerId, key) => key !== MEMBER_STUDIO.memberKey || studioAllowed,
+      owner: { modelAccess: { isAllowed: () => originalAllowed } },
+      mini: { beforeStart: async ({ options }) => {
+        if (options.resumeSessionId) throw limited;
+      } },
+      intercept: async (device, request, forward) => {
+        if (replacing && scenario === 'during-upload' && device === 'mini' && request.op === 'upload') {
+          induced = true;
+          originalAllowed = false;
+        }
+        if (replacing && scenario === 'fallback-member-removed' && device === 'studio' && request.op === 'caps') {
+          induced = true;
+          studioAllowed = false;
+        }
+        if (replacing && scenario === 'during-open-write' && device === 'mini' && request.op === 'open') {
+          induced = true;
+          originalAllowed = false;
+        }
+        const reply = await forward();
+        if (replacing && request.op === 'open') memberOpens++;
+        return reply;
+      },
+    });
+    try {
+      const first = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+      await first.client.close('close', 'navigation');
+      env.relay.plan.mockImplementation(async ({ reserve }) => ({
+        kind: 'member',
+        ...(scenario === 'fallback-member-removed' ? MEMBER_STUDIO : MEMBER_MINI),
+        ...(reserve ? { load } : {}),
+      }));
+      let offer: string | undefined;
+      await expect(openAsGuest(env, GUEST_A, openPayload(SESSION, {
+        acceptsGroupSwitch: true, options: { resumeSessionId: first.started.id },
+      }), { onState: state => {
+        if (typeof state.providerGroupSwitch === 'string') offer = state.providerGroupSwitch;
+      } })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LIMITED');
+      expect(offer).toEqual(expect.any(String));
+      replacing = true;
+      const result = await openAsGuest(env, GUEST_A, openPayload(SESSION, {
+        groupSwitchToken: offer, acceptsGroupSwitch: true,
+        ...(scenario === 'during-upload' ? { projectFiles: [{ path: 'CLAUDE.md', data: randomBytes(120000).toString('base64') }] } : {}),
+      })).then(async run => {
+        await run.client.close('close', 'navigation');
+        return 'started';
+      }, error => error instanceof Error ? error.name : 'failed');
+      expect(induced).toBe(true);
+      expect.soft(result).not.toBe('started');
+      expect(memberOpens).toBe(0);
+      expect(load.release).toHaveBeenCalledOnce();
+    } finally {
+      await env.owner.dispose();
+      await Promise.all(Object.values(env.members).map(member => member.dispose()));
+    }
+  });
+
   it.each(['ready', 'already-tried', 'no-account', 'full', 'unknown', 'timeout', 'revoked', 'changed', 'failed', 'cancelled', 'superseded', 'none'] as const)(
     'recovers a stopped relay resume using the original pool before moving devices (%s)', async (scenario) => {
       const limited = '[SUBSCRIPTION_ACCOUNT_LIMITED] resetAtMs=1797141600000';
@@ -479,6 +584,10 @@ describe('provider group relay for shared users', () => {
         if (scenario === 'failed') {
           await expect(replacement()).rejects.toThrow(limited);
           expect(replacements).toBe(1);
+          expect(env.relay.noteStartFailure).toHaveBeenCalledTimes(2);
+          expect(env.relay.noteStartFailure).toHaveBeenLastCalledWith(
+            'shared-provider', MEMBER_MINI, expect.objectContaining({ message: limited }), 'claude-opus',
+          );
           await expect(replacement()).rejects.toThrow('handoff');
           return;
         }

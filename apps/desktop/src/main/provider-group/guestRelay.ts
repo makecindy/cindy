@@ -187,11 +187,12 @@ export function createProviderGroupGuestRelay(deps: ProviderGroupGuestRelayDeps)
 
     connect: (agentDeviceId) => deps.connect(agentDeviceId),
 
-    canReplaceMemberAccount(providerId, member) {
+    isSwitchMemberCurrent(providerId, member, reshareKey) {
       const config = deps.readGroup(providerId);
-      return config?.autoSwitch === true && config.members.some(current => current.kind === 'device'
-        && current.key === member.memberKey && !current.paused
-        && current.agentDeviceId === member.agentDeviceId && current.providerId === member.providerId);
+      const kind = member.agentDeviceId ? (member.sameAccount ? 'device' : 'share') : 'local';
+      return config?.autoSwitch === true && config.members.some(current => current.kind === kind
+        && current.key === member.memberKey && !current.paused && !reshareBlocked(current, reshareKey)
+        && current.agentDeviceId === (member.agentDeviceId || null) && current.providerId === member.providerId);
     },
 
     isMemberAllowed(providerId, memberKey) {

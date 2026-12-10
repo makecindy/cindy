@@ -405,7 +405,7 @@ export interface RemoteAgentGroupRelayDeps {
   noteReshareDenied?(agentDeviceId: string, reshareKey: string): void;
   connect(agentDeviceId: string): { invoke: RemoteAgentInvoke; poller: RemoteAgentPoller };
   isMemberAllowed?(providerId: string, memberKey: string): boolean;
-  canReplaceMemberAccount?(providerId: string, member: GroupRelayMember): boolean;
+  isSwitchMemberCurrent?(providerId: string, member: GroupRelayMember, reshareKey?: string): boolean;
   canSwitchMemberAccount?(input: { member: GroupRelayMember; relay: string; sessionId: string; model: string }): Promise<boolean>;
   noteStartFailure(providerId: string, member: GroupRelayMember, error: unknown, model?: string): boolean;
   noteRunFailure(providerId: string, member: GroupRelayMember, failure: RelayRunFailure, model?: string): boolean;
@@ -2274,6 +2274,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       void pumpEvents(run, handle);
       status = 'ok';
     } catch (error) {
+      if (assertRelayResumeCurrent && run.providerId && !run.closing && error instanceof AgentStartupStoppedError) {
+        noteRelayResumeTargetFailure(assertRelayResumeCurrent, run.providerId, localGroupMember(run.providerId), error, payload.options.model);
+      }
       if (!isRemoteExecMcpUnreadyError(error)) {
         if (await relayAfterLocalStartFailure(run, payload, error)) return;
         if ((run.groupResumed || (run.pluginAccountSwitch && !!run.resumeSessionId)) && run.providerId) {
@@ -2288,6 +2291,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       for (const batch of run.execStartupBatches?.values() ?? []) batch.finish();
       timing.finish(status, execServerStats);
     }
+  }
+
+  function noteRelayResumeTargetFailure(
+    assertCurrent: () => void, providerId: string, member: GroupRelayMember, error: Error, model: string,
+  ): void {
+    try { assertCurrent(); } catch { return; }
+    deps.groupRelay?.noteStartFailure(providerId, member, error, model);
   }
 
   async function offerSwitchAfterResumeFailure(run: Run, member: GroupRelayMember, error: unknown, model: string): Promise<void> {
@@ -2627,7 +2637,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   function relayResumeSwitchAllowed(controller: string, sessionId: string, replacement: RelayResumeSwitch): boolean {
     return !replacement.superseded && !disposed && deps.isOwnerCurrent(replacement.owner) && deps.isControllerAuthorized(controller)
       && !deps.directGuestExecution?.sessionDelegated(controller, sessionId)
-      && deps.groupRelay?.canReplaceMemberAccount?.(replacement.providerId, replacement.member) === true
+      && deps.groupRelay?.isSwitchMemberCurrent?.(replacement.providerId, replacement.member) === true
       && deps.providerAccess?.isAllowed(replacement.providerId, controller, replacement.model, sessionId) === true;
   }
 
@@ -2642,9 +2652,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       && Array.from(runs.values()).findLast(active => active.controller === controller && active.sessionId === sessionId) === run
       && relayResumeSwitchAllowed(controller, sessionId, replacement);
     if (!isCurrent() || !deps.groupRelay?.noteStartFailure(providerId, member, failure.message, model)) return null;
+    const activeRound = groupSwitchRounds.get(roundKey);
+    if (activeRound?.relayResumeSwitch && now() - activeRound.at <= GROUP_SWITCH_ROUND_MS) return null;
     const exclude = noteGroupSwitchTried(run, member);
     const round = groupSwitchRounds.get(roundKey)!;
-    if (round.relayResumeSwitch) return null;
     const candidate = await planGroupReplacement(deps.groupRelay, { kind: 'claude-code', model, providerId, exclude },
       { controller, isCurrent, sameDevice: relayedAccountReplacement(controller, sessionId, member, model) });
     if (!isCurrent() || groupSwitchRounds.get(roundKey) !== round || round.relayResumeSwitch
@@ -2904,7 +2915,17 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       fail('REMOTE_AGENT_INVALID', 'the shared task handoff is no longer authorized');
     }
     if (!candidate || candidate.kind === 'unavailable') throw new RemoteAgentRemoteError(replacement.failure, 'start');
-    return { plan: candidate, assertCurrent };
+    const target = candidate.kind === 'member' ? { ...candidate } : localGroupMember(providerId);
+    const reshareKey = reshareKeyForGuest(controller);
+    const assertTargetCurrent = () => {
+      assertCurrent();
+      if (!deps.groupRelay?.isSwitchMemberCurrent?.(providerId, target, reshareKey)) {
+        fail('REMOTE_AGENT_INVALID', 'the selected provider group member is no longer available');
+      }
+    };
+    try { assertTargetCurrent(); }
+    catch (error) { candidate.load?.release(); throw error; }
+    return { plan: candidate, assertCurrent: assertTargetCurrent };
   }
 
   async function startRelay(
@@ -3103,8 +3124,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] the computer in the provider group cannot take shared tasks yet');
         }
         if (run.closing) return;
+        options.assertRelayResumeCurrent?.();
         if (run.hostSessionId) await recordRelayDevice(run.controller, run.hostSessionId, current.agentDeviceId);
         if (run.closing) return;
+        options.assertRelayResumeCurrent?.();
         openSent = true;
         await deps.groupRelay?.bindFastPolicy?.({ group: groupProviderId, deviceId: current.agentDeviceId,
           sessionId: relaySessionIdFor(run.controller, payload.sessionId), relay: relayKeyFor(run.controller) });
@@ -3112,8 +3135,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         const relayed = relayedOpenPayload(run, payload, current);
         relayed.personal = await adaptManagedSkillsForMember(relayed.personal, caps.managedSkills?.digests, run.trust === 'guest');
         if (run.closing) return;
-        options.assertRelayResumeCurrent?.();
-        const started = await backend.client.open(run.kind, relayed);
+        const assertRelayResumeCurrent = options.assertRelayResumeCurrent;
+        const requireActive = assertRelayResumeCurrent && (() => {
+          if (run.closing) fail('REMOTE_AGENT_EXPIRED', 'the task has ended');
+          assertRelayResumeCurrent();
+        });
+        const started = await backend.client.open(run.kind, relayed, requireActive, undefined, !!requireActive);
         options.assertRelayResumeCurrent?.();
         if (run.closing) {
           await backend.client.close('close', 'navigation').catch(() => undefined);
@@ -3147,7 +3174,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (!current.sameAccount && reshareKey && /\[REMOTE_AGENT_RESHARE_NOT_ALLOWED\]/.test(String(error))) {
           relayDeps.noteReshareDenied?.(current.agentDeviceId, reshareKey);
         }
-        if (options.assertRelayResumeCurrent) break;
+        if (options.assertRelayResumeCurrent) {
+          if (error instanceof RemoteAgentRemoteError && error.phase === 'start') {
+            noteRelayResumeTargetFailure(options.assertRelayResumeCurrent, groupProviderId, current, error, backend.model ?? payload.options.model);
+          }
+          break;
+        }
         if (!options.fresh) {
           await offerSwitchAfterResumeFailure(run, current, error, backend.model ?? payload.options.model);
           break;

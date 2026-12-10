@@ -882,7 +882,8 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         return { invoke: poller.invoke, poller };
       },
       ...(relayCold ? {
-        canReplaceMemberAccount: (id: string, member: { memberKey: string }) => id === published && member.memberKey === originalMember.memberKey,
+        isSwitchMemberCurrent: (id: string, member: { memberKey: string }) => id === published
+          && (member.memberKey === originalMember.memberKey || (relayCold === 'other-device' && member.memberKey === 'fallback-member')),
         canSwitchMemberAccount: ({ member, relay, sessionId, model }: Parameters<NonNullable<RemoteAgentGroupRelayDeps['canSwitchMemberAccount']>>[0]) =>
           canSwitchHostedSubscriptionAccount(member.providerId, hostSessionIdFor(`${relayOwner}\0relay:${relay}`, sessionId), model),
       } : {}),
