@@ -4292,6 +4292,7 @@
         },
         "close": "Cerrar",
         "title": "Tareas que usan {{provider}}",
+        "routeTitle": "Tareas de esta ruta que usan {{provider}}",
         "total_many": "{{count}} en total",
         "total_one": "{{count}} en total",
         "total_other": "{{count}} en total",
@@ -14901,7 +14902,27 @@
         },
         "replyCount_many": "{{count}} responde",
         "reactorsUnavailable_many": "Nombres no disponibles para {{count}} miembros más",
-        "readersCount_many": "Leído por {{count}}"
+        "readersCount_many": "Leído por {{count}}",
+        "edit": {
+          "bannerTitle": "Editar mensaje",
+          "placeholder": "Editar mensaje…",
+          "save": "Guardar",
+          "cancel": "Cancelar",
+          "edited": "Editado",
+          "activeWorkWarning": "Al guardar, se detendrá la tarea en curso y se volverá a ejecutar con el mensaje actualizado.",
+          "conflictNotice": "Este mensaje se editó en otro dispositivo.",
+          "reloadLatest": "Cargar última versión",
+          "overwrite": "Guardar de todos modos",
+          "deleted": "El mensaje original se eliminó y ya no se puede editar.",
+          "notEditable": "Este mensaje no se puede editar.",
+          "tooLong": "El mensaje editado es demasiado largo.",
+          "empty": "El mensaje no puede estar vacío.",
+          "attachmentsUnsupported": "No se pueden cambiar los archivos adjuntos al editar un mensaje.",
+          "rerunPending": "Cambio guardado, pero la tarea anterior aún se está deteniendo. Reintenta en unos segundos si no se reinicia.",
+          "activeWorkStopOnly": "Al guardar, se detendrá la tarea en curso sin reiniciarla automáticamente.",
+          "rerunBlockedByPlan": "Cambio guardado, pero se omitió la reejecución automática porque hay un plan activo en este grupo.",
+          "rerunFailed": "Cambio guardado, pero no se pudo reiniciar automáticamente la tarea anterior."
+        }
       },
       "lifecycle": {
         "dissolve": "Disolver grupo",

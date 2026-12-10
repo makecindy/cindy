@@ -4176,6 +4176,7 @@
         },
         "close": "닫기",
         "title": "{{provider}} 사용 중인 작업",
+        "routeTitle": "이 경로에서 {{provider}} 사용 중인 작업",
         "total_other": "총 {{count}}개",
         "menu": "사용 중인 작업",
         "activeGroup_other": "활성 <qty>{{count}}</qty>개",
@@ -14699,6 +14700,26 @@
           "topicPostPermissionAllHint": "모든 그룹 멤버가 새 토픽을 작성할 수 있습니다.",
           "topicPostPermissionManagersHint": "그룹 소유자와 관리자만 새 토픽을 작성할 수 있으며, 다른 멤버는 기존 토픽에 답글을 남길 수 있습니다.",
           "replyModeTopicAllNote": "토픽 모드에서는 멘션 없는 자동 응답이 새 토픽 첫 글에만 적용되며, 토픽 내 추가 대화는 @멘션 또는 인용이 필요합니다."
+        },
+        "edit": {
+          "bannerTitle": "메시지 편집",
+          "placeholder": "메시지 편집…",
+          "save": "저장",
+          "cancel": "취소",
+          "edited": "편집됨",
+          "activeWorkWarning": "저장하면 진행 중인 작업을 중지하고 수정된 내용으로 다시 실행합니다.",
+          "conflictNotice": "이 메시지는 다른 기기에서 수정되었습니다.",
+          "reloadLatest": "최신 내용 불러오기",
+          "overwrite": "덮어쓰기 저장",
+          "deleted": "원본 메시지가 삭제되어 편집을 저장할 수 없습니다.",
+          "notEditable": "이 메시지는 편집할 수 없습니다.",
+          "tooLong": "편집한 메시지가 너무 깁니다.",
+          "empty": "메시지 내용은 비워 둘 수 없습니다.",
+          "attachmentsUnsupported": "메시지를 편집하는 동안 첨부 파일은 변경할 수 없습니다.",
+          "rerunPending": "수정은 저장되었지만 이전 작업이 아직 중지 중입니다. 자동으로 다시 시작되지 않으면 잠시 후 다시 시도하세요.",
+          "activeWorkStopOnly": "저장하면 진행 중인 작업을 중지하며 자동으로 다시 실행하지 않습니다.",
+          "rerunBlockedByPlan": "수정은 저장되었지만 그룹에 진행 중인 계획이 있어 자동 재실행을 건너뛰었습니다.",
+          "rerunFailed": "수정이 저장되었지만 이전 작업을 자동으로 다시 실행할 수 없습니다."
         }
       },
       "lifecycle": {

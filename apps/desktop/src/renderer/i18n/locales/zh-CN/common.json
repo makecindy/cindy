@@ -4176,6 +4176,7 @@
         },
         "close": "关闭",
         "title": "正在使用 {{provider}} 的任务",
+        "routeTitle": "这条路由里正在用 {{provider}} 的任务",
         "total_other": "共 {{count}} 个",
         "menu": "正在使用的任务",
         "activeGroup_other": "活跃中 <qty>{{count}}</qty>",
@@ -14699,6 +14700,26 @@
           "topicPostPermissionAllHint": "所有群成员都可以发布新话题。",
           "topicPostPermissionManagersHint": "仅群主和管理员可发布新话题；其他成员仍可在已有话题内回复。",
           "replyModeTopicAllNote": "话题模式下，无 @ 自动回复仅对新话题首帖生效；话题内追问仍需 @ 或引用伙伴。"
+        },
+        "edit": {
+          "bannerTitle": "编辑消息",
+          "placeholder": "编辑消息…",
+          "save": "保存",
+          "cancel": "取消",
+          "edited": "已编辑",
+          "activeWorkWarning": "保存将中止当前任务并按新内容重新执行",
+          "conflictNotice": "这条消息已在其他设备修改。",
+          "reloadLatest": "加载最新",
+          "overwrite": "覆盖保存",
+          "deleted": "原消息已删除，无法保存编辑。",
+          "notEditable": "这条消息不支持编辑。",
+          "tooLong": "编辑内容过长，请精简后再保存。",
+          "empty": "消息内容不能为空。",
+          "attachmentsUnsupported": "编辑消息时暂不支持修改附件。",
+          "rerunPending": "编辑已保存，但原任务仍在停止中，如未自动重跑请稍后重试",
+          "activeWorkStopOnly": "保存将中止当前任务，不会自动重跑",
+          "rerunBlockedByPlan": "编辑已保存，但群内仍有进行中的安排或分工，未自动重跑",
+          "rerunFailed": "编辑已保存，但无法自动重新运行原任务。"
         }
       },
       "lifecycle": {

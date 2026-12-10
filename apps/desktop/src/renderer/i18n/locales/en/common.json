@@ -4229,6 +4229,7 @@
         },
         "close": "Close",
         "title": "Sessions using {{provider}}",
+        "routeTitle": "Sessions in this route using {{provider}}",
         "total_one": "{{count}} total",
         "total_other": "{{count}} total",
         "menu": "Sessions in use",
@@ -14767,6 +14768,26 @@
           "topicPostPermissionAllHint": "All group members can start new topics.",
           "topicPostPermissionManagersHint": "Only the group owner and admins can start new topics; other members can still reply inside existing topics.",
           "replyModeTopicAllNote": "In topic mode, unmentioned auto-replies apply only to new topic posts; replies inside topics still require an @mention or quote."
+        },
+        "edit": {
+          "bannerTitle": "Edit message",
+          "placeholder": "Edit message…",
+          "save": "Save",
+          "cancel": "Cancel",
+          "edited": "Edited",
+          "activeWorkWarning": "Saving will stop the current run and re-run with your updated message.",
+          "conflictNotice": "This message was edited on another device.",
+          "reloadLatest": "Load latest",
+          "overwrite": "Save anyway",
+          "deleted": "This message was deleted and can no longer be edited.",
+          "notEditable": "This message can't be edited.",
+          "tooLong": "Edited message is too long.",
+          "empty": "Message cannot be empty.",
+          "attachmentsUnsupported": "Attachments can't be changed while editing a message.",
+          "rerunPending": "Edit saved, but the previous run is still stopping. Retry shortly if it does not restart.",
+          "activeWorkStopOnly": "Saving will stop the current run without auto-restarting.",
+          "rerunBlockedByPlan": "Edit saved, but automatic re-run was skipped because an active arrangement or plan is open in this group.",
+          "rerunFailed": "Edit saved, but the previous run could not be restarted automatically."
         }
       },
       "lifecycle": {

@@ -4292,6 +4292,7 @@
         },
         "close": "Fermer",
         "title": "Tâches utilisant {{provider}}",
+        "routeTitle": "Tâches de cette route utilisant {{provider}}",
         "total_many": "{{count}} au total",
         "total_one": "{{count}} au total",
         "total_other": "{{count}} au total",
@@ -14901,7 +14902,27 @@
         },
         "replyCount_many": "{{count}} réponses",
         "reactorsUnavailable_many": "Noms indisponibles pour {{count}} autres membres",
-        "readersCount_many": "Lu par {{count}}"
+        "readersCount_many": "Lu par {{count}}",
+        "edit": {
+          "bannerTitle": "Modifier le message",
+          "placeholder": "Modifier le message…",
+          "save": "Enregistrer",
+          "cancel": "Annuler",
+          "edited": "Modifié",
+          "activeWorkWarning": "L’enregistrement arrêtera la tâche en cours et la relancera avec votre message modifié.",
+          "conflictNotice": "Ce message a été modifié sur un autre appareil.",
+          "reloadLatest": "Charger la dernière version",
+          "overwrite": "Enregistrer quand même",
+          "deleted": "Le message d'origine a été supprimé et ne peut plus être modifié.",
+          "notEditable": "Ce message ne peut pas être modifié.",
+          "tooLong": "Le message modifié est trop long.",
+          "empty": "Le message ne peut pas être vide.",
+          "attachmentsUnsupported": "Les pièces jointes ne peuvent pas être modifiées lors de l'édition d'un message.",
+          "rerunPending": "Modification enregistrée, mais la tâche précédente est encore en cours d’arrêt. Réessayez bientôt si elle ne redémarre pas.",
+          "activeWorkStopOnly": "L’enregistrement arrêtera la tâche en cours sans la relancer automatiquement.",
+          "rerunBlockedByPlan": "Modification enregistrée, mais la relance automatique a été ignorée car un plan actif est en cours dans ce groupe.",
+          "rerunFailed": "Modification enregistrée, mais la tâche précédente n’a pas pu être relancée automatiquement."
+        }
       },
       "lifecycle": {
         "dissolve": "Dissoudre le groupe",
