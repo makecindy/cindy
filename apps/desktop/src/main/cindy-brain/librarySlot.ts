@@ -825,7 +825,11 @@ export class GhostLibrarySlot {
     try {
       const granted = await this.deps.syncAgentReadonlyExtraDir(ghostId, root);
       if (root === null) {
-        if (granted === 'superseded' || (expectedGrant && this.extraDirGrant !== expectedGrant)) return;
+        if (expectedGrant && this.extraDirGrant !== expectedGrant) return;
+        if (granted === 'superseded') {
+          if (expectedGrant) throw new Error('Library extra-dir revocation was superseded');
+          return;
+        }
         this.clearExtraDirGrant(ghostId);
         return;
       }
@@ -843,7 +847,8 @@ export class GhostLibrarySlot {
       }
       this.rememberExtraDirGrant(ghostId, root);
     } catch (error) {
-      if (!expectedGrant || this.extraDirGrant === expectedGrant) this.clearExtraDirGrant(ghostId);
+      if (expectedGrant) throw error;
+      this.clearExtraDirGrant(ghostId);
       this.deps.log?.warn('library extraDirs sync failed', {
         ghostId,
         error: error instanceof Error ? error.message : String(error),
@@ -1164,6 +1169,10 @@ export class GhostLibrarySlot {
     assertCurrent();
     const session = this.sessions.get(id);
     if (session) await this.closeSessionStrict(id, session, signal, assertCurrent);
+    if (this.extraDirGrant?.ghostId === id) {
+      await this.syncAgentReadonlyExtraDir(id, null, this.extraDirGrant);
+      assertCurrent();
+    }
     for (const [key, store] of stores) {
       assertCurrent();
       try {
