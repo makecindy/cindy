@@ -53,17 +53,6 @@ describe('mobile management contract', () => {
     expect(() => parsePluginManagementReceipt({ ...confirmation(), consent: { ...confirmation().consent,
       facts: { kind: 'install', ghostId: 'demo', name: 'Demo', version: '2', permissions: [{ key: 'fs' }] } } }, 'operation-1')).toThrow('INVALID_RESPONSE');
   });
-  it('keeps accepting a Cindy identity permission item that carries receiving hosts as string arguments', () => {
-    const identity = { key: 'network:secret:cindy_identity:oidc-token', kind: 'network', labelKey: 'networkSecretOrganizationIdentity',
-      labelArgs: { name: 'Cindy Identity', hosts: 'a.x.test, b.x.test' }, detailKey: 'networkSecretOrganizationIdentityDetail',
-      detail: 'a.x.test\nb.x.test' };
-    const parsed = parsePluginManagementReceipt({ ...confirmation(), consent: { ...confirmation().consent,
-      facts: { kind: 'install', ghostId: 'demo', name: 'Demo', version: '2', permissions: [identity] } } }, 'operation-1');
-    expect(parsed.consent?.facts).toMatchObject({ permissions: [identity] });
-    expect(() => parsePluginManagementReceipt({ ...confirmation(), consent: { ...confirmation().consent,
-      facts: { kind: 'install', ghostId: 'demo', name: 'Demo', version: '2',
-        permissions: [{ ...identity, labelArgs: { ...identity.labelArgs, hosts: ['a.x.test'] } }] } } }, 'operation-1')).toThrow('INVALID_RESPONSE');
-  });
   it('continues reading snapshots and details with additional package metadata', () => {
     const extended = { ...detail, sizeBytes: 1200 };
     const value = snapshot();
@@ -1293,45 +1282,38 @@ describe('confirmation sheet wording', () => {
     }
   });
 
-  it('words the Cindy identity permission by install source and keeps the legacy wording without hosts', () => {
+  it('words the Cindy identity permission by install source without listing receiving hosts', () => {
     const identity = { key: 'network:secret:id:oidc-token', kind: 'network', labelKey: 'networkSecretOrganizationIdentity',
-      labelArgs: { name: 'Cindy Identity', hosts: 'a.x.test, b.x.test' }, detail: 'a.x.test\nb.x.test' };
-    const title = (consent: Record<string, unknown>, permission = identity) =>
-      pluginConsentPresentation(install(consent, [permission]), t, 'Mac').permissions[0]!.title;
-    const args = '(name=Cindy Identity,hosts=a.x.test, b.x.test)';
-    expect(title({ pluginScope: 'public', trust: 'cindy-official', installationSource: { kind: 'official' } }))
-      .toBe('plugins.management.permissions.networkSecretPublicIdentity' + args);
-    expect(title({ pluginScope: 'organization', trust: 'cindy-official', installationSource: { kind: 'market' } }))
-      .toBe('plugins.management.permissions.networkSecretOrganizationIdentityHosts' + args);
-    expect(title({ installationSource: { kind: 'organization', namespace: 'acme' } }))
-      .toBe('plugins.management.permissions.networkSecretOrganizationIdentityHosts' + args);
+      labelArgs: { name: 'Cindy Identity' } };
+    const title = (consent: Record<string, unknown>) =>
+      pluginConsentPresentation(install(consent, [identity]), t, 'Mac').permissions[0]!.title;
+    const args = '(name=Cindy Identity)';
+    const organization = 'plugins.management.permissions.networkSecretOrganizationIdentity' + args;
+    const publicWording = 'plugins.management.permissions.networkSecretPublicIdentity' + args;
+    expect(title({ pluginScope: 'public', trust: 'cindy-official', installationSource: { kind: 'official' } })).toBe(publicWording);
+    expect(title({ pluginScope: 'organization', trust: 'cindy-official', installationSource: { kind: 'market' } })).toBe(organization);
+    expect(title({ installationSource: { kind: 'organization', namespace: 'acme' } })).toBe(organization);
     for (const installationSource of [{ kind: 'official' }, { kind: 'market' }, { kind: 'unknown' }]) {
-      expect(title({ trust: 'cindy-official', installationSource }))
-        .toBe('plugins.management.permissions.networkSecretOrganizationIdentityHosts' + args);
+      expect(title({ trust: 'cindy-official', installationSource })).toBe(organization);
     }
-    expect(title({ origin: 'forge', installationSource: { kind: 'local' } }))
-      .toBe('plugins.management.permissions.networkSecretOrganizationIdentityHosts' + args);
-    expect(title({ origin: 'forge', pluginScope: 'public', installationSource: { kind: 'local' } }))
-      .toBe('plugins.management.permissions.networkSecretPublicIdentity' + args);
-    expect(title({ origin: 'local-file', installationSource: { kind: 'local' } }))
-      .toBe('plugins.management.permissions.networkSecretOrganizationIdentityHosts' + args);
-    expect(title({ origin: 'local-file', purpose: 'ui-capability', installationSource: { kind: 'market' } }))
-      .toBe('plugins.management.permissions.networkSecretPublicIdentity' + args);
+    expect(title({ origin: 'forge', installationSource: { kind: 'local' } })).toBe(organization);
+    expect(title({ origin: 'forge', pluginScope: 'public', installationSource: { kind: 'local' } })).toBe(publicWording);
+    expect(title({ origin: 'local-file', installationSource: { kind: 'local' } })).toBe(organization);
+    expect(title({ origin: 'local-file', purpose: 'ui-capability', installationSource: { kind: 'market' } })).toBe(publicWording);
     expect(title({ origin: 'local-file', purpose: 'ui-capability', installationSource: { kind: 'unknown' } }))
-      .toBe('plugins.management.permissions.networkSecretIdentityHosts' + args);
-    expect(title({}, { ...identity, labelArgs: { name: 'Cindy Identity' } as typeof identity.labelArgs }))
-      .toBe('plugins.management.permissions.networkSecretOrganizationIdentity(name=Cindy Identity)');
+      .toBe('plugins.management.permissions.networkSecretIdentity' + args);
   });
 
-  it('lists the identity receiving hosts only in the title, while a sender without hosts in the label keeps the detail', () => {
+  it('shows the organization identity row exactly as main does', () => {
     const identity = { key: 'network:secret:id:oidc-token', kind: 'network', labelKey: 'networkSecretOrganizationIdentity',
-      labelArgs: { name: 'Cindy Identity', hosts: 'a.x.test' }, detailKey: 'networkSecretOrganizationIdentityDetail', detail: 'a.x.test' };
-    const row = (permission: typeof identity) =>
-      pluginConsentPresentation(install({ pluginScope: 'organization' }, [permission]), t, 'Mac').permissions[0]!;
-    expect(row(identity).title).toContain('a.x.test');
-    expect(row(identity).detail).not.toContain('a.x.test');
-    expect(row(identity).detail).toContain('networkSecretOrganizationIdentityDetail');
-    expect(row({ ...identity, labelArgs: { name: 'Cindy Identity' } as typeof identity.labelArgs }).detail).toContain('a.x.test');
+      labelArgs: { name: 'Cindy Identity' }, detailKey: 'networkSecretOrganizationIdentityDetail' };
+    const row = pluginConsentPresentation(install({ pluginScope: 'organization' }, [identity]), t, 'Mac').permissions[0]!;
+    expect(row.title).toBe('plugins.management.permissions.networkSecretOrganizationIdentity(name=Cindy Identity)');
+    expect(row.detail).toBe('plugins.management.permissions.networkSecretOrganizationIdentityDetail');
+    const zhCN = JSON.parse(readFileSync(resolve(process.cwd(), 'src/i18n/locales/zh-CN/plugins.json'), 'utf8')).management.permissions;
+    expect(zhCN.networkSecretOrganizationIdentity).toBe('将使用你的 Cindy 企业身份作为凭证「{{name}}」');
+    expect(zhCN).not.toHaveProperty('networkSecretOrganizationIdentityHosts');
+    expect(zhCN.networkSecretPublicIdentity).not.toContain('{{hosts}}');
   });
 
   it('shows each page’s compute features from the Host receipt', () => {

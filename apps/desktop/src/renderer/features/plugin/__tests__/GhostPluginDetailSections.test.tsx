@@ -647,10 +647,15 @@ describe('Ghost plugin detail sections', () => {
       manifest: { schemaVersion: 3, id: 'identity-demo', name: 'Identity Demo', version: '1', kind: 'chip', entry: 'main.js',
         tools: [], network: { hosts: ['api.example.com'], secrets: [{ key: 'cindy_identity', label: 'Cindy identity',
           source: 'oidc-token', inject: { header: 'Authorization', format: 'Bearer {value}', hosts: ['api.example.com'] } }] } } };
-    render(<GhostPluginDetailView remote={remote} ghost={ghost} detail={toGhostPluginDetail(ghost)} panelStatus={null}
-      onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()}
-      onUpdateFromFile={vi.fn()} onUninstall={vi.fn()} toggleDisabled={false} />);
-    expect(Boolean(screen.queryByText('settings.ghosts.perm.identityUseTitle'))).toBe(!remote);
+    authUser.value = { membershipKind: 'personal' };
+    try {
+      render(<GhostPluginDetailView remote={remote} ghost={ghost} detail={toGhostPluginDetail(ghost)} panelStatus={null}
+        onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()}
+        onUpdateFromFile={vi.fn()} onUninstall={vi.fn()} toggleDisabled={false} />);
+      expect(Boolean(screen.queryByText('settings.ghosts.perm.identityUseTitle'))).toBe(!remote);
+    } finally {
+      authUser.value = null;
+    }
   });
 
   it('does not show the Cindy identity block for a locally installed plugin', () => {
@@ -668,18 +673,18 @@ describe('Ghost plugin detail sections', () => {
 
   it.each([
     ['an enterprise-space Forge copy', 'org', { namespace: 'acme', namespaceState: 'confirmed', installationSource: { kind: 'local' },
-      publishingSource: { kind: 'local', source: 'agent-forge' } }, false, 'networkSecretOrganizationIdentityHosts'],
+      publishingSource: { kind: 'local', source: 'agent-forge' } }, false, 'networkSecretOrganizationIdentity'],
     ['a root legacy enterprise install', 'personal', { namespace: null, namespaceState: 'confirmed', installationSource: { kind: 'unknown' } },
-      false, 'networkSecretOrganizationIdentityHosts'],
+      false, 'networkSecretOrganizationIdentity'],
     ['a local Forge copy under an enterprise identity', 'org', { namespace: 'local', namespaceState: 'confirmed',
       installationSource: { kind: 'local' }, publishingSource: { kind: 'local', source: 'agent-forge' } }, false,
-    'networkSecretOrganizationIdentityHosts'],
+    'networkSecretOrganizationIdentity'],
     ['a local Forge copy under a personal identity', 'personal', { namespace: 'local', namespaceState: 'confirmed',
       installationSource: { kind: 'local' }, publishingSource: { kind: 'local', source: 'agent-forge' } }, false,
     'networkSecretPublicIdentity'],
     ['a local Forge copy on another device', 'personal', { namespace: 'local', namespaceState: 'confirmed',
       installationSource: { kind: 'local' }, publishingSource: { kind: 'local', source: 'agent-forge' } }, true,
-    'networkSecretOrganizationIdentityHosts'],
+    'networkSecretOrganizationIdentity'],
     ['a public market install', 'org', { namespace: null, namespaceState: 'confirmed', installationSource: { kind: 'market' },
       publishingSource: { kind: 'public-market', pluginId: 'p1' } }, false, 'networkSecretPublicIdentity'],
   ] as const)('words the Cindy identity permission of %s', (_name, membershipKind, source, remote, labelKey) => {
@@ -694,7 +699,7 @@ describe('Ghost plugin detail sections', () => {
         onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()}
         onUpdateFromFile={vi.fn()} onUninstall={vi.fn()} toggleDisabled={false} />);
       expect(screen.getAllByText('settings.ghosts.perm.' + labelKey).length).toBeGreaterThan(0);
-      expect(screen.queryByText('settings.ghosts.perm.networkSecretIdentityHosts')).toBeNull();
+      expect(screen.queryByText('settings.ghosts.perm.networkSecretIdentity')).toBeNull();
     } finally {
       authUser.value = null;
     }

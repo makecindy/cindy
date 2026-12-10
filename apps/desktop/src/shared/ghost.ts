@@ -1384,22 +1384,6 @@ export function normalizedOidcTokenHosts(hosts: readonly string[] | undefined): 
   return [...new Set((hosts ?? []).map((host) => host.trim().toLowerCase()).filter(Boolean))].sort();
 }
 
-export function isOidcTokenPermissionItem(item: GhostPermissionItem): boolean {
-  return item.key.startsWith('network:secret:') && item.key.endsWith(':oidc-token');
-}
-
-function oidcTokenItemHosts(item: GhostPermissionItem): string[] {
-  return item.detail ? item.detail.split('\n') : [];
-}
-
-function oidcTokenItemWithinCap(next: GhostPermissionItem, prev: GhostPermissionItem | undefined): boolean {
-  if (!prev || !isOidcTokenPermissionItem(next)) return false;
-  if (next.labelKey !== prev.labelKey || next.detailKey !== prev.detailKey) return false;
-  if (next.labelArgs?.name !== prev.labelArgs?.name) return false;
-  const granted = new Set(oidcTokenItemHosts(prev));
-  return oidcTokenItemHosts(next).every((host) => granted.has(host));
-}
-
 export function ghostPermissionItems(manifest: GhostManifest): GhostPermissionItem[] {
   const items: GhostPermissionItem[] = [];
   items.push(...ghostHostUiPermissionItems(manifest));
@@ -1651,14 +1635,12 @@ export function ghostPermissionItems(manifest: GhostManifest): GhostPermissionIt
       continue;
     }
     if (secret.source === 'oidc-token') {
-      const hosts = normalizedOidcTokenHosts(secret.inject?.hosts);
       items.push({
         key: `network:secret:${secret.key}:oidc-token`,
         kind: 'network',
         labelKey: 'networkSecretOrganizationIdentity',
-        labelArgs: { name: secret.label, hosts: hosts.join(', ') },
+        labelArgs: { name: secret.label },
         detailKey: 'networkSecretOrganizationIdentityDetail',
-        ...(hosts.length ? { detail: hosts.join('\n') } : {}),
       });
       continue;
     }
@@ -2033,10 +2015,6 @@ function compareGhostPermissionItems(
       unchanged.push(item);
       continue;
     }
-    if (oidcTokenItemWithinCap(item, prevItems.find((prevItem) => prevItem.key === item.key))) {
-      unchanged.push(item);
-      continue;
-    }
     if (!prevKeys.has(item.key)) {
       added.push(item);
     } else if (ghostPermissionProjectionKey(item) !== prevProjectionByKey.get(item.key)) {
@@ -2052,10 +2030,6 @@ function compareGhostPermissionItems(
     }
     if (item.key === 'file-opener' && next.fileOpener &&
         ghostFileOpenerWithinCap(next.fileOpener, prev.fileOpener)) continue;
-    if (isOidcTokenPermissionItem(item)) {
-      const nextItem = nextItems.find((candidate) => candidate.key === item.key);
-      if (nextItem && oidcTokenItemWithinCap(nextItem, item)) continue;
-    }
     if (!nextKeys.has(item.key)) {
       removed.push(item);
     } else if (ghostPermissionProjectionKey(item) !== nextProjectionByKey.get(item.key)) {
@@ -2248,9 +2222,6 @@ export function unreviewedGhostPermissionItems(
       ),
     );
   };
-  const reviewedOidcItems = [...reviewedItems, ...previousItems];
-  const oidcTokenApproved = (item: GhostPermissionItem): boolean =>
-    reviewedOidcItems.some((granted) => granted.key === item.key && oidcTokenItemWithinCap(item, granted));
   const oauthPermissionApproved = (item: GhostPermissionItem): boolean =>
     ghostOauthPermissionWithinCap(reviewed, actual, item) ||
     (previouslyInstalled !== undefined &&
@@ -2263,7 +2234,6 @@ export function unreviewedGhostPermissionItems(
       !(item.key === 'file-opener' && fileOpenerApproved) &&
       !(item.key === 'browser-extension' && browserExtensionApproved) &&
       !networkHostApproved(item) &&
-      !oidcTokenApproved(item) &&
       !(item.key.startsWith('node:secret:') && nodeSecretsApproved) &&
       !oauthPermissionApproved(item),
   );

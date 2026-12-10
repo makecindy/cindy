@@ -94,40 +94,41 @@ describe('plugin install confirmation card', () => {
 
   it.each([
     ['a public market plugin', { pluginScope: 'public' as const },
-      'Uses your Cindy identity: gives api.example.com a fixed ID specific to this plugin', true],
+      'Uses your Cindy identity: gives the plugin\'s backend a fixed ID specific to this plugin', true],
     ['an organization market plugin', { pluginScope: 'organization' as const, installationSource: { kind: 'market' as const } },
-      'Will use your Cindy organization identity as the credential “Cindy identity”, sent only to api.example.com', false],
+      'Will use your Cindy organization identity as the credential “Cindy identity”', false],
     ['a market plugin from a sender that does not know scopes', { installationSource: { kind: 'market' as const } },
-      'Will use your Cindy organization identity as the credential “Cindy identity”, sent only to api.example.com', false],
+      'Will use your Cindy organization identity as the credential “Cindy identity”', false],
     ['a Forge copy into an enterprise space', { origin: 'forge' as const, pluginScope: 'organization' as const,
       installationSource: { kind: 'local' as const }, target: { namespace: 'acme', sourceChanged: false, otherCopies: 0 } },
-    'Will use your Cindy organization identity as the credential “Cindy identity”, sent only to api.example.com', false],
+    'Will use your Cindy organization identity as the credential “Cindy identity”', false],
     ['a personal Forge debug copy', { origin: 'forge' as const, pluginScope: 'public' as const,
       installationSource: { kind: 'local' as const }, target: { namespace: 'local', sourceChanged: false, otherCopies: 0 } },
-    'Uses your Cindy identity: gives api.example.com a fixed ID specific to this plugin', true],
+    'Uses your Cindy identity: gives the plugin\'s backend a fixed ID specific to this plugin', true],
   ])('words the Cindy identity of %s by its scope in the task card', (_name, scope, wording, personalInfoClaim) => {
     const identity: GhostPermissionItem = { key: 'network:secret:cindy_identity:oidc-token', kind: 'network',
-      labelKey: 'networkSecretOrganizationIdentity', labelArgs: { name: 'Cindy identity', hosts: 'api.example.com' },
-      detailKey: 'networkSecretOrganizationIdentityDetail', detail: 'api.example.com' };
+      labelKey: 'networkSecretOrganizationIdentity', labelArgs: { name: 'Cindy identity' },
+      detailKey: 'networkSecretOrganizationIdentityDetail' };
     const { t } = createMainI18n(() => ['en']);
     const text = renderGhostInstallConsentText({ ...INSTALL, ...scope, facts: { ...INSTALL.facts, permissions: [identity] } },
       key => t(key, 'en'));
     expect(text.description).toContain(wording);
+    expect(text.description).not.toContain('api.example.com');
     expect(text.description.includes('does not include contact details')).toBe(personalInfoClaim);
   });
 
   it.each([
     ['a public market install', { installationSource: { kind: 'market' as const } }, 'a fixed ID specific to this plugin'],
     ['an organization install', { installationSource: { kind: 'organization' as const, namespace: 'acme' } },
-      'Will use your Cindy organization identity as the credential “Cindy identity”, sent only to api.example.com'],
+      'Will use your Cindy organization identity as the credential “Cindy identity”'],
     ['a Forge copy whose account is unknown to the viewer', { installationSource: { kind: 'local' as const }, namespace: 'local',
       publishingSource: { kind: 'local' as const, source: 'agent-forge' as const } },
-    'Will use your Cindy organization identity as the credential “Cindy identity”, sent only to api.example.com'],
+    'Will use your Cindy organization identity as the credential “Cindy identity”'],
     ['a Forge copy in an enterprise space', { installationSource: { kind: 'local' as const }, namespace: 'acme',
       publishingSource: { kind: 'local' as const, source: 'agent-forge' as const } },
-    'Will use your Cindy organization identity as the credential “Cindy identity”, sent only to api.example.com'],
+    'Will use your Cindy organization identity as the credential “Cindy identity”'],
     ['an unverified install', { installationSource: { kind: 'unknown' as const } },
-      'Will use your Cindy organization identity as the credential “Cindy identity”, sent only to api.example.com'],
+      'Will use your Cindy organization identity as the credential “Cindy identity”'],
   ])('words the Cindy identity in the remote plugin detail of %s', async (_name, source, wording) => {
     const ghost: InstalledGhost = { dir: '/fixture/identity', enabled: true, approval: { state: 'approved', revision: '1' }, ...source,
       manifest: { schemaVersion: 3, id: 'identity', kind: 'chip', name: 'Identity', entry: 'main.js', version: '1',
@@ -149,24 +150,15 @@ describe('plugin install confirmation card', () => {
     expect(capabilities.includes('does not include contact details')).toBe(wording === 'a fixed ID specific to this plugin');
   });
 
-  it('renders the enterprise identity row as main did plus the receiving hosts, listing the hosts once', () => {
+  it('renders the enterprise identity row exactly as main did', () => {
     const identity: GhostPermissionItem = { key: 'network:secret:cindy_identity:oidc-token', kind: 'network',
-      labelKey: 'networkSecretOrganizationIdentity', labelArgs: { name: 'Cindy 身份', hosts: 'a.example.com, b.example.com' },
-      detailKey: 'networkSecretOrganizationIdentityDetail', detail: 'a.example.com\nb.example.com' };
+      labelKey: 'networkSecretOrganizationIdentity', labelArgs: { name: 'Cindy 身份' },
+      detailKey: 'networkSecretOrganizationIdentityDetail' };
     const { t } = createMainI18n(() => ['zh-CN']);
     const text = renderGhostInstallConsentText({ ...INSTALL, pluginScope: 'organization', facts: { ...INSTALL.facts, permissions: [identity] } },
       key => t(key, 'zh-CN'));
-    expect(text.description).toContain('• 将使用你的 Cindy 企业身份作为凭证「Cindy 身份」，仅发送给 a.example.com, b.example.com\n'
+    expect(text.description).toContain('• 将使用你的 Cindy 企业身份作为凭证「Cindy 身份」\n'
       + '  Cindy 会按需签发短时身份断言，仅由主机发送给明确列出的服务域名；插件代码无法读取或保存令牌。');
-    expect(text.description.split('a.example.com')).toHaveLength(2);
-    expect(identity.detail).toBe('a.example.com\nb.example.com');
-  });
-
-  it('keeps the detail lines of an identity row from a sender without hosts in the label', () => {
-    const legacy: GhostPermissionItem = { key: 'network:secret:cindy_identity:oidc-token', kind: 'network',
-      labelKey: 'networkSecretOrganizationIdentity', labelArgs: { name: 'Cindy 身份' }, detail: 'a.example.com' };
-    const text = renderGhostInstallConsentText({ ...INSTALL, facts: { ...INSTALL.facts, permissions: [legacy] } }, translate);
-    expect(text.description).toContain('settings.ghosts.perm.networkSecretOrganizationIdentity\n  a.example.com');
   });
 
   it('renders host permissions as readable text in task installation confirmation', () => {

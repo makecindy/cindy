@@ -115,11 +115,11 @@ describe('ghost manifest oidc-token source', () => {
   });
 
   describe('permission item', () => {
-    function parsed(hosts: string[], label = 'Cindy Identity'): GhostManifest {
+    function parsed(hosts: string[], label = 'Cindy Identity', networkHosts = ['a.x.test', 'b.x.test', 'c.x.test']): GhostManifest {
       const result = validateGhostManifest(
         manifest({ label, inject: { header: 'Authorization', format: 'Bearer {value}', hosts } }, {
           network: {
-            hosts: ['a.x.test', 'b.x.test', 'c.x.test'],
+            hosts: networkHosts,
             secrets: [
               { key: 'cindy_identity', label, source: 'oidc-token', inject: { header: 'Authorization', format: 'Bearer {value}', hosts } },
             ],
@@ -132,37 +132,38 @@ describe('ghost manifest oidc-token source', () => {
     const identity = (m: GhostManifest) =>
       ghostPermissionItems(m).find((item) => item.key === 'network:secret:cindy_identity:oidc-token')!;
 
-    it('keeps key and label key, and adds sorted lowercase hosts as string args and detail', () => {
-      expect(identity(parsed(['B.x.test', 'a.x.test']))).toEqual({
+    it('keeps the same shape as main without listing receiving hosts', () => {
+      expect(identity(parsed(['B.x.test', 'a.x.test']))).toStrictEqual({
         key: 'network:secret:cindy_identity:oidc-token',
         kind: 'network',
         labelKey: 'networkSecretOrganizationIdentity',
-        labelArgs: { name: 'Cindy Identity', hosts: 'a.x.test, b.x.test' },
+        labelArgs: { name: 'Cindy Identity' },
         detailKey: 'networkSecretOrganizationIdentityDetail',
-        detail: 'a.x.test\nb.x.test',
       });
     });
 
-    it('does not count host order, case, duplicates or narrowing as a change', () => {
-      const before = parsed(['a.x.test', 'b.x.test']);
-      expect(diffGhostPermissionItems(before, parsed(['b.x.test', 'A.x.test'])).added).toEqual([]);
-      expect(diffGhostPermissionItems(before, parsed(['a.x.test'])).added).toEqual([]);
-      expect(diffGhostPermissionItems(before, parsed(['a.x.test'])).removed).toEqual([]);
-      expect(unreviewedGhostPermissionItems(before, undefined, parsed(['a.x.test']))).toEqual([]);
-    });
-
-    it('counts a newly added receiving host as added', () => {
+    it('does not ask again when receiving hosts change within the declared network hosts', () => {
       const before = parsed(['a.x.test']);
       const after = parsed(['a.x.test', 'c.x.test']);
       const diff = diffGhostPermissionItems(before, after);
-      expect(diff.added.map((item) => item.key)).toEqual(['network:secret:cindy_identity:oidc-token']);
-      expect(unreviewedGhostPermissionItems(before, undefined, after).map((item) => item.key))
-        .toContain('network:secret:cindy_identity:oidc-token');
+      expect(diff.added).toEqual([]);
+      expect(diff.removed).toEqual([]);
+      expect(unreviewedGhostPermissionItems(before, undefined, after)).toEqual([]);
+      expect(diffGhostPermissionItems(before, parsed(['b.x.test', 'A.x.test'])).added).toEqual([]);
     });
 
-    it('counts a changed credential label as added', () => {
+    it('asks again through the network host row when a new network host is added', () => {
+      const before = parsed(['a.x.test'], 'Cindy Identity', ['a.x.test']);
+      const after = parsed(['a.x.test', 'd.x.test'], 'Cindy Identity', ['a.x.test', 'd.x.test']);
+      const added = diffGhostPermissionItems(before, after).added.map((item) => item.key);
+      expect(added).toEqual(['network:host:d.x.test']);
+      expect(unreviewedGhostPermissionItems(before, undefined, after).map((item) => item.key))
+        .toEqual(['network:host:d.x.test']);
+    });
+
+    it('counts a changed credential label as a change', () => {
       const diff = diffGhostPermissionItems(parsed(['a.x.test'], 'One'), parsed(['a.x.test'], 'Two'));
-      expect(diff.added.map((item) => item.key)).toContain('network:secret:cindy_identity:oidc-token');
+      expect([...diff.added, ...diff.removed].map((item) => item.key)).toContain('network:secret:cindy_identity:oidc-token');
     });
 
     it('produces an empty diff and equal baseline for the same manifest on both sides', () => {

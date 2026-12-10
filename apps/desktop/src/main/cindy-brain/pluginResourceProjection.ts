@@ -5,7 +5,6 @@ import { ghostContentKeys, ghostFallbackDisplayAuthor, ghostPermissionItems, gho
 import {
   installedPluginIdentitySource,
   pageBrowserFeatureLines,
-  permissionItemDisplayedDetail,
   permissionItemTitle,
 } from '../../shared/ghostPermissionDetail.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
@@ -142,7 +141,7 @@ export function createPluginResourceProjection(deps: PluginResourceProjection, a
             permission.detailKey
               ? permissionText(permission.detailKey, permission.detailArgs)
               : '',
-            permissionItemDisplayedDetail(permission) ?? '',
+            permission.detail ?? '',
             ...(permission.key === 'ui:pages' ? pageBrowserFeatureLines(permission.pageBrowserFeatures, localizedText) : []),
           ]
             .filter(Boolean)

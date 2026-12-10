@@ -1,58 +1,43 @@
 import { describe, expect, it } from 'vitest';
 
 import type { GhostPermissionItem } from '../ghost.js';
+import zhCNCommon from '../../renderer/i18n/locales/zh-CN/common.json';
 import {
   consentPluginIdentitySource,
   installedPluginIdentitySource,
-  permissionItemDisplayedDetail,
   permissionItemTitle,
 } from '../ghostPermissionDetail.js';
 
 const t = (key: string, args?: Record<string, unknown>) =>
-  `${key}${args ? `|${args.name ?? ''}|${args.hosts ?? ''}` : ''}`;
+  `${key}${args ? `|${String(args.name ?? '')}` : ''}`;
 
 const identity: GhostPermissionItem = {
   key: 'network:secret:id:oidc-token',
   kind: 'network',
   labelKey: 'networkSecretOrganizationIdentity',
-  labelArgs: { name: 'Cindy Identity', hosts: 'a.x.test, b.x.test' },
+  labelArgs: { name: 'Cindy Identity' },
   detailKey: 'networkSecretOrganizationIdentityDetail',
-  detail: 'a.x.test\nb.x.test',
 };
 
 describe('identity permission title by install source', () => {
   it('uses the public wording for public plugins', () => {
     expect(permissionItemTitle(identity, t, 'public'))
-      .toBe('settings.ghosts.perm.networkSecretPublicIdentity|Cindy Identity|a.x.test, b.x.test');
+      .toBe('settings.ghosts.perm.networkSecretPublicIdentity|Cindy Identity');
   });
 
-  it('keeps the organization identity wording and adds hosts for organization plugins', () => {
+  it('keeps main\'s organization identity label for organization plugins', () => {
     expect(permissionItemTitle(identity, t, 'organization'))
-      .toBe('settings.ghosts.perm.networkSecretOrganizationIdentityHosts|Cindy Identity|a.x.test, b.x.test');
+      .toBe('settings.ghosts.perm.networkSecretOrganizationIdentity|Cindy Identity');
   });
 
   it('uses the neutral wording when the source is unknown', () => {
     expect(permissionItemTitle(identity, t))
-      .toBe('settings.ghosts.perm.networkSecretIdentityHosts|Cindy Identity|a.x.test, b.x.test');
+      .toBe('settings.ghosts.perm.networkSecretIdentity|Cindy Identity');
   });
 
-  it('keeps the legacy label when hosts are absent and leaves other items alone', () => {
-    const legacy = { ...identity, labelArgs: { name: 'Cindy Identity' } };
-    expect(permissionItemTitle(legacy, t, 'public'))
-      .toBe('settings.ghosts.perm.networkSecretOrganizationIdentity|Cindy Identity|');
+  it('leaves other items alone', () => {
     const other: GhostPermissionItem = { key: 'fs', kind: 'fs', labelKey: 'fsWrite' };
     expect(permissionItemTitle(other, t, 'public')).toBe('settings.ghosts.perm.fsWrite');
-  });
-
-});
-
-describe('receiving hosts of the identity permission', () => {
-  it('shows the hosts only in the title once the title lists them, and keeps them in the item data', () => {
-    expect(permissionItemDisplayedDetail(identity)).toBeUndefined();
-    expect(identity.detail).toBe('a.x.test\nb.x.test');
-    expect(permissionItemDisplayedDetail({ ...identity, labelArgs: { name: 'Cindy Identity' } })).toBe('a.x.test\nb.x.test');
-    const oauth: GhostPermissionItem = { key: 'network:secret:gh', kind: 'network', labelKey: 'networkSecretOauth', detail: 'repo' };
-    expect(permissionItemDisplayedDetail(oauth)).toBe('repo');
   });
 });
 
@@ -115,10 +100,23 @@ describe('identity source of an installed plugin', () => {
     expect(installedPluginIdentitySource({}, 'personal')).toBe('organization');
   });
 
-  it('renders the enterprise row exactly like main plus the receiving hosts', () => {
-    const zh = (key: string, args?: Record<string, unknown>) => key === 'settings.ghosts.perm.networkSecretOrganizationIdentityHosts'
-      ? `将使用你的 Cindy 企业身份作为凭证「${String(args?.name)}」，仅发送给 ${String(args?.hosts)}` : key;
+  it('renders the enterprise row with main\'s exact wording', () => {
+    const perm = zhCNCommon.settings.ghosts.perm;
+    expect(perm.networkSecretOrganizationIdentity).toBe('将使用你的 Cindy 企业身份作为凭证「{{name}}」');
+    const zh = (key: string, args?: Record<string, unknown>) =>
+      key === 'settings.ghosts.perm.networkSecretOrganizationIdentity'
+        ? perm.networkSecretOrganizationIdentity.replace('{{name}}', String(args?.name)) : key;
     expect(permissionItemTitle(identity, zh, installedPluginIdentitySource({ installationSource: { kind: 'local' }, namespace: 'acme' }, 'org')))
-      .toBe('将使用你的 Cindy 企业身份作为凭证「Cindy Identity」，仅发送给 a.x.test, b.x.test');
+      .toBe('将使用你的 Cindy 企业身份作为凭证「Cindy Identity」');
+  });
+
+  it('does not list receiving hosts in any identity wording', () => {
+    const perm = zhCNCommon.settings.ghosts.perm;
+    for (const line of [perm.networkSecretPublicIdentity, perm.networkSecretOrganizationIdentity, perm.networkSecretIdentity]) {
+      expect(line).not.toContain('{{hosts}}');
+    }
+    expect(perm).not.toHaveProperty('networkSecretOrganizationIdentityHosts');
+    expect(perm).not.toHaveProperty('networkSecretIdentityHosts');
+    expect(perm).not.toHaveProperty('identityUseHosts');
   });
 });

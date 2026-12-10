@@ -116,10 +116,10 @@ function identityScope(consent: Consent): "public" | "organization" | undefined 
 }
 
 function identityLabelKey(item: PluginPermissionItem, consent: Consent): string {
-  if (item.labelKey !== "networkSecretOrganizationIdentity" || !item.labelArgs?.hosts) return item.labelKey;
+  if (item.labelKey !== "networkSecretOrganizationIdentity") return item.labelKey;
   const scope = identityScope(consent);
-  return scope === "public" ? "networkSecretPublicIdentity"
-    : scope === "organization" ? "networkSecretOrganizationIdentityHosts" : "networkSecretIdentityHosts";
+  return scope === "organization" ? item.labelKey
+    : scope === "public" ? "networkSecretPublicIdentity" : "networkSecretIdentity";
 }
 
 export function pluginConsentPresentation(consent: Consent, t: Translate, deviceName?: string,
@@ -142,7 +142,7 @@ export function pluginConsentPresentation(consent: Consent, t: Translate, device
             defaultValue: "",
           })
         : "",
-      identityLabelKey(item, consent) === item.labelKey ? item.detail : "",
+      item.detail,
       ...pageFeatureLines(item.pageBrowserFeatures),
     ]
       .filter(Boolean)

@@ -6,7 +6,7 @@ import type { GhostManifest } from '../../../../shared/ghost';
 import enCommon from '../../../i18n/locales/en/common.json';
 import zhCNCommon from '../../../i18n/locales/zh-CN/common.json';
 import zhTWCommon from '../../../i18n/locales/zh-TW/common.json';
-import { pluginIdentityUse } from '../lib/pluginIdentityUse';
+import { showsPluginIdentityUse } from '../lib/pluginIdentityUse';
 import { PluginIdentityUseRow } from '../PluginIdentityUseRow';
 
 const auth = vi.hoisted(() => ({ user: null as unknown }));
@@ -32,41 +32,37 @@ function manifestWith(hosts: string[] | null): Pick<GhostManifest, 'network'> {
   } as Pick<GhostManifest, 'network'>;
 }
 
-describe('pluginIdentityUse', () => {
+describe('showsPluginIdentityUse', () => {
   const manifest = manifestWith(['b.x.test', 'a.x.test']);
 
-  it('returns null when the plugin does not declare a Cindy identity', () => {
-    expect(pluginIdentityUse(manifestWith(null), 'public', 'personal')).toBeNull();
-    expect(pluginIdentityUse(undefined, 'public', 'personal')).toBeNull();
+  it('is false when the plugin does not declare a Cindy identity', () => {
+    expect(showsPluginIdentityUse(manifestWith(null), 'public', 'personal')).toBe(false);
+    expect(showsPluginIdentityUse(undefined, 'public', 'personal')).toBe(false);
   });
 
-  it('lists sorted receiving hosts', () => {
-    expect(pluginIdentityUse(manifest, 'public', 'personal')?.hosts).toEqual(['a.x.test', 'b.x.test']);
-  });
-
-  it('is provided automatically under a personal identity for public plugins', () => {
-    expect(pluginIdentityUse(manifest, 'public', 'personal')?.authorization).toBe('personal');
+  it('is true for a public plugin under a personal identity', () => {
+    expect(showsPluginIdentityUse(manifest, 'public', 'personal')).toBe(true);
   });
 
   it.each(['public', 'organization', 'local', 'custom', undefined] as const)(
     'shows nothing under an enterprise identity, as on main (%s)',
     (origin) => {
-      expect(pluginIdentityUse(manifest, origin, 'org')).toBeNull();
+      expect(showsPluginIdentityUse(manifest, origin, 'org')).toBe(false);
     },
   );
 
   it.each(['personal', null] as const)('leaves organization plugins as they were before public identity (%s)', (membershipKind) => {
-    expect(pluginIdentityUse(manifest, 'organization', membershipKind)).toBeNull();
+    expect(showsPluginIdentityUse(manifest, 'organization', membershipKind)).toBe(false);
   });
 
   it.each(['local', 'custom', undefined] as const)('shows nothing for a %s plugin, which never receives a public identity', (origin) => {
     for (const membershipKind of ['personal', null] as const) {
-      expect(pluginIdentityUse(manifest, origin, membershipKind)).toBeNull();
+      expect(showsPluginIdentityUse(manifest, origin, membershipKind)).toBe(false);
     }
   });
 
-  it('lists the hosts without stating an authorization for a signed-out user', () => {
-    expect(pluginIdentityUse(manifest, 'public', null)).toEqual({ hosts: ['a.x.test', 'b.x.test'], authorization: null });
+  it.each([null, undefined] as const)('shows nothing for a signed-out user (%s)', (membershipKind) => {
+    expect(showsPluginIdentityUse(manifest, 'public', membershipKind)).toBe(false);
   });
 });
 
@@ -77,11 +73,17 @@ describe('PluginIdentityUseRow', () => {
     expect(view.container.textContent).toBe('');
   });
 
-  it('shows the hosts and the personal authorization text', () => {
+  it('shows only the personal identity text without listing receiving hosts', () => {
     auth.user = { membershipKind: 'personal' };
-    render(<PluginIdentityUseRow manifest={manifestWith(['b.x.test', 'a.x.test'])} origin="public" />);
-    expect(screen.getByText('settings.ghosts.perm.identityUseHosts|a.x.test, b.x.test')).toBeTruthy();
+    const view = render(<PluginIdentityUseRow manifest={manifestWith(['b.x.test', 'a.x.test'])} origin="public" />);
     expect(screen.getByText('settings.ghosts.perm.identityUsePersonal')).toBeTruthy();
+    expect(view.container.textContent).not.toMatch(/x\.test/);
+  });
+
+  it('renders nothing for a public plugin when signed out', () => {
+    auth.user = null;
+    const view = render(<PluginIdentityUseRow manifest={manifestWith(['a.x.test'])} origin="public" />);
+    expect(view.container.textContent).toBe('');
   });
 
   it.each(['public', 'organization'] as const)('renders nothing under an enterprise identity (%s plugin)', (origin) => {
@@ -120,7 +122,7 @@ describe('zh-TW Cindy identity wording', () => {
   it('uses 身分, 權杖 and 測試 wording consistently in the identity strings', () => {
     const perm = zhTWCommon.settings.ghosts.perm;
     const forge = zhTWCommon.settings.ghosts.forgeOidcInstallConfirm;
-    const lines = [perm.networkSecretPublicIdentity, perm.networkSecretOrganizationIdentityHosts, perm.networkSecretIdentityHosts,
+    const lines = [perm.networkSecretPublicIdentity, perm.networkSecretIdentity,
       perm.identityUseTitle, perm.identityUsePersonal,
       forge.debugTitle, forge.debugDescription, forge.debugHostsLabel, forge.debugConfirm, forge.debugCancel];
     for (const line of lines) {
