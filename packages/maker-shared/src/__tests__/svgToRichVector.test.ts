@@ -399,6 +399,27 @@ describe('svgToRichVector — malformed and edge input', () => {
     expect(stretched.ok && stretched.lossy).toBe(true);
   });
 
+  it('marks a non-default preserveAspectRatio on the root svg as lossy', () => {
+    const stretched = svgToRichVector(
+      '<svg viewBox="0 0 10 10" width="100" height="50" preserveAspectRatio="none"><rect width="10" height="10"/></svg>',
+    );
+    expect(stretched.ok && stretched.lossy).toBe(true);
+    const plain = svgToRichVector('<svg viewBox="0 0 10 10" preserveAspectRatio="xMidYMid meet"><rect width="10" height="10"/></svg>');
+    expect(plain.ok && plain.lossy).toBe(false);
+  });
+
+  it('marks inline tspan font changes that the preview cannot draw as lossy', () => {
+    const styled = svgToRichVector(
+      '<svg viewBox="0 0 80 20"><text y="15" font-size="12">Total <tspan font-size="18" font-weight="bold">42</tspan></text></svg>',
+    );
+    expect(styled.ok && styled.lossy).toBe(true);
+    expect(styled.ok && styled.dropped).toContain('text:style');
+    const positioned = svgToRichVector(
+      '<svg viewBox="0 0 80 40"><text y="15" font-size="12">Title<tspan x="0" dy="20" font-size="18">42</tspan></text></svg>',
+    );
+    expect(positioned.ok && positioned.dropped).not.toContain('text:style');
+  });
+
   it('marks text dropped after a segment reaches the limit exactly', () => {
     const result = svgToRichVector(
       `<svg viewBox="0 0 10 10"><text y="5">${'a'.repeat(1000)}<tspan>important suffix</tspan></text></svg>`,

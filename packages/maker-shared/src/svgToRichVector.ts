@@ -641,6 +641,7 @@ class Converter {
     this.index();
     const rootAttrs = attrMap(this.root);
     this.render(this.root, ROOT_STATE, 0, [], true);
+    this.checkAspect(rootAttrs.get('preserveaspectratio'));
     if (!this.emitted.length) return { ok: false, reason: 'no-shapes' };
     const viewBox = this.viewBox(rootAttrs);
     const alt = this.alt(rootAttrs);
@@ -922,9 +923,13 @@ class Converter {
     return parts.join(' ') || undefined;
   }
 
-  private fitViewBox(vb: number[], w: number, h: number, aspect: string | undefined): string {
+  private checkAspect(aspect: string | undefined): void {
     const mode = (aspect ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
     if (mode && mode !== 'xmidymid' && mode !== 'xmidymid meet') this.drop('property:preserveAspectRatio', true);
+  }
+
+  private fitViewBox(vb: number[], w: number, h: number, aspect: string | undefined): string {
+    this.checkAspect(aspect);
     const scale = Math.min(w / vb[2], h / vb[3]);
     const dx = (w - vb[2] * scale) / 2,
       dy = (h - vb[3] * scale) / 2;
@@ -1295,6 +1300,14 @@ class Converter {
       const segments = this.textSegments(line.parts);
       const text = segments.map((segment) => segment.text).join('');
       if (!text) continue;
+      if (
+        segments.some(
+          (segment) =>
+            segment.text.trim() &&
+            (segment.state.fontSize !== line.state.fontSize || segment.state.fontWeight !== line.state.fontWeight),
+        )
+      )
+        this.drop('text:style', true);
       const lead = segments.find((segment) => segment.text.trim())?.state ?? line.state;
       const leadFill = lead.fill.t === 'currentcolor' ? lead.color : lead.fill;
       const painted = this.paintProps({ ...line.state, fill: leadFill, fillOpacity: lead.fillOpacity }, 'text');
