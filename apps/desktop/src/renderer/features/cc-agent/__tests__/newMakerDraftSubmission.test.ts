@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
+import { worktreeCreationStore } from '@/lib/worktreeCreationStore';
 import { shouldApplyControlledDraftMirror } from '../draftModelPending';
 import { describe, expect, it, vi } from 'vitest';
 import { Schema } from '@tiptap/pm/model';
@@ -735,7 +736,7 @@ async function submit(options: {
     sessionService: { touchUserSend: vi.fn(async () => {}), get: async () => ({ status: 'active' }), update: async () => {} },
     crossAgentConvertService: { detect: async () => ({ items: [] }) },
     refreshWorktreeForSession: async () => {},
-    worktreeCreationStore: { clear: finishWorktree, set: (_id: string, state: { status: string }) => {
+    worktreeCreationStore: { holdFirstInputHandoff: worktreeCreationStore.holdFirstInputHandoff, clear: finishWorktree, set: (_id: string, state: { status: string }) => {
       if (state.status === 'failed') finishWorktree();
     } },
     saveComposerDraft: vi.fn(),
@@ -939,6 +940,7 @@ describe('new-task team submission', () => {
     expect(result.environment.navigate).toHaveBeenCalledOnce();
     expect(result.clearDraft).not.toHaveBeenCalled();
     expect(result.environment.orcaTeamEnableRuns.noteLeadInputSent).not.toHaveBeenCalled();
+    expect(worktreeCreationStore.get('created')).toBeUndefined();
     expect(result.environment.restoreRemoteOptimisticDraft).toHaveBeenCalledExactlyOnceWith('created', expect.objectContaining({
       text: plainTextToTiptapDoc('hello goal'),
     }));

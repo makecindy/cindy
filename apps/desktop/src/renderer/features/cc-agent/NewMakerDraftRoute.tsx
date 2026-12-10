@@ -7881,6 +7881,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           }
 
           let navigatedWithTeam = false;
+          let releaseFirstInputHandoff: (() => void) | undefined;
           try {
             if (bindLocalGroupBeforeSend) {
               await prepareModelGroup(newSession.id);
@@ -7914,6 +7915,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             }
 
             if (newTaskTeam) {
+              releaseFirstInputHandoff = worktreeCreationStore.holdFirstInputHandoff(newSession.id);
               handOffDraftToSession();
               navigateToSession();
               navigatedWithTeam = true;
@@ -7940,6 +7942,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               if (!ranges) return undefined;
               return rebaseInlineRangesAfterSlashCommandRewrite(ranges, message, dispatchedMessage);
             };
+            if (newTaskTeam && !isCurrentDataOwner()) return;
             const acceptTeamLeadInput = shouldEnableCollab && effectiveCollab.team
               ? orcaTeamEnableRuns.captureLeadInputAcceptance(newSession.id) : undefined;
             const sendPromise = makerChatStore.sendMessage(
@@ -7970,8 +7973,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               handOffDraftToSession();
               navigateToSession();
             }
-            void sendPromise.then(
+            const delivery = sendPromise.then(
               (accepted) => {
+                if (newTaskTeam && !isCurrentDataOwner()) return;
                 if (accepted) {
                   acceptTeamLeadInput?.();
                   opts?.onAccepted?.();
@@ -7990,17 +7994,22 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 }
               },
               (err) => {
+                if (newTaskTeam && !isCurrentDataOwner()) return;
                 log.error('[draft send]', err);
                 restoreFirstMessageDraft();
               },
             );
+            if (navigatedWithTeam) await delivery;
           } catch (err) {
+            if (newTaskTeam && !isCurrentDataOwner()) return;
             log.error('[draft send]', err);
             restoreFirstMessageDraft();
             if (!navigatedWithTeam) {
               handOffDraftToSession();
               navigateToSession();
             }
+          } finally {
+            releaseFirstInputHandoff?.();
           }
         } catch (err) {
           if (optimisticTitleSessionId) emitAutoTitlePreviewCleared(optimisticTitleSessionId);
@@ -8138,6 +8147,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       let goalSessionId: string | null = null;
       let optimisticGoalTitle: string | null = null;
       let remoteGoalTitlePreviewId: string | null = null;
+      let releaseFirstInputHandoff: (() => void) | undefined;
       try {
         const selectedWorktree = { ...wtRef.current };
         const selectedWorkingDir =
@@ -8801,6 +8811,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         }
         if (newTaskTeam) {
           if (!isCurrentDataOwner()) return;
+          releaseFirstInputHandoff = worktreeCreationStore.holdFirstInputHandoff(newSession.id);
           navigate(`/cc-agent/${newSession.id}`, { replace: true, flushSync: true });
           const team = await startNewTaskTeam(newSession.id, newTaskTeam, objective);
           if (!isCurrentDataOwner()) return;
@@ -8876,6 +8887,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         }
         throw error;
       } finally {
+        releaseFirstInputHandoff?.();
         setWtCreatingInfo(null);
         markSendInFlight(false);
       }

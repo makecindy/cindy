@@ -3181,6 +3181,7 @@ function CCAgentSessionContent({
   }, [historyLoaded, remoteDeviceId, sessionId, viewVisible]);
   const worktreePreparing =
     worktreeCreation?.status === 'creating' ||
+    worktreeCreation?.status === 'handing-off-first-input' ||
     (worktreeCreation?.status === 'failed' && worktreeCreation.canRetry === true);
 
   const [remoteHandoffPreparing, setRemoteHandoffPreparing] = useState(false);
