@@ -420,7 +420,7 @@ import { composerModelLabel, effortLabelFromRuntime, rowFastEditable } from '@/s
 import { isModelCatalogPending, useModelDisplayName } from '@/session/modelDisplayNameCache';
 import {
   buildMobileModelSections,
-  isSelectedSourceDisconnected,
+  isSessionComposerSourceDisconnected,
   resolveRowSelection,
   type ProviderModelRow,
 } from '@/session/providerModelSections';
@@ -517,6 +517,7 @@ import {
 } from '@/session/composerDraftStore';
 import {
   appendComposerNode,
+  applyRemoteSyncedDraftText,
   composerDocumentsEqual,
   composerDocumentHasContent,
   composerDocumentFromEncodedMessage,
@@ -530,6 +531,7 @@ import {
   reconcileComposerProjectedText,
   reconcileComposerVoiceDraft,
   replaceComposerTextRange,
+  resolveComposerDraftSyncAction,
   serializeComposerDocument,
   sessionLinkComposerNode,
   slashCommandTextNode,
@@ -2807,7 +2809,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       providers: catalog?.providers ?? EMPTY_PROVIDER_VIEWS,
       modelVisibilityOverrides: catalog?.modelVisibilityOverrides,
       loading: !catalog || catalog.status === 'loading',
-      error: null,
+      error: catalog?.status === 'error' ? 'remote-catalog-error' : null,
+      ready: catalog?.status === 'ready',
+      unsupported: false,
     };
   }, [composerDeviceProviders, remoteAgentCatalogs]);
   const currentAgentCatalog = useMemo(
@@ -2973,24 +2977,25 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         : null,
     [composerModelSections],
   );
-  const composerSelectedSourceDisconnected = useMemo(() => {
-    if (!composerDisplaySession || currentSession?.modelGroupBinding?.pendingSwitch) return false;
-    return isSelectedSourceDisconnected({
-      providers: composerAgentCatalog.providers,
-      providerId: composerDisplaySession.providerId,
-      modelId: composerDisplaySession.model,
+  const composerSelectedSourceDisconnected = useMemo(
+    () => isSessionComposerSourceDisconnected({
+      session: composerDisplaySession,
       agentKind: composerDisplayAgentKind,
-      loading: composerAgentCatalog.loading,
-      error: composerAgentCatalog.error,
-    });
-  }, [
-    composerAgentCatalog.error,
-    composerAgentCatalog.loading,
-    composerAgentCatalog.providers,
-    composerDisplaySession,
-    composerDisplayAgentKind,
-    currentSession?.modelGroupBinding?.pendingSwitch,
-  ]);
+      catalog: composerAgentCatalog,
+      pluginEngineActive: Boolean(pluginEngineSwitchIntent) || (pluginEngineTask && !agentSwitchIntent),
+      pendingModelGroupSwitch: Boolean(currentSession?.modelGroupBinding?.pendingSwitch),
+      agentSwitchPending: Boolean(agentSwitchIntent),
+    }),
+    [
+      agentSwitchIntent,
+      composerAgentCatalog,
+      composerDisplayAgentKind,
+      composerDisplaySession,
+      currentSession?.modelGroupBinding?.pendingSwitch,
+      pluginEngineSwitchIntent,
+      pluginEngineTask,
+    ],
+  );
   const composerPillSourceProvider = useMemo(() => {
     if (!composerSelectedSourceDisconnected) return composerActiveSourceProvider;
     return (
@@ -3271,6 +3276,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         deviceId,
         deviceName,
         deviceExplicit: '1',
+        sessionEntry: 'drillDown',
         draft: buildErrorDiagnosisPrompt(t, buildMobileSessionDeepLink(sessionId), source),
       },
     });
@@ -3330,6 +3336,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     value: ComposerDocument,
     options?: { persist?: boolean },
   ) => {
+    const previousProjected = draftRef.current;
     composerDocumentRef.current = value;
     const projected = composerDocumentProjectedText(value);
     draftRef.current = projected;
@@ -3344,10 +3351,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (options?.persist !== false) {
       saveComposerDocumentDraft(sessionId, value);
       saveComposerDraft(sessionId, projected);
-      if (sendInFlightRef.current && projected.trim().length === 0) {
-        syncedComposerDraftRef.current?.clearSyncedDraft('sent');
-      } else {
-        syncedComposerDraftRef.current?.syncText(projected);
+      const syncAction = resolveComposerDraftSyncAction(
+        previousProjected,
+        value,
+        sendInFlightRef.current,
+      );
+      if (syncAction.kind === 'clear') {
+        syncedComposerDraftRef.current?.clearSyncedDraft(syncAction.reason);
+      } else if (syncAction.kind === 'syncText') {
+        syncedComposerDraftRef.current?.syncText(syncAction.text);
       }
     }
   }, [composerDraftSource, sessionId, voiceDictationMarks, voiceDictationScope]);
@@ -4235,8 +4247,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     focused: creationScreenFocused,
     sending,
     connectionEpoch,
-    onReady: (params) => router.replace({ pathname: '/sessions/new', params: {
-      ...params,
+    onReady: (retryParams) => router.replace({ pathname: '/sessions/new', params: {
+      ...retryParams,
+      ...(params.sessionEntry === 'drillDown' ? { sessionEntry: 'drillDown' } : {}),
       creationError: creationTask?.error ?? t('session.screen.createFailedDefault'),
     } }),
     onError: (err) => setError(t('session.screen.createFailedNotice', { message: formatRemoteError(err) })),
@@ -5117,7 +5130,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     getCurrentText: () => draftRef.current,
     getCurrentAttachments: () => attachmentsRef.current,
     onApplyRemoteText: (text) => {
-      replaceComposerDraft(text, { persist: true });
+      const next = applyRemoteSyncedDraftText(composerDocumentRef.current, text);
+      if (next !== composerDocumentRef.current) {
+        applyComposerDocument(next, { persist: true });
+      }
     },
     onApplyRemoteAttachments: (nextAttachments) => {
       attachmentsRef.current = nextAttachments;
@@ -11350,6 +11366,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           deviceId,
           deviceName,
           recoverySessionId: sessionId,
+          ...(params.sessionEntry === 'drillDown' ? { sessionEntry: 'drillDown' } : {}),
           creationError: message,
         },
       });
@@ -11360,7 +11377,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     } finally {
       release?.();
     }
-  }, [auth.getAccessToken, probeFailedOutboxCreationForEdit, deviceId, deviceName, maker, router, sessionId, t]);
+  }, [auth.getAccessToken, probeFailedOutboxCreationForEdit, deviceId, deviceName, maker, params.sessionEntry, router, sessionId, t]);
 
   const forkAtMessage = useCallback((clientId: string, draft?: MobileMessageDraft) => {
     if (!deviceId || messageActionBusy) return;
@@ -13654,8 +13671,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           onSelectSession={handleDrawerSelectSession}
           open={sessionListDrawerOpen}
           topInset={sessionListDrawerTopInset}
-          retainedHeight={liveScreensFocused && sessionListDrawerFloating && adaptiveWindow.reservedRegionsSupported
-            && adaptiveWindow.regularWidth && adaptiveWindow.regions.some(region => region.kind === 'occlusion')
+          retainedHeight={liveScreensFocused && sessionListDrawerFloating && Platform.OS === 'ios'
             ? Math.max(1, adaptiveWindow.height - (sessionListDrawerTopInset ?? insets.top)) : undefined}
           width={sessionListDrawerWidthRef.current}
           resize={paneLayout.persistent ? undefined : sessionListDrawerResize}

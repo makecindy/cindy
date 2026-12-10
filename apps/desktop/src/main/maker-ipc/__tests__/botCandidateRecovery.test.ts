@@ -18,10 +18,12 @@ import {
 import {
   ACCOUNT_SWITCH_RESUME_DELAY_MS,
   createInterruptedTurnAutoResumeHooks,
+  type InterruptedTurnAutoResumeHookPorts,
 } from '../interruptedTurnAutoResumeHooks';
+import { isLocalSleepExecution } from '../../sleepAware.js';
 
 
-function harness(bot = true, settlePausedResumeIntoHistory?: true) {
+function harness(bot = true, settlePausedResumeIntoHistory?: true, sleep?: Pick<InterruptedTurnAutoResumeHookPorts<object>, 'sleepGate' | 'isLocalSleepExecution'>) {
   const item = { clientId: 'input', createOpts: {} };
   let current = true;
   let scheduled: (() => Promise<void>) | undefined;
@@ -55,6 +57,7 @@ function harness(bot = true, settlePausedResumeIntoHistory?: true) {
   const botFallbackInputs = new WeakSet<object>();
   const hooks = createInterruptedTurnAutoResumeHooks({
     ...deps, botFallbackInputs,
+    ...sleep,
     ...(settlePausedResumeIntoHistory && { settlePausedResumeIntoHistory }),
     providerGroupHeldErrors: { stash: vi.fn() }, providerGroupHeldTerminals: { stash: vi.fn() },
     pendingSchedulerAutoResumeRunBySession: new Map(), notifySchedulerAutoResumeFailed: vi.fn(),
@@ -74,6 +77,47 @@ function harness(bot = true, settlePausedResumeIntoHistory?: true) {
 }
 
 describe('Bot candidate recovery', () => {
+  it.each([
+    { createOpts: { agentDeviceId: 'other-device' } },
+    { createOpts: { remoteHostId: 'remote-host' } },
+    { createOpts: {}, sharedTaskAuthor: { displayName: 'Collaborator' } },
+  ])('continues an existing remote or shared retry during local sleep (%j)', async route => {
+    const subscribeAwake = vi.fn(() => () => {});
+    const h = harness(true, undefined, {
+      sleepGate: { isHeld: () => true, subscribeAwake },
+      isLocalSleepExecution: item => isLocalSleepExecution(item, 'self'),
+    });
+    Object.assign(h.item, route);
+    h.onResumableTurnError('s', { errorStatus: 503 }, h.item);
+    await h.run();
+    expect(h.fallback).toHaveBeenCalledOnce();
+    expect(h.resume).toHaveBeenCalledWith('s', 1);
+    expect(subscribeAwake).not.toHaveBeenCalled();
+  });
+
+  it.each(['before fallback', 'after fallback'] as const)('holds a local retry if sleep starts %s', async phase => {
+    let held = phase === 'before fallback';
+    const subscribed = Promise.withResolvers<() => void>();
+    const h = harness(true, undefined, {
+      sleepGate: { isHeld: () => held, subscribeAwake(listener) { subscribed.resolve(listener); return () => {}; } },
+      isLocalSleepExecution: item => isLocalSleepExecution(item, 'self'),
+    });
+    Object.assign(h.item.createOpts, { agentDeviceId: 'self' });
+    if (!held) h.fallback.mockImplementationOnce(async () => {
+      held = true;
+      return { session: null, outcome: 'switched' };
+    });
+    h.onResumableTurnError('s', { errorStatus: 503 }, h.item);
+    const retry = h.run();
+    const awake = await subscribed.promise;
+    expect(h.resume).not.toHaveBeenCalled();
+    expect(h.fallback).toHaveBeenCalledTimes(phase === 'before fallback' ? 0 : 1);
+    held = false;
+    awake();
+    await retry;
+    expect(h.resume).toHaveBeenCalledWith('s', 1);
+  });
+
   it('runs an unpaused retry after route selection without surfacing the held error', async () => {
     const h = harness();
     h.onResumableTurnError('s', { errorStatus: 503 }, h.item);

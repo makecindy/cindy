@@ -384,14 +384,16 @@ export class AcpAgent extends BaseAgent {
         return null;
       }
     };
+    const capabilitiesAllowed = !reviewMode && !application && !isolatedBotProfile(opts.botRuntimeProfile);
+    const skillsAllowed = capabilitiesAllowed && (!hosted || hosted.acpSkillsAllowed === true);
     const readSkills = () => this.readSessionSkills(opts.workingDir, hosted, logger);
     const loadCapabilitiesForBriefing = async (): Promise<{ pluginRoster: string; skills: readonly PluginEngineBriefingSkill[] } | null> => {
-      if (reviewMode || application || isolatedBotProfile(opts.botRuntimeProfile)) return null;
+      if (!capabilitiesAllowed) return null;
       return {
         pluginRoster: hosted
           ? deviceHostedGhostRoster(hosted, opts.ghostRosterSnapshot, () => '')
           : this.readPluginRoster(opts.workingDir, logger),
-        skills: await readSkills(),
+        skills: skillsAllowed ? await readSkills() : [],
       };
     };
     const renderMemoryText = (
@@ -440,7 +442,7 @@ export class AcpAgent extends BaseAgent {
     const initialContextWatermark = watermarkStore && opts.resumeSessionId
       ? watermarkStore.read(opts.resumeSessionId)
       : undefined;
-    const expandSlashInvocation = reviewMode || isolatedBotProfile(opts.botRuntimeProfile) || application ? undefined
+    const expandSlashInvocation = !skillsAllowed ? undefined
       : (text: string) => expandPluginEngineSkillInvocation(
           text,
           readSkills,
@@ -599,8 +601,10 @@ export class AcpAgent extends BaseAgent {
       const session = await open();
       if (observeDetails) session.observeReportedModelDetails(observeDetails);
       this.acpDeps.observeResumeSupport?.(harnessKey, session.canResumeAfterClose());
-      this.acpDeps.onSessionCapabilities?.(harnessKey, session.capabilities);
-      session.onCapabilitiesChange((capabilities) => this.acpDeps.onSessionCapabilities?.(harnessKey, capabilities));
+      if (!hostProviderId) {
+        this.acpDeps.onSessionCapabilities?.(harnessKey, session.capabilities);
+        session.onCapabilitiesChange((capabilities) => this.acpDeps.onSessionCapabilities?.(harnessKey, capabilities));
+      }
       return session;
     } catch (error) {
       disposeBridge();
