@@ -260,6 +260,7 @@ export function useSyncedComposerDraft(
   const { deviceId, sessionKey, connected, paused = false } = options;
 
   const revisionRef = useRef(0);
+  const lastAppliedClearRevisionRef = useRef(0);
   const syncedAttachmentIdsRef = useRef<Set<string>>(new Set());
   const cachedHostAttachmentsRef = useRef<ComposerDraftAttachment[]>([]);
   const pendingRemovedIdsRef = useRef<Set<string>>(new Set());
@@ -515,6 +516,7 @@ export function useSyncedComposerDraft(
         if (op === 'addAttachment' || op === 'removeAttachment') {
           const hasUnsyncedLocalText = localPending !== null;
           const merged = mergeAttachmentsWithLocal(record.attachments);
+          if (hasUnsyncedLocalText) deferredRemoteTextRef.current = record;
           optionsRef.current.onApplyRemoteAttachments(merged);
           if (persist) {
             persistLocalSnapshot(
@@ -825,6 +827,45 @@ export function useSyncedComposerDraft(
         }
         const localPending = getPendingText(targetDeviceId, targetSessionKey);
         if (res.revision < revisionRef.current && localPending !== submittedPending) return;
+        const rejected = !res.applied && res.draft === null;
+        if (rejected && localPending === submittedPending) {
+          const pendingClear = getPendingClearFlight(targetDeviceId, targetSessionKey);
+          const outstandingLocalClear = (localDraftScopes.get(scopeKey)?.outstanding ?? 0) > 0;
+          const emptyNoop = text.trim().length === 0;
+          if (!emptyNoop && (pendingClear || outstandingLocalClear ||
+            res.revision <= Math.max(baseRevision, localClearRevisionRef.current))) {
+            return;
+          }
+          pendingTextRef.current = null;
+          forgetLocalDraftTextEdit(targetDeviceId, targetSessionKey);
+          revisionRef.current = Math.max(revisionRef.current, res.revision);
+          const cachedBeforeReplay = readSyncedComposerDraftSync(targetDeviceId, targetSessionKey);
+          if (cachedBeforeReplay?.dirtyText) {
+            writeSyncedComposerDraft(targetDeviceId, targetSessionKey, {
+              ...cachedBeforeReplay,
+              dirtyText: undefined,
+            }, { immediate: true });
+          }
+          const deferredRecord = deferredRemoteTextRef.current;
+          if (deferredRecord && deferredRecord.revision > res.revision) {
+            applyRecord(targetDeviceId, targetSessionKey, deferredRecord, 'setText', {
+              persist: true,
+              acknowledgedEdit: submittedPending,
+            });
+            return;
+          }
+          if (emptyNoop) {
+            lastAppliedClearRevisionRef.current = Math.max(lastAppliedClearRevisionRef.current, res.revision);
+            writeSyncedComposerDraft(targetDeviceId, targetSessionKey, null, { immediate: true });
+            return;
+          }
+          if (res.clearedAt !== undefined || res.revision > baseRevision) {
+            lastAppliedClearRevisionRef.current = Math.max(lastAppliedClearRevisionRef.current, res.revision);
+            writeSyncedComposerDraft(targetDeviceId, targetSessionKey, null, { immediate: true });
+            clearPresentation();
+          }
+          return;
+        }
         revisionRef.current = Math.max(revisionRef.current, res.revision);
         const confirmed = res.applied || (!res.draft && text.trim().length === 0);
         const matchesSubmitted = confirmed || res.draft?.text === text;
@@ -953,7 +994,7 @@ export function useSyncedComposerDraft(
 
   const applyCleared = useCallback(
     (targetDeviceId: string, targetSessionKey: string, revision: number, sourceDeviceId?: string) => {
-      if (revision < revisionRef.current) return;
+      if (revision < revisionRef.current || revision <= lastAppliedClearRevisionRef.current) return;
       const localDeviceId = optionsRef.current.localDeviceId;
       const isLocalEcho = Boolean(localDeviceId && sourceDeviceId === localDeviceId);
       const pending = getPendingClearFlight(targetDeviceId, targetSessionKey);
@@ -978,6 +1019,7 @@ export function useSyncedComposerDraft(
           }
           revisionRef.current = revision;
           localClearRevisionRef.current = revision;
+          lastAppliedClearRevisionRef.current = Math.max(lastAppliedClearRevisionRef.current, revision);
           locallyClearedRef.current = true;
           clearPresentation();
           return;
@@ -987,6 +1029,7 @@ export function useSyncedComposerDraft(
       }
       if (revision <= localClearRevisionRef.current) return;
       revisionRef.current = revision;
+      lastAppliedClearRevisionRef.current = Math.max(lastAppliedClearRevisionRef.current, revision);
       forgetLocalDraftTextEdit(targetDeviceId, targetSessionKey);
       writeSyncedComposerDraft(targetDeviceId, targetSessionKey, null, { immediate: true });
       clearPresentation();
@@ -1002,6 +1045,7 @@ export function useSyncedComposerDraft(
     textFlushRef.current = 'idle';
     const epoch = scopeEpochRef.current;
     revisionRef.current = 0;
+    lastAppliedClearRevisionRef.current = 0;
     syncedAttachmentIdsRef.current = new Set();
     cachedHostAttachmentsRef.current = [];
     pendingRemovedIdsRef.current = new Set();
