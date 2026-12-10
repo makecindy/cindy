@@ -464,6 +464,52 @@ describe('useSyncedComposerDraft', () => {
     expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBeUndefined();
   });
 
+  it.each(['receipt first', 'peer first'])('settles a shared text receipt after its writer unmounts (%s)', async order => {
+    const deviceId = 'mac-mini';
+    const sessionKey = 'unmounted-receipt';
+    const draft = (text: string, revision: number) => ({ sessionKey, text, revision, updatedAt: revision * 1000, attachments: [] });
+    let hostDraft = draft('initial', 1);
+    const writes: Array<{ text: string; baseRevision?: number }> = [];
+    let resolveWrite!: (value: unknown) => void;
+    const composers = Array.from({ length: 2 }, () => ({ text: '', result: undefined as UseSyncedComposerDraftResult | undefined }));
+    function Composer({ index }: { index: number }) {
+      const state = composers[index];
+      const invoke = async (_deviceId: string, channel: string, args: unknown[]) => {
+        if (channel === COMPOSER_DRAFT_GET_CHANNEL) return { sessionKey, revision: hostDraft.revision, draft: hostDraft };
+        const { text, baseRevision } = args[0] as { text: string; baseRevision?: number };
+        writes.push({ text, baseRevision });
+        if (index === 0) return new Promise(resolve => { resolveWrite = resolve; });
+        hostDraft = draft(text, hostDraft.revision + 1);
+        return { applied: true, revision: hostDraft.revision, draft: hostDraft };
+      };
+      state.result = useSyncedComposerDraft({
+        deviceId, sessionKey, connected: true, invoke: invoke as RemoteInvoke,
+        getCurrentText: () => state.text, getCurrentAttachments: () => [],
+        onApplyRemoteText: text => { state.text = text; },
+        onApplyRemoteAttachments: () => {}, onRemoteCleared: () => { state.text = ''; },
+      });
+      return null;
+    }
+    const render = (showWriter: boolean) => act(() => root.render(<>
+      {showWriter && <Composer key="writer" index={0} />}
+      <Composer key="retained" index={1} />
+    </>));
+    render(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    composers[0].text = 'A';
+    composers[0].result!.syncText('A');
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(writes).toEqual([{ text: 'A', baseRevision: 1 }]);
+    render(false);
+    hostDraft = draft('B', 3);
+    if (order === 'peer first') act(() => emitPush(deviceId, { sessionKey, op: 'setText', draft: hostDraft, revision: 3, updatedAt: 3000 }));
+    await act(async () => { resolveWrite({ applied: true, revision: 2, draft: draft('A', 2) }); });
+    if (order === 'receipt first') act(() => emitPush(deviceId, { sessionKey, op: 'setText', draft: hostDraft, revision: 3, updatedAt: 3000 }));
+    expect.soft(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBeUndefined();
+    expect(writes).toHaveLength(1);
+    expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({ text: 'B', revision: 3 });
+  });
+
   it.each(['receipt first', 'peer first'])('accepts a peer draft across an empty no-op without a matching push (%s)', async (order) => {
     const deviceId = 'mac-mini';
     const sessionKey = 'empty-no-op';

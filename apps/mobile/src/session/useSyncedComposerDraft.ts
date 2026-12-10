@@ -125,6 +125,8 @@ interface PendingDraftText {
 interface LocalDraftScope {
   pending?: PendingClearFlight;
   textEdit?: PendingDraftText;
+  submittedEdit?: PendingDraftText;
+  latestRemote?: ComposerDraftRecord;
   outstanding: number;
   submittedText?: string;
 }
@@ -144,7 +146,7 @@ function getOrCreateLocalDraftScope(key: string): LocalDraftScope {
 }
 
 function releaseIdleDraftScope(key: string, scope: LocalDraftScope): void {
-  if (localDraftScopes.get(key) === scope && !scope.pending && !scope.textEdit && !scope.outstanding && scope.submittedText === undefined) {
+  if (localDraftScopes.get(key) === scope && !scope.pending && !scope.textEdit && !scope.submittedEdit && !scope.outstanding && scope.submittedText === undefined) {
     localDraftScopes.delete(key);
   }
 }
@@ -401,6 +403,48 @@ export function useSyncedComposerDraft(
     for (const listener of localComposerScopeListeners) listener(notice);
   }, []);
 
+  const settleSharedTextReceipt = useCallback((
+    targetDeviceId: string,
+    targetSessionKey: string,
+    submitted: PendingDraftText,
+    res: ComposerDraftMutateResult,
+  ) => {
+    const key = localDraftScopeKey(targetDeviceId, targetSessionKey);
+    const scope = localDraftScopes.get(key);
+    if (!scope || scope.submittedEdit !== submitted || scope.textEdit !== submitted) return false;
+    delete scope.submittedEdit;
+    delete scope.textEdit;
+    const newerRemote = scope.latestRemote && scope.latestRemote.revision > res.revision
+      ? scope.latestRemote
+      : undefined;
+    delete scope.latestRemote;
+    const current = readSyncedComposerDraftSync(targetDeviceId, targetSessionKey);
+    const confirmed = res.draft?.text ?? (res.applied ? submitted.text : current?.text ?? submitted.text);
+    writeSyncedComposerDraft(targetDeviceId, targetSessionKey, {
+      ...(current ?? {
+        deviceId: targetDeviceId,
+        sessionKey: targetSessionKey,
+        attachments: [],
+        updatedAt: submitted.updatedAt,
+      }),
+      text: newerRemote?.text ?? confirmed,
+      attachments: newerRemote?.attachments ?? res.draft?.attachments ?? current?.attachments ?? [],
+      revision: Math.max(current?.revision ?? 0, newerRemote?.revision ?? 0, res.revision),
+      updatedAt: Math.max(current?.updatedAt ?? 0, newerRemote?.updatedAt ?? 0, res.draft?.updatedAt ?? submitted.updatedAt),
+      dirtyText: undefined,
+    }, { immediate: true });
+    releaseIdleDraftScope(key, scope);
+    notifyLocalComposerScope({
+      type: 'text-write-finished',
+      owner: authOwnerGeneration.getMobileAuthOwner(),
+      deviceId: targetDeviceId,
+      sessionKey: targetSessionKey,
+      revision: Math.max(current?.revision ?? 0, newerRemote?.revision ?? 0, res.revision),
+    });
+    return true;
+  }, [notifyLocalComposerScope]);
+
+
   const canConfirmDraftText = useCallback((targetDeviceId: string, targetSessionKey: string, text: string) => {
     const scope = localDraftScopes.get(localDraftScopeKey(targetDeviceId, targetSessionKey));
     return !scope || (!scope.outstanding && (scope.submittedText === undefined || scope.submittedText === text));
@@ -415,6 +459,8 @@ export function useSyncedComposerDraft(
       applyOptions?: { persist?: boolean; acknowledgedEdit?: PendingDraftText },
     ) => {
       const sharedEntry = readSyncedComposerDraftSync(targetDeviceId, targetSessionKey);
+      const scope = getOrCreateLocalDraftScope(localDraftScopeKey(targetDeviceId, targetSessionKey));
+      if (record.revision > (scope.latestRemote?.revision ?? 0)) scope.latestRemote = record;
       const localPending = getPendingText(targetDeviceId, targetSessionKey);
       const sharedEdit = localDraftScopes.get(localDraftScopeKey(targetDeviceId, targetSessionKey))?.textEdit;
       const persist = applyOptions?.persist !== false && (!sharedEntry?.dirtyText || localPending !== null ||
@@ -710,6 +756,7 @@ export function useSyncedComposerDraft(
         const { text, updatedAt } = submittedPending;
         writeScope = getOrCreateLocalDraftScope(scopeKey);
         writeScope.submittedText = text;
+        writeScope.submittedEdit = submittedPending;
         const baseRevision = revisionRef.current;
         const res = await invokeMutate(targetDeviceId, {
           op: 'setText',
@@ -720,6 +767,11 @@ export function useSyncedComposerDraft(
         });
         delete writeScope.submittedText;
         if (res?.applied || res?.draft) completedRevision = res.revision;
+        const sharedWrite = localDraftScopes.get(scopeKey);
+        if (res && scopeEpochRef.current !== epoch && sharedWrite
+          && settleSharedTextReceipt(targetDeviceId, targetSessionKey, submittedPending, res)) {
+          return;
+        }
         if (
           !res ||
           !authOwnerGeneration.isMobileAuthOwnerCurrent(owner) ||
@@ -782,6 +834,7 @@ export function useSyncedComposerDraft(
       } catch {
       } finally {
         if (writeScope) {
+          if (writeScope.submittedEdit === submittedPending) delete writeScope.submittedEdit;
           delete writeScope.submittedText;
           releaseIdleDraftScope(scopeKey, writeScope);
           if (authOwnerGeneration.isMobileAuthOwnerCurrent(owner)) {
@@ -810,7 +863,7 @@ export function useSyncedComposerDraft(
         }
       }
     },
-    [applyRecord, canConfirmDraftText, flushPendingClearOnHost, getPendingClearFlight, getPendingText, invokeMutate, notifyLocalComposerScope, persistLocalSnapshot],
+    [applyRecord, canConfirmDraftText, flushPendingClearOnHost, getPendingClearFlight, getPendingText, invokeMutate, notifyLocalComposerScope, persistLocalSnapshot, settleSharedTextReceipt],
   );
 
   resumePendingTextRef.current = (targetDeviceId, targetSessionKey, epoch) => {
