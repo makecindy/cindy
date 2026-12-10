@@ -742,6 +742,14 @@ describe('mobile home desktop-first surface', () => {
     expect(automationTimerSource).toContain('position: \'absolute\'');
     expect(automationTimerSource).toContain('backgroundColor: colors.surfaceChip');
     expect(automationTimerSource).toContain('borderColor: colors.border');
+    const remoteDeviceIconStart = sessionRowSource.indexOf('testID={`home.sessionRemoteDeviceIcon.${item.session.id}`}');
+    expect(remoteDeviceIconStart).toBeGreaterThan(-1);
+    const remoteDeviceIconBlock = sessionRowSource.slice(
+      remoteDeviceIconStart,
+      sessionRowSource.indexOf('</View>', remoteDeviceIconStart),
+    );
+    expect(remoteDeviceIconBlock).toContain('<MonitorOff color={colors.textTertiary}');
+    expect(remoteDeviceIconBlock).not.toContain('colors.warningFg');
     expect(sessionRowSource).not.toContain('SessionBadge');
     expect(source).toContain('const HOME_SESSION_ROW_HEIGHT = 70;');
     expect(source).toContain('const HOME_SESSION_SINGLE_LINE_ROW_HEIGHT = 52;');

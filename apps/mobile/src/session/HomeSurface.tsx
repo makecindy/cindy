@@ -6619,7 +6619,7 @@ function HomeSessionRowInner({
                 testID={`home.sessionRemoteDeviceIcon.${item.session.id}`}
               >
                 {rowIdentity.isRemoteUnavailable ? (
-                  <MonitorOff color={colors.warningFg} size={iconSize.md} strokeWidth={iconStroke.thin} />
+                  <MonitorOff color={colors.textTertiary} size={iconSize.md} strokeWidth={iconStroke.thin} />
                 ) : (
                   <LinkedMobileDeviceIcon
                     deviceId={projectDeviceId}
