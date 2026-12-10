@@ -375,6 +375,39 @@ describe('team favorites', () => {
     expect(submit.mock.calls[0][0][0].values).toMatchObject({ executionDeviceId: 'remote', remoteDir: directory });
   });
 
+  it.each(['capabilities', 'closed panel'])('keeps an unchecked remote directory on the same draft after resetting %s', async (reset) => {
+    setUpFavoriteStorage();
+    const invoke = vi.fn().mockResolvedValue({ kind: 'missing' });
+    Object.assign(window.electronAPI, { deviceLink: { invoke } });
+    const device = { deviceId: 'remote', name: 'Remote', platform: null, supported: true, online: false };
+    await makeFavorite('Remote setup', '/missing', { executionDeviceId: device.deviceId });
+    const { result, submit } = openFavorites(localFavoriteContext, { devices: [device] });
+    const start = () => screen.getByRole('button', { name: 'orca.teamView.start 1' }) as HTMLButtonElement;
+    const showOnlineDevice = (favoritesContext: WorkerTeamFavoritesContext) => result.rerender(
+      <Planner onSubmit={submit} limits={limitsWithRoom} favoritesContext={favoritesContext} devices={[{ ...device, online: true }]} />,
+    );
+    await act(async () => fireEvent.click(within(screen.getByRole('navigation')).getByRole('button', { name: 'Remote setup' })));
+    expect(start().disabled).toBe(true);
+
+    if (reset === 'closed panel') {
+      fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.close' }));
+      showOnlineDevice(localFavoriteContext);
+      fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+    } else {
+      showOnlineDevice({ ...localFavoriteContext, capabilities: null });
+      expect(start().disabled).toBe(true);
+      showOnlineDevice(localFavoriteContext);
+    }
+
+    const card = screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' });
+    expect(document.getElementById(card.getAttribute('aria-describedby')!)?.textContent)
+      .toBe('orca.teamView.favorites.fix.directoryUnchecked');
+    expect(start().disabled).toBe(true);
+    fireEvent.click(start());
+    expect(invoke).not.toHaveBeenCalled();
+    expect(submit).not.toHaveBeenCalled();
+  });
+
   it('keeps one unsaved setup when switching to a favorite and restores its task text on return', async () => {
     setUpFavoriteStorage();
     await makeFavorite('Release review');

@@ -148,9 +148,8 @@ export function WorkerTeamView({
       && (companion.kind === 'local' || device?.supportsCompanionWorker === true)
     );
     const validDraft = validateMember(values, member.id);
-    const favoriteIssues = favorites.available
-      ? [...new Set([...favorites.getIssues(member), ...unavailableFavoriteMemberFields(values, devices, companions)])]
-      : [];
+    const favoriteIssues = favorites.getIssues(member);
+    if (favorites.available) favoriteIssues.push(...unavailableFavoriteMemberFields(values, devices, companions));
     if (favorites.changed || favorites.matched) {
       if (!validDraft && !favoriteIssues.length) favoriteIssues.push('model');
     }

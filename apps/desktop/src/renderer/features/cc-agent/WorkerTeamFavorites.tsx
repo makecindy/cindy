@@ -142,9 +142,16 @@ export function useWorkerTeamFavorites({
     })));
   };
 
-  const getIssues = (member: WorkerMemberDraft) => scope
-    ? (issues.get(member.id) ?? []).filter(({ field, value }) => favoriteFieldValue(member.values, field) === value).map(({ field }) => field)
-    : [];
+  const getIssues = ({ id, values, favoriteDirectoryIssue }: WorkerMemberDraft): FavoriteMemberField[] => {
+    const fields = scope
+      ? (issues.get(id) ?? []).filter(({ field, value }) => favoriteFieldValue(values, field) === value).map(({ field }) => field)
+      : [];
+    if (favoriteDirectoryIssue && values.executionDeviceId === favoriteDirectoryIssue.deviceId
+      && values.remoteDirMode === 'path' && values.remoteDir.trim() === favoriteDirectoryIssue.path) {
+      fields.push(favoriteDirectoryIssue.field);
+    }
+    return fields;
+  };
 
   const apply = async (
     favorite: OrcaTeamFavorite,
@@ -164,7 +171,15 @@ export function useWorkerTeamFavorites({
       })));
       const current = draftSignature(latest.current.members);
       if (!transaction.current() || (current !== original && current !== settled)) return;
-      const next = restored.map(({ values }) => ({ id: createId(), values }));
+      const next = restored.map(({ values, fields }): WorkerMemberDraft => {
+        const field = fields.find((item) => item === 'directoryUnchecked' || item === 'project');
+        const member = { id: createId(), values };
+        if (!field || !values.executionDeviceId || values.remoteDirMode !== 'path') return member;
+        return {
+          ...member,
+          favoriteDirectoryIssue: { deviceId: values.executionDeviceId, path: values.remoteDir.trim(), field },
+        };
+      });
       if (!commit(next)) return;
       setScratch((previous) => previous ? {
         members: previous.editing ? settledMembers : previous.members,
@@ -177,7 +192,8 @@ export function useWorkerTeamFavorites({
           return memberIssues ? [[id, memberIssues] as const] : [];
         });
         return new Map<string, readonly FavoriteIssue[]>([...remaining, ...restored.map(({ values, fields }, index): [string, FavoriteIssue[]] => [
-          next[index].id, fields.map((field) => ({ field, value: favoriteFieldValue(values, field) })),
+          next[index].id, fields.filter((field) => field !== next[index].favoriteDirectoryIssue?.field)
+            .map((field) => ({ field, value: favoriteFieldValue(values, field) })),
         ])]);
       });
       setMarked((previous) => {

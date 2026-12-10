@@ -64,6 +64,7 @@ export interface WorkerDraftValues {
 export interface WorkerMemberDraft {
   readonly id: string;
   values: WorkerDraftValues;
+  favoriteDirectoryIssue?: { deviceId: string; path: string; field: 'directoryUnchecked' | 'project' };
 }
 
 export interface CreateWorkerForm {
