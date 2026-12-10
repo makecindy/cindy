@@ -67,6 +67,12 @@ async function reconcileSessionStates(sessionIds) {
 
 ### 元数据旁听与消息钩子
 
+`did-turn-end` 的 `endReason` 区分正常完成 `completed`、中断 `interrupted`（包括用户主动停止）和异常 `error`。
+成功次数只计 `completed`，中断和异常单独记。统计已消耗 token 时，按任何终态实际提供的 `usage` 记账。
+
+`did-session-switched` 只报告切到台前的会话。多窗、分屏中的原生入口以
+[`ui-consumers` 活跃集合](plugin-host-ui.md#原生小控件按需更新)判断哪些任务和窗口需要更新。
+
 以下为原有元数据旁听与消息钩子，行为保持：一种事件模型,两个类型:
 - **监听(`did-`)** = 纯数据通知,事后告诉你发生了什么,你改变不了流程——适合做
   统计面板、成本记账、工作流水、"跟随用户正在看的会话"联动等纯观察型能力;

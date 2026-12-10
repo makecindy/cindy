@@ -58,6 +58,7 @@ Desktop 本机、同账号另一台电脑和手机都在当前查看端导航，
 原生按钮可额外声明 `presentation:"popover"`，在入口旁打开同一插件交互视图资源；缺省仍打开侧栏页签。
 仅适用于 `composer.header/composer.toolbar/session.header/statusbar/workdir.menu/message.actions/turn.footer` 的页面按钮；
 正文位置与更多菜单保持各自承载方式。页面在弹层打开后才加载，关闭、入口离开视口或区域隐藏即释放。
+弹层也按[首屏超时与重试](plugin-interactive-pages.md#首屏超时与重试)实现，加载和重试留在弹层内，关闭时取消未完成的读取。
 弹层方式在安装/更新时随声明展示，不需要为入口单独授权。例：
 `{"id":"quick","title":"快捷面板","position":"composer.toolbar","view":"board","presentation":"popover"}`。
 
@@ -216,6 +217,8 @@ await app.callServerTool({ name: 'cindy.ui.draft', arguments: {
 
 `statusbar` 等原生控件位置支持 `button`、`select` 和 `status`。需要点击打开页面或调用工具时，
 声明 `kind:"button"` 并指定 `view` 或 `tool`；示例的底部「示例已就绪」按钮会打开当前任务页。
+空闲时既无内容也无需保留手动入口的控件可用 `visible: false` 隐藏。用[按需状态更新](#原生小控件按需更新)
+在有值时发布 `visible: true`，清空后恢复隐藏，减少空态占位。
 
 状态栏按钮默认使用与工作目录标签一致的 12 号字。`fontSize` 可设为数字 12、13 或 14，其他值沿用默认字号。
 
@@ -367,15 +370,19 @@ const focused = cindy?.window?.focused ?? false;
 将返回的 nextOffset 和 revision 用于后续读取，直到 nextOffset 为 null，再拼接各 chunk 并 JSON.parse。
 完整文档不截断；读取期间版本变化会拒绝旧 revision，应重新从 0 读取。仅实际读取时序列化，关闭页面释放缓存。
 
+以下片段展示上下文和能力探测，页面的失败反馈与重试按[首屏超时与重试](plugin-interactive-pages.md#首屏超时与重试)接入。
+
 ```js
 import { App } from '@modelcontextprotocol/ext-apps';
 const app = new App({ name: '工作台', version: '1.0.0' }, {}, { autoResize: true });
 app.onhostcontextchanged = () => render(app.getHostContext());
 app.onteardown = async () => ({});
-await app.connect();
+await app.connect(undefined, { timeout: 10_000, maxTotalTimeout: 10_000 });
 render(app.getHostContext());
 if (app.getHostContext()?.cindy?.capabilities?.includes('draft')) {
-  await app.callServerTool({ name: 'cindy.ui.draft', arguments: { mode: 'append', text: '追加内容' } });
+  await app.callServerTool({ name: 'cindy.ui.draft', arguments: { mode: 'read', offset: 0 } }, {
+    timeout: 10_000, maxTotalTimeout: 10_000
+  });
 }
 ```
 
@@ -454,6 +461,7 @@ await publish();
 省略字段恢复声明默认值，不能改变工具、静态参数、页面或权限。
 需求消息含本插件的 `{id,sessionId,clientId?}`。传 `target:{sessionId,clientId?}` 精确更新对象，
 省略 target 则更新该入口的实际消费者。需求不携带正文，不唤醒休眠插件，也不新增轮询或心跳。
+多窗、分屏以最近一条 `ui-consumers` 的 `consumers` 活跃集合为准。按目标更新需要展示状态的窗口和任务，勿用单个聚焦任务覆盖所有消费者。
 消息和回合插槽随原消息区域进入、离开视口登记和释放状态需求，窗口隐藏时也释放；更多菜单中的入口仅在菜单打开时登记。
 每个窗口最多订阅 512 个不同的原生状态目标（插件、入口、任务、消息的组合），按已挂载且活跃入口的登记顺序截取。
 超出上限的入口仍按清单默认值显示、可以点击，但暂不接收实时状态；前面的入口离屏、隐藏或卸载释放需求后，后续入口自动补位。
