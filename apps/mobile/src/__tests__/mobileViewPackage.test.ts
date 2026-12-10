@@ -3,12 +3,13 @@ import { gzipSync } from 'node:zlib';
 import { expect, it, vi } from 'vitest';
 import { assertMobileViewPackage, mobileViewPackages, unpackMobileViewPackage } from '../session/mobileViewPackage';
 
-function tarEntry(name: string, bytes: Uint8Array, kind = '0'): Buffer[] {
+function tarEntry(name: string, bytes: Uint8Array, kind = '0', linkTarget = ''): Buffer[] {
   const header = Buffer.alloc(512);
   header.write(name, 0, 100);
   header.write(bytes.length.toString(8).padStart(11, '0'), 124);
   header.write('        ', 148);
   header.write(kind, 156);
+  header.write(linkTarget, 157, 100);
   header.write('ustar\0', 257);
   header.write('00', 263);
   header.write(header.reduce((sum, byte) => sum + byte, 0).toString(8).padStart(6, '0') + '\0 ', 148);
@@ -23,14 +24,14 @@ while (Buffer.byteLength(String(paxSize) + paxField) !== paxSize) {
   paxSize = Buffer.byteLength(String(paxSize) + paxField);
 }
 
-function viewPackage() {
-  const bytes = gzipSync(Buffer.concat([
-    ...tarEntry(entry, Buffer.from('<h1>Fixture</h1>')),
-    ...tarEntry('PaxHeader/path', Buffer.from(String(paxSize) + paxField), 'x'),
-    ...tarEntry('placeholder.json', Buffer.from('{"ok":true}')),
-    ...tarEntry('wasm/math.wasm', new Uint8Array([0, 97, 115, 109])),
-    Buffer.alloc(1024),
-  ]));
+function viewPackage(archive = Buffer.concat([
+  ...tarEntry(entry, Buffer.from('<h1>Fixture</h1>')),
+  ...tarEntry('PaxHeader/path', Buffer.from(String(paxSize) + paxField), 'x'),
+  ...tarEntry('placeholder.json', Buffer.from('{"ok":true}')),
+  ...tarEntry('wasm/math.wasm', new Uint8Array([0, 97, 115, 109])),
+  Buffer.alloc(1024),
+])) {
+  const bytes = gzipSync(archive);
   return {
     bytes,
     descriptor: {
@@ -51,6 +52,27 @@ it('retains nested paths, PAX Unicode names and the exact WebAssembly asset byte
   expect(result.files.get('wasm/math.wasm')).toEqual(new Uint8Array([0, 97, 115, 109]));
   await expect(unpackMobileViewPackage({ ...descriptor, sha256: '0'.repeat(64) }, [bytes]))
     .rejects.toThrow('MCP_APP_INVALID_VIEW_PACKAGE');
+});
+
+it.each([
+  ['an inflated archive above the byte limit', () => [Buffer.alloc(10 * 1024 * 1024)]],
+  ['duplicate paths', () => [
+    ...tarEntry('data/example.json', Buffer.from('{}')),
+    ...tarEntry('data/example.json', Buffer.from('{}')),
+    Buffer.alloc(1024),
+  ]],
+  ['a symbolic link', () => [
+    ...tarEntry('pages/link.html', Buffer.alloc(0), '2', 'index.html'),
+    Buffer.alloc(1024),
+  ]],
+  ['a truncated archive', () => [Buffer.alloc(512)]],
+] as const)('rejects %s with a matching digest', async (_name, remainingEntries) => {
+  const archive = Buffer.concat([
+    ...tarEntry(entry, Buffer.from('<h1>Fixture</h1>')),
+    ...remainingEntries(),
+  ]);
+  const { bytes, descriptor } = viewPackage(archive);
+  await expect(unpackMobileViewPackage(descriptor, [bytes])).rejects.toThrow('MCP_APP_INVALID_VIEW_PACKAGE');
 });
 
 it('coalesces concurrent reads, caches content by owner and separates updated versions', async () => {
