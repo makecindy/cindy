@@ -55,8 +55,7 @@ function getDraftTextOrigin(draft: BufferedDraftRecord): DraftTextOrigin | null 
 }
 
 function getUnattributedTextRevision(draft: BufferedDraftRecord): number {
-  return draft.unattributedTextRevision ?? ((draft.op === 'addAttachment' || draft.op === 'removeAttachment') &&
-    draft.record.text.trim() ? draft.record.revision : 0);
+  return draft.unattributedTextRevision ?? (getDraftTextOrigin(draft) === null ? draft.record.revision : 0);
 }
 
 function mergeBufferedDraftRecord(
@@ -1684,23 +1683,18 @@ export function useSyncedComposerDraft(
         if (parsed.draft) {
           const currentEdit = localDraftScopes.get(scopeKey)?.textEdit;
           const crossedEdit = currentEdit && currentEdit !== editAtGet;
-          applyRecord(deviceId, sessionKey, parsed.draft, 'hydrate', crossedEdit ? {
-            textOrigin: null,
-            unattributedTextRevision: parsed.draft.revision,
-          } : undefined);
+          applyRecord(deviceId, sessionKey, parsed.draft, 'hydrate', crossedEdit ? { textOrigin: null } : undefined);
         } else {
-          if (parsed.revision < revisionRef.current) return;
-          const hasPendingText = getPendingText(deviceId, sessionKey) !== null;
+          if (parsed.revision < revisionRef.current || localDraftScopes.get(scopeKey)?.textEdit) return;
           if (
             parsed.clearedAt !== undefined &&
             revisionRef.current > 0 &&
-            !hasPendingText &&
             parsed.clearedAt !== lastClearedAtRef.current
           ) {
             applyCleared(deviceId, sessionKey, parsed.revision, undefined, parsed.clearedAt);
           } else {
             revisionRef.current = Math.max(revisionRef.current, parsed.revision);
-            if (!hasPendingText) noteClearedAt(parsed.clearedAt);
+            noteClearedAt(parsed.clearedAt);
           }
         }
       } catch (err) {
