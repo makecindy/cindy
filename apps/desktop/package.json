@@ -238,7 +238,7 @@
     "autoprefixer": "^10.4.20",
     "cross-env": "^7.0.3",
     "drizzle-kit": "^0.31.10",
-    "electron": "42.11.12",
+    "electron": "42.11.16",
     "esbuild": "0.28.1",
     "eslint": "^9.0.0",
     "eslint-config-prettier": "^9.1.0",

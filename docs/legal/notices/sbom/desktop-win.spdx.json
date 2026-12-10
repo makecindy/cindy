@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-win",
-  "documentNamespace": "https://cindy.app/spdx/desktop-win/630d10b609400758bed6d97dd9772fdc2942a581fc79e360081499d39ac49da9",
+  "documentNamespace": "https://cindy.app/spdx/desktop-win/2759a1da611ea0026660c882d9265bb944713b58d07198b7b331963b038a97b6",
   "creationInfo": {
-    "created": "2026-12-10T15:12:52Z",
+    "created": "2026-12-10T17:48:10Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -63,8 +63,8 @@
     },
     {
       "name": "Electron (bundled runtime)",
-      "SPDXID": "SPDXRef-Package-bf1afe61354bc40a",
-      "versionInfo": "42.11.12",
+      "SPDXID": "SPDXRef-Package-d2c9434502be1dbe",
+      "versionInfo": "42.11.16",
       "downloadLocation": "https://github.com/electron/electron",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -12360,8 +12360,8 @@
     },
     {
       "name": "dompurify",
-      "SPDXID": "SPDXRef-Package-fe4205b186c43bb8",
-      "versionInfo": "3.4.12",
+      "SPDXID": "SPDXRef-Package-c582f835482dbc82",
+      "versionInfo": "3.5.1",
       "downloadLocation": "https://github.com/cure53/DOMPurify",
       "filesAnalyzed": false,
       "licenseConcluded": "(MPL-2.0 OR Apache-2.0)",
@@ -12371,7 +12371,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/dompurify@3.4.12"
+          "referenceLocator": "pkg:npm/dompurify@3.5.1"
         }
       ]
     },
@@ -21364,7 +21364,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-bf1afe61354bc40a"
+      "relatedSpdxElement": "SPDXRef-Package-d2c9434502be1dbe"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -25024,7 +25024,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-fe4205b186c43bb8"
+      "relatedSpdxElement": "SPDXRef-Package-c582f835482dbc82"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

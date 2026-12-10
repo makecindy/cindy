@@ -283,14 +283,21 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
   }
 
   private connectFirst(deviceId: string): Promise<void> {
-    const initialGraceMs = this.sessionCapablePeers.has(deviceId) ? RELAY_SESSION_GRACE_MAX_MS : SESSION_GRACE_MAX_MS;
+    const initialGraceMs = this.sessionCapablePeers.has(deviceId) || this.options.path?.(deviceId) === 'relay'
+      ? RELAY_SESSION_GRACE_MAX_MS
+      : SESSION_GRACE_MAX_MS;
     const wait = this.awaitSession(deviceId, initialGraceMs);
     const current = this.sessionWaits.get(deviceId)!;
     if (current.dialing) return wait;
     current.dialing = true;
     void this.options.connect!(deviceId).then((connected) => {
-      const pending = connected ? this.sessionPendingMs(deviceId) : 0;
       if (this.sessionWaits.get(deviceId) !== current) return;
+      if (!connected || this.available(deviceId)) {
+        current.release();
+        return;
+      }
+      if (this.options.connectedAt?.(deviceId) == null) return;
+      const pending = this.sessionPendingMs(deviceId);
       if (pending > 0) current.until(pending); else current.release();
     }, current.release);
     return wait;

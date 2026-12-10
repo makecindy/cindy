@@ -1391,6 +1391,7 @@
     "omarchyMenu": "Omarchy",
     "reconnecting": "Reconnexion…",
     "connectionTimeout": "Délai de connexion dépassé. Vérifiez votre réseau et que l'ordinateur est en ligne, puis reconnectez-vous.",
+    "lockScreenServiceRequired": "L’ordinateur Windows est verrouillé et « Contrôle de l’écran de verrouillage » n’est pas actif (une nouvelle autorisation est requise après une mise à jour ou un redémarrage de Cindy). Déverrouillez d’abord l’ordinateur, autorisez à nouveau « Contrôle de l’écran de verrouillage » dans Cindy sous « Paramètres → Connexion à distance → Bureau à distance », puis reconnectez-vous.",
     "connectionBusy": "Un autre appareil est connecté à ce bureau à distance. Quittez le bureau à distance sur cet appareil, puis réessayez de vous connecter.",
     "takeoverConnection": "Prendre la main",
     "connectionBusyTakeover": "Un autre appareil est connecté à ce bureau. Prendre la main déconnectera cet appareil.",
@@ -10443,6 +10444,8 @@
         "subscribeToolExecutionDetail": "Reçoit les noms, entrées, résultats et erreurs des outils. Observe sans modifier l’exécution.",
         "subscribeNativeRecovery": "Événements natifs de récupération",
         "subscribeNativeRecoveryDetail": "Reçoit l’état du moteur lors des nouvelles tentatives, de la compaction du contexte et de l’arrêt des tâches.",
+        "subscribeComposerState": "Événements du brouillon",
+        "subscribeComposerStateDetail": "Reçoit le texte non envoyé, les métadonnées des pièces jointes, les paramètres d’exécution en attente et le nombre de jetons de contexte de la tâche locale ouverte.",
         "subscribeTaskState": "Événements d’état des tâches",
         "subscribeTaskStateDetail": "Reçoit les changements d’exécution, d’attente, de fin, d’archivage et de masquage des tâches.",
         "subscribeActivity": "Observe quand l'IA réfléchit et quand elle attend votre intervention",
@@ -10598,6 +10601,7 @@
             "composer_toolbar": "barre d’outils de saisie",
             "session_header": "en-tête de la tâche",
             "statusbar": "barre d’état",
+            "statusbar_trailing": "côté droit de la barre d’état",
             "message_actions": "barre d’actions du message",
             "message_menu": "menu Plus du message",
             "turn_footer": "pied de la réponse",
@@ -10773,7 +10777,9 @@
         "browserActivated": "Extension de navigateur sélectionnée",
         "browserActivationFailed": "Impossible de sélectionner l'extension. Vérifiez qu'elle est activée et approuvez le changement de connexion, le cas échéant.",
         "automationHostSelect": "Utiliser cet ordinateur pour les tâches automatiques de {{name}} ?",
+        "automationHostSelectOther": "Utiliser {{device}} pour les tâches automatiques de {{name}} ?",
         "automationHostClear": "Retirer cet ordinateur comme hôte des tâches automatiques de {{name}} ?",
+        "automationHostClearCurrent": "Retirer l’ordinateur actuellement désigné pour les tâches automatiques de {{name}} ?",
         "browserSwitchTitle": "Changer la connexion de l’extension ?",
         "browserSwitchMessage": "Utiliser « {{name}} » pour cette connexion ?",
         "browserSwitchDetail": "Instance : {{instance}}\nEnregistrement : {{host}}\nRemplace l’enregistrement actuel. L’extension se connectera à ce plugin.",
@@ -15010,13 +15016,7 @@
       },
       "failureHint": {
         "title": "Réponses échouées",
-        "one": "{{name}} n’a pas pu répondre",
-        "oneAnonymous": "1 réponse échouée",
-        "many_one": "{{count}} réponse échouée",
-        "many_many": "{{count}} réponses échouées",
-        "many_other": "{{count}} réponses échouées",
-        "inlineMany": "{{names}} et {{count}} amis n’ont pas pu répondre",
-        "dismissAll": "Tout effacer"
+        "inlineMany": "{{names}} et {{count}} amis n’ont pas pu répondre"
       },
       "topicCard": {
         "replyTopic": "Répondre au sujet",
@@ -19085,6 +19085,24 @@
       "zoomOut": "Zoom arrière",
       "zoomIn": "Zoom avant",
       "close": "Fermer"
+    },
+    "svg": {
+      "viewSource": "Voir la source",
+      "viewImage": "Voir l'image",
+      "copy": "Copier",
+      "copied": "Copié",
+      "viewOriginal": "Voir l'original",
+      "lossyHint": "Certains effets ne sont pas affichés. Voir l'original.",
+      "unsupported": "Impossible d'afficher comme image",
+      "background": "Arrière-plan",
+      "backgroundLight": "Clair",
+      "backgroundDark": "Sombre",
+      "backgroundChecker": "Damier",
+      "fit": "Ajuster à la fenêtre",
+      "actualSize": "1:1",
+      "download": "Télécharger",
+      "zoomIn": "Zoom avant",
+      "zoomOut": "Zoom arrière"
     },
     "lightbox": {
       "pathCopied": "Chemin copié",
@@ -24326,6 +24344,46 @@
     }
   },
   "orca": {
+    "teamMode": {
+      "label": "Mode de collaboration",
+      "single": "Individuel",
+      "team": "Équipe",
+      "newHint": "Nouveau : répartissez plusieurs membres sur différents ordinateurs"
+    },
+    "teamProgress": {
+      "title": "Progression de la création de l’équipe",
+      "summary": "{{created}} membres créés sur {{total}}",
+      "initialInstructionNotSent": "La première tâche n’a pas été envoyée",
+      "initialInstructionUnconfirmed": "L’envoi de la première tâche n’a pas pu être confirmé",
+      "rosterCandidate": "Même nom dans la liste : {{name}}",
+      "retry": "Réessayer",
+      "retryFailed": "Réessayer les membres en échec",
+      "reconcile": "Vérifier la liste",
+      "edit": "Modifier l’équipe",
+      "background": "Continuer en arrière-plan",
+      "done": "Terminé",
+      "softLimitExceeded": "L’équipe dépasse la taille recommandée.",
+      "rosterUnavailable": "La liste des membres n’a pas pu être confirmée.",
+      "noCandidates": "Aucun membre portant le même nom n’a été trouvé.",
+      "status": {
+        "pending": "En attente",
+        "creating": "Création en cours",
+        "created": "Créé",
+        "not-created": "Non créé",
+        "uncertain": "Incertain",
+        "not-started": "Non démarré"
+      },
+      "reason": {
+        "owner-changed": "Le compte a changé.",
+        "team-changed": "L’équipe active a changé.",
+        "device-unavailable": "L’accès à l’ordinateur a changé.",
+        "stopped": "La création a été arrêtée.",
+        "state-unavailable": "L’équipe active ou les places restantes n’ont pas pu être confirmées.",
+        "capacity": "L’équipe a atteint le nombre maximal de membres.",
+        "first-member-failed": "Le premier membre n’a pas été créé.",
+        "first-member-uncertain": "Le résultat du premier membre est incertain."
+      }
+    },
     "teamView": {
       "templates": "Modèles d’équipe",
       "developmentReview": "Développement + revue",
@@ -24349,6 +24407,7 @@
       "startsImmediately": "Démarre immédiatement",
       "companionUnavailable": "Ami indisponible",
       "invalidMember": "Vérifiez les paramètres du membre signalé.",
+      "permissionConflict": "Les autorisations choisies pour les autres membres de ce lot peuvent modifier celle de ce membre. Choisissez son autorisation.",
       "limitsUnavailable": "La limite de membres est indisponible.",
       "hardLimit": "Limite de l’équipe atteinte ({{count}}).",
       "lead": "Lead · {{name}}",
@@ -27484,7 +27543,9 @@
     "invalid": "Ce fichier Cindy est invalide ou endommagé. Obtiens une nouvelle copie.",
     "failed": "Impossible d’importer ce fichier. Réessaie.",
     "themeInstalled": "Thème ajouté. Sélectionne-le dans les paramètres d’apparence.",
-    "refreshFailed": "Le thème est installé, mais la liste n’a pas pu être actualisée. Actualise-la dans les paramètres d’apparence."
+    "refreshFailed": "Le thème est installé, mais la liste n’a pas pu être actualisée. Actualise-la dans les paramètres d’apparence.",
+    "installInCindy": "Installer dans Cindy",
+    "packageReadyHint": "Paquet de plugin ou de thème Cindy prêt à installer."
   },
   "modelGroups": {
     "title": "Routage intelligent",
