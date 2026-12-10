@@ -181,6 +181,43 @@ describe('远程活动镜像按被控端相位对账(#16374)', () => {
     expect(getRemoteSessionActivity('remote-task', DEVICE)?.phase).toBe('running');
   });
 
+  it('早发起的那次相位读晚返回时不覆盖后发起的那次', async () => {
+    let phaseCalls = 0;
+    let resolveFirstPhase: (rows: unknown) => void = () => {};
+    const firstPhase = new Promise<unknown>((resolve) => {
+      resolveFirstPhase = resolve;
+    });
+    invoke.mockImplementation((_device: string, channel: string, args?: unknown[]) => {
+      if (channel === 'local-db:sessions:list') {
+        const status = args?.[1] === 'archived' ? 'archived' : 'active';
+        return Promise.resolve([{ ...session('remote-task'), status }]);
+      }
+      if (channel === 'local-db:history:query') return Promise.resolve({ ok: true, sessions: [], hasMore: false });
+      if (channel === 'maker:list-active') {
+        phaseCalls += 1;
+        if (phaseCalls === 1) return firstPhase;
+        return Promise.resolve({ format: 'active-sessions-v2', sessions: [hostActiveRow('remote-task', 'running')] });
+      }
+      return Promise.resolve([]);
+    });
+    applyRemoteSessionActivity(DEVICE, {
+      sessionId: 'remote-task',
+      phase: 'running',
+      attention: false,
+      compactDetail: '',
+    });
+
+    const staleFirst = refreshRemoteDeviceSessions(DEVICE, undefined, { status: 'active' });
+    await vi.waitFor(() => expect(phaseCalls).toBe(1));
+    await refreshRemoteDeviceSessions(DEVICE, undefined, { status: 'archived' });
+    expect(phaseCalls).toBe(2);
+    resolveFirstPhase({ format: 'active-sessions-v2', sessions: [hostActiveRow('remote-task', 'completed')] });
+    await staleFirst;
+
+    expect(getRemoteSessionActivity('remote-task', DEVICE)?.phase).toBe('running');
+    expect(remoteRowRightStatus('remote-task')).toBe('running');
+  });
+
   it('完整快照里没有这条会话时删掉残留的运行中条目', async () => {
     invoke.mockImplementation((_device: string, channel: string) => {
       if (channel === 'local-db:sessions:list') return Promise.resolve([session('remote-task')]);

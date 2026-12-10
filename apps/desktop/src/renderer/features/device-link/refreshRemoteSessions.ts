@@ -534,8 +534,13 @@ async function probeMissingSessionStatuses(
   }
 }
 
+const phaseReadSeqByDevice = new Map<string, number>();
+
 async function reconcileRemoteSessionActivity(deviceId: string, isCurrent: () => boolean): Promise<void> {
   if (!hasRemoteSessionActivityToReconcile(deviceId)) return;
+  const readSeq = (phaseReadSeqByDevice.get(deviceId) ?? 0) + 1;
+  phaseReadSeqByDevice.set(deviceId, readSeq);
+  const stillLatest = () => isCurrent() && phaseReadSeqByDevice.get(deviceId) === readSeq;
   const pushSeqsAtRequest = snapshotRemoteSessionActivityPushSeqs(deviceId);
   let rows: unknown;
   try {
@@ -549,7 +554,7 @@ async function reconcileRemoteSessionActivity(deviceId: string, isCurrent: () =>
     if (String(error).includes(ACCESS_REVOKED_MARKER)) throw error;
     return;
   }
-  if (!isCurrent()) return;
+  if (!stillLatest()) return;
   const sessions = Array.isArray(rows)
     ? rows
     : rows && typeof rows === 'object' && Array.isArray((rows as { sessions?: unknown }).sessions)
