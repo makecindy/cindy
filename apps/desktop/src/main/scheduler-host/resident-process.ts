@@ -40,8 +40,6 @@ export function spawnResidentProcess(command: string, cwd: string | undefined, e
         const deadline = Date.now() + 2_000;
         const poll = () => {
           try { process.kill(group, 0); } catch (error) {
-            // macOS can report EPERM while the group contains only zombies.
-            // Keep ownership until the group actually disappears.
             if ((error as NodeJS.ErrnoException).code !== 'EPERM') { complete(error); return; }
           }
           setTimeout(poll, Date.now() < deadline ? 50 : 1_000);

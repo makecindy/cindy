@@ -36,6 +36,17 @@ export class TaskInboxIngress {
     return row;
   }
 
+  async backgroundReportTarget(sessionId: string, scheduleId: string): Promise<{ status: string; clientId?: string } | undefined> {
+    this.assertCurrent();
+    const row = await this.owner.client.queryOne<{ status: string; clientId?: string }>(`SELECT status,
+      (SELECT client_id FROM messages WHERE session_id = sessions.id AND role IN ('user', 'message_tombstone') AND client_id IS NOT NULL
+        AND json_extract(CASE WHEN json_valid(agent_meta) THEN agent_meta ELSE '{}' END, '$.origin.kind') = 'scheduler'
+        AND json_extract(CASE WHEN json_valid(agent_meta) THEN agent_meta ELSE '{}' END, '$.origin.scheduleId') = ? LIMIT 1) AS clientId
+      FROM sessions WHERE id = ?`, [scheduleId, sessionId]);
+    this.assertCurrent();
+    return row;
+  }
+
   async retain(source: string, messageId: string, authority: string, payload: string, aliases: string[] = []): Promise<InboxIngressRecord> {
     this.assertCurrent();
     if (!source || !messageId || !authority || !payload || Buffer.byteLength(payload) > MAX_PENDING_BYTES) {

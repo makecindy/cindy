@@ -2665,7 +2665,6 @@ export class Scheduler extends EventEmitter {
     return inserted;
   }
 
-  /** Serialize explicit executor restarts with schedule updates, pause and deletion. */
   async restartResidentExecutor(id: string, restart: (schedule: Schedule) => Promise<void>): Promise<void> {
     const assertCurrent = this.captureFireContext?.();
     await this.serializeScheduleMutation(id, async () => {

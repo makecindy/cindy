@@ -21,9 +21,9 @@ const migration = readFileSync(new URL('../../../../drizzle/0178_task_inbox_ingr
 function connect(file: string, initialize = false) {
   const sqlite = new Database(file);
   if (initialize) {
-    sqlite.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER); CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY REFERENCES sessions(id), payload TEXT NOT NULL, updated_at INTEGER NOT NULL);');
+    sqlite.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, status TEXT DEFAULT "active"); CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY REFERENCES sessions(id), payload TEXT NOT NULL, updated_at INTEGER NOT NULL);');
     sqlite.exec(migration);
-    sqlite.exec('CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER, UNIQUE(session_id, client_id));');
+    sqlite.exec('CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, agent_meta TEXT, rewind_at INTEGER, created_at INTEGER, UNIQUE(session_id, client_id));');
   }
   const db = {
     drizzle: drizzle(sqlite),
@@ -92,6 +92,30 @@ it('upgrades existing queue snapshots without breaking the deleted-task cleanup 
 });
 
 describe('persistent task inbox ingress', () => {
+  it('restores after a transient read failure and recognizes legacy report identity without replay', async () => {
+    const db = connect(':memory:', true);
+    const enqueue = vi.fn(async () => ({ clientId: 'unexpected' }));
+    const options = { authority: 'owner', assertCurrent: () => {}, enqueue, persist: async () => {}, log: { warn: vi.fn() } };
+    const ingress = getTaskInboxIngress();
+    const pending = vi.spyOn(Object.getPrototypeOf(ingress), 'pending').mockRejectedValueOnce(new Error('temporary read failure'));
+    let adapter: ReturnType<typeof createBackgroundCommandInbox> | undefined;
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id) VALUES ('task')");
+      const origin = { kind: 'scheduler', scheduleId: 'bgcmd:legacy', scheduleName: 'command' };
+      db.sqlite.prepare('INSERT INTO messages(id,session_id,client_id,role,agent_meta,created_at) VALUES (?,?,?,?,?,?)')
+        .run('history', 'task', 'old-random-id', 'user', JSON.stringify({ origin }), 1);
+      await ingress.retain('background-command', origin.scheduleId, 'owner', JSON.stringify({ sessionId: 'task', text: 'result', persistedContent: 'summary', origin }));
+      await ingress.retain('background-command', 'bgcmd:deleted', 'owner', JSON.stringify({ sessionId: 'removed', text: 'result', persistedContent: 'summary', origin: { ...origin, scheduleId: 'bgcmd:deleted' } }));
+      adapter = createBackgroundCommandInbox(options);
+      await vi.waitFor(async () => {
+        expect(await ingress.read('background-command', origin.scheduleId)).toMatchObject({ phase: 'settled' });
+        expect(await ingress.read('background-command', 'bgcmd:deleted')).toMatchObject({ phase: 'settled' });
+      }, { timeout: 5_000 });
+      expect(enqueue).not.toHaveBeenCalled();
+      expect(options.log.warn).toHaveBeenCalledWith('Background command inbox restoration failed');
+    } finally { adapter?.close(); pending.mockRestore(); db.close(); }
+  });
+
   it('hands off background reports durably while paused and restores with the same delivery identity', async () => {
     const db = connect(':memory:', true);
     const source = 'background-command', clientId = 'bgcmd:run';

@@ -43,13 +43,20 @@ export function createBackgroundCommandInbox(options: {
           if (!row || row.phase === 'settled' || row.authority !== options.authority) return { ok: true };
           const report = JSON.parse(row.payload) as Report;
           const target = { sessionId: report.sessionId, clientId: row.messageId };
+          const targetRow = await inbox.backgroundReportTarget(target.sessionId, row.messageId);
+          if (!targetRow || targetRow.status === 'deleted') {
+            await inbox.settleRecord(row, check);
+            return { ok: true };
+          }
           if (row.phase === 'pending') {
             if (!await inbox.claim(row, check, row.payload, target)) throw new Error('Background report claim changed');
             row = { ...row, phase: 'claimed' };
           }
-          if (await inbox.settleIfDelivered(row, target, check)) return { ok: true };
+          if (await inbox.settleIfDelivered(row, target, check) ||
+              (targetRow.clientId && await inbox.settleIfDelivered(row, { ...target, clientId: targetRow.clientId }, check))) return { ok: true };
           check();
-          const result = await options.enqueue({ ...report, clientId: target.clientId, onAccepted: () => {}, assertDispatchCurrent: check });
+          const result = await options.enqueue({ ...report, clientId: target.clientId, onAccepted: () => {}, assertDispatchCurrent: check,
+            findDeliveredClientId: async () => (await inbox.backgroundReportTarget(target.sessionId, target.clientId))?.clientId });
           if ('retry' in result) {
             if (event.status.attempts === 1) options.log.warn('Background command report waiting for input queue', { clientId: event.clientId });
             wake.defer(event);
@@ -72,9 +79,26 @@ export function createBackgroundCommandInbox(options: {
       },
     },
   });
-  void inbox.pending(source, true).then(rows => { check(); rows.forEach(schedule); }).catch(() => {
-    if (!closed) options.log.warn('Background command inbox restoration failed');
-  });
+  let restoreTimer: ReturnType<typeof setTimeout> | undefined;
+  let restoreAttempts = 0;
+  const restore = async () => {
+    try {
+      check();
+      const rows = await inbox.pending(source, true);
+      check();
+      for (const row of rows) {
+        try { schedule(row); }
+        catch { options.log.warn('Invalid background command inbox record', { clientId: row.messageId }); }
+      }
+      restoreAttempts = 0;
+    } catch {
+      if (closed) return;
+      if (restoreAttempts === 0) options.log.warn('Background command inbox restoration failed');
+      restoreTimer = setTimeout(() => { restoreTimer = undefined; void restore(); }, Math.min(1_000 * 2 ** Math.min(restoreAttempts++, 8), 300_000));
+      restoreTimer.unref?.();
+    }
+  };
+  void restore();
   return {
     async retain(req: BackgroundCommandReportRequest): Promise<SchedulerEnqueueResult> {
       check();
@@ -88,6 +112,6 @@ export function createBackgroundCommandInbox(options: {
       return { clientId: row.messageId };
     },
     status: () => wake.pendingEvents().map(event => ({ ...event.status })),
-    close() { closed = true; wake.clear(); },
+    close() { closed = true; clearTimeout(restoreTimer); wake.clear(); },
   };
 }

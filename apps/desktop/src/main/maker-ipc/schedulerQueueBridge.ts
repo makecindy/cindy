@@ -28,6 +28,7 @@ export interface SchedulerQueuedPromptRequest {
   onAcceptedRollback?: () => void | Promise<void>;
   onAcceptedCommit?: () => void | Promise<void>;
   assertDispatchCurrent?: () => void;
+  findDeliveredClientId?: () => Promise<string | undefined>;
   onDiscarded?: () => void;
 }
 
@@ -180,10 +181,10 @@ export function createSchedulerQueueBridge<Meta>(deps: SchedulerQueueBridgeDeps<
       if (!inputCoordinator.isQueueRestored(req.sessionId)) {
         return { retry: true as const };
       }
-      if (inputCoordinator.isQueuePaused(req.sessionId)) {
-        return { retry: true as const };
-      }
+      if (!req.findDeliveredClientId && inputCoordinator.isQueuePaused(req.sessionId)) return { retry: true as const };
+      const deliveredClientId = req.findDeliveredClientId ? await req.findDeliveredClientId() : undefined;
       req.assertDispatchCurrent?.();
+      if (deliveredClientId) return { duplicate: true as const, duplicateClientId: deliveredClientId };
       let duplicateClientId: string | undefined;
       if (
         inputCoordinator.hasQueuedItemWhere(
@@ -198,6 +199,7 @@ export function createSchedulerQueueBridge<Meta>(deps: SchedulerQueueBridgeDeps<
       ) {
         return { duplicate: true as const, ...(req.clientId && duplicateClientId ? { duplicateClientId } : {}) };
       }
+      if (inputCoordinator.isQueuePaused(req.sessionId)) return { retry: true as const };
       const clientId = req.clientId ?? deps.createId();
       const queuedBehindBusy = deps.isSessionBusy(req.sessionId);
       const onAccepted = trackPrompt(clientId, req);
