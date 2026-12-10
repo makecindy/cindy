@@ -29,7 +29,10 @@ import {
   markXdGatewayModelAccessUnknown,
   setXdGatewayModels,
 } from '../maker-host/active-catalog.js';
-import { clearOpeningGreetingAudioCache } from '../voice-conversation/realtimeSession.js';
+import {
+  clearOpeningGreetingAudioCache,
+  syncOpeningGreetingAudioCacheSignature,
+} from '../voice-conversation/realtimeSession.js';
 import {
   migrateLegacyNamespacedModelDisableOverrides,
   onProviderDisableChange,
@@ -228,7 +231,14 @@ function applyGatewayModels(
   }
   resetExecutableMediaModelCache();
   if (prevRealtimeSig !== nextRealtimeSig) {
-    clearOpeningGreetingAudioCache();
+    const hasRealtimeModels = models.some(
+      (model) => model.mode === 'realtime' && model.availability === 'available',
+    );
+    if (hasRealtimeModels) {
+      syncOpeningGreetingAudioCacheSignature(nextRealtimeSig);
+    } else {
+      clearOpeningGreetingAudioCache({ includeDisk: false });
+    }
   }
   setXdGatewayModels(models, {
     authoritative: options.authoritative ?? false,
@@ -268,7 +278,7 @@ async function runModelsSync(
           realtimeGatewaySnapshotSignature(getXdGatewayModels(), getXdRealtimeVoiceDefaults()) !==
           realtimeGatewaySnapshotSignature(filtered, null)
         ) {
-          clearOpeningGreetingAudioCache();
+          clearOpeningGreetingAudioCache({ includeDisk: false });
         }
         setXdGatewayModels(filtered, {
           authoritative: false,
@@ -293,7 +303,7 @@ async function runModelsSync(
         realtimeGatewaySnapshotSignature(getXdGatewayModels(), getXdRealtimeVoiceDefaults()) !==
         realtimeGatewaySnapshotSignature(filtered, null)
       ) {
-        clearOpeningGreetingAudioCache();
+        clearOpeningGreetingAudioCache({ includeDisk: false });
       }
       setXdGatewayModels(filtered, {
         authoritative: false,

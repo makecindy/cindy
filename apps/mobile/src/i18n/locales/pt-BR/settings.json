@@ -243,7 +243,10 @@
     "liveActivityHint": "Mostra tarefas em andamento na Tela Bloqueada e na Dynamic Island. É separado das notificações; desativar um não afeta o outro.",
     "liveActivitySystemOff": "As Atividades ao Vivo do {{appName}} estão desativadas nos Ajustes do iOS. Ative-as lá para ver as tarefas.",
     "liveActivityOpenSystem": "Abrir Ajustes",
-    "liveActivitySaveFailed": "A configuração vale por enquanto, mas não foi possível salvá-la."
+    "liveActivitySaveFailed": "A configuração vale por enquanto, mas não foi possível salvá-la.",
+    "liveUpdates": "Atualizações ao Vivo",
+    "liveUpdatesHint": "Mostra tarefas em andamento na Tela Bloqueada e na barra de status. É separado das notificações; desativar um não afeta o outro.",
+    "liveUpdatesSystemOff": "As Atualizações ao Vivo do {{appName}} estão desativadas nas Configurações do Android. Ative-as lá para ver as tarefas."
   },
   "about": {
     "sectionTitle": "Sobre este celular",
@@ -257,8 +260,8 @@
     "connecting": "Conectando ao Relay",
     "stopped": "Relay desconectado",
     "lastSynced": "Última sincronização: {{time}}",
-    "canSync": "As sessões remotas podem ser sincronizadas.",
-    "reconnectHint": "As sessões remotas retomarão as assinaturas automaticamente quando a rede for restabelecida.",
+    "canSync": "As tarefas remotas podem ser sincronizadas.",
+    "reconnectHint": "As tarefas remotas retomarão as assinaturas automaticamente quando a rede for restabelecida.",
     "resumeHint": "A conexão é retomada quando você volta ao app ou entra novamente."
   },
   "header": {
@@ -322,8 +325,8 @@
   },
   "account": {
     "logoutConfirmTitle": "Sair?",
-    "logoutConfirmRunning": "Algumas sessões ainda estão em execução. Elas continuam no computador, mas este celular deixa de recebê-las e controlá-las, e todas as contas e cópias locais salvas neste celular são apagadas.",
-    "logoutHint": "Apaga todas as contas e a cópia remota neste celular. As sessões no computador não são afetadas.",
+    "logoutConfirmRunning": "Algumas tarefas ainda estão em execução. Elas continuam no computador, mas este celular deixa de recebê-las e controlá-las, e todas as contas e cópias locais salvas neste celular são apagadas.",
+    "logoutHint": "Apaga todas as contas e a cópia remota neste celular. As tarefas no computador não são afetadas.",
     "logout": "Sair",
     "loggingOut": "Saindo",
     "loggingOutAccessibility": "Saindo"
@@ -518,7 +521,7 @@
       "triggerScrollKeys": "L2 / R2 + direcional cima/baixo",
       "triggerScroll": "Rolar conteúdo visível",
       "sendText": "Enviar texto digitado",
-      "taskHint": "Estes atalhos funcionam nas páginas de sessão. Um botão atribuído à voz tem prioridade; ao soltá-lo, o texto fica na caixa de mensagem."
+      "taskHint": "Estes atalhos funcionam nas páginas de tarefa. Um botão atribuído à voz tem prioridade; ao soltá-lo, o texto fica na caixa de mensagem."
     }
   },
   "projectInfo": {
@@ -690,5 +693,10 @@
   },
   "sharing": {
     "title": "Compartilhamento e vales-presente"
+  },
+  "community": {
+    "sectionTitle": "Comunidade",
+    "officialGroupLabel": "Comunidade Cindy",
+    "officialGroupHint": "Entre no grupo oficial no Cindy para compartilhar feedback e dicas com a equipe e outros usuários."
   }
 }

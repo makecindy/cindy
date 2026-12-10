@@ -19,6 +19,7 @@ export interface PendingPayload {
   mentions?: MentionedResource[];
   vendorOptions?: Record<string, unknown>;
   quotesEncoded?: boolean;
+  voiceDictation?: boolean;
   agentReferences?: AgentInputReference[];
   pastedTextRanges?: PastedTextRange[];
   slashCommandRanges?: SlashCommandRange[];

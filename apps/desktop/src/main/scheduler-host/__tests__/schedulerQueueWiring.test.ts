@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   runnerDeps: null as MakerScheduleRunnerDeps | null,
   schedulerOptions: null as SchedulerOptions | null,
   runnerFire: vi.fn(),
+  notifierNotify: vi.fn(),
   accountRun: vi.fn(),
   captureGuard: vi.fn<() => () => void>(),
   storageGet: vi.fn(),
@@ -73,7 +74,7 @@ vi.mock('../../localDb/ipc/messages.js', () => ({ listMessagesForAgentHandoff: v
 vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({ drainPersistQueue: vi.fn() }));
 vi.mock('../script-runner.desktop', () => ({ ScriptScheduleRunner: class { attachScheduler() {} } }));
 vi.mock('../script-capability-broker.desktop', () => ({ SchedulerScriptCapabilityBroker: class {} }));
-vi.mock('../notifier.desktop', () => ({ DesktopNotifier: class {} }));
+vi.mock('../notifier.desktop', () => ({ DesktopNotifier: class { notify = mocks.notifierNotify; } }));
 vi.mock('../../im/feishu/notificationOrigin', () => ({ sendFeishuSessionNotification: vi.fn() }));
 vi.mock('../../wecomGroupNotification', () => ({ wecomGroupNotificationService: {} }));
 vi.mock('../../model-groups/sessionStart.desktop.js', () => ({ modelGroupSessionStart: { prepare: async () => null, canRoute: async () => false, exists: async () => false } }));
@@ -89,6 +90,7 @@ afterEach(async () => {
   mocks.runnerDeps = null;
   mocks.schedulerOptions = null;
   mocks.runnerFire.mockReset();
+  mocks.notifierNotify.mockReset();
   mocks.accountRun.mockReset();
   mocks.captureGuard.mockReset();
   mocks.storageGet.mockReset();
@@ -97,6 +99,32 @@ afterEach(async () => {
 });
 
 describe('scheduler queue wiring', () => {
+  it.each(['any', 'review', 'merged', 'ci'] as const)('only explains the non-any timed GitHub PR script skip (%s)', async (change) => {
+    const refreshSchedulePr = vi.fn(async () => null);
+    const readPrMergedAt = vi.fn(async () => null);
+    await startScheduler({
+      maker: {} as StartSchedulerDeps['maker'], getDb: vi.fn(), getMainWindow: () => null,
+      feishuIm: {} as StartSchedulerDeps['feishuIm'], logger: {}, refreshSchedulePr, readPrMergedAt,
+    });
+    const schedule = { id: 'pr', recurring: true, prTrigger: { url: 'https://github.com/example/project/pull/1', change },
+      preRunHook: { command: 'check' } };
+    const ctx = { runId: 'poll', firedAt: 0, signal: new AbortController().signal };
+    const runner = mocks.schedulerOptions!.runner;
+    mocks.runnerFire.mockResolvedValue({ sessionId: 'task' });
+    const result = await runner.fire(schedule as never, { ...ctx, timed: true });
+    if (change === 'any') {
+      expect(result).toEqual({ sessionId: 'task' });
+      expect(refreshSchedulePr).not.toHaveBeenCalled();
+      expect(mocks.runnerFire).toHaveBeenCalledTimes(1);
+    } else {
+      expect(result).toMatchObject({ skipped: true, resultText: expect.stringMatching(/^\[PR_HOOK_STATUS_ONLY\] .*any/) });
+      expect(mocks.runnerFire).not.toHaveBeenCalled();
+      expect(mocks.notifierNotify).not.toHaveBeenCalled();
+    }
+    const noHook = await runner.fire({ ...schedule, preRunHook: undefined } as never, { ...ctx, timed: true });
+    expect(noHook).toEqual({ sessionId: '', skipped: true });
+    expect(await runner.fire(schedule as never, { ...ctx, trigger: { kind: 'watch', source: 'pr-status', detail: schedule.prTrigger.url } })).toEqual({ sessionId: 'task' });
+  });
   it('samples GitLab status on a timer and dispatches the runner only on the follow-up event', async () => {
     const refreshSchedulePr = vi.fn(async () => null);
     const readPrMergedAt = vi.fn(async () => null);
@@ -108,7 +136,7 @@ describe('scheduler queue wiring', () => {
       preRunHook: { command: 'check' } };
     const ctx = { runId: 'poll', firedAt: 0, signal: new AbortController().signal };
     const runner = mocks.schedulerOptions!.runner;
-    expect((await runner.fire(schedule as never, { ...ctx, timed: true })).skipped).toBe(true);
+    expect(await runner.fire(schedule as never, { ...ctx, timed: true })).toEqual({ sessionId: '', skipped: true });
     expect(refreshSchedulePr).toHaveBeenCalledExactlyOnceWith(schedule.prTrigger.url, schedule);
     expect(readPrMergedAt).not.toHaveBeenCalled();
     expect(mocks.runnerFire).not.toHaveBeenCalled();
@@ -146,6 +174,22 @@ describe('scheduler queue wiring', () => {
       expect(result).toEqual({ sessionId: 'task' });
       expect(mocks.storageUpdate).not.toHaveBeenCalled();
     }
+  });
+  it('keeps the merge-end reason rather than the timed check explanation for a review trigger', async () => {
+    const schedule = { id: 'follow', status: 'active', recurring: true, createdAt: 0,
+      prTrigger: { url: 'https://github.com/owner/repo/pull/7', change: 'review' }, preRunHook: { command: 'gate' } };
+    mocks.storageGet.mockResolvedValue(schedule);
+    mocks.storageUpdate.mockImplementation(async (_id, patch) => ({ ...schedule, ...patch }));
+    mocks.hasSuccessfulRunSince.mockResolvedValue(true);
+    await startScheduler({
+      maker: {} as StartSchedulerDeps['maker'], getDb: vi.fn(), getMainWindow: () => null,
+      feishuIm: {} as StartSchedulerDeps['feishuIm'], logger: {},
+      refreshSchedulePr: async () => Date.now() - 60_000,
+    });
+    expect(await mocks.schedulerOptions!.runner.fire(schedule as never,
+      { runId: 'tick', firedAt: 0, signal: new AbortController().signal, timed: true }))
+      .toEqual({ skipped: true, sessionId: '', resultText: 'PR merged; follow-up ended: ' + schedule.prTrigger.url });
+    expect(mocks.runnerFire).not.toHaveBeenCalled();
   });
   it('keeps a follow-up active when its PR changes during the merge lookup', async () => {
     const schedule = { id: 'follow', status: 'active', recurring: true, createdAt: 0,

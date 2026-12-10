@@ -63,13 +63,14 @@ vi.mock('@/lib/toast', async importOriginal => {
   return { ...actual, toast: { ...actual.toast, error: mocks.toastError } };
 });
 
-vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => mocks.remoteBots }));
+vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => mocks.remoteBots, useRemoteCindyIds: () => new Set<string>() }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: () => mocks.devices,
 }));
 
 vi.mock('@/state/agentIslandActivity', () => ({
   useAgentIslandActivityMap: () => mocks.islandActivity,
+  useLocalTurnInboxPolicies: () => new Map(),
 }));
 vi.mock('@/hooks/useSessionRunningStatus', () => ({
   useSessionRunningStatus: (sessionId: string | undefined) => {
@@ -120,6 +121,7 @@ import { BotConnectionStatus } from '../BotConnectionStatus';
 import { markBotRead, resetBotReadStateForTests } from '../botReadState';
 import { readCollapsedTeammateAvatars, readHiddenRemoteBotKeys, writeCollapsedTeammateAvatars, writeHiddenRemoteBotKeys, readTeammatesViewMode, readTeammatesSectionCollapsed, writeTeammatesSectionCollapsed, writeTeammatesViewMode } from '../teammatesSectionPrefs';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { sessionsStore } from '@/lib/sessionsStore';
 
 interface BotFixture {
   id: string;
@@ -219,6 +221,7 @@ it('starts a task-style window drag from the companion name', async () => {
 
 afterEach(() => {
   cleanup();
+  sessionsStore.reset();
   vi.useRealTimers();
 });
 
@@ -891,6 +894,47 @@ describe('TeammatesSection rows', () => {
     id: 'remote-bot', deviceId: 'studio', deviceName: 'Studio', name: 'Remote steward',
     avatar: '🤖', avatarColor: 'violet', description: '', preview: 'Remote reply',
     activityAt: 1, sessionId: 'remote-session', online: true, ...extra,
+  });
+
+  it.each([
+    ['local-bot', 'local-bot-chat', undefined, 'Local reply'],
+    ['remote-bot', 'remote-session', 'studio', 'Remote reply'],
+    ['cindy-default', 'cindy-default-chat', undefined, 'Cindy reply'],
+  ] as const)('keeps the conversation preview with an inbox task for %s', async (botId, sessionId, deviceId, preview) => {
+    mocks.profiles = [
+      bot({ id: 'local-bot', name: 'Local steward', lastMessagePreview: 'Local reply' }),
+      bot({ id: 'cindy-default', name: 'Cindy', lastMessagePreview: 'Cindy reply' }),
+    ];
+    mocks.remoteBots = [remoteRow(), remoteRow({ id: 'cindy-default', name: 'Cindy', sessionId: 'remote-cindy-chat' })];
+    const task = {
+      id: 'waiting-task', title: 'Review the report', status: 'active',
+      agentKind: 'codex', workingDir: '/project',
+      createdAt: '2026-12-06T09:00:00Z', updatedAt: '2026-12-06T10:00:00Z',
+      createdBySession: { kind: 'session', botId, sessionId, deviceId },
+    };
+    (window.electronAPI.localDb as Record<string, unknown>).sessions = {
+      list: vi.fn(async () => [task]),
+    };
+    mocks.islandActivity.set(task.id, { sessionId: task.id, phase: 'needs-interaction' });
+
+    await renderSidebar();
+
+    const toggle = await screen.findByTestId('bot-nested-toggle');
+    expect(screen.queryByText('ccAgent.sidebar.inbox.inbox 1')).toBeNull();
+    expect(screen.getByText(preview)).toBeTruthy();
+    const taskButton = { name: (name: string) => name.includes(task.title) };
+    expect(screen.getByRole('button', taskButton)).toBeTruthy();
+
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('button', taskButton)).toBeNull();
+    expect(screen.getByText(preview)).toBeTruthy();
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('button', taskButton)).toBeTruthy();
+    expect(mocks.navigate).not.toHaveBeenCalled();
   });
 
   it('uses the start-chat prompt when a remote preview is only whitespace', async () => {
@@ -1682,4 +1726,51 @@ it('opens local Cindy directly to canonical chat from the merged device row', as
   expect(mocks.navigate).toHaveBeenCalledWith('/bots/cindy-default/session/cindy-default-chat', {
     state: { botDirectEntry: true },
   });
+});
+
+it('keeps a collapsed active partner tasks entry reachable when the teammates section is collapsed', async () => {
+  const runningTask = {
+    id: 'partner-active-1',
+    title: 'Build partner release',
+    status: 'active',
+    workingDir: '/tmp/app',
+    createdAt: '2026-12-08T00:00:00.000Z',
+    updatedAt: '2026-12-08T01:00:00.000Z',
+    lastActivityAt: '2026-12-08T01:00:00.000Z',
+    createdBySession: {
+      kind: 'session',
+      sessionId: 'quiet-bot-chat',
+      botId: 'quiet-bot',
+      botName: 'Quiet Bot',
+    },
+  };
+  (window.electronAPI.localDb as Record<string, unknown>).sessions = {
+    list: vi.fn(async () => [runningTask]),
+  };
+  mocks.running = new Map([['partner-active-1', { isRunning: true }]]);
+  mocks.profiles = [
+    bot({ id: 'unread-bot', name: 'Unread Bot' }),
+    bot({ id: 'quiet-bot', name: 'Quiet Bot' }),
+  ];
+  mocks.unread = { 'unread-bot': 2 };
+  writeTeammatesViewMode('fixture-owner', 'icons');
+  writeTeammatesSectionCollapsed('fixture-owner', true);
+
+  await renderSidebar();
+
+  const toggle = await screen.findByTestId('bot-icons-active-toggle');
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  expect(screen.getByText('Build partner release')).toBeTruthy();
+
+  writeTeammatesViewMode('fixture-owner', 'list');
+  writeCollapsedTeammateAvatars('fixture-owner', false);
+  cleanup();
+  await renderSidebar();
+
+  const listCollapsedToggle = await screen.findByTestId('bot-icons-active-toggle');
+  expect(listCollapsedToggle.getAttribute('aria-expanded')).toBe('false');
+  fireEvent.click(listCollapsedToggle);
+  expect(screen.getByText('Build partner release')).toBeTruthy();
 });

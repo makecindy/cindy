@@ -79,7 +79,10 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     this.crossAccountActive = crossAccount ? () => crossAccount.active() : () => false;
     this.crossAccountUsesLegacy = crossAccount?.useLegacyConnection ? () => crossAccount.useLegacyConnection!() : () => false;
     this.legacyOptions = legacy;
-    this.legacy = legacy ? new DeviceLinkClient(legacy.options) : null;
+    this.legacy = legacy ? new DeviceLinkClient({
+      ...legacy.options,
+      shouldCloseRevokedLinkAccept: (accepted) => this.legacyAcceptPrefersPrimary(accepted),
+    }) : null;
     this.onStatusChange((status) => {
       if (status !== 'stopped') this.syncCrossAccount();
     });
@@ -254,11 +257,11 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     for (const connection of this.extraScopedConnections()) connection.restartConnection(reason);
   }
 
-  override suspendConnectionsForSystemSleep(reason?: string): void {
-    this.suspendForSystemSleep(reason);
-    if (this.crossAccountRunning) this.crossAccount?.suspendForSystemSleep(reason);
-    if (this.legacyRunning) this.legacy?.suspendForSystemSleep(reason);
-    for (const connection of this.extraScopedConnections()) connection.suspendForSystemSleep(reason);
+  override suspendConnectionsForSystemSleep(reason?: string, onHoldExpired?: () => void): void {
+    this.suspendForSystemSleep(reason, onHoldExpired);
+    if (this.crossAccountRunning) this.crossAccount?.suspendForSystemSleep(reason, onHoldExpired);
+    if (this.legacyRunning) this.legacy?.suspendForSystemSleep(reason, onHoldExpired);
+    for (const connection of this.extraScopedConnections()) connection.suspendForSystemSleep(reason, onHoldExpired);
   }
 
   override connectAllNow(reason?: string, opts?: Parameters<DeviceLinkClient['connectNow']>[1]): void {
@@ -449,6 +452,14 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     return this.routed(deviceId)?.getPeerLinkGeneration(deviceId) ?? super.getPeerLinkGeneration(deviceId);
   }
 
+  override hasBackgroundTransferPressure(dst: string): boolean {
+    return this.routed(dst)?.hasBackgroundTransferPressure(dst) ?? super.hasBackgroundTransferPressure(dst);
+  }
+
+  override hasPendingInvokeResult(dst: string, requestId: string): boolean {
+    return this.routed(dst)?.hasPendingInvokeResult(dst, requestId) ?? super.hasPendingInvokeResult(dst, requestId);
+  }
+
   override getReliableSendQueueDepth(dst: string): number {
     return this.routed(dst)?.getReliableSendQueueDepth(dst) ?? super.getReliableSendQueueDepth(dst);
   }
@@ -463,6 +474,11 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     const compatible = this.legacyRunning && this.legacy
       ? combined.concat(this.legacy.getPeerLinkSnapshots().filter((s) => this.routed(s.deviceId) === this.legacy)) : combined;
     return compatible.concat(...this.extraScopedConnections().map(connection => connection.getPeerLinkSnapshots().filter(s => this.routed(s.deviceId) === connection)));
+  }
+
+  private legacyAcceptPrefersPrimary(accepted: LinkAcceptPayload | undefined): boolean {
+    return this.legacyOptions?.prefersPrimary?.(accepted)
+      ?? (!!this.legacyOptions?.primaryCapability && accepted?.capabilities?.includes(this.legacyOptions.primaryCapability) === true);
   }
 
   private notePrimaryPreference(peer: string, payload: unknown): void {
@@ -483,7 +499,8 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
       && (route === this.legacy || this.legacyOptions?.probeForPeer?.(dst)
         || (this.legacyPrefersPrimary.get(dst) === 'capability-only' && !super.isLinkReady(dst) && this.legacyOptions?.useForPeer(dst)))) {
       return this.legacy.openLink(dst, payload, timeoutMs, options).then((accepted) => {
-        if (this.legacyOptions?.prefersPrimary?.(accepted) ?? (this.legacyOptions?.primaryCapability && accepted.capabilities?.includes(this.legacyOptions.primaryCapability))) {
+        options?.preSend?.();
+        if (this.legacyAcceptPrefersPrimary(accepted)) {
           this.legacyRoutes.delete(dst); this.notePrimaryPreference(dst, accepted);
           this.routePresence(dst);
           this.legacy?.closeLink(dst, 'user');

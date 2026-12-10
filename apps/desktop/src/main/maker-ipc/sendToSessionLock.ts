@@ -6,6 +6,7 @@ const log = createLogger('maker-ipc:send-to-session-lock');
 interface HeldLockRecord {
   entry: Promise<unknown>;
   active: boolean;
+  release(): void;
 }
 
 const heldLockKeys = new AsyncLocalStorage<ReadonlyMap<string, HeldLockRecord>>();
@@ -197,7 +198,7 @@ export async function withSendToSessionLock<T>(
     return task();
   }
   const { release, entry } = await acquireSendToSessionLockEntry(sessionId, undefined, getStage, signal);
-  const record: HeldLockRecord = { entry, active: true };
+  const record: HeldLockRecord = { entry, active: true, release };
   void entry.then(() => {
     record.active = false;
   }, () => {
@@ -212,6 +213,19 @@ export async function withSendToSessionLock<T>(
     record.active = false;
     release();
   }
+}
+
+export async function handOffSendToSessionLock<T>(
+  sessionId: string,
+  retry: () => Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
+  const held = heldLockKeys.getStore()?.get(sessionId);
+  signal.throwIfAborted();
+  if (!held?.active) throw new SessionRestartInProgressError('The rejected send no longer owns the task lock');
+  held.active = false;
+  held.release();
+  return withSendToSessionLock(sessionId, retry, () => 'retry-undispatched-input', signal);
 }
 
 export function trackSendToSessionLockRun<T>(

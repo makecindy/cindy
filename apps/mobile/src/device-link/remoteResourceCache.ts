@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { GROUP_FAILURE_READ_PREFIX, groupFailureReadKey, projectChatActivity, type ChatActivityEvidence } from '@cindy/maker-shared/teammate-status';
 import type { ChatActor } from '@/chat/chatServerClient';
+import type { BotGroupFailureAlert } from '@cindy/maker-shared/botGroupChat';
 import { resolveRemoteText } from '@cindy/device-link';
 import { deviceDisplayName } from './deviceName';
 import { isMobileRemoteCollectionSupported, normalizeRemoteCollectionItems, type HostedRemoteCollectionItem, type RemoteHomeCollection, type RemoteResourceHostTarget } from './remoteResources';
@@ -11,17 +12,20 @@ const MAX_CHARS = 256 * 1024;
 const MAX_TARGETS = 32;
 const MAX_TARGET_FIELD_CHARS = 256;
 const MAX_READ_ENTRIES = 2000;
+const MAX_DISMISSED_FAILURE_KEYS = 50;
 type FailureActivity = Extract<ChatActivityEvidence, { phase: 'error' }>;
 export type ChatRosterRow = HostedRemoteCollectionItem & { failureActivity?: FailureActivity };
 type ChatRoster = { items: ChatRosterRow[]; ids: string[] };
+type GroupFailureDismissState = { beforeAt: number; keys: string[] };
 export type CachedCloudHome = { cindyIds?: string[]; supported: boolean; actors: ChatActor[]; deviceNames: Array<[string, string]> };
-type Snapshot = { home: RemoteHomeCollection[]; items: Record<string, HostedRemoteCollectionItem[]>; read: Record<string, number>; readSequences?: Record<string, string>; failureReads?: Record<string, number>; chatRosters?: Record<string, ChatRoster>; cloudHomes?: Record<string, CachedCloudHome> };
+type Snapshot = { home: RemoteHomeCollection[]; items: Record<string, HostedRemoteCollectionItem[]>; read: Record<string, number>; readSequences?: Record<string, string>; failureReads?: Record<string, number>; failureDismissed?: Record<string, GroupFailureDismissState>; chatRosters?: Record<string, ChatRoster>; cloudHomes?: Record<string, CachedCloudHome> };
 const empty = (): Snapshot => ({ home: [], items: {}, read: {}, readSequences: {} });
 const validSequence = (value: unknown): value is string => typeof value === 'string' && /^\d{1,30}$/.test(value);
 let epoch = 0;
 type PendingWrite = { expected: number; change: (snapshot: Snapshot) => boolean; resolve: () => void };
 const writeQueues = new Map<string, { pending: PendingWrite[]; running: Promise<void> }>();
 const snapshots = new Map<string, Snapshot>();
+const firstSightFailureBaselines = new Map<string, number>();
 const unsaved = new Set<string>();
 const pendingFailureReads = new WeakMap<Snapshot, Record<string, number>>();
 const listeners = new Set<() => void>();
@@ -203,6 +207,14 @@ function normalize(raw: unknown): Snapshot {
   if (value.readSequences && typeof value.readSequences === 'object') for (const [key, sequence] of Object.entries(value.readSequences).slice(-MAX_READ_ENTRIES)) {
     if (key.length <= 600 && validSequence(sequence)) out.readSequences![key] = sequence;
   }
+  if (value.failureDismissed && typeof value.failureDismissed === 'object') for (const [key, entry] of Object.entries(value.failureDismissed).slice(-MAX_READ_ENTRIES)) {
+    if (key.length > 600 || !entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const beforeAt = typeof entry.beforeAt === 'number' && Number.isFinite(entry.beforeAt) && entry.beforeAt >= 0 ? Math.floor(entry.beforeAt) : 0;
+    const keys = Array.isArray(entry.keys)
+      ? [...new Set(entry.keys.filter((item): item is string => typeof item === 'string' && item.length > 0 && item.length <= 200))].slice(-MAX_DISMISSED_FAILURE_KEYS)
+      : [];
+    (out.failureDismissed ??= {})[key] = { beforeAt, keys };
+  }
   if (value.chatRosters && typeof value.chatRosters === 'object') for (const realm of ['cn', 'global']) {
     const roster = normalizeChatRoster(value.chatRosters[realm]);
     if (roster) (out.chatRosters ??= {})[realm] = roster;
@@ -315,7 +327,8 @@ function serializeDiskSnapshot(snapshot: Snapshot): string {
 
   let estimatedChars = 128 + snapshot.home.length * 160
     + Object.keys(snapshot.read).length * 48
-    + Object.keys(snapshot.readSequences ?? {}).length * 56;
+    + Object.keys(snapshot.readSequences ?? {}).length * 56
+    + Object.keys(snapshot.failureDismissed ?? {}).length * 96;
   for (const rows of Object.values(snapshot.items)) {
     for (const row of rows) estimatedChars += estimateRowChars(row);
   }
@@ -338,6 +351,7 @@ function serializeDiskSnapshot(snapshot: Snapshot): string {
     items: emptyItems,
     read: snapshot.read,
     ...(snapshot.readSequences !== undefined ? { readSequences: snapshot.readSequences } : {}),
+    ...(snapshot.failureDismissed !== undefined ? { failureDismissed: snapshot.failureDismissed } : {}),
     ...(emptyChatRosters !== undefined ? { chatRosters: emptyChatRosters } : {}),
     ...(snapshot.cloudHomes !== undefined ? { cloudHomes: snapshot.cloudHomes } : {}),
   };
@@ -388,6 +402,7 @@ function serializeDiskSnapshot(snapshot: Snapshot): string {
     items: trimmedItems,
     read: snapshot.read,
     ...(snapshot.readSequences !== undefined ? { readSequences: snapshot.readSequences } : {}),
+    ...(snapshot.failureDismissed !== undefined ? { failureDismissed: snapshot.failureDismissed } : {}),
     ...(trimmedChatRosters !== undefined ? { chatRosters: trimmedChatRosters } : {}),
     ...(snapshot.cloudHomes !== undefined ? { cloudHomes: snapshot.cloudHomes } : {}),
   };
@@ -401,6 +416,7 @@ function serializeDiskSnapshot(snapshot: Snapshot): string {
   let remaining = totalLen - MAX_CHARS;
   const trimmedRead = { ...snapshot.read };
   const trimmedSequences = snapshot.readSequences ? { ...snapshot.readSequences } : undefined;
+  const trimmedFailureDismissed = snapshot.failureDismissed ? { ...snapshot.failureDismissed } : undefined;
   const trimmedHome = [...snapshot.home];
   const trimmedCloudHomes = snapshot.cloudHomes
     ? Object.fromEntries(Object.entries(snapshot.cloudHomes).map(([realm, home]) => [
@@ -413,7 +429,7 @@ function serializeDiskSnapshot(snapshot: Snapshot): string {
       trimmedChatRosters[realm] = { items: roster.items, ids: [...roster.ids] };
     }
   }
-  for (const map of [trimmedRead, trimmedSequences ?? {}]) for (const key of Object.keys(map)) {
+  for (const map of [trimmedRead, trimmedSequences ?? {}, trimmedFailureDismissed ?? {}]) for (const key of Object.keys(map)) {
     if (remaining <= 0) break;
     remaining -= JSON.stringify(key).length + JSON.stringify(map[key]).length + 2;
     delete map[key];
@@ -431,6 +447,7 @@ function serializeDiskSnapshot(snapshot: Snapshot): string {
     items: trimmedItems,
     read: trimmedRead,
     ...(trimmedSequences !== undefined ? { readSequences: trimmedSequences } : {}),
+    ...(trimmedFailureDismissed !== undefined ? { failureDismissed: trimmedFailureDismissed } : {}),
     ...(trimmedChatRosters !== undefined ? { chatRosters: trimmedChatRosters } : {}),
     ...(trimmedCloudHomes !== undefined ? { cloudHomes: trimmedCloudHomes } : {}),
   });
@@ -594,6 +611,107 @@ export const markRemoteResourceRead = (userId: string, deviceId: string, resourc
   }
   return changed;
 });
+function remoteGroupFailureBaseline(lastMessageAt?: number): number {
+  return typeof lastMessageAt === 'number' && Number.isFinite(lastMessageAt) && lastMessageAt > 0
+    ? Math.floor(lastMessageAt) - 1
+    : 0;
+}
+
+export function resolveRemoteGroupFailureBaseline(
+  userId: string,
+  deviceId: string,
+  resourceId: string,
+  lastMessageAt?: number,
+): number {
+  const storeKey = remoteResourceReadKey(deviceId, resourceId);
+  const persisted = snapshots.get(userId)?.failureDismissed?.[storeKey];
+  if (persisted) return persisted.beforeAt;
+  const memKey = `${userId}\0${storeKey}`;
+  const existing = firstSightFailureBaselines.get(memKey);
+  if (existing !== undefined) return existing;
+  const baseline = remoteGroupFailureBaseline(lastMessageAt);
+  firstSightFailureBaselines.set(memKey, baseline);
+  if (firstSightFailureBaselines.size > MAX_READ_ENTRIES) {
+    firstSightFailureBaselines.delete(firstSightFailureBaselines.keys().next().value!);
+  }
+  return baseline;
+}
+
+export const pinRemoteGroupFailureBaseline = (
+  userId: string,
+  deviceId: string,
+  resourceId: string,
+  baselineAt: number,
+) => update(userId, (s) => {
+  const storeKey = remoteResourceReadKey(deviceId, resourceId);
+  if (storeKey.length > 600) return false;
+  const map = s.failureDismissed ??= {};
+  if (map[storeKey]) return false;
+  map[storeKey] = { beforeAt: Math.max(0, Math.floor(baselineAt)), keys: [] };
+  pruneRecord(map, MAX_READ_ENTRIES);
+  return true;
+});
+
+export function filterPendingRemoteGroupFailures(
+  userId: string,
+  deviceId: string,
+  resourceId: string,
+  alerts: readonly BotGroupFailureAlert[] | undefined,
+  lastMessageAt?: number,
+): BotGroupFailureAlert[] {
+  if (!alerts?.length) return [];
+  const storeKey = remoteResourceReadKey(deviceId, resourceId);
+  const state = snapshots.get(userId)?.failureDismissed?.[storeKey];
+  const beforeAt = state ? state.beforeAt : resolveRemoteGroupFailureBaseline(userId, deviceId, resourceId, lastMessageAt);
+  const dismissed = state ? new Set(state.keys) : null;
+  return alerts.filter(alert => alert.updatedAt > beforeAt && !dismissed?.has(alert.key));
+}
+
+export const dismissRemoteGroupFailureKeys = (
+  userId: string,
+  deviceId: string,
+  resourceId: string,
+  keys: readonly string[],
+  baselineAt = 0,
+) => update(userId, (s) => {
+  const clean = keys.filter(item => typeof item === 'string' && item.length > 0 && item.length <= 200);
+  const storeKey = remoteResourceReadKey(deviceId, resourceId);
+  if (!clean.length || storeKey.length > 600) return false;
+  const map = s.failureDismissed ??= {};
+  const prev = map[storeKey];
+  const beforeAt = prev ? prev.beforeAt : Math.max(0, Math.floor(baselineAt));
+  const merged = [...new Set([...(prev?.keys ?? []), ...clean])].slice(-MAX_DISMISSED_FAILURE_KEYS);
+  if (prev && prev.beforeAt === beforeAt && prev.keys.length === merged.length
+    && prev.keys.every((item, idx) => item === merged[idx])) {
+    return false;
+  }
+  map[storeKey] = { beforeAt, keys: merged };
+  pruneRecord(map, MAX_READ_ENTRIES);
+  return true;
+});
+
+export const dismissAllRemoteGroupFailures = (
+  userId: string,
+  deviceId: string,
+  resourceId: string,
+  alerts: readonly BotGroupFailureAlert[],
+  baselineAt = 0,
+) => update(userId, (s) => {
+  const storeKey = remoteResourceReadKey(deviceId, resourceId);
+  if (!alerts.length || storeKey.length > 600) return false;
+  const maxAt = alerts.reduce((latest, alert) => Math.max(latest, Math.floor(alert.updatedAt)), 0);
+  const map = s.failureDismissed ??= {};
+  const prev = map[storeKey];
+  const nextBeforeAt = Math.max(prev ? prev.beforeAt : Math.max(0, Math.floor(baselineAt)), maxAt);
+  const nextKeys = [...new Set([...(prev?.keys ?? []), ...alerts.map(alert => alert.key)])].slice(-MAX_DISMISSED_FAILURE_KEYS);
+  if (prev && prev.beforeAt === nextBeforeAt && prev.keys.length === nextKeys.length
+    && prev.keys.every((item, idx) => item === nextKeys[idx])) {
+    return false;
+  }
+  map[storeKey] = { beforeAt: nextBeforeAt, keys: nextKeys };
+  pruneRecord(map, MAX_READ_ENTRIES);
+  return true;
+});
 export function peekRemoteResourceReadAt(userId: string, deviceId: string, resourceId: string): number | null | undefined {
   const snapshot = snapshots.get(userId);
   const key = remoteResourceReadKey(deviceId, resourceId);
@@ -642,7 +760,7 @@ export function cachedBotItem(userId: string, collectionId: string, deviceId: st
     && item.ref.kind === 'bot' && item.ref.id === botId)?.item ?? null;
 }
 export async function clearRemoteResourceCache(): Promise<void> {
-  epoch += 1; snapshots.clear(); unsaved.clear(); emit();
+  epoch += 1; snapshots.clear(); firstSightFailureBaselines.clear(); unsaved.clear(); emit();
   await Promise.allSettled([...writeQueues.values()].map((queue) => queue.running));
   const keys = await AsyncStorage.getAllKeys().catch(() => []);
   await AsyncStorage.multiRemove(keys.filter((key) => key.startsWith(PREFIX) || key.startsWith(FAILURE_READ_PREFIX))).catch(() => undefined);
@@ -664,12 +782,19 @@ export const forgetRemoteResource = (userId: string, resourceId: string) => upda
       changed = true;
     }
   }
-  for (const map of [s.read, s.readSequences ?? {}]) for (const key of Object.keys(map)) {
+  for (const map of [s.read, s.readSequences ?? {}, s.failureDismissed ?? {}]) for (const key of Object.keys(map)) {
     try {
       if (JSON.parse(key)[1] === resourceId) {
         delete map[key];
         changed = true;
       }
+    } catch { }
+  }
+  for (const memKey of firstSightFailureBaselines.keys()) {
+    const sep = memKey.indexOf('\0');
+    if (sep === -1) continue;
+    try {
+      if (JSON.parse(memKey.slice(sep + 1))[1] === resourceId) firstSightFailureBaselines.delete(memKey);
     } catch { }
   }
   return changed;

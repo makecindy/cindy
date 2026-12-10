@@ -2,6 +2,7 @@ import type { AgentEvent } from '@cindy/maker-core';
 import { and, desc, eq, gt, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import { invalidateSessionGetFlight } from './ipc/sessionGetSingleFlight.js';
 
+import { drizzleForWrite } from './client/drizzleProxy.js';
 import type { DbClient } from './client/DbClient.js';
 import { getDbClient, onCurrentDbClientInstalled } from './client/current';
 import { listCindyMakePendingFailureSessionIds } from './cindyMakeAttention';
@@ -386,13 +387,15 @@ export function markSessionTurnEndedAfterBarrier(
   if (isEndedWriteSuppressed()) return;
   const observedAt = Date.now();
   const endedAt = captureSessionTurnEnd(sessionId, observedAt);
+  const turn = _notificationTurns.get(sessionId);
   const notifyContext = captureTurnEndedPersistedContext();
   if (endSilentContinuation(sessionId, event, observedAt, barrier, notifyContext)) return;
   const db = captureMarkerDb();
-  void barrier.then(
-    () => enqueueEndedWrite(sessionId, endedAt, notifyContext, db, true),
-    () => enqueueEndedWrite(sessionId, endedAt, notifyContext, db, true),
-  );
+  const enqueue = () => {
+    if (_notificationTurns.get(sessionId) !== turn) return;
+    void enqueueEndedWrite(sessionId, endedAt, notifyContext, db, true);
+  };
+  void barrier.then(enqueue, enqueue);
 }
 
 export async function ackSessionTurnEndedDurable(
@@ -408,35 +411,37 @@ export async function ackSessionTurnEndedDurable(
 export async function ackSessionTurnEndedIfUnchanged(
   sessionId: string,
   expectedStartedAt: number,
+  scope?: { client: DbClient; assertCommit(): void; publish(sessionId: string, patch: PersistedTurnTiming): void },
 ): Promise<boolean> {
   if (_quitFrozen) return false;
   const endedAt = Date.now();
   const notifyContext = captureTurnEndedPersistedContext();
-  const db = captureMarkerDb();
+  const db = scope ? drizzleForWrite(scope.client, scope.assertCommit) : captureMarkerDb();
   let landed = false;
   await chainWrite(sessionId, async () => {
     try {
-      if (!db) return;
-      await db
-        .update(sessions)
+      if (!db || (scope && _quitFrozen)) return;
+      const update = db.update(sessions)
         .set({ lastTurnEndedAt: sql`MAX(COALESCE(${sessions.lastTurnEndedAt}, 0), ${endedAt})` })
-        .where(and(eq(sessions.id, sessionId), eq(sessions.activeTurnStartedAt, expectedStartedAt)));
-      const [row] = await db
-        .select(turnTimingFields)
-        .from(sessions)
-        .where(eq(sessions.id, sessionId));
+        .where(and(eq(sessions.id, sessionId), eq(sessions.activeTurnStartedAt, expectedStartedAt),
+          scope ? sql`COALESCE(${sessions.lastTurnEndedAt}, 0) < ${expectedStartedAt}` : undefined))
+        .returning(turnTimingFields);
+      scope?.assertCommit();
+      const [row] = await update.all();
       landed =
         row?.activeTurnStartedAt === expectedStartedAt &&
         row.lastTurnEndedAt != null &&
         row.lastTurnEndedAt >= expectedStartedAt;
-      if (landed) notifyTurnEndedPersisted(sessionId, row, notifyContext);
+      if (landed && scope) scope.publish(sessionId, row);
+      else if (landed) notifyTurnEndedPersisted(sessionId, row, notifyContext);
     } catch (err) {
+      if (scope) throw err;
       log.warn('ackSessionTurnEndedIfUnchanged failed', {
         sessionId,
         error: err instanceof Error ? err.message : String(err),
       });
     }
-  });
+  }, !!scope);
   return landed;
 }
 
@@ -493,9 +498,9 @@ export interface InterruptedBotTaskLink {
 }
 
 export async function listInterruptedPendingRows(
-  options: { includeBotTasks?: boolean; sessionId?: string } = {},
+  options: { includeBotTasks?: boolean; sessionId?: string; ids?: string[]; client?: DbClient } = {},
 ): Promise<{ sessionId: string; startedAt: number; botTask?: InterruptedBotTaskLink }[]> {
-  const db = getDbClient().drizzle;
+  const db = (options.client ?? getDbClient()).drizzle;
   const listedSource = inArray(sessions.source, DESKTOP_TASK_LIST_SESSION_SOURCES);
   const visibleBotRole = inArray(botSessionLinks.role, [
     'canonical',
@@ -518,6 +523,7 @@ export async function listInterruptedPendingRows(
     .where(
       and(
         options.sessionId === undefined ? undefined : eq(sessions.id, options.sessionId),
+        options.ids ? inArray(sessions.id, options.ids) : undefined,
         eq(sessions.status, 'active'),
         isNull(sessions.hiddenAt),
         options.includeBotTasks
@@ -548,12 +554,8 @@ export async function listInterruptedPendingSessionIds(): Promise<string[]> {
   return rows.map((r) => r.sessionId);
 }
 
-export async function listErrorTailPendingRows(): Promise<
-  { sessionId: string; clientId: string }[]
-> {
-  const db = getDbClient().drizzle;
-  const rows = await db
-    .select({ sessionId: messages.sessionId, clientId: messages.clientId })
+function pendingErrorTailIds(db: DbClient['drizzle'], ids?: string[]) {
+  return db.select({ rowid: sql<number>`"messages".rowid`.as('rowid') })
     .from(sessions)
     .innerJoin(messages, sql`${sql.raw('"messages"."rowid"')} = (
       SELECT tail.rowid FROM messages tail
@@ -568,11 +570,40 @@ export async function listErrorTailPendingRows(): Promise<
         eq(sessions.status, 'active'),
         inArray(sessions.source, DESKTOP_TASK_LIST_SESSION_SOURCES),
         isNull(sessions.hiddenAt),
+        ids ? inArray(sessions.id, ids) : undefined,
         eq(messages.role, 'error'),
         undismissedSidebarError(),
       ),
     );
-  return rows;
+}
+
+export async function listErrorTailPendingRows() {
+  const db = getDbClient().drizzle;
+  return db.select({ sessionId: messages.sessionId, clientId: messages.clientId }).from(messages)
+    .where(inArray(sql<number>`"messages".rowid`, pendingErrorTailIds(db))).all();
+}
+
+export async function scanPendingErrors(client: DbClient, ids: string[]) {
+  const db = client.drizzle;
+  return db.select({ sessionId: messages.sessionId, clientId: messages.clientId, id: messages.id,
+    rowid: sql<number>`"messages".rowid`, createdAt: messages.createdAt }).from(messages)
+    .where(inArray(sql<number>`"messages".rowid`, pendingErrorTailIds(db, ids))).all();
+}
+
+export async function dismissObservedError(client: DbClient, observed: Awaited<ReturnType<typeof scanPendingErrors>>[number],
+  assertCommit: () => void) {
+  const db = drizzleForWrite(client, assertCommit);
+  const raw = messages.content;
+  const legacy = sql`json_object('message', ${raw}, 'dismissed', json('true'))`;
+  const update = db.update(messages).set({ content: sql`CASE WHEN json_valid(${raw}) THEN
+    CASE WHEN json_type(${raw}) = 'object' THEN json_set(${raw}, '$.dismissed', json('true'))
+    ELSE ${legacy} END ELSE ${legacy} END` })
+    .where(and(eq(messages.id, observed.id), eq(messages.sessionId, observed.sessionId),
+      eq(messages.clientId, observed.clientId), eq(messages.createdAt, observed.createdAt),
+      sql`rowid = ${observed.rowid}`, inArray(sql<number>`rowid`, pendingErrorTailIds(db, [observed.sessionId])))).returning();
+  assertCommit();
+  const [row] = await update.all();
+  return row;
 }
 
 export async function listErrorTailPendingSessionIds(): Promise<string[]> {

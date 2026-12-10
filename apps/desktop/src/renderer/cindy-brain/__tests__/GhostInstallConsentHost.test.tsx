@@ -307,7 +307,7 @@ describe('GhostInstallConsentHost', () => {
   });
 
   it.each([
-    ['capability:context', 'context', 'Read the current task and selected text'],
+    ['capability:context', 'context', 'Read the current session and selected text'],
     ['contribution:header', '{"position":"composer.header","kind":"button","tool":"refresh"}', 'Show a button in the area above the input box'],
     ['capability:appearance', 'appearance', 'Change the declared appearance settings'],
     ['capability:visibility', 'visibility', 'Show or hide the window and declared interface regions'],
@@ -465,7 +465,7 @@ describe('GhostInstallConsentHost', () => {
     const snapshot = structuredClone(permissions);
     render(<GhostInstallConsentContent facts={{ kind: 'install', ghostId: 'board', name: 'Board', version: '1', permissions }} />);
     openFullPermissions();
-    for (const title of ['Device and files', 'Accounts and network', 'Tasks and AI', 'Code and background activity', 'Interface and notifications']) {
+    for (const title of ['Device and files', 'Accounts and network', 'Sessions and AI', 'Code and background activity', 'Interface and notifications']) {
       expect(screen.getByRole('heading', { name: title })).toBeTruthy();
     }
     expect(screen.getByText('settings.ghosts.perm.networkHost:{"host":"api.example.test"}')).toBeTruthy();
@@ -564,6 +564,19 @@ describe('GhostInstallConsentHost', () => {
     expect(details?.open).toBe(false);
     fireEvent.click(details!.querySelector('summary')!);
     expect(details?.open).toBe(true);
+  });
+
+  it('keeps retained page addresses inside the expanded permissions on update', () => {
+    const view = render(<GhostInstallConsentContent facts={{ kind: 'update', ghostId: 'board', name: 'Board',
+      version: '2', previousVersion: '1', added: [], removed: [], unchangedCount: 1, builtinOauthClientChanged: false,
+      unchangedPageBrowserFeatures: [{ uri: 'ui://filter', features: ['worker'] }, { uri: 'ui://report', features: ['worker', 'wasm'] }],
+    }} />);
+    expect(view.container.textContent).toContain('settings.ghosts.perm.pageBrowserFeatureSummary');
+    expect(view.container.textContent).not.toContain('ui://');
+    openFullPermissions();
+    expect(view.container.textContent).toContain('ui://filter');
+    expect(view.container.textContent).toContain('ui://report');
+    expect(screen.getByText('settings.ghosts.perm.pageBrowserFeatureDetail').closest('details')?.open).toBe(false);
   });
 
   it.each(['install', 'update'] as const)('keeps every permission available for %s consent', (kind) => {

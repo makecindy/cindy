@@ -40,6 +40,14 @@ async function fixture(t: TestContext) {
     workspaceKind: 'dialogue', createdAt: 1, updatedAt: 1,
   }).run();
   const maker = createFakeMaker();
+  const createSession = maker.createSession.bind(maker);
+  t.mock.method(maker, 'createSession', async (options: Parameters<typeof createSession>[0]) => {
+    const created = await createSession(options);
+    return Object.assign(created, { async close() {
+      created.running = false;
+      created.emitStatus('closed');
+    } });
+  });
   const dispatch = Promise.withResolvers<void>();
   const beforeCommit = Promise.withResolvers<void>();
   const persist = Promise.withResolvers<void>();

@@ -183,6 +183,7 @@ describe('MCP App transport lifecycle', () => {
     ['MCP_APP_INVALID_RESOURCE', true],
     ['MCP_APP_INVALID_PAGINATION', true],
     ['MCP_APP_FILES_LOCAL_ONLY', true],
+    ['MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY', true],
     ['MCP_APP_CONNECTION_CLOSED', true],
     ['MCP_APP_CONNECTION_LIMIT', true],
     ['MCP_PLUGIN_UNAVAILABLE', true],

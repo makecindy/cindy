@@ -24,6 +24,9 @@ import { REMOTE_AGENT_PLUGIN_ENGINE_KIND, REMOTE_AGENT_RELAY_KEY_PATTERN, type R
 import {
   channelForceConfirmMutatingToolCall,
   channelForceConfirmToolCall,
+  channelGuestForceConfirmMutatingToolCall,
+  channelGuestForceConfirmToolCall,
+  sharedTaskGuestForceConfirmToolCall,
 } from '../im/shared/channelToolPolicy';
 import { normalizeContextWindowBudget } from '../../shared/sessionContextWindowBudget';
 
@@ -592,7 +595,7 @@ export async function decodeUserMessage(
   return { type: 'user', content: blocks };
 }
 
-type WireForceConfirm = 'all' | 'channel' | 'channel-mutating';
+type WireForceConfirm = 'all' | 'channel' | 'channel-mutating' | 'memory-only';
 
 interface WireTurnPolicy {
   forceConfirm: WireForceConfirm;
@@ -601,6 +604,7 @@ interface WireTurnPolicy {
   confirmationTimeoutMs?: number;
   autoReviewContext?: unknown;
   stateCallback?: boolean;
+  guestMemory?: true;
 }
 
 export interface RemoteAgentWireSendOptions {
@@ -633,9 +637,19 @@ export interface EncodedSendOptions {
 }
 
 function forceConfirmKind(policy: TurnPermissionPolicy): WireForceConfirm {
-  if (policy.forceConfirmToolCall === channelForceConfirmToolCall) return 'channel';
-  if (policy.forceConfirmToolCall === channelForceConfirmMutatingToolCall) return 'channel-mutating';
+  const force = policy.forceConfirmToolCall;
+  if (force === sharedTaskGuestForceConfirmToolCall) return 'memory-only';
+  if (force === channelForceConfirmToolCall || force === channelGuestForceConfirmToolCall) return 'channel';
+  if (force === channelForceConfirmMutatingToolCall || force === channelGuestForceConfirmMutatingToolCall) {
+    return 'channel-mutating';
+  }
   return 'all';
+}
+
+function carriesGuestMemoryRule(policy: TurnPermissionPolicy): boolean {
+  return policy.forceConfirmToolCall === channelGuestForceConfirmToolCall
+    || policy.forceConfirmToolCall === channelGuestForceConfirmMutatingToolCall
+    || policy.forceConfirmToolCall === sharedTaskGuestForceConfirmToolCall;
 }
 
 export async function encodeSendOptions(
@@ -664,6 +678,7 @@ export async function encodeSendOptions(
       confirmationTimeoutMs: policy.confirmationTimeoutMs,
       autoReviewContext: jsonSafe(policy.autoReviewContext),
       stateCallback: policy.onInteractionStateChange ? true : undefined,
+      guestMemory: carriesGuestMemoryRule(policy) ? (true as const) : undefined,
     });
   }
   const cindy: NonNullable<RemoteAgentWireSendOptions['cindy']> = {};
@@ -763,11 +778,14 @@ export async function decodeSendOptions(value: unknown, callbacks: DecodeSendCal
     const origin = decodeOrigin(policy.origin);
     if (!origin) throw new Error('REMOTE_AGENT_INVALID: unsupported turn permission origin');
     const surface = policy.confirmationSurface === 'channel' ? 'channel' : 'desktop';
-    const force = policy.forceConfirm === 'channel'
-      ? channelForceConfirmToolCall
-      : policy.forceConfirm === 'channel-mutating'
-        ? channelForceConfirmMutatingToolCall
-        : () => true;
+    const guestMemory = policy.guestMemory === true;
+    const force = policy.forceConfirm === 'memory-only'
+      ? sharedTaskGuestForceConfirmToolCall
+      : policy.forceConfirm === 'channel'
+        ? (guestMemory ? channelGuestForceConfirmToolCall : channelForceConfirmToolCall)
+        : policy.forceConfirm === 'channel-mutating'
+          ? (guestMemory ? channelGuestForceConfirmMutatingToolCall : channelForceConfirmMutatingToolCall)
+          : () => true;
     opts.turnPermissionPolicy = prune({
       origin,
       confirmationSurface: surface,

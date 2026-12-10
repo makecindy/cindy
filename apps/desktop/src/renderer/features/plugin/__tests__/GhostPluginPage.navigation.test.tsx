@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { createHashRouter, MemoryRouter, RouterProvider, useNavigate } from 'react-router-dom';
+import { createHashRouter, MemoryRouter, RouterProvider, useLocation, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import path from 'node:path';
 
@@ -706,7 +706,18 @@ it.each([
   ] });
   patchDraft({ vendor });
   patchDraft({ workingDir: '/remote/project', deviceLinkDeviceId: 'remote-device', extraDirs: ['/unrelated'] });
-  render(page('/plugins'));
+  let capturedLocation: { pathname: string; state: unknown } = { pathname: '', state: null };
+  function LocationCapture() {
+    const loc = useLocation();
+    capturedLocation = { pathname: loc.pathname, state: loc.state };
+    return null;
+  }
+  render(
+    <MemoryRouter initialEntries={['/plugins']}>
+      <LocationCapture />
+      <GhostPluginPage />
+    </MemoryRouter>,
+  );
   fireEvent.keyDown(screen.getByRole('button', { name: 'settings.ghosts.page.addPluginAria' }), { key: 'ArrowDown' });
   fireEvent.click(await screen.findByRole('menuitem', { name: 'settings.ghosts.page.createWithCindy' }));
   await waitFor(() => expect(getDraft(NEW_MAKER_DRAFT_KEY)).toBeDefined());
@@ -720,7 +731,16 @@ it.each([
   expect(listAgentSkills).toHaveBeenCalledWith(agentKind, expect.not.objectContaining({ workingDir: '/remote/project' }));
   expect(draft.attachments).toEqual([]);
   expect(draft.focusAtEnd).toBe(true);
-  expect(getWorkspaceDraft()).toMatchObject({ workingDir: null, deviceLinkDeviceId: null, extraDirs: [] });
+  expect(capturedLocation.pathname).toBe('/cc-agent/new');
+  expect(capturedLocation.state).toMatchObject({
+    workspacePrompt: 'dialogue',
+    workspaceTargetRequest: {
+      deviceId: null,
+      deviceName: null,
+      workingDir: null,
+      explicitNoProject: true,
+    },
+  });
 });
 
 it.each(['missing', 'disabled', 'failed'] as const)('preserves the draft when the built-in creator is %s instead of falling back to a user Skill', async (state) => {

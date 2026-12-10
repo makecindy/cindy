@@ -243,7 +243,10 @@
     "liveActivityHint": "進行中のタスクをロック画面とDynamic Islandに表示します。通知とは別の設定で、互いに影響しません。",
     "liveActivitySystemOff": "iOSの設定で{{appName}}のライブアクティビティがオフになっています。表示するには設定でオンにしてください。",
     "liveActivityOpenSystem": "設定を開く",
-    "liveActivitySaveFailed": "この設定は今回の使用中は有効ですが、保存できませんでした。"
+    "liveActivitySaveFailed": "この設定は今回の使用中は有効ですが、保存できませんでした。",
+    "liveUpdates": "ライブアップデート",
+    "liveUpdatesHint": "進行中のタスクをロック画面とステータスバーに表示します。通知とは別の設定で、互いに影響しません。",
+    "liveUpdatesSystemOff": "Androidの設定で{{appName}}のライブアップデートがオフになっています。表示するには設定でオンにしてください。"
   },
   "about": {
     "sectionTitle": "このスマートフォンについて",
@@ -257,8 +260,8 @@
     "connecting": "Relay に接続中",
     "stopped": "Relay 未接続",
     "lastSynced": "最終同期 {{time}}",
-    "canSync": "リモートセッションを同期できます。",
-    "reconnectHint": "ネットワーク回復後、リモートセッションは自動的に再購読されます。",
+    "canSync": "リモートタスクを同期できます。",
+    "reconnectHint": "ネットワーク回復後、リモートタスクは自動的に再購読されます。",
     "resumeHint": "アプリに戻るか再ログインすると接続が回復します。"
   },
   "header": {
@@ -322,8 +325,8 @@
   },
   "account": {
     "logoutConfirmTitle": "ログアウトしますか？",
-    "logoutConfirmRunning": "実行中のセッションがあります。セッションはパソコンで実行を続けますが、このスマートフォンでは受信・操作できなくなり、保存されたアカウントとローカルのリモートミラーも削除されます。",
-    "logoutHint": "このスマホのすべてのアカウントとリモートミラーを削除します。パソコン側のセッションには影響しません。",
+    "logoutConfirmRunning": "実行中のタスクがあります。タスクはパソコンで実行を続けますが、このスマートフォンでは受信・操作できなくなり、保存されたアカウントとローカルのリモートミラーも削除されます。",
+    "logoutHint": "このスマホのすべてのアカウントとリモートミラーを削除します。パソコン側のタスクには影響しません。",
     "logout": "ログアウト",
     "loggingOut": "ログアウト中",
     "loggingOutAccessibility": "ログアウトしています"
@@ -518,7 +521,7 @@
       "triggerScrollKeys": "L2 / R2 ＋ 十字キー上下",
       "triggerScroll": "表示中の内容をスクロール",
       "sendText": "入力した文字を送信",
-      "taskHint": "これらの操作はセッション画面で使えます。音声キーに設定したボタンは音声入力が優先され、離すと文字が入力欄に残ります。"
+      "taskHint": "これらの操作はタスク画面で使えます。音声キーに設定したボタンは音声入力が優先され、離すと文字が入力欄に残ります。"
     }
   },
   "projectInfo": {
@@ -690,5 +693,10 @@
   },
   "sharing": {
     "title": "共有とギフトカード"
+  },
+  "community": {
+    "sectionTitle": "コミュニティ",
+    "officialGroupLabel": "Cindy 公式コミュニティ",
+    "officialGroupHint": "Cindy 内の公式グループチャットに参加して、チームや他のユーザーとフィードバックや活用法を共有できます。"
   }
 }

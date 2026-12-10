@@ -826,12 +826,21 @@ describe('chat interaction controls', () => {
   });
 
   it('renders the current root failure beside the root and removes it when a refreshed page clears the failure', async () => {
+    const ownedGroup = {
+      ...group,
+      members: [
+        { botId: 'bot', actorId: 'bot', actorKind: 'bot', name: 'Bot', isOwned: true, assistant: false, avatar: '', avatarColor: 'gray', status: 'active' },
+        { botId: 'peer-bot', actorId: 'peer-bot', actorKind: 'bot', name: 'PeerBot', isOwned: false, assistant: false, avatar: '', avatarColor: 'gray', status: 'active' },
+      ],
+    } as unknown as BotGroupDetail;
     const failure = { executionId: 'root-run', epoch: 1, sourceMessageId: message.id, botId: 'bot', botName: 'Bot', code: 'QUOTA_EXCEEDED', planId: null };
-    mocks.thread.mockResolvedValueOnce({ ok: true, root: message, executionFailures: [failure], replies: [], hasMore: true })
+    const peerFailure = { executionId: 'peer-run', epoch: 1, sourceMessageId: message.id, botId: 'peer-bot', botName: 'PeerBot', code: 'RATE_LIMITED', planId: null };
+    mocks.thread.mockResolvedValueOnce({ ok: true, root: message, executionFailures: [failure, peerFailure], replies: [], hasMore: true })
       .mockResolvedValue({ ok: true, root: message, executionFailures: [], replies: [], hasMore: false });
-    render(<ChatThreadPanel group={group} rootId="root" onClose={vi.fn()} />);
+    render(<ChatThreadPanel group={ownedGroup} rootId="root" onClose={vi.fn()} />);
     const text = 'bots.groupChat.notice.runtimeFailure.QUOTA_EXCEEDED';
     expect(await screen.findByText(text)).toBeTruthy();
+    expect(screen.queryByText('bots.groupChat.notice.runtimeFailure.RATE_LIMITED')).toBeNull();
     expect(screen.getByText('Root message')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.timeline.loadEarlier' }));
     await waitFor(() => expect(screen.queryByText(text)).toBeNull());
@@ -901,13 +910,17 @@ describe('chat interaction controls', () => {
   });
 
   it('clears a retried failure on an older loaded Thread page without dropping its reply', async () => {
+    const ownedGroup = {
+      ...group,
+      members: [{ botId: 'bot', actorId: 'bot', actorKind: 'bot', name: 'Bot', isOwned: true, assistant: false, avatar: '', avatarColor: 'gray', status: 'active' }],
+    } as unknown as BotGroupDetail;
     const latest = { ...message, id: 'latest', sequence: 100, content: 'Latest reply' };
     const older = { ...message, id: 'older', sequence: 4, content: 'Earlier reply' };
     const failure = { executionId: 'older-run', epoch: 1, sourceMessageId: older.id, botId: 'bot', botName: 'Bot', code: 'AUTH_REQUIRED', planId: null };
     mocks.thread.mockResolvedValueOnce({ ok: true, root: message, replies: [latest], hasMore: true, executionFailures: [failure] })
       .mockResolvedValueOnce({ ok: true, root: message, replies: [older], hasMore: false, executionFailures: [failure] })
       .mockResolvedValue({ ok: true, root: message, replies: [latest], hasMore: true, executionFailures: [] });
-    render(<ChatThreadPanel group={group} rootId="root" onClose={vi.fn()} />);
+    render(<ChatThreadPanel group={ownedGroup} rootId="root" onClose={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: 'bots.groupChat.timeline.loadEarlier' }));
     await screen.findByText('bots.groupChat.notice.runtimeFailure.AUTH_REQUIRED');
     const root = screen.getByText('Root message').closest('article')!;
@@ -1814,6 +1827,23 @@ describe('chat interaction controls', () => {
       const menu = await screen.findByTestId('bot-group-member-context-menu');
       expect(within(menu).queryByRole('menuitem', { name: 'bots.groupChat.mention.memberAction' })).toBeNull();
       expect(within(menu).getByRole('menuitem', { name: 'bots.groupChat.mention.copyName' })).toBeTruthy();
+    });
+
+    it('hides alsoSend and shareToMain in topic mode and renders a read-only banner when the topic root is deleted', async () => {
+      const replyMsg: BotGroupMessageView = { ...message, id: 'reply-1', sequence: 2, threadRootId: 'root', content: 'Inside topic' };
+      mocks.thread.mockResolvedValue({ ok: true, root: { ...message, title: 'Topic Title' }, replies: [replyMsg], hasMore: false });
+      const topicGroup = { ...group, chatMode: 'topic' as const, supportsTopicMode: true };
+      const { unmount } = render(<ChatThreadPanel group={topicGroup as unknown as BotGroupDetail} rootId="root" onClose={vi.fn()} />);
+      await screen.findByText('Inside topic');
+      expect(screen.queryByRole('checkbox', { name: k('alsoSend') })).toBeNull();
+      expect(screen.queryByRole('button', { name: k('shareToGroup') })).toBeNull();
+      unmount();
+
+      mocks.thread.mockResolvedValue({ ok: true, root: { ...message, deleted: true }, replies: [replyMsg], hasMore: false });
+      render(<ChatThreadPanel group={topicGroup as unknown as BotGroupDetail} rootId="root" onClose={vi.fn()} />);
+      await screen.findByText('Inside topic');
+      expect(screen.queryByRole('textbox', { name: k('replyPlaceholder') })).toBeNull();
+      expect(screen.getByText('bots.groupChat.errors.topicRootDeleted')).toBeTruthy();
     });
   });
 });

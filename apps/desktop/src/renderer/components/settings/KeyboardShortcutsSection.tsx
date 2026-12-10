@@ -78,6 +78,7 @@ import {
   subscribeAppShortcuts,
 } from '@/lib/appShortcutStore';
 import { dispatchDesktopShortcutCommand } from '@/lib/desktopShortcutCommands';
+import { takeShortcutRecordingRequest } from '@/lib/shortcutRecordingRequest';
 import { getVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
 import { useComposerSendShortcutPreference } from '@/hooks/useComposerSendShortcutPreference';
 import { voiceInputShortcutToAppShortcutCombo } from '@/voice-input/appShortcutConflict';
@@ -89,6 +90,7 @@ import { useXboxGamepad } from '@/hooks/useXboxGamepad';
 import { createLogger } from '@/lib/logger';
 import { extractIpcError } from '@/utils/ipcError';
 import { WorkLouderCodexEntry, WorkLouderCodexSettings } from './WorkLouderCodexSettings';
+import { AwayGuardShortcutNotes } from './AwayGuardShortcutRow';
 import {
   isWorkLouderModel,
   VISIBLE_WORKLOUDER_MODELS,
@@ -116,6 +118,7 @@ const CONTEXTUAL_HINT_SHORTCUT_IDS = new Set<AppShortcutId>([
   'open-terminal',
   'close-tab-or-window',
   'search-in-project',
+  'away-guard',
 ]);
 
 const EMPTY_MODIFIERS: AppShortcutModifiers = {
@@ -209,6 +212,7 @@ export function KeyboardShortcutsSection({
     setSearchQuery('');
     setCaptureMode(null);
     setFilterMode('all');
+    const recordRequest = takeShortcutRecordingRequest();
     if (searchEntry.targetId.startsWith('settings-shortcut-')) {
       const targetId = searchEntry.targetId.slice('settings-shortcut-'.length);
       if (SWITCH_SESSION_SET.has(targetId as AppShortcutId)) {
@@ -216,6 +220,7 @@ export function KeyboardShortcutsSection({
       } else if (isAppShortcutId(targetId)) {
         const def = getAppShortcutDefinition(targetId);
         setExpandedUnsetGroups((prev) => ({ ...prev, [def.group]: true }));
+        if (recordRequest === targetId && def.rebindable) startRecording(targetId);
       }
     }
   }, [searchEntry, searchActivation]);
@@ -356,12 +361,12 @@ export function KeyboardShortcutsSection({
       ...Object.keys(overrides).filter(isCompanionShortcutId),
     ]);
     return [...APP_SHORTCUT_DEFINITIONS, ...Array.from(companionIds, getAppShortcutDefinition)].filter(
-      (def) => isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11),
+      (def) => isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11, window.electronAPI?.osRelease),
     );
   }, [availableCompanions, overrides, linuxX11, platform]);
 
-  const hasAnyOverride = Object.keys(overrides).length > 0;
   const customizedCount = platformDefs.filter((def) => def.id in overrides).length;
+  const hasAnyOverride = customizedCount > 0;
 
   const itemLabel = useCallback(
     (def: AppShortcutDefinition) => {
@@ -439,12 +444,13 @@ export function KeyboardShortcutsSection({
         platform,
         [],
         linuxX11,
+        window.electronAPI?.osRelease,
       );
       if (conflictId) {
         const conflictDef = getAppShortcutDefinition(conflictId);
         if (
           conflictDef.rebindable &&
-          isAppShortcutAvailableOnPlatform(conflictId, platform, linuxX11)
+          isAppShortcutAvailableOnPlatform(conflictId, platform, linuxX11, window.electronAPI?.osRelease)
         ) {
           return { kind: 'conflict', conflictId };
         }
@@ -592,7 +598,7 @@ export function KeyboardShortcutsSection({
   );
 
   const quickSwitchDefs = SWITCH_SESSION_SHORTCUT_IDS.map((id) => getAppShortcutDefinition(id)).filter(
-    (def) => isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11),
+    (def) => isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11, window.electronAPI?.osRelease),
   );
   const matchedQuickSwitchDefs = quickSwitchDefs.filter(matchesDefFilter);
   const matchesQuickSwitchRange =
@@ -622,7 +628,7 @@ export function KeyboardShortcutsSection({
         def,
         yieldedReason:
           !(def.id in overrides) && getAppShortcutCombos(def.id).length === 0
-            ? findYieldedAppShortcutReason(def.id, overrides, platform, voiceCombosForYield, linuxX11)
+            ? findYieldedAppShortcutReason(def.id, overrides, platform, voiceCombosForYield, linuxX11, window.electronAPI?.osRelease)
             : null,
       });
       if (isFiltering || group === 'companions') {
@@ -802,6 +808,7 @@ export function KeyboardShortcutsSection({
             {yieldedMessage && !isRecording && !conflict && !rowError && (
               <p className="text-11 leading-[1.4] text-[var(--text-tertiary)]">{yieldedMessage}</p>
             )}
+            {def.id === 'away-guard' && !isRecording && <AwayGuardShortcutNotes />}
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">

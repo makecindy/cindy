@@ -361,7 +361,7 @@ function PinnedInboxSpecimen() {
     </div>
   );
 }
-function HealthSpecimen({ mode }: { mode: 'single' | 'multi' | 'worktree' | 'worktree-missing' | 'automation-quota' }) {
+function HealthSpecimen({ mode }: { mode: 'single' | 'multi' | 'worktree' | 'worktree-missing' | 'worktree-locked' | 'automation-quota' }) {
   const { i18n } = useTranslation();
   const fixtureNow = 1_796_165_000_000;
   const initialAlerts: EnvironmentHealthAlert[] = mode === 'automation-quota'
@@ -401,7 +401,7 @@ function HealthSpecimen({ mode }: { mode: 'single' | 'multi' | 'worktree' | 'wor
           },
         ],
       })
-    : mode === 'worktree' || mode === 'worktree-missing'
+    : mode === 'worktree' || mode === 'worktree-missing' || mode === 'worktree-locked'
     ? buildEnvironmentHealthAlerts({
         worktreeRecycles: [
           {
@@ -410,8 +410,8 @@ function HealthSpecimen({ mode }: { mode: 'single' | 'multi' | 'worktree' | 'wor
             name: 'clever-turing',
             path: '/workspace/Cindy/.cindy-worktrees/clever-turing',
             state: 'paused',
-            failures: mode === 'worktree-missing' ? 3 : 1,
-            reason: mode === 'worktree-missing' ? 'missing' : 'conflict',
+            failures: mode === 'worktree-missing' || mode === 'worktree-locked' ? 3 : 1,
+            reason: mode === 'worktree-missing' ? 'missing' : mode === 'worktree-locked' ? 'locked' : 'conflict',
           },
         ],
       })
@@ -621,9 +621,11 @@ void mountPage({
                     ? <HealthSpecimen mode="worktree" />
                     : ctx.case === 'health-worktree-missing'
                       ? <HealthSpecimen mode="worktree-missing" />
-                      : ctx.case === 'health-automation-quota'
-                        ? <HealthSpecimen mode="automation-quota" />
-                        : <Specimen />}
+                      : ctx.case === 'health-worktree-locked'
+                        ? <HealthSpecimen mode="worktree-locked" />
+                        : ctx.case === 'health-automation-quota'
+                          ? <HealthSpecimen mode="automation-quota" />
+                          : <Specimen />}
     </WorktreeProvider>
   ),
 });

@@ -42,7 +42,8 @@ export interface ProjectNode {
   sessions: Session[];
   latestActivityAt: string;
   isPersistentLocal?: boolean;
-  persistentLocalKnownAgentKinds?: readonly string[];
+  isPersistentRemote?: boolean;
+  persistentKnownAgentKinds?: readonly string[];
 }
 
 export function withProjectSessions(project: ProjectNode, sessions: Session[]): ProjectNode {
@@ -67,6 +68,8 @@ export interface GroupSessionsOptions {
   includeDraftsInProjects?: boolean;
   provisionalDraftTaskId?: string | null;
   persistentLocalProjects?: readonly PersistentLocalProject[];
+  persistentRemoteProjects?: readonly PersistentRemoteProject[];
+  includeEmptyRemoteProjects?: boolean;
   localPlatform?: string;
 }
 
@@ -74,6 +77,12 @@ export interface PersistentLocalProject {
   workingDir: string;
   lastUsedAt: string;
   knownAgentKinds: readonly string[];
+}
+
+export interface PersistentRemoteProject extends PersistentLocalProject {
+  deviceLinkDeviceId: string;
+  deviceLinkDeviceName: string;
+  deviceLinkConnectionStatus: NonNullable<Session['deviceLinkConnectionStatus']>;
 }
 
 export interface RecentLocalProjectEntry {
@@ -133,11 +142,11 @@ export function filterPersistentLocalProjectsByLastActivity(
 }
 
 export function persistentProjectMatchesVendor(
-  project: Pick<ProjectNode, 'isPersistentLocal' | 'persistentLocalKnownAgentKinds'>,
+  project: Pick<ProjectNode, 'isPersistentLocal' | 'isPersistentRemote' | 'persistentKnownAgentKinds'>,
   vendor: string | ((session: { agentKind: string }) => boolean),
 ): boolean {
-  if (!project.isPersistentLocal) return false;
-  const knownKinds = project.persistentLocalKnownAgentKinds ?? [];
+  if (!project.isPersistentLocal && !project.isPersistentRemote) return false;
+  const knownKinds = project.persistentKnownAgentKinds ?? [];
   if (knownKinds.length === 0) return true;
   return typeof vendor === 'string'
     ? knownKinds.includes(vendor)
@@ -312,17 +321,63 @@ export function groupSessions(
 ): ProjectGroupsResult {
   const localPlatform = options.localPlatform ?? '';
   const aliases = normalizeProjectAliases(options.projectAliases, localPlatform);
-  if ((!sessions || sessions.length === 0) && !options.persistentLocalProjects?.length) {
+  if ((!sessions || sessions.length === 0) && !options.persistentLocalProjects?.length
+    && !options.persistentRemoteProjects?.length) {
     return { pinned: [], dialogues: [], unclassified: [], projects: [] };
   }
 
+  const remoteComparisonKey = (deviceId: string, workingDir: string) => {
+    const platform = options.remoteProjectAliases?.get(deviceId)?.platform
+      ?? (/^[A-Za-z]:\//.test(workingDir) ? 'win32' : '');
+    const normalized = projectKeyComparisonKey(`local:${workingDir}`, platform);
+    return deviceLinkProjectKey(deviceId, normalized?.slice('local:'.length) ?? workingDir);
+  };
+  const remoteRepresentativeByComparison = new Map<
+    string,
+    { projectKey: string; workingDir: string }
+  >();
+  for (const project of options.persistentRemoteProjects ?? []) {
+    const workingDir = normalizeWorkingDir(project.workingDir);
+    if (!workingDir) continue;
+    const deviceId = project.deviceLinkDeviceId;
+    const comparisonKey = remoteComparisonKey(deviceId, workingDir);
+    if (!remoteRepresentativeByComparison.has(comparisonKey)) {
+      remoteRepresentativeByComparison.set(comparisonKey, {
+        projectKey: deviceLinkProjectKey(deviceId, workingDir),
+        workingDir,
+      });
+    }
+  }
+  const aliasMembers = options.projectAliasMembers ?? sessions;
+  const legacyUncKeys = new Set<string>();
+  for (const member of aliasMembers) {
+    const deviceId = member.deviceLinkDeviceId;
+    if (!deviceId || options.remoteProjectAliases?.get(deviceId)?.platform !== 'win32'
+      || member.status === 'deleted' || (member.workspaceKind === 'dialogue' && !member.companion?.taskProjectDir)
+      || isOrcaWorkerSession(member)) continue;
+    const workingDir = normalizeWorkingDir(sessionTaskProjectDirectory(member));
+    if (!workingDir?.startsWith('//')) continue;
+    const comparisonKey = remoteComparisonKey(deviceId, workingDir);
+    if (!remoteRepresentativeByComparison.has(comparisonKey) || legacyUncKeys.has(comparisonKey)) continue;
+    legacyUncKeys.add(comparisonKey);
+    remoteRepresentativeByComparison.set(comparisonKey, {
+      projectKey: deviceLinkProjectKey(deviceId, workingDir),
+      workingDir,
+    });
+  }
+  const remoteRepresentative = (deviceId: string, workingDir: string) =>
+    remoteRepresentativeByComparison.size > 0
+      ? remoteRepresentativeByComparison.get(remoteComparisonKey(deviceId, workingDir))
+      : undefined;
+
   const aliasMembersByProject = new Map<string, Session[]>();
-  for (const member of options.projectAliasMembers ?? sessions) {
+  for (const member of aliasMembers) {
     if (member.status === 'deleted' || (member.workspaceKind === 'dialogue' && !member.companion?.taskProjectDir) || member.orcaRole === 'worker'
       || !member.deviceLinkDeviceId) continue;
     const dir = normalizeWorkingDir(sessionTaskProjectDirectory(member));
     if (!dir) continue;
-    const key = deviceLinkProjectKey(member.deviceLinkDeviceId, dir);
+    const key = remoteRepresentative(member.deviceLinkDeviceId, dir)?.projectKey
+      ?? deviceLinkProjectKey(member.deviceLinkDeviceId, dir);
     const members = aliasMembersByProject.get(key);
     if (members) members.push(member);
     else aliasMembersByProject.set(key, [member]);
@@ -375,10 +430,10 @@ export function groupSessions(
     ) {
       unclassified.push(s);
     } else {
-      const isDeviceLink = !!s.deviceLinkDeviceId;
-      const scope: ProjectScope = isDeviceLink || s.remoteHostId ? 'remote' : 'local';
-      let projectKey = isDeviceLink
-        ? deviceLinkProjectKey(s.deviceLinkDeviceId as string, dir)
+      const deviceId = s.deviceLinkDeviceId;
+      const scope: ProjectScope = deviceId || s.remoteHostId ? 'remote' : 'local';
+      let projectKey = deviceId
+        ? deviceLinkProjectKey(deviceId, dir)
         : projectIdentityKey(scope, dir, s.remoteHostId ?? null);
       let identityWorkingDir = dir;
       if (scope === 'local') {
@@ -392,6 +447,12 @@ export function groupSessions(
         } else if (comparisonKey) {
           localRepresentativeByComparison.set(comparisonKey, { projectKey, workingDir: dir });
         }
+      } else if (deviceId) {
+        const representative = remoteRepresentative(deviceId, dir);
+        if (representative) {
+          projectKey = representative.projectKey;
+          identityWorkingDir = representative.workingDir;
+        }
       }
       const arr = groups.get(projectKey);
       if (arr) arr.push(s);
@@ -400,10 +461,10 @@ export function groupSessions(
         identityByKey.set(projectKey, {
           scope,
           workingDir: identityWorkingDir,
-          remoteHostId: isDeviceLink ? null : (s.remoteHostId ?? null),
-          deviceLinkDeviceId: isDeviceLink ? (s.deviceLinkDeviceId as string) : null,
-          deviceLinkDeviceName: isDeviceLink ? (s.deviceLinkDeviceName ?? null) : null,
-          deviceLinkConnectionStatus: isDeviceLink
+          remoteHostId: deviceId ? null : (s.remoteHostId ?? null),
+          deviceLinkDeviceId: deviceId || null,
+          deviceLinkDeviceName: deviceId ? (s.deviceLinkDeviceName ?? null) : null,
+          deviceLinkConnectionStatus: deviceId
             ? (s.deviceLinkConnectionStatus ?? 'connected')
             : null,
         });
@@ -414,6 +475,16 @@ export function groupSessions(
   const persistentProjectKeys = new Set<string>();
   const persistentLastUsedByKey = new Map<string, string>();
   const persistentKnownAgentKindsByKey = new Map<string, Set<string>>();
+  const registerProject = (key: string, project: PersistentLocalProject) => {
+    persistentProjectKeys.add(key);
+    const current = persistentLastUsedByKey.get(key);
+    if (!current || toMs(project.lastUsedAt) > toMs(current)) {
+      persistentLastUsedByKey.set(key, project.lastUsedAt);
+    }
+    const knownKinds = persistentKnownAgentKindsByKey.get(key) ?? new Set<string>();
+    for (const agentKind of project.knownAgentKinds) knownKinds.add(agentKind);
+    persistentKnownAgentKindsByKey.set(key, knownKinds);
+  };
   const localProjectKeyByComparison = new Map<string, string>();
   for (const [projectKey, identity] of identityByKey) {
     if (identity.scope !== 'local') continue;
@@ -438,17 +509,26 @@ export function groupSessions(
       });
       if (comparisonKey) localProjectKeyByComparison.set(comparisonKey, projectKey);
     }
-    persistentProjectKeys.add(projectKey);
-    const current = persistentLastUsedByKey.get(projectKey);
-    if (!current || toMs(project.lastUsedAt) > toMs(current)) {
-      persistentLastUsedByKey.set(projectKey, project.lastUsedAt);
+    registerProject(projectKey, project);
+  }
+  for (const project of options.persistentRemoteProjects ?? []) {
+    const workingDir = normalizeWorkingDir(project.workingDir);
+    if (!workingDir) continue;
+    const representative = remoteRepresentative(project.deviceLinkDeviceId, workingDir);
+    if (!representative) continue;
+    const key = representative.projectKey;
+    if (!groups.has(key)) {
+      if (options.includeEmptyRemoteProjects === false) continue;
+      groups.set(key, []);
+      identityByKey.set(key, { ...project, workingDir: representative.workingDir, scope: 'remote', remoteHostId: null });
     }
-    let knownKinds = persistentKnownAgentKindsByKey.get(projectKey);
-    if (!knownKinds) {
-      knownKinds = new Set<string>();
-      persistentKnownAgentKindsByKey.set(projectKey, knownKinds);
+    if (options.includeEmptyRemoteProjects !== false) {
+      registerProject(key, project);
+      const knownKinds = persistentKnownAgentKindsByKey.get(key);
+      for (const member of aliasMembersByProject.get(key) ?? []) {
+        knownKinds?.add(member.agentKind ?? 'cc');
+      }
     }
-    for (const agentKind of project.knownAgentKinds) knownKinds.add(agentKind);
   }
 
   dialogues.sort(compareSessionsByStatusThenSortTimeDesc);
@@ -522,9 +602,12 @@ export function groupSessions(
 
     let name: string;
     let segments: number;
+    const aliasMembers = aliasMembersByProject.get(projectKey) ?? sess;
     const alias = aliases.get(projectKeyComparisonKey(projectKey, localPlatform) ?? projectKey)
       ?? (options.remoteProjectAliases
-        ? resolveProjectAliasForSessions(aliasMembersByProject.get(projectKey) ?? sess, options.remoteProjectAliases)
+        ? resolveProjectAliasForSessions(aliasMembers.length > 0 || !identity?.deviceLinkDeviceId
+          ? aliasMembers
+          : [{ workingDir, deviceLinkDeviceId: identity.deviceLinkDeviceId }], options.remoteProjectAliases)
         : null);
     if (alias) {
       name = alias;
@@ -550,8 +633,9 @@ export function groupSessions(
       segments,
       sessions: sorted,
       latestActivityAt: latestIso,
-      isPersistentLocal: persistentProjectKeys.has(projectKey) || undefined,
-      persistentLocalKnownAgentKinds: persistentProjectKeys.has(projectKey)
+      isPersistentLocal: (identity?.scope === 'local' && persistentProjectKeys.has(projectKey)) || undefined,
+      isPersistentRemote: (identity?.scope === 'remote' && persistentProjectKeys.has(projectKey)) || undefined,
+      persistentKnownAgentKinds: persistentProjectKeys.has(projectKey)
         ? Array.from(persistentKnownAgentKindsByKey.get(projectKey) ?? []).sort()
         : undefined,
     });

@@ -3,6 +3,7 @@ export interface BotLearningReceipt {
   key: string;
   title: string;
   action: 'created' | 'updated';
+  scope?: 'user' | 'project';
 }
 
 export function readBotLearningReceipts(value: unknown): BotLearningReceipt[] {
@@ -31,6 +32,14 @@ export function mergeBotLearningReceipts(
   );
 }
 
+function scopeOfLast(items: BotLearningReceipt[]): { scope?: 'user' | 'project' } {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const scope = items[index]!.scope;
+    if (scope === 'user' || scope === 'project') return { scope };
+  }
+  return {};
+}
+
 export function botLearningRows(value: unknown): BotLearningReceipt[] {
   const receipts = readBotLearningReceipts(value);
   return (['memory', 'skill'] as const).flatMap((kind) => {
@@ -44,6 +53,7 @@ export function botLearningRows(value: unknown): BotLearningReceipt[] {
             action: items.some((item) => item.action === 'updated')
               ? ('updated' as const)
               : ('created' as const),
+            ...scopeOfLast(items),
           },
         ]
       : [];

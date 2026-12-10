@@ -6,6 +6,8 @@ import { refreshXdGatewayModels } from '../model-access/index.js';
 import { getAuthState } from '../authManager.js';
 import { resolveGatewayConnection, GatewayConnectionError } from '../model-access/gatewayConnection.js';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
+import { getMaker } from '../maker-host/index.js';
+import { requestUtilityText } from '../utility-model/oneShotCandidates.js';
 import { desktopAnthropicImageCodec } from '../maker-host/anthropic-image-codec.js';
 import { getGatewayModelPricing, getModelPriceQuote } from '../usage/modelPricing.js';
 import { computeGatewayTurnCost } from '../usage/turnCostCalculator.js';
@@ -14,12 +16,15 @@ import { prepareGatewayMediaBilling } from '../usage/gatewayMediaBilling.js';
 
 const MAX_BYTES = 32 * 1024 * 1024;
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+const OWN_MODEL_TIMEOUT_MS = 60_000;
 export { EvaluationError } from './errors.js';
 import { EvaluationError } from './errors.js';
-export function evaluationFailure(errorCode: string, message: string, retryable = false, outcomeKnown = true) {
-  return { ok: false, errorCode, message, retryable, outcomeKnown };
-}
+export { evaluationFailure } from './ownModelFailure.js';
+import { evaluationFailure, ownModelFailure } from './ownModelFailure.js';
 import { listEvaluationModels } from './models.js';
+import { listOwnDecisionModels, type OwnDecisionModel } from './ownModels.js';
+import { callRemoteDecisions, listRemoteDecisionModels } from './remoteDecisions.js';
+import { planTextDecisions, readTextDecisionAnswers } from './textDecisions.js';
 import { EVALUATION_GUIDE } from './guide.js';
 export { listEvaluationModels } from './models.js';
 export interface EvaluationContext {
@@ -95,6 +100,20 @@ async function responseJson(response: Response): Promise<Record<string, unknown>
     return value as Record<string, unknown>;
   } finally { reader.releaseLock(); }
 }
+function readOwnDecisionModels(): OwnDecisionModel[] {
+  try { return listOwnDecisionModels(); } catch { return []; }
+}
+function resolveOwnDecisionModel(request: CindyEvaluateToolRequest, native: readonly { id: string }[]): OwnDecisionModel | undefined {
+  if (request.provider_id === 'xd') return undefined;
+  const external = Boolean(request.provider_id);
+  if (!external && (!request.model_id || native.some(item => item.id === request.model_id))) return undefined;
+  if (external && !request.model_id) throw new EvaluationError('MODEL_REQUIRED', '请从 list_models 返回的模型中指定 model_id');
+  const matches = readOwnDecisionModels().filter(item => item.id === request.model_id
+    && (!external || item.provider_id === request.provider_id));
+  if (matches.length > 1) throw new EvaluationError('MODEL_REQUIRED', '同名模型来自多个供应商，请同时传入 list_models 返回的 provider_id');
+  if (!matches.length && external) throw new EvaluationError('MODEL_NOT_AUTHORIZED', '模型不可用或已停用');
+  return matches[0];
+}
 export async function callEvaluate(request: CindyEvaluateToolRequest, context: EvaluationContext): Promise<Record<string, unknown>> {
   let submitted = false;
   let finishBilling: (() => void) | undefined;
@@ -109,16 +128,69 @@ export async function callEvaluate(request: CindyEvaluateToolRequest, context: E
     const api = request.action === 'list_models' ? request.api : request.action;
     if (api !== 'decisions' && api !== 'rerank') throw new EvaluationError('INVALID_INPUT', 'api 必须是 decisions 或 rerank');
     const models = listEvaluationModels(api);
-    if (request.action === 'list_models') return { ok: true, models, guide: EVALUATION_GUIDE[api] };
-    if (request.provider_id && request.provider_id !== 'xd') throw new EvaluationError('MODEL_NOT_FOUND', '该来源不支持决策或重排');
-    const model = request.model_id ?? (models.length === 1 ? models[0].id : undefined);
+    if (request.action === 'list_models') {
+      if (api === 'rerank') return { ok: true, models, guide: EVALUATION_GUIDE[api] };
+      const remote = request.include_remote === true ? await listRemoteDecisionModels() : [];
+      assertCurrent();
+      return { ok: true, guide: EVALUATION_GUIDE[api], models: [
+        ...models.map(item => ({ ...item, source: 'cindy' })),
+        ...readOwnDecisionModels().map(item => ({
+          id: item.id, provider_id: item.provider_id, name: item.name, source: item.source, subscription: item.subscription,
+        })),
+        ...remote,
+      ] };
+    }
+    if (api === 'rerank' && request.agent_device_id) {
+      throw new EvaluationError('INVALID_INPUT', '重排暂不支持远程供应商');
+    }
+    if (api === 'decisions' && request.agent_device_id) {
+      if (!request.questions || typeof request.questions !== 'object' || Array.isArray(request.questions) || !Object.keys(request.questions).length || (request.state === null || (typeof request.state !== 'string' && typeof request.state !== 'object'))) throw new EvaluationError('INVALID_INPUT', 'decisions 必须提供 questions 和 state');
+      for (const question of Object.values(request.questions)) {
+        if (!question || typeof question !== 'object' || !('type' in question) || !['noul', 'choice', 'score', 'box'].includes(String(question.type)) || !('instructions' in question) || typeof question.instructions !== 'string') throw new EvaluationError('INVALID_INPUT', '问题必须提供合法 type 和 instructions');
+      }
+      return await callRemoteDecisions({
+        agentDeviceId: request.agent_device_id,
+        providerId: request.provider_id,
+        modelId: request.model_id,
+        questions: request.questions,
+        state: request.state,
+        assertCurrent,
+        ...(context.signal ? { signal: context.signal } : {}),
+      });
+    }
+    const own = api === 'decisions' ? resolveOwnDecisionModel(request, models) : undefined;
+    if (!own && request.provider_id && request.provider_id !== 'xd') throw new EvaluationError('MODEL_NOT_FOUND', '该来源不支持决策或重排');
+    const model = own?.id ?? request.model_id ?? (models.length === 1 ? models[0].id : undefined);
     if (!model) throw new EvaluationError('MODEL_REQUIRED', '请从 list_models 返回的模型中指定 model_id');
-    if (!models.some(item => item.id === model)) throw new EvaluationError('MODEL_NOT_AUTHORIZED', '模型不可用或已停用');
+    if (!own && !models.some(item => item.id === model)) throw new EvaluationError('MODEL_NOT_AUTHORIZED', '模型不可用或已停用');
     let body: Record<string, unknown>;
     if (api === 'decisions') {
       if (!request.questions || typeof request.questions !== 'object' || Array.isArray(request.questions) || !Object.keys(request.questions).length || (request.state === null || (typeof request.state !== 'string' && typeof request.state !== 'object'))) throw new EvaluationError('INVALID_INPUT', 'decisions 必须提供 questions 和 state');
       for (const question of Object.values(request.questions)) {
         if (!question || typeof question !== 'object' || !('type' in question) || !['noul', 'choice', 'score', 'box'].includes(String(question.type)) || !('instructions' in question) || typeof question.instructions !== 'string') throw new EvaluationError('INVALID_INPUT', '问题必须提供合法 type 和 instructions');
+      }
+      if (own) {
+        const plan = planTextDecisions(request.questions, request.state);
+        if (typeof plan === 'string') throw new EvaluationError('INVALID_INPUT', plan);
+        assertCurrent();
+        let answers = null as Record<string, unknown> | null;
+        let blocked = false;
+        submitted = true;
+        const result = await requestUtilityText(getMaker(), plan.prompt, {
+          source: 'decisions', sessionId: context.sessionId, providerId: own.provider_id, agentKind: own.agentKind,
+          model: own.id, maxTokens: plan.maxTokens, timeoutMs: OWN_MODEL_TIMEOUT_MS, disableReasoning: true,
+          ...(context.signal ? { signal: context.signal } : {}),
+          validateResponse: text => (answers = readTextDecisionAnswers(text, plan)) !== null,
+          beforeDispatch: async () => {
+            try { assertCurrent(); return true; } catch { blocked = true; return false; }
+          },
+        });
+        if (blocked) submitted = false;
+        assertCurrent();
+        if (!result.ok) return ownModelFailure(result);
+        answers ??= readTextDecisionAnswers(result.text, plan);
+        if (!answers) return evaluationFailure('BAD_MODEL_OUTPUT', '所选模型没有按题目给出概率，可重试或换用其他模型', true);
+        return { ok: true, model: own.id, provider_id: own.provider_id, source: 'own', answers, usage: null, estimated_cost: null };
       }
       body = { model, questions: request.questions, state: await prepareState(request.state, { ...context, assertCurrent }, model) };
     } else {

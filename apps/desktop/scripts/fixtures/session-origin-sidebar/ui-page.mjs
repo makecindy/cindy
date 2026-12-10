@@ -17,7 +17,7 @@ export default {
       partial: 'export const useDeviceLinkDeviceList = () => [];',
     },
     'src/renderer/features/device-link/useMachineSwitcher': {
-      partial: "export const useEffectiveSelectedMachineId = () => 'all';",
+      partial: "export const useEffectiveSelectedMachineId = () => 'all'; export const useMachineSwitcher = () => ({ devices: [], select() {} });",
     },
     'src/renderer/features/cc-agent/hooks/useRemoteHostProjectOrders': {
       partial: "export const useLocalHostProjectOrder = () => ({ snapshot: undefined }); export const useRemoteHostProjectOrders = () => ({ orders: new Map() }); export const projectOrderWriteScopeForSelection = () => ({ kind: 'viewer' }); export const controllerManualOrderForDevice = () => [];",

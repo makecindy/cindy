@@ -31,6 +31,10 @@ export function resolveSessionRightStatus(
   return 'time';
 }
 
+export function isSessionRightStatusWaitingOrError(status: SessionRightStatus): boolean {
+  return status === 'awaiting' || status === 'error';
+}
+
 export type SessionActivityPhase = OpenValue<
   'idle' | 'running' | 'needs-interaction' | 'completed' | 'error'
 >;

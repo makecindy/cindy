@@ -322,7 +322,12 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
   }
 
   const routes = routeConfig
-    ? menubarRouteInputs(routeConfig, { providers, pluginEngines, modelName: (id) => modelNames.get(usageModelIdentity(id)) ?? null })
+    ? menubarRouteInputs(routeConfig, {
+        providers,
+        pluginEngines,
+        sources: [...sources, ...currentRemote],
+        modelName: (id) => modelNames.get(usageModelIdentity(id)) ?? null,
+      })
     : [];
   return {
     sources,
@@ -779,7 +784,7 @@ export function paygSource(provider: ProviderView): MenubarPaygInput | null {
     kind: 'payg',
     id: provider.id,
     providerId: provider.id,
-    logoSvg: providerLogo(provider.id, provider.name, provider.routing as never),
+    logoSvg: providerLogo(provider.id, provider.name, provider.routing as never, provider.logoKind),
     name: provider.name,
     billing: provider.access?.kind === 'subscription' ? 'subscription' : 'api',
   };
@@ -1243,7 +1248,7 @@ export function kimiSource(provider: ProviderView, result: ProviderAccountUsageR
   const snapshot = result?.status === 'ready' && !result.stale && result.snapshot.kind === 'kimi-coding-quota' ? result.snapshot : null;
   return {
     kind: 'subscription', id: provider.id, providerId: provider.id, family: 'kimi',
-    logoSvg: providerLogo(provider.id, provider.name, provider.routing), brand: provider.name || 'Kimi Code', account: null, plan: null,
+    logoSvg: providerLogo(provider.id, provider.name, provider.routing, provider.logoKind), brand: provider.name || 'Kimi Code', account: null, plan: null,
     windows: snapshot?.windows.filter(w => w.resetsAt === null || w.resetsAt > nowMs).map(w => ({
       kind: w.id === 'limit_5h' ? 'session' : w.id === 'limit_7d' ? 'week' : 'period',
       label: w.id, usedPercent: w.usedPercent, resetsAtMs: w.resetsAt,
@@ -1290,7 +1295,7 @@ export function zhipuSource(provider: ProviderView, result: ProviderAccountUsage
   }
   return {
     kind: 'subscription', id: provider.id, providerId: provider.id, family: 'zhipu',
-    logoSvg: providerLogo(provider.id, provider.name, provider.routing), brand: provider.name || 'GLM Coding Plan',
+    logoSvg: providerLogo(provider.id, provider.name, provider.routing, provider.logoKind), brand: provider.name || 'GLM Coding Plan',
     account: null, plan: snapshot?.level?.toUpperCase() || null,
     windows, credits: null, creditsUnlimited: false, prepaidUsd: null,
     updatedAtMs: windows.length > 0 ? snapshot?.fetchedAt ?? null : null,
@@ -1449,7 +1454,7 @@ function commandCodeSource(provider: ProviderView, result: ProviderAccountUsageR
   const snapshot = result?.status === 'ready' && !result.stale && result.snapshot.kind === 'command-code-quota' ? result.snapshot : null;
   return {
     kind: 'subscription', id: provider.id, providerId: provider.id, family: 'command-code',
-    logoSvg: providerLogo(provider.id, provider.name, provider.routing), brand: provider.name, account: null, plan: snapshot?.planId ?? null,
+    logoSvg: providerLogo(provider.id, provider.name, provider.routing, provider.logoKind), brand: provider.name, account: null, plan: snapshot?.planId ?? null,
     windows: snapshot?.windows.filter(w => w.resetsAt === null || w.resetsAt > nowMs).map(w => ({
       kind: w.id === 'fiveHour' ? 'session' : w.id === 'weekly' ? 'week' : 'period',
       label: w.id, usedPercent: w.usedPercent, resetsAtMs: w.resetsAt,
@@ -1507,7 +1512,7 @@ export function mimoTokenPlanSource(provider: ProviderView, result: ProviderAcco
     id: provider.id,
     providerId: provider.id,
     family: 'mimo-token-plan',
-    logoSvg: providerLogo(provider.id, provider.name, provider.routing),
+    logoSvg: providerLogo(provider.id, provider.name, provider.routing, provider.logoKind),
     brand: provider.name || 'MiMo Token Plan',
     account: null,
     plan: active?.planCode ? active.planCode.toUpperCase() : null,

@@ -376,6 +376,10 @@ type WithdrawnModelsOwnedReview = WithdrawnModelsReview & {
 };
 
 type ProviderOwnerScope = { dataOwnerId: string | null; ownerGeneration: number };
+async function readProviderOwnerScope(pageApi: ProvidersPageSourceApi): Promise<ProviderOwnerScope> {
+  const { dataOwnerId, ownerGeneration } = await pageApi.maker.listProviders();
+  return { dataOwnerId, ownerGeneration };
+}
 function supportsBuiltinConnectionManagement(provider: ProviderView): boolean {
   return (
     provider.source === 'builtin' &&
@@ -416,9 +420,10 @@ function useProviderChangeConfirmation() {
 async function disconnectProvider(
   pageApi: ProvidersPageSourceApi,
   provider: ProviderView,
-  scope: ProviderOwnerScope,
+  { dataOwnerId, ownerGeneration }: ProviderOwnerScope,
   options?: CustomProviderUpdateOptions,
 ): Promise<CustomProviderUpdateResult | void> {
+  const scope = { dataOwnerId, ownerGeneration };
   if (provider.source === 'builtin') {
     if (!supportsBuiltinConnectionManagement(provider))
       throw new Error('Provider connection management is unavailable');
@@ -436,8 +441,7 @@ async function disconnectProvider(
   } else if (provider.auth.method === 'oauth') {
     return pageApi.maker.providerOAuthLogout(provider.id, scope, options);
   } else {
-    const { dataOwnerId, ownerGeneration } = scope;
-    return pageApi.maker.disconnectCustomProvider(provider.id, { dataOwnerId, ownerGeneration }, options);
+    return pageApi.maker.disconnectCustomProvider(provider.id, scope, options);
   }
 }
 
@@ -514,7 +518,8 @@ function useProviderManagement(provider?: ProviderView) {
   const removeBuiltin = async () => {
     if (!provider || busy) return;
     try {
-      const scope = await pageApi.maker.listProviders();
+      const { dataOwnerId, ownerGeneration } = await pageApi.maker.listProviders();
+      const scope = { dataOwnerId, ownerGeneration };
       if (
         !(await confirm({
           title: t('settings.providers.custom.deleteConfirm.title'),
@@ -535,8 +540,7 @@ function useProviderManagement(provider?: ProviderView) {
       await pageApi.maker.setProviderPresentation({
         providerId: provider.id,
         action: 'remove',
-        dataOwnerId: scope.dataOwnerId,
-        ownerGeneration: scope.ownerGeneration,
+        ...scope,
       });
       toast.success(t('settings.providers.custom.toast.deleted'));
     } catch {
@@ -1008,12 +1012,19 @@ function NativeSubscriptionHeader({ provider, onChanged, children, providerId, o
       await pageApi.subscriptionAccounts.command({ action: 'cancel', providerId, loginKey: login.current }).catch(() => {});
       return;
     }
-    const prefix = providerId === 'anthropic' ? 'claude' : 'codex';
-    if (connected && !(await confirm({ title: t(`settings.connections.${prefix}.logoutConfirm.title`), description: t(`settings.connections.${prefix}.logoutConfirm.description`), confirmText: t(`settings.connections.${prefix}.logoutConfirm.confirm`) }))) return;
     setBusy(true);
     try {
-      if (connected && provider) await disconnectProvider(pageApi, provider, await pageApi.maker.listProviders());
-      else if (signIn) {
+      if (connected) {
+        if (!provider) return;
+        const scope = await pageApi.maker.listProviders();
+        const prefix = providerId === 'anthropic' ? 'claude' : 'codex';
+        if (!(await confirm({
+          title: t(`settings.connections.${prefix}.logoutConfirm.title`),
+          description: t(`settings.connections.${prefix}.logoutConfirm.description`),
+          confirmText: t(`settings.connections.${prefix}.logoutConfirm.confirm`),
+        }))) return;
+        await disconnectProvider(pageApi, provider, scope);
+      } else if (signIn) {
         login.current = crypto.randomUUID();
         await pageApi.subscriptionAccounts.command({ ...signIn, providerId, loginKey: login.current });
       }
@@ -2253,7 +2264,7 @@ function CustomProviderHeader({
   const [disconnecting, setDisconnecting] = useState(false);
   const disconnect = async () => {
     try {
-      const scope = await pageApi.maker.listProviders();
+      const scope = await readProviderOwnerScope(pageApi);
       if (
         !(await confirm({
           title: t('settings.providers.genericOAuth.logoutConfirm.title', { name: provider.name }),
@@ -2487,7 +2498,7 @@ function ListRow({
 
 const PROVIDER_PAGE_TARGET_PARAMS = [
   'connect', 'wizard', 'import', 'model', 'agent', 'section',
-  PROVIDER_SHARE_MANAGE_PARAM, PROVIDER_SHARE_RECEIVED_PARAM, PLUGIN_ENGINE_SETTINGS_PARAM, 'route',
+  PROVIDER_SHARE_MANAGE_PARAM, PROVIDER_SHARE_RECEIVED_PARAM, PLUGIN_ENGINE_SETTINGS_PARAM, 'route', 'buddyDevice',
 ] as const;
 
 export function ProvidersSection({ routing = false, onRoutingChange }: {
@@ -2499,6 +2510,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const navigate = useNavigate();
   const [routingFocus, setRoutingFocus] = useState<{ providerId: string; at: number } | null>(null);
   const [routingRouteFocus, setRoutingRouteFocus] = useState<{ routeId: string; at: number } | null>(null);
+  const [routingBuddyFocus, setRoutingBuddyFocus] = useState<{ deviceId: string } | null>(null);
   const openSmartRouting = useCallback((providerId?: string) => {
     if (providerId) setRoutingFocus({ providerId, at: Date.now() });
     onRoutingChange?.(true);
@@ -2905,6 +2917,14 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     }
     setSearchParams(next, { replace: true });
   }, [searchParams, setSearchParams, routing]);
+  useEffect(() => {
+    const deviceId = searchParams.get('buddyDevice');
+    if (!routing || !deviceId) return;
+    setRoutingBuddyFocus({ deviceId });
+    const next = new URLSearchParams(searchParams);
+    next.delete('buddyDevice');
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams, routing]);
   const selectionKey = `${selectedId ?? ''}\n${selectedShareId ?? ''}\n${selectedRemoteKey ?? ''}\n${selectedEngineKey ?? ''}`;
   const smartRouting = can('smartRouting');
   const [openOnRouting, setOpenOnRouting] = useState(() => smartRouting && !routing && Boolean(onRoutingChange)
@@ -3115,7 +3135,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const handleDelete = useCallback(
     async (p: ProviderView) => {
       try {
-        const { dataOwnerId, ownerGeneration } = await pageApi.maker.listProviders();
+        const scope = await readProviderOwnerScope(pageApi);
         const ok = await confirm({
           title: t('settings.providers.custom.deleteConfirm.title'),
           description: t('settings.providers.custom.deleteConfirm.description', { name: p.name }),
@@ -3123,19 +3143,19 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
           cancelText: t('settings.providers.custom.deleteConfirm.cancel'),
         });
         if (!ok) return;
-        if (!(await confirmProviderChange((options) => pageApi.customProviders.delete(p.id, { dataOwnerId, ownerGeneration }, options))))
+        if (!(await confirmProviderChange((options) => pageApi.customProviders.delete(p.id, scope, options))))
           return;
         toast.success(t('settings.providers.custom.toast.deleted'));
       } catch (error) {
         toast.error(customProviderPartialSaveMessage(error, t) ?? t('settings.providers.custom.toast.deleteFailed'));
       }
     },
-    [confirm, confirmProviderChange, t],
+    [confirm, confirmProviderChange, pageApi, t],
   );
 
   const handleDeleteOllama = useCallback(async () => {
     try {
-      const scope = await pageApi.maker.listProviders();
+      const scope = await readProviderOwnerScope(pageApi);
       const ok = await confirm({
         title: t('settings.providers.local.deleteConfirmTitle'),
         description: t('settings.providers.local.deleteConfirmBody'),
@@ -3148,7 +3168,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     } catch {
       toast.error(t('settings.providers.custom.toast.deleteFailed'));
     }
-  }, [confirm, t]);
+  }, [confirm, pageApi, t]);
 
   const handleRefreshModels = useCallback(
     async (p: ProviderView) => {
@@ -3874,7 +3894,8 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
             <Activity mode={effectiveRouting ? 'visible' : 'hidden'}>
               <div ref={routingPaneRef} id="settings-panel-model-groups" data-testid="provider-routing-pane" className="min-h-0 min-w-0 flex-1 overflow-y-auto px-5 py-5">
                 <Suspense fallback={<div role="status" className="py-1 text-13 leading-[1.5] text-[var(--text-secondary)]">{t('ccAgent.common.loading')}</div>}>
-                  <ModelGroupsSection scrollRef={routingPaneRef} focusProvider={routingFocus} focusRoute={routingRouteFocus} providerOpener={providerOpener} />
+                  <ModelGroupsSection scrollRef={routingPaneRef} focusProvider={routingFocus} focusRoute={routingRouteFocus}
+                    focusBuddyDevice={routingBuddyFocus} providerOpener={providerOpener} />
                 </Suspense>
               </div>
             </Activity>
