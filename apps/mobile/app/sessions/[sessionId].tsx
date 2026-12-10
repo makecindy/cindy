@@ -420,7 +420,7 @@ import { composerModelLabel, effortLabelFromRuntime, rowFastEditable } from '@/s
 import { isModelCatalogPending, useModelDisplayName } from '@/session/modelDisplayNameCache';
 import {
   buildMobileModelSections,
-  isSelectedSourceDisconnected,
+  isSessionComposerSourceDisconnected,
   resolveRowSelection,
   type ProviderModelRow,
 } from '@/session/providerModelSections';
@@ -2807,7 +2807,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       providers: catalog?.providers ?? EMPTY_PROVIDER_VIEWS,
       modelVisibilityOverrides: catalog?.modelVisibilityOverrides,
       loading: !catalog || catalog.status === 'loading',
-      error: null,
+      error: catalog?.status === 'error' ? 'remote-catalog-error' : null,
+      ready: catalog?.status === 'ready',
+      unsupported: false,
     };
   }, [composerDeviceProviders, remoteAgentCatalogs]);
   const currentAgentCatalog = useMemo(
@@ -2973,24 +2975,25 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         : null,
     [composerModelSections],
   );
-  const composerSelectedSourceDisconnected = useMemo(() => {
-    if (!composerDisplaySession || currentSession?.modelGroupBinding?.pendingSwitch) return false;
-    return isSelectedSourceDisconnected({
-      providers: composerAgentCatalog.providers,
-      providerId: composerDisplaySession.providerId,
-      modelId: composerDisplaySession.model,
+  const composerSelectedSourceDisconnected = useMemo(
+    () => isSessionComposerSourceDisconnected({
+      session: composerDisplaySession,
       agentKind: composerDisplayAgentKind,
-      loading: composerAgentCatalog.loading,
-      error: composerAgentCatalog.error,
-    });
-  }, [
-    composerAgentCatalog.error,
-    composerAgentCatalog.loading,
-    composerAgentCatalog.providers,
-    composerDisplaySession,
-    composerDisplayAgentKind,
-    currentSession?.modelGroupBinding?.pendingSwitch,
-  ]);
+      catalog: composerAgentCatalog,
+      pluginEngineActive: Boolean(pluginEngineSwitchIntent) || (pluginEngineTask && !agentSwitchIntent),
+      pendingModelGroupSwitch: Boolean(currentSession?.modelGroupBinding?.pendingSwitch),
+      agentSwitchPending: Boolean(agentSwitchIntent),
+    }),
+    [
+      agentSwitchIntent,
+      composerAgentCatalog,
+      composerDisplayAgentKind,
+      composerDisplaySession,
+      currentSession?.modelGroupBinding?.pendingSwitch,
+      pluginEngineSwitchIntent,
+      pluginEngineTask,
+    ],
+  );
   const composerPillSourceProvider = useMemo(() => {
     if (!composerSelectedSourceDisconnected) return composerActiveSourceProvider;
     return (
