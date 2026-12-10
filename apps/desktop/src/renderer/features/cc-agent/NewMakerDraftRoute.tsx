@@ -994,7 +994,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const [wtExistingWorktree, setWtExistingWorktree] = useState<SelectedExistingWorktree | null>(null);
   const [wtUseMainOnce, setWtUseMainOnce] = useState(false);
   const [wtName, setWtName] = useState('');
-  const [wtSparseProfile, setWtSparseProfile] = useState<string | null>(null);
+  const [wtSparseProfile, setWtSparseProfile] = useState<string | null>();
   const [wtSourceBranch, setWtSourceBranch] = useState('');
   const [wtDefaultSource, setWtDefaultSource] = useState<WorktreeDefaultSource | null>(null);
   const [wtBaseRepo, setWtBaseRepo] = useState<string | null>(null);
@@ -5379,7 +5379,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           return false;
         }
         if (
-          !selectedWorktree.branchPreferenceReady || !sourceBranch ||
+          !selectedWorktree.branchPreferenceReady || !sourceBranch || selectedWorktree.sparseProfile === undefined ||
           (isDeviceLinkDraft && selectedWorktree.supportsRecoveryKeyDiscard !== true)
         ) {
           toast.error(t('ccAgent.draft.deviceStillLoading'));
@@ -6386,7 +6386,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           return false;
         }
         if (
-          !selectedWorktree.branchPreferenceReady ||
+          !selectedWorktree.branchPreferenceReady || selectedWorktree.sparseProfile === undefined ||
           (isDeviceLinkDraft && selectedWorktree.supportsRecoveryKeyDiscard !== true)
         ) {
           toast.error(t('ccAgent.draft.deviceStillLoading'));
@@ -7956,7 +7956,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             throw new Error(t('ccAgent.draft.worktreeMissingRepo'));
           }
           if (
-            !selectedWorktree.branchPreferenceReady ||
+            !selectedWorktree.branchPreferenceReady || selectedWorktree.sparseProfile === undefined ||
             (!selectedWorktree.oneOff && wtBranchPreferenceErrorRef.current) ||
             (isDeviceLinkDraft && selectedWorktree.supportsRecoveryKeyDiscard !== true)
           ) {

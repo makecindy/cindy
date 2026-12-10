@@ -380,6 +380,15 @@ export async function resolveWorktreeSparseProfile(
   return loaded.byId.get(profileId) ?? null;
 }
 
+export async function requireWorktreeSparseProfile(
+  baseRepo: string,
+  profileId: string,
+): Promise<ResolvedWorktreeSparseProfile> {
+  const profile = await resolveWorktreeSparseProfile(baseRepo, profileId);
+  if (!profile) throw new Error(`未找到或无效的稀疏检出档位 "${profileId}"，已停止恢复以避免完整检出`);
+  return profile;
+}
+
 export function shouldSkipLfsSmudgeForSparseProfile(
   profile: Pick<ResolvedWorktreeSparseProfile, 'lfsInclude' | 'lfsExclude'>,
 ): boolean {
@@ -391,25 +400,7 @@ function isUnsupportedSparseIndexFlagError(err: unknown): boolean {
   return err.exitCode === 129 || /sparse-index|unknown option|usage:/i.test(err.stderr);
 }
 
-async function ensureWorktreeConfigExtensionEnabled(
-  baseRepo: string,
-  gitOptions?: GitExecOpts,
-): Promise<void> {
-  try {
-    const { stdout } = await gitExec(
-      ['config', '--get', '--bool', 'extensions.worktreeConfig'],
-      baseRepo,
-      gitOptions,
-    );
-    if (stdout.trim() === 'true') return;
-  } catch (err) {
-    if (!(err instanceof GitExecError) || err.exitCode !== 1) throw err;
-  }
-  await gitExec(['config', '--local', 'extensions.worktreeConfig', 'true'], baseRepo, gitOptions);
-}
-
 export async function configureWorktreeSparseProfile(
-  baseRepo: string,
   worktreePath: string,
   profile: ResolvedWorktreeSparseProfile,
   gitOptions?: GitExecOpts,
@@ -425,23 +416,6 @@ export async function configureWorktreeSparseProfile(
     disableAutoMaintenance: true,
     extraEnv,
   };
-
-  await ensureWorktreeConfigExtensionEnabled(baseRepo, opts);
-  await gitExec(
-    ['config', '--worktree', '--replace-all', 'lfs.fetchinclude', profile.lfsInclude.join(',')],
-    worktreePath,
-    opts,
-  );
-  await gitExec(
-    ['config', '--worktree', '--replace-all', 'lfs.fetchexclude', profile.lfsExclude.join(',')],
-    worktreePath,
-    opts,
-  );
-  await gitExec(
-    ['config', '--worktree', '--replace-all', WORKTREE_SPARSE_PROFILE_GIT_CONFIG_KEY, profile.id],
-    worktreePath,
-    opts,
-  );
 
   let sparseIndexEnabled = true;
   try {
@@ -476,16 +450,30 @@ export async function configureWorktreeSparseProfile(
       opts,
     );
   }
+  await gitExec(
+    ['config', '--worktree', '--replace-all', 'lfs.fetchinclude', profile.lfsInclude.join(',')],
+    worktreePath,
+    opts,
+  );
+  await gitExec(
+    ['config', '--worktree', '--replace-all', 'lfs.fetchexclude', profile.lfsExclude.join(',')],
+    worktreePath,
+    opts,
+  );
+  await gitExec(
+    ['config', '--worktree', '--replace-all', WORKTREE_SPARSE_PROFILE_GIT_CONFIG_KEY, profile.id],
+    worktreePath,
+    opts,
+  );
 }
 
 export async function applyWorktreeSparseProfile(
-  baseRepo: string,
   worktreePath: string,
   profile: ResolvedWorktreeSparseProfile,
   gitOptions?: GitExecOpts,
   onCheckoutComplete?: () => void,
 ): Promise<void> {
-  await configureWorktreeSparseProfile(baseRepo, worktreePath, profile, gitOptions);
+  await configureWorktreeSparseProfile(worktreePath, profile, gitOptions);
   const extraEnv: Record<string, string> = {
     LC_ALL: 'C',
     GIT_TERMINAL_PROMPT: '0',

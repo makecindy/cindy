@@ -14,7 +14,7 @@ import {
   parseMultiboxAddResult,
   shouldUseMultibox,
 } from './multibox';
-import { applyWorktreeSparseProfile, resolveWorktreeSparseProfile } from './sparseProfiles';
+import { applyWorktreeSparseProfile, requireWorktreeSparseProfile, type ResolvedWorktreeSparseProfile } from './sparseProfiles';
 import { withMultiboxHeavyOpQueue } from './worktreeConcurrency';
 import { applyWorktreeIncludeFile } from './includePatternsEngine';
 import { pathKey } from './liveSessionRefs';
@@ -86,14 +86,11 @@ async function addRestoredWorktree(
   branch: string,
   snapshot: string | undefined,
   assertWritable: () => void,
-  sparseProfileId?: string,
+  sparseProfile?: ResolvedWorktreeSparseProfile,
 ): Promise<RestoredWorktreeExtras> {
   assertWritable();
   await ensureManagedWorktreeExcluded(baseRepo, worktreePath);
-  const resolvedSparseProfile = sparseProfileId
-    ? await resolveWorktreeSparseProfile(baseRepo, sparseProfileId)
-    : null;
-  if (resolvedSparseProfile) {
+  if (sparseProfile) {
     const addArgs = ['-c', 'core.longpaths=true', 'worktree', 'add', '--no-checkout', worktreePath, branch];
     try {
       assertWritable();
@@ -108,8 +105,8 @@ async function addRestoredWorktree(
       await gitExec(addArgs, baseRepo);
     }
     assertWritable();
-    await applyWorktreeSparseProfile(baseRepo, worktreePath, resolvedSparseProfile);
-    return { sparseProfile: resolvedSparseProfile.id };
+    await applyWorktreeSparseProfile(worktreePath, sparseProfile);
+    return { sparseProfile: sparseProfile.id };
   }
   if (await shouldUseMultibox(baseRepo, { purpose: 'restore' })) {
     const { stdout } = await withMultiboxHeavyOpQueue(
@@ -301,6 +298,9 @@ export async function restoreWorktreeFromPlan(
   let snapshotApplied: boolean;
 
   try {
+    const sparseProfile = plan.sparseProfile === undefined
+      ? undefined
+      : await requireWorktreeSparseProfile(parsed.baseRepo, plan.sparseProfile);
     assertWritable();
     await gitExec(['worktree', 'prune'], parsed.baseRepo).catch(() => undefined);
     await ensureLocalBranchForRestore(parsed.baseRepo, branch, assertWritable);
@@ -311,7 +311,7 @@ export async function restoreWorktreeFromPlan(
       branch,
       pending?.sha,
       assertWritable,
-      plan.sparseProfile,
+      sparseProfile,
     );
     const extrasKey = pendingExtrasKey(sessionId, status.worktreePath, owner);
     snapshotApplied = await applyPendingSnapshot(

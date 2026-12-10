@@ -41,6 +41,8 @@ import {
 import { newRecycleRecord, readRecycleRecord, writeRecycleRecord } from '../recycleJournal';
 import { recycleManagedWorktree } from '../managedRecycle';
 import { restoreRecordedWorktreeWith } from '../restoreRecoveryCore';
+import { restoreWorktreeFromPlan } from '../restoreMutation';
+import { configureWorktreeSparseProfile, requireWorktreeSparseProfile } from '../sparseProfiles';
 import type { WorktreeMeta } from '../types';
 import * as store from '../worktreeStore';
 
@@ -151,6 +153,62 @@ afterAll(async () => {
 });
 
 describe('hibernateWorktreeCore real-Git integration', () => {
+  it('restores a recycled sparse worktree without expanding its scope or losing out-of-cone edits', async () => {
+    const fixture = await createWorktreeFixture('sparse-recycle');
+    const profileFile = path.join(fixture.repoDir, '.cindy', 'worktree-profiles.json');
+    await fs.mkdir(path.dirname(profileFile));
+    const profileConfig = JSON.stringify({ schema_version: 1, profiles: { docs: { sparse_paths: ['docs'] } } });
+    await fs.writeFile(profileFile, profileConfig);
+    for (const directory of ['docs', 'assets']) {
+      await fs.mkdir(path.join(fixture.worktreePath, directory));
+      await fs.writeFile(path.join(fixture.worktreePath, directory, 'file.txt'), 'original\n');
+    }
+    await fs.writeFile(path.join(fixture.worktreePath, 'assets', 'untouched.txt'), 'not checked out\n');
+    git(fixture.worktreePath, 'add', 'docs', 'assets');
+    git(fixture.worktreePath, 'commit', '-m', 'Add sparse fixture');
+    await configureWorktreeSparseProfile(fixture.worktreePath, await requireWorktreeSparseProfile(fixture.repoDir, 'docs'));
+    await fs.mkdir(path.join(fixture.worktreePath, 'assets'), { recursive: true });
+    await fs.writeFile(path.join(fixture.worktreePath, 'assets', 'file.txt'), 'retained edit\n');
+    await fs.writeFile(path.join(fixture.worktreePath, 'docs', 'file.txt'), 'staged edit\n');
+    git(fixture.worktreePath, 'add', 'docs/file.txt');
+    await fs.writeFile(path.join(fixture.worktreePath, 'docs', 'file.txt'), 'unstaged edit\n');
+    const meta = { ...fixture.meta, sparseProfile: 'docs' };
+    await store.set(fixture.sessionId, meta, undefined, { syncDb: false });
+    expect(await recycleManagedWorktree(meta, { canRemove: async () => true })).toBe(true);
+
+    await fs.unlink(profileFile);
+    await expect(runRestore(fixture.sessionId, fixture.worktreePath)).rejects.toThrow('docs');
+    await expect(fs.lstat(fixture.worktreePath)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect((await readRecycleRecord(fixture.worktreePath, fixture.sessionId))?.phase).toBe('removed');
+
+    await fs.writeFile(profileFile, profileConfig);
+    expect(await runRestore(fixture.sessionId, fixture.worktreePath)).toBe(true);
+    expect(git(fixture.worktreePath, 'sparse-checkout', 'list')).toBe('docs');
+    expect(git(fixture.worktreePath, 'show', ':docs/file.txt')).toBe('staged edit');
+    expect(await fs.readFile(path.join(fixture.worktreePath, 'docs', 'file.txt'), 'utf8')).toBe('unstaged edit\n');
+    expect(await fs.readFile(path.join(fixture.worktreePath, 'assets', 'file.txt'), 'utf8')).toBe('retained edit\n');
+    await expect(fs.lstat(path.join(fixture.worktreePath, 'assets', 'untouched.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(git(fixture.worktreePath, 'status', '--porcelain').split('\n')).toEqual(['M assets/file.txt', 'MM docs/file.txt']);
+    expect(store.get(fixture.sessionId)?.sparseProfile).toBe('docs');
+  }, 20_000);
+
+  it('does not fall back to a full checkout when a missing worktree has a stale profile', async () => {
+    const fixture = await createWorktreeFixture('missing-sparse');
+    await store.set(fixture.sessionId, { ...fixture.meta, sparseProfile: 'removed-profile' }, undefined, { syncDb: false });
+    git(fixture.repoDir, 'worktree', 'remove', fixture.worktreePath);
+    const plan = {
+      status: { state: 'restorable' as const, worktreePath: fixture.worktreePath, hasSnapshot: false },
+      parsed: { baseRepo: fixture.repoDir, name: fixture.meta.name },
+      branch: fixture.branch,
+      sparseProfile: 'removed-profile',
+    };
+    expect(await restoreWorktreeFromPlan(fixture.sessionId, plan, async () => null)).toMatchObject({
+      ok: false, reason: 'git-error', detail: expect.stringContaining('removed-profile'),
+    });
+    await expect(fs.lstat(fixture.worktreePath)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(store.get(fixture.sessionId)?.sparseProfile).toBe('removed-profile');
+  });
+
   it('hibernates a clean managed worktree preserving local branch, reports idempotency, and supports repeat restore cycles', async () => {
     const f = await createWorktreeFixture('clean');
     const head = git(f.worktreePath, 'rev-parse', 'HEAD');

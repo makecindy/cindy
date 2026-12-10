@@ -2231,4 +2231,31 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
     await openPopover();
     expect(screen.queryByTestId('worktree-sparse-profile-picker')).toBeNull();
   });
+
+  it('reports pending sparse discovery separately from a resolved full checkout', async () => {
+    window.localStorage.clear();
+    setupCheckout();
+    let resolveProfiles: (result: { profiles: [] }) => void = () => {};
+    const pendingProfiles = new Promise<{ profiles: [] }>((resolve) => { resolveProfiles = resolve; });
+    const listProfiles = vi.fn().mockReturnValue(pendingProfiles);
+    Object.assign(window.electronAPI, { worktreeListSparseProfiles: listProfiles });
+    const onEffectiveSparseProfileChange = vi.fn();
+
+    render(
+      <WorktreeChipsRow
+        cwd="/repo"
+        enabled
+        onEnabledChange={vi.fn()}
+        sourceBranch="main"
+        onSourceBranchChange={vi.fn()}
+        onEffectiveSparseProfileChange={onEffectiveSparseProfileChange}
+        variant="advancedOnly"
+      />,
+    );
+
+    await waitFor(() => expect(listProfiles).toHaveBeenCalled());
+    expect(onEffectiveSparseProfileChange).toHaveBeenLastCalledWith(undefined);
+    resolveProfiles({ profiles: [] });
+    await waitFor(() => expect(onEffectiveSparseProfileChange).toHaveBeenLastCalledWith(null));
+  });
 });

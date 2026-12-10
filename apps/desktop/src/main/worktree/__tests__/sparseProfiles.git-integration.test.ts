@@ -298,6 +298,9 @@ describe('WorktreeManager.createWorktree with sparseProfile', () => {
       }),
     );
     await fs.writeFile(path.join(repoDir, '.multibox.toml'), 'enabled = true\n');
+    const siblingPath = path.join(root, 'existing-sibling');
+    git(repoDir, 'worktree', 'add', '--detach', siblingPath, 'main');
+    git(repoDir, 'config', '--local', 'core.worktree', repoDir);
     const multiboxSpy = vi.spyOn(multibox, 'shouldUseMultibox');
 
     const created = await worktreeManager.createWorktree(
@@ -318,6 +321,10 @@ describe('WorktreeManager.createWorktree with sparseProfile', () => {
     expect(multiboxSpy).not.toHaveBeenCalled();
 
     const wtPath = created.meta.path;
+    expect(await fs.realpath(git(wtPath, 'rev-parse', '--show-toplevel'))).toBe(await fs.realpath(wtPath));
+    expect(await fs.realpath(git(siblingPath, 'rev-parse', '--show-toplevel'))).toBe(await fs.realpath(siblingPath));
+    expect(gitOrNull(repoDir, 'config', '--local', '--get', 'core.worktree')).toBeNull();
+    expect(git(repoDir, 'config', '--worktree', '--get', 'core.worktree')).toBe(repoDir);
     expect(await exists(path.join(wtPath, 'README.md'))).toBe(true);
     expect(await exists(path.join(wtPath, 'docs', 'guide.md'))).toBe(true);
     expect(await exists(path.join(wtPath, 'scripts', 'build.mjs'))).toBe(true);

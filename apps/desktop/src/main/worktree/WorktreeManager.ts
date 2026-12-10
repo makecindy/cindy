@@ -1628,7 +1628,6 @@ async function createWorktreeInner(
             await timed(resolvedSparseProfile ? 'sparse checkout' : 'full checkout', () => withCheckoutQueue(async () => {
               if (resolvedSparseProfile) {
                 await applyWorktreeSparseProfile(
-                  baseRepo,
                   worktreePath,
                   resolvedSparseProfile,
                   gitOptions,

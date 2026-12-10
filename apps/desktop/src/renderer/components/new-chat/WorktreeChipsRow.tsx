@@ -158,7 +158,7 @@ export interface WorktreeChipsRowProps {
   onRecoveryKeyDiscardSupportChange?: (supported: boolean | null) => void;
   onConfirmedIneligibleChange?: (confirmed: boolean | null) => void;
   onSuggestedNameChange?: (name: string) => void;
-  onEffectiveSparseProfileChange?: (profileId: string | null) => void;
+  onEffectiveSparseProfileChange?: (profileId: string | null | undefined) => void;
   worktreeDisabled?: boolean;
   sshHostId?: string | null;
   sshOwnerGeneration?: number;
@@ -363,7 +363,9 @@ export function WorktreeChipsRow({
       ),
     [sparseProfiles.profiles, sparseProfiles.defaultProfile, alignedSparseProfilePref],
   );
-  const effectiveSparseProfile = effectiveWorktreeEnabled ? resolvedSparseProfile : null;
+  const effectiveSparseProfile = !effectiveWorktreeEnabled
+    ? null
+    : sparseProfiles.loading || !baseRepo ? undefined : resolvedSparseProfile;
   useLayoutEffect(() => {
     onEffectiveSparseProfileChange?.(effectiveSparseProfile);
   }, [effectiveSparseProfile, onEffectiveSparseProfileChange]);
