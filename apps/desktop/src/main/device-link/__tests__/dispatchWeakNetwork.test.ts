@@ -473,6 +473,30 @@ describe('daemon business dispatch', () => {
       });
       expect(sentPayloads.some((item, idx) => idx >= 2 && (item.payload as { error?: { code?: string } })?.error?.code === 'ACCESS_REVOKED')).toBe(true);
       expect(hasRemoteInvokeWorkForPeer('phone')).toBe(false);
+
+      gate = Promise.withResolvers<void>();
+      replyGuardAllows = true;
+      failFirstRevokedSend = true;
+      const countBeforeAuthorizedBackpressure = sentPayloads.length;
+      const queuedAuthorized = phone.invoke('host', { channel: 'maker:worker:project-context', args: ['lead-1'] }, 2_000);
+      await vi.waitFor(() => expect(hasRemoteInvokeWorkForPeer('phone')).toBe(true));
+      gate.resolve();
+      await vi.waitFor(() => expect(sentPayloads.length).toBeGreaterThan(countBeforeAuthorizedBackpressure));
+      expect(sentPayloads[countBeforeAuthorizedBackpressure]?.payload).toMatchObject({
+        ok: true,
+        result: { directory: '/secret/project', exists: true },
+      });
+      expect(hasRemoteInvokeWorkForPeer('phone')).toBe(true);
+      replyGuardAllows = false;
+      flushRemoteInvokeResultOutboxOnReconnect();
+      await expect(queuedAuthorized).resolves.toMatchObject({
+        ok: false,
+        error: { code: 'ACCESS_REVOKED' },
+      });
+      expect(sentPayloads.slice(countBeforeAuthorizedBackpressure + 1).some(
+        item => (item.payload as { error?: { code?: string } })?.error?.code === 'ACCESS_REVOKED',
+      )).toBe(true);
+      expect(hasRemoteInvokeWorkForPeer('phone')).toBe(false);
     } finally {
       sendSpy.mockRestore();
       unwire();
@@ -482,6 +506,118 @@ describe('daemon business dispatch', () => {
       clearCurrentDbClient(ownerDb);
     }
   }, 15000);
+
+  it.each(['authorized', 'revoked-before-backpressure'] as const)(
+    'drops %s queued member replies across link reopen without sending old request ids on the new link',
+    async scenario => {
+      vi.useRealTimers();
+      const ownerDb = {} as Parameters<typeof setCurrentDbClient>[0];
+      setCurrentDbClient(ownerDb, 'member-reopen-user');
+      const relay = new DispatchTestRelay();
+      const host = makeDispatchTestClient(relay, 'host');
+      const phone = makeDispatchTestClient(relay, 'phone');
+      const unwire = wireInboundDispatch(host);
+      const sentCalls: Array<{ dst: string; id: string; payload: unknown; gen: number }> = [];
+      const routedInvokeResults: Array<{ id: string | undefined; gen: number; payload: unknown }> = [];
+      const originalSendInvokeResult = host.sendInvokeResult.bind(host);
+      let failNextSend = false;
+      const sendSpy = vi.spyOn(host, 'sendInvokeResult').mockImplementation((dst, id, payload, guard, allowClosed) => {
+        sentCalls.push({ dst, id, payload, gen: host.getPeerLinkGeneration(dst) });
+        if (failNextSend) {
+          failNextSend = false;
+          throw new DeviceLinkError('BACKPRESSURE', 'wire busy');
+        }
+        return originalSendInvokeResult(dst, id, payload, guard, allowClosed);
+      });
+      const originalRoute = relay.route.bind(relay);
+      const routeSpy = vi.spyOn(relay, 'route').mockImplementation((senderId, socket, envelope) => {
+        if (senderId === 'host' && envelope.kind === 'invoke-result') {
+          routedInvokeResults.push({
+            id: envelope.id,
+            gen: host.getPeerLinkGeneration('phone'),
+            payload: envelope.payload,
+          });
+        }
+        return originalRoute(senderId, socket, envelope);
+      });
+      let gate = Promise.withResolvers<void>();
+      let replyGuardAllows = true;
+      invokeRegistry.register('maker:worker:project-context', async () => {
+        const context = getDeviceLinkInvokeContext();
+        context?.assertOrcaMemberAccess?.();
+        context?.prepareMemberReply?.(async () => () => {
+          if (!replyGuardAllows) throw new Error('[PERMISSION_DENIED] Project registration changed');
+        });
+        await gate.promise;
+        return { directory: '/secret/project', exists: true };
+      });
+      try {
+        host.start();
+        phone.start();
+        await vi.waitFor(() => expect([host.getStatus(), phone.getStatus()]).toEqual(['online', 'online']));
+        await phone.openLink('host', {
+          controllerName: 'phone',
+          protocolVersion: PROTOCOL_VERSION,
+          appVersion: '1.0.0',
+          capabilities: [],
+        });
+        expect(host.getPeerLinkGeneration('phone')).toBe(1);
+
+        const abandonedInvoke = phone.invoke('host', { channel: 'maker:worker:project-context', args: ['lead-1'] }, 2_000);
+        abandonedInvoke.catch(() => {});
+        await vi.waitFor(() => expect(hasRemoteInvokeWorkForPeer('phone')).toBe(true));
+        if (scenario === 'revoked-before-backpressure') replyGuardAllows = false;
+        failNextSend = true;
+        gate.resolve();
+        await vi.waitFor(() => expect(sentCalls).toHaveLength(1));
+        const oldRequestId = sentCalls[0]!.id;
+        expect(sentCalls[0]!.gen).toBe(1);
+        expect(sentCalls[0]!.payload).toMatchObject(
+          scenario === 'revoked-before-backpressure'
+            ? { ok: false, error: { code: 'ACCESS_REVOKED' } }
+            : { ok: true, result: { directory: '/secret/project', exists: true } },
+        );
+        expect(hasRemoteInvokeWorkForPeer('phone')).toBe(true);
+        expect(routedInvokeResults.filter(frame => frame.id === oldRequestId)).toEqual([]);
+
+        failNextSend = false;
+        replyGuardAllows = true;
+        const sentCountBeforeReopen = sentCalls.length;
+        const routedCountBeforeReopen = routedInvokeResults.length;
+        await phone.openLink('host', {
+          controllerName: 'phone',
+          protocolVersion: PROTOCOL_VERSION,
+          appVersion: '1.0.0',
+          capabilities: [],
+        });
+        expect(host.getPeerLinkGeneration('phone')).toBe(2);
+        flushRemoteInvokeResultOutboxOnReconnect();
+        expect(hasRemoteInvokeWorkForPeer('phone')).toBe(false);
+        expect(sentCalls.slice(sentCountBeforeReopen).filter(call => call.id === oldRequestId)).toEqual([]);
+        expect(routedInvokeResults.slice(routedCountBeforeReopen).filter(frame => frame.id === oldRequestId)).toEqual([]);
+        expect(routedInvokeResults.filter(frame => frame.id === oldRequestId)).toEqual([]);
+
+        gate = Promise.withResolvers<void>();
+        gate.resolve();
+        const freshInvoke = phone.invoke('host', { channel: 'maker:worker:project-context', args: ['lead-1'] }, 2_000);
+        await expect(freshInvoke).resolves.toMatchObject({
+          ok: true,
+          result: { directory: '/secret/project', exists: true },
+        });
+        expect(routedInvokeResults.filter(frame => frame.id === oldRequestId)).toEqual([]);
+        expect(hasRemoteInvokeWorkForPeer('phone')).toBe(false);
+      } finally {
+        routeSpy.mockRestore();
+        sendSpy.mockRestore();
+        unwire();
+        host.stop();
+        phone.stop();
+        invokeRegistry.reset();
+        clearCurrentDbClient(ownerDb);
+      }
+    },
+    15000,
+  );
 
   it('preserves the verified controller for remote resources and blocks revoked controllers (#15119)', async () => {
     const request = { client: { protocolVersion: 1, primitives: ['session-link'] }, collectionId: 'teammates' };

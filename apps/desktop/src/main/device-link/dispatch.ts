@@ -345,13 +345,17 @@ interface RemoteTerminalAuthSnapshot {
   deviceEpoch: number;
   wireEpochs: readonly WsWireEpochCheck[];
 }
+interface MemberReplyGuard {
+  isLinkCurrent: () => boolean;
+  isAuthorized: () => boolean;
+}
 interface CachedRemoteInvokeResult {
   result: InvokeResultPayload;
   bytes: number;
   fingerprint: string;
   channel?: string;
   remoteTerminalOp?: string;
-  memberGuard?: OutboundSendGuard;
+  memberGuard?: MemberReplyGuard;
   remoteTerminalAuth?: RemoteTerminalAuthSnapshot;
 }
 interface InFlightRemoteInvoke {
@@ -361,7 +365,7 @@ interface InFlightRemoteInvoke {
   bytes: number;
   fingerprint: string;
   linkEpoch: number;
-  memberGuard?: OutboundSendGuard;
+  memberGuard?: MemberReplyGuard;
   remoteTerminalAuth?: RemoteTerminalAuthSnapshot;
   coalescedWaiter?: boolean;
   coalescedWaiters?: number;
@@ -375,7 +379,7 @@ interface QueuedRemoteInvokeResult {
   fingerprint?: string;
   bytes: number;
   queuedAt: number;
-  memberGuard?: OutboundSendGuard;
+  memberGuard?: MemberReplyGuard;
   remoteTerminalAuth?: RemoteTerminalAuthSnapshot;
   coalescedWaiter?: boolean;
 }
@@ -3761,9 +3765,15 @@ async function handleInvoke(
   const link = member && captureInboundController(src);
   const epoch = member && remoteInvokeEpoch(src);
   const owner = member && broadcastTap.captureDataOwnerBroadcastScope();
+  const isMemberLinkCurrent = (): boolean =>
+    activeClient === client
+    && (remoteInvokeLinkEpoch.get(src) ?? 0) === invokeLinkEpoch
+    && remoteInvokeEpoch(src) === epoch
+    && !!link
+    && link();
   const assertMemberAccess = () => {
     if (assertMemberOrigin) assertMemberOrigin();
-    if (!link || !link() || remoteInvokeEpoch(src) !== epoch || !isSameAccountController(src) ||
+    if (!isMemberLinkCurrent() || !isSameAccountController(src) ||
         !owner || !broadcastTap.isDataOwnerBroadcastScopeCurrent(owner) || isControllerRevoked(src) ||
         !readDeviceLinkSettings().remoteControlEnabled)
       throw new Error('[PERMISSION_DENIED] Team member access changed');
@@ -3771,12 +3781,12 @@ async function handleInvoke(
   let prepareMemberReply: (() => Promise<() => void>) | undefined;
   let successfulWrite = false;
   let checkProject: (() => void) | undefined;
-  const memberGuard: OutboundSendGuard | undefined = member ? {
+  const memberGuard: MemberReplyGuard | undefined = member ? {
+    isLinkCurrent: isMemberLinkCurrent,
     isAuthorized: () => {
       try { assertMemberAccess(); if (successfulWrite && assertMemberWrite) assertMemberWrite(); checkProject?.(); return true; }
       catch { return false; }
     },
-    revokedPayload: MEMBER_ACCESS_REVOKED_RESULT,
   } : undefined;
   const payloadJson = JSON.stringify(payload) ?? '';
   const fingerprint =
@@ -3875,9 +3885,9 @@ async function handleInvoke(
       sendRequestIdReuseError(client, src, requestId, payload);
       return;
     }
-    if (inFlight.linkEpoch !== invokeLinkEpoch) return;
+    if (inFlight.linkEpoch !== invokeLinkEpoch || (inFlight.memberGuard && !inFlight.memberGuard.isLinkCurrent())) return;
     const result = await inFlight.promise;
-    if ((remoteInvokeLinkEpoch.get(src) ?? 0) !== invokeLinkEpoch) return;
+    if ((remoteInvokeLinkEpoch.get(src) ?? 0) !== invokeLinkEpoch || (inFlight.memberGuard && !inFlight.memberGuard.isLinkCurrent())) return;
     if (!await sendAuthorizedInvokeResultSafe(
       client,
       src,
@@ -4102,7 +4112,7 @@ async function handleInvoke(
       log.debug(`remote invoke slow execution ${slowResultLabel}`
         + ` executionWaitMs=${executionWaitMs} ok=${result.ok} stagesMs=${JSON.stringify(timing.stages)}`);
     }
-    if ((remoteInvokeLinkEpoch.get(src) ?? 0) !== invokeLinkEpoch || (member && (!link || !link()))) {
+    if ((remoteInvokeLinkEpoch.get(src) ?? 0) !== invokeLinkEpoch || (member && !isMemberLinkCurrent())) {
       if (slowResultLabel) log.debug(`remote invoke slow result dropped ${slowResultLabel} reason=link-reset`);
       return;
     }
@@ -4331,7 +4341,7 @@ function rememberRemoteInvokeResult(
   channel?: string,
   remoteTerminalOp?: string,
   remoteTerminalAuthAtCapture?: RemoteTerminalAuthSnapshot,
-  memberGuard?: OutboundSendGuard,
+  memberGuard?: MemberReplyGuard,
 ): void {
   const serialized = safeJsonStringify(result);
   if (!serialized) return;
@@ -4483,11 +4493,20 @@ async function sendAuthorizedInvokeResultSafe(
   ...args: Parameters<typeof sendInvokeResultSafe>
 ): Promise<boolean> {
   if (!hasRemoteBotSessionLookup()) return sendInvokeResultSafe(...args);
-  const [client, src] = args;
+  const [client, src, requestId] = args;
+  const memberGuard = args[9];
+  if (memberGuard && !memberGuard.isLinkCurrent()) {
+    removeRemoteInvokeResultOutboxEntry(`${src}\u0000${requestId}`, false);
+    return true;
+  }
   const epoch = remoteInvokeLinkEpoch.get(src) ?? 0;
   const owner = broadcastTap.captureDataOwnerBroadcastScope();
   args[3] = await authorizeRemoteBotResult(args[4], args[5], args[3]);
   if (activeClient !== client || (remoteInvokeLinkEpoch.get(src) ?? 0) !== epoch || !broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)) return true;
+  if (memberGuard && !memberGuard.isLinkCurrent()) {
+    removeRemoteInvokeResultOutboxEntry(`${src}\u0000${requestId}`, false);
+    return true;
+  }
   const admission = currentRemoteInvokeAdmissionFailure(src);
   if (admission) args[3] = admission;
   return sendInvokeResultSafe(...args);
@@ -4503,7 +4522,7 @@ function sendInvokeResultSafe(
   fingerprint?: string,
   coalescedWaiter = false,
   remoteTerminalAuthAtCapture?: RemoteTerminalAuthSnapshot,
-  memberGuard?: OutboundSendGuard,
+  memberGuard?: MemberReplyGuard,
 ): boolean {
   const key = `${src}\u0000${requestId}`;
   const sanitized = sanitizeMessageInvokeResult(
@@ -4545,6 +4564,10 @@ function sendInvokeResultSafe(
     remoteTerminalAuthAtCapture,
     memberGuard,
   );
+  if (attempt.dropped) {
+    removeRemoteInvokeResultOutboxEntry(key, false);
+    return true;
+  }
   const remoteTerminalOp = extractRemoteTerminalOp(channel, args);
   if (
     fingerprint !== undefined
@@ -4598,8 +4621,11 @@ function trySendInvokeResult(
   args?: unknown[],
   logFailure = true,
   remoteTerminalAuthAtCapture?: RemoteTerminalAuthSnapshot,
-  memberGuard?: OutboundSendGuard,
-): { sent: true; result: InvokeResultPayload } | { sent: false; result: InvokeResultPayload } {
+  memberGuard?: MemberReplyGuard,
+): { sent: true; dropped?: false; result: InvokeResultPayload } | { sent: false; dropped?: boolean; result: InvokeResultPayload } {
+  if (memberGuard && !memberGuard.isLinkCurrent()) {
+    return { sent: false, dropped: true, result };
+  }
   if (isSharedTaskPeer(src)) {
     const sharedTask = captureSharedTaskPeer(src);
     try {
@@ -4640,10 +4666,14 @@ function trySendInvokeResult(
     };
   }
   let candidate = result;
-  let sendGuard = memberGuard ?? terminalSendGuard;
-  if (memberGuard && !memberGuard.isAuthorized()) {
-    candidate = memberGuard.revokedPayload ?? MEMBER_ACCESS_REVOKED_RESULT;
-    sendGuard = undefined;
+  let sendGuard: OutboundSendGuard | undefined = terminalSendGuard;
+  if (memberGuard) {
+    if (!memberGuard.isAuthorized()) {
+      candidate = MEMBER_ACCESS_REVOKED_RESULT;
+      sendGuard = { isAuthorized: memberGuard.isLinkCurrent };
+    } else {
+      sendGuard = { isAuthorized: () => memberGuard.isLinkCurrent() && memberGuard.isAuthorized() };
+    }
   }
   if (candidate.ok && isMcpAppPackageInvoke(channel, args)) {
     const packageGuard = viewPackageReplyGuard(candidate.result);
@@ -4673,11 +4703,15 @@ function trySendInvokeResult(
       log.warn(`invoke-result send failed for ${channel ?? '?'} from ${shortId(src)}: ${message}`);
     }
     if (code === 'PAYLOAD_TOO_LARGE') {
+      if (memberGuard && !memberGuard.isLinkCurrent()) {
+        return { sent: false, dropped: true, result: candidate };
+      }
       const compactResult = compactInvokeResultForDeviceLink(channel, result, { dst: src, requestId }, args);
       if (compactResult) {
         candidate = compactResult;
         try {
-          client.sendInvokeResult(src, requestId, candidate);
+          if (memberGuard) client.sendInvokeResult(src, requestId, candidate, sendGuard);
+          else client.sendInvokeResult(src, requestId, candidate);
           log.warn(`sent compact message invoke-result for ${channel ?? '?'} to ${shortId(src)}`);
           return { sent: true, result: candidate };
         } catch (compactErr) {
@@ -4693,7 +4727,8 @@ function trySendInvokeResult(
         ? { ok: false, error: { code: 'IPC_ERROR', message: '[PRECONDITION_FAILED] REMOTE_SESSION_BATCH_TOO_LARGE' } }
         : { ok: false, error: { code, message } };
       try {
-        client.sendInvokeResult(src, requestId, candidate);
+        if (memberGuard) client.sendInvokeResult(src, requestId, candidate, { isAuthorized: memberGuard.isLinkCurrent });
+        else client.sendInvokeResult(src, requestId, candidate);
         return { sent: true, result: candidate };
       } catch (fallbackErr) {
         if (logFailure) {
@@ -4911,6 +4946,10 @@ function flushMakerEventBatchesOnReconnect(): void {
 const botInvokeOutboxChecks = new Set<string>();
 function flushAuthorizedBotOutboxEntry(key: string, queued: QueuedRemoteInvokeResult, client: PeerLinks): void {
   if (botInvokeOutboxChecks.has(key)) return;
+  if (queued.memberGuard && !queued.memberGuard.isLinkCurrent()) {
+    removeRemoteInvokeResultOutboxEntry(key, false);
+    return;
+  }
   botInvokeOutboxChecks.add(key);
   const owner = broadcastTap.captureDataOwnerBroadcastScope();
   const epoch = remoteInvokeLinkEpoch.get(queued.src) ?? 0;
@@ -4918,6 +4957,10 @@ function flushAuthorizedBotOutboxEntry(key: string, queued: QueuedRemoteInvokeRe
   void authorizeRemoteBotResult(queued.channel, queued.args, queued.result).then((result) => {
     if (remoteInvokeResultOutbox.get(key) !== queued || activeClient !== client ||
         (remoteInvokeLinkEpoch.get(queued.src) ?? 0) !== epoch || !broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)) return;
+    if (queued.memberGuard && !queued.memberGuard.isLinkCurrent()) {
+      removeRemoteInvokeResultOutboxEntry(key, false);
+      return;
+    }
     sendInvokeResultSafe(
       client,
       queued.src,
@@ -4951,6 +4994,10 @@ function flushRemoteInvokeResultOutbox(
   const fastRetryByPeer = fastRetry === undefined ? null : new Map<string, boolean>();
   for (const [key, queued] of remoteInvokeResultOutbox) {
     if (onlySrc && queued.src !== onlySrc) continue;
+    if (queued.memberGuard && !queued.memberGuard.isLinkCurrent()) {
+      removeRemoteInvokeResultOutboxEntry(key, false);
+      continue;
+    }
     if (fastRetryByPeer) {
       let peerNeedsFastRetry = fastRetryByPeer.get(queued.src);
       if (peerNeedsFastRetry === undefined) {
@@ -4988,6 +5035,10 @@ function flushRemoteInvokeResultOutbox(
       queued.remoteTerminalAuth,
       queued.memberGuard,
     );
+    if (attempt.dropped) {
+      removeRemoteInvokeResultOutboxEntry(key, false);
+      continue;
+    }
     if (!attempt.sent) {
       blockedPeers.add(queued.src);
       if (attempt.result !== queued.result) {
