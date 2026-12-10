@@ -235,6 +235,8 @@ async function requestPluginHostToolCall(id: string, payload: unknown, current: 
   return handlePluginHostToolRequest(id, payload, current, withPluginSchedulerApproval(id, {
     getGhost: findGhostHostToolTargetForInstanceId, owner: getActiveDataOwnerPushStamp,
     modelRegistry: () => getActiveCatalog().modelRegistry ?? null,
+    modelPriceOverrides: () => readModelPriceOverridesSnapshot(),
+    providerInfo: async (query) => (await import('./providerInfoDesktop.js')).readDesktopProviderInfo(query),
     createRuntime: (server, caller, revision) => {
       const root = server === 'cindy_docs' || server === 'cindy_computer' ? ownerScopedUserDataPath('ghost-fs', caller.pluginId) : '';
       const runtime = createHostToolRuntime(
@@ -859,6 +861,7 @@ import {
   storeGhostSecret,
 } from '../secrets/providerSecretStore.js';
 import { getActiveCatalog, getXdGatewayModels } from '../maker-host/active-catalog.js';
+import { readModelPriceOverridesSnapshot } from '../usage/modelPriceOverrideStore.js';
 import {
   getGrokAccessToken,
   getGrokOAuthCredentialGeneration,

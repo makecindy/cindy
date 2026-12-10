@@ -8150,6 +8150,9 @@ export function ChatInput({
           runtimeConfig={{
             agentKind: pluginEngineSwitchIntent?.target ?? (pluginEngineActive && !agentSwitchIntent ? 'acp' : composerSelection.display.agentKind),
             model: pluginEngineSwitchIntent?.model ?? composerSelection.display.model,
+            providerId: pluginEngineSwitchIntent ? pluginEngineSwitchIntent.providerId
+              : composerSelection.display.providerId
+                ?? (!catalogDeviceId || catalogDeviceId === selfDeviceId ? effectiveSourceId : null),
             effort: pluginEngineSwitchIntent ? pluginEngineSwitchIntent.effort ?? null : composerSelection.display.effort,
             fastMode: pluginEngineSwitchIntent ? pluginEngineSwitchIntent.fastMode ?? false : composerSelection.display.fastMode,
             permissionMode: activePermissionMode,

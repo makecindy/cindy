@@ -37,10 +37,11 @@
 `{ type: "event", topic: "composer-state", name: "did-composer-state-changed", seq, ts, data }`。
 
 `data` 包含 `{ sessionId, draftText, draftRevision, attachments, runtimeConfig, contextTokens }`。
-`draftText` 是输入或粘贴的纯文本。一次观察期间，`draftRevision` 随文本变更递增，仅附件、配置或上下文计数变化时沿用当前修订号。
+`draftText` 是输入或粘贴的纯文本。一次观察期间，文本、待发附件或运行配置任一变更都会递增 `draftRevision`。仅上下文计数变化时沿用当前修订号。
 `attachments` 的每项仅有 `{ kind, mimeType?, sizeBytes?, name? }`。名称是文件名，快照不含文件字节或路径。
 `runtimeConfig` 取待生效配置，缺省取当前有效配置，字段为
-`{ agentKind, model, effort, fastMode, permissionMode }`。`contextTokens` 是输入区对应任务的当前上下文计数。
+`{ agentKind, model, providerId?, effort, fastMode, permissionMode }`。`providerId` 只返回供应商标识，
+未选定时可为 `null`，旧宿主或无法安全投影时可缺省。`contextTokens` 是输入区对应任务的当前上下文计数。
 
 本机已有任务的输入区开始被观察时推送初值，包括订阅启用或切换任务。变化合并约 250 毫秒后推送当前值。
 新建空白页和远程任务不提供此快照。切任务、停用或切账户后丢弃旧待投递快照。

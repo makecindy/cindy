@@ -2,7 +2,7 @@ import type { WebContents } from 'electron';
 import { z } from 'zod';
 import type { GhostComposerState } from '@cindy/plugin-protocol';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
-import { pluginComposerAttachmentMimeType, pluginComposerAttachmentName } from '../../shared/pluginComposerState.js';
+import { pluginComposerAttachmentMimeType, pluginComposerAttachmentName, pluginComposerProviderId } from '../../shared/pluginComposerState.js';
 
 export interface ComposerSnapshotDelivery {
   interested(owner: DataOwnerPushStamp): boolean;
@@ -27,6 +27,7 @@ const snapshotSchema = z.object({
   runtimeConfig: z.object({
     agentKind: z.string().min(1),
     model: z.string(),
+    providerId: z.string().nullish().transform(pluginComposerProviderId),
     effort: z.string().nullable(),
     fastMode: z.union([z.boolean(), z.literal('ultrafast')]),
     permissionMode: z.string().min(1),

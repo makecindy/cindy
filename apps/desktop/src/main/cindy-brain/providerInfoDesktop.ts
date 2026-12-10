@@ -1,0 +1,229 @@
+import type { GhostProviderInfoRequest } from '@cindy/plugin-protocol';
+import type { AgentKind, ProviderView } from '@cindy/model-providers';
+import { providerShareIdOfAgentDeviceId } from '../../shared/providerShare.js';
+import { isBailianPersonalUsageRoute } from '../../shared/bailianPersonalUsage.js';
+import { isDedicatedBailianCodingUsageConnection } from '../../shared/bailianCodingUsage.js';
+import { isQianfanPersonalUsageRoute } from '../../shared/qianfanPersonalUsage.js';
+import { isPayAsYouGoProvider, providerWeeklyQuotaSource, routingPlanReaders } from '../../shared/providerQuotaSource.js';
+import { isAutoModelGroupId, isExpandedModelGroupId, SOURCE_ROUTE_PROVIDER_PREFIX } from '../../shared/modelGroups.js';
+import { getDeviceId } from '../authManager.js';
+import { getActiveAppSession, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { findReceivedShare } from '../device-link/providerShareGuest.js';
+import { getCurrentDbClientUserId } from '../localDb/client/current.js';
+import { getSessionRowSnapshotStrict, type SessionRowSnapshot } from '../localDb/sessionDispatchSnapshot.js';
+import { peekMeteredProviderAccountUsage } from '../maker-host/provider-account-usage.js';
+import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
+import { listPluginEngineViews } from '../maker-ipc/pluginEnginesIpc.js';
+import { claudeSource, codexPoolPayload, codexSource, pluginEnginePoolSources, xaiSource } from '../menubar/collect.js';
+import { poolAccountId } from '../menubar/routing.js';
+import type { MenubarSubscriptionInput } from '../menubar/snapshot.js';
+import { readPluginEnginePoolSnapshot, readPluginEngineTaskAccount } from '../plugin-engine-accounts/runtime.js';
+import { getQuotaOverviewService, type QuotaOverviewBuild } from '../quota-overview/service.js';
+import { pinnedOwnAccount, resolveSubscriptionPoolProvider } from '../subscription-accounts/placement.js';
+import { readCachedSubscriptionPoolUsage, readSessionBoundSubscriptionAccount } from '../subscription-accounts/runtime.js';
+import {
+  readClaudeSubscriptionUsageSnapshot, readCodexAccountUsageSnapshot, readXaiSubscriptionUsageSnapshot,
+} from '../usageBroadcasterCore.js';
+import { readClaudeCapacityEstimates, readCodexCapacityEstimates, readMenubarCapacityEstimates } from '../usage/subscriptionCapacityQuota.js';
+import type { ProviderInfoReading } from './providerInfoSlot.js';
+
+type Topology = ProviderInfoReading['topology'];
+type Route = { providerId: string; deviceId?: string; accountId?: string };
+
+const unknown = (topology: Topology, connected = false): ProviderInfoReading =>
+  ({ topology, connected, accessKind: 'unknown', billingMode: 'unknown' });
+
+function routeAgent(agentKind: string | undefined): AgentKind | undefined {
+  return agentKind === 'claude-code' || agentKind === 'codex' || agentKind === 'pi' ? agentKind : undefined;
+}
+
+function quotaSource(
+  build: QuotaOverviewBuild | null, route: Route, agent: AgentKind | undefined,
+  eligible: (source: MenubarSubscriptionInput) => boolean = () => true,
+): MenubarSubscriptionInput | undefined {
+  const inputs = [...(build?.routing?.subscriptions ?? []), ...(build?.input.sources ?? [])];
+  const candidates = inputs.filter((item): item is MenubarSubscriptionInput =>
+    item.kind === 'subscription' && !item.shared && item.providerId === route.providerId
+    && item.device?.id === route.deviceId
+    && (item.routingAgent === undefined || agent === undefined || item.routingAgent === agent) && eligible(item));
+  return candidates.find(item => (poolAccountId(item) ?? 'default') === (route.accountId ?? 'default'));
+}
+
+const routePlan = (provider: ProviderView, agent: AgentKind | undefined): boolean => {
+  const routes = agent ? [provider.routing[agent]] : Object.values(provider.routing);
+  return Object.values(routingPlanReaders).some(matches => matches(provider, agent))
+    || (provider.auth.method === 'apiKey' && (
+      routes.some(isBailianPersonalUsageRoute) || routes.some(isQianfanPersonalUsageRoute)
+      || isDedicatedBailianCodingUsageConnection(routes)
+      || provider.access?.kind === 'api' && !isPayAsYouGoProvider(provider, agent)
+    ));
+};
+
+async function readNative(provider: ProviderView, accountId: string | undefined, now: number): Promise<MenubarSubscriptionInput | undefined> {
+  const cached = readCachedSubscriptionPoolUsage(provider.id, accountId ?? 'default');
+  if (cached?.codex) {
+    const payload = codexPoolPayload(cached.codex);
+    return { ...codexSource(provider, payload, now),
+      capacity: readCodexCapacityEstimates(accountId ?? 'default', payload, now, undefined, { includeShort: true }) };
+  }
+  if (cached?.claude) {
+    return { ...claudeSource(provider, cached.claude, now),
+      capacity: readClaudeCapacityEstimates(accountId ?? 'default', cached.claude, now, undefined, { includeShort: true }) };
+  }
+  if (accountId && accountId !== 'default') return undefined;
+  const kind = providerWeeklyQuotaSource(provider);
+  if (kind === 'codex') {
+    const payload = await readCodexAccountUsageSnapshot(provider.id);
+    return { ...codexSource(provider, payload, now),
+      capacity: readCodexCapacityEstimates('default', payload, now, undefined, { includeShort: true }) };
+  }
+  if (provider.id === 'anthropic' && kind === 'claude') {
+    const snapshot = await readClaudeSubscriptionUsageSnapshot();
+    return { ...claudeSource(provider, snapshot, now),
+      capacity: readClaudeCapacityEstimates('default', snapshot, now, undefined, { includeShort: true }) };
+  }
+  if (provider.id === 'xai' && kind === 'xai') return xaiSource(provider, await readXaiSubscriptionUsageSnapshot(), now);
+  return undefined;
+}
+
+function groupRoute(build: QuotaOverviewBuild | null, id: string, modelId: string | undefined): {
+  connected: boolean; route?: Route;
+} {
+  const groupId = id.startsWith(SOURCE_ROUTE_PROVIDER_PREFIX) ? id.slice(SOURCE_ROUTE_PROVIDER_PREFIX.length) : id;
+  const group = build?.input.routes?.find(item => item.id === groupId || item.id === modelId && isExpandedModelGroupId(id));
+  if (!group) return { connected: false };
+  const members = (group.kind === 'merged' ? group.members : group.sources.flatMap(source => source.members))
+    .filter(item => !modelId || !item.partial || item.models?.some(model => model.id === modelId));
+  const distinct = new Map(members.map(item => {
+    const route = { providerId: item.providerId, deviceId: item.agentDeviceId, accountId: item.accountId };
+    return [JSON.stringify(route), route];
+  }));
+  return { connected: distinct.size > 0, ...(distinct.size === 1 ? { route: [...distinct.values()][0] } : {}) };
+}
+
+function readShare(shareId: string, expectedProviderId: string | undefined): ProviderInfoReading | null {
+  const share = findReceivedShare(shareId);
+  if (share?.status !== 'active' || (expectedProviderId && expectedProviderId !== share.providerId)) return null;
+  const view = getQuotaOverviewService().cachedSharedQuota(shareId);
+  const quota = view?.capabilities.quota && view.status.quota === 'ready' ? view.quota : null;
+  const account = quota && !quota.partial && !quota.group && quota.accounts.length === 1 ? quota.accounts[0] : null;
+  const updatedAt = account?.updatedAt ?? null;
+  const windows = account?.state === 'ready' ? account.windows.map(window => ({
+    kind: window.kind, label: window.label, models: window.models, usedPercent: 100 - window.remainingPercent,
+    resetsAtMs: window.resetsAt, windowMinutes: window.windowMinutes ?? (window.kind === 'session' ? 300 : 10080),
+  })) : [];
+  const source: MenubarSubscriptionInput = {
+    id: '', providerId: share.providerId, kind: 'subscription', family: 'shared', logoSvg: '', brand: '',
+    account: null, plan: null, windows, credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: updatedAt,
+  };
+  const balance = account?.state === 'ready' ? account.balance : null;
+  return {
+    connected: true, topology: 'shared', accessKind: balance ? 'managed' : windows.length ? 'subscription' : 'unknown',
+    billingMode: 'quota', updatedAt, source,
+    ...(balance ? { balances: [balance] } : {}), unlimited: account?.state === 'unlimited',
+  };
+}
+
+async function readOwnedTask(sessionId: string | undefined): Promise<SessionRowSnapshot | null> {
+  const ownerId = getActiveAppSession().dataOwnerId;
+  if (isAppSessionBoundaryPending() || !ownerId) throw new Error('PERMISSION_DENIED');
+  if (sessionId === undefined) return null;
+  if (getCurrentDbClientUserId() !== ownerId) throw new Error('PERMISSION_DENIED');
+  const row = await getSessionRowSnapshotStrict(sessionId);
+  if (isAppSessionBoundaryPending() || !row || getCurrentDbClientUserId() !== ownerId
+    || getActiveAppSession().dataOwnerId !== ownerId) throw new Error('PERMISSION_DENIED');
+  return row;
+}
+
+export async function readDesktopProviderInfo(query: GhostProviderInfoRequest): Promise<ProviderInfoReading | null> {
+  const row = await readOwnedTask(query.sessionId);
+  const now = Date.now();
+  const build = getQuotaOverviewService().latest();
+  const agent = routeAgent(query.agentKind);
+  const device = /^device:([^:]+):(.+)$/.exec(query.providerId);
+  const group = isExpandedModelGroupId(query.providerId) || isAutoModelGroupId(query.providerId)
+    || query.providerId.startsWith(SOURCE_ROUTE_PROVIDER_PREFIX) || build?.input.routes?.some(item => item.id === query.providerId);
+  let route: Route = { providerId: device?.[2] ?? query.providerId, deviceId: device?.[1] ?? row?.agentDeviceId ?? undefined };
+  if (group) {
+    const result = groupRoute(build, query.providerId, query.modelId);
+    if (!result.route) return unknown('group', result.connected);
+    route = result.route;
+  }
+  if (route.deviceId === getDeviceId()) delete route.deviceId;
+  if (row?.remoteHostId) return unknown(group ? 'group' : 'device');
+  const directShareId = providerShareIdOfAgentDeviceId(route.providerId);
+  const shareId = directShareId ?? providerShareIdOfAgentDeviceId(route.deviceId);
+  if (shareId) {
+    const reading = readShare(shareId, directShareId ? undefined : route.providerId);
+    return reading && group ? { ...reading, topology: 'group' } : reading;
+  }
+  const topology = group ? 'group' : route.deviceId ? 'device' : 'local';
+  if (route.deviceId) {
+    if (!build?.devices?.some(item => item.deviceId === route.deviceId && item.controlEnabled && item.remoteControlEnabled)) {
+      return unknown(topology);
+    }
+    const source = quotaSource(build, route, agent);
+    return source ? { connected: true, topology, accessKind: 'subscription', billingMode: 'subscription', source } : unknown(topology);
+  }
+  const engine = listPluginEngineViews().find(item => item.providerId === route.providerId);
+  if (engine) {
+    const connected = !engine.suspended && engine.availability.state !== 'unavailable';
+    const engineKey = engine.accountProviderOf ?? engine.key;
+    const binding = query.sessionId ? readPluginEngineTaskAccount(engineKey, query.sessionId,
+      row?.providerId === route.providerId ? row.sdkSessionId ?? undefined : undefined) : undefined;
+    const accountId = route.accountId ?? binding?.accountId ?? 'default';
+    const pool = readPluginEnginePoolSnapshot(route.providerId, query.sessionId);
+    const source = connected ? quotaSource(build, { ...route, accountId }, agent)
+      ?? pluginEnginePoolSources(engine, pool, now).find(item => poolAccountId(item) === accountId) : undefined;
+    return {
+      connected, topology, accessKind: source?.plan ? 'subscription' : 'unknown',
+      plan: connected ? pool.accounts.find(account => account.id === accountId)?.plan : undefined,
+      billingMode: engine.reportsUsage || source ? 'quota' : 'unknown', source,
+    };
+  }
+  const providers = await getDesktopProviderService({ allowSideEffects: false }).listProviders({
+    allowSideEffects: false, snapshotOnly: true,
+  });
+  const provider = providers.find(item => item.id === route.providerId);
+  if (!provider) return null;
+  const connected = provider.connected && !provider.suspended && !provider.removed;
+  const ref = resolveSubscriptionPoolProvider(route.providerId);
+  const accountId = route.accountId ?? (query.sessionId && row?.providerId === route.providerId
+    ? readSessionBoundSubscriptionAccount(query.sessionId, route.providerId) : undefined)
+    ?? (ref ? pinnedOwnAccount(ref) : undefined);
+  const cached = connected ? quotaSource(build, { ...route, accountId }, agent, source => {
+    if (!agent) return true;
+    if (source.family === 'qianfan-personal') return isQianfanPersonalUsageRoute(provider.routing[agent]);
+    if (source.family === 'bailian-personal') return isBailianPersonalUsageRoute(provider.routing[agent]);
+    if (source.family === 'bailian-coding') return isDedicatedBailianCodingUsageConnection([provider.routing[agent]]);
+    return true;
+  }) : undefined;
+  const pool = build?.routing?.pools.find(item => !item.deviceId && item.providerId === route.providerId);
+  const payAsYouGoAccount = ref?.apiKey || pool?.accounts.some(account => account.id === (accountId ?? 'default') && account.payAsYouGo);
+  const managed = provider.access?.kind === 'managed' || provider.auth.method === 'managed' || provider.id === 'xd';
+  if (managed) {
+    const balance = connected && build?.input.sources.find(item => item.kind === 'balance' && item.id === 'cindy');
+    return { connected, topology, accessKind: 'managed', billingMode: 'quota',
+      ...(balance && balance.kind === 'balance' ? { updatedAt: balance.observedAtMs, balances: [{
+        currency: balance.currency, remaining: balance.available, total: balance.fullAmount,
+        resetsAt: balance.quota?.resetsAtMs ?? null,
+      }] } : {}) };
+  }
+  const subscription = !payAsYouGoAccount && (provider.access?.kind === 'subscription'
+    || Boolean(provider.subscriptionPool || provider.subscriptionAccountPool || cached || routePlan(provider, agent)));
+  if (!subscription) {
+    const metered = payAsYouGoAccount || provider.auth.method === 'apiKey' || provider.access?.kind === 'api';
+    const balance = connected && metered ? peekMeteredProviderAccountUsage({ providerId: provider.id, agent }) : null;
+    return {
+      connected, topology, accessKind: metered ? 'api' : 'unknown', billingMode: metered ? 'metered' : 'unknown',
+      ...(balance?.balances.length ? { updatedAt: balance.fetchedAt, balances: balance.balances.map(item => ({
+        currency: item.currency, remaining: Number(item.totalBalance), total: null, resetsAt: null,
+      })) } : {}),
+    };
+  }
+  const native = connected && (!cached || !cached.windows.length) ? await readNative(provider, accountId, now) : undefined;
+  const source = cached?.windows.length ? cached : native?.windows.length ? native : cached ?? native;
+  const capacity = source?.capacity ?? (source ? readMenubarCapacityEstimates(source, now) : []);
+  return { connected, topology, accessKind: 'subscription', billingMode: 'subscription',
+    source: source && { ...source, capacity } };
+}

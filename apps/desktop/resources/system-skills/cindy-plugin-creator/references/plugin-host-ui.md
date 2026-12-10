@@ -199,8 +199,8 @@ await app.callServerTool({ name: 'cindy.ui.draft', arguments: {
 | `composer.header` | 任务输入框卡片正上方，与运行状态、耗时和 token 速率同排；按声明顺序从右往左排列，文字按钮按内容取有上限的紧凑宽度，一行放不下的入口收入「更多」横向浮动栏，长标题截断并保留完整提示；无可见贡献时不占空间 |
 | `composer.toolbar` | 输入框内底部工具栏 |
 | `session.header` | 任务标题栏 |
-| `statusbar` | 输入框下方的任务状态栏，位于目录／对话标识与用量信息之间 |
-| `statusbar.trailing` | 已有本机任务的状态栏右侧，紧邻额度与上下文区域左边，Popover 贴按钮右边缘向上展开 |
+| `statusbar` | 输入框下方的任务状态栏，位于目录／对话标识与用量信息之间，Popover 采用紧凑触发按钮 |
+| `statusbar.trailing` | 已有本机任务的状态栏右侧，紧邻额度与上下文区域左边，Popover 贴紧凑按钮右边缘向上展开 |
 | `workdir.menu` | 本机任务输入框下方的工作目录菜单，可声明多个页面或工具动作 |
 | `message.actions` | 消息操作栏 |
 | `message.menu` | 消息「更多」菜单内部 |

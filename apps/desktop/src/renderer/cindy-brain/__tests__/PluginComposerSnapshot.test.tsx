@@ -4,6 +4,7 @@ import { Editor } from '@tiptap/core';
 import Document from '@tiptap/extension-document';
 import Paragraph from '@tiptap/extension-paragraph';
 import Text from '@tiptap/extension-text';
+import type { GhostComposerRuntimeConfig, GhostComposerState } from '@cindy/plugin-protocol';
 import { afterEach, expect, it, vi } from 'vitest';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { AttachedFile } from '@/lib/fileTypes';
@@ -17,7 +18,7 @@ afterEach(() => {
 it('observes only while subscribed and debounces draft, attachment, runtime, and context updates', () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   setDataOwnerGeneration('owner-1', 1);
-  const invoke = vi.fn(async (_sessionId: string, _input: { snapshot: { draftRevision: number } | null }) => ({}));
+  const invoke = vi.fn(async (_sessionId: string, _input: { snapshot: Omit<GhostComposerState, 'sessionId'> | null }) => ({}));
   window.electronAPI = { maker: { mcpApps: invoke } } as unknown as typeof window.electronAPI;
   const editor = new Editor({ extensions: [Document, Paragraph, Text], content: '<p>Initial draft</p>' });
   const owner = getDataOwnerGeneration();
@@ -82,6 +83,59 @@ it('observes only while subscribed and debounces draft, attachment, runtime, and
     act(() => { editor.commands.setContent('<p>Unsubscribed</p>'); vi.advanceTimersByTime(250); });
     expect(invoke).toHaveBeenCalledTimes(6);
     expect(invoke.mock.calls[5]).toEqual(['second', expect.objectContaining({ snapshot: null })]);
+  } finally {
+    view.unmount();
+    editor.destroy();
+  }
+});
+
+it('revises same-text inputs when the provider, Fast mode or pending files change', () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  setDataOwnerGeneration('owner-1', 1);
+  type Snapshot = Omit<GhostComposerState, 'sessionId'>;
+  const invoke = vi.fn(async (_sessionId: string, _input: { snapshot: Snapshot | null }) => ({}));
+  window.electronAPI = { maker: { mcpApps: invoke } } as unknown as typeof window.electronAPI;
+  const editor = new Editor({ extensions: [Document, Paragraph, Text], content: '<p>Same draft</p>' });
+  const owner = getDataOwnerGeneration();
+  const config: GhostComposerRuntimeConfig = { agentKind: 'codex', model: 'same-model', providerId: 'openai',
+    effort: null, fastMode: false, permissionMode: 'default' };
+  const file: AttachedFile = { id: 'first-image', name: 'image.png', ext: '.png', path: '/private/first/image.png',
+    category: 'image', mimeType: 'image/png', size: 512 };
+  const scene = (runtimeConfig: GhostComposerRuntimeConfig, attachments: AttachedFile[] = [], contextTokens = 11) =>
+    <PluginComposerSnapshot editor={editor} sessionId="task" owner={owner} subscribers="subscriber"
+      attachments={attachments} contextTokens={contextTokens} runtimeConfig={runtimeConfig} />;
+  const view = render(scene(config));
+  const flush = () => {
+    act(() => { vi.advanceTimersByTime(250); });
+    return invoke.mock.lastCall?.[1].snapshot;
+  };
+  try {
+    const initial = flush()!;
+    expect(initial.runtimeConfig.providerId).toBe('openai');
+    const next = { ...config, providerId: 'gateway-x' };
+    view.rerender(scene(next));
+    const provider = flush()!;
+    expect(provider.runtimeConfig.providerId).toBe('gateway-x');
+    expect(provider.draftRevision).toBeGreaterThan(initial.draftRevision);
+    const fast = { ...next, fastMode: 'ultrafast' } as const;
+    view.rerender(scene(fast));
+    const ultrafast = flush()!;
+    expect(ultrafast.runtimeConfig.fastMode).toBe('ultrafast');
+    expect(ultrafast.draftRevision).toBeGreaterThan(provider.draftRevision);
+    view.rerender(scene(fast, [file]));
+    const attached = flush()!;
+    expect(attached.draftRevision).toBeGreaterThan(ultrafast.draftRevision);
+    const replacement = { ...file, id: 'second-image', path: '/private/second/image.png' };
+    view.rerender(scene(fast, [replacement]));
+    const replaced = flush()!;
+    expect(replaced.attachments).toEqual(attached.attachments);
+    expect(replaced.draftText).toBe(initial.draftText);
+    expect(replaced.draftRevision).toBeGreaterThan(attached.draftRevision);
+    view.rerender(scene(fast, [replacement], 42));
+    expect(flush()).toMatchObject({ draftRevision: replaced.draftRevision, contextTokens: 42 });
+    view.rerender(scene({ ...fast }, [{ ...replacement }], 42));
+    flush();
+    expect(invoke).toHaveBeenCalledTimes(6);
   } finally {
     view.unmount();
     editor.destroy();

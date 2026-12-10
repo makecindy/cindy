@@ -69,7 +69,13 @@ it.each(['composer.toolbar', 'composer.header', 'statusbar', 'statusbar.trailing
   installed.ghosts = [ghost];
   render(<PluginUiProvider><PluginUiSlot position={position} sessionId="task-a" /></PluginUiProvider>);
   expect(page.mounted).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: 'Open here' }));
+  const trigger = screen.getByRole('button', { name: 'Open here' });
+  if (position === 'statusbar' || position === 'statusbar.trailing') {
+    expect([...trigger.classList]).toEqual(expect.arrayContaining([
+      'h-6', 'rounded-md', 'border-0', 'px-1.5', 'first:-ms-1.5', 'last:-me-1.5', 'font-normal',
+    ]));
+  }
+  fireEvent.click(trigger);
   expect(await screen.findByText('Local page')).toBeTruthy();
   const popup = screen.getByRole('dialog', { name: 'Open here' });
   expect(popup.dataset.side).toBe('top');

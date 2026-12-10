@@ -874,6 +874,20 @@ export async function readProviderAccountUsage(
   };
 }
 
+function providerUsageCacheKey(
+  providerId: string, resolution: ProviderAccountUsageResolution, owner: ReturnType<OwnerStampReader>,
+): string {
+  const fingerprint = createHash('sha256').update(resolution.key).digest('hex').slice(0, 12);
+  return `${owner.dataOwnerId ?? 'local'}:${owner.generation}:${providerId}:${resolution.integrationId}:${resolution.endpoint}:${resolution.agent}:${fingerprint}`;
+}
+
+export function peekMeteredProviderAccountUsage(request: ProviderAccountUsageRequest) {
+  const resolution = resolveProviderAccountUsage(request.providerId, request.agent);
+  if (resolution?.integrationId !== 'deepseek-balance-v1') return null;
+  const snapshot = cache.get(providerUsageCacheKey(request.providerId, resolution, ownerStampReader()))?.snapshot;
+  return snapshot?.kind === 'deepseek-balance' ? snapshot : null;
+}
+
 async function readResolvedAccountUsage(
   request: ProviderAccountUsageRequest,
   resolution: ProviderAccountUsageResolution,
@@ -883,8 +897,7 @@ async function readResolvedAccountUsage(
   afterGoLimit: boolean,
   accountQuotaKey?: string,
 ): Promise<ProviderAccountUsageResult> {
-  const keyFingerprint = createHash('sha256').update(resolution.key).digest('hex').slice(0, 12);
-  const cacheKey = accountQuotaKey ?? `${ownerStamp.dataOwnerId ?? 'local'}:${ownerStamp.generation}:${request.providerId}:${resolution.integrationId}:${resolution.endpoint}:${resolution.agent}:${keyFingerprint}`;
+  const cacheKey = accountQuotaKey ?? providerUsageCacheKey(request.providerId, resolution, ownerStamp);
   const now = accountUsageNow();
   const record = cache.get(cacheKey);
   const structuredQuota = resolution.integrationId === 'kimi-coding-quota-v1'

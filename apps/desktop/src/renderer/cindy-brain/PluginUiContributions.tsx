@@ -537,8 +537,10 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
   const controlTitle = header ? `${title} · ${sourceTitle}` : sourceTitle;
   const trailingStatus = action.position === 'statusbar.trailing';
   const statusbar = trailingStatus || action.position === 'statusbar';
+  const compactButton = header || statusbar;
   const buttonClass = header ? (iconOnly ? HEADER_ICON_BUTTON : HEADER_BUTTON) : statusbar
-    ? (action.fontSize === 14 ? 'text-14' : action.fontSize === 13 ? 'text-13' : 'text-12') : undefined;
+    ? `rounded-md border-0 px-1.5 first:-ms-1.5 last:-me-1.5 font-normal [--button-face-outset:0px] ${action.fontSize === 14 ? 'text-14' : action.fontSize === 13 ? 'text-13' : 'text-12'}`
+    : undefined;
   const label = header ? <ComposerHeaderLabel title={title} icon={action.icon} /> : title;
   const Icon = MAIN_VIEW_ICONS[action.icon as keyof typeof MAIN_VIEW_ICONS] ?? Puzzle;
   if (entry.inlineComposerAction) {
@@ -567,7 +569,7 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
     className="max-w-48 text-12" />;
   if (action.presentation === 'popover' && action.view) return <Popover open={open && active} onOpenChange={setOpen}>
     <PopoverTrigger asChild><Tip text={header ? controlTitle : null} contentClassName={HEADER_TOOLTIP_CLASS}>
-      <Button variant="secondary" tone={header && !iconOnly ? 'default' : 'quiet'} size={header ? 'xs' : 'sm'} compact={header} disabled={state?.disabled}
+      <Button variant="secondary" tone={header && !iconOnly ? 'default' : 'quiet'} size={compactButton ? 'xs' : 'sm'} compact={compactButton} disabled={state?.disabled}
         className={buttonClass} aria-label={iconOnly ? title : undefined} title={header ? undefined : controlTitle}>{label}</Button>
     </Tip></PopoverTrigger>
     <PopoverContent align={trailingStatus ? 'end' : 'start'}
@@ -578,7 +580,7 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
         input={{ ...action.arguments, ...(entry.item ? { value: entry.item.id } : {}) }} onUnavailable={() => setOpen(false)} /></Suspense>}
     </PopoverContent>
   </Popover>;
-  const button = <Button variant="secondary" tone={header && !iconOnly ? 'default' : 'quiet'} size={header ? 'xs' : 'sm'} compact={header}
+  const button = <Button variant="secondary" tone={header && !iconOnly ? 'default' : 'quiet'} size={compactButton ? 'xs' : 'sm'} compact={compactButton}
     disabled={pending || state?.disabled} title={header ? undefined : controlTitle} aria-label={iconOnly ? title : undefined}
     className={buttonClass} onClick={() => void run()}>{pending && iconOnly ? <Spinner size={14} /> : label}</Button>;
   return header ? <Tip text={controlTitle} contentClassName={HEADER_TOOLTIP_CLASS}>{button}</Tip> : button;

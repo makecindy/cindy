@@ -207,6 +207,10 @@ export class QuotaOverviewService {
     return this.currentSettings;
   }
 
+  cachedSharedQuota(shareId: string) {
+    return sharedQuotaScope() ? this.sharedReader?.cachedQuota(shareId) ?? null : null;
+  }
+
   latest(): QuotaOverviewBuild | null {
     return this.currentBuild();
   }

@@ -1,6 +1,9 @@
 import { modelPriceQuoteCandidates, providerReferencePriceQuote } from '../../shared/modelPriceQuote.js';
 import type { ModelPriceQuote } from '../../shared/regionalMoney.js';
 import type { ModelRegistry } from '@cindy/model-providers';
+import { pluginComposerProviderId } from '../../shared/pluginComposerState.js';
+import { mergeStoredModelPriceOverride, modelPriceOverrideReference, type ModelPriceOverridesSnapshot } from '../usage/modelPriceOverrideStore.js';
+import { displayPricingProvider } from '../usage/referenceModelPricing.js';
 import {
   GHOST_MODEL_PRICES_MAX_LOOKUPS,
   GHOST_MODEL_PRICES_SOURCE,
@@ -70,7 +73,7 @@ function projectQuote(
     modelId,
     agents,
     currency: quote.currency,
-    source: 'provider-reference',
+    source: quote.source === 'user-override' ? 'user-override' : 'provider-reference',
     approximate: quote.approximate !== false,
     inputPerMtok: numberOrNull(quote.inputPerMtok),
     outputPerMtok: numberOrNull(quote.outputPerMtok),
@@ -169,12 +172,19 @@ export function resolvePluginModelPrices(
   models: unknown,
   registry: ModelRegistry | null | undefined,
   at: string,
+  readOverrides?: () => ModelPriceOverridesSnapshot,
 ): { ok: true; snapshot: PluginModelPricesSnapshot } | { ok: false; error: string } {
   if (models === undefined || models === null) models = [];
   if (!Array.isArray(models)) return { ok: false, error: 'models_must_be_array' };
   if (!registry) return { ok: false, error: 'pricing_directory_unavailable' };
   const names = normalizeGhostModelPriceModels(models);
   const index = collectQuotes(registry, at);
+  const overrides = readOverrides?.();
+  const overrideRecords = Object.values(overrides ?? {}).filter(
+    record => record.providerId !== 'xd' && pluginComposerProviderId(record.providerId) !== undefined,
+  );
+  const overrideProviders = new Set(overrideRecords.map(record => record.providerId.toLowerCase()));
+  const projectedOverrides = new Map<(typeof overrideRecords)[number], PluginModelPriceQuote | undefined>();
   const entries = names.map<PluginModelPriceEntry>((name) => {
     const separator = name.indexOf('/');
     const providerHint = separator > 0 ? name.slice(0, separator) : '';
@@ -220,7 +230,34 @@ export function resolvePluginModelPrices(
       }
       if (hits.length > 0 && restrict) break;
     }
-    return { model: name, quotes: sortQuotes(hits) };
+    const quotes = sortQuotes(hits);
+    if (!overrideRecords.length) return { model: name, quotes };
+    const overrideHint = restrict || overrideProviders.has(hint) ? hint : undefined;
+    const aliases = new Set(hits.map(quote => JSON.stringify([quote.providerId.toLowerCase(), quote.modelId.toLowerCase()])));
+    const matches = new Map<string, { rank: number; record: (typeof overrideRecords)[number] }>();
+    for (const record of overrideRecords) {
+      const provider = record.providerId.toLowerCase();
+      if (overrideHint && provider !== overrideHint) continue;
+      const model = record.modelId.toLowerCase();
+      const rank = model === name ? 0 : provider === hint && model === bare ? 1
+        : aliases.has(JSON.stringify([provider, model])) ? 2 : undefined;
+      if (rank === undefined) continue;
+      const key = JSON.stringify([provider, record.agent]);
+      if (rank < (matches.get(key)?.rank ?? Infinity)) matches.set(key, { rank, record });
+    }
+    const localQuotes: PluginModelPriceQuote[] = [];
+    for (const { record } of matches.values()) {
+      if (!projectedOverrides.has(record)) {
+        const reference = modelPriceOverrideReference(record, registry, displayPricingProvider(record.providerId), at);
+        const quote = mergeStoredModelPriceOverride(record, reference, overrides);
+        projectedOverrides.set(record, quote && projectQuote(record.providerId, record.modelId, [record.agent], quote));
+      }
+      const quote = projectedOverrides.get(record);
+      if (quote) localQuotes.push(quote);
+    }
+    return { model: name, quotes: [...quotes, ...sortQuotes(localQuotes)] };
   });
-  return { ok: true, snapshot: { ok: true, at, source: GHOST_MODEL_PRICES_SOURCE, quotes: entries } };
+  return { ok: true, snapshot: { ok: true, at, source: GHOST_MODEL_PRICES_SOURCE, quotes: entries,
+    ...(overrides && { capabilities: { userOverrides: true } }),
+  } };
 }

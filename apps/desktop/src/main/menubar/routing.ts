@@ -210,7 +210,7 @@ function levelOf(remaining: number): MenubarLevel {
   return level === 'crit' ? 'error' : level;
 }
 
-function poolAccountId(source: MenubarSourceInput): string | null {
+export function poolAccountId(source: MenubarSourceInput): string | null {
   if (source.kind !== 'subscription' || !source.pooled) return null;
   const local = source.device ? source.id.slice(`remote:${source.device.id}:`.length) : source.id;
   const marker = local.lastIndexOf(':account:');

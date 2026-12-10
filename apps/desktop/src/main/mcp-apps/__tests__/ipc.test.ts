@@ -309,7 +309,7 @@ describe('MCP App persistence and IPC wiring', () => {
       draftText: 'Typed text', draftRevision: 2,
       attachments: [{ kind: 'image', name: 'C:\\private\\draft.png', mimeType: 'image/png',
         sizeBytes: 3, path: '/private/draft.png', base64: 'bytes' }],
-      runtimeConfig: { agentKind: 'codex', model: 'model-a', effort: null,
+      runtimeConfig: { agentKind: 'codex', model: 'model-a', providerId: 'custom:provider-a', effort: null,
         fastMode: 'ultrafast', permissionMode: 'default', provider: '/private/provider.json' },
       contextTokens: 23,
     };
@@ -336,7 +336,8 @@ describe('MCP App persistence and IPC wiring', () => {
       expect(publish).toHaveBeenCalledWith({
         draftText: 'Typed text', draftRevision: 2, sessionId: 'task', contextTokens: 23,
         attachments: [{ kind: 'image', name: 'draft.png', mimeType: 'image/png', sizeBytes: 3 }],
-        runtimeConfig: { agentKind: 'codex', model: 'model-a', effort: null, fastMode: 'ultrafast', permissionMode: 'default' },
+        runtimeConfig: { agentKind: 'codex', model: 'model-a', providerId: 'custom:provider-a',
+          effort: null, fastMode: 'ultrafast', permissionMode: 'default' },
       }, ownerStamp, expect.any(Function));
       const current = publish.mock.calls[0]![2] as () => boolean;
       expect(current()).toBe(true);
@@ -351,6 +352,12 @@ describe('MCP App persistence and IPC wiring', () => {
       expect(publish).toHaveBeenCalledTimes(3);
       expect(publish.mock.calls[2]![0]).toMatchObject({ sessionId: 'other-task' });
       expect((publish.mock.calls[2]![2] as () => boolean)()).toBe(true);
+      for (const providerId of [undefined, 'https://user:secret@example.test/path', '/private/provider.json']) {
+        await state.handle!(event, 'task', { ...packet, snapshot: {
+          ...snapshot, runtimeConfig: { ...snapshot.runtimeConfig, providerId },
+        } });
+        expect(publish.mock.lastCall?.[0].runtimeConfig.providerId).toBeUndefined();
+      }
     } finally {
       vi.mocked(BrowserWindow.fromWebContents).mockReset();
     }

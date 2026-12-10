@@ -11,6 +11,7 @@ export interface GhostComposerAttachmentMetadata {
 export interface GhostComposerRuntimeConfig {
   readonly agentKind: string;
   readonly model: string;
+  readonly providerId?: string | null;
   readonly effort: string | null;
   readonly fastMode: boolean | 'ultrafast';
   readonly permissionMode: string;

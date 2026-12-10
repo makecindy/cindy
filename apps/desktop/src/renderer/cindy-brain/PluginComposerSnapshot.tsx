@@ -4,7 +4,7 @@ import type { Transaction } from '@tiptap/pm/state';
 import type { GhostComposerAttachmentMetadata, GhostComposerRuntimeConfig } from '@cindy/plugin-protocol';
 import { isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { AttachedFile } from '@/lib/fileTypes';
-import { pluginComposerAttachmentMimeType, pluginComposerAttachmentName } from '../../shared/pluginComposerState';
+import { pluginComposerAttachmentMimeType, pluginComposerAttachmentName, pluginComposerProviderId } from '../../shared/pluginComposerState';
 
 const DEBOUNCE_MS = 250;
 let nextDraftRevision = 0;
@@ -19,6 +19,7 @@ export function PluginComposerSnapshot({ editor, sessionId, owner, subscribers, 
   runtimeConfig: GhostComposerRuntimeConfig;
 }) {
   const { agentKind, model, effort, fastMode, permissionMode } = runtimeConfig;
+  const providerId = pluginComposerProviderId(runtimeConfig.providerId);
   const current = useRef({ attachments, contextTokens, runtimeConfig });
   const schedule = useRef<(() => void) | undefined>(undefined);
   useLayoutEffect(() => {
@@ -30,6 +31,7 @@ export function PluginComposerSnapshot({ editor, sessionId, owner, subscribers, 
     let draftText = '';
     let publishedText: string | undefined;
     let publishedMetadata: string | undefined;
+    let publishedContextTokens: number | undefined;
     let draftRevision = 0;
 
     const send = (snapshot: unknown) => {
@@ -54,13 +56,14 @@ export function PluginComposerSnapshot({ editor, sessionId, owner, subscribers, 
         name: pluginComposerAttachmentName(file.originalName ?? file.name),
         mimeType: pluginComposerAttachmentMimeType(file.mimeType),
       }));
-      const metadata = { attachments: files, contextTokens: latest.contextTokens, runtimeConfig: latest.runtimeConfig };
-      const serialized = JSON.stringify(metadata);
-      if (draftText === publishedText && serialized === publishedMetadata) return;
-      if (draftText !== publishedText) draftRevision = ++nextDraftRevision;
+      const serialized = JSON.stringify([files, latest.attachments.map(file => file.id), latest.runtimeConfig]);
+      const revised = draftText !== publishedText || serialized !== publishedMetadata;
+      if (!revised && latest.contextTokens === publishedContextTokens) return;
+      if (revised) draftRevision = ++nextDraftRevision;
       publishedText = draftText;
       publishedMetadata = serialized;
-      send({ draftText, draftRevision, ...metadata });
+      publishedContextTokens = latest.contextTokens;
+      send({ draftText, draftRevision, attachments: files, contextTokens: latest.contextTokens, runtimeConfig: latest.runtimeConfig });
     };
     const refresh = () => {
       clearTimeout(timer);
@@ -81,8 +84,8 @@ export function PluginComposerSnapshot({ editor, sessionId, owner, subscribers, 
   }, [editor, sessionId, owner, subscribers]);
 
   useLayoutEffect(() => {
-    current.current = { attachments, contextTokens, runtimeConfig: { agentKind, model, effort, fastMode, permissionMode } };
+    current.current = { attachments, contextTokens, runtimeConfig: { agentKind, model, providerId, effort, fastMode, permissionMode } };
     schedule.current?.();
-  }, [attachments, contextTokens, agentKind, model, effort, fastMode, permissionMode]);
+  }, [attachments, contextTokens, agentKind, model, providerId, effort, fastMode, permissionMode]);
   return null;
 }
