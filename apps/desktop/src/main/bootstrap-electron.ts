@@ -849,6 +849,8 @@ import {
 } from './remote-daemon-bridge/index.desktop.js';
 import { createViewerUpgradeResumeAttempt } from './remote-daemon-bridge/viewerUpgradeResume.js';
 import { configureSharedImageAccess } from './cindy-media/sharedImageCatalog.js';
+import { configureRemoteDecisionsAccess } from './cindy-evaluate/remoteDecisions.js';
+import { listWorkerAgentLocations } from './maker-ipc/workerAgentLocations.js';
 import { closeSharedTasksBeforeLogout } from './device-link/sharedTaskRuntime.js';
 import { closeSharedTasksBeforeAccountHandover } from './device-link/sharedTaskAccountBoundary.js';
 import { registerSharedTaskIpc } from './device-link/sharedTaskIpc.js';
@@ -10828,6 +10830,16 @@ app.on('ready', async () => {
   registerProviderShareIpc();
   configureSharedImageAccess({
     getReceivedShares, findReceivedShare, invoke: remoteBackgroundInvoke,
+    captureOwner: () => {
+      const owner = activeOwnerScopeKey();
+      return () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner;
+    },
+  });
+  configureRemoteDecisionsAccess({
+    listLocations: listWorkerAgentLocations,
+    findReceivedShare,
+    readDisableOverrides: readModelDisableOverrides,
+    invoke: remoteBackgroundInvoke,
     captureOwner: () => {
       const owner = activeOwnerScopeKey();
       return () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner;

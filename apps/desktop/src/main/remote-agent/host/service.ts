@@ -2,6 +2,8 @@ import { recordStandbyUsage, flushStandbyUsage } from '../../device-link/provide
 import { prepareShareAvailability, acceptShareAvailability, beginShareAvailabilityTurn } from '../../device-link/providerShareAvailability.js';
 import { assertMemberBudget, memberBudgetDenial, memberBudgetAllows } from '../../device-link/providerShareBudgetRuntime.js';
 import { generateSharedSubscriptionImage } from '../../cindy-media/providerMediaRuntime.js';
+import { listHostedDecisionModels, runHostedDecision } from '../../cindy-evaluate/remoteDecisionHost.js';
+import { listRemoteHostedDecisions, type RemoteHostedDecisionModel } from '../../cindy-evaluate/remoteDecisionClient.js';
 import { onRemoteAgentLimitsChanged, readRemoteAgentLimitsState } from './limitsStore.js';
 import { createGuestHomeRetentionSweeper, type GuestHomeRetentionSweeper } from './guestHomeRetention.js';
 import { effectiveGuestHomeRetentionDays } from '../../../shared/remoteAgentLimits.js';
@@ -67,7 +69,7 @@ import { hostedProviderOffersModel } from '../../maker-host/guest-provider-route
 import { isRemoteProviderInvocationAllowed } from '../../maker-host/remote-provider-access-store.js';
 import { createGuestProviderRouteBinder, guestProviderModelIds, resolveGuestProviderId, resolveSharedProviderId } from './providerAccess';
 import { createRemoteAgentHost, type GroupRelayLoad, type HostedStartInput, type RemoteAgentHost, type RunUsageRecord } from './runHost';
-import { reshareKeyForGuest } from './groupRelay.js';
+import { relayKeyFor, reshareKeyForGuest } from './groupRelay.js';
 import { purgeClaudeHostedSessionArtifacts, purgeClaudeHostedTranscripts, purgePiHostedSubagentRuns } from './transcripts';
 import { captureGeneratedImageStorage, generatedImageErrorCode, handleGeneratedImageArtifacts, prepareGeneratedImageTransport } from '../../cindy-media/generatedImageStorage';
 
@@ -1162,6 +1164,76 @@ export function installRemoteAgentHost(options: {
     groupRelay,
     generateSharedImage: generateSharedSubscriptionImage,
     sharedImageMemberAllowed: (providerId, member, reshareKey) => {
+      const current = readProviderGroup(providerId)?.members.find(candidate => candidate.key === member.memberKey);
+      return !!current && !current.paused && current.providerId === member.providerId
+        && (current.kind === 'local' ? !member.agentDeviceId :
+          current.agentDeviceId === member.agentDeviceId
+          && (current.kind === 'device' || providerGroupReshare.allows(member.agentDeviceId, reshareKey)));
+    },
+    decisions: {
+      list: async (controller, isGuest, isAllowed, options) => {
+        if (!isGuest) return listHostedDecisionModels({ isGuest: false, isAllowed });
+        const access = guestAccessForTask(controller);
+        if (!access) return [];
+        const group = !options?.relay ? readProviderGroup(access.providerId) : null;
+        if (!group) return listHostedDecisionModels({ isGuest: true, guestProviderId: access.providerId, isAllowed });
+        const reshareKey = reshareKeyForGuest(controller);
+        const relay = relayKeyFor(controller);
+        const seen = new Set<string>();
+        const merged: RemoteHostedDecisionModel[] = [];
+        const addModel = (model: RemoteHostedDecisionModel) => {
+          if (seen.has(model.id) || !isAllowed(access.providerId, model.id)) return;
+          seen.add(model.id);
+          merged.push({
+            id: model.id,
+            providerId: access.providerId,
+            name: model.modelName,
+            modelName: model.modelName,
+            subscription: model.subscription,
+          });
+        };
+        const memberResults = await Promise.all(group.members.map(async member => {
+          if (member.paused) return [] as RemoteHostedDecisionModel[];
+          if (member.kind === 'local' || !member.agentDeviceId) {
+            return listHostedDecisionModels({
+              isGuest: true,
+              guestProviderId: member.providerId,
+              isAllowed: (_providerId, model) => isAllowed(access.providerId, model),
+            });
+          }
+          if (member.kind === 'share' && !providerGroupReshare.allows(member.agentDeviceId, reshareKey)) return [];
+          const { invoke } = groupRelay.connect(member.agentDeviceId);
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            const listed = await Promise.race([
+              RemoteAgentRunClient.caps(invoke).then(caps => caps.decisions === true
+                ? listRemoteHostedDecisions(command => invoke([command]), {
+                  relay,
+                  ...(member.kind === 'share' && reshareKey ? { reshareKey } : {}),
+                })
+                : []),
+              new Promise<RemoteHostedDecisionModel[]>(resolve => { timer = setTimeout(() => resolve([]), 4_000); }),
+            ]);
+            return listed.filter(item => item.providerId === member.providerId);
+          } catch {
+            return [];
+          } finally {
+            clearTimeout(timer);
+          }
+        }));
+        for (const list of memberResults) {
+          for (const model of list) addModel(model);
+        }
+        return merged;
+      },
+      supportsLocalModel: (providerId, model) => listHostedDecisionModels({
+        isGuest: true,
+        guestProviderId: providerId,
+        isAllowed: () => true,
+      }).some(item => item.id === model),
+      run: (request, assertAllowed, signal, onUsage) => runHostedDecision({ ...request, assertAllowed, signal, onUsage }),
+    },
+    decisionMemberAllowed: (providerId, member, reshareKey) => {
       const current = readProviderGroup(providerId)?.members.find(candidate => candidate.key === member.memberKey);
       return !!current && !current.paused && current.providerId === member.providerId
         && (current.kind === 'local' ? !member.agentDeviceId :
