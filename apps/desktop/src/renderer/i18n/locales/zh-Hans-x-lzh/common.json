@@ -6,6 +6,8 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "主对话法器",
+    "companionDelegationPayloadTitle": "所委之事法器",
+    "companionDelegationPayloadDescription": "允所选法器阅优化此同伴所委之事之模型请求。",
     "companionPayloadDescription": "使用本机支持的模型连接时，允许所选法器读取并改写此同伴主对话的模型请求正文。",
     "save": "存之",
     "promptUnsupported": "此 Pi 所在之处不支持系统提示词片段。",
@@ -17922,7 +17924,16 @@
       "enterAnyway": "仍径直进入",
       "enteredExistingToast": "已择入 {{branch}} 之已有 worktree",
       "enteredExistingDirtyToast": "已择入 {{branch}} 之已有 worktree（含 {{count}} 处未提交）",
-      "returnedToMainToast": "已归主目录（{{branch}}）"
+      "returnedToMainToast": "已归主目录（{{branch}}）",
+      "sparseScopeLabel": "检出所及",
+      "sparseScopeFastBadge": "轻简",
+      "sparseScopeFullLabel": "全境工作区",
+      "sparseScopeFullDesc": "悉数检出诸文与本地缓存",
+      "sparsePathCount": "{{count}} 目录",
+      "sparseScopeLoadFailed": "暂未能读取此仓库的检出所及。可重试，或改用全境工作区。",
+      "sparseScopeRetry": "重试",
+      "tooltipNewSparse": "将别辟轻简 worktree（{{profile}}）",
+      "tooltipOneOffSparse": "唯此役别辟轻简 worktree（{{profile}}），不改本项目旧制"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "清理闲置 worktree 与分支",

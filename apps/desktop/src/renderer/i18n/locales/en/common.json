@@ -6,6 +6,8 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "Main conversation plugins",
+    "companionDelegationPayloadTitle": "Delegated session plugins",
+    "companionDelegationPayloadDescription": "Allow selected plugins to read and optimize model requests in sessions this Buddy delegates.",
     "companionPayloadDescription": "Allow selected plugins to read and edit model request content for this Buddy’s main conversation when using a supported model connection on this computer.",
     "save": "Save",
     "promptUnsupported": "This Pi execution location does not support system prompt fragments.",
@@ -18015,7 +18017,16 @@
       "enterAnyway": "Enter anyway",
       "enteredExistingToast": "Selected existing worktree for {{branch}}",
       "enteredExistingDirtyToast": "Selected existing worktree for {{branch}} ({{count}} uncommitted)",
-      "returnedToMainToast": "Returned to main folder ({{branch}})"
+      "returnedToMainToast": "Returned to main folder ({{branch}})",
+      "sparseScopeLabel": "Checkout scope",
+      "sparseScopeFastBadge": "Lightweight",
+      "sparseScopeFullLabel": "Full workspace",
+      "sparseScopeFullDesc": "Check out all files and local caches",
+      "sparsePathCount": "{{count}} dirs",
+      "sparseScopeLoadFailed": "Couldn’t read checkout scopes for this repository. Retry, or continue with a full workspace.",
+      "sparseScopeRetry": "Retry",
+      "tooltipNewSparse": "Starts in a lightweight worktree ({{profile}})",
+      "tooltipOneOffSparse": "Creates a lightweight worktree ({{profile}}) for this session only; project default stays off"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "Clean up idle worktrees & branches",

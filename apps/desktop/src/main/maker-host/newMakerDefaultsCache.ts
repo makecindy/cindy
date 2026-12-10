@@ -455,21 +455,26 @@ export function getSelectedNewMakerModelGroup(ownerScope: string): ModelGroupSel
   return selectedRouteOwner === ownerScope ? cache?.selectedModelGroup : undefined;
 }
 
-export class GroupCindyRemoteEngineError extends Error {
-  constructor() { super('Group Cindy needs an engine on the executing computer'); this.name = 'GroupCindyRemoteEngineError'; }
-}
-
 export function getGroupAssistantPluginSelection(ownerScope: string) {
-  const selection = selectedRouteOwner === ownerScope ? cache?.selectedPluginEngine : undefined;
+  const route = getSelectedAppDefaultRoute(ownerScope);
+  const selection = getSelectedNewMakerPluginEngine(ownerScope) ?? (route?.harness === 'acp' ? {
+    providerId: route.providerId,
+    modelId: route.model,
+    effort: route.effort,
+    permissionMode: getSelectedNewMakerPermissionMode(ownerScope),
+    deviceId: route.agentDeviceId ?? undefined,
+  } : undefined);
   if (selection === undefined) return undefined;
   if (!selection || typeof selection.providerId !== 'string' || !pluginEngineKeyFromProviderId(selection.providerId)
     || typeof selection.modelId !== 'string' || !selection.modelId.trim()) {
     throw new Error('Invalid plugin engine selection');
   }
-  if (selection.deviceId !== undefined) throw new GroupCindyRemoteEngineError();
+  const agentDeviceId = sanitizeAgentDeviceId(selection.deviceId);
+  if (selection.deviceId !== undefined && !agentDeviceId) throw new Error('Invalid plugin engine device selection');
   return { providerId: selection.providerId, model: selection.modelId,
     effort: typeof selection.effort === 'string' ? selection.effort : '',
-    permissionMode: isPluginEnginePermissionModeId(selection.permissionMode) ? selection.permissionMode : undefined };
+    permissionMode: isPluginEnginePermissionModeId(selection.permissionMode) ? selection.permissionMode : undefined,
+    ...(agentDeviceId ? { agentDeviceId } : {}) };
 }
 
 export function getNewMakerModelTuning(ownerScope: string, agent: 'claude-code' | 'codex' | 'pi',
