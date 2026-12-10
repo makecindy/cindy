@@ -264,6 +264,34 @@ describe('AcpUpdateTranslator silent-stop detection', () => {
     });
   });
 
+  it('does not clear a permission rejection when a pre-existing parallel tool completes', () => {
+    const readStartedFirst = createTranslator();
+    readStartedFirst.beginPrompt();
+    readStartedFirst.handleUpdate({ sessionUpdate: 'tool_call', toolCallId: 'read-1', title: 'Read', status: 'in_progress' });
+    readStartedFirst.noteToolCall({ toolCallId: 'write-1', name: 'write', status: 'pending' });
+    readStartedFirst.rejectToolCall('write-1', 'User denied this tool call.');
+    readStartedFirst.handleUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'read-1',
+      status: 'completed',
+      content: [{ type: 'content', content: { type: 'text', text: 'ok' } }],
+    });
+    expect(doneData(readStartedFirst.finish({ stopReason: 'end_turn' }))).not.toHaveProperty('silentStop');
+
+    const writeNotedFirst = createTranslator();
+    writeNotedFirst.beginPrompt();
+    writeNotedFirst.noteToolCall({ toolCallId: 'write-2', name: 'write', status: 'pending' });
+    writeNotedFirst.handleUpdate({ sessionUpdate: 'tool_call', toolCallId: 'read-2', title: 'Read', status: 'in_progress' });
+    writeNotedFirst.rejectToolCall('write-2', 'User denied this tool call.');
+    writeNotedFirst.handleUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'read-2',
+      status: 'completed',
+      content: [{ type: 'content', content: { type: 'text', text: 'ok' } }],
+    });
+    expect(doneData(writeNotedFirst.finish({ stopReason: 'end_turn' }))).not.toHaveProperty('silentStop');
+  });
+
   it.each([
     ['resumed', true, undefined],
     ['already-active', true, undefined],
@@ -302,6 +330,63 @@ describe('AcpUpdateTranslator silent-stop detection', () => {
 
     expect(doneData(translator.finish({ stopReason: 'end_turn' }))).toMatchObject({
       status: 'completed',
+      result: '',
+      silentStop: true,
+    });
+  });
+
+  it('does not let a previous-turn background tool settlement clear the current turn reply', () => {
+    const translator = createTranslator();
+    translator.beginPrompt();
+    translator.handleUpdate({ sessionUpdate: 'tool_call', toolCallId: 'bg-1', title: 'Background build', status: 'in_progress' });
+    const turn1Done = doneData(translator.finish({ stopReason: 'end_turn' }));
+    expect(turn1Done).not.toHaveProperty('silentStop');
+
+    translator.beginPrompt();
+    translator.handleUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Turn 2 final answer.' } });
+    translator.handleUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'bg-1',
+      status: 'completed',
+      content: [{ type: 'content', content: { type: 'text', text: 'build finished' } }],
+    });
+
+    const turn2Done = doneData(translator.finish({ stopReason: 'end_turn' }));
+    expect(turn2Done).toMatchObject({
+      status: 'completed',
+      stopReason: 'end_turn',
+      result: 'Turn 2 final answer.',
+    });
+    expect(turn2Done).not.toHaveProperty('silentStop');
+  });
+
+  it('still detects a post-tool silent stop when a current-turn tool settles after pre-tool narration in turn 2', () => {
+    const translator = createTranslator();
+    translator.beginPrompt();
+    translator.handleUpdate({ sessionUpdate: 'tool_call', toolCallId: 'bg-1', title: 'Background build', status: 'in_progress' });
+    translator.finish({ stopReason: 'end_turn' });
+
+    translator.beginPrompt();
+    translator.handleUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'bg-1',
+      status: 'completed',
+      content: [{ type: 'content', content: { type: 'text', text: 'build finished' } }],
+    });
+    translator.handleUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Checking files for turn 2.' } });
+    translator.handleUpdate({ sessionUpdate: 'tool_call', toolCallId: 'read-2', title: 'Read', status: 'in_progress' });
+    translator.handleUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'read-2',
+      status: 'completed',
+      content: [{ type: 'content', content: { type: 'text', text: 'file contents' } }],
+    });
+    translator.handleUpdate({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Done thinking.' } });
+    translator.handleUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '\n' } });
+
+    expect(doneData(translator.finish({ stopReason: 'end_turn' }))).toMatchObject({
+      status: 'completed',
+      stopReason: 'end_turn',
       result: '',
       silentStop: true,
     });

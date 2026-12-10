@@ -37,6 +37,8 @@ const MAX_RECENT_PERMISSION_REJECTIONS = 256;
 
 interface ToolState extends AcpToolCallFields {
   settled: boolean;
+  turnSeq: number;
+  seq: number;
 }
 
 interface ThinkingBlock {
@@ -182,11 +184,13 @@ export class AcpUpdateTranslator {
   private idleFlushedText = '';
   private lastText = '';
   private hasFinalReplyText = false;
-  private permissionRejectedWithoutFollowup = false;
+  private permissionRejectedAtSeq: number | null = null;
   private workerDispatched = false;
   private flushedAnswerSegments = 0;
   private thinking: ThinkingBlock | null = null;
   private thinkingSeq = 0;
+  private turnSeq = 0;
+  private toolSeq = 0;
   private planTurnId: string | undefined;
   private readonly tools = new Map<string, ToolState>();
   private readonly recentPermissionRejections = new Set<string>();
@@ -198,9 +202,10 @@ export class AcpUpdateTranslator {
   }
 
   beginPrompt(): void {
+    this.turnSeq += 1;
     this.lastText = '';
     this.hasFinalReplyText = false;
-    this.permissionRejectedWithoutFollowup = false;
+    this.permissionRejectedAtSeq = null;
     this.workerDispatched = false;
     this.flushedAnswerSegments = 0;
   }
@@ -325,7 +330,9 @@ export class AcpUpdateTranslator {
     if (!tool || tool.settled) return [];
     tool.settled = true;
     tool.status = 'failed';
-    this.permissionRejectedWithoutFollowup = true;
+    if (tool.turnSeq === this.turnSeq) {
+      this.permissionRejectedAtSeq = this.toolSeq;
+    }
     this.recentPermissionRejections.add(toolCallId);
     if (this.recentPermissionRejections.size > MAX_RECENT_PERMISSION_REJECTIONS) {
       this.recentPermissionRejections.delete(this.recentPermissionRejections.values().next().value!);
@@ -378,11 +385,11 @@ export class AcpUpdateTranslator {
     }
     const result = this.lastText;
     const hasFinalReplyText = this.hasFinalReplyText;
-    const permissionRejectedWithoutFollowup = this.permissionRejectedWithoutFollowup;
+    const permissionRejectedWithoutFollowup = this.permissionRejectedAtSeq !== null;
     const workerDispatched = this.workerDispatched;
     this.lastText = '';
     this.hasFinalReplyText = false;
-    this.permissionRejectedWithoutFollowup = false;
+    this.permissionRejectedAtSeq = null;
     this.workerDispatched = false;
     if ('error' in outcome) {
       const safetyRefusal =
@@ -467,7 +474,7 @@ export class AcpUpdateTranslator {
     this.closeThinking(events);
     let tool = this.tools.get(fields.toolCallId);
     if (!tool) {
-      tool = { ...fields, settled: false };
+      tool = { ...fields, settled: false, turnSeq: this.turnSeq, seq: ++this.toolSeq };
       this.tools.set(fields.toolCallId, tool);
       this.emitToolUse(tool, events);
     } else {
@@ -557,9 +564,11 @@ export class AcpUpdateTranslator {
         }
       }
     }
-    if (result !== 'interrupted') {
+    if (result !== 'interrupted' && tool.turnSeq === this.turnSeq) {
       this.hasFinalReplyText = false;
-      if (result === 'done') this.permissionRejectedWithoutFollowup = false;
+      if (result === 'done' && this.permissionRejectedAtSeq !== null && tool.seq > this.permissionRejectedAtSeq) {
+        this.permissionRejectedAtSeq = null;
+      }
       if (!isError) {
         const mcp = this.mountedMcpTool(tool);
         if (mcp?.serverName === 'cindy_orca' && mcp.toolName === 'send_to_worker' && confirmsWorkerDispatch(rendered)) {
