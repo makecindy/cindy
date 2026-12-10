@@ -842,14 +842,18 @@ async function mediaBytes(
   let buffer: Buffer;
   let headerMime: string | null = null;
   if (extractor.encoding === 'url') {
-    const downloaded = scope.taskContent && isVideoTaskContentRef(raw, scope.taskContent.taskId, scope.taskContent.connection.baseUrl, scope.taskContent.contentPath)
-      ? await fetchVideoTaskContent(scope.taskContent.connection, scope.taskContent.taskId, scope.downloadContext?.signal, scope.taskContent.contentPath, scope.taskContent.observeBilling)
-      : await downloadMediaResult({
-      raw,
-      allowedHosts: [...(extractor.allowedUrlHosts ?? []), ...(scope.taskContent?.resultHosts ?? [])],
+    const taskContent = scope.taskContent;
+    const download = (url: string) => downloadMediaResult({
+      raw: url,
+      allowedHosts: [...(extractor.allowedUrlHosts ?? []), ...(taskContent?.resultHosts ?? [])],
       context: scope.downloadContext,
       assertActive: () => assertAuthScope(scope),
     });
+    const downloaded = taskContent && isVideoTaskContentRef(raw, taskContent.taskId, taskContent.connection.baseUrl, taskContent.contentPath)
+      ? await fetchVideoTaskContent(taskContent.connection, taskContent.taskId, scope.downloadContext?.signal,
+        taskContent.contentPath, taskContent.observeBilling
+          ? { observeBilling: taskContent.observeBilling, downloadRedirect: download } : undefined)
+      : await download(raw);
     try {
       const file = await fs.open(downloaded.filePath, 'r');
       try {
@@ -1791,8 +1795,9 @@ async function submitInvocation(
         if (binding) {
           try {
             assertAuthScope(scope, invocation.owner);
-            await settlementObserver.register(binding, projection);
-            responseJson = serializeMediaInvocationReceipt({ settlementRef: projection.settlement.ref });
+            if (await settlementObserver.register(binding, projection)) {
+              responseJson = serializeMediaInvocationReceipt({ settlementRef: projection.settlement.ref });
+            }
           } catch {
             log.warn('Video settlement registration unsuccessful');
           }

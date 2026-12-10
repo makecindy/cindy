@@ -131,8 +131,8 @@ describe('plugin media gateway dispatch', () => {
     expect(recordBilling).toHaveBeenCalledOnce();
   });
 
-  it('observes video billing on the submitting owner’s task even for expired content without returning settlement headers', async () => {
-    const observer = { register: vi.fn(async () => undefined), observe: vi.fn(async () => undefined) };
+  it.each([true, false])('observes only registered video billing without leaking it to the plugin (registered=%s)', async registered => {
+    const observer = { register: vi.fn(async () => registered), observe: vi.fn(async () => undefined) };
     const { context, dispatch, prepareBilling, send } = setup(observer);
     const pending = { mode: 'final', settlement: { ref: 'test-ref', state: 'pending', currency: 'USD' } } as const;
     prepareBilling.mockImplementationOnce(async input => {
@@ -157,9 +157,13 @@ describe('plugin media gateway dispatch', () => {
     const content = await dispatch(query, context);
     expect(content).toMatchObject({ ok: true, status: 410, body: '{"error":"expired"}' });
     expect(JSON.stringify(content)).not.toContain('test-ref');
-    expect(observer.observe).toHaveBeenCalledExactlyOnceWith(task, { mode: 'final', settlement: {
-      ref: 'test-ref', currency: 'USD', state: 'complete', chargedAmount: '0.00000000001', settlementId: 'test-id', outcome: 'succeeded',
-    } });
+    if (registered) {
+      expect(observer.observe).toHaveBeenCalledExactlyOnceWith(task, { mode: 'final', settlement: {
+        ref: 'test-ref', currency: 'USD', state: 'complete', chargedAmount: '0.00000000001', settlementId: 'test-id', outcome: 'succeeded',
+      } });
+    } else {
+      expect(observer.observe).not.toHaveBeenCalled();
+    }
     expect(send).toHaveBeenCalledTimes(2);
   });
 

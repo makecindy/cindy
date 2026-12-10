@@ -76,7 +76,7 @@ describe('private video task download disk budget', () => {
       'X-Xindong-Settlement-Id': 'id',
       'X-Xindong-Settlement-Outcome': 'timeout',
     } }));
-    await expect(fetchVideoTaskContent(connection, 'paid-task', undefined, undefined, observeBilling))
+    await expect(fetchVideoTaskContent(connection, 'paid-task', undefined, undefined, { observeBilling }))
       .rejects.toMatchObject({ code: 'MEDIA_DOWNLOAD_UNAVAILABLE' });
     expect(observeBilling).toHaveBeenCalledExactlyOnceWith({
       mode: 'final', settlement: { ref: 'ref', state: 'complete', currency: 'CNY', chargedAmount: '0',

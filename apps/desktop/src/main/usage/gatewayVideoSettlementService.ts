@@ -99,9 +99,11 @@ async function lookup(snapshot: CurrentDbClientSnapshot, task: VideoSettlementTa
 export const gatewayVideoSettlementObserver: VideoSettlementObserver = {
   async register(binding, projection) {
     const captured = capture(binding.owner);
-    if (!captured || projection.mode !== 'final' || !projection.settlement) return;
-    await write(captured.snapshot, captured.generation, binding, projection, true);
+    if (!captured || projection.mode !== 'final' || !projection.settlement) return false;
+    const result = await write(captured.snapshot, captured.generation, binding, projection, true);
+    if (result === 'conflict' || !current(captured.snapshot, captured.generation)) return false;
     startVideoSettlementRecovery();
+    return true;
   },
   async observe(task, projection) {
     if (projection.mode !== 'final' || !projection.settlement) return;

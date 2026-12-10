@@ -5,7 +5,7 @@ import type { GatewayVideoSettlementBinding } from './gatewayVideoSettlementReco
 export type VideoSettlementTask = Pick<GatewayVideoSettlementBinding, 'owner' | 'taskId' | 'gatewayOrigin' | 'pollPath'>;
 
 export interface VideoSettlementObserver {
-  register(binding: GatewayVideoSettlementBinding, projection: GatewayVideoBillingProjection): Promise<void>;
+  register(binding: GatewayVideoSettlementBinding, projection: GatewayVideoBillingProjection): Promise<boolean>;
   observe(task: VideoSettlementTask, projection: GatewayVideoBillingProjection): Promise<void>;
 }
 

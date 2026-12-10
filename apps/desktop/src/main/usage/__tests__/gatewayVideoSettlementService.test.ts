@@ -53,7 +53,9 @@ describe('video settlement owner-bound persistence and restart recovery', () => 
     attach(db, 1);
     const binding = { owner: 'owner-a', taskId: 'task', gatewayOrigin: 'https://gateway.example', pollPath: '/native/tasks/task', model: 'video', createdAt: Date.now() };
     const pending = { mode: 'final', settlement: { ref: 'ref', state: 'pending', currency: 'CNY' } } as const;
-    await gatewayVideoSettlementObserver.register(binding, pending);
+    await expect(gatewayVideoSettlementObserver.register({ ...binding, owner: 'other' }, pending)).resolves.toBe(false);
+    await expect(gatewayVideoSettlementObserver.register(binding, pending)).resolves.toBe(true);
+    await expect(gatewayVideoSettlementObserver.register(binding, pending)).resolves.toBe(true);
     expect(db.prepare('SELECT state FROM video_settlements').get()).toEqual({ state: 'pending' });
     await vi.advanceTimersByTimeAsync(10_000);
     await gatewayVideoSettlementObserver.observe(binding, pending);
@@ -70,7 +72,7 @@ describe('video settlement owner-bound persistence and restart recovery', () => 
     expect(state.send).toHaveBeenCalledExactlyOnceWith('https://gateway.example/native/tasks/task', expect.objectContaining({ method: 'GET' }));
     expect(db.prepare('SELECT state, charged_amount, next_check_at FROM video_settlements').get()).toEqual({ state: 'complete', charged_amount: '0', next_check_at: null });
     stopVideoSettlementRecovery(); state.owner = 'owner-b'; state.generation += 1; attach(db, 3);
-    await gatewayVideoSettlementObserver.register({ ...binding, owner: 'owner-b' }, pending);
+    await expect(gatewayVideoSettlementObserver.register({ ...binding, owner: 'owner-b' }, pending)).resolves.toBe(false);
     expect(state.warn).toHaveBeenCalledWith('Video settlement identity conflict', { reason: 'owner' });
     expect(db.prepare('SELECT owner, state FROM video_settlements').get()).toEqual({ owner: 'owner-a', state: 'complete' });
   });

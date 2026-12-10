@@ -382,9 +382,9 @@ export function createPluginMediaRequester(deps: Dependencies) {
               path: pollGuide.path, method: pollGuide.method, taskId, model });
             const binding = task && videoSettlementBinding(task, finalBilling.target);
             if (binding && context.isCurrent()) {
-              await settlementObserver.register(binding, finalBilling.projection).catch(() => undefined);
+              const registered = await settlementObserver.register(binding, finalBilling.projection).catch(() => false);
               if (!context.isCurrent()) return denied();
-              settlementTask = task ?? undefined;
+              if (registered) settlementTask = task ?? undefined;
             }
           }
           result.jobRef = randomUUID();
