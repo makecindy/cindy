@@ -1244,8 +1244,15 @@
     {
       "idx": 177,
       "version": "6",
-      "when": 1796795555233,
-      "tag": "0177_video_settlements",
+      "when": 1796834918661,
+      "tag": "0177_review_start_receipts",
+      "breakpoints": true
+    },
+    {
+      "idx": 178,
+      "version": "6",
+      "when": 1796861162762,
+      "tag": "0178_video_settlements",
       "breakpoints": true
     }
   ]

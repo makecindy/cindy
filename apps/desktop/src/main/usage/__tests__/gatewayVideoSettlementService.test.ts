@@ -49,7 +49,7 @@ describe('video settlement owner-bound persistence and restart recovery', () => 
     const path = join(dir, 'fixture.sqlite');
     let db = new Database(path);
     onTestFinished(() => { stopVideoSettlementRecovery(); if (db.open) db.close(); rmSync(dir, { recursive: true, force: true }); });
-    db.exec(readFileSync(new URL('../../../../drizzle/0177_video_settlements.sql', import.meta.url), 'utf8'));
+    db.exec(readFileSync(new URL('../../../../drizzle/0178_video_settlements.sql', import.meta.url), 'utf8'));
     attach(db, 1);
     const binding = { owner: 'owner-a', taskId: 'task', gatewayOrigin: 'https://gateway.example', pollPath: '/native/tasks/task', model: 'video', createdAt: Date.now() };
     const pending = { mode: 'final', settlement: { ref: 'ref', state: 'pending', currency: 'CNY' } } as const;

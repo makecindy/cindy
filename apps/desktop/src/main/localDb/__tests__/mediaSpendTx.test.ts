@@ -27,7 +27,7 @@ describe('media spend transaction', () => {
       INSERT INTO sessions(id, total_cost_usd, total_cost_amount, total_cost_currency)
         VALUES ('session-1', 2, 3, 'USD');
     `);
-    db.exec(readFileSync(new URL('../../../../drizzle/0177_video_settlements.sql', import.meta.url), 'utf8'));
+    db.exec(readFileSync(new URL('../../../../drizzle/0178_video_settlements.sql', import.meta.url), 'utf8'));
   });
   afterEach(() => db.close());
 

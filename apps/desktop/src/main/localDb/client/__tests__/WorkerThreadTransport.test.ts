@@ -84,7 +84,7 @@ describe('WorkerThreadTransport', () => {
   it('settles a final video exactly once through the inline database worker', async () => {
     const transport = new WorkerThreadTransport({ useInlineWorker: true });
     try {
-      const migration = fs.readFileSync(new URL('../../../../../drizzle/0177_video_settlements.sql', import.meta.url), 'utf8');
+      const migration = fs.readFileSync(new URL('../../../../../drizzle/0178_video_settlements.sql', import.meta.url), 'utf8');
       for (const sql of migration.split('--> statement-breakpoint')) {
         await transport.send('exec', { sql });
       }

@@ -545,6 +545,10 @@ jobs:
         if: matrix.shard == 1 && needs.changes.outputs.desktop_companion_db == 'true'
         run: pnpm --filter desktop exec vitest run src/main/localDb/ipc/__tests__/botCanonicalSession.test.ts src/main/localDb/ipc/__tests__/botRemoteResourceProvider.test.ts
 
+      - name: Run review startup database regressions
+        if: matrix.shard == 1 && needs.changes.outputs.desktop_companion_db == 'true'
+        run: pnpm --filter desktop exec vitest run src/main/localDb/__tests__/reviewStartReceipt.test.ts
+
   linux-desktop-targeted:
     name: Linux desktop targeted unit tests
     needs: changes
