@@ -926,6 +926,12 @@ export interface AgentDeps {
     listener: (event: { threadId: string; signal: CodexUpstreamCapacitySignal }) => void,
   ) => () => void;
 
+  registerCodexReviewerRouteContext?: (args: {
+    sessionId: string;
+    threadId: string;
+    model: string;
+  }) => void;
+
   getCodexSubagentIdentity?: (args: { childThreadId: string }) => {
     model: string;
     reasoningEffort?: string;

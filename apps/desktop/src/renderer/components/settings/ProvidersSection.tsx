@@ -97,6 +97,8 @@ import { isSubscriptionProvider, type SubscriptionPoolView } from '../../../shar
 import type { SubscriptionProvider } from '../../../shared/subscriptionAccounts';
 import { ProviderAccountUsageModule } from './ProviderAccountUsageModule';
 import { QuotaHoverCard } from '../status/QuotaHoverCard';
+import { isAntigravityPluginId, isAntigravityPluginName } from '@cindy/maker-shared/branding';
+import { GoogleGeminiDetailPlanRow, isGoogleGeminiApiProvider } from './GoogleAiPlanBanner';
 import type { WizardEntry } from './AddProviderWizard';
 import type { DetectedProviderDraft } from '../../../shared/providerDetection';
 import { OllamaProviderDetail } from './OllamaProviderDetail';
@@ -4116,6 +4118,30 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                           disabled={rediscovering}
                         />}
                       </div>
+                    )}
+                  {target.kind === 'local' &&
+                    !effectiveSelected.suspended &&
+                    isGoogleGeminiApiProvider(effectiveSelected) && (
+                      <GoogleGeminiDetailPlanRow
+                        antigravityInstalled={pluginEngines.some(
+                          (engine) => isAntigravityPluginId(engine.ghostId) || isAntigravityPluginName(engine.name),
+                        )}
+                        onOpenExternal={(url) => pageApi.openExternal(url)}
+                        onOpenAntigravity={
+                          (() => {
+                            const existingEngine = pluginEngines.find(
+                              (engine) => isAntigravityPluginId(engine.ghostId) || isAntigravityPluginName(engine.name),
+                            );
+                            if (existingEngine) {
+                              return () => selectEngine(existingEngine.key);
+                            }
+                            if (can('setup')) {
+                              return () => setWizard({ entry: { kind: 'google-gemini-subscription' } });
+                            }
+                            return undefined;
+                          })()
+                        }
+                      />
                     )}
                   {can('remoteAccess') && remoteControlEnabled !== null &&
                     ((!effectiveSelected.suspended &&

@@ -457,6 +457,8 @@
     "connectionFailed": "Tidak bisa terhubung ke layanan berbagi atau komputer host. Periksa jaringan lalu coba lagi.",
     "requestTimedOut": "Permintaan melewati batas waktu. Periksa jaringan dan koneksi komputer host, lalu coba lagi.",
     "retry": "Tindakan belum selesai. Coba lagi nanti; bila masih gagal, buka ulang tugas bersamanya.",
+    "hostRemoteControlOff": "Kendali jarak jauh sudah dimatikan di komputer host, jadi tugas bersama ini belum bisa dibuka. Nyalakan kendali jarak jauh di Pengaturan > Koneksi jarak jauh pada komputer itu, lalu coba lagi.",
+    "hostControlOffHere": "Kontrol atas komputer host sudah dimatikan di komputer ini. Izinkan lagi di Pengaturan > Koneksi jarak jauh, lalu coba lagi.",
     "upgrade": "Berbagi tugas memerlukan klien dan server yang sudah diperbarui.",
     "open": "Mulai berbagi",
     "host": "Host",
@@ -505,7 +507,11 @@
     "managementIntro": "Kelola tugas bersama yang kamu mulai dan ikuti.",
     "returnToTasks": "Kembali ke daftar tugas",
     "closeAllLabel": "Berhenti membagikan semua",
-    "closeAllDescription": "Semua tamu akan kehilangan akses; riwayat tugas tetap disimpan."
+    "closeAllDescription": "Semua tamu akan kehilangan akses; riwayat tugas tetap disimpan.",
+    "guestDelegation": "Izinkan tamu mendelegasikan pekerjaan ke tugas lain",
+    "guestDelegationHint": "Jika aktif, saat memproses pesan yang dikirim tamu di tugas bersama, Agent juga dapat membuat tugas baru di komputer ini atau mengirim pesan ke tugasmu yang sudah ada di komputer ini dan perangkatmu yang lain. Hanya berlaku untuk tugas yang dibagikan dari komputer ini. Pesan yang kamu kirim sendiri dan tugas terjadwal tidak terpengaruh.",
+    "guestDelegationSaveError": "Gagal menyimpan. Coba lagi.",
+    "guestDelegationLoadError": "Gagal memuat pengaturan ini. Coba lagi."
   },
   "providerShare": {
     "officialRelayNote": "Berbagi Agent-Net memakai relay yang ditentukan dalam undangan; berbagi versi lama tetap lewat relay resmi Cindy.",
@@ -5063,7 +5069,14 @@
           "writeFailed": "Gagal menyimpan “Berjalan di”. Coba lagi."
         },
         "sameAccountConnections": "Koneksi tersimpan untuk akun ini",
-        "sameAccountConnectionsHint": "Akun yang sama hanya tampil sekali. Memilih koneksi hanya mengganti pengaturan yang dikelola; tugas yang sudah ada tetap memakai koneksinya."
+        "sameAccountConnectionsHint": "Akun yang sama hanya tampil sekali. Memilih koneksi hanya mengganti pengaturan yang dikelola; tugas yang sudah ada tetap memakai koneksinya.",
+        "googleAiPlan": {
+          "title": "Kredit API bulanan Google AI Pro / Ultra",
+          "description": "Klaim $10/bulan (Pro) atau $40–$100/bulan (Ultra) di AI Studio untuk kunci API Gemini berbayar; cek sisa saldo di Google Cloud Billing.",
+          "viewBilling": "Lihat tagihan & saldo",
+          "openAntigravity": "Buka Antigravity",
+          "connectAntigravity": "Hubungkan langganan Antigravity"
+        }
       },
       "detect": {
         "groupLabel": "CLI yang terdeteksi di perangkat ini",
@@ -5172,7 +5185,48 @@
           "signInWithGoogle": "Masuk dengan Google",
           "addAnotherAccount": "Masuk ke akun Google lain",
           "signingInHint": "Selesaikan masuk Google di jendela browser yang terbuka.",
-          "cliSetupHint": "Pasang Antigravity CLI lokal di bawah untuk lanjut otomatis ke masuk Google."
+          "cliSetupHint": "Pasang Antigravity CLI lokal di bawah untuk lanjut otomatis ke masuk Google.",
+          "planSubtitle": "Pilih cara menghubungkan langganan Google AI Pro atau Ultra Anda.",
+          "pathGroupLabel": "Metode koneksi langganan Google AI",
+          "recommendedBadge": "Direkomendasikan",
+          "perMonth": "/ bln",
+          "pathAntigravity": {
+            "title": "Plugin Antigravity",
+            "desc": "Gunakan kuota mingguan langganan Google AI Anda langsung dengan dukungan banyak akun.",
+            "point1": "Kuota mingguan lebih tinggi · Tanpa sambung ulang 7 hari",
+            "point2": "Mendukung pencarian web dan pembuatan gambar"
+          },
+          "pathApiCredits": {
+            "title": "Kredit API bulanan",
+            "desc": "Klaim kredit Google Cloud bulanan dari Pro atau Ultra pada kunci API berbayar untuk semua mesin bawaan.",
+            "point1": "Pro $10 · Ultra $40 / $100 per bulan",
+            "point2": "Tanpa instalasi CLI · Mendukung semua mesin bawaan"
+          },
+          "setupSteps": {
+            "plugin": "Pasang plugin resmi",
+            "cli": "Periksa CLI lokal",
+            "signIn": "Masuk dengan Google"
+          },
+          "creditsTier": {
+            "pro": "Google AI Pro",
+            "ultra5x": "AI Ultra (5x)",
+            "ultra20x": "AI Ultra (20x)"
+          },
+          "creditsSteps": {
+            "claimTitle": "Klaim kredit Google Cloud bulanan di AI Studio",
+            "claimDesc": "Tautkan akun Cloud Billing (Prabayar mulai $5; setiap kredit bulanan berlaku 12 bulan dan dipakai lebih dulu).",
+            "keyTitle": "Buat atau salin kunci API Gemini berbayar",
+            "keyDesc": "Gunakan kunci dari proyek yang sama dengan akun penagihan tersebut.",
+            "connectTitle": "Tempel kunci API di Cindy",
+            "connectDesc": "Jalankan Gemini 4 di Pi, Claude Code, dan Codex lengkap dengan gambar dan pencarian."
+          },
+          "claimCreditsAction": "Klaim kredit bulanan",
+          "continueApiKey": "Lanjut masukkan kunci API"
+        },
+        "googleGeminiApi": {
+          "planHintTitle": "Punya paket Google AI Pro atau Ultra?",
+          "planHintDesc": "Paket pribadi Pro menyertakan $10/bulan dan Ultra $40 atau $100/bulan kredit API Gemini (berlaku 12 bulan). Masukkan kunci API berbayar untuk semua mesin bawaan.",
+          "switchToAntigravity": "Gunakan plugin Antigravity saja"
         }
       },
       "local": {
@@ -18571,6 +18625,7 @@
       "credentialSwitchBusy": "Tugas Codex lain masih berjalan, jadi penyedia yang dipilih untuk tugas ini belum bisa diterapkan (proses Codex bersama perlu dimulai ulang). Klik “Coba lagi” setelah tugas tersebut selesai.",
       "accountBoundaryPending": "Cindy sedang mengganti status akun, jadi tugas ini belum bisa dimulai. Tunggu sebentar lalu klik “Coba lagi”; jika terus terjadi, mulai ulang Cindy.",
       "codexThreadStale": "Mode autentikasi Codex berubah: tugas ini tidak bisa dilanjutkan. Buat tugas baru untuk menerapkannya.",
+      "codexStartupAuthBlocked": "Codex tidak dapat dimulai karena sumber model memerlukan otorisasi. Pesan Anda belum terkirim. Pulihkan akses pada komputer atau layanan yang menyediakan model untuk tugas ini, lalu coba lagi.",
       "codexTaskLoginDisconnected": "Login Codex yang dipakai tugas ini terputus. Masuk lagi ke ChatGPT, lalu coba lagi.",
       "codexSharedAuthLinkUnavailable": "Codex di komputer ini sudah login, tetapi tugas ini tidak dapat membaca login tersebut: tautan ke sana tidak bisa dibuat (di Windows biasanya karena izin biasa). Pastikan {{appName}} di komputer ini memiliki izin membuat tautan (di Windows bisa dijalankan sekali sebagai administrator atau aktifkan developer mode), lalu klik 'Coba lagi'. Anda juga bisa klik 'Login ulang ChatGPT' agar Cindy memakai login-nya sendiri untuk menjalankan tugas ini.",
       "codexResumeNotReady": "Codex belum bisa melanjutkan tugas ini sekarang. Coba lagi sebentar lagi",
@@ -22558,6 +22613,9 @@
       "permission": "Menunggu status izin",
       "other": "Eksekusi ditunda"
     },
+    "groupRunPending": "Eksekusi berhasil. Pengiriman ke grup perlu dikonfirmasi. Di komputer yang menjalankannya, buka Otomasi lalu pilih jadwal ini.",
+    "groupRunHistory": "Satu hasil tersimpan di riwayat karena pengiriman ke grup menunggu konfirmasi. Konfirmasi berlaku untuk eksekusi berikutnya.",
+    "groupConfirmOnDevice": "Di {{device}}, buka Otomasi lalu pilih jadwal ini untuk memeriksa grup dan pengirim.",
     "groupConfirm": "Kirim hasil berikutnya ke {{name}}",
     "groupUnavailable": "Hasil tetap disimpan di komputer ini. Periksa koneksi dan akses ke grup Cindy.",
     "groupConfirmChanged": "Automasi atau tautan grupnya berubah. Buka kembali detail untuk mengonfirmasi.",
@@ -27076,7 +27134,7 @@
       },
       "rotate": {
         "title": "Bergiliran",
-        "hint": "Setiap tugas baru memakai sumber berikutnya, bebannya dibagi rata."
+        "hint": "Setiap tugas memakai sumber berikutnya, bebannya dibagi rata."
       },
       "cheapest": {
         "title": "Paling hemat",
@@ -27092,7 +27150,7 @@
       },
       "weighted": {
         "title": "Berdasarkan bobot",
-        "hint": "Menyebar tugas baru ke sumber sesuai bobotnya, berselang-seling; sumber yang tidak tersedia tidak ikut kali ini."
+        "hint": "Menyebar tugas ke sumber sesuai bobotnya, berselang-seling; sumber yang tidak tersedia tidak ikut kali ini."
       }
     },
     "picker": {
@@ -27196,7 +27254,7 @@
       "billingRecovery": "Saldo tidak cukup. Alokasi dilanjutkan setelah uji koneksi berhasil.",
       "quotaResetOn": "Kuota habis, direset {{time}}",
       "quotaResetTime": "Kuota habis, direset pukul {{time}}",
-      "weightHint": "Dengan “Berdasarkan bobot”, bobot lebih tinggi mendapat lebih banyak tugas baru. 1–1000.",
+      "weightHint": "Dengan “Berdasarkan bobot”, bobot lebih tinggi mendapat lebih banyak tugas. 1–1000.",
       "sources": "Sumber yang bisa dipakai",
       "sourcesEmpty": "Belum ada sumber. Tambahkan model yang sudah tersambung di bawah.",
       "sourcesEmptyMerged": "Belum ada sumber. Tambahkan penyedia yang terhubung di bawah.",
@@ -27210,6 +27268,8 @@
       "notConnected": "Belum tersambung",
       "remove": "Keluarkan dari mode ini",
       "useSource": "Biarkan mode ini memakai {{name}}",
+      "sourceOffHint": "Jika dimatikan, tugas baru tidak lagi memakainya. Tugas yang sedang memakainya tidak terganggu dan otomatis berpindah ke sumber lain mulai pesan berikutnya.",
+      "sourceOffHintNoAlternative": "Saat ini tidak ada sumber lain yang bisa menggantikannya. Jika dimatikan, tugas yang sedang memakainya tetap memakainya untuk sementara dan otomatis berpindah saat ada sumber lain yang tersedia; tugas baru memakai model yang kamu pilih semula.",
       "try": {
         "title": "Coba",
         "hint": "Lihat sumber mana yang akan dipakai tugas baru saat ini. Tidak ada yang dikirim dan tidak ada kuota terpakai.",
@@ -27231,7 +27291,7 @@
       "exceptions": {
         "title": "Pengecualian",
         "hint": "Diperiksa sebelum aturan pemilihan, dari atas ke bawah.",
-        "empty": "Belum ada pengecualian. Setiap tugas baru mengikuti aturan pemilihan di atas.",
+        "empty": "Belum ada pengecualian. Setiap tugas mengikuti aturan pemilihan di atas.",
         "imageRule": "Jika pesan berisi gambar, pakai hanya sumber yang bisa melihat gambar",
         "hoursRule": "{{from}}–{{to}}: pakai “{{name}}”",
         "hoursRuleDays": "{{days}} {{from}}–{{to}}: pakai “{{name}}” sebagai gantinya",
@@ -27354,6 +27414,7 @@
     },
     "turnSwitch": {
       "preflightUnavailable": "Sumber saat ini tidak tersedia atau kuota habis; berganti sebelum mengirim",
+      "sourceDisabled": "Kamu mematikan {{source}} di Perutean pintar; sumber diganti otomatis",
       "imageInput": "Pesan berisi gambar; beralih ke sumber yang mendukung visi",
       "cacheExpired": "Jendela cache prompt kedaluwarsa; sumber dipilih ulang sesuai strategi rute"
     },

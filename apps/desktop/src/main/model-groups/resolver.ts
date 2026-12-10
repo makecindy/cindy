@@ -45,6 +45,7 @@ import {
   type ModelGroupInnerQuota,
 } from './pick.js';
 import { modelGroupRouteFor } from './routeFor.js';
+import type { ModelGroupStatefulPick, ModelGroupStatefulPickInput } from './turnRouting.js';
 
 export interface ModelGroupLocalAccountFact {
   available: boolean;
@@ -232,6 +233,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     routeId: string;
     rowKey: string;
     weightStep?: { step: RouteWeightStep; signature: string };
+    countsUsage?: false;
   }
   const pending = new Map<string, {
     scope: string; at: number; selection: ModelGroupResolveRequest['selection']; result: ModelGroupResolveResult;
@@ -259,11 +261,11 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     if (!item || item.scope !== deps.scope() || deps.now() - item.at > 60 * 60_000) return false;
     deps.recordDecision?.(item.selection, item.result);
     if (item.result.outcome === 'routed' && item.pick) {
-      const { routeId, rowKey, weightStep } = item.pick;
+      const { routeId, rowKey, weightStep, countsUsage } = item.pick;
       const key = `${item.scope}\u0000${routeId}`;
       const sourceKey = modelGroupCandidateKey(item.result.route);
       lastPicked.set(key, { sourceKey, rowKey });
-      deps.onCommitPick?.(item.result.route);
+      if (countsUsage !== false) deps.onCommitPick?.(item.result.route);
       if (weightStep) {
         const config = deps.config();
         const routeNow = config.routes.find((route) => route.id === routeId);
@@ -771,6 +773,52 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     });
   }
 
+  async function pickWithRouteState(input: ModelGroupStatefulPickInput): Promise<ModelGroupStatefulPick> {
+    const scope = deps.scope();
+    const { route, facts, selection, groupName } = input;
+    const usageProfile = usesStrategy(route, 'expiring') && deps.usageProfile
+      ? await Promise.resolve(deps.usageProfile()).catch(() => null)
+      : null;
+    const key = `${scope}\u0000${route.id}`;
+    const last = lastPicked.get(key);
+    const signature = route.strategy === 'weighted' ? weightSignature(route) : undefined;
+    const pick = pickModelGroupCandidate(route, facts, {
+      now: deps.now(),
+      lastPickedKey: last?.sourceKey,
+      lastPickedRowKey: last?.rowKey,
+      needsImage: input.needsImage,
+      weightCounters: signature === undefined ? undefined : countersFor(key, signature),
+      usageProfile,
+    });
+    if (pick.index === null || scope !== deps.scope()) return { pick };
+    const candidate = route.candidates[pick.index];
+    const entry = pick.trace[pick.index];
+    const { effort, fastMode } = facts[pick.index];
+    const exceptions: ModelGroupAppliedException[] = [
+      ...input.via,
+      ...(pick.image ? [{ type: pick.image === 'applied' ? 'image' as const : 'imageFallback' as const }] : []),
+    ];
+    const prepared = prepare({ selection }, scope, {
+      outcome: 'routed', groupName,
+      route: {
+        agentKind: candidate.agentKind, providerId: candidate.providerId, model: candidate.model,
+        ...(candidate.agentDeviceId ? { agentDeviceId: candidate.agentDeviceId } : {}),
+        ...(candidate.accountId ? { accountId: candidate.accountId } : {}),
+        ...(effort ? { effort } : {}),
+        ...(fastMode ? { fastMode } : {}),
+      },
+      modelName: entry.modelName, sourceName: entry.sourceName,
+      why: entry.why, quota: entry.quota, trace: pick.trace,
+      ...(exceptions.length > 0 ? { exceptions } : {}),
+    }, {
+      routeId: route.id,
+      rowKey: modelGroupCandidateRowKey(candidate),
+      weightStep: pick.weightStep && signature !== undefined ? { step: pick.weightStep, signature } : undefined,
+      countsUsage: false,
+    });
+    return { pick, ...(prepared.decisionId ? { decisionId: prepared.decisionId } : {}) };
+  }
+
   async function candidateFacts(
     route: ModelGroupRoute,
     context?: ModelGroupResolveRequest['context'],
@@ -809,5 +857,5 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     weightCounters.clear();
   }
 
-  return { resolve, commit, candidateFacts, dispose };
+  return { resolve, commit, candidateFacts, pickWithRouteState, dispose };
 }
