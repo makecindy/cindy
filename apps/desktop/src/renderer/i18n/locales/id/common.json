@@ -17520,6 +17520,7 @@
       "inputNotSupported": "Komputer ini tidak mendukung pengiriman jenis pesan ini ke tugas.",
       "taskClearedBeforeSend": "Tugas dibersihkan atau sedang dibersihkan. Pesan tetap tersimpan di perangkat ini.",
       "invalidInput": "Komputer menolak pesan karena isinya tidak valid.",
+      "maintenanceRetry": "Layanan latar belakang Cindy sedang bersiap untuk pemeliharaan. Draf Anda tetap tersimpan. Coba lagi nanti.",
       "profileInUseByDesktop": "Data ini sedang dipakai aplikasi Cindy desktop yang berjalan sendiri. Tutup aplikasi itu, lalu kirim lagi.",
       "other": "Tindakan ini tidak selesai. Coba lagi sebentar.",
       "deleteConfirmTitle": "Hapus pesan ini?",
@@ -20384,6 +20385,7 @@
         "custom": "Seret baris proyek"
       },
       "filterCreatorsHeading": "Rekan",
+      "showTeammateTasks": "Tampilkan tugas rekan",
       "filterCreatorsAny": "Semua",
       "hideHeading": "Sembunyikan",
       "hideOptions": {

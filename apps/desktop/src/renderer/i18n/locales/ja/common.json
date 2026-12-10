@@ -17452,6 +17452,7 @@
       "inputNotSupported": "このコンピューターでは、このタスクにこの種類のメッセージを送信できません。",
       "taskClearedBeforeSend": "タスクはクリア済みか、クリア中です。メッセージはこの端末に保存されています。",
       "invalidInput": "内容が無効なため、コンピューターはメッセージを受け付けませんでした。",
+      "maintenanceRetry": "ホストはメンテナンスの準備中です。下書きは保持されています。しばらくしてから再試行してください。",
       "profileInUseByDesktop": "このデータは単独で起動している Cindy デスクトップアプリが使用中です。アプリを終了してから、もう一度送信してください。",
       "other": "この操作は完了しませんでした。しばらくしてからもう一度お試しください。",
       "deleteConfirmTitle": "このメッセージを削除しますか？",
@@ -20291,6 +20292,7 @@
         "custom": "プロジェクト行をドラッグ"
       },
       "filterCreatorsHeading": "仲間",
+      "showTeammateTasks": "仲間のタスクを表示",
       "filterCreatorsAny": "すべて",
       "hideHeading": "非表示",
       "hideOptions": {
