@@ -27,9 +27,11 @@ export interface AttachmentNormalizerIO {
   imageCacheStore: Pick<ReturnType<typeof import('../imageCacheStore.js').createImageCacheStore>,
     'resolveSafe' | 'copyFromPath' | 'removeFile'>;
   cindyMediaBlobStore: Pick<ReturnType<typeof import('../cindy-media/blobStore.js').createBlobStore>,
-    'resolveSafe' | 'deleteBlobFile' | 'mimeForExt' | 'supportedMime'>;
-  cindyMediaLedger: Pick<typeof import('../cindy-media/ledger.js'), 'removeRefById' | 'deleteZeroRefBlobRecord'>;
-  ingestMedia: ReturnType<typeof import('../cindy-media/ingestCore.js').createMediaIngest>['ingestMedia'];
+    'resolveSafe' | 'mimeForExt' | 'supportedMime'>;
+  cindyMediaLedger: Pick<typeof import('../cindy-media/ledger.js'), 'removeRefById'>;
+  ingestMedia(params: import('../cindy-media/ingestCore.js').IngestMediaParams): Promise<
+    import('../cindy-media/ingestCore.js').IngestedMedia & { releaseStagedRef?(refId: string): Promise<void> }
+  >;
   materializeRemoteAttachment: typeof import('../device-link/remoteAttachment.js').materializeRemoteAttachment;
   removeRemote: ReturnType<typeof import('../device-link/mediaTransfer.js').createMediaTransfer>['removeRemote'];
 }
@@ -705,12 +707,8 @@ async function materializeQueuedOssAttachmentsInternal(
     const refId = written.refIds[0];
     if (refId) {
       addLocalPart(refs, { kind: 'media', url: written.url, refId }, async () => {
-        await cindyMediaLedger.removeRefById(refId);
-        const removed = await cindyMediaLedger.deleteZeroRefBlobRecord(
-          written.hash,
-          Date.now() + 1,
-        );
-        if (removed) await cindyMediaBlobStore.deleteBlobFile(written.hash, written.ext);
+        if (written.releaseStagedRef) await written.releaseStagedRef(refId);
+        else await cindyMediaLedger.removeRefById(refId);
       });
     }
     const absPath = cindyMediaBlobStore.resolveSafe(written.url).absPath;
