@@ -106,6 +106,7 @@ export interface HostSchedulerPorts extends TaskPorts {
   scriptBroker: ScriptCapabilityBroker | ((leaseStore: DrizzleResidentLeaseStore) => ScriptCapabilityBroker);
   restoreArchivedSessionForSend: Parameters<typeof createScheduledTargetRestorer>[0]['restoreArchivedSessionForSend'];
   getManagedWorktreeReadinessForSession: Parameters<typeof createScheduledTargetRestorer>[0]['getManagedWorktreeReadinessForSession'];
+  ensureAttachedWorktreeReadyForSession: Parameters<typeof createScheduledTargetRestorer>[0]['ensureAttachedWorktreeReadyForSession'];
   teammateProjects?: {
     readModelChain: Parameters<typeof ownTeammateProjectPrimaryModel>[1];
     captureHome(botId: string): Promise<{ assertCurrent(): void } | 'elsewhere' | null>;
@@ -296,6 +297,8 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         restoreArchivedSessionForSend: ports.restoreArchivedSessionForSend,
         getManagedWorktreeReadinessForSession: (sessionId, workingDir) =>
           ports.getManagedWorktreeReadinessForSession(sessionId, workingDir),
+        ensureAttachedWorktreeReadyForSession: (sessionId, workingDir) =>
+          ports.ensureAttachedWorktreeReadyForSession(sessionId, workingDir),
         statWorkingDirectory: dir => ports.workingDirectory.statDirectory(dir),
         isCindyMakeWorktreePath: dir => ports.workingDirectory.isCindyMakeWorktreePath(dir),
         isWorkingDirectoryFallback: (sessionId, workingDir) =>

@@ -1946,6 +1946,11 @@ const config: ForgeConfig = {
           target: 'preload',
         },
         {
+          entry: 'src/main/session-import/importDirectoryProcess.ts',
+          config: 'vite.node-worker.config.ts',
+          target: 'preload',
+        },
+        {
           entry: 'src/main/bot-import/openclawCronWorker.ts',
           config: 'vite.node-worker.config.ts',
           target: 'preload',
