@@ -122,9 +122,13 @@ import { undoQueuedOfflineArchive } from '../../lib/offlineSessionArchive';
 import { isSessionRemovalRouteCurrent } from '../../lib/sessionRemovalNavigation';
 import { clearRemoteSessionActivity, applyRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { discardDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { rememberCreatedTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
 
 beforeEach(() => {
   vi.clearAllMocks();
+  localStorage.clear();
+  setDataOwnerGeneration(null);
   mocks.getStickySessionDeviceId.mockReset();
   mocks.getByFilter.mockReturnValue([]);
   mocks.getVisibleMergedRemoteSessions.mockReturnValue([]);
@@ -627,6 +631,31 @@ describe('useSessionLifecycleActions archive optimistic ordering', () => {
       mocks.beginStatusTransition.mock.invocationCallOrder[0],
     );
   });
+
+  it.each(['active', 'all'] as const)(
+    'restores the last created task workspace when archiving the active local task in the %s bucket',
+    async (includeArchived) => {
+      setDataOwnerGeneration('owner-local');
+      rememberCreatedTaskWorkspace('owner-local', {
+        deviceId: null,
+        deviceName: null,
+        remoteHostId: null,
+        workingDir: '/workspace/proj-beta',
+      });
+      const { result } = renderHook(() => useSessionLifecycleActions({ includeArchived }));
+
+      await act(async () => {
+        await result.current.runSessionAction('session-1', 'archive', {
+          activeSessionId: 'session-1',
+        });
+      });
+
+      expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/new', {
+        state: { workspacePrompt: 'generic', restoreLastCreatedWorkspace: true },
+        flushSync: true,
+      });
+    },
+  );
 
   it('does not navigate when archiving a session that is not the active one', async () => {
     const { result } = renderHook(() =>

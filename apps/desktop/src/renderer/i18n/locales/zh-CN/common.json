@@ -2400,7 +2400,7 @@
         "descFirstPush": "这会把本机的 Codex 凭证安装到 {{hostId}} 的 Cindy Codex home（~/.xdt-server/v1/codex-home/auth.json）。",
         "descOverwrite": "这会覆盖 {{hostId}} 的 Cindy Codex home 中已有的 Codex 登录态。",
         "descOverwriteWithAge": "这会覆盖 {{hostId}} 的 Cindy Codex home 中已有的 Codex 登录态(上次更新于 {{when}})。",
-        "warnOverwrite": "远端原有的登录会被替换。如果此时有人正在那台机器上使用 Codex，对方会被登出。",
+        "warnOverwrite": "远端原有的登录会被替换。如果此时有人正在那台机器上使用 Codex，对方会被迫退出登录。",
         "warnShared": "任何能通过 SSH 登录 {{hostId}} 的人都可以读取这个文件，并使用你的 OpenAI 账号。",
         "daysAgo": "{{n}} 天前",
         "hoursAgo": "{{n}} 小时前",
@@ -3213,7 +3213,7 @@
       "debugLogDescription": "开启后输出全量调试日志：main/maker logger 抬到 debug 级，新建的 Claude Code 会话额外输出 API 请求 URL/状态/耗时、Node 层 DNS/TCP/TLS 握手时序，以及 SDK 内部信息。日志量较大，定位问题后请关闭。dev 模式下始终开启。",
       "legal": {
         "termsOfServiceLabel": "服务条款",
-        "privacyPolicyLabel": "隐私协议",
+        "privacyPolicyLabel": "隐私政策",
         "viewDocument": "查看{{document}}",
         "openFailed": "无法打开文档，请检查系统浏览器设置"
       },
@@ -11412,6 +11412,7 @@
         "conflict": "存在未解决的合并冲突",
         "submodule": "包含已初始化的 Git 子模块",
         "missing": "Git 信息已丢失",
+        "locked": "存在 Git 锁文件",
         "failed": "回收未能完成",
         "pending": "已排队"
       },
@@ -11789,10 +11790,10 @@
     "localModeEntry": "跳过登录",
     "localModeOpening": "正在跳过登录…",
     "localModeDescription": "无需 Cindy 账号，数据保存在本机。云模型、跨设备与市场服务不可用。",
-    "consentStatement": "我已阅读并同意 <terms>服务条款</terms> 和 <privacy>隐私协议</privacy>",
+    "consentStatement": "我已阅读并同意 <terms>服务条款</terms> 和 <privacy>隐私政策</privacy>",
     "consentDialog": {
-      "title": "服务条款和隐私协议",
-      "body": "请阅读并同意 Cindy 的以下协议后继续：<terms>服务条款</terms>、<privacy>隐私协议</privacy>",
+      "title": "服务条款和隐私政策",
+      "body": "请阅读并同意 Cindy 的以下协议后继续：<terms>服务条款</terms>、<privacy>隐私政策</privacy>",
       "agree": "同意",
       "disagree": "暂不同意"
     },
@@ -11947,8 +11948,8 @@
     }
   },
   "legalTermsUpdate": {
-    "title": "服务条款和隐私协议已更新",
-    "body": "Cindy 的<terms>服务条款</terms>和<privacy>隐私协议</privacy>已更新，请阅读并同意后继续使用。",
+    "title": "服务条款和隐私政策已更新",
+    "body": "Cindy 的<terms>服务条款</terms>和<privacy>隐私政策</privacy>已更新，请阅读并同意后继续使用。",
     "agree": "同意",
     "disagree": "退出登录"
   },
@@ -15703,10 +15704,10 @@
           "model": {
             "title": "🤖 换个模型",
             "currentLine": "**当前**：{{label}}\n_{{description}}_",
-            "currentLineWithEffort": "**当前**：{{label}} · effort `{{effort}}`\n_{{description}}_",
-            "hint": "点下面切换。我会自动给所选模型用最高 effort 跑",
+            "currentLineWithEffort": "**当前**：{{label}} · 推理强度 `{{effort}}`\n_{{description}}_",
+            "hint": "点下面切换。我会自动给所选模型用最高推理强度跑",
             "resolved": "✅ 已切到 {{label}}",
-            "resolvedWithEffort": "✅ 已切到 {{label}}（effort：{{effort}}）",
+            "resolvedWithEffort": "✅ 已切到 {{label}}（推理强度：{{effort}}）",
             "failed": "❌ 模型没切过去：{{reason}}"
           },
           "permissionMode": {
@@ -15911,10 +15912,10 @@
           },
           "model": {
             "title": "🤖 换个模型",
-            "currentLineWithEffort": "**当前**：{{label}} · effort `{{effort}}`\n_{{description}}_",
+            "currentLineWithEffort": "**当前**：{{label}} · 推理强度 `{{effort}}`\n_{{description}}_",
             "currentLine": "**当前**：{{label}}\n_{{description}}_",
-            "hint": "点下面切换。我会自动给所选模型用最高 effort 跑",
-            "resolvedWithEffort": "✅ 已切到 {{label}}（effort：{{effort}}）",
+            "hint": "点下面切换。我会自动给所选模型用最高推理强度跑",
+            "resolvedWithEffort": "✅ 已切到 {{label}}（推理强度：{{effort}}）",
             "resolved": "✅ 已切到 {{label}}",
             "failed": "❌ 模型没切过去：{{reason}}"
           },
@@ -16224,11 +16225,11 @@
           },
           "model": {
             "title": "🤖 切换模型",
-            "currentLineWithEffort": "**当前**：{{label}} · effort `{{effort}}`\n_{{description}}_",
+            "currentLineWithEffort": "**当前**：{{label}} · 推理强度 `{{effort}}`\n_{{description}}_",
             "currentLine": "**当前**：{{label}}\n_{{description}}_",
             "hint": "请选择要使用的模型。",
             "resolved": "✅ 已切换到 {{label}}",
-            "resolvedWithEffort": "✅ 已切换到 {{label}}（effort：{{effort}}）",
+            "resolvedWithEffort": "✅ 已切换到 {{label}}（推理强度：{{effort}}）",
             "failed": "❌ 模型切换失败：{{reason}}"
           },
           "permissionMode": {
@@ -19607,7 +19608,7 @@
       "rechecking": "暂时连不上 Codex 账号服务，将于 {{resetAt}} 自动重试。",
       "poolModelLimited": "当前模型的订阅额度已达上限。可以先切换模型。",
       "poolRetryUntil": "可在 {{resetAt}} 后重试。",
-      "poolOtherSignedOut": "另有订阅账号已登出，可在执行任务的电脑上重新登录后重试。",
+      "poolOtherSignedOut": "另有订阅账号已退出登录，可在执行任务的电脑上重新登录后重试。",
       "poolUnavailable": "当前模型没有可用的订阅账号。请切换模型，或在执行任务的电脑上检查账号状态。",
       "limited": "此任务使用的订阅账号用量已达上限。可等用量重置后重试，或选择其他模型来源。",
       "limitedUntil": "此任务使用的订阅账号用量已达上限，预计于 {{resetAt}} 重置。可等重置后重试，或选择其他模型来源。",
@@ -20629,6 +20630,7 @@
           "worktreeRecycleConflictDesc": "存在未解决的 Git 合并冲突，已暂停自动回收。请解决冲突或选择保留目录。",
           "worktreeRecycleSubmoduleDesc": "包含已初始化的 Git 子模块，已暂停自动回收。请手动清理或选择保留目录。",
           "worktreeRecycleMissingDesc": "目录里的 Git 信息已丢失，可能被系统清理或被移动过，已暂停自动回收。不再需要时请手动删除，或选择保留目录。",
+          "worktreeRecycleLockedDesc": "存在 Git 锁文件（如 index.lock 或 locked），已暂停自动回收。确认无 Git 进程运行后清理残留锁文件，再重试或选择保留目录。",
           "worktreeRecycleIdentityDesc": "目录身份需要确认，已暂停自动回收。",
           "worktreeRecycleStorageDesc": "磁盘空间或权限不足，已暂停自动回收。",
           "worktreeRecycleIntegrityDesc": "备份校验失败，已保留原目录等待处理。",
