@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
-import type { JSONContent } from '@tiptap/core';
+import { stripDraftProjectMentions } from '../lib/draftProjectMentions';
 import { clearDraft, getDraft, saveDraft } from '@/lib/composerDraftStore';
 
 import type { Effort, ProviderView } from '@cindy/model-providers';
@@ -18,6 +18,7 @@ import { modelCatalogKey } from '../../../../shared/controlledModelCatalog';
 import {
   calibrateDraftModel,
   filterHealthyDraftProviders,
+  isFallbackOnlyDefaultProvider,
   pickDraftProviderForModel,
   resolveDraftFastProviderId,
   resolveDraftProviderForModel,
@@ -32,7 +33,14 @@ import {
 } from '../deviceLinkDraftDefaults';
 import { isSameNewMakerDevice } from '../lib/newMakerRouteState';
 import { isCloudDeviceId } from '@cindy/device-link';
-import { getRemoteDraftEngineConfirmation, rememberRemoteDraftDefaults } from '../remoteDraftDefaultsCache';
+import {
+  applyPendingRemoteDraftPermission,
+  forgetRemoteDraftDefaults,
+  getRemoteDraftEngineConfirmation,
+  rememberRemoteDraftDefaults,
+  rememberRemoteDraftPermission,
+  rollbackRemoteDraftPermission,
+} from '../remoteDraftDefaultsCache';
 
 const source = ts.createSourceFile(
   'NewMakerDraftRoute.tsx',
@@ -172,7 +180,7 @@ function harness(options: {
     agentCatalogProviders: [provider('source', ['low'])],
     isSameNewMakerDevice, normalizeDbAgentKind, resolveDeviceLinkDraftDefaults,
     parseDeviceProvidersPayload, extractIpcError, patchDraft, setRemoteDraftState,
-    getRemoteDraftEngineConfirmation, rememberRemoteDraftDefaults, wtPreferenceTransactionRef: { current: null },
+    getRemoteDraftEngineConfirmation, rememberRemoteDraftDefaults, applyPendingRemoteDraftPermission, wtPreferenceTransactionRef: { current: null },
     window: { electronAPI: { deviceLink: { invoke } } },
     setDlSel: (next: DeviceLinkDraftSelection | null | ((prev: DeviceLinkDraftSelection | null) => DeviceLinkDraftSelection | null)) => {
       current = typeof next === 'function' ? next(current) : next;
@@ -185,10 +193,7 @@ function harness(options: {
     wtBranchSyncRef: { current: null }, wtBranchPreferenceErrorRef: { current: false },
     wtPreferenceWriteSeqRef: { current: 0 }, wtPreferenceSavingRef: { current: false },
     stripProjectRelativeMentions: callback<(deviceChanged?: boolean) => void>('stripProjectRelativeMentions', {
-      getComposerDraft: getDraft, saveComposerDraft: saveDraft, NEW_MAKER_DRAFT_KEY: 'target-roster-regression',
-      stripLocalMentionChips: compile<(node: JSONContent | null, deviceChanged?: boolean) => JSONContent | null>(
-        'stripLocalMentionChips', node => ts.isFunctionDeclaration(node)
-          && node.name?.text === 'stripLocalMentionChips' ? node : undefined, {}),
+      stripDraftProjectMentions, NEW_MAKER_DRAFT_KEY: 'target-roster-regression',
     }),
     evictDeviceCapabilities: vi.fn(), evictDeviceProviders: vi.fn(), evictDeviceGitSafetySettings: vi.fn(),
     prefetchDeviceCapabilities: vi.fn(), prefetchDeviceProviders: vi.fn(), prefetchDeviceGitSafetySettings: vi.fn(),
@@ -196,7 +201,7 @@ function harness(options: {
     setWtBaseRepo: vi.fn(), setWtSourceBranch: vi.fn(), setWtSupportsRecoveryKeyDiscard: vi.fn(),
     setWtConfirmedIneligible: vi.fn(), setWtPreferenceSaving: vi.fn(),
     setWtOneOff: vi.fn(), setWtExistingWorktree: vi.fn(), setWtUseMainOnce: vi.fn(),
-    setRemoteDraftPluginEngine: vi.fn(), setRemoteDraftModelGroup: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
+    setRemoteDraftPluginEngine: vi.fn(), setRemoteDraftModelGroup: vi.fn(), setRemoteDraftPermission: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
     confirmedEngineRef: { current: null }, setConfirmedEngine: vi.fn(),
     prepareLocalWorkdirModelRestore: () => ({ draftFields: {} }),
   };
@@ -206,12 +211,14 @@ function harness(options: {
     invoke, patchDraft, setRemoteDraftState, recordRecentDeviceUsage, defaults, dlSeedKeyRef,
     evictDeviceCapabilities: bindings.evictDeviceCapabilities,
     evictDeviceProviders: bindings.evictDeviceProviders,
+    setRemoteDraftPermission: bindings.setRemoteDraftPermission,
     changeDevice: () => callback<(id: string, name: string) => void>('handleDeviceChange', {
       ...bindings, applyDraftTarget,
       sendInFlightRef: { current: false }, directoryRecoveryRef: { current: null },
       effectiveWorkingDir: bindings.draft.workingDir,
       getLastDeviceTaskWorkspace: () => null,
       resolveDeviceSwitchWorkspace: () => ({ workingDir: null, remoteHostId: null, explicitNoProject: true }),
+      visibleWorkingDir: (workingDir: string | null) => workingDir,
       getDefaultNewTaskWorkingDir: () => null,
     })('target-device', 'Target'),
     current: () => current,
@@ -239,8 +246,25 @@ describe('remote project draft catalog ownership', () => {
       h.changeDevice();
       expect(taskDraft.getDraft().deviceLinkDeviceId).toBe('target-device');
       expect(taskDraft.getDraft().collab).toEqual({ enabled: false, worker: 'codex' });
+      expect(h.setRemoteDraftPermission).toHaveBeenCalledWith(null);
     } finally {
       taskDraft.clearDraft();
+    }
+  });
+
+  it('clears remote draft permission on device change and overlays pending permission onto remoteSnapshot defaults', async () => {
+    const token = rememberRemoteDraftPermission('target-device', 'bypassPermissions');
+    try {
+      const h = harness({ previous: selection('low') });
+      await h.add();
+      expect(h.setRemoteDraftPermission).toHaveBeenCalledWith(null);
+      expect(h.setRemoteDraftState).toHaveBeenCalledWith({
+        status: 'ready',
+        value: expect.objectContaining({ permissionMode: 'bypassPermissions' }),
+      });
+    } finally {
+      rollbackRemoteDraftPermission('target-device', token);
+      forgetRemoteDraftDefaults('target-device');
     }
   });
 
@@ -314,6 +338,7 @@ describe('remote project draft catalog ownership', () => {
         getLastDeviceTaskWorkspace,
         rememberDeviceTaskWorkspace,
         resolveDeviceSwitchWorkspace,
+        visibleWorkingDir: (workingDir: string | null) => workingDir,
         getDefaultNewTaskWorkingDir: () => null,
         applyDraftTarget,
       };
@@ -454,7 +479,7 @@ describe('Agent location chosen on a controlled new-task draft', () => {
     const select = callback<(selection: unknown) => void>('handleUnifiedDraftSelect', {
       localModelIssue: null, localAlternate: null, setAlternateModel: vi.fn(), usesDeviceCatalog: true, pushActiveDraftPref,
       setDraftFavoriteAnchor: vi.fn(), getDraft: () => ({}), switchVendor: vi.fn(), setDlSel: vi.fn(),
-      setRemoteDraftPluginEngine: vi.fn(), setRemoteDraftModelGroup: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
+      setRemoteDraftPluginEngine: vi.fn(), setRemoteDraftModelGroup: vi.fn(), setRemoteDraftPermission: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
       clearPendingLocalWorkdirModelRestore: vi.fn(), rememberLocalWorkdirModelChoice: vi.fn(),
       normalizeDbAgentKind, dbToMakerAgentKind, modelCatalogKey, patchDraft,
       effectiveAgentDeviceId: undefined, effectiveDeviceLinkDeviceId: 'task-device', isDeviceLinkDraft: true, deviceLinkInitial: null,
@@ -539,6 +564,7 @@ describe('new task model resolves against the catalog it will use', () => {
       calibrateDraftModel,
       chatEligibleSourcesForModel,
       filterHealthyDraftProviders,
+      isFallbackOnlyDefaultProvider,
       pickDraftProviderForModel,
       isModelEnabled: () => true,
       sshCodexDraftHostId: null,
@@ -578,6 +604,20 @@ describe('new task model resolves against the catalog it will use', () => {
       rememberedModel: 'shared-model',
     });
     expect(result.model).toBe('shared-model');
+  });
+
+  it.each([false, true])('keeps remembered xAI on the target only when chosen by the user (%s)', (rememberedChosenByUser) => {
+    const result = calibrate({
+      targetProviders: [providerWithModel('xai', 'grok-4.6'), providerWithModel('shared-source', 'shared-model')],
+      localProviders: [providerWithModel('local-source', 'local-model')],
+      draftModel: 'local-model',
+      rememberedModel: 'grok-4.6',
+      rememberedProviderId: 'xai',
+      rememberedChosenByUser,
+    });
+    expect(result).toEqual(rememberedChosenByUser
+      ? { model: 'grok-4.6', providerId: 'xai' }
+      : { model: 'shared-model', providerId: 'shared-source' });
   });
 
   it('yields an automatically seeded source that failed discovery to a healthy source', () => {
@@ -991,6 +1031,32 @@ describe('new task model falls back when the seeded model is empty', () => {
       localEffort: 'high',
       rememberedEffort: 'medium',
     })).toEqual({ model: 'shared-model', effort: 'medium' });
+  });
+});
+
+describe('agent-device draft permission', () => {
+  it('uses the capability-aligned device-link selection before the raw remote permission', () => {
+    const value = compile<string>(
+      'chatInitialPermissionMode',
+      (node) => ts.isVariableDeclaration(node) && node.name.getText(source) === 'chatInitialPermissionMode'
+        ? node.initializer
+        : undefined,
+      {
+        isDeviceLinkDraft: true,
+        draft: { vendor: 'codex' },
+        remoteDraftPermissionForDevice: null,
+        remoteFixedPermission: null,
+        effectiveAgentDeviceId: 'agent-1',
+        remoteDraftState: { value: { permissionMode: 'ask' } },
+        deviceLinkInitial: { permissionMode: 'bypassPermissions' },
+        chatPrefs: { permissionMode: 'ask' },
+        capabilities: {
+          permissionModes: [{ id: 'ask' }, { id: 'auto' }, { id: 'bypassPermissions' }],
+        },
+        resolveBuiltinVendorPermissionMode: taskDraft.resolveBuiltinVendorPermissionMode,
+      },
+    );
+    expect(value).toBe('bypassPermissions');
   });
 });
 
@@ -1440,7 +1506,7 @@ describe('the remote draft holder follows the displayed model', () => {
     const select = callback<(selection: unknown) => void>('handleUnifiedDraftSelect', {
       ...bindings, localModelIssue: null, localAlternate: null, setAlternateModel: vi.fn(),
       setDraftFavoriteAnchor: vi.fn(), getDraft: () => ({}), switchVendor: vi.fn(),
-      setRemoteDraftPluginEngine: vi.fn(), setRemoteDraftModelGroup: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
+      setRemoteDraftPluginEngine: vi.fn(), setRemoteDraftModelGroup: vi.fn(), setRemoteDraftPermission: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
       clearPendingLocalWorkdirModelRestore: vi.fn(), rememberLocalWorkdirModelChoice: vi.fn(),
       normalizeDbAgentKind, dbToMakerAgentKind, setDlSel: vi.fn(), patchDraft: vi.fn(),
       catalogDeviceId: 'target-device', usesDeviceCatalog: true,
@@ -1481,7 +1547,7 @@ describe('the remote draft holder follows the displayed model', () => {
         resolveDeviceLinkDraftDefaults, setDlSel: vi.fn(), pushActiveDraftPref,
         dlSel: staleHolder, deviceLinkInitial: staleHolder, isCloudDeviceId,
         markDefaultTupleCustomized: vi.fn(), patchActiveTuplePrefs: vi.fn(),
-        setRemoteDraftPluginEngine: vi.fn(), setRemoteDraftModelGroup: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
+        setRemoteDraftPluginEngine: vi.fn(), setRemoteDraftModelGroup: vi.fn(), setRemoteDraftPermission: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
       clearPendingLocalWorkdirModelRestore: vi.fn(), rememberLocalWorkdirModelChoice: vi.fn(), localAlternate: null,
       });
     handleModelDidChange('shared-model');
@@ -1594,7 +1660,7 @@ describe('the seeded source is pinned only by an explicit model or source choice
       dlPluginEngine: null,
       isDeviceLinkDraft: false,
       effectiveDeviceLinkDeviceId: undefined,
-      setRemoteDraftPluginEngine: vi.fn(), setRemoteDraftModelGroup: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
+      setRemoteDraftPluginEngine: vi.fn(), setRemoteDraftModelGroup: vi.fn(), setRemoteDraftPermission: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
       clearPendingLocalWorkdirModelRestore: vi.fn(), rememberLocalWorkdirModelChoice: vi.fn(),
     };
     const explicitProviderId = () => callback<() => string | null>('explicitDraftProviderId', {

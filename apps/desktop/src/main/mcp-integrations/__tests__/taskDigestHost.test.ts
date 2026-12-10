@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-const state = vi.hoisted(() => ({ rows: [] as unknown[], stored: vi.fn() }));
+const state = vi.hoisted(() => ({ rows: [] as unknown[], stored: vi.fn(), dbError: null as Error | null }));
 vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzle: {
-  select: () => ({ from: () => ({ where: () => ({ limit: async () => state.rows }) }) }),
+  select: () => ({ from: () => ({ where: () => ({ limit: async () => { if (state.dbError) throw state.dbError; return state.rows; } }) }) }),
 } }) }));
 vi.mock('../../localDb/schema.js', () => ({ sessions: {}, botProfileVersions: {}, botSessionLinks: {} }));
 vi.mock('../../maker-host/active-catalog.js', () => ({ getActiveCatalog: () => null }));
@@ -38,7 +38,47 @@ function setup(phase = 'error', errorStatus: number | null = 502) {
   const deps = createDesktopTaskDigestDeps(host);
   return { host, deps, read: createTaskDigestReader(deps) };
 }
-beforeEach(() => { state.rows = [{ ...row }]; state.stored.mockReset().mockResolvedValue(null); });
+beforeEach(() => { state.rows = [{ ...row }]; state.dbError = null; state.stored.mockReset().mockResolvedValue(null); });
+
+describe('desktop task digest lookup failures', () => {
+  it('distinguishes missing and deleted rows without masking read errors or crossing history scope', async () => {
+    const { deps, host } = setup();
+    const registry = new XdtHelperToolRegistry();
+    const unexpectedHistoryRead = async () => { throw new Error('Unexpected history read'); };
+    registerGetTaskDigestTool(registry, {
+      history: {
+        listWorkdirs: unexpectedHistoryRead, listSessions: unexpectedHistoryRead,
+        getMessages: unexpectedHistoryRead, searchChatHistory: unexpectedHistoryRead,
+        taskDigest: createTaskDigestReader(deps),
+        resolveSessionScope: async () => ({ ok: true, sessionIds: ['missing', 'gone', 'fixture-device::missing', 'fixture-device::offline'] }),
+      },
+      getSessionContext: () => ({ sessionId: 'fixture-caller', agentKind: 'codex', workingDir: '/synthetic' }),
+    });
+    const call = async (session_id: string) => {
+      const response = await registry.call('get_task_digest', { session_id });
+      expect(response.isError).toBe(true);
+      const block = response.content[0];
+      if (block.type !== 'text') throw new Error('Expected digest JSON');
+      return JSON.parse(block.text);
+    };
+    state.rows = [];
+    expect(await call('missing')).toEqual({ ok: false, errorCode: 'NOT_FOUND', data: { hint: '没有找到这件任务，请先核对任务 ID。' } });
+    state.rows = [{ ...row, status: 'deleted' }];
+    expect(await call('gone')).toEqual({ ok: false, errorCode: 'NOT_FOUND', data: { hint: '这件任务已删除。' } });
+    state.dbError = new Error('database not ready');
+    await expect(registry.call('get_task_digest', { session_id: 'missing' })).rejects.toBe(state.dbError);
+    expect(await call('denied')).toEqual({ ok: false, errorCode: 'HISTORY_SCOPE_DENIED', data: {
+      hint: '这件任务不在你可读取的范围内。', denied_session_ids: ['denied'],
+    } });
+    vi.mocked(host.invokeRemote).mockResolvedValueOnce({ ok: true, result: null });
+    expect(await call('fixture-device::missing')).toEqual({ ok: false, errorCode: 'NOT_FOUND', data: { hint: '那台电脑上没有这件任务' } });
+    vi.mocked(host.invokeRemote).mockRejectedValueOnce(new Error('DEVICE_OFFLINE'));
+    expect(await call('fixture-device::offline')).toEqual({ ok: false, errorCode: 'REMOTE_UNAVAILABLE', data: {
+      hint: '读不到那台电脑上的任务(可能离线或未允许远程控制):DEVICE_OFFLINE',
+    } });
+    expect(host.getSessionRuntime).not.toHaveBeenCalled();
+  });
+});
 
 describe('desktop task digest route identity', () => {
   it.each([

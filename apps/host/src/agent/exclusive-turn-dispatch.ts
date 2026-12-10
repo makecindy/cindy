@@ -1,3 +1,5 @@
+export class ReviewInputPausedError extends Error {}
+
 export interface ExclusiveTurnReservation<Session> {
   readonly session: Session;
   readonly generation: number;

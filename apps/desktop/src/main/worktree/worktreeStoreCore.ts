@@ -28,6 +28,7 @@ export interface SafeDirectoryCleanupStoreBackend {
 
 export interface WorktreeStorePorts {
   getStore(): WorktreesStoreBackend;
+  getSnapshotStore(): Pick<WorktreesStoreBackend, 'get'>;
   getCleanupStore(): SafeDirectoryCleanupStoreBackend;
   getOwnerStamp(): DataOwnerPushStamp;
 }
@@ -50,6 +51,9 @@ function stampOwner(owner: DataOwnerPushStamp, meta: WorktreeMeta, previous?: Wo
 export interface WorktreeStoreSetOptions {
   syncDb?: boolean;
   owner?: DataOwnerPushStamp;
+  assertWriteAllowed?: () => void;
+  syncWorktreePath?: (sessionId: string, worktreePath: string | null) => Promise<void>;
+  expectedGeneration?: string | null;
 }
 
 export function captureOwnerStamp(): DataOwnerPushStamp {
@@ -167,10 +171,24 @@ export async function set(
 ): Promise<void> {
   if (!sessionId) throw new Error('worktreeStore.set: sessionId is required');
   const owner = options?.owner ?? storePorts().getOwnerStamp();
-  await mutateRegistry((map) => { map[sessionId] = stampOwner(owner, meta, map[sessionId]); }, beforeMutation);
+  const expected = options?.expectedGeneration;
+  await mutateRegistry(
+    (map) => { map[sessionId] = stampOwner(owner, meta, registeredMeta(map, sessionId)); },
+    beforeMutation,
+    {
+      assertWriteAllowed: options?.assertWriteAllowed,
+      assertRegistry: expected === undefined ? undefined : (map) => {
+        const previous = registeredMeta(map, sessionId);
+        if (expected === null ? previous !== undefined : previous?.generation !== expected) {
+          throw new Error('Worktree registration changed before publication');
+        }
+      },
+    },
+  );
   if (options?.syncDb === false || !isCurrentOwner(owner)) return;
+  options?.assertWriteAllowed?.();
   try {
-    await setWorktreePathInDb(sessionId, meta.path);
+    await (options?.syncWorktreePath ?? setWorktreePathInDb)(sessionId, meta.path);
   } catch (err) {
     log.warn(
       `[worktreeStore] DB sync failed for session ${sessionId}:`,
@@ -183,13 +201,14 @@ export async function del(
   sessionId: string,
   expected?: Pick<WorktreeMeta, 'path' | 'generation'>,
   beforeMutation?: () => void | Promise<void>,
+  assertWriteAllowed?: () => void,
 ): Promise<void> {
   if (!sessionId) return;
   await mutateRegistry((map) => {
     const current = map[sessionId];
     if (expected && (!current || current.path !== expected.path || current.generation !== expected.generation)) return;
     delete map[sessionId];
-  }, beforeMutation);
+  }, beforeMutation, { assertWriteAllowed });
 }
 
 export async function replace(
@@ -225,17 +244,37 @@ export async function replace(
   }
 }
 
+interface RegistryWriteGuards {
+  assertWriteAllowed?: () => void;
+  assertRegistry?: (map: Record<string, WorktreeMeta>) => void;
+}
+
+function registeredMeta(map: Record<string, WorktreeMeta>, sessionId: string): WorktreeMeta | undefined {
+  return Object.hasOwn(map, sessionId) ? map[sessionId] : undefined;
+}
+
 async function mutateRegistry(
   mutate: (map: Record<string, WorktreeMeta>) => void,
   beforeMutation?: () => void | Promise<void>,
+  guards: RegistryWriteGuards = {},
 ): Promise<void> {
   const uid = typeof process.getuid === 'function' ? process.getuid() : 0;
+  const admittedMap = (): Record<string, WorktreeMeta> => {
+    guards.assertWriteAllowed?.();
+    const map = readMap();
+    guards.assertRegistry?.(map);
+    return map;
+  };
   await withCrossProcessLock(path.join(os.tmpdir(), `cindy-worktree-registry-${uid}.lock`),
-    { label: 'worktree-registry' }, async (status) => {
+    { label: 'worktree-registry', beforeAttempt: guards.assertWriteAllowed }, async (status) => {
       if (!status.held) throw new Error('worktree registry is busy');
-      const pending = beforeMutation?.();
-      if (pending) await pending;
-      const map = readMap();
+      if (beforeMutation) {
+        guards.assertWriteAllowed?.();
+        guards.assertRegistry?.(normalizeWorktreeRegistry(storePorts().getSnapshotStore().get('worktrees', {})));
+        const pending = beforeMutation();
+        if (pending) await pending;
+      }
+      const map = admittedMap();
       mutate(map);
       writeMap(map);
     });

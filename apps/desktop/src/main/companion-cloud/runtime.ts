@@ -1,5 +1,4 @@
 import type { DeliverToCanonical } from './directRoom.js';
-import { isMissingBotModelError } from '../../shared/ipc-errors.js';
 import { randomUUID } from 'node:crypto';
 import {
   COMPANION_CLOUD_LEGACY_SKILL_MAX_BODY_BYTES, COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION, COMPANION_CLOUD_SKILL_SOURCE_VERSION,
@@ -35,10 +34,10 @@ import { assertCompanionIdentity, CompanionIdentityConflict, materializeCompanio
 import { createCompanionMirror, type CompanionMediaUpload, type CompanionMirrorAttachment, type CompanionMirrorCursor, type CompanionMirrorRow } from './mirror.js';
 import { createCompanionTranscriptCache, readAllRoomMessages, searchCompanionRooms, transcriptPageOf, type CompanionRoomSearchFilter, type CompanionRoomSearchResult } from './room.js';
 import { resolveCompanionSkillFiles } from './skillFiles.js';
-import { isCindyCompanion, mergeCompanionsInto, readProfileSnapshot } from './merge.js';
+import { flushCompanionMergeSource, isCindyCompanion, mergeCompanionsInto, readProfileSnapshot } from './merge.js';
 import { importCloudHistory } from './materialize.js';
 import type { CompanionCloudState } from './state.js';
-import { chatRejection, errorCode, isUnreachable, type CompanionApi, type CompanionLog } from './types.js';
+import { chatRejection, errorCode, isCompanionModelUnavailableError, isUnreachable, structuredErrorCode, type CompanionApi, type CompanionLog } from './types.js';
 import { createCompanionStore, readCompanionRestoreValue, readPreference, type CompanionStoreTransfer } from './store.js';
 import { COMPANION_PROFILE_KEY, COMPANION_READ_INCOMPLETE, COMPANION_SKILL_FILES_PREFIX, COMPANION_SKILL_PREFIX, COMPANION_VALUE_TOO_LARGE, canonicalJson, createCompanionUploader, isCompanionProfileSnapshot, type CompanionPreferenceValue } from './uploader.js';
 
@@ -115,7 +114,8 @@ export interface CompanionCloudRuntime {
   retire: (botId: string) => Promise<void>;
   retireHere: (botId: string, expectedActorId: string) => Promise<boolean>;
   isShadowed: (botId: string) => boolean;
-  installConfirmed: (botId: string) => boolean;
+  installConfirmed: (botId: string, actorId?: string) => boolean;
+  waitForInstallCheck: (botId: string, actorId: string) => Promise<void>;
   shadowIds: () => string[];
   setCloudSync: (botId: string, enabled: boolean, options?: CompanionCloudSyncOptions) => Promise<CompanionCloudActionResult>;
   localOnly: () => CompanionLocalOnly[];
@@ -167,6 +167,7 @@ function actionFailure(error: unknown, fallback: 'FAILED' | 'OFFLINE' = 'FAILED'
   if (error instanceof BotProfileSourceTooLong) return { ok: false, code: 'FAILED', profileFailure: error.failure };
   if (error instanceof CompanionIdentityConflict) return { ok: false, code: 'LOCAL_CINDY_CONFLICT' };
   if (error instanceof Error && error.message === 'PROFILE_SNAPSHOT_MISSING') return { ok: false, code: 'PROFILE_SNAPSHOT_MISSING' };
+  if (isCompanionModelUnavailableError(error)) return { ok: false, code: 'MODEL_UNAVAILABLE' };
   const conflict = chatRejection(error, 409, 'HOME_DEVICE_CONFLICT');
   if (conflict) return { ok: false, code: 'HOME_CONFLICT', homeDeviceId: typeof conflict.homeDeviceId === 'string' ? conflict.homeDeviceId : null };
   return { ok: false, code: isUnreachable(error) ? 'OFFLINE' : fallback };
@@ -297,7 +298,8 @@ export function startCompanionCloud(input: {
     signal: aborts.signal,
   };
   type InstallOwner = 'mine' | 'other' | 'handed';
-  const installs = new Map<string, { owner: InstallOwner | 'pending'; checkedAt: number }>();
+  const installs = new Map<string, { actorId: string; owner: InstallOwner | 'pending'; checkedAt: number }>();
+  const installChecks = new Map<string, { actorId: string; promise: Promise<void> }>();
   const installId = input.host.installationId?.();
   const installOwner = (botId: string) => installId ? installs.get(botId)?.owner : 'mine';
   const pick = (only: Set<string> | null) => input.bots()
@@ -315,8 +317,9 @@ export function startCompanionCloud(input: {
     { fallback, stage }: { fallback?: 'FAILED' | 'OFFLINE'; stage?: TakeOverFailureStage } = {}): CompanionCloudActionResult {
     const result = actionFailure(error, fallback);
     const reason = errorCode(error);
+    const structured = structuredErrorCode(error);
     input.log?.warn('Companion home change failed', { action, botId,
-      code: /^[A-Z][A-Z0-9_]{0,79}$/.test(reason) ? reason : (result.ok ? 'FAILED' : result.code),
+      code: /^[A-Z][A-Z0-9_]{0,79}$/.test(reason) ? reason : (structured ?? (result.ok ? 'FAILED' : result.code)),
       ...(stage ? { stage } : {}),
       ...(error instanceof CompanionIdentityConflict ? { conflictingBotId: error.conflictingBotId } : {}),
     });
@@ -607,17 +610,18 @@ export function startCompanionCloud(input: {
         if (!chatRejection(error, 409, 'REVISION_CONFLICT')) throw error;
       }
     }
-    installs.set(actor.externalId, { owner, checkedAt: Date.now() });
+    installs.set(actor.externalId, { actorId: actor.id, owner, checkedAt: Date.now() });
     return owner;
   }
 
   function checkInstall(actor: CompanionRuntimeActor) {
     if (!installId) return;
-    const known = installs.get(actor.externalId);
+    const prior = installs.get(actor.externalId);
+    const known = prior?.actorId === actor.id ? prior : undefined;
     if (known && Date.now() - known.checkedAt < INSTALL_RECHECK_MS) return;
-    const checking = { owner: known?.owner ?? 'pending' as const, checkedAt: Date.now() };
+    const checking = { actorId: actor.id, owner: known?.owner ?? 'pending' as const, checkedAt: Date.now() };
     installs.set(actor.externalId, checking);
-    void claimInstall(actor, 'check', backgroundIdentityApi).then(owner => {
+    const promise = claimInstall(actor, 'check', backgroundIdentityApi).then(owner => {
       if (owner === 'handed' && input.host.materializer) scheduleAuto(actor);
       if (owner !== known?.owner) {
         publish();
@@ -635,7 +639,10 @@ export function startCompanionCloud(input: {
       }
       if (deferred) return;
       input.log?.warn('Companion installation check will retry', { actorId: actor.id, code: errorCode(error) });
+    }).finally(() => {
+      if (installChecks.get(actor.externalId)?.promise === promise) installChecks.delete(actor.externalId);
     });
+    installChecks.set(actor.externalId, { actorId: actor.id, promise });
   }
 
   function demoteNow(actor: CompanionRuntimeActor) {
@@ -682,11 +689,13 @@ export function startCompanionCloud(input: {
       autoRetryAt.set(botId, Date.now() + AUTO_RETRY_MS);
       const current = actorOf(botId);
       if (live() && current?.id === actorId && current.homeDeviceId === input.selfDeviceId) {
-        if (isMissingBotModelError(error) && state.isDemoted(botId) && installOwner(botId) === 'mine') {
+        if (isCompanionModelUnavailableError(error) && state.isDemoted(botId) && installOwner(botId) === 'mine') {
           if (missingModelActors.get(botId) !== actorId) {
             profileFailures.delete(botId);
             missingModelActors.set(botId, actorId);
-            input.log?.warn('Companion take-over waiting for a local model', { actorId });
+            input.log?.warn('Companion take-over waiting for a local model', {
+              actorId, code: structuredErrorCode(error) ?? 'MODEL_UNAVAILABLE',
+            });
             publish();
           }
           return;
@@ -783,34 +792,36 @@ export function startCompanionCloud(input: {
     }
   }
 
-  async function syncCopy(actor: CompanionRuntimeActor): Promise<CompanionCloudActionResult> {
-    const home = actor.homeDeviceId;
-    if (!home) return { ok: true };
-    if (home === input.selfDeviceId) {
-      const botId = actor.externalId;
-      const known = state.bot(botId);
-      if (known?.actorId === actor.id && known.demoted && !known.mirror && !known.prefsSeeded
-        && !known.backfill && !known.storeSeeded && !Object.keys(known.prefs).length && !Object.keys(known.stored ?? {}).length
-        && installOwner(botId) === 'mine' && !pick(null).some(bot => bot.botId === botId)) {
-        if (input.paused?.(botId)) return { ok: false, code: 'PAUSED' };
-        if (materializing.has(botId) || await input.host.isBotBusy?.(botId)) return { ok: false, code: 'BUSY' };
-        try {
-          const hasData = await input.host.hasLocalData?.(botId);
-          fence.assertCurrent();
-          if (materializing.has(botId)) return { ok: false, code: 'BUSY' };
-          if (actor.homeDeviceId !== input.selfDeviceId || installOwner(botId) !== 'mine') return { ok: false, code: 'HOME_CONFLICT' };
-          if (hasData === false) return { ok: true };
-        } catch { }
-        return { ok: false, code: 'FAILED' };
-      }
-      return flushOwn(botId);
+  async function flushLocalCopy(actor: CompanionRuntimeActor): Promise<CompanionCloudActionResult> {
+    const botId = actor.externalId;
+    const known = state.bot(botId);
+    if (known?.actorId === actor.id && known.demoted && !known.mirror && !known.prefsSeeded
+      && !known.backfill && !known.storeSeeded && !Object.keys(known.prefs).length && !Object.keys(known.stored ?? {}).length
+      && installOwner(botId) === 'mine' && !pick(null).some(bot => bot.botId === botId)) {
+      if (input.paused?.(botId)) return { ok: false, code: 'PAUSED' };
+      if (materializing.has(botId) || await input.host.isBotBusy?.(botId)) return { ok: false, code: 'BUSY' };
+      try {
+        const hasData = await input.host.hasLocalData?.(botId);
+        fence.assertCurrent();
+        if (materializing.has(botId)) return { ok: false, code: 'BUSY' };
+        if (actor.homeDeviceId !== input.selfDeviceId || installOwner(botId) !== 'mine') return { ok: false, code: 'HOME_CONFLICT' };
+        if (hasData === false) return { ok: true };
+      } catch { }
+      return { ok: false, code: 'FAILED' };
     }
+    return flushOwn(botId);
+  }
+
+  async function syncCopy(actor: CompanionRuntimeActor): Promise<CompanionCloudActionResult> {
     const link = input.host.homeLink;
-    if (!link?.flush) return { ok: true };
-    const version = await link.version(home).catch(() => 0);
-    if (version < COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION) return { ok: true };
-    try { return await link.flush(home, actor.externalId); }
-    catch (error) { return actionFailure(error, 'OFFLINE'); }
+    const flush = link?.flush;
+    return flushCompanionMergeSource({
+      homeDeviceId: actor.homeDeviceId, selfDeviceId: input.selfDeviceId, flushLocal: () => flushLocalCopy(actor),
+      ...(link && flush ? { remote: {
+        version: home => link.version(home), flush: home => flush.call(link, home, actor.externalId),
+        failure: error => actionFailure(error, 'OFFLINE'),
+      } } : {}),
+    });
   }
 
   async function settleBusy(botId: string, whenBusy: CompanionSwitchOptions['whenBusy']): Promise<boolean> {
@@ -1204,6 +1215,16 @@ export function startCompanionCloud(input: {
         autoRetryAt.delete(actor.externalId);
       } catch (error) {
         if (input.assertWriteAccess && !live()) return { ok: false, code: 'REMOTE_RESULT_UNKNOWN' };
+        const current = actorOf(actor.externalId);
+        if (live() && current?.id === actorId && current.homeDeviceId === self
+          && state.isDemoted(actor.externalId) && installOwner(actor.externalId) === 'mine') {
+          if (isCompanionModelUnavailableError(error)) {
+            profileFailures.delete(actor.externalId);
+            missingModelActors.set(actor.externalId, actorId);
+          } else {
+            missingModelActors.delete(actor.externalId);
+          }
+        }
         recordProfileFailure(actor, actorId, error);
         publish();
         return homeActionFailure('takeOver', botId, error, { stage });
@@ -1424,7 +1445,12 @@ export function startCompanionCloud(input: {
     },
 
     isShadowed: botId => state.isDemoted(botId) || installOwner(botId) === 'other',
-    installConfirmed: botId => installOwner(botId) === 'mine',
+    installConfirmed: (botId, actorId) => installOwner(botId) === 'mine'
+      && (!actorId || !installId || installs.get(botId)?.actorId === actorId),
+    async waitForInstallCheck(botId, actorId) {
+      const check = installChecks.get(botId);
+      if (check?.actorId === actorId) await check.promise;
+    },
     shadowIds: () => [...new Set([...state.demotedBotIds(),
       ...[...installs].flatMap(([botId, value]) => value.owner === 'other' ? [botId] : [])])].sort(),
 

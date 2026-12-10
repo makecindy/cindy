@@ -1,6 +1,22 @@
 import { schedulePrTriggers, type Schedule, type Scheduler } from '@cindy/maker-scheduler';
+import { isGithubPrTriggerUrl } from '@cindy/maker-scheduler/pr-trigger';
 import type { SchedulerMcpDeps } from '../types.js';
 import { qualifyRemoteSessionIds } from './_devices.js';
+
+export function prTriggerPreRunHookWarning(schedule: Pick<Schedule, 'prTrigger' | 'preRunHook' | 'manual'>): { message: string } | undefined {
+  const trigger = schedule.prTrigger;
+  if (!trigger || !isGithubPrTriggerUrl(trigger.url) || trigger.change === 'any' || !schedule.preRunHook?.command.trim()) return undefined;
+  const review = trigger.change === 'review' ? 'review 不包含 PR 对话区普通评论。' : '';
+  const message = schedule.manual
+    ? '当前仅按事件触发，只有匹配所选 PR 变化类别时才执行前置检查脚本。' + review + '如需由脚本筛选所有 PR 动态，请改为 any；如需每轮检查，还需开启定时检查。'
+    : '当前 PR 触发条件不是 any，定时轮次仅核对 PR 状态，不运行前置检查脚本；只有匹配所选变化类别时才执行脚本。' + review + '如需每轮执行脚本，请改为 any，由脚本自行筛选。';
+  return { message };
+}
+
+function attachPrTriggerPreRunHookWarning<T extends Schedule>(schedule: T) {
+  const warning = prTriggerPreRunHookWarning(schedule);
+  return warning ? { ...schedule, prTriggerPreRunHookWarning: warning } : schedule;
+}
 
 export interface MultiPrSessionWarning {
   targetSessionId: string;
@@ -53,26 +69,26 @@ export async function attachMultiPrSessionWarningWithList(
   };
 }
 
-export async function attachMultiPrSessionWarning(
+export async function attachPrWarnings(
   scheduler: Pick<Scheduler, 'list'>,
   schedule: Schedule,
-): Promise<Schedule & { multiPrSessionWarning?: MultiPrSessionWarning }> {
-  return attachMultiPrSessionWarningWithList(
+) {
+  return attachPrTriggerPreRunHookWarning(await attachMultiPrSessionWarningWithList(
     () => scheduler.list({ status: 'active' }),
     schedule,
-  );
+  ));
 }
 
-export async function attachRemoteMultiPrSessionWarning(
+export async function attachRemotePrWarnings(
   deps: Pick<SchedulerMcpDeps, 'remote'>,
   deviceId: string,
   data: unknown,
 ): Promise<unknown> {
   if (!deps.remote || !isScheduleLike(data)) return data;
-  return attachMultiPrSessionWarningWithList(async () => {
+  return attachPrTriggerPreRunHookWarning(await attachMultiPrSessionWarningWithList(async () => {
     const res = await deps.remote!.invoke(deviceId, 'list', [{ status: 'active' }]);
     if (!res.ok) return [];
     const qualified = qualifyRemoteSessionIds(res.data, deviceId);
     return Array.isArray(qualified) ? (qualified as Schedule[]) : [];
-  }, data);
+  }, data));
 }

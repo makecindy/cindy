@@ -8,7 +8,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { isDeviceLinkInvoke } from '../device-link/invoke-context.js';
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import { withBotPermissionChange } from './botPermissionDispatch.js';
-import { withSessionPermissionChange } from './sessionPermissionChange.js';
+import { invalidateSessionPermissionRecoveries, withSessionPermissionChange } from './sessionPermissionChange.js';
 import { isSessionPermissionMode } from './sessionPermissionModes.js';
 
 type BroadcastSessionPatched = (sessionId: string, patch: Record<string, unknown>) => void;
@@ -18,7 +18,7 @@ type PersistSessionFields = typeof import('../localDb/ipc/sessions.js').persistS
 export async function commitSessionPermissionModeWith(
   ports: {
     maker: Pick<Maker, 'getSession'>;
-    assertReviewSettingsUnlocked: (sessionId: string) => Promise<void>;
+    assertPermissionSettingsEditable: (sessionId: string) => Promise<void>;
     broadcastSessionPatched: BroadcastSessionPatched;
     syncBotLinkedLanePermissions: (canonicalSessionId: string) => Promise<void>;
     markRemoteSettingPersistedInsideHandler: MarkRemoteSettingPersistedInsideHandler;
@@ -30,7 +30,7 @@ export async function commitSessionPermissionModeWith(
   beforeMutation?: () => Promise<void>,
 ) {
   const {
-    maker, assertReviewSettingsUnlocked, broadcastSessionPatched, syncBotLinkedLanePermissions,
+    maker, assertPermissionSettingsEditable, broadcastSessionPatched, syncBotLinkedLanePermissions,
     markRemoteSettingPersistedInsideHandler, log,
   } = ports;
   const snapshot = getCurrentDbClientSnapshot();
@@ -42,7 +42,7 @@ export async function commitSessionPermissionModeWith(
   return withBotPermissionChange(sessionId, () => withSessionPermissionChange(sessionId, async () => {
     await beforeMutation?.();
     assertOwnerCurrent();
-    await assertReviewSettingsUnlocked(sessionId);
+    await assertPermissionSettingsEditable(sessionId);
     await beforeMutation?.();
     assertOwnerCurrent();
     const [row] = await snapshot!.client.drizzle.select({
@@ -56,7 +56,10 @@ export async function commitSessionPermissionModeWith(
     const crossPluginTemp = !!savedBaseline && !savedBaseline.pendingBotProfileVersion
       && (row.agentKind === 'acp') !== (savedBaseline.agentKind === 'acp');
     await beforeMutation?.();
+    assertOwnerCurrent();
+    const changed = (crossPluginTemp ? savedBaseline.permissionMode : row.permissionMode) !== mode;
     const sess = maker.getSession(sessionId);
+    if (changed) invalidateSessionPermissionRecoveries(sessionId);
     let runtimeChanged = false;
     try {
       if (sess && !crossPluginTemp) {
@@ -76,7 +79,7 @@ export async function commitSessionPermissionModeWith(
       }
       throw error;
     }
-    if ((crossPluginTemp ? savedBaseline.permissionMode : row.permissionMode) !== mode) forgetCredentialGrants(sessionId);
+    if (changed) forgetCredentialGrants(sessionId);
     broadcastSessionPatched(sessionId, { permissionMode: mode });
     await syncBotLinkedLanePermissions(sessionId);
     if (remote) {
@@ -105,12 +108,12 @@ export function createSetSessionPermissionMode(ports: {
 
 export function createSetSessionPlanMode(ports: {
   maker: Pick<Maker, 'getSession'>;
-  assertReviewSettingsUnlocked: (sessionId: string) => Promise<void>;
+  assertPermissionSettingsEditable: (sessionId: string) => Promise<void>;
   persistSessionFields: PersistSessionFields;
   markRemoteSettingPersistedInsideHandler: MarkRemoteSettingPersistedInsideHandler;
   log: Logger;
 }) {
-  const { maker, assertReviewSettingsUnlocked, persistSessionFields, markRemoteSettingPersistedInsideHandler, log } = ports;
+  const { maker, assertPermissionSettingsEditable, persistSessionFields, markRemoteSettingPersistedInsideHandler, log } = ports;
   return async (sessionId: unknown, enabled: unknown) => {
     if (typeof sessionId !== 'string' || typeof enabled !== 'boolean') {
       throwIpcError('INVALID_PARAMS', 'sessionId + enabled required');
@@ -123,13 +126,15 @@ export function createSetSessionPlanMode(ports: {
     };
     return withSessionPermissionChange(sessionId, async () => {
       assertOwnerCurrent();
-      await assertReviewSettingsUnlocked(sessionId);
+      await assertPermissionSettingsEditable(sessionId);
       assertOwnerCurrent();
       const [row] = await snapshot!.client.drizzle.select({planModeEnabled: sessions.planModeEnabled})
         .from(sessions).where(eq(sessions.id, sessionId)).limit(1);
       assertOwnerCurrent();
       if (!row) throwIpcError('NOT_FOUND', 'session not found');
+      const changed = !!row.planModeEnabled !== enabled;
       const sess = maker.getSession(sessionId);
+      if (changed) invalidateSessionPermissionRecoveries(sessionId);
       try {
         if (sess) await sess.setPlanMode(enabled);
         assertOwnerCurrent();
@@ -144,7 +149,7 @@ export function createSetSessionPlanMode(ports: {
         }
         throw error;
       }
-      if (!!row.planModeEnabled !== enabled) forgetCredentialGrants(sessionId);
+      if (changed) forgetCredentialGrants(sessionId);
       if (remote) {
         const result = {};
         markRemoteSettingPersistedInsideHandler(result);

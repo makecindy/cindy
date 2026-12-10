@@ -3,6 +3,7 @@ import { AppPreferenceControl } from './components/AppPreferenceControl';
 import { AppWindowSync } from './components/layout/AppWindowSync';
 import { readLocalWorkerCreationSelection } from './state/workerCreationPrefs';
 import { useModelFavoritesHost } from './state/useModelFavoritesHost';
+import { useComposerDraftHost } from './state/useComposerDraftHost';
 import { getDataOwnerGeneration, isDataOwnerPushStampCurrent, subscribeDataOwnerGeneration } from './contexts/dataOwnerGeneration';
 import { RouterProvider } from 'react-router-dom';
 
@@ -50,6 +51,8 @@ import { GhostConfirmDialogHost } from '@/cindy-brain/GhostConfirmDialogHost';
 import { GhostFormDialogHost } from '@/cindy-brain/GhostFormDialogHost';
 import { PluginModelPickerHost } from '@/cindy-brain/PluginModelPickerHost';
 import { LocalAgentConfirmationHost } from '@/components/LocalAgentConfirmationHost';
+import { MainConfirmationHost } from '@/components/MainConfirmationHost';
+import { RemoteControlConsentHost } from '@/components/RemoteControlConsentHost';
 import { ForgeOidcInstallConfirmHost } from '@/cindy-brain/ForgeOidcInstallConfirmHost';
 import { GhostInstallConsentHost } from '@/cindy-brain/GhostInstallConsentHost';
 const PluginUiHost = lazy(() => import('@/cindy-brain/PluginUiHost').then(module => ({ default: module.PluginUiHost })));
@@ -82,6 +85,7 @@ import {
   applyRemoteDraftModelGroupPreference,
   applyRemoteDraftPluginEnginePreference,
   subscribeDraft,
+  setDraftPermissionMode,
   setEffortForModel,
   setFastModeForModel,
   setWorktreePreference,
@@ -178,7 +182,7 @@ function syncNewMakerPrefs(appDefaultModelRequestId?: string) {
     permissionMode: draft.newChatDefaultPermissionMode ?? cc.permissionMode,
     fastMode: (draft.fastModeByModel[cc.model] ?? false),
     providerId: cc.providerId ?? null,
-  });
+  }, payload.ownerStamp);
   window.electronAPI.syncNewMakerDraft(payload);
 }
 
@@ -266,6 +270,7 @@ export function App() {
   }, []);
 
   useModelFavoritesHost();
+  useComposerDraftHost();
 
   useEffect(() => {
     let applyingReset = false;
@@ -327,6 +332,7 @@ export function App() {
         taskProviderId,
         appDefaultSelection,
         modelGroup,
+        permissionMode,
         deviceId,
         agentDeviceId,
         agentDeviceName,
@@ -340,6 +346,9 @@ export function App() {
         if (!agent) {
           if (active && modelGroup !== undefined) {
             applyRemoteDraftModelGroupPreference(modelGroup);
+          }
+          if (active && permissionMode !== undefined) {
+            setDraftPermissionMode(permissionMode);
           }
           return;
         }
@@ -361,6 +370,9 @@ export function App() {
                 effort,
               });
             }
+            if (permissionMode !== undefined) {
+              setDraftPermissionMode(permissionMode);
+            }
           }
           return;
         }
@@ -376,6 +388,9 @@ export function App() {
             fast,
             markModelChoice: active && markModelChoice !== false,
           });
+          if (active && permissionMode !== undefined) {
+            setDraftPermissionMode(permissionMode);
+          }
           return;
         }
         const vendor = agentKindToVendor(agent);
@@ -411,6 +426,9 @@ export function App() {
           }
           if (modelGroup !== undefined) {
             applyRemoteDraftModelGroupPreference(modelGroup);
+          }
+          if (permissionMode !== undefined) {
+            setDraftPermissionMode(permissionMode);
           }
         }
         if (effort !== undefined) {
@@ -500,6 +518,8 @@ export function App() {
                               <GhostFormDialogHost />
                               <PluginModelPickerHost />
                               <LocalAgentConfirmationHost />
+                              <MainConfirmationHost />
+                              <RemoteControlConsentHost />
                               <ForgeOidcInstallConfirmHost />
                               <GhostInstallConsentHost />
                               {!isSecondaryWindow() && !isSidebarWindow() && <SetupMigrationHost />}

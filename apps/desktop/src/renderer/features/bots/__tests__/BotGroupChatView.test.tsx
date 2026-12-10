@@ -12,7 +12,7 @@ import userEvent from '@testing-library/user-event';
 import { shareSelectionStore } from '@/components/chat/shareSelectionStore';
 import { MarkdownMermaidBlock } from '@/components/chat/MarkdownMermaidBlock';
 import { prepareShareMessageClone, queryShareableMessageIds } from '@/lib/shareConversationImage';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { captureDraftDiscardToken, clearDraft, getAllDraftAttachmentUrls, getDraft, getDraftPresence, isDraftDiscardTokenCurrent, saveDraft } from '@/lib/composerDraftStore';
 import { FeatureSidebarSlotProvider, useFeatureContentHeader } from '../../feature-context';
@@ -147,6 +147,14 @@ vi.mock('../BotGroupPendingInteraction', () => ({
 vi.mock('../BotGroupTaskCard', () => ({
   BotGroupTaskCard: ({ task, owned }: { task: { title: string }; owned: boolean }) => (
     <div data-testid="bot-group-task" data-owned={String(owned)}>{task.title}</div>
+  ),
+  BotGroupMessageTasks: ({ liveTasks, process }: { liveTasks?: Array<{ taskId: string; title: string }>; process?: { startedTasks?: Array<{ taskId: string }> } }) => (
+    liveTasks?.length || process?.startedTasks?.length ? (
+      <div data-testid="bot-group-task-entries">
+        {liveTasks?.map(t => <div key={t.taskId} data-testid="bot-group-live-task">{t.title}</div>)}
+        {process?.startedTasks?.map(task => <div key={task.taskId}>{task.taskId}</div>)}
+      </div>
+    ) : null
   ),
 }));
 vi.mock('../BotAvatar', () => ({
@@ -354,6 +362,17 @@ function groupView() {
 function renderView() {
   return render(groupView());
 }
+
+it.each([false, true])('renders a private task entry inside the personal reply (topic mode: %s)', async topicMode => {
+  const group = detail({ serverBacked: true, ...(topicMode ? { chatMode: 'topic', topicPostPermission: 'all' } : {}) });
+  group.messages = [msg({ isSelf: true, content: '我来处理',
+    process: { groupId: group.id, executionId: 'exec', sessionId: 'opener', clientId: 'turn', startedTasks: [{ taskId: 'private-task' }] },
+  })];
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group });
+  renderView();
+  const bubble = await screen.findByTestId(topicMode ? 'bot-group-topic-card' : 'bot-group-self-bubble');
+  expect(within(bubble).getByTestId('bot-group-task-entries').textContent).toBe('private-task');
+});
 
 it('refreshes the open group header when only the group photo changes', async () => {
   const group = detail({ serverBacked: true, avatarUrl: null });
@@ -2364,6 +2383,18 @@ describe('BotGroupChatView', () => {
     expect((preview as HTMLTextAreaElement).value).toBe(text);
     expect((preview as HTMLTextAreaElement).readOnly).toBe(true);
     expect(document.querySelector('[data-bot-group-message-id="long-bot"]')?.textContent).toContain('line 23');
+  });
+
+  it('restores a title-only topic draft when returning to the group', async () => {
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, chatMode: 'topic', topicPostPermission: 'all' }) });
+    const view = renderView();
+    fireEvent.click(await screen.findByTestId('bot-group-new-topic-button'));
+    fireEvent.change(screen.getByTestId('bot-group-topic-title-input'), { target: { value: 'Draft headline' } });
+    view.unmount();
+    expect(getDraftPresence(botGroupAttachmentScope('g1'))).toBe(true);
+    renderView();
+    fireEvent.click(await screen.findByTestId('bot-group-new-topic-button'));
+    expect((screen.getByTestId('bot-group-topic-title-input') as HTMLInputElement).value).toBe('Draft headline');
   });
 
   it('keeps surrounding text and restores the complete folded draft', async () => {
@@ -4864,7 +4895,7 @@ it.each(['End', 'wheel'])('acknowledges short main-group replies on explicit %s 
     });
     expect(scroller.scrollTop).toBe(0);
     expect(getBotLastReadAt(botGroupReadKey('g1'))).toBe(1200);
-    expect(manage).toHaveBeenCalledExactlyOnceWith({ groupId: 'g1', action: { type: 'read', messageId: 'short-new-reply', failureReadAt: 0 } });
+    expect(manage).toHaveBeenCalledExactlyOnceWith({ groupId: 'g1', action: { type: 'read', messageId: 'short-new-reply' } });
     act(() => { fireEvent.keyDown(scroller, { key: 'End' }); fireEvent.wheel(scroller, { deltaY: 80 }); });
     expect(manage).toHaveBeenCalledTimes(1);
   } finally { view.unmount(); focus.mockRestore(); resetBotReadStateForTests(); }
@@ -4886,12 +4917,12 @@ it('acknowledges a Bot’s plan card at the tail, the same range the unread badg
   } finally { focus.mockRestore(); resetBotReadStateForTests(); view.unmount(); }
 });
 
-it('acknowledges newer room failures even when their sources are outside the current page', async () => {
+it('keeps ordinary read receipts independent of off-page failures', async () => {
   resetBotReadStateForTests();
   const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
   const manage = vi.fn().mockResolvedValue({ ok: true });
   window.electronAPI.maker.chatServer.manage = manage;
-  const prompt = msg({ id: 'm1', sequence: 1, authorKind: 'user', isSelf: true, content: '@Cindy check', createdAt: 100 });
+  const prompt = msg({ id: 'm1', sequence: 1, serverSequence: '1', authorKind: 'user', isSelf: true, content: '@Cindy check', createdAt: 100 });
   const base = detail({
     serverBacked: true,
     serverUnread: { count: 0, mentioned: false },
@@ -4912,7 +4943,7 @@ it('acknowledges newer room failures even when their sources are outside the cur
       scrollTop: { configurable: true, get: () => 0, set: () => {} },
     });
     act(() => window.dispatchEvent(new Event('focus')));
-    expect(manage).toHaveBeenCalledExactlyOnceWith({ groupId: 'g1', action: { type: 'read', messageId: 'm1', failureReadAt: 200 } });
+    expect(manage).toHaveBeenCalledExactlyOnceWith({ groupId: 'g1', action: { type: 'read', messageId: 'm1', readSeq: '1' } });
 
     await act(async () => mocks.pushes.forEach(push => push({ groupId: 'g1', change: 'messages' })));
     act(() => window.dispatchEvent(new Event('focus')));
@@ -4933,13 +4964,13 @@ it('acknowledges newer room failures even when their sources are outside the cur
     });
     await act(async () => mocks.pushes.forEach(push => push({ groupId: 'g1', change: 'messages' })));
     act(() => window.dispatchEvent(new Event('focus')));
-    expect(manage).toHaveBeenCalledTimes(2);
+    expect(manage).toHaveBeenCalledTimes(1);
 
     mocks.getBotGroup.mockResolvedValue({ ok: true, group: { ...base, latestFailureAt: 800 } });
     await act(async () => mocks.pushes.forEach(push => push({ groupId: 'g1', change: 'messages' })));
     act(() => window.dispatchEvent(new Event('focus')));
-    expect(manage).toHaveBeenCalledTimes(3);
-    expect(manage).toHaveBeenLastCalledWith({ groupId: 'g1', action: { type: 'read', messageId: 'm1', failureReadAt: 800 } });
+    expect(manage).toHaveBeenCalledTimes(1);
+    expect(manage).toHaveBeenLastCalledWith({ groupId: 'g1', action: { type: 'read', messageId: 'm1', readSeq: '1' } });
   } finally { view.unmount(); focus.mockRestore(); resetBotReadStateForTests(); }
 });
 
@@ -8991,6 +9022,51 @@ describe('sidebar topic reply navigation', () => {
     await waitFor(() => expect(document.querySelector('img[src="cindy-media://blobs/live.png"]')).toBeTruthy());
     expect(screen.getByText('Edited live 201')).toBeTruthy();
     expect(screen.queryByText('Latest 1101')).toBeNull();
+  });
+
+  it.each([
+    ['pointer', 'group-thread-list'], ['wheel', 'group-thread-list'], ['pointer', 'web-browser'],
+  ] as const)('reads a visible main failure on %s interaction with the native %s tab open', async (input, kind) => {
+    const { addTab, closeTab, getBucket } = await import('@/features/right-sidebar/store');
+    const readState = await import('../botReadState');
+    const report = vi.spyOn(readState, 'acknowledgeGroupFailure');
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const session = 'bot-group:g1';
+    const tab = await addTab(session, kind, kind === 'group-thread-list' ? { groupId: 'g1' } : {});
+    onTestFinished(async () => { report.mockRestore(); focus.mockRestore(); await closeTab(session, tab.id); });
+    const noticeObservers = new Map<Element, IntersectionObserverCallback>();
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(private callback: IntersectionObserverCallback) {}
+      observe(element: Element) { noticeObservers.set(element, this.callback); }
+      disconnect() { for (const [element, cb] of noticeObservers) if (cb === this.callback) noticeObservers.delete(element); }
+    });
+    const id = 'execution-failure:run:1';
+    const failure = msg({ id, kind: 'notice', noticeCode: 'member-failed', authorKind: 'system', runtimeFailureCode: 'RUNTIME_TIMEOUT', createdAt: 300 });
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, messages: [failure] }) });
+    const bridge: RightSidebarHostBridge = { isCollapsed: () => false, setAvailable: vi.fn(), setSessionId: vi.fn(), setWorkdir: vi.fn() };
+    render(<Tooltip.Provider><FeatureSidebarSlotProvider isCollapsed={false}><RightSidebarHostProvider value={bridge}>
+      <BotGroupChatView /><input aria-label="Sidebar input" />
+    </RightSidebarHostProvider></FeatureSidebarSlotProvider></Tooltip.Provider>);
+    const timeline = await screen.findByTestId('bot-group-timeline');
+    const notice = await waitFor(() => {
+      const element = timeline.querySelector(`[data-render-item-key*="${id}"] [data-testid="bot-group-runtime-failure-notice"]`);
+      expect(element).toBeTruthy();
+      return element!;
+    });
+    fireEvent.focusIn(screen.getByRole('textbox', { name: 'Sidebar input' }));
+    expect(noticeObservers.has(notice)).toBe(false);
+    if (input === 'wheel') fireEvent.wheel(timeline, { deltaY: 120 });
+    else fireEvent.pointerDown(timeline);
+    expect(getBucket(session).activeTabId).toBe(tab.id);
+    const notify = noticeObservers.get(notice)!;
+    const intersect = (ratio: number) => notify([{ isIntersecting: ratio > 0, intersectionRatio: ratio } as IntersectionObserverEntry], {} as IntersectionObserver);
+    intersect(0);
+    expect(report).not.toHaveBeenCalled();
+    intersect(1);
+    expect(report).toHaveBeenCalledExactlyOnceWith('thread:failure.g1.run.1', 300);
+    fireEvent.pointerDown(screen.getByRole('textbox', { name: 'Sidebar input' }));
+    intersect(1);
+    expect(report).toHaveBeenCalledTimes(1);
   });
 
   it('registers and unregisters RightSidebar in useLayoutEffect so switching group <-> companion DM never clobbers the returning sidebar', async () => {

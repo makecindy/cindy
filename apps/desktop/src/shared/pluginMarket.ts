@@ -40,6 +40,7 @@ export interface PluginMarketItem {
   scope: PluginMarketScope;
   organizationId: string | null;
   defaultInstall: boolean;
+  organizationAdopted?: true;
   releaseId: string;
   version: string;
   sizeBytes?: number;

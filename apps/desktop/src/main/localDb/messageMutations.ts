@@ -16,7 +16,10 @@ export async function writeWindowMessageAgentMeta(
     throwIpcError('INVALID_PARAMS', 'agentMeta 必须是对象或 null');
   }
   const metadata = agentMeta ? { ...(agentMeta as Record<string, unknown>) } : null;
-  if (metadata) delete metadata.autoReviewUserText;
+  if (metadata) {
+    delete metadata.autoReviewUserText;
+    delete metadata.botOpening;
+  }
   const serialized = metadata ? JSON.stringify(metadata) : null;
   const update = drizzleForWrite(client, assertCommit).update(messages).set({ agentMeta: sql`CASE
     WHEN CASE WHEN json_valid(${messages.agentMeta}) THEN json_type(${messages.agentMeta}, '$.autoReviewUserText') END IN ('text', 'object')

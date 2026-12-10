@@ -1280,6 +1280,12 @@
           }
         },
         {
+          "id": "glm-5.4",
+          "name": "GLM-5.4",
+          "defaultEnabled": false,
+          "supportsImageInput": true
+        },
+        {
           "id": "glm-5.3",
           "name": "GLM-5.3",
           "contextWindow": 1048576,
@@ -1421,6 +1427,12 @@
           }
         },
         {
+          "id": "kimi-k3.1-pro",
+          "name": "Kimi K3.1 Pro",
+          "defaultEnabled": false,
+          "supportsImageInput": true
+        },
+        {
           "id": "kimi-k2.7-code",
           "name": "Kimi K2.7 Code",
           "contextWindow": 229376,
@@ -1452,6 +1464,12 @@
               "supportsImageInput": false
             }
           }
+        },
+        {
+          "id": "glm-5.4",
+          "name": "GLM-5.4",
+          "defaultEnabled": false,
+          "supportsImageInput": true
         },
         {
           "id": "glm-5.3",
@@ -2128,6 +2146,14 @@
           "supportsImageInput": true
         },
         {
+          "id": "minimax-m4",
+          "name": "MiniMax M4",
+          "defaultEnabled": false,
+          "contextWindow": 1049000,
+          "maxOutputTokens": 256000,
+          "supportsImageInput": true
+        },
+        {
           "id": "deepseek-v4.1-flash-economy",
           "name": "DeepSeek V4.1 Flash Economy",
           "defaultEnabled": false,
@@ -2208,11 +2234,181 @@
       }
     },
     {
+      "id": "opencode",
+      "name": "OpenCode Zen",
+      "docsUrl": "https://opencode.ai/docs/zen/",
+      "regionHint": "global",
+      "models": [
+        {
+          "id": "amazon-ergo-1.0",
+          "name": "Amazon Ergo 1.0",
+          "defaultEnabled": true,
+          "contextWindow": 1048576,
+          "maxOutputTokens": 131072,
+          "supportsImageInput": false,
+          "api": "openai-completions",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/openai/v1",
+            "wireProtocol": "openai-chat"
+          }
+        },
+        {
+          "id": "deepseek-v4.1-flash-ultra-fast",
+          "name": "DeepSeek V4.1 Flash Ultra Fast",
+          "defaultEnabled": false,
+          "contextWindow": 1000000,
+          "maxOutputTokens": 384000,
+          "supportsImageInput": true,
+          "engineOverrides": {
+            "codex": {
+              "supportsImageInput": false
+            }
+          },
+          "api": "openai-completions",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/openai/v1",
+            "wireProtocol": "openai-chat"
+          }
+        },
+        {
+          "id": "tinsel-alpha-free",
+          "name": "Tinsel Alpha Free",
+          "defaultEnabled": false,
+          "contextWindow": 1048576,
+          "maxOutputTokens": 524288,
+          "supportsImageInput": true,
+          "api": "openai-responses",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/openai/v1",
+            "wireProtocol": "openai-responses"
+          }
+        },
+        {
+          "id": "muse-ember-1.1-free",
+          "name": "Muse Ember 1.1 Free",
+          "defaultEnabled": false,
+          "contextWindow": 1048576,
+          "maxOutputTokens": 270000,
+          "supportsImageInput": true,
+          "api": "openai-responses",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/openai/v1",
+            "wireProtocol": "openai-responses"
+          }
+        },
+        {
+          "id": "subq-savant-1.4-free",
+          "name": "SubQ Savant 1.4 Free",
+          "defaultEnabled": false,
+          "contextWindow": 4194304,
+          "maxOutputTokens": 4194304,
+          "supportsImageInput": true,
+          "api": "openai-responses",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/openai/v1",
+            "wireProtocol": "openai-responses"
+          }
+        }
+      ],
+      "runtimes": {
+        "claude-code": {
+          "baseUrl": "https://opencode.ai/zen/v1",
+          "wireProtocol": "openai-chat",
+          "modelsUrl": "https://opencode.ai/zen/v1/models"
+        },
+        "codex": {
+          "baseUrl": "https://opencode.ai/zen/v1",
+          "wireProtocol": "openai-chat",
+          "modelsUrl": "https://opencode.ai/zen/v1/models"
+        },
+        "pi": {
+          "baseUrl": "https://opencode.ai/zen/v1",
+          "wireProtocol": "openai-chat",
+          "modelsUrl": "https://opencode.ai/zen/v1/models"
+        }
+      }
+    },
+    {
       "id": "opencode-go",
       "name": "OpenCode Go",
       "docsUrl": "https://opencode.ai/docs/go/",
       "regionHint": "global",
       "models": [
+        {
+          "id": "glm-5.4",
+          "name": "GLM-5.4",
+          "defaultEnabled": true,
+          "contextWindow": 1000000,
+          "maxOutputTokens": 131072,
+          "supportsImageInput": true,
+          "engineOverrides": {
+            "codex": {
+              "supportsImageInput": false
+            }
+          },
+          "api": "openai-completions",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/go/openai/v1",
+            "wireProtocol": "openai-chat"
+          }
+        },
+        {
+          "id": "minimax-m4",
+          "name": "MiniMax M4",
+          "defaultEnabled": true,
+          "contextWindow": 1000000,
+          "maxOutputTokens": 262144,
+          "supportsImageInput": true,
+          "engineOverrides": {
+            "codex": {
+              "supportsImageInput": false
+            }
+          },
+          "api": "openai-completions",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/go/openai/v1",
+            "wireProtocol": "openai-chat"
+          }
+        },
+        {
+          "id": "beam-contributor",
+          "name": "Beam Contributor",
+          "defaultEnabled": false,
+          "contextWindow": 1048576,
+          "maxOutputTokens": 131072,
+          "supportsImageInput": false,
+          "api": "openai-completions",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/go/openai/v1",
+            "wireProtocol": "openai-chat"
+          }
+        },
+        {
+          "id": "muse-ember-1.1-free",
+          "name": "Muse Ember 1.1 Free",
+          "defaultEnabled": false,
+          "contextWindow": 1048576,
+          "maxOutputTokens": 270000,
+          "supportsImageInput": true,
+          "api": "openai-responses",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/go/openai/v1",
+            "wireProtocol": "openai-responses"
+          }
+        },
+        {
+          "id": "subq-savant-1.4-free",
+          "name": "SubQ Savant 1.4 Free",
+          "defaultEnabled": false,
+          "contextWindow": 4194304,
+          "maxOutputTokens": 4194304,
+          "supportsImageInput": true,
+          "api": "openai-responses",
+          "route": {
+            "baseUrl": "https://opencode.ai/inference/go/openai/v1",
+            "wireProtocol": "openai-responses"
+          }
+        },
         {
           "id": "minimax-m3",
           "name": "MiniMax M3",

@@ -22,6 +22,7 @@ import {
 } from '@/session/remoteReadReplay';
 import { markDeviceAccessRevoked, clearDeviceAccessRevoked } from '@/device-link/accessRevoked';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
 import { useMobileRemoteReadRecovery } from '@/session/useMobileRemoteReadRecovery';
 
 const mocks = vi.hoisted(() => ({
@@ -753,6 +754,126 @@ describe('task list mark-read', () => {
     await vi.waitFor(() => expect(hasMobilePendingRemoteReadsForDevice('host')).toBe(false));
     expect(mocks.invoke).toHaveBeenCalledTimes(2);
     expect(remoteSessionStore.getSessionLiveActivity('task')).toBeNull();
+  });
+
+  it('queues swipe read on DEVICE_UNRESPONSIVE and waits until responsiveness clears before replaying', async () => {
+    remoteSessionStore.applySessionActivity('host', {
+      sessionId: 'task',
+      phase: 'completed',
+      attention: true,
+      compactDetail: 'Turn 1',
+      completionToken: 'tok-unresp',
+    });
+    unresponsiveDevicesStore.markUnresponsive('host');
+    mocks.invoke.mockRejectedValue(
+      Object.assign(new Error('[DEVICE_UNRESPONSIVE] target device host is unresponsive (circuit open)'), {
+        code: 'DEVICE_UNRESPONSIVE',
+      }),
+    );
+    function Probe({ version }: { version: string }) {
+      actions = useSessionListActions({
+        getCachedUnreadRunIds: (id) => (id === 'task' ? ['run-unresp-1'] : []),
+      });
+      useMobileRemoteReadRecovery(
+        mocks.invoke as RemoteInvoke,
+        (deviceId) => (unresponsiveDevicesStore.has(deviceId) ? undefined : 'ready'),
+        version,
+      );
+      return null;
+    }
+    try {
+      act(() => root.render(createElement(Probe, { version: 'open' })));
+      await markRead({ ...task, source: 'scheduler' });
+      expect(Alert.alert).not.toHaveBeenCalled();
+      expect(remoteSessionStore.getSessionLiveActivity('task')).toBeNull();
+      expect(getOptimisticallyReadMobileRunIds('host').has('run-unresp-1')).toBe(true);
+      expect(hasMobilePendingRemoteReadsForDevice('host')).toBe(true);
+      expect(mocks.invoke).toHaveBeenCalledTimes(2);
+
+      mocks.invoke.mockClear();
+      mocks.invoke.mockImplementation(async (_device: string, channel: string) => {
+        if (channel === 'maker:list-active') {
+          return {
+            format: 'active-sessions-v2',
+            sessions: [{
+              sessionId: 'task',
+              isTurnRunning: false,
+              activityPhase: 'completed',
+              activityAttention: true,
+              activityCompletionToken: 'tok-unresp',
+            }],
+          };
+        }
+        return [];
+      });
+      unresponsiveDevicesStore.clearUnresponsive('host');
+      await act(async () => root.render(createElement(Probe, { version: 'recovered' })));
+      await vi.waitFor(() => expect(hasMobilePendingRemoteReadsForDevice('host')).toBe(false));
+      expect(mocks.invoke).toHaveBeenCalledWith('host', 'maker:schedule:mark-run-read', ['run-unresp-1'], { preSend: expect.any(Function) });
+      expect(mocks.invoke).toHaveBeenCalledWith('host', 'notification:clear-session-attention', ['task', 'explicit'], { preSend: expect.any(Function) });
+    } finally {
+      unresponsiveDevicesStore.clearAll();
+    }
+  });
+
+  it('recovers an unresponsive peer without cancelling an in-flight replay on another healthy peer', async () => {
+    unresponsiveDevicesStore.markUnresponsive('peer-a');
+    const deferredPeerB = Promise.withResolvers<void>();
+    const markRunCalls: Array<{ deviceId: string; runId: string }> = [];
+    mocks.invoke.mockImplementation((
+      deviceId: string,
+      channel: string,
+      args: unknown[] = [],
+      options?: { preSend?: () => void },
+    ) => {
+      options?.preSend?.();
+      if (channel === 'maker:schedule:mark-run-read') {
+        markRunCalls.push({ deviceId, runId: args[0] as string });
+        if (deviceId === 'peer-b') return deferredPeerB.promise;
+      }
+      return Promise.resolve(undefined);
+    });
+    const getReadyGeneration = (deviceId: string) => (
+      unresponsiveDevicesStore.has(deviceId) ? undefined : 'ready'
+    );
+    function RecoveryOnly() {
+      useMobileRemoteReadRecovery(mocks.invoke as RemoteInvoke, getReadyGeneration, 'stable');
+      return null;
+    }
+    try {
+      act(() => root.render(createElement(RecoveryOnly)));
+      act(() => {
+        markMobileScheduleRunsReadOptimistically('peer-a', 'sess-a', ['run-a'], { pendingReplay: true });
+        markMobileScheduleRunsReadOptimistically('peer-b', 'sess-b', ['run-b'], { pendingReplay: true });
+      });
+
+      await vi.waitFor(() => {
+        expect(markRunCalls).toEqual([{ deviceId: 'peer-b', runId: 'run-b' }]);
+      });
+      expect(hasMobilePendingRemoteReadsForDevice('peer-a')).toBe(true);
+      expect(hasMobilePendingRemoteReadsForDevice('peer-b')).toBe(true);
+
+      act(() => {
+        unresponsiveDevicesStore.clearUnresponsive('peer-a');
+      });
+
+      await vi.waitFor(() => expect(hasMobilePendingRemoteReadsForDevice('peer-a')).toBe(false));
+      expect(markRunCalls).toEqual([
+        { deviceId: 'peer-b', runId: 'run-b' },
+        { deviceId: 'peer-a', runId: 'run-a' },
+      ]);
+
+      await act(async () => {
+        deferredPeerB.resolve();
+      });
+      await vi.waitFor(() => expect(hasMobilePendingRemoteReadsForDevice('peer-b')).toBe(false));
+      expect(markRunCalls).toEqual([
+        { deviceId: 'peer-b', runId: 'run-b' },
+        { deviceId: 'peer-a', runId: 'run-a' },
+      ]);
+    } finally {
+      unresponsiveDevicesStore.clearAll();
+    }
   });
 });
 

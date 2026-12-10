@@ -7,9 +7,12 @@ import ts from 'typescript';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Platform } from 'react-native';
 import { ComposerRichInput, type ComposerRichInputHandle, type ComposerRichInputProps } from '@/session/ComposerRichInput';
-import { composerDocumentProjectedText, composerDocumentQuotes, composerDocumentsEqual, composerDocumentHasContent, normalizeComposerDocument, textComposerDocument, type ComposerDocument } from '@/session/composerDocument';
+import { composerDocumentProjectedText, composerDocumentQuotes, composerDocumentsEqual, composerDocumentHasContent, normalizeComposerDocument, resolveComposerDraftSyncAction, textComposerDocument, type ComposerDocument } from '@/session/composerDocument';
 import { createComposerDraftSource } from '@/session/composerDraftSource';
+import { createComposerVoiceDictationMarks } from '@/session/composerVoiceDictation';
+import { applyNewSessionVoiceDictation } from '@/session/useNewSessionVoiceDictation';
 import { createGhostCardTaskAutoArchive } from '@cindy/maker-shared/ghost-card-task-archive';
+import { hasUncreatedHostSession } from '@/session/durableOutbox';
 
 const pageSource = ts.createSourceFile('session.tsx', readFileSync('app/sessions/[sessionId].tsx', 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const newSessionSource = ts.createSourceFile('new.tsx', readFileSync('app/sessions/new.tsx', 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -31,6 +34,12 @@ function collectPageCallbacks(node: ts.Node, sourceFile: ts.SourceFile = pageSou
 }
 collectPageCallbacks(pageSource, pageSource);
 collectPageCallbacks(newSessionSource, newSessionSource);
+const voiceDictationBindings = () => ({
+  voiceDictationMarks: createComposerVoiceDictationMarks(),
+  voiceDictationScope: () => 'task',
+  NEW_SESSION_VOICE_DICTATION_SCOPE: 'new-session',
+  applyNewSessionVoiceDictation,
+});
 function pageCallback(name: string, bindings: Record<string, unknown>) {
   const compiled = pageCallbacks.get(name);
   if (!compiled) throw new Error(`Missing page callback: ${name}`);
@@ -254,6 +263,9 @@ it.each([false, true])('restores queue-edit draft without losing later typing or
     composerDocumentRef, draftRef: { current: '' }, pendingSkillSelectionRef: { current: null },
     composerDocumentProjectedText, composerDraftSource: source, sessionId: 'task',
     voiceDictionaryLearningTrackerRef: { current: null }, saveComposerDocumentDraft, saveComposerDraft,
+    resolveComposerDraftSyncAction,
+    sendInFlightRef: { current: false }, syncedComposerDraftRef: { current: null },
+    ...voiceDictationBindings(),
   });
   onChangeDocument.mockImplementation(pageCallback('applyRichComposerChange', { applyComposerDocument, queueEditingRef, messageEditingRef: { current: null } }));
   const exitQueueEdit = pageCallback('exitQueueEdit', {
@@ -636,6 +648,9 @@ it.each(['empty', 'follow-up', 'not-cleared', 'cancelled'] as const)('preserves 
     composerDocumentRef, draftRef: { current: '' }, pendingSkillSelectionRef: { current: null },
     composerDocumentProjectedText, composerDraftSource: source, sessionId: 'task',
     voiceDictionaryLearningTrackerRef: { current: null }, saveComposerDocumentDraft, saveComposerDraft: vi.fn(),
+    resolveComposerDraftSyncAction,
+    sendInFlightRef: { current: false }, syncedComposerDraftRef: { current: null },
+    ...voiceDictationBindings(),
   });
   const editing = { clientId: 'queue-1' };
   const restore = pageCallback('restoreDraftAfterFailure', {
@@ -645,6 +660,7 @@ it.each(['empty', 'follow-up', 'not-cleared', 'cancelled'] as const)('preserves 
     directDraftCleared: scenario !== 'not-cleared', queueEditDraftRestored: false,
     composerDocumentRef, composerInputRef: ref, composerDocumentsEqual, composerDocumentHasContent,
     composerDocumentProjectedText, normalizeComposerDocument, applyComposerDocument,
+    ...voiceDictationBindings(), voiceDictationAtSend: false, voiceDictationScopeAtSend: 'task',
   });
   act(() => { restore(); restore(); });
   const restored = source.getSnapshot().document;
@@ -676,6 +692,7 @@ it('dismisses the new-task keyboard on Send before async preparation finishes', 
     finishPreparation = resolve;
   });
   const createMessageSession = pageCallback('createMessageSession', {
+    ...voiceDictationBindings(),
     leaveForeignOutboxRecovery: () => false,
     creatingRef: { current: false },
     mainCheckoutBusyRef: { current: false },
@@ -755,6 +772,9 @@ it.each(['ios-native', 'android-webview', 'message-edit-resend'] as const)('only
   taskAutoArchive.enable(currentSession.id);
   taskAutoArchive.setArmed(currentSession.id, 'card', true);
   const sendFn = pageCallback('send', {
+    ...voiceDictationBindings(),
+    getCurrentMobileOutboxRecords: () => [],
+    hasUncreatedHostSession,
     messageEditSubmittingRef: { current: editorKind === 'message-edit-resend' },
     composerDraftHydrated: true,
     voiceState: 'idle',

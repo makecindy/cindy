@@ -34,7 +34,7 @@ let cacheOwner = getMobileAuthOwner();
 const cachedGroups = new Map<string, BotGroupRemoteChatData>();
 type PendingHostGroupRead =
   | { kind: 'local'; at: number }
-  | { kind: 'receipt'; messageId: string; sequence: number; failureReadAt?: number };
+  | { kind: 'receipt'; messageId: string; sequence: number };
 const pendingHostGroupReads = new Map<string, PendingHostGroupRead>();
 
 export function resetPendingHostGroupReadsForTests(): void {
@@ -230,20 +230,8 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
       if (existing?.kind === 'local' && existing.at >= next.at) return;
       pendingHostGroupReads.set(cacheKey, next);
     } else if (existing?.kind === 'receipt') {
-      const mergedFailure = next.failureReadAt !== undefined && existing.failureReadAt !== undefined
-        ? Math.max(existing.failureReadAt, next.failureReadAt)
-        : (next.failureReadAt ?? existing.failureReadAt);
-      if (existing.sequence > next.sequence) {
-        if (mergedFailure !== existing.failureReadAt) {
-          pendingHostGroupReads.set(cacheKey, { ...existing, failureReadAt: mergedFailure });
-        }
-        return;
-      }
-      if (existing.sequence === next.sequence && mergedFailure === existing.failureReadAt) return;
-      pendingHostGroupReads.set(cacheKey, {
-        ...next,
-        ...(mergedFailure !== undefined ? { failureReadAt: mergedFailure } : {}),
-      });
+      if (existing.sequence >= next.sequence) return;
+      pendingHostGroupReads.set(cacheKey, next);
     } else {
       pendingHostGroupReads.set(cacheKey, next);
     }
@@ -258,8 +246,7 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
     if (sent.kind === 'local' && currentPending.kind === 'local' && currentPending.at <= sent.at) {
       pendingHostGroupReads.delete(cacheKey);
     } else if (sent.kind === 'receipt' && currentPending.kind === 'receipt'
-      && currentPending.sequence <= sent.sequence
-      && (currentPending.failureReadAt ?? 0) <= (sent.failureReadAt ?? 0)) {
+      && currentPending.sequence <= sent.sequence) {
       pendingHostGroupReads.delete(cacheKey);
     }
   }, [cacheKey]);
@@ -289,23 +276,15 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
       return;
     }
     const seen = new Set(messageIds);
-    const { messages, latestFailureAt: failureReadAt } = state.value.group;
-    const latestSeen = latestBotGroupMainReadMessage(messages, row => !row.deleted && seen.has(row.id));
-    const message = latestSeen ?? (!threadRootId && failureReadAt !== undefined
-      ? latestBotGroupMainReadMessage(messages, row => !row.deleted) ?? latestBotGroupMainReadMessage(messages)
-      : undefined);
+    const message = latestBotGroupMainReadMessage(state.value.group.messages, row => !row.deleted && seen.has(row.id));
     if (!message) return;
     const pendingEntry: PendingHostGroupRead = {
       kind: 'receipt',
       messageId: message.id,
       sequence: message.sequence,
-      ...(failureReadAt !== undefined ? { failureReadAt } : {}),
     };
     try {
-      await act('read', {
-        messageId: message.id,
-        ...(failureReadAt !== undefined ? { failureReadAt } : {}),
-      });
+      await act('read', { messageId: message.id });
       if (isMobileAuthOwnerCurrent(owner)) clearPendingReadIfCurrent(pendingEntry);
     } catch (error) {
       if (!isMobileAuthOwnerCurrent(owner)) return;
@@ -313,7 +292,7 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
         queuePendingRead(pendingEntry);
       }
     }
-  }, [state, identity, act, threadRootId, clearPendingReadIfCurrent, queuePendingRead]);
+  }, [state, identity, act, clearPendingReadIfCurrent, queuePendingRead]);
   void presenceVersion;
   const online = status === 'online' && !!host.deviceId && getPresenceAvailability(host.deviceId) !== false;
   useEffect(() => {
@@ -328,10 +307,7 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
           'read',
           pendingEntry.kind === 'local'
             ? { at: pendingEntry.at }
-            : {
-                messageId: pendingEntry.messageId,
-                ...(pendingEntry.failureReadAt !== undefined ? { failureReadAt: pendingEntry.failureReadAt } : {}),
-              },
+            : { messageId: pendingEntry.messageId },
         );
         if (!cancelled && isMobileAuthOwnerCurrent(owner)) clearPendingReadIfCurrent(pendingEntry);
       } catch (error) {
@@ -342,12 +318,23 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
     })();
     return () => { cancelled = true; };
   }, [act, cacheKey, clearPendingReadIfCurrent, connectionEpoch, groupId, host.deviceId, online, presenceVersion, revoked]);
+  const sentFailureReads = useRef({ identity, ids: new Set<string>() });
+  const recordMobileFailureRead = server.markFailureRead;
+  const markFailureRead = useCallback((noticeId: string, at: number, sourceMessageId?: string) => {
+    recordMobileFailureRead(noticeId, at);
+    if (sentFailureReads.current.identity !== identity) sentFailureReads.current = { identity, ids: new Set() };
+    const { ids } = sentFailureReads.current;
+    if (ids.has(noticeId)) return;
+    ids.add(noticeId);
+    void act('read', { failureNoticeId: noticeId, ...(sourceMessageId ? { sourceMessageId } : {}) }).catch(() => { ids.delete(noticeId); });
+  }, [act, identity, recordMobileFailureRead]);
   const hostOffline = network !== 'unavailable'
     && status === 'online'
     && !!host.deviceId
     && getPresenceAvailability(host.deviceId) === false;
   const serverMedia = online && state.verified && value.kind === 'ready' && value.group.serverBacked
     && typeof value.group.supportsGroupExecution === 'boolean' ? server.media : undefined;
-  return !host.deviceId ? { ...server, server: true, hostOffline: false } : { state: value, reload, act, online, hostOffline, verified: value.kind === 'ready' && state.verified === true && (!notificationKey || state.verifiedNotification === notificationKey), server: false, listHidden: server.listHidden, loadOlder: undefined, loadReadingPage: undefined, loadingOlder: false, media: serverMedia, markRead,
-    uploadAttachment: undefined, pending: NO_PENDING, pendingAction: undefined, canQueue: false, threadMeta: undefined, followThread: undefined, shareToMain: undefined, react: undefined, reactors: undefined, listThreads: undefined, backfillThreads: undefined, threadsSyncing: false };
+  return !host.deviceId ? { ...server, server: true as const, hostOffline: false } : { state: value, reload, act, online, hostOffline, verified: value.kind === 'ready' && state.verified === true && (!notificationKey || state.verifiedNotification === notificationKey), server: false as const, listHidden: server.listHidden, loadOlder: undefined, loadReadingPage: undefined, loadingOlder: false, media: serverMedia, markRead,
+    markFailureRead: online && state.verified && value.kind === 'ready' && value.group.serverBacked && value.group.supportsFailureNoticeRead ? markFailureRead : undefined,
+    uploadAttachment: undefined, resolveMessage: undefined, pending: NO_PENDING, pendingAction: undefined, canQueue: false, threadMeta: undefined, followThread: undefined, shareToMain: undefined, react: undefined, reactors: undefined, listThreads: undefined, backfillThreads: undefined, threadsSyncing: false };
 }

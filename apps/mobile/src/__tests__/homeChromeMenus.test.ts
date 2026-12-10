@@ -123,7 +123,6 @@ describe("home chrome menus", () => {
       ["hide.automations", "off", true],
       ["hide.im", "off", true],
       ["hide.taskCreated", "off", true],
-      ["hide.teammates", "off", true],
     ]);
 
     const hiddenAll: HomeDisplayMenuState = {
@@ -131,7 +130,6 @@ describe("home chrome menus", () => {
       ...homeDisplayActionPatch("hide.automations", inboxState),
       ...homeDisplayActionPatch("hide.im", inboxState),
       ...homeDisplayActionPatch("hide.taskCreated", inboxState),
-      ...homeDisplayActionPatch("hide.teammates", inboxState),
     };
     const hiddenActions = build(hiddenAll);
     expect(find(hiddenActions, "hide")?.subtitle).toBe(
@@ -139,12 +137,12 @@ describe("home chrome menus", () => {
         "devices.list.menu.hideOptions.automations",
         "devices.list.menu.hideOptions.im",
         "devices.list.menu.hideOptions.taskCreated",
-        "devices.list.menu.hideOptions.teammates",
       ].join("devices.list.menu.summarySeparator"),
     );
     expect(find(hiddenActions, "filter")?.subtitle).toBe("devices.list.menu.summaryNone");
     expect(find(hiddenActions, "filter.reset")?.disabled).toBe(true);
-    expect(find(hiddenActions, "filter.teammates")?.subtitle).toBe("devices.list.menu.filterHideAllTeammates");
+    expect(find(hiddenActions, "filter.showTeammates")?.state).toBe("off");
+    expect(find(hiddenActions, "filter.teammates")).toBeUndefined();
     expect(homeDisplayActionPatch("filter.reset", {
       ...hiddenAll,
       projectFilter: ["p1"],
@@ -358,12 +356,19 @@ describe("home chrome menus", () => {
     expect(find(build({ taskInfoFields: [] }), "taskInfo")?.subtitle).toBe("devices.list.menu.summaryNone");
   });
 
-  it("selects multiple teammates in Filter and hides all teammates via Hide", () => {
+  it("toggles teammate task visibility in Filter and selects multiple teammates when enabled", () => {
     const options = [{ key: "cindy", title: "Cindy" }, { key: "filo", title: "Filo" }];
-    let state = { ...displayState };
+    let state: HomeDisplayMenuState = { ...displayState, teammateFilter: "none" };
+    const defaultActions = build(state, { teammates: options });
+    expect(find(defaultActions, "filter.showTeammates")?.state).toBe("off");
+    expect(find(defaultActions, "filter.teammates")).toBeUndefined();
+    expect(find(defaultActions, "hide.teammates")).toBeUndefined();
+    state = { ...state, ...homeDisplayActionPatch("filter.showTeammates", state) };
+    expect(state.teammateFilter).toBe("all");
     for (const key of ["cindy", "filo"]) state = { ...state, ...homeDisplayActionPatch(`filter.teammate:${key}`, state) };
     const actions = build(state, { teammates: options });
     expect(state.teammateFilter).toEqual(["cindy", "filo"]);
+    expect(find(actions, "filter.showTeammates")?.state).toBe("on");
     expect(find(actions, "filter.teammates.none")).toBeUndefined();
     expect(find(actions, "filter.teammates.all")?.state).toBe("off");
     expect(find(actions, "filter.teammate:cindy")).toMatchObject({ state: "on", keepPresented: true });
@@ -371,15 +376,9 @@ describe("home chrome menus", () => {
     state = { ...state, ...homeDisplayActionPatch("filter.teammate:cindy", state) };
     state = { ...state, ...homeDisplayActionPatch("filter.teammate:filo", state) };
     expect(state.teammateFilter).toBe("all");
-    state = { ...state, ...homeDisplayActionPatch("hide.teammates", state) };
+    state = { ...state, ...homeDisplayActionPatch("filter.showTeammates", state) };
     expect(state.teammateFilter).toBe("none");
-    const hidden = build(state, { teammates: options });
-    expect(find(hidden, "hide.teammates")?.state).toBe("on");
-    expect(find(hidden, "filter.teammates")?.subtitle).toBe("devices.list.menu.filterHideAllTeammates");
-    expect(find(hidden, "filter.teammate:cindy")?.state).toBe("off");
-    expect(homeDisplayActionPatch("filter.teammate:cindy", state)).toEqual({ teammateFilter: ["cindy"] });
-    expect(homeDisplayActionPatch("filter.teammates.all", state)).toEqual({ teammateFilter: "all" });
-    expect(homeDisplayActionPatch("hide.teammates", state)).toEqual({ teammateFilter: "all" });
+    expect(homeDisplayActionPatch("filter.showTeammates", state)).toEqual({ teammateFilter: "all" });
   });
 
   it("maps menu actions to preference patches", () => {
@@ -399,7 +398,8 @@ describe("home chrome menus", () => {
       .toEqual({ projectFilter: "all" });
     expect(homeDisplayActionPatch("hide.automations", displayState)).toEqual({ hideAutomations: true });
     expect(homeDisplayActionPatch("hide.taskCreated", displayState)).toEqual({ hideTaskCreated: true });
-    expect(homeDisplayActionPatch("hide.teammates", displayState)).toEqual({ teammateFilter: "none" });
+    expect(homeDisplayActionPatch("filter.showTeammates", displayState)).toEqual({ teammateFilter: "all" });
+    expect(homeDisplayActionPatch("filter.showTeammates", { ...displayState, teammateFilter: "all" })).toEqual({ teammateFilter: "none" });
     expect(homeDisplayActionPatch("filter.reset", { ...displayState, teammateFilter: ["cindy"], hideAutomations: true, hideTaskCreated: true })).toEqual({
       lastActivityFilter: "all",
       projectFilter: "all",

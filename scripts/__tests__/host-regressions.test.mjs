@@ -7,6 +7,18 @@ import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { load } from 'js-yaml';
+import { tsImport } from 'tsx/esm/api';
+
+const { HOST_PACKAGE_PR_INPUTS } = await tsImport('../../apps/host/scripts/host-package-inputs.ts', import.meta.url);
+
+test('Host release smoke includes each packaged startup, renderer and realm input in its PR paths', () => {
+  const workflow = load(readFileSync(new URL('../../.github/workflows/host-release.yml', import.meta.url), 'utf8'));
+  const paths = workflow.on.pull_request.paths;
+  assert.ok(paths.every(pattern => !pattern.startsWith('!')), 'Host smoke paths must stay additive');
+  for (const input of HOST_PACKAGE_PR_INPUTS) assert.ok(paths.includes(input), `Host smoke is missing PR path: ${input}`);
+});
+
 const env = { ...process.env };
 delete env.NODE_TEST_CONTEXT;
 const runner = fileURLToPath(new URL('../../apps/host/scripts/test-regressions.ts', import.meta.url));
@@ -38,8 +50,9 @@ test('Host shards cover each file in the real unsharded suite exactly once', t =
   const cwd = resolve(dirname(runner), '..');
   const inventory = { ...env, NODE_OPTIONS: `--import=${pathToFileURL(probe).href}` };
   const full = selected(cwd, inventory, '--test', '--test-reporter=tap', 'src/**/*.test.mjs', 'src/**/*.test.ts').sort();
-  const shards = ['1/2', '2/2'].flatMap(shard => selected(cwd, inventory, '--experimental-strip-types', runner, '--test-shard', shard, '--test-reporter=tap'));
-  assert.ok(full.length);
+  const groups = ['1/3', '2/3', '3/3'].map(shard => selected(cwd, inventory, '--experimental-strip-types', runner, '--test-shard', shard, '--test-reporter=tap'));
+  assert.ok(groups.every(files => files.length > 0));
+  const shards = groups.flat();
   assert.equal(new Set(shards).size, shards.length);
   assert.deepEqual(shards.sort(), full);
 });
@@ -54,7 +67,7 @@ test('Host shards use measured weights and assign new files deterministically', 
   }
   mkdirSync(join(cwd, 'src/node_modules'));
   writeFileSync(join(cwd, 'src/node_modules/ignored.test.mjs'), "console.log('FILE src/node_modules/ignored.test.mjs')");
-  for (const [shard, files] of [['1/2', ['src/c.test.ts', 'src/d.test.ts']], ['2/2', ['src/a.test.mjs', 'src/b.test.mjs']]]) {
+  for (const [shard, files] of [['1/3', ['src/c.test.ts']], ['2/3', ['src/b.test.mjs']], ['3/3', ['src/a.test.mjs', 'src/d.test.ts']]]) {
     const plan = () => selected(cwd, { ...env, NODE_OPTIONS: '--experimental-strip-types' }, entry, '--test-shard', shard, '--test-reporter=tap').sort();
     assert.deepEqual(plan(), files);
     assert.deepEqual(plan(), files);

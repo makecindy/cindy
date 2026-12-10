@@ -50,7 +50,7 @@ import {
 import { sessionRowKey } from '../sessionRowKey';
 import { getInboxWorkingRow } from '../inboxWorkingRegistry';
 import { SessionSnoozePickerDialog, useSessionSnooze } from '../SessionSnoozeAction';
-import { TaskInbox } from '../TaskInbox';
+import { TaskInbox, useTaskInboxSettlement } from '../TaskInbox';
 import { useEnvironmentHealthAlerts } from '../useEnvironmentHealthAlerts';
 import { useInboxUnread } from '../useInboxUnread';
 import { useInboxWorkingTask } from '../useInboxWorkingTask';
@@ -396,6 +396,43 @@ it('immediately removes a held task and restores it if the remote completion is 
   expect(view.container.querySelector('section')?.querySelector('[data-testid="row"]')?.textContent).toBe('a');
 });
 
+it.each([false, true])('settles a pinned open task completed from a partner row (hover=%s)', async hovered => {
+  const a = { id: 'a', status: 'active', title: 'A', pinnedAt: '2026-12-09T00:00:00Z' } as Session;
+  const b = { id: 'b', status: 'active', title: 'B' } as Session;
+  const props: Parameters<typeof TaskInbox>[0] = {
+    activeSessionId: 'a', sessions: [a, b], onAction: vi.fn(),
+    priorityContext: { runningSessionIds: new Set(), attentionSessionIds: new Set(), heldPriorityRanks: new Map([['a', 1]]) },
+    runningSessionIds: new Set(), attachedSessionIds: new Set(), notifications: new Set(),
+    onSessionClick: () => {}, onRename: () => {}, onTogglePin: () => {}, onScheduleAction: () => {},
+  };
+  function Sidebar({ showInbox, viewedId }: { showInbox: boolean; viewedId: string }) {
+    const settlement = useTaskInboxSettlement(viewedId);
+    return <>
+      <button onClick={() => settlement.settleMarkedRead(a, 'a')}>Complete partner</button>
+      {showInbox && <TaskInbox {...props} activeSessionId={viewedId} completionSettlement={settlement} />}
+    </>;
+  }
+  const view = render(<Sidebar showInbox viewedId="a" />);
+  const pending = () => Array.from(view.container.querySelectorAll('section')[0].querySelectorAll('[data-testid="row"]')).map(row => row.textContent);
+  expect(pending()).toEqual(['a', 'b']);
+  if (hovered) fireEvent.mouseOver(screen.getByRole('button', { name: 'complete:b' }));
+  fireEvent.click(screen.getByText('Complete partner'));
+  await waitFor(() => expect(pending()).toEqual(['b']));
+  expect(props.onAction).not.toHaveBeenCalled();
+  view.rerender(<Sidebar showInbox={false} viewedId="a" />);
+  view.rerender(<Sidebar showInbox viewedId="a" />);
+  expect(pending()).toEqual(['b']);
+  view.rerender(<Sidebar showInbox viewedId="b" />);
+  view.rerender(<Sidebar showInbox={false} viewedId="a" />);
+  fireEvent.click(screen.getByText('Complete partner'));
+  view.rerender(<Sidebar showInbox viewedId="a" />);
+  expect(pending()).toEqual(['b']);
+  view.rerender(<Sidebar showInbox viewedId="b" />);
+  view.rerender(<Sidebar showInbox viewedId="a" />);
+  if (hovered) fireEvent.mouseOut(screen.getByRole('button', { name: 'complete:b' }));
+  expect(pending()).toContain('a');
+});
+
 it('keeps the new viewed task settled when an older completion returns late', async () => {
   const a = { id: 'a', status: 'active', title: 'A' } as Session;
   const b = { id: 'b', status: 'active', title: 'B' } as Session;
@@ -685,7 +722,8 @@ describe('clearing Pending', () => {
     }
     const view = render(<RemoteInbox />);
     const session = remoteProjectsStore.getDeviceSessions('studio')[0];
-    const { result } = renderHook(() => useSessionSnooze(session));
+    const onSuccess = vi.fn(() => remoteProjectsStore.getDeviceSessions('studio')[0]?.snoozedUntil);
+    const { result } = renderHook(() => useSessionSnooze(session, { onSuccess }));
     const rowDevices = (section: 'inbox' | 'snoozed') => Array.from(
       view.container.querySelectorAll(`[data-task-inbox-section="${section}"] [data-testid="row"]`),
       (row) => row.getAttribute('data-device'),
@@ -700,6 +738,7 @@ describe('clearing Pending', () => {
     act(() => { inFlight = result.current.snooze(until); });
     expect(rowDevices('inbox')).toEqual(['other', 'studio']);
     expect(rowDevices('snoozed')).toEqual([]);
+    expect(onSuccess).not.toHaveBeenCalled();
 
     await act(async () => {
       acknowledge();
@@ -707,6 +746,12 @@ describe('clearing Pending', () => {
     });
     expect(rowDevices('inbox')).toEqual(saved ? ['other'] : ['other', 'studio']);
     expect(rowDevices('snoozed')).toEqual(saved ? ['studio'] : []);
+    if (saved) {
+      expect(onSuccess).toHaveBeenCalledExactlyOnceWith(until);
+      expect(onSuccess).toHaveReturnedWith(until);
+    } else {
+      expect(onSuccess).not.toHaveBeenCalled();
+    }
   });
 
   it.each([

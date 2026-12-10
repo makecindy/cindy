@@ -704,6 +704,10 @@ function getReceivedSnapshot(): ReceivedSnapshot {
   return expiredReadSnapshot!;
 }
 
+export function getReceivedProviderShare(shareId: string): ProviderShareReceived | null {
+  return getReceivedSnapshot().received.find((share) => share.shareId === shareId) ?? null;
+}
+
 export function useProviderShareReceived(): ReceivedSnapshot {
   return useSyncExternalStore(subscribeReceived, getReceivedSnapshot, getReceivedSnapshot);
 }
