@@ -1219,7 +1219,7 @@
       "scrollHint": "Scrolle in der Auswahl nach oben oder unten oder wähle „Automatisch scrollen“.",
       "recordHint": "Zeichne auf der Vorschau, um die Aufnahme mit Anmerkungen zu versehen.",
       "format": "Format",
-      "videoFormat": "Video (WebM)",
+      "videoFormat": "Video (MP4)",
       "prepareHint": "Startet nach einem 3-Sekunden-Countdown.",
       "countdown": "Aufnahme startet in {{count}}",
       "systemAudio": "Lautsprecher",

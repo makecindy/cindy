@@ -1237,7 +1237,7 @@
       "scrollHint": "Role para cima ou para baixo na seleção ou escolha Rolagem automática.",
       "recordHint": "Desenhe na prévia para anotar a gravação.",
       "format": "Formato",
-      "videoFormat": "Vídeo (WebM)",
+      "videoFormat": "Vídeo (MP4)",
       "prepareHint": "Começa após uma contagem regressiva de 3 segundos.",
       "countdown": "A gravação começa em {{count}}",
       "systemAudio": "Alto-falante",

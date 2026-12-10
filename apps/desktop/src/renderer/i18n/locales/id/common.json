@@ -1225,7 +1225,7 @@
       "scrollHint": "Gulir ke atas atau ke bawah di area pilihan, atau klik gulir otomatis",
       "recordHint": "Gambar anotasi di pratinjau; anotasi ikut masuk ke rekaman.",
       "format": "Format",
-      "videoFormat": "Video (WebM)",
+      "videoFormat": "Video (MP4)",
       "prepareHint": "Mulai setelah hitung mundur 3 detik.",
       "countdown": "Perekaman mulai dalam {{count}} detik",
       "systemAudio": "Speaker",

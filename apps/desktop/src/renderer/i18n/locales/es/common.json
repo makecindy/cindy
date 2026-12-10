@@ -1237,7 +1237,7 @@
       "scrollHint": "Desplázate hacia arriba o hacia abajo en la selección, o elige Desplazamiento automático.",
       "recordHint": "Dibuja sobre la vista previa para anotar la grabación.",
       "format": "Formato",
-      "videoFormat": "Vídeo (WebM)",
+      "videoFormat": "Vídeo (MP4)",
       "prepareHint": "Comienza después de una cuenta regresiva de 3 segundos.",
       "countdown": "La grabación comienza en {{count}}",
       "systemAudio": "Altavoz",

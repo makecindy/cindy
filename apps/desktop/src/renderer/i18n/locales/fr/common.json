@@ -1237,7 +1237,7 @@
       "scrollHint": "Faites défiler vers le haut ou le bas dans la sélection, ou choisissez Défilement auto.",
       "recordHint": "Dessinez sur l'aperçu pour annoter l'enregistrement.",
       "format": "Format",
-      "videoFormat": "Vidéo (WebM)",
+      "videoFormat": "Vidéo (MP4)",
       "prepareHint": "Démarre après un compte à rebours de 3 secondes.",
       "countdown": "L'enregistrement démarre dans {{count}}",
       "systemAudio": "Haut-parleur",

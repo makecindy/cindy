@@ -1207,7 +1207,7 @@
       "scrollHint": "于所选范围内上下卷动，亦可点「自卷」",
       "recordHint": "于先览上绘标注，标注将现于录像中。",
       "format": "式",
-      "videoFormat": "影 (WebM)",
+      "videoFormat": "影 (MP4)",
       "prepareHint": "点始之后倒数 3 秒。",
       "countdown": "{{count}} 秒后始录",
       "systemAudio": "扬声器",
