@@ -1438,5 +1438,146 @@ describe('worktree restore', () => {
         realpathSpy.mockRestore();
       }
     });
+
+    it('bounds delegated send-ready stat probe with stable keys on a stalled mount', async () => {
+      rebuildable();
+      await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe('ready');
+
+      const resourceId = worktreeResourceId(await physicalWorktreeKey(wtPath));
+      const journal = path.join(recycleJournalRoot(), `${resourceId}.json`);
+      fsSync.mkdirSync(path.dirname(journal), { recursive: true });
+      fsSync.writeFileSync(
+        journal,
+        JSON.stringify({
+          version: 1,
+          id: resourceId,
+          generation: 'gen-1',
+          requestedAt: '2026-12-10T00:00:00.000Z',
+          phase: 'removed',
+          attempts: 1,
+          nextAttemptAt: 0,
+          losslessVerify: { preserveBranch: true },
+          snapshot: {
+            head: SHA,
+            headRef: 'refs/heads/xdt/wt1',
+            tree: SHA,
+            indexTree: SHA,
+            commit: SHA,
+            ref: 'refs/cindy-snapshots/s1',
+            indexHash: SHA,
+            untracked: true,
+          },
+          meta: {
+            sessionId: 's1',
+            name: 'wt1',
+            path: wtPath,
+            branch: 'xdt/wt1',
+            baseRepo,
+            createdAt: '2026-12-10T00:00:00.000Z',
+          },
+        }),
+      );
+
+      dbWorkingDir = baseRepo;
+      dbWorktreePath = wtPath;
+      const fsPromises = await import('node:fs/promises');
+      const realStat = fsPromises.default.stat.bind(fsPromises.default);
+      const resolvedWt = path.resolve(wtPath);
+      const stalledReadyStat = Promise.withResolvers<never>();
+      const readyStatStarted = Promise.withResolvers<void>();
+      let readyStatCalls = 0;
+      const readyStatSpy = vi.spyOn(fsPromises.default, 'stat').mockImplementation(((target: fsSync.PathLike) => {
+        if (path.resolve(String(target)) === resolvedWt) {
+          readyStatCalls += 1;
+          readyStatStarted.resolve();
+          return stalledReadyStat.promise;
+        }
+        return realStat(target);
+      }) as never);
+
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      try {
+        const first = mod.ensureAttachedWorktreeReadyForSession('s1', baseRepo);
+        await readyStatStarted.promise;
+        await vi.advanceTimersByTimeAsync(5_000);
+        await expect(first).resolves.toEqual({ status: 'retry', worktreePath: resolvedWt });
+        expect(readyStatCalls).toBe(1);
+
+        await expect(mod.ensureAttachedWorktreeReadyForSession('s1', baseRepo)).resolves.toEqual({
+          status: 'retry',
+          worktreePath: resolvedWt,
+        });
+        expect(readyStatCalls).toBe(1);
+
+        await expect(
+          runBoundedWorkdirOperation(baseRepo, 'healthy-desktop-probe-after-ready-stat', 5_000, async () => 'ok'),
+        ).resolves.toBe('ok');
+      } finally {
+        stalledReadyStat.reject(Object.assign(new Error('stalled ready stat cleanup'), { code: 'ENOENT' }));
+        await stalledReadyStat.promise.catch(() => {});
+        await Promise.resolve();
+        vi.useRealTimers();
+        readyStatSpy.mockRestore();
+        fsSync.rmSync(journal, { force: true });
+      }
+    });
+
+    it('bounds delegated post-restore stat probe with stable keys on a stalled mount', async () => {
+      dbWorkingDir = baseRepo;
+      dbWorktreePath = wtPath;
+      const added = Promise.withResolvers<void>();
+      const finishAdd = Promise.withResolvers<void>();
+      rebuildable({
+        afterAdd: async () => {
+          added.resolve();
+          await finishAdd.promise;
+        },
+      });
+      const inFlight = mod.restoreWorktreeForSession('s1');
+      await added.promise;
+
+      const fsPromises = await import('node:fs/promises');
+      const realStat = fsPromises.default.stat.bind(fsPromises.default);
+      const resolvedWt = path.resolve(wtPath);
+      const stalledPostRestoreStat = Promise.withResolvers<never>();
+      const postRestoreStatStarted = Promise.withResolvers<void>();
+      let stallPostRestoreStat = false;
+      let postRestoreStatCalls = 0;
+      const postRestoreStatSpy = vi.spyOn(fsPromises.default, 'stat').mockImplementation(((target: fsSync.PathLike) => {
+        if (stallPostRestoreStat && path.resolve(String(target)) === resolvedWt) {
+          postRestoreStatCalls += 1;
+          postRestoreStatStarted.resolve();
+          return stalledPostRestoreStat.promise;
+        }
+        return realStat(target);
+      }) as never);
+
+      try {
+        const armStall = inFlight.then((result) => {
+          expect(result).toEqual({ ok: true, snapshotApplied: true });
+          vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+          stallPostRestoreStat = true;
+        });
+        const pendingAttach = mod.ensureAttachedWorktreeReadyForSession('s1', baseRepo);
+        await Promise.resolve();
+        await Promise.resolve();
+        finishAdd.resolve();
+        await armStall;
+        await postRestoreStatStarted.promise;
+        await vi.advanceTimersByTimeAsync(5_000);
+        await expect(pendingAttach).resolves.toEqual({ status: 'retry', worktreePath: resolvedWt });
+        expect(postRestoreStatCalls).toBe(1);
+
+        await expect(
+          runBoundedWorkdirOperation(baseRepo, 'healthy-desktop-probe-after-post-restore-stat', 5_000, async () => 'ok'),
+        ).resolves.toBe('ok');
+      } finally {
+        stalledPostRestoreStat.reject(Object.assign(new Error('stalled post-restore stat cleanup'), { code: 'ENOENT' }));
+        await stalledPostRestoreStat.promise.catch(() => {});
+        await Promise.resolve();
+        vi.useRealTimers();
+        postRestoreStatSpy.mockRestore();
+      }
+    });
   });
 });
