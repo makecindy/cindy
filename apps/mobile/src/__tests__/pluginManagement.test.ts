@@ -1279,14 +1279,18 @@ describe('confirmation sheet wording', () => {
   const install = (consent: Record<string, unknown>, permissions: any[]) => ({ requestId: 'r', initiator: 'user', origin: 'market',
     ...consent, facts: { kind: 'install', ghostId: 'demo', name: 'Demo', version: '1', permissions } }) as any;
 
-  it('accepts only the public or organization plugin scope from the Host receipt', () => {
+  it('keeps the public or organization plugin scope and treats any other value as absent', () => {
     const receipt = confirmation();
     for (const pluginScope of ['public', 'organization'] as const) {
       expect(parsePluginManagementReceipt({ ...receipt, consent: { ...receipt.consent, pluginScope } }, 'operation-1').consent?.pluginScope)
         .toBe(pluginScope);
     }
-    expect(() => parsePluginManagementReceipt({ ...receipt, consent: { ...receipt.consent, pluginScope: 'personal' } }, 'operation-1'))
-      .toThrow('INVALID_RESPONSE');
+    for (const pluginScope of ['personal', 'team', 42, null, { kind: 'public' }]) {
+      const parsed = parsePluginManagementReceipt({ ...receipt, consent: { ...receipt.consent, pluginScope } }, 'operation-1');
+      expect(parsed.phase).toBe('confirmation');
+      expect(parsed.consent).not.toHaveProperty('pluginScope');
+      expect(parsed.consent).toMatchObject({ requestId: receipt.consent?.requestId, facts: receipt.consent?.facts });
+    }
   });
 
   it('words the Cindy identity permission by install source and keeps the legacy wording without hosts', () => {
