@@ -220,12 +220,11 @@ export function useWorkerTeamFavorites({
         setFailure(result.reason);
         return;
       }
-      if (teamSignature(latest.current.members) === teamSignature(target)) {
-        setSelection({ favoriteId: result.value.id, signature: teamSignature(target) });
-        setScratch(undefined);
-      } else if (scratch?.members === target) {
-        setScratch((previous) => previous?.members === target ? undefined : previous);
-      }
+      const savedSignature = teamSignature(target);
+      const savedCurrentSetup = teamSignature(latest.current.members) === savedSignature;
+      if (savedCurrentSetup) setSelection({ favoriteId: result.value.id, signature: savedSignature });
+      setScratch((previous) => previous?.members === target || (savedCurrentSetup && previous?.editing)
+        ? undefined : previous);
     } finally {
       transaction.finish();
     }

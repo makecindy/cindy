@@ -525,6 +525,25 @@ describe('team favorites', () => {
     expect(tasksSubmitted(submit)).toEqual([['second', 'Check the patch and the release notes.']]);
   });
 
+  it('keeps the parked setup and its task when saving a different template from the footer', async () => {
+    setUpFavoriteStorage();
+    const { submit } = openFavorites();
+    const dialog = screen.getByRole('dialog');
+    const nav = within(screen.getByRole('navigation'));
+    const canvas = within(screen.getByTestId('worker-team-canvas'));
+    fireEvent.click(canvas.getAllByRole('button', { name: 'orca.teamView.removeMember' })[0]);
+    fireEvent.click(nav.getByRole('button', { name: 'orca.teamView.developmentReview' }));
+    await act(async () => fireEvent.click(within(dialog.querySelector('footer')!).getByRole('button', {
+      name: 'orca.teamView.favorites.save',
+    })));
+
+    expect(listOrcaTeamFavorites(ownerId).map(({ members }) => members.map(({ role }) => role)))
+      .toEqual([['developer', 'reviewer']]);
+    fireEvent.click(nav.getByRole('button', { name: 'orca.teamView.favorites.new' }));
+    fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.start 1' }));
+    expect(tasksSubmitted(submit)).toEqual([['second', 'Check the patch.']]);
+  });
+
   it.each([
     { branch: 'release', valid: true },
     { branch: 'gone', valid: false },
