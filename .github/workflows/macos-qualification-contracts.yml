@@ -26,6 +26,7 @@ on:
       - 'apps/desktop/src/main/auth*.ts'
       - 'apps/desktop/src/main/userDataPath.ts'
       - 'apps/desktop/src/main/serverApiClient.ts'
+      - 'apps/desktop/src/main/deviceId.ts'
       - 'scripts/macos-qualification/**'
       - 'apps/desktop/src/main/utils/atomicWriteFile.ts'
       - 'apps/desktop/src/main/device-link/crossProcessLock*'
@@ -42,6 +43,7 @@ on:
       - 'pnpm-lock.yaml'
       - 'package.json'
       - '.github/workflows/macos-qualification-contracts.yml'
+      - '.github/workflows/macos-package-qualification.yml'
 permissions:
   contents: read
 jobs:

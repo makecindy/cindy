@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import ts from 'typescript';
 import { inventory } from './verify-candidate.mts';
@@ -59,6 +60,8 @@ export async function prepareCopy(original: string, bundle: string, state: strin
   fs.cpSync(original, bundle, { recursive: true, dereference: true });
   assert.equal((await inventory(bundle)).digest, digest, 'Copied payload differs');
   const code = instrumentHost(fs.readFileSync(main, 'utf8'));
+  const machineId = fs.realpathSync(createRequire(main).resolve('node-machine-id'));
+  assert(machineId.startsWith(path.join(bundle, 'node_modules', 'node-machine-id') + path.sep));
   const privateDir = path.join(state, 'runtime');
   fs.mkdirSync(privateDir, { mode: 0o700 });
   const tmp = path.join(privateDir, 'tmp');
@@ -71,6 +74,7 @@ export async function prepareCopy(original: string, bundle: string, state: strin
 (subpath ${sb(path.join(bundle,'node_modules/better-sqlite3'))}) (literal ${sb(path.join(bundle,'resources/native/vec0.dylib'))}))
 (allow network-bind network-inbound (local ip "localhost:*"))(allow network-outbound (remote ip "localhost:*"))`;
   fs.writeFileSync(main, code);
+  fs.writeFileSync(machineId, 'module.exports = { machineIdSync: () => "qualification-physical" };\n');
   fs.writeFileSync(path.join(bundle, 'qualification.sb'), policy);
   const guard = path.join(bundle, 'bin/qualification.cjs');
   fs.writeFileSync(guard, `const cp=require('node:child_process'),fs=require('node:fs');

@@ -96,5 +96,5 @@ test('an absolute symlink to the controller directory still reports a blocked in
   });
   assert.ifError(run.error);
   assert.equal(run.status, 4, run.stderr);
-  assert.deepEqual(JSON.parse(run.stderr), { status: 'blocked', stage: 'service' });
+  assert.deepEqual(JSON.parse(run.stdout), { status: 'blocked', stage: 'service' });
 });

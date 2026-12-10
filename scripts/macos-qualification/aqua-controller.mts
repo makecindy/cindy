@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { prepareCopy } from './fixture-package.mts';
 import { withRegistration, type Instance, type RecoveryPorts } from './aqua-registration.mts';
-import { ownerRows, verifyLifecycle } from './aqua-lifecycle.mts';
+import { ownerRows, verifyLifecycle, type Observation } from './aqua-lifecycle.mts';
 import { renderAgent } from './launchagent-plist.mts';
 import { inventory, type Policy } from './verify-candidate.mts';
 import { diagnostic } from './diagnostics.mts';
@@ -33,6 +33,14 @@ export function admit(platform: string, user: string, uid: number, approved: num
 export function assertCandidate(policy: Buffer, pinned: string) {
   if (!/^[0-9a-f]{64}$/.test(pinned) || sha(policy)!==pinned) blocked('Pinned release evidence required');
 }
+
+export function recoveryJob(s: Observation & { pid: number; plist: string; argv: string[] }, uid: number) {
+  if (s.pid && !s.host) blocked('Process identity not proven');
+  if (!s.loaded) return null;
+  const instance = s.host && { pid: s.host.pid, started: s.host.started, instanceId: s.host.instanceId };
+  return { domain: s.domain, launches: s.launches, lastExit: s.lastExit, uid, plist: s.plist, argv: s.argv, instance };
+}
+
 async function qualify() {
   if (process.platform !== 'darwin' || os.userInfo().username !== 'cindy-qualification') blocked('Dedicated Mac required');
   const uid = process.getuid!(), home = os.userInfo().homedir, domain = 'gui/'+uid;
@@ -115,9 +123,7 @@ async function qualify() {
       assert(res.ok); return await res.json() as {stopping:boolean};
     };
     const ports:RecoveryPorts={
-      async lookup(v){ select(v); const s=await observation(); if(!s.domain)blocked('Recovery outside login domain'); if(s.pid && !s.host) blocked('Process identity not proven');
-        if(!s.loaded)return null;
-        const i=s.host; return {domain:s.domain,launches:s.launches,lastExit:s.lastExit,uid,plist:s.plist,argv:s.argv,instance:i && {pid:i.pid,started:i.started,instanceId:i.instanceId}}; },
+      async lookup(v){ select(v); return recoveryJob(await observation(), uid); },
       stop, async waitForExit(){for(let n=0;n<30;n++){if(!count())return;await wait();} blocked('Stop unconfirmed');},
       async bootout(){ runTool('/bin/launchctl',['bootout',target]); },
       async resourcesReleased(){return !ctl.readHostEndpoint(profile) && !count() && !held() && !held(true);},
@@ -148,21 +154,22 @@ async function qualify() {
       runTool('/bin/launchctl',['bootstrap',domain,plist]);
       for(let n=0;n<60;n++){if((await observation()).host?.ready)break;await wait();}
       const marker='qualification-'+run;
-      const rows=()=>ownerRows(path.join(profile,'cindy-'+owner+'.db'),marker,marker+'-other');
+      let rows: ReturnType<typeof ownerRows> | undefined;
       await verifyLifecycle({now:Date.now,wait,async sample(){checkWitness();noDenials();return observation();},
         expectRestart:journal.expectRestart,
         async crash(i){assert.equal((await inventory(bundle)).digest,digest);await pinned(i);
           fs.writeFileSync(path.join(dir,'runtime/crash-instance'),i.instanceId,{flag:'wx',mode:0o600});},
         restarted:journal.record,stop,disable:()=>journal.recover(ports)},deadline,owner,async i=>{
         journal.record(i);await pinned(i);assert(held()&&held(true)); const ep=ctl.readHostEndpoint(profile);
+        rows=ownerRows(path.join(profile,'cindy-'+owner+'.db'),marker,marker+'-other');
         const res=await fetch(ep.baseUrl+'/api/sessions/create',{method:'POST',redirect:'error',signal:AbortSignal.timeout(10000),
           headers:{authorization:'Bearer '+fs.readFileSync(path.join(profile,'host-api-token'),'utf8').trim(),'x-cindy-host-instance':i.instanceId,'content-type':'application/json'},
           body:JSON.stringify({id:marker,title:'Fixture',agentKind:'codex',provisional:true})});
-        assert(res.ok);rows()(1,0);
+        assert(res.ok);rows(1,0);
         const rival=spawnSync(path.join(bundle,'cindy-host'),['serve'],{encoding:'utf8',timeout:15_000});
         assert(!rival.error && rival.status!==0 && rival.stderr.includes('held-by-other-process'));
-        await pinned(i);rows()(1,0);
-      },()=>rows()(1,0));
+        await pinned(i);rows(1,0);
+      },()=>{assert(rows);rows(1,0);});
     }finally{await journal.recover(ports);}
     write(report,diagnostic({status:'passed',stage:'service',commit:policy.commit,artifactSha256:digest,writers:1,ownerMatches:true,endpointPresent:false}));
     fs.unlinkSync(pending);
@@ -177,5 +184,5 @@ function invokedDirectly(entry: string | undefined) {
 }
 
 if (invokedDirectly(process.argv[1])) qualify().catch(e=>{
-  console.error(JSON.stringify(diagnostic({status:e.blocked || e.code==='ENOENT'?'blocked':'failed',stage:'service'})));process.exitCode=4;
+  console.log(JSON.stringify(diagnostic({status:e.blocked || e.code==='ENOENT'?'blocked':'failed',stage:'service'})));process.exitCode=4;
 });
