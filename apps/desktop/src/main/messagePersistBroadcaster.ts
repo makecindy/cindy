@@ -2913,13 +2913,15 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     sessionId: string,
     message: string,
     agentMeta: AgentMeta | null,
+    turnScope: 'turn' | 'background' = 'turn',
   ): { dedupKey: string; hasTurnIdentity: boolean } {
     const turnDedupId =
       _turnDedupIdBySession.get(sessionId) ?? _savedTurnDedupIdForDeferred.get(sessionId) ?? null;
     const turnId = agentMeta?.requestId ?? agentMeta?.uuid ?? null;
     const messageKey = message.slice(0, 100);
+    const scopeKey = turnScope === 'background' ? ':background' : '';
     return {
-      dedupKey: `${sessionId}:${turnId ?? (turnDedupId ? `turn:${turnDedupId}:${messageKey}` : `message:${messageKey}`)}`,
+      dedupKey: `${sessionId}:${turnId ?? (turnDedupId ? `turn:${turnDedupId}:${messageKey}` : `message:${messageKey}`)}${scopeKey}`,
       hasTurnIdentity: turnId !== null || turnDedupId !== null,
     };
   }
@@ -2929,8 +2931,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     message: string,
     agentMeta: AgentMeta | null,
     capturedAt: number,
+    turnScope: 'turn' | 'background' = 'turn',
   ): boolean {
-    const { dedupKey, hasTurnIdentity } = turnErrorDedupKey(sessionId, message, agentMeta);
+    const { dedupKey, hasTurnIdentity } = turnErrorDedupKey(sessionId, message, agentMeta, turnScope);
     const last = _recentErrorPersistKeys.get(dedupKey);
     if (
       last !== undefined &&
@@ -2947,8 +2950,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     message: string,
     agentMeta: AgentMeta | null,
     persistId: string,
+    turnScope: 'turn' | 'background' = 'turn',
   ): void {
-    const { dedupKey } = turnErrorDedupKey(sessionId, message, agentMeta);
+    const { dedupKey } = turnErrorDedupKey(sessionId, message, agentMeta, turnScope);
     const last = _recentErrorPersistKeys.get(dedupKey);
     if (last) {
       last.persistId = persistId;
@@ -2961,8 +2965,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     sessionId: string,
     message: string,
     agentMeta: AgentMeta | null,
+    turnScope: 'turn' | 'background' = 'turn',
   ): string | undefined {
-    const { dedupKey } = turnErrorDedupKey(sessionId, message, agentMeta);
+    const { dedupKey } = turnErrorDedupKey(sessionId, message, agentMeta, turnScope);
     return _recentErrorPersistKeys.get(dedupKey)?.persistId;
   }
 
@@ -2980,12 +2985,13 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       | null
       | undefined,
     agentMeta: AgentMeta | null = null,
+    turnScope: 'turn' | 'background' = 'turn',
   ): string | undefined {
     const message = typeof data?.message === 'string' ? redactSensitiveText(data.message) : '';
     if (!message) return undefined;
-    if (!claimTurnErrorDedup(sessionId, message, agentMeta, Date.now())) return undefined;
+    if (!claimTurnErrorDedup(sessionId, message, agentMeta, Date.now(), turnScope)) return undefined;
     const persistId = createId();
-    rememberTurnErrorPersistId(sessionId, message, agentMeta, persistId);
+    rememberTurnErrorPersistId(sessionId, message, agentMeta, persistId, turnScope);
     _reservedTurnErrorPersistIds.add(turnErrorPersistKey(sessionId, persistId));
     createTurnErrorWaiter(sessionId, persistId);
     return persistId;
@@ -3041,11 +3047,11 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       _consumedTurnErrorPersistIds.add(key);
       persistId = reservedPersistId;
     } else {
-      if (!claimTurnErrorDedup(sessionId, message, agentMeta, capturedAt)) {
-        return lookupTurnErrorPersistId(sessionId, message, agentMeta);
+      if (!claimTurnErrorDedup(sessionId, message, agentMeta, capturedAt, turnScope)) {
+        return lookupTurnErrorPersistId(sessionId, message, agentMeta, turnScope);
       }
       persistId = createId();
-      rememberTurnErrorPersistId(sessionId, message, agentMeta, persistId);
+      rememberTurnErrorPersistId(sessionId, message, agentMeta, persistId, turnScope);
       _consumedTurnErrorPersistIds.add(turnErrorPersistKey(sessionId, persistId));
       createTurnErrorWaiter(sessionId, persistId);
     }

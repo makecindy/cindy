@@ -4351,6 +4351,15 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
     expect((bodyArg as { content: unknown }).content).not.toHaveProperty('turnScope');
   });
 
+  it('同一轮的后台错误不吞掉随后的前台终态错误', async () => {
+    noteTurnStarted(SESSION);
+    onTurnErrorEvent(SESSION, { message: 'Stream ended' }, null, undefined, 'background');
+    onTurnErrorEvent(SESSION, { message: 'Stream ended' });
+    await flushWrites();
+    expect(vi.mocked(createMessage).mock.calls.map(([, row]) => (row.content as { turnScope?: string }).turnScope ?? 'turn'))
+      .toEqual(['background', 'turn']);
+  });
+
   it('message 为空 → 不落库也不发脏信号', async () => {
     expect(onTurnErrorEvent(SESSION, { reason: 'turn-failed' })).toBeUndefined();
     expect(onTurnErrorEvent(SESSION, null)).toBeUndefined();
