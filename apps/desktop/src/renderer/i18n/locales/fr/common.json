@@ -13671,6 +13671,29 @@
     }
   },
   "bots": {
+    "folders": {
+      "show": "Afficher les dossiers",
+      "create": "Nouveau groupe",
+      "createChild": "Nouveau sous-groupe",
+      "rename": "Renommer le groupe",
+      "delete": "Supprimer le groupe",
+      "move": "Déplacer le groupe",
+      "moveBuddy": "Déplacer l’ami",
+      "name": "Nom du groupe",
+      "destination": "Déplacer vers",
+      "root": "Niveau supérieur",
+      "ungrouped": "Sans groupe",
+      "save": "Enregistrer",
+      "pinned": "Amis épinglés",
+      "actions": "Actions pour {{name}}",
+      "deleteDescription": "Supprimer « {{name}} » ? Ses amis directs seront placés dans Sans groupe. Les sous-groupes remonteront d’un niveau.",
+      "membersPinned": "Les amis de ce groupe sont affichés dans la section épinglée",
+      "empty": "Aucun ami",
+      "saveFailed": "Impossible d’enregistrer la modification. Vérifiez le nom du groupe et réessayez.",
+      "reveal": "Afficher le groupe",
+      "pinUp": "Monter l’élément épinglé",
+      "pinDown": "Descendre l’élément épinglé"
+    },
     "rosterLoadFailed": "Impossible de charger les amis",
     "rosterReload": "Recharger les amis",
     "avatarStatus": {

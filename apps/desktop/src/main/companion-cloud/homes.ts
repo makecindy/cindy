@@ -120,7 +120,11 @@ export function companionSnapshot(input: {
     ...(input.profileFailure?.(a.externalId) ? { profileFailure: input.profileFailure(a.externalId) } : {}),
     ...(input.needsModelSetup?.(a.externalId) ? { needsModelSetup: true } : {}),
   }));
+  const disabledRemoteHomes = input.enabled && input.selfDeviceId ? input.actors.flatMap(actor =>
+    actor.kind === 'bot' && actor.disabled && actor.id && actor.externalId && actor.homeDeviceId && actor.homeDeviceId !== input.selfDeviceId
+      ? [{ actorId: actor.id, botId: actor.externalId, deviceId: actor.homeDeviceId }] : []) : [];
   return { enabled: input.enabled, selfDeviceId: input.selfDeviceId, humanActorId: input.humanActorId, actors,
     demotedBotIds: [...(input.demotedBotIds ?? [])].sort(),
-    ...(input.localOnly?.length ? { localOnly: [...input.localOnly].sort((a, b) => a.botId.localeCompare(b.botId)) } : {}) };
+    ...(input.localOnly?.length ? { localOnly: [...input.localOnly].sort((a, b) => a.botId.localeCompare(b.botId)) } : {}),
+    ...(disabledRemoteHomes.length ? { disabledRemoteHomes } : {}) };
 }

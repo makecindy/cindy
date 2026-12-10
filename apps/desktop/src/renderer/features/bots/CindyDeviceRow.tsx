@@ -22,6 +22,7 @@ export function CindyDeviceRow({
   subtitle,
   timestamp,
   typing,
+  pinned,
   onOpen,
   onSelect,
   onIntent,
@@ -38,6 +39,7 @@ export function CindyDeviceRow({
   subtitle: ReactNode;
   timestamp: ReactNode;
   typing?: boolean;
+  pinned?: boolean;
   onOpen: (event?: SidebarClickModifiers) => void;
   onSelect: (option: CindyDeviceOption) => void;
   onIntent?: () => void;
@@ -86,7 +88,7 @@ export function CindyDeviceRow({
       </span>
       <div className="pointer-events-none relative grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-0.5">
         <span className="flex min-w-0 items-center gap-2">
-          {'pinnedAt' in bot && bot.pinnedAt ? (
+          {(pinned ?? ('pinnedAt' in bot && Boolean(bot.pinnedAt))) ? (
             <Pin size={11} aria-label={t('bots.list.pinned')} className="shrink-0" />
           ) : null}
           <span

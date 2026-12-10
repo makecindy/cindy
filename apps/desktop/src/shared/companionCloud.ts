@@ -30,6 +30,7 @@ export interface CompanionCloudSnapshot {
   actors: CompanionCloudActor[];
   demotedBotIds: string[];
   localOnly?: CompanionLocalOnly[];
+  disabledRemoteHomes?: Array<{ actorId: string; botId: string; deviceId: string }>;
 }
 
 export interface CompanionLocalOnly {

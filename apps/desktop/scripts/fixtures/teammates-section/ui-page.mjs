@@ -28,6 +28,14 @@ export default {
     'src/renderer/features/bots/BotDeleteDialog': 'export const BotDeleteDialog=()=>null;',
   },
   cases: {
+    ...Object.fromEntries(['pin', 'unpin'].map(action => [`group-keyboard-${action}`, {
+      about: 'A keyboard pin action restores focus to the group row after moving it',
+      storage: action === 'unpin' ? { 'sidebar.pinnedBotGroups.v1.owner.ui-fixture': JSON.stringify({ review: 100 }) } : {},
+      data: { profiles: [], remoteBots: [], route: '/bots', groups: [{
+        id: 'review', name: '设计评审', replyMode: 'all', speakingMode: 'auto', members: [],
+        speakingBotIds: [], planningBotId: null, openPlan: null, createdAt: 1, updatedAt: 1,
+      }] },
+    }])),
     'startup-read-pending': {
       about: '#9706: initial read is pending; show loading instead of implying no buddies',
       data: { profiles: [], remoteBots: [], route: '/bots', loadState: 'pending' },
@@ -292,6 +300,22 @@ export default {
     },
   },
   async check(page, ui) {
+    if (ui.case === 'group-keyboard-pin' || ui.case === 'group-keyboard-unpin') {
+      const pin = ui.case === 'group-keyboard-pin';
+      const roster = page.locator('[data-sidebar-section=teammates]');
+      const row = roster.getByRole('button', { name: '设计评审', exact: true });
+      const pinned = roster.getByRole('region', { name: await ui.t('bots.folders.pinned'), exact: true });
+      assert.equal(await pinned.count(), pin ? 0 : 1);
+      const original = await row.elementHandle();
+      await row.press('Shift+F10');
+      await page.getByRole('menuitem', { name: await ui.t(pin ? 'bots.list.pin' : 'bots.list.unpin'), exact: true }).press('Enter');
+      assert.equal(await pinned.count(), pin ? 1 : 0);
+      assert.equal(await original.evaluate(button => button.isConnected), false);
+      await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '设计评审', null, { timeout: 2000 });
+      assert.ok(await row.evaluate(button => button.matches(':focus-visible')));
+      await ui.capture('focus-restored');
+      return;
+    }
     if (ui.case === 'startup-read-pending') {
       assert.equal(await page.getByRole('status').innerText(), await ui.t('ccAgent.common.loading'));
       assert.equal(await page.getByRole('status').isVisible(), true);
@@ -645,7 +669,8 @@ export default {
       const expandedTypeMarks = await section.locator('[data-bot-group-id] svg.lucide-users').count();
       await ui.capture('expanded-group-private');
       await showIcons();
-      await section.locator('[data-bot-group-id]').first().waitFor({ state: 'hidden' });
+      await section.locator('div[data-bot-group-id]').first().waitFor({ state: 'hidden' });
+      assert.equal(await section.locator('div[data-bot-group-id]:visible').count(), 0);
       assert.equal(await section.locator('[data-teammate-mention]:visible').count(), 2);
       await ui.capture('collapsed-group-private');
       assert.equal(expandedTypeMarks, 0, 'expanded groups keep main without extra type icons');

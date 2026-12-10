@@ -64,7 +64,6 @@ describe('伙伴行的间距基线', () => {
 
   it('管理菜单不再占据消息行宽度', () => {
     expect(source).not.toContain('<MoreHorizontal');
-    expect(source).toContain('onContextMenu={(event) => {');
     expect(source).toContain(
       'className="pointer-events-none fixed h-0 w-0"',
     );
@@ -82,7 +81,7 @@ describe('伙伴行的间距基线', () => {
       'mb-1 flex items-center gap-2 px-2.5 text-10 font-medium text-[var(--sidebar-list-muted)]',
     );
     expect(source).toContain('<div className="flex flex-col pt-1 pr-0 pl-3">');
-    expect(source).toContain('<div className="flex flex-col gap-0.5">\n            {displayedChats.map');
+    expect(source).toContain('<div className="flex flex-col gap-0.5">\n            {(() => {');
     expect(code).not.toContain('overflow-y-auto');
   });
 
@@ -90,7 +89,7 @@ describe('伙伴行的间距基线', () => {
     expect(source).toContain(
       '<div className="group/sidebar-header flex h-6 items-center justify-between pr-3 pl-6">',
     );
-    expect(source).toContain('<BotCreateMenu variant="header" />');
+    expect(source).toContain('<BotCreateMenu variant="header" onCreateFolder=');
     expect(source).not.toContain('ChatJoinButton');
   });
 });

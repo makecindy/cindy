@@ -3,7 +3,7 @@ import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   owner: 'owner-a',
-  devices: [] as any[],
+  devices: [] as ReturnType<typeof host>[] | null,
   invoke: vi.fn(),
   cloudEnabled: false,
   copies: vi.fn(),
@@ -96,6 +96,18 @@ afterEach(async () => {
   reads.dispose(); vi.restoreAllMocks(); vi.unstubAllGlobals();
   window.history.replaceState({}, '', '/');
 });
+it.each(['remote control disabled', 'unlinked'])('removes a host from the source roster while %s', async change => {
+  const view = renderHook(useRoster);
+  const rosterDevices = () => view.result.current.map(bot => bot.deviceId).sort();
+  await waitFor(() => expect(rosterDevices()).toEqual(['a', 'b']));
+  h.devices = change === 'unlinked' ? [host('a')] : [host('a'), { ...host('b'), remoteControlEnabled: false }];
+  view.rerender();
+  await waitFor(() => expect(rosterDevices()).toEqual(['a']));
+  h.devices = [host('a'), host('b')];
+  view.rerender();
+  await waitFor(() => expect(rosterDevices()).toEqual(['a', 'b']));
+});
+
 it('keeps more than 200 device-qualified companions and never scans read storage per delegation', async () => {
   const get = vi.spyOn(Storage.prototype, 'getItem');
   const keys = vi.spyOn(Storage.prototype, 'key');
@@ -236,11 +248,18 @@ it('does not let a late initial online state undo a stopped relay push', async (
 it('keeps cached companions offline on reconnect and preserves device-qualified unread state', async () => {
   const withReply = (at: number) => { const value = collection(); Object.assign(value.items[0].display, { lastReplyAt: at }); return value; };
   h.invoke.mockResolvedValue(withReply(100));
-  const { result } = renderHook(useRoster);
+  const { result, rerender } = renderHook(useRoster);
   await waitFor(() => expect(result.current).toHaveLength(2));
   expect(result.current.some(isRemoteBotUnread)).toBe(false);
   act(() => h.status({ status: 'reconnecting' }));
   expect(result.current.every((bot) => !bot.online)).toBe(true);
+  const devices = h.devices;
+  h.devices = null;
+  rerender();
+  expect(result.current.map(bot => bot.deviceId).sort()).toEqual(['a', 'b']);
+  expect(result.current.every(bot => !bot.online && !bot.connectionKnown)).toBe(true);
+  h.devices = devices;
+  rerender();
   h.invoke.mockResolvedValue(withReply(200));
   act(() => h.status({ status: 'online' }));
   await waitFor(() => expect(result.current.every(isRemoteBotUnread)).toBe(true));

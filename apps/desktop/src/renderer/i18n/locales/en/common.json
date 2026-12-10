@@ -13554,6 +13554,29 @@
     }
   },
   "bots": {
+    "folders": {
+      "show": "Show folders",
+      "create": "New group",
+      "createChild": "New subgroup",
+      "rename": "Rename group",
+      "delete": "Delete group",
+      "move": "Move group",
+      "moveBuddy": "Move buddy",
+      "name": "Group name",
+      "destination": "Move to",
+      "root": "Top level",
+      "ungrouped": "Ungrouped",
+      "save": "Save",
+      "pinned": "Pinned buddies",
+      "actions": "Group actions for {{name}}",
+      "deleteDescription": "Delete “{{name}}”? Its direct buddies will move to Ungrouped. Subgroups will move up one level.",
+      "membersPinned": "Buddies in this group are shown under Pinned buddies",
+      "empty": "No buddies",
+      "saveFailed": "Could not save this change. Check the group name and try again.",
+      "reveal": "Go to group",
+      "pinUp": "Move pin up",
+      "pinDown": "Move pin down"
+    },
     "rosterLoadFailed": "Could not load buddies",
     "rosterReload": "Reload buddies",
     "avatarStatus": {

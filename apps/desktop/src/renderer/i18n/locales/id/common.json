@@ -13539,6 +13539,29 @@
     }
   },
   "bots": {
+    "folders": {
+      "show": "Tampilkan folder",
+      "create": "Buat folder",
+      "createChild": "Buat subfolder",
+      "rename": "Ganti nama folder",
+      "delete": "Hapus folder",
+      "move": "Pindahkan folder",
+      "moveBuddy": "Pindahkan rekan",
+      "name": "Nama folder",
+      "destination": "Pindahkan ke",
+      "root": "Folder tingkat atas",
+      "ungrouped": "Tanpa folder",
+      "save": "Simpan",
+      "pinned": "Rekan yang disematkan",
+      "actions": "Tindakan untuk {{name}}",
+      "deleteDescription": "Hapus “{{name}}”? Rekan di folder ini dipindahkan ke Tanpa folder. Subfolder naik satu tingkat.",
+      "membersPinned": "Rekan dalam folder ini ditampilkan di bagian Sematan",
+      "empty": "Belum ada rekan",
+      "saveFailed": "Gagal menyimpan. Periksa nama folder dan coba lagi.",
+      "reveal": "Buka folder",
+      "pinUp": "Pindahkan sematan ke atas",
+      "pinDown": "Pindahkan sematan ke bawah"
+    },
     "rosterLoadFailed": "Tidak dapat membaca daftar rekan",
     "rosterReload": "Baca ulang rekan",
     "avatarStatus": {

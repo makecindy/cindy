@@ -75,6 +75,27 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); });
 
+it('exposes cached homes to the roster before exposing live homes to migration', async () => {
+  let publishLive!: (value: CompanionCloudSnapshot) => void;
+  maker.chatDisplayCache.mockResolvedValue(snapshot('laptop'));
+  maker.getCompanionCloudState.mockImplementation(() => new Promise(resolve => { publishLive = resolve; }));
+  function Homes() {
+    const roster = useCompanionCloud();
+    const verified = useCompanionCloud(true);
+    return <>
+      <div>roster {roster.actors[0]?.homeDeviceId ?? 'pending'}</div>
+      <div>verified {verified.actors[0]?.homeDeviceId ?? 'pending'}</div>
+    </>;
+  }
+  render(<Homes />);
+  expect(await screen.findByText('roster laptop')).toBeTruthy();
+  expect(screen.getByText('verified pending')).toBeTruthy();
+  await act(async () => publishLive(snapshot('desk')));
+  expect(screen.getByText('roster desk')).toBeTruthy();
+  expect(screen.getByText('verified desk')).toBeTruthy();
+  expect(maker.getCompanionCloudState).toHaveBeenCalledTimes(1);
+});
+
 it('renders the saved cloud transcript before the remote read and preserves it on failure', async () => {
   maker.chatDisplayCache.mockResolvedValue({ messages: [{ id: 'saved', seq: '1', text: 'Saved cloud chat', role: 'user', createdAt: 1 }] });
   let fail!: (error: Error) => void;

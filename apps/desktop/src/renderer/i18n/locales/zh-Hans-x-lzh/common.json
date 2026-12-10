@@ -13488,6 +13488,29 @@
     }
   },
   "bots": {
+    "folders": {
+      "show": "示分组",
+      "create": "新建分组",
+      "createChild": "新建子组",
+      "rename": "更组名",
+      "delete": "删除分组",
+      "move": "移组",
+      "moveBuddy": "移同伴",
+      "name": "组名",
+      "destination": "移至",
+      "root": "顶层",
+      "ungrouped": "未分组",
+      "save": "保存",
+      "pinned": "置顶同伴",
+      "actions": "{{name}}之操作",
+      "deleteDescription": "删除「{{name}}」？直属同伴将移至「未分组」，子分组将上移一层。",
+      "membersPinned": "组内同伴已见于置顶区",
+      "empty": "组内无同伴",
+      "saveFailed": "保存失败，请检查分组名称后再试。",
+      "reveal": "前往分组",
+      "pinUp": "上移置顶",
+      "pinDown": "下移置顶"
+    },
     "rosterLoadFailed": "未能读取同伴名册",
     "rosterReload": "重读同伴名册",
     "avatarStatus": {

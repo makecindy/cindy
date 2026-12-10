@@ -13488,6 +13488,29 @@
     }
   },
   "bots": {
+    "folders": {
+      "show": "폴더 표시",
+      "create": "새 그룹",
+      "createChild": "새 하위 그룹",
+      "rename": "그룹 이름 변경",
+      "delete": "그룹 삭제",
+      "move": "그룹 이동",
+      "moveBuddy": "동반자 이동",
+      "name": "그룹 이름",
+      "destination": "이동할 위치",
+      "root": "최상위",
+      "ungrouped": "그룹 없음",
+      "save": "저장",
+      "pinned": "고정된 동반자",
+      "actions": "{{name}} 작업",
+      "deleteDescription": "‘{{name}}’ 그룹을 삭제할까요? 이 그룹의 동반자는 그룹 없음으로 이동하고 하위 그룹은 한 단계 위로 이동합니다.",
+      "membersPinned": "이 그룹의 동반자는 고정 영역에 표시됩니다",
+      "empty": "동반자 없음",
+      "saveFailed": "저장하지 못했습니다. 그룹 이름을 확인하고 다시 시도하세요.",
+      "reveal": "그룹으로 이동",
+      "pinUp": "고정 항목 위로",
+      "pinDown": "고정 항목 아래로"
+    },
     "rosterLoadFailed": "동반자 목록을 불러오지 못했어요",
     "rosterReload": "동반자 다시 불러오기",
     "avatarStatus": {

@@ -13671,6 +13671,29 @@
     }
   },
   "bots": {
+    "folders": {
+      "show": "Mostrar pastas",
+      "create": "Novo grupo",
+      "createChild": "Novo subgrupo",
+      "rename": "Mudar o nome do grupo",
+      "delete": "Eliminar grupo",
+      "move": "Mover grupo",
+      "moveBuddy": "Mover amigo",
+      "name": "Nome do grupo",
+      "destination": "Mover para",
+      "root": "Nível superior",
+      "ungrouped": "Sem grupo",
+      "save": "Guardar",
+      "pinned": "Amigos afixados",
+      "actions": "Ações para {{name}}",
+      "deleteDescription": "Eliminar «{{name}}»? Os amigos diretos passam para Sem grupo. Os subgrupos sobem um nível.",
+      "membersPinned": "Os amigos deste grupo aparecem na área de afixados",
+      "empty": "Sem amigos",
+      "saveFailed": "Não foi possível guardar. Verifica o nome do grupo e tenta novamente.",
+      "reveal": "Ir para o grupo",
+      "pinUp": "Subir item afixado",
+      "pinDown": "Descer item afixado"
+    },
     "rosterLoadFailed": "Não foi possível carregar os amigos",
     "rosterReload": "Recarregar amigos",
     "avatarStatus": {

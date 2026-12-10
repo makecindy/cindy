@@ -1,3 +1,5 @@
+import { TeammatesSection } from '../../../src/renderer/features/bots/TeammatesSection';
+import { TeammateSearchResults, useTeammateSearchMatches } from '../../../src/renderer/features/bots/TeammateSearchResults';
 import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -193,6 +195,11 @@ function IntroSpecimen() {
   );
 }
 
+function OrganizationSearch({ value }: { value: string }) {
+  const matches = useTeammateSearchMatches(value, null);
+  return value ? <TeammateSearchResults matches={matches} /> : null;
+}
+
 function StructureSpecimen() {
   const { mode } = useTaskListMode();
   const health = useEnvironmentHealthAlerts({
@@ -200,6 +207,10 @@ function StructureSpecimen() {
     localSessions: sessions,
   });
   const filter = useSidebarFilter(hidden, snapshot);
+  const [query, setQuery] = useState('');
+  const [activityArrived, setActivityArrived] = useState(false);
+  const showTeammates = ctx.case.startsWith('buddy-folders');
+  const compact = ctx.case === 'buddy-folders-compact';
   const task = {
     ...sessions[0],
     workingDir: '/workspace/Cindy',
@@ -216,10 +227,31 @@ function StructureSpecimen() {
   const projects = groupSessions(filterSidebarTasks(source, filter, new Map())).projects;
   const [projectCollapsed, setProjectCollapsed] = useState(true);
   return (
-    <div className="min-h-screen w-[320px] bg-sidebar text-foreground p-2">
+    <div data-buddy-folders-frame={showTeammates || undefined} className={
+      compact ? 'h-[240px] max-w-full overflow-y-auto bg-sidebar text-foreground p-2' : 'min-h-screen max-w-full bg-sidebar text-foreground p-2'
+    } style={{ width: Number(ctx.data.sidebarWidth) || 320 }}>
       <div data-fixture-top-row="" className="flex h-[46px] items-center justify-end pr-2">
         <TaskListModeToggle hasUnread={hasUnread} />
       </div>
+      {showTeammates && <>
+        {compact && <button type="button" data-ui-page-control className="fixed top-0 right-0" onClick={() => {
+          ctx.data.unread = { free: 1 };
+          setActivityArrived(true);
+          window.dispatchEvent(new Event('focus'));
+        }} disabled={activityArrived}>Simulate new activity</button>}
+        {!compact && <>
+          <input data-ui-page-control aria-label="Search roster" value={query} onChange={event => setQuery(event.target.value)} />
+          <OrganizationSearch value={query} />
+        </>}
+        <TeammatesSection />
+        <PinnedSection
+          inboxMode={mode === 'inbox'} sortBy="manual" onSortByChange={noop}
+          entries={[{ kind: 'session', id: 'waiting', session: sessions[1]! }]}
+          allKnownProjects={allProjects} renderProject={() => null} runningSessionIds={runningSessionIds}
+          attachedSessionIds={new Set()} notifications={inboxPriority.attentionSessionIds}
+          onSessionClick={noop} onAction={noop} onRename={noop} onTogglePin={noop} onReorder={noop}
+        />
+      </>}
       <ProjectsSection
         unclassified={[]}
         projects={projects}
@@ -607,7 +639,7 @@ void mountPage({
     <WorktreeProvider>
       {ctx.case === 'intro'
         ? <IntroSpecimen />
-        : ctx.case === 'structure' || ctx.case === 'worktree-roundtrip'
+        : ctx.case === 'structure' || ctx.case === 'worktree-roundtrip' || ctx.case.startsWith('buddy-folders')
           ? <StructureSpecimen />
           : ctx.case === 'offline'
             ? <OfflineSpecimen />

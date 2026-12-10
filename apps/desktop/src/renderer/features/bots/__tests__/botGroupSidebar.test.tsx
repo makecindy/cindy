@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { readPinnedBotGroups, readTeammatesViewMode, writePinnedBotGroups, writeTeammatesViewMode } from '../teammatesSectionPrefs';
+import { readPinnedBotGroups, readTeammatesViewMode, writePinnedBotGroups, writeTeammatesSectionCollapsed, writeTeammatesViewMode } from '../teammatesSectionPrefs';
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -43,16 +43,23 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: mocks.confirm }),
 }));
-vi.mock('@/contexts/dataOwnerGeneration', () => ({
-  getDataOwnerGeneration: () => ({ dataOwnerId: 'owner', generation: mocks.ownerGeneration }),
-  isDataOwnerGenerationCurrent: (owner: { generation: number }) => owner.generation === mocks.ownerGeneration,
-  isDataOwnerPushCurrent: () => true,
-  subscribeDataOwnerGeneration: () => () => {},
-}));
+vi.mock('@/contexts/dataOwnerGeneration', () => {
+  let snapshot = { dataOwnerId: 'owner', generation: mocks.ownerGeneration };
+  return {
+    getDataOwnerGeneration: () => {
+      if (snapshot.generation !== mocks.ownerGeneration) snapshot = { ...snapshot, generation: mocks.ownerGeneration };
+      return snapshot;
+    },
+    subscribeDataOwnerGeneration: () => () => {},
+    isDataOwnerGenerationCurrent: (owner: { generation: number }) => owner.generation === mocks.ownerGeneration,
+    isDataOwnerPushCurrent: () => true,
+  };
+});
 
 vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => [], useRemoteCindyIds: () => new Set() }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: () => [],
+  useDeviceLinkDeviceListAuthoritative: () => false,
 }));
 vi.mock('@/state/agentIslandActivity', () => ({
   useAgentIslandActivityMap: () => mocks.islandActivity,
@@ -465,9 +472,9 @@ describe('TeammatesSection group chats', () => {
     expect(screen.queryByRole('button', { name: 'bots.groupChat.server.join' })).toBeNull();
     fireEvent.keyDown(screen.getByRole('button', { name: 'bots.list.createMenu' }), { key: 'Enter' });
     expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual([
-      'bots.list.createTeammate', 'bots.groupChat.create.title', 'bots.list.joinWithLink',
+      'bots.list.createTeammate', 'bots.groupChat.create.title', 'bots.list.joinWithLink', 'bots.folders.create',
     ]);
-    expect(screen.getAllByRole('separator')).toHaveLength(1);
+    expect(screen.getAllByRole('separator')).toHaveLength(2);
     fireEvent.click(screen.getByRole('menuitem', { name: 'bots.list.joinWithLink' }));
     expect(screen.getByRole('dialog').textContent).toContain('join-dialog::');
     expect(screen.queryByText('create-group-dialog')).toBeNull();
@@ -1001,6 +1008,24 @@ describe('group pinning and unpinning', () => {
     expect(readPinnedBotGroups('owner')).toEqual({});
   });
 
+  it('places a newly pinned and re-pinned group before the saved buddy order', async () => {
+    mocks.profiles = [{ ...bot('mimi', '咪咪'), pinnedAt: 100 }, bot('xiaoman', '小满')];
+    mocks.groups = [group({ id: 'g1', name: '周末出游' }), group({ id: 'g2', name: '读书会' })];
+    writePinnedBotGroups('owner', { g1: 200 });
+    const view = await renderSidebar();
+    const togglePin = async (name: string, action: 'pin' | 'unpin') => {
+      fireEvent.contextMenu(screen.getByRole('button', { name: new RegExp(name) }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.' + action }));
+    };
+    const order = () => visibleOrder(view.container, ['周末出游', '读书会', '咪咪', '小满']);
+    await togglePin('小满', 'pin');
+    await togglePin('读书会', 'pin');
+    expect(order()).toEqual(['读书会', '周末出游', '咪咪', '小满']);
+    await togglePin('周末出游', 'unpin');
+    await togglePin('周末出游', 'pin');
+    expect(order()).toEqual(['周末出游', '读书会', '咪咪', '小满']);
+  });
+
   it('supports pinning/unpinning groups in icon strip mode and syncs cross-window storage updates', async () => {
     writeTeammatesViewMode('owner', 'icons');
     mocks.profiles = [{ ...bot('mimi', '咪咪'), lastMessageAt: 500 }];
@@ -1032,14 +1057,42 @@ describe('group pinning and unpinning', () => {
       throw new DOMException('Storage full', 'QuotaExceededError');
     });
 
-    fireEvent.contextMenu(row);
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.pin' }));
+    row.focus();
+    fireEvent.keyDown(row, { key: 'F10', shiftKey: true });
+    fireEvent.keyDown(await screen.findByRole('menuitem', { name: 'bots.list.pin' }), { key: 'Enter' });
     expect(error).toHaveBeenCalledWith('bots.list.pinFailed');
     expect(view.container.querySelector('[aria-label="bots.list.pinned"]')).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(row));
 
     fireEvent.contextMenu(row);
     fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.pin' }));
     expect(readPinnedBotGroups('owner').g1).toBeGreaterThan(0);
+  });
+
+  it('returns focus to the collapsed section when an unpinned group is no longer visible', async () => {
+    mocks.groups = [group()];
+    writePinnedBotGroups('owner', { g1: 100 });
+    writeTeammatesSectionCollapsed('owner', true);
+    await renderSidebar();
+    const row = screen.getByRole('button', { name: '周末出游' });
+    row.focus();
+    fireEvent.keyDown(row, { key: 'F10', shiftKey: true });
+    fireEvent.keyDown(await screen.findByRole('menuitem', { name: 'bots.list.unpin' }), { key: 'Enter' });
+    expect(readPinnedBotGroups('owner')).toEqual({});
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'bots.title' })));
+  });
+
+  it('discards a group pin action from a menu opened under a stale owner generation', async () => {
+    mocks.groups = [group()];
+    await renderSidebar();
+    const row = screen.getByRole('button', { name: '周末出游' });
+    row.focus();
+    fireEvent.keyDown(row, { key: 'F10', shiftKey: true });
+    const pin = await screen.findByRole('menuitem', { name: 'bots.list.pin' });
+    mocks.ownerGeneration += 1;
+    fireEvent.keyDown(pin, { key: 'Enter' });
+    expect(readPinnedBotGroups('owner')).toEqual({});
+    expect(screen.queryByRole('menuitem', { name: 'bots.list.pin' })).toBeNull();
   });
 
   it('clears a group pin when the group is archived from the context menu', async () => {

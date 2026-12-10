@@ -13488,6 +13488,29 @@
     }
   },
   "bots": {
+    "folders": {
+      "show": "顯示分組",
+      "create": "新增分組",
+      "createChild": "新增子分組",
+      "rename": "重新命名分組",
+      "delete": "刪除分組",
+      "move": "移動分組",
+      "moveBuddy": "移動夥伴",
+      "name": "分組名稱",
+      "destination": "移動至",
+      "root": "頂層分組",
+      "ungrouped": "未分組",
+      "save": "儲存",
+      "pinned": "置頂夥伴",
+      "actions": "{{name}}的操作",
+      "deleteDescription": "刪除「{{name}}」？直屬夥伴將移至「未分組」，子分組將上移一層。",
+      "membersPinned": "組內夥伴已顯示在置頂區",
+      "empty": "目前沒有夥伴",
+      "saveFailed": "儲存失敗，請檢查分組名稱後再試。",
+      "reveal": "定位至分組",
+      "pinUp": "上移置頂",
+      "pinDown": "下移置頂"
+    },
     "rosterLoadFailed": "未能讀取夥伴列表",
     "rosterReload": "重新讀取夥伴",
     "avatarStatus": {

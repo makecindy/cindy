@@ -13555,6 +13555,29 @@
     }
   },
   "bots": {
+    "folders": {
+      "show": "Gruppen anzeigen",
+      "create": "Neue Gruppe",
+      "createChild": "Neue Untergruppe",
+      "rename": "Gruppe umbenennen",
+      "delete": "Gruppe löschen",
+      "move": "Gruppe verschieben",
+      "moveBuddy": "Freund verschieben",
+      "name": "Gruppenname",
+      "destination": "Verschieben nach",
+      "root": "Oberste Ebene",
+      "ungrouped": "Ohne Gruppe",
+      "save": "Speichern",
+      "pinned": "Angeheftete Freunde",
+      "actions": "Aktionen für {{name}}",
+      "deleteDescription": "„{{name}}“ löschen? Direkte Freunde wechseln in „Ohne Gruppe“. Untergruppen rücken eine Ebene nach oben.",
+      "membersPinned": "Freunde dieser Gruppe werden im angehefteten Bereich angezeigt",
+      "empty": "Keine Freunde",
+      "saveFailed": "Änderung konnte nicht gespeichert werden. Prüfe den Gruppennamen und versuche es erneut.",
+      "reveal": "Zur Gruppe wechseln",
+      "pinUp": "Angeheftetes Element nach oben",
+      "pinDown": "Angeheftetes Element nach unten"
+    },
     "rosterLoadFailed": "Freunde konnten nicht geladen werden",
     "rosterReload": "Freunde neu laden",
     "avatarStatus": {

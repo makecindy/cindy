@@ -13488,6 +13488,29 @@
     }
   },
   "bots": {
+    "folders": {
+      "show": "フォルダーを表示",
+      "create": "グループを作成",
+      "createChild": "サブグループを作成",
+      "rename": "グループ名を変更",
+      "delete": "グループを削除",
+      "move": "グループを移動",
+      "moveBuddy": "仲間を移動",
+      "name": "グループ名",
+      "destination": "移動先",
+      "root": "最上位",
+      "ungrouped": "グループ未設定",
+      "save": "保存",
+      "pinned": "ピン留めした仲間",
+      "actions": "{{name}}の操作",
+      "deleteDescription": "「{{name}}」を削除しますか？直下の仲間はグループ未設定に移動し、サブグループは一つ上の階層に移動します。",
+      "membersPinned": "このグループの仲間はピン留め欄に表示されています",
+      "empty": "仲間がいません",
+      "saveFailed": "保存できませんでした。グループ名を確認して再試行してください。",
+      "reveal": "グループへ移動",
+      "pinUp": "ピン留めを上へ",
+      "pinDown": "ピン留めを下へ"
+    },
     "rosterLoadFailed": "仲間一覧を読み込めませんでした",
     "rosterReload": "仲間を再読み込み",
     "avatarStatus": {
