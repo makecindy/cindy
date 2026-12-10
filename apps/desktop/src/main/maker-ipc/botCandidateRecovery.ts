@@ -267,6 +267,7 @@ export interface ModelGroupRecovery {
   manual?: true;
   manualOffer?: ModelGroupSwitchOffer;
   providerGroupExhausted?: true;
+  providerGroupMemberBlocked?: true;
   locationUnavailable?: true;
   botOnly?: true;
   retryClientId?: string;

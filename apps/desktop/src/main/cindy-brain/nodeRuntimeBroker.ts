@@ -41,6 +41,7 @@ import {
   GHOST_HARNESS_HOST_MODEL_CONTEXT_WINDOW_ENV,
   GHOST_HARNESS_HOST_MODEL_MAX_OUTPUT_TOKENS_ENV,
   GHOST_HARNESS_HOST_MODEL_PROTOCOL_ENV,
+  GHOST_HARNESS_HOST_MODEL_PROFILE_DIR_ENV,
   GHOST_HARNESS_HOST_MODEL_PROXY_TOKEN_ENV,
   GHOST_HARNESS_HOST_MODEL_PROXY_URL_ENV,
   GHOST_HARNESS_REMOTE_WORKSPACE_ARG,
@@ -1538,6 +1539,7 @@ export class GhostNodeRuntimeBroker {
         [GHOST_HARNESS_HOST_MODEL_PROXY_TOKEN_ENV]: hostModelProxy.token,
         [GHOST_HARNESS_HOST_MODEL_PROTOCOL_ENV]: hostModelProxy.protocol,
         [GHOST_HARNESS_HOST_MODEL_ID_ENV]: hostModelProxy.modelId,
+        ...(hostModelProxy.profileDir ? { [GHOST_HARNESS_HOST_MODEL_PROFILE_DIR_ENV]: hostModelProxy.profileDir } : {}),
         ...(hostModelProxy.contextWindow !== undefined
           ? { [GHOST_HARNESS_HOST_MODEL_CONTEXT_WINDOW_ENV]: String(hostModelProxy.contextWindow) } : {}),
         ...(hostModelProxy.maxOutputTokens !== undefined

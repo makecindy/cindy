@@ -314,6 +314,7 @@ interface TurnAccumulator {
   cancelled: boolean;
   pendingPersistence: Promise<void> | null;
   pendingCompletion: Promise<void> | null;
+  cancelModelRecoveryWakeWait?: () => void;
 }
 
 function freshTurn(
@@ -373,7 +374,7 @@ export class GoalController {
   private readonly consecutiveOverloadTurns = new Map<string, number>();
   private readonly networkOutageState = new Map<
     string,
-    { firstFailedAt: number; step: number; onlineAttempts: number }
+    { firstFailedAt: number | null; step: number; onlineAttempts: number }
   >();
   private readonly now: () => number;
   private readonly debounceMs: number;
@@ -1454,10 +1455,10 @@ export class GoalController {
       if (this.disposed || this.disposing) return;
       if (g.usageResetAt == null) continue;
       if (g.lastReason === NETWORK_OUTAGE_LAST_REASON) {
-        const originAt = g.networkFirstFailedAt
-          ?? (Number.isFinite(g.updatedAt) && g.updatedAt > 0 ? g.updatedAt : this.now());
+        const firstFailedAt = await this.readNetworkOutageStart(g, this.now());
+        if (this.disposed || this.disposing) return;
         this.networkOutageState.set(g.sessionId, {
-          firstFailedAt: originAt,
+          firstFailedAt,
           step: 0,
           onlineAttempts: Math.max(0, g.networkOnlineAttempts ?? 0),
         });
@@ -1511,6 +1512,7 @@ export class GoalController {
   }
 
   private stopSession(sessionId: string): void {
+    this.turns.get(sessionId)?.cancelModelRecoveryWakeWait?.();
     const off = this.unsubscribers.get(sessionId);
     if (off) {
       try { off(); } catch { }
@@ -1537,6 +1539,7 @@ export class GoalController {
   private resetTurn(sessionId: string): void {
     const turn = this.turns.get(sessionId);
     if (!turn || turn.cancelled) return;
+    turn.cancelModelRecoveryWakeWait?.();
     turn.reservation = undefined;
     turn.terminalSubmitted = false;
     turn.text = '';
@@ -1736,10 +1739,11 @@ export class GoalController {
   private settleTerminal(sessionId: string, turn: TurnAccumulator, event: AgentEvent, errored: boolean): void {
     const generation = turn.generation;
     const reservation = turn.reservation;
+    const sleepInterrupted = errored && this.deps.sleepGate?.isHeld() === true;
     if (reservation) turn.terminalSubmitted = true;
     const settle = async () => {
       if (this.turns.get(sessionId) === turn && turn.generation === generation && turn.reservation === reservation) {
-        await this.finalizeTurn(sessionId, event, errored);
+        await this.finalizeTurn(sessionId, event, errored, sleepInterrupted);
       }
     };
     const submit = () => {
@@ -1768,7 +1772,7 @@ export class GoalController {
     else submit();
   }
 
-  private async finalizeTurn(sessionId: string, event: AgentEvent, errored: boolean): Promise<void> {
+  private async finalizeTurn(sessionId: string, event: AgentEvent, errored: boolean, sleepInterrupted: boolean): Promise<void> {
     const turn = this.turns.get(sessionId);
     if (!turn || turn.cancelled || turn.finalized) return;
     turn.finalized = true;
@@ -1793,10 +1797,15 @@ export class GoalController {
     const origin: 'goal' | 'other' = event.turnOrigin?.kind === 'goal' ? 'goal' : 'other';
     const errorMessage = errored ? extractErrorMessage(event.data) : undefined;
     const errorReason = errored ? extractErrorReason(event.data) : undefined;
-    const isOverloadTurn = errored && classifyTurnOverload(event.data);
-    const isUsageLimitTurn = errored && !isOverloadTurn && classifyTurnUsageLimit(event.data);
+    const heldForSleep = errored && (classifyTurnNetworkOutage(event.data) || classifyTurnOverload(event.data)) &&
+      (sleepInterrupted
+        ? await this.isLocalSleepExecution(sessionId)
+        : await this.isSleepHeldFor(sessionId));
+    if (!isCurrentTurn()) return;
+    const isOverloadTurn = errored && !heldForSleep && classifyTurnOverload(event.data);
+    const isUsageLimitTurn = errored && !heldForSleep && !isOverloadTurn && classifyTurnUsageLimit(event.data);
     const isNetworkOutageTurn =
-      errored && !isOverloadTurn && !isUsageLimitTurn && classifyTurnNetworkOutage(event.data);
+      heldForSleep || (errored && !isOverloadTurn && !isUsageLimitTurn && classifyTurnNetworkOutage(event.data));
     if (!isOverloadTurn) {
       this.consecutiveOverloadTurns.delete(sessionId);
     }
@@ -1817,21 +1826,19 @@ export class GoalController {
     }
     let networkOutageResetAt: number | null = null;
     let networkOutageExhausted = false;
-    let networkOutageTrack: { firstFailedAt: number; onlineAttempts: number } | null = null;
+    let networkOutageTrack: { firstFailedAt: number | null; onlineAttempts: number } | null = null;
     if (isNetworkOutageTurn) {
       const now = this.now();
       const prevNet = this.networkOutageState.get(sessionId);
       const sawProgress = Boolean(turn?.sawToolUse || turn?.text.trim());
-      const firstFailedAt = sawProgress
-        ? now
-        : prevNet?.firstFailedAt ?? state.networkFirstFailedAt ?? now;
+      const firstFailedAt = sawProgress ? now : prevNet?.firstFailedAt ?? state.networkFirstFailedAt ?? now;
       const onlineAttempts = sawProgress
         ? 0
         : prevNet?.onlineAttempts ?? Math.max(0, state.networkOnlineAttempts ?? 0);
       const step = prevNet ? prevNet.step : 0;
       if (
-        now - firstFailedAt >= GOAL_NETWORK_RECOVERY_MAX_WAIT_MS ||
-        onlineAttempts >= GOAL_NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS
+        !heldForSleep && (now - firstFailedAt >= GOAL_NETWORK_RECOVERY_MAX_WAIT_MS ||
+        onlineAttempts >= GOAL_NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS)
       ) {
         networkOutageExhausted = true;
         this.networkOutageState.delete(sessionId);
@@ -1845,12 +1852,13 @@ export class GoalController {
           GOAL_NETWORK_RECOVERY_BACKOFF_MS[
             Math.min(step, GOAL_NETWORK_RECOVERY_BACKOFF_MS.length - 1)
           ];
+        const outageStart = heldForSleep ? null : firstFailedAt;
         this.networkOutageState.set(sessionId, {
-          firstFailedAt,
+          firstFailedAt: outageStart,
           step: Math.min(step + 1, GOAL_NETWORK_RECOVERY_BACKOFF_MS.length - 1),
           onlineAttempts,
         });
-        networkOutageTrack = { firstFailedAt, onlineAttempts };
+        networkOutageTrack = { firstFailedAt: outageStart, onlineAttempts };
         networkOutageResetAt = now + delay;
       }
     }
@@ -1962,7 +1970,24 @@ export class GoalController {
     }
 
     let switchedByModelGroup = false;
-    if ((status === 'usageLimited' || (status === 'blocked' && outcome.errored)) && this.deps.tryModelGroupRecovery) {
+    if (!heldForSleep && (status === 'usageLimited' || (status === 'blocked' && outcome.errored)) &&
+      this.deps.tryModelGroupRecovery) {
+      const sleepGate = this.deps.sleepGate;
+      while (sleepGate?.isHeld() && await this.isSleepHeldFor(sessionId)) {
+        if (!isCurrentTurn()) return;
+        await new Promise<void>(resolve => {
+          const finishWait = () => {
+            unsubscribe();
+            turn.cancelModelRecoveryWakeWait = undefined;
+            resolve();
+          };
+          const unsubscribe = sleepGate.subscribeAwake(finishWait);
+          turn.cancelModelRecoveryWakeWait = finishWait;
+          if (!sleepGate.isHeld()) finishWait();
+        });
+        if (!isCurrentTurn()) return;
+      }
+      if (!isCurrentTurn()) return;
       const recovered = await this.deps
         .tryModelGroupRecovery(sessionId, {
           message: lastReason ?? undefined,
@@ -2139,14 +2164,15 @@ export class GoalController {
     return true;
   }
 
-  private scheduleContinuation(sessionId: string): void {
+  private scheduleContinuation(sessionId: string, minimumDelayMs = 0): void {
     if (this.disposed) return;
     const existing = this.timers.get(sessionId);
     if (existing) clearTimeout(existing);
     const rejectionRetry = this.dispatchRejectionRetries.get(sessionId);
-    const delayMs = rejectionRetry
-      ? Math.max(this.debounceMs, rejectionRetry.retryNotBefore - this.now())
-      : this.debounceMs;
+    const delayMs = Math.max(
+      minimumDelayMs,
+      rejectionRetry ? Math.max(this.debounceMs, rejectionRetry.retryNotBefore - this.now()) : this.debounceMs,
+    );
     const timer = setTimeout(() => {
       this.timers.delete(sessionId);
       const turn = this.turns.get(sessionId);
@@ -2265,7 +2291,8 @@ export class GoalController {
       if (
         this.usageResumeTimers.has(sessionId) &&
         state?.status === 'usageLimited' &&
-        state.lastReason === NETWORK_OUTAGE_LAST_REASON
+        state.lastReason === NETWORK_OUTAGE_LAST_REASON &&
+        !await this.isSleepHeldFor(sessionId)
       ) {
         targets.push(sessionId);
       }
@@ -2310,6 +2337,21 @@ export class GoalController {
     }
   }
 
+  private isLocalSleepExecution(sessionId: string): boolean | Promise<boolean> {
+    return this.deps.isLocalSleepExecution?.(sessionId) ?? true;
+  }
+
+  private async isSleepHeldFor(sessionId: string): Promise<boolean> {
+    const gate = this.deps.sleepGate;
+    return gate?.isHeld() === true && await this.isLocalSleepExecution(sessionId) && gate.isHeld();
+  }
+
+  private async readNetworkOutageStart(state: GoalState, now: number): Promise<number | null> {
+    if (state.networkFirstFailedAt != null) return state.networkFirstFailedAt;
+    if (this.deps.sleepGate?.isEnforcing?.() && await this.isLocalSleepExecution(state.sessionId)) return null;
+    return Number.isFinite(state.updatedAt) && state.updatedAt > 0 ? state.updatedAt : now;
+  }
+
   private async autoResumeFromUsageLimit(sessionId: string): Promise<void> {
     this.usageResumeTimers.delete(sessionId);
     if (this.disposed) return;
@@ -2319,9 +2361,15 @@ export class GoalController {
     const isCurrent = (): boolean => this.turns.get(sessionId) === lifecycleBoundary;
 
     try {
+      const sleepHeld = await this.isSleepHeldFor(sessionId);
+      if (!isCurrent()) return;
+      if (sleepHeld) { this.scheduleUsageResume(sessionId, this.now() + 1_500); return; }
       const state = await this.deps.storage.get(sessionId).catch(() => null);
       if (!isCurrent()) return;
       if (!state || state.status !== 'usageLimited') return;
+      const heldAfterLoad = await this.isSleepHeldFor(sessionId);
+      if (!isCurrent()) return;
+      if (heldAfterLoad) { this.scheduleUsageResume(sessionId, this.now() + 1_500); return; }
       if (state.lastReason !== OVERLOAD_LAST_REASON && this.deps.isSessionShared?.(sessionId)) {
         this.deps.logger.info('[goal] skipped usage auto resume — task is shared', { sessionId });
         return;
@@ -2353,11 +2401,13 @@ export class GoalController {
       };
       if (state.lastReason === NETWORK_OUTAGE_LAST_REASON) {
         const now = this.now();
-        networkOutageTrack = this.networkOutageState.get(sessionId) ?? {
-          firstFailedAt: state.networkFirstFailedAt
-            ?? (Number.isFinite(state.updatedAt) && state.updatedAt > 0 ? state.updatedAt : now),
-          step: 0,
-          onlineAttempts: Math.max(0, state.networkOnlineAttempts ?? 0),
+        const previous = this.networkOutageState.get(sessionId);
+        const firstFailedAt = previous ? previous.firstFailedAt : await this.readNetworkOutageStart(state, now);
+        if (!isCurrent()) return;
+        networkOutageTrack = {
+          firstFailedAt: firstFailedAt ?? now,
+          step: previous?.step ?? 0,
+          onlineAttempts: previous?.onlineAttempts ?? Math.max(0, state.networkOnlineAttempts ?? 0),
         };
         if (now - networkOutageTrack.firstFailedAt >= GOAL_NETWORK_RECOVERY_MAX_WAIT_MS) {
           this.networkOutageState.delete(sessionId);
@@ -2396,6 +2446,9 @@ export class GoalController {
         }
         return;
       }
+      const heldBeforeResume = await this.isSleepHeldFor(sessionId);
+      if (!isCurrent()) return;
+      if (heldBeforeResume) { this.scheduleUsageResume(sessionId, this.now() + 1_500); return; }
       if (networkOutageTrack) {
         const nextTrack = {
           ...networkOutageTrack,
@@ -2454,6 +2507,11 @@ export class GoalController {
       lifecycleBoundary.generation === lifecycleGeneration &&
       lifecycleBoundary.rejectionRetryEpoch === lifecycleRejectionRetryEpoch &&
       !lifecycleBoundary.finalized;
+    if (!opts?.first && await this.isSleepHeldFor(sessionId)) {
+      if (isCurrentLifecycle()) this.scheduleContinuation(sessionId, 1_500);
+      return;
+    }
+    if (!isCurrentLifecycle()) return;
     let state: GoalState | null;
     try {
       state = opts?.first?.state ?? await this.deps.storage.get(sessionId);
@@ -2520,6 +2578,11 @@ export class GoalController {
         'turn dispatch failed: unable to restore input queue', isCurrentLifecycle,
       );
       if (opts?.throwOnRestoreFailure || (!persisted && opts?.throwOnUnpersistedRestoreFailure)) throw error;
+      return;
+    }
+    if (!isCurrentLifecycle()) return;
+    if (!opts?.first && await this.isSleepHeldFor(sessionId)) {
+      if (isCurrentLifecycle()) this.scheduleContinuation(sessionId, 1_500);
       return;
     }
     if (!isCurrentLifecycle()) return;

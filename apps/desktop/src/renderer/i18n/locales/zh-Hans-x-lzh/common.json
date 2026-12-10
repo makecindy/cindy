@@ -6,6 +6,8 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "主对话法器",
+    "companionDelegationPayloadTitle": "所委之事法器",
+    "companionDelegationPayloadDescription": "允所选法器阅优化此同伴所委之事之模型请求。",
     "companionPayloadDescription": "使用本机支持的模型连接时，允许所选法器读取并改写此同伴主对话的模型请求正文。",
     "save": "存之",
     "promptUnsupported": "此 Pi 所在之处不支持系统提示词片段。",
@@ -17471,6 +17473,7 @@
         "openSettings": "往规制"
       },
       "permissionSwitchFailed": "权柄模式切换未成，原设仍留",
+      "permissionSwitched": "权柄模式已易为「{{mode}}」",
       "retryPluginWriteAccess": "重确认法器写入权柄",
       "fullAccessConfirmation": {
         "title": "开 Full access？",
@@ -26974,6 +26977,7 @@
       "invalidKey": "密钥已失效",
       "temporarilyUnavailable": "暂不可用",
       "billingRecovery": "余资不足，验连通乃复",
+      "quotaResetOn": "额尽，{{time}} 复",
       "quotaResetTime": "额尽，{{time}} 复",
       "weightHint": "按比例分时，数愈大得新差事愈多，一至一千。",
       "sources": "可用之源",
@@ -27062,7 +27066,9 @@
         "paygNote": "按量计费，无订阅之余",
         "unreadable": "余额不可读",
         "off": "未用",
-        "memberNote": "{{name}}：{{note}}"
+        "memberNote": "{{name}}：{{note}}",
+        "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsUnlimited": "{{left}}% · credits 无限"
       },
       "recentTitle": "近日所择",
       "recentEmpty": "尚无差事用过路。",
