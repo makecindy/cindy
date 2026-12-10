@@ -2372,10 +2372,8 @@ function CreateWorkerPopoverForm({
               id, form: entry.makeRequest(values.initialTask), explicitLocalWorkingDir: entry.explicitLocalWorkingDir,
               sharedDefaultPermission: entry.sharedDefaultPermission,
             }] : []);
-            const first = requests[0]?.form;
-            const companionLeadDirectory = companionLaunchContext && !first?.executionDeviceId ? first?.workingDir : undefined;
             const queued: OrcaQueuedMember[] = requests.map(({ id, form, explicitLocalWorkingDir, sharedDefaultPermission }, index) => {
-              const request = index > 0 && companionLeadDirectory && !form.workerDialogue && !form.executionDeviceId
+              const request = index > 0 && companionLaunchContext && !form.workerDialogue && !form.executionDeviceId
                 ? { ...form, workingDir: explicitLocalWorkingDir } : form;
               return {
                 id,

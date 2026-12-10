@@ -831,6 +831,9 @@ describe('CreateWorkerPopover', () => {
     'first member changes project with a default reviewer directory',
     'first member changes project with an inferred reviewer directory',
     'first member changes project with an explicit reviewer directory',
+    'first member selects the recorded directory',
+    'first member selects dialogue',
+    'first member selects the recorded directory and reviewer selects the source worktree',
   ] as const)(
     'finishes a companion team without losing an unsent draft or taking over the route (%s)', async scenario => {
       const source = 'companion-team-source';
@@ -862,17 +865,23 @@ describe('CreateWorkerPopover', () => {
         return [];
       });
       const actualLead = 'companion-team-lead';
-      const changesProject = scenario.startsWith('first member changes project');
-      const explicitReviewerDirectory = scenario === 'first member changes project with an explicit reviewer directory';
-      const sourceRecordedDirectory = scenario === 'first member changes project with an inferred reviewer directory' ? '/source-session' : '/repo-b';
+      const testsMemberProjects = scenario.startsWith('first member');
+      const firstSelectsDialogue = scenario === 'first member selects dialogue';
+      const usesSourceWorktree = scenario.startsWith('first member selects');
+      const explicitReviewerDirectory = scenario === 'first member changes project with an explicit reviewer directory'
+        || scenario === 'first member selects the recorded directory and reviewer selects the source worktree';
+      const sourceRecordedDirectory = usesSourceWorktree ? '/repo-a'
+        : scenario === 'first member changes project with an inferred reviewer directory' ? '/source-session' : '/repo-b';
       const gitProject = (directory: string) => ({
         directory, baseRepo: directory, branch: 'main', exists: true, dirty: false, isWorktree: false,
       });
-      const sourceProject = gitProject('/repo-b');
+      const sourceProject = usesSourceWorktree
+        ? { ...gitProject('/repo-b'), baseRepo: sourceRecordedDirectory, isWorktree: true }
+        : gitProject('/repo-b');
       let reviewerWorkingDir: string | undefined;
       const createWorker = vi.fn(async (request: { leadSessionId: string; workingDir?: string }) => {
         if (scenario === 'two views') throw new Error('[DEVICE_LINK_TIMEOUT] No creation reply');
-        reviewerWorkingDir = request.workingDir ?? firstRequest.mock.calls[0]?.[0].workingDir;
+        reviewerWorkingDir = request.workingDir ?? firstRequest.mock.calls[0]?.[0].workingDir ?? sourceRecordedDirectory;
         return { workerId: 'second-worker', workerSessionId: 'second-worker-session', dispatched: false };
       });
       const queued = scenario === 'queued instruction';
@@ -893,7 +902,7 @@ describe('CreateWorkerPopover', () => {
         localDb: { sessions: { list: listSessions }, orcaWorkflows: {
           getCollaborationSettings: async () => ({ workerHardLimit: 5, workerSoftLimit: 3 }),
           projectContext: async (_leadId: string, directory?: string) => directory
-            ? gitProject(directory)
+            ? directory === sourceProject.directory ? sourceProject : gitProject(directory)
             : {
                 recordedDirectory: sourceRecordedDirectory, inherited: sourceProject, selected: sourceProject, dialogue: false,
                 projects: [{ path: '/repo-b', name: 'Source project B', description: '', missing: false }],
@@ -929,7 +938,7 @@ describe('CreateWorkerPopover', () => {
           onCreate={vi.fn()}
           open={open}
           onClose={() => setOpen(false)}
-          projectSelectionEnabled={changesProject}
+          projectSelectionEnabled={testsMemberProjects}
           enableFirst={async ({ form, label }) => {
             firstRequest(form);
             firstWrite.resolve(form.initialTask);
@@ -974,12 +983,16 @@ describe('CreateWorkerPopover', () => {
       await user.click(screen.getByRole('button', { name: 'orca.createWorker.templates.developer.name' }));
       const start = await screen.findByRole('button', { name: 'orca.teamView.start' });
       await waitFor(() => expect((start as HTMLButtonElement).disabled).toBe(false));
-      if (changesProject) {
+      if (testsMemberProjects) {
         const settings = screen.getByRole('button', { name: /orca\.createWorker\.moreSettings/ });
         if (settings.getAttribute('aria-expanded') === 'false') await user.click(settings);
         await user.click(await screen.findByRole('button', { name: 'orca.workerProject.current' }));
-        await user.click(screen.getByRole('button', { name: 'newChat.folderPicker.browseProjectFolder' }));
-        await screen.findByRole('button', { name: 'repo-a' });
+        if (firstSelectsDialogue) {
+          await user.click(await screen.findByRole('button', { name: 'newChat.folderPicker.dialogue' }));
+        } else {
+          await user.click(screen.getByRole('button', { name: 'newChat.folderPicker.browseProjectFolder' }));
+          await screen.findByRole('button', { name: 'repo-a' });
+        }
         await waitFor(() => expect((start as HTMLButtonElement).disabled).toBe(false));
       }
       if (scenario !== 'default task') {
@@ -1008,8 +1021,12 @@ describe('CreateWorkerPopover', () => {
       }
       const expectedDraft = getDraft(source);
       await act(async () => { releaseFirst.resolve(); });
-      if (changesProject) {
-        expect(firstRequest).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ workingDir: '/repo-a' }));
+      if (testsMemberProjects) {
+        expect(firstRequest).toHaveBeenCalledTimes(1);
+        const [firstForm] = firstRequest.mock.calls[0];
+        if (usesSourceWorktree) expect(firstForm).not.toHaveProperty('workingDir');
+        else expect(firstForm.workingDir).toBe('/repo-a');
+        expect(firstForm.workerDialogue).toBe(firstSelectsDialogue ? true : undefined);
         await waitFor(() => expect(createWorker).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ leadSessionId: actualLead })));
         if (explicitReviewerDirectory) expect(createWorker.mock.calls[0]?.[0].workingDir).toBe('/repo-b');
         else expect(createWorker.mock.calls[0]?.[0]).not.toHaveProperty('workingDir');
@@ -1052,7 +1069,7 @@ describe('CreateWorkerPopover', () => {
         );
       }
       const adoptedDraft = scenario === 'adopted draft' || scenario === 'two views'
-        || scenario === 'sidebar tab hidden' || scenario === 'unrelated session' || changesProject;
+        || scenario === 'sidebar tab hidden' || scenario === 'unrelated session' || testsMemberProjects;
       expect(getDraft(source)).toEqual(adoptedDraft ? undefined : expectedDraft);
     },
   );
