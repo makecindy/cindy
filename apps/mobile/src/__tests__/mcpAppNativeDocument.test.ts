@@ -447,3 +447,37 @@ it('uses a readable editing size only for the focused small text input on iOS', 
     iframe.remove();
   }
 });
+
+it('mounts a code package at its original hierarchy with a private list for each View', async () => {
+  const wasm = new Uint8Array([0, 97, 115, 109]);
+  const files = new Map([
+    ['data/测试.json', new Uint8Array([123, 125])],
+    ['code/entry.mjs', new Uint8Array([59])],
+    ['font/regular.woff2', new Uint8Array([1])],
+    ['code/core.wasm', wasm],
+  ]);
+  const viewPackage = { html: '<div id="bundled"></div>', entry: 'pages/文档.html', files, size: 75 };
+  const first = await prepareMcpAppNativeDocument(document, 'key-a', false, viewPackage);
+  const second = await prepareMcpAppNativeDocument(document, 'key-b', false, viewPackage);
+  const [firstSource, firstProxy, secondSource] = state.start.mock.calls;
+  expect(firstSource[0]).not.toBe(secondSource[0]);
+  expect(firstSource[4]).toEqual([
+    ['initialize.html', '2', 'text/html'],
+    ['__cindy/assets/pages/文档.html', '0', 'text/html'],
+    ['__cindy/assets/data/测试.json', '6', 'application/json'],
+    ['__cindy/assets/code/entry.mjs', '7', 'text/javascript'],
+    ['__cindy/assets/font/regular.woff2', '8', 'font/woff2'],
+    ['__cindy/assets/code/core.wasm', '9', 'application/wasm'],
+  ]);
+  expect(firstSource[3]).toBe(document.csp);
+  expect(firstProxy[4]).toEqual([['proxy.html', '1', 'text/html']]);
+  expect(state.files.get('file://' + firstSource[0] + '/9')).toEqual(wasm);
+  const entryPath = '/__cindy/assets/pages/' + encodeURIComponent('文档.html');
+  expect(state.files.get('file://' + firstSource[0] + '/2')).toContain(entryPath);
+  expect(first.documentUrls).toContain(new URL(entryPath, first.resourceUrl).href);
+  await first.close();
+  expect(state.stop).toHaveBeenCalledTimes(2);
+  expect(state.removed).toEqual(['file://' + firstSource[0]]);
+  await second.close();
+  expect(state.stop).toHaveBeenCalledTimes(4);
+});
