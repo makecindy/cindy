@@ -346,9 +346,9 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           notifier,
           projectForNewTask,
           ...(projects ? {
-            async resolveInheritedModel(schedule: Schedule) {
+            async resolveInheritedModel(schedule: Schedule, signal: AbortSignal) {
               const inherited = await resolveTeammateScheduleModel(schedule, {
-                readRoute: (): Promise<ProjectRunModelRoute> => host.getProjectAutomationLoader().readModelRouteForRun(schedule),
+                readRoute: (): Promise<ProjectRunModelRoute> => host.getProjectAutomationLoader().readModelRouteForRun(schedule, signal),
                 isOwnProject: async dir => (await ownTeammateProjectState(dir)) === 'active',
                 primaryModel: dir => ownTeammateProjectPrimaryModel(dir, projects.readModelChain),
               });

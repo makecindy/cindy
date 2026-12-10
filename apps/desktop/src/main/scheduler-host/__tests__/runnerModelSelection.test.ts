@@ -385,13 +385,18 @@ describe('MakerScheduleRunner model selection', () => {
       expect(opts.modelGroupStart).toBe('tok-kept');
     });
 
-    async function fireBound(exists: boolean) {
+    async function fireBound(exists: boolean, hasFallback = true) {
       const h = createSessionHarness();
       const modelGroupStart = { ...picked(), exists: vi.fn(async () => exists) };
       const selections: unknown[] = [];
+      const resolveInheritedModel = vi.fn(async () => ({
+        agentKind: 'codex' as const, modelAgentKind: 'codex' as const,
+        model: hasFallback ? 'gpt-fallback' : 'gpt-buddy', providerId: 'other-provider',
+      }));
       const harness = createRunnerHarness(h, { agentKind: 'codex', model: 'gpt-current', workDir: '/work' }, {
         modelGroupStart,
         sessionAlive: true,
+        resolveInheritedModel,
         resolveModelSelection: async (choice) => choice,
         acquirePendingAgentSwitch: async (_id, _signal, selection) => {
           selections.push(selection);
@@ -400,15 +405,17 @@ describe('MakerScheduleRunner model selection', () => {
         },
       });
       await fireToCompletion(harness, h, baseSchedule({
-        agentKind: 'codex', modelAgentKind: 'codex', model: 'gpt-fallback', modelGroup: 'daily',
+        source: 'project', projectConfigId: 'buddy-routine', agentKind: 'codex', modelGroup: 'daily',
+        ...(hasFallback ? { modelAgentKind: 'codex' as const, model: 'gpt-fallback' } : {}),
         ...(exists ? { fastMode: 'ultrafast' as const, modelAgentDeviceId: 'fallback-device' } : {}), targetSessionId: h.session.id,
       }));
-      return { modelGroupStart, selections };
+      return { modelGroupStart, selections, resolveInheritedModel };
     }
 
     it('keeps the task on its own source when the run goes to a task that still exists', async () => {
-      const { modelGroupStart, selections } = await fireBound(true);
+      const { modelGroupStart, selections, resolveInheritedModel } = await fireBound(true);
       expect(modelGroupStart.prepare).not.toHaveBeenCalled();
+      expect(resolveInheritedModel).not.toHaveBeenCalled();
       expect(selections).not.toContainEqual(expect.objectContaining({ model: 'gpt-fallback' }));
     });
 
@@ -448,6 +455,12 @@ describe('MakerScheduleRunner model selection', () => {
       const { modelGroupStart, selections } = await fireBound(false);
       expect(modelGroupStart.prepare).not.toHaveBeenCalled();
       expect(selections).toContainEqual(expect.objectContaining({ model: 'gpt-fallback' }));
+    });
+
+    it('falls back to buddy inheritance when the mode is deleted and there is no saved model', async () => {
+      const { selections, resolveInheritedModel } = await fireBound(false, false);
+      expect(resolveInheritedModel).toHaveBeenCalledOnce();
+      expect(selections).toContainEqual(expect.objectContaining({ model: 'gpt-buddy' }));
     });
 
     it('forwards effort and fastMode context to modelGroupStart.prepare and keeps resolved fastMode', async () => {

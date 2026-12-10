@@ -601,6 +601,59 @@ describe('project automation model resolution during saves', () => {
       );
     });
   });
+
+  it('ends a cancelled route read before deletion releases the project lock without letting later writes bypass it', async () => {
+    await withConcurrentProject(async ({ dir, loader, scheduler }) => {
+      const config = projectConfig({ followTeammateModel: true });
+      await loader.upsertSchedule(dir, config);
+      const [snapshot] = await scheduler.list();
+      const deletionEntered = deferredValidation();
+      const deletionFinishes = deferredValidation();
+      const controller = new AbortController();
+      const abortReason = new Error('schedule removed');
+      const deleteSchedule = scheduler.delete.bind(scheduler);
+      vi.spyOn(scheduler, 'delete').mockImplementationOnce(async (...args) => {
+        await deletionEntered.validate();
+        controller.abort(abortReason);
+        await deletionFinishes.validate();
+        return deleteSchedule(...args);
+      });
+
+      const deleting = loader.removeSchedule(dir, config.id);
+      await deletionEntered.started;
+      let readError: unknown;
+      const reading = loader.readModelRouteForRun(snapshot, controller.signal).catch((error: unknown) => {
+        readError = error;
+      });
+      deletionEntered.release();
+      await deletionFinishes.started;
+      await new Promise<void>(resolve => setImmediate(resolve));
+      const errorDuringDeletion = readError;
+      let writeFinished = false;
+      const nextWrite = loader.upsertSchedule(dir, projectConfig({ id: 'other' }))
+        .then(() => { writeFinished = true; });
+      await new Promise<void>(resolve => setImmediate(resolve));
+      const writeFinishedDuringDeletion = writeFinished;
+      deletionFinishes.release();
+      await Promise.all([deleting, reading, nextWrite]);
+
+      expect(errorDuringDeletion).toBe(abortReason);
+      expect(writeFinishedDuringDeletion).toBe(false);
+      expect((await scheduler.list()).map(item => item.projectConfigId)).toEqual(['other']);
+    });
+  });
+
+  it('does not read the schedule row if the run was already cancelled', async () => {
+    await withConcurrentProject(async ({ dir, loader, scheduler }) => {
+      const config = projectConfig({ followTeammateModel: true });
+      await loader.upsertSchedule(dir, config);
+      const [snapshot] = await scheduler.list();
+      const read = vi.spyOn(scheduler, 'get');
+      const abortReason = new Error('schedule already removed');
+      await expect(loader.readModelRouteForRun(snapshot, AbortSignal.abort(abortReason))).rejects.toBe(abortReason);
+      expect(read).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe('project automation concurrent mutations', () => {

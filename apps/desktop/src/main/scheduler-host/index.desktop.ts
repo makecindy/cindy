@@ -145,8 +145,8 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
         return readAutoReviewHistoryPage(sessionId);
       },
       onUndispatchedUserTurn: deps.onUndispatchedUserTurn,
-      resolveInheritedModel: schedule => resolveTeammateScheduleModel(schedule, {
-        readRoute: (): Promise<ProjectRunModelRoute> => desktop.getProjectAutomationLoader().readModelRouteForRun(schedule),
+      resolveInheritedModel: (schedule, signal) => resolveTeammateScheduleModel(schedule, {
+        readRoute: (): Promise<ProjectRunModelRoute> => desktop.getProjectAutomationLoader().readModelRouteForRun(schedule, signal),
         isOwnProject: async dir => (await ownTeammateProjectState(dir)) !== null,
         primaryModel: dir => ownTeammateProjectPrimaryModel(dir, readEffectiveBotModelChain),
       }),

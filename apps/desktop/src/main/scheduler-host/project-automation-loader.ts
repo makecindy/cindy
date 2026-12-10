@@ -1,6 +1,7 @@
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import { addAbortListener } from 'node:events';
 
 import { and, eq, isNotNull } from 'drizzle-orm';
 
@@ -133,11 +134,12 @@ export class ProjectAutomationLoader {
     return config.followTeammateModel === true && !config.model?.trim();
   }
 
-  async readModelRouteForRun(schedule: Schedule): Promise<ProjectRunModelRoute> {
+  async readModelRouteForRun(schedule: Schedule, signal?: AbortSignal): Promise<ProjectRunModelRoute> {
     const { workingDir, projectConfigId } = schedule;
     if (schedule.source !== 'project' || !workingDir || !projectConfigId) return { kind: 'default' };
     return this.serializeProjectMutation(workingDir, async () => {
       const current = await this.deps.scheduler.get(schedule.id);
+      signal?.throwIfAborted();
       if (current?.source !== 'project' || current.workingDir !== workingDir ||
           current.projectConfigId !== projectConfigId || current.targetSessionId !== schedule.targetSessionId ||
           current.persistentSession !== schedule.persistentSession || current.executionMode !== schedule.executionMode) {
@@ -145,11 +147,12 @@ export class ProjectAutomationLoader {
       }
       if (current.model?.trim()) return { kind: 'explicit', route: scheduleModelFields(current) };
       const config = await this.readProjectScheduleConfig(workingDir, projectConfigId);
+      signal?.throwIfAborted();
       if (config.model?.trim()) {
         throw new Error('schedule route unavailable: project model has not been synchronized');
       }
       return { kind: config.followTeammateModel === true ? 'follow' : 'default' };
-    });
+    }, signal);
   }
 
   private async readProjectScheduleConfig(workingDir: string, id: string): Promise<ProjectScheduleConfig> {
@@ -479,19 +482,23 @@ export class ProjectAutomationLoader {
     });
   }
 
-  private async serializeProjectMutation<T>(workingDir: string, mutation: () => Promise<T>): Promise<T> {
+  private async serializeProjectMutation<T>(workingDir: string, mutation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    signal?.throwIfAborted();
     const key = workingDirKey(workingDir);
     const previous = this.mutationTails.get(key) ?? Promise.resolve();
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
     const tail = previous.then(() => gate);
     this.mutationTails.set(key, tail);
-    await previous;
+    void tail.then(() => {
+      if (this.mutationTails.get(key) === tail) this.mutationTails.delete(key);
+    });
     try {
+      await waitForProjectTurn(previous, signal);
+      signal?.throwIfAborted();
       return await mutation();
     } finally {
       release();
-      if (this.mutationTails.get(key) === tail) this.mutationTails.delete(key);
     }
   }
 
@@ -703,6 +710,19 @@ type ProjectUpdateScheduleInput = UpdateScheduleInput & {
 function scheduleModelFields(schedule: Schedule) {
   const { agentKind, modelAgentKind, modelAgentDeviceId, model, providerId, agentDeviceId, effort, fastMode, modelGroup } = schedule;
   return { agentKind, modelAgentKind, modelAgentDeviceId, model, providerId, agentDeviceId, effort, fastMode, modelGroup };
+}
+
+async function waitForProjectTurn(previous: Promise<void>, signal?: AbortSignal): Promise<void> {
+  if (!signal) return previous;
+  let abort: ReturnType<typeof addAbortListener> | undefined;
+  const cancelled = new Promise<never>((_resolve, reject) => {
+    abort = addAbortListener(signal, () => reject(signal.reason));
+  });
+  try {
+    await Promise.race([previous, cancelled]);
+  } finally {
+    abort?.[Symbol.dispose]();
+  }
 }
 
 function scheduleConfigToCreateInput(

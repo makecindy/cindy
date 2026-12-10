@@ -312,7 +312,7 @@ export interface MakerScheduleRunnerDeps {
   beforeDispatchUserTurn?: (sessionId: string, signal?: AbortSignal) => void | Promise<void>;
   onUndispatchedUserTurn?: (sessionId: string) => void;
   resolveBillingFallback?: (sessionId: string, model: string, providerId: string) => Promise<ScheduledModelSelection | null>;
-  resolveInheritedModel?: (schedule: Schedule) => Promise<Partial<Schedule> | null>;
+  resolveInheritedModel?: (schedule: Schedule, signal: AbortSignal) => Promise<Partial<Schedule> | null>;
   findUsageLimitWait?: (scheduleId: string) => Promise<string | null>;
   acquirePendingAgentSwitch?: (
     sessionId: string,
@@ -1019,7 +1019,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
     const groupApplies = !!groupId && !ctx.resumeSessionId && (schedule.executionMode ?? 'agent') !== 'script'
       && !!this.deps.modelGroupStart;
     const startsNewTask = groupApplies && await this.startsNewTask(schedule);
-    if (groupApplies && !startsNewTask && await this.deps.modelGroupStart!.exists(groupId!).catch(() => false)) {
+    const preserveBoundModelGroupRoute = groupApplies && !startsNewTask &&
+      await this.deps.modelGroupStart!.exists(groupId!).catch(() => false);
+    if (preserveBoundModelGroupRoute) {
       schedule = effectiveScheduledTargetModel(schedule, true);
     }
     if (groupApplies && startsNewTask) {
@@ -1062,7 +1064,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     try {
       throwIfFireAborted(ctx.signal, 'runner entry');
       return await withScheduledModelDispatch({ signal: ctx.signal, assertCurrent: ctx.assertFireContext },
-        () => this.fireInner(schedule, ctx, holder, enqueuePrompt, savedDefinition));
+        () => this.fireInner(schedule, ctx, holder, enqueuePrompt, savedDefinition, preserveBoundModelGroupRoute));
     } finally {
       holder.feishuDelivery?.release();
       this.rejectedBillingProviders.delete(ctx.runId);
@@ -1108,6 +1110,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     holder: EphemeralSessionHolder,
     enqueuePrompt?: SchedulerQueueDeps['enqueuePrompt'],
     savedDefinition = schedule,
+    preserveBoundModelGroupRoute = false,
   ): Promise<FireResult> {
     const waitingSessionId = await this.deps.findUsageLimitWait?.(schedule.id);
     throwIfFireAborted(ctx.signal, 'quota wait check');
@@ -1379,8 +1382,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
       return this.deferFire(schedule, schedule.targetSessionId ?? '', 'concurrency-gate', 15_000);
     }
 
-    if (!ctx.resumeSessionId && !schedule.model?.trim()) {
-      const inherited = await this.deps.resolveInheritedModel?.(schedule);
+    if (!ctx.resumeSessionId && !preserveBoundModelGroupRoute && !schedule.model?.trim()) {
+      const inherited = await this.deps.resolveInheritedModel?.(schedule, ctx.signal);
       ctx.assertFireContext?.();
       throwIfFireAborted(ctx.signal, 'inherited model resolution');
       if (inherited) schedule = { ...schedule, ...inherited };
