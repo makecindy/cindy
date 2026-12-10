@@ -62,6 +62,17 @@ function createMemoryStorage() {
     async listRuns() {
       return [...runs.values()];
     },
+    async getRun(id) {
+      const run = runs.get(id);
+      return run ? { ...run } : null;
+    },
+    async markRunRead(runId) {
+      const row = runs.get(runId);
+      if (!row || row.readAt != null) return null;
+      if (!['success', 'failed', 'aborted', 'interrupted'].includes(row.status)) return null;
+      row.readAt = Date.now();
+      return row.scheduleId;
+    },
     async listActive() {
       return [...schedules.values()].filter((s) => s.status === 'active');
     },
