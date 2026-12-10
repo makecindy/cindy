@@ -1,6 +1,7 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { parseModelsListResponse } from '../modelDiscovery.js';
+import { classifyModel, isAgentSelectableModel, isChatEligible } from '../classification.js';
 import {
   mergeDiscoveredRuntimeModels,
   mergeModelMetadata,
@@ -13,6 +14,23 @@ import { buildUserProvider } from '../user-provider.js';
 import { BUNDLED_CATALOG } from '../catalog.js';
 
 describe('shared provider discovery', () => {
+  it.each([
+    { output: ['image'], mode: 'image_generation', chat: false, category: 'image' },
+    { output: ['text', 'image'], mode: undefined, chat: true, category: 'google' },
+    { output: ['text'], mode: undefined, chat: true, category: 'google' },
+  ])('classifies OpenRouter image output without confusing image input: %j', ({ output, mode, chat, category }) => {
+    const [model] = parseModelsListResponse({ data: [{ id: 'google/gemini-test',
+      architecture: { input_modalities: ['text', 'image'], output_modalities: output },
+    }] }, 'https://openrouter.ai/api/v1/models')!;
+    expect(model.discoveredMetadata?.mode).toBe(mode);
+    expect(model.discoveredMetadata?.modalities).toEqual({ input: ['text', 'image'], output });
+    const projected = { id: model.id, mode: model.discoveredMetadata?.mode,
+      modalities: model.discoveredMetadata?.modalities };
+    expect(isChatEligible(projected)).toBe(chat);
+    expect(isAgentSelectableModel(projected)).toBe(chat);
+    expect(classifyModel(projected)).toBe(category);
+  });
+
   it.each([
     ['https://opencode.ai/zen/go/v1/models', 'deepseek-v4.1-flash', 1_000_000],
     ['https://opencode.ai/inference/go/v1/models', 'deepseek-v4.1-flash', 1_000_000],

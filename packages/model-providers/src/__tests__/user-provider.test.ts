@@ -15,6 +15,7 @@ import type { CustomProviderConfig } from "../types.js";
 import type { ModelRegistry } from "../modelAccessBean.js";
 import { BUNDLED_CATALOG } from "../catalog.js";
 import { parseModelsListResponse } from "../modelDiscovery.js";
+import { isChatEligible } from "../classification.js";
 import { orderEffortsForDisplay, reconcileInvocationEffort } from "../effortResolution.js";
 import { providerCatalogId } from "../provider-identity.js";
 
@@ -1163,6 +1164,38 @@ describe("buildUserProvider (per-runtime)", () => {
     } });
     expect(p.audioModels?.[0]?.sourceAgent).toBe('codex');
     expect(p.audioModels?.[0]?.sourceAgents).toBeUndefined();
+  });
+
+  it('keeps OpenRouter dual-purpose chat models in chat and image lists without changing user visibility', () => {
+    const p = buildUserProvider({ id: 'openrouter-custom', name: 'OpenRouter', runtimes: {
+      pi: { baseUrl: 'https://openrouter.ai/api/v1', models: [{ id: 'google/gemini-test', name: 'Gemini',
+        defaultEnabled: false,
+        modalities: { input: ['text', 'image'], output: ['text', 'image'] } }] },
+    } });
+    expect(isChatEligible(p.models.pi![0])).toBe(true);
+    expect(p.models.pi?.[0]?.mode).toBeUndefined();
+    expect(p.models.pi?.[0]?.defaultEnabled).toBe(false);
+    expect(p.imageModels).toEqual([expect.objectContaining({ id: 'google/gemini-test',
+      mode: 'image_generation', defaultEnabled: false })]);
+  });
+
+  it('does not project dual-output models from other providers into the image list', () => {
+    const p = buildUserProvider({ id: 'other-custom', name: 'Other', runtimes: {
+      pi: { baseUrl: 'https://other.example/v1', models: [{ id: 'google/gemini-test', name: 'Gemini',
+        modalities: { input: ['text', 'image'], output: ['text', 'image'] } }] },
+    } });
+    expect(isChatEligible(p.models.pi![0])).toBe(true);
+    expect(p.imageModels).toBeUndefined();
+  });
+
+  it('does not grant chat eligibility to other providers with dual-output image_generation mode', () => {
+    const model = { id: 'google/gemini-test', name: 'Gemini', mode: 'image_generation',
+      modalities: { input: ['text', 'image'], output: ['text', 'image'] } };
+    expect(isChatEligible(model)).toBe(false);
+    const p = buildUserProvider({ id: 'other-custom', name: 'Other', runtimes: {
+      pi: { baseUrl: 'https://other.example/v1', models: [model] },
+    } });
+    expect(p.imageModels).toHaveLength(1);
   });
 
   it("projects image generation independently from image input", () => {

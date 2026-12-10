@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { buildUserProvider, isChatEligible, mergeDiscoveredRuntimeModels } from '@cindy/model-providers';
 import { collectModelDiscoveryPages, collectModelDiscoveryPagesWithStatus } from '../model-discovery-pages.js';
 
 const endpoint = 'https://models.example/v1/models';
@@ -70,6 +71,52 @@ describe('model list pagination', () => {
     const result = await collectModelDiscoveryPagesWithStatus(first, endpoint, fetchPage);
     expect(result.models?.length).toBeGreaterThan(0);
     expect(result.complete).toBe(complete);
+  });
+
+  it('discovers OpenRouter pure image models without losing chat or user choices', async () => {
+    const url = 'https://openrouter.ai/api/v1/models';
+    // Reduced public OpenRouter responses for the default and image-filtered catalogs.
+    const pureImage = { id: 'tencent/hy-image-v3.5-preview', name: 'Tencent: Hy Image 3.5 Preview',
+      architecture: { input_modalities: ['text', 'image'], output_modalities: ['image'] } };
+    const gemini = { id: 'google/gemini-test', architecture: {
+      input_modalities: ['text', 'image'], output_modalities: ['text', 'image'] } };
+    const vision = { id: 'vendor/vision-chat', architecture: {
+      input_modalities: ['text', 'image'], output_modalities: ['text'] } };
+    const ordinary = { data: [gemini, vision] };
+    expect(ordinary.data.map(model => model.id)).not.toContain(pureImage.id);
+    const fetchPage = vi.fn(async (page: string) => page.endsWith('output_modalities=image')
+      ? { data: [pureImage, gemini] } : { data: [] });
+    const result = await collectModelDiscoveryPagesWithStatus(ordinary, url, fetchPage);
+    const saved = mergeDiscoveredRuntimeModels([{ id: gemini.id, name: gemini.id, defaultEnabled: false }], result.models!);
+    const provider = buildUserProvider({ id: 'openrouter-custom', name: 'OpenRouter', runtimes: {
+      pi: { baseUrl: 'https://openrouter.ai/api/v1', models: saved },
+    } });
+    expect(result.complete).toBe(true);
+    expect(provider.imageModels?.map(model => model.id)).toContain(pureImage.id);
+    expect(isChatEligible(provider.models.pi!.find(model => model.id === pureImage.id)!)).toBe(false);
+    expect(fetchPage).toHaveBeenCalledWith(`${url}?output_modalities=image`);
+    expect(result.models?.filter(model => model.id === gemini.id)).toHaveLength(1);
+    expect(provider.models.pi?.find(model => model.id === gemini.id)?.defaultEnabled).toBe(false);
+    expect(isChatEligible(provider.models.pi!.find(model => model.id === gemini.id)!)).toBe(true);
+    expect(provider.imageModels?.filter(model => model.id === gemini.id)).toHaveLength(1);
+    expect(provider.imageModels?.find(model => model.id === gemini.id)).toMatchObject({
+      mode: 'image_generation', defaultEnabled: false,
+    });
+    expect(provider.imageModels?.map(model => model.id)).not.toContain(vision.id);
+    expect(isChatEligible(provider.models.pi!.find(model => model.id === vision.id)!)).toBe(true);
+  });
+
+  it.each(['offline', 'invalid'] as const)('keeps chat and speech when the OpenRouter image supplement is %s', async failure => {
+    const url = 'https://openrouter.ai/api/v1/models';
+    const result = await collectModelDiscoveryPagesWithStatus({ data: ['chat-model'] }, url, async page => {
+      if (page.endsWith('output_modalities=speech')) return { data: [{ id: 'speech-model',
+        architecture: { input_modalities: ['text'], output_modalities: ['speech'] } }] };
+      if (failure === 'invalid') return { error: 'busy' };
+      throw new Error('offline');
+    });
+    expect(result).toMatchObject({ complete: false, models: [
+      { id: 'chat-model' }, { id: 'speech-model', discoveredMetadata: { mode: 'audio_speech' } },
+    ] });
   });
 
   it('treats a failed OpenRouter speech catalog as incomplete', async () => {

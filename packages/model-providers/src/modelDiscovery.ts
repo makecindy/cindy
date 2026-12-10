@@ -314,6 +314,10 @@ export function parseModelsListResponse(
     const openRouterSpeech = sourceUrl !== undefined && isOpenRouterModelsUrl(sourceUrl)
       && Array.isArray(architecture?.output_modalities)
       && architecture.output_modalities.includes('speech');
+    const openRouterImage = sourceUrl !== undefined && isOpenRouterModelsUrl(sourceUrl)
+      && Array.isArray(architecture?.output_modalities)
+      && architecture.output_modalities.includes('image')
+      && !architecture.output_modalities.includes('text');
     const copilotApi = copilot ? copilotEndpointApi(record.supported_endpoints) : undefined;
     const glmRealtime = glmModels && id === 'glm-realtime-flash';
     const liveRealtime = glmRealtime || googleLive;
@@ -326,6 +330,7 @@ export function parseModelsListResponse(
         ? { name }
         : {}),
       mode: record.mode ?? info.mode ?? (liveRealtime ? 'realtime' : undefined) ?? elevenLabsMode ?? (openRouterSpeech ? 'audio_speech' : undefined) ??
+        (openRouterImage ? 'image_generation' : undefined) ??
         (isVercel && record.type === 'language' ? 'chat' : isVercel ? record.type : undefined),
       modalities: modalities ?? (liveRealtime && (record.mode ?? info.mode ?? 'realtime') === 'realtime'
         ? { input: ['audio', 'text'], output: ['audio', 'text'] } : undefined),

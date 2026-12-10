@@ -192,7 +192,7 @@ describe('manual model refresh for saved OAuth providers', () => {
         });
       const modelsUrl = provider.auth.oauth!.modelsDiscoveryUrl!;
       expect(requests).toEqual(presetId === 'openrouter'
-        ? [modelsUrl, `${modelsUrl}?output_modalities=speech`] : [modelsUrl]);
+        ? [modelsUrl, `${modelsUrl}?output_modalities=speech`, `${modelsUrl}?output_modalities=image`] : [modelsUrl]);
       expect(result).toMatchObject({ ok: true, models: [
         { id: 'new-model', contextWindow: 123456 },
         ...(presetId === 'openrouter' ? [{
@@ -784,7 +784,7 @@ describe('登录流与凭证落盘失败', () => {
 });
 
 describe('discoverGenericOAuthModels', () => {
-  it.each(['before-request', 'first-page', 'next-page', 'speech-page', 'active'] as const)(
+  it.each(['before-request', 'first-page', 'next-page', 'speech-page', 'image-page', 'active'] as const)(
     'checks login ownership before every catalog request: %s', async (phase) => {
       seedBlob('router', { access_token: 'fake-login-key' });
       const oauth = providerPresetOAuth('openrouter')!;
@@ -793,11 +793,15 @@ describe('discoverGenericOAuthModels', () => {
       let release!: (value: unknown) => void;
       const waiting = new Promise<unknown>(resolve => { release = resolve; });
       const pausedUrl = phase === 'next-page' ? `${endpoint}?cursor=next`
-        : phase === 'speech-page' ? `${endpoint}?output_modalities=speech` : endpoint;
+        : phase === 'speech-page' ? `${endpoint}?output_modalities=speech`
+        : phase === 'image-page' ? `${endpoint}?output_modalities=image` : endpoint;
       fetchResponder = (url) => {
-        const payload = url.includes('output_modalities=speech')
+        const modality = new URL(url).searchParams.get('output_modalities');
+        const payload = modality === 'speech'
           ? { data: [{ id: 'tts', architecture: { output_modalities: ['speech'] } }] }
-          : { data: ['chat'], ...(url === endpoint ? { next_cursor: 'next' } : {}) };
+          : modality === 'image'
+            ? { data: [{ id: 'image', architecture: { output_modalities: ['image'] } }] }
+            : { data: ['chat'], ...(url === endpoint ? { next_cursor: 'next' } : {}) };
         const response = new Response(JSON.stringify(payload));
         if (url === pausedUrl && current && phase !== 'active') {
           response.json = () => waiting.then(() => payload);
@@ -813,12 +817,13 @@ describe('discoverGenericOAuthModels', () => {
       const result = await pending;
       expect(fetchCalls.map(({ url }) => url)).toEqual(
         phase === 'before-request' ? [] : [endpoint,
-          ...(['next-page', 'speech-page', 'active'].includes(phase) ? [`${endpoint}?cursor=next`] : []),
-          ...(['speech-page', 'active'].includes(phase) ? [`${endpoint}?output_modalities=speech`] : []),
+          ...(['next-page', 'speech-page', 'image-page', 'active'].includes(phase) ? [`${endpoint}?cursor=next`] : []),
+          ...(['speech-page', 'image-page', 'active'].includes(phase) ? [`${endpoint}?output_modalities=speech`] : []),
+          ...(['image-page', 'active'].includes(phase) ? [`${endpoint}?output_modalities=image`] : []),
         ],
       );
       for (const request of fetchCalls) expect(request.headers).toEqual({ authorization: 'Bearer fake-login-key' });
-      if (phase === 'active') expect(result?.map(model => model.id)).toEqual(['chat', 'tts']);
+      if (phase === 'active') expect(result?.map(model => model.id)).toEqual(['chat', 'tts', 'image']);
       else expect(result).toBeNull();
     },
   );
