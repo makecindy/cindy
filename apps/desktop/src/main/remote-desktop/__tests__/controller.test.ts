@@ -2084,6 +2084,36 @@ it('waits for an in-flight control start instead of refusing the next request as
   expect((reply as { controlling: boolean }).controlling).toBe(true);
   expect(vi.mocked(h.deps.startInput).mock.calls.length).toBe(1);
 });
+it('does not mistake a sibling retry for revocation after a failed start', async () => {
+  const h = harness(),
+    { lease } = await h.start();
+  let fail!: (error: Error) => void;
+  let finish!: () => void;
+  h.deps.startInput = vi
+    .fn()
+    .mockImplementationOnce(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          fail = reject;
+        }),
+    )
+    .mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+  const first = h.controller.request('phone', { op: 'control', lease, enabled: true });
+  const firstFailure = expect(first).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
+  const second = h.controller.request('phone', { op: 'control', lease, enabled: true });
+  const third = h.controller.request('phone', { op: 'control', lease, enabled: true });
+  const thirdResult = expect(third).rejects.toThrow('DESKTOP_INPUT_BUSY');
+  fail(new Error('DESKTOP_INPUT_UNAVAILABLE'));
+  await firstFailure;
+  await thirdResult;
+  finish();
+  await expect(second).resolves.toMatchObject({ controlling: true });
+});
 it('refuses a control start that waited through a revoke instead of switching control back on', async () => {
   const h = harness(),
     { lease } = await h.start();

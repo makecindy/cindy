@@ -303,6 +303,7 @@ export class RemoteDesktopController {
   }
   private revokeControl(preserveSafety = false): Promise<void> {
     if (this.active) this.active.controlling = false;
+    this.controlRevocation++;
     this.controlGeneration++;
     this.clipboardTransfer.reset();
     this.deps.stopInput();
@@ -318,6 +319,7 @@ export class RemoteDesktopController {
   private clipboardTransfer = new ClipboardTransfer();
   private lastFrame = -Infinity;
   private controlGeneration = 0;
+  private controlRevocation = 0;
   private inputStarting: Promise<void> | null = null;
   private inputRecoveryUsed = false;
   private userStopped = new Map<string, string>();
@@ -487,6 +489,7 @@ export class RemoteDesktopController {
       const cancellation = new AbortController();
       this.lockAbort = cancellation;
       active.controlling = false;
+      this.controlRevocation++;
       this.controlGeneration++;
       this.deps.stopInput();
       const pending = Promise.resolve()
@@ -521,6 +524,7 @@ export class RemoteDesktopController {
     }
     if (this.active) this.lastEnded = { peer: this.active.peer, lease: this.active.lease };
     this.clipboardTransfer.reset();
+    this.controlRevocation++;
     this.controlGeneration++;
     const restoring = this.clearSafety().catch(() =>
       log.warn('Safety restoration failed after stop'),
@@ -642,6 +646,7 @@ export class RemoteDesktopController {
       active.display = display;
       this.viewerGeometryManaged = true;
       active.controlling = false;
+      this.controlRevocation++;
       this.controlGeneration++;
       this.deps.changed();
       const reply: RemoteDesktopLease = {
@@ -748,10 +753,10 @@ export class RemoteDesktopController {
     const inFlight = this.inputStarting;
     if (inFlight) {
       const queuedAt = performance.now();
-      const awaited = this.controlGeneration;
+      const awaited = this.controlRevocation;
       await inFlight.catch(() => {});
       if (this.active !== active) throw new Error('DESKTOP_LEASE_EXPIRED');
-      if (awaited !== this.controlGeneration)
+      if (awaited !== this.controlRevocation)
         throw new Error(
           this.userStopped.get(peer) === active.lease
             ? 'DESKTOP_STOPPED'
@@ -1340,6 +1345,7 @@ export class RemoteDesktopController {
           this.viewerGeometryManaged = true;
           active.display = display;
           active.controlling = false;
+          this.controlRevocation++;
           this.controlGeneration++;
           this.deps.changed();
           const reply: RemoteDesktopLease = {
