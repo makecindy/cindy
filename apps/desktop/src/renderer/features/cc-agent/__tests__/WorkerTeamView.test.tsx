@@ -11,7 +11,7 @@ import { WorkerTeamMemberFields, type WorkerTeamEditorProps } from '../WorkerTea
 import { WorkerTeamView } from '../WorkerTeamView';
 import { createWorkerDraft, type WorkerMemberDraft } from '../workerFormDraft';
 import type { WorkerTeamDevice, WorkerTeamDraft, WorkerTeamLimits } from '../workerTeamDraft';
-import type { WorkerTeamFavoritesContext } from '../workerTeamFavoriteDraft';
+import { restoreWorkerTeamFavoriteMember, snapshotWorkerTeamMember, type WorkerTeamFavoritesContext } from '../workerTeamFavoriteDraft';
 
 const recognition = vi.hoisted(() => new Map<string, PromiseWithResolvers<string | null>>());
 const refiningAfterStop = vi.hoisted(() => new Set<string>());
@@ -265,6 +265,18 @@ async function makeFavorite(name: string, workingDir?: string, settings?: Partia
 }
 
 describe('team favorites', () => {
+  it.each([[undefined], ['low']] as const)('keeps ACP effort %s independent of the previous built-in effort', (effort) => {
+    const saved = snapshotWorkerTeamMember({
+      ...createWorkerDraft(false),
+      effort: 'high',
+      pluginEngine: { providerId: 'fixture-acp', modelId: 'fixture-model', effort },
+    });
+
+    expect(saved.agent).toBe('acp');
+    expect(saved.effort).toBe(effort);
+    expect(restoreWorkerTeamFavoriteMember(saved).pluginEngine?.effort).toBe(effort);
+  });
+
   it.each([
     { ...localFavoriteContext, leadIsOnCurrentComputer: false },
     { ...localFavoriteContext, capabilities: { supportsOrcaWorkerProject: false, supportsOrcaWorkerDialogue: true } },

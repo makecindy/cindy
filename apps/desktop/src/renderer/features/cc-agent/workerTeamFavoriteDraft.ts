@@ -30,6 +30,7 @@ export function snapshotWorkerTeamMember(values: WorkerDraftValues): OrcaTeamFav
     ? values.selectedBotKey.slice(companionPrefix.length)
     : values.selectedBotKey ?? undefined;
   const companionDefaults = !!botId && !values.modelSelectionChosen && !values.modelGroup && !pluginEngine;
+  const effort = pluginEngine ? pluginEngine.effort : values.effort;
   const localDirectory = project.target && 'directory' in project.target ? project.target.directory : undefined;
   const workingDir = executionDeviceId
     ? values.remoteDirMode === 'path' ? values.remoteDir.trim() || undefined : undefined
@@ -40,8 +41,7 @@ export function snapshotWorkerTeamMember(values: WorkerDraftValues): OrcaTeamFav
     agent: pluginEngine ? 'acp' : values.agent,
     model: companionDefaults ? '' : pluginEngine?.modelId ?? values.model,
     ...(values.modelGroup ? { modelGroup: values.modelGroup } : {}),
-    ...(!companionDefaults && (pluginEngine?.effort ?? values.effort)
-      ? { effort: pluginEngine?.effort ?? values.effort } : {}),
+    ...(!companionDefaults && effort ? { effort } : {}),
     ...(!companionDefaults && !pluginEngine && values.fast ? { fast: values.fast } : {}),
     providerId: companionDefaults ? null : pluginEngine?.providerId ?? values.providerSource,
     ...(values.permissionChosen
