@@ -1631,11 +1631,28 @@ export const rightSidebarTabs = sqliteTable(
 
 export const agentInputQueueSnapshots = sqliteTable('agent_input_queue_snapshots', {
   sessionId: text('session_id')
-    .primaryKey()
     .references((): AnySQLiteColumn => sessions.id, { onDelete: 'cascade' }),
   payload: text('payload').notNull(),
   updatedAt: integer('updated_at').notNull(),
-});
+  source: text('source'),
+  messageId: text('message_id'),
+  authority: text('authority'),
+  phase: text('phase', { enum: ['pending', 'claimed', 'settled'] }),
+  targetSessionId: text('target_session_id'),
+  targetClientId: text('target_client_id'),
+}, t => ({
+  session: uniqueIndex('agent_input_queue_snapshots_session_idx').on(t.sessionId),
+  ingress: uniqueIndex('task_inbox_ingress_key_idx').on(t.source, t.messageId),
+  pending: index('task_inbox_ingress_pending_idx').on(t.source, t.phase, t.updatedAt),
+  receipt: uniqueIndex('task_inbox_receipt_idx').on(t.targetSessionId, t.targetClientId),
+  owner: check('task_inbox_owner_check', sql`(
+    ${t.sessionId} IS NOT NULL AND ${t.source} IS NULL AND ${t.messageId} IS NULL AND ${t.authority} IS NULL AND ${t.phase} IS NULL AND ${t.targetSessionId} IS NULL AND ${t.targetClientId} IS NULL
+  ) OR (
+    ${t.sessionId} IS NULL AND ${t.source} IS NOT NULL AND ${t.messageId} IS NOT NULL AND ${t.authority} IS NOT NULL AND ${t.phase} IS NOT NULL
+    AND ${t.phase} IN ('pending', 'claimed', 'settled')
+    AND ((${t.targetSessionId} IS NULL AND ${t.targetClientId} IS NULL) OR (${t.phase} <> 'pending' AND ${t.targetSessionId} IS NOT NULL AND ${t.targetClientId} IS NOT NULL))
+  )`),
+}));
 
 export const deviceLinkOwnership = sqliteTable('device_link_ownership', {
   id: integer('id').primaryKey(),

@@ -779,8 +779,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
                 if (!targetContinuation) return { ok: false };
                 return targetContinuation.dispatch(req);
               },
-              cancelQueued: (sid, cid) => deps.backgroundContinuation?.()?.cancelQueued?.(sid, cid) ?? false,
-              isDelivering: (sid, cid) => deps.backgroundContinuation?.()?.isDelivering?.(sid, cid) ?? false,
+              withdrawQueued: (sid, cid) => deps.backgroundContinuation?.()?.withdrawQueued?.(sid, cid) ?? 'absent',
             },
             ...(deps.backgroundCommandWork
               ? {

@@ -1731,6 +1731,32 @@ describe("WecomIM routing and ownership", () => {
     await im.dispose();
   });
 
+  it("restored inbound turns do not consume another message's live callback", async () => {
+    const { host, secrets } = createHost();
+    secrets.set("wecom-owner-user-id", "owner-1");
+    const client = new FakeClient();
+    const im = new WecomIM(host, { clientFactory: () => client as never });
+    try {
+      await im.init();
+      const admit = vi.fn(async () => true);
+      im.installInboundAdmission(admit);
+      client.emit("message.text", { headers: { req_id: "new" }, body: {
+        msgid: "new", chattype: "single", from: { userid: "owner-1" }, msgtype: "text", text: { content: "next" },
+      } });
+      await vi.waitFor(() => expect(admit).toHaveBeenCalledTimes(1));
+      const restored = im.beginOutboundTurn("owner-1", "old");
+      const active = await im.startStreamingText("owner-1", undefined, { turn: restored });
+      await active.finalize("restored");
+      expect(client.replyStream).not.toHaveBeenCalled();
+      expect(client.sendMessage).toHaveBeenCalledWith("owner-1", { msgtype: "markdown", markdown: { content: "restored" } });
+      im.endOutboundTurn(restored);
+      const next = im.beginOutboundTurn("owner-1", "new");
+      await im.startStreamingText("owner-1", undefined, { turn: next });
+      expect(client.replyStream).toHaveBeenCalledWith(expect.objectContaining({ headers: { req_id: "new" } }), expect.any(String), expect.any(String), false);
+      im.endOutboundTurn(next);
+    } finally { await im.dispose(); }
+  });
+
   it("sends the updated question as markdown and rejects a retired card action", async () => {
     const { host, secrets } = createHost();
     secrets.set("wecom-owner-user-id", "owner-1");

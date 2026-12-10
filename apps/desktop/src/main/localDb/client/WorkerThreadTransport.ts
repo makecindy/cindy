@@ -935,6 +935,9 @@ function messageInsert(readyDb, args) {
         'INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
       ).run(id, clientId, sessionId, role, content, toolUseId, agentMeta, agentKind, createdAt).changes;
     }
+    if (changes > 0 && payload.acceptInboxInput === true && role === 'user' && !payload.publication) {
+      readyDb.prepare("UPDATE agent_input_queue_snapshots SET phase = 'settled', payload = '[]' WHERE target_session_id = ? AND target_client_id = ? AND phase = 'claimed'").run(sessionId, clientId);
+    }
     if (changes > 0 && (!payload.publication || payload.publication === 'publish' || payload.publication === 'rollback')) {
       if (role === 'user' || role === 'assistant') {
         readyDb.prepare(

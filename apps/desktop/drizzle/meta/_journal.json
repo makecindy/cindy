@@ -1251,8 +1251,15 @@
     {
       "idx": 178,
       "version": "6",
-      "when": 1796834918662,
-      "tag": "0178_schedule_resident_lifecycle",
+      "when": 1796889621771,
+      "tag": "0178_task_inbox_ingress",
+      "breakpoints": true
+    },
+    {
+      "idx": 179,
+      "version": "6",
+      "when": 1796889621772,
+      "tag": "0179_schedule_resident_lifecycle",
       "breakpoints": true
     }
   ]

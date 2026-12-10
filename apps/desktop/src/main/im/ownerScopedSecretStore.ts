@@ -170,7 +170,33 @@ export function createOwnerScopedImSecretStore(ports: ImSecretStorePorts) {
     }
   }
 
+  function revision(name: string): string {
+    const target = scopedSecretPath(name);
+    if (!target) throw new Error('IM_ACCOUNT_SCOPE_UNAVAILABLE');
+    const discord = discordRecord(name);
+    if (discord) return `sha256:${createHash('sha256').update(discord.raw).digest('hex')}`;
+    const physical = isTelegramKey(name) ? bindingPath() : null;
+    if (physical && isTelegramKey(name)) {
+      const stored = readTelegramBinding(physical);
+      if (stored) {
+        const ciphertext = stored.values[name];
+        return ciphertext === null ? 'missing' : `sha256:${createHash('sha256').update(ciphertext).digest('hex')}`;
+      }
+    }
+    const contents = readAtomicFileSync(target, { repair: !ports.readOnlyRecovery });
+    if (contents === null) return 'missing';
+    if (!readSecretFile(contents).versioned) {
+      const stat = ports.readOnlyRecovery
+        ? fs.statSync(target, { bigint: true, throwIfNoEntry: false })
+          ?? fs.statSync(`${target}.bak`, { bigint: true })
+        : fs.statSync(target, { bigint: true });
+      return `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}`;
+    }
+    return `sha256:${createHash('sha256').update(contents).digest('hex')}`;
+  }
+
   const secrets: IMHost['secrets'] = {
+    revision,
     isAvailable: () => ports.isAvailable() && scopedSecretPath('probe') !== null,
     write(name, plaintext) {
       try {
@@ -270,30 +296,7 @@ export function createOwnerScopedImSecretStore(ports: ImSecretStorePorts) {
   return {
     secrets,
     scopedSecretPath,
-    revision(name: string): string {
-      const target = scopedSecretPath(name);
-      if (!target) throw new Error('IM_ACCOUNT_SCOPE_UNAVAILABLE');
-      const discord = discordRecord(name);
-      if (discord) return `sha256:${createHash('sha256').update(discord.raw).digest('hex')}`;
-      const physical = isTelegramKey(name) ? bindingPath() : null;
-      if (physical && isTelegramKey(name)) {
-        const stored = readTelegramBinding(physical);
-        if (stored) {
-          const ciphertext = stored.values[name];
-          return ciphertext === null ? 'missing' : `sha256:${createHash('sha256').update(ciphertext).digest('hex')}`;
-        }
-      }
-      const contents = readAtomicFileSync(target, { repair: !ports.readOnlyRecovery });
-      if (contents === null) return 'missing';
-      if (!readSecretFile(contents).versioned) {
-        const stat = ports.readOnlyRecovery
-          ? fs.statSync(target, { bigint: true, throwIfNoEntry: false })
-            ?? fs.statSync(`${target}.bak`, { bigint: true })
-          : fs.statSync(target, { bigint: true });
-        return `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}`;
-      }
-      return `sha256:${createHash('sha256').update(contents).digest('hex')}`;
-    },
+    revision,
     removeStrict(name: string): void {
       const target = prepareSecretPath(name);
       if (!target) throw new Error('IM owner is unavailable');

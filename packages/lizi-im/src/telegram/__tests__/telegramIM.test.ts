@@ -21,8 +21,9 @@ interface FakeApi extends TelegramApiClient {
   failNextCall(method: string, err: Error): void;
 }
 
-function createFakeApi(opts: { getMeError?: Error; webhookUrl?: string } = {}): FakeApi {
+function createFakeApi(opts: { getMeError?: Error; webhookUrl?: string; retainUntilOffset?: boolean } = {}): FakeApi {
   const pending: TgUpdate[][] = [];
+  let unconfirmed: TgUpdate[] = [];
   let waiter: ((u: TgUpdate[]) => void) | null = null;
   let nextFailure: Error | null = null;
   let nextCallFailure: { method: string; err: Error } | null = null;
@@ -31,11 +32,12 @@ function createFakeApi(opts: { getMeError?: Error; webhookUrl?: string } = {}): 
   const api: FakeApi = {
     calls: [],
     pushUpdates(updates) {
+      if (opts.retainUntilOffset) unconfirmed.push(...updates);
       if (waiter) {
         const w = waiter;
         waiter = null;
         w(updates);
-      } else {
+      } else if (!opts.retainUntilOffset) {
         pending.push(updates);
       }
     },
@@ -73,6 +75,10 @@ function createFakeApi(opts: { getMeError?: Error; webhookUrl?: string } = {}): 
           const err = nextFailure;
           nextFailure = null;
           throw err;
+        }
+        if (opts.retainUntilOffset) {
+          unconfirmed = unconfirmed.filter(update => update.update_id >= Number(params.offset));
+          if (unconfirmed.length) return [...unconfirmed] as never;
         }
         const batch = pending.shift();
         if (batch) return batch as never;
@@ -450,6 +456,40 @@ describe('TelegramIM', () => {
     expect(rebooted.getStatus().kind).toBe('offline');
     expect(rebootApi.calls).toHaveLength(0);
     await rebooted.dispose();
+  });
+
+  it('does not advance the server poll offset before owner text is durably admitted', async () => {
+    let finish!: (accepted: boolean) => void;
+    const admit = vi.fn(() => new Promise<boolean>(resolve => { finish = resolve; }));
+    const legacy = vi.fn();
+    im.installInboundAdmission(admit);
+    im.onMessage(legacy);
+    await connect();
+    api.pushUpdates([privateMessage('durable message', 111, 80)]);
+    await vi.waitFor(() => expect(admit).toHaveBeenCalledTimes(1));
+    expect(api.calls.filter(call => call.method === 'getUpdates').every(call => Number(call.params.offset) <= 80)).toBe(true);
+    expect(legacy).not.toHaveBeenCalled();
+    finish(true);
+    await vi.waitFor(() => expect(api.calls.some(call => call.method === 'getUpdates' && Number(call.params.offset) === 81)).toBe(true));
+    expect(legacy).not.toHaveBeenCalled();
+  });
+
+  it('admits a single forwarded text with its normalized origin', async () => {
+    const admit = vi.fn(async (_event: IMMessageEvent) => true);
+    const legacy = vi.fn();
+    im.installInboundAdmission(admit);
+    im.onMessage(legacy);
+    await connect();
+    const update = privateMessage('forwarded text', 111, 81);
+    update.message!.forward_origin = {
+      type: 'channel', date: Math.floor(Date.now() / 1000),
+      chat: { id: -100888, type: 'channel', title: 'DailyTech' }, message_id: 901,
+    };
+    api.pushUpdates([update]);
+    await vi.waitFor(() => expect(admit).toHaveBeenCalledTimes(1));
+    expect(admit.mock.calls[0][0].text).toContain('DailyTech');
+    expect(admit.mock.calls[0][0].text).toContain('forwarded text');
+    expect(legacy).not.toHaveBeenCalled();
   });
 
   it('私聊: 非 owner 忽略, owner 消息进 onMessage', async () => {
@@ -1302,6 +1342,54 @@ describe('TelegramIM', () => {
     await vi.waitFor(() => expect(events).toHaveLength(2), { timeout: 5000 });
     expect(events[0].text).toBe('看这组图');
     expect(events[1].text).toBe('顺便再查个东西');
+  });
+
+  it('skips previously retained album members when a later member arrives after restart', async () => {
+    api = createFakeApi({ retainUntilOffset: true });
+    const retained = vi.fn(async (_context: string, ids: string[]) => ids.filter(id => id === '111|45' || id === '111|46'));
+    const admit = vi.fn(async (_event: IMMessageEvent) => true);
+    im.installInboundAdmission(admit, retained);
+    await connect();
+    const member = (id: number): TgUpdate => {
+      const update = privateMessage('album', 111, id);
+      update.message!.media_group_id = 'durable-album';
+      update.message!.photo = [{ file_id: 'f' + id, file_unique_id: 'u' + id, width: 10, height: 10 }];
+      return update;
+    };
+    api.pushUpdates([member(45), member(46), member(47)]);
+    await vi.waitFor(() => expect(admit).toHaveBeenCalledTimes(1), { timeout: 4000 });
+    expect(admit.mock.calls[0][0].messageId).toBe('111|47');
+    expect(admit.mock.calls[0][0].inboxAliases).toBeUndefined();
+    await vi.waitFor(() => expect(api.calls.some(c => c.method === 'getUpdates' && Number(c.params.offset) === 48)).toBe(true));
+  });
+
+  it('retains the server album cursor across polls until aggregate admission succeeds', async () => {
+    api = createFakeApi({ retainUntilOffset: true });
+    const legacy = vi.fn();
+    const admit = vi.fn(async (_event: IMMessageEvent) => true);
+    let finish!: (accepted: boolean) => void;
+    admit.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    im.onMessage(legacy);
+    im.installInboundAdmission(admit);
+    stubImageStore(ctx.host);
+    await connect();
+    const member = (id: number): TgUpdate => {
+      const update = privateMessage(id === 45 ? 'album' : '', 111, id);
+      update.message!.media_group_id = 'durable-album';
+      update.message!.photo = [{ file_id: 'f' + id, file_unique_id: 'u' + id, width: 10, height: 10 }];
+      return update;
+    };
+    api.pushUpdates([member(45)]);
+    await vi.waitFor(() => expect(api.calls.filter(c => c.method === 'getUpdates').length).toBeGreaterThan(1));
+    api.pushUpdates([member(46)]);
+    try {
+      await vi.waitFor(() => expect(admit).toHaveBeenCalledTimes(1), { timeout: 4000 });
+      expect(admit.mock.calls[0][0].attachments.length + admit.mock.calls[0][0].unsupported.length).toBe(2);
+      expect(api.calls.filter(c => c.method === 'getUpdates').every(c => Number(c.params.offset) <= 45)).toBe(true);
+      expect(legacy).not.toHaveBeenCalled();
+    } finally { finish?.(true); }
+    await vi.waitFor(() => expect(api.calls.some(c => c.method === 'getUpdates' && Number(c.params.offset) === 47)).toBe(true));
+    expect(admit).toHaveBeenCalledTimes(1);
   });
 
   it('相册处理(附件下载)未收口前, 持久化游标不越过相册首条 update', async () => {
@@ -2386,6 +2474,32 @@ describe('TelegramIM', () => {
     await connect();
     return { events };
   }
+
+  it('durably admits owner group input before advancing offset and selects its original quote', async () => {
+    const { events } = await connectAllQuoteGroup();
+    let finish!: (accepted: boolean) => void;
+    const admit = vi.fn((event: IMMessageEvent) => new Promise<boolean>(resolve => { finish = resolve; }));
+    im.installInboundAdmission(admit);
+    api.pushUpdates([groupMessage({ text: 'owner group', fromId: 111, messageId: 80, mentionBot: true })]);
+    try {
+      await vi.waitFor(() => expect(admit).toHaveBeenCalledTimes(1));
+      const event = admit.mock.calls[0][0];
+      expect(event.speaker?.isOwner).toBe(true);
+      expect(event.telegramHistoryTrigger?.message_id).toBe(80);
+      expect(im.inboxGroupAuthority(event)).toBeTruthy();
+      expect(api.calls.filter(call => call.method === 'getUpdates').every(call => Number(call.params.offset) <= 80)).toBe(true);
+      expect(events).toHaveLength(0);
+      finish(true);
+      await vi.waitFor(() => expect(api.calls.some(call => call.method === 'getUpdates' && Number(call.params.offset) === 81)).toBe(true));
+      const turn = im.beginOutboundTurn(event.senderId, event.messageId);
+      const mark = api.calls.length;
+      const stream = await im.startStreamingText(event.senderId, undefined, { turn });
+      await stream.finalize('original reply');
+      expect(groupQuotedSince(mark)).toContain(80);
+      im.endOutboundTurn(turn);
+      expect(events).toHaveLength(0);
+    } finally { finish?.(true); }
+  });
 
   it("issue #1558 群 'all' 档: 交互卡前收口后 B 的排队提示挂回 B 自己, A 续流仍挂回 A, B 的 turn 领到 B", async () => {
     const { events } = await connectAllQuoteGroup();
@@ -3738,6 +3852,7 @@ describe('TelegramIM mandatory group admission', () => {
   beforeEach(async () => {
     ctx.secrets.delete(admissionKey);
     await im.dispose();
+    api = createFakeApi({ retainUntilOffset: true });
     im = new TelegramIM(ctx.host, {
       apiFactory: () => api,
       behavior: () => ({ emojiReactions: 'off', replyQuoteGroup: 'off', replyQuoteDm: 'off', groupActivation: { '-100200': 'always' } }),
@@ -3783,7 +3898,7 @@ describe('TelegramIM mandatory group admission', () => {
     await drained(414);
     expect(JSON.parse(ctx.secrets.get(admissionKey)!).groups['-100200'].status).toBe('approved');
     await im.dispose();
-    api = createFakeApi();
+    api = createFakeApi({ retainUntilOffset: true });
     im = new TelegramIM(ctx.host, { apiFactory: () => api });
     const messages: IMMessageEvent[] = [];
     im.onMessage((m) => messages.push(m));
@@ -3812,7 +3927,7 @@ describe('TelegramIM mandatory group admission', () => {
     await drained(430);
     const oldButton = approvalButton();
     await im.dispose();
-    api = createFakeApi();
+    api = createFakeApi({ retainUntilOffset: true });
     im = new TelegramIM(ctx.host, { apiFactory: () => api });
     await im.init();
     api.pushUpdates([click(oldButton, 431)]);
@@ -3865,7 +3980,7 @@ describe('TelegramIM mandatory group admission', () => {
     ctx.host.secrets.write = write;
     ctx.host.secrets.remove = remove;
     await im.dispose();
-    api = createFakeApi();
+    api = createFakeApi({ retainUntilOffset: true });
     im = new TelegramIM(ctx.host, { apiFactory: () => api });
     const messages: IMMessageEvent[] = [];
     im.onMessage((m) => messages.push(m));
@@ -4057,7 +4172,7 @@ describe('Telegram 群转发图片合并、有界补图与流式回流去重', (
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-tg-bugs-'));
     ctx = createHost(tmpDir);
     stubImageStore(ctx.host);
-    api = createFakeApi();
+    api = createFakeApi({ retainUntilOffset: true });
     const origCall = api.call.bind(api);
     api.call = (async (method: string, params: Record<string, unknown> = {}, signal?: AbortSignal) => {
       if (method === 'getFile') {
@@ -4378,7 +4493,7 @@ describe('Telegram 群转发图片合并、有界补图与流式回流去重', (
     expect(window).toEqual([]);
 
     await im.dispose();
-    const api2 = createFakeApi();
+    const api2 = createFakeApi({ retainUntilOffset: true });
     const im2 = new TelegramIM(ctx.host, {
       apiFactory: () => api2,
       behavior: () => behavior,

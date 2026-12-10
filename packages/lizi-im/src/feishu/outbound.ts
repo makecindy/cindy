@@ -389,6 +389,7 @@ interface LaneAnchorState {
   heldOpenerTrigger?: string;
   quotedHeld: boolean;
   inThreadReply: boolean;
+  inboxTurn?: string;
 }
 
 
@@ -399,8 +400,30 @@ export function pushReplyAnchor(laneUserId: string, messageId: string): void {
     quotedHeld: false,
     inThreadReply: false,
   };
-  state.queue.push(messageId);
+  if (state.held !== messageId && !state.queue.includes(messageId)) state.queue.push(messageId);
   S().laneAnchors.set(laneUserId, state);
+}
+
+export function removePendingReplyAnchor(laneUserId: string, messageId: string): void {
+  const state = S().laneAnchors.get(laneUserId);
+  if (state) state.queue = state.queue.filter(id => id !== messageId);
+}
+
+export function selectInboxReplyAnchor(laneUserId: string, messageId: string, token: string): void {
+  pushReplyAnchor(laneUserId, messageId);
+  const state = S().laneAnchors.get(laneUserId)!;
+  removePendingReplyAnchor(laneUserId, messageId);
+  state.held = messageId;
+  delete state.heldOpenerTrigger;
+  state.quotedHeld = false;
+  state.inThreadReply = false;
+  state.inboxTurn = token;
+}
+
+export function releaseInboxReplyAnchor(token: string): void {
+  for (const state of S().laneAnchors.values()) {
+    if (state.inboxTurn === token) delete state.inboxTurn;
+  }
 }
 
 export function pushPatchableOpener(
@@ -552,7 +575,7 @@ function resolveSendTarget(userId: string, opts?: { advanceRound?: boolean; thre
     inThreadReply: false,
   };
   S().laneAnchors.set(userId, state);
-  if ((opts?.advanceRound || !state.held) && state.queue.length > 0) {
+  if (!state.inboxTurn && (opts?.advanceRound || !state.held) && state.queue.length > 0) {
     state.held = state.queue.shift() ?? null;
     delete state.heldOpenerTrigger;
     state.quotedHeld = false;

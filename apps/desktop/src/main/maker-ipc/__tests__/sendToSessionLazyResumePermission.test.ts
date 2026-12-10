@@ -127,7 +127,7 @@ function botTaskDispatchSlice(): string {
     return registerSource.slice(start, end);
   };
   const sendToSessionInternal =
-    slice('async function sendToSessionInternal(params: {', '\n  const welcomeDispatchReceipts');
+    slice('async function sendToSessionInternal(params: {', '\n  const dispatchBotSessionMessage');
   const sendWithBaseline = slice('async function sendUserMessageWithAwaitedGitBaseline(', '\n  async function readSenderIdentity(');
   const dispatchBotSessionMessage = slice(
     'const dispatchBotSessionMessage = async (params: {',
@@ -141,9 +141,9 @@ function botTaskDispatchSlice(): string {
   const pluginSource = slice('function hostPluginInputSource()', '  const keepSessionTaskChoice = createKeepSessionTaskChoice(');
   const sendToSession = slice('sendToSession: async (params', ',\n    enableOrca: enableOrcaInternal,')
     .replace('sendToSession:', 'const sendToSession =');
-  const remoteExecWake = slice('send: (input) =>', '\n      cancelQueued:',
-    registerSource.indexOf('const remoteExecBackgroundWakes = new BackgroundWakeDeferral({'))
-    .slice('send: '.length).replace(/,\s*$/, '');
+  const remoteExecWake = slice('deliver: (input) =>', '\n      removeDelivered:',
+    registerSource.indexOf('const remoteExecBackgroundWakes = new TaskEventInbox<RemoteExecBackgroundDispatchInput>({'))
+    .slice('deliver: '.length).replace(/,\s*$/, '');
   return ts.transpileModule(
     `${sendWithBaseline}
 ${sendToSessionInternal}
@@ -2878,7 +2878,7 @@ it('queues a host refusal receipt once and absorbs a replay after it is persiste
   const h = botTaskDispatchHarness({ creator: { permissionMode: 'auto', planModeEnabled: false } }, {}, {
     getPersistedInputClientIds: async () => persisted,
     awaitAgentInputQueueSnapshotPersistence: async () => {},
-    inputCoordinator: { ensureQueueRestored: async () => {}, hasKnownClientId: (_id: string, key: string) => known.has(key) },
+    inputCoordinator: { ensureQueueRestored: async () => {}, hasKnownClientId: (_id: string, key: string) => known.has(key), flushQueueSnapshot: async () => {} },
     enqueueSendToSessionMessage: enqueue,
   });
   const receipt = { targetSessionId: 'creator', clientId: 'teammate-refusal:fixture',

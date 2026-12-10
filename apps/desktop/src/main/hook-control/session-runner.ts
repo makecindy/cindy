@@ -184,15 +184,17 @@ async function sendHookTurn(
   message: UserMessage,
   connectionId: string,
   options: NonNullable<Parameters<HookSession['send']>[1]>,
+  sealInput?: () => Promise<void>,
 ) {
   const prepare = readImRuntimePorts().prepareDirectTurn;
   const provisional: { abandon?: () => Promise<void> } = {};
-  const sendOptions: typeof options = prepare ? {
+  const sendOptions: typeof options = prepare || sealInput ? {
     ...options,
     async beforeProviderStart(...args) {
       await options.beforeProviderStart?.(...args);
-      const abandon = await prepare(session.id);
+      const abandon = await prepare?.(session.id);
       if (abandon) provisional.abandon = abandon;
+      await sealInput?.();
     },
   } : options;
   let dispatched = false;
@@ -1796,7 +1798,7 @@ export function createMakerHookSessionRunner(
           ? { text: userText, images: imageRefs, files: fileRefs }
           : userText;
 
-      const turnChangeAnchorClientId = randomUUID();
+      const turnChangeAnchorClientId = req.inputClientId ?? randomUUID();
       let turnChangeSetStarted = false;
       const trustedChannelOrigin = mainOwnedChannelOrigin(req.source?.im);
       const ownerHookSource = ownerAuthenticatedHookSource(req.source?.im);
@@ -1810,7 +1812,13 @@ export function createMakerHookSessionRunner(
             readOnlyAttachmentPaths,
           )
         : undefined;
+      const sealInput = req.beforeInputProviderStart ? async () => {
+        req.assertInputCurrent?.();
+        await req.beforeInputProviderStart!();
+        req.assertInputCurrent?.();
+      } : undefined;
       const bindAttemptProviderHooks = (): void => {
+        req.assertInputCurrent?.();
         if (req.source?.im === 'feishu') releaseFeishuCards = beginOfficialCardTurn(session.id, session.instanceId, req.feishuCardCaller);
         if (req.onRuntimeRecovery) bindRuntimeRecoveryNotice(session, async (text) => {
           if (readImRuntimePorts().maker().getSession(session.id) !== session) return false;
@@ -1949,7 +1957,7 @@ export function createMakerHookSessionRunner(
                   }
                 : {}),
             },
-          });
+          }, ...(req.inputClientId ? [{ acceptInboxInput: true }] as const : [] as const));
           userMessagePersisted = true;
           hookUserMessagePersisted = true;
           if (activeHookTurnScope) activeHookTurnScope.inputClientId = turnChangeAnchorClientId;
@@ -2034,7 +2042,7 @@ export function createMakerHookSessionRunner(
               turnChangeSetStarted = true;
               void ports.touchUserSendInDb(session.id).catch(() => undefined);
             },
-          });
+          }, sealInput);
           if (pendingHandoff && outcome.dispatched) {
             readImRuntimePorts().pendingHandoff.consume(session.id);
           }
@@ -2425,7 +2433,7 @@ export function createMakerHookSessionRunner(
                   );
                   retryTurnChangeSetStarted = true;
                 },
-              });
+              }, sealInput);
               if (retryPendingHandoff && retryOutcome.dispatched) {
                 readImRuntimePorts().pendingHandoff.consume(session.id);
               }

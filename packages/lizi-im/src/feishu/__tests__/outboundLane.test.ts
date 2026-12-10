@@ -193,6 +193,26 @@ describe('feishu outbound lane routing', () => {
     next.close();
   });
 
+  it.each([false, true])('recovered input selects its own anchor before a newer live input (thread=%s)', async (thread) => {
+    const lane = thread ? 'g/oc_chat/omt_topic' : 'g/oc_chat';
+    outbound.pushReplyAnchor(lane, 'om_deferred');
+    outbound.pushReplyAnchor(lane, 'om_live');
+    outbound.removePendingReplyAnchor(lane, 'om_deferred');
+    outbound.selectInboxReplyAnchor(lane, 'om_recovered', 'durable-turn');
+    const handle = await start(lane);
+    expect(larkMocks.reply.mock.calls[0][0].path).toEqual({ message_id: 'om_recovered' });
+    await handle.finalize('answer');
+    if (thread) {
+      const continuation = await start(lane);
+      expect(larkMocks.reply.mock.calls.at(-1)?.[0].path).toEqual({ message_id: 'om_recovered' });
+      continuation.close();
+    }
+    outbound.releaseInboxReplyAnchor('durable-turn');
+    const next = await start(lane);
+    expect(larkMocks.reply.mock.calls.at(-1)?.[0].path).toEqual({ message_id: 'om_live' });
+    next.close();
+  });
+
   it.each([false, true])('failed final edit falls back in the same lane without taking the next turn (thread=%s)', async (thread) => {
     const lane = thread ? 'g/oc_chat/omt_topic' : 'g/oc_chat';
     outbound.pushReplyAnchor(lane, 'om_first');

@@ -110,24 +110,23 @@ function readRemoteWorkerAssignment(item, stored) {
       displayText: typeof item.origin.displayText === 'string' ? item.origin.displayText : item.text } };
 }
 
+function queuedMessage(clientId, text, persistedContent, chatMessage, createOpts, defaultPermissionMode) {
+  return { clientId, text, persistedContent, createOpts, model: createOpts.model, workingDir: createOpts.workingDir,
+    effort: createOpts.effort ?? '', permissionMode: createOpts.permissionMode ?? defaultPermissionMode,
+    chatMessage: { ...chatMessage, clientId, role: 'user' } };
+}
+
 function composeInput(item, stored, handoff, remoteAssignment) {
   if (!item || typeof item.clientId !== 'string' || !item.clientId.trim()) throwIpcError('INVALID_PARAMS', 'clientId is required');
   const text = typeof item.text === 'string' ? item.text : item.content;
   if (typeof text !== 'string' || !text.trim()) throwIpcError('INVALID_PARAMS', 'message text is required');
-  const agentKind = makerKind(stored.agentKind);
-  if (!['claude-code', 'codex', 'pi', 'acp'].includes(agentKind)) throw new Error('invalid agent kind');
-  const model = stored.model || '';
-  const workingDir = stored.workingDir || '';
-  const effort = stored.effort || '';
-  const permissionMode = stored.permissionMode || '';
+  const storedOpts = storedSessionOptions(stored);
+  const { resumeSessionId, agentDeviceId, ...createOpts } = storedOpts;
+  if (!['claude-code', 'codex', 'pi', 'acp'].includes(createOpts.agentKind)) throw new Error('invalid agent kind');
   const content = typeof item.persistedContent === 'string' ? item.persistedContent : text;
   const displayContent = typeof item.chatMessage?.content === 'string' ? item.chatMessage.content : text;
-  const result = { clientId: item.clientId, text, persistedContent: content,
-    model, workingDir, effort, permissionMode,
-    chatMessage: { ...item.chatMessage, clientId: item.clientId, role: 'user', content: displayContent },
-    createOpts: { agentKind, model, workingDir, effort: effort || undefined,
-      permissionMode: permissionMode || undefined, providerId: stored.providerId ?? undefined,
-      fastMode: stored.fastMode ?? undefined, planMode: stored.planModeEnabled ?? undefined } };
+  const result = queuedMessage(item.clientId, text, content, { ...item.chatMessage, content: displayContent },
+    handoff ? { ...storedOpts, planMode: handoff.inheritTargetPlanMode === true && Boolean(stored.planModeEnabled) } : createOpts, '');
   for (const key of ['files', 'mentions', 'sessionRefs', 'agentReferences']) {
     if (item[key] !== undefined) {
       if (!Array.isArray(item[key])) throwIpcError('INVALID_PARAMS', `invalid ${key}`);
@@ -146,10 +145,6 @@ function composeInput(item, stored, handoff, remoteAssignment) {
     if (handoff.quietArchiveOnSilentComplete) {
       result.quietArchiveOnSilentComplete = handoff.quietArchiveOnSilentComplete;
     }
-    result.createOpts = {
-      ...storedSessionOptions(stored),
-      planMode: handoff.inheritTargetPlanMode === true && Boolean(stored.planModeEnabled),
-    };
     return result;
   }
   if (typeof item[MCP_APP_MESSAGE_GUARD] === 'function') {
@@ -184,8 +179,6 @@ export function createInputQueue(deps) {
     if (profileHold) routeStartup.abort(holdError(profileHold.reason));
     const states = new Map();
     const companionResourceRefreshes = new Map();
-    const schedulePreparations = new Map();
-    const scheduleDiscardWatchers = new Map();
     const scheduleAdmissions = new Map();
     const acceptedCallbacks = createQueuedAcceptedCallbacks();
     const groupRuns = new Map();
@@ -576,7 +569,7 @@ export function createInputQueue(deps) {
       noteAborting: (id, aborting) => { stateFor(id).aborting = aborting; },
       publish, persist, flushed, loadQueueSnapshot, sealDiscardedInput, afterSnapshot, attachmentOwnership,
       restoreQueueAttachments, acceptedCallbacks,
-      schedulePreparations, scheduleDiscardWatchers, autoResume, rollover: () => rollover,
+      autoResume, rollover: () => rollover,
       markModelGroupInput: (createOpts, mode) => {
         if (mode) modelGroupInputs.set(createOpts, mode);
         else modelGroupInputs.delete(createOpts);
@@ -602,8 +595,6 @@ export function createInputQueue(deps) {
       getSessionMeta: id => deps.getMaker().getSessionMeta(id),
       getSessionRowSnapshot: id => deps.readSession(id),
       createId: randomUUID,
-      preparations: schedulePreparations,
-      discardWatchers: scheduleDiscardWatchers,
       discardAcceptedCallback: acceptedCallbacks.discard,
       enqueue: async req => {
         const id = req.targetSessionId;
@@ -616,18 +607,15 @@ export function createInputQueue(deps) {
         }
         const createOpts = { ...storedSessionOptions(stored),
           planMode: req.inheritTargetPlanMode ? Boolean(stored.planModeEnabled) : false };
-        const item = { clientId: req.clientId, text: req.message,
-          persistedContent: req.persistedContent, origin: req.origin, createOpts,
-          model: createOpts.model, workingDir: createOpts.workingDir,
-          effort: createOpts.effort ?? '', permissionMode: createOpts.permissionMode ?? 'ask',
-          chatMessage: { clientId: req.clientId, role: 'user', content: req.persistedContent } };
+        const item = queuedMessage(req.clientId, req.message, req.persistedContent,
+          { content: req.persistedContent }, createOpts, 'ask');
+        item.origin = req.origin;
         acceptedCallbacks.register(req.clientId, () => req.onAccepted({
           permissionMode: createOpts.permissionMode, planMode: createOpts.planMode,
         }), req.onAcceptedRollback);
         const pausedBeforeWrite = pauseForWrite(id);
         try {
-          coordinator.enqueue(id, item);
-          await flushed(id);
+          await coordinator.enqueueAndFlushSnapshot(id, item);
         } catch (error) {
           acceptedCallbacks.discard(req.clientId);
           throw error;
@@ -1296,9 +1284,9 @@ export function createInputQueue(deps) {
           const enqueued = Promise.withResolvers();
           let didEnqueue = false;
           const resumed = await deps.resumeInterruptedScheduleRun(id, async req => {
-            scheduleBridge.trackPrompt(item.clientId, req);
+            const onAccepted = scheduleBridge.trackPrompt(item.clientId, req);
             try {
-              await api.enqueue(id, item, undefined, userInputOptions, req, assertCompanionInput);
+              await api.enqueue(id, item, undefined, userInputOptions, { ...req, onAccepted }, assertCompanionInput);
               didEnqueue = true;
               enqueued.resolve();
               return { clientId: item.clientId };
@@ -1467,10 +1455,10 @@ export function createInputQueue(deps) {
             }
             assertSshAcceptance();
             if (ssh) sshInputs.set(prepared.item.createOpts, ssh.authority);
-            coordinator.enqueue(id, prepared.item, { resumeRestorePausedQueue: !!assertCompanionInput && !schedulerContinuation });
-            accepted = true;
-            if (prepared.ownerId) attachmentOwnership.activateCurrentOwner(id, item.clientId, prepared.ownerId);
-            await flushed(id);
+            await coordinator.enqueueAndFlushSnapshot(id, prepared.item, { resumeRestorePausedQueue: !!assertCompanionInput && !schedulerContinuation }, undefined, () => {
+              accepted = true;
+              if (prepared.ownerId) attachmentOwnership.activateCurrentOwner(id, item.clientId, prepared.ownerId);
+            });
             if ((remoteAssignment || handoff?.companion || handoff?.requireDurable || assertCompanionInput) && state.persistenceError) throw state.persistenceError;
             await attachmentOwnership.markDurable(id, item.clientId, prepared.ownerId ?? undefined);
             commitAutoTitle?.();
@@ -1967,8 +1955,8 @@ export function createInputQueue(deps) {
             origin: req.origin,
             createOpts: { ...item.createOpts, ...(stored ? { planMode: stored.planModeEnabled === true } : {}) },
           });
-          scheduleBridge.trackPrompt(continuation.clientId, req);
-          const removeAccepted = acceptedCallbacks.registerOwned(continuation.clientId, () => req.onAccepted({
+          const onAccepted = scheduleBridge.trackPrompt(continuation.clientId, req);
+          const removeAccepted = acceptedCallbacks.registerOwned(continuation.clientId, () => onAccepted({
             permissionMode: continuation.createOpts.permissionMode,
             planMode: continuation.createOpts.planMode,
           }), req.onAcceptedRollback);

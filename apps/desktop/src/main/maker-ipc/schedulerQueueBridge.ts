@@ -1,14 +1,9 @@
 import type { AgentInputCoordinator } from './agent-input-coordinator.js';
 import type { SessionRowSnapshot } from '../localDb/sessionDispatchSnapshot.js';
-import type { SchedulerQueuedPreparation } from './schedulerQueuedPreparation.js';
+import { SchedulerQueuedPreparationError } from './schedulerQueuedPreparation.js';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import type { GitSnapshotCoordinator } from '../git-snapshot/gitSnapshotCoordinator.js';
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
-
-export interface SchedulerQueuedPromptObserver {
-  onDiscarded(): void;
-  signal?: AbortSignal;
-}
 
 export function schedulerFailureDetail(message: string): string {
   return redactSensitiveText(message)
@@ -16,15 +11,6 @@ export function schedulerFailureDetail(message: string): string {
     .replace(/(["'])(?:[A-Za-z]:[\\/]|\/|~[\\/])[^\r\n]*?\1/g, '<path>')
     .replace(/(?<![\w.+~\/-])(?:[A-Za-z]:[\\/]|~[\\/]|\/(?:Users|home|tmp|var|private)\/)[^\s"'<>]*/g, '<path>')
     .replace(/\s+/g, ' ').trim().slice(0, 1024);
-}
-
-export async function prepareQueuedPromptSnapshot(
-  snapshots: Pick<GitSnapshotCoordinator, 'onTurnStart'> | null | undefined,
-  watchers: Map<string, SchedulerQueuedPromptObserver>,
-  sessionId: string, item: AgentInputQueuedMessage, signal?: AbortSignal,
-): Promise<void> {
-  const runSignal = watchers.get(item.clientId)?.signal;
-  await snapshots?.onTurnStart(sessionId, runSignal && signal ? AbortSignal.any([signal, runSignal]) : signal);
 }
 
 export interface SchedulerQueuedPromptRequest {
@@ -59,6 +45,11 @@ export interface SchedulerQueueBridge {
   recoverySourceClientId(sessionId: string, item: AgentInputQueuedMessage): string | undefined;
   onPersistedSendRejected(sessionId: string, message: string, item?: AgentInputQueuedMessage, recovering?: boolean): void;
   releasePrompt(sessionId: string, clientId: string): void;
+  runSchedulerQueuedPreparation(sessionId: string, clientId: string | undefined): Promise<void>;
+  prepareSnapshot(snapshots: Pick<GitSnapshotCoordinator, 'onTurnStart'> | null | undefined,
+    sessionId: string, item: AgentInputQueuedMessage, signal?: AbortSignal): Promise<void>;
+  onQueueAccepted(sessionId: string, clientId: string): void;
+  takeQueueDiscarded(sessionId: string, clientId: string): (() => void) | undefined;
 }
 
 interface SchedulerQueueBridgeDeps<Meta> {
@@ -67,8 +58,6 @@ interface SchedulerQueueBridgeDeps<Meta> {
   getSessionMeta(sessionId: string): Promise<Meta | null>;
   getSessionRowSnapshot(sessionId: string): Promise<SessionRowSnapshot | null>;
   createId(): string;
-  discardWatchers: Map<string, SchedulerQueuedPromptObserver>;
-  preparations: Map<string, SchedulerQueuedPreparation>;
   discardAcceptedCallback?(clientId: string): void;
   enqueue(req: {
     targetSessionId: string; message: string; persistedContent: string; clientId: string;
@@ -84,53 +73,68 @@ interface SchedulerQueueBridgeDeps<Meta> {
 
 export function createSchedulerQueueBridge<Meta>(deps: SchedulerQueueBridgeDeps<Meta>): SchedulerQueueBridge {
   const inputCoordinator = deps.coordinator;
-  const schedulerQueuedPromptDiscardWatchers = deps.discardWatchers;
-  const schedulerQueuedPromptPreparations = deps.preparations;
-  const awaitingAcceptance = new Map<string, SchedulerQueuedPromptRequest>();
+  const awaitingAcceptance = new Map<string, { req: SchedulerQueuedPromptRequest; queued: boolean; preparationPending: boolean }>();
+  const find = (sessionId: string, clientId: string | undefined) => {
+    const entry = clientId ? awaitingAcceptance.get(clientId) : undefined;
+    return entry?.req.sessionId === sessionId ? entry : undefined;
+  };
   const recoverySourceClientId = (sessionId: string, item: AgentInputQueuedMessage): string | undefined => {
     if (!item.autoResume || !item.retrySourceClientId || item.origin?.kind !== 'scheduler') return;
-    const req = awaitingAcceptance.get(item.retrySourceClientId);
+    const req = find(sessionId, item.retrySourceClientId)?.req;
     if (req?.sessionId === sessionId && req.origin.runId && req.origin.runId === item.origin.runId
       && req.origin.scheduleId === item.origin.scheduleId) return item.retrySourceClientId;
   };
   const releasePrompt = (sessionId: string, clientId: string): void => {
-    if (awaitingAcceptance.get(clientId)?.sessionId !== sessionId) return;
+    if (!find(sessionId, clientId)) return;
     awaitingAcceptance.delete(clientId);
-    schedulerQueuedPromptDiscardWatchers.delete(clientId);
-    schedulerQueuedPromptPreparations.delete(clientId);
     if (!inputCoordinator.hasQueuedItemWhere(sessionId, item => item.clientId === clientId, { includeRecovery: true })) {
       deps.discardAcceptedCallback?.(clientId);
     }
   };
   const trackPrompt = (clientId: string, req: SchedulerQueuedPromptRequest): SchedulerQueuedPromptRequest['onAccepted'] => {
-    awaitingAcceptance.set(clientId, req);
-    schedulerQueuedPromptDiscardWatchers.set(clientId, {
-      signal: req.signal,
-      onDiscarded: () => {
-        awaitingAcceptance.delete(clientId);
-        req.onDiscarded?.();
-      },
-    });
-    if (req.onPreparing) {
-      schedulerQueuedPromptPreparations.set(clientId, {
-        onPreparing: req.onPreparing,
-        onPreparationFailed: error => {
-          awaitingAcceptance.delete(clientId);
-          deps.discardAcceptedCallback?.(clientId);
-          req.onPreparationFailed?.(error);
-        },
-      });
-    }
+    const entry = { req, queued: true, preparationPending: Boolean(req.onPreparing) };
+    awaitingAcceptance.set(clientId, entry);
     return async permissions => {
-      awaitingAcceptance.delete(clientId);
-      schedulerQueuedPromptDiscardWatchers.delete(clientId);
-      schedulerQueuedPromptPreparations.delete(clientId);
+      if (awaitingAcceptance.get(clientId) === entry) awaitingAcceptance.delete(clientId);
       await req.onAccepted(permissions);
     };
   };
   return {
+    async runSchedulerQueuedPreparation(sessionId, clientId) {
+      const entry = find(sessionId, clientId);
+      if (!entry?.preparationPending) return;
+      entry.preparationPending = false;
+      try {
+        await entry.req.onPreparing?.();
+      } catch (error) {
+        if (awaitingAcceptance.get(clientId!) === entry) {
+          awaitingAcceptance.delete(clientId!);
+          deps.discardAcceptedCallback?.(clientId!);
+        }
+        try { entry.req.onPreparationFailed?.(error); } catch { }
+        throw new SchedulerQueuedPreparationError(error);
+      }
+    },
+    async prepareSnapshot(snapshots, sessionId, item, signal) {
+      const entry = find(sessionId, item.clientId);
+      const runSignal = entry?.queued ? entry.req.signal : undefined;
+      await snapshots?.onTurnStart(sessionId, runSignal && signal ? AbortSignal.any([signal, runSignal]) : signal);
+    },
+    onQueueAccepted(sessionId, clientId) {
+      const entry = find(sessionId, clientId);
+      if (entry) {
+        entry.queued = false;
+        entry.preparationPending = false;
+      }
+    },
+    takeQueueDiscarded(sessionId, clientId) {
+      const entry = find(sessionId, clientId);
+      if (!entry?.queued) return;
+      awaitingAcceptance.delete(clientId);
+      return () => entry.req.onDiscarded?.();
+    },
     runSignalFor: (sessionId, item) => {
-      const req = awaitingAcceptance.get(item.clientId);
+      const req = find(sessionId, item.clientId)?.req;
       if (req?.sessionId === sessionId && item.origin?.kind === 'scheduler'
         && req.origin.scheduleId === item.origin.scheduleId && req.origin.runId === item.origin.runId) {
         return req.signal;
@@ -142,7 +146,7 @@ export function createSchedulerQueueBridge<Meta>(deps: SchedulerQueueBridgeDeps<
     onPersistedSendRejected: (sessionId, message, item, recovering = false) => {
       if (!item) return;
       const clientId = recoverySourceClientId(sessionId, item) ?? item.clientId;
-      const req = awaitingAcceptance.get(clientId);
+      const req = find(sessionId, clientId)?.req;
       if (req?.sessionId !== sessionId) return;
       req.onPersistedFailure?.(schedulerFailureDetail(message), recovering);
       if (!recovering) releasePrompt(sessionId, clientId);
@@ -210,8 +214,6 @@ export function createSchedulerQueueBridge<Meta>(deps: SchedulerQueueBridgeDeps<
         });
       } catch (err) {
         awaitingAcceptance.delete(clientId);
-        schedulerQueuedPromptDiscardWatchers.delete(clientId);
-        schedulerQueuedPromptPreparations.delete(clientId);
         throw err;
       }
       return { clientId, queuedBehindBusy };

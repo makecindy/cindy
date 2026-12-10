@@ -1,3 +1,5 @@
+import type { HookInboxTicket } from './inbox.js';
+import { TaskEventInbox, type TaskEvent } from '../maker-ipc/task-event-inbox.js';
 import type { CardCaller } from '../im/feishu/taskCards.js';
 import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
 import { SESSION_CLOSED_MID_TURN_MESSAGE } from '@cindy/maker-core';
@@ -132,6 +134,9 @@ export interface HookRunRequest {
   feishuCardCaller?: CardCaller;
   companionBotId?: string;
   topicNaming?: { initialTitle: string; channel: string; context?: string | null };
+  assertInputCurrent?: () => void;
+  beforeInputProviderStart?: () => Promise<void>;
+  inputClientId?: string;
   isCancelRequested?: () => boolean;
   cancelSignal?: AbortSignal;
   userText?: string;
@@ -271,6 +276,7 @@ export interface HookDispatcher {
     send: (m: HookMessage) => boolean,
     feishuCardCaller?: CardCaller,
     sendQuestionReply?: HookRunRequest['sendQuestionReply'],
+    durable?: HookInboxTicket,
   ): void;
   onConnected(
     connectionId: string,
@@ -432,6 +438,7 @@ interface PendingWorktreeHandle {
 }
 
 interface PendingTask {
+  durable?: HookInboxTicket;
   connectionId: string;
   requestId: string;
   ack: TaskAckPayload;
@@ -841,7 +848,6 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       if (oldest !== undefined) latestPromptBySession.delete(oldest);
     }
   }
-  const queues = new Map<string, PendingTask[]>();
   const runningByRequest = new Map<string, {
     sessionId: string; connectionId: string; observing?: boolean; relayAbort?: AbortController; cancelAbort?: AbortController; relayInFlight?: boolean;
   }>();
@@ -1595,6 +1601,23 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       sessionId, connectionId: task.connectionId, observing: true, relayAbort: new AbortController(), cancelAbort: new AbortController(), relayInFlight: false,
     };
     runningByRequest.set(requestKey, runningEntry);
+    if (task.durable) {
+      let claimed = false;
+      try { claimed = await task.durable.claim(); }
+      catch { log.warn('hook inbox claim unavailable'); }
+      if (!claimed || runningEntry.cancelAbort.signal.aborted || !isCurrentGeneration(task.accountGeneration)) {
+        runningByRequest.delete(requestKey);
+        pendingGroupAdmissions.delete(requestKey);
+        running.delete(sessionId);
+        if (runningEntry.cancelAbort.signal.aborted && isCurrentGeneration(task.accountGeneration)) {
+          finishTaskAsCancelled(task);
+        } else {
+          ackHistory.delete(requestKey);
+        }
+        if (isCurrentGeneration(task.accountGeneration)) drainQueue(sessionId, task, !task.run.isNew);
+        return;
+      }
+    }
     const messageLifecycle = telegramLegacyLifecycle(
       task.connectionId,
       task.requestId,
@@ -1742,11 +1765,8 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         task.run.workingDir = prep.path;
         task.cleanupWorktree = prep.cleanup;
         awaitingPersist.set(sessionId, prep.path);
-        const queuedForSession = queues.get(sessionId);
-        if (queuedForSession) {
-          for (const queuedTask of queuedForSession) {
-            queuedTask.run.workingDir = prep.path;
-          }
+        for (const { task: queuedTask } of hookInbox.pending(sessionId)) {
+          queuedTask.run.workingDir = prep.path;
         }
         log.info(`hook session ${sessionId} gets dedicated worktree: ${prep.path}`);
       } else {
@@ -1781,8 +1801,14 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     } else {
       sessionPersisted = true;
       try {
+        task.durable?.assertCurrent?.();
         outcome = await runner.run({
           ...task.run,
+          ...(task.durable?.assertCurrent ? { assertInputCurrent: task.durable.assertCurrent } : {}),
+          ...(task.durable?.inputClientId ? { inputClientId: task.durable.inputClientId } : {}),
+          ...(task.durable?.sealClaim ? { beforeInputProviderStart: async () => {
+            if (!await task.durable!.sealClaim!()) throw new Error('Hook inbox reservation no longer current');
+          } } : {}),
           ...xVideoRelayOption(task, runningEntry),
           isCancelRequested: () => cancelRequested.has(requestKey),
           cancelSignal: runningEntry.cancelAbort.signal,
@@ -1852,6 +1878,18 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       return;
     }
     const wasCancelled = cancelRequested.delete(requestKey);
+    if (task.durable?.needsSeal && !wasCancelled) {
+      let sealed = false;
+      try { sealed = await task.durable.sealClaim?.() === true; } catch { log.warn('hook inbox terminal reservation unavailable'); }
+      if (!sealed) {
+        turnCarrier?.close();
+        await notices?.drain();
+        running.delete(sessionId);
+        ackHistory.delete(requestKey);
+        if (isCurrentGeneration(task.accountGeneration)) drainQueue(sessionId, task, sessionPersisted);
+        return;
+      }
+    }
     let closedByArchiveOrDelete = false;
     if (
       !wasCancelled &&
@@ -1949,6 +1987,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       ...(media ? { media } : {}),
     }, terminalCompletedAt);
     publishingClientFinals.delete(publishingKey);
+    if (task.durable) settleDurable(task.durable);
     if (messageLifecycle && finalIntent) {
       messageLifecycle.markFinalSent(finalIntent);
       if (messageLifecycle.beginCleanup()) messageLifecycle.finishCleanup();
@@ -1979,11 +2018,12 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         task.reopenCapable,
       );
     }
-    const queue = queues.get(sessionId);
-    const next = queue?.shift();
-    if (!queue || queue.length === 0) queues.delete(sessionId);
-    if (next) {
-      if (task.run.isNew && !sessionPersisted) {
+    drainQueue(sessionId, task, sessionPersisted);
+  }
+
+  function drainQueue(sessionId: string, task?: PendingTask, sessionPersisted = true): void {
+    const started = hookInbox.takeNext(sessionId, ({ task: next }) => {
+      if (task?.run.isNew && !sessionPersisted) {
         const baseDir = task.pendingWorktree?.baseDir ?? task.run.workingDir;
         next.run = {
           ...next.run,
@@ -2007,12 +2047,13 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
           };
         }
         awaitingPersist.set(sessionId, baseDir);
-      } else {
+      } else if (task) {
         awaitingPersist.delete(sessionId);
       }
       running.add(sessionId);
       startExecution(next);
-    } else {
+    });
+    if (!started && task) {
       if (
         task.run.isNew &&
         !sessionPersisted &&
@@ -2059,6 +2100,10 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     }
   }
 
+  function settleDurable(ticket: HookInboxTicket): void {
+    void ticket.settle().catch(() => log.warn('hook inbox settlement unavailable'));
+  }
+
   function finishTaskAsCancelled(task: PendingTask): void {
     if (task.pendingWorktree) {
       task.pendingWorktree.handle.abort(new Error('hook task cancelled'));
@@ -2081,6 +2126,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       ack: task.ack,
       turnEnd: durableTurnEnd(turnEnd),
     });
+    if (task.durable) settleDurable(task.durable);
     ackReactions.onFinished(
       ackTaskOf(task),
       'cancelled',
@@ -2095,6 +2141,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     generation: number,
     signal?: AbortSignal,
     allowDeferredWorktree = false,
+    expectedTarget?: HookInboxTicket['expectedTarget'],
   ): Promise<
     | {
         run: HookRunRequest;
@@ -2124,6 +2171,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         || getConnection(connectionId)?.companionBotId !== config.companionBotId) {
         return { reject: 'disabled' };
       }
+      if (expectedTarget && target.sessionId !== expectedTarget.sessionId) return { reject: 'session_not_found' };
       companionTargets.set(target.sessionId, { connectionId, botId: config.companionBotId, workingDir: target.workingDir });
       if (provider !== 'feishu' || bindings.get(connectionId, payload.externalKey) !== target.sessionId)
         bindings.set(connectionId, payload.externalKey, target.sessionId);
@@ -2164,6 +2212,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     const laneKind = deriveLaneKind(payload.externalKey);
     const laneKey = bindingKey(connectionId, payload.externalKey);
     const namespacedBound = bindings.get(connectionId, payload.externalKey);
+    if (expectedTarget && namespacedBound !== expectedTarget.sessionId) return { reject: 'session_not_found' };
     const trackedReplacement = staleTakeoverReplacements.get(laneKey);
     const legacyNamespace = connectionId.endsWith(':slack') ? 'slack' : null;
 
@@ -2178,7 +2227,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         info === null &&
         payload.sessionId === namespacedBound &&
         pendingDir !== null &&
-        (running.has(payload.sessionId) || (queues.get(payload.sessionId)?.length ?? 0) > 0)
+        (running.has(payload.sessionId) || hookInbox.count(payload.sessionId) > 0)
       ) {
         if (!inWhitelistNow(pendingDir) && !inDialogueRoot(pendingDir)) {
           return { reject: 'workspace_not_allowed' };
@@ -2226,6 +2275,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         };
       }
 
+      if (expectedTarget && !expectedTarget.isNew) return { reject: 'session_not_found' };
       effectiveWorkspaces = getConnection(connectionId)?.workspaces ?? config.workspaces;
       const oldWorkingDir = info?.workingDir ?? null;
       const inferredWorkspace =
@@ -2331,7 +2381,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         info === null &&
         pendingStillAllowed &&
         namespacedBound !== null &&
-        (running.has(bound) || (queues.get(bound)?.length ?? 0) > 0)
+        (running.has(bound) || hookInbox.count(bound) > 0)
       ) {
         return {
           run: {
@@ -2394,7 +2444,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     }
 
     if (signal?.aborted) return { cancelled: true };
-    let sessionId: string = randomUUID();
+    let sessionId: string = expectedTarget?.sessionId ?? randomUUID();
     let runDir: string;
     if (isChat) {
       runDir = await dialogue!.allocateDir(sessionId);
@@ -2534,6 +2584,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     send: (m: HookMessage) => boolean,
     feishuCardCaller?: CardCaller,
     sendQuestionReply?: HookRunRequest['sendQuestionReply'],
+    durable?: HookInboxTicket,
   ): void {
     if (!accountActive) return;
     const admittedGeneration = accountGeneration;
@@ -2554,6 +2605,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       log.warn('hook terminal request lookup threw; using in-memory dedupe only');
     }
     if (terminalReplay) {
+      if (durable) settleDurable(durable);
       cacheAck(connectionId, terminalReplay.ack);
       const ackDelivered = send(makeTaskAck(terminalReplay.ack));
       if (!terminalReplay.turnEnd) return;
@@ -2595,17 +2647,28 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       return;
     }
 
-    const replay = ackHistory.get(rKey);
+    const replay = ackHistory.has(rKey)
+      ? ackHistory.get(rKey)
+      : hookInbox.findPending(rKey)?.task.ack;
     if (replay !== undefined) {
       if (replay !== null) send(makeTaskAck(replay));
       return;
     }
     if (inflightRequests.has(rKey)) return;
+    if (durable && durable.phase !== 'pending') {
+      send(makeTaskAck(rejected(payload.requestId, 'invalid')));
+      return;
+    }
+    const rejectDurable = async (reason: TaskRejectReason) => {
+      if (durable && !await durable.settle()) return;
+      if (isCurrentGeneration(admittedGeneration)) reply(connectionId, send, rejected(payload.requestId, reason));
+    };
     inflightRequests.add(rKey);
 
     const config = getConnection(connectionId);
     if (!config || !config.enabled) {
-      reply(connectionId, send, rejected(payload.requestId, 'disabled'));
+      inflightRequests.delete(rKey);
+      void rejectDurable('disabled').catch(() => log.warn('hook inbox rejection unavailable'));
       return;
     }
 
@@ -2696,6 +2759,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
           admittedGeneration,
           admission.controller.signal,
           true,
+          durable?.expectedTarget,
         );
         if (!isCurrentGeneration(admittedGeneration)) {
           if ('run' in resolved) {
@@ -2714,7 +2778,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         if ('reject' in resolved) {
           if (admission.cancelled) return;
           inflightAdmissions.delete(rKey);
-          reply(connectionId, send, rejected(payload.requestId, resolved.reject));
+          await rejectDurable(resolved.reject);
           log.info(
             `dispatch rejected (${resolved.reject}): conn=${connectionId} requestId=${payload.requestId}`,
           );
@@ -2732,6 +2796,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         }
         const groupHistoryAccess = groupHistoryAccessForExternalKey(payload.externalKey);
         const taskBase: Omit<PendingTask, 'ack'> = {
+          durable,
           connectionId,
           requestId: payload.requestId,
           externalKey: payload.externalKey,
@@ -2770,63 +2835,62 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
             await cleanupCancelledNewTarget();
             return;
           }
-          const initialQueue = queues.get(sessionId) ?? [];
-          const initiallyBusy =
-            running.has(sessionId) || runner.isBusy(sessionId) || initialQueue.length > 0;
-          if (initiallyBusy && initialQueue.length >= MAX_QUEUE_PER_SESSION) {
+          if (durable && !await durable.bindTarget(sessionId, taskBase.run.isNew)) {
+            await cleanupCancelledNewTarget();
+            return;
+          }
+          if (!isCurrentGeneration(admittedGeneration) || admission.cancelled) {
+            await cleanupCancelledNewTarget();
+            return;
+          }
+          const queueLength = hookInbox.count(sessionId);
+          const busy = running.has(sessionId) || runner.isBusy(sessionId) || queueLength > 0;
+          if (busy && queueLength >= MAX_QUEUE_PER_SESSION) {
             await cleanupCancelledNewTarget();
             inflightAdmissions.delete(rKey);
-            reply(connectionId, send, rejected(payload.requestId, 'invalid'));
+            await rejectDurable('invalid');
             log.warn(`dispatch queue overflow: session=${sessionId}`);
             return;
           }
 
-          const queue = queues.get(sessionId) ?? [];
-          if (running.has(sessionId) || runner.isBusy(sessionId) || queue.length > 0) {
-            const ack: TaskAckPayload = {
-              requestId: payload.requestId,
-              result: 'queued',
-              reason: null,
-              sessionId,
-              queuePosition: queue.length,
-            };
-            const task: PendingTask = {
-              ...taskBase,
-              ack,
-            };
-            rememberSessionPrompt(sessionId, task.run.prompt);
-            queue.push(task);
-            queues.set(sessionId, queue);
-            resolvedToClean = null;
-            inflightAdmissions.delete(rKey);
-            reply(connectionId, send, ack);
-            ackReactions.onAccepted(ackTaskOf(task), send);
-            if (!running.has(sessionId)) scheduleDrainPoll(sessionId);
-            return;
-          }
-
-          running.add(sessionId);
           const ack: TaskAckPayload = {
             requestId: payload.requestId,
-            result: 'accepted',
+            result: busy ? 'queued' : 'accepted',
             reason: null,
             sessionId,
-            queuePosition: null,
+            queuePosition: busy ? queueLength : null,
           };
           const task: PendingTask = { ...taskBase, ack };
+          if (!isCurrentGeneration(admittedGeneration) || admission.cancelled) {
+            await cleanupCancelledNewTarget();
+            return;
+          }
+          if (!busy) running.add(sessionId);
           rememberSessionPrompt(sessionId, task.run.prompt);
+          if (busy) {
+            hookInbox.enqueue({
+              sessionId,
+              clientId: rKey,
+              task,
+              isCurrent: () => isCurrentGeneration(task.accountGeneration),
+            });
+          }
           resolvedToClean = null;
           inflightAdmissions.delete(rKey);
           reply(connectionId, send, ack);
           ackReactions.onAccepted(ackTaskOf(task), send);
-          startExecution(task);
+          if (busy) {
+            if (!running.has(sessionId)) hookInbox.wakeAfterDelay(sessionId);
+          } else {
+            startExecution(task);
+          }
         });
       } catch (err) {
         await cleanupCancelledNewTarget();
         if (!isCurrentGeneration(admittedGeneration) || admission.cancelled) return;
         log.warn(`handleDispatch failed: ${err instanceof Error ? err.message : String(err)}`);
         inflightAdmissions.delete(rKey);
-        reply(connectionId, send, rejected(payload.requestId, 'invalid'));
+        await rejectDurable('invalid').catch(() => log.warn('hook inbox rejection unavailable'));
       } finally {
         if (inflightAdmissions.get(rKey) === admission) {
           inflightAdmissions.delete(rKey);
@@ -2836,26 +2900,34 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     });
   }
 
-  const drainPolls = new Map<string, ReturnType<typeof setTimeout>>();
-  function scheduleDrainPoll(sessionId: string): void {
-    if (drainPolls.has(sessionId)) return;
-    const timer = setTimeout(() => {
-      drainPolls.delete(sessionId);
-      if (running.has(sessionId)) return;
-      if (runner.isBusy(sessionId)) {
-        scheduleDrainPoll(sessionId);
-        return;
+  const hookInbox = new TaskEventInbox<TaskEvent & { task: PendingTask }>({
+    policy: {
+      eligible: (sessionId) => !running.has(sessionId) && !runner.isBusy(sessionId),
+      deliver: async (event) => {
+        event.assertDispatchCurrent?.();
+        running.add(event.sessionId);
+        startExecution(event.task);
+        return { ok: true };
+      },
+    },
+    settleMs: 2000,
+    availabilitySettleMs: 0,
+    maxAttempts: 1,
+    pollWhileBlocked: (sessionId) => !running.has(sessionId),
+    log,
+  });
+  function discardPendingHookTasks(settleGroupRequests: boolean): void {
+    for (const { task } of hookInbox.removePending(undefined, () => true)) {
+      if (settleGroupRequests && task.commitContextCursor) {
+        finishTaskAsCancelled(task);
+      } else if (task.pendingWorktree) {
+        task.pendingWorktree.handle.abort(new Error('hook inbox closed'));
+        void task.pendingWorktree.handle.promise.then((late) => {
+          if (late.ok) void late.cleanup().catch(() => undefined);
+        });
       }
-      const queue = queues.get(sessionId);
-      const next = queue?.shift();
-      if (!queue || queue.length === 0) queues.delete(sessionId);
-      if (next) {
-        running.add(sessionId);
-        startExecution(next);
-      }
-    }, 2000);
-    timer.unref?.();
-    drainPolls.set(sessionId, timer);
+    }
+    hookInbox.clear();
   }
 
   return {
@@ -2900,26 +2972,13 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       }
       if (!wasActive) return;
 
-      for (const timer of drainPolls.values()) clearTimeout(timer);
-      drainPolls.clear();
       for (const admission of pendingGroupAdmissions.values()) {
         if (admission.accepted || admission.cancelled) continue;
         admission.cancelled = true;
         finishTaskAsCancelled(admission.task);
       }
-      for (const queue of queues.values()) {
-        for (const task of queue) {
-          if (task.pendingWorktree) {
-            task.pendingWorktree.handle.abort(new Error('hook account deactivated'));
-            void task.pendingWorktree.handle.promise.then((late) => {
-              if (late.ok) void late.cleanup().catch(() => undefined);
-            });
-          }
-          if (task.commitContextCursor) finishTaskAsCancelled(task);
-        }
-      }
+      discardPendingHookTasks(true);
       ackReactions.onAccountTeardown((cid) => sendFns.get(cid));
-      queues.clear();
       sendFns.clear();
       pendingTurnEnds.clear();
       for (const key of [...pendingDeliveryTurnEnds.keys()]) clearPendingDelivery(key);
@@ -3168,17 +3227,11 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     },
     cancel(connectionId, requestId) {
       if (!accountActive) return;
-      for (const [sessionId, queue] of queues) {
-        const idx = queue.findIndex(
-          (t) => t.requestId === requestId && t.connectionId === connectionId,
-        );
-        if (idx >= 0) {
-          const [task] = queue.splice(idx, 1);
-          if (queue.length === 0) queues.delete(sessionId);
-          finishTaskAsCancelled(task);
-          log.info(`hook task ${requestId} cancelled while queued`);
-          return;
-        }
+      const [queued] = hookInbox.removePending(undefined, ({ clientId }) => clientId === ackKey(connectionId, requestId));
+      if (queued) {
+        finishTaskAsCancelled(queued.task);
+        log.info(`hook task ${requestId} cancelled while queued`);
+        return;
       }
       const requestKey = ackKey(connectionId, requestId);
       const runningEntry = runningByRequest.get(requestKey);
@@ -3228,6 +3281,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       serverFeatures.delete(connectionId);
     },
     dispose() {
+      discardPendingHookTasks(false);
       mediaDisposed = true;
       if (mediaCleanupTimer) clearInterval(mediaCleanupTimer);
       backgroundResults.clear();

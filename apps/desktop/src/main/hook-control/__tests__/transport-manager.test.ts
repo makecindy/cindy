@@ -67,6 +67,8 @@ import {
   type HookTransportOpts,
   type HookTransportPorts,
 } from '../transport';
+import { serializeHookInput } from '../inbox.js';
+import type { TaskInboxIngress } from '../../localDb/taskInboxIngress.js';
 import type { SlackHookStore, SlackHookConfigState } from '../store';
 
 const noopLog = { info: () => {}, warn: () => {} };
@@ -1699,6 +1701,100 @@ const TELEGRAM_CONFIRMED: ProviderBindStatusPayload = {
   remediationUrl: 'https://t.me/cindy_example_bot',
   actions: ['revoke', 'open_provider', 'add_to_group'],
 };
+
+describe('durable Hook recovery', () => {
+  it('retains legacy Slack deliveries after current binding confirmation without passive replay', async () => {
+    const transportOpts: HookTransportOpts[] = [];
+    const handleDispatch = vi.fn();
+    const dispatcher = {
+      handleDispatch, onConnected: vi.fn(), onDisconnected: vi.fn(),
+      activateAccount: vi.fn(), deactivateAccount: vi.fn(async () => undefined), dispose: vi.fn(),
+    } as unknown as NonNullable<HookControlManagerDeps['dispatcher']>;
+    const frame = makeTaskDispatch({ requestId: 'legacy-request', externalKey: 'slack:T1:C1:1.2', workspace: 'chat',
+      prompt: 'test', source: { im: 'slack', teamId: 'T1' } });
+    const retain = vi.fn(async (source: string, messageId: string, authority: string, payload: string) =>
+      ({ source, messageId, authority, payload, phase: 'pending' as const, acceptedAt: 1 }));
+    const inbox = { pending: vi.fn(), retain, read: vi.fn(async () => undefined) };
+    const manager = makeManager(memoryStore({ url: 'wss://unused.example', enabled: true }), {
+      dispatcher, durableInbox: () => inbox as unknown as TaskInboxIngress,
+      createTransport: (opts) => { transportOpts.push(opts); return { send: () => true, dispose: () => {} }; },
+    });
+    try {
+      manager.sync();
+      const opts = transportOpts[0]!;
+      opts.onWelcome?.({ serverName: 'old-slack', features: [] });
+      opts.onStatus('connected', null);
+      opts.onMessage(makeBindUpdate({ state: 'confirmed', slackUserId: 'U1', slackUserName: 'Owner', message: null }), () => true);
+      expect(inbox.pending).not.toHaveBeenCalled();
+      opts.onMessage(frame, () => true);
+      await expect.poll(() => handleDispatch.mock.calls.length).toBe(1);
+      expect(retain).toHaveBeenCalledWith(expect.stringMatching(/:slack$/), 'legacy-request', JSON.stringify(['transport-only','slack','T1','U1']), expect.any(String));
+      expect(inbox.pending).not.toHaveBeenCalled();
+      expect(handleDispatch).toHaveBeenCalledWith(expect.stringMatching(/:slack$/), expect.objectContaining({ requestId: 'legacy-request' }), expect.any(Function), undefined, undefined, expect.objectContaining({ phase: 'pending' }));
+    } finally { manager.dispose(); }
+  });
+
+  it('waits for a fresh binding, and only replays matching authority through dispatch', async () => {
+    const transportOpts: HookTransportOpts[] = [];
+    const handleDispatch = vi.fn();
+    const dispatcher = {
+      handleDispatch, onConnected: vi.fn(), onDisconnected: vi.fn(),
+      setEmojiReactionsMode: vi.fn(), settleAckReactions: vi.fn(),
+      activateAccount: vi.fn(), deactivateAccount: vi.fn(async () => undefined), dispose: vi.fn(),
+    } as unknown as NonNullable<HookControlManagerDeps['dispatcher']>;
+    const payload = makeTaskDispatch({
+      requestId: 'restart-input', externalKey: 'telegram:dm:bot-1:telegram-user-1:g0',
+      workspace: 'chat', prompt: 'restore me', source: { im: 'telegram' },
+    }).payload;
+    const claimedInput = (requestId: string, sealed: boolean) => JSON.stringify({
+      ...JSON.parse(serializeHookInput(makeTaskDispatch({ ...payload, requestId }))),
+      target: { sessionId: 'task', isNew: false, inputClientId: `input-${requestId}` },
+      reservation: { owner: 'previous-host', token: requestId, sealed },
+    });
+    const pending = vi.fn(async (source: string) => [{
+      source, messageId: payload.requestId, authority: JSON.stringify(['telegram', 'binding-telegram-1', 'bot-1', 'telegram-user-1']),
+      payload: serializeHookInput(makeTaskDispatch(payload)), acceptedAt: 1, phase: 'pending' as const,
+    }, {
+      source, messageId: 'wrong-binding', authority: JSON.stringify(['telegram', 'revoked-binding', 'bot-1', 'telegram-user-1']),
+      payload: serializeHookInput(makeTaskDispatch({ ...payload, requestId: 'wrong-binding' })), acceptedAt: 2, phase: 'pending' as const,
+    }, {
+      source, messageId: 'unstarted', authority: JSON.stringify(['telegram', 'binding-telegram-1', 'bot-1', 'telegram-user-1']),
+      payload: claimedInput('unstarted', false), acceptedAt: 3, phase: 'claimed' as const,
+    }, {
+      source, messageId: 'sealed', authority: JSON.stringify(['telegram', 'binding-telegram-1', 'bot-1', 'telegram-user-1']),
+      payload: claimedInput('sealed', true), acceptedAt: 4, phase: 'claimed' as const,
+    }]);
+    const inbox = {
+      pending, retain: vi.fn(), claim: vi.fn(async () => true), updatePayload: vi.fn(async () => true),
+      read: vi.fn(), settle: vi.fn(async () => {}),
+      settleIfDelivered: vi.fn(async () => false), requeueClaim: vi.fn(async () => true),
+    };
+    const manager = makeManager(memoryStore({ url: 'wss://unused.example', enabled: false, telegramEnabled: true }), {
+      dispatcher, durableInbox: () => inbox as unknown as TaskInboxIngress,
+      readInboxDeliveryReceipt: vi.fn(async () => 'unknown' as const),
+      createTransport: (opts) => { transportOpts.push(opts); return { send: () => true, dispose: () => {} }; },
+    });
+    try {
+      manager.sync();
+      const opts = transportOpts[0]!;
+      opts.onWelcome?.({ serverName: 'telegram-hook', features: [HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_TELEGRAM, HOOK_FEATURE_PROVIDER_PREFS, HOOK_FEATURE_SESSION_PICKER] });
+      opts.onStatus('connected', null);
+      expect(handleDispatch).not.toHaveBeenCalled();
+      expect(pending).not.toHaveBeenCalled();
+      opts.onMessage(makeProviderBindState(TELEGRAM_CONFIRMED), () => true);
+      await expect.poll(() => handleDispatch.mock.calls.length).toBe(2);
+      expect(handleDispatch).toHaveBeenCalledWith(expect.stringMatching(/:telegram$/), expect.objectContaining({ requestId: 'restart-input' }), expect.any(Function), undefined, undefined, expect.objectContaining({ phase: 'pending' }));
+      expect(handleDispatch).toHaveBeenCalledWith(expect.stringMatching(/:telegram$/), expect.objectContaining({ requestId: 'unstarted', sessionId: 'task' }), expect.any(Function), undefined, undefined, expect.objectContaining({ phase: 'pending' }));
+      expect(inbox.requeueClaim).toHaveBeenCalledTimes(1);
+      expect(inbox.settleIfDelivered).toHaveBeenCalledTimes(2);
+      inbox.read.mockResolvedValueOnce({ phase: 'claimed' });
+      opts.onMessage(makeTaskDispatch({ ...payload, externalKey: 'telegram:dm:bot-1:old-user:g0' }), () => true);
+      await expect.poll(() => inbox.read.mock.calls.length).toBe(1);
+      await Promise.resolve();
+      expect(handleDispatch).toHaveBeenCalledTimes(2);
+    } finally { manager.dispose(); }
+  });
+});
 
 describe('Telegram provider capability, binding and prefs', () => {
   it('冷启动与账号重激活都从缓存恢复 Telegram actions', async () => {

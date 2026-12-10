@@ -21,6 +21,7 @@ vi.mock('../slashCommands', () => ({
 
 import { createMessageHandler, isStopCommand } from '../messageHandler';
 import { enterControl, exitControl } from '../controlState';
+import * as questionPresentation from '../questionPresentation';
 import {
   activateImAccountBoundary,
   captureImAccountGeneration,
@@ -149,6 +150,28 @@ describe('messageHandler !stop routing', () => {
     exitControl('bot-ctx', 'U123456789');
     activateImAccountBoundary();
     wire(true);
+  });
+
+  it('consumes an explicit reply to an expired question without starting a model turn', async () => {
+    const accept = vi.fn();
+    deliver(makeEvent({ text: '[Qdeadbeef] yes', delivery: { accept, awaitPersistence: vi.fn(), defer: vi.fn() } }));
+    await vi.waitFor(() => expect(accept).toHaveBeenCalledTimes(1));
+    expect(runAgentTurn).not.toHaveBeenCalled();
+    expect(handleSlashCommand).not.toHaveBeenCalled();
+  });
+
+  it.each(['!stop', '！stop', '/help', 'yes'])('routes a known question quote according to its input kind: %s', async text => {
+    const quote = vi.spyOn(questionPresentation, 'isKnownImQuestionQuote').mockResolvedValue(true);
+    const accept = vi.fn();
+    try {
+      deliver(makeEvent({ text, replyContext: { messageId: 'question', author: 'bot', text: 'question' },
+        delivery: { accept, awaitPersistence: vi.fn(), defer: vi.fn() } }));
+      if (isStopCommand(text)) await vi.waitFor(() => expect(stopActiveTurn).toHaveBeenCalledTimes(1));
+      else if (text === '/help') await vi.waitFor(() => expect(handleSlashCommand).toHaveBeenCalledTimes(1));
+      else await vi.waitFor(() => expect(accept).toHaveBeenCalledTimes(1));
+      expect(runAgentTurn).not.toHaveBeenCalled();
+      if (text === 'yes') { expect(stopActiveTurn).not.toHaveBeenCalled(); expect(handleSlashCommand).not.toHaveBeenCalled(); }
+    } finally { quote.mockRestore(); }
   });
 
   it('routes topic !stop to the original session even while /ctr is open elsewhere', async () => {

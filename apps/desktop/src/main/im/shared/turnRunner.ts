@@ -1,3 +1,5 @@
+import type { ImInboxAvailability } from './durableImInbox.js';
+import { TaskEventInbox, notifyTaskInboxAvailability, type TaskEvent } from '../../maker-ipc/task-event-inbox.js';
 import { taskFileHandoffRoot } from '../../maker-ipc/taskFileHandoff';
 
 import { getImMaker as getMaker, listImProviders, readImRuntimePorts } from './runtimePorts.js';
@@ -201,7 +203,7 @@ import {
   type ImSessionRow,
 } from './sessionRepo';
 import type { ImCardBuilders } from './cardBuilders';
-import type { ImChannelAdapter } from './types';
+import type { ImChannelAdapter, ImInputReceipt } from './types';
 import {
   companionLaneRouteKey,
   type ImCompanionRouteDeps,
@@ -303,6 +305,8 @@ interface QueuedSend {
   attachments: IMAttachment[];
   notified: boolean;
   queueMode: 'internal' | 'external';
+  inputReceipt?: Extract<ImInputReceipt, { kind: 'ready' }>;
+  inputClientId?: string;
   beforeProviderStart?: () => Promise<void>;
   onRouteResolved?: (sessionId: string) => void | Promise<void>;
   turnPermissionPolicy?: TurnPermissionPolicy;
@@ -330,9 +334,7 @@ interface SessionState {
   userId: string;
   workingDir: string;
   queue: TurnState[];
-  sendQueue: QueuedSend[];
   scopeKey?: string;
-  dispatchRetryTimer: ReturnType<typeof setTimeout> | null;
   unsubscribers: Array<() => void>;
   detachDrainPromise: Promise<DetachDrainOutcome> | null;
   resolveDetachDrain: ((outcome: DetachDrainOutcome) => void) | null;
@@ -395,6 +397,8 @@ type DefaultRouteTargetResolution =
   | { target: null; missingAuth: ImAuthRouteStatus & { agentKind: EngineKind; model: string } };
 
 export interface ImRunAgentTurnArgs {
+  inputClientId?: string;
+  prepareInputReceipt?: (sessionId: string) => Promise<ImInputReceipt | undefined>;
   beforeProviderStart?: () => Promise<void>;
   isInputCurrent?: () => boolean;
   sourceDescription?: string;
@@ -419,6 +423,7 @@ export interface ImRunAgentTurnArgs {
   trackBackgroundTask?: (operation: () => Promise<void>) => void;
   turnPermissionPolicy?: TurnPermissionPolicy;
   inheritCompanionOwnerPermissions?: boolean;
+  pendingDurableGuests?: number;
   requesterIsOwner?: boolean;
   questionRespondentId?: string;
   protectedContent?: boolean;
@@ -450,6 +455,8 @@ export type ImTurnDispatch =
     };
 
 export interface ImTurnRunner {
+  createInboxAvailability?(resume: () => Promise<void>): ImInboxAvailability;
+  countVolatileGuests?(userId: string, scopeKey?: string): number;
   attachSessionOutput(
     session: MakerSession,
     userId: string,
@@ -611,6 +618,52 @@ export function createTurnRunner(
   const log = createLogger(`im:${channel}:turn`);
 
   const sessionStates = new Map<string , SessionState>();
+  type VolatileInput = TaskEvent & { kind: 'volatile'; state: SessionState; item: QueuedSend };
+  type Availability = TaskEvent & { kind: 'availability'; resume(): Promise<void> };
+  type InboxEvent = VolatileInput | Availability;
+  const isVolatile = (event: InboxEvent): event is VolatileInput => event.kind === 'volatile';
+  const inputInbox = new TaskEventInbox<InboxEvent>({
+    policy: {
+      eligible: (sessionId) => {
+        const state = sessionStates.get(sessionId);
+        return !state || canConsiderPending(state) && !state.makerSession.isTurnRunning();
+      },
+      deliver: async (event) => {
+        event.assertDispatchCurrent?.();
+        if (event.kind === 'availability') await event.resume();
+        else startPendingSend(event.state, event.item);
+        return { ok: true };
+      },
+    },
+    settleMs: DISPATCH_RETRY_MS,
+    fallbackDelayMs: event => event.kind === 'availability' ? 10_000 : DISPATCH_RETRY_MS,
+    availabilitySettleMs: 0,
+    maxAttempts: 1,
+    pollWhileBlocked: (sessionId) => {
+      const state = sessionStates.get(sessionId);
+      return !!state && canConsiderPending(state);
+    },
+    unref: false,
+    log,
+  });
+  const pendingVolatileCount = (sessionId: string) => inputInbox.count(sessionId, isVolatile);
+  const pendingVolatile = (sessionId: string) => inputInbox.pending(sessionId).filter(isVolatile);
+  function countVolatileGuests(userId: string, scopeKey?: string): number {
+    let count = 0;
+    for (const state of sessionStates.values()) {
+      count += pendingVolatile(state.makerSession.id).filter(({ item }) =>
+        item.guestCapped && item.turn.userId === userId && item.turn.scopeKey === scopeKey).length;
+    }
+    return count;
+  }
+  const removeVolatile = (sessionId: string, matches: (event: VolatileInput) => boolean) =>
+    inputInbox.removePending(sessionId, event => isVolatile(event) && matches(event)).filter(isVolatile);
+  function createInboxAvailability(resume: () => Promise<void>): ImInboxAvailability {
+    return {
+      defer: event => inputInbox.defer({ ...event, kind: 'availability', resume }),
+      clear: () => { inputInbox.removePending(undefined, event => event.kind === 'availability' && event.resume === resume); },
+    };
+  }
   const wiringInFlight = new Map<string, Promise<SessionState>>();
   const preWireTurns = new Set<{ sessionId: string; userId: string; scopeKey?: string; attached: boolean; cancelled: boolean }>();
   const runtimePreparations = new Map<string, Promise<void>>();
@@ -971,9 +1024,9 @@ export function createTurnRunner(
       target = created.target;
     }
     if (guestCapped) {
-      const queuedGuests = sessionStates.get(target.row.id)?.sendQueue
-        .filter((item) => item.guestCapped === true).length ?? 0;
-      if (queuedGuests >= deps.personalGuests!.queueLimit) {
+      const queuedGuests = pendingVolatile(target.row.id)
+        .filter(({ item }) => item.guestCapped === true).length;
+      if (queuedGuests + (args.pendingDurableGuests ?? 0) >= deps.personalGuests!.queueLimit) {
         log.info(`dropped group member turn: queue full session=${target.row.id.slice(-8)}`);
         await discardHandedOverAck(userMessageId, args.ackReactionIdPromise);
         return { kind: 'busy', reason: 'guest_queue_full' };
@@ -1171,6 +1224,11 @@ export function createTurnRunner(
     const guestCapped = deps.personalGuests !== undefined && args.requesterIsOwner !== true
       && !args.notificationSessionId && !target.botOwned;
     const row = target.row;
+    const inputReceipt = args.prepareInputReceipt && await args.prepareInputReceipt(row.id);
+    if (inputReceipt && inputReceipt.kind !== 'ready') {
+      await waitForAckCleanupBounded(discardHandedOverAck(userMessageId, args.ackReactionIdPromise));
+      return inputReceipt.kind === 'received' ? { kind: 'rejected', reason: 'aborted' } : { kind: 'busy', reason: 'receipt_uncertain' };
+    }
     const cold = Boolean(preWire.row);
     let activeRow = preWire.row ?? row;
     let routeRow = effectiveRuntimeAuthRow(activeRow);
@@ -1558,7 +1616,7 @@ export function createTurnRunner(
       startBackgroundTask(async () => { await refineCreatedTaskTitle(row.id, text); });
     }
 
-    if (args.protectedContent !== true) await adoptStagedInboundFiles(row.id, attachments);
+    if (args.protectedContent !== true) await adoptStagedInboundFiles(row.id, attachments, Boolean(inputReceipt));
     const autoReviewReferences = imAutoReviewReferences({
       attachments,
       contextAttachments: args.contextAttachments,
@@ -1584,6 +1642,8 @@ export function createTurnRunner(
       attachments,
       notified: false,
       queueMode: args.queueMode,
+      ...(inputReceipt ? { inputReceipt } : {}),
+      inputClientId: inputReceipt?.clientId ?? args.inputClientId,
       ...(args.beforeProviderStart ? { beforeProviderStart: args.beforeProviderStart } : {}),
       ...(args.onRouteResolved ? { onRouteResolved: args.onRouteResolved } : {}),
       ...(args.turnPermissionPolicy && !(args.inheritCompanionOwnerPermissions === true
@@ -1606,10 +1666,10 @@ export function createTurnRunner(
     if (!preWire.isCurrent()) return abortBeforeWiring(turn);
     const resumeQueued = state.waitingForAuthRetry;
     state.waitingForAuthRetry = false;
-    if (resumeQueued && args.queueMode === 'external') maybeDispatchNextQueued(state, userId);
+    if (resumeQueued && args.queueMode === 'external') maybeDispatchNextQueued(state);
     if (
       state.queue.length > 0 ||
-      state.sendQueue.length > 0 ||
+      pendingVolatileCount(state.makerSession.id) > 0 ||
       state.scheduledTranspond !== null ||
       state.pendingTranspondFinals > 0 ||
       state.makerSession.isTurnRunning()
@@ -1625,14 +1685,14 @@ export function createTurnRunner(
           await completeTurnCallbackAfterAck(turn);
         }
       }
-      state.sendQueue.push(item);
+      retainPendingSend(state, item);
       preWire.finish();
-      log.info(`queued message for session=${row.id.slice(-8)} position=${state.sendQueue.length}`);
+      log.info(`queued message for session=${row.id.slice(-8)} position=${pendingVolatileCount(state.makerSession.id)}`);
       if (state.queue.length === 0) {
-        armDispatchRetry(state, userId);
+        inputInbox.wakeAfterDelay(state.makerSession.id);
       }
-      await notifyQueuedPosition(userId, item, state.sendQueue.length);
-      if (resumeQueued) maybeDispatchNextQueued(state, userId);
+      await notifyQueuedPosition(userId, item, pendingVolatileCount(state.makerSession.id));
+      if (resumeQueued) maybeDispatchNextQueued(state);
       return { kind: 'busy', reason: 'queued_internally' };
     }
 
@@ -1674,6 +1734,8 @@ export function createTurnRunner(
         beforeProviderStart: async () => {
           if (!current()) throw new Error('[NO_ACTIVE_TURN]');
           await item.beforeProviderStart?.();
+          if (!current()) throw new Error('[NO_ACTIVE_TURN]');
+          await item.inputReceipt?.beforeProviderStart();
           if (!current()) throw new Error('[NO_ACTIVE_TURN]');
         },
       });
@@ -1720,6 +1782,8 @@ export function createTurnRunner(
               ...(item.channelToolScope.parentMessageId ? { parentMessageId: item.channelToolScope.parentMessageId } : {}) } } : {}) },
           ...(item.requesterIsOwner === true ? { autoReviewOwnerTurn: true } : {}),
           existingClientId: prePersisted?.clientId,
+          ...(item.inputClientId ? { inputClientId: item.inputClientId } : {}),
+          ...(item.inputReceipt ? { acceptInboxInput: true } : {}),
         });
     await adapter.onUserMessagePersisted?.({
       sessionId: rowId,
@@ -1849,7 +1913,7 @@ export function createTurnRunner(
     onEnqueued?.();
     beginOutboundTurnFor(item.turn);
     log.info(
-      `enqueued turn for session=${rowId.slice(-8)} queueDepth=${state.queue.length} pendingSends=${state.sendQueue.length}`,
+      `enqueued turn for session=${rowId.slice(-8)} queueDepth=${state.queue.length} pendingSends=${pendingVolatileCount(state.makerSession.id)}`,
     );
     let acceptedAt = 0;
     let turnChangeSetStarted = false;
@@ -2039,7 +2103,7 @@ export function createTurnRunner(
         }
         await completeTurnCallbackAfterAck(item.turn);
         settleTurnTerminal(item.turn);
-        if (!finishDeferredDetachIfIdle(state)) armDispatchRetry(state, userId);
+        if (!finishDeferredDetachIfIdle(state)) inputInbox.wakeAfterDelay(state.makerSession.id);
         return { kind: 'rejected', reason: 'aborted' };
       }
 
@@ -2096,7 +2160,7 @@ export function createTurnRunner(
         }
         await completeTurnCallbackAfterAck(item.turn);
         settleTurnTerminal(item.turn);
-        if (!finishDeferredDetachIfIdle(state)) armDispatchRetry(state, userId);
+        if (!finishDeferredDetachIfIdle(state)) inputInbox.wakeAfterDelay(state.makerSession.id);
         return { kind: 'rejected', reason: 'aborted' };
       }
 
@@ -2232,6 +2296,7 @@ export function createTurnRunner(
                 });
           await item.beforeProviderStart?.();
           await prepare();
+          await item.inputReceipt?.beforeProviderStart();
           acceptedAt = Date.now();
         },
         onAccepted: async () => {
@@ -2356,6 +2421,9 @@ export function createTurnRunner(
         if (await tryStartupFallback(startupErrorData, outcome.reason)) {
           return await dispatchQueuedSend(state, userId, item);
         }
+        if (outcome.reason === 'provider-rejected-before-dispatch' && item.inputReceipt?.notDispatched) {
+          try { await item.inputReceipt.notDispatched(); } catch { log.warn('durable IM receipt release deferred'); }
+        }
         const localizedStartupError = subscriptionAccountErrorNotice(startupErrorData);
         const rejectedBeforeDispatch = outcome.reason === 'provider-rejected-before-dispatch';
         const category = rejectedBeforeDispatch
@@ -2400,7 +2468,7 @@ export function createTurnRunner(
         if (index >= 0) state.queue.splice(index, 1);
         await completeTurnCallbackAfterAck(item.turn);
         settleTurnTerminal(item.turn);
-        if (!finishDeferredDetachIfIdle(state)) armDispatchRetry(state, userId);
+        if (!finishDeferredDetachIfIdle(state)) inputInbox.wakeAfterDelay(state.makerSession.id);
         return { kind: 'rejected', reason: 'aborted' };
       }
       const turnPolicyFailureReason = classifyTurnPermissionPolicySendFailure(err, item, state);
@@ -2444,12 +2512,12 @@ export function createTurnRunner(
           await completeTurnCallbackAfterAck(item.turn);
           return { kind: 'busy', reason: 'session_running' };
         }
-        state.sendQueue.unshift(item);
+        retainPendingSend(state, item, true);
         log.info(
-          `SESSION_RUNNING race for session=${rowId.slice(-8)} — requeued at head (pendingSends=${state.sendQueue.length})`,
+          `SESSION_RUNNING race for session=${rowId.slice(-8)} — requeued at head (pendingSends=${pendingVolatileCount(state.makerSession.id)})`,
         );
         await notifyQueuedPosition(userId, item, 1);
-        armDispatchRetry(state, userId);
+        inputInbox.wakeAfterDelay(state.makerSession.id);
         return { kind: 'busy', reason: 'queued_internally' };
       }
       const canRecoverSendException =
@@ -2845,28 +2913,38 @@ export function createTurnRunner(
     state.unsubscribers.push(current.onEvent(handleEventFor(current.id, userId)));
   }
 
-  function maybeDispatchNextQueued(state: SessionState, userId: string): void {
-    if (state.waitingForAuthRetry || state.sendQueue.length === 0) return;
-    if (state.queue.length > 0) return;
-    if (state.scheduledTranspond || state.pendingTranspondFinals > 0) return;
-    if (state.makerSession.isTurnRunning()) {
-      armDispatchRetry(state, userId);
-      return;
-    }
-    const next = state.sendQueue.shift();
-    if (!next) return;
-    void dispatchQueuedSend(state, userId, next).catch((err) => {
+  function canConsiderPending(state: SessionState): boolean {
+    return !state.waitingForAuthRetry && state.queue.length === 0
+      && !state.scheduledTranspond && state.pendingTranspondFinals === 0;
+  }
+
+  function retainPendingSend(state: SessionState, item: QueuedSend, front = false): void {
+    inputInbox.enqueue({
+      kind: 'volatile',
+      sessionId: item.rowId,
+      clientId: item.turn.turnId,
+      state,
+      item,
+      isCurrent: () => sessionStates.get(item.rowId) === state,
+    }, front);
+  }
+
+  function startPendingSend(state: SessionState, item: QueuedSend): void {
+    void dispatchQueuedSend(state, item.turn.userId, item).catch((err) => {
       const msg = err instanceof Error ? err.message : String(err);
       log.error(`dispatchQueuedSend threw (queued path): ${msg}`);
     });
   }
 
-  function armDispatchRetry(state: SessionState, userId: string): void {
-    if (state.dispatchRetryTimer) return;
-    state.dispatchRetryTimer = setTimeout(() => {
-      state.dispatchRetryTimer = null;
-      maybeDispatchNextQueued(state, userId);
-    }, DISPATCH_RETRY_MS);
+  function maybeDispatchNextQueued(state: SessionState): void {
+    if (sessionStates.get(state.makerSession.id) !== state || !canConsiderPending(state)) return;
+    if (!state.makerSession.isTurnRunning()) notifyTaskInboxAvailability(state.makerSession.id);
+    if (pendingVolatileCount(state.makerSession.id) === 0) return;
+    if (state.makerSession.isTurnRunning()) {
+      inputInbox.wakeAfterDelay(state.makerSession.id);
+      return;
+    }
+    inputInbox.takeNext(state.makerSession.id, event => { if (isVolatile(event)) startPendingSend(event.state, event.item); }, isVolatile);
   }
 
   async function notifyQueuedPosition(
@@ -3078,8 +3156,6 @@ export function createTurnRunner(
       workingDir: row.workingDir,
       scopeKey: target.scopeKey,
       queue: [],
-      sendQueue: [],
-      dispatchRetryTimer: null,
       unsubscribers: [],
       detachDrainPromise: null,
       resolveDetachDrain: null,
@@ -3449,7 +3525,7 @@ export function createTurnRunner(
         if (isProductTurnDoneEvent(event) || isTerminalAgentErrorEvent(event)) {
           state.relayedTurn = false;
           updateReplyMediaScope(state);
-          maybeDispatchNextQueued(state, userId);
+          maybeDispatchNextQueued(state);
           return;
         }
         if (event.type !== 'status' && event.type !== 'session_id') {
@@ -3923,7 +3999,7 @@ export function createTurnRunner(
     } finally {
       state.pendingTranspondFinals -= 1;
       if (sessionStates.get(state.makerSession.id) === state) {
-        maybeDispatchNextQueued(state, state.userId);
+        maybeDispatchNextQueued(state);
       }
     }
   }
@@ -4027,7 +4103,9 @@ export function createTurnRunner(
   function beginOutboundTurnFor(turn: TurnState): void {
     if (turn.outboundTurnToken !== null || !richIm?.beginOutboundTurn) return;
     try {
-      turn.outboundTurnToken = richIm.beginOutboundTurn(turn.userId);
+      turn.outboundTurnToken = (adapter.channel === 'wecom' || (['feishu', 'telegram'].includes(adapter.channel) && turn.queueMode === 'external')) && turn.userMessageId
+        ? richIm.beginOutboundTurn(turn.userId, turn.userMessageId)
+        : richIm.beginOutboundTurn(turn.userId);
     } catch (err) {
       log.warn(
         `beginOutboundTurn failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
@@ -4233,7 +4311,7 @@ export function createTurnRunner(
       }
     }
     if (finishDeferredDetachIfIdle(state)) return;
-    maybeDispatchNextQueued(state, userId);
+    maybeDispatchNextQueued(state);
   }
 
   function buildSendContext(sessionId: string): string {
@@ -5184,7 +5262,7 @@ export function createTurnRunner(
       `turn done for session=...${(state.makerSession.id ?? '').slice(-8)}, queueDepth=${state.queue.length}`,
     );
     if (finishDeferredDetachIfIdle(state)) return;
-    maybeDispatchNextQueued(state, userId);
+    maybeDispatchNextQueued(state);
   }
 
   async function handleTurnErrorAsync(
@@ -5285,7 +5363,7 @@ export function createTurnRunner(
     if (turn) settleTurnTerminal(turn);
     if (finishDeferredDetachIfIdle(state)) return;
     if (forgetIfClosedAndIdle(state, 'maker session closed after terminal turn error')) return;
-    maybeDispatchNextQueued(state, userId);
+    maybeDispatchNextQueued(state);
   }
 
   async function materializeTurnLocalImages(state: SessionState, turn: TurnState): Promise<void> {
@@ -5599,14 +5677,10 @@ export function createTurnRunner(
   }
 
   function clearPendingSends(state: SessionState): void {
-    if (state.dispatchRetryTimer) {
-      clearTimeout(state.dispatchRetryTimer);
-      state.dispatchRetryTimer = null;
-    }
-    if (state.sendQueue.length === 0) return;
-    const dropped = state.sendQueue.splice(0, state.sendQueue.length);
+    const dropped = removeVolatile(state.makerSession.id, event => event.state === state);
+    if (dropped.length === 0) return;
     log.warn(`dropping ${dropped.length} queued message(s) on cleanup/detach`);
-    for (const item of dropped) {
+    for (const { item } of dropped) {
       endOutboundTurnFor(item.turn);
       releaseAttachedImTurnHeadless(item.turn);
       void cancelAckReaction(item.turn);
@@ -5685,6 +5759,7 @@ export function createTurnRunner(
       }
     }
     sessionStates.clear();
+    inputInbox.clear();
     sessionsWithUnpersistedInput.clear();
     unsubscribeMakerEvents?.();
     unsubscribeMakerEvents = null;
@@ -5725,7 +5800,7 @@ export function createTurnRunner(
     const sessionId = target.row.id;
     if (getMaker().getSession(sessionId)?.isTurnRunning() === true) return null;
     const state = sessionStates.get(sessionId);
-    if (state && (state.queue.length > 0 || state.sendQueue.length > 0)) return null;
+    if (state && (state.queue.length > 0 || pendingVolatileCount(state.makerSession.id) > 0)) return null;
     if (args.attachments) await adoptStagedInboundFiles(sessionId, args.attachments);
     const persisted = await persistUserMessage({
       sessionId,
@@ -5805,9 +5880,8 @@ export function createTurnRunner(
     const current = getMaker().getSession(state.makerSession.id);
     if (args.notificationSessionId) {
       const matches = (turn: TurnState) => turn.userId === userId && turn.scopeKey === scopeKey;
-      const removed = state.sendQueue.filter((item) => matches(item.turn));
-      state.sendQueue = state.sendQueue.filter((item) => !matches(item.turn));
-      for (const item of removed) {
+      const removed = removeVolatile(state.makerSession.id, event => event.state === state && matches(event.item.turn));
+      for (const { item } of removed) {
         item.turn.terminalKind = 'aborted';
         void completeTurnCallbackAfterAck(item.turn);
       }
@@ -5823,9 +5897,9 @@ export function createTurnRunner(
       return { stopped: true, droppedQueued: removed.length };
     }
     const running =
-      state.queue.length > 0 || state.sendQueue.length > 0 || current?.isTurnRunning();
+      state.queue.length > 0 || pendingVolatileCount(state.makerSession.id) > 0 || current?.isTurnRunning();
     if (!running) return { stopped: stoppedBeforeWiring, droppedQueued: 0 };
-    const droppedQueued = state.sendQueue.length;
+    const droppedQueued = pendingVolatileCount(state.makerSession.id);
     clearPendingSends(state);
     const activeTurn = state.queue[0];
     let waitingOverloadRetry = false;
@@ -5868,7 +5942,7 @@ export function createTurnRunner(
     if (
       sessionStates.get(state.makerSession.id) === state &&
       state.queue.length === 0 &&
-      state.sendQueue.length === 0 &&
+      pendingVolatileCount(state.makerSession.id) === 0 &&
       describeUnusableRuntime(state.makerSession) !== null
     ) {
       forgetClosedSession(state.makerSession.id, reason);
@@ -5971,8 +6045,6 @@ export function createTurnRunner(
         scopeKey: route?.scopeKey,
         workingDir: session.workDir,
         queue: [],
-        sendQueue: [],
-        dispatchRetryTimer: null,
         unsubscribers: [],
         detachDrainPromise: null,
         resolveDetachDrain: null,
@@ -6022,10 +6094,9 @@ export function createTurnRunner(
       for (const state of sessionStates.values()) {
         if (
           state.queue.length > 0 ||
-          state.sendQueue.length > 0 ||
+          pendingVolatileCount(state.makerSession.id) > 0 ||
           state.scheduledTranspond !== null ||
-          state.pendingTranspondFinals > 0 ||
-          state.dispatchRetryTimer !== null
+          state.pendingTranspondFinals > 0
         ) {
           return true;
         }
@@ -6036,7 +6107,7 @@ export function createTurnRunner(
     detachIdleCompanionGroup(botContextId, chatId) {
       if (bindingStore.get({ channel, botContextId, userId: chatId })) throw new Error('GROUP_HAS_TASK_BINDING');
       const states = [...sessionStates.entries()].filter(([, state]) => state.botLane === 'channel' && state.userId === chatId);
-      if (states.some(([, state]) => state.queue.length || state.sendQueue.length || state.scheduledTranspond
+      if (states.some(([, state]) => state.queue.length || pendingVolatileCount(state.makerSession.id) || state.scheduledTranspond
         || state.pendingTranspondFinals || state.makerSession.isTurnRunning())) throw new Error('GROUP_BUSY');
       for (const [id, state] of states) detachSessionStateNow(id, state);
     },
@@ -6055,6 +6126,8 @@ export function createTurnRunner(
       return adapter.buildVendorOptions(state.userId, state.scopeKey);
     },
     companionBotIdFor,
+    createInboxAvailability,
+    countVolatileGuests,
     rotateCompanionLane,
     peekCompanionRouteTarget,
     getPermissionModes: async (agentKind, task) => {

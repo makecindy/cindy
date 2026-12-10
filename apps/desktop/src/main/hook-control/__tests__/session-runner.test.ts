@@ -1004,6 +1004,22 @@ describe('hook task model selection on next send', () => {
     expect(release).toHaveBeenCalledOnce();
   });
 
+  it('does not accept provider input when the durable reservation was reclaimed', async () => {
+    const beforeInputProviderStart = vi.fn(async () => { throw new Error('reservation lost'); });
+    const result = await createMakerHookSessionRunner({ log }).run(baseReq({ isNew: false, beforeInputProviderStart }));
+    expect(beforeInputProviderStart).toHaveBeenCalledOnce();
+    expect(result.status).toBe('error');
+    expect(h.headlessAfterAccepted).toHaveLength(0);
+  });
+
+  it('revalidates retained input authority at the provider boundary', async () => {
+    const assertInputCurrent = vi.fn(() => { throw new Error('binding revoked'); });
+    const result = await createMakerHookSessionRunner({ log }).run(baseReq({ isNew: false, assertInputCurrent }));
+    expect(assertInputCurrent).toHaveBeenCalled();
+    expect(result.status).toBe('error');
+    expect(h.headlessAfterAccepted).toHaveLength(0);
+  });
+
   it('releases the send lock before waiting for the model to finish', async () => {
     const release = vi.fn();
     h.acquirePendingAgentSwitch.mockResolvedValueOnce(release);

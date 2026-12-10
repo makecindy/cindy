@@ -1,3 +1,4 @@
+import { getTaskInboxIngress, readInboxDeliveryReceipt } from '../localDb/taskInboxIngress.js';
 import { configureCloudHookManagement } from '../host-settings/managementBots.js';
 import { registerCloudDomainCall } from '../host-settings/managementCalls.js';
 import { CLOUD_HOOK_PROVIDER_ACTION_URL } from '../../shared/cloudImSettings.js';
@@ -780,6 +781,8 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
     }
     const uploadConsent = new SlackUploadAuthorizer();
     manager = createHookControlManager({
+      durableInbox: getTaskInboxIngress,
+      readInboxDeliveryReceipt,
       onSlackBindUpdate: payload => uploadConsent.onUpdate(payload),
       store,
       isAvailable: hookControlAvailable,

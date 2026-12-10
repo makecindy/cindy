@@ -565,6 +565,53 @@ describe("DingTalkIM", () => {
     expect(outboundMessageTypes).toEqual(["sampleText", "sampleImageMsg"]);
   });
 
+  it("acknowledges owner text only after durable admission, including concurrent retries", async () => {
+    const { host, secrets } = makeHost();
+    secrets.set("dingtalk-bot-owner-user-id", "owner-1");
+    const client = new FakeClient();
+    const im = new DingTalkIM(host, { clientFactory: () => client, fetcher: validCredentialFetcher() });
+    let resolve!: (value: boolean) => void;
+    const admit = vi.fn(() => new Promise<boolean>(done => { resolve = done; }));
+    const legacy = vi.fn();
+    im.onMessage(legacy);
+    im.installInboundAdmission(admit);
+    try {
+      await im.init();
+      client.emit(directMessage(), "first");
+      await vi.waitFor(() => expect(admit).toHaveBeenCalledTimes(1));
+      client.emit(directMessage(), "retry");
+      expect(client.acknowledgements).toHaveLength(0);
+      resolve(true);
+      await vi.waitFor(() => expect(client.acknowledgements).toHaveLength(2));
+      expect(admit).toHaveBeenCalledTimes(1);
+      expect(legacy).not.toHaveBeenCalled();
+    } finally { await im.dispose(); }
+  });
+
+  it("does not acknowledge rejected durable admission and accepts the retransmission", async () => {
+    const { host, secrets } = makeHost();
+    secrets.set("dingtalk-bot-owner-user-id", "owner-1");
+    const client = new FakeClient();
+    const im = new DingTalkIM(host, { clientFactory: () => client, fetcher: validCredentialFetcher() });
+    let reject!: (reason: Error) => void;
+    const admit = vi.fn<() => Promise<boolean>>()
+      .mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }))
+      .mockResolvedValue(true);
+    im.installInboundAdmission(admit);
+    try {
+      await im.init();
+      client.emit(directMessage(), "first");
+      await vi.waitFor(() => expect(admit).toHaveBeenCalledTimes(1));
+      reject(new Error("storage unavailable"));
+      await vi.waitFor(() => {
+        client.emit(directMessage(), "retry");
+        expect(admit).toHaveBeenCalledTimes(2);
+      });
+      await vi.waitFor(() => expect(client.acknowledgements.some(ack => ack.messageId === "retry")).toBe(true));
+      expect(client.acknowledgements.some(ack => ack.messageId === "first")).toBe(false);
+    } finally { await im.dispose(); }
+  });
+
   it("claims the first direct sender, acknowledges immediately, and drops other direct users", async () => {
     const { host, secrets } = makeHost();
     const client = new FakeClient();
