@@ -2,12 +2,13 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DEFAULT_MEMORY_CONFIG, MemoryStorage, type MakerMemoryStore } from '@cindy/maker-core';
+import { mergeCompanionWorkbench, readCompanionWorkbench } from '../../maker-ipc/botLinkedProjectStoreCore.js';
 import { createBotMemoryService } from '../../maker-ipc/botMemoryService.js';
 import { importBotSkillDirectory, listBotSkillSources, readBotSkillSource, saveBotSkillSource, setBotProjectSkillsDir } from '../../maker-ipc/botSkillStore.js';
 import { describe, expect, it, vi } from 'vitest';
 import { materializeCompanion } from '../materialize.js';
 import { createCompanionStore, storedValueHash } from '../store.js';
-import { createCompanionUploader, valueHash } from '../uploader.js';
+import { COMPANION_WORKBENCH_KEY, createCompanionUploader, valueHash } from '../uploader.js';
 import { fakeApi, fakeLocal, memoryState } from './fakes.js';
 
 const ROOM = '10000000-0000-4000-8000-000000000001';
@@ -427,11 +428,14 @@ describe('materializeCompanion', () => {
         return 'session-1';
       }),
     });
-    const { state } = memoryState();
+    const saved = memoryState();
     await expect(materializeCompanion({
-      api, state, host: local.host, actor, roomId: async () => ROOM, resilient: true,
+      api, state: saved.state, host: local.host, actor, roomId: async () => ROOM, resilient: true,
     })).rejects.toThrow('SESSION_MODEL_UNAVAILABLE');
 
+    const raw = saved.files.get('state.json');
+    expect(raw).toBeDefined();
+    const { state } = memoryState(raw);
     const persisted = state.bot('bot_mia');
     expect(persisted?.demoted).toBe(true);
     expect(persisted?.prefs[okKey]?.local).toBe(true);
@@ -446,6 +450,72 @@ describe('materializeCompanion', () => {
     expect(state.bot('bot_mia')?.demoted).toBeUndefined();
     expect(state.bot('bot_mia')?.restoreBlockedKeys).toContain(badKey);
     expect(state.bot('bot_mia')?.prefs[okKey]?.local).toBe(true);
+  });
+
+  it.each([
+    { stage: 'session', fromStore: false },
+    { stage: 'history', fromStore: true },
+  ])('preserves an unsynced local workbench after a restart and $stage retry', async ({ stage, fromStore }) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-workbench-retry-'));
+    const { externalId: botId } = actor;
+    const self = 'desk';
+    const localPath = path.join(dir, 'local-project');
+    const remotePath = '/cloud-project';
+    const remote = { directories: [{ path: remotePath, deviceId: 'laptop' }], tasks: { 'pr:remote': { title: 'Cloud task' } } };
+    let failing = true;
+    const { api } = fakeApi((route, method) => {
+      if (route === '/preferences' && method === 'GET') {
+        return [{ ...profilePref, revision: 1 }, ...(!fromStore ? [{ key: COMPANION_WORKBENCH_KEY, value: remote, revision: 2 }] : [])];
+      }
+      if (route.startsWith('/companion-store/changes') && fromStore) return {
+        entries: [{ key: COMPANION_WORKBENCH_KEY, revision: 2, cursor: '1', hash: valueHash(remote), size: 100, deleted: false, value: remote }],
+        cursor: '1', hasMore: false,
+      };
+      if (route.startsWith(`/conversations/${ROOM}/messages?`)) {
+        if (failing && stage === 'history') throw new Error('HISTORY_OFFLINE');
+        return [];
+      }
+      throw new Error(`unexpected ${method} ${route}`);
+    });
+    const local = fakeLocal({
+      ensureCanonicalSession: async () => {
+        if (failing && stage === 'session') throw new Error('SESSION_MODEL_UNAVAILABLE');
+        return 'session-1';
+      },
+      applyWorkbench: (id, value, fence, options) =>
+        mergeCompanionWorkbench(dir, id, self, value, { ...options, assertCurrent: () => fence.assertCurrent() }),
+    });
+    local.setProfile({ status: 'active', displayName: 'Mia', description: '' });
+    const saved = memoryState();
+    const restore = (state: typeof saved.state) => materializeCompanion({
+      api, state, host: local.host, actor, roomId: async () => ROOM, resilient: true,
+      ...(fromStore ? { store: createCompanionStore(api, { enabled: () => true }) } : {}),
+    });
+    const expectBothWorkbenches = async () => {
+      const current = await readCompanionWorkbench(dir, botId, self);
+      expect(current.directories.map(row => row.path)).toEqual([localPath, remotePath]);
+      expect(Object.keys(current.tasks)).toEqual(['pr:local', 'pr:remote']);
+    };
+    try {
+      await mergeCompanionWorkbench(dir, botId, self, {
+        directories: [{ path: localPath, deviceId: self }], tasks: { 'pr:local': { title: 'Local task' } },
+      });
+      await expect(restore(saved.state)).rejects.toThrow(stage === 'session' ? 'SESSION_MODEL_UNAVAILABLE' : 'HISTORY_OFFLINE');
+      await expectBothWorkbenches();
+
+      const raw = saved.files.get('state.json');
+      expect(raw).toBeDefined();
+      const { state } = memoryState(raw);
+      expect(state.isDemoted(botId)).toBe(true);
+      failing = false;
+      await restore(state);
+      await expectBothWorkbenches();
+      expect(state.isDemoted(botId)).toBe(false);
+      const completed = state.bot(botId);
+      expect((fromStore ? completed?.stored : completed?.prefs)?.[COMPANION_WORKBENCH_KEY]).toMatchObject({ revision: 2, local: true });
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 
   it.each([false, true])('keeps failed restore keys off the wire after restart (cloud deleted: %s)', async deleted => {

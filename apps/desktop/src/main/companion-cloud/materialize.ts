@@ -341,8 +341,11 @@ export async function materializeCompanion(input: {
     });
   }
 
-  const persistRestoredContent = (entry: CompanionBotState) => {
-    for (const [key, value] of applied) remember(entry, key, value);
+  const persistRestoredContent = (entry: CompanionBotState, phase: 'checkpoint' | 'restored') => {
+    for (const [key, value] of applied) {
+      if (phase === 'checkpoint' && key === COMPANION_WORKBENCH_KEY && !replaceWorkbench) continue;
+      remember(entry, key, value);
+    }
     const blocked = new Set(entry.restoreBlockedKeys);
     for (const key of applied.keys()) blocked.delete(key);
     for (const key of failedKeys) blocked.add(key);
@@ -366,7 +369,7 @@ export async function materializeCompanion(input: {
 
   if (input.resilient) {
     fence.assertCurrent();
-    state.update(botId, actor.id, persistRestoredContent);
+    state.update(botId, actor.id, entry => persistRestoredContent(entry, 'checkpoint'));
   }
 
   if (waitingForDefaultModel) {
@@ -391,7 +394,7 @@ export async function materializeCompanion(input: {
   state.update(botId, actor.id, entry => {
     entry.prefsSeeded = false;
     entry.storeSeeded = false;
-    persistRestoredContent(entry);
+    persistRestoredContent(entry, 'restored');
     if (!keepCursor) entry.mirror = { sessionId, ...cursor };
     if (needsRebuild) entry.pendingRebuild = true;
   });
