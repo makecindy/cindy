@@ -1388,17 +1388,18 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     }
   }
 
-  async function waitBeforeSendUnboundRemote(
+  async function waitBeforeSendRemoteRestart(
     sessionId: string,
     options: ProviderGroupBeforeSendOptions | undefined,
+    assignedRow?: ProviderGroupRemoteSessionRow,
   ): Promise<void> {
     if (!deps.isPeerRestarting && !deps.isPeerLocallyOffline) return;
     if (options?.signal?.aborted) return;
-    const row: ProviderGroupRemoteSessionRow | null = await (
+    const row = assignedRow ?? await (
       deps.readRemoteSessionRow?.(sessionId) ?? deps.readSessionRow(sessionId)
     ).catch(() => null);
     if (!row?.agentDeviceId || row.remoteHostId) return;
-    const direct = deps.directGuestSession?.(sessionId);
+    const direct = assignedRow ? null : deps.directGuestSession?.(sessionId);
     const peerKey = direct?.target ?? row.agentDeviceId;
     const restarting = deps.isPeerRestarting?.(peerKey) === true;
     const locallyOffline = deps.isPeerLocallyOffline?.(peerKey) === true;
@@ -2042,7 +2043,10 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
           });
         }
         const pausedBlocked = !!member && member.paused && member.kind !== 'local';
-        if (!pausedBlocked && !removedFromGroup) return;
+        if (!pausedBlocked && !removedFromGroup) {
+          await waitBeforeSendRemoteRestart(sessionId, options, row);
+          return;
+        }
         const blockedReason: 'paused' | 'removed' = pausedBlocked ? 'paused' : 'removed';
         const blockedKey = member?.key ?? pluginBinding.memberKey;
         const canSwitch = Boolean(row.model) && config.autoSwitch
@@ -2123,7 +2127,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       }
       if (deps.isTurnRunning(sessionId)) return;
       if (!deps.readBinding(sessionId)) {
-        await waitBeforeSendUnboundRemote(sessionId, options);
+        await waitBeforeSendRemoteRestart(sessionId, options);
         return;
       }
       const bound = await withTimeout(loadBound(sessionId), PROVIDER_GROUP_BEFORE_SEND_TIMEOUT_MS);

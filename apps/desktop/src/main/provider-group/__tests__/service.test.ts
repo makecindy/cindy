@@ -2566,6 +2566,53 @@ describe('plugin group automatic recovery stays on the assigned computer', () =>
   const providerId = 'acp-plugin:example:ag';
   const remoteEngine = 'acp-plugin:_root__example:ag';
   const remoteKey = 'device:mini:' + remoteEngine;
+  it('waits for the assigned ACP member to finish restarting before sending', async () => {
+    const h = harness();
+    const config = normalizeLocalProviderGroupConfig({
+      members: [{ kind: 'local' }, { kind: 'device', agentDeviceId: 'mini', providerId: remoteEngine }],
+    }, providerId)!;
+    const row = {
+      agentKind: 'acp' as const, model: 'test', providerId: remoteEngine,
+      agentDeviceId: 'mini', remoteHostId: null, sdkSessionId: 'native',
+    };
+    h.bindings.set('task', { providerId, memberKey: remoteKey, at: 1 });
+    h.probe.mockResolvedValueOnce('offline').mockResolvedValueOnce('ok');
+    let wake: (() => void) | undefined;
+    let finishSleep: (() => void) | undefined;
+    const progress = vi.fn();
+    const service = createProviderGroupService({
+      ...h.deps,
+      readGroup: () => config,
+      readPluginSessionRow: async () => row,
+      readRemoteSessionRow: async () => row,
+      isPeerRestarting: deviceId => deviceId === 'mini',
+      onPeerRecovered: (deviceId, callback) => {
+        expect(deviceId).toBe('mini');
+        wake = callback;
+        return () => { wake = undefined; };
+      },
+      sleep: () => new Promise<void>(resolve => { finishSleep = resolve; }),
+    });
+
+    const completed = vi.fn();
+    const pending = service.beforeSend('task', { progress }).then(completed);
+    try {
+      await vi.waitFor(() => expect(progress).toHaveBeenCalledWith({ attempt: 1, maxAttempts: 6, providerRestarting: true }));
+      expect(completed).not.toHaveBeenCalled();
+      expect(wake).toBeTypeOf('function');
+      wake!();
+      await pending;
+      expect(h.probe.mock.calls).toEqual([
+        ['mini', remoteEngine, { agentKind: 'acp' }],
+        ['mini', remoteEngine, { agentKind: 'acp' }],
+      ]);
+      expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+      expect(h.bindings.get('task')?.memberKey).toBe(remoteKey);
+    } finally {
+      finishSleep?.();
+    }
+  });
+
   it.each(['back', 'gone'])('does not move an existing native ACP task after a restart (%s)', async outcome => {
     const h = harness();
     const cfg = normalizeLocalProviderGroupConfig({ members: [{ kind: 'local' }, { kind: 'device', agentDeviceId: 'mini', providerId: remoteEngine }] }, providerId)!;
