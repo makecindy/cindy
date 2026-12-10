@@ -526,8 +526,8 @@ export function RailBotsPanel({
     navigate('/bots');
   };
 
-  const isLoading = !profilesLoaded && profileLoadState === 'pending' && rows.length === 0;
-  const isError = profileLoadState === 'error' && rows.length === 0;
+  const isLoading = !profilesLoaded && profileLoadState === 'pending';
+  const isError = profileLoadState === 'error';
 
   return (
     <div data-rail-bots-panel="true">
@@ -549,15 +549,13 @@ export function RailBotsPanel({
             <Spinner size={14} />
             <span>{t('ccAgent.common.loading')}</span>
           </div>
-        ) : isError ? (
+        ) : null}
+        {isError ? (
           <div className="px-1 py-1">
             <BotRosterLoadError />
           </div>
-        ) : rows.length === 0 ? (
-          <div className="px-2.5 py-4 text-center text-12 text-[var(--text-tertiary)]">
-            {t('ccAgent.sidebar.railNav.noBots')}
-          </div>
-        ) : (
+        ) : null}
+        {rows.length > 0 ? (
           <div className="flex flex-col gap-0.5">
             {rows.map((row) => {
               const mutedClass = row.selected
@@ -655,7 +653,11 @@ export function RailBotsPanel({
               );
             })}
           </div>
-        )}
+        ) : !isLoading && !isError ? (
+          <div className="px-2.5 py-4 text-center text-12 text-[var(--text-tertiary)]">
+            {t('ccAgent.sidebar.railNav.noBots')}
+          </div>
+        ) : null}
       </div>
 
       <div className="mt-1 border-t border-sidebar-border pt-1">

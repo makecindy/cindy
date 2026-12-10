@@ -726,5 +726,39 @@ describe('RailBotsPanel', () => {
     render(<RailBotsPanel onClose={vi.fn()} />);
     expect(screen.getByRole('status')).toBeTruthy();
     expect(screen.getByText('ccAgent.common.loading')).toBeTruthy();
+    expect(screen.queryByText('ccAgent.sidebar.railNav.noBots')).toBeNull();
+  });
+
+  it('shows local roster error and loading states alongside partial remote or group results', () => {
+    mocks.profiles = [];
+    mocks.profilesLoaded = false;
+    mocks.profileLoadState = 'error';
+    mocks.remoteBots = [
+      makeRemoteBot({
+        id: 'bot-r1',
+        deviceId: 'dev-mini',
+        deviceName: 'Mac mini',
+        name: 'Remote Helper',
+        activityAt: 2_500,
+      }),
+    ];
+    mocks.groups = [makeGroup({ id: 'grp-1', name: 'Design Room', createdAt: 2_000 })];
+
+    const { rerender } = render(<RailBotsPanel onClose={vi.fn()} />);
+
+    expect(screen.getByRole('alert')).toBeTruthy();
+    expect(screen.getByText('bots.rosterLoadFailed')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'bots.rosterReload' })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: /Remote Helper/ })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: /Design Room/ })).toBeTruthy();
+    expect(screen.queryByText('ccAgent.sidebar.railNav.noBots')).toBeNull();
+
+    mocks.profileLoadState = 'pending';
+    rerender(<RailBotsPanel onClose={vi.fn()} />);
+
+    expect(screen.getByRole('status')).toBeTruthy();
+    expect(screen.getByText('ccAgent.common.loading')).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: /Remote Helper/ })).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });
