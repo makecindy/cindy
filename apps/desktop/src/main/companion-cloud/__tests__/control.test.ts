@@ -431,7 +431,8 @@ describe('take over', () => {
         expect(t.runtime.needsModelSetup('bot_mia')).toBe(needsSetup);
         expect(t.state.isDemoted('bot_mia')).toBe(attempt < 3);
       }
-      expect(t.log.warn.mock.calls.filter(([message]) => message === 'Companion take-over waiting for a local model')).toHaveLength(1);
+      expect(t.log.warn.mock.calls.filter(([message]) => message === 'Companion take-over waiting for a local model'))
+        .toEqual([['Companion take-over waiting for a local model', { actorId: 'actor-1', code: 'BOT_MODEL_REQUIRED' }]]);
       expect(t.state.bot('bot_mia')?.roomId).toBe(ROOM);
     } finally { runtime?.dispose(); vi.useRealTimers(); }
   });
@@ -485,6 +486,9 @@ describe('take over', () => {
       await t.runtime.reconcile([]);
       await vi.advanceTimersByTimeAsync(0);
       expect(t.runtime.needsModelSetup('bot_mia')).toBe(true);
+      expect(t.log.warn).toHaveBeenCalledWith('Companion take-over waiting for a local model', {
+        actorId: 'actor-1', code: 'PROVIDER_ROUTE_UNAVAILABLE',
+      });
 
       expect(await t.runtime.takeOver('bot_mia')).toEqual({ ok: true });
       expect(t.runtime.needsModelSetup('bot_mia')).toBe(false);

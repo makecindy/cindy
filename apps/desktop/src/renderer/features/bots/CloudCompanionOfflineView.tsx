@@ -181,6 +181,7 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
   };
 
   const sourceFailure = state.kind === 'profile' ? state.failure : profileFailure;
+  const needsModelSetup = state.kind === 'error' && state.key === 'bots.cloud.modelSetupHint';
   return (
     <main className="flex h-full min-h-0 flex-col bg-[var(--surface)]" data-testid="cloud-companion-offline">
       <BotSessionContentHeaderRegistration bot={identity} />
@@ -226,8 +227,14 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
           </div>
         </div>
         <CompanionCindyConflictAction action={conflict.action} />
+        {needsModelSetup ? (
+          <Button type="button" variant="primary" size="md"
+            onClick={() => navigate('/settings?tab=model-groups&section=buddies')}>
+            {t('bots.model.openSettings')}
+          </Button>
+        ) : null}
         <Button
-          variant="primary"
+          variant={needsModelSetup ? 'secondary' : 'primary'}
           size="md"
           type="button"
           loading={state.kind === 'running'}

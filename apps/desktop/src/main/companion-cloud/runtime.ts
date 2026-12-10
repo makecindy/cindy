@@ -693,7 +693,9 @@ export function startCompanionCloud(input: {
           if (missingModelActors.get(botId) !== actorId) {
             profileFailures.delete(botId);
             missingModelActors.set(botId, actorId);
-            input.log?.warn('Companion take-over waiting for a local model', { actorId });
+            input.log?.warn('Companion take-over waiting for a local model', {
+              actorId, code: structuredErrorCode(error) ?? 'MODEL_UNAVAILABLE',
+            });
             publish();
           }
           return;
