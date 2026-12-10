@@ -3,6 +3,7 @@ import ts from 'typescript';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { InteractionDecision, InteractionRequest, InteractionResolver } from '@cindy/maker-core';
 import { taskInboxSection } from '@cindy/maker-shared/live-task-priority';
+import { submitIpcQuestionAnswer } from '../maker-ipc/asyncQuestionInput.js';
 import { createTurnNotificationRegistry } from '../maker-ipc/turnNotificationState.js';
 import { selectMakerBroadcastTargets } from '../maker-ipc/broadcastTargets';
 import { flushLocalDeltaBroadcastForSession } from '../maker-ipc/localDeltaBroadcast';
@@ -75,6 +76,9 @@ function harness() {
   const emptyBridge = { pendingSnapshots: () => [] };
   const deps = {
     maker: { getSession: () => ({ submitAsyncQuestionAnswer: vi.fn(async () => true) }) },
+    submitIpcQuestionAnswer,
+    isDeviceLinkInvoke: () => Boolean(sharedTask),
+    isTrustedAppRendererEvent: () => false,
     createSharedPermission, guardSharedPermissionAnswer,
     getDeviceLinkInvokeContext: () => ({ sharedTask }),
     assertSharedTaskInteractionResolveCurrent,
