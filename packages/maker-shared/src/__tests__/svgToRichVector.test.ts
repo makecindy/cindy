@@ -375,6 +375,40 @@ describe('svgToRichVector — malformed and edge input', () => {
     expect(result.themed).toBe(false);
   });
 
+  it('paints a single tspan run with its own currentColor', () => {
+    const result = svgToRichVector(
+      '<svg viewBox="0 0 50 10"><text y="8" color="red" fill="currentColor"><tspan color="blue">Label</tspan></text></svg>',
+    );
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.shapes[0].fill).toBe('#0000ff');
+  });
+
+  it('centers a nested svg or symbol viewBox in its viewport like xMidYMid meet', () => {
+    const nested = svgToRichVector(
+      '<svg viewBox="0 0 300 100"><svg x="100" width="100" height="50" viewBox="0 0 10 10"><rect width="10" height="10"/></svg></svg>',
+    );
+    expect(nested.ok && nested.shapes[0].transform).toBe('translate(100 0) translate(25 0) scale(5) translate(0 0)');
+    expect(nested.ok && nested.lossy).toBe(false);
+    const symbol = svgToRichVector(
+      '<svg viewBox="0 0 100 50"><defs><symbol id="s" viewBox="0 0 10 10"><rect width="10" height="10"/></symbol></defs><use href="#s" width="100" height="50"/></svg>',
+    );
+    expect(symbol.ok && symbol.shapes[0].transform).toBe('translate(25 0) scale(5) translate(0 0)');
+    const stretched = svgToRichVector(
+      '<svg viewBox="0 0 100 50"><svg width="100" height="50" viewBox="0 0 10 10" preserveAspectRatio="none"><rect width="10" height="10"/></svg></svg>',
+    );
+    expect(stretched.ok && stretched.lossy).toBe(true);
+  });
+
+  it('marks text dropped after a segment reaches the limit exactly', () => {
+    const result = svgToRichVector(
+      `<svg viewBox="0 0 10 10"><text y="5">${'a'.repeat(1000)}<tspan>important suffix</tspan></text></svg>`,
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.lossy).toBe(true);
+    expect(result.dropped).toContain('text:truncated');
+  });
+
   it('marks text cut at the per-line limit as lossy', () => {
     const result = svgToRichVector(`<svg viewBox="0 0 10 10"><text x="0" y="5">${'a'.repeat(1200)}</text></svg>`);
     expect(result.ok).toBe(true);

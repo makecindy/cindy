@@ -916,11 +916,20 @@ class Converter {
     const vb = numberList(attrs.get('viewbox') ?? '');
     const w = parseLength(attrs.get('width')),
       h = parseLength(attrs.get('height'));
-    if (vb.length === 4 && vb[2] > 0 && vb[3] > 0 && typeof w === 'number' && typeof h === 'number') {
-      const scale = Math.min(w / vb[2], h / vb[3]);
-      parts.push(`scale(${num(scale)})`, `translate(${num(-vb[0])} ${num(-vb[1])})`);
-    } else if (vb.length === 4) this.drop('property:viewBox', true);
+    if (vb.length === 4 && vb[2] > 0 && vb[3] > 0 && typeof w === 'number' && typeof h === 'number')
+      parts.push(this.fitViewBox(vb, w, h, attrs.get('preserveaspectratio')));
+    else if (vb.length === 4) this.drop('property:viewBox', true);
     return parts.join(' ') || undefined;
+  }
+
+  private fitViewBox(vb: number[], w: number, h: number, aspect: string | undefined): string {
+    const mode = (aspect ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+    if (mode && mode !== 'xmidymid' && mode !== 'xmidymid meet') this.drop('property:preserveAspectRatio', true);
+    const scale = Math.min(w / vb[2], h / vb[3]);
+    const dx = (w - vb[2] * scale) / 2,
+      dy = (h - vb[3] * scale) / 2;
+    const align = dx || dy ? `translate(${num(dx)} ${num(dy)}) ` : '';
+    return `${align}scale(${num(scale)}) translate(${num(-vb[0])} ${num(-vb[1])})`;
   }
 
   private renderUse(element: Element, attrs: Map<string, string>, state: State, depth: number, stack: Element[]): void {
@@ -950,7 +959,7 @@ class Converter {
       const w = parseLength(attrs.get('width')),
         h = parseLength(attrs.get('height'));
       if (vb.length === 4 && vb[2] > 0 && vb[3] > 0 && typeof w === 'number' && typeof h === 'number')
-        transform = joinTransform(transform, `scale(${num(Math.min(w / vb[2], h / vb[3]))}) translate(${num(-vb[0])} ${num(-vb[1])})`);
+        transform = joinTransform(transform, this.fitViewBox(vb, w, h, attrMap(target).get('preserveaspectratio')));
       const symbolState = this.state(target, attrMap(target), { ...state, transform });
       symbolState.transform = transform;
       for (const child of target.childNodes)
@@ -1287,7 +1296,8 @@ class Converter {
       const text = segments.map((segment) => segment.text).join('');
       if (!text) continue;
       const lead = segments.find((segment) => segment.text.trim())?.state ?? line.state;
-      const painted = this.paintProps({ ...line.state, fill: lead.fill, fillOpacity: lead.fillOpacity }, 'text');
+      const leadFill = lead.fill.t === 'currentcolor' ? lead.color : lead.fill;
+      const painted = this.paintProps({ ...line.state, fill: leadFill, fillOpacity: lead.fillOpacity }, 'text');
       if (!painted) continue;
       const s = line.state;
       let y = line.y;
@@ -1308,7 +1318,11 @@ class Converter {
   private textSegments(parts: Array<{ text: string; state: State }>): Array<{ text: string; state: State }> {
     const out: Array<{ text: string; state: State }> = [];
     let length = 0;
-    for (const part of parts) {
+    for (const [index, part] of parts.entries()) {
+      if (length >= 1000) {
+        if (parts.slice(index).some((rest) => rest.text.trim())) this.drop('text:truncated', true);
+        break;
+      }
       let text = part.text.replace(/\s+/g, ' ');
       if (out.length === 0 || out[out.length - 1].text.endsWith(' ')) text = text.replace(/^ /, '');
       if (!text) continue;
@@ -1318,7 +1332,6 @@ class Converter {
       }
       length += text.length;
       out.push({ text, state: part.state });
-      if (length >= 1000) break;
     }
     while (out.length) {
       const last = out[out.length - 1];
