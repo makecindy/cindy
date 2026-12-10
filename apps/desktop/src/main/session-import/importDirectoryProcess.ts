@@ -21,15 +21,11 @@ export function* gitMarkers(cwd: string, platform: NodeJS.Platform): Generator<s
   }
 }
 
-async function directoryExists(cwd: string): Promise<boolean | null> {
-  return fs.stat(cwd).then(
+export async function inspectDirectory(cwd: string, onChecked?: (info: DirectoryInfo) => void): Promise<DirectoryInfo> {
+  const exists = await fs.stat(cwd).then(
     stat => stat.isDirectory(),
     (error: NodeJS.ErrnoException) => error.code === 'ENOENT' || error.code === 'ENOTDIR' ? false : null,
   );
-}
-
-export async function inspectDirectory(cwd: string, onChecked?: (info: DirectoryInfo) => void): Promise<DirectoryInfo> {
-  const exists = await directoryExists(cwd);
   onChecked?.({ exists, worktreeRoot: null });
   for (const marker of gitMarkers(cwd, process.platform)) {
     const stat = await fs.stat(marker).catch(() => null);
@@ -81,7 +77,6 @@ export function decodeDashedPath(name: string): string | null {
 const port = process.parentPort;
 port?.on('message', async ({ data }) => {
   if (typeof data?.encodedProject === 'string') port.postMessage(decodeDashedPath(data.encodedProject));
-  else if (typeof data?.directory === 'string') port.postMessage(await directoryExists(data.directory));
   else if (typeof data === 'string') {
     const info = await inspectDirectory(data, partial => port.postMessage({ partial }));
     port.postMessage(info);

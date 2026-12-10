@@ -21,9 +21,7 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', () => ({ BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: h.send } }] } }));
-vi.mock('../directoryProbe.js', () => ({
-  withDirectoryProbe: (run: (probe: typeof h.checkDirectory) => Promise<void>) => run(h.checkDirectory),
-}));
+vi.mock('../checkImportDirectory.js', () => ({ checkImportDirectory: h.checkDirectory }));
 vi.mock('node:fs', () => ({ default: { mkdirSync: vi.fn() }, promises: { stat: async () => null } }));
 vi.mock('../../utils/atomicWriteFile.js', () => ({ atomicWriteFileSync: vi.fn(), readAtomicFileSync: vi.fn() }));
 vi.mock('../../appSessionState.js', () => ({

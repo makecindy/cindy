@@ -23,7 +23,7 @@ import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFil
 import { PLUGIN_ENGINE_AGENT_KIND, PLUGIN_ENGINE_DEFAULT_MODEL, type NewTaskPluginEngineSelection, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { SESSION_IMPORT_PROGRESS_CHANNEL } from '../../shared/sessionImport.js';
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
-import { withDirectoryProbe } from './directoryProbe.js';
+import { checkImportDirectory } from './checkImportDirectory.js';
 import { buildImportHandoffMarker } from './handoff.js';
 import { invalidateImportScan, resolveSourceSessions } from './scan.js';
 import { adapterFor } from './sources/index.js';
@@ -282,7 +282,7 @@ async function importOne(
   job: Job,
   key: string,
   source: SourceSession,
-  checkDirectory: (request: { directory: string }) => Promise<boolean | null>,
+  checkDirectory: (cwd: string) => Promise<boolean | null>,
 ): Promise<void> {
   const item = itemView(job, key);
   const adapter = adapterFor(source.source);
@@ -309,7 +309,7 @@ async function importOne(
   item.harness = route.agentKind;
   item.harnessLabel = route.harnessLabel ?? null;
   try {
-    const exists = source.dialogue || !source.cwd || await checkDirectory({ directory: source.cwd });
+    const exists = source.dialogue || !source.cwd || await checkDirectory(source.cwd);
     const directoryIssue = exists === null ? 'directory-unconfirmed' : exists ? null : 'missing-dir';
     if (signal.aborted) throw new Error('cancelled');
     assertOwner(job);
@@ -476,7 +476,15 @@ async function runJob(job: Job): Promise<void> {
     }
     return true;
   });
-  const runWorker = () => withDirectoryProbe<{ directory: string }, void>(async checkDirectory => {
+  const directories = new Map<string, Promise<boolean | null>>();
+  const checkDirectory = (cwd: string) => {
+    const known = directories.get(cwd);
+    if (known) return known;
+    const pending = checkImportDirectory(cwd, job.controller.signal);
+    directories.set(cwd, pending);
+    return pending;
+  };
+  const workers = Array.from({ length: Math.min(CONCURRENCY, queue.length) }, async () => {
     for (let key = queue.shift(); key; key = queue.shift()) {
       if (!ownerCurrent(job)) return;
       if (job.controller.signal.aborted) {
@@ -485,8 +493,7 @@ async function runJob(job: Job): Promise<void> {
       }
       await importOne(job, key, sources.get(key)!, checkDirectory);
     }
-  }, true, job.controller.signal);
-  const workers = Array.from({ length: Math.min(CONCURRENCY, queue.length) }, runWorker);
+  });
   await Promise.all(workers);
   if (!ownerCurrent(job)) {
     persist(job);

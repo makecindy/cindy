@@ -13,17 +13,15 @@ function startProbe() {
 const DIRECTORY_TIMEOUT_MS = 2000;
 const RESCAN_EXTRA_MS = 3000;
 
-type ProbeRequest = string | { encodedProject: string } | { directory: string };
-type ProbeResponse<Request> = Request extends string ? DirectoryInfo : Request extends { directory: string } ? boolean : string;
+type ProbeRequest = string | { encodedProject: string };
+type ProbeResponse<Request> = Request extends string ? DirectoryInfo : string;
 
 export async function withDirectoryProbe<Request extends ProbeRequest, Result>(
   run: (probe: (request: Request) => Promise<ProbeResponse<Request> | null>) => Promise<Result>,
   waitForSlowDirectory = false,
-  signal?: AbortSignal,
 ): Promise<Result> {
   let child: Electron.UtilityProcess | undefined;
   async function probe(request: Request): Promise<ProbeResponse<Request> | null> {
-    if (signal?.aborted) return null;
     let partial: ProbeResponse<Request> | null = null;
     try {
       child ??= startProbe();
@@ -31,7 +29,6 @@ export async function withDirectoryProbe<Request extends ProbeRequest, Result>(
       return await new Promise<ProbeResponse<Request> | null>((resolve, reject) => {
         const finish = () => {
           clearTimeout(timer);
-          signal?.removeEventListener('abort', failed);
           current.removeListener('message', receive);
           current.removeListener('exit', failed);
           current.removeListener('error', failed);
@@ -52,7 +49,6 @@ export async function withDirectoryProbe<Request extends ProbeRequest, Result>(
           if (waitForSlowDirectory && partial === null) timer = setTimeout(failed, RESCAN_EXTRA_MS);
           else failed();
         }, DIRECTORY_TIMEOUT_MS);
-        signal?.addEventListener('abort', failed, { once: true });
         current.once('error', failed);
         current.once('exit', failed);
         current.on('message', receive);
