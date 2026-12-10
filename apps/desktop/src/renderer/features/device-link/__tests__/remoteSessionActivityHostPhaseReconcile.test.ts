@@ -15,6 +15,7 @@ import {
   applyRemoteSessionActivity,
   clearRemoteSessionActivity,
   getRemoteSessionActivity,
+  getRemoteTurnInboxPolicy,
   hasRemoteSessionActivityToReconcile,
   reconcileRemoteSessionActivityWithHostPhase,
   removeRemoteSessionActivityEntry,
@@ -635,5 +636,23 @@ describe('远程活动镜像按被控端相位对账(#16374)', () => {
 
     expect(getRemoteSessionActivity('remote-task', DEVICE)).toBeUndefined();
     expect(hasRemoteSessionActivityToReconcile(DEVICE)).toBe(false);
+  });
+
+  it('对账清已读时保留静音轮次的收件箱策略', () => {
+    applyRemoteSessionActivity(DEVICE, {
+      sessionId: 'remote-task',
+      phase: 'completed',
+      attention: true,
+      compactDetail: '',
+      turnInboxPolicy: 'silent',
+    });
+
+    reconcileRemoteSessionActivityWithHostPhase(
+      DEVICE,
+      new Map([['remote-task', { phase: 'completed', attention: false }]]),
+    );
+
+    expect(getRemoteSessionActivity('remote-task', DEVICE)).toBeUndefined();
+    expect(getRemoteTurnInboxPolicy('remote-task', DEVICE)).toBe('silent');
   });
 });

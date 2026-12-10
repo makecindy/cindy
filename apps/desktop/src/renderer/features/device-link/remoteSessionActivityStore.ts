@@ -393,7 +393,13 @@ export function reconcileRemoteSessionActivityWithHostPhase(
     const mirrorActive = activity.phase === 'running' || activity.phase === 'needs-interaction';
     const hostTerminal = host.phase === 'completed' || host.phase === 'error';
     if (!mirrorActive && !activity.recovered) {
-      if (!host.attention && activity.attention) removeRemoteSessionActivityEntry(sessionId, deviceId);
+      if (!host.attention && activity.attention) {
+        if (activity.turnInboxPolicy) {
+          writeRemoteSessionActivityEntry(sessionId, deviceId, { ...activity, attention: false });
+        } else {
+          removeRemoteSessionActivityEntry(sessionId, deviceId);
+        }
+      }
       continue;
     }
     if (!host.attention || !hostTerminal) {
