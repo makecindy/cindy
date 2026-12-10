@@ -341,12 +341,8 @@ export async function evaluateModelGroupBeforeSend(
       && boundRoute.candidates.some((c) => c.off === true && modelGroupCandidateKey(c) === currentKey);
   if (disabledInAutoRoute) {
     const eligibleFacts = facts.map((fact, idx): ModelGroupCandidateFacts => {
-      const candidate = route.candidates[idx];
-      const key = modelGroupCandidateKey(candidate);
-      const eligible = key !== currentKey
-        && !excludedCandidateKeys?.has(key)
-        && isSameEngine(candidate, current)
-        && fitsContext(idx);
+      const key = modelGroupCandidateKey(route.candidates[idx]);
+      const eligible = key !== currentKey && !excludedCandidateKeys?.has(key);
       return eligible ? fact : { ...fact, available: false };
     });
     const hasUsableVisionAlternative = eligibleFacts.some((fact, idx) =>

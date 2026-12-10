@@ -174,24 +174,42 @@ describe('auto merged route: a source turned off moves its open tasks on the nex
     expect(onCommitPick).not.toHaveBeenCalled();
   });
 
-  it('skips sources on another engine, sources too small for the context, and non-vision sources for images', async () => {
-    const route = autoRoute('weighted', [
-      { ...LOCAL_A, off: true },
-      { ...OTHER_ENGINE, weight: 9 },
-      { ...LOCAL_B, weight: 5 },
-      { ...SHARE, weight: 1 },
-      { agentKind: 'codex', providerId: 'openai-small', model: 'gpt', weight: 9 },
-    ]);
-    const { deps } = setup(route, {
-      facts: (candidate) => ({
-        contextWindow: candidate.providerId === 'openai-small' ? 100_000 : 400_000,
-        acceptsImage: candidate.providerId !== 'openai-b',
-      }),
+  it('can pick a source on another engine, handing off across engines like a manual reselect', async () => {
+    const { deps } = setup(autoRoute('order', [{ ...LOCAL_A, off: true }, OTHER_ENGINE, LOCAL_B], { autoSwitch: false }));
+    const decision = asSwitch(await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', CURRENT));
+    expect(decision).toMatchObject({
+      cause: 'source-disabled',
+      target: { agentKind: 'cc', providerId: 'claude' },
+      crossEngine: true,
+    });
+  });
+
+  it('can pick a same-engine source with a smaller window, handing off with compression', async () => {
+    const small: ModelGroupCandidate = { agentKind: 'codex', providerId: 'openai-small', model: 'gpt' };
+    const { deps } = setup(autoRoute('order', [{ ...LOCAL_A, off: true }, small, LOCAL_B], { autoSwitch: false }), {
+      facts: (candidate) => ({ contextWindow: candidate.providerId === 'openai-small' ? 100_000 : 400_000 }),
     });
     const decision = asSwitch(await evaluateModelGroupBeforeSend(
       deps(modelGroupCandidateKey(LOCAL_A)),
       's1',
       { ...CURRENT, contextTokens: 120_000 },
+    ));
+    expect(decision).toMatchObject({
+      cause: 'source-disabled',
+      target: { providerId: 'openai-small' },
+      crossEngine: false,
+      requiresHandoffForWindow: true,
+    });
+  });
+
+  it('still prefers an image-capable source for a message with images', async () => {
+    const { deps } = setup(autoRoute('order', [{ ...LOCAL_A, off: true }, LOCAL_B, SHARE], { autoSwitch: false }), {
+      facts: (candidate) => ({ acceptsImage: candidate.providerId !== 'openai-b' }),
+    });
+    const decision = asSwitch(await evaluateModelGroupBeforeSend(
+      deps(modelGroupCandidateKey(LOCAL_A)),
+      's1',
+      CURRENT,
       { hasImages: true },
     ));
     expect(decision.target).toMatchObject({ providerId: 'openai', agentDeviceId: 'share:peer' });
@@ -213,17 +231,23 @@ describe('auto merged route: a source turned off moves its open tasks on the nex
     expect(decision).toMatchObject({ cause: 'source-disabled', target: { providerId: 'openai-b' } });
   });
 
-  it.each([
-    { name: 'uses a different engine', alternative: OTHER_ENGINE, facts: {} },
-    {
-      name: 'has exhausted its subscription quota',
-      alternative: LOCAL_B,
-      facts: { windows: [{ usedPercent: 100, resetAtMs: NOW + 3_600_000, windowMs: 604_800_000 }] },
-    },
-  ])('keeps the current source and asks for a note when the only alternative $name', async ({ alternative, facts }) => {
-    const route = autoRoute('rotate', [{ ...LOCAL_A, off: true }, alternative], { autoSwitch: false });
+  it('moves to the only alternative even when it uses a different engine', async () => {
+    const { deps } = setup(autoRoute('rotate', [{ ...LOCAL_A, off: true }, OTHER_ENGINE], { autoSwitch: false }));
+    const decision = asSwitch(await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', CURRENT));
+    expect(decision).toMatchObject({
+      cause: 'source-disabled',
+      strategy: 'rotate',
+      target: { agentKind: 'cc', providerId: 'claude' },
+      crossEngine: true,
+    });
+  });
+
+  it('keeps the current source and asks for a note when the only alternative has exhausted its subscription quota', async () => {
+    const route = autoRoute('rotate', [{ ...LOCAL_A, off: true }, LOCAL_B], { autoSwitch: false });
     const { deps } = setup(route, {
-      facts: (candidate) => candidate.providerId === alternative.providerId ? facts : {},
+      facts: (candidate) => candidate.providerId === LOCAL_B.providerId
+        ? { windows: [{ usedPercent: 100, resetAtMs: NOW + 3_600_000, windowMs: 604_800_000 }] }
+        : {},
     });
     expect(await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', CURRENT)).toEqual({
       action: 'keep',
