@@ -279,6 +279,15 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const [maskSettings, setMaskSettings] = useState(false), [catchup, setCatchup] = useState<'unread' | 'history' | null>(null);
   const afterSettings = useRef<'mask' | 'history' | null>(null), locateAfterCatchup = useRef<ChatMaskMention | null>(null);
   const openThreadAfterIndex = useRef<{ rootId: string; messageId?: string } | null>(null);
+  const catchupScope = JSON.stringify([accountGeneration, deviceId, groupId, threadRootId]);
+  const catchupOwner = useRef(catchupScope);
+  useLayoutEffect(() => {
+    if (!focused || catchupOwner.current !== catchupScope) {
+      locateAfterCatchup.current = null;
+      setCatchup(null);
+    }
+    catchupOwner.current = catchupScope;
+  }, [focused, catchupScope]);
 
   const [replyTo, setReplyTo] = useState<BotGroupQuoteView | null>(null);
   const [imageShareBusy, setImageShareBusy] = useState(false);
@@ -2087,7 +2096,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       onRefresh={chat.reload}
       onClosed={() => {
         if (afterSettings.current === 'mask') setMaskSettings(true);
-        if (afterSettings.current === 'history') setCatchup('history');
+        if (focused && afterSettings.current === 'history') setCatchup('history');
         afterSettings.current = null;
         if (leaveAfterSettings.current) { leaveAfterSettings.current = false; leave(); }
       }}
@@ -2118,12 +2127,12 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       />
     ) : null}
     <GroupMaskSettingsSheet visible={maskSettings && !!replyControls} mask={mask} onClose={() => setMaskSettings(false)} />
-    <GroupMaskCatchupSheet key={viewportOwner} history={catchup === 'history'} visible={catchup !== null} mask={mask} onClose={() => setCatchup(null)}
+    <GroupMaskCatchupSheet key={viewportOwner} history={catchup === 'history'} visible={focused && catchupOwner.current === catchupScope && catchup !== null} mask={mask} onClose={() => setCatchup(null)}
       hasOriginalOnScreen={mention => (mention.threadRootId ?? '') === (threadRootId ?? '')
         && !!group?.messages.some(message => message.id === mention.messageId)}
       onLocate={mention => { locateAfterCatchup.current = mention; setCatchup(null); }} onClosed={() => {
         const mention = locateAfterCatchup.current; locateAfterCatchup.current = null;
-        if (!mention) return;
+        if (!mention || !focused || catchupOwner.current !== catchupScope) return;
         locatePersonalMention(mention);
       }} />
       <BotGroupFailureSheet

@@ -2753,6 +2753,34 @@ describe('group settings', () => {
     expect(byId('botGroup.mentionsUnreadDot')).toBeNull();
   });
 
+  it('dismisses a mention sheet when its group loses focus or changes without marking the mention read', async () => {
+    h.chat.server = true; h.chat.verified = true;
+    const item = message('qa-focus-mention', 1, { authorKind: 'user', isSelf: false, content: '@我 请核对' });
+    const mention = { messageId: item.id, sequence: '1', authorName: 'Nana', text: item.content };
+    const receipts: string[][] = [];
+    h.chat.act.mockImplementation(async (_action: string, input?: { readIds?: string[] }) => {
+      if (input?.readIds) receipts.push(input.readIds);
+      return { result: { mentions: [mention], hasMore: false } };
+    });
+    const first = group({ id: 'qa-focus-room', serverBacked: true, supportsPersonalMask: true, messages: [item] });
+    await render(first, 'ready', undefined, 'mac', first.id);
+    await click('botGroup.mentionsButton');
+    expect(byId('botGroup.mention.' + item.id)).not.toBeNull();
+    h.focused = false;
+    await render(first, 'ready', undefined, 'mac', first.id);
+    expect(byId('botGroup.mention.' + item.id)).toBeNull();
+    h.focused = true;
+    await render(first, 'ready', undefined, 'mac', first.id);
+    expect(byId('botGroup.mention.' + item.id)).toBeNull();
+    expect(byId('botGroup.mentionsUnreadDot')).not.toBeNull();
+    await click('botGroup.mentionsButton');
+    expect(byId('botGroup.mention.' + item.id)).not.toBeNull();
+    const other = group({ ...first, id: 'qa-focus-other' });
+    await render(other, 'ready', undefined, 'mac', other.id);
+    expect(byId('botGroup.mention.' + item.id)).toBeNull();
+    expect(receipts).toEqual([]);
+  });
+
   it.each([false, true])('waits for the actual original geometry when locating from the unread list, including a short group (native correction=%s)', async nativeCorrection => {
     vi.useFakeTimers();
     h.chat.server = true; h.chat.verified = true;
