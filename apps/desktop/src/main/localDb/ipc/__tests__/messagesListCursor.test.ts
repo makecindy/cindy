@@ -1,3 +1,5 @@
+import { formatQuotesForSend } from '@cindy/maker-shared/chat-quotes';
+import { currentAutoReviewResourceIntent } from '../../../maker-ipc/autoReviewUserIntent';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -460,6 +462,51 @@ describe('local-db:messages:list cursor', () => {
     } finally {
       sqlite.close();
     }
+  });
+
+  it('keeps a quoted desktop correction without querying for an older request', async () => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const correction = 'Use the new labels.';
+      const text = formatQuotesForSend([{ text: 'Prior message.' }], correction);
+      const content = { text, images: [], files: [{ name: 'labels.txt', path: 'labels.txt' }], quotesEncoded: true };
+      const receipt = currentAutoReviewResourceIntent(content, text);
+      expect(receipt.trim()).toBe(correction);
+      sqlite.transaction(() => {
+        add.run('old', 'old', 1, 'user', 'Use the old labels.', JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Use the old labels.' }));
+        for (let index = 0; index < 2000; index++) add.run('tool-' + index, 'tool-' + index, 2, 'tool_result', 'ok', null);
+        add.run('new', 'new', 3, 'user', JSON.stringify(content), JSON.stringify({ delivery: 'turn', autoReviewUserText: receipt }));
+      })();
+      const prepare = vi.spyOn(sqlite, 'prepare');
+      const page = await readAgentHandoffHistoryPage('s1', { role: 'replay', limit: 2000 });
+      const handoff = buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B', sqlTruncated: !page.complete });
+      expect(page.complete).toBe(false);
+      expect(handoff).toContain(correction);
+      expect(handoff).not.toContain('Use the old labels.');
+      expect(prepare.mock.calls).toHaveLength(3);
+    } finally { sqlite.close(); }
+  });
+
+  it('does not backfill receipts for quoted or projected text instead of the persisted author text', async () => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const correction = 'Keep the file names.';
+      const quote = 'Use the previous layout.';
+      const text = formatQuotesForSend([{ text: quote }], correction);
+      const envelope = JSON.stringify({ text, images: [], files: [], quotesEncoded: true });
+      sqlite.transaction(() => {
+        add.run('legal', 'legal', 1, 'user', envelope, JSON.stringify({ delivery: 'turn', autoReviewUserText: correction }));
+        for (const [id, receipt] of [['quote', quote], ['full', text], ['wire', 'Projected text.']]) {
+          add.run(id, id, 2, 'user', envelope, JSON.stringify({ delivery: 'turn', autoReviewUserText: receipt, agentFacingWireContent: 'Projected text.' }));
+        }
+        for (let index = 0; index < 2000; index++) add.run('tool-' + index, 'tool-' + index, 3, 'tool_result', 'ok', null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      expect(page.messages.filter(row => row.role === 'user').map(row => row.clientId)).toEqual(['legal']);
+      expect(buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B' })).toContain(correction);
+    } finally { sqlite.close(); }
   });
 
   it('does not backfill when a truncated page already contains a visible direct owner input', async () => {

@@ -2,6 +2,7 @@ import { and, eq, gt, lt, gte, desc, isNull, or, inArray, notInArray, sql } from
 import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX, isAnsweredAsyncQuestionClientId } from '@cindy/maker-shared/interaction';
 import { isRemoteExecBackgroundWakeupClientId } from '@cindy/maker-shared/synthetic-trigger';
 import { isEditableVisibleUserRow } from '../../shared/interruptedTurn.js';
+import { currentAutoReviewResourceIntent } from '../maker-ipc/autoReviewUserIntent.js';
 import { isHandoffSafetyRefusal } from '../maker-ipc/agentHandoff.js';
 import { getDbClient } from './client/current.js';
 import { messages, sessions } from './schema.js';
@@ -49,7 +50,8 @@ function hasMatchingReplayReceipt(row: { role: string; clientId: string; agentMe
       || typeof meta.autoReviewUserText !== 'string' || !meta.autoReviewUserText.trim()) return false;
     if (meta.autoReviewUserText === row.content) return true;
     const envelope = JSON.parse(row.content);
-    return envelope?.text === meta.autoReviewUserText && !envelope.orcaSource;
+    return typeof envelope?.text === 'string' && !envelope.orcaSource
+      && currentAutoReviewResourceIntent(envelope, envelope.text) === meta.autoReviewUserText;
   } catch {
     return false;
   }
