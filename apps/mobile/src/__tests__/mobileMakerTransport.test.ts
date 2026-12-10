@@ -620,6 +620,7 @@ describe("mobile maker transport", () => {
       "fs:mkdir-p",
       "worktree:detect-cwd",
       "worktree:list-branches",
+      "worktree:list-sparse-profiles",
       "worktree:suggest-name",
       "worktree:create",
       "worktree:discard-precreated",
