@@ -6330,6 +6330,34 @@ it('keeps unacknowledged failures unread when leaving the group without opening 
   expect(markFailureRead).not.toHaveBeenCalled();
 });
 
+it('queues offline failure dismissals and flushes them once markFailureRead becomes available', async () => {
+  Object.assign(h.chat, { server: false, verified: false, markFailureRead: undefined });
+  const data = group({
+    serverBacked: true,
+    members: [
+      { botId: 'self-user', actorId: 'self-user', actorKind: 'human', name: 'Me', avatar: '', avatarColor: '', status: 'active', isSelf: true },
+      { botId: 'b1', name: 'Cindy', avatar: '', avatarColor: '', status: 'active', isOwned: true },
+    ],
+    messages: [
+      message('m-latest', 10, { authorKind: 'user', authorName: 'Me', content: 'latest', createdAt: 2_000 }),
+    ],
+    failureAlerts: [
+      { key: 'offline-fail:1', executionId: 'offline-fail', epoch: 1, sourceMessageId: 'm-older', threadRootId: null, botId: 'b1', botName: 'Cindy', code: 'RATE_LIMITED', planId: null, updatedAt: 2_050 },
+    ],
+    lastMessage: { authorKind: 'user', authorName: 'Me', preview: 'latest', createdAt: 2_000 },
+  });
+  await render(data, 'ready', undefined, 'dev-1');
+  expect(byId('botGroup.attentionHint')).not.toBeNull();
+
+  await act(async () => { (byId('botGroup.attentionHint.dismiss') as HTMLButtonElement).click(); });
+  expect(byId('botGroup.attentionHint')).toBeNull();
+
+  const markFailureRead = vi.fn();
+  Object.assign(h.chat, { server: false, verified: true, markFailureRead });
+  await render(data, 'ready', undefined, 'dev-1');
+  expect(markFailureRead).toHaveBeenCalledWith('execution-failure:offline-fail:1', 2_050, 'm-older');
+});
+
 it('waits until the inline failure note itself enters the viewport before acknowledging a tall message', async () => {
   const markFailureRead = vi.fn();
   Object.assign(h.chat, { server: true, verified: true, markFailureRead });

@@ -940,6 +940,34 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       return true;
     });
   }, [failureCacheRevision, group, threadRootId, user?.id, groupId, localDismissedFailures, viewportOwner]);
+  const pendingFailureReadsRef = useRef<{ owner: string; entries: Map<string, BotGroupFailureAlert> }>({
+    owner: viewportOwner,
+    entries: new Map(),
+  });
+  if (pendingFailureReadsRef.current.owner !== viewportOwner) {
+    pendingFailureReadsRef.current = { owner: viewportOwner, entries: new Map() };
+  }
+  const flushFailureReads = useCallback(
+    (alerts: readonly BotGroupFailureAlert[], report: NonNullable<typeof markFailureRead>) => {
+      for (const alert of alerts) {
+        if (!alert.executionId) continue;
+        report(
+          `execution-failure:${alert.executionId}:${alert.epoch}`,
+          alert.updatedAt > 0 ? alert.updatedAt : Date.now(),
+          alert.sourceMessageId,
+        );
+      }
+    },
+    [],
+  );
+  useEffect(() => {
+    if (!markFailureRead) return;
+    const queued = pendingFailureReadsRef.current;
+    if (queued.owner !== viewportOwner || queued.entries.size === 0) return;
+    const alerts = [...queued.entries.values()];
+    queued.entries.clear();
+    flushFailureReads(alerts, markFailureRead);
+  }, [markFailureRead, viewportOwner, flushFailureReads]);
   const readFailures = useCallback((alerts: readonly BotGroupFailureAlert[]) => {
     if (!alerts.length) return;
     setLocalDismissedFailures(previous => {
@@ -951,16 +979,14 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       return added ? { owner: viewportOwner, keys: next } : previous;
     });
     if (markFailureRead) {
-      for (const alert of alerts) {
-        if (!alert.executionId) continue;
-        markFailureRead(
-          `execution-failure:${alert.executionId}:${alert.epoch}`,
-          alert.updatedAt > 0 ? alert.updatedAt : Date.now(),
-          alert.sourceMessageId,
-        );
-      }
+      flushFailureReads(alerts, markFailureRead);
+      return;
     }
-  }, [viewportOwner, markFailureRead]);
+    const queued = pendingFailureReadsRef.current;
+    for (const alert of alerts) {
+      if (alert.key && alert.executionId) queued.entries.set(alert.key, alert);
+    }
+  }, [viewportOwner, markFailureRead, flushFailureReads]);
   const locateFailure = useCallback((alert: BotGroupFailureAlert) => {
     readFailures([alert]);
     const navigateTo = (resolvedThreadRootId: string | null) => {
