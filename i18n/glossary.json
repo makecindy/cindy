@@ -604,11 +604,17 @@
         "pt-BR": "Arquivar",
         "zh-Hant-x-lzh": "封存",
         "zh-Hans-x-lzh": "封存",
-        "it": "Archivio"
+        "it": "Archivia"
       },
       "checkCase": false,
       "note": "任务归档动作（2026-12 裁决）：简中用「归档」，繁中统一用「歸檔」（不再混用「封存」）。",
       "alsoAllowed": {
+        "it": [
+          {
+            "text": "archivia",
+            "when": "意大利语归档动词在句中小写，包括不定式和分词。"
+          }
+        ],
         "es": [
           {
             "text": "archivar",
@@ -5400,6 +5406,20 @@
         "mobile/sharedTask:login"
       ],
       "alsoAllowed": {
+        "it": [
+          {
+            "text": "sessioni",
+            "when": "意大利语复数。"
+          },
+          {
+            "text": "Sessione",
+            "when": "意大利语单数用于句首或界面标签。"
+          },
+          {
+            "text": "Sessioni",
+            "when": "意大利语复数用于句首或界面标签。"
+          }
+        ],
         "zh-CN": [
           {
             "text": "对话",
@@ -5575,6 +5595,24 @@
       },
       "note": "2026-12 统一登录/退出动词：英文统一使用 Sign in / Sign out（不再混用 Log in / Log out；SSH 命令行 shell 登录语境单键豁免）；简中统一使用「登录 / 退出登录」（不再混用「登出」；账号永久注销仍用「注销」）。",
       "alsoAllowed": {
+        "it": [
+          {
+            "text": "accesso",
+            "when": "意大利语登录名词在句中小写。"
+          },
+          {
+            "text": "Accedi",
+            "when": "意大利语登录按钮或句首祈使式。"
+          },
+          {
+            "text": "accedi",
+            "when": "意大利语句中祈使式。"
+          },
+          {
+            "text": "accedere",
+            "when": "意大利语登录动词的不定式。"
+          }
+        ],
         "en": [
           {
             "text": "Sign in",

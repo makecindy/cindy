@@ -110,7 +110,7 @@
       "confirm": {
         "title": "Aggiornare Cindy su “{{name}}”?",
         "description": "Cindy si aggiornerà dalla versione {{from}} alla {{to}} e si riavvierà su quel dispositivo. Le connessioni remote si interromperanno brevemente.",
-        "busyWarning": "Le attività in esecuzione o il lavoro in background su quel dispositivo verranno interrotti dal riavvio.",
+        "busyWarning": "Su quel dispositivo sono in corso sessioni o operazioni in background. Le sessioni di conversazione idonee riprenderanno automaticamente dopo il riavvio; i comandi in background e la generazione in corso verranno interrotti.",
         "linuxPermissionHint": "Le installazioni Linux gestite potrebbero richiedere una password di sistema sul computer di destinazione.",
         "windowsPermissionHint": "Le installazioni in una cartella protetta potrebbero richiedere un'autorizzazione di sistema sul computer di destinazione.",
         "action": "Aggiorna ora"

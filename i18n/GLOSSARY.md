@@ -31,7 +31,7 @@
 | **Agent Notch** | 任务胶囊 | 任務膠囊 | `Agent Notch`（保留英文） | `Agent Notch`（保留英文） | `Agent Notch`（保留英文） | `Agent Notch`（保留英文） | `Agent Notch`（保留英文） | `Agent Notch`（保留英文） | `Agent Notch`（保留英文） | 任務膠囊 | 任务胶囊 | `Agent Notch`（保留英文） | Notch Agent | — |
 | **Agent session** | Agent 会话 | Agent 會話 | Agent セッション | Agent 세션 | session Agent | Sesión de Agent | Agent-Sitzung | Sessão do Agent | Sessão do Agent | Agent 會話 | Agent 会话 | Sesi Agent | Sessione Agent | zh-CN: 任务（仅当英文含 agent session）；zh-TW: 任務（仅当英文含 agent session）；zh-Hant-x-lzh: 差事（仅当英文含 agent session）；zh-Hans-x-lzh: 差事（仅当英文含 agent session）；ja: タスク（仅当英文含 agent session）；ko: 작업（仅当英文含 agent session）；es: Tarea（仅当英文含 agent session）；es: tarea（仅当英文含 agent session）；fr: Tâche（仅当英文含 agent session）；fr: tâche（仅当英文含 agent session）；de: Aufgabe（仅当英文含 agent session）；pt-PT: Tarefa（仅当英文含 agent session）；pt-PT: tarefa（仅当英文含 agent session）；pt-BR: Tarefa（仅当英文含 agent session）；pt-BR: tarefa（仅当英文含 agent session）；id: Tugas（仅当英文含 agent session）；id: tugas（仅当英文含 agent session） |
 | **Anthropic Messages** | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | `Anthropic Messages`（保留英文） | Messaggi Anthropic | — |
-| **Archive** | 归档 | 歸檔 | アーカイブ | 보관 | Archiver | Archivar | Archivieren | Arquivar | Arquivar | 封存 | 封存 | Arsipkan | Archivio | zh-TW: 封存 |
+| **Archive** | 归档 | 歸檔 | アーカイブ | 보관 | Archiver | Archivar | Archivieren | Arquivar | Arquivar | 封存 | 封存 | Arsipkan | Archivia | zh-TW: 封存 |
 | **Author** | 作者 | 作者 | 作成者 | 작성자 | auteur | Autor | Autor | Autor | Autor | 作者 | 作者 | Penulis | Autore | zh-CN: 提交者（仅当英文含 Author）；zh-CN: 提出者（仅当英文含 Author）；zh-TW: 提交者（仅当英文含 Author）；zh-TW: 提出者（仅当英文含 Author） |
 | **Auto-added** | 自动添加 | 自動新增 | 自動追加 | 자동 추가 | Ajouté automatiquement | Añadido automáticamente | Automatisch hinzugefügt | Adicionado automaticamente | Adicionado automaticamente | 自動新增 | 自动添加 | Ditambahkan otomatis | Aggiunto automaticamente | — |
 | **Auto-connect** | 自动连接 | 自動連線 | 自動接続 | 자동 연결 | Connexion automatique | Conexión automática | Automatisch verbinden | Ligação automática | Conexão automática | 自動連線 | 自动连接 | Sambungkan otomatis | Connessione automatica | — |
@@ -154,6 +154,8 @@
 | Agent session | it | sessione Agent | 句中出现时用小写，与意语句中不大写普通名词一致。 |
 | Agent session | it | sessioni Agent | 意语按性数变形，同一裁决下的屈折形。 |
 | Agent session | it | Sessione Agent | 句首或标题。 |
+| **Archive** | it | Archivia | 默认 |
+| Archive | it | archivia | 意大利语归档动词在句中小写，包括不定式和分词。 |
 | **Archive** | es | Archivar | 默认 |
 | Archive | es | archivar | 动词小写。 |
 | Archive | es | archivada | 已归档（阴性）。 |
@@ -390,6 +392,10 @@
 | Running | it | in esecuzione | 句中出现时用小写，与意语句中不大写普通名词一致。 |
 | Running | it | In corso | 状态标签用 In corso。 |
 | Running | it | in corso | 句中出现时用小写，与意语句中不大写普通名词一致。 |
+| **Session** | it | sessione | 默认 |
+| Session | it | sessioni | 意大利语复数。 |
+| Session | it | Sessione | 意大利语单数用于句首或界面标签。 |
+| Session | it | Sessioni | 意大利语复数用于句首或界面标签。 |
 | **Session** | zh-CN | 任务 | 默认 |
 | Session | zh-CN | 对话 | 指任务内人与 AI 交流的过程或其内容（对话区、对话正文、对话记录、继续对话） |
 | **Session** | zh-TW | 任務 | 默认 |
@@ -404,6 +410,11 @@
 | Session | pt-BR | tarefa | 句中使用小写首字母；标题仍可使用大写首字母。 |
 | **Session** | id | Tugas | 默认 |
 | Session | id | tugas | 印尼语 sentence case：该词在句中（非句首）出现时为小写。 |
+| **Sign-in** | it | Accesso | 默认 |
+| Sign-in | it | accesso | 意大利语登录名词在句中小写。 |
+| Sign-in | it | Accedi | 意大利语登录按钮或句首祈使式。 |
+| Sign-in | it | accedi | 意大利语句中祈使式。 |
+| Sign-in | it | accedere | 意大利语登录动词的不定式。 |
 | **Sign-in** | en | Sign-in | 默认 |
 | Sign-in | en | Sign in | 动词短语（句首/按钮）。 |
 | Sign-in | en | sign in | 动词短语（句中）。 |
