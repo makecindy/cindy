@@ -257,6 +257,10 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     failPendingSchedulerAutoResume: noop,
     publishUiSessionIntervention: noop,
     currentSessionCreationSignal: noop,
+    createOwnerBoundStartupSignal: (signals: (AbortSignal | undefined)[]) => ({
+      signal: AbortSignal.any(signals.filter((signal): signal is AbortSignal => !!signal)), close: noop,
+    }),
+    captureHostPersonalization: async () => {},
     captureDataOwnerBroadcastScope: noop,
     isDataOwnerBroadcastScopeCurrent: () => true,
     applyPersistedCindyMakeMarker: noop,
