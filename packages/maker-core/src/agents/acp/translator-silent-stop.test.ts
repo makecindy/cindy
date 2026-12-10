@@ -319,6 +319,48 @@ describe('AcpUpdateTranslator silent-stop detection', () => {
     expect(done?.silentStop).toBe(expectedSilentStop);
   });
 
+  it.each([
+    ['create_worker', 'dispatched=true', { ok: true, worker_id: 'w1', dispatched: true }, undefined],
+    ['create_worker', 'queued_message_id', { ok: true, worker_id: 'w1', queued_message_id: 'qm-1' }, undefined],
+    [
+      'create_worker',
+      'session-dispatch dispatched=true',
+      { ok: true, worker_id: 'w1', dispatch_outcome: { kind: 'session-dispatch', dispatched: true, wakeKind: 'queued' } },
+      undefined,
+    ],
+    ['create_worker', 'without initial task', { ok: true, worker_id: 'w1', initial_task_state: 'none' }, true],
+    [
+      'create_worker',
+      'failed dispatch_outcome',
+      { ok: true, worker_id: 'w1', dispatched: false, dispatch_outcome: { kind: 'session-dispatch', dispatched: false } },
+      true,
+    ],
+    ['create_worker', 'ok=false error receipt', { ok: false, errorCode: 'HOST_NOT_READY', dispatched: true }, true],
+    ['interrupt_worker', 'confirmed with stop_outcome=requested', { ok: true, queued_message_id: 'qm-2', stop_outcome: 'requested' }, undefined],
+    ['interrupt_worker', 'confirmed with stop_outcome=unsupported', { ok: true, queued_message_id: 'qm-3', stop_outcome: 'unsupported' }, undefined],
+    ['interrupt_worker', 'missing queued_message_id', { ok: true, stop_outcome: 'requested' }, true],
+    ['interrupt_worker', 'ok=false error receipt', { ok: false, queued_message_id: 'qm-4' }, true],
+  ] as const)('handles cindy_orca %s (%s) for silentStop', (toolName, _label, payload, expectedSilentStop) => {
+    const translator = createTranslator(['cindy_orca']);
+    translator.beginPrompt();
+    translator.handleUpdate({
+      sessionUpdate: 'tool_call',
+      toolCallId: `orca-${toolName}`,
+      name: `cindy_orca___${toolName}`,
+      status: 'in_progress',
+    });
+    translator.handleUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `orca-${toolName}`,
+      status: 'completed',
+      content: [{ type: 'content', content: { type: 'text', text: JSON.stringify(payload) } }],
+    });
+
+    const done = doneData(translator.finish({ stopReason: 'end_turn' }));
+    expect(done).toMatchObject({ status: 'completed', result: '' });
+    expect(done?.silentStop).toBe(expectedSilentStop);
+  });
+
   it('resets stray background text on beginPrompt so it cannot hide the next turn silent stop', () => {
     const translator = createTranslator();
     translator.handleUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Background update.' } });
