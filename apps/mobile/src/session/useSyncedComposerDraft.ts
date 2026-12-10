@@ -532,8 +532,14 @@ export function useSyncedComposerDraft(
     if (res && scope.handoffEdit === submitted) delete scope.handoffEdit;
     const tombstone = res && isDraftTextTombstone(res, submitted.text);
     if (scope.textEdit !== submitted || !res || tombstone) {
+      if (tombstone && res) recordSharedClear(scope, res.revision);
+      const supersededClear = tombstone && res && scope.textEdit && scope.textEdit !== submitted
+        ? scope.clearRevision : undefined;
+      const completedRevision = supersededClear ?? (res && (res.applied || res.draft) ? res.revision : undefined);
+      if (supersededClear !== undefined && current?.dirtyText && current.revision < supersededClear) {
+        writeSyncedComposerDraft(targetDeviceId, targetSessionKey, { ...current, revision: supersededClear }, { immediate: true });
+      }
       if (tombstone && res && scope.textEdit === submitted) {
-        recordSharedClear(scope, res.revision);
         const newerRemote = observed && observed.revision > res.revision
           ? observed
           : current && current.revision > res.revision && current.text.trim().length > 0
@@ -597,6 +603,7 @@ export function useSyncedComposerDraft(
         owner: authOwnerGeneration.getMobileAuthOwner(),
         deviceId: targetDeviceId,
         sessionKey: targetSessionKey,
+        ...(completedRevision !== undefined ? { revision: completedRevision } : {}),
         ...(wake ?? (tombstone ? {} : { forceTextFlush: true })),
       });
       return true;
@@ -1030,9 +1037,10 @@ export function useSyncedComposerDraft(
         }
         if (!res) writeOutcomeUncertain = !unsupportedDraftSyncDevices.has(targetDeviceId);
         if (res?.applied || res?.draft) completedRevision = res.revision;
-        const sharedWrite = localDraftScopes.get(scopeKey);
-        if (res && scopeEpochRef.current !== epoch && sharedWrite
+        const supersededTombstone = res && writeScope.textEdit !== submittedPending && isDraftTextTombstone(res, text);
+        if (res && authOwnerGeneration.isMobileAuthOwnerCurrent(owner) && (scopeEpochRef.current !== epoch || supersededTombstone)
           && settleSharedTextReceipt(targetDeviceId, targetSessionKey, submittedPending, res, baseRevision)) {
+          writeScope = undefined;
           return;
         }
         if (
@@ -1334,11 +1342,14 @@ export function useSyncedComposerDraft(
         return;
       }
       if (notice.type === 'text-write-finished') {
+        const scope = localDraftScopes.get(localDraftScopeKey(deviceId, sessionKey));
         const previousRevision = revisionRef.current;
-        if (notice.revision !== undefined) revisionRef.current = Math.max(revisionRef.current, notice.revision);
+        if (notice.revision !== undefined) {
+          localClearRevisionRef.current = Math.max(localClearRevisionRef.current, scope?.clearRevision ?? 0);
+          revisionRef.current = Math.max(revisionRef.current, notice.revision, localClearRevisionRef.current);
+        }
         const waitingForWriter = textFlushRef.current === 'waiting-for-writer';
         if (waitingForWriter) textFlushRef.current = 'idle';
-        const scope = localDraftScopes.get(localDraftScopeKey(deviceId, sessionKey));
         if (!scope?.textEdit && notice.revision !== undefined && !notice.forceTextFlush) {
           if (notice.replay) {
             applyRecord(deviceId, sessionKey, notice.replay.record, notice.replay.op, { persist: false, textOrigin: notice.replay.textOrigin });

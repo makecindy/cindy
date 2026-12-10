@@ -343,8 +343,11 @@ describe('useSyncedComposerDraft', () => {
     expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({ text: 'initial text', revision: 3 });
   });
 
-  it.each(['retained writer', 'unmounted writer'] as const)(
-    'keeps an edit queued across another same-session writer and a matching stale GET (%s)', async (mode) => {
+  it.each([
+    ['retained writer', 'accepted'], ['unmounted writer', 'accepted'],
+    ['retained writer', 'tombstoned'], ['unmounted writer', 'tombstoned'],
+  ] as const)(
+    'keeps an edit queued across another same-session writer and a matching stale GET (%s, %s)', async (mode, receipt) => {
       const deviceId = 'mac-mini';
       const sessionKey = 'shared-text-write';
       const draft = (text: string, revision: number) => ({ sessionKey, text, revision, updatedAt: revision * 1000, attachments: [] });
@@ -394,13 +397,18 @@ describe('useSyncedComposerDraft', () => {
       expect(writes).toHaveLength(1);
 
       const older = draft('older write', 2);
-      if (mode === 'retained writer') {
+      if (mode === 'retained writer' && receipt === 'accepted') {
         act(() => emitPush(deviceId, { sessionKey, op: 'setText', draft: older, revision: 2, updatedAt: 2000 }));
         expect.soft(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({ text: 'queued edit', dirtyText: true });
       }
       expect.soft(composers[1].text).toBe('queued edit');
-      await act(async () => { resolveWrite({ applied: true, revision: 2, draft: older }); });
+      await act(async () => {
+        resolveWrite(receipt === 'accepted'
+          ? { applied: true, revision: 2, draft: older }
+          : { applied: false, revision: 2, draft: null, clearedAt: 2000 });
+      });
       expect(writes).toEqual([{ text: 'older write', baseRevision: 1 }, { text: 'queued edit', baseRevision: 2 }]);
+      expect(composers[1].text).toBe('queued edit');
       expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({ text: 'queued edit', revision: 3 });
       expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBeUndefined();
     },
