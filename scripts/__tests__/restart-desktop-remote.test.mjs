@@ -1316,6 +1316,18 @@ test("devEnvPrefix turns provider sync on in the dev instance only when it is as
 	}
 });
 
+test("devEnvPrefix forwards the Orca team opt-in and clears stale values from a new macOS terminal", () => {
+	const on = { VITE_CINDY_ORCA_TEAM_MODE: "1" };
+	assert.ok(devEnvPrefix(on, "darwin").includes("VITE_CINDY_ORCA_TEAM_MODE='1'"));
+	assert.ok(devEnvPrefix(on, "win32").includes('set "VITE_CINDY_ORCA_TEAM_MODE=1"'));
+	assert.ok(!unsetKeys(darwinStaleDevEnvUnset(on)).includes("VITE_CINDY_ORCA_TEAM_MODE"));
+	for (const env of [{}, { VITE_CINDY_ORCA_TEAM_MODE: "0" }]) {
+		assert.ok(!devEnvPrefix(env, "darwin").includes("VITE_CINDY_ORCA_TEAM_MODE"));
+		assert.ok(!devEnvPrefix(env, "win32").includes("VITE_CINDY_ORCA_TEAM_MODE"));
+		assert.ok(unsetKeys(darwinStaleDevEnvUnset(env)).includes("VITE_CINDY_ORCA_TEAM_MODE"));
+	}
+});
+
 test("devEnvPrefix carries the Cindy Make test-window marker through restart", () => {
 	assert.equal(
 		devEnvPrefix({ XDT_CINDY_MAKE_TEST: "1" }, "darwin"),
