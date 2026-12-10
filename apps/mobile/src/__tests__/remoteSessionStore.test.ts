@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAKER_EVENT_BATCH_CHANNEL, SESSION_SYNC_CHANNEL } from '@cindy/device-link';
-import { clampLiveRowCreatedAt } from '@/session/messagePaging';
+import { clampLiveRowCreatedAt, listMessagesWithPayloadRetry } from '@/session/messagePaging';
+import { syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
 import { MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES } from '@/session/messageToolPayloadProjection';
 import { remoteRetryLabelKey } from '@/session/autoResumePresentation';
 import { remoteSessionStore, resolveSessionWriteDevices, sessionPendingWrites } from '@/session/remoteSessionStore';
@@ -2957,6 +2958,32 @@ describe('remoteSessionStore', () => {
       _count: undefined,
     })).toBe(false);
     expect(remoteSessionStore.isSessionMessageWindowSynced('s1', meta)).toBe(true);
+  });
+
+  const emptyPreviews = [undefined, null, '', '   '];
+  it.each([
+    ...emptyPreviews.flatMap(previous => emptyPreviews.map(next => ({ previous, next, reads: 0 }))),
+    { previous: 'old reply', next: 'new reply', reads: 1 },
+    { previous: 'old reply', next: '', reads: 1 },
+    { previous: null, next: 'new reply', reads: 1 },
+  ])('reads the raw latest page $reads time(s) on reopen for preview [$previous] → [$next]', async ({ previous, next, reads }) => {
+    const storedSession = session('s1', { source: 'bot', preview: previous, _count: { messages: 1 } });
+    const rows = [message('m1', 's1')];
+    remoteSessionStore.setMessages('s1', rows);
+    remoteSessionStore.markSessionMessagesSynced('s1', storedSession);
+    const listMessages = vi.fn(async () => rows);
+
+    await syncSessionMessageWindow({
+      isReopen: true,
+      storedSession,
+      readMetadata: async () => ({ ...storedSession, preview: next }),
+      isWindowSynced: meta => remoteSessionStore.isSessionMessageWindowSynced('s1', meta),
+      readLatest: () => listMessagesWithPayloadRetry(listMessages),
+      isCurrent: () => true,
+      commit: vi.fn(),
+    });
+
+    expect(listMessages).toHaveBeenCalledTimes(reads);
   });
 
   it('appends local mobile system cards as transient messages', () => {
