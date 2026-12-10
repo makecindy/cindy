@@ -206,25 +206,24 @@ it('reprojects each cached failure from its own read position after restarting o
   expect(projectChatRosterRow('alice', 'cn', restored).item.display.teammateActivity?.phase).toBe('error');
 });
 
-it('resolves cached join notices in the current language without fetching the roster again', async () => {
+it('resolves cached localized row previews in the current language without fetching the roster again', async () => {
   const language = i18n.language;
   await i18n.changeLanguage('zh-CN');
   try {
     const room: ChatSnapshot['room'] = { id: 'group', name: 'Group', kind: 'group', archived: false,
       created_at: '2026-10-01', updated_at: '2026-10-02', revision: 1, response_mode: 'all', speaking_mode: 'auto' };
     const row = chatRoomRow(room, { room, members: [], cursor: '1', messages: [{
-      id: 'join', seq: '1', authorId: 'member', author: { kind: 'human', name: 'Taylor' },
-      createdAt: '2026-10-02', deleted: false, threadRootId: null, origin: 'system',
-      content: [{ type: 'card', namespace: 'cindy.membership', schemaRevision: 1,
-        fallback: 'Taylor joined the group', data: { type: 'member.joined', displayName: 'Taylor' } }],
-    }] });
+      id: 'm1', seq: '1', authorId: 'self', author: { kind: 'human', name: 'Taylor' },
+      createdAt: '2026-10-02', deleted: false, threadRootId: null, origin: 'human',
+      content: [{ type: 'text', text: 'Hi' }],
+    }] }, 'self');
     await cacheChatRoster('alice', 'global', [row], [room.id]);
     const saved = disk.get('cindy.remoteResources.v1.alice')!;
     await clearRemoteResourceCache(); disk.set('cindy.remoteResources.v1.alice', saved);
     const restored = (await readCachedChatRoster('alice', 'global'))!.items[0];
     for (const [locale, expected] of [
-      ['en', 'Taylor joined the group'], ['ja', 'Taylorさんがグループに参加しました'],
-      ['ko', 'Taylor 님이 그룹에 참여했습니다'], ['zh-TW', 'Taylor 加入了群聊'], ['zh-CN', 'Taylor 加入了群聊'],
+      ['en', 'You: Hi'], ['ja', 'あなた: Hi'],
+      ['ko', '나: Hi'], ['zh-TW', '你：Hi'], ['zh-CN', '你：Hi'],
     ]) {
       await i18n.changeLanguage(locale);
       expect(resolveRemoteText(row.item.display.preview!, i18n.language)).toBe(expected);

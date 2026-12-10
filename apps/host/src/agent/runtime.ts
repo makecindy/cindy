@@ -733,9 +733,11 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     getObservedCodexUpstreamCapacity: undefined,
     subscribeCodexUpstreamCapacity: undefined,
     getCodexSubagentIdentity: undefined, armCodexHttpRecovery: undefined, registerCodexChildThreadForParent: undefined,
+    registerCodexReviewerRouteContext: undefined,
   } satisfies { [K in keyof AgentDeps]?: undefined };
   const codex = codexBinaryPath && codexModelResolvers
     ? new CodexAgent(explicitPorts<AgentDeps>({
+        codexReconnectSleepGate: undefined,
         ...PORTS_ONLY_CLAUDE_READS,
         ...PORTS_ONLY_PI_READS,
         ...PORTS_ONLY_CLAUDE_AND_PI_READ,
@@ -1102,7 +1104,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
       }
     }
   };
-  return { maker, agent, codex, pi, gatewayRestart, deferredCodexRestart: codexDeferred.service, refreshNativeMemoryAfterHold,
+  return { getRipgrepBinaryPath: runtimeConfigs.getRipgrepBinaryPath, maker, agent, codex, pi, gatewayRestart, deferredCodexRestart: codexDeferred.service, refreshNativeMemoryAfterHold,
     applyCodexSpawnConfigChangeWithRestart: codexDeferred.applyCodexSpawnConfigChangeWithRestart,
     codexCustomProviderHostChange: codexDeferred.customProviderHostChange,
     refreshCodexMcpEnvironment: codexDeferred.refreshMcpEnvironment,

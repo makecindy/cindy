@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { checkHostDeviceRegistrations, checkRegisteredOwners } from '../host-device-link-coverage.mjs';
 import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -190,6 +191,11 @@ test('local window and device settings keep their real owner', () => {
     'legacy-migration:get-state', 'local-themes:list', 'app:ready-for-bot', 'safe-storage-read', 'local-db:ensure-ready']) {
     assert.equal(owner({ channel, file: main('bootstrap-electron.ts') }), 'W', channel);
   }
+  const resume = classify({ channel: 'setup-migration:reload-resume', kind: 'invoke', file: main('setup-migration/register.ts') }, contract);
+  assert.deepEqual([resume.category, isWindowClass(resume), isHostWork(resume), isDebt(resume)], ['W', true, false, false]);
+  for (const neighbor of ['setup-migration:apply', 'setup-migration:preview', 'setup-migration:reload-resume-x']) {
+    assert.equal(owner({ channel: neighbor, file: main('setup-migration/register.ts') }), 'A', neighbor);
+  }
   for (const channel of ['ghosts:take-pending-install', 'setup-migration:state']) {
     const row = classify({ channel, file: main('bootstrap-electron.ts') }, contract);
     assert.deepEqual([row.category, row.sub, isWindowClass(row), isHostWork(row)], ['C', 'two-phase', true, false], channel);
@@ -368,6 +374,7 @@ test('reads the registrars the client-mode branch calls from the real bootstrap'
   const file = path.join(root, 'apps/desktop/src/main/bootstrap-electron.ts');
   const sf = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.ESNext, true);
   assert.ok(clientModeRegistrars(sf).has('registerComputerUseIpc'));
+  assert.equal(embeddedOnlyRegistrars(sf).has('registerSetupMigration'), false, 'setup-migration handlers must stay registered in client mode');
   const moved = ts.createSourceFile('x.ts', [
     'const registerMakerIpcsAfterSplash = async () => {',
     '  if (makerIpcsRegistered) return;',
@@ -803,6 +810,71 @@ test('scanIpcRegistrations resolves wrapper/object-map patterns and fails closed
   ]);
 });
 
+test('device-link and retained Desktop entries keep their individual owners', () => {
+  const expected = [
+    ...['maker:session:handoff', 'maker:session-in-turn', 'maker:machine:status', 'maker:model-catalog:read']
+      .map(channel => [channel, 'C', 'device-link']),
+    ...['maker:steer', 'maker:run', 'maker:list-customizations', 'maker:export-session-html',
+      'workspace:scan-at-resources', 'workspace:scan-slash-commands'].map(channel => [channel, 'legacy']),
+    ['media:read-image-bytes', 'B'],
+  ];
+  const rows = expected.map(([channel, category, sub]) => {
+    const registration = { channel, kind: 'invoke', file: main('example.ts') };
+    const row = { ...registration, ...classify(registration, new Set()) };
+    assert.equal(row.category, category, channel);
+    assert.equal(row.sub, sub, channel);
+    assert.equal(isHostWork(row), false, channel);
+    return row;
+  });
+  assert.deepEqual(checkRegisteredOwners(rows), []);
+  for (const row of rows) {
+    const regressed = rows.map(entry => entry === row ? { ...entry, category: 'A' } : entry);
+    assert.deepEqual(checkRegisteredOwners(regressed).map(issue => issue.startsWith(row.channel + ':')), [true]);
+  }
+  for (const channel of ['maker:run:new', 'maker:steer-next', 'workspace:scan-slash-commands-v2']) {
+    assert.equal(classify({ channel, kind: 'invoke', file: main('example.ts') }, new Set()).category, 'A');
+  }
+});
+
+test('remote coverage requires the Host registry and both delegated registrars', () => {
+  const ts = createRequire(import.meta.url)('typescript');
+  const host = `
+    function createHostDeviceLink() {
+      const ipcRegistry = { handle: (channel, handler) => registry.register(channel, args => handler(undefined, ...args)) };
+      registry.register('maker:session-in-turn', handler);
+      registry.register('maker:machine:status', handler);
+      registerSessionHandoffHandlers(ipcRegistry, deps);
+      registerHostUsageAndPluginChannels({ registry });
+    }`;
+  const handoff = `function registerSessionHandoffHandlers() { registry.handle('maker:session:handoff', handler); }`;
+  const catalog = `function registerHostUsageAndPluginChannels() { registry.register('maker:model-catalog:read', handler); }`;
+  const start = 'if (enabled) { function startDeviceLink() { createHostDeviceLink({ sessionHandoff, readMachineStatus }); } }';
+  function issues(hostSource, handoffSource = handoff, catalogSource = catalog, mainSource = start) {
+    const sources = {
+      'apps/host/src/main.ts': mainSource,
+      'apps/host/src/device-link.ts': hostSource,
+      'apps/host/src/device-link-usage-plugins.ts': catalogSource,
+      'apps/desktop/src/main/maker-ipc/sessionHandoffCore.ts': handoffSource,
+    };
+    return checkHostDeviceRegistrations(ts, file => ts.createSourceFile(file, sources[file], ts.ScriptTarget.Latest),
+      expr => ts.isStringLiteral(expr) ? [expr.text] : null);
+  }
+  assert.deepEqual(issues(host), []);
+  for (const channel of ['maker:session-in-turn', 'maker:machine:status']) {
+    assert.deepEqual(issues(host.replace(channel, 'some:other-channel')), [channel + ': missing Host device-link registration']);
+  }
+  for (const [channel, result] of [
+    ['maker:machine:status', issues(host, handoff, catalog, start.replace('readMachineStatus', 'otherPort'))],
+    ['maker:session:handoff', issues(host, handoff.replace('registry.handle', 'other.handle'))],
+    ['maker:session:handoff', issues(host.replace('Handlers(ipcRegistry', 'Handlers(otherRegistry'))],
+    ['maker:session:handoff', issues(host.replace('registry.register(channel, args => handler(undefined, ...args))', 'undefined'))],
+    ['maker:session:handoff', issues(host.replace('registry.register(channel,', 'otherRegistry.register(channel,'))],
+    ['maker:session:handoff', issues(host.replace('registry.register(channel,', 'registry.register(otherChannel,'))],
+    ['maker:model-catalog:read', issues(host, handoff, catalog.replace('registry.register', 'other.register'))],
+    ['maker:model-catalog:read', issues(host.replace('{ registry }', '{ otherRegistry }'))],
+  ]) assert.deepEqual(result, [channel + ': missing Host device-link registration']);
+});
+
 test('five global registrations incur debt across method forms and injected receiver names', () => {
   const root = fileURLToPath(new URL('../../', import.meta.url));
   const ts = createRequire(path.join(root, 'apps/desktop/package.json'))('typescript');
@@ -1199,16 +1271,25 @@ test('a renderer consuming an old invoke invalidates compatibility ownership, in
     'declare const ipc: { invoke(key: string): void; send(key: string): void };',
     'const key = "maker:" + "bot-delegation:cancel"; ipc.invoke(key); ipc.send(key);',
     'window.electronAPI.cancelOldDelegation();',
+    'window.electronAPI.localDb.orcaWorkflows.getByLeadSession("lead");',
   ].join('\n');
   const program = virtualProgram(ts, { [file]: source });
   const checker = program.getTypeChecker();
   const preload = ts.createSourceFile('preload.ts',
-    'const bridge = { cancelOldDelegation: () => ipcRenderer.invoke("maker:bot-delegation:cancel") }',
+    [
+      'const bridge = { cancelOldDelegation: () => ipcRenderer.invoke("maker:bot-delegation:cancel"),',
+      'getByLeadSession: (id: string) => ipcRenderer.invoke("local-db:orca-workflows:get-by-lead", id) }',
+    ].join('\n'),
     ts.ScriptTarget.ESNext, true);
   const { constValues } = createConstResolver(checker);
   const methods = preloadOwnershipMethods(ts, [preload], constValues);
-  const issues = localInvokeUses(ts, program.getSourceFile(file), checker, constValues, methods);
-  assert.deepEqual(issues.map(issue => issue.split(': 本机')[0]), ['plugin-publisher:cancel', 'maker:bot-delegation:cancel', 'maker:bot-delegation:cancel']);
+  const sourceFile = program.getSourceFile(file);
+  const localIssues = localContracts => localInvokeUses(ts, sourceFile, checker, constValues, methods, localContracts)
+    .map(issue => issue.split(': 本机')[0]);
+  const oldBridges = ['plugin-publisher:cancel', 'maker:bot-delegation:cancel', 'maker:bot-delegation:cancel'];
+  const leadTeam = 'local-db:orca-workflows:get-by-lead';
+  assert.deepEqual(localIssues(), [...oldBridges, leadTeam]);
+  assert.deepEqual(localIssues(new Set([leadTeam])), oldBridges);
 });
 
 test('registerMakerIpc wires the retired bot delegation registrar once', () => {

@@ -97,6 +97,30 @@ export function remoteResourceDiscoveryKey(
   return JSON.stringify(devices.map((device) => [device.deviceId, device.name, device.canOpen, device.state === 'offline']));
 }
 
+export function planRemoteHomeCollectionDiscovery(
+  targets: readonly RemoteResourceDiscoveryTarget[],
+  previous: readonly RemoteHomeCollection[],
+  validatedAt: ReadonlyMap<string, number>,
+  now: number,
+  reuseMs: number,
+): RemoteResourceDiscoveryTarget[] | null {
+  let hasActiveTarget = false;
+  const next = targets.map((target) => {
+    if (target.offline) return target;
+    const stamp = validatedAt.get(target.deviceId);
+    if (stamp !== undefined && now - stamp < reuseMs) {
+      return { ...target, offline: true };
+    }
+    hasActiveTarget = true;
+    return target;
+  });
+  if (hasActiveTarget) return next;
+  const namesByDeviceId = new Map(targets.map(({ deviceId, deviceName }) => [deviceId, deviceName]));
+  return previous.some((collection) => collection.targets.some(
+    (host) => !namesByDeviceId.has(host.deviceId) || namesByDeviceId.get(host.deviceId) !== host.deviceName,
+  )) ? next : null;
+}
+
 function clientDescriptor(locale?: string, group = false): RemoteResourceClientDescriptor {
   return {
     protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION,
@@ -375,6 +399,12 @@ export async function discoverRemoteHomeCollections(
     return [...byId.values()];
   };
   const discovered = targets.map(({ offline: _offline, ...target }) => ({ target, manifest: cachedManifest(target) as RemoteResourceManifestResponse | null }));
+  if (targets.every((target) => target.offline)) {
+    if (retrySignal?.aborted) throw new Error('Remote discovery superseded');
+    const collections = merge(discovered);
+    onProgress?.(collections, null);
+    return collections;
+  }
   const settled = await Promise.allSettled(targets.map(async ({ offline, ...target }, index) => {
     const manifest = offline ? cachedManifest(target) : await loadHomeManifest(invoke, target, locale, retrySignal);
     if (retrySignal?.aborted) throw new Error('Remote discovery superseded');

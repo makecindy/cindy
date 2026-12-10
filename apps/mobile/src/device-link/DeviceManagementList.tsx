@@ -1,6 +1,7 @@
 import { deviceDisplayName } from './deviceName';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
+import type { DeviceView } from '@cindy/device-link';
 import { useTranslation } from 'react-i18next';
 import {
   ArrowUpCircle,
@@ -22,6 +23,7 @@ import {
   visibleOfflineDeviceRows,
 } from '@/session/deviceManagementSections';
 import { SettingsGroup } from '@/session/SettingsGroupRows';
+import { useTaskRowSwipeWidth } from '@/session/useTaskRowSwipeWidth';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import {
   fontWeight,
@@ -34,6 +36,11 @@ import {
 } from '@/theme/tokens';
 import type { DeviceManagementListProps } from './DeviceManagementList.types';
 import { DeviceConnectionCard, deviceConnectionCardInfo } from './DeviceConnectionCard';
+
+type SwipeTranslation = Parameters<
+  NonNullable<React.ComponentProps<typeof ClassicSwipeable>['renderLeftActions']>
+>[1];
+type ReadableSwipeTranslation = SwipeTranslation & { __getValue?(): unknown };
 
 export function DeviceManagementList(props: DeviceManagementListProps) {
   const openRow = useRef<ClassicSwipeableMethods | null>(null);
@@ -50,10 +57,13 @@ export function DeviceManagementList(props: DeviceManagementListProps) {
     setRefreshing(true);
     void onRefresh().finally(() => setRefreshing(false));
   }, [onRefresh]);
-  const onWillOpen = (ref: ClassicSwipeableMethods | null) => {
+  const onWillOpen = useCallback((ref: ClassicSwipeableMethods | null) => {
     if (openRow.current !== ref) openRow.current?.close();
     openRow.current = ref;
-  };
+  }, []);
+  const onClose = useCallback((ref: ClassicSwipeableMethods | null) => {
+    if (openRow.current === ref) openRow.current = null;
+  }, []);
 
   return (
     <ScrollView
@@ -83,6 +93,7 @@ export function DeviceManagementList(props: DeviceManagementListProps) {
               key={row.device.deviceId}
               {...props}
               name={deviceDisplayName(row.device.deviceId, row.device.name, devices)}
+              onClose={onClose}
               onWillOpen={onWillOpen}
               row={row}
             />
@@ -102,6 +113,7 @@ export function DeviceManagementList(props: DeviceManagementListProps) {
               key={row.device.deviceId}
               {...props}
               name={deviceDisplayName(row.device.deviceId, row.device.name, devices)}
+              onClose={onClose}
               onWillOpen={onWillOpen}
               row={row}
             />
@@ -171,12 +183,15 @@ function SwipeActionButton({
   );
 }
 
-function DeviceRow({ row, name, onWillOpen, ...props }: DeviceManagementListProps & {
+function DeviceRow({ row, name, onClose, onWillOpen, ...props }: DeviceManagementListProps & {
   row: DeviceManagementListProps['rows'][number];
   name: string;
+  onClose(ref: ClassicSwipeableMethods | null): void;
   onWillOpen(ref: ClassicSwipeableMethods | null): void;
 }) {
   const ref = useRef<ClassicSwipeableMethods | null>(null);
+  const translationRef = useRef<ReadableSwipeTranslation | null>(null);
+  const { fullSwipeThreshold, onRowLayout } = useTaskRowSwipeWidth();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const { t } = useTranslation();
@@ -189,36 +204,61 @@ function DeviceRow({ row, name, onWillOpen, ...props }: DeviceManagementListProp
   const showWolAction = Boolean(wolTarget?.canWake) || wolPhase !== 'idle';
   const showWolUpgradeHint = !showWolAction && Boolean(wolTarget?.proxyUpdateRequired);
 
+  useEffect(() => {
+    const instance = ref.current;
+    return () => onClose(instance);
+  }, [onClose]);
+
+  const triggerAction = (action: (target: DeviceView) => void) => {
+    ref.current?.close();
+    onClose(ref.current);
+    action(row.device);
+  };
+
   return (
     <ClassicSwipeable
       ref={ref}
-      renderLeftActions={() => (
-        <SwipeActionButton
-          busy={busy}
-          deviceId={row.device.deviceId}
-          onPress={() => {
-            ref.current?.close();
-            onRename(row.device);
-          }}
-          remove={false}
-        />
-      )}
-      renderRightActions={() => (
-        <SwipeActionButton
-          busy={busy}
-          deviceId={row.device.deviceId}
-          onPress={() => {
-            ref.current?.close();
-            onDelete(row.device);
-          }}
-          remove
-        />
-      )}
-      overshootLeft={false}
-      overshootRight={false}
-      onSwipeableWillOpen={() => onWillOpen(ref.current)}
+      containerStyle={styles.swipeContainer}
+      renderLeftActions={(_progress, translation) => {
+        translationRef.current = translation as ReadableSwipeTranslation;
+        return (
+          <SwipeActionButton
+            busy={busy}
+            deviceId={row.device.deviceId}
+            onPress={() => triggerAction(onRename)}
+            remove={false}
+          />
+        );
+      }}
+      renderRightActions={(_progress, translation) => {
+        translationRef.current = translation as ReadableSwipeTranslation;
+        return (
+          <SwipeActionButton
+            busy={busy}
+            deviceId={row.device.deviceId}
+            onPress={() => triggerAction(onDelete)}
+            remove
+          />
+        );
+      }}
+      overshootLeft={!busy}
+      overshootRight={!busy}
+      onSwipeableClose={() => onClose(ref.current)}
+      onSwipeableWillOpen={(direction) => {
+        onWillOpen(ref.current);
+        if (busy) return;
+        const releaseTranslation = translationRef.current?.__getValue?.();
+        if (typeof releaseTranslation !== 'number' || !Number.isFinite(releaseTranslation)) return;
+        if (direction === 'left' && releaseTranslation >= fullSwipeThreshold) {
+          triggerAction(onRename);
+          return;
+        }
+        if (direction === 'right' && -releaseTranslation >= fullSwipeThreshold) {
+          triggerAction(onDelete);
+        }
+      }}
     >
-      <View style={styles.row}>
+      <View onLayout={onRowLayout} style={styles.row}>
         <Pressable
           accessibilityLabel={info.label}
           accessibilityRole="button"
@@ -301,6 +341,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     fontWeight: fontWeight.regular,
     lineHeight: lineHeight.caption,
   },
+  swipeContainer: { backgroundColor: colors.surfaceChip },
   row: { backgroundColor: colors.surfaceElevated },
   updateAction: { alignSelf: 'flex-end', justifyContent: 'center', minHeight: 44, marginHorizontal: spacing.lg },
   updatePill: {

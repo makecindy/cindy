@@ -103,3 +103,6 @@ export * from "./composerDraft.js";
 export { remoteVoiceExitIntent } from "./voiceExitIntent.js";
 
 export { StallDiagnostics, diagnosticChannel, diagnosticRef, diagnosticOperation, shortDeviceRef } from './stallDiagnostics.js';
+
+export * from "./viewPackageTransfer.js";
+export * from "./viewPackageCache.js";

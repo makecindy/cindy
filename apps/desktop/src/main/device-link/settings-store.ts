@@ -27,6 +27,7 @@ export interface DeviceLinkSettings {
   lastKnownDeviceNames: Record<string, string>;
   peerPathPreferences?: Record<string, 'direct' | 'relay'>;
   sshAccessEnabled?: boolean;
+  sharedTaskGuestDelegation?: boolean;
   remoteControlRevocationVersion?: number;
   controllerRevocationSeq?: number;
   controllerRevocationFloor?: number;
@@ -69,6 +70,7 @@ function inspectDeviceLinkSettings() {
       wolTrustedProxyDeviceIdsByAccount: (value) =>
         isSettingsObject(value) && Object.values(value).every((list) => isSettingStringList(list)),
       sshAccessEnabled: isSettingBoolean,
+      sharedTaskGuestDelegation: isSettingBoolean,
       revokedControllers: isSettingStringList, disabledControlDeviceIds: isSettingStringList,
       lastKnownDeviceNames: (value) => isSettingsObject(value) && Object.values(value).every((name) => typeof name === 'string'),
       remoteControlRevocationVersion: (value) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0,
@@ -128,6 +130,7 @@ function normalize(raw: unknown): DeviceLinkSettings {
     lastKnownDeviceNames: normalizeDeviceNameMap(r.lastKnownDeviceNames),
     ...optional('peerPathPreferences', normalizePeerPathPreferences(r.peerPathPreferences)),
     ...(typeof r.sshAccessEnabled === 'boolean' ? { sshAccessEnabled: r.sshAccessEnabled } : {}),
+    ...(r.sharedTaskGuestDelegation === true ? { sharedTaskGuestDelegation: true } : {}),
     ...optional('remoteControlRevocationVersion', normalizeRevocationVersion(r.remoteControlRevocationVersion)),
     ...optional('controllerRevocationSeq', controllerRevocationSeq),
     ...optional('controllerRevocationFloor', controllerRevocationFloor),

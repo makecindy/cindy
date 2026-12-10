@@ -30,15 +30,19 @@ import { physicalWorktreeKey, withWorktreeResourceLock } from './resourceLock';
 import { removeDirectoryWithBoundedRetries } from './removeDirectory';
 import { reapAbandonedWorktreeRuntimeLeases } from './runtimeLeases';
 import { isManagedWorktreePath } from './safety';
+import { createLogger } from '../logger';
 import {
   assertManagedResourcePath, assertWorktreeGitIdentity,
   gitMetadataUsable, isSameDirectoryIdentity, isUnprovableLegacyDirectoryIdentity,
+  WorktreeGitLockError,
 } from './resourceSafety';
 import { isManagedWorktreeBranchForName } from '../../shared/managedWorktreeBranches';
 import * as store from './worktreeStore';
 import type { WorktreeMeta } from './types';
 import { withLegacyWorktreeRuntimeGuard } from './legacyRuntimeGuard';
 import { withWorktreeRecycleSlot } from './recycleQueue';
+
+const log = createLogger('worktreeManagedRecycle');
 
 export interface ManagedRecycleOptions {
   canRemove?: () => Promise<boolean>;
@@ -209,6 +213,7 @@ async function recycleManagedWorktreeInSlot(meta: WorktreeMeta, options: Managed
       record.directoryIdentity = (await directoryIdentity(meta.path)) ?? undefined;
       await writeRecycleRecord(record);
     }
+    if (record.losslessVerify?.preserveBranch) return false;
     const policy = recyclePolicy(record);
     if (policy.state === 'paused' || policy.state === 'kept') return false;
     const startedAt = performance.now();
@@ -363,7 +368,25 @@ async function recycleManagedWorktreeInSlot(meta: WorktreeMeta, options: Managed
       await unregisterResource(meta);
       return true;
     } catch (error) {
-      return defer(await classifyRecycleFailure(meta, record, error));
+      const reason = await classifyRecycleFailure(meta, record, error);
+      const result = await defer(reason);
+      const directCode = (error as NodeJS.ErrnoException | null)?.code;
+      const causeCode = (error as { cause?: { code?: unknown } } | null)?.cause?.code;
+      const errorCode = typeof directCode === 'string'
+        ? directCode
+        : typeof causeCode === 'string'
+          ? causeCode
+          : undefined;
+      log.warn('worktree recycle attempt failed', {
+        resourceId: record.id,
+        phase: record.phase,
+        reason,
+        state: record.retryPolicy?.state ?? 'retrying',
+        failures: record.retryPolicy?.failures ?? record.attempts,
+        ...(error instanceof WorktreeGitLockError ? { lockName: error.lockName } : {}),
+        ...(errorCode ? { errorCode } : {}),
+      });
+      return result;
     }
   }));
 }

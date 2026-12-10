@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { inspectRemovalPreview, listBranches, suggestName } from '../../../desktop/src/main/worktree/WorktreeManager.js';
+import { inspectRemovalPreview, listBranches, listWorktreeSparseProfiles, suggestName } from '../../../desktop/src/main/worktree/WorktreeManager.js';
 import { readOriginDefaultBranch } from '../../../desktop/src/main/worktree/branchSync.js';
 import { inspectGitOperationStateInDir } from '../../../desktop/src/main/worktree/conflictSnapshot.js';
 import { type gitExec } from '../../../desktop/src/main/worktree/gitExec.js';
@@ -125,6 +125,9 @@ export function createWorktreeBrowseReads(profileDir: string) {
       const branches = await listBranches(repo, boundedGit(budget));
       const remoteDefaultBranch = await readOriginDefaultBranch(repo, { ...budget, readOnly: true });
       return { ...branches, remoteDefaultBranch };
+    },
+    listSparseProfiles(repo: string) {
+      return listWorktreeSparseProfiles(repo);
     },
     async suggestName(repo: string, input: BrowseScope, budget: ReadOnlyGitBudget) {
       await assertReadOnlyGitReady(repo, budget);

@@ -55,6 +55,7 @@ import {
   type ModelGroupSource,
   type ModelGroupsConfig,
   type ModelGroupSelection,
+  type ModelGroupSourceRowEdit,
   type ModelGroupSourceRoute,
   type ModelGroupStrategy,
 } from '../../../shared/modelGroups';
@@ -68,6 +69,7 @@ import {
   SourceRouteRow,
   useSourceOptions,
 } from './ModelGroupsAutoRoutes';
+import type { ProviderTaskRouteIndex } from './providerTaskRows';
 import { modelGroupsSettings } from './ModelGroupsSection.settings-search';
 import { ModelGroupsOverview } from './ModelGroupsOverview';
 import { EditableRouteTitle, RouteNoteRow, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, TierSelect, WeightInput, type RouteKind } from './ModelGroupRowControls';
@@ -197,19 +199,24 @@ export function ModelGroupsSection(props: {
   scrollRef?: RefObject<HTMLDivElement | null>;
   focusProvider?: { providerId: string; at: number } | null;
   focusRoute?: { routeId: string; at: number } | null;
+  focusBuddyDevice?: { deviceId: string } | null;
   providerOpener?: ProviderOpener | null;
+  taskRouteIndex?: ProviderTaskRouteIndex;
 }) {
   return (
     <ProviderOpenerContext.Provider value={props.providerOpener ?? null}>
-      <ModelGroupsSectionBody scrollRef={props.scrollRef} focusProvider={props.focusProvider} focusRoute={props.focusRoute} />
+      <ModelGroupsSectionBody scrollRef={props.scrollRef} focusProvider={props.focusProvider} focusRoute={props.focusRoute}
+        focusBuddyDevice={props.focusBuddyDevice} taskRouteIndex={props.taskRouteIndex} />
     </ProviderOpenerContext.Provider>
   );
 }
 
-function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
+function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute, focusBuddyDevice, taskRouteIndex }: {
   scrollRef?: RefObject<HTMLDivElement | null>;
   focusProvider?: { providerId: string; at: number } | null;
   focusRoute?: { routeId: string; at: number } | null;
+  focusBuddyDevice?: { deviceId: string } | null;
+  taskRouteIndex?: ProviderTaskRouteIndex;
 }) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
@@ -345,11 +352,17 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
     }
     setView({ kind: 'list' });
   }, [focusRouteAt, loaded, focusRoute, userRoutes, sourceRoutes, config.routes]);
+  const handledBuddyFocus = useRef<typeof focusBuddyDevice>(null);
+  useEffect(() => {
+    if (!focusBuddyDevice || handledBuddyFocus.current === focusBuddyDevice) return;
+    handledBuddyFocus.current = focusBuddyDevice;
+    setView({ kind: 'buddies', id: focusBuddyDevice.deviceId });
+  }, [focusBuddyDevice]);
   const captureScroll = useSettingsSubpageScroll(scrollRef, subpageOpen ? 1 : 0, activation);
 
-  const save = useCallback(async (change: (latest: ModelGroupsConfig) => ModelGroupsConfig) => {
+  const save = useCallback(async (change: (latest: ModelGroupsConfig) => ModelGroupsConfig, rowEdit?: ModelGroupSourceRowEdit) => {
     try {
-      await saveModelGroups(change);
+      await saveModelGroups(change, rowEdit);
       return true;
     } catch (error) {
       log.warn('save failed', error);
@@ -514,6 +527,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider, focusRoute }: {
         config={config}
         options={sourceOptions}
         localProvidersLoaded={localProvidersLoaded}
+        taskRouteIndex={taskRouteIndex}
         save={save}
         onBack={back}
         switchingKind={switchingKind}

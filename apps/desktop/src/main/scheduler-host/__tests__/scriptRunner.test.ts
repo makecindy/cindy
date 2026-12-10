@@ -16,12 +16,16 @@ const getSessionRowSnapshotStrict = vi.hoisted(() => vi.fn());
 const getManagedWorktreeReadinessForSession = vi.hoisted(() =>
   vi.fn<() => Promise<'ready' | 'gone' | 'retry'>>(async () => 'ready'),
 );
+const ensureAttachedWorktreeReadyForSession = vi.hoisted(() =>
+  vi.fn<() => Promise<{ status: 'ready' } | { status: 'retry'; worktreePath?: string }>>(async () => ({ status: 'ready' })),
+);
 vi.mock('../../localDb/ipc/sessions', () => ({
   restoreArchivedSessionForSend,
   getSessionRowSnapshotStrict,
 }));
 vi.mock('../../worktree/restore', () => ({
   getManagedWorktreeReadinessForSession,
+  ensureAttachedWorktreeReadyForSession,
 }));
 const readTaskMoveStateSafely = vi.hoisted(() => vi.fn<(id: string) => unknown>(() => null));
 vi.mock('../../task-migration/moveFence', async (importOriginal) => ({
@@ -37,7 +41,8 @@ vi.mock('node:child_process', async (importOriginal) => {
   };
 });
 
-vi.mock('../pre-run-hook', () => ({
+vi.mock('../pre-run-hook', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../pre-run-hook')>()),
   executePreRunHook: executePreRunHookMock,
   buildSkipResultText: (hook: { exitCode?: number | null }) => `exit ${hook.exitCode ?? '?'}`,
   formatPreRunHookFailure: (hook: { error?: string; exitCode?: number | null }) =>
@@ -47,7 +52,16 @@ vi.mock('../pre-run-hook', () => ({
 }));
 
 vi.mock('../../localDb/schema', () => ({
-  sessions: { id: 'id' },
+  sessions: {
+    id: 'id',
+    status: 'status',
+    workingDir: 'workingDir',
+    worktreePath: 'worktreePath',
+    remoteHostId: 'remoteHostId',
+    source: 'source',
+    orcaRole: 'orcaRole',
+    orcaRemoteLead: 'orcaRemoteLead',
+  },
 }));
 
 
@@ -123,6 +137,8 @@ describe('ScriptScheduleRunner', () => {
     getSessionRowSnapshotStrict.mockReset();
     getManagedWorktreeReadinessForSession.mockReset();
     getManagedWorktreeReadinessForSession.mockResolvedValue('ready');
+    ensureAttachedWorktreeReadyForSession.mockReset();
+    ensureAttachedWorktreeReadyForSession.mockResolvedValue({ status: 'ready' });
     killProcessTreeMock.mockClear();
   });
 
@@ -252,6 +268,7 @@ describe('ScriptScheduleRunner', () => {
   it('restores an archived script owner and leaves it active after an idle check', async () => {
     const owner = { status: 'archived' };
     const db = { select: () => ({ from: () => ({ where: () => ({ limit: async () => [owner] }) }) }) };
+    getSessionRowSnapshotStrict.mockImplementation(async () => ({ ...owner }));
     restoreArchivedSessionForSend.mockImplementation(async () => { owner.status = 'active'; });
     executePreRunHookMock.mockImplementation(async () => {
       expect(owner.status).toBe('active');
@@ -1274,6 +1291,159 @@ describe('ScriptScheduleRunner', () => {
         expect(executePreRunHookMock).not.toHaveBeenCalled();
       }
       expect(spawnMock).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { status: 'ready' as const, expectsRun: true },
+      { status: 'retry' as const, expectsRun: false },
+    ])('restores an attached managed worktree before script pre-run hook (status=$status)', async ({ status, expectsRun }) => {
+      const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-script-attached-'));
+      tempRoots.push(tempRoot);
+      const repoDir = path.join(tempRoot, 'repo');
+      await fs.mkdir(repoDir, { recursive: true });
+      const attachedWorktree = path.join(repoDir, '.cindy-worktrees', 'attached-task');
+      const fullOwnerRow: Record<string, unknown> = {
+        status: 'active',
+        workingDir: repoDir,
+        worktreePath: attachedWorktree,
+        remoteHostId: null,
+        source: null,
+        orcaRole: null,
+        orcaRemoteLead: null,
+      };
+      const db = {
+        select: (fields: Record<string, string>) => ({
+          from: () => ({
+            where: () => ({
+              limit: async () => [
+                Object.fromEntries(Object.entries(fields).map(([key, col]) => [key, fullOwnerRow[col]])),
+              ],
+            }),
+          }),
+        }),
+      };
+      getSessionRowSnapshotStrict.mockResolvedValue(fullOwnerRow);
+      ensureAttachedWorktreeReadyForSession.mockResolvedValue(
+        status === 'ready' ? { status: 'ready' } : { status: 'retry', worktreePath: attachedWorktree },
+      );
+      executePreRunHookMock.mockResolvedValue({
+        decision: 'skip',
+        exitCode: 2,
+        durationMs: 1,
+        stdout: '',
+        stderr: '',
+        timedOut: false,
+      });
+
+      const runner = new ScriptScheduleRunner({
+        broker: { call: vi.fn() },
+        logger: {},
+        getDb: () => db as never,
+        scheduler: { pause: vi.fn() } as never,
+      });
+
+      const call = runner.fire(
+        {
+          ...schedule(),
+          targetSessionId: `script-attached-${status}`,
+          workingDir: repoDir,
+          preRunHook: { command: 'node check.mjs' },
+        },
+        { runId: `run-attached-${status}`, firedAt: 1, signal: new AbortController().signal },
+      );
+
+      if (expectsRun) {
+        await expect(call).resolves.toMatchObject({ skipped: true });
+        expect(ensureAttachedWorktreeReadyForSession).toHaveBeenCalledWith(`script-attached-${status}`, repoDir);
+        expect(executePreRunHookMock).toHaveBeenCalledWith(expect.objectContaining({ cwd: repoDir }));
+      } else {
+        await expect(call).rejects.toThrow(/worktree could not be restored/i);
+        expect(ensureAttachedWorktreeReadyForSession).toHaveBeenCalledWith(`script-attached-${status}`, repoDir);
+        expect(executePreRunHookMock).not.toHaveBeenCalled();
+      }
+      expect(spawnMock).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { relation: 'separate-project', expectsFallback: true },
+      { relation: 'same-dir', expectsFallback: false },
+      { relation: 'child-dir', expectsFallback: false },
+    ] as const)('handles missing non-managed owner directory for $relation without mkdir', async ({ relation, expectsFallback }) => {
+      priorUserDataDir = getUserDataDir();
+      const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-script-ext-fallback-'));
+      tempRoots.push(tempRoot);
+      const ownerRoot = path.join(tempRoot, 'owners', 'owner-1');
+      await fs.mkdir(ownerRoot, { recursive: true });
+      configureUserDataDir(tempRoot);
+      ownerPathSpy = vi.spyOn(appSessionState, 'ownerScopedUserDataPath').mockImplementation((...parts: string[]) =>
+        path.join(ownerRoot, ...parts),
+      );
+
+      const separateDir = path.join(tempRoot, 'separate-project');
+      await fs.mkdir(separateDir, { recursive: true });
+      const missingExternalDir = path.join(tempRoot, 'removed-external-worktree');
+      const scriptWorkingDir =
+        relation === 'separate-project'
+          ? separateDir
+          : relation === 'same-dir'
+            ? missingExternalDir
+            : path.join(missingExternalDir, 'packages', 'app');
+
+      const owner = { status: 'active', workingDir: missingExternalDir, remoteHostId: null };
+      const db = { select: () => ({ from: () => ({ where: () => ({ limit: async () => [owner] }) }) }) };
+      getSessionRowSnapshotStrict.mockResolvedValue(owner);
+      executePreRunHookMock.mockResolvedValue({
+        decision: 'skip',
+        exitCode: 2,
+        durationMs: 1,
+        stdout: '',
+        stderr: '',
+        timedOut: false,
+      });
+
+      const runner = new ScriptScheduleRunner({
+        broker: { call: vi.fn() },
+        logger: {},
+        getDb: () => db as never,
+        scheduler: { pause: vi.fn() } as never,
+      });
+
+      const call = runner.fire(
+        {
+          ...schedule(),
+          targetSessionId: `script-ext-owner-${relation}`,
+          workingDir: scriptWorkingDir,
+          preRunHook: { command: 'node check.mjs' },
+        },
+        { runId: `run-ext-${relation}`, firedAt: 1, signal: new AbortController().signal },
+      );
+
+      if (expectsFallback) {
+        await expect(call).resolves.toMatchObject({ skipped: true });
+        expect(executePreRunHookMock).toHaveBeenCalledWith(
+          expect.objectContaining({ cwd: scriptWorkingDir }),
+        );
+      } else {
+        await expect(call).rejects.toThrow(/working directory does not exist/i);
+        expect(executePreRunHookMock).not.toHaveBeenCalled();
+      }
+      await expect(fs.stat(missingExternalDir)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(spawnMock).not.toHaveBeenCalled();
+    });
+
+    it('diagnoses script spawn ENOENT as missing working directory instead of spawn /bin/sh ENOENT', async () => {
+      const missingDir = path.join(os.tmpdir(), `cindy-script-missing-cwd-${process.pid}-${Date.now()}`);
+      const child = childProcess();
+      spawnMock.mockReturnValue(child);
+      const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {} });
+      const pending = runner.fire(
+        { ...schedule(), workingDir: missingDir },
+        { runId: 'run-missing-cwd', firedAt: 1, signal: new AbortController().signal },
+      );
+      await vi.waitFor(() => expect(spawnMock).toHaveBeenCalled());
+      child.emit('error', Object.assign(new Error('spawn /bin/sh ENOENT'), { code: 'ENOENT' }));
+      child.emit('close', null);
+      await expect(pending).rejects.toThrow(`script spawn failed: working directory does not exist: ${missingDir}`);
     });
   });
 

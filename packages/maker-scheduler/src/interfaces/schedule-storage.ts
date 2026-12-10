@@ -35,5 +35,10 @@ export interface ScheduleStorage {
     scheduleId: string,
     excludeRunId: string,
   ): Promise<TransientPrecheckOutageState>;
+  ownsPersistedPersistentBackoff?(
+    scheduleId: string,
+    expectedNextFireAt: number,
+    excludeRunId?: string,
+  ): Promise<boolean>;
   pruneOldSkippedRuns?(olderThanMs: number, keepPerSchedule?: number): Promise<number>;
 }

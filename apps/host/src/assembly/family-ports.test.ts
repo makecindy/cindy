@@ -4,7 +4,7 @@ import { createHostAssemblyContext, type HostAssemblySources } from './context.t
 
 test('context construction and repeated access preserve each family source read', () => {
   const reads: string[] = [];
-  const eager = ['profileDir', 'backgroundTaskControl', 'chatEmbedding', 'github', 'goal', 'imBindings', 'ownerLocationResets', 'sessionStop'] as const;
+  const eager = ['profileDir', 'backgroundTaskControl', 'chatEmbedding', 'github', 'goal', 'imBindings', 'messageTurn', 'ownerLocationResets', 'sessionStop'] as const;
   const values = Object.fromEntries(eager.map(key => [key, { key }]));
   const sources = new Proxy({} as HostAssemblySources, {
     get(_target, key: string) { reads.push(key); return values[key]; },
@@ -12,7 +12,7 @@ test('context construction and repeated access preserve each family source read'
   const ctx = createHostAssemblyContext(sources);
   assert.deepEqual(reads.splice(0), eager);
   for (const key of eager) assert.equal(ctx[key], values[key]);
-  for (const key of ['agentBinaries', 'auxiliaryModels', 'billing', 'botResources', 'claudeOAuth', 'learn', 'ownerIngress',
+  for (const key of ['agentBinaries', 'auxiliaryModels', 'billing', 'botResources', 'claudeOAuth', 'groupMessageEditor', 'learn', 'ownerIngress',
     'pluginAuthor', 'profile', 'providerCatalog', 'providerCustom', 'subscriptionPoolQuota'] as const) {
     void ctx[key];
     void ctx[key];

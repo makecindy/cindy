@@ -18,6 +18,7 @@ import { app, BrowserWindow, dialog, ipcMain } from 'electron';
 import type { OpenDialogOptions } from 'electron';
 import { and, desc, eq, gt, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 
+import { isHostClientMode } from '../../host-client-mode.js';
 import { getDbClient, tryGetDbClient } from '../client/current';
 import { flushAssistantSamplingMetadata } from '../../messagePersistBroadcaster.desktop.js';
 import { notifyAgentIslandCompanionChanged } from '../agentIslandSessionPatch.js';
@@ -1145,6 +1146,11 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     return updateBotProfile(raw, undefined, validateBotCapabilityAdditions);
   });
 
+  ipcMain.handle('local-db:bots:retry-invitation', async (event, raw: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    await updateBotProfile({ id: readText(raw, 'botId', 128, true), retryInvitation: true });
+  });
+
   createBotCanonicalSessionImpl = createBotCanonicalSessionCore({
     captureOwner: () => ({ ...captureBotOperationOwner(), client: getDbClient() }),
     readPrimaryRoute: config => readEffectiveBotPrimaryRoute(config),
@@ -1256,7 +1262,10 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
 
   ipcMain.handle('local-db:bots:dm-thread:ensure', async (event, raw: unknown) => {
     const remote = isDeviceLinkInvoke();
-    if (!remote) assertTrustedAppRendererEvent(event);
+    if (!remote) {
+      assertTrustedAppRendererEvent(event);
+      if (isHostClientMode()) throwIpcError('UNSUPPORTED_CAPABILITY', 'Creating or reopening a topic requires the buddy’s permission writer');
+    }
     const body = requireObject(raw, 'body');
     const botId = readText(body.botId, 'botId', 128, true);
     if (remote && await readRemoteBotSessionAccess(botId, 'bot') !== 'visible') throwIpcError('NOT_FOUND', 'Bot 不存在');
@@ -1269,7 +1278,10 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
   });
   ipcMain.handle('local-db:bots:dm-thread:list', async (event, raw: unknown) => {
     const remote = isDeviceLinkInvoke();
-    if (!remote) assertTrustedAppRendererEvent(event);
+    if (!remote) {
+      assertTrustedAppRendererEvent(event);
+      if (isHostClientMode()) throwIpcError('UNSUPPORTED_CAPABILITY', 'Listing topics requires the writer for pending message settlements');
+    }
     const body = requireObject(raw, 'body');
     const botId = readText(body.botId, 'botId', 128, true);
     if (remote && await readRemoteBotSessionAccess(botId, 'bot') !== 'visible') throwIpcError('NOT_FOUND', 'Bot 不存在');
