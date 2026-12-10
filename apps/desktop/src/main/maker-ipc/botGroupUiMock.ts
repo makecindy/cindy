@@ -98,9 +98,9 @@ function withPersonalMentionUiMock(service: BotGroupChatService, deps: BotGroupC
     watcher.on('error', () => watcher.close());
     app.once('will-quit', () => watcher.close());
   }
-  const get = (id: string) => {
+  const get = (id: unknown) => {
     const stage = readMentionStage();
-    return stage === undefined || !isMentionQaGroup(id) ? undefined : groupMentionQaFixture(id, stage);
+    return stage === undefined || typeof id !== 'string' || !isMentionQaGroup(id) ? undefined : groupMentionQaFixture(id, stage);
   };
   return {
     ...service,

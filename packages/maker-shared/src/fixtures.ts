@@ -620,7 +620,7 @@ export function groupMentionQaFixture(id: GroupMentionQaId, stage: number): {
     const sequence = messages.length + 1;
     const authorBotId = author === 'Alex' ? 'qa-self' : author === 'Nana' ? 'qa-nana' : 'qa-lin';
     messages.push({
-      id: messageId, sequence, kind: 'message', authorKind: 'user', authorBotId, authorActorId: authorBotId,
+      id: messageId, sequence, kind: 'message', authorKind: 'user', authorBotId,
       authorName: author, isSelf: author === 'Alex', content: text, mentions: { all: false, botIds: mentioned ? ['qa-self'] : [] },
       noticeCode: null, planId: null, files: [], attachments: [], createdAt: at + sequence * 1000,
     });
