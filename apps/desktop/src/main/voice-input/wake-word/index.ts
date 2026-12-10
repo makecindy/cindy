@@ -1,0 +1,48 @@
+import { app, ipcMain } from 'electron';
+
+import { assertTrustedAppRendererEvent } from '../../security/trustedAppRenderer.js';
+import { subscribeBotProfilesChanged } from '../../maker-ipc/botProfilesChangedSignal.js';
+import { onAppSessionCommitted, onAppSessionInvalidated } from '../../appSessionState.js';
+import type { VoiceInputSettings } from '../../../shared/voiceInputData.js';
+import { WAKE_WORD_CHANNELS, type WakeWordTiming } from '../../../shared/wakeWordIpc.js';
+import { getWakeWordService, isWakeWordMainWindowSender } from './service.js';
+
+let registered = false;
+
+export function registerWakeWordIpc(deps: { getSettings(): VoiceInputSettings }): void {
+  if (registered) return;
+  registered = true;
+  const service = getWakeWordService();
+  service.applySettings(deps.getSettings());
+  subscribeBotProfilesChanged(() => service.applySettings(deps.getSettings()));
+  onAppSessionInvalidated(() => service.setPaused('account', true));
+  onAppSessionCommitted(() => {
+    service.setPaused('account', false);
+    service.applySettings(deps.getSettings());
+  });
+
+  ipcMain.handle(WAKE_WORD_CHANNELS.getStatus, (event) => {
+    assertTrustedAppRendererEvent(event);
+    return service.getStatus();
+  });
+
+  ipcMain.on(WAKE_WORD_CHANNELS.audio, (event, pcm: unknown) => {
+    if (!isWakeWordMainWindowSender(event.sender)) return;
+    service.feed(pcm);
+  });
+
+  ipcMain.on(WAKE_WORD_CHANNELS.timing, (event, timing: WakeWordTiming) => {
+    if (!isWakeWordMainWindowSender(event.sender)) return;
+    if (!timing || typeof timing !== 'object') return;
+    service.recordTiming(timing);
+  });
+
+  ipcMain.on(WAKE_WORD_CHANNELS.captureError, (event, message: unknown) => {
+    if (!isWakeWordMainWindowSender(event.sender)) return;
+    service.captureFailed(typeof message === 'string' ? message.slice(0, 200) : 'microphone');
+  });
+
+  app.once('before-quit', () => service.shutdown());
+}
+
+export { getWakeWordService } from './service.js';

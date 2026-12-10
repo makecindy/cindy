@@ -3518,7 +3518,8 @@
         "conversation": "Conversa por voz",
         "shared": "Reconhecimento e áudio partilhados",
         "dictionary": "Dicionário pessoal de voz",
-        "dictation": "Ditado por voz"
+        "dictation": "Ditado por voz",
+        "wakeWord": "Voice wake word"
       },
       "serviceSource": {
         "label": "Serviço de voz",
@@ -3987,6 +3988,38 @@
         "secondarySpeechHint": "Usado para leitura de mensagens e amigos com síntese de voz.",
         "secondaryRealtimeTitle": "Reserva: Modelo e voz em tempo real",
         "secondaryRealtimeHint": "Usado para amigos definidos em tempo real."
+      },
+      "wakeWord": {
+        "privacy": "Wake words are recognized on this computer only. Audio is not uploaded; once a call connects, audio follows your configured voice service.",
+        "label": "Voice wake word",
+        "hint": "Say a companion hotword to open that companion and start a realtime voice call. The default is “hi, {name}”.",
+        "ariaLabel": "Toggle voice wake word",
+        "unsupported": "Voice wake word is not supported on this computer.",
+        "sensitivity": {
+          "label": "Sensitivity",
+          "hint": "Higher is easier to wake and more likely to react to similar sounds.",
+          "low": "Low",
+          "balanced": "Balanced",
+          "high": "High"
+        },
+        "status": {
+          "label": "Listener",
+          "hint": "Only local keyword detection runs while waiting for a hotword.",
+          "listening": "Listening",
+          "idle": "Idle",
+          "error": "Unavailable"
+        },
+        "errors": {
+          "unsupported": "Voice wake word is not supported on this computer.",
+          "modelMissing": "The wake word model is missing. Reinstall the app.",
+          "noHotwords": "No usable hotwords. Check that companion names use Chinese or English.",
+          "microphone": "Microphone unavailable. Check permission and device.",
+          "engine": "The wake word engine failed to start. Turn it off and on again."
+        },
+        "phrases": {
+          "label": "Wakeable companions",
+          "hint": "{{count}} hotwords enabled."
+        }
       }
     },
     "sessionImport": {
@@ -15704,6 +15737,18 @@
       "metaSource": "Origem",
       "metaWorkspace": "Espaço",
       "metaGoal": "Objetivo"
+    },
+    "wakeWord": {
+      "label": "Voice wake word",
+      "hint": "Default is “{phrase}”. Leave empty to use the default.",
+      "ariaLabel": "Companion wake word",
+      "supportedHint": "Chinese and English names are supported; other scripts are not yet supported.",
+      "errors": {
+        "busy": "A voice call is already active. End it before waking another companion.",
+        "noTarget": "Could not open that companion session. Reopen it from the companion list.",
+        "notConfigured": "This companion has no voice model configured. Choose one in voice settings."
+      },
+      "unsupportedName": "This name is not supported for voice wake yet. Use a Chinese or English name."
     }
   },
   "common": {

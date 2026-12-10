@@ -8,6 +8,12 @@ import {
   type RealtimeVoiceTierVoicePreferences,
 } from './realtimeVoice.js';
 import {
+  DEFAULT_WAKE_WORD_SENSITIVITY,
+  normalizeWakeWordPhrases,
+  normalizeWakeWordSensitivity,
+  type WakeWordSensitivity,
+} from './wakeWord';
+import {
   normalizeCompanionVoiceOverrides,
   normalizeVoiceCallMode,
   normalizeVoiceConversationPreferences,
@@ -112,6 +118,9 @@ export interface VoiceInputSettings {
   defaultSentencePlaybackOverride?: boolean | null;
   defaultOpeningGreetingOverride?: boolean | null;
   companionVoiceOverrides?: Record<string, CompanionVoiceOverride>;
+  wakeWordEnabled?: boolean;
+  wakeWordSensitivity?: WakeWordSensitivity;
+  wakeWordPhrases?: Record<string, string>;
   conversationSelection?: VoiceConversationSelection | null;
   conversationSelections?: Record<string, VoiceConversationSelection | null>;
   realtimeSelections?: Record<string, RealtimeVoiceSelection>;
@@ -617,6 +626,9 @@ export function getDefaultVoiceInputSettings(
     speakerFilterStrictness: DEFAULT_SPEAKER_GATE_STRICTNESS,
     offlineAsrEnabled: false,
     offlineAsrAlwaysLocal: false,
+    wakeWordEnabled: false,
+    wakeWordSensitivity: DEFAULT_WAKE_WORD_SENSITIVITY,
+    wakeWordPhrases: {},
     dictionaryEntries: [],
     dictionaryCandidates: [],
     suppressedAutomaticDictionaryTexts: [],
@@ -658,6 +670,8 @@ export function normalizeVoiceInputSettings(
   const previousRealtimeSelections = normalizeRealtimeVoicePreferences(candidate.previousRealtimeSelections);
   const conversationSentencePlayback = normalizeSentencePlaybackOverrides(candidate.conversationSentencePlayback);
   const legacyPlayStartSound = (candidate as { playStartSound?: unknown }).playStartSound;
+  const wakeWordSensitivity = normalizeWakeWordSensitivity(candidate.wakeWordSensitivity);
+  const wakeWordPhrases = normalizeWakeWordPhrases(candidate.wakeWordPhrases);
   const shortcut =
     'shortcut' in candidate
       ? normalizeVoiceInputShortcut(candidate.shortcut)
@@ -722,6 +736,12 @@ export function normalizeVoiceInputSettings(
       typeof candidate.offlineAsrAlwaysLocal === 'boolean'
         ? candidate.offlineAsrAlwaysLocal
         : defaults.offlineAsrAlwaysLocal,
+    wakeWordEnabled:
+      typeof candidate.wakeWordEnabled === 'boolean'
+        ? candidate.wakeWordEnabled
+        : defaults.wakeWordEnabled,
+    wakeWordSensitivity: wakeWordSensitivity ?? defaults.wakeWordSensitivity,
+    wakeWordPhrases,
     dictionaryEntries: normalizeVoiceInputDictionaryEntries(
       candidate.dictionaryEntries ?? (candidate as { customDictionary?: unknown }).customDictionary,
     ),

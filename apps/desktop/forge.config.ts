@@ -571,6 +571,7 @@ function extraResourcesForTarget(targetPlatform: string): string[] {
     'resources/companion-preset-avatars',
     'resources/teammate-portrait-gallery.png',
     'resources/system-skills',
+    'resources/voice-models/wake-word',
     'resources/bot-packages',
     'resources/tools',
     'drizzle',
@@ -1924,6 +1925,11 @@ const config: ForgeConfig = {
         },
         {
           entry: 'src/main/voice-input/local-asr/localAsrWorker.ts',
+          config: 'vite.speaker-gate-worker.config.ts',
+          target: 'preload',
+        },
+        {
+          entry: 'src/main/voice-input/wake-word/wakeWordWorker.ts',
           config: 'vite.speaker-gate-worker.config.ts',
           target: 'preload',
         },

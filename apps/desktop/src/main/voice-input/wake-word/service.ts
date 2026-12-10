@@ -1,0 +1,320 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { app, powerMonitor } from 'electron';
+import { asc } from 'drizzle-orm';
+
+import { createLogger } from '../../logger.js';
+import { tryGetDbClient } from '../../localDb/client/current.js';
+import { botProfiles } from '../../localDb/schema.js';
+import { focusMainWindow, getDeepLinkMainWindow, sendMainWindowMessage } from '../../deepLink.js';
+import { ensureBotCanonicalSession } from '../../maker-ipc/botCanonicalSessionEnsure.js';
+import { hasVoiceConversationLease } from '../../voice-conversation/lease.js';
+import { getDefaultVoiceInputSettings, type VoiceInputSettings } from '../../../shared/voiceInputData.js';
+import { defaultWakeWordPhrase, normalizeWakeWordPhrase, WAKE_WORD_THRESHOLDS } from '../../../shared/wakeWord.js';
+import {
+  WAKE_WORD_CHANNELS,
+  type WakeWordDetection,
+  type WakeWordStatus,
+  type WakeWordTiming,
+} from '../../../shared/wakeWordIpc.js';
+import { WakeWordEngine } from './engine.js';
+import { buildWakeWordKeywords, loadWakeWordLexicon, type WakeWordLexicon } from './keywords.js';
+import { resolveWakeWordModelSpec, wakeWordModelDir } from './model.js';
+
+const log = createLogger('voice-wake-word');
+const SUPPORTED_PLATFORMS = new Set(['darwin-arm64', 'darwin-x64', 'win32-x64', 'linux-x64', 'linux-arm64']);
+const REFRESH_DEBOUNCE_MS = 250;
+const DETECTION_COOLDOWN_MS = 3000;
+const MAX_AUDIO_BYTES = 32_000;
+
+type WakeWordTarget = {
+  bot: { id: string; name: string; kind: 'companion'; avatar?: string | null; avatarColor?: string | null };
+  sessionId: string | null;
+  phrase: string;
+};
+
+type BotRow = {
+  id: string;
+  displayName: string;
+  avatar: string;
+  avatarColor: string;
+  status: string;
+  hiddenAt: number | null;
+  canonicalSessionId: string | null;
+};
+
+const INITIAL_STATUS: WakeWordStatus = {
+  enabled: false,
+  listening: false,
+  supported: SUPPORTED_PLATFORMS.has(`${process.platform}-${process.arch}`),
+  phraseCount: 0,
+  unresolved: [],
+  error: null,
+};
+
+class WakeWordService {
+  private settings: VoiceInputSettings = getDefaultVoiceInputSettings();
+  private status: WakeWordStatus = { ...INITIAL_STATUS };
+  private readonly targets = new Map<string, WakeWordTarget>();
+  private readonly paused = new Set<string>();
+  private readonly lastDetectionAt = new Map<string, number>();
+  private readonly keywordsPath = path.join(app.getPath('userData'), 'wake-word', 'keywords.txt');
+  private readonly engine = new WakeWordEngine(
+    (keyword) => { void this.handleDetection(keyword).catch((error) => log.warn('wake word trigger failed', { error: String(error) })); },
+    (message) => this.fail('engine', message),
+  );
+  private lexicon: WakeWordLexicon | null = null;
+  private lexiconDir = '';
+  private generation = 0;
+  private refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  private listeningListener: ((listening: boolean) => void) | null = null;
+
+  constructor() {
+    powerMonitor.on('lock-screen', () => this.setPaused('screen-lock', true));
+    powerMonitor.on('unlock-screen', () => this.setPaused('screen-lock', false));
+    powerMonitor.on('suspend', () => this.setPaused('suspend', true));
+    powerMonitor.on('resume', () => this.setPaused('suspend', false));
+  }
+
+  getStatus(): WakeWordStatus {
+    return { ...this.status };
+  }
+
+  onListeningChanged(listener: (listening: boolean) => void): void {
+    this.listeningListener = listener;
+    listener(this.status.listening);
+  }
+
+  applySettings(settings: VoiceInputSettings): void {
+    this.settings = settings;
+    this.scheduleRefresh();
+  }
+
+  setPaused(reason: string, paused: boolean): void {
+    const changed = paused ? !this.paused.has(reason) : this.paused.delete(reason);
+    if (!changed) return;
+    if (paused) this.paused.add(reason);
+    this.syncCapture();
+  }
+
+  feed(value: unknown): void {
+    if (!this.status.enabled || !this.status.listening || this.paused.size > 0) return;
+    const pcm = toArrayBuffer(value);
+    if (!pcm || pcm.byteLength === 0 || pcm.byteLength > MAX_AUDIO_BYTES) return;
+    this.engine.feed(pcm);
+  }
+
+  captureFailed(message: string): void {
+    this.fail('microphone', message);
+  }
+
+  recordTiming(timing: WakeWordTiming): void {
+    log.info('wake word trigger timings', {
+      botId: timing.botId,
+      detectedToReadyMs: timing.readyAt - timing.detectedAt,
+      readyToStartMs: timing.startAcceptedAt - timing.readyAt,
+      detectedToStartMs: timing.startAcceptedAt - timing.detectedAt,
+      startAccepted: timing.startAccepted,
+      ...(timing.connectedAt ? { detectedToConnectedMs: timing.connectedAt - timing.detectedAt } : {}),
+    });
+  }
+
+  shutdown(): void {
+    this.generation += 1;
+    this.engine.stop('quit');
+  }
+
+  private scheduleRefresh(): void {
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.refreshTimer = setTimeout(() => {
+      this.refreshTimer = null;
+      void this.refresh().catch((error) => {
+        this.fail('engine', error instanceof Error ? error.message : String(error));
+      });
+    }, REFRESH_DEBOUNCE_MS);
+    this.refreshTimer.unref?.();
+  }
+
+  private async refresh(): Promise<void> {
+    const generation = ++this.generation;
+    if (this.settings.wakeWordEnabled !== true) {
+      this.engine.stop('disabled');
+      this.targets.clear();
+      this.updateStatus({ enabled: false, listening: false, phraseCount: 0, unresolved: [], error: null, detail: undefined });
+      this.sendCapture(false);
+      return;
+    }
+    if (!this.status.supported) {
+      this.fail('unsupported');
+      return;
+    }
+    const spec = resolveWakeWordModelSpec();
+    if (!spec) {
+      this.fail('model_missing', wakeWordModelDir());
+      return;
+    }
+    const sources = await this.readTargets();
+    if (generation !== this.generation) return;
+    if (!this.lexicon || this.lexiconDir !== wakeWordModelDir()) {
+      this.lexicon = loadWakeWordLexicon(spec);
+      this.lexiconDir = wakeWordModelDir();
+    }
+    const keywords = buildWakeWordKeywords(
+      sources.map(({ target }) => ({ botId: target.bot.id, phrase: target.phrase })),
+      this.lexicon,
+    );
+    if (keywords.lines.length === 0) {
+      this.targets.clear();
+      this.fail('no_hotwords', keywords.unresolved.join(','));
+      return;
+    }
+    fs.mkdirSync(path.dirname(this.keywordsPath), { recursive: true });
+    fs.writeFileSync(this.keywordsPath, `${keywords.lines.join('\n')}\n`, 'utf8');
+    this.targets.clear();
+    for (const [label, botId] of keywords.labels) {
+      const match = sources.find(({ target }) => target.bot.id === botId);
+      if (match) this.targets.set(label, match.target);
+    }
+    const threshold = WAKE_WORD_THRESHOLDS[this.settings.wakeWordSensitivity ?? 'balanced'];
+    try {
+      await this.engine.start(spec, this.keywordsPath, threshold);
+    } catch (error) {
+      if (generation === this.generation) {
+        this.fail('engine', error instanceof Error ? error.message : String(error));
+      }
+      return;
+    }
+    if (generation !== this.generation) return;
+    this.updateStatus({
+      enabled: true,
+      phraseCount: keywords.lines.length,
+      unresolved: keywords.unresolved,
+      error: null,
+      detail: keywords.unresolved.length > 0 ? keywords.unresolved.join(',') : undefined,
+    });
+    this.syncCapture();
+  }
+
+  private async readTargets(): Promise<Array<{ target: WakeWordTarget }>> {
+    const client = tryGetDbClient();
+    if (!client) return [];
+    const rows = await client.drizzle
+      .select({
+        id: botProfiles.id,
+        displayName: botProfiles.displayName,
+        avatar: botProfiles.avatar,
+        avatarColor: botProfiles.avatarColor,
+        status: botProfiles.status,
+        hiddenAt: botProfiles.hiddenAt,
+        canonicalSessionId: botProfiles.canonicalSessionId,
+      })
+      .from(botProfiles)
+      .orderBy(asc(botProfiles.createdAt));
+    const overrides = this.settings.wakeWordPhrases ?? {};
+    return rows
+      .filter((row: BotRow) => (row.status === 'active' || row.status === 'paused') && row.hiddenAt === null)
+      .map((row: BotRow): { target: WakeWordTarget } => ({
+        target: {
+          bot: {
+            id: row.id,
+            name: row.displayName,
+            kind: 'companion',
+            avatar: row.avatar,
+            avatarColor: row.avatarColor,
+          },
+          sessionId: row.canonicalSessionId,
+          phrase: normalizeWakeWordPhrase(overrides[row.id]) || defaultWakeWordPhrase(row.displayName),
+        },
+      }))
+      .filter(({ target }) => target.phrase.length > 0);
+  }
+
+  private async handleDetection(label: string): Promise<void> {
+    const target = this.targets.get(label);
+    if (!target || this.status.error || this.paused.size > 0 || hasVoiceConversationLease()) return;
+    const now = Date.now();
+    const previous = this.lastDetectionAt.get(target.bot.id) ?? 0;
+    if (now - previous < DETECTION_COOLDOWN_MS) return;
+    this.lastDetectionAt.set(target.bot.id, now);
+    let sessionId = target.sessionId;
+    if (!sessionId) {
+      const ensured = await ensureBotCanonicalSession(target.bot.id);
+      if (!ensured.ok) {
+        log.warn('wake word target has no canonical session', { botId: target.bot.id, errorCode: ensured.errorCode });
+        return;
+      }
+      sessionId = ensured.sessionId;
+    }
+    const detection: WakeWordDetection = {
+      bot: target.bot,
+      sessionId,
+      phrase: target.phrase,
+      detectedAt: now,
+    };
+    focusMainWindow();
+    if (!sendMainWindowMessage(WAKE_WORD_CHANNELS.detected, detection)) {
+      await delay(250);
+      if (!sendMainWindowMessage(WAKE_WORD_CHANNELS.detected, detection)) {
+        log.warn('wake word detected but the main window is not ready', { botId: target.bot.id });
+        return;
+      }
+    }
+    log.info('wake word detected', {
+      botId: target.bot.id,
+      phrase: target.phrase,
+      sessionId,
+      elapsedMs: Date.now() - now,
+    });
+  }
+
+  private syncCapture(): void {
+    const listening = this.status.enabled && this.status.error === null && this.paused.size === 0;
+    if (this.status.listening === listening && !listening) {
+      this.sendCapture(false);
+      return;
+    }
+    this.updateStatus({ listening });
+    this.sendCapture(listening);
+  }
+
+  private sendCapture(enabled: boolean): void {
+    sendMainWindowMessage(WAKE_WORD_CHANNELS.capture, { enabled });
+  }
+
+  private updateStatus(patch: Partial<WakeWordStatus>): void {
+    const wasListening = this.status.listening;
+    this.status = { ...this.status, ...patch };
+    if (this.status.listening !== wasListening) this.listeningListener?.(this.status.listening);
+    sendMainWindowMessage(WAKE_WORD_CHANNELS.status, this.status);
+  }
+
+  private fail(error: WakeWordStatus['error'], detail?: string): void {
+    this.engine.stop(error ?? 'error');
+    this.updateStatus({ enabled: error !== 'unsupported' && this.settings.wakeWordEnabled === true, listening: false, error, detail });
+    this.sendCapture(false);
+    log.warn('wake word unavailable', { error, detail });
+  }
+}
+
+let service: WakeWordService | null = null;
+
+export function getWakeWordService(): WakeWordService {
+  service ??= new WakeWordService();
+  return service;
+}
+
+export function isWakeWordMainWindowSender(sender: Electron.WebContents): boolean {
+  return getDeepLinkMainWindow()?.webContents === sender;
+}
+
+function toArrayBuffer(value: unknown): ArrayBuffer | null {
+  if (value instanceof ArrayBuffer) return value;
+  if (ArrayBuffer.isView(value)) {
+    return value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength) as ArrayBuffer;
+  }
+  return null;
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}

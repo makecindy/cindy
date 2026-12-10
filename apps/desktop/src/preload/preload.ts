@@ -4,6 +4,7 @@ import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream'
 import { APP_PREFERENCE_REQUEST, APP_PREFERENCE_REPLY, APP_SETTINGS_CHANGED, type AppPreferenceControlBridge } from '../shared/appPreferenceControl.js';
 import { cloudWindowBridges } from './cloudBridges';
 import type { VoiceConversationApi } from '../shared/voiceConversation';
+import { WAKE_WORD_CHANNELS, type WakeWordApi } from '../shared/wakeWordIpc';
 import { PERFORMANCE_TRACE_CHANNEL, PERFORMANCE_TRACE_EVENTS_CHANNEL, PERFORMANCE_TRACE_STATE_CHANNEL, type PerformanceTraceAPI, type PerformanceTraceState } from '../shared/performanceTrace';
 import { createAccessibilitySupportBridge } from './accessibilitySupport';
 import { createLiveScreenEmbedBridge, createLiveScreenRelayBridge } from './liveScreenEmbed';
@@ -2082,6 +2083,27 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
     runVoiceConductorBenchmark: (input) => ipcRenderer.invoke('voice-conversation:benchmark-run', input),
   } satisfies VoiceConversationApi,
+  wakeWord: {
+    getStatus: () => ipcRenderer.invoke(WAKE_WORD_CHANNELS.getStatus),
+    sendAudio: (pcm: ArrayBuffer) => ipcRenderer.send(WAKE_WORD_CHANNELS.audio, pcm),
+    reportCaptureError: (message: string) => ipcRenderer.send(WAKE_WORD_CHANNELS.captureError, message),
+    reportTiming: (timing) => ipcRenderer.send(WAKE_WORD_CHANNELS.timing, timing),
+    onStatus: (callback) => {
+      const listener = (_event: unknown, status: Parameters<typeof callback>[0]) => callback(status);
+      ipcRenderer.on(WAKE_WORD_CHANNELS.status, listener);
+      return () => ipcRenderer.removeListener(WAKE_WORD_CHANNELS.status, listener);
+    },
+    onCapture: (callback) => {
+      const listener = (_event: unknown, command: Parameters<typeof callback>[0]) => callback(command);
+      ipcRenderer.on(WAKE_WORD_CHANNELS.capture, listener);
+      return () => ipcRenderer.removeListener(WAKE_WORD_CHANNELS.capture, listener);
+    },
+    onDetected: (callback) => {
+      const listener = (_event: unknown, detection: Parameters<typeof callback>[0]) => callback(detection);
+      ipcRenderer.on(WAKE_WORD_CHANNELS.detected, listener);
+      return () => ipcRenderer.removeListener(WAKE_WORD_CHANNELS.detected, listener);
+    },
+  } satisfies WakeWordApi,
   voiceInput: {
     supportsGlobalShortcut: readVoiceGlobalShortcutSupportedFromArgv(
       process.argv,

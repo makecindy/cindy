@@ -57,6 +57,14 @@ vi.mock('react-i18next', () => ({
 }));
 vi.mock('@/hooks/useVoiceInputSettings', () => ({
   getVoiceInputSettings: () => ({ microphoneDeviceId: null }),
+  useVoiceInputSettings: () => ({
+    settings: { wakeWordPhrases: {} },
+    setWakeWordPhrase: () => undefined,
+  }),
+}));
+vi.mock('../../botStore', () => ({
+  getBotProfiles: () => [],
+  subscribeBotProfiles: () => () => undefined,
 }));
 vi.mock('../../BotAvatar', () => ({ BotAvatar: () => <span>Avatar</span> }));
 vi.mock('@/voice-input/workletUrl', () => ({ getVoiceInputWorkletUrl: () => 'worklet.js' }));

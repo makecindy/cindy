@@ -32,6 +32,7 @@ import {
   type VoiceInputSettingsPatch,
 } from '../../shared/voiceInputData';
 import type { VoiceInputShortcut } from '@/voice-input/shortcut';
+import { setWakeWordPhrase as applyWakeWordPhrase, type WakeWordSensitivity } from '../../shared/wakeWord';
 import { noteVoiceInputUse } from '@/voice-input/WebMicAudioEngine';
 import { findComposerVoiceInputConflict } from '@/voice-input/composerVoiceInputConflict';
 import { getComposerSendShortcutPreference } from './useComposerSendShortcutPreference';
@@ -215,6 +216,9 @@ export function useVoiceInputSettings(): {
   setSpeakerFilterEnabled: (enabled: boolean) => void;
   setOfflineAsrEnabled: (enabled: boolean) => void;
   setOfflineAsrAlwaysLocal: (enabled: boolean) => void;
+  setWakeWordEnabled: (enabled: boolean) => void;
+  setWakeWordSensitivity: (sensitivity: WakeWordSensitivity) => void;
+  setWakeWordPhrase: (botId: string, phrase: string | null) => void;
   setSpeakerFilterStrictness: (strictness: SpeakerGateStrictness) => void;
   resetSpeakerFilterStrictness: () => Promise<boolean>;
   addDictionaryEntry: (text: string) => Promise<boolean>;
@@ -337,6 +341,23 @@ export function useVoiceInputSettings(): {
 
   const setOfflineAsrAlwaysLocal = useCallback(
     (offlineAsrAlwaysLocal: boolean) => updateSettings({ offlineAsrAlwaysLocal }),
+    [updateSettings],
+  );
+
+  const setWakeWordEnabled = useCallback(
+    (wakeWordEnabled: boolean) => updateSettings({ wakeWordEnabled }),
+    [updateSettings],
+  );
+
+  const setWakeWordSensitivity = useCallback(
+    (wakeWordSensitivity: WakeWordSensitivity) => updateSettings({ wakeWordSensitivity }),
+    [updateSettings],
+  );
+
+  const setWakeWordPhrase = useCallback(
+    (botId: string, phrase: string | null) => updateSettings({
+      wakeWordPhrases: applyWakeWordPhrase(getVoiceInputSettings().wakeWordPhrases ?? {}, botId, phrase),
+    }),
     [updateSettings],
   );
 
@@ -467,6 +488,9 @@ export function useVoiceInputSettings(): {
     setSpeakerFilterEnabled,
     setOfflineAsrEnabled,
     setOfflineAsrAlwaysLocal,
+    setWakeWordEnabled,
+    setWakeWordSensitivity,
+    setWakeWordPhrase,
     setSpeakerFilterStrictness,
     resetSpeakerFilterStrictness,
     addDictionaryEntry,

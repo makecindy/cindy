@@ -159,6 +159,7 @@ import {
   RemoteVoiceCallSurface,
   VoiceCallFloatingSlot,
 } from '@/features/bots/voice/GlobalVoiceCall';
+import { WakeWordRuntime } from '@/features/bots/voice/WakeWordRuntime';
 import { useUpdateNotice } from '@/hooks/useUpdateNotice';
 import { syncNotificationsEnabledToMain } from '@/hooks/useNotificationSettings';
 import {
@@ -2298,6 +2299,7 @@ export function MainLayout() {
       <RelayShareGlobalHost manualOnly={isSecondaryWindow()} />
       {!isSecondaryWindow() && <ChatInviteHost />}
       {isSecondaryWindow() ? <RemoteVoiceCallSurface /> : <GlobalVoiceCallHost />}
+      {!isSecondaryWindow() && <WakeWordRuntime />}
       {sharedTaskInvitation && !legalTermsGateBlocking && <JoinSharedTaskDialog key={sharedTaskInvitation.id} open initialInvitation={sharedTaskInvitation.link}
         onOpenChange={(open) => { if (!open) setSharedTaskInvitation(null); }} />}
       <GlobalDropImportListener onOpenShareImport={openShareImport} />

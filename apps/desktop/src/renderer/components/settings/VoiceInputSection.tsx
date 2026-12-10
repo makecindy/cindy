@@ -10,6 +10,7 @@ import { DefaultOverrideControls } from './DefaultOverrideControls';
 import { VoiceConversationGlobalSettingsCard } from './VoiceConversationGlobalSettingsCard';
 import { VoiceSpeakerFilterCard } from './VoiceSpeakerFilterCard';
 import { VoiceOfflineAsrCard } from './VoiceOfflineAsrCard';
+import { VoiceWakeWordCard } from './VoiceWakeWordCard';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
 import * as Dialog from '@radix-ui/react-dialog';
@@ -1055,6 +1056,8 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
     setSpeakerFilterEnabled,
     setOfflineAsrEnabled,
     setOfflineAsrAlwaysLocal,
+    setWakeWordEnabled,
+    setWakeWordSensitivity,
     setSpeakerFilterStrictness,
     resetSpeakerFilterStrictness,
     addDictionaryEntry: addDictionarySettingEntry,
@@ -2512,6 +2515,13 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
         alwaysLocal={settings.offlineAsrAlwaysLocal}
         onEnabledChange={setOfflineAsrEnabled}
         onAlwaysLocalChange={setOfflineAsrAlwaysLocal}
+      />
+
+      <VoiceWakeWordCard
+        enabled={settings.wakeWordEnabled === true}
+        sensitivity={settings.wakeWordSensitivity}
+        onEnabledChange={setWakeWordEnabled}
+        onSensitivityChange={setWakeWordSensitivity}
       />
 
       <VoiceInputCard title={t('settings.voiceInput.sections.dictation')}>

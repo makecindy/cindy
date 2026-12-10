@@ -1532,6 +1532,7 @@ import {
   getProjectAutomationLoader,
 } from './scheduler-host/index.desktop.js';
 import { voiceCallCoordinator } from './voice-conversation/callCoordinator.js';
+import { getWakeWordService } from './voice-input/wake-word/index.js';
 import { configureDesktopRemoteVoiceTransport } from './voice-conversation/index.js';
 import { hasVoiceConversationLease } from './voice-conversation/lease.js';
 import {
@@ -2375,7 +2376,10 @@ voiceCallCoordinator.configure({
     const target = webContents.fromId(sender);
     if (target && !target.isDestroyed()) target.send(channel, payload);
   },
-  onActiveChange: (active) => setMainWindowBackgroundThrottlingForVoiceCall(active),
+  onActiveChange: (active) => {
+    setMainWindowBackgroundThrottlingForVoiceCall(active);
+    getWakeWordService().setPaused('voice-call', active);
+  },
   leaseHeld: hasVoiceConversationLease,
 });
 
@@ -4076,6 +4080,7 @@ const providerModelFocusRefreshTracker = createAppFocusAutoRefreshTracker({
 let mainWindowBackgroundThrottlingAllowed = true;
 let mainWindowHasRunningTurn = false;
 let mainWindowHasVoiceCall = false;
+let mainWindowHasWakeListener = false;
 const isUpdateRelaunchCandidate =
   process.platform === 'darwin' && isMacOSUpdateRelaunch(process.argv);
 let updatePresentationRecoveryInitialized = false;
@@ -4716,7 +4721,7 @@ function setMainWindowBackgroundThrottlingForVoiceCall(active: boolean): void {
 }
 
 function syncMainWindowBackgroundThrottling(): void {
-  const nextAllowed = !mainWindowHasRunningTurn && !mainWindowHasVoiceCall;
+  const nextAllowed = !mainWindowHasRunningTurn && !mainWindowHasVoiceCall && !mainWindowHasWakeListener;
   if (mainWindowBackgroundThrottlingAllowed === nextAllowed) return;
   mainWindowBackgroundThrottlingAllowed = nextAllowed;
   applyMainWindowBackgroundThrottling();
@@ -10583,6 +10588,10 @@ app.on('ready', async () => {
   registerLocalThemesIpc();
   registerCindyFileIpc();
   registerVoiceInputIpc();
+  getWakeWordService().onListeningChanged((listening) => {
+    mainWindowHasWakeListener = listening;
+    syncMainWindowBackgroundThrottling();
+  });
   registerGlobalVoiceInputIpc({
     getMainWindow: () => mainWindowRef,
     isSecondaryAppWindow,
