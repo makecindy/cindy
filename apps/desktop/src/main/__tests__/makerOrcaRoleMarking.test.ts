@@ -82,12 +82,13 @@ describe('maker Orca role marking IPC boundary', () => {
     });
     const markRole = new Function('getCurrentDbClientSnapshot', 'assertSessionCreationCurrent',
       'assertReviewSettingsUnlocked', 'markKnownOrcaWorkerSession', 'getAgentIslandService',
-      'setSessionOrcaRole', 'log',
+      'setSessionOrcaRole', 'getDeviceLinkInvokeContext', 'MAKER_INVOKE', 'log',
       transpileModule(`${source}\nreturn markOrcaRoleIfNeeded;`, {
         compilerOptions: { target: ScriptTarget.ES2022 },
       }).outputText,
     )(() => owner, () => {}, async () => {}, markKnownOrcaWorkerSession,
       () => ({ handleNotificationMuteChanged: refresh }), setSessionOrcaRole,
+      () => undefined, { MARK_ORCA_ROLE: 'maker:mark-orca-role' },
       { warn }) as (id: string, role: 'worker') => Promise<void>;
     try {
       await expect(markRole('new-worker', 'worker')).resolves.toBeUndefined();

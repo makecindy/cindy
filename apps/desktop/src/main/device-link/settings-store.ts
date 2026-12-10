@@ -1,5 +1,5 @@
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
-import { advanceMemberEpochs, captureMemberPolicy, MemberPolicyUnavailable, MemberPolicyPending } from './memberWriteFence.js';
+import { advanceMemberEpochs, captureMemberPolicy, MemberPolicyUnavailable, MemberPolicyPending, MemberPolicyPublishedError } from './memberWriteFence.js';
 import type { withAvailabilityPolicyMutation } from './providerShareAvailabilityPolicy.js';
 
 import type { app } from 'electron';
@@ -371,7 +371,7 @@ function updateDeviceLinkSetting<K extends keyof DeviceLinkSettings>(
   return policy ? task.then(async value => {
     try { await policy(publishedEpochs); } catch (cause) {
       if (cause instanceof MemberPolicyPending) throw cause;
-      throw new Error('[MEMBER_POLICY_PUBLISHED] Device settings saved; database alignment failed', { cause });
+      throw new MemberPolicyPublishedError('[MEMBER_POLICY_PUBLISHED] Device settings saved; database alignment failed', { cause });
     }
     return value;
   }) : task;

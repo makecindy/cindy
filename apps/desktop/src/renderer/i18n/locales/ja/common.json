@@ -7333,6 +7333,7 @@
       },
       "toast": {
         "revoked": "このデバイスのアクセス権を撤回しました",
+        "databasePending": "設定を保存しました。データベースの確認待ちです",
         "revokeFailed": "撤回に失敗しました",
         "restored": "このデバイスのアクセス権を復元しました",
         "restoreFailed": "復元に失敗しました"

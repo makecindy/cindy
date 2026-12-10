@@ -53,7 +53,7 @@ import { createEventHub } from '../events.mjs';
 import { createHostMessageStore } from '../message-store.ts';
 import { hasSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { captureProjectRoot } from '@cindy/maker-core/at-resources';
-import { removeRecentWorkdir } from '../../../desktop/src/main/localDb/ipc/recentWorkdirsCore.ts';
+import { normalizeRecentWorkdirPath, removeRecentWorkdir } from '../../../desktop/src/main/localDb/ipc/recentWorkdirsCore.ts';
 import { createHostSessionClose } from './session-close.ts';
 import { createHostService } from '../service.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
@@ -483,14 +483,15 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   await t.test('project reads reuse legacy grants, picker identity and delivery checks', async () => {
     const id = 'member-test-lead';
     const dir = path.join(await fs.realpath(profile), 'member-project');
+    const registeredDir = normalizeRecentWorkdirPath(dir);
     const renamed = dir + '-previous';
     await fs.mkdir(dir);
-    db.drizzle.insert(recentWorkdirs).values({ path: dir, lastUsedAt: Date.now() }).run();
+    db.drizzle.insert(recentWorkdirs).values({ path: registeredDir, lastUsedAt: Date.now() }).run();
     const query = () => call(desktop, 'maker:worker:project-context', id, dir);
     const grantFile = ownerScopedUserDataPath('project-directories.json');
     const bytes = () => fs.readFile(grantFile).catch(err => { if (err.code === 'ENOENT') return null; throw err; });
     const contents = await bytes();
-    const row = () => sql.prepare('SELECT * FROM recent_workdirs WHERE path=?').get(dir);
+    const row = () => sql.prepare('SELECT * FROM recent_workdirs WHERE path=?').get(registeredDir);
     const original = row();
     runtime.input.holdForDesktop('Cold project');
     try {
@@ -536,9 +537,9 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     const deliver = await prepare();
     let prepareList;
     const listed = await runtime.orca.projectContext(id, undefined, { checkBeforeReply: cb => { prepareList = cb; } });
-    assert.ok(listed.projects.some(project => project.path === dir));
+    assert.ok(listed.projects.some(project => project.path === registeredDir));
     const deliverList = await prepareList();
-    const unrelated = path.join(profile, 'unlisted-project');
+    const unrelated = normalizeRecentWorkdirPath(path.join(profile, 'unlisted-project'));
     db.drizzle.insert(recentWorkdirs).values({ path: unrelated, lastUsedAt: Date.now() }).run();
     assert.equal((await removeRecentWorkdir(unrelated)).deleted, true);
     assert.doesNotThrow(deliverList);

@@ -1815,17 +1815,17 @@ function installHostClientMode(): boolean {
     },
     proxy: ipcProxy,
     async invoke(event, entry, args, document) {
+      if (isAccountScopedPluginRead(entry.channel)) {
+        return deliverPluginRead(document.signal, () =>
+          isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending ? null : projectWindowOwnerStamp(),
+        () => ipcProxy.invoke(entry, args, document));
+      }
       if (entry.channel === 'maker:worker:project-context' || entry.channel === 'maker:worker:switch-focus'
         || entry.channel === 'maker:worker:update' || entry.channel === 'maker:mark-orca-role') {
         const pick = entry.channel === 'maker:worker:project-context' ? memberProjectPicks.get(document.signal) : undefined;
         const pickedProject = pick && args[1] === pick.root.path && matchesHostIpcOwnerStamp(pick.owner, projectWindowOwnerStamp())
           ? pick.root : undefined;
         return deliverOrcaMemberRead(readMemberOwner, document.signal, () => ipcProxy.invoke(entry, args, { ...document, pickedProject }));
-      }
-      if (isAccountScopedPluginRead(entry.channel)) {
-        return deliverPluginRead(document.signal, () =>
-          isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending ? null : projectWindowOwnerStamp(),
-        () => ipcProxy.invoke(entry, args, document));
       }
       if (entry.channel === 'ghosts:handoff-folder') {
         if (!isGhostInstanceId(args[0])) throwIpcError('INVALID_PARAMS', '非法插件 id');

@@ -7395,6 +7395,7 @@
       },
       "toast": {
         "revoked": "Zugriff für dieses Gerät widerrufen",
+        "databasePending": "Einstellungen gespeichert, Datenbankbestätigung ausstehend",
         "revokeFailed": "Zugriff konnte nicht widerrufen werden",
         "restored": "Zugriff für dieses Gerät wiederhergestellt",
         "restoreFailed": "Zugriff konnte nicht wiederhergestellt werden"

@@ -30,11 +30,27 @@ function bind(ctx: HostAssemblyContext, run: (orca: HostOrca, args: readonly unk
     return orca.controllerInvoke(check, () => run(orca, args, request));
   };
 }
+const PROBE_RESULT_FIELDS = {
+  directory: 'required', baseRepo: 'required', branch: 'required', exists: 'required', dirty: 'required', isWorktree: 'required',
+  worktreeName: 'optional', headState: 'optional', commonDir: 'required', checkoutRoot: 'required', realDirectory: 'required',
+} as const;
+const PROJECT_RESULT_FIELDS = { path: 'required', name: 'required', description: 'required', missing: 'required' } as const;
+
 export const orcaMembersAssembly = {
   family: 'orca-members', ports: { memberOrca: 'lazy' },
   replyChannels: ['maker:mark-orca-role', 'maker:worker:project-context', 'maker:worker:switch-focus', 'maker:worker:update'],
   replyScope: ctx => captureReplyIdentity(() => ctx.memberOrca?.()),
-  resultFields: {},
+  resultFields: {
+    'maker:worker:project-context': {
+      'result|0': PROBE_RESULT_FIELDS,
+      'result|1': { recordedDirectory: 'required', inherited: 'required', selected: 'required', dialogue: 'required', projects: 'required' },
+      'result|1.inherited': PROBE_RESULT_FIELDS,
+      'result|1.selected': PROBE_RESULT_FIELDS,
+      'result|1.projects[]': PROJECT_RESULT_FIELDS,
+    },
+    'maker:worker:switch-focus': { result: { ok: 'required', workerId: 'required' } },
+    'maker:worker:update': { result: { ok: 'required', workerId: 'required', role: 'required', label: 'required' } },
+  },
   bind: ctx => ({
     'maker:mark-orca-role': bind(ctx, (orca, [id, role]) => orca.markMemberRole(id, role)),
     'maker:worker:project-context': bind(ctx, (orca, [id, directory], request) => orca.projectContext(id, directory, request)),

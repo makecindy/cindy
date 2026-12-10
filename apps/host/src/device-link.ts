@@ -54,7 +54,7 @@ import type { createScheduleOperations } from '../../desktop/src/main/maker-ipc/
 import { createInvokeRegistry } from '../../desktop/src/main/device-link/invokeRegistryCore.js';
 import { RemoteResourceRegistry, RemoteResourceRegistryError, type RemoteResourceProvider } from '../../desktop/src/main/device-link/remoteResourceRegistry.js';
 import { toLegacyUsdModelPricing } from '../../desktop/src/main/maker-ipc/usageHandlers.js';
-import { captureMemberWrite, pendingMemberConfirmation } from '../../desktop/src/main/device-link/memberWriteFence.js';
+import { captureMemberWrite, settlePublishedMemberPolicy } from '../../desktop/src/main/device-link/memberWriteFence.js';
 import { createDeviceLinkSettingsStore } from '../../desktop/src/main/device-link/settings-store.js';
 import { createDesktopOwnedSettings, refuseDesktopOwnedSetting, type HostDeviceLinkSettingsAuthority } from './device-link/desktop-owned-settings.ts';
 import {
@@ -2391,10 +2391,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     assertCurrent();
     refuseHostSettingWrite();
     if (!deviceId || deviceId.length > 256) throw new Error('Invalid controller device ID');
-    const confirmation = await settings.updateDeviceLinkSetting('revokedControllers', ids => [...new Set([...ids, deviceId])], deviceId)
-      .then(() => undefined).catch(pendingMemberConfirmation);
-    access.noteControllerAccessDenied(deviceId); dispatch.purgeRevokedController(deviceId);
-    return confirmation;
+    return settlePublishedMemberPolicy(
+      settings.updateDeviceLinkSetting('revokedControllers', ids => [...new Set([...ids, deviceId])], deviceId),
+      () => { access.noteControllerAccessDenied(deviceId); dispatch.purgeRevokedController(deviceId); },
+    );
   }
   let delegatedToDaemon = false;
   let daemonInboundBridgeAttached = false;
@@ -2704,12 +2704,14 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       refuseHostSettingWrite();
       if (enabled) refuseControlWhileHeld();
       if (enabled && !deps.canRegister()) throw new Error('Sign in with cindy-host login to register an independent Host device.');
-      const confirmation = await settings.updateDeviceLinkSetting('remoteControlEnabled', () => {
-        assertCurrent();
-        if (enabled) refuseControlWhileHeld();
-        return enabled;
-      }).then(() => undefined).catch(pendingMemberConfirmation);
-      sync();
+      const confirmation = await settlePublishedMemberPolicy(
+        settings.updateDeviceLinkSetting('remoteControlEnabled', () => {
+          assertCurrent();
+          if (enabled) refuseControlWhileHeld();
+          return enabled;
+        }),
+        sync,
+      );
       return { ...this.state(), ...(confirmation && { pending: true }) };
     },
     async setAgentNetEnabled(enabled: boolean) {

@@ -9,9 +9,30 @@ export const memberWriter = new AsyncLocalStorage<MemberFence>();
 export type MemberAccess = (() => void) & { fence?: MemberFence };
 export class MemberPolicyUnavailable extends Error {}
 export class MemberPolicyPending extends Error {}
+export class MemberPolicyPublishedError extends Error {}
 export function pendingMemberConfirmation(error: unknown): string {
   if (error instanceof MemberPolicyPending) return error.message;
   throw error;
+}
+export async function settlePublishedMemberPolicy(
+  operation: Promise<unknown>,
+  afterPublish: () => void,
+): Promise<string | undefined> {
+  try {
+    await operation;
+  } catch (error) {
+    if (error instanceof MemberPolicyPending) {
+      afterPublish();
+      return error.message;
+    }
+    if (error instanceof MemberPolicyPublishedError) {
+      afterPublish();
+      throw error;
+    }
+    throw error;
+  }
+  afterPublish();
+  return undefined;
 }
 export function captureMemberWrite(peer: string, check: () => void, read: () => DeviceLinkSettings): MemberAccess {
   const access = getCurrentDbClientSnapshot()?.client.withMemberDatabase;

@@ -3776,6 +3776,7 @@ async function handleInvoke(
       try { assertMemberAccess(); if (successfulWrite && assertMemberWrite) assertMemberWrite(); checkProject?.(); return true; }
       catch { return false; }
     },
+    revokedPayload: MEMBER_ACCESS_REVOKED_RESULT,
   } : undefined;
   const payloadJson = JSON.stringify(payload) ?? '';
   const fingerprint =
@@ -4101,12 +4102,12 @@ async function handleInvoke(
       log.debug(`remote invoke slow execution ${slowResultLabel}`
         + ` executionWaitMs=${executionWaitMs} ok=${result.ok} stagesMs=${JSON.stringify(timing.stages)}`);
     }
-    if (member) {
-      try { assertMemberAccess(); } catch { return; }
-    }
-    if ((remoteInvokeLinkEpoch.get(src) ?? 0) !== invokeLinkEpoch) {
+    if ((remoteInvokeLinkEpoch.get(src) ?? 0) !== invokeLinkEpoch || (member && (!link || !link()))) {
       if (slowResultLabel) log.debug(`remote invoke slow result dropped ${slowResultLabel} reason=link-reset`);
       return;
+    }
+    if (member) {
+      try { assertMemberAccess(); } catch { result = MEMBER_ACCESS_REVOKED_RESULT; }
     }
   } finally {
     if (inFlightRemoteInvokeResults.get(cacheKey) === inFlightEntry) {
@@ -4638,10 +4639,12 @@ function trySendInvokeResult(
       handoffOnClose: true,
     };
   }
-  if (memberGuard && !memberGuard.isAuthorized()) return { sent: true, result: { ok: false,
-    error: { code: 'ACCESS_REVOKED', message: 'Member reply is no longer authorized' } } };
   let candidate = result;
   let sendGuard = memberGuard ?? terminalSendGuard;
+  if (memberGuard && !memberGuard.isAuthorized()) {
+    candidate = memberGuard.revokedPayload ?? MEMBER_ACCESS_REVOKED_RESULT;
+    sendGuard = undefined;
+  }
   if (candidate.ok && isMcpAppPackageInvoke(channel, args)) {
     const packageGuard = viewPackageReplyGuard(candidate.result);
     const blockSignal = viewPackageBlocks.signalFor(src, requestId);
@@ -5659,7 +5662,10 @@ async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: 
     ? acquireRemoteInvokeBusyLease()
     : () => undefined;
   try {
-    let result = isOrcaMemberWrite(channel) ? currentRemoteInvokeAdmissionFailure(src) : null;
+    const isMemberWrite = isOrcaMemberWrite(channel);
+    const isMember = isMemberWrite || channel === 'maker:worker:project-context';
+    let result = isMember ? currentRemoteInvokeAdmissionFailure(src) : null;
+    let checkMemberReply: (() => void) | undefined;
     if (isSubscriptionChannel(channel)) {
       const linkIsCurrent = captureInboundController(src);
       const subscription = await dispatchSubscriptionInvoke(src, payload, () =>
@@ -5668,25 +5674,42 @@ async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: 
         throw new DeviceLinkError('NOT_CONNECTED', '[NOT_CONNECTED] no current Device Link subscription route');
       }
       result = subscription;
-    } else if (!result && isOrcaMemberWrite(channel)) {
+    } else if (!result && isMember) {
       const link = captureInboundController(src);
-      const access = ports.captureMemberAccess?.(src, true);
+      const access = ports.captureMemberAccess?.(src, isMemberWrite);
+      let prepareMemberReply: (() => Promise<() => void>) | undefined;
       const check = () => {
         if (!isSameAccountController(src) || !link() || !ownerIsCurrent() || !access)
           throw new Error('[PERMISSION_DENIED] Member bridge authority changed');
         access();
       };
       check();
-      if (!access?.fence) throw new Error('[PRECONDITION_FAILED] Member database unavailable');
-      result = await runDeviceLinkInvokeContext({ controllerDeviceId: src, channel, assertOrcaMemberAccess: check },
-        () => memberWriter.run(access.fence!, () => runInvoke(src, payload)));
-      if (result.ok) check();
+      if (isMemberWrite && !access?.fence) throw new Error('[PRECONDITION_FAILED] Member database unavailable');
+      result = await runDeviceLinkInvokeContext(
+        {
+          controllerDeviceId: src,
+          channel,
+          assertOrcaMemberAccess: check,
+          ...(isMemberWrite ? {} : { prepareMemberReply: prepare => { prepareMemberReply = prepare; } }),
+        },
+        () => (isMemberWrite ? memberWriter.run(access!.fence!, () => runInvoke(src, payload)) : runInvoke(src, payload)),
+      );
+      if (result.ok) {
+        check();
+        const checkProject = prepareMemberReply ? await prepareMemberReply() : undefined;
+        checkProject?.();
+        checkMemberReply = () => {
+          check();
+          checkProject?.();
+        };
+      }
     } else {
       result ??= await runInvoke(src, payload);
     }
     if (!ownerIsCurrent()) {
       throw new Error('[NOT_FOUND] Session does not exist');
     }
+    if (result.ok) checkMemberReply?.();
     const admission = result.ok ? currentRemoteInvokeAdmissionFailure(src) : null;
     const reply = sanitizeMessageInvokeResult(normalizeInvokeResultForWire(admission ?? result), channel, isSharedTaskPeer(src));
     if (!reply.ok) {
@@ -5700,6 +5723,11 @@ async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: 
     releaseBusyLease();
   }
 }
+
+const MEMBER_ACCESS_REVOKED_RESULT: InvokeResultPayload = {
+  ok: false,
+  error: { code: 'ACCESS_REVOKED', message: 'Member reply is no longer authorized' },
+};
 
 const PROVIDER_SHARE_ACCESS_FAILURE: InvokeResultPayload = {
   ok: false,

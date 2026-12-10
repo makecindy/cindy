@@ -11143,6 +11143,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     assertCurrent?: () => Promise<void>,
     isCancelled?: () => boolean,
+    assertStartup?: () => void,
   ): Promise<boolean> {
     const live = maker.getSession(target.sessionId);
     if (live) return false;
@@ -11189,8 +11190,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     await ensureRemoteReadyForSessionStart({ createOpts: opts });
     await applySessionContextWindowBudgetToCreateOpts(target.sessionId, opts, getActiveCatalog());
     await assertCurrent?.();
+    assertStartup?.();
     if (isCancelled?.()) return false;
-    const { session: resumedSession } = await bootstrapSession(opts);
+    const { session: resumedSession } = await bootstrapSession(opts, assertStartup);
     const closeResumedSession = async (reason: string) => {
       await maker.closeSession(resumedSession.id).catch((err) => {
         log.warn('orcaWorkerResume: close resumed session failed', {
@@ -11241,11 +11243,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       },
       isCancelled,
       assertCurrent,
+      assertStartup,
     ) => {
       const didResume = await resumeOrcaWorkerSessionIfMissing(
         target,
         assertCurrent,
         isCancelled,
+        assertStartup,
       );
       if (didResume) {
         log.info('orcaWorkerResume: resumed idle worker (session only, no status change)', {
@@ -18659,13 +18663,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     sendToWorker: (params, assertCurrent) => orcaTeamService.sendToWorker(params, assertCurrent),
     listWorkersByLead,
     setWorkerFocus,
-    resumeFocusedWorker: target => orcaWorkerResumeScheduler.requestInBackground(target, err => {
+    resumeFocusedWorker: (target, assertAccess) => orcaWorkerResumeScheduler.requestInBackground(target, err => {
       log.warn('switchFocus: resume failed', {
         workerId: target.id,
         sessionId: target.sessionId,
         err: err instanceof Error ? err.message : String(err),
       });
-    }, { assertCurrent: async () => { getDeviceLinkInvokeContext()?.assertOrcaMemberAccess?.(); } }),
+    }, {
+      ...(assertAccess ? { assertStartup: assertAccess } : {}),
+      assertCurrent: async () => { (assertAccess ?? getDeviceLinkInvokeContext()?.assertOrcaMemberAccess)?.(); },
+    }),
     broadcastWorkerChanged: (leadSessionId, scope) =>
       broadcastToAllWindows(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId }, scope),
     captureAuthority: () => captureOrcaTaskAuthority(),

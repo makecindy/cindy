@@ -121,7 +121,7 @@ setDirectoryThrottleOwnerSource(activeOwnerScopeKey);
 import { createLogger } from '../logger';
 import { markStartupMilestone } from '../startupTimeline';
 import { onQuit } from '../lifecycle';
-import { captureMemberPolicy, pendingMemberConfirmation } from './memberWriteFence.js';
+import { captureMemberPolicy, pendingMemberConfirmation, settlePublishedMemberPolicy } from './memberWriteFence.js';
 import { getCurrentDbClientUserId } from '../localDb/client/current';
 import { isSessionNotificationsMutedSync } from '../localDb/sessionFlagRegistry';
 import { currentLinkTraffic, flushLinkTraffic } from './linkTraffic.desktop';
@@ -2829,24 +2829,27 @@ export async function confirmMemberSettings(id: unknown) {
 
 export async function setRemoteControlEnabled(enabled: boolean, assertCurrent?: () => void) {
   pollExternalSettingsChange();
-  const confirmation = await updateDeviceLinkSetting('remoteControlEnabled', () => {
-    assertCurrent?.();
-    return enabled;
-  }).then(() => undefined).catch(pendingMemberConfirmation);
-  syncRemoteControlAccessGeneration();
-  if (!enabled) {
-    desktopWolService.cancelPendingPowerActions();
-  }
-  syncSettingsToRemoteDaemon();
-  client?.sendPresence({ remoteControlEnabled: enabled });
-  if (!enabled && client) {
-    dropAllControllers(client, 'toggle-off');
-  }
-  pollExternalSettingsChange(undefined, true);
-  taskActivityShareChanged?.();
-  log.info(`remote control ${enabled ? 'enabled' : 'disabled'}`);
-  if (enabled) noteLocalNetworkControlEnabled();
-  return confirmation;
+  return settlePublishedMemberPolicy(
+    updateDeviceLinkSetting('remoteControlEnabled', () => {
+      assertCurrent?.();
+      return enabled;
+    }),
+    () => {
+      syncRemoteControlAccessGeneration();
+      if (!enabled) {
+        desktopWolService.cancelPendingPowerActions();
+      }
+      syncSettingsToRemoteDaemon();
+      client?.sendPresence({ remoteControlEnabled: enabled });
+      if (!enabled && client) {
+        dropAllControllers(client, 'toggle-off');
+      }
+      pollExternalSettingsChange(undefined, true);
+      taskActivityShareChanged?.();
+      log.info(`remote control ${enabled ? 'enabled' : 'disabled'}`);
+      if (enabled) noteLocalNetworkControlEnabled();
+    },
+  );
 }
 
 export function notifyRemoteDesktopSessionChanged(
@@ -2923,24 +2926,27 @@ export async function revokeController(deviceId: string): Promise<void | string>
   const releaseRevocation = pluginSyncAccess.beginRevocation(deviceId);
   try {
     pollExternalSettingsChange();
-    const confirmation = await updateDeviceLinkSetting('revokedControllers', latest =>
-      latest.includes(deviceId) ? latest : [...latest, deviceId], deviceId,
-    ).then(() => undefined).catch(pendingMemberConfirmation);
-    syncSettingsToRemoteDaemon();
-    pluginSyncAccess.invalidate(deviceId);
-    bumpDeviceAccessGeneration(deviceId);
-    try {
-      client?.closeLink(deviceId, 'revoked', 'inbound');
-    } catch (err) {
-      log.warn(`closeLink failed while revoking ${shortDeviceRef(deviceId)}: ${String(err)}`);
-    }
-    forgetControllerInvokeState(deviceId);
-    handleControllerOffline(deviceId);
-    remoteControlConsent.peerGone(deviceId);
-    purgeRevokedController(deviceId);
-    pollExternalSettingsChange(undefined, true);
-    log.info(`access revoked for controller ${shortDeviceRef(deviceId)}`);
-    return confirmation;
+    return await settlePublishedMemberPolicy(
+      updateDeviceLinkSetting('revokedControllers', latest =>
+        latest.includes(deviceId) ? latest : [...latest, deviceId], deviceId,
+      ),
+      () => {
+        syncSettingsToRemoteDaemon();
+        pluginSyncAccess.invalidate(deviceId);
+        bumpDeviceAccessGeneration(deviceId);
+        try {
+          client?.closeLink(deviceId, 'revoked', 'inbound');
+        } catch (err) {
+          log.warn(`closeLink failed while revoking ${shortDeviceRef(deviceId)}: ${String(err)}`);
+        }
+        forgetControllerInvokeState(deviceId);
+        handleControllerOffline(deviceId);
+        remoteControlConsent.peerGone(deviceId);
+        purgeRevokedController(deviceId);
+        pollExternalSettingsChange(undefined, true);
+        log.info(`access revoked for controller ${shortDeviceRef(deviceId)}`);
+      },
+    );
   } finally {
     releaseRevocation();
   }
@@ -2948,17 +2954,21 @@ export async function revokeController(deviceId: string): Promise<void | string>
 
 export async function restoreController(deviceId: string) {
   pollExternalSettingsChange();
-  const confirmation = await updateDeviceLinkSetting('revokedControllers', (latest) =>
-    latest.includes(deviceId) ? latest.filter((id) => id !== deviceId) : latest, deviceId,
-  ).then(() => undefined).catch(pendingMemberConfirmation);
-  syncSettingsToRemoteDaemon();
-  const { remoteControlEnabled } = readDeviceLinkSettings();
-  noteControllerAccessAllowed(deviceId);
-  sshAccessTarget?.peerOnline(deviceId);
-  client?.sendPresence({ remoteControlEnabled });
-  pollExternalSettingsChange(undefined, true);
-  log.info(`access restored for controller ${shortDeviceRef(deviceId)}`);
-  return confirmation;
+  return settlePublishedMemberPolicy(
+    updateDeviceLinkSetting('revokedControllers', (latest) =>
+      latest.includes(deviceId) ? latest.filter((id) => id !== deviceId) : latest, deviceId,
+    ),
+    () => {
+      syncSettingsToRemoteDaemon();
+      const { remoteControlEnabled } = readDeviceLinkSettings();
+      noteControllerAccessAllowed(deviceId);
+      bumpDeviceAccessGeneration(deviceId);
+      sshAccessTarget?.peerOnline(deviceId);
+      client?.sendPresence({ remoteControlEnabled });
+      pollExternalSettingsChange(undefined, true);
+      log.info(`access restored for controller ${shortDeviceRef(deviceId)}`);
+    },
+  );
 }
 
 let busyTimer: ReturnType<typeof setInterval> | null = null;

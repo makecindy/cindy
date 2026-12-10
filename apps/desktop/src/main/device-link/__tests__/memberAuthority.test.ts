@@ -172,3 +172,74 @@ it.each(['busy', 'reopen', 'publish', 'account-global', 'account-peer', 'budget'
     rmSync(profile.dir, { recursive: true, force: true });
   }
 }, 20000);
+
+it('bumps access generations and tears down controller state when published policy alignment fails', async () => {
+  profile.dir = mkdtempSync(path.join(tmpdir(), 'member-align-error-'));
+  const settings = await import('../settings-store.desktop.js');
+  const device = await import('../index.js');
+  const access = await import('../remoteControlAccess.js');
+  const dispatch = await import('../dispatch.desktop.js');
+  const db = new Database(path.join(profile.dir, 'broken.db'), { timeout: 0 });
+  db.pragma('journal_mode=WAL');
+  db.exec('CREATE TABLE migration_meta(key TEXT PRIMARY KEY, value TEXT)');
+  const client = createDbClientForHandle({ db, drizzle: {} as never });
+  const events: Array<unknown> = [];
+  const off = access.onRemoteControlAccessChanged(scope => events.push(scope));
+  try {
+    setCurrentDbClient(client, 'align-error-user');
+    await device.setRemoteControlEnabled(true);
+    dispatch.attachDaemonInboundBridge({
+      isOnline: () => true,
+      getConnectionEpoch: () => 1,
+      getPeerLinkGeneration: () => 1,
+      sendPush: () => {},
+    });
+    dispatch.noteDaemonInboundLinkAccepted({
+      srcDeviceId: 'phone',
+      connectionEpoch: 1,
+      linkGeneration: 1,
+      controllerName: 'phone',
+      capabilities: [],
+    });
+    expect(dispatch.getActiveControllers().map(item => item.deviceId)).toContain('phone');
+
+    db.exec('DROP TABLE migration_meta');
+
+    const deviceGenBeforeRevoke = access.deviceAccessGeneration('phone');
+    await expect(device.revokeController('phone')).rejects.toThrow('[MEMBER_POLICY_PUBLISHED]');
+    expect(settings.readDeviceLinkSettings(true).revokedControllers).toContain('phone');
+    expect(access.deviceAccessGeneration('phone')).toBe(deviceGenBeforeRevoke + 1);
+    expect(events).toContainEqual({ deviceId: 'phone' });
+    expect(dispatch.getActiveControllers().map(item => item.deviceId)).not.toContain('phone');
+
+    const deviceGenBeforeRestore = access.deviceAccessGeneration('phone');
+    await expect(device.restoreController('phone')).rejects.toThrow('[MEMBER_POLICY_PUBLISHED]');
+    expect(settings.readDeviceLinkSettings(true).revokedControllers).not.toContain('phone');
+    expect(access.deviceAccessGeneration('phone')).toBe(deviceGenBeforeRestore + 1);
+    expect(access.isControllerAccessAllowed('phone')).toBe(true);
+
+    const globalGenBeforeToggleOff = access.remoteControlAccessGeneration();
+    await expect(device.setRemoteControlEnabled(false)).rejects.toThrow('[MEMBER_POLICY_PUBLISHED]');
+    expect(settings.readDeviceLinkSettings(true).remoteControlEnabled).toBe(false);
+    expect(access.remoteControlAccessGeneration()).toBe(globalGenBeforeToggleOff + 1);
+    expect(events).toContain('all');
+
+    const globalGenBeforePublishError = access.remoteControlAccessGeneration();
+    const originalRename = fs.renameSync;
+    vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (String(to).endsWith('device-link-settings.json')) throw new Error('disk publish failed');
+      originalRename(from, to);
+    });
+    await expect(device.setRemoteControlEnabled(true)).rejects.toThrow('disk publish failed');
+    expect(settings.readDeviceLinkSettings(true).remoteControlEnabled).toBe(false);
+    expect(access.remoteControlAccessGeneration()).toBe(globalGenBeforePublishError);
+  } finally {
+    off();
+    vi.restoreAllMocks();
+    dispatch.attachDaemonInboundBridge(null);
+    dispatch.__testing.reset();
+    clearCurrentDbClient(client);
+    db.close();
+    rmSync(profile.dir, { recursive: true, force: true });
+  }
+}, 20000);

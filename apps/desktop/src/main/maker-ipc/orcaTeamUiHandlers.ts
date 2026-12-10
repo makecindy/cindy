@@ -28,7 +28,7 @@ interface OrcaTeamUiDeps {
   listWorkersByLead(leadSessionId: string): Promise<OrcaWorkerRecord[]>;
   switchFocus?(leadId: string, workerIdOrLabel: string): Promise<{ ok: true; workerId: string } | { ok: false; errorCode: string; message: string }>;
   setWorkerFocus(teamId: string, workerId: string, leadId?: string, check?: () => void): Promise<void>;
-  resumeFocusedWorker(worker: OrcaWorkerRecord): void;
+  resumeFocusedWorker(worker: OrcaWorkerRecord, assertAccess?: () => void): void;
   broadcastWorkerChanged(leadSessionId: string, scope?: DataOwnerBroadcastScope): void;
   captureAuthority(): Promise<{ assertCurrent(): Promise<void> }>;
   waitForLeadHistory(leadSessionId: string, snapshotBeforeMs: number): Promise<boolean>;
@@ -353,7 +353,12 @@ export function registerOrcaTeamUiHandlers(registry: IpcHandlerRegistry, deps: O
     } else await deps.setWorkerFocus(target.teamId, target.id);
 
     if (target.status === 'idle') {
-      deps.resumeFocusedWorker(target);
+      if (access) {
+        access();
+        deps.resumeFocusedWorker(target, access);
+      } else {
+        deps.resumeFocusedWorker(target);
+      }
     }
 
     if (!access) publishMemberChange(deps.broadcastWorkerChanged, b.leadSessionId);

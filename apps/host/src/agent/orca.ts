@@ -854,7 +854,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
   function resumeFocusedWorker(target: store.OrcaWorkerRecord) {
     const assertCurrent = captureAuthority();
     if (target.status === 'idle') controllerAuthority.exit(() => resume.requestInBackground(target, err =>
-      log.warn('Worker focus resume failed', { err: String(err) }), { assertCurrent: async () => { assertCurrent(); } }));
+      log.warn('Worker focus resume failed', { err: String(err) }), { assertStartup: assertCurrent, assertCurrent: async () => { assertCurrent(); } }));
   }
 
   function projectContext(id: unknown, directory?: unknown,

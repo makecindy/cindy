@@ -106,6 +106,10 @@ import {
   hasRemoteInvokeWorkForPeer,
 } from '../dispatch.desktop';
 import { __testing as invokeRegistry } from '../invoke-registry';
+import { getDeviceLinkInvokeContext } from '../invoke-context.js';
+import { memberWriter } from '../memberWriteFence.js';
+import { bumpDeviceAccessGeneration } from '../remoteControlAccess.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
 import { setRemoteBotSessionLookup } from '../remoteBotSessionBoundary';
 import { registerRemoteResourceHandlers } from '../remoteResourcesCore.js';
 import { remoteResourceRegistry } from '../remoteResourceRegistry.js';
@@ -328,6 +332,156 @@ describe('daemon business dispatch', () => {
     deviceLinkSettings.value.revokedControllers = ['phone'];
     await expect(dispatchDaemonBusinessInvoke('phone', 'maker:mark-orca-role', ['member', 'worker'])).rejects.toMatchObject({ code: 'ACCESS_REVOKED' });
   }, 30000);
+
+  it('admits daemon project-context reads without a write fence and enforces read reply guards', async () => {
+    const ownerDb = {} as Parameters<typeof setCurrentDbClient>[0];
+    setCurrentDbClient(ownerDb, 'daemon-read-user');
+    attachDaemonInboundBridge({
+      isOnline: () => true,
+      getConnectionEpoch: () => 1,
+      getPeerLinkGeneration: () => 1,
+      sendPush: () => {},
+    });
+    noteDaemonInboundLinkAccepted({
+      srcDeviceId: 'phone',
+      connectionEpoch: 1,
+      linkGeneration: 1,
+      controllerName: 'phone',
+      capabilities: [],
+    });
+    let replyAllowed = true;
+    let replyChecked = 0;
+    let revokeMidFlight = false;
+    const seenContexts: Array<{ controllerDeviceId: string; channel: string; hasAccess: boolean; hasPrepare: boolean; hasFence: boolean }> = [];
+    invokeRegistry.register('maker:worker:project-context', async (_event, leadId, directory) => {
+      const context = getDeviceLinkInvokeContext();
+      seenContexts.push({
+        controllerDeviceId: context?.controllerDeviceId ?? '',
+        channel: context?.channel ?? '',
+        hasAccess: typeof context?.assertOrcaMemberAccess === 'function',
+        hasPrepare: typeof context?.prepareMemberReply === 'function',
+        hasFence: memberWriter.getStore() !== undefined,
+      });
+      context?.assertOrcaMemberAccess?.();
+      context?.prepareMemberReply?.(async () => () => {
+        replyChecked += 1;
+        if (!replyAllowed) throw new Error('[PERMISSION_DENIED] Project registration changed');
+      });
+      if (revokeMidFlight) bumpDeviceAccessGeneration('phone');
+      return { directory: directory ?? '/workspace/demo', leadId, exists: true };
+    });
+    try {
+      await expect(dispatchDaemonBusinessInvoke('phone', 'maker:worker:project-context', ['lead-1', '/workspace/demo']))
+        .resolves.toEqual({ directory: '/workspace/demo', leadId: 'lead-1', exists: true });
+      expect(seenContexts).toEqual([{
+        controllerDeviceId: 'phone',
+        channel: 'maker:worker:project-context',
+        hasAccess: true,
+        hasPrepare: true,
+        hasFence: false,
+      }]);
+      expect(replyChecked).toBeGreaterThanOrEqual(1);
+
+      replyAllowed = false;
+      await expect(dispatchDaemonBusinessInvoke('phone', 'maker:worker:project-context', ['lead-1', '/workspace/demo']))
+        .rejects.toThrow('Project registration changed');
+
+      replyAllowed = true;
+      revokeMidFlight = true;
+      await expect(dispatchDaemonBusinessInvoke('phone', 'maker:worker:project-context', ['lead-1', '/workspace/demo']))
+        .rejects.toThrow('PERMISSION_DENIED');
+
+      revokeMidFlight = false;
+      deviceLinkSettings.value.revokedControllers = ['phone'];
+      const callsBeforeRevoked = seenContexts.length;
+      await expect(dispatchDaemonBusinessInvoke('phone', 'maker:worker:project-context', ['lead-1']))
+        .rejects.toMatchObject({ code: 'ACCESS_REVOKED' });
+      expect(seenContexts.length).toBe(callsBeforeRevoked);
+    } finally {
+      attachDaemonInboundBridge(null);
+      invokeRegistry.reset();
+      clearCurrentDbClient(ownerDb);
+    }
+  });
+
+  it('transmits ACCESS_REVOKED and retries via outbox when member reply guard fails under backpressure', async () => {
+    vi.useRealTimers();
+    const ownerDb = {} as Parameters<typeof setCurrentDbClient>[0];
+    setCurrentDbClient(ownerDb, 'member-reply-user');
+    const relay = new DispatchTestRelay();
+    const host = makeDispatchTestClient(relay, 'host');
+    const phone = makeDispatchTestClient(relay, 'phone');
+    const unwire = wireInboundDispatch(host);
+    const sentPayloads: Array<{ dst: string; id: string; payload: unknown }> = [];
+    const originalSendInvokeResult = host.sendInvokeResult.bind(host);
+    let failFirstRevokedSend = false;
+    const sendSpy = vi.spyOn(host, 'sendInvokeResult').mockImplementation((dst, id, payload, guard, allowClosed) => {
+      sentPayloads.push({ dst, id, payload });
+      if (failFirstRevokedSend) {
+        failFirstRevokedSend = false;
+        throw new DeviceLinkError('BACKPRESSURE', 'wire busy');
+      }
+      return originalSendInvokeResult(dst, id, payload, guard, allowClosed);
+    });
+    let gate = Promise.withResolvers<void>();
+    let replyGuardAllows = true;
+    invokeRegistry.register('maker:worker:project-context', async () => {
+      const context = getDeviceLinkInvokeContext();
+      context?.assertOrcaMemberAccess?.();
+      context?.prepareMemberReply?.(async () => () => {
+        if (!replyGuardAllows) throw new Error('[PERMISSION_DENIED] Project registration changed');
+      });
+      await gate.promise;
+      return { directory: '/secret/project', exists: true };
+    });
+    try {
+      host.start();
+      phone.start();
+      await vi.waitFor(() => expect([host.getStatus(), phone.getStatus()]).toEqual(['online', 'online']));
+      await phone.openLink('host', {
+        controllerName: 'phone',
+        protocolVersion: PROTOCOL_VERSION,
+        appVersion: '1.0.0',
+        capabilities: [],
+      });
+
+      const revokedMidFlight = phone.invoke('host', { channel: 'maker:worker:project-context', args: ['lead-1'] }, 2_000);
+      await vi.waitFor(() => expect(hasRemoteInvokeWorkForPeer('phone')).toBe(true));
+      bumpDeviceAccessGeneration('phone');
+      gate.resolve();
+      await expect(revokedMidFlight).resolves.toMatchObject({
+        ok: false,
+        error: { code: 'ACCESS_REVOKED' },
+      });
+      expect(sentPayloads).toHaveLength(1);
+      expect(sentPayloads[0]?.payload).toMatchObject({ ok: false, error: { code: 'ACCESS_REVOKED' } });
+
+      gate = Promise.withResolvers<void>();
+      replyGuardAllows = true;
+      failFirstRevokedSend = true;
+      const queuedInvoke = phone.invoke('host', { channel: 'maker:worker:project-context', args: ['lead-1'] }, 2_000);
+      await vi.waitFor(() => expect(hasRemoteInvokeWorkForPeer('phone')).toBe(true));
+      replyGuardAllows = false;
+      gate.resolve();
+      await vi.waitFor(() => expect(sentPayloads.length).toBeGreaterThanOrEqual(2));
+      expect(sentPayloads[1]?.payload).toMatchObject({ ok: false, error: { code: 'ACCESS_REVOKED' } });
+      expect(hasRemoteInvokeWorkForPeer('phone')).toBe(true);
+      flushRemoteInvokeResultOutboxOnReconnect();
+      await expect(queuedInvoke).resolves.toMatchObject({
+        ok: false,
+        error: { code: 'ACCESS_REVOKED' },
+      });
+      expect(sentPayloads.some((item, idx) => idx >= 2 && (item.payload as { error?: { code?: string } })?.error?.code === 'ACCESS_REVOKED')).toBe(true);
+      expect(hasRemoteInvokeWorkForPeer('phone')).toBe(false);
+    } finally {
+      sendSpy.mockRestore();
+      unwire();
+      host.stop();
+      phone.stop();
+      invokeRegistry.reset();
+      clearCurrentDbClient(ownerDb);
+    }
+  }, 15000);
 
   it('preserves the verified controller for remote resources and blocks revoked controllers (#15119)', async () => {
     const request = { client: { protocolVersion: 1, primitives: ['session-link'] }, collectionId: 'teammates' };
