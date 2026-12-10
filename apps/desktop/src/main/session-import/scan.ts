@@ -6,12 +6,14 @@ import { app } from 'electron';
 import { getCurrentDbClientSnapshot, getCurrentDbClientUserId, getDbClient } from '../localDb/client/current.js';
 import { dialogueWorkspaceRoots } from '../localDb/dialogueWorkspace.js';
 import { createLogger } from '../logger.js';
-import { createWorktreeResolver, defaultClassifyEnv, groupFor, hiddenCategoryFor, type ClassifyEnv } from './classify.js';
+import { defaultClassifyEnv, groupFor, hiddenCategoryFor, type ClassifyEnv } from './classify.js';
+import { createSessionPathProber, resolveScannedSessionPaths } from './pathProbe.js';
 import { SOURCE_ADAPTERS } from './sources/index.js';
 import { isTimestampTitle } from './sources/common.js';
 import type { ImportCandidate, ImportScanResult, ImportSourceId, SourceSession } from './types.js';
 
 const log = createLogger('session-import-scan');
+const sessionPathProber = createSessionPathProber();
 const CACHE_TTL_MS = 30_000;
 const HISTORY_SLICE_ROWS = 100_000;
 const GENERIC_NATIVE_TITLES = new Set(['Claude Code', 'Codex', 'Codex Session', 'Pi']);
@@ -308,8 +310,7 @@ export function mergeScannedSessions(params: {
 
 async function runScan(scopeKey: string): Promise<ScanSnapshot> {
   const startedAt = Date.now();
-  const env = classifyEnv();
-  const resolveWorktree = createWorktreeResolver(env);
+  const baseEnv = classifyEnv();
   const ctx = { homeDir: os.homedir(), cindyUserDataDir: safeUserData() };
   const [settled, existing] = await Promise.all([
     Promise.all(SOURCE_ADAPTERS.map(async (adapter) => {
@@ -321,6 +322,15 @@ async function runScan(scopeKey: string): Promise<ScanSnapshot> {
     })),
     readExistingKeys(scopeKey),
   ]);
+  const { env, resolveWorktree, stats } = await resolveScannedSessionPaths({
+    settled,
+    existing,
+    env: baseEnv,
+    prober: sessionPathProber,
+  });
+  if (stats.timedOut > 0 || stats.unreachable > 0 || stats.skipped > 0) {
+    log.warn('session import path probes degraded', stats);
+  }
   const { result, sessions, imported } = mergeScannedSessions({ settled, existing, env, resolveWorktree });
   log.info('session import scan complete', {
     ms: Date.now() - startedAt,
