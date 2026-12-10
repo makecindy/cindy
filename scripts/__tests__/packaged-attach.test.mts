@@ -16,7 +16,7 @@ import { latestTurn, startAuthFixture, startModelFixture, writeEndpointManifest,
 import { readEventFrames, spawnWithHostLog } from '../packaged-attach/host.mts';
 import { checkCounts, countReplies, Latch, replyText, taskInput } from '../packaged-attach/latch.mts';
 import { assertRunAllowed, claimRunDir, EXIT, exitCodeOf, settleExit, until, writeJsonAtomic } from '../packaged-attach/run-dir.mts';
-import { checkHostIdentity, checkRetainedMessages, checkStaleSubscription, checkWriterFiles, compareSnapshot, privateTerminalExit, triggerPrivateTerminal, windowCoverage, writerDescendants } from '../packaged-attach/window-checks.ts';
+import { checkHostIdentity, checkRetainedMessages, checkStaleSubscription, checkWriterFiles, compareSnapshot, privateTerminalExit, samePath, triggerPrivateTerminal, windowCoverage, writerDescendants } from '../packaged-attach/window-checks.ts';
 import { listProcesses, parsePosixProcessList, readProcessIdentity } from '../../apps/host/scripts/host-package-launch.ts';
 import { isolatedEnv } from '../shared/packaged-env.mts';
 
@@ -249,6 +249,23 @@ test('only a complete terminal exit frame for this terminal and owner confirms p
   checkStaleSubscription(ended, 'private-id');
   for (const change of [{ ended: false }, { failed: true }, { text: 'data: private-id' }])
     assert.throws(() => checkStaleSubscription({ ...ended, ...change }, 'private-id'), /A8/);
+});
+
+test('non-JSON and keepalive SSE frames are skipped instead of failing the wait', async () => {
+  const marker = 'id: 31\ndata: {"type":"session_changed","sessionId":"s","patch":{"title":"marker"}}\n\n';
+  const junk = 'data: [DONE]\n\n: keepalive\n\ndata: not-json\n\n';
+  assert.equal(await triggerPrivateTerminal({ ended: false, failed: false, text: junk + marker },
+    { ended: false, failed: false, text: marker }, 's', 'marker', Date.now() + 50, async () => {}), 31);
+  const frame = { type: 'terminal_exit', id: 'a', ownerStamp: { dataOwnerId: 'x', ownerGeneration: 2 } };
+  assert.ok(privateTerminalExit(junk + 'id: 38\ndata: ' + JSON.stringify(frame) + '\n\n', 'a', 'x', 2, 37));
+  assert.ok(!privateTerminalExit('id: 38\ndata: [DONE]\n\n', 'a', 'x', 2, 37));
+});
+
+test('window path comparison canonicalizes redundant segments and rejects foreign files', () => {
+  const entry = path.join(os.tmpdir(), 'cindy-window-entry.html');
+  assert.ok(samePath(path.join(os.tmpdir(), 'nested', '..', 'cindy-window-entry.html'), entry));
+  assert.ok(samePath(entry, entry));
+  assert.ok(!samePath(path.join(os.tmpdir(), 'cindy-window-entry.html.other'), entry));
 });
 
 test('an early EOF on the stale subscription cannot authorize the private terminal trigger', async () => {

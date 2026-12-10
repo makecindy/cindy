@@ -1,7 +1,24 @@
 import assert from 'node:assert/strict';
+import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { until } from './run-dir.mts';
 import type { Message, Projection } from './renderer.ts';
+
+export function samePath(actual: string, expected: string) {
+  const canonical = (value: string) => { try { return realpathSync.native(value); } catch { return path.resolve(value); } };
+  const left = canonical(actual);
+  const right = canonical(expected);
+  return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right;
+}
+
+type SseFrame = { type?: string; sessionId?: string; id?: string; patch?: { title?: string };
+  ownerStamp?: { dataOwnerId?: string; ownerGeneration?: number } };
+
+function sseFrame(block: string): SseFrame | undefined {
+  const data = /^data: ?(.+?)\r?$/m.exec(block)?.[1];
+  if (!data) return undefined;
+  try { return JSON.parse(data) as SseFrame; } catch { return undefined; }
+}
 
 export function writerDescendants(pid: number, rows: { pid: number; parent: number; name: string; pathError?: string }[]) {
   const queue = [pid];
@@ -51,10 +68,8 @@ function liveMarkerSequence(current: StreamState, stale: StreamState, session: s
   assert.ok(!current.ended && !stale.ended && !current.failed && !stale.failed, 'A8 subscription closed before private trigger');
   const marker = (state: StreamState) => {
     for (const block of state.text.split('\n\n').slice(0, -1)) {
-      const data = /^data: (.+)$/m.exec(block);
-      if (!data) continue;
-      const frame = JSON.parse(data[1]);
-      if (frame.type === 'session_changed' && frame.sessionId === session && frame.patch?.title === title) {
+      const frame = sseFrame(block);
+      if (frame?.type === 'session_changed' && frame.sessionId === session && frame.patch?.title === title) {
         const seq = Number(/^id: (\d+)$/m.exec(block)?.[1]);
         assert.ok(Number.isSafeInteger(seq) && seq > 0, 'A8 marker needs a sequence');
         return seq;
@@ -83,11 +98,10 @@ export function windowCoverage(signedOut: boolean) {
 
 export function privateTerminalExit(text: string, id: string, owner: string, generation: number, after: number) {
   return text.split('\n\n').slice(0, -1).some(block => {
-    const line = /^data: (.+)$/m.exec(block);
-    if (!line || !(Number(/^id: (\d+)$/m.exec(block)?.[1]) > after)) return false;
-    const frame = JSON.parse(line[1]);
-    return frame.type === 'terminal_exit' && frame.id === id && frame.ownerStamp?.dataOwnerId === owner &&
-      frame.ownerStamp.ownerGeneration === generation;
+    if (!(Number(/^id: (\d+)$/m.exec(block)?.[1]) > after)) return false;
+    const frame = sseFrame(block);
+    return frame?.type === 'terminal_exit' && frame.id === id && frame.ownerStamp?.dataOwnerId === owner &&
+      frame.ownerStamp?.ownerGeneration === generation;
   });
 }
 
