@@ -701,6 +701,8 @@
       "taskCost": "작업 비용",
       "actualCost": "실제 비용",
       "estimatedValue": "추정 가치",
+      "partialEstimate": "일부 사용량 추정 불가",
+      "estimateUnavailable": "추정액 없음",
       "tokenUnit": "token",
       "totalTokens": "누적 토큰",
       "seeDetails": "내역 보기",

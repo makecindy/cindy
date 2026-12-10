@@ -701,6 +701,8 @@
       "taskCost": "本任務費用",
       "actualCost": "實際費用",
       "estimatedValue": "估算價值",
+      "partialEstimate": "部分用量暫無估值",
+      "estimateUnavailable": "暫無估值",
       "tokenUnit": "token",
       "totalTokens": "累計 Token",
       "seeDetails": "查看明細",

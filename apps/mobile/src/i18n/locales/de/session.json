@@ -701,6 +701,8 @@
       "taskCost": "Aufgabenkosten",
       "actualCost": "Tatsächliche Kosten",
       "estimatedValue": "Geschätzter Wert",
+      "partialEstimate": "Teilweise ohne Schätzung",
+      "estimateUnavailable": "Keine Schätzung",
       "tokenUnit": "Token",
       "totalTokens": "Tokens gesamt",
       "seeDetails": "Aufschlüsselung anzeigen",

@@ -705,6 +705,8 @@
       "taskCost": "Coût de la tâche",
       "actualCost": "Coût réel",
       "estimatedValue": "Valeur estimée",
+      "partialEstimate": "Utilisation partiellement estimée",
+      "estimateUnavailable": "Estimation indisponible",
       "tokenUnit": "jetons",
       "totalTokens": "Total des jetons",
       "seeDetails": "Voir le détail",

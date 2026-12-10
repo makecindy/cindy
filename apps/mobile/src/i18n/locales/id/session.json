@@ -701,6 +701,8 @@
       "taskCost": "Biaya tugas ini",
       "actualCost": "Biaya sebenarnya",
       "estimatedValue": "Perkiraan nilai",
+      "partialEstimate": "Sebagian pemakaian tanpa perkiraan",
+      "estimateUnavailable": "Tidak ada perkiraan",
       "tokenUnit": "token",
       "totalTokens": "Total token",
       "seeDetails": "Lihat rincian",

@@ -705,6 +705,8 @@
       "taskCost": "Custo da tarefa",
       "actualCost": "Custo real",
       "estimatedValue": "Valor estimado",
+      "partialEstimate": "Parte da utilização sem estimativa",
+      "estimateUnavailable": "Sem estimativa",
       "tokenUnit": "tokens",
       "totalTokens": "Total de tokens",
       "seeDetails": "Ver discriminação",
