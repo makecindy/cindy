@@ -354,6 +354,7 @@ describe('useSyncedComposerDraft', () => {
     ['unmounted editor', 'accepted before reconnect attachment removal'],
     ['unmounted editor', 'accepted before rejected attachment add'],
     ['retained writer', 'accepted before crossed hydration'], ['unmounted editor', 'accepted before crossed hydration'],
+    ['retained writer', 'accepted before same-text hydration'], ['unmounted editor', 'accepted before same-text hydration'],
     ['retained writer', 'accepted before local attachment hydration'], ['unmounted editor', 'accepted before local attachment hydration'],
     ['unmounted writer', 'accepted before tombstone hydration'],
     ['retained writer', 'tombstoned'], ['unmounted writer', 'tombstoned'],
@@ -372,14 +373,15 @@ describe('useSyncedComposerDraft', () => {
       const attachmentSnapshot = receipt === 'accepted before attachment snapshot' || emptyAttachmentText !== undefined;
       const tombstoneHydration = receipt === 'accepted before tombstone hydration';
       const localAttachmentHydration = receipt === 'accepted before local attachment hydration';
-      const hydrationSnapshot = receipt === 'accepted before crossed hydration' || localAttachmentHydration;
+      const sameTextHydration = receipt === 'accepted before same-text hydration';
+      const hydrationSnapshot = receipt === 'accepted before crossed hydration' || localAttachmentHydration || sameTextHydration;
       const interveningPeer = reconnectRemoval || rejectedAdd || attachmentSnapshot || hydrationSnapshot || receipt === 'accepted before peer edit' || receipt === 'accepted before host-local edit';
       const matchingConflict = receipt === 'matching peer conflict';
       const conflict = receipt === 'conflict' || matchingConflict;
       const attachment: ComposerDraftAttachment = { id: 'file', name: 'image.png', mimeType: 'image/png', size: 123, ext: '.png', category: 'image', addedAt: 5000 };
       const initial = draft('queued edit', 1, reconnectRemoval ? [attachment] : []);
-      const peerText = matchingConflict ? 'older write' : emptyAttachmentText ?? 'peer edit';
-      const peer = draft(peerText, reconnectRemoval || rejectedAdd || emptyAttachmentText !== undefined ? 5 : attachmentSnapshot || localAttachmentHydration ? 4 : interveningPeer ? 3 : 2,
+      const peerText = matchingConflict ? 'older write' : sameTextHydration ? 'older write' : emptyAttachmentText ?? 'peer edit';
+      const peer = draft(peerText, reconnectRemoval || rejectedAdd || emptyAttachmentText !== undefined ? 5 : attachmentSnapshot || localAttachmentHydration || sameTextHydration ? 4 : interveningPeer ? 3 : 2,
         emptyAttachmentText !== undefined ? [attachment] : []);
       const older = draft('older write', 2);
       const tombstone = { draft: null, revision: 3, clearedAt: 3000 };
@@ -492,7 +494,10 @@ describe('useSyncedComposerDraft', () => {
             : { applied: false, revision: 2, draft: null, clearedAt: 2000 });
       });
       const expected = conflict || interveningPeer ? peer : draft('queued edit', 3);
-      expect(writes).toEqual([{ text: 'older write', baseRevision: 1 }, { text: 'queued edit', baseRevision: conflict ? 1 : 2 }]);
+      expect(writes[0]).toEqual({ text: 'older write', baseRevision: 1 });
+      expect(writes[1].text).toBe('queued edit');
+      if (sameTextHydration) expect(writes[1].baseRevision).toBeLessThan(peer.revision);
+      else expect(writes[1].baseRevision).toBe(conflict ? 1 : 2);
       if (tombstoneHydration) {
         expect(composers[1].text).toBe('');
         expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toBeUndefined();
@@ -3840,6 +3845,46 @@ describe('useSyncedComposerDraft', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(getCalls).toBe(2);
     expect(cleared).not.toHaveBeenCalled();
+  });
+
+  it('ignores a stale attachment-removal clear time', async () => {
+    const deviceId = 'mac-mini';
+    const sessionKey = 'stale-removal-clear-time';
+    const blobUrl = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    const attachment = { id: 'att-only', name: 'only.png', mimeType: 'image/png', size: 128, ext: '.png', category: 'image' as const, path: blobUrl, mediaUrl: blobUrl, addedAt: 1000 };
+    const localAttachment = { ...attachment, id: 'att-local', name: 'local.png', addedAt: 5000 };
+    let attachments: RemoteSerializedAttachment[] = [];
+    let getCalls = 0;
+    const cleared = vi.fn(() => { attachments = []; });
+    let resolveRemoval!: (result: unknown) => void;
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        getCalls += 1;
+        return getCalls === 1
+          ? { sessionKey, revision: 1, draft: { sessionKey, text: '', attachments: [attachment], revision: 1, updatedAt: 1000 } }
+          : { sessionKey, draft: null, revision: 5, clearedAt: 3000 };
+      }
+      return new Promise(resolve => { resolveRemoval = resolve; });
+    });
+    const hook = mountHook({
+      deviceId, sessionKey, connected: true,
+      invoke: invoke as RemoteInvoke,
+      getCurrentText: () => '', getCurrentAttachments: () => attachments,
+      onApplyRemoteText: () => {}, onApplyRemoteAttachments: () => {}, onRemoteCleared: cleared,
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    attachments = [attachment];
+    act(() => hook.current.syncRemovedAttachment(attachment.id));
+    act(() => emitPush(deviceId, { sessionKey, op: 'clear', draft: null, revision: 3, updatedAt: 3000, clearedAt: 3000 }));
+    expect(cleared).toHaveBeenCalledTimes(1);
+    attachments = [localAttachment];
+    await act(async () => { resolveRemoval({ applied: true, draft: null, revision: 2, clearedAt: 2000 }); });
+    hook.rerender({ connected: false });
+    hook.rerender({ connected: true });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(getCalls).toBe(2);
+    expect(cleared).toHaveBeenCalledTimes(1);
+    expect(attachments).toEqual([localAttachment]);
   });
 
   it('preserves newer local edits when an empty setText push arrives with draft=null', async () => {

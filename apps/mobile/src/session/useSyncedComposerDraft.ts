@@ -67,11 +67,14 @@ function mergeBufferedDraftRecord(
   const incomingOrigin = getDraftTextOrigin(incoming);
   if (incoming.record.revision > prev.record.revision) {
     const sameText = incoming.op !== 'setText' && incoming.record.text === prev.record.text;
+    const keepHydrationFence = incoming.op === 'hydrate' && incoming.textOrigin === null;
     return {
       record: incoming.record,
       op: !incomingOrigin && (prev.op === 'hydrate' || prev.op === 'setText') ? 'hydrate' : incoming.op,
       textOrigin: sameText ? previousOrigin : incomingOrigin,
-      unattributedTextRevision: getUnattributedTextRevision(sameText ? prev : incoming),
+      unattributedTextRevision: sameText && !keepHydrationFence
+        ? getUnattributedTextRevision(prev)
+        : getUnattributedTextRevision(incoming),
     };
   }
   if (incoming.record.revision === prev.record.revision && incoming.op === 'setText' && incomingOrigin && !previousOrigin) {
@@ -197,9 +200,11 @@ function getDraftTextBaseRevision(
 ): number {
   const remote = scope.latestRemote;
   const origin = remote && getDraftTextOrigin(remote);
-  if (pending?.observedRevision && remote && !isLocalDraftEcho(localDeviceId, origin?.sourceDeviceId) &&
-    (origin?.revision ?? getUnattributedTextRevision(remote)) > pending.observedRevision && remote.record.text !== pending.text) {
-    revision = Math.min(revision, pending.observedRevision);
+  if (pending?.observedRevision && remote && remote.record.text !== pending.text) {
+    const peerTextRevision = isLocalDraftEcho(localDeviceId, origin?.sourceDeviceId) ? 0 : origin?.revision ?? 0;
+    if (Math.max(peerTextRevision, getUnattributedTextRevision(remote)) > pending.observedRevision) {
+      revision = Math.min(revision, pending.observedRevision);
+    }
   }
   return Math.max(revision, scope.clearRevision ?? 0);
 }
@@ -485,7 +490,8 @@ export function useSyncedComposerDraft(
     if (receipt.applied || receipt.draft || !hasPendingText) {
       revisionRef.current = Math.max(revisionRef.current, receipt.revision);
     }
-    if (!record && receipt.applied && receipt.clearedAt !== undefined && !hasPendingText) {
+    if (!record && receipt.applied && receipt.clearedAt !== undefined && !hasPendingText &&
+      receipt.revision >= revisionRef.current) {
       noteClearedAt(receipt.clearedAt);
     }
     return record;
