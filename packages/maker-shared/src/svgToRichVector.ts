@@ -25,7 +25,8 @@ export type SvgToRichVectorFailure =
   | 'no-shapes'
   | 'too-many-shapes'
   | 'too-deep'
-  | 'too-many-uses';
+  | 'too-many-uses'
+  | 'invalid';
 export type SvgToRichVectorResult =
   | {
       ok: true;
@@ -106,6 +107,9 @@ const NUMBER = /[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/y;
 const NUMBER_GLOBAL = /[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/g;
 const numberList = (value: string): number[] => (value.match(NUMBER_GLOBAL) ?? []).map(Number).filter(Number.isFinite);
 
+const lookup = <T>(map: Record<string, T>, key: string): T | undefined =>
+  Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined;
+
 const ABSOLUTE_UNITS: Record<string, number> = { '': 1, px: 1, pt: 4 / 3, pc: 16, mm: 96 / 25.4, cm: 96 / 2.54, in: 96, q: 96 / 101.6 };
 
 function parseLength(value: string | undefined): number | 'relative' | undefined {
@@ -115,7 +119,8 @@ function parseLength(value: string | undefined): number | 'relative' | undefined
   const unit = (match[2] ?? '').toLowerCase();
   const n = Number(match[1]);
   if (!Number.isFinite(n)) return undefined;
-  if (unit in ABSOLUTE_UNITS) return n * ABSOLUTE_UNITS[unit];
+  const scale = lookup(ABSOLUTE_UNITS, unit);
+  if (scale !== undefined) return n * scale;
   return 'relative';
 }
 
@@ -181,7 +186,8 @@ function parseColor(raw: string): Rgb | 'current' | 'transparent' | undefined {
   if (value === 'currentcolor') return 'current';
   if (value === 'transparent') return 'transparent';
   if (value.startsWith('#')) return parseHex(value.slice(1));
-  if (value in NAMED_COLORS) return parseHex(NAMED_COLORS[value]);
+  const named = lookup(NAMED_COLORS, value);
+  if (named !== undefined) return parseHex(named);
   const fn = /^(rgba?|hsla?)\(([^)]*)\)$/.exec(value);
   if (!fn) return undefined;
   const parts = fn[2].split(/[\s,/]+/).filter(Boolean);
@@ -218,7 +224,9 @@ function parseDeclarations(text: string, drop: Dropper): Declarations {
     const colon = part.indexOf(':');
     if (colon < 0) continue;
     const name = part.slice(0, colon).trim().toLowerCase();
-    let value = part.slice(colon + 1).trim().replace(/!important$/i, '').trimEnd();
+    const raw = part.slice(colon + 1).trim();
+    const important = /!important$/i.test(raw);
+    let value = important ? raw.slice(0, -'!important'.length).trimEnd() : raw;
     if (!name || !value) continue;
     if (/url\s*\(/i.test(value) && !/^url\(\s*['"]?#[\w.:-]+['"]?\s*\)(?:\s+\S+)?$/i.test(value)) {
       drop('css:url', false);
@@ -229,7 +237,7 @@ function parseDeclarations(text: string, drop: Dropper): Declarations {
       continue;
     }
     value = value.replace(/\s+/g, ' ');
-    out.set(name, value);
+    out.set(important ? `!${name}` : name, value);
   }
   return out;
 }
@@ -330,11 +338,11 @@ function normalizeTransform(value: string): string | undefined {
     re.lastIndex = index;
     const m = re.exec(trimmed);
     if (!m) return undefined;
-    const name = TRANSFORM_FUNCTIONS[m[1].toLowerCase()];
+    const name = lookup(TRANSFORM_FUNCTIONS, m[1].toLowerCase());
     if (!name) return undefined;
     if (!/^[\d.,+eE\s-]*$/.test(m[2])) return undefined;
     const args = numberList(m[2]);
-    if (!TRANSFORM_ARITY[name].includes(args.length)) return undefined;
+    if (!lookup(TRANSFORM_ARITY, name)?.includes(args.length)) return undefined;
     parts.push(`${name}(${args.map(num).join(' ')})`);
     index = re.lastIndex;
     while (index < trimmed.length && /[\s,]/.test(trimmed[index])) index++;
@@ -598,13 +606,12 @@ const PRESENTATION = new Set([
 export function svgToRichVector(source: string, options: SvgToRichVectorOptions = {}): SvgToRichVectorResult {
   if (!source.trim()) return { ok: false, reason: 'empty' };
   if (utf8ByteLength(source) > SVG_TO_RICH_VECTOR_LIMITS.sourceBytes) return { ok: false, reason: 'too-large' };
-  const root = findSvgRoot(parse(source.replace(/^﻿/, '')));
-  if (!root) return { ok: false, reason: 'no-svg' };
   try {
+    const root = findSvgRoot(parse(source.replace(/^﻿/, '')));
+    if (!root) return { ok: false, reason: 'no-svg' };
     return new Converter(root, options.colorScheme ?? 'light').run();
   } catch (error) {
-    if (error instanceof ConversionStop) return { ok: false, reason: error.reason };
-    throw error;
+    return { ok: false, reason: error instanceof ConversionStop ? error.reason : 'invalid' };
   }
 }
 
@@ -712,9 +719,17 @@ class Converter {
         const weight = (r: CssRule) => (r.kind === 'tag' ? 0 : r.kind === 'class' ? 1 : r.kind === 'tag-class' ? 2 : 3);
         return weight(a) - weight(b) || a.order - b.order;
       });
-    for (const rule of matched) for (const [k, v] of rule.decls) out.set(k, v);
+    const important: Declarations = new Map();
+    const apply = (decls: Declarations) => {
+      for (const [k, v] of decls) {
+        if (k.startsWith('!')) important.set(k.slice(1), v);
+        else out.set(k, v);
+      }
+    };
+    for (const rule of matched) apply(rule.decls);
     const style = attrs.get('style');
-    if (style) for (const [k, v] of parseDeclarations(style, this.drop)) out.set(k, v);
+    if (style) apply(parseDeclarations(style, this.drop));
+    for (const [k, v] of important) out.set(k, v);
     return out;
   }
 
@@ -781,7 +796,7 @@ class Converter {
           const n = parseLength(value);
           if (typeof n === 'number' && n > 0) next.fontSize = n;
           else if (m) next.fontSize = (m[2] === '%' ? Number(m[1]) / 100 : Number(m[1])) * (m[2] === 'rem' ? 16 : parent.fontSize);
-          else if (lower in keywords) next.fontSize = keywords[lower];
+          else if (lookup(keywords, lower) !== undefined) next.fontSize = lookup(keywords, lower) as number;
           else if (lower === 'smaller') next.fontSize = parent.fontSize / 1.2;
           else if (lower === 'larger') next.fontSize = parent.fontSize * 1.2;
           break;
@@ -973,8 +988,10 @@ class Converter {
         transform = joinTransform(transform, this.fitViewBox(vb, w, h, attrMap(target).get('preserveaspectratio')));
       const symbolState = this.state(target, attrMap(target), { ...state, transform });
       symbolState.transform = transform;
+      const before = this.emitted.length;
       for (const child of target.childNodes)
         if (isElement(child)) this.render(child, symbolState, depth + 2, [...stack, target]);
+      if (symbolState.opacity < state.opacity && this.emitted.length - before > 1) this.drop('opacity:group', true);
       return;
     }
     this.render(target, { ...state, transform }, depth + 1, stack);

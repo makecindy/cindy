@@ -446,6 +446,32 @@ describe('svgToRichVector — malformed and edge input', () => {
     expect(opaque.ok && opaque.lossy).toBe(false);
   });
 
+  it('never throws on names that match inherited object properties', () => {
+    for (const name of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) {
+      const source = `<svg viewBox="0 0 10 10"><rect width="10${name}" height="10" transform="${name}(1)" fill="${name}" stroke="#0000ff"/><text y="5" font-size="${name}">a</text></svg>`;
+      expect(() => svgToRichVector(source)).not.toThrow();
+      const result = svgToRichVector(source);
+      expect(result.ok).toBe(true);
+    }
+  });
+
+  it('lets !important declarations win the cascade, inline ones last', () => {
+    const fill = (svg: string) => {
+      const result = svgToRichVector(svg);
+      return result.ok ? result.shapes[0].fill : undefined;
+    };
+    expect(fill('<svg viewBox="0 0 10 10"><style>rect{fill:#ff0000 !important} rect.a{fill:#0000ff}</style><rect class="a" width="10" height="10"/></svg>')).toBe('#ff0000');
+    expect(fill('<svg viewBox="0 0 10 10"><style>rect{fill:#ff0000 !important}</style><rect style="fill:#0000ff" width="10" height="10"/></svg>')).toBe('#ff0000');
+    expect(fill('<svg viewBox="0 0 10 10"><style>rect{fill:#ff0000 !important}</style><rect style="fill:#0000ff !important" width="10" height="10"/></svg>')).toBe('#0000ff');
+  });
+
+  it('marks symbol opacity over several shapes as lossy', () => {
+    const result = svgToRichVector(
+      '<svg viewBox="0 0 20 10"><defs><symbol id="s" opacity=".5"><rect width="10" height="10"/><rect x="5" width="10" height="10"/></symbol></defs><use href="#s"/></svg>',
+    );
+    expect(result.ok && result.dropped).toContain('opacity:group');
+  });
+
   it('marks text dropped after a segment reaches the limit exactly', () => {
     const result = svgToRichVector(
       `<svg viewBox="0 0 10 10"><text y="5">${'a'.repeat(1000)}<tspan>important suffix</tspan></text></svg>`,
