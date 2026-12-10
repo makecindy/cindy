@@ -17,8 +17,10 @@ import {
   DEEP_LINK_PRIMARY_SCHEME,
   DEEP_LINK_SCHEMES,
   DEEP_LINK_URL_PREFIX,
+  isDeepLinkImBotApp,
   isDeepLinkProviderConnectId,
   matchDeepLinkPrefix,
+  type DeepLinkImBotApp,
 } from '../shared/deepLinkSchemes';
 import { cancelProviderImport, createProviderImportDraftFromRest } from './provider-import/providerImport';
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent, type DataOwnerBroadcastScope } from './device-link/broadcast-tap';
@@ -52,6 +54,7 @@ export type DeepLinkPayload =
       focusDeviceId?: string;
       intent?: 'topup';
       imGroup?: 'cindy' | 'personal';
+      imApp?: DeepLinkImBotApp;
     }
   | { type: 'installed-plugin'; ghostId?: string }
   | { type: 'gift-card'; code: string }
@@ -155,9 +158,16 @@ export function parseDeepLink(url: string): DeepLinkPayload | null {
       return { type: 'settings', tab: 'builtin-tools' };
     }
     if (rawSettingsPath === 'im-bot' && decoded === 'im-bot') {
-      const group = parseSessionQueryParam(rawValue, 'group');
-      if (group === null) return { type: 'settings', tab: 'im-bot' };
-      return group === 'cindy' || group === 'personal' ? { type: 'settings', tab: 'im-bot', imGroup: group } : null;
+      const group = parseStrictSettingsQueryParam(rawValue, 'group', (v): v is 'cindy' | 'personal' => v === 'cindy' || v === 'personal');
+      if (group === INVALID_QUERY_PARAM) return null;
+      const app = parseStrictSettingsQueryParam(rawValue, 'app', isDeepLinkImBotApp);
+      if (app === INVALID_QUERY_PARAM) return null;
+      return {
+        type: 'settings',
+        tab: 'im-bot',
+        ...(group !== null ? { imGroup: group } : {}),
+        ...(app !== null ? { imApp: app } : {}),
+      };
     }
     if (rawSettingsPath !== 'providers' || decoded !== 'providers') return null;
     const connect = parseSettingsConnectParam(rawValue);
@@ -170,6 +180,33 @@ export function parseDeepLink(url: string): DeepLinkPayload | null {
 }
 
 const INVALID_CONNECT = Symbol('invalid-connect');
+const INVALID_QUERY_PARAM = Symbol('invalid-query-param');
+
+function parseStrictSettingsQueryParam<T extends string>(
+  rawValue: string,
+  key: 'group' | 'app',
+  validate: (value: string) => value is T,
+): T | null | typeof INVALID_QUERY_PARAM {
+  const hashIdx = rawValue.indexOf('#');
+  const noHash = hashIdx >= 0 ? rawValue.slice(0, hashIdx) : rawValue;
+  const queryIdx = noHash.indexOf('?');
+  if (queryIdx < 0) return null;
+  const query = noHash.slice(queryIdx + 1);
+  for (const pair of query.split('&')) {
+    const eqIdx = pair.indexOf('=');
+    if (eqIdx <= 0 || pair.slice(0, eqIdx) !== key) continue;
+    const rawParam = pair.slice(eqIdx + 1);
+    if (!rawParam) return INVALID_QUERY_PARAM;
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(rawParam);
+    } catch {
+      return INVALID_QUERY_PARAM;
+    }
+    return validate(decoded) ? decoded : INVALID_QUERY_PARAM;
+  }
+  return null;
+}
 
 function parseSettingsConnectParam(rawValue: string): string | null | typeof INVALID_CONNECT {
   const hashIdx = rawValue.indexOf('#');

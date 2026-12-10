@@ -55,9 +55,10 @@ export interface WorkerMemberFieldProps {
   eligibleCompanions: readonly SelectableCompanion[];
   selectedCompanion: SelectableCompanion | null;
   selectCompanion: (choice: SelectableCompanion | null) => void;
+  wrapCompanionNames?: boolean;
 }
 
-export function WorkerMemberField({ eligibleCompanions, selectedCompanion, selectCompanion }: WorkerMemberFieldProps) {
+export function WorkerMemberField({ eligibleCompanions, selectedCompanion, selectCompanion, wrapCompanionNames = false }: WorkerMemberFieldProps) {
   const { t } = useTranslation();
   const memberLabelId = useId();
   if (!eligibleCompanions.length) return null;
@@ -105,7 +106,7 @@ export function WorkerMemberField({ eligibleCompanions, selectedCompanion, selec
               onClick={() => selectCompanion(item)}
             >
               <BotAvatar bot={item.bot} size="xs" className="h-[18px] w-[18px] text-10" />
-              <span className="min-w-0 truncate">{item.name}</span>
+              <span title={wrapCompanionNames ? item.name : undefined} className={cn('min-w-0', wrapCompanionNames ? 'text-left leading-snug [overflow-wrap:anywhere]' : 'truncate')}>{item.name}</span>
               {item.kind === 'remote' ? (
                 <span className="shrink-0 truncate text-10 font-normal opacity-70">
                   · {item.deviceName}
@@ -460,8 +461,8 @@ export function WorkerMoreSettings({
 
 export interface WorkerFormFieldsProps {
   value: WorkerDraftValues;
-  member: WorkerMemberFieldProps;
-  role: Omit<WorkerRoleFieldProps, 'selectedRole' | 'customRole'>;
+  member: WorkerMemberFieldProps | null;
+  role: Omit<WorkerRoleFieldProps, 'selectedRole' | 'customRole'> | null;
   task: Omit<WorkerTaskFieldProps, 'carrySourceContext'>;
   permission: WorkerPermissionFieldProps | null;
   model: WorkerModelFieldProps;
@@ -472,8 +473,8 @@ export interface WorkerFormFieldsProps {
 export function WorkerFormFields({ value, member, role, task, permission, model, moreSettings, feedback }: WorkerFormFieldsProps) {
   return (
     <>
-      <WorkerMemberField {...member} />
-      {!member.selectedCompanion && <WorkerRoleField {...role} selectedRole={value.selectedRole} customRole={value.customRole} />}
+      {member && <WorkerMemberField {...member} />}
+      {role && !member?.selectedCompanion && <WorkerRoleField {...role} selectedRole={value.selectedRole} customRole={value.customRole} />}
       {model.vendorSwitch && <div className="mb-3"><VendorSegmentedSwitcher {...model.vendorSwitch} /></div>}
       <WorkerTaskField {...task} carrySourceContext={value.carrySourceContext} permission={permission} model={model} />
       {feedback}

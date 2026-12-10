@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-macos",
-  "documentNamespace": "https://cindy.app/spdx/desktop-macos/9c0a50870b1d67d33c864105fc7a9e3e30efe44e1ac771f687de16ee4386b30d",
+  "documentNamespace": "https://cindy.app/spdx/desktop-macos/5b0f3957515f84fe95752cf830f344ebbc5b9f268dfbcb41b54b64500fe49ba8",
   "creationInfo": {
-    "created": "2026-12-10T03:42:37Z",
+    "created": "2026-12-10T08:53:25Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -8174,8 +8174,8 @@
     },
     {
       "name": "fast-uri",
-      "SPDXID": "SPDXRef-Package-300f8b013996e2d6",
-      "versionInfo": "3.1.4",
+      "SPDXID": "SPDXRef-Package-3b253c4b62579aad",
+      "versionInfo": "3.1.9",
       "downloadLocation": "https://github.com/fastify/fast-uri",
       "filesAnalyzed": false,
       "licenseConcluded": "BSD-3-Clause",
@@ -8185,7 +8185,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/fast-uri@3.1.4"
+          "referenceLocator": "pkg:npm/fast-uri@3.1.9"
         }
       ]
     },
@@ -9687,8 +9687,8 @@
     },
     {
       "name": "ip-address",
-      "SPDXID": "SPDXRef-Package-8a933b58eec212aa",
-      "versionInfo": "10.2.0",
+      "SPDXID": "SPDXRef-Package-482cb185cd0f6cc6",
+      "versionInfo": "10.7.7",
       "downloadLocation": "https://github.com/beaugunderson/ip-address",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -9698,7 +9698,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/ip-address@10.2.0"
+          "referenceLocator": "pkg:npm/ip-address@10.7.7"
         }
       ]
     },
@@ -18882,7 +18882,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-300f8b013996e2d6"
+      "relatedSpdxElement": "SPDXRef-Package-3b253c4b62579aad"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -19327,7 +19327,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-8a933b58eec212aa"
+      "relatedSpdxElement": "SPDXRef-Package-482cb185cd0f6cc6"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

@@ -256,6 +256,7 @@ type ThreadResumeOwnership = (() => boolean) & { owner?: object };
 
 type HostRequestOptions = Omit<AppServerRequestOptions, 'beforeDispatch'> & {
   beforeDispatch?: (process: object) => void;
+  existingProcess?: object;
 };
 
 export class AppServerHost {
@@ -887,6 +888,7 @@ export class AppServerHost {
     method: string, params?: unknown,
     opts?: HostRequestOptions,
   ): Promise<R> {
+    if (opts?.existingProcess) return this.requestOnStartedClient<R>(method, params, opts);
     const started = this.ensureStarted();
     if (opts?.timeoutMs != null) {
       const deadline = Date.now() + opts.timeoutMs;
@@ -922,8 +924,15 @@ export class AppServerHost {
     method: string, params?: unknown, opts?: HostRequestOptions,
   ): Promise<R> {
     const client = this.client;
+    const assertExistingProcess = () => {
+      if (opts?.existingProcess && (this.client !== opts.existingProcess || this.retired || this.shuttingDown)) {
+        throw new Error('Codex app-server connection changed');
+      }
+    };
+    assertExistingProcess();
     if (!client) throw new Error('AppServerHost: client missing after ensureStarted (unreachable)');
     return client.request<R>(method, params, { ...opts, beforeDispatch: () => {
+      assertExistingProcess();
       opts?.beforeDispatch?.(client);
       if (method !== 'thread/loaded/list') this.writerCandidates.add(client);
     } });

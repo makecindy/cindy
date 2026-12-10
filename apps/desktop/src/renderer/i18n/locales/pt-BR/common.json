@@ -1618,7 +1618,19 @@
     "description": "Não foi possível renderizar esta visualização. Tente recarregar — se o problema persistir, compartilhe os detalhes do erro abaixo com a equipe.",
     "reload": "Recarregar",
     "backHome": "Voltar ao início",
-    "details": "Detalhes do erro"
+    "details": "Detalhes do erro",
+    "diagnostics": {
+      "autoSending": "Enviando o diagnóstico do erro automaticamente…",
+      "autoSent": "Diagnóstico do erro enviado automaticamente #{{batchId}}",
+      "autoQueued": "Diagnóstico do erro salvo. Ele será enviado quando você estiver on-line",
+      "summarySending": "Enviando o resumo do erro…",
+      "summarySent": "Resumo do erro enviado. Código de envio {{code}}",
+      "summaryConsentRequired": "Aceite a Política de Privacidade nas Configurações antes de enviar",
+      "summaryUnavailable": "Não é possível enviar o resumo do erro agora. Tente novamente mais tarde",
+      "summaryFailed": "Falha ao enviar o resumo do erro",
+      "sendSummaryHint": "Envie um resumo do erro com dados ocultados para nos ajudar a corrigir mais rápido",
+      "sendSummary": "Enviar resumo do erro"
+    }
   },
   "localDbFatal": {
     "runtimeCorrupt": {
@@ -3232,10 +3244,11 @@
       "openLogsDir": "Abrir",
       "openLogsDirTooltip": "Abrir o diretório de logs no gerenciador de arquivos do sistema",
       "logUpload": {
-        "crashAutoLabel": "Enviar logs automaticamente em caso de falha",
-        "crashAutoDescription": "Quando ativado, Cindy envia automaticamente ao nosso backend os registros de execução próximos ao momento de uma falha, para que você não precise enviá-los manualmente. Desativado por padrão e pode ser desativado a qualquer momento; ao fazer isso, todos os registros de falhas ainda na fila de envio são removidos imediatamente.",
-        "crashAutoEnabledToast": "Envio automático de logs em caso de falha ativado",
-        "crashAutoDisabledToast": "Envio automático de logs em caso de falha desativado",
+        "crashAutoLabel": "Enviar diagnósticos de falhas e erros automaticamente",
+        "crashAutoDescription": "Quando ativado, Cindy envia automaticamente ao nosso backend os registros de execução próximos ao momento de uma falha e um resumo do erro com dados ocultados (código, tipo de erro e onde no app aconteceu), para que você não precise enviar nada manualmente. Conversas, conteúdo de arquivos, prompts e caminhos nunca são incluídos. Desativado por padrão nas versões estáveis e pode ser desativado a qualquer momento; ao desativar ou sair da conta, os diagnósticos na fila são removidos imediatamente.",
+        "crashAutoPrereleaseDefault": "Ativado por padrão porque você está usando uma versão de pré-lançamento: quando Cindy falha ou encontra um erro, os registros de execução próximos ao ocorrido e um resumo do erro com dados ocultados são enviados automaticamente ao nosso backend para corrigirmos mais rápido. Conversas, conteúdo de arquivos, prompts e caminhos nunca são incluídos. Pode ser desativado a qualquer momento; ao desativar ou sair da conta, os diagnósticos na fila são removidos imediatamente.",
+        "crashAutoEnabledToast": "Envio automático de diagnósticos de falhas e erros ativado",
+        "crashAutoDisabledToast": "Envio automático de diagnósticos de falhas e erros desativado. Os diagnósticos na fila foram removidos",
         "saveFailed": "Não foi possível salvar as configurações de envio de logs",
         "uploadLabel": "Enviar logs",
         "uploadButton": "Enviar",
@@ -3282,7 +3295,31 @@
           "filterWarn": "Avisos ({{count}})",
           "filterError": "Erros ({{count}})",
           "noMatches": "Nenhum registro correspondente.",
-          "showMore": "Mostrar mais ({{count}} restantes)"
+          "showMore": "Mostrar mais ({{count}} restantes)",
+          "tabLogs": "Logs de execução",
+          "tabEvents": "Eventos estruturados",
+          "tabsAria": "Escolha o que visualizar",
+          "eventsDescription": "Eventos estruturados com dados ocultados enviados pelos diagnósticos automáticos (tópico {{topic}}), incluindo os pendentes e os enviados recentemente. A prévia é local e não envia nada.",
+          "eventsContextNote": "Cada lote enviado também inclui a versão do app, a versão do sistema e o ID do dispositivo, além do ID da sua conta quando você está conectado.",
+          "eventsEmpty": "Nenhum evento de diagnóstico estruturado no momento.",
+          "eventsDisabledNotice": "O envio automático de diagnósticos de falhas e erros está desativado, então nenhum novo evento estruturado é registrado.",
+          "eventsLoadFailed": "Falha ao carregar os eventos estruturados",
+          "eventSent": "Enviado",
+          "eventPending": "Pendente",
+          "eventRepeat": "×{{count}}"
+        },
+        "status": {
+          "pending": "{{count}} pendentes",
+          "uploading": "Enviando…",
+          "awaitingNetwork": "Nova tentativa quando a conexão voltar",
+          "lastUploaded": "Último envio {{time}} #{{batchId}}",
+          "noUploads": "Nada enviado ainda",
+          "snapshotButton": "Enviar resumo de status",
+          "snapshotTooltip": "Envia apenas contagens (itens pendentes, janelas, tempo de execução, estado da rede, plataforma). Nenhum conteúdo é incluído.",
+          "snapshotSent": "Resumo de status enviado #{{batchId}}",
+          "snapshotQueued": "Sem conexão no momento. O resumo entrou na fila e será enviado quando você estiver on-line",
+          "snapshotUnavailable": "Não foi possível enviar o resumo de status agora",
+          "aria": "Status dos diagnósticos automáticos"
         }
       },
       "openLogsDirError": "Não foi possível abrir o diretório de logs",
@@ -4255,6 +4292,7 @@
         },
         "close": "Fechar",
         "title": "Tarefas usando {{provider}}",
+        "routeTitle": "Tarefas nesta rota usando {{provider}}",
         "total_many": "Total de {{count}}",
         "total_one": "Total de {{count}}",
         "total_other": "Total de {{count}}",
@@ -10870,7 +10908,10 @@
       "modelPicker": {
         "useConfiguration": "Usar esta configuração",
         "title": "Escolha um modelo para o plugin “{{name}}”",
-        "unavailable": "Esta configuração de modelo está indisponível. Escolha novamente e confirme."
+        "unavailable": "Esta configuração de modelo está indisponível. Escolha novamente e confirme.",
+        "otherOptions": "Outras opções",
+        "loadingRemote": "Carregando provedores remotos e compartilhados…",
+        "remoteSearchResults": "Provedores remotos e compartilhados"
       },
       "workspace": {
         "dialogTitle": "Escolha uma pasta de projeto",
@@ -14860,7 +14901,27 @@
         },
         "replyCount_many": "{{count}} respostas",
         "reactorsUnavailable_many": "Nomes indisponíveis para mais {{count}} membros",
-        "readersCount_many": "Lida por {{count}}"
+        "readersCount_many": "Lida por {{count}}",
+        "edit": {
+          "bannerTitle": "Editar mensagem",
+          "placeholder": "Editar mensagem…",
+          "save": "Salvar",
+          "cancel": "Cancelar",
+          "edited": "Editada",
+          "activeWorkWarning": "Salvar interromperá a tarefa atual e a executará novamente com a mensagem atualizada.",
+          "conflictNotice": "Esta mensagem foi editada em outro dispositivo.",
+          "reloadLatest": "Carregar mais recente",
+          "overwrite": "Salvar mesmo assim",
+          "deleted": "A mensagem original foi excluída e não pode mais ser editada.",
+          "notEditable": "Esta mensagem não pode ser editada.",
+          "tooLong": "A mensagem editada é muito longa.",
+          "empty": "A mensagem não pode ficar vazia.",
+          "attachmentsUnsupported": "Os anexos não podem ser alterados ao editar uma mensagem.",
+          "rerunPending": "Edição salva, mas a tarefa anterior ainda está parando. Tente novamente em instantes se não reiniciar.",
+          "activeWorkStopOnly": "Salvar interromperá a tarefa atual sem reiniciar automaticamente.",
+          "rerunBlockedByPlan": "Edição salva, mas a reexecução automática foi ignorada porque há um plano aberto neste grupo.",
+          "rerunFailed": "Edição salva, mas a tarefa anterior não pôde ser reiniciada automaticamente."
+        }
       },
       "lifecycle": {
         "dissolve": "Dissolver grupo",
@@ -18119,7 +18180,7 @@
       "guideLocalDesc": "Melhor para continuar alterações que ainda estão só no seu computador.",
       "guideProHint": "Familiarizado com Git? Abra “Detalhes técnicos” no status quando quiser.",
       "worktreeOneOffDesc": "Cria uma cópia só para esta tarefa sem mudar o padrão do projeto",
-      "worktreeExistingDesc": "Trabalha direto no Worktree selecionado sem criar outra cópia",
+      "worktreeExistingDesc": "Ative para criar uma nova cópia em vez de entrar na pasta existente",
       "oneOffBadge": "Só desta vez",
       "oneOffDefaultUnchanged": "Padrão mantido",
       "setAsDefault": "Definir padrão",
@@ -18128,11 +18189,10 @@
       "compareExistingNote": "Continua na cópia existente mantendo alterações não commitadas",
       "compareIsolatedNote": "Cria uma cópia separada para tarefas em paralelo",
       "pillExisting": "Worktree existente",
-      "pillNew": "Novo Worktree",
+      "pillNew": "Worktree",
       "pillOneOff": "Worktree único",
-      "exitExistingAria": "Sair do Worktree e voltar à pasta principal",
-      "exitNewAria": "Desativar novo Worktree e voltar à pasta principal",
-      "exitOneOffAria": "Cancelar Worktree único e voltar à pasta principal",
+      "existingActiveTitle": "Usando Worktree existente",
+      "returnToMainAction": "Voltar à pasta principal",
       "tooltipExisting": "Executa direto no Worktree existente ({{path}})",
       "tooltipOneOff": "Cria um Worktree só para esta tarefa; o padrão do projeto não muda",
       "dirtySourceTitle": "{{count}} alterações não commitadas no Worktree existente desta branch",
@@ -18151,7 +18211,16 @@
       "enterAnyway": "Entrar mesmo assim",
       "enteredExistingToast": "Worktree existente selecionado para {{branch}}",
       "enteredExistingDirtyToast": "Worktree existente selecionado para {{branch}} ({{count}} não commitadas)",
-      "returnedToMainToast": "De volta à pasta principal ({{branch}})"
+      "returnedToMainToast": "De volta à pasta principal ({{branch}})",
+      "sparseScopeLabel": "Escopo do checkout",
+      "sparseScopeFastBadge": "Leve",
+      "sparseScopeFullLabel": "Workspace completo",
+      "sparseScopeFullDesc": "Fazer checkout de todos os arquivos e caches locais",
+      "sparsePathCount": "{{count}} pastas",
+      "sparseScopeLoadFailed": "Não foi possível ler os escopos de checkout deste repositório. Tente novamente ou continue com o espaço de trabalho completo.",
+      "sparseScopeRetry": "Tentar novamente",
+      "tooltipNewSparse": "Inicia em um worktree leve ({{profile}})",
+      "tooltipOneOffSparse": "Cria um Worktree leve ({{profile}}) só para esta tarefa; o padrão do projeto não muda"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "Limpar Worktrees e branches inativos",
@@ -19930,6 +19999,8 @@
       "retryIn": "Nova tentativa automática em {{seconds}} s"
     },
     "subscriptionAccountError": {
+      "poolCooling": "As contas deste modelo estão em período de espera. Tente novamente quando ele terminar.",
+      "poolVerification": "Abra as configurações do provedor de modelos no computador que executa a tarefa, conclua a verificação da conta e tente novamente.",
       "unreachable": "O serviço de contas do Codex está temporariamente inacessível.",
       "rechecking": "O serviço de contas do Codex está temporariamente inacessível. Nova tentativa às {{resetAt}}.",
       "poolModelLimited": "O uso da assinatura para este modelo atingiu o limite. Você pode trocar de modelo.",
@@ -24071,6 +24142,7 @@
       "turnFailed": "A tarefa falhou (o modelo não retornou detalhes do erro) — tente novamente.",
       "sessionInterrupted": "A tarefa foi interrompida inesperadamente antes de este turno terminar — não é possível confirmar que ele foi concluído. Verifique o que já foi feito.",
       "sessionClosedMidTurn": "A tarefa foi fechada antes de este turno terminar — não é possível confirmar que ele foi concluído. Verifique o que já foi feito.",
+      "orcaWorkerArchivedMidTurn": "O Lead do Orca solicitou o arquivamento deste Worker antes do fim do turno. Confira o trabalho já realizado.",
       "sendFailed": "Falha ao enviar: {{message}}",
       "steerNoActiveTurn": "Nenhuma tarefa está em execução, então esta mensagem não pode ser usada para redirecioná-la",
       "steerRequiresRestart": "É necessário reiniciar o aplicativo desktop para que o redirecionamento tenha efeito; esta mensagem não foi apagada",
@@ -24184,6 +24256,38 @@
     }
   },
   "orca": {
+    "teamView": {
+      "templates": "Modelos de equipe",
+      "developmentReview": "Desenvolvimento + revisão",
+      "developmentTest": "Desenvolvimento + testes",
+      "delivery": "Entrega completa",
+      "members": "Membros da equipe",
+      "memberCount_one": "{{count}} membro",
+      "memberCount_many": "{{count}} membros",
+      "memberCount_other": "{{count}} membros",
+      "computerCount_one": "{{count}} computador",
+      "computerCount_many": "{{count}} computadores",
+      "computerCount_other": "{{count}} computadores",
+      "addMember": "Adicionar membro",
+      "addToComputer": "Adicionar um membro em {{name}}",
+      "removeMember": "Remover {{name}}",
+      "removeComputer": "Remover o computador {{name}}",
+      "anotherComputer": "Usar outro computador",
+      "memberSettings": "Configurações do membro",
+      "selectMember": "Selecione um membro para editar",
+      "selectMemberHint": "Altere aqui a tarefa, o modelo, as permissões, o projeto e o computador. Clique em uma área vazia para cancelar a seleção.",
+      "startsImmediately": "Começa imediatamente",
+      "companionUnavailable": "Amigo indisponível",
+      "invalidMember": "Verifique as configurações do membro destacado.",
+      "limitsUnavailable": "O limite de membros está indisponível.",
+      "hardLimit": "Limite da equipe atingido ({{count}}).",
+      "lead": "Lead · {{name}}",
+      "changeRole": "Alterar a função de {{name}}",
+      "start_one": "Iniciar colaboração · {{count}} membro",
+      "start_many": "Iniciar colaboração · {{count}} membros",
+      "start_other": "Iniciar colaboração · {{count}} membros",
+      "close": "Fechar planejamento da equipe"
+    },
     "createWorker": {
       "title": "Criar novo Worker",
       "submit": "Criar Worker",

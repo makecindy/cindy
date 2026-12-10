@@ -136,6 +136,38 @@ export function resetSyncDiagnosticThrottle(): void {
   syncThrottle.clear();
 }
 
+export interface ProjectCatalogReadFailureDiagnosticInput {
+  error: unknown;
+  durationMs: number;
+  consecutiveFailures: number;
+}
+
+export function buildProjectCatalogReadFailureDiagnostic(
+  input: ProjectCatalogReadFailureDiagnosticInput,
+): StructuredDiagnosticEventInput {
+  const error = input.error;
+  const rawCode = error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string'
+    ? (error as { code: string }).code
+    : undefined;
+  const text = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  return {
+    level: 'warn',
+    category: 'sync-error',
+    code: classifySyncErrorCode(text, rawCode),
+    message: 'project catalog read failed',
+    meta: compactMeta({
+      source: 'new-session',
+      phase: 'project-catalog',
+      durationMs: boundedCount(input.durationMs),
+      retryCount: boundedCount(input.consecutiveFailures),
+    }),
+  };
+}
+
+export function recordProjectCatalogReadFailureDiagnostic(input: ProjectCatalogReadFailureDiagnosticInput): void {
+  emit(() => buildProjectCatalogReadFailureDiagnostic(input));
+}
+
 export interface MediaUploadFailureDiagnosticInput {
   error: unknown;
   uploadKind: 'image' | 'file' | 'audio' | 'video';
