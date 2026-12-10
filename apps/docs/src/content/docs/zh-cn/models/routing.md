@@ -6,6 +6,12 @@ sidebar:
 sources:
   - "apps/desktop/src/renderer/components/settings/ModelGroupsSection.tsx"
   - "apps/desktop/src/renderer/components/new-chat/UnifiedModelPanel.tsx"
+  - "apps/desktop/src/renderer/components/chat/ErrorBanner.tsx"
+  - "apps/desktop/src/renderer/components/chat/ErrorMessageCard.tsx"
+  - "apps/desktop/src/renderer/components/chat/InterruptedTurnBanner.tsx"
+  - "apps/desktop/src/renderer/lib/makerChatStore.ts"
+  - "apps/desktop/src/main/messagePersistBroadcaster.ts"
+  - "packages/maker-core/src/agents/acp/session.ts"
 verified: 2026-12-02
 verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
 ---

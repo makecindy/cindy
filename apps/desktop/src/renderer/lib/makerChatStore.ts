@@ -4513,7 +4513,8 @@ function applyInputProjection(
   opts: { supersedeQueries?: boolean } = {},
 ): void {
   if (!projection.sessionId) return;
-  if (hostErrorReceiptRequired(projection.sessionId)) {
+  const tracksHostErrorReceipt = hostErrorReceiptRequired(projection.sessionId);
+  if (tracksHostErrorReceipt) {
     const current = sessions.get(projection.sessionId);
     const previous = current?.hostProjectionVersion;
     const next = projection.hostProjectionVersion;
@@ -4747,11 +4748,12 @@ function applyInputProjection(
       projection.error && typeof projection.errorReason === 'string' && projection.errorReason.length > 0
         ? projection.errorReason
         : null;
-    const sameErrorInstance = !!projection.error && !!projection.errorInstanceId
+    const sameErrorInstance = tracksHostErrorReceipt && !!projection.error && !!projection.errorInstanceId
       && projection.errorInstanceId === s.errorInstanceId;
     const sameAcpQuotaReceipt = sameErrorInstance && s.errorReason === 'acp-usage-limit';
     const sameProjectedError = sameAcpQuotaReceipt || (projection.error === s.error
-      && projectionErrorReason === s.errorReason && (!projection.errorInstanceId || sameErrorInstance));
+      && projectionErrorReason === s.errorReason
+      && (!tracksHostErrorReceipt || !projection.errorInstanceId || sameErrorInstance));
     const usageLimitRecovery = !projection.error
       ? null
       : sameProjectedError
@@ -4786,12 +4788,12 @@ function applyInputProjection(
       recoverableError,
       errorRetryText: projection.errorRetryText,
       errorCanContinue: projection.errorCanContinue === true,
-      ...(hostErrorReceiptRequired(projection.sessionId) ? {
+      ...(tracksHostErrorReceipt ? {
         errorInstanceId: projection.errorInstanceId,
         hostProjectionVersion: projection.hostProjectionVersion,
         hostErrorTailRecoveryId: projection.tailRecovery?.id,
       } : {}),
-      errorPersistId: hostErrorReceiptRequired(projection.sessionId)
+      errorPersistId: tracksHostErrorReceipt
         ? (projection.error && projection.errorInstanceId
           ? projection.errorPersistId ?? (s.errorInstanceId === projection.errorInstanceId ? s.errorPersistId : null) : null)
         : !projection.error

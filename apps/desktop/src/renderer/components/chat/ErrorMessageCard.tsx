@@ -2,7 +2,7 @@ import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 import { localizeOutputLimit } from './outputLimitI18n';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
 import { isMemberBudgetPaused } from '../../../shared/providerShareBudget';
-import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
+import { pluginEngineKeyFromProviderId, pluginEngineProviderId } from '../../../shared/pluginEngines';
 
 import { useRef, useState } from 'react';
 import { RotateCcw } from 'lucide-react';
@@ -85,8 +85,12 @@ export function ErrorMessageCard({
     }
   };
   const decoded = decodeRemoteErrorMessage(message);
-  const externalProviderName = reason === 'acp-usage-limit' && !pluginEngineKeyFromProviderId(providerId)
-    ? undefined : resolveExternalErrorProviderName({ providerId, providerName, providers });
+  const acpQuotaEngineKey = reason === 'acp-usage-limit' ? pluginEngineKeyFromProviderId(providerId) : undefined;
+  const externalProviderName = acpQuotaEngineKey === null ? undefined : resolveExternalErrorProviderName({
+    providerId: acpQuotaEngineKey ? pluginEngineProviderId(acpQuotaEngineKey) : providerId,
+    providerName,
+    providers,
+  });
   const parsedRemoteKey = remoteErrorI18nKey(message);
   const remoteKey = isRemoteAgentResumeRejectedError(message) ? 'chat.remoteError.REMOTE_AGENT_RESUME_UNAVAILABLE'
     : isMemberBudgetPaused(message) ? 'providerShare.memberBudget.paused' : parsedRemoteKey === 'chat.remoteError.AUTO_REVIEW_UNAVAILABLE'

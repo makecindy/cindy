@@ -4346,6 +4346,29 @@ describe('makerChatStore text delta batching', () => {
     });
   });
 
+  it.each(['structured', 'relative'] as const)('retains the original %s ACP quota hint after a Device Link projection', (reset) => {
+    Object.assign(window.electronAPI, { hostClientMode: true });
+    remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
+    vi.setSystemTime(Date.UTC(2026, 11, 10, 12));
+    const message = 'Individual quota reached. Try again in 1h';
+    const reason = 'acp-usage-limit';
+    const providerId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const errorInstanceId = 'remote-error';
+    const resetAtMs = Date.now() + (reset === 'structured' ? 2 : 1) * 3_600_000;
+    const expected = { errorSourceProviderId: providerId, usageLimitRecovery: { resetAtMs } };
+    const send = (channel: string, payload: unknown) => onRemotePush?.({ deviceId: 'device-1', channel, payload });
+    send('maker:event', { sessionId: SESSION_ID, event: { type: 'error', data: {
+      isTerminal: true, message, reason, providerId, errorInstanceId,
+      ...(reset === 'structured' ? { usageResetAt: resetAtMs } : {}),
+    } } });
+    expect(makerChatStore.getSnapshot(SESSION_ID).errorInstanceId).toBeUndefined();
+    expect(makerChatStore.getLightSnapshot(SESSION_ID)).toMatchObject(expected);
+
+    vi.setSystemTime(Date.now() + 15 * 60_000);
+    send('maker:input:projection', { ...projection(SESSION_ID, { error: message, errorReason: reason }), errorInstanceId });
+    expect(makerChatStore.getLightSnapshot(SESSION_ID)).toMatchObject(expected);
+  });
+
   async function closeSameTextErrorBeforeItPersists(
     message: string,
     extra: Partial<AgentInputProjection> = {},

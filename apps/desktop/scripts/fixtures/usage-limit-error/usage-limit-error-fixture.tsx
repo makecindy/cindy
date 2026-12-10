@@ -42,7 +42,11 @@ void mountPage({
     <div className="p-4">
       {ctx.case === 'history'
         ? <ErrorMessageCard message={error} />
-        : ctx.case === 'tail'
+        : ctx.case === 'acp-host-routed-history'
+          ? <ErrorMessageCard message="Individual quota reached." reason="acp-usage-limit"
+              providerId={`${acpProviderId}@synthetic-host-source`} usageResetAt={syntheticResetAt}
+              providers={[{ id: acpProviderId, name: 'Antigravity' }]} />
+          : ctx.case === 'tail'
           ? <ErrorTailErrorBanner errorText={error} agentKind="cc" onContinue={() => {}} onDismiss={() => {}} />
           : <ErrorBanner error={error} agentKind="cc" onRetry={() => {}} retryText="original input" onCancel={() => {}}
               usageLimitRecovery={{ resetAtMs }}

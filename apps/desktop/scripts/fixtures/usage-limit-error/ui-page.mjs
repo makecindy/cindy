@@ -23,8 +23,14 @@ export default {
     narrow: { about: 'Summary and actions wrap on a narrow display', viewport: { width: 320, height: 480 } },
     'acp-after-switch': { about: 'Both notices identify Antigravity and the same reset instead of the saved OpenAI source' },
     'acp-unknown-source': { about: 'Both notices retain the reset without naming an unverified source' },
+    'acp-host-routed-history': { about: 'The historical quota card names Antigravity for a host-routed plugin source' },
   },
   async check(page, ui) {
+    if (ui.case === 'acp-host-routed-history') {
+      assert.ok(await page.getByText(/Antigravity.*2030/).isVisible());
+      assert.equal(await page.getByText(/synthetic-host-source/).count(), 0);
+      return;
+    }
     if (ui.case === 'acp-after-switch' || ui.case === 'acp-unknown-source') {
       for (const location of ['acp-live', 'acp-reopened']) {
         const banner = page.getByTestId(location);

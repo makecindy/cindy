@@ -227,6 +227,22 @@ describe('ErrorBanner & ErrorMessageCard provider attribution + explain popover'
     expect(screen.getByText('OpenAI 账户配额或余额不足，请检查账户状态')).toBeTruthy();
   });
 
+  it('names the engine on a historical quota error for a host-routed ACP source', async () => {
+    const i18n = await createZhI18n();
+    const resetAt = Date.UTC(2030, 0, 2, 12);
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ErrorMessageCard message="Individual quota reached." reason="acp-usage-limit"
+          providerId={`${AGY}@organization-model-source`} usageResetAt={resetAt}
+          providers={[{ id: AGY, name: 'Antigravity' }, { id: 'organization-model-source', name: 'Organization source' }]} />
+      </I18nextProvider>,
+    );
+    expect(screen.getByText(i18n.t('chat.errorBanner.usageLimitReachedWithResetWithProvider', {
+      provider: 'Antigravity',
+      resetAt: new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(resetAt),
+    }))).toBeTruthy();
+  });
+
   it('uses generic model-provider copy when routed via xd (Cindy AI) and omits external quota explanation on xd', async () => {
     const i18n = await createZhI18n();
     render(
