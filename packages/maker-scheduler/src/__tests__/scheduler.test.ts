@@ -6538,6 +6538,102 @@ describe('Scheduler preRunHook results', () => {
     expect(changedEvents).toEqual([once.id]);
   });
 
+  it('propagates FireResult.preRunCheckSucceeded on skipped automatic and runNow fires without hook callback', async () => {
+    let shouldFail = true;
+    const h = makeHarness({
+      runnerImpl: async () => {
+        if (shouldFail) throw new Error('pre-run hook failed: spawn /bin/sh ENOENT');
+        return {
+          sessionId: '',
+          skipped: true,
+          resultText: 'PR merged; follow-up ended: https://github.com/makecindy/cindy/pull/17412',
+          preRunCheckSucceeded: true,
+        };
+      },
+    });
+    const sch = await h.scheduler.create({
+      ...baseInput,
+      cronExpr: '*/5 * * * *',
+      intervalMs: 300_000,
+    });
+
+    const skippedEvents: Array<Record<string, unknown>> = [];
+    const changedEvents: string[] = [];
+    h.scheduler.on('skipped', (e) => skippedEvents.push(e as unknown as Record<string, unknown>));
+    h.scheduler.on('changed', (e) => changedEvents.push(e.scheduleId));
+
+    h.clock.setTo((await h.storage.get(sch.id))!.nextFireAt!);
+    await h.scheduler.tick();
+    shouldFail = false;
+    changedEvents.length = 0;
+
+    h.clock.setTo((await h.storage.get(sch.id))!.nextFireAt!);
+    await h.scheduler.tick();
+    expect(skippedEvents).toHaveLength(1);
+    expect(skippedEvents[0]).toMatchObject({
+      scheduleId: sch.id,
+      preRunCheckSucceeded: true,
+    });
+    expect(changedEvents).toEqual([sch.id]);
+
+    shouldFail = true;
+    await h.scheduler.runNow(sch.id);
+    shouldFail = false;
+    skippedEvents.length = 0;
+    changedEvents.length = 0;
+
+    await h.scheduler.runNow(sch.id);
+    expect(skippedEvents).toHaveLength(1);
+    expect(skippedEvents[0]).toMatchObject({
+      scheduleId: sch.id,
+      preRunCheckSucceeded: true,
+    });
+    expect(changedEvents).toEqual([sch.id]);
+
+    let expireOnSkip = false;
+    const hExpire = makeHarness({
+      runnerImpl: async (s) => {
+        if (expireOnSkip) {
+          const current = await hExpire.storage.get(s.id);
+          await hExpire.storage.update(s.id, { expireAt: hExpire.clock.now() }, current ?? undefined);
+          return {
+            sessionId: '',
+            skipped: true,
+            resultText: 'PR merged; follow-up ended: https://github.com/makecindy/cindy/pull/17412',
+            preRunCheckSucceeded: true,
+          };
+        }
+        return { sessionId: '', skipped: true, preRunCheckSucceeded: true };
+      },
+    });
+    const expiring = await hExpire.scheduler.create({
+      ...baseInput,
+      cronExpr: '*/5 * * * *',
+      intervalMs: 300_000,
+    });
+    const expireSkipped: Array<Record<string, unknown>> = [];
+    const expireChanged: string[] = [];
+    hExpire.scheduler.on('skipped', (e) => expireSkipped.push(e as unknown as Record<string, unknown>));
+    hExpire.scheduler.on('changed', (e) => expireChanged.push(e.scheduleId));
+
+    hExpire.clock.setTo((await hExpire.storage.get(expiring.id))!.nextFireAt!);
+    await hExpire.scheduler.tick();
+    expireSkipped.length = 0;
+    expireChanged.length = 0;
+    expireOnSkip = true;
+
+    hExpire.clock.setTo((await hExpire.storage.get(expiring.id))!.nextFireAt!);
+    await hExpire.scheduler.tick();
+    expect((await hExpire.storage.get(expiring.id))?.status).toBe('expired');
+    expect(expireSkipped).toHaveLength(1);
+    expect(expireSkipped[0]).toMatchObject({
+      scheduleId: expiring.id,
+      preRunCheckSucceeded: true,
+    });
+    expect(expireSkipped[0].nextFireAt).toBeUndefined();
+    expect(expireChanged).toEqual([expiring.id]);
+  });
+
   it('keeps independent intervalMs/cron schedules on time across continuous ordinary webhook or non-matching watch runs', async () => {
     const h = makeHarness({
       runnerImpl: async () => ({ sessionId: 'sess-webhook', resultText: 'handled' }),

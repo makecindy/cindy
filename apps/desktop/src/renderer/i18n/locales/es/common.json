@@ -1391,6 +1391,7 @@
     "omarchyMenu": "Omarchy",
     "reconnecting": "Reconectando…",
     "connectionTimeout": "Se agotó el tiempo de conexión. Comprueba tu red y que la computadora esté en línea, y luego vuelve a conectarte.",
+    "lockScreenServiceRequired": "La computadora con Windows está bloqueada y «Control de pantalla de bloqueo» no está activo (debe volver a autorizarse después de actualizar o reiniciar Cindy). Desbloquea primero la computadora, vuelve a autorizar «Control de pantalla de bloqueo» en Cindy en «Configuración → Conexión remota → Escritorio remoto» y reconéctate.",
     "connectionBusy": "Hay otro dispositivo conectado a este escritorio remoto. Sal del escritorio remoto en ese dispositivo y luego vuelve a intentar conectarte.",
     "takeoverConnection": "Tomar el control de la conexión",
     "connectionBusyTakeover": "Hay otro dispositivo conectado a este escritorio. Tomar el control desconectará ese dispositivo.",
@@ -10443,6 +10444,8 @@
         "subscribeToolExecutionDetail": "Recibe nombres, entradas, resultados y errores de herramientas. Observa sin cambiar la ejecución.",
         "subscribeNativeRecovery": "Eventos nativos de recuperación",
         "subscribeNativeRecoveryDetail": "Recibe el estado del motor durante los reintentos, la compactación del contexto y la detención de tareas.",
+        "subscribeComposerState": "Eventos del borrador del editor",
+        "subscribeComposerStateDetail": "Recibe el texto sin enviar, los metadatos de los adjuntos, la configuración pendiente y el recuento de tokens de contexto de la tarea local abierta.",
         "subscribeTaskState": "Eventos de estado de tareas",
         "subscribeTaskStateDetail": "Recibe cambios de ejecución, espera, finalización, archivo y ocultación de tareas.",
         "subscribeActivity": "Observa cuándo la IA está pensando y cuándo te está esperando",
@@ -10598,6 +10601,7 @@
             "composer_toolbar": "barra de herramientas de entrada",
             "session_header": "cabecera de la tarea",
             "statusbar": "barra de estado",
+            "statusbar_trailing": "lado derecho de la barra de estado",
             "message_actions": "barra de acciones del mensaje",
             "message_menu": "menú Más del mensaje",
             "turn_footer": "pie de la respuesta",
@@ -24326,6 +24330,46 @@
     }
   },
   "orca": {
+    "teamMode": {
+      "label": "Modo de colaboración",
+      "single": "Individual",
+      "team": "Equipo",
+      "newHint": "Nuevo: organiza varios miembros en distintos equipos"
+    },
+    "teamProgress": {
+      "title": "Progreso de creación del equipo",
+      "summary": "{{created}} de {{total}} miembros creados",
+      "initialInstructionNotSent": "No se envió la tarea inicial",
+      "initialInstructionUnconfirmed": "No se pudo confirmar el envío de la tarea inicial",
+      "rosterCandidate": "Mismo nombre en la lista: {{name}}",
+      "retry": "Reintentar",
+      "retryFailed": "Reintentar miembros con errores",
+      "reconcile": "Comprobar la lista",
+      "edit": "Editar equipo",
+      "background": "Continuar en segundo plano",
+      "done": "Listo",
+      "softLimitExceeded": "El equipo supera el tamaño recomendado.",
+      "rosterUnavailable": "No se pudo confirmar la lista de miembros.",
+      "noCandidates": "No se encontraron miembros con nombres coincidentes.",
+      "status": {
+        "pending": "En cola",
+        "creating": "Creando",
+        "created": "Creado",
+        "not-created": "No creado",
+        "uncertain": "Sin confirmar",
+        "not-started": "Sin iniciar"
+      },
+      "reason": {
+        "owner-changed": "La cuenta ha cambiado.",
+        "team-changed": "El equipo activo ha cambiado.",
+        "device-unavailable": "El acceso al equipo informático ha cambiado.",
+        "stopped": "Se detuvo la creación.",
+        "state-unavailable": "No se pudo confirmar el equipo activo o las plazas disponibles.",
+        "capacity": "El equipo alcanzó el límite de miembros.",
+        "first-member-failed": "No se creó el primer miembro.",
+        "first-member-uncertain": "El resultado del primer miembro es incierto."
+      }
+    },
     "teamView": {
       "templates": "Plantillas",
       "developmentReview": "Desarrollo + revisión",
@@ -24349,6 +24393,7 @@
       "startsImmediately": "Empieza de inmediato",
       "companionUnavailable": "Amigo no disponible",
       "invalidMember": "Revisa la configuración del miembro marcado.",
+      "permissionConflict": "Los permisos elegidos para otros miembros de este lote pueden cambiar el permiso de este miembro. Elige un permiso para este miembro.",
       "limitsUnavailable": "El límite de miembros no está disponible.",
       "hardLimit": "Se alcanzó el límite del equipo ({{count}}).",
       "lead": "Lead · {{name}}",
@@ -27484,7 +27529,9 @@
     "invalid": "Este archivo de Cindy no es válido o está dañado. Obtén otra copia.",
     "failed": "No se pudo importar este archivo. Inténtalo de nuevo.",
     "themeInstalled": "Tema añadido. Selecciónalo en los ajustes de apariencia.",
-    "refreshFailed": "El tema se ha instalado, pero no se pudo actualizar la lista. Actualízala en los ajustes de apariencia."
+    "refreshFailed": "El tema se ha instalado, pero no se pudo actualizar la lista. Actualízala en los ajustes de apariencia.",
+    "installInCindy": "Instalar en Cindy",
+    "packageReadyHint": "Paquete de complemento o tema de Cindy listo para instalar."
   },
   "modelGroups": {
     "title": "Enrutamiento inteligente",

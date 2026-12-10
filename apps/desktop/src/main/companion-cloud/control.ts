@@ -13,6 +13,7 @@ export type CompanionCloudControl = Pick<CompanionCloudRuntime, 'transferTargets
 export const COMPANION_FAILURE_CODES = new Set<import('../../shared/companionCloud.js').CompanionCloudFailureCode>([
   'HOME_CONFLICT', 'OFFLINE', 'NOT_ENABLED', 'FAILED', 'TARGET_UNAVAILABLE', 'BUSY', 'LOCAL_CINDY_CONFLICT',
   'HOME_OUTDATED', 'PAUSED', 'TARGET_OUTDATED', 'SKILL_TARGET_OUTDATED', 'PROFILE_SNAPSHOT_MISSING', 'REMOTE_RESULT_UNKNOWN',
+  'MODEL_UNAVAILABLE',
 ]);
 
 export function companionFailureCode(code: string): import('../../shared/companionCloud.js').CompanionCloudFailureCode {
