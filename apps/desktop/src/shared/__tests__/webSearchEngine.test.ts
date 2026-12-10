@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest';
 
 import {
   buildWebSearchUrl,
+  redactWebSearchUrlTemplate,
   resolveWebSearchUrlTemplate,
   validateWebSearchUrlTemplate,
   WEB_SEARCH_CUSTOM_TEMPLATE_MAX_CHARS,
   WEB_SEARCH_PRESET_TEMPLATES,
+  WEB_SEARCH_URL_MAX_CHARS,
 } from '../webSearchEngine';
 
 describe('validateWebSearchUrlTemplate', () => {
@@ -33,6 +35,8 @@ describe('validateWebSearchUrlTemplate', () => {
     ['ms-settings:%s', 'unsupported-protocol'],
     ['https://user:secret@example.com/?q=%s', 'credentials'],
     ['https://user@example.com/?q=%s', 'credentials'],
+    ['https://%s.example.com/search', 'placeholder-in-host'],
+    ['https://search-%s.example.com/?q=%s', 'placeholder-in-host'],
     [`https://example.com/?q=%s&pad=${'x'.repeat(WEB_SEARCH_CUSTOM_TEMPLATE_MAX_CHARS)}`, 'too-long'],
   ])('rejects %j as %s', (raw, error) => {
     expect(validateWebSearchUrlTemplate(raw)).toEqual({ ok: false, error });
@@ -81,5 +85,31 @@ describe('buildWebSearchUrl', () => {
 
   it('opens the default engine when handed an unsafe template', () => {
     expect(buildWebSearchUrl('javascript:alert(%s)', 'x')).toBe('https://www.bing.com/search?q=x');
+  });
+
+  it('keeps a single-placeholder search byte-identical for a full-length selection', () => {
+    const query = '搜'.repeat(2000);
+    expect(buildWebSearchUrl('https://www.bing.com/search?q=%s', query))
+      .toBe(`https://www.bing.com/search?q=${encodeURIComponent(query)}`);
+  });
+
+  it('caps the expanded URL when a template repeats the placeholder many times', () => {
+    const template = `https://s.example/?q=${'%s'.repeat(1000)}`;
+    expect(validateWebSearchUrlTemplate(template)).toMatchObject({ ok: true });
+    const url = buildWebSearchUrl(template, '搜'.repeat(2000));
+    expect(url.length).toBeLessThanOrEqual(WEB_SEARCH_URL_MAX_CHARS);
+    expect(url.startsWith('https://s.example/?q=%E6%90%9C')).toBe(true);
+  });
+});
+
+describe('redactWebSearchUrlTemplate', () => {
+  it('keeps the search address but hides other query values and the fragment', () => {
+    expect(redactWebSearchUrlTemplate('https://internal.example/search?token=abc123&q=%s#key=xyz'))
+      .toBe('https://internal.example/search?token=REDACTED&q=%s');
+  });
+
+  it('leaves presets unchanged and passes an empty template through', () => {
+    expect(redactWebSearchUrlTemplate(WEB_SEARCH_PRESET_TEMPLATES.google)).toBe(WEB_SEARCH_PRESET_TEMPLATES.google);
+    expect(redactWebSearchUrlTemplate('')).toBe('');
   });
 });

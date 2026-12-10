@@ -6344,7 +6344,8 @@
           "missing-placeholder": "検索語の位置を示す %s をアドレスに含めてください",
           "invalid-url": "有効なウェブアドレスではありません",
           "unsupported-protocol": "http:// または https:// で始まるアドレスのみ対応しています",
-          "credentials": "アドレスにユーザー名やパスワードを含めることはできません"
+          "credentials": "アドレスにユーザー名やパスワードを含めることはできません",
+          "placeholder-in-host": "%s はドメイン名に入れられません。パスまたはクエリに入れてください"
         }
       }
     },

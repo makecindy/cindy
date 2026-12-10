@@ -6391,7 +6391,8 @@
           "missing-placeholder": "Sertakan %s di posisi kata pencarian",
           "invalid-url": "Bukan alamat web yang valid",
           "unsupported-protocol": "Hanya alamat yang diawali http:// atau https:// yang didukung",
-          "credentials": "Alamat tidak boleh berisi nama pengguna atau kata sandi"
+          "credentials": "Alamat tidak boleh berisi nama pengguna atau kata sandi",
+          "placeholder-in-host": "%s tidak boleh ada di nama domain; letakkan di jalur atau kueri"
         }
       }
     },

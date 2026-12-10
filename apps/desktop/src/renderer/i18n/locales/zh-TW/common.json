@@ -6309,7 +6309,8 @@
           "missing-placeholder": "網址中需要包含 %s，用來代表搜尋字詞",
           "invalid-url": "不是有效的網址",
           "unsupported-protocol": "僅支援以 http:// 或 https:// 開頭的網址",
-          "credentials": "網址中不能包含使用者名稱或密碼"
+          "credentials": "網址中不能包含使用者名稱或密碼",
+          "placeholder-in-host": "%s 不能放在網域名稱裡，請放在路徑或查詢參數中"
         }
       }
     },

@@ -6309,7 +6309,8 @@
           "missing-placeholder": "地址中需要包含 %s，用来代表搜索词",
           "invalid-url": "不是有效的网址",
           "unsupported-protocol": "仅支持以 http:// 或 https:// 开头的地址",
-          "credentials": "地址中不能包含用户名或密码"
+          "credentials": "地址中不能包含用户名或密码",
+          "placeholder-in-host": "%s 不能放在域名里，请放在路径或查询参数中"
         }
       }
     },

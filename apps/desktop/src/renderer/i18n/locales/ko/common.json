@@ -6344,7 +6344,8 @@
           "missing-placeholder": "검색어 자리를 나타내는 %s를 주소에 포함하세요",
           "invalid-url": "올바른 웹 주소가 아닙니다",
           "unsupported-protocol": "http:// 또는 https://로 시작하는 주소만 지원합니다",
-          "credentials": "주소에 사용자 이름이나 비밀번호를 넣을 수 없습니다"
+          "credentials": "주소에 사용자 이름이나 비밀번호를 넣을 수 없습니다",
+          "placeholder-in-host": "%s는 도메인 이름에 넣을 수 없습니다. 경로나 쿼리에 넣어 주세요"
         }
       }
     },

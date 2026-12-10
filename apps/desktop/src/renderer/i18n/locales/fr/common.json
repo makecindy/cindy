@@ -6485,7 +6485,8 @@
           "missing-placeholder": "Incluez %s à l’endroit des mots recherchés",
           "invalid-url": "Ce n’est pas une adresse web valide",
           "unsupported-protocol": "Seules les adresses commençant par http:// ou https:// sont acceptées",
-          "credentials": "L’adresse ne peut pas contenir de nom d’utilisateur ni de mot de passe"
+          "credentials": "L’adresse ne peut pas contenir de nom d’utilisateur ni de mot de passe",
+          "placeholder-in-host": "%s ne peut pas figurer dans le nom de domaine ; placez-le dans le chemin ou la requête"
         }
       }
     },

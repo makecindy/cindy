@@ -6406,7 +6406,8 @@
           "missing-placeholder": "Füge %s an der Stelle der Suchbegriffe ein",
           "invalid-url": "Das ist keine gültige Webadresse",
           "unsupported-protocol": "Nur Adressen mit http:// oder https:// werden unterstützt",
-          "credentials": "Die Adresse darf keinen Benutzernamen und kein Passwort enthalten"
+          "credentials": "Die Adresse darf keinen Benutzernamen und kein Passwort enthalten",
+          "placeholder-in-host": "%s darf nicht im Domainnamen stehen, nur im Pfad oder in der Abfrage"
         }
       }
     },

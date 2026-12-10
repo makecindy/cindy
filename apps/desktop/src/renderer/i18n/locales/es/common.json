@@ -6485,7 +6485,8 @@
           "missing-placeholder": "Incluye %s donde van las palabras de búsqueda",
           "invalid-url": "No es una dirección web válida",
           "unsupported-protocol": "Solo se admiten direcciones que empiezan por http:// o https://",
-          "credentials": "La dirección no puede contener usuario ni contraseña"
+          "credentials": "La dirección no puede contener usuario ni contraseña",
+          "placeholder-in-host": "%s no puede ir en el nombre de dominio; ponlo en la ruta o en la consulta"
         }
       }
     },

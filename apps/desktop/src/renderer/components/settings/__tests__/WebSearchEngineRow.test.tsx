@@ -64,6 +64,24 @@ it('keeps an unsaved draft when the setting changes underneath it', async () => 
   expect(templateInput().value).toBe('https://draft.example/?q=%s');
 });
 
+it('reopens a preserved draft instead of saving the old template when Custom is chosen again', async () => {
+  let current = wire({ engine: 'custom', customUrlTemplate: 'https://a.example/?q=%s', isCustomized: true });
+  const { changed, getSettings, setSettings } = mount(async () => current);
+  await waitFor(() => expect(templateInput().value).toBe('https://a.example/?q=%s'));
+  fireEvent.change(templateInput(), { target: { value: 'https://draft.example/?q=%s' } });
+
+  current = wire({ engine: 'google', customUrlTemplate: 'https://a.example/?q=%s', isCustomized: true });
+  act(changed);
+  await waitFor(() => expect(getSettings).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull());
+
+  Element.prototype.scrollIntoView = vi.fn();
+  fireEvent.keyDown(screen.getByRole('combobox'), { key: 'ArrowDown' });
+  fireEvent.click(await screen.findByRole('option', { name: 'settings.webSearch.options.custom' }));
+  expect(templateInput().value).toBe('https://draft.example/?q=%s');
+  expect(setSettings).not.toHaveBeenCalled();
+});
+
 it('rejects an unsafe custom template without saving it', async () => {
   const { setSettings } = mount(async () => wire({ engine: 'custom', customUrlTemplate: 'https://a.example/?q=%s', isCustomized: true }));
   await waitFor(() => expect(templateInput().value).toBe('https://a.example/?q=%s'));

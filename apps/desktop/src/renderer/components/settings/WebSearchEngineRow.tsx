@@ -85,7 +85,9 @@ export function WebSearchEngineRow() {
       void save({ engine });
       return;
     }
-    if (validateWebSearchUrlTemplate(state?.customUrlTemplate).ok) void save({ engine });
+    const savedTemplate = state?.customUrlTemplate ?? '';
+    const draftDirty = draft.trim() !== '' && draft.trim() !== savedTemplate;
+    if (!draftDirty && validateWebSearchUrlTemplate(savedTemplate).ok) void save({ engine });
     else setPendingCustom(true);
   };
 

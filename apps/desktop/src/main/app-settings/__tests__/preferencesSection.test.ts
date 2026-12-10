@@ -10,6 +10,7 @@ vi.mock('../../appearance-settings-ipc.js', () => ({ updateAppearanceFromSetting
 vi.mock('../../maker-host/git-safety-settings-store.js', () => ({ readGitSafetySettingsState: vi.fn(), writeGitSafetyMode: vi.fn(), resetGitSafetySettings: vi.fn() }));
 vi.mock('../../maker-host/goal-settings-store.js', () => ({ readGoalSettingsState: vi.fn(), writeGoalSettings: vi.fn(), resetGoalSettings: vi.fn() }));
 vi.mock('../../maker-host/agent-resource-settings-store.js', () => ({ readAgentResourceSettingsState: vi.fn(), writeAgentResourceSetting: vi.fn(), resetAgentResourceSettings: vi.fn() }));
+vi.mock('../../web-search-settings-store.js', () => ({ readWebSearchSettingsState: vi.fn(), writeWebSearchSettings: vi.fn(), resetWebSearchSettings: vi.fn(), WebSearchSettingsError: class extends Error {} }));
 vi.mock('../changes.js', () => ({ notifyAppSettingsChanged: vi.fn() }));
 vi.mock('../runtime.js', () => ({ runtimeSettingsSections: () => [] }));
 vi.mock('../plugins.js', () => ({ pluginSettingsSections: () => [] }));
@@ -22,6 +23,7 @@ import { updateAppearanceFromSettings } from '../../appearance-settings-ipc.js';
 import { readAppearanceSettingsState } from '../../appearance-settings-store.js';
 import { writeGitSafetyMode, resetGitSafetySettings } from '../../maker-host/git-safety-settings-store.js';
 import { writeAgentResourceSetting } from '../../maker-host/agent-resource-settings-store.js';
+import { readWebSearchSettingsState, resetWebSearchSettings } from '../../web-search-settings-store.js';
 
 const CLOUD_ONLY = ['sidebarPinned', 'sidebarTasks', 'feishuNotifications', 'swallowActivationClick', 'networkDebug'];
 const windowState = {
@@ -95,5 +97,18 @@ describe('the preferences section', () => {
     await call({ operation: 'update', section: 'preferences', patch: { networkDebug: true } });
     expect(manageAppPreferences).toHaveBeenCalledWith('update', { networkDebug: true });
     expect(() => z.toJSONSchema(appSettingsSections.find(section => section.id === 'preferences')!.schema)).not.toThrow();
+  });
+});
+
+describe('web-search section', () => {
+  it('hides query values other than the search term from Agent reads and reset results', async () => {
+    const saved = { engine: 'custom' as const, customUrlTemplate: 'https://internal.example/search?token=abc123&q=%s' };
+    const defaults = { engine: 'bing' as const, customUrlTemplate: '' };
+    vi.mocked(readWebSearchSettingsState).mockReturnValue({ value: saved, defaults, isCustomized: true, customizedKeys: ['engine', 'customUrlTemplate'] });
+    vi.mocked(resetWebSearchSettings).mockReturnValue({ value: saved, defaults, isCustomized: true, customizedKeys: [] });
+    const got = await call({ operation: 'get', section: 'web-search' });
+    expect(got.state.value.customUrlTemplate).toBe('https://internal.example/search?token=REDACTED&q=%s');
+    const reset = await call({ operation: 'reset', section: 'web-search' });
+    expect(JSON.stringify(reset)).not.toContain('abc123');
   });
 });
