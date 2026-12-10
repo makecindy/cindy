@@ -31,33 +31,50 @@ function expandHomeReferences(content, homeDir) {
   if (!homeDir) return content;
   return content
     .replace(/\$\{HOME\}/g, homeDir)
-    .replace(/\$HOME(?=[/"'\\\s]|$)/g, homeDir);
+    .replace(/\$HOME(?=[/"'\\\s]|$)/g, homeDir)
+    .replace(/(^|[\s"'=])~(?=[/\\])/g, `$1${homeDir}`);
 }
 
 function readLauncherReferences(stateDir, candidateDirs, homeDir = os.homedir()) {
   const refs = new Map();
-  if (!fs.existsSync(stateDir)) return refs;
+  const issues = [];
+  if (!fs.existsSync(stateDir)) return { refs, issues };
   for (const item of fs.readdirSync(stateDir, { withFileTypes: true })) {
-    if (!item.isFile() || item.isSymbolicLink() || !item.name.endsWith('.command')) continue;
+    if (!item.name.endsWith('.command')) continue;
     const full = path.join(stateDir, item.name);
+    let stat;
     try {
-      const stat = fs.statSync(full);
-      if (stat.size > MAX_LAUNCHER_BYTES) continue;
-      const content = expandHomeReferences(fs.readFileSync(full, 'utf8'), homeDir);
-      for (const dir of candidateDirs) {
-        const candidates = new Set([dir, canonicalPath(dir)]);
-        for (const probe of candidates) {
-          if (matchesPathBoundary(content, probe)) {
-            refs.set(path.resolve(dir), `launcher script (${item.name})`);
-            break;
-          }
-        }
-      }
+      stat = fs.statSync(full);
     } catch {
+      issues.push(`launcher script unreadable (${item.name})`);
       continue;
     }
+    if (!stat.isFile()) {
+      issues.push(`launcher script is not a regular file (${item.name})`);
+      continue;
+    }
+    if (stat.size > MAX_LAUNCHER_BYTES) {
+      issues.push(`launcher script exceeds size limit (${item.name})`);
+      continue;
+    }
+    let content;
+    try {
+      content = expandHomeReferences(fs.readFileSync(full, 'utf8'), homeDir);
+    } catch {
+      issues.push(`launcher script unreadable (${item.name})`);
+      continue;
+    }
+    for (const dir of candidateDirs) {
+      const candidates = new Set([dir, canonicalPath(dir)]);
+      for (const probe of candidates) {
+        if (matchesPathBoundary(content, probe)) {
+          refs.set(path.resolve(dir), `launcher script (${item.name})`);
+          break;
+        }
+      }
+    }
   }
-  return refs;
+  return { refs, issues };
 }
 
 export async function retentionConfig(file) {
@@ -76,6 +93,7 @@ export async function retentionConfig(file) {
 export function retentionPlan(c) {
   const state = c.runtime.stateDir, roots = [state, path.join(state, 'automatic', 'versions')];
   const protectedDirs = new Map([[path.resolve(c.app.checkout), 'source']]);
+  if (c.plugins?.checkout) protectedDirs.set(path.resolve(c.plugins.checkout), 'plugins source');
   if (c.runtime.clientDir) protectedDirs.set(path.resolve(c.runtime.clientDir), 'configured client');
   if (c.runtime.stagingDir) protectedDirs.set(path.resolve(c.runtime.stagingDir), 'configured staging');
   const issues = [], entries = [];
@@ -115,12 +133,13 @@ export function retentionPlan(c) {
     }
   }
   const recognized = entries.filter(e => e.checkout).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-  const launcherRefs = readLauncherReferences(state, recognized.map(e => e.directory));
+  const launcherScan = readLauncherReferences(state, recognized.map(e => e.directory));
+  issues.push(...launcherScan.issues);
   const recent = new Set(recognized.slice(0, 2).map(e => e.directory));
   const checked = recognized.find(e => e.state === 'checked');
   for (const entry of recognized) {
     if (protectedDirs.has(path.resolve(entry.checkout))) continue;
-    const launcherReason = launcherRefs.get(path.resolve(entry.directory));
+    const launcherReason = launcherScan.refs.get(path.resolve(entry.directory));
     if (launcherReason) { entry.reason = launcherReason; continue; }
     if (issues.length) entry.reason = 'blocked by incomplete lifecycle evidence';
     else if (recent.has(entry.directory)) entry.reason = 'one of the two latest preparations';
@@ -178,6 +197,79 @@ function isReferencedByProcess(processes, directory) {
   return false;
 }
 
+function hasUnexpectedNestedGitCheckout(dir) {
+  for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (item.name === 'app' || item.name === 'plugins') continue;
+    const childPath = path.join(dir, item.name);
+    if (item.isDirectory() || item.isSymbolicLink()) {
+      if (fs.existsSync(path.join(childPath, '.git'))) return item.name;
+    }
+  }
+  return null;
+}
+
+function entryExists(targetPath) {
+  try {
+    fs.lstatSync(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function validateBuildWorktreeSlot(slot, worktreeCache, exec) {
+  const slotPath = path.resolve(slot.path);
+  if (!entryExists(slotPath)) {
+    return { ok: true, slot: slot.slot, path: slotPath, ownerRepo: slot.ownerRepo, registered: false };
+  }
+  try {
+    const stat = fs.lstatSync(slotPath);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) {
+      return { ok: false, reason: `unsafe ${slot.slot} checkout or symlink` };
+    }
+  } catch {
+    return { ok: false, reason: `${slot.slot} checkout unreadable` };
+  }
+
+  const hasGitMarker = fs.existsSync(path.join(slotPath, '.git'));
+  if (!slot.ownerRepo || !fs.existsSync(slot.ownerRepo)) {
+    if (hasGitMarker) return { ok: false, reason: `${slot.slot} repository unavailable` };
+    return { ok: true, slot: slot.slot, path: slotPath, ownerRepo: null, registered: false };
+  }
+
+  const ownerRepo = path.resolve(slot.ownerRepo);
+  let worktrees = worktreeCache.get(ownerRepo);
+  if (!worktrees) {
+    try {
+      worktrees = parseWorktreeList(exec('git', ['worktree', 'list', '--porcelain'], ownerRepo));
+      worktreeCache.set(ownerRepo, worktrees);
+    } catch (error) {
+      return { ok: false, reason: `git worktree inventory unavailable (${slot.slot}): ${error?.message || 'unknown error'}` };
+    }
+  }
+
+  const wt = worktrees.get(slotPath) || worktrees.get(canonicalPath(slotPath)) || null;
+  if (wt) {
+    if (!wt.detached || wt.branch) {
+      return { ok: false, reason: `${slot.slot} worktree is not detached` };
+    }
+    try {
+      const trackedDirty = exec('git', ['status', '--porcelain', '--untracked-files=no'], slotPath);
+      if (trackedDirty) {
+        return { ok: false, reason: `${slot.slot} worktree has tracked changes` };
+      }
+    } catch (error) {
+      return { ok: false, reason: `${slot.slot} git status check failed: ${error?.message || 'unknown error'}` };
+    }
+    return { ok: true, slot: slot.slot, path: slotPath, ownerRepo, registered: true };
+  }
+
+  if (hasGitMarker) {
+    return { ok: false, reason: `unregistered git checkout (${slot.slot})` };
+  }
+  return { ok: true, slot: slot.slot, path: slotPath, ownerRepo, registered: false };
+}
+
 export function prunePersonalBuilds(c, options = {}) {
   const apply = options.apply === true;
   const exec = options.exec || defaultExec;
@@ -209,9 +301,10 @@ export function prunePersonalBuilds(c, options = {}) {
     };
   }
 
-  let worktrees;
+  const worktreeCache = new Map();
+  const appOwnerRepo = path.resolve(c.app.checkout);
   try {
-    worktrees = parseWorktreeList(exec('git', ['worktree', 'list', '--porcelain'], c.app.checkout));
+    worktreeCache.set(appOwnerRepo, parseWorktreeList(exec('git', ['worktree', 'list', '--porcelain'], appOwnerRepo)));
   } catch (error) {
     const reason = `git worktree inventory unavailable: ${error?.message || 'unknown error'}`;
     for (const entry of candidates) skipped.push({ directory: entry.directory, reason });
@@ -221,7 +314,7 @@ export function prunePersonalBuilds(c, options = {}) {
     };
   }
 
-  let removedAnyWorktree = false;
+  const prunedRepos = new Set();
   for (const entry of candidates) {
     const dir = path.resolve(entry.directory);
     const checkout = path.resolve(entry.checkout);
@@ -230,13 +323,14 @@ export function prunePersonalBuilds(c, options = {}) {
       skipped.push({ directory: dir, reason: 'directory outside managed retention roots or missing' });
       continue;
     }
+    let report;
     try {
       const stat = fs.lstatSync(dir);
       if (!stat.isDirectory() || stat.isSymbolicLink() || !isInsideRoot(parentRoot, dir)) {
         skipped.push({ directory: dir, reason: 'unsafe directory or symlink' });
         continue;
       }
-      const report = JSON.parse(fs.readFileSync(path.join(dir, 'report.json'), 'utf8'));
+      report = JSON.parse(fs.readFileSync(path.join(dir, 'report.json'), 'utf8'));
       if (report.version !== 1 || path.resolve(report.directory || '') !== checkout
         || report.name !== c.name || report.region !== c.region) {
         skipped.push({ directory: dir, reason: 'receipt changed during revalidation' });
@@ -252,36 +346,50 @@ export function prunePersonalBuilds(c, options = {}) {
       continue;
     }
 
-    const wt = worktrees.get(checkout) || worktrees.get(canonicalPath(checkout)) || null;
-    if (wt) {
-      if (!wt.detached || wt.branch) {
-        skipped.push({ directory: dir, reason: 'branch worktree is not detached' });
-        continue;
-      }
-      try {
-        const trackedDirty = exec('git', ['status', '--porcelain', '--untracked-files=no'], checkout);
-        if (trackedDirty) {
-          skipped.push({ directory: dir, reason: 'worktree has tracked changes' });
-          continue;
-        }
-      } catch (error) {
-        skipped.push({ directory: dir, reason: `git status check failed: ${error?.message || 'unknown error'}` });
-        continue;
-      }
-    } else if (fs.existsSync(path.join(checkout, '.git'))) {
-      skipped.push({ directory: dir, reason: 'unregistered git checkout' });
+    const unexpectedGitChild = hasUnexpectedNestedGitCheckout(dir);
+    if (unexpectedGitChild) {
+      skipped.push({ directory: dir, reason: `unexpected nested git checkout (${unexpectedGitChild})` });
       continue;
     }
 
+    const pluginsCheckout = path.join(dir, 'plugins');
+    const pluginsOwnerRepo = c.plugins?.checkout || report.configuration?.plugins?.checkout || null;
+    const slots = [{ slot: 'app', path: checkout, ownerRepo: appOwnerRepo }];
+    if (entryExists(pluginsCheckout)) {
+      slots.push({ slot: 'plugins', path: pluginsCheckout, ownerRepo: pluginsOwnerRepo });
+    }
+
+    const validatedSlots = [];
+    let slotFailure = null;
+    for (const slot of slots) {
+      const checkResult = validateBuildWorktreeSlot(slot, worktreeCache, exec);
+      if (!checkResult.ok) {
+        slotFailure = checkResult.reason;
+        break;
+      }
+      validatedSlots.push(checkResult);
+    }
+    if (slotFailure) {
+      skipped.push({ directory: dir, reason: slotFailure });
+      continue;
+    }
+
+    const registeredWorktrees = validatedSlots.filter(s => s.registered);
     if (!apply) {
-      removed.push({ directory: dir, checkout, worktreeRegistered: Boolean(wt), dryRun: true });
+      removed.push({
+        directory: dir,
+        checkout,
+        worktreeRegistered: registeredWorktrees.some(s => s.slot === 'app'),
+        worktrees: registeredWorktrees.map(s => ({ slot: s.slot, path: s.path, ownerRepo: s.ownerRepo })),
+        dryRun: true,
+      });
       continue;
     }
 
     try {
-      if (wt) {
-        exec('git', ['worktree', 'remove', '--force', checkout], c.app.checkout);
-        removedAnyWorktree = true;
+      for (const wtSlot of registeredWorktrees) {
+        exec('git', ['worktree', 'remove', '--force', wtSlot.path], wtSlot.ownerRepo);
+        prunedRepos.add(wtSlot.ownerRepo);
       }
       fs.rmSync(dir, { recursive: true, force: true });
       const siblingFiles = [];
@@ -294,20 +402,25 @@ export function prunePersonalBuilds(c, options = {}) {
           }
         }
       }
-      removed.push({ directory: dir, checkout, worktreeRegistered: Boolean(wt), siblingFiles });
+      removed.push({
+        directory: dir,
+        checkout,
+        worktreeRegistered: registeredWorktrees.some(s => s.slot === 'app'),
+        worktrees: registeredWorktrees.map(s => ({ slot: s.slot, path: s.path, ownerRepo: s.ownerRepo })),
+        siblingFiles,
+      });
     } catch (error) {
       skipped.push({ directory: dir, reason: `removal failed: ${error?.message || 'unknown error'}` });
     }
   }
 
-  if (apply && removedAnyWorktree) {
-    try {
-      exec('git', ['worktree', 'prune'], c.app.checkout);
-    } catch {
-      return {
-        version: 1, dryRun: !apply, applied: apply, issues: plan.issues,
-        removed, skipped, kept, retainedOutsideInventory: plan.retainedOutsideInventory,
-      };
+  if (apply) {
+    for (const repoCheckout of prunedRepos) {
+      try {
+        exec('git', ['worktree', 'prune'], repoCheckout);
+      } catch {
+        continue;
+      }
     }
   }
 

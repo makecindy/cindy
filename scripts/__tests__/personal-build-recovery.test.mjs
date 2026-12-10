@@ -118,10 +118,91 @@ test('guarded prune supports standalone configs and removes only clean detached 
   }
   const skippedReasons = new Map(applied.skipped.map(s => [path.basename(s.directory), s.reason]));
   assert.equal(skippedReasons.get('v2'), 'referenced by live process');
-  assert.equal(skippedReasons.get('v3'), 'worktree has tracked changes');
-  assert.equal(skippedReasons.get('v4'), 'branch worktree is not detached');
+  assert.equal(skippedReasons.get('v3'), 'app worktree has tracked changes');
+  assert.equal(skippedReasons.get('v4'), 'app worktree is not detached');
   const wtList = git(['worktree', 'list', '--porcelain']).stdout;
   assert.equal(wtList.includes(path.basename(cleanOld.dir)), false);
+});
+
+test('guarded prune validates plugins worktrees and fails closed on symlinked or broken launcher scripts', async t => {
+  const { retentionConfig, prunePersonalBuilds } = await import('../personal-build/retention.mjs');
+  const f = fixture(t);
+  const appRepo = path.join(f.dir, 'app-source');
+  const pluginsRepo = path.join(f.dir, 'plugins-source');
+  const state = path.join(f.dir, 'state');
+  for (const dir of [appRepo, pluginsRepo, state]) fs.mkdirSync(dir, { recursive: true });
+
+  const initRepo = repo => {
+    const runGit = args => spawnSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    assert.equal(runGit(['init', '-b', 'main']).status, 0);
+    assert.equal(runGit(['config', 'user.email', 'test@example.invalid']).status, 0);
+    assert.equal(runGit(['config', 'user.name', 'Test']).status, 0);
+    fs.writeFileSync(path.join(repo, 'README.md'), 'base\n');
+    assert.equal(runGit(['add', 'README.md']).status, 0);
+    assert.equal(runGit(['commit', '-m', 'init']).status, 0);
+    return runGit;
+  };
+  const gitApp = initRepo(appRepo);
+  const gitPlugins = initRepo(pluginsRepo);
+
+  const cfgPath = path.join(state, 'config.json');
+  durableWrite(cfgPath, {
+    version: 1, name: 'personal', region: 'global',
+    app: { checkout: appRepo, repository: 'makecindy/cindy', exclude: [] },
+    plugins: { checkout: pluginsRepo, repository: 'makecindy/cindy-plugins', exclude: [] },
+    localPlugins: {},
+  });
+
+  const makeBuild = (dirName, createdAt, opts = {}) => {
+    const dir = path.join(state, dirName);
+    const appDir = path.join(dir, 'app');
+    const pluginsDir = path.join(dir, 'plugins');
+    fs.mkdirSync(dir, { recursive: true });
+    assert.equal(gitApp(['worktree', 'add', '--detach', appDir, 'HEAD']).status, 0);
+    if (opts.pluginsBranch) {
+      assert.equal(gitPlugins(['worktree', 'add', '-b', opts.pluginsBranch, pluginsDir, 'HEAD']).status, 0);
+    } else {
+      assert.equal(gitPlugins(['worktree', 'add', '--detach', pluginsDir, 'HEAD']).status, 0);
+    }
+    if (opts.pluginsDirty) fs.writeFileSync(path.join(pluginsDir, 'README.md'), 'edited plugin\n');
+    durableWrite(path.join(dir, 'report.json'), {
+      version: 1, name: 'personal', region: 'global', state: 'checked', createdAt, directory: appDir,
+    });
+    return { dir, appDir, pluginsDir };
+  };
+
+  const linkedLauncherTarget = makeBuild('p1', '2026-01-01T00:00:00Z');
+  const dirtyPluginsBuild = makeBuild('p2', '2026-01-02T00:00:00Z', { pluginsDirty: true });
+  const branchPluginsBuild = makeBuild('p3', '2026-01-03T00:00:00Z', { pluginsBranch: 'feat/plugin-wip' });
+  const cleanDualBuild = makeBuild('p4', '2026-01-04T00:00:00Z');
+  const latestA = makeBuild('p5', '2026-01-05T00:00:00Z');
+  const latestB = makeBuild('p6', '2026-01-06T00:00:00Z');
+
+  const externalLauncher = path.join(f.dir, 'external-launch.zsh');
+  fs.writeFileSync(externalLauncher, `#!/bin/zsh\ncd "${linkedLauncherTarget.appDir}"\n`);
+  fs.symlinkSync(externalLauncher, path.join(state, 'launch-link.command'));
+
+  const cfg = await retentionConfig(cfgPath);
+  const applied = prunePersonalBuilds(cfg, { apply: true, listProcesses: () => [] });
+  assert.deepEqual(applied.removed.map(r => path.basename(r.directory)), ['p4']);
+  assert.equal(fs.existsSync(cleanDualBuild.dir), false);
+  assert.equal(gitApp(['worktree', 'list', '--porcelain']).stdout.includes('p4'), false);
+  assert.equal(gitPlugins(['worktree', 'list', '--porcelain']).stdout.includes('p4'), false);
+
+  for (const preserved of [linkedLauncherTarget, dirtyPluginsBuild, branchPluginsBuild, latestA, latestB]) {
+    assert.equal(fs.existsSync(preserved.appDir), true, preserved.appDir);
+    assert.equal(fs.existsSync(preserved.pluginsDir), true, preserved.pluginsDir);
+  }
+  const skipped = new Map(applied.skipped.map(s => [path.basename(s.directory), s.reason]));
+  assert.equal(skipped.get('p2'), 'plugins worktree has tracked changes');
+  assert.equal(skipped.get('p3'), 'plugins worktree is not detached');
+
+  const cleanExtra = makeBuild('p0', '2025-12-31T00:00:00Z');
+  fs.symlinkSync(path.join(f.dir, 'does-not-exist.zsh'), path.join(state, 'broken.command'));
+  const blocked = prunePersonalBuilds(cfg, { apply: true, listProcesses: () => [] });
+  assert.equal(blocked.removed.length, 0);
+  assert.equal(blocked.issues.some(issue => issue.includes('broken.command')), true);
+  assert.equal(fs.existsSync(cleanExtra.dir), true);
 });
 
 test('full handoff retains its lock through install and probation, and distinguishes recovery from promotion', async t => {
