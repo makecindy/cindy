@@ -481,10 +481,10 @@ const messages = {
     ssoRequired: "该组织要求使用企业 SSO 登录。",
     ssoEntry: "使用企业 SSO 登录",
     consentStatement:
-      "我已阅读并同意 <terms>服务条款</terms> 和 <privacy>隐私协议</privacy>",
-    consentDialogTitle: "服务条款和隐私协议",
+      "我已阅读并同意 <terms>服务条款</terms> 和 <privacy>隐私政策</privacy>",
+    consentDialogTitle: "服务条款和隐私政策",
     consentDialogBody:
-      "请阅读并同意 Cindy 的以下协议后继续：<terms>服务条款</terms>、<privacy>隐私协议</privacy>",
+      "请阅读并同意 Cindy 的以下协议后继续：<terms>服务条款</terms>、<privacy>隐私政策</privacy>",
     consentAgree: "同意",
     consentDisagree: "暂不同意",
     ssoOrgTitle: "企业 SSO 登录",
