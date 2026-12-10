@@ -473,6 +473,14 @@ async function refreshRemoteDeviceSchedule(
       return refreshRemoteDeviceSchedule(deviceId, opts);
     }
 
+    if (nextBindings && !prevBindings) {
+      const outcome = await existing.promise;
+      if (outcome.result === 'revoked' || outcome.result === 'superseded') return outcome;
+      if (remoteProjectsStore.getDeviceLifecycleEpoch(deviceId) !== lifecycleEpoch)
+        return { result: 'superseded' };
+      return refreshRemoteDeviceSchedule(deviceId, opts);
+    }
+
     existing.rerun = true;
     Object.assign(existing.opts, {
       sleep: opts.sleep ?? existing.opts.sleep,
@@ -692,6 +700,7 @@ async function runRefreshRemoteDeviceSchedule(
   opts: ScheduleRefreshOptions = {},
 ): Promise<ScheduleRefreshOutcome> {
   const sleep = opts.sleep ?? realSleep;
+  const includeBindings = opts.includeBindings !== false;
   const epoch = remoteProjectsStore.nextScheduleSnapshotEpoch(deviceId);
   let timeoutAttempts = 0;
 
@@ -737,7 +746,7 @@ async function runRefreshRemoteDeviceSchedule(
         }
       }
       if (
-        opts.includeBindings !== false &&
+        includeBindings &&
         !isRemoteChannelBackedOff(deviceId, 'maker:schedule:list', lifecycleEpoch)
       ) {
         try {

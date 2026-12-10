@@ -1316,6 +1316,44 @@ describe('remote schedule mirror', () => {
     expect(invoke.mock.calls.some(([, channel]) => channel === 'maker:schedule:list')).toBe(false);
   });
 
+  it('fetches bindings in a follow-up refresh when a notification joins a foreground index read', async () => {
+    const device = did();
+    remoteProjectsStore.setDeviceSessions(device, 'Remote', [session('schedule-session')]);
+    const indexPending = deferred<unknown>();
+    const bindingPending = deferred<unknown>();
+    const binding = { id: 'binding', name: 'Daily', targetSessionId: 'schedule-session', status: 'active', cronExpr: '* * * * *' };
+    let indexCalls = 0;
+    invoke.mockImplementation((_deviceId, channel) => {
+      if (channel === 'maker:schedule:list-sidebar-index-runs') {
+        indexCalls++;
+        return indexCalls === 1 ? indexPending.promise : Promise.resolve(snapshot(20));
+      }
+      if (channel === 'maker:schedule:list') return bindingPending.promise;
+      return Promise.resolve([]);
+    });
+
+    const foregroundRead = readAndSyncRemoteScheduleIndex(device);
+    let notificationSettled = false;
+    const notification = refreshRemoteDeviceSessions(device, undefined, { scope: 'schedule' })
+      .then((result) => {
+        notificationSettled = true;
+        return result;
+      });
+
+    indexPending.resolve(snapshot(10));
+    await expect(foregroundRead).resolves.toMatchObject({ status: 'ok' });
+    await vi.waitFor(() => {
+      expect(invoke.mock.calls.some(([, channel]) => channel === 'maker:schedule:list')).toBe(true);
+    });
+    expect(notificationSettled).toBe(false);
+
+    bindingPending.resolve([binding]);
+    await expect(notification).resolves.toBe('ok');
+    expect(remoteProjectsStore.getSessionScheduleBindings(device, 'schedule-session')).toEqual([
+      expect.objectContaining(binding),
+    ]);
+  });
+
   it('retries DEVICE_LINK_BUSY during session refresh while capping slow queue expirations', async () => {
     const device = did();
     invoke
