@@ -165,7 +165,9 @@ export default {
     await mentionButton.click();
     await page.locator('[data-mention-message=reply-2]').click();
     const reply = page.getByRole('textbox', { name: await ui.t('bots.groupChat.server.replyPlaceholder'), exact: true });
-    await reply.fill('话题回复仍然可以编辑。');
+    await reply.click();
+    await page.keyboard.insertText('话题回复仍然可以编辑。');
+    await page.waitForFunction(() => [...document.querySelectorAll('aside textarea')].some(input => input.value === '话题回复仍然可以编辑。'));
     assert.equal(await reply.inputValue(), '话题回复仍然可以编辑。');
     assert.equal(await page.getByTestId('group-mask-status').count(), 0);
     await inbox.waitFor({ state: 'hidden' });

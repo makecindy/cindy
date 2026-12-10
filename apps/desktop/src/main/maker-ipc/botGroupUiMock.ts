@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
 import { z } from 'zod';
+import { GROUP_MENTION_QA_IDS, groupMentionQaFixture, type GroupMentionQaId } from '@cindy/maker-shared/fixtures';
 import { groupFailureReadKey, isRelevantBotGroupFailure, teammateChatActivity } from '@cindy/maker-shared/teammate-status';
 import { getActiveAppSession, LOCAL_DATA_OWNER_ID } from '../appSessionState.js';
 import { isUiMockDataEnabled } from '../localDb/uiMockSeed.js';
@@ -18,9 +19,13 @@ const input = z.object({ status: z.enum(['waiting', 'stopped']), newFailure: z.b
 type Input = z.infer<typeof input>;
 const at = Date.parse('2026-10-03T00:00:00Z');
 
+function canUseUiMock() {
+  return !app.isPackaged && isUiMockDataEnabled() && process.env.XDT_ISOLATED === '1'
+    && getActiveAppSession().dataOwnerId === LOCAL_DATA_OWNER_ID;
+}
+
 function read() {
-  if (app.isPackaged || !isUiMockDataEnabled() || process.env.XDT_ISOLATED !== '1'
-    || getActiveAppSession().dataOwnerId !== LOCAL_DATA_OWNER_ID) return undefined;
+  if (!canUseUiMock()) return undefined;
   const file = path.join(app.getPath('userData'), 'ui-mock', 'group-alert.json');
   try {
     const raw = fs.readFileSync(file, 'utf8');
@@ -72,7 +77,66 @@ function detail(data: Input, acknowledgements: Readonly<Record<string, number>>)
   };
 }
 
-export function withBotGroupUiMock(service: BotGroupChatService, deps: BotGroupChatServiceDeps): BotGroupChatService {
+const mentionInput = z.object({ stage: z.number().int().min(0).max(3) });
+function readMentionStage() {
+  if (!canUseUiMock()) return undefined;
+  try { return mentionInput.parse(JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'ui-mock', 'group-mentions.json'), 'utf8'))).stage; }
+  catch { return undefined; }
+}
+
+const isMentionQaGroup = (id: string): id is GroupMentionQaId => (GROUP_MENTION_QA_IDS as readonly string[]).includes(id);
+
+function withPersonalMentionUiMock(service: BotGroupChatService, deps: BotGroupChatServiceDeps): BotGroupChatService {
+  const readIds = new Map<string, Set<string>>();
+  const watched = readMentionStage();
+  if (watched !== undefined) {
+    const directory = path.join(app.getPath('userData'), 'ui-mock');
+    const watcher = fs.watch(directory, { persistent: false }, (_event, file) => {
+      if (file !== 'group-mentions.json' || readMentionStage() === undefined) return;
+      for (const id of GROUP_MENTION_QA_IDS) deps.onChanged?.({ groupId: id, change: 'messages' }, deps.captureOwnerScope?.());
+    });
+    watcher.on('error', () => watcher.close());
+    app.once('will-quit', () => watcher.close());
+  }
+  const get = (id: string) => {
+    const stage = readMentionStage();
+    return stage === undefined || !isMentionQaGroup(id) ? undefined : groupMentionQaFixture(id, stage);
+  };
+  return {
+    ...service,
+    get chatServer(): ChatServerApi | undefined {
+      const chat = service.chatServer;
+      if (!chat) return chat;
+      return {
+        ...chat,
+        status: async () => readMentionStage() !== undefined ? { enabled: true, connected: true, personalMask: true } : chat.status(),
+        manage: async request => get(request.groupId) && request.action.type === 'read' ? { ok: true as const } : chat.manage(request),
+        mentions: async request => {
+          const fixture = get(request.groupId);
+          if (!fixture) return chat.mentions?.(request) ?? { ok: false as const, errorCode: 'NOT_FOUND' };
+          const seen = readIds.get(request.groupId) ?? new Set<string>();
+          if (request.readIds) {
+            for (const id of request.readIds) if (fixture.mentions.some(entry => entry.messageId === id)) seen.add(id);
+            readIds.set(request.groupId, seen);
+          }
+          return { ok: true as const, mentions: request.history ? fixture.mentions : fixture.mentions.filter(entry => !seen.has(entry.messageId)), hasMore: false };
+        },
+      };
+    },
+    get agentTools() { return service.agentTools; },
+    listGroups: async () => {
+      const stage = readMentionStage();
+      return stage === undefined ? service.listGroups() : { ok: true as const, groups: GROUP_MENTION_QA_IDS.map(id => groupMentionQaFixture(id, stage).group) };
+    },
+    getGroup: async (id, options) => {
+      const fixture = get(id);
+      return fixture ? { ok: true as const, group: fixture.group } : service.getGroup(id, options);
+    },
+  };
+}
+
+export function withBotGroupUiMock(base: BotGroupChatService, deps: BotGroupChatServiceDeps): BotGroupChatService {
+  const service = withPersonalMentionUiMock(base, deps);
   const changed = () => deps.onChanged?.({ groupId, change: 'plan' }, deps.captureOwnerScope?.());
   const sent = new Map<string, BotGroupMessageView>();
   const project = (fixture: { data: Input }): BotGroupDetail => {

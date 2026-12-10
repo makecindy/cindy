@@ -478,7 +478,7 @@ describe('chat interaction controls', () => {
 
   it('reads only the intersecting original in its own foreground timeline, not stale background intersections', () => {
     vi.useFakeTimers();
-    onTestFinished(() => vi.useRealTimers());
+    onTestFinished(() => { vi.useRealTimers(); });
     const read = vi.fn();
     const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
@@ -554,7 +554,7 @@ describe('chat interaction controls', () => {
 
   it('keeps the unread list independent from a new-mention batch and the followed topic', () => {
     vi.useFakeTimers();
-    onTestFinished(() => vi.useRealTimers());
+    onTestFinished(() => { vi.useRealTimers(); });
     const locate = vi.fn(), openList = vi.fn();
     const mentions = [{messageId:'main',authorName:'Peer',text:'Please confirm'},
       {messageId:'reply',threadRootId:'root',authorName:'Peer',text:'Topic question',reply:{companion:{id:'cindy',name:'Cindy'},text:'Waiting for the owner'}}];
@@ -1046,8 +1046,7 @@ describe('chat interaction controls', () => {
     }
     olderReads.at(-1)!({ ok: true, root: message, replies: [target], hasMore: false });
     expect(await screen.findByText('Target reply')).toBeTruthy();
-    await waitFor(() => expect(screen.getByText('Target reply').closest('[data-bot-group-message-id]')
-      ?.querySelector<HTMLElement>('[data-group-locate-highlight]')?.hidden).toBe(false));
+    await waitFor(() => expect(screen.getByText('Target reply').closest('article')?.className).toContain('ring-2'));
   });
 
   it('keeps only the last reaction picker when activating three message triggers', () => {

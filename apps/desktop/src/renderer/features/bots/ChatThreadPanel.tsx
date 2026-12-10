@@ -200,18 +200,8 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const threadFailurePaneFocused = useGroupFailurePaneFocus(panelRef, 'aside', visible ? rootId : null);
   const composerRef = useRef<BotGroupComposerHandle>(null);
   const [mentionReading, setMentionReading] = useState(false);
-  useEffect(() => {
-    const panel = panelRef.current;
-    if (!panel) return;
-    const pause = (event: Event) => {
-      if ((event.target as HTMLElement | null)?.closest('input,textarea,[contenteditable="true"]')) setMentionReading(false);
-    };
-    panel.addEventListener('focusin', pause);
-    panel.addEventListener('input', pause);
-    return () => {
-      panel.removeEventListener('focusin', pause);
-      panel.removeEventListener('input', pause);
-    };
+  const pauseMentionReading = useCallback((event: import('react').SyntheticEvent<HTMLElement>) => {
+    if ((event.target as HTMLElement | null)?.closest('input,textarea,[contenteditable="true"]')) setMentionReading(false);
   }, []);
 
   const [memberContextMenu, setMemberContextMenu] = useState<BotGroupMemberContextMenuState | null>(null);
@@ -866,7 +856,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const canStopMine = executionSpeakers.some(speaker => canStopBotGroupSpeaker(group, { ...speaker, botId: speaker.member.botId })) && group.round.canStop !== false;
   const autoOpenSpeaker = botGroupAutoOpenSpeaker(executionSpeakers);
   const stopSpeaker = [...executionSpeakers].reverse().find(speaker => group && canStopBotGroupSpeaker(group, { ...speaker, botId: speaker.member.botId }));
-  return <ThreadPanel inlineActions={false} embedded={embedded} panelRef={panelRef} resize={resize} onClose={onClose}
+  return <ThreadPanel inlineActions={false} embedded={embedded} onFocusCapture={pauseMentionReading} onInputCapture={pauseMentionReading} panelRef={panelRef} resize={resize} onClose={onClose}
     leading={onBack ? (
       <Tip text={t(key('thread.backToList'))}>
         <Button variant="secondary" tone="quiet" size="md"

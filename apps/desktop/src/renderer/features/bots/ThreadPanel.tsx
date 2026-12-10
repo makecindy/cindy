@@ -7,7 +7,7 @@ import { cn } from '@/lib/utils';
 import type { ThreadPanelResize } from './useThreadPanelResize';
 import './ThreadPanel.css';
 
-export function ThreadPanel({ children, leading, title, actions, onClose, panelRef, resize, rootClientId, inlineActions = true, embedded = false }: {
+export function ThreadPanel({ children, leading, title, actions, onClose, panelRef, resize, rootClientId, inlineActions = true, embedded = false, onFocusCapture, onInputCapture }: {
   children: ReactNode;
   leading?: ReactNode;
   title?: string;
@@ -18,12 +18,14 @@ export function ThreadPanel({ children, leading, title, actions, onClose, panelR
   rootClientId?: string;
   inlineActions?: boolean;
   embedded?: boolean;
+  onFocusCapture?: import('react').FocusEventHandler<HTMLElement>;
+  onInputCapture?: import('react').FormEventHandler<HTMLElement>;
 }) {
   const { t } = useTranslation();
   const titleId = useId();
   const activeResize = embedded ? undefined : resize;
   const hasEmbeddedToolbar = embedded && Boolean(leading || actions);
-  return <aside ref={panelRef} aria-labelledby={embedded ? undefined : titleId}
+  return <aside ref={panelRef} onFocusCapture={onFocusCapture} onInputCapture={onInputCapture} aria-labelledby={embedded ? undefined : titleId}
     aria-label={embedded ? (title ?? t('bots.groupChat.server.topic')) : undefined}
     data-dm-thread-panel={rootClientId}
     data-thread-panel-embedded={embedded ? '' : undefined}

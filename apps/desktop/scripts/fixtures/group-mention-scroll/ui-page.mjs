@@ -75,7 +75,7 @@ export default {
     await sameGeometry();
     await ui.capture(`centered-${measurement.parts}-parts`);
     if (!ui.data.single) {
-      await timeline.evaluate(element => { element.scrollTop = element.scrollHeight; });
+      await timeline.evaluate(element => { element.scrollTop = 0; });
       const original = page.locator('[data-bot-group-message-id="question"]');
       await page.getByTestId('bot-group-quote').evaluate(element => element.click());
       await page.waitForFunction(() => document.querySelector('[data-bot-group-message-id=question]')?.className.includes('surface-hover'));
