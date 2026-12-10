@@ -546,6 +546,7 @@ describe('Feishu local CLI Node port', () => {
     const initial = archive('fixture-managed-profile');
     const { port, root, homeDir, credentials } = await createPort({ spawnFn, initial });
     terminalHome = homeDir;
+    const pendingWrite = port.bindOperation!('write')!;
     const beforeCommit = vi.fn();
     await expect(port.connect({ mode: 'import-terminal', beforeCommit })).resolves.toMatchObject({
       ok: false, reasonCode: 'NOT_AUTHORIZED',
@@ -553,6 +554,7 @@ describe('Feishu local CLI Node port', () => {
     expect(beforeCommit).not.toHaveBeenCalled();
     expect(credentials.value).toBe(initial);
     expect(credentials.writes).toEqual([]);
+    expect(pendingWrite.assertCurrent).not.toThrow();
     expect((await fs.readdir(root)).filter(name => name.startsWith('feishu-local-login-'))).toHaveLength(0);
   });
 
@@ -631,6 +633,7 @@ describe('Feishu local CLI Node port', () => {
     const { port, root, credentials } = await createPort({ spawnFn, initial });
 
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const pendingWrite = port.bindOperation!('write')!;
     const running = entry === 'readAuth' ? port.readAuth() : port.runCli({
       argv: ['sheets', 'get', '--json'], withCredential: true, timeoutMs: 50,
     });
@@ -648,6 +651,7 @@ describe('Feishu local CLI Node port', () => {
     }
     const succeeded = outcome === 'success';
     const result = await running;
+    expect(pendingWrite.assertCurrent).not.toThrow();
     if (entry === 'readAuth') {
       expect(result).toMatchObject(succeeded ? { state: 'ready' } : { state: 'missing', reason_code: 'CLI_FAILED' });
     } else {
@@ -757,6 +761,29 @@ describe('Feishu local CLI Node port', () => {
     expect(spawnFn.mock.calls.map(([, argv]) => argv)).toEqual([['--version']]);
     expect(credentials.writes).toEqual([]);
     expect((await fs.readdir(root)).some(name => name.startsWith('feishu-local-login-'))).toBe(false);
+  });
+
+  it.each(['login', 'import-terminal'] as const)('invalidates write bindings after a successful %s', async mode => {
+    const spawnFn = loginSpawn('https://open.feishu.cn/verify?user_code=ABC');
+    const { port } = await createPort({ spawnFn, initial: archive('fixture-original-profile') });
+    const pendingWrite = port.bindOperation!('write')!;
+    const owner = port.bindOperation!()!;
+    const beforeCommit = vi.fn(async () => pendingWrite.assertCurrent());
+
+    await expect(port.connect({ mode, operation: owner, beforeCommit })).resolves.toMatchObject({ ok: true });
+    expect(beforeCommit).toHaveBeenCalledOnce();
+    expect(owner.assertCurrent).not.toThrow();
+    expect(pendingWrite.assertCurrent).toThrow();
+
+    const freshWrite = port.bindOperation!('write')!;
+    expect(freshWrite.ownerKey).toBe(pendingWrite.ownerKey);
+    expect(freshWrite.loginGeneration).not.toBe(pendingWrite.loginGeneration);
+    expect(freshWrite.assertCurrent).not.toThrow();
+    spawnFn.mockClear();
+    await expect(port.runCli({
+      argv: ['auth', 'status', '--json'], withCredential: true, operation: pendingWrite,
+    })).resolves.toMatchObject({ ok: false, reasonCode: 'SETUP_REQUIRED' });
+    expect(spawnFn).not.toHaveBeenCalled();
   });
 
   it('does not commit a login when a newer reauthorization wins', async () => {

@@ -30,6 +30,7 @@ interface FakeState {
   setupInputs: unknown[];
   cleanup: ReturnType<typeof vi.fn>;
   ownerKey: string;
+  loginGeneration: string;
 }
 
 const identityRow = [['identity', ...Array<null>(10).fill(null)]];
@@ -61,14 +62,18 @@ function makeFakePort(readPayload?: (range: string, include: string) => unknown)
     setupInputs: [],
     cleanup: vi.fn(async () => {}),
     ownerKey: 'owner-a',
+    loginGeneration: 'login-a',
   };
   const port: FeishuLocalHostPort = {
-    bindOperation: () => {
+    bindOperation: kind => {
       const scope = state.ownerKey;
+      const loginGeneration = state.loginGeneration;
       return {
         ownerKey: scope,
+        ...(kind === 'write' ? { loginGeneration } : {}),
         assertCurrent: () => {
           if (state.ownerKey !== scope) throw new Error('owner changed');
+          if (kind === 'write' && state.loginGeneration !== loginGeneration) throw new Error('Feishu login changed');
         },
       };
     },
@@ -264,7 +269,9 @@ describe('cindy_feishu_local MCP server', () => {
       });
       expect(cleared).toMatchObject({ ok: true, verified: true });
       const verifyArgs = state.calls.at(-1)?.argv;
-      expect(verifyArgs?.includes('--include')).toBe(scope !== 'content');
+      expect(verifyArgs?.[verifyArgs.indexOf('--include') + 1]).toBe(
+        scope === 'content' ? 'value,formula' : 'value,formula,style,data_validation',
+      );
     });
 
     it.each((['content', 'all'] as const).flatMap(scope => [
@@ -272,6 +279,8 @@ describe('cindy_feishu_local MCP server', () => {
       { scope, shape: 'an empty rich_text wrapper', cell: { rich_text: [] }, verified: true },
       { scope, shape: 'an empty value wrapper', cell: { value: [] }, verified: true },
       { scope, shape: 'nested empty wrappers', cell: { value: { rich_text: [] } }, verified: true },
+      { scope, shape: 'a removed formula', cell: { value: '', formula: null }, verified: true },
+      { scope, shape: 'a retained formula with an empty value', cell: { value: '', formula: '=IF(TRUE,"","text")' }, verified: false },
       { scope, shape: 'empty content with residual formats', cell: { value: [], style: { bold: true } }, verified: scope === 'content' },
       {
         scope, shape: 'empty wrapped content with retained styles',
@@ -289,9 +298,13 @@ describe('cindy_feishu_local MCP server', () => {
       { scope, shape: 'a remaining image in a wrapper', cell: { value: [{ type: 'embed-image', image_token: 'fixture-image-token' }] }, verified: false },
     ]))('verifies a $scope clear with $shape', async ({ scope, cell, verified }) => {
       const guarded = [['identity', 'original']];
-      const { port } = makeFakePort(range => range === target
-        ? indexedCells([92], ['I'], [[cell]])
-        : indexedCells([92], ['H', 'I'], guarded));
+      const { port } = makeFakePort((range, include) => {
+        if (range !== target) return indexedCells([92], ['H', 'I'], guarded);
+        const projected = cell && typeof cell === 'object' && 'formula' in cell && !include.split(',').includes('formula')
+          ? { value: cell.value }
+          : cell;
+        return indexedCells([92], ['I'], [[projected]]);
+      });
       const args = { ...sheet, range: target, row_range: rowRange, expected_row_hash: rowHash(guarded), scope };
       const preview = await callTool(port, 'clear_cells', args);
       expect(preview.ok).toBe(true);
@@ -1046,13 +1059,37 @@ describe('cindy_feishu_local MCP server', () => {
         call.argv.includes('+cells-set-image') && !call.argv.includes('--dry-run'))).toBe(false);
     });
 
-    it('rejects a clear_cells write when the owner changes during the row read', async () => {
+    it.each([
+      ['set_cell_image', '+cells-set-image', setImageBase],
+      ['clear_cells', '+cells-clear', clearBase],
+    ] as const)('requires a fresh %s confirmation after Feishu reauthorization', async (name, command, input) => {
+      const { port, state } = makeFakePort();
+      const preview = await callTool(port, name, input);
+      expect(preview.ok).toBe(true);
+      state.loginGeneration = 'login-b';
+      const before = state.calls.length;
+      const writeInput = { ...input, dry_run: false, verify: false, ...(name === 'clear_cells' ? { confirm: true } : {}) };
+
+      const stale = await callTool(port, name, { ...writeInput, confirmation_token: preview.confirmation_token });
+      expect(stale.reason_code).toBe('CONFIRMATION_REQUIRED');
+      expect(state.calls.slice(before).some(call => call.argv.includes(command))).toBe(false);
+
+      const fresh = await callTool(port, name, input);
+      expect(fresh.ok).toBe(true);
+      await expect(callTool(port, name, { ...writeInput, confirmation_token: fresh.confirmation_token }))
+        .resolves.toMatchObject({ ok: true });
+    });
+
+    it.each(['owner', 'Feishu login'] as const)('rejects a clear_cells write when the %s changes during the row read', async (binding) => {
       const { port, state } = makeFakePort();
       const dryRun = await callTool(port, 'clear_cells', clearBase);
       const token = dryRun.confirmation_token as string;
       const originalRunCli = port.runCli;
       port.runCli = async (invocation) => {
-        if (invocation.argv.includes('+cells-get')) state.ownerKey = 'owner-b';
+        if (invocation.argv.includes('+cells-get')) {
+          if (binding === 'owner') state.ownerKey = 'owner-b';
+          else state.loginGeneration = 'login-b';
+        }
         return originalRunCli(invocation);
       };
       const before = state.calls.length;
@@ -1110,7 +1147,7 @@ describe('cindy_feishu_local MCP server', () => {
         confirmation_token: (await callTool(port, 'set_cell_image', setImageBase)).confirmation_token,
       };
       const lifecycle: string[] = [];
-      const binding = port.bindOperation?.();
+      const binding = port.bindOperation?.('write');
       if (!binding) throw new Error('missing fixture binding');
       port.bindOperation = () => ({
         ...binding,

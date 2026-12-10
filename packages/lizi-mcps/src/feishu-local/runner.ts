@@ -136,14 +136,14 @@ function samePayload(actual: ConfirmationPayload | null, expected: ConfirmationP
 export class FeishuLocalRunner {
   constructor(private readonly port: FeishuLocalHostPort) {}
 
-  private operationBinding(signal?: AbortSignal): FeishuLocalOperationBinding {
+  private operationBinding(signal?: AbortSignal, kind?: 'write'): FeishuLocalOperationBinding {
     signal?.throwIfAborted();
     const binding = this.port.bindOperation
-      ? this.port.bindOperation()
+      ? this.port.bindOperation(kind)
       : { ownerKey: 'local', assertCurrent: () => {} };
     if (!binding) throw new OperationOwnerChangedError();
     const operation = signal ? {
-      ownerKey: binding.ownerKey,
+      ...binding,
       assertCurrent: () => {
         binding.assertCurrent();
         signal.throwIfAborted();
@@ -172,7 +172,7 @@ export class FeishuLocalRunner {
   }
 
   private ownerError(targetDevice?: string): FeishuLocalError {
-    return error('SETUP_REQUIRED', 'The Feishu Local CLI owner changed; retry the operation.', targetDevice);
+    return error('SETUP_REQUIRED', 'The Feishu Local CLI authorization context changed; start the operation again.', targetDevice);
   }
 
   private cancelledError(targetDevice?: string): FeishuLocalError {
@@ -352,7 +352,7 @@ export class FeishuLocalRunner {
   async setCellImage(input: FeishuLocalSetCellImageInput, signal?: AbortSignal): Promise<SetCellImageResult> {
     let target: TargetInfo | undefined;
     try {
-      const operation = this.operationBinding(signal);
+      const operation = this.operationBinding(signal, 'write');
       target = await this.guarded(operation, () => this.target(input.device_id));
       try {
         return await this.setCellImageForTarget(input, target, operation);
@@ -412,6 +412,7 @@ export class FeishuLocalRunner {
         display_name: input.display_name ?? '',
         device_id: target.device_id,
         owner_key: operation.ownerKey,
+        ...(operation.loginGeneration !== undefined ? { login_generation: operation.loginGeneration } : {}),
       };
       const purpose = 'set_cell_image';
       const dryRun = input.dry_run !== false;
@@ -478,13 +479,13 @@ export class FeishuLocalRunner {
     }
     let target: TargetInfo | undefined;
     try {
-      const operation = this.operationBinding(signal);
+      const operation = this.operationBinding(signal, 'write');
       target = await this.guarded(operation, () => this.target(input.device_id));
       const ready = await this.guarded(operation, () => this.ensureReady(target!, operation));
       if (ready) return ready;
       const scope = input.scope ?? 'content';
       const dryRun = input.dry_run !== false;
-      const verifyFormulas = scope === 'formats' && !dryRun && input.verify !== false;
+      const verifyPreservation = scope === 'formats' && !dryRun && input.verify !== false;
       const rowBounds = parseA1Range(input.row_range);
       if (!rowBounds || !a1RangeCovers(rowBounds, targetBounds)) {
         return error('INVALID_ARGS', 'row_range must cover every target cell; re-read the whole containing range.', target!.target_device);
@@ -493,7 +494,7 @@ export class FeishuLocalRunner {
         spreadsheet: input.spreadsheet,
         sheet: input.sheet,
         range: input.row_range,
-        ...(verifyFormulas ? { include: ['value', 'formula'] as const } : {}),
+        ...(verifyPreservation ? { include: ['value', 'formula'] as const } : {}),
       }, target!.target_device, operation, targetBounds));
       if (!row.ok) return row;
       if (row.row_hash !== input.expected_row_hash) {
@@ -509,6 +510,7 @@ export class FeishuLocalRunner {
         scope,
         device_id: target!.device_id,
         owner_key: operation.ownerKey,
+        ...(operation.loginGeneration !== undefined ? { login_generation: operation.loginGeneration } : {}),
       };
       const purpose = 'clear_cells';
       const argv = buildClearCellsArgs({
@@ -547,8 +549,7 @@ export class FeishuLocalRunner {
           spreadsheet: input.spreadsheet,
           sheet: input.sheet,
           range: input.range,
-          ...(verifyFormulas ? { include: ['value', 'formula', 'style', 'data_validation'] as const }
-            : needsFormats ? { include: ['style', 'data_validation'] as const } : {}),
+          include: needsFormats ? ['value', 'formula', 'style', 'data_validation'] : ['value', 'formula'],
         }, target!.target_device, operation));
         if (!readback.ok) return readback;
         if (!hasVerifiableCells(readback.values)) {

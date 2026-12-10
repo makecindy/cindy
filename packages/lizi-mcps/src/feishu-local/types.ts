@@ -46,6 +46,7 @@ export interface FeishuLocalCliResult {
 
 export interface FeishuLocalOperationBinding {
   ownerKey: string;
+  loginGeneration?: string;
   assertCurrent(): void;
 }
 
@@ -84,7 +85,7 @@ export interface FeishuLocalSetupInput {
 }
 
 export interface FeishuLocalHostPort {
-  bindOperation?(): FeishuLocalOperationBinding | null;
+  bindOperation?(kind?: 'write'): FeishuLocalOperationBinding | null;
   deviceId(): string | Promise<string>;
   probeBinary(operation?: FeishuLocalOperationBinding, signal?: AbortSignal): Promise<FeishuLocalBinaryProbe>;
   readAuth(operation?: FeishuLocalOperationBinding, signal?: AbortSignal): Promise<FeishuLocalAuthState>;

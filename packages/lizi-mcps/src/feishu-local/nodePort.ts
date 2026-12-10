@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -314,6 +315,7 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
   const nvmBin = platform === 'darwin' || platform === 'linux' ? selectedNvmBin(options.homeDir, options.shellNvmBin) : undefined;
   const nvmCli = nvmBin && path.join(nvmBin, 'lark-cli');
   let cachedProbe: { expiresAt: number; value: FeishuLocalBinaryProbe } | null = null;
+  let loginGeneration = randomUUID();
 
   function currentCredentials(): BoundCredentials | null {
     const bound = options.credentials.bind?.();
@@ -333,24 +335,22 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
     return value;
   }
 
-  async function writeBound(bound: BoundCredentials, value: string): Promise<void> {
-    assertBound(bound);
-    await bound.write(value).catch(error => {
-      assertBound(bound);
-      throw error;
-    });
-    assertBound(bound);
-  }
-
   async function commitCredentialArchive(
     bound: BoundCredentials,
     expected: string | null,
     archive: string,
+    kind: 'refresh' | 'setup' = 'refresh',
   ): Promise<boolean> {
     return withCredentialQueue(queueKey, async () => {
       const current = await readBound(bound);
       if (current !== expected) return false;
-      await writeBound(bound, archive);
+      assertBound(bound);
+      await bound.write(archive).catch(error => {
+        assertBound(bound);
+        throw error;
+      });
+      if (kind === 'setup') loginGeneration = randomUUID();
+      assertBound(bound);
       return true;
     });
   }
@@ -636,9 +636,21 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
   }
 
   return {
-    bindOperation: () => options.ownerBinding
-      ? options.ownerBinding()
-      : { ownerKey: 'local', assertCurrent: () => {} },
+    bindOperation: kind => {
+      const owner = options.ownerBinding
+        ? options.ownerBinding()
+        : { ownerKey: 'local', assertCurrent: () => {} };
+      if (!owner || kind !== 'write') return owner;
+      const generation = loginGeneration;
+      return {
+        ownerKey: owner.ownerKey,
+        loginGeneration: generation,
+        assertCurrent: () => {
+          owner.assertCurrent();
+          if (loginGeneration !== generation) throw new OwnerBindingChangedError('Feishu login changed');
+        },
+      };
+    },
 
     deviceId: () => options.deviceId(),
 
@@ -812,7 +824,7 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
           if (!archive) return { ok: false as const, reasonCode: 'NOT_AUTHORIZED' as const, message: 'Feishu CLI profile was not created.' };
           if (input.beforeCommit) await input.beforeCommit();
           assertBound(connectBound);
-          if (!await commitCredentialArchive(connectBound, expected, archive)) {
+          if (!await commitCredentialArchive(connectBound, expected, archive, 'setup')) {
             return { ok: false as const, reasonCode: 'SETUP_REQUIRED' as const, message: 'Feishu CLI credentials changed; retry setup.' };
           }
           assertBound(connectBound);
