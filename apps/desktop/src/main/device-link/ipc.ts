@@ -1296,7 +1296,9 @@ export async function handleInvoke(
   let result: InvokeResultPayload;
   try {
     const background = scheduling && typeof scheduling === 'object'
-      && 'background' in scheduling && scheduling.background === true;
+      && 'background' in scheduling && typeof scheduling.background === 'boolean'
+      ? scheduling.background
+      : undefined;
     const probePreSend =
       probeAdmission.capturedCloseEpoch !== undefined && deps.getCloseEpoch
         ? () => {
@@ -1307,7 +1309,7 @@ export async function handleInvoke(
         : undefined;
     probePreSend?.();
     const invokeOpts = {
-      ...(background ? { background: true } : {}),
+      ...(background !== undefined ? { background } : {}),
       ...(probePreSend ? { preSend: probePreSend } : {}),
     };
     result = Object.keys(invokeOpts).length > 0

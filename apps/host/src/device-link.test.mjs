@@ -311,6 +311,8 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     readBoundWorkingDir: async () => [],
     listActiveSessions: () => [],
     isProfileHeld: () => held !== null,
+    restoreManagedWorktree: async () => 'ready',
+    ensureAttachedWorktreeReady: async () => ({ status: 'ready' }),
     log: { debug() {}, info() {}, warn() {} },
   });
   const scheduleRuntime = createHostScheduler({
@@ -329,6 +331,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     noteSilentStopUserSend: cannotRun, onSilentStopSettled: cannotRun,
     agentHandoffPending: { peek: cannotRun, consume: cannotRun },
     getManagedWorktreeReadinessForSession: async (_id, dir) => (fs.existsSync(dir) ? 'ready' : 'retry'),
+    ensureAttachedWorktreeReadyForSession: async () => ({ status: 'ready' }),
   });
   await scheduleRuntime.start({ maker: {}, getDb: () => db.drizzle });
   let holdBeforeProjectWrite = false;

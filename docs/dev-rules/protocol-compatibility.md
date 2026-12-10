@@ -93,8 +93,8 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 
 ## 新建任务自定义路由与插件引擎默认同步
 
-- `maker:get-new-maker-defaults` 与 `maker:new-maker-draft:changed` 追加可选根字段 `selectedModelGroup?: { type: 'route'; id: string } | null`（仅本机自定义路由，排除 `src:` / `auto:` 与跨机路由；缓存就绪且未选时为 `null`，旧端缺省为 `undefined`）与 `selectedPluginEngine?: { providerId: string; modelId: string; effort?: string; deviceId?: string } | null`（缓存就绪且未选时为 `null`，旧端缺省为 `undefined`）。
-- `maker:apply-new-maker-draft-pref` 追加可选 `modelGroup?: { type: 'route'; id: string } | null`（仅 `active: true` 且无 `taskProviderId` 时有效，支持独立写入 `{ active: true, modelGroup }` 或随内置选模一并清除 `modelGroup: null`），并支持 `agent: 'acp'` 写穿插件引擎默认（需 `active: true`、无 `taskProviderId` 且合法 `acp-plugin:` `providerId` + `modelId`，可选 `effort` / `deviceId`）。旧主机忽略未知字段或以 `INVALID_PARAMS` 拒绝新载荷；桌面控制端保留当前草稿选择，手机端保留原有按设备持久化的模型组兜底。Desktop 与 Node Host 均已接入，自建中转经原通道透传。
+- `maker:get-new-maker-defaults` 与 `maker:new-maker-draft:changed` 追加可选根字段 `selectedModelGroup?: { type: 'route'; id: string } | null`（仅本机自定义路由，排除 `src:` / `auto:` 与跨机路由；缓存就绪且未选时为 `null`，旧端缺省为 `undefined`）与 `selectedPluginEngine?: { providerId: string; modelId: string; permissionMode?: string; effort?: string; deviceId?: string } | null`（缓存就绪且未选时为 `null`，旧端缺省为 `undefined`；`permissionMode` 仅透传合法且非 `plan` 的插件引擎权限档，并从镜像的 `permissionMode` 兜底）。
+- `maker:apply-new-maker-draft-pref` 追加可选 `modelGroup?: { type: 'route'; id: string } | null`（仅 `active: true` 且无 `taskProviderId` 时有效，支持独立写入 `{ active: true, modelGroup }` 或随内置选模一并清除 `modelGroup: null`）、可选 `permissionMode?: SharedPermissionMode`（仅 `active: true` 且无 `taskProviderId` 时有效，排除 `plan`，支持独立写入 `{ active: true, permissionMode }` 或随选模一并写回，被控端同步更新草稿默认权限与插件引擎权限档），并支持 `agent: 'acp'` 写穿插件引擎默认（需 `active: true`、无 `taskProviderId` 且合法 `acp-plugin:` `providerId` + `modelId`，可选 `effort` / `deviceId` / `permissionMode`）。旧主机忽略未知字段或以 `INVALID_PARAMS` 拒绝新载荷；桌面控制端在写回被拒时回滚本次待确认权限缓存并沿用远端实态，同时保留当前草稿选择；手机端保持原有本机 `newSessionPreferences` 权限记忆与按设备持久化模型组兜底。Desktop 与 Node Host 均已接入，自建中转经原通道透传。
 
 ## 跨电脑新建任务以任务所在电脑的默认模型为准（含其他设备上的模型）
 

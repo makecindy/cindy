@@ -564,6 +564,9 @@
     "removeRecentDirConfirm": "从这台电脑的最近目录列表中移除「{{name}}」？不会删除已有任务或磁盘文件。",
     "removeRecentDirAction": "移除",
     "removeRecentDirFailed": "移除最近目录失败",
+    "projectListIncomplete": "项目列表可能不完整",
+    "projectListRetry": "重试",
+    "projectListRetryLabel": "重新读取项目列表",
     "recentDirRemoved": "已从最近目录移除"
   },
   "menu": {

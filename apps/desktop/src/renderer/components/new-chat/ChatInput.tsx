@@ -3791,14 +3791,14 @@ export function ChatInput({
         JSON.stringify(normalizedDraftText) ===
         JSON.stringify(composerDocIsEmpty(editor.state.doc) ? null : editor.getJSON());
       if (textUnchanged) {
-        if (source !== 'host-sync' && !editor.isFocused) editor.commands.focus();
+        if (source === 'local' && !editor.isFocused) editor.commands.focus();
         return;
       }
       isRestoringRef.current = true;
       try {
         if (normalizedDraftText) {
           editor.commands.setContent(normalizedDraftText);
-          if (source !== 'host-sync') editor.commands.focus('end');
+          if (source === 'local') editor.commands.focus('end');
         } else {
           editor.commands.clearContent();
         }
