@@ -561,6 +561,7 @@ export function createHostMakerLifecycleHooks(
       }
     },
     onBeforeStart: startOptions.onBeforeStart,
+    assertStartCurrent: startOptions.assertStartCurrent,
     onStartFailed: startOptions.onStartFailed,
     onStartCleanupSucceeded: startOptions.onStartCleanupSucceeded,
     getCodexHistoryHasProductPrompt: sessionId => readCodexHistoryHasProductPrompt(sessionId),

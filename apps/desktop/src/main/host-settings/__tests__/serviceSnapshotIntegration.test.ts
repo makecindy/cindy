@@ -6,6 +6,7 @@ import type { HostSettingsDomain, HostSettingsUpdate } from '../../../shared/hos
 
 const isolated = vi.hoisted(() => ({
   root: '', owner: 'fixture-owner', generation: 1, pending: false, managed: true, signedOut: false,
+  preInvalidationListeners: new Set<() => void>(),
   forbiddenOwnerLoad: vi.fn(() => { throw new Error('No session loading or owner-scoped getter'); }),
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
@@ -37,6 +38,10 @@ vi.mock('../../appSessionState.js', () => ({
   peekCommittedAppSession: () => ({ mode: 'cloud', dataOwnerId: isolated.owner, generation: isolated.generation }),
   getActiveDataOwnerPushStamp: () => ({ dataOwnerId: isolated.signedOut ? null : isolated.owner, ownerGeneration: isolated.generation }),
   isAppSessionBoundaryPending: () => isolated.pending,
+  onAppSessionPreInvalidation: (listener: () => void) => {
+    isolated.preInvalidationListeners.add(listener);
+    return () => { isolated.preInvalidationListeners.delete(listener); };
+  },
   dataOwnerStorageKey: (id: string) => `test-${id}`,
   getActiveAppSession: isolated.forbiddenOwnerLoad,
   ownerScopedUserDataPath: isolated.forbiddenOwnerLoad,
@@ -47,7 +52,7 @@ import {
 } from '../index.js';
 import { projectSettingsSnapshot } from '../snapshotProjection.js';
 import { inspectPreferenceSettingsForSnapshot } from '../readers/preferences.js';
-import { captureHostPersonalization } from '../startup.js';
+import { captureHostPersonalization, createOwnerBoundStartupSignal } from '../startup.js';
 import { configureDelegatedPersonalization, readPersonalization, windowUserPrompt } from '../personalization.js';
 import { personalizationService } from '../personalization-ipc.js';
 import { ownerScopedPath } from '../../dataOwnerPath.js';
@@ -68,6 +73,7 @@ beforeEach(() => {
   isolated.root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-service-snapshot-'));
   isolated.owner = 'fixture-owner'; isolated.generation += 1; isolated.pending = false; isolated.managed = true; isolated.signedOut = false;
   appWindow.userPrompt = undefined; appWindow.answers = true; appWindow.onRead = null;
+  isolated.preInvalidationListeners.clear();
   vi.clearAllMocks(); warning.mockImplementation(() => {});
   configureHostSettingsApplication({ databaseWarning: warning });
 });
@@ -79,6 +85,43 @@ afterEach(() => {
 });
 
 describe('真实 Host 领域保存到脱敏快照的集成', () => {
+  it('任务启动期间账户切换立即中止启动，完成后取消监听', () => {
+    const lifecycle = createOwnerBoundStartupSignal([]);
+    expect(lifecycle.signal.aborted).toBe(false);
+    expect(isolated.preInvalidationListeners.size).toBe(1);
+    for (const listener of isolated.preInvalidationListeners) listener();
+    expect(lifecycle.signal.aborted).toBe(true);
+    lifecycle.close();
+    expect(isolated.preInvalidationListeners.size).toBe(0);
+  });
+
+  it('任务启动完成后不再响应账户切换', () => {
+    const lifecycle = createOwnerBoundStartupSignal([]);
+    lifecycle.close();
+    expect(isolated.preInvalidationListeners.size).toBe(0);
+    for (const listener of isolated.preInvalidationListeners) listener();
+    expect(lifecycle.signal.aborted).toBe(false);
+  });
+
+  it('已有启动取消信号会向账户绑定信号传递取消原因', () => {
+    const upstream = new AbortController();
+    const lifecycle = createOwnerBoundStartupSignal([undefined, upstream.signal]);
+    const reason = new Error('任务已取消');
+    upstream.abort(reason);
+    expect(lifecycle.signal.aborted).toBe(true);
+    expect(lifecycle.signal.reason).toBe(reason);
+    lifecycle.close();
+    expect(isolated.preInvalidationListeners.size).toBe(0);
+  });
+
+  it('绑定时上游信号已经取消也立即中止', () => {
+    const upstream = new AbortController();
+    upstream.abort(new Error('先前已取消'));
+    const lifecycle = createOwnerBoundStartupSignal([upstream.signal]);
+    expect(lifecycle.signal.aborted).toBe(true);
+    expect(lifecycle.signal.reason).toBe(upstream.signal.reason);
+    lifecycle.close();
+  });
   it('普通桌面新任务迁移旧提示词，后续任务读取主进程权威值', async () => {
     isolated.managed = false;
     appWindow.userPrompt = '桌面旧提示词';

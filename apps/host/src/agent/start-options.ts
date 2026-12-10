@@ -50,6 +50,7 @@ function providerNotReady(): Error {
 
 export function createHostStartOptions(ports: HostStartOptionsPorts) {
   const owner = activeOwnerScopeKey();
+  const startupOwners = new WeakMap<CreateSessionOptions, ReturnType<typeof getActiveDataOwnerPushStamp>>();
   const prompts = createPersonalizationService({
     userDataDir: getUserDataDir,
     assertOwner: stamp => {
@@ -80,6 +81,7 @@ export function createHostStartOptions(ports: HostStartOptionsPorts) {
   async function preparePersonalization(opts: CreateSessionOptions): Promise<void> {
     const ownerCurrent = () => activeOwnerScopeKey() === owner && !isAppSessionBoundaryPending();
     if (!ownerCurrent()) throw providerNotReady();
+    if (!startupOwners.has(opts)) startupOwners.set(opts, getActiveDataOwnerPushStamp());
     if (!opts.remoteHostId && (!opts.agentDeviceId || opts.agentDeviceId === 'local') && !opts.hostStartupPreferences) {
       const stamp = getActiveDataOwnerPushStamp();
       const check = () => {
@@ -184,6 +186,12 @@ export function createHostStartOptions(ports: HostStartOptionsPorts) {
     contextWindowBudgetChangesEffectiveWindow: budget.contextWindowBudgetChangesEffectiveWindow,
     resolveSessionContextWindowBounds: budget.resolveSessionContextWindowBounds,
     preparePersonalization,
+    assertStartCurrent(_sessionId: string, opts: CreateSessionOptions) {
+      const stamp = startupOwners.get(opts);
+      const current = getActiveDataOwnerPushStamp();
+      if (!stamp || isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner
+        || stamp.dataOwnerId !== current.dataOwnerId || stamp.ownerGeneration !== current.ownerGeneration) throw providerNotReady();
+    },
     prepareStartOptions,
     onBeforeStart,
     async onStartFailed({ sessionId, options, runtimeMayBeAlive, error }: SessionStartFailureContext): Promise<void> {

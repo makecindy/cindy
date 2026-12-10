@@ -144,6 +144,16 @@ test('a start waiting to initialize the prompt fails if its owner changes', { ti
   assert.equal(getSessionProvider('switch-during-prompt-task'), null);
 });
 
+test('the final start check refuses a new generation of the same account', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const ownerId = 'prompt-final-owner';
+  const { start, profile } = setup(t, ownerId);
+  const opts = { agentKind: 'codex', providerId: 'openai', model: 'fixture-model' };
+  await start.prepareStartOptions('prompt-final-task', opts);
+  assert.doesNotThrow(() => start.assertStartCurrent('prompt-final-task', opts));
+  configureHostOwner({ userDataDir: profile, ownerId });
+  assert.throws(() => start.assertStartCurrent('prompt-final-task', opts), /OWNER_CHANGED|ACCOUNT_PROVIDER_NOT_READY/);
+});
+
 test('only a local Codex start runs the pending Codex runtime restart, once per start', { timeout: TEST_TIMEOUT_MS }, async t => {
   const { modelContext } = setup(t, 'owner-restart');
   const restarts = [];

@@ -1325,7 +1325,7 @@ import { resolveOrcaImageAttachmentInput } from './orcaImageAttachments.js';
 import { buildOrcaQueueDispatchNote } from './orcaQueueNote.js';
 import { createOrcaWorkerReportQueue, type OrcaWorkerReportQueue } from './orcaWorkerReportQueue.js';
 import { OrcaWorkerPermissionConfirmBridge } from './orcaWorkerPermissionConfirmBridge.js';
-import { captureHostPersonalization } from '../host-settings/startup.js';
+import { captureHostPersonalization, createOwnerBoundStartupSignal } from '../host-settings/startup.js';
 import { assertTaskActionCurrent, runTaskActionRequest, runTaskActionRewindBoundary, captureTaskActionGuard, bindTaskActionInput, hasTaskActionAuthorization, taskActionInputGuard, settleTaskActionInput, type TaskActionDeliveryGuard, type TaskActionConfirmation } from './taskActionAuthorization.js';
 import {
   getOrcaWorkerDiagnosticStatusReadOnly,
@@ -10343,9 +10343,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     let claimedReconnectToken: string | undefined;
     let reconnectHandoff: { commit(): Promise<void>; from: string; to?: string | null; published?: boolean } | undefined;
     const taskCreationSignal = o.id ? currentSessionCreationSignal(o.id) : undefined;
-    const creationSignal = reconnect?.signal && taskCreationSignal
-      ? AbortSignal.any([reconnect.signal, taskCreationSignal])
-      : reconnect?.signal ?? taskCreationSignal;
+    const ownerBoundStartup = createOwnerBoundStartupSignal([reconnect?.signal, taskCreationSignal]);
+    const creationSignal = ownerBoundStartup.signal;
     const resumeRecoveryOwner = captureDataOwnerBroadcastScope();
     const assertResumeRecoveryCurrent = () => {
       assertAccess?.();
@@ -10844,6 +10843,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     } finally {
       logSessionStartTiming(startTimer.finish(startOutcome));
       creationSignal?.removeEventListener('abort', closeCancelled);
+      ownerBoundStartup.close();
       if (o.id && claimedReconnectToken && getProviderGroupGuestSwitch().takeForOpen(o.id) === claimedReconnectToken) {
         getProviderGroupGuestSwitch().release(o.id);
       }

@@ -1802,6 +1802,25 @@ describe('Maker session close events', () => {
 });
 
 describe('Maker before-start lifecycle hook', () => {
+  it('refuses to start when host authorization changes after preparation', async () => {
+    let owner = 'alice';
+    const startSession = vi.fn(async () => createHandle({ id: 'thread-1' }));
+    const maker = new Maker({
+      agents: { codex: createAgent(startSession) },
+      storage: createStorage(),
+      logger: createLogger(),
+      lifecycleHooks: {
+        prepareStartOptions: (_id, options) => { options.userPrompt = 'alice prompt'; },
+        onBeforeStart: () => { owner = 'bob'; },
+        assertStartCurrent: () => { if (owner !== 'alice') throw new Error('OWNER_CHANGED'); },
+      },
+    });
+    await expect(maker.createSession({ id: 'changed-owner', agentKind: 'codex', workingDir: '/repo', model: 'gpt-5.4' }))
+      .rejects.toThrow('OWNER_CHANGED');
+    expect(startSession).not.toHaveBeenCalled();
+    expect(maker.getSession('changed-owner')).toBeUndefined();
+  });
+
   it('awaits host preparation before starting the agent', async () => {
     const order: string[] = [];
     const onBeforeStart = vi.fn(async () => {
