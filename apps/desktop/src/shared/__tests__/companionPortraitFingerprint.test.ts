@@ -197,7 +197,25 @@ describe('portrait pixel signature', () => {
     expect(await portraitPixelSignature(0, 0, pixels)).toBeNull();
     expect(await portraitPixelSignature(1.5, ART_SIZE, pixels)).toBeNull();
     expect(await portraitPixelSignature(ART_SIZE, ART_SIZE, pixels.subarray(0, 16))).toBeNull();
-    expect(await portraitPixelSignature(PORTRAIT_SIGNATURE_MAX_PIXELS, 2, pixels)).toBeNull();
+  });
+
+  it('refuses images larger than the 256 square signature cap', async () => {
+    const wide = new Uint8ClampedArray((ART_SIZE + 1) * ART_SIZE * 4);
+    expect(await portraitPixelSignature(ART_SIZE + 1, ART_SIZE, wide)).toBeNull();
+    const doubled = new Uint8ClampedArray(ART_SIZE * 2 * ART_SIZE * 2 * 4);
+    expect(await portraitPixelSignature(ART_SIZE * 2, ART_SIZE * 2, doubled)).toBeNull();
+  });
+
+  it('allows exactly the maximum portrait pixels and refuses one pixel more', async () => {
+    const atCap = new Uint8ClampedArray(PORTRAIT_SIGNATURE_MAX_PIXELS * 4);
+    expect(await portraitPixelSignature(PORTRAIT_SIGNATURE_MAX_PIXELS, 1, atCap))
+      .toMatch(new RegExp(`^[0-9a-f]{${PORTRAIT_SIGNATURE_CHARS}}$`));
+    const overCap = new Uint8ClampedArray((PORTRAIT_SIGNATURE_MAX_PIXELS + 1) * 4);
+    expect(await portraitPixelSignature(PORTRAIT_SIGNATURE_MAX_PIXELS + 1, 1, overCap)).toBeNull();
+  });
+
+  it('keeps the 256 square signature stable so the pinned table cannot drift', async () => {
+    expect(await portraitPixelSignature(ART_SIZE, ART_SIZE, artwork())).toBe('d91ccdf9016e61acbb7f731674eb62fa');
   });
 
   it('looks a signature up in the table', () => {

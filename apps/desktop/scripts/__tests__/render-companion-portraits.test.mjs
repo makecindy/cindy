@@ -3,7 +3,14 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { assertLegacyGallery, commitArtifacts, nodeArtifactFileSystem, parseCliArgs, resolveBrowserPath } from '../render-companion-portraits.mts';
+import {
+  assertLegacyGallery,
+  assertLegacySignatures,
+  commitArtifacts,
+  nodeArtifactFileSystem,
+  parseCliArgs,
+  resolveBrowserPath,
+} from '../render-companion-portraits.mts';
 
 const WINDOWS_ENV = {
   PROGRAMFILES: 'C:\\Program Files',
@@ -158,6 +165,79 @@ describe('assertLegacyGallery', () => {
     expect(() => assertLegacyGallery({ source: 'gallery-26', columns: 5, count: 26, width: 4, height: 1570 })).toThrow(
       /gallery-26: 4x1570 放不下 5x5 个单元/,
     );
+  });
+});
+
+function signatureFixture({ doubleCutLength = 41, doubleCut = [], pickerMissing = false, corruptSheetInput = false } = {}) {
+  const entries = [];
+  const signatures = new Map();
+  const sheetSizes = new Map([
+    ['gallery-26', { width: 1570, height: 1570 }],
+    ['gallery-17', { width: 1254, height: 1254 }],
+  ]);
+  let serial = 0;
+  for (const [source, count] of [['gallery-26', 26], ['gallery-17', 17]]) {
+    const sheet = sheetSizes.get(source);
+    for (let legacyIndex = 0; legacyIndex < count; legacyIndex += 1) {
+      serial += 1;
+      const records = [];
+      if (!(pickerMissing && source === 'gallery-17' && legacyIndex === 0)) {
+        const width = legacyIndex === 0 ? 256 : corruptSheetInput && source === 'gallery-26' ? 313 : sheet.width;
+        const height = legacyIndex === 0 ? 256 : corruptSheetInput && source === 'gallery-26' ? 313 : sheet.height;
+        records.push({
+          signature: `picker-${serial}`,
+          origin: 'picker',
+          inputWidth: width,
+          inputHeight: height,
+          inputSource: legacyIndex === 0 ? 'cindy' : 'sheet',
+        });
+      }
+      signatures.set(`${source}#${legacyIndex}`, records);
+      entries.push({
+        index: legacyIndex % 26,
+        source,
+        fingerprint: '',
+        detail: '',
+        signatures: records.map((record) => ({ signature: record.signature, origin: record.origin })),
+      });
+    }
+  }
+  return {
+    entries,
+    report: {
+      signatures,
+      sheetSizes,
+      doubleCut: doubleCut.length > 0 ? doubleCut : Array.from({ length: doubleCutLength }, (_, index) => `nested-${index}`),
+    },
+  };
+}
+
+describe('assertLegacySignatures', () => {
+  it('accepts a report that covers every cell of both historical galleries', () => {
+    const { entries, report } = signatureFixture();
+    expect(report.doubleCut).toHaveLength(41);
+    expect(() => assertLegacySignatures(entries, report)).not.toThrow();
+  });
+
+  it('rejects a report that skips cells of the double cut sweep', () => {
+    const { entries, report } = signatureFixture({ doubleCutLength: 2 });
+    expect(() => assertLegacySignatures(entries, report)).toThrow(/逐格二次裁切自检缺失：应覆盖 41 格，实际 2 格/);
+  });
+
+  it('rejects a nested cut signature that reached the writable table', () => {
+    const { entries, report } = signatureFixture();
+    entries[0].signatures = [{ signature: report.doubleCut[40], origin: 'picker' }];
+    expect(() => assertLegacySignatures(entries, report)).toThrow(/单元图二次裁切的签名 nested-40 不得进入指纹表/);
+  });
+
+  it('rejects a legacy entry without a picker signature', () => {
+    const { entries, report } = signatureFixture({ pickerMissing: true });
+    expect(() => assertLegacySignatures(entries, report)).toThrow(/gallery-17#0: 缺少旧选择器导出签名/);
+  });
+
+  it('rejects a sheet signature whose input is not the whole historical sheet', () => {
+    const { entries, report } = signatureFixture({ corruptSheetInput: true });
+    expect(() => assertLegacySignatures(entries, report)).toThrow(/签名输入 313x313 不是整张历史图集 1570x1570/);
   });
 });
 

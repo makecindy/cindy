@@ -181,6 +181,57 @@ describe('companion avatar shared terminal holds', () => {
     expect(observe(rosterTerminal, NOW + 1_000 + COMPANION_AVATAR_DONE_MS)).toBeNull();
   });
 
+  it('keeps a live-opened turn pending when the roster replays the previous completion', () => {
+    observe(rosterRunning('g1'), NOW);
+    const liveA = liveTerminal('turn-a');
+    expect(observe(liveA, NOW + 1_000)?.settlesAtMs).toBe(NOW + 1_000 + COMPANION_AVATAR_DONE_MS);
+    const rosterA = remoteActivity('completed', { eventId: 'r2000' });
+    expect(observe(rosterA, NOW + 2_000)?.settlesAtMs).toBe(NOW + 1_000 + COMPANION_AVATAR_DONE_MS);
+    expect(observe(liveA, NOW + 4_600)).toBeNull();
+    observe(remoteActivity('running', { stream: 'live' }), NOW + 5_000);
+    expect(observe(rosterA, NOW + 5_100)).toBeNull();
+    expect(observe(liveTerminal('turn-b'), NOW + 10_000)?.settlesAtMs).toBe(NOW + 10_000 + COMPANION_AVATAR_DONE_MS);
+    expect(resolveCompanionAvatarState(liveTerminal('turn-b'), NOW + 10_000, observe(liveTerminal('turn-b'), NOW + 10_000)).state).toBe('done');
+    expect(resolveCompanionAvatarState(liveTerminal('turn-b'), NOW + 10_000 + COMPANION_AVATAR_DONE_MS, observe(liveTerminal('turn-b'), NOW + 10_000 + COMPANION_AVATAR_DONE_MS)).state).toBe('idle');
+  });
+
+  it('does not extend the new turn hold when the roster follows up its completion', () => {
+    observe(rosterRunning('g1'), NOW);
+    observe(liveTerminal('turn-a'), NOW + 1_000);
+    observe(remoteActivity('completed', { eventId: 'r2000' }), NOW + 2_000);
+    observe(remoteActivity('running', { stream: 'live' }), NOW + 5_000);
+    expect(observe(remoteActivity('completed', { eventId: 'r2000' }), NOW + 5_100)).toBeNull();
+    expect(observe(liveTerminal('turn-b'), NOW + 6_000)?.settlesAtMs).toBe(NOW + 6_000 + COMPANION_AVATAR_DONE_MS);
+    const rosterB = remoteActivity('completed', { eventId: 'r6000' });
+    expect(observe(rosterB, NOW + 6_200)?.settlesAtMs).toBe(NOW + 6_000 + COMPANION_AVATAR_DONE_MS);
+    expect(observe(rosterB, NOW + 7_000)?.settlesAtMs).toBe(NOW + 6_000 + COMPANION_AVATAR_DONE_MS);
+    expect(observe(rosterB, NOW + 6_000 + COMPANION_AVATAR_DONE_MS)).toBeNull();
+  });
+
+  it('keeps a single hold when the roster reports the new completion before the live stream', () => {
+    observe(rosterRunning('g1'), NOW);
+    observe(liveTerminal('turn-a'), NOW + 1_000);
+    observe(remoteActivity('completed', { eventId: 'r2000' }), NOW + 2_000);
+    observe(remoteActivity('running', { stream: 'live' }), NOW + 5_000);
+    expect(observe(remoteActivity('completed', { eventId: 'r2000' }), NOW + 5_100)).toBeNull();
+    const rosterB = remoteActivity('completed', { eventId: 'r6000' });
+    expect(observe(rosterB, NOW + 6_100)?.settlesAtMs).toBe(NOW + 6_100 + COMPANION_AVATAR_DONE_MS);
+    const liveB = liveTerminal('turn-b');
+    expect(observe(liveB, NOW + 6_300)?.settlesAtMs).toBe(NOW + 6_100 + COMPANION_AVATAR_DONE_MS);
+    expect(observe(liveB, NOW + 6_400)?.settlesAtMs).toBe(NOW + 6_100 + COMPANION_AVATAR_DONE_MS);
+  });
+
+  it('keeps a live-opened turn pending when the roster reports a terminal without an event id', () => {
+    observe(rosterRunning('g1'), NOW);
+    observe(liveTerminal('turn-a'), NOW + 1_000);
+    observe(remoteActivity('completed', { eventId: 'r2000' }), NOW + 2_000);
+    observe(remoteActivity('running', { stream: 'live' }), NOW + 5_000);
+    expect(observe(remoteActivity('completed'), NOW + 5_100)).toBeNull();
+    expect(observe(remoteActivity('completed', { eventId: 'r6000' }), NOW + 5_200)?.settlesAtMs)
+      .toBe(NOW + 5_200 + COMPANION_AVATAR_DONE_MS);
+    expect(observe(liveTerminal('turn-b'), NOW + 5_300)?.settlesAtMs).toBe(NOW + 5_200 + COMPANION_AVATAR_DONE_MS);
+  });
+
   it('opens a new hold when the same turn reports a different terminal phase', () => {
     observe(rosterRunning(), NOW);
     const done = observe(remoteActivity('completed'), NOW);

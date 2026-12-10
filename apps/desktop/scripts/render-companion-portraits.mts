@@ -528,10 +528,8 @@ async function legacySignatures(executable: string): Promise<LegacySignatureRepo
             inputSource: 'sheet',
           });
         }
-        if (cell === 1) {
-          const nested = await legacySignatureOf(page, await legacyExportBytes(page, cellImage, legacy.columns, cell));
-          if (nested) doubleCut.push(nested);
-        }
+        const nested = await legacySignatureOf(page, await legacyExportBytes(page, cellImage, legacy.columns, cell));
+        if (nested) doubleCut.push(nested);
       }
     }
   } finally {
@@ -540,10 +538,14 @@ async function legacySignatures(executable: string): Promise<LegacySignatureRepo
   return { signatures, sheetSizes, doubleCut };
 }
 
-function assertLegacySignatures(
+export function assertLegacySignatures(
   entries: readonly PortraitFingerprintEntry[],
   report: LegacySignatureReport,
 ): void {
+  const expectedCells = LEGACY_GALLERIES.reduce((total, legacy) => total + legacy.count - 1, 0);
+  if (report.doubleCut.length !== expectedCells) {
+    throw new Error(`逐格二次裁切自检缺失：应覆盖 ${expectedCells} 格，实际 ${report.doubleCut.length} 格`);
+  }
   const bySource = new Map<string, PortraitFingerprintEntry[]>();
   for (const entry of entries) bySource.set(entry.source, [...(bySource.get(entry.source) ?? []), entry]);
   for (const legacy of LEGACY_GALLERIES) {

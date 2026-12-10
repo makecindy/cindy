@@ -60,6 +60,7 @@ interface CompanionAvatarSessionRecord {
   phase: string;
   pendingTurn: boolean;
   pendingTurnId: string | null;
+  pendingTurnLive: boolean;
   consumed: CompanionAvatarConsumedEvent | null;
 }
 
@@ -157,6 +158,7 @@ function sessionRecord(
     phase,
     pendingTurn: false,
     pendingTurnId: null,
+    pendingTurnLive: false,
     consumed: null,
   };
   records.set(scope, created);
@@ -195,14 +197,17 @@ export function observeCompanionAvatarTerminal(
     if (record.consumed === null) {
       record.pendingTurn = true;
       record.pendingTurnId = turnId;
+      record.pendingTurnLive = live;
     } else if (live) {
       record.pendingTurn = true;
       record.pendingTurnId = null;
+      record.pendingTurnLive = true;
     } else if (turnId !== null && record.consumed.turnId === null) {
       record.consumed.turnId = turnId;
     } else if (turnId !== null && isNewerTurn(turnId, record.consumed.turnId)) {
       record.pendingTurn = true;
       record.pendingTurnId = turnId;
+      record.pendingTurnLive = false;
     }
     record.phase = activity.phase;
     trimHoldRecords(records, nowMs);
@@ -224,6 +229,13 @@ export function observeCompanionAvatarTerminal(
   const eventId = activity.eventId ?? null;
   record.phase = activity.phase;
   if (record.pendingTurn) {
+    const consumedForSource = live ? record.consumed?.liveEventId ?? null : record.consumed?.snapshotEventId ?? null;
+    const replayed = eventId !== null && consumedForSource === eventId;
+    const unattributed = !live && eventId === null && record.pendingTurnLive && record.consumed !== null;
+    if (replayed || unattributed) {
+      trimHoldRecords(records, nowMs);
+      return activeHold(record.consumed?.hold ?? null, nowMs);
+    }
     const hold = terminalHold(scope, state, eventMarker(live, turnId, eventId, nowMs), nowMs);
     record.consumed = {
       turnId: record.pendingTurnId ?? turnId,
@@ -234,6 +246,7 @@ export function observeCompanionAvatarTerminal(
     };
     record.pendingTurn = false;
     record.pendingTurnId = null;
+    record.pendingTurnLive = false;
     trimHoldRecords(records, nowMs);
     return activeHold(hold, nowMs);
   }
@@ -272,10 +285,14 @@ export function observeCompanionAvatarTerminal(
     if (live) consumed.liveEventId = eventId;
     else consumed.snapshotEventId = eventId;
   } else if (eventId !== null && eventId !== knownEventId) {
-    consumed.state = state;
-    consumed.hold = terminalHold(scope, state, eventMarker(live, turnId, eventId, nowMs), nowMs);
-    if (live) consumed.liveEventId = eventId;
-    else consumed.snapshotEventId = eventId;
+    if (!live && consumed.liveEventId !== null && consumed.state === state) {
+      consumed.snapshotEventId = eventId;
+    } else {
+      consumed.state = state;
+      consumed.hold = terminalHold(scope, state, eventMarker(live, turnId, eventId, nowMs), nowMs);
+      if (live) consumed.liveEventId = eventId;
+      else consumed.snapshotEventId = eventId;
+    }
   } else if (consumed.state !== state) {
     consumed.state = state;
     consumed.hold = terminalHold(scope, state, eventMarker(live, turnId, eventId, nowMs), nowMs);

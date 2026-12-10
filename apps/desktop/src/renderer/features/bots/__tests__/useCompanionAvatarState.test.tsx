@@ -90,15 +90,19 @@ function liveTerminal(
   };
 }
 
-function rosterRunning() {
+function rosterRunning(startedAt = 1_000) {
   return remoteCompanionAvatarActivity(remoteBot({
     teammateActivity: { phase: 'running' },
-    generation: { phase: 'thinking', startedAt: 1_000 },
+    generation: { phase: 'thinking', startedAt },
   }));
 }
 
 function rosterTerminal(activityAt: number) {
   return remoteCompanionAvatarActivity(remoteBot({ teammateActivity: { phase: 'completed' }, activityAt }));
+}
+
+function rosterTerminalWithReply(lastReplyAt: number) {
+  return remoteCompanionAvatarActivity(remoteBot({ teammateActivity: { phase: 'completed' }, lastReplyAt }));
 }
 
 describe('useCompanionAvatarState remote terminal holds', () => {
@@ -218,6 +222,38 @@ describe('useCompanionAvatarState remote terminal holds', () => {
     expect(bubble.result.current).toBe('idle');
     advance(1_000);
     top.rerender({ activity: rosterTerminal(NOW + HOUR) });
+    expect(top.result.current).toBe('idle');
+  });
+
+  it('keeps the next turn completion after the roster lags a turn behind', () => {
+    const top = renderState(rosterRunning());
+    const bubble = renderState(liveRunning());
+    expect(top.result.current).toBe('thinking');
+    expect(bubble.result.current).toBe('thinking');
+    advance(1_000);
+    bubble.rerender({ activity: liveTerminal('completed', 'turn-a') });
+    expect(bubble.result.current).toBe('done');
+    advance(1_000);
+    top.rerender({ activity: rosterTerminalWithReply(NOW + 2_000) });
+    expect(top.result.current).toBe('done');
+    advance(COMPANION_AVATAR_DONE_MS - 1_000 + 2);
+    expect(top.result.current).toBe('idle');
+    expect(bubble.result.current).toBe('idle');
+    top.rerender({ activity: rosterRunning(2_000) });
+    bubble.rerender({ activity: liveRunning() });
+    advance(400);
+    top.rerender({ activity: rosterTerminalWithReply(NOW + 2_000) });
+    expect(top.result.current).toBe('idle');
+    advance(4_900);
+    bubble.rerender({ activity: liveTerminal('completed', 'turn-b') });
+    expect(bubble.result.current).toBe('done');
+    top.rerender({ activity: rosterTerminalWithReply(NOW + 10_000) });
+    expect(top.result.current).toBe('done');
+    advance(COMPANION_AVATAR_DONE_MS - 1);
+    expect(bubble.result.current).toBe('done');
+    expect(top.result.current).toBe('done');
+    advance(2);
+    expect(bubble.result.current).toBe('idle');
     expect(top.result.current).toBe('idle');
   });
 
