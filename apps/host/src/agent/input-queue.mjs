@@ -1,7 +1,7 @@
 import { assertSshInputFields, assertSshQueuedInput, currentSshEnqueue, runWithSshDispatch } from '../ssh/task-dispatch.ts';
 import { dispatchExclusiveTurn } from './exclusive-turn-dispatch.js';
 import { markManualInterrupt, isKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.ts';
-import { createHostSessionAbort } from './session-stop.ts';
+import { createDirectAbortReconcile, createHostSessionAbort } from './session-stop.ts';
 import { holdError, releaseFailure } from './profile-hold.ts';
 import { withSessionRouteLock } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
@@ -11,7 +11,11 @@ import { sanitizeSessionRefDevices } from '../../../desktop/src/shared/agentInpu
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, isMobileControllerInvoke, readDeviceLinkInvokeSourceDevice, runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.ts';
 import { stampTrustedDeviceLinkQueuedOrigin, stampTrustedDesktopQueuedOrigin } from '../../../desktop/src/main/maker-ipc/queuedInputOrigin.ts';
 import { stampMobileClientOrigin } from '../../../desktop/src/main/maker-ipc/mobileClientPromptNote.ts';
+import { nextHostProjectionVersion } from './turn-error-receipts.ts';
+import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { createTurnExecutor } from './turn-executor.mjs';
+import { dismissHostErrorMessage } from './history.ts';
+import { prepareLocalQueueMove } from './queue-move.ts';
 import { assertTaskAcceptsInput } from '../../../desktop/src/main/task-migration/moveFence.ts';
 import { assertHostTaskExecutionSupported, isScheduledDeviceAgentTask } from './send-preflight.ts';
 import { hostCoordinatorDeps } from './coordinator-deps.ts';
@@ -28,6 +32,7 @@ import { createQueuedAcceptedCallbacks } from '../../../desktop/src/main/maker-i
 import { bindTaskActionInput } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
 import { readTaskActionInput } from '../../../desktop/src/main/maker-ipc/taskActionInput.ts';
 import { QueuedAttachmentOwnershipRegistry } from '../../../desktop/src/main/maker-ipc/queuedAttachmentOwnership.ts';
+import { directoryGrantsForRuntime } from '../../../desktop/src/main/maker-ipc/extraDirsValidator.ts';
 import { createLogger } from '../../../desktop/src/main/logger.ts';
 import { isSessionErrorSuppressed } from '../../../desktop/src/main/maker-ipc/sessionErrorSuppression.ts';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.ts';
@@ -323,17 +328,24 @@ export function createInputQueue(deps) {
     function assertTaskNotBeingRemoved(id) {
       if (states.get(id)?.removalHolds) throwIpcError('PRECONDITION_FAILED', 'Session is not active');
     }
-    function project(value) {
+    function project(projection) {
+      const value = { ...projection, hostProjectionVersion: nextHostProjectionVersion() };
       const error = states.get(value.sessionId)?.persistenceError;
-      if (!error) return value;
+      if (!error) {
+        if (!value.error) return value;
+        const errorPersistId = executor.readErrorBinding(value.sessionId, value.errorInstanceId) ?? null;
+        const pendingCoordinatorReceipt = !errorPersistId && executor.isCoordinatorErrorReceipt(value.sessionId, value.errorInstanceId);
+        return { ...value, errorPersistId, ...(pendingCoordinatorReceipt ? { errorInstanceId: undefined } : {}) };
+      }
       const releaseError = profileHold && !ownerStopping &&
         (profileHold === drainingHold || typeof profileHold.reason !== 'string');
       const message = releaseError ? releaseFailure().message : error;
       const { tailRecovery: _tailRecovery, ...rest } = value;
-      return { ...rest, error: message, queuePaused: true };
+      return { ...rest, error: message, errorInstanceId: undefined, errorPersistId: null, queuePaused: true };
     }
-    function publish(value) {
-      if (isCurrent()) deps.hub?.publish({ type: 'input_projection', sessionId: value.sessionId, projection: project(value) });
+    function publish(value, ownerStamp) {
+      if (isCurrent()) deps.hub?.publish({ type: 'input_projection', sessionId: value.sessionId, projection: project(value),
+        ...(ownerStamp && { ownerStamp }) });
     }
     function persistenceFailed(id, error) {
       const state = stateFor(id);
@@ -342,20 +354,33 @@ export function createInputQueue(deps) {
       coordinator.setExecutionPaused(id, true);
       publish(coordinator.getProjection(id));
     }
-    function persist(id, snapshot, orcaReportsStopped = false, queuePausedByUser = false) {
+    function persist(id, snapshot, orcaReportsStopped = false, queuePausedByUser = false, verifyEditCommit = undefined) {
       const state = stateFor(id);
-      if (state.deleted || (closing && profileHold && !ownerStopping)) return state.writing;
+      if (state.deleted || (closing && profileHold && !ownerStopping)) {
+        if (verifyEditCommit) throw new Error('Edited queue is closing');
+        return state.writing;
+      }
       state.snapshot = snapshot;
       state.orcaReportsStopped = orcaReportsStopped;
       state.queuePausedByUser = queuePausedByUser;
-      const writing = state.writing.catch(() => {}).then(() => {
-        if (state.deleted) return;
+      const write = () => {
+        if (state.deleted) {
+          if (verifyEditCommit) throw new Error('Edited queue was deleted');
+          return;
+        }
         assertCurrent();
         return queuePausedByUser
           ? deps.persistQueueSnapshot?.(id, snapshot, orcaReportsStopped, true)
           : orcaReportsStopped
             ? deps.persistQueueSnapshot?.(id, snapshot, true)
             : deps.persistQueueSnapshot?.(id, snapshot);
+      };
+      const writing = state.writing.catch(() => {}).then(async () => {
+        try { await write(); }
+        catch (error) {
+          if (!verifyEditCommit || !await verifyEditCommit()) throw error;
+          await write();
+        }
       });
       state.writing = writing;
       void writing.catch(error => persistenceFailed(id, error));
@@ -448,6 +473,12 @@ export function createInputQueue(deps) {
         noteHostTurnContinuationFailed: (id, generation) => coordinator.noteHostTurnContinuationFailed(id, generation),
       },
       isProfileHeld: () => profileHold !== null,
+      isCoordinatorErrorCurrent: (id, instance) => !states.get(id)?.persistenceError &&
+        coordinator.getProjection(id).errorInstanceId === instance,
+      publishCoordinatorProjection: (id, ownerStamp) => {
+        const active = deps.readOwnerStamp?.();
+        if (active?.dataOwnerId && matchesHostIpcOwnerStamp(ownerStamp, active)) publish(coordinator.getProjection(id), ownerStamp);
+      },
       resumeOriginOf: id => resumeOrigins.get(id),
       resumeAnswered: (id, origin) => { if (resumeOrigins.get(id) === origin) resumeOrigins.delete(id); },
       autoResumePendingOf: (id, origin) => {
@@ -622,6 +653,35 @@ export function createInputQueue(deps) {
       state.commands = result;
       return result;
     }
+    function captureErrorDismissal(id, expectedTailRecoveryId, state, admission) {
+      if (expectedTailRecoveryId === undefined || state.persistenceError || isDeviceLinkInvoke()) return;
+      const handle = coordinator.getProjection(id);
+      if (handle.tailRecovery?.id !== expectedTailRecoveryId) return;
+      const ownerStamp = deps.readOwnerStamp?.();
+      if (!ownerStamp?.dataOwnerId) return;
+      const persistId = executor.reservedErrorRow(id, handle.errorInstanceId, ownerStamp);
+      if (!persistId) return;
+      const holdGeneration = profileHoldGeneration;
+      const clearBoundary = coordinator.getClearBoundaryMs(id);
+      const isDismissalOwnerCurrent = () => isCurrent() && matchesHostIpcOwnerStamp(deps.readOwnerStamp?.(), ownerStamp);
+      const isDismissalCurrent = () => isDismissalOwnerCurrent() && !closing && !ownerStopping && !profileHold
+        && profileHoldGeneration === holdGeneration && states.get(id) === state && !state.deleted && !state.closed
+        && state.admission === admission && coordinator.getClearBoundaryMs(id) === clearBoundary;
+      return async () => {
+        try {
+          await executor.whenTurnErrorPersisted(id, persistId);
+          if (!isDismissalCurrent()) return;
+          await dismissHostErrorMessage(id, persistId, message => {
+            if (isDismissalOwnerCurrent()) deps.hub?.publish({ type: 'message_created', sessionId: id,
+              messageId: message.id, message, ownerStamp });
+          }, undefined, () => {
+            if (!isDismissalCurrent()) throwIpcError('PRECONDITION_FAILED', 'Error dismissal was superseded');
+          });
+        } catch (error) {
+          if (isDismissalCurrent()) log.warn('Host error dismissal did not commit', { sessionId: id, error: errorText(error) });
+        }
+      };
+    }
     function parseControlBoundary(id, opts) {
       return {
         expectedInputGeneration: coordinator.getGeneration(id),
@@ -652,18 +712,19 @@ export function createInputQueue(deps) {
       return command(id, (state, admission) =>
         withSessionRouteLock(id, () => fn(state, admission, signal), signal));
     }
-    async function mutate(id, fn, boundary) {
-      return command(id, async state => {
+    async function mutate(id, fn, boundary, readAfterUnlock = false) {
+      return command(id, async (state, admission) => {
         refuseWhileHeld();
         if (boundary) assertControlBoundary(id, boundary);
         const pausedBeforeWrite = pauseForWrite(id);
         try {
-          const result = await fn();
+          const result = await fn(state, admission);
           await flushed(id);
-          return project(result);
+          if (!readAfterUnlock) return project(result);
         } finally {
           releaseWritePause(id, pausedBeforeWrite);
         }
+        return project(coordinator.getProjection(id));
       });
     }
     async function stop(id, options = { keepQueue: true, pauseQueue: true }, lifecycle, assertAuthority) {
@@ -691,12 +752,40 @@ export function createInputQueue(deps) {
       }
       return project(coordinator.getProjection(id));
     }
+    const pauseGoalForStop = id => profileHold ? undefined : deps.beforeGoalStop?.(id);
+    const liveSessionOf = id => {
+      try { return deps.getMaker()?.getSession(id) ?? null; } catch { return null; }
+    };
+    const directAbort = createDirectAbortReconcile({
+      isCurrent,
+      isTurnRunning: id => executor.isRunning(id),
+      readLiveTurn: id => {
+        const session = liveSessionOf(id);
+        return session ? { session, generation: session.getTurnGeneration?.() ?? null } : undefined;
+      },
+      reconcileIdle: id => executor.reconcileIdle(id),
+    });
     const abortSession = createHostSessionAbort({
       markManualInterrupt: (id, reason) => { if (isKnownOrcaWorkerSession(id)) markManualInterrupt(id, reason); },
-      pauseGoal: id => profileHold ? undefined : deps.beforeGoalStop?.(id),
+      pauseGoal: pauseGoalForStop,
       resetAutoResume: id => autoResume.resetForExplicitStop(id),
       isLive: id => executor.isRunning(id) || Boolean(deps.getMaker()?.getSession(id)),
-      abortTurn: id => coordinatorDeps.abortSession(id),
+      captureBoundary: id => {
+        const session = liveSessionOf(id);
+        return { session, turn: session?.getTurnGeneration?.() ?? null, interactions: deps.interactions?.captureSessionBinding?.(id) };
+      },
+      abortTurn: id => directAbort.around(id, () => coordinatorDeps.abortSession(id)),
+      settlePendingInteractions: (id, boundary) => {
+        if (closing || !isCurrent()) return;
+        const live = liveSessionOf(id);
+        const sameSession = live !== null && live === boundary.session;
+        if (!sameSession || (live.getTurnGeneration?.() ?? null) === boundary.turn) {
+          deps.interactions?.settlePendingForBinding?.(boundary.interactions, 'session_aborted');
+        }
+        if (sameSession && !states.get(id)?.closed) {
+          coordinator.wakeSession(id, 'abort-interactions-settled');
+        }
+      },
     });
     if (deps.createContextRecoveryRollover) {
       rollover = deps.createContextRecoveryRollover({
@@ -864,8 +953,9 @@ export function createInputQueue(deps) {
         assertCurrent();
         companionResourceRefreshes.set(id, {});
       },
-      async withTaskInputSuspended(ids, work) {
+      async withTaskInputSuspended(ids, work, admit) {
         assertCurrent();
+        if (admit && !admit()) return undefined;
         const targets = ids.map(stateFor);
         for (const state of targets) {
           state.removalHolds += 1;
@@ -885,8 +975,13 @@ export function createInputQueue(deps) {
       }),
       sessionDbAgentKind: id => executor.sessionDbAgentKind(id),
       recordRuntimeControlError: (id, data) => executor.recordRuntimeControlError(id, data),
-      recordStartupError: (id, message, requestId) => executor.recordStartupError(id, message, requestId),
+      recordStartupError: (id, message, requestId, category) => executor.recordStartupError(id, message, requestId, category),
       discardWorkingDirectoryRecovery: id => executor.discardWorkingDirectoryRecovery(id),
+      workingDirectoryRecovery() {
+        assertCurrent();
+        if (closing || ownerStopping) throw new Error('input runtime is closing');
+        return executor.workingDirectoryRecovery;
+      },
       liveHistory: id => executor.liveHistory(id),
       startPorts: () => executor.startPorts,
       orcaCoordinator: () => coordinator,
@@ -992,10 +1087,20 @@ export function createInputQueue(deps) {
       }),
       restoreSession: (id, check) => commandWithRouteLock(id, async () => {
         await check(); assertCurrent();
-        const session = await executor.restoreSession(id, storedSessionOptions(await deps.readSession(id)), check);
+        const options = storedSessionOptions(await deps.readSession(id));
+        await check(); assertCurrent();
+        const [extraDirs, writableDirs] = await Promise.all([
+          deps.readSessionExtraDirs?.(id), deps.readSessionWritableDirs?.(id),
+        ]);
+        await check(); assertCurrent();
+        if (extraDirs?.length) Object.assign(options, directoryGrantsForRuntime(extraDirs));
+        if (writableDirs?.length) options.writableDirs = writableDirs;
+        const session = await executor.restoreSession(id, options, check);
         await check(); assertCurrent(); return session;
       }),
       enqueueDurableWrite: (id, label, fn) => command(id, () => executor.enqueueDurableWrite(id, label, fn)),
+      readErrorBinding: (id, instance) => isCurrent() && !states.get(id)?.persistenceError
+        ? executor.readErrorBinding(id, instance) : undefined,
       projection: id => project(coordinator.getProjection(id)),
       async getProjection(id) {
         if (closing && profileHold && !ownerStopping && states.has(id)) {
@@ -1440,24 +1545,33 @@ export function createInputQueue(deps) {
           return api.projection(id);
         });
       },
-      retryLastError: (id, opts) => command(id, async () => {
+      retryLastError: (id, opts) => command(id, async (state, admission) => {
         refuseWhileHeld();
         const expectedTailRecoveryId = requireTailRecoveryGuard(opts);
         if (expectedTailRecoveryId !== undefined && stateFor(id).persistenceError) return api.projection(id);
         const confirmedRecoveryClientId = typeof opts?.confirmedRecoveryClientId === 'string' && opts.confirmedRecoveryClientId.trim().length > 0
           ? opts.confirmedRecoveryClientId.trim() : undefined;
-        return project(await coordinator.retryLastError(id, undefined, undefined, {
+        const dismiss = captureErrorDismissal(id, expectedTailRecoveryId, state, admission);
+        const projection = await coordinator.retryLastError(id, undefined, undefined, {
           ownerConfirmed: opts?.ownerConfirmed === true && Boolean(confirmedRecoveryClientId),
           confirmedRecoveryClientId,
           expectedTailRecoveryId,
           ...(expectedTailRecoveryId === undefined ? {} : { tailRecoveryVisible: () => !stateFor(id).persistenceError }),
-        }));
+        });
+        if (dismiss && projection.error === null && projection.recovery === null) void dismiss();
+        return project(projection);
       }),
-      clearError: (id, opts) => command(id, () => {
-        const expectedTailRecoveryId = requireTailRecoveryGuard(opts);
-        if (expectedTailRecoveryId !== undefined && stateFor(id).persistenceError) return api.projection(id);
-        return project(coordinator.clearError(id, { expectedTailRecoveryId }));
-      }),
+      async clearError(id, opts) {
+        let dismiss;
+        const projection = await command(id, (state, admission) => {
+          const expectedTailRecoveryId = requireTailRecoveryGuard(opts);
+          if (expectedTailRecoveryId !== undefined && state.persistenceError) return api.projection(id);
+          dismiss = captureErrorDismissal(id, expectedTailRecoveryId, state, admission);
+          return project(coordinator.clearError(id, { expectedTailRecoveryId }));
+        });
+        await dismiss?.();
+        return projection;
+      },
       steer(id, item, control, options) {
         assertLearnRevisionAvailable(id);
         const expectedClearBoundary = readExpectedClearBoundary(options);
@@ -1642,6 +1756,33 @@ export function createInputQueue(deps) {
           }
         });
       },
+      acquirePendingEdit(id, clientId, holder, expected) {
+        if (!deps.persistQueueSnapshot || !deps.loadQueueSnapshot) throw new Error('Queue edit persistence unavailable');
+        return command(id, () => {
+          refuseWhileHeld();
+          return coordinator.acquirePendingEdit(id, clientId, holder, expected);
+        });
+      },
+      confirmPendingEdit(id, clientId, handle, savedText) {
+        return command(id, () => {
+          refuseWhileHeld();
+          return coordinator.confirmPendingEdit(id, clientId, handle, savedText);
+        });
+      },
+      moveLocal(id, clientId, index, opts, check) {
+        const boundary = parseControlBoundary(id, opts);
+        return mutate(id, async (state, admission) => {
+          const recheck = () => {
+            check();
+            assertEditBoundary(id, boundary);
+            assertTaskAcceptsInput(id);
+            if (state.admission !== admission) throwIpcError('PRECONDITION_FAILED', 'Input superseded');
+          };
+          await prepareLocalQueueMove(id, deps.readSession, recheck);
+          recheck();
+          return coordinator.move(id, clientId, index);
+        }, boundary, true);
+      },
       move: (id, clientId, index) => mutate(id, () => coordinator.move(id, clientId, index)),
       async setHold(id, clientId, options) {
         const expected = readExpectedClearBoundary(options);
@@ -1653,12 +1794,12 @@ export function createInputQueue(deps) {
           return clientId === null ? coordinator.releaseHold(id) : coordinator.hold(id, clientId);
         });
       },
-      setExpanded: (id, expanded) => command(id, () => coordinator.setExpanded(id, expanded)),
+      setExpanded: (id, expanded) => command(id, () => project(coordinator.setExpanded(id, expanded))),
       setInteractionLock: (id, lock, locked) => command(id, () => {
         if (lock === WORKTREE_PROVISIONING_LOCK_ID) {
           throwIpcError('PRECONDITION_FAILED', 'Worktree provisioning lock is managed by the host');
         }
-        return setInteractionLock(id, lock, locked);
+        return project(setInteractionLock(id, lock, locked));
       }),
       setWorktreeProvisioningLock: (id, locked) => {
         setInteractionLock(
@@ -1674,7 +1815,7 @@ export function createInputQueue(deps) {
         return command(id, () => {
           refuseWhileHeld();
           assertControlBoundary(id, boundary);
-          return coordinator.setEditLock(id, clientId, locked);
+          return project(coordinator.setEditLock(id, clientId, locked));
         });
       },
       clearSession: id => stop(id, { keepQueue: false }),
@@ -1699,6 +1840,9 @@ export function createInputQueue(deps) {
       whenTurnErrorPersisted: (id, persistId) => executor.whenTurnErrorPersisted?.(id, persistId) ?? Promise.resolve(),
       getHistoryToolName: (id, toolUseId) => executor.getHistoryToolName?.(id, toolUseId) ?? '',
       hasPendingQueuedWork: id => coordinator.hasPendingQueuedWork(id),
+      hasQueuedItems: id => coordinator.hasQueuedItemWhere(id, () => true, { includeRecovery: true }),
+      resetAutoResumeForExplicitStop: id => autoResume.resetForExplicitStop(id),
+      pauseGoalForExplicitStop: pauseGoalForStop,
       async disposeSession(id, options) {
         assertCurrent();
         const state = stateFor(id);
@@ -1734,6 +1878,7 @@ export function createInputQueue(deps) {
       scanIdleRelease: async () => { await idleRelease?.scanNow(); },
       beginStop() {
         closing = true;
+        directAbort.dispose();
         turnNotificationRegistry.clearAll();
         coordinator.disposeRemoteStartupRecoveries();
         routeStartup.abort(createIpcError('PRECONDITION_FAILED', 'Host account changed; runtime selection was not changed'));

@@ -243,7 +243,10 @@
     "liveActivityHint": "在锁屏和灵动岛上显示进行中的任务。它和消息通知分开设置，互不影响。",
     "liveActivitySystemOff": "iOS 设置里关闭了 {{appName}} 的「实时活动」，需要在系统设置中开启后才会显示。",
     "liveActivityOpenSystem": "打开系统设置",
-    "liveActivitySaveFailed": "设置已在本次使用中生效，但未能保存。"
+    "liveActivitySaveFailed": "设置已在本次使用中生效，但未能保存。",
+    "liveUpdates": "实时更新",
+    "liveUpdatesHint": "在锁屏和状态栏显示进行中的任务。它和消息通知分开设置，互不影响。",
+    "liveUpdatesSystemOff": "Android 设置里关闭了 {{appName}} 的「实时更新」，需要在系统设置中开启后才会显示。"
   },
   "about": {
     "sectionTitle": "关于这台手机",
@@ -695,5 +698,40 @@
     "sectionTitle": "社区",
     "officialGroupLabel": "Cindy 反馈交流群",
     "officialGroupHint": "在 Cindy 内加入官方群聊，与团队和其他用户交流体验、反馈问题。"
+  },
+  "autoDiagnostics": {
+    "sectionTitle": "诊断与问题反馈",
+    "toggle": "自动发送崩溃与异常诊断",
+    "footer": "正式版默认关闭，TestFlight、Beta、Canary 等内测版本默认开启，可随时关闭。只发送脱敏后的错误类型、错误码和计数，不会上传对话内容、附件或手机上的详细调试日志。",
+    "unconfigured": "当前版本未配置诊断上传。",
+    "status": {
+      "idle": "暂无待发送的诊断",
+      "uploading": "正在发送…",
+      "pending": "{{n}} 条待发送",
+      "lastUpload": "最近上传 {{time}}",
+      "lastUploadCode": "最近上传 {{time}} · #{{code}}",
+      "waitingNetwork": "等待联网后自动补发"
+    },
+    "snapshot": "发送当前状态快照",
+    "upload": "上传诊断记录",
+    "sending": "发送中…",
+    "enabledFeedback": "已开启，出现崩溃或异常时会自动发送诊断。",
+    "disabledFeedback": "已关闭，手机上待发送的诊断已清空。",
+    "saveFailed": "设置未能保存，重启后可能恢复原值。",
+    "result": {
+      "uploaded": "已发送，反馈编号 #{{code}}",
+      "uploadedCopied": "已发送，反馈编号 #{{code}} 已复制",
+      "uploadedNoCode": "已发送",
+      "queuedOffline": "网络不可用，联网后会自动补发。",
+      "queuedRetry": "暂未发送成功，稍后会自动重试。",
+      "offline": "网络不可用，请联网后重试。",
+      "unconfigured": "当前版本未配置诊断上传。",
+      "consentRequired": "需先同意隐私政策才能上传诊断。",
+      "consentUnknown": "暂时无法确认隐私授权状态，请稍后重试。",
+      "authPending": "正在确认登录状态，请稍后重试。",
+      "busy": "正在发送，请稍候。",
+      "disabled": "请先开启自动发送崩溃与异常诊断。",
+      "failed": "发送失败，请稍后重试。"
+    }
   }
 }

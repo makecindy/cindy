@@ -799,6 +799,11 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
   },
 ];
 
+export const HOST_PROJECT_SEARCH = {
+  start: { desktopChannel: 'maker:search:start', path: '/api/project-search/start' },
+  cancel: { desktopChannel: 'maker:search:cancel', path: '/api/project-search/cancel' },
+} as const;
+
 export const HOST_TERMINAL_SHELL_READS = {
   list: { desktopChannel: 'terminal:list-available-shells', hostPath: '/api/terminal/list-available-shells' },
   preference: { desktopChannel: 'terminal:get-default-shell-pref', hostPath: '/api/terminal/get-default-shell-pref' },
@@ -821,3 +826,11 @@ export function unsupportedHostChannel(path: string): Error & { code: string } {
     code: 'HOST_CHANNEL_UNSUPPORTED',
   });
 }
+
+export const HOST_MIGRATION_PROGRESS = {
+  desktopChannel: 'local-db:migration:startup-progress',
+  path: '/control/startup/migration',
+  bind: '/control/startup/migration/bind',
+  header: 'x-cindy-migration-binding',
+  challenge: 'x-cindy-migration-document',
+} as const;

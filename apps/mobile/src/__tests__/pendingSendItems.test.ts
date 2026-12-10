@@ -177,6 +177,17 @@ describe('reply before user echo', () => {
     expect(visible[1]).toBe(initial[1]);
   });
 
+  it.each(['unconfirmed', 'requested'] as const)('retires %s controls as soon as the matching user row enters history', (historyConfirmation) => {
+    const history = buildMobileMessageRenderItems([
+      row('sent', 'user', 0), row('reply', 'assistant', 1),
+    ], { isSessionStreaming: false });
+    const pending = build({ outbox: [
+      outboxItem('sent', { historyConfirmation }), outboxItem('next', { historyConfirmation: 'unconfirmed' }),
+    ] });
+    expect(mergePendingSendItems(history, pending, NO_IDS, new Set(['sent'])))
+      .toEqual([...history, pending[1]]);
+  });
+
   it('keeps a later attachment in place without a sending or upload spinner', () => {
     const pending = build({ outbox: [
       outboxItem('head', { historyConfirmation: 'unconfirmed' }),

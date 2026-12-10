@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import {
   COMPOSER_DRAFT_GET_CHANNEL,
   COMPOSER_DRAFT_MUTATE_CHANNEL,
+  createComposerDraftUnsupportedPeers,
   isValidComposerDraftRemoteRef,
   parseComposerDraftGetResult,
   parseComposerDraftMutateResult,
@@ -34,7 +35,7 @@ import type {
 
 const TEXT_SYNC_DEBOUNCE_MS = 400;
 
-const unsupportedDraftSyncDevices = new Set<string>();
+const unsupportedDraftSyncDevices = createComposerDraftUnsupportedPeers();
 
 function subscribeMobileAuthOwnerSafe(listener: () => void): () => void {
   try {
@@ -132,19 +133,43 @@ export function useSyncedComposerDraft(
   const { deviceId, sessionKey, connected, paused = false } = options;
 
   const revisionRef = useRef(0);
+  const lastClearedAtRef = useRef<number | null>(null);
   const lastSyncedTextRef = useRef<string | null>(null);
+  const lastSyncedTextRevisionRef = useRef(0);
+  const lastAppliedClearRevisionRef = useRef(0);
   const syncedAttachmentIdsRef = useRef<Set<string>>(new Set());
   const cachedHostAttachmentsRef = useRef<ComposerDraftAttachment[]>([]);
   const pendingRemovedIdsRef = useRef<Set<string>>(new Set());
   const inFlightAddIdsRef = useRef<Set<string>>(new Set());
   const textTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingTextRef = useRef<{ text: string; updatedAt: number } | null>(null);
+  const textEditSeqRef = useRef(0);
   const applyingRemoteRef = useRef(false);
   const scopeEpochRef = useRef(0);
   const clearEpochRef = useRef(0);
   const inFlightLocalClearsRef = useRef(0);
   const localClearRevisionRef = useRef(0);
   const inFlightTextRef = useRef(false);
+
+  const noteClearedAt = useCallback((clearedAt?: number) => {
+    if (typeof clearedAt === 'number' && Number.isFinite(clearedAt)) {
+      lastClearedAtRef.current = Math.max(lastClearedAtRef.current ?? 0, clearedAt);
+    }
+  }, []);
+
+  const syncClearedStateAtRevision = useCallback(
+    (revision: number, hasDraft: boolean, clearedAt?: number) => {
+      const isCurrentOrNewer = revision >= revisionRef.current;
+      revisionRef.current = Math.max(revisionRef.current, revision);
+      if (!isCurrentOrNewer) return;
+      if (hasDraft) {
+        lastClearedAtRef.current = null;
+      } else {
+        noteClearedAt(clearedAt);
+      }
+    },
+    [noteClearedAt],
+  );
 
   const mergeAttachmentsWithLocal = useCallback(
     (incoming: readonly ComposerDraftAttachment[]): RemoteSerializedAttachment[] => {
@@ -248,6 +273,9 @@ export function useSyncedComposerDraft(
     ) => {
       if (record.revision < revisionRef.current) return;
       revisionRef.current = Math.max(revisionRef.current, record.revision);
+      if (record.text.trim().length > 0 || record.attachments.length > 0) {
+        lastClearedAtRef.current = null;
+      }
 
       const currentText = optionsRef.current.getCurrentText();
       const hasUnsyncedLocalText =
@@ -274,9 +302,12 @@ export function useSyncedComposerDraft(
         const merged = mergeAttachmentsWithLocal(record.attachments);
         optionsRef.current.onApplyRemoteAttachments(merged);
         lastSyncedTextRef.current = record.text;
+        lastSyncedTextRevisionRef.current = Math.max(lastSyncedTextRevisionRef.current, record.revision);
 
         if (!hasUnsyncedLocalText || currentText === record.text) {
-          optionsRef.current.onApplyRemoteText(record.text);
+          if (currentText !== record.text && !(currentText.trim() === '' && record.text === '')) {
+            optionsRef.current.onApplyRemoteText(record.text);
+          }
           persistLocalSnapshot(
             targetDeviceId,
             targetSessionKey,
@@ -305,16 +336,20 @@ export function useSyncedComposerDraft(
   );
 
   const applyCleared = useCallback(
-    (targetDeviceId: string, targetSessionKey: string, revision: number) => {
+    (targetDeviceId: string, targetSessionKey: string, revision: number, clearedAt?: number) => {
       if (revision < revisionRef.current) return;
+      noteClearedAt(clearedAt);
+      if (revision <= lastAppliedClearRevisionRef.current) return;
       if (inFlightLocalClearsRef.current > 0 || revision <= localClearRevisionRef.current) {
         revisionRef.current = Math.max(revisionRef.current, revision);
         localClearRevisionRef.current = Math.max(localClearRevisionRef.current, revision);
         return;
       }
       revisionRef.current = revision;
+      lastAppliedClearRevisionRef.current = revision;
       clearEpochRef.current += 1;
       lastSyncedTextRef.current = '';
+      lastSyncedTextRevisionRef.current = Math.max(lastSyncedTextRevisionRef.current, revision);
       pendingTextRef.current = null;
       if (textTimerRef.current) {
         clearTimeout(textTimerRef.current);
@@ -332,7 +367,7 @@ export function useSyncedComposerDraft(
         applyingRemoteRef.current = false;
       }
     },
-    [],
+    [noteClearedAt],
   );
 
   const flushPendingClearOnHost = useCallback(
@@ -373,7 +408,7 @@ export function useSyncedComposerDraft(
           }
           return { ok: false };
         }
-        revisionRef.current = Math.max(revisionRef.current, res.revision);
+        syncClearedStateAtRevision(res.revision, Boolean(res.draft), res.clearedAt);
         if (res.applied) {
           localClearRevisionRef.current = Math.max(localClearRevisionRef.current, res.revision);
         }
@@ -387,7 +422,7 @@ export function useSyncedComposerDraft(
         }
       }
     },
-    [invokeMutate],
+    [invokeMutate, syncClearedStateAtRevision],
   );
 
   const flushTextNow = useCallback(
@@ -401,6 +436,8 @@ export function useSyncedComposerDraft(
       if (inFlightTextRef.current) return;
       const owner = authOwnerGeneration.getMobileAuthOwner();
       const clearEpochAtStart = clearEpochRef.current;
+      const editSeqAtStart = textEditSeqRef.current;
+      let retryNewerLocalEdit = false;
       inFlightTextRef.current = true;
       try {
         const pendingClearResult = await flushPendingClearOnHost(
@@ -418,11 +455,12 @@ export function useSyncedComposerDraft(
           return;
         }
         if (lastSyncedTextRef.current === text && pendingTextRef.current === null) return;
+        const sentBaseRevision = revisionRef.current;
         const res = await invokeMutate(targetDeviceId, {
           op: 'setText',
           sessionKey: targetSessionKey,
           text,
-          baseRevision: revisionRef.current || undefined,
+          baseRevision: sentBaseRevision || undefined,
           updatedAt,
         });
         if (
@@ -433,28 +471,143 @@ export function useSyncedComposerDraft(
         ) {
           return;
         }
-        revisionRef.current = Math.max(revisionRef.current, res.revision);
+        const prevRevision = revisionRef.current;
+        const hasNewerLocalEdit =
+          pendingTextRef.current !== null &&
+          (textEditSeqRef.current !== editSeqAtStart || pendingTextRef.current.text !== text);
         if (res.applied) {
-          lastSyncedTextRef.current = text;
-          const stillMatching = pendingTextRef.current?.text === text;
-          if (stillMatching) {
+          syncClearedStateAtRevision(res.revision, Boolean(res.draft), res.clearedAt);
+          const syncedText = res.draft ? text : '';
+          lastSyncedTextRef.current = syncedText;
+          lastSyncedTextRevisionRef.current = Math.max(lastSyncedTextRevisionRef.current, res.revision);
+          if (pendingTextRef.current?.text === text) {
             pendingTextRef.current = null;
           }
           const remainingPending = pendingTextRef.current;
           persistLocalSnapshot(
             targetDeviceId,
             targetSessionKey,
-            remainingPending ? remainingPending.text : text,
+            remainingPending ? remainingPending.text : syncedText,
             res.draft?.attachments ?? cachedHostAttachmentsRef.current,
             revisionRef.current,
-            remainingPending ? remainingPending.updatedAt : (res.draft?.updatedAt ?? updatedAt),
+            remainingPending
+              ? remainingPending.updatedAt
+              : (res.draft?.updatedAt ?? res.clearedAt ?? updatedAt),
             { dirtyText: remainingPending !== null },
           );
         } else if (res.draft) {
-          if (pendingTextRef.current?.text === text) {
+          revisionRef.current = Math.max(revisionRef.current, res.revision);
+          if (!hasNewerLocalEdit) {
             pendingTextRef.current = null;
           }
           applyRecord(targetDeviceId, targetSessionKey, res.draft, 'setText');
+          if (hasNewerLocalEdit && pendingTextRef.current !== null) {
+            retryNewerLocalEdit = true;
+          }
+        } else if (text.trim().length === 0) {
+          syncClearedStateAtRevision(res.revision, false, res.clearedAt);
+          if (!hasNewerLocalEdit) {
+            pendingTextRef.current = null;
+            if (res.revision >= prevRevision) {
+              lastSyncedTextRef.current = '';
+              lastSyncedTextRevisionRef.current = Math.max(lastSyncedTextRevisionRef.current, res.revision);
+              lastAppliedClearRevisionRef.current = Math.max(lastAppliedClearRevisionRef.current, res.revision);
+              persistLocalSnapshot(
+                targetDeviceId,
+                targetSessionKey,
+                '',
+                cachedHostAttachmentsRef.current,
+                revisionRef.current,
+                res.clearedAt ?? updatedAt,
+                { dirtyText: false },
+              );
+            } else {
+              const syncedText =
+                lastSyncedTextRevisionRef.current > res.revision
+                  ? (lastSyncedTextRef.current ?? '')
+                  : '';
+              if (optionsRef.current.getCurrentText() !== syncedText) {
+                applyingRemoteRef.current = true;
+                try {
+                  optionsRef.current.onApplyRemoteText(syncedText);
+                } finally {
+                  applyingRemoteRef.current = false;
+                }
+              }
+              persistLocalSnapshot(
+                targetDeviceId,
+                targetSessionKey,
+                syncedText,
+                cachedHostAttachmentsRef.current,
+                revisionRef.current,
+                res.clearedAt ?? updatedAt,
+                { dirtyText: false },
+              );
+            }
+          } else if (pendingTextRef.current) {
+            if (res.revision >= prevRevision) {
+              lastSyncedTextRef.current = '';
+              lastSyncedTextRevisionRef.current = Math.max(lastSyncedTextRevisionRef.current, res.revision);
+              lastAppliedClearRevisionRef.current = Math.max(lastAppliedClearRevisionRef.current, res.revision);
+            }
+            persistLocalSnapshot(
+              targetDeviceId,
+              targetSessionKey,
+              pendingTextRef.current.text,
+              cachedHostAttachmentsRef.current,
+              revisionRef.current,
+              pendingTextRef.current.updatedAt,
+              { dirtyText: true },
+            );
+            retryNewerLocalEdit = true;
+          }
+        } else if (res.clearedAt !== undefined || res.revision > sentBaseRevision) {
+          revisionRef.current = Math.max(revisionRef.current, res.revision);
+          if (!hasNewerLocalEdit) {
+            if (res.revision >= prevRevision) {
+              applyCleared(targetDeviceId, targetSessionKey, res.revision, res.clearedAt);
+            } else {
+              pendingTextRef.current = null;
+              const syncedText =
+                lastSyncedTextRevisionRef.current > res.revision
+                  ? (lastSyncedTextRef.current ?? '')
+                  : '';
+              if (optionsRef.current.getCurrentText() !== syncedText) {
+                applyingRemoteRef.current = true;
+                try {
+                  optionsRef.current.onApplyRemoteText(syncedText);
+                } finally {
+                  applyingRemoteRef.current = false;
+                }
+              }
+              persistLocalSnapshot(
+                targetDeviceId,
+                targetSessionKey,
+                syncedText,
+                cachedHostAttachmentsRef.current,
+                revisionRef.current,
+                res.clearedAt ?? updatedAt,
+                { dirtyText: false },
+              );
+            }
+          } else if (pendingTextRef.current) {
+            if (res.revision >= prevRevision) {
+              lastSyncedTextRef.current = '';
+              lastSyncedTextRevisionRef.current = Math.max(lastSyncedTextRevisionRef.current, res.revision);
+            }
+            persistLocalSnapshot(
+              targetDeviceId,
+              targetSessionKey,
+              pendingTextRef.current.text,
+              cachedHostAttachmentsRef.current,
+              revisionRef.current,
+              pendingTextRef.current.updatedAt,
+              { dirtyText: true },
+            );
+            retryNewerLocalEdit = true;
+          }
+        } else {
+          revisionRef.current = Math.max(revisionRef.current, res.revision);
         }
       } catch {
       } finally {
@@ -463,10 +616,17 @@ export function useSyncedComposerDraft(
           const nextPending = pendingTextRef.current;
           if (
             nextPending &&
-            nextPending.text !== text &&
+            (nextPending.text !== text || retryNewerLocalEdit) &&
             optionsRef.current.connected &&
+            !optionsRef.current.paused &&
+            optionsRef.current.deviceId === targetDeviceId &&
+            optionsRef.current.sessionKey === targetSessionKey &&
             authOwnerGeneration.isMobileAuthOwnerCurrent(owner)
           ) {
+            if (textTimerRef.current) {
+              clearTimeout(textTimerRef.current);
+              textTimerRef.current = null;
+            }
             void flushTextNow(
               targetDeviceId,
               targetSessionKey,
@@ -478,7 +638,14 @@ export function useSyncedComposerDraft(
         }
       }
     },
-    [applyRecord, flushPendingClearOnHost, invokeMutate, persistLocalSnapshot],
+    [
+      applyCleared,
+      applyRecord,
+      flushPendingClearOnHost,
+      invokeMutate,
+      persistLocalSnapshot,
+      syncClearedStateAtRevision,
+    ],
   );
 
   useEffect(() => {
@@ -489,12 +656,16 @@ export function useSyncedComposerDraft(
     inFlightTextRef.current = false;
     const epoch = scopeEpochRef.current;
     revisionRef.current = 0;
+    lastClearedAtRef.current = null;
     lastSyncedTextRef.current = null;
+    lastSyncedTextRevisionRef.current = 0;
+    lastAppliedClearRevisionRef.current = 0;
     syncedAttachmentIdsRef.current = new Set();
     cachedHostAttachmentsRef.current = [];
     pendingRemovedIdsRef.current = new Set();
     inFlightAddIdsRef.current = new Set();
     pendingTextRef.current = null;
+    textEditSeqRef.current = 0;
     if (textTimerRef.current) {
       clearTimeout(textTimerRef.current);
       textTimerRef.current = null;
@@ -540,6 +711,7 @@ export function useSyncedComposerDraft(
         pendingTextRef.current = { text: cached.text, updatedAt: cached.updatedAt };
       } else {
         lastSyncedTextRef.current = cached.text;
+        lastSyncedTextRevisionRef.current = Math.max(lastSyncedTextRevisionRef.current, cached.revision);
       }
     };
 
@@ -623,7 +795,12 @@ export function useSyncedComposerDraft(
             return;
           }
           if (!res) break;
-          revisionRef.current = Math.max(revisionRef.current, res.revision);
+          const hasPendingTextToValidate =
+            pendingTextRef.current !== null ||
+            readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText === true;
+          if (res.applied || res.draft || !hasPendingTextToValidate) {
+            syncClearedStateAtRevision(res.revision, Boolean(res.draft), res.clearedAt);
+          }
           pendingRemovedIdsRef.current.delete(attachmentId);
           clearPendingRemoteDraftAttachmentRemoval(deviceId, sessionKey, attachmentId);
         } catch {
@@ -671,14 +848,25 @@ export function useSyncedComposerDraft(
           applyRecord(deviceId, sessionKey, parsed.draft, 'hydrate');
         } else {
           if (parsed.revision < revisionRef.current) return;
+          const syncedEmpty =
+            (lastSyncedTextRef.current ?? '').trim() === '' &&
+            syncedAttachmentIdsRef.current.size === 0;
+          const alreadyEmptyAtClear =
+            syncedEmpty &&
+            (parsed.revision === revisionRef.current ||
+              (parsed.clearedAt !== undefined &&
+                lastClearedAtRef.current !== null &&
+                parsed.clearedAt <= lastClearedAtRef.current));
           if (
             parsed.clearedAt !== undefined &&
             revisionRef.current > 0 &&
-            pendingTextRef.current === null
+            pendingTextRef.current === null &&
+            !alreadyEmptyAtClear
           ) {
-            applyCleared(deviceId, sessionKey, parsed.revision);
+            applyCleared(deviceId, sessionKey, parsed.revision, parsed.clearedAt);
           } else {
             revisionRef.current = Math.max(revisionRef.current, parsed.revision);
+            noteClearedAt(parsed.clearedAt);
           }
         }
       } catch (err) {
@@ -702,6 +890,9 @@ export function useSyncedComposerDraft(
           return;
         }
         if (event.op !== 'clear' && !event.draft) {
+          if (event.revision >= revisionRef.current) {
+            noteClearedAt(event.clearedAt);
+          }
           applyRecord(
             deviceId,
             sessionKey,
@@ -717,7 +908,7 @@ export function useSyncedComposerDraft(
           return;
         }
         if (event.op === 'clear' || !event.draft) {
-          applyCleared(deviceId, sessionKey, event.revision);
+          applyCleared(deviceId, sessionKey, event.revision, event.clearedAt);
           return;
         }
         applyRecord(deviceId, sessionKey, event.draft, event.op);
@@ -738,6 +929,8 @@ export function useSyncedComposerDraft(
     flushTextNow,
     applyRecord,
     applyCleared,
+    noteClearedAt,
+    syncClearedStateAtRevision,
   ]);
 
   const syncText = useCallback(
@@ -748,6 +941,7 @@ export function useSyncedComposerDraft(
       if (!targetDeviceId || !targetSessionKey || optionsRef.current.paused) return;
 
       const updatedAt = Date.now();
+      textEditSeqRef.current += 1;
       pendingTextRef.current = { text, updatedAt };
       persistLocalSnapshot(
         targetDeviceId,
@@ -872,7 +1066,7 @@ export function useSyncedComposerDraft(
                   ) {
                     return;
                   }
-                  revisionRef.current = Math.max(revisionRef.current, remRes.revision);
+                  syncClearedStateAtRevision(remRes.revision, Boolean(remRes.draft), remRes.clearedAt);
                   pendingRemovedIdsRef.current.delete(attachment.id);
                   clearPendingRemoteDraftAttachmentRemoval(
                     targetDeviceId,
@@ -892,7 +1086,7 @@ export function useSyncedComposerDraft(
             return;
           }
           if (!res) return;
-          revisionRef.current = Math.max(revisionRef.current, res.revision);
+          syncClearedStateAtRevision(res.revision, Boolean(res.draft), res.clearedAt);
           if (!res.applied) return;
           if (res.draft) {
             const filtered = pendingRemovedIdsRef.current.size
@@ -922,7 +1116,7 @@ export function useSyncedComposerDraft(
         }
       })().catch(() => undefined);
     },
-    [flushPendingClearOnHost, invokeMutate, persistLocalSnapshot],
+    [flushPendingClearOnHost, invokeMutate, persistLocalSnapshot, syncClearedStateAtRevision],
   );
 
   const syncRemovedAttachment = useCallback(
@@ -967,13 +1161,18 @@ export function useSyncedComposerDraft(
           ) {
             return;
           }
-          revisionRef.current = Math.max(revisionRef.current, res.revision);
+          const hasPendingTextToValidate =
+            pendingTextRef.current !== null ||
+            readSyncedComposerDraftSync(targetDeviceId, targetSessionKey)?.dirtyText === true;
+          if (res.applied || res.draft || !hasPendingTextToValidate) {
+            syncClearedStateAtRevision(res.revision, Boolean(res.draft), res.clearedAt);
+          }
           pendingRemovedIdsRef.current.delete(attachmentId);
           clearPendingRemoteDraftAttachmentRemoval(targetDeviceId, targetSessionKey, attachmentId);
         })
         .catch(() => undefined);
     },
-    [invokeMutate, persistLocalSnapshot],
+    [invokeMutate, persistLocalSnapshot, syncClearedStateAtRevision],
   );
 
   const clearSyncedDraft = useCallback(
@@ -990,6 +1189,7 @@ export function useSyncedComposerDraft(
       const clearedAt = Date.now();
       pendingTextRef.current = null;
       lastSyncedTextRef.current = '';
+      lastSyncedTextRevisionRef.current = Math.max(lastSyncedTextRevisionRef.current, revisionRef.current);
       syncedAttachmentIdsRef.current = new Set();
       cachedHostAttachmentsRef.current = [];
       pendingRemovedIdsRef.current = new Set();
@@ -1031,7 +1231,7 @@ export function useSyncedComposerDraft(
             return;
           }
           if (res) {
-            revisionRef.current = Math.max(revisionRef.current, res.revision);
+            syncClearedStateAtRevision(res.revision, Boolean(res.draft), res.clearedAt);
             if (res.applied) {
               localClearRevisionRef.current = Math.max(localClearRevisionRef.current, res.revision);
             }
@@ -1050,7 +1250,7 @@ export function useSyncedComposerDraft(
           }
         });
     },
-    [invokeMutate],
+    [invokeMutate, syncClearedStateAtRevision],
   );
 
   return {

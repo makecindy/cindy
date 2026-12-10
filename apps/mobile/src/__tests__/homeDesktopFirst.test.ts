@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { createElement, type ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import ts from 'typescript';
 import { i18n } from '@/i18n';
@@ -12,6 +13,23 @@ import { startBoundedStartupRead } from '@/session/mobileHomeStartup';
 import { resolveConnectionBannerSyncActionVisibility, resolveConnectionBannerVisibility, resolveHomeConnectionFeedback } from '@/components/connectionBannerVisibility';
 import { connectionHealthCopy, describeRemoteError } from '@/device-link/remoteStatus';
 import { isTaskSuggestionsSyncPending } from '@/session/useRemoteTaskSuggestionsPresentation';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { HomeRemoteDeviceIcon } from '@/session/HomeRemoteDeviceIcon';
+import { lightColors } from '@/theme/tokens';
+
+vi.mock('react-native', () => ({
+  View: ({ children, testID }: { children?: ReactNode; testID?: string }) =>
+    createElement('div', { 'data-testid': testID }, children),
+}));
+vi.mock('lucide-react-native', () => ({
+  MonitorOff: (props: { color: string }) => createElement('i', { 'data-color': props.color }),
+}));
+vi.mock('@/device-link/MobileDeviceIcon', () => ({
+  LinkedMobileDeviceIcon: () => null,
+}));
+vi.mock('@/theme', () => ({
+  useTheme: () => ({ colors: lightColors }),
+}));
 
 function readSource(relativePath: string): string {
   return readFileSync(resolve(process.cwd(), relativePath), 'utf8').replace(/\r\n/g, '\n');
@@ -760,6 +778,15 @@ describe('mobile home desktop-first surface', () => {
     expect(stylesSource).not.toContain('automationGroupChildrenCindy');
   });
 
+  it('renders an offline remote device icon with the current neutral theme color', () => {
+    const markup = renderToStaticMarkup(createElement(HomeRemoteDeviceIcon, {
+      deviceId: 'mac',
+      offline: true,
+      testID: 'home.sessionRemoteDeviceIcon.session',
+    }));
+    expect(markup).toContain(`data-color="${lightColors.textTertiary}"`);
+  });
+
   it('keeps presence global while reconnecting only the visible Home sync scope', () => {
     const source = readSource('src/session/HomeSurface.tsx');
 
@@ -1106,7 +1133,7 @@ describe('Home list sync wiring', () => {
     expect(index.get('relinked')).toEqual(unread);
   });
 
-  it('keeps the newer skipped timing when the in-flight Home index read arrives', async () => {
+  it.each(['active', 'archived', 'all'])('applies current %s Home index reads with the newer skipped timing', async (requestedListFilter) => {
     const refresh = source.slice(source.indexOf('const refreshDeviceScheduleIndex = useCallback('), source.indexOf('const hydrateDeviceSessionsOnce = useCallback('));
     const code = ts.transpileModule(refresh, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
     const timing = new Map<string, RemoteScheduleTimingPatch>();
@@ -1123,10 +1150,11 @@ describe('Home list sync wiring', () => {
       homeSyncGenerationByDeviceRef: { current: new Map([['dev', 1]]) },
       screenFocusedRef: { current: true }, AppState: { currentState: 'active' },
       markHomeScheduleIndexDirty: () => 1, homeScheduleIndexDirtyRef: { current: new Map() },
-      refreshDeviceScheduleIndexRef: { current: null },
-      isCurrentHomeSyncTarget: () => true, isCurrentSessionScheduleIndex: () => true,
+      requestedListFilter,
+      remoteSessionStore: { getHomeSessions: () => [] }, archivedPageNeedsScheduleHistory: () => true,
+      isCurrentHomeSyncTarget: () => true, isCurrentSessionScheduleIndex: vi.fn(() => true),
       homeDeviceSyncLimiterRef: { current: { run: (task: () => Promise<unknown>) => task() } },
-      loadDeviceSessionScheduleIndex: () => load, invoke: vi.fn(),
+      loadDeviceSessionScheduleIndex: vi.fn(() => load), invoke: vi.fn(),
       remoteScheduleEventStore: { getSnapshot: () => ({ scheduleTimings: timing }) },
       applyRemoteScheduleTimingsToIndex, replaceSessionScheduleIndexEntries, reconcileMobileScheduleUnreadRuns,
       setScheduleIndex: (apply: (value: typeof index) => typeof index) => { index = apply(index); },
@@ -1136,6 +1164,9 @@ describe('Home list sync wiring', () => {
     timing.set('sched', { scheduleId: 'sched', lastFinishedAt: 61_000, nextFireAt: 120_000 });
     finish(stale);
     await vi.waitFor(() => expect(index.get('s1')).toMatchObject({ running: false, nextFireAt: 120_000 }));
+    const history = requestedListFilter === 'archived';
+    expect(bindings.loadDeviceSessionScheduleIndex).toHaveBeenCalledWith('dev', bindings.invoke, expect.any(Function), history);
+    expect(bindings.isCurrentSessionScheduleIndex).toHaveBeenCalledWith('dev', stale, history);
     expect(bindings.invoke).not.toHaveBeenCalled();
   });
 

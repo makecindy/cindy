@@ -3,6 +3,7 @@ import { buildComposerPaletteCacheKey } from '@/session/composerPaletteCache';
 import { newSessionDraft } from './fixtures/newSession';
 import { modelNeedsReselection } from '../session/modelReselection';
 import { isCindyAutoModelId } from '@cindy/model-providers/provider-identity';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import { parseHostProjectAliases } from '@cindy/maker-shared/mobile-home';
 import { buildMobileModelSections, flattenProviderSections, isFastRestorable } from '../session/providerModelSections';
 import { readFileSync } from 'node:fs';
@@ -35,6 +36,7 @@ import {
   shouldRetryRemoteBrowseDrives,
   defaultPermissionModeForNewSessionAgent,
   normalizeCreateSessionResult,
+  mergeLiveNewSessionDeviceOptions,
   parseNewSessionDeviceOptions,
   parseExtraDirsInput,
   pickAgentDefaultRuntime,
@@ -2691,7 +2693,7 @@ describe('submit guard catalog wiring (source locks)', () => {
     const goalStart = newSessionPageSource.indexOf('const createGoalSession = useCallback');
     const goalSlice = newSessionPageSource.slice(goalStart, newSessionPageSource.indexOf('const create = useCallback', goalStart));
     const settleStart = goalSlice.indexOf('goalSetError = humanizeRemoteError(goalErr);');
-    const settleEnd = goalSlice.indexOf('router.replace({', settleStart);
+    const settleEnd = goalSlice.indexOf('replaceCreatedSessionRoute(navigation, router, goalDestinationParams)', settleStart);
     expect(settleStart).toBeGreaterThan(0);
     expect(settleEnd).toBeGreaterThan(settleStart);
     const settleSlice = goalSlice.slice(settleStart, settleEnd);
@@ -2707,7 +2709,7 @@ describe('submit guard catalog wiring (source locks)', () => {
     const goalStart = newSessionPageSource.indexOf('const createGoalSession = useCallback');
     const goalSlice = newSessionPageSource.slice(goalStart, newSessionPageSource.indexOf('const create = useCallback', goalStart));
     const settleStart = goalSlice.indexOf('goalSetError = humanizeRemoteError(goalErr);');
-    const settleEnd = goalSlice.indexOf('router.replace({', settleStart);
+    const settleEnd = goalSlice.indexOf('replaceCreatedSessionRoute(navigation, router, goalDestinationParams)', settleStart);
     expect(settleStart).toBeGreaterThan(0);
     expect(settleEnd).toBeGreaterThan(settleStart);
     const settleSlice = goalSlice.slice(settleStart, settleEnd);
@@ -3088,6 +3090,87 @@ describe('plugin engine new-session helpers', () => {
     const resolvedRemote = await resolveNewSessionSkillDraft(remoteDraft, 'dev-a', maker);
     expect(maker.listAgentSkills).not.toHaveBeenCalled();
     expect(resolvedRemote.firstMessage).toBe('/review check');
+  });
+});
+
+describe('mergeLiveNewSessionDeviceOptions', () => {
+  const snap = (overrides: Partial<{
+    deviceId: string;
+    deviceName: string;
+    platform: string;
+    app: string;
+    online: boolean;
+    remoteControlEnabled: boolean;
+    busy: boolean;
+  }> = {}) => ({
+    deviceId: 'studio',
+    deviceName: 'Dash的Mac Studio',
+    platform: 'darwin',
+    app: 'cindy',
+    appVersion: '0.1.300',
+    online: true,
+    remoteControlEnabled: true,
+    busy: false,
+    lastSeenAt: 1000,
+    ...overrides,
+  });
+
+  it('appends newly online controllable desktops while preserving route order and updating names', () => {
+    const merged = mergeLiveNewSessionDeviceOptions({
+      routeOptions: [{ deviceId: 'mbp', name: 'Old MBP' }],
+      presenceSnapshots: [
+        snap({ deviceId: 'mbp', deviceName: 'Dash MBP' }),
+        snap({ deviceId: 'studio', deviceName: 'Dash的Mac Studio' }),
+        snap({ deviceId: 'mini', deviceName: 'Build Mini' }),
+      ],
+      selfDeviceId: 'iphone',
+      pinnedDeviceIds: ['mbp'],
+    });
+    expect(merged).toEqual([
+      { deviceId: 'mbp', name: 'Dash MBP' },
+      { deviceId: 'mini', name: 'Build Mini' },
+      { deviceId: 'studio', name: 'Dash的Mac Studio' },
+    ]);
+  });
+
+  it('drops offline, disabled, and revoked unpinned devices while keeping the pinned selected device', () => {
+    const merged = mergeLiveNewSessionDeviceOptions({
+      routeOptions: [
+        { deviceId: 'pinned-offline', name: 'Selected Mac' },
+        { deviceId: 'went-offline', name: 'Offline Mac' },
+        { deviceId: 'disabled-mac', name: 'Disabled Mac' },
+        { deviceId: 'revoked-mac', name: 'Revoked Mac' },
+      ],
+      presenceSnapshots: [
+        snap({ deviceId: 'pinned-offline', deviceName: 'Selected Mac', online: false }),
+        snap({ deviceId: 'went-offline', deviceName: 'Offline Mac', online: false }),
+        snap({ deviceId: 'disabled-mac', deviceName: 'Disabled Mac', remoteControlEnabled: false }),
+        snap({ deviceId: 'revoked-mac', deviceName: 'Revoked Mac', online: true }),
+      ],
+      revokedDeviceIds: new Set(['revoked-mac']),
+      pinnedDeviceIds: ['pinned-offline'],
+    });
+    expect(merged).toEqual([{ deviceId: 'pinned-offline', name: 'Selected Mac' }]);
+  });
+
+  it('ignores self, mobile, non-cindy, and shared-task peers', () => {
+    const merged = mergeLiveNewSessionDeviceOptions({
+      routeOptions: [{ deviceId: 'mbp', name: 'MBP' }],
+      presenceSnapshots: [
+        snap({ deviceId: 'iphone-self', deviceName: 'My iPhone', platform: 'darwin' }),
+        snap({ deviceId: 'ipad', deviceName: 'iPad', platform: 'ios' }),
+        snap({ deviceId: 'pixel', deviceName: 'Pixel', platform: 'android' }),
+        snap({ deviceId: 'other-app', deviceName: 'Other', app: 'other' }),
+        snap({ deviceId: sharedTaskHostPeer('task-1', 'host-1'), deviceName: 'Shared Peer' }),
+        snap({ deviceId: 'studio', deviceName: 'Mac Studio' }),
+      ],
+      selfDeviceId: 'iphone-self',
+      pinnedDeviceIds: ['mbp'],
+    });
+    expect(merged).toEqual([
+      { deviceId: 'mbp', name: 'MBP' },
+      { deviceId: 'studio', name: 'Mac Studio' },
+    ]);
   });
 });
 

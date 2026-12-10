@@ -1,3 +1,5 @@
+import { hiddenChatGroupsAction, runHiddenChatGroups } from './hiddenChatGroupsCore.js';
+import { importGroupPlans } from './chatGroupImportPlans.js';
 import type { BotGroupGetOptions } from '@cindy/maker-shared/botGroupChat';
 import {
   attachmentPlaceholder, bodyBlocks, bodyText, chatAttachmentName, chatGroupAvatarUrl, chatGroupCapabilities, chatGroupPublicAddress, chatId as id, chatMediaNames, createChatGroupProjection, displayText,
@@ -73,7 +75,7 @@ import {
   isBotGroupAssistantWaitPrivate, isBotGroupAssistantDeviceWait, type BotGroupAssistantDeviceWait,
 } from '../../shared/botGroupChat.js';
 import type { BotGroupChatService, BotGroupChatServiceDeps, BotGroupPreparedAttachments, BotGroupStepSettledEvent } from './botGroupChatService.js';
-import { chatGroupManagementActor, chatGroupInvitationActor, botGroupListMessage, extractBotGroupThreadCodeRefsFromMessages, describeBotGroupThreadRootFallback } from '@cindy/maker-shared/botGroupPresentation';
+import { chatGroupManagementActor, chatGroupInvitationActor, botGroupListMessage, readBotGroupListMessagePage, extractBotGroupThreadCodeRefsFromMessages, describeBotGroupThreadRootFallback } from '@cindy/maker-shared/botGroupPresentation';
 import { createThreadProjection, isShareableThreadReply, threadPreviewAttachments, threadPreviewText } from './chatServerThreads.js';
 import { companionSnapshot, registerCompanionHomes } from '../companion-cloud/homes.js';
 import { publishCompanionActorProfile, readCompanionActorProfile } from '../companion-cloud/actorProfile.js';
@@ -169,7 +171,7 @@ export function isRetiredGroupWelcomeInput(item: { clientId: string; retrySource
   return Boolean(groupInput) && extractPlainText(item.persistedContent).startsWith(
     `${UI_ACTION_TRIGGER_PREFIX}You are participating as yourself in a Cindy group chat. The host has validated a server-issued event confirming that a real human joined this group.`);
 }
-const CHATTER_CHANGES = new Set(['message.created', 'message.updated', 'reaction.changed', 'pin.changed', 'read.changed']);
+const CHATTER_CHANGES = new Set(['message.created', 'message.system.created', 'message.updated', 'reaction.changed', 'pin.changed', 'read.changed']);
 const attachmentName = (block: Message['content'][number]) => chatAttachmentName(block, () => t('bots.groupChat.files.untitled'));
 const mediaNames = (message: Message) => chatMediaNames(message, attachmentName);
 const CHAT_MESSAGE_TEXT_MAX = 8000;
@@ -938,28 +940,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     await migrateLocalGroups({ api, current, selfId,
       onRoom: (source, room) => { upgradedGroups.set(source, room); upgradeErrors.delete(source); changed(room); },
       afterMessages: async (source, room) => {
-        const [group] = await db.select().from(botGroups).where(eq(botGroups.id, source)).limit(1);
-        if (group && !workspaces().read(room)) workspaces().save(room, { projectDir: group.projectDir && !deps.isLegacyGroupFolder?.(source, group.projectDir) ? group.projectDir : null, plans: {} });
-        if (group?.organizerBotId) {
-          const s = await snapshot(room);
-          const organizerId = actors.find(a => a.externalId === group.organizerBotId)?.id;
-          if (organizerId && !s.room.organizer_id) await api(`/conversations/${room}`, 'PATCH', { operationId: randomUUID(), expectedRevision: s.room.revision, organizerId }, managementActor(s));
-        }
-        const plans = await db.select().from(botGroupPlans).where(eq(botGroupPlans.groupId, source));
-        for (const plan of plans) {
-          const steps = await db.select().from(botGroupPlanSteps).where(eq(botGroupPlanSteps.planId, plan.id)).orderBy(asc(botGroupPlanSteps.position));
-          const imported = await api<{ messageId: string }>(`/conversations/${room}/import/plan-source?sourceId=${source}&planId=${plan.id}`);
-          const actorId = (bot: string) => { const a = actors.find(a => a.externalId === bot); if (!a) throw new Error('MEMBER_UNAVAILABLE'); return a.id; };
-          const result = await api<ServerPlan>(`/conversations/${room}/plans`, 'POST', { operationId: `import-plan:${source}:${plan.id}`, sourceId: plan.id,
-            sourceMessageId: imported.messageId, organizerId: actorId(plan.organizerBotId), request: plan.requestText,
-            status: plan.status, currentStep: plan.currentStep,
-            steps: steps.map(step => ({ botId: actorId(step.botId), task: step.task, status: step.status })) });
-          const settings = workspaces().read(room) ?? { projectDir: null, plans: {} };
-          if (plan.workDir && !settings.plans[result.id]) {
-            settings.plans[result.id] = { workDir: plan.workDir, branch: plan.branch, ownerSessionId: null };
-            workspaces().save(room, settings);
-          }
-        }
+        await importGroupPlans(source, room, { db, workspaces, isLegacyGroupFolder: deps.isLegacyGroupFolder,
+          actors: () => actors, snapshot, api, managementActor });
         upgradeErrors.delete(source); changed(room);
       },
       onError: (source, error) => {
@@ -1417,7 +1399,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
                 if (change.type === 'reaction.changed' && typeof change.entityId === 'string') bumpMessageReactions(roomId, change.entityId);
               }
               const createdIds = new Set((event.changes ?? []).flatMap((change: { type?: string; entityId?: string }) =>
-                change.type === 'message.created' && change.entityId ? [change.entityId] : []));
+                (change.type === 'message.created' || change.type === 'message.system.created') && change.entityId ? [change.entityId] : []));
               const committed = history()?.committedSnapshot<Snapshot>(roomId);
               if (committed) void publishMessages(roomId, committed.messages.filter(message => createdIds.has(message.id)))
                 .catch(error => deps.log?.warn('Chat message presentation failed', chatErrorDiagnostic(error)));
@@ -1647,13 +1629,19 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     subscribe(roomId, value.cursor);
     return value;
   }
-  function recentSnapshot(roomId: string, groupOnly = false) {
-    id.parse(roomId);
+  function reusableSnapshot(roomId: string) {
     const known = snapshots.get(roomId);
     if (known && hasLiveSubscription(roomId) && known.generation === generation(roomId) && Date.now() - known.at < SNAPSHOT_REUSE_MS) {
-      if (groupOnly && !isGroupRoom(known.value.room)) return Promise.reject(new Error('NOT_A_GROUP'));
+      return known.value;
+    }
+  }
+  function recentSnapshot(roomId: string, groupOnly = false) {
+    id.parse(roomId);
+    const known = reusableSnapshot(roomId);
+    if (known) {
+      if (groupOnly && !isGroupRoom(known.room)) return Promise.reject(new Error('NOT_A_GROUP'));
       void ensureRegistered();
-      return Promise.resolve(known.value);
+      return Promise.resolve(known);
     }
     return groupOnly ? groupSnapshot(roomId) : readSnapshot(roomId);
   }
@@ -2502,17 +2490,21 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       [...page, ...(projection?.messages ?? [])], s.messages, s.members, true, o.shownShares, rawSnapshot.messages.length < THREAD_BACKFILL_PAGE_SIZE);
     const loadedThreadIndex = await threadIndexRead;
     let mainChat: readonly Message[] = [];
-    if (!direct && !summaryOnly && !o.beforeSequence) {
+    const latestMainPage = !summaryOnly && latestPage;
+    const hasPreviewInPage = !direct && latestMainPage && !!botGroupListMessage(page);
+    if (!direct && latestMainPage && (hasPreviewInPage || fullPage.length < (o.limit ?? 100))) {
       mainChat = fullPage;
     } else if (!direct) {
-      const rowQuery = new URLSearchParams({ limit: '20' });
-      mainChat = await mainChatForRow(roomId, s, cacheGeneration, () => history()?.page<Message>(roomId, rowQuery) ?? readChatMessages(backgroundApi, roomId, rowQuery));
+      const row = await mainChatForRow(roomId, s, cacheGeneration, () => readBotGroupListMessagePage(
+        query => history()?.page<Message>(roomId, query) ?? readChatMessages(backgroundApi, roomId, query),
+      ));
+      mainChat = latestMainPage ? [...fullPage, ...row] : row;
     }
     if (cacheGeneration && history()?.generation(roomId) !== cacheGeneration) {
       if (attempt >= 2) throw new Error('CHAT_HISTORY_CHANGED');
       return detail(roomId, options, summaryOnly, attempt + 1, readFailureAcknowledgements);
     }
-    if (!direct && !summaryOnly && !o.beforeSequence && rowMainChat.has(roomId)) {
+    if (hasPreviewInPage && rowMainChat.has(roomId)) {
       rowMainChat.set(roomId, { historyGeneration: cacheGeneration, page: Promise.resolve(fullPage) });
     }
     const threadShareUpdates = shares?.updates;
@@ -2846,7 +2838,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     actors: () => [
       ...(localProfilesRead === localProfilesRevision ? actors.filter(actor => claimable(actor) && !disabledUntilRead.has(actor.id)).map(actor => actor.id) : []),
       ...(boundAssistantDevice && assistantActorId && selfId ? [assistantActorId] : []),
-    ].map(executionCore.workStatus),
+    ].map(id => ({ ...executionCore.workStatus(id), probeWhileBusy: id === assistantActorId })),
     canProbe: () => workAvailability,
     longIdle: () => workNotifications && connected,
     probe: async ids => {
@@ -2866,6 +2858,14 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     },
     claim: executionCore.claim,
     scan: actorId => executionCore.scan(actorId, () => current() && Date.now() >= workGate.until),
+    unnoticed: actorId => {
+      const cache = history();
+      for (const roomId of rooms.keys()) {
+        const s = cache?.committedSnapshot<Snapshot>(roomId);
+        if (!s || cache?.metadataStale(roomId) || (!!selfDeviceId && s.room.assistant_device_id === selfDeviceId))
+          executionCore.noteRoomWork(actorId, roomId);
+      }
+    },
     accept: executionCore.acceptClaim,
     empty: executionCore.clearWorkHints,
     disabled: actorId => { actorsStale = true; disabledUntilRead.add(actorId); },
@@ -2897,12 +2897,15 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     if (!(error instanceof WorkRequestDeferred)) deps.log?.warn('Chat group action failed', chatErrorDiagnostic(error));
     return failure(error instanceof z.ZodError ? new Error('INVALID_PARAMS') : error);
   });
-  async function mentionIds(roomId: string, mentions: BotGroupMention, rootId: string) {
+  async function mentionIds(roomId: string, mentions: BotGroupMention, rootId: string, room: Room | undefined) {
+    const inferRootAuthor = namesNobody(mentions);
+    if (inferRootAuthor && room?.chat_mode === 'topic') return [];
     const [members, root] = await Promise.all([
-      api<Member[]>(`/conversations/${roomId}/members`), namesNobody(mentions) ? readMessage(roomId, rootId) : undefined,
+      api<Member[]>(`/conversations/${roomId}/members`), inferRootAuthor ? readMessage(roomId, rootId) : undefined,
     ]);
     const target = root && !root.deleted && root.threadRootId === null && root.origin !== 'system'
       && root.author.kind === 'bot' ? root.authorId : undefined;
+    if (target && !room && (await recentSnapshot(roomId, true)).room.chat_mode === 'topic') return [];
     return resolveMentions(members, withReplyRecipient(members, mentions, target));
   }
   const result = async <T>(fn: () => Promise<T>) => {
@@ -2942,16 +2945,9 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   const commitThreadPost = (post: ThreadPost) => { post.prepared?.commit(); post.prepared = undefined; };
   const chatServer: ChatServerApi = {
     hiddenGroups: input => result(async () => {
-      const action = z.discriminatedUnion('type', [
-        z.object({ type: z.literal('list') }).strict(),
-        z.object({ type: z.literal('restore'), id, revision: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict(),
-      ]).parse(input);
+      const action = hiddenChatGroupsAction.parse(input);
       await ensureRegistered();
-      if (!supportsListRemoval) throw new Error('LIFECYCLE_UNAVAILABLE');
-      if (action.type === 'list') return { groups: await personalList.listHiddenGroups(api) };
-      await personalList.restoreHiddenGroup(api, action.id, action.revision, randomUUID());
-      changed(action.id);
-      return { groups: [] };
+      return runHiddenChatGroups(action, personalList, api, supportsListRemoval, changed);
     }),
     mask: input => result(async () => {
       await register('foreground');
@@ -3276,9 +3272,10 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         mentions: z.object({ all: z.boolean(), allBots: z.boolean().optional(), botIds: z.array(z.string()).max(100) }),
         attachments: z.array(z.unknown()).max(BOT_GROUP_ATTACHMENTS_MAX).optional(),
       }).refine(value => value.text.length > 0 || !!value.attachments?.length).parse(input);
-      i.groupId = await groupRoom(i.groupId);
+      i.groupId = await resolveGroup(i.groupId);
       const key = JSON.stringify(i);
       let post = postedThreads.get(key);
+      const snapshot = verifiedGroups.has(i.groupId) ? reusableSnapshot(i.groupId) : await groupSnapshot(i.groupId);
       if (!post && i.mentions.all && supportsMemberMentionAll) {
         const snap = await recentSnapshot(i.groupId);
         const selfMember = snap.members.find(m => m.id === selfId);
@@ -3286,7 +3283,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       }
       if (!post && i.mentions.allBots
         && (!supportsMentionAudiences || !(await recentSnapshot(i.groupId)).room.allow_mention_all_bots)) throw new Error('ALL_BOTS_MENTION_DISABLED');
-      const recipients = post?.body.mentions ?? await mentionIds(i.groupId, i.mentions, i.rootId);
+      const recipients = post?.body.mentions ?? await mentionIds(i.groupId, i.mentions, i.rootId, snapshot?.room);
       const prepared = !post && i.attachments?.length
         ? await deps.prepareAttachments?.({ groupId: i.groupId, attachments: i.attachments }) : undefined;
       if (!post && i.attachments?.length && (!prepared || !prepared.ok)) {

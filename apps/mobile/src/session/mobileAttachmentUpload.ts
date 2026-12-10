@@ -27,6 +27,7 @@ import {
   sha256MobileAttachmentBody,
   sha256MobileAttachmentFile,
   type MobileAttachmentChunkReader,
+  type MobileAttachmentFileOpener,
 } from '@/session/mobileAttachmentSha256';
 
 export interface MobileAttachmentUploadCandidate {
@@ -56,6 +57,7 @@ interface UploadDeps {
   fetch?: typeof fetch;
   uploadFile?: MobileAttachmentFileUploader;
   readFileChunk?: MobileAttachmentChunkReader;
+  openFile?: MobileAttachmentFileOpener;
   snapshotFile?: (uri: string) => Promise<{ uri: string; size: number; cleanup?: () => Promise<void> }>;
   retainImage?: (ref: string, uri: string) => Promise<void>;
 }
@@ -399,14 +401,35 @@ export async function uploadMobileAttachmentFromFile(
     if (snapshot.size !== candidate.size) {
       throw new Error(`Attachment size changed: expected ${candidate.size}, actual ${snapshot.size}`);
     }
-    const encrypted = await tryUploadEncryptedMobileMedia({ deviceId: options.deviceId,
-      size: candidate.size, contentType: effectiveUploadMimeType(candidate.mimeType), signal: options.signal,
-      assertCurrent,
-      read: async (offset, length) => {
-        const base64 = options.deps?.readFileChunk ? await options.deps.readFileChunk(snapshot.uri, offset, length)
-          : await (await import('expo-file-system/legacy')).readAsStringAsync(snapshot.uri, { encoding: 'base64', position: offset, length });
-        return fromBase64Url(base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''));
-      } }, prepared);
+    let nativeEncryptedReadHandle: { offset: number | null; readBytes(length: number): Promise<Uint8Array>; close(): void } | undefined;
+    let encrypted: { key: string; sha256: string } | null;
+    try {
+      encrypted = await tryUploadEncryptedMobileMedia({ deviceId: options.deviceId,
+        size: candidate.size, contentType: effectiveUploadMimeType(candidate.mimeType), signal: options.signal,
+        assertCurrent,
+        read: async (offset, length) => {
+          if (!options.deps?.readFileChunk && (options.deps?.openFile || snapshot.uri.startsWith('file://'))) {
+            if (!nativeEncryptedReadHandle) {
+              if (options.deps?.openFile) {
+                nativeEncryptedReadHandle = await options.deps.openFile(snapshot.uri);
+              } else {
+                const { File } = await import('expo-file-system');
+                nativeEncryptedReadHandle = new File(snapshot.uri).open();
+              }
+            }
+            nativeEncryptedReadHandle.offset = offset;
+            return await nativeEncryptedReadHandle.readBytes(length);
+          }
+          const base64 = options.deps?.readFileChunk ? await options.deps.readFileChunk(snapshot.uri, offset, length)
+            : await (await import('expo-file-system/legacy')).readAsStringAsync(snapshot.uri, { encoding: 'base64', position: offset, length });
+          return fromBase64Url(base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''));
+        } }, prepared);
+    } finally {
+      try {
+        nativeEncryptedReadHandle?.close();
+      } catch {
+      }
+    }
     if (encrypted) {
       const attachment = buildMobileUploadedAttachment({ ...candidate, id: options.id, ossKey: encrypted.key, sha256: encrypted.sha256 });
       if (!attachment) throw new Error(i18n.t('composer.upload.noFileRead'));

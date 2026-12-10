@@ -59,7 +59,7 @@ test('get reads each shared computer once through the guarded link and reports t
   const candidates = await f.command({ action: 'candidates', providerId: 'anthropic' }) as { key: string }[];
   assert.deepEqual(candidates.map(candidate => candidate.key), ['device:mini:anthropic-1a2b3c4d', 'share:a:anthropic', 'share:b:anthropic']);
   await f.drain();
-  assert.deepEqual(f.invoked, ['a@desk maker:provider:list', 'b@desk maker:provider:list']);
+  assert.deepEqual([...f.invoked].sort(), ['a@desk maker:provider:list', 'b@desk maker:provider:list']);
   assert.deepEqual([f.opened(), f.list.hits, f.writes, f.statuses], [2, 1, [], [200, 200]]);
   await assert.rejects(f.directory.readCatalog('a', [{ capabilities: [CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2], extra: true }], guard), { code: 'INVALID_PARAMS' });
 });
@@ -176,10 +176,11 @@ test('an authenticated scoped close rejects only captures taken before it; a new
   assert.deepEqual([f.invoked.length, f.opened()], [2, 2]);
   f.hosts['a@desk']!.state.behaviour = 'hold';
   const sent = f.read('a');
+  const sentRejected = assert.rejects(sent);
   await until(() => f.hosts['a@desk']!.held() === 1);
   await f.scopedClose('a', 'desk', 'peer-closed');
   f.hosts['a@desk']!.finish();
-  await assert.rejects(sent);
+  await sentRejected;
   f.hosts['a@desk']!.state.behaviour = 'catalog';
   assert.deepEqual(await f.read('a'), ok);
   assert.deepEqual(await f.read('b'), ok);

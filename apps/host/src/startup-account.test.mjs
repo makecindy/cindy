@@ -34,6 +34,7 @@ import { fileURLToPath } from 'node:url';
 import { retainDbClient, waitForRetainedDbClient } from '../../desktop/src/main/localDb/client/pendingOperations.ts';
 import { isPluginTaskAgentDeviceId } from '../../desktop/src/shared/pluginTasks.ts';
 import { assertSavedRemotePluginTaskRouteUnchanged } from './agent/plugin-task-route.ts';
+import { createMigrationProgress } from './assembly/migration-progress.ts';
 
 const source = ts.createSourceFile('main.ts', readFileSync(new URL('./main.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
 test('owner storage closes only after retained auxiliary usage has settled', async () => {
@@ -91,6 +92,8 @@ function setup(overrides = {}) {
     syncHostRemoteDaemonEdgeConfig: async () => {},
     configureHostOwner: ({ ownerId }) => { steps.push(`owner:${ownerId}`); },
     observeSkillProjectionBoundary: (ownerId) => { steps.push(`boundary:${ownerId}`); return 'stable'; },
+    startupSettled: false, shuttingDown: false, migrationProgress: createMigrationProgress(),
+    getActiveDataOwnerPushStamp: () => ({ ownerGeneration: 0 }), isAppSessionBoundaryPending: () => false,
     acquireHostRuntimeLease: () => ({ held: true, release() {} }),
     createDesktopScanner: () => async () => [], hostLog: { info() {} }, OwnerDatabaseError, HostProfileInUseError,
     HostAccountMismatchError, HostSignInRequiredError,

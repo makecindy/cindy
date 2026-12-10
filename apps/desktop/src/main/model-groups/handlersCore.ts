@@ -2,6 +2,7 @@ import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import type { StoredSessionModelChoice } from '../localDb/sessionModelChoice.js';
 import {
   MODEL_GROUP_LIMITS,
+  SOURCE_ROUTE_METADATA_FIELDS,
   modelGroupAccountId,
   modelGroupAgentDeviceId,
   modelGroupCandidateKey,
@@ -117,7 +118,10 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
       if (!raw || typeof raw !== 'object') throwIpcError('INVALID_PARAMS', 'model groups config must be an object');
       const edits = 'sourceRouteEdits' in raw ? raw.sourceRouteEdits : undefined;
       if (edits !== undefined && (!Array.isArray(edits) || !edits.every(edit =>
-        edit && typeof edit.id === 'string' && ['metadata', 'members', 'remove'].includes(edit.change)))) {
+        edit && typeof edit.id === 'string' && (['metadata', 'members', 'remove', 'order'].includes(edit.change)
+          || (edit.change === 'setting' && typeof edit.key === 'string' && ['off', 'weight', 'tier'].includes(edit.field)))
+        && (edit.metadataFields === undefined || (Array.isArray(edit.metadataFields)
+          && edit.metadataFields.every((key: unknown) => SOURCE_ROUTE_METADATA_FIELDS.some(field => field === key))))))) {
         throwIpcError('INVALID_PARAMS', 'invalid source route edits');
       }
       const keep = MODEL_GROUPS_KEPT_FIELDS.filter((key) => !Object.hasOwn(raw, key));

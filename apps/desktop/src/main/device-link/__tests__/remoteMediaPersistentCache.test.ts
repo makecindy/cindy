@@ -1,3 +1,4 @@
+import { useIsolatedOutboxRoot } from '../../cindy-media/__tests__/isolatedOutboxRoot.js';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -65,6 +66,7 @@ beforeEach(async () => {
   peer.mockReset();
   fetchMedia.mockReset().mockImplementation(async () => new Response(new Uint8Array(png)));
   state.root = await fs.mkdtemp(path.join(os.tmpdir(), 'remote-image-cache-'));
+  useIsolatedOutboxRoot(state.root);
   state.owner = 'alice';
   state.generation = 1;
   reopen();

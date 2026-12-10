@@ -115,6 +115,7 @@ async function fixture(context: TestContext, roster?: () => InstalledGhost[]) {
   } as unknown as Runtime;
   const service = createHostGhostsIpcService({
     getPlugins: () => runtime,
+    getMaker: () => null,
     getOwnerId: () => ownerId,
     getProvisionIdentity: () => null,
     getBuiltinGhostsDir: () => path.join(profileDir, 'builtins'),

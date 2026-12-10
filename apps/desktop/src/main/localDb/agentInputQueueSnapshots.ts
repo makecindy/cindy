@@ -11,6 +11,8 @@ import {
 } from '../../shared/agentInputQueue.js';
 import type { QueuedAttachmentReceipt } from '../maker-ipc/queuedAttachmentOwnership.js';
 
+import { isQueueEditConfirmation, type QueueEditConfirmation } from '../maker-ipc/queueEditConfirmation.js';
+
 const log = createLogger('agent-input-queue-snapshots');
 
 const MAX_PAYLOAD_BYTES = 16 * 1024 * 1024;
@@ -26,6 +28,7 @@ export type AgentInputQueueSnapshotItem = AgentInputQueuedMessage & {
   unsentGeneration?: string;
   ownedAttachmentReceipts?: QueuedAttachmentReceipt[];
   acceptedReplay?: true;
+  pendingEdit?: QueueEditConfirmation;
 };
 
 const UNSENT_INPUT_TYPE = 'unsent-input';
@@ -52,9 +55,10 @@ function readSnapshotItem(value: unknown): AgentInputQueueSnapshotItem | undefin
 }
 
 function withoutSnapshotMetadata(value: AgentInputQueueSnapshotItem): AgentInputQueuedMessage {
-  if (!('unsentGeneration' in value) && !('ownedAttachmentReceipts' in value) && !('acceptedReplay' in value)) return value;
+  if (!('unsentGeneration' in value) && !('ownedAttachmentReceipts' in value) && !('acceptedReplay' in value) && !('pendingEdit' in value)) return value;
   const { unsentGeneration: _ignored, ownedAttachmentReceipts: _untrusted, ...item } = value;
   delete item.acceptedReplay;
+  delete item.pendingEdit;
   return item;
 }
 const ORCA_REPORT_STOP = { type: 'orca-report-stop', version: 1 } as const;
@@ -277,9 +281,10 @@ export function saveAgentInputQueueSnapshot(
       const persistableItems = items.map(item => sanitizeQueuedMessageForPersistence(item) as AgentInputQueueSnapshotItem);
       const encode = (rows: AgentInputQueueSnapshotItem[]) => {
         const records = rows.flatMap((row) => {
-          const { unsentGeneration: generation, ownedAttachmentReceipts: receipts, acceptedReplay, ...item } = row;
+          const { unsentGeneration: generation, ownedAttachmentReceipts: receipts, acceptedReplay, pendingEdit, ...item } = row;
           return [
             generation ? { type: UNSENT_INPUT_TYPE, generation, item } : item,
+            ...(pendingEdit ? [{ type: 'queue-edit-pending', version: 1, clientId: item.clientId, confirmation: pendingEdit }] : []),
             ...(receipts?.length ? [{ type: ATTACHMENT_RECEIPTS_TYPE, clientId: item.clientId, receipts }] : []),
             ...(acceptedReplay && !generation ? [{ type: ACCEPTED_REPLAY_TYPE, clientId: item.clientId }] : []),
           ];
@@ -558,6 +563,15 @@ export async function loadAgentInputQueueSnapshotState(
   }
   const orcaReportsStopped = parsed.some(isOrcaReportStopSnapshotMarker);
   const userPausedMarkers = parsed.filter(isQueueUserPausedSnapshotMarker).length;
+  const pendingEdits = new Map<string, QueueEditConfirmation>();
+  for (const marker of parsed) {
+    if (marker?.type !== 'queue-edit-pending') continue;
+    if (marker.version !== 1 || typeof marker.clientId !== 'string' || !marker.clientId
+      || pendingEdits.has(marker.clientId) || !isQueueEditConfirmation(marker.confirmation)) {
+      throw new Error('Invalid pending queue edit in snapshot');
+    }
+    pendingEdits.set(marker.clientId, marker.confirmation);
+  }
   const attachmentReceipts = new Map<string, QueuedAttachmentReceipt[]>();
   let attachmentMarkers = 0;
   for (const value of parsed) {
@@ -579,15 +593,25 @@ export async function loadAgentInputQueueSnapshotState(
     return item ? [item] : [];
   });
   const sanitized = validItems.map(item => sanitizeQueuedMessageForPersistence(item) as AgentInputQueueSnapshotItem);
+  if (pendingEdits.size) {
+    const seen = new Set<string>();
+    for (const item of sanitized) {
+      if (!pendingEdits.has(item.clientId)) continue;
+      if (seen.has(item.clientId) || item.unsentGeneration) throw new Error('Ambiguous pending queue edit');
+      seen.add(item.clientId);
+    }
+    if (seen.size !== pendingEdits.size) throw new Error('Missing edited queue item');
+  }
   const items = sanitized.map(item => {
+    const pendingEdit = pendingEdits.get(item.clientId);
     const receipts = attachmentReceipts.get(item.clientId);
     const acceptedReplay = !item.unsentGeneration && acceptedReplays.has(item.clientId);
-    return receipts?.length || acceptedReplay
-      ? { ...item, ...(receipts?.length ? { ownedAttachmentReceipts: receipts } : {}), ...(acceptedReplay ? { acceptedReplay: true as const } : {}) }
+    return receipts?.length || acceptedReplay || pendingEdit
+      ? { ...item, ...(pendingEdit ? { pendingEdit } : {}), ...(receipts?.length ? { ownedAttachmentReceipts: receipts } : {}), ...(acceptedReplay ? { acceptedReplay: true as const } : {}) }
       : item;
   });
   const queuePausedByUser = items.length > 0 && userPausedMarkers > 0;
-  const malformedCount = parsed.length - validItems.length - attachmentMarkers - replayMarkers
+  const malformedCount = parsed.length - validItems.length - attachmentMarkers - replayMarkers - pendingEdits.size
     - parsed.filter(isOrcaReportStopSnapshotMarker).length
     - userPausedMarkers;
   if (malformedCount > 0) {
