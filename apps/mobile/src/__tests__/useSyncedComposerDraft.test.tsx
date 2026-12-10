@@ -733,6 +733,137 @@ describe('useSyncedComposerDraft', () => {
     expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBeUndefined();
   });
 
+  it('preserves a failed edit across an equal-revision hydration snapshot', async () => {
+    const deviceId = 'mac-mini';
+    const sessionKey = 'failed-edit-older-hydration';
+    writeSyncedComposerDraft(deviceId, sessionKey, {
+      deviceId, sessionKey, text: 'A', attachments: [], revision: 1, updatedAt: 1000, dirtyText: true,
+    }, { immediate: true });
+    const writes: string[] = [];
+    let hostDraft = { sessionKey, text: 'old host', revision: 1, updatedAt: 1000, attachments: [] };
+    const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) return { sessionKey, revision: 1, draft: hostDraft };
+      const { text } = args[0] as { text: string };
+      writes.push(text);
+      if (writes.length === 1) return null;
+      hostDraft = { sessionKey, text, revision: 2, updatedAt: 2000, attachments: [] };
+      return { applied: true, revision: 2, draft: hostDraft };
+    });
+    const hook = mountHook({
+      deviceId, sessionKey, connected: true, invoke: invoke as RemoteInvoke,
+      getCurrentText: () => 'A', getCurrentAttachments: () => [],
+      onApplyRemoteText: () => {}, onApplyRemoteAttachments: () => {}, onRemoteCleared: () => {},
+    });
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(writes).toEqual(['A']);
+    expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({ text: 'A', dirtyText: true });
+
+    hook.rerender({ connected: false });
+    hook.rerender({ connected: true });
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(writes).toEqual(['A', 'A']);
+    expect(hostDraft.text).toBe('A');
+  });
+
+  it('keeps a new scope edit when an old scope write is tombstoned', async () => {
+    const deviceId = 'mac-mini';
+    const writes: Array<{ sessionKey: string; text: string }> = [];
+    let resolveOldWrite!: (value: unknown) => void;
+    let text = '';
+    const hook = mountHook({
+      deviceId,
+      sessionKey: 'scope-old',
+      connected: true,
+      invoke: (async (_deviceId: string, channel: string, args: unknown[]) => {
+        if (channel === COMPOSER_DRAFT_GET_CHANNEL) return { sessionKey: args[0], revision: 0, draft: null };
+        const mut = args[0] as { sessionKey: string; text?: string };
+        writes.push({ sessionKey: mut.sessionKey, text: mut.text ?? '' });
+        if (mut.text === 'A') return new Promise<unknown>(resolve => { resolveOldWrite = resolve; });
+        return {
+          applied: true,
+          revision: 1,
+          draft: { sessionKey: mut.sessionKey, text: mut.text ?? '', attachments: [], revision: 1, updatedAt: 1000 },
+        };
+      }) as RemoteInvoke,
+      getCurrentText: () => text,
+      getCurrentAttachments: () => [],
+      onApplyRemoteText: next => { text = next; },
+      onApplyRemoteAttachments: () => {},
+      onRemoteCleared: () => { text = ''; },
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+    text = 'A';
+    hook.current.syncText('A');
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(writes).toEqual([{ sessionKey: 'scope-old', text: 'A' }]);
+
+    text = 'B';
+    hook.rerender({ sessionKey: 'scope-new' });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    hook.current.syncText('B');
+    await act(async () => { resolveOldWrite({ applied: false, draft: null, revision: 2, clearedAt: 2000 }); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+
+    expect(writes).toEqual([
+      { sessionKey: 'scope-old', text: 'A' },
+      { sessionKey: 'scope-new', text: 'B' },
+    ]);
+    expect(text).toBe('B');
+  });
+
+  it('replays a newer peer draft when a stale tombstone arrives for an unmounted write', async () => {
+    const deviceId = 'mac-mini';
+    const sessionKey = 'stale-tombstone-with-newer-peer';
+    const draft = (text: string, revision: number) => ({ sessionKey, text, revision, updatedAt: revision * 1000, attachments: [] });
+    let hostDraft = draft('initial', 1);
+    const writes: string[] = [];
+    let resolveWrite!: (value: unknown) => void;
+    const composers = Array.from({ length: 2 }, () => ({ text: '', result: undefined as UseSyncedComposerDraftResult | undefined }));
+    function Composer({ index }: { index: number }) {
+      const state = composers[index];
+      const invoke = async (_deviceId: string, channel: string, args: unknown[]) => {
+        if (channel === COMPOSER_DRAFT_GET_CHANNEL) return { sessionKey, revision: hostDraft.revision, draft: hostDraft };
+        const { text } = args[0] as { text: string };
+        writes.push(text);
+        if (index === 0) return new Promise(resolve => { resolveWrite = resolve; });
+        hostDraft = draft(text, hostDraft.revision + 1);
+        return { applied: true, revision: hostDraft.revision, draft: hostDraft };
+      };
+      state.result = useSyncedComposerDraft({
+        deviceId, sessionKey, connected: true, invoke: invoke as RemoteInvoke,
+        getCurrentText: () => state.text, getCurrentAttachments: () => [],
+        onApplyRemoteText: text => { state.text = text; },
+        onApplyRemoteAttachments: () => {}, onRemoteCleared: () => { state.text = ''; },
+      });
+      return null;
+    }
+    const render = (showWriter: boolean) => act(() => root.render(<>
+      {showWriter && <Composer key="writer" index={0} />}
+      <Composer key="retained" index={1} />
+    </>));
+
+    render(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    composers[0].text = 'A';
+    composers[0].result!.syncText('A');
+    render(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(writes).toEqual(['A']);
+
+    hostDraft = draft('C', 3);
+    act(() => emitPush(deviceId, { sessionKey, op: 'setText', draft: hostDraft, revision: 3, updatedAt: 3000 }));
+    expect(composers[1].text).toBe('C');
+
+    await act(async () => { resolveWrite({ applied: false, draft: null, revision: 2, clearedAt: 2000 }); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+    expect(composers[1].text).toBe('C');
+    expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({ text: 'C', revision: 3 });
+    expect(writes).toEqual(['A']);
+  });
+
   it.each(['ack-first', 'push-first'] as const)('writes only the latest queued edit across retained composers (%s)', async order => {
     const deviceId = 'mac-mini';
     const sessionKey = 'ordered-retained-writes';

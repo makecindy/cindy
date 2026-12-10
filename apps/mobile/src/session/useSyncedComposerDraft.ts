@@ -130,6 +130,7 @@ interface LocalDraftScope {
   submittedEdit?: PendingDraftText;
   failedEdit?: PendingDraftText;
   failedEditAttempts?: number;
+  failedEditBaseRevision?: number;
   latestRemote?: ComposerDraftRecord;
   outstanding: number;
   submittedText?: string;
@@ -168,6 +169,7 @@ function resetLocalDraftTextFailure(deviceId: string, sessionKey: string): void 
   if (!scope) return;
   delete scope.failedEdit;
   scope.failedEditAttempts = 0;
+  delete scope.failedEditBaseRevision;
 }
 
 function subscribeMobileAuthOwnerSafe(listener: () => void): () => void {
@@ -427,40 +429,74 @@ export function useSyncedComposerDraft(
     targetSessionKey: string,
     submitted: PendingDraftText,
     res: ComposerDraftMutateResult | null,
+    baseRevision: number,
   ) => {
     const key = localDraftScopeKey(targetDeviceId, targetSessionKey);
     const scope = localDraftScopes.get(key);
     if (!scope || scope.submittedEdit !== submitted) return false;
     delete scope.submittedEdit;
-    if (scope.textEdit !== submitted || !res || (!res.applied && res.draft === null && res.clearedAt !== undefined)) {
-      if (res && !res.applied && res.draft === null && res.clearedAt !== undefined && scope.textEdit === submitted) {
-        pendingTextRef.current = null;
-        forgetLocalDraftTextEdit(targetDeviceId, targetSessionKey);
+    const tombstone = Boolean(res && !res.applied && res.draft === null && res.clearedAt !== undefined);
+    if (scope.textEdit !== submitted || !res || tombstone) {
+      if (tombstone && res && scope.textEdit === submitted) {
         const current = readSyncedComposerDraftSync(targetDeviceId, targetSessionKey);
-        const revision = Math.max(current?.revision ?? 0, res.revision);
-        lastAppliedClearRevisionRef.current = Math.max(lastAppliedClearRevisionRef.current, revision);
-        noteClearedAt(res.clearedAt);
-        writeSyncedComposerDraft(targetDeviceId, targetSessionKey, null, { immediate: true });
-        notifyLocalComposerScope({
-          type: 'clear-started',
-          owner: authOwnerGeneration.getMobileAuthOwner(),
-          deviceId: targetDeviceId,
-          sessionKey: targetSessionKey,
-          initiator: composerInstanceRef.current,
-        });
+        const newerRemote = scope.latestRemote && scope.latestRemote.revision > res.revision
+          ? scope.latestRemote
+          : current && current.revision > res.revision && current.text.trim().length > 0
+            ? {
+                sessionKey: targetSessionKey,
+                text: current.text,
+                attachments: current.attachments,
+                revision: current.revision,
+                updatedAt: current.updatedAt,
+              }
+            : undefined;
+        delete scope.latestRemote;
+        forgetLocalDraftTextEdit(targetDeviceId, targetSessionKey);
+        if (optionsRef.current.deviceId === targetDeviceId && optionsRef.current.sessionKey === targetSessionKey) {
+          if (pendingTextRef.current === submitted) pendingTextRef.current = null;
+          lastAppliedClearRevisionRef.current = Math.max(lastAppliedClearRevisionRef.current, res.revision);
+          noteClearedAt(res.clearedAt);
+        }
+        const settledRevision = Math.max(res.revision, newerRemote?.revision ?? 0);
+        if (newerRemote) {
+          writeSyncedComposerDraft(targetDeviceId, targetSessionKey, {
+            ...(current ?? {
+              deviceId: targetDeviceId,
+              sessionKey: targetSessionKey,
+              attachments: [],
+              updatedAt: submitted.updatedAt,
+            }),
+            text: newerRemote.text,
+            attachments: newerRemote.attachments,
+            revision: settledRevision,
+            updatedAt: Math.max(current?.updatedAt ?? 0, newerRemote.updatedAt),
+            dirtyText: undefined,
+          }, { immediate: true });
+        } else {
+          writeSyncedComposerDraft(targetDeviceId, targetSessionKey, null, { immediate: true });
+          notifyLocalComposerScope({
+            type: 'clear-started',
+            owner: authOwnerGeneration.getMobileAuthOwner(),
+            deviceId: targetDeviceId,
+            sessionKey: targetSessionKey,
+            initiator: composerInstanceRef.current,
+          });
+        }
         notifyLocalComposerScope({
           type: 'clear-settled',
           owner: authOwnerGeneration.getMobileAuthOwner(),
           deviceId: targetDeviceId,
           sessionKey: targetSessionKey,
-          settledRevision: revision,
-          localClearRevision: revision,
+          settledRevision,
+          localClearRevision: res.revision,
+          ...(newerRemote ? { replay: { record: newerRemote, op: 'setText' as const } } : {}),
         });
       }
       if (!res && scope.textEdit === submitted) {
         scope.handoffEdit = submitted;
         scope.failedEdit = submitted;
         scope.failedEditAttempts = Math.min((scope.failedEditAttempts ?? 0) + 1, 2);
+        scope.failedEditBaseRevision = baseRevision;
       }
       releaseIdleDraftScope(key, scope);
       notifyLocalComposerScope({
@@ -468,7 +504,7 @@ export function useSyncedComposerDraft(
         owner: authOwnerGeneration.getMobileAuthOwner(),
         deviceId: targetDeviceId,
         sessionKey: targetSessionKey,
-        ...(res && !res.applied && res.draft === null && res.clearedAt !== undefined ? {} : { forceTextFlush: true }),
+        ...(tombstone ? {} : { forceTextFlush: true }),
       });
       return true;
     }
@@ -528,10 +564,10 @@ export function useSyncedComposerDraft(
       updatedAt: pending.updatedAt,
     }).then((res) => {
       if (scope.submittedText === pending.text) delete scope.submittedText;
-      settleSharedTextReceipt(targetDeviceId, targetSessionKey, pending, res);
+      settleSharedTextReceipt(targetDeviceId, targetSessionKey, pending, res, baseRevision);
     }).catch(() => {
       if (scope.submittedText === pending.text) delete scope.submittedText;
-      settleSharedTextReceipt(targetDeviceId, targetSessionKey, pending, null);
+      settleSharedTextReceipt(targetDeviceId, targetSessionKey, pending, null, baseRevision);
     });
   }, [getPendingText, invokeMutate, settleSharedTextReceipt]);
 
@@ -562,7 +598,8 @@ export function useSyncedComposerDraft(
       revisionRef.current = Math.max(revisionRef.current, record.revision);
       const retiredFailedEdit = Boolean(
         scope.failedEdit && (op === 'hydrate' || op === 'setText') &&
-        record.text.trim().length > 0 && record.text !== scope.failedEdit.text,
+        record.text.trim().length > 0 && record.text !== scope.failedEdit.text &&
+        record.revision > (scope.failedEditBaseRevision ?? -1),
       );
       if (retiredFailedEdit && scope.failedEdit) {
         if (pendingTextRef.current === scope.failedEdit) pendingTextRef.current = null;
@@ -570,6 +607,7 @@ export function useSyncedComposerDraft(
         delete scope.handoffEdit;
         delete scope.failedEdit;
         scope.failedEditAttempts = 0;
+        delete scope.failedEditBaseRevision;
       }
       const localPending = getPendingText(targetDeviceId, targetSessionKey);
       const sharedEdit = localDraftScopes.get(localDraftScopeKey(targetDeviceId, targetSessionKey))?.textEdit;
@@ -891,7 +929,7 @@ export function useSyncedComposerDraft(
         if (res?.applied || res?.draft) completedRevision = res.revision;
         const sharedWrite = localDraftScopes.get(scopeKey);
         if (res && scopeEpochRef.current !== epoch && sharedWrite
-          && settleSharedTextReceipt(targetDeviceId, targetSessionKey, submittedPending, res)) {
+          && settleSharedTextReceipt(targetDeviceId, targetSessionKey, submittedPending, res, baseRevision)) {
           return;
         }
         if (
@@ -1003,6 +1041,7 @@ export function useSyncedComposerDraft(
           if (writeOutcomeUncertain && submittedPending && writeScope.textEdit === submittedPending) {
             writeScope.failedEdit = submittedPending;
             writeScope.failedEditAttempts = Math.min((writeScope.failedEditAttempts ?? 0) + 1, 2);
+            writeScope.failedEditBaseRevision = revisionRef.current;
             if (writeScope.failedEditAttempts < 2) writeScope.handoffEdit = submittedPending;
           }
           releaseIdleDraftScope(scopeKey, writeScope);
