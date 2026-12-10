@@ -4,6 +4,8 @@ import type { MobileHomeDeviceFilterItem, MobileHomeProjectGroup } from '@/sessi
 import { buildHomeProjectMachineIdentities } from '@/session/homeProjectMachineIdentity';
 
 const connected = {
+  status: 'online' as const,
+  network: 'available' as const,
   getPresenceAvailability: (_deviceId: string): boolean | null => true,
   unresponsiveDevices: new Set<string>(),
   revokedDevices: new Set<string>(),
@@ -74,10 +76,12 @@ describe('project machine identity parity with Desktop', () => {
   });
 
   it.each([
-    ['unknown presence', { getPresenceAvailability: (): boolean | null => null }, false],
-    ['offline or remote disabled', { getPresenceAvailability: (): boolean | null => false }, true],
-    ['unresponsive host', { unresponsiveDevices: new Set(['mac']) }, true],
-    ['revoked host', { revokedDevices: new Set(['mac']) }, true],
+    ['unknown presence', { getPresenceAvailability: (): null => null }, false],
+    ['offline or remote disabled', { getPresenceAvailability: (): false => false }, true],
+    ['transient RPC failures with an online host', { unresponsiveDevices: new Set(['mac']) }, false],
+    ['stale offline presence while the relay reconnects', { status: 'connecting', getPresenceAvailability: (): false => false }, false],
+    ['stale offline presence while the phone is offline', { network: 'unavailable', getPresenceAvailability: (): false => false }, false],
+    ['revoked host even while reconnecting', { status: 'connecting', revokedDevices: new Set(['mac']) }, true],
   ] as const)('uses shared evidence for %s even while the roster says ready', (_label, evidence, disconnected) => {
     const home = {
       projects: [project('a', 'mac', 'MacBook')],

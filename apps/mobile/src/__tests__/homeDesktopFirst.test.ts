@@ -172,7 +172,8 @@ describe('mobile Home connection feedback', () => {
       source.indexOf('const disconnectedDeviceIds = useMemo('),
       source.indexOf('const runningSessionIdsRaw = useMemo('),
     );
-    expect(disconnectedBlock).toContain("network !== 'unavailable' && status === 'online' && getPresenceAvailability(id) === false");
+    expect(disconnectedBlock).toContain('const connection = { network, status, getPresenceAvailability, revokedDevices };');
+    expect(disconnectedBlock).toContain('if (isHomeDeviceDisconnected(deviceId, connection)) ids.add(deviceId);');
     expect(disconnectedBlock).not.toMatch(/device.online|unresponsiveDevices/);
     expect(source).toContain('const offline = Boolean(item.deviceId && disconnectedDeviceIds.has(item.deviceId));');
   });

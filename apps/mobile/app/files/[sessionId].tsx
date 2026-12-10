@@ -49,6 +49,7 @@ import { simpleScreenSafeAreaEdges, usesNativeStackHeader } from '@/platform/chr
 import { FileBrowserSegmentedControl } from '@/session/FileBrowserSegmentedControl';
 import { useGuardedPush } from '@/utils/useGuardedPush';
 import { ConnectionBanner, useShowConnectionBanner } from '@/components/ConnectionBanner';
+import { resolveVisibleConnectionError } from '@/components/connectionBannerVisibility';
 import { QuietSyncIndicator } from '@/components/QuietSyncIndicator';
 import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
 import { goBackGuarded } from '@/utils/backGuard';
@@ -170,7 +171,6 @@ function RemoteFileBrowserContent() {
   const [error, setError] = useState<string | null>(null);
   const unresponsiveDevices = useUnresponsiveDevices();
   const deviceUnresponsive = !!deviceId && unresponsiveDevices.has(deviceId);
-  const showConnectionBanner = useShowConnectionBanner(status, error, connectionIssue, deviceUnresponsive);
   const showCachedHistoryNotice = localNetworkStatus !== 'unavailable'
     && shouldShowCachedHistoryNotice(status, getPresenceAvailability(deviceId));
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
@@ -205,6 +205,14 @@ function RemoteFileBrowserContent() {
     : null;
   const searchReady = Boolean(deviceId && workdir) && status === 'online' && localNetworkStatus !== 'unavailable'
     && !showCachedHistoryNotice && !deviceUnresponsive;
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [searchRetry, setSearchRetry] = useState(0);
+  const visibleDirectoryError = resolveVisibleConnectionError(error, deviceUnresponsive);
+  const visibleSearchError = searchOpen && searchReady
+    ? resolveVisibleConnectionError(searchError, deviceUnresponsive)
+    : null;
+  const bannerError = visibleDirectoryError ?? visibleSearchError;
+  const showConnectionBanner = useShowConnectionBanner(status, bannerError, connectionIssue, deviceUnresponsive);
 
   const loadSeqRef = useRef(0);
   const rawEntriesRef = useRef<ReturnType<typeof normalizeRemoteOpDirEntries>>([]);
@@ -663,6 +671,7 @@ function RemoteFileBrowserContent() {
     let cancelled = false;
     const silent = hasFileIndexRef.current;
     if (!silent) setNameSearchFailed(false);
+    setSearchError(null);
     void withTransientRemoteRetry(async () => {
       if (cancelled) return null;
       await openLink(deviceId);
@@ -672,10 +681,10 @@ function RemoteFileBrowserContent() {
     }).catch((err) => {
       if (cancelled || silent) return;
       setNameSearchFailed(true);
-      setError(formatRemoteError(err));
+      setSearchError(formatRemoteError(err));
     });
     return () => { cancelled = true; };
-  }, [connectionEpoch, deviceId, lastSyncedAt, maker, openLink, searchMode, searchOpen, searchReady, workdir]));
+  }, [connectionEpoch, deviceId, lastSyncedAt, maker, openLink, searchMode, searchOpen, searchReady, searchRetry, workdir]));
 
   const searchMatches = useMemo(
     () => (searchOpen && searchMode === 'name' && fileIndex ? filterFileNameMatches(fileIndex.files, query) : []),
@@ -685,6 +694,7 @@ function RemoteFileBrowserContent() {
   useFocusEffect(useCallback(() => {
     if (!searchOpen || searchMode !== 'content' || !searchReady || searchQuery.length < 2) return;
     let cancelled = false;
+    setSearchError(null);
     setContentSearch((previous) => previous?.key === contentKey && previous.result ? previous : null);
     const timer = setTimeout(() => {
       void withTransientRemoteRetry(async () => {
@@ -698,14 +708,14 @@ function RemoteFileBrowserContent() {
         .catch((err) => {
           if (cancelled) return;
           setContentSearch((previous) => previous?.key === contentKey && previous.result ? previous : { key: contentKey, result: null });
-          setError(formatRemoteError(err));
+          setSearchError(formatRemoteError(err));
         });
     }, 450);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [connectionEpoch, contentKey, deviceId, maker, openLink, searchMode, searchOpen, searchQuery, searchReady, workdir]));
+  }, [connectionEpoch, contentKey, deviceId, maker, openLink, searchMode, searchOpen, searchQuery, searchReady, searchRetry, workdir]));
 
   const watchReloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useFocusEffect(
@@ -813,9 +823,16 @@ function RemoteFileBrowserContent() {
             setSearchOpen(false);
             setQuery('');
             setContentSearch(null);
+            setSearchError(null);
           }}
-          onChangeMode={setSearchMode}
-          onChangeQuery={setQuery}
+          onChangeMode={(mode) => {
+            if (mode !== searchMode) setSearchError(null);
+            setSearchMode(mode);
+          }}
+          onChangeQuery={(value) => {
+            if (searchMode === 'content' && value.trim() !== searchQuery) setSearchError(null);
+            setQuery(value);
+          }}
           query={query}
           workdirLabel={pathLevels[pathLevels.length - 1]?.label ?? ''}
         />
@@ -860,11 +877,14 @@ function RemoteFileBrowserContent() {
           cachedOnly={showCachedHistoryNotice}
           density="compact"
           deviceUnresponsive={deviceUnresponsive}
-          error={error}
+          error={bannerError}
           issue={connectionIssue}
           lastSyncedAt={lastSyncedAt}
           loading={loading}
-          onSync={() => void loadDirectory()}
+          onSync={() => {
+            if (!visibleDirectoryError && visibleSearchError) setSearchRetry((attempt) => attempt + 1);
+            else void loadDirectory();
+          }}
           status={status}
           variant="inline"
         />

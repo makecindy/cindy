@@ -1,5 +1,6 @@
 import { deviceDisplayName } from '@/device-link/deviceName';
 import type { DeviceLinkContextValue } from '@/device-link/DeviceLinkContext';
+import type { LocalNetworkStatus } from '@/device-link/localNetworkStatus';
 import type { MobileHomePresentation } from './mobileHome';
 
 export interface HomeProjectMachineIdentity {
@@ -9,10 +10,16 @@ export interface HomeProjectMachineIdentity {
   hideLabel: boolean;
 }
 
-type HomeProjectConnection = Pick<DeviceLinkContextValue, 'getPresenceAvailability'> & {
-  unresponsiveDevices: ReadonlySet<string>;
+type HomeProjectConnection = Pick<DeviceLinkContextValue, 'getPresenceAvailability' | 'status'> & {
+  network: LocalNetworkStatus;
   revokedDevices: ReadonlySet<string>;
 };
+
+export function isHomeDeviceDisconnected(deviceId: string, connection: HomeProjectConnection): boolean {
+  return connection.revokedDevices.has(deviceId)
+    || (connection.network !== 'unavailable' && connection.status === 'online'
+      && connection.getPresenceAvailability(deviceId) === false);
+}
 
 export function buildHomeProjectMachineIdentities(
   home: Pick<MobileHomePresentation, 'projects' | 'deviceFilters' | 'selectedDeviceId'>,
@@ -31,9 +38,7 @@ export function buildHomeProjectMachineIdentities(
     identities.set(project.key, {
       deviceId: project.deviceId,
       displayLabel: deviceDisplayName(project.deviceId, name, devices),
-      disconnected: connection.getPresenceAvailability(project.deviceId) === false
-        || connection.unresponsiveDevices.has(project.deviceId)
-        || connection.revokedDevices.has(project.deviceId),
+      disconnected: isHomeDeviceDisconnected(project.deviceId, connection),
       hideLabel: groupedByDevice || home.selectedDeviceId === project.deviceId,
     });
   }
