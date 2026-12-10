@@ -316,7 +316,7 @@ export function ErrorBanner({
     && error === 'LAZY_CREATE_FAILED: codex not authenticated: no_oauth';
   const localStartupAuthProvider = codexStartupAuthBlocked && isLocalAuthSession
     && queueHeadRoute?.agentKind === 'codex' && !queueHeadRoute.agentDeviceId && !queueHeadRoute.remoteHostId
-    && queueHeadRoute.providerId === normalizedProviderId && normalizedProviderId === authProviderId
+    && queueHeadRoute.providerId === normalizedProviderId && normalizedProviderId === errorSourceProviderId?.trim()
     && hasExplicitOpenAiProvider ? normalizedProviderId : null;
   const isOpenAiAuthFailure = isOpenAiConnectionExpired || isCodexLocalOAuthAuthMissing;
   const {
