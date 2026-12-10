@@ -1213,7 +1213,7 @@
       "scrollHint": "선택 영역에서 위아래로 스크롤하거나 자동 스크롤을 선택하세요",
       "recordHint": "미리 보기에 그린 주석은 녹화에 포함됩니다.",
       "format": "형식",
-      "videoFormat": "동영상 (WebM)",
+      "videoFormat": "동영상 (MP4)",
       "prepareHint": "시작을 누르면 3초 후 녹화됩니다.",
       "countdown": "{{count}}초 후 녹화 시작",
       "systemAudio": "스피커",
@@ -5021,7 +5021,14 @@
           "writeFailed": "실행 위치를 저장하지 못했습니다. 다시 시도해 주세요."
         },
         "sameAccountConnections": "이 계정의 저장된 연결",
-        "sameAccountConnectionsHint": "같은 계정은 한 번만 표시됩니다. 연결을 선택하면 관리할 설정만 바뀌며 기존 작업의 연결은 유지됩니다."
+        "sameAccountConnectionsHint": "같은 계정은 한 번만 표시됩니다. 연결을 선택하면 관리할 설정만 바뀌며 기존 작업의 연결은 유지됩니다.",
+        "googleAiPlan": {
+          "title": "Google AI Pro / Ultra 월간 API 크레딧",
+          "description": "개인 구독자는 AI Studio에서 월 $10(Pro) 또는 $40–$100(Ultra) API 크레딧을 받을 수 있으며, 잔액은 Google Cloud Billing에서 확인할 수 있습니다.",
+          "viewBilling": "결제 및 잔액 보기",
+          "openAntigravity": "Antigravity 열기",
+          "connectAntigravity": "Antigravity 구독 연결"
+        }
       },
       "detect": {
         "groupLabel": "이 기기에서 감지됨",
@@ -5130,7 +5137,48 @@
           "signInWithGoogle": "Google 계정으로 로그인",
           "addAnotherAccount": "다른 Google 계정으로 로그인",
           "signingInHint": "열린 브라우저 창에서 Google 로그인을 완료하세요.",
-          "cliSetupHint": "아래에서 로컬 Antigravity CLI를 설치하면 자동으로 Google 로그인으로 넘어갑니다."
+          "cliSetupHint": "아래에서 로컬 Antigravity CLI를 설치하면 자동으로 Google 로그인으로 넘어갑니다.",
+          "planSubtitle": "Google AI Pro 또는 Ultra 구독을 연결할 방식을 선택하세요.",
+          "pathGroupLabel": "Google AI 구독 연결 방식",
+          "recommendedBadge": "추천",
+          "perMonth": "/ 월",
+          "pathAntigravity": {
+            "title": "Antigravity 플러그인",
+            "desc": "Google AI 구독 주간 할당량을 다중 계정 풀과 함께 바로 사용합니다.",
+            "point1": "더 높은 주간 할당량 · 7일 재인증 불필요",
+            "point2": "웹 검색 및 이미지 생성 지원"
+          },
+          "pathApiCredits": {
+            "title": "월간 API 크레딧",
+            "desc": "Pro / Ultra에 포함된 월간 Google Cloud 크레딧을 유료 API key에 연결해 모든 내장 엔진에서 사용합니다.",
+            "point1": "Pro $10 · Ultra 월 $40 / $100",
+            "point2": "CLI 설치 불필요 · 모든 내장 엔진에서 사용 가능"
+          },
+          "setupSteps": {
+            "plugin": "공식 플러그인 설치",
+            "cli": "로컬 CLI 확인",
+            "signIn": "Google 로그인"
+          },
+          "creditsTier": {
+            "pro": "Google AI Pro",
+            "ultra5x": "AI Ultra (5x)",
+            "ultra20x": "AI Ultra (20x)"
+          },
+          "creditsSteps": {
+            "claimTitle": "AI Studio에서 월간 Google Cloud 크레딧 받기",
+            "claimDesc": "Cloud Billing 계정을 연결합니다(Prepay 최소 $5 충전 후 12개월 유효한 프로모션 크레딧이 먼저 차감됩니다).",
+            "keyTitle": "유료 Gemini API key 생성 또는 복사",
+            "keyDesc": "해당 결제 계정에 연결된 동일 프로젝트의 API key를 사용하세요.",
+            "connectTitle": "Cindy에 API key 입력",
+            "connectDesc": "Pi, Claude Code, Codex에서 Gemini 4와 이미지 생성·검색을 바로 사용할 수 있습니다."
+          },
+          "claimCreditsAction": "월간 크레딧 받기",
+          "continueApiKey": "API key 입력으로 계속"
+        },
+        "googleGeminiApi": {
+          "planHintTitle": "Google AI Pro 또는 Ultra 구독 중이신가요?",
+          "planHintDesc": "개인 Pro는 월 $10, Ultra는 월 $40 / $100의 Gemini API 크레딧이 포함됩니다(각 12개월 유효). 유료 API key를 입력하면 모든 내장 엔진에서 바로 사용할 수 있습니다.",
+          "switchToAntigravity": "Antigravity 플러그인으로 전환"
         }
       },
       "local": {
@@ -16166,7 +16214,14 @@
           "earlierSteps_one": "… 이전 {{count}}개 항목은 표시하지 않았습니다",
           "earlierSteps_other": "… 이전 {{count}}개 항목은 표시하지 않았습니다",
           "recordTitle_one": "진행 기록 · {{count}}개 · {{elapsed}}",
-          "recordTitle_other": "진행 기록 · {{count}}개 · {{elapsed}}"
+          "recordTitle_other": "진행 기록 · {{count}}개 · {{elapsed}}",
+          "planOmittedBefore_one": "… 이전 {{count}}개 항목 숨김",
+          "planOmittedBefore_other": "… 이전 {{count}}개 항목 숨김",
+          "planOmittedAfter_one": "… 이후 {{count}}개 항목 숨김",
+          "planOmittedAfter_other": "… 이후 {{count}}개 항목 숨김",
+          "planRecordTitle": "진행 기록 · {{completed}}/{{total}} · {{elapsed}}",
+          "recordTitleWithPlan_one": "진행 기록 · {{completed}}/{{total}} · {{count}}개 · {{elapsed}}",
+          "recordTitleWithPlan_other": "진행 기록 · {{completed}}/{{total}} · {{count}}개 · {{elapsed}}"
         },
         "images": {
           "notSent_one": "이미지 {{count}}개를 첨부 파일로 보내지 못했습니다.",
@@ -20236,6 +20291,7 @@
         "custom": "프로젝트 행 끌기"
       },
       "filterCreatorsHeading": "동반자",
+      "showTeammateTasks": "동반자 작업 표시",
       "filterCreatorsAny": "전체",
       "hideHeading": "숨기기",
       "hideOptions": {
@@ -26775,6 +26831,8 @@
     "refresh": "할당량 새로고침"
   },
   "subscriptionAccounts": {
+    "readingUsage": "남은 할당량을 읽는 중…",
+    "usageTimedOut": "남은 할당량을 읽는 시간이 초과되었습니다",
     "refreshUsage": "남은 할당량 새로고침",
     "managementUnavailable": "이 창에서는 구독 계정을 관리할 수 없습니다.",
     "pluginLoginTimeout": "로그인 시간이 초과되었습니다. 다시 로그인하세요.",

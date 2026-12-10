@@ -1219,7 +1219,7 @@
       "scrollHint": "Scrolle in der Auswahl nach oben oder unten oder wähle „Automatisch scrollen“.",
       "recordHint": "Zeichne auf der Vorschau, um die Aufnahme mit Anmerkungen zu versehen.",
       "format": "Format",
-      "videoFormat": "Video (WebM)",
+      "videoFormat": "Video (MP4)",
       "prepareHint": "Startet nach einem 3-Sekunden-Countdown.",
       "countdown": "Aufnahme startet in {{count}}",
       "systemAudio": "Lautsprecher",
@@ -5083,7 +5083,14 @@
           "writeFailed": "Der Ausführungsort konnte nicht gespeichert werden. Bitte versuche es erneut."
         },
         "sameAccountConnections": "Gespeicherte Verbindungen für dieses Konto",
-        "sameAccountConnectionsHint": "Dieses Konto wird nur einmal angezeigt. Die Auswahl einer Verbindung ändert nur die verwalteten Einstellungen; bestehende Aufgaben behalten ihre Verbindung."
+        "sameAccountConnectionsHint": "Dieses Konto wird nur einmal angezeigt. Die Auswahl einer Verbindung ändert nur die verwalteten Einstellungen; bestehende Aufgaben behalten ihre Verbindung.",
+        "googleAiPlan": {
+          "title": "Monatliche API-Credits für Google AI Pro / Ultra",
+          "description": "Löse $10/Monat (Pro) oder $40–$100/Monat (Ultra) in AI Studio für kostenpflichtige Gemini API-Keys ein; Guthaben findest du in Google Cloud Billing.",
+          "viewBilling": "Abrechnung & Guthaben",
+          "openAntigravity": "Antigravity öffnen",
+          "connectAntigravity": "Antigravity-Abo verbinden"
+        }
       },
       "detect": {
         "groupLabel": "Auf diesem Gerät erkannt",
@@ -5192,7 +5199,48 @@
           "signInWithGoogle": "Mit Google anmelden",
           "addAnotherAccount": "Weiteres Google-Konto anmelden",
           "signingInHint": "Schließe die Google-Anmeldung im geöffneten Browserfenster ab.",
-          "cliSetupHint": "Installiere unten die lokale Antigravity-CLI, um automatisch zur Google-Anmeldung weiterzugehen."
+          "cliSetupHint": "Installiere unten die lokale Antigravity-CLI, um automatisch zur Google-Anmeldung weiterzugehen.",
+          "planSubtitle": "Wähle aus, wie dein Google AI Pro- oder Ultra-Abo verbunden werden soll.",
+          "pathGroupLabel": "Verbindungsmethode für Google AI-Abo",
+          "recommendedBadge": "Empfohlen",
+          "perMonth": "/ Mon.",
+          "pathAntigravity": {
+            "title": "Antigravity-Plugin",
+            "desc": "Nutze das wöchentliche Kontingent deines Google AI-Abos direkt mit Multi-Account-Pools.",
+            "point1": "Höheres Wochenkontingent · Kein 7-Tage-Reconnect",
+            "point2": "Inklusive Websuche und Bilderzeugung"
+          },
+          "pathApiCredits": {
+            "title": "Monatliche API-Credits",
+            "desc": "Löse monatliche Pro- oder Ultra-Credits mit einem kostenpflichtigen API-Key für alle integrierten Engines ein.",
+            "point1": "Pro $10 · Ultra $40 / $100 pro Monat",
+            "point2": "Keine CLI nötig · Für alle integrierten Engines"
+          },
+          "setupSteps": {
+            "plugin": "Offizielles Plugin installieren",
+            "cli": "Lokale CLI prüfen",
+            "signIn": "Mit Google anmelden"
+          },
+          "creditsTier": {
+            "pro": "Google AI Pro",
+            "ultra5x": "AI Ultra (5x)",
+            "ultra20x": "AI Ultra (20x)"
+          },
+          "creditsSteps": {
+            "claimTitle": "Monatliche Google Cloud Credits in AI Studio einlösen",
+            "claimDesc": "Verknüpfe ein Cloud-Rechnungskonto (Prepay ab $5; monatliche Gutschriften gelten 12 Monate und werden zuerst verbraucht).",
+            "keyTitle": "Kostenpflichtigen Gemini API-Key erstellen oder kopieren",
+            "keyDesc": "Nutze einen Key aus demselben Projekt, das mit diesem Rechnungskonto verknüpft ist.",
+            "connectTitle": "API-Key in Cindy einfügen",
+            "connectDesc": "Nutze Gemini 4 in Pi, Claude Code und Codex inklusive Bilderzeugung und Suche."
+          },
+          "claimCreditsAction": "Monatliche Credits einlösen",
+          "continueApiKey": "Weiter zum API-Key"
+        },
+        "googleGeminiApi": {
+          "planHintTitle": "Du hast ein Google AI Pro- oder Ultra-Abo?",
+          "planHintDesc": "Persönliche Pro-Abos enthalten $10/Monat und Ultra-Abos $40 oder $100/Monat an Gemini API-Credits (jeweils 12 Monate gültig). Mit einem kostenpflichtigen API-Key direkt in allen integrierten Engines nutzbar.",
+          "switchToAntigravity": "Stattdessen Antigravity-Plugin nutzen"
         }
       },
       "local": {
@@ -16251,7 +16299,14 @@
           "earlierSteps_one": "… {{count}} früherer Schritt nicht angezeigt",
           "earlierSteps_other": "… {{count}} frühere Schritte nicht angezeigt",
           "recordTitle_one": "Verlauf · {{count}} Schritt · {{elapsed}}",
-          "recordTitle_other": "Verlauf · {{count}} Schritte · {{elapsed}}"
+          "recordTitle_other": "Verlauf · {{count}} Schritte · {{elapsed}}",
+          "planOmittedBefore_one": "… {{count}} früherer Schritt ausgeblendet",
+          "planOmittedBefore_other": "… {{count}} frühere Schritte ausgeblendet",
+          "planOmittedAfter_one": "… {{count}} weiterer Schritt ausgeblendet",
+          "planOmittedAfter_other": "… {{count}} weitere Schritte ausgeblendet",
+          "planRecordTitle": "Verlauf · {{completed}}/{{total}} · {{elapsed}}",
+          "recordTitleWithPlan_one": "Verlauf · {{completed}}/{{total}} · {{count}} Schritt · {{elapsed}}",
+          "recordTitleWithPlan_other": "Verlauf · {{completed}}/{{total}} · {{count}} Schritte · {{elapsed}}"
         },
         "images": {
           "notSent_one": "{{count}} Bild konnte nicht als Anhang gesendet werden.",
@@ -20347,6 +20402,7 @@
         "custom": "Projektzeilen ziehen"
       },
       "filterCreatorsHeading": "Freunde",
+      "showTeammateTasks": "Aufgaben von Freunden anzeigen",
       "filterCreatorsAny": "Alle",
       "hideHeading": "Ausblenden",
       "hideOptions": {
@@ -26930,6 +26986,8 @@
     "refresh": "Kontingent aktualisieren"
   },
   "subscriptionAccounts": {
+    "readingUsage": "Verbleibendes Kontingent wird abgerufen…",
+    "usageTimedOut": "Zeitüberschreitung beim Abrufen des Kontingents",
     "refreshUsage": "Verbleibendes Kontingent aktualisieren",
     "managementUnavailable": "Abonnementkonten können in diesem Fenster nicht verwaltet werden.",
     "pluginLoginTimeout": "Die Anmeldung hat zu lange gedauert. Melde dich erneut an.",

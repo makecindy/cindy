@@ -1237,7 +1237,7 @@
       "scrollHint": "Desplázate hacia arriba o hacia abajo en la selección, o elige Desplazamiento automático.",
       "recordHint": "Dibuja sobre la vista previa para anotar la grabación.",
       "format": "Formato",
-      "videoFormat": "Vídeo (WebM)",
+      "videoFormat": "Vídeo (MP4)",
       "prepareHint": "Comienza después de una cuenta regresiva de 3 segundos.",
       "countdown": "La grabación comienza en {{count}}",
       "systemAudio": "Altavoz",
@@ -5160,7 +5160,14 @@
           "writeFailed": "No se pudo guardar dónde se ejecuta este proveedor. Inténtalo de nuevo."
         },
         "sameAccountConnections": "Conexiones guardadas de esta cuenta",
-        "sameAccountConnectionsHint": "La cuenta aparece una sola vez. Elegir una conexión solo cambia los ajustes que gestionas; las tareas existentes conservan su conexión."
+        "sameAccountConnectionsHint": "La cuenta aparece una sola vez. Elegir una conexión solo cambia los ajustes que gestionas; las tareas existentes conservan su conexión.",
+        "googleAiPlan": {
+          "title": "Créditos mensuales de API para Google AI Pro / Ultra",
+          "description": "Canjea $10/mes (Pro) o $40–$100/mes (Ultra) en AI Studio para claves API de Gemini de pago; consulta el saldo restante en Google Cloud Billing.",
+          "viewBilling": "Ver facturación y saldo",
+          "openAntigravity": "Abrir Antigravity",
+          "connectAntigravity": "Conectar suscripción Antigravity"
+        }
       },
       "detect": {
         "groupLabel": "Detectado en este dispositivo",
@@ -5269,7 +5276,48 @@
           "signInWithGoogle": "Iniciar sesión con Google",
           "addAnotherAccount": "Iniciar sesión con otra cuenta de Google",
           "signingInHint": "Completa el inicio de sesión de Google en la ventana del navegador.",
-          "cliSetupHint": "Instala la CLI local de Antigravity abajo para pasar automáticamente al inicio de sesión de Google."
+          "cliSetupHint": "Instala la CLI local de Antigravity abajo para pasar automáticamente al inicio de sesión de Google.",
+          "planSubtitle": "Elige cómo conectar tu suscripción de Google AI Pro o Ultra.",
+          "pathGroupLabel": "Método de conexión de suscripción de Google AI",
+          "recommendedBadge": "Recomendado",
+          "perMonth": "/ mes",
+          "pathAntigravity": {
+            "title": "Complemento Antigravity",
+            "desc": "Usa directamente la cuota semanal de tu suscripción de Google AI con grupos de varias cuentas.",
+            "point1": "Mayor cuota semanal · Sin reconexión cada 7 días",
+            "point2": "Incluye búsqueda web y generación de imágenes"
+          },
+          "pathApiCredits": {
+            "title": "Créditos mensuales de API",
+            "desc": "Canjea los créditos mensuales de Google Cloud incluidos en Pro o Ultra con una clave API de pago.",
+            "point1": "Pro $10 · Ultra $40 / $100 al mes",
+            "point2": "Sin CLI · Compatible con todos los motores integrados"
+          },
+          "setupSteps": {
+            "plugin": "Instalar complemento oficial",
+            "cli": "Comprobar CLI local",
+            "signIn": "Iniciar sesión con Google"
+          },
+          "creditsTier": {
+            "pro": "Google AI Pro",
+            "ultra5x": "AI Ultra (5x)",
+            "ultra20x": "AI Ultra (20x)"
+          },
+          "creditsSteps": {
+            "claimTitle": "Canjea tus créditos mensuales de Google Cloud en AI Studio",
+            "claimDesc": "Vincula una cuenta de Cloud Billing (prepago desde $5; cada asignación dura 12 meses y se aplica primero).",
+            "keyTitle": "Crea o copia una clave API de Gemini de pago",
+            "keyDesc": "Usa una clave del mismo proyecto vinculado a esa cuenta de facturación.",
+            "connectTitle": "Pega tu clave API en Cindy",
+            "connectDesc": "Ejecuta Gemini 4 en Pi, Claude Code y Codex con búsqueda y generación de imágenes."
+          },
+          "claimCreditsAction": "Canjear créditos mensuales",
+          "continueApiKey": "Continuar para ingresar clave API"
+        },
+        "googleGeminiApi": {
+          "planHintTitle": "¿Tienes un plan Google AI Pro o Ultra?",
+          "planHintDesc": "Los planes personales incluyen $10/mes (Pro) o $40–$100/mes (Ultra) en créditos de la API de Gemini (vigencia de 12 meses). Ingresa una clave API de pago para usar todos los motores integrados.",
+          "switchToAntigravity": "Usar complemento Antigravity"
         }
       },
       "local": {
@@ -16405,7 +16453,17 @@
           "earlierSteps_many": "… {{count}} pasos anteriores no se muestran",
           "recordTitle_one": "Registro de actividad · {{count}} paso · {{elapsed}}",
           "recordTitle_other": "Registro de actividad · {{count}} pasos · {{elapsed}}",
-          "recordTitle_many": "Registro de actividad · {{count}} pasos · {{elapsed}}"
+          "recordTitle_many": "Registro de actividad · {{count}} pasos · {{elapsed}}",
+          "planOmittedBefore_one": "… {{count}} paso anterior oculto",
+          "planOmittedBefore_other": "… {{count}} pasos anteriores ocultos",
+          "planOmittedBefore_many": "… {{count}} pasos anteriores ocultos",
+          "planOmittedAfter_one": "… {{count}} paso más oculto",
+          "planOmittedAfter_other": "… {{count}} pasos más ocultos",
+          "planOmittedAfter_many": "… {{count}} pasos más ocultos",
+          "planRecordTitle": "Registro de actividad · {{completed}}/{{total}} · {{elapsed}}",
+          "recordTitleWithPlan_one": "Registro de actividad · {{completed}}/{{total}} · {{count}} paso · {{elapsed}}",
+          "recordTitleWithPlan_other": "Registro de actividad · {{completed}}/{{total}} · {{count}} pasos · {{elapsed}}",
+          "recordTitleWithPlan_many": "Registro de actividad · {{completed}}/{{total}} · {{count}} pasos · {{elapsed}}"
         },
         "images": {
           "notSent_one": "No se pudo enviar {{count}} imagen como archivo adjunto.",
@@ -20564,6 +20622,7 @@
         "custom": "Arrastra las filas"
       },
       "filterCreatorsHeading": "Amigos",
+      "showTeammateTasks": "Mostrar tareas de amigos",
       "filterCreatorsAny": "Todo",
       "hideHeading": "Ocultar",
       "hideOptions": {
@@ -27248,6 +27307,8 @@
     "refresh": "Actualizar cuota"
   },
   "subscriptionAccounts": {
+    "readingUsage": "Consultando la cuota restante…",
+    "usageTimedOut": "Se agotó el tiempo de consulta de la cuota",
     "refreshUsage": "Actualizar la cuota restante",
     "managementUnavailable": "Las cuentas de suscripción no se pueden gestionar en esta ventana.",
     "pluginLoginTimeout": "Se agotó el tiempo de inicio de sesión. Vuelve a intentarlo.",

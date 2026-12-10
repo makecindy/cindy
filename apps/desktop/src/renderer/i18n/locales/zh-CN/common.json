@@ -1213,7 +1213,7 @@
       "scrollHint": "在选区内向上或向下滚动，也可点击自动滚动",
       "recordHint": "在预览上绘制标注，标注会进入录像。",
       "format": "格式",
-      "videoFormat": "视频 (WebM)",
+      "videoFormat": "视频 (MP4)",
       "prepareHint": "点击开始后倒计时 3 秒。",
       "countdown": "{{count}} 秒后开始录制",
       "systemAudio": "扬声器",
@@ -5021,7 +5021,14 @@
           "writeFailed": "「运行于」未能保存，请重试"
         },
         "sameAccountConnections": "此账号的已保存连接",
-        "sameAccountConnectionsHint": "同一账号只显示一项。选择连接仅切换要管理的设置，已有任务保持原连接。"
+        "sameAccountConnectionsHint": "同一账号只显示一项。选择连接仅切换要管理的设置，已有任务保持原连接。",
+        "googleAiPlan": {
+          "title": "Google AI Pro / Ultra 月度 API credits",
+          "description": "个人订阅每月可在 AI Studio 领取 $10（Pro）或 $40–$100（Ultra）API credits，剩余余额可在 Google Cloud Billing 查看。",
+          "viewBilling": "查看账单与余额",
+          "openAntigravity": "查看 Antigravity",
+          "connectAntigravity": "连接 Antigravity 订阅"
+        }
       },
       "detect": {
         "groupLabel": "检测到本机 CLI",
@@ -5130,7 +5137,48 @@
           "signInWithGoogle": "用 Google 账号登录",
           "addAnotherAccount": "登录其他 Google 账号",
           "signingInHint": "请在打开的浏览器窗口中完成 Google 登录。",
-          "cliSetupHint": "在下方安装本机 Antigravity CLI 后，将自动进入 Google 登录。"
+          "cliSetupHint": "在下方安装本机 Antigravity CLI 后，将自动进入 Google 登录。",
+          "planSubtitle": "选择适合你 Google AI Pro / Ultra 订阅的接入方式。",
+          "pathGroupLabel": "Google AI 订阅接入方式",
+          "recommendedBadge": "推荐",
+          "perMonth": "/ 月",
+          "pathAntigravity": {
+            "title": "Antigravity 插件",
+            "desc": "直接使用 Google AI 订阅周配额，支持多账号池调度。",
+            "point1": "更高周配额 · 无需 7 天重连",
+            "point2": "支持联网搜索与生图"
+          },
+          "pathApiCredits": {
+            "title": "月度 API credits",
+            "desc": "领取 Pro / Ultra 自带月度 credits，绑定付费 API key 直连内置引擎。",
+            "point1": "Pro $10 · Ultra $40 / $100 每月",
+            "point2": "无需安装 CLI · 支持全部内置引擎"
+          },
+          "setupSteps": {
+            "plugin": "安装官方插件",
+            "cli": "检测本机 CLI",
+            "signIn": "Google 账号登录"
+          },
+          "creditsTier": {
+            "pro": "Google AI Pro",
+            "ultra5x": "AI Ultra (5x)",
+            "ultra20x": "AI Ultra (20x)"
+          },
+          "creditsSteps": {
+            "claimTitle": "在 Google AI Studio 领取月度 credits",
+            "claimDesc": "关联 Cloud Billing 结算账号（Prepay 最低 $5 激活，每笔有效期 12 个月并优先抵扣）。",
+            "keyTitle": "创建或复制付费 Gemini API key",
+            "keyDesc": "使用绑定了该结算账号的同一项目下的 API key。",
+            "connectTitle": "回到 Cindy 填入 API key",
+            "connectDesc": "即可在 Pi、Claude Code、Codex 中使用 Gemini 4，并支持生图与联网搜索。"
+          },
+          "claimCreditsAction": "领取月度 credits",
+          "continueApiKey": "继续填入 API key"
+        },
+        "googleGeminiApi": {
+          "planHintTitle": "已有 Google AI Pro / Ultra 订阅？",
+          "planHintDesc": "个人 Pro 每月含 $10、Ultra 每月含 $40 / $100 Gemini API credits（每笔有效期 12 个月）；填入付费 API key 即可直连所有内置引擎。",
+          "switchToAntigravity": "改用 Antigravity 插件"
         }
       },
       "local": {
@@ -16166,7 +16214,14 @@
           "earlierSteps_one": "… 更早的 {{count}} 项未列出",
           "earlierSteps_other": "… 更早的 {{count}} 项未列出",
           "recordTitle_one": "过程记录 · {{count}} 项 · {{elapsed}}",
-          "recordTitle_other": "过程记录 · {{count}} 项 · {{elapsed}}"
+          "recordTitle_other": "过程记录 · {{count}} 项 · {{elapsed}}",
+          "planOmittedBefore_one": "… 前面还有 {{count}} 项",
+          "planOmittedBefore_other": "… 前面还有 {{count}} 项",
+          "planOmittedAfter_one": "… 后面还有 {{count}} 项",
+          "planOmittedAfter_other": "… 后面还有 {{count}} 项",
+          "planRecordTitle": "过程记录 · {{completed}}/{{total}} · {{elapsed}}",
+          "recordTitleWithPlan_one": "过程记录 · {{completed}}/{{total}} · {{count}} 项 · {{elapsed}}",
+          "recordTitleWithPlan_other": "过程记录 · {{completed}}/{{total}} · {{count}} 项 · {{elapsed}}"
         },
         "images": {
           "notSent_one": "有 {{count}} 张图片未能作为附件发送。",
@@ -20236,6 +20291,7 @@
         "custom": "拖动项目行"
       },
       "filterCreatorsHeading": "伙伴",
+      "showTeammateTasks": "显示伙伴任务",
       "filterCreatorsAny": "全部",
       "hideHeading": "隐藏",
       "hideOptions": {
@@ -26775,6 +26831,8 @@
     "refresh": "刷新配额"
   },
   "subscriptionAccounts": {
+    "readingUsage": "正在读取余量…",
+    "usageTimedOut": "读取余量超时",
     "refreshUsage": "刷新余量",
     "managementUnavailable": "此窗口暂不支持管理订阅账号。",
     "pluginLoginTimeout": "登录超时，请重新登录。",
