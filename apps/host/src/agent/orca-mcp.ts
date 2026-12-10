@@ -20,6 +20,7 @@ import {
   type OrcaDiagnosticsDeps,
 } from '../../../desktop/src/main/maker-ipc/orcaDiagnostics.js';
 import { readLatestWorkerTurnError } from '../../../desktop/src/main/maker-ipc/orcaTurnErrorQuery.js';
+import { readOrcaReportRecord } from '../../../desktop/src/main/maker-ipc/orcaReportRecord.js';
 import { buildLocalProviderRoutingContext, localAvailableModels } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
 import { listPluginEngineViews, pluginEngineDescriptors } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { markKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.js';
@@ -43,7 +44,6 @@ interface OrcaMcpPorts {
   persistUserMessage(id: string, message: { clientId: string; content: string }): Promise<void>;
   wireSession: Parameters<typeof createOrcaWorkerBridgeMcpProvider>[0]['wireSession'];
   forwardRemoteWorkerTool?: Parameters<typeof createOrcaWorkerBridgeMcpProvider>[0]['forwardRemoteWorkerTool'];
-  broadcastWorkerChanged(id: string): void;
 }
 
 const log = createMakerLogger('host-orca-mcp');
@@ -87,6 +87,7 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
     }
   }
   const deps: OrcaMcpDeps = {
+    captureRosterReceipt: id => store.orcaTeamRosterNotes.captureReceipt(id),
     getWorkerBatchStore: createWorkerBatchStore(getCurrentDbClientSnapshot),
     startTeam: ({ leadSessionId, workerPermissionMode }) => fromLead(leadSessionId, () => orca.startTeam(leadSessionId, workerPermissionMode)),
     createWorker: params => fromLead(params.leadSessionId, async () => {
@@ -119,13 +120,13 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
     }),
     archiveWorker: params => fromLead(params.callerLeadSessionId, async check => {
       const result = await team.archiveWorker({ ...params, beforeArchive: async () => { check(); } });
-      if (result.ok) return { ...result, workerId: params.workerId };
+      if (result.ok) return { ...result, workerId: params.workerId, resolvedWorkerId: result.workerId };
       return { ...result, errorCode: result.errorCode === 'WORKER_NOT_FOUND' ? 'WORKER_NOT_FOUND' as const : 'INTERNAL' as const };
     }),
     updateWorker: params => fromLead(params.callerLeadSessionId, () => team.updateWorker(params)),
     endTeam: ({ leadSessionId }) => fromLead(leadSessionId, async () => {
       const result = await orca.endTeam(leadSessionId);
-      ports.broadcastWorkerChanged(leadSessionId);
+      orca.publishWorkerChanged(leadSessionId);
       return result;
     }),
     setWorkerRuntime: ({ callerLeadSessionId, workerId, expectedGeneration, patch }) =>
@@ -292,6 +293,13 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
       fromLead(leadSessionId, () => getOrcaWorkerDiagnosticStatusReadOnly(diagnostics, leadSessionId, workerId)),
     readWorker: ({ leadSessionId, workerId }) =>
       fromLead(leadSessionId, () => readOrcaWorkerOutputReadOnly(diagnostics, leadSessionId, workerId)),
+    readReport: ({ leadSessionId, reportId, offset }) =>
+      fromLead(leadSessionId, async () => {
+        const page = await readOrcaReportRecord({ leadSessionId, reportId, offset });
+        return page
+          ? { ok: true as const, page: { ...page } }
+          : { ok: false as const, errorCode: 'REPORT_NOT_FOUND' as const, message: '本任务里没有这个编号的回报。' };
+      }),
   };
 
   const bridge = createOrcaWorkerBridgeMcpProvider({
@@ -304,7 +312,7 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
       getWorkerLink: store.getWorkerLink,
       updateWorkerStatus: store.updateWorkerStatus,
       markKnownOrcaWorkerSession,
-      broadcastOrcaWorkerChanged: ports.broadcastWorkerChanged,
+      broadcastOrcaWorkerChanged: orca.publishWorkerChanged,
       logger: log,
     }),
     captureLocalWorkerReport: team.captureLocalWorkerReport,
@@ -319,6 +327,12 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
       return { ...page, items: page.items.map(item => ({ id: item.id,
         role: item.role === 'assistant' ? 'assistant' as const : 'user' as const,
         content: item.content, agentMeta: item.agentMeta, createdAt: item.createdAt })) };
+    },
+    async readLeadReport({ leadSessionId, reportId, offset }) {
+      const check = orca.captureAuthority();
+      const page = await readOrcaReportRecord({ leadSessionId, reportId, offset });
+      check();
+      return page ? { ...page } : null;
     },
     dispatchInterAgentMessage: async params => {
       const check = orca.captureAuthority();

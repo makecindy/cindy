@@ -44,9 +44,11 @@ export class MakerMemoryStore {
   private readonly logger: Logger;
   private initialized = false;
   private syncedFileStats: Map<string, { mtimeMs: number; size: number }> | null = null;
+  readonly config: MemoryConfig;
 
   constructor(private readonly deps: MakerMemoryStoreDeps) {
     const config = { ...DEFAULT_MEMORY_CONFIG, ...(deps.config ?? {}) };
+    this.config = config;
     this.storage = new MemoryStorage(
       deps.storageDir,
       config,
@@ -59,6 +61,11 @@ export class MakerMemoryStore {
 
   private assertScopeOk(): void {
     this.deps.scopeCheck?.();
+  }
+
+  async resolveFilename(type: WriteOptions['type'], name: string): Promise<string> {
+    this.assertScopeOk();
+    return this.storage.resolveFilename(type, name);
   }
 
   async init(): Promise<void> {
@@ -91,10 +98,10 @@ export class MakerMemoryStore {
     return records;
   }
 
-  async read(filename: string): Promise<MemoryRecord> {
+  async read(filename: string, opts?: { allowSeparatorFallback?: boolean }): Promise<MemoryRecord> {
     this.assertScopeOk();
     await this.init();
-    const rec = await this.storage.read(filename);
+    const rec = await this.storage.read(filename, opts);
     this.assertScopeOk();
     return rec;
   }
@@ -248,7 +255,7 @@ export class MakerMemoryStore {
       writeOpts.mode = 'create';
     }
     this.assertScopeOk();
-    const writeRes = await this.storage.write(writeOpts);
+    const writeRes = await this.storage.write(writeOpts, sourcesToDelete);
 
     const deleted: string[] = [];
     for (const src of sourcesToDelete) {

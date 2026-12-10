@@ -18,8 +18,10 @@ export interface AgentModelSource {
   permissionModes: Array<{ id: string; displayName: string }>;
 }
 
+type WorkspaceSnapshot = Pick<QueryResponsePayload, 'replyTarget'> & { workspaces: string[] };
+
 export interface QueryResponderDeps {
-  listWorkspaces: () => string[] | Promise<string[]>;
+  listWorkspaces: () => WorkspaceSnapshot | Promise<WorkspaceSnapshot>;
   listAgentModels: () => AgentModelSource[] | Promise<AgentModelSource[]>;
   listSessions?: () => QuerySessionEntry[] | Promise<QuerySessionEntry[]>;
   createSession?: (
@@ -38,7 +40,7 @@ export async function buildQueryResponse(
         kind: 'workspaces',
         ok: true,
         error: null,
-        workspaces: await deps.listWorkspaces(),
+        ...(await deps.listWorkspaces()),
       };
     }
     if (request.kind === 'sessions') {

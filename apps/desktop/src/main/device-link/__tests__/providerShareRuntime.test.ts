@@ -67,6 +67,8 @@ vi.mock('../remoteModelAccess.js', () => ({ remoteModelAccess: { allows: () => t
 vi.mock('../settings-store.desktop.js', () => ({ readDeviceLinkSettings: () => { state.settingsReads(); return { remoteControlEnabled: state.remoteControl, revokedControllers: state.revokedControllers }; } }));
 vi.mock('../providerShareApi.js', () => ({
   providerShareApi: {
+    preview: vi.fn(),
+    sendRequest: vi.fn(),
     listOwned: async () => {
       if (state.ownedError) throw new Error('offline');
       return state.ownedIncomplete ? Object.assign([...state.owned], { authorityIncomplete: true }) : state.owned;
@@ -148,13 +150,17 @@ import {
   resolveRemoteAgentTargetWhenReady,
   startProviderShareGuest,
   stopProviderShareGuest,
+  previewProviderShare,
+  sendProviderShareRequest,
   getReceivedSharesSnapshot,
   getReceivedShares,
   refreshReceivedShares,
   findReceivedShare,
   findReceivedShareForExecution,
   providerShareAccessEpoch,
+  receivedShareCredentialTrustInfo,
   skipsReceivedShareCredentialConsent,
+  trustReceivedShareCredentialConsent,
 } from '../providerShareGuest';
 import { captureProviderMetadataContinuityScope } from '../providerMetadataContinuity';
 import {
@@ -1313,6 +1319,59 @@ describe('provider share guest routing', () => {
     hostOnline: true, hostCapable: true,
   });
 
+  it.each(['preview', 'send'] as const)('reads the current membership after a same-region %s reports already joined', async (action) => {
+    startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+    await refreshReceivedShares('initial');
+    const oldList = Promise.withResolvers<ProviderShareReceived[]>();
+    const list = vi.spyOn(providerShareApi, 'listReceived').mockReturnValueOnce(oldList.promise);
+    const pendingRead = refreshReceivedShares('poll');
+    const membershipError = Object.assign(new Error('Already joined'), { code: 'PROVIDER_SHARE_ALREADY_MEMBER' });
+    const reply = Promise.withResolvers<void>();
+    const rejectMembership = async () => {
+      reply.resolve();
+      throw membershipError;
+    };
+    const invitation = { invitation: 'a'.repeat(43), server: 'https://device-link.cindy.app' };
+    if (action === 'send') {
+      vi.mocked(providerShareApi.preview).mockResolvedValueOnce({
+        ...received('active'), state: 'unused', expiresAt: '2027-01-01T00:00:00Z',
+      });
+      vi.mocked(providerShareApi.sendRequest).mockImplementationOnce(rejectMembership);
+    } else vi.mocked(providerShareApi.preview).mockImplementationOnce(rejectMembership);
+    state.received = [received('active')];
+    const joining = action === 'preview' ? previewProviderShare(invitation) : sendProviderShareRequest(invitation);
+    const result = expect(joining).rejects.toBe(membershipError);
+    await reply.promise;
+    await new Promise<void>(resolve => setImmediate(resolve));
+    oldList.resolve([]);
+    await Promise.all([pendingRead, result]);
+    expect(getReceivedSharesSnapshot().received).toEqual(state.received);
+    expect(findReceivedShare('share-1')?.memberId).toBe('m1');
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a late membership reply scoped to the guest who opened the link', async () => {
+    startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+    await refreshReceivedShares('initial');
+    const reply = Promise.withResolvers<never>();
+    const started = Promise.withResolvers<void>();
+    vi.mocked(providerShareApi.preview).mockImplementationOnce(() => {
+      started.resolve();
+      return reply.promise;
+    });
+    const result = previewProviderShare({ invitation: 'a'.repeat(43), server: 'https://device-link.cindy.app' });
+    await started.promise;
+    state.scope = 'cloud:other:2';
+    startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+    await refreshReceivedShares('new-account');
+    const list = vi.spyOn(providerShareApi, 'listReceived');
+    const readsBeforeReply = list.mock.calls.length;
+    reply.reject(Object.assign(new Error('Already joined'), { code: 'PROVIDER_SHARE_ALREADY_MEMBER' }));
+    await expect(result).rejects.toMatchObject({ code: 'DEVICE_LINK_NOT_CONNECTED' });
+    expect(list).toHaveBeenCalledTimes(readsBeforeReply);
+    expect(getReceivedSharesSnapshot()).toMatchObject({ ownerStamp: { dataOwnerId: state.scope }, received: [] });
+  });
+
   it.each(['success', 'denial'])('keeps guest routing after projection repair, discards a late %s and still applies a fresh pause', async outcome => {
     state.received = [received('active')];
     startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
@@ -1666,6 +1725,31 @@ describe('provider share guest routing', () => {
         retainedShareIds: new Set(['share-1']), isCurrent: () => true });
       expect(findReceivedShareForExecution('share-1')).not.toBeNull();
       expect(skipsReceivedShareCredentialConsent('share:share-1')).toBe(false);
+      expect(receivedShareCredentialTrustInfo('share:share-1')).toBeNull();
+      await expect(trustReceivedShareCredentialConsent('share:share-1')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    });
+
+    it('exposes verified trust metadata and persists share trust only while the share is active and confirmed', async () => {
+      state.received = [received('active')];
+      startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+      await refreshReceivedShares('test');
+
+      expect(receivedShareCredentialTrustInfo('share:share-1')).toEqual({
+        ownerName: 'Magi',
+        providerLabel: 'Anthropic',
+      });
+      expect(skipsReceivedShareCredentialConsent('share:share-1')).toBe(false);
+
+      await trustReceivedShareCredentialConsent('share:share-1');
+      await flushProviderShareGuestPrefs();
+      expect(skipsReceivedShareCredentialConsent('share:share-1')).toBe(true);
+      expect(isProviderShareCredentialConsentSkipped('share-1')).toBe(true);
+
+      state.received = [received('paused')];
+      await refreshReceivedShares('paused');
+      expect(receivedShareCredentialTrustInfo('share:share-1')).toBeNull();
+      await expect(trustReceivedShareCredentialConsent('share:share-1')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      await expect(trustReceivedShareCredentialConsent('not-a-share')).rejects.toMatchObject({ code: 'NOT_FOUND' });
     });
 
     it('survives a failed refresh and a pause, and goes away once the owner removed the share', async () => {
@@ -1986,6 +2070,46 @@ describe('provider share guest routing', () => {
     expect(findReceivedShareForExecution('share-1', { existingLease: true })).toBeNull();
     expect(() => resolveRemoteAgentTarget('share:share-1')).toThrow(/REMOTE_AGENT_SHARE_UNAVAILABLE/);
     await vi.waitFor(() => expect(changed.mock.calls.at(-1)?.[0]).toEqual([]));
+  });
+
+  it('requires a current same-source removal receipt and discards it when the share returns', async () => {
+    const row = received('active');
+    const list = vi.spyOn(providerShareApi, 'listReceived').mockImplementation(async () =>
+      Object.assign([row], { authoritySource: () => 'original' }));
+    try {
+      startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+      await refreshReceivedShares('initial-grant');
+      const confirmedAt = { wall: Date.now(), mono: performance.now() };
+      const snapshot = (sourceKey: string, shares: typeof row[], isCurrent = () => true, known = true) =>
+        publishProviderShareAuthorityObservation({ received: true, shareIds: new Set(), incomplete: false, isCurrent,
+          receivedList: { sourceKey, previousShareIds: new Set(known ? [row.shareId] : []), shares,
+            confirmedAt, previouslyListedShareIds: new Set(known ? [row.shareId] : []),
+            previousConfirmation: known ? confirmedAt : undefined } });
+      const target = providerShareAgentDeviceId(row.shareId);
+      snapshot('unrelated', []);
+      await expect(resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow('DEVICE_LINK_NOT_CONNECTED');
+      let current = true;
+      snapshot('original', [], () => current);
+      await expect(resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow('REMOTE_AGENT_SHARE_REMOVED');
+      current = false;
+      await expect(resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow('DEVICE_LINK_NOT_CONNECTED');
+      publishProviderShareAuthorityObservation({ received: true, shareIds: new Set(), incomplete: true,
+        unavailableSources: new Set(['unrelated']), isCurrent: () => true });
+      await expect(resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow('DEVICE_LINK_NOT_CONNECTED');
+      publishProviderShareAuthorityObservation({ received: true, shareIds: new Set(), incomplete: false, isCurrent: () => true,
+        receivedList: { sourceKey: 'original', shares: [], previousShareIds: new Set(), previouslyListedShareIds: new Set(),
+          previousConfirmation: confirmedAt, confirmedAt: { wall: Date.now(), mono: performance.now() } } });
+      await expect(resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow('REMOTE_AGENT_SHARE_REMOVED');
+      snapshot('original', [], () => true, false);
+      await expect(resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow('DEVICE_LINK_NOT_CONNECTED');
+      snapshot('original', []);
+      snapshot('replacement', [{ ...row, memberId: 'new-member' }]);
+      await expect(resolveRemoteAgentTargetWhenReady(target)).rejects.toThrow('DEVICE_LINK_NOT_CONNECTED');
+      snapshot('original', [{ ...row, memberId: 'new-member' }]);
+      list.mockResolvedValue(Object.assign([{ ...row, memberId: 'new-member' }], { authoritySource: () => 'original' }));
+      await refreshReceivedShares('reapproved');
+      expect(await resolveRemoteAgentTargetWhenReady(target)).toBe(providerShareHostPeer(row.shareId, row.hostDeviceId));
+    } finally { stopProviderShareGuest(); list.mockRestore(); }
   });
 
   it('retains a signed standby directory only for the affected share’s original budget', async () => {

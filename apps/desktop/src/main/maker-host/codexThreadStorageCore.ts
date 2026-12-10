@@ -1,4 +1,6 @@
 import path from 'node:path';
+import { realpathSync } from 'node:fs';
+import { isAppSessionBoundaryPending } from '../appSessionState.js';
 import type { activeOwnerScopeKey } from '../appSessionState.js';
 import type { CodexThreadLocations } from './codex-thread-locations.js';
 import type { createCodexLocalSessions } from './codexLocalSessionsCore.js';
@@ -10,6 +12,7 @@ export interface CodexThreadStoragePorts {
   codexAccountHome(providerId: string): string;
   CodexThreadLocations: typeof CodexThreadLocations;
   getCodexHome(): string;
+  locateDamagedCodexIndex: LocalSessions['locateDamagedCodexIndex'];
   readCodexThreadStorageForArchiveAsync: LocalSessions['readCodexThreadStorageForArchiveAsync'];
   prepareCodexRolloutForResume: LocalSessions['prepareCodexRolloutForResume'];
   prepareExternalCodexSessionForResume: LocalSessions['prepareExternalCodexSessionForResume'];
@@ -17,7 +20,28 @@ export interface CodexThreadStoragePorts {
 
 export function createCodexThreadStorage(ports: CodexThreadStoragePorts) {
   function ownerCodexThreadLocations(): CodexThreadLocations {
-    return new ports.CodexThreadLocations(path.join(ports.codexAccountHome('thread-index'), 'locations'), ports.prepareCodexRolloutForResume);
+    const owner = ports.activeOwnerScopeKey();
+    const ownerId = ports.getActiveAppSession().dataOwnerId;
+    const indexHome = ports.codexAccountHome('thread-index');
+    const check = () => {
+      if (isAppSessionBoundaryPending() || ports.activeOwnerScopeKey() !== owner || ports.codexAccountHome('thread-index') !== indexHome) {
+        throw new Error('Codex history owner changed');
+      }
+    };
+    const directory = path.join(indexHome, 'locations');
+    return new ports.CodexThreadLocations(directory, ports.prepareCodexRolloutForResume, {
+      locate: async id => ownerId ? ports.locateDamagedCodexIndex(id, ownerId, path.dirname(indexHome)) : undefined,
+      check,
+      checkDirectory: () => {
+        check();
+        const profile = path.dirname(ports.getCodexHome());
+        const relative = path.relative(profile, directory);
+        if (path.isAbsolute(relative) || relative.startsWith('..') ||
+            path.relative(path.join(realpathSync.native(profile), relative), realpathSync.native(directory)) !== '') {
+          throw new Error('Codex history index directory has changed');
+        }
+      },
+    });
   }
 
   async function readCodexThreadStorageReadOnly(threadId: string): Promise<

@@ -70,6 +70,7 @@ export function createHostCompanionAssembly(ports: {
   onProfileChanged?(botId: string): void;
   changed(): void;
   accountPreferenceChanged: RuntimePorts['accountPreferenceChanged'];
+  accountChangesResumed: RuntimePorts['accountChangesResumed'];
   log: CompanionLog;
   media?: RuntimePorts['media'];
 }) {
@@ -215,6 +216,7 @@ export function createHostCompanionAssembly(ports: {
         readDelivery: local.readDelivery,
         changed: ports.changed,
         accountPreferenceChanged: key => { if (current()) ports.accountPreferenceChanged(key); },
+        accountChangesResumed: missed => { if (current()) ports.accountChangesResumed(missed); },
         async removeRetired(botId, assertRetired) {
           await local.removeRetired(botId, assertRetired);
           if (!current()) return;
@@ -267,7 +269,8 @@ export function createHostSessionReader(companionCanRun: (botId: string) => bool
       groupReady: groupLane && groupCanStart?.(sessionId) === true,
       remoteHostId: task.remoteHostId, agentDeviceId: task.agentDeviceId, orcaRole: task.orcaRole, orcaRemoteLead: task.orcaRemoteLead,
       agentKind, model: task.model, workingDir: task.workingDir, workspaceKind: task.workspaceKind,
-      projectDir: task.projectDir,
+      projectDir: task.projectDir, worktreePath: task.worktreePath,
+      activeTurnStartedAt: task.activeTurnStartedAt, lastTurnEndedAt: task.lastTurnEndedAt,
       ...(groupLane ? { companion: { taskProjectDir: task.projectDir ?? (task.workspaceKind === 'project' ? task.workingDir : null) } } : {}),
       providerId: task.providerId, sdkSessionId: task.sdkSessionId,
       effort: task.effort, permissionMode: task.permissionMode, fastMode: task.fastMode, planModeEnabled: task.planModeEnabled,

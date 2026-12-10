@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { createHashRouter, MemoryRouter, RouterProvider, useNavigate } from 'react-router-dom';
+import { createHashRouter, MemoryRouter, RouterProvider, useLocation, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import path from 'node:path';
 
@@ -511,7 +511,7 @@ it('defers local catalog prewarming and hidden revisions until activation', asyn
   const view = (active: boolean) => <MemoryRouter initialEntries={['/plugins']}><GhostPluginPage active={active} /></MemoryRouter>;
   const warm = render(view(true));
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(300); });
   expect(query.mock.calls.some(([input]) => input.counts)).toBe(true);
   expect(query.mock.calls.filter(([input]) => !input.counts).map(([input]) => input.scope)).toEqual(['public']);
   const memory = pluginCatalogMemory(pluginCatalogOwnerKey('local', auth.dataOwnerId, auth.dataOwnerGeneration, 'en'), 'local');
@@ -520,15 +520,15 @@ it('defers local catalog prewarming and hidden revisions until activation', asyn
   query.mockClear();
   clock.mockReturnValue(131_000);
   const mounted = render(view(false));
-  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(300); });
   expect(query).not.toHaveBeenCalled();
   memory.catalogRevision += 1;
   mounted.rerender(view(false));
-  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(300); });
   expect(query).not.toHaveBeenCalled();
   expect(memory.browser.current.pages).toBe(pages);
   mounted.rerender(view(true));
-  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(300); });
   expect(query.mock.calls.filter(([input]) => !input.counts)).toHaveLength(1);
   expect(query.mock.calls.filter(([input]) => input.counts)).toHaveLength(1);
   const reads = query.mock.calls.length;
@@ -706,7 +706,18 @@ it.each([
   ] });
   patchDraft({ vendor });
   patchDraft({ workingDir: '/remote/project', deviceLinkDeviceId: 'remote-device', extraDirs: ['/unrelated'] });
-  render(page('/plugins'));
+  let capturedLocation: { pathname: string; state: unknown } = { pathname: '', state: null };
+  function LocationCapture() {
+    const loc = useLocation();
+    capturedLocation = { pathname: loc.pathname, state: loc.state };
+    return null;
+  }
+  render(
+    <MemoryRouter initialEntries={['/plugins']}>
+      <LocationCapture />
+      <GhostPluginPage />
+    </MemoryRouter>,
+  );
   fireEvent.keyDown(screen.getByRole('button', { name: 'settings.ghosts.page.addPluginAria' }), { key: 'ArrowDown' });
   fireEvent.click(await screen.findByRole('menuitem', { name: 'settings.ghosts.page.createWithCindy' }));
   await waitFor(() => expect(getDraft(NEW_MAKER_DRAFT_KEY)).toBeDefined());
@@ -720,7 +731,16 @@ it.each([
   expect(listAgentSkills).toHaveBeenCalledWith(agentKind, expect.not.objectContaining({ workingDir: '/remote/project' }));
   expect(draft.attachments).toEqual([]);
   expect(draft.focusAtEnd).toBe(true);
-  expect(getWorkspaceDraft()).toMatchObject({ workingDir: null, deviceLinkDeviceId: null, extraDirs: [] });
+  expect(capturedLocation.pathname).toBe('/cc-agent/new');
+  expect(capturedLocation.state).toMatchObject({
+    workspacePrompt: 'dialogue',
+    workspaceTargetRequest: {
+      deviceId: null,
+      deviceName: null,
+      workingDir: null,
+      explicitNoProject: true,
+    },
+  });
 });
 
 it.each(['missing', 'disabled', 'failed'] as const)('preserves the draft when the built-in creator is %s instead of falling back to a user Skill', async (state) => {

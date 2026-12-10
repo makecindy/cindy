@@ -137,6 +137,7 @@ export type {
   ModelRegistrySnapshotDecision,
 } from "./modelRegistry.js";
 export * from "./modelAccessBean.js";
+export * from "./realtimeEndpoints.js";
 export type {
   CatalogSourceConfig,
   CatalogIO,

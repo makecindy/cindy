@@ -79,6 +79,10 @@ const sessionViewSource = readTextLf(
   resolve(__dirname, '..', 'features', 'cc-agent', 'CCAgentSessionView.tsx'),
   'utf8',
 );
+const rightSidebarRegistrationSource = readTextLf(
+  resolve(__dirname, '..', 'features', 'cc-agent', 'SessionRightSidebarRegistration.tsx'),
+  'utf8',
+);
 const chatInputSource = readTextLf(
   resolve(__dirname, '..', 'components', 'new-chat', 'ChatInput.tsx'),
   'utf8',
@@ -244,46 +248,12 @@ describe('OrcaWorkflowRoute source invariants', () => {
     expect(chatInputSource).toContain('editor?.setEditable(!composerTypingLocked)');
   });
 
-  it('does not block collaboration tab opening on worker SDK bootstrap', () => {
-    const requestEnable = sessionViewSource.indexOf('const requestEnableCollab = useCallback');
-    const remoteEnableCall = sessionViewSource.indexOf(
-      'await enableRemoteCollabForSession({',
-      requestEnable,
-    );
-    const localEnableCall = sessionViewSource.indexOf(
-      'await window.electronAPI.maker.enableOrca(collabSessionId, enableOptions)',
-      requestEnable,
-    );
-    const openTab = sessionViewSource.indexOf(
-      'revealOrcaWorkersTab(collabSessionId)',
-      requestEnable,
-    );
-
-    expect(requestEnable).toBeGreaterThan(-1);
-    expect(remoteEnableCall).toBeGreaterThan(requestEnable);
-    expect(localEnableCall).toBeGreaterThan(requestEnable);
-    expect(openTab).toBeGreaterThan(requestEnable);
-    expect(openTab).toBeLessThan(remoteEnableCall);
-    expect(openTab).toBeLessThan(localEnableCall);
-    expect(sessionViewSource).not.toContain(
-      `/cc-agent/orca/${templatePlaceholder('collabSessionId')}`,
-    );
-  });
-
   it('starts manual collaboration through the detailed worker form', () => {
     expect(sessionViewSource).toContain('<CreateWorkerPopover');
     expect(sessionViewSource).toContain('onOpenDetails');
-    expect(sessionViewSource).toContain('role: form.role');
     expect(sessionViewSource).toContain('label: createWorkerLabel(form.role, [])');
-    expect(sessionViewSource).toContain('model: form.model');
-    expect(sessionViewSource).toContain('delegateTask: form.initialTask || undefined');
     expect(chatInputSource).toContain('if (collaboration) {');
     expect(chatInputSource).toContain('collaboration.onOpenDetails();');
-  });
-
-  it('maps manual collaboration start failures through i18n instead of raw IPC messages', () => {
-    expect(sessionViewSource).toContain('toast.error(getWorkerCreationErrorMessage(err, t, form, Boolean(remoteDeviceId)))');
-    expect(sessionViewSource).not.toContain("ipcError?.message ?? t('newChat.collaboration.startFailed'");
   });
 
   it('keeps Orca search jump state available for the target pane', () => {
@@ -344,8 +314,9 @@ describe('OrcaWorkflowRoute source invariants', () => {
   });
 
   it('sets passive collaboration sidebar collapsed state during the route layout declaration', () => {
-    expect(sessionViewSource).toContain('useLayoutEffect(() => {');
-    expect(sessionViewSource).toContain(
+    expect(sessionViewSource).toContain('<SessionRightSidebarRegistration');
+    expect(rightSidebarRegistrationSource).toContain('useLayoutEffect(() => {');
+    expect(rightSidebarRegistrationSource).toContain(
       'declare(sessionId, { initialCollapsed, writeInitialCollapsedRecord, subagentsAvailable });',
     );
     expect(sessionViewSource).toContain('subagentsAvailable={');

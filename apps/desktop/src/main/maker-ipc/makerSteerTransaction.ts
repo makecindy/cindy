@@ -11,9 +11,11 @@ import { prependPrivateChatContext } from './privateChatContext.js';
 import { prependNoteToWireUserMessage, type HandoffWireMessage } from './agentHandoff.js';
 import { REPLY_QUOTE_SOURCE_CONTENT } from './chatReplyQuoteNote.js';
 import { isMobileControllerInvoke } from '../device-link/invoke-context.js';
+import { markSharedGuestSteer } from '../maker-host/sharedGuestTurnRegistry.js';
 import { buildClientEnvironmentNote, shouldPrependMobileClientPromptNote } from './mobileClientPromptNote.js';
 import { buildWireMessageSourceNote, readWireSourceDevice } from './messageSourceNote.js';
 import { SIDE_CHAT_CONTEXT } from './sideChatContext.js';
+import { buildVoiceDictationInputNote } from '@cindy/maker-shared/message-source';
 import { buildUiLanguageErrorNote, turnClassicalStyleFromSendOpts, turnUiLanguageFromSendOpts } from './uiLanguageErrorNote.js';
 
 import type { Session } from '@cindy/maker-core';
@@ -73,6 +75,8 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       fromMobileClient?: boolean;
       uiLanguage?: string;
       classicalStyle?: string;
+      voiceDictation?: unknown;
+      onVoiceDictationNoteApplied?: unknown;
       sourceDevice?: unknown;
       sourceOrigin?: unknown;
       [FORWARDED_REQUEST_RECEIPT]?: AgentRequestReceipt;
@@ -161,14 +165,35 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
     if (sess !== authorizationSession || sess.getTurnGeneration() !== authorizationTurn) {
       throw new Error(`[STALE_TURN] Session ${sessionId} changed turns while restoring authorization`);
     }
-    const steerSourceNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind)
+    const hasSteerSource = Boolean(
+      so.sourceOrigin || so[FORWARDED_REQUEST_RECEIPT] || so.sourcePlugin || so.sharedTaskAuthor,
+    );
+    const shouldBuildSteerSourceNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind) && hasSteerSource;
+    const steerHintSession = sess as Session & {
+      sendToSessionHint?: AgentSendToSessionHint;
+      sendToSessionInitiatorId?: string;
+      readSendToSessionHint?: () => Promise<AgentSendToSessionHint | undefined>;
+    };
+    let steerSendToSessionHint = steerHintSession.sendToSessionHint;
+    if (shouldBuildSteerSourceNote && steerHintSession.readSendToSessionHint) {
+      steerSendToSessionHint = await steerHintSession.readSendToSessionHint();
+      sess = readCurrentSteerSession();
+      if (sess !== authorizationSession || sess.getTurnGeneration() !== authorizationTurn) {
+        throw new Error(`[STALE_TURN] Session ${sessionId} changed turns while reading message delivery capability`);
+      }
+    }
+    const steerInitiatorId = steerHintSession.sendToSessionInitiatorId ?? steerHintSession.sendToSessionHint?.initiatorSessionId;
+    if (steerSendToSessionHint && steerInitiatorId && !steerSendToSessionHint.initiatorSessionId) {
+      steerSendToSessionHint = { ...steerSendToSessionHint, initiatorSessionId: steerInitiatorId };
+    }
+    const steerSourceNote = shouldBuildSteerSourceNote
       ? buildWireMessageSourceNote({
           origin: so.sourceOrigin,
           autoReviewUserText: so[FORWARDED_REQUEST_RECEIPT],
           sourcePlugin: so.sourcePlugin,
           sharedTaskAuthor: so.sharedTaskAuthor,
         }, {
-          sendToSession: (sess as Session & { sendToSessionHint?: AgentSendToSessionHint }).sendToSessionHint,
+          sendToSession: steerSendToSessionHint,
         })
       : null;
     const withSteerReplyQuoteNote = steerReplyQuoteNote
@@ -200,9 +225,16 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
         }, { force: false })
       : null;
     const steerPlannedNotes = steerNotePlan?.notes ?? {};
-    const withSteerNote = steerPlannedNotes['client-environment']
-      ? prependNoteToWireUserMessage(withSteerSourceNote as HandoffWireMessage, steerPlannedNotes['client-environment'])
+    const steerVoiceDictationNote = steerAllowsEnvironmentNotes
+      ? buildVoiceDictationInputNote(so.voiceDictation)
+      : null;
+    const withSteerVoiceDictationNote = steerVoiceDictationNote
+      ? prependNoteToWireUserMessage(withSteerSourceNote as HandoffWireMessage, steerVoiceDictationNote)
       : withSteerSourceNote;
+    if (steerVoiceDictationNote && typeof so.onVoiceDictationNoteApplied === 'function') so.onVoiceDictationNoteApplied();
+    const withSteerNote = steerPlannedNotes['client-environment']
+      ? prependNoteToWireUserMessage(withSteerVoiceDictationNote as HandoffWireMessage, steerPlannedNotes['client-environment'])
+      : withSteerVoiceDictationNote;
     let steerPayload = steerLanguageNote
       ? prependNoteToWireUserMessage(withSteerNote as HandoffWireMessage, steerLanguageNote)
       : withSteerNote;
@@ -241,11 +273,13 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
         sess.getPluginEngineCommandNames?.(),
       );
     }
+    let releaseGuestSteer = () => {};
     try {
       assertInputCurrent(sessionId, sendOpts);
       if (so[MCP_APP_MESSAGE_GUARD]) await so[MCP_APP_MESSAGE_GUARD]!();
       await so.beforeProviderStart?.();
       sess = readCurrentSteerSession();
+      if (so.sharedTaskAuthor) releaseGuestSteer = markSharedGuestSteer(sess);
       publishUiSessionIntervention(sessionId);
       noteInteractionRouteSteer(sess);
       noteAppSteer(sessionId);
@@ -273,6 +307,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       if (steerHandoffNote) inputHandoffNoteDelivered(sessionId);
       log.info('steer: delivered', { sessionId, agentKind: sess.agentKind });
     } catch (err) {
+      releaseGuestSteer();
       const messageText = err instanceof Error ? err.message : String(err);
       const isClosedDeliveryFailure =
         /session (?:is )?closed|closed session|input queue is closed/i.test(messageText);

@@ -29,6 +29,17 @@ export interface CompanionCloudSnapshot {
   humanActorId: string | null;
   actors: CompanionCloudActor[];
   demotedBotIds: string[];
+  localOnly?: CompanionLocalOnly[];
+}
+
+export interface CompanionLocalOnly {
+  botId: string;
+  clearing?: true;
+  cleared?: true;
+}
+
+export interface CompanionCloudSyncOptions {
+  clearCloud?: boolean;
 }
 
 export const SHADOWED_COMPANION_INPUT_MESSAGE =

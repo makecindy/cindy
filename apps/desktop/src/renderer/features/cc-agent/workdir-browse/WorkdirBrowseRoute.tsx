@@ -21,7 +21,9 @@ import {
   loadActiveBoundSchedules,
 } from '@/features/scheduler/lib/archiveScheduleWarning';
 import * as sessionService from '@/lib/sessionService';
-import { getDraft, getFastModeForModel } from '@/state/newMakerDraft';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { rememberCreatedTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
+import { resolveDirectLocalSessionDefaults } from '../lib/directLocalSessionDefaults';
 import { isAgentIslandSupported } from '@/hooks/useAgentIslandSettings';
 import { resolveAgentIslandVisibleSessionIdForWorkdirBrowseRail } from '@/lib/agentIslandVisibleSessionRoute';
 import type { AgentKind } from '@/lib/ccAgent.types';
@@ -34,7 +36,7 @@ import {
   normalizeWorkingDir,
   projectIdentityKeyForSession,
 } from '../lib/projectGrouping';
-import { isOrcaLeadSession, isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
+import { isOrcaLeadSession, isOrcaWorkerSession, isArchivedOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
 import { OrcaSplitView } from '../OrcaSplitView';
 import { useFileContent } from './hooks/useFileContent';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
@@ -89,7 +91,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
   const browsableWorkdir = workdir;
 
   useEffect(() => {
-    if (deviceId || !currentSession || !isOrcaWorkerSession(currentSession)) return;
+    if (deviceId || !currentSession || !isOrcaWorkerSession(currentSession) || isArchivedOrcaWorkerSession(currentSession)) return;
     let cancelled = false;
     void window.electronAPI.localDb.orcaWorkflows
       .getByWorkerSession(currentSession.id)
@@ -217,21 +219,32 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
   const handleCreateNewSession = useCallback(async (agentKind: AgentKind) => {
     if (!browsableWorkdir) return;
     if (deviceId) return;
+    const owner = getDataOwnerGeneration();
     try {
-      const prefs = getDraft().lastByVendor[agentKind];
+      const defaults = resolveDirectLocalSessionDefaults(agentKind, {
+        remoteHostId: remoteHostId ?? null,
+      });
       const newSession = await sessionsHook.createSession({
         agentKind,
-        model: prefs.model,
-        effort: prefs.effort,
-        permissionMode: prefs.permissionMode,
-        fastMode: getFastModeForModel(prefs.model),
+        model: defaults.model,
+        effort: defaults.effort,
+        permissionMode: defaults.permissionMode,
+        fastMode: defaults.fastMode,
+        providerId: defaults.providerId,
         workingDir: browsableWorkdir,
         remoteHostId: remoteHostId ?? undefined,
       });
+      if (!isDataOwnerGenerationCurrent(owner)) return;
       if (!newSession) {
         log.warn('createSession returned null in doc mode');
         return;
       }
+      rememberCreatedTaskWorkspace(owner.dataOwnerId, {
+        deviceId: null,
+        deviceName: null,
+        remoteHostId: remoteHostId ?? null,
+        workingDir: browsableWorkdir,
+      });
       const search = searchParams.toString();
       navigate(`/cc-agent/files/${newSession.id}${search ? `?${search}` : ''}`, { replace: true });
     } catch (err) {

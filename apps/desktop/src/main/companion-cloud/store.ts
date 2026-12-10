@@ -54,8 +54,8 @@ export function createCompanionStore(api: CompanionApi, options: { enabled: () =
     }
   };
 
-  async function page(actorId: string, after: string, values: boolean) {
-    return guard(() => api<{ entries: StoreEntry[]; cursor: string; hasMore: boolean }>(
+  async function page(actorId: string, after: string, values: boolean, request = api) {
+    return guard(() => request<{ entries: StoreEntry[]; cursor: string; hasMore: boolean }>(
       `/companion-store/changes?after=${after}&limit=200${values ? '&values=1' : ''}`, 'GET', undefined, actorId));
   }
 
@@ -70,12 +70,13 @@ export function createCompanionStore(api: CompanionApi, options: { enabled: () =
 
   return {
     active,
+    supported: options.enabled,
     retryNow() { offUntil = 0; },
-    async revisions(actorId: string): Promise<Map<string, { revision: number; hash: string }>> {
+    async revisions(actorId: string, request = api): Promise<Map<string, { revision: number; hash: string }>> {
       const out = new Map<string, { revision: number; hash: string }>();
       let after = '0';
       for (;;) {
-        const result = await page(actorId, after, false);
+        const result = await page(actorId, after, false, request);
         for (const entry of result.entries) out.set(entry.key, { revision: entry.revision, hash: entry.hash });
         after = result.cursor;
         if (!result.hasMore) return out;
@@ -98,22 +99,22 @@ export function createCompanionStore(api: CompanionApi, options: { enabled: () =
       const entry = await guard(() => api<StoreEntry>(`/companion-store/entry?key=${encodeURIComponent(key)}`, 'GET', undefined, actorId));
       return entry && !entry.deleted && !entry.blob ? { ...entry, ...inline(entry) } : entry;
     },
-    async write(actorId: string, key: string, raw: unknown, expectedRevision: number, prefRevision = 0): Promise<number> {
+    async write(actorId: string, key: string, raw: unknown, expectedRevision: number, prefRevision = 0, request = api): Promise<number> {
       const value = raw === null ? null : wrap(raw, prefRevision);
       const json = canonicalJson(value);
       const operation = createHash('sha256').update(`${key}\n${expectedRevision}\n${json}`).digest('hex').slice(0, 48);
       if (value === null || Buffer.byteLength(json) <= STORE_INLINE_MAX_BYTES) {
-        const result = await guard(() => api<{ revision: number }>('/companion-store/entry', 'POST',
+        const result = await guard(() => request<{ revision: number }>('/companion-store/entry', 'POST',
           { operationId: `cstore:${operation}`, key, expectedRevision, value }, actorId));
         return result.revision;
       }
       if (!options.transfer) throw new Error('MEDIA_STORAGE_UNAVAILABLE');
       const bytes = Buffer.from(json, 'utf8');
       const hash = createHash('sha256').update(bytes).digest('hex');
-      const prepared = await guard(() => api<{ uploadId: string; uploadUrl: string }>('/companion-store/blob', 'POST',
+      const prepared = await guard(() => request<{ uploadId: string; uploadUrl: string }>('/companion-store/blob', 'POST',
         { operationId: `cblob:${operation}`, key, expectedRevision, hash, size: bytes.length, type: 'application/json' }, actorId));
       await options.transfer.putBlob(prepared.uploadUrl, 'application/json', bytes);
-      const done = await guard(() => api<{ revision: number }>('/companion-store/blob/complete', 'POST',
+      const done = await guard(() => request<{ revision: number }>('/companion-store/blob/complete', 'POST',
         { operationId: `cseal:${prepared.uploadId}`, uploadId: prepared.uploadId }, actorId));
       return done.revision;
     },

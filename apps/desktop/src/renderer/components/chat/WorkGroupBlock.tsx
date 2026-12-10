@@ -457,18 +457,18 @@ function TeammateProcessBlock({ blockId, childItems, isStreaming = false, journa
   const elapsed = <TeammateElapsedTitle running={isStreaming} durationMs={durationMs} startedAtMs={startedAtMs} />;
   const title = typeof journalTitle === 'function' ? journalTitle(elapsed) : journalTitle || elapsed;
   if (!expandable) return <div className="min-w-0" data-teammate-process="" data-expandable="false">
-    <div className="flex min-h-8 w-fit max-w-full items-center gap-2 py-1 text-left text-14 text-[var(--text-secondary)]">
-      <span className="inline-flex w-4 shrink-0 items-center justify-center" aria-hidden>{isStreaming ? <Spinner size={14} /> : <Layers size={14} />}</span>
+    <div className="inline-flex min-h-7 w-fit max-w-full items-center gap-1.5 py-1 text-left text-12 text-[var(--text-tertiary)]">
+      {isStreaming ? <span className="inline-flex w-3.5 shrink-0 items-center justify-center" aria-hidden><Spinner size={12} /></span> : null}
       <span className="min-w-0 break-words">{title}</span>
     </div>
   </div>;
   return <div className="min-w-0" data-teammate-process="">
     <button type="button" data-scroll-disclosure-header="" aria-expanded={expanded}
       onClick={() => { memory.setExpanded(!expanded); manual.setExpanded(true); }}
-      className="flex min-h-8 w-fit max-w-full items-center gap-2 rounded-none py-1 text-left text-14 text-[var(--text-secondary)] focus-ring">
-      <span className="inline-flex w-4 shrink-0 items-center justify-center" aria-hidden>{isStreaming || loadingDetails ? <Spinner size={14} /> : <Layers size={14} />}</span>
+      className="-ml-2 inline-flex min-h-7 w-fit max-w-full items-center gap-1.5 rounded-lg px-2 py-1 text-left text-12 text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-secondary)] focus-ring">
+      {isStreaming || loadingDetails ? <span className="inline-flex w-3.5 shrink-0 items-center justify-center" aria-hidden><Spinner size={12} /></span> : null}
       <span className="min-w-0 break-words">{title}</span>
-      <ChevronRight size={14} className={cn(CHAT_CHEVRON_TRANSITION_CLASS, 'shrink-0', expanded && 'rotate-90')} />
+      <ChevronRight size={13} className={cn(CHAT_CHEVRON_TRANSITION_CLASS, 'shrink-0', expanded && 'rotate-90')} />
     </button>
     <Collapse open={expanded}>
       <div className="relative ml-2 mb-2 mt-1 min-w-0 pl-4 py-0.5">

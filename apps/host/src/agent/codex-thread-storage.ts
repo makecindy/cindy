@@ -19,6 +19,7 @@ export function createHostCodexThreadStorage(options: {
     codexAccountHome: providerId => { options.check(); return options.accounts.codexAccountHome(providerId); },
     getCodexHome: () => { options.check(); return path.join(options.profileDir, 'codex-home'); },
     readCodexThreadStorageForArchiveAsync: local.readCodexThreadStorageForArchiveAsync,
+    locateDamagedCodexIndex: local.locateDamagedCodexIndex,
     prepareCodexRolloutForResume: local.prepareCodexRolloutForResume,
     prepareExternalCodexSessionForResume: local.prepareExternalCodexSessionForResume,
   });

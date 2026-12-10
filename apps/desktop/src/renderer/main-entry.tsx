@@ -37,6 +37,7 @@ import {
   installPerformanceTimelineCleanupInterval,
 } from './lib/foregroundRecoveryDiagnostics';
 import { installRenderLoopWatchdog } from './lib/renderLoopWatchdog';
+import { installStructuredDiagnosticsCapture } from './lib/structuredDiagnostics';
 import { installHiddenAnimationGate } from './lib/hiddenAnimationGate';
 import { installInteractionJankProbe } from './lib/interactionJankProbe';
 import { installSwallowActivationClick } from './lib/swallowActivationClick';
@@ -53,6 +54,8 @@ installIpcErrorToastText();
 const disposeForegroundRecoveryDiagnostics = installForegroundRecoveryDiagnostics();
 const disposeRenderLoopWatchdog = installRenderLoopWatchdog();
 const disposeHiddenAnimationGate = installHiddenAnimationGate();
+const disposeStructuredDiagnosticsCapture = installStructuredDiagnosticsCapture();
+import.meta.hot?.dispose(disposeStructuredDiagnosticsCapture);
 
 if (!isSecondaryWindow()) {
   migrateLegacyVoiceInputRendererStorage();

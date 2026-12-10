@@ -2,6 +2,32 @@ import { and, desc, eq, exists, gt, inArray, isNull, or, sql } from 'drizzle-orm
 import type { DbClient } from './client/DbClient.js';
 import { messages, sessions } from './schema.js';
 import { safeStringify, serializePersistedAgentMeta } from './mapper.js';
+import { drizzleForWrite } from './client/drizzleProxy.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
+
+export async function writeWindowMessageAgentMeta(
+  client: DbClient,
+  sessionId: string,
+  clientId: string,
+  agentMeta: unknown,
+  assertCommit?: () => void,
+): Promise<void> {
+  if (agentMeta !== null && (typeof agentMeta !== 'object' || Array.isArray(agentMeta))) {
+    throwIpcError('INVALID_PARAMS', 'agentMeta 必须是对象或 null');
+  }
+  const metadata = agentMeta ? { ...(agentMeta as Record<string, unknown>) } : null;
+  if (metadata) {
+    delete metadata.autoReviewUserText;
+    delete metadata.botOpening;
+  }
+  const serialized = metadata ? JSON.stringify(metadata) : null;
+  const update = drizzleForWrite(client, assertCommit).update(messages).set({ agentMeta: sql`CASE
+    WHEN CASE WHEN json_valid(${messages.agentMeta}) THEN json_type(${messages.agentMeta}, '$.autoReviewUserText') END IN ('text', 'object')
+    THEN json_set(${serialized ?? '{}'}, '$.autoReviewUserText', json_extract(${messages.agentMeta}, '$.autoReviewUserText'))
+    ELSE ${serialized} END` }).where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId)));
+  if (!client.drizzleWithPreSend) assertCommit?.();
+  await update.run();
+}
 
 export async function writeMessageContentRow(
   client: DbClient,

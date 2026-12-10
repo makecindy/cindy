@@ -116,6 +116,33 @@ it('retries the saved session directly from the CN identifier page', async () =>
   expect(loginHook.value.dispatch).toHaveBeenCalledWith({ type: 'reset' });
 });
 
+it('shows the recovering session panel instead of the blank login form while restoring saved sign-in', async () => {
+  const openManualLogin = vi.fn(async () => {});
+  mount(null, { recoveringSession: true, openManualLogin } as unknown as Partial<typeof loginHook.value>);
+  expect(screen.getByTestId('login-panel-recovering')).toBeTruthy();
+  expect(screen.queryByTestId('login-panel-identifier')).toBeNull();
+  fireEvent.click(screen.getByTestId('login-recovering-retry'));
+  expect(loginHook.value.dispatch).toHaveBeenCalledWith({ type: 'reset' });
+  fireEvent.click(screen.getByTestId('login-recovering-manual'));
+  expect(openManualLogin).toHaveBeenCalledTimes(1);
+
+  cleanup();
+  mount(
+    { step: 'error', code: 'AUTH_SERVICE_UNAVAILABLE', recoverTo: 'identifier' },
+    { recoveringSession: true, errorCode: 'AUTH_SERVICE_UNAVAILABLE', openManualLogin } as unknown as Partial<typeof loginHook.value>,
+  );
+  expect(screen.getByTestId('login-panel-recovering')).toBeTruthy();
+  expect(screen.queryByTestId('login-panel-error')).toBeNull();
+
+  cleanup();
+  mount(
+    null,
+    { recoveringSession: true, credentialStoreUnavailable: true, openManualLogin } as unknown as Partial<typeof loginHook.value>,
+  );
+  expect(screen.queryByTestId('login-panel-recovering')).toBeNull();
+  expect(screen.getByTestId('login-panel-error')).toBeTruthy();
+});
+
 beforeEach(() => {
   window.localStorage.clear();
   ssoOrgHistoryTesting.reset();

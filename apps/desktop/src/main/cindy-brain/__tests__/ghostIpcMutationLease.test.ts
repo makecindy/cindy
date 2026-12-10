@@ -68,8 +68,9 @@ describe('ghost 写路径 IPC 的 owner 租约(源码契约)', () => {
     const lease = fn.indexOf('beginGhostMutation(captureGhostMutationOwner())');
     expect(lease).toBeGreaterThan(-1);
     expect(lease).toBeLessThan(fn.indexOf('await '));
-    expect(fn).toContain('return setPluginEnabled(');
-    expect(fn).toContain('manager.setEnabled(relId, next, approval, checkBeforeWrite, async () => {');
+    expect(fn).toContain('return await manager.runExclusiveMutation(mutation => setPluginEnabled(');
+    expect(fn).toContain('mutation.setEnabled(relId, next, approval, checkBeforeWrite, async () => {');
+    expect(fn).toMatch(/finally\s*\{\s*releaseMutation\(\)/);
     const service = fs.readFileSync(path.join(__dirname, '..', 'pluginEnableService.ts'), 'utf8');
     expect(service.indexOf('ports.acquire(storagePart)')).toBeLessThan(service.indexOf('await ports.stop'));
     expect(service).toContain('installedGhostPhysicalRelId(target)');

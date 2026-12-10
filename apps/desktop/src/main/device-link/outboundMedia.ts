@@ -1,7 +1,11 @@
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { buildPeerAttachmentRef, parsePeerAttachmentRef } from '@cindy/device-link';
+import {
+  COMPOSER_DRAFT_MUTATE_CHANNEL,
+  buildPeerAttachmentRef,
+  parsePeerAttachmentRef,
+} from '@cindy/device-link';
 type PeerUpload = (source: string | Buffer, mimeType?: string, signal?: AbortSignal) => Promise<string | null>;
 type RetainSentImage = (source: string | Buffer, ref: string) => Promise<void>;
 const peerUploadContext = new AsyncLocalStorage<{ upload: PeerUpload; retain?: RetainSentImage }>();
@@ -10,6 +14,7 @@ export function withPeerAttachmentUpload<T>(upload: PeerUpload, operation: () =>
 }
 
 import { createLogger } from '../logger';
+import { recordMediaUploadDiagnostic } from '../log-upload/diagnosticSink';
 import * as imageCacheStore from '../imageCacheStore.desktop';
 import * as cindyMediaBlobStore from '../cindy-media/blobStore.desktop';
 import { uploadLocalFile, uploadBuffer, removeRemote, mimeOf, type UploadResult } from './mediaTransfer.desktop';
@@ -227,9 +232,24 @@ async function uploadAttachmentOnce(
   const key = sourceRefKey(src);
   const cached = key ? refMap.get(key) : undefined;
   if (cached) return cached;
-  const ref = await uploadAttachment(src);
+  let ref: string;
+  try {
+    ref = await uploadAttachment(src);
+  } catch (error) {
+    recordMediaUploadDiagnostic({
+      error,
+      mediaType: (src as { type?: unknown }).type === 'image' ? 'image' : 'file',
+      sizeBytes: attachmentSizeHint(src),
+    });
+    throw error;
+  }
   if (key) refMap.set(key, ref);
   return ref;
+}
+
+function attachmentSizeHint(src: AttachmentSource): number | undefined {
+  if (typeof src.base64 !== 'string' || !src.base64) return undefined;
+  return Math.floor((src.base64.length * 3) / 4);
 }
 
 async function rewriteMessage(
@@ -242,6 +262,12 @@ async function rewriteMessage(
   const content: unknown[] = [];
   for (const raw of m.content) {
     if (isAttachmentBlock(raw)) {
+      if ((raw as { remoteMaterializedOnTarget?: unknown }).remoteMaterializedOnTarget === true) {
+        const cleaned = { ...(raw as unknown as Record<string, unknown>) };
+        delete cleaned.remoteMaterializedOnTarget;
+        content.push(cleaned);
+        continue;
+      }
       const ref = await uploadAttachmentOnce(raw, refMap);
       const originalName =
         typeof raw.originalName === 'string' && raw.originalName
@@ -315,6 +341,16 @@ async function rewriteQueued(item: unknown, existing: ReadonlySet<string> = new 
 
   const files: unknown[] = [];
   for (const f of it.files) {
+    if (
+      f &&
+      typeof f === 'object' &&
+      (f as { remoteMaterializedOnTarget?: unknown }).remoteMaterializedOnTarget === true
+    ) {
+      const cleaned = { ...(f as Record<string, unknown>) };
+      delete cleaned.remoteMaterializedOnTarget;
+      files.push(cleaned);
+      continue;
+    }
     if (f && typeof f === 'object' && existing.has(sourceRefKey(f as AttachmentSource))) {
       files.push(f);
       continue;
@@ -348,6 +384,38 @@ async function rewriteQueued(item: unknown, existing: ReadonlySet<string> = new 
 }
 
 export async function rewriteOutboundMedia(channel: string, args: unknown[], existing: ReadonlySet<string> = new Set()): Promise<unknown[]> {
+  if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
+    const mutation = args[0];
+    if (
+      mutation &&
+      typeof mutation === 'object' &&
+      !Array.isArray(mutation) &&
+      (mutation as { op?: unknown }).op === 'addAttachment'
+    ) {
+      const att = (mutation as { attachment?: unknown }).attachment;
+      if (att && typeof att === 'object' && !Array.isArray(att)) {
+        const src = att as Record<string, unknown>;
+        if (!src.remoteRef && (src.mediaUrl || src.stagedPath || src.path)) {
+          const ref = await uploadAttachment({
+            url: src.mediaUrl,
+            path: src.stagedPath ?? src.path,
+            name: src.name,
+            originalName: src.originalName,
+            mimeType: src.mimeType,
+          });
+          const nextAtt: Record<string, unknown> = {
+            ...src,
+            remoteRef: ref,
+          };
+          delete nextAtt.mediaUrl;
+          delete nextAtt.stagedPath;
+          delete nextAtt.path;
+          return [{ ...(mutation as Record<string, unknown>), attachment: nextAtt }, ...args.slice(1)];
+        }
+      }
+    }
+    return args;
+  }
   if (channel === 'maker:review:start') {
     const request = readStartReviewRequest(args[0]);
     return withPreparedOutboundReview(request, async (prepared) => {

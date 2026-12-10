@@ -49,15 +49,28 @@ function fitsOneCard(card: unknown, markdown: string): boolean {
   );
 }
 
-function fitIntermediateCard(text: string, footerNote?: string): unknown {
+function readShareBaseUrl(getter?: () => string | null | undefined): string | null {
+  if (!getter) return null;
+  try {
+    return getter() ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function fitIntermediateCard(
+  text: string,
+  footerNote?: string,
+  shareBaseUrl: string | null = null,
+): unknown {
   const effectiveFooter = footerNote && !hasTrailingSharedBotSignature(text) ? footerNote : undefined;
-  const full = buildMarkdownCardV2(text, effectiveFooter);
+  const full = buildMarkdownCardV2(text, effectiveFooter, shareBaseUrl);
   if (fitsOneCard(full, text)) return full;
   const suffix = transportMessages.streaming.replyContinues;
   const cut = cutMarkdownPrefix(text, (chunk) =>
-    fitsOneCard(buildMarkdownCardV2(`${chunk}${suffix}`, effectiveFooter), chunk),
+    fitsOneCard(buildMarkdownCardV2(`${chunk}${suffix}`, effectiveFooter, shareBaseUrl), chunk),
   );
-  return buildMarkdownCardV2(cut ? `${cut.chunk}${suffix}` : suffix.trim(), effectiveFooter);
+  return buildMarkdownCardV2(cut ? `${cut.chunk}${suffix}` : suffix.trim(), effectiveFooter, shareBaseUrl);
 }
 
 interface FinalPart {
@@ -71,6 +84,7 @@ function buildFinalCards(
   extraImageKeys: readonly string[],
   process: StreamingProcessRecord | undefined,
   footerNote?: string,
+  shareBaseUrl: string | null = null,
 ): unknown[] {
   const effectiveFooter = footerNote && !hasTrailingSharedBotSignature(text) ? footerNote : undefined;
   const cardOf = (part: FinalPart, first: boolean, partNote?: string, cardFooter?: string): unknown =>
@@ -81,6 +95,7 @@ function buildFinalCards(
       ...(first && process ? { process } : {}),
       ...(partNote ? { partNote } : {}),
       ...(cardFooter ? { footerNote: cardFooter } : {}),
+      shareBaseUrl,
     });
   const whole = cardOf({ text, extras: extraImageKeys }, true, undefined, effectiveFooter);
   if (fitsOneCard(whole, text)) return [whole];
@@ -146,6 +161,7 @@ export interface FeishuStreamingDeps {
   };
   log: { debug(message: string): void; warn(message: string): void; error(message: string): void };
   footerNote?: string;
+  shareBaseUrl?: () => string | null | undefined;
   bind?<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R;
 }
 
@@ -257,7 +273,8 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
     const snapshot = this.buffer;
     this.inFlight = (async () => {
       try {
-        const card = fitIntermediateCard(text, this.deps.footerNote);
+        const shareBaseUrl = readShareBaseUrl(this.deps.shareBaseUrl);
+        const card = fitIntermediateCard(text, this.deps.footerNote, shareBaseUrl);
         if (this.messageIdValue === null) this.messageIdValue = await this.deps.createCard(card);
         else await this.deps.updateCard(this.messageIdValue, card);
         this.flushed = snapshot;
@@ -369,6 +386,7 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
     const fileOnly = cardTextTrimmed.length === 0 && !hasAnyImage && fileLinks.length > 0;
     let cards: unknown[];
     let answered = true;
+    const shareBaseUrl = readShareBaseUrl(deps.shareBaseUrl);
     if (fileOnly) {
       cards = buildFinalCards(
         transportMessages.streaming.fileSentDone(fileLinks.length),
@@ -376,13 +394,14 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
         [],
         this.process,
         deps.footerNote,
+        shareBaseUrl,
       );
     } else if (hasAnyImage) {
-      cards = buildFinalCards(cardText, imageMap, extraImageKeys, this.process, deps.footerNote);
+      cards = buildFinalCards(cardText, imageMap, extraImageKeys, this.process, deps.footerNote, shareBaseUrl);
     } else if (cardTextTrimmed.length > 0) {
-      cards = buildFinalCards(cardText, null, [], this.process, deps.footerNote);
+      cards = buildFinalCards(cardText, null, [], this.process, deps.footerNote, shareBaseUrl);
     } else {
-      cards = [buildMarkdownCardV2(transportMessages.streaming.deliveryFailed, deps.footerNote)];
+      cards = [buildMarkdownCardV2(transportMessages.streaming.deliveryFailed, deps.footerNote, shareBaseUrl)];
       answered = false;
     }
     try {
@@ -473,6 +492,7 @@ function personalDeps(
       },
     },
     log,
+    shareBaseUrl: () => readShareBaseUrl(scope.shareBaseUrl),
     bind: (fn) => bindScope(scope, fn),
   };
 }

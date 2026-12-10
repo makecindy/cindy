@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import path from 'node:path';
-import { McpAppsHost } from '../host.js';
+import { McpAppsHost, type McpAppResourceBinding } from '../host.js';
+import { handleMcpAppOperation } from '../operations.js';
 import type { AppConnection, AppServerConfig } from '../connection.js';
 import { RESOURCE_MIME_TYPE } from '@modelcontextprotocol/ext-apps/server';
 import { pluginAppResult } from '../pluginCards.js';
@@ -97,22 +98,52 @@ describe('plugin virtual App server', () => {
     const { client, grant, events, grants } = await fixture();
     const config: AppServerConfig = { id: 'plugin-source', url: '', transport: 'in-process',
       plugin: { instance: grant.instance, revision: grant.revision, domains: ['https://api.example.com'],
-        assertCurrent() {} } as AppServerConfig['plugin'] };
+        directory: '/installed/fixture', title: 'Named', trust: 'unverified', packageSha256: 'fixture',
+        createTransport: () => { throw new Error('Use the fixture connection'); },
+        browserFeatures: uri => sessionId && uri === 'ui://planner' ? ['worker', 'wasm'] : undefined,
+        assetPage: () => sessionId === 'task' ? { file: 'ui/planner.html', assetRoot: 'ui' } : undefined,
+        assertCurrent() {} } };
     const authorizeTool = vi.fn(async () => { throw new Error('Agent approval must not run'); });
-    const host = new McpAppsHost({ owner: () => owner, config: () => undefined,
+    const host = new McpAppsHost({
+      localPluginEnvironment: () => undefined,
+      owner: () => owner, config: () => undefined,
       readCard: vi.fn(), writeCard: vi.fn(), sendMessage: vi.fn(), authorizeTool,
+      pluginFiles: { describe: async () => null, read: async () => new Response(null, { status: 404 }) },
       connection: () => ({ tools: async () => (await client.listTools()).tools, getClient: async () => client,
         resource: async (uri: string) => ({ result: await client.readResource({ uri }), meta: {} }),
         listen: () => () => {}, close: async () => {} }) as unknown as AppConnection });
     const owner = {};
     try {
-      const document = await host.openResource(caller, sessionId, { config, id: 'named', title: 'Named',
+      const binding: McpAppResourceBinding = { config, id: 'named', title: 'Named',
         serverId: config.id, serverRevision: host.serverRevision(config), resourceUri: 'ui://planner', assertCurrent: grant.assertCurrent,
-        readyWhen: 'document-load', ...(pageSession ? { pluginSession: true } : {}) }, {});
+        readyWhen: 'document-load', ...(pageSession ? { pluginSession: true } : {}) };
+      if (sessionId === 'task') {
+        await expect(handleMcpAppOperation(host, 'device:viewer', sessionId, { op: 'open-session', context: {} },
+          undefined, async () => binding))
+          .rejects.toThrow('MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY');
+      }
+      const document = await host.openResource(caller, sessionId, binding, {});
       expect(document.readyWhen).toBe(pageSession ? 'document-load' : undefined);
       await host.dispatch(caller, sessionId, document.viewId, { jsonrpc: '2.0', id: 1, method: 'ui/initialize',
         params: { protocolVersion: '2026-01-26', appInfo: { name: 'Named', version: '1' }, appCapabilities: {} } });
       const initial = await host.poll(caller, sessionId, document.viewId, 0);
+      const response = initial.map(event => event.message).find(message => message && 'id' in message && message.id === 1);
+      const advertised = response && 'result' in response ? response.result.hostCapabilities : undefined;
+      expect(advertised).toBeDefined();
+      if (sessionId === 'task') {
+        expect(advertised).toMatchObject({ experimental: {
+          'cindy/package-assets': { version: 1 },
+          'cindy/browser-features': { version: 1, worker: true, wasm: true },
+        } });
+        expect(document.csp).toContain('worker-src blob:');
+        expect(document.csp).toContain("'wasm-unsafe-eval'");
+      } else {
+        expect(advertised).not.toHaveProperty(['experimental', 'cindy/package-assets']);
+        expect(advertised).not.toHaveProperty(['experimental', 'cindy/browser-features']);
+        expect(document.csp).toContain("worker-src 'none'");
+        expect(document.csp).not.toContain("'wasm-unsafe-eval'");
+      }
+      expect(document.csp).not.toContain("'unsafe-eval'");
       await host.dispatch(caller, sessionId, document.viewId, { jsonrpc: '2.0', method: 'ui/notifications/initialized' });
       await host.dispatch(caller, sessionId, document.viewId, { jsonrpc: '2.0', id: 2, method: 'tools/call',
         params: { name: 'save', arguments: { value: 'saved' } } });
@@ -130,7 +161,9 @@ describe('plugin virtual App server', () => {
     const config: AppServerConfig = { id: 'plugin-source', url: '', transport: 'in-process',
       plugin: { instance: 'demo', revision: 'v1' } as AppServerConfig['plugin'] };
     const authorizeTool = vi.fn(async () => { throw new Error('Agent approval must not run'); });
-    const host = new McpAppsHost({ owner: () => owner, config: () => undefined,
+    const host = new McpAppsHost({
+      localPluginEnvironment: () => undefined,
+      owner: () => owner, config: () => undefined,
       connection: () => ({ tools: async () => (await client.listTools()).tools, getClient: async () => client }) as AppConnection,
       authorizeTool, readCard: vi.fn(), writeCard: vi.fn(), sendMessage: vi.fn() });
     const args = { attachment: { name: 'input.pdf', size: 5, mimeType: 'application/pdf' } };

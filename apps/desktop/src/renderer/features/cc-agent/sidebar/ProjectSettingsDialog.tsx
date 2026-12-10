@@ -33,7 +33,11 @@ import {
   isProjectImageDraft,
   PROJECT_EMOJIS,
   hostProjectSymbols,
-  PROJECT_ICON_COLORS,
+  PROJECT_ICON_SOFT_COLORS,
+  PROJECT_ICON_GRADIENT_COLORS,
+  hostProjectIconColors,
+  isProjectIconGradient,
+  projectIconGradientStopCount,
   parseProjectSymbol,
   parseProjectLetters,
   projectLettersValue,
@@ -65,6 +69,16 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { ProjectIcon, useAutomaticProjectIcon } from './ProjectIcon';
 import { ProjectIntro, useProjectIntro } from './ProjectIntro';
+function colorSwatchStyle(color: ProjectIconColor) {
+  if (isProjectIconGradient(color)) {
+    const count = projectIconGradientStopCount(color);
+    const stops = Array.from({ length: count }, (_, index) =>
+      `var(--project-icon-${color}-${index}) ${Math.round(index / (count - 1) * 100)}%`);
+    return { background: `linear-gradient(135deg, ${stops.join(', ')})` };
+  }
+  return { backgroundColor: color === 'default' ? 'var(--text-primary)' :
+    `var(--${PROJECT_ICON_SOFT_COLORS.some((item) => item === color) ? 'project-icon-soft' : 'task-tag'}-${color})` };
+}
 export function projectHostKey(project: ProjectNode): string {
   if (!project.deviceLinkDeviceId) return project.projectKey;
   const hosts = new Set(project.sessions.map((session) => session.remoteHostId ?? null));
@@ -98,7 +112,7 @@ export function ProjectSettingsDialog({
   const label = (key: string) => t(`projectSettings.${key}`);
   const [intro, closeIntro] = useProjectIntro(create);
   const colorLabel = (color: ProjectIconColor) =>
-    color === 'default' ? label('colors.default') : t(`taskTags.${color}`);
+    color === 'default' ? label('colors.default') : PROJECT_ICON_SOFT_COLORS.some((item) => item === color) || isProjectIconGradient(color) ? label(`colors.${color}`) : t(`taskTags.${color}`);
   const chooseColor = (color: ProjectIconColor) => {
     setPickerColor(color);
     setColorOpen(false);
@@ -218,7 +232,7 @@ export function ProjectSettingsDialog({
   const [pickerIcon, setPickerIcon] = useState<string | null>(null);
   const [pickerColor, setPickerColor] = useState<ProjectIconColor>('default');
   const letterValue = (text: string, color = pickerColor) =>
-    projectLettersValue(text, (snapshot?.settingsVersion ?? 0) >= 5 ? color : 'default');
+    projectLettersValue(text, (snapshot?.settingsVersion ?? 0) >= 5 && !isProjectIconGradient(color) ? color : 'default');
   const [colorOpen, setColorOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [customEmoji, setCustomEmoji] = useState('');
@@ -792,6 +806,7 @@ export function ProjectSettingsDialog({
                     onValueChange={(value) => {
                       setMode(value);
                       if (value === 'letters') {
+                        if (isProjectIconGradient(pickerColor)) setPickerColor('default');
                         const next = letters || defaultProjectLetters(name.trim() || defaultName);
                         setLetters(next);
                         if (validProjectIcon(`text:${next}`)) setPickerIcon(letterValue(next));
@@ -823,12 +838,7 @@ export function ProjectSettingsDialog({
                           >
                             <span
                               className="size-4 shrink-0 rounded-full border border-[var(--border-default)]"
-                              style={{
-                                backgroundColor:
-                                  pickerColor === 'default'
-                                    ? 'var(--text-primary)'
-                                    : `var(--task-tag-${pickerColor})`,
-                              }}
+                              style={colorSwatchStyle(pickerColor)}
                             />
                             <span className="truncate">{colorLabel(pickerColor)}</span>
                             <ChevronDown size={14} className="shrink-0" />
@@ -854,13 +864,16 @@ export function ProjectSettingsDialog({
                               </span>
                               {pickerColor === 'default' && <Check size={14} />}
                             </Button>
-                            <div
-                              className="grid grid-cols-6 gap-1"
-                              role="group"
-                              aria-label={t('taskTags.color')}
-                            >
-                              {PROJECT_ICON_COLORS.filter((color) => color !== 'default').map(
-                                (color) => (
+                            {(['soft', 'vivid', 'gradient'] as const).map((group) => {
+                              const available = hostProjectIconColors(snapshot?.settingsVersion, mode === 'letters');
+                              const colors = available.filter((color) => group === 'soft'
+                                ? PROJECT_ICON_SOFT_COLORS.some((item) => item === color)
+                                : group === 'gradient' ? isProjectIconGradient(color)
+                                  : color !== 'default' && !PROJECT_ICON_SOFT_COLORS.some((item) => item === color) && !isProjectIconGradient(color));
+                              return colors.length ? <div key={group}>
+                                <div className="px-2 text-12 text-[var(--text-secondary)]">{label(`colors.${group}`)}</div>
+                                <div className="grid grid-cols-6 gap-1" role="group" aria-label={label(`colors.${group}`)}>
+                                  {colors.map((color) => (
                                   <Button
                                     key={color}
                                     variant="secondary"
@@ -875,13 +888,14 @@ export function ProjectSettingsDialog({
                                     >
                                       <span
                                         className="size-5 rounded-full border border-[var(--border-default)]"
-                                        style={{ backgroundColor: `var(--task-tag-${color})` }}
+                                        style={colorSwatchStyle(color)}
                                       />
                                     </span>
                                   </Button>
-                                ),
-                              )}
-                            </div>
+                                  ))}
+                                </div>
+                              </div> : null;
+                            })}
                           </div>
                         </PopoverContent>
                       </Popover>

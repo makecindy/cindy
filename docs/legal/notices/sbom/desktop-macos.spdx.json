@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-macos",
-  "documentNamespace": "https://cindy.app/spdx/desktop-macos/f4d133cf4b220722f561cde203bd05b78c45da099298a9c95cdb2658117302b9",
+  "documentNamespace": "https://cindy.app/spdx/desktop-macos/529f40b51a647af5a4d3fd87576a152ec865447e4103653833de528a205f2938",
   "creationInfo": {
-    "created": "2026-11-04T11:06:30Z",
+    "created": "2026-12-08T02:38:09Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -1284,6 +1284,23 @@
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
           "referenceLocator": "pkg:npm/%40colors/colors@1.5.0"
+        }
+      ]
+    },
+    {
+      "name": "@csstools/css-tokenizer",
+      "SPDXID": "SPDXRef-Package-8c16a69fa8db4ff7",
+      "versionInfo": "4.0.0",
+      "downloadLocation": "https://github.com/csstools/postcss-plugins",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/%40csstools/css-tokenizer@4.0.0"
         }
       ]
     },
@@ -4689,8 +4706,8 @@
     },
     {
       "name": "@xmldom/xmldom",
-      "SPDXID": "SPDXRef-Package-9178c0b7131a166c",
-      "versionInfo": "0.9.10",
+      "SPDXID": "SPDXRef-Package-ada66fac279e5d23",
+      "versionInfo": "0.9.12",
       "downloadLocation": "https://github.com/xmldom/xmldom",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -4700,7 +4717,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/%40xmldom/xmldom@0.9.10"
+          "referenceLocator": "pkg:npm/%40xmldom/xmldom@0.9.12"
         }
       ]
     },
@@ -5165,8 +5182,8 @@
     },
     {
       "name": "axios",
-      "SPDXID": "SPDXRef-Package-09a8b09981cdf097",
-      "versionInfo": "1.18.1",
+      "SPDXID": "SPDXRef-Package-6ba3606f2f45bfab",
+      "versionInfo": "1.22.0",
       "downloadLocation": "https://github.com/axios/axios",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -5176,7 +5193,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/axios@1.18.1"
+          "referenceLocator": "pkg:npm/axios@1.22.0"
         }
       ]
     },
@@ -5420,8 +5437,8 @@
     },
     {
       "name": "brace-expansion",
-      "SPDXID": "SPDXRef-Package-3a4b46a93421a532",
-      "versionInfo": "1.1.16",
+      "SPDXID": "SPDXRef-Package-64a9d5a734f224ad",
+      "versionInfo": "1.1.22",
       "downloadLocation": "https://github.com/juliangruber/brace-expansion",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -5431,14 +5448,14 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/brace-expansion@1.1.16"
+          "referenceLocator": "pkg:npm/brace-expansion@1.1.22"
         }
       ]
     },
     {
       "name": "brace-expansion",
-      "SPDXID": "SPDXRef-Package-eaaa93c51184f79c",
-      "versionInfo": "2.1.2",
+      "SPDXID": "SPDXRef-Package-a33f36abccc4f565",
+      "versionInfo": "2.1.8",
       "downloadLocation": "https://github.com/juliangruber/brace-expansion",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -5448,7 +5465,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/brace-expansion@2.1.2"
+          "referenceLocator": "pkg:npm/brace-expansion@2.1.8"
         }
       ]
     },
@@ -8208,8 +8225,8 @@
     },
     {
       "name": "fast-uri",
-      "SPDXID": "SPDXRef-Package-300f8b013996e2d6",
-      "versionInfo": "3.1.4",
+      "SPDXID": "SPDXRef-Package-3b253c4b62579aad",
+      "versionInfo": "3.1.9",
       "downloadLocation": "https://github.com/fastify/fast-uri",
       "filesAnalyzed": false,
       "licenseConcluded": "BSD-3-Clause",
@@ -8219,7 +8236,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/fast-uri@3.1.4"
+          "referenceLocator": "pkg:npm/fast-uri@3.1.9"
         }
       ]
     },
@@ -8344,8 +8361,8 @@
     },
     {
       "name": "follow-redirects",
-      "SPDXID": "SPDXRef-Package-a21a75f590fb7cb3",
-      "versionInfo": "1.16.0",
+      "SPDXID": "SPDXRef-Package-74bcf83c20e5bea3",
+      "versionInfo": "1.16.3",
       "downloadLocation": "https://github.com/follow-redirects/follow-redirects",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -8355,7 +8372,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/follow-redirects@1.16.0"
+          "referenceLocator": "pkg:npm/follow-redirects@1.16.3"
         }
       ]
     },
@@ -9738,8 +9755,8 @@
     },
     {
       "name": "ip-address",
-      "SPDXID": "SPDXRef-Package-8a933b58eec212aa",
-      "versionInfo": "10.2.0",
+      "SPDXID": "SPDXRef-Package-482cb185cd0f6cc6",
+      "versionInfo": "10.7.7",
       "downloadLocation": "https://github.com/beaugunderson/ip-address",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -9749,7 +9766,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/ip-address@10.2.0"
+          "referenceLocator": "pkg:npm/ip-address@10.7.7"
         }
       ]
     },
@@ -12390,6 +12407,23 @@
     },
     {
       "name": "nanoid",
+      "SPDXID": "SPDXRef-Package-80ad184a0e4c0576",
+      "versionInfo": "3.3.16",
+      "downloadLocation": "https://github.com/ai/nanoid",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/nanoid@3.3.16"
+        }
+      ]
+    },
+    {
+      "name": "nanoid",
       "SPDXID": "SPDXRef-Package-351e1526e0c140ae",
       "versionInfo": "5.1.16",
       "downloadLocation": "https://github.com/ai/nanoid",
@@ -13086,6 +13120,23 @@
       ]
     },
     {
+      "name": "picocolors",
+      "SPDXID": "SPDXRef-Package-0ab728d33acfaf72",
+      "versionInfo": "1.1.1",
+      "downloadLocation": "https://github.com/alexeyraspopov/picocolors",
+      "filesAnalyzed": false,
+      "licenseConcluded": "ISC",
+      "licenseDeclared": "ISC",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/picocolors@1.1.1"
+        }
+      ]
+    },
+    {
       "name": "picomatch",
       "SPDXID": "SPDXRef-Package-143da6249da887a4",
       "versionInfo": "4.0.5",
@@ -13218,6 +13269,23 @@
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
           "referenceLocator": "pkg:npm/points-on-path@0.2.1"
+        }
+      ]
+    },
+    {
+      "name": "postcss",
+      "SPDXID": "SPDXRef-Package-de2734fc17053fb9",
+      "versionInfo": "8.5.19",
+      "downloadLocation": "https://github.com/postcss/postcss",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/postcss@8.5.19"
         }
       ]
     },
@@ -13546,8 +13614,8 @@
     },
     {
       "name": "proxy-addr",
-      "SPDXID": "SPDXRef-Package-6292b3e29abb84e5",
-      "versionInfo": "2.0.7",
+      "SPDXID": "SPDXRef-Package-09eb22ac5d05a91d",
+      "versionInfo": "2.0.8",
       "downloadLocation": "https://github.com/jshttp/proxy-addr",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -13557,24 +13625,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/proxy-addr@2.0.7"
-        }
-      ]
-    },
-    {
-      "name": "proxy-from-env",
-      "SPDXID": "SPDXRef-Package-ca6ed9f8f96b1f7c",
-      "versionInfo": "2.1.0",
-      "downloadLocation": "https://github.com/Rob--W/proxy-from-env",
-      "filesAnalyzed": false,
-      "licenseConcluded": "MIT",
-      "licenseDeclared": "MIT",
-      "copyrightText": "NOASSERTION",
-      "externalRefs": [
-        {
-          "referenceCategory": "PACKAGE-MANAGER",
-          "referenceType": "purl",
-          "referenceLocator": "pkg:npm/proxy-from-env@2.1.0"
+          "referenceLocator": "pkg:npm/proxy-addr@2.0.8"
         }
       ]
     },
@@ -14850,6 +14901,23 @@
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
           "referenceLocator": "pkg:npm/sortablejs@1.15.7"
+        }
+      ]
+    },
+    {
+      "name": "source-map-js",
+      "SPDXID": "SPDXRef-Package-fe3768e6234927a0",
+      "versionInfo": "1.2.1",
+      "downloadLocation": "https://github.com/7rulnik/source-map-js",
+      "filesAnalyzed": false,
+      "licenseConcluded": "BSD-3-Clause",
+      "licenseDeclared": "BSD-3-Clause",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/source-map-js@1.2.1"
         }
       ]
     },
@@ -16942,6 +17010,11 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-8c16a69fa8db4ff7"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-cf8386cdb2c2980b"
     },
     {
@@ -17942,7 +18015,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-9178c0b7131a166c"
+      "relatedSpdxElement": "SPDXRef-Package-ada66fac279e5d23"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -18082,7 +18155,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-09a8b09981cdf097"
+      "relatedSpdxElement": "SPDXRef-Package-6ba3606f2f45bfab"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -18157,12 +18230,12 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-3a4b46a93421a532"
+      "relatedSpdxElement": "SPDXRef-Package-64a9d5a734f224ad"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-eaaa93c51184f79c"
+      "relatedSpdxElement": "SPDXRef-Package-a33f36abccc4f565"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -18977,7 +19050,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-300f8b013996e2d6"
+      "relatedSpdxElement": "SPDXRef-Package-3b253c4b62579aad"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -19017,7 +19090,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-a21a75f590fb7cb3"
+      "relatedSpdxElement": "SPDXRef-Package-74bcf83c20e5bea3"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -19427,7 +19500,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-8a933b58eec212aa"
+      "relatedSpdxElement": "SPDXRef-Package-482cb185cd0f6cc6"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -20207,6 +20280,11 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-80ad184a0e4c0576"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-351e1526e0c140ae"
     },
     {
@@ -20412,6 +20490,11 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-0ab728d33acfaf72"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-143da6249da887a4"
     },
     {
@@ -20448,6 +20531,11 @@
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-357a328a448d93cd"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-de2734fc17053fb9"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -20547,12 +20635,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-6292b3e29abb84e5"
-    },
-    {
-      "spdxElementId": "SPDXRef-DOCUMENT",
-      "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-ca6ed9f8f96b1f7c"
+      "relatedSpdxElement": "SPDXRef-Package-09eb22ac5d05a91d"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -20928,6 +21011,11 @@
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-02fdbd27f840c5da"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-fe3768e6234927a0"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
