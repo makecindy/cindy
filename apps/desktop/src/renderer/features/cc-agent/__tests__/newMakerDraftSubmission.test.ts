@@ -563,7 +563,11 @@ async function submit(options: {
   const noteLeadInputSent = vi.fn();
   const environment = {
     startNewTaskTeam, teamNeedsReview, setCreateWorkerOpen: vi.fn(),
-    orcaTeamEnableRuns: { noteLeadInputSent, captureLeadInputAcceptance: (id: string) => () => noteLeadInputSent(id) },
+    orcaTeamEnableRuns: {
+      noteLeadInputSent,
+      captureLeadInputAcceptance: (id: string) => () => noteLeadInputSent(id),
+      captureLeadInputRejection: () => undefined,
+    },
     checkDraftBranchBeforeStart, activeDraftPage, extractIpcError,
     setWtExistingWorktree,
     resolveTaskWorktreeName, getWorktreeModelNamingEnabled: () => options.modelNaming ?? false,

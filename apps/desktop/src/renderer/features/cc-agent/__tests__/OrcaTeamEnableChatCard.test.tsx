@@ -11,6 +11,7 @@ import { makerChatStore } from '@/lib/makerChatStore';
 import type { AgentInputProjection } from '../../../../shared/agentInputQueue';
 import { OrcaTeamProgressViewContext } from '../OrcaTeamEnableChatCard';
 import { useOrcaTeamEnableRun } from '../OrcaTeamEnableDialog';
+import { dispatchDeferredUiAssignment } from '../deferredUiAssignment';
 import type { OrcaMemberCreationResult } from '../orcaMemberCreation';
 import { orcaTeamEnableRuns, type TeamEnableMember } from '../orcaTeamEnableRun';
 import type { WorkerTeamDraft } from '../workerTeamDraft';
@@ -233,6 +234,32 @@ it('distinguishes a queued first task, an unconfirmed delivery, and a member wit
   expect(within(second).getByText('首条任务是否派发尚未确认')).toBeTruthy();
   expect(within(second).queryByText('就绪 · 待命')).toBeNull();
   expect(within(third).getByText('就绪 · 待命')).toBeTruthy();
+});
+
+it('updates the new-task chat card when the Host confirms the first deferred assignment', async () => {
+  const lead = 'first-assignment-chat-card';
+  const dispatch = vi.fn(async () => ({ ok: true }));
+  vi.stubGlobal('electronAPI', { maker: { send, dispatchOrcaUiAssignment: dispatch }, localDb: { messages: { create: persist } } });
+  const run = orcaTeamEnableRuns.start({
+    leadSessionId: lead, members: members.slice(0, 1), enableFirst: async () => created(lead, 1, false),
+    append: vi.fn(), readActiveTeamState: async () => noTeam,
+  }, draft, vi.fn(), {})!;
+  await run.queue.start();
+
+  render(<LeadTimeline sessionId={lead} />);
+  const first = within(screen.getByRole('listitem'));
+  expect(first.getByText('首条任务是否派发尚未确认')).toBeTruthy();
+  expect(first.queryByText('就绪 · 已开始干活')).toBeNull();
+
+  await act(async () => dispatchDeferredUiAssignment(lead, {
+    workerSessionId: 'worker-session-1',
+    initialTask: members[0].form.initialTask,
+    snapshotBeforeMs: 1_000,
+  }));
+
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith(lead, 'worker-session-1', members[0].form.initialTask, 1_000, true);
+  expect(first.queryByText('首条任务是否派发尚未确认')).toBeNull();
+  expect(first.getByText('就绪 · 已开始干活')).toBeTruthy();
 });
 
 it.each([false, true])('binds the card to the confirmed companion Lead and ignores an old owner receipt (switch=%s)', async switchOwner => {
