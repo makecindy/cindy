@@ -28,6 +28,8 @@ node --import tsx scripts/macos-qualification/verify-candidate.mts "$HOST_ROOT" 
 - **实际载体**：carrier.path、sha256、payload（载体内相对路径）。app 用目录摘要，签名 DMG/PKG 用文件 SHA-256。ZIP、tar.gz 和裸 CLI 不能直接作为可贴票载体传入。独立分发时使用 Apple 日志；若是已贴票 app 的外层归档，先解出该 app 并核对受信目录摘要。若 payload 为内层压缩包，另给 nested.archiveSha256、nested.root，验证时以实际解出的内容和 Host 逐项比对。
 - **Apple 公证回执**：ticket.log、sha256（发行方留存的日志摘要）、submission（贴票前 Apple 收到的原始提交物）、submissionId。独立 CLI 不执行只适用于 app 的 Gatekeeper execute 评估。Accepted 日志须绑定该提交物摘要与每个实发 Mach-O 切片的算法及 cdhash。只有 Desktop 票据时独立 Host 仍缺证。
 
+PKG 和内层归档仅在 macOS 沙箱中解包，写入限于解包临时目录，不开放网络；沙箱或解包失败时不会回退到非隔离模式。
+
 退出 0 表示指定签名和公证材料均通过，4 表示缺少必要材料或隔离环境，5 表示给出的证据未通过。功能副本的通过次数不计入正式验收。真实重登、服务启停和真实系统授权提示需要各自的独立验收记录；本工具不会执行这些动作。
 
 ## 手工验收交接

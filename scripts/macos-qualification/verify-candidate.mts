@@ -57,6 +57,12 @@ const native: Run = (file, args) => {
   return result.stdout + result.stderr;
 };
 
+function extractInScratch(run: Run, scratch: string, tool: string, args: string[]) {
+  const profile = '(version 1) (allow default) (deny network*) (deny file-write*) (allow file-write* (subpath (param "SCRATCH")))';
+  run('/usr/bin/sandbox-exec', ['-D', 'SCRATCH=' + scratch, '-p', profile,
+    '/usr/bin/env', 'TMPDIR=' + scratch, tool, ...args]);
+}
+
 async function verifyCarrier(carrier: Carrier, digest: string, run: Run) {
   const file = realpathSync(carrier.path), ext = path.extname(file);
   assert(['.pkg', '.dmg', '.app'].includes(ext));
@@ -65,14 +71,15 @@ async function verifyCarrier(carrier: Carrier, digest: string, run: Run) {
   const assessment = ext === '.dmg' ? ['--type', 'open', '--context', 'context:primary-signature']
     : ['--type', ext === '.pkg' ? 'install' : 'execute'];
   run('/usr/sbin/spctl', ['--assess', ...assessment, file]);
-  const scratch = mkdtempSync(path.join(os.tmpdir(), 'host-ticket-'));
+  const scratch = mkdtempSync(path.join(realpathSync(os.tmpdir()), 'host-ticket-'));
   const mount = path.join(scratch, 'mount');
   let mounted = false;
   try {
     let root = file;
     if (ext === '.pkg') {
       root = path.join(scratch, 'expanded');
-      run('/usr/sbin/pkgutil', ['--expand-full', file, root]);
+      extractInScratch(run, scratch, '/usr/sbin/pkgutil', ['--expand-full', file, root]);
+      assert(lstatSync(root).isDirectory(), 'Invalid expanded package root');
     } else if (ext === '.dmg') {
       root = mount;
       mkdirSync(root);
@@ -85,7 +92,7 @@ async function verifyCarrier(carrier: Carrier, digest: string, run: Run) {
       assert.equal((await inspectFile(payload)).digest, carrier.nested.archiveSha256);
       const inside = path.join(scratch, 'inner');
       mkdirSync(inside);
-      run('/usr/bin/tar', ['-xf', payload, '-C', inside]);
+      extractInScratch(run, inside, '/usr/bin/tar', ['-xf', payload, '-C', inside]);
       payload = realpathSync(path.resolve(inside, carrier.nested.root));
       assert(payload === realpathSync(inside) || payload.startsWith(realpathSync(inside) + path.sep));
     }

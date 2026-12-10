@@ -40,14 +40,17 @@ test('the installed launcher retains Aqua, exit policy and escaped physical path
   assert.throws(() => renderAgent(root, state), /outside/);
 });
 
-const hash = (s: string) => createHash('sha256').update(s).digest('hex');
+const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 const sliceHash = (arch: string) => hash(arch).slice(0, 40);
 const runner = (file: string, args: string[]) => {
   if (file.endsWith('/spctl') && args.includes('execute') && !args.at(-1)?.endsWith('.app')) {
     throw Object.assign(new Error('valid code is not an app'), { status: 5 });
   }
   if (file.endsWith('/lipo')) return 'arm64 x86_64';
-  if (file.endsWith('/codesign') && args.includes('-d')) return 'Hash type=sha256 size=32\nCDHash=' + sliceHash(args[args.indexOf('--arch') + 1]);
+  if (file.endsWith('/codesign') && args.includes('-d')) {
+    const arch = args[args.indexOf('--arch') + 1];
+    return ['Hash type=sha256 size=32', 'CandidateCDHashFull sha256=' + hash(arch), 'CDHash=' + sliceHash(arch)].join('\n');
+  }
   if (file.endsWith('/codesign') && !args.includes('--deep')) assert(args.some(arg => arg.includes('ABCDEFGHIJ') && arg.includes('org.nodejs.node')));
   return '';
 };
@@ -63,8 +66,8 @@ test('an Accepted submission must cover every actual Host architecture', async t
   const log = path.join(dir, 'notary.json'), submission = path.join(dir, 'submitted.zip');
   writeFileSync(submission, 'submitted');
   function bind(archs: string[], submissionDigest = hash('submitted'), digest = sliceHash) {
-    const receipt = JSON.stringify({ status: 'Accepted', jobId: 'fixture-id', sha256: submissionDigest,
-      ticketContents: archs.map(arch => ({ arch, digestAlgorithm: 'SHA-256', cdhash: digest(arch) })) });
+    const receipt = JSON.stringify({ logFormatVersion: 1, status: 'Accepted', jobId: 'fixture-id', sha256: submissionDigest,
+      ticketContents: archs.map(arch => ({ path: 'submitted.zip/Host/bin/node', arch, digestAlgorithm: 'SHA-256', cdhash: digest(arch) })) });
     writeFileSync(log, receipt);
     spec.ticket = { sha256: hash(receipt), log, submission, submissionId: 'fixture-id' };
   }
@@ -76,6 +79,8 @@ test('an Accepted submission must cover every actual Host architecture', async t
   bind(['arm64']);
   await assert.rejects(verifyHost(root, spec, runner), /ticket slice/);
   bind(['arm64', 'x86_64'], hash('submitted'), arch => sliceHash(arch === 'arm64' ? 'x86_64' : 'arm64'));
+  await assert.rejects(verifyHost(root, spec, runner), /ticket slice/);
+  bind(['arm64', 'x86_64'], hash('submitted'), hash);
   await assert.rejects(verifyHost(root, spec, runner), /ticket slice/);
   bind(['arm64', 'x86_64'], hash('another archive'));
   await assert.rejects(verifyHost(root, spec, runner));
@@ -98,6 +103,49 @@ test('the assessed carrier must physically contain the distributed payload', asy
   spec.carrier.sha256 = (await inventory(app)).digest;
   await assert.rejects(verifyHost(root, spec, runner), /Notarized payload differs/);
   await assert.rejects(verifyHost(root, spec, file => { throw new Error('tool rejected ' + path.basename(file)); }), /tool rejected/);
+});
+
+test('package and nested archive extraction run inside scratch-only write sandboxes', async t => {
+  const { root, dir } = files(t), spec = await policy(root);
+  const pkg = path.join(dir, 'candidate.pkg'), source = path.join(dir, 'source');
+  const tar = path.join(source, 'candidate.tar');
+  const payload = 'Payload/candidate.tar';
+  mkdirSync(source);
+  const mac = process.platform === 'darwin';
+  if (mac) {
+    execFileSync('/usr/bin/tar', ['-cf', tar, '-C', dir, 'Host']);
+    execFileSync('/usr/bin/pkgbuild', ['--root', source, '--identifier', 'app.cindy.qualification-fixture', '--version', '1', pkg]);
+  } else {
+    writeFileSync(tar, 'archive fixture');
+    writeFileSync(pkg, 'package fixture');
+  }
+  spec.carrier = { path: pkg, payload, sha256: hash(readFileSync(pkg)),
+    nested: { archiveSha256: hash(readFileSync(tar)), root: 'Host' } };
+  const extracted: string[] = [];
+  await verifyHost(root, spec, (file, args) => {
+    assert(!['/usr/sbin/pkgutil', '/usr/bin/tar'].includes(file));
+    if (file !== '/usr/bin/sandbox-exec') return runner(file, args);
+    const [define, param, profileFlag, profile, env, tmpdir, tool, ...toolArgs] = args;
+    const scratch = param.slice('SCRATCH='.length);
+    assert.deepEqual([define, param, profileFlag, env, tmpdir], ['-D', 'SCRATCH=' + scratch, '-p', '/usr/bin/env', 'TMPDIR=' + scratch]);
+    assert(profile.includes('(deny network*) (deny file-write*) (allow file-write* (subpath (param "SCRATCH")))'));
+    assert(scratch.startsWith(path.join(realpathSync(os.tmpdir()), 'host-ticket-')));
+    extracted.push(tool);
+    if (tool === '/usr/sbin/pkgutil') {
+      const expanded = path.join(scratch, 'expanded');
+      assert.deepEqual(toolArgs, ['--expand-full', pkg, expanded]);
+      if (!mac) {
+        mkdirSync(path.join(expanded, 'Payload'), { recursive: true });
+        cpSync(tar, path.join(expanded, payload));
+      }
+    } else {
+      assert.equal(tool, '/usr/bin/tar');
+      assert.deepEqual(toolArgs, ['-xf', path.join(path.dirname(scratch), 'expanded', payload), '-C', scratch]);
+      if (!mac) cpSync(root, path.join(scratch, 'Host'), { recursive: true });
+    }
+    return mac ? execFileSync(file, args, { encoding: 'utf8' }) : '';
+  });
+  assert.deepEqual(extracted, ['/usr/sbin/pkgutil', '/usr/bin/tar']);
 });
 
 test('failed run diagnostics keep only typed fields from the allowlist', t => {

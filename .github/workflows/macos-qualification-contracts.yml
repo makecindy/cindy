@@ -13,6 +13,7 @@ on:
       - 'apps/host/src/platform/power.mjs'
       - 'apps/host/src/chromium-proxy.ts'
       - 'apps/desktop/src/main/auth*.ts'
+      - 'apps/desktop/src/main/userDataPath.ts'
       - 'apps/desktop/src/main/serverApiClient.ts'
       - 'scripts/macos-qualification/**'
       - 'apps/desktop/src/main/utils/atomicWriteFile.ts'
