@@ -1,5 +1,9 @@
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { getAppCapabilities } from '../../../desktop/src/main/appCapabilities.js';
+import { verifiedHandoffDirectory } from '../../../desktop/src/main/cindy-brain/handoffFolder.js';
+import { listReusableAccounts } from '../../../desktop/src/main/cindy-brain/listReusableAccounts.js';
 
 import type { GhostReadmeContent } from '@cindy/plugin-protocol';
 import type { HostIpcFocusRequest, HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
@@ -12,7 +16,7 @@ import type {
   GhostSetupStatus,
   InstalledGhost,
 } from '../../../desktop/src/shared/ghost.js';
-import { isGhostControlPointId } from '../../../desktop/src/shared/ghost.js';
+import { ghostInstallApprovalToken, ghostRequiresCindyAccount, isGhostControlPointId } from '../../../desktop/src/shared/ghost.js';
 import { modernLocaleOf, type SupportedLocale } from '../../../desktop/src/shared/locale.js';
 import {
   projectGhostComposerEntries,
@@ -20,7 +24,7 @@ import {
 } from '../../../desktop/src/shared/ghostComposer.js';
 import type { HomePluginRecommendationsSnapshot } from '../../../desktop/src/shared/homePluginRecommendations.js';
 import {
-  installedGhostStoragePart,
+  findInstalledGhostByInstanceId, installedGhostStoragePart, resolvePluginInstanceQuery,
   isGhostInstanceId,
 } from '../../../desktop/src/shared/pluginIdentity.js';
 import {
@@ -87,6 +91,8 @@ import {
   createGhostPrimarySessionFocusTracker,
   resolveGhostPrimarySessionId,
 } from '../../../desktop/src/main/cindy-brain/subscriptionGateway.js';
+import { listPluginBackgroundTasks } from '../../../desktop/src/main/maker-ipc/pluginHiddenTasks.js';
+import type { HostIpcHandlerContext } from '../ipc-bindings/index.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { getTeamByWorkerSession } from '../../../desktop/src/main/localDb/orcaTeamStore.js';
 import { getSessionRowSnapshot } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
@@ -118,6 +124,7 @@ export interface GhostMirrorsSnapshot {
 
 export interface HostGhostsIpcServiceDeps {
   getPlugins(): PluginRuntime | null;
+  getMaker(): { getSession(id: string): { isTurnRunning(): boolean } | undefined | null } | null;
   getOwnerId(): string | null;
   getProvisionIdentity(): ProvisionIdentity | null;
   getBuiltinGhostsDir(): string;
@@ -394,6 +401,28 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
       });
     },
 
+    listBackgroundTasks(id: unknown, { owner, registerReplyCheck }: Pick<HostIpcHandlerContext, 'owner' | 'registerReplyCheck'>) {
+      const runtime = requireRuntime();
+      const database = getCurrentDbClientSnapshot();
+      const maker = deps.getMaker();
+      if (!maker || !database || database.userId !== owner.dataOwnerId || runtime.ownerId !== owner.dataOwnerId) {
+        throwIpcError('PRECONDITION_FAILED', 'Plugin task runtime is unavailable');
+      }
+      const current = () => deps.isOwnerCurrent(owner) && !deps.isOwnerBoundaryPending() && runtime.current()
+        && database === getCurrentDbClientSnapshot() && maker === deps.getMaker();
+      registerReplyCheck?.(current);
+      return listPluginBackgroundTasks({
+        currentDb: () => current() ? database.client : null,
+        isInstalled(pluginId) {
+          const { ghosts } = runtime.manager.readOnlyRoster();
+          const exact = findInstalledGhostByInstanceId(ghosts, pluginId);
+          return exact ? runtime.isAvailableForSessionReadOnly(installedGhostStoragePart(exact), ghosts)
+            : resolvePluginInstanceQuery(runtime.availableGhostsReadOnly({ roster: ghosts }), pluginId).status === 'unique';
+        },
+        isRunning: taskId => maker.getSession(taskId)?.isTurnRunning() === true,
+      }, id);
+    },
+
     async activateBrowser(id: string, owner: HostIpcOwnerStamp, signal?: AbortSignal): Promise<{ ok: boolean }> {
       if (!isGhostInstanceId(id)) {
         throwIpcError('INVALID_PARAMS', 'Invalid plugin instance');
@@ -614,6 +643,22 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
       );
     },
 
+    handoffFolder(id: string, key: string, identity: string, owner: HostIpcOwnerStamp,
+      checkBeforeReply?: (check: () => boolean) => void) {
+      if (!isGhostInstanceId(id)) throwIpcError('INVALID_PARAMS', '非法插件 id');
+      const runtime = deps.getPlugins();
+      if (!runtime) return null;
+      const read = () => {
+        if (deps.getPlugins() !== runtime || !runtime.current() || deps.isOwnerBoundaryPending() || !deps.isOwnerCurrent(owner)) return null;
+        if (runtime.manager.readHandoffStorageKey(id, manifest =>
+          getAppCapabilities().canUseCindyAccountServices || !ghostRequiresCindyAccount(manifest)) !== key) return null;
+        return verifiedHandoffDirectory(runtime.handoff.currentRoot(), key, identity);
+      };
+      const folder = read();
+      if (folder) checkBeforeReply?.(() => read() === folder);
+      return folder;
+    },
+
     async readReadme(
       id: string,
       locale: string | null | undefined,
@@ -685,6 +730,33 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
         state.prepared = { ticket, sessionId: normalized, commit };
       }));
       return ticket;
+    },
+
+    reusableAccounts(id: string, locale: SupportedLocale | undefined, registerReplyCheck: (check: () => boolean) => void) {
+      if (!isGhostInstanceId(id)) throwIpcError('INVALID_PARAMS', 'Invalid plugin instance');
+      const runtime = requireRuntime();
+      const read = () => {
+        runtime.assertCurrent();
+        const roster = runtime.readOnlyRoster(locale);
+        const available = (key: string) => runtime.isAvailableForSessionReadOnly(key, roster.ghosts);
+        if (!available(id)) throwIpcError('PERMISSION_DENIED', 'This Plugin requires a Cindy account.');
+        const ghost = roster.lookup(id);
+        if (!ghost) throwIpcError('NOT_FOUND', 'Plugin not found');
+        const visible = runtime.availableGhostsReadOnly({ roster: roster.ghosts });
+        const views = runtime.authorization.reuseViews({
+          lookup: key => available(key) ? roster.lookup(key) : null, readFacts: roster.readFacts,
+        }, visible.map(installedGhostStoragePart));
+        const groups = listReusableAccounts(id, ghost, () => views.saved, () => views.oauth);
+        const ids = new Set([id, ...groups.flatMap(group => group.options.map(option => option.instanceKey))]);
+        const revisions = Array.from(ids, key => {
+          const item = roster.lookup(key)!;
+          return [installedGhostStoragePart(item), item.dir, item.enabled, ghostInstallApprovalToken(item.approval)];
+        });
+        return { groups, revisions };
+      };
+      const captured = read();
+      registerReplyCheck(() => isDeepStrictEqual(captured, read()));
+      return captured.groups;
     },
 
     getSetupStatus(id: string, locale?: SupportedLocale): GhostSetupStatus {

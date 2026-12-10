@@ -1665,6 +1665,341 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
     }
   });
 
+  it('rejects a stale CAS scheduling write after a concurrent preRunHook config edit even in the same millisecond', async () => {
+    const harness = createStorageHarness();
+    const due = 1_700_000_060_000;
+    try {
+      await harness.storage.insert(baseSchedule({
+        id: 'sch-cas-hook',
+        nextFireAt: due,
+        preRunHook: { command: 'node /skills/broken.mjs' },
+      }));
+      const claimed = await harness.storage.claimDueFire('sch-cas-hook', due);
+      expect(claimed).not.toBeNull();
+      const edited = await harness.storage.update('sch-cas-hook', {
+        preRunHook: { command: 'node /skills/fixed.mjs' },
+      });
+      expect(edited?.scheduleRevision).toBe((claimed!.scheduleRevision ?? 0) + 1);
+      expect(await harness.storage.update('sch-cas-hook', {
+        nextFireAt: due + 15 * 60_000,
+      }, claimed!)).toBeNull();
+    } finally {
+      harness.close();
+    }
+  });
+
+  it('ownsPersistedPersistentBackoff ignores arbitrary hostOnly runs and respects newer healthy skip/run authority', async () => {
+    const harness = createStorageHarness();
+    const baseAt = 1_700_000_000_000;
+    const backoffUntil = baseAt + 15 * 60_000;
+    try {
+      await harness.storage.insert(baseSchedule({
+        id: 'sch-backoff-sql',
+        nextFireAt: backoffUntil,
+        preRunHook: { command: 'node /skills/check.mjs' },
+      }));
+      await harness.storage.insertRun({
+        id: 'run-backoff',
+        scheduleId: 'sch-backoff-sql',
+        firedAt: baseAt,
+        finishedAt: baseAt + 100,
+        status: 'failed',
+        preRunHookResult: {
+          status: 'failed',
+          decision: 'block',
+          exitCode: null,
+          durationMs: 100,
+          stdout: '',
+          stderr: '',
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          timedOut: false,
+          aborted: false,
+          spawnError: 'working directory does not exist: /removed',
+          persistentBackoffUntil: backoffUntil,
+        },
+      });
+      for (let i = 1; i <= 12; i += 1) {
+        await harness.storage.insertRun({
+          id: `run-host-only-${i}`,
+          scheduleId: 'sch-backoff-sql',
+          firedAt: baseAt + i * 1_000,
+          finishedAt: baseAt + i * 1_000 + 50,
+          status: 'failed',
+          preRunHookResult: {
+            status: 'failed',
+            decision: 'block',
+            exitCode: null,
+            durationMs: 50,
+            stdout: '',
+            stderr: '',
+            stdoutTruncated: false,
+            stderrTruncated: false,
+            timedOut: false,
+            aborted: false,
+            automationHost: { reason: 'HOST_UNAVAILABLE', hostOnly: true },
+          },
+        });
+      }
+      await harness.storage.insertRun({
+        id: 'run-manual-fail',
+        scheduleId: 'sch-backoff-sql',
+        firedAt: baseAt + 20_000,
+        finishedAt: baseAt + 20_050,
+        status: 'failed',
+        preRunHookResult: {
+          status: 'failed',
+          decision: 'block',
+          exitCode: null,
+          durationMs: 50,
+          stdout: '',
+          stderr: '',
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          timedOut: false,
+          aborted: false,
+          spawnError: 'working directory does not exist: /removed',
+        },
+      });
+
+      expect(await harness.storage.ownsPersistedPersistentBackoff('sch-backoff-sql', backoffUntil)).toBe(true);
+      expect(await harness.storage.ownsPersistedPersistentBackoff('sch-backoff-sql', backoffUntil + 1)).toBe(false);
+
+      await harness.storage.insertRun({
+        id: 'run-healthy-skip',
+        scheduleId: 'sch-backoff-sql',
+        firedAt: baseAt + 30_000,
+        finishedAt: baseAt + 30_050,
+        status: 'skipped',
+        preRunHookResult: {
+          status: 'skipped',
+          decision: 'skip',
+          exitCode: 2,
+          durationMs: 50,
+          stdout: '',
+          stderr: '',
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          timedOut: false,
+          aborted: false,
+          checkSucceeded: true,
+          nextCheckAt: baseAt + 6 * 60 * 60_000,
+        },
+      });
+      expect(await harness.storage.ownsPersistedPersistentBackoff('sch-backoff-sql', backoffUntil)).toBe(false);
+      expect(
+        await harness.storage.ownsPersistedPersistentBackoff('sch-backoff-sql', backoffUntil, 'run-healthy-skip'),
+      ).toBe(true);
+    } finally {
+      harness.close();
+    }
+  });
+
+  it('getTransientPrecheckOutageState treats transient spawnError errnos as transient without misclassifying workdir-unavailable paths', async () => {
+    const harness = createStorageHarness();
+    const baseAt = 1_700_000_000_000;
+    try {
+      await harness.storage.insert(baseSchedule({
+        id: 'sch-spawn-sql',
+        preRunHook: { command: 'node /skills/check.mjs' },
+      }));
+      await harness.storage.insertRun({
+        id: 'run-workdir-eagain',
+        scheduleId: 'sch-spawn-sql',
+        firedAt: baseAt,
+        finishedAt: baseAt + 50,
+        status: 'failed',
+        preRunHookResult: {
+          status: 'failed',
+          decision: 'block',
+          exitCode: null,
+          durationMs: 50,
+          stdout: '',
+          stderr: '',
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          timedOut: false,
+          aborted: false,
+          spawnError: 'working directory does not exist: /tmp/EAGAIN',
+        },
+      });
+      expect(await harness.storage.getTransientPrecheckOutageState('sch-spawn-sql', 'next-1')).toEqual({
+        firstUnrecoveredFiredAt: null,
+        lastEscalatedFiredAt: null,
+      });
+
+      await harness.storage.insertRun({
+        id: 'run-exe-eagain-enoent',
+        scheduleId: 'sch-spawn-sql',
+        firedAt: baseAt + 5_000,
+        finishedAt: baseAt + 5_050,
+        status: 'failed',
+        preRunHookResult: {
+          status: 'failed',
+          decision: 'block',
+          exitCode: null,
+          durationMs: 50,
+          stdout: '',
+          stderr: '',
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          timedOut: false,
+          aborted: false,
+          spawnError: 'spawn /tmp/EAGAIN/nonexistent-review-shell ENOENT',
+        },
+      });
+      expect(await harness.storage.getTransientPrecheckOutageState('sch-spawn-sql', 'next-1b')).toEqual({
+        firstUnrecoveredFiredAt: null,
+        lastEscalatedFiredAt: null,
+      });
+
+      await harness.storage.insertRun({
+        id: 'run-spawn-etimedout',
+        scheduleId: 'sch-spawn-sql',
+        firedAt: baseAt + 10_000,
+        finishedAt: baseAt + 10_050,
+        status: 'failed',
+        preRunHookResult: {
+          status: 'failed',
+          decision: 'block',
+          exitCode: null,
+          durationMs: 50,
+          stdout: '',
+          stderr: '',
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          timedOut: false,
+          aborted: false,
+          spawnError: 'spawn /bin/sh ETIMEDOUT',
+          transientQuiet: true,
+        },
+      });
+      expect(await harness.storage.getTransientPrecheckOutageState('sch-spawn-sql', 'next-2')).toEqual({
+        firstUnrecoveredFiredAt: baseAt + 10_000,
+        lastEscalatedFiredAt: null,
+      });
+
+      await harness.storage.insertRun({
+        id: 'run-uv-recovery-skip',
+        scheduleId: 'sch-spawn-sql',
+        firedAt: baseAt + 15_000,
+        finishedAt: baseAt + 15_050,
+        status: 'skipped',
+        preRunHookResult: {
+          status: 'skipped',
+          decision: 'skip',
+          exitCode: 2,
+          durationMs: 50,
+          stdout: '',
+          stderr: '',
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          timedOut: false,
+          aborted: false,
+          checkSucceeded: true,
+        },
+      });
+      await harness.storage.insertRun({
+        id: 'run-uv-eagain',
+        scheduleId: 'sch-spawn-sql',
+        firedAt: baseAt + 20_000,
+        finishedAt: baseAt + 20_050,
+        status: 'failed',
+        preRunHookResult: {
+          status: 'failed',
+          decision: 'block',
+          exitCode: null,
+          durationMs: 50,
+          stdout: '',
+          stderr: '',
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          timedOut: false,
+          aborted: false,
+          spawnError: "EAGAIN: resource temporarily unavailable, spawn '/bin/sh'",
+          transientQuiet: true,
+        },
+      });
+      expect(await harness.storage.getTransientPrecheckOutageState('sch-spawn-sql', 'next-3')).toEqual({
+        firstUnrecoveredFiredAt: baseAt + 20_000,
+        lastEscalatedFiredAt: null,
+      });
+
+      await harness.storage.insertRun({
+        id: 'run-uv-recovery-skip-2',
+        scheduleId: 'sch-spawn-sql',
+        firedAt: baseAt + 25_000,
+        finishedAt: baseAt + 25_050,
+        status: 'skipped',
+        preRunHookResult: {
+          status: 'skipped',
+          decision: 'skip',
+          exitCode: 2,
+          durationMs: 50,
+          stdout: '',
+          stderr: '',
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          timedOut: false,
+          aborted: false,
+          checkSucceeded: true,
+        },
+      });
+      await harness.storage.insertRun({
+        id: 'run-multiline-workdir-eagain',
+        scheduleId: 'sch-spawn-sql',
+        firedAt: baseAt + 30_000,
+        finishedAt: baseAt + 30_050,
+        status: 'failed',
+        preRunHookResult: {
+          status: 'failed',
+          decision: 'block',
+          exitCode: null,
+          durationMs: 50,
+          stdout: '',
+          stderr: '',
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          timedOut: false,
+          aborted: false,
+          spawnError: 'cannot access /foo\nworking directory EAGAIN',
+        },
+      });
+      expect(await harness.storage.getTransientPrecheckOutageState('sch-spawn-sql', 'next-4')).toEqual({
+        firstUnrecoveredFiredAt: null,
+        lastEscalatedFiredAt: null,
+      });
+
+      await harness.storage.insertRun({
+        id: 'run-hyphen-path-eagain',
+        scheduleId: 'sch-spawn-sql',
+        firedAt: baseAt + 35_000,
+        finishedAt: baseAt + 35_050,
+        status: 'failed',
+        preRunHookResult: {
+          status: 'failed',
+          decision: 'block',
+          exitCode: null,
+          durationMs: 50,
+          stdout: '',
+          stderr: '',
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          timedOut: false,
+          aborted: false,
+          spawnError: 'spawn /tmp/cannot access-working directory EAGAIN',
+          transientQuiet: true,
+        },
+      });
+      expect(await harness.storage.getTransientPrecheckOutageState('sch-spawn-sql', 'next-5')).toEqual({
+        firstUnrecoveredFiredAt: baseAt + 35_000,
+        lastEscalatedFiredAt: null,
+      });
+    } finally {
+      harness.close();
+    }
+  });
+
   it('claimDueFire: 经 DbClient drizzleProxy(worker RPC)也能拿到 changes 完成 CAS', async () => {
     const client = await createDbClient({ useInlineWorker: true });
     const due = 1_700_000_060_000;

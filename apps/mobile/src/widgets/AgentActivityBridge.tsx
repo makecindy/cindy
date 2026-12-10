@@ -279,7 +279,12 @@ export function AgentActivityBridge() {
         cleanups.push(availability.subscribeAndroidPushAvailability(() => { void sync.sync(); }));
         cleanups.push(chatBg.subscribeChatBackground(() => { void sync.sync(); }));
         cleanups.push(pushNotif.subscribePushPreferences(() => { void sync.sync(); }));
-        const tokenSub = nativeNotif.default.addPushTokenListener(() => { void sync.sync(); });
+        let lastToken: unknown;
+        const tokenSub = nativeNotif.default.addPushTokenListener((deviceToken) => {
+          if (deviceToken.data === lastToken) return;
+          lastToken = deviceToken.data;
+          void sync.sync();
+        });
         cleanups.push(() => tokenSub.remove());
       }).catch(() => {});
     }
