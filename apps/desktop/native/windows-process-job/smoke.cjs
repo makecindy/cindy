@@ -20,6 +20,9 @@ function launch(code, extra = {}) {
     commandLine: `"${process.execPath}" -e "eval(Buffer.from('${encoded}','base64').toString())"`,
     env: [`SystemRoot=${process.env.SystemRoot}`],
     ...extra,
+    ...(process.env.ELECTRON_RUN_AS_NODE ? {
+      env: [...(extra.env ?? [`SystemRoot=${process.env.SystemRoot}`]), 'ELECTRON_RUN_AS_NODE=1'],
+    } : {}),
   });
   jobs.push(job);
   return job;
@@ -56,6 +59,26 @@ async function until(predicate) {
     await until(() => other.exitCode() != null);
     assert.equal(other.exitCode(), 43);
     assert.equal(other.release(), true);
+    const fdLog = path.join(dir, 'fd-log.txt');
+    const fd = fs.openSync(fdLog, 'w');
+    const fdRenamed = path.join(dir, 'fd-renamed.txt');
+    let inherited;
+    try {
+      assert.throws(() => launch('process.exit(1)', {stdoutFd: fd, stdoutPath: output}));
+      assert.throws(() => launch('process.exit(1)', {stdoutFd: -1}));
+      assert.throws(() => launch('process.exit(1)', {stdoutFd: 2147483647}));
+      fs.writeSync(fd, 'host-before\n');
+      fs.renameSync(fdLog, fdRenamed);
+      fs.writeFileSync(fdLog, 'replacement');
+      inherited = launch("setTimeout(()=>{require('node:fs').writeSync(1,'stdout\\n'); require('node:fs').writeSync(2,'stderr\\n'); require('node:fs').writeSync(1,'stdout-again\\n');}, 100)", {stdoutFd: fd, stderrFd: fd});
+    } finally {
+      fs.closeSync(fd);
+    }
+    await until(() => inherited.exitCode() != null && inherited.activeProcesses() === 0);
+    assert.equal(inherited.exitCode(), 0);
+    assert.equal(inherited.release(), true);
+    assert.equal(fs.readFileSync(fdLog, 'utf8'), 'replacement');
+    assert.equal(fs.readFileSync(fdRenamed, 'utf8').replace(/\r\n/g, '\n'), 'host-before\nstdout\nstderr\nstdout-again\n');
     const pipeName = `\\\\.\\pipe\\cindy-job-smoke-${process.pid}`;
     let received = '';
     const server = net.createServer(socket => {

@@ -11,6 +11,9 @@ interface JobOptions {
   stdinPath?: string; // existing input file or connected named pipe; omitted = NUL
   stdoutPath?: string; // existing writable file or named pipe; omitted = NUL
   stderrPath?: string; // existing writable file or named pipe; omitted = NUL
+  stdinFd?: number; // existing host Node fd, mutually exclusive with stdinPath
+  stdoutFd?: number; // existing host Node fd, mutually exclusive with stdoutPath
+  stderrFd?: number; // existing host Node fd, mutually exclusive with stderrPath
 }
 class ProcessJob {
   constructor(options: JobOptions); // synchronous; throws on failure, never runs unassigned code
@@ -27,3 +30,5 @@ Keep a strong reference to the object until `release()` succeeds. GC or process 
 Creation uses `PROC_THREAD_ATTRIBUTE_JOB_LIST` (Windows 10+) with an unnamed Job and `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. If the OS cannot assign the Job atomically, creation fails without a fallback.
 
 The adapter owns stdio paths. Pre-create/truncate output files before construction; native opens them without truncation. Named pipes require a listening server before construction; use unique pipe names for each stream and connect as the client opens them (do not await a connection before calling the constructor). Use files for output capture where streaming is unnecessary. File/pipe ownership and deletion remain with the adapter. Native inherits only the three explicit stream handles, not the parent's general handle table. For shell commands the adapter must supply the actual shell executable and its full command line; no implicit shell lookup or quoting occurs.
+
+For already-open files, pass the host Node fd instead of a path. Native duplicates the descriptor's OS handle through the host's libuv, so the caller can close its fd as soon as construction returns. Passing one fd for both output streams preserves their shared file offset. Native does not reopen the file or rely on its path identity.

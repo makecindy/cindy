@@ -119,6 +119,7 @@ export function observeChildProcess(child: ObservedProcess, callbacks: ProcessOb
 export interface ProcessOwnerOptions extends ProcessObservationCallbacks {
   terminate: (settled: (confirmed: boolean) => void) => void;
   requireTreeConfirmation?: boolean;
+  scopeEmpty?: () => boolean;
 }
 
 export function ownChildProcess(child: ObservedProcess, options: ProcessOwnerOptions) {
@@ -128,17 +129,25 @@ export function ownChildProcess(child: ObservedProcess, options: ProcessOwnerOpt
   let confirmed = false;
   let streamsCleaned = false;
   const checkRelease = () => {
-    if (observation.spawnFailed || (observation.exit && (!options.requireTreeConfirmation || confirmed))) {
+    if (observation.spawnFailed || (observation.exit && (!(options.requireTreeConfirmation || options.scopeEmpty) || confirmed))) {
       released.settle(true);
     }
   };
-  void observation.physicalCompletion.then(checkRelease);
   const confirmTree = () => {
+    if (options.scopeEmpty && !observation.spawnFailed) {
+      try { if (!options.scopeEmpty()) return false; } catch { return false; }
+    }
     confirmed = true;
     attempt?.settle(true);
     attempt = undefined;
     checkRelease();
+    return true;
   };
+  const checkScopeRelease = () => {
+    if (options.scopeEmpty && observation.exit && !confirmed) confirmTree();
+    checkRelease();
+  };
+  void observation.physicalCompletion.then(checkScopeRelease);
   const terminate = (budgetMs: number): Promise<boolean> => {
     if (confirmed || observation.spawnFailed) return Promise.resolve(true);
     if (!attempt) {
@@ -147,8 +156,7 @@ export function ownChildProcess(child: ObservedProcess, options: ProcessOwnerOpt
       const settleAttempt = (result: boolean) => {
         if (attempt !== current) return;
         attempt = undefined;
-        if (result) confirmTree();
-        current.settle(result);
+        current.settle(result && confirmTree());
       };
       try { options.terminate(settleAttempt); } catch { settleAttempt(false); }
       return current.wait(budgetMs).then(result => result === true);
@@ -171,6 +179,7 @@ export function ownChildProcess(child: ObservedProcess, options: ProcessOwnerOpt
     ownershipReleased: released.promise,
     waitForRelease: released.wait,
     confirmTree,
+    checkScopeRelease,
     terminate,
     cleanupStreams,
     async drain(budgetMs: number) {

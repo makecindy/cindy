@@ -9,7 +9,7 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::*,
-    System::{JobObjects::*, Threading::*},
+    System::{JobObjects::*, LibraryLoader::*, Threading::*},
 };
 
 #[napi(object)]
@@ -21,6 +21,9 @@ pub struct JobOptions {
     pub stdin_path: Option<String>,
     pub stdout_path: Option<String>,
     pub stderr_path: Option<String>,
+    pub stdin_fd: Option<i32>,
+    pub stdout_fd: Option<i32>,
+    pub stderr_fd: Option<i32>,
 }
 
 fn os_error(operation: &str) -> Error {
@@ -38,16 +41,42 @@ fn wide(value: &str) -> Result<Vec<u16>> {
     Ok(value.encode_utf16().chain([0]).collect())
 }
 
-fn stream(path: Option<&str>, input: bool) -> Result<OwnedHandle> {
-    let file = OpenOptions::new().read(input).write(!input)
-        .open(path.unwrap_or("NUL"))
-        .map_err(|e| Error::from_reason(format!("Open stdio: {e}")))?;
+fn duplicate_stream_handle(raw: HANDLE) -> Result<OwnedHandle> {
     let mut handle = null_mut();
     unsafe {
         let current = GetCurrentProcess();
-        checked(DuplicateHandle(current, file.as_raw_handle(), current, &mut handle, 0, 1, DUPLICATE_SAME_ACCESS), "DuplicateHandle")?;
+        checked(DuplicateHandle(current, raw, current, &mut handle, 0, 1, DUPLICATE_SAME_ACCESS), "DuplicateHandle")?;
         Ok(OwnedHandle::from_raw_handle(handle))
     }
+}
+
+fn fd_stream(fd: i32) -> Result<OwnedHandle> {
+    if fd < 0 { return Err(Error::from_reason("Invalid stdio fd")); }
+    // Resolve through the host's libuv, not this addon's C runtime: CRT
+    // descriptor tables need not be shared across the two modules.
+    unsafe {
+        let module = GetModuleHandleW(null());
+        if module.is_null() { return Err(os_error("GetModuleHandleW")); }
+        let symbol = GetProcAddress(module, b"uv_get_osfhandle\0".as_ptr())
+            .ok_or_else(|| Error::from_reason("Host does not export uv_get_osfhandle"))?;
+        let get_handle: unsafe extern "C" fn(i32) -> HANDLE = std::mem::transmute(symbol);
+        let raw = get_handle(fd);
+        if raw.is_null() || raw == INVALID_HANDLE_VALUE {
+            return Err(Error::from_reason("Invalid stdio fd"));
+        }
+        duplicate_stream_handle(raw)
+    }
+}
+
+fn stream(path: Option<&str>, fd: Option<i32>, input: bool) -> Result<OwnedHandle> {
+    if let Some(fd) = fd {
+        if path.is_some() { return Err(Error::from_reason("Specify stdio fd or path, not both")); }
+        return fd_stream(fd);
+    }
+    let file = OpenOptions::new().read(input).write(!input)
+        .open(path.unwrap_or("NUL"))
+        .map_err(|e| Error::from_reason(format!("Open stdio: {e}")))?;
+    duplicate_stream_handle(file.as_raw_handle())
 }
 
 struct Attributes {
@@ -115,9 +144,9 @@ impl ProcessJob {
             let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = zeroed();
             limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
             checked(SetInformationJobObject(raw, JobObjectExtendedLimitInformation, (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(), size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32), "SetInformationJobObject")?;
-            let stdin = stream(options.stdin_path.as_deref(), true)?;
-            let stdout = stream(options.stdout_path.as_deref(), false)?;
-            let stderr = stream(options.stderr_path.as_deref(), false)?;
+            let stdin = stream(options.stdin_path.as_deref(), options.stdin_fd, true)?;
+            let stdout = stream(options.stdout_path.as_deref(), options.stdout_fd, false)?;
+            let stderr = stream(options.stderr_path.as_deref(), options.stderr_fd, false)?;
             let handles = [stdin.as_raw_handle(), stdout.as_raw_handle(), stderr.as_raw_handle()];
             let jobs = [raw];
             let mut attrs = Attributes::new()?;

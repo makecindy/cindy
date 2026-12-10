@@ -14,7 +14,8 @@ import { access, readFile, readdir, rename, stat, truncate, unlink, utimes, writ
 import path from 'node:path';
 
 import { killProcessTree } from '../scheduler-host/proc-util.js';
-import { ownChildProcess } from '../utils/process-observation.js';
+import { spawnWindowsBackgroundProcess } from '../scheduler-host/windows-background-process.js';
+import { ownChildProcess, type ObservedProcess } from '../utils/process-observation.js';
 import {
   isShellDesktopInputCommand,
   SHELL_DESKTOP_INPUT_DENIAL_CODE,
@@ -110,7 +111,7 @@ function buildShellInvocation(
         '7',
         'pwsh.exe',
       );
-      file = existsSync(pwsh) ? pwsh : 'powershell.exe';
+      file = existsSync(pwsh) ? pwsh : path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     }
     const text = `[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; ${command}`;
     return {
@@ -171,6 +172,7 @@ export interface BackgroundCommandServiceDeps {
   reportRetryMaxDelayMs?: number;
   reconcileRecheckDelayMs?: number;
   startGraceMs?: number;
+  windowsProcessJobAddon?: string;
   logger: {
     info?(message: string, data?: unknown): void;
     warn?(message: string, data?: unknown): void;
@@ -286,7 +288,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       input.exit.code !== null;
     const releaseUnconfirmed = input.exit.hostTerminated || input.exit.treeUnconfirmed;
     const logLine = input.logTruncated
-      ? `输出超过 ${BACKGROUND_COMMAND_LOG_CAP_BYTES} 字节上限，${releaseUnconfirmed ? '已请求终止，进程树终止未确认' : '已执行进程树终止，无法保证所有后代进程均已退出'}。日志文件（终止前的记录）：${input.logPath}`
+      ? `输出超过 ${BACKGROUND_COMMAND_LOG_CAP_BYTES} 字节上限，${releaseUnconfirmed ? '已请求终止，进程树终止未确认' : '已确认受管理的进程树终止'}。日志文件（终止前的记录）：${input.logPath}`
       : `${releaseUnconfirmed ? '当前日志' : '完整日志'}：${input.logPath}`;
     const title = input.exit.hostTerminated ? '后台命令观察中断' : input.exit.treeUnconfirmed ? '后台命令释放未确认' : '后台命令完成';
     const intro = input.exit.hostTerminated
@@ -373,6 +375,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
     };
     setPending('retrying');
     const attempt = async (): Promise<void> => {
+      if (receiptReleased) return;
       attempts += 1;
       if (disposed) {
         stopMetaTouch();
@@ -386,27 +389,26 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       try {
         result = await enqueueReport(params, params.report, releaseReceipt, releaseReceipt);
       } catch (error) {
-        stopMetaTouch();
+        if (receiptReleased) return;
         setPending('failed');
         deps.logger.warn?.('[background-command] report delivery failed', {
           runId: params.runId,
           error: error instanceof Error ? error.message : String(error),
         });
+        // The queue may have accepted the item but failed its durable snapshot write.
+        // Retry via the same scheduler origin so recovery transfers exactly one report.
+        scheduleRetry();
         return;
       }
       if (result && 'retry' in result) {
         setPending('retrying');
-        const base = deps.reportRetryDelayMs ?? REPORT_RETRY_DELAY_MS;
-        const cap = deps.reportRetryMaxDelayMs ?? REPORT_RETRY_MAX_DELAY_MS;
-        const delay = Math.min(base * 2 ** (attempts - 1), cap);
+        const delay = scheduleRetry();
         if (attempts === 1) {
           deps.logger.warn?.(
             '[background-command] report delivery retrying: session queue did not accept (busy or paused)',
             { runId: params.runId, sessionId: params.sessionId, attempts, nextDelayMs: delay },
           );
         }
-        const timer = setTimeout(() => void attempt(), delay);
-        timer.unref?.();
       } else if (result && 'duplicate' in result) {
         pendingReports.delete(params.runId);
         stopMetaTouch();
@@ -418,6 +420,16 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
           { runId: params.runId, sessionId: params.sessionId, fromReconcile: params.snapshotBackfilled === true },
         );
       }
+    };
+    const scheduleRetry = (): number => {
+      const base = deps.reportRetryDelayMs ?? REPORT_RETRY_DELAY_MS;
+      const cap = deps.reportRetryMaxDelayMs ?? REPORT_RETRY_MAX_DELAY_MS;
+      const delay = Math.min(base * 2 ** (attempts - 1), cap);
+      if (!disposed && !receiptReleased) {
+        const timer = setTimeout(() => void attempt(), delay);
+        timer.unref?.();
+      }
+      return delay;
     };
     return attempt();
   }
@@ -615,37 +627,70 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
           message: `cannot open background command log (dir not writable?): ${logPath}`,
         };
       }
+      let logFdClosed = false;
       const closeHostFd = (): void => {
+        if (logFdClosed) return;
+        logFdClosed = true;
         try {
           closeSync(logFd);
         } catch {
         }
       };
 
-      let child: ChildProcess;
+      const identity = { sessionId: input.sessionId, runId, command };
+      const record = { ...identity, logPath, startedAt };
+      const metaPath = logPath + '.meta.json';
       try {
-        child = spawn(invocation.file, invocation.args, {
-          cwd: input.cwd,
-          windowsHide: true,
-          stdio: ['ignore', logFd, logFd],
-          detached: process.platform !== 'win32',
-          env: {
-            ...process.env,
-            PYTHONUTF8: process.env.PYTHONUTF8 ?? '1',
-            PYTHONIOENCODING: process.env.PYTHONIOENCODING ?? 'utf-8',
-          },
-        });
+        writeFileSync(metaPath, JSON.stringify({ ...record, state: 'running' }), 'utf8');
+      } catch {
+        closeHostFd();
+        return { ok: false, errorCode: 'LOG_FAILED', message: 'cannot persist background command ownership record' };
+      }
+
+      let child: ObservedProcess;
+      let posixChild: ChildProcess | undefined;
+      let windowsJob: ReturnType<typeof spawnWindowsBackgroundProcess> | undefined;
+      const env = {
+        ...process.env,
+        PYTHONUTF8: process.env.PYTHONUTF8 ?? '1',
+        PYTHONIOENCODING: process.env.PYTHONIOENCODING ?? 'utf-8',
+      };
+      try {
+        if (process.platform === 'win32') {
+          windowsJob = spawnWindowsBackgroundProcess(invocation.file, invocation.args, input.cwd, env, logFd, deps.windowsProcessJobAddon);
+          child = windowsJob.child;
+          closeHostFd();
+        } else {
+          posixChild = spawn(invocation.file, invocation.args, {
+            cwd: input.cwd,
+            windowsHide: true,
+            stdio: ['ignore', logFd, logFd],
+            detached: true,
+            env,
+          });
+          child = posixChild;
+          posixChild.once('spawn', closeHostFd);
+        }
       } catch (error) {
         closeHostFd();
+        void unlink(metaPath).catch(() => {});
         return {
           ok: false,
           errorCode: 'SPAWN_FAILED',
           message: error instanceof Error ? error.message : String(error),
         };
       }
-      const windows = process.platform === 'win32';
+      const groupGone = (): boolean => {
+        if (!posixChild?.pid) return false;
+        try {
+          process.kill(-posixChild.pid, 0);
+          return false;
+        } catch (error) {
+          return (error as NodeJS.ErrnoException).code === 'ESRCH';
+        }
+      };
       const owner = ownChildProcess(child, {
-        requireTreeConfirmation: !windows,
+        scopeEmpty: windowsJob?.scopeEmpty ?? groupGone,
         terminate: (settled) => {
           const deadline = Date.now() + TERMINATION_WAIT_MS;
           let finished = false;
@@ -657,27 +702,23 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
           };
           const deadlineTimer = setTimeout(() => finish(false), TERMINATION_WAIT_MS);
           deadlineTimer.unref?.();
+          if (windowsJob) { windowsJob.terminate(finish); return; }
           const confirm = async (delivered: boolean) => {
             if (finished) return;
             if (!delivered && Date.now() >= deadline) return finish(false);
             const physical = await owner.waitForPhysical(Math.max(0, deadline - Date.now()));
             if (!physical) return finish(false);
             if (physical.kind === 'spawn-failure') return finish(true);
-            if (windows) return finish(false);
             while (delivered && !groupGone() && Date.now() < deadline) {
               await new Promise(resolve => setTimeout(resolve, 100));
             }
             finish(groupGone());
           };
-          if (windows && (owner.exit || child.exitCode !== null || child.signalCode !== null)) finish(false);
-          else if (groupGone()) void confirm(true);
-          else killProcessTree(child.pid, child, delivered => { void confirm(delivered); });
+          if (groupGone()) void confirm(true);
+          else killProcessTree(posixChild!.pid, posixChild!, delivered => { void confirm(delivered); });
         },
       });
-      child.once('spawn', closeHostFd);
 
-      const identity = { sessionId: input.sessionId, runId, command };
-      const record = { ...identity, logPath, startedAt };
       let reportSent = false;
       const reportOnce = (report: CommandReport) => {
         if (reportSent) {
@@ -688,38 +729,18 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         void deliverReport({ ...identity, report, metaPath });
       };
 
-      let groupPoll: NodeJS.Timeout | null = null;
       const releaseSlot = () => {
         const entry = running.get(runId);
         if (entry) entry.active = false;
       };
       const stopGovernance = () => {
         clearTimeout(timeoutTimer);
-        if (groupPoll) clearInterval(groupPoll);
         clearInterval(capPoll);
       };
       const endGovernance = () => {
         if (running.delete(runId)) stopGovernance();
         notifyReleased();
       };
-      const groupGone = (): boolean => {
-        if (process.platform === 'win32' || !child.pid) return false;
-        try {
-          process.kill(-child.pid, 0);
-          return false;
-        } catch (error) {
-          return (error as NodeJS.ErrnoException).code === 'ESRCH';
-        }
-      };
-      if (process.platform !== 'win32' && child.pid) {
-        const checkGroupGone = () => {
-          if (owner.exit && groupGone()) owner.confirmTree();
-        };
-        const firstCheck = setTimeout(checkGroupGone, 1_000);
-        firstCheck.unref?.();
-        groupPoll = setInterval(checkGroupGone, 30_000);
-        groupPoll.unref?.();
-      }
       let timedOut = false;
       let hostKilled = false;
       let terminationDeadline: number | undefined;
@@ -740,15 +761,12 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       };
       const timeoutTimer = setTimeout(() => {
         timedOut = true;
-        const childAlive =
-          typeof child.exitCode !== 'number' && typeof child.signalCode !== 'string';
+        const childAlive = !owner.exit;
         requestTermination();
         deps.logger.warn?.(
           childAlive
             ? '[background-command] requested process tree termination after hard cap'
-            : process.platform === 'win32'
-              ? '[background-command] hard cap reached after command exit; detached descendants are not tracked'
-              : '[background-command] hard cap reached after command exit; requested remaining process group termination',
+            : '[background-command] hard cap reached after command exit; requested remaining scope termination',
           { runId, platform: process.platform },
         );
       }, timeoutMs);
@@ -756,6 +774,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
 
       let outputCapped = false;
       const capPoll = setInterval(() => {
+        owner.checkScopeRelease();
         try {
           const now = new Date();
           utimesSync(metaPath, now, now);
@@ -817,19 +836,6 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         grace.unref?.();
       };
 
-      const metaPath = `${logPath}.meta.json`;
-      try {
-        writeFileSync(
-          metaPath,
-          JSON.stringify({
-            ...record,
-            state: 'running',
-          }),
-          'utf8',
-        );
-      } catch {
-        deps.logger.warn?.('[background-command] meta sidecar write failed', { runId });
-      }
       const entry: NonNullable<ReturnType<typeof running.get>> = {
         ...record,
         metaPath,
@@ -855,9 +861,9 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         const exit = result.kind === 'exit'
           ? { code: result.code, signal: result.signal, timedOut, outputCapped }
           : { code: null, signal: null, timedOut, outputCapped, spawnError: result.error.message };
-        if (terminationAttempt) await terminationAttempt;
-        if (terminationDeadline !== undefined && !windows) await owner.waitForRelease(Math.max(0, terminationDeadline - Date.now()));
-        await settle(exit);
+        // Keep the running sidecar until the entire managed scope is empty, not just the root.
+        await owner.ownershipReleased;
+        await settle({ ...exit, timedOut, outputCapped });
       });
       const graceMs = Math.min(
         Math.max(deps.startGraceMs ?? BACKGROUND_COMMAND_START_GRACE_MS, 0),
@@ -885,6 +891,10 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
 
     runningCount(): number {
       return activeCommandCount();
+    },
+
+    ownedCount(): number {
+      return running.size;
     },
 
     whenReleased(): Promise<void> {

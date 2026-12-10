@@ -8,6 +8,25 @@ function fakeChild(pid?: number) {
 }
 
 describe('ownChildProcess', () => {
+  it('requires scope evidence even after root exit and successful termination request', async () => {
+    const child = fakeChild(123);
+    let empty = false;
+    const scopeEmpty = vi.fn(() => empty);
+    const owner = ownChildProcess(child as unknown as ChildProcess, {
+      scopeEmpty, terminate: settled => settled(true),
+    });
+    child.emit('exit', 0, null);
+    await owner.physicalCompletion;
+    expect(scopeEmpty).toHaveBeenCalled();
+    expect(await owner.terminate(100)).toBe(false);
+    expect(owner.treeConfirmed).toBe(false);
+    expect(await owner.waitForRelease(0)).toBeUndefined();
+    empty = true;
+    owner.checkScopeRelease();
+    expect(await owner.ownershipReleased).toBe(true);
+    expect(owner.treeConfirmed).toBe(true);
+  });
+
   it('deduplicates pending attempts across deadlines and retries an unconfirmed result', async () => {
     vi.useFakeTimers();
     try {

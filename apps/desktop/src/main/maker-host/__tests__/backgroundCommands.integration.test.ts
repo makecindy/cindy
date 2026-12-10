@@ -11,6 +11,28 @@ import {
 } from '../background-commands.js';
 import { buildService, createTestLogDir, removeTestLogDir } from './backgroundCommandsTestHarness.js';
 import * as processTree from '../../scheduler-host/proc-util.js';
+import * as windowsProcess from '../../scheduler-host/windows-background-process.js';
+
+function interceptTermination() {
+  const realKill = processTree.killProcessTree;
+  const execute = vi.fn<typeof realKill>(realKill);
+  const posix = vi.spyOn(processTree, 'killProcessTree').mockImplementation(execute);
+  const realSpawn = windowsProcess.spawnWindowsBackgroundProcess;
+  const windows = vi.spyOn(windowsProcess, 'spawnWindowsBackgroundProcess').mockImplementation((...args) => {
+    const owned = realSpawn(...args);
+    return {
+      ...owned,
+      terminate: (settled) => execute(undefined, { kill: () => owned.terminate(settled) } as never, settled),
+    };
+  });
+  const restore = () => { posix.mockRestore(); windows.mockRestore(); };
+  const real = (pid: Parameters<typeof realKill>[0], child: Parameters<typeof realKill>[1], callback: Parameters<typeof realKill>[2]) => {
+    if (process.platform === 'win32') child.kill();
+    else realKill(pid, child, callback);
+  };
+  execute.mockImplementation(real);
+  return Object.assign(execute, { restore, real });
+}
 
 let logDir: string;
 
@@ -154,15 +176,9 @@ it('暂停队列时退出：遗言没进队列就不删 meta，留给下次启�
   await vi.waitFor(() => expect(capture2).toHaveBeenCalledTimes(1), { timeout: 5_000 });
   const report = capture2.mock.calls[0]?.[0] as { sessionId?: string; text?: string; persistedContent?: string };
   expect(report.sessionId).toBe('sess-pause');
-  if (process.platform === 'win32') {
-    expect(report.persistedContent).toContain('后台命令释放未确认');
-    expect(report.text).toContain('资源状态：进程树终止未确认');
-    expect(report.text).not.toContain('完整日志：');
-    expect(report.text).not.toContain('被宿主终止');
-  } else {
-    expect(report.persistedContent).toContain('后台命令完成');
-    expect(report.text).toContain('被宿主终止');
-  }
+  expect(report.persistedContent).toContain('后台命令完成');
+  expect(report.text).toContain('被宿主终止');
+  expect(report.text).toContain('完整日志：');
   expect(report.text).not.toContain('观察中断');
   await vi.waitFor(() => expect(access(metaPath)).rejects.toThrow(), { timeout: 5_000 });
   await revived.dispose();
@@ -430,19 +446,23 @@ it('秒死命令不堵名额：满额退出后第 9 条立即起得来（2026-11
   );
 });
 
-it.skipIf(process.platform === 'win32')('根进程退出后同组后代仍在运行时仍占名额，确认进程组释放后才归还', async () => {
+it('根进程退出后受管理的后代仍占名额，确认作用域释放后才归还', async () => {
   const capture = vi.fn();
   const service = buildService(capture, logDir);
   const started = await service.start({
     sessionId: 'sess-descendant-slot',
-    command: `${JSON.stringify(process.execPath)} -e "require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' }); setTimeout(() => process.exit(0), 500)"`,
+    command: `${JSON.stringify(process.execPath)} -e "require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore', detached: ${process.platform === "win32"} }); setTimeout(() => { console.log('root-ready'); process.exit(0) }, 500)"`,
     cwd: logDir,
   });
   expect(started).toMatchObject({ ok: true });
-  await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 10_000 });
-  expect(firstReport(capture).text).toContain('状态：exit 0');
-  expect(service.runningCount()).toBe(1);
-  await service.dispose();
+  if (!started.ok) throw new Error('start should succeed');
+  try {
+    await vi.waitFor(async () => expect(await readFile(started.logPath, 'utf8')).toContain('root-ready'), { timeout: 5_000 });
+    expect(capture).not.toHaveBeenCalled();
+    expect(service.runningCount()).toBe(1);
+  } finally {
+    await service.dispose();
+  }
   expect(service.runningCount()).toBe(0);
 }, 20_000);
 
@@ -470,7 +490,7 @@ it('natural root completion retires Windows governance without a later tree kill
 
 it('in-grace completion preserves observed exit independently of termination confirmation', async () => {
   const capture = vi.fn();
-  const kill = vi.spyOn(processTree, 'killProcessTree').mockImplementation((_pid, _child, callback) => {
+  const kill = interceptTermination().mockImplementation((_pid, _child, callback) => {
     callback?.(false);
   });
   const service = buildService(capture, logDir, { startGraceMs: 9_000 });
@@ -486,15 +506,15 @@ it('in-grace completion preserves observed exit independently of termination con
     expect(result.completed).toMatchObject({ code: 3, timedOut: true, tail: expect.stringContaining('final-tail') });
     expect(capture).not.toHaveBeenCalled();
   } finally {
-    kill.mockImplementation((_pid, _child, callback) => { callback?.(true); });
+    kill.mockImplementation(kill.real);
     await service.dispose();
-    kill.mockRestore();
+    kill.restore();
   }
 }, 15_000);
 
 it('reports the real exit after a bounded termination attempt expires', async () => {
   const capture = vi.fn().mockResolvedValue({ duplicate: true });
-  const kill = vi.spyOn(processTree, 'killProcessTree').mockImplementation((_pid, _child, callback) => {
+  const kill = interceptTermination().mockImplementation((_pid, _child, callback) => {
     callback?.(false);
   });
   const service = buildService(capture, logDir, { startGraceMs: 0 });
@@ -511,9 +531,9 @@ it('reports the real exit after a bounded termination attempt expires', async ()
     expect(firstReport(capture).text).toContain('late-tail');
     expect(firstReport(capture).text).not.toContain('观察中断');
   } finally {
-    kill.mockImplementation((_pid, _child, callback) => { callback?.(true); });
+    kill.mockImplementation(kill.real);
     await service.dispose();
-    kill.mockRestore();
+    kill.restore();
   }
 }, 20_000);
 
@@ -710,12 +730,13 @@ it.each(['missing callback', 'failed callback', 'success without exit'] as const
   const warn = vi.fn();
   const capture = vi.fn();
   const service = buildService(capture, logDir, { logger: { warn } });
+  const kill = interceptTermination();
   const started = await service.start({ sessionId: 'sess-retry-kill', command: longRunningCommand, cwd: logDir });
   await waitForChildReady(started);
   if (!started.ok) throw new Error('start should succeed');
-  const realKill = processTree.killProcessTree;
   let pendingCallback: ((confirmed: boolean) => void) | undefined;
-  const kill = vi.spyOn(processTree, 'killProcessTree').mockImplementation((_pid, _child, callback) => {
+  kill.mockClear();
+  kill.mockImplementation((_pid, _child, callback) => {
     if (failure === 'missing callback') pendingCallback = callback;
     else callback?.(failure === 'success without exit');
   });
@@ -730,30 +751,22 @@ it.each(['missing callback', 'failed callback', 'success without exit'] as const
     expect(JSON.parse(await readFile(`${started.logPath}.meta.json`, 'utf8'))).toMatchObject({ state: 'running' });
     expect(service.getStatusSnapshot().pendingReports).toHaveLength(0);
     expect(service.getStatusSnapshot().entries).toHaveLength(0);
-    kill.mockImplementation((pid, child, callback) => {
-      realKill(pid, child, delivered => callback?.(process.platform === 'win32' ? false : delivered));
-    });
+    kill.mockImplementation(kill.real);
     await vi.waitFor(() => expect(service.getStatusSnapshot().pendingReports).toMatchObject([
       { runId: started.runId, state: 'discarded' },
     ]), { timeout: 15_000 });
     expect(kill).toHaveBeenCalledTimes(2);
     const report = JSON.parse(await readFile(`${started.logPath}.meta.json`, 'utf8')).report;
     expect(report.text).not.toContain('观察中断');
-    if (process.platform === 'win32') {
-      expect(report.text).toContain('进程树终止未确认');
-      expect(report.text).toContain('当前日志：');
-      expect(report.text).not.toContain('完整日志：');
-      expect(report.persistedContent).toContain('后台命令释放未确认');
-      expect(report.persistedContent).not.toContain('后台命令完成');
-    }
+    expect(report.persistedContent).not.toContain('释放未确认');
     pendingCallback?.(true);
     await service.dispose();
     expect(kill).toHaveBeenCalledTimes(2);
   } finally {
     pendingCallback?.(false);
-    kill.mockImplementation(realKill);
+    kill.mockImplementation(kill.real);
     await service.dispose();
-    kill.mockRestore();
+    kill.restore();
   }
   expect(service.getStatusSnapshot().entries).toHaveLength(0);
   expect(capture).not.toHaveBeenCalled();

@@ -6627,6 +6627,13 @@ export async function enqueueSchedulerPrompt(
   return bridge.enqueuePrompt(req);
 }
 
+export async function awaitSchedulerQueueSnapshotPersistence(sessionId: string): Promise<void> {
+  const coordinator = agentInputCoordinatorHolder;
+  if (!coordinator) throw new Error('scheduler queue coordinator not ready');
+  coordinator.retryQueueSnapshotPersistence(sessionId);
+  await awaitQueuedSnapshotWrite(sessionId);
+}
+
 export function isSchedulerPromptTracked(sessionId: string, clientId: string): boolean {
   return schedulerQueueBridgeHolder?.isPromptTracked(sessionId, clientId) ?? true;
 }

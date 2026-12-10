@@ -7,6 +7,7 @@ import { WechatIlinkError } from '@cindy/wechat-ilink';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const mockState = vi.hoisted(() => ({
@@ -57,6 +58,7 @@ const mockState = vi.hoisted(() => ({
 vi.mock('electron', () => ({
   app: {
     getPath: () => mockState.userDataDir,
+    getAppPath: () => fileURLToPath(new URL('../../../../', import.meta.url)),
   },
 }));
 
@@ -77,6 +79,7 @@ vi.mock('../../maker-ipc/register.js', () => ({
   isActiveInputAccountScoped: () => mockState.invitationOwner,
   confirmTaskAction: vi.fn(async () => true),
   captureTaskActionPermissionRequest: vi.fn(async () => null),
+  awaitSchedulerQueueSnapshotPersistence: vi.fn(async () => {}),
   enqueueSchedulerPrompt: vi.fn(async () => ({ clientId: 'background-report' })),
 }));
 
