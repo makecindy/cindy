@@ -239,6 +239,7 @@ export interface CreateWorkerPopoverProps {
 interface PreparedTeamMember {
   values: WorkerDraftValues;
   modelLabel?: string;
+  effectiveLocalWorkingDir?: string;
   makeRequest: (initialTask: string) => CreateWorkerForm;
   remember: (initialTask: string) => void;
   fingerprint: string;
@@ -1856,14 +1857,16 @@ function CreateWorkerPopoverForm({
 
   const preparedMemberId = teamMember?.member.id;
   const reportTeamMember = teamMember?.context.report;
+  const effectiveLocalWorkingDir = projectEnabled && !project.dialogueSelected ? project.context?.selected.directory : undefined;
   useLayoutEffect(() => {
     if (!preparedMemberId || !reportTeamMember) return;
     reportTeamMember(preparedMemberId, canCreate ? {
       values: draft,
       modelLabel: activePluginEngine?.modelId ?? currentModel?.displayName ?? (model || undefined),
+      effectiveLocalWorkingDir,
       makeRequest: makeWorkerRequest,
       remember: rememberSubmission,
-      fingerprint: JSON.stringify(makeWorkerRequest(initialTask)),
+      fingerprint: JSON.stringify([makeWorkerRequest(initialTask), effectiveLocalWorkingDir]),
     } : null);
   });
   useEffect(() => () => {
@@ -2340,8 +2343,17 @@ function CreateWorkerPopoverForm({
             if (!isOrcaTeamModeEnabled() || !isDataOwnerGenerationCurrent(owner) || submittingRef.current) return;
             const prepared = members.map(({ id, values }) => ({ id, values, entry: preparedFor(values, id) }));
             if (prepared.some(({ entry }) => !entry)) return;
-            const queued = prepared.flatMap(({ id, values, entry }) =>
-              entry ? [{ id, form: entry.makeRequest(values.initialTask) }] : []);
+            const requests = prepared.flatMap(({ id, values, entry }) => entry ? [{
+              id, form: entry.makeRequest(values.initialTask), effectiveLocalWorkingDir: entry.effectiveLocalWorkingDir,
+            }] : []);
+            const first = requests[0]?.form;
+            const companionLeadDirectory = companionLaunchContext && !first?.executionDeviceId ? first?.workingDir : undefined;
+            const queued = requests.map(({ id, form, effectiveLocalWorkingDir }, index) => {
+              const needsOriginalDirectory = index > 0 && companionLeadDirectory && effectiveLocalWorkingDir
+                && effectiveLocalWorkingDir !== companionLeadDirectory
+                && form.workingDir === undefined && !form.workerDialogue && !form.executionDeviceId;
+              return { id, form: needsOriginalDirectory ? { ...form, workingDir: effectiveLocalWorkingDir } : form };
+            });
             if (teamEnable.onSubmit(queued, { ...teamDraft, members })) {
               for (const { entry, values } of prepared) entry?.remember(values.initialTask);
             }
