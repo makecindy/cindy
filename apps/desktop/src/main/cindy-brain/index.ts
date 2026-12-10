@@ -880,10 +880,12 @@ import {
   hasGrokOAuthLogin,
 } from '../maker-host/grok-oauth-login.desktop.js';
 import { invalidateXaiBridgeAuth } from '../maker-host/xai-auth-invalidation-host.js';
+import { readCachedGenericOAuthAccessToken } from '../maker-host/generic-oauth.desktop.js';
 import {
   isModelDisabled,
   isModelDisabledWithUniqueLegacyBasename,
   isProviderDisabled,
+  storedCustomProviderId,
   type MediaCapability,
   type ProviderView,
   type Provider,
@@ -6131,7 +6133,7 @@ function listLocalProviderMediaModels(respectDisplaySwitch = false, capabilities
     if (!provider.imageModels?.length || provider.id === 'xd' || isProviderDisabled(access, provider.id)) {
       return [];
     }
-    const guideDriven = provider.source === 'user' && !provider.auth.native && ['apiKey', 'none'].includes(provider.auth.method);
+    const guideDriven = isCustomMediaGuideProvider(provider);
     const channel = getImageChannelRegistry().readyChannel(provider.id);
     if (!guideDriven && !channel) return [];
     return provider.imageModels.flatMap((model) => {
@@ -6181,13 +6183,12 @@ function listLocalProviderVideoModels(respectDisplaySwitch = false, capabilities
     if (
       provider.id === 'xd' ||
       isProviderDisabled(access, provider.id) ||
-      (!isVideoCatalogProviderReady(provider.id) &&
-        !(provider.source === 'user' && !provider.auth.native && ['apiKey', 'none'].includes(provider.auth.method)))
+      (!isVideoCatalogProviderReady(provider.id) && !isCustomMediaGuideProvider(provider))
     ) {
       return [];
     }
     return (provider.videoModels ?? []).flatMap((model) => {
-      const guideDriven = provider.source === 'user' && !provider.auth.native && ['apiKey', 'none'].includes(provider.auth.method);
+      const guideDriven = isCustomMediaGuideProvider(provider);
       const sourceAgents = guideDriven ? customMediaAgents(provider, model, respectDisplaySwitch, capabilities) : [];
       if (
         (guideDriven && !sourceAgents.length) ||
@@ -6257,10 +6258,16 @@ async function resolveNativeVideoConnection(providerId: string, modelId: string)
   };
 }
 
+function readCustomProviderOAuthToken(providerId: string): string | null {
+  return readCachedGenericOAuthAccessToken(storedCustomProviderId(providerId),
+    getActiveCatalog().providers.find(provider => provider.id === providerId)?.auth.oauth);
+}
+
 function resolveCustomVideoConnection(providerId: string, modelId: string, agent?: AgentKind): ProviderVideoConnection | null {
   const options = {
     getProvider: () => getActiveCatalog().providers.find(provider => provider.id === providerId),
     readApiKey: (agent: AgentKind) => readCustomProviderKey(providerId, agent),
+    readOAuthToken: () => readCustomProviderOAuthToken(providerId),
     isOwnerBoundaryPending: () => isGhostBoundaryPending(),
   };
   const selection = agent ? { agent } : undefined;
@@ -6325,6 +6332,7 @@ configureProviderMediaRuntime({
     const options = {
       getProvider: () => getActiveCatalog().providers.find(provider => provider.id === providerId),
       readApiKey: (runtime: AgentKind) => readCustomProviderKey(providerId, runtime),
+      readOAuthToken: () => readCustomProviderOAuthToken(providerId),
       isOwnerBoundaryPending: () => isGhostBoundaryPending(),
     };
     const declaration = options.getProvider()?.models[agent]?.find(model => model.id === modelId);

@@ -1559,8 +1559,8 @@ function computeMerged(codexModels: readonly CatalogModel[] = discoveredCodex, c
     ? { ...b.modelRegistry, localModels: effectiveLocalModels }
     : undefined;
   function preserveOpenRouterImageMode<T extends { mode?: string }>(provider: Provider, mediaModel: ProviderMediaModel, metadata: T) {
-    const dualImage = mediaModel.mode === 'image_generation' && mediaModel.modalities?.output.includes('text') &&
-      mediaModel.modalities.output.includes('image') && (mediaModel.sourceAgents ?? (mediaModel.sourceAgent ? [mediaModel.sourceAgent] : []))
+    const dualImage = mediaModel.mode === 'image_generation' &&
+      (mediaModel.sourceAgents ?? (mediaModel.sourceAgent ? [mediaModel.sourceAgent] : []))
         .some(agent => {
           const route = provider.routing[agent];
           const member = provider.models[agent]?.find(model => model.id === mediaModel.id);

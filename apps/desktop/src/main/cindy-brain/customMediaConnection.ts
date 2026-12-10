@@ -1,4 +1,4 @@
-import { isLoopbackProviderUrl, isOfficialOpenRouterModelsEndpoint, type AgentKind, type MediaCapability, type Provider, type ProviderMediaModel, type ProviderVideoApi } from '@cindy/model-providers';
+import { isLoopbackProviderUrl, isOfficialOpenRouterModelsEndpoint, providerOAuthContract, type AgentKind, type MediaCapability, type Provider, type ProviderMediaModel, type ProviderVideoApi } from '@cindy/model-providers';
 import { withProviderAppAttribution } from '../maker-host/provider-app-attribution.js';
 import { supportsMediaCapability } from '../cindy-media/mediaCapabilities.js';
 import { createHash } from 'node:crypto';
@@ -6,7 +6,9 @@ import type { MediaGuideTarget } from '../cindy-media/localGuideStore.js';
 import { GEMINI_IMAGE_API_BASE } from './geminiImageClient.js';
 
 export function isCustomMediaGuideProvider(provider: Provider): boolean {
-  return provider.source === 'user' && !provider.auth.native && ['apiKey', 'none'].includes(provider.auth.method);
+  return provider.source === 'user' && !provider.auth.native &&
+    (['apiKey', 'none'].includes(provider.auth.method) ||
+      (!!provider.auth.oauth && providerOAuthContract(provider.auth.oauth) === 'openrouter'));
 }
 
 export function mediaGuideTarget(provider: Provider | undefined, target: MediaGuideTarget): MediaGuideTarget {
@@ -41,7 +43,7 @@ export function mediaGuideScope(provider: Provider | undefined, target: MediaGui
 }
 
 export interface CustomMediaConnection { agent: AgentKind; baseUrl: string; headers: Record<string, string>; videoApi?: ProviderVideoApi; imageProtocol?: 'gemini'; }
-export interface CustomMediaConnectionOptions { getProvider(): Provider | undefined; readApiKey(agent: AgentKind): string | null; isOwnerBoundaryPending(): boolean; }
+export interface CustomMediaConnectionOptions { getProvider(): Provider | undefined; readApiKey(agent: AgentKind): string | null; readOAuthToken?(agent: AgentKind): string | null; isOwnerBoundaryPending(): boolean; }
 
 export function customMediaMember(provider: Provider, model: ProviderMediaModel, agent: AgentKind) {
   const route = provider.routing[agent];
@@ -115,7 +117,7 @@ export function resolveCustomMediaConnection(
   const provider = opts.getProvider();
   if (opts.isOwnerBoundaryPending() || !provider) return null;
   const guideDriven = selection?.guideDriven === true;
-  if (guideDriven ? provider.source !== 'user' || !!provider.auth.native || !['apiKey', 'none'].includes(provider.auth.method)
+  if (guideDriven ? !isCustomMediaGuideProvider(provider)
     : !(kind === 'image' ? isCustomImageProvider(provider) : isCustomVideoProvider(provider))) return null;
   const media = (kind === 'image' ? provider.imageModels : provider.videoModels)?.find((model) => model.id === modelId);
   const agent = selection?.agent ?? media?.sourceAgent;
@@ -164,6 +166,12 @@ export function resolveCustomMediaConnection(
   for (const name of route.headerDelete ?? []) delete headers[name.toLowerCase()];
   if (provider.auth.method === 'none') {
     if (route.authStrategy !== 'none' || !isLoopbackProviderUrl(baseUrl)) return null;
+  } else if (provider.auth.method === 'oauth') {
+    if (!provider.auth.oauth || providerOAuthContract(provider.auth.oauth) !== 'openrouter' ||
+        route.authStrategy !== 'oauth-token') return null;
+    const token = opts.readOAuthToken?.(agent)?.trim();
+    if (!token) return null;
+    headers.authorization = `Bearer ${token}`;
   } else {
     if (route.authStrategy !== 'api-key-header') return null;
     const key = opts.readApiKey(agent)?.trim();
