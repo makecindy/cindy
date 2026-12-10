@@ -149,7 +149,7 @@
     "followUp": "Antrekan tindak lanjut",
     "steer": "Belokkan setelah alat saat ini",
     "stop": "Hentikan tugas ini",
-    "upgrade": "Versi aplikasi di perangkat jarak jauh terlalu lama untuk mendukung perintah ini di sesi jarak jauh. Perbarui {{appName}} di perangkat itu.",
+    "upgrade": "Versi aplikasi di perangkat jarak jauh terlalu lama untuk mendukung perintah ini di tugas jarak jauh. Perbarui {{appName}} di perangkat itu.",
     "controlFailed": "Instruksi tidak dapat dikirim. Pastikan Subagent masih tersedia lalu coba lagi.",
     "childEndedControlHint": "Subagent ini sudah berakhir. Pilih Ringkasan atau Subagent yang sedang berjalan untuk mengirim instruksi lain.",
     "remoteStopUnsupported": "Versi {{appName}} di komputer jarak jauh terlalu lama untuk menghentikan tugas latar belakang dari sini. Perbarui lalu coba lagi",
@@ -182,16 +182,16 @@
     "expand": "Bentangkan",
     "automationOriginNamed": "Dikirim oleh otomasi “{{name}}”",
     "automationOrigin": "Dikirim oleh otomasi",
-    "sessionOriginNamed": "Dikirim oleh sesi “{{name}}”",
+    "sessionOriginNamed": "Dikirim oleh tugas “{{name}}”",
     "botOriginNamed": "Dikirim oleh rekan “{{name}}”",
-    "sessionOrigin": "Dikirim oleh sesi lain",
-    "openSessionOrigin": "Buka sesi sumber",
+    "sessionOrigin": "Dikirim oleh tugas lain",
+    "openSessionOrigin": "Buka tugas sumber",
     "sourceDeviceMobileNamed": "Dikirim dari ponsel “{{name}}”",
     "sourceDeviceMobile": "Dikirim dari ponsel",
     "sourceDeviceDesktopNamed": "Dikirim dari komputer “{{name}}”",
     "sourceDeviceDesktop": "Dikirim dari komputer",
     "sourceDeviceId": "ID Perangkat: {{id}}",
-    "sourceSessionId": "ID Sesi: {{id}}",
+    "sourceSessionId": "ID Tugas: {{id}}",
     "sourceTeammateId": "ID Rekan: {{id}}",
     "sourceAutomationId": "ID Otomasi: {{id}}",
     "sourcePluginId": "ID Plugin: {{id}}",
@@ -259,11 +259,11 @@
     "handoffCoverageComplete": "Riwayat percakapan dibawa lengkap",
     "handoffCoverageCondensed": "Percakapan lama telah dikompres; catatan asli tetap ada",
     "handoffContentTitle": "Isi serah terima",
-    "sessionResumedPill": "Sesi asal dilanjutkan",
+    "sessionResumedPill": "Tugas asal dilanjutkan",
     "handoffContentDesc": "Serah terima — ringkasan konteks yang dikirim ke engine baru saat beralih (bukan bagian dari riwayat obrolan; hanya ditampilkan di sini)",
     "handoffContentDescEnglishSource": "Serah terima — ringkasan konteks yang dikirim ke engine baru saat beralih, teks aslinya berbahasa Inggris (bukan bagian dari riwayat obrolan; hanya ditampilkan di sini)",
     "openDiagramDetail": "Buka detail diagram",
-    "sessionChipFallback": "Sebuah sesi",
+    "sessionChipFallback": "Sebuah tugas",
     "messageChipFallback": "Pesan yang dikutip",
     "imageFallbackTitle": "Gambar",
     "mermaidExportFailedTitle": "Ekspor gagal",
@@ -387,6 +387,7 @@
     "networkRecoveryAutoContinue": "Dilanjutkan otomatis saat jaringan pulih",
     "networkRecoveryRemoteDeviceAutoContinue": "Dilanjutkan otomatis saat perangkat tersambung kembali",
     "noRetryContent": "Tidak ada konten untuk dikirim ulang. Hapus error lalu masukkan lagi.",
+    "piRestoreTimeoutQueued": "Waktu tunggu untuk melanjutkan tugas di Pi habis. Pesan Anda belum terkirim dan masih dalam antrean.",
     "piImageInputUnsupported": "Input gambar belum diaktifkan untuk model Pi saat ini. Beralih ke model yang mendukung gambar; kalau ini model kustom, aktifkan “Mendukung input gambar” di pengaturan penyedia, lalu buat tugas Pi baru.",
     "codexResumeNotReady": "Codex belum bisa melanjutkan tugas ini saat ini. Coba lagi nanti.",
     "credentialSwitchWait": "Menunggu tugas Codex lain selesai; pesan akan dikirim otomatis setelahnya",
@@ -434,11 +435,11 @@
   },
   "systemCard": {
     "pluginModelRoute": {
-      "routed": "{{plugin}} memilih {{model}} untuk sesi ini",
+      "routed": "{{plugin}} memilih {{model}} untuk tugas ini",
       "kept": {
-        "no-opinion": "{{plugin}} tidak mengganti model kali ini; sesi ini memakai {{model}}",
-        "failed": "{{plugin}} tidak merespons tepat waktu, jadi sesi ini memakai {{model}}",
-        "unavailable-route": "Model pilihan {{plugin}} tidak bisa dipakai sekarang, jadi sesi ini memakai {{model}}"
+        "no-opinion": "{{plugin}} tidak mengganti model kali ini; tugas ini memakai {{model}}",
+        "failed": "{{plugin}} tidak merespons tepat waktu, jadi tugas ini memakai {{model}}",
+        "unavailable-route": "Model pilihan {{plugin}} tidak bisa dipakai sekarang, jadi tugas ini memakai {{model}}"
       }
     },
     "contextRebuild": {
@@ -468,11 +469,11 @@
       "continuingWithProgress": "Melanjutkan otomatis ({{attempt}}/{{total}})…",
       "pendingWithProgress": "Menyambung ulang {{attempt}}/{{total}}…",
       "groupSwitchPending": "Beralih ke komputer lain…",
-      "details": "Percobaan {{attempt}}/{{total}} · {{count}} kali sambung ulang di sesi ini",
+      "details": "Percobaan {{attempt}}/{{total}} · {{count}} kali sambung ulang di tugas ini",
       "detail": {
         "reason": "Alasan terputus",
         "attempt": "Percobaan {{attempt}}/{{total}}",
-        "sessionTotal": "{{count}} kali sambung ulang di sesi ini"
+        "sessionTotal": "{{count}} kali sambung ulang di tugas ini"
       },
       "agentSwitch": {
         "usage-limit": "{{from}} mencapai batas penggunaan; dilanjutkan di {{to}}",
@@ -488,7 +489,7 @@
       "groupSwitch": "Otomatis dilanjutkan di komputer lain"
     },
     "modelLabel": "Model",
-    "sessionLabel": "Sesi",
+    "sessionLabel": "Tugas",
     "sessionResumed": "Dilanjutkan",
     "agentSwitch": "Beralih dari {{from}} ke {{to}}",
     "agentSwitchLocation": "Agent dipindahkan ke {{device}}",
@@ -604,7 +605,15 @@
     "memoryReads_other": "Membaca {{count}} memori",
     "memoryScopeUser": "Tentangmu",
     "memoryScopeProject": "Proyek",
-    "memoryReads_one": "Membaca {{count}} memori"
+    "memoryReads_one": "Membaca {{count}} memori",
+    "memoryHostUnsupported": "Cindy di komputer ini belum mendukung melihat memori tersimpan dari jarak jauh. Perbarui Cindy di komputer itu untuk melihat dan mengedit memori di sini.",
+    "memoryDeleteTitle": "Hapus memori ini?",
+    "memoryDeleteConfirm": "Cindy tidak akan lagi merujuk ke “{{title}}”.",
+    "memoryTitleLabel": "Judul",
+    "memoryBodyLabel": "Konten",
+    "memoryTypeFeedback": "Preferensi kamu",
+    "memoryTypeProject": "Proyek",
+    "memoryTypeReference": "Referensi"
   },
   "richAnswer": {
     "send": "Kirim pesan",

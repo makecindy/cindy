@@ -452,8 +452,9 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
       ? entries.flatMap(entry => {
           if (entry.kind === 'group') {
             const summary = activeTasksByGroup?.get(entry.row.item.ref.id);
-            return (summary?.sidebarTasks ?? [])
-              .filter(({ session }) => !session.pinnedAt)
+            const owned = [...(summary?.allTasks ?? []), ...(summary?.sidebarTasks ?? [])];
+            return owned
+              .filter(({ session }) => session.status !== 'archived' && session.status !== 'deleted' && !session.pinnedAt)
               .map(({ session }) => mobileSessionIdentityKey(session));
           }
           const tmKey = teammateKeyForRow(entry.row);
@@ -509,11 +510,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
         });
       }
     }
-    const rankOf = (item: MobileStripPartnerTaskEntry['item']) =>
-      item.status === 'error' ? 0 : item.status === 'awaiting' ? 1 : item.status === 'running' ? 2 : 3;
-    next.sort(
-      (a, b) => rankOf(a.item) - rankOf(b.item) || b.item.activityAtMs - a.item.activityAtMs,
-    );
+    next.sort((a, b) => b.item.activityAtMs - a.item.activityAtMs);
     return next;
   }, [activeTasksByGroup, activeTasksByTeammate, entries, groups, i18n.language, onOpenTask, roster, teammateKeyForRow]);
   const renderStripActiveTasks = (isCollapsedSection: boolean) =>

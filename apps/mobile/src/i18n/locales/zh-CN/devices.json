@@ -635,6 +635,7 @@
       "summarySeparator": "、",
       "filterEmptyCopy": "可在显示设置的「筛选」中调整或重置。",
       "filterTeammatesHeading": "伙伴",
+      "showTeammateTasks": "显示伙伴任务",
       "filterAnySource": "全部",
       "filterHideAutomations": "隐藏自动化任务",
       "filterHideAllTeammates": "都不显示",

@@ -1,4 +1,5 @@
 import { ghostCardSessionLinkId } from '@cindy/maker-shared/ghost-card-form';
+import type { DecisionModelExecution } from './decisionModels.js';
 export {
   GHOST_HOST_CAPABILITIES_PROTOCOL_VERSION,
   GHOST_SESSION_TASK_KINDS,
@@ -21,7 +22,7 @@ export {
 import { getGhostGithubReleaseRepository, declaredGhostHostToolGroups, isGhostCindyModelActionsDeclaration } from '@cindy/plugin-protocol';
 import { isValidGhostNetworkHostPattern as isValidPluginNetworkHostPattern, ghostNetworkTargetMatches } from '@cindy/plugin-protocol';
 export { ghostNetworkTargetMatches } from '@cindy/plugin-protocol';
-import { isSafeGhostRelativePath as isSafePluginUiPath, getPluginToolUi, validateWithStoredMcpApps, ghostMcpAppsValidationError, parseGhostMcpApps } from '@cindy/plugin-protocol';
+import { isGhostNavIconPath, isSafeGhostRelativePath as isSafePluginUiPath, getPluginToolUi, validateWithStoredMcpApps, ghostMcpAppsValidationError, parseGhostMcpApps } from '@cindy/plugin-protocol';
 import { type GhostUiBrowserFeature, pluginHasToolUi, pluginToolVisible, pluginUiDomains, pluginUiPermissionsExpand } from '@cindy/plugin-protocol';
 import { getPluginHostUi, hostUiApprovalSubjects, HOST_UI_CAPABILITIES, isHostUiPosition, type GhostHostUi } from '@cindy/plugin-protocol';
 import { PLUGIN_APPEARANCE_FIELDS } from '@cindy/plugin-protocol/appearance';
@@ -320,6 +321,7 @@ export interface GhostMainViewDecl {
   title?: string;
   icon?: GhostMainViewIcon;
   preferredIcon?: string;
+  navIcon?: string;
   html: string;
   open?: GhostMainViewOpenMode;
   side?: GhostTabSide;
@@ -1034,7 +1036,7 @@ export interface GhostManifestLocaleResource {
 export const GHOST_LOCALE_MAX_BYTES = 64 * 1024;
 
 export type GhostInstallApproval =
-  { state: 'approved'; revision: string } | { state: 'legacy-unapproved' } | { state: 'invalid' };
+  { state: 'approved'; revision: string } | { state: 'legacy-unapproved' } | { state: 'invalid'; fingerprint?: string };
 
 export function ghostInstallApprovalToken(approval: GhostInstallApproval | undefined): string {
   if (approval?.state === 'approved') return `approved:${approval.revision}`;
@@ -1054,6 +1056,7 @@ export interface ConfirmedGhostUninstall {
   owner: import('./dataOwnerPush').DataOwnerPushStamp;
   physicalId: string;
   approval: string;
+  fingerprint?: string;
   version: string;
 }
 
@@ -1062,6 +1065,9 @@ export function ghostFallbackDisplayAuthor(ghost: Pick<InstalledGhost, 'manifest
 }
 
 export interface InstalledGhost {
+  navIconDataUrl?: string;
+  navIconStaticDataUrl?: string;
+  navIconPlaybackDurationMs?: number;
   defaultSidebarPlacement?: 'top';
   organizationAdopted?: true;
   installationSource?: import('@cindy/maker-shared/mcp-apps').PluginInstallationSource;
@@ -3766,7 +3772,8 @@ function validateGhostManifestInput(
       }
     }
     mainView = {
-      ...unknownDeclarationFields(raw.mainView, ['html', 'title', 'icon', 'preferredIcon', 'open', 'side', 'multiple']),
+      ...unknownDeclarationFields(raw.mainView, ['html', 'title', 'icon', 'preferredIcon', 'navIcon', 'open', 'side', 'multiple']),
+      ...(isGhostNavIconPath(raw.mainView.navIcon) ? { navIcon: raw.mainView.navIcon } : {}),
       ...(typeof raw.mainView.preferredIcon === 'string' ? { preferredIcon: raw.mainView.preferredIcon } : {}),
       ...(raw.mainView.title !== undefined ? { title: raw.mainView.title } : {}),
       ...(raw.mainView.icon !== undefined ? { icon: raw.mainView.icon as GhostMainViewIcon } : {}),
@@ -6522,9 +6529,10 @@ export type GhostAgentModelsResult =
         visible?: boolean;
         id: string;
         name: string;
-        agent: 'codex' | 'claude-code' | 'pi';
+        agent: 'codex' | 'claude-code' | 'pi' | 'acp';
         providerId: string;
         providerName: string;
+        harnessName?: string;
         efforts: string[];
         defaultEffort: string | null;
         description?: string;
@@ -6762,6 +6770,7 @@ export type GhostPipeConfirmResult =
         | 'RATE_LIMITED'
         | 'BUSY'
         | 'UNAVAILABLE'
+        | 'LIFECYCLE_INVALIDATED'
         | 'INTERNAL';
       message: string;
     };
@@ -6974,8 +6983,13 @@ interface GhostCindyEmbedResultMeta {
 
 export type GhostPipeModelResult =
   | GhostDirectMediaResponse
-  | { ok: true; models: Array<{ model: string; providerId: string; name: string; source?: 'cindy' | 'own'; subscription?: boolean }> }
-  | { ok: true; model: string; providerId?: string; source?: 'own'; answers?: unknown; results?: Array<{ index: number; relevance_score: number }>;
+  | { ok: true; models: Array<Partial<DecisionModelExecution> & {
+      model: string; providerId: string; name: string;
+      source?: 'cindy' | 'own' | 'remote'; subscription?: boolean;
+      agentDeviceId?: string; deviceName?: string; shared?: boolean;
+    }> }
+  | { ok: true; model: string; providerId?: string; agentDeviceId?: string; source?: 'own' | 'remote';
+      answers?: unknown; results?: Array<{ index: number; relevance_score: number }>;
       usage: unknown; estimatedCost: { amount: number; currency: 'USD' | 'CNY' } | null }
 
   | {
@@ -7180,6 +7194,11 @@ export interface GhostRuntimePointData {
   retained?: Array<{ token: string; chars: number; preview: string }>;
 }
 
+export interface GhostModelPayloadPointData extends Omit<GhostRuntimePointData, 'route' | 'phase'> {
+  phase: 'payload';
+  route: GhostModelRoute | { agentKind: 'acp'; harnessId: string; providerId: string; model: string; agentDeviceId?: never };
+}
+
 export const GHOST_MODEL_REQUEST_MAX_CHARS = 4_194_304;
 
 export interface GhostMemorySearchPointData {
@@ -7191,7 +7210,7 @@ export interface GhostMemorySearchPointData {
 export interface GhostComposeContextPointData { sessionId: string; text: string }
 
 export type GhostToolPointData = import('@cindy/maker-core/tool-lifecycle').ToolLifecycleEvent & { sessionId: string };
-export type GhostControlPointData = GhostScheduleRunPointData | GhostRoutineRunPointData | GhostStartTaskPointData | GhostRuntimePointData | GhostMemorySearchPointData | GhostComposeContextPointData | GhostToolPointData;
+export type GhostControlPointData = GhostScheduleRunPointData | GhostRoutineRunPointData | GhostStartTaskPointData | GhostRuntimePointData | GhostModelPayloadPointData | GhostMemorySearchPointData | GhostComposeContextPointData | GhostToolPointData;
 
 export interface GhostPickerModel {
   pluginId: string;

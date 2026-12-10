@@ -13,7 +13,7 @@ import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
 
 import { createHostServer } from './server.mjs';
 import { HOST_IM_STATUS_INVALIDATED } from '../../desktop/src/shared/imClientControl.ts';
-import { publishHostEndpoint, readHostProcessStatus } from './control.mjs';
+import { pinMaintenanceControl, publishHostEndpoint, readHostProcessStatus } from './control.mjs';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { createOwnerBoundaryStop, runOwnerBoundary } from './agent/owner-boundary.ts';
@@ -95,6 +95,37 @@ async function withServer(t, deps) {
     });
   };
 }
+
+test('maintenance control is opt-in, rejects web or unpinned senders and keeps the original endpoint', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'fixed-maintenance-'));
+  t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(profile, 'host-api-token'), TOKEN);
+  const route = '/control/maintenance-restart';
+  const headers = { authorization: `Bearer ${TOKEN}`, 'x-cindy-host-instance': 'H0' };
+  const opts = { method: 'POST', headers, body: '{}' };
+  const closed = await withServer(t, { instanceId: 'H0' });
+  assert.equal((await closed(route, opts)).status, 404);
+  let calls = 0;
+  const deps = { instanceId: 'H0', token: TOKEN, probe: () => ({}),
+    readOwnerStamp: () => ({ dataOwnerId: 'alice', ownerGeneration: 1 }),
+    maintenanceControl: () => { calls++; return { status: 200, body: { host: 'H0' } }; },
+  };
+  const request = await withServer(t, deps);
+  for (const extra of [{ origin: 'http://localhost' }, { authorization: '' }, { 'x-cindy-host-instance': '' }]) {
+    assert.ok((await request(route, { ...opts, headers: { ...headers, ...extra } })).status >= 400);
+  }
+  assert.equal((await request(route, { ...opts, headers: { authorization: `Bearer ${TOKEN}` } })).status, 403);
+  assert.equal(calls, 0);
+  const pinnedServer = createHostServer(deps);
+  await new Promise(resolve => pinnedServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => pinnedServer.close());
+  publishHostEndpoint(profile, `http://127.0.0.1:${pinnedServer.address().port}`, 'H0');
+  const invoke = pinMaintenanceControl(profile, 'H0');
+  publishHostEndpoint(profile, 'http://127.0.0.1:1', 'H1');
+  assert.throws(() => pinMaintenanceControl(profile, 'H0'));
+  assert.deepEqual(await invoke({ action: 'prepare' }), { host: 'H0' });
+  assert.equal(calls, 1);
+});
 
 test('health is public while task data requires the profile bearer', async (t) => {
   const request = await withServer(t);
@@ -237,6 +268,24 @@ test('a pinned client can inspect its Host but cannot write to or subscribe to a
   assert.equal(writes, 0);
 });
 
+test('idle shutdown stops listening immediately and awaits authentication cancellation once', async t => {
+  const auth = Promise.withResolvers();
+  const cancelPendingAuth = t.mock.fn(() => auth.promise);
+  const server = createHostServer({ token: TOKEN, cancelPendingAuth });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const stop = server.stopAccepting();
+  let stopped = false;
+  void stop.then(() => { stopped = true; });
+  assert.equal(server.listening, false);
+  assert.equal(server.stopAccepting(), stop);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(stopped, false);
+  assert.equal(cancelPendingAuth.mock.callCount(), 1);
+  auth.resolve();
+  await stop;
+});
+
 test('shutdown stops listening and waits for in-flight storage work before disposal', async (t) => {
   let entered;
   let release;
@@ -257,6 +306,42 @@ test('shutdown stops listening and waits for in-flight storage work before dispo
   assert.deepEqual(await (await response).json(), { sessions: [] });
   await drain;
   assert.equal(drained, true);
+});
+
+test('shutdown reaches owner disposal while an admitted request is still pending', async t => {
+  const entered = Promise.withResolvers();
+  const pending = Promise.withResolvers();
+  const server = createHostServer({ token: TOKEN, listSessions: () => {
+    entered.resolve();
+    return pending.promise;
+  } });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const response = fetch(`http://127.0.0.1:${server.address().port}/sessions`, { headers: { authorization: `Bearer ${TOKEN}` } });
+  t.after(async () => {
+    pending.resolve([]);
+    server.closeAllConnections();
+    server.close();
+    await Promise.allSettled([response]);
+  });
+  await entered.promise;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let disposed = false;
+  const boundary = runOwnerBoundary(createOwnerBoundaryStop({ beginStop() {} }), {
+    beforeDispose: () => server.stopAccepting(),
+    dispose: async () => { disposed = true; },
+  });
+  assert.equal(server.listening, false);
+  t.mock.timers.tick(4999);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(disposed, false);
+  const repeated = server.stopAccepting();
+  t.mock.timers.tick(1);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(disposed, true);
+  await Promise.all([boundary, repeated]);
+  t.mock.timers.reset();
+  pending.reject(new Error('late failure'));
+  assert.equal((await response).status, 500);
 });
 
 test('logout requires the bearer and reports server revocation', async (t) => {

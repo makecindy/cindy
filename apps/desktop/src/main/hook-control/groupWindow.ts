@@ -1,4 +1,4 @@
-import { desc, eq, ne, sql } from 'drizzle-orm';
+import { and, desc, eq, ne, sql } from 'drizzle-orm';
 
 import { normalizeSharedBotStoredAuthor } from '@cindy/im';
 import type { GroupMessagePayload, TaskDispatchPayload } from '@cindy/slack-hook-protocol';
@@ -163,6 +163,70 @@ export async function listTelegramKnownGroups(
     .orderBy(desc(rankedGroups.sentAt))
     .limit(50);
   return rows.map((row) => ({ chatId: row.chatId, chatName: row.chatName }));
+}
+
+export async function readOfficialTelegramLocalMessages(args: {
+  principalId: string;
+  chatId: string;
+  threadId?: string | null;
+  limit?: number;
+}): Promise<
+  Array<{
+    messageId: string;
+    author: string;
+    isBot: boolean;
+    text: string;
+    fileNames: string[];
+    sentAt: number;
+    threadId: string;
+  }>
+> {
+  if (!args.principalId || !args.chatId) return [];
+  const limit = Math.min(50, Math.max(1, Math.floor(args.limit ?? 20)));
+  const db = getDbClient().drizzle;
+  const storageProvider = providerOf(args.principalId);
+  const filters = [
+    eq(hookGroupMessages.provider, storageProvider),
+    eq(hookGroupMessages.chatId, args.chatId),
+  ];
+  if (args.threadId && args.threadId.trim().length > 0) {
+    filters.push(eq(hookGroupMessages.threadId, args.threadId.trim()));
+  }
+  const rows = await db
+    .select({
+      messageId: hookGroupMessages.messageId,
+      author: hookGroupMessages.author,
+      isBot: hookGroupMessages.isBot,
+      text: hookGroupMessages.text,
+      fileNames: hookGroupMessages.fileNames,
+      sentAt: hookGroupMessages.sentAt,
+      threadId: hookGroupMessages.threadId,
+    })
+    .from(hookGroupMessages)
+    .where(and(...filters))
+    .orderBy(desc(hookGroupMessages.sentAt), desc(hookGroupMessages.id))
+    .limit(limit);
+  return rows.reverse().map((row) => {
+    let parsedFiles: string[] = [];
+    if (row.fileNames) {
+      try {
+        const raw = JSON.parse(row.fileNames) as unknown;
+        if (Array.isArray(raw)) {
+          parsedFiles = raw.filter((item): item is string => typeof item === 'string');
+        }
+      } catch {
+      }
+    }
+    return {
+      messageId: row.messageId,
+      author: row.author,
+      isBot: row.isBot === 1,
+      text: row.text,
+      fileNames: parsedFiles,
+      sentAt: row.sentAt,
+      threadId: row.threadId,
+    };
+  });
 }
 
 export async function listTelegramKnownGroupsForStableBinding(

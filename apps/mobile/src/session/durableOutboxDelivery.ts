@@ -59,6 +59,7 @@ export interface DurableOutboxDeliveryDeps {
   knownProjection?(record: DurableOutboxRecord): DeliveryProjection | undefined;
   staleClearBoundary?(error: unknown): boolean;
   trace?(event: string, fields: Record<string, number | string | boolean>): void;
+  confirmMissingCreationSession?(record: DurableOutboxRecord, error: unknown): Promise<boolean>;
   session(record: DurableOutboxRecord): Promise<{ id: string; status: string } | null>;
   readSessionForPreparation?(record: DurableOutboxRecord): Promise<RemoteSession> | undefined;
   prepare(record: DurableOutboxRecord, session?: RemoteSession): Promise<QueuedRemoteMessage>;
@@ -291,8 +292,10 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
           found = await deps.session(record);
           if (!recreateDialogue && !found) return;
         } catch (error) {
-          if (!isExplicitRemoteNotFoundError(error)) throw error;
-          if (!recreateDialogue && !isMissingRemoteSessionRow(error)) throw error;
+          const missing = isExplicitRemoteNotFoundError(error)
+            ? recreateDialogue || isMissingRemoteSessionRow(error)
+            : await deps.confirmMissingCreationSession?.(record, error);
+          if (!missing) throw error;
           found = null;
         }
         if (!current(record) || !deps.canRun(record)) return;

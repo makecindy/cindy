@@ -1349,10 +1349,10 @@ describe('botGroupChatService 分工', () => {
     fail = false;
     await harness.service.retryPlan({ groupId, planId: plan.id });
     await waitForIdle(harness, groupId);
-    expect(onStepSettled.mock.calls.map(([event]) => [event.botName, event.task, event.outcome, event.planDone])).toEqual([
-      ['咪咪', '策划', 'done', false],
-      ['小满', '设计', 'failed', false],
-      ['小满', '设计', 'done', true],
+    expect(onStepSettled.mock.calls.map(([event]) => [event.botId, event.botName, event.task, event.outcome, event.planDone])).toEqual([
+      ['mimi', '咪咪', '策划', 'done', false],
+      ['xiaoman', '小满', '设计', 'failed', false],
+      ['xiaoman', '小满', '设计', 'done', true],
     ]);
     expect(onStepSettled.mock.calls[0]![0]).toMatchObject({ groupId, groupName: '周末出游', planId: plan.id, position: 0 });
     expect([...onStepSettled.mock.calls[0]![0].memberBotIds].sort()).toEqual(['abu', 'mimi', 'xiaoman']);

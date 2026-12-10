@@ -480,6 +480,19 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     expect(screen.queryByText(error)).toBeNull();
   });
 
+  it.each(['LAZY_CREATE_FAILED', 'REHYDRATE_FAILED'])('explains the unavailable Pi gateway source after %s', code => {
+    const error = `${code}: pi not authenticated: cindy_gateway_key_unavailable`;
+    const { rerender } = render(
+      <MemoryRouter><ErrorBanner error={error} agentKind="pi" inputNotDispatched onRetry={vi.fn()} /></MemoryRouter>,
+    );
+    expect(screen.getByText('newChat.sourceDisconnected.description')).toBeTruthy();
+    rerender(<MemoryRouter><ErrorMessageCard message={error} /></MemoryRouter>);
+    expect(screen.getByText('newChat.sourceDisconnected.description')).toBeTruthy();
+    rerender(<MemoryRouter><ErrorBanner error={error + '_unknown'} agentKind="pi" inputNotDispatched onRetry={vi.fn()} /></MemoryRouter>);
+    expect(screen.getByText('chat.errorBanner.messageNotSent')).toBeTruthy();
+    expect(screen.queryByText('newChat.sourceDisconnected.description')).toBeNull();
+  });
+
   it.each([
     ['codex_shared_auth_link_unavailable', 'chat.errorBanner.codexSharedAuthLinkUnavailable', 'local'],
     ['user_disconnected', 'chat.errorBanner.codexTaskLoginDisconnected', 'browser'],
@@ -538,6 +551,50 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     expect(screen.getByText('chat.errorBanner.replyFailed')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'chatgptAuthRecovery.relogin' })).toBeNull();
   });
+
+  it.each([
+    [{ providerId: 'openai' }, true],
+    [{}, false],
+    [{ providerId: 'custom-key' }, false],
+    [{ providerId: 'openai', remoteHostId: 'ssh-host' }, false],
+    [{ providerId: 'openai', deviceLinkDeviceId: 'device-1' }, false],
+    [{ providerId: 'openai', agentDeviceId: 'share:fixture' }, false],
+  ] as const)('routes recovery for an unsent Codex input to its model source (%j)', (source, localAction) => {
+    function Location() {
+      return <output>{useLocation().search}</output>;
+    }
+    const onRetry = vi.fn();
+    render(<MemoryRouter><ErrorBanner error="LAZY_CREATE_FAILED: codex not authenticated: no_oauth"
+      agentKind="codex" queuedSendRecovery inputNotDispatched retryText="original message" onRetry={onRetry}
+      getRecoveryClientId={() => 'original-id'} {...source} errorSourceProviderId={'providerId' in source ? source.providerId : null}
+      failedLocalCodexProviderId={localAction ? 'openai' : undefined} /><Location /></MemoryRouter>);
+    expect(screen.getByText('chat.errorBanner.codexStartupAuthBlocked')).toBeTruthy();
+    expect(screen.queryByText('newChat.pendingQueue.queued')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'chatgptAuthRecovery.relogin' })).toBeNull();
+    const settings = screen.queryByRole('button', { name: 'logic.confirm.goToSettings' });
+    if (localAction) {
+      fireEvent.click(settings!);
+      expect(screen.getByText('?tab=providers&connect=openai')).toBeTruthy();
+    } else {
+      expect(settings).toBeNull();
+    }
+    expect(onRetry).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.retry' }));
+    expect(onRetry.mock.calls).toEqual([['original message', 'original-id']]);
+  });
+
+  it.each([{}, { providerId: 'openai', agentDeviceId: 'other-computer' }])(
+    'keeps the original authorization guidance after switching to local OpenAI (%j)', original => {
+      const props = { agentKind: 'codex', error: 'LAZY_CREATE_FAILED: codex not authenticated: no_oauth',
+        inputNotDispatched: true, queuedSendRecovery: true, retryText: 'original', onRetry: vi.fn(),
+        failedLocalCodexProviderId: undefined } as const;
+      const first = render(<MemoryRouter><ErrorBanner {...props} {...original} /></MemoryRouter>);
+      first.unmount();
+      render(<MemoryRouter><ErrorBanner {...props} providerId="openai" errorSourceProviderId="openai" /></MemoryRouter>);
+      expect(screen.getByText('chat.errorBanner.codexStartupAuthBlocked')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'logic.confirm.goToSettings' })).toBeNull();
+    },
+  );
 
   it('replaces an unsettled account boundary error with retry guidance', () => {
     const error =

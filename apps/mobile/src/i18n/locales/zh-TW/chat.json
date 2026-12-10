@@ -235,6 +235,8 @@
     "retryIn": "{{seconds}} 秒後自動重試"
   },
   "subscriptionAccountError": {
+    "poolCooling": "此模型的訂閱帳號正在冷卻。請在冷卻結束後重試。",
+    "poolVerification": "請在執行任務的電腦上開啟模型供應商設定，完成訂閱帳號驗證後重試。",
     "unreachable": "暫時無法連上 Codex 帳號服務。",
     "rechecking": "暫時無法連上 Codex 帳號服務，將於 {{resetAt}} 自動重試。",
     "poolModelLimited": "目前模型的訂閱額度已達上限。可以先切換模型。",

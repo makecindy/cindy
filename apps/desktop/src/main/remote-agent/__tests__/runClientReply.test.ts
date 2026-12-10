@@ -97,6 +97,34 @@ describe('scheduled remote setModel pre-write recovery', () => {
 
 
 describe('RemoteAgentRunClient slow payload delivery', () => {
+  it('cancels an admitted replacement send before the transport writes it', async () => {
+    const stop = new AbortController();
+    const wrote = vi.fn();
+    const invoke = remoteAgentInvoker('host', async (_device, _channel, args, options) => {
+      const request = parseRemoteAgentRequest(args[0]);
+      expect(request.op).toBe('call');
+      options?.beforeDispatch?.();
+      expect(options?.cancelBeforeWrite).toBe(stop.signal);
+      stop.abort();
+      options?.cancelBeforeWrite?.throwIfAborted();
+      wrote();
+      throw new Error('unexpected write');
+    });
+    const client = new RemoteAgentRunClient(randomUUID(), { invoke, unregister() {} } as unknown as RemoteAgentPoller, {
+      onEvent() {}, onState() {}, onWs() {}, onClosed() {},
+      onRequest: async () => ({ type: 'callback', value: null }),
+    }, randomUUID);
+    const admitted = vi.fn();
+    try {
+      await expect(client.callWithId(randomUUID(), 'send', ['replacement'], stop.signal, admitted, undefined, true))
+        .rejects.toMatchObject({ name: 'AbortError' });
+      expect(admitted).toHaveBeenCalledOnce();
+      expect(wrote).not.toHaveBeenCalled();
+    } finally {
+      client.abandon('fixture-complete');
+    }
+  });
+
   it('delivers a send while company reporting authorization is unresolved', async () => {
     let finish!: () => void;
     const authorization = new Promise<void>(resolve => { finish = resolve; });

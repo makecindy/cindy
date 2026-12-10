@@ -635,6 +635,7 @@
       "summarySeparator": "、",
       "filterEmptyCopy": "可於顯示規制之「篩」中調之或重設。",
       "filterTeammatesHeading": "同伴",
+      "showTeammateTasks": "示同伴之務",
       "filterAnySource": "全",
       "filterHideAutomations": "隱自動之務",
       "filterHideAllTeammates": "皆不示",

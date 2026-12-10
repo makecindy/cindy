@@ -1,0 +1,806 @@
+{
+  "palette.svg": {
+    "ok": true,
+    "contains": [
+      "@media (prefers-color-scheme: dark)"
+    ],
+    "warnings": []
+  },
+  "clean.svg": {
+    "ok": true,
+    "contains": [
+      "viewBox=\"0 0 24 24\"",
+      "M2 2L22 22"
+    ],
+    "absent": [
+      "design",
+      "script",
+      "foreignObject",
+      "feImage",
+      "image",
+      "onclick",
+      "@import",
+      "other.svg",
+      "draft"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_NO_DARK_SCHEME"
+      }
+    ],
+    "warningCodes": [
+      "NAV_ICON_NO_DARK_SCHEME"
+    ],
+    "messagesContain": [
+      "<path> 的 fill 为 #1f2937",
+      "1.21:1"
+    ],
+    "changesContain": [
+      "<style> 中含有 @import，导航图标不允许导入外部样式。整段样式已被移除，其中的深色配色也不会生效。请移除 @import，只保留 SVG 文件内的样式。"
+    ]
+  },
+  "gradient.svg": {
+    "ok": true,
+    "contains": [
+      "stop-color=\"#abcdef\"",
+      "stop-opacity=\".8\"",
+      "url(#g)"
+    ],
+    "warningCodes": [
+      "NAV_ICON_LOW_CONTRAST"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "color": "#abcdef",
+        "scheme": "light",
+        "source": "<stop offset=\"0\"> 的 stop-color"
+      }
+    ],
+    "messagesContain": [
+      "有效不透明度为 80%",
+      "1.32:1"
+    ]
+  },
+  "no-graphics.svg": {
+    "ok": false,
+    "code": "NAV_ICON_NO_GRAPHICS"
+  },
+  "bad-viewbox.svg": {
+    "ok": false,
+    "code": "NAV_ICON_INVALID_VIEWBOX"
+  },
+  "missing-viewbox.svg": {
+    "ok": false,
+    "code": "NAV_ICON_INVALID_VIEWBOX"
+  },
+  "malformed.svg": {
+    "ok": false,
+    "code": "NAV_ICON_MALFORMED"
+  },
+  "oversize.svg": {
+    "ok": false,
+    "code": "NAV_ICON_TOO_LARGE"
+  },
+  "raw-budget.svg": {
+    "ok": false,
+    "code": "NAV_ICON_INPUT_TOO_LARGE",
+    "repeatInput": 1024
+  },
+  "gradient-css.svg": {
+    "ok": true,
+    "contains": [
+      "stop-color=\"#767676\"",
+      "url(#g)"
+    ]
+  },
+  "use.svg": {
+    "ok": true,
+    "contains": [
+      "href=\"#dot\""
+    ]
+  },
+  "missing-use.svg": {
+    "ok": false,
+    "code": "NAV_ICON_NO_GRAPHICS"
+  },
+  "current-color.svg": {
+    "ok": true,
+    "warningCodes": [
+      "NAV_ICON_LOW_CONTRAST"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "color": "#000000",
+        "scheme": "dark",
+        "background": "#181818",
+        "source": "<svg> 的 stroke"
+      }
+    ],
+    "messagesContain": [
+      "currentColor 不会跟随 Cindy 的文字颜色"
+    ]
+  },
+  "default-fill.svg": {
+    "ok": true,
+    "warningCodes": [
+      "NAV_ICON_LOW_CONTRAST"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "color": "#000000",
+        "scheme": "dark",
+        "source": "<path> 的 fill"
+      }
+    ],
+    "messagesContain": [
+      "默认是黑色",
+      "fill=\"none\""
+    ]
+  },
+  "mask-color.svg": {
+    "ok": true,
+    "warnings": []
+  },
+  "transparent-flood.svg": {
+    "ok": true,
+    "warnings": []
+  },
+  "zero-opacity.svg": {
+    "ok": true,
+    "warnings": []
+  },
+  "mid-tone.svg": {
+    "ok": true,
+    "warnings": []
+  },
+  "embedded-bitmap.svg": {
+    "ok": false,
+    "code": "NAV_ICON_NO_GRAPHICS",
+    "reasonContains": "嵌入的位图"
+  },
+  "css-animation-infinite.svg": {
+    "ok": true,
+    "contains": [
+      "@keyframes spin"
+    ],
+    "warningCodes": [
+      "NAV_ICON_ANIMATION"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_ANIMATION",
+        "infinite": true
+      }
+    ],
+    "messagesContain": [
+      "含有 CSS 动画（源文件设置为无限循环）",
+      "鼠标移入或键盘选中时最多播放一次",
+      "上架审核会显示「含动画」标记"
+    ]
+  },
+  "css-animation-finite.svg": {
+    "ok": true,
+    "warningCodes": [
+      "NAV_ICON_ANIMATION"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_ANIMATION",
+        "infinite": false
+      }
+    ],
+    "messagesContain": [
+      "含有 CSS 动画（源文件设置为播放 3 次后停止）"
+    ]
+  },
+  "keyframes-unused.svg": {
+    "ok": true,
+    "contains": [
+      "@keyframes spin"
+    ],
+    "warnings": []
+  },
+  "smil-animate.svg": {
+    "ok": true,
+    "absent": [
+      "animate"
+    ],
+    "changesContain": [
+      "已移除 animate",
+      "已移除 animateTransform"
+    ],
+    "warnings": []
+  },
+  "gradient-sheet-media.svg": {
+    "ok": true,
+    "contains": [
+      "stop-color=\"black\""
+    ],
+    "absent": [
+      "stop-color=\"white\""
+    ],
+    "warnings": []
+  },
+  "css-animation-inline-infinite.svg": {
+    "ok": true,
+    "warningCodes": [
+      "NAV_ICON_ANIMATION"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_ANIMATION",
+        "infinite": true
+      }
+    ],
+    "messagesContain": [
+      "无限循环"
+    ]
+  },
+  "css-animation-inline-duration.svg": {
+    "ok": true,
+    "warningCodes": [
+      "NAV_ICON_ANIMATION"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_ANIMATION",
+        "infinite": false
+      }
+    ],
+    "messagesContain": [
+      "播放 2 次后停止"
+    ]
+  },
+  "css-animation-unrelated-duration.svg": {
+    "ok": true,
+    "warnings": []
+  },
+  "css-animation-important.svg": {
+    "ok": true,
+    "warningCodes": [
+      "NAV_ICON_ANIMATION"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_ANIMATION",
+        "infinite": false
+      }
+    ],
+    "messagesContain": [
+      "播放 3 次后停止"
+    ]
+  },
+  "css-animation-complex-selector.svg": {
+    "ok": true,
+    "warningCodes": [
+      "NAV_ICON_ANIMATION"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_ANIMATION",
+        "infinite": true
+      }
+    ],
+    "messagesContain": [
+      "无限循环"
+    ]
+  },
+  "gradient-print.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
+  },
+  "gradient-light-print.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
+  },
+  "gradient-print-light.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
+  },
+  "gradient-light-print-light.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
+  },
+  "gradient-supports.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
+  },
+  "gradient-light-supports.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
+  },
+  "gradient-container.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
+  },
+  "gradient-light-container.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
+  },
+  "gradient-nested-unmatched.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
+  },
+  "gradient-light-nested-unmatched.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
+  },
+  "gradient-inline-condition.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
+  },
+  "gradient-sheet-print.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
+  },
+  "gradient-sheet-print-dark.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
+  },
+  "gradient-sheet-contradictory.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
+  },
+  "gradient-sheet-type.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
+  },
+  "gradient-sheet-invalid-type.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
+  },
+  "gradient-sheet-namespace.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
+  },
+  "gradient-sheet-dark-all.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warningCodes": [
+      "NAV_ICON_LOW_CONTRAST"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "scheme": "dark",
+        "color": "#181818",
+        "source": "样式规则 .stop 的 stop-color"
+      }
+    ]
+  },
+  "gradient-screen-dark.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warningCodes": [
+      "NAV_ICON_LOW_CONTRAST"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "scheme": "dark",
+        "color": "#181818",
+        "source": "样式规则 .stop 的 stop-color"
+      }
+    ]
+  },
+  "gradient-inline-fallback.svg": {
+    "ok": true,
+    "contains": [
+      "<stop offset=\"0\" stop-color=\"#767676\" stop-opacity=\".8\"/>",
+      "<stop offset=\".2\" stop-color=\"#767676\" stop-opacity=\"75%\"/>",
+      "stop-color:#767676!important;stop-color:#fff",
+      "<stop offset=\".6\" stop-color=\"#767676\" stop-opacity=\"1\"/>",
+      "stop-opacity:0!important;stop-opacity:1",
+      "stop-color:#767676;stop-color:oklch(.6 .1 200)",
+      "stop-color:#fff!important;stop-color:#767676!important;stop-color:not-a-color!important;stop-opacity:1!important;stop-opacity:0!important;stop-opacity:invalid!important"
+    ],
+    "warningCodes": [
+      "NAV_ICON_NO_DARK_SCHEME",
+      "NAV_ICON_LOW_CONTRAST",
+      "NAV_ICON_LOW_CONTRAST"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_NO_DARK_SCHEME"
+      },
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "color": "#767676",
+        "scheme": "light",
+        "source": "<stop offset=\"0\"> 的 stop-color"
+      },
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "color": "#767676",
+        "scheme": "light",
+        "source": "<stop offset=\".2\"> 的 stop-color"
+      }
+    ],
+    "messagesContain": [
+      "有效不透明度为 80%",
+      "有效不透明度为 75%",
+      "2.82:1",
+      "2.61:1",
+      "2.96:1",
+      "2.76:1"
+    ]
+  },
+  "gradient-inline-all.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warningCodes": [
+      "NAV_ICON_NO_DARK_SCHEME",
+      "NAV_ICON_LOW_CONTRAST"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_NO_DARK_SCHEME"
+      },
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "color": "#767676",
+        "scheme": "light",
+        "source": "<stop offset=\"0\"> 的 style 中的 stop-color"
+      }
+    ],
+    "messagesContain": [
+      "有效不透明度为 50%",
+      "1.83:1",
+      "1.91:1"
+    ]
+  },
+  "quoted-style.svg": {
+    "ok": true,
+    "absent": [
+      "<style",
+      " style=",
+      "Inter",
+      "other.svg"
+    ],
+    "warnings": [],
+    "changesContain": [
+      "<style> 中含有带引号的字符串（\"Inter\"），导航图标不允许这种写法。整段样式已被移除，其中的深色配色也不会生效。请改用不带引号的合法 CSS 写法后重试。",
+      "style 属性中含有带引号的字符串（\"Inter\"），导航图标不允许这种写法。该 style 属性已被移除，其中的样式不会生效。请改用不带引号的合法 CSS 写法后重试。",
+      "style 属性中含有非文件内引用的 url()，导航图标只允许引用文件内的 #id。该 style 属性已被移除，其中的样式不会生效。请移除外部资源引用，或使用 SVG 文件内的矢量图形。"
+    ]
+  },
+  "gradient-attribute-selector.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
+  },
+  "opacity-fill.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warningCodes": [
+      "NAV_ICON_NO_DARK_SCHEME",
+      "NAV_ICON_LOW_CONTRAST"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_NO_DARK_SCHEME"
+      },
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "color": "#3b82f6",
+        "scheme": "light",
+        "source": "<rect> 的 fill"
+      }
+    ],
+    "messagesContain": [
+      "有效不透明度为 1%",
+      "1.01:1",
+      "几乎看不见"
+    ]
+  },
+  "opacity-group.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warningCodes": [
+      "NAV_ICON_NO_DARK_SCHEME",
+      "NAV_ICON_LOW_CONTRAST"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_NO_DARK_SCHEME"
+      },
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "color": "rgba(59,130,246,.8)",
+        "scheme": "light",
+        "source": "<path> 的 stroke"
+      }
+    ],
+    "messagesContain": [
+      "有效不透明度为 2.5%",
+      "1.03:1"
+    ]
+  },
+  "opacity-gradient.svg": {
+    "ok": true,
+    "warningCodes": [
+      "NAV_ICON_NO_DARK_SCHEME",
+      "NAV_ICON_LOW_CONTRAST",
+      "NAV_ICON_LOW_CONTRAST"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_NO_DARK_SCHEME"
+      },
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "color": "#767676",
+        "scheme": "light",
+        "source": "<stop offset=\"0\"> 的 stop-color"
+      },
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "color": "#767676",
+        "scheme": "light",
+        "source": "<stop offset=\"1\"> 的 stop-color"
+      }
+    ],
+    "messagesContain": [
+      "有效不透明度为 10%",
+      "有效不透明度为 20%",
+      "1.12:1",
+      "1.25:1"
+    ],
+    "contains": [
+      "stop-opacity=\".1\"",
+      "stop-opacity=\"20%\""
+    ]
+  },
+  "opacity-css.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warningCodes": [
+      "NAV_ICON_LOW_CONTRAST"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "color": "#3b82f6",
+        "scheme": "light",
+        "source": "样式规则 .fill 的 fill"
+      }
+    ],
+    "messagesContain": [
+      "有效不透明度为 5%",
+      "1.05:1"
+    ]
+  },
+  "opacity-sufficient.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
+  },
+  "gradient-consumer-opacity.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warningCodes": [
+      "NAV_ICON_NO_DARK_SCHEME",
+      "NAV_ICON_LOW_CONTRAST",
+      "NAV_ICON_LOW_CONTRAST"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_NO_DARK_SCHEME"
+      },
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "color": "#767676",
+        "scheme": "light",
+        "source": "<stop offset=\"0\"> 的 stop-color"
+      },
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "color": "#767676",
+        "scheme": "light",
+        "source": "<stop offset=\"1\"> 的 stop-color"
+      }
+    ],
+    "messagesContain": [
+      "有效不透明度为 1%",
+      "1.01:1"
+    ]
+  },
+  "gradient-consumer-stroke.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warningCodes": [
+      "NAV_ICON_NO_DARK_SCHEME",
+      "NAV_ICON_LOW_CONTRAST"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_NO_DARK_SCHEME"
+      },
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "color": "rgba(118,118,118,.8)",
+        "scheme": "light",
+        "source": "<stop offset=\"0\"> 的 stop-color"
+      }
+    ],
+    "messagesContain": [
+      "有效不透明度为 2.5%",
+      "1.03:1",
+      "1.02:1"
+    ]
+  },
+  "gradient-consumer-sufficient.svg": {
+    "ok": true,
+    "warnings": [],
+    "contains": [
+      "stop-color=\"#000\"",
+      "href=\"#cycle2\""
+    ]
+  },
+  "use-opacity.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warningCodes": [
+      "NAV_ICON_NO_DARK_SCHEME",
+      "NAV_ICON_LOW_CONTRAST"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_NO_DARK_SCHEME"
+      },
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "color": "#3b82f6",
+        "scheme": "light",
+        "source": "<path id=\"mark\"> 的 fill"
+      }
+    ],
+    "messagesContain": [
+      "有效不透明度为 1%",
+      "1.01:1"
+    ]
+  },
+  "use-group-opacity.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warningCodes": [
+      "NAV_ICON_NO_DARK_SCHEME",
+      "NAV_ICON_LOW_CONTRAST"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_NO_DARK_SCHEME"
+      },
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "color": "#767676",
+        "scheme": "light",
+        "source": "<circle> 的 fill"
+      }
+    ],
+    "messagesContain": [
+      "有效不透明度为 1%",
+      "1.01:1"
+    ]
+  },
+  "use-inherited-fill.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warningCodes": [
+      "NAV_ICON_NO_DARK_SCHEME",
+      "NAV_ICON_LOW_CONTRAST"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_NO_DARK_SCHEME"
+      },
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "color": "#eeeee9",
+        "scheme": "light",
+        "source": "<g> 的 fill"
+      }
+    ],
+    "messagesContain": [
+      "<g> 的 fill 为 #eeeee9",
+      "<use id=\"own\"> 的 fill 为 #181818",
+      "1.00:1"
+    ]
+  },
+  "use-multiple-opacity.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warningCodes": [
+      "NAV_ICON_NO_DARK_SCHEME",
+      "NAV_ICON_LOW_CONTRAST"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_NO_DARK_SCHEME"
+      },
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "color": "#767676",
+        "scheme": "light",
+        "source": "<path id=\"mark\"> 的 fill"
+      }
+    ],
+    "messagesContain": [
+      "有效不透明度为 1%",
+      "1.01:1"
+    ]
+  },
+  "use-opacity-sufficient.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
+  },
+  "escaped-keyframes-space.svg": {
+    "ok": true,
+    "absent": [
+      "<style",
+      "animation",
+      "keyframes"
+    ],
+    "warnings": [],
+    "changesContain": [
+      "<style> 中含有 CSS 转义写法，导航图标不允许这种写法。整段样式已被移除，其中的深色配色也不会生效。请直接写出属性名和规则名。"
+    ]
+  },
+  "escaped-keyframes-nospace.svg": {
+    "ok": true,
+    "absent": [
+      "<style",
+      "animation",
+      "keyframes"
+    ],
+    "warnings": [],
+    "changesContain": [
+      "<style> 中含有 CSS 转义写法，导航图标不允许这种写法。整段样式已被移除，其中的深色配色也不会生效。请直接写出属性名和规则名。"
+    ]
+  },
+  "escaped-animation-property.svg": {
+    "ok": true,
+    "absent": [
+      "<style",
+      "animation",
+      "keyframes"
+    ],
+    "warnings": [],
+    "changesContain": [
+      "<style> 中含有 CSS 转义写法，导航图标不允许这种写法。整段样式已被移除，其中的深色配色也不会生效。请直接写出属性名和规则名。"
+    ]
+  },
+  "escaped-inline-style.svg": {
+    "ok": true,
+    "absent": [
+      "<style",
+      "animation",
+      "keyframes"
+    ],
+    "warnings": [],
+    "changesContain": [
+      "style 属性中含有 CSS 转义写法，导航图标不允许这种写法。该 style 属性已被移除，其中的样式不会生效。请直接写出属性名和规则名。"
+    ]
+  }
+}

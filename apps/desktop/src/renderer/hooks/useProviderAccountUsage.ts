@@ -106,7 +106,7 @@ export function useProviderAccountUsage(
   }) => Promise<ProviderAccountUsageResult>,
 ): ProviderAccountUsageState {
   const live = options.live === true;
-  const active = !live || options.active !== false;
+  const active = options.active !== false;
   const refreshEpoch = live ? options.refreshEpoch : undefined;
   const fallbackAgents = options.credentialFallbackAgents ?? NO_FALLBACK_AGENTS;
   const owner = getDataOwnerGeneration();
@@ -121,7 +121,6 @@ export function useProviderAccountUsage(
   const stepFun = !reader && !deviceId && isStepFunPlanProvider(provider, agent);
   const mimo = !reader && !deviceId && isMimoTokenPlanProviderView(provider, agent);
   const copilot = !reader && !deviceId && provider?.connected === true && isCopilotUsageProvider(provider, agent);
-  const watchProviderChanges = copilot || structuredQuota || stepFun || mimo || bailian || qianfan || (commandCode && !deviceId);
   const supported =
     !!provider && !provider.removed && !provider.suspended && (!structuredQuota || provider.connected) &&
     (!deviceId?.startsWith('share:')) &&
@@ -146,6 +145,14 @@ export function useProviderAccountUsage(
     result: ProviderAccountUsageResult | null;
     busy: boolean;
   }>({ identity, result: null, busy: false });
+  const currentResult = state.identity === identity ? state.result : null;
+  const usageKind = currentResult?.status === 'ready' ? currentResult.snapshot.kind
+    : currentResult?.status === 'unavailable' ? currentResult.usageKind : undefined;
+  const watchDeepSeek = supported && !deviceId && !reader
+    && (usageKind === undefined || usageKind === 'deepseek-balance')
+    && (!agent || !provider?.routing[agent]?.disabled) && hasDeepSeekOfficialRouteView(provider, agent);
+  const watchProviderChanges = copilot || structuredQuota || stepFun || mimo || bailian || qianfan
+    || (commandCode && !deviceId) || watchDeepSeek;
   const requestId = useRef(0);
   const lifecycle = useMemo(() => ({
     mounted: false,
@@ -215,7 +222,9 @@ export function useProviderAccountUsage(
             result:
               previous.identity === identity && previous.result?.status === 'ready'
                 ? { ...previous.result, stale: true, error: 'unknown' }
-                : { status: 'unavailable', error: 'unknown' },
+                : previous.identity === identity && previous.result?.status === 'unavailable' && previous.result.usageKind
+                  ? { status: 'unavailable', error: 'unknown', usageKind: previous.result.usageKind, dashboardUrl: previous.result.dashboardUrl }
+                  : { status: 'unavailable', error: 'unknown' },
             busy: false,
           }));
       } finally {
@@ -274,7 +283,7 @@ export function useProviderAccountUsage(
 
   return {
     supported: supported && active,
-    result: supported && active && state.identity === identity ? state.result : null,
+    result: supported && active ? currentResult : null,
     busy: supported && active && state.identity === identity && state.busy,
     refresh: () => { if (active) void load(true); },
   };
