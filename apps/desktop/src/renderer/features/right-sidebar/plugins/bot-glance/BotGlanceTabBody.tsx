@@ -5,9 +5,9 @@ import { createRemoteBotSettingsTarget } from '@/features/bots/remoteBotSettings
 import { hostDeclaresBotSettings, readBotSettingsCaps } from '@/features/bots/remoteBotSettingsClient';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
+  Archive,
   ArrowUpRight,
   BookOpen,
-  ChevronDown,
   GitPullRequest,
   Home,
   Monitor,
@@ -16,19 +16,19 @@ import {
 } from 'lucide-react';
 import { MemoryRouter, useInRouterContext, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { isSharedTaskPeer } from '@cindy/device-link';
 import { prNumberLabel, prStatusKey, sessionPrUrl, type SessionPrRef } from '@cindy/maker-shared';
 
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Tip } from '@/components/ui/tooltip';
 import { usePrStatuses } from '@/contexts/PrRefsContext';
+import { UnavailableWorktreeProvider } from '@/contexts/WorktreeContext';
 import { BotAvatar } from '@/features/bots/BotAvatar';
 import { BotGlanceComputers } from '@/features/bots/BotGlancePopover';
 import { HomeSwitchConfirm, useCompanionHomeSwitch } from '@/features/bots/BotHomeComputerSetting';
-import { formatBotListTimestamp } from '@/features/bots/botListDisplay';
 import type { BotChatIdentity } from '@/features/bots/BotSessionContentHeader';
 import { useBotProfiles } from '@/features/bots/botStore';
-import { BotTaskStatusIcon } from '@/features/bots/BotTaskStatusIcon';
 import { useCompanionCloud } from '@/features/bots/companionCloudStore';
 import {
   useBotWorkspaceData,
@@ -37,9 +37,26 @@ import {
 } from '@/features/bots/useBotWorkspaceData';
 import { useRemoteBots } from '@/features/bots/useRemoteBots';
 import { PR_STATUS_ICON, prStatusColor } from '@/features/cc-agent/gitContextPrVisuals';
-import { SectionCollapse } from '@/features/cc-agent/sidebar/SectionCollapse';
+import {
+  usePartnerInboxTaskAction,
+  type PartnerInboxTaskActionKind,
+} from '@/features/cc-agent/hooks/usePartnerInboxTaskAction';
+import { useAllProjectInfo } from '@/features/cc-agent/hooks/useProjectInfo';
+import { groupSessions } from '@/features/cc-agent/lib/projectGrouping';
+import { buildSessionSourceLabelMap } from '@/features/cc-agent/lib/sessionSourceLabel';
+import { SessionAction, SessionItem, type SessionItemProps } from '@/features/cc-agent/sidebar/SessionItem';
+import { SessionCard } from '@/features/cc-agent/sidebar/SessionCard';
+import { sessionRowKey } from '@/features/cc-agent/sidebar/sessionRowKey';
+import {
+  TASK_INBOX_SECTIONS,
+  TaskInboxRowDetails,
+  TaskInboxSectionList,
+  taskInboxSectionsClassName,
+  useTaskInboxSectionExpansion,
+} from '@/features/cc-agent/sidebar/TaskInboxSectionList';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
+import { useSidebarMainViewMode, type SidebarMainViewMode } from '@/hooks/useSidebarCardMode';
 import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { toast } from '@/lib/toast';
@@ -57,117 +74,71 @@ import {
   BotPanelMemoryTab,
 } from './BotGlanceSubTabs';
 import { BotTaskDetailPane } from './BotTaskDetailPane';
+import { canToggleTaskArchive, useBotInboxArchive } from './useBotInboxArchive';
 
 const PREVIEW_LIMIT = 5;
+const ROOT_CLASS_NAME = 'app-wallpaper-surface flex h-full min-h-0 w-full flex-col bg-[var(--surface)]';
 
-function ActivitySection({
-  label,
-  count,
-  sectionId,
-  defaultOpen = true,
-  action,
-  children,
-}: {
-  label: string;
-  count?: number;
-  sectionId: string;
-  defaultOpen?: boolean;
-  action?: ReactNode;
-  children: ReactNode;
-}) {
-  const [open, setOpen] = useState(defaultOpen);
-  return (
-    <section className="flex flex-col gap-0.5" data-testid={`bot-glance-section-${sectionId}`}>
-      <div className="flex items-center justify-between gap-1">
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={() => setOpen((value) => !value)}
-          className="flex h-6 min-w-0 flex-1 items-center gap-1.5 rounded-lg px-1.5 text-left text-11 font-medium leading-[1.333] text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
-        >
-          <ChevronDown
-            size={11}
-            className={cn('shrink-0 transition-transform', !open && '-rotate-90')}
-            aria-hidden
-          />
-          <span className="min-w-0 truncate">{label}</span>
-          {typeof count === 'number' ? (
-            <span className="ml-0.5 text-11 font-normal tabular-nums text-[var(--text-tertiary)]">
-              {count}
-            </span>
-          ) : null}
-        </button>
-        {action}
-      </div>
-      <SectionCollapse collapsed={!open} innerClassName="flex flex-col gap-0.5 pt-0.5">
-        {children}
-      </SectionCollapse>
-    </section>
-  );
-}
+const taskRowKey = (item: BotWorkspaceTaskItem) => sessionRowKey(item.session);
+const ignoreTaskMutation = () => {};
 
 function TaskRow({
   item,
-  now,
+  variant,
+  sourceLabel,
   onDrillIn,
   onOpenInMain,
+  onArchive,
+  onTaskAction,
 }: {
   item: BotWorkspaceTaskItem;
-  now: number;
+  variant: SidebarMainViewMode;
+  sourceLabel?: string;
   onDrillIn: () => void;
   onOpenInMain: () => void;
+  onArchive: () => void;
+  onTaskAction: (session: BotWorkspaceTaskItem['session'], action: PartnerInboxTaskActionKind) => void;
 }) {
   const { t } = useTranslation();
-  const age = formatBotListTimestamp(item.activityAt, now, t);
-  const title = item.session.title?.trim() || t('bots.collab.backgroundTask');
-  const isClosed = item.bucket === 'archived';
-
+  const rowProps = {
+    session: item.session,
+    inboxMode: true,
+    hideInboxActions: item.bucket === 'working',
+    allowInboxActions: !isSharedTaskPeer(item.session.deviceLinkDeviceId ?? ''),
+    taskInfoMode: 'inbox',
+    sourceLabel,
+    navigationOnly: true,
+    isActive: false,
+    isRunning: item.isRunning,
+    inboxAttention: item.attention ?? undefined,
+    hasAttentionNotification: item.attention != null,
+    onClick: onDrillIn,
+    onAction: (_id: string, action: Parameters<SessionItemProps['onAction']>[1]) => {
+      if (action === 'complete' || action === 'unarchive') {
+        onTaskAction(item.session, action);
+      }
+    },
+    onRename: ignoreTaskMutation,
+    onTogglePin: ignoreTaskMutation,
+    registerPrInfo: false,
+    navigationActions: [
+      ...(item.session.status === 'active' && canToggleTaskArchive(item.session) ? [
+        <SessionAction key="archive" label={t('ccAgent.sidebar.sessionMenu.archived')} onClick={onArchive} isActive={false}>
+          <Archive size={13} aria-hidden />
+        </SessionAction>,
+      ] : []),
+      ...(!isSidebarWindow() ? [
+        <SessionAction key="open" label={t('bots.workspace.openInMain')} onClick={onOpenInMain} isActive={false}>
+          <ArrowUpRight size={13} aria-hidden />
+        </SessionAction>,
+      ] : []),
+    ],
+  } satisfies SessionItemProps;
   return (
-    <div
-      data-testid="bot-glance-panel-task"
-      data-task-bucket={item.bucket}
-      data-task-status={item.status}
-      className="group relative flex min-w-0 items-center rounded-lg transition-colors hover:bg-[var(--surface-hover)]"
-    >
-      <button
-        type="button"
-        onClick={onDrillIn}
-        className="flex min-h-8 min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
-      >
-        <BotTaskStatusIcon status={item.status} unread={item.unreadDone} size={13} />
-        <span
-          title={title}
-          className={cn(
-            'min-w-0 flex-1 truncate text-13 leading-[1.46]',
-            isClosed ? 'text-[var(--text-secondary)]' : 'text-[var(--text-primary)]',
-          )}
-        >
-          {title}
-        </span>
-        <span className="flex shrink-0 items-center gap-1.5 pl-1">
-          {age ? (
-            <span className="text-11 tabular-nums text-[var(--text-tertiary)] transition-opacity group-hover:opacity-0 group-focus-within:opacity-0">
-              {age}
-            </span>
-          ) : null}
-        </span>
-      </button>
-
-      {!isSidebarWindow() ? (
-        <Tip text={t('bots.workspace.openInMain')}>
-          <button
-            type="button"
-            aria-label={t('bots.workspace.openInMain')}
-            onClick={(event) => {
-              event.stopPropagation();
-              onOpenInMain();
-            }}
-            className="pointer-events-none absolute right-1.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] opacity-0 transition-opacity hover:bg-[var(--surface-chip)] hover:text-[var(--text-primary)] focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] group-hover:pointer-events-auto group-hover:opacity-100"
-          >
-            <ArrowUpRight size={13} aria-hidden />
-          </button>
-        </Tip>
-      ) : null}
+    <div data-testid="bot-glance-panel-task">
+      {variant === 'list' ? <SessionCard {...rowProps} variant="list" /> : <SessionItem {...rowProps} />}
+      {(item.bucket === 'snoozed' || item.bucket === 'archived') &&
+        <TaskInboxRowDetails session={item.session} section={item.bucket} />}
     </div>
   );
 }
@@ -298,10 +269,10 @@ function BotGlanceTabBodyInner({
   const devices = useDeviceLinkDeviceList();
 
   const [computersOpen, setComputersOpen] = useState(false);
-  const [showAllOutputs, setShowAllOutputs] = useState(false);
-  const [showAllSnoozed, setShowAllSnoozed] = useState(false);
-  const [showAllArchived, setShowAllArchived] = useState(false);
-  const [now, setNow] = useState(() => Date.now());
+  const expansion = useTaskInboxSectionExpansion();
+  const { mode: sessionVariant } = useSidebarMainViewMode('inbox');
+  const handlePartnerTaskAction = usePartnerInboxTaskAction();
+  const toggleArchive = useBotInboxArchive();
 
   const matchedLocalProfile = useMemo(
     () => (!state.deviceId ? localProfiles.find((b) => b.id === state.botId) : undefined),
@@ -374,13 +345,17 @@ function BotGlanceTabBodyInner({
     refreshRemote: viewVisible,
     subscribePrs: viewVisible,
   });
-
-  useEffect(() => {
-    if (!viewVisible) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 30_000);
-    return () => clearInterval(timer);
-  }, [viewVisible]);
+  const { local: localProjectInfo, remote: remoteProjectInfo } = useAllProjectInfo();
+  const sourceLabels = useMemo(() => {
+    const sessions = data.allTasks.map(item => item.session);
+    const { projects } = groupSessions(sessions, {
+      projectAliases: new Map(localProjectInfo?.aliases.map(({ projectKey, alias }) => [projectKey, alias])),
+      remoteProjectAliases: remoteProjectInfo,
+      includePinnedInProjects: true,
+      localPlatform: window.electronAPI?.platform,
+    });
+    return buildSessionSourceLabelMap(sessions, projects, t('ccAgent.sidebar.dialogues'), t('settings.cindyMake.title'), sessionRowKey);
+  }, [data.allTasks, localProjectInfo, remoteProjectInfo, t]);
 
   const activeSubTab: BotGlanceSubTab = state.activeSubTab ?? 'overview';
 
@@ -456,8 +431,6 @@ function BotGlanceTabBodyInner({
       ].sort((a, b) => b.at - a.at || a.key.localeCompare(b.key)),
     [data.files, data.prs],
   );
-
-  const outputTotal = combinedOutputs.length;
 
   const subTabs: Array<{
     id: BotGlanceSubTab;
@@ -540,7 +513,7 @@ function BotGlanceTabBodyInner({
         (item.session.deviceLinkDeviceId ?? null) === (state.selectedTaskDeviceId ?? null)) ?? null;
     const delegation = data.delegationsByChildId.get(state.selectedTaskId) ?? null;
     return (
-      <div className="flex h-full min-h-0 w-full flex-col bg-[var(--surface)]">
+      <div className={ROOT_CLASS_NAME}>
         {topTabStrip}
         <div className="min-h-0 flex-1">
           <BotTaskDetailPane
@@ -565,7 +538,7 @@ function BotGlanceTabBodyInner({
 
   if (activeSubTab === 'channels') {
     return (
-      <div className="flex h-full min-h-0 w-full flex-col bg-[var(--surface)]">
+      <div className={ROOT_CLASS_NAME}>
         {topTabStrip}
         {viewVisible ? liveBot.deviceId ? (
           <BotGlanceScopedSettings
@@ -589,7 +562,7 @@ function BotGlanceTabBodyInner({
 
   if (activeSubTab === 'memory') {
     return (
-      <div className="flex h-full min-h-0 w-full flex-col bg-[var(--surface)]">
+      <div className={ROOT_CLASS_NAME}>
         {topTabStrip}
         {viewVisible ? liveBot.deviceId ? (
           <BotGlanceScopedSettings
@@ -634,14 +607,17 @@ function BotGlanceTabBodyInner({
           ? `${t('ccAgent.sidebar.inbox.archived')} ${data.archivedCount}`
           : t('bots.workspace.summaryIdle');
 
-  const visibleOutputs = showAllOutputs ? combinedOutputs : combinedOutputs.slice(0, PREVIEW_LIMIT);
-  const visibleSnoozed = showAllSnoozed ? data.snoozed : data.snoozed.slice(0, PREVIEW_LIMIT);
-  const visibleArchived = showAllArchived ? data.archived : data.archived.slice(0, PREVIEW_LIMIT);
+  const preview = {
+    previewLimit: PREVIEW_LIMIT,
+    expansion,
+    moreLabel: (count: number) => t('bots.workspace.showMoreCount', { count }),
+    lessLabel: t('bots.glance.showLess'),
+  };
 
   return (
     <div
       data-testid="bot-glance-panel"
-      className="flex h-full min-h-0 w-full flex-col bg-[var(--surface)]"
+      className={ROOT_CLASS_NAME}
     >
       {topTabStrip}
 
@@ -702,176 +678,72 @@ function BotGlanceTabBodyInner({
           </div>
         </div>
 
-        {data.inbox.length > 0 ? (
-          <ActivitySection
-            sectionId="inbox"
-            label={t('ccAgent.sidebar.inbox.inbox')}
-            count={data.inbox.length}
-            defaultOpen
-          >
-            {data.inbox.map((item) => (
-              <TaskRow
-                key={`inbox:${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`}
-                item={item}
-                now={now}
-                onDrillIn={() =>
-                  selectTask(item.session.id, item.session.deviceLinkDeviceId ?? null)
-                }
-                onOpenInMain={() => void openTaskInMain(item)}
-              />
-            ))}
-          </ActivitySection>
-        ) : null}
+        <div className={taskInboxSectionsClassName}>
+          {TASK_INBOX_SECTIONS.map(section => data[section].length > 0 && (
+            <TaskInboxSectionList
+              key={section}
+              id={section}
+              testId={`bot-glance-section-${section}`}
+              label={t(`ccAgent.sidebar.inbox.${section}`)}
+              items={data[section]}
+              itemKey={taskRowKey}
+              sessionVariant={sessionVariant}
+              renderItem={item => (
+                <TaskRow
+                  item={item}
+                  variant={sessionVariant}
+                  sourceLabel={sourceLabels.get(taskRowKey(item))}
+                  onDrillIn={() => selectTask(item.session.id, item.session.deviceLinkDeviceId ?? null)}
+                  onOpenInMain={() => void openTaskInMain(item)}
+                  onArchive={() => void toggleArchive(item.session)}
+                  onTaskAction={(session, action) => {
+                    if (action === 'unarchive') void toggleArchive(session);
+                    else void handlePartnerTaskAction(session, action);
+                  }}
+                />
+              )}
+              {...preview}
+            />
+          ))}
 
-        {data.working.length > 0 ? (
-          <ActivitySection
-            sectionId="working"
-            label={t('ccAgent.sidebar.inbox.working')}
-            count={data.working.length}
-            defaultOpen
-          >
-            {data.working.map((item) => (
-              <TaskRow
-                key={`working:${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`}
-                item={item}
-                now={now}
-                onDrillIn={() =>
-                  selectTask(item.session.id, item.session.deviceLinkDeviceId ?? null)
-                }
-                onOpenInMain={() => void openTaskInMain(item)}
-              />
-            ))}
-          </ActivitySection>
-        ) : null}
+          {TASK_INBOX_SECTIONS.every(section => data[section].length === 0) ? (
+            <div className="rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-5 text-center">
+              <p className="text-13 font-medium text-[var(--text-secondary)]">
+                {t('bots.workspace.emptyTitle')}
+              </p>
+              <p className="mt-1 text-12 leading-[1.55] text-[var(--text-tertiary)]">
+                {t('bots.workspace.emptyHint')}
+              </p>
+            </div>
+          ) : null}
 
-        {visibleOutputs.length > 0 ? (
-          <ActivitySection
-            sectionId="outputs"
-            label={t('bots.glance.outputs')}
-            count={outputTotal}
-            defaultOpen
-          >
-            {visibleOutputs.map((output) =>
-              output.kind === 'pr' ? (
-                <PrOutputRow key={output.key} pr={output.pr} />
+          {!liveBot.deviceId ? (
+            <BotPanelAutomationsSection
+              botId={liveBot.id}
+              homeDir={matchedLocalProfile?.homeDir}
+              preview={preview}
+            />
+          ) : null}
+
+          {combinedOutputs.length > 0 ? (
+            <TaskInboxSectionList
+              id="outputs"
+              testId="bot-glance-section-outputs"
+              label={t('bots.glance.outputs')}
+              items={combinedOutputs}
+              itemKey={output => output.key}
+              renderItem={output => output.kind === 'pr' ? (
+                <PrOutputRow pr={output.pr} />
               ) : (
                 <FileOutputRow
-                  key={output.key}
                   file={output.file}
                   onOpen={() => void openOutputFile(output.file)}
                 />
-              ),
-            )}
-            {combinedOutputs.length > PREVIEW_LIMIT ? (
-              <button
-                type="button"
-                aria-expanded={showAllOutputs}
-                onClick={() => setShowAllOutputs((value) => !value)}
-                className="flex min-h-7 w-full items-center gap-1 rounded-lg px-2 pl-8 text-left text-11 text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-secondary)]"
-              >
-                <span>
-                  {showAllOutputs
-                    ? t('bots.glance.showLess')
-                    : t('bots.workspace.showMoreCount', {
-                        count: combinedOutputs.length - PREVIEW_LIMIT,
-                      })}
-                </span>
-              </button>
-            ) : null}
-          </ActivitySection>
-        ) : null}
-
-        {data.snoozed.length > 0 ? (
-          <ActivitySection
-            sectionId="snoozed"
-            label={t('ccAgent.sidebar.inbox.snoozed')}
-            count={data.snoozed.length}
-            defaultOpen
-          >
-            {visibleSnoozed.map((item) => (
-              <TaskRow
-                key={`snoozed:${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`}
-                item={item}
-                now={now}
-                onDrillIn={() =>
-                  selectTask(item.session.id, item.session.deviceLinkDeviceId ?? null)
-                }
-                onOpenInMain={() => void openTaskInMain(item)}
-              />
-            ))}
-            {data.snoozed.length > PREVIEW_LIMIT ? (
-              <button
-                type="button"
-                aria-expanded={showAllSnoozed}
-                onClick={() => setShowAllSnoozed((value) => !value)}
-                className="flex min-h-7 w-full items-center gap-1 rounded-lg px-2 pl-8 text-left text-11 text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-secondary)]"
-              >
-                <span>
-                  {showAllSnoozed
-                    ? t('bots.glance.showLess')
-                    : t('bots.workspace.showMoreCount', {
-                        count: data.snoozed.length - PREVIEW_LIMIT,
-                      })}
-                </span>
-              </button>
-            ) : null}
-          </ActivitySection>
-        ) : null}
-
-        {data.archived.length > 0 ? (
-          <ActivitySection
-            sectionId="archived"
-            label={t('ccAgent.sidebar.inbox.archived')}
-            count={data.archived.length}
-            defaultOpen
-          >
-            {visibleArchived.map((item) => (
-              <TaskRow
-                key={`archived:${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`}
-                item={item}
-                now={now}
-                onDrillIn={() =>
-                  selectTask(item.session.id, item.session.deviceLinkDeviceId ?? null)
-                }
-                onOpenInMain={() => void openTaskInMain(item)}
-              />
-            ))}
-            {data.archived.length > PREVIEW_LIMIT ? (
-              <button
-                type="button"
-                aria-expanded={showAllArchived}
-                onClick={() => setShowAllArchived((value) => !value)}
-                className="flex min-h-7 w-full items-center gap-1 rounded-lg px-2 pl-8 text-left text-11 text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-secondary)]"
-              >
-                <span>
-                  {showAllArchived
-                    ? t('bots.glance.showLess')
-                    : t('bots.workspace.showMoreCount', {
-                        count: data.archived.length - PREVIEW_LIMIT,
-                      })}
-                </span>
-              </button>
-            ) : null}
-          </ActivitySection>
-        ) : data.inbox.length === 0 &&
-          data.working.length === 0 &&
-          data.snoozed.length === 0 ? (
-          <div className="rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-5 text-center">
-            <p className="text-13 font-medium text-[var(--text-secondary)]">
-              {t('bots.workspace.emptyTitle')}
-            </p>
-            <p className="mt-1 text-12 leading-[1.55] text-[var(--text-tertiary)]">
-              {t('bots.workspace.emptyHint')}
-            </p>
-          </div>
-        ) : null}
-
-        {!liveBot.deviceId ? (
-          <BotPanelAutomationsSection
-            botId={liveBot.id}
-            homeDir={matchedLocalProfile?.homeDir}
-          />
-        ) : null}
+              )}
+              {...preview}
+            />
+          ) : null}
+        </div>
       </div>
 
       {cloudHome ? (
@@ -886,7 +758,9 @@ export function BotGlanceTabBody(props: TabKindBodyProps<BotGlanceTabState>) {
   if (!inRouter) {
     return (
       <MemoryRouter initialEntries={['/bots']}>
-        <BotGlanceTabBodyInner {...props} />
+        <UnavailableWorktreeProvider>
+          <BotGlanceTabBodyInner {...props} />
+        </UnavailableWorktreeProvider>
       </MemoryRouter>
     );
   }

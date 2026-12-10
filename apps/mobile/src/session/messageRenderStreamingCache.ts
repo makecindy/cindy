@@ -64,6 +64,7 @@ interface BuildMobileStreamingRenderWindowInput {
     sessionId?: string;
     sessionSource?: string | null;
     pendingQuestionIds?: ReadonlySet<string>;
+    keepHiddenTurnBoundaries?: boolean;
   };
   prefixCache?: MobileStreamingRenderPrefixCacheRef;
   previousPrefix?: MobileStreamingRenderPrefixCache | null;
@@ -107,8 +108,9 @@ export function buildMobileStreamingRenderWindow(
     previousPrefix = prefixCache?.current,
     taskUpdates,
   } = input;
-  const cacheKey = options.pendingQuestionIds === undefined ? baseCacheKey
-    : `${baseCacheKey}:questions:${JSON.stringify([...options.pendingQuestionIds].sort())}`;
+  const projectionKey = options.keepHiddenTurnBoundaries ? `${baseCacheKey}:hidden-turn-boundaries` : baseCacheKey;
+  const cacheKey = options.pendingQuestionIds === undefined ? projectionKey
+    : `${projectionKey}:questions:${JSON.stringify([...options.pendingQuestionIds].sort())}`;
   const sessionId = options.sessionId ?? messages[0]?.sessionId ?? '';
   const trustedPreviousBoundary = trustedStreamingBoundaryPrefix({
     changedIndexes: messageStructureChangedIndexes,

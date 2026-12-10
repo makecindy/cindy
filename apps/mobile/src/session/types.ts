@@ -1,6 +1,6 @@
 import type { OutputLimitDetails } from '@cindy/maker-shared';
 import type { MobileSessionAgentSwitchIntent } from '@cindy/maker-shared/device-link-contract';
-import type { AgentInputReference } from '@cindy/maker-shared/agent-input-projection';
+import type { AgentInputReference, AgentInputTailRecovery } from '@cindy/maker-shared/agent-input-projection';
 import type { RemoteMoney } from '@/session/remoteMoney';
 import type { MobileToolLoopErrorDetails } from '@/session/agentErrorI18n';
 import type { MobileToolInputProjection } from '@/session/messageToolPayloadProjection';
@@ -24,6 +24,7 @@ export type RemoteMessageRole =
   | 'agent_switch';
 
 export interface RemoteSession {
+  archivedSchedule?: import('@cindy/maker-shared/session-list').RemoteSessionListSessionLike['archivedSchedule'];
   localAppToolPolicy?: 'native' | 'client-only' | null;
   pluginSession?: import('@cindy/maker-shared/mcp-apps').PluginSessionSource;
   pluginPageActivityPhase?: import('@cindy/maker-shared/session-list').RemoteSessionListSessionLike['pluginPageActivityPhase'];
@@ -287,6 +288,7 @@ export interface InputProjection {
   recovery?: unknown;
   errorRetryText: string | null;
   errorCanContinue?: boolean;
+  tailRecovery?: AgentInputTailRecovery | null;
   autoResumePending?: Record<string, unknown> | null;
   continuationTurnClientId?: string | null;
   continuationInFlightProjectionCapability?: ContinuationInFlightProjectionCapability;

@@ -13,7 +13,7 @@ import { Button } from '@/components/ui/button';
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useStableCallback } from '@/hooks/useStableCallback';
-import type { DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react';
+import type { DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, ReactElement, ReactNode } from 'react';
 import { Archive, Check, ChevronRight, Crown, EllipsisVertical, MessageSquare, Play, Undo } from 'lucide-react';
 import { withSidebarNavigation, type SidebarNavigationProps } from './sidebarNavigation';
 import { useStableTranslation as useTranslation } from '@/hooks/useStableTranslation';
@@ -80,7 +80,7 @@ import {
 import { useOfflineInboxIntent } from '@/features/device-link/offlineInboxIntentsStore';
 import { Tip } from '@/components/ui/tooltip';
 import { prefetchDirtyWorktreeForRemoval } from '@/lib/worktreeRemovalWarning';
-import { useSessionAttentionKind } from '@/lib/sessionAttentionStore';
+import { useSessionAttentionKind, type AttentionKind } from '@/lib/sessionAttentionStore';
 import { useSessionQueuedInput } from '@/hooks/useSessionQueuedInput';
 import {
   mergeOrcaLeadAttentionKind,
@@ -126,6 +126,7 @@ const SESSION_ROW_INTERACTIVE_SELECTOR = 'button, a, input, select, textarea, [r
 
 export function isNestedSessionRowAction(target: EventTarget | null, row: Element): boolean {
   if (!(target instanceof Element)) return false;
+  if (!row.contains(target)) return true;
   const interactive = target.closest(SESSION_ROW_INTERACTIVE_SELECTOR);
   return interactive !== null && interactive !== row;
 }
@@ -264,8 +265,13 @@ export interface SessionItemProps {
   inboxMode?: boolean;
   pinnedRow?: boolean;
   inboxRemoteRank?: number;
+  inboxAttention?: AttentionKind;
+  taskInfoMode?: Parameters<typeof useTaskInfoFields>[0];
   hideInboxActions?: boolean;
+  allowInboxActions?: boolean;
   navigationOnly?: boolean;
+  navigationActions?: readonly ReactElement[];
+  registerPrInfo?: boolean;
   sharedTaskRole?: 'owned' | 'joined';
   session: Session;
   isActive: boolean;
@@ -309,7 +315,10 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   inboxMode = false,
   pinnedRow = false,
   inboxRemoteRank,
+  inboxAttention,
+  taskInfoMode,
   hideInboxActions = false,
+  allowInboxActions = false,
   session,
   isActive,
   isNavigationActive = isActive,
@@ -328,6 +337,8 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   hideRemoteIcon = false,
   insideAutomationGroup = false,
   navigationOnly = false,
+  navigationActions,
+  registerPrInfo = true,
   sharedTaskRole,
 }: SessionItemProps & SidebarNavigationProps) {
   const { t } = useTranslation();
@@ -336,7 +347,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   const cindyMakeActivity = useCindyMakeActivity(session);
   const cindyMakePreparing = cindyMakeActivity === 'building' ? undefined : cindyMakeActivity;
   const prRefs = usePrRefsForSession(session.id);
-  const { fields: taskInfoFields } = useTaskInfoFields();
+  const { fields: taskInfoFields } = useTaskInfoFields(taskInfoMode);
   const remoteIconKind = session.deviceLinkDeviceId
     ? 'device-link'
     : session.remoteHostId
@@ -369,7 +380,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
     showTaskOriginMark,
   } = rowIdentity;
   const { registerPrConsumer } = usePrActions();
-  const wantsPrInfo = taskInfoFields.includes('pr');
+  const wantsPrInfo = registerPrInfo && taskInfoFields.includes('pr');
   const remoteDeviceId = session.deviceLinkDeviceId;
   useEffect(() => {
     if (!wantsPrInfo) return undefined;
@@ -413,7 +424,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
     title: session.title,
     recordStatus: session.status,
     liveActivity: resolvePluginPageListActivity(session, session.deviceLinkDeviceId ? remoteActivity : islandActivity),
-    attentionKind: inboxRemoteRank === undefined ? attentionKind : inboxRemoteRank === LIVE_TASK_PRIORITY.waiting ? 'awaiting' : undefined,
+    attentionKind: inboxAttention ?? (inboxRemoteRank === undefined ? attentionKind : inboxRemoteRank === LIVE_TASK_PRIORITY.waiting ? 'awaiting' : undefined),
     isUrgentFromContext:
       (inboxRemoteRank === undefined && isUrgentFromContext) ||
       remoteSchedule?.hasUnreadFailedRun === true ||
@@ -534,19 +545,19 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
         })
       : displayTitle;
   const isArchived = session.status === 'archived';
+  const inboxActionsEnabled = inboxMode && (!navigationOnly || allowInboxActions);
   const offlineInboxIntent = useOfflineInboxIntent(session.deviceLinkDeviceId, session.id);
   const canOfflineInboxQueue =
-    inboxMode &&
-    !navigationOnly &&
+    inboxActionsEnabled &&
     Boolean(session.deviceLinkDeviceId) &&
     !isSharedTaskPeer(session.deviceLinkDeviceId ?? '') &&
     isRemoteSessionWriteBlocked(session);
-  const canQueueOfflineArchive = !navigationOnly && canQueueOfflineSessionArchive(session);
+  const canQueueOfflineArchive = (!navigationOnly || inboxActionsEnabled) && canQueueOfflineSessionArchive(session);
   const pendingOfflineArchive = isArchived && canQueueOfflineArchive && isOfflineArchiveIntent(offlineInboxIntent);
   const canQuickArchive =
     !navigationOnly && !isArchived && !isEmpty && (!remoteWritesBlocked || canQueueOfflineArchive);
   const canInboxComplete =
-    inboxMode && !navigationOnly && !isArchived && !isEmpty && (!remoteWritesBlocked || canOfflineInboxQueue);
+    inboxActionsEnabled && !isArchived && !isEmpty && (!remoteWritesBlocked || canOfflineInboxQueue);
 
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
   const [rowTooltipOpen, setRowTooltipOpen] = useState(false);
@@ -793,13 +804,14 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
     />
   ) : null;
 
-  const canSnooze = inboxMode && !hideInboxActions && !isArchived && (!remoteWritesBlocked || canOfflineInboxQueue) && !!snoozeAction;
+  const canSnooze = inboxActionsEnabled && !hideInboxActions && !isArchived && (!remoteWritesBlocked || canOfflineInboxQueue) && !!snoozeAction;
   const showUnarchiveAction = isArchived && !isArchivedOrcaWorkerSession(session) && (!remoteWritesBlocked || pendingOfflineArchive);
   const showCompleteAction = canInboxComplete && inboxMode && !hideInboxActions;
   const showArchiveAction = canQuickArchive && !inboxMode;
-  const hasHoverActions =
-    !navigationOnly &&
+  const showSessionActions =
+    (!navigationOnly || inboxActionsEnabled) &&
     (!inboxMode || canSnooze || showUnarchiveAction || showCompleteAction);
+  const hasHoverActions = Boolean(navigationActions?.length) || showSessionActions;
   const actionsOpen = menuPos !== null || snoozeOpen;
   const showAutomationRunAction =
     !inboxMode &&
@@ -1162,10 +1174,15 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
                       : 'hidden group-hover:flex group-focus-within/slot:flex',
                   )}
                 >
-                  {showAutomationRunAction ? <span className="size-5 shrink-0" /> : null}
-                  {(!inboxMode || canSnooze) && <span className="size-5 shrink-0" />}
-                  {showUnarchiveAction || showCompleteAction || showArchiveAction ? (
-                    <span className="size-5 shrink-0" />
+                  {navigationActions?.map(action => <span key={action.key} className="size-5 shrink-0" />)}
+                  {showSessionActions ? (
+                    <>
+                      {showAutomationRunAction ? <span className="size-5 shrink-0" /> : null}
+                      {(!inboxMode || canSnooze) && <span className="size-5 shrink-0" />}
+                      {showUnarchiveAction || showCompleteAction || showArchiveAction ? (
+                        <span className="size-5 shrink-0" />
+                      ) : null}
+                    </>
                   ) : null}
                 </div>
                 <div
@@ -1176,7 +1193,8 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
                       : 'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100',
                   )}
                 >
-                  {sessionActionButtons}
+                  {navigationActions}
+                  {showSessionActions ? sessionActionButtons : null}
                 </div>
               </>
             )}

@@ -1147,18 +1147,17 @@ describe('hook session 精确接管边界', () => {
   });
 
   it.each([
-    { status: 'archived', workDir: process.cwd(), canResume: true },
-    { status: 'archived', workDir: path.join(process.cwd(), 'package.json'), canResume: false },
-    { status: 'deleted', workDir: process.cwd(), canResume: false },
-  ])('归档绑定能否续聊取决于任务状态和目录 ($status, $canResume)', async ({ status, workDir, canResume }) => {
+    { status: 'archived', workDir: process.cwd() },
+    { status: 'archived', workDir: path.join(process.cwd(), 'package.json') },
+    { status: 'deleted', workDir: process.cwd() },
+  ])('归档和删除的任务在 inspect 时一律不可复用 ($status)', async ({ status, workDir }) => {
     const { getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
     vi.mocked(getSessionRowSnapshotStrict).mockResolvedValueOnce({
       status, workingDir: workDir, title: null, userSendAt: null, workspaceKind: 'project', providerId: null,
     });
     fakeMaker.getSessionMeta.mockResolvedValueOnce({ ...await fakeMaker.getSessionMeta(), workDir });
-    const info = await createMakerHookSessionRunner({ log }).inspect('previous', () => true);
+    const info = await createMakerHookSessionRunner({ log }).inspect('previous');
     expect(info?.usable).toBe(false);
-    expect(info?.resumableArchive === true).toBe(canResume);
   });
 
   it('identifies teammate-owned tasks during hook target inspection', async () => {
@@ -6801,5 +6800,322 @@ describe('official hook external-IM cindy-ui degradation', () => {
     expect(outcome.status).toBe('ok');
     expect(outcome.finalText).toContain('已切到在线电脑完成。');
     expect(lockHeld).toBe(false);
+  });
+
+  it('refreshes persisted sdkSessionId and rebuilds live ACP runtime on same-source Antigravity 404/400 retry while respecting non-Antigravity, runtime overrides, and archived rows', async () => {
+    setMainLocale('zh-CN');
+    vi.useFakeTimers();
+    try {
+      const agyProvider = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+      const agy404Error = {
+        message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+        reason: 'acp-request-failed',
+        isTerminal: true,
+      };
+      const agy400Error = {
+        message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.',
+        reason: 'acp-request-failed',
+        isTerminal: true,
+      };
+      h.readImDefaultSettings.mockReturnValue({
+        ...IM_DEFAULT_SETTINGS,
+        agentKind: 'acp',
+        agents: {
+          ...IM_DEFAULT_SETTINGS.agents,
+          acp: { providerId: agyProvider, model: 'claude-opus-5-5', effort: 'high', agentDeviceId: null },
+        },
+      });
+      h.canSwitchTaskAccount.mockResolvedValue(false);
+      h.canUseModelGroupOverloadFallback.mockResolvedValue(true);
+      h.prepareUnhealthy.mockResolvedValue(false);
+
+      const sessionsMod = await import('../../localDb/sessionDispatchSnapshot.js');
+      const sentMessages: unknown[] = [];
+      const createdOpts: Array<{ id?: string; resumeSessionId?: string; providerId?: string | null; model?: string }> = [];
+      const makeAttemptAcpSession = (id: string) => {
+        const s = Object.assign(makeManualSession(id), {
+          agentKind: 'acp' as const,
+          hasStartedClosing: () => false,
+        });
+        const origSend = s.send;
+        s.send = vi.fn(async (msg: unknown, opts?: Parameters<typeof origSend>[1]) => {
+          sentMessages.push(msg);
+          return origSend(msg as never, opts ?? {});
+        }) as typeof s.send;
+        return s;
+      };
+
+      const firstSession = makeAttemptAcpSession('sess-hook-agy-404');
+      const secondSession = makeAttemptAcpSession('sess-hook-agy-404');
+      fakeMaker.getSession.mockReturnValue(undefined);
+      fakeMaker.createSession
+        .mockImplementationOnce(async (opts: { id?: string; resumeSessionId?: string; providerId?: string | null; model?: string }) => {
+          createdOpts.push({ ...opts });
+          return firstSession;
+        })
+        .mockImplementationOnce(async (opts: { id?: string; resumeSessionId?: string; providerId?: string | null; model?: string }) => {
+          createdOpts.push({ ...opts });
+          return secondSession;
+        });
+      vi.mocked(sessionsMod.getSessionRowSnapshot).mockResolvedValueOnce({
+        status: 'active',
+        agentKind: 'acp',
+        model: 'claude-opus-5-5',
+        effort: 'high',
+        providerId: agyProvider,
+        sdkSessionId: 'b0e5a50e-ae75-49e6-a347-dab323c1912b',
+      } as never);
+
+      const runner = createMakerHookSessionRunner({ log });
+      const runPromise = runner.run(baseReq({
+        sessionId: 'sess-hook-agy-404',
+        isNew: true,
+        prompt: '看看这个是不是我们的问题？',
+        source: { im: 'slack', userText: '看看这个是不是我们的问题？' } as never,
+      }));
+      await vi.advanceTimersByTimeAsync(0);
+
+      h.eventCbs.get('sess-hook-agy-404')!({ type: 'tool_use', data: { toolName: 'Bash', toolUseId: 'tu-agy-1', input: {} } });
+      h.eventCbs.get('sess-hook-agy-404')!({ type: 'error', data: agy404Error });
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      expect(createdOpts).toHaveLength(2);
+      expect(createdOpts[0]?.resumeSessionId).toBeUndefined();
+      expect(createdOpts[1]?.resumeSessionId).toBe('b0e5a50e-ae75-49e6-a347-dab323c1912b');
+      expect(createdOpts[1]?.providerId).toBe(agyProvider);
+      expect(sentMessages).toHaveLength(2);
+      expect(String((sentMessages[1] as { content: unknown }).content)).toContain('previous turn errored partway');
+
+      h.eventCbs.get('sess-hook-agy-404')!({ type: 'text', data: { text: '已恢复并完成分析。', isFinal: true } });
+      h.eventCbs.get('sess-hook-agy-404')!({ type: 'done', data: null });
+      const outcome = await runPromise;
+      expect(outcome.status).toBe('ok');
+      expect(outcome.finalText).toContain('已恢复并完成分析。');
+
+      createdOpts.length = 0;
+      sentMessages.length = 0;
+      fakeMaker.closeSession.mockClear();
+      h.canUseModelGroupOverloadFallback.mockResolvedValue(false);
+      const liveFailingSession = makeAttemptAcpSession('sess-hook-agy-live');
+      const rebuiltSession = makeAttemptAcpSession('sess-hook-agy-live');
+      fakeMaker.getSession.mockReturnValue(liveFailingSession);
+      fakeMaker.createSession
+        .mockImplementationOnce(async (opts: { id?: string; resumeSessionId?: string; providerId?: string | null; model?: string }) => {
+          createdOpts.push({ ...opts });
+          return liveFailingSession;
+        })
+        .mockImplementationOnce(async (opts: { id?: string; resumeSessionId?: string; providerId?: string | null; model?: string }) => {
+          createdOpts.push({ ...opts });
+          return rebuiltSession;
+        });
+      vi.mocked(sessionsMod.getSessionRowSnapshot).mockResolvedValueOnce({
+        status: 'active',
+        agentKind: 'acp',
+        model: 'claude-opus-5-5',
+        effort: 'high',
+        providerId: agyProvider,
+        sdkSessionId: 'native-agy-live-1',
+      } as never);
+
+      const singleSourceRun = runner.run(baseReq({
+        sessionId: 'sess-hook-agy-live',
+        isNew: true,
+        prompt: '排查单源反重力 400',
+        source: { im: 'slack', userText: '排查单源反重力 400' } as never,
+      }));
+      await vi.advanceTimersByTimeAsync(0);
+      h.eventCbs.get('sess-hook-agy-live')!({ type: 'tool_use', data: { toolName: 'Read', toolUseId: 'tu-agy-2', input: {} } });
+      h.eventCbs.get('sess-hook-agy-live')!({ type: 'error', data: agy400Error });
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      expect(fakeMaker.closeSession).toHaveBeenCalledWith('sess-hook-agy-live', 'runtime-refresh');
+      expect(createdOpts).toHaveLength(2);
+      expect(createdOpts[1]?.resumeSessionId).toBe('native-agy-live-1');
+
+      h.eventCbs.get('sess-hook-agy-live')!({ type: 'text', data: { text: '单源重建完成。', isFinal: true } });
+      h.eventCbs.get('sess-hook-agy-live')!({ type: 'done', data: null });
+      const singleSourceOutcome = await singleSourceRun;
+      expect(singleSourceOutcome.status).toBe('ok');
+      expect(singleSourceOutcome.finalText).toContain('单源重建完成。');
+
+      createdOpts.length = 0;
+      sentMessages.length = 0;
+      const archivedSession = makeAttemptAcpSession('sess-hook-agy-archived');
+      fakeMaker.getSession.mockReturnValue(undefined);
+      fakeMaker.createSession.mockImplementationOnce(async (opts: { id?: string; resumeSessionId?: string; providerId?: string | null; model?: string }) => {
+        createdOpts.push({ ...opts });
+        return archivedSession;
+      });
+      vi.mocked(sessionsMod.getSessionRowSnapshot).mockResolvedValueOnce({
+        status: 'archived',
+        agentKind: 'acp',
+        model: 'claude-opus-5-5',
+        providerId: agyProvider,
+        sdkSessionId: 'archived-sdk-1',
+      } as never);
+      const archivedRun = runner.run(baseReq({
+        sessionId: 'sess-hook-agy-archived',
+        isNew: true,
+        prompt: '归档任务不该重建',
+        source: { im: 'slack', userText: '归档任务不该重建' } as never,
+      }));
+      await vi.advanceTimersByTimeAsync(0);
+      h.eventCbs.get('sess-hook-agy-archived')!({ type: 'tool_use', data: { toolName: 'Read', toolUseId: 'tu-arch-1', input: {} } });
+      h.eventCbs.get('sess-hook-agy-archived')!({ type: 'error', data: agy404Error });
+      await vi.advanceTimersByTimeAsync(5_000);
+      const archivedOutcome = await archivedRun;
+      expect(archivedOutcome.status).toBe('error');
+      expect(createdOpts).toHaveLength(1);
+
+      createdOpts.length = 0;
+      sentMessages.length = 0;
+      const freshFailSession = makeAttemptAcpSession('sess-hook-agy-fresh');
+      fakeMaker.getSession.mockReturnValue(undefined);
+      fakeMaker.createSession.mockImplementationOnce(async (opts: { id?: string; resumeSessionId?: string; providerId?: string | null; model?: string }) => {
+        createdOpts.push({ ...opts });
+        return freshFailSession;
+      });
+      const freshBeatRun = runner.run(baseReq({
+        sessionId: 'sess-hook-agy-fresh',
+        isNew: true,
+        prompt: '首拍零进展 404 快速失败',
+        source: { im: 'slack', userText: '首拍零进展 404 快速失败' } as never,
+      }));
+      await vi.advanceTimersByTimeAsync(0);
+      h.eventCbs.get('sess-hook-agy-fresh')!({ type: 'error', data: agy404Error });
+      await vi.advanceTimersByTimeAsync(5_000);
+      const freshBeatOutcome = await freshBeatRun;
+      expect(freshBeatOutcome.status).toBe('error');
+      expect(createdOpts).toHaveLength(1);
+      expect(sentMessages).toHaveLength(1);
+
+      createdOpts.length = 0;
+      sentMessages.length = 0;
+      fakeMaker.closeSession.mockClear();
+      const nonAgyProvider = 'acp-plugin:grok-acp:grok';
+      fakeMaker.getSessionMeta.mockResolvedValueOnce({
+        workDir: 'D:/repo',
+        model: 'grok-4.7',
+        effort: 'high',
+        fastMode: false,
+        sdkSessionId: 'grok-sdk-1',
+        agentKind: 'acp' as never,
+        providerId: nonAgyProvider,
+        permissionMode: 'bypassPermissions',
+        agentDeviceId: null,
+      } as never);
+      vi.mocked(sessionsMod.getSessionRowSnapshot).mockResolvedValueOnce({
+        status: 'active',
+        agentKind: 'acp',
+        model: 'grok-4.7',
+        providerId: nonAgyProvider,
+        sdkSessionId: 'grok-sdk-1',
+      } as never);
+      const nonAgySession = makeAttemptAcpSession('sess-hook-non-agy');
+      fakeMaker.getSession.mockReturnValue(nonAgySession);
+      fakeMaker.createSession.mockImplementationOnce(async (opts: { id?: string; resumeSessionId?: string; providerId?: string | null; model?: string }) => {
+        createdOpts.push({ ...opts });
+        return nonAgySession;
+      });
+      const nonAgyRun = runner.run(baseReq({
+        sessionId: 'sess-hook-non-agy',
+        isNew: false,
+        prompt: '非反重力 ACP 不误判',
+        source: { im: 'slack', userText: '非反重力 ACP 不误判' } as never,
+      }));
+      await vi.advanceTimersByTimeAsync(0);
+      h.eventCbs.get('sess-hook-non-agy')!({ type: 'tool_use', data: { toolName: 'Read', toolUseId: 'tu-grok-1', input: {} } });
+      h.eventCbs.get('sess-hook-non-agy')!({ type: 'error', data: agy404Error });
+      await vi.advanceTimersByTimeAsync(5_000);
+      const nonAgyOutcome = await nonAgyRun;
+      expect(nonAgyOutcome.status).toBe('error');
+      expect(fakeMaker.closeSession).not.toHaveBeenCalled();
+      expect(createdOpts).toHaveLength(1);
+
+      createdOpts.length = 0;
+      sentMessages.length = 0;
+      const overrideSid = 'sess-hook-cc-override';
+      try {
+        acceptSessionRuntimeMutation({
+          sessionId: overrideSid,
+          source: 'agent',
+          deferred: false,
+          profile: {
+            agentKind: 'claude-code',
+            providerId: 'backup-anthropic',
+            model: 'claude-override-model',
+            effort: 'high',
+            fastMode: true,
+          },
+        });
+        fakeMaker.getSessionMeta.mockResolvedValueOnce({
+          workDir: 'D:/repo',
+          model: 'claude-old-baseline',
+          effort: 'low',
+          fastMode: false,
+          sdkSessionId: 'cc-sdk-1',
+          agentKind: 'claude-code',
+          permissionMode: 'bypassPermissions',
+          agentDeviceId: null,
+        } as never);
+        vi.mocked(sessionsMod.getSessionRowSnapshot)
+          .mockResolvedValueOnce({
+            status: 'active',
+            agentKind: 'cc',
+            model: 'claude-old-baseline',
+            effort: 'low',
+            fastMode: false,
+            providerId: 'old-baseline-provider',
+            sdkSessionId: 'cc-sdk-1',
+          } as never)
+          .mockResolvedValueOnce({
+            status: 'active',
+            agentKind: 'cc',
+            model: 'claude-old-baseline',
+            effort: 'low',
+            fastMode: false,
+            providerId: 'old-baseline-provider',
+            sdkSessionId: 'cc-sdk-2',
+          } as never);
+        const ccAttempt1 = makeManualSession(overrideSid);
+        const ccAttempt2 = makeManualSession(overrideSid);
+        fakeMaker.createSession
+          .mockImplementationOnce(async (opts: { id?: string; resumeSessionId?: string; providerId?: string | null; model?: string }) => {
+            createdOpts.push({ ...opts });
+            return ccAttempt1;
+          })
+          .mockImplementationOnce(async (opts: { id?: string; resumeSessionId?: string; providerId?: string | null; model?: string }) => {
+            createdOpts.push({ ...opts });
+            return ccAttempt2;
+          });
+        const overrideRun = runner.run(baseReq({
+          sessionId: overrideSid,
+          isNew: false,
+          prompt: '保留内存覆写',
+          source: { im: 'slack', userText: '保留内存覆写' } as never,
+        }));
+        await vi.advanceTimersByTimeAsync(0);
+        h.eventCbs.get(overrideSid)!({
+          type: 'error',
+          data: { message: 'overloaded_error', reason: 'upstream-overload', isTerminal: true },
+        });
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(createdOpts).toHaveLength(2);
+        expect(createdOpts[1]?.providerId).toBe('backup-anthropic');
+        expect(createdOpts[1]?.model).toBe('claude-override-model');
+        expect(createdOpts[1]?.resumeSessionId).toBe('cc-sdk-2');
+        h.eventCbs.get(overrideSid)!({ type: 'text', data: { text: '保留覆写完成。', isFinal: true } });
+        h.eventCbs.get(overrideSid)!({ type: 'done', data: null });
+        expect((await overrideRun).status).toBe('ok');
+      } finally {
+        clearSessionRuntimeControlState(overrideSid);
+      }
+    } finally {
+      h.canSwitchTaskAccount.mockReset().mockResolvedValue(false);
+      h.canUseModelGroupOverloadFallback.mockReset().mockResolvedValue(false);
+      fakeMaker.getSession.mockReset();
+      fakeMaker.closeSession.mockClear();
+      vi.useRealTimers();
+    }
   });
 });

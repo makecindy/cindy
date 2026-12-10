@@ -1,3 +1,4 @@
+import { usageHistoryId } from './historyReadCore.js';
 import type { IpcMain, IpcMainInvokeEvent } from 'electron';
 import { isGhostInstanceId } from '../../shared/pluginIdentity.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
@@ -14,14 +15,6 @@ export function registerPluginUsageIpc(deps: {
   lockId?(instanceId: string): string;
   warn(): void;
 }): void {
-  const historyId = (value: unknown): string => {
-    if (
-      typeof value !== 'string' ||
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value)
-    )
-      throwIpcError('INVALID_PARAMS', 'Invalid history id');
-    return value;
-  };
   const service = (): PluginUsageService => {
     const current = deps.service();
     if (!current) throwIpcError('PRECONDITION_FAILED', 'Plugin usage unavailable');
@@ -59,9 +52,9 @@ export function registerPluginUsageIpc(deps: {
   );
   deps.ipcMain.handle('ghosts:usage-history', (event) => invoke(event, () => service().history()));
   deps.ipcMain.handle('ghosts:usage-history-summary', (event, id: unknown) =>
-    invoke(event, () => service().summary(historyId(id))),
+    invoke(event, () => service().summary(usageHistoryId(id))),
   );
   deps.ipcMain.handle('ghosts:usage-clear', (event, id: unknown) =>
-    invoke(event, () => service().clear(id === null ? null : historyId(id))),
+    invoke(event, () => service().clear(id === null ? null : usageHistoryId(id))),
   );
 }

@@ -480,6 +480,19 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     expect(screen.queryByText(error)).toBeNull();
   });
 
+  it.each(['LAZY_CREATE_FAILED', 'REHYDRATE_FAILED'])('explains the unavailable Pi gateway source after %s', code => {
+    const error = `${code}: pi not authenticated: cindy_gateway_key_unavailable`;
+    const { rerender } = render(
+      <MemoryRouter><ErrorBanner error={error} agentKind="pi" inputNotDispatched onRetry={vi.fn()} /></MemoryRouter>,
+    );
+    expect(screen.getByText('newChat.sourceDisconnected.description')).toBeTruthy();
+    rerender(<MemoryRouter><ErrorMessageCard message={error} /></MemoryRouter>);
+    expect(screen.getByText('newChat.sourceDisconnected.description')).toBeTruthy();
+    rerender(<MemoryRouter><ErrorBanner error={error + '_unknown'} agentKind="pi" inputNotDispatched onRetry={vi.fn()} /></MemoryRouter>);
+    expect(screen.getByText('chat.errorBanner.messageNotSent')).toBeTruthy();
+    expect(screen.queryByText('newChat.sourceDisconnected.description')).toBeNull();
+  });
+
   it.each([
     ['codex_shared_auth_link_unavailable', 'chat.errorBanner.codexSharedAuthLinkUnavailable', 'local'],
     ['user_disconnected', 'chat.errorBanner.codexTaskLoginDisconnected', 'browser'],
@@ -1445,6 +1458,19 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     expect(retry).toHaveBeenCalledTimes(retries);
     if (retries) expect(retry).toHaveBeenCalledWith('retry this turn');
     expect(screen.getByText('chat.errorBanner.usageLimitAutoContinueAt')).toBeTruthy();
+  });
+
+  it('does not resume the turn from retry while a plugin group switch is still continuing it', async () => {
+    let finishSwitch!: (switched: boolean) => void;
+    const onSwitch = vi.fn(() => new Promise<boolean>(resolve => { finishSwitch = resolve; }));
+    const retry = vi.fn();
+    render(<ErrorBanner error="Something went wrong" retryText="retry this turn" onRetry={retry} agentKind="acp"
+      providerGroupSwitch={{ label: 'providerGroup.pluginSwitchContinue', onSwitch }} />);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'providerGroup.pluginSwitchContinue' })));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.retry' })));
+    await act(async () => finishSwitch(true));
+    expect(onSwitch).toHaveBeenCalledOnce();
+    expect(retry).not.toHaveBeenCalled();
   });
 
   it.each([['failed-before-switch'], [null]] as const)(

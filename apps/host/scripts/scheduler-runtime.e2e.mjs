@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHostScheduler } from '../src/agent/scheduler.ts';
+import { hostSchedulerWorkingDirectoryPorts } from '../src/agent/working-directory.ts';
 import { createHostScheduleAgentStarter } from '../src/agent/scheduler-agent-starter.ts';
 import { hostedAttachmentPreservation } from '../../desktop/src/main/maker-host/attachmentPreservation.ts';
 import { createHostScheduleAgentLocation } from '../src/agent/scheduler-agent-location.ts';
@@ -101,14 +102,15 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         promptRunner: new MakerScheduleRunner({ ...deps, notifier }, {}),
         scriptRunner: new ScriptScheduleRunner({ ...deps, notifier,
           broker: new SchedulerScriptCapabilityBroker({}, {
-            findTrustedXdGhostForScript: unexpected, getGhostCardService: unexpected,
+            findTrustedXdGhostForScript: unexpected, findTrustedPublicFeishuGhostForScript: unexpected,
+            isScriptGhostAccountConnected: unexpected, getGhostCardService: unexpected,
             getGhostPipeDispatcher: unexpected, tryGetOrcaCollabService: unexpected,
             getSessionRowSnapshotStrict: unexpected, restoreArchivedSessionForSend: unexpected,
           }),
         }, { isManagedScheduledTarget, restoreScheduledTarget: unexpected }),
       };
     },
-    isPassive: () => false, dialogueWorkspaceRoots: () => [], onStarted() {}, async beforeReset() {},
+    isPassive: () => false, dialogueWorkspaceRoots: () => [], onStarted() {}, runInBackground: work => work(), async beforeReset() {},
   });
   const deps = { maker: {}, getDb: () => database.drizzle, logger: {} };
   host = create();
@@ -462,6 +464,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     agentLocation,
     prepareBoundTaskForSend: (...args) => runtimeSelection.prepareBoundScheduleForSend(...args),
     readyWaitMs: 50,
+    getManagedWorktreeReadinessForSession: async (_id, dir) =>
+      fs.stat(dir).then((stat) => (stat.isDirectory() ? 'ready' : 'retry'), () => 'retry'),
     teammateProjects: {
       readModelChain: async () => [buddyRoute],
       async captureHome(id) {
@@ -475,8 +479,11 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       },
     },
     schedulerQueue: queue.schedulerQueue,
+    profileHoldGeneration: () => queue.profileHoldGeneration(),
+    workingDirectory: hostSchedulerWorkingDirectoryPorts(() => queue.workingDirectoryRecovery()),
     scriptBroker: new SchedulerScriptCapabilityBroker({}, {
-      findTrustedXdGhostForScript: unexpected, getGhostCardService: unexpected,
+      findTrustedXdGhostForScript: unexpected, findTrustedPublicFeishuGhostForScript: unexpected,
+      isScriptGhostAccountConnected: unexpected, getGhostCardService: unexpected,
       getGhostPipeDispatcher: unexpected, tryGetOrcaCollabService: unexpected,
       getSessionRowSnapshotStrict: unexpected, restoreArchivedSessionForSend: unexpected,
     }),
@@ -1311,6 +1318,32 @@ setInterval(() => {}, 1000);
     const mcpEngine = hostScheduler.mcp.getScheduler();
     const readClock = mcpEngine.clock.now;
     assert.equal(mcp.list().some(tool => tool.name === 'schedule_set_pre_run_hook'), false);
+    if (process.platform !== 'win32') {
+      const file = path.join(profile, 'check.mjs');
+      await fs.writeFile(file, '#!/usr/bin/env node\nconsole.log("check exit 2"); process.exit(2);\n', { mode: 0o700 });
+      const response = JSON.parse((await mcp.call('schedule_create', {
+        ...mcpInput, name: 'Direct pre-run module', manual: true, preRunHook: { command: './check.mjs' },
+      })).content[0].text);
+      assert.equal(response.ok, true, JSON.stringify(response));
+      const id = response.data.id;
+      assert.equal(opened.db.prepare('SELECT pre_run_hook_command AS command FROM schedules WHERE id = ?').get(id).command, quote(file));
+      const sendsBefore = sent.length;
+      const runHook = async () => {
+        const { runId } = await invoke('run-now', id);
+        return (await invoke('list-runs', id, 5)).find(run => run.id === runId && run.scheduleId === id);
+      };
+      const skipped = await runHook();
+      assert.equal(skipped.status, 'skipped');
+      assert.deepEqual([skipped.preRunHookResult.exitCode, skipped.preRunHookResult.decision,
+        skipped.preRunHookResult.stdout.trim()], [2, 'skip', 'check exit 2']);
+      await fs.rename(file, file + '.moved');
+      const missing = await runHook();
+      assert.equal(missing.status, 'failed');
+      assert.equal(missing.preRunHookResult.decision, 'block');
+      assert.match(missing.preRunHookResult.stderr, /not found|No such file/i);
+      assert.equal(sent.length, sendsBefore);
+      await invoke('delete', id);
+    }
     for (const code of [2, 0]) {
       const filename = `hook-exit-${code}.mjs`;
       const marker = `hook-runs-${code}`;

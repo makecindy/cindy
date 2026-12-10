@@ -2857,4 +2857,62 @@ describe('Provider Agent-Net peer redial window', () => {
     expect((client.crossAccountOptions as { options?: { timing?: unknown } })?.options?.timing).toMatchObject(expectedTiming);
     expect((client.legacyOptions as { options?: { timing?: unknown } })?.options?.timing).toMatchObject(expectedTiming);
   });
+
+  it.each(['REMOTE_DISABLED', 'DEVICE_OFFLINE'] as const)('updates cached presence after rehydration returns %s', async (code) => {
+    const client = transport.clients[0]!;
+    const online: PresenceSnapshot = {
+      deviceId: 'host', deviceName: 'Host', platform: 'darwin', appVersion: 'test',
+      online: true, remoteControlEnabled: true, busy: false, lastSeenAt: 1,
+    };
+    client.openLink.mockResolvedValue(accepted(supported));
+    await act(async () => {
+      client.presenceChanged(online);
+      await context.openLink('host');
+      await context.subscribe('home', 'host', ['sessions']);
+    });
+    expect(context.getPresenceSnapshots?.()).toContainEqual(online);
+
+    client.openLink.mockRejectedValueOnce(new DeviceLinkError(code, 'host unavailable'));
+    await act(async () => {
+      client.status = 'connecting'; client.statusChanged('connecting');
+      client.status = 'online'; client.statusChanged('online');
+    });
+    expect(client.openLink).toHaveBeenCalledTimes(2);
+    expect(context.getPresenceAvailability('host')).toBe(false);
+    expect(context.getPresenceSnapshots?.()).toContainEqual({
+      ...online,
+      online: code === 'REMOTE_DISABLED',
+      remoteControlEnabled: code !== 'REMOTE_DISABLED',
+    });
+
+    await act(async () => client.presenceChanged(online));
+    expect(context.getPresenceSnapshots?.()).toContainEqual(online);
+  });
+
+  it('tracks live presence snapshots via getPresenceSnapshots and clears them on account switch', async () => {
+    const client = transport.clients[0]!;
+    await act(async () => {
+      client.presenceChanged({
+        deviceId: 'studio',
+        deviceName: 'Dash的Mac Studio',
+        platform: 'darwin',
+        app: 'cindy',
+        appVersion: '0.1.300',
+        online: true,
+        remoteControlEnabled: true,
+        busy: false,
+        lastSeenAt: 1000,
+      });
+    });
+    expect(context.getPresenceSnapshots?.()).toContainEqual(expect.objectContaining({
+      deviceId: 'studio',
+      deviceName: 'Dash的Mac Studio',
+      online: true,
+      remoteControlEnabled: true,
+    }));
+
+    auth.accountGeneration += 1;
+    await act(async () => render());
+    expect(context.getPresenceSnapshots?.()).toEqual([]);
+  });
 });

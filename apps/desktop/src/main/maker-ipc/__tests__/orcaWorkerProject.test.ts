@@ -293,6 +293,18 @@ describe('Worker project IPC cross-device boundary', () => {
     await expect(h.invoke(projectChannels[1]!, ['worker-session'], false)).resolves.toBeNull();
     expect(h.probe).not.toHaveBeenCalled();
   });
+  it.each(['/repo', '/other-repo'])('labels the Worker project %s even when it matches the Lead', async (baseRepo) => {
+    const h = ipcHarness();
+    const workingDir = '/worker-checkout';
+    h.getSession.mockResolvedValueOnce({ ...h.worker, workingDir });
+    h.probe.mockImplementationOnce(async () => ({
+      directory: workingDir, baseRepo, branch: 'worker', exists: true, dirty: false, isWorktree: true,
+    }));
+    await expect(h.invoke(projectChannels[1]!, ['worker-session'], false)).resolves.toEqual({
+      name: path.basename(baseRepo), path: baseRepo,
+    });
+    expect(h.probe).toHaveBeenCalledExactlyOnceWith(workingDir, false);
+  });
   it('rejects a local worker project label when its Lead is SSH', async () => {
     const h = ipcHarness(true);
     h.getSession.mockResolvedValueOnce({ ...h.worker, remoteHostId: null });
