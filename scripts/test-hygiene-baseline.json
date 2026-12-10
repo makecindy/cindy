@@ -681,9 +681,6 @@
     "apps/desktop/src/main/worklouder-codex/__tests__/WorkLouderCodexHostClient.test.ts": {
       "sourceReads": 2
     },
-    "apps/desktop/src/main/worktree/__tests__/freshBase.test.ts": {
-      "shortRealWaits": 2
-    },
     "apps/desktop/src/main/worktree/__tests__/precreatedCancellation.test.ts": {
       "resetModules": 1
     },

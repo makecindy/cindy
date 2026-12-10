@@ -45,6 +45,7 @@ import { resolveSendToSessionCreateRoute } from '../sendToSessionExecutionConfig
 import { checkWorktreeBaseRefArg } from '../../worktree/sourceRef.js';
 import { isInSystemTemporaryDirectory } from '../../worktree/temporaryLocation.js';
 import { shouldRecycleHandoffWorktreeOnFailure } from '../handoffWorktree.js';
+import { handoffSourceResolvers } from '../handoffSourceResolvers.js';
 import { builtinAgentKindOrNull, hasBuiltinAgentKind, requireBuiltinAgentKind } from '../../maker-host/engineKind.js';
 import { createGhostAgentTurnRunner, type GhostAgentTurnRunnerDeps } from '../ghostAgentTurnRunner.js';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../agent-input-coordinator.js';
@@ -368,6 +369,7 @@ function botTaskDispatchHarness(
     tagDirectSessionBotFallbackInput: asyncNoop,
     getSelectedAppDefaultRoute, getSelectedNewMakerModelGroup, getSelectedNewMakerPermissionMode,
     refreshAutoModelGroupRoutes: asyncNoop,
+    handoffSourceResolvers,
   };
   Object.assign(stubs, overrides);
   const scope = new Proxy(stubs, {
