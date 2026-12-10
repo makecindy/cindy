@@ -2017,7 +2017,6 @@ export class Scheduler extends EventEmitter {
   }
 
   async runNow(id: string, options?: RunNowOptions): Promise<{ runId: string; deferred?: boolean; silenced?: boolean }> {
-    // Retain admission semantics for existing runNow callers.
     const automaticRunNow = Boolean(
       options?.webhook || (options?.deferToCaller && options?.trigger?.source === 'pr-status'),
     );
