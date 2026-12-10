@@ -457,6 +457,8 @@
     "connectionFailed": "Keine Verbindung zum Freigabedienst oder zum Computer des Hosts möglich. Prüfe dein Netzwerk und versuche es erneut.",
     "requestTimedOut": "Zeitüberschreitung bei der Anfrage. Prüfe dein Netzwerk und die Verbindung des Host-Computers und versuche es erneut.",
     "retry": "Die Aktion konnte nicht abgeschlossen werden. Versuche es später erneut oder öffne die geteilte Aufgabe erneut, falls der Fehler weiterhin auftritt.",
+    "hostRemoteControlOff": "Auf dem Computer, auf dem diese geteilte Aufgabe läuft, ist die Fernsteuerung ausgeschaltet, daher lässt sie sich gerade nicht öffnen. Schalte die Fernsteuerung dort unter Einstellungen > Remote-Verbindung ein und versuche es dann erneut.",
+    "hostControlOffHere": "Die Steuerung des Computers, auf dem diese geteilte Aufgabe läuft, ist auf diesem Computer deaktiviert. Erlaube sie unter Einstellungen > Remote-Verbindung wieder und versuche es dann erneut.",
     "upgrade": "Zum Teilen müssen Clients und Server aktualisiert sein.",
     "open": "Freigabe starten",
     "host": "Host",
@@ -505,7 +507,11 @@
     "managementIntro": "Verwalte Aufgaben, die du teilst und denen du beitrittst.",
     "returnToTasks": "Zurück zu Aufgaben",
     "closeAllLabel": "Alle Freigaben beenden",
-    "closeAllDescription": "Gäste verlieren den Zugriff. Der Aufgabenverlauf bleibt erhalten."
+    "closeAllDescription": "Gäste verlieren den Zugriff. Der Aufgabenverlauf bleibt erhalten.",
+    "guestDelegation": "Gästen erlauben, Arbeit an andere Aufgaben zu delegieren",
+    "guestDelegationHint": "Wenn aktiviert, kann der Agent bei Nachrichten, die Gäste in einer geteilten Aufgabe senden, auch auf diesem Computer neue Aufgaben erstellen oder deinen bestehenden Aufgaben auf diesem Computer und deinen anderen Geräten Nachrichten senden. Gilt nur für Aufgaben, die von diesem Computer aus geteilt werden. Deine eigenen Nachrichten und geplanten Aufgaben sind nicht betroffen.",
+    "guestDelegationSaveError": "Speichern fehlgeschlagen. Versuche es erneut.",
+    "guestDelegationLoadError": "Einstellung konnte nicht geladen werden. Versuche es erneut."
   },
   "providerShare": {
     "officialRelayNote": "Agent-Net-Freigaben verwenden das Relay der Einladung; ältere Freigaben verwenden weiterhin das Cindy-Relay.",
@@ -14776,6 +14782,26 @@
           "topicPostPermissionAllHint": "Alle Gruppenmitglieder können neue Themen starten.",
           "topicPostPermissionManagersHint": "Nur Gruppenbesitzer und Admins können neue Themen starten; andere Mitglieder können in bestehenden Themen antworten.",
           "replyModeTopicAllNote": "Im Themenmodus gelten automatische Antworten ohne @Erwähnung nur für neue Themenbeiträge; Antworten im Thema erfordern weiterhin eine @Erwähnung oder ein Zitat."
+        },
+        "edit": {
+          "bannerTitle": "Nachricht bearbeiten",
+          "placeholder": "Nachricht bearbeiten…",
+          "save": "Speichern",
+          "cancel": "Abbrechen",
+          "edited": "Bearbeitet",
+          "activeWorkWarning": "Beim Speichern wird die laufende Aufgabe gestoppt und mit der aktualisierten Nachricht neu gestartet.",
+          "conflictNotice": "Diese Nachricht wurde auf einem anderen Gerät bearbeitet.",
+          "reloadLatest": "Neueste laden",
+          "overwrite": "Trotzdem speichern",
+          "deleted": "Die ursprüngliche Nachricht wurde gelöscht und kann nicht mehr bearbeitet werden.",
+          "notEditable": "Diese Nachricht kann nicht bearbeitet werden.",
+          "tooLong": "Die bearbeitete Nachricht ist zu lang.",
+          "empty": "Die Nachricht darf nicht leer sein.",
+          "attachmentsUnsupported": "Anhänge können beim Bearbeiten einer Nachricht nicht geändert werden.",
+          "rerunPending": "Bearbeitung gespeichert, aber die vorherige Aufgabe wird noch gestoppt. Falls sie nicht neu startet, versuche es gleich erneut.",
+          "activeWorkStopOnly": "Beim Speichern wird die laufende Aufgabe ohne automatischen Neustart gestoppt.",
+          "rerunBlockedByPlan": "Bearbeitung gespeichert, aber der automatische Neustart wurde übersprungen, da in dieser Gruppe ein offener Plan aktiv ist.",
+          "rerunFailed": "Bearbeitung gespeichert, aber die vorherige Aufgabe konnte nicht automatisch neu gestartet werden."
         }
       },
       "lifecycle": {
@@ -18540,6 +18566,7 @@
       "credentialSwitchBusy": "Eine andere Codex-Aufgabe läuft noch. Daher kann der Anbieter für diese Aufgabe noch nicht angewendet werden (der gemeinsam genutzte Codex-Prozess muss neu gestartet werden). Versuch es erneut, sobald diese Aufgaben abgeschlossen sind.",
       "accountBoundaryPending": "Cindy stellt den Kontostatus noch um. Daher kann diese Aufgabe noch nicht starten. Warte kurz und klicke dann auf „Erneut versuchen“. Falls das weiterhin passiert, starte Cindy neu.",
       "codexThreadStale": "Der Codex-Authentifizierungsmodus wurde geändert – diese Aufgabe kann nicht fortgesetzt werden. Starte eine neue Aufgabe, um ihn anzuwenden.",
+      "codexStartupAuthBlocked": "Codex konnte nicht starten, weil die Modellquelle eine Autorisierung benötigt. Deine Nachricht wurde noch nicht gesendet. Stelle den Zugriff auf dem Computer oder bei dem Dienst wieder her, der das Modell für diese Aufgabe bereitstellt, und versuche es erneut.",
       "codexTaskLoginDisconnected": "Die Codex-Anmeldung für diese Aufgabe wurde getrennt. Melde dich erneut bei ChatGPT an und versuche es noch einmal.",
       "codexSharedAuthLinkUnavailable": "Codex ist auf diesem Computer angemeldet, aber diese Aufgabe kann diese Anmeldung nicht erreichen: der Link darauf lässt sich nicht erstellen (unter einem Windows-Standardkonto geht das in der Regel nicht). Sorge dafür, dass {{appName}} auf diesem Computer den Link erstellen darf (unter Windows einmal als Administrator ausführen oder den Entwicklermodus aktivieren), und klicke dann auf „Erneut versuchen“. Du kannst auch auf „Erneut bei ChatGPT anmelden“ klicken, damit Cindy für diese Aufgabe eine eigene Anmeldung verwendet.",
       "codexResumeNotReady": "Codex kann diese Aufgabe gerade nicht fortsetzen. Versuch es in Kürze erneut.",
@@ -22602,6 +22629,9 @@
       "multiPrompt_one": "Untersuche diese blockierte Automatisierung, ermittle die Ursache und verfügbare Lösungen:\n\n{{details}}\n\nPrüfe zuerst den aktuellen Stand und verfügbare Alternativen mit den Werkzeugen für Automatisierungen, Abo-Nutzung, Anbieter und Protokolle. Gib eine klare Diagnose mit kurzen Optionen zur Bestätigung, bevor du Einstellungen änderst, Modellrouten wechselst oder die Automatisierung neu startest.",
       "multiPrompt_other": "Untersuche diese {{count}} blockierten Automatisierungen, fasse gemeinsame sowie einzelne Ursachen zusammen und ermittle verfügbare Lösungen:\n\n{{details}}\n\nPrüfe zuerst den aktuellen Stand und verfügbare Alternativen mit den Werkzeugen für Automatisierungen, Abo-Nutzung, Anbieter und Protokolle. Gib eine klare Diagnose mit kurzen Optionen zur Bestätigung, bevor du Einstellungen änderst, Modellrouten wechselst oder sie neu startest."
     },
+    "groupRunPending": "Ausführung erfolgreich. Der Gruppenversand muss bestätigt werden. Öffne die Automatisierung auf dem ausführenden Computer.",
+    "groupRunHistory": "Ein Ergebnis blieb im Verlauf, weil der Gruppenversand bestätigt werden musste. Die Bestätigung gilt für künftige Ausführungen.",
+    "groupConfirmOnDevice": "Öffne diese Automatisierung auf {{device}}, um Gruppe und Absender zu prüfen.",
     "groupConfirm": "Künftige Ergebnisse an {{name}} senden",
     "groupUnavailable": "Die Ergebnisse bleiben auf diesem Computer. Prüfe die Gruppenverbindung und den Mitgliederzugriff.",
     "groupConfirmChanged": "Die Automatisierung oder ihre Gruppenverknüpfung wurde geändert. Öffne die Details erneut, um sie zu bestätigen.",
@@ -27120,7 +27150,7 @@
       },
       "rotate": {
         "title": "Abwechselnd",
-        "hint": "Jede neue Aufgabe geht an die nächste Quelle und verteilt die Last gleichmäßig."
+        "hint": "Jede Aufgabe geht an die nächste Quelle und verteilt die Last gleichmäßig."
       },
       "cheapest": {
         "title": "Am günstigsten",
@@ -27136,7 +27166,7 @@
       },
       "weighted": {
         "title": "Nach Verhältnis aufteilen",
-        "hint": "Verteilt neue Aufgaben anteilig und abwechselnd nach Verhältnis; nicht nutzbare Quellen setzen diesmal aus."
+        "hint": "Verteilt Aufgaben anteilig und abwechselnd nach Verhältnis; nicht nutzbare Quellen setzen diesmal aus."
       }
     },
     "picker": {
@@ -27240,7 +27270,7 @@
       "billingRecovery": "Guthaben aufgebraucht. Ein erfolgreicher Verbindungstest aktiviert die Verteilung wieder.",
       "quotaResetOn": "Kontingent erschöpft, Zurücksetzung: {{time}}",
       "quotaResetTime": "Kontingent erschöpft, wird um {{time}} zurückgesetzt",
-      "weightHint": "Bei „Nach Verhältnis aufteilen“ erhält ein höherer Wert mehr neue Aufgaben. 1–1000.",
+      "weightHint": "Bei „Nach Verhältnis aufteilen“ erhält ein höherer Wert mehr Aufgaben. 1–1000.",
       "sources": "Nutzbare Quellen",
       "sourcesEmpty": "Verschiedene Modelle können nebeneinander stehen · Die Aufgabe zeigt, welches verwendet wurde · Unten ein verbundenes Modell hinzufügen",
       "sourcesEmptyMerged": "Noch keine Quellen. Füge unten einen verbundenen Anbieter hinzu.",
@@ -27254,6 +27284,8 @@
       "notConnected": "Nicht verbunden",
       "remove": "Aus dieser Route entfernen",
       "useSource": "Diese Route {{name}} verwenden lassen",
+      "sourceOffHint": "Wenn ausgeschaltet, nutzen neue Aufgaben sie nicht mehr. Aufgaben, die sie gerade nutzen, werden nicht unterbrochen und wechseln ab ihrer nächsten Nachricht automatisch zu einer anderen Quelle.",
+      "sourceOffHintNoAlternative": "Gerade kann keine andere Quelle übernehmen. Wenn ausgeschaltet, nutzen Aufgaben, die sie verwenden, sie vorerst weiter und wechseln automatisch, sobald eine andere Quelle verfügbar ist; neue Aufgaben nutzen das Modell, das du ursprünglich gewählt hast.",
       "try": {
         "title": "Ausprobieren",
         "hint": "Sieh nach, welche Quelle eine neue Aufgabe jetzt verwenden würde. Es wird nichts gesendet und kein Kontingent verbraucht.",
@@ -27275,7 +27307,7 @@
       "exceptions": {
         "title": "Ausnahmen",
         "hint": "Werden vor der Auswahlregel geprüft, von oben nach unten.",
-        "empty": "Noch keine Ausnahmen. Jede neue Aufgabe folgt der Auswahlregel oben.",
+        "empty": "Noch keine Ausnahmen. Jede Aufgabe folgt der Auswahlregel oben.",
         "imageRule": "Wenn die Nachricht Bilder enthält, nur Quellen verwenden, die Bilder sehen können",
         "hoursRule": "{{from}}–{{to}}: stattdessen „{{name}}“ verwenden",
         "hoursRuleDays": "{{days}} {{from}}–{{to}}: stattdessen „{{name}}“ verwenden",
@@ -27398,6 +27430,7 @@
     },
     "turnSwitch": {
       "preflightUnavailable": "Aktuelle Quelle nicht verfügbar oder Kontingent erschöpft; vor dem Senden gewechselt",
+      "sourceDisabled": "Du hast {{source}} im Smarten Routing ausgeschaltet; automatisch zu einer anderen Quelle gewechselt",
       "imageInput": "Nachricht enthält Bilder; auf eine bildfähige Quelle gewechselt",
       "cacheExpired": "Aufgabe nach längerer Pause fortgesetzt; Quelle nach Route neu gewählt"
     },

@@ -15,7 +15,8 @@ const state = vi.hoisted(() => ({ key: 'owner-a', pending: false, api: null as a
   relayConnected: true,
   sessionRoute: null as null | ((peer: string) => unknown),
   diagnostic: vi.fn(),
-  scopedTarget: vi.fn(), selection: 'selected-private', listEndpoint: 'https://auth.example.test', generation: 0, projection: 0,
+  scopedTarget: vi.fn(), selection: 'selected-private', listEndpoint: 'https://auth.example.test', officialBase: '', agentNetActive: true,
+  generation: 0, projection: 0,
 }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: state.diagnostic, warn: vi.fn(), error: vi.fn(), debug: vi.fn() }) }));
 vi.mock('node:fs', () => ({ default: {
@@ -49,7 +50,8 @@ vi.mock('../providerShareMemberNotes.js', () => ({ providerShareMemberNotes: { r
 vi.mock('../../authManager.js', () => ({ getCurrentUserId: () => 'account-' + state.key, getDeviceId: () => 'self-device',
   getActiveAuthRealm: () => 'global',
   getAuthState: () => ({ isAuthenticated: true }) }));
-vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: (name: string) => name === 'deviceLinkApiBaseUrl' ? state.listEndpoint : 'https://auth.example.test' }));
+vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: (name: string) => name === 'deviceLinkApiBaseUrl' ? state.listEndpoint
+  : name === 'agentNetApiBaseUrl' ? state.officialBase : 'https://auth.example.test' }));
 vi.mock('../../serverApiClient.desktop.js', () => ({ serverApiFetch: state.card }));
 vi.mock('../../maker-host/outbound-fetch.desktop.js', () => ({ outboundFetch: state.http }));
 vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: () => null }));
@@ -62,7 +64,8 @@ vi.mock('../settings-store.desktop.js', () => ({ readDeviceLinkSettings: () => (
 vi.mock('../providerShareAvailability.js', () => ({ prepareShareAvailability: async () => null }));
 vi.mock('../../maker-host/remote-provider-access-store.js', () => ({ isRemoteProviderInvocationAllowed: () => true }));
 vi.mock('../../maker-host/pluginEngineRemoteUse.js', () => ({ isPluginEngineOfferedToGuests: () => true }));
-vi.mock('../agentNetRuntime.js', () => ({ supportsPrivateAgentNetSharing: () => state.privateSharing, currentAgentNetClient: () => state.pending ? null : state.api, isAgentNetActive: () => state.agentNetEnabled,
+vi.mock('../agentNetRuntime.js', () => ({ supportsPrivateAgentNetSharing: () => state.privateSharing, currentAgentNetClient: () => state.pending || !state.agentNetActive ? null : state.api,
+  isAgentNetActive: () => state.agentNetEnabled && state.agentNetActive,
   agentNetRelayConnected: () => state.relayConnected,
   currentAgentNetScopedTarget: state.scopedTarget,
   outgoingAgentNetClient: () => state.api, outgoingAgentNetClientForRelay: () => { throw new Error('AGENT_NET_IDENTITY_MISMATCH'); },
@@ -102,7 +105,7 @@ beforeEach(() => {
   state.relay = null; state.config = null; state.agentNetEnabled = true; state.onlyEncrypted = false; state.allowLegacy = false;
   state.relayConnected = true;
   state.privateSharing = false;
-  state.selection = 'selected-private'; state.listEndpoint = 'https://auth.example.test';
+  state.selection = 'selected-private'; state.listEndpoint = 'https://auth.example.test'; state.officialBase = ''; state.agentNetActive = true;
   vi.mocked(dialog.showSaveDialog).mockReset().mockResolvedValue({ canceled: true, filePath: '' });
   state.http.mockReset(); state.card.mockReset();
   state.scopedTarget.mockReset();
@@ -1913,6 +1916,76 @@ it.each([false, true])('waits for Retry-After in received lists (healthy second 
   } finally {
     clock.mockRestore();
   }
+});
+function accountJoinedShare(shareId: string, memberId: string) {
+  return { shareId, memberId, providerId: 'claude', providerLabel: 'Remote', hostDeviceId: 'remote-host', deviceName: 'Owner',
+    owner: { displayName: 'Owner', avatarUrl: null, region: 'global' }, status: 'active', hostOnline: true, hostCapable: true };
+}
+function officialAccountServer(network: { networkId: string; rootPublicKey: string }, options: { memberships?: () => Response } = {}) {
+  const reads: string[] = [];
+  state.http.mockImplementation(async (url: string, init?: RequestInit) => {
+    const { origin, pathname } = new URL(String(url));
+    expect(origin).toBe('https://official.example.test');
+    reads.push(pathname);
+    const authorization = new Headers(init?.headers).get('authorization');
+    if (pathname === '/api/agent-net/info') return Response.json({ features: ['provider-share-memberships-v1'] });
+    if (pathname === '/api/agent-net/sharing/provider-shares/memberships') {
+      expect(authorization).toMatch(/^AgentNetAccount /);
+      return options.memberships?.() ?? Response.json({ memberships: [{ shareId: 'account-share', ...network }] });
+    }
+    expect(pathname).toBe('/api/agent-net/sharing/provider-shares/received');
+    expect(authorization).toMatch(/^AgentNetIdentity /);
+    return Response.json({ shares: [accountJoinedShare('account-share', 'account-member')] });
+  });
+  return { count: (suffix: string) => reads.filter(pathname => pathname.endsWith(suffix)).length };
+}
+it('lets a computer with Agent-Net off find and keep a provider share its account joined on another computer', async () => {
+  state.agentNetActive = false; state.agentNetEnabled = false; state.officialBase = 'https://official.example.test/';
+  const { bootstrap } = createPrivateNetwork('Account host network', generateIdentity('remote-host'));
+  const server = officialAccountServer(bootstrap);
+  expect((await providerShareApi.listReceived()).map(share => share.shareId)).toEqual(['account-share']);
+  expect(agentNetSharingRoute('provider-share', 'account-share')).toMatchObject({ server: 'https://official.example.test',
+    networkId: bootstrap.networkId, rootPublicKey: bootstrap.rootPublicKey, region: 'global', memberId: 'account-member', guest: true });
+  expect((await providerShareApi.listReceived()).map(share => share.shareId)).toEqual(['account-share']);
+  expect([server.count('/info'), server.count('/memberships'), server.count('/received')]).toEqual([1, 1, 2]);
+  expect(state.card.mock.calls.every(([, opts]) => opts.body.audience === 'cindy-agent-net-sharing')).toBe(true);
+  stopAgentNetSharing();
+  expect((await providerShareApi.listReceived()).map(share => share.shareId)).toEqual(['account-share']);
+  expect(server.count('/memberships')).toBe(2);
+});
+it('backs off a failed official membership lookup and retries it right after a network wake', async () => {
+  state.agentNetActive = false; state.officialBase = 'https://official.example.test';
+  const { bootstrap } = createPrivateNetwork('Account host network', generateIdentity('remote-host'));
+  const startedAt = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(startedAt);
+  let unavailable = true;
+  const server = officialAccountServer(bootstrap, { memberships: () => unavailable
+    ? Response.json({ error: { code: 'UNAVAILABLE' } }, { status: 503 }) : Response.json({ memberships: [{ shareId: 'account-share', ...bootstrap }] }) });
+  try {
+    await expect(providerShareApi.listReceived()).rejects.toThrow('AGENT_NET_SHARING_SERVICES_UNAVAILABLE');
+    clock.mockReturnValue(startedAt + 5_000);
+    await expect(providerShareApi.listReceived()).rejects.toThrow('AGENT_NET_SHARING_SERVICES_UNAVAILABLE');
+    expect(server.count('/memberships')).toBe(1);
+    unavailable = false;
+    wakeAgentNetSharing();
+    expect((await providerShareApi.listReceived()).map(share => share.shareId)).toEqual(['account-share']);
+    expect(server.count('/memberships')).toBe(2);
+  } finally {
+    clock.mockRestore();
+  }
+});
+it('remembers a provider share link this account already joined on another computer so the share can be listed here', async () => {
+  const { bootstrap } = createPrivateNetwork('Account host network', generateIdentity('remote-host'));
+  const receipt = { v: 2 as const, kind: 'provider-share' as const, resourceId: 'account-share', invitation: 'Q'.repeat(43),
+    networkId: bootstrap.networkId, rootPublicKey: bootstrap.rootPublicKey, hostDeviceId: 'remote-host', region: 'global' as const };
+  const resolved = resolveAgentNetProviderShareLink(buildAgentNetSharingInvitation(receipt, 'https://official.example.test'))!;
+  state.http.mockResolvedValueOnce(Response.json({ error: { code: 'PROVIDER_SHARE_ALREADY_MEMBER' } }, { status: 409 }));
+  await expect(resolved.api.preview(resolved.invitation)).rejects.toMatchObject({ code: 'PROVIDER_SHARE_ALREADY_MEMBER' });
+  expect(agentNetSharingRoute('provider-share', 'account-share')).toMatchObject({ server: 'https://official.example.test', guest: true });
+  state.agentNetActive = false;
+  officialAccountServer(bootstrap);
+  expect((await providerShareApi.listReceived()).map(share => share.shareId)).toEqual(['account-share']);
+  expect(agentNetSharingRoute('provider-share', 'account-share')?.memberId).toBe('account-member');
 });
 it.each([
   { legacy: false, late: false },

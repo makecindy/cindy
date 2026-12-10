@@ -457,6 +457,8 @@
     "connectionFailed": "Tidak bisa terhubung ke layanan berbagi atau komputer host. Periksa jaringan lalu coba lagi.",
     "requestTimedOut": "Permintaan melewati batas waktu. Periksa jaringan dan koneksi komputer host, lalu coba lagi.",
     "retry": "Tindakan belum selesai. Coba lagi nanti; bila masih gagal, buka ulang tugas bersamanya.",
+    "hostRemoteControlOff": "Kendali jarak jauh sudah dimatikan di komputer host, jadi tugas bersama ini belum bisa dibuka. Nyalakan kendali jarak jauh di Pengaturan > Koneksi jarak jauh pada komputer itu, lalu coba lagi.",
+    "hostControlOffHere": "Kontrol atas komputer host sudah dimatikan di komputer ini. Izinkan lagi di Pengaturan > Koneksi jarak jauh, lalu coba lagi.",
     "upgrade": "Berbagi tugas memerlukan klien dan server yang sudah diperbarui.",
     "open": "Mulai berbagi",
     "host": "Host",
@@ -505,7 +507,11 @@
     "managementIntro": "Kelola tugas bersama yang kamu mulai dan ikuti.",
     "returnToTasks": "Kembali ke daftar tugas",
     "closeAllLabel": "Berhenti membagikan semua",
-    "closeAllDescription": "Semua tamu akan kehilangan akses; riwayat tugas tetap disimpan."
+    "closeAllDescription": "Semua tamu akan kehilangan akses; riwayat tugas tetap disimpan.",
+    "guestDelegation": "Izinkan tamu mendelegasikan pekerjaan ke tugas lain",
+    "guestDelegationHint": "Jika aktif, saat memproses pesan yang dikirim tamu di tugas bersama, Agent juga dapat membuat tugas baru di komputer ini atau mengirim pesan ke tugasmu yang sudah ada di komputer ini dan perangkatmu yang lain. Hanya berlaku untuk tugas yang dibagikan dari komputer ini. Pesan yang kamu kirim sendiri dan tugas terjadwal tidak terpengaruh.",
+    "guestDelegationSaveError": "Gagal menyimpan. Coba lagi.",
+    "guestDelegationLoadError": "Gagal memuat pengaturan ini. Coba lagi."
   },
   "providerShare": {
     "officialRelayNote": "Berbagi Agent-Net memakai relay yang ditentukan dalam undangan; berbagi versi lama tetap lewat relay resmi Cindy.",
@@ -14760,6 +14766,26 @@
           "topicPostPermissionAllHint": "Semua anggota grup dapat membuat topik baru.",
           "topicPostPermissionManagersHint": "Hanya pemilik grup dan admin yang dapat membuat topik baru; anggota lain tetap dapat membalas di topik yang ada.",
           "replyModeTopicAllNote": "Dalam mode topik, balasan otomatis tanpa @sebutan hanya berlaku untuk kiriman topik baru; balasan di dalam topik tetap memerlukan @sebutan atau kutipan."
+        },
+        "edit": {
+          "bannerTitle": "Edit pesan",
+          "placeholder": "Edit pesan…",
+          "save": "Simpan",
+          "cancel": "Batal",
+          "edited": "Diedit",
+          "activeWorkWarning": "Menyimpan akan menghentikan tugas saat ini dan menjalankannya ulang dengan pesan yang diperbarui.",
+          "activeWorkStopOnly": "Menyimpan akan menghentikan tugas saat ini tanpa menjalankan ulang otomatis.",
+          "conflictNotice": "Pesan ini telah diedit di perangkat lain.",
+          "reloadLatest": "Muat terbaru",
+          "overwrite": "Tetap simpan",
+          "deleted": "Pesan ini telah dihapus dan tidak dapat diedit lagi.",
+          "notEditable": "Pesan ini tidak dapat diedit.",
+          "tooLong": "Pesan yang diedit terlalu panjang.",
+          "empty": "Pesan tidak boleh kosong.",
+          "attachmentsUnsupported": "Lampiran tidak dapat diubah saat mengedit pesan.",
+          "rerunPending": "Edit tersimpan, tetapi tugas sebelumnya masih dihentikan. Coba lagi sebentar jika tidak mulai ulang otomatis.",
+          "rerunBlockedByPlan": "Edit tersimpan, tetapi jalankan ulang otomatis dilewati karena ada rencana aktif di grup ini.",
+          "rerunFailed": "Perubahan disimpan, tetapi tugas sebelumnya tidak dapat dimulai ulang secara otomatis."
         }
       },
       "lifecycle": {
@@ -18559,6 +18585,7 @@
       "credentialSwitchBusy": "Tugas Codex lain masih berjalan, jadi penyedia yang dipilih untuk tugas ini belum bisa diterapkan (proses Codex bersama perlu dimulai ulang). Klik “Coba lagi” setelah tugas tersebut selesai.",
       "accountBoundaryPending": "Cindy sedang mengganti status akun, jadi tugas ini belum bisa dimulai. Tunggu sebentar lalu klik “Coba lagi”; jika terus terjadi, mulai ulang Cindy.",
       "codexThreadStale": "Mode autentikasi Codex berubah: tugas ini tidak bisa dilanjutkan. Buat tugas baru untuk menerapkannya.",
+      "codexStartupAuthBlocked": "Codex tidak dapat dimulai karena sumber model memerlukan otorisasi. Pesan Anda belum terkirim. Pulihkan akses pada komputer atau layanan yang menyediakan model untuk tugas ini, lalu coba lagi.",
       "codexTaskLoginDisconnected": "Login Codex yang dipakai tugas ini terputus. Masuk lagi ke ChatGPT, lalu coba lagi.",
       "codexSharedAuthLinkUnavailable": "Codex di komputer ini sudah login, tetapi tugas ini tidak dapat membaca login tersebut: tautan ke sana tidak bisa dibuat (di Windows biasanya karena izin biasa). Pastikan {{appName}} di komputer ini memiliki izin membuat tautan (di Windows bisa dijalankan sekali sebagai administrator atau aktifkan developer mode), lalu klik 'Coba lagi'. Anda juga bisa klik 'Login ulang ChatGPT' agar Cindy memakai login-nya sendiri untuk menjalankan tugas ini.",
       "codexResumeNotReady": "Codex belum bisa melanjutkan tugas ini sekarang. Coba lagi sebentar lagi",
@@ -22564,6 +22591,9 @@
       "permission": "Menunggu status izin",
       "other": "Eksekusi ditunda"
     },
+    "groupRunPending": "Eksekusi berhasil. Pengiriman ke grup perlu dikonfirmasi. Di komputer yang menjalankannya, buka Otomasi lalu pilih jadwal ini.",
+    "groupRunHistory": "Satu hasil tersimpan di riwayat karena pengiriman ke grup menunggu konfirmasi. Konfirmasi berlaku untuk eksekusi berikutnya.",
+    "groupConfirmOnDevice": "Di {{device}}, buka Otomasi lalu pilih jadwal ini untuk memeriksa grup dan pengirim.",
     "groupConfirm": "Kirim hasil berikutnya ke {{name}}",
     "groupUnavailable": "Hasil tetap disimpan di komputer ini. Periksa koneksi dan akses ke grup Cindy.",
     "groupConfirmChanged": "Automasi atau tautan grupnya berubah. Buka kembali detail untuk mengonfirmasi.",
@@ -27082,7 +27112,7 @@
       },
       "rotate": {
         "title": "Bergiliran",
-        "hint": "Setiap tugas baru memakai sumber berikutnya, bebannya dibagi rata."
+        "hint": "Setiap tugas memakai sumber berikutnya, bebannya dibagi rata."
       },
       "cheapest": {
         "title": "Paling hemat",
@@ -27098,7 +27128,7 @@
       },
       "weighted": {
         "title": "Berdasarkan bobot",
-        "hint": "Menyebar tugas baru ke sumber sesuai bobotnya, berselang-seling; sumber yang tidak tersedia tidak ikut kali ini."
+        "hint": "Menyebar tugas ke sumber sesuai bobotnya, berselang-seling; sumber yang tidak tersedia tidak ikut kali ini."
       }
     },
     "picker": {
@@ -27202,7 +27232,7 @@
       "billingRecovery": "Saldo tidak cukup. Alokasi dilanjutkan setelah uji koneksi berhasil.",
       "quotaResetOn": "Kuota habis, direset {{time}}",
       "quotaResetTime": "Kuota habis, direset pukul {{time}}",
-      "weightHint": "Dengan “Berdasarkan bobot”, bobot lebih tinggi mendapat lebih banyak tugas baru. 1–1000.",
+      "weightHint": "Dengan “Berdasarkan bobot”, bobot lebih tinggi mendapat lebih banyak tugas. 1–1000.",
       "sources": "Sumber yang bisa dipakai",
       "sourcesEmpty": "Belum ada sumber. Tambahkan model yang sudah tersambung di bawah.",
       "sourcesEmptyMerged": "Belum ada sumber. Tambahkan penyedia yang terhubung di bawah.",
@@ -27216,6 +27246,8 @@
       "notConnected": "Belum tersambung",
       "remove": "Keluarkan dari mode ini",
       "useSource": "Biarkan mode ini memakai {{name}}",
+      "sourceOffHint": "Jika dimatikan, tugas baru tidak lagi memakainya. Tugas yang sedang memakainya tidak terganggu dan otomatis berpindah ke sumber lain mulai pesan berikutnya.",
+      "sourceOffHintNoAlternative": "Saat ini tidak ada sumber lain yang bisa menggantikannya. Jika dimatikan, tugas yang sedang memakainya tetap memakainya untuk sementara dan otomatis berpindah saat ada sumber lain yang tersedia; tugas baru memakai model yang kamu pilih semula.",
       "try": {
         "title": "Coba",
         "hint": "Lihat sumber mana yang akan dipakai tugas baru saat ini. Tidak ada yang dikirim dan tidak ada kuota terpakai.",
@@ -27237,7 +27269,7 @@
       "exceptions": {
         "title": "Pengecualian",
         "hint": "Diperiksa sebelum aturan pemilihan, dari atas ke bawah.",
-        "empty": "Belum ada pengecualian. Setiap tugas baru mengikuti aturan pemilihan di atas.",
+        "empty": "Belum ada pengecualian. Setiap tugas mengikuti aturan pemilihan di atas.",
         "imageRule": "Jika pesan berisi gambar, pakai hanya sumber yang bisa melihat gambar",
         "hoursRule": "{{from}}–{{to}}: pakai “{{name}}”",
         "hoursRuleDays": "{{days}} {{from}}–{{to}}: pakai “{{name}}” sebagai gantinya",
@@ -27360,6 +27392,7 @@
     },
     "turnSwitch": {
       "preflightUnavailable": "Sumber saat ini tidak tersedia atau kuota habis; berganti sebelum mengirim",
+      "sourceDisabled": "Kamu mematikan {{source}} di Perutean pintar; sumber diganti otomatis",
       "imageInput": "Pesan berisi gambar; beralih ke sumber yang mendukung visi",
       "cacheExpired": "Jendela cache prompt kedaluwarsa; sumber dipilih ulang sesuai strategi rute"
     },

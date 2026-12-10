@@ -6,6 +6,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
+import type { ReactNode } from 'react';
 import type { Session } from '@/lib/ccAgent.types';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { ProviderTasksDialog } from '../ProviderTasksInUse';
@@ -76,6 +77,10 @@ vi.mock('@/hooks/useDevicesProviders', () => ({
 vi.mock('@/features/provider-group/useLocalProviderGroups', () => ({ useLocalProviderGroups: () => h.groups, useLocalProviderGroupsState: () => ({}) }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => ({ confirm: vi.fn(async () => true) }) }));
 vi.mock('@/components/new-chat/ModelSelector', () => ({ ProviderMark: () => null, ModelSelector: () => null }));
+vi.mock('@/components/ui/tooltip', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/components/ui/tooltip')>()),
+  Tip: ({ text, children }: { text?: string | null; children: ReactNode }) => <span data-tip={text ?? ''}>{children}</span>,
+}));
 vi.mock('../ModelGroupRoutePreview', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../ModelGroupRoutePreview')>();
   return {
@@ -845,6 +850,36 @@ it('shows a billing hold and preserves its weight while waiting for an unknown s
   changeChecks([invalidKey]);
   expect(keyRow.className).toContain('opacity-60');
   expect(screen.getByText('modelGroups.settings.invalidKey')).toBeTruthy();
+});
+
+it('tells on the source switch what happens to sessions, depending on whether another source can take over', () => {
+  const a = { providerId: 'a' };
+  const b = { providerId: 'b' };
+  const route: ModelGroupSourceRoute = { id: 'auto:hint', auto: true, name: 'Demo', strategy: 'order', sources: [a, b] };
+  const options: SourceOption[] = [
+    { key: modelGroupSourceKey(a), ...a, label: 'A', usable: true },
+    { key: modelGroupSourceKey(b), ...b, label: 'B', usable: true },
+  ];
+  const detail = (next: ModelGroupSourceRoute, nextOptions = options) => <SourceRouteDetail route={next}
+    config={{ routes: [], sourceRoutes: [next] }} options={nextOptions} localProvidersLoaded
+    save={async () => true} onBack={() => {}} />;
+  const view = render(detail(route));
+  const hintOf = (index: number) => view.container
+    .querySelector(`[data-source-route-member="${index}"] [role="switch"]`)!
+    .closest('[data-tip]')!
+    .getAttribute('data-tip');
+
+  expect(hintOf(0)).toBe('modelGroups.settings.sourceOffHint');
+  expect(hintOf(1)).toBe('modelGroups.settings.sourceOffHint');
+
+  view.rerender(detail({ ...route, sources: [a, { ...b, off: true }] }));
+  expect(hintOf(0)).toBe('modelGroups.settings.sourceOffHintNoAlternative');
+  expect(hintOf(1)).toBe('modelGroups.settings.sourceOffHint');
+
+  view.rerender(detail(route, [options[0]!]));
+  expect(view.container.querySelector('[data-source-route-member="1"]')!.textContent).toContain('modelGroups.settings.notConnected');
+  expect(hintOf(0)).toBe('modelGroups.settings.sourceOffHintNoAlternative');
+  expect(hintOf(1)).toBe('modelGroups.settings.sourceOffHint');
 });
 
 it('marks a removed local provider and named account once their catalogs are known', () => {

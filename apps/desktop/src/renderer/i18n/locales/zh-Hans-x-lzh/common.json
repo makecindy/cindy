@@ -457,6 +457,8 @@
     "connectionFailed": "不能连共享服务或东道之机，请察网络而后再试",
     "requestTimedOut": "请求逾时，请察网络与东道之机的连接，而后再试",
     "retry": "操作未竟，请稍后再试；若仍未成，请重启共事",
+    "hostRemoteControlOff": "东道之机已阖远程控制，此共享差事暂不可启。请于东道之机「规制 → 远程连接」启远程控制，而后再试。",
+    "hostControlOffHere": "此机已阖对东道之机之控制。请于「规制 → 远程连接」复许之，而后再试。",
     "upgrade": "共事须更新用户端与服务器。",
     "open": "启共享",
     "host": "东道",
@@ -505,7 +507,11 @@
     "managementIntro": "理君所发起与所入之共享。",
     "returnToTasks": "归差事录",
     "closeAllLabel": "尽罢共享",
-    "closeAllDescription": "诸宾皆不能再访问，差事纪录仍留。"
+    "closeAllDescription": "诸宾皆不能再访问，差事纪录仍留。",
+    "guestDelegation": "许宾委事于他差事",
+    "guestDelegationHint": "启之，则处宾于共享差事所发之讯时，Agent 亦可于此机新立差事，或传讯于君此机及他机既有之差事。唯此机所发之共享从之；己所发之讯与定时差事不受其限。",
+    "guestDelegationSaveError": "存之未成，请再试。",
+    "guestDelegationLoadError": "此设未能读取，请再试。"
   },
   "providerShare": {
     "officialRelayNote": "Agent-Net 分享循邀请所定中转；旧版分享仍经 Cindy 官方中转。",
@@ -14707,6 +14713,26 @@
           "topicPostPermissionAllHint": "合群皆可启新题。",
           "topicPostPermissionManagersHint": "唯群长与管事可启新题，余者仍可于既成之题内答议。",
           "replyModeTopicAllNote": "话题之制下，无 @ 自动应答唯施于新题首帖；题内续议仍须点名或引语。"
+        },
+        "edit": {
+          "bannerTitle": "改订此言",
+          "placeholder": "改订此言…",
+          "save": "存",
+          "cancel": "罢",
+          "edited": "已改",
+          "activeWorkWarning": "存改则止今务，复依新言重行",
+          "conflictNotice": "此言已于他器更易。",
+          "reloadLatest": "取新文",
+          "overwrite": "覆存",
+          "deleted": "原言已删，不可存改。",
+          "notEditable": "此言不可改订。",
+          "tooLong": "所改过长，请约之而后存。",
+          "empty": "言不可为空。",
+          "attachmentsUnsupported": "改言之际，暂不可易附件。",
+          "rerunPending": "改已存，然旧务未竟止，若未自复请少顷再试",
+          "activeWorkStopOnly": "存改则止今务，不自复行",
+          "rerunBlockedByPlan": "改已存，然群中尚有未竟之署，故未自复行",
+          "rerunFailed": "改已存，然旧务未能自复行。"
         }
       },
       "lifecycle": {
@@ -18466,6 +18492,7 @@
       "credentialSwitchBusy": "Codex 方行于他差事，暂不能依此差事所择之模型来源而易（须重启共用之 Codex 后台进程）。俟其毕，点「再试」即可。",
       "accountBoundaryPending": "Cindy 方易名籍之态，暂不能始此差事。稍候片刻，点「再试」；若屡见之，请重启 Cindy。",
       "codexThreadStale": "Codex 鉴权之式已易，此差事不能续 —— 请新开差事，方生效。",
+      "codexStartupAuthBlocked": "模型所出未获授权，Codex 未能启动，原信未发。请于供此任务模型之电脑或服务复授权，再试。",
       "codexTaskLoginDisconnected": "此务所用 Codex 登录已断，请复登 ChatGPT 后重试。",
       "codexSharedAuthLinkUnavailable": "本机之 Codex 已登入，而此差事不能读其登入：指向其之链接建不出来（Windows 常权之下，通常建不了）。请确认此电脑之 {{appName}} 有权建立链接（Windows 上可以管理员之身执行一次，或开启开发人员模式），而后点「再试」。亦可点「重登 ChatGPT」，使 Cindy 以自有之一份登入行此差事。",
       "codexResumeNotReady": "Codex 暂不能复此差事，请稍后再试",
@@ -22465,6 +22492,9 @@
       "singlePrompt": "请为我查察下述受阻之自动差事，明其缘由与今可用之解法：\n\n自动差事：{{name}}\n{{details}}\n\n请先以自动差事、订阅用量、供方与日志诸具核查实况及尚有余裕之替选；先陈明断语与建议，列简目待我一覆确认后，再易设定、换模型之源或重行。",
       "multiPrompt_other": "请为我查察下述 {{count}} 桩受阻之自动差事，综其共因与各况，并明今可用之解法：\n\n{{details}}\n\n请先以自动差事、订阅用量、供方与日志诸具核查实况及尚有余裕之替选；先陈明断语与建议，列简目待我一覆确认后，再易设定、换模型之源或重行。"
     },
+    "groupRunPending": "计划已执行成功；群投递待确认。请在执行电脑的自动化详情中查看。",
+    "groupRunHistory": "有一次运行的结果因等待群投递确认而保留在记录里。确认仅对今后的运行生效。",
+    "groupConfirmOnDevice": "请在「{{device}}」上打开此计划的自动化详情，核对群聊和发送身份。",
     "groupConfirm": "确认后，将此计划的结果发到群「{{name}}」",
     "groupUnavailable": "结果保留在这台电脑。请检查群聊连接、群内身份和成员状态。",
     "groupConfirmChanged": "计划或群聊绑定已变化，请重新打开详情确认。",
@@ -26965,7 +26995,7 @@
       },
       "rotate": {
         "title": "轮值",
-        "hint": "每一新差事易一源，均其劳。"
+        "hint": "每一差事易一源，均其劳。"
       },
       "cheapest": {
         "title": "最省",
@@ -26981,7 +27011,7 @@
       },
       "weighted": {
         "title": "按比例分",
-        "hint": "新差事依各源比例交错分派；不可用者此番不与。"
+        "hint": "差事依各源比例交错分派；不可用者此番不与。"
       }
     },
     "picker": {
@@ -27084,7 +27114,7 @@
       "billingRecovery": "余资不足，验连通乃复",
       "quotaResetOn": "额尽，{{time}} 复",
       "quotaResetTime": "额尽，{{time}} 复",
-      "weightHint": "按比例分时，数愈大得新差事愈多，一至一千。",
+      "weightHint": "按比例分时，数愈大得差事愈多，一至一千。",
       "sources": "可用之源",
       "sourcesEmpty": "可纳不同模型 · 实用何者皆书于差事之中 · 于下增已连线之模型",
       "sourcesEmptyMerged": "尚无源。于下增已连线之供应者。",
@@ -27098,6 +27128,8 @@
       "notConnected": "未连线",
       "remove": "逐出此路",
       "useSource": "令此路用 {{name}}",
+      "sourceOffHint": "闭之，则新差事不复用之；正用之差事不中辍，自下一言起自易他源。",
+      "sourceOffHintNoAlternative": "今无他源可代之。闭之，则正用之差事姑仍用之，待他源可用乃自易之；新差事用君初择之模型。",
       "try": {
         "title": "试之",
         "hint": "观今起新差事将用何者。不遣讯，不耗限额。",
@@ -27119,7 +27151,7 @@
       "exceptions": {
         "title": "例外",
         "hint": "依择法之前，先察此数事，自上而下。",
-        "empty": "尚无例外，每一新差事皆依上之择法。",
+        "empty": "尚无例外，每一差事皆依上之择法。",
         "imageRule": "讯中有图时，唯用能观图之源",
         "hoursRule": "{{from}}–{{to}} 改行「{{name}}」",
         "hoursRuleDays": "{{days}} {{from}}–{{to}} 改行「{{name}}」",
@@ -27240,6 +27272,7 @@
     },
     "turnSwitch": {
       "preflightUnavailable": "今源暂不可用或额已满，发前自易他源",
+      "sourceDisabled": "君于智能路由闭 {{source}}，已自易他源",
       "imageInput": "此轮夹图，自易善观图之源",
       "cacheExpired": "久置复续，依路法重择其源"
     },

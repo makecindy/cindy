@@ -457,6 +457,8 @@
     "connectionFailed": "Cannot connect to the sharing service or the host computer. Check your network and try again.",
     "requestTimedOut": "The request timed out. Check your network and the host computer’s connection, then try again.",
     "retry": "The action could not be completed. Try again later, or reopen the shared session if it keeps failing.",
+    "hostRemoteControlOff": "Remote control is turned off on the host’s computer, so this shared session can’t be opened right now. Turn on remote control in Settings > Remote Connection on that computer, then try again.",
+    "hostControlOffHere": "Control of the host’s computer is turned off on this computer. Allow it again in Settings > Remote Connection, then try again.",
     "upgrade": "Sharing requires updated clients and server.",
     "open": "Start Sharing",
     "host": "Host",
@@ -505,7 +507,11 @@
     "managementIntro": "Manage the sessions you share and join.",
     "returnToTasks": "Back to Sessions",
     "closeAllLabel": "Stop All Sharing",
-    "closeAllDescription": "Guests will lose access. Session history is kept."
+    "closeAllDescription": "Guests will lose access. Session history is kept.",
+    "guestDelegation": "Let Guests Delegate to Other Sessions",
+    "guestDelegationHint": "When on, while handling a guest’s message in a shared session, the Agent can also create sessions on this computer or message your existing sessions here and on your other devices. Applies only to sessions shared from this computer. Your own messages and scheduled runs aren’t affected.",
+    "guestDelegationSaveError": "Couldn’t save. Try again.",
+    "guestDelegationLoadError": "Couldn’t load this setting. Try again."
   },
   "providerShare": {
     "officialRelayNote": "Agent-Net shares use the relay specified in the invitation; legacy shares still use the Cindy relay.",
@@ -14775,6 +14781,26 @@
           "topicPostPermissionAllHint": "All group members can start new topics.",
           "topicPostPermissionManagersHint": "Only the group owner and admins can start new topics; other members can still reply inside existing topics.",
           "replyModeTopicAllNote": "In topic mode, unmentioned auto-replies apply only to new topic posts; replies inside topics still require an @mention or quote."
+        },
+        "edit": {
+          "bannerTitle": "Edit message",
+          "placeholder": "Edit message…",
+          "save": "Save",
+          "cancel": "Cancel",
+          "edited": "Edited",
+          "activeWorkWarning": "Saving will stop the current run and re-run with your updated message.",
+          "conflictNotice": "This message was edited on another device.",
+          "reloadLatest": "Load latest",
+          "overwrite": "Save anyway",
+          "deleted": "This message was deleted and can no longer be edited.",
+          "notEditable": "This message can't be edited.",
+          "tooLong": "Edited message is too long.",
+          "empty": "Message cannot be empty.",
+          "attachmentsUnsupported": "Attachments can't be changed while editing a message.",
+          "rerunPending": "Edit saved, but the previous run is still stopping. Retry shortly if it does not restart.",
+          "activeWorkStopOnly": "Saving will stop the current run without auto-restarting.",
+          "rerunBlockedByPlan": "Edit saved, but automatic re-run was skipped because an active arrangement or plan is open in this group.",
+          "rerunFailed": "Edit saved, but the previous run could not be restarted automatically."
         }
       },
       "lifecycle": {
@@ -18575,6 +18601,7 @@
       "credentialSwitchBusy": "Another Codex session is still running, so the provider for this session can't be applied yet (the shared Codex process needs a restart). Retry after those sessions finish.",
       "accountBoundaryPending": "Cindy is still switching account state, so this session can't start yet. Wait a moment, then press Retry. If this keeps happening, restart Cindy.",
       "codexThreadStale": "Codex auth mode changed — this session can't continue. Start a new session to apply it.",
+      "codexStartupAuthBlocked": "Codex couldn’t start because the model source needs authorization. Your message hasn’t been sent. Restore access on the computer or service that provides this session’s model, then retry.",
       "codexTaskLoginDisconnected": "The Codex login used by this session was disconnected. Sign in to ChatGPT again, then retry.",
       "codexSharedAuthLinkUnavailable": "Codex on this computer is signed in, but this session can’t reach that login: the link to it can’t be created (on Windows a standard account usually can’t create it). Make sure {{appName}} on this computer may create that link (on Windows, run it once as administrator or turn on developer mode), then click “Retry”. You can also click “Sign In to ChatGPT Again” so Cindy uses a sign-in of its own for this session.",
       "codexResumeNotReady": "Codex can't resume this session right now. Try again in a little while.",
@@ -22600,6 +22627,9 @@
       "multiPrompt_one": "Investigate this blocked automation, find the root cause, and identify available fixes:\n\n{{details}}\n\nUse the available automation, subscription usage, provider, and log tools to check current status and healthy alternatives first. Present a clear diagnosis and recommended options so I can confirm in one step before you change automation settings, switch model routes, or re-run it.",
       "multiPrompt_other": "Investigate these {{count}} blocked automations, summarize shared and individual causes, and identify available fixes:\n\n{{details}}\n\nUse the available automation, subscription usage, provider, and log tools to check current status and healthy alternatives first. Present a clear diagnosis and recommended options so I can confirm in one step before you change automation settings, switch model routes, or re-run them."
     },
+    "groupRunPending": "Run succeeded. Group delivery needs confirmation. Open the automation on its computer.",
+    "groupRunHistory": "A result stayed in run history pending group delivery confirmation. Confirmation applies to future runs.",
+    "groupConfirmOnDevice": "Open this automation on {{device}} to check the group and sender.",
     "groupConfirm": "Confirm sending future results to {{name}}",
     "groupUnavailable": "Results stay on this computer. Check the Cindy group connection and member access.",
     "groupConfirmChanged": "The plan or its group binding changed. Reopen details to confirm.",
@@ -27118,7 +27148,7 @@
       },
       "rotate": {
         "title": "Rotate",
-        "hint": "Each new session goes to the next source, sharing the load evenly."
+        "hint": "Each session goes to the next source, sharing the load evenly."
       },
       "cheapest": {
         "title": "Cheapest",
@@ -27134,7 +27164,7 @@
       },
       "weighted": {
         "title": "Split by ratio",
-        "hint": "Spreads new sessions across sources by their ratio, interleaved; unavailable sources sit out this time."
+        "hint": "Spreads sessions across sources by their ratio, interleaved; unavailable sources sit out this time."
       }
     },
     "picker": {
@@ -27238,7 +27268,7 @@
       "billingRecovery": "Insufficient balance. A successful connection test restores allocation.",
       "quotaResetOn": "Quota exhausted · resets {{time}}",
       "quotaResetTime": "Quota exhausted · resets at {{time}}",
-      "weightHint": "With “Split by ratio”, a higher value gets more new sessions. 1–1000.",
+      "weightHint": "With “Split by ratio”, a higher value gets more sessions. 1–1000.",
       "sources": "Sources it can use",
       "sourcesEmpty": "Different models can sit together · The session shows which one was used · Add a connected model below",
       "sourcesEmptyMerged": "No sources yet. Add a connected provider below.",
@@ -27252,6 +27282,8 @@
       "notConnected": "Not connected",
       "remove": "Remove from this route",
       "useSource": "Let this route use {{name}}",
+      "sourceOffHint": "When turned off, new sessions stop using it. Sessions already using it aren’t interrupted and switch to another source automatically from their next message.",
+      "sourceOffHintNoAlternative": "No other source can take over right now. When turned off, sessions using it keep using it for now and switch away automatically once another source is available; new sessions use the model you originally chose.",
       "try": {
         "title": "Try it",
         "hint": "See which source a new session would use right now. Nothing is sent and no quota is used.",
@@ -27273,7 +27305,7 @@
       "exceptions": {
         "title": "Exceptions",
         "hint": "Checked before the pick rule, from top to bottom.",
-        "empty": "No exceptions yet. Every new session uses the pick rule above.",
+        "empty": "No exceptions yet. Every session uses the pick rule above.",
         "imageRule": "When the message has images, use only sources that can see images",
         "hoursRule": "{{from}}–{{to}}: use “{{name}}” instead",
         "hoursRuleDays": "{{days}} {{from}}–{{to}}: use “{{name}}” instead",
@@ -27396,6 +27428,7 @@
     },
     "turnSwitch": {
       "preflightUnavailable": "Current source unavailable or out of quota; switched before sending",
+      "sourceDisabled": "You turned off {{source}} in Smart routing; switched to another source automatically",
       "imageInput": "Message includes images; switched to a vision-capable source",
       "cacheExpired": "Session resumed after a long break; re-selected source by route"
     },
