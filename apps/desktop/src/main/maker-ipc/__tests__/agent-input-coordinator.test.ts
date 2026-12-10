@@ -195,6 +195,23 @@ it('retains a companion queue head when its explicit cross-engine target becomes
   expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId)).toEqual(['original-client', 'original-client']);
 });
 
+it('retains the failed local Codex connection when the queue is routed to another account', async () => {
+  const h = createHarness();
+  const sid = 'codex-account-switch';
+  const item = makeItem('queued-original', 'original input');
+  item.createOpts.agentKind = 'codex';
+  item.createOpts.providerId = 'first-account';
+  await h.coordinator.ensureQueueRestored(sid);
+  h.sendToAgent.mockResolvedValueOnce(hostSendFailure('LAZY_CREATE_FAILED', 'codex not authenticated: no_oauth'));
+  h.coordinator.enqueue(sid, item);
+  await flush();
+  h.coordinator.refreshQueuedRoute(sid, { model: item.model, providerId: 'second-account' });
+  expect(h.coordinator.getProjection(sid)).toMatchObject({
+    pendingQueue: [{ createOpts: { providerId: 'second-account' } }],
+    recovery: { kind: 'queue-head', clientId: item.clientId, failedLocalCodexProviderId: 'first-account' },
+  });
+});
+
 it.each([
   ['REHYDRATE_FAILED', 'Could not complete the project operation.'],
   ['LAZY_CREATE_FAILED', 'codex not authenticated: no_oauth'],

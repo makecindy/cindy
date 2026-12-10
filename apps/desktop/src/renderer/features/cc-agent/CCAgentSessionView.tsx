@@ -1844,6 +1844,7 @@ function CCAgentSessionContent({
     errorRetryText,
     queueHeadRetry,
     inputNotDispatched,
+    failedLocalCodexProviderId,
     worktreeRestoreRecheckKey,
     errorCanContinue,
     errorPersistId,
@@ -6294,7 +6295,7 @@ function CCAgentSessionContent({
                 retryText={errorRetryText}
                 queuedSendRecovery={queueHeadRetry && !remoteDeviceId}
                 inputNotDispatched={inputNotDispatched}
-                queueHeadRoute={pendingQueue[0]?.createOpts}
+                failedLocalCodexProviderId={failedLocalCodexProviderId}
                 onRetry={handleRetry}
                 getRecoveryClientId={getCurrentRecoveryClientId}
                 onContinueAfterError={canContinueError ? handleContinueAfterError : undefined}

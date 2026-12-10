@@ -1,4 +1,4 @@
-import type { AgentInputCreateOpts, ReconnectHandoff } from '../../../shared/agentInputQueue';
+import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 import { localizeOutputLimit } from './outputLimitI18n';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
 import { isMemberBudgetPaused } from '../../../shared/providerShareBudget';
@@ -94,7 +94,7 @@ interface ErrorBannerProps {
   getRecoveryClientId?: () => string | null;
   queuedSendRecovery?: boolean;
   inputNotDispatched?: boolean;
-  queueHeadRoute?: Pick<AgentInputCreateOpts, 'agentKind' | 'providerId' | 'agentDeviceId' | 'remoteHostId'>;
+  failedLocalCodexProviderId?: string;
   onContinueAfterError?: () => Promise<void>;
   onCancel?: () => void;
   dismissOnEscape?: boolean;
@@ -159,7 +159,7 @@ export function ErrorBanner({
   getRecoveryClientId,
   queuedSendRecovery,
   inputNotDispatched = false,
-  queueHeadRoute,
+  failedLocalCodexProviderId,
   onContinueAfterError,
   onCancel,
   dismissOnEscape = false,
@@ -315,9 +315,8 @@ export function ErrorBanner({
   const codexStartupAuthBlocked = agentKind === 'codex' && inputNotDispatched && !isRecoverable
     && error === 'LAZY_CREATE_FAILED: codex not authenticated: no_oauth';
   const localStartupAuthProvider = codexStartupAuthBlocked && isLocalAuthSession
-    && queueHeadRoute?.agentKind === 'codex' && !queueHeadRoute.agentDeviceId && !queueHeadRoute.remoteHostId
-    && queueHeadRoute.providerId === normalizedProviderId && normalizedProviderId === errorSourceProviderId?.trim()
-    && hasExplicitOpenAiProvider ? normalizedProviderId : null;
+    && failedLocalCodexProviderId === normalizedProviderId && normalizedProviderId === authProviderId && hasExplicitOpenAiProvider
+    ? normalizedProviderId : null;
   const isOpenAiAuthFailure = isOpenAiConnectionExpired || isCodexLocalOAuthAuthMissing;
   const {
     state: openAiAuthState,

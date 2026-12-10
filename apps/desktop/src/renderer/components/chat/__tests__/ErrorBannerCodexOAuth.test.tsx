@@ -567,7 +567,7 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     render(<MemoryRouter><ErrorBanner error="LAZY_CREATE_FAILED: codex not authenticated: no_oauth"
       agentKind="codex" queuedSendRecovery inputNotDispatched retryText="original message" onRetry={onRetry}
       getRecoveryClientId={() => 'original-id'} {...source} errorSourceProviderId={'providerId' in source ? source.providerId : null}
-      queueHeadRoute={{ agentKind: 'codex', ...source }} /><Location /></MemoryRouter>);
+      failedLocalCodexProviderId={localAction ? 'openai' : undefined} /><Location /></MemoryRouter>);
     expect(screen.getByText('chat.errorBanner.codexStartupAuthBlocked')).toBeTruthy();
     expect(screen.queryByText('newChat.pendingQueue.queued')).toBeNull();
     expect(screen.queryByRole('button', { name: 'chatgptAuthRecovery.relogin' })).toBeNull();
@@ -587,10 +587,10 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     'keeps the original authorization guidance after switching to local OpenAI (%j)', original => {
       const props = { agentKind: 'codex', error: 'LAZY_CREATE_FAILED: codex not authenticated: no_oauth',
         inputNotDispatched: true, queuedSendRecovery: true, retryText: 'original', onRetry: vi.fn(),
-        errorSourceProviderId: original.providerId ?? null, queueHeadRoute: { agentKind: 'codex', ...original } } as const;
-      const { rerender } = render(<MemoryRouter><ErrorBanner {...props} {...original} /></MemoryRouter>);
-      rerender(<MemoryRouter><ErrorBanner {...props} providerId="openai"
-        queueHeadRoute={{ ...props.queueHeadRoute, providerId: 'openai' }} /></MemoryRouter>);
+        failedLocalCodexProviderId: undefined } as const;
+      const first = render(<MemoryRouter><ErrorBanner {...props} {...original} /></MemoryRouter>);
+      first.unmount();
+      render(<MemoryRouter><ErrorBanner {...props} providerId="openai" errorSourceProviderId="openai" /></MemoryRouter>);
       expect(screen.getByText('chat.errorBanner.codexStartupAuthBlocked')).toBeTruthy();
       expect(screen.queryByRole('button', { name: 'logic.confirm.goToSettings' })).toBeNull();
     },
