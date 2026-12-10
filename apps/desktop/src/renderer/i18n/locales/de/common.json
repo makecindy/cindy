@@ -2726,7 +2726,10 @@
         "customFailed": "Das Hintergrundbild konnte nicht gespeichert werden. Versuche es erneut.",
         "downloading": "Hintergrundbild wird heruntergeladen…",
         "downloadFailed": "Einige Hintergrundbilddateien sind nicht verfügbar. Der verfügbare Hintergrund wird verwendet.",
-        "retryDownload": "Download erneut versuchen"
+        "retryDownload": "Download erneut versuchen",
+        "motionParallax": "Parallaxe",
+        "parallaxIntensityLabel": "Bewegungsumfang",
+        "parallaxIntensityHint": "Legt fest, wie stark sich die 2,5D-Ebenen bewegen. 0 % hält still, 100 % ist Standard, bis zu 200 %."
       },
       "layout": {
         "label": "Panel-Layout",

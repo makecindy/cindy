@@ -87,7 +87,9 @@
       },
       "followApp": "Seguir aplicação",
       "followAppHint": "Aplica-se a toda a aplicação com este amigo. A seguir a imagem de fundo da aplicação: {{name}}.",
-      "companionHint": "Aplica-se a toda a aplicação com este amigo. Escolha Seguir aplicação para repor a imagem de fundo da aplicação."
+      "companionHint": "Aplica-se a toda a aplicação com este amigo. Escolha Seguir aplicação para repor a imagem de fundo da aplicação.",
+      "parallax": "Paralaxe",
+      "parallaxIntensityLabel": "Amplitude de movimento"
     },
     "userBubble": {
       "title": "Cor do meu balão de mensagem",

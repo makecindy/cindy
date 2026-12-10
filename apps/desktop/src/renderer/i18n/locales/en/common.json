@@ -2726,7 +2726,10 @@
         "customFailed": "Could not save the wallpaper. Try again.",
         "downloading": "Downloading wallpaper…",
         "downloadFailed": "Some wallpaper assets are unavailable. Using the available background.",
-        "retryDownload": "Retry Download"
+        "retryDownload": "Retry Download",
+        "motionParallax": "Parallax",
+        "parallaxIntensityLabel": "Movement range",
+        "parallaxIntensityHint": "Adjust how far wallpaper layers shift with movement. 0% holds still, 100% is default, up to 200%."
       },
       "layout": {
         "label": "Panel layout",

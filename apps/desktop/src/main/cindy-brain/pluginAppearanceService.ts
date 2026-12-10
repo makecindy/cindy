@@ -51,7 +51,7 @@ export class PluginAppearanceService {
         values.bodyFont = s.bodyFontResource && isPluginFontResource(s.bodyFontResource) && s.bodyFontResource.source.instanceId === id ? { ...traits, resource: s.bodyFontResource.reference } : { ...traits, ...(family ? { family } : {}) };
       }
       else if (field === 'wallpaper') values.wallpaper = { visibility: s.wallpaperVisibility ?? undefined,
-        blur: s.wallpaperBlur ?? undefined, motion: s.wallpaperMotion };
+        blur: s.wallpaperBlur ?? undefined, motion: s.wallpaperMotion === 'static' ? 'static' : 'dynamic' };
       else if (field === 'theme' && s.themeColors) values.theme = s.themeColors;
       else if (field === 'reading' && s.reading) values.reading = s.reading;
       else if (field === 'contentStyle' && s.contentStyle) values.contentStyle = s.contentStyle;

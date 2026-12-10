@@ -2688,7 +2688,10 @@
         "customFailed": "배경화면을 저장하지 못했습니다. 다시 시도하세요.",
         "downloading": "배경화면 다운로드 중…",
         "downloadFailed": "일부 배경화면 파일을 받지 못해 사용 가능한 배경을 표시합니다.",
-        "retryDownload": "다시 다운로드"
+        "retryDownload": "다시 다운로드",
+        "motionParallax": "시차",
+        "parallaxIntensityLabel": "움직임 폭",
+        "parallaxIntensityHint": "2.5D 시차의 움직임 폭을 조절합니다. 0%는 정지, 100%가 기본값이며 최대 200%입니다."
       },
       "layout": {
         "label": "패널 레이아웃",

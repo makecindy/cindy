@@ -87,7 +87,9 @@
       },
       "followApp": "Ikuti aplikasi",
       "followAppHint": "Berlaku di seluruh aplikasi saat kamu melihat rekan ini. Saat ini mengikuti wallpaper aplikasi: {{name}}.",
-      "companionHint": "Berlaku di seluruh aplikasi saat kamu melihat rekan ini. Pilih Ikuti aplikasi untuk memulihkan wallpaper aplikasi."
+      "companionHint": "Berlaku di seluruh aplikasi saat kamu melihat rekan ini. Pilih Ikuti aplikasi untuk memulihkan wallpaper aplikasi.",
+      "parallax": "Paralaks",
+      "parallaxIntensityLabel": "Rentang gerak"
     },
     "userBubble": {
       "title": "Warna balon pesanmu",

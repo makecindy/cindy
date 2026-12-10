@@ -6,6 +6,7 @@ import {
   WALLPAPER_IDS,
   WALLPAPER_DOWNLOAD_PROGRESS_CHANNEL,
   clampAppearanceWallpaperOverlay,
+  clampAppearanceWallpaperParallaxIntensity,
   clampAppearanceWallpaperVisibility,
   clampAppearanceWallpaperBlur,
   clampAppearanceCodeSize,
@@ -131,9 +132,11 @@ export function registerAppearanceSettingsIpc(): void {
     }
   });
 
+  const loadWallpaperAssets = () => import('./wallpaper-video.js');
+
   ipcMain.handle('appearance-settings:ensure-wallpaper-video', async (event, id: unknown) => {
     assertTrustedAppRendererEvent(event);
-    const { ensureWallpaperVideo } = await import('./wallpaper-video.js');
+    const { ensureWallpaperVideo } = await loadWallpaperAssets();
     const result = await ensureWallpaperVideo(id, (progress) => {
       event.senderFrame?.send(WALLPAPER_DOWNLOAD_PROGRESS_CHANNEL, progress);
     });
@@ -142,8 +145,16 @@ export function registerAppearanceSettingsIpc(): void {
 
   ipcMain.handle('appearance-settings:ensure-wallpaper-image', async (event, id: unknown) => {
     assertTrustedAppRendererEvent(event);
-    const { ensureWallpaperImage } = await import('./wallpaper-video.js');
+    const { ensureWallpaperImage } = await loadWallpaperAssets();
     return ensureWallpaperImage(id, (progress) => {
+      event.senderFrame?.send(WALLPAPER_DOWNLOAD_PROGRESS_CHANNEL, progress);
+    });
+  });
+
+  ipcMain.handle('appearance-settings:ensure-wallpaper-parallax', async (event, id: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const { ensureWallpaperParallax } = await loadWallpaperAssets();
+    return ensureWallpaperParallax(id, (progress) => {
       event.senderFrame?.send(WALLPAPER_DOWNLOAD_PROGRESS_CHANNEL, progress);
     });
   });
@@ -376,6 +387,7 @@ function parsePatch(rawPatch: unknown): AppearanceOverrides {
     'desktopVisibility',
     'wallpaperBlur',
     'wallpaperMotion',
+    'wallpaperParallaxIntensity',
     'appIcon',
     'density',
     'motion',
@@ -440,10 +452,25 @@ function parsePatch(rawPatch: unknown): AppearanceOverrides {
     );
   }
   if ('wallpaperMotion' in raw) {
-    if (raw.wallpaperMotion !== 'static' && raw.wallpaperMotion !== 'dynamic') {
+    if (
+      raw.wallpaperMotion !== 'static' &&
+      raw.wallpaperMotion !== 'dynamic' &&
+      raw.wallpaperMotion !== 'parallax'
+    ) {
       throwIpcError('INVALID_PARAMS', 'wallpaperMotion is not supported');
     }
     patch.wallpaperMotion = raw.wallpaperMotion;
+  }
+  if ('wallpaperParallaxIntensity' in raw) {
+    patch.wallpaperParallaxIntensity =
+      raw.wallpaperParallaxIntensity === null
+        ? null
+        : parseNumber(
+            raw.wallpaperParallaxIntensity,
+            'wallpaperParallaxIntensity',
+            clampAppearanceWallpaperParallaxIntensity,
+            APPEARANCE_LIMITS.wallpaperParallaxIntensity,
+          );
   }
   if ('wallpaperVisibility' in raw) {
     patch.wallpaperVisibility =
@@ -529,6 +556,7 @@ function parseCompanionWallpaperPatch(rawPatch: unknown): CompanionWallpaperPatc
     'desktopVisibility',
     'wallpaperBlur',
     'wallpaperMotion',
+    'wallpaperParallaxIntensity',
   ]);
   for (const key of Object.keys(raw)) {
     if (!allowed.has(key)) throwIpcError('INVALID_PARAMS', `unknown buddy wallpaper field: ${key}`);
@@ -555,10 +583,25 @@ function parseCompanionWallpaperPatch(rawPatch: unknown): CompanionWallpaperPatc
     );
   }
   if ('wallpaperMotion' in raw) {
-    if (raw.wallpaperMotion !== 'static' && raw.wallpaperMotion !== 'dynamic') {
+    if (
+      raw.wallpaperMotion !== 'static' &&
+      raw.wallpaperMotion !== 'dynamic' &&
+      raw.wallpaperMotion !== 'parallax'
+    ) {
       throwIpcError('INVALID_PARAMS', 'wallpaperMotion is not supported');
     }
     patch.wallpaperMotion = raw.wallpaperMotion;
+  }
+  if ('wallpaperParallaxIntensity' in raw) {
+    patch.wallpaperParallaxIntensity =
+      raw.wallpaperParallaxIntensity === null
+        ? null
+        : parseNumber(
+            raw.wallpaperParallaxIntensity,
+            'wallpaperParallaxIntensity',
+            clampAppearanceWallpaperParallaxIntensity,
+            APPEARANCE_LIMITS.wallpaperParallaxIntensity,
+          );
   }
   if ('wallpaperVisibility' in raw) {
     patch.wallpaperVisibility =

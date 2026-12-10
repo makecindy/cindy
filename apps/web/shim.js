@@ -785,6 +785,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     'wecomGroupNotification.getState': () => ({ enabled: false }),
     'maker.projectAutomation.listPendingImports': () => STATIC.emptyList,
     'appearanceSettings.ensureWallpaperImage': () => null,
+    'appearanceSettings.ensureWallpaperParallax': () => null,
     'appReadyForBot': () => true,
     'sidebarTabWindow.getState': () => ({ visible: false }),
     'rightSidebarWindow.getState': () => ({ visible: false }),

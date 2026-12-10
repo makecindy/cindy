@@ -59,7 +59,8 @@ export const appSettingsSections: AppSettingsSection[] = [{
     wallpaperOverlay: numberIn(APPEARANCE_LIMITS.wallpaperOverlay).optional(),
     wallpaperVisibility: numberIn(APPEARANCE_LIMITS.wallpaperVisibility).nullable().optional(),
     wallpaperBlur: numberIn(APPEARANCE_LIMITS.wallpaperBlur).nullable().optional(),
-    wallpaperMotion: z.enum(['static', 'dynamic']).optional(),
+    wallpaperMotion: z.enum(['static', 'dynamic', 'parallax']).optional(),
+    wallpaperParallaxIntensity: numberIn(APPEARANCE_LIMITS.wallpaperParallaxIntensity).nullable().optional(),
     appIcon: z.enum(APP_ICONS).optional(),
   }),
   read: async () => {

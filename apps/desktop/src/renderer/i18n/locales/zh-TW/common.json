@@ -2688,7 +2688,10 @@
         "customFailed": "無法儲存桌布，請重試。",
         "downloading": "正在下載桌布…",
         "downloadFailed": "部分桌布資源未下載，暫用可用背景",
-        "retryDownload": "重試下載"
+        "retryDownload": "重試下載",
+        "motionParallax": "視差",
+        "parallaxIntensityLabel": "移動幅度",
+        "parallaxIntensityHint": "調整 2.5D 視差的移動幅度，0% 為靜止，100% 為預設，最高 200%。"
       },
       "layout": {
         "label": "面板佈局",

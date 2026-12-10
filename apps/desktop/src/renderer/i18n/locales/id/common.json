@@ -2723,7 +2723,10 @@
         "customFailed": "Wallpaper gagal disimpan. Coba lagi.",
         "downloading": "Mengunduh wallpaper…",
         "downloadFailed": "Sebagian aset wallpaper tidak tersedia. Sementara memakai latar yang tersedia.",
-        "retryDownload": "Coba unduh lagi"
+        "retryDownload": "Coba unduh lagi",
+        "motionParallax": "Paralaks",
+        "parallaxIntensityLabel": "Rentang gerak",
+        "parallaxIntensityHint": "Atur seberapa jauh lapisan 2.5D bergeser. 0% diam, 100% bawaan, hingga 200%."
       },
       "layout": {
         "label": "Tata letak panel",

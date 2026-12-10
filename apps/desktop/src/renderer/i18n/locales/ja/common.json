@@ -2688,7 +2688,10 @@
         "customFailed": "壁紙を保存できませんでした。もう一度お試しください。",
         "downloading": "壁紙をダウンロード中…",
         "downloadFailed": "一部の壁紙素材を取得できません。利用可能な背景を表示しています。",
-        "retryDownload": "再ダウンロード"
+        "retryDownload": "再ダウンロード",
+        "motionParallax": "視差",
+        "parallaxIntensityLabel": "動きの幅",
+        "parallaxIntensityHint": "2.5D 視差の動きの幅を調整します。0% で静止、100% が標準、最大 200% です。"
       },
       "layout": {
         "label": "パネルレイアウト",

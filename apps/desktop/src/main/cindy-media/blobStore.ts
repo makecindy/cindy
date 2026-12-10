@@ -77,6 +77,18 @@ export function createBlobStore(ports: BlobStorePaths) {
     'model/gltf-binary': '.glb',
   };
 
+  const CLIENT_WALLPAPER_MIME_BY_EXT: Record<string, string> = {
+    '.webp': 'image/webp',
+    '.mp4': 'video/mp4',
+    '.json': 'application/json',
+  };
+
+  const CLIENT_WALLPAPER_EXT_BY_MIME: Record<string, string> = {
+    'image/webp': '.webp',
+    'video/mp4': '.mp4',
+    'application/json': '.json',
+  };
+
   function getBlobsRoot(scope: BlobScope = 'blobs'): string {
     if (scope !== 'blobs' && scope !== 'client-wallpaper' && scope !== 'org-splash') {
       throw new Error('cindy-media: invalid scope');
@@ -88,7 +100,8 @@ export function createBlobStore(ports: BlobStorePaths) {
     return `${SCHEME}://${scope}/${hash}${ext}`;
   }
 
-  function extForMime(mimeType: string): string | null {
+  function extForMime(mimeType: string, scope: BlobScope = 'blobs'): string | null {
+    if (scope === 'client-wallpaper') return CLIENT_WALLPAPER_EXT_BY_MIME[mimeType] ?? null;
     return EXT_BY_MIME[mimeType] ?? null;
   }
 
@@ -96,7 +109,8 @@ export function createBlobStore(ports: BlobStorePaths) {
     return Boolean(EXT_BY_MIME[mimeType]);
   }
 
-  function mimeForExt(ext: string): string | null {
+  function mimeForExt(ext: string, scope: BlobScope = 'blobs'): string | null {
+    if (scope === 'client-wallpaper') return CLIENT_WALLPAPER_MIME_BY_EXT[ext] ?? null;
     return MIME_BY_EXT[ext] ?? null;
   }
 
@@ -106,7 +120,7 @@ export function createBlobStore(ports: BlobStorePaths) {
     scope?: BlobScope;
   }): Promise<WrittenBlob> {
     const { mimeType } = params;
-    const ext = EXT_BY_MIME[mimeType];
+    const ext = extForMime(mimeType, params.scope ?? 'blobs');
     if (!ext) throw new Error(`cindy-media: unsupported mime type: ${mimeType}`);
     const source = params.filePath !== undefined ? await fs.open(params.filePath, noFollowReadFlags()) : undefined;
     try {
@@ -459,7 +473,7 @@ export function createBlobStore(ports: BlobStorePaths) {
     if (!HASH_RE.test(hash)) {
       throw new Error('cindy-media: invalid hash');
     }
-    const mimeType = MIME_BY_EXT[ext];
+    const mimeType = mimeForExt(ext, scope);
     if (!mimeType) {
       throw new Error('cindy-media: unsupported ext');
     }
@@ -507,8 +521,10 @@ export function createBlobStore(ports: BlobStorePaths) {
     return { buffer, mimeType };
   }
 
+  const CLIENT_WALLPAPER_SCENE_MAX_READ_BYTES = 64 * 1024;
+
   function parseClientWallpaperUrl(url: string): { hash: string; ext: string } | null {
-    const match = new RegExp('^cindy-media://client-wallpaper/([0-9a-f]{64})([.]webp|[.]mp4)$').exec(url);
+    const match = new RegExp('^cindy-media://client-wallpaper/([0-9a-f]{64})([.]webp|[.]mp4|[.]json)$').exec(url);
     return match ? { hash: match[1], ext: match[2] } : null;
   }
 
@@ -516,6 +532,17 @@ export function createBlobStore(ports: BlobStorePaths) {
     const parsed = parseClientWallpaperUrl(url);
     if (!parsed) throw new Error('cindy-media: invalid client wallpaper url');
     const { absPath, mimeType } = resolveHashRef(parsed.hash, parsed.ext, 'client-wallpaper');
+    if (parsed.ext === '.json') {
+      const { file, totalSize } = await openVerifiedBlobFile(absPath, mimeType, 'client-wallpaper');
+      try {
+        if (totalSize > CLIENT_WALLPAPER_SCENE_MAX_READ_BYTES) {
+          throw new Error('cindy-media: client wallpaper scene exceeds size limit');
+        }
+        return { buffer: await file.readFile(), mimeType };
+      } finally {
+        await file.close().catch(() => {});
+      }
+    }
     const verifiedPath = await assertBlobPathContained(absPath, 'client-wallpaper');
     return { buffer: await fs.readFile(verifiedPath), mimeType };
   }

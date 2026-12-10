@@ -2,9 +2,6 @@ import { dialog, type BrowserWindow } from 'electron';
 import path from 'node:path';
 import { wallpaperPlaylist } from './wallpaper-playlist-store.js';
 import { nextPlaylistKey, isPlaylistBuiltin, type PlaylistAction, type WallpaperPlaylist } from '../shared/wallpaperPlaylist.js';
-import { getSharp } from './utils/lazySharp.js';
-
-import { readBoundedFileNoFollow } from './utils/readBoundedFile.js';
 import { throwIpcError } from './utils/ipcValidate.js';
 import { ingestClientWallpaper } from './cindy-media/ingest.js';
 import { recycleClientWallpapers } from './cindy-media/recycler.js';
@@ -22,69 +19,50 @@ import type { CompanionWallpaperMap } from '../shared/companionWallpapers.js';
 import { sniffMediaMime } from './cindy-media/sniffMediaMime.js';
 import { createLogger } from './logger.js';
 import type { PluginAppearanceSource } from '../shared/pluginAppearance.js';
+import {
+  ingestPreparedWallpaperCore,
+  prepareParallaxWallpaperFile,
+  prepareWallpaperFileCore,
+  prepareWallpaperImageCore,
+  type PreparedWallpaper,
+} from './customWallpaperCore.js';
+
+export { prepareParallaxWallpaperFile, type PreparedWallpaper };
+export const prepareWallpaperImage = prepareWallpaperImageCore;
 
 const log = createLogger('custom-wallpaper');
-const MAX_BYTES = 20 * 1024 * 1024;
-const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
-
-export async function prepareWallpaperImage(bytes: Buffer): Promise<Buffer> {
-  if (!bytes.length || bytes.length > MAX_BYTES)
-    throwIpcError('INVALID_PARAMS', 'Choose a PNG, JPEG or WebP image up to 20 MB');
-  try {
-    const image = getSharp()(bytes, { limitInputPixels: 40_000_000 });
-    const metadata = await image.metadata();
-    if (!['png', 'jpeg', 'webp'].includes(metadata.format ?? ''))
-      throw new Error('Unsupported image');
-    return await image
-      .rotate()
-      .resize({ width: 3840, height: 3840, fit: 'inside', withoutEnlargement: true })
-      .webp({ quality: 90 })
-      .toBuffer();
-  } catch {
-    throwIpcError('INVALID_PARAMS', 'Choose a valid PNG, JPEG or WebP image up to 40 megapixels');
-  }
-}
 
 async function pickAndPrepareCustomWallpaper(
   parent: BrowserWindow,
-): Promise<{ buffer: Buffer; mimeType: 'image/webp' | 'video/mp4' } | null> {
+): Promise<PreparedWallpaper | null> {
   const paths = await pickWallpaperPaths(parent, false);
-  return paths.length ? prepareWallpaperFile(paths[0]) : null;
+  return paths.length ? prepareWallpaperFileCore(paths[0]) : null;
 }
 
 async function pickWallpaperPaths(parent: BrowserWindow, multiple: boolean): Promise<string[]> {
   const selected = await dialog.showOpenDialog(parent, {
     properties: multiple ? ['openFile', 'multiSelections'] : ['openFile'],
-    filters: [{ name: 'PNG / JPEG / WebP / MP4', extensions: ['png', 'jpg', 'jpeg', 'webp', 'mp4'] }],
+    filters: [
+      {
+        name: 'PNG / JPEG / WebP / MP4 / Parallax Scene',
+        extensions: ['png', 'jpg', 'jpeg', 'webp', 'mp4', 'json'],
+      },
+    ],
   });
   return selected.canceled ? [] : selected.filePaths;
-}
-
-async function prepareWallpaperFile(file: string): Promise<{ buffer: Buffer; mimeType: 'image/webp' | 'video/mp4' }> {
-  let bytes: Buffer;
-  try {
-    const read = await readBoundedFileNoFollow(file, MAX_VIDEO_BYTES, {
-      nonBlocking: true,
-      maxBytesForPrefix: (prefix) =>
-        sniffMediaMime(prefix)?.startsWith('image/') ? MAX_BYTES : MAX_VIDEO_BYTES,
-    });
-    if (!read) throw new Error('Unreadable wallpaper');
-    bytes = read;
-  } catch {
-    throwIpcError('INVALID_PARAMS', 'Choose a local image up to 20 MB or MP4 video up to 100 MB');
-  }
-  const isVideo = sniffMediaMime(bytes) === 'video/mp4';
-  const buffer = isVideo ? bytes : await prepareWallpaperImage(bytes);
-  return { buffer, mimeType: isVideo ? 'video/mp4' : 'image/webp' };
 }
 
 export async function importCustomWallpaper(parent: BrowserWindow): Promise<boolean> {
   const prepared = await pickAndPrepareCustomWallpaper(parent);
   if (!prepared) return false;
   return withClientWallpaperLock(async () => {
-    const media = await ingestClientWallpaper(prepared);
+    const media = await ingestPreparedWallpaperCore(prepared, ingestClientWallpaper);
     try {
-      await customWallpaperStore.writePatchAtomic({ url: media.url, fallbackUrl: undefined, pluginSource: undefined });
+      await customWallpaperStore.writePatchAtomic({
+        url: media.url,
+        fallbackUrl: media.fallbackUrl,
+        pluginSource: undefined,
+      });
     } catch (error) {
       await recycleUnusedWallpapers();
       throw error;
@@ -108,7 +86,7 @@ export async function importCompanionCustomWallpaper(
   const prepared = await pickAndPrepareCustomWallpaper(parent);
   if (!prepared) return null;
   return withClientWallpaperLock(async () => {
-    const media = await ingestClientWallpaper(prepared);
+    const media = await ingestPreparedWallpaperCore(prepared, ingestClientWallpaper);
     let next: CompanionWallpaperMap;
     try {
       next = await setCompanionCustomWallpaperUrl(key, media.url);
@@ -185,6 +163,7 @@ async function recycleUnusedWallpapers(): Promise<void> {
     const keep = readReferencedClientWallpaperUrls();
     await recycleClientWallpapers(keep, '.webp');
     await recycleClientWallpapers(keep, '.mp4');
+    await recycleClientWallpapers(keep, '.json');
   } catch {
     log.warn('Unused client wallpaper cleanup deferred');
   }
@@ -207,7 +186,10 @@ export async function changeWallpaperPlaylist(action: PlaylistAction, parent?: B
     const additions: WallpaperPlaylist['entries'] = [];
     try {
       for (const file of files) {
-        const media = await ingestClientWallpaper(await prepareWallpaperFile(file));
+        const media = await ingestPreparedWallpaperCore(
+          await prepareWallpaperFileCore(file),
+          ingestClientWallpaper,
+        );
         additions.push({ key: media.url, name: path.basename(file) });
       }
       if (action.type === 'add') {
