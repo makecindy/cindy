@@ -168,9 +168,12 @@ function projectHarnesses(deps: PluginHarnessRegistryDeps, ghosts: InstalledGhos
     const bridge = isByokAcpBridgeManifest(ghost.manifest);
     if (bridge && boundByokModels !== undefined && byokAcpBridgeHasExtraPermissions(ghost.manifest)) continue;
     for (const harness of harnesses) {
-      if (bridge && !ghost.approvedByokModelRelay?.includes(harness.id)
-        && !Object.values(boundByokModels ?? {}).some(models => models.length > 0)) continue;
       const status = published.find((item) => item.id === harness.id);
+      const accounts = ghost.manifest.node?.protocol === 'json-rpc-stdio' ? status?.accounts : undefined;
+      // An ordinary harness approval still covers its own models and accounts, even
+      // when a bridge-shaped manifest has no enterprise BYOK grant.
+      if (bridge && !status?.models?.length && !accounts && !ghost.approvedByokModelRelay?.includes(harness.id)
+        && !Object.values(boundByokModels ?? {}).some(models => models.length > 0)) continue;
       const text = ghostHarnessText(harness, locale);
       const available = status?.available === true;
       const activeHostModelRouting = available ? (status.hostModelRouting ?? harness.hostModelRouting) : undefined;
@@ -195,8 +198,8 @@ function projectHarnesses(deps: PluginHarnessRegistryDeps, ghosts: InstalledGhos
           : { state: 'unknown' },
         ...(ghost.iconDataUrl ? { iconDataUrl: ghost.iconDataUrl } : {}),
         ...(status?.reportsUsage && ghost.manifest.node?.protocol === 'json-rpc-stdio' ? { reportsUsage: true } : {}),
-        ...(status?.accounts && ghost.manifest.node?.protocol === 'json-rpc-stdio'
-          ? { accounts: { methods: status.accounts.methods.map((method) => ({ ...method })) } }
+        ...(accounts
+          ? { accounts: { methods: accounts.methods.map((method) => ({ ...method })) } }
           : {}),
         ...(status?.remoteWorkspace ? { remoteWorkspace: true } : {}),
         ...(status?.remoteWorkspace && status?.guestWorkspace ? { guestWorkspace: true } : {}),

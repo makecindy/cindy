@@ -2,7 +2,7 @@ import { market, official, rows, scenarios } from './officialModelMarketFixture.
 import { createServerApiClient, ServerApiError } from '../../serverApiClient.js';
 import { isIpcError } from '../../../shared/ipc-errors.js';
 import { pluginMarketIpcError } from '../ipcError.js';
-import { isByokRelayOnlyPluginEngine, supportsPluginEngineHostModel } from '../../../shared/pluginEngines.js';
+import { isByokRelayOnlyPluginEngine, matchingHostRoutedPluginHarnesses, pluginEngineHostRoutedProviderId, supportsPluginEngineHostModel } from '../../../shared/pluginEngines.js';
 import type { ByokProvider } from '@cindy/model-providers';
 import { byokProviderPresentation } from '../../model-access/byokProvider.js';
 import { boundByokModelsForRecord, readByokPluginInstallState, setByokPluginDirectoryReader } from '../../model-access/byokCredentials.js';
@@ -13,6 +13,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { listPluginEngineViews, pluginEngineDescriptors, pluginEngineModelsOf } from '../../maker-ipc/pluginEnginesIpc.js';
+import { admitPluginEngineSession } from '../../maker-ipc/pluginEngineSessionAdmission.js';
 import { createGhostBackgroundRefresh } from '../../cindy-brain/ghostBackgroundRefresh.js';
 import { createGhostProductionCallbacks } from '../../cindy-brain/__tests__/ghostProductionCallbacksFixture.js';
 import { readInitializedGhostUninstallRoster, uninstallGhostAndCleanup } from '../../cindy-brain/index.js';
@@ -1190,7 +1192,9 @@ describe('PluginMarketService migration and defaultInstall', () => {
     }
   });
 
-  it.each(['new install', 'old receipt'] as const)('opens a hidden bridge by exact ID, and projects only authorized routes (%s)', async scenario => {
+  // Unit regression: the same approved default install is invisible with only BYOK
+  // routing, then exposes its own model or account after a runtime publication.
+  it.each(['new install', 'old receipt', 'default install'] as const)('projects only authorized routes for a bridge manifest (%s)', async scenario => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'byok-market-bridge-'));
     roots.push(root);
     const manager = new GhostManager({
@@ -1207,13 +1211,13 @@ describe('PluginMarketService migration and defaultInstall', () => {
         byokModelRelay: { protocol: 'anthropic-messages' } }],
     };
     const item = summary({ ghostId: raw.id, name: raw.name, description: null, author: null,
-      scope: 'organization', organizationId: 'org-1', namespace: 'acme' });
+      scope: 'organization', organizationId: 'org-1', namespace: 'acme', defaultInstall: scenario === 'default install' });
     const file = await writeTestCindyPackage(path.join(root, 'bridge.cindy'), raw, {
       'main.js': '', 'node/worker.cjs': '', 'node/entry.cjs': '', 'settings.html': '<html>Settings</html>',
     });
     const bytes = fs.readFileSync(file);
     item.currentRelease = { ...item.currentRelease, version: raw.version, sha256: crypto.createHash('sha256').update(bytes).digest('hex'), sizeBytes: bytes.length };
-    const h = harness([]);
+    const h = harness(scenario === 'default install' ? [item] : []);
     h.api.resolve.mockImplementation(async targets => ({ schemaVersion: 2, removals: [], currentOrganization: runtime.currentOrganization,
       results: targets.map(target => target.pluginId === item.id
         ? { key: target.key, status: 'available', plugin: item, matchesQuery: true }
@@ -1244,6 +1248,11 @@ describe('PluginMarketService migration and defaultInstall', () => {
         approvedHarnesses: ['droid'], approvedByokModelRelay: ['droid'] });
       if ('rejection' in seeded) throw new Error(seeded.rejection.reason);
       h.ledger.upsertInstallation(recordForTest(item, { namespace: 'acme' }));
+    } else if (scenario === 'default install') {
+      await h.service.snapshot();
+      expect(runtime.install).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+        consent: { mode: 'exempt', reason: 'server-default-install' },
+      }));
     } else {
       const detail = await h.service.detail(item.id);
       await h.service.install(item.id, { expectedReleaseId: detail.releaseId, expectedManifest: detail.manifest }, { consent: { initiator: 'user', prompt } });
@@ -1256,8 +1265,9 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(installed.manifest.settingsHtml).toBe('settings.html');
     expect(verifyGhostPackageApproval({ mode: 'exempt', reason: 'byok-binding' }, null, installed.manifest, item.currentRelease.sha256))
       .toMatchObject({ approvedHarnesses: ['droid'], approvedByokModelRelay: [] });
-    expect(manager.readApprovedInstallReceipt(installedGhostStoragePart(installed))?.approvedByokModelRelay)
-      .toEqual(scenario === 'old receipt' ? ['droid'] : undefined);
+    const receipt = manager.readApprovedInstallReceipt(installedGhostStoragePart(installed));
+    expect(receipt?.approvedHarnesses).toEqual(['droid']);
+    expect(receipt?.approvedByokModelRelay).toEqual(scenario === 'old receipt' ? ['droid'] : undefined);
     const supplier: ByokProvider = { id: 'byok-fixture', name: 'Enterprise', connectionRevision: 1,
       pluginEngine: { market: 'organization', pluginId: item.id, ghostId: item.ghostId, name: item.name },
       models: [{ id: 'sonnet', name: 'Sonnet', mode: 'chat', agents: [], perAgent: {}, pluginEngine: { wireProtocol: 'anthropic-messages' } }],
@@ -1265,11 +1275,12 @@ describe('PluginMarketService migration and defaultInstall', () => {
     let providers: ByokProvider[] = [];
     const directory = () => ({ organizationId: 'org-1', live: true, authoritative: true, providers });
     setByokPluginDirectoryReader(directory);
+    let nativePublication: { models?: unknown; accounts?: unknown } = {};
     try {
       configurePluginHarnessRegistry({
         listGhosts: () => manager.list(), isAvailable: () => true, uiLocale: () => 'en',
         readAvailability: () => ({ harnesses: [{ id: 'droid', available: true,
-          hostModelRouting: { protocols: ['anthropic-messages'], providers: ['byok'] } }] }),
+          hostModelRouting: { protocols: ['anthropic-messages'], providers: ['byok'] }, ...nativePublication }] }),
         spawn: async () => { throw new Error('Unexpected engine spawn'); }, canRelayByokModels: () => true,
         boundByokModels: () => boundByokModelsForRecord(h.ledger.installationForPlugin({ ghostId: item.ghostId, namespace: 'acme' })!, directory()),
       });
@@ -1280,6 +1291,33 @@ describe('PluginMarketService migration and defaultInstall', () => {
         return;
       }
       expect(unbound).toEqual([]);
+      expect(listPluginEngineViews()).toEqual([]);
+      if (scenario === 'default install') {
+        const model = { id: 'vendor-native', name: 'Vendor native' };
+        const account = { id: 'vendor-login', label: 'Vendor sign-in', kind: 'browser' };
+        for (const published of [{ models: [model] }, { accounts: { methods: [account] } }]) {
+          nativePublication = published;
+          reconcilePluginHarnesses();
+          const harnesses = getPluginHarnessRegistry().list();
+          const views = listPluginEngineViews();
+          expect(views).toHaveLength(1);
+          const [view] = views;
+          const nativeModel = published.models ? model.id : 'default';
+          expect(pluginEngineDescriptors(views)).toEqual([expect.objectContaining({
+            providerId: view!.providerId, available: true, models: expect.arrayContaining([{ id: nativeModel, label: expect.any(String) }]),
+          })]);
+          if (published.accounts) expect(view!.accounts).toEqual(published.accounts);
+          const input = { agentKind: 'acp' as const, providerId: view!.providerId, model: nativeModel };
+          expect(admitPluginEngineSession(input, harnesses, pluginEngineModelsOf)).toMatchObject(input);
+          expect(matchingHostRoutedPluginHarnesses(views, {
+            providerId: supplier.id, modelId: 'sonnet', capabilities: { 'claude-code': { outboundApi: 'anthropic-messages' } },
+          }, null, { source: 'organization' })).toEqual([]);
+          expect(() => admitPluginEngineSession({ ...input,
+            providerId: pluginEngineHostRoutedProviderId(view!.key, supplier.id), model: 'sonnet',
+          }, harnesses, pluginEngineModelsOf)).toThrow('不支持绑定 Cindy 模型供应商');
+        }
+        return;
+      }
       providers = [supplier];
       await h.service.reconcileByokBindings();
       reconcilePluginHarnesses();
