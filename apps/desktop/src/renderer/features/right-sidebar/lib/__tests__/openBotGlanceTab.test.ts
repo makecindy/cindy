@@ -1,0 +1,204 @@
+// @vitest-environment jsdom
+
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({
+  buckets: new Map<string, {
+    hydrated: boolean;
+    tabs: Array<{ id: string; kind: string; state: unknown }>;
+    activeTabId: string | null;
+  }>(),
+  setActiveGlobalTabId: vi.fn(),
+  requestRightSidebarVisibility: vi.fn(),
+}));
+
+function getOrCreateBucket(sessionId: string) {
+  let bucket = mocks.buckets.get(sessionId);
+  if (!bucket) {
+    bucket = { hydrated: true, tabs: [], activeTabId: null };
+    mocks.buckets.set(sessionId, bucket);
+  }
+  return bucket;
+}
+
+vi.mock('../../store', () => ({
+  ensureHydrated: vi.fn(async (sessionId: string) => {
+    const bucket = getOrCreateBucket(sessionId);
+    bucket.hydrated = true;
+  }),
+  getBucket: vi.fn((sessionId: string) => getOrCreateBucket(sessionId)),
+  addOrFocusSingletonTab: vi.fn(async (sessionId: string, kind: string, initialState: unknown) => {
+    const bucket = getOrCreateBucket(sessionId);
+    const existing = bucket.tabs.find((tab) => tab.kind === kind);
+    if (existing) {
+      bucket.activeTabId = existing.id;
+      return existing;
+    }
+    const created = { id: `${kind}-${sessionId}`, kind, state: initialState };
+    bucket.tabs.push(created);
+    bucket.activeTabId = created.id;
+    return created;
+  }),
+  patchTabState: vi.fn(async (sessionId: string, tabId: string, updater: (current: unknown) => unknown) => {
+    const bucket = getOrCreateBucket(sessionId);
+    const tab = bucket.tabs.find((item) => item.id === tabId);
+    if (tab) {
+      tab.state = updater(tab.state);
+    }
+  }),
+  setActiveTab: vi.fn(async (sessionId: string, tabId: string | null) => {
+    const bucket = getOrCreateBucket(sessionId);
+    bucket.activeTabId = tabId;
+  }),
+  subscribe: vi.fn(() => () => undefined),
+}));
+
+vi.mock('../../globalTabs', () => ({
+  setActiveGlobalTabId: (...args: unknown[]) => mocks.setActiveGlobalTabId(...args),
+}));
+
+vi.mock('../sidebarCommands', () => ({
+  requestRightSidebarVisibility: (...args: unknown[]) => mocks.requestRightSidebarVisibility(...args),
+}));
+
+import {
+  ensureBotGlanceOverviewTab,
+  openBotGlanceTab,
+  resetBotGlanceToOverview,
+  toggleBotGlanceTab,
+} from '../openBotGlanceTab';
+
+const bot = { id: 'bot-1', name: 'Filo' };
+
+describe('openBotGlanceTab', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.buckets.clear();
+  });
+
+  it('resets selectedTaskId to overview without opening a collapsed sidebar', async () => {
+    mocks.buckets.set('partner-1', {
+      hydrated: true,
+      activeTabId: 'bot-glance-partner-1',
+      tabs: [
+        {
+          id: 'bot-glance-partner-1',
+          kind: 'bot-glance',
+          state: {
+            botId: 'bot-1',
+            botName: 'Filo',
+            activeSubTab: 'overview',
+            selectedTaskId: 'task-42',
+            selectedTaskDeviceId: 'dev-1',
+          },
+        },
+      ],
+    });
+
+    await resetBotGlanceToOverview('partner-1');
+
+    const tab = mocks.buckets.get('partner-1')?.tabs[0];
+    expect(tab?.state).toMatchObject({
+      activeSubTab: 'overview',
+      selectedTaskId: null,
+      selectedTaskDeviceId: null,
+    });
+    expect(mocks.requestRightSidebarVisibility).not.toHaveBeenCalled();
+  });
+
+  it('creates an overview glance tab when switching to an empty partner bucket without requesting visibility', async () => {
+    mocks.buckets.set('partner-empty', { hydrated: false, tabs: [], activeTabId: null });
+
+    const createdId = await ensureBotGlanceOverviewTab({
+      sessionId: 'partner-empty',
+      bot,
+      cloudHome: false,
+    });
+
+    expect(createdId).toBe('bot-glance-partner-empty');
+    expect(mocks.buckets.get('partner-empty')?.tabs[0]?.state).toMatchObject({
+      botId: 'bot-1',
+      activeSubTab: 'overview',
+      selectedTaskId: null,
+    });
+    expect(mocks.requestRightSidebarVisibility).not.toHaveBeenCalled();
+  });
+
+  it('preserves existing tabs when ensureBotGlanceOverviewTab runs for a partner with tabs', async () => {
+    mocks.buckets.set('partner-busy', {
+      hydrated: true,
+      activeTabId: 'bot-glance-partner-busy',
+      tabs: [
+        {
+          id: 'bot-glance-partner-busy',
+          kind: 'bot-glance',
+          state: { botId: 'bot-1', activeSubTab: 'overview', selectedTaskId: 'task-9' },
+        },
+      ],
+    });
+
+    const createdId = await ensureBotGlanceOverviewTab({
+      sessionId: 'partner-busy',
+      bot,
+    });
+
+    expect(createdId).toBeNull();
+    expect(mocks.buckets.get('partner-busy')?.tabs[0]?.state).toMatchObject({
+      selectedTaskId: 'task-9',
+    });
+  });
+
+  it('passes partnerScope on open and close visibility requests and opens overview from collapsed toggle', async () => {
+    mocks.buckets.set('partner-2', {
+      hydrated: true,
+      activeTabId: 'bot-glance-partner-2',
+      tabs: [
+        {
+          id: 'bot-glance-partner-2',
+          kind: 'bot-glance',
+          state: { botId: 'bot-1', activeSubTab: 'overview', selectedTaskId: 'stale-task' },
+        },
+      ],
+    });
+
+    await toggleBotGlanceTab({
+      sessionId: 'partner-2',
+      bot,
+      rightSidebarCollapsed: true,
+    });
+
+    expect(mocks.buckets.get('partner-2')?.tabs[0]?.state).toMatchObject({
+      activeSubTab: 'overview',
+      selectedTaskId: null,
+    });
+    expect(mocks.requestRightSidebarVisibility).toHaveBeenCalledWith('open', {
+      sessionId: 'partner-2',
+      userInitiated: true,
+      partnerScope: true,
+    });
+
+    mocks.requestRightSidebarVisibility.mockClear();
+    await toggleBotGlanceTab({
+      sessionId: 'partner-2',
+      bot,
+      rightSidebarCollapsed: false,
+    });
+    expect(mocks.requestRightSidebarVisibility).toHaveBeenCalledWith('close', {
+      sessionId: 'partner-2',
+      userInitiated: true,
+      partnerScope: true,
+    });
+
+    mocks.requestRightSidebarVisibility.mockClear();
+    await openBotGlanceTab({
+      sessionId: 'partner-2',
+      bot,
+      selectedTaskId: 'task-7',
+    });
+    expect(mocks.requestRightSidebarVisibility).toHaveBeenCalledWith('open', {
+      sessionId: 'partner-2',
+      userInitiated: true,
+      partnerScope: true,
+    });
+  });
+});

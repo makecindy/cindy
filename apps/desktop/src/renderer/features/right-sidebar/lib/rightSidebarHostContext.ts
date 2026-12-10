@@ -13,6 +13,7 @@ export interface RightSidebarHostBridge {
       initialCollapsed?: boolean;
       writeInitialCollapsedRecord?: boolean;
       subagentsAvailable?: boolean;
+      partnerScope?: boolean;
     },
   ) => void;
   setWorkdir: (

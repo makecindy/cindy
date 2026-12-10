@@ -122,8 +122,61 @@ export async function openBotGlanceTab(opts: OpenBotGlanceTabOptions): Promise<s
     await setActiveTab(sessionId, tabId);
   }
   setActiveGlobalTabId(null);
-  requestRightSidebarVisibility('open', { sessionId, userInitiated });
+  requestRightSidebarVisibility('open', { sessionId, userInitiated, partnerScope: true });
   return tabId;
+}
+
+export async function resetBotGlanceToOverview(sessionId: string): Promise<void> {
+  if (!sessionId) return;
+  const bucketBefore = getBucket(sessionId);
+  if (!bucketBefore.hydrated) {
+    await ensureHydrated(sessionId);
+  }
+  const bucket = getBucket(sessionId);
+  const existing = bucket.tabs.find((tab) => tab.kind === 'bot-glance');
+  if (!existing) return;
+  const current = hydrateBotGlanceTabState(existing.state);
+  if (!current.selectedTaskId && !current.selectedTaskDeviceId) return;
+  await patchTabState(sessionId, existing.id, (raw) => ({
+    ...hydrateBotGlanceTabState(raw),
+    activeSubTab: 'overview',
+    selectedTaskId: null,
+    selectedTaskDeviceId: null,
+  }));
+}
+
+export async function ensureBotGlanceOverviewTab(
+  opts: Omit<OpenBotGlanceTabOptions, 'selectedTaskId' | 'selectedTaskDeviceId' | 'userInitiated'>,
+): Promise<string | null> {
+  const { sessionId, bot, cloudHome } = opts;
+  if (!sessionId) return null;
+  const bucketBefore = getBucket(sessionId);
+  if (!bucketBefore.hydrated) {
+    await ensureHydrated(sessionId);
+  }
+  const bucket = getBucket(sessionId);
+  if (bucket.tabs.length > 0) return null;
+  const initialState: BotGlanceTabState = {
+    botId: bot.id,
+    botName: bot.name,
+    templateId: bot.templateId,
+    deviceId: bot.deviceId,
+    deviceName: bot.deviceName,
+    avatar: bot.avatar,
+    avatarColor: bot.avatarColor,
+    ...(cloudHome !== undefined ? { cloudHome } : {}),
+    activeSubTab: 'overview',
+    selectedTaskId: null,
+    selectedTaskDeviceId: null,
+  };
+  const tab = await addOrFocusSingletonTab(sessionId, 'bot-glance', initialState);
+  await patchTabState(sessionId, tab.id, (current) => ({
+    ...hydrateBotGlanceTabState(current),
+    ...initialState,
+  }));
+  await setActiveTab(sessionId, tab.id);
+  setActiveGlobalTabId(null);
+  return tab.id;
 }
 
 export async function toggleBotGlanceTab(opts: {
@@ -152,7 +205,7 @@ export async function toggleBotGlanceTab(opts: {
       }));
       return;
     }
-    requestRightSidebarVisibility('close', { sessionId, userInitiated: true });
+    requestRightSidebarVisibility('close', { sessionId, userInitiated: true, partnerScope: true });
     return;
   }
 
@@ -160,7 +213,7 @@ export async function toggleBotGlanceTab(opts: {
     sessionId,
     bot,
     cloudHome,
-    selectedTaskId: undefined,
+    selectedTaskId: null,
     userInitiated: true,
   });
 }
