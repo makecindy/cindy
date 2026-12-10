@@ -1114,7 +1114,7 @@ SECTION 2: npm packages (603 packages)
 - negotiator@0.6.4 — MIT — https://github.com/jshttp/negotiator
 - negotiator@1.0.0 — MIT — https://github.com/jshttp/negotiator
 - node-fetch@2.7.0 — MIT — https://github.com/bitinn/node-fetch
-- node-forge@1.4.0 — BSD-3-Clause — https://github.com/digitalbazaar/forge
+- node-forge@1.4.4 — BSD-3-Clause — https://github.com/digitalbazaar/forge
 - node-int64@0.4.0 — MIT — https://github.com/broofa/node-int64
 - node-releases@2.0.51 — MIT — https://github.com/chicoxyzzy/node-releases
 - noxcturnal@0.1.12 — MIT — https://github.com/expo/noxcturnal
@@ -6657,7 +6657,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[152] Applies to: npm:node-forge@1.4.0
+[152] Applies to: npm:node-forge@1.4.4
 ------------------------------------------------------------------------------
 You may use the Forge project under the terms of either the BSD License or the
 GNU General Public License (GPL) Version 2.

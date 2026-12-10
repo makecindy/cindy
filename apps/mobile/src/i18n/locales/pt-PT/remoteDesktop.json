@@ -85,6 +85,7 @@
   "connecting": "A ligar…",
   "reconnecting": "A restabelecer a ligação…",
   "connectionTimeout": "A ligação excedeu o tempo limite. Verifique a rede e se o computador está online e volte a ligar.",
+  "lockScreenServiceRequired": "O computador com Windows está bloqueado e «Controlo do ecrã de bloqueio» não está ativo (é necessário voltar a autorizar após atualizar ou reiniciar o Cindy). Desbloqueie primeiro o computador, volte a autorizar «Controlo do ecrã de bloqueio» no Cindy em «Definições → Ligação remota → Ambiente de trabalho remoto» e volte a ligar.",
   "screenNotRunning": "O dispositivo está desligado. Inicie-o no computador e volte a ligar.",
   "liveScreenTitle": "Ecrã do dispositivo",
   "liveScreenConnecting": "A ligar ao ecrã do dispositivo…",
