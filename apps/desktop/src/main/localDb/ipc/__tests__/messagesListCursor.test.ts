@@ -126,8 +126,8 @@ import {
   updateMessageContent,
 } from '../messages';
 
-function createDb(): Database.Database {
-  const sqlite = new Database(':memory:');
+function createDb(verbose?: (sql: unknown) => void): Database.Database {
+  const sqlite = new Database(':memory:', { verbose });
   sqlite.exec(`
     CREATE TABLE sessions (
       id TEXT PRIMARY KEY,
@@ -542,6 +542,144 @@ describe('local-db:messages:list cursor', () => {
     } finally { sqlite.close(); }
   });
 
+  it('seeks into the session index for each batch of receipts and errors', async () => {
+    async function measure(count: number) {
+      const statements: string[] = [];
+      const sqlite = createDb(query => { if (typeof query === 'string') statements.push(query); });
+      try {
+        sqlite.exec(
+          "CREATE INDEX idx_messages_session_created ON messages(session_id, created_at);" +
+          "CREATE INDEX idx_messages_rewind_at ON messages(rewind_at);" +
+          "CREATE INDEX idx_messages_created_at ON messages(created_at, id);" +
+          "CREATE INDEX idx_messages_active_error_tail ON messages(session_id, created_at) WHERE role = 'error' AND rewind_at IS NULL;"
+        );
+        const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+        sqlite.transaction(() => {
+          add.run('old', 'old', 'user', 'Keep labels.', 1, JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Keep labels.' }));
+          add.run('card', 'card', 'ask_user', '{"status":"answered","question":"Which?","reply":"Blue."}', 1,
+            JSON.stringify({ autoReviewUserText: { text: 'Blue.', acceptedAt: 5 } }));
+          for (let index = 0; index < count; index++) add.run('e' + index, 'e' + index, 'error', 'timeout', index < count / 2 ? 2 : 3, null);
+          for (let index = 0; index < 2000; index++) add.run('t' + index, 't' + index, 'tool_result', 'ok', 4, null);
+        })();
+        statements.length = 0;
+        const page = await readReplayHistoryPage('s1');
+        expect(page.messages.some(row => row.clientId === 'old')).toBe(true);
+        const batches = statements.filter(query => query.startsWith('select') && (query.includes('and json_valid("messages"."agent_meta")') || query.includes(`"messages"."role" = 'error'`)));
+        let visits = 0;
+        sqlite.function('count_visit', () => { visits++; return 1; });
+        const plans = new Set<string>();
+        for (const query of batches) {
+          const plan = sqlite.prepare('EXPLAIN QUERY PLAN ' + query).all() as { detail: string }[];
+          for (const row of plan) plans.add(row.detail);
+          sqlite.prepare(query.replace(' where ', ' where count_visit() AND ')).all();
+        }
+        return { visits, batches: batches.length, plans: [...plans] };
+      } finally { sqlite.close(); }
+    }
+    const small = await measure(512);
+    const large = await measure(1024);
+    expect(small.visits).toBeGreaterThanOrEqual(1024);
+    expect(large.visits).toBeLessThan(small.visits * 2.2);
+    for (const { plans, batches } of [small, large]) {
+      expect(batches).toBeGreaterThan(10);
+      expect(plans.join(' ')).toContain('created_at=? AND rowid<?');
+      expect(plans.join(' ')).toContain('created_at<?');
+      expect(plans.join(' ')).not.toMatch(/SCAN messages|TEMP B-TREE/);
+    }
+  });
+
+  it('retains decisions accepted before the replay page alongside a later direct input', async () => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const receipt = (text: string) => JSON.stringify({ autoReviewUserText: { text, acceptedAt: 2 } });
+      sqlite.transaction(() => {
+        add.run('old', 'old', 'user', 'Old request.', 1, JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Old request.' }));
+        add.run('question', 'question', 'ask_user', JSON.stringify({ status: 'answered', question: 'Which tree?', reply: 'Only staging.' }), 1, receipt('Only staging.'));
+        add.run('plan', 'plan', 'plan_review', JSON.stringify({ status: 'approved', plan: 'Keep the backups.' }), 1, receipt('Keep the backups.'));
+        for (let index = 0; index < 2000; index++) add.run('tool-' + index, 'tool-' + index, 'tool_result', 'ok', 3, null);
+        add.run('direct', 'direct', 'user', 'Latest input.', 4, JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Latest input.' }));
+      })();
+      const prepare = vi.spyOn(sqlite, 'prepare');
+      const page = await readAgentHandoffHistoryPage('s1', { role: 'replay', limit: 2000 });
+      const handoff = buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B', sqlTruncated: !page.complete });
+      expect(handoff).toContain('Latest input.');
+      expect(handoff).not.toContain('Old request.');
+      expect(handoff.match(/Only staging[.]/g)).toHaveLength(1);
+      expect(handoff.match(/Keep the backups[.]/g)).toHaveLength(1);
+      expect(prepare.mock.calls.some(([query]) => query.includes('and json_valid("messages"."agent_meta")'))).toBe(false);
+      add.run('stop', 'stop', 'error', '{"reason":"provider-safety-refusal"}', 2, null);
+      const stopped = await readReplayHistoryPage('s1');
+      const afterRefusal = buildHandoffText(stopped.messages, { fromLabel: 'A', toLabel: 'B', sqlTruncated: !stopped.complete });
+      expect(afterRefusal).toContain('Latest input.');
+      expect(afterRefusal).not.toMatch(/Only staging|Keep the backups/);
+    } finally { sqlite.close(); }
+  });
+
+  it.each([true, false])('verifies off-page acceptance receipts when rewinding (same-ms receipts: %s)', async valid => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const direct = (text: string, at: number) => add.run(text, text, 'user', text, at,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: text }));
+      const card = (id: string, role: 'ask_user' | 'plan_review', meta: string | null) => add.run(id, id, role,
+        JSON.stringify(role === 'ask_user' ? { status: 'answered', question: 'Where?', reply: id } : { status: 'approved', plan: id }), 10, meta);
+      const receipt = (text: string, acceptedAt: number | string) => JSON.stringify({ autoReviewUserText: { text, acceptedAt } });
+      sqlite.transaction(() => {
+        direct('Obsolete request.', 1);
+        if (valid) {
+          card('Use staging.', 'ask_user', receipt('Use staging.', 10));
+          card('Keep backups.', 'plan_review', receipt('Keep backups.', 10));
+        } else {
+          card('Missing receipt.', 'ask_user', null);
+          card('Invalid timestamp.', 'plan_review', receipt('Invalid timestamp.', '10'));
+          card('At cutoff.', 'ask_user', receipt('At cutoff.', 40));
+          card('After cutoff.', 'plan_review', receipt('After cutoff.', 41));
+        }
+        for (let index = 0; index < 2000; index++) add.run('tool-' + index, 'tool-' + index, 'tool_result', 'ok', 20, null);
+        direct('Current request.', 30);
+      })();
+      const prepare = vi.spyOn(sqlite, 'prepare');
+      const page = await readReplayHistoryPage('s1', { createdAt: 40, rowid: 1 });
+      expect(page.complete).toBe(false);
+      const handoff = buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B', sqlTruncated: !page.complete });
+      expect(handoff).toContain('Current request.');
+      expect(handoff).not.toMatch(/Obsolete request|Missing receipt|Invalid timestamp|At cutoff|After cutoff/);
+      expect(handoff.match(/Use staging[.]/g) ?? []).toHaveLength(valid ? 1 : 0);
+      expect(handoff.match(/Keep backups[.]/g) ?? []).toHaveLength(valid ? 1 : 0);
+      expect(prepare.mock.calls.some(([query]) => query.includes('and json_valid("messages"."agent_meta")'))).toBe(false);
+      expect(prepare.mock.calls).toHaveLength(valid ? 6 : 3);
+    } finally { sqlite.close(); }
+  });
+
+  it('pairs only the delivered off-page answer alongside the current input at rewind', async () => {
+    const sqlite = createDb();
+    try {
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const direct = (id: string, text: string, at: number) => add.run(id, id, 'user', text, at,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: text }));
+      sqlite.transaction(() => {
+        direct('old', 'Obsolete request.', 1);
+        for (const [id, reply] of [['colors', 'Alphabetically.'], ['other', 'Unrelated answer.']]) {
+          add.run(id, id, 'ask_user', JSON.stringify({ status: 'answered', requestId: id, question: 'How to sort?', reply }), 10, null);
+        }
+        add.run('plan', 'plan', 'plan_review', JSON.stringify({ status: 'approved', plan: 'Unverified plan.' }), 10, null);
+        for (let index = 0; index < 2000; index++) add.run('tool-' + index, 'tool-' + index, 'tool_result', 'ok', 20, null);
+        direct('current', 'Current request.', 30);
+        direct('question-reply:answered:colors:a', 'Delivery envelope.', 31);
+      })();
+      const prepare = vi.spyOn(sqlite, 'prepare');
+      const page = await readReplayHistoryPage('s1', { createdAt: 40, rowid: 1 });
+      expect(page.complete).toBe(false);
+      const handoff = buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B', sqlTruncated: !page.complete });
+      expect(handoff.match(/Alphabetically[.]/g) ?? []).toHaveLength(1);
+      expect(handoff.match(/Current request[.]/g) ?? []).toHaveLength(1);
+      expect(handoff).not.toMatch(/Unverified plan|Unrelated answer|Obsolete request|Delivery envelope/);
+      expect(page.messages.some(row => row.clientId === 'plan' || row.clientId === 'other')).toBe(false);
+      expect(prepare.mock.calls.some(([query]) => query.includes('and json_valid("messages"."agent_meta")'))).toBe(false);
+    } finally { sqlite.close(); }
+  });
+
   it('restores blocking question and plan decisions by acceptance time without a delivery row', async () => {
     const sqlite = createDb();
     try {
@@ -610,7 +748,7 @@ describe('local-db:messages:list cursor', () => {
       const prepare = vi.spyOn(sqlite, 'prepare');
       const page = await readReplayHistoryPage('s1');
       expect(page.complete).toBe(false);
-      expect(prepare.mock.calls).toHaveLength(4);
+      expect(prepare.mock.calls).toHaveLength(withDirectInput ? 7 : 4);
       const handoff = buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B' });
       expect(handoff.match(/Alphabetically[.]/g)).toHaveLength(1);
       expect(handoff.includes('Keep the labels.')).toBe(withDirectInput);
@@ -746,7 +884,7 @@ describe('local-db:messages:list cursor', () => {
       const ports = { getMaker: () => ({ getSessionMeta: vi.fn(), getSession: vi.fn(), closeSession: vi.fn() }),
         resolveHandoffWindow: vi.fn(), setLastAssistantTranscriptUuid: vi.fn() };
       const reset = await buildNativeContextReset(ports, 's1', { agentKind: 'codex', targetCreatedAt: 2, targetRowid: Number(boundary.lastInsertRowid) });
-      expect(prepare.mock.calls).toHaveLength(toolCount === 1999 ? 2 : 5);
+      expect(prepare.mock.calls).toHaveLength(toolCount === 1999 ? 2 : 6);
       const marker = JSON.parse(reset.markerContent);
       const coverage = toolCount === 1999 ? 'complete' : 'condensed';
       expect(marker.handoffCoverage).toBe(coverage);
