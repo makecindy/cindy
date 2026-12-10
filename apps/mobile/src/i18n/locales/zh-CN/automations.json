@@ -102,6 +102,22 @@
     "intervalHourChip": "{{count}} 小时"
   },
   "presentation": {
+    "executor": {
+      "title": "执行体",
+      "unsupported": "这台电脑暂不支持查看执行体状态",
+      "restarts": "已重启 {{count}} 次",
+      "states": {
+        "starting": "启动中",
+        "running": "运行中",
+        "restarting": "重启中",
+        "unresponsive": "无响应",
+        "circuit_open": "已熔断",
+        "ended": "已结束",
+        "stopping": "停止中",
+        "stopped": "已停止",
+        "unknown": "未知"
+      }
+    },
     "delete": {
       "noSessions": "没有找到由它生成的任务。",
       "sessions": "共关联 {{count}} 个已生成的任务，删除自动化不会删除这些任务。",

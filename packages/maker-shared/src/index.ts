@@ -3,6 +3,7 @@ export * from './appIcons.js';
 export * from './projectSymbolIcons.js';
 export * from './agentInputProjection.js';
 export * from './agentTask.js';
+export * from './residentExecutor.js';
 export * from './branding.js';
 export * from './brandIdentity.js';
 export * from './commandIntent.js';
@@ -77,6 +78,7 @@ export * from './externalLink.js';
 export * from './taskTags';
 
 export * from './workingStatus.js';
+export * from './schedulerTaskTools.js';
 export * from './runningTokenRateHistory.js';
 export * from './generationTrace.js';
 export * from './userBubbleAppearance.js';

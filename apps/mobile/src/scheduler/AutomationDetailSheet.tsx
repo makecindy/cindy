@@ -62,7 +62,12 @@ import {
   type ThemeColors,
 } from '@/theme';
 import { automationsPresentationLocalizer } from './automationsLocalizer';
-import { automationStatusTone, type HostedAutomationItem } from './automationsModel';
+import {
+  automationStatusTone,
+  deriveAutomationExecutor,
+  formatExecutorUptime,
+  type HostedAutomationItem,
+} from './automationsModel';
 
 const PROMPT_COLLAPSED_LINES = 4;
 const PROMPT_COLLAPSE_CHAR_THRESHOLD = 120;
@@ -296,6 +301,13 @@ function AutomationDetailList({
     [schedule, runs],
   );
   const tone = automationStatusTone(schedule.status, isRunning);
+  const executor = useMemo(
+    () => deriveAutomationExecutor(schedule),
+    [schedule.lifecycle, schedule.residentExecutor],
+  );
+  const executorUptime = executor?.supported
+    ? formatExecutorUptime(executor.startedAt, Date.now(), t)
+    : null;
   const isProjectManaged = schedule.source === 'project';
   const canToggle = schedule.status !== 'expired';
   const promptCollapsible = Boolean(schedule.prompt && isPromptCollapsible(schedule.prompt));
@@ -566,7 +578,22 @@ function AutomationDetailList({
                 </View>
               </>
             ) : null}
-            {schedule.groupDelivery ? (
+            {executor ? (
+          <>
+            <View style={styles.divider} />
+            <View style={styles.labeledRow}>
+              <Text style={styles.labeledTitle}>{t('automations.presentation.executor.title')}</Text>
+              <Text style={styles.labeledValue} numberOfLines={2} testID="automations.detail.executor">
+                {executor.supported ? t(`automations.presentation.executor.states.${executor.state}`) : t('automations.presentation.executor.unsupported')}
+                {executorUptime ? ` · ${executorUptime}` : ''}
+                {executor.supported && executor.restartCount > 0
+                  ? ` · ${t('automations.presentation.executor.restarts', { count: executor.restartCount })}`
+                  : ''}
+              </Text>
+            </View>
+          </>
+        ) : null}
+        {schedule.groupDelivery ? (
               <>
                 {schedule.timezone || schedule.workingDir || schedule.prompt || (schedule.summaryOnly && (detailLoading || detailError)) ? (
                   <View style={styles.divider} />
@@ -643,6 +670,8 @@ function AutomationDetailList({
       promptExpanded,
       runNowDisabled,
       runsError,
+      executor,
+      executorUptime,
       schedule.groupDelivery,
       schedule.prompt,
       schedule.status,

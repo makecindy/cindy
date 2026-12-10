@@ -21480,6 +21480,44 @@
     "ultra": "Ultra"
   },
   "scheduler": {
+    "resident": {
+      "label": "Eksekutor",
+      "stateAria": "Status eksekutor: {{status}}",
+      "uptime": "Berjalan {{duration}}",
+      "restarts": "{{count}} kali mulai ulang",
+      "memory": "Memori {{mb}} MB",
+      "restart": "Mulai ulang eksekutor",
+      "logShow": "Lihat log",
+      "logHide": "Sembunyikan log",
+      "logTitle": "Log terbaru",
+      "logEmpty": "Belum ada keluaran",
+      "logUnavailable": "Log tidak dapat dibaca",
+      "restartMarker": "Mulai ulang #{{count}}",
+      "notificationTitle": "Eksekutor berhenti setelah gagal berulang",
+      "notificationBody": "Keluar abnormal berulang kali menghentikan mulai ulang otomatis. Akan mencoba lagi setelah jeda; Anda juga dapat memulainya ulang secara manual di halaman detail.",
+      "state": {
+        "starting": "Memulai",
+        "running": "Berjalan",
+        "restarting": "Memulai ulang",
+        "unresponsive": "Tidak merespons",
+        "circuit_open": "Berhenti setelah gagal",
+        "ended": "Selesai",
+        "stopping": "Menghentikan",
+        "stopped": "Berhenti",
+        "unknown": "Tidak diketahui"
+      },
+      "desc": {
+        "starting": "Eksekutor sedang dimulai.",
+        "running": "Eksekutor berjalan dan menunggu atau memproses peristiwa.",
+        "restarting": "Keluar abnormal dan sedang memulai ulang otomatis.",
+        "unresponsive": "Eksekutor telah keluar dan belum pulih.",
+        "circuit_open": "Terlalu banyak keluar abnormal. Tunggu jeda atau mulai ulang secara manual.",
+        "ended": "Otomasi kedaluwarsa karena skripnya selesai sendiri.",
+        "stopping": "Eksekutor sedang dihentikan.",
+        "stopped": "Otomasi dinonaktifkan.",
+        "unknown": "Status eksekutor tidak tersedia."
+      }
+    },
     "feishuConfirm": "Konfirmasi pengiriman hasil berikutnya ke {{name}}",
     "feishuUnavailable": "Hasil tetap di komputer ini. Periksa koneksi Feishu dan percakapan yang ditautkan.",
     "feishuConfirmChanged": "Rencana atau tautannya berubah. Buka kembali detail untuk mengonfirmasi.",
@@ -21864,8 +21902,25 @@
         "agent": "Tugas AI",
         "script": "Hanya skrip"
       },
+      "lifecycle": {
+        "projectWorkspaceRequired": "Skrip yang berjalan terus memerlukan folder proyek. Pilih ruang kerja proyek lebih dulu.",
+        "label": "Siklus hidup",
+        "oneshot": "Sekali jalan",
+        "resident": "Menetap",
+        "residentTitle": "Biarkan skrip tetap berjalan dan pantau detaknya",
+        "residentRequiresScript": "Hanya untuk otomasi skrip (rilis pertama)",
+        "oneshotHint": "Sekali jalan dimulai saat dipicu dan berakhir setelah selesai.",
+        "residentHint": "Mode menetap menjaga skrip tetap berjalan dan memulainya ulang saat detak berhenti.",
+        "heartbeatHint": "Kolom kosong memakai nilai bawaan (interval 10 dtk, batas 60 dtk). Batas harus lebih lama dari interval.",
+        "heartbeatInterval": "Interval detak (dtk)",
+        "heartbeatTimeout": "Batas tanpa respons (dtk)",
+        "triggerCollapsed": "Pemicu hanya membangunkan skrip menetap yang berhenti. Jika tidak perlu dibangunkan, biarkan jadwal pengganti.",
+        "scriptOnly": "Mode menetap hanya mendukung skrip.",
+        "heartbeatTimeoutTooSmall": "Batas tanpa respons harus lebih lama dari interval detak."
+      },
       "script": {
         "protocolSummary": "stdout harus menulis satu objek JSON cindy-script/1 lengkap per baris (JSONL); type hanya boleh call atau complete. Tulis log biasa ke stderr, dan skrip harus selalu berakhir dengan satu frame complete.",
+        "residentProtocolSummary": "Skrip yang berjalan terus dimulai sekali dan tetap hidup: kirim frame ready dengan lifecycle resident, lalu frame heartbeat pada interval yang dinyatakan, jawab setiap frame event dengan event_result, dan keluar hanya setelah host mengirim stop lalu Anda mengirim complete. Log biasa ditulis ke stderr.",
         "protocolCapabilities": "Saat memakai kemampuan yang diizinkan, skrip juga harus membaca frame JSONL start dan call_result dari host di stdin, lalu menunggu hasil setiap panggilan sebelum melanjutkan atau menulis complete.",
         "protocolExample": "Lihat contoh Python minimal tanpa kemampuan",
         "command": "Perintah skrip",

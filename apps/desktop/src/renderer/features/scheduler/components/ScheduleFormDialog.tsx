@@ -132,6 +132,30 @@ print(json.dumps({
     "resultText": "done"
 }))`;
 
+const SCRIPT_PROTOCOL_RESIDENT_PYTHON_EXAMPLE = `import json, sys, threading, time
+
+def send(frame):
+    print(json.dumps(frame), flush=True)
+
+def heartbeat():
+    while True:
+        time.sleep(10)
+        send({"protocol": "cindy-script/1", "type": "heartbeat"})
+
+send({"protocol": "cindy-script/1", "type": "ready",
+      "lifecycle": "resident", "heartbeatIntervalMs": 10000})
+threading.Thread(target=heartbeat, daemon=True).start()
+
+for line in sys.stdin:
+    frame = json.loads(line)
+    if frame.get("type") == "stop":
+        break
+    if frame.get("type") == "event":
+        send({"protocol": "cindy-script/1", "type": "event_result",
+              "seq": frame["seq"], "ok": True, "summary": frame["trigger"]})
+
+send({"protocol": "cindy-script/1", "type": "complete"})`;
+
 const UTILITY_ATTEMPT_REASON_KEY: Record<UtilityTextAttemptReason, string> = {
   unsupported_transport: 'unsupportedTransport',
   agent_unavailable: 'agentUnavailable',
@@ -359,6 +383,7 @@ export function ScheduleFormDialog({
   const projectWorkingDir = editProjectSchedule ? (initial?.workingDir ?? null) : null;
   const isTemplateMode = mode === 'gallery' || !!selectedTemplate;
   const isScriptMode = (form.executionMode ?? 'agent') === 'script';
+  const isResidentMode = form.lifecycle === 'resident';
   const promptVoice = useFieldVoiceInput({
     draftKey: `schedule-prompt:${open}:${initial?.id ?? 'new'}:${isScriptMode}`,
     inputElementKey: promptExpanded,
@@ -1360,12 +1385,49 @@ export function ScheduleFormDialog({
                           <SegmentedControl
                             aria-label={t('scheduler.editor.executionMode.label')}
                             value={form.executionMode ?? 'agent'}
-                            onValueChange={(mode) => setField('executionMode', mode)}
+                            onValueChange={(mode) => {
+                              setField('executionMode', mode);
+                              if (mode === 'agent') setField('lifecycle', 'oneshot');
+                            }}
                             options={(['agent', 'script'] as const).map((mode) => ({
                               value: mode,
                               label: t(`scheduler.editor.executionMode.${mode}`),
                             }))}
                           />
+                        </div>
+                      )}
+
+                      {!isProjectAutomationMode && (
+                        <div className="flex flex-col gap-1.5">
+                          <div className="flex items-center gap-2.5">
+                            <span className={FIELD_LABEL}>
+                              {t('scheduler.editor.lifecycle.label')}
+                            </span>
+                            <SegmentedControl
+                              aria-label={t('scheduler.editor.lifecycle.label')}
+                              value={form.lifecycle ?? 'oneshot'}
+                              onValueChange={(next) => {
+                                setField('lifecycle', next);
+                                if (next === 'resident') setField('workspaceKind', 'project');
+                              }}
+                              options={[
+                                { value: 'oneshot', label: t('scheduler.editor.lifecycle.oneshot') },
+                                {
+                                  value: 'resident',
+                                  label: t('scheduler.editor.lifecycle.resident'),
+                                  disabled: !isScriptMode,
+                                  title: isScriptMode
+                                    ? t('scheduler.editor.lifecycle.residentTitle')
+                                    : t('scheduler.editor.lifecycle.residentRequiresScript'),
+                                },
+                              ]}
+                            />
+                          </div>
+                          <p className="text-xs leading-[1.5] text-[var(--cmd-palette-item-meta)] dark:text-[var(--settings-section-desc)]">
+                            {isResidentMode
+                              ? t('scheduler.editor.lifecycle.residentHint')
+                              : t('scheduler.editor.lifecycle.oneshotHint')}
+                          </p>
                         </div>
                       )}
 
@@ -1522,7 +1584,11 @@ export function ScheduleFormDialog({
                               aria-hidden="true"
                             />
                             <div className="min-w-0 text-xs leading-[1.5] text-[var(--cmd-palette-item-meta)] dark:text-[var(--settings-section-desc)]">
-                              <p>{t('scheduler.editor.script.protocolSummary')}</p>
+                              <p>
+                                {isResidentMode
+                                  ? t('scheduler.editor.script.residentProtocolSummary')
+                                  : t('scheduler.editor.script.protocolSummary')}
+                              </p>
                               <p className="mt-1">
                                 {t('scheduler.editor.script.protocolCapabilities')}
                               </p>
@@ -1531,7 +1597,11 @@ export function ScheduleFormDialog({
                                   {t('scheduler.editor.script.protocolExample')}
                                 </summary>
                                 <pre className="mt-2 overflow-x-auto rounded-xl border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] p-3 font-mono text-11 leading-[1.5] text-[var(--settings-input-text)]">
-                                  <code>{SCRIPT_PROTOCOL_PYTHON_EXAMPLE}</code>
+                                  <code>
+                                    {isResidentMode
+                                      ? SCRIPT_PROTOCOL_RESIDENT_PYTHON_EXAMPLE
+                                      : SCRIPT_PROTOCOL_PYTHON_EXAMPLE}
+                                  </code>
                                 </pre>
                               </details>
                             </div>
@@ -1553,6 +1623,7 @@ export function ScheduleFormDialog({
                             <ProjectChip
                               value={form.workingDir}
                               workspaceKind="project"
+                              allowDialogue={!isResidentMode}
                               onChange={(value) => setField('workingDir', value)}
                               onChangeWorkspaceKind={() => undefined}
                               projectOptions={projectOptions}
@@ -1591,6 +1662,37 @@ export function ScheduleFormDialog({
                             onChange={(next) => setField('scriptCapabilities', next)}
                             deviceId={activeTargetDeviceId}
                           />
+                          {isResidentMode && (
+                            <div className="flex flex-col gap-2 border-t border-[var(--settings-input-border)] pt-3">
+                              <p className="text-xs leading-[1.5] text-[var(--cmd-palette-item-meta)] dark:text-[var(--settings-section-desc)]">
+                                {t('scheduler.editor.lifecycle.heartbeatHint')}
+                              </p>
+                              <div className="flex flex-wrap items-end gap-3">
+                                <label className="flex flex-col gap-1 text-xs text-[var(--cmd-palette-item-meta)] dark:text-[var(--settings-section-desc)]">
+                                  {t('scheduler.editor.lifecycle.heartbeatInterval')}
+                                  <input
+                                    type="number"
+                                    min="1"
+                                    value={form.residentHeartbeatSec ?? ''}
+                                    onChange={(e) => setField('residentHeartbeatSec', e.target.value)}
+                                    placeholder="10"
+                                    className="h-10 w-32 rounded-full border border-[var(--settings-input-border)] bg-transparent px-4 text-sm text-[var(--settings-input-text)] outline-none"
+                                  />
+                                </label>
+                                <label className="flex flex-col gap-1 text-xs text-[var(--cmd-palette-item-meta)] dark:text-[var(--settings-section-desc)]">
+                                  {t('scheduler.editor.lifecycle.heartbeatTimeout')}
+                                  <input
+                                    type="number"
+                                    min="1"
+                                    value={form.residentHeartbeatTimeoutSec ?? ''}
+                                    onChange={(e) => setField('residentHeartbeatTimeoutSec', e.target.value)}
+                                    placeholder="60"
+                                    className="h-10 w-32 rounded-full border border-[var(--settings-input-border)] bg-transparent px-4 text-sm text-[var(--settings-input-text)] outline-none"
+                                  />
+                                </label>
+                              </div>
+                            </div>
+                          )}
                         </div>
                       )}
                       {!isScriptMode && (
@@ -1643,8 +1745,14 @@ export function ScheduleFormDialog({
                         </div>
                       )}
                     </section>
+                    {isResidentMode && (
+                      <p className="text-xs leading-[1.5] text-[var(--cmd-palette-item-meta)] dark:text-[var(--settings-section-desc)]">
+                        {t('scheduler.editor.lifecycle.triggerCollapsed')}
+                      </p>
+                    )}
                     <section
                       aria-label={t('scheduler.editor.trigger.label')}
+                      hidden={isResidentMode}
                       className="flex shrink-0 flex-col gap-3 border-t border-[var(--border-default)] pt-4"
                     >
                       <div className="flex flex-wrap items-center gap-2.5">

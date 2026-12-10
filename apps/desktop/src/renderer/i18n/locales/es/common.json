@@ -21772,6 +21772,44 @@
     "ultra": "Ultra"
   },
   "scheduler": {
+    "resident": {
+      "label": "Ejecutor",
+      "stateAria": "Estado del ejecutor: {{status}}",
+      "uptime": "En marcha desde {{duration}}",
+      "restarts": "{{count}} reinicios",
+      "memory": "Memoria {{mb}} MB",
+      "restart": "Reiniciar ejecutor",
+      "logShow": "Ver registro",
+      "logHide": "Ocultar registro",
+      "logTitle": "Registro reciente",
+      "logEmpty": "Aún no hay salida",
+      "logUnavailable": "No se pudo leer el registro",
+      "restartMarker": "Reinicio n.º {{count}}",
+      "notificationTitle": "Ejecutor detenido tras varios fallos",
+      "notificationBody": "Varias salidas anómalas seguidas pausaron los reinicios automáticos. Reintentará tras el enfriamiento; también puede reiniciarlo manualmente en la página de detalles.",
+      "state": {
+        "starting": "Iniciando",
+        "running": "En ejecución",
+        "restarting": "Reiniciando",
+        "unresponsive": "Sin respuesta",
+        "circuit_open": "Detenido tras fallos",
+        "ended": "Finalizado",
+        "stopping": "Deteniendo",
+        "stopped": "Detenido",
+        "unknown": "Desconocido"
+      },
+      "desc": {
+        "starting": "El ejecutor se está iniciando.",
+        "running": "El ejecutor está en ejecución y espera o procesa eventos.",
+        "restarting": "Salió de forma anómala y se está reiniciando automáticamente.",
+        "unresponsive": "El ejecutor salió y aún no se ha recuperado.",
+        "circuit_open": "Demasiadas salidas anómalas. Espere el enfriamiento o reinícielo manualmente.",
+        "ended": "El script terminó por su cuenta y la automatización caducó.",
+        "stopping": "El ejecutor se está deteniendo.",
+        "stopped": "La automatización está desactivada.",
+        "unknown": "El estado del ejecutor no está disponible."
+      }
+    },
     "feishuConfirm": "Confirmar el envío de futuros resultados a {{name}}",
     "feishuUnavailable": "Los resultados quedan en este equipo. Comprueba la conexión de Feishu y el chat vinculado.",
     "feishuConfirmChanged": "El plan o su vínculo ha cambiado. Vuelve a abrir los detalles.",
@@ -22152,8 +22190,25 @@
         "agent": "Tarea de IA",
         "script": "Solo script"
       },
+      "lifecycle": {
+        "projectWorkspaceRequired": "Los scripts en ejecución continua necesitan una carpeta de proyecto. Elige primero un espacio de trabajo de proyecto.",
+        "label": "Ciclo de vida",
+        "oneshot": "Ejecución única",
+        "resident": "Permanente",
+        "residentTitle": "Mantener el script en ejecución y vigilar su latido",
+        "residentRequiresScript": "Solo para automatizaciones de script (primera versión)",
+        "oneshotHint": "La ejecución única arranca al activarse y termina al acabar.",
+        "residentHint": "El modo permanente mantiene el script en marcha y lo reinicia cuando el latido se detiene.",
+        "heartbeatHint": "Los campos vacíos usan los valores predeterminados (intervalo de 10 s, tiempo de espera de 60 s). El tiempo de espera debe superar el intervalo.",
+        "heartbeatInterval": "Intervalo de latido (s)",
+        "heartbeatTimeout": "Tiempo sin respuesta (s)",
+        "triggerCollapsed": "Los activadores solo despiertan un script permanente detenido. Si nunca necesitas despertarlo, deja el horario de relleno.",
+        "scriptOnly": "El modo permanente solo admite scripts.",
+        "heartbeatTimeoutTooSmall": "El tiempo sin respuesta debe superar el intervalo de latido."
+      },
       "script": {
         "protocolSummary": "stdout debe emitir un objeto JSON cindy-script/1 completo por línea (JSONL); type debe ser call o complete. Escribe los registros normales en stderr y termina siempre con una trama complete.",
+        "residentProtocolSummary": "Un script en ejecución continua arranca una vez y sigue vivo: envía un frame ready con lifecycle resident, luego un frame heartbeat en el intervalo declarado, responde cada frame event con event_result y sal solo después de que el host envíe stop y devuelvas complete. Los registros normales van a stderr.",
         "protocolCapabilities": "Al usar capacidades concedidas, el script también debe leer las tramas JSONL start y call_result del host desde stdin y esperar el resultado de cada llamada antes de continuar o emitir complete.",
         "protocolExample": "Ver ejemplo mínimo de Python sin capacidades",
         "command": "Comando del script",

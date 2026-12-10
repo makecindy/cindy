@@ -1,7 +1,14 @@
 import { z } from 'zod';
 
-import { EFFORT, EXECUTION_MODE, SCHEDULE_AGENT_KIND, SCRIPT_CAPABILITY } from './_enums.js';
-import { assertCronAndTimezoneValid, buildJsonResult, resolveGroupDeliveryInput, withScheduler } from './_shared.js';
+import { EFFORT, EXECUTION_MODE, SCHEDULE_AGENT_KIND, SCHEDULE_LIFECYCLE, SCRIPT_CAPABILITY } from './_enums.js';
+import {
+  assertCronAndTimezoneValid,
+  buildJsonResult,
+  residentConfigInputSchema,
+  resolveGroupDeliveryInput,
+  resolveResidentAdmission,
+  withScheduler,
+} from './_shared.js';
 import { classifySchedulerError } from './errors.js';
 import { isLocalDevice, runOnDevice, writeDeviceShape } from './_devices.js';
 import { schedulePrTriggerSchema, assertWebhookReceiverAvailable, webhookSourceSchema } from './_webhook.js';
@@ -27,6 +34,19 @@ export function registerScheduleUpdateTool(
       id: z.string().min(1).describe('Schedule id'),
       name: z.string().min(1).optional(),
       prompt: z.string().min(1).optional(),
+      lifecycle: z
+        .enum(SCHEDULE_LIFECYCLE)
+        .nullable()
+        .optional()
+        .describe(
+          '运行方式：oneshot / resident。切到 resident 时任务必须同时满足 executionMode="script"、有 scriptConfig.command 与 workingDir、无 preRunHook；' +
+            '切回 oneshot 不会动当前正在跑的执行体（下一次触发前生效）。传 null 等同 oneshot。',
+        ),
+      residentConfig: z
+        .object(residentConfigInputSchema)
+        .nullable()
+        .optional()
+        .describe('整体替换持续运行阈值（不是逐子字段合并），仅 lifecycle="resident" 生效。传 null 回到全部默认值，省略保持原值；约束同 schedule_create。改阈值会重启执行体'),
       cronExpr: z.string().min(1).optional(),
       intervalMs: z
         .number()
@@ -302,6 +322,31 @@ export function registerScheduleUpdateTool(
           const nextHook = Object.prototype.hasOwnProperty.call(input, 'preRunHook')
             ? input.preRunHook
             : existing.preRunHook;
+          const nextLifecycleRaw = Object.prototype.hasOwnProperty.call(input, 'lifecycle')
+            ? input.lifecycle
+            : existing.lifecycle;
+          if (nextLifecycleRaw === 'resident' || input.lifecycle === 'resident') {
+            const nextResidentConfig = Object.prototype.hasOwnProperty.call(input, 'residentConfig')
+              ? input.residentConfig
+              : existing.residentConfig;
+            const admission = resolveResidentAdmission({
+              lifecycle: 'resident',
+              residentConfig: nextResidentConfig,
+              executionMode: Object.prototype.hasOwnProperty.call(input, 'executionMode')
+                ? input.executionMode
+                : existing.executionMode,
+              workingDir: Object.prototype.hasOwnProperty.call(input, 'workingDir')
+                ? (input.workingDir ?? undefined)
+                : (existing.workingDir ?? undefined),
+              preRunHook: nextHook?.command,
+              script: Object.prototype.hasOwnProperty.call(input, 'scriptConfig')
+                ? input.scriptConfig?.command
+                : existing.scriptConfig?.command,
+            });
+            input = { ...input, lifecycle: 'resident', residentConfig: admission.residentConfig };
+          } else if (input.lifecycle === 'oneshot' || input.lifecycle === null) {
+            input = { ...input, lifecycle: 'oneshot', residentConfig: null };
+          }
           if (!nextHook?.command?.trim()) return input;
           if (!deps.hookScript?.stabilizeCommand) {
             throw new Error(

@@ -160,12 +160,15 @@ export type BackgroundCommandStartResult =
 
 export type BackgroundCommandReportRequest = SchedulerQueuedPromptRequest & {
   onSnapshotPersisted?: () => void;
+  commandPreview?: string;
 };
 
 export interface BackgroundCommandServiceDeps {
   enqueueReport: (
     req: BackgroundCommandReportRequest,
   ) => Promise<{ clientId: string } | { duplicate: true } | { retry: true }>;
+  closeReportInbox?: () => void;
+  pendingReportStatus?: () => BackgroundCommandPendingReport[];
   resolveLogDir: () => string;
   reportRetryDelayMs?: number;
   reportRetryMaxDelayMs?: number;
@@ -323,6 +326,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
     return deps.enqueueReport({
       sessionId: identity.sessionId,
       ...report,
+      commandPreview: identity.command.length > 120 ? `${identity.command.slice(0, 120)}…` : identity.command,
       inheritTargetPlanMode: true,
       origin: { kind: 'scheduler', scheduleId: `bgcmd:${identity.runId}`, scheduleName: '后台命令' },
       onAccepted: () => {},
@@ -519,6 +523,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
     if (!meta.sessionId || !meta.command || !meta.runId || !meta.logPath) {
       return void unlink(full).catch(() => {});
     }
+    if (meta.state === 'reported') return void unlink(full).catch(() => {});
     const durationMs = Math.max(0, now - (meta.startedAt ?? now));
     const preset:
       | { text: string; persistedContent: string }
@@ -879,7 +884,12 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         }),
       ]);
       if (outcome.kind === 'exit') {
-        reportSent = true;
+        try {
+          writeFileSync(metaPath, JSON.stringify({ ...record, state: 'reported' }), 'utf8');
+          reportSent = true;
+        } catch {
+          deps.logger.warn?.('[background-command] synchronous receipt flag write failed', { runId });
+        }
         return {
           ok: true,
           runId,
@@ -920,13 +930,14 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
             logPath: entry.logPath,
             active: entry.active,
           })),
-        pendingReports: [...pendingReports.values()],
+        pendingReports: [...pendingReports.values(), ...(deps.pendingReportStatus?.() ?? [])],
       };
     },
 
     dispose(): Promise<void> {
       if (disposal) return disposal;
       disposed = true;
+      deps.closeReportInbox?.();
       if (orphanPoll) clearInterval(orphanPoll);
       for (const stop of [...activeDeliveryTouches]) stop();
       const draining = [...running.values()].map(entry => {

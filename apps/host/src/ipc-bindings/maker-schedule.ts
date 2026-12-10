@@ -37,8 +37,11 @@ const SCHEDULE_FIELDS = {
   lastFiredAt: 'optional', lastFinishedAt: 'optional', nextFireAt: 'optional',
   expireAt: 'optional', scheduleRevision: 'optional',
   scriptConfig: 'optional', residentConfig: 'optional', prTrigger: 'optional', preRunHook: 'optional',
-  webhookTrigger: 'optional', preRunPlugin: 'optional',
+  webhookTrigger: 'optional', preRunPlugin: 'optional', residentExecutor: 'optional',
 } as const;
+const RESIDENT_EXECUTOR_FIELDS = { state: 'required', startedAt: 'optional', restartCount: 'optional' } as const;
+
+const RESIDENT_STATUS_FIELDS = { state: 'required', startedAt: 'required', restartCount: 'required', memoryMb: 'required', lastError: 'required', pid: 'required' } as const;
 
 const NOTIFY_FIELDS = { desktop: 'required', feishu: 'required', wecomGroup: 'optional' } as const;
 
@@ -116,11 +119,11 @@ export const MAKER_SCHEDULE_READ_REPLY_SCOPE = {
 } satisfies HostReplyScopeClaim;
 
 export const MAKER_SCHEDULE_RESULT_FIELDS = {
-  'maker:schedule:create': { result: SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS },
-  'maker:schedule:create:v2': { result: GROUP_SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS },
+  'maker:schedule:create': { result: SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS, 'result.residentExecutor': RESIDENT_EXECUTOR_FIELDS },
+  'maker:schedule:create:v2': { result: GROUP_SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS, 'result.residentExecutor': RESIDENT_EXECUTOR_FIELDS },
   'maker:schedule:feishu-delivery': { result: { state: 'required' } },
-  'maker:schedule:get': { result: SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS },
-  'maker:schedule:get:v2': { result: GROUP_SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS },
+  'maker:schedule:get': { result: SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS, 'result.residentExecutor': RESIDENT_EXECUTOR_FIELDS },
+  'maker:schedule:get:v2': { result: GROUP_SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS, 'result.residentExecutor': RESIDENT_EXECUTOR_FIELDS },
   'maker:schedule:get-runtime-state': {
     result: RUNTIME_FIELDS,
     'result.inFlightRuns[]': INFLIGHT_RUN_FIELDS,
@@ -134,8 +137,8 @@ export const MAKER_SCHEDULE_RESULT_FIELDS = {
     'result[]': { id: 'required', name: 'required', assistantEnabled: 'required', eligibleBuddies: 'required' },
     'result[].eligibleBuddies[]': { botId: 'required', name: 'required' },
   },
-  'maker:schedule:list': { 'result[]': SCHEDULE_FIELDS, 'result[].notify': NOTIFY_FIELDS },
-  'maker:schedule:list:v2': { 'result[]': GROUP_SCHEDULE_FIELDS, 'result[].notify': NOTIFY_FIELDS },
+  'maker:schedule:list': { 'result[]': SCHEDULE_FIELDS, 'result[].notify': NOTIFY_FIELDS, 'result[].residentExecutor': RESIDENT_EXECUTOR_FIELDS },
+  'maker:schedule:list:v2': { 'result[]': GROUP_SCHEDULE_FIELDS, 'result[].notify': NOTIFY_FIELDS, 'result[].residentExecutor': RESIDENT_EXECUTOR_FIELDS },
   'maker:schedule:list-templates': {
     'result[]': TEMPLATE_FIELDS,
     'result[].notify': NOTIFY_FIELDS,
@@ -152,11 +155,14 @@ export const MAKER_SCHEDULE_RESULT_FIELDS = {
     'result.runs[]': SIDEBAR_RUN_FIELDS,
     'result.inflightPolicies[]': POLICY_FIELDS,
   },
-  'maker:schedule:pause': { result: SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS },
-  'maker:schedule:resume': { result: SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS },
+  'maker:schedule:pause': { result: SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS, 'result.residentExecutor': RESIDENT_EXECUTOR_FIELDS },
+  'maker:schedule:resident-log': { result: { lines: 'required', restartMarkers: 'required' }, 'result.restartMarkers[]': { afterLine: 'required', count: 'required' } },
+  'maker:schedule:resident-restart': { result: RESIDENT_STATUS_FIELDS },
+  'maker:schedule:resident-status': { result: RESIDENT_STATUS_FIELDS },
+  'maker:schedule:resume': { result: SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS, 'result.residentExecutor': RESIDENT_EXECUTOR_FIELDS },
   'maker:schedule:run-now': { result: RUN_NOW_FIELDS },
-  'maker:schedule:update': { result: SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS },
-  'maker:schedule:update:v2': { result: GROUP_SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS },
+  'maker:schedule:update': { result: SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS, 'result.residentExecutor': RESIDENT_EXECUTOR_FIELDS },
+  'maker:schedule:update:v2': { result: GROUP_SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS, 'result.residentExecutor': RESIDENT_EXECUTOR_FIELDS },
 } as const satisfies HostIpcResultFields;
 
 function assertLocalAdmission(deps: MakerScheduleDeps, ctx: HostIpcHandlerContext, access: 'read' | 'write'): void {
@@ -259,6 +265,9 @@ const CHANNELS: readonly (readonly [string, 'read' | 'write'])[] = [
   ['maker:schedule:mark-run-read', 'write'],
   ['maker:schedule:mark-schedule-runs-read', 'write'],
   ['maker:schedule:pause', 'write'],
+  ['maker:schedule:resident-log', 'read'],
+  ['maker:schedule:resident-restart', 'write'],
+  ['maker:schedule:resident-status', 'read'],
   ['maker:schedule:resume', 'write'],
   ['maker:schedule:run-now', 'write'],
   ['maker:schedule:update', 'write'],

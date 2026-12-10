@@ -145,6 +145,7 @@ async function makeHarness(opts?: {
   listModels?: SchedulerMcpDeps['listModels'];
   captureCindyGroupDeliveryOwner?: SchedulerMcpDeps['captureCindyGroupDeliveryOwner'];
   resolveCallerCompanionBotId?: SchedulerMcpDeps['resolveCallerCompanionBotId'];
+  residentExecutor?: SchedulerMcpDeps['residentExecutor'];
   context?: Parameters<typeof createSchedulerMcpServer>[1];
 }): Promise<Harness> {
   const storage = new InMemoryStorage();
@@ -165,6 +166,7 @@ async function makeHarness(opts?: {
     listModels: opts?.listModels,
     captureCindyGroupDeliveryOwner: opts?.captureCindyGroupDeliveryOwner,
     resolveCallerCompanionBotId: opts?.resolveCallerCompanionBotId,
+    residentExecutor: opts?.residentExecutor,
     getScheduler: () => {
       if (opts?.schedulerNotReady) {
         throw new Error('scheduler not started');
@@ -281,6 +283,144 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     } finally { await h.cleanup(); }
   });
 
+  it('creates a resident schedule with merged thresholds and exposes the executor view on get/list', async () => {
+    await h.cleanup();
+    const statusFor = vi.fn(() => ({
+      state: 'ready', startedAt: 1_700_000_000_000, restartCount: 2, memoryMb: 512,
+      lastError: null, pid: 4242,
+    }));
+    h = await makeHarness({ residentExecutor: { statusFor, restart: vi.fn() } });
+    const caller = async (name: string, args: Record<string, unknown>) => {
+      const raw = await h.client.callTool({ name: 'call_tool', arguments: { name, args } });
+      const { envelope, isError } = parseToolResult(raw as { content: unknown[] });
+      if (!envelope.ok) throw new Error(`${name} -> ${JSON.stringify(envelope)}`);
+      expect(isError).toBe(false);
+      return envelope.data;
+    };
+    try {
+      const created = await caller('schedule_create', {
+        ...baseCreate,
+        executionMode: 'script',
+        lifecycle: 'resident',
+        scriptConfig: { command: 'python resident.py', timeoutMs: 30_000 },
+        residentConfig: { heartbeatIntervalMs: 15_000, maxRestartsPerHour: 5 },
+      }) as Schedule;
+      expect(created).toMatchObject({ lifecycle: 'resident' });
+      expect(created.residentConfig).toMatchObject({ heartbeatIntervalMs: 15_000 });
+
+      const fetched = await caller('schedule_get', { id: created.id }) as Record<string, unknown>;
+      expect(fetched).toMatchObject({ id: created.id, lifecycle: 'resident' });
+      expect(fetched.resident).toMatchObject({ state: 'running', restartCount: 2 });
+      const effective = fetched.residentConfig as Record<string, number>;
+      expect(effective.heartbeatIntervalMs).toBe(15_000);
+      expect(statusFor).toHaveBeenCalledWith(created.id);
+
+      const listed = await caller('schedule_list', {}) as Array<Record<string, unknown>>;
+      expect(listed).toEqual([expect.objectContaining({ id: created.id, lifecycle: 'resident', resident: expect.objectContaining({ state: 'running' }) })]);
+
+      const oneshot = await caller('schedule_create', { ...baseCreate, name: 'oneshot-row' }) as Schedule;
+      const oneshotView = await caller('schedule_get', { id: oneshot.id }) as Record<string, unknown>;
+      expect(oneshotView).not.toHaveProperty('resident');
+    } finally { await h.cleanup(); }
+  });
+
+  it('reports resident.state=unknown when the executor status is unavailable', async () => {
+    await h.cleanup();
+    h = await makeHarness({ residentExecutor: { statusFor: vi.fn(() => null), restart: vi.fn() } });
+    const caller = async (name: string, args: Record<string, unknown>) => {
+      const raw = await h.client.callTool({ name: 'call_tool', arguments: { name, args } });
+      const { envelope, isError } = parseToolResult(raw as { content: unknown[] });
+      if (!envelope.ok) throw new Error(`${name} -> ${JSON.stringify(envelope)}`);
+      expect(isError).toBe(false);
+      return envelope.data;
+    };
+    try {
+      const created = await caller('schedule_create', {
+        ...baseCreate,
+        executionMode: 'script',
+        lifecycle: 'resident',
+        scriptConfig: { command: 'python resident.py' },
+      }) as Schedule;
+      const fetched = await caller('schedule_get', { id: created.id }) as Record<string, unknown>;
+      expect(fetched.resident).toEqual({
+        state: 'unknown',
+        startedAt: null,
+        uptimeMs: null,
+        restartCount: null,
+        lastError: null,
+      });
+    } finally { await h.cleanup(); }
+  });
+
+  it('rejects a resident schedule that carries pre-run hooks or a non-script runner', async () => {
+    const raw = await h.client.callTool({
+      name: 'call_tool',
+      arguments: { name: 'schedule_create', args: { ...baseCreate, executionMode: 'script', lifecycle: 'resident', scriptConfig: { command: 'python resident.py' }, preRunHook: { command: './check.sh' } } },
+    });
+    const { envelope, isError } = parseToolResult(raw as { content: unknown[] });
+    expect(isError).toBe(true);
+    expect(envelope).toMatchObject({ ok: false, code: 'INVALID_PARAMS' });
+
+    const promptResident = await h.client.callTool({
+      name: 'call_tool',
+      arguments: { name: 'schedule_create', args: { ...baseCreate, lifecycle: 'resident' } },
+    });
+    const second = parseToolResult(promptResident as { content: unknown[] });
+    expect(second.isError).toBe(true);
+    expect(second.envelope).toMatchObject({ ok: false, code: 'INVALID_PARAMS' });
+  });
+
+  it('restarts a resident executor through the dedicated tool and reports unknown schedules', async () => {
+    await h.cleanup();
+    const restart = vi.fn(async () => undefined);
+    h = await makeHarness({ residentExecutor: { statusFor: vi.fn(() => null), restart } });
+    const caller = async (name: string, args: Record<string, unknown>) => {
+      const raw = await h.client.callTool({ name: 'call_tool', arguments: { name, args } });
+      return parseToolResult(raw as { content: unknown[] });
+    };
+    try {
+      const created = await caller('schedule_create', { ...baseCreate, executionMode: 'script', lifecycle: 'resident', scriptConfig: { command: 'python resident.py' } });
+      expect(created.isError).toBe(false);
+      const id = ((created.envelope as { ok: true; data: Schedule }).data).id;
+
+      const ok = await caller('schedule_restart', { id });
+      expect(ok.isError).toBe(false);
+      expect(ok.envelope).toMatchObject({ ok: true, data: { id, resident: { state: 'unknown' } } });
+      expect(restart).toHaveBeenCalledWith(expect.objectContaining({ id }));
+
+      const missing = await caller('schedule_restart', { id: 'sch_missing' });
+      expect(missing.isError).toBe(true);
+      expect(missing.envelope).toMatchObject({ ok: false, code: 'SCHEDULE_NOT_FOUND' });
+      expect(restart).toHaveBeenCalledTimes(1);
+    } finally { await h.cleanup(); }
+  });
+
+  it('forwards a manual run note to the runner context', async () => {
+    await h.cleanup();
+    const fired: FireContext[] = [];
+    const storage = new InMemoryStorage();
+    const scheduler = new Scheduler({
+      storage,
+      runner: { fire: async (s: Schedule, ctx: FireContext) => { fired.push(ctx); return { sessionId: `sess-${s.id}-${ctx.runId}` }; } },
+      clock: new FakeClock(),
+      generateId: makeIdGen(),
+      tickIntervalMs: 60_000_000,
+    });
+    const server = createSchedulerMcpServer({ getScheduler: () => scheduler });
+    const [clientTx, serverTx] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'resident-note-client', version: '0.0.0' });
+    await Promise.all([server.connect(serverTx), client.connect(clientTx)]);
+    try {
+      const raw = await client.callTool({ name: 'call_tool', arguments: { name: 'schedule_create', args: { ...baseCreate } } });
+      const created = parseToolResult(raw as { content: unknown[] }).envelope as { ok: true; data: Schedule };
+      await client.callTool({ name: 'call_tool', arguments: { name: 'schedule_run_now', args: { id: created.data.id, note: '  手动补一次  ' } } });
+      expect(fired.at(-1)?.note).toBe('手动补一次');
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it('discovers account Webhook management and dispatches validated list/release/restore calls', async () => {
     await h.cleanup();
     const service = { list: vi.fn(async () => ({ used: 1, limit: 10, endpoints: [{ id: 'whk_old', deviceId: 'offline' }] })),
@@ -328,7 +468,7 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     };
     expect(payload.ok).toBe(true);
     expect(payload.categories).toEqual([
-      { name: 'scheduler', tool_count: 11, description: expect.stringMatching(/各自的电脑.*schedule_create.*只在本机/) },
+      { name: 'scheduler', tool_count: 12, description: expect.stringMatching(/各自的电脑.*schedule_create.*只在本机/) },
     ]);
     expect(payload.categories[0].description).toMatch(/Webhook[^。；]*触发配置[^。；]*可指定电脑/);
     expect(payload.categories[0].description).toMatch(/密钥.*更换地址.*用户.*详情/);
@@ -362,7 +502,7 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     } finally { await h.cleanup(); }
   });
 
-  it('list_tools(category=scheduler) lists all 11 tools by name', async () => {
+  it('list_tools(category=scheduler) lists all 12 tools by name', async () => {
     const result = await h.client.callTool({
       name: 'list_tools',
       arguments: { category: 'scheduler' },
@@ -382,6 +522,7 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
       'schedule_list_runs',
       'schedule_notify_current_run',
       'schedule_pause',
+      'schedule_restart',
       'schedule_resume',
       'schedule_run_now',
       'schedule_silence_current_run',
@@ -1462,12 +1603,10 @@ describe('schedule_notify_current_run — runId resolution branches', () => {
       const sched = await scheduler.create({
         name: 'silent-real-test',
         prompt: 'check',
-        kind: 'cron',
         cronExpr: '*/5 * * * *',
         timezone: 'Asia/Shanghai',
         recurring: true,
         agentKind: 'claude-code',
-        useWorktree: false,
         targetSessionId: 'sess-real',
         silentWhenIdle: true,
         notify: { desktop: true, feishu: false },

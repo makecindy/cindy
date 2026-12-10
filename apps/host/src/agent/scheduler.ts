@@ -12,6 +12,7 @@ import { formatScheduleUnsupportedMessage } from '@cindy/maker-shared/schedule-e
 import type { SchedulerMcpDeps } from '@cindy/mcps';
 import { BUILTIN_TEMPLATES, resolveResidentConfig, type CreateScheduleInput, type Schedule, type ScheduleRunner, type SchedulerEvent } from '@cindy/maker-scheduler';
 import { createSchedulerHost, type SchedulerHostStartDeps } from '../../../desktop/src/main/scheduler-host/index.js';
+import { restartResidentExecutor } from '../../../desktop/src/main/scheduler-host/resident-control.js';
 import { MakerScheduleRunner, ScheduledFireDeferredError, type SchedulerRunnerRuntime } from '../../../desktop/src/main/scheduler-host/runner.js';
 import { ResidentSupervisor } from '../../../desktop/src/main/scheduler-host/resident-supervisor.js';
 import { ResidentScriptExecutor } from '../../../desktop/src/main/scheduler-host/resident-script-runner.js';
@@ -723,6 +724,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
       }
     };
   const sharedOperations = createScheduleOperations({
+    getResidentSupervisor: () => residentSupervisor,
     withScheduler: createWithScheduler(true),
     isRemoteInvoke: () => true,
     captureRequestGuard: captureScheduledOwnerGuard,
@@ -734,6 +736,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     const withScheduler = createWithScheduler(enforceHold);
     const getService = () => ports.getGroupChatService?.();
     const local = createScheduleOperations({
+      getResidentSupervisor: () => residentSupervisor,
       withScheduler,
       isRemoteInvoke: () => false,
       captureRequestGuard: captureScheduledOwnerGuard,
@@ -819,9 +822,13 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     },
     mcp: {
       getScheduler, listModels, supportsScheduleDesktopNotification, hookScript,
+      residentExecutor: {
+        statusFor: id => residentSupervisor?.statusFor(id) ?? null,
+        restart: schedule => restartResidentExecutor(getScheduler(), schedule.id, () => residentSupervisor),
+      },
       ...(ports.provisionDedicatedSession ? { provisionDedicatedSession: ports.provisionDedicatedSession } : {}),
     } satisfies
-      Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification' | 'hookScript' | 'provisionDedicatedSession'>,
+      Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification' | 'hookScript' | 'provisionDedicatedSession' | 'residentExecutor'>,
     resumeInterruptedScheduleRun(sessionId: string, enqueuePrompt: Parameters<typeof host.resumeInterruptedScheduleRun>[1]) {
       if (stopping || !host.getSchedulerIfInitialized()) return null;
       assertActive();

@@ -127,6 +127,7 @@ export interface RunNowOptions {
   canDispatch?: () => boolean;
   expectedSchedule?: ScheduleMutationGuard;
   webhook?: FireContext['webhook'];
+  note?: string;
   trigger?: ScheduleRunTrigger;
   mrObservation?: ScheduleRun['mrObservation'];
   onRunCreated?: () => Promise<void>;
@@ -1821,6 +1822,7 @@ export class Scheduler extends EventEmitter {
           ...(timed ? { timed: true } : {
             deferToCaller: options?.deferToCaller,
             webhook: options?.webhook,
+            ...(options?.note ? { note: options.note } : {}),
             resumeSessionId: recovery?.sessionId,
             ...(options?.trigger ? { trigger: options.trigger } : {}),
             ...(options?.expectedSchedule?.effectiveWorkingDir
@@ -2661,6 +2663,25 @@ export class Scheduler extends EventEmitter {
     }
     this.emitScheduleChanged(id, inserted);
     return inserted;
+  }
+
+  /** Serialize explicit executor restarts with schedule updates, pause and deletion. */
+  async restartResidentExecutor(id: string, restart: (schedule: Schedule) => Promise<void>): Promise<void> {
+    const assertCurrent = this.captureFireContext?.();
+    await this.serializeScheduleMutation(id, async () => {
+      assertCurrent?.();
+      const schedule = await this.get(id);
+      assertCurrent?.();
+      if (!schedule) throw new Error(`Schedule not found: ${id}`);
+      if (!this.started || this.passive || !this.canWarmResident(schedule) ||
+        (schedule.expireAt != null && schedule.expireAt <= this.clock.now()) ||
+        this.residentTeardownFences.has(id)) {
+        throw new Error('Resident executor restart requires an active local resident schedule');
+      }
+      this.assertScheduleAvailable?.(schedule);
+      await restart(schedule);
+      assertCurrent?.();
+    });
   }
 
   async update(id: string, patch: UpdateScheduleInput, expected?: ScheduleMutationGuard): Promise<Schedule> {

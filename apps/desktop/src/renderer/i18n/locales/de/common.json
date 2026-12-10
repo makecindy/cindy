@@ -21517,6 +21517,44 @@
     "ultra": "Ultra"
   },
   "scheduler": {
+    "resident": {
+      "label": "Executor",
+      "stateAria": "Executor-Status: {{status}}",
+      "uptime": "Läuft seit {{duration}}",
+      "restarts": "{{count}}× neu gestartet",
+      "memory": "Arbeitsspeicher {{mb}} MB",
+      "restart": "Executor neu starten",
+      "logShow": "Protokoll anzeigen",
+      "logHide": "Protokoll ausblenden",
+      "logTitle": "Letztes Protokoll",
+      "logEmpty": "Noch keine Ausgabe",
+      "logUnavailable": "Protokoll konnte nicht gelesen werden",
+      "restartMarker": "Neustart #{{count}}",
+      "notificationTitle": "Executor nach wiederholten Fehlern gestoppt",
+      "notificationBody": "Nach mehreren unerwarteten Beendigungen wurden automatische Neustarts pausiert. Nach der Abkühlphase wird es erneut versucht; du kannst den Executor auch auf der Detailseite manuell neu starten.",
+      "state": {
+        "starting": "Startet",
+        "running": "Läuft",
+        "restarting": "Neustart läuft",
+        "unresponsive": "Antwortet nicht",
+        "circuit_open": "Nach Fehlern gestoppt",
+        "ended": "Beendet",
+        "stopping": "Wird gestoppt",
+        "stopped": "Gestoppt",
+        "unknown": "Unbekannt"
+      },
+      "desc": {
+        "starting": "Der Executor startet.",
+        "running": "Der Executor läuft und wartet auf Ereignisse oder verarbeitet sie.",
+        "restarting": "Er wurde unerwartet beendet und startet automatisch neu.",
+        "unresponsive": "Der Executor wurde beendet und hat sich noch nicht erholt.",
+        "circuit_open": "Zu viele unerwartete Beendigungen. Warte auf die Abkühlphase oder starte ihn manuell neu.",
+        "ended": "Das Skript ist selbst beendet, daher ist die Automatisierung abgelaufen.",
+        "stopping": "Der Executor wird gestoppt.",
+        "stopped": "Die Automatisierung ist deaktiviert.",
+        "unknown": "Der Executor-Status ist nicht verfügbar."
+      }
+    },
     "feishuConfirm": "Künftige Ergebnisse an {{name}} senden",
     "feishuUnavailable": "Ergebnisse bleiben auf diesem Computer. Prüfe die Feishu-Verbindung und den zugeordneten Chat.",
     "feishuConfirmChanged": "Plan oder Zuordnung geändert. Öffne die Details erneut.",
@@ -21897,8 +21935,25 @@
         "agent": "KI-Aufgabe",
         "script": "Nur Skript"
       },
+      "lifecycle": {
+        "projectWorkspaceRequired": "Dauerhaft laufende Skripte brauchen einen Projektordner. Wähle zuerst einen Projekt-Arbeitsbereich.",
+        "label": "Lebenszyklus",
+        "oneshot": "Einmalig",
+        "resident": "Dauerhaft",
+        "residentTitle": "Skript dauerhaft laufen lassen und per Heartbeat überwachen",
+        "residentRequiresScript": "In der ersten Version nur für Skript-Automatisierungen",
+        "oneshotHint": "Einmalig startet beim Auslösen und endet, sobald der Lauf fertig ist.",
+        "residentHint": "Dauerhaft hält das Skript am Laufen und startet es neu, wenn der Heartbeat ausbleibt.",
+        "heartbeatHint": "Leere Felder nutzen die Standardwerte (10 s Intervall, 60 s Timeout). Der Timeout muss länger als das Intervall sein.",
+        "heartbeatInterval": "Heartbeat-Intervall (s)",
+        "heartbeatTimeout": "Timeout ohne Antwort (s)",
+        "triggerCollapsed": "Auslöser wecken nur ein gestopptes dauerhaftes Skript. Ohne Wecken bleibt der Platzhalter-Plan bestehen.",
+        "scriptOnly": "Dauerhafter Betrieb unterstützt nur Skripte.",
+        "heartbeatTimeoutTooSmall": "Der Timeout ohne Antwort muss länger als das Heartbeat-Intervall sein."
+      },
       "script": {
         "protocolSummary": "stdout muss pro Zeile ein vollständiges cindy-script/1-JSON-Objekt ausgeben (JSONL); type muss call oder complete sein. Schreibe normale Logs nach stderr und schließe immer mit einem complete-Frame ab.",
+        "residentProtocolSummary": "Ein dauerhaft laufendes Skript startet einmal und bleibt aktiv: sende ein ready-Frame mit lifecycle resident, danach im angegebenen Intervall ein heartbeat-Frame, beantworte jedes event-Frame mit event_result und beende dich erst, nachdem der Cindy-Hintergrunddienst stop sendet und du complete zurückgibst. Reguläre Logs gehen nach stderr.",
         "protocolCapabilities": "Wenn das Skript freigegebene Funktionen nutzt, muss es auch die start- und call_result-JSONL-Frames des Hosts aus stdin lesen und dann auf jedes Aufrufergebnis warten, bevor es fortfährt oder complete ausgibt.",
         "protocolExample": "Minimales Python-Beispiel ohne Funktionen ansehen",
         "command": "Skriptbefehl",

@@ -152,6 +152,7 @@ import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth } fr
 import { readHostMainLogTail, readPluginRuntimeDiagnostics } from '../diagnostics/hostDiagnosticsCore.js';
 import { createAgentAppUpdateCallbacks } from '../agent-app-update/index.js';
 import { getScheduler } from '../scheduler-host/index.desktop.js';
+import { residentSupervisorForIpc, restartResidentExecutor } from '../scheduler-host/resident-control.js';
 import { getScheduleWebhookHost, scheduleWebhookReceiver } from '../scheduler-host/webhook/runtime.js';
 import { stabilizeHookCommand } from '../scheduler-host/hook-script-generator.js';
 import { assertPreRunHookCommandSyntax } from '../scheduler-host/pre-run-hook.js';
@@ -178,6 +179,7 @@ import {
 } from '../maker-ipc/register.js';
 import { onQuit } from '../lifecycle.js';
 import { createBackgroundCommandService, type BackgroundCommandService } from '../maker-host/background-commands.js';
+import { createBackgroundCommandInbox } from '../maker-ipc/backgroundCommandInbox.js';
 import { createBackgroundCommandRetirement } from '../maker-host/background-command-retirement.js';
 import { createBotProfile } from '../localDb/ipc/bots.js';
 import { readTeammateDirectory } from '../localDb/teammateDirectory.js';
@@ -343,23 +345,22 @@ function getBackgroundCommandService(): BackgroundCommandService {
         throw new Error('Account changed');
       }
     };
+    const reportInbox = createBackgroundCommandInbox({
+      authority: getActiveDataOwnerPushStamp().dataOwnerId ?? owner,
+      assertCurrent,
+      enqueue: enqueueSchedulerPrompt,
+      persist: awaitSchedulerQueueSnapshotPersistence,
+      log: createLogger('mcp/background-commands'),
+    });
     backgroundCommandService = createBackgroundCommandService({
       resolveLogDir: () => logDir,
       windowsProcessJobAddon: process.platform === 'win32' ? (app.isPackaged
         ? pathJoin(process.resourcesPath, 'windows-process-job', 'cindy-windows-process-job.node')
         : pathJoin(app.getAppPath(), 'native', 'windows-process-job', 'dist', process.arch, 'cindy-windows-process-job.node')) : undefined,
       logger: createLogger('mcp/background-commands'),
-      enqueueReport: async (req) => {
-        assertCurrent();
-        const result = await enqueueSchedulerPrompt(req);
-        assertCurrent();
-        if (!('retry' in result)) {
-          await awaitSchedulerQueueSnapshotPersistence(req.sessionId);
-          assertCurrent();
-          req.onSnapshotPersisted?.();
-        }
-        return result;
-      },
+      enqueueReport: reportInbox.retain,
+      closeReportInbox: reportInbox.close,
+      pendingReportStatus: reportInbox.status,
     });
   }
   if (!backgroundCommandQuitHookRegistered) {
@@ -1015,6 +1016,10 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       resolveCallerCompanionBotId: resolveActiveCompanionBotIdForSession,
       authorizeCall: authorizeTaskToolCall,
       getScheduler: () => getScheduler(),
+      residentExecutor: {
+        statusFor: id => residentSupervisorForIpc()?.statusFor(id) ?? null,
+        restart: schedule => restartResidentExecutor(getScheduler(), schedule.id),
+      },
       getLocalDeviceId: deps.getLocalDeviceId,
       getApprovedScheduleGuard: () => getPluginHostToolCaller()?.scheduleGuard,
       getPluginPendingCallSessionIds: (pluginId) =>

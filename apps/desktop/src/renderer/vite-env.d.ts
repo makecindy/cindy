@@ -8388,6 +8388,12 @@ interface ElectronAPI {
       pause: (id: string) => Promise<unknown>;
       resume: (id: string) => Promise<unknown>;
       runNow: (id: string) => Promise<{ runId: string }>;
+      residentStatus: (id: string) => Promise<import('@cindy/maker-shared/resident-executor').ResidentExecutorStatus>;
+      residentLog: (id: string) => Promise<{
+        lines: string[];
+        restartMarkers: Array<{ afterLine: number; count: number }>;
+      }>;
+      restartResident: (id: string) => Promise<import('@cindy/maker-shared/resident-executor').ResidentExecutorStatus>;
       /** Webhook 触发的接收地址与最近投递情况;未开启时返回 null。 */
       webhookReceiver: () => Promise<'cloud' | 'local' | 'signed-out' | 'unavailable'>;
       webhookStatus: (id: string) => Promise<{

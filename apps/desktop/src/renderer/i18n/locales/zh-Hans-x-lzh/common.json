@@ -21381,6 +21381,44 @@
     "ultra": "穷极"
   },
   "scheduler": {
+    "resident": {
+      "label": "執行體",
+      "stateAria": "執行體之狀：{{status}}",
+      "uptime": "已行 {{duration}}",
+      "restarts": "已重啟 {{count}} 次",
+      "memory": "內存 {{mb}} MB",
+      "restart": "重啟執行體",
+      "logShow": "觀其誌",
+      "logHide": "收其誌",
+      "logTitle": "邇來之誌",
+      "logEmpty": "尚無所出",
+      "logUnavailable": "誌不可讀",
+      "restartMarker": "重啟 #{{count}}",
+      "notificationTitle": "執行體已熔斷",
+      "notificationBody": "屢失常而退，自動重啟已止。待其冷卻自試，亦可於詳情手動重啟。",
+      "state": {
+        "starting": "啟動中",
+        "running": "運行中",
+        "restarting": "重啟中",
+        "unresponsive": "無回應",
+        "circuit_open": "已熔斷",
+        "ended": "已終",
+        "stopping": "停止中",
+        "stopped": "已止",
+        "unknown": "未知"
+      },
+      "desc": {
+        "starting": "執行體方啟。",
+        "running": "執行體方行，待事或治事。",
+        "restarting": "失常而退，正自重啟。",
+        "unresponsive": "執行體已退，尚未復。",
+        "circuit_open": "屢失常而退，須待冷卻或手動重啟。",
+        "ended": "腳本自終，自動化已屆期。",
+        "stopping": "正止執行體。",
+        "stopped": "自動化已停用。",
+        "unknown": "執行體之狀不可讀。"
+      }
+    },
     "feishuConfirm": "确认后，遣此计之果至「{{name}}」",
     "feishuUnavailable": "其果存于本机。请察飞书连线及所系对话。",
     "feishuConfirmChanged": "计划或所系对话已变，请重启详情确认。",
@@ -21761,8 +21799,25 @@
         "agent": "AI 差事",
         "script": "唯行脚本"
       },
+      "lifecycle": {
+        "projectWorkspaceRequired": "常駐之腳本須居項目之目，請先擇項目工作區。",
+        "label": "久暫",
+        "oneshot": "一過",
+        "resident": "常駐",
+        "residentTitle": "令腳本常駐，以心跳察其存亡",
+        "residentRequiresScript": "首期唯腳本可為",
+        "oneshotHint": "一過者，觸而發，畢即止。",
+        "residentHint": "常駐者，腳本不歇，心跳絕則自啟。",
+        "heartbeatHint": "空則用默（間十秒、限六十秒）。限必大於間。",
+        "heartbeatInterval": "心跳之間（秒）",
+        "heartbeatTimeout": "無應之限（秒）",
+        "triggerCollapsed": "觸唯以醒已止之常駐腳本；不需醒則存虛值可也。",
+        "scriptOnly": "常駐唯腳本是與。",
+        "heartbeatTimeoutTooSmall": "無應之限必大於心跳之間。"
+      },
       "script": {
         "protocolSummary": "stdout 须逐行输出 cindy-script/1 之完整 JSON 对象（JSONL）；type 唯 call 或 complete。常日志请写入 stderr，且脚本终须输出一 complete 帧。",
+        "residentProtocolSummary": "常駐腳本唯啟一次：先發 ready 一幀（lifecycle 為 resident），其後依所宣言之間隔定時送 heartbeat 幀；每 event 幀皆以 event_result 應之。宿主發 stop 幀、腳本回 complete 乃退。常日志請入 stderr。",
         "protocolCapabilities": "若需呼已授之能，脚本尚须逐行读 stdin 中 host 所遣之 start 与 call_result JSONL 帧，候其调用结果至，方可续行或输出 complete。",
         "protocolExample": "观不呼能之最简 Python 范例",
         "command": "脚本之令",

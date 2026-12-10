@@ -57,7 +57,7 @@ interface Options {
   getSession(id: string): Session | undefined;
   confirmations: ReturnType<typeof createHostConfirmations>;
   learn?: ReturnType<typeof import('./learn-runtime.js').createHostLearnRuntime>['tools'];
-  scheduler?: Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification' | 'hookScript' | 'provisionDedicatedSession'>;
+  scheduler?: Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification' | 'hookScript' | 'provisionDedicatedSession' | 'residentExecutor'>;
   getPluginPendingCallLookup?: () => {
     pendingCallSessionIdFor(ghostId: string, callId: string): string | null;
     pendingCallSessionIdsFor(ghostId: string): readonly string[];

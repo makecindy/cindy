@@ -280,6 +280,10 @@ export interface SchedulerMcpDeps {
     quotaResetAt?: number;
     plugins?: Array<{ plugin: string; state: string; reportedAt?: number; lastEventAt?: number }>;
   } | null;
+  residentExecutor?: {
+    statusFor(scheduleId: string): import('@cindy/maker-shared/resident-executor').ResidentExecutorStatusInput | null;
+    restart(schedule: import('@cindy/maker-scheduler').Schedule): Promise<void>;
+  };
   pluginEventSources?: () => Promise<Array<{
     plugin: string;
     name: string;

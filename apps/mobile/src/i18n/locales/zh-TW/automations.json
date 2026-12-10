@@ -102,6 +102,22 @@
     "intervalHourChip": "{{count}} 小時"
   },
   "presentation": {
+    "executor": {
+      "title": "執行體",
+      "unsupported": "這台電腦暫不支援查看執行體狀態",
+      "restarts": "已重新啟動 {{count}} 次",
+      "states": {
+        "starting": "啟動中",
+        "running": "執行中",
+        "restarting": "重新啟動中",
+        "unresponsive": "無回應",
+        "circuit_open": "已熔斷",
+        "ended": "已結束",
+        "stopping": "停止中",
+        "stopped": "已停止",
+        "unknown": "未知"
+      }
+    },
     "delete": {
       "noSessions": "沒有找到由它產生的任務。",
       "sessions": "共關聯 {{count}} 個已產生的任務，刪除自動化不會刪除這些任務。",

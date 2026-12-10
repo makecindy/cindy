@@ -317,10 +317,18 @@ function fnv1a64(text: string): string {
   return hash.toString(16).padStart(16, '0');
 }
 
-function scheduleBaseSchema(schema: HostIpcSchema): HostIpcSchema {
-  if (schema.type === 'array') return { ...schema, items: scheduleBaseSchema(schema.items) };
+function scheduleBaseSchema(schema: HostIpcSchema, result = false): HostIpcSchema {
+  if (schema.type === 'array') return { ...schema, items: scheduleBaseSchema(schema.items, result) };
   if (schema.type !== 'object') return schema;
-  const { lifecycle, residentConfig, ...properties } = schema.properties;
+  const { lifecycle, residentConfig, ...baseProperties } = schema.properties;
+  const { residentExecutor, ...properties } = baseProperties;
+  if (residentExecutor && (!result || canonical(residentExecutor) !== canonical({
+    type: 'object', optional: true, properties: {
+      state: { type: 'string', enum: ['starting', 'running', 'restarting', 'unresponsive', 'circuit_open', 'ended', 'stopping', 'stopped', 'unknown'] },
+      startedAt: { type: 'number', optional: true },
+      restartCount: { type: 'number', optional: true },
+    },
+  }))) return schema;
   if (lifecycle && canonical(lifecycle) !== canonical({ type: 'string', enum: ['oneshot', 'resident'], optional: true })) return schema;
   if (residentConfig && ![
     canonical({ type: 'json', optional: true, nullable: true }),
@@ -342,8 +350,8 @@ export function hostIpcFingerprint(entry: HostIpcEntry): string {
   return fnv1a64(canonical({
     channel: entry.channel,
     contractVersion: entry.contractVersion,
-    params: scheduleExtension ? entry.params.map(scheduleBaseSchema) : entry.params,
-    result: scheduleExtension ? scheduleBaseSchema(entry.result) : entry.result,
+    params: scheduleExtension ? entry.params.map(schema => scheduleBaseSchema(schema)) : entry.params,
+    result: scheduleExtension ? scheduleBaseSchema(entry.result, true) : entry.result,
   }));
 }
 

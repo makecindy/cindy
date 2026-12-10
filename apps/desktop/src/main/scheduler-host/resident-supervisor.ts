@@ -302,6 +302,10 @@ export class ResidentSupervisor {
 
   async restart(schedule: Schedule): Promise<void> {
     if (this.shuttingDown) throw new Error('resident supervisor is shutting down');
+    if (this.deps.isPassive?.()) throw new Error('Resident executor restart is unavailable on a passive instance');
+    const blocked = await this.deps.admitGeneration?.(schedule, new AbortController().signal);
+    if (blocked) throw new ResidentAdmissionDenied(blocked);
+    if (this.shuttingDown) throw new Error('resident supervisor is shutting down');
     const inst = this.instanceFor(schedule, resolveResidentConfig(schedule.residentConfig));
     if (inst.stopJob) await inst.stopJob;
     if (inst.starting && (!inst.executor || inst.executor.hasExited)) {
@@ -434,12 +438,25 @@ export class ResidentSupervisor {
     }
     return {
       state: inst.state,
-      startedAt: inst.startedAt,
+      startedAt: inst.pid === null ? null : inst.startedAt,
       restartCount: inst.restartCount,
-      memoryMb: inst.lastMemoryMb,
+      memoryMb: inst.pid === null ? null : inst.lastMemoryMb,
       lastError: inst.lastError,
       pid: inst.pid,
     };
+  }
+
+  logTailFor(scheduleId: string): { lines: string[]; restartMarkers: Array<{ afterLine: number; count: number }> } | null {
+    const tail = this.stderrTailFor(scheduleId);
+    if (tail == null) return null;
+    const lines: string[] = [];
+    const restartMarkers: Array<{ afterLine: number; count: number }> = [];
+    for (const line of tail ? tail.split('\n') : []) {
+      const marker = /^--- 重启 #(\d+) ---$/.exec(line);
+      if (marker) restartMarkers.push({ afterLine: lines.length, count: Number(marker[1]) });
+      else lines.push(line);
+    }
+    return { lines, restartMarkers };
   }
 
   stderrTailFor(scheduleId: string): string | null {
@@ -1209,7 +1226,7 @@ export class ResidentSupervisor {
           : undefined,
       };
     }
-    return { trigger };
+    return { trigger, ...(trigger === 'manual' && ctx.note ? { note: ctx.note } : {}) };
   }
 }
 

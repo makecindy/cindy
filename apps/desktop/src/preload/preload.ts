@@ -8852,6 +8852,28 @@ contextBridge.exposeInMainWorld('electronAPI', {
       resume: (id: string): Promise<unknown> => ipcRenderer.invoke('maker:schedule:resume', id),
       runNow: (id: string): Promise<{ runId: string }> =>
         ipcRenderer.invoke('maker:schedule:run-now', id),
+      residentStatus: (id: string): Promise<{
+        state: 'starting' | 'running' | 'restarting' | 'unresponsive' | 'circuit_open'
+          | 'ended' | 'stopping' | 'stopped' | 'unknown';
+        startedAt: number | null;
+        restartCount: number;
+        memoryMb: number | null;
+        lastError: string | null;
+        pid: number | null;
+      }> => ipcRenderer.invoke('maker:schedule:resident-status', id),
+      residentLog: (id: string): Promise<{
+        lines: string[];
+        restartMarkers: Array<{ afterLine: number; count: number }>;
+      }> => ipcRenderer.invoke('maker:schedule:resident-log', id),
+      restartResident: (id: string): Promise<{
+        state: 'starting' | 'running' | 'restarting' | 'unresponsive' | 'circuit_open'
+          | 'ended' | 'stopping' | 'stopped' | 'unknown';
+        startedAt: number | null;
+        restartCount: number;
+        memoryMb: number | null;
+        lastError: string | null;
+        pid: number | null;
+      }> => ipcRenderer.invoke('maker:schedule:resident-restart', id),
       webhookReceiver: (): Promise<'cloud' | 'local' | 'signed-out' | 'unavailable'> =>
         ipcRenderer.invoke('maker:schedule:webhook-receiver'),
       webhookStatus: (id: string): Promise<{

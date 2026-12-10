@@ -21381,6 +21381,44 @@
     "ultra": "极致"
   },
   "scheduler": {
+    "resident": {
+      "label": "执行体",
+      "stateAria": "执行体状态：{{status}}",
+      "uptime": "已运行 {{duration}}",
+      "restarts": "已重启 {{count}} 次",
+      "memory": "内存 {{mb}} MB",
+      "restart": "重启执行体",
+      "logShow": "查看日志",
+      "logHide": "收起日志",
+      "logTitle": "最近日志",
+      "logEmpty": "还没有输出",
+      "logUnavailable": "日志读取失败",
+      "restartMarker": "重启 #{{count}}",
+      "notificationTitle": "执行体已熔断",
+      "notificationBody": "连续异常退出，已暂停自动重启。冷却后会自动重试，也可以在详情页手动重启执行体。",
+      "state": {
+        "starting": "启动中",
+        "running": "运行中",
+        "restarting": "重启中",
+        "unresponsive": "无响应",
+        "circuit_open": "已熔断",
+        "ended": "已结束",
+        "stopping": "停止中",
+        "stopped": "已停止",
+        "unknown": "未知"
+      },
+      "desc": {
+        "starting": "正在启动执行体。",
+        "running": "执行体正在运行，等待事件或处理事件。",
+        "restarting": "异常退出后正在自动重启。",
+        "unresponsive": "执行体已经退出，尚未恢复。",
+        "circuit_open": "连续异常退出，要等冷却或手动重启。",
+        "ended": "脚本已主动结束，自动化到期。",
+        "stopping": "正在停止执行体。",
+        "stopped": "自动化已停用。",
+        "unknown": "读不到执行体状态。"
+      }
+    },
     "feishuConfirm": "确认后，将此计划的结果发到「{{name}}」",
     "feishuUnavailable": "结果保留在这台电脑。请检查原飞书连接和对话绑定。",
     "feishuConfirmChanged": "计划或飞书绑定已变化，请重新打开详情确认。",
@@ -21761,8 +21799,25 @@
         "agent": "AI 任务",
         "script": "仅运行脚本"
       },
+      "lifecycle": {
+        "projectWorkspaceRequired": "常驻脚本要跑在项目目录里，请先选择项目工作区。",
+        "label": "持续性",
+        "oneshot": "一次性运行",
+        "resident": "持续运行",
+        "residentTitle": "让脚本常驻，并按心跳判断是否存活",
+        "residentRequiresScript": "首批仅支持脚本自动化",
+        "oneshotHint": "一次性运行在触发时启动，跑完即结束。",
+        "residentHint": "持续运行保持脚本常驻，心跳中断时自动重启。",
+        "heartbeatHint": "留空使用默认值（间隔 10 秒、超时 60 秒）。超时必须大于间隔。",
+        "heartbeatInterval": "心跳间隔（秒）",
+        "heartbeatTimeout": "无响应超时（秒）",
+        "triggerCollapsed": "触发只用于叫醒已停止的常驻脚本；不需要叫醒可保留占位值。",
+        "scriptOnly": "持续运行只支持脚本。",
+        "heartbeatTimeoutTooSmall": "无响应超时必须大于心跳间隔。"
+      },
       "script": {
         "protocolSummary": "stdout 必须逐行输出 cindy-script/1 的完整 JSON 对象（JSONL）；type 只能是 call 或 complete。普通日志请写入 stderr，并且脚本必须最终输出一个 complete 帧。",
+        "residentProtocolSummary": "常驻脚本只启动一次：先发一条 ready 帧（lifecycle 为 resident），之后按声明间隔定时发送 heartbeat 帧，每个事件帧都用 event_result 应答；宿主发 stop 帧、脚本回 complete 后退出。普通日志请写入 stderr。",
         "protocolCapabilities": "如需调用已授权能力，脚本还必须逐行读取 stdin 中 host 发送的 start 和 call_result JSONL 帧，并等待对应调用结果后再继续或输出 complete。",
         "protocolExample": "查看不调用能力的最小 Python 示例",
         "command": "脚本命令",

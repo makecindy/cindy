@@ -54,7 +54,7 @@ import { ComposerSheet } from '@/session/ComposerSheet';
 import type { ContextSheetSnap } from '@/session/contextSheetModel';
 import { iconSize, spacing, useTheme, type ThemeColors } from '@/theme';
 import { automationsPresentationLocalizer } from './automationsLocalizer';
-import { automationStatusTone } from './automationsModel';
+import { automationStatusTone, deriveAutomationExecutor, formatExecutorUptime } from './automationsModel';
 import type { AutomationDetailProps } from './AutomationDetailSheet';
 
 export type { AutomationDetailProps } from './AutomationDetailSheet';
@@ -275,6 +275,13 @@ function AutomationDetailNativeSections({
     [schedule, runs],
   );
   const tone = automationStatusTone(schedule.status, isRunning);
+  const executor = useMemo(
+    () => deriveAutomationExecutor(schedule),
+    [schedule.lifecycle, schedule.residentExecutor],
+  );
+  const executorUptime = executor?.supported
+    ? formatExecutorUptime(executor.startedAt, Date.now(), t)
+    : null;
   const isProjectManaged = schedule.source === 'project';
   const canToggle = schedule.status !== 'expired';
   const promptCollapsible = Boolean(schedule.prompt && isPromptCollapsible(schedule.prompt));
@@ -594,6 +601,24 @@ function AutomationDetailNativeSections({
               {schedule.workingDir}
             </Text>
           </HStack>
+        ) : null}
+
+        {executor ? (
+          <LabeledContent label={t('automations.presentation.executor.title')}>
+            <Text
+              modifiers={[
+                font({ textStyle: 'subheadline' }),
+                foregroundStyle(colors.textSecondary),
+                lineLimit(2),
+              ]}
+            >
+              {executor.supported ? t(`automations.presentation.executor.states.${executor.state}`) : t('automations.presentation.executor.unsupported')}
+              {executorUptime ? ` · ${executorUptime}` : ''}
+              {executor.supported && executor.restartCount > 0
+                ? ` · ${t('automations.presentation.executor.restarts', { count: executor.restartCount })}`
+                : ''}
+            </Text>
+          </LabeledContent>
         ) : null}
 
         {schedule.timezone ? (

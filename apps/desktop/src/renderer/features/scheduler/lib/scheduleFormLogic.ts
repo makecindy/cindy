@@ -14,7 +14,7 @@
  *   - buildScheduleInput:表单 → CreateScheduleInput(原 toInput 迁入)
  */
 
-import type { Schedule, CreateScheduleInput, PreRunPluginFailureAction, ScheduleGroupDelivery, ScheduleTemplate, ScheduleWorkspaceKind, ScriptCapability } from '@cindy/maker-scheduler';
+import type { Schedule, CreateScheduleInput, PreRunPluginFailureAction, ScheduleGroupDelivery, ScheduleResidentConfig, ScheduleTemplate, ScheduleWorkspaceKind, ScriptCapability } from '@cindy/maker-scheduler';
 import {
   effectiveSourceIdForModel,
   getModel,
@@ -192,6 +192,10 @@ export interface ScheduleFormState {
   notifyFeishu: boolean;
   notifyWecomGroup?: boolean;
   groupDelivery?: ScheduleGroupDelivery | null;
+  lifecycle?: 'oneshot' | 'resident';
+  residentHeartbeatSec?: string;
+  residentHeartbeatTimeoutSec?: string;
+  residentConfigBase?: ScheduleResidentConfig;
 }
 
 export const PENDING_SESSION_ID = '__pending__';
@@ -518,6 +522,24 @@ export function parseScriptTimeoutMs(sec: string): number | undefined {
   return Number.isFinite(n) && n > 0 ? Math.floor(n * 1000) : undefined;
 }
 
+export function buildResidentConfig(
+  form: Pick<
+    ScheduleFormState,
+    'lifecycle' | 'residentHeartbeatSec' | 'residentHeartbeatTimeoutSec' | 'residentConfigBase'
+  >,
+): CreateScheduleInput['residentConfig'] {
+  if (form.lifecycle !== 'resident') return undefined;
+  const heartbeatIntervalMs = parseScriptTimeoutMs(form.residentHeartbeatSec ?? '');
+  const heartbeatTimeoutMs = parseScriptTimeoutMs(form.residentHeartbeatTimeoutSec ?? '');
+  const { heartbeatIntervalMs: _ignoredInterval, heartbeatTimeoutMs: _ignoredTimeout, ...base } =
+    form.residentConfigBase ?? {};
+  return {
+    ...base,
+    ...(heartbeatIntervalMs ? { heartbeatIntervalMs } : {}),
+    ...(heartbeatTimeoutMs ? { heartbeatTimeoutMs } : {}),
+  };
+}
+
 export function scheduleEngineFormFields(
   s: Schedule,
 ): Pick<ScheduleFormState, 'agentKind' | 'modelAgentKind' | 'boundAgent' | 'model' | 'providerId' | 'pluginEngine'> {
@@ -728,6 +750,8 @@ export function buildScheduleInput(form: ScheduleFormState): CreateScheduleInput
         : null,
     }),
     ...(form.groupDelivery === undefined ? {} : { groupDelivery: form.groupDelivery }),
+    lifecycle: form.lifecycle === 'resident' && isScript ? 'resident' : 'oneshot',
+    residentConfig: form.lifecycle === 'resident' && isScript ? buildResidentConfig(form) ?? null : null,
     notify: {
       desktop: form.notifyDesktop,
       feishu: form.notifyFeishu,
@@ -739,6 +763,12 @@ export function buildScheduleInput(form: ScheduleFormState): CreateScheduleInput
     base.workspaceKind = 'project';
     base.workingDir = form.workingDir.trim();
     base.useWorktree = false;
+    if (base.lifecycle === 'resident') {
+      base.preRunHook = undefined;
+      base.preRunPlugin = null;
+      base.workspaceKind = 'project';
+      base.useWorktree = false;
+    }
     if (form.modelAgentDeviceId !== undefined) {
       base.modelAgentDeviceId = form.modelAgentDeviceId;
       base.modelAgentKind = form.modelAgentKind;

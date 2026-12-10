@@ -15,6 +15,7 @@ export function schedulerFailureDetail(message: string): string {
 
 export interface SchedulerQueuedPromptRequest {
   sessionId: string;
+  clientId?: string;
   inheritTargetPlanMode?: boolean;
   text: string;
   persistedContent: string;
@@ -30,7 +31,7 @@ export interface SchedulerQueuedPromptRequest {
   onDiscarded?: () => void;
 }
 
-export type SchedulerEnqueueResult = { clientId: string; queuedBehindBusy?: boolean } | { duplicate: true } | { retry: true };
+export type SchedulerEnqueueResult = { clientId: string; queuedBehindBusy?: boolean } | { duplicate: true; duplicateClientId?: string } | { retry: true };
 
 export interface SchedulerQueueBridge {
   ensureQueueRestored(sessionId: string): Promise<boolean>;
@@ -183,17 +184,21 @@ export function createSchedulerQueueBridge<Meta>(deps: SchedulerQueueBridgeDeps<
         return { retry: true as const };
       }
       req.assertDispatchCurrent?.();
+      let duplicateClientId: string | undefined;
       if (
         inputCoordinator.hasQueuedItemWhere(
           req.sessionId,
-          (item) =>
-            item.origin?.kind === 'scheduler' && item.origin.scheduleId === req.origin.scheduleId,
+          (item) => {
+            if (item.origin?.kind !== 'scheduler' || item.origin.scheduleId !== req.origin.scheduleId) return false;
+            duplicateClientId = item.clientId;
+            return true;
+          },
           { includeRecovery: true },
         )
       ) {
-        return { duplicate: true as const };
+        return { duplicate: true as const, ...(req.clientId && duplicateClientId ? { duplicateClientId } : {}) };
       }
-      const clientId = deps.createId();
+      const clientId = req.clientId ?? deps.createId();
       const queuedBehindBusy = deps.isSessionBusy(req.sessionId);
       const onAccepted = trackPrompt(clientId, req);
       try {

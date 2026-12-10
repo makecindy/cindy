@@ -110,7 +110,7 @@ describe('host IPC registry', () => {
     const entry = findHostIpcEntry('maker:schedule:get')!;
     const result = entry.result;
     if (result.type !== 'object') throw new Error('Expected schedule result object');
-    const { lifecycle, residentConfig, ...legacyProperties } = result.properties;
+    const { lifecycle, residentConfig, residentExecutor, ...legacyProperties } = result.properties;
     const withProperties = (properties: typeof result.properties): HostIpcEntry => ({
       ...entry, result: { ...result, properties },
     });
@@ -119,6 +119,10 @@ describe('host IPC registry', () => {
     expect(checkHostIpcValue(lifecycle, 'oneshot')).toBeNull();
     expect(checkHostIpcValue(lifecycle, 'resident')).toBeNull();
     expect(checkHostIpcValue(lifecycle, 'unknown')).not.toBeNull();
+    expect(checkHostIpcValue(residentExecutor, { state: 'running' })).toBeNull();
+    expect(checkHostIpcValue(residentExecutor, { state: 'invalid' })).not.toBeNull();
+    expect(hostIpcFingerprint(withProperties({ ...result.properties, residentExecutor: { ...residentExecutor, optional: false } })))
+      .not.toBe(hostIpcFingerprint(entry));
     expect(hostIpcFingerprint(withProperties({ ...legacyProperties, lifecycle: { ...lifecycle, optional: false }, residentConfig })))
       .not.toBe(hostIpcFingerprint(entry));
     expect(hostIpcFingerprint(withProperties({ ...result.properties, other: { type: 'string', optional: true } })))

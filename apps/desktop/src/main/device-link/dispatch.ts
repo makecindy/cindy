@@ -1205,6 +1205,9 @@ function projectInvokeResultForTunnel(
       status: row.status,
       ...(row.executionMode === 'agent' || row.executionMode === 'script'
         ? { executionMode: row.executionMode } : {}),
+      ...(row.lifecycle === 'oneshot' || row.lifecycle === 'resident'
+        ? { lifecycle: row.lifecycle } : {}),
+      ...(row.residentExecutor ? { residentExecutor: row.residentExecutor } : {}),
       ...(row.source === 'user' || row.source === 'project' || row.source === 'bot'
         ? { source: row.source } : {}),
       ...(typeof row.projectConfigId === 'string' ? { projectConfigId: row.projectConfigId } : {}),

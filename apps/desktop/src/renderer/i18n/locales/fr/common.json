@@ -21772,6 +21772,44 @@
     "ultra": "Ultra"
   },
   "scheduler": {
+    "resident": {
+      "label": "Exécuteur",
+      "stateAria": "État de l’exécuteur : {{status}}",
+      "uptime": "Actif depuis {{duration}}",
+      "restarts": "{{count}} redémarrages",
+      "memory": "Mémoire {{mb}} Mo",
+      "restart": "Redémarrer l’exécuteur",
+      "logShow": "Afficher les journaux",
+      "logHide": "Masquer les journaux",
+      "logTitle": "Journaux récents",
+      "logEmpty": "Aucune sortie pour l’instant",
+      "logUnavailable": "Impossible de lire les journaux",
+      "restartMarker": "Redémarrage n° {{count}}",
+      "notificationTitle": "Exécuteur arrêté après plusieurs échecs",
+      "notificationBody": "Plusieurs sorties anormales ont suspendu les redémarrages automatiques. Il réessaiera après le délai de refroidissement ; vous pouvez aussi le redémarrer depuis la page de détails.",
+      "state": {
+        "starting": "Démarrage",
+        "running": "En cours d'exécution",
+        "restarting": "Redémarrage",
+        "unresponsive": "Ne répond pas",
+        "circuit_open": "Arrêté après échecs",
+        "ended": "Terminé",
+        "stopping": "Arrêt en cours",
+        "stopped": "Arrêté",
+        "unknown": "Inconnu"
+      },
+      "desc": {
+        "starting": "L’exécuteur démarre.",
+        "running": "L’exécuteur est en cours d’exécution : il attend ou traite des événements.",
+        "restarting": "Il s’est arrêté anormalement et redémarre automatiquement.",
+        "unresponsive": "L’exécuteur s’est arrêté et n’a pas encore récupéré.",
+        "circuit_open": "Trop de sorties anormales. Attendez le délai de refroidissement ou redémarrez-le manuellement.",
+        "ended": "Le script s’est terminé de lui-même ; l’automatisation a expiré.",
+        "stopping": "L’exécuteur s’arrête.",
+        "stopped": "L’automatisation est désactivée.",
+        "unknown": "L’état de l’exécuteur est indisponible."
+      }
+    },
     "feishuConfirm": "Confirmer l’envoi des prochains résultats à {{name}}",
     "feishuUnavailable": "Les résultats restent sur cet ordinateur. Vérifiez la connexion Feishu et la conversation associée.",
     "feishuConfirmChanged": "Le plan ou son association a changé. Rouvrez les détails.",
@@ -22152,8 +22190,25 @@
         "agent": "Tâche IA",
         "script": "Script uniquement"
       },
+      "lifecycle": {
+        "projectWorkspaceRequired": "Les scripts en exécution continue ont besoin d'un dossier de projet. Choisissez d'abord un espace de travail de projet.",
+        "label": "Cycle de vie",
+        "oneshot": "Exécution unique",
+        "resident": "Permanent",
+        "residentTitle": "Maintenir le script en cours d’exécution et surveiller son battement",
+        "residentRequiresScript": "Uniquement pour les automatisations de script (première version)",
+        "oneshotHint": "L’exécution unique démarre au déclenchement et se termine à la fin du travail.",
+        "residentHint": "Le mode permanent garde le script en cours d’exécution et le redémarre dès que le battement s’arrête.",
+        "heartbeatHint": "Les champs vides utilisent les valeurs par défaut (intervalle de 10 s, délai de 60 s). Le délai doit dépasser l’intervalle.",
+        "heartbeatInterval": "Intervalle de battement (s)",
+        "heartbeatTimeout": "Délai sans réponse (s)",
+        "triggerCollapsed": "Les déclencheurs ne réveillent qu’un script permanent arrêté. Sans réveil nécessaire, gardez l’horaire indicatif.",
+        "scriptOnly": "Le mode permanent ne prend en charge que les scripts.",
+        "heartbeatTimeoutTooSmall": "Le délai sans réponse doit dépasser l’intervalle de battement."
+      },
       "script": {
         "protocolSummary": "stdout doit émettre un objet JSON cindy-script/1 complet par ligne (JSONL) ; type doit valoir call ou complete. Écrivez les journaux ordinaires sur stderr et terminez toujours par une trame complete.",
+        "residentProtocolSummary": "Un script en exécution continue démarre une fois et reste actif : envoyez un frame ready avec lifecycle resident, puis un frame heartbeat à l’intervalle déclaré, répondez à chaque frame event par event_result, et ne quittez qu’après le frame stop de l’hôte suivi de votre complete. Les journaux ordinaires vont sur stderr.",
         "protocolCapabilities": "Lorsqu'il utilise des capacités accordées, le script doit aussi lire sur stdin les trames JSONL start et call_result de l'hôte, puis attendre le résultat de chaque appel avant de continuer ou d'émettre complete.",
         "protocolExample": "Voir un exemple Python minimal sans capacités",
         "command": "Commande du script",

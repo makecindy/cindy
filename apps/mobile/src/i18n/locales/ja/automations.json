@@ -102,6 +102,22 @@
     "intervalHourChip": "{{count}} 時間"
   },
   "presentation": {
+    "executor": {
+      "title": "実行体",
+      "unsupported": "このコンピューターでは実行体の状態を表示できません",
+      "restarts": "再起動 {{count}} 回",
+      "states": {
+        "starting": "起動中",
+        "running": "実行中",
+        "restarting": "再起動中",
+        "unresponsive": "応答なし",
+        "circuit_open": "連続失敗で停止",
+        "ended": "終了",
+        "stopping": "停止処理中",
+        "stopped": "停止",
+        "unknown": "不明"
+      }
+    },
     "delete": {
       "noSessions": "この自動化によって作成されたタスクはありません。",
       "sessions": "この自動化は {{count}} 件のタスクを作成しました。既存のタスクは残ります。",

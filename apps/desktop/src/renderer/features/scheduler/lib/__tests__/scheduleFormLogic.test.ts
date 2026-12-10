@@ -25,6 +25,7 @@ import {
   scheduleToUserCreateInput,
   buildHookCommandForScriptFile,
   applyRunMode,
+  buildResidentConfig,
   buildScheduleInput,
   scheduleEngineFormFields,
   webhookSourceFormFields,
@@ -1376,5 +1377,29 @@ describe('plugin engine selection', () => {
       modelGroup: 'group-worker',
     }));
     expect(withoutDispatch.modelGroup).toBeUndefined();
+  });
+});
+
+describe('buildResidentConfig', () => {
+  it('drops editable heartbeat fields when their inputs are cleared', () => {
+    expect(buildResidentConfig({
+      lifecycle: 'resident',
+      residentHeartbeatSec: '',
+      residentHeartbeatTimeoutSec: '',
+      residentConfigBase: {
+        heartbeatIntervalMs: 5_000,
+        heartbeatTimeoutMs: 30_000,
+        startTimeoutMs: 45_000,
+      },
+    })).toEqual({ startTimeoutMs: 45_000 });
+  });
+
+  it('writes only the fields the user actually filled', () => {
+    expect(buildResidentConfig({
+      lifecycle: 'resident',
+      residentHeartbeatSec: '15',
+      residentHeartbeatTimeoutSec: '',
+      residentConfigBase: { heartbeatIntervalMs: 5_000, heartbeatTimeoutMs: 30_000, stopGraceMs: 8_000 },
+    })).toEqual({ heartbeatIntervalMs: 15_000, stopGraceMs: 8_000 });
   });
 });

@@ -101,6 +101,17 @@ export class TaskEventInbox<T extends TaskEvent> {
     return events;
   }
 
+  pendingEvents(): T[] {
+    const events: T[] = [];
+    for (const session of this.sessions.values()) {
+      if (session.active) events.push(session.active.event);
+      for (const entry of session.entries.values()) {
+        if (entry && entry.event.clientId !== session.active?.event.clientId) events.push(entry.event);
+      }
+    }
+    return events;
+  }
+
   findPending(clientId: string): T | undefined {
     for (const session of this.sessions.values()) {
       const event = session.entries.get(clientId)?.event;

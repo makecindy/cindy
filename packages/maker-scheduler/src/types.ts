@@ -142,7 +142,7 @@ export const RESIDENT_CONFIG_KEYS = [
 
 export type ScheduleResidentConfigKey = (typeof RESIDENT_CONFIG_KEYS)[number];
 
-const RESIDENT_CONFIG_RANGES: Record<ScheduleResidentConfigKey, { min: number; max: number; integer?: true }> = {
+export const RESIDENT_CONFIG_RANGES: Record<ScheduleResidentConfigKey, { min: number; max: number; integer?: true }> = {
   heartbeatIntervalMs: { min: 1_000, max: 600_000 },
   heartbeatTimeoutMs: { min: 5_000, max: 3_600_000 },
   startTimeoutMs: { min: 1_000, max: 600_000 },

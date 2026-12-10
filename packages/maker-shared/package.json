@@ -19,6 +19,7 @@
     "./review-artifact-transfer": "./src/reviewArtifactTransfer.ts",
     "./auto-review-intent": "./src/autoReviewIntent.ts",
     "./agent-task": "./src/agentTask.ts",
+    "./resident-executor": "./src/residentExecutor.ts",
     "./bot-template-preset": "./src/botTemplatePreset.ts",
     "./branding": "./src/branding.ts",
     "./teammate-project": "./src/teammateProject.ts",

@@ -21515,6 +21515,44 @@
     "ultra": "Ultra"
   },
   "scheduler": {
+    "resident": {
+      "label": "Executor",
+      "stateAria": "Executor status: {{status}}",
+      "uptime": "Up {{duration}}",
+      "restarts": "Restarted {{count}}×",
+      "memory": "{{mb}} MB memory",
+      "restart": "Restart executor",
+      "logShow": "View logs",
+      "logHide": "Hide logs",
+      "logTitle": "Recent log",
+      "logEmpty": "No output yet",
+      "logUnavailable": "Could not read the log",
+      "restartMarker": "Restart #{{count}}",
+      "notificationTitle": "Executor stopped after repeated failures",
+      "notificationBody": "It exited unexpectedly too many times, so automatic restarts paused. It retries after the cooldown; you can also restart it from the detail page.",
+      "state": {
+        "starting": "Starting",
+        "running": "Running",
+        "restarting": "Restarting",
+        "unresponsive": "Not responding",
+        "circuit_open": "Stopped after failures",
+        "ended": "Ended",
+        "stopping": "Stopping",
+        "stopped": "Stopped",
+        "unknown": "Unknown"
+      },
+      "desc": {
+        "starting": "The executor is starting.",
+        "running": "The executor is running and waiting for or handling events.",
+        "restarting": "It exited unexpectedly and is restarting automatically.",
+        "unresponsive": "The executor has exited and has not recovered.",
+        "circuit_open": "Too many unexpected exits; wait for the cooldown or restart it manually.",
+        "ended": "The script finished on its own, so the automation expired.",
+        "stopping": "The executor is stopping.",
+        "stopped": "The automation is disabled.",
+        "unknown": "The executor status is unavailable."
+      }
+    },
     "feishuConfirm": "Confirm sending future results to {{name}}",
     "feishuUnavailable": "Results stay on this computer. Check the original Feishu connection and chat binding.",
     "feishuConfirmChanged": "The plan or its Feishu binding changed. Reopen the details to confirm.",
@@ -21895,8 +21933,25 @@
         "agent": "AI task",
         "script": "Script only"
       },
+      "lifecycle": {
+        "projectWorkspaceRequired": "Resident scripts run inside a project folder. Pick a project workspace first.",
+        "label": "Lifecycle",
+        "oneshot": "One-off run",
+        "resident": "Resident",
+        "residentTitle": "Keep the script running and watch its heartbeat",
+        "residentRequiresScript": "Available for script automations only (first release)",
+        "oneshotHint": "A one-off run starts when triggered and ends when it finishes.",
+        "residentHint": "Resident keeps the script running and restarts it when the heartbeat stops.",
+        "heartbeatHint": "Empty fields use the defaults (10 s interval, 60 s timeout). The timeout must be longer than the interval.",
+        "heartbeatInterval": "Heartbeat interval (s)",
+        "heartbeatTimeout": "No-response timeout (s)",
+        "triggerCollapsed": "Triggers only wake a stopped resident script. Keep the placeholder schedule if you never need a wake-up.",
+        "scriptOnly": "Resident mode supports scripts only.",
+        "heartbeatTimeoutTooSmall": "The no-response timeout must be longer than the heartbeat interval."
+      },
       "script": {
         "protocolSummary": "stdout must emit one complete cindy-script/1 JSON object per line (JSONL); type must be call or complete. Write regular logs to stderr, and always finish with a complete frame.",
+        "residentProtocolSummary": "A resident script starts once and stays alive: send a ready frame with lifecycle resident, then a heartbeat frame at the declared interval, answer every event frame with event_result, and exit only after the host sends stop and you return complete. Regular logs go to stderr.",
         "protocolCapabilities": "When using granted capabilities, the script must also read the host's start and call_result JSONL frames from stdin, then wait for each call result before continuing or emitting complete.",
         "protocolExample": "View minimal Python example without capabilities",
         "command": "Script command",

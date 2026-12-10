@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import type { ToolCallAuthorizer } from '@cindy/mcps';
+import { SCHEDULER_TASK_ACTION_TOOL_NAMES } from '@cindy/maker-shared';
 import { DB_RPC_CANCELLED, DB_TRANSPORT_NOT_SENT, isDbTransportOutcomeUnknown } from '../localDb/client/DbTransport.js';
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 import { sanitizeQueuedMessageForPersistence } from '../../shared/agentInputQueue.js';
@@ -397,11 +398,7 @@ export const HELPER_AUTOMATION_ACTION_TOOLS: ReadonlySet<string> = new Set([
   'set_teammate_capability', 'set_bot_capability',
 ]);
 
-export const SCHEDULER_TASK_ACTION_TOOLS: ReadonlySet<string> = new Set([
-  'schedule_create', 'schedule_update', 'schedule_delete', 'schedule_run_now',
-  'schedule_pause', 'schedule_resume', 'schedule_set_pre_run_hook',
-  'schedule_webhook_release', 'schedule_webhook_restore',
-]);
+export const SCHEDULER_TASK_ACTION_TOOLS: ReadonlySet<string> = new Set(SCHEDULER_TASK_ACTION_TOOL_NAMES);
 
 export interface TaskActionConfirmation {
   server: string;

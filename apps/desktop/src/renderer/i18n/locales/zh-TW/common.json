@@ -21381,6 +21381,44 @@
     "ultra": "極致"
   },
   "scheduler": {
+    "resident": {
+      "label": "執行體",
+      "stateAria": "執行體狀態：{{status}}",
+      "uptime": "已執行 {{duration}}",
+      "restarts": "已重新啟動 {{count}} 次",
+      "memory": "記憶體 {{mb}} MB",
+      "restart": "重新啟動執行體",
+      "logShow": "檢視日誌",
+      "logHide": "收合日誌",
+      "logTitle": "最近日誌",
+      "logEmpty": "尚無輸出",
+      "logUnavailable": "無法讀取日誌",
+      "restartMarker": "重新啟動 #{{count}}",
+      "notificationTitle": "執行體已熔斷",
+      "notificationBody": "連續異常結束，已暫停自動重新啟動。冷卻後會自動重試，也可以在詳細資料頁手動重新啟動執行體。",
+      "state": {
+        "starting": "啟動中",
+        "running": "執行中",
+        "restarting": "重新啟動中",
+        "unresponsive": "無回應",
+        "circuit_open": "已熔斷",
+        "ended": "已結束",
+        "stopping": "停止中",
+        "stopped": "已停止",
+        "unknown": "未知"
+      },
+      "desc": {
+        "starting": "正在啟動執行體。",
+        "running": "執行體正在執行，等待事件或處理事件。",
+        "restarting": "異常結束後正在自動重新啟動。",
+        "unresponsive": "執行體已經結束，尚未恢復。",
+        "circuit_open": "連續異常結束，要等冷卻或手動重新啟動。",
+        "ended": "腳本已主動結束，自動化到期。",
+        "stopping": "正在停止執行體。",
+        "stopped": "自動化已停用。",
+        "unknown": "讀不到執行體狀態。"
+      }
+    },
     "feishuConfirm": "確認將此計畫的後續結果傳送至「{{name}}」",
     "feishuUnavailable": "結果保留在這台電腦。請檢查原來的飛書連線及連結的對話。",
     "feishuConfirmChanged": "計畫或連結的對話已變更，請重新開啟詳情確認。",
@@ -21761,8 +21799,25 @@
         "agent": "AI 任務",
         "script": "僅執行指令碼"
       },
+      "lifecycle": {
+        "projectWorkspaceRequired": "常駐腳本要跑在專案目錄裡，請先選擇專案工作區。",
+        "label": "持續性",
+        "oneshot": "一次性執行",
+        "resident": "持續執行",
+        "residentTitle": "讓腳本常駐，並依心跳判斷是否存活",
+        "residentRequiresScript": "首批僅支援腳本自動化",
+        "oneshotHint": "一次性執行在觸發時啟動，跑完即結束。",
+        "residentHint": "持續執行保持腳本常駐，心跳中斷時自動重啟。",
+        "heartbeatHint": "留空使用預設值（間隔 10 秒、逾時 60 秒）。逾時必須大於間隔。",
+        "heartbeatInterval": "心跳間隔（秒）",
+        "heartbeatTimeout": "無回應逾時（秒）",
+        "triggerCollapsed": "觸發只用於叫醒已停止的常駐腳本；不需要叫醒可保留預留值。",
+        "scriptOnly": "持續執行只支援腳本。",
+        "heartbeatTimeoutTooSmall": "無回應逾時必須大於心跳間隔。"
+      },
       "script": {
         "protocolSummary": "stdout 必須逐行輸出 cindy-script/1 的完整 JSON 物件（JSONL）；type 只能是 call 或 complete。普通日誌請寫入 stderr，並且指令碼必須最終輸出一個 complete 幀。",
+        "residentProtocolSummary": "常駐腳本只啟動一次：先送一條 ready 幀（lifecycle 為 resident），之後按宣告間隔定時送出 heartbeat 幀，每個事件幀都用 event_result 應答；宿主送 stop 幀、腳本回 complete 後結束。一般日誌請寫入 stderr。",
         "protocolCapabilities": "如需呼叫已授權能力，指令碼還必須逐行讀取 stdin 中 host 傳送的 start 和 call_result JSONL 幀，並等待對應呼叫結果後再繼續或輸出 complete。",
         "protocolExample": "檢視不呼叫能力的最小 Python 示例",
         "command": "指令碼命令",

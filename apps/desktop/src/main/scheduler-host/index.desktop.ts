@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import { ResidentStateStore } from './resident-state-store.js';
 import { DrizzleResidentLeaseStore } from './resident-lease-store.js';
 import { ResidentSupervisor } from './resident-supervisor.js';
+import { setResidentSupervisorForIpc } from './resident-control.js';
 import { ResidentScriptExecutor } from './resident-script-runner.js';
 import { modelGroupSessionStart } from '../model-groups/sessionStart.desktop.js';
 import { hasModelGroup } from '../model-groups/store.js';
@@ -274,6 +275,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       notify: ({ schedule, reason }) => showAutomationNotification(schedule.name, reason),
     });
     residentSupervisor = supervisor;
+    setResidentSupervisorForIpc(supervisor);
     const scriptRunner = new ScriptScheduleRunner({
       residentSupervisor: supervisor,
       broker,
@@ -323,6 +325,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
   },
   async beforeReset() {
     await residentSupervisor?.shutdown(QUIT_RESWEEP_BUDGET_MS);
+    setResidentSupervisorForIpc(null);
     stopRewoundSchedulerPromptCleanup();
     await stopScheduleWebhooks();
   },

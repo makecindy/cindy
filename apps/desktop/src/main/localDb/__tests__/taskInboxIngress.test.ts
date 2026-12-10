@@ -14,6 +14,8 @@ import { describe, expect, it, vi } from 'vitest';
 import type { DbClient } from '../client/DbClient.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../client/current.js';
 import { getTaskInboxIngress } from '../taskInboxIngress.js';
+import { createBackgroundCommandInbox } from '../../maker-ipc/backgroundCommandInbox.js';
+import { notifyTaskInboxAvailability } from '../../maker-ipc/task-event-inbox.js';
 
 const migration = readFileSync(new URL('../../../../drizzle/0178_task_inbox_ingress.sql', import.meta.url), 'utf8');
 function connect(file: string, initialize = false) {
@@ -90,6 +92,38 @@ it('upgrades existing queue snapshots without breaking the deleted-task cleanup 
 });
 
 describe('persistent task inbox ingress', () => {
+  it('hands off background reports durably while paused and restores with the same delivery identity', async () => {
+    const db = connect(':memory:', true);
+    const source = 'background-command', clientId = 'bgcmd:run';
+    let paused = true;
+    const enqueue = vi.fn(async (request: { clientId?: string; sessionId: string }) => {
+      expect(request).toMatchObject({ clientId, sessionId: 'task' });
+      if (paused) return { retry: true as const };
+      db.sqlite.prepare('INSERT INTO messages(id,session_id,client_id,role,created_at) VALUES (?, ?, ?, ?, ?)').run('message', 'task', clientId, 'user', 1);
+      return { clientId };
+    });
+    const options = { authority: 'owner', assertCurrent: () => {}, enqueue, persist: async () => {}, log: { warn: vi.fn() } };
+    let adapter = createBackgroundCommandInbox(options);
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id) VALUES ('task')");
+      const persisted = vi.fn();
+      const request = { sessionId: 'task', text: 'result', persistedContent: 'summary', origin: { kind: 'scheduler' as const, scheduleId: clientId, scheduleName: 'command' }, onAccepted: () => {}, onSnapshotPersisted: persisted };
+      await adapter.retain(request);
+      expect(persisted).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
+      expect(await getTaskInboxIngress().read(source, clientId)).toMatchObject({ phase: 'claimed' });
+      expect(adapter.status()).toEqual([expect.objectContaining({ runId: 'run', sessionId: 'task', state: 'retrying', attempts: 1 })]);
+      adapter.close();
+      paused = false;
+      adapter = createBackgroundCommandInbox(options);
+      notifyTaskInboxAvailability('task');
+      await vi.waitFor(async () => expect(await getTaskInboxIngress().read(source, clientId)).toMatchObject({ phase: 'settled' }));
+      expect(enqueue).toHaveBeenCalledTimes(2);
+      await vi.waitFor(() => expect(adapter.status()).toEqual([]));
+      await adapter.retain(request);
+      expect(enqueue).toHaveBeenCalledTimes(2);
+    } finally { adapter.close(); db.close(); }
+  });
   it('restores unbound messages without changing the legacy session snapshot', async () => {
     const folder = mkdtempSync(path.join(tmpdir(), 'task-inbox-test-'));
     const file = path.join(folder, 'test.sqlite');
