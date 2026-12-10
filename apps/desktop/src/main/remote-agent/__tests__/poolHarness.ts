@@ -24,7 +24,9 @@ import { channelReplyRequestFor, channelTurnReservation, hostWakeRouteFor, stamp
 import { expect, vi } from 'vitest';
 import {
   createMakerSendTransaction,
+  isSubscriptionAccountUnavailableError,
   liveSharedClaudeNativeId,
+  liveSharedNativeId,
   type MakerSendTransactionDeps,
 } from '../../maker-ipc/makerSendTransaction';
 
@@ -270,6 +272,7 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     options: { waitForAccountProviderModelsReady: noop },
     resolveAgentSendToSessionHint,
     resolveAgentSessionReadHint,
+    readSessionAcpSendToSessionHint: async () => undefined,
     getSelfDeviceId: () => 'test-device',
     applySessionRuntimeOverrideForStart: noop,
     applyPersistedReviewMode: noop,
@@ -325,7 +328,7 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     logSessionStartTiming: noop,
     RuntimePluginControlError, SessionCreationCleanupPendingError,
     withSharedSessionResumeRecovery, withSharedReconnectHandoff, runOutsideSharedTaskInvokeContext, isProviderShareAgentDeviceId,
-    watchSessionPermissionChanges, liveSharedClaudeNativeId,
+    watchSessionPermissionChanges, liveSharedClaudeNativeId, liveSharedNativeId, isSubscriptionAccountUnavailableError,
     createAgentSwitchBoundaryInsert, relocateForFreshStart,
     parseProviderShareAgentDeviceId: providerShareIdOfAgentDeviceId,
     probeSharedReconnectQuota, takeStoppedSharedReconnectOffer, withSharedReconnectOfferCapture,

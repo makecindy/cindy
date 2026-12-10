@@ -1207,7 +1207,7 @@
       "scrollHint": "於所選範圍內上下捲動，亦可點「自捲」",
       "recordHint": "於先覽上繪標註，標註將現於錄影中。",
       "format": "式",
-      "videoFormat": "影 (WebM)",
+      "videoFormat": "影 (MP4)",
       "prepareHint": "點始之後倒數 3 秒。",
       "countdown": "{{count}} 秒後始錄",
       "systemAudio": "揚聲器",
@@ -16214,7 +16214,14 @@
           "earlierSteps_one": "… 前此 {{count}} 項未列",
           "earlierSteps_other": "… 前此 {{count}} 項未列",
           "recordTitle_one": "行跡 · {{count}} 項 · {{elapsed}}",
-          "recordTitle_other": "行跡 · {{count}} 項 · {{elapsed}}"
+          "recordTitle_other": "行跡 · {{count}} 項 · {{elapsed}}",
+          "planOmittedBefore_one": "… 前尚有 {{count}} 項",
+          "planOmittedBefore_other": "… 前尚有 {{count}} 項",
+          "planOmittedAfter_one": "… 後尚有 {{count}} 項",
+          "planOmittedAfter_other": "… 後尚有 {{count}} 項",
+          "planRecordTitle": "行跡 · {{completed}}/{{total}} · {{elapsed}}",
+          "recordTitleWithPlan_one": "行跡 · {{completed}}/{{total}} · {{count}} 項 · {{elapsed}}",
+          "recordTitleWithPlan_other": "行跡 · {{completed}}/{{total}} · {{count}} 項 · {{elapsed}}"
         },
         "images": {
           "notSent_one": "有 {{count}} 圖未能附而遣之。",
@@ -20284,6 +20291,7 @@
         "custom": "拖案列"
       },
       "filterCreatorsHeading": "同伴",
+      "showTeammateTasks": "示同伴之務",
       "filterCreatorsAny": "全",
       "hideHeading": "隱",
       "hideOptions": {
@@ -26815,6 +26823,8 @@
     "refresh": "更新額度"
   },
   "subscriptionAccounts": {
+    "readingUsage": "正查餘額…",
+    "usageTimedOut": "查餘額逾時",
     "refreshUsage": "更新餘額",
     "managementUnavailable": "此窗暫不可管理訂閱之帳號。",
     "pluginLoginTimeout": "登入逾時，請重試。",

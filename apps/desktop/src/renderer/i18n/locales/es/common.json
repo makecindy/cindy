@@ -1237,7 +1237,7 @@
       "scrollHint": "Desplázate hacia arriba o hacia abajo en la selección, o elige Desplazamiento automático.",
       "recordHint": "Dibuja sobre la vista previa para anotar la grabación.",
       "format": "Formato",
-      "videoFormat": "Vídeo (WebM)",
+      "videoFormat": "Vídeo (MP4)",
       "prepareHint": "Comienza después de una cuenta regresiva de 3 segundos.",
       "countdown": "La grabación comienza en {{count}}",
       "systemAudio": "Altavoz",
@@ -16453,7 +16453,17 @@
           "earlierSteps_many": "… {{count}} pasos anteriores no se muestran",
           "recordTitle_one": "Registro de actividad · {{count}} paso · {{elapsed}}",
           "recordTitle_other": "Registro de actividad · {{count}} pasos · {{elapsed}}",
-          "recordTitle_many": "Registro de actividad · {{count}} pasos · {{elapsed}}"
+          "recordTitle_many": "Registro de actividad · {{count}} pasos · {{elapsed}}",
+          "planOmittedBefore_one": "… {{count}} paso anterior oculto",
+          "planOmittedBefore_other": "… {{count}} pasos anteriores ocultos",
+          "planOmittedBefore_many": "… {{count}} pasos anteriores ocultos",
+          "planOmittedAfter_one": "… {{count}} paso más oculto",
+          "planOmittedAfter_other": "… {{count}} pasos más ocultos",
+          "planOmittedAfter_many": "… {{count}} pasos más ocultos",
+          "planRecordTitle": "Registro de actividad · {{completed}}/{{total}} · {{elapsed}}",
+          "recordTitleWithPlan_one": "Registro de actividad · {{completed}}/{{total}} · {{count}} paso · {{elapsed}}",
+          "recordTitleWithPlan_other": "Registro de actividad · {{completed}}/{{total}} · {{count}} pasos · {{elapsed}}",
+          "recordTitleWithPlan_many": "Registro de actividad · {{completed}}/{{total}} · {{count}} pasos · {{elapsed}}"
         },
         "images": {
           "notSent_one": "No se pudo enviar {{count}} imagen como archivo adjunto.",
@@ -20612,6 +20622,7 @@
         "custom": "Arrastra las filas"
       },
       "filterCreatorsHeading": "Amigos",
+      "showTeammateTasks": "Mostrar tareas de amigos",
       "filterCreatorsAny": "Todo",
       "hideHeading": "Ocultar",
       "hideOptions": {
@@ -27288,6 +27299,8 @@
     "refresh": "Actualizar cuota"
   },
   "subscriptionAccounts": {
+    "readingUsage": "Consultando la cuota restante…",
+    "usageTimedOut": "Se agotó el tiempo de consulta de la cuota",
     "refreshUsage": "Actualizar la cuota restante",
     "managementUnavailable": "Las cuentas de suscripción no se pueden gestionar en esta ventana.",
     "pluginLoginTimeout": "Se agotó el tiempo de inicio de sesión. Vuelve a intentarlo.",

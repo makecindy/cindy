@@ -821,6 +821,218 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     expect(complete).toHaveBeenCalledTimes(1);
   });
 
+  it('passes structured plan panels on Feishu streaming/error and embeds the final plan in process record', async () => {
+    const handle = { messageId: 'stream-plan', append: vi.fn(), replace: vi.fn(), finalize: vi.fn(), close: vi.fn() };
+    mocks.feishuIm.startStreamingText.mockResolvedValue(handle);
+    const h = setupSession(async () => ({ accepted: true }));
+    const complete = vi.fn();
+    await runDefaultTurn(complete);
+
+    h.emit({
+      type: 'tool_use',
+      data: {
+        toolName: 'update_plan',
+        toolUseId: 'plan:t1',
+        input: {
+          plan: [
+            { step: '拉取套件', status: 'completed' },
+            { step: '执行核对', status: 'in_progress' },
+          ],
+        },
+      },
+    });
+    h.emit({
+      type: 'tool_use',
+      data: { toolName: 'Read', toolUseId: 'read-1', input: { file_path: '/repo/a.ts' } },
+    });
+    await flushMicrotasks();
+
+    const lastReplace = handle.replace.mock.calls.at(-1);
+    expect(lastReplace?.[0]).toContain('读取 a.ts');
+    expect(lastReplace?.[0]).not.toContain('☑ 拉取套件');
+    expect(lastReplace?.[1]).toEqual({
+      plan: {
+        title: '1/2 · 执行核对',
+        items: [
+          { content: '拉取套件', status: 'completed' },
+          { content: '执行核对', status: 'in_progress' },
+        ],
+      },
+    });
+
+    h.emit({ type: 'text', data: { text: '已完成全部核对。', isFinal: true } });
+    h.emit({
+      type: 'done',
+      data: {
+        plan: [
+          { step: '拉取套件', status: 'completed' },
+          { step: '执行核对', status: 'completed' },
+        ],
+      },
+    });
+    await waitForAssertion(() => expect(handle.finalize).toHaveBeenCalledTimes(1));
+    const [finalText, finalOpts] = handle.finalize.mock.calls[0]!;
+    expect(finalText).toBe('已完成全部核对。');
+    expect(finalOpts?.process?.plan?.title).toBe('2/2 · 执行核对');
+    expect(finalOpts?.process?.lines).toEqual(['✓ 读取 a.ts']);
+  });
+
+  it('keeps the expanded structured plan panel on Feishu terminal error finalize', async () => {
+    const handle = { messageId: 'stream-plan-err', append: vi.fn(), replace: vi.fn(), finalize: vi.fn(), close: vi.fn() };
+    mocks.feishuIm.startStreamingText.mockResolvedValue(handle);
+    const h = setupSession(async () => ({ accepted: true }));
+    await runDefaultTurn(vi.fn());
+
+    h.emit({
+      type: 'tool_use',
+      data: {
+        toolName: 'TodoWrite',
+        toolUseId: 'todo-err',
+        input: {
+          todos: [
+            { content: '步骤一', status: 'completed' },
+            { content: '步骤二', status: 'in_progress' },
+          ],
+        },
+      },
+    });
+    await flushMicrotasks();
+
+    h.emit({ type: 'error', data: { message: 'boom', isTerminal: true } });
+    await waitForAssertion(() => expect(handle.finalize).toHaveBeenCalledTimes(1));
+    const [errBody, errOpts] = handle.finalize.mock.calls[0]!;
+    expect(errBody).toContain('boom');
+    expect(errBody).not.toContain('☑ 步骤一');
+    expect(errOpts).toEqual({
+      plan: {
+        title: '1/2 · 步骤二',
+        items: [
+          { content: '步骤一', status: 'completed' },
+          { content: '步骤二', status: 'in_progress' },
+        ],
+      },
+    });
+  });
+
+  it('keeps the expanded structured plan panel on Feishu when stopped mid-turn with empty prose', async () => {
+    const handle = { messageId: 'stream-plan-stop', append: vi.fn(), replace: vi.fn(), finalize: vi.fn(), close: vi.fn() };
+    mocks.feishuIm.startStreamingText.mockResolvedValue(handle);
+    const h = setupSession(async () => ({ accepted: true }));
+    await runDefaultTurn(vi.fn());
+
+    h.emit({
+      type: 'tool_use',
+      data: {
+        toolName: 'update_plan',
+        toolUseId: 'plan:stop',
+        input: {
+          plan: [
+            { step: '准备环境', status: 'completed' },
+            { step: '运行核对', status: 'in_progress' },
+          ],
+        },
+      },
+    });
+    await flushMicrotasks();
+
+    await getRunner().stopActiveTurn({ botContextId: 'cli_test_bot', userId: 'ou_user' });
+    h.emit({ type: 'done', data: { cancelled: true } });
+    await waitForAssertion(() => expect(handle.finalize).toHaveBeenCalledTimes(1));
+    expect(handle.finalize).toHaveBeenCalledWith('', {
+      plan: {
+        title: '1/2 · 运行核对',
+        items: [
+          { content: '准备环境', status: 'completed' },
+          { content: '运行核对', status: 'in_progress' },
+        ],
+      },
+    });
+  });
+
+  it('does not open a blank streaming handle on a no-op TaskList before its result arrives', async () => {
+    const handle = { messageId: 'stream-tasklist', append: vi.fn(), replace: vi.fn(), finalize: vi.fn(), close: vi.fn() };
+    mocks.feishuIm.startStreamingText.mockResolvedValue(handle);
+    const h = setupSession(async () => ({ accepted: true }));
+    await runDefaultTurn(vi.fn());
+
+    h.emit({
+      type: 'tool_use',
+      data: { toolName: 'TaskList', toolUseId: 'tl-1', input: {} },
+    });
+    await flushMicrotasks();
+    expect(mocks.feishuIm.startStreamingText).not.toHaveBeenCalled();
+
+    h.emit({
+      type: 'tool_result_full',
+      data: {
+        toolUseId: 'tl-1',
+        fullText: JSON.stringify({ tasks: [{ id: '1', subject: '执行校验', status: 'in_progress' }] }),
+      },
+    });
+    await waitForAssertion(() => {
+      expect(mocks.feishuIm.startStreamingText).toHaveBeenCalledTimes(1);
+      expect(handle.replace).toHaveBeenLastCalledWith('', {
+        plan: {
+          title: '0/1 · 执行校验',
+          items: [{ content: '执行校验', status: 'in_progress' }],
+        },
+      });
+    });
+  });
+
+  it('falls back to Markdown for a plan-only Feishu turn when the stream cannot be created', async () => {
+    mocks.feishuIm.startStreamingText.mockRejectedValueOnce(new Error('card create denied'));
+    const h = setupSession(async () => ({ accepted: true }));
+    await runDefaultTurn(vi.fn());
+    h.emit({
+      type: 'tool_use',
+      data: {
+        toolName: 'update_plan',
+        toolUseId: 'plan:fallback',
+        input: { plan: [{ step: '执行核对', status: 'in_progress' }] },
+      },
+    });
+    await flushMicrotasks();
+    h.emit({ type: 'done', data: {} });
+    await waitForAssertion(() => expect(mocks.feishuIm.sendText).toHaveBeenCalledWith(
+      'ou_user', expect.stringContaining('执行核对'), { threadTs: undefined },
+    ));
+  });
+
+  it('delivers a plan supplied only by the terminal snapshot without a streaming handle', async () => {
+    const h = setupSession(async () => ({ accepted: true }));
+    await runDefaultTurn(vi.fn());
+    h.emit({
+      type: 'done',
+      data: { plan: [{ step: '收尾核对', status: 'completed' }] },
+    });
+    await waitForAssertion(() => expect(mocks.feishuIm.sendText).toHaveBeenCalledWith(
+      'ou_user', expect.stringContaining('收尾核对'), { threadTs: undefined },
+    ));
+  });
+
+  it('keeps a plan-only final on a non-Feishu streaming handle', async () => {
+    runner = createTurnRunner({ ...fakeAdapter, channel: 'telegram' }, fakeRepo, fakeCards);
+    const handle = { messageId: 'tg-plan', append: vi.fn(), replace: vi.fn(), finalize: vi.fn(), close: vi.fn() };
+    mocks.feishuIm.startStreamingText.mockResolvedValue(handle);
+    const h = setupSession(async () => ({ accepted: true }));
+    await runDefaultTurn(vi.fn());
+    h.emit({
+      type: 'tool_use',
+      data: {
+        toolName: 'update_plan',
+        toolUseId: 'plan:tg',
+        input: { plan: [{ step: '继续核对', status: 'in_progress' }] },
+      },
+    });
+    await flushMicrotasks();
+    h.emit({ type: 'done', data: {} });
+    await waitForAssertion(() => expect(handle.finalize).toHaveBeenCalled());
+    const text = String(handle.finalize.mock.calls.at(-1)?.[0] ?? '');
+    expect(text).toContain('继续核对');
+    expect(text).toContain('◉');
+  });
+
   it.each(['stream', 'start-failed', 'storage-failed'] as const)('commits terminal text to the channel sink before terminal delivery: %s', async mode => {
     const previous = fakeAdapter.output;
     const handle = { messageId: 'progress', append: vi.fn(), replace: vi.fn(), finalize: vi.fn(), close: vi.fn() };
