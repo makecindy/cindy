@@ -462,6 +462,7 @@ function extractSubagentToolActivity(
 interface ThreadState {
   message?: { id: string; text: string; lastPublished: number };
   status: SubagentLiveCardStatus;
+  lastTerminalSeq?: number;
   totalTokens: number;
   tokenUsageBaseline?: number;
   observedLiveTurnIds: Set<string>;
@@ -566,7 +567,9 @@ export function createSubagentLiveCardTracker(opts: {
   const pendingLineage = new Map<string, Set<string>>();
   const pendingThreadModels = new Map<string, ThreadModelObservation>();
   const pendingFailedThreads = new Set<string>();
+  const pendingFollowupStartSeq = new Map<string, number>();
   const firstSeenAt = new Map<string, number>();
+  let eventSeq = 0;
 
   const noteFirstSeen = (threadId: string): void => {
     if (!firstSeenAt.has(threadId)) firstSeenAt.set(threadId, now());
@@ -938,6 +941,7 @@ export function createSubagentLiveCardTracker(opts: {
               ? 'running'
               : 'completed';
         if (thread.status !== 'running') {
+          thread.lastTerminalSeq = ++eventSeq;
           const settledStatus: SubagentToolActivityStatus =
             thread.status === 'failed' ? 'failed' : 'completed';
           for (const entry of card.recentActivities) {
@@ -1111,7 +1115,21 @@ export function createSubagentLiveCardTracker(opts: {
       phase: SubagentSpawnItemPhase = 'started',
     ): SubagentLiveCardUpdate[] {
       const followup = readCodexSubagentFollowupTargets(item);
-      if (!followup || followup.failed || phase !== 'completed') return [];
+      if (!followup) return [];
+      if (phase === 'started') {
+        if (!followup.failed && !pendingFollowupStartSeq.has(followup.itemId)) {
+          if (pendingFollowupStartSeq.size >= MAX_PENDING_THREAD_MODELS) {
+            const oldest = pendingFollowupStartSeq.keys().next();
+            if (!oldest.done) pendingFollowupStartSeq.delete(oldest.value);
+          }
+          pendingFollowupStartSeq.set(followup.itemId, eventSeq);
+        }
+        return [];
+      }
+      if (phase !== 'completed') return [];
+      const dispatchedSeq = pendingFollowupStartSeq.get(followup.itemId);
+      pendingFollowupStartSeq.delete(followup.itemId);
+      if (followup.failed) return [];
       const states = (item as { agentsStates?: unknown }).agentsStates;
       const stateByThread = states && typeof states === 'object' && !Array.isArray(states)
         ? states as Record<string, unknown>
@@ -1136,17 +1154,21 @@ export function createSubagentLiveCardTracker(opts: {
               changed = true;
             }
           } else {
-            if (card.spawnFailed) {
-              card.spawnFailed = false;
-              changed = true;
-            }
-            if (thread.spawnFailed) {
-              thread.spawnFailed = false;
-              changed = true;
-            }
-            if (thread.status !== 'running') {
-              thread.status = 'running';
-              changed = true;
+            const settledAfterDispatch =
+              dispatchedSeq !== undefined && (thread.lastTerminalSeq ?? 0) > dispatchedSeq;
+            if (!settledAfterDispatch) {
+              if (card.spawnFailed) {
+                card.spawnFailed = false;
+                changed = true;
+              }
+              if (thread.spawnFailed) {
+                thread.spawnFailed = false;
+                changed = true;
+              }
+              if (thread.status !== 'running') {
+                thread.status = 'running';
+                changed = true;
+              }
             }
           }
           if (changed) touchedCards.set(card.taskId, card);
@@ -1496,6 +1518,7 @@ export function createSubagentLiveCardTracker(opts: {
       pendingLineage.clear();
       pendingThreadModels.clear();
       pendingFailedThreads.clear();
+      pendingFollowupStartSeq.clear();
       firstSeenAt.clear();
     },
 

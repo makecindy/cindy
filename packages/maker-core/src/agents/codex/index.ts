@@ -5760,10 +5760,17 @@ assertRouteCurrent();
     };
 
     let pendingSubagentWake: PendingSubagentWake | null = null;
+    let idleWakeCandidate: {
+      originTurnId: string;
+      permissionPolicy: TurnPermissionPolicy | null;
+      capabilitySelectionText: string;
+      autoReviewIntent: AutoReviewUserIntent | undefined;
+    } | null = null;
     let subagentWakeInFlight = false;
     let subagentWakeAbort: AbortController | null = null;
 
     const cancelPendingSubagentWake = (reason: string): void => {
+      idleWakeCandidate = null;
       if (pendingSubagentWake) {
         if (pendingSubagentWake.debounceTimer) {
           clearTimeout(pendingSubagentWake.debounceTimer);
@@ -5834,6 +5841,7 @@ assertRouteCurrent();
       }
       const completed = [...wake.completedChildren.values()];
       pendingSubagentWake = null;
+      idleWakeCandidate = null;
       if (completed.length === 0) return;
       const completedIds = new Set(completed.map((child) => child.threadId));
       const remainingIds = runningDirectChildThreadIds().filter((id) => !completedIds.has(id));
@@ -5898,7 +5906,38 @@ assertRouteCurrent();
       (wake.debounceTimer as unknown as { unref?: () => void }).unref?.();
     };
 
-    const reconcilePendingSubagentWake = (): void => {
+    const reconcilePendingSubagentWake = (originTurnId?: string): void => {
+      if (
+        originTurnId
+        && idleWakeCandidate?.originTurnId === originTurnId
+        && !closed
+        && !subagentWakeInFlight
+        && !isTurnInFlight
+        && !isTurnStartPending
+        && manualCompact === null
+        && !yieldContinuationInFlight
+        && activeYieldContinuationClaim() == null
+        && interactionContinuation == null
+        && !overloadRetryPending()
+      ) {
+        const liveDirect = runningDirectChildThreadIds();
+        if (liveDirect.length > 0) {
+          if (pendingSubagentWake) {
+            for (const childId of liveDirect) {
+              if (!pendingSubagentWake.completedChildren.has(childId)) {
+                pendingSubagentWake.watchedThreadIds.add(childId);
+              }
+            }
+          } else {
+            armPendingSubagentWake(
+              idleWakeCandidate.originTurnId,
+              idleWakeCandidate.permissionPolicy,
+              idleWakeCandidate.capabilitySelectionText,
+              idleWakeCandidate.autoReviewIntent,
+            );
+          }
+        }
+      }
       const wake = pendingSubagentWake;
       if (!wake) return;
       for (const childThreadId of [...wake.watchedThreadIds]) {
@@ -5988,12 +6027,14 @@ assertRouteCurrent();
       phase: SubagentSpawnItemPhase,
     ): SubagentLiveCardUpdate[] => {
       const followup = readCodexSubagentFollowupTargets(item);
-      if (!followup || followup.failed) return [];
-      for (const childThreadId of followup.childThreadIds) {
-        registerDescendantThreadRouting(childThreadId, threadId, rootTurnId);
+      if (!followup) return [];
+      if (!followup.failed) {
+        for (const childThreadId of followup.childThreadIds) {
+          registerDescendantThreadRouting(childThreadId, threadId, rootTurnId);
+        }
       }
       const updates = subagentLiveCards.noteFollowupItem(item, phase);
-      if (phase === 'completed') reconcilePendingSubagentWake();
+      if (phase === 'completed' && !followup.failed) reconcilePendingSubagentWake(rootTurnId);
       return updates;
     };
 
@@ -6302,7 +6343,7 @@ assertRouteCurrent();
     ): SubagentLiveCardUpdate | null => {
       if (!registerSubagentSpawnLineage(item, rootTurnId)) return null;
       const update = subagentLiveCards.noteSpawnItem(item, undefined, phase);
-      if (phase === 'completed') reconcilePendingSubagentWake();
+      if (phase === 'completed') reconcilePendingSubagentWake(rootTurnId);
       return update;
     };
     const terminateHandleAfterThreadCleanupFailure = (reason: string): void => {
@@ -11381,6 +11422,12 @@ assertRouteCurrent();
         && !interactionContinuation
         && !planReviewTriggered
       ) {
+        idleWakeCandidate = {
+          originTurnId: turn.id,
+          permissionPolicy: activeTurnPermissionPolicy,
+          capabilitySelectionText: completedCapabilitySelectionText,
+          autoReviewIntent: currentAutoReviewIntent,
+        };
         armPendingSubagentWake(
           turn.id,
           activeTurnPermissionPolicy,
@@ -11977,6 +12024,7 @@ assertRouteCurrent();
         }
         if (shouldIgnoreStaleTurnEvent(params.turn.id)) return;
         if (turnsCompletedBeforeStartResp.has(params.turn.id)) return;
+        idleWakeCandidate = null;
         threadMayHaveRollout = true;
         const wasSameTurn = currentTurnId === params.turn.id;
         const startedOwnerEntries = [...inFlightStarts.entries()];

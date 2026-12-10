@@ -38831,6 +38831,55 @@ describe('Codex native subagent idle wake continuation', () => {
       vi.useRealTimers();
     }
   });
+
+  it('arms wake tracking when a late sendInput completion recovers a live direct child', async () => {
+    vi.useFakeTimers();
+    const { agent, host, handle } = await setupWakeSession();
+    try {
+      await handle.send({ type: 'user', content: 'Follow up untracked child before parent finishes' });
+      const h = host.getThreadHandlers()!;
+      h.turnStarted!({ threadId: handle.id, turn: { id: 'turn-1', status: 'inProgress' } });
+      h.itemStarted!({
+        threadId: handle.id,
+        turnId: 'turn-1',
+        item: {
+          type: 'collabAgentToolCall',
+          id: 'late-followup-1',
+          tool: 'sendInput',
+          status: 'inProgress',
+          senderThreadId: handle.id,
+          receiverThreadIds: ['late-recovered-child'],
+          prompt: 'Continue work',
+          agentsStates: {},
+        },
+      });
+      h.turnCompleted!({ threadId: handle.id, turn: { id: 'turn-1', status: 'completed' } });
+      h.itemCompleted!({
+        threadId: handle.id,
+        turnId: 'turn-1',
+        item: {
+          type: 'collabAgentToolCall',
+          id: 'late-followup-1',
+          tool: 'sendInput',
+          status: 'completed',
+          senderThreadId: handle.id,
+          receiverThreadIds: ['late-recovered-child'],
+          prompt: 'Continue work',
+          agentsStates: {},
+        },
+      });
+      h.descendantNotification!('late-recovered-child', 'turn/completed', {
+        turn: { id: 'c-late-1', status: 'completed' },
+      });
+      await vi.advanceTimersByTimeAsync(250);
+      expect(turnStartInputs(host)).toHaveLength(2);
+      expect(turnStartInputs(host)[1]).toContain('late-recovered-child: completed');
+    } finally {
+      await handle.close();
+      await agent.dispose();
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('live review app-server transport', () => {

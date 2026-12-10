@@ -1441,4 +1441,32 @@ describe('createSubagentLiveCardTracker', () => {
     expect(tracker.getThreadStatus('t-child')).toBe('completed');
     expect(tracker.hasRunning).toBe(false);
   });
+
+  it('preserves a newer child terminal when sendInput completion arrives after the child already finished', () => {
+    const tracker = createSubagentLiveCardTracker({ now: () => 0 });
+    tracker.noteSpawnItem(v2SpawnItem('card-1', 't-child', '/root/tester'));
+    tracker.handleDescendantNotification('t-child', 'turn/completed', { turn: { status: 'completed' } });
+
+    expect(tracker.noteFollowupItem({
+      type: 'collabAgentToolCall',
+      id: 'followup-fast',
+      tool: 'sendInput',
+      status: 'inProgress',
+      receiverThreadIds: ['t-child'],
+      agentsStates: {},
+    }, 'started')).toEqual([]);
+    tracker.handleDescendantNotification('t-child', 'turn/started', { turn: { id: 'c-2' } });
+    tracker.handleDescendantNotification('t-child', 'turn/completed', { turn: { id: 'c-2', status: 'completed' } });
+
+    expect(tracker.noteFollowupItem({
+      type: 'collabAgentToolCall',
+      id: 'followup-fast',
+      tool: 'sendInput',
+      status: 'completed',
+      receiverThreadIds: ['t-child'],
+      agentsStates: {},
+    }, 'completed')).toEqual([]);
+    expect(tracker.getThreadStatus('t-child')).toBe('completed');
+    expect(tracker.hasRunning).toBe(false);
+  });
 });
