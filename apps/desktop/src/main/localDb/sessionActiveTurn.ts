@@ -4,7 +4,7 @@ import { invalidateSessionGetFlight } from './ipc/sessionGetSingleFlight.js';
 
 import { drizzleForWrite } from './client/drizzleProxy.js';
 import type { DbClient } from './client/DbClient.js';
-import { getDbClient, onCurrentDbClientInstalled } from './client/current';
+import { getCurrentDbClientSnapshot, getDbClient, onCurrentDbClientInstalled } from './client/current';
 import { listCindyMakePendingFailureSessionIds } from './cindyMakeAttention';
 import { undismissedSidebarError } from './sessionTerminal.js';
 import {
@@ -164,11 +164,11 @@ export function markSessionTurnStarted(sessionId: string): void {
   void queueSessionTurnStarted(sessionId, false);
 }
 
-export function markSessionTurnStartedDurable(sessionId: string, assertAdmission?: () => void): Promise<void> {
-  return queueSessionTurnStarted(sessionId, true, assertAdmission);
+export function markSessionTurnStartedDurable(sessionId: string, assertAdmission?: () => void, markerWritten?: (startedAt: number) => void, deferUntilDispatch = false, failOnWriterLock = false): Promise<void> {
+  return queueSessionTurnStarted(sessionId, true, assertAdmission, markerWritten, deferUntilDispatch, failOnWriterLock);
 }
 
-function queueSessionTurnStarted(sessionId: string, durable: boolean, assertAdmission?: () => void): Promise<void> {
+function queueSessionTurnStarted(sessionId: string, durable: boolean, assertAdmission?: () => void, markerWritten?: (startedAt: number) => void, deferUntilDispatch = false, failOnWriterLock = false): Promise<void> {
   if (_quitFrozen) return durable ? Promise.reject(new Error('Turn markers are frozen')) : Promise.resolve();
   const startedAt = Date.now();
   const db = captureMarkerDb();
@@ -181,11 +181,20 @@ function queueSessionTurnStarted(sessionId: string, durable: boolean, assertAdmi
         return;
       }
       const update = db.update(sessions)
-        .set({ activeTurnStartedAt: startedAt })
+        .set({ activeTurnStartedAt: deferUntilDispatch ? null : startedAt })
         .where(eq(sessions.id, sessionId));
       if (assertAdmission) {
         assertAdmission();
-        update.run();
+        if (failOnWriterLock) {
+          const previous = db.get<{ timeout: number }>(sql`PRAGMA busy_timeout`).timeout;
+          try {
+            db.run(sql`PRAGMA busy_timeout = 0`);
+            update.run();
+          } finally {
+            db.run(sql.raw('PRAGMA busy_timeout = ' + previous));
+          }
+        } else update.run();
+        markerWritten?.(startedAt);
       } else {
         await update;
       }
@@ -370,6 +379,22 @@ export function markSessionTurnEnded(sessionId: string, endedAtOverride?: number
   );
 }
 
+export async function markSessionTurnEndedDurable(sessionId: string, endedAt: number, assertUndispatchedCurrent?: () => void): Promise<boolean> {
+  const suppressed = () => _quitFrozen || (!assertUndispatchedCurrent && _endedWriteSuppressions > 0);
+  if (suppressed()) return false;
+  const owner = getCurrentDbClientSnapshot();
+  if (!owner) throw new Error('DbClient not ready');
+  const assertCurrent = () => {
+    if (getCurrentDbClientSnapshot() !== owner) throw new Error('Turn marker owner changed');
+    if (suppressed()) throw new Error('Turn markers are frozen');
+    assertUndispatchedCurrent?.();
+  };
+  assertCurrent();
+  const observedAt = captureSessionTurnEnd(sessionId, Math.min(endedAt, Date.now()));
+  await enqueueEndedWrite(sessionId, observedAt, captureTurnEndedPersistedContext(), owner.client.drizzle, true, assertCurrent);
+  return true;
+}
+
 export function markGoalTurnEndedDurable(
   sessionId: string, endedAt: number, assertAdmission: () => void,
 ): Promise<void> {
@@ -466,7 +491,7 @@ function enqueueEndedWrite(
         .where(eq(sessions.id, sessionId));
       if (assertAdmission) {
         assertAdmission();
-        if (update.run().changes !== 1) throw new Error('Goal turn marker is missing');
+        if (update.run().changes !== 1) throw new Error('Turn marker is missing');
       } else {
         await update;
       }

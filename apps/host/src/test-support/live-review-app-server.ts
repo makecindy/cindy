@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, readFileSync, watchFile, unwatchFile } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 const ledger = 'wire.jsonl';
@@ -8,6 +8,19 @@ const record = (threadId: string, turnId: string, input: unknown, itemId: string
   appendFileSync('source-history', JSON.stringify({ threadId, turnId, input, itemId }) + '\n');
   reply({ method: 'item/completed', params: { threadId, turnId, item: { type: 'userMessage', id: itemId, content: Array.isArray(input) ? input.map(p => ({ ...p, text_elements: [] })) : input } } });
 };
+function whenReleased(marker: string, complete: () => void) {
+  if (existsSync(marker)) {
+    complete();
+    return;
+  }
+  const poll = setInterval(() => {
+    if (!existsSync(marker)) return;
+    clearInterval(poll);
+    complete();
+  }, 20);
+  poll.unref();
+}
+
 for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params } = JSON.parse(line);
   if (id === undefined) continue;
@@ -34,12 +47,9 @@ for await (const line of createInterface({ input: process.stdin })) {
       continue;
     }
     record(threadId, turn.id, input, 'native-' + turn.id);
-    const complete = () => {
-      unwatchFile('finish-turn');
+    whenReleased('finish-turn', () => {
       reply({ method: 'turn/completed', params: { threadId, turn: { ...turn, status: 'completed' } } });
-    };
-    if (existsSync('finish-turn')) complete();
-    else watchFile('finish-turn', { interval: 20, persistent: false }, () => { if (existsSync('finish-turn')) complete(); });
+    });
     continue;
   }
   if (method === 'turn/steer' && pending) {
@@ -50,11 +60,8 @@ for await (const line of createInterface({ input: process.stdin })) {
     pending = undefined;
     record(threadId, expectedTurnId, input, 'steer');
     if (mode === '/findings-identical-live') {
-      let finished = false;
-      const completeAfterSteer = () => {
-        if (finished) return;
-        finished = true;
-        unwatchFile('finish-identical-live');
+      reply({ id, result: { turnId: expectedTurnId } });
+      whenReleased('finish-identical-live', () => {
         reply({ method: 'item/started', params: { threadId, turnId: expectedTurnId, item: {
           id: 'tool-after-steer', type: 'commandExecution', command: 'echo after-steer', status: 'inProgress', aggregatedOutput: '',
         } } });
@@ -66,10 +73,7 @@ for await (const line of createInterface({ input: process.stdin })) {
           id: 'reply-after-steer', type: 'agentMessage', text: 'assistant-reply-after-steer',
         } } });
         reply({ method: 'turn/completed', params: { threadId, turn: { id: expectedTurnId, status: 'completed' } } });
-      };
-      watchFile('finish-identical-live', { interval: 20, persistent: false }, () => { if (existsSync('finish-identical-live')) completeAfterSteer(); });
-      reply({ id, result: { turnId: expectedTurnId } });
-      if (existsSync('finish-identical-live')) completeAfterSteer();
+      });
       continue;
     }
     if (mode === 'findings:late') record(threadId, expectedTurnId, pendingInput, 'original');
