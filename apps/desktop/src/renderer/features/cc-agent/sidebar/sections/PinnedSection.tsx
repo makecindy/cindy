@@ -54,7 +54,7 @@ import { absorbSessionStarting } from '@/lib/sessionStartingStore';
 import { hasPendingSessionInterruption } from '@cindy/maker-shared/session-activity';
 import type { PinnedSidebarEntry } from '../../lib/pinnedSidebarOrder';
 import { projectKeyComparisonKey } from '../../lib/projectGrouping';
-import { projectKeyForDeepLink } from '../../../../../shared/projectKeys';
+import { projectKeyForDeepLink, type ProjectKeyComparisonScope } from '../../../../../shared/projectKeys';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { usePendingProjectFocus } from '@/state/pendingProjectFocus';
 import type { PinnedSortBy } from '../../hooks/helpers/sidebarFilterCore';
@@ -148,6 +148,7 @@ function ViewStyleMenu({
 }
 
 export interface PinnedSectionProps {
+  projectKeyScope?: ProjectKeyComparisonScope;
   inboxMode?: boolean;
   sortBy: PinnedSortBy;
   onSortByChange: (next: PinnedSortBy) => void;
@@ -174,6 +175,7 @@ export interface PinnedSectionProps {
 }
 
 export function PinnedSection({
+  projectKeyScope,
   inboxMode = false,
   sortBy,
   onSortByChange,
@@ -224,7 +226,7 @@ export function PinnedSection({
   const selfDeviceId = useOptionalAuthDeviceId();
   const [revealNonce, setRevealNonce] = useState<number | null>(null);
   if (collapsed && pendingFocus && pendingFocus.nonce !== revealNonce) {
-    const platform = window.electronAPI.platform;
+    const platform = projectKeyScope ?? window.electronAPI.platform;
     const comparisonKey = (projectKey: string) =>
       projectKeyComparisonKey(projectKey, platform) ?? projectKey;
     const target = comparisonKey(

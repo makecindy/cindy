@@ -1,3 +1,4 @@
+import { useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
 import {
   createContext,
   useCallback,
@@ -27,13 +28,13 @@ import {
 } from '@/features/device-link/useMachineSwitcher';
 import {
   searchDevicesFromSwitcher,
-  shouldReleaseConversationSearchLock,
 } from '@/lib/conversationSearchFanout';
 import { useConversationSearchRequest } from '@/state/conversationSearchRequest';
 import { useProjectAliases } from '../hooks/useProjectAliases';
 import { useHiddenProjects } from '../hooks/useHiddenProjects';
 import { useSidebarPluginSources } from '../hooks/useSidebarFilter';
 import { useProjectGroups } from '../hooks/useProjectGroups';
+import { usePersistentRemoteProjects } from '../hooks/usePersistentRemoteProjects';
 import {
   isProjectHidden,
   sidebarSessionsWithHiddenProjectsAsDialogues,
@@ -42,6 +43,7 @@ import {
 import {
   reconcileProjectSelectionWithVisibleProjects,
   useConversationSearch,
+  useConversationSearchLockRelease,
 } from './ConversationSearchBox';
 import { CONVERSATION_SEARCH_KEEPALIVE_SELECTOR } from './searchResultTaskMenuModel';
 import {
@@ -73,6 +75,8 @@ export function ConversationSearchProvider({
   const sessions = useCCSessionsAllStatuses();
   const remoteProjectSessions = useRemoteProjectSessions();
   const selectedMachineId = useEffectiveSelectedMachineId();
+  const projectKeyScope = useRemoteProjectKeyScope(window.electronAPI.platform);
+  const persistentRemoteProjects = usePersistentRemoteProjects(selectedMachineId);
   const switcherDevices = useSwitcherDevices();
   const searchDevices = useMemo(
     () => searchDevicesFromSwitcher(switcherDevices),
@@ -112,19 +116,22 @@ export function ConversationSearchProvider({
     false,
     visiblePersistentLocalProjects,
     window.electronAPI.platform,
+    undefined,
+    remoteProjectSessions,
+    persistentRemoteProjects,
   );
   const visibleProjects = useMemo(
-    () => visibleSidebarProjects(projects, hiddenProjectKeys, window.electronAPI.platform),
-    [projects, hiddenProjectKeys],
+    () => visibleSidebarProjects(projects, hiddenProjectKeys, projectKeyScope),
+    [projects, hiddenProjectKeys, projectKeyScope],
   );
   const allowedSessionIds = useMemo(
     () =>
       sidebarSessionsWithHiddenProjectsAsDialogues(
         searchSessions,
         hiddenProjectKeys,
-        window.electronAPI.platform,
+        projectKeyScope,
       ).map((session) => session.id),
-    [searchSessions, hiddenProjectKeys],
+    [searchSessions, hiddenProjectKeys, projectKeyScope],
   );
 
   const handleProgrammaticOpen = useCallback(() => setOpenSignal((n) => n + 1), []);
@@ -141,15 +148,15 @@ export function ConversationSearchProvider({
     onProgrammaticOpen: handleProgrammaticOpen,
   });
 
+  const shouldReleaseLock = useConversationSearchLockRelease();
   useEffect(() => {
     if (isRail) return;
     if (
       search.lockedProjectKey &&
-      (isProjectHidden(search.lockedProjectKey, hiddenProjectKeys, window.electronAPI.platform) ||
-        shouldReleaseConversationSearchLock({
+      (isProjectHidden(search.lockedProjectKey, hiddenProjectKeys, projectKeyScope) ||
+        shouldReleaseLock({
           lockedProjectKey: search.lockedProjectKey,
           visibleProjects,
-          localPlatform: window.electronAPI.platform,
           machineSelection: selectedMachineId,
         }))
     ) {
@@ -162,7 +169,7 @@ export function ConversationSearchProvider({
     const next = reconcileProjectSelectionWithVisibleProjects(
       search.projectSelection,
       visibleProjects,
-      window.electronAPI.platform,
+      projectKeyScope,
     );
     if (
       next.length === search.projectSelection.length &&
@@ -175,6 +182,8 @@ export function ConversationSearchProvider({
     hiddenProjectKeys,
     selectedMachineId,
     visibleProjects,
+    shouldReleaseLock,
+    projectKeyScope,
     search.clearLock,
     search.lockedProjectKey,
     search.projectSelection,

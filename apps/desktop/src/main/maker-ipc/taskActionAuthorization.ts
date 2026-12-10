@@ -50,6 +50,7 @@ export const TASK_ACTION_TOOLS: ReadonlySet<string> = new Set([
   'import_session',
   'rename_sessions',
   'move_session',
+  'hibernate_task_worktree',
   'manage_session_prs',
   'create_shared_task_invitation',
   'request_remote_control',
@@ -311,6 +312,10 @@ export function runTaskActionRewindBoundary<T>(
 }
 
 export function runTaskActionRequest<T>(operation: () => Promise<T>): Promise<T> {
+  return actionContext.exit(operation);
+}
+
+export function runOutsideTaskActionContext<T>(operation: () => T): T {
   return actionContext.exit(operation);
 }
 
