@@ -412,15 +412,15 @@ function collapseConeSparsePaths(sparsePaths: readonly string[]): string[] {
   );
   const kept: string[] = [];
   for (const candidate of unique) {
-    if (kept.some((ancestor) => candidate === ancestor || candidate.startsWith(ancestor + '/'))) continue;
+    if (kept.some((ancestor) => candidate.startsWith(ancestor + '/'))) continue;
     kept.push(candidate);
   }
   return kept;
 }
 
-export function expectedConeSparseCheckoutLines(sparsePaths: readonly string[]): Set<string> {
+export function expectedConeSparseCheckoutLines(sparsePaths: readonly string[], ignoreCase: boolean): Set<string> {
   const expected = new Set<string>(['/*', '!/*/']);
-  for (const dir of collapseConeSparsePaths(sparsePaths)) {
+  for (const dir of collapseConeSparsePaths(ignoreCase ? sparsePaths.map(foldGitPathCase) : sparsePaths)) {
     const segments = dir.split('/');
     for (let index = 1; index < segments.length; index += 1) {
       const prefix = segments.slice(0, index).join('/');
@@ -432,7 +432,7 @@ export function expectedConeSparseCheckoutLines(sparsePaths: readonly string[]):
   return expected;
 }
 
-function foldGitPathCase(value: string): string {
+export function foldGitPathCase(value: string): string {
   return value.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
 }
 
