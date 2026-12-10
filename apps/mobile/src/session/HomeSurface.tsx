@@ -94,7 +94,6 @@ import {
   Menu,
   MessageCircle,
   Monitor,
-  MonitorOff,
   MessagesSquare,
   Lock,
   Pin,
@@ -152,6 +151,7 @@ import { sharedStatusRowTrailingReserve } from '@/platform/windowGeometry';
 import { useBalancedTitle } from '@/platform/chrome/balancedTitle';
 import { HomeSearchBar } from '@/session/HomeSearchBar';
 import { HomeProjectMachineLabel, isHomeProjectMachineLabelVisible } from '@/session/HomeProjectMachineLabel';
+import { HomeRemoteDeviceIcon } from '@/session/HomeRemoteDeviceIcon';
 import { buildHomeProjectMachineIdentities, type HomeProjectMachineIdentity } from '@/session/homeProjectMachineIdentity';
 import { LinkedMobileDeviceIcon } from '@/device-link/MobileDeviceIcon';
 import {
@@ -6647,23 +6647,14 @@ function HomeSessionRowInner({
             ) : null}
             {groupChevronVisible ? <View style={styles.sessionTitleSpacer} /> : null}
             {rowIdentity.showRemoteIcon && projectDeviceId ? (
-              <View
+              <HomeRemoteDeviceIcon
                 accessibilityLabel={rowIdentity.isRemoteUnavailable
                   ? t('devices.presentation.deviceList.status.offline')
                   : undefined}
-                accessibilityRole="image"
+                deviceId={projectDeviceId}
+                offline={rowIdentity.isRemoteUnavailable}
                 testID={`home.sessionRemoteDeviceIcon.${item.session.id}`}
-              >
-                {rowIdentity.isRemoteUnavailable ? (
-                  <MonitorOff color={colors.warningFg} size={iconSize.md} strokeWidth={iconStroke.thin} />
-                ) : (
-                  <LinkedMobileDeviceIcon
-                    deviceId={projectDeviceId}
-                    size={iconSize.md}
-                    color={colors.textTertiary}
-                  />
-                )}
-              </View>
+              />
             ) : null}
             {rowIdentity.showInlineProjectIcon && rowIdentity.projectDir && projectDeviceId ? (
               <ProjectPickerIcon deviceId={projectDeviceId} workingDir={rowIdentity.projectDir} title={projectLabel}
