@@ -20,9 +20,8 @@ import * as providerMemory from '@/state/providerModelMemory';
 import * as draftMemory from '@/state/newMakerDraft';
 import { getEffortChangeCoordinator } from '../effortChangeQueue';
 import {
-  appendBrowserCommentToDraft, clearDraft, flushComposerDraftPersistence, getDraft as getComposerDraft, plainTextToTiptapDoc,
-  resetComposerDraftSyncForTest,
-  saveDraft as saveComposerDraft, setComposerDraftOwner,
+  appendBrowserCommentToDraft, clearDraft, clearDraftAndNotify, flushComposerDraftPersistence, getDraft as getComposerDraft,
+  plainTextToTiptapDoc, resetComposerDraftSyncForTest, saveDraft as saveComposerDraft, setComposerDraftOwner,
 } from '@/lib/composerDraftStore';
 import { remoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
 import { stripDraftProjectMentions } from '@/features/cc-agent/lib/draftProjectMentions';
@@ -926,6 +925,64 @@ it.each(['new', 'existing'] as const)('keeps the model picker open when the %s r
     h.renderRealModelSelector = false;
     h.deviceProviders = [];
     h.deviceCapabilities = null;
+  }
+});
+
+it('does not steal focus from outside content on clearDraftAndNotify or cross-window storage sync', () => {
+  const sessionId = 'clear-focus-session';
+  const owner = 'clear-focus-owner';
+  const storageKey = `cindy.composerDraft.v1:owner:${owner}:${sessionId}`;
+  const originalOwner = getDataOwnerGeneration();
+  const advanceFocusFrame = () => act(() => vi.advanceTimersToNextFrame());
+  const outside = document.createElement('button');
+  outside.textContent = 'outside';
+  document.body.appendChild(outside);
+  vi.useFakeTimers();
+  window.electronAPI = new Proxy(api, {
+    get: (target, name) => (name === 'composerDraft' ? undefined : Reflect.get(target, name)),
+  });
+  setDataOwnerGeneration(owner);
+  setComposerDraftOwner(owner);
+  try {
+    render(<ChatInput {...props} sessionId={sessionId} draftKey={sessionId} deviceLinkDeviceId={null} onSend={vi.fn()} />);
+    h.editor!.view.setProps({ handleScrollToSelection: () => true });
+    act(() => outside.focus());
+    expect(document.activeElement).toBe(outside);
+
+    act(() => clearDraftAndNotify(sessionId));
+    advanceFocusFrame();
+    expect(document.activeElement).toBe(outside);
+
+    const syncedPayload = JSON.stringify({
+      v: 1,
+      text: plainTextToTiptapDoc('Synced from other window'),
+      updatedAt: Date.now(),
+    });
+    localStorage.setItem(storageKey, syncedPayload);
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: storageKey, newValue: syncedPayload, oldValue: null }));
+    });
+    advanceFocusFrame();
+    expect(h.editor?.getText()).toBe('Synced from other window');
+    expect(document.activeElement).toBe(outside);
+
+    act(() => clearDraftAndNotify(sessionId));
+    advanceFocusFrame();
+    expect(h.editor?.getText()).toBe('');
+    expect(document.activeElement).toBe(outside);
+
+    act(() => saveComposerDraft(sessionId, { text: plainTextToTiptapDoc('Quoted locally'), attachments: [] }));
+    advanceFocusFrame();
+    expect(h.editor?.getText()).toBe('Quoted locally');
+    expect(document.activeElement).toBe(h.editor!.view.dom);
+  } finally {
+    outside.remove();
+    localStorage.removeItem(storageKey);
+    cleanup();
+    clearDraft(sessionId);
+    resetComposerDraftSyncForTest();
+    setComposerDraftOwner(originalOwner.dataOwnerId);
+    setDataOwnerGeneration(originalOwner.dataOwnerId, originalOwner.generation);
   }
 });
 

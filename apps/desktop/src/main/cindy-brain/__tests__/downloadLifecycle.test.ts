@@ -1,3 +1,4 @@
+import { PluginLifecycleInvalidated, PluginRetirement } from '../pluginRetirement.js';
 import { it, expect, onTestFinished, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -114,9 +115,12 @@ it('quit awaits download drain and Node exit before removing captured anonymous 
 });
 
 const createUninstall = createGhostProductionCallbacks<{
-  uninstallGhostAndCleanupLocked(id: string, options: { skipMarketLedger: boolean }): Promise<void>;
+  uninstallGhostAndCleanupLocked(id: string, options: { skipMarketLedger: boolean },
+    withMarketRemoval?: (remove: (commit: () => void) => Promise<void>) => Promise<void>): Promise<void>;
 }>({ functions: ['uninstallGhostAndCleanupLocked'] });
-it.each([false, true])('uninstall cannot delete private data before MCP exits (failed=%s)', async (failed) => {
+it.each([{ failed: false, market: false }, { failed: true, market: false },
+  { failed: false, market: true }, { failed: true, market: true }])(
+  'uninstall drains old work before removing files or committing the ledger ($failed/$market)', async ({ failed, market }) => {
   let finish!: () => void;
   const exit = new Promise<void>(resolve => { finish = resolve; });
   const events: string[] = [];
@@ -135,12 +139,21 @@ it.each([false, true])('uninstall cannot delete private data before MCP exits (f
   const ghost = { manifest: { id: 'fixture', name: 'Fixture' }, dir: '/plugins/fixture' };
   const manager = { list: () => [], runExclusiveMutation: async (run: (m: unknown) => Promise<void>) =>
     run({ uninstall: async (_id: string, options: { cleanupPrivateState?: boolean }) => {
+      expect(gate.admit('fixture')).not.toBeNull();
+      expect(() => gate.begin('fixture')).toThrow(PluginLifecycleInvalidated);
+      expect(old.generationCurrent()).toBe(false);
       expect(options.cleanupPrivateState).toBe(true);
       await cleanup('fixture', noop);
       events.push('package-removed');
       return { ok: true };
     } }) };
+  let retirementStarted!: () => void;
+  const retiring = new Promise<void>(resolve => { retirementStarted = resolve; });
+  const gate = new PluginRetirement({ identity: () => ({ owner: 'owner', revision: 'r1' }),
+    invalidate: retirementStarted, revoke: async () => {} });
+  const old = gate.begin('fixture');
   const { uninstallGhostAndCleanupLocked } = createUninstall({
+    pluginRetirement: gate,
     beginGhostMutation: () => noop, requireGhostAvailableForActiveSession: noop,
     withActiveOwnerGhostOauthMutationLock: async (_id: string, task: () => unknown) => task(),
     findGhostForInstanceId: () => ghost, getBotAuthorizationService: () => null,
@@ -160,13 +173,23 @@ it.each([false, true])('uninstall cannot delete private data before MCP exits (f
     broadcastGhostsChanged: noop,
     captureManagedPluginOperation: () => () => { events.push('uninstall-reported'); },
   });
-  const work = uninstallGhostAndCleanupLocked('fixture', { skipMarketLedger: true });
+  const withLedger = market ? async (remove: (commit: () => void) => Promise<void>) =>
+    remove(() => { events.push('ledger-committed'); }) : undefined;
+  const work = uninstallGhostAndCleanupLocked('fixture', { skipMarketLedger: true }, withLedger);
   const result = failed ? expect(work).rejects.toThrow('stop failed') : expect(work).resolves.toBeUndefined();
-  await Promise.resolve(); expect(events).toEqual([]);
+  await retiring;
+  expect(events).toEqual([]);
+  expect(old.current()).toBe(false);
   expect(fs.existsSync(privateDir)).toBe(true);
-  finish(); await result;
+  expect(gate.admit('fixture')).not.toBeNull();
+  finish();
+  await Promise.resolve();
+  expect(events).toEqual([]);
+  old.release();
+  await result;
+  expect(old.generationCurrent()).toBe(false);
   expect(fs.existsSync(privateDir)).toBe(failed);
-  expect(events).toEqual(failed ? [] : ['ui-revoked', 'downloads-removed', 'handoff-removed', 'engine-accounts-removed', 'package-removed', 'uninstall-reported']);
+  expect(events).toEqual(failed ? [] : ['ui-revoked', 'downloads-removed', 'handoff-removed', 'engine-accounts-removed', 'package-removed', ...(market ? ['ledger-committed'] : []), 'uninstall-reported']);
 });
 
 const createDesktopUninstall = createGhostProductionCallbacks<{

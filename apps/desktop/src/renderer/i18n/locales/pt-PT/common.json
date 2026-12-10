@@ -10870,7 +10870,10 @@
       "modelPicker": {
         "useConfiguration": "Usar esta configuração",
         "title": "Escolher um modelo para o plugin “{{name}}”",
-        "unavailable": "Esta configuração de modelo não está disponível. Escolha novamente e confirme."
+        "unavailable": "Esta configuração de modelo não está disponível. Escolha novamente e confirme.",
+        "otherOptions": "Outras opções",
+        "loadingRemote": "A carregar fornecedores remotos e partilhados…",
+        "remoteSearchResults": "Fornecedores remotos e partilhados"
       },
       "workspace": {
         "dialogTitle": "Escolher uma pasta de projeto",
@@ -19939,6 +19942,8 @@
       "retryIn": "Nova tentativa automática dentro de {{seconds}} s"
     },
     "subscriptionAccountError": {
+      "poolCooling": "As contas deste modelo estão num período de espera. Tente novamente quando terminar.",
+      "poolVerification": "Abra as definições do fornecedor de modelos no computador que executa a tarefa, conclua a verificação da conta e tente novamente.",
       "unreachable": "O serviço de contas do Codex está temporariamente indisponível.",
       "rechecking": "O serviço de contas do Codex está temporariamente indisponível. Nova tentativa às {{resetAt}}.",
       "poolModelLimited": "Foi atingido o limite de utilização da subscrição para este modelo. Pode mudar de modelo.",

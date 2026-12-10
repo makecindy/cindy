@@ -318,6 +318,10 @@ const syncBridge = createComposerDraftSyncBridge({
     if (update.op === 'clear') {
       cancelPendingDraftAttachments(localKey);
       cancelPersistDraft(key);
+      const hadContent = Boolean(
+        (existing?.text && tiptapDocHasContent(existing.text)) ||
+        (existing?.attachments.length ?? 0) > 0,
+      );
       const next: ComposerDraft = {
         ...(existing ?? { text: null, attachments: [] }),
         text: null,
@@ -325,9 +329,9 @@ const syncBridge = createComposerDraftSyncBridge({
       };
       if (draftHasContent(next)) {
         drafts.set(key, next);
-        notifyDraftListeners(key, 'host-sync');
+        if (hadContent) notifyDraftListeners(key, 'host-sync');
       } else {
-        if ((listeners.get(key)?.size ?? 0) > 0) {
+        if (hadContent && (listeners.get(key)?.size ?? 0) > 0) {
           drafts.set(key, next);
           notifyDraftListeners(key, 'host-sync');
         }
@@ -371,7 +375,7 @@ const syncBridge = createComposerDraftSyncBridge({
       drafts.set(key, nextDraft);
       notifyDraftListeners(key, 'host-sync');
     } else {
-      if ((listeners.get(key)?.size ?? 0) > 0) {
+      if (existing && (listeners.get(key)?.size ?? 0) > 0) {
         drafts.set(key, nextDraft);
         notifyDraftListeners(key, 'host-sync');
       }
@@ -465,7 +469,7 @@ function hydratePersistedDrafts(): void {
     if (drafts.has(key)) continue;
     drafts.set(key, { text, attachments: [] });
     persistedTextSnapshots.set(key, JSON.stringify(text));
-    notifyDraftListeners(key);
+    notifyDraftListeners(key, 'storage-sync');
     recomputeDraftPresence(sessionId, key);
   }
 }
@@ -510,7 +514,7 @@ function applyOtherWindowDraftChange(event: StorageEvent): void {
   cancelPersistDraft(key);
   if (current === serialized) return;
   drafts.set(key, { ...(existing ?? { attachments: [] }), text: incoming });
-  notifyDraftListeners(key);
+  notifyDraftListeners(key, 'storage-sync');
   recomputeDraftPresence(change.sessionId, key);
 }
 
@@ -599,7 +603,7 @@ export function flushComposerDraftPersistence(): void {
 }
 
 type DraftListener = () => void;
-type DraftChangeSource = 'local' | 'host-sync';
+export type DraftChangeSource = 'local' | 'host-sync' | 'storage-sync' | 'clear';
 type DraftChangeListener = (source: DraftChangeSource) => void;
 const listeners = new Map<string, Set<DraftChangeListener>>();
 
@@ -858,7 +862,7 @@ export function clearDraftAndNotify(
     drafts.set(key, { text: null, attachments: [] });
     for (const fn of set) {
       try {
-        fn('local');
+        fn('clear');
       } catch (err) {
         log.warn('clearDraftAndNotify listener threw:', err);
       }

@@ -10692,7 +10692,10 @@
       "modelPicker": {
         "useConfiguration": "用此设",
         "title": "为法器「{{name}}」择模型",
-        "unavailable": "此模型之设暂不可用，请重择后确认。"
+        "unavailable": "此模型之设暂不可用，请重择后确认。",
+        "otherOptions": "余项",
+        "loadingRemote": "方取远端与共契之源…",
+        "remoteSearchResults": "远端与共契之源"
       },
       "workspace": {
         "dialogTitle": "择案之卷匣",
@@ -19616,6 +19619,8 @@
       "retryIn": "{{seconds}} 秒后自试"
     },
     "subscriptionAccountError": {
+      "poolCooling": "此模型订阅账号尚在冷却，期满可再试。",
+      "poolVerification": "请于行此任务之机开启模型供应商设置，验明订阅账号后再试。",
       "unreachable": "Codex 账号服务暂不可达。",
       "rechecking": "Codex 账号服务暂不可达，至 {{resetAt}} 将复试。",
       "poolModelLimited": "此模型订阅之额已尽，可先易模型。",
