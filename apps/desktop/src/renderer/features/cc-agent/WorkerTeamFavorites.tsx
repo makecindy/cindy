@@ -111,7 +111,7 @@ export function useWorkerTeamFavorites({
   useEffect(() => {
     if (!scope) return;
     if (changed) {
-      setScratch((previous) => previous?.members === members && previous.editing
+      setScratch((previous) => previous && (!previous.editing || previous.members === members)
         ? previous : { members, editing: true });
     } else {
       setScratch((previous) => previous?.editing

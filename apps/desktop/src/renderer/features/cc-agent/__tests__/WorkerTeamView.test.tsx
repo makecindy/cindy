@@ -572,6 +572,25 @@ describe('team favorites', () => {
     expect(tasksSubmitted(submit)).toEqual([['second', 'Check the patch.']]);
   });
 
+  it('restores the parked setup and its task after editing the applied favorite', async () => {
+    setUpFavoriteStorage();
+    await makeFavorite('Release review');
+    const { submit } = openFavorites();
+    const nav = within(screen.getByRole('navigation'));
+    const canvas = within(screen.getByTestId('worker-team-canvas'));
+    fireEvent.click(canvas.getAllByRole('button', { name: 'orca.teamView.removeMember' })[0]);
+    await act(async () => fireEvent.click(nav.getByRole('button', { name: 'Release review' })));
+    fireEvent.click(canvas.getByRole('button', { name: 'orca.teamView.addMember' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'orca.createWorker.templates.developer.name' }));
+    expect(screen.getByRole('button', { name: 'orca.teamView.start 2' })).toBeTruthy();
+
+    const parked = nav.getByRole('button', { name: 'orca.teamView.favorites.new' });
+    expect(parked.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(parked);
+    fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.start 1' }));
+    expect(tasksSubmitted(submit)).toEqual([['second', 'Check the patch.']]);
+  });
+
   it.each(['Check the patch.', ''])('keeps a saved parked setup only while it has an unsent task (%j)', async (task) => {
     setUpFavoriteStorage();
     const { submit } = openFavorites();
