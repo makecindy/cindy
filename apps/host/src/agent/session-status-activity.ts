@@ -474,7 +474,8 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
       map.set(snapshot.sessionId, {
         phase: snapshot.phase,
         attention: snapshot.attention,
-        ...(snapshot.phase === 'error' && snapshot.attention ? { lastActivityAtMs: snapshot.lastActivityAt } : {}),
+        ...(snapshot.phase === 'error' && snapshot.attention && snapshot.errorOccurredAt !== undefined
+          ? { lastActivityAtMs: snapshot.errorOccurredAt } : {}),
       });
     }
     return map;

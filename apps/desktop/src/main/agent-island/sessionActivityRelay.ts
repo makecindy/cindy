@@ -261,8 +261,8 @@ function toSessionActivityPayload(activity: AgentIslandSessionActivity): Session
     ...(activity.summaryFormat ? { summaryFormat: activity.summaryFormat } : {}),
     interactionKind: activity.interactionKind,
     attention: activity.attention,
-    ...(activity.phase === 'error' && activity.attention && activity.lastActivityAtMs !== null
-      ? { lastActivityAtMs: activity.lastActivityAtMs } : {}),
+    ...(activity.phase === 'error' && activity.attention && activity.errorOccurredAtMs !== undefined
+      ? { lastActivityAtMs: activity.errorOccurredAtMs } : {}),
   };
 }
 

@@ -181,6 +181,7 @@ interface AgentIslandSessionState {
   backgroundWorkSignal?: boolean;
   completedUntil: number | null;
   errorUntil: number | null;
+  errorOccurredAt: number | null;
   completionAllowedAfterTerminalError: boolean;
   completedAt: number | null;
   revealUntil: number | null;
@@ -279,6 +280,12 @@ function nextActivityGeneration(): number {
 
 function touchSessionActivity(session: AgentIslandSessionState, now: number): void {
   session.lastActivityAt = now;
+}
+
+function markSessionError(session: AgentIslandSessionState, now: number): void {
+  session.running = false;
+  session.phase = 'error';
+  session.errorOccurredAt = now;
 }
 
 function replaceAgentIslandCard(session: AgentIslandSessionState, now: number): void {
@@ -837,8 +844,7 @@ export function applyAgentIslandEvent(
     }
     session.reconnectStatus = null;
     clearAssistantStream(session);
-    session.running = false;
-    session.phase = 'error';
+    markSessionError(session, now);
     session.completedAt = null;
     session.interactionKind = undefined;
     session.pendingInteractionIds.clear();
@@ -1375,8 +1381,7 @@ function applyDeviceSessionPhase(
     case 'error': {
       if (previous === 'error') return { changed: false, event: null };
       clearDeviceSessionInteraction(session);
-      session.running = false;
-      session.phase = 'error';
+      markSessionError(session, now);
       session.detail = input.detail;
       session.detailSource = input.detail ? 'status' : null;
       session.completedUntil = null;
@@ -1988,6 +1993,7 @@ function markSessionRunning(
   session.completedUntil = null;
   session.completedAt = null;
   session.errorUntil = null;
+  session.errorOccurredAt = null;
   session.completionAllowedAfterTerminalError = false;
   session.revealUntil = null;
   if (session.pendingInteractionIds.size === 0) {
@@ -2017,6 +2023,7 @@ function completeAgentIslandSession(
   session.detailSource = null;
   appendCompletionPlaceholderIfNeeded(session, state.strings);
   session.errorUntil = null;
+  session.errorOccurredAt = null;
   session.completionAllowedAfterTerminalError = false;
 
   if (options.suppressAttention) {
@@ -2791,6 +2798,7 @@ function createSession(meta: AgentIslandSessionMeta, now: number): AgentIslandSe
     running: false,
     completedUntil: null,
     errorUntil: null,
+    errorOccurredAt: null,
     completionAllowedAfterTerminalError: false,
     completedAt: null,
     revealUntil: null,
@@ -2911,6 +2919,7 @@ function toSnapshot(session: AgentIslandSessionState): AgentIslandSessionSnapsho
     activityLines: session.activityLines,
     startedAt: session.startedAt,
     lastActivityAt: session.lastActivityAt,
+    ...(session.phase === 'error' && session.errorOccurredAt !== null ? { errorOccurredAt: session.errorOccurredAt } : {}),
   };
 }
 
@@ -3008,7 +3017,8 @@ export function isAgentIslandSessionDisplaySuppressed(
 }
 
 function isExpiredErrorSession(session: AgentIslandSessionState, now: number): boolean {
-  return session.phase === 'error' && isSessionErrorAttentionExpired(session.lastActivityAt, now);
+  return session.phase === 'error' && session.errorOccurredAt !== null
+    && isSessionErrorAttentionExpired(session.errorOccurredAt, now);
 }
 
 function isExpiredErrorUnreadTerminal(unread: AgentIslandRemoteUnreadTerminal, now: number): boolean {
@@ -3028,7 +3038,7 @@ function syncRemoteUnreadTerminal(state: AgentIslandState, session: AgentIslandS
       ...(session.phase === 'completed' && session.completionNotification ? { completionNotification: session.completionNotification } : {}),
       sessionId: session.sessionId,
       phase: session.phase,
-      lastActivityAt: session.lastActivityAt,
+      lastActivityAt: session.phase === 'error' ? (session.errorOccurredAt ?? session.lastActivityAt) : session.lastActivityAt,
     });
     return;
   }
@@ -3050,7 +3060,7 @@ function unreadIslandTtlAt(session: AgentIslandSessionState): number | null {
 function terminalRetentionAt(session: AgentIslandSessionState): number {
   const completedDeadline = completedRetentionDeadlineAt(session);
   if (completedDeadline !== null) return completedDeadline;
-  return session.lastActivityAt + AGENT_ISLAND_UNREAD_TRANSIENT_TTL_MS;
+  return (session.errorOccurredAt ?? session.lastActivityAt) + AGENT_ISLAND_UNREAD_TRANSIENT_TTL_MS;
 }
 
 function isRetentionScopedCompletedSession(session: AgentIslandSessionState): boolean {
@@ -3084,6 +3094,7 @@ function toRemoteUnreadSnapshot(unread: AgentIslandRemoteUnreadTerminal): AgentI
     activityLines: [],
     startedAt: unread.lastActivityAt,
     lastActivityAt: unread.lastActivityAt,
+    ...(unread.phase === 'error' ? { errorOccurredAt: unread.lastActivityAt } : {}),
   };
 }
 

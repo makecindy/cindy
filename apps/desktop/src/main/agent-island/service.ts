@@ -359,6 +359,7 @@ function sessionActivitySnapshotsEqual(
     && left.recordStatus === right.recordStatus
     && left.startedAtMs === right.startedAtMs
     && left.lastActivityAtMs === right.lastActivityAtMs
+    && left.errorOccurredAtMs === right.errorOccurredAtMs
     && left.currentActionSummary === right.currentActionSummary
     && left.interactionKind === right.interactionKind
     && left.attention === right.attention

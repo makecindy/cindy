@@ -7889,10 +7889,25 @@ describe('会话关闭原因决定条目去留', () => {
       expect(islandState.sessions.get('s-err')?.unread).toBe(false);
 
       service.handleUserPrompt({ sessionId: 's-expire', agentKind: 'codex' }, 'run tests');
+      const failedAt = Date.now();
       service.handleAgentEvent({ sessionId: 's-expire', agentKind: 'codex' }, terminalErrorEvent('boom'));
       expect(islandState.sessions.get('s-expire')?.phase).toBe('error');
+      await vi.advanceTimersByTimeAsync(AGENT_ISLAND_UNREAD_TRANSIENT_TTL_MS - 1_000);
+      service.handleAgentEvent({ sessionId: 's-expire', agentKind: 'codex' }, {
+        type: 'tool_result',
+        turnScope: 'background',
+        data: { toolUseId: 'late-tool' },
+      });
+      const replay = vi.fn();
+      service.replaySessionActivity(replay);
+      expect(replay).toHaveBeenCalledWith(expect.objectContaining({
+        sessionId: 's-expire',
+        phase: 'error',
+        attention: true,
+        lastActivityAtMs: failedAt,
+      }));
       mocks.tapWindowBroadcast.mockClear();
-      await vi.advanceTimersByTimeAsync(AGENT_ISLAND_UNREAD_TRANSIENT_TTL_MS + 50);
+      await vi.advanceTimersByTimeAsync(1_050);
       expect(islandState.sessions.has('s-expire')).toBe(false);
       expect(islandState.remoteUnreadTerminals.has('s-expire')).toBe(false);
       expect(mocks.tapWindowBroadcast).toHaveBeenCalledWith(

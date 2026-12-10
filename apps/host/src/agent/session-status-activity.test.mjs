@@ -582,15 +582,22 @@ test('Host session activity expires unread error attention after 4 hours and bro
   try {
     tracker.handleEvent({ sessionId: 's-host-err', event: { type: 'status', data: { isRunning: true } } });
     now += 100;
+    const failedAt = now;
     tracker.handleEvent({ sessionId: 's-host-err', event: { type: 'error', data: { message: 'boom' } } });
     assert.deepEqual(tracker.getSessionActivity('s-host-err'), { phase: 'error', attention: true, lastActivityAtMs: now });
     assert.equal(emitted.at(-1)?.phase, 'error');
     assert.equal(emitted.at(-1)?.attention, true);
     assert.equal(emitted.at(-1)?.lastActivityAtMs, now);
     now += SESSION_ERROR_ATTENTION_TTL_MS - 1;
+    tracker.handleEvent({ sessionId: 's-host-err', event: {
+      type: 'tool_result',
+      turnScope: 'background',
+      data: { toolUseId: 'late-tool' },
+    } });
+    assert.deepEqual(tracker.getSessionActivity('s-host-err'), { phase: 'error', attention: true, lastActivityAtMs: failedAt });
     const replayed = [];
     tracker.replay(payload => replayed.push(payload));
-    assert.equal(replayed.at(-1)?.lastActivityAtMs, now - SESSION_ERROR_ATTENTION_TTL_MS + 1);
+    assert.equal(replayed.at(-1)?.lastActivityAtMs, failedAt);
 
     now += 1;
     assert.equal(tracker.getSessionActivity('s-host-err'), null);
