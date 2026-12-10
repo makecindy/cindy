@@ -24,7 +24,40 @@ export function CreateAgentSendIcon() {
   );
 }
 
-const SETTLE_MS = 700;
+const DEFAULT_MOTION_BASE_MS = 200;
+const SETTLE_MULTIPLIER = 3.5;
+const LAUNCH_REEL_MULTIPLIER = 1.9;
+const LAUNCH_REEL_BUFFER_MS = 20;
+
+function readMotionBaseMs(element?: HTMLElement | null): number {
+  if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
+    return DEFAULT_MOTION_BASE_MS;
+  }
+  const target = element ?? document.documentElement;
+  const raw = window.getComputedStyle(target).getPropertyValue('--motion-base').trim();
+  if (!raw) return DEFAULT_MOTION_BASE_MS;
+  const match = /^(\d+(?:\.\d+)?)(ms|s)$/.exec(raw);
+  if (!match) return DEFAULT_MOTION_BASE_MS;
+  const value = Number(match[1]);
+  return match[2] === 's' ? value * 1000 : value;
+}
+
+function isMotionReduced(element?: HTMLElement | null): boolean {
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  ) {
+    return true;
+  }
+  if (
+    typeof document !== 'undefined' &&
+    document.documentElement.dataset.cindyReducedMotion === 'true'
+  ) {
+    return true;
+  }
+  return readMotionBaseMs(element) <= 0;
+}
 
 export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(function SendButton(
   {
@@ -40,21 +73,53 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
   ref,
 ) {
   const { t } = useTranslation();
+  const buttonRef = useRef<HTMLButtonElement | null>(null);
+  const setButtonRef = (node: HTMLButtonElement | null) => {
+    buttonRef.current = node;
+    if (typeof ref === 'function') ref(node);
+    else if (ref) ref.current = node;
+  };
   const isVoice = action === 'voice' && !isStreaming;
   const currentAction = isStreaming ? 'stop' : action;
   const pressedAction = useRef<typeof currentAction | null>(null);
   const showAlternate = Boolean(alternateGlyph) && action === 'send' && !isStreaming;
   const lastAlternateGlyph = useRef<'steer' | 'queue'>('steer');
   if (alternateGlyph) lastAlternateGlyph.current = alternateGlyph;
+  const canLaunch = currentAction === 'send' && !showAlternate;
   const [prevStreaming, setPrevStreaming] = useState(isStreaming);
+  const [prevCanLaunch, setPrevCanLaunch] = useState(canLaunch);
   const [settling, setSettling] = useState(false);
+  const [launching, setLaunching] = useState(false);
   if (prevStreaming !== isStreaming) {
     setPrevStreaming(isStreaming);
-    setSettling(prevStreaming && !isStreaming);
+    if (prevStreaming && !isStreaming) {
+      setSettling(true);
+      if (launching) setLaunching(false);
+    } else {
+      setSettling(false);
+      if (prevCanLaunch && !isMotionReduced(buttonRef.current)) {
+        setLaunching(true);
+      }
+    }
+  }
+  if (prevCanLaunch !== canLaunch) {
+    setPrevCanLaunch(canLaunch);
   }
   useEffect(() => {
+    if (!launching) return undefined;
+    const motionBaseMs = readMotionBaseMs(buttonRef.current);
+    const reelMs =
+      motionBaseMs <= 0
+        ? 0
+        : Math.ceil(motionBaseMs * LAUNCH_REEL_MULTIPLIER) + LAUNCH_REEL_BUFFER_MS;
+    const timer = window.setTimeout(() => setLaunching(false), reelMs);
+    return () => window.clearTimeout(timer);
+  }, [launching]);
+  useEffect(() => {
     if (!settling) return undefined;
-    const timer = window.setTimeout(() => setSettling(false), SETTLE_MS);
+    const motionBaseMs = readMotionBaseMs(buttonRef.current);
+    const settleMs = motionBaseMs <= 0 ? 0 : Math.ceil(motionBaseMs * SETTLE_MULTIPLIER);
+    const timer = window.setTimeout(() => setSettling(false), settleMs);
     return () => window.clearTimeout(timer);
   }, [settling]);
   const iconTransition =
@@ -62,11 +127,12 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
   const hiddenIcon = 'scale-[0.55] opacity-0';
   return (
     <button
-      ref={ref}
+      ref={setButtonRef}
       type="button"
       disabled={disabled}
       data-send-action={currentAction}
       data-companion={companionVoice ? 'true' : undefined}
+      data-launch-phase={launching ? 'depart' : undefined}
       data-settling={settling ? 'true' : undefined}
       data-release={highlighted && !disabled && !isStreaming ? 'true' : undefined}
       data-send-alternate={showAlternate ? 'true' : undefined}
@@ -139,43 +205,55 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
         <span className="composer-send-beam-rotor" />
       </span>
       <span aria-hidden className="composer-send-ring" />
-      <span className="relative grid h-4 w-4 place-items-center" aria-hidden>
-        {companionVoice && (
+      <span
+        aria-hidden
+        className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-hidden rounded-full text-[var(--send-btn-icon)]"
+      >
+        <span className="composer-send-wake composer-send-wake--a" />
+        <span className="composer-send-wake composer-send-wake--b" />
+        <span className="relative grid h-4 w-4 place-items-center">
+          {companionVoice && (
+            <span
+              className={cn(
+                'col-start-1 row-start-1 flex items-center justify-center text-[var(--composer-pill-icon)]',
+                iconTransition,
+                isVoice ? 'scale-100 opacity-100' : hiddenIcon,
+              )}
+            >
+              <AudioLines size={15} />
+            </span>
+          )}
           <span
-            className={cn(
-              'col-start-1 row-start-1 flex items-center justify-center text-[var(--composer-pill-icon)]',
-              iconTransition,
-              isVoice ? 'scale-100 opacity-100' : hiddenIcon,
-            )}
+            data-send-icon="plane"
+            className="col-start-1 row-start-1 flex items-center justify-center text-[var(--send-btn-icon)]"
           >
-            <AudioLines size={15} />
+            {action === 'save' ? (
+              <Check className="h-4 w-4" strokeWidth={2.4} />
+            ) : (
+              <CreateAgentSendIcon />
+            )}
           </span>
-        )}
-        <span
-          data-send-icon="plane"
-          className="col-start-1 row-start-1 flex items-center justify-center text-[var(--send-btn-icon)]"
-        >
-          {action === 'save' ? (
-            <Check className="h-4 w-4" strokeWidth={2.4} />
-          ) : (
-            <CreateAgentSendIcon />
-          )}
+          <span
+            data-send-icon="alternate"
+            className="col-start-1 row-start-1 flex items-center justify-center text-[var(--send-btn-icon)]"
+          >
+            {lastAlternateGlyph.current === 'queue' ? (
+              <Clock className="h-4 w-4" strokeWidth={2.4} />
+            ) : (
+              <ArrowUp className="h-4 w-4" strokeWidth={2.4} />
+            )}
+          </span>
+          <span
+            data-send-icon="stop"
+            onAnimationEnd={(event) => {
+              if (launching && event.animationName === 'composer-send-stop-reel-in') {
+                setLaunching(false);
+              }
+            }}
+            // design: intrinsic-geometry — the stop glyph's softened corner, not a control frame
+            className="col-start-1 row-start-1 block h-[10px] w-[10px] rounded-[1.5px] bg-[var(--send-btn-icon)]"
+          />
         </span>
-        <span
-          data-send-icon="alternate"
-          className="col-start-1 row-start-1 flex items-center justify-center text-[var(--send-btn-icon)]"
-        >
-          {lastAlternateGlyph.current === 'queue' ? (
-            <Clock className="h-4 w-4" strokeWidth={2.4} />
-          ) : (
-            <ArrowUp className="h-4 w-4" strokeWidth={2.4} />
-          )}
-        </span>
-        <span
-          // design: intrinsic-geometry — the stop glyph's softened corner, not a control frame
-          data-send-icon="stop"
-          className="col-start-1 row-start-1 block h-[10px] w-[10px] rounded-[1.5px] bg-[var(--send-btn-icon)]"
-        />
       </span>
     </button>
   );

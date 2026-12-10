@@ -709,15 +709,12 @@ html:lang(ko) {
   border-radius: inherit;
   background: var(--send-btn-bg);
   pointer-events: none;
-  transition:
-    inset var(--motion-instant) var(--motion-ease-out),
-    background-color var(--motion-fast) var(--motion-ease-out);
+  transition: background-color var(--motion-fast) var(--motion-ease-out);
 }
 .composer-send:enabled:hover .composer-send-face {
   background: var(--send-btn-hover-bg);
 }
 .composer-send:enabled:active .composer-send-face {
-  inset: 1px;
   background: var(--send-btn-pressed-bg);
 }
 .composer-send[data-release='true'] {
@@ -761,36 +758,192 @@ html:lang(ko) {
   opacity: 1;
   transform: none;
 }
+.composer-send[data-send-action='send']:not([data-send-alternate='true']):not([data-launch-phase]):not([data-settling='true']):enabled:hover
+  [data-send-icon='plane'] {
+  transform: translate3d(-1px, 0, 0);
+  transition:
+    opacity var(--motion-fast) var(--motion-ease-out),
+    transform var(--motion-enter) var(--motion-ease-out);
+}
+.composer-send[data-send-action='send']:not([data-send-alternate='true']):not([data-launch-phase]):not([data-settling='true']):enabled:active
+  [data-send-icon='plane'] {
+  transform: translate3d(-1.8px, 0, 0) scale(0.95, 1.02);
+  transition:
+    opacity var(--motion-instant) var(--motion-ease-out),
+    transform var(--motion-instant) var(--motion-ease-out);
+}
 .composer-send[data-send-action='stop'] [data-send-icon='plane'] {
   opacity: 0;
-  transform: translate(7px, -7px) scale(0.6);
+  transform: translate3d(20px, 0, 0) scaleX(1.08);
   transition:
     opacity var(--motion-fast) var(--motion-ease-in),
     transform var(--motion-fast) var(--motion-ease-in);
 }
 .composer-send [data-send-icon='stop'] {
   opacity: 0;
-  transform: scale(0.55);
+  transform: translate3d(-18px, 0, 0) scaleX(1.06);
+  transition:
+    opacity var(--motion-fast) var(--motion-ease-in),
+    transform var(--motion-fast) var(--motion-ease-in);
+}
+.composer-send[data-settling='true'] [data-send-icon='stop'] {
+  opacity: 0;
+  transform: translate3d(20px, 0, 0) scaleX(1.08);
   transition:
     opacity var(--motion-fast) var(--motion-ease-in),
     transform var(--motion-fast) var(--motion-ease-in);
 }
 .composer-send[data-send-action='stop'] [data-send-icon='stop'] {
   opacity: 1;
-  transform: none;
+  transform: translate3d(0, 0, 0) scaleX(1);
   transition:
-    opacity var(--motion-enter) var(--motion-ease-move) var(--motion-instant),
-    transform var(--motion-enter) var(--motion-ease-move) var(--motion-instant);
+    opacity var(--motion-base) var(--motion-ease-out),
+    transform var(--motion-base) var(--motion-ease-out);
+}
+.composer-send[data-launch-phase='depart'] [data-send-icon='plane'] {
+  opacity: 1;
+  transition: none;
+  will-change: transform, opacity;
+  animation: composer-send-plane-shoot calc(var(--motion-base) * 1.9) var(--motion-ease-move) 1
+    forwards;
+}
+@keyframes composer-send-plane-shoot {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scaleX(1);
+    animation-timing-function: var(--motion-ease-move);
+  }
+  10% {
+    opacity: 1;
+    transform: translate3d(-1.5px, 0, 0) scale(0.96, 1.015);
+    animation-timing-function: var(--motion-ease-move);
+  }
+  40% {
+    opacity: 1;
+    transform: translate3d(23px, 0, 0) scaleX(1.1);
+    animation-timing-function: var(--motion-ease-in);
+  }
+  44%,
+  100% {
+    opacity: 0;
+    transform: translate3d(23px, 0, 0) scaleX(1.1);
+  }
+}
+.composer-send[data-launch-phase='depart'] [data-send-icon='stop'] {
+  transition: none;
+  will-change: transform, opacity;
+  animation: composer-send-stop-reel-in calc(var(--motion-base) * 1.9) var(--motion-ease-out) 1
+    forwards;
+}
+@keyframes composer-send-stop-reel-in {
+  0%,
+  50% {
+    opacity: 0;
+    transform: translate3d(-20px, 0, 0) scaleX(1.08);
+    animation-timing-function: var(--motion-ease-out);
+  }
+  58% {
+    opacity: 1;
+    animation-timing-function: var(--motion-ease-out);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scaleX(1);
+  }
+}
+.composer-send[data-launch-phase='depart'] .composer-send-beam[data-active='true'] {
+  animation: composer-send-beam-bloom calc(var(--motion-base) * 1.9) var(--motion-ease-out) 1
+    forwards;
+}
+@keyframes composer-send-beam-bloom {
+  0%,
+  56% {
+    opacity: 0;
+    animation-timing-function: var(--motion-ease-out);
+  }
+  100% {
+    opacity: 1;
+  }
+}
+.composer-send-wake {
+  position: absolute;
+  height: 1.4px;
+  border-radius: var(--radius-full);
+  background: var(--send-btn-icon);
+  opacity: 0;
+  pointer-events: none;
+}
+.composer-send-wake--a {
+  width: 10px;
+  margin-top: -5px;
+}
+.composer-send-wake--b {
+  width: 7px;
+  margin-top: 5px;
+}
+.composer-send[data-launch-phase='depart'] .composer-send-wake {
+  will-change: transform, opacity;
+}
+.composer-send[data-launch-phase='depart'] .composer-send-wake--a {
+  animation: composer-send-wake-a calc(var(--motion-base) * 1.9) var(--motion-ease-out) 1 forwards;
+}
+.composer-send[data-launch-phase='depart'] .composer-send-wake--b {
+  animation: composer-send-wake-b calc(var(--motion-base) * 1.9) var(--motion-ease-out) 1 forwards;
+}
+@keyframes composer-send-wake-a {
+  0%,
+  6% {
+    opacity: 0;
+    transform: translate3d(-14px, 0, 0) scaleX(0.35);
+    animation-timing-function: var(--motion-ease-out);
+  }
+  24% {
+    opacity: 0.56;
+    transform: translate3d(0px, 0, 0) scaleX(1.25);
+    animation-timing-function: var(--motion-ease-in);
+  }
+  48%,
+  100% {
+    opacity: 0;
+    transform: translate3d(16px, 0, 0) scaleX(0.3);
+  }
+}
+@keyframes composer-send-wake-b {
+  0%,
+  12% {
+    opacity: 0;
+    transform: translate3d(-15px, 0, 0) scaleX(0.35);
+    animation-timing-function: var(--motion-ease-out);
+  }
+  30% {
+    opacity: 0.4;
+    transform: translate3d(-2px, 0, 0) scaleX(1.15);
+    animation-timing-function: var(--motion-ease-in);
+  }
+  54%,
+  100% {
+    opacity: 0;
+    transform: translate3d(14px, 0, 0) scaleX(0.3);
+  }
 }
 .composer-send[data-settling='true']:is([data-send-action='send'], [data-send-action='save'])
   [data-send-icon='plane'] {
-  animation: composer-send-plane-return var(--motion-enter) var(--motion-ease-out)
-    var(--motion-instant) both;
+  animation: composer-send-plane-return calc(var(--motion-base) * 1.35) var(--motion-ease-out)
+    calc(var(--motion-instant) * 0.5) both;
 }
 @keyframes composer-send-plane-return {
-  from {
+  0% {
     opacity: 0;
-    transform: translate(-6px, 6px) scale(0.6);
+    transform: translate3d(-20px, 0, 0) scaleX(1.08);
+    animation-timing-function: var(--motion-ease-out);
+  }
+  22% {
+    opacity: 1;
+    animation-timing-function: var(--motion-ease-out);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scaleX(1);
   }
 }
 .composer-send-slot {
@@ -859,9 +1012,7 @@ html:lang(ko) {
   overflow: hidden;
   pointer-events: none;
   opacity: 0;
-  transition:
-    inset var(--motion-instant) var(--motion-ease-out),
-    opacity calc(var(--motion-base) * 2) var(--motion-ease-out);
+  transition: opacity calc(var(--motion-base) * 2) var(--motion-ease-out);
 }
 .dark .composer-send-beam,
 [data-theme='atom-one-light'] .composer-send-beam {
@@ -883,14 +1034,9 @@ html:lang(ko) {
     transparent 100%
   );
 }
-.composer-send:not([data-companion='true']):enabled:active .composer-send-beam {
-  inset: 1px;
-}
 .composer-send-beam[data-active='true'] {
   opacity: 1;
-  transition:
-    inset var(--motion-instant) var(--motion-ease-out),
-    opacity calc(var(--motion-enter) * 2) var(--motion-ease-out) var(--motion-fast);
+  transition: opacity calc(var(--motion-enter) * 2) var(--motion-ease-out) var(--motion-fast);
 }
 .composer-send-beam-rotor {
   position: absolute;
@@ -1627,6 +1773,8 @@ body.resizing-pane [data-ghost-webview] {
   .composer-recording-bar[data-starting],
   [data-voice-mic-active='true'] [data-voice-mic-bar],
   .composer-send [data-send-icon],
+  .composer-send-beam,
+  .composer-send-wake,
   .composer-send-slot,
   .composer-send-beam-rotor,
   .status-bar-shimmer,
