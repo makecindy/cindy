@@ -491,6 +491,52 @@ async function openFlyoutForRow(row: HTMLElement): Promise<HTMLElement> {
   return screen.findByTestId('unified-model-config-flyout');
 }
 
+// #17636, unit: 输入框强度快捷菜单的「查看此模型可用的执行引擎…」请求(revealSelectedConfig)
+// 必须经真实面板入口展开**当前选中行**的配置浮层 —— 与行上「自定义」按钮同一条 revealFlyout
+// 链路,打开本身不改变任何选择;多引擎模型在浮层里看得到全部引擎。最小失败输入:多引擎模型
+// (xd / gpt-5.5,cc + codex)处于选中态时 bump nonce。
+it('reveals the selected multi-engine row config flyout on request without changing selection', async () => {
+  const onModelChange = vi.fn();
+  const onProviderChangeRequest = vi.fn();
+  const baseProps = {
+    modelId: 'gpt-5.5',
+    currentProviderId: 'xd',
+    effort: 'high' as const,
+    onModelChange,
+    onEffortChange: vi.fn(),
+    onProviderChange: onProviderChangeRequest,
+    onFastModeChange: vi.fn(),
+  };
+  const view = renderPanel(baseProps);
+  const row = document.querySelector('[data-unified-anchor="model::xd::gpt-5.5"]') as HTMLElement;
+  expect(row).toBeTruthy();
+  expect(screen.queryByTestId('unified-model-config-flyout')).toBeNull();
+  view.rerender(React.createElement(ModelSelectorContent, {
+    purpose: 'chat',
+    ...baseProps,
+    revealSelectedConfig: { nonce: 1 },
+  }));
+  const flyout = await screen.findByTestId('unified-model-config-flyout');
+  // 多引擎模型:浮层列出全部候选引擎;这次「打开」没有改写任何选择。
+  expect(flyout.querySelector('[data-engine-capsule="cc"]')).toBeTruthy();
+  expect(flyout.querySelector('[data-engine-capsule="codex"]')).toBeTruthy();
+  expect(onModelChange).not.toHaveBeenCalled();
+  expect(onProviderChangeRequest).not.toHaveBeenCalled();
+
+  // 选中行被搜索词滤掉(列表里还有别的行)→ 这一次请求被静默丢弃,不追着过滤条件造锚点。
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Opus' } });
+  await waitFor(() => expect(screen.queryByTestId('unified-model-config-flyout')).toBeNull());
+  view.rerender(React.createElement(ModelSelectorContent, {
+    purpose: 'chat',
+    ...baseProps,
+    revealSelectedConfig: { nonce: 2 },
+  }));
+  await act(async () => {});
+  expect(screen.queryByTestId('unified-model-config-flyout')).toBeNull();
+  expect(onModelChange).not.toHaveBeenCalled();
+  expect(onProviderChangeRequest).not.toHaveBeenCalled();
+});
+
 beforeEach(() => {
   vi.stubGlobal('electronAPI', {
     subscriptionAccounts: {

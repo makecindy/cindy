@@ -659,8 +659,10 @@ describe('ModelSelector trigger variants', () => {
     const modelButton = { name: /Current: Opus 4\.8/ };
     const { rerender } = render(React.createElement(ModelSelector, props));
     expect(screen.getByRole('button', modelButton)).toBeTruthy();
-    // 这个文件里的 Popover 是常开的替身:只核对强度按钮带着「拉杆」这份内容;开合与 Esc 逐层关闭
-    // 由 ui:check 的 model-quick-config 场景在真实窗口里验证。
+    // 强度小浮层自 #17636 起是受控开合(「查看可用执行引擎」动作要程序化收起它),
+    // 不再吃这个文件「常开替身」的默认:先点强度按钮打开,再核对它带着「拉杆」这份内容;
+    // 开合与 Esc 逐层关闭由 ui:check 的 model-quick-config 场景在真实窗口里验证。
+    fireEvent.click(screen.getByRole('button', effortButton));
     const menu = document.querySelector('[data-effort-quick-menu]') as HTMLElement;
     expect(within(menu).getByRole('slider').getAttribute('aria-valuetext')).toBeTruthy();
 
@@ -676,6 +678,40 @@ describe('ModelSelector trigger variants', () => {
     }));
     expect(screen.getByRole('button', modelButton)).toBeTruthy();
     expect(screen.queryByRole('button', effortButton)).toBeNull();
+  });
+
+  // #17636, unit: 强度快捷菜单里的「查看此模型可用的执行引擎…」入口。内置模型(kind='model')
+  // 的小浮层带这个入口;点它收起小浮层、打开模型面板,并请求就地展开当前选中行的配置浮层。
+  // 这里直用 SharedModelSelector:本文件默认的 wrapper 锁 unifiedPanel: false(兼容旧渲染的
+  // 覆盖),而这个入口只应出现在统一面板形态;选中行浮层真的展开则由
+  // unifiedModelPanelRendering.test.tsx 的 revealSelectedConfig 用例锁。tier: unit。
+  it('exposes the view-engines entry in the effort quick menu for a built-in model', async () => {
+    const props = {
+      purpose: 'chat' as const,
+      remoteAgent: undefined,
+      modelId: 'claude-opus-4-8',
+      currentProviderId: 'anthropic',
+      effort: 'high' as const,
+      onModelChange: vi.fn(),
+      onEffortChange: vi.fn(),
+      vendorKey: 'cc' as const,
+      actualRoute: true,
+      useMorphPopover: true,
+      showEffortShortcut: true,
+    };
+    render(React.createElement(SharedModelSelector, props));
+    fireEvent.click(screen.getByRole('button', { name: /newChat.modelSelector.effortLabel/ }));
+    const menu = document.querySelector('[data-effort-quick-menu]') as HTMLElement;
+    expect(menu).toBeTruthy();
+    const entry = within(menu).getByRole('button', {
+      name: 'newChat.modelSelector.unified.viewEngines',
+    });
+    await act(async () => {
+      fireEvent.click(entry);
+    });
+    // 导航动作收起强度小浮层(受控 open),打开选择没有改写任何选择。
+    expect(menu.isConnected).toBe(false);
+    expect(props.onModelChange).not.toHaveBeenCalled();
   });
 
   it('keeps required model status tags as the fluid picker narrows', () => {

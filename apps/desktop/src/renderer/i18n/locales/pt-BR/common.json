@@ -15867,6 +15867,7 @@
         "recommendedConfig": "Configuração recomendada",
         "customized": "Personalizado",
         "reset": "Restaurar configuração recomendada",
+        "viewEngines": "Ver mecanismos disponíveis para este modelo…",
         "effortEndFast": "Mais rápido",
         "effortEndSmart": "Mais inteligente",
         "railSameEngine": "Somente {{agent}}",

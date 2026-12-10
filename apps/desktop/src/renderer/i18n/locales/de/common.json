@@ -15741,6 +15741,7 @@
         "recommendedConfig": "Empfohlene Konfiguration",
         "customized": "Angepasst",
         "reset": "Auf Empfehlung zurücksetzen",
+        "viewEngines": "Für dieses Modell verfügbare Engines anzeigen…",
         "effortEndFast": "Schneller",
         "effortEndSmart": "Intelligenter",
         "railSameEngine": "Nur {{agent}}",

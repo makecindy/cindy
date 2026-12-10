@@ -15867,6 +15867,7 @@
         "recommendedConfig": "Configuration recommandée",
         "customized": "Personnalisé",
         "reset": "Réinitialiser",
+        "viewEngines": "Voir les moteurs disponibles pour ce modèle…",
         "effortEndFast": "Plus rapide",
         "effortEndSmart": "Plus intelligent",
         "railSameEngine": "{{agent}} uniquement",

@@ -41,6 +41,7 @@ export function EffortQuickMenu({
   speed,
   disabled = false,
   className,
+  footer,
 }: {
   /** 该 (模型, 引擎) 支持的档位,低 → 高;不足两档时不画拉杆。 */
   efforts: readonly Effort[];
@@ -51,6 +52,12 @@ export function EffortQuickMenu({
   /** null = 不支持调速,整行不画。 */
   speed: EffortQuickMenuSpeed | null;
   disabled?: boolean;
+  /**
+   * 底部动作区(如输入框强度快捷菜单里的「查看此模型可用的执行引擎…」)。
+   * 只负责渲染与分隔线;给不给、给什么动作由调用方定,这里不判定能力。
+   * 拉杆与速度行都没有时直接顶格渲染,不画多余的分隔线。
+   */
+  footer?: ReactNode;
   /** 外层尺寸类;缺省是小浮层自己的固定宽度。 */
   className?: string;
 }) {
@@ -159,6 +166,16 @@ export function EffortQuickMenu({
               settle(speed.onChange(next), pending, setPendingSpeed);
             }}
           />
+        </div>
+      )}
+      {footer && (
+        <div
+          className={cn(
+            'border-t border-[var(--model-dropdown-border)] pt-2.5',
+            (showSlider || speed) && 'mt-2.5',
+          )}
+        >
+          {footer}
         </div>
       )}
     </div>

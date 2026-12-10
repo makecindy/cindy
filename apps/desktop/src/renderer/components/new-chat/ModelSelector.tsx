@@ -1289,6 +1289,11 @@ export interface ModelSelectorContentBaseProps {
     device?: { deviceId: string; name: string | null } | null;
   };
   /**
+   * 语义同 `UnifiedModelPanelProps.revealSelectedConfig`(#17636):输入框强度快捷菜单的
+   * 「查看此模型可用的执行引擎…」请求打开当前选中行的配置浮层。只在统一面板形态下传。
+   */
+  revealSelectedConfig?: { nonce: number } | null;
+  /**
    * 统一面板里被选中的**收藏锚点** uid(规格 §1.5:选中的是那一条收藏副本,不是模型本体)。
    * 由调用方持有(草稿层),因为它与 (来源, 模型) 一样属于「当前选了什么」这份状态。
    * 传 null / 不传 = 当前选中的是模型行;锚点在收藏里查无此条时面板自动回落模型行。
@@ -1510,6 +1515,7 @@ function ModelSelectorContentView({
   unifiedSelectionPolicy = 'personalized',
   recordRecentUsage = false,
   quickConfig,
+  revealSelectedConfig = null,
   purpose,
   selectedFavoriteUid = null,
   onSessionFavoriteAnchorChange,
@@ -4165,6 +4171,8 @@ function ModelSelectorContentView({
             enabled={pickerOpen && !homeDeviceId && !deviceIdProp && !remoteAgent?.catalogHostDeviceId && !providersOverride && !sshCatalogProviders}
           >
           <UnifiedModelPanel
+            // 输入框强度快捷菜单的「查看可用执行引擎…」(#17636):请求就地展开选中行的配置浮层。
+            revealSelectedConfig={revealSelectedConfig}
             // The offline note above already explains why this share lists no models; skip the
             // generic "no matching models" line under it (a search still reports no results).
             {...(browsedShareOffline && !query.trim() ? { emptyCatalogNotice: <></> } : {})}
@@ -4901,6 +4909,10 @@ export function ModelSelector({
   // 只列该插件引擎模型的面板(任务不能换引擎时)；能换引擎时与内置任务同一个面板。
   const pluginEngineSessionActive = !!pluginEngineSession && !pluginEngines;
   const [keepOpenForAgentSwitch, setKeepOpenForAgentSwitch] = useState(false);
+  // #17636:输入框强度快捷菜单的「查看此模型可用的执行引擎…」入口 —— 关掉小浮层、打开模型
+  // 面板,并请求面板就地展开**当前选中行**的配置浮层(nonce 单调递增,面板消费一次即记账)。
+  const [composerEffortMenuOpen, setComposerEffortMenuOpen] = useState(false);
+  const [revealConfigNonce, setRevealConfigNonce] = useState(0);
   const composerResizeGenerationRef = useRef(0);
   useProviderShareQuotaViewing(open || keepOpenForAgentSwitch);
   // 打开触发的那次模型发现是否仍在途(并发语义与理由见 useModelDiscoveryPending)。
@@ -6283,6 +6295,9 @@ export function ModelSelector({
       {...(taskSourceProvider ? { taskSourceProvider } : {})}
       sshCodex={sshCodex}
       unifiedPanel={unifiedPanel}
+      // #17636:强度快捷菜单「查看可用执行引擎」的展开请求;面板关闭期间累计的 nonce
+      // 在下次挂载时由面板消费(见 UnifiedModelPanel revealSelectedConfig)。
+      revealSelectedConfig={revealConfigNonce > 0 ? { nonce: revealConfigNonce } : null}
       sessionEngineFilter={contentSessionEngineFilter}
       unifiedAgents={unifiedAgents}
       unifiedSelectionPolicy={unifiedSelectionPolicy}
@@ -6344,8 +6359,12 @@ export function ModelSelector({
             {trigger}
             <Popover
               modal={false}
+              open={composerEffortMenuOpen}
               onOpenChange={(next) => {
+                // 打开强度小浮层先收起模型面板(既有裁决);受控 open 让「查看可用执行引擎」
+                // 这类导航动作也能程序化收起它(#17636)。
                 if (next && openRef.current) setOpenWithoutAutoRefresh(false);
+                setComposerEffortMenuOpen(next);
               }}
             >
               <PopoverTrigger asChild>
@@ -6391,6 +6410,30 @@ export function ModelSelector({
                   onEffortChange={effortShortcut.onEffortChange}
                   speed={effortShortcut.speed}
                   disabled={switching || disabled}
+                  {...(effortShortcut.kind === 'model' && unifiedPanel && !pluginEngineSessionActive
+                    ? {
+                        footer: (
+                          <button
+                            type="button"
+                            data-effort-view-engines
+                            onClick={() => {
+                              // 收起小浮层 → 打开模型面板 → 请求面板就地展开当前选中行的配置浮层
+                              // (#17636:让看到引擎图标的人知道去哪里换引擎;不新增切换逻辑)。
+                              setComposerEffortMenuOpen(false);
+                              handleOpenChange(true);
+                              setRevealConfigNonce((nonce) => nonce + 1);
+                            }}
+                            className={cn(
+                              'flex w-full items-center rounded-lg px-2 py-1.5 text-left text-12 leading-[1.333]',
+                              'text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]',
+                              'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+                            )}
+                          >
+                            {t('newChat.modelSelector.unified.viewEngines')}
+                          </button>
+                        ),
+                      }
+                    : {})}
                 />
               </PopoverContent>
             </Popover>

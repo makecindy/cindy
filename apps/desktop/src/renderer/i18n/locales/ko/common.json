@@ -15682,6 +15682,7 @@
         "recommendedConfig": "추천 설정",
         "customized": "사용자 지정됨",
         "reset": "추천으로 되돌리기",
+        "viewEngines": "이 모델에서 사용할 수 있는 엔진 보기…",
         "effortEndFast": "더 빠르게",
         "effortEndSmart": "더 똑똑하게",
         "railSameEngine": "{{agent}} 전용",

@@ -492,6 +492,14 @@ export interface UnifiedModelPanelProps {
   quickConfig?: {
     leading: UnifiedQuickConfigLeading | null;
   };
+  /**
+   * 外部请求打开**当前选中模型行**的配置浮层(#17636:输入框强度快捷菜单里的
+   * 「查看此模型可用的执行引擎…」)。`nonce` 变化即触发一次:面板找到选中行后滚动到位,
+   * 走既有 `revealFlyout` —— 不新增一套选择逻辑,打开浮层本身不改变任何选择;多引擎模型
+   * 在浮层里改选,单引擎模型就列出仅有的一项。行不在当前列表(被搜索词过滤)、不可配置
+   * 或面板未挂载时,这次请求被静默丢弃(不追着过滤条件造锚点)。
+   */
+  revealSelectedConfig?: { nonce: number } | null;
 }
 
 /**
@@ -610,6 +618,7 @@ function UnifiedModelPanelContent({
   emptyCatalogNotice,
   remoteSources,
   quickConfig,
+  revealSelectedConfig = null,
 }: UnifiedModelPanelProps & { panelRoot: React.RefObject<HTMLDivElement | null> }) {
   const { t } = useTranslation();
   const [thinkingMemoryVersion, refreshThinkingMemory] = useState(0);
@@ -1595,6 +1604,53 @@ function UnifiedModelPanelContent({
       focusable?.focus();
     });
   };
+
+  // ── 外部「查看此模型可用的执行引擎」请求(#17636)───────────────────────────────
+  // 输入框强度快捷菜单请求打开**当前选中行**的配置浮层:nonce 变化触发一次,已消费的
+  // nonce 不重放。走的是与行上「自定义」按钮完全相同的 revealFlyout —— 不新增一套选择
+  // 逻辑,打开浮层本身不改变任何选择;多引擎模型在浮层里改选,单引擎模型列出仅有的一项。
+  // 选中行不在当前列表(被搜索词过滤)→ 静默丢弃;行还没进 DOM(首帧布局 / 虚拟窗口)→
+  // 按帧重试一小段兜底 —— 面板打开时本就把选中行对齐到可视区(见 needsEnsureVisibleRef)。
+  const handledRevealNonceRef = useRef(0);
+  const revealSelectedNonce = revealSelectedConfig?.nonce ?? 0;
+  useEffect(() => {
+    const nonce = revealSelectedNonce;
+    if (nonce <= 0 || handledRevealNonceRef.current === nonce) return;
+    if (!configurationEnabled || interactionDisabled) {
+      handledRevealNonceRef.current = nonce;
+      return;
+    }
+    if (sections.length === 0) return; // 目录在途;sections 到位后本 effect 会再跑。
+    const row = sections
+      .flatMap((section) => section.rows)
+      .find(
+        (candidate) =>
+          !candidate.pluginEngine &&
+          !candidate.agentDeviceId &&
+          !candidate.favorite &&
+          !candidate.recent &&
+          isSelectedRow(candidate.anchor, candidate.entry),
+      );
+    // 消费即记账:行没找到 = 这一次请求就此作废,不追着过滤条件造锚点。
+    handledRevealNonceRef.current = nonce;
+    if (!row) return;
+    const key = anchorKey(row.anchor);
+    // 属性选择器的值是引号字符串,只需转义引号与反斜杠(锚点里的 `::`、`.`、`/` 都是字面量)。
+    const selector = `[data-unified-anchor="${key.replace(/["\\]/g, '\\$&')}"]`;
+    const attempt = (remaining: number): void => {
+      const element = panelRoot.current?.querySelector<HTMLElement>(selector);
+      if (element?.isConnected) {
+        // 只滚列表到位,不抢焦点(同 ensureSelectedVisible 的口径:焦点留在搜索框)。
+        element.scrollIntoView?.({ block: 'center' });
+        revealFlyout(row.anchor, element);
+        return;
+      }
+      if (remaining > 0) requestAnimationFrame(() => attempt(remaining - 1));
+    };
+    attempt(30); // ~500ms:等首帧布局 / 虚拟列表把选中行放进 DOM。
+    // biome-ignore lint/correctness/useExhaustiveDependencies: revealFlyout 是每次 render
+    // 重建的普通函数,进依赖会让本 effect 逐帧重跑;行为由 handledRevealNonceRef 保证幂等。
+  }, [revealSelectedNonce, sections, configurationEnabled, interactionDisabled, isSelectedRow]);
 
   /**
    * 小节标题:收藏 / 最近 / 推荐 / 供应商分组(Chris 2026-08-13 裁决:按供应商,

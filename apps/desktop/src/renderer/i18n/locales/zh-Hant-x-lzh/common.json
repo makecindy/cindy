@@ -15681,6 +15681,7 @@
         "recommendedConfig": "所薦之設",
         "customized": "已自擇",
         "reset": "復所薦",
+        "viewEngines": "觀此模型可用之執行引擎…",
         "effortEndFast": "更疾",
         "effortEndSmart": "更慧",
         "railSameEngine": "僅 {{agent}}",
