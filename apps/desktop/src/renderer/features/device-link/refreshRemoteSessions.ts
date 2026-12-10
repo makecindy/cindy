@@ -443,16 +443,21 @@ async function refreshRemoteDeviceSchedule(
     const nextAttempts = opts.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
     const prevTimeoutAttempts = existing.opts.maxTimeoutAttempts ?? MAX_TIMEOUT_ATTEMPTS;
     const nextTimeoutAttempts = opts.maxTimeoutAttempts ?? MAX_TIMEOUT_ATTEMPTS;
-    const existingForeground = existing.opts.background !== true;
-    const nextForeground = opts.background !== true;
-    const mergedAttempts = existingForeground === nextForeground
-      ? (nextForeground ? Math.min(prevAttempts, nextAttempts) : Math.max(prevAttempts, nextAttempts))
-      : nextForeground ? nextAttempts : prevAttempts;
-    const mergedTimeoutAttempts = existingForeground === nextForeground
-      ? (nextForeground
+    const priorityOf = (background: boolean | undefined) =>
+      background === false ? 2 : background === true ? 0 : 1;
+    const existingPriority = priorityOf(existing.opts.background);
+    const nextPriority = priorityOf(opts.background);
+    const mergedPriority = Math.max(existingPriority, nextPriority);
+    const useNextBudgets = nextPriority > existingPriority;
+    const samePriority = existingPriority === nextPriority;
+    const mergedAttempts = samePriority
+      ? (mergedPriority === 2 ? Math.min(prevAttempts, nextAttempts) : Math.max(prevAttempts, nextAttempts))
+      : useNextBudgets ? nextAttempts : prevAttempts;
+    const mergedTimeoutAttempts = samePriority
+      ? (mergedPriority === 2
         ? Math.min(prevTimeoutAttempts, nextTimeoutAttempts)
         : Math.max(prevTimeoutAttempts, nextTimeoutAttempts))
-      : nextForeground ? nextTimeoutAttempts : prevTimeoutAttempts;
+      : useNextBudgets ? nextTimeoutAttempts : prevTimeoutAttempts;
     const prevBindings = existing.opts.includeBindings ?? true;
     const nextBindings = opts.includeBindings ?? true;
     const mergedBindings = prevBindings || nextBindings;
@@ -484,10 +489,7 @@ async function refreshRemoteDeviceSchedule(
       sleep: opts.sleep ?? existing.opts.sleep,
       maxAttempts: mergedAttempts,
       maxTimeoutAttempts: mergedTimeoutAttempts,
-      background:
-        existing.opts.background === false || opts.background === false
-          ? false
-          : (opts.background ?? existing.opts.background),
+      background: mergedPriority === 2 ? false : mergedPriority === 1 ? undefined : true,
       coalescingMode: undefined,
       tolerateIndexFailure: Boolean(existing.opts.tolerateIndexFailure && opts.tolerateIndexFailure),
       includeBindings: mergedBindings,

@@ -1298,6 +1298,47 @@ describe('remote schedule mirror', () => {
     expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:schedule:list-sidebar-index-runs')).toHaveLength(2);
   });
 
+  it('keeps an ordinary schedule refresh on its lane when a background poll joins', async () => {
+    const device = did();
+    remoteProjectsStore.setDeviceSessions(device, 'Remote', [session('schedule-session')]);
+    const sleepStarted = deferred<void>();
+    const sleepGate = deferred<void>();
+    let indexCalls = 0;
+    invoke.mockImplementation((_deviceId, channel) => {
+      if (channel === 'maker:schedule:list-sidebar-index-runs') {
+        indexCalls++;
+        return indexCalls === 1
+          ? Promise.reject(new Error('[DEVICE_LINK_BUSY] local remote invoke queue is full'))
+          : Promise.resolve(snapshot(20));
+      }
+      return Promise.resolve([]);
+    });
+    const sleep = async () => {
+      sleepStarted.resolve();
+      await sleepGate.promise;
+    };
+
+    const ordinary = refreshRemoteDeviceSessions(device, undefined, {
+      scope: 'schedule',
+      maxAttempts: 6,
+      sleep,
+    });
+    await sleepStarted.promise;
+    const background = refreshRemoteDeviceSessions(device, undefined, {
+      scope: 'schedule',
+      background: true,
+      maxAttempts: 1,
+      sleep,
+    });
+    sleepGate.resolve();
+
+    await expect(ordinary).resolves.toBe('ok');
+    await expect(background).resolves.toBe('ok');
+    const indexReads = invoke.mock.calls.filter(([, channel]) => channel === 'maker:schedule:list-sidebar-index-runs');
+    expect(indexReads.length).toBeGreaterThan(1);
+    expect(indexReads.every((call) => call[3] === undefined)).toBe(true);
+  });
+
   it('keeps the foreground retry budget while preserving bindings when it joins an existing refresh', async () => {
     const device = did();
     const binding = { id: 'binding', name: 'Daily', targetSessionId: 'schedule-session', status: 'active', cronExpr: '* * * * *' };
