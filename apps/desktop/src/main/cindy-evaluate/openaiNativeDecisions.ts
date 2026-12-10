@@ -10,9 +10,24 @@ import { OPENAI_DECISION_ENDPOINT, OPENAI_DECISION_EXECUTION, OPENAI_DECISION_MO
 import { isRecord, readDecisionQuestions, type DecisionQuestion } from './decisionQuestions.js';
 import { EvaluationError } from './errors.js';
 import { evaluationFailure, type EvaluationFailure } from './ownModelFailure.js';
-import { resolveOwnDecisionModel, type OwnDecisionModel } from './ownModels.js';
+import { readOwnDecisionRouteHeaders, resolveOwnDecisionModel, type OwnDecisionModel } from './ownModels.js';
 
 const NATIVE_TIMEOUT_MS = 60_000;
+
+function readApiKeyHeaders(model: OwnDecisionModel): Record<string, string> {
+  const configured = new Headers(readOwnDecisionRouteHeaders(model));
+  const key = readCustomProviderKey(model.provider_id, model.agentKind)?.trim();
+  const legacyKey = configured.get('x-api-key');
+  const authorization = key ? `Bearer ${key}`
+    : configured.get('authorization') || (legacyKey ? `Bearer ${legacyKey}` : null);
+  const headers: Record<string, string> = {};
+  if (authorization) headers.Authorization = authorization;
+  for (const name of ['OpenAI-Organization', 'OpenAI-Project']) {
+    const value = configured.get(name);
+    if (value) headers[name] = value;
+  }
+  return headers;
+}
 
 function toQuestion(question: DecisionQuestion, name: string) {
   const { instructions } = question;
@@ -166,11 +181,11 @@ export async function runOpenAiNativeDecisions(options: {
   let lease: Awaited<ReturnType<typeof acquireSubscriptionAccount>> = null;
   try {
     assertCurrent();
-    let token: string;
+    let headers: Record<string, string>;
     let credentialStillCurrent: () => boolean;
     if (mode === 'api_key') {
-      token = readCustomProviderKey(model.provider_id, model.agentKind) ?? '';
-      credentialStillCurrent = () => readCustomProviderKey(model.provider_id, model.agentKind) === token;
+      headers = readApiKeyHeaders(model);
+      credentialStillCurrent = () => JSON.stringify(readApiKeyHeaders(model)) === JSON.stringify(headers);
     } else {
       lease = await acquireSubscriptionAccount(model.provider_id, OPENAI_DECISION_MODEL, [], false, {
         resuming: false, ...(options.remote ? { remote: true, ownComputer: options.remote.ownComputer } : {}),
@@ -180,13 +195,13 @@ export async function runOpenAiNativeDecisions(options: {
       lease?.assertDispatchable();
       lease?.running(true);
       const auth = await getChatgptBridgeAuthForDispatch(mode === 'subscription_pool' ? 'openai' : model.provider_id, lease?.account);
-      token = auth.accessToken;
+      headers = auth.accessToken.trim() ? { Authorization: `Bearer ${auth.accessToken}` } : {};
       credentialStillCurrent = auth.canDispatch;
     }
-    if (!token.trim()) return evaluationFailure('CONNECTION_UNAVAILABLE', 'OpenAI 凭证不可用');
+    if (!headers.Authorization) return evaluationFailure('CONNECTION_UNAVAILABLE', 'OpenAI 凭证不可用');
     const response = await outboundFetch(OPENAI_DECISION_ENDPOINT, {
       method: 'POST', redirect: 'error', signal, body,
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      headers: { ...headers, 'Content-Type': 'application/json' },
     }, () => {
       assertCurrent();
       const current = resolveOwnDecisionModel(model.id, model.provider_id);

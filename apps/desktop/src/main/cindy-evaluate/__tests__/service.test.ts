@@ -9,12 +9,13 @@ const mocks = vi.hoisted(() => ({
   access: { disabledModels: {} as Record<string, boolean>, disabledProviders: {} as Record<string, boolean> },
   gateway: true, generation: 1, utility: vi.fn(),
   own: [] as OwnDecisionModel[],
-  recordUsage: vi.fn(), useKey: vi.fn(), acquire: vi.fn(), oauth: vi.fn(),
+  recordUsage: vi.fn(), useKey: vi.fn(), routeHeaders: vi.fn(), acquire: vi.fn(), oauth: vi.fn(),
   remoteList: vi.fn(async () => [] as Array<Record<string, unknown>>),
   remoteCall: vi.fn(async () => ({ ok: true, model: 'remote-chat', provider_id: 'openai', agent_device_id: 'dev-mac', source: 'remote', answers: { ask: { type: 'noul', noul: 0.8 } }, usage: null, estimated_cost: null })),
 }));
 vi.mock('../ownModels.js', () => ({
   listOwnDecisionModels: () => mocks.own,
+  readOwnDecisionRouteHeaders: mocks.routeHeaders,
   resolveOwnDecisionModel: (id: string, provider?: string) => mocks.own.find(
     item => item.id === id.replace(/^chatgpt\//, '') && (!provider || item.provider_id === provider),
   ),
@@ -64,6 +65,7 @@ beforeEach(() => {
   mocks.models.forEach(model => { model.availability = 'available'; });
   mocks.own = []; mocks.utility.mockReset();
   mocks.useKey.mockReset(); mocks.acquire.mockReset(); mocks.oauth.mockReset(); mocks.recordUsage.mockReset();
+  mocks.routeHeaders.mockReset();
   mocks.remoteList.mockReset().mockResolvedValue([]);
   mocks.remoteCall.mockReset().mockResolvedValue({ ok: true, model: 'remote-chat', provider_id: 'openai', agent_device_id: 'dev-mac', source: 'remote', answers: { ask: { type: 'noul', noul: 0.8 } }, usage: null, estimated_cost: null });
 });
@@ -297,6 +299,29 @@ it('dispatches native decisions using the selected agent API key and rejects box
   expect(mocks.useKey).toHaveBeenNthCalledWith(1, native.provider_id, 'pi');
   expect(mocks.useKey).toHaveBeenNthCalledWith(2, native.provider_id, 'pi');
   expect(mocks.acquire).not.toHaveBeenCalled();
+});
+
+it.each(['stable', 'changed', 'stored key'])('uses the official connection authorization and billing headers (%s)', async variant => {
+  mocks.own = [{ ...native, nativeAuth: 'api_key' }];
+  const configured = {
+    authorization: 'Bearer legacy-fixture', 'OPENAI-PROJECT': 'fixture-project',
+    'openai-organization': 'fixture-org', host: 'ignored.invalid',
+  };
+  mocks.routeHeaders.mockReturnValue(configured);
+  if (variant === 'stored key') mocks.useKey.mockReturnValue('stored-fixture');
+  mocks.fetch.mockImplementation(async (_url, init, beforeDispatch) => {
+    expect(init.headers).toEqual({
+      Authorization: variant === 'stored key' ? 'Bearer stored-fixture' : 'Bearer legacy-fixture',
+      'OpenAI-Project': 'fixture-project', 'OpenAI-Organization': 'fixture-org', 'Content-Type': 'application/json',
+    });
+    if (variant === 'changed') mocks.routeHeaders.mockReturnValue({ ...configured, 'OPENAI-PROJECT': 'other-project' });
+    beforeDispatch();
+    return nativeResponse();
+  });
+  const result = await callEvaluate(nativeRequest, context);
+  expect(result).toMatchObject(variant === 'changed'
+    ? { ok: false, errorCode: 'CONNECTION_UNAVAILABLE', outcomeKnown: true }
+    : { ok: true });
 });
 
 it.each(['revoked credential', 'provider changed', 'failure before send', 'failure after send', 'HTTP 503'])(

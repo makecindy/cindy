@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../ownModels.js', () => ({
+  readOwnDecisionRouteHeaders: () => undefined,
   listOwnDecisionModels: (filters: { providerId?: string; isAllowed?(provider: string, model: string): boolean } = {}) => mocks.own
     .filter(item => (!filters.providerId || item.provider_id === filters.providerId) && (filters.isAllowed?.(item.provider_id, item.id) ?? true))
     .map(item => ({ ...SIMULATED_DECISION_EXECUTION, ...item })),

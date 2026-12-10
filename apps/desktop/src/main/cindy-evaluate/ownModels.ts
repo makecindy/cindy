@@ -81,3 +81,9 @@ export function resolveOwnDecisionModel(modelId: string, providerId?: string): O
   if (matches.length > 1) throw new EvaluationError('MODEL_REQUIRED', '同名模型来自多个供应商，请同时传入 list_models 返回的 provider_id');
   return matches[0];
 }
+
+export function readOwnDecisionRouteHeaders(model: OwnDecisionModel): Record<string, string> | undefined {
+  const provider = getDesktopSelectableCatalog().providers.find(item => item.id === model.provider_id);
+  return provider && nativeAuth(provider, model.agentKind, model.id) === 'api_key'
+    ? provider.routing[model.agentKind]?.headerOverride : undefined;
+}
