@@ -888,17 +888,20 @@ it('shows the quota reset until the subscription recovers', () => {
     ];
     return <SourceRouteDetail config={{ routes: [] }} route={route} options={options} save={async () => true} onBack={() => {}} />;
   };
+  const shown = new RegExp(`${time}$`);
+  const member = () => view.container.querySelector('[data-source-route-member="0"]')!;
   const view = render(renderDetail('limited'));
-  expect(screen.getByText(time)).toBeTruthy();
+  expect(screen.getByText(shown)).toBeTruthy();
   view.rerender(renderDetail('ready'));
-  expect(screen.queryByText(time)).toBeNull();
+  expect(screen.queryByText(shown)).toBeNull();
   view.rerender(renderDetail('limited', 'available'));
-  expect(screen.getByText(time)).toBeTruthy();
+  expect(screen.queryByText(shown)).toBeNull();
+  expect(member().className).not.toContain('opacity-60');
   view.rerender(renderDetail('limited', 'unknown'));
-  expect(screen.getByText(time)).toBeTruthy();
+  expect(screen.getByText(shown)).toBeTruthy();
   expect(screen.queryByText('modelGroups.settings.temporarilyUnavailable')).toBeNull();
   view.rerender(renderDetail('limited', null, null));
-  expect(view.container.querySelector('[data-source-route-member="0"]')!.className).not.toContain('opacity-60');
+  expect(member().className).not.toContain('opacity-60');
 });
 
 it('strips stale generated single-account email suffixes, honors account labels, and shows container hints only when non-redundant', async () => {

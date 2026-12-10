@@ -6,6 +6,8 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "Complementos de la conversación principal",
+    "companionDelegationPayloadTitle": "Complementos de tareas delegadas",
+    "companionDelegationPayloadDescription": "Permite que los complementos seleccionados lean y optimicen las solicitudes al modelo de las tareas que delegue este amigo.",
     "companionPayloadDescription": "Al usar una conexión de modelo compatible en este equipo, permite que los complementos seleccionados lean y modifiquen el contenido de las solicitudes al modelo de la conversación principal de este amigo.",
     "save": "Guardar",
     "promptUnsupported": "Esta ubicación de ejecución de Pi no admite fragmentos de instrucciones del sistema.",
@@ -18150,7 +18152,16 @@
       "enterAnyway": "Entrar de todos modos",
       "enteredExistingToast": "worktree existente seleccionado para {{branch}}",
       "enteredExistingDirtyToast": "worktree existente seleccionado para {{branch}} ({{count}} sin confirmar)",
-      "returnedToMainToast": "De vuelta a la carpeta principal ({{branch}})"
+      "returnedToMainToast": "De vuelta a la carpeta principal ({{branch}})",
+      "sparseScopeLabel": "Alcance del checkout",
+      "sparseScopeFastBadge": "Ligero",
+      "sparseScopeFullLabel": "Espacio de trabajo completo",
+      "sparseScopeFullDesc": "Descargar todos los archivos y cachés locales",
+      "sparsePathCount": "{{count}} directorios",
+      "sparseScopeLoadFailed": "No se pudieron leer los ámbitos de checkout de este repositorio. Reintenta o continúa con el espacio de trabajo completo.",
+      "sparseScopeRetry": "Reintentar",
+      "tooltipNewSparse": "Inicia en un worktree ligero ({{profile}})",
+      "tooltipOneOffSparse": "Crea un worktree ligero ({{profile}}) solo para esta tarea; el valor del proyecto no cambia"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "Limpiar worktrees y ramas inactivos",
@@ -27447,6 +27458,7 @@
       "invalidKey": "Clave API no válida",
       "temporarilyUnavailable": "Temporalmente no disponible",
       "billingRecovery": "Saldo insuficiente. La asignación se reanuda tras una prueba de conexión correcta.",
+      "quotaResetOn": "Cuota agotada, se restablece el {{time}}",
       "quotaResetTime": "Cuota agotada, se restablece a las {{time}}",
       "weightHint": "Con «Repartir por proporción», un valor mayor recibe más tareas nuevas. 1–1000.",
       "sources": "Fuentes que puede usar",
@@ -27535,7 +27547,9 @@
         "paygNote": "Pago por uso, sin cuota de suscripción",
         "unreadable": "No se puede leer la cuota",
         "off": "Sin usar",
-        "memberNote": "{{name}}: {{note}}"
+        "memberNote": "{{name}}: {{note}}",
+        "creditsLeft": "{{left}}% · {{credits}} créditos",
+        "creditsUnlimited": "{{left}}% · créditos ilimitados"
       },
       "recentTitle": "Elecciones recientes",
       "recentEmpty": "Ninguna tarea ha usado aún una ruta.",

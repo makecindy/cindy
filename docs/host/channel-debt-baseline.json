@@ -247,7 +247,6 @@
     "invoke:local-db:bots:dm-thread:list",
     "invoke:local-db:bots:generate-avatar",
     "invoke:local-db:bots:generate-draft",
-    "invoke:local-db:bots:get",
     "invoke:local-db:bots:memory:delete",
     "invoke:local-db:bots:memory:list",
     "invoke:local-db:bots:memory:read",
