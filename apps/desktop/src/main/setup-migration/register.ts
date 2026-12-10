@@ -20,7 +20,8 @@ import {
 import { isByokProviderId, isOrganizationManagedProvider } from '@cindy/model-providers';
 
 import { ghostInstallApprovalToken, type InstalledGhost } from '../../shared/ghost.js';
-import { evaluateGhostInstallConsent } from '../../shared/ghostInstallConsent.js';
+import { evaluateGhostInstallConsent, ghostInstallConsentDeclaresIdentity } from '../../shared/ghostInstallConsent.js';
+import { installedPluginIdentitySource } from '../../shared/ghostPermissionDetail.js';
 import { isManagedSidecarProviderId } from '../../shared/localModelRuntime.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { PROVIDER_SECRET_IDS, type ProviderSecretId } from '../../shared/providerSecrets.js';
@@ -208,7 +209,8 @@ function ghostFact(ghost: InstalledGhost): TargetGhostFact {
 function targetGhostFact(ghost: InstalledGhost): TargetGhostFact {
   return {
     ...ghostFact(ghost),
-    declaresIdentity: (ghost.manifest.network?.secrets ?? []).some((secret) => secret.source === 'oidc-token'),
+    publicIdentity: (ghost.manifest.network?.secrets ?? []).some((secret) => secret.source === 'oidc-token')
+      && installedPluginIdentitySource(ghost) === 'public',
   };
 }
 
@@ -579,11 +581,14 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
       await mapLimit(wanted, 4, async (plugin) => {
         try {
           const detail = await market().detail(plugin.pluginId!);
+          const consent = evaluateGhostInstallConsent(null, detail.manifest);
           out.set(plugin.pluginId!, {
             pluginId: plugin.pluginId!,
             releaseId: detail.releaseId,
             version: detail.version,
-            consent: evaluateGhostInstallConsent(null, detail.manifest),
+            consent,
+            ...(consent && detail.sourceType === 'server' && detail.scope === 'public' && ghostInstallConsentDeclaresIdentity(consent)
+              ? { publicIdentity: true as const } : {}),
           });
         } catch (error) {
           log.warn('setup plugin detail unavailable', {

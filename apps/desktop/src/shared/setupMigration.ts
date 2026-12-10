@@ -123,6 +123,7 @@ export interface SetupMigrationPluginItem extends ItemBase {
   enabledOnSource: boolean;
   consent: GhostInstallConsentFacts | null;
   reenablesIdentity?: true;
+  publicIdentity?: true;
 }
 
 export interface SetupMigrationSkillItem extends ItemBase {

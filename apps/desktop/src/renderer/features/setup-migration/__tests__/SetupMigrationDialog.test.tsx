@@ -182,8 +182,18 @@ describe('SetupMigrationDialog', () => {
     expect(screen.getByText('setupMigration.checklist.provider-key.title')).toBeTruthy();
   });
 
-  it('leaves plugins that declare a Cindy identity unchecked until the user approves them', async () => {
+  it('leaves public plugins that declare a Cindy identity unchecked until the user approves them, and keeps enterprise ones checked', async () => {
     const { setupMigration } = installApi();
+    const identityConsent = (ghostId: string, name: string) => ({
+      kind: 'install' as const,
+      ghostId,
+      name,
+      version: '1.0.0',
+      permissions: [{
+        key: 'network:secret:id:oidc-token', kind: 'network' as const, labelKey: 'networkSecretOrganizationIdentity',
+        labelArgs: { name: 'Cindy Identity', hosts: 'api.weather.test' }, detail: 'api.weather.test',
+      }],
+    });
     const identityPlan: SetupMigrationPlan = {
       ...plan,
       plugins: [
@@ -194,16 +204,17 @@ describe('SetupMigrationDialog', () => {
           ghostId: 'weather',
           name: 'Weather',
           pluginId: 'plg_weather',
-          consent: {
-            kind: 'install',
-            ghostId: 'weather',
-            name: 'Weather',
-            version: '1.0.0',
-            permissions: [{
-              key: 'network:secret:id:oidc-token', kind: 'network', labelKey: 'networkSecretOrganizationIdentity',
-              labelArgs: { name: 'Cindy Identity', hosts: 'api.weather.test' }, detail: 'api.weather.test',
-            }],
-          },
+          consent: identityConsent('weather', 'Weather'),
+          publicIdentity: true,
+        },
+        {
+          ...plan.plugins[0]!,
+          key: 'plugin:acme:ledger',
+          ghostId: 'ledger',
+          name: 'Ledger',
+          namespace: 'acme',
+          pluginId: 'plg_ledger',
+          consent: identityConsent('ledger', 'Ledger'),
         },
       ],
     };
@@ -216,10 +227,11 @@ describe('SetupMigrationDialog', () => {
     await screen.findByText('setupMigration.permissions.description');
     expect((screen.getByRole('checkbox', { name: 'Gmail' }) as HTMLInputElement).checked).toBe(true);
     expect((screen.getByRole('checkbox', { name: 'Weather' }) as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByRole('checkbox', { name: 'Ledger' }) as HTMLInputElement).checked).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'setupMigration.permissions.confirm' }));
 
     await waitFor(() => expect(setupMigration.apply).toHaveBeenCalledTimes(1));
-    expect(setupMigration.apply.mock.calls[0]?.[0]).toMatchObject({ approvedPluginKeys: ['plugin:_root:gmail'] });
+    expect(setupMigration.apply.mock.calls[0]?.[0]).toMatchObject({ approvedPluginKeys: ['plugin:_root:gmail', 'plugin:acme:ledger'] });
     expect(setupMigration.apply.mock.calls[0]?.[0]?.keys).not.toContain('plugin:_root:weather');
   });
 

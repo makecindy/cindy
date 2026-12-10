@@ -31,7 +31,6 @@ import {
   type SetupMigrationSecretRef,
   type SetupMigrationSource,
 } from '../../../shared/setupMigration';
-import { ghostInstallConsentDeclaresIdentity } from '../../../shared/ghostInstallConsent';
 import { applyRendererItems } from './applyRendererItems';
 import { BUILTIN_KEY_NAMES, openChecklistRoute } from './checklistTargets';
 import { applyPortableRendererPrefs, resolveRendererPrefsItem } from './rendererPrefs';
@@ -502,7 +501,7 @@ function SetupMigrationDialogBody({
       setApprovedConsentKeys(
         new Set(
           consentPlugins
-            .filter((item) => !(item.consent && ghostInstallConsentDeclaresIdentity(item.consent)))
+            .filter((item) => item.publicIdentity !== true)
             .map((item) => item.key),
         ),
       );
