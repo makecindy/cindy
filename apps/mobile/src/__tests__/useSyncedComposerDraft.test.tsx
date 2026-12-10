@@ -632,6 +632,107 @@ describe('useSyncedComposerDraft', () => {
     expect(writes).toHaveLength(2);
   });
 
+  it('settles an unmounted tombstone rejection as a clear for retained composers', async () => {
+    const deviceId = 'mac-mini';
+    const sessionKey = 'unmounted-tombstone';
+    const draft = (text: string, revision: number) => ({ sessionKey, text, revision, updatedAt: revision * 1000, attachments: [] });
+    let hostDraft = draft('offline draft', 1);
+    const writes: string[] = [];
+    let resolveWrite!: (value: unknown) => void;
+    const composers = Array.from({ length: 2 }, () => ({ text: '', result: undefined as UseSyncedComposerDraftResult | undefined }));
+    let connected = true;
+    function Composer({ index }: { index: number }) {
+      const state = composers[index];
+      const invoke = async (_deviceId: string, channel: string, args: unknown[]) => {
+        if (channel === COMPOSER_DRAFT_GET_CHANNEL) return { sessionKey, revision: hostDraft.revision, draft: hostDraft };
+        const { text } = args[0] as { text: string };
+        writes.push(text);
+        if (index === 0) return new Promise(resolve => { resolveWrite = resolve; });
+        hostDraft = draft(text, hostDraft.revision + 1);
+        return { applied: true, revision: hostDraft.revision, draft: hostDraft };
+      };
+      state.result = useSyncedComposerDraft({
+        deviceId, sessionKey, connected, invoke: invoke as RemoteInvoke,
+        getCurrentText: () => state.text, getCurrentAttachments: () => [],
+        onApplyRemoteText: text => { state.text = text; },
+        onApplyRemoteAttachments: () => {}, onRemoteCleared: () => { state.text = ''; },
+      });
+      return null;
+    }
+    const render = (showWriter: boolean) => act(() => root.render(<>
+      {showWriter && <Composer key="writer" index={0} />}
+      <Composer key="retained" index={1} />
+    </>));
+
+    render(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    composers[0].text = 'stale offline edit';
+    composers[0].result!.syncText('stale offline edit');
+    render(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(writes).toEqual(['stale offline edit']);
+
+    await act(async () => { resolveWrite({ applied: false, draft: null, revision: 2, clearedAt: 2000 }); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+    expect(composers[1].text).toBe('');
+    expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toBeUndefined();
+
+    connected = false;
+    render(false);
+    connected = true;
+    render(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(writes).toEqual(['stale offline edit']);
+  });
+
+  it('retries a capped shared edit after the connection recovers', async () => {
+    const deviceId = 'mac-mini';
+    const sessionKey = 'retry-after-reconnect';
+    const draft = (text: string, revision: number) => ({ sessionKey, text, revision, updatedAt: revision * 1000, attachments: [] });
+    let hostDraft = draft('initial', 1);
+    const writes: string[] = [];
+    const composers = Array.from({ length: 2 }, () => ({ text: '', result: undefined as UseSyncedComposerDraftResult | undefined }));
+    let connected = true;
+    function Composer({ index }: { index: number }) {
+      const state = composers[index];
+      const invoke = async (_deviceId: string, channel: string, args: unknown[]) => {
+        if (channel === COMPOSER_DRAFT_GET_CHANNEL) return { sessionKey, revision: hostDraft.revision, draft: hostDraft };
+        const { text } = args[0] as { text: string };
+        writes.push(text);
+        if (writes.length <= 2) return null;
+        hostDraft = draft(text, hostDraft.revision + 1);
+        return { applied: true, revision: hostDraft.revision, draft: hostDraft };
+      };
+      state.result = useSyncedComposerDraft({
+        deviceId, sessionKey, connected, invoke: invoke as RemoteInvoke,
+        getCurrentText: () => state.text, getCurrentAttachments: () => [],
+        onApplyRemoteText: text => { state.text = text; },
+        onApplyRemoteAttachments: () => {}, onRemoteCleared: () => { state.text = ''; },
+      });
+      return null;
+    }
+    const render = () => act(() => root.render(<><Composer index={0} /><Composer index={1} /></>));
+
+    render();
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    composers[0].text = 'A';
+    composers[0].result!.syncText('A');
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(writes).toHaveLength(2);
+
+    connected = false;
+    render();
+    connected = true;
+    render();
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+
+    expect(writes).toEqual(['A', 'A', 'A']);
+    expect(hostDraft.text).toBe('A');
+    expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBeUndefined();
+  });
+
   it.each(['ack-first', 'push-first'] as const)('writes only the latest queued edit across retained composers (%s)', async order => {
     const deviceId = 'mac-mini';
     const sessionKey = 'ordered-retained-writes';
