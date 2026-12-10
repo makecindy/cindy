@@ -6372,6 +6372,31 @@ describe('官方 Telegram 终稿 / 交互卡 / 命令菜单由客户端发布', 
     expect(end.clientFinal).toEqual({ complete: true });
   });
 
+  it('官方飞书仅有计划时也通过 dispatcher 终稿门禁', async () => {
+    const fr = fakeRunner();
+    const { d } = makeDispatcher({ runner: fr.runner });
+    const c = respondingCollector(d, () => ({}));
+    d.onConnected('conn-1', c.send, ['msg-op-v1', 'feishu-progress-ops-v1', 'feishu-final-ops-v1']);
+    d.handleDispatch(
+      'conn-1',
+      dispatch({ externalKey: 'feishu:dm:cli_app:ou_alice:g1', source: { im: 'feishu' } }),
+      c.send,
+    );
+    await tick();
+    fr.finish({
+      finalText: '',
+      process: {
+        title: '过程记录 · 1/1 · 1 项 · 1s',
+        lines: [],
+        plan: { title: '1/1 · 计划步骤', items: [{ content: '计划步骤', status: 'pending' }] },
+      },
+    });
+    await tick(40);
+
+    expect(ops(c.sent, 'turn-final')).toHaveLength(1);
+    expect(c.last('turn.end')!.payload.clientFinal).toEqual({ complete: true });
+  });
+
   it.each([
     ['telegram-group', 'telegram:group:bot:-100:42:g1', 'telegram', true],
     ['telegram-dm', 'telegram:dm:bot:42:g1', 'telegram', false],

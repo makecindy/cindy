@@ -780,4 +780,34 @@ describe('createTurnPresenter — task plan progress metadata and multi-turn eve
       ],
     });
   });
+
+  it('merges late cross-turn history into a TaskUpdate that already arrived', () => {
+    const p = createTurnPresenter({ mode: 'buffer-replace', startedAt: 0 });
+    p.applyToolUse({
+      type: 'tool_use',
+      data: { toolUseId: 'tu-1', toolName: 'TaskUpdate', input: { taskId: '1', status: 'completed' } },
+    } as unknown as AgentEvent);
+    p.applyToolResultFull({
+      type: 'tool_result_full',
+      data: { toolUseId: 'tu-1', fullText: 'Updated task #1' },
+    } as unknown as AgentEvent);
+    expect(p.planSnapshot()).toBeNull();
+
+    p.seedPlanHistory([
+      { role: 'user', clientId: 'u1', content: 'Run check' },
+      { role: 'tool_use', clientId: 'c1', toolName: 'TaskCreate', toolUseId: 'tc-1', toolInput: { subject: '步骤一' } },
+      { role: 'tool_result', clientId: 'r1', toolUseId: 'tc-1', content: { toolUseId: 'tc-1', result: 'Task #1 created successfully: 步骤一' } },
+      { role: 'tool_use', clientId: 'c2', toolName: 'TaskCreate', toolUseId: 'tc-2', toolInput: { subject: '步骤二' } },
+      { role: 'tool_result', clientId: 'r2', toolUseId: 'tc-2', content: { toolUseId: 'tc-2', result: 'Task #2 created successfully: 步骤二' } },
+    ]);
+
+    expect(p.planSnapshot()).toEqual({
+      title: '1/2 · 步骤二',
+      items: [
+        { content: '步骤一', status: 'completed' },
+        { content: '步骤二', status: 'pending' },
+      ],
+    });
+    p.stopProgress();
+  });
 });

@@ -14,6 +14,7 @@ import * as taskImages from '../../cindy-media/taskImageDelivery';
 import { materializeTaskImageMarkdown, rewriteTaskImageReferences } from '../../cindy-media/taskImageMarkdown';
 import type { AgentEvent, Effort, InteractionRequest, PermissionMode, PermissionModeState } from '@cindy/maker-core';
 import type { CatalogModel, ProviderView } from '@cindy/model-providers';
+import type { HookRunOutcome } from '../dispatcher';
 import { IM_DEFAULT_SETTINGS } from '../../../shared/imDefaultSettings';
 
 const h = vi.hoisted(() => {
@@ -5522,13 +5523,13 @@ describe('watchContinuation: 观察桌面端续跑并回流', () => {
 
   function watchReq(overrides?: Partial<Record<string, unknown>>) {
     const events: string[] = [];
-    const ends: Array<{ status: string; finalText: string; errorMessage: string | null }> = [];
+    const ends: HookRunOutcome[] = [];
     const req = {
       sessionId: 'sess-live',
       workingDir: 'D:/repo',
       onClaim: () => events.push('claim'),
       onProgress: (text: string) => events.push(`progress:${text}`),
-      onEnd: (o: { status: string; finalText: string; errorMessage: string | null }) => {
+      onEnd: (o: HookRunOutcome) => {
         events.push(`end:${o.status}`);
         ends.push(o);
       },
@@ -6005,6 +6006,52 @@ describe('watchContinuation: 观察桌面端续跑并回流', () => {
     expect(events).toEqual(['claim', 'end:error']);
     expect(ends[0]?.errorMessage).toBe('又崩了');
     expect(ends[0]?.finalText).toBe('');
+  });
+
+  it('续跑轮失败时先等历史计划就绪再收口', async () => {
+    let releaseHistory!: () => void;
+    const historyGate = new Promise<void>((resolve) => {
+      releaseHistory = resolve;
+    });
+    h.listMessagesForAgentHandoff.mockImplementationOnce(async () => {
+      await historyGate;
+      return [
+        {
+          clientId: 'plan-1',
+          role: 'tool_use',
+          content: { toolName: 'TaskCreate', input: { subject: '续跑任务' }, toolUseId: 'task-create-1' },
+          createdAt: 1_700_000_000_000,
+          agentMeta: null,
+        },
+        {
+          clientId: 'result-1',
+          role: 'tool_result',
+          content: { toolUseId: 'task-create-1', result: 'Task #1 created successfully: 续跑任务' },
+          createdAt: 1_700_000_001_000,
+          agentMeta: null,
+        },
+      ];
+    });
+    fakeMaker.getSession.mockReturnValueOnce(makeManualSession('sess-live'));
+    const runner = createMakerHookSessionRunner({ log });
+    const { req, ends } = watchReq();
+    runner.watchContinuation!(req as never);
+    const emit = h.eventCbs.get('sess-live')!;
+    emit({
+      type: 'tool_use',
+      data: { toolName: 'TaskUpdate', toolUseId: 'task-update-1', input: { taskId: '1', status: 'completed' } },
+    });
+    emit({ type: 'tool_result_full', data: { toolUseId: 'task-update-1', fullText: 'Updated task #1' } });
+    h.eventCbs.get('sess-live')!({ type: 'error', data: { message: '又崩了', isTerminal: true } });
+    await flush();
+    expect(ends).toHaveLength(0);
+
+    releaseHistory();
+    await vi.waitFor(() => expect(ends).toHaveLength(1));
+    expect(ends[0]?.status).toBe('error');
+    expect(ends[0]?.process?.plan?.items).toEqual([
+      { content: '续跑任务', status: 'completed' },
+    ]);
   });
 
   it('认领之后被撤销 -> 必须收口(否则渠道消息停在假的进行中)', async () => {

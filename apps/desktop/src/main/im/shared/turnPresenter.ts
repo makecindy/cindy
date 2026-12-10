@@ -495,6 +495,7 @@ export function createTurnPresenter(options: TurnPresenterOptions): TurnPresente
     activity,
     seedPlanHistory(messages: readonly MessageRenderSourceMessageLike[]): void {
       seedActivityPlanHistory(activity, messages);
+      if (activity.plan.length > 0) emitter?.schedule();
     },
     applyText(ev: AgentEvent): boolean {
       const data = ev.data as { text?: string } | null;

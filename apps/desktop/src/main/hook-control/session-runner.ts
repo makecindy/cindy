@@ -2833,20 +2833,20 @@ function beginContinuationWatch(
       req.onAbandon();
       return;
     }
-    if (errorMessage !== null && observer.errorReason !== 'output-limit') {
-      const process = observer.processRecord();
-      req.onEnd({
-        status: 'error',
-        finalText: '',
-        errorMessage,
-        ...(observer.errorReason ? { errorReason: observer.errorReason } : {}),
-        durationMs: Date.now() - startedAt,
-        ...(process ? { process } : {}),
-      });
-      return;
-    }
     void (async () => {
       await presenterPlanHistoryReady;
+      if (errorMessage !== null && observer.errorReason !== 'output-limit') {
+        const process = observer.processRecord();
+        req.onEnd({
+          status: 'error',
+          finalText: '',
+          errorMessage,
+          ...(observer.errorReason ? { errorReason: observer.errorReason } : {}),
+          durationMs: Date.now() - startedAt,
+          ...(process ? { process } : {}),
+        });
+        return;
+      }
       const collected = await collectOutboundForFinalText(
         ports,
         session.id,

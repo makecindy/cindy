@@ -1561,6 +1561,29 @@ describe('turnRunner 自动任务转播(scheduler turn → 远程控制 thread)'
     expect(mocks.slackIm.startStreamingText).toHaveBeenCalledTimes(1);
   });
 
+  it('successful Feishu background work with only a plan keeps the structured plan in the final', async () => {
+    const stub = streamingHandleStub();
+    mocks.slackIm.startStreamingText.mockResolvedValue(stub);
+    runner = createTurnRunner({ ...fakeAdapter, channel: 'feishu' }, fakeRepo, fakeCards);
+    const h = await attachAndIdle();
+    h.emit(withOrigin({
+      type: 'tool_use',
+      data: { toolName: 'TaskCreate', toolUseId: 'task-create-1', input: { subject: '计划步骤' } },
+    }));
+    h.emit(withOrigin({
+      type: 'tool_result_full',
+      data: { toolUseId: 'task-create-1', fullText: 'Task #1 created successfully: 计划步骤' },
+    }));
+    await vi.waitFor(() => expect(mocks.slackIm.startStreamingText).toHaveBeenCalledTimes(1));
+    h.emit(withOrigin({ type: 'done', data: {} }));
+    await vi.waitFor(() => expect(stub.finalize).toHaveBeenCalled());
+    expect(stub.finalize).toHaveBeenCalledWith(expect.stringContaining('🤖 自动任务'), expect.objectContaining({
+      process: expect.objectContaining({
+        plan: expect.objectContaining({ items: [{ content: '计划步骤', status: 'pending' }] }),
+      }),
+    }));
+  });
+
   it('does not forward child output or settle on a child terminal during scheduled turns', async () => {
     const stub = streamingHandleStub();
     mocks.slackIm.startStreamingText.mockResolvedValue(stub);

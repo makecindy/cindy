@@ -974,7 +974,13 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         if (stopped) return null;
         const negotiated =
           telegramOpsNegotiated(connectionId, finalFeature) === true;
-        if (!negotiated || !isClientFinalEligible(input)) {
+        const hasFeishuPlanOnly =
+          channel === 'feishu' &&
+          input.status === 'ok' &&
+          (input.attachments?.length ?? 0) === 0 &&
+          (input.process?.plan?.items.length ?? 0) > 0 &&
+          input.finalText.trim() === '';
+        if (!negotiated || (!isClientFinalEligible(input) && !hasFeishuPlanOnly)) {
           carrier?.finish();
           stop();
           return null;
@@ -1505,18 +1511,26 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         const wasCancelled = cancelRequested.has(requestKey);
         const status: 'ok' | 'error' | 'cancelled' = wasCancelled ? 'cancelled' : outcome.status;
         let clientFinal: TurnEndClientFinal | null = null;
-        if (!revoked && claimed && isCurrentGeneration(entry.accountGeneration)) {
-          clientFinal = await turnCarrier?.publishFinal({
-            status,
-            finalText: outcome.finalText,
-            ...(outcome.attachments !== undefined && outcome.attachments.length > 0
-              ? { attachments: outcome.attachments }
-              : {}),
-            ...(outcome.process ? { process: outcome.process } : {}),
-          }) ?? null;
-          if (!clientFinal) turnCarrier?.finish();
+        try {
+          if (turnCarrier && !revoked && claimed && isCurrentGeneration(entry.accountGeneration)) {
+            clientFinal = await turnCarrier?.publishFinal({
+              status,
+              finalText: outcome.finalText,
+              ...(outcome.attachments !== undefined && outcome.attachments.length > 0
+                ? { attachments: outcome.attachments }
+                : {}),
+              ...(outcome.process ? { process: outcome.process } : {}),
+            }) ?? null;
+            if (!clientFinal) turnCarrier?.finish();
+          }
+        } catch (err) {
+          log.warn(
+            'hook continuation client final failed; falling back to turn.end: ' +
+              (err instanceof Error ? err.message : String(err)),
+          );
+        } finally {
+          cleanup();
         }
-        cleanup();
         if (revoked || !claimed || !isCurrentGeneration(entry.accountGeneration)) return;
         const isError = status === 'error';
         const finalIntent = messageLifecycle?.beginFinal() ?? null;

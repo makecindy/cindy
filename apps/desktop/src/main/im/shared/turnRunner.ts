@@ -3976,7 +3976,10 @@ export function createTurnRunner(
     if (Array.isArray(completionPlan)) applyPlanTerminalSnapshot(t.activity, completionPlan);
     const abortedPlan = aborted ? buildPlanSnapshot(t.activity) : null;
     try {
-      if (!t.buffer.trim() && t.mediaAbsPaths.length === 0 && !errMsg && !abortedPlan) {
+      if (
+        !t.buffer.trim() && t.mediaAbsPaths.length === 0 && !errMsg && !abortedPlan &&
+        t.activity.plan.length === 0
+      ) {
         if (t.streamingHandlePromise) await t.streamingHandlePromise;
         if (sessionStates.get(state.makerSession.id) === state) {
           await t.streamingHandle?.finalize('');
@@ -4010,7 +4013,14 @@ export function createTurnRunner(
       const base = composeTranspondView(state, t, true);
       const body = errMsg ? [base, ui.agent.runtimeError(errMsg)].filter(Boolean).join('\n\n') : base;
       if (output.kind === 'chunked-text') {
-        if (body) await im.sendMarkdownText(state.userId, body, { threadTs: state.scopeKey });
+        const chunkedPlan =
+          errMsg || aborted || !body.trim() ? buildPlanSnapshot(t.activity) : null;
+        const chunkedBody = chunkedPlan
+          ? [renderPlanMarkdown(chunkedPlan), body].filter(Boolean).join('\n\n')
+          : body;
+        if (chunkedBody) {
+          await im.sendMarkdownText(state.userId, chunkedBody, { threadTs: state.scopeKey });
+        }
         for (const absPath of t.mediaAbsPaths.slice(0, 4)) {
           if (sessionStates.get(state.makerSession.id) !== state) return;
           await im.sendFile(state.userId, absPath, undefined, { threadTs: state.scopeKey });

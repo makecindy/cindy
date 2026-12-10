@@ -108,6 +108,7 @@ export function seedActivityPlanHistory(
 ): void {
   const internal = getInternalState(activity);
   internal.planTracker.seedFromMessages(messages);
+  syncPlanState(activity, internal);
 }
 
 export function applyToolResultToActivity(
