@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { desktopClientBuildEnv } from '../../../scripts/shared/client-endpoint-build-env.mjs';
+import { verifyPackagedReviewPdf } from './host-package-pdf.ts';
 import { HOST_PACKAGE_RENDERER_CONFIG } from './host-package-inputs.ts';
 
 const repo = fileURLToPath(new URL('../../..', import.meta.url));
@@ -33,6 +34,10 @@ async function sha256(file: string) {
 function packageName(label: string, region: Region) {
   assert.match(label, /^(?:unversioned|\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/);
   return `cindy-host-${label}-${target}-${region}`;
+}
+
+export function sqliteVecLipoArgs(file: string): string[] {
+  return [file, '-verify_arch', 'arm64'];
 }
 
 async function checkRelease(dir: string, region: Region) {
@@ -64,7 +69,7 @@ async function build(output: string, commit: string) {
   if (platform === 'linux') {
     assert.equal((await readFile(vec)).subarray(0, 4).toString('hex'), '7f454c46', 'sqlite-vec must be an ELF binary');
   } else if (platform === 'darwin') {
-    run('lipo', ['-verify_arch', 'arm64', vec], repo);
+    run('lipo', sqliteVecLipoArgs(vec), repo);
   } else {
     const binary = await readFile(vec);
     assert.equal(binary.subarray(0, 2).toString(), 'MZ', 'sqlite-vec must be a PE binary');
@@ -169,6 +174,7 @@ async function smoke(output: string, commit: string) {
       'http_proxy', 'https_proxy', 'all_proxy', 'ALL_PROXY', 'no_proxy', 'NODE_OPTIONS', 'NODE_PATH',
       'CINDY_HOST_REGION', 'CINDY_HOST_ENDPOINT_DIR', 'VITE_CINDY_AUTH_REGION']) delete env[key];
     for (const [region, dir] of await unpackVerifiedHostPackages(output, temporary, commit)) {
+      await verifyPackagedReviewPdf(dir, home, env);
       env[`CINDY_TEST_HOST_RELEASE_${region.toUpperCase()}`] = dir;
     }
     env.CINDY_TEST_HOST_RELEASE = env.CINDY_TEST_HOST_RELEASE_GLOBAL;

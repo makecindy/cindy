@@ -25,7 +25,7 @@ import { assertReadOnlyGitReady, createReadOnlyGitBudget, readOnlyGitExec, type 
 import { runBoundedWorkdirOperation } from '../../../desktop/src/main/workdir-probe-host/index.js';
 import { detectHostWorktreeForRead, type HostBranchSyncReadOptions, type HostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
-import type { DetectCwdResp, ListBranchesResp } from '../../../desktop/src/main/worktree/types.js';
+import type { DetectCwdResp, ListBranchesResp, ListSparseProfilesResp, WorktreeSparseProfileOption } from '../../../desktop/src/main/worktree/types.js';
 import type { WorktreeRemovalPreview } from '../../../desktop/src/shared/worktreeRecycle.js';
 import type { WorktreeCleanupCandidate, WorktreeCleanupCandidatesResponse, WorktreeRepoStorageOverview, WorktreeStorageOverviewResponse, WorkspaceClutterSummary } from '../../../desktop/src/shared/worktreeWorkspaceClutter.js';
 import type { WorktreeProvisioningProgress, WorktreeProvisioningSnapshot } from '../../../desktop/src/shared/worktreeProvisioning.js';
@@ -111,7 +111,9 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
   'worktree:cleanup-candidates': {
     result: {
       baseRepo: 'required', items: 'required', totalIdleBytes: 'required',
-      safeReclaimableBytes: 'required', isMacOs: 'required',
+      safeReclaimableBytes: 'required', isMacOs: 'required', usesMultibox: 'optional',
+      diskFreeBytes: 'optional', diskTotalBytes: 'optional', mainBranch: 'optional',
+      defaultBranch: 'optional',
     } satisfies ResultFields<WorktreeCleanupCandidatesResponse>,
     'result.items[]': {
       path: 'required', name: 'required', branch: 'optional', managed: 'required', category: 'required',
@@ -131,6 +133,14 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
     result: {
       branches: 'required', current: 'required', remoteDefaultBranch: 'optional',
     } satisfies ResultFields<ListBranchesResp & { remoteDefaultBranch?: string }>,
+  },
+  'worktree:list-sparse-profiles': {
+    result: {
+      profiles: 'required', defaultProfile: 'optional',
+    } satisfies ResultFields<ListSparseProfilesResp>,
+    'result.profiles[]': {
+      id: 'required', label: 'optional', summary: 'optional', pathCount: 'required',
+    } satisfies ResultFields<WorktreeSparseProfileOption>,
   },
   'worktree:provisioning:list': {
     'result[]': {
@@ -176,7 +186,7 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
       sessionId: 'required', name: 'required', path: 'required', baseRepo: 'required', branch: 'required',
       sourceBranch: 'required', createdAt: 'required', generation: 'optional', recoveryKey: 'optional',
       quarantinePath: 'optional', backgroundCheckoutPending: 'optional', ephemeral: 'optional',
-      multibox: 'optional', multiboxEnv: 'optional', pendingSessionTransfer: 'optional',
+      sparseProfile: 'optional', multibox: 'optional', multiboxEnv: 'optional', pendingSessionTransfer: 'optional',
       ownerStamp: 'optional',
     } satisfies ResultFields<HostWorktreeMeta>,
     'result.pendingSessionTransfer': { sessionId: 'required', delegationId: 'required', requestingBotId: 'required' },
@@ -187,7 +197,7 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
       sessionId: 'required', name: 'required', path: 'required', baseRepo: 'required', branch: 'required',
       sourceBranch: 'required', createdAt: 'required', generation: 'optional', recoveryKey: 'optional',
       quarantinePath: 'optional', backgroundCheckoutPending: 'optional', ephemeral: 'optional',
-      multibox: 'optional', multiboxEnv: 'optional', pendingSessionTransfer: 'optional',
+      sparseProfile: 'optional', multibox: 'optional', multiboxEnv: 'optional', pendingSessionTransfer: 'optional',
       ownerStamp: 'optional',
     } satisfies ResultFields<HostWorktreeMeta>,
     'result[].pendingSessionTransfer': { sessionId: 'required', delegationId: 'required', requestingBotId: 'required' },
@@ -529,6 +539,8 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
     }),
     'worktree:list-branches': (args, ctx) => withRepository(args, ctx, (repo, input) =>
       deps.getWorktree().browse.listBranches(repo.physical, input.budget), { allowRegisteredProjects: true }),
+    'worktree:list-sparse-profiles': (args, ctx) => withRepository(args, ctx, (repo) =>
+      deps.getWorktree().browse.listSparseProfiles(repo.root), { allowRegisteredProjects: true }),
     'worktree:suggest-name': (args, ctx) => withRepository(args, ctx, async (repo, input) => ({
       name: await deps.getWorktree().browse.suggestName(repo.physical, input, input.budget),
     }), { allowRegisteredProjects: true }),
@@ -561,6 +573,9 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
         if (getCurrentDbClientSnapshot() !== admission.client) throw new HostIpcOwnerScopeChangedError();
       });
       const { ok, snapshotApplied, reason } = result;
+      if (reason === 'references-unverified') {
+        throwIpcError('WORKTREE_REFERENCES_UNVERIFIED', 'Could not verify worktree references');
+      }
       return { ok, ...(snapshotApplied === undefined ? {} : { snapshotApplied }), ...(reason ? { reason } : {}) };
     }),
     'worktree:restore-status': async (args, ctx) => {

@@ -2,7 +2,7 @@ import {
   DL_REMOTE_TERMINAL_CHANNEL, DL_REMOTE_TERMINAL_EVENT_CHANNEL,
   DeviceLinkError, DeviceLinkUnsentInvokeError, REMOTE_AGENT_CHANNEL, REMOTE_DESKTOP_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL,
   REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_MANIFEST_CHANNEL, isCompletedInvokeRetryableReadChannel, isScopedPeer,
-  type DeviceLinkClient, type DeviceLinkPeerRouteStateChanged, type Envelope, type LinkClosePayload,
+  type DeviceLinkClient, type DeviceLinkPeerRouteStateChanged, type Envelope, type InvokePayload, type LinkClosePayload,
 } from '@cindy/device-link';
 import { isSessionUnlinkedPushChannel, type AgentNetSessionLinks } from './sessionLinks.js';
 import {
@@ -10,7 +10,7 @@ import {
   type PeerLinkConnectionMethod, type PeerLinkDeviceLinkTransportMethod, type PeerLinkMergedMethod, type PeerLinkRoutedMethod, type PeerLinks,
 } from './peerLinks.js';
 
-type Routed = Pick<PeerLinks, PeerLinkRoutedMethod>;
+type Routed = Pick<PeerLinks, PeerLinkRoutedMethod | 'hasBackgroundTransferPressure' | 'hasPendingInvokeResult' | 'hasPeerViewPackageSupport'>;
 type Owned = Pick<PeerLinks, PeerLinkConnectionMethod | PeerLinkDeviceLinkTransportMethod>;
 
 function delegate(connection: DeviceLinkClient, names: readonly (PeerLinkConnectionMethod | PeerLinkDeviceLinkTransportMethod)[]): Owned {
@@ -21,6 +21,18 @@ function delegate(connection: DeviceLinkClient, names: readonly (PeerLinkConnect
 }
 
 const OWNED_BY_CONNECTION = [...PEER_LINK_CONNECTION_METHODS, ...PEER_LINK_DEVICE_LINK_TRANSPORT_METHODS];
+const VIEW_PACKAGE_LOCAL_ONLY = 'MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY';
+
+function sessionInvokePayload(payload: InvokePayload): InvokePayload | null {
+  const operation = payload.args?.[1];
+  if (payload.channel !== 'maker:mcp-apps:v1' || !operation || typeof operation !== 'object' || !('op' in operation)) return payload;
+  if (operation.op === 'package-read' || operation.op === 'package-ready') return null;
+  if ((operation.op === 'open' || operation.op === 'open-session') && 'viewPackage' in operation && operation.viewPackage === 1) {
+    const { viewPackage: _capability, ...request } = operation;
+    return { ...payload, args: [payload.args[0], request, ...payload.args.slice(2)] };
+  }
+  return payload;
+}
 
 function deviceLinkIdle(target: DeviceLinkClient, dst: string): boolean {
   return !target.isLinkReady(dst) && !target.needsLinkRecovery(dst) && target.getReliableSendQueueDepth(dst) === 0;
@@ -76,11 +88,18 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
     target.closeLink?.(dst, 'transport-timeout');
   };
   target.onPeerSendProgress?.((peer) => tryRetireSupersededTarget(peer));
+  const invokeThroughSession: Routed['invoke'] = async (dst, payload, timeoutMs, options) => {
+    const request = sessionInvokePayload(payload);
+    return request ? links.invoke(dst, request, timeoutMs, options)
+      : { ok: false, error: { code: 'IPC_ERROR', message: VIEW_PACKAGE_LOCAL_ONLY } };
+  };
   const invoke: Routed['invoke'] = async (dst, payload, timeoutMs, options) => {
     if (options?.cancelBeforeWrite) {
       options.cancelBeforeWrite.throwIfAborted();
       const ready = () => !outboundBySession(dst) && target.isLinkReady(dst) && !target.needsLinkRecovery(dst);
-      if (!ready()) throw new DeviceLinkError('LINK_NOT_OPEN', 'guarded retry requires a ready Device Link route');
+      const routeError = (message: string) => new DeviceLinkError('LINK_NOT_OPEN',
+        outboundBySession(dst) && sessionInvokePayload(payload) === null ? VIEW_PACKAGE_LOCAL_ONLY : message);
+      if (!ready()) throw routeError('guarded retry requires a ready Device Link route');
       const generation = target.getPeerLinkGeneration(dst);
       return target.invoke(dst, payload, timeoutMs, {
         ...options,
@@ -88,7 +107,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
         beforeDispatch: () => {
           options.beforeDispatch?.();
           if (!ready() || target.getPeerLinkGeneration(dst) !== generation) {
-            throw new DeviceLinkError('LINK_NOT_OPEN', 'guarded retry route changed before admission');
+            throw routeError('guarded retry route changed before admission');
           }
         },
       });
@@ -117,7 +136,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
     const read = isCompletedInvokeRetryableReadChannel(payload.channel)
       || remoteAgentOp === 'poll' || remoteAgentOp === 'caps';
     if (!pinned && (useSession || (session && read && target.needsLinkRecovery(dst)))) {
-      return links.invoke(dst, payload, timeoutMs, options);
+      return invokeThroughSession(dst, payload, timeoutMs, options);
     }
     const bootstrap = desktop?.op === 'capabilities' || desktop?.op === 'screens' || desktop?.op === 'start'
       || (desktop?.op === 'permissions' && desktop.action === 'check')
@@ -162,7 +181,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
       if (performance.now() >= deadline) throw new DeviceLinkError('BACKPRESSURE', 'invoke expired before session dispatch');
     } };
     const invokeOnSession = async (budgetMs: number | undefined) => {
-      const result = await links.invoke(dst, payload, budgetMs, guarded);
+      const result = await invokeThroughSession(dst, payload, budgetMs, guarded);
       if (desktop?.op === 'start' && result.ok) {
         const granted = (result.result as { lease?: unknown } | null)?.lease;
         if (typeof granted === 'string' && granted) desktopLeases.set(dst, { session, lease: granted });
@@ -170,7 +189,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
       return result;
     };
     if (pinned) {
-      const result = await links.invoke(dst, payload, timeoutMs, guarded);
+      const result = await invokeThroughSession(dst, payload, timeoutMs, guarded);
       if (desktop?.op === 'stop' && result.ok && desktopLeases.get(dst) === bound) desktopLeases.delete(dst);
       return result;
     }
@@ -246,6 +265,10 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
     hasPendingRequestsTo: (dst) => links.hasPendingRequestsTo(dst) || target.hasPendingRequestsTo(dst),
     isOutboundExplicitlyClosed: (dst) => (links.knowsOutbound(dst) ? links.isOutboundExplicitlyClosed(dst) : target.isOutboundExplicitlyClosed(dst)),
     getPeerLinkGeneration: (dst) => (links.ownsGeneration(dst) ? links.getPeerLinkGeneration(dst) : target.getPeerLinkGeneration(dst)),
+    hasBackgroundTransferPressure: (dst) => links.ownsInbound(dst) ||
+      (target.hasBackgroundTransferPressure?.(dst) ?? true),
+    hasPendingInvokeResult: (dst, id) => !links.ownsInbound(dst) && (target.hasPendingInvokeResult?.(dst, id) ?? false),
+    hasPeerViewPackageSupport: (dst) => !links.ownsOutbound(dst) && target.hasPeerViewPackageSupport(dst),
     getReliableSendQueueDepth: (dst) => (links.ownsInbound(dst) ? links.getReliableSendQueueDepth(dst) : target.getReliableSendQueueDepth(dst)),
     hasReliableSendProgress: (dst) => (links.ownsInbound(dst)
       ? links.hasReliableSendProgress(dst)
@@ -258,7 +281,10 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
           : target.canSendPush(dst, hasStagedPush)
     ),
     sendLinkAccept: (dst, requestId, payload) => {
-      if (links.ownsLinkOpen(dst, requestId)) return links.sendLinkAccept(dst, requestId, payload);
+      if (links.ownsLinkOpen(dst, requestId)) {
+        const capabilities = payload.capabilities?.filter((capability) => capability !== 'view-package-v1');
+        return links.sendLinkAccept(dst, requestId, capabilities ? { ...payload, capabilities } : payload);
+      }
       links.noteDeviceLinkLink(dst, 'inbound');
       return target.sendLinkAccept(dst, requestId, payload);
     },
@@ -290,7 +316,11 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
         if (env.kind === 'link-close' && env.src && isScopedPeer(env.src) && links.ownsInbound(env.src)) return;
         return cb(env);
       }),
-      () => links.onFrame(cb),
+      () => links.onFrame((env) => {
+        if (env.kind !== 'invoke' || !env.payload) return cb(env);
+        const request = sessionInvokePayload(env.payload as InvokePayload);
+        return cb(request && request !== env.payload ? { ...env, payload: request } : env);
+      }),
     ),
     onPeerRouteStateChanged: (cb: (change: DeviceLinkPeerRouteStateChanged) => void) =>
       both(() => target.onPeerRouteStateChanged(cb), () => links.onPeerRouteStateChanged(cb)),

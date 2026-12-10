@@ -9,6 +9,10 @@
 - **后端单点准入**：绝不信任前端 `hidden` 状态（`hidden` 仅控陈列、不阻准入）；用户关闭任一模型后 `defaultModelAllowed === false`，执行端必须拒绝 `model === 'default'`。
 - **身份保留与懒启动**：分隔卡/摘要/反馈/图标全程保留 ACP 身份不回落 Claude；切换至插件引擎采用发送时懒启动，发前检查须优先核对持久化路由；跨账号分享须同时满足 `remoteWorkspace && guestWorkspace`。
 
+## 本机 Gemini API 模型转发
+
+`hostModelRouting.protocols` 可声明 `google-generative-ai`，用于使用原生 Gemini API 的本机自定义供应商。`CINDY_HOST_MODEL_PROXY_URL` 为回环地址根路径，入口可将 `CINDY_HOST_MODEL_PROXY_TOKEN` 作为 `x-goog-api-key` 提交。代理提供 `/v1beta/models` 及当次授权模型的 `generateContent`、`streamGenerateContent`，流式调用使用 SSE。宿主在准备请求时提供模型标识，出站模型从路径确定，凭据在宿主内注入。旧宿主忽略未知协议，旧引擎沿用既有地址和授权方式。
+
 ## Cindy 会话上下文快照
 
 普通插件任务可按 [ACP 扩展](protocol-compatibility.md#cindy-会话上下文快照)协商系统附录。只移动经既有作用域与 MCP 筛选的个性化、插件/技能索引、记忆索引与规则、通用工具说明；不借系统附录授予权限。审查、应用工具限制模式和伙伴任务不启用。Cindy 只在当前运行中保留最近使用的快照，缓存命中时子进程接回用原字节，淘汰后再打开或冷恢复时重新生成；远端沿用启动选项已有的快照输入，不加跨设备传输。未匹配的宿主/插件继续旧路径，已接回快照的会话在同一运行中降级时只在下一条普通消息补一次允许的上下文。系统附录和动态说明分开：插件用 `usage_update._meta.cindy.compacted` 报压缩；新版会话只在消息里补动态说明，旧路径继续按既有规则恢复上下文。作者约定见 [内置作者手册](../../apps/desktop/resources/system-skills/cindy-plugin-creator/references/plugin-harnesses.md#4644-cindy-会话上下文快照)。

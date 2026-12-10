@@ -19,6 +19,7 @@ vi.mock('../worktree/gitExec', () => ({
 
 import {
   acquireWorktreeRuntimeLease,
+  reapAbandonedWorktreeRuntimeLeases,
   recordWorktreeRuntimeLeaseChild,
   reclaimOrphanedWorktreeRuntimeLeases,
   releaseWorktreeRuntimeLease,
@@ -503,6 +504,33 @@ describe('worktree runtime evidence and physical locks', () => {
       await ownedBy(lease, 4242, 2 * hourMs, { childPid: 4343 });
       exitedOwner((pid) => pid === 4343);
       expect(await readWorktreeRuntimePaths()).toEqual(new Set([await physicalWorktreeKey(worktree)]));
+    });
+
+    it('reaps abandoned dead-owner leases for a target worktree while preserving fresh, child-held, unrelated, and uncertain-registry leases', async () => {
+      vi.spyOn(os, 'uptime').mockReturnValue(30 * 24 * 60 * 60);
+      const otherWorktree = path.join(path.dirname(worktree), 'other-wt');
+      await fs.mkdir(otherWorktree, { recursive: true });
+      const abandoned = (await acquireWorktreeRuntimeLease('abandoned', worktree))!;
+      const fresh = (await acquireWorktreeRuntimeLease('fresh', worktree))!;
+      const liveChild = (await acquireWorktreeRuntimeLease('child', worktree))!;
+      const unrelated = (await acquireWorktreeRuntimeLease('unrelated', otherWorktree))!;
+      await ownedBy(abandoned, 4242, 2 * hourMs);
+      await ownedBy(fresh, 4242, 5 * 60_000);
+      await ownedBy(liveChild, 4242, 2 * hourMs, { childPid: 4343 });
+      await ownedBy(unrelated, 4242, 2 * hourMs);
+      exitedOwner((pid) => pid === 4343);
+
+      await expect(reapAbandonedWorktreeRuntimeLeases(worktree)).resolves.toBe(1);
+      await expect(fs.stat(abandoned.file)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(fs.stat(fresh.file)).resolves.toBeDefined();
+      await expect(fs.stat(liveChild.file)).resolves.toBeDefined();
+      await expect(fs.stat(unrelated.file)).resolves.toBeDefined();
+
+      const blocked = (await acquireWorktreeRuntimeLease('blocked', worktree))!;
+      await ownedBy(blocked, 4242, 2 * hourMs);
+      await fs.writeFile(path.join(state.root, '.dev-instances', '4343.json'), '{');
+      await expect(reapAbandonedWorktreeRuntimeLeases(worktree)).resolves.toBe(0);
+      await expect(fs.stat(blocked.file)).resolves.toBeDefined();
     });
 
     it('falls back to the boot time for an unsupported instance only when its identity is unavailable', async () => {

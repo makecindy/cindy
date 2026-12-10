@@ -73,6 +73,7 @@ export interface DesktopRemoteOutboxWorktreeIntent {
   baseRepo?: string;
   sourceBranch?: string;
   name?: string;
+  sparseProfile?: string;
   recoveryKey: string;
   createdPath?: string;
   createdAt?: number;
@@ -108,11 +109,12 @@ export type DesktopRemoteOutboxRecord =
   | DesktopRemoteOutboxCreationRecord;
 
 export interface DesktopRemoteOutboxStoreDeps {
+  withMediaLock?: <T>(task: (beforePublish?: () => void) => Promise<T>) => Promise<T>;
+  assertMediaAvailable?: (url: string) => void;
   resolveOwnerScope: () => string;
   resolveFilePath: () => string;
   isBoundaryPending?: () => boolean;
   now?: () => number;
-  log?: { warn: (msg: string, meta?: Record<string, unknown>) => void };
 }
 
 interface PersistedOutboxFile {
@@ -290,6 +292,9 @@ export function parseDesktopRemoteOutboxRecord(raw: unknown): DesktopRemoteOutbo
           ...(typeof raw.worktree.name === 'string' && raw.worktree.name.length <= 256
             ? { name: raw.worktree.name }
             : {}),
+          ...(typeof raw.worktree.sparseProfile === 'string' && raw.worktree.sparseProfile.length <= 64
+            ? { sparseProfile: raw.worktree.sparseProfile }
+            : {}),
           ...(typeof raw.worktree.createdPath === 'string'
             ? { createdPath: raw.worktree.createdPath }
             : {}),
@@ -340,19 +345,35 @@ function recordKey(record: Pick<DesktopRemoteOutboxRecord, 'kind' | 'sessionId' 
   return `${record.kind}\u0000${record.sessionId}\u0000${record.clientId}`;
 }
 
-function normalizeFile(raw: unknown, nowMs: number): { state: PersistedOutboxFile; dirty: boolean } {
-  if (!isRecord(raw) || raw.version !== 1 || !Array.isArray(raw.records)) {
-    return { state: emptyFile(), dirty: false };
-  }
+function parseOutbox(raw: unknown): PersistedOutboxFile {
+  if (!isRecord(raw) || raw.version !== 1 || !Array.isArray(raw.records) ||
+      typeof raw.nextSeq !== 'number' || !Number.isSafeInteger(raw.nextSeq) || raw.nextSeq < 1)
+    throw new Error('Invalid desktop remote outbox');
+  const records = raw.records.map(item => {
+    const record = parseDesktopRemoteOutboxRecord(item);
+    if (!record) throw new Error('Invalid stored outbox record');
+    const payload = item.kind === 'message' ? item.queued : item.firstMessage;
+    if (payload.attachments !== undefined && (!Array.isArray(payload.attachments) ||
+      !payload.attachments.every((att: unknown) => sanitizeAttachment(att) && isRecord(att) &&
+        [att.url, att.annotationSourceUrl].every(url => url === undefined || (typeof url === 'string' && url.length <= 2048)))))
+      throw new Error('Invalid stored outbox attachments');
+    return record;
+  });
+  return { version: 1, nextSeq: raw.nextSeq, records };
+}
+
+export function outboxMediaUrls(raw: unknown): Set<string> {
+  const urls = new Set<string>();
+  for (const rec of parseOutbox(raw).records)
+    collectMediaUrlsFromPayload(rec.kind === 'message' ? rec.queued : rec.firstMessage, urls);
+  return urls;
+}
+
+function normalizeFile(raw: PersistedOutboxFile, nowMs: number): { state: PersistedOutboxFile; dirty: boolean } {
   let dirty = false;
   let maxSeq = 0;
   const dedup = new Map<string, DesktopRemoteOutboxRecord>();
-  for (const item of raw.records) {
-    const parsed = parseDesktopRemoteOutboxRecord(item);
-    if (!parsed) {
-      dirty = true;
-      continue;
-    }
+  for (const parsed of raw.records) {
     if (nowMs - parsed.updatedAt > DESKTOP_REMOTE_OUTBOX_TTL_MS) {
       dirty = true;
       continue;
@@ -379,13 +400,14 @@ function collectMediaUrlsFromPayload(
   }
 }
 
-async function atomicWriteJson(filePath: string, payload: PersistedOutboxFile): Promise<void> {
+async function atomicWriteJson(filePath: string, payload: PersistedOutboxFile, assertCurrent: () => void): Promise<void> {
   const dir = path.dirname(filePath);
   await fsPromises.mkdir(dir, { recursive: true, mode: 0o700 });
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
-  await fsPromises.writeFile(tmpPath, JSON.stringify(payload), { encoding: 'utf8', mode: 0o600 });
   try {
-    await fsPromises.rename(tmpPath, filePath);
+    await fsPromises.writeFile(tmpPath, JSON.stringify(payload), { encoding: 'utf8', mode: 0o600 });
+    assertCurrent();
+    fs.renameSync(tmpPath, filePath);
   } catch (err) {
     await fsPromises.unlink(tmpPath).catch(() => undefined);
     throw err;
@@ -394,7 +416,7 @@ async function atomicWriteJson(filePath: string, payload: PersistedOutboxFile): 
 
 export function createDesktopRemoteOutboxStore(deps: DesktopRemoteOutboxStoreDeps) {
   const now = deps.now ?? Date.now;
-  let cached: { scope: string; filePath: string; state: PersistedOutboxFile } | null = null;
+
   let serialChain: Promise<unknown> = Promise.resolve();
 
   function currentScope(): { scope: string; filePath: string } {
@@ -407,18 +429,6 @@ export function createDesktopRemoteOutboxStore(deps: DesktopRemoteOutboxStoreDep
     };
   }
 
-  function isScopeCurrent(expected: { scope: string; filePath: string }): boolean {
-    try {
-      if (deps.isBoundaryPending?.()) return false;
-      return (
-        deps.resolveOwnerScope() === expected.scope &&
-        deps.resolveFilePath() === expected.filePath
-      );
-    } catch {
-      return false;
-    }
-  }
-
   function assertScopeCurrent(expected: { scope: string; filePath: string }): void {
     const active = currentScope();
     if (active.scope !== expected.scope || active.filePath !== expected.filePath) {
@@ -426,54 +436,45 @@ export function createDesktopRemoteOutboxStore(deps: DesktopRemoteOutboxStoreDep
     }
   }
 
-  function runSerial<T>(fn: () => Promise<T>): Promise<T> {
-    const next = serialChain.then(fn, fn);
+  function runSerial<T>(target: ReturnType<typeof currentScope>, fn: (beforePublish?: () => void) => Promise<T>): Promise<T> {
+    const run = () => deps.withMediaLock ? deps.withMediaLock(fn) : fn();
+    const next = serialChain.then(run, run);
     serialChain = next.then(
       () => undefined,
       () => undefined,
     );
-    return next;
+    return next.then(value => {
+      assertScopeCurrent(target);
+      return value;
+    });
   }
 
-  async function loadLocked(target: { scope: string; filePath: string }): Promise<PersistedOutboxFile> {
-    if (cached && cached.scope === target.scope && cached.filePath === target.filePath) {
-      const nowMs = now();
-      const beforeCount = cached.state.records.length;
-      cached.state.records = cached.state.records.filter(
-        (rec) => nowMs - rec.updatedAt <= DESKTOP_REMOTE_OUTBOX_TTL_MS,
-      );
-      if (cached.state.records.length !== beforeCount && isScopeCurrent(target)) {
-        await atomicWriteJson(target.filePath, cached.state).catch(() => undefined);
-      }
-      return cached.state;
-    }
-    let parsedRaw: unknown = null;
+  async function loadLocked(target: { scope: string; filePath: string }) {
+    let raw: PersistedOutboxFile;
     try {
-      parsedRaw = JSON.parse(await fsPromises.readFile(target.filePath, 'utf8'));
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
-        deps.log?.warn('desktop remote outbox unreadable, starting empty', {
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
+      raw = parseOutbox(JSON.parse(await fsPromises.readFile(target.filePath, 'utf8')));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      raw = emptyFile();
     }
-    const { state, dirty } = normalizeFile(parsedRaw, now());
-    if (!isScopeCurrent(target)) {
-      return state;
-    }
-    cached = { scope: target.scope, filePath: target.filePath, state };
-    if (dirty) {
-      await atomicWriteJson(target.filePath, state).catch(() => undefined);
-    }
-    return state;
+    assertScopeCurrent(target);
+    return normalizeFile(raw, now());
+  }
+
+  function publish(target: ReturnType<typeof currentScope>, state: PersistedOutboxFile, beforePublish?: () => void) {
+    return atomicWriteJson(target.filePath, state, () => {
+      assertScopeCurrent(target);
+      beforePublish?.();
+    });
   }
 
   async function list(): Promise<DesktopRemoteOutboxRecord[]> {
     const target = currentScope();
-    return runSerial(async () => {
+    return runSerial(target, async beforePublish => {
       assertScopeCurrent(target);
-      const state = await loadLocked(target);
+      const { state, dirty } = await loadLocked(target);
       assertScopeCurrent(target);
+      if (dirty) await publish(target, state, beforePublish);
       return state.records.map((rec) => structuredClone(rec));
     });
   }
@@ -482,10 +483,13 @@ export function createDesktopRemoteOutboxStore(deps: DesktopRemoteOutboxStoreDep
     const parsed = parseDesktopRemoteOutboxRecord(rawRecord);
     if (!parsed) throwIpcError('INVALID_PARAMS', 'invalid desktop remote outbox record');
     const target = currentScope();
-    return runSerial(async () => {
+    return runSerial(target, async beforePublish => {
       assertScopeCurrent(target);
-      const state = await loadLocked(target);
+      const { state } = await loadLocked(target);
       assertScopeCurrent(target);
+      const urls = new Set<string>();
+      collectMediaUrlsFromPayload(parsed.kind === 'message' ? parsed.queued : parsed.firstMessage, urls);
+      for (const url of urls) deps.assertMediaAvailable?.(url);
       const key = recordKey(parsed);
       const idx = state.records.findIndex((rec) => recordKey(rec) === key);
       const localSeq =
@@ -503,7 +507,7 @@ export function createDesktopRemoteOutboxStore(deps: DesktopRemoteOutboxStoreDep
       if (idx >= 0) state.records[idx] = stored;
       else state.records.push(stored);
       state.records.sort((a, b) => a.localSeq - b.localSeq);
-      await atomicWriteJson(target.filePath, state);
+      await publish(target, state, beforePublish);
       return structuredClone(stored);
     });
   }
@@ -517,9 +521,9 @@ export function createDesktopRemoteOutboxStore(deps: DesktopRemoteOutboxStoreDep
     const clientId = readNonEmptyString(params?.clientId, 128);
     if (!sessionId || !clientId) throwIpcError('INVALID_PARAMS', 'sessionId and clientId required');
     const target = currentScope();
-    return runSerial(async () => {
+    return runSerial(target, async beforePublish => {
       assertScopeCurrent(target);
-      const state = await loadLocked(target);
+      const { state, dirty } = await loadLocked(target);
       assertScopeCurrent(target);
       const before = state.records.length;
       state.records = state.records.filter((rec) => {
@@ -527,9 +531,9 @@ export function createDesktopRemoteOutboxStore(deps: DesktopRemoteOutboxStoreDep
         if (params.kind && rec.kind !== params.kind) return true;
         return false;
       });
-      if (state.records.length === before) return false;
-      await atomicWriteJson(target.filePath, state);
-      return true;
+      const removed = state.records.length !== before;
+      if (removed || dirty) await publish(target, state, beforePublish);
+      return removed;
     });
   }
 
@@ -537,50 +541,26 @@ export function createDesktopRemoteOutboxStore(deps: DesktopRemoteOutboxStoreDep
     const sessionId = readNonEmptyString(sessionIdRaw, 160);
     if (!sessionId) throwIpcError('INVALID_PARAMS', 'sessionId required');
     const target = currentScope();
-    return runSerial(async () => {
+    return runSerial(target, async beforePublish => {
       assertScopeCurrent(target);
-      const state = await loadLocked(target);
+      const { state, dirty } = await loadLocked(target);
       assertScopeCurrent(target);
       const before = state.records.length;
       state.records = state.records.filter((rec) => rec.sessionId !== sessionId);
       const removed = before - state.records.length;
-      if (removed > 0) await atomicWriteJson(target.filePath, state);
+      if (removed > 0 || dirty) await publish(target, state, beforePublish);
       return removed;
     });
   }
 
   function getAllProtectedMediaUrlsSync(): string[] {
-    let target: { scope: string; filePath: string };
+    const target = currentScope();
     try {
-      if (deps.isBoundaryPending?.()) return [];
-      target = {
-        scope: deps.resolveOwnerScope(),
-        filePath: deps.resolveFilePath(),
-      };
-    } catch {
-      return [];
+      return [...outboxMediaUrls(JSON.parse(fs.readFileSync(target.filePath, 'utf8')))];
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw error;
     }
-    let state: PersistedOutboxFile | null = null;
-    if (cached && cached.scope === target.scope && cached.filePath === target.filePath) {
-      state = cached.state;
-    } else {
-      try {
-        state = normalizeFile(JSON.parse(fs.readFileSync(target.filePath, 'utf8')), now()).state;
-      } catch {
-        state = null;
-      }
-    }
-    if (!state) return [];
-    const urls = new Set<string>();
-    for (const rec of state.records) {
-      if (rec.kind === 'message') collectMediaUrlsFromPayload(rec.queued, urls);
-      else collectMediaUrlsFromPayload(rec.firstMessage, urls);
-    }
-    return [...urls];
-  }
-
-  function resetCache(): void {
-    cached = null;
   }
 
   return {
@@ -589,7 +569,6 @@ export function createDesktopRemoteOutboxStore(deps: DesktopRemoteOutboxStoreDep
     remove,
     removeSession,
     getAllProtectedMediaUrlsSync,
-    resetCache,
   };
 }
 

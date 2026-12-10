@@ -37,6 +37,11 @@ const unavailable: ArchiveProtection = {
 export function isTaskBusyForArchive(id: string): boolean {
   return !runtime || runtime.busy(id) || isProvisionalSession(id);
 }
+export async function isTaskWaitingOrPendingForArchive(id: string): Promise<boolean> {
+  if (!runtime) return true;
+  if (runtime.waiting(id)) return true;
+  return runtime.pending(id);
+}
 export const taskArchiveEngine = createTaskArchiveEngine({
   scope: () => {
     const scope = taskManagementScope();

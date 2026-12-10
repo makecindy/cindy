@@ -29,6 +29,7 @@ import { resolveGhostFsSessionSnapshot } from '../../../desktop/src/main/maker-i
 import type { GhostGrantConfirmBridge } from '../../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.js';
 import { dataOwnerStorageKey } from '../../../desktop/src/main/dataOwnerPath.js';
 import { hostBlobStore, hostChatAttachments } from '../media-store.js';
+import { readDeviceLinkModelSelectionOrigin } from '../../../desktop/src/main/device-link/invoke-context.js';
 import type { createHostPluginRuntime } from './runtime.js';
 
 interface GatewayOptions {
@@ -83,6 +84,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
   });
   const { host, assertSession, authorizeCall } = createMcpAppsService({
     ...options.cards,
+    localPluginEnvironment: () => undefined,
     currentOwner: () => runtime.current() ? getCurrentDbClientSnapshot() ?? undefined : undefined,
     readAppServer: apps.readAppServer,
     getMcpAppRevisionKey: revisionKey.get,
@@ -168,6 +170,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
     provider, host, modelContext: apps.mcpAppModelContext, appServerIds: apps.appServerIds,
     rosterPrompt: (ctx: { workingDir?: string }) => (runtime.current() ? gateway.getGhostRosterPrompt(ctx) : ''),
     managedSkills: () => runtime.listManagedSkills(),
+    installedPlugins: () => runtime.availableGhosts().map(ghost => ({ id: ghost.manifest.id, enabled: ghost.enabled })),
     customMcp: {
       getBuiltinMcpServerNames: () => custom.getBuiltinMcpServerNames(),
       listRegistrableCustomMcpServers: () => custom.listRegistrableCustomMcpServers(),
@@ -189,15 +192,16 @@ export function createHostPluginGateway(options: GatewayOptions) {
       runtime.assertCurrent();
       return providers;
     },
-    async refresh() {
-      const ghosts = await runtime.list(); runtime.assertCurrent();
+    async refresh(settled?: Awaited<ReturnType<typeof runtime.list>>) {
+      const ghosts = settled ?? await runtime.list(); runtime.assertCurrent();
       registry.refreshPluginApps(ghosts, { find: runtime.getGhost, available: runtime.current,
         evidence: id => runtime.manager.approvedInstallEvidence(id),
         ...(runtime.verifyPluginApp ? { verify: runtime.verifyPluginApp } : {}) });
     },
     async invoke(caller: string, sessionId: string, input: unknown) {
       runtime.assertCurrent();
-      const result = await handleMcpAppOperation(host, caller, sessionId, input);
+      const result = await handleMcpAppOperation(host, caller, sessionId, input, undefined, undefined, undefined,
+        readDeviceLinkModelSelectionOrigin() === 'owner');
       runtime.assertCurrent(); return result;
     },
     async answerPluginCall(caller: string, sessionId: string, raw: unknown) {

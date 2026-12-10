@@ -564,6 +564,9 @@
     "removeRecentDirConfirm": "欲自此机近录去「{{name}}」乎？既有任务及磁碟档案皆无损。",
     "removeRecentDirAction": "去之",
     "removeRecentDirFailed": "去近录未成",
+    "projectListIncomplete": "案录或有阙遗",
+    "projectListRetry": "再试",
+    "projectListRetryLabel": "复读案录",
     "recentDirRemoved": "已自近录去之"
   },
   "menu": {
@@ -1088,6 +1091,7 @@
     "failures": {
       "gone": "所复之分支已不存，不能于产品内复之",
       "noWorktree": "此差事无可复之 worktree",
+      "referencesUnverified": "未能查明他务是否仍用此 worktree",
       "gitError": "Git 不能重建此 worktree",
       "unknown": "未知之谬"
     },

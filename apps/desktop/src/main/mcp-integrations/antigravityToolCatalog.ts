@@ -48,6 +48,17 @@ const PREFERRED: Record<string, Array<[name: string, summary?: string]>> = {
     ['request_input_handoff'],
   ],
   cindy_feishu_bot: [['list_tools'], ['call_tool'], ['send_text'], ['send_markdown']],
+  cindy_im: [
+    ['list_targets', 'List IM chats, capabilities, and formatting guides.'],
+    ['send_message', 'Send a message to an IM target_id.'],
+    ['send_file', 'Send an authorized local file to an IM target_id.'],
+    ['edit_message', 'Edit a bot-sent IM message in place.'],
+    ['delete_message', 'Retract/delete one or more bot-sent IM messages.'],
+    ['set_reaction', 'Add or remove an emoji reaction on an IM message.'],
+    ['pin_message', 'Pin or unpin an IM message.'],
+    ['read_messages', 'Read recent messages from an IM target_id.'],
+    ['send_poll', 'Send a native poll to a supported IM chat.'],
+  ],
 };
 const GATEWAY_NAME = /(^|_)(list_tools|call_tool)$/;
 
@@ -317,7 +328,21 @@ class AntigravityCatalogTransport extends ObservedStreamableHTTPServerTransport 
         void this.send({ jsonrpc: '2.0', id: message.id, result: local }).catch(error => this.onerror?.(error as Error));
         return;
       }
-      const forwarded = args.arguments && typeof args.arguments === 'object' ? args.arguments : {};
+      let forwarded: unknown = args.arguments === undefined ? {} : args.arguments;
+      if (typeof forwarded === 'string') {
+        try {
+          forwarded = JSON.parse(forwarded);
+        } catch {
+          forwarded = undefined;
+        }
+      }
+      if (!forwarded || typeof forwarded !== 'object' || Array.isArray(forwarded)) {
+        void this.send({
+          jsonrpc: '2.0', id: message.id,
+          result: textResult('Invalid run_tool.arguments: expected an object or a JSON string encoding an object.', true),
+        }).catch(error => this.onerror?.(error as Error));
+        return;
+      }
       return handler({ ...message, params: { ...params, name: args.name, arguments: forwarded } }, extra);
     });
   }

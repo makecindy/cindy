@@ -52,6 +52,7 @@ import {
   type ModelGroupsConfig,
   type ModelGroupSource,
   type ModelGroupRoute,
+  type ModelGroupSourceRowEdit,
   type ModelGroupSourceRoute,
 } from '../../../shared/modelGroups';
 import { ModelGroupRouteExceptions } from './ModelGroupRouteExceptions';
@@ -81,7 +82,11 @@ import { EditableRouteTitle, RouteTypeSection, RouteTypeSelect, RowIconButton, s
 import { sourceRouteMembersShow, sourceRouteRowMember } from '@/features/model-groups/sourceRouteProviders';
 import { isDeviceModelVisible } from '@/lib/providerModels';
 import { isModelEnabled, useModelVisibilityVersion } from '@/state/modelVisibilityPrefs';
+import { remoteProviderGroupOf } from '../../../shared/remoteProviderGroups';
 import { useProvidersPageApi } from './providersPageApi';
+import { useProviderTaskHeader } from './ProviderTasksInUse';
+import { providerTaskKey, providerTaskSummary, type ProviderTaskRouteIndex, type ProviderTaskUsage } from './providerTaskRows';
+import { useRouteProviderTasks } from './useProviderTasksInUse';
 
 type Provider = ReturnType<typeof useProviders>['providers'][number];
 
@@ -738,16 +743,45 @@ export function WholeProviderAddRow({ options, taken, onAdd }: {
   );
 }
 
-export function SourceRouteDetail({ route, config, options, localProvidersLoaded = false, save, onBack, onSwitchToModel, switchingKind = false, focusType = false }: {
+interface SourceRouteDetailProps {
   route: ModelGroupSourceRoute;
   config: ModelGroupsConfig;
   options: readonly SourceOption[];
   localProvidersLoaded?: boolean;
-  save(change: (latest: ModelGroupsConfig) => ModelGroupsConfig): Promise<boolean>;
+  taskRouteIndex?: ProviderTaskRouteIndex;
+  save(change: (latest: ModelGroupsConfig) => ModelGroupsConfig, rowEdit?: ModelGroupSourceRowEdit): Promise<boolean>;
   onBack(): void;
   onSwitchToModel?: (fromKeyboard: boolean) => void;
   switchingKind?: boolean;
   focusType?: boolean;
+}
+
+export function SourceRouteDetail(props: SourceRouteDetailProps) {
+  return props.route.auto && props.taskRouteIndex
+    ? <SourceRouteDetailWithTasks {...props} taskRouteIndex={props.taskRouteIndex} />
+    : <SourceRouteDetailBody {...props} />;
+}
+
+function SourceRouteDetailWithTasks(props: SourceRouteDetailProps & { taskRouteIndex: ProviderTaskRouteIndex }) {
+  const tasksByProvider = useRouteProviderTasks(props.route.id, props.taskRouteIndex);
+  return <SourceRouteDetailBody {...props} tasksByProvider={tasksByProvider} />;
+}
+
+const EMPTY_PROVIDER_TASK_USAGE: ProviderTaskUsage = { rows: [], summary: providerTaskSummary([]) };
+
+function SourceRouteProviderTasks({ provider, name, usage }: {
+  provider?: Provider;
+  name: string;
+  usage?: ProviderTaskUsage;
+}) {
+  const { rootRef, usageStatus, dialog } = useProviderTaskHeader(usage ?? EMPTY_PROVIDER_TASK_USAGE, {
+    provider, providerName: name, routeScoped: true,
+  });
+  return <div ref={rootRef} className="contents">{usageStatus}{dialog}</div>;
+}
+
+function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = false, taskRouteIndex, tasksByProvider, save, onBack, onSwitchToModel, switchingKind = false, focusType = false }: SourceRouteDetailProps & {
+  tasksByProvider?: ReadonlyMap<string, ProviderTaskUsage>;
 }) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
@@ -809,7 +843,7 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
   const setExceptions = (next: ModelGroupException[]) => save((latest) => (route.auto
     ? { ...latest, autoExceptions: { ...(latest.autoExceptions ?? {}), [route.id]: next } }
     : { ...latest, sourceRoutes: (latest.sourceRoutes ?? []).map((item) => (item.id === route.id ? { ...item, exceptions: next } : item)) }));
-  const setSources = (change: (sources: ModelGroupSource[]) => ModelGroupSource[]) => save((latest) => {
+  const setSources = (change: (sources: ModelGroupSource[]) => ModelGroupSource[], rowEdit?: ModelGroupSourceRowEdit) => save((latest) => {
     const current = (latest.sourceRoutes ?? []).find((item) => item.id === route.id)?.sources ?? route.sources;
     if (!route.auto) {
       return { ...latest, sourceRoutes: (latest.sourceRoutes ?? []).map((item) => (item.id === route.id ? { ...item, sources: change(item.sources) } : item)) };
@@ -818,9 +852,9 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
     const shown = new Set(next.map(optionKey));
     const away = (latest.autoSources?.[route.id] ?? []).filter((item) => !shown.has(optionKey(item)));
     return { ...latest, autoSources: { ...(latest.autoSources ?? {}), [route.id]: [...next, ...away] } };
-  });
-  const patchSource = (key: string, patch: (source: ModelGroupSource) => ModelGroupSource) =>
-    setSources((sources) => sources.map((item) => (optionKey(item) === key ? patch(item) : item)));
+  }, route.auto ? undefined : rowEdit);
+  const patchSource = (key: string, field: 'off' | 'weight' | 'tier', patch: (source: ModelGroupSource) => ModelGroupSource) =>
+    setSources((sources) => sources.map((item) => (optionKey(item) === key ? patch(item) : item)), { id: route.id, change: 'setting', key, field });
   const optionOf = (source: ModelGroupSource) => options.find((item) => item.key === optionKey(source))
     ?? (source.accountId ? options.find((item) => item.key === optionKey({ providerId: source.providerId })) : undefined);
   const sourceLabel = (source: ModelGroupSource) => optionOf(source)?.label ?? source.providerId;
@@ -832,7 +866,7 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
     const [item] = next.splice(index, 1);
     next.splice(to, 0, item!);
     return next;
-  });
+  }, { id: route.id, change: 'order' });
   const hasSources = route.sources.length > 0;
   return (
     <SettingsPageScope>
@@ -922,7 +956,7 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
                 items={route.sources}
                 getId={optionKey}
                 nameOf={sourceLabel}
-                onReorder={(keys) => setSources((sources) => orderByKeys(sources, optionKey, keys))}
+                onReorder={(keys) => setSources((sources) => orderByKeys(sources, optionKey, keys), { id: route.id, change: 'order' })}
                 onMove={moveSource}
                 renderRow={(source, index, handle) => {
                 const key = optionKey(source);
@@ -942,6 +976,11 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
                 const reason = !source.off && wholeSourceStatus(options, source, t, localProvidersLoaded);
                 const local = option && !source.agentDeviceId ? option : undefined;
                 const localGroup = local?.provider ? localGroups[local.provider.id] : undefined;
+                const taskKey = providerTaskKey(source.agentDeviceId ?? null, source.providerId);
+                const showTasks = !source.accountId && !option?.pluginEngine
+                  && !pluginEngineKeyFromProviderId(source.providerId)
+                  && !taskRouteIndex?.groupMembers.has(taskKey) && !localGroup
+                  && !(source.agentDeviceId && option?.provider && remoteProviderGroupOf(option.provider));
                 const sameModels = source.sameModelsOnly
                   ? everyModel.filter((child) => child.candidates.some((candidate) => optionKey(candidate) === key)).map((child) => child.name)
                   : null;
@@ -969,13 +1008,16 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
                     {...(source.sameModelsOnly ? { 'data-source-route-same-models': sameModels?.length ?? 0 } : {})}
                     className={sourceRowClassName(source.off, !!reason)}
                     trailing={
-                      <span className="flex shrink-0 items-center gap-1">
+                      <div className="flex shrink-0 items-center gap-1">
+                        {tasksByProvider && showTasks && (
+                          <SourceRouteProviderTasks provider={option?.provider} name={rowTitle} usage={tasksByProvider.get(taskKey)} />
+                        )}
                         {route.strategy === 'expiring' && (
                           <span className="mr-2 flex items-center" data-model-group-source-tier={tier}>
                             <TierSelect
                               value={tier}
                               label={t('modelGroups.settings.tierAria', { name: label })}
-                              onChange={(next) => void patchSource(key, (item) => ({ ...item, tier: next }))}
+                              onChange={(next) => void patchSource(key, 'tier', (item) => ({ ...item, tier: next }))}
                             />
                           </span>
                         )}
@@ -985,7 +1027,7 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
                               key={`${key}:${modelGroupWeight(source.weight)}`}
                               value={modelGroupWeight(source.weight)}
                               label={t('modelGroups.settings.weightAria', { name: label })}
-                              onCommit={(weight) => patchSource(key, (item) => {
+                              onCommit={(weight) => patchSource(key, 'weight', (item) => {
                                 const { weight: _weight, ...rest } = item;
                                 void _weight;
                                 return weight === 1 ? rest : { ...rest, weight };
@@ -1002,13 +1044,13 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
                           className="ml-2"
                           checked={!source.off}
                           aria-label={t('modelGroups.settings.useSource', { name: label })}
-                          onCheckedChange={(on) => void patchSource(key, (item) => {
+                          onCheckedChange={(on) => void patchSource(key, 'off', (item) => {
                             const { off: _off, ...rest } = item;
                             void _off;
                             return on ? rest : { ...rest, off: true };
                           })}
                         />
-                      </span>
+                      </div>
                     }
                   />
                   )}

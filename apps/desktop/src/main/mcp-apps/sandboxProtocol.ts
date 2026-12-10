@@ -35,6 +35,7 @@ const documents = new Map<
   string,
   {
     assets?: ReturnType<typeof createPluginAssets>; html: string; fileKey: string; document: McpAppDocument; owner: object | null; caller?: string; local?: boolean;
+    remotePackage?: true;
     dispose?: () => void;
     bridge?: { key: string; frame?: WebFrameMain; invoke(input: unknown): Promise<unknown> };
   }
@@ -140,11 +141,11 @@ async function readBridgeBody(request: Request): Promise<string> {
 }
 export function supplyMcpAppDocument(
   document: McpAppDocument, caller?: string, invoke?: (input: unknown) => Promise<unknown>,
-  dispose?: () => void, hostContext?: McpAppThemeContext, assets?: ReturnType<typeof createPluginAssets>,
+  dispose?: () => void, hostContext?: McpAppThemeContext, assets?: ReturnType<typeof createPluginAssets>, remotePackage?: true,
 ): void {
   documents.set(document.viewId, {
     html: withMcpAppTheme(preparedAppHtml(document), hostContext ?? {}, document.readyWhen === 'document-load'),
-    assets, fileKey: randomUUID(), document, owner: getCurrentDbClientSnapshot(), caller, local: caller?.startsWith('renderer:'), dispose,
+    assets, remotePackage, fileKey: randomUUID(), document, owner: getCurrentDbClientSnapshot(), caller, local: caller?.startsWith('renderer:'), dispose,
     bridge: invoke ? { key: randomUUID(), invoke } : undefined,
   });
 }
@@ -164,7 +165,7 @@ export function clearMcpAppDocuments(): void {
 }
 export function mountRemoteAppDocument(
   input: unknown, caller: string, invoke?: (input: unknown) => Promise<unknown>, dispose?: () => void,
-  hostContext?: McpAppThemeContext,
+  hostContext?: McpAppThemeContext, assets?: ReturnType<typeof createPluginAssets>,
 ): string {
   const document = input as McpAppDocument;
   if (!getCurrentDbClientSnapshot()) throw new Error('MCP_APP_OWNER_UNAVAILABLE');
@@ -178,7 +179,8 @@ export function mountRemoteAppDocument(
     throw new McpAppWindowLimitError('document');
   const policy = appCsp({ csp: document.policy });
   const id = randomUUID();
-  supplyMcpAppDocument({ ...document, viewId: id, csp: policy.header, policy: policy.csp }, caller, invoke, dispose, hostContext);
+  const csp = assets ? policy.header.replace(/connect-src [^;]*/, match => match.replace("'none'", '').concat(" 'self'")) : policy.header;
+  supplyMcpAppDocument({ ...document, viewId: id, csp, policy: policy.csp }, caller, invoke, dispose, hostContext, assets, assets ? true : undefined);
   return id;
 }
 export function unmountRemoteAppDocument(id: string, caller: string): void {
@@ -199,16 +201,19 @@ export function registerMcpAppProtocol(): void {
     { urls: ['cindy-mcp-app://*/*'] },
     (details, callback) => {
       const url = new URL(details.url);
-      const resourceEntry = documents.get(url.hostname.slice(0, -5));
+      const id = url.hostname.slice(0, -5);
+      const resourceEntry = documents.get(id);
       const isAsset = resourceEntry?.assets && url.pathname.startsWith(assetPrefix) && url.pathname !== resourceEntry.assets.entryPath;
-      if (url.hostname.endsWith('-view') && (isAsset || url.pathname.startsWith('/__cindy/files/'))) {
+      const isPackageEntry = resourceEntry?.remotePackage && url.pathname === resourceEntry.assets?.entryPath;
+      if (url.hostname.endsWith('-view') && (isAsset || isPackageEntry || url.pathname.startsWith('/__cindy/files/'))) {
         const entry = resourceEntry;
         const frame = details.frame;
         try {
           const frameUrl = isAsset ? frame?.url.split('#', 1)[0] : frame?.url;
           if (!entry || !frame || entry.owner !== getCurrentDbClientSnapshot() ||
               entry.caller !== `renderer:${details.webContentsId}` ||
-              frameUrl !== `cindy-mcp-app://${url.hostname}${entry.assets?.entryPath ?? '/resource'}` ||
+              (entry.remotePackage && !isSandboxFrameUrl(frame.parent?.url, id)) ||
+              (!isPackageEntry && frameUrl !== `cindy-mcp-app://${url.hostname}${entry.assets?.entryPath ?? '/resource'}`) ||
               !['GET', 'HEAD'].includes(details.method)) { callback({ cancel: true }); return; }
         } catch (error) {
           if (!isDisposedFrameError(error)) throw error;
@@ -351,6 +356,8 @@ export function registerMcpAppProtocol(): void {
     }
     if (request.method !== 'GET') return new Response(null, { status: 404 });
     const entryPath = entry.assets?.entryPath ?? '/resource';
+    if (entry.remotePackage && url.hostname === id + '-view' && url.pathname === entryPath &&
+        request.headers.get(frameHeader) !== entry.fileKey) return new Response(null, { status: 404 });
     if (entry.assets && url.hostname === id + '-view' && url.pathname.startsWith(assetPrefix) && url.pathname !== entryPath) {
       if (request.headers.get(frameHeader) !== entry.fileKey) return new Response(null, { status: 404 });
       const result = await entry.assets.read(url.pathname.slice(assetPrefix.length), request);

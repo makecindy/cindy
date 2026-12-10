@@ -101,7 +101,7 @@ import {
   verdictForModelRouteWithProviders,
 } from '../../../desktop/src/main/maker-host/model-route-guard-catalog.ts';
 import { createLocalRouteAdmission } from '../../../desktop/src/main/maker-ipc/localRouteAdmission.ts';
-import { hostManagedLocalModelNotReady } from './pi-native-providers.ts';
+import { hostManagedLocalModelNotReady, type HostManagedModelPreflight } from './pi-native-providers.ts';
 import { persistSessionFieldsWith } from '../../../desktop/src/main/localDb/sessionFieldPersistence.ts';
 import { getSessionRowSnapshot, readSessionSource } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.ts';
 import {
@@ -182,6 +182,7 @@ interface HostPendingSwitchOptions {
 }
 
 export interface HostRuntimeSelectionDeps {
+  llamaCppPreflight?: HostManagedModelPreflight;
   agentLocation?: Pick<ReturnType<typeof createHostScheduleAgentLocation>, 'captureAccess' | 'readRuntimeCatalog'>;
   getMaker(): Maker;
   getMakerIfReady(): Maker | null;
@@ -301,7 +302,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     }), agent, model, providerId, remoteHostId, unavailableCode);
   const admitLocalRoute = createLocalRouteAdmission(explicitPorts<Parameters<typeof createLocalRouteAdmission>[0]>({
     ensureManagedOllamaReadyForSession: input =>
-      hostManagedLocalModelNotReady({ providerId: input.providerId ?? '', remoteHostId: input.remoteHostId ?? null }),
+      hostManagedLocalModelNotReady({ providerId: input.providerId ?? '', remoteHostId: input.remoteHostId ?? null }, deps.llamaCppPreflight),
     getUserDataDir: () => deps.userDataDir,
     assertModelRouteUsable,
     pinExclusiveSessionProvider: (agent, model, providerId) =>
@@ -921,6 +922,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     broadcastSessionRuntimeProjection,
     agentSwitchDeps,
     performSessionAgentSwitch,
+    releaseProviderGroup: undefined,
     runtimeSelectionRequiresModelWindowConfirmation: result =>
       result.contextWindowConfirmationRequired !== undefined || result.contextTokensForConfirmation !== undefined,
     log: deps.log,

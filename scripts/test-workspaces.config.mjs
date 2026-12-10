@@ -120,6 +120,7 @@ const mobileGuardInclude = [
   'src/__tests__/statusBarVcMigration.test.ts',
 ];
 const desktopGuardInclude = [
+  'src/main/cindy-brain/__tests__/pluginStorageLock.guard.test.ts',
   'src/main/file-browser/__tests__/fileBrowserClientMode.guard.test.ts',
   'src/renderer/features/cc-agent/__tests__/sessionSlashDispatch.guard.test.ts',
   'src/main/maker-host/__tests__/hostDesktopSourceContracts.guard.test.ts',
@@ -167,6 +168,7 @@ const desktopGuardInclude = [
   'src/renderer/__tests__/authContextRace.contract.test.ts',
   'src/main/__tests__/mobileClientPromptNote.contract.test.ts',
   'src/main/cindy-brain/__tests__/legacyGhostRecoveryOrchestration.contract.test.ts',
+  'src/main/cindy-brain/__tests__/residentEntrypoints.contract.test.ts',
   'src/main/cindy-brain/__tests__/codexImageAuthBinding.contract.test.ts',
   'src/main/__tests__/authCredentialStoreHealth.contract.test.ts',
   'src/main/__tests__/authLoginFlowReset.contract.test.ts',
