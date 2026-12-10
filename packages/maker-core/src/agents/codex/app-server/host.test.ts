@@ -2432,7 +2432,15 @@ describe('AppServerHost oversized notifications', () => {
 
     transport.emit({
       method: 'turn/completed',
-      params: { threadId: 'root-thread', turn: { id: 'turn-1', status: 'completed', bulk } },
+      params: {
+        threadId: 'root-thread',
+        turn: {
+          id: 'turn-1',
+          items: [{ id: 'item-1', type: 'agentMessage', text: bulk }],
+          status: 'completed',
+          error: { message: bulk },
+        },
+      },
     });
 
     expect(handlers.turnCompleted).not.toHaveBeenCalled();

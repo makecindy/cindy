@@ -49,7 +49,7 @@ type RecoverySnapshot = {
   snapshotMessageCount: number;
 };
 
-function isTerminalRecoveryStatus(status?: string): boolean {
+function isTerminalRecoveryStatus(status: unknown): boolean {
   return status === 'completed' || status === 'interrupted' || status === 'failed';
 }
 
@@ -178,6 +178,7 @@ function recordEnvelopeMember(
     else if (key === 'turnId') envelope.turnId ??= value;
   } else if (scope === 'turn') {
     if (key === 'id') envelope.turnId ??= value;
+    else if (key === 'status' && envelope.turn) envelope.turn.status = value;
   } else if (key === 'id') {
     envelope.itemId = value;
   } else if (key === 'type') {
@@ -899,6 +900,8 @@ export class AppServerClient {
       pending.reject(new AppServerMessageTooLargeError(pending.method, length, limit));
       return;
     }
+    if (method === 'turn/completed' && scope.threadId && isTerminalRecoveryStatus(scope.turn?.status) &&
+        this.observeTurnCompletion(scope.threadId, scope.turnId)) return;
     if (method !== undefined && this.dropOversizedNotification({ method, ...scope, length })) {
       const { threadId, turnId, itemId, itemType } = scope;
       this.logger.warn('oversized notification dropped', { method, threadId, turnId, itemId, itemType, length, limit });
@@ -1014,8 +1017,8 @@ export class AppServerClient {
       threadId?: string; turnId?: string; turn?: { id: string }; item?: RecoveredItem; itemId?: string; delta?: string;
     };
     if (!threadId) return false;
+    if (method === 'turn/completed') return this.observeTurnCompletion(threadId, turn?.id);
     const active = this.activeTurns.get(threadId);
-    if (method === 'turn/completed' && turn?.id && turn.id === this.restoredTerminals.get(threadId)) return true;
     if (method === 'turn/started' && turn?.id && active?.id !== turn.id) {
       if (!active && turn.id !== this.restoredTerminals.get(threadId)) {
         let matchingStart: PendingRequest['start'];
@@ -1030,8 +1033,6 @@ export class AppServerClient {
         if (matchingStart && !matchingStart.turnId) matchingStart.turnId = turn.id;
       }
       this.recordActiveTurn(threadId, turn.id);
-    } else if (method === 'turn/completed' && active && active.id === turn?.id) {
-      this.activeTurns.delete(threadId);
     } else if (active && active.id === turnId && method.startsWith('item/')) {
       const id = item?.id ?? itemId;
       if (id && active.restoredItems.has(id)) return true;
@@ -1053,6 +1054,13 @@ export class AppServerClient {
         }
       }
     }
+    return false;
+  }
+
+  private observeTurnCompletion(threadId: string, turnId?: string): boolean {
+    if (!turnId) return false;
+    if (this.restoredTerminals.get(threadId) === turnId) return true;
+    if (this.activeTurns.get(threadId)?.id === turnId) this.activeTurns.delete(threadId);
     return false;
   }
 
@@ -1156,18 +1164,30 @@ export class AppServerClient {
     recovery.controller.signal.throwIfAborted();
     if (signal.aborted) recoveryFailure ??= new Error('SSH turn recovery timed out', { cause: signal.reason });
     const liveTerminals = new Map<string, string>();
+    const outstandingRequests = new Map<JsonRpcId, string>();
+    let uncorrelatedRequest = false;
     const replayableMessages = recovery.messages.filter(({ index, message }) => {
       const params = message.params as {
         threadId?: string; turnId?: string; turn?: { id: string; status: string };
         status?: { type: string; activeFlags?: string[] };
+        requestId?: JsonRpcId;
       } | undefined;
       const threadId = params?.threadId;
       if ('id' in message) {
         const stoppedTurn = threadId && settledStops.get(threadId);
-        if (!stoppedTurn || (params?.turnId && params.turnId !== stoppedTurn)) {
-          recoveryFailure ??= new Error('SSH recovery received an interactive server request');
+        if (stoppedTurn && (!params?.turnId || params.turnId === stoppedTurn)) return false;
+        const id = message.id;
+        if (!threadId || (typeof id !== 'string' && typeof id !== 'number') ||
+            (outstandingRequests.has(id) && outstandingRequests.get(id) !== threadId)) {
+          uncorrelatedRequest = true;
+        } else {
+          outstandingRequests.set(id, threadId);
         }
         return false;
+      }
+      if (message.method === 'serverRequest/resolved' && params?.requestId !== undefined &&
+          threadId && outstandingRequests.get(params.requestId) === threadId) {
+        outstandingRequests.delete(params.requestId);
       }
       if (message.method === 'thread/status/changed' && threadId) {
         const status = params?.status;
@@ -1190,10 +1210,10 @@ export class AppServerClient {
     });
     const terminalSnapshots = new Set(snapshots.filter(({ turn }) => isTerminalRecoveryStatus(turn.status))
       .map(({ threadId }) => threadId));
-    for (const [threadId, { waiting }] of resumedStatus) {
-      if (waiting && !terminalSnapshots.has(threadId) && !liveTerminals.has(threadId) && !settledStops.has(threadId)) {
-        recoveryFailure ??= new Error('SSH recovery received an interactive server request');
-      }
+    const waitingOnInteraction = [...resumedStatus].some(([threadId, { waiting }]) =>
+      waiting && !terminalSnapshots.has(threadId) && !liveTerminals.has(threadId) && !settledStops.has(threadId));
+    if (uncorrelatedRequest || outstandingRequests.size || waitingOnInteraction) {
+      recoveryFailure ??= new Error('SSH recovery received an interactive server request');
     }
     const aligned = snapshots.flatMap(snapshot => {
       try {

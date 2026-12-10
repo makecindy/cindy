@@ -849,10 +849,11 @@ describe('AppServerClient SSH recovery', () => {
   async function startCase(
     snapshotStatus: 'inProgress' | 'completed',
     { waitingOnApproval = false, withChild = false, withSecondRoot = false, missingSecondTurn = false,
-      idleSecondRoot = false, secondStatus = snapshotStatus, items = [item] }: {
+      idleSecondRoot = false, secondStatus = snapshotStatus, items = [item], onOversizedNotification }: {
       waitingOnApproval?: boolean | typeof threadId | 'second-root'; withChild?: boolean; withSecondRoot?: boolean;
       idleSecondRoot?: boolean; secondStatus?: 'inProgress' | 'completed';
       missingSecondTurn?: boolean; items?: Array<{ id: string; type: string; text?: string; server?: string; tool?: string }>;
+      onOversizedNotification?: (notification: OversizedNotification) => boolean;
     } = {},
   ) {
     const initialize = { userAgent: 'test', platformFamily: 'unix', platformOs: 'linux', codexHome: '/tmp' };
@@ -881,6 +882,7 @@ describe('AppServerClient SSH recovery', () => {
     const fail = vi.fn();
     const client = new AppServerClient({
       createTransport: () => transport, logger, onTransportError: fail,
+      onOversizedNotification, maxLineBytes: onOversizedNotification ? 4096 : undefined,
       getSubscribedThreadIds: () => withSecondRoot ? [threadId, 'second-root'] : [threadId],
       getRecoveryRootThreadId: (id) => withChild && id === 'owned-child' ? threadId : undefined,
     });
@@ -1263,6 +1265,90 @@ describe('AppServerClient SSH recovery', () => {
       await vi.waitFor(() => expect(fail).toHaveBeenCalledTimes(1));
       expect(received).toEqual(['item', 'turn', 'failure']);
       expect(completedThreads).toEqual([threadId]);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it.each([
+    { resolution: 'matching', recovers: true },
+    { resolution: 'wrong thread', recovers: false },
+    { resolution: 'wrong ID type', recovers: false },
+    { resolution: 'before request', recovers: false },
+    { resolution: 'ID reused', recovers: false },
+  ] as const)('matches a buffered interaction resolution only to its request ($resolution)', async ({ resolution, recovers }) => {
+    const { client, transport, replacement, fail } = await startCase('inProgress', { withSecondRoot: true });
+    const onResolved = vi.fn();
+    const onRequest = vi.fn(async () => ({}));
+    const method = 'item/commandExecution/requestApproval';
+    client.onNotification('serverRequest/resolved', onResolved);
+    client.setRequestHandler(method, onRequest);
+    const write = replacement.writeLine.bind(replacement);
+    replacement.writeLine = async line => {
+      const request = JSON.parse(line);
+      if (request.method === Method.ThreadTurnsList && request.params.threadId === 'second-root') {
+        const interaction = { id: 900, method, params: { threadId, turnId } };
+        const resolved = { method: 'serverRequest/resolved', params: {
+          threadId: resolution === 'wrong thread' ? 'second-root' : threadId,
+          requestId: resolution === 'wrong ID type' ? '900' : 900,
+        } };
+        if (resolution === 'before request') replacement.emitLine(resolved);
+        replacement.emitLine(interaction);
+        if (resolution !== 'before request') replacement.emitLine(resolved);
+        if (resolution === 'ID reused') replacement.emitLine(interaction);
+      }
+      await write(line);
+    };
+    try {
+      transport.emitClose({ reason: 'SSH dropped', reconnectable: true });
+      const read = client.request(Method.ConfigRead);
+      if (recovers) {
+        await expect(read).resolves.toEqual({ config: {} });
+        expect(onResolved).toHaveBeenCalledOnce();
+        expect(fail).not.toHaveBeenCalled();
+      } else {
+        await expect(read).rejects.toThrow('transport failure');
+        expect(fail).toHaveBeenCalledOnce();
+      }
+      expect(onRequest).not.toHaveBeenCalled();
+    } finally {
+      await client.close();
+    }
+  });
+
+  it.each([
+    { match: true, statusFirst: false },
+    { match: true, statusFirst: true },
+    { match: false, statusFirst: false },
+  ])('tracks an oversized terminal before sibling recovery (match: $match, status first: $statusFirst)', async ({ match, statusFirst }) => {
+    const onOversizedNotification = vi.fn(() => true);
+    const { client, transport, replacement, fail } = await startCase('inProgress', {
+      withSecondRoot: true, onOversizedNotification,
+    });
+    const items = [{ ...item, text: 'x'.repeat(5000) }];
+    const write = replacement.writeLine.bind(replacement);
+    replacement.writeLine = async line => {
+      const request = JSON.parse(line);
+      if (match && request.method === Method.ThreadTurnsList && request.params.threadId === threadId) {
+        replacement.emitLine({ id: request.id, result: { data: [{ id: turnId, status: 'completed', items }] } });
+        return;
+      }
+      await write(line);
+    };
+    try {
+      const id = match ? turnId : 'older-turn';
+      const turn = statusFirst ? { id, status: 'completed', items } : { id, items, status: 'completed' };
+      transport.emitLine({ method: 'turn/completed', params: { threadId, turn } });
+      expect(onOversizedNotification).toHaveBeenCalledWith(expect.objectContaining({
+        threadId, turnId: id, turn: expect.objectContaining({ status: 'completed' }),
+      }));
+      transport.emitClose({ reason: 'SSH dropped', reconnectable: true });
+      await expect(client.request(Method.ConfigRead)).resolves.toEqual({ config: {} });
+      const lookups = replacement.lines.map(line => JSON.parse(line))
+        .filter(({ method }) => method === Method.ThreadTurnsList)
+        .map(({ params }) => params.threadId);
+      expect(lookups).toEqual(match ? ['second-root'] : [threadId, 'second-root']);
+      expect(fail).not.toHaveBeenCalled();
     } finally {
       await client.close();
     }
