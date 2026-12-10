@@ -85,6 +85,7 @@ export type SendToSessionCallback = (params: {
     | "HOST_NOT_READY"
     | "TASK_MOVED"
     | "TASK_MOVING"
+    | "PERMISSION_DENIED"
   > & { recoverySessionId?: string; movedTo?: TaskMovedReceipt } & ReplyAccessReceipt
 >;
 

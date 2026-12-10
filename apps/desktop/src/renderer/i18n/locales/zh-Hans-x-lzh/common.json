@@ -457,6 +457,8 @@
     "connectionFailed": "不能连共享服务或东道之机，请察网络而后再试",
     "requestTimedOut": "请求逾时，请察网络与东道之机的连接，而后再试",
     "retry": "操作未竟，请稍后再试；若仍未成，请重启共事",
+    "hostRemoteControlOff": "东道之机已阖远程控制，此共享差事暂不可启。请于东道之机「规制 → 远程连接」启远程控制，而后再试。",
+    "hostControlOffHere": "此机已阖对东道之机之控制。请于「规制 → 远程连接」复许之，而后再试。",
     "upgrade": "共事须更新用户端与服务器。",
     "open": "启共享",
     "host": "东道",
@@ -505,7 +507,11 @@
     "managementIntro": "理君所发起与所入之共享。",
     "returnToTasks": "归差事录",
     "closeAllLabel": "尽罢共享",
-    "closeAllDescription": "诸宾皆不能再访问，差事纪录仍留。"
+    "closeAllDescription": "诸宾皆不能再访问，差事纪录仍留。",
+    "guestDelegation": "许宾委事于他差事",
+    "guestDelegationHint": "启之，则处宾于共享差事所发之讯时，Agent 亦可于此机新立差事，或传讯于君此机及他机既有之差事。唯此机所发之共享从之；己所发之讯与定时差事不受其限。",
+    "guestDelegationSaveError": "存之未成，请再试。",
+    "guestDelegationLoadError": "此设未能读取，请再试。"
   },
   "providerShare": {
     "officialRelayNote": "Agent-Net 分享循邀请所定中转；旧版分享仍经 Cindy 官方中转。",
@@ -1201,7 +1207,7 @@
       "scrollHint": "于所选范围内上下卷动，亦可点「自卷」",
       "recordHint": "于先览上绘标注，标注将现于录像中。",
       "format": "式",
-      "videoFormat": "影 (WebM)",
+      "videoFormat": "影 (MP4)",
       "prepareHint": "点始之后倒数 3 秒。",
       "countdown": "{{count}} 秒后始录",
       "systemAudio": "扬声器",
@@ -5015,7 +5021,14 @@
           "writeFailed": "运处未能存，请再试。"
         },
         "sameAccountConnections": "此账号已存之连线",
-        "sameAccountConnectionsHint": "同一账号仅列一项。择连线则切换所管设定；既有任务仍循原连线。"
+        "sameAccountConnectionsHint": "同一账号仅列一项。择连线则切换所管设定；既有任务仍循原连线。",
+        "googleAiPlan": {
+          "title": "Google AI Pro / Ultra 月度 API 筹",
+          "description": "个人订阅月可于 AI Studio 领 $10（Pro）或 $40–$100（Ultra）API 筹，余款可于 Google Cloud Billing 察看。",
+          "viewBilling": "察看账目与余款",
+          "openAntigravity": "察看 Antigravity",
+          "connectAntigravity": "通 Antigravity 订阅"
+        }
       },
       "detect": {
         "groupLabel": "察得此机 CLI",
@@ -5124,7 +5137,48 @@
           "signInWithGoogle": "以 Google 名籍登录",
           "addAnotherAccount": "登录他个 Google 名籍",
           "signingInHint": "请于所启浏览器视窗竟 Google 登录。",
-          "cliSetupHint": "于下安装本机 Antigravity CLI 后，将自进 Google 登录。"
+          "cliSetupHint": "于下安装本机 Antigravity CLI 后，将自进 Google 登录。",
+          "planSubtitle": "择合于君 Google AI Pro / Ultra 订阅之通途。",
+          "pathGroupLabel": "Google AI 订阅通途",
+          "recommendedBadge": "荐用",
+          "perMonth": "/ 月",
+          "pathAntigravity": {
+            "title": "Antigravity 法器",
+            "desc": "直用 Google AI 订阅周限额，兼持多籍调度。",
+            "point1": "周限额更丰 · 免七日复连",
+            "point2": "兼得联网检索与绘图"
+          },
+          "pathApiCredits": {
+            "title": "月度 API 筹",
+            "desc": "领 Pro / Ultra 所附月筹，系付费 API key 以直通内置引擎。",
+            "point1": "Pro $10 · Ultra $40 / $100 每月",
+            "point2": "无须装 CLI · 遍通诸内置引擎"
+          },
+          "setupSteps": {
+            "plugin": "安装官方法器",
+            "cli": "查验本机 CLI",
+            "signIn": "以 Google 名籍登录"
+          },
+          "creditsTier": {
+            "pro": "Google AI Pro",
+            "ultra5x": "AI Ultra (5x)",
+            "ultra20x": "AI Ultra (20x)"
+          },
+          "creditsSteps": {
+            "claimTitle": "赴 Google AI Studio 领月度 API 筹",
+            "claimDesc": "系以 Cloud Billing 计费之籍（Prepay 至少 $5 启之，每笔效期十二月且先抵）。",
+            "keyTitle": "立或录付费 Gemini API key",
+            "keyDesc": "取同一所系计费工程下之 API key。",
+            "connectTitle": "归 Cindy 填录 API key",
+            "connectDesc": "即可于 Pi、Claude Code、Codex 用 Gemini 4，兼行绘图与检索。"
+          },
+          "claimCreditsAction": "领取月筹",
+          "continueApiKey": "续填 API key"
+        },
+        "googleGeminiApi": {
+          "planHintTitle": "已有 Google AI Pro / Ultra 订阅乎？",
+          "planHintDesc": "个人 Pro 月含 $10、Ultra 月含 $40 / $100 Gemini API 筹（每笔效期十二月）；填付费 API key 即直通诸内置引擎。",
+          "switchToAntigravity": "改用 Antigravity 法器"
         }
       },
       "local": {
@@ -16160,7 +16214,14 @@
           "earlierSteps_one": "… 前此 {{count}} 项未列",
           "earlierSteps_other": "… 前此 {{count}} 项未列",
           "recordTitle_one": "行迹 · {{count}} 项 · {{elapsed}}",
-          "recordTitle_other": "行迹 · {{count}} 项 · {{elapsed}}"
+          "recordTitle_other": "行迹 · {{count}} 项 · {{elapsed}}",
+          "planOmittedBefore_one": "… 前尚有 {{count}} 项",
+          "planOmittedBefore_other": "… 前尚有 {{count}} 项",
+          "planOmittedAfter_one": "… 后尚有 {{count}} 项",
+          "planOmittedAfter_other": "… 后尚有 {{count}} 项",
+          "planRecordTitle": "行迹 · {{completed}}/{{total}} · {{elapsed}}",
+          "recordTitleWithPlan_one": "行迹 · {{completed}}/{{total}} · {{count}} 项 · {{elapsed}}",
+          "recordTitleWithPlan_other": "行迹 · {{completed}}/{{total}} · {{count}} 项 · {{elapsed}}"
         },
         "images": {
           "notSent_one": "有 {{count}} 图未能附而遣之。",
@@ -20230,6 +20291,7 @@
         "custom": "拖案列"
       },
       "filterCreatorsHeading": "同伴",
+      "showTeammateTasks": "示同伴之务",
       "filterCreatorsAny": "全",
       "hideHeading": "隐",
       "hideOptions": {
@@ -22460,6 +22522,9 @@
       "singlePrompt": "请为我查察下述受阻之自动差事，明其缘由与今可用之解法：\n\n自动差事：{{name}}\n{{details}}\n\n请先以自动差事、订阅用量、供方与日志诸具核查实况及尚有余裕之替选；先陈明断语与建议，列简目待我一覆确认后，再易设定、换模型之源或重行。",
       "multiPrompt_other": "请为我查察下述 {{count}} 桩受阻之自动差事，综其共因与各况，并明今可用之解法：\n\n{{details}}\n\n请先以自动差事、订阅用量、供方与日志诸具核查实况及尚有余裕之替选；先陈明断语与建议，列简目待我一覆确认后，再易设定、换模型之源或重行。"
     },
+    "groupRunPending": "计划已执行成功；群投递待确认。请在执行电脑的自动化详情中查看。",
+    "groupRunHistory": "有一次运行的结果因等待群投递确认而保留在记录里。确认仅对今后的运行生效。",
+    "groupConfirmOnDevice": "请在「{{device}}」上打开此计划的自动化详情，核对群聊和发送身份。",
     "groupConfirm": "确认后，将此计划的结果发到群「{{name}}」",
     "groupUnavailable": "结果保留在这台电脑。请检查群聊连接、群内身份和成员状态。",
     "groupConfirmChanged": "计划或群聊绑定已变化，请重新打开详情确认。",
@@ -26758,6 +26823,8 @@
     "refresh": "更新额度"
   },
   "subscriptionAccounts": {
+    "readingUsage": "正查余额…",
+    "usageTimedOut": "查余额逾时",
     "refreshUsage": "更新余额",
     "managementUnavailable": "此窗暂不可管理订阅之账号。",
     "pluginLoginTimeout": "登录逾时，请重试。",
@@ -26960,7 +27027,7 @@
       },
       "rotate": {
         "title": "轮值",
-        "hint": "每一新差事易一源，均其劳。"
+        "hint": "每一差事易一源，均其劳。"
       },
       "cheapest": {
         "title": "最省",
@@ -26976,7 +27043,7 @@
       },
       "weighted": {
         "title": "按比例分",
-        "hint": "新差事依各源比例交错分派；不可用者此番不与。"
+        "hint": "差事依各源比例交错分派；不可用者此番不与。"
       }
     },
     "picker": {
@@ -27079,7 +27146,7 @@
       "billingRecovery": "余资不足，验连通乃复",
       "quotaResetOn": "额尽，{{time}} 复",
       "quotaResetTime": "额尽，{{time}} 复",
-      "weightHint": "按比例分时，数愈大得新差事愈多，一至一千。",
+      "weightHint": "按比例分时，数愈大得差事愈多，一至一千。",
       "sources": "可用之源",
       "sourcesEmpty": "可纳不同模型 · 实用何者皆书于差事之中 · 于下增已连线之模型",
       "sourcesEmptyMerged": "尚无源。于下增已连线之供应者。",
@@ -27093,6 +27160,8 @@
       "notConnected": "未连线",
       "remove": "逐出此路",
       "useSource": "令此路用 {{name}}",
+      "sourceOffHint": "闭之，则新差事不复用之；正用之差事不中辍，自下一言起自易他源。",
+      "sourceOffHintNoAlternative": "今无他源可代之。闭之，则正用之差事姑仍用之，待他源可用乃自易之；新差事用君初择之模型。",
       "try": {
         "title": "试之",
         "hint": "观今起新差事将用何者。不遣讯，不耗限额。",
@@ -27114,7 +27183,7 @@
       "exceptions": {
         "title": "例外",
         "hint": "依择法之前，先察此数事，自上而下。",
-        "empty": "尚无例外，每一新差事皆依上之择法。",
+        "empty": "尚无例外，每一差事皆依上之择法。",
         "imageRule": "讯中有图时，唯用能观图之源",
         "hoursRule": "{{from}}–{{to}} 改行「{{name}}」",
         "hoursRuleDays": "{{days}} {{from}}–{{to}} 改行「{{name}}」",
@@ -27235,6 +27304,7 @@
     },
     "turnSwitch": {
       "preflightUnavailable": "今源暂不可用或额已满，发前自易他源",
+      "sourceDisabled": "君于智能路由闭 {{source}}，已自易他源",
       "imageInput": "此轮夹图，自易善观图之源",
       "cacheExpired": "久置复续，依路法重择其源"
     },

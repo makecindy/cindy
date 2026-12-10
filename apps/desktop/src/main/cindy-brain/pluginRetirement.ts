@@ -14,11 +14,16 @@ interface Run {
   drained: Set<() => void>;
   retirement?: Promise<void>;
   accountBoundary?: boolean;
+  supersedeUpdate?: () => void;
+}
+export interface LocalUpdateProcessWait {
+  signal: AbortSignal;
+  onTimeout(error: Error, stopCurrent: () => boolean): void;
 }
 export interface PluginRetirementDeps {
   identity(id: string): PluginRunIdentity | null;
   invalidate(id: string): void;
-  revoke(id: string, reason?: 'plugin-update'): Promise<void>;
+  revoke(id: string, reason?: 'plugin-update', wait?: LocalUpdateProcessWait): Promise<void>;
   scopeOwner?(): string | null;
   timeoutMs?: number;
 }
@@ -94,12 +99,41 @@ export class PluginRetirement {
     return this.retireRun(id, reason, false);
   }
 
-  private retireRun(id: string, reason: 'plugin-update' | undefined, accountBoundary: boolean): Promise<void> {
+  retireForLocalUpdate(id: string, installed: () => boolean, released: Promise<void>, resume: () => void): Promise<void> | undefined {
+    const run = this.runs.get(id);
+    if (run?.state !== 'active') return undefined;
+    const controller = new AbortController();
+    const deadline = performance.now() + (this.deps.timeoutMs ?? PLUGIN_RETIREMENT_TIMEOUT_MS);
+    let stopCurrent: (() => boolean) | undefined;
+    let superseded = false;
+    const expired = Promise.withResolvers<never>();
+    const eligible = () => !superseded && stopCurrent?.() === true && this.matches(run, this.deps.identity(id)) && installed();
+    const retired = this.retireRun(id, 'plugin-update', false, {
+      signal: controller.signal,
+      onTimeout(error, current) {
+        stopCurrent = current;
+        expired.reject(error);
+      },
+      canFinish: () => !stopCurrent || (performance.now() < deadline && eligible()),
+      waitForRelease: () => stopCurrent ? released : undefined,
+    });
+    run.supersedeUpdate = () => { superseded = true; };
+    void retired.then(() => {
+      if (stopCurrent && this.runs.get(id) === run && !this.admissionHolds.has(id) && eligible()) resume();
+    }).catch(() => {}).finally(() => {
+      controller.abort();
+      delete run.supersedeUpdate;
+    });
+    return Promise.race([expired.promise, retired]);
+  }
+
+  private retireRun(id: string, reason: 'plugin-update' | undefined, accountBoundary: boolean,
+    update?: LocalUpdateProcessWait & { canFinish(): boolean; waitForRelease(): Promise<void> | undefined }): Promise<void> {
     const key = id;
     const run = this.runs.get(key);
     if (!run) return Promise.resolve();
     if (accountBoundary && (run.state === 'active' || run.state === 'retiring')) run.accountBoundary = true;
-    if (run.retirement) return run.retirement;
+    if (run.retirement) { run.supersedeUpdate?.(); return run.retirement; }
     let retiringIdentity: PluginRunIdentity | null = null;
     const scopeOwner = () => this.deps.scopeOwner ? this.deps.scopeOwner() : this.deps.identity(id)?.owner ?? null;
     run.state = 'retiring';
@@ -123,12 +157,14 @@ export class PluginRetirement {
     const drained = run.operations === 0 ? Promise.resolve() : new Promise<void>(done => run.drained.add(done));
     void Promise.resolve().then(() => {
       if (!run.accountBoundary && scopeOwner() !== run.identity.owner) throw new PluginLifecycleInvalidated();
-      return this.deps.revoke(id, reason);
+      return this.deps.revoke(id, reason, update);
     }).then(async () => {
       await drained;
+      const release = update?.waitForRelease();
+      if (release) await release;
       if (run.state !== 'retiring') return;
       const identity = run.accountBoundary ? run.identity : this.deps.identity(id);
-      if (this.runs.get(key) !== run || (!run.accountBoundary && (scopeOwner() !== run.identity.owner ||
+      if (update?.canFinish() === false || this.runs.get(key) !== run || (!run.accountBoundary && (scopeOwner() !== run.identity.owner ||
         identity?.revision !== retiringIdentity?.revision || identity?.owner !== retiringIdentity?.owner)))
         throw new PluginLifecycleInvalidated();
       run.state = 'retired';

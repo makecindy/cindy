@@ -37,7 +37,10 @@ const DATE_DIR_RE = /^\d{4}-\d{2}-\d{2}$/;
 const CACHE_ENTRY_RE = /^[a-z0-9-]+\.[0-9a-f]{24}\.(?:ndjson|meta\.json)(?:\.\d+\.[0-9a-f]+\.tmp)?$/;
 const SLS_NAME_RE = /^[a-z0-9][a-z0-9-]*$/;
 const CREDENTIAL_RE = /^[\x21-\x7e]+$/;
-export const SLS_REQUEST_TIMEOUT_MS = 30_000;
+export const DEFAULT_SLS_TIMEOUT_SEC = 60;
+export const MIN_SLS_TIMEOUT_SEC = 5;
+export const MAX_SLS_TIMEOUT_SEC = 300;
+export const SLS_REQUEST_TIMEOUT_MS = DEFAULT_SLS_TIMEOUT_SEC * 1000;
 const SLS_HOST_RE = /^[a-z0-9][a-z0-9.-]*[a-z0-9]$/;
 const MOBILE_PLATFORM_VALUES = new Set(['mobile', 'ios', 'android', 'ipados']);
 const DESKTOP_PLATFORM_VALUES = new Set(['desktop', 'darwin', 'macos', 'mac', 'win32', 'windows', 'linux']);
@@ -69,6 +72,7 @@ export function helpText() {
     '  --project <name> --logstore <name> --endpoint <host|slsRegion>',
     '                            覆盖 config/log-upload.json 中的目标',
     `  --max-pages <N>           每天每个 topic 最多翻页数（每页 ${SLS_PAGE_SIZE} 条），默认 ${DEFAULT_MAX_PAGES}`,
+    `  --timeout <秒>            单次 SLS 请求超时秒数（${MIN_SLS_TIMEOUT_SEC}–${MAX_SLS_TIMEOUT_SEC}），默认 ${DEFAULT_SLS_TIMEOUT_SEC}`,
     '  --out <dir>               本地按天缓存目录，默认 ~/.cindy/client-diagnostics',
     '  --prune-days <N>          清理超过 N 天的本地日期目录，默认 14，0 表示不清理',
     '  SLS 模式按日志到达 SLS 的时间取窗口（含客户端补传的较早记录）；--region all 不含 dev',
@@ -109,6 +113,7 @@ const VALUE_OPTIONS = new Map([
   ['--endpoint', 'endpoint'],
   ['--top', 'top'],
   ['--max-pages', 'maxPages'],
+  ['--timeout', 'timeout'],
   ['--desktop-log-dir', 'desktopLogDir'],
 ]);
 
@@ -192,6 +197,7 @@ export function parseArgs(argv, { now = Date.now() } = {}) {
     pruneDays: raw.pruneDays === undefined ? 14 : parseIntOption(raw.pruneDays, '--prune-days', 0, 3650),
     top: raw.top === undefined ? 30 : parseIntOption(raw.top, '--top', 1, 500),
     maxPages: raw.maxPages === undefined ? DEFAULT_MAX_PAGES : parseIntOption(raw.maxPages, '--max-pages', 1, MAX_MAX_PAGES),
+    timeoutSec: raw.timeout === undefined ? DEFAULT_SLS_TIMEOUT_SEC : parseIntOption(raw.timeout, '--timeout', MIN_SLS_TIMEOUT_SEC, MAX_SLS_TIMEOUT_SEC),
     inputDir: raw.inputDir ? path.resolve(raw.inputDir) : null,
     files: raw.files.map((file) => path.resolve(file)),
     project: raw.project?.trim() || null,
@@ -382,23 +388,48 @@ class SlsRequestError extends Error {
   }
 }
 
+function isTimeoutAbortError(error, signal) {
+  if (signal?.aborted && signal.reason?.name === 'TimeoutError') return true;
+  return error?.name === 'TimeoutError'
+    || error?.cause?.name === 'TimeoutError'
+    || (error?.name === 'AbortError' && signal?.aborted === true);
+}
+
+function describeTransportError(error, timeoutMs, signal) {
+  if (isTimeoutAbortError(error, signal)) {
+    const seconds = timeoutMs / 1000;
+    return `超时 ${Number.isInteger(seconds) ? seconds : seconds.toFixed(1)}s`;
+  }
+  return error?.cause?.code ?? error?.name ?? '网络错误';
+}
+
 async function getLogsPage(ctx, request) {
+  const timeoutMs = request.timeoutMs ?? SLS_REQUEST_TIMEOUT_MS;
   let lastError;
   for (let attempt = 0; attempt < 3; attempt += 1) {
     if (attempt > 0) await ctx.sleep(500 * 2 ** (attempt - 1));
+    const signal = AbortSignal.timeout(timeoutMs);
     let response;
     try {
       const { url, headers } = buildGetLogsRequest({ ...request, now: ctx.now() });
-      response = await ctx.fetchImpl(url, { method: 'GET', headers, redirect: 'error', signal: AbortSignal.timeout(SLS_REQUEST_TIMEOUT_MS) });
+      response = await ctx.fetchImpl(url, { method: 'GET', headers, redirect: 'error', signal });
     } catch (error) {
-      const reason = error?.name === 'TimeoutError' ? `超时 ${SLS_REQUEST_TIMEOUT_MS / 1000}s` : (error?.cause?.code ?? error?.name ?? '网络错误');
+      const reason = describeTransportError(error, timeoutMs, signal);
       lastError = new SlsRequestError(`SLS 请求失败: ${escapeTerminalText(reason)}`, { status: 0, retryable: true });
       continue;
     }
     if (response.status === 200) {
+      let rawText;
+      try {
+        rawText = await response.text();
+      } catch (error) {
+        const reason = describeTransportError(error, timeoutMs, signal);
+        lastError = new SlsRequestError(`SLS 响应读取失败: ${escapeTerminalText(reason)}`, { status: 0, retryable: true });
+        continue;
+      }
       let body;
       try {
-        body = await response.json();
+        body = JSON.parse(rawText);
       } catch {
         lastError = new SlsRequestError('SLS GetLogs 返回的不是合法 JSON', { status: 200, retryable: true });
         continue;
@@ -420,7 +451,7 @@ async function getLogsPage(ctx, request) {
   throw new SlsRequestError('SLS GetLogs 多次返回不完整结果', { status: 200, retryable: true });
 }
 
-export async function fetchSlsWindow(ctx, { target, credentials, topic, fromMs, toMs, maxPages }) {
+export async function fetchSlsWindow(ctx, { target, credentials, topic, fromMs, toMs, maxPages, timeoutMs = SLS_REQUEST_TIMEOUT_MS }) {
   const logs = [];
   let incomplete = false;
   let truncated = false;
@@ -439,6 +470,7 @@ export async function fetchSlsWindow(ctx, { target, credentials, topic, fromMs, 
       toSec,
       offset: page * SLS_PAGE_SIZE,
       line: SLS_PAGE_SIZE,
+      timeoutMs,
     });
     logs.push(...result.logs);
     incomplete ||= result.incomplete;
@@ -490,7 +522,7 @@ async function fileExists(file) {
   }
 }
 
-export async function syncSlsCache(ctx, { targets, credentials, topics, fromMs, toMs, outDir, maxPages }) {
+export async function syncSlsCache(ctx, { targets, credentials, topics, fromMs, toMs, outDir, maxPages, timeoutMs = SLS_REQUEST_TIMEOUT_MS }) {
   const days = [];
   const failedTargets = new Map();
   const startedAt = ctx.now();
@@ -512,7 +544,7 @@ export async function syncSlsCache(ctx, { targets, credentials, topics, fromMs, 
         const windowEnd = Math.min(dayEnd, startedAt);
         let result;
         try {
-          result = await fetchSlsWindow(ctx, { target, credentials, topic, fromMs: dayStart, toMs: windowEnd, maxPages });
+          result = await fetchSlsWindow(ctx, { target, credentials, topic, fromMs: dayStart, toMs: windowEnd, maxPages, timeoutMs });
         } catch (error) {
           if (!(error instanceof SlsRequestError)) throw error;
           failedTargets.set(target, error.message);
@@ -690,6 +722,7 @@ function resolvePlatform(raw) {
   if (src === 'mobile') return 'mobile';
   return classifyPlatform(stringField(raw, 'platform'))
     ?? classifyPlatform(stringField(raw, '__source__'))
+    ?? classifyPlatform(src)
     ?? (DESKTOP_SRC_VALUES.has(src) ? 'desktop' : null)
     ?? 'unknown';
 }
@@ -740,49 +773,76 @@ export function isErrorLevel(level) {
   return ERROR_LEVELS.has(level);
 }
 
+function extractPositiveInt(value) {
+  const n = typeof value === 'string' && /^\d+$/.test(value.trim()) ? Number(value) : value;
+  if (typeof n !== 'number' || !Number.isInteger(n) || n < 1) return null;
+  return Math.min(n, MAX_REPEAT_COUNT);
+}
+
 export function repeatCountOf(meta) {
   const parsed = parseMaybeJsonObject(meta);
-  const value = parsed ? parsed.repeatCount : undefined;
-  const n = typeof value === 'string' && /^\d+$/.test(value.trim()) ? Number(value) : value;
-  if (typeof n !== 'number' || !Number.isInteger(n) || n < 1) return 1;
-  return Math.min(n, MAX_REPEAT_COUNT);
+  return extractPositiveInt(parsed ? parsed.repeatCount : undefined) ?? 1;
 }
 
 export function normalizeRecord(raw, context = {}) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const topic = resolveTopic(raw, context.topic);
   const isClientLog = topic === CLIENT_LOG_TOPIC;
-  const message = isClientLog ? stringField(raw, 'msg', 'message') : stringField(raw, 'message', 'msg');
-  let code = stringField(raw, 'code');
+  const rawMsg = stringField(raw, 'msg');
+  const explicitMessage = stringField(raw, 'message');
+  const parsedMsg = isClientLog ? null : parseMaybeJsonObject(field(raw, 'msg'));
+  const hasStructuredMsg = parsedMsg !== null && (
+    typeof parsedMsg.message === 'string'
+    || typeof parsedMsg.stack === 'string'
+    || typeof parsedMsg.category === 'string'
+  );
+  let message;
+  if (isClientLog) {
+    message = rawMsg || explicitMessage;
+  } else if (explicitMessage) {
+    message = explicitMessage;
+  } else if (hasStructuredMsg) {
+    message = typeof parsedMsg.message === 'string' ? parsedMsg.message.trim() : '';
+  } else {
+    message = rawMsg;
+  }
+  let code = stringField(raw, 'code')
+    || (hasStructuredMsg && typeof parsedMsg.code === 'string' ? parsedMsg.code.trim() : '');
   let clusterText = message;
   if (isClientLog) {
-    const parsedMsg = parseMaybeJsonObject(message);
-    if (parsedMsg && typeof parsedMsg.event === 'string') {
-      if (!code) code = parsedMsg.event.slice(0, 120);
-      const keys = Object.keys(parsedMsg).filter((key) => key !== 'event').sort();
-      clusterText = `${parsedMsg.event} {${keys.join(',')}}`;
+    const parsedClientMsg = parseMaybeJsonObject(message);
+    if (parsedClientMsg && typeof parsedClientMsg.event === 'string') {
+      if (!code) code = parsedClientMsg.event.slice(0, 120);
+      const keys = Object.keys(parsedClientMsg).filter((key) => key !== 'event').sort();
+      clusterText = `${parsedClientMsg.event} {${keys.join(',')}}`;
     }
   }
   const appVersion = stringField(raw, 'appVersion');
+  const repeatCount = extractPositiveInt(parseMaybeJsonObject(field(raw, 'meta'))?.repeatCount)
+    ?? extractPositiveInt(field(raw, 'repeatCount'))
+    ?? extractPositiveInt(hasStructuredMsg ? parseMaybeJsonObject(parsedMsg.meta)?.repeatCount : undefined)
+    ?? 1;
   return {
     topic,
-    tsMs: resolveTimestamp(raw),
+    tsMs: resolveTimestamp(raw) ?? (hasStructuredMsg ? resolveTimestamp(parsedMsg) : null),
     platform: resolvePlatform(raw),
-    level: normalizeLevel(field(raw, 'level')),
-    category: (isClientLog ? stringField(raw, 'scope', 'category') : stringField(raw, 'category', 'scope')) || '-',
+    level: normalizeLevel(field(raw, 'level') ?? (hasStructuredMsg ? parsedMsg.level : undefined)),
+    category: (isClientLog
+      ? stringField(raw, 'scope', 'category')
+      : (stringField(raw, 'category') || (hasStructuredMsg && typeof parsedMsg.category === 'string' ? parsedMsg.category.trim() : '') || stringField(raw, 'scope'))) || '-',
     code: code || '-',
     message,
     clusterText,
-    stack: stringField(raw, 'stack'),
-    route: stringField(raw, 'route'),
-    peerId: stringField(raw, 'peerId'),
+    stack: stringField(raw, 'stack') || (hasStructuredMsg && typeof parsedMsg.stack === 'string' ? parsedMsg.stack.trim() : ''),
+    route: stringField(raw, 'route') || (hasStructuredMsg && typeof parsedMsg.route === 'string' ? parsedMsg.route.trim() : ''),
+    peerId: stringField(raw, 'peerId') || (hasStructuredMsg && typeof parsedMsg.peerId === 'string' ? parsedMsg.peerId.trim() : ''),
     appVersion,
     buildVersion: stringField(raw, 'buildVersion') || appVersion,
     region: stringField(raw, 'region') || context.region || '',
     accountId: stringField(raw, 'accountId', 'userId'),
     deviceId: stringField(raw, 'deviceId'),
     uploadCode: stringField(raw, 'uploadCode'),
-    repeatCount: repeatCountOf(field(raw, 'meta')),
+    repeatCount,
   };
 }
 
@@ -1139,6 +1199,7 @@ export async function runCli(argv, deps = {}) {
         toMs: options.toMs,
         outDir: options.out,
         maxPages: options.maxPages,
+        timeoutMs: options.timeoutSec * 1000,
       });
       for (const failure of failures) warnings.push(`${failure.region} 拉取失败，本次报告已整体排除该区域（含此前成功的日期）: ${failure.message}`);
       for (const day of days) {

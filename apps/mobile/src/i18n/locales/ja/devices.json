@@ -635,6 +635,7 @@
       "summarySeparator": "、",
       "filterEmptyCopy": "表示設定の「フィルター」で調整またはリセットできます。",
       "filterTeammatesHeading": "仲間",
+      "showTeammateTasks": "仲間のタスクを表示",
       "filterAnySource": "すべて",
       "filterHideAutomations": "自動化タスクを非表示",
       "filterHideAllTeammates": "すべて非表示",
