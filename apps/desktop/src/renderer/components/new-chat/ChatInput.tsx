@@ -198,6 +198,7 @@ import {
   armDetachedVoiceDraftPersist,
   editorOwnsSourceDraft,
   mergeDetachedVoiceTextIntoDocument,
+  registerPendingComposerSend,
   resolveSourceOwnedComposerExtras,
   voiceLocksCurrentComposer,
 } from './composerSendOwnership';
@@ -5845,11 +5846,14 @@ export function ChatInput({
           }
         });
         voiceInputStopAndSendPromiseRef.current = stopAndSend;
+        if (storageKey) registerPendingComposerSend(storageKey, stopAndSend);
         await stopAndSend;
         return;
       }
       acceptPromptRecommendation();
-      await dispatchSend(deliveryMode);
+      const sendPromise = dispatchSend(deliveryMode);
+      if (storageKey) registerPendingComposerSend(storageKey, sendPromise);
+      await sendPromise;
     },
     [
       acceptPromptRecommendation,
@@ -5858,6 +5862,7 @@ export function ChatInput({
       handleVoiceInputStop,
       hasPreparedOrPendingAttachments,
       queueEditActive,
+      storageKey,
       submitQueueEdit,
       voiceBusyOnCurrentComposer,
       voiceInput.draftText,

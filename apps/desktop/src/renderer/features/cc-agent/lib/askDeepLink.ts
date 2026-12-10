@@ -11,6 +11,7 @@ import {
 import {
   clearArmedDetachedVoiceDraft,
   hasArmedDetachedVoiceDraft,
+  waitForPendingComposerSend,
 } from '@/components/new-chat/composerSendOwnership';
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
 import {
@@ -100,6 +101,9 @@ export async function applyAskDeepLink(
   await waitForComposerDraftHydration();
   if (!isDataOwnerGenerationCurrent(ownerAtEntry)) return 'stale-owner';
 
+  await waitForPendingComposerSend(NEW_MAKER_DRAFT_KEY);
+  if (!isDataOwnerGenerationCurrent(ownerAtEntry)) return 'stale-owner';
+
   flushDraft(NEW_MAKER_DRAFT_KEY);
   const existing = getDraft(NEW_MAKER_DRAFT_KEY);
   const hasExistingDraft =
@@ -120,6 +124,7 @@ export async function applyAskDeepLink(
     if (!accepted) return 'cancelled-draft-replace';
   }
 
+  await waitForPendingComposerSend(NEW_MAKER_DRAFT_KEY);
   if (!isDataOwnerGenerationCurrent(ownerAtEntry)) return 'stale-owner';
 
   if (payload.prompt) {

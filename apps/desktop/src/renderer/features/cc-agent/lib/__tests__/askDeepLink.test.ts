@@ -12,6 +12,7 @@ import {
   armDetachedVoiceDraftPersist,
   clearArmedDetachedVoiceDraft,
   hasArmedDetachedVoiceDraft,
+  registerPendingComposerSend,
   settleArmedDetachedVoiceDraft,
 } from '@/components/new-chat/composerSendOwnership';
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
@@ -402,5 +403,31 @@ describe('applyAskDeepLink', () => {
     const unrelated = makeDeps();
     expect(await applyAskDeepLink({ type: 'ask', prompt: 'fresh prompt' }, unrelated.deps)).toBe('opened-new-chat');
     expect(hasArmedDetachedVoiceDraft('other-session')).toBe(true);
+  });
+
+  it('defers ask replacement while a composer send is pending and keeps original draft untouched until send completes', async () => {
+    saveDraft(NEW_MAKER_DRAFT_KEY, { text: plainTextToTiptapDoc('user message being sent'), attachments: [] });
+    let finishSend: (() => void) | undefined;
+    const sendPromise = new Promise<void>((resolve) => {
+      finishSend = () => {
+        clearDraft(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
+        resolve();
+      };
+    });
+    registerPendingComposerSend(NEW_MAKER_DRAFT_KEY, sendPromise);
+
+    const { deps, navigate, confirmReplaceDraft } = makeDeps();
+    const pendingAsk = applyAskDeepLink({ type: 'ask', plugin: 'workforce-ai-analysis', prompt: 'external prompt' }, deps);
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(getDraft(NEW_MAKER_DRAFT_KEY)?.text).toEqual(plainTextToTiptapDoc('user message being sent'));
+    expect(navigate).not.toHaveBeenCalled();
+
+    finishSend?.();
+    expect(await pendingAsk).toBe('opened-new-chat');
+    expect(confirmReplaceDraft).not.toHaveBeenCalled();
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/new');
+    expect(getDraft(NEW_MAKER_DRAFT_KEY)?.text).toEqual(plainTextToTiptapDoc('external prompt'));
   });
 });
