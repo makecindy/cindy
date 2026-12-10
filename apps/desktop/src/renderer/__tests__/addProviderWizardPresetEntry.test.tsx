@@ -3185,9 +3185,11 @@ describe('AddProviderWizard — Google Gemini subscription', () => {
     expect(command).not.toHaveBeenCalled();
   });
 
-  it('auto-enables a disabled Antigravity plugin and shows already-connected Google accounts', async () => {
+  it('only enables Antigravity on request and lets users retry before showing existing accounts', async () => {
+    const geminiPreset = BUNDLED_CATALOG.presets!.find((preset) => preset.id === 'google-gemini-api')!;
+    vi.mocked(window.electronAPI.maker.listProviderPresets).mockResolvedValue({ presets: [geminiPreset] });
     const disabledGhost = makeInstalledAntigravity(false);
-    const setEnabled = vi.fn().mockResolvedValue(undefined);
+    const setEnabled = vi.fn().mockRejectedValueOnce(new Error('Enable failed')).mockResolvedValue(undefined);
     const listPluginEngines = vi.fn().mockResolvedValue([makeEngineView('available')]);
     const subCommand = vi.fn().mockResolvedValue({
       providerId: ANTIGRAVITY_ENGINE_PROVIDER,
@@ -3232,9 +3234,19 @@ describe('AddProviderWizard — Google Gemini subscription', () => {
       />,
     );
 
-    await waitFor(() =>
-      expect(setEnabled).toHaveBeenCalledWith('_root__cindy-antigravity-acp', true, 'approved:rev-1'),
-    );
+    await screen.findByRole('button', { name: 'settings.ghosts.detail.enable' });
+    expect(setEnabled).not.toHaveBeenCalled();
+    expect(screen.queryByText('settings.providers.wizard.googleGeminiSubscription.enabling')).toBeNull();
+    fireEvent.click(await screen.findByTestId('google-gemini-path-api-credits'));
+    expect(screen.getByTestId('google-ai-monthly-credits-panel')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('google-gemini-path-antigravity'));
+    expect(setEnabled).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.detail.enable' }));
+    const retry = await screen.findByRole('button', { name: 'settings.providers.wizard.retryPlugin' });
+    expect(setEnabled).toHaveBeenCalledExactlyOnceWith('_root__cindy-antigravity-acp', true, 'approved:rev-1');
+    fireEvent.click(retry);
+    expect(setEnabled).toHaveBeenLastCalledWith('_root__cindy-antigravity-acp', true, 'approved:rev-1');
     expect(window.electronAPI.pluginMarket.install).not.toHaveBeenCalled();
     expect(await screen.findByText('dash@google.com')).toBeTruthy();
     expect(screen.getByText('Google AI Ultra')).toBeTruthy();

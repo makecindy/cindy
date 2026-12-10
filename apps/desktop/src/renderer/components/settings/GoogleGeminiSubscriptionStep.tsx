@@ -191,7 +191,6 @@ export function GoogleGeminiSubscriptionStep({
 
   const [setupState, setSetupState] = useState<SetupState>({ phase: 'idle' });
   const setupInFlightRef = useRef(false);
-  const autoEnabledRef = useRef<string | null>(null);
   const mountedRef = useRef(false);
   const tRef = useRef(t);
   tRef.current = t;
@@ -222,16 +221,16 @@ export function GoogleGeminiSubscriptionStep({
     setupInFlightRef.current = true;
     let trackingPluginId: string | null = null;
     try {
-      if (activeGhost && isApprovedActive(activeGhost) && isAcpPlugin(activeGhost) && !activeGhost.enabled) {
+      if (disabledApprovedGhost) {
         setSetupState({ phase: 'enabling' });
-        const instanceId = installedGhostStoragePart(activeGhost);
+        const instanceId = installedGhostStoragePart(disabledApprovedGhost);
         await window.electronAPI.ghosts.setEnabled(
           instanceId,
           true,
-          ghostInstallApprovalToken(activeGhost.approval),
+          ghostInstallApprovalToken(disabledApprovedGhost.approval),
         );
         if (!isCurrent()) return;
-        setSettledGhost({ ...activeGhost, enabled: true });
+        setSettledGhost({ ...disabledApprovedGhost, enabled: true });
         setSetupState({ phase: 'idle' });
         requestPluginEnginesRefresh(instanceId);
         return;
@@ -291,20 +290,6 @@ export function GoogleGeminiSubscriptionStep({
       const canInstall = detail.installState === 'not-installed';
 
       if (!canInstall && !needsUpdate) {
-        if (activeGhost && isApprovedActive(activeGhost) && !activeGhost.enabled) {
-          setSetupState({ phase: 'enabling' });
-          const instanceId = installedGhostStoragePart(activeGhost);
-          await window.electronAPI.ghosts.setEnabled(
-            instanceId,
-            true,
-            ghostInstallApprovalToken(activeGhost.approval),
-          );
-          if (!isCurrent()) return;
-          setSettledGhost({ ...activeGhost, enabled: true });
-          setSetupState({ phase: 'idle' });
-          requestPluginEnginesRefresh(instanceId);
-          return;
-        }
         setSetupState({
           phase: 'needs-plugin-page',
           messageKey: 'settings.ghosts.market.errors.stateChanged',
@@ -334,7 +319,7 @@ export function GoogleGeminiSubscriptionStep({
       const code = extractIpcError(error)?.code;
       if (code === 'MUTATION_CANCELLED') {
         if (trackingPluginId) endPluginInstallProgress(trackingPluginId);
-        if (isCurrent()) setSetupState({ phase: 'cancelled' });
+        if (isCurrent()) setSetupState({ phase: disabledApprovedGhost ? 'idle' : 'cancelled' });
         return;
       }
       const messageKey = pluginMarketErrorKey(error);
@@ -343,20 +328,13 @@ export function GoogleGeminiSubscriptionStep({
     } finally {
       setupInFlightRef.current = false;
     }
-  }, [activeGhost, isCurrent, knownPlugin, readyGhost]);
+  }, [activeGhost, disabledApprovedGhost, isCurrent, knownPlugin, readyGhost]);
 
   useEffect(() => {
     if (readyGhost) {
       setSetupState((prev) => (prev.phase === 'idle' ? prev : { phase: 'idle' }));
-      return;
     }
-    if (pathMode !== 'antigravity') return;
-    if (!disabledApprovedGhost) return;
-    const instanceId = installedGhostStoragePart(disabledApprovedGhost);
-    if (autoEnabledRef.current === instanceId) return;
-    autoEnabledRef.current = instanceId;
-    void runSetup();
-  }, [disabledApprovedGhost, pathMode, readyGhost, runSetup]);
+  }, [readyGhost]);
 
   const refreshedInstanceRef = useRef<string | null>(null);
   useEffect(() => {
@@ -785,9 +763,21 @@ export function GoogleGeminiSubscriptionStep({
                 </>
               )}
 
-              {(setupState.phase === 'resolving' ||
-                setupState.phase === 'enabling' ||
-                (setupState.phase === 'idle' && Boolean(disabledApprovedGhost))) && (
+              {setupState.phase === 'idle' && disabledApprovedGhost && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    data-settings-search-action="Enable the installed Antigravity plugin for Google Gemini subscription"
+                    variant="cta"
+                    size="lg"
+                    type="button"
+                    onClick={() => void runSetup()}
+                  >
+                    {t('settings.ghosts.detail.enable')}
+                  </Button>
+                </div>
+              )}
+
+              {(setupState.phase === 'resolving' || setupState.phase === 'enabling') && (
                 <div
                   role="status"
                   className="flex items-center gap-2 text-13"
@@ -796,7 +786,7 @@ export function GoogleGeminiSubscriptionStep({
                   <Spinner size={14} />
                   <span>
                     {t(
-                      setupState.phase === 'enabling' || Boolean(disabledApprovedGhost)
+                      setupState.phase === 'enabling'
                         ? 'settings.providers.wizard.googleGeminiSubscription.enabling'
                         : 'settings.providers.wizard.googleGeminiSubscription.preparing',
                     )}

@@ -5132,7 +5132,7 @@
         "googleGeminiApi": {
           "planHintTitle": "Google AI Pro 또는 Ultra 구독 중이신가요?",
           "planHintDesc": "개인 Pro는 월 $10, Ultra는 월 $40 / $100의 Gemini API 크레딧이 포함됩니다(각 12개월 유효). 유료 API key를 입력하면 모든 내장 엔진에서 바로 사용할 수 있습니다.",
-          "switchToAntigravity": "Antigravity 플러그인 대신 사용"
+          "switchToAntigravity": "Antigravity 플러그인으로 전환"
         }
       },
       "local": {
