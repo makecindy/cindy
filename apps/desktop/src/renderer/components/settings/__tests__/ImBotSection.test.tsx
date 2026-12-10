@@ -9,6 +9,7 @@ import { SettingsSearchNavigationContext } from '../SettingsSearchNavigation';
 import imBotSearch from '../ImBotSection.settings-search';
 
 const authState = vi.hoisted(() => ({ mode: 'cloud' as 'signed-out' | 'local' | 'cloud' }));
+const officialFeishuVisible = vi.hoisted(() => ({ value: true }));
 const officialShows = vi.hoisted(() => [] as unknown[]);
 const wechatState = vi.hoisted(() => ({ configured: false }));
 const telegramState = vi.hoisted(() => ({ configured: true }));
@@ -42,7 +43,8 @@ vi.mock('../HookConnectionsSection', () => ({
     officialShows.push(show);
     useEffect(() => {
       const visible = { visible: true, enabled: false, linked: false, tone: 'attention', label: 'off' };
-      onSummary?.({ slack: visible, telegram: visible, feishu: visible, discord: visible, x: visible });
+      const feishu = { ...visible, visible: officialFeishuVisible.value };
+      onSummary?.({ slack: visible, telegram: visible, feishu, discord: visible, x: visible });
     }, [onSummary]);
     return show && show !== 'list' ? <div data-testid={`official-${show}`} /> : null;
   },
@@ -108,6 +110,7 @@ describe('ImBotSection', () => {
       },
     });
     authState.mode = 'cloud';
+    officialFeishuVisible.value = true;
     officialShows.length = 0;
     telegramState.configured = true;
     wechatState.configured = false;
@@ -278,5 +281,42 @@ describe('ImBotSection', () => {
     expect(screen.getByAltText('settings.feishuBot.qr.qrAlt')).toBeTruthy();
     expect(screen.getByText('TEST-ONLY')).toBeTruthy();
     expect(screen.getByRole('status').textContent).toBe('settings.feishuBot.qr.expiresIn');
+  });
+
+  it('opens the official Feishu bot page directly from the deep-link target and consumes the one-shot target', async () => {
+    const onConsumeTarget = vi.fn();
+    render(
+      <SettingsSearchNavigationContext.Provider value={{ entry: null, activation: 0 }}>
+        <ImBotSection targetGroup="cindy" targetApp="feishu" onConsumeTarget={onConsumeTarget} />
+      </SettingsSearchNavigationContext.Provider>,
+    );
+    await act(async () => {});
+    expect(screen.getByTestId('official-feishu')).toBeTruthy();
+    expect(onConsumeTarget).toHaveBeenCalledTimes(1);
+    fireEvent.click(backButton());
+    expect(screen.queryByTestId('official-feishu')).toBeNull();
+    expect(screen.getByText('settings.imBot.bots.emptyTitle')).toBeTruthy();
+  });
+
+  it('falls back to the Feishu platform page when official Feishu is unavailable for the deep-link target', async () => {
+    officialFeishuVisible.value = false;
+    render(
+      <SettingsSearchNavigationContext.Provider value={{ entry: null, activation: 0 }}>
+        <ImBotSection targetGroup="cindy" targetApp="feishu" />
+      </SettingsSearchNavigationContext.Provider>,
+    );
+    await act(async () => {});
+    expect(screen.queryByTestId('official-feishu')).toBeNull();
+    expect(screen.getByText('settings.imBot.bots.emptyTitle')).toBeTruthy();
+
+    authState.mode = 'local';
+    officialFeishuVisible.value = true;
+    render(
+      <SettingsSearchNavigationContext.Provider value={{ entry: null, activation: 0 }}>
+        <ImBotSection targetGroup="cindy" targetApp="feishu" />
+      </SettingsSearchNavigationContext.Provider>,
+    );
+    await act(async () => {});
+    expect(screen.queryByTestId('official-feishu')).toBeNull();
   });
 });
