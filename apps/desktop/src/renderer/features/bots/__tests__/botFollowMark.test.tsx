@@ -285,7 +285,7 @@ it('offers one Cindy across computers without merging a custom namesake or unrel
   expect(matchesTaskCreators(session({ id: 'new-child', deviceLinkDeviceId: 'new-host' }), selected, result.current.index)).toBe(true);
 });
 
-it('keeps detached archived histories visible while hiding archived tasks still owned by a teammate', async () => {
+it('keeps detached histories visible through restore while hiding tasks still owned by a teammate', async () => {
   const { result } = renderHook(useTaskCreatorIndex);
   await act(async () => {});
   const retained = session({
@@ -299,7 +299,10 @@ it('keeps detached archived histories visible while hiding archived tasks still 
     projectDir: '/Users/me/Cindy/owners/ab12/bots/bot-1/workspace',
   });
   expect(matchesTaskCreators(retained, 'none', result.current)).toBe(true);
+  expect(matchesTaskCreators({ ...retained, status: 'active' }, 'none', result.current)).toBe(true);
   expect(matchesTaskCreators(owned, 'none', result.current)).toBe(false);
+  expect(matchesTaskCreators({ ...owned, status: 'active' }, 'none', result.current)).toBe(false);
+  expect(matchesTaskCreators({ ...owned, status: 'active', deviceLinkDeviceId: 'other-device' }, 'none', result.current)).toBe(true);
 });
 
 it('hides retired copies and filters one cloud companion across its old and current computers', async () => {

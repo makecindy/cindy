@@ -310,7 +310,7 @@ function hasPartnerOwnership(
   if (session.createdBySession?.botId) return true;
   const folder = teammateFolderOfProjectPath(sessionProjectDirectory(session));
   if (folder !== null && (includeDefaultWorkspace || folder !== 'cindy-default')
-    && (session.status !== 'archived' || index.has(taskCreatorProjectKey(folder, session.deviceLinkDeviceId)))) return true;
+    && index.has(taskCreatorProjectKey(folder, session.deviceLinkDeviceId))) return true;
   const direct = index.get(taskCreatorSessionKey(session.id, session.deviceLinkDeviceId));
   return Boolean(direct && direct.size > 0);
 }
