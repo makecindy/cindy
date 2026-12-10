@@ -22,6 +22,7 @@ import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   applyRemoteSessionActivity,
   getRemoteSessionActivity,
+  reconcileRemoteLegacyErrorTurn,
   removeRemoteSessionActivityForDevice,
   removeRemoteSessionActivityEntry,
 } from '@/features/device-link/remoteSessionActivityStore';
@@ -820,27 +821,40 @@ describe('sessionAttentionStore and remoteSessionActivityStore 4-hour error TTL'
     expect(ipcClearMock).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])('expires remote errors at the original deadline without a remote clear frame (timestamp=%s)', async (timestamp) => {
+  it.each(['legacy', 'timestamp', 'future'])('expires remote errors at the original deadline without a remote clear frame (%s)', async (source) => {
     const { SESSION_ERROR_ATTENTION_TTL_MS } = await import('@cindy/maker-shared/session-activity');
-    const remainingMs = timestamp ? 60_000 : SESSION_ERROR_ATTENTION_TTL_MS;
+    const remainingMs = source === 'timestamp' ? 60_000 : SESSION_ERROR_ATTENTION_TTL_MS;
+    const firstTurnStartedAt = Date.now() - 1000;
     const activity = {
       sessionId: 'rs-exp',
       phase: 'error',
       attention: true,
       compactDetail: 'boom',
-      ...(timestamp ? { lastActivityAtMs: Date.now() - SESSION_ERROR_ATTENTION_TTL_MS + remainingMs } : {}),
+      ...(source === 'timestamp' ? { lastActivityAtMs: Date.now() - SESSION_ERROR_ATTENTION_TTL_MS + remainingMs } : {}),
+      ...(source === 'future' ? { lastActivityAtMs: Date.now() + 5 * 60 * 60 * 1000 } : {}),
     };
-    applyRemoteSessionActivity('dev-exp', activity);
+    applyRemoteSessionActivity('dev-exp', activity, firstTurnStartedAt);
     expect(getRemoteSessionActivity('rs-exp', 'dev-exp')?.phase).toBe('error');
 
     vi.advanceTimersByTime(remainingMs - 1);
-    applyRemoteSessionActivity('dev-exp', { ...activity, compactDetail: 'replayed error' });
+    applyRemoteSessionActivity('dev-exp', { ...activity, compactDetail: 'replayed error' }, firstTurnStartedAt);
     expect(getRemoteSessionActivity('rs-exp', 'dev-exp')?.phase).toBe('error');
 
     vi.advanceTimersByTime(1);
     expect(getRemoteSessionActivity('rs-exp', 'dev-exp')).toBeUndefined();
-    applyRemoteSessionActivity('dev-exp', activity);
+    applyRemoteSessionActivity('dev-exp', activity, firstTurnStartedAt);
     expect(getRemoteSessionActivity('rs-exp', 'dev-exp')).toBeUndefined();
+
+    if (source === 'legacy') {
+      reconcileRemoteLegacyErrorTurn('dev-exp', {
+        id: 'rs-exp', activeTurnStartedAt: firstTurnStartedAt, lastTurnEndedAt: firstTurnStartedAt + 1,
+      });
+      expect(getRemoteSessionActivity('rs-exp', 'dev-exp')).toBeUndefined();
+      reconcileRemoteLegacyErrorTurn('dev-exp', {
+        id: 'rs-exp', activeTurnStartedAt: Date.now() - 1000, lastTurnEndedAt: Date.now(),
+      });
+      expect(getRemoteSessionActivity('rs-exp', 'dev-exp')?.phase).toBe('error');
+    }
 
     applyRemoteSessionActivity('dev-exp', { ...activity, phase: 'running', attention: false });
     applyRemoteSessionActivity('dev-exp', { ...activity, lastActivityAtMs: undefined });

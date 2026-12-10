@@ -2,8 +2,11 @@ import { useMemo, useSyncExternalStore } from 'react';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import {
   isSessionRightStatusWaitingOrError,
+  reconcileLegacySessionErrorDeadline,
   resolveSessionRightStatus,
-  resolveSessionErrorAttentionExpiryMs,
+  resolveSessionErrorAttentionDeadline,
+  type SessionErrorAttentionDeadline,
+  type SessionInterruptionState,
 } from '@cindy/maker-shared/session-activity';
 import {
   createRemoteAttentionSuppression,
@@ -23,7 +26,7 @@ export interface RemoteSessionActivity {
   workingPhase?: string;
   interactionKind?: string;
   attention: boolean;
-  errorAttentionExpiresAtMs?: number;
+  errorAttention?: SessionErrorAttentionDeadline;
   completionNotification?: 'pending' | 'teammate' | 'silent';
   turnInboxPolicy?: 'silent' | 'notify';
 }
@@ -87,12 +90,12 @@ function scheduleRemoteErrorExpiryTimer(): void {
 
 function syncRemoteErrorExpiry(deviceId: string, sessionId: string, activity: RemoteSessionActivity | undefined): void {
   const key = remoteActionableActivityKey(sessionId, deviceId);
-  if (activity?.phase === 'error' && activity.attention
-    && activity.errorAttentionExpiresAtMs !== undefined && activity.errorAttentionExpiresAtMs > Date.now()) {
+  const expiresAt = activity?.errorAttention?.expiresAtMs;
+  if (activity?.phase === 'error' && activity.attention && expiresAt !== undefined && expiresAt > Date.now()) {
     remoteErrorExpiresAt.set(key, {
       deviceId,
       sessionId,
-      expiresAt: activity.errorAttentionExpiresAtMs,
+      expiresAt,
     });
     scheduleRemoteErrorExpiryTimer();
     return;
@@ -165,7 +168,7 @@ function isPhase(value: unknown): value is RemoteSessionActivityPhase {
 
 function sameActivity(a: RemoteSessionActivity, b: RemoteSessionActivity): boolean {
   return (
-    a.errorAttentionExpiresAtMs === b.errorAttentionExpiresAtMs &&
+    a.errorAttention === b.errorAttention &&
     a.completionToken === b.completionToken &&
     a.turnInboxPolicy === b.turnInboxPolicy &&
     a.phase === b.phase &&
@@ -196,7 +199,7 @@ export function getRemoteSessionActivity(
   if ((activity.phase === 'completed' || activity.phase === 'error') && !activity.attention) {
     return undefined;
   }
-  if (activity.errorAttentionExpiresAtMs !== undefined && activity.errorAttentionExpiresAtMs <= Date.now()) return undefined;
+  if (activity.errorAttention && activity.errorAttention.expiresAtMs <= Date.now()) return undefined;
   return activity;
 }
 
@@ -331,15 +334,15 @@ export function useRemoteSessionActivityRevision(): number {
   return useSyncExternalStore(subscribeRemoteSessionActivity, getRemoteSessionActivityRevision, getRemoteSessionActivityRevision);
 }
 
-export function applyRemoteSessionActivity(deviceId: string, payload: unknown): void {
+export function applyRemoteSessionActivity(deviceId: string, payload: unknown, turnStartedAtMs?: number | null): void {
   if (typeof payload !== 'object' || payload === null) return;
   const p = payload as Record<string, unknown>;
   const sessionId = typeof p.sessionId === 'string' ? p.sessionId : '';
   if (!deviceId || !sessionId || !isPhase(p.phase)) return;
   const attention = p.attention === true;
   const current = activityByDevice.get(deviceId)?.get(sessionId);
-  const errorAttentionExpiresAtMs = p.phase === 'error' && attention
-    ? resolveSessionErrorAttentionExpiryMs(p.lastActivityAtMs, current?.errorAttentionExpiresAtMs)
+  const errorAttention = p.phase === 'error' && attention
+    ? resolveSessionErrorAttentionDeadline({ occurredAtMs: p.lastActivityAtMs, turnStartedAtMs }, current?.errorAttention)
     : undefined;
   const turnInboxPolicy = p.phase === 'completed' && (p.turnInboxPolicy === 'silent' || p.turnInboxPolicy === 'notify')
     ? p.turnInboxPolicy : undefined;
@@ -358,7 +361,7 @@ export function applyRemoteSessionActivity(deviceId: string, payload: unknown): 
     workingPhase: typeof p.workingPhase === 'string' ? p.workingPhase : undefined,
     interactionKind: typeof p.interactionKind === 'string' ? p.interactionKind : undefined,
     attention,
-    ...(errorAttentionExpiresAtMs !== undefined ? { errorAttentionExpiresAtMs } : {}),
+    ...(errorAttention ? { errorAttention } : {}),
     turnInboxPolicy,
     completionNotification: p.completionNotification === 'pending' || p.completionNotification === 'teammate' || p.completionNotification === 'silent' ? p.completionNotification : undefined,
   };
@@ -386,6 +389,21 @@ export function applyRemoteSessionActivity(deviceId: string, payload: unknown): 
   activityMap.set(sessionId, next);
   syncRemoteErrorExpiry(deviceId, sessionId, next);
   emit(deviceId, sessionId);
+}
+
+export function reconcileRemoteLegacyErrorTurn(
+  deviceId: string,
+  session: SessionInterruptionState & { id: string },
+): void {
+  const activities = activityByDevice.get(deviceId);
+  const current = activities?.get(session.id);
+  if (!activities || current?.phase !== 'error' || !current.attention) return;
+  const errorAttention = reconcileLegacySessionErrorDeadline(current.errorAttention, session);
+  if (errorAttention === current.errorAttention) return;
+  const next = { ...current, errorAttention };
+  activities.set(session.id, next);
+  syncRemoteErrorExpiry(deviceId, session.id, next);
+  emit(deviceId, session.id);
 }
 
 export function dropStaleRemoteTerminalActivity(
