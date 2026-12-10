@@ -18571,6 +18571,7 @@
       "credentialSwitchBusy": "Tugas Codex lain masih berjalan, jadi penyedia yang dipilih untuk tugas ini belum bisa diterapkan (proses Codex bersama perlu dimulai ulang). Klik “Coba lagi” setelah tugas tersebut selesai.",
       "accountBoundaryPending": "Cindy sedang mengganti status akun, jadi tugas ini belum bisa dimulai. Tunggu sebentar lalu klik “Coba lagi”; jika terus terjadi, mulai ulang Cindy.",
       "codexThreadStale": "Mode autentikasi Codex berubah: tugas ini tidak bisa dilanjutkan. Buat tugas baru untuk menerapkannya.",
+      "codexStartupAuthBlocked": "Codex tidak dapat dimulai karena sumber model memerlukan otorisasi. Pesan Anda belum terkirim. Pulihkan akses pada komputer atau layanan yang menyediakan model untuk tugas ini, lalu coba lagi.",
       "codexTaskLoginDisconnected": "Login Codex yang dipakai tugas ini terputus. Masuk lagi ke ChatGPT, lalu coba lagi.",
       "codexSharedAuthLinkUnavailable": "Codex di komputer ini sudah login, tetapi tugas ini tidak dapat membaca login tersebut: tautan ke sana tidak bisa dibuat (di Windows biasanya karena izin biasa). Pastikan {{appName}} di komputer ini memiliki izin membuat tautan (di Windows bisa dijalankan sekali sebagai administrator atau aktifkan developer mode), lalu klik 'Coba lagi'. Anda juga bisa klik 'Login ulang ChatGPT' agar Cindy memakai login-nya sendiri untuk menjalankan tugas ini.",
       "codexResumeNotReady": "Codex belum bisa melanjutkan tugas ini sekarang. Coba lagi sebentar lagi",
@@ -22558,6 +22559,9 @@
       "permission": "Menunggu status izin",
       "other": "Eksekusi ditunda"
     },
+    "groupRunPending": "Eksekusi berhasil. Pengiriman ke grup perlu dikonfirmasi. Di komputer yang menjalankannya, buka Otomasi lalu pilih jadwal ini.",
+    "groupRunHistory": "Satu hasil tersimpan di riwayat karena pengiriman ke grup menunggu konfirmasi. Konfirmasi berlaku untuk eksekusi berikutnya.",
+    "groupConfirmOnDevice": "Di {{device}}, buka Otomasi lalu pilih jadwal ini untuk memeriksa grup dan pengirim.",
     "groupConfirm": "Kirim hasil berikutnya ke {{name}}",
     "groupUnavailable": "Hasil tetap disimpan di komputer ini. Periksa koneksi dan akses ke grup Cindy.",
     "groupConfirmChanged": "Automasi atau tautan grupnya berubah. Buka kembali detail untuk mengonfirmasi.",

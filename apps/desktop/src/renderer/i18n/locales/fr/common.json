@@ -18737,6 +18737,7 @@
       "credentialSwitchBusy": "Une autre tâche Codex est toujours en cours d'exécution : le fournisseur de cette tâche ne peut donc pas encore être appliqué (le processus Codex partagé doit redémarrer). Réessayez une fois ces tâches terminées.",
       "accountBoundaryPending": "Cindy est encore en train de changer l'état du compte : cette tâche ne peut donc pas encore démarrer. Patientez un instant, puis cliquez sur Réessayer. Si le problème persiste, redémarrez Cindy.",
       "codexThreadStale": "Le mode d'authentification Codex a changé : cette tâche ne peut pas continuer. Démarrez une nouvelle tâche pour l'appliquer.",
+      "codexStartupAuthBlocked": "Codex n’a pas pu démarrer car la source du modèle nécessite une autorisation. Votre message n’a pas été envoyé. Rétablissez l’accès sur l’ordinateur ou le service qui fournit le modèle de cette tâche, puis réessayez.",
       "codexTaskLoginDisconnected": "La connexion Codex utilisée par cette tâche a été interrompue. Reconnectez-vous à ChatGPT, puis réessayez.",
       "codexSharedAuthLinkUnavailable": "Codex est connecté sur cet ordinateur, mais cette tâche ne peut pas l’utiliser : le lien vers ce compte ne peut pas être créé (avec un profil Windows standard, c’est généralement impossible). Vérifiez que {{appName}} a le droit de créer ce lien sur cet ordinateur (sous Windows, exécutez-le une fois en tant qu’administrateur ou activez le mode développeur), puis cliquez sur « Réessayer ». Vous pouvez aussi cliquer sur « Se reconnecter à ChatGPT » pour que Cindy utilise sa propre connexion pour cette tâche.",
       "codexResumeNotReady": "Codex ne peut pas reprendre cette tâche pour le moment. Réessayez dans un instant.",
@@ -22852,6 +22853,9 @@
       "multiPrompt_one": "Examinez cette automatisation bloquée, trouvez la cause racine et identifiez les solutions disponibles :\n\n{{details}}\n\nVérifiez d’abord l’état actuel et les alternatives disponibles à l’aide des outils d’automatisation, d’utilisation d’abonnement, de fournisseur et de journaux. Présentez un diagnostic clair et des options concises à confirmer en une étape avant de modifier la configuration, changer de modèle ou relancer l’automatisation.",
       "multiPrompt_other": "Examinez ces {{count}} automatisations bloquées, résumez les causes communes et individuelles et identifiez les solutions disponibles :\n\n{{details}}\n\nVérifiez d’abord l’état actuel et les alternatives disponibles à l’aide des outils d’automatisation, d’utilisation d’abonnement, de fournisseur et de journaux. Présentez un diagnostic clair et des options concises à confirmer en une étape avant de modifier la configuration, changer de modèle ou les relancer."
     },
+    "groupRunPending": "Exécution réussie. L’envoi au groupe attend une confirmation. Ouvrez l’automatisation sur l’ordinateur qui l’a exécutée.",
+    "groupRunHistory": "Un résultat est resté dans l’historique en attente de confirmation de l’envoi au groupe. La confirmation vaut pour les prochaines exécutions.",
+    "groupConfirmOnDevice": "Ouvrez cette automatisation sur {{device}} pour vérifier le groupe et l’expéditeur.",
     "groupConfirm": "Envoyer les prochains résultats à {{name}}",
     "groupUnavailable": "Les résultats restent sur cet ordinateur. Vérifiez la connexion au groupe et les droits d’accès.",
     "groupConfirmChanged": "L’automatisation ou son groupe a changé. Rouvrez les détails pour confirmer l’envoi.",

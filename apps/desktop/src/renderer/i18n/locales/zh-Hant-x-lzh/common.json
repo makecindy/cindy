@@ -18478,6 +18478,7 @@
       "credentialSwitchBusy": "Codex 方行於他差事，暫不能依此差事所擇之模型來源而易（須重啟共用之 Codex 後臺程序）。俟其畢，點「再試」即可。",
       "accountBoundaryPending": "Cindy 方易名籍之態，暫不能始此差事。稍候片刻，點「再試」；若屢見之，請重啟 Cindy。",
       "codexThreadStale": "Codex 鑑權之式已易，此差事不能續 —— 請新開差事，方生效。",
+      "codexStartupAuthBlocked": "模型所出未獲授權，Codex 未能啟動，原信未發。請於供此任務模型之電腦或服務復授權，再試。",
       "codexTaskLoginDisconnected": "此務所用 Codex 登入已斷，請復登 ChatGPT 後重試。",
       "codexSharedAuthLinkUnavailable": "本機之 Codex 已登入，而此差事不能讀其登入：指向其之連結建不出來（Windows 常權之下，通常建不了）。請確認此電腦之 {{appName}} 有權建立連結（Windows 上可以管理員之身執行一次，或開啟開發人員模式），而後點「再試」。亦可點「重登 ChatGPT」，使 Cindy 以自有之一份登入行此差事。",
       "codexResumeNotReady": "Codex 暫不能復此差事，請稍後再試",
@@ -22459,6 +22460,9 @@
       "singlePrompt": "請為我查察下述受阻之自動差事，明其緣由與今可用之解法：\n\n自動差事：{{name}}\n{{details}}\n\n請先以自動差事、訂閱用量、供方與日誌諸具核查實況及尚有餘裕之替選；先陳明斷語與建議，列簡目待我一覆確認後，再易設定、換模型之源或重行。",
       "multiPrompt_other": "請為我查察下述 {{count}} 樁受阻之自動差事，綜其共因與各況，並明今可用之解法：\n\n{{details}}\n\n請先以自動差事、訂閱用量、供方與日誌諸具核查實況及尚有餘裕之替選；先陳明斷語與建議，列簡目待我一覆確認後，再易設定、換模型之源或重行。"
     },
+    "groupRunPending": "計畫已執行成功，群組傳送待確認。請在執行電腦的自動化詳情中查看。",
+    "groupRunHistory": "有一次執行的結果因等待群組傳送確認而保留在紀錄中。確認僅適用於之後的執行。",
+    "groupConfirmOnDevice": "請在「{{device}}」上開啟此計畫的自動化詳情，核對群組和傳送身分。",
     "groupConfirm": "確認後，將此計畫的結果發到群組「{{name}}」",
     "groupUnavailable": "結果保留在這台電腦。請檢查群組連線、群內身分與成員狀態。",
     "groupConfirmChanged": "計畫或群組綁定已變更，請重新開啟詳情確認。",

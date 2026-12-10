@@ -18587,6 +18587,7 @@
       "credentialSwitchBusy": "Another Codex session is still running, so the provider for this session can't be applied yet (the shared Codex process needs a restart). Retry after those sessions finish.",
       "accountBoundaryPending": "Cindy is still switching account state, so this session can't start yet. Wait a moment, then press Retry. If this keeps happening, restart Cindy.",
       "codexThreadStale": "Codex auth mode changed — this session can't continue. Start a new session to apply it.",
+      "codexStartupAuthBlocked": "Codex couldn’t start because the model source needs authorization. Your message hasn’t been sent. Restore access on the computer or service that provides this session’s model, then retry.",
       "codexTaskLoginDisconnected": "The Codex login used by this session was disconnected. Sign in to ChatGPT again, then retry.",
       "codexSharedAuthLinkUnavailable": "Codex on this computer is signed in, but this session can’t reach that login: the link to it can’t be created (on Windows a standard account usually can’t create it). Make sure {{appName}} on this computer may create that link (on Windows, run it once as administrator or turn on developer mode), then click “Retry”. You can also click “Sign In to ChatGPT Again” so Cindy uses a sign-in of its own for this session.",
       "codexResumeNotReady": "Codex can't resume this session right now. Try again in a little while.",
@@ -22594,6 +22595,9 @@
       "multiPrompt_one": "Investigate this blocked automation, find the root cause, and identify available fixes:\n\n{{details}}\n\nUse the available automation, subscription usage, provider, and log tools to check current status and healthy alternatives first. Present a clear diagnosis and recommended options so I can confirm in one step before you change automation settings, switch model routes, or re-run it.",
       "multiPrompt_other": "Investigate these {{count}} blocked automations, summarize shared and individual causes, and identify available fixes:\n\n{{details}}\n\nUse the available automation, subscription usage, provider, and log tools to check current status and healthy alternatives first. Present a clear diagnosis and recommended options so I can confirm in one step before you change automation settings, switch model routes, or re-run them."
     },
+    "groupRunPending": "Run succeeded. Group delivery needs confirmation. Open the automation on its computer.",
+    "groupRunHistory": "A result stayed in run history pending group delivery confirmation. Confirmation applies to future runs.",
+    "groupConfirmOnDevice": "Open this automation on {{device}} to check the group and sender.",
     "groupConfirm": "Confirm sending future results to {{name}}",
     "groupUnavailable": "Results stay on this computer. Check the Cindy group connection and member access.",
     "groupConfirmChanged": "The plan or its group binding changed. Reopen details to confirm.",
