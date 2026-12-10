@@ -66,7 +66,8 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
     return () => { for (const unsubscribe of off) unsubscribe(); };
   };
   const desktopLeases = new Map<string, { lease: string; session: string }>();
-  const targetOutboundPeers = new Set<string>();
+  const targetOutboundPeers = new Map<string, { pending: number; accepted: boolean }>();
+  const targetCloseDecisions = new WeakMap<Envelope, boolean>();
   const targetReturnStalled = new Map<string, { generation: number; session: string; since: number }>();
   const pruneStalledPeers = () => {
     for (const [peer, entry] of targetReturnStalled) {
@@ -245,9 +246,20 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
         }
         return accepted;
       }
-      targetOutboundPeers.add(dst);
-      links.noteDeviceLinkLink(dst, 'outbound');
-      return target.openLink(dst, payload, timeoutMs, options);
+      const outbound = targetOutboundPeers.get(dst) ?? { pending: 0, accepted: false };
+      targetOutboundPeers.set(dst, outbound);
+      outbound.pending++;
+      try {
+        links.noteDeviceLinkLink(dst, 'outbound');
+        const accepted = await target.openLink(dst, payload, timeoutMs, options);
+        outbound.accepted = true;
+        return accepted;
+      } finally {
+        outbound.pending--;
+        if (!outbound.pending && !outbound.accepted && targetOutboundPeers.get(dst) === outbound) {
+          targetOutboundPeers.delete(dst);
+        }
+      }
     },
     closeLink: (dst: string, reason: LinkClosePayload['reason'], direction: 'outbound' | 'inbound' = 'outbound') => {
       if (direction !== 'inbound') {
@@ -314,32 +326,24 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
         : target.sendPush(dst, channel, payload, ownerStamp, sendGuard);
     },
   };
-  const targetHasOutbound = (dst: string): boolean =>
-    !links.ownsOutbound(dst)
-    && (targetOutboundPeers.has(dst) || Boolean(target.isLinkReady?.(dst)) || Boolean(target.needsLinkRecovery?.(dst)));
+  const targetIsSuperseded = (dst: string): boolean =>
+    links.ownsOutbound(dst) || (links.ownsInbound(dst) && !targetOutboundPeers.has(dst));
   const shouldSuppressTargetLinkClose = (env: Envelope): boolean => {
     if (env.kind !== 'link-close' || !env.src) return false;
+    const previous = targetCloseDecisions.get(env);
+    if (previous !== undefined) return previous;
     const reason = (env.payload as LinkClosePayload | undefined)?.reason;
-    if (isScopedPeer(env.src)) {
-      return links.ownsInbound(env.src) || (reason === 'transport-timeout' && links.ownsOutbound(env.src));
-    }
-    const hasTargetOutbound = targetHasOutbound(env.src);
-    if (reason === 'transport-timeout') {
-      return links.ownsOutbound(env.src) || (links.ownsInbound(env.src) && !hasTargetOutbound);
-    }
-    if (reason === 'user') {
-      return links.ownsInbound(env.src) && !hasTargetOutbound;
-    }
-    return false;
+    const suppress = (isScopedPeer(env.src) && links.ownsInbound(env.src))
+      || (reason === 'transport-timeout' && targetIsSuperseded(env.src))
+      || (reason === 'user' && links.ownsInbound(env.src) && targetIsSuperseded(env.src));
+    targetCloseDecisions.set(env, suppress);
+    if (reason !== 'transport-timeout') targetOutboundPeers.delete(env.src);
+    return suppress;
   };
   const merged: Pick<PeerLinks, PeerLinkMergedMethod> = {
     onFrame: (cb: (env: Envelope) => unknown) => both(
       () => target.onFrame((env) => {
         if (shouldSuppressTargetLinkClose(env)) return;
-        if (env.kind === 'link-close' && env.src) {
-          const reason = (env.payload as LinkClosePayload | undefined)?.reason;
-          if (reason !== 'transport-timeout') targetOutboundPeers.delete(env.src);
-        }
         return cb(env);
       }),
       () => links.onFrame((env) => {
@@ -351,7 +355,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
     onPeerRouteStateChanged: (cb: (change: DeviceLinkPeerRouteStateChanged) => void) =>
       both(
         () => target.onPeerRouteStateChanged((change) => {
-          if (links.ownsOutbound(change.deviceId)) return;
+          if (targetIsSuperseded(change.deviceId)) return;
           cb(change);
         }),
         () => links.onPeerRouteStateChanged(cb),
@@ -362,6 +366,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
     onPeerSendProgress: (cb: (peer: string) => void) =>
       both(() => target.onPeerSendProgress?.(cb) ?? (() => {}), () => links.onPeerSendProgress(cb)),
     noteRemoteControlDisabled: (deviceId) => {
+      targetOutboundPeers.delete(deviceId);
       targetReturnStalled.delete(deviceId);
       links.noteRemoteControlDisabled(deviceId);
       target.noteRemoteControlDisabled(deviceId);
@@ -389,7 +394,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
     ...delegate(target, OWNED_BY_CONNECTION),
     onPeerTransportReset: (cb: (change: DeviceLinkPeerTransportReset) => void) =>
       target.onPeerTransportReset((change) => {
-        if (links.ownsOutbound(change.deviceId)) return;
+        if (targetIsSuperseded(change.deviceId)) return;
         cb(change);
       }),
     ...perPeer,
@@ -411,12 +416,15 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
         ...delegate(connection, OWNED_BY_CONNECTION),
         onPeerTransportReset: (cb: (change: DeviceLinkPeerTransportReset) => void) =>
           connection.onPeerTransportReset((change) => {
-            if (links.ownsOutbound(change.deviceId)) return;
+            if (targetIsSuperseded(change.deviceId)) return;
             cb(change);
           }),
-        onFrame: (cb) => connection.onFrame(cb),
+        onFrame: (cb) => connection.onFrame((env) => {
+          if (shouldSuppressTargetLinkClose(env)) return;
+          return cb(env);
+        }),
         onPeerRouteStateChanged: (cb) => connection.onPeerRouteStateChanged((change) => {
-          if (links.ownsOutbound(change.deviceId)) return;
+          if (targetIsSuperseded(change.deviceId)) return;
           cb(change);
         }),
         onPeerStreamAccepted: (cb) => connection.onPeerStreamAccepted(cb),

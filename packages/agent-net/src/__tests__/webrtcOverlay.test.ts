@@ -1833,10 +1833,8 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
         available = next;
         for (const cb of [...listeners]) cb(next);
       };
-      let latestEvents: Parameters<AgentNetRtcRuntime['create']>[1] | null = null;
       const createSpy = vi.fn((id: string, events: Parameters<AgentNetRtcRuntime['create']>[1]) => {
         if (!available) throw new Error('RTC_UNAVAILABLE');
-        latestEvents = events;
         return pair.initiatorRuntime.create(id, events);
       });
       const logs: Array<{ level: 'info' | 'warn'; message: string }> = [];
@@ -1876,7 +1874,7 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
       expect(initiator.isActive('peer-mobile')).toBe(true);
 
       setAvailable(false);
-      latestEvents?.closed('suspended');
+      createSpy.mock.lastCall?.[1].closed('suspended');
       await vi.advanceTimersByTimeAsync(10_000);
       expect(initiator.isActive('peer-mobile')).toBe(false);
       expect(createSpy).toHaveBeenCalledTimes(1);
