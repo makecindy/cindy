@@ -923,6 +923,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     broadcastSessionRuntimeProjection,
     agentSwitchDeps,
     performSessionAgentSwitch,
+    releaseProviderGroup: undefined,
     runtimeSelectionRequiresModelWindowConfirmation: result =>
       result.contextWindowConfirmationRequired !== undefined || result.contextTokensForConfirmation !== undefined,
     log: deps.log,

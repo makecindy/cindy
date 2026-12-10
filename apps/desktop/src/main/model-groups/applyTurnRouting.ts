@@ -130,6 +130,7 @@ export interface RunModelGroupBeforeSendPorts {
   }): Promise<{ switched: boolean }>;
   pinLocalSource?(sessionId: string, route: { providerId: string; accountId?: string }): Promise<void> | void;
   releaseLocalProviderGroup?(sessionId: string, providerId: string): Promise<void> | void;
+  releaseForeignProviderGroup?(sessionId: string, target: { agentDeviceId: string | null; providerId: string }): Promise<void> | void;
   writeSwitchNote?(sessionId: string, note: ModelGroupRouteNote, clientId: string): Promise<void>;
   describeCause?(cause: ModelGroupTurnDecisionSwitch['cause'], detail?: ModelGroupTurnSwitchNoteDetail): string;
   commitRoutePick(decisionId: string): void;
@@ -317,6 +318,14 @@ export async function runModelGroupBeforeSend(
           binding: { selection: deferred.selection, pickedKey, options: deferredBindingOptions },
         });
         await ports.settleAppliedChoice?.(sessionId);
+        if (!target.agentDeviceId) {
+          await ports.releaseLocalProviderGroup?.(sessionId, target.providerId);
+        } else {
+          await ports.releaseForeignProviderGroup?.(sessionId, {
+            agentDeviceId: target.agentDeviceId,
+            providerId: target.providerId,
+          });
+        }
         if (decisionId) ports.commitDeferredSelection?.(decisionId);
         return { switched: false };
       }
@@ -448,6 +457,11 @@ export async function runModelGroupBeforeSend(
           if (sameRes.effectiveProviderId) committedProviderId = sameRes.effectiveProviderId;
           if (!switchDecision.target.agentDeviceId) {
             await ports.releaseLocalProviderGroup?.(sessionId, committedProviderId);
+          } else {
+            await ports.releaseForeignProviderGroup?.(sessionId, {
+              agentDeviceId: switchDecision.target.agentDeviceId,
+              providerId: committedProviderId,
+            });
           }
         }
       } else {

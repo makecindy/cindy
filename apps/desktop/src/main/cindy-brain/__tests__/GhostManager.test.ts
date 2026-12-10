@@ -777,8 +777,13 @@ describe('GhostManager · 存量插件一次性迁移(§5 升级无感)', () => 
     const motion = '<svg viewBox="0 0 24 24"><style>@keyframes pulse{to{opacity:.4}}.mark{animation:pulse 1s infinite!important}</style><circle class="mark" r="8" fill="#3b82f6"/></svg>';
     fs.writeFileSync(svgFile, motion);
     const animated = manager.list()[0];
-    const decode = (url: string) => Buffer.from(url.split(',')[1], 'base64').toString();
-    expect(decode(animated.navIconDataUrl!)).toContain('@keyframes pulse');
+    const decode = (url: string) => url.startsWith('data:image/svg+xml;base64,')
+      ? Buffer.from(url.split(',')[1], 'base64').toString()
+      : decodeURIComponent(url.slice('data:image/svg+xml,'.length));
+    const playback = decode(animated.navIconDataUrl!);
+    expect(playback).toContain('@keyframes pulse');
+    expect(playback).toContain('animation:pulse 1s 1!important');
+    expect(animated.navIconPlaybackDurationMs).toBe(1000);
     const paused = decode(animated.navIconStaticDataUrl!);
     expect(paused).not.toContain('@keyframes');
     expect(paused).toContain('animation:none!important');
@@ -789,14 +794,25 @@ describe('GhostManager · 存量插件一次性迁移(§5 升级无感)', () => 
     fs.writeFileSync(svgFile, dynamic);
     const variableMotion = manager.list()[0];
     expect(decode(variableMotion.navIconStaticDataUrl!)).not.toContain('@keyframes');
-    expect(decode(variableMotion.navIconDataUrl!)).toContain('@keyframes pulse');
+    expect(variableMotion.navIconDataUrl).toBe(variableMotion.navIconStaticDataUrl);
+    expect(variableMotion.navIconPlaybackDurationMs).toBeUndefined();
     const mixedSelectors = motion.replace('.mark{animation:pulse 1s infinite!important}',
       '.mark{animation-name:pulse;animation-iteration-count:infinite}svg .mark{animation-duration:1s}');
     fs.writeFileSync(svgFile, mixedSelectors);
     const mixedMotion = manager.list()[0];
     expect(decode(mixedMotion.navIconDataUrl!)).toContain('svg .mark{animation-duration:1s}');
+    expect(decode(mixedMotion.navIconDataUrl!)).toContain('animation-iteration-count:1');
+    expect(mixedMotion.navIconPlaybackDurationMs).toBe(1000);
     expect(decode(mixedMotion.navIconStaticDataUrl!)).not.toContain('@keyframes');
     expect(decode(mixedMotion.navIconStaticDataUrl!)).toContain('animation:none!important');
+    const multiple = motion.replace('pulse 1s infinite!important', 'pulse 1s steps(2, end) 5, pulse 0.5s 0.2s infinite')
+      .replace('r="8"', 'r="8" style="animation-iteration-count:3, .5!important;animation-delay:125ms, -100ms"');
+    fs.writeFileSync(svgFile, multiple);
+    const multiMotion = manager.list()[0];
+    expect(decode(multiMotion.navIconDataUrl!)).toContain('pulse 1s steps(2, end) 1, pulse 0.5s 0.2s 1');
+    expect(decode(multiMotion.navIconDataUrl!)).toContain('animation-iteration-count:1, .5!important');
+    expect(decode(multiMotion.navIconStaticDataUrl!)).toContain('animation-iteration-count:3, .5!important');
+    expect(multiMotion.navIconPlaybackDurationMs).toBe(1200);
     const unusedKeyframes = motion.replace('.mark{animation:pulse 1s infinite!important}', '.mark{animation:none;animation-duration:1s}');
     fs.writeFileSync(svgFile, unusedKeyframes);
     expect(manager.list()[0].navIconStaticDataUrl).toBeUndefined();

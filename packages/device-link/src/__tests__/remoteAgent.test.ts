@@ -50,6 +50,37 @@ describe('shared image request', () => {
   });
 });
 
+describe('remote decisions request', () => {
+  const start = {
+    op: 'decisions', action: 'start', requestId: runId, providerId: 'openai',
+    model: 'gpt-6-luna', questions: { q: { type: 'noul', instructions: 'Check' } }, state: { text: 'hello' },
+  };
+
+  it('parses list, start, read, release requests and bounds sizes', () => {
+    expect(parseRemoteAgentRequest({ op: 'decisions', action: 'list' })).toEqual({ op: 'decisions', action: 'list' });
+    expect(parseRemoteAgentRequest({ ...start, extraField: 'ignored' })).toEqual(start);
+    expect(parseRemoteAgentRequest({ op: 'decisions', action: 'read', requestId: runId })).toEqual({ op: 'decisions', action: 'read', requestId: runId });
+    expect(parseRemoteAgentRequest({ op: 'decisions', action: 'read', requestId: runId, relay: 'a'.repeat(32) }))
+      .toEqual({ op: 'decisions', action: 'read', requestId: runId, relay: 'a'.repeat(32) });
+    expect(parseRemoteAgentRequest({ op: 'decisions', action: 'release', requestId: runId })).toEqual({ op: 'decisions', action: 'release', requestId: runId });
+    expect(parseRemoteAgentRequest({ op: 'decisions', action: 'release', requestId: runId, relay: 'b'.repeat(32) }))
+      .toEqual({ op: 'decisions', action: 'release', requestId: runId, relay: 'b'.repeat(32) });
+    expect(() => parseRemoteAgentRequest({ op: 'decisions', action: 'read', requestId: runId, relay: '../bad' })).toThrow('REMOTE_AGENT_INVALID');
+    expect(() => parseRemoteAgentRequest({ op: 'decisions', action: 'release', requestId: runId, relay: 'short' })).toThrow('REMOTE_AGENT_INVALID');
+    expect(() => parseRemoteAgentRequest({ ...start, questions: {} })).toThrow('REMOTE_AGENT_INVALID');
+    expect(() => parseRemoteAgentRequest({ ...start, state: null })).toThrow('REMOTE_AGENT_INVALID');
+    expect(() => parseRemoteAgentRequest({ ...start, state: 'x'.repeat(98_305) })).toThrow('REMOTE_AGENT_INVALID');
+    expect(() => parseRemoteAgentRequest({ ...start, reshareKey: 'a'.repeat(32) })).toThrow('REMOTE_AGENT_INVALID');
+  });
+
+  it('parses optional decisions capability on caps', () => {
+    const caps = { version: 1, maxRuns: 10, uploadChunkBytes: 1024, maxPayloadBytes: 8192 };
+    expect(parseRemoteAgentCaps(caps).decisions).toBeUndefined();
+    expect(parseRemoteAgentCaps({ ...caps, decisions: true }).decisions).toBe(true);
+    expect(parseRemoteAgentCaps({ ...caps, decisions: 'true' }).decisions).toBeUndefined();
+  });
+});
+
 it('preserves optional direct-switch generations and accepts legacy requests', () => {
   const request = { op: 'direct-switch', sessionId: 'task' };
   expect(parseRemoteAgentRequest(request)).toEqual(request);
