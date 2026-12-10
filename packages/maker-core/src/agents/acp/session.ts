@@ -2341,7 +2341,10 @@ export class AcpSession {
           ? 'The plugin engine account has reached its usage limit.'
           : 'The plugin engine service is currently overloaded.'),
         reason: classified.kind === 'usage-limit' ? 'acp-usage-limit' : 'acp-overloaded',
-        signals: acpCindyErrorSignals(classified),
+        signals: {
+          ...acpCindyErrorSignals(classified),
+          ...(classified.kind === 'usage-limit' && this.providerId ? { providerId: this.providerId } : {}),
+        },
       };
     }
     return { error: error instanceof Error ? error.message : String(error), reason: 'acp-request-failed' };

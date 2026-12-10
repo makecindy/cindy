@@ -4299,7 +4299,7 @@ const SWITCH_WINDOWS = { big: 200_000, small: 100_000, 'big-alternate': 300_000,
 const switchModel = id => ({ id, efforts: [], defaultEffort: null, supportsFastMode: false });
 const switchViews = agent => [{ id: 'prov-a', connected: true, agents: [agent], source: 'user',
   routing: { [agent]: {} }, models: { [agent]: ['big', 'small'].map(switchModel) } }];
-async function modelChangeRuntime(t, { agent = 'claude-code', queue = {}, log = {} } = {}) {
+async function modelChangeRuntime(t, { agent = 'claude-code', queue = {}, log = {}, modelGroups } = {}) {
   t = lifoCleanup(t);
   const SWITCH_VIEWS = switchViews(agent);
   const db = await recoveryDatabase(t);
@@ -4337,6 +4337,7 @@ async function modelChangeRuntime(t, { agent = 'claude-code', queue = {}, log = 
     contextWindowBudgetChangesEffectiveWindow: ({ previous, next }) => previous !== next,
     codexProxyAuthInjectionState: () => null,
     inputQueue: h.queue,
+    modelGroups,
     log: { debug() {}, info() {}, warn() {}, error() {}, ...log },
   });
   const createTask = id => new OwnerSessionStorage({ db: () => getCurrentDbClientSnapshot().client }).create({
@@ -4875,12 +4876,10 @@ test('model change at send: the context rollover resumes a released Pi task to r
     'the released runtime is resumed to read its window');
 });
 
-test('switching to and from a plugin engine follows live plugin engine admission on the Host', async t => {
+async function declarePluginEngineFixture(t, { id = 'dsh-acp', name = 'DeepSeek ACP', harness = 'dsh', model = 'deepseek-v4' } = {}) {
   const { configurePluginHarnessRegistry, reconcilePluginHarnesses } = await import('../../../desktop/src/main/cindy-brain/pluginHarnesses.ts');
   const { validateGhostManifest } = await import('../../../desktop/src/shared/ghost.ts');
   const { installedGhostStoragePart } = await import('../../../desktop/src/shared/pluginIdentity.ts');
-  const r = await modelChangeRuntime(t);
-  await r.createTask('switch-to-acp');
   let listedGhosts = [];
   let availability = {};
   configurePluginHarnessRegistry({
@@ -4898,21 +4897,40 @@ test('switching to and from a plugin engine follows live plugin engine admission
   });
 
   const parsed = validateGhostManifest({
-    schemaVersion: 3, minCindyVersion: '0.1.61', id: 'dsh-acp', name: 'DeepSeek ACP', version: '1.0.0', entry: 'main.js',
+    schemaVersion: 3, minCindyVersion: '0.1.61', id, name, version: '1.0.0', entry: 'main.js',
     node: { entry: 'worker.js', protocol: 'json-rpc-stdio', entries: ['acp.js'] },
-    harnesses: [{ id: 'dsh', name: 'DeepSeek Harness', protocol: 'acp', entry: 'acp.js' }],
+    harnesses: [{ id: harness, name, protocol: 'acp', entry: 'acp.js' }],
   });
   if (!parsed.ok) throw new Error(parsed.reason);
   const ghost = {
     manifest: parsed.manifest,
-    dir: path.join(os.tmpdir(), 'fixture-dsh-acp'),
+    dir: path.join(os.tmpdir(), `fixture-${id}`),
     enabled: true,
     approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' },
-    approvedHarnesses: ['dsh'],
+    approvedHarnesses: [harness],
     approvedNode: true,
   };
   const ghostKey = installedGhostStoragePart(ghost);
-  const acpProviderId = `acp-plugin:${ghostKey}:dsh`;
+  const providerId = `acp-plugin:${ghostKey}:${harness}`;
+  const enable = () => {
+    listedGhosts = [ghost];
+    availability = {
+      [ghostKey]: {
+        harnesses: [{
+          id: harness, available: true, version: '0.3.0',
+          models: [{ id: model, name: model, efforts: ['low', 'high'], defaultEffort: 'high' }],
+        }],
+      },
+    };
+    reconcilePluginHarnesses(listedGhosts);
+  };
+  return { providerId, enable };
+}
+
+test('switching to and from a plugin engine follows live plugin engine admission on the Host', async t => {
+  const r = await modelChangeRuntime(t);
+  await r.createTask('switch-to-acp');
+  const { providerId: acpProviderId, enable } = await declarePluginEngineFixture(t);
 
   await assert.rejects(r.selection.switchAgent({
     sessionId: 'switch-to-acp', targetAgentKind: 'acp', model: 'deepseek-v4',
@@ -4921,16 +4939,7 @@ test('switching to and from a plugin engine follows live plugin engine admission
   assert.equal(r.row('switch-to-acp').agent_kind, 'cc');
   assert.equal(r.selection.projectIntent('switch-to-acp') ?? null, null);
 
-  listedGhosts = [ghost];
-  availability = {
-    [ghostKey]: {
-      harnesses: [{
-        id: 'dsh', available: true, version: '0.3.0',
-        models: [{ id: 'deepseek-v4', name: 'DeepSeek V4', efforts: ['low', 'high'], defaultEffort: 'high' }],
-      }],
-    },
-  };
-  reconcilePluginHarnesses(listedGhosts);
+  enable();
 
   const pickedAcp = await r.selection.switchAgent({
     sessionId: 'switch-to-acp', targetAgentKind: 'acp', model: 'deepseek-v4',
@@ -4961,6 +4970,69 @@ test('switching to and from a plugin engine follows live plugin engine admission
   });
   assert.equal(r.h.maker.sessions.get('switch-to-acp').agentKind, 'claude-code');
   assert.equal(r.row('switch-to-acp').agent_kind, 'cc');
+});
+
+test('model group quota failover keeps the later ACP error bound to its own receipt', async t => {
+  const id = 'fb-0218-quota-failover';
+  const model = 'synthetic-agy-model';
+  const { providerId, enable } = await declarePluginEngineFixture(t, {
+    id: 'cindy-antigravity-acp', name: 'Antigravity', harness: 'agy', model,
+  });
+  enable();
+  const candidate = { agentKind: 'acp', agentDeviceId: null, providerId, model, effort: null, fastMode: false };
+  const diagnostics = [];
+  const log = Object.fromEntries(['debug', 'info', 'warn', 'error'].map(level =>
+    [level, (message, fields) => diagnostics.push([message, fields])]));
+  const r = await modelChangeRuntime(t, {
+    agent: 'pi',
+    log,
+    queue: { log, readModelGroupAutoSwitchMode: async () => 'enabled' },
+    modelGroups: {
+      projectBinding: () => null,
+      readBeforeSendSessionRow: async () => null,
+      readFallbackCandidate: async (_id, current) => ({ candidate: current.providerId === 'prov-a' ? candidate : null }),
+    },
+  });
+  await r.createTask(id);
+  const emit = (session, type, data) => session.emit({
+    type, data, source: session.agentKind,
+    sessionTurnGeneration: session.generation, sessionInstanceId: session.instanceId,
+  });
+  await r.h.queue.enqueue(id, { clientId: 'first-attempt', text: 'first' });
+  await waitFor(() => r.h.maker.getSession(id)?.sent.length === 1);
+  const first = r.h.maker.getSession(id);
+  assert.equal(first.options.providerId, 'prov-a');
+  emit(first, 'error', { message: 'Source A quota exhausted', reason: 'provider_quota_limit', isTerminal: true });
+  await waitFor(() => r.row(id).provider_id === providerId
+    && (r.h.maker.getSession(id)?.sent.length || !r.h.queue.isTurnRunning(id)))
+    .catch(() => assert.fail(JSON.stringify(diagnostics)));
+  if (!r.h.maker.getSession(id)?.sent.length) await r.h.queue.enqueue(id, { clientId: 'success-attempt', text: 'success' });
+  await waitFor(() => r.h.maker.getSession(id)?.options.providerId === providerId && r.h.maker.getSession(id)?.sent.length);
+  const acp = r.h.maker.getSession(id);
+  emit(acp, 'text', { text: 'Synthetic success', isFinal: true });
+  emit(acp, 'done', { stopReason: 'end_turn' });
+  await waitFor(() => !r.h.queue.isTurnRunning(id));
+  await r.h.queue.enqueue(id, { clientId: 'next-attempt', text: 'next' });
+  await waitFor(() => r.h.maker.getSession(id)?.options.providerId === providerId && r.h.maker.getSession(id)?.sent.at(-1)?.endsWith('next'));
+  const next = r.h.maker.getSession(id);
+  const usageResetAt = 1_900_000_000_000;
+  setSessionProvider(id, 'prov-a');
+  emit(next, 'error', { message: 'Individual quota reached.', reason: 'acp-usage-limit', isTerminal: true,
+    providerId: next.options.providerId, usageResetAt });
+  const live = r.h.events.find(event => event.type === 'error' && event.sessionId === id && event.event.data?.reason === 'acp-usage-limit');
+  assert.ok(live?.event.data.errorInstanceId);
+  const matchingReceipt = () => r.h.events.find(event => event.type === 'error_persisted' && event.sessionId === id
+    && event.errorInstanceId === live.event.data.errorInstanceId);
+  await waitFor(matchingReceipt);
+  const receipt = matchingReceipt();
+  assert.ok(receipt?.persistId);
+  const row = r.db.db.prepare("SELECT content FROM messages WHERE session_id = ? AND client_id = ? AND role = 'error'")
+    .get(id, receipt.persistId);
+  const stored = JSON.parse(row.content);
+  t.diagnostic(JSON.stringify({ sessionId: id, errorInstanceId: live.event.data.errorInstanceId, persistId: receipt.persistId,
+    requestProviderId: next.options.providerId, liveProviderId: live.event.data.providerId, historyProviderId: stored.providerId,
+    usageResetAt: stored.usageResetAt }));
+  assert.deepEqual([live.event.data.providerId, stored.providerId, stored.usageResetAt], [providerId, providerId, usageResetAt]);
 });
 
 test('model change at send: an engine pick that cannot land lets the send go on, and lands on a later send', { timeout: 30_000 }, async t => {

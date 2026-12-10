@@ -4,6 +4,17 @@ import {
   isProviderSafetyRefusalError,
   readProviderAccountLimitCode,
 } from '@cindy/maker-shared/error-redaction';
+import { pluginEngineKeyFromProviderId } from './pluginEngines.js';
+
+export function readAcpUsageLimitAttribution(data: unknown): { providerId?: string; usageResetAt?: number } {
+  const detail = asRecord(data);
+  if (detail?.reason !== 'acp-usage-limit') return {};
+  const { providerId, usageResetAt } = detail;
+  return {
+    ...(typeof providerId === 'string' && pluginEngineKeyFromProviderId(providerId) ? { providerId } : {}),
+    ...(typeof usageResetAt === 'number' && Number.isSafeInteger(usageResetAt) && usageResetAt > 0 ? { usageResetAt } : {}),
+  };
+}
 
 export interface UsageLimitRecoveryHint {
   resetAtMs: number | null;

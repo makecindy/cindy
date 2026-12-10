@@ -14,6 +14,13 @@ export type ChatErrorExplainKind =
 
 const CINDY_GATEWAY_NAME_RE = /^cindy(?:\s+ai)?(?:\s*·.*)?$/i;
 
+export function formatUsageLimitResetAt(resetAtMs: number | null | undefined, locale?: string): string | null {
+  if (!resetAtMs || !Number.isFinite(resetAtMs)) return null;
+  const date = new Date(resetAtMs);
+  if (!Number.isFinite(date.getTime())) return null;
+  return new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(date);
+}
+
 export function resolveExternalErrorProviderName({
   providerId,
   providerName,

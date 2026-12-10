@@ -4325,6 +4325,50 @@ describe('makerChatStore text delta batching', () => {
     });
   });
 
+  it('keeps ACP quota attribution only for the matching Host error instance', () => {
+    Object.assign(window.electronAPI, { hostClientMode: true });
+    const message = 'Individual quota reached.';
+    const providerId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const usageResetAt = 1_900_000_000_000;
+    const version = (sequence: number) => ({ host: 'fixture', sequence });
+    onEvent?.({ sessionId: SESSION_ID, event: { type: 'error',
+      data: { isTerminal: true, message, reason: 'acp-usage-limit', providerId, usageResetAt,
+        errorInstanceId: 'first', hostProjectionVersion: version(1) } } });
+    onInputProjection?.({ ...projection(SESSION_ID, { error: message }), errorInstanceId: 'first',
+      errorPersistId: 'row-a', hostProjectionVersion: version(2) });
+    expect(makerChatStore.getLightSnapshot(SESSION_ID)).toMatchObject({
+      errorReason: 'acp-usage-limit', errorSourceProviderId: providerId, usageLimitRecovery: { resetAtMs: usageResetAt },
+    });
+    onInputProjection?.({ ...projection(SESSION_ID, { error: message }), errorInstanceId: 'second',
+      errorReason: 'acp-usage-limit', errorPersistId: 'row-b', hostProjectionVersion: version(3) });
+    expect(makerChatStore.getLightSnapshot(SESSION_ID)).toMatchObject({
+      errorSourceProviderId: undefined, usageLimitRecovery: { resetAtMs: null },
+    });
+  });
+
+  it.each(['structured', 'relative'] as const)('retains the original %s ACP quota hint after a Device Link projection', (reset) => {
+    Object.assign(window.electronAPI, { hostClientMode: true });
+    remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
+    vi.setSystemTime(Date.UTC(2026, 11, 10, 12));
+    const message = 'Individual quota reached. Try again in 1h';
+    const reason = 'acp-usage-limit';
+    const providerId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const errorInstanceId = 'remote-error';
+    const resetAtMs = Date.now() + (reset === 'structured' ? 2 : 1) * 3_600_000;
+    const expected = { errorSourceProviderId: providerId, usageLimitRecovery: { resetAtMs } };
+    const send = (channel: string, payload: unknown) => onRemotePush?.({ deviceId: 'device-1', channel, payload });
+    send('maker:event', { sessionId: SESSION_ID, event: { type: 'error', data: {
+      isTerminal: true, message, reason, providerId, errorInstanceId,
+      ...(reset === 'structured' ? { usageResetAt: resetAtMs } : {}),
+    } } });
+    expect(makerChatStore.getSnapshot(SESSION_ID).errorInstanceId).toBeUndefined();
+    expect(makerChatStore.getLightSnapshot(SESSION_ID)).toMatchObject(expected);
+
+    vi.setSystemTime(Date.now() + 15 * 60_000);
+    send('maker:input:projection', { ...projection(SESSION_ID, { error: message, errorReason: reason }), errorInstanceId });
+    expect(makerChatStore.getLightSnapshot(SESSION_ID)).toMatchObject(expected);
+  });
+
   async function closeSameTextErrorBeforeItPersists(
     message: string,
     extra: Partial<AgentInputProjection> = {},

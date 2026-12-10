@@ -160,6 +160,7 @@ interface UseCCAgentChatReturn {
   updateSystemCardData: (clientId: string, patch: Record<string, unknown>) => void;
   error: string | null;
   usageLimitRecovery: UsageLimitRecoveryHint | null;
+  errorSourceProviderId?: string;
   errorReason: string | null;
   reconnectHandoff?: ChatMessage['reconnectHandoff'];
   toolLoop: ToolLoopErrorDetails | null;
@@ -848,6 +849,7 @@ export function useCCAgentChat(
     updateSystemCardData,
     error: lightState.error ?? lightState.recoverableError,
     usageLimitRecovery: lightState.error ? (lightState.usageLimitRecovery ?? null) : null,
+    errorSourceProviderId: lightState.error ? lightState.errorSourceProviderId : undefined,
     errorReason:
       lightState.error != null
         ? (lightState.errorReason ?? null)
