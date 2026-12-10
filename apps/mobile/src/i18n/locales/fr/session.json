@@ -64,7 +64,48 @@
     },
     "urlPlaceholder": "Lien de PR GitHub ou de MR GitLab",
     "moveUp": "Monter",
-    "strip": "PR liées à cette tâche"
+    "strip": "PR liées à cette tâche",
+    "capsule": {
+      "short": {
+        "failed": "Vérifications en échec",
+        "conflict": "Conflits à résoudre",
+        "pending": "Vérifications en cours",
+        "passed": "Vérifications réussies",
+        "open": "Ouverte",
+        "draft": "Brouillon",
+        "unavailable": "Statut non chargé",
+        "merged": "Fusionnée",
+        "closed": "Fermée"
+      },
+      "pendingProgress": "Vérifications {{completed}}/{{total}}",
+      "all": {
+        "failed": "Toutes en échec",
+        "conflict": "Toutes avec conflits",
+        "pending": "Vérifications en cours",
+        "passed": "Toutes réussies",
+        "open": "Toutes ouvertes",
+        "draft": "Tous brouillons",
+        "unavailable": "Statut pas encore chargé",
+        "merged": "Toutes fusionnées",
+        "closed": "Toutes fermées"
+      },
+      "count": {
+        "failed": "{{count}} en échec",
+        "conflict": "{{count}} avec conflits",
+        "pending": "{{count}} en cours",
+        "passed": "{{count}} réussies",
+        "open": "{{count}} ouvertes",
+        "draft": "{{count}} brouillons",
+        "unavailable": "{{count}} sans statut",
+        "merged": "{{count}} fusionnées",
+        "closed": "{{count}} fermées"
+      },
+      "accessibilityLabel_one": "{{count}} PR, {{summary}}",
+      "accessibilityLabel_other": "{{count}} PR, {{summary}}",
+      "accessibilityLabel_many": "{{count}} PR, {{summary}}",
+      "expandHint": "Déploie les cartes PR",
+      "collapse": "Réduire les cartes PR"
+    }
   },
   "paneResize": {
     "label": "Largeur des colonnes",
@@ -567,6 +608,9 @@
     "removeRecentDirConfirm": "Retirer « {{name}} » de la liste des dossiers récents de cet ordinateur ? Les tâches et fichiers ne seront pas supprimés.",
     "removeRecentDirAction": "Retirer",
     "removeRecentDirFailed": "Impossible de retirer le dossier récent",
+    "projectListIncomplete": "La liste des projets est peut-être incomplète",
+    "projectListRetry": "Réessayer",
+    "projectListRetryLabel": "Recharger la liste des projets",
     "recentDirRemoved": "Retiré des dossiers récents"
   },
   "menu": {
@@ -787,6 +831,7 @@
     "legacyPlanRecovery": "Cet ordinateur ne peut pas restaurer les messages enregistrés en mode Plan. Désactivez le mode Plan ou mettez à jour Cindy sur l'ordinateur, puis réessayez.",
     "creationRecoveryRequired": "Relancez la création de cette tâche avant de supprimer son premier message. Ce message conserve les informations de récupération de vos messages suivants.",
     "confirmationRequired": "Cet ordinateur ne peut pas confirmer la réception du message. Vérifiez son historique ou mettez à jour Cindy avant de réessayer.",
+    "maintenanceRetry": "La machine prépare une maintenance. Votre brouillon est conservé. Réessayez plus tard.",
     "profileInUseByDesktop": "Ces données sont utilisées par l’application de bureau Cindy qui s’exécute seule. Quittez-la, puis renvoyez le message.",
     "taskInactive": "Cette tâche ne peut pas recevoir de messages pour le moment.",
     "inputNotSupported": "Cet ordinateur ne prend pas en charge l’envoi de ce type de message à cette tâche.",

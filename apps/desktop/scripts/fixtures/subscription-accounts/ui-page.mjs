@@ -13,6 +13,7 @@ export default {
   notCovered:
     'Real browser sign-in, credentials, native CLI processes or transport; fixture supplies account metadata only',
   cases: {
+    'plugin-engine-quota-timeout': { about: 'Cached quota, an inline timeout and a pending retry on the affected account' },
     'plugin-engine-retry': { about: 'An identity-only plugin remains unavailable on the first retry and recovers on the second' },
     'plugin-engine-read-only': { about: 'A cached plugin account with unconfirmed status and no active retry' },
     'existing-login': { about: 'Add-account split action and a verified login on the executing computer' },
@@ -63,6 +64,18 @@ export default {
       return;
     }
     await page.getByTestId('subscription-accounts').waitFor();
+    if (ui.case === 'plugin-engine-quota-timeout') {
+      await expandAccounts(page);
+      const row = page.getByTestId('subscription-account').nth(1);
+      await row.getByText(await ui.t('subscriptionAccounts.usageTimedOut')).waitFor();
+      await row.getByTestId('subscription-account-usage').waitFor();
+      await ui.capture('timeout');
+      await row.getByRole('button', { name: await ui.t('commonUi.retry'), exact: true }).click();
+      await row.getByText(await ui.t('subscriptionAccounts.readingUsage')).waitFor();
+      await row.getByTestId('subscription-account-usage').waitFor();
+      await ui.capture('reading');
+      return;
+    }
     if (ui.case === 'plugin-engine-read-only') {
       const row = page.getByTestId('subscription-account');
       await row.getByText(await ui.t('subscriptionAccounts.statusUnconfirmed'), { exact: true }).waitFor();

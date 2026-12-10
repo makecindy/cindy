@@ -30,6 +30,12 @@ export default {
     'cleanup-urgent': {
       about: 'L2 severe clutter red dot on capsule, AI cleanup confirmation pane, and 7-day snooze',
     },
+    'existing-worktree': {
+      about: 'Existing worktree capsule and popover active banner with return-to-main action',
+    },
+    'oneoff-worktree': {
+      about: 'One-off dashed worktree capsule and popover cancel/promote actions',
+    },
     'old-host': { about: 'Old controlled host hides sync header and remote group' },
   },
   async check(page, ui) {
@@ -53,6 +59,30 @@ export default {
       await page.getByTestId('workspace-cleanup-entry').click();
       await page.getByTestId('start-ai-cleanup-btn').click();
       await page.getByTestId('cleanup-handoff').waitFor();
+      return;
+    }
+
+    if (ui.case === 'existing-worktree') {
+      assert.equal(await trigger.getAttribute('data-worktree-mode'), 'existing');
+      assert.equal(await page.getByTestId('create-agent-worktree-exit').count(), 0);
+      await trigger.click();
+      await page.getByTestId('worktree-existing-active-banner').waitFor();
+      await ui.capture('existing-popover');
+      await page.getByTestId('worktree-return-to-main-btn').click();
+      assert.equal(await trigger.getAttribute('data-worktree-mode'), 'main');
+      await page.getByTestId('worktree-existing-active-banner').waitFor({ state: 'hidden' });
+      await ui.capture('returned-main');
+      return;
+    }
+
+    if (ui.case === 'oneoff-worktree') {
+      assert.equal(await trigger.getAttribute('data-worktree-mode'), 'oneoff');
+      assert.equal(await page.getByTestId('create-agent-worktree-exit').count(), 0);
+      await trigger.click();
+      await page.getByTestId('worktree-cancel-oneoff-btn').waitFor();
+      await ui.capture('oneoff-popover');
+      await page.getByTestId('worktree-cancel-oneoff-btn').click();
+      assert.equal(await trigger.getAttribute('data-worktree-mode'), 'main');
       return;
     }
 

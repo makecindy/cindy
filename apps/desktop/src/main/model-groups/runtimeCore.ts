@@ -17,6 +17,7 @@ import { createSshModelGroupSupport } from './sshFilter.js';
 import { readModelGroupsConfigForSelected, setModelGroupSourceCatalog } from './store.js';
 import {
   computeModelGroupSwitchOffer,
+  type ExhaustedProviderGroupScope,
   type ModelGroupRecoveryRequest,
   type ModelGroupSwitchOfferHint,
   type ModelGroupSwitchOfferSessionRow,
@@ -75,6 +76,16 @@ export interface ModelGroupRuntimePorts {
   readSession(sessionId: string): Promise<ModelGroupSwitchOfferSessionRow | null>;
   isShared(sessionId: string): boolean;
   hasGoal(sessionId: string): Promise<boolean>;
+  readProviderGroupBinding?(sessionId: string): {
+    providerId: string;
+    memberKey: string;
+    groupDeviceId?: string | null;
+  } | null;
+  localDeviceId?(): string | null;
+  readExhaustedProviderGroup?(
+    sessionId: string,
+    current: { agentDeviceId?: string; providerId: string },
+  ): Promise<ExhaustedProviderGroupScope | null> | ExhaustedProviderGroupScope | null;
   now?(): number;
 }
 
@@ -313,6 +324,9 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
       context?: ModelGroupResolveRequest['context'],
       options?: { sshHostId?: string; cachedQuota?: boolean; freshQuota?: boolean },
     ) => resolver.candidateFacts(route, context, { ...options, freshQuota: options?.freshQuota ?? true }),
+    ...(ports.readProviderGroupBinding ? { readProviderGroupBinding: ports.readProviderGroupBinding } : {}),
+    ...(ports.localDeviceId ? { localDeviceId: ports.localDeviceId } : {}),
+    ...(ports.readExhaustedProviderGroup ? { readExhaustedProviderGroup: ports.readExhaustedProviderGroup } : {}),
     now,
   };
 
@@ -341,6 +355,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
           return readModelGroupsConfigForSelected();
         },
         candidateFacts: (route, context, options) => resolver.candidateFacts(route, context, options),
+        pickWithRouteState: (input) => resolver.pickWithRouteState(input),
         now,
       },
       sessionId,

@@ -5225,7 +5225,10 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
 
   const REOPEN_FEATURES = [HOOK_FEATURE_TURN_REOPEN];
 
-  async function failOneTask(opts?: { features?: readonly string[] }) {
+  async function failOneTask(opts?: {
+    features?: readonly string[];
+    dispatchOverrides?: Partial<TaskDispatchPayload>;
+  }) {
     const cr = continuationRunner();
     const sig = signalSource();
     const c = collector();
@@ -5237,7 +5240,7 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
       subscribeUiTurnUndispatched: sig.subscribeUndispatched,
     });
     d.onConnected('conn-1', c.send, opts?.features ?? REOPEN_FEATURES);
-    d.handleDispatch('conn-1', dispatch(), c.send);
+    d.handleDispatch('conn-1', dispatch(opts?.dispatchOverrides), c.send);
     await tick();
     const sessionId = c.last('task.ack')!.payload.sessionId!;
     cr.finish({ status: 'error', finalText: '', errorMessage: 'boom' });
@@ -5284,6 +5287,71 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
     expect(end.status).toBe('ok');
     expect(end.finalText).toBe('这次成了');
     expect(c.ofType('turn.end').filter((m) => m.payload.requestId === 'req-1')).toHaveLength(1);
+  });
+
+  it.each([true, false])('官方飞书续跑保留 Markdown 兼容帧并按协商显示计划面板 (%s)', async (negotiated) => {
+    vi.useFakeTimers();
+    try {
+      const { cr, sig, c, d, sessionId } = await failOneTask({
+        features: [...REOPEN_FEATURES, HOOK_FEATURE_MESSAGE_OPS, ...(negotiated ? ['feishu-progress-ops-v1'] : [])],
+        dispatchOverrides: { externalKey: 'feishu:dm:cli_app:ou_user:g1', source: { im: 'feishu' } },
+      });
+      sig.retry(sessionId);
+      await tick();
+      const { requestId } = c.last('turn.reopen')!.payload;
+      const watch = cr.latest();
+      const textWithoutPlan = '⚙️ 工作中 · 1 项 · 3s\n> ▸ 读取 a.ts';
+      const plan = {
+        title: '0/1 · 执行核对',
+        items: [{ content: '执行核对', status: 'in_progress' as const }],
+      };
+      const text = '**0/1 · 执行核对**\n◉ **执行核对**\n\n---\n' + textWithoutPlan;
+      const progressOps = () => c.ofType('msg.op').filter((op) =>
+        op.payload.requestId === requestId && op.payload.purpose === 'turn-progress',
+      );
+      const cardElements = (action: ReturnType<typeof progressOps>[number]['payload']['action']) => {
+        if (action.kind !== 'send' && action.kind !== 'edit') throw new Error('expected a card action');
+        return (JSON.parse(action.text) as {
+          body: { elements: Array<{ tag: string; expanded?: boolean; content?: string }> };
+        }).body.elements;
+      };
+
+      watch.onProgress(text, { textWithoutPlan, plan });
+      expect(c.last('turn.progress')?.payload).toEqual({ requestId, text });
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(progressOps()).toHaveLength(negotiated ? 1 : 0);
+      if (negotiated) {
+        const [first] = progressOps();
+        expect(first.payload.action.kind).toBe('send');
+        expect(cardElements(first.payload.action)).toEqual([
+          expect.objectContaining({ tag: 'collapsible_panel', expanded: true }),
+          expect.objectContaining({ tag: 'markdown', content: textWithoutPlan }),
+        ]);
+        d.onMessageOpResult({ opId: first.payload.opId, ok: true, messageId: '700' });
+        await tick();
+      }
+
+      watch.onProgress(textWithoutPlan, { textWithoutPlan, plan: null });
+      expect(c.last('turn.progress')?.payload).toEqual({ requestId, text: textWithoutPlan });
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(progressOps()).toHaveLength(negotiated ? 2 : 0);
+      if (negotiated) {
+        const [, edit] = progressOps();
+        expect(edit.payload.action.kind).toBe('edit');
+        expect(cardElements(edit.payload.action)).toEqual([
+          expect.objectContaining({ tag: 'markdown', content: textWithoutPlan }),
+        ]);
+        d.onMessageOpResult({ opId: edit.payload.opId, ok: true, messageId: '700' });
+      }
+      watch.onSettling?.();
+      watch.onProgress(text, { textWithoutPlan, plan });
+      expect(c.ofType('turn.progress')).toHaveLength(2);
+      watch.onEnd({ status: 'ok', finalText: '核对完成', errorMessage: null, durationMs: 1 });
+      await tick();
+      expect(c.last('turn.end')?.payload.requestId).toBe(requestId);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('server 没宣告 turn-reopen 能力时完全不启用(不记账, 信号空转)', async () => {
@@ -6109,6 +6177,57 @@ describe('官方 Telegram 进度消息由客户端渲染(telegram-progress-ops-v
       vi.useRealTimers();
     }
   });
+
+  it('官方飞书进度带 plan 元数据时在 msg.op 卡片里拆成独立展开面板，turn.progress 仍带完整 Markdown', async () => {
+    vi.useFakeTimers();
+    try {
+      const fr = fakeRunner();
+      const { d } = makeDispatcher({ runner: fr.runner });
+      const c = collector();
+      d.onConnected('conn-1', c.send, [
+        HOOK_FEATURE_MESSAGE_OPS,
+        'feishu-progress-ops-v1',
+        'feishu-final-ops-v1',
+      ]);
+      d.handleDispatch(
+        'conn-1',
+        dispatch({
+          externalKey: 'feishu:dm:cli_app:ou_user:g1',
+          source: { im: 'feishu' },
+        }),
+        c.send,
+      );
+      await tick();
+      const plan = {
+        title: '1/2 · 执行核对',
+        items: [
+          { content: '准备环境', status: 'completed' as const },
+          { content: '执行核对', status: 'in_progress' as const },
+        ],
+      };
+      fr.calls[0].onProgress!(
+        '**1/2 · 执行核对**\n☑ 准备环境\n◉ **执行核对**\n\n---\n⚙️ 工作中 · 1 项 · 3s\n> ▸ 读取 a.ts',
+        {
+          textWithoutPlan: '⚙️ 工作中 · 1 项 · 3s\n> ▸ 读取 a.ts',
+          plan,
+        },
+      );
+      expect(c.ofType('turn.progress')[0]?.payload.text).toContain('☑ 准备环境');
+      await vi.advanceTimersByTimeAsync(1_500);
+
+      const [op] = progressOps(c.sent);
+      expect(op).toBeDefined();
+      const action = op!.payload.action as { kind: 'send'; text: string };
+      const card = JSON.parse(action.text) as { body: { elements: Array<{ tag: string; expanded?: boolean; content?: string }> } };
+      expect(card.body.elements.map((el) => el.tag)).toEqual(['collapsible_panel', 'markdown']);
+      expect(card.body.elements[0]?.expanded).toBe(true);
+      expect(card.body.elements[1]?.content).toBe('⚙️ 工作中 · 1 项 · 3s\n> ▸ 读取 a.ts');
+      fr.finish();
+      await tick();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('official IM question capability', () => {
@@ -6319,6 +6438,31 @@ describe('官方 Telegram 终稿 / 交互卡 / 命令菜单由客户端发布', 
     expect(card.body.elements[1].content).toBe('**答案**');
     expect(c.sent.findIndex((m) => m.type === 'turn.end')).toBeGreaterThan(c.sent.indexOf(finals[0]));
     expect(end.clientFinal).toEqual({ complete: true });
+  });
+
+  it('官方飞书仅有计划时也通过 dispatcher 终稿门禁', async () => {
+    const fr = fakeRunner();
+    const { d } = makeDispatcher({ runner: fr.runner });
+    const c = respondingCollector(d, () => ({}));
+    d.onConnected('conn-1', c.send, ['msg-op-v1', 'feishu-progress-ops-v1', 'feishu-final-ops-v1']);
+    d.handleDispatch(
+      'conn-1',
+      dispatch({ externalKey: 'feishu:dm:cli_app:ou_alice:g1', source: { im: 'feishu' } }),
+      c.send,
+    );
+    await tick();
+    fr.finish({
+      finalText: '',
+      process: {
+        title: '过程记录 · 1/1 · 1 项 · 1s',
+        lines: [],
+        plan: { title: '1/1 · 计划步骤', items: [{ content: '计划步骤', status: 'pending' }] },
+      },
+    });
+    await tick(40);
+
+    expect(ops(c.sent, 'turn-final')).toHaveLength(1);
+    expect(c.last('turn.end')!.payload.clientFinal).toEqual({ complete: true });
   });
 
   it.each([

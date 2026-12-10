@@ -499,7 +499,7 @@ export interface SchedulerRunnerRuntime {
   beginCindyGroupDelivery?(schedule: Schedule, runId: string, signal: AbortSignal, reload: () => Promise<Schedule | null>):
     Promise<{
       hasTarget: boolean;
-      finish(text: string, silent?: boolean): Promise<string | undefined>;
+      finish(text: string, silent?: boolean): Promise<string | { needsConfirmation: true } | undefined>;
       advancePersistentBinding?(previous: Schedule, next: Schedule): Promise<void>;
     } | undefined>;
   remotePiNotFoundHint(): string;
@@ -4082,9 +4082,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
       const deliveryError = await holder.feishuDelivery.finish(deliveryText, silent);
       if (deliveryError) runError = [runError, deliveryError].filter(Boolean).join('\n');
     }
+    let groupNeedsConfirmation = false;
     if (!ctx.signal.aborted && !this.scheduler?.isRunAbandoned?.(ctx.runId) && holder.cindyGroupDelivery) {
-      const deliveryError = await holder.cindyGroupDelivery.finish(deliveryText, silent);
-      if (deliveryError) runError = [runError, deliveryError].filter(Boolean).join('\n');
+      const outcome = await holder.cindyGroupDelivery.finish(deliveryText, silent);
+      if (typeof outcome === 'string') runError = [runError, outcome].filter(Boolean).join('\n');
+      else groupNeedsConfirmation = outcome?.needsConfirmation === true;
     }
     const declinedPlanReviews = takeUnattendedPlanReviewDeclines(sessionId);
     const rejectedProvider = this.rejectedBillingProviders.get(ctx.runId);
@@ -4105,6 +4107,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       firedAt: ctx.firedAt,
       finishedAt: Date.now(),
       status: runError ? 'failed' : 'success',
+      ...(groupNeedsConfirmation ? { groupNeedsConfirmation } : {}),
       ...(this.scheduler?.isRunCompletionNotificationRequested?.(ctx.runId)
         ? { completionNotificationRequested: true } : {}),
       errorMsg: runError,

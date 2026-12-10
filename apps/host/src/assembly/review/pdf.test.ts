@@ -38,6 +38,8 @@ before(async () => {
     'review-pdf-worker': path.resolve(import.meta.dirname, '../../test-support/review/pdf-worker.ts'),
     'review-pdf-supervisor': path.join(import.meta.dirname, 'pdf-supervisor.ts'),
   }, ...supervisorOptions(), outdir: sessionDir, outExtension: { '.js': '.mjs' }, bundle: true, format: 'esm', platform: 'node', target: 'node22' });
+  await build({ entryPoints: [path.resolve(import.meta.dirname, '../../test-support/review/pdf-parent.ts')],
+    outfile: path.join(sessionDir, 'pdf-parent.mjs'), ...supervisorOptions(), bundle: true, format: 'esm', platform: 'node', target: 'node22' });
 });
 
 after(async () => {
@@ -47,8 +49,8 @@ after(async () => {
   if (sessionDir) await rm(sessionDir, { recursive: true, force: true });
 });
 
-async function observation(mode: string) {
-  const deadline = performance.now() + 3500;
+async function observation(mode: string, timeoutMs = 3500) {
+  const deadline = performance.now() + timeoutMs;
   while (performance.now() < deadline) {
     try {
       return JSON.parse(await readFile(path.join(jobs, mode + '.json'), 'utf8')) as
@@ -156,12 +158,20 @@ test('a blocked PDF worker is reaped when its Host is killed', async () => {
       '};',
       'syncOrphan();',
     ].join('\n') } });
-  const parent = fork(new URL('../../test-support/review/pdf-parent.ts', import.meta.url), [entry], {
-    stdio: ['ignore', 'ignore', 'ignore', 'ipc'], execArgv: ['--import', import.meta.resolve('tsx')],
+  const parent = fork(path.join(sessionDir, 'pdf-parent.mjs'), [entry], {
+    stdio: ['ignore', 'ignore', 'pipe', 'ipc'], execArgv: [],
   });
   const closed = once(parent, 'close');
+  let stderr = '';
+  parent.stderr!.on('data', chunk => { stderr = (stderr + String(chunk)).slice(-4000); });
+  const exitedBeforeObservation = closed.then(([code, signal]) => {
+    throw new Error(`PDF fixture parent exited before worker readiness (${code ?? signal}): ${stderr}`);
+  });
+  void exitedBeforeObservation.catch(() => {});
   try {
-    const seen = await observation('orphan');
+    const [ready] = await Promise.race([once(parent, 'message', { signal: AbortSignal.timeout(10_000) }), exitedBeforeObservation]);
+    assert.deepEqual(ready, { ready: true });
+    const seen = await Promise.race([observation('orphan', limits.timeoutMs), exitedBeforeObservation]);
     parent.kill('SIGKILL');
     await closed;
     await eventually(async () => (await workspaceMissing(seen.cwd)) && !processIdentity(seen.pid) && !processIdentity(seen.supervisor),

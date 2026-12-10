@@ -1,3 +1,4 @@
+import { OFF_SLEEP_WORK_GATE } from '../../../desktop/src/main/sleepAware.js';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { createOverrideSettingsFile } from '../../../desktop/src/main/maker-host/override-settings-file.js';
@@ -100,6 +101,7 @@ export function createHostGoalRuntime(deps: {
       });
     };
     const controller = new GoalController({
+      sleepGate: OFF_SLEEP_WORK_GATE,
       storage: new GoalStorage(() => {
         if (retired || deps.getOwner() !== owner) throwIpcError('PRECONDITION_FAILED', 'Goal account changed');
         return owner.client.drizzle;

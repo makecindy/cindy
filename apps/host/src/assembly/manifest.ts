@@ -11,11 +11,13 @@ import type { HostAssemblyContext, HostAssemblyEvent, HostFamilyAssembly, HostRe
 import { ghostsFamily } from './ghosts.js';
 import { gitGithubFamily } from './git-github.js';
 import { gitReviewFamily } from './git-review.js';
+import { groupMessageEditFamily } from './group-message-edit.js';
 import { imBindingsAssembly } from './im-bindings.js';
 import { learnAssembly } from './learn.js';
 import { localDbRecordsAssembly } from './local-db-records.js';
 import { makerAgentBinariesFamily } from './maker-agent-binaries.js';
 import { makerAgentResourceSettingsFamily } from './maker-agent-resource-settings.js';
+import { makerAtContextAssembly } from './maker-at-context.js';
 import { makerAuxiliaryModelsFamily } from './maker-auxiliary-models.js';
 import { makerBackgroundTaskControlAssembly } from './maker-background-task-control.js';
 import { makerChatEmbeddingAssembly } from './maker-chat-embedding.js';
@@ -30,6 +32,7 @@ import { makerSessionStopAssembly } from './maker-session-stop.js';
 import { makerSubscriptionPoolFamily } from './maker-subscription-pool.js';
 import { makerTitlePromptAssembly } from './maker-title-prompt.js';
 import { mediaPlanAssembly } from './media-plan.js';
+import { modelAccessByokFamily } from './model-access-byok.js';
 import { orcaWorkerIndexAssembly } from './orca-worker-index.js';
 import { ownerLocationResetAssembly } from './owner-location-resets.js';
 import { pluginAuthorFamily } from './plugin-author.js';
@@ -50,11 +53,13 @@ const families = [
   ghostsFamily,
   gitGithubFamily,
   gitReviewFamily,
+  groupMessageEditFamily,
   imBindingsAssembly,
   learnAssembly,
   localDbRecordsAssembly,
   makerAgentBinariesFamily,
   makerAgentResourceSettingsFamily,
+  makerAtContextAssembly,
   makerAuxiliaryModelsFamily,
   makerBackgroundTaskControlAssembly,
   makerChatEmbeddingAssembly,
@@ -69,6 +74,7 @@ const families = [
   makerSubscriptionPoolFamily,
   makerTitlePromptAssembly,
   mediaPlanAssembly,
+  modelAccessByokFamily,
   orcaWorkerIndexAssembly,
   ownerLocationResetAssembly,
   pluginAuthorFamily,

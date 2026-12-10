@@ -6,6 +6,7 @@ import { isOwnBotGroupSpeaker, isOwnBotGroupWork } from './teammateStatus.js';
 
 export * from './botGroupQuote';
 export * from './botGroupTask';
+export * from './botGroupMessageEdit';
 export { isOwnBotGroupSpeaker };
 
 export const BOT_GROUP_PERSONAL_REPLIES_ENABLED: boolean = false;
@@ -294,6 +295,8 @@ export interface BotGroupMessageView {
   process?: BotGroupProcessRef;
   maskAttribution?: { self: ChatMaskIdentity; companion: ChatMaskIdentity; sourceMessageId: string };
   deleted?: boolean;
+  revision?: number;
+  edited?: boolean;
   canDelete?: boolean;
   isSelf?: boolean;
   threadRootId?: string | null;
@@ -1517,6 +1520,23 @@ export interface ChatServerApi {
   }>>;
   followThread(input: { groupId: string; rootId: string; following: boolean }): Promise<ChatServerResult<{ following: boolean }>>;
   reply(input: { groupId: string; rootId: string; text: string; clientId: string; mentions: BotGroupMention; attachments?: BotGroupAttachmentInput[] }): Promise<ChatServerResult<{ messageId: string }>>;
+  editMessage?(input: {
+    groupId: string;
+    messageId: string;
+    text: string;
+    expectedRevision: number;
+    clientId: string;
+    rerunIfActive?: boolean;
+  }): Promise<
+    | { ok: true; revision: number; unchanged?: boolean; rerun?: 'restarted' | 'stop_timeout' | 'blocked_by_plan' | 'failed' | 'skipped' }
+    | {
+        ok: false;
+        errorCode: string;
+        latestRevision?: number;
+        latestText?: string;
+        latestDeleted?: boolean;
+      }
+  >;
   shareToMain(input: { groupId: string; messageId: string }): Promise<ChatServerResult<{ messageId: string | null; alreadyShared: boolean }>>;
   react(input: { groupId: string; messageId: string; emoji: string; present: boolean }): Promise<ChatServerResult<Record<never, never>>>;
   readers(input: { groupId: string; messageId: string }): Promise<ChatServerResult<{ readers: BotGroupMessageReaders }>>;

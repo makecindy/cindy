@@ -62,7 +62,47 @@
     },
     "urlPlaceholder": "GitHub-PR- oder GitLab-MR-Link",
     "moveUp": "Nach oben",
-    "strip": "Mit dieser Aufgabe verknüpfte PRs"
+    "strip": "Mit dieser Aufgabe verknüpfte PRs",
+    "capsule": {
+      "short": {
+        "failed": "Prüfungen fehlgeschlagen",
+        "conflict": "Hat Konflikte",
+        "pending": "Prüfungen laufen",
+        "passed": "Prüfungen bestanden",
+        "open": "Offen",
+        "draft": "Entwurf",
+        "unavailable": "Status nicht geladen",
+        "merged": "Zusammengeführt",
+        "closed": "Geschlossen"
+      },
+      "pendingProgress": "Prüfungen {{completed}}/{{total}}",
+      "all": {
+        "failed": "Alle fehlgeschlagen",
+        "conflict": "Alle mit Konflikten",
+        "pending": "Prüfungen laufen",
+        "passed": "Alle bestanden",
+        "open": "Alle offen",
+        "draft": "Alle Entwürfe",
+        "unavailable": "Status noch nicht geladen",
+        "merged": "Alle zusammengeführt",
+        "closed": "Alle geschlossen"
+      },
+      "count": {
+        "failed": "{{count}} fehlgeschlagen",
+        "conflict": "{{count}} mit Konflikten",
+        "pending": "{{count}} laufen",
+        "passed": "{{count}} bestanden",
+        "open": "{{count}} offen",
+        "draft": "{{count}} Entwürfe",
+        "unavailable": "{{count}} ohne Status",
+        "merged": "{{count}} zusammengeführt",
+        "closed": "{{count}} geschlossen"
+      },
+      "accessibilityLabel_one": "{{count}} PR, {{summary}}",
+      "accessibilityLabel_other": "{{count}} PRs, {{summary}}",
+      "expandHint": "PR-Karten ausklappen",
+      "collapse": "PR-Karten einklappen"
+    }
   },
   "paneResize": {
     "label": "Spaltenbreite",
@@ -564,6 +604,9 @@
     "removeRecentDirConfirm": "„{{name}}“ aus der Liste der letzten Ordner dieses Computers entfernen? Bestehende Aufgaben und Dateien werden nicht gelöscht.",
     "removeRecentDirAction": "Entfernen",
     "removeRecentDirFailed": "Letzter Ordner konnte nicht entfernt werden",
+    "projectListIncomplete": "Die Projektliste ist möglicherweise unvollständig",
+    "projectListRetry": "Erneut versuchen",
+    "projectListRetryLabel": "Projektliste neu laden",
     "recentDirRemoved": "Aus letzten Ordnern entfernt"
   },
   "menu": {
@@ -782,6 +825,7 @@
     "legacyPlanRecovery": "Dieser Computer kann gespeicherte Nachrichten im Planmodus nicht wiederherstellen. Deaktiviere den Planmodus oder aktualisiere Cindy auf dem Computer und versuche es erneut.",
     "creationRecoveryRequired": "Versuche erneut, diese Aufgabe zu erstellen, bevor du ihre erste Nachricht löschst. Diese Nachricht enthält die Wiederherstellungsdaten für deine späteren Nachrichten.",
     "confirmationRequired": "Dieser Computer kann nicht bestätigen, ob die Nachricht empfangen wurde. Prüfe seinen Verlauf oder aktualisiere Cindy, bevor du es erneut versuchst.",
+    "maintenanceRetry": "Der Cindy-Hintergrunddienst bereitet die Wartung vor. Dein Entwurf bleibt erhalten. Versuche es später erneut.",
     "profileInUseByDesktop": "Diese Daten werden von der eigenständig laufenden Cindy-Desktop-App verwendet. Beende sie und sende dann erneut.",
     "taskInactive": "Diese Aufgabe kann gerade keine Nachrichten empfangen.",
     "inputNotSupported": "Dieser Computer unterstützt diesen Nachrichtentyp für die Aufgabe nicht.",
