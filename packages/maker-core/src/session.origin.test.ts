@@ -1959,6 +1959,42 @@ describe('Session provider-initiated turns (harness wake-ups)', () => {
     await session.close();
   });
 
+  it('initializes turn control when adopting a Codex providerInitiatedTurn wake so requestGracefulStop works', async () => {
+    const requestGracefulStop = vi.fn(async () => {});
+    const h = createControllableHandle({ agentKind: 'codex' });
+    h.handle.requestGracefulStop = requestGracefulStop;
+    const session = makeSession(h.handle, 'codex');
+
+    await session.send('run tests in a subagent');
+    await h.emit({ type: 'done', data: {} });
+    await expect(session.requestGracefulStop()).resolves.toEqual({ status: 'no-active-turn' });
+
+    h.setTurnRunning(true);
+    await h.emit(
+      { type: 'status', source: 'codex', data: { status: 'Thinking', isRunning: true, providerInitiatedTurn: true } },
+      { keepRunning: true },
+    );
+    await h.emit(
+      { type: 'tool_use', source: 'codex', data: { toolUseId: 'wake-tool-1', toolName: 'Bash', input: { command: 'echo hi' } } },
+      { keepRunning: true },
+    );
+
+    await expect(session.requestGracefulStop()).resolves.toEqual({
+      status: 'waiting-for-safe-point',
+      turnGeneration: 1,
+    });
+    expect(requestGracefulStop).not.toHaveBeenCalled();
+
+    await h.emit(
+      { type: 'tool_result', source: 'codex', data: { toolUseIds: ['wake-tool-1'] } },
+      { keepRunning: true },
+    );
+    await vi.waitFor(() => expect(requestGracefulStop).toHaveBeenCalledTimes(1));
+
+    await h.emit({ type: 'done', data: {} });
+    await session.close();
+  });
+
   it('adds a wire-only steer note, keeping attachments and raw review intent intact', async () => {
     const h = createControllableHandle({ agentKind: 'claude-code' });
     const session = makeSteerableSession(h.handle);

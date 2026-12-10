@@ -1134,6 +1134,7 @@ export function createSubagentLiveCardTracker(opts: {
       for (const childThreadId of followup.childThreadIds) {
         if (seenThreads.has(childThreadId)) continue;
         seenThreads.add(childThreadId);
+        pendingFailedThreads.delete(childThreadId);
         const terminal = stateByThread
           ? agentStateTerminalStatus(stateByThread[childThreadId])
           : undefined;
@@ -1143,7 +1144,16 @@ export function createSubagentLiveCardTracker(opts: {
           const thread = card?.threads.get(childThreadId);
           if (!card || !thread) continue;
           let changed = false;
+          if (card.spawnFailed) {
+            card.spawnFailed = false;
+            changed = true;
+          }
+          if (thread.spawnFailed) {
+            thread.spawnFailed = false;
+            changed = true;
+          }
           if (terminal && terminal !== 'running') {
+            thread.lastTerminalSeq = ++eventSeq;
             if (thread.status !== terminal) {
               thread.status = terminal;
               changed = true;
@@ -1151,19 +1161,9 @@ export function createSubagentLiveCardTracker(opts: {
           } else {
             const settledAfterDispatch =
               dispatchedSeq !== undefined && (thread.lastTerminalSeq ?? 0) > dispatchedSeq;
-            if (!settledAfterDispatch) {
-              if (card.spawnFailed) {
-                card.spawnFailed = false;
-                changed = true;
-              }
-              if (thread.spawnFailed) {
-                thread.spawnFailed = false;
-                changed = true;
-              }
-              if (thread.status !== 'running') {
-                thread.status = 'running';
-                changed = true;
-              }
+            if (!settledAfterDispatch && thread.status !== 'running') {
+              thread.status = 'running';
+              changed = true;
             }
           }
           if (changed) touchedCards.set(card.taskId, card);
@@ -1189,6 +1189,7 @@ export function createSubagentLiveCardTracker(opts: {
         const thread = card.threads.get(childThreadId);
         if (thread && terminal && terminal !== 'running') {
           thread.status = terminal;
+          thread.lastTerminalSeq = ++eventSeq;
         }
         touchedCards.set(card.taskId, card);
       }

@@ -2476,6 +2476,10 @@ export class Session {
     }
     this.providerTerminalObservedGeneration = null;
     this.unsolicitedTurnGeneration = generation;
+    if (this.turnControlState?.generation !== generation) {
+      this.beginTurnControl(generation);
+      this.observeTurnControl(event, generation);
+    }
     const carriedSteer = this.steerAcceptedGeneration === generation;
     this.steerAcceptedGeneration = null;
     return !carriedSteer;
