@@ -25567,22 +25567,23 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     remote: boolean,
     editor: ReturnType<typeof readQueuedEditorProvenance>,
   ): AgentInputQueuedMessage {
+    const stamped = stampTrustedDeviceLinkQueuedOrigin(
+      stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, editor.isMobile), remote, true),
+      remote,
+      editor.sourceDevice,
+    );
     const rebind = getDeviceLinkInvokeContext()?.sharedTask ? undefined : taskActionInputEditGuard(sessionId, updated);
     if (rebind) {
       const owner = captureDataOwnerBroadcastScope();
       const generation = inputCoordinator.getGeneration(sessionId);
-      bindTaskActionInput(sessionId, updated, copyLocalTaskActionDeliveryBaseline(async () => {
+      bindTaskActionInput(sessionId, stamped, copyLocalTaskActionDeliveryBaseline(async () => {
         if (!isDataOwnerBroadcastScopeCurrent(owner)
           || !inputCoordinator.isGenerationCurrent(sessionId, generation))
           throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
         await rebind();
       }, rebind));
     }
-    return stampTrustedDeviceLinkQueuedOrigin(
-      stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, editor.isMobile), remote, true),
-      remote,
-      editor.sourceDevice,
-    );
+    return stamped;
   }
 
   ipcMain.handle(

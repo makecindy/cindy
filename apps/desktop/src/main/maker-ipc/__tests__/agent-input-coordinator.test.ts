@@ -706,7 +706,7 @@ describe('trusted owner queue edits', () => {
     });
     await h.coordinator.ensureQueueRestored(sid);
     h.setRunning(true);
-    const queued = { ...makeItem('edited', 'Original body'), origin: {
+    const queued = { ...makeItem('edited', 'Original body'), autoReviewUserText: 'Original body', origin: {
       kind: 'session' as const, senderSessionId: 'sender', senderBotId: 'bot', displayText: 'Original body',
     } };
     bindTaskActionInput(sid, queued, tagLocalTaskActionDeliveryGuard(async () => {}, {
@@ -718,6 +718,10 @@ describe('trusted owner queue edits', () => {
     if (mode === 'content') h.coordinator.updateContentWithResult(sid, 'edited', makeItem('edited', 'Edited body'), finalize);
     else h.coordinator.updateText(sid, 'edited', 'Edited body', undefined, undefined, false, finalize);
     expect(h.coordinator.getProjection(sid).pendingQueue[0]?.origin).toMatchObject({ kind: 'session', senderSessionId: 'sender' });
+    if (mode !== 'guest') {
+      const persistedEdit = h.persistQueueSnapshot.mock.calls.at(-1)?.[1].find((item) => item.clientId === 'edited');
+      expect(persistedEdit?.localTaskActionAuth).toMatchObject({ senderSessionId: 'sender' });
+    }
     h.setRunning(false);
     h.coordinator.wakeSession(sid, 'idle');
     if (mode === 'guest') {
