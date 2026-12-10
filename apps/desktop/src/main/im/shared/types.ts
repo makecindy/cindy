@@ -95,6 +95,11 @@ export interface ImChannelAdapter {
   getBotContextId?(): string;
   getBotDisplayName?(): string;
   output: ImOutputDriver;
+  replyUsage?: {
+    help(botContextId: string, userId: string): string | undefined;
+    command(botContextId: string, userId: string, args: readonly string[]): Promise<string | null | undefined>;
+    footer(botContextId: string, userId: string, tokens: number): string | undefined;
+  };
   connectedOwnerChatForInput?(botId: string, input: ImMessageSource): string | undefined;
   connectedChatForLane?(botId: string, routeKey: string): string | undefined;
   scheduledNotificationText?(text: string): string | null | undefined;

@@ -16526,6 +16526,12 @@
           "contextFetchFailedDetail": "오류 상세: {{error}}",
           "contextFetchFailedLink": "[콘솔 열기]({{link}})"
         },
+        "replyUsage": {
+          "help": "`/usage on`을 입력하면 이 그룹의 봇 답변에 보고된 토큰 사용량이 표시됩니다. `/usage off`로 숨길 수 있습니다.",
+          "on": "사용량 데이터가 있는 경우 이 그룹의 봇 답변에 토큰 사용량이 표시됩니다.",
+          "off": "이 그룹의 봇 답변에 토큰 사용량이 표시되지 않습니다.",
+          "footer": "이 답변에서 보고된 토큰 수: {{count}}"
+        },
         "notificationReply": {
           "unavailable": "지금은 이 알림에 해당하는 작업을 이어갈 수 없습니다. Cindy에서 작업을 계속 사용할 수 있는지 확인한 뒤 다시 시도해 주세요.",
           "commands": "이 스레드는 알림에 해당하는 작업을 이어가기 위한 곳입니다. 중지하려면 !stop을 사용하고, 다른 명령어는 메인 채팅에서 사용해 주세요."

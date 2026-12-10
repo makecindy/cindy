@@ -16611,6 +16611,12 @@
           "contextFetchFailedDetail": "Error details: {{error}}",
           "contextFetchFailedLink": "[Open the console]({{link}})"
         },
+        "replyUsage": {
+          "help": "`/usage on` shows reported token usage in replies from this bot in this group. `/usage off` hides it.",
+          "on": "Token usage is shown in this bot’s replies in this group when available.",
+          "off": "Token usage is hidden in this bot’s replies in this group.",
+          "footer": "Tokens reported for this reply: {{count}}"
+        },
         "notificationReply": {
           "unavailable": "Can't continue the session for this notification right now. Check in Cindy that the session is still available, then try again.",
           "commands": "This thread is for continuing the session from the notification. Use !stop to stop; use other commands in the main chat."

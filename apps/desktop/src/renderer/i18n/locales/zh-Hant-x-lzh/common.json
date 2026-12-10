@@ -16526,6 +16526,12 @@
           "contextFetchFailedDetail": "謬誤詳情：{{error}}",
           "contextFetchFailedLink": "[點此前往]({{link}})"
         },
+        "replyUsage": {
+          "help": "以 `/usage on` 示此機於本群答語所報 Token 用量；以 `/usage off` 隱之。",
+          "on": "已啟。有用量之數，則於此機本群答語示之。",
+          "off": "已止。此機本群答語不復示 Token 用量。",
+          "footer": "此答所報 Token 用量：{{count}}"
+        },
         "notificationReply": {
           "unavailable": "今暫不能續此告所繫之差事，請於 Cindy 中確認差事尚可用，再試。",
           "commands": "此話題用以續此告所繫之差事。欲止則用 !stop；他令請於主言談中行之。"

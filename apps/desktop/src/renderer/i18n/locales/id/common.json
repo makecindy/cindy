@@ -16595,6 +16595,12 @@
           "contextFetchFailedDetail": "Detail error: {{error}}",
           "contextFetchFailedLink": "[Buka konsol]({{link}})"
         },
+        "replyUsage": {
+          "help": "`/usage on` menampilkan penggunaan token yang dilaporkan dalam balasan bot ini di grup ini. `/usage off` menyembunyikannya.",
+          "on": "Penggunaan token ditampilkan dalam balasan bot ini di grup ini jika datanya tersedia.",
+          "off": "Penggunaan token disembunyikan dalam balasan bot ini di grup ini.",
+          "footer": "Token yang dilaporkan untuk balasan ini: {{count}}"
+        },
         "notificationReply": {
           "unavailable": "Tugas untuk notifikasi ini belum bisa dilanjutkan. Pastikan di Cindy bahwa tugasnya masih tersedia, lalu coba lagi.",
           "commands": "Topik ini dipakai untuk melanjutkan tugas dari notifikasi. Kirim !stop untuk berhenti; perintah lain gunakan di obrolan utama."

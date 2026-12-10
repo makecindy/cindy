@@ -16526,6 +16526,12 @@
           "contextFetchFailedDetail": "错误详情：{{error}}",
           "contextFetchFailedLink": "[点击前往]({{link}})"
         },
+        "replyUsage": {
+          "help": "`/usage on` 可在此机器人发往本群的回复中显示已上报的 Token 用量；`/usage off` 可关闭。",
+          "on": "已开启：此机器人的本群回复将在有用量数据时显示 Token 用量。",
+          "off": "已关闭：此机器人的本群回复不再显示 Token 用量。",
+          "footer": "本轮已上报的 Token 用量：{{count}}"
+        },
         "notificationReply": {
           "unavailable": "暂时无法继续这条通知对应的任务，请在 Cindy 中确认任务仍可用后重试。",
           "commands": "本话题用于继续通知对应的任务。停止请用 !stop；其他命令请在主对话中操作。"

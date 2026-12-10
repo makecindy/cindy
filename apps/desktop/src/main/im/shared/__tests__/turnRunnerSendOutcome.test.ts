@@ -24,6 +24,7 @@ import { wireIMessageOrchestrator } from '../../imessage/adapter';
 import { setMainLocale } from '../../../i18n.desktop';
 import { desktopDiscordAdapterPorts } from '../../discord/adapter.desktop';
 import { buildDiscordAdapterCore } from '../../discord/adapterCore';
+import { startFeishuTurnCarrier, type FeishuIM } from '@cindy/im';
 import { createTelegramGuestTurnPermissionPolicy } from '../../telegram/permissionPolicy';
 import { createDingTalkTurnPermissionPolicy } from '../../dingtalk/permissionPolicy';
 import { createFeishuGroupTurnPermissionPolicy } from '../../feishu/permissionPolicy';
@@ -295,6 +296,7 @@ function createSessionHarness(
     id: sessionId,
     instanceId: 'instance-1',
     agentKind: 'claude-code',
+    getTurnGeneration: () => 7,
     capabilities: options.capabilities ?? ({} as Capabilities),
     send,
     isTurnRunning,
@@ -490,6 +492,7 @@ function setupSessionWithId(
 }
 
 interface TurnOverrides {
+  userId?: string;
   contextSnapshot?: { groupContext?: string; replyContext?: string };
   userMessageId?: string;
   text?: string;
@@ -514,7 +517,7 @@ async function runDefaultTurn(onTurnComplete = vi.fn(), overrides: TurnOverrides
 async function startDefaultTurn(onTurnComplete = vi.fn(), overrides: TurnOverrides = {}) {
   const turnPromise = getRunner().runAgentTurn({
     botContextId: 'cli_test_bot',
-    userId: 'ou_user',
+    userId: overrides.userId ?? 'ou_user',
     userMessageId: overrides.userMessageId ?? 'msg-user',
     text: overrides.text ?? 'PROMPT_SECRET full user message TOKEN_VALUE file body',
     ...(overrides.agentText ? { agentText: overrides.agentText } : {}),
@@ -819,6 +822,146 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     await waitForAssertion(() => expect(handle.finalize).toHaveBeenCalledWith('主代理前半和最终结论'));
     expect(complete).toHaveBeenCalledTimes(1);
   });
+
+  const usageGroup = {
+    channel: 'feishu', im: mocks.feishuIm as unknown as FeishuIM, botId: 'cli_test_bot', laneUserId: 'g/oc_usage',
+    chatId: 'oc_usage', threadId: '', chatKind: 'group', requesterIsOwner: true, triggerMessageId: 'msg-user', companion: false,
+  } satisfies ChannelToolScope;
+
+  const claudeSegments = [
+    { inputTokens: 40, outputTokens: 7, cacheReadTokens: 20, cacheCreateTokens: 4, complete: true },
+    { inputTokens: 23, outputTokens: 7, cacheReadTokens: 0, cacheCreateTokens: 0, complete: true },
+  ];
+
+  function claudeResult(turns: number, coverage: 'complete' | 'missing' | 'incomplete') {
+    return {
+      type: 'result', is_error: false, session_id: 'sdk-usage',
+      usage: {
+        input_tokens: 63 * turns, output_tokens: 14 * turns,
+        cache_read_input_tokens: 20 * turns, cache_creation_input_tokens: 4 * turns,
+      },
+      usageSegmentsComplete: coverage !== 'incomplete',
+      ...(coverage === 'complete' ? { usageSegments: claudeSegments }
+        : coverage === 'incomplete' ? { usageSegments: [{ ...claudeSegments[0], complete: false }] }
+        : {}),
+    };
+  }
+
+  it.each([
+    ['Claude complete segments', 'claude-code', [
+      [claudeResult(1, 'complete'), 101], [claudeResult(2, 'complete'), 101],
+    ]],
+    ['Claude missing segments', 'claude-code', [
+      [claudeResult(1, 'complete'), 101], [claudeResult(2, 'missing'), undefined],
+    ]],
+    ['Claude incomplete segments', 'claude-code', [
+      [claudeResult(1, 'complete'), 101], [claudeResult(2, 'incomplete'), undefined],
+    ]],
+    ['Claude segments without raw usage', 'claude-code', [[{
+      type: 'result', is_error: false, usageSegmentsComplete: true, usageSegments: claudeSegments,
+    }, 101]]],
+    ['Codex text fallback', 'codex', [[{ type: 'codex/event/task_complete', raw: { status: 'completed' }, usage: {
+      promptTokens: 16, completionTokens: 3, cachedTokens: 8, cacheCreationTokens: 2, reasoningTokens: 2,
+    } }, 29]]],
+    ['Pi', 'pi', [[{ type: 'pi/agent_settled', status: 'completed', usage: {
+      inputTokens: 16, outputTokens: 3, cacheReadTokens: 8, cacheCreationTokens: 2,
+    } }, 29]]],
+    ['ACP', undefined, [[{ type: 'acp/prompt_end', status: 'completed', usage: {
+      inputTokens: 16, outputTokens: 3, cacheReadTokens: 8, cacheCreationTokens: 2,
+    } }, 29]]],
+    ['cancelled', 'codex', [[{ type: 'codex/event/task_complete', raw: { status: 'interrupted' }, usage: {
+      promptTokens: 16, completionTokens: 3, cachedTokens: 8, cacheCreationTokens: 2,
+    } }, undefined]]],
+  ] as const)('shows only the final reported usage for %s', async (label, source, turns) => {
+    const putFinalHead = vi.fn(async (_id: string | null, _card: unknown) => 'final-card');
+    const fallback = label === 'Codex text fallback';
+    if (fallback) mocks.feishuIm.startStreamingText.mockRejectedValueOnce(new Error('offline'));
+    else mocks.feishuIm.startStreamingText.mockImplementation(async () => ({
+      ...startFeishuTurnCarrier({
+        isCurrent: () => true,
+        createCard: async () => 'stream',
+        updateCard: async () => {},
+        putFinalHead,
+        sendFinalPart: async () => {},
+        recallEmpty: async () => {},
+        sendNotice: async () => {},
+        log: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      }),
+      messageId: 'stream',
+      append: vi.fn(),
+    }));
+    runner = createTurnRunner({
+      ...fakeAdapter,
+      replyUsage: {
+        help: () => undefined,
+        command: async () => undefined,
+        footer: (_bot, _user, tokens) => `Tokens: ${tokens}`,
+      },
+    }, fakeRepo, fakeCards);
+    const h = setupSession(async () => ({ accepted: true }));
+    let generation = 7;
+    vi.spyOn(h.session, 'getTurnGeneration').mockImplementation(() => generation);
+    for (const [data, total] of turns) {
+      const finalCards = putFinalHead.mock.calls.length;
+      const messageId = `msg-${generation}`;
+      await runDefaultTurn(undefined, {
+        userId: usageGroup.laneUserId, userMessageId: messageId,
+        channelToolScope: { ...usageGroup, triggerMessageId: messageId },
+      });
+      const text = `Final answer ${generation - 6}`;
+      h.emit({ type: 'text', data: { text, isFinal: true } });
+      await flushMicrotasks();
+      expect(putFinalHead).toHaveBeenCalledTimes(finalCards);
+      h.emit({ type: 'done', source, data, turnOrigin: { kind: 'user', surface: 'im' },
+        sessionInstanceId: h.session.instanceId, sessionTurnGeneration: generation });
+      const body = total === undefined ? text : `${text}\n\nTokens: ${total}`;
+      await waitForAssertion(() => {
+        if (fallback) expect(mocks.feishuIm.sendText).toHaveBeenCalledExactlyOnceWith(usageGroup.laneUserId, body, { threadTs: undefined });
+        else {
+          expect(putFinalHead).toHaveBeenCalledTimes(finalCards + 1);
+          expect(putFinalHead).toHaveBeenLastCalledWith(null, expect.objectContaining({
+            body: expect.objectContaining({ elements: expect.arrayContaining([
+              expect.objectContaining({ tag: 'markdown', content: body }),
+            ]) }),
+          }));
+        }
+      });
+      generation++;
+    }
+  });
+
+  it.each(['older generation', 'other instance', 'desktop origin', 'direct chat', 'continuation', 'blank'] as const)(
+    'does not attach a token total to a %s reply', async condition => {
+      const handle = { messageId: 'stream', append: vi.fn(), replace: vi.fn(), finalize: vi.fn(), close: vi.fn() };
+      mocks.feishuIm.startStreamingText.mockResolvedValue(handle);
+      const footer = vi.fn((_bot, _user, tokens: number) => `Tokens: ${tokens}`);
+      runner = createTurnRunner({
+        ...fakeAdapter,
+        replyUsage: { help: () => undefined, command: async () => undefined, footer },
+      }, fakeRepo, fakeCards);
+      const h = setupSession(async () => ({ accepted: true }));
+      await runDefaultTurn(undefined, condition === 'direct chat' ? {} : {
+        userId: usageGroup.laneUserId, channelToolScope: { ...usageGroup },
+      });
+      const completion: AgentEvent = {
+        type: 'done', source: 'pi', data: { type: 'pi/agent_settled', status: 'completed',
+          usage: { inputTokens: 16, outputTokens: 3, cacheReadTokens: 8, cacheCreationTokens: 2 } },
+        turnOrigin: condition === 'desktop origin' ? { kind: 'user' } : { kind: 'user', surface: 'im' },
+        sessionInstanceId: condition === 'other instance' ? 'previous-instance' : h.session.instanceId,
+        sessionTurnGeneration: condition === 'older generation' ? 6 : 7,
+      };
+      if (condition !== 'blank') {
+        h.emit({ type: 'text', data: { text: 'Final answer', isFinal: true } });
+        await flushMicrotasks();
+      }
+      if (condition === 'continuation') h.emit({ ...completion, turnContinuationId: 1 });
+      h.emit(completion);
+      if (condition !== 'blank') await waitForAssertion(() => expect(handle.finalize).toHaveBeenCalledExactlyOnceWith('Final answer'));
+      else await flushMicrotasks();
+      expect(footer).not.toHaveBeenCalled();
+      expect(mocks.feishuIm.sendText).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(['stream', 'start-failed', 'storage-failed'] as const)('commits terminal text to the channel sink before terminal delivery: %s', async mode => {
     const previous = fakeAdapter.output;

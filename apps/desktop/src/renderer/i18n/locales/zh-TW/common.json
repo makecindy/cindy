@@ -16526,6 +16526,12 @@
           "contextFetchFailedDetail": "錯誤詳情：{{error}}",
           "contextFetchFailedLink": "[點擊前往]({{link}})"
         },
+        "replyUsage": {
+          "help": "`/usage on` 可在此機器人發往本群的回覆中顯示已回報的 Token 用量；`/usage off` 可關閉。",
+          "on": "已開啟：此機器人的本群回覆將在有用量資料時顯示 Token 用量。",
+          "off": "已關閉：此機器人的本群回覆不再顯示 Token 用量。",
+          "footer": "本輪已回報的 Token 用量：{{count}}"
+        },
         "notificationReply": {
           "unavailable": "暫時無法繼續這則通知對應的任務，請在 Cindy 中確認任務仍可用後再試。",
           "commands": "本話題用於繼續通知對應的任務。停止請用 !stop；其他指令請在主對話中操作。"

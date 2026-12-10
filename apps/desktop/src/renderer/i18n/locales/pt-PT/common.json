@@ -16769,6 +16769,12 @@
           "contextFetchFailedDetail": "Detalhes do erro: {{error}}",
           "contextFetchFailedLink": "[Abrir a consola]({{link}})"
         },
+        "replyUsage": {
+          "help": "`/usage on` mostra a utilização de tokens registada nas respostas deste bot no grupo. `/usage off` oculta esse dado.",
+          "on": "A utilização de tokens é apresentada nas respostas deste bot no grupo quando o dado está disponível.",
+          "off": "A utilização de tokens fica oculta nas respostas deste bot no grupo.",
+          "footer": "Tokens registados nesta resposta: {{count}}"
+        },
         "notificationReply": {
           "unavailable": "De momento, não é possível continuar a tarefa desta notificação. É necessário confirmar no Cindy que a tarefa continua disponível e tentar novamente.",
           "commands": "Este tópico serve para continuar a tarefa da notificação. Para parar, basta usar !stop; os restantes comandos devem ser usados na conversa principal."

@@ -16769,6 +16769,12 @@
           "contextFetchFailedDetail": "Détails de l'erreur : {{error}}",
           "contextFetchFailedLink": "[Ouvrir la console]({{link}})"
         },
+        "replyUsage": {
+          "help": "`/usage on` affiche le nombre de jetons déclaré dans les réponses de ce bot dans ce groupe. `/usage off` le masque.",
+          "on": "Le nombre de jetons est affiché dans les réponses de ce bot dans ce groupe lorsqu’il est disponible.",
+          "off": "Le nombre de jetons est masqué dans les réponses de ce bot dans ce groupe.",
+          "footer": "Jetons déclarés pour cette réponse : {{count}}"
+        },
         "notificationReply": {
           "unavailable": "Impossible de poursuivre pour l'instant la tâche liée à cette notification. Vérifiez dans Cindy que la tâche est toujours disponible, puis réessayez.",
           "commands": "Ce fil sert à poursuivre la tâche liée à la notification. Utilisez !stop pour l'arrêter ; les autres commandes se font dans la conversation principale."

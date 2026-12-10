@@ -16612,6 +16612,12 @@
           "contextFetchFailedDetail": "Fehlerdetails: {{error}}",
           "contextFetchFailedLink": "[Konsole öffnen]({{link}})"
         },
+        "replyUsage": {
+          "help": "`/usage on` zeigt den gemeldeten Tokenverbrauch in den Antworten dieses Bots in dieser Gruppe an. `/usage off` blendet ihn aus.",
+          "on": "Der Tokenverbrauch wird in den Antworten dieses Bots in dieser Gruppe angezeigt, sofern er verfügbar ist.",
+          "off": "Der Tokenverbrauch wird in den Antworten dieses Bots in dieser Gruppe ausgeblendet.",
+          "footer": "Gemeldete Tokens für diese Antwort: {{count}}"
+        },
         "notificationReply": {
           "unavailable": "Die Aufgabe zu dieser Benachrichtigung kann gerade nicht fortgesetzt werden. Prüfe in Cindy, ob die Aufgabe noch verfügbar ist, und versuch es dann erneut.",
           "commands": "Dieser Thread dient dazu, die Aufgabe zur Benachrichtigung fortzusetzen. Zum Stoppen nutze !stop; alle anderen Befehle bitte im Hauptchat."
