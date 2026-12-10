@@ -455,9 +455,7 @@ async function refreshRemoteDeviceSchedule(
       : nextForeground ? nextTimeoutAttempts : prevTimeoutAttempts;
     const prevBindings = existing.opts.includeBindings ?? true;
     const nextBindings = opts.includeBindings ?? true;
-    const mergedBindings = existingForeground === nextForeground
-      ? (nextForeground ? prevBindings && nextBindings : prevBindings || nextBindings)
-      : nextForeground ? nextBindings : prevBindings;
+    const mergedBindings = prevBindings || nextBindings;
     if (opts.coalescingMode === 'weak') {
       const coversRequest =
         (opts.includeBindings === false || existing.opts.includeBindings !== false) &&
