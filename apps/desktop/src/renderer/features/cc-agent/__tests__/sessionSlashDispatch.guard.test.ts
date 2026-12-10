@@ -39,6 +39,8 @@ function harness(agentKind = 'pi', remoteDeviceId?: string, runtimeOnly = false)
     extraDirs: ['/reference', 'cindy-library:/library'], writableDirs: ['/output'] };
   const environment: Record<string, any> = {
     ...slash, toast: { error: vi.fn() }, extractIpcError: () => null, session, sessionId: session.id, remoteDeviceId, catalogDeviceId: remoteDeviceId,
+    getDataOwnerGeneration: () => ({ dataOwnerId: 'owner', generation: 1 }),
+    isDataOwnerGenerationCurrent: () => true,
     pluginEngineTask: false,
     pluginEngineSwitchIntent: null,
     effectiveManagedBinding: null, usageSwitchPending: false, allowManagedSourceSwitch: false,
@@ -71,6 +73,40 @@ function harness(agentKind = 'pi', remoteDeviceId?: string, runtimeOnly = false)
   const handleSend = bind('handleSend');
   return { create, send, release, environment, handleSend, bind };
 }
+
+it.each([undefined, 'controlled-device'])('prewarms Pi despite an unavailable local prompt cache (device=%s)', async device => {
+  const h = harness('pi', device);
+  const ensureUserPromptReady = vi.fn(async () => { throw new Error('prompt cache unavailable'); });
+  h.environment.ensureUserPromptReady = ensureUserPromptReady;
+  h.release();
+  await expect(h.environment.preparePiRuntimeForDispatch()).resolves.toBeUndefined();
+  expect(ensureUserPromptReady).not.toHaveBeenCalled();
+  expect(h.create).toHaveBeenCalledOnce();
+  const args = h.create.mock.calls[0];
+  const request = device ? args[2][1] : args[1];
+  expect(request).toMatchObject({ purpose: 'pi-skill-dispatch', workingDir: '/project' });
+});
+
+it.each([undefined, 'controlled-device'])('shows /context without an unavailable local prompt cache (device=%s)', async device => {
+  const h = harness('pi', device);
+  const getContextUsage = vi.fn(async (_sessionId: string, _options: unknown) => ({ totalTokens: 42 }));
+  const insertSystemCard = vi.fn(() => 'context-card');
+  const updateSystemCardData = vi.fn();
+  const getUserPrompt = vi.fn(() => { throw new Error('prompt cache unavailable'); });
+  Object.assign(h.environment, {
+    isUserPromptReady: () => false, getUserPrompt,
+    ensureUserPromptReady: vi.fn(async () => { throw new Error('prompt cache unavailable'); }),
+    isPluginEngineKind: () => false, fastMode: false,
+    getMakerMemoryEnabled: () => true, insertSystemCard, updateSystemCardData,
+    makerApiFor: () => ({ getContextUsage }),
+  });
+  const maybeShowContextUsage = h.bind('maybeShowContextUsage');
+  await expect(maybeShowContextUsage('/context')).resolves.toBe(true);
+  await vi.waitFor(() => expect(updateSystemCardData).toHaveBeenCalledWith('context-card', { usage: { totalTokens: 42 } }));
+  expect(getUserPrompt).not.toHaveBeenCalled();
+  expect(getContextUsage).toHaveBeenCalledOnce();
+  expect(getContextUsage.mock.calls[0][1]).not.toHaveProperty('userPrompt');
+});
 
 it.each(['queue', 'steer'])('waits beyond the retry budget before sending a cold skill (%s)', async deliveryMode => {
   vi.useFakeTimers();

@@ -137,4 +137,16 @@ describe('personalization cache', () => {
     expect(cache.getSnapshot()).toMatchObject({ status: 'ready', value: 'edited', legacyConflict: 'old desktop' });
     expect(acknowledge).not.toHaveBeenCalled();
   });
+
+  it('exposes a later nonempty legacy value as a conflict with an imported empty prompt', async () => {
+    const acknowledge = vi.fn();
+    const bridge = { get: vi.fn().mockResolvedValue(wire('')),
+      migrate: vi.fn().mockResolvedValue(wire('')), save: vi.fn(), onChanged: vi.fn() } as PersonalizationBridge;
+    const cache = createPersonalizationCache(bridge, () => 'old desktop', () => false, acknowledge);
+    cache.setOwner(owner);
+    await cache.ready();
+    expect(bridge.migrate).toHaveBeenCalledWith(owner, 'old desktop');
+    expect(cache.getSnapshot()).toMatchObject({ status: 'ready', value: '', legacyConflict: 'old desktop' });
+    expect(acknowledge).not.toHaveBeenCalled();
+  });
 });

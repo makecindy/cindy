@@ -19,7 +19,7 @@ vi.mock('../../appearance-settings-ipc.js', async () => {
     resetAppearanceFromSettings: async () => { appearanceApplied(); return store.resetAppearanceSettings(); },
   };
 });
-const appWindow = vi.hoisted(() => ({ userPrompt: '', answers: true, onRead: null as null | (() => Promise<void>) }));
+const appWindow = vi.hoisted(() => ({ userPrompt: undefined as string | undefined, answers: true, onRead: null as null | (() => Promise<void>) }));
 vi.mock('../../app-settings/preferences.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../app-settings/preferences.js')>(),
   manageAppPreferences: async (operation: string, _patch?: unknown, _visibility?: unknown, { userPrompt }: { userPrompt?: string } = {}) => {
@@ -58,7 +58,7 @@ const caller = { id: 'fixture-session', assertCurrent: () => {} };
 const disposers: Array<() => void> = [];
 async function change(domain: HostSettingsDomain, values: Pick<HostSettingsUpdate, 'set' | 'clear'>) {
   if (domain === 'personalization') {
-    await personalizationService.migrate({ dataOwnerId: isolated.owner, ownerGeneration: isolated.generation }, appWindow.userPrompt, () => {});
+    await personalizationService.migrate({ dataOwnerId: isolated.owner, ownerGeneration: isolated.generation }, appWindow.userPrompt ?? null, () => {});
   }
   const current = await getHostSettings(caller, domain);
   if (current.status !== 'ready' || !('operationId' in current)) throw new Error('fixture settings not ready');
@@ -67,7 +67,7 @@ async function change(domain: HostSettingsDomain, values: Pick<HostSettingsUpdat
 beforeEach(() => {
   isolated.root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-service-snapshot-'));
   isolated.owner = 'fixture-owner'; isolated.generation += 1; isolated.pending = false; isolated.managed = true; isolated.signedOut = false;
-  appWindow.userPrompt = ''; appWindow.answers = true; appWindow.onRead = null;
+  appWindow.userPrompt = undefined; appWindow.answers = true; appWindow.onRead = null;
   vi.clearAllMocks(); warning.mockImplementation(() => {});
   configureHostSettingsApplication({ databaseWarning: warning });
 });
@@ -284,6 +284,19 @@ describe('真实 Host 领域保存到脱敏快照的集成', () => {
     const opts: Parameters<typeof captureHostPersonalization>[0] = {};
     await captureHostPersonalization(opts);
     expect(opts.userPrompt).toBe('旧窗口提示词');
+  });
+
+  it('旧窗口明确保存了空提示词时，后连客户端的不同旧值不能自动覆盖', async () => {
+    appWindow.userPrompt = '';
+    const opts: Parameters<typeof captureHostPersonalization>[0] = {};
+    await captureHostPersonalization(opts);
+    expect(opts.userPrompt).toBe('');
+    const owner = { dataOwnerId: isolated.owner, ownerGeneration: isolated.generation };
+    const initial = personalizationService.inspect(owner, () => {});
+    expect(initial).toMatchObject({ status: 'ready', value: { userPrompt: '', migrationState: 'imported' } });
+    const later = await personalizationService.migrate(owner, '另一客户端旧提示词', () => {});
+    expect(later.value).toMatchObject({ userPrompt: '', migrationState: 'imported' });
+    expect(later.value.userPrompt).not.toBe('另一客户端旧提示词');
   });
 
   it('字体正文只留 Host，快照只带自定义标志和数值', async () => {

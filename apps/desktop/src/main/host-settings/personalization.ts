@@ -88,7 +88,7 @@ export async function windowUserPrompt(attempts = 3, pause = (ms: number) => new
       if (initialized) return 'status' in existing ? existing.value.userPrompt : existing.userPrompt;
       let legacy: string | null = null;
       if (stamp.dataOwnerId) {
-        try { legacy = (await manageAppPreferences('user-prompt')).userPrompt || null; }
+        try { legacy = (await manageAppPreferences('user-prompt')).userPrompt ?? null; }
         catch (error) {
           if (!(error instanceof Error) || error.message !== 'PREFERENCE_WINDOW_NOT_READY') throw error;
         }
