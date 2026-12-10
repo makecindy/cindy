@@ -257,6 +257,16 @@ describe('buildDeliveryReceipt', () => {
       ],
     });
     expect(removed.outputs.shown).toBe(false);
+    const dotted = buildDeliveryReceipt({
+      title: 'Report',
+      workingDir: '/repo',
+      changedFiles: [
+        { path: './out/report.csv', cwd: '/repo', status: 'added' },
+        { path: 'out/report.csv', cwd: '/repo', status: 'deleted' },
+      ],
+    });
+    expect(dotted.outputs.shown).toBe(false);
+    expect(dotted.changes.items).toEqual([{ path: '/repo/out/report.csv', openable: false }]);
   });
 
   it('drops an undone file and follows a later rename of a created file', () => {

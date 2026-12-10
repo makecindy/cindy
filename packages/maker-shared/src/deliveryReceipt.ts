@@ -172,19 +172,41 @@ function fileIdentity(filePath: string): string {
   return filePath.replace(/\//g, '\\').toLowerCase();
 }
 
+function collapsePathDots(filePath: string, separator: string): string {
+  const prefix = filePath.startsWith(`${separator}${separator}`)
+    ? `${separator}${separator}`
+    : filePath.startsWith(separator)
+      ? separator
+      : '';
+  const parts: string[] = [];
+  for (const part of filePath.split(separator)) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      if (parts.length > 0 && parts[parts.length - 1] !== '..') parts.pop();
+      else if (!prefix) parts.push(part);
+      continue;
+    }
+    parts.push(part);
+  }
+  return `${prefix}${parts.join(separator)}`;
+}
+
 export function resolveDeliveryReceiptPath(filePath: string, base: string | null | undefined): string {
   if (!filePath) return filePath;
   const root = base?.trim() ? base : null;
   const windows = isWindowsShaped(filePath) || (root != null && isWindowsShaped(root));
   if (windows) {
-    if (isWindowsShaped(filePath) || filePath.startsWith('/') || filePath.startsWith('\\')) return filePath;
-    if (!root) return filePath;
-    const relative = filePath.replace(/^[\\/]+/, '').replace(/\//g, '\\');
-    return `${root.replace(/[\\/]+$/, '')}\\${relative}`;
+    const source = isWindowsShaped(filePath) || filePath.startsWith('/') || filePath.startsWith('\\')
+      ? filePath
+      : root
+        ? `${root.replace(/[\\/]+$/, '')}\\${filePath.replace(/^[\\/]+/, '')}`
+        : filePath;
+    return collapsePathDots(source.replace(/\//g, '\\'), '\\');
   }
-  if (filePath.startsWith('/')) return filePath;
-  if (!root) return filePath;
-  return `${root.replace(/\/+$/, '')}/${filePath.replace(/^\/+/, '')}`;
+  const source = filePath.startsWith('/') || !root
+    ? filePath
+    : `${root.replace(/\/+$/, '')}/${filePath.replace(/^\/+/, '')}`;
+  return collapsePathDots(source, '/');
 }
 
 export function judgeCommandOutcome(input: {
