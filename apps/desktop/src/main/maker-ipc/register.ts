@@ -300,6 +300,7 @@ import { clearPersonalChannelsForCompanion } from '../im/shared/personalChannelI
 import { clearOfficialCompanionAssignments } from '../hook-control/ipc.js';
 import { configureBotImLaneRuntime } from '../im/shared/botImLaneRuntime.js';
 import { markImSessionManualRouteOverride } from '../im/shared/manualRouteOverride.js';
+import { readLocalTaskPluginEngines } from './localTaskPluginEngineCatalog.js';
 import { configureAppDefaultModelLocations, configureAppDefaultModelSelection, configureTaskModelGroupPreview, inspectAppDefaultModel, teammatePluginEngineModelChoices } from './appDefaultModelControl.js';
 import { configureCloudMemoryManagement, configureCloudMcpCredentials } from '../host-settings/managementData.js';
 import { cloudMcpCredentialStore } from '../secrets/providerSecretStore.js';
@@ -14361,7 +14362,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                   hasCindyAiApiKey: true,
                 };
               },
-              readLocalPluginEngines: () => listPluginEngineViews(),
+              readLocalPluginEngines: readLocalTaskPluginEngines,
               readDevicePluginEngines: (deviceId) => readOfferedRemotePluginEngines(deviceId),
             });
             if (!route.ok) {
@@ -21972,7 +21973,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           };
         }
         if (agent === 'acp') {
-          const pluginEngines = sshLead ? [] : pluginEngineDescriptors();
+          const pluginEngines = sshLead ? [] : pluginEngineDescriptors(await readLocalTaskPluginEngines());
           const localRoutes = await readLocalRouteDiscovery();
           return {
             ok: true,
@@ -22003,7 +22004,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             a,
           );
         }
-        const pluginEngines = wantPluginEngines && !sshLead ? pluginEngineDescriptors() : [];
+        const pluginEngines = wantPluginEngines && !sshLead ? pluginEngineDescriptors(await readLocalTaskPluginEngines()) : [];
         const localRoutes = await readLocalRouteDiscovery();
         return {
           ok: true, agentDeviceId: null, ...(locations ? { locations } : {}), ...result,

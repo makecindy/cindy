@@ -2,26 +2,19 @@ import { readRemotePluginEngines, readRemoteVisibleProviders } from '../remote-a
 import { randomUUID } from 'node:crypto';
 import {
   effectiveSourceIdForModel,
-  isModelVisible,
   isModelSelectableForNewRoute,
-  unifiedModelEntries,
-  type AgentKind,
-  type CatalogModel,
   type ProviderView,
 } from '@cindy/model-providers';
 import type { resolveNewMakerDefaultTuple } from '../../shared/newMakerDefaultTuple.js';
 import type { CompanionModelRoute, ModelRoute } from '@cindy/maker-shared/model-route';
+import { hostRoutedTaskEngineViews, localHostModelEnabled, type HostModelCatalog } from './localTaskPluginEngineCatalog.js';
 import { listPluginEngineViews } from './pluginEnginesIpc.js';
 import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   isPluginEngineEffort,
   isPureHostRoutedPluginEngine,
-  matchingHostRoutedPluginHarnesses,
   pluginEngineHostProviderIdFromProviderId,
-  pluginEngineHostRoutedProviderId,
   pluginEngineKeyFromProviderId,
-  resolveHostRoutedPluginHarnessEfforts,
-  resolveHostRoutedPluginHarnessModelIds,
   type PluginEngineEffort,
 } from '../../shared/pluginEngines.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
@@ -31,7 +24,7 @@ import { findModelGroupRoute } from '../../shared/modelGroups.js';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
 import { getMakerIfReady } from '../maker-host/index.js';
-import { getModelVisibilityOverride, waitForModelVisibilityMirror } from '../maker-host/model-visibility-mirror.js';
+import { waitForModelVisibilityMirror } from '../maker-host/model-visibility-mirror.js';
 import {
   getNewMakerModelTuning,
   getNewMakerRemoteModelTuning,
@@ -252,10 +245,7 @@ export function pluginEngineModelChoices(
   options: {
     agentDeviceId?: string | null;
     currentRoute?: CompanionModelRoute | null;
-    hostCatalog?: {
-      providers: readonly ProviderView[];
-      enabled: (agent: AgentKind, providerId: string, model: CatalogModel) => boolean;
-    };
+    hostCatalog?: HostModelCatalog;
   } = {},
 ): AppDefaultModelChoice[] {
   const agentDeviceId = options.agentDeviceId || undefined;
@@ -267,7 +257,10 @@ export function pluginEngineModelChoices(
     && engine.availability.state !== 'unavailable'
     && !engine.hidden
     && !engine.suspended);
-  const standaloneChoices: AppDefaultModelChoice[] = selectableEngines.flatMap(engine => {
+  const routedEngines = !agentDeviceId && options.hostCatalog
+    ? hostRoutedTaskEngineViews(selectableEngines, options.hostCatalog)
+    : [];
+  return [...selectableEngines, ...routedEngines].flatMap(engine => {
     if (isPureHostRoutedPluginEngine(engine)) return [];
     const models = engine.defaultModelAllowed === false || engine.models.some(model => model.id === PLUGIN_ENGINE_DEFAULT_MODEL)
       ? engine.models
@@ -301,59 +294,6 @@ export function pluginEngineModelChoices(
       };
     });
   });
-
-  if (agentDeviceId || !options.hostCatalog) return standaloneChoices;
-  const hostRoutedEngines = selectableEngines.filter(engine =>
-    Boolean(engine.hostModelRouting?.protocols.length)
-    && !engine.accountProviderOf
-    && !engine.key.includes('~'));
-  if (hostRoutedEngines.length === 0) return standaloneChoices;
-
-  const { providers, enabled } = options.hostCatalog;
-  const providerById = new Map(providers.map(provider => [provider.id, provider]));
-  const entries = unifiedModelEntries({
-    providers,
-    isVisible: (providerId, model, agent) => enabled(agent, providerId, model),
-    includeHiddenProviders: true,
-    scope: 'draft',
-  });
-  const seenIds = new Set(standaloneChoices.map(choice => choice.id));
-  const hostRoutedChoices: AppDefaultModelChoice[] = [];
-  for (const entry of entries) {
-    const provider = providerById.get(entry.providerId);
-    const matchedEngines = matchingHostRoutedPluginHarnesses(hostRoutedEngines, entry, null, provider);
-    for (const engine of matchedEngines) {
-      const routedProviderId = pluginEngineHostRoutedProviderId(engine.key, entry.providerId);
-      for (const { agent: candidateAgent, modelId: routedModelId } of resolveHostRoutedPluginHarnessModelIds(engine, entry)) {
-        const id = JSON.stringify(['acp', routedProviderId, routedModelId]);
-        if (seenIds.has(id)) continue;
-        seenIds.add(id);
-        const { efforts, defaultEffort } = resolveHostRoutedPluginHarnessEfforts(engine, entry, candidateAgent ?? entry.recommended);
-        let effort: string = defaultEffort;
-        if (current && current.providerId === routedProviderId && current.model === routedModelId) {
-          if (current.effort && efforts.includes(current.effort as PluginEngineEffort)) effort = current.effort;
-          else if (current.effort === '') effort = '';
-        }
-        const route: BotModelRoute = {
-          harness: 'acp',
-          providerId: routedProviderId,
-          model: routedModelId,
-          effort,
-          fastMode: false,
-        };
-        hostRoutedChoices.push({
-          id,
-          route,
-          efforts,
-          supportsFastMode: false,
-          supportsUltrafastMode: false,
-          engine: engine.name,
-          ...(entry.displayName && entry.displayName !== routedModelId ? { displayName: entry.displayName } : {}),
-        });
-      }
-    }
-  }
-  return [...standaloneChoices, ...hostRoutedChoices];
 }
 
 export function teammatePluginEngineModelChoices(engines: ReturnType<typeof listPluginEngineViews> = listPluginEngineViews()) {
@@ -394,7 +334,7 @@ async function readLocalSelection(options: { includeLocations?: boolean } = {}) 
     currentRoute: localBuiltinCurrent,
     tuning: (agent, providerId, model) => getNewMakerModelTuning(owner, agent, providerId, model),
     availableAgents: new Set((getMakerIfReady()?.listAvailableAgents() ?? []).map(agent => agent === 'claude-code' ? 'cc' : agent)),
-    enabled: (agent, providerId, model) => isModelVisible(getModelVisibilityOverride(agent, providerId, model.id), model.defaultEnabled),
+    enabled: localHostModelEnabled,
   } satisfies Parameters<typeof availableAppDefaultModels>[0];
   const builtinAvailable = availableAppDefaultModels(inputs);
   const pluginAvailable = pluginEngineModelChoices(listPluginEngineViews(), {
