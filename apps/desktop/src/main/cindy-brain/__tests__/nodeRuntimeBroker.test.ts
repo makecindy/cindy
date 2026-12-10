@@ -3797,6 +3797,46 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
       } finally { old.release(); release(); mutation.resolve(); broker.destroyAll(); vi.useRealTimers(); }
     });
 
+  it.each(['absent-at-timeout', 'absent-after-timeout', 'unknown'] as const)(
+    'reconciles a missing utility exit only on confirmed OS absence: %s', async scenario => {
+      vi.useFakeTimers();
+      let gone = false;
+      const child = new FakeUtilityProcess();
+      const probe = vi.fn(() => {
+        if (gone) throw Object.assign(new Error('absent'), { code: 'ESRCH' });
+        if (scenario === 'unknown') throw Object.assign(new Error('unknown'), { code: 'EPERM' });
+      });
+      const broker = new GhostNodeRuntimeBroker({ getGhost: () => harnessGhost(),
+        spawnChildProcess: () => {
+          const proc = adaptPluginNodeProcess(child, true, probe, () => true);
+          queueMicrotask(() => child.emit('message', { type: 'ready' }));
+          return proc;
+        } });
+      const gate = new PluginRetirement({ identity: () => ({ owner: 'test', revision: 'r1' }), invalidate() {},
+        revoke: (id, reason, wait) => broker.stopAndWait(id, reason, wait) });
+      const id = 'node-ghost';
+      const resume = vi.fn();
+      try {
+        await broker.spawnHarness(id, 'dsh');
+        const old = gate.begin(id);
+        const failure = expect(gate.retireForLocalUpdate(id, () => true, Promise.resolve(), resume)).rejects.toThrow('停止超时');
+        await vi.advanceTimersByTimeAsync(2_999);
+        gone = scenario === 'absent-at-timeout';
+        await vi.advanceTimersByTimeAsync(1);
+        await failure;
+        expect(resume).not.toHaveBeenCalled();
+        old.release();
+        gone = scenario !== 'unknown';
+        await vi.advanceTimersByTimeAsync(12_001);
+        expect(gate.admit(id) === null).toBe(gone);
+        expect(resume).toHaveBeenCalledTimes(gone ? 1 : 0);
+        expect(old.generationCurrent()).toBe(false);
+        const probes = probe.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(probe).toHaveBeenCalledTimes(probes);
+      } finally { child.emit('exit', 0); broker.destroyAll(); vi.useRealTimers(); }
+    });
+
   async function verifySystemRoutes(proxyUrl: string): Promise<void> {
     const upstream = http.createServer();
     const direct = http.createServer();

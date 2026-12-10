@@ -1773,10 +1773,20 @@ export class GhostNodeRuntimeBroker {
       const exit = () => settle(resolve);
       const abort = () => settle(() => reject(update?.signal.reason));
       const failure = (error: Error) => new Error(`插件 Node 进程停止失败(${ghostId}): ${error.message}`);
+      const reconcile = () => {
+        if (settled || !process.reconcileExit) return;
+        try { process.reconcileExit(); } catch (error) { settle(() => reject(error)); }
+        if (!settled) {
+          timer = this.setTimer(reconcile, 1_000);
+          timer.unref?.();
+        }
+      };
       timer = this.setTimer(() => {
         const error = processError ? failure(processError) : new Error(`插件 Node 进程停止超时(${ghostId})`);
-        if (update && !processError) update.onTimeout(error);
-        else settle(() => reject(error));
+        if (update && !processError) {
+          update.onTimeout(error);
+          reconcile();
+        } else settle(() => reject(error));
       }, PROCESS_STOP_WAIT_TIMEOUT_MS);
       timer.unref?.();
       process.once('exit', exit);
