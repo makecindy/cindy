@@ -458,11 +458,11 @@ export function TeamFavoriteRows({
             const warning = invalid ? `${warningId}-${index}` : undefined;
             const badge = modified ? `${warningId}-modified-${index}` : undefined;
             return (
-              <div key={favorite.id} className={cn('group/favorite flex min-w-0 items-center rounded-lg', matched?.id === favorite.id && 'bg-[var(--surface-chip)]')}>
+              <div key={favorite.id} className={cn('group/favorite relative min-w-0 rounded-lg', matched?.id === favorite.id && 'bg-[var(--surface-chip)]')}>
                 <button type="button" aria-pressed={matched?.id === favorite.id}
                   aria-label={favorite.name} aria-describedby={[badge, warning].filter(Boolean).join(' ') || undefined}
                   disabled={pending || !canApply(favorites.favoriteSize(favorite))}
-                  className="flex min-w-0 grow items-center gap-1 rounded-lg px-2 py-2 text-left text-13 hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:text-[var(--text-disabled)]"
+                  className="flex w-full min-w-0 items-center gap-1 rounded-lg px-2 py-2 text-left text-13 hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:text-[var(--text-disabled)] group-hover/favorite:pr-[72px] group-focus-within/favorite:pr-[72px]"
                   onClick={() => onApply(favorite)}>
                   <Star size={13} className="shrink-0 fill-current text-[var(--favorite-star)]" aria-hidden />
                   <span className="truncate" title={favorite.name}>{favorite.name}</span>
@@ -472,7 +472,7 @@ export function TeamFavoriteRows({
                   {invalid && <TriangleAlert id={warning} size={13} className="shrink-0 text-[var(--warning-fg)]"
                     role="img" aria-label={t('orca.teamView.favorites.invalid')} />}
                 </button>
-                <div className="pointer-events-none flex shrink-0 opacity-0 group-hover/favorite:pointer-events-auto group-hover/favorite:opacity-100 group-focus-within/favorite:pointer-events-auto group-focus-within/favorite:opacity-100">
+                <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center opacity-0 group-hover/favorite:pointer-events-auto group-hover/favorite:opacity-100 group-focus-within/favorite:pointer-events-auto group-focus-within/favorite:opacity-100">
                   <FavoriteRename favorite={favorite} disabled={pending} onRename={favorites.rename}
                     restoreDisabled={matched?.id === favorite.id && !canApply(favorite.members.length)}
                     onRestore={modified ? () => onRestore(favorite) : undefined} />
