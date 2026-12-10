@@ -325,11 +325,13 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   function attachmentSignature(file: {
     url?: string;
     path?: string;
-    annotated?: boolean;
-    annotationStrokes?: readonly unknown[];
   }): string {
-    const strokeCount = file.annotationStrokes?.length ?? 0;
-    return `${file.url ?? ''}\u0000${file.path ?? ''}\u0000${file.annotated ? '1' : '0'}\u0000${strokeCount}`;
+    const mediaUrl = file.url && isValidComposerDraftBlobUrl(file.url) ? file.url : '';
+    const stagedPath =
+      file.path && !file.path.startsWith('clipboard://') && !file.path.startsWith('cindy-media://')
+        ? file.path
+        : '';
+    return `${mediaUrl}\u0000${stagedPath}\u0000${file.url ?? ''}`;
   }
 
   function rememberRemotePeer(deviceId: string, peer: RemoteDraftPeerState): void {

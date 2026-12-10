@@ -2187,4 +2187,112 @@ describe('composerDraftSyncBridge', () => {
       expect.objectContaining({ op: 'setText', text: 'keep syncing' }),
     ]);
   });
+
+  it('does not re-upload synced clipboard or unburned annotated images when host metadata matches', async () => {
+    const initialBlob = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    const burnedBlob = `cindy-media://blobs/${'b'.repeat(64)}.png`;
+    const sessionKey = 'session-clipboard-image';
+    const clipboardImage: AttachedFile = {
+      id: 'clip-1',
+      name: 'paste.png',
+      path: 'clipboard://paste-1.png',
+      ext: '.png',
+      size: 128,
+      category: 'image',
+      mimeType: 'image/png',
+      url: initialBlob,
+    };
+    localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+      if (mutation.op !== 'addAttachment') return { applied: true, draft: null, revision: 1 };
+      const revision = localMutate.mock.calls.length;
+      return {
+        applied: true,
+        revision,
+        attachment: {
+          id: mutation.attachment.id,
+          name: mutation.attachment.name,
+          mimeType: mutation.attachment.mimeType,
+          size: mutation.attachment.size,
+          ext: mutation.attachment.ext,
+          category: mutation.attachment.category,
+          mediaUrl: mutation.attachment.mediaUrl,
+          addedAt: 1000 + revision,
+        },
+        draft: {
+          sessionKey,
+          text: '',
+          attachments: [
+            {
+              id: mutation.attachment.id,
+              name: mutation.attachment.name,
+              mimeType: mutation.attachment.mimeType,
+              size: mutation.attachment.size,
+              ext: mutation.attachment.ext,
+              category: mutation.attachment.category,
+              mediaUrl: mutation.attachment.mediaUrl,
+              addedAt: 1000 + revision,
+            },
+          ],
+          revision,
+          updatedAt: 1000 + revision,
+        },
+      };
+    });
+
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+
+    await bridge.syncAttachmentDiff(sessionKey, [clipboardImage]);
+    expect(localMutate).toHaveBeenCalledTimes(1);
+
+    const syncedEvent: ComposerDraftChangedEvent = {
+      sessionKey,
+      op: 'addAttachment',
+      revision: 1,
+      updatedAt: 1001,
+      draft: {
+        sessionKey,
+        text: '',
+        attachments: [
+          {
+            id: clipboardImage.id,
+            name: clipboardImage.name,
+            mimeType: clipboardImage.mimeType,
+            size: clipboardImage.size,
+            ext: clipboardImage.ext,
+            category: 'image',
+            mediaUrl: initialBlob,
+            addedAt: 1001,
+          },
+        ],
+        revision: 1,
+        updatedAt: 1001,
+      },
+    };
+    localPushCb?.(syncedEvent, { dataOwnerId: ownerId, ownerGeneration: 1 });
+
+    await bridge.syncAttachmentDiff(sessionKey, [
+      {
+        ...clipboardImage,
+        annotationStrokes: [{ points: [{ x: 0.1, y: 0.1 }, { x: 0.4, y: 0.4 }] }],
+      },
+    ]);
+    expect(localMutate).toHaveBeenCalledTimes(1);
+
+    await bridge.syncAttachmentDiff(sessionKey, [
+      {
+        ...clipboardImage,
+        url: burnedBlob,
+        annotated: true,
+      },
+    ]);
+    expect(localMutate).toHaveBeenCalledTimes(2);
+    expect(localMutate).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        op: 'addAttachment',
+        sessionKey,
+        attachment: expect.objectContaining({ id: clipboardImage.id, mediaUrl: burnedBlob }),
+      }),
+    );
+  });
 });
