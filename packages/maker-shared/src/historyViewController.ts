@@ -4,6 +4,8 @@ import {
   type HistoryViewItem, type HistoryViewPage, type HistoryWorkPatch, type HistoryWorkReference, type HistoryWorkSummary,
 } from './historyView.js';
 
+interface HistoryPageResult { receipt?: HistoryCacheReceipt }
+
 export interface HistoryWorkDetailState<T extends HistoryMessageSource> {
   messages: readonly T[];
   revision: string;
@@ -146,7 +148,8 @@ export class HistoryViewController<T extends HistoryMessageSource> {
   private loopPinned = new Set<string>();
   private active = true;
   private networkAvailable = true;
-  private pagePromise: Promise<HistoryCacheReceipt | undefined> | null = null;
+  private pagePromise: Promise<void> | null = null;
+  private pageResult: HistoryPageResult = {};
   private pageOlder = false;
   private pageErrorOlder = false;
   private pageGeneration = 0;
@@ -278,26 +281,32 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     }, 'cache');
   }
 
-  async refresh(older = false, fresh = false): Promise<void> {
-    await this.requestPage(older, fresh);
+  refresh(older = false, fresh = false): Promise<void> {
+    return this.requestPage(older, fresh);
   }
 
   refreshLatest(fresh = false): Promise<HistoryCacheReceipt | undefined> {
-    return this.requestPage(false, fresh);
+    let result: HistoryPageResult | undefined;
+    return this.requestPage(false, fresh, (page) => { result = page; }).then(() => result?.receipt);
   }
 
-  private requestPage(older: boolean, fresh: boolean): Promise<HistoryCacheReceipt | undefined> {
+  private requestPage(older: boolean, fresh: boolean, capture?: (page: HistoryPageResult) => void): Promise<void> {
     if (/UNSUPPORTED_CAPABILITY/.test(String(this.state.error))) return Promise.resolve(undefined);
     if (this.pagePromise) {
-      if (!fresh && older === this.pageOlder && this.pageGeneration === this.generation) return this.pagePromise;
+      if (!fresh && older === this.pageOlder && this.pageGeneration === this.generation) {
+        capture?.(this.pageResult);
+        return this.pagePromise;
+      }
       const generation = this.generation;
       return this.pagePromise.then(() => {
-        if (this.isActive() && generation === this.generation && (fresh || !this.state.error)) return this.requestPage(older, false);
+        if (this.isActive() && generation === this.generation && (fresh || !this.state.error)) return this.requestPage(older, false, capture);
       });
     }
     this.pageOlder = older;
     this.pageGeneration = this.generation;
-    const promise = this.readPage(older);
+    this.pageResult = {};
+    capture?.(this.pageResult);
+    const promise = this.readPage(older, this.pageResult);
     this.pagePromise = promise;
     void promise.finally(() => { if (this.pagePromise === promise) this.pagePromise = null; });
     return promise;
@@ -359,7 +368,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     return copied ?? this.state.details;
   }
 
-  private async readPage(older: boolean): Promise<HistoryCacheReceipt | undefined> {
+  private async readPage(older: boolean, result: HistoryPageResult): Promise<void> {
     if (!this.isActive() || this.state.loading || (older && !this.state.hasMore)) return;
     const generation = this.generation;
     const savedGapForOlder = older ? this.pendingGap : null;
@@ -527,7 +536,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
       if (startGapBridge) {
         void this.runGapBridge(generation);
       }
-      return older ? undefined : readReceipt;
+      if (!older) result.receipt = readReceipt;
     } catch (error) {
       if (generation === this.generation && this.active) {
         if (isHistoryViewUnavailable(error)) {
