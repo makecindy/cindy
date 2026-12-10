@@ -1311,7 +1311,19 @@ describe('OSS upload parallelization and accelerate route memory', () => {
     deletedKeys.length = 0;
     const cancelInFlightKey = 'cindy/device-link/u/cancel-inflight.bin';
     let releaseCancelPresign!: () => void;
-    const cancelApiFetch = makeApiFetch(cancelInFlightKey, new Promise<void>((resolve) => { releaseCancelPresign = resolve; }));
+    let releaseCancelHash!: () => void;
+    let cancelPresignStarted = false;
+    const cancelApiFetch = vi.fn(async (endpoint: string, init?: { method?: string; body?: { key?: string } }) => {
+      if (endpoint === '/api/device-link/media/presign-put') {
+        cancelPresignStarted = true;
+        await new Promise<void>((resolve) => { releaseCancelPresign = resolve; });
+        return { putUrl: 'https://oss.example/upload', key: cancelInFlightKey, expiresAt: '2026-12-01T00:00:00Z' };
+      }
+      if (endpoint === '/api/device-link/media' && init?.method === 'DELETE' && init.body?.key) {
+        deletedKeys.push(init.body.key);
+      }
+      return { deleted: true };
+    });
     const cancelAbort = new AbortController();
     const cancelPending = uploadMobileAttachmentFromFile(
       { name: 'cancel.bin', size: 4, mimeType: 'application/octet-stream' },
@@ -1322,13 +1334,18 @@ describe('OSS upload parallelization and accelerate route memory', () => {
         deps: {
           apiFetch: cancelApiFetch as unknown as typeof apiFetchRaw,
           snapshotFile: async (uri) => ({ uri, size: 4 }),
-          readFileChunk: async () => new Promise<string>(() => {}),
+          readFileChunk: async () => {
+            await new Promise<void>((resolve) => { releaseCancelHash = resolve; });
+            return Buffer.from('abcd').toString('base64');
+          },
         },
       },
     );
-    await vi.waitFor(() => expect(typeof releaseCancelPresign).toBe('function'));
+    await vi.waitFor(() => expect(cancelPresignStarted && typeof releaseCancelHash === 'function').toBe(true));
     cancelAbort.abort();
+    releaseCancelHash();
     await expect(cancelPending).rejects.toThrow();
+    expect(deletedKeys).toEqual([]);
     releaseCancelPresign();
     await vi.waitFor(() => expect(deletedKeys).toEqual([cancelInFlightKey]));
 
