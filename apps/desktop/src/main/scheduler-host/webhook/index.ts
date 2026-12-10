@@ -524,6 +524,9 @@ export class ScheduleWebhookHost {
       if (managed && replacement.status !== 'active') {
         await this.queue.discardQueued(schedule.id);
       }
+      if (replacement.webhookTrigger?.cooldownMs !== schedule.webhookTrigger?.cooldownMs) {
+        this.queue.rearm(schedule.id);
+      }
       const resumed = schedule.status !== 'active' && replacement.status === 'active';
       const maxRunsChanged = replacement.webhookTrigger?.maxRuns !== schedule.webhookTrigger?.maxRuns;
       if (resumed || maxRunsChanged) {

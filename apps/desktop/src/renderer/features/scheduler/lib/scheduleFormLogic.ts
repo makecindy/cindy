@@ -30,6 +30,7 @@ import {
   scheduleWebhookPreset,
   type ScheduleWebhookSource,
 } from '@cindy/maker-scheduler/webhook-formats';
+import { MAX_WEBHOOK_COOLDOWN_MS } from '@cindy/maker-scheduler/types';
 import type { SchedulePluginEventSource } from '@cindy/maker-scheduler/plugin-events';
 import {
   githubItemUrl,
@@ -147,6 +148,7 @@ export interface ScheduleFormState {
   webhookPreset?: string;
   webhookRepositories?: string;
   webhookSigned?: boolean;
+  webhookCooldownSeconds?: string;
   webhookFormat?: string;
   webhookPluginSources?: SchedulePluginEventSource[];
   githubItem?: string;
@@ -679,6 +681,18 @@ export function validGithubRepositories(text: string | undefined): boolean {
     && repositories.every(repo => /^[a-z\d][a-z\d-]{0,38}\/[a-z\d_.-]{1,100}$/i.test(repo));
 }
 
+export function supportsWebhookCooldown(preset: string = DEFAULT_SCHEDULE_WEBHOOK_PRESET): boolean {
+  return preset === 'custom' || !!scheduleWebhookPreset(preset);
+}
+
+export function parseWebhookCooldownSeconds(text: string): number | null | undefined {
+  const value = text.trim();
+  if (!value) return null;
+  if (!/^\d+(?:[.,]\d{1,3})?$/.test(value)) return undefined;
+  const milliseconds = Math.round(Number(value.replace(',', '.')) * 1_000);
+  return milliseconds <= MAX_WEBHOOK_COOLDOWN_MS ? milliseconds : undefined;
+}
+
 export function buildScheduleInput(form: ScheduleFormState): CreateScheduleInput {
   const isHeartbeat = !!form.targetSessionId.trim();
   const isScript = (form.executionMode ?? 'agent') === 'script';
@@ -724,6 +738,9 @@ export function buildScheduleInput(form: ScheduleFormState): CreateScheduleInput
                   ? gitlabIssueChangeEvents(form.gitlabIssueChange)
                   : (form.webhookEvents ?? '').split(',').map((name) => name.trim()).filter(Boolean),
             ...webhookSourceInput(form),
+            ...(form.webhookCooldownSeconds !== undefined && supportsWebhookCooldown(form.webhookPreset)
+              ? { cooldownMs: parseWebhookCooldownSeconds(form.webhookCooldownSeconds) }
+              : {}),
           }
         : null,
     }),

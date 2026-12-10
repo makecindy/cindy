@@ -18,4 +18,8 @@ verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
 
 电脑必须在线并运行 Cindy。跨时区使用时，以自动化里保存的时区为准。
 
+## 调整 Webhook 的运行间隔
+
+在桌面端编辑普通 Webhook 自动化，展开高级设置，填写「最小运行间隔（秒）」并保存。留空使用默认的 300 秒。设为 0 可取消桌面端冷却，同一批事件仍会等待 15 秒再运行。这个设置适用于普通 Webhook。
+
 绑定使用 ACP 插件引擎的伙伴主对话时，请清空模型覆盖，沿用伙伴当前模型；显式覆盖会在保存时被拒绝。若伙伴之后切到 ACP，可请 Cindy 检查已绑定的自动化：`schedule_get`、`schedule_list` 会用 `modelSelectionWarning` 提示失效覆盖。修复时，在同一次 `schedule_update` 中将 `modelAgentKind`、`model`、`providerId`、`effort`、`modelAgentDeviceId` 设为 `null`，并将 `fastMode` 设为 `false`。此限制针对伙伴主对话；普通桌面 ACP 任务仍支持临时模型选择。

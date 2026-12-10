@@ -150,7 +150,6 @@ function normalizeWebhookTrigger(
   generateId: () => string,
 ): ScheduleWebhookTrigger | undefined {
   if (!input) return undefined;
-  // A cooldown-only update leaves the existing event filter in place.
   const savedEvents = input.cooldownMs !== undefined && input.source === undefined ? existing?.events : undefined;
   const events = Array.from(new Set((input.events ?? savedEvents ?? []).map((name) => name.trim()).filter(Boolean)));
   if (events.length > 32 || events.some((name) => !WEBHOOK_EVENT_NAME.test(name))) {
