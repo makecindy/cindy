@@ -1199,3 +1199,35 @@ export function insertUnsentInputs<T>(
   }
   return result;
 }
+
+export type AgentInputTailRecoveryAction = 'retry' | 'continue' | 'dismiss';
+
+export interface AgentInputTailRecovery {
+  id: string;
+  action: AgentInputTailRecoveryAction;
+  targetClientId?: string;
+}
+
+const TAIL_RECOVERY_ID_MAX_CHARS = 128;
+
+function readTailRecoveryId(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 && value.length <= TAIL_RECOVERY_ID_MAX_CHARS && value.trim() === value
+    ? value : undefined;
+}
+
+export function readAgentInputTailRecovery(value: unknown): AgentInputTailRecovery | null {
+  if (!value || typeof value !== 'object') return null;
+  const record = value as Record<string, unknown>;
+  const id = readTailRecoveryId(record.id);
+  const action = record.action;
+  if (!id || (action !== 'retry' && action !== 'continue' && action !== 'dismiss')) return null;
+  const targetClientId = typeof record.targetClientId === 'string' && record.targetClientId.length > 0
+    ? record.targetClientId : undefined;
+  if (action === 'retry' && !targetClientId) return null;
+  return { id, action, ...(action === 'retry' ? { targetClientId } : {}) };
+}
+
+export function readExpectedTailRecoveryId(opts: unknown): string | null | undefined {
+  if (!opts || typeof opts !== 'object' || !Object.hasOwn(opts, 'expectedTailRecoveryId')) return undefined;
+  return readTailRecoveryId((opts as { expectedTailRecoveryId?: unknown }).expectedTailRecoveryId) ?? null;
+}

@@ -19,7 +19,12 @@ import type { createImCompanionRouteDeps } from './imBotBindingRuntime.js';
 export interface ImRuntimePorts {
   maker(): Maker;
   createSession(options: Parameters<Maker['createSession']>[0]): ReturnType<Maker['createSession']>;
-  prepareDirectTurn?(sessionId: string): Promise<(() => Promise<void>) | void>;
+  withInputAttempt?<T>(run: () => Promise<T>): Promise<T>;
+  persistQueuedClaim?(sessionId: string, clientId: string): (startedAt?: number) => void;
+  rejectClaimedInput?(sessionId: string, clientId: string, startedAt: number | undefined, failure: { code: string; message: string }, notify?: boolean): void;
+  claimQueuedInput?(): (() => boolean) | undefined;
+  captureNewInput?: () => (() => void) | undefined;
+  prepareDirectTurn?(sessionId: string, checkNew?: () => void, markerWritten?: (startedAt: number) => void, failOnWriterLock?: boolean): Promise<((dispatched?: boolean) => Promise<void>) | void>;
   listProviders(allowSideEffects: boolean): Promise<ProviderView[]>;
   prepareModelVisibility(): Promise<typeof getModelVisibilityOverride>;
   readDefaults(channel?: ImDefaultSettingsChannel): ImDefaultSettings;
@@ -45,7 +50,9 @@ export interface ImRuntimePorts {
       canUseBotRuntimeFallback?: typeof sessionControl.canUseBotRuntimeFallback;
       tryChannelModelGroupOverloadFallback?: typeof sessionControl.tryChannelModelGroupOverloadFallback;
     };
+  persistDispatchError(sessionId: string, content: { reason: string; message: string; source: string }): Promise<void>;
   persistUserMessage: typeof persistence.persistUserMessage;
+  recordStartupError(sessionId: string, message: string, requestId: string, category?: { source: string; reason: string }): void;
   readAutoReviewHistory?(sessionId: string): Promise<AutoReviewHistory>;
   enqueueDurableWrite<T>(sessionId: string, label: string, write: () => Promise<T>): Promise<T>;
   redactToolInputForUntrustedBoundary: typeof durableWrites.redactToolInputForUntrustedBoundary;

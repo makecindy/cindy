@@ -741,6 +741,42 @@ describe("remote desktop controls", () => {
     expect(host.textContent).not.toContain("remoteDesktop.connectionTimeout");
   });
 
+  it("shows lockScreenServiceRequired immediately without PermissionGuide or auto-reconnect", async () => {
+    fixture.hostPlatform = "win32";
+    const baseInvoke = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation(async (device, channel, args) => {
+      const [request] = (args as [Record<string, unknown>]) ?? [];
+      if (request?.op === "offer")
+        throw new Error("DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED");
+      return baseInvoke(device, channel, args);
+    });
+    await act(async () => {
+      fixture.message!({ nativeEvent: { data: '{"type":"ready"}' } });
+    });
+    await act(async () => {
+      fixture.message!({
+        nativeEvent: {
+          data: '{"type":"iceConfig","epoch":"lease","attemptId":"attempt-1"}',
+        },
+      });
+    });
+    await act(async () => {
+      fixture.message!({
+        nativeEvent: {
+          data: '{"type":"offer","epoch":"lease","attemptId":"attempt-1","sdp":"sdp"}',
+        },
+      });
+    });
+    expect(host.textContent).toContain("remoteDesktop.lockScreenServiceRequired");
+    expect(host.textContent).not.toContain("remoteDesktop.permissionHint");
+    expect(host.textContent).not.toContain("remoteDesktop.permissionsTitle");
+    expect(button("connect")).not.toBeNull();
+    const starts = requests().filter((r) => r.op === "start").length;
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(requests().filter((r) => r.op === "start")).toHaveLength(starts);
+    expect(requests().filter((r) => r.op === "frame")).toHaveLength(0);
+  });
+
   it("times out while waiting for the first frame and ignores late presentation", async () => {
     await act(async () => {
       fixture.message!({ nativeEvent: { data: '{"type":"ready"}' } });
@@ -4920,6 +4956,31 @@ describe("remote desktop controls", () => {
     expect(
       host.querySelector('[data-testid="remoteDesktop.toolbarPosition"]'),
     ).not.toBe(firstToolbar);
+  });
+  it("keeps the Android wheel beside the landscape toolbar and restores its portrait position", async () => {
+    fixture.platform = "android";
+    fixture.size = { width: 1000, height: 800 };
+    act(() => root.render(<RemoteDesktopScreen />));
+    await connect();
+    act(() => button("operations").click());
+    await act(async () => button("showMouseButtons").click());
+    act(() => button("close").click());
+
+    const mouseButtons = () =>
+      sent().findLast((message) => message.type === "mouseButtons");
+    expect(mouseButtons()).toMatchObject({
+      enabled: true,
+      wheelRightInset: 68,
+      rightInset: 0,
+    });
+
+    fixture.size = { width: 800, height: 1000 };
+    act(() => root.render(<RemoteDesktopScreen />));
+    expect(mouseButtons()).toMatchObject({
+      enabled: true,
+      wheelRightInset: 0,
+      rightInset: 0,
+    });
   });
   it("keeps Android portrait fit when the IME shrinks the window, but follows real rotation", async () => {
     fixture.platform = "android";

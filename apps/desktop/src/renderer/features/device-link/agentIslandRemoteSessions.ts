@@ -9,7 +9,8 @@ import {
 import { isPluginEngineKind } from '../../../shared/agentKindConversion';
 import type { DataOwnerPushStamp } from '../../../shared/dataOwnerPush';
 import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
-import { useTaskCreatorIndex, useTaskCreatorOptions } from '@/features/bots/botFollowScopes';
+import { useTaskCreatorOptions } from '@/features/bots/botFollowScopes';
+import { useTaskCreatorIndexWithGroupTasks } from '@/features/bots/useBotWorkspaceData';
 import { useCompanionCloud } from '@/features/bots/companionCloudStore';
 import type { RemoteBot } from '@/features/bots/remoteBotRoster';
 import { useRemoteBots } from '@/features/bots/useRemoteBots';
@@ -33,11 +34,12 @@ import {
   type SidebarVisibilityContext,
 } from '@/features/cc-agent/lib/sidebarTaskFilters';
 import { useTaskCreatedHideAttentionSignals } from '@/features/cc-agent/lib/useTaskCreatedHideAttentionSignals';
-import { useCCSessions } from '@/hooks/useCCSessions';
+import { useCCSessionsAllStatuses } from '@/hooks/useCCSessions';
 import { useTaskListMode } from '@/hooks/useTaskListMode';
 import type { Session } from '@/lib/ccAgent.types';
 import { isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
 import { useRemoteProjectSessions } from './remoteProjectsStore';
+import { useRemoteProjectKeyScope } from './remoteProjectAliases';
 import {
   getRemoteSessionActivity,
   useRemoteSessionActivityRevision,
@@ -186,7 +188,7 @@ function remoteActivityInput(activity: RemoteSessionActivity): Pick<
 }
 
 export function useAgentIslandRemoteSessionsSync(): void {
-  const { sessions: localSessions } = useCCSessions({ includeArchived: 'active' });
+  const localSessions = useCCSessionsAllStatuses();
   const remoteSessions = useRemoteProjectSessions();
   const remoteBots = useRemoteBots();
   const selection = useEffectiveSelectedMachineId();
@@ -243,7 +245,8 @@ export function useAgentIslandRemoteSessionsSync(): void {
     return keys;
   }, [pinnedOrder]);
 
-  const taskCreatorIndex = useTaskCreatorIndex();
+  const taskCreatorSessions = useMemo(() => [...localSessions, ...remoteSessions], [localSessions, remoteSessions]);
+  const taskCreatorIndex = useTaskCreatorIndexWithGroupTasks(taskCreatorSessions);
   const creatorOptions = useTaskCreatorOptions();
   const teammatesElsewhere = useCompanionCloud().demotedBotIds;
   const hideTaskCreated = useMemo(() => {
@@ -270,18 +273,19 @@ export function useAgentIslandRemoteSessionsSync(): void {
     return () => clearTimeout(timer);
   }, [taskListMode, localSessions, remoteSessions, snoozeTick]);
 
+  const projectKeyScope = useRemoteProjectKeyScope(window.electronAPI?.platform ?? '');
   const visibilityContext = useMemo<SidebarVisibilityContext>(() => {
     void filterRevision;
     void snoozeTick;
     const ownerId = ownerStamp.dataOwnerId;
-    const localPlatform = window.electronAPI?.platform ?? '';
+    const storedCreators = normalizeTaskCreators(loadCreators(ownerId, taskListMode), creatorOptions);
     return {
       rules: {
         mode: taskListMode,
         hideAutomations: loadHideAutomations(taskListMode),
         hideIm: loadHideIm(taskListMode),
         hideTaskCreated,
-        creators: normalizeTaskCreators(loadCreators(ownerId, taskListMode), creatorOptions),
+        creators: storedCreators === 'none' ? 'all' : storedCreators,
         projects: loadProjects(ownerId, taskListMode),
         vendor: loadVendor(taskListMode),
         lastActivity: loadLastActivity(taskListMode),
@@ -290,7 +294,7 @@ export function useAgentIslandRemoteSessionsSync(): void {
       pinnedProjectKeys,
       taskCreatorIndex,
       teammatesElsewhere,
-      localPlatform,
+      localPlatform: projectKeyScope,
       now: Date.now(),
       ...(taskCreatedAttention ? { attention: taskCreatedAttention } : {}),
     };
@@ -306,6 +310,7 @@ export function useAgentIslandRemoteSessionsSync(): void {
     taskCreatorIndex,
     teammatesElsewhere,
     taskCreatedAttention,
+    projectKeyScope,
   ]);
 
   const lastRemoteSignatureRef = useRef<string | null>(null);

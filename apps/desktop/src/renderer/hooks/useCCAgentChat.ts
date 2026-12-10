@@ -168,6 +168,7 @@ interface UseCCAgentChatReturn {
   errorRetryText: string | null;
   queueHeadRetry: boolean;
   inputNotDispatched: boolean;
+  failedLocalCodexProviderId?: string;
   worktreeRestoreRecheckKey: string | null;
   errorCanContinue?: boolean;
   errorPersistId: string | null;
@@ -693,7 +694,7 @@ export function useCCAgentChat(
         planWriteTimerRef.current = null;
         if (isRemoteSessionSticky(sessionId)) return;
         window.electronAPI.maker
-          .writePlanFile({ requestId, planFilePath, content })
+          .writePlanFile({ sessionId, requestId, planFilePath, content })
           .then((result) => {
             if (!result.success) {
               const msg = result.error || 'Failed to save plan';
@@ -860,6 +861,7 @@ export function useCCAgentChat(
     errorRetryText: lightState.errorRetryText,
     queueHeadRetry: lightState.queueHeadRetry,
     inputNotDispatched: lightState.inputNotDispatched,
+    failedLocalCodexProviderId: lightState.failedLocalCodexProviderId,
     worktreeRestoreRecheckKey: lightState.worktreeRestoreRecheckKey,
     errorCanContinue: lightState.errorCanContinue,
     errorPersistId: lightState.errorPersistId,

@@ -9,7 +9,7 @@ export function createHostGroupChatRequest(ports: {
 }) {
   return async function request<T>(
     baseUrl: string, route: string, signal: AbortSignal, method = 'GET', body?: unknown, actorId?: string,
-    assertCurrent?: () => void, readOnly = false, prepareHop?: () => Promise<void> | void, beforeDispatch?: () => void,
+    assertCurrent?: () => void, readOnly = false, prepareHop?: () => Promise<void> | void, beforeDispatch?: () => void, singleDispatch = false,
   ): Promise<T> {
     const owner = getCurrentDbClientSnapshot();
     const assertOwner = () => {
@@ -21,10 +21,11 @@ export function createHostGroupChatRequest(ports: {
       return await ports.serverApi<T>(`/v1${route}`, {
         baseUrl, method, body, cache: 'no-store', redactErrorDetails: true,
         logLabel: '/v1/companion', timeoutMs: 10_000, signal,
-        ...(readOnly ? { skipAutoRefresh: true, skipSessionInvalidation: true } : {}),
+        ...(singleDispatch ? { transientGatewayRetries: 0 as const } : {}),
+        ...(readOnly || singleDispatch ? { skipAutoRefresh: true, skipSessionInvalidation: true } : {}),
         allowedRedactedErrorCodes: ['HOME_DEVICE_CONFLICT', 'REVISION_CONFLICT', 'STALE_EXECUTOR', 'ACCOUNT_UNAVAILABLE',
           'OPERATION_CONFLICT', 'UPLOAD_EXPIRED', 'NOT_FOUND', 'INVALID_INPUT', 'PERMISSION_DENIED', 'STALE_REVISION', 'IDENTITY_MISMATCH',
-          'STOP_REQUESTED', 'CONVERSATION_NOT_FOUND', 'CONVERSATION_ARCHIVED', 'EXECUTION_NOT_FOUND',
+          'DISCUSSION_ACTIVE', 'PLAN_OPEN', 'MESSAGE_DELETED', 'STOP_REQUESTED', 'CONVERSATION_NOT_FOUND', 'CONVERSATION_ARCHIVED', 'EXECUTION_NOT_FOUND',
           'TOKEN_EXPIRED', 'INVALID_TOKEN', 'AUTH_REQUIRED'],
         prepareHop,
         beforeHop() {

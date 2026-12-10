@@ -139,6 +139,12 @@ const EXEMPTIONS: Exemption[] = [
     signatures: [{ match: 'text-[length:var(--app-code-font-size)]', expected: 2 }],
   },
   {
+    file: 'src/renderer/components/chat/MarkdownSvgBlock.tsx',
+    rule: 'arb-size',
+    reason: '代码字号变量',
+    signatures: [{ match: 'text-[length:var(--app-code-font-size)]', expected: 1 }],
+  },
+  {
     file: 'src/renderer/components/chat/MarkdownRenderer.tsx',
     rule: 'arb-size',
     reason: '代码字号变量',

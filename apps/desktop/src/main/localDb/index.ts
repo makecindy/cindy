@@ -402,7 +402,7 @@ export async function ensureReady(userId: string): Promise<EnsureReadyResult> {
         message,
       }),
     );
-    closeDb({ preserveSchemaMigrationLease: !readerLeaseAcquiredThisCall });
+    closeDb({ skipOptimize: true, preserveSchemaMigrationLease: !readerLeaseAcquiredThisCall });
     showFatalDialog('本地数据库 schema 迁移失败', message, 'MIGRATE_FAILED');
     return { ready: false, error: { code: 'MIGRATE_FAILED', message } };
   } finally {

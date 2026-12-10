@@ -1,5 +1,6 @@
 import { useCallback } from 'react';
 import { createSidebarModePreference } from '@/hooks/sidebarModePreference';
+import type { TaskListMode } from '@/hooks/useTaskListMode';
 
 import {
   DEFAULT_TASK_INFO_FIELDS,
@@ -16,8 +17,8 @@ const useFields = createSidebarModePreference<readonly TaskInfoField[]>(
   TASK_INFO_KEY, loadTaskInfoFields, persistTaskInfoFields,
 );
 
-export function useTaskInfoFields() {
-  const { value: fields, store } = useFields();
+export function useTaskInfoFields(forMode?: TaskListMode) {
+  const { value: fields, store } = useFields(forMode);
   const toggleField = useCallback((field: TaskInfoField) => {
     store.set(nextTaskInfoAfterToggle(store.get(), field));
   }, [store]);

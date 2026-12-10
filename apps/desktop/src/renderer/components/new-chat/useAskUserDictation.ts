@@ -27,6 +27,7 @@ import {
 } from '@/voice-input/refinementContext';
 import { resolveVoiceInputStartGuards } from '@/voice-input/startGuards';
 import { startVoiceInputCaptureSession } from '@/voice-input/captureSession';
+import { trackPendingVoiceInputRun, type PendingVoiceInputRun } from '@/voice-input/pendingVoiceInputRun';
 import { streamRetainedAudioToMain } from '@/voice-input/failedAudioReplay';
 import { getVoiceInputWorkletUrl } from '@/voice-input/workletUrl';
 import {
@@ -121,6 +122,7 @@ export function useAskUserDictation(
   const optionsRef = useRef(options);
   const attemptRef = useRef(0);
   const runIdRef = useRef<string | null>(null);
+  const pendingStartRunRef = useRef<PendingVoiceInputRun | null>(null);
   const engineRef = useRef<WebMicAudioEngine | null>(null);
   const startCueGateRef = useRef<StartCueGate | null>(null);
   const startCueEchoTrackerRef = useRef<StartCueEchoTracker>(createStartCueEchoTracker());
@@ -264,6 +266,8 @@ export function useAskUserDictation(
   const fail = useCallback(async (message: string, flags?: { captureFailed?: boolean; permissionDenied?: boolean }) => {
     attemptRef.current += 1;
     const runId = runIdRef.current;
+    const pendingRun = pendingStartRunRef.current;
+    pendingStartRunRef.current = null;
     runIdRef.current = null;
     anchorRef.current = null;
     setLiveText(null);
@@ -274,6 +278,7 @@ export function useAskUserDictation(
     await restoreMute();
     try {
       if (runId) await window.electronAPI.voiceInput.cancel({ runId });
+      else if (pendingRun) await pendingRun.cancel();
     } catch {
     }
   }, [reportError, restoreMute, retainFailedAudioIfEligible, setVoiceState, stopEngine]);
@@ -434,6 +439,7 @@ export function useAskUserDictation(
     const completion = new Promise<boolean>((resolve) => { resolveCompletion = resolve; });
     completionRef.current = { promise: completion, resolve: resolveCompletion };
     runIdRef.current = null;
+    pendingStartRunRef.current = null;
     audioAccumulatorRef.current.clear();
     clearRetainedAudio();
     setLastError(null);
@@ -545,14 +551,20 @@ export function useAskUserDictation(
           ok: false as const,
           error: error instanceof Error ? error.message : String(error),
         }));
+      const pendingRun = trackPendingVoiceInputRun(startPromise, (runId) => api.cancel({ runId }));
+      pendingStartRunRef.current = pendingRun;
+      const cancelPendingRun = () => {
+        if (pendingStartRunRef.current === pendingRun) pendingStartRunRef.current = null;
+        return pendingRun.cancel();
+      };
 
       const capture = await capturePromise;
       if (attemptRef.current !== attempt) {
-        void startPromise.then((res) => { if (res.ok) void api.cancel({ runId: res.runId }); });
+        void cancelPendingRun().catch(() => undefined);
         return;
       }
       if (!capture.ok) {
-        void startPromise.then((res) => { if (res.ok) void api.cancel({ runId: res.runId }); });
+        void cancelPendingRun().catch(() => undefined);
         if (capture.cancelled) {
           setVoiceState('idle');
           anchorRef.current = null;
@@ -574,13 +586,16 @@ export function useAskUserDictation(
 
       const started = await startPromise;
       if (attemptRef.current !== attempt) {
-        if (started.ok) void api.cancel({ runId: started.runId });
+        void cancelPendingRun().catch(() => undefined);
         return;
       }
       if (!started.ok) {
+        if (pendingStartRunRef.current === pendingRun) pendingStartRunRef.current = null;
         await fail(formatError(started.error));
         return;
       }
+      pendingRun.claim();
+      if (pendingStartRunRef.current === pendingRun) pendingStartRunRef.current = null;
       runIdRef.current = started.runId;
       capture.drainPendingChunks();
       } catch (error) {
@@ -723,6 +738,8 @@ export function useAskUserDictation(
   const cancel = useCallback(async () => {
     const attempt = ++attemptRef.current;
     const runId = runIdRef.current;
+    const pendingRun = pendingStartRunRef.current;
+    pendingStartRunRef.current = null;
     runIdRef.current = null;
     anchorRef.current = null;
     draftTextRef.current = null;
@@ -736,6 +753,7 @@ export function useAskUserDictation(
     } finally {
       await restoreMute();
       if (runId) await window.electronAPI.voiceInput.cancel({ runId }).catch(() => undefined);
+      else if (pendingRun) await pendingRun.cancel().catch(() => undefined);
       if (attemptRef.current === attempt) {
         setVoiceState('idle');
         targetRef.current.focus();
@@ -751,10 +769,13 @@ export function useAskUserDictation(
     clearRetainedAudio();
     completionRef.current?.resolve(false);
     const runId = runIdRef.current;
+    const pendingRun = pendingStartRunRef.current;
+    pendingStartRunRef.current = null;
     runIdRef.current = null;
     void stopEngine();
     void restoreMute();
     if (runId) void window.electronAPI?.voiceInput?.cancel?.({ runId });
+    else if (pendingRun) void pendingRun.cancel().catch(() => undefined);
   }, [clearRetainedAudio, restoreMute, stopEngine]);
 
   const undoRefinement = useCallback((): boolean => {

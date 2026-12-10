@@ -55,6 +55,19 @@ function cursorRejected(error: unknown): boolean {
   return code === 'PLUGIN_LIST_CHANGED' || code === 'INVALID_PARAMS';
 }
 
+function scheduleCatalogWork(run: () => void, query: string, visible: boolean, prewarm: boolean): () => void {
+  if (!visible && prewarm && !query.trim()) {
+    if (typeof requestIdleCallback === 'function') {
+      const idle = requestIdleCallback(run, { timeout: 500 });
+      return () => { cancelIdleCallback(idle); };
+    }
+    const timer = setTimeout(run, 300);
+    return () => { clearTimeout(timer); };
+  }
+  const timer = setTimeout(run, query.trim() ? 250 : 0);
+  return () => { clearTimeout(timer); };
+}
+
 const retriedSortedPage = new WeakMap<PluginBrowserCache['cursors'], number>();
 
 export type PluginMarketRowMetric = PluginMarketMetric & { icon?: 'download' };
@@ -355,16 +368,9 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
   useEffect(() => {
     alive.current = true;
     if (!visible && !prewarm) return () => { alive.current = false; };
-    if (!cacheRef.current.metadata) {
-      countListener.current?.(cacheRef.current.counts);
-      const timer = setTimeout(() => {
-        if (!cacheRef.current.metadata) { void read(0); rerender(); }
-      }, query.trim() ? 250 : 0);
-      return () => { clearTimeout(timer); alive.current = false; };
-    }
     countListener.current?.(cacheRef.current.counts);
     return () => { alive.current = false; };
-  }, [key, cacheRef, read, visible, prewarm]);
+  }, [key, cacheRef, visible, prewarm]);
   const countQueue = useRef(Promise.resolve());
   const count = useCallback(async () => {
     const previous = countQueue.current;
@@ -672,13 +678,14 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
       const refreshCounts = !options?.renewIcons && Date.now() - cache.countsAt >= PLUGIN_CATALOG_REFRESH_MS;
       await Promise.all([refresh(options), refreshCounts ? count() : Promise.resolve()]);
     };
-    const timer = setTimeout(() => {
+    const cancelScheduled = scheduleCatalogWork(() => {
+      if (!cache.metadata) { void read(0); rerender(); }
       if (cache.countsFlight || cache.countsKey !== countsKey || Date.now() - cache.countsAt >= PLUGIN_CATALOG_REFRESH_MS) void count();
       void refresh();
-    }, query.trim() ? 250 : 0);
+    }, query, visible, prewarm);
     return () => {
       active = false;
-      clearTimeout(timer); cache.refresh = undefined;
+      cancelScheduled(); cache.refresh = undefined;
       if (refreshFlight.current?.cache === cache) refreshFlight.current = null;
     };
   }, [cache, countsKey, query, scope, sort, visible, prewarm, count, scrollRef, read, queryPage, settleSort, iconCache]);
@@ -688,8 +695,11 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
     previousRevision.current = { cache, revision };
     if (previous.cache !== cache || previous.revision === revision) return;
     cache.countsAt = 0; cache.countsFlight = undefined;
-    if (visible || prewarm) void cache.refresh?.({ force: true });
-  }, [revision, cache, visible, prewarm]);
+    if (visible) void cache.refresh?.({ force: true });
+    else if (prewarm && cache.metadata) {
+      return scheduleCatalogWork(() => { void cache.refresh?.({ force: true }); }, query, visible, prewarm);
+    }
+  }, [revision, cache, visible, prewarm, query]);
   const sentinel = useRef<HTMLDivElement>(null);
   const publicTotal = cache.counts?.public;
   const hasPublisherCounts = cache.counts?.official !== undefined && cache.counts?.community !== undefined;
@@ -737,6 +747,7 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
     .find(entry => entry?.metadata && !entry.hasNext && entry.error === null && !entry.metadata.unavailableReason && entry.refreshedRevision === revision);
   function filterCount(value: PluginCatalogFilter) {
     const count = cache.counts?.[value];
+    if (value === 'organization' && count !== undefined) return count + (cache.counts?.organizationAdopted ?? 0);
     if (count !== undefined || (value !== 'official' && value !== 'community')) return count;
     if (!complete) return cache.counts?.public === 0 ? 0 : undefined;
     return Array.from(complete.sizes.values()).reduce((total, size) => total + size[value], 0);

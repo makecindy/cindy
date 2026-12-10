@@ -32,9 +32,6 @@ vi.mock('@cindy/maker-shared', async () => ({
   ...await import('../../../../packages/maker-shared/src/userBubbleAppearance'),
   ...await import('../../../../packages/maker-shared/src/hostTurnIdentity'),
 }));
-vi.mock('@cindy/model-providers', async () => ({
-  ...await import('../../../../packages/model-providers/src/classification'),
-}));
 vi.mock('@/platform/gestureHandler', () => {
   const chain = (): any => new Proxy({}, { get: (_target, key) => key === 'then' ? undefined : () => chain() });
   return { GestureDetector: ({ children }: { children: unknown }) => children, Gesture: { LongPress: chain } };
@@ -241,10 +238,9 @@ vi.mock("lucide-react-native", () => ({
   Undo2: () => null,
   X: () => null,
 }));
-vi.mock("react-native-svg", () => ({
-  default: () => null,
-  Circle: () => null,
-}));
+vi.mock("react-native-svg", () => Object.fromEntries(
+  ["default", "Path", "Rect", "Ellipse", "Polygon", "Polyline", "Line", "Circle", "Text", "TSpan"].map(name => [name, () => null]),
+));
 vi.mock("react-native-uitextview", async () => {
   const { Text } = await import('react-native');
   return { UITextView: (props: any) => createElement('div', {
@@ -1185,6 +1181,21 @@ it('uses group link labels around and inside real rich answers, including image 
   } finally { act(() => root.unmount()); }
 });
 
+describe("svg in assistant replies", () => {
+  const picture = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 10"><rect width="8" height="8" fill="#1976d2"/></svg>';
+  const codeNode = "```cindy-ui\n" + JSON.stringify({ version: 1, seq: 1, op: "create", id: "c", kind: "code", props: { language: "svg", text: picture } }) + "\n```";
+
+  it("previews only the reply's own svg fence and keeps a cindy-ui svg code node as a code block", () => {
+    const h = mount([{ ...msg("svg-split", ["```svg", picture, "```", "", codeNode].join("\n"), { turnCompleted: true }), role: "assistant" }]);
+    try {
+      expect(h.host.querySelectorAll('[data-testid="message.svgBlock"]')).toHaveLength(1);
+      expect(h.host.querySelectorAll('[data-testid="message.svgDrawing"]')).toHaveLength(1);
+      expect(h.host.textContent?.split(picture)).toHaveLength(2);
+      expect(h.host.querySelectorAll('[data-testid="message.markdownCodeCopyButton"]')).toHaveLength(1);
+    } finally { h.unmount(); }
+  });
+});
+
 describe("message body selection actions", () => {
   it.each(["user", "assistant"] as const)("routes selected %s text to the chosen draft", (role) => {
     const mainDraft = ["existing draft"];
@@ -1429,6 +1440,36 @@ it('opens managed audio on tap and reflects the viewer states on the message car
     expect(resolve).toHaveBeenLastCalledWith(
       { kind: 'audio', url, previewable: false }, { signal: expect.any(AbortSignal), front: true, forceRefresh: true },
     );
+  } finally {
+    mounted.unmount();
+  }
+});
+
+it.each([
+  ['generate_image', true],
+  ['Read', false],
+] as const)('places %s process images outside the fold only for generated pictures', (toolName, outside) => {
+  const url = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+  const rows: RemoteMessage[] = [
+    { ...msg(`${toolName}-ask`, 'Draw a poster', null), role: 'user' },
+    { ...msg(`${toolName}-step`, { toolName, toolUseId: `${toolName}-step`, acpKind: 'other', input: {} }, null), role: 'tool_use', toolUseId: `${toolName}-step` },
+    { ...msg(`${toolName}-result`, JSON.stringify({ text: 'Done', cindy_process_media: [{ kind: 'image', url }] }), null),
+      role: 'tool_result', toolUseId: `${toolName}-step` },
+    { ...msg(`${toolName}-reply`, 'Here is the poster.', { assistantPhase: 'final_answer', turnCompleted: true }), role: 'assistant' },
+  ];
+  const items = buildMobileMessageRenderItems(rows);
+  expect(items.flatMap((item) => item.type === 'tool_media' ? item.tools.flatMap((tool) => tool.media?.map((media) => media.url) ?? []) : []))
+    .toEqual(outside ? [url] : []);
+  const mounted = mount([], { items });
+  try {
+    const previews = () => mounted.host.querySelectorAll('[data-testid="message.mediaPreviewButton"]');
+    expect(mounted.host.querySelectorAll('[data-testid="message.toolMediaBlock"] [data-testid="message.mediaPreviewButton"]'))
+      .toHaveLength(outside ? 1 : 0);
+    for (const toggle of mounted.host.querySelectorAll<HTMLElement>('[data-testid="message.workGroupToggle"], [data-testid="message.toolGroupToggle"]')) {
+      act(() => toggle.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    }
+    expect(mounted.host.querySelector('[data-testid="message.toolRow"]')).not.toBeNull();
+    expect(previews()).toHaveLength(1);
   } finally {
     mounted.unmount();
   }

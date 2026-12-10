@@ -38,6 +38,7 @@ export interface AgentActivityState {
   url: string;
   staleDetail: string;
   companion?: HostTaskActivityCompanion;
+  labels?: { attention: string; running: string; stale: string };
 }
 
 export interface MobileLiveActivityFilterScope {
@@ -50,6 +51,7 @@ export interface MobileLiveActivityFilterScope {
 export interface ProjectAgentActivityOptions {
   scope?: MobileLiveActivityFilterScope;
   nowMs?: number;
+  ongoingOnly?: boolean;
   isRunning?: (session: RemoteSession) => boolean;
   pendingInteractionCount?: (session: RemoteSession) => number;
   visibleWorkerIds?: ReadonlySet<string>;
@@ -133,9 +135,12 @@ export function createMobileLiveActivityScopeMatcher(
   const nowMs = options?.nowMs ?? Date.now();
   const cloudIds = options?.cloudTeammateIds ?? EMPTY_ID_SET;
   const cindyIds = options?.cindyTeammateIds ?? EMPTY_ID_SET;
+  const normalizedTeammateFilter = scope
+    ? normalizeTaskTeammateSelection(scope.filters.teammateFilter, cloudIds, cindyIds)
+    : undefined;
   const matchesContent = scope && createHomeTaskContentPredicate({
     ...toHomeContentFilters(scope.filters),
-    teammates: normalizeTaskTeammateSelection(scope.filters.teammateFilter, cloudIds, cindyIds),
+    teammates: normalizedTeammateFilter === 'none' ? 'all' : normalizedTeammateFilter,
   }, nowMs);
   return (session: RemoteSession, visibleWorkerIds = options?.visibleWorkerIds): boolean => {
     const deviceId = session.deviceLinkDeviceId;
@@ -206,9 +211,9 @@ export function projectAgentActivity(
 
     let status: AgentActivityState['status'];
     if (isAwaiting) status = 'attention';
-    else if (isError) status = 'error';
+    else if (!options?.ongoingOnly && isError) status = 'error';
     else if (running) status = 'running';
-    else if (isUnread) status = 'completed';
+    else if (!options?.ongoingOnly && isUnread) status = 'completed';
     else return [];
 
     return [{ session, status }];
@@ -233,6 +238,9 @@ export function projectAgentActivity(
       attentionCount: candidates.filter(candidate => candidate.status === 'attention').length,
       url: url(selected.session),
       staleDetail,
+      ...(options?.ongoingOnly
+        ? { labels: { attention: labels.attention, running: labels.running, stale: staleDetail } }
+        : {}),
     },
   };
 }

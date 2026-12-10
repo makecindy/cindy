@@ -4,13 +4,14 @@ import { assertTaskActionCurrent } from './taskActionAuthorization.js';
 import { ipcMain } from 'electron';
 
 import { createLogger } from '../logger.js';
-import { previewRewindAtMessage, commitRewindAtMessage, type RewindCommitOptions } from '../maker-orchestration/rewind.js';
+import { previewRewindAtMessage, commitRewindAtMessage, type RewindCommitOptions } from '../maker-orchestration/rewind.desktop.js';
 import { drainPersistQueue } from '../messagePersistBroadcaster.desktop.js';
 import { getGoalController } from '../goal-host/index.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { isDeviceLinkInvoke } from '../device-link/invoke-context.js';
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from '../device-link/broadcast-tap.js';
 import { broadcastSubagentRunsInvalidated } from '../localDb/ipc/subagentRuns.js';
+import { orcaTeamRosterNotes } from '../localDb/orcaTeamStore.js';
 import {
   listVisibleSubagentObservationIdentities,
   type VisibleSubagentObservationIdentity,
@@ -83,6 +84,9 @@ async function commitAfterPersistBarrier(
       const result = await commitRewindAtMessage(sessionId, clientId, opts);
       committed = true;
       advanceSessionRewindGeneration(sessionId);
+      if (opts.ownerScope && isDataOwnerBroadcastScopeCurrent(opts.ownerScope)) {
+        orcaTeamRosterNotes.forgetLeadContext(sessionId);
+      }
       return result;
     } finally {
       await releaseSessionAfterHistoryAction(sessionId, { rewindCommitted: committed });

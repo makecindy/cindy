@@ -32,7 +32,8 @@ import { stopSessionTurnExplicitly } from '../maker-ipc/register.js';
 import { onChannelTurn } from '../maker-ipc/channelTurnSignal.js';
 import { getMaker } from '../maker-host/index.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
-import { resolveFreshSourceBranch, WorktreeManager } from '../worktree/index.js';
+import { WorktreeManager } from '../worktree/index.js';
+import { handoffSourceResolvers } from '../maker-ipc/handoffSourceResolvers.js';
 import { prepareHandoffWorktree } from '../maker-ipc/handoffWorktree.js';
 import {
   onUiContinuation,
@@ -82,7 +83,7 @@ import {
 import { createProjectWorkspaceSync } from './projectWorkspaceSync.js';
 import { loadImProjectCatalog, registerImProjectDirectory } from './projectCatalog.js';
 import { onProjectCatalogChanged } from '../projectCatalogEvents.js';
-import { patchSessionMetaInDb, restoreArchivedSessionForSend } from '../localDb/ipc/sessions.js';
+import { patchSessionMetaInDb } from '../localDb/ipc/sessions.js';
 import { isTaskBusyForArchive } from '../task-management/service.js';
 import {
   dialogueWorkspaceRootDir,
@@ -125,13 +126,16 @@ import {
 } from './manager.js';
 import { createDesktopHookTransport } from './transport.desktop.js';
 import { registerSlackToolBridge, unregisterSlackToolBridge } from './slackToolBridge.js';
+import { registerImOutboundBridge, unregisterImOutboundBridge } from './imOutboundBridge.js';
 import { createHookBindingStore } from './bindings.js';
 import { createHookRequestLedger } from './requestLedger.js';
 import { createHookMediaStore } from '../cindy-media/hookOutbox.js';
 import {
   buildGroupContextPrefix,
+  listTelegramKnownGroups,
   listTelegramKnownGroupsForStableBinding,
   mergeTelegramGroupActivationViews,
+  readOfficialTelegramLocalMessages,
   resetGroupContextCursorsSafely,
 } from './groupWindow.js';
 import { resolveGroupHistoryImageFile } from '../im/shared/groupHistoryImages.desktop.js';
@@ -615,6 +619,10 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
   }
   if (!manager) {
     const mediaStore = createHookMediaStore();
+    const hookBindings = createHookBindingStore({
+      filePath: ownerScopedUserDataPath('hook-bindings.json'),
+      log,
+    });
     const dispatcher = createHookDispatcher({
       getConnection: (connectionId) => {
         const config = store!.get();
@@ -666,10 +674,7 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
           createdAt: 0,
         };
       },
-      bindings: createHookBindingStore({
-        filePath: ownerScopedUserDataPath('hook-bindings.json'),
-        log,
-      }),
+      bindings: hookBindings,
       terminalLedger: createHookRequestLedger({
         filePath: ownerScopedUserDataPath('hook-request-ledger.json'),
         releaseMedia: mediaStore.release,
@@ -693,6 +698,13 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
       }, ...args),
       prepareWorktree: async (workingDir, options) => {
         try {
+          const prepOptions =
+            options?.signal || options?.onProgress
+              ? {
+                  ...(options.signal ? { signal: options.signal } : {}),
+                  ...(options.onProgress ? { onProgress: options.onProgress } : {}),
+                }
+              : undefined;
           const prep = await prepareHandoffWorktree(
             {
               getForSession: WorktreeManager.getForSession,
@@ -702,12 +714,12 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
               listBranches: WorktreeManager.listBranches,
               resolveCommit: WorktreeManager.revParseCommit,
               createWorktree: WorktreeManager.createWorktree,
-              createId: () => randomUUID(),
-              resolveFreshSource: resolveFreshSourceBranch,
+              createId: () => options?.sessionId ?? randomUUID(),
+              ...handoffSourceResolvers,
             },
             undefined,
             workingDir,
-            options?.signal ? { signal: options.signal } : undefined,
+            prepOptions,
           );
           if (!prep.ok) return { ok: false, message: prep.message };
           return {
@@ -742,7 +754,6 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
         await session.abort();
       },
       stopSessionExplicitly: (sessionId) => stopSessionTurnExplicitly(sessionId),
-      restoreArchivedSession: restoreArchivedSessionForSend,
       archiveSessionRow: async (sessionId) => {
         await patchSessionMetaInDb(sessionId, { status: 'archived' }, {
           isBusyForArchive: isTaskBusyForArchive,
@@ -893,6 +904,46 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
                 message: 'Slack Hook requires a Cindy account.',
               },
             }),
+    });
+    registerImOutboundBridge({
+      availability: () =>
+        hookControlAvailable()
+          ? m.getOfficialImAvailability()
+          : {
+              telegram: { provider: 'telegram', enabled: false, connected: false, bound: false, serverSupportsOutbound: false, serverSupportsOutboundV2: false, bindings: [] },
+              feishu: { provider: 'feishu', enabled: false, connected: false, bound: false, serverSupportsOutbound: false, serverSupportsOutboundV2: false, bindings: [] },
+              discord: { provider: 'discord', enabled: false, connected: false, bound: false, serverSupportsOutbound: false, serverSupportsOutboundV2: false, bindings: [] },
+            },
+      callTool: (provider, tool, args) =>
+        hookControlAvailable()
+          ? m.callOfficialImTool(provider, tool, args)
+          : Promise.resolve({
+              ok: false as const,
+              error: {
+                code: 'PERMISSION_DENIED',
+                message: 'Official IM bots require a Cindy account.',
+              },
+            }),
+      listOfficialTelegramLocalGroups: async (principalId) => {
+        if (!hookControlAvailable()) return [];
+        try {
+          return await listTelegramKnownGroups(principalId);
+        } catch {
+          return [];
+        }
+      },
+      readOfficialTelegramLocalMessages: async (args) => {
+        if (!hookControlAvailable()) return [];
+        try {
+          return await readOfficialTelegramLocalMessages(args);
+        } catch {
+          return [];
+        }
+      },
+      findSessionExternalKeys: (sessionId) =>
+        hookControlAvailable()
+          ? (hookBindings.findBySession?.(sessionId) ?? []).map((entry) => entry.externalKey)
+          : [],
     });
   }
   return { store, manager };
@@ -1536,6 +1587,7 @@ export function resetHookControlOwnerBoundary(options?: { clearPersisted?: boole
   cloudAuthorizationWindows = null;
   mirrorWorkspacePrefs.invalidateOwnerBoundary();
   unregisterSlackToolBridge();
+  unregisterImOutboundBridge();
   registerGroupImageReader(null);
   resetGroupContextCursorsSafely(options);
   manager?.dispose();

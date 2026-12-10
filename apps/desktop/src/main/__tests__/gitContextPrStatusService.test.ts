@@ -39,6 +39,8 @@ import { PrFollowWatch, prStatusSignature } from '../git-context/prFollowWatch';
 import { GithubReadTransport } from '../git-context/githubReadTransport';
 import { PR_FOLLOW_END_GRACE_MS } from '../scheduler-host/prFollowEnd';
 import { admitTaskAction, assertTaskActionCurrent } from '../maker-ipc/taskActionAuthorization';
+import { isDeviceLinkInvoke, runDeviceLinkInvokeContext } from '../device-link/invoke-context';
+import { ScheduleReplyOrigins, withScheduleReplyOrigin } from '../scheduler-host/replyOrigin';
 import { followedGithubPrs } from '../scheduler-host/webhook/github';
 import { cachedGithubPrHeads, refreshGithubPrEvents } from '../git-context/githubPrEvents';
 import type { GithubClient } from '@cindy/github-client';
@@ -960,6 +962,31 @@ describe('PR follow watch', () => {
     });
     expect(runNow).toHaveBeenCalledOnce();
     await expect(runNow.mock.results[0]!.value).resolves.toEqual({ runId: 'scheduled-turn' });
+  });
+
+  it('dispatches PR follow runNow outside caller replyOrigin and device-link context', async () => {
+    const { watch, runNow } = setup();
+    const records = new Map<string, string>();
+    const replyOrigins = new ScheduleReplyOrigins(() => ({
+      assertCurrent() {},
+      async read(id: string) { return records.get(id) ?? null; },
+      async write(id: string, value: string) { records.set(id, value); },
+    }));
+    let sawDeviceLink: boolean | undefined;
+    runNow.mockImplementation(async () => {
+      sawDeviceLink = isDeviceLinkInvoke();
+      await (await replyOrigins.prepare('pr-follow', undefined, false))();
+      return { runId: 'scheduled-turn' };
+    });
+    await runDeviceLinkInvokeContext({ controllerDeviceId: 'mobile-1', channel: 'maker:schedule:update', controllerPlatform: 'ios' }, async () => {
+      await withScheduleReplyOrigin({ targetSessionId: 'caller', request: { sessionId: 'caller', clientId: 'c1' } }, async () => {
+        await watch.notify('https://github.com/makecindy/cindy/pull/85');
+        await expect(replyOrigins.prepare('pr-follow', undefined, false)).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+      });
+    });
+    expect(runNow).toHaveBeenCalledOnce();
+    await expect(runNow.mock.results[0]!.value).resolves.toEqual({ runId: 'scheduled-turn' });
+    expect(sawDeviceLink).toBe(false);
   });
 
   it('waits for a free scheduler slot instead of exceeding the cap, and runs on the next refresh', async () => {
