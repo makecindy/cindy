@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-mobile-ios",
-  "documentNamespace": "https://cindy.app/spdx/mobile-ios/83c4c26b88b49661cbb230f7f9394c7f3ea29ebd2964361dc6a0a918ee496abd",
+  "documentNamespace": "https://cindy.app/spdx/mobile-ios/70e343361e7100c4ece2489300c6f3ddd232b4119fab26ac108ccfb6edf00987",
   "creationInfo": {
-    "created": "2026-12-10T18:57:21Z",
+    "created": "2026-12-10T20:54:18Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -9555,8 +9555,8 @@
     },
     {
       "name": "terser",
-      "SPDXID": "SPDXRef-Package-c1253ee1f0f6ec6f",
-      "versionInfo": "5.49.0",
+      "SPDXID": "SPDXRef-Package-efb485adc05dbff2",
+      "versionInfo": "5.51.4",
       "downloadLocation": "https://github.com/terser/terser",
       "filesAnalyzed": false,
       "licenseConcluded": "BSD-2-Clause",
@@ -9566,7 +9566,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/terser@5.49.0"
+          "referenceLocator": "pkg:npm/terser@5.51.4"
         }
       ]
     },
@@ -13182,7 +13182,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-c1253ee1f0f6ec6f"
+      "relatedSpdxElement": "SPDXRef-Package-efb485adc05dbff2"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
