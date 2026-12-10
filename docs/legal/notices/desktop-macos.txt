@@ -1137,7 +1137,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-Electron (bundled runtime) 42.11.12
+Electron (bundled runtime) 42.11.16
 License: MIT
 Source: https://github.com/electron/electron
 ------------------------------------------------------------------------------
