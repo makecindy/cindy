@@ -4106,7 +4106,7 @@ describe('codex proxy host', () => {
     expect(disconnectWebSocketsForThread).toHaveBeenCalledWith('thread-image');
   });
 
-  it('replays authorized input and restores original history after revocation on the same WebSocket', async () => {
+  it('replays authorized input and restores original history after revocation following a WebSocket reconnect', async () => {
     const host = await freshCodexProxyHost();
     const upstream = createServer();
     const wss = new WebSocketServer({ server: upstream });
@@ -4128,14 +4128,19 @@ describe('codex proxy host', () => {
       }),
     );
     let grant = true;
-    mockState.transformWebSocketModelRequest.mockImplementation(async (bytes, parsed, identity, _signal, replay) => {
+    let legacyTransform = false;
+    mockState.transformWebSocketModelRequest.mockImplementation(async (bytes, parsed, identity, _signal, replay, markReplayOnContinuation) => {
+      const body = parsed as Record<string, unknown>;
+      if (legacyTransform && identity.sessionId === 'session-denied' && !body.previous_response_id) {
+        return Buffer.from(JSON.stringify({ ...body, instructions: 'legacy transform' }));
+      }
       if (!grant || identity.sessionId !== 'session-replay' || !identity.companionEligible?.()) return bytes;
       if (replay) {
         replay();
         return bytes;
       }
-      const body = parsed as Record<string, unknown>;
       if (body.previous_response_id || body.generate === false) return bytes;
+      markReplayOnContinuation?.();
       return Buffer.from(JSON.stringify({ ...body, input: [{ role: 'user', content: 'folded' }] }));
     });
     const clients: WebSocket[] = [];
@@ -4157,7 +4162,7 @@ describe('codex proxy host', () => {
         const [data] = await response;
         return JSON.parse(data.toString());
       };
-      const selected = await connect('thread-replay');
+      let selected = await connect('thread-replay');
       const denied = await connect('thread-denied');
       const input = [{ role: 'user', content: 'original' }];
       const full = { type: 'response.create', model: 'gpt-5.4', input };
@@ -4170,6 +4175,8 @@ describe('codex proxy host', () => {
       expect(upstreamMessages).toHaveLength(2);
       expect(await send(selected, delta)).toMatchObject({ type: 'response.completed' });
       expect(upstreamMessages[2]).toBe(JSON.stringify(delta));
+      selected.terminate();
+      selected = await connect('thread-replay');
       expect(await send(selected, full)).toMatchObject({ type: 'response.completed' });
       expect(JSON.parse(upstreamMessages[3]!).input).toEqual([{ role: 'user', content: 'folded' }]);
 
@@ -4183,6 +4190,11 @@ describe('codex proxy host', () => {
       expect(upstreamMessages[5]).toBe(JSON.stringify(full));
       expect(await send(selected, delta)).toMatchObject({ type: 'response.completed' });
       expect(upstreamMessages[6]).toBe(JSON.stringify(delta));
+      legacyTransform = true;
+      expect(await send(denied, full)).toMatchObject({ type: 'response.completed' });
+      expect(JSON.parse(upstreamMessages[7]!).instructions).toBe('legacy transform');
+      expect(await send(denied, delta)).toMatchObject({ type: 'response.completed' });
+      expect(upstreamMessages[8]).toBe(JSON.stringify(delta));
       expect(selected.readyState).toBe(WebSocket.OPEN);
       expect(denied.readyState).toBe(WebSocket.OPEN);
     } finally {

@@ -4065,8 +4065,8 @@ async function createCodexProxyHandle(
     ctx: { url: string; headers: Readonly<Record<string, string>> },
     signal: AbortSignal,
     replay?: { restoreOriginal: boolean },
-  ): Promise<{ request: Buffer; pluginTransformed: boolean; replay?: true }> => {
-    let pluginTransformed = false;
+  ): Promise<{ request: Buffer; replayOnContinuation: boolean; replay?: true }> => {
+    let replayOnContinuation = false;
     if (ports.transformWebSocketModelRequest && !guestProviderId && !headerValue(ctx.headers, 'x-openai-subagent')) {
       const wsSessionId = sessionIdFromHeaders(ctx.headers);
       if (wsSessionId && !hasHostedSessionModelAccess(wsSessionId) && !guestProviderRouteForSession(wsSessionId)) {
@@ -4088,12 +4088,12 @@ async function createCodexProxyHandle(
             },
             signal,
             replay && localThreadCurrent() ? () => { wantsReplay = true; } : undefined,
+            () => { replayOnContinuation = localThreadCurrent(); },
           );
           if (replay && (wantsReplay || replay.restoreOriginal) && localThreadCurrent()) {
-            return { request, pluginTransformed: false, replay: true };
+            return { request, replayOnContinuation: false, replay: true };
           }
           if (next !== request) {
-            pluginTransformed = true;
             request = next;
             try { parsed = JSON.parse(request.toString('utf8')); } catch { }
           }
@@ -4118,7 +4118,7 @@ async function createCodexProxyHandle(
       log.info('request size control skipped', { reqId: 0, reason: 'error', originalBytes: request.length,
         imageCount: countInlineRequestImages(request, 'responses'), errorType: error instanceof Error ? 'Error' : typeof error });
     }
-    if (!fullReplay || request.length <= CODEX_WEBSOCKET_MESSAGE_LIMIT_BYTES) return { request, pluginTransformed };
+    if (!fullReplay || request.length <= CODEX_WEBSOCKET_MESSAGE_LIMIT_BYTES) return { request, replayOnContinuation };
     const recover = attachmentRecovery({ reqId: 0, method: 'POST', url: ctx.url, headers: ctx.headers });
     let recovered: Buffer | null = null;
     try {
@@ -4129,12 +4129,12 @@ async function createCodexProxyHandle(
     }
     if (!recovered) {
       log.warn('oversized websocket request forwarded unchanged', { bytes: request.length });
-      return { request, pluginTransformed };
+      return { request, replayOnContinuation };
     }
     log.info('oversized websocket attachments preserved outside request', {
       originalBytes: request.length, recoveredBytes: recovered.length,
     });
-    return { request: recovered, pluginTransformed };
+    return { request: recovered, replayOnContinuation };
   };
   const stableWsThreadId = (headers: Readonly<Record<string, string>>): string => {
     const threadId = headerValue(headers, 'thread-id');
@@ -4369,7 +4369,7 @@ async function createCodexProxyHandle(
             pendingGuestUsageRecorders.push({ record: recorder });
           }
         }
-        inputReplay.forwarded(body, prepared.pluginTransformed);
+        inputReplay.forwarded(body, prepared.replayOnContinuation);
         return fitted;
       },
       (message) => {

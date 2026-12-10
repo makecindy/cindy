@@ -2217,8 +2217,13 @@ describe('control points', () => {
     const input = { sessionId: 'task', phase: 'payload' as const, route: { agentKind: 'pi' as const, model: 'm1', providerId: 'p' }, request: { model: 'm1', max_tokens: 100 } };
     const response = gw.screenControlPoint(requestPoint, input, { pluginId: 'r1', onFailure: 'block' });
     await vi.advanceTimersByTimeAsync(0);
-    gw.handleVerdict('r1', { type: 'event-verdict', hookId: (sent[0].payload as { hookId: string }).hookId, action: 'transform', request: { model: 'm1', max_tokens: 200 } });
-    expect(await response).toMatchObject({ action: 'transform', request: { model: 'm1', max_tokens: 200 } });
+    gw.handleVerdict('r1', {
+      type: 'event-verdict', hookId: (sent[0].payload as { hookId: string }).hookId,
+      action: 'transform', request: { model: 'm1', max_tokens: 200 }, replayOnContinuation: true,
+    });
+    expect(await response).toMatchObject({
+      action: 'transform', request: { model: 'm1', max_tokens: 200 }, replayOnContinuation: true,
+    });
     const invalid = gw.screenControlPoint(requestPoint, { ...input, phase: 'select' }, { pluginId: 'r1', onFailure: 'skip' });
     await vi.advanceTimersByTimeAsync(0);
     gw.handleVerdict('r1', { type: 'event-verdict', hookId: (sent[1].payload as { hookId: string }).hookId, action: 'route', route: { agentKind: 'pi' } });

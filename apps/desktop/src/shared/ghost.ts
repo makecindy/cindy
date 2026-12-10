@@ -7234,7 +7234,7 @@ export type GhostRuntimeControlPointResult = GhostControlPointResult
   | { action: 'tool'; ghostId: string; ghostName: string; tool: import('@cindy/maker-core/tool-lifecycle').ToolLifecycleVerdict }
   | { action: 'context'; ghostId: string; ghostName: string; blocks: GhostContextBlock[] }
   | { action: 'memories'; ghostId: string; ghostName: string; entries: GhostMemoryEntry[] }
-  | { action: 'transform'; ghostId: string; ghostName: string; request: Record<string, unknown> }
+  | { action: 'transform'; ghostId: string; ghostName: string; request: Record<string, unknown>; replayOnContinuation?: true }
   | { action: 'replay-input'; ghostId: string; ghostName: string };
 
 

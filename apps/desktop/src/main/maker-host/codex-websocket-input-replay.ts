@@ -37,12 +37,12 @@ export function createCodexWebSocketInputReplay() {
       awaitingFullInput = true;
       return { reply: REPLAY_REPLY };
     },
-    forwarded(body: unknown, transformedByPlugin: boolean): void {
+    forwarded(body: unknown, replayOnContinuation: boolean): void {
       if (!isResponseCreate(body)) return;
       if (active || body.stream_id != null) supportsReplay = false;
       active = true;
       if (body.generate !== false && body.previous_response_id == null && body.conversation == null) {
-        pendingCheckpointRewrite = transformedByPlugin && (awaitingFullInput || rewrittenCheckpoint);
+        pendingCheckpointRewrite = replayOnContinuation;
         awaitingFullInput = false;
       }
     },

@@ -42,7 +42,11 @@ const compressors: typeof decompressors = {
 const MODEL_REQUEST_PATH_RE = /\/(?:responses|messages|chat\/completions)\/?(?:\?.*)?$/;
 const PROCESS_RETENTION_TOKEN_SECRET = randomBytes(32);
 const REPLAY_INPUT = Symbol('model-request-replay-input');
-type ModelRequestPayloadData = GhostModelPayloadPointData & { [REPLAY_INPUT]?: true };
+const REPLAY_ON_CONTINUATION = Symbol('model-request-replay-on-continuation');
+type ModelRequestPayloadData = GhostModelPayloadPointData & {
+  [REPLAY_INPUT]?: true;
+  [REPLAY_ON_CONTINUATION]?: true;
+};
 
 export interface PreRetainedModelRequestItem extends ModelRequestRetainedItem {
   file?: string;
@@ -67,7 +71,7 @@ export type ModelRequestPayloadRunResult =
   | { kind: 'unchanged' }
   | { kind: 'degraded' }
   | { kind: 'replay-input' }
-  | { kind: 'transformed'; request: Record<string, unknown> }
+  | { kind: 'transformed'; request: Record<string, unknown>; replayOnContinuation?: true }
   | { kind: 'skip'; reason: string; failure: boolean; pluginId: string }
   | { kind: 'block'; reason: string; failure: boolean; pluginId: string };
 
@@ -274,7 +278,10 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
         if (verdict.action === 'transform') {
           assertRuntimeRequestShape(data.request!, verdict.request);
           deps.changed?.(input.sessionId, verdict.ghostId, 'payload');
-          return { ...data, request: verdict.request };
+          return {
+            ...data, request: verdict.request,
+            ...(verdict.replayOnContinuation ? { [REPLAY_ON_CONTINUATION]: true as const } : {}),
+          };
         }
       },
       input.signal,
@@ -317,7 +324,10 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
       ? (rehydrateModelRequestPayload(finalData.request, (token) => localKeptTexts!.get(token)) as Record<string, unknown>)
       : finalData.request;
 
-    return { kind: 'transformed', request: outRequest };
+    return {
+      kind: 'transformed', request: outRequest,
+      ...(finalData[REPLAY_ON_CONTINUATION] ? { replayOnContinuation: true } : {}),
+    };
   }
 
   return { runPayload };
@@ -417,6 +427,7 @@ export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRu
     companionPayloadTargets?: readonly CompanionPayloadTarget[],
     onCompanionRewrite?: ModelRequestPayloadRunInput['onCompanionRewrite'],
     onReplayInput?: () => void,
+    onReplayOnContinuation?: () => void,
   ): Promise<Record<string, unknown> | null> {
     if (!identity.sessionId || !parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     const bodyObj = parsed as Record<string, unknown>;
@@ -434,7 +445,10 @@ export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRu
       onCompanionRewrite,
       canReplayInput: Boolean(onReplayInput),
     });
-    if (outcome.kind === 'transformed') return outcome.request;
+    if (outcome.kind === 'transformed') {
+      if (outcome.replayOnContinuation) onReplayOnContinuation?.();
+      return outcome.request;
+    }
     if (outcome.kind === 'replay-input') onReplayInput?.();
     if (outcome.kind === 'skip' || outcome.kind === 'block') {
       throw new ProxyPluginAbortError(outcome.kind, outcome.reason);
@@ -563,12 +577,15 @@ export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRu
     identity: RuntimeModelRequestProxyIdentity,
     signal?: AbortSignal,
     onReplayInput?: () => void,
+    onReplayOnContinuation?: () => void,
   ): Promise<Buffer> {
     if (!identity.sessionId) return request;
     const pending = companionTargetsFor(identity, signal);
     const companionPayloadTargets = pending ? await pending : undefined;
     if (!companionPayloadTargets?.length && !deps.readSettings(identity.sessionId)?.['will-model-request']?.length) return request;
-    const transformed = await transformParsedBody(parsed, identity, signal, companionPayloadTargets, undefined, onReplayInput);
+    const transformed = await transformParsedBody(
+      parsed, identity, signal, companionPayloadTargets, undefined, onReplayInput, onReplayOnContinuation,
+    );
     return transformed ? Buffer.from(JSON.stringify(transformed)) : request;
   }
 

@@ -51,6 +51,7 @@ type HookVerdict = {
   entries?: GhostMemoryEntry[];
   route?: GhostModelRoute;
   request?: Record<string, unknown>;
+  replayOnContinuation?: true;
   reason?: string;
   text?: string;
   html?: string;
@@ -602,7 +603,10 @@ export class GhostSubscriptionGateway {
     }
     if (point === 'will-model-request' && verdict.action === 'transform' && verdict.request
       && 'phase' in data && data.phase === 'payload') {
-      return checked({ action: 'transform', ghostId, ghostName: ghost.manifest.name, request: verdict.request });
+      return checked({
+        action: 'transform', ghostId, ghostName: ghost.manifest.name, request: verdict.request,
+        ...(verdict.replayOnContinuation ? { replayOnContinuation: true } : {}),
+      });
     }
     if (point === 'will-model-request' && verdict.action === 'replay-input') {
       if ('phase' in data && data.phase === 'payload' && 'canReplayInput' in data && data.canReplayInput === true) {
@@ -902,6 +906,7 @@ export class GhostSubscriptionGateway {
       ...(typeof p.height === 'number' ? { height: p.height } : {}),
       ...(route ? { route } : {}),
       ...(request ? { request } : {}),
+      ...(p.action === 'transform' && p.replayOnContinuation === true ? { replayOnContinuation: true } : {}),
       ...(p.action === 'tool' ? { tool: parseToolLifecycleVerdict(p.tool) } : {}),
       ...(p.action === 'context' ? { blocks: parseGhostContextBlocks(p.blocks) } : {}),
       ...(p.action === 'memories' ? { entries: parseGhostMemoryEntries(p.entries) } : {}),
