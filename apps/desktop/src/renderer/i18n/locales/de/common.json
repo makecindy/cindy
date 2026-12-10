@@ -10863,7 +10863,9 @@
       },
       "downloadConsent": {
         "title": "Diesen Download erlauben?",
-        "facts": "Quelle: {{host}}\nDatei: {{filename}}\nGröße: {{size}}",
+        "host": "Quelle: {{host}}",
+        "filename": "Datei: {{filename}}",
+        "size": "Größe: {{size}}",
         "unknown": "Unbekannt",
         "pluginNote": "Plugin-Hinweis: {{note}}",
         "download": "Herunterladen"

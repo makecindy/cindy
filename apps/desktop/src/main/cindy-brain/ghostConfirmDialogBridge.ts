@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 
 import { GHOST_CONFIRM_TIMEOUT_MS } from '../../shared/ghost.js';
 
+export type GhostConfirmOutcome = 'confirmed' | 'declined' | 'timed-out' | 'interrupted';
+
 export interface GhostConfirmPush {
   requestId: string;
   ghostId: string;
@@ -10,6 +12,7 @@ export interface GhostConfirmPush {
   iconDataUrl?: string;
   title?: string;
   body: string;
+  download?: import('../../shared/ghost.js').GhostDownloadConfirmDetails;
   confirmText: string | null;
   cancelText: string | null;
   danger: boolean;
@@ -34,7 +37,7 @@ interface PendingConfirmEntry {
   windowId?: number;
   dismiss?: (requestId: string) => void;
   stopWatching?: () => void;
-  resolve: (confirmed: boolean) => void;
+  resolve: (outcome: GhostConfirmOutcome) => void;
   timeoutId: ReturnType<typeof setTimeout>;
 }
 
@@ -43,10 +46,14 @@ export class GhostConfirmDialogBridge {
 
   constructor(private readonly deps: GhostConfirmDialogBridgeDeps) {}
 
-  request(params: Omit<GhostConfirmPush, 'requestId'>, targetId?: number, signal?: AbortSignal): Promise<boolean> {
-    if (signal?.aborted) return Promise.resolve(false);
+  async request(params: Omit<GhostConfirmPush, 'requestId'>, targetId?: number, signal?: AbortSignal): Promise<boolean> {
+    return (await this.requestOutcome(params, targetId, signal)) === 'confirmed';
+  }
+
+  requestOutcome(params: Omit<GhostConfirmPush, 'requestId'>, targetId?: number, signal?: AbortSignal): Promise<GhostConfirmOutcome> {
+    if (signal?.aborted) return Promise.resolve('interrupted');
     const requestId = randomUUID();
-    return new Promise<boolean>((resolve, reject) => {
+    return new Promise<GhostConfirmOutcome>((resolve, reject) => {
       const delivered = this.deps.sendToWindow({ requestId, ...params }, targetId);
       if (!delivered) {
         reject(new Error('没有可挂靠的宿主窗口'));
@@ -55,14 +62,14 @@ export class GhostConfirmDialogBridge {
       const delivery: GhostConfirmDelivery = typeof delivered === 'object' ? delivered : {};
       const timeoutMs = this.deps.timeoutMs ?? GHOST_CONFIRM_TIMEOUT_MS;
       const timeoutId = setTimeout(() => {
-        this.deps.log?.warn('ghost confirm timed out (treated as declined)', {
+        this.deps.log?.warn('ghost confirm timed out', {
           ghostId: params.ghostId,
           requestId,
         });
-        this.settle(requestId, false, true);
+        this.settle(requestId, 'timed-out', true);
       }, timeoutMs);
-      const stopWatching = delivery.onClosed?.(() => this.settle(requestId, false, false));
-      const abort = () => this.settle(requestId, false, true);
+      const stopWatching = delivery.onClosed?.(() => this.settle(requestId, 'interrupted', false));
+      const abort = () => this.settle(requestId, 'interrupted', true);
       signal?.addEventListener('abort', abort, { once: true });
       this.pending.set(requestId, {
         ghostId: params.ghostId,
@@ -87,14 +94,14 @@ export class GhostConfirmDialogBridge {
         requestId,
       });
     }
-    this.settle(requestId, confirmed === true, false);
+    this.settle(requestId, confirmed === true ? 'confirmed' : 'declined', false);
     return true;
   }
 
   cancelAll(ghostId?: string): void {
     for (const [requestId, entry] of Array.from(this.pending.entries())) {
       if (ghostId !== undefined && entry.ghostId !== ghostId) continue;
-      this.settle(requestId, false, true);
+      this.settle(requestId, 'interrupted', true);
     }
   }
 
@@ -113,7 +120,7 @@ export class GhostConfirmDialogBridge {
     return this.pending.size;
   }
 
-  private settle(requestId: string, confirmed: boolean, dismiss: boolean): void {
+  private settle(requestId: string, outcome: GhostConfirmOutcome, dismiss: boolean): void {
     const entry = this.pending.get(requestId);
     if (!entry) return;
     this.pending.delete(requestId);
@@ -125,7 +132,7 @@ export class GhostConfirmDialogBridge {
       } catch {
       }
     }
-    entry.resolve(confirmed);
+    entry.resolve(outcome);
   }
 }
 

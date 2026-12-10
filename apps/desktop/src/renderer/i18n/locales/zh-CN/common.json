@@ -10800,7 +10800,9 @@
       },
       "downloadConsent": {
         "title": "允许这次下载吗？",
-        "facts": "来源域名：{{host}}\n文件名：{{filename}}\n文件大小：{{size}}",
+        "host": "来源域名：{{host}}",
+        "filename": "文件名：{{filename}}",
+        "size": "文件大小：{{size}}",
         "unknown": "未知",
         "pluginNote": "插件说明：{{note}}",
         "download": "下载"

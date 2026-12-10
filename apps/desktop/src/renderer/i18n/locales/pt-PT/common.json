@@ -10964,7 +10964,9 @@
       },
       "downloadConsent": {
         "title": "Permitir esta transferência?",
-        "facts": "Origem: {{host}}\nFicheiro: {{filename}}\nTamanho: {{size}}",
+        "host": "Origem: {{host}}",
+        "filename": "Ficheiro: {{filename}}",
+        "size": "Tamanho: {{size}}",
         "unknown": "Desconhecido",
         "pluginNote": "Nota do plugin: {{note}}",
         "download": "Transferir"

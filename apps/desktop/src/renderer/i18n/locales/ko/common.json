@@ -10800,7 +10800,9 @@
       },
       "downloadConsent": {
         "title": "이 다운로드를 허용할까요?",
-        "facts": "출처: {{host}}\n파일 이름: {{filename}}\n파일 크기: {{size}}",
+        "host": "출처: {{host}}",
+        "filename": "파일 이름: {{filename}}",
+        "size": "파일 크기: {{size}}",
         "unknown": "알 수 없음",
         "pluginNote": "플러그인 설명: {{note}}",
         "download": "다운로드"

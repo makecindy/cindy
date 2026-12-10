@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 const guarded = vi.hoisted(() => ({ fetch: vi.fn() }));
 vi.mock('../../maker-host/outbound-fetch.desktop.js', () => ({ guardedOutboundFetch: guarded.fetch }));
+import { GhostConfirmDialogBridge } from '../ghostConfirmDialogBridge';
 import { PluginDownloadSlot } from '../downloadSlot';
 import { PluginDownloadCache } from '../downloadCache';
 import type { InstalledGhost } from '../../../shared/ghost';
@@ -537,54 +538,195 @@ it('sends plugin downloads through the SSRF guard without credentials and stops 
   }
 });
 
-// Unit: exercise the plugin bridge through the actual download slot. A withheld
-// host must not reserve disk, reach the transport or issue a token before consent.
-it.each(['decline', 'approve', 'manual-note', 'manual-legacy'] as const)(
-  'uses one host download decision and keeps legacy manual installs compatible (%s)', async mode => {
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-byok-download-'));
-    const deferred = mode === 'decline' || mode === 'approve';
-    const host = 'downloads.factory.ai';
-    const ghost = { enabled: true, approval: { state: 'approved', revision: 'r1' },
-      manifest: { id: 'droid', name: 'Factory Droid', node: {},
-        ...(!deferred ? { network: { hosts: [host, 'factory.ai'] } } : {}) },
-      ...(deferred ? { deferredDownloadHosts: [host] } : {}),
-    } as unknown as InstalledGhost;
-    const decision = Promise.withResolvers<boolean>();
-    const confirm = vi.fn(() => decision.promise);
-    const fetch = vi.fn(async () => ({ response: new Response('ok'), release: async () => {} }));
-    const slot = new PluginDownloadSlot({
-      getGhost: () => ghost, root: id => path.join(root, id), scope: () => 'owner',
-      send() {}, confirm, guardedFetch: fetch, download: createDownloader(),
-    });
-    const supports = mode !== 'manual-legacy';
-    const page = createGhostPageBridge({ ping: async () => ({ ok: true, id: 'droid' }), send: payload => slot.handle('droid', payload),
-      ...(supports ? { supportsDownloadConfirm: true as const } : {}),
-    }).api;
-    const request = { id: 'artifact', url: `https://${host}/droid.zip`, bytes: 2, sha256: createHash('sha256').update('ok').digest('hex') };
-    try {
-      expect('supportsConfirm' in page.downloads).toBe(supports);
-      const work = page.downloads.start({ ...request,
-        ...(mode === 'manual-note' ? { confirm: { body: '<b>Install Droid</b>', confirmText: 'Install' } } : {}),
-      });
-      if (supports) {
-        expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ghost, hostname: host, filename: 'droid.zip', bytes: 2,
-          text: mode === 'manual-note' ? { body: '<b>Install Droid</b>', confirmText: 'Install' } : undefined }), expect.any(AbortSignal));
-        expect(fetch).not.toHaveBeenCalled();
-        expect(await fs.readdir(root)).toEqual([]);
-      }
-      decision.resolve(mode !== 'decline');
-      if (mode === 'decline') {
-        expect(await work).toMatchObject({ ok: false, cancelled: true });
-        expect(fetch).not.toHaveBeenCalled();
-      } else {
-        expect(await work).toMatchObject({ ok: true, bytes: 2, sha256: request.sha256, token: expect.any(String) });
-        expect(fetch).toHaveBeenCalledOnce();
-      }
-      if (!supports) expect(confirm).not.toHaveBeenCalled();
-    } finally {
-      decision.resolve(false);
+const droidDownload = {
+  id: 'artifact', url: 'https://downloads.factory.ai/droid.zip', bytes: 2,
+  sha256: createHash('sha256').update('ok').digest('hex'),
+};
+const droidDownloadNote = { body: '<b>Install Droid</b>', confirmText: 'Get Droid' };
+
+async function downloadConfirmationFixture(options: {
+  deferred?: boolean; oldHost?: boolean; outcome?: 'confirmed' | 'declined' | 'timed-out';
+} = {}) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-byok-download-'));
+  const host = 'downloads.factory.ai';
+  const ghost = {
+    enabled: true, approval: { state: 'approved', revision: 'r1' },
+    manifest: { id: 'droid', name: 'Factory Droid', version: '0.1.13', node: {},
+      ...(!options.deferred ? { network: { hosts: [host, 'factory.ai'] } } : {}) },
+    ...(options.deferred ? { deferredDownloadHosts: [host] } : {}),
+  } as unknown as InstalledGhost;
+  const decision = Promise.withResolvers<'confirmed' | 'declined' | 'timed-out'>();
+  if (options.outcome) decision.resolve(options.outcome);
+  const confirm = vi.fn(() => decision.promise);
+  const fetch = vi.fn(async () => ({ response: new Response('ok'), release: async () => {} }));
+  const state = { scope: 'owner', pageActive: true };
+  const slot = new PluginDownloadSlot({
+    getGhost: () => ghost, root: id => path.join(root, id), scope: () => state.scope,
+    send() {}, confirm, guardedFetch: fetch, download: createDownloader(),
+  });
+  const pipe = (payload: unknown) => slot.handle('droid', payload, () => state.pageActive);
+  const page = createGhostPageBridge({ ping: async () => ({ ok: true, id: 'droid' }), send: pipe,
+    ...(options.oldHost ? {} : { supportsDownloadConfirm: true as const }),
+  }).api;
+  return { page, pipe, decision, confirm, fetch, root, state, ghost, slot,
+    cleanup: async () => {
+      decision.resolve('declined');
       await slot.stopAndWait();
       await fs.rm(root, { recursive: true, force: true });
+    } };
+}
+
+// Unit: a real page bridge and download slot must not reserve disk or reach
+// transport on confirmation alone. Only the returned closure starts the file.
+it.each([true, false])('confirms before transfer without exposing a grant (deferred=%s)', async deferred => {
+  const f = await downloadConfirmationFixture({ deferred });
+  try {
+    const input = { ...droidDownload, ...droidDownloadNote };
+    const work = f.page.downloads.confirm!(input);
+    input.url = 'https://downloads.factory.ai/different.zip';
+    expect(f.confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      ghost: f.ghost, hostname: 'downloads.factory.ai', filename: 'droid.zip', bytes: 2, text: droidDownloadNote,
+    }), expect.any(AbortSignal));
+    expect(f.fetch).not.toHaveBeenCalled();
+    expect(await fs.readdir(f.root)).toEqual([]);
+    f.decision.resolve('confirmed');
+    const dl = await work;
+    if (!dl.ok) throw Error(dl.message);
+    expect(Object.keys(dl)).toEqual(['ok', 'start']);
+    expect(f.fetch).not.toHaveBeenCalled();
+    expect(await fs.readdir(f.root)).toEqual([]);
+    const transfer = dl.start();
+    await expect(dl.start()).resolves.toMatchObject({ ok: false });
+    expect(await transfer).toMatchObject({ ok: true, bytes: 2, sha256: droidDownload.sha256, token: expect.any(String) });
+    expect(f.fetch).toHaveBeenCalledExactlyOnceWith(droidDownload.url, expect.anything(), expect.any(Function));
+    expect(f.confirm).toHaveBeenCalledOnce();
+  } finally { await f.cleanup(); }
+});
+
+// Unit: permission is per action, and legacy start remains unchanged even
+// without the method. The explicit confirmation is not reachable by raw send.
+it.each(['deferred-declined', 'deferred-confirmed', 'manual', 'old-host'] as const)(
+  'preserves direct start policy (%s)', async mode => {
+    const deferred = mode.startsWith('deferred');
+    const f = await downloadConfirmationFixture({ deferred, oldHost: mode === 'old-host' });
+    try {
+      expect(typeof f.page.downloads.confirm).toBe(mode === 'old-host' ? 'undefined' : 'function');
+      if (mode !== 'old-host') {
+        await expect(f.page.send({ ...droidDownload, ...droidDownloadNote, type: 'download-request', kind: 'confirm' }))
+          .resolves.toMatchObject({ ok: false });
+      }
+      const work = f.page.downloads.start(droidDownload);
+      if (deferred) {
+        expect(f.confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: undefined }), expect.any(AbortSignal));
+        expect(f.fetch).not.toHaveBeenCalled();
+      }
+      f.decision.resolve(mode === 'deferred-declined' ? 'declined' : 'confirmed');
+      if (mode === 'deferred-declined') {
+        expect(await work).toMatchObject({ ok: false, cancelled: true });
+        expect(f.fetch).not.toHaveBeenCalled();
+      } else {
+        expect(await work).toMatchObject({ ok: true, bytes: 2, sha256: droidDownload.sha256, token: expect.any(String) });
+        expect(f.fetch).toHaveBeenCalledOnce();
+      }
+      if (!deferred) expect(f.confirm).not.toHaveBeenCalled();
+    } finally { await f.cleanup(); }
+  },
+);
+
+// Unit: explicit decline must not create a usable start method or begin work.
+it('returns cancellation for a declined explicit confirmation', async () => {
+  const f = await downloadConfirmationFixture({ deferred: true, outcome: 'declined' });
+  try {
+    expect(await f.page.downloads.confirm!({ ...droidDownload, ...droidDownloadNote }))
+      .toEqual({ ok: false, cancelled: true, message: '下载已取消' });
+    expect(f.fetch).not.toHaveBeenCalled();
+    expect(await fs.readdir(f.root)).toEqual([]);
+  } finally { await f.cleanup(); }
+});
+
+// Unit: even the internal request must match the full immutable artifact and
+// be consumed before another call can share the active or cached transfer.
+it('rejects forged artifact fields and replay at the host boundary', async () => {
+  const f = await downloadConfirmationFixture({ deferred: true, outcome: 'confirmed' });
+  try {
+    const reply = await f.pipe({ kind: 'confirm', ...droidDownload, ...droidDownloadNote }) as { ok: boolean; grant: string };
+    expect(reply).toMatchObject({ ok: true, grant: expect.any(String) });
+    const start = { kind: 'confirmed-start', ...droidDownload, grant: reply.grant };
+    for (const change of [{ id: 'other' }, { url: droidDownload.url + '?other' }, { sha256: 'a'.repeat(64) }, { bytes: 3 }]) {
+      await expect(f.pipe({ ...start, ...change })).resolves.toMatchObject({ ok: false });
+    }
+    await expect(f.page.send({ ...start, type: 'download-request' })).resolves.toMatchObject({ ok: false });
+    expect(f.fetch).not.toHaveBeenCalled();
+    const transfer = f.pipe(start);
+    await expect(f.pipe(start)).resolves.toMatchObject({ ok: false });
+    await expect(transfer).resolves.toMatchObject({ ok: true, bytes: 2 });
+    await expect(f.pipe(start)).resolves.toMatchObject({ ok: false });
+    expect(f.fetch).toHaveBeenCalledOnce();
+  } finally { await f.cleanup(); }
+});
+
+// Unit: a real grant never survives past its owner, installed version,
+// approval, or host-confirmation deadline. No invalid grant reaches download.
+it.each(['expired', 'disabled', 'disabled-then-enabled', 'replaced-page', 'updated', 'changed-approval', 'changed-owner', 'cancelled'] as const)(
+  'rejects stale confirmation (%s)', async reason => {
+    const f = await downloadConfirmationFixture({ deferred: true, outcome: 'confirmed' });
+    try {
+      const dl = await f.page.downloads.confirm!({ ...droidDownload, ...droidDownloadNote });
+      if (!dl.ok) throw Error(dl.message);
+      if (reason === 'expired') vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5 * 60_000);
+      if (reason === 'disabled') f.ghost.enabled = false;
+      if (reason === 'disabled-then-enabled') {
+        f.ghost.enabled = false;
+        f.slot.revokeConfirmations('droid');
+        f.ghost.enabled = true;
+      }
+      if (reason === 'replaced-page') f.state.pageActive = false;
+      if (reason === 'updated') f.ghost.manifest.version = '0.1.14';
+      if (reason === 'changed-approval') f.ghost.approval = { ...f.ghost.approval, revision: 'r2' } as InstalledGhost['approval'];
+      if (reason === 'changed-owner') f.state.scope = 'other-owner';
+      if (reason === 'cancelled') await f.page.downloads.cancel({ id: droidDownload.id });
+      expect(await dl.start()).toMatchObject({ ok: false });
+      expect(f.fetch).not.toHaveBeenCalled();
+      expect(await fs.readdir(f.root)).toEqual([]);
+    } finally {
+      vi.restoreAllMocks();
+      await f.cleanup();
     }
   },
 );
+
+// Unit: a real host dialog expires for both entry points without transferring
+// anything; the existing boolean caller still sees a declined result.
+it.each(['confirm', 'start'] as const)('separates confirmation timeout from cancellation (%s)', async kind => {
+  vi.useFakeTimers();
+  const dismiss = vi.fn();
+  const bridge = new GhostConfirmDialogBridge({ timeoutMs: 1000, sendToWindow: () => ({ dismiss }) });
+  const params = { ghostId: 'droid', ghostName: 'Factory Droid', body: '', confirmText: null, cancelText: null, danger: false };
+  const root = vi.fn(() => '/unused');
+  const download = vi.fn();
+  const send = vi.fn();
+  const slot = new PluginDownloadSlot({
+    getGhost: () => ({ enabled: true, approval: { state: 'approved' },
+      manifest: { node: {} }, deferredDownloadHosts: ['downloads.factory.ai'] }) as InstalledGhost,
+    root, download, guardedFetch: vi.fn(), send, scope: () => 'owner',
+    confirm: (_input, signal) => bridge.requestOutcome(params, undefined, signal),
+  });
+  const page = createGhostPageBridge({ ping: async () => ({ ok: true, id: 'droid' }),
+    send: payload => slot.handle('droid', payload), supportsDownloadConfirm: true }).api;
+  try {
+    const work = kind === 'confirm' ? page.downloads.confirm!({ ...droidDownload, ...droidDownloadNote }) : page.downloads.start(droidDownload);
+    const legacy = bridge.request(params);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await work).toEqual({ ok: false, message: '下载确认超时' });
+    expect(await legacy).toBe(false);
+    if (kind === 'start') expect(send).toHaveBeenCalledExactlyOnceWith('droid', expect.objectContaining({ data: { id: droidDownload.id, phase: 'failed' } }));
+    else expect(send).not.toHaveBeenCalled();
+    expect(dismiss).toHaveBeenCalledTimes(2);
+    expect(root).not.toHaveBeenCalled();
+    expect(download).not.toHaveBeenCalled();
+  } finally {
+    bridge.cancelAll();
+    await slot.stopAndWait();
+    vi.useRealTimers();
+  }
+});

@@ -4814,8 +4814,14 @@ function validateGhostManifestInput(
         reason: `network.hosts 必须是 1–${GHOST_NETWORK_MAX_HOSTS} 条的数组(仅声明了 network.connections 时才允许为空)`,
       };
     }
+    // New bridge packages must use ASCII before case folding (e.g. Kelvin
+    // sign must not become k). Reading an already-approved manifest stays compatible.
+    const bridge = !preserveHistoricalTasks && isByokAcpBridgeManifest({ schemaVersion: prepared.schemaVersion, node, harnesses, models });
     const hosts: string[] = [];
     for (const h of Array.isArray(n.hosts) ? n.hosts : []) {
+      if (bridge && typeof h === 'string' && /[\u0080-\uffff]/.test(h)) {
+        return { ok: false, reason: 'BYOK bridge network.hosts must use ASCII DNS names or ASCII Punycode' };
+      }
       if (typeof h !== 'string' || !isValidGhostNetworkHostPattern(h.trim().toLowerCase())) {
         return {
           ok: false,
@@ -6272,9 +6278,17 @@ export type GhostPipeAgentErrandResult =
 export const GHOST_NODE_REQUEST_MAX_TOTAL_MS = 15 * 60_000;
 
 export interface GhostDownloadConfirmText { body: string; confirmText?: string }
+export interface GhostDownloadConfirmDetails {
+  hostname: string;
+  filename: string | null;
+  bytes: number | null;
+  note?: string;
+}
 
 export type GhostPipeDownloadRequest =
-  | { type: 'download-request'; kind: 'start'; id: string; url: string; sha256: string; bytes?: number; confirm?: GhostDownloadConfirmText }
+  | { type: 'download-request'; kind: 'start'; id: string; url: string; sha256: string; bytes?: number }
+  | ({ type: 'download-request'; kind: 'confirm'; id: string; url: string; sha256: string; bytes: number } & GhostDownloadConfirmText)
+  | { type: 'download-request'; kind: 'confirmed-start'; id: string; url: string; sha256: string; bytes: number; grant: string }
   | { type: 'download-request'; kind: 'cancel'; id: string };
 
 export type GhostPipeDownloadResult =

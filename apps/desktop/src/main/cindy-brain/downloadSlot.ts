@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { GHOST_CONFIRM_BODY_MAX_CHARS, GHOST_CONFIRM_BUTTON_MAX_CHARS, ghostNetworkHostMatches, type GhostDownloadConfirmText, type InstalledGhost } from '../../shared/ghost.js';
@@ -8,6 +8,8 @@ import type { createOutboundTransport } from '../maker-host/outbound-fetch.js';
 import { PluginDownloadCache } from './downloadCache.js';
 
 const MAX_DOWNLOAD_BYTES = 8 * 1024 ** 3;
+const CONFIRMATION_TTL_MS = 5 * 60_000;
+const MAX_DOWNLOAD_CONFIRMATIONS = 64;
 
 function declaredArtifactSize(response: Response): { total: number; start: number } | null {
   const encoding = response.headers.get('content-encoding')?.trim().toLowerCase();
@@ -48,14 +50,11 @@ export interface PluginDownloadConfirmation {
   text?: GhostDownloadConfirmText;
 }
 
-function downloadConfirmText(raw: unknown): GhostDownloadConfirmText | undefined {
-  if (raw === undefined) return undefined;
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw Error('Invalid download confirmation');
-  const { body, confirmText, ...rest } = raw as Record<string, unknown>;
+function downloadConfirmText(body: unknown, confirmText: unknown): GhostDownloadConfirmText {
   const plainText = (value: unknown, max: number, multiline: boolean): value is string =>
     typeof value === 'string' && !!value.trim() && value.length <= max
       && !(multiline ? /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/ : /[\p{Cc}\u202a-\u202e\u2066-\u2069]/u).test(value);
-  if (Object.keys(rest).length || !plainText(body, GHOST_CONFIRM_BODY_MAX_CHARS, true)
+  if (!plainText(body, GHOST_CONFIRM_BODY_MAX_CHARS, true)
       || (confirmText !== undefined && !plainText(confirmText, GHOST_CONFIRM_BUTTON_MAX_CHARS, false))) {
     throw Error('Invalid download confirmation');
   }
@@ -67,7 +66,13 @@ function downloadFilename(url: URL): string | null {
   if (!leaf) return null;
   let name: string;
   try { name = decodeURIComponent(leaf); } catch { name = leaf; }
-  return name.replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069/\\]/gu, '�').slice(0, 160);
+  const chars = Array.from(name.replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069/\\]/gu, '�'));
+  return chars.length > 160 ? chars.slice(0, 135).join('') + '…' + chars.slice(-24).join('') : chars.join('');
+}
+
+function downloadIdentity(ghost: InstalledGhost): string {
+  return JSON.stringify([ghost.dir, ghost.instanceKey, ghost.manifest.version, ghost.installedPackageSha256,
+    ghost.approval, ghost.manifest.network?.hosts, ghost.deferredDownloadHosts]);
 }
 
 export interface PluginDownloadDeps {
@@ -77,18 +82,23 @@ export interface PluginDownloadDeps {
   scope(): string;
   send(id: string, event: unknown): void;
   download(options: DownloadOptions): Promise<DownloadResult>;
-  confirm?(request: PluginDownloadConfirmation, signal: AbortSignal): Promise<boolean>;
+  confirm?(request: PluginDownloadConfirmation, signal: AbortSignal):
+    Promise<import('./ghostConfirmDialogBridge.js').GhostConfirmOutcome>;
 }
 export class PluginDownloadSlot {
   private stopped = false;
   private cache = new PluginDownloadCache();
+  private confirmations = new Map<string, {
+    key: string; fingerprint: string; expiresAt: number; current: () => boolean;
+  }>();
   private active = new Map<
     string,
-    { controller: AbortController; promise: Promise<unknown>; fingerprint: string; confirmationKey: string; current: () => boolean }
+    { controller: AbortController; promise: Promise<unknown>; fingerprint: string; kind: 'confirm' | 'start'; confirmationKey: string; current: () => boolean }
   >();
   constructor(private deps: PluginDownloadDeps) {}
   abortAll() {
     this.cache.revokeAll();
+    this.confirmations.clear();
     for (const item of this.active.values()) item.controller.abort();
   }
   async stopAndWait() {
@@ -96,7 +106,14 @@ export class PluginDownloadSlot {
     this.abortAll();
     await Promise.allSettled([...this.active.values()].map((item) => item.promise));
   }
+  revokeConfirmations(id: string, scope = this.deps.scope()) {
+    for (const [grant, { key }] of this.confirmations) {
+      const parts = JSON.parse(key);
+      if (parts[0] === scope && parts[1] === id) this.confirmations.delete(grant);
+    }
+  }
   async removePlugin(id: string, root = this.deps.root(id), scope = this.deps.scope(), assertCurrent?: () => void) {
+    this.revokeConfirmations(id, scope);
     const work = [...this.active].filter(([key]) => {
       const parts = JSON.parse(key);
       return parts[0] === scope && parts[1] === id;
@@ -191,22 +208,25 @@ export class PluginDownloadSlot {
       const scope = this.deps.scope(),
         key = JSON.stringify([scope, id, p.id]);
       if (p.kind === 'cancel') {
+        for (const [grant, entry] of this.confirmations) if (entry.key === key) this.confirmations.delete(grant);
         const item = this.active.get(key);
         item?.controller.abort();
         await item?.promise;
         return { ok: true };
       }
-      if (
-        p.kind !== 'start' ||
-        Object.keys(p).some((k) => !['type', 'kind', 'id', 'url', 'sha256', 'bytes', 'confirm'].includes(k))
-      )
+      const artifactFields = ['type', 'kind', 'id', 'url', 'sha256', 'bytes'];
+      const kind = p.kind;
+      if (kind !== 'start' && kind !== 'confirm' && kind !== 'confirmed-start')
+        throw Error('Invalid download request');
+      const extraFields = kind === 'confirm' ? ['body', 'confirmText'] : kind === 'confirmed-start' ? ['grant'] : [];
+      if (Object.keys(p).some(k => !artifactFields.includes(k) && !extraFields.includes(k)))
         throw Error('Invalid download request');
       if (
         typeof p.url !== 'string' ||
         p.url.length > 8192 ||
         typeof p.sha256 !== 'string' ||
         !/^[a-f0-9]{64}$/.test(p.sha256) ||
-        (p.bytes !== undefined &&
+        ((kind === 'confirm' || kind === 'confirmed-start' || p.bytes !== undefined) &&
           (!Number.isSafeInteger(p.bytes) ||
             (p.bytes as number) < 1 ||
             (p.bytes as number) > MAX_DOWNLOAD_BYTES))
@@ -218,18 +238,21 @@ export class PluginDownloadSlot {
       const deferredHosts = ghost?.deferredDownloadHosts ?? [];
       if (!ghost?.enabled || !ghost.manifest.node || !(approvedHosts.length || deferredHosts.length))
         throw Error('Download requires node and network.hosts declarations');
-      const text = downloadConfirmText(p.confirm);
+      const text = kind === 'confirm' ? downloadConfirmText(p.body, p.confirmText) : undefined;
       const target = new URL(p.url);
-      const needsConfirmation = text !== undefined || (!approvedHosts.some(host => ghostNetworkHostMatches(host, target.hostname))
-        && deferredHosts.includes(target.hostname));
-      if (needsConfirmation && !this.deps.confirm) throw Error('Download confirmation is unavailable');
+      const confirmOnStart = kind === 'start'
+        && !approvedHosts.some(host => ghostNetworkHostMatches(host, target.hostname))
+        && deferredHosts.includes(target.hostname);
+      const requiresDialog = kind === 'confirm' || confirmOnStart;
+      const restricted = requiresDialog || kind === 'confirmed-start';
+      if (requiresDialog && !this.deps.confirm) throw Error('Download confirmation is unavailable');
       const approval = JSON.stringify(ghost.approval);
-      const current = () =>
-        !this.stopped &&
-        callerActive() &&
-        this.deps.scope() === scope &&
-        this.deps.getGhost(id)?.enabled === true &&
-        JSON.stringify(this.deps.getGhost(id)?.approval) === approval;
+      const identity = downloadIdentity(ghost);
+      const current = () => {
+        if (this.stopped || !callerActive() || this.deps.scope() !== scope) return false;
+        const installed = this.deps.getGhost(id);
+        return installed?.enabled === true && downloadIdentity(installed) === identity;
+      };
       const validateUrl = (raw: string) => {
         if (!current()) throw Error('Download owner or plugin changed');
         const u = new URL(raw);
@@ -240,9 +263,9 @@ export class PluginDownloadSlot {
           u.port ||
           u.username ||
           u.password ||
-          (needsConfirmation && u.hostname !== target.hostname) ||
+          (restricted && u.hostname !== target.hostname) ||
           !(approvedHosts.some(h => ghostNetworkHostMatches(h, u.hostname)) ||
-            (needsConfirmation && deferredHosts.includes(u.hostname)))
+            (restricted && deferredHosts.includes(u.hostname)))
         )
           throw Error('Download URL is outside declared HTTPS hosts');
       };
@@ -256,14 +279,28 @@ export class PluginDownloadSlot {
         }
       };
       const fingerprint = JSON.stringify([p.url, p.sha256, p.bytes]);
+      const confirmKey = JSON.stringify(text ?? null);
+      const activeKind = kind === 'confirm' ? 'confirm' : 'start';
+      if (kind === 'confirmed-start') {
+        const token = typeof p.grant === 'string' ? p.grant : '';
+        const grant = this.confirmations.get(token);
+        if (!grant || grant.key !== key || grant.fingerprint !== fingerprint ||
+            grant.expiresAt <= Date.now() || !grant.current()) {
+          throw Error('下载确认已失效，请重新确认');
+        }
+        // Consume synchronously, before any await or transfer, including cache hits.
+        this.confirmations.delete(token);
+      }
       const existing = this.active.get(key);
       if (existing) {
+        if (kind === 'confirmed-start') throw Error('Download id already in use');
         if (!existing.current()) {
           existing.controller.abort();
           await existing.promise;
           return this.handle(id, value, callerActive);
         }
-        if (existing.fingerprint !== fingerprint || existing.confirmationKey !== JSON.stringify(text ?? null)) throw Error('Download id already in use');
+        if (existing.kind !== activeKind || existing.fingerprint !== fingerprint || existing.confirmationKey !== confirmKey)
+          throw Error('Download id already in use');
         return existing.promise;
       }
       if (this.active.size >= 8) throw Error('Too many active downloads');
@@ -279,16 +316,33 @@ export class PluginDownloadSlot {
           });
       };
       const promise = (async () => {
-        if (needsConfirmation) {
+        if (requiresDialog) {
           // No disk reservation, DNS or cache token is issued before the user's decision.
-          const confirmed = await this.deps.confirm!({
+          const outcome = await this.deps.confirm!({
             ghost, hostname: target.hostname, filename: downloadFilename(target), bytes: declaredBytes, text,
           }, controller.signal);
-          if (!confirmed || controller.signal.aborted) {
-            emit({ phase: 'cancelled' });
+          if (outcome === 'timed-out') {
+            if (confirmOnStart) emit({ phase: 'failed' });
+            return { ok: false, message: '下载确认超时' };
+          }
+          if (kind === 'confirm' && (outcome === 'interrupted' || controller.signal.aborted || !current())) {
+            return { ok: false, message: '下载确认已失效，请重新确认' };
+          }
+          if (outcome !== 'confirmed' || controller.signal.aborted) {
+            if (confirmOnStart) emit({ phase: 'cancelled' });
             return { ok: false, cancelled: true, message: '下载已取消' };
           }
           if (!current()) throw Error('Download owner or plugin changed');
+          if (kind === 'confirm') {
+            const now = Date.now();
+            for (const [grant, entry] of this.confirmations) {
+              if (entry.expiresAt <= now || !entry.current()) this.confirmations.delete(grant);
+            }
+            if (this.confirmations.size >= MAX_DOWNLOAD_CONFIRMATIONS) throw Error('Too many download confirmations');
+            const grant = randomUUID();
+            this.confirmations.set(grant, { key, fingerprint, expiresAt: now + CONFIRMATION_TTL_MS, current });
+            return { ok: true, grant };
+          }
         }
         const suppliedRoot = this.deps.root(id);
         await fs.mkdir(path.dirname(suppliedRoot), { recursive: true });
@@ -424,7 +478,7 @@ export class PluginDownloadSlot {
         }
       })()
         .catch(() => {
-          emit({ phase: controller.signal.aborted ? 'cancelled' : 'failed' });
+          if (kind !== 'confirm') emit({ phase: controller.signal.aborted ? 'cancelled' : 'failed' });
           return {
             ok: false,
             ...(controller.signal.aborted ? { cancelled: true } : {}),
@@ -434,7 +488,7 @@ export class PluginDownloadSlot {
           };
         })
         .finally(() => this.active.delete(key));
-      this.active.set(key, { controller, promise, fingerprint, confirmationKey: JSON.stringify(text ?? null), current });
+      this.active.set(key, { controller, promise, fingerprint, kind: activeKind, confirmationKey: confirmKey, current });
       return promise;
     } catch (e) {
       return { ok: false, message: (e as Error).message };

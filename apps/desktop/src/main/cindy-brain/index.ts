@@ -4317,17 +4317,10 @@ const pluginDownloads = new PluginDownloadSlot({
   },
   scope: activeOwnerScopeKey, send: sendToGhostLogic, download: createDownloader(),
   confirm: ({ ghost, hostname, filename, bytes, text }, signal) => {
-    const title = t('settings.ghosts.downloadConsent.title');
-    const fields: Record<string, string> = {
-      host: hostname,
-      filename: filename ?? t('settings.ghosts.downloadConsent.unknown'),
-      size: bytes === undefined ? t('settings.ghosts.downloadConsent.unknown')
-        : new Intl.NumberFormat(getResolvedMainLocale(), { style: 'unit', unit: 'byte', unitDisplay: 'short' }).format(bytes),
-    };
-    const facts = t('settings.ghosts.downloadConsent.facts').replace(/\{\{(host|filename|size)\}\}/g, (_match, key: string) => fields[key]!);
-    return ensureGhostConfirmDialogBridge().request({
+    return ensureGhostConfirmDialogBridge().requestOutcome({
       ghostId: installedGhostStoragePart(ghost), ghostName: ghost.manifest.name, iconDataUrl: ghost.iconDataUrl,
-      title, body: text ? facts + '\n\n' + t('settings.ghosts.downloadConsent.pluginNote').replace('{{note}}', () => text.body) : facts,
+      title: t('settings.ghosts.downloadConsent.title'), body: '',
+      download: { hostname, filename, bytes: bytes ?? null, note: text?.body },
       confirmText: text?.confirmText ?? t('settings.ghosts.downloadConsent.download'), cancelText: null, danger: false,
     }, undefined, signal);
   },
@@ -9407,6 +9400,7 @@ export async function setGhostEnabledForUser(id: string, enabled: boolean, expec
         return () => { releaseAdmission?.(); releaseSync(); };
       },
       stop: async storagePart => {
+        pluginDownloads.revokeConfirmations(storagePart);
         modelPickerSingleton?.cancel(storagePart);
         getGhostRuntime().stop(storagePart);
         getGhostNodeRuntimeBroker().stop(storagePart);

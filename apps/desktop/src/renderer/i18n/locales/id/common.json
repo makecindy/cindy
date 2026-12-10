@@ -10848,7 +10848,9 @@
       },
       "downloadConsent": {
         "title": "Izinkan unduhan ini?",
-        "facts": "Sumber: {{host}}\nFile: {{filename}}\nUkuran: {{size}}",
+        "host": "Sumber: {{host}}",
+        "filename": "File: {{filename}}",
+        "size": "Ukuran: {{size}}",
         "unknown": "Tidak diketahui",
         "pluginNote": "Catatan plugin: {{note}}",
         "download": "Unduh"

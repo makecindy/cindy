@@ -10786,7 +10786,9 @@
       },
       "downloadConsent": {
         "title": "允此次下載乎？",
-        "facts": "來處網域：{{host}}\n檔案名：{{filename}}\n檔案大小：{{size}}",
+        "host": "來處網域：{{host}}",
+        "filename": "檔案名：{{filename}}",
+        "size": "檔案大小：{{size}}",
         "unknown": "未詳",
         "pluginNote": "法器說明：{{note}}",
         "download": "下載"

@@ -10964,7 +10964,9 @@
       },
       "downloadConsent": {
         "title": "Permitir este download?",
-        "facts": "Origem: {{host}}\nArquivo: {{filename}}\nTamanho: {{size}}",
+        "host": "Origem: {{host}}",
+        "filename": "Arquivo: {{filename}}",
+        "size": "Tamanho: {{size}}",
         "unknown": "Desconhecido",
         "pluginNote": "Nota do plugin: {{note}}",
         "download": "Baixar"

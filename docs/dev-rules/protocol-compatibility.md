@@ -210,6 +210,8 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 
 ## 插件下载确认
 
-- 桌面插件桥接在支持时声明 `cindy.downloads.supportsConfirm === true`；须先探测再给 `downloads.start({ id, url, sha256, bytes?, confirm?: { body, confirmText? } })` 传新增的 `confirm`。未声明时插件可保留原有确认流程，不发送字段。旧插件无需修改调用。
-- `body` 为 1–300 个 UTF-16 单元纯文本；`confirmText` 可省略，显式传入时为 1–12 个 UTF-16 单元纯文本。确认框始终由宿主说明插件名、请求域名、URL 文件名和声明大小（没有则标未知）。插件说明不会替换这些事实，也不解析链接或富文本。同一确认框覆盖此次下载；待确认下载的域名即使没有 `confirm` 字段也必须询问。带 `confirm` 的手动安装实例同样询问。确认不产生长期联网权限，且本次下载不得跨域跳转。宿主继续校验 DNS、文件 SHA-256 和大小。
-- 用户取消返回 `{ ok: false, cancelled: true, message: string }`，不发网络请求、不发放凭证；失败不设置 `cancelled`，成功返回不变。不支持确认的宿主不会放行需要确认的下载。
+- 新桌面宿主提供 `cindy.downloads.confirm({ id, url, sha256, bytes, body, confirmText? })`。插件先检查 `typeof cindy.downloads.confirm === 'function'`；旧宿主没有这个方法，保留插件原有确认和 `downloads.start({ id, url, sha256, bytes? })` 流程。旧插件无需修改调用。
+- `bytes` 是必填的精确字节数。`body` 为 1–300 个 UTF-16 单元的纯文本；可选的 `confirmText` 为 1–12 个 UTF-16 单元的纯文本。宿主独立显示插件名、域名、URL 文件名和易读的大小；插件文本不替换这些事实，不解析链接或富文本。
+- 用户确认后返回 `{ ok: true, start() }`，此时尚未访问网络或下载。无参 `start()` 只能启动原样确认的 `id`、`url`、`sha256`、`bytes`，结果与直接下载相同。许可只可使用一次，5 分钟内未用即失效；插件实例、版本、批准状态、运行页面或账号范围改变也失效。内部许可不作为插件 API 的字段，不与实际下载后交给 Node 入口的凭证混用。
+- 用户取消返回 `{ ok: false, cancelled: true, message: string }`；确认超时返回 `{ ok: false, message: string }`，消息说明「下载确认超时」，不带 `cancelled`。两种情况均不发网络请求、不发放凭证；通用 `cindy.confirm` 超时仍按未确认处理。
+- 托管插件没有成员联网批准时，直接调用 `downloads.start` 仍由宿主逐次询问；带确认的 `start()` 不再二次询问。已批准联网的插件直接下载行为不变，主动调用 `confirm` 则同样显示一次。确认不授予一般联网；经确认的下载不跨域跳转，仍校验公网地址、SHA-256 和大小。

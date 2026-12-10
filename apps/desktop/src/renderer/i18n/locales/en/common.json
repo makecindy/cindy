@@ -10862,7 +10862,9 @@
       },
       "downloadConsent": {
         "title": "Allow this download?",
-        "facts": "Source: {{host}}\nFile: {{filename}}\nSize: {{size}}",
+        "host": "Source: {{host}}",
+        "filename": "File: {{filename}}",
+        "size": "Size: {{size}}",
         "unknown": "Unknown",
         "pluginNote": "Plugin note: {{note}}",
         "download": "Download"

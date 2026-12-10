@@ -1860,6 +1860,7 @@ interface ElectronAPI {
         iconDataUrl?: string;
         title?: string;
         body: string;
+        download?: import('../shared/ghost').GhostDownloadConfirmDetails;
         confirmText: string | null;
         cancelText: string | null;
         danger: boolean;
