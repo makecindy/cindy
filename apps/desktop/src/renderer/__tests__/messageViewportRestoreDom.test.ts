@@ -715,6 +715,14 @@ describe('MessageStream buddy DM nav-index scope', () => {
       unobserve() {}
       disconnect() {}
     });
+    const rafQueue: Array<FrameRequestCallback | null> = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+      if (id > 0 && id <= rafQueue.length) rafQueue[id - 1] = null;
+    });
     vi.stubGlobal('matchMedia', (query: string) => ({
       matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {}, removeEventListener() {},
     }));
@@ -764,6 +772,14 @@ describe('MessageStream buddy DM nav-index scope', () => {
             }),
           ),
         );
+        await Promise.resolve();
+      });
+      await act(async () => {
+        for (let idx = 0; idx < rafQueue.length && idx < 16; idx += 1) {
+          const cb = rafQueue[idx];
+          rafQueue[idx] = null;
+          cb?.(0);
+        }
         await Promise.resolve();
       });
       const tickCount = container.querySelectorAll('[data-message-nav-index]').length;
