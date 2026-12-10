@@ -1313,9 +1313,8 @@ import { registerNewMakerWorktreePreferenceHandler } from './newMakerWorktreePre
 import { registerNewMakerWorktreeBranchPreferenceHandler } from './newMakerWorktreeBranchPreferenceHandler.js';
 import { checkWorktreeBaseRefArg } from '../worktree/sourceRef.js';
 import { isInSystemTemporaryDirectory } from '../worktree/temporaryLocation.js';
+import { handoffSourceResolvers } from './handoffSourceResolvers.js';
 import {
-  resolveExplicitSourceRef,
-  resolveFreshSourceBranch,
   getManagedWorktreeReadinessForSession,
   setWorktreeFreshStartListener,
   WorktreeManager as worktreeManager,
@@ -8083,7 +8082,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           resolveCommit: worktreeManager.revParseCommit,
           createWorktree: (req, opts) => worktreeManager.createWorktree(req, opts),
           createId: () => sessionId,
-          resolveFreshSource: resolveFreshSourceBranch,
+          ...handoffSourceResolvers,
         },
         dispatcherSessionId,
         workingDir,
@@ -14363,8 +14362,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                   resolveCommit: worktreeManager.revParseCommit,
                   createWorktree: worktreeManager.createWorktree,
                   createId: () => randomUUID(),
-                  resolveFreshSource: resolveFreshSourceBranch,
-                  resolveExplicitSource: resolveExplicitSourceRef,
+                  ...handoffSourceResolvers,
                 },
                 effectiveDispatcherId,
                 resolvedWorkDir,
@@ -15652,7 +15650,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           detectCwd: worktreeManager.detectCwd, suggestName: worktreeManager.suggestName,
           listBranches: worktreeManager.listBranches, resolveCommit: worktreeManager.revParseCommit,
           createWorktree: worktreeManager.createWorktree, createId: () => id,
-          resolveFreshSource: resolveFreshSourceBranch, resolveExplicitSource: resolveExplicitSourceRef,
+          ...handoffSourceResolvers,
         }, undefined, directory, baseRef ? { sourceRef: baseRef } : undefined);
         return prepared.ok
           ? { ok: true, path: prepared.meta.path, baseRef: prepared.meta.sourceBranch,
@@ -15803,7 +15801,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         detectCwd: worktreeManager.detectCwd, suggestName: worktreeManager.suggestName,
         listBranches: worktreeManager.listBranches, resolveCommit: worktreeManager.revParseCommit,
         createWorktree: worktreeManager.createWorktree, createId: () => randomUUID(),
-        resolveFreshSource: resolveFreshSourceBranch,
+        ...handoffSourceResolvers,
       }, undefined, projectDir);
       return prepared.ok
         ? { ok: true as const, sessionId: prepared.sessionId, workingDir: prepared.meta.path, branch: prepared.meta.branch }

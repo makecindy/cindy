@@ -186,6 +186,103 @@ export async function resolveExplicitSourceRef(
     : { sourceBranch, fetched: false, reason: outcome };
 }
 
+export interface PreferredSourceResolution {
+  sourceBranch: string;
+  fetched?: boolean;
+  reason?: 'not-on-remote' | 'fetch-failed' | 'local-ahead-of-remote';
+}
+
+const inFlightPreferredResolutions = new Map<string, Promise<PreferredSourceResolution | null>>();
+
+export async function resolvePreferredSourceRef(
+  baseRepo: string,
+  preferred: string,
+  totalBudgetMs: number = NET_TOTAL_BUDGET_MS,
+): Promise<PreferredSourceResolution | null> {
+  const ref = preferred.trim();
+  if (!ref || ref.startsWith('-')) return null;
+  if (totalBudgetMs <= 0) return resolvePreferredSourceRefUncached(baseRepo, ref, totalBudgetMs);
+  const key = JSON.stringify([await canonicalRepoKey(baseRepo), ref, totalBudgetMs]);
+  const existing = inFlightPreferredResolutions.get(key);
+  if (existing) return existing;
+  const run = resolvePreferredSourceRefUncached(baseRepo, ref, totalBudgetMs).finally(() => {
+    if (inFlightPreferredResolutions.get(key) === run) {
+      inFlightPreferredResolutions.delete(key);
+    }
+  });
+  inFlightPreferredResolutions.set(key, run);
+  return run;
+}
+
+async function resolvePreferredSourceRefUncached(
+  baseRepo: string,
+  ref: string,
+  totalBudgetMs: number,
+): Promise<PreferredSourceResolution | null> {
+  const commitExists = async (candidate: string) =>
+    (await tryGit(
+      ['rev-parse', '--verify', '--quiet', '--end-of-options', `${candidate}^{commit}`],
+      baseRepo,
+    )) !== null;
+  const isAncestor = async (ancestor: string, descendant: string) =>
+    (await tryGit(['merge-base', '--is-ancestor', ancestor, descendant], baseRepo)) !== null;
+  const usableAsIs = async (): Promise<PreferredSourceResolution | null> =>
+    (await commitExists(ref)) ? { sourceBranch: ref } : null;
+
+  const remoteForm = await resolveExplicitSourceRef(baseRepo, ref, totalBudgetMs);
+  if (remoteForm.fetched === true) return { sourceBranch: remoteForm.sourceBranch, fetched: true };
+  if (remoteForm.fetched === false) {
+    if (remoteForm.reason === 'not-on-remote') return null;
+    return (await commitExists(remoteForm.sourceBranch))
+      ? { sourceBranch: remoteForm.sourceBranch, fetched: false, reason: 'fetch-failed' }
+      : null;
+  }
+
+  const localName = ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : ref;
+  if (ref.startsWith('refs/') && localName === ref) return usableAsIs();
+  if ((await tryGit(['check-ref-format', `refs/heads/${localName}`], baseRepo)) === null) {
+    return usableAsIs();
+  }
+  const localRef = `refs/heads/${localName}`;
+  const localExists = await commitExists(localRef);
+  const upstreamRef = localExists
+    ? (await tryGit(['for-each-ref', '--format=%(upstream)', localRef], baseRepo)) || null
+    : null;
+  let remoteRef = upstreamRef?.startsWith('refs/remotes/') ? upstreamRef : null;
+  if (!remoteRef) {
+    const remotes = ((await tryGit(['remote'], baseRepo)) ?? '')
+      .split('\n')
+      .map((name) => name.trim())
+      .filter(Boolean);
+    const remote = remotes.includes('origin') ? 'origin' : remotes.length === 1 ? remotes[0] : null;
+    if (remote) remoteRef = `refs/remotes/${remote}/${localName}`;
+  }
+  const local: PreferredSourceResolution = { sourceBranch: localName };
+  if (!remoteRef) return localExists ? local : usableAsIs();
+
+  const remote = await resolveExplicitSourceRef(baseRepo, remoteRef, totalBudgetMs);
+  if (remote.fetched === undefined) return localExists ? local : usableAsIs();
+  if (remote.fetched) {
+    if (
+      localExists &&
+      (await isAncestor(remote.sourceBranch, localRef)) &&
+      !(await isAncestor(localRef, remote.sourceBranch))
+    ) {
+      return { sourceBranch: localName, fetched: true, reason: 'local-ahead-of-remote' };
+    }
+    return { sourceBranch: remote.sourceBranch, fetched: true };
+  }
+  if (remote.reason === 'not-on-remote') {
+    return localExists ? { ...local, fetched: false, reason: 'not-on-remote' } : usableAsIs();
+  }
+  const staleRemoteExists = await commitExists(remote.sourceBranch);
+  if (staleRemoteExists && (!localExists || (await isAncestor(localRef, remote.sourceBranch)))) {
+    return { sourceBranch: remote.sourceBranch, fetched: false, reason: 'fetch-failed' };
+  }
+  if (localExists) return { ...local, fetched: false, reason: 'fetch-failed' };
+  return usableAsIs();
+}
+
 async function fetchRemoteDefaultBranch(
   baseRepo: string,
   remote: string,
