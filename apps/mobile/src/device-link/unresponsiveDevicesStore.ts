@@ -77,6 +77,10 @@ export function isDeviceProbeDue(deviceId: string): boolean {
   return breaker.probeDue(deviceId);
 }
 
+export function expediteDeviceResponsivenessProbe(deviceId: string): boolean {
+  return breaker.expediteProbe(deviceId);
+}
+
 export const DEVICE_RESPONSIVENESS_PROBE_CHANNEL = 'local-db:sessions:list';
 
 export function buildDeviceResponsivenessProbeArgs(): unknown[] {
