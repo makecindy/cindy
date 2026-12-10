@@ -2939,6 +2939,26 @@ describe('remoteSessionStore', () => {
     expect(remoteSessionStore.isSessionMessageWindowSynced('s1', meta)).toBe(false);
   });
 
+  it('treats a canonical preview change as stale even when timestamp and count are unchanged', () => {
+    const meta = session('s1', {
+      updatedAt: '2026-01-01T00:00:01.000Z',
+      preview: 'old reply',
+      _count: { messages: 2 },
+    });
+    remoteSessionStore.markSessionMessagesSynced('s1', meta);
+
+    expect(remoteSessionStore.isSessionMessageWindowSynced('s1', {
+      ...meta,
+      preview: 'new reply',
+    })).toBe(false);
+    expect(remoteSessionStore.isSessionMessageWindowSynced('s1', {
+      ...meta,
+      preview: 'new reply',
+      _count: undefined,
+    })).toBe(false);
+    expect(remoteSessionStore.isSessionMessageWindowSynced('s1', meta)).toBe(true);
+  });
+
   it('appends local mobile system cards as transient messages', () => {
     const id = remoteSessionStore.appendLocalSystemCard(
       's1',

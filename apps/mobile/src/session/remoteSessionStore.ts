@@ -4316,7 +4316,7 @@ export const remoteSessionStore = {
     emit();
   },
 
-  isSessionMessageWindowSynced(sessionId: string, session: Pick<RemoteSession, '_count' | 'updatedAt'>): boolean {
+  isSessionMessageWindowSynced(sessionId: string, session: Pick<RemoteSession, '_count' | 'updatedAt' | 'preview'>): boolean {
     const marker = sessionMessageSyncMarkers.get(sessionId);
     if (!marker) return false;
     return sessionMessageSyncMarkersEqual(marker, buildSessionMessageSyncMarker(session));
@@ -6394,6 +6394,7 @@ function sessionMessageSyncMarkersEqual(
   next: SessionMessageSyncMarker,
 ): boolean {
   if (marker.updatedAt !== next.updatedAt) return false;
+  if (marker.preview !== next.preview) return false;
   if (next.messageCount === null) return true;
   return marker.messageCount === next.messageCount;
 }

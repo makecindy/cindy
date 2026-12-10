@@ -390,14 +390,14 @@ describe('production session recovery callbacks', () => {
     expect(f.state.syncError).not.toBeNull();
   });
 
-  it('accepts a history view without certifying sparse rows as a complete raw window', async () => {
+  it('does not accept a ready history snapshot until a new tail page is committed', async () => {
     const f = fixture();
     f.bindings.historyView.view.getSnapshot = () => ({ ready: true, error: null });
     await f.sync();
-    expect(f.maker.listMessages).not.toHaveBeenCalled();
+    expect(f.maker.listMessages).toHaveBeenCalledOnce();
     expect(f.store.setMessages).not.toHaveBeenCalled();
-    expect(f.store.setLatestMessageWindow).not.toHaveBeenCalled();
-    expect(f.store.markSessionMessagesSynced).not.toHaveBeenCalled();
+    expect(f.store.setLatestMessageWindow).toHaveBeenCalledOnce();
+    expect(f.store.markSessionMessagesSynced).toHaveBeenCalledOnce();
     expect(f.state.synced).not.toBeNull();
   });
 

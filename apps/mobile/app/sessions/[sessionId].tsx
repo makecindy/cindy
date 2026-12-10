@@ -4031,13 +4031,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         isWindowSynced: (sessionMeta) => remoteSessionStore.isSessionMessageWindowSynced(sessionId, sessionMeta),
         readLatest: async () => {
           if (options.replaceMessages && historyView.view.getSnapshot().ready) historyView.view.reset();
+          const previousReadReceipt = historyView.view.getSnapshot().readReceipt;
           await historyView.view.refresh(false, ackAtReadStart !== null);
           const viewState = historyView.view.getSnapshot();
-          if (!viewState.error && viewState.ready) {
+          const committedTailPage = !!viewState.readReceipt
+            && (!previousReadReceipt || viewState.readReceipt.run !== previousReadReceipt.run
+              || viewState.readReceipt.order > previousReadReceipt.order);
+          if (!viewState.error && viewState.ready && committedTailPage) {
             usedHistoryView = true;
             return { messages: [], limit: 20, reducedByPayloadTooLarge: false };
           }
-          if (!isHistoryViewUnavailable(viewState.error)) throw viewState.error;
+          if (viewState.error && !isHistoryViewUnavailable(viewState.error)) throw viewState.error;
           const latest = await retryRead(() => listMessagesWithPayloadRetry(
           (limit) => runSessionMessagesSnapshotSingleFlight(
             snapshotScope,
