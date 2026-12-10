@@ -53,40 +53,94 @@ export function groupMaskVisualFixture(channel: string, raw: unknown): unknown {
 let mentionQaStage = 0, mentionQaRunning = false;
 const mentionQaReadIds = new Map<string, Set<string>>();
 const mentionQaListeners = new Set<(deviceId: string, payload: RemoteResourceChangedPayload) => void>();
+const manualQaIds = ['qa-mention-manual-room', 'qa-mention-manual-single'] as const;
+const manualQaStages = { room: 0, single: 0 };
+let manualQaPolling = false;
 
 export function subscribeMentionQaChanges(listener: (deviceId: string, payload: RemoteResourceChangedPayload) => void) {
   mentionQaListeners.add(listener);
   return () => { mentionQaListeners.delete(listener); };
 }
 
+function publishMentionQaChange(id: string) {
+  for (const listener of mentionQaListeners) listener('cindy-visual-mock-mac', {
+    collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, resourceRefs: [{ collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, kind: BOT_GROUP_REMOTE_RESOURCE_KIND, id }],
+  });
+}
+
 function publishMentionQaStage(stage: number) {
   mentionQaStage = stage;
-  for (const listener of mentionQaListeners) listener('cindy-visual-mock-mac', {
-    collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, resourceRefs: [{ collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, kind: BOT_GROUP_REMOTE_RESOURCE_KIND, id: 'qa-mention-room' }],
-  });
+  publishMentionQaChange('qa-mention-room');
+}
+
+export function applyManualMentionQaStages(value: unknown) {
+  if (!value || typeof value !== 'object') return;
+  const requested = value as Record<string, unknown>;
+  for (const [key, id, max] of [['room', manualQaIds[0], 2], ['single', manualQaIds[1], 1]] as const) {
+    const stage = requested[key];
+    if (typeof stage !== 'number' || !Number.isInteger(stage) || stage < 0 || stage > max || stage === manualQaStages[key]) continue;
+    if (stage < manualQaStages[key]) mentionQaReadIds.delete(id);
+    manualQaStages[key] = stage;
+    publishMentionQaChange(id);
+  }
+}
+
+function pollManualMentionQaStages() {
+  const url = process.env.EXPO_PUBLIC_CINDY_MENTION_QA_CONTROL_URL;
+  if (manualQaPolling || !url || !/^http:\/\/(?:localhost|127\.0\.0\.1|10\.0\.2\.2):\d+\//.test(url)) return;
+  manualQaPolling = true;
+  const poll = async () => {
+    try {
+      const response = await fetch(url, { cache: 'no-store' });
+      if (response.ok) applyManualMentionQaStages(await response.json());
+    } catch {}
+    setTimeout(poll, 350);
+  };
+  void poll();
+}
+
+function mentionQaFixture(id: string) {
+  if (id === manualQaIds[0]) {
+    const { group, mentions } = groupMentionQaFixture('qa-mention-room', manualQaStages.room);
+    const last = group.messages.at(-1)!;
+    const tail = manualQaStages.room === 2 ? Array.from({ length: 26 }, (_, index) => ({ ...last,
+      id: `qa-manual-tail-${index + 1}`, sequence: group.messages.length + index + 1, createdAt: last.createdAt + (index + 1) * 1000,
+      content: `尾部说明 ${index + 1}：普通消息，不包含个人提及。`, mentions: { all: false, botIds: [] },
+    })) : [];
+    return { group: { ...group, id, name: '设计交流 · 手动 @ 验收群', messages: [...group.messages, ...tail],
+      updatedAt: tail.at(-1)?.createdAt ?? group.updatedAt }, mentions, stage: manualQaStages.room };
+  }
+  if (id === manualQaIds[1]) {
+    const { group, mentions } = groupMentionQaFixture('qa-mention-single', 0);
+    return { group: { ...group, id, name: '单条 · 手动 @ 验收群', messages: manualQaStages.single ? group.messages : [] },
+      mentions: manualQaStages.single ? mentions : [], stage: manualQaStages.single };
+  }
+  return { ...groupMentionQaFixture(id as GroupMentionQaId, mentionQaStage), stage: mentionQaStage };
 }
 
 export function personalMentionQaVisualFixture(channel: string, raw: unknown): unknown {
   const request = raw as { ref?: { id?: string }; resourceRef?: { id?: string }; actionId?: string; input?: { readIds?: string[]; history?: boolean } };
   const id = request?.ref?.id ?? request?.resourceRef?.id;
-  if (!id || !(GROUP_MENTION_QA_IDS as readonly string[]).includes(id)) return undefined;
+  const manual = !!id && (manualQaIds as readonly string[]).includes(id);
+  if (!id || !manual && !(GROUP_MENTION_QA_IDS as readonly string[]).includes(id)) return undefined;
   if (channel === 'maker:remote-resources:get') {
+    if (manual) pollManualMentionQaStages();
     if (id === 'qa-mention-room' && !mentionQaRunning) {
       mentionQaRunning = true;
       setTimeout(() => publishMentionQaStage(1), 25000);
       setTimeout(() => publishMentionQaStage(2), 26100);
       setTimeout(() => publishMentionQaStage(3), 95000);
     }
-    const { group } = groupMentionQaFixture(id as GroupMentionQaId, mentionQaStage);
+    const { group, stage } = mentionQaFixture(id);
     return {
-      ref: { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, kind: BOT_GROUP_REMOTE_RESOURCE_KIND, id }, revision: String(mentionQaStage),
+      ref: { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, kind: BOT_GROUP_REMOTE_RESOURCE_KIND, id }, revision: String(stage),
       display: { title: group.name }, actions: [], links: [],
       blocks: [{ id: 'chat', primitive: BOT_GROUP_CHAT_PRIMITIVE, fallbackMarkdown: '', data: group }],
     };
   }
   if (channel === 'maker:remote-resources:invoke') {
     if (request.actionId === 'mask-mentions') {
-      const { mentions } = groupMentionQaFixture(id as GroupMentionQaId, mentionQaStage);
+      const { mentions } = mentionQaFixture(id);
       const seen = mentionQaReadIds.get(id) ?? new Set<string>();
       if (request.input?.readIds) {
         for (const messageId of request.input.readIds) if (mentions.some(entry => entry.messageId === messageId)) seen.add(messageId);
