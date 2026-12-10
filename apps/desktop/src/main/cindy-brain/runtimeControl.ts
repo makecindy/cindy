@@ -11,7 +11,15 @@ export interface PayloadPluginScope {
 }
 
 export type CompanionPayloadTarget = RuntimePluginTarget & { payloadScope: PayloadPluginScope };
-export type RuntimePluginDispatchTarget = RuntimePluginTarget & { payloadScope?: PayloadPluginScope };
+export interface NewTaskPluginScope {
+  signal: AbortSignal;
+  dispatchCurrent(): boolean;
+  resolutionCurrent(): boolean;
+}
+export type RuntimePluginDispatchTarget = RuntimePluginTarget & {
+  payloadScope?: PayloadPluginScope;
+  newTaskScope?: NewTaskPluginScope;
+};
 type RuntimeControlPoint = Exclude<RuntimePluginPoint, 'system-prompt'>;
 
 export const RUNTIME_PLUGIN_RESULT_CURRENT = Symbol('runtime-plugin-result-current');

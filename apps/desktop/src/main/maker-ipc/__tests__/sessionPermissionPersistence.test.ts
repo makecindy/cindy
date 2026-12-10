@@ -281,6 +281,31 @@ describe('permission persistence without a live runtime', () => {
     expect(live.stablePermissionModeState.mode).toBe('ask');
   });
 
+  it.each([
+    ['ro', 'ask', true],
+    ['auto', 'auto', true],
+    ['auto', 'auto', false],
+  ] as const)('enforces %s as %s at dispatch with canonical session %s', async (policy, expectedMode, hasCanonical) => {
+    await persistPermissionModeWithoutRuntime('chat', 'bypassPermissions');
+    sqlite.prepare("INSERT INTO sessions (id,permission_mode,updated_at) VALUES ('lane','bypassPermissions',1)").run();
+    sqlite.prepare("INSERT INTO bot_session_links (bot_id,session_id,role,route_key) VALUES ('bot-1','lane','group',?)")
+      .run(`group:test:access:tools:1:policy:${policy}`);
+    if (!hasCanonical) sqlite.prepare("UPDATE sessions SET status = 'archived' WHERE id = 'chat'").run();
+    await syncBotLanePermission('lane');
+    const state: { id: string; stablePermissionModeState: { mode: string } } = {
+      id: 'lane', stablePermissionModeState: { mode: expectedMode },
+    };
+    const guard = await prepareBotPermissionDispatch(state as unknown as Session);
+    expect(() => guard()).not.toThrow();
+    state.stablePermissionModeState.mode = 'bypassPermissions';
+    expect(() => guard()).toThrow('Bot permissions changed before dispatch');
+    state.stablePermissionModeState.mode = expectedMode;
+    await withBotPermissionChangeForBot('bot-1', async () => {
+      sqlite.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'").run(JSON.stringify({ permissions: 'ask' }));
+    });
+    expect(() => guard()).toThrow('Bot permissions changed before dispatch');
+  });
+
   it('checks shared authority rather than a stale lane row and allows ordinary sibling repairs', async () => {
     sqlite.exec(`INSERT INTO sessions (id,permission_mode,updated_at) VALUES ('lane','bypassPermissions',1);
       INSERT INTO bot_session_links (bot_id, session_id, role, archived_at) VALUES ('bot-1','lane','channel',NULL);`);

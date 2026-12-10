@@ -69,6 +69,7 @@ import {
   type PeerAppUpdateReply,
   type PeerAppUpdateRequest,
   type RelayDeployStep,
+  type AgentNetCredentialResetOutcome,
   type AgentNetSwitchRejoin,
 } from '../../shared/selfHostedRelay.js';
 import { deviceName } from './deviceName.js';
@@ -88,7 +89,13 @@ import { isAgentNetOnlyRelay } from './selfHostedRelayRouting.js';
 import type { AgentNetSwitchDisableBlock } from '@cindy/device-link';
 import { getDeviceLinkInvokeContext } from './invoke-context.js';
 import { providerShareLinkApp } from './providerShareApi.js';
-import { forgetAgentNetSharingRelay } from './agentNetSharing.js';
+import {
+  agentNetSharingVaultUnreadable,
+  backupUnreadableAgentNetSharingVaults,
+  forgetAgentNetSharingRelay,
+  onAgentNetSharingVaultUnreadableChange,
+} from './agentNetSharing.js';
+import { backupUnreadableOfficialAgentNetIdentity } from './agentNetOfficial.js';
 import {
   activeRelayOrigin,
   activeSelfHostedRelay,
@@ -120,7 +127,26 @@ import { getClientEndpoint, getClientEndpointForRealm, loadClientEndpointsForRea
 import { hostJoinBaseUrl, suggestedRelayUrls as suggestedUrls } from './selfHostedRelayAddress.js';
 import { AgentNetClientError, submitJoin, pollJoin, submitTenantJoin, pollTenantJoin, type AgentNetClient } from '@cindy/agent-net-relay/client';
 import { startRelayGateway } from '@cindy/agent-net';
-import { agentNetClientForRelay, agentNetIdentityRefusalReason, agentNetIdentityRefused, approveAgentNetMember, createAgentNetTenantRequest, isAgentNetActive, ensureOwnerAgentNetBootstrap, memberAgentNetIdentity, memberAgentNetSecrets, officialAgentNetRemoved, onAgentNetIdentityRefusedChange, onAgentNetRemoved } from './agentNetRuntime.js';
+import {
+  agentNetClientForRelay,
+  agentNetIdentityRefusalReason,
+  agentNetIdentityRefused,
+  agentNetIdentityUnreadable,
+  agentNetReenrollmentApprovalRequired,
+  approveAgentNetMember,
+  clearAgentNetLocalIdentityRefusal,
+  createAgentNetTenantRequest,
+  isAgentNetActive,
+  ensureOwnerAgentNetBootstrap,
+  memberAgentNetIdentity,
+  memberAgentNetSecrets,
+  noteAgentNetIdentityRefused,
+  noteAgentNetReenrollmentApprovalRequired,
+  officialAgentNetRemoved,
+  onAgentNetIdentityRefusedChange,
+  onAgentNetRemoved,
+  rejoinOfficialAgentNet,
+} from './agentNetRuntime.js';
 import { readDeviceLinkSettings, updateDeviceLinkSetting, type DeviceLinkSettings } from './settings-store.desktop.js';
 import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
 
@@ -210,20 +236,30 @@ export function getState(): SelfHostedRelayState {
   const shared = relay ? config.active?.shared : undefined;
   const settings = readDeviceLinkSettings();
   const identityRefused = !relay && settings.agentNetEnabled === true && agentNetIdentityRefused();
+  const reenrollmentApproval = !relay && settings.agentNetEnabled === true && agentNetReenrollmentApprovalRequired();
   const refusalCode = identityRefused ? agentNetIdentityRefusalReason() : null;
+  const unreadableIdentity = !relay && settings.agentNetEnabled === true && agentNetIdentityUnreadable();
+  const unreadableSharingVault = agentNetSharingVaultUnreadable();
+  const localCredentialsUnreadable = authManager.getAuthState().isAuthenticated && secureStorageAvailable()
+    && (unreadableIdentity || unreadableSharingVault)
+    ? { identity: unreadableIdentity, sharingVault: unreadableSharingVault }
+    : null;
   return {
     agentNetEnabled: settings.agentNetEnabled === true,
     agentNetOnlyEncrypted: settings.agentNetOnlyEncrypted === true,
     agentNetChangedBy: settings.agentNetChangedBy ?? null,
     agentNetRemoved: !relay && settings.agentNetRemoved === true && settings.agentNetEnabled !== true,
-    ...(identityRefused
+    ...(identityRefused || reenrollmentApproval
       ? {
           agentNetIdentityRefused: true,
-          agentNetIdentityRefusedReason: refusalCode === 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL'
+          agentNetIdentityRefusedReason: reenrollmentApproval || refusalCode === 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL'
             ? 'reenrollment-approval' as const
-            : 'refused' as const,
+            : refusalCode === 'AGENT_NET_IDENTITY_UNREADABLE'
+              ? 'identity-unreadable' as const
+              : 'refused' as const,
         }
       : {}),
+    ...(localCredentialsUnreadable ? { agentNetLocalCredentialsUnreadable: localCredentialsUnreadable } : {}),
     available: authManager.getAuthState().isAuthenticated && secureStorageAvailable(),
     mode: relay ? 'self-hosted' : 'official',
     relay: relay && origin
@@ -772,6 +808,7 @@ type CommandResult = {
   check?: SelfHostedRelayServerCheck;
   deploymentStatus?: SelfHostedRelayDeploymentStatus;
   rejoin?: AgentNetSwitchRejoin;
+  credentialReset?: AgentNetCredentialResetOutcome;
 };
 
 function requireReady(): SelfHostedRelayErrorCode | null {
@@ -1858,6 +1895,56 @@ async function askPeerAgentNet(deviceId: string, request: PeerAgentNetRequest): 
 
 async function execute(command: SelfHostedRelayCommand): Promise<CommandResult> {
   switch (command.type) {
+    case 'reset-unreadable-agent-net-credentials': {
+      const assertOwner = captureOwner();
+      const blocked = requireReady();
+      if (blocked === 'NOT_SIGNED_IN') throwIpcError('PRECONDITION_FAILED', 'Not signed in');
+      if (blocked === 'SECURE_STORAGE_UNAVAILABLE') {
+        throwIpcError('CREDENTIAL_STORAGE_UNAVAILABLE', 'Secure storage unavailable');
+      }
+      if (blocked) throwIpcError('PRECONDITION_FAILED', blocked);
+      let identityBackedUp = false;
+      let vaultsBackedUp = 0;
+      try {
+        identityBackedUp = await backupUnreadableOfficialAgentNetIdentity();
+        assertOwner();
+        vaultsBackedUp = backupUnreadableAgentNetSharingVaults();
+        assertOwner();
+      } catch (error) {
+        if (error instanceof RelayOperationExpired || (error instanceof Error && error.message === 'AGENT_NET_OWNER_CHANGED')) {
+          throwIpcError('OWNER_CHANGED', 'Account changed while resetting Agent-Net credentials');
+        }
+        log.warn('failed to back up unreadable local Agent-Net credential files', error);
+        throwIpcError('INTERNAL', 'Failed to back up unreadable local Agent-Net credential files');
+      }
+      clearAgentNetLocalIdentityRefusal();
+      let credentialReset: AgentNetCredentialResetOutcome = 'reconnecting';
+      if (identityBackedUp && !activeSelfHostedRelay() && readDeviceLinkSettings().agentNetEnabled === true) {
+        try {
+          const outcome = await rejoinOfficialAgentNet({ force: true });
+          assertOwner();
+          if (outcome === 'rejoined') credentialReset = 'rejoined';
+        } catch (error) {
+          if (error instanceof RelayOperationExpired || (error instanceof Error && error.message === 'AGENT_NET_OWNER_CHANGED')) {
+            throwIpcError('OWNER_CHANGED', 'Account changed while resetting Agent-Net credentials');
+          }
+          if ((error as { code?: unknown } | null)?.code === 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL') {
+            noteAgentNetReenrollmentApprovalRequired();
+            noteAgentNetIdentityRefused('DEVICE_REENROLLMENT_REQUIRES_APPROVAL');
+            credentialReset = 'requires-approval';
+          } else {
+            log.warn('re-enrolling Agent-Net after backing up unreadable identity failed', error);
+          }
+        }
+      }
+      log.warn('backed up unreadable local Agent-Net credential files and restarting connection', {
+        identityBackedUp,
+        vaultsBackedUp,
+        credentialReset,
+      });
+      restartDeviceLinkForRelayChange();
+      return { state: getState(), credentialReset };
+    }
     case 'set-agent-net-encryption': {
       const assertOwner = captureOwner();
       const change = async () => {
@@ -1951,6 +2038,9 @@ export function registerSelfHostedRelayIpc(): void {
     });
   });
   onAgentNetIdentityRefusedChange(() => {
+    emitChanged();
+  });
+  onAgentNetSharingVaultUnreadableChange(() => {
     emitChanged();
   });
   ipcMain.handle(SELF_HOSTED_RELAY_IPC.COMMAND, async (event, raw: unknown) => {

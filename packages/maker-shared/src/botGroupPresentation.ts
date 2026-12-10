@@ -5,6 +5,7 @@ import { filterBotGroupMentionCandidates } from './botGroupMentions.js';
 import { readBotGroupQuoteCard } from './botGroupQuote.js';
 import { readBotGroupLiveTaskCard, readBotGroupTaskCard } from './botGroupTask.js';
 import { isPrHost } from './sessionPrRefs.js';
+import { isOwnBotGroupWork, isRelevantBotGroupFailure } from './teammateStatus.js';
 import {
   BOT_GROUP_ASSISTANT_NAME,
   isBotGroupPlanOpen,
@@ -427,6 +428,18 @@ function isAfterBotGroupUnreadBoundary(
   return Number.isFinite(boundary.at) && Number.isFinite(message.createdAt) && message.createdAt > boundary.at;
 }
 
+export function latestBotGroupMainReadMessage(
+  messages: readonly BotGroupMessageView[],
+  matches?: (message: BotGroupMessageView) => boolean,
+): BotGroupMessageView | undefined {
+  let latest: BotGroupMessageView | undefined;
+  for (const message of messages) {
+    if (message.threadRootId || message.runtimeFailureCode || message.id.startsWith('execution-failure:') || (matches && !matches(message))) continue;
+    if (!latest || message.sequence >= latest.sequence) latest = message;
+  }
+  return latest;
+}
+
 export function hasUnreadBotGroupMessages(
   messages: readonly (BotGroupMessageView & { pending?: boolean })[],
   boundary: BotGroupUnreadBoundary | null | undefined,
@@ -598,11 +611,56 @@ export function projectBotGroupExecutionFailures(
     id: `execution-failure:${failure.executionId}:${failure.epoch}`, sequence: source.sequence,
     kind: 'notice', authorKind: 'system', authorBotId: failure.botId, authorName: failure.botName,
     content: '', noticeCode: failure.code === 'RUNTIME_TIMEOUT' ? 'member-timeout' : 'member-failed',
-    runtimeFailureCode: failure.code, mentions: { all: false, botIds: [] }, planId: failure.planId,
+    runtimeFailureCode: failure.code, failureSourceMessageId: source.id, mentions: { all: false, botIds: [] }, planId: failure.planId,
     ...(readBotGroupRuntimeFailureReason(failure.code, failure.reason) ? { runtimeFailureReason: failure.reason } : {}),
     ...(failure.localDiagnostic ? { runtimeFailureDiagnostic: failure.localDiagnostic } : {}),
     threadRootId: source.threadRootId ?? null, files: [], attachments: [], createdAt: failure.updatedAt ?? source.createdAt,
   }))]);
+}
+
+export function groupOwnBotGroupMessageFailures(
+  messages: readonly Pick<BotGroupMessageView, 'id' | 'deleted' | 'isSelf' | 'authorKind'>[],
+  failures: readonly BotGroupExecutionFailureView[] = [],
+  members: readonly Pick<BotGroupMemberView, 'botId' | 'actorId' | 'assistant' | 'isOwned'>[] = [],
+  selfActorId?: string,
+): Map<string, BotGroupExecutionFailureView[]> {
+  const result = new Map<string, BotGroupExecutionFailureView[]>();
+  if (!failures.length || !messages.length) return result;
+  const sourceById = new Map(messages.map(m => [m.id, m]));
+  const memberById = new Map<string, Pick<BotGroupMemberView, 'botId' | 'actorId' | 'assistant' | 'isOwned'>>();
+  for (const member of members) {
+    memberById.set(member.botId, member);
+    if (member.actorId) memberById.set(member.actorId, member);
+  }
+  const seen = new Set<string>();
+  for (const failure of failures) {
+    const source = sourceById.get(failure.sourceMessageId);
+    if (!source || source.deleted) continue;
+    const dedupeKey = `${failure.sourceMessageId}\0${failure.executionId}:${failure.epoch}`;
+    if (seen.has(dedupeKey)) continue;
+    const member = memberById.get(failure.botId);
+    const isSelfRequested = failure.requesterId
+      ? (!!selfActorId && failure.requesterId === selfActorId)
+      : (source.isSelf === true || (source.isSelf === undefined && source.authorKind === 'user'));
+    const own = selfActorId
+      ? isRelevantBotGroupFailure({
+          bot_id: failure.botId,
+          requester_id: failure.requesterId ?? (source.isSelf === true ? selfActorId : undefined),
+          mask_owner_id: failure.maskOwnerId,
+          plan_id: failure.planId,
+        }, {
+          selfId: selfActorId,
+          member,
+          planCreatorId: failure.planCreatorId,
+        })
+      : (!failure.maskOwnerId && (isSelfRequested || isOwnBotGroupWork(member, false)));
+    if (!own) continue;
+    seen.add(dedupeKey);
+    const list = result.get(source.id) ?? [];
+    list.push(failure);
+    result.set(source.id, list);
+  }
+  return result;
 }
 
 export type BotGroupErrorVariant =
@@ -630,7 +688,11 @@ export type BotGroupErrorVariant =
   | 'hostNotReady'
   | 'planOpen'
   | 'planClosed'
-  | 'quoteUnavailable';
+  | 'quoteUnavailable'
+  | 'topicPostForbidden'
+  | 'threadShareForbidden'
+  | 'topicRootDeleted'
+  | 'messageDeleteForbidden';
 
 const ERROR_VARIANTS: ReadonlyMap<string, BotGroupErrorVariant> = new Map<BotGroupErrorCode, BotGroupErrorVariant>([
   ['INVALID_ATTACHMENT', 'invalidAttachment'],
@@ -658,6 +720,10 @@ const ERROR_VARIANTS: ReadonlyMap<string, BotGroupErrorVariant> = new Map<BotGro
   ['PLAN_CLOSED', 'planClosed'],
   ['TURN_ALREADY_STARTED', 'turnAlreadyStarted'],
   ['QUOTE_UNAVAILABLE', 'quoteUnavailable'],
+  ['TOPIC_POST_FORBIDDEN', 'topicPostForbidden'],
+  ['THREAD_SHARE_FORBIDDEN', 'threadShareForbidden'],
+  ['TOPIC_ROOT_DELETED', 'topicRootDeleted'],
+  ['MESSAGE_DELETE_FORBIDDEN', 'messageDeleteForbidden'],
 ]);
 
 export function botGroupErrorVariant(errorCode: BotGroupErrorCode | null | undefined): BotGroupErrorVariant | null {

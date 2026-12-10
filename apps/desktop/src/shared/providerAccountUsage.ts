@@ -91,7 +91,7 @@ export type ProviderAccountUsageError =
 
 export type ProviderAccountUsageResult = (
   | { status: 'unsupported' }
-  | { status: 'unavailable'; error: ProviderAccountUsageError; retryAt?: number }
+  | { status: 'unavailable'; error: ProviderAccountUsageError; retryAt?: number; usageKind?: ProviderAccountUsageSnapshot['kind'] }
   | {
       status: 'ready';
       snapshot: ProviderAccountUsageSnapshot;

@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   SubscriptionAccountCommand,
@@ -417,7 +420,8 @@ import { MAKER_INVOKE } from '../../maker-ipc/channels.js';
 import type { IpcHandler } from '../../maker-ipc/ipcHandlerRegistry.js';
 import { registerMakerSessionSendHandler } from '../../maker-ipc/sessionSendHandler.js';
 import { registerStopSessionBackgroundTasksHandler } from '../../maker-ipc/stopSessionBackgroundTasksHandler.js';
-import { registerSharedAccountStopAll, sharedAccountHandoffProbe, sharedAccountRegisterWiring, sharedAccountSendTransaction, sharedAccountSessionTool } from '../../remote-agent/__tests__/poolHarness.js';
+import { registerSharedAccountStopAll, sharedAccountHandoffProbe, sharedAccountRegisterWiring, sharedAccountSendTransaction, sharedAccountSessionTool, writeSharedAccountBoundary } from '../../remote-agent/__tests__/poolHarness.js';
+import type { MessageWriteBody, MessageWriteOptions } from '../../localDb/messageWrite.js';
 import { createContextOverflowRollover } from '../../maker-ipc/contextOverflowRollover.js';
 import { acceptSessionRuntimeMutation, applySessionRuntimeOverrideForStart, clearAllSessionRuntimeControlStates } from '../../maker-ipc/sessionRuntimeControl.js';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../../maker-ipc/agent-input-coordinator.js';
@@ -447,6 +451,8 @@ import { createAccountCodexImageChannel, createCodexImageAuthAcquirer, setCodexI
 import { subscriptionPoolSources } from '../../menubar/collect.js';
 import { codexCapacityAccountKey, getSubscriptionCapacityStore } from '../../usage/subscriptionCapacityQuota.js';
 import { setAnthropicModelProbe, refreshAnthropicModelsFromProbe, syncAnthropicModelsWithClaudeLogin } from '../../maker-host/model-discovery/anthropic.js';
+import { createClaudeNativeCli } from '../../maker-host/claude-native-cli.js';
+import { CLAUDE_SETUP_TOKEN_337_SCREEN, CLAUDE_SETUP_TOKEN_FIXTURE_VALUE } from '../../maker-host/__tests__/claudeSetupToken337.fixture.js';
 const account = (id: string) => ({ id, paused: false, limit: 1, weight: 1 });
 let generation = 0;
 beforeEach(() => {
@@ -1003,6 +1009,37 @@ it('keeps a switched non-pool Pi provider on later same-provider calls', async (
   await handle.setModel!('kimi-k2', { providerId: 'ai-kimi' });
   expect(change).toHaveBeenLastCalledWith('kimi-k2', { providerId: 'ai-kimi' });
   await handle.close();
+});
+
+it('selects a subscription account when switching existing Pi history into the OpenAI pool', async () => {
+  h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+  h.rpc.mockImplementation(async (directory: string) => ({
+    data: [{ id: directory.endsWith('default') ? 'other-model' : 'gpt-6' }], nextCursor: null,
+  }));
+  const start = vi.fn<BaseAgent['startSession']>(async () => ({ id: 'pi-history', close: async () => {} } as unknown as AgentSessionHandle));
+  const agent = withSubscriptionAccounts({ kind: 'pi', startSession: start } as unknown as BaseAgent);
+  const previous = await agent.startSession({ providerId: 'ai-deepseek', model: 'deepseek-v4.1-flash', sessionId: 'old-pi' } as StartSessionOptions);
+  expect(await previous.requiresModelSwitchRebuild!('chatgpt/gpt-6', { providerId: 'openai' })).toBe(true);
+  await previous.close();
+  expect(h.bindings.size).toBe(0);
+  const handle = await agent.startSession({ providerId: 'openai', model: 'chatgpt/gpt-6', sessionId: 'old-pi', resumeSessionId: previous.id } as StartSessionOptions);
+  expect(start.mock.lastCall?.[0].resumeSessionId).toBe(previous.id);
+  expect(start.mock.lastCall?.[0][NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir).toBe('openai/second');
+  expect(h.bindings.get('task:old-pi')?.accountId).toBe('second');
+  expect(h.bindings.get('native:pi-history')?.accountId).toBe('second');
+  await handle.close();
+  h.pools.openai.accounts[1].paused = true;
+  await expect(agent.startSession({ providerId: 'openai', model: 'chatgpt/gpt-6', sessionId: 'old-pi', resumeSessionId: previous.id } as StartSessionOptions)).rejects.toThrow();
+  expect(start).toHaveBeenCalledTimes(2);
+});
+
+it('does not fall back to legacy authentication for an unbound Pi resume with a disconnected pool', async () => {
+  h.pools.openai = { strategy: 'order', disconnected: true, accounts: [account('default')] };
+  const start = vi.fn<BaseAgent['startSession']>();
+  const agent = withSubscriptionAccounts({ kind: 'pi', startSession: start } as unknown as BaseAgent);
+  await expect(agent.startSession({ providerId: 'openai', model: 'chatgpt/gpt-6', sessionId: 'old-pi', resumeSessionId: 'pi-history' } as StartSessionOptions)).rejects.toThrow('disconnected');
+  expect(start).not.toHaveBeenCalled();
+  expect(h.bindings.size).toBe(0);
 });
 
 it('admits a remote Key with the source Pi model and blocks an ungranted alias or member', async () => {
@@ -1624,6 +1661,7 @@ describe('accepted subscription route handoff before queued dispatch', () => {
           const createOpts = { agentKind: 'claude-code' as const, workingDir: row.workingDir,
             model: row.model, permissionMode: 'bypassPermissions' as const, orcaRole: 'worker' as const };
           const dispatcher = createOrcaInterAgentDispatcher({
+            planOrcaRosterNote: async () => null,
             createId: () => 'head-once', getSessionMeta: async () => createOpts,
             getSessionRowSnapshot: async () => ({ title: null, status: 'active', userSendAt: null }),
             getLiveSession: () => live, hasSavedModelChoice: async () => false,
@@ -8367,7 +8405,7 @@ describe('shared subscription recovery through controller and account allocation
     const realSendTransport = notWritten || originalAckTimeout || timeoutReturned;
     const originalReconnectSucceeds = boundary.startsWith('original-');
     const targetKind = boundary === 'codex-target' ? 'codex' : boundary === 'pi-target' ? 'pi' : 'claude-code';
-    const directFailure = targetKind !== 'claude-code' || boundary === 'ssh-sender';
+    const directFailure = targetKind !== 'claude-code';
     const releaseFailedHead = notWritten || originalRejected || cancelBeforeWrite || (phase === 'session-reconnect' && [
       'late-revoke', 'late-owner-change', 'late-generation-change', 'close-failed', 'close-not-closed',
       'replacement-start-failed', 'replacement-send-rejected',
@@ -8758,11 +8796,14 @@ describe('shared subscription recovery through controller and account allocation
             }
           });
         };
-        const insertBoundary = vi.fn(async (_id: string, _body: unknown, options: { beforePublish(): Promise<void> }) => {
-          await options.beforePublish();
-          if (boundary === 'boundary-write-failed') throw new Error('Synthetic handoff write failure');
-          return { id: 'boundary' };
-        });
+        const insertBoundary = vi.fn(async (_id: string, body: MessageWriteBody, options: MessageWriteOptions) =>
+          writeSharedAccountBoundary({ ...row, clearedAt: null }, body, {
+            ...options,
+            beforePublish: async () => {
+              await options.beforePublish?.();
+              if (boundary === 'boundary-write-failed') throw new Error('Synthetic handoff write failure');
+            },
+          }));
         const history = () => [
           { role: 'user', content: 'Keep the codeword PINEAPPLE-42.', createdAt: 1 },
           { role: 'assistant', content: 'Previous work is complete; continue remaining work.', createdAt: 2 },
@@ -9086,19 +9127,30 @@ describe('shared subscription recovery through controller and account allocation
               expect(guestSwitch.hasOffer(task)).toBe(true);
               return;
             }
-            if (boundary === 'connected-idle' || boundary === 'cold-target') {
-              expect(receipt, JSON.stringify(receipt)).toMatchObject({
-                ok: true, wake_kind: boundary === 'cold-target' ? 'resumed' : 'already-active',
-              });
-              expect(receipt).not.toHaveProperty('queued_message_id');
-              expect(send).not.toHaveBeenCalled();
+            expect(receipt, JSON.stringify(receipt)).toMatchObject({ ok: true, wake_kind: 'queued', queued_message_id: 'after-idle' });
+            if (boundary === 'connected-idle' || boundary === 'cold-target' || boundary === 'ssh-sender') {
+              await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+              const dispatched = send.mock.results[0].value;
+              if (boundary === 'ssh-sender') {
+                await expect(dispatched).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LIMITED');
+                await vi.waitFor(() => expect(persistedError).toHaveBeenCalledExactlyOnceWith(task, expect.stringContaining('SUBSCRIPTION_ACCOUNT_LIMITED')));
+                expect(send.mock.calls[0][3].reconnectRecovery).toBeUndefined();
+                expect(session.hasReclaimedSharedRun()).toBe(true);
+                expect(guestSwitch.hasOffer(task)).toBe(true);
+                expect(sendCalls).toBe(1);
+                expect(received).toHaveLength(1);
+              } else {
+                await expect(dispatched).resolves.toMatchObject({ dispatched: true });
+                expect(sendCalls).toBe(2);
+                expect(received.at(-1)).toMatchObject({ content: expect.stringContaining('Continue.') });
+                expect(opens).toHaveLength(boundary === 'cold-target' ? 2 : 1);
+                if (boundary === 'cold-target') expect(opens[1].options.resumeSessionId).toBe(oldNative);
+              }
+              expect(coordinator.getProjection(task).pendingQueue).toEqual([]);
               expect(persisted).toEqual(['after-idle']);
-              expect(sendCalls).toBe(2);
-              expect(opens).toHaveLength(boundary === 'cold-target' ? 2 : 1);
               expect(insertBoundary).not.toHaveBeenCalled();
               return;
             }
-            expect(receipt, JSON.stringify(receipt)).toMatchObject({ ok: true, wake_kind: 'queued', queued_message_id: 'after-idle' });
           }
           if (boundary === 'host-quit-offline') {
             attach(session);
@@ -9135,7 +9187,7 @@ describe('shared subscription recovery through controller and account allocation
             });
             nextToolClientId = 'after-online';
             await expect(sendTool(task, 'Send after the executor returns.')).resolves.toMatchObject({
-              ok: true, wake_kind: 'already-active',
+              ok: true, wake_kind: 'queued', queued_message_id: 'after-online',
             });
             const drained = () => {
               expect(coordinator.getProjection(task).pendingQueue.map(item => item.clientId)).toEqual([]);
@@ -9962,6 +10014,60 @@ describe('Claude long-lived token', () => {
     second = stored;
     h.read.mockImplementation(async (_provider, directory) => directory === 'anthropic/default'
       ? { authenticated: true, identity: 'first@example.test' } : second);
+  });
+
+  it('saves and verifies a long-lived token after replaying the Claude 2.1.337 success frame', async () => {
+    const profile = mkdtempSync(path.join(tmpdir(), 'cindy-setup-token-337-'));
+    try {
+      const windows = process.platform === 'win32';
+      const source = windows ? 'settings' : 'descriptor';
+      const file = path.join(profile, windows ? 'settings.json' : 'cindy-long-lived-token');
+      const cliSteps: string[] = [];
+      const cli = createClaudeNativeCli({
+        binaryPath: () => '/test/claude',
+        resolveOutboundProxy: () => null,
+        spawnTerminal: (_binary, args) => {
+          cliSteps.push(args.join(' '));
+          let emit!: (chunk: string) => void;
+          return {
+            onData: (listener) => { emit = listener; },
+            onExit: (listener) => { queueMicrotask(() => {
+              emit(CLAUDE_SETUP_TOKEN_337_SCREEN);
+              listener({ exitCode: 0 });
+            }); },
+            kill: () => {},
+          };
+        },
+        readStatus: async ({ oauthTokenFile }) => {
+          const saved = existsSync(file);
+          cliSteps.push(saved ? 'auth status (after save)' : 'auth status (before save)');
+          if (saved) {
+            const contents = readFileSync(file, 'utf8');
+            expect(windows ? JSON.parse(contents).env.CLAUDE_CODE_OAUTH_TOKEN : contents.trim())
+              .toBe(CLAUDE_SETUP_TOKEN_FIXTURE_VALUE);
+            expect(oauthTokenFile).toBe(windows ? undefined : file);
+          }
+          return {
+            loggedIn: true, email: stored.identity, subscriptionType: stored.plan,
+            ...(saved ? { longLivedToken: source, storedLogin: true } : {}),
+          };
+        },
+      });
+      h.tokenCreate.mockImplementationOnce(async (_directory, signal) => {
+        const result = await cli.runClaudeCliLongLivedToken(signal, profile);
+        if (!result.ok) throw new Error(result.reason);
+        second = onToken(result.status.storedLogin === true, result.status.longLivedToken);
+      });
+      const view = await runSubscriptionAccountCommand({
+        action: 'token-login', providerId: 'anthropic', accountId: 'second', loginKey: 'mint-337',
+      });
+      expect(cliSteps).toEqual(['auth status (before save)', 'setup-token', 'auth status (after save)']);
+      expect(view.accounts[1]).toMatchObject({
+        identity: stored.identity, status: 'ready', longLivedToken: { storedLogin: true },
+      });
+    } finally {
+      rmSync(profile, { recursive: true, force: true });
+    }
   });
 
   it('moves a signed-in account onto a token and keeps who it is after the ordinary sign-in ends', async () => {

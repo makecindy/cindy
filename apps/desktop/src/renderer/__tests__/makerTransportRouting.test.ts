@@ -16,6 +16,7 @@ function stubElectron() {
     rewindPreview: vi.fn(),
     rewindCommit: vi.fn(),
     getContextUsage: vi.fn(),
+    getContextBreakdown: vi.fn(),
     setExtraDirs: vi.fn(),
     closeSession: vi.fn(),
     compactSession: vi.fn().mockResolvedValue({ tokensBefore: 100, estimatedTokensAfter: 20 }),

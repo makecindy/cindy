@@ -26,6 +26,10 @@ export interface SendToWorkerDeps {
   }) => Promise<
     ControlResult<
       {
+        workerId: string;
+        workerSessionId: string;
+        workerLabel?: string;
+        workerRole?: string;
         agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
         wakeKind: 'resumed' | 'already-active' | 'queued' | 'steered';
         targetTitle: string | null;
@@ -45,6 +49,10 @@ export interface SendToWorkerDeps {
   }) => Promise<
     ControlResult<
       {
+        workerId: string;
+        workerSessionId: string;
+        workerLabel?: string;
+        workerRole?: string;
         agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
         queuedMessageId: string;
         stopOutcome:
@@ -176,6 +184,10 @@ export function registerSendToWorkerTool(
 
       return okPayload({
         target_session_id,
+        worker_id: result.workerId,
+        worker_session_id: result.workerSessionId,
+        ...(result.workerLabel ? { worker_label: result.workerLabel } : {}),
+        ...(result.workerRole ? { worker_role: result.workerRole } : {}),
         agent_kind: result.agentKind,
         wake_kind: result.wakeKind === 'steered' ? 'already-active' : result.wakeKind,
         ...(result.wakeKind === 'steered' ? { steered: true } : {}),
@@ -220,6 +232,10 @@ export function registerSendToWorkerTool(
       if (!result.ok) return errorPayload(result.errorCode, result.message);
       return okPayload({
         target_session_id,
+        worker_id: result.workerId,
+        worker_session_id: result.workerSessionId,
+        ...(result.workerLabel ? { worker_label: result.workerLabel } : {}),
+        ...(result.workerRole ? { worker_role: result.workerRole } : {}),
         agent_kind: result.agentKind,
         queued_message_id: result.queuedMessageId,
         stop_outcome: result.stopOutcome,

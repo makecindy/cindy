@@ -4,6 +4,7 @@ import {
   extractDisplayName,
   normalizeWorkingDir,
   projectIdentityKeyForSession,
+  projectKeyComparisonKey,
   type ProjectNode,
 } from '../../lib/projectGrouping';
 
@@ -73,9 +74,13 @@ export function projectFilesRoute(
   project: Pick<ProjectNode, 'projectKey' | 'sessions'>,
   activeSessionId: string | undefined,
   sessions: readonly Session[],
+  localPlatform: string = '',
 ): string | null {
+  const projectIdentity = projectKeyComparisonKey(project.projectKey, localPlatform);
+  if (!projectIdentity) return null;
   const inProject = (s: Session) =>
-    !!s.workingDir && s.status !== 'deleted' && projectIdentityKeyForSession(s) === project.projectKey;
+    !!s.workingDir && s.status !== 'deleted'
+    && projectKeyComparisonKey(projectIdentityKeyForSession(s), localPlatform) === projectIdentity;
   const active = (s: Session) => s.id === activeSessionId && inProject(s);
   const target =
     sessions.find(active) ?? project.sessions.find(active) ??

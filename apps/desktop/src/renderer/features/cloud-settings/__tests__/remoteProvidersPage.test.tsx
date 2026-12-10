@@ -348,7 +348,7 @@ describe('remote providers page source', () => {
     expect(remoteProvidersPageCan(allOps, [...ALL_SHARE_ACTIONS, 'join'])('shareJoin')).toBe(true);
   });
 
-  it('keeps the previous page for an instance missing a read the page needs', () => {
+  it('leaves the page for an instance missing a read the page needs', () => {
     const shareActions = ['received', 'get-credential-consent', 'insights'];
     expect(remoteProvidersPageReadable(allOps, shareActions)).toBe(true);
     for (const op of REMOTE_PROVIDERS_PAGE_READS)
@@ -438,6 +438,23 @@ describe('remote providers page', () => {
     expect(screen.queryByTestId('provider-share-paste-button')).toBeNull();
     const retry = within(section).queryByRole('button', { name: 'settings.providers.catalogRecovery.retry' });
     expect(retry !== null).toBe(failed);
+  });
+
+  it.each(REMOTE_PROVIDERS_PAGE_READS)('shows only the sign-in list for an instance that cannot read %s', async (missing) => {
+    const manage = vi.fn(async () => ({ kind: 'page', section: 'providers', items: [] }));
+    (window as unknown as { electronAPI: unknown }).electronAPI = recordingApi(
+      electronCalls, instance([xd, custom], allOps.filter((op) => op !== missing), ALL_SHARE_ACTIONS));
+    render(
+      <MemoryRouter>
+        <RemoteProvidersPage client={{ manage } as unknown as CloudSettingsClient} name="Cloud" online active deviceId={DEVICE} />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText('cloudSettings.authScope')).toBeTruthy();
+    await waitFor(() => expect(manage).toHaveBeenCalled());
+    await settle();
+    expect(screen.queryByText('settings.providers.subtitle')).toBeNull();
+    expect(screen.queryByTestId('provider-detail-scroll')).toBeNull();
+    expect(requests).toEqual(['list']);
   });
 
   it('changes nothing on the instance by opening its page, even with providers missing from its order', async () => {

@@ -78,7 +78,7 @@ export interface CompanionHistoryAttachment {
   name: string; category: string; mimeType: string; size: number; url: string | null; path: string | null;
 }
 
-export type CompanionRoomDownload = (roomId: string, mediaId: string) => Promise<CompanionHistoryAttachment>;
+export type CompanionRoomDownload = (roomId: string, mediaId: string, options?: { assertWritable(): void }) => Promise<CompanionHistoryAttachment>;
 
 export interface CompanionMaterializeActor { id: string; externalId: string; name: string; avatar: string | null }
 

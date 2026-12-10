@@ -19,6 +19,7 @@ import { registerGithubTools, type GithubToolCallbacks } from './xdt-helper/gith
 import { registerMcpSetupTool, type McpSetupCallback } from './xdt-helper/mcp_setup.js';
 import { registerSharedTaskProgressTool, registerSharedTaskTools, type SharedTaskToolCallback } from './xdt-helper/shared_task.js';
 import { registerSessionTagTools, type SessionTagsCallback } from './xdt-helper/session_tags.js';
+import { GROUP_MESSAGE_GUIDE } from './xdt-helper/group-message-guidance.js';
 import { registerGroupChatTools, type GroupChatToolCallbacks } from './xdt-helper/groups.js';
 
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
@@ -52,6 +53,10 @@ import {
   registerCreateTaskWorktreeTool,
   type CreateTaskWorktreeCallback,
 } from './xdt-helper/create_task_worktree.js';
+import {
+  registerHibernateTaskWorktreeTool,
+  type HibernateTaskWorktreeCallback,
+} from './xdt-helper/hibernate_task_worktree.js';
 import { registerProjectManagementTools, type ProjectManagementCallbacks } from './xdt-helper/project_management.js';
 import {
   registerGetCapabilitiesTool,
@@ -83,6 +88,7 @@ import {
   registerSetSessionContextWindowTool,
   registerGetChatHistoryTool,
   registerGetTaskDigestTool,
+  registerListDispatchedTasksTool,
   registerSearchChatHistoryTool,
   registerSubmitGithubIssueTool,
   registerStartSkillLearningTool,
@@ -188,7 +194,7 @@ export const HELPER_CATEGORY_DESCRIPTIONS: Record<(typeof CATEGORY_ENUM)[number]
     '置顶/取消置顶（pin_sessions / unpin_sessions）、归档/取消归档、稍后处理与取回（snooze_sessions：指定时间、无限期或立即取回）、删除（delete_session）、按消息分叉（fork_session）与检查点回退（rewind_session）支持本机与跨电脑（deviceId::sessionId），删除和回退逐次确认；',
     '排队消息控制（update/cancel/steer/move_session_queued_message）、插话（steer_session）、优雅停止（stop_session_turn）、运行控制（control_session：暂停/恢复/重试/压缩）、运行探针与运行设置（get_session_runtime / set_session_runtime，含权限档）支持本机与同账号跨电脑（deviceId::sessionId）；',
     '原生任务包导入（import_session）仅本机；插件按安装授权调用，Agent 运行时遵循自身权限流程；加密包与未指定目录的项目包交原生向导完成；',
-    '改名、移动、标签、当前轮次静默/恢复提醒（silence_current_turn / notify_current_turn）、给当前任务新建托管 worktree（create_task_worktree，可指定基线分支）、项目移除（remove_project）、从其他 AI 编程工具导入任务（scan_importable_sessions / import_sessions）仅本机。',
+    '改名、移动、标签、当前轮次静默/恢复提醒（silence_current_turn / notify_current_turn）、给当前任务新建托管 worktree（create_task_worktree，可指定基线分支）与休眠空闲任务托管 worktree 检出目录（hibernate_task_worktree）、项目移除（remove_project）、从其他 AI 编程工具导入任务（scan_importable_sessions / import_sessions）仅本机。',
   ].join(''),
   github: [
     '读取 PR、CI、评审变化与详情，按 PR 查找关联任务，明确管理任务关联。',
@@ -237,8 +243,8 @@ export const HELPER_CATEGORY_DESCRIPTIONS: Record<(typeof CATEGORY_ENUM)[number]
     '其余本机。',
   ].join(''),
   groups: [
-    '仅用于已加入的多人群聊（以当前登录人类用户身份）：查群、搜/读群消息与话题、发言/回复话题、点表情；',
-    '共用宿主云端群聊连接（群内任务可省略 group_id）。查普通任务、老对话或伙伴私聊请用 history。',
+    GROUP_MESSAGE_GUIDE,
+    '共用宿主云端群聊连接（群内任务可省略 group_id）。查普通任务、老对话或伙伴私聊记录请用 history。',
   ].join(''),
 };
 
@@ -438,7 +444,13 @@ function registerBotMessagingEntries(
       const callerSessionId = resolveLiziMcpSessionContext(sessionCtx).sessionId;
       if (!callerSessionId) return errorPayload('NOT_A_BOT_SESSION', 'An active Cindy task is required');
       const result = await deps.botMessaging!.listAgents!({ callerSessionId });
-      return result.ok ? okPayload(result) : errorPayload(result.errorCode, result.message);
+      if (!result.ok) return errorPayload(result.errorCode, result.message);
+      return okPayload({
+        ...result,
+        hint: '若当前任务可用 send_to_session，将所选行的完整 session_id 原样传给 target_session_id（保留远端设备前缀），消息填入 message。' +
+          '缺少 session_id 或工具不可用时停止投递，省略 target_session_id 会新建任务。' +
+          '原生 SendMessage 的收件人请查原生 ListAgents，勿用本名单的 name 或 id 猜地址。',
+      });
     },
   });
 }
@@ -496,6 +508,7 @@ export interface XdtHelperMcpDeps {
   turnNotification?: TurnNotificationCallbacks;
   sessionToolCatalog?: SessionToolCatalogCallbacks;
   sendToSession?: SendToSessionCallback;
+  supportsFileHandoff?: boolean;
   sessionUrl?: (sessionId: string) => string;
   listAvailableModels?: ListAvailableModelsDeps['listAvailableModels'];
   sendToRemoteSession?: SendToRemoteSessionCallback;
@@ -506,6 +519,7 @@ export interface XdtHelperMcpDeps {
   createProject?: CreateProjectCallback;
   moveSession?: MoveSessionCallback;
   createTaskWorktree?: CreateTaskWorktreeCallback;
+  hibernateTaskWorktree?: HibernateTaskWorktreeCallback;
   sessionTags?: SessionTagsCallback;
   projectManagement?: ProjectManagementCallbacks;
   botMessaging?: BotMessagingCallbacks;
@@ -667,6 +681,12 @@ function createXdtHelperCore(
       createTaskWorktree: deps.createTaskWorktree,
     });
   }
+  if (deps.hibernateTaskWorktree) {
+    registerHibernateTaskWorktreeTool(registry, {
+      getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
+      hibernateTaskWorktree: deps.hibernateTaskWorktree,
+    });
+  }
   if (deps.renameSessions) {
     registerRenameSessionsTool(registry, {
       getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
@@ -734,6 +754,7 @@ function createXdtHelperCore(
     registerSharedTaskProgressTool(registry, historyDeps);
     registerSearchChatHistoryTool(registry, historyDeps);
     registerGetTaskDigestTool(registry, historyDeps);
+    registerListDispatchedTasksTool(registry, historyDeps);
   }
   if (deps.sessionQueue) {
     registerListSessionQueueTool(registry, deps.sessionQueue, () => resolveLiziMcpSessionContext(sessionCtx));
@@ -777,6 +798,7 @@ function createXdtHelperCore(
     registerSendToSessionTool(registry, {
       getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
       sendToSession: deps.sendToSession,
+      supportsFileHandoff: deps.supportsFileHandoff,
       supportsExpiry: !!deps.sessionQueue?.readExpiredSessionInput,
       ...(deps.sendToRemoteSession ? { sendToRemoteSession: deps.sendToRemoteSession } : {}),
       ...(deps.sendToSharedTask ? { sendToSharedTask: deps.sendToSharedTask } : {}),
@@ -962,7 +984,11 @@ export function createXdtHelperMcpServer(
       const definition = questions.get(name);
       if (!definition || (!pi && (name === 'ask_user_question_async' ? !supportsAsyncQuestionTool(context)
         : !['codex', 'claude-code', 'pi'].includes(context.agentKind ?? '')))) return [];
-      return [directListing(name, definition.description, definition.inputShape)];
+      return [{
+        ...directListing(name, definition.description, definition.inputShape),
+        ...(name === 'ask_user_question_async' && context.agentKind === 'claude-code'
+          ? { _meta: { 'anthropic/alwaysLoad': true } } : {}),
+      }];
     });
   };
 

@@ -137,7 +137,7 @@ describe('orca remote worker host', () => {
   });
 
   it('reports its protocol version', () => {
-    expect(setup().host.caps()).toEqual({ version: ORCA_REMOTE_WORKER_VERSION, workerBridge: true });
+    expect(setup().host.caps()).toEqual({ version: ORCA_REMOTE_WORKER_VERSION, workerBridge: true, archiveReasons: true });
   });
 
   it('opens a worker task stamped with the server-verified caller, ignoring payload claims', async () => {
@@ -373,6 +373,33 @@ describe('orca remote worker host', () => {
     await expect(restarted.archive(old)).resolves.toEqual({ runtimeClosed: true });
     expect(deps.closeRuntime).toHaveBeenCalledExactlyOnceWith(request.sessionId, 'second');
     expect(stopped).toEqual(lostReply ? ['first', 'second'] : ['second']);
+  });
+
+  it.each([
+    ['REMOTE_AGENT_WORKER_UNCLOSED', 'current', /^\[UNSUPPORTED_CAPABILITY\] 供应电脑上这个 Worker 还有未确认关闭的运行实例/],
+    ['REMOTE_AGENT_PEER_TOO_OLD', 'current', /^\[UNSUPPORTED_CAPABILITY\] 请更新供应电脑上的 Cindy/],
+    ['REMOTE_AGENT_UNAVAILABLE', 'current', /^\[UNSUPPORTED_CAPABILITY\] 供应电脑尚未确认.*Worker 已保留。若供应电脑上的 Cindy 不是最新版本/],
+    ['REMOTE_AGENT_OFFLINE', 'current', /^\[UNSUPPORTED_CAPABILITY\] 暂时连不上供应电脑/],
+    ['REMOTE_AGENT_BUSY', 'current', /^\[WORKER_STATE_CHANGED\] 供应电脑上的 Worker 仍在执行任务或正在启动/],
+    ['REMOTE_AGENT_WORKER_UNCLOSED', 'previous', /^\[UNSUPPORTED_CAPABILITY\] 先前的供应电脑上这个 Worker 还有未确认关闭的运行实例/],
+  ])('keeps the Worker and explains %s from the %s provider', async (code, which, explanation) => {
+    const { host, deps, sessions } = setup();
+    await host.open(request);
+    deps.liveAgentDeviceId = () => 'dev-xdpc';
+    deps.closeRuntime = vi.fn(async () => undefined);
+    const refusal = new Error(`[${code}] provider reply`);
+    deps.providerArchive = vi.fn(async (_device, sessionId, runId) => {
+      if (which === 'current' && runId) throw refusal;
+      return { sessionId, runId: 'run-1', ...(runId ? { runtimeClosed: true } : {}) };
+    });
+    if (which === 'previous') {
+      sessions.get(request.sessionId)!.orcaRemoteLead!.previousProviderDevices = ['A'];
+      deps.previousProviderReceipt = vi.fn(async () => { throw refusal; });
+    }
+    const pinned = await host.archive({ sessionId: request.sessionId, prepare: true });
+    await expect(host.archive(pinned)).rejects.toThrow(explanation);
+    expect(deps.closeRuntime).not.toHaveBeenCalled();
+    expect(deps.writeRemoteLead).not.toHaveBeenCalled();
   });
 
   it('archives a Worker whose current provider run ended at startup', async () => {

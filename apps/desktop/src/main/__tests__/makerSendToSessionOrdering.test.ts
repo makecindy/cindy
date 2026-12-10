@@ -54,7 +54,8 @@ describe('sendToSession ordering', () => {
     const block = extractBetween(source, 'async function sendUserMessageWithAwaitedGitBaseline', 'async function sendToSessionInternal');
     expect(block).toContain('cindyMakeManager.isTaskPreparing(session.id)');
     expectOrder(block, 'await assertCindyMakeTaskReady(session.id)', 'const dispatch = async');
-    expect(block).toContain("withCindyMakeProjectUse(app.getPath('userData'), session.workDir, dispatch)");
+    expect(block).toContain('const send = () => dispatch(session);');
+    expect(block).toContain("withCindyMakeProjectUse(app.getPath('userData'), session.workDir, send)");
     expect(block).not.toContain('sendToAgentAccepted(');
     expect(block).not.toContain('sendToSessionLocks');
     const observer = extractBetween(source, 'const sessionTurnObserverDependencies =', 'export function wireSessionToIpc');
@@ -114,9 +115,8 @@ describe('sendToSession ordering', () => {
     );
 
     expect(helperBlock).toContain('const result = await resolveCollabDispatchResult(');
-    expect(helperBlock).toMatch(
-      /async \(\) => \{\s+params\.onSendAttempt\(\);\s+const sendResult = await session\.send\((?:agentMessage|outgoingMessage), \{/,
-    );
+    expect(helperBlock).toContain('const sendResult = await session.send(outgoingMessage, {');
+    expectOrder(helperBlock, 'params.onSendAttempt();', 'await session.send(outgoingMessage, {');
     expect(helperBlock).toContain('planMode: false,');
     expect(helperBlock).toContain('throwOnStartFailure: true,');
     expect(helperBlock).toContain('onAccepted: async () => {');
@@ -367,7 +367,7 @@ describe('sendToSession ordering', () => {
     const createBranch = extractBetween(
       block,
       'if (!targetSessionId) {',
-      'const prev = sendToSessionLocks.get(targetSessionId);',
+      'const refuseBeforeSend =',
     );
     expectOrder(
       block,
@@ -382,16 +382,15 @@ describe('sendToSession ordering', () => {
     const resumedBranch = extractBetween(
       block,
       'const createOpts = buildCreateOptsWithStderr({\n          id: targetSessionId,',
-      'return trackSendToSessionLockRun(',
+      '}, () => lockStage).catch(refuseBeforeSend)',
     );
 
     expect(source).toContain('assertDesktopSendDispatched');
     expect(orcaInterAgentDispatcherSource).toContain('resolveCollabDispatchResult');
     expect(helperBlock).toContain('Promise<(CollabDirectDispatchResult & { reportRejected?: true }) | null>');
     expect(helperBlock).toContain('const result = await resolveCollabDispatchResult(');
-    expect(helperBlock).toMatch(
-      /async \(\) => \{\s+params\.onSendAttempt\(\);\s+const sendResult = await session\.send\((?:agentMessage|outgoingMessage), \{/,
-    );
+    expect(helperBlock).toContain('const sendResult = await session.send(outgoingMessage, {');
+    expectOrder(helperBlock, 'params.onSendAttempt();', 'await session.send(outgoingMessage, {');
     expect(helperBlock).toContain('planMode: false,');
     expect(helperBlock).toContain('throwOnStartFailure: true,');
     expect(helperBlock).not.toContain('await session.send(agentMessage, {');
@@ -531,7 +530,7 @@ describe('sendToSession ordering', () => {
     const createBranch = extractBetween(
       block,
       'if (!targetSessionId) {',
-      'const prev = sendToSessionLocks.get(targetSessionId);',
+      'const refuseBeforeSend =',
     );
 
     expect(createBranch).toContain('onAccepted: async () => {');
@@ -550,7 +549,7 @@ describe('sendToSession ordering', () => {
     const createBranch = extractBetween(
       block,
       'if (!targetSessionId) {',
-      'const prev = sendToSessionLocks.get(targetSessionId);',
+      'const refuseBeforeSend =',
     );
     const sendCall = extractBetween(
       createBranch,
@@ -785,7 +784,7 @@ describe('sendToSession ordering', () => {
     const resumedBranch = extractBetween(
       block,
       'const createOpts = buildCreateOptsWithStderr({\n          id: targetSessionId,',
-      'return trackSendToSessionLockRun(',
+      '}, () => lockStage).catch(refuseBeforeSend)',
     );
 
     expect(resumedBranch).toContain('const sendResult = await sendUserMessageWithAwaitedGitBaseline(');
@@ -1172,7 +1171,7 @@ describe('sendToSession ordering', () => {
 
 function extractSendToSessionSource(): string {
   const block = source.match(
-    /async function sendToSessionInternal\([\s\S]*?return trackSendToSessionLockRun\(/,
+    /async function sendToSessionInternal\([\s\S]*?\n  const welcomeDispatchReceipts/,
   )?.[0];
   expect(block).toBeTruthy();
   if (!block) throw new Error('sendToSessionInternal source block not found');

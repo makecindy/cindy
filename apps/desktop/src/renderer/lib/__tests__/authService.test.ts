@@ -18,6 +18,7 @@ const signedOut: AuthState = {
   hasAccountDeletionReceipt: false,
   accountDeletionRestored: false,
   credentialStoreUnavailable: false,
+  recoveringSession: false,
 };
 const local: AuthState = {
   ...signedOut,
@@ -149,6 +150,15 @@ describe('renderer auth service', () => {
       undefined,
     ]);
     expect(listener.mock.calls[2][0]).toStrictEqual(signedOut);
+  });
+
+  it('preserves recoveringSession across normalization', () => {
+    const service = createAuthService();
+    const listener = vi.fn();
+    service.onAuthStateChange(listener);
+    push({ ...signedOut, recoveringSession: true });
+    push(signedOut);
+    expect(listener.mock.calls.map(([state]) => state.recoveringSession)).toEqual([true, false]);
   });
 
   it('propagates a real initialization failure without inventing an auth snapshot', async () => {

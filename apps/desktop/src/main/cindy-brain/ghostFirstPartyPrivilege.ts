@@ -221,6 +221,15 @@ export function resolveGhostFirstPartyPrivilege(facts: GhostFirstPartyFacts): Gh
   return deny('denied-unknown-origin');
 }
 
+export function byokModelRelayOrganization(facts: GhostFirstPartyFacts): string | null {
+  const organization = facts.currentOrganization;
+  if (!organization?.orgSlug || facts.namespace !== organization.orgSlug || facts.namespace === 'local'
+    || facts.builtin || facts.legacyPendingForge || facts.legacyPendingNamespace) return null;
+  const { basis } = resolveGhostFirstPartyPrivilege(facts);
+  return basis === 'market-organization-current' || basis === 'forge-current-org'
+    ? organization.organizationId : null;
+}
+
 export function authorizeGhostTokenBroker(
   _ghostId: string,
   load: { kind: 'ready'; facts: GhostFirstPartyFacts } | { kind: string },

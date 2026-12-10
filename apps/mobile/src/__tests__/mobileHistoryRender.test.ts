@@ -7,7 +7,7 @@ import { reconcileMobileMessageRenderItems } from '../session/messageRenderRecon
 import { buildMobileStreamingRenderWindow } from '../session/messageRenderStreamingCache';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
 import { shouldRestoreMobileReadingPosition } from '../session/messageReadingPosition';
-import { companionConversationItems } from '../session/companionConversationPresentation';
+import { attachCompanionStartedTasks, companionConversationItems, companionProcessItems } from '../session/companionConversationPresentation';
 
 function row(index: number, role: RemoteMessage['role'], content: unknown, toolUseId: string | null = null): RemoteMessage {
   return { id: `id-${index}`, clientId: `client-${index}`, sessionId: 'session', role, content, toolUseId,
@@ -36,6 +36,35 @@ function harness(rows: RemoteMessage[], streaming = false, lazyDetails = false,
   const render = () => buildMobileHistoryRenderItems({ view, snapshot: view.getSnapshot(), messages: [], streaming, sessionId: 'session' });
   return { view, details, expanded, render };
 }
+
+it('keeps a hidden wake-up as a timing boundary in live and reloaded companion history', async () => {
+  const commentary = { assistantPhase: 'commentary' as const };
+  const rows = [
+    row(0, 'user', 'Start check'),
+    { ...row(5, 'assistant', 'Checking'), agentMeta: commentary },
+    row(300, 'user', '[UI_ACTION_TRIGGER] Wake up'),
+    { ...row(305, 'assistant', 'Checking again'), agentMeta: commentary },
+    { ...row(310, 'assistant', 'Done'), agentMeta: { turnCompleted: true } },
+  ];
+  const { view } = harness(rows);
+  const render = (messages: RemoteMessage[]) => {
+    const window = buildMobileSessionRenderWindow({
+      history: { view, snapshot: view.getSnapshot(), messages, streaming: false, sessionId: 'session' },
+      raw: { cacheKey: 'test', messages, options: { sessionId: 'session', keepHiddenTurnBoundaries: true } },
+    });
+    return companionProcessItems(window.items, false).map(item => item.type === 'work_group'
+      ? [item.startedAtMs, item.durationMs] : item.key);
+  };
+  const expected = ['message-client-0', [Date.parse(rows[0]!.createdAt), 5_000],
+    [Date.parse(rows[2]!.createdAt), 10_000], 'message-client-310'];
+  try {
+    expect(render(rows)).toEqual(expected);
+    await view.refresh();
+    expect(render([])).toEqual(expected);
+  } finally {
+    view.setActive(false);
+  }
+});
 
 describe('remote history preserves original folding', () => {
   it.each(['live work start', 'nonadjacent reply', 'prior folded work'] as const)(
@@ -70,6 +99,33 @@ describe('remote history preserves original folding', () => {
       }
     },
   );
+
+  it('updates the open dispatch card and reply when its receipt arrives without reloading', () => {
+    const request = row(1, 'tool_use', {
+      toolName: 'mcp:cindy_orca:send_to_worker', toolUseId: 'dispatch', input: { message: 'Run tests' },
+    }, 'dispatch');
+    const receipt = row(2, 'tool_result', { ok: true, target_session_id: 'worker', target_title: 'tester' }, 'dispatch');
+    const answer = row(3, 'assistant', 'I assigned the tests.');
+    const before = [row(0, 'user', 'Delegate'), request, answer];
+    const { view } = harness(before, true);
+    const render = (messages: RemoteMessage[], previous?: ReturnType<typeof buildMobileSessionRenderWindow>) =>
+      buildMobileSessionRenderWindow({
+        history: { view, snapshot: view.getSnapshot(), messages, streaming: true, sessionId: 'session' },
+        raw: { cacheKey: 'dispatch', messages, options: { sessionId: 'session', isSessionStreaming: true } },
+        previousRenderState: previous && { sessionId: 'session', items: previous.items, prefix: previous.prefix },
+      });
+    const first = render(before);
+    const next = render([before[0]!, request, receipt, answer], first);
+    expect(first.items.find(item => item.type === 'message' && item.message.orcaCard)).toMatchObject({
+      message: { orcaDispatchEvidence: undefined },
+    });
+    expect(next.items.find(item => item.type === 'message' && item.message.orcaCard)).toMatchObject({
+      message: { orcaDispatchEvidence: { tasks: [{ sessionId: 'worker', title: 'tester' }] } },
+    });
+    expect(attachCompanionStartedTasks(next.items).find(item => item.type === 'message' && item.message.kind === 'assistant')).toMatchObject({
+      message: { botStartedTasks: [{ sessionId: 'worker', title: 'tester' }] },
+    });
+  });
 
   it('uses the last host message before a local card as the reading tail', async () => {
     const question = row(0, 'user', 'Work');
@@ -473,6 +529,7 @@ describe('remote history preserves original folding', () => {
     expect(work.children[0]).toMatchObject({ type: 'message', message: { body: 'Checking' } });
     const actions = work.children.find((item) => item.type === 'work_group');
     if (actions?.type !== 'work_group') throw new Error('Missing action details');
+    expect(actions.deferred?.timelineBoundaries?.map(({ lastMessageId }) => lastMessageId)).toEqual([rows[2].id]);
     actions.deferred!.setVisible!(true, false);
     await vi.waitFor(() => expect([...view.getSnapshot().details.values()].some((state) => state.complete)).toBe(true));
     expect(outline(render())).toEqual(outline(buildMobileMessageRenderItems(rows)));

@@ -426,6 +426,7 @@
     "discardQueueEdit": "棄排隊訊之修改",
     "savingHint": "方存所改，畢後再為。",
     "composerPlaceholder": "書遠端之訊",
+    "holdToTalkPlaceholder": "且續談之，或按住而言",
     "openSessionMenu": "啟差事選單",
     "searchTitle": "尋此差事",
     "searchPlaceholder": "尋此差事之訊",
@@ -476,6 +477,7 @@
     "workspaceProject": "案",
     "selectProject": "擇案",
     "composerPlaceholder": "今日欲展何宏圖？吾候君令~",
+    "holdToTalkPlaceholder": "今日何為？或按住而言",
     "voiceSelectDeviceFirst": "請擇裝置，再用語音輸入。",
     "creatingSession": "方立差事",
     "slowSend": {
@@ -707,6 +709,7 @@
     "readableHistoryRecoveryDescription": "攜言談錄續行，原差事仍存。請於新差事重遣方才之訊。",
     "requestFormatError": "應用程式所送請求格式有誤，此回覆未能完成。",
     "acpPluginUpdateInterrupted": "引擎法器因更新而止，本輪中斷。重啟後，可於原任務續行。",
+    "companionModelRequired": "同伴之主機尚無可用模型。請於彼機「規制 → 模型供方 → 智慧路由 → 同伴之模型」擇已啟之模型，再試原訊息。",
     "replyFailed": "回覆未竟",
     "usageLimitReached": "模型名籍，耗用已達上限",
     "showErrorDetails": "謬誤詳情",
@@ -751,7 +754,9 @@
     "certificateError": "憑證驗證失敗，請核基礎 URL 主機名與憑證是否相符，並查憑證鏈及企業 CA 信任設定",
     "networkUnreachable": "網路有異，服暫不可達。",
     "networkUnreachableRetry": "網路有異，服暫不可達，可點「再試」。",
+    "upstreamServerError": "模型供方返異（server_error），此覆未竟。",
     "upstreamStatusError": "模型供方返異（HTTP {{status}}），此覆未竟。",
+    "upstreamServerErrorWithProvider": "{{provider}} 返異（server_error），此覆未竟。",
     "upstreamStatusErrorWithProvider": "{{provider}} 返異（HTTP {{status}}），此覆未竟。",
     "modelAccessDenied": "今所用模型供方帳號無權用此型。請更他型，或向供方核權",
     "modelAccessDeniedWithProvider": "今所用 {{provider}} 帳號無權用此型。請更他型，或核其權限",
@@ -788,6 +793,7 @@
     "taskAlreadyCreated": "機上已立此差事，已存之訊將於原差事中續遣。"
   },
   "remoteError": {
+    "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "請擇視窗已驗之型號，或於執行任務之電腦設定此型號之視窗，復選此型號，再傳原信。",
     "REMOTE_AGENT_GROUP_FULL": "可行此務之帳號或電腦，並行皆已至上限。俟運行之務畢，或於供應商設定中增其上限。",
     "SUBSCRIPTION_ACCOUNTS_FULL": "可行此務之帳號或電腦，並行皆已至上限。俟運行之務畢，或於供應商設定中增其上限。",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "此 SSH 差事暫不支援切換 Harness。請擇當前 Harness 下之模型，或以所需 Harness 另立新 SSH 差事。",
@@ -1028,6 +1034,8 @@
     "restore": "復預設"
   },
   "providerGroupRebalance": {
+    "pluginSwitchContinue": "移至組中 {{label}} 續行",
+    "pluginSwitchUnavailable": "此機暫不可用，請復試。",
     "title": "改至 {{label}} 續之？",
     "body": "為均耗各名籍之限額，宜將此訊改由 {{label}} 遣出（{{quota}}）。改則承其言談之脈，舊訊或約，原錄猶存。",
     "quota": "尚餘 {{left}}%",
@@ -1080,6 +1088,7 @@
     "failures": {
       "gone": "所復之分支已不存，不能於產品內復之",
       "noWorktree": "此差事無可復之 worktree",
+      "referencesUnverified": "未能查明他務是否仍用此 worktree",
       "gitError": "Git 不能重建此 worktree",
       "unknown": "未知之謬"
     },

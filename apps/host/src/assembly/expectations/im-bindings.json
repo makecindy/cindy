@@ -1,0 +1,4 @@
+{
+  "replyChannels": ["binding:list-attached", "binding:resolve-session", "binding:revoke"],
+  "nativeOwnerPush": ["binding:changed"]
+}

@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({ copies: [] as any[], offline: new Set<string>(), items: [] as unknown[], reads: [] as Array<Record<string, unknown>>,
+  schedules: new Map<string, unknown>(), aliases: new Map<string, unknown>(), groups: [] as any[],
   pageGate: null as Promise<void> | null, dailyCheck: false, liveQuery: false, sessions: [] as any[], queried: [] as any[], delegations: [] as any[], prs: new Map(), activity: new Map(), closed: null as (() => void) | null, openURL: vi.fn(),
 }));
 vi.mock('react-native', () => ({
@@ -18,7 +19,8 @@ vi.mock('react-native', () => ({
 vi.mock('@/components/AppText', () => ({ Text: ({ children }: any) => createElement('span', null, children) }));
 vi.mock('@/components/RemoteCompanionAvatar', () => ({ RemoteCompanionAvatar: () => null }));
 vi.mock('@/components/FileTypeIcon', () => ({ FileTypeIcon: () => null }));
-vi.mock('lucide-react-native', () => Object.fromEntries(['Check','ChevronDown','ChevronUp','Monitor','ScanSearch','MessageCircle','X','GitMerge','GitPullRequest','GitPullRequestClosed','GitPullRequestDraft'].map(name => [name, () => createElement('i', { 'data-icon': name })])));
+vi.mock('lucide-react-native', () => Object.fromEntries(['Check','ChevronDown','ChevronRight','ChevronUp','Circle','CircleCheck','CircleDashed','Clock','LoaderCircle','Monitor','ScanSearch','MessageCircle','X','GitMerge','GitPullRequest','GitPullRequestClosed','GitPullRequestDraft'].map(name => [name, () => createElement('i', { 'data-icon': name })])));
+vi.mock('@/session/SessionRightSpinner', () => ({ SessionRightSpinner: ({ testID }: any) => createElement('span', { 'data-testid': testID }) }));
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
   return { ...tokens, useTheme: () => ({ colors: tokens.lightColors }), useThemedStyles: (fn: any) => fn(tokens.lightColors) };
@@ -30,7 +32,7 @@ vi.mock('@/session/remoteSessionStore', () => ({ useRemoteHomeSessions: () => h.
   remoteSessionStore: { getHomeSessions: () => h.sessions, subscribeHomeStatus: () => () => undefined, getSessionLiveActivity: (id: string) => h.activity.get(id) } }));
 vi.mock('@/session/HomeSessionInfoMeta', () => ({ useHomeSessionPr: (_device: string, id: string) => h.prs.get(id) ?? null }));
 vi.mock('@/device-link/remoteResourceAvailability', async importOriginal => ({
-  ...await importOriginal<typeof import('@/device-link/remoteResourceAvailability')>(), readRemoteCollectionCache: () => h.copies,
+  ...await importOriginal<typeof import('@/device-link/remoteResourceAvailability')>(), readRemoteCollectionCache: (_owner: string, collection: string) => collection === 'bot-groups' ? h.groups : h.copies,
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (s: string) => s, i18n: { language: 'en' } }) }));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: { getItem: async () => null, setItem: async () => undefined } }));
@@ -48,13 +50,15 @@ vi.mock('@/session/useRemoteCompanionQuery', async importOriginal => {
     ? actual.useRemoteCompanionQuery(...args)
     : { value: args[1] === 'local-db:sessions:list' ? h.queried : { ok: true, delegations: h.delegations } } };
 });
+vi.mock('@/session/remoteProjectAliases', () => ({ useRemoteProjectAliases: () => h.aliases }));
+vi.mock('@/session/scheduleIndex', () => ({ loadDeviceSessionScheduleIndex: async () => h.schedules }));
 vi.mock('@/session/readTeammateTasks', () => ({ readTeammateTasks: async ({ sessions }: any) => sessions }));
 
 const { companionGlanceOutputs } = await import('@/session/companionProfileData');
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root;
-beforeEach(() => { h.copies = []; h.offline.clear(); h.pageGate = null; h.dailyCheck = false; h.liveQuery = false; h.items = []; h.reads = []; h.sessions = []; h.queried = []; h.delegations = []; h.prs.clear(); h.activity.clear(); h.openURL.mockResolvedValue(undefined); root = createRoot(document.createElement('div')); });
+beforeEach(() => { h.schedules = new Map(); h.aliases = new Map(); h.groups = []; h.copies = []; h.offline.clear(); h.pageGate = null; h.dailyCheck = false; h.liveQuery = false; h.items = []; h.reads = []; h.sessions = []; h.queried = []; h.delegations = []; h.prs.clear(); h.activity.clear(); h.openURL.mockResolvedValue(undefined); root = createRoot(document.createElement('div')); });
 afterEach(() => { act(() => root.unmount()); vi.useRealTimers(); });
 
 it('pauses retained query reads without discarding layout data, then refreshes on activation', async () => {
@@ -136,6 +140,34 @@ it("lists only this teammate's finished deliverables, newest first, each opening
 
 import { CompanionGlanceSheet } from '@/session/CompanionGlanceSheet';
 
+it('hides active tasks in muted projects without treating them as archived', async () => {
+  const host = document.createElement('div');
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  h.aliases.set('pc', { aliases: [], mutedProjects: ['local:/muted'], platform: 'darwin' });
+  h.schedules.set('following', { hasActiveFollowUp: true });
+  const handledAt = '2026-12-08T12:00:00Z';
+  h.queried = [
+    { id: 'muted', title: 'Quiet project task', workingDir: '/muted', status: 'active', taskTeammate: { id: 'cindy-default' } },
+    { id: 'archived', title: 'Archived project task', workingDir: '/muted', status: 'archived', taskTeammate: { id: 'cindy-default' } },
+    { id: 'following', title: 'Scheduled follow-up', workingDir: '/project', status: 'active', inboxHandledAt: handledAt, lastActivityAt: handledAt, taskTeammate: { id: 'cindy-default' } },
+    { id: 'group', title: 'Default group task', workingDir: '/test/owners/u/bots/cindy-default/workspace', status: 'active' },
+  ];
+  h.groups = [{
+    host: { deviceId: 'pc' },
+    item: { ref: { kind: 'bot-group', id: 'g' }, links: [{ rel: 'assistant-session', target: { kind: 'session', sessionId: 'group' } }] },
+  }];
+  h.activity.set('muted', { phase: 'completed', attention: true });
+  await act(async () => root.render(<CompanionGlanceSheet visible onClose={() => {}} name="Cindy" avatar={undefined} botId="cindy-default"
+    deviceId="pc" deviceName="PC" sessionId="chat" online cloudHome={false} onOpenTask={() => {}}
+    onOpenCindy={() => {}} onSwitchHome={() => {}} />));
+  expect(host.textContent).not.toContain('devices.list.menu.inbox.inbox');
+  expect(host.textContent).not.toContain('Default group task');
+  expect(host.textContent).not.toContain('Quiet project task');
+  expect(host.textContent).toMatch(/devices\.list\.menu\.inbox\.workingScheduled follow-up/);
+  expect(host.textContent).toMatch(/devices\.list\.menu\.inbox\.archivedArchived project task/);
+});
+
 it('opens attributed tasks on their own host, with existing unread and true PR titles', async () => {
   const host = document.createElement('div');
   await act(async () => root.unmount()); root = createRoot(host);
@@ -158,7 +190,11 @@ it('opens attributed tasks on their own host, with existing unread and true PR t
   expect(host.textContent).toContain('Real PR title');
   await act(async () => (host.querySelector('[data-testid="companion.glance.pr"]') as HTMLButtonElement).click());
   expect(h.openURL).toHaveBeenCalledWith('https://github.com/example/app/pull/7');
-  await act(async () => (host.querySelectorAll('[data-testid="companion.glance.task"]')[1] as HTMLButtonElement).click());
+  const taskButtons = [...host.querySelectorAll<HTMLButtonElement>('[data-testid="companion.glance.task"]')];
+  expect(taskButtons.map(b => b.textContent)).toEqual(['Task A', 'Task B']);
+  expect(host.querySelector('[data-testid="mobile.taskGlyph.error"]')).toBeTruthy();
+  expect(host.querySelector('[data-testid="mobile.taskGlyph.pendingUnread"]')).toBeTruthy();
+  await act(async () => taskButtons[1].click());
   expect(onOpenTask).not.toHaveBeenCalled();
   await act(async () => h.closed?.());
   expect(onOpenTask).toHaveBeenCalledWith('remote', 'other-pc');
@@ -219,7 +255,7 @@ it('keeps six computers compact, expands all copies and switches only after clos
   await act(async () => root.unmount()); root = createRoot(host);
   h.copies = Array.from({ length: 5 }, (_, i) => ({ key: `copy-${i}`,
     host: { deviceId: `pc-${i}`, deviceName: `Computer ${i}` },
-    item: { ref: { kind: 'bot', id: 'cindy-default' } },
+    item: { ref: { kind: 'bot', id: 'cindy-default' }, links: [] },
   }));
   h.offline.add('pc-4');
   h.queried = [{ id: 'task', title: 'Recent task stays available', status: 'active', taskTeammate: { id: 'cindy-default' } }];

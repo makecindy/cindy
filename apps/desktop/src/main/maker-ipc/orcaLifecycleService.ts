@@ -46,6 +46,7 @@ export interface OrcaEnableTeamParams {
   executionDeviceId?: string;
   workingDir?: string;
   worktree?: OrcaWorkerCreateParams['worktree'];
+  workerDialogue?: true;
   botId?: string;
   sourceContextHandoff?: string;
   agentDeviceId?: string | null;
@@ -176,6 +177,7 @@ function normalizeEnableParams(params: OrcaEnableTeamParams): OrcaWorkerCreatePa
         }
       : {}),
     ...(params.workingDir !== undefined ? { workingDir: params.workingDir } : {}),
+    ...(params.workerDialogue !== undefined ? { workerDialogue: params.workerDialogue } : {}),
     ...(params.worktree ? { worktree: params.worktree } : {}),
     ...(params.botId !== undefined ? { botId: params.botId } : {}),
     ...(params.agentDeviceId !== undefined ? { agentDeviceId: params.agentDeviceId } : {}),

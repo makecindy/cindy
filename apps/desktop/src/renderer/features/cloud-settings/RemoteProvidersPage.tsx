@@ -10,7 +10,6 @@ import { ProviderSetupSourceContext } from '@/components/settings/providerSetupS
 import { SettingsPageHeader } from '@/components/ui/settings-rows';
 import { ProviderShareSourceContext } from '@/features/provider-share/providerShareSource';
 import { CloudProviderAuthorization } from './CloudProviderAuthorization';
-import { CloudProvidersSettings } from './CloudProvidersSettings';
 import { useCloudProviderCatalog } from './cloudProviderCatalog';
 import { useCloudProviderSetup } from './cloudProviderSetup';
 import {
@@ -22,24 +21,26 @@ import { useCloudAuthorization, type CloudAuthorizationProps } from './useCloudA
 
 type Props = CloudAuthorizationProps & {
   deviceId: string;
-  management?: boolean;
 };
 
-export function RemoteProvidersPage({ management = true, ...props }: Props) {
+export function RemoteProvidersPage(props: Props) {
   const catalog = useCloudProviderCatalog({
     deviceId: props.deviceId,
     online: props.online,
     active: props.active,
     refresh: props.refresh,
   });
-  if (props.trial || !props.deviceId || catalog.status === 'unsupported')
+  if (
+    props.trial ||
+    !props.deviceId ||
+    catalog.status === 'unsupported' ||
+    (catalog.status === 'ready' && !remoteProvidersPageReadable(catalog.supportedOps, catalog.shareActions))
+  )
     return (
       <div className="h-full overflow-y-auto pb-32">
         <CloudProviderAuthorization {...props} />
       </div>
     );
-  if (catalog.status === 'ready' && !remoteProvidersPageReadable(catalog.supportedOps, catalog.shareActions))
-    return <CloudProvidersSettings {...props} management={management} />;
   if (catalog.status === 'unavailable')
     return (
       <RemoteProvidersFrame>

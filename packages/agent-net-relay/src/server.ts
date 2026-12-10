@@ -1074,14 +1074,19 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
           if (!Number.isSafeInteger(size) || size <= 0 || size > MAX_MEDIA_BINARY_CHUNK_BYTES
             || typeof md5 !== 'string' || !/^[A-Za-z0-9+/]{22}==$/.test(md5)) return fail(400, 'MEDIA_CHUNK_INVALID');
           if (!Number.isSafeInteger(offset) || offset !== stored || stored + size > item.size) return fail(409, 'MEDIA_OFFSET_MISMATCH');
-          return writeJson(res, 200, { request: boundedGrant(await storage.direct.append(media[1], offset, size, md5)) });
+          const request = boundedGrant(await storage.direct.append(media[1], offset, size, md5));
+          const accelerate = await optionalBoundedGrant(storage.direct.appendAccelerate
+            ? () => storage.direct!.appendAccelerate!(media[1], offset, size, md5) : undefined);
+          return writeJson(res, 200, { request, ...(accelerate ? { accelerate } : {}) });
         }
         if (method === 'GET') {
           if (item.received !== item.size) return fail(409, 'MEDIA_INCOMPLETE');
           if (storage.direct && req.headers[MEDIA_TRANSFER_HEADER] === MEDIA_TRANSFER_DIRECT) {
             const request = boundedGrant(await storage.direct.read(media[1]));
+            const accelerate = await optionalBoundedGrant(storage.direct.readAccelerate
+              ? () => storage.direct!.readAccelerate!(media[1]) : undefined);
             res.setHeader(MEDIA_TRANSFER_HEADER, MEDIA_TRANSFER_DIRECT);
-            return writeJson(res, 200, { transfer: MEDIA_TRANSFER_DIRECT, size: item.size, request });
+            return writeJson(res, 200, { transfer: MEDIA_TRANSFER_DIRECT, size: item.size, request, ...(accelerate ? { accelerate } : {}) });
           }
           let start = 0, end = item.size - 1;
           const range = req.headers.range;
@@ -1134,6 +1139,17 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
   function boundedGrant(request: DirectMediaRequest): DirectMediaRequest {
     if (!(request.expiresAt <= now() + DIRECT_GRANT_MAX_MS)) throw new RelayMediaStorageUnavailableError('DIRECT_GRANT_TOO_LONG');
     return request;
+  }
+  async function optionalBoundedGrant(
+    load?: () => Promise<DirectMediaRequest | undefined>,
+  ): Promise<DirectMediaRequest | undefined> {
+    if (!load) return undefined;
+    try {
+      const candidate = await load();
+      return candidate && candidate.expiresAt <= now() + DIRECT_GRANT_MAX_MS ? candidate : undefined;
+    } catch {
+      return undefined;
+    }
   }
   let stateWarnedAt = -Infinity, storageWarnedAt = -Infinity;
   function storageUnavailable(): void {

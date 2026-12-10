@@ -162,7 +162,7 @@ function redactEventForListeners(event: AgentEvent): AgentEvent {
   const data = event.data as Record<string, unknown>;
   const safeData = { ...data };
   let changed = false;
-  if (event.type === 'error' && typeof safeData.message === 'string') {
+  if (event.type === 'error' && !safeData.processExit && typeof safeData.message === 'string') {
     const signals = extractNonSecretErrorSignals(safeData.message);
     if (safeData.errorStatus == null && signals.errorStatus !== undefined) {
       safeData.errorStatus = signals.errorStatus;
@@ -307,6 +307,7 @@ function safeActiveToolLabel(agentKind: EngineKind, data: Record<string, unknown
 
 type TurnControlState = {
   generation: number;
+  acpPlanTurnId?: string;
   toolLoopMonitor: ToolLoopMonitor | null;
   pendingToolLoop: { toolUseId: string; verdict: HardToolLoopVerdict } | null;
   awaitingToolResultSummaries: Set<string>;
@@ -433,6 +434,7 @@ export class Session {
   private interactionListener: InteractionRequestListener | null = null;
   private turnLifecycleObserver: SessionTurnLifecycleObserver | null = null;
   private unsolicitedTurnGeneration: number | null = null;
+  private providerInitiatedTurnRevision = 0;
   private steerAcceptedGeneration: number | null = null;
   private status: SessionStatus = 'active';
   private closePromise: Promise<void> | null = null;
@@ -608,6 +610,10 @@ export class Session {
 
   getTurnGeneration(): number {
     return this.turnGeneration;
+  }
+
+  getProviderInitiatedTurnRevision(): number {
+    return this.providerInitiatedTurnRevision;
   }
 
   getObservedCurrentTurnTerminal(): {
@@ -2091,9 +2097,9 @@ export class Session {
     return this.getStatus() === 'active' && this.handle.hasReclaimedSharedRun?.() === true;
   }
 
-  isTurnRunning(): boolean {
+  isTurnRunning(options?: { excludePreparingSend?: boolean }): boolean {
     return (
-      this.sendReservation !== null ||
+      (this.sendReservation !== null && !(options?.excludePreparingSend && this.isPreDispatchReservation())) ||
       this.eventStreamHoldFence ||
       this.hostTurnLeases.size > 0 ||
       this.permissionModeChangesInFlight > 0 ||
@@ -2366,6 +2372,9 @@ export class Session {
     if (event.type === 'tool_use') {
       const toolUseId = typeof data.toolUseId === 'string' ? data.toolUseId : null;
       if (data.runtimeActivity === 'snapshot') {
+        if (this.agentKind === 'acp' && data.toolName === 'update_plan' && toolUseId?.startsWith('plan:')) {
+          control.acpPlanTurnId = toolUseId.slice('plan:'.length);
+        }
         return;
       }
       if (toolUseId) {
@@ -2725,6 +2734,10 @@ export class Session {
     const terminalBoundaryObserved =
       settleAsCurrentGeneration && isTerminal && !isBackgroundEvent && !preDispatchReservation;
     if (terminalBoundaryObserved && !lateErrorAfterDoneSnapshot && !reservationWindowLeftover) {
+      const control = this.turnControlState;
+      if (!fromEventLoop && control?.generation === resolvedGeneration && control.acpPlanTurnId) {
+        event.data = { ...(event.data as object), acpPlanTurnId: control.acpPlanTurnId };
+      }
       this.terminalEventObservedGeneration = this.turnGeneration;
       if (fromEventLoop) {
         this.providerTerminalObservedGeneration = this.turnGeneration;
@@ -2760,6 +2773,7 @@ export class Session {
       this.clearTerminalErrorDrain();
     }
     if (this.isProviderInitiatedTurnStart(event, isBackgroundEvent, isCurrentGeneration)) {
+      this.providerInitiatedTurnRevision++;
       try {
         this.turnLifecycleObserver?.onProviderInitiatedTurn?.(resolvedGeneration);
       } catch (error) {

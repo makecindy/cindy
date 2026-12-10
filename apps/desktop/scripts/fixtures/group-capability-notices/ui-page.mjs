@@ -8,7 +8,15 @@ export default {
     const codes = ui.case === 'attachments'
       ? ['ATTACHMENTS_DOWNLOAD_FAILED', 'ATTACHMENTS_LIMIT_REACHED', 'ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED']
       : ['GROUP_AUTHORIZATION_REQUIRED', 'GROUP_AUTHORIZATION_UNAVAILABLE', 'ATTACHMENTS_UNAVAILABLE'];
-    for (const code of codes)
-      await page.getByText(await ui.t(`bots.groupChat.notice.capability.${code}`, { name: 'Aster' }), { exact: true }).waitFor();
+    for (const code of codes) {
+      const full = await ui.t(`bots.groupChat.notice.capability.${code}`, { name: 'Aster' });
+      const [summary, ...adviceLines] = full.split('\n');
+      const summaryText = summary.trim();
+      const notice = page.getByTestId('bot-group-capability-notice')
+        .filter({ has: page.getByText(summaryText, { exact: true }) });
+      await notice.getByText(summaryText, { exact: true }).waitFor();
+      const advice = adviceLines.join('\n').trim();
+      if (advice) await notice.getByText(advice, { exact: true }).waitFor();
+    }
   },
 };

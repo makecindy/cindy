@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { aggregateTeammateStatus, resolveTeammateStatus, teammateGroupActivity, teammateChatActivity } from '../teammateStatus';
+import { aggregateTeammateStatus, isRelevantBotGroupFailure, resolveTeammateStatus, selectActiveOwnGroupFailures, teammateGroupActivity, teammateChatActivity } from '../teammateStatus';
 
 describe('teammate avatar status', () => {
   it('keeps a pending decision visible over concurrent work, errors and unread, even after reading', () => {
@@ -47,7 +47,7 @@ it('uses server executions instead of unread messages and ignores stale terminal
     { status: 'failed', updated_at: '2026-10-29T01:00:00Z' }, { status: 'running' },
   ] };
   expect(teammateChatActivity(failedAndRunning).phase).toBe('error');
-  expect(teammateChatActivity({ ...failedAndRunning, lastMessageAt: Date.parse('2026-10-29T01:01:00Z') }).phase).toBe('idle');
+  expect(teammateChatActivity({ ...failedAndRunning, lastMessageAt: Date.parse('2026-10-29T01:01:00Z') }).phase).toBe('error');
   expect(teammateChatActivity({ ...failedAndRunning, plans: [{ status: 'waiting' }] }).phase).toBe('needs-interaction');
   expect(teammateChatActivity({ ...input, executions: [{ status: 'needs_input' }, { status: 'running' }] }).phase).toBe('needs-interaction');
   expect(teammateChatActivity({ ...input, plans: [{ status: 'waiting' }] }).phase).toBe('needs-interaction');
@@ -100,5 +100,77 @@ describe('group roster previews during execution', () => {
       speakingBotIds: [speaker.botId],
       round: { speakers: [speaker] },
     }).phase).toBe('idle');
+  });
+});
+
+describe('group failure relevance and read acknowledgement', () => {
+  const memberById = new Map([
+    ['cindy', { assistant: true, isOwned: false }],
+    ['my-bot', { assistant: false, isOwned: true }],
+    ['peer-bot', { assistant: false, isOwned: false }],
+  ]);
+  const relevant = (row: { bot_id?: string; requester_id?: string; mask_owner_id?: string; plan_id?: string | null }, planCreatorId?: string) =>
+    isRelevantBotGroupFailure(row, { selfId: 'self', member: row.bot_id ? memberById.get(row.bot_id) : undefined, planCreatorId });
+
+  it.each([
+    { label: 'peer asking peer companion', row: { bot_id: 'peer-bot', requester_id: 'peer' }, expected: false },
+    { label: 'peer asking group Cindy', row: { bot_id: 'cindy', requester_id: 'peer' }, expected: false },
+    { label: 'peer personal mask', row: { bot_id: 'my-bot', requester_id: 'peer', mask_owner_id: 'peer' }, expected: false },
+    { label: 'peer asking own companion', row: { bot_id: 'my-bot', requester_id: 'peer' }, expected: true },
+    { label: 'self asking peer companion', row: { bot_id: 'peer-bot', requester_id: 'self' }, expected: true },
+    { label: 'self asking group Cindy', row: { bot_id: 'cindy', requester_id: 'self' }, expected: true },
+    { label: 'own personal mask', row: { bot_id: 'hidden-mask', mask_owner_id: 'self' }, expected: true },
+    { label: 'self-created plan with peer step', row: { bot_id: 'peer-bot', requester_id: 'peer', plan_id: 'p1' }, planCreatorId: 'self', expected: true },
+  ])('scopes group failure alerts for $label', ({ row, planCreatorId, expected }) => {
+    const updated_at = '2026-10-29T01:00:00Z';
+    expect(teammateChatActivity({
+      executions: [{ status: 'failed', updated_at, ...row }],
+      plans: [],
+      lastMessageAt: Date.parse('2026-10-29T00:59:59Z'),
+      isRelevantFailure: candidate => relevant(candidate, planCreatorId),
+    }).phase).toBe(expected ? 'error' : 'idle');
+  });
+
+  it('clears acknowledged failures while surfacing newer ones', () => {
+    const first = '2026-10-29T01:00:00Z';
+    const second = '2026-10-29T01:05:00Z';
+    const base = {
+      plans: [],
+      lastMessageAt: Date.parse('2026-10-29T00:59:59Z'),
+      isRelevantFailure: (row: { bot_id?: string; requester_id?: string; mask_owner_id?: string; plan_id?: string | null }) => relevant(row),
+    };
+    expect(teammateChatActivity({
+      ...base,
+      executions: [{ id: 'seen', status: 'failed', updated_at: first, bot_id: 'my-bot', requester_id: 'peer' }],
+      isAcknowledgedFailure: (row, at) => row.id === 'seen' && at <= Date.parse(first),
+    }).phase).toBe('idle');
+    expect(teammateChatActivity({
+      ...base,
+      executions: [
+        { id: 'unseen', status: 'failed', updated_at: first, bot_id: 'my-bot', requester_id: 'peer' },
+        { id: 'seen', status: 'failed', updated_at: second, bot_id: 'my-bot', requester_id: 'peer' },
+      ],
+      isAcknowledgedFailure: (row, at) => row.id === 'seen' && at <= Date.parse(second),
+    }).phase).toBe('error');
+  });
+
+  it('supersedes retried failures and retains buried own failures sorted newest-first', () => {
+    const t1 = '2026-10-29T01:00:00Z';
+    const t2 = '2026-10-29T01:02:00Z';
+    const t3 = '2026-10-29T01:05:00Z';
+    const executions = [
+      { id: 'f-retried', source_message_id: 'm1', bot_id: 'my-bot', requester_id: 'self', status: 'failed', updated_at: t1 },
+      { id: 's-retry', source_message_id: 'm1', bot_id: 'my-bot', requester_id: 'self', status: 'succeeded', updated_at: t2 },
+      { id: 'f-peer', source_message_id: 'm2', bot_id: 'peer-bot', requester_id: 'peer', status: 'failed', updated_at: t3 },
+      { id: 'f-buried', source_message_id: 'm3', bot_id: 'cindy', requester_id: 'self', status: 'failed', updated_at: t1 },
+      { id: 'f-owned', source_message_id: 'm4', bot_id: 'my-bot', requester_id: 'peer', status: 'failed', updated_at: t3 },
+    ];
+    const active = selectActiveOwnGroupFailures({ executions, plans: [], isRelevantFailure: relevant });
+    expect(active.map(entry => entry.execution.id)).toEqual(['f-owned', 'f-buried']);
+    expect(selectActiveOwnGroupFailures({
+      executions: executions.slice(0, 2),
+      plans: [],
+      isRelevantFailure: relevant,
+    })).toEqual([]);
   });
 });

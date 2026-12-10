@@ -17,6 +17,7 @@ import { RemoteAgentRunClient } from '../controller/runClient';
 import { decideProviderGroupFailure, providerGroupFailureSignals, ProviderGroupUsageLimitError } from '../../provider-group/failurePolicy';
 import { holdsContextRecoveryBroadcast, isContextOverflowErrorData } from '../../maker-ipc/contextOverflowRollover';
 import { RemoteExecutor } from '../executor/executor';
+import { newRecoveryArchiveRunId } from '../archiveIdentity';
 import { createRemoteAgentHost, type HostedStartInput } from '../host/runHost';
 import type { RemoteAgentLimits } from '../../../shared/remoteAgentLimits';
 import { GoalController } from '../../goal-host/controller';
@@ -744,6 +745,29 @@ describe('remote connection pool with a real host', () => {
     const latest = await host.handle(CONTROLLER, target) as { runId: string };
     expect(latest.runId).not.toBe(runId);
     expect(second.guardRemoteRunForArchive?.(latest.runId, 'check')).toBe(true);
+  });
+
+  it('seals a released proxy with a recovery receipt after the provider process restarts', async () => {
+    const sessionId = randomUUID();
+    const handle = await start(undefined, { sessionId });
+    const probe = { op: 'worker-archive', sessionId };
+    const old = await host.handle(CONTROLLER, probe) as { runId: string };
+    expect(handle.guardRemoteRunForArchive?.(newRecoveryArchiveRunId(), 'check')).toBe(false);
+    expect(handle.guardRemoteRunForArchive?.(old.runId, 'check')).toBe(true);
+    await host.abortAll('app-quit');
+    await host.dispose();
+    host = createHost({ archiveStartupId: randomUUID() });
+    const recovery = await host.handle(CONTROLLER, probe) as { runId: string };
+    expect(recovery.runId).not.toBe(old.runId);
+    expect(handle.guardRemoteRunForArchive?.(recovery.runId, 'seal')).toBe(false);
+    await vi.waitFor(() => expect(handle.guardRemoteRunForArchive?.(recovery.runId, 'check')).toBe(true));
+    await expect(host.handle(CONTROLLER, { ...probe, runId: recovery.runId }))
+      .resolves.toEqual({ sessionId, runId: recovery.runId, runtimeClosed: true });
+    expect(handle.guardRemoteRunForArchive?.(recovery.runId, 'seal')).toBe(true);
+    await handle.close();
+    const next = await start(undefined, { sessionId });
+    expect(next.guardRemoteRunForArchive?.(recovery.runId, 'check')).toBe(false);
+    await expect(host.handle(CONTROLLER, { ...probe, runId: recovery.runId })).rejects.toThrow(/cannot be confirmed/);
   });
 
   it('offline Stop retires the Session so a new message can resume after recovery', async () => {

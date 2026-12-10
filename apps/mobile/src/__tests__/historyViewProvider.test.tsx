@@ -6,6 +6,7 @@ import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
+  CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
   CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2,
   CONTROLLER_CAPABILITY_PROVIDER_PICKER_V1,
   DeviceLinkError,
@@ -755,6 +756,40 @@ describe('Provider device roster reads', () => {
     expect(context.getConnectionState?.('M')?.usingRetainedDirect).toBe(true);
     expect(mutating).not.toHaveBeenCalled();
     mutating.mockRestore();
+  });
+
+  it('trusts Worker run state only while the computer link advertises Worker activity', async () => {
+    const client = transport.clients.at(-1)!;
+    const presence = (online: boolean): PresenceSnapshot => ({ deviceId: 'host', deviceName: 'Host', platform: 'darwin',
+      appVersion: 'test', online, remoteControlEnabled: online, busy: false, lastSeenAt: 1 });
+    remoteSessionStore.setOrcaWorkerActivityHost('host', false);
+
+    client.openLink.mockResolvedValue(accepted([CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1]));
+    await act(async () => { await context.openLink('host'); });
+    expect(client.openLink).toHaveBeenCalledWith('host', expect.objectContaining({
+      capabilities: expect.arrayContaining([CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1]),
+    }));
+    expect(remoteSessionStore.hasOrcaWorkerActivity('host')).toBe(true);
+
+    const scoped = sharedTaskHostPeer('worker-activity', 'host');
+    await act(async () => { await context.openLink(scoped); });
+    expect(client.openLink).toHaveBeenCalledWith(scoped, expect.objectContaining({
+      capabilities: expect.not.arrayContaining([CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1]),
+    }));
+
+    await act(async () => client.frame({ v: 1, kind: 'link-close', src: 'host', dst: 'mobile',
+      payload: { reason: 'shutdown' } } as Parameters<typeof client.frame>[0]));
+    expect(remoteSessionStore.hasOrcaWorkerActivity('host')).toBe(false);
+
+    await act(async () => { await context.openLink('host'); });
+    expect(remoteSessionStore.hasOrcaWorkerActivity('host')).toBe(true);
+    await act(async () => client.presenceChanged(presence(false)));
+    expect(remoteSessionStore.hasOrcaWorkerActivity('host')).toBe(false);
+
+    client.openLink.mockResolvedValue(accepted([DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1]));
+    await act(async () => client.presenceChanged(presence(true)));
+    await act(async () => { await context.openLink('host'); });
+    expect(remoteSessionStore.hasOrcaWorkerActivity('host')).toBe(false);
   });
 
   it('negotiates group changes and refreshes only the observed catalogs on the sending computer', async () => {
@@ -2682,6 +2717,7 @@ describe('Provider Agent-Net peer redial window', () => {
     expect(result()).toMatchObject({ done: true, settled: { code: 'LINK_NOT_OPEN' } });
     expect(client.openLink).not.toHaveBeenCalled();
 
+    client.openLink.mockResolvedValue(accepted());
     await act(async () => { await context.openLink('host'); });
     expect(client.openLink).toHaveBeenCalledTimes(1);
   });
@@ -2820,5 +2856,63 @@ describe('Provider Agent-Net peer redial window', () => {
     expect((client.options as { timing?: unknown })?.timing).toMatchObject(expectedTiming);
     expect((client.crossAccountOptions as { options?: { timing?: unknown } })?.options?.timing).toMatchObject(expectedTiming);
     expect((client.legacyOptions as { options?: { timing?: unknown } })?.options?.timing).toMatchObject(expectedTiming);
+  });
+
+  it.each(['REMOTE_DISABLED', 'DEVICE_OFFLINE'] as const)('updates cached presence after rehydration returns %s', async (code) => {
+    const client = transport.clients[0]!;
+    const online: PresenceSnapshot = {
+      deviceId: 'host', deviceName: 'Host', platform: 'darwin', appVersion: 'test',
+      online: true, remoteControlEnabled: true, busy: false, lastSeenAt: 1,
+    };
+    client.openLink.mockResolvedValue(accepted(supported));
+    await act(async () => {
+      client.presenceChanged(online);
+      await context.openLink('host');
+      await context.subscribe('home', 'host', ['sessions']);
+    });
+    expect(context.getPresenceSnapshots?.()).toContainEqual(online);
+
+    client.openLink.mockRejectedValueOnce(new DeviceLinkError(code, 'host unavailable'));
+    await act(async () => {
+      client.status = 'connecting'; client.statusChanged('connecting');
+      client.status = 'online'; client.statusChanged('online');
+    });
+    expect(client.openLink).toHaveBeenCalledTimes(2);
+    expect(context.getPresenceAvailability('host')).toBe(false);
+    expect(context.getPresenceSnapshots?.()).toContainEqual({
+      ...online,
+      online: code === 'REMOTE_DISABLED',
+      remoteControlEnabled: code !== 'REMOTE_DISABLED',
+    });
+
+    await act(async () => client.presenceChanged(online));
+    expect(context.getPresenceSnapshots?.()).toContainEqual(online);
+  });
+
+  it('tracks live presence snapshots via getPresenceSnapshots and clears them on account switch', async () => {
+    const client = transport.clients[0]!;
+    await act(async () => {
+      client.presenceChanged({
+        deviceId: 'studio',
+        deviceName: 'Dash的Mac Studio',
+        platform: 'darwin',
+        app: 'cindy',
+        appVersion: '0.1.300',
+        online: true,
+        remoteControlEnabled: true,
+        busy: false,
+        lastSeenAt: 1000,
+      });
+    });
+    expect(context.getPresenceSnapshots?.()).toContainEqual(expect.objectContaining({
+      deviceId: 'studio',
+      deviceName: 'Dash的Mac Studio',
+      online: true,
+      remoteControlEnabled: true,
+    }));
+
+    auth.accountGeneration += 1;
+    await act(async () => render());
+    expect(context.getPresenceSnapshots?.()).toEqual([]);
   });
 });

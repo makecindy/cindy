@@ -17,6 +17,7 @@ import { inferBotTemplatePresetId } from '../../shared/botTemplatePreset.js';
 import { resolveBotCanonicalSession } from '../maker-ipc/botCanonicalSessionRegistry.js';
 import { botProfileDir, readBotProfileFolder, writeBotProfileFolder } from '../maker-ipc/botProfileFolder.js';
 import { readBotProjectMode } from '../../shared/botProjectMode.js';
+import { readCompanionCloudSync, type CompanionCloudSyncSetting } from '../../shared/companionCloudSync.js';
 import { applyBotSkillFilesForBot, deleteBotSkillForBot, listBotSkillFilesForBot, listBotSkillSourcesForBot, readBotSkillFilesForBot, readBotSkillSourceForBot, saveBotSkillSourceForBot } from '../maker-ipc/botSkillService.js';
 import { mergeCompanionWorkbench, readCompanionWorkbench } from '../maker-ipc/botLinkedProjectStoreCore.js';
 import { assertCompanionIdentity, type CompanionMaterializeHost } from './materialize.js';
@@ -88,6 +89,7 @@ export interface CompanionCloudHostPorts {
   getAssistantSamplingRuntimeId(sessionId: string): string | null;
   onProfileChanged(botId: string): void;
   onWorkbenchChanged?(botId: string): void;
+  repairStateOnRead?: boolean;
   onLocalChange?: CompanionCloudHost['onLocalChange'];
   resolveBlob(url: string): { absPath: string; mimeType: string };
   parseBlobUrl(url: string): { hash: string } | null;
@@ -377,7 +379,7 @@ async function companionSessionIds(botId: string): Promise<string[]> {
 
 export function createCompanionCloudHostCore(input: CompanionCloudHostPorts): CompanionCloudHost {
   const readCompanionValues = createCompanionValuesReader(input);
-  companionHomes.bindOwner(activeOwnerScopeKey, () => companionShadowStore().read());
+  companionHomes.bindOwner(activeOwnerScopeKey, () => companionShadowStore(input.repairStateOnRead).read());
   const samplingRows = async (sessionId: string, read: () => Promise<CompanionMirrorRow[]>) => {
     if (!await input.flushAssistantSamplingMetadata(sessionId)) throw new Error('COMPANION_STILL_CHANGING');
     const samplingRuntimeId = input.getAssistantSamplingRuntimeId(sessionId);
@@ -396,8 +398,28 @@ export function createCompanionCloudHostCore(input: CompanionCloudHostPorts): Co
     openState: (endpoint, humanActorId, current) => createCompanionCloudState({
       filePath: ownerScopedUserDataPath('companion-cloud',
         `${createHash('sha256').update(`${endpoint}\n${humanActorId}`).digest('hex')}.json`),
-      current, log: input.log,
+      current, log: input.log, repairOnRead: input.repairStateOnRead,
     }),
+    async readCloudSync() {
+      const rows = await getDbClient().drizzle
+        .select({ id: botProfiles.id, config: botProfileVersions.capabilitiesJson })
+        .from(botProfiles).innerJoin(botProfileVersions,
+          and(eq(botProfileVersions.botId, botProfiles.id), eq(botProfileVersions.version, botProfiles.currentVersion)));
+      const settings = new Map<string, CompanionCloudSyncSetting>();
+      for (const row of rows) {
+        let config: Record<string, unknown> = {};
+        try { config = JSON.parse(row.config ?? '{}') as Record<string, unknown>; } catch {}
+        const setting = readCompanionCloudSync(config);
+        if (setting.off || setting.since !== undefined) settings.set(row.id, setting);
+      }
+      return settings;
+    },
+    async writeCloudSync(botId, enabled, at, assertCurrent) {
+      assertCurrent();
+      await input.updateProfile({ id: botId }, undefined, undefined, { cloudSync: { enabled, at }, assertCurrent });
+      assertCurrent();
+      input.onProfileChanged(botId);
+    },
     async hasProjectAutomations(botId) {
       const owner = activeOwnerScopeKey();
       const db = getDbClient().drizzle;

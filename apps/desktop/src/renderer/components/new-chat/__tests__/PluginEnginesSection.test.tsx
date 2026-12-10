@@ -141,9 +141,9 @@ import {
   usePluginEngineIdentity,
   useRemotePluginEngines,
 } from '@/hooks/usePluginEngines';
-import { PLUGIN_ENGINES_INVOKE, pluginEngineHostRoutedProviderId, type PluginEngineView } from '../../../../shared/pluginEngines';
+import { matchingHostRoutedPluginHarnesses, PLUGIN_ENGINES_INVOKE, pluginEngineHostRoutedProviderId, type PluginEngineView } from '../../../../shared/pluginEngines';
 import { createIpcError } from '../../../../shared/ipc-errors';
-import type { CatalogModel, ProviderView } from '@cindy/model-providers';
+import type { AgentKind, CatalogModel, ProviderView } from '@cindy/model-providers';
 
 const modes: PluginEngineView['permissionModes'] = [
   { id: 'ask', displayName: 'Ask' },
@@ -481,6 +481,22 @@ describe('plugin engines in the new-task picker', () => {
     expect(geminiRow.getAttribute('aria-disabled')).toBe('true');
     fireEvent.click(geminiRow);
     expect(onSelect).toHaveBeenCalledTimes(1);
+  });
+
+  it('omits the standalone default of a BYOK relay-only engine in All and search', async () => {
+    const droid = engine('_ns__test__droid:droid', 'Factory Droid', { byokModelRelay: true, hostModelRouting: { protocols: ['anthropic-messages'] } });
+    const ordinary = { ...agy, hostModelRouting: { protocols: ['openai-chat' as const] } };
+    renderDraftPicker({ engines: [droid, ordinary], active: null, onSelect: vi.fn() });
+    showAllModels();
+    const list = within(screen.getByRole('listbox', { name: 'Models' }));
+    const droidInAll = list.queryByRole('group', { name: 'Factory Droid' });
+    const ordinaryGroup = list.getByRole('group', { name: 'Antigravity' });
+    expect(within(ordinaryGroup).getByRole('option', { name: /Default model/ })).toBeTruthy();
+
+    const search = screen.getByRole('textbox', { name: 'Search models' });
+    await act(async () => { fireEvent.change(search, { target: { value: 'Factory Droid' } }); });
+    expect(list.queryByRole('group', { name: 'Factory Droid' })).toBeNull();
+    expect(droidInAll).toBeNull();
   });
 
   it('keeps an engine the user hid out of the picker, except for the task already on it or a borrowing computer', () => {
@@ -913,6 +929,27 @@ describe('host-routed plugin engine trigger', () => {
     expect(trigger.textContent).toBe('Grok 4.7');
   });
 
+  it('restores a selected non-prefixed xAI account from a BYOK and xAI allowlist', () => {
+    const provider: ProviderView = {
+      ...source('grok-account', row(grokId, 'Grok 4.7'), 'user'),
+      auth: { method: 'oauth', native: 'xai' },
+    };
+    const view = engine('grok-plugin:grok', 'Grok', {
+      hostModelRouting: { protocols: ['openai-responses'], providers: ['byok', 'xai'] },
+    });
+    const [picked] = matchingHostRoutedPluginHarnesses([view], {
+      providerId: provider.id,
+      capabilities: { codex: { outboundApi: 'openai-responses' } },
+    }, null, provider);
+    expect(picked).toBe(view);
+    const saved = { providerId: pluginEngineHostRoutedProviderId(picked!.key, provider.id), modelId: grokId };
+    const restored = resolveActivePluginEngine([view], saved, undefined, [provider]);
+    expect.soft(restored).toMatchObject({ engine: { providerId: saved.providerId }, modelId: grokId });
+
+    renderTrigger(view, provider.id, grokId, [provider]);
+    expect(screen.getByRole('button', { name: 'Select model. Current: Grok · Grok 4.7' }).textContent).toBe('Grok 4.7');
+  });
+
   const wireModelId = 'fixture-wire-id';
   const boundModel = (id: string, name: string): CatalogModel => ({
     ...row(id, name),
@@ -954,6 +991,47 @@ describe('host-routed plugin engine trigger', () => {
     renderTrigger(grok, xai.id, grokId, [unrelated]);
     const trigger = screen.getByRole('button', { name: 'Select model. Current: Grok · Model details unavailable' });
     expect(trigger.textContent).not.toContain(grokId);
+  });
+});
+
+describe('BYOK host-routed plugin engine trigger', () => {
+  const droid = engine('_ns__test__droid:droid', 'Factory Droid', { byokModelRelay: true, hostModelRouting: { protocols: ['anthropic-messages'] } });
+  const sonnetId = 'byok-claude-code/claude-sonnet-5-5';
+  const row = (id: string, name: string): CatalogModel => ({
+    id, name, contextWindow: 200_000, efforts: [], defaultEffort: null,
+  });
+  const source = (id: string, agent: AgentKind, wireProtocol: 'anthropic-messages' | 'openai-responses',
+    model: CatalogModel, source: ProviderView['source']): ProviderView => ({
+    id, name: id, source, agents: [agent], auth: { method: 'oauth' }, connected: true,
+    routing: { [agent]: { wireProtocol, upstream: 'https://fixture.invalid', authStrategy: 'api-key-header' } },
+    models: { [agent]: [model] },
+  });
+  const byok = source('byok-claude-code', 'claude-code', 'anthropic-messages', row(sonnetId, 'Sonnet 5.5'), 'organization');
+  const renderTrigger = (view: PluginEngineView, hostProviderId: string, modelId: string, providers: ProviderView[]) =>
+    render(React.createElement(ModelSelector, {
+      purpose: 'chat', modelId: 'claude-opus-5', effort: '', vendorKey: 'cc', remoteAgent: undefined,
+      onModelChange: vi.fn(), onEffortChange: vi.fn(), providersOverride: providers,
+      pluginEngines: {
+        engines: [view],
+        active: { providerId: pluginEngineHostRoutedProviderId(view.key, hostProviderId), modelId },
+        onSelect: vi.fn(),
+      },
+    }));
+
+  it.each([
+    { view: droid, host: byok, modelId: sonnetId, displayName: 'Sonnet 5.5' },
+  ])('shows the selected catalog model for $view.name', ({ view, host, modelId, displayName }) => {
+    const unrelated = source('other-source', 'claude-code', 'anthropic-messages', row(modelId, 'Wrong source name'), 'user');
+    renderTrigger(view, host.id, modelId, [unrelated, host]);
+    const trigger = screen.getByRole('button', { name: `Select model. Current: ${view.name} · ${displayName}` });
+    expect(trigger.textContent).toBe(displayName);
+  });
+
+  it('keeps the unavailable label when only another source knows the model', () => {
+    const unrelated = source('other-source', 'claude-code', 'anthropic-messages', row(sonnetId, 'Wrong source name'), 'user');
+    renderTrigger(droid, byok.id, sonnetId, [unrelated]);
+    const trigger = screen.getByRole('button', { name: 'Select model. Current: Factory Droid · Model details unavailable' });
+    expect(trigger.textContent).not.toContain(sonnetId);
   });
 });
 

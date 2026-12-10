@@ -1,3 +1,4 @@
+import { openDesktopByokModelRelay } from './byokModelRelay.desktop.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getPluginHarnessRegistry } from '../cindy-brain/pluginHarnesses.js';
 import { readCustomProviderHeaders, readCustomProviderKey } from '../secrets/providerSecretStore.js';
@@ -47,6 +48,8 @@ const openDesktopProxy = createPluginHarnessModelProxyOpener({
 export function openDesktopPluginHarnessModelProxy(
   harnessKey: string,
   route: { providerId: string; model?: string },
+  sessionId?: string,
 ): Promise<PluginHarnessModelProxyHandle> {
+  if (route.providerId.startsWith('byok-')) return openDesktopByokModelRelay(harnessKey, route, sessionId);
   return openDesktopProxy(harnessKey, route);
 }

@@ -105,6 +105,7 @@ import {
 import { createAsyncQueue, type AsyncQueue } from '../shared/async-queue.js';
 import {
   assertReviewMessageContentPaths,
+  confineReadOnlyMessageContent,
   buildReviewReadGrants,
 } from '../shared/review-read-scope.js';
 import { REVIEW_READ_TOOLS, callReviewReadTool, isWindowsReviewLocalPath, reviewReadDenied } from './review-read-tools.js';
@@ -274,7 +275,6 @@ import { SYSTEM_PROMPT_APPEND as MAKER_CODEX_SYSTEM_PROMPT_APPEND } from './syst
 import { nativeAutoReviewContinuationConfig } from './native-auto-review-policy.js';
 import { sendCodexApprovalFeedback } from './approval-feedback.js';
 import { loadMemoryContext } from '../../memory/context.js';
-import { MemoryFlushController } from '../../memory/flush-controller.js';
 import { resolveMemoryScopeKey } from '../../memory/scope-resolver.js';
 import { CODEX_AGENT_COMMANDS } from './commands.js';
 import {
@@ -3511,7 +3511,6 @@ assertRouteCurrent();
 
     let makerMemoryRules = '';
     let makerMemoryIndex = '';
-    let memoryFlushController: MemoryFlushController | null = null;
     const makerMemoryFlag = reviewMode
       ? false
       : opts.makerMemoryEnabled ?? this.deps.runtimeConfig.makerMemoryEnabled ?? false;
@@ -3535,7 +3534,6 @@ assertRouteCurrent();
       scopeKey: string;
       rules: string;
       index: string;
-      flushController: MemoryFlushController | null;
     }> | null = null;
     if (makerMemoryEnabled && makerMemory) {
       if (startup.signal.aborted) {
@@ -3563,17 +3561,12 @@ assertRouteCurrent();
           }
         }
         if (memoryPrepAbort.signal.aborted || startup.signal.aborted) {
-          return { scopeKey, rules: '', index: '', flushController: null };
+          return { scopeKey, rules: '', index: '' };
         }
         try {
           const memoryContext = await loadMemoryContext({
             manager: makerMemory, scopeKey, hosted: !!hosted,
             snapshot: opts.makerMemoryIndexSnapshot, projectDirectory: opts.makerMemoryProjectDir,
-          });
-          const flushController = new MemoryFlushController({
-            logger: log.child('memory-flush'),
-            workdir: scopeKey,
-            agentKind: 'codex',
           });
           log.debug('maker memory loaded for session', {
             rulesBytes: memoryContext.rules.length,
@@ -3583,13 +3576,12 @@ assertRouteCurrent();
             scopeKey,
             rules: memoryContext.rules,
             index: memoryContext.index,
-            flushController,
           };
         } catch (e) {
           log.warn('maker memory load failed at session start (skipping injection)', {
             error: String(e),
           });
-          return { scopeKey, rules: '', index: '', flushController: null };
+          return { scopeKey, rules: '', index: '' };
         }
       })();
       this.inFlightMemoryPreps.add(prepPromise);
@@ -4175,7 +4167,6 @@ assertRouteCurrent();
       if (sdkSessionId) this.deliveredTeammateInstructions.delete(sdkSessionId);
       nativeRecovery?.publish('codex', 'contextCompaction', {});
       compactionStormTracker.noteCompaction();
-      memoryFlushController?.onCompactBoundary();
     };
     const handledCollabTerminalItemIds = new Set<string>();
     const deferredTerminalTurnCompletions = new Map<string, TurnCompletedParams>();
@@ -4378,6 +4369,10 @@ assertRouteCurrent();
       model?: string;
       serviceTier?: ServiceTier | null;
     }>();
+
+    const observedUpstreamServerError = (errorThread: string, turnId: string): boolean =>
+      !opts.remoteHostId && errorThread === threadId
+      && this.deps.hasCodexUpstreamServerError?.(sid, errorThread, turnId) === true;
 
     const previousCompactionModelRejection = (errorThread: string, turnId: string): CodexDownshiftModelRejection | undefined => {
       if (opts.remoteHostId || errorThread !== threadId || !turnId) return;
@@ -5923,6 +5918,7 @@ assertRouteCurrent();
               });
               const trackedModel = subagentLiveCards.getThreadModel(childThreadId);
               const observedProxyModel = typeof observed === 'object' ? observed.model : undefined;
+              const requestModel = observedIdentity?.model ?? trackedModel?.model ?? rootTurnOrigin?.model ?? activeTurnModel ?? mutableModel;
               const childModel =
                 observedProxyModel ??
                 observedIdentity?.model ??
@@ -5946,6 +5942,7 @@ assertRouteCurrent();
                 id: nextCodexUsageReceiptId('codex-child'),
                 ...seg,
                 ...(childModel ? { model: childModel } : {}),
+                ...(requestModel ? { requestModel } : {}),
                 modelConfirmed: childModelConfirmed,
                 priceVariant,
               }));
@@ -6458,8 +6455,14 @@ assertRouteCurrent();
         if (pinnedSkill) {
           throw new Error('A pinned Skill invocation is not allowed in review mode');
         }
-        await assertReviewMessageContentPaths(content, opts.workingDir, reviewReadGrants);
-        return toAppServerInput(content, opts.workingDir);
+        if (reviewMode) {
+          await assertReviewMessageContentPaths(content, opts.workingDir, reviewReadGrants);
+          return toAppServerInput(content, opts.workingDir);
+        }
+        return toAppServerInput(
+          await confineReadOnlyMessageContent(content, opts.workingDir, reviewReadGrants),
+          opts.workingDir,
+        );
       }
       if (typeof content !== 'string') {
         if (pinnedSkill) {
@@ -6646,7 +6649,6 @@ assertRouteCurrent();
         memoryScopeKey = prepared.scopeKey;
         makerMemoryRules = prepared.rules;
         makerMemoryIndex = prepared.index;
-        memoryFlushController = prepared.flushController;
       } catch (error) {
         releaseHostBindingLeaseIfNeeded();
         throw error;
@@ -10919,7 +10921,7 @@ assertRouteCurrent();
         planCycleActive = false;
         currentTurnPlanModeActive = false;
         if (turn.error?.message) {
-          const classified = classifyCodexError(turn.error, downshiftRejection);
+          const classified = classifyCodexError(turn.error, downshiftRejection, turn.status === 'failed' && observedUpstreamServerError(params.threadId, turn.id));
           eventQueue.push({
             type: 'error',
             data: {
@@ -11761,9 +11763,8 @@ assertRouteCurrent();
               outputTokens: last?.outputTokens ?? 0,
               cacheReadTokens: last?.cachedInputTokens ?? 0,
             });
-            const resolvedModel =
-              (typeof observed === 'object' ? observed.model : undefined)
-              ?? turnOrigin?.model ?? activeTurnModel ?? mutableModel;
+            const requestModel = turnOrigin?.model ?? activeTurnModel ?? mutableModel;
+            const resolvedModel = (typeof observed === 'object' ? observed.model : undefined) ?? requestModel;
             const modelConfirmed = typeof observed === 'object' && Boolean(observed.model?.trim());
             const priceVariant =
               (typeof observed === 'object' ? observed.priceVariant : observed) ??
@@ -11776,6 +11777,7 @@ assertRouteCurrent();
               id: nextCodexUsageReceiptId('codex'),
               ...seg,
               ...(resolvedModel ? { model: resolvedModel } : {}),
+              ...(requestModel ? { requestModel } : {}),
               modelConfirmed,
               priceVariant,
             }));
@@ -11829,9 +11831,8 @@ assertRouteCurrent();
             outputTokens: last.outputTokens ?? 0,
             cacheReadTokens: cached,
           });
-          const resolvedModel =
-            (typeof observed === 'object' ? observed.model : undefined)
-            ?? turnOrigin?.model ?? activeTurnModel ?? mutableModel;
+          const requestModel = turnOrigin?.model ?? activeTurnModel ?? mutableModel;
+          const resolvedModel = (typeof observed === 'object' ? observed.model : undefined) ?? requestModel;
           const modelConfirmed = typeof observed === 'object' && Boolean(observed.model?.trim());
           const priceVariant =
             (typeof observed === 'object' ? observed.priceVariant : observed) ??
@@ -11844,6 +11845,7 @@ assertRouteCurrent();
             id: nextCodexUsageReceiptId('codex'),
             ...seg,
             ...(resolvedModel ? { model: resolvedModel } : {}),
+            ...(requestModel ? { requestModel } : {}),
             modelConfirmed,
             priceVariant,
           }));
@@ -11862,10 +11864,6 @@ assertRouteCurrent();
             && hadRequestThisTurn && totalInput > 0 && totalInput !== previousContextTokens;
           if (contextChanged || (last.outputTokens > 0 && (translatorRt.generationPendingToolIds.size > 0 || settledReading))) pushStatus(lastStatusText);
           else maybePushUsageRefresh();
-          if (memoryFlushController) {
-            const snap = usageTracker.snapshot();
-            memoryFlushController.onUsageUpdate(snap.contextTokens, snap.contextWindow);
-          }
         } else {
           log.debug('ignoring duplicate or out-of-order Codex usage snapshot', {
             threadId: params.threadId,
@@ -12483,6 +12481,7 @@ assertRouteCurrent();
         translateErrorNotification(effectiveParams, errorEventQueue, {
           rt: translatorRt,
           log,
+          observedUpstreamServerError: !effectiveParams.willRetry && observedUpstreamServerError(params.threadId, params.turnId),
           previousCompactionModelRejection: downshiftRejection,
           onSamplingAttemptFailed: () => assistantReplyByTurn.delete(effectiveParams.turnId),
           onCapacityRetry: ({ errorStatus, turnId: retryTurnId }) => {

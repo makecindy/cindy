@@ -8,6 +8,7 @@ import { classifyInlineCodePathCandidate } from './chatPathCandidate';
 import { isCindyDeepLinkUrl, parseProjectDeepLinkUrl, parseSessionDeepLinkUrl, projectDisplayName } from './sessionLinks';
 import { parseSettingsNavigationUrl } from '@cindy/maker-shared/settings-navigation';
 import { fontWeight, lineHeight, radius, spacing, typeScale, type ThemeColors } from '@/theme/tokens';
+import type { WallpaperTableSurface } from '@/theme/wallpaper';
 
 export interface TableMessageLink { id: string; inline: MobileMarkdownInline; text: string; code: boolean }
 export interface TableMessageCopy { id: string; kind: 'code' | 'table'; text: string }
@@ -85,7 +86,13 @@ export function buildTableMessageContent(blocks: readonly MobileMarkdownBlock[],
   return { html, tableStyles: tableStyles.join('\n'), links, copies };
 }
 
-export function tableMessageCss(colors: ThemeColors, scale: number, layout: MessageContentLayout, borderWidth: number): string {
+export function tableMessageCss(
+  colors: ThemeColors,
+  scale: number,
+  layout: MessageContentLayout,
+  borderWidth: number,
+  tableSurface?: WallpaperTableSurface,
+): string {
   return buildSelectableMarkdownCss({ fontSize: typeScale.bodyLarge * scale,
     lineHeight: lineHeight.bodyLarge * scale, horizontalPadding: 0,
     bodyGap: layout.markdownBodyGap, markerWidth: layout.markdownListMarkerWidth,
@@ -109,7 +116,8 @@ export function tableMessageCss(colors: ThemeColors, scale: number, layout: Mess
   code,.doc-inline-code{font-family:monospace;font-size:${typeScale.bodySmall * scale}px;line-height:${lineHeight.bodySmall * scale}px;background:transparent;color:${colors.chatInlineCodeText}}
   .doc-table table{box-sizing:border-box;display:block;max-width:100%;overflow-x:auto;border-spacing:0;border-collapse:collapse;margin:0}
   .doc-table th,.doc-table td{box-sizing:border-box;padding:${spacing.xs}px ${spacing.sm}px;border:${borderWidth}px solid ${colors.border};font-size:${typeScale.bodySmall * scale}px;line-height:${lineHeight.bodySmall * scale}px;overflow-wrap:anywhere}
-  .doc-table th{background:${colors.surfaceElevated};color:${colors.textSecondary};font-weight:${fontWeight.medium}}
+  .doc-table th{background:${tableSurface?.headerFill ?? colors.surfaceElevated};color:${colors.textSecondary};font-weight:${fontWeight.medium}}
+  ${tableSurface ? `.doc-table td{background:${tableSurface.bodyFill}}` : ''}
   .doc-table-copy{height:${spacing.xxl + spacing.xs * 2}px;user-select:none}
   [data-chat-link][role=link]{text-decoration:underline;cursor:pointer}
   [data-chat-link][data-session]{background:${colors.surfaceChip}}

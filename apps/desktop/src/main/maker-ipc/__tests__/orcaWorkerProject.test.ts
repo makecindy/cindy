@@ -253,6 +253,24 @@ describe('Worker project IPC cross-device boundary', () => {
     await expect(missing.options({ worktree: { sourceBranch: 'main' } }, remote)).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
     expect(missing.readContext).not.toHaveBeenCalled();
   });
+  it.each(creationChannels.flatMap(channel => [false, true].map(remote => ({ channel, remote }))))('validates explicit dialogue on $channel (remote=$remote)', async ({ channel, remote }) => {
+    const h = ipcHarness();
+    const result = await h.options({ workerDialogue: true }, remote, channel);
+    expect(result.fields).toEqual({ workerDialogue: true });
+    await result.remember();
+    expect(h.remember).not.toHaveBeenCalled();
+    for (const extra of [{ workingDir: path.resolve('project') }, { projectPath: path.resolve('project') },
+      { worktree: { sourceBranch: 'main' } }, { executionDeviceId: 'elsewhere' }]) {
+      await expect(h.options({ workerDialogue: true, ...extra }, remote, channel)).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    }
+    await expect(h.options({ workerDialogue: 'true' }, remote, channel)).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+  });
+  it('refuses dialogue requests from shared guests and SSH Leads', async () => {
+    const shared = ipcHarness();
+    await expect(shared.options({ workerDialogue: true }, true, MAKER_INVOKE.WORKER_CREATE, true)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    const ssh = ipcHarness(true);
+    await expect(ssh.options({ workerDialogue: true }, true)).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+  });
   it('rejects remote project fields combined with another execution computer', async () => {
     const h = ipcHarness();
     await expect(h.options({ executionDeviceId: 'elsewhere', projectPath: path.resolve('project') })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
@@ -268,6 +286,24 @@ describe('Worker project IPC cross-device boundary', () => {
     h.getOwner.mockReturnValue(other);
     await project.remember();
     expect(h.remember).not.toHaveBeenCalled();
+  });
+  it('does not expose an independent dialogue workspace as a project badge', async () => {
+    const h = ipcHarness();
+    h.getSession.mockResolvedValueOnce({ ...h.worker, workspaceKind: 'dialogue', workingDir: '/dialogues/worker' });
+    await expect(h.invoke(projectChannels[1]!, ['worker-session'], false)).resolves.toBeNull();
+    expect(h.probe).not.toHaveBeenCalled();
+  });
+  it.each(['/repo', '/other-repo'])('labels the Worker project %s even when it matches the Lead', async (baseRepo) => {
+    const h = ipcHarness();
+    const workingDir = '/worker-checkout';
+    h.getSession.mockResolvedValueOnce({ ...h.worker, workingDir });
+    h.probe.mockImplementationOnce(async () => ({
+      directory: workingDir, baseRepo, branch: 'worker', exists: true, dirty: false, isWorktree: true,
+    }));
+    await expect(h.invoke(projectChannels[1]!, ['worker-session'], false)).resolves.toEqual({
+      name: path.basename(baseRepo), path: baseRepo,
+    });
+    expect(h.probe).toHaveBeenCalledExactlyOnceWith(workingDir, false);
   });
   it('rejects a local worker project label when its Lead is SSH', async () => {
     const h = ipcHarness(true);

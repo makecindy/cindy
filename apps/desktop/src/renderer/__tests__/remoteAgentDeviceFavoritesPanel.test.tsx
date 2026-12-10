@@ -424,6 +424,103 @@ describe('本机这份用不了：可明确选择另一台电脑上的同一供�
       { deviceId: 'device-c', name: 'Studio' },
     ]);
   });
+
+  it('任务所在电脑从未配置的内置占位条目：远程列表行与收藏行均不误报不可用，已配置断连仍提示', async () => {
+    const prevLocal = [...catalogs.local];
+    const prevDeviceB = [...catalogs.byDevice['device-b']!];
+    const prevDeviceC = [...catalogs.byDevice['device-c']!];
+    const unconfiguredAnthropic = {
+      id: 'anthropic',
+      name: 'Anthropic',
+      source: 'builtin',
+      agents: ['claude-code'],
+      auth: { method: 'oauth' },
+      routing: { 'claude-code': {} },
+      connected: false,
+      models: { 'claude-code': [] },
+    };
+    const remoteAnthropic = {
+      id: 'anthropic',
+      name: 'Anthropic',
+      source: 'builtin',
+      agents: ['claude-code'],
+      auth: { method: 'oauth' },
+      routing: { 'claude-code': {} },
+      connected: true,
+      remoteInvocationEnabled: true,
+      subscriptionAccountKeys: ['studio-claude'],
+      models: {
+        'claude-code': [{
+          id: 'claude-sonnet-4-6',
+          name: 'Claude Sonnet 4.6',
+          contextWindow: 200000,
+          efforts: ['low', 'high'],
+          defaultEffort: 'high',
+        }],
+      },
+    };
+    onTestFinished(() => {
+      catalogs.local = prevLocal;
+      catalogs.byDevice['device-b'] = prevDeviceB;
+      catalogs.byDevice['device-c'] = prevDeviceC;
+    });
+
+    catalogs.local = [prevLocal[0]!, unconfiguredAnthropic];
+    catalogs.byDevice['device-c'] = [...prevDeviceC, remoteAnthropic];
+    addModelFavorite({
+      providerId: agentDeviceFavoriteSource({ deviceId: 'device-c', providerId: 'anthropic' }),
+      modelId: 'claude-sonnet-4-6',
+      agent: 'cc',
+      effort: 'high',
+    });
+
+    renderPanel();
+    const favRow = rowOf(favoritesGroup(), 'Claude Sonnet 4.6');
+    expect(within(favRow).queryByText('newChat.modelSelector.discoveredCopy.unavailableHere')).toBeNull();
+    expect(within(favRow).queryByText('newChat.modelSelector.discoveredCopy.unavailableOn')).toBeNull();
+
+    await act(async () => fireEvent.click(document.querySelector('[data-rail-item="remote:device-c:anthropic"]')!));
+    const remoteRows = within(list())
+      .getAllByText('Claude Sonnet 4.6')
+      .map((el) => el.closest('[data-unified-anchor]') as HTMLElement);
+    expect(remoteRows.length).toBeGreaterThanOrEqual(2);
+    for (const remoteRow of remoteRows) {
+      expect(within(remoteRow).queryByText('newChat.modelSelector.discoveredCopy.unavailableHere')).toBeNull();
+      expect(within(remoteRow).queryByText('newChat.modelSelector.discoveredCopy.unavailableOn')).toBeNull();
+    }
+
+    cleanup();
+    catalogs.byDevice['device-b'] = [...prevDeviceB, unconfiguredAnthropic];
+    remoteLists['device-b'] = [{
+      uid: 'fav-remote-anthropic',
+      providerId: agentDeviceFavoriteSource({ deviceId: 'device-c', providerId: 'anthropic' }),
+      modelId: 'claude-sonnet-4-6',
+      agent: 'cc',
+      effort: 'high',
+    }];
+    renderPanel(
+      { homeDeviceId: 'device-b', homeDeviceName: 'Linux Box' },
+      { deviceId: 'device-b', modelId: 'b-model', currentProviderId: 'b-main' },
+    );
+    await act(async () => {});
+    const homeFavRow = rowOf(favoritesGroup(), 'Claude Sonnet 4.6');
+    expect(within(homeFavRow).queryByText('newChat.modelSelector.discoveredCopy.unavailableOn')).toBeNull();
+    expect(within(homeFavRow).queryByText('newChat.modelSelector.discoveredCopy.unavailableHere')).toBeNull();
+
+    cleanup();
+    catalogs.local = [prevLocal[0]!, { ...unconfiguredAnthropic, removed: false }];
+    renderPanel();
+    const retainedFavRow = rowOf(favoritesGroup(), 'Claude Sonnet 4.6');
+    expect(within(retainedFavRow).getByText('newChat.modelSelector.discoveredCopy.unavailableHere')).toBeTruthy();
+    await act(async () => fireEvent.click(document.querySelector('[data-rail-item="remote:device-c:anthropic"]')!));
+    const retainedRemoteRows = within(list())
+      .getAllByText('Claude Sonnet 4.6')
+      .map((el) => el.closest('[data-unified-anchor]') as HTMLElement);
+    expect(retainedRemoteRows.length).toBeGreaterThanOrEqual(2);
+    for (const retainedRemoteRow of retainedRemoteRows) {
+      expect(within(retainedRemoteRow).getByText('newChat.modelSelector.discoveredCopy.unavailableHere')).toBeTruthy();
+    }
+  });
 });
 
 describe('被控电脑上的任务:收藏读写被控电脑那一份', () => {

@@ -1,37 +1,17 @@
 import path from 'node:path';
+
+import { isManagedDialogueWorkspacePath } from './localDb/dialogueWorkdirSelfHeal.js';
+
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from './appSessionState.js';
-import { createOverrideSettingsFile } from './maker-host/override-settings-file.js';
 import { createLogger } from './logger.js';
+import { createWorkspaceDirectoryStore, DIALOGUE_WORKSPACE_SETTINGS_FILE, writeWorkspaceDirectory } from './ownerDirectorySettingsCore.js';
 import type { DialogueWorkspaceSettingsState } from '../shared/dialogueWorkspaceSettings.js';
 
-interface Settings {
-  directory: string | null;
-  previousDirectories: string[];
-}
-
-function validDirectory(value: unknown): value is string {
-  return typeof value === 'string' && value.length <= 32768 && !value.includes('\0') && path.isAbsolute(value);
-}
-
-const store = createOverrideSettingsFile<Settings>({
-  filePath: () => ownerScopedUserDataPath('dialogue-workspace-settings.json'),
-  defaults: { directory: null, previousDirectories: [] },
-  normalize: (raw) => {
-    const value = raw as Partial<Settings>;
-    return {
-      directory: validDirectory(value.directory) ? path.normalize(value.directory) : null,
-      previousDirectories: Array.isArray(value.previousDirectories)
-        ? [...new Set(value.previousDirectories.filter(validDirectory).map((dir) => path.normalize(dir)))]
-        : [],
-    };
-  },
+const store = createWorkspaceDirectoryStore({
+  filePath: () => ownerScopedUserDataPath(DIALOGUE_WORKSPACE_SETTINGS_FILE),
   scopeKey: () => activeOwnerScopeKey(),
-  preserveUnreadableFile: true,
-  logLoadedValue: false,
-  maxBytes: 1024 * 1024,
-  log: createLogger('dialogue-workspace-settings'),
-  label: 'dialogue-workspace',
-});
+  log: createLogger('dialogue-workspace'),
+}, 'dialogue');
 
 export function readDialogueWorkspaceSettings(): DialogueWorkspaceSettingsState {
   store.invalidateIfChanged();
@@ -46,13 +26,19 @@ export function dialogueWorkspaceRoots(): string[] {
 }
 
 export async function writeDialogueWorkspaceDirectory(directory: string | null): Promise<void> {
-  if (directory !== null && !validDirectory(directory)) throw new Error('Invalid dialogue directory');
-  await store.updateAtomic(({ value }) => ({
-    directory,
-    previousDirectories: [...new Set([
-      ...value.previousDirectories,
-      ...(value.directory ? [value.directory] : []),
-      ...(directory ? [directory] : []),
-    ])],
-  }));
+  await writeWorkspaceDirectory(store, 'dialogue', directory);
+}
+
+export function isDialogueWorkdir(scopeKey: string): boolean {
+  if (!path.isAbsolute(scopeKey)) return false;
+  const target = path.normalize(scopeKey);
+  const recoveryRoot = ownerScopedUserDataPath('dialogues', 'worktree-recovery');
+  const [recoveryKey] = path.relative(recoveryRoot, target).split(path.sep);
+  if (/^[a-f0-9]{64}$/.test(recoveryKey)) return true;
+  return dialogueWorkspaceRoots().some((root) => {
+    const rel = path.relative(path.normalize(root), target);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false;
+    const [parent, session] = rel.split(path.sep);
+    return !!session && isManagedDialogueWorkspacePath(path.join(root, parent, session), root);
+  });
 }

@@ -175,7 +175,7 @@ describe('createGhostPrimarySessionFocusTracker', () => {
     const pending: Array<{ sessionId: string; claim: () => Promise<boolean> }> = [];
     const tracker = createGhostPrimarySessionFocusTracker(
       async () => currentLead,
-      (sessionId, claim) => pending.push({ sessionId, claim }),
+      (sessionId, claim) => { pending.push({ sessionId, claim }); },
     );
 
     tracker.note('worker');
@@ -237,7 +237,7 @@ describe('createGhostPrimarySessionFocusTracker', () => {
         attempts += 1;
         return attempts === 2 ? null : 'lead';
       },
-      (sessionId, claim) => pending.push({ sessionId, claim }),
+      (sessionId, claim) => { pending.push({ sessionId, claim }); },
     );
 
     tracker.note('worker');

@@ -134,6 +134,7 @@ async function fixture(t, opts = {}) {
     restoreTaskToActive,
     persistSessionFields: (...args) => selection.persistSessionFields(...args),
     publish: event => events.push(event),
+    onPinned: opts.onPinned ?? (() => {}),
     setModel: (...args) => selection.setModel(...args),
     move: sessionMove.move,
     ...(opts.onSoftDelete ? { onSoftDelete: opts.onSoftDelete } : {}),
@@ -653,6 +654,41 @@ test('move: an idle Codex task moves to a project; its runtime is closed, and th
   assert.deepEqual(movedEvents(f, 'move-codex').at(-1).patch, { workingDir: storedDir(to), workspaceKind: 'project', projectDir: null });
   assert.deepEqual(recentPushes(f), [{ type: 'plugin_push', channel: 'local-db:recent-workdirs:changed', payload: { path: storedDir(to) } }]);
   assert.ok((await listRecentWorkdirs()).find(entry => entry.path === storedDir(to))?.lastUsedAt > new Date(1_000).toISOString());
+});
+
+test('move: a legacy SSH project cannot mint a saved directory through the generic update', async t => {
+  const f = await fixture(t);
+  const id = 'legacy-ssh-project';
+  await f.task(id, { agentKind: 'codex', workDir: '/project' });
+  await f.database.drizzle.update(sessions).set({
+    remoteHostId: 'fixture', workspaceKind: 'project', projectDir: null,
+  }).where(eq(sessions.id, id));
+  const service = createHostService({ updateSession: f.update });
+  await assert.rejects(service('/api/sessions/update', {
+    sessionId: id, patch: { workingDir: '/project/.worktrees/topic', workspaceKind: 'project' },
+  }), { code: 'PERMISSION_DENIED' });
+  const row = await f.row(id);
+  assert.deepEqual([row.remoteHostId, row.workingDir, row.projectDir], ['fixture', '/project', null]);
+  assert.equal(movedEvents(f, id).length, 0);
+  await f.update(id, { title: 'Still editable' });
+  assert.equal((await f.row(id)).title, 'Still editable');
+  await f.update(id, { workingDir: '/project', workspaceKind: 'project' });
+  assert.equal((await f.row(id)).projectDir, null);
+  assert.deepEqual(movedEvents(f, id).at(-1).patch, { workingDir: '/project', workspaceKind: 'project', projectDir: null });
+});
+
+test('move: saving the same SSH project preserves its confirmed directory', async t => {
+  const project = await fixture(t);
+  const id = 'confirmed-ssh-project';
+  await project.task(id, { agentKind: 'codex', workDir: '/project' });
+  await project.database.drizzle.update(sessions).set({
+    remoteHostId: 'fixture', workspaceKind: 'project', projectDir: '/project',
+  }).where(eq(sessions.id, id));
+  const updated = await project.update(id, { workingDir: '/project', workspaceKind: 'project' });
+  assert.equal(updated.projectDir, '/project');
+  const row = await project.row(id);
+  assert.deepEqual([row.remoteHostId, row.workingDir, row.projectDir], ['fixture', '/project', '/project']);
+  assert.deepEqual(movedEvents(project, id).at(-1).patch, { workingDir: '/project', workspaceKind: 'project', projectDir: '/project' });
 });
 
 test('move: cold Pi and Codex tasks still release their executor state', async t => {
@@ -1409,4 +1445,23 @@ test('Host Worker runtime writes cannot stage a switch from an ACP source observ
   assert.equal(accepted.ok, true, JSON.stringify(accepted));
   assert.equal(accepted.effectiveProfile.agentKind, 'acp');
   assert.equal(accepted.pendingMutation?.profile.agentKind, 'claude-code');
+});
+
+test('pin: pinning through /sessions/update asks for the card summary once, unpinning does not, and a failing request leaves the update applied', { timeout: 30_000 }, async t => {
+  const pinned = [];
+  let failNext = false;
+  const f = await fixture(t, { onPinned: id => {
+    pinned.push(id);
+    if (failNext) throw new Error('summary trigger failed');
+  } });
+  await f.task('pin-a');
+  await f.update('pin-a', { pinnedAt: new Date(5000).toISOString() });
+  assert.deepEqual(pinned, ['pin-a']);
+  await f.update('pin-a', { title: 'Renamed while pinned' });
+  await f.update('pin-a', { pinnedAt: null });
+  assert.deepEqual(pinned, ['pin-a']);
+  failNext = true;
+  await f.update('pin-a', { pinnedAt: new Date(6000).toISOString() });
+  assert.deepEqual(pinned, ['pin-a', 'pin-a']);
+  assert.equal((await f.row('pin-a')).pinnedAt, 6000);
 });

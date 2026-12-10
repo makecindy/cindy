@@ -127,5 +127,25 @@
     "noMatches": "没有匹配的去向",
     "clearSearch": "清除搜索",
     "loadingDevices": "正在加载电脑列表…"
+  },
+  "holdToTalk": {
+    "releaseToSend": "松手 发送",
+    "releaseToCancel": "松手 取消",
+    "releaseToEdit": "松手 编辑",
+    "secondsLeft": "还能说 {{seconds}} 秒",
+    "tapToSend": "说完点「发送」",
+    "tapLimitReached": "说满 {{seconds}} 秒了，点「发送」",
+    "cancel": "取消",
+    "edit": "编辑",
+    "send": "发送",
+    "listening": "在听",
+    "preparing": "正在准备语音识别…",
+    "accessibilityAction": "按住说话",
+    "notice": {
+      "notHeard": "没听清，再说一次",
+      "micDenied": "要先允许使用麦克风",
+      "unsupported": "这台设备暂时用不了本机语音识别",
+      "failed": "没能开始听，再按住试一次"
+    }
   }
 }

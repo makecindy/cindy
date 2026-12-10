@@ -62,7 +62,7 @@ import { type ProviderShareInsights, parseProviderShareInsights, PROVIDER_SHARE_
 import { isProviderGroupProviderId } from '../../shared/providerGroup.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { getPluginHarnessRegistry, requestPluginHarnessRefresh } from '../cindy-brain/pluginHarnesses.js';
-import { onPluginHarnessModelsChanged } from '../maker-host/acp-host.js';
+import { onPluginHarnessModelsChanged } from '../maker-host/pluginEngineModelCache.js';
 import { isPluginEngineOfferedToGuests } from '../maker-host/pluginEngineRemoteUse.js';
 import { onPluginEnginePrefsChanged } from '../maker-host/plugin-engine-prefs-store.js';
 import { listPluginEngineViews } from '../maker-ipc/pluginEnginesIpc.js';

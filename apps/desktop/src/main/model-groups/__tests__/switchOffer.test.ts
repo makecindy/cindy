@@ -94,6 +94,9 @@ function deps(overrides: {
   pickedKey?: string | null;
   shared?: boolean;
   goal?: boolean;
+  readProviderGroupBinding?: Parameters<typeof computeModelGroupSwitchOffer>[0]['readProviderGroupBinding'];
+  localDeviceId?: Parameters<typeof computeModelGroupSwitchOffer>[0]['localDeviceId'];
+  readExhaustedProviderGroup?: Parameters<typeof computeModelGroupSwitchOffer>[0]['readExhaustedProviderGroup'];
 } = {}) {
   const pickedKey = overrides.pickedKey === undefined ? CURRENT : overrides.pickedKey;
   return {
@@ -103,6 +106,9 @@ function deps(overrides: {
     hasGoal: async () => overrides.goal === true,
     config: () => overrides.config ?? { routes: [route('order')] },
     candidateFacts: vi.fn(async (_route: ModelGroupRoute) => overrides.facts ?? FACTS),
+    ...(overrides.readProviderGroupBinding ? { readProviderGroupBinding: overrides.readProviderGroupBinding } : {}),
+    ...(overrides.localDeviceId ? { localDeviceId: overrides.localDeviceId } : {}),
+    ...(overrides.readExhaustedProviderGroup ? { readExhaustedProviderGroup: overrides.readExhaustedProviderGroup } : {}),
     now: () => NOW,
   };
 }
@@ -156,6 +162,106 @@ describe('computeModelGroupSwitchOffer', () => {
     });
     expect(auto?.agentDeviceId).toBe('share:friend');
     expect(auto?.accountId).toBeUndefined();
+  });
+
+  it('keeps a paused member of an exhausted remote provider group and unrelated own computers eligible in Smart Routing', async () => {
+    const groupRoute: ModelGroupRoute = {
+      id: 'r1', name: '主力编程', strategy: 'order',
+      candidates: [
+        { agentKind: 'cc', providerId: 'anthropic', model: 'opus', agentDeviceId: 'mini' },
+        { agentKind: 'cc', providerId: 'anthropic', model: 'opus', agentDeviceId: 'studio' },
+        { agentKind: 'cc', providerId: 'anthropic', model: 'opus', agentDeviceId: 'macbook' },
+        { agentKind: 'cc', providerId: 'anthropic', model: 'opus', agentDeviceId: 'share:friend' },
+      ],
+    };
+    const facts = [
+      fact('Mac mini', null),
+      fact('Mac Studio', used(10)),
+      fact('MacBook', used(20)),
+      fact('Friend', used(30)),
+    ];
+    const studioPausedDeps = deps({
+      config: { routes: [groupRoute] },
+      facts,
+      row: { agentKind: 'cc', providerId: 'anthropic', model: 'opus', agentDeviceId: 'mini' },
+      pickedKey: modelGroupCandidateKey(groupRoute.candidates[0]),
+      readExhaustedProviderGroup: async () => ({
+        ownerDeviceId: 'mini',
+        providerId: 'anthropic',
+        activeMemberKeys: new Set(['local']),
+        localDeviceId: 'laptop',
+      }),
+    });
+    expect(await computeModelGroupSwitchOffer(studioPausedDeps, 's1', undefined, { providerGroupExhausted: true }))
+      .toMatchObject({ providerId: 'anthropic', model: 'opus', agentDeviceId: 'studio' });
+    expect(await computeModelGroupSwitchOffer(studioPausedDeps, 's1', {
+      current: groupRoute.candidates[0],
+      visited: new Set(),
+      accountUnavailable: true,
+      recordUnavailable: vi.fn(),
+      providerGroupExhausted: true,
+    })).toMatchObject({ providerId: 'anthropic', model: 'opus', agentDeviceId: 'studio' });
+
+    const studioActiveDeps = deps({
+      config: { routes: [groupRoute] },
+      facts,
+      row: { agentKind: 'cc', providerId: 'anthropic', model: 'opus', agentDeviceId: 'mini' },
+      pickedKey: modelGroupCandidateKey(groupRoute.candidates[0]),
+      readExhaustedProviderGroup: async () => ({
+        ownerDeviceId: 'mini',
+        providerId: 'anthropic',
+        activeMemberKeys: new Set(['local', 'device:studio:anthropic']),
+        localDeviceId: 'laptop',
+      }),
+    });
+    expect(await computeModelGroupSwitchOffer(studioActiveDeps, 's1', {
+      current: groupRoute.candidates[0],
+      visited: new Set(),
+      accountUnavailable: true,
+      recordUnavailable: vi.fn(),
+      providerGroupExhausted: true,
+    })).toMatchObject({ providerId: 'anthropic', model: 'opus', agentDeviceId: 'macbook' });
+  });
+
+  it('detaches onto standalone target in Smart Routing when a delegated provider-group member becomes blocked', async () => {
+    const groupRoute: ModelGroupRoute = {
+      id: 'r1', name: '主力编程', strategy: 'order',
+      candidates: [
+        { agentKind: 'cc', providerId: 'anthropic', model: 'opus', agentDeviceId: 'mini' },
+        { agentKind: 'cc', providerId: 'anthropic', model: 'opus', agentDeviceId: 'studio' },
+      ],
+    };
+    const facts = [fact('Mac mini', used(100)), fact('Mac Studio', used(15))];
+    const d = deps({
+      config: { routes: [groupRoute] },
+      facts,
+      row: { agentKind: 'cc', providerId: 'anthropic', model: 'opus', agentDeviceId: 'studio' },
+      pickedKey: modelGroupCandidateKey(groupRoute.candidates[0]),
+      readProviderGroupBinding: () => ({
+        providerId: 'anthropic',
+        memberKey: 'device:studio:anthropic',
+        groupDeviceId: 'mini',
+      }),
+      localDeviceId: () => 'laptop',
+    });
+    const unavailable: string[] = [];
+    const offer = await computeModelGroupSwitchOffer(d, 's1', {
+      current: groupRoute.candidates[1],
+      visited: new Set(),
+      accountUnavailable: true,
+      providerGroupMemberBlocked: true,
+      recordUnavailable: (c) => unavailable.push(modelGroupCandidateKey(c)),
+    });
+    expect(offer).toMatchObject({
+      agentKind: 'cc',
+      providerId: 'anthropic',
+      model: 'opus',
+      agentDeviceId: 'studio',
+      fromLabel: 'M · Mac mini',
+      modelName: 'M',
+      sourceName: 'Mac Studio',
+    });
+    expect(unavailable).toEqual([modelGroupCandidateKey(groupRoute.candidates[0])]);
   });
 
   it('skips every candidate on an offline remote location in one hop without affecting local locations', async () => {
@@ -315,6 +421,26 @@ describe('computeModelGroupSwitchOffer', () => {
       undefined,
       { sshHostId: 'host-1' },
     );
+  });
+
+  it('recovers a read-only guest lane only onto sources this computer can run read-only', async () => {
+    const remote: ModelGroupCandidate = { agentKind: 'codex', providerId: 'acct-c', model: 'gpt', agentDeviceId: 'dev-2' };
+    const plugin: ModelGroupCandidate = { agentKind: 'acp', providerId: 'acp-plugin:agy:agy', model: 'default' };
+    const d = deps({
+      config: { routes: [{ ...route('order'), candidates: [CANDIDATES[0], remote, plugin, CANDIDATES[3]] }] },
+      facts: [FACTS[0], fact('C', used(10)), fact('Agy', used(10)), FACTS[3]],
+    });
+    const recovery = (readOnlyLocal?: true) => ({
+      current: CANDIDATES[0], accountUnavailable: true, visited: new Set<string>(), recordUnavailable: vi.fn(),
+      ...(readOnlyLocal ? { readOnlyLocal } : {}),
+    });
+    expect(await computeModelGroupSwitchOffer(d, 's1', recovery(true))).toMatchObject({ providerId: 'acct-b' });
+    const onlyElsewhere = deps({
+      config: { routes: [{ ...route('order'), candidates: [CANDIDATES[0], remote, plugin] }] },
+      facts: [FACTS[0], fact('C', used(10)), fact('Agy', used(10))],
+    });
+    expect(await computeModelGroupSwitchOffer(onlyElsewhere, 's1', recovery())).not.toBeNull();
+    expect(await computeModelGroupSwitchOffer(onlyElsewhere, 's1', recovery(true))).toBeNull();
   });
 
   it('recovers a task currently running on another computer back to a healthy local or remote source', async () => {
@@ -938,6 +1064,53 @@ describe('model group session bindings', () => {
     },
   );
 
+  it.each([
+    { readOnlyLocal: false, agentDeviceId: null },
+    { readOnlyLocal: true, agentDeviceId: null },
+    { readOnlyLocal: true, agentDeviceId: 'other-computer' },
+  ])('applies a deferred model group (readOnlyLocal=$readOnlyLocal, location=$agentDeviceId)', async ({ readOnlyLocal, agentDeviceId }) => {
+    const store = testModelChoiceStore(() => 'owner');
+    const sessionId = 'saved-local-route';
+    const selection = { type: 'route', id: 'r1' } as const;
+    const plugin = { agentKind: 'acp', providerId: 'acp-plugin:echo:echo', model: 'default' } as const;
+    const native = { agentKind: 'codex', providerId: 'acct-b', model: 'gpt' } as const;
+    await store.write(sessionId, { kind: 'route', selection, options: { location: { agentDeviceId } } });
+    const resolver = createModelGroupResolver({
+      config: () => ({ routes: [{ ...route('order'), candidates: [plugin, native] }] }),
+      views: async () => [{
+        id: native.providerId, name: 'B', source: 'user', connected: true, agents: ['codex'],
+        routing: { codex: { enabled: true } },
+        models: { codex: [{ id: native.model, name: 'GPT', efforts: [] }] },
+      } as unknown as ProviderView],
+      agents: () => ['codex'], harnessInstalled: async () => true,
+      quotaWindows: async () => new Map(), scope: () => 'owner', now: () => NOW,
+      pluginEngines: () => [{
+        key: 'echo:echo', providerId: plugin.providerId, ghostId: 'echo', harnessId: 'echo', name: 'Echo',
+        availability: { state: 'available' }, models: [{ id: plugin.model, displayName: 'Echo' }],
+        permissionModes: [{ id: 'ask', displayName: 'Ask' }], defaultPermissionMode: 'ask',
+      }],
+    });
+    const applySameEngineRoute = vi.fn(async () => ({}));
+    const performCrossSwitch = vi.fn(async () => ({ switched: true }));
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({ ...ROW, source: readOnlyLocal ? 'bot' : 'desktop', readOnlyLocal }),
+      readDeferredChoice: store.read,
+      resolveDeferredSelection: resolver.resolve,
+      applySameEngineRoute, performCrossSwitch, evaluateTurnRouting: vi.fn(),
+    }, sessionId);
+    expect(result).toMatchObject({
+      switched: true,
+      decision: { target: { ...(readOnlyLocal ? native : plugin), agentDeviceId: null } },
+    });
+    if (readOnlyLocal) {
+      expect(applySameEngineRoute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ providerId: native.providerId }));
+      expect(performCrossSwitch).not.toHaveBeenCalled();
+    } else {
+      expect(performCrossSwitch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ targetAgentKind: 'acp', providerId: plugin.providerId }));
+      expect(applySameEngineRoute).not.toHaveBeenCalled();
+    }
+  });
+
   it.each(['missing', 'unavailable'] as const)('handles a saved route resolving to %s', async outcome => {
     const store = testModelChoiceStore(() => 'owner');
     const id = 'saved-route';
@@ -1153,6 +1326,133 @@ describe('model group session bindings', () => {
     expect(await isModelGroupSessionDetachedForDispatch('bot-s1')).toBe(false);
   });
 
+  it.each([
+    { outcome: 'applied', result: { persistedRoute: true }, switched: true },
+    { outcome: 'deferred', result: { deferred: true }, switched: false },
+    { outcome: 'superseded', result: { superseded: true }, switched: false },
+    { outcome: 'handoff refused', result: { contextWindowConfirmationRequired: 100_000 }, switched: false },
+    { outcome: 'persistence failed', result: null, switched: false },
+  ])('releases a local computer-group binding only after a successful same-engine route ($outcome)', async ({ result, switched }) => {
+    const sessionId = 'local-route-group-release';
+    const selection = { type: 'route', id: 'r1' } as const;
+    bindModelGroupSession(sessionId, selection, CURRENT, NOW);
+    const order: string[] = [];
+    const pinLocalSource = vi.fn(async () => { order.push('pin account'); });
+    const releaseLocalProviderGroup = vi.fn(async () => { order.push('release group'); });
+    const applySameEngineRoute = vi.fn(async () => {
+      order.push('apply route');
+      expect(releaseLocalProviderGroup).not.toHaveBeenCalled();
+      if (!result) throw new Error('route persistence failed');
+      return result;
+    });
+    const performCrossSwitch = vi.fn(async () => ({ switched: false }));
+
+    const applied = await runModelGroupBeforeSend({
+      readSession: async () => ({ ...ROW, agentDeviceId: null }),
+      evaluateTurnRouting: async () => ({
+        action: 'switch', cause: 'cache-expired', crossEngine: false, crossLocation: false,
+        selection, groupName: '主力', fromLabel: 'GPT · A', toLabel: 'GPT · B',
+        target: { ...CANDIDATES[3], agentDeviceId: null },
+      }),
+      pinLocalSource, releaseLocalProviderGroup, applySameEngineRoute, performCrossSwitch,
+    }, sessionId);
+
+    expect(applied.switched).toBe(switched);
+    expect(order).toEqual(switched ? ['pin account', 'apply route', 'release group'] : ['pin account', 'apply route']);
+    if (switched) {
+      expect(releaseLocalProviderGroup).toHaveBeenCalledExactlyOnceWith(sessionId, 'acct-b');
+    } else {
+      expect(releaseLocalProviderGroup).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([
+    { outcome: 'applied', result: { effectiveProviderId: 'anthropic-sub' }, switched: true },
+    { outcome: 'deferred', result: { deferred: true }, switched: false },
+    { outcome: 'superseded', result: { superseded: true }, switched: false },
+    { outcome: 'persistence failed', result: null, switched: false },
+  ])('releases a foreign provider-group binding only after a successful same-engine remote switch ($outcome)', async ({ result, switched }) => {
+    const sessionId = 'remote-route-group-release';
+    const selection = { type: 'route', id: 'r1' } as const;
+    bindModelGroupSession(sessionId, selection, modelGroupCandidateKey({
+      agentKind: 'cc', providerId: 'anthropic', model: 'opus', agentDeviceId: 'studio',
+    }), NOW);
+    const order: string[] = [];
+    const releaseForeignProviderGroup = vi.fn(async () => { order.push('release foreign group'); });
+    const applySameEngineRoute = vi.fn(async () => {
+      order.push('apply route');
+      expect(releaseForeignProviderGroup).not.toHaveBeenCalled();
+      if (!result) throw new Error('route persistence failed');
+      return result;
+    });
+    const performCrossSwitch = vi.fn(async () => ({ switched: false }));
+
+    const applied = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        source: 'desktop', agentKind: 'cc', providerId: 'anthropic', model: 'opus', agentDeviceId: 'studio',
+      }),
+      evaluateTurnRouting: async () => ({
+        action: 'switch', cause: 'cache-expired', crossEngine: false, crossLocation: false,
+        selection, groupName: '主力', fromLabel: 'Studio', toLabel: 'Studio · Sub',
+        target: { agentKind: 'cc', providerId: 'anthropic-sub', model: 'opus', agentDeviceId: 'studio' },
+      }),
+      releaseForeignProviderGroup,
+      applySameEngineRoute,
+      performCrossSwitch,
+    }, sessionId);
+
+    expect(applied.switched).toBe(switched);
+    expect(order).toEqual(switched ? ['apply route', 'release foreign group'] : ['apply route']);
+    if (switched) {
+      expect(releaseForeignProviderGroup).toHaveBeenCalledExactlyOnceWith(sessionId, {
+        agentDeviceId: 'studio',
+        providerId: 'anthropic-sub',
+      });
+    } else {
+      expect(releaseForeignProviderGroup).not.toHaveBeenCalled();
+    }
+  });
+
+  it('releases a foreign provider-group binding when committing an unchanged deferred Smart Route choice on a remote device', async () => {
+    const sessionId = 'remote-deferred-unchanged-release';
+    const selection = { type: 'route', id: 'r1' } as const;
+    const raw = JSON.stringify({ kind: 'route', selection, options: {} });
+    const releaseForeignProviderGroup = vi.fn(async () => {});
+    const commitUnchangedDeferredChoice = vi.fn(async () => {});
+    const applied = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        source: 'desktop', agentKind: 'cc', providerId: 'anthropic', model: 'opus', agentDeviceId: 'studio',
+      }),
+      readDeferredChoice: async () => ({
+        raw,
+        revision: '1',
+        choice: { kind: 'route', selection, options: {} },
+      }),
+      resolveDeferredSelection: async () => ({
+        outcome: 'routed',
+        groupName: '主力',
+        modelName: 'M',
+        sourceName: 'Studio',
+        why: 'order',
+        quota: null,
+        route: { agentKind: 'cc', providerId: 'anthropic', model: 'opus', agentDeviceId: 'studio' },
+        trace: [],
+      }),
+      commitUnchangedDeferredChoice,
+      releaseForeignProviderGroup,
+      evaluateTurnRouting: vi.fn(async () => ({ action: 'keep' as const, reason: 'unbound' as const })),
+      applySameEngineRoute: vi.fn(async () => ({})),
+      performCrossSwitch: vi.fn(async () => ({ switched: false })),
+    }, sessionId);
+
+    expect(applied).toEqual({ switched: false });
+    expect(commitUnchangedDeferredChoice).toHaveBeenCalledOnce();
+    expect(releaseForeignProviderGroup).toHaveBeenCalledExactlyOnceWith(sessionId, {
+      agentDeviceId: 'studio',
+      providerId: 'anthropic',
+    });
+  });
+
   it('evaluates and switches bound model group before send on scheduled runs without model override', async () => {
     bindModelGroupSession('sched-s1', { type: 'route', id: 'r1' }, CURRENT, 10);
     const evaluateTurnRouting = vi.fn(async () => ({
@@ -1278,7 +1578,7 @@ describe('model group session bindings', () => {
     expect(resolveDeferredSelection).toHaveBeenCalledWith(expect.objectContaining({
       context: expect.objectContaining({ effort: undefined, fastMode: true }),
       location: { agentDeviceId: null },
-    }));
+    }), undefined);
     expect(applySameEngineRoute).toHaveBeenCalledWith(expect.objectContaining({
       effort: 'high',
       fastMode: true,

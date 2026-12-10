@@ -39,7 +39,7 @@ import type { PluginEngineEffort } from '../../../shared/pluginEngines';
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
-import { Check, ChevronDown, CircleAlert, Folder, MessageCircle, Plus, TriangleAlert, X } from 'lucide-react';
+import { Bot, Check, ChevronDown, CircleAlert, Folder, MessageCircle, Plus, TriangleAlert, X } from 'lucide-react';
 import { AddRemoteProjectDialog } from '@/components/new-chat/AddRemoteProjectDialog';
 import { FolderPickerPopover, type FolderPickerOption, type FolderPickerDeviceScope } from '@/components/new-chat/FolderPickerPopover';
 import { useDeviceLinkProjects } from '@/hooks/useDeviceLinkProjects';
@@ -174,6 +174,7 @@ export interface CreateWorkerForm {
   workingDir?: string;
   worktree?: WorkerWorktreeRequest;
   projectPath?: string;
+  workerDialogue?: true;
   agentDeviceId?: string | null;
 }
 
@@ -540,12 +541,13 @@ function CreateWorkerPopoverForm({
     && !sshRemote && !executionDeviceId && !isSidebarWindow() && !isSharedTaskPeer(leadDeviceId ?? '');
   const projectEnabled = projectTargetEnabled && (!leadDeviceId
     || (!hostCaps.loading && !hostCaps.error && hostCaps.capabilities?.supportsOrcaWorkerProject === true));
+  const dialogueAllowed = projectEnabled && (!leadDeviceId || hostCaps.capabilities?.supportsOrcaWorkerDialogue === true);
   const project = useWorkerProjectSelection(open, leadSessionId, projectEnabled, {
     deviceId: leadDeviceId,
     active: projectTargetEnabled,
     windows: leadComputer?.platform === 'win32',
   });
-  const projectCapabilityBlocked = !!leadDeviceId && projectTargetEnabled && !projectEnabled && project.explicitSelection;
+  const projectCapabilityBlocked = !!leadDeviceId && projectTargetEnabled && ((!projectEnabled && project.explicitSelection) || (project.dialogueSelected && !dialogueAllowed));
   const taskHostCaps = leadDeviceId ? hostCaps.capabilities : activeCaps;
   const supportsWorkerPermissionModeSelection =
     !leadDeviceId || taskHostCaps?.supportsOrcaWorkerPermissionMode === true;
@@ -592,11 +594,11 @@ function CreateWorkerPopoverForm({
   const activePluginEngine = useMemo(
     () => {
       if (!pluginEnginesAllowed) return null;
-      const resolved = resolveActivePluginEngine(visiblePluginEngines, pluginEngine);
+      const resolved = resolveActivePluginEngine(visiblePluginEngines, pluginEngine, undefined, providers);
       if (pluginEngineOrigin !== 'picked' && resolved?.modelId !== pluginEngine?.modelId) return null;
       return resolved;
     },
-    [pluginEnginesAllowed, visiblePluginEngines, pluginEngine, pluginEngineOrigin],
+    [pluginEnginesAllowed, visiblePluginEngines, pluginEngine, pluginEngineOrigin, providers],
   );
   const pluginEnginePicker = useMemo(
     () => pluginEnginesAllowed && (visiblePluginEngines.length > 0 || (agentLocationSelectable && pickerPluginEngines.hasSources) || !!activePluginEngine)
@@ -2057,9 +2059,11 @@ function CreateWorkerPopoverForm({
   const moreSettingsExpanded = moreSettingsOpen || moreSettingsNeedsAttention;
   const moreSettingsSummary = [
     projectEnabled && project.context
-      ? project.sameProject
-        ? t('orca.workerProject.current')
-        : workerProjectName(project.context)
+      ? project.dialogueSelected
+        ? t('newChat.folderPicker.dialogue')
+        : project.sameProject
+          ? t('orca.workerProject.current')
+          : workerProjectName(project.context)
       : executionDevice
         ? remoteDirMode === 'dialogue'
           ? t('newChat.folderPicker.dialogue')
@@ -2146,10 +2150,19 @@ function CreateWorkerPopoverForm({
                 type="button"
                 role="radio"
                 aria-checked={selectedCompanion === null}
-                className={cn(choiceChipClass(selectedCompanion === null), 'max-w-full truncate')}
+                className={cn(
+                  choiceChipClass(selectedCompanion === null),
+                  'inline-flex max-w-full items-center gap-1.5 pl-1.5 pr-3',
+                )}
                 onClick={() => selectCompanion(null)}
               >
-                {t('orca.createWorker.temporaryWorker')}
+                <span
+                  aria-hidden
+                  className="inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full bg-[var(--surface-chip)]"
+                >
+                  <Bot size={12} />
+                </span>
+                <span className="min-w-0 truncate">{t('orca.createWorker.plainWorker')}</span>
               </button>
               {eligibleCompanions.map((item) => {
                 const active = selectedCompanion?.key === item.key;
@@ -2544,6 +2557,7 @@ function CreateWorkerPopoverForm({
                 {projectEnabled && <WorkerProjectField
                   selection={project}
                   disabled={isSubmitting}
+                  dialogueAllowed={dialogueAllowed}
                   remoteDevice={leadDeviceId ? { deviceId: leadDeviceId, deviceName: leadComputer?.name ?? leadDeviceId } : undefined}
                 />}
 

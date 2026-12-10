@@ -8,6 +8,7 @@ import {
   BOT_GROUP_REMOTE_COLLECTION_ID,
   BOT_GROUP_REMOTE_RESOURCE_KIND,
   isBotGroupRuntimeFailureCode,
+  normalizeBotGroupTopicTitle,
   readBotGroupRuntimeFailureReason,
   isBotGroupCapabilityNoticeCode,
   parseBotGroupQuoteView,
@@ -119,6 +120,16 @@ const MAX_FILES = 64;
 function text(value: unknown, max: number): string | null {
   return typeof value === 'string' && value.length <= max ? value : null;
 }
+function parseAvatarUrl(value: unknown): string | null {
+  const raw = text(value, 4_096);
+  if (!raw) return null;
+  try {
+    const url = new URL(raw);
+    return url.protocol === 'https:' && !url.username && !url.password ? url.href : null;
+  } catch {
+    return null;
+  }
+}
 function id(value: unknown): string | null {
   const parsed = text(value, MAX_ID);
   return parsed ? parsed : null;
@@ -147,11 +158,7 @@ function parseMember(value: unknown, defaultActorKind?: 'bot'): BotGroupMemberVi
   const name = text(record?.name, MAX_NAME);
   if (!record || !botId || name === null) return null;
   const actorKind = record.actorKind ?? defaultActorKind;
-  let avatarUrl: string | null = null;
-  try {
-    const url = new URL(text(record.avatarUrl, 4_096) ?? '');
-    if (url.protocol === 'https:' && !url.username && !url.password) avatarUrl = url.href;
-  } catch { }
+  const avatarUrl = parseAvatarUrl(record.avatarUrl);
   return {
     botId,
     name,
@@ -249,28 +256,55 @@ function parseMessage(value: unknown): BotGroupMessageView | null {
     : null;
   const quote = parseBotGroupQuoteView(record.quote);
   const task = authorKind === 'bot' ? parseBotGroupTaskCardView(record.task) : null;
-  const liveTask = authorKind === 'bot' && record.deleted !== true ? parseBotGroupLiveTaskView(record.liveTask) : null;
-  const process = authorKind === 'bot' && record.deleted !== true ? parseBotGroupProcessRef(record.process) : null;
+  const parseLiveTaskItem = (raw: unknown) => {
+    const view = parseBotGroupLiveTaskView(raw);
+    if (!view) return null;
+    const item = recordOf(raw);
+    return {
+      ...view,
+      ...(item?.openable === true ? { openable: true } : {}),
+      ...(item?.here === true ? { here: true } : {}),
+    };
+  };
+  const liveTasks = authorKind === 'bot' && record.deleted !== true
+    ? Array.isArray(record.liveTasks)
+      ? record.liveTasks.slice(0, 20).flatMap(raw => {
+        const parsed = parseLiveTaskItem(raw);
+        return parsed ? [parsed] : [];
+      })
+      : (() => {
+        const single = parseLiveTaskItem(record.liveTask);
+        return single ? [single] : [];
+      })()
+    : [];
+  const liveTask = liveTasks[0] ?? null;
+  const maskAttribution = parseMaskAttribution(record.maskAttribution);
+  const process = (authorKind === 'bot' || Boolean(maskAttribution)) && record.deleted !== true
+    ? parseBotGroupProcessRef(record.process) : null;
   const runtimeFailureReason = kind === 'notice' && authorKind === 'system'
     ? readBotGroupRuntimeFailureReason(record.runtimeFailureCode, record.runtimeFailureReason) : undefined;
   const runtimeFailureDiagnostic = kind === 'notice' && authorKind === 'system' && isBotGroupRuntimeFailureCode(record.runtimeFailureCode)
     ? parseLocalFailureDiagnostic(record.runtimeFailureDiagnostic)
     : undefined;
+  const title = typeof record.title === 'string' ? normalizeBotGroupTopicTitle(record.title) : null;
   return {
     id: messageId,
     sequence,
     ...(typeof record.serverSequence === 'string' && /^\d{1,30}$/.test(record.serverSequence) ? { serverSequence: record.serverSequence } : {}),
     kind,
     authorKind,
-    maskAttribution: parseMaskAttribution(record.maskAttribution),
+    maskAttribution,
     ...(typeof record.isSelf === 'boolean' ? { isSelf: record.isSelf } : {}),
     ...(optionalId(record.threadRootId) ? { threadRootId: optionalId(record.threadRootId) } : {}),
     authorBotId: optionalId(record.authorBotId),
     authorName: text(record.authorName, MAX_NAME) ?? '',
+    ...(title ? { title } : {}),
+    ...(record.canDelete === true ? { canDelete: true as const } : {}),
     content,
     mentions: parseMentions(record.mentions),
     noticeCode,
     ...(isBotGroupRuntimeFailureCode(record.runtimeFailureCode) ? { runtimeFailureCode: record.runtimeFailureCode } : {}),
+    ...(id(record.failureSourceMessageId) ? { failureSourceMessageId: id(record.failureSourceMessageId)! } : {}),
     ...(runtimeFailureReason ? { runtimeFailureReason } : {}),
     ...(runtimeFailureDiagnostic ? { runtimeFailureDiagnostic } : {}),
     ...(kind === 'notice' && authorKind === 'bot' && record.deleted !== true && isBotGroupCapabilityNoticeCode(record.capabilityNoticeCode)
@@ -281,7 +315,7 @@ function parseMessage(value: unknown): BotGroupMessageView | null {
     ...(record.deleted === true ? { deleted: true } : {}),
     ...(quote ? { quote } : {}),
     ...(task ? { task } : {}),
-    ...(liveTask ? { liveTask } : {}),
+    ...(liveTask ? { liveTask, liveTasks } : {}),
     ...(process ? { process } : {}),
     attachments: Array.isArray(record.attachments)
       ? record.attachments.slice(0, BOT_GROUP_ATTACHMENTS_MAX).flatMap((raw) => {
@@ -406,6 +440,7 @@ export function parseBotGroupChatData(value: unknown): BotGroupRemoteChatData | 
   const name = text(record?.name, MAX_NAME);
   if (!record || !groupId || name === null || !Array.isArray(record.members) || !Array.isArray(record.messages)) return null;
   const serverBacked = record.serverBacked === true;
+  const avatarUrl = parseAvatarUrl(record.avatarUrl);
   const members = record.members.slice(0, 16).flatMap((raw) => {
     const member = parseMember(raw, serverBacked ? undefined : 'bot');
     return member ? [member] : [];
@@ -426,11 +461,14 @@ export function parseBotGroupChatData(value: unknown): BotGroupRemoteChatData | 
   return {
     id: groupId,
     name,
+    ...(avatarUrl ? { avatarUrl } : {}),
     ...(text(record.orgName, MAX_NAME) ? { orgName: text(record.orgName, MAX_NAME)! } : {}),
     ...(record.external === true ? { external: true } : {}),
     serverBacked,
     ...(record.supportsGroupExecution === false ? { supportsGroupExecution: false } : {}),
     ...(typeof record.readSequence === 'string' && /^\d{1,30}$/.test(record.readSequence) ? { readSequence: record.readSequence } : {}),
+    ...(typeof record.latestFailureAt === 'number' && Number.isSafeInteger(record.latestFailureAt) && record.latestFailureAt > 0
+      ? { latestFailureAt: record.latestFailureAt } : {}),
     singleSpeaker: record.singleSpeaker === true,
     independentReplies: record.independentReplies === true,
     canStopAll: false, supportsOwnedStop: record.supportsOwnedStop === true,
@@ -442,6 +480,10 @@ export function parseBotGroupChatData(value: unknown): BotGroupRemoteChatData | 
     allowMemberMentionAll: record.allowMemberMentionAll === true,
     supportsMemberInvites: record.supportsMemberInvites === true,
     allowMemberInvites: record.allowMemberInvites === true,
+    ...(record.supportsTopicMode === true ? { supportsTopicMode: true } : {}),
+    ...(record.supportsMessageDelete === true ? { supportsMessageDelete: true } : {}),
+    ...(record.chatMode === 'topic' || record.chatMode === 'standard' ? { chatMode: record.chatMode } : {}),
+    ...(record.topicPostPermission === 'all' || record.topicPostPermission === 'managers' ? { topicPostPermission: record.topicPostPermission } : {}),
     supportsDivision: record.supportsDivision === true,
     archived: record.archived === true,
     dissolvedAt: text(record.dissolvedAt, 64),
@@ -476,6 +518,7 @@ export function parseBotGroupChatData(value: unknown): BotGroupRemoteChatData | 
     } : {}),
     supportsOwnBotRemoval: record.supportsOwnBotRemoval === true,
     supportsReadReceipts: record.supportsReadReceipts === true,
+    supportsFailureNoticeRead: record.supportsFailureNoticeRead === true,
     ...(record.supportsLocalReadSync === true ? { supportsLocalReadSync: true } : {}),
     supportsPersonalMask: record.supportsPersonalMask === true,
     replyMode: record.replyMode === 'mentioned' ? 'mentioned' : 'all',
@@ -527,6 +570,7 @@ const ERROR_CODES: readonly BotGroupErrorCode[] = [
   'MEMBER_LIMIT',
   'MEMBER_UNAVAILABLE',
   'MENTION_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN',
+  'TOPIC_POST_FORBIDDEN', 'THREAD_SHARE_FORBIDDEN', 'TOPIC_ROOT_DELETED', 'MESSAGE_DELETE_FORBIDDEN',
   'PLAN_OPEN',
   'PLAN_CLOSED',
   'TURN_ALREADY_STARTED',
