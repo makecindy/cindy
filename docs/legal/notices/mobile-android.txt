@@ -1459,7 +1459,7 @@ SECTION 2: npm packages (603 packages)
 - jimp-compact@0.16.1 — MIT — https://github.com/nuxt-community/jimp-compact
 - jose@6.2.3 — MIT — https://github.com/panva/jose
 - js-tokens@4.0.0 — MIT — https://github.com/lydell/js-tokens
-- js-yaml@4.3.0 — MIT — https://github.com/nodeca/js-yaml
+- js-yaml@4.3.3 — MIT — https://github.com/nodeca/js-yaml
 - jsc-safe-url@0.2.4 — 0BSD — https://github.com/robhogan/jsc-safe-url
 - jsesc@3.1.0 — MIT — https://github.com/mathiasbynens/jsesc
 - json5@2.2.3 — MIT — https://github.com/json5/json5
@@ -5864,7 +5864,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[126] Applies to: npm:js-yaml@4.3.0
+[126] Applies to: npm:js-yaml@4.3.3
 ------------------------------------------------------------------------------
 (The MIT License)
 

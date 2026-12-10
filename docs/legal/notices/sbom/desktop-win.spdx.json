@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-win",
-  "documentNamespace": "https://cindy.app/spdx/desktop-win/2759a1da611ea0026660c882d9265bb944713b58d07198b7b331963b038a97b6",
+  "documentNamespace": "https://cindy.app/spdx/desktop-win/3b5aae463667fdf07742eb77963d8ffb895c3dbf3e7bd7f4f1f19dabaf2acd11",
   "creationInfo": {
-    "created": "2026-12-10T17:48:10Z",
+    "created": "2026-12-10T18:57:21Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -14995,8 +14995,8 @@
     },
     {
       "name": "js-yaml",
-      "SPDXID": "SPDXRef-Package-98f88ff4e5a3d486",
-      "versionInfo": "3.15.0",
+      "SPDXID": "SPDXRef-Package-acb55ba1018e8549",
+      "versionInfo": "3.15.3",
       "downloadLocation": "https://github.com/nodeca/js-yaml",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -15006,14 +15006,14 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/js-yaml@3.15.0"
+          "referenceLocator": "pkg:npm/js-yaml@3.15.3"
         }
       ]
     },
     {
       "name": "js-yaml",
-      "SPDXID": "SPDXRef-Package-8ff1ec13f286f8b7",
-      "versionInfo": "4.3.0",
+      "SPDXID": "SPDXRef-Package-474aade1ac197e42",
+      "versionInfo": "4.3.3",
       "downloadLocation": "https://github.com/nodeca/js-yaml",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -15023,7 +15023,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/js-yaml@4.3.0"
+          "referenceLocator": "pkg:npm/js-yaml@4.3.3"
         }
       ]
     },
@@ -25799,12 +25799,12 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-98f88ff4e5a3d486"
+      "relatedSpdxElement": "SPDXRef-Package-acb55ba1018e8549"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-8ff1ec13f286f8b7"
+      "relatedSpdxElement": "SPDXRef-Package-474aade1ac197e42"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
