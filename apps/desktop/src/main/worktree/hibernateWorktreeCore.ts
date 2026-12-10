@@ -471,6 +471,7 @@ export async function assertNoUncapturedGitDirState(
 
   const caseInsensitivePlatform = (options?.platform ?? process.platform) === 'win32';
   const topEntries = await fsOps.readdir(gitDir, { withFileTypes: true });
+  const pendingSparseMetadata = new Set(options?.sparseProfile ? ['config.worktree', 'info/sparse-checkout'] : []);
   for (const entry of topEntries) {
     const lower = entry.name.toLowerCase();
     const isSparseConfig = Boolean(options?.sparseProfile)
@@ -488,6 +489,7 @@ export async function assertNoUncapturedGitDirState(
     if (isSparseConfig && options?.sparseProfile) {
       const configFailure = await verifySparseWorktreeConfig(gitDir, path.join(gitDir, entry.name), options.sparseProfile, fsOps);
       if (configFailure) return configFailure;
+      pendingSparseMetadata.delete('config.worktree');
       continue;
     }
     if (lower === 'merge_rr') {
@@ -533,6 +535,7 @@ export async function assertNoUncapturedGitDirState(
             }
             const rulesFailure = await verifySparseCheckoutRulesFile(full, options.sparseProfile, fsOps, ignoreCase);
             if (rulesFailure) return rulesFailure;
+            pendingSparseMetadata.delete('info/sparse-checkout');
             continue;
           }
           return fail(
@@ -548,6 +551,13 @@ export async function assertNoUncapturedGitDirState(
     }
   }
 
+  if (pendingSparseMetadata.size > 0) {
+    return fail(
+      'WORKTREE_UNSUPPORTED_STATE',
+      'uncaptured-git-state',
+      'Required sparse worktree metadata was not verified: ' + [...pendingSparseMetadata].join(', ') + '.',
+    );
+  }
   return null;
 }
 
