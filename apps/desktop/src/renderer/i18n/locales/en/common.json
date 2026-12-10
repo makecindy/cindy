@@ -1219,7 +1219,7 @@
       "scrollHint": "Scroll up or down in the selection, or choose Auto Scroll.",
       "recordHint": "Draw on the preview to annotate the recording.",
       "format": "Format",
-      "videoFormat": "Video (WebM)",
+      "videoFormat": "Video (MP4)",
       "prepareHint": "Starts after a 3-second countdown.",
       "countdown": "Recording starts in {{count}}",
       "systemAudio": "Speaker",

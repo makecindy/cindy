@@ -1207,7 +1207,7 @@
       "scrollHint": "在选区内向上或向下滚动，也可点击自动滚动",
       "recordHint": "在预览上绘制标注，标注会进入录像。",
       "format": "格式",
-      "videoFormat": "视频 (WebM)",
+      "videoFormat": "视频 (MP4)",
       "prepareHint": "点击开始后倒计时 3 秒。",
       "countdown": "{{count}} 秒后开始录制",
       "systemAudio": "扬声器",

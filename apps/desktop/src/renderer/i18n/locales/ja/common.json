@@ -1207,7 +1207,7 @@
       "scrollHint": "選択範囲内を上下にスクロールするか、自動スクロールを選択してください",
       "recordHint": "プレビューに描いた注釈は録画に含まれます。",
       "format": "形式",
-      "videoFormat": "動画 (WebM)",
+      "videoFormat": "動画 (MP4)",
       "prepareHint": "開始を押すと3秒後に録画します。",
       "countdown": "{{count}}秒後に録画開始",
       "systemAudio": "スピーカー",
