@@ -55,11 +55,14 @@ const PROFILE: HostIpcSchema = {
   },
 };
 
+const botId = { ...text, nonBlank: true, maxLength: 128 } as const;
+
 export const BOT_PROFILES_IPC: readonly HostIpcEntry[] = [
   {
     channel: 'local-db:bots:get', access: 'read', contractVersion: 1,
     audience: ['local'], sender: 'trusted-app-renderer',
-    params: [{ ...text, nonBlank: true, maxLength: 128 }], result: PROFILE,
+    params: [botId],
+    result: PROFILE,
   },
   {
     channel: 'local-db:bots:list', access: 'read', contractVersion: 1,

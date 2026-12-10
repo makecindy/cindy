@@ -12,7 +12,7 @@ import { resolveBotCanonicalSession } from '../../../desktop/src/main/maker-ipc/
 import { defaultBotWasOffered, provisionDefaultBot } from '../../../desktop/src/main/maker-ipc/botDefaultProvisioning.js';
 import { readBotReadStateSnapshotAt } from '../../../desktop/src/main/maker-ipc/botReadStateStoreCore.js';
 import { BOT_TEMPLATE_PRESET_AVATARS, CINDY_DEFAULT_IDENTITY } from '../../../desktop/src/shared/botTemplatePreset.js';
-import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { throwIpcError, requireString } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createHostCompanionProfileWriter, type HostCompanionProfilePorts } from './companion-local.js';
 
 function captureOwner(signal?: AbortSignal): BotDirectoryOwner {
@@ -97,15 +97,6 @@ export function createHostBotDirectory(ports: HostCompanionProfilePorts & {
 
   return {
     prepareDefault,
-    async get(id: string, ctx: HostIpcHandlerContext) {
-      const owner = captureOwner(ctx.signal);
-      const snapshot = getCurrentDbClientSnapshot();
-      ctx.registerReplyCheck?.(() => getCurrentDbClientSnapshot() === snapshot);
-      const [row] = await owner.client.drizzle.select().from(botProfiles).where(eq(botProfiles.id, id)).limit(1);
-      owner.assertCurrent();
-      if (!row) throwIpcError('NOT_FOUND', 'Bot does not exist');
-      return profileReader(owner)(row, null);
-    },
     async list(raw: unknown, ctx: HostIpcHandlerContext) {
       const owner = captureOwner(ctx.signal);
       const readRows = () => owner.client.drizzle.select().from(botProfiles).orderBy(desc(botProfiles.updatedAt));
@@ -129,6 +120,17 @@ export function createHostBotDirectory(ports: HostCompanionProfilePorts & {
       }
       owner.assertCurrent();
       return profiles;
+    },
+    async get(raw: unknown, ctx: HostIpcHandlerContext) {
+      const owner = captureOwner(ctx.signal);
+      const snapshot = getCurrentDbClientSnapshot();
+      ctx.registerReplyCheck?.(() => getCurrentDbClientSnapshot() === snapshot);
+      const botId = requireString(raw, 'botId');
+      const [row] = await owner.client.drizzle.select().from(botProfiles)
+        .where(eq(botProfiles.id, botId)).limit(1);
+      owner.assertCurrent();
+      if (!row) throwIpcError('NOT_FOUND', 'Bot 不存在');
+      return profileReader(owner)(row, null);
     },
     followScopes(ctx: HostIpcHandlerContext) {
       return listBotFollowScopes(captureOwner(ctx.signal));
