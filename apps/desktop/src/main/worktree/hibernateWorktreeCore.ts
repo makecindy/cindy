@@ -815,7 +815,7 @@ async function verifyLosslessWorktreeCoverageInternal(
     sparseProfile?: Pick<SparseWorktreeCheckoutProfile, 'sparsePaths' | 'ignoreCase'>;
     sparseBaselines?: readonly [head: string, indexTree: string];
   },
-): Promise<{ ok: true; diskEntries: Map<string, DiskEntry> } | HibernateFailureResult> {
+): Promise<{ ok: true; diskEntries: Map<string, DiskEntry>; sparseOmissions: string[] } | HibernateFailureResult> {
   const oidAlgorithm: 'sha1' | 'sha256' = oidLength === 64 ? 'sha256' : 'sha1';
   const checkPermissions = process.platform !== 'win32' && options?.checkPermissions === true;
   const [treeResult, diskResult] = await Promise.all([
@@ -871,6 +871,7 @@ async function verifyLosslessWorktreeCoverageInternal(
       }
     }
   }
+  const sparseOmissions: string[] = [];
   for (const relPath of treeEntries.keys()) {
     const present = diskEntries.has(relPath);
     const outsideCone = sparseMatcher && !isPathCoveredByConeSparsePathMatcher(relPath, sparseMatcher);
@@ -889,6 +890,7 @@ async function verifyLosslessWorktreeCoverageInternal(
         `Snapshot file "${relPath}" is missing on disk (sparse checkout or concurrent modification).`,
       );
     }
+    if (!present && !isRestore) sparseOmissions.push(relPath);
   }
 
   const regularPaths: string[] = [];
@@ -1016,7 +1018,7 @@ async function verifyLosslessWorktreeCoverageInternal(
     );
   }
 
-  return { ok: true, diskEntries };
+  return { ok: true, diskEntries, sparseOmissions };
 }
 
 export async function verifyLosslessWorktreeCoverage(
@@ -1732,6 +1734,16 @@ export async function hibernateManagedWorktreeWith(
                   'worktree-changed-before-removal',
                   'Worktree files changed right before removal; checkout preserved.',
                 );
+              }
+              if (recheckCoverage.sparseOmissions.length > 0) {
+                const currentSkipPaths = await readSkipWorktreePaths(meta.path);
+                if (recheckCoverage.sparseOmissions.some((relPath) => !currentSkipPaths.has(relPath))) {
+                  return fail(
+                    'WORKTREE_BUSY',
+                    'worktree-changed-before-removal',
+                    'Sparse index flags changed right before removal; worktree preserved.',
+                  );
+                }
               }
               return null;
             };

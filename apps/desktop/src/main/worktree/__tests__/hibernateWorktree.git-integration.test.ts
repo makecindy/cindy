@@ -38,6 +38,7 @@ import {
   type DiskEntry,
   type HibernateFsOps,
 } from '../hibernateWorktreeCore';
+import { loadLiveSessionPathKeys } from '../liveSessionRefs';
 import { newRecycleRecord, readRecycleRecord, writeRecycleRecord } from '../recycleJournal';
 import { recycleManagedWorktree } from '../managedRecycle';
 import { restoreRecordedWorktreeWith } from '../restoreRecoveryCore';
@@ -1459,5 +1460,76 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     expect(await fs.readFile(path.join(disabledConfigMeta.path, 'docs', 'sub', 'deep', 'doc.txt'), 'utf8')).toBe('doc\n');
     git(repoDir, 'config', 'extensions.worktreeConfig', 'true');
     expect(await preflightHibernateManagedWorktree(disabledConfigMeta, OWNER_ID, fs)).toEqual({ ok: true });
+  }, 20_000);
+
+  it('rechecks sparse omissions before removal and pinned Git metadata on restore retry', async () => {
+    const fixture = await createWorktreeFixture('sparse-transition');
+    const { repoDir, worktreePath, sessionId } = fixture;
+    await fs.mkdir(path.join(repoDir, '.cindy'));
+    await fs.writeFile(path.join(repoDir, '.cindy', 'worktree-profiles.json'), JSON.stringify({
+      schema_version: 1, profiles: { docs: { sparse_paths: ['docs'] } },
+    }));
+    const omittedPath = 'assets/omitted.txt';
+    const deletedPath = 'docs/sub/deleted.txt';
+    for (const relative of [omittedPath, deletedPath]) {
+      const full = path.join(worktreePath, relative);
+      await fs.mkdir(path.dirname(full), { recursive: true });
+      await fs.writeFile(full, 'original\n');
+    }
+    git(worktreePath, 'add', 'docs', 'assets');
+    git(worktreePath, 'commit', '-m', 'Add sparse transition fixture');
+    const meta = { ...fixture.meta, sparseProfile: 'docs' };
+    const profile = await requireWorktreeSparseProfile(repoDir, 'docs');
+    await configureWorktreeSparseProfile(worktreePath, profile);
+    git(worktreePath, 'sparse-checkout', 'reapply', '--no-sparse-index');
+    await store.set(sessionId, meta, undefined, { syncDb: false });
+    const gitDir = git(worktreePath, 'rev-parse', '--absolute-git-dir');
+    let changedSkipFlag = false;
+    const wrappedFs: HibernateFsOps = {
+      ...fs,
+      readdir: (async (...args: Parameters<typeof fs.readdir>) => {
+        if (!changedSkipFlag && path.relative(gitDir, String(args[0])) === ''
+          && (await readRecycleRecord(worktreePath, sessionId))?.phase === 'removing') {
+          git(worktreePath, 'update-index', '--no-skip-worktree', '--', omittedPath);
+          changedSkipFlag = true;
+        }
+        return (fs.readdir as (...input: Parameters<typeof fs.readdir>) => ReturnType<typeof fs.readdir>)(...args);
+      }) as HibernateFsOps['readdir'],
+    };
+    expect(await runHibernate(meta, undefined, wrappedFs)).toMatchObject({
+      ok: false, code: 'WORKTREE_BUSY', reason: 'worktree-changed-before-removal',
+    });
+    expect(changedSkipFlag).toBe(true);
+    expect(git(worktreePath, 'diff', '--name-status', '--', omittedPath)).toBe('D\t' + omittedPath);
+    expect(await readRecycleRecord(worktreePath, sessionId)).toBeNull();
+
+    git(worktreePath, 'update-index', '--skip-worktree', '--', omittedPath);
+    await fs.unlink(path.join(worktreePath, deletedPath));
+    await fs.rmdir(path.join(worktreePath, 'docs', 'sub'));
+    await fs.rmdir(path.join(worktreePath, 'docs'));
+    const hibernated = await runHibernate(meta);
+    expect(hibernated, JSON.stringify(hibernated)).toMatchObject({ ok: true });
+    vi.mocked(loadLiveSessionPathKeys).mockResolvedValueOnce(new Set()).mockResolvedValueOnce(null);
+    expect(await runRestore(sessionId, worktreePath)).toBe('references-unverified');
+    expect((await readRecycleRecord(worktreePath, sessionId))?.phase).toBe('restoring');
+    expect(git(worktreePath, 'sparse-checkout', 'list')).toBe('docs');
+
+    git(worktreePath, 'sparse-checkout', 'set', '--cone', 'docs/keep');
+    expect(await runRestore(sessionId, worktreePath)).toBe(false);
+    expect((await readRecycleRecord(worktreePath, sessionId))?.phase).toBe('restoring');
+
+    git(worktreePath, 'sparse-checkout', 'set', '--cone', 'docs');
+    await fs.rm(path.join(worktreePath, deletedPath), { force: true });
+    await fs.rmdir(path.join(worktreePath, 'docs', 'sub')).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    await fs.rmdir(path.join(worktreePath, 'docs')).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    git(worktreePath, 'config', '--worktree', 'lfs.fetchexclude', 'unexpected/**');
+    expect(await runRestore(sessionId, worktreePath)).toBe(false);
+    git(worktreePath, 'config', '--worktree', 'lfs.fetchexclude', '');
+    expect(await runRestore(sessionId, worktreePath)).toBe(true);
+    expect(git(worktreePath, 'diff', '--name-status', '--', deletedPath)).toBe('D\t' + deletedPath);
   }, 20_000);
 });
