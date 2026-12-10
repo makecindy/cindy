@@ -167,6 +167,7 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 - 代码包文档的入口由 `viewPackage` 描述（`format: 'tar+gzip'`、`ticket`、`entry`、`size`、`sha256`、`installSha256`）。`html` 为空，入口字节在包中。每次 `package-read` 携带 `viewId`、`ticket` 和按 64 KiB 对齐的 `offset`，返回 `offset` 和 Base64 数据 `data`；末块可短于 64 KiB。压缩后最多 4 MiB，包中文件最多 512 个、单个 4 MiB、总计 8 MiB。`package-ready` 使用同一 View 和票据复核挂载许可并释放宿主的临时包，缓存命中也复核。关闭沿用 `teardown` / `cancel-open`。
 - 票据仅绑定已授权的设备、任务和文档代次，60 秒失效。每次取块校验当前来源及批准版本，延迟发送继续复核，块结果不进完成缓存。只有验证整个包和接到挂载许可才可提供文件。远端的后台线程、WASM 执行和本机文件访问能力维持原边界。同账号中转保留既有通道及帧格式。由 remote daemon 代理的连接沿用原提示。
 - 执行端同一时间只处理并发送一个数据块，待当前块交付或超时后按查看设备轮转。双方把包块作为低优先级业务，发送前检查 socket 和前台积压，拥堵时带抖动退避。查看端在一次 15 秒的整包预算内，仅对 `BACKPRESSURE` 或读超时补试一次同一块。Agent-Net 自管会话不宣告代码包能力，换至该链路后，带旧能力的打开请求按普通打开处理，取块和挂载复核返回 `MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY`。旧端、授权失败及其余交互视图操作沿用原行为。
+- Desktop 查看端只在开关开启且建链回执声明 `view-package-v1` 时协商代码包。校验完整包后按执行设备、安装版本、入口及摘要复用内存缓存，并为每个 View 单独请求挂载许可。每个 View 沿用独立来源和既有帧校验；关闭、断链或宿主拒绝后不再提供该 View 的文件。原有单文件请求和未协商时的提示沿用旧行为。
 
 ## Android 16 实时更新（Live Updates）与进行中任务摘要
 
