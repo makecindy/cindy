@@ -294,13 +294,13 @@ async function verifySparseWorktreeConfig(
   }
   let stdout: string;
   try {
-    const result = await gitExec(["config", "--file", configPath, "--list", "-z"], gitDir);
+    const result = await gitExec(["--git-dir=.", "config", "--worktree", "--no-includes", "--list", "-z"], gitDir);
     stdout = result.stdout;
   } catch (error) {
     return fail(
       "WORKTREE_UNSUPPORTED_STATE",
       "uncaptured-git-state",
-      error instanceof Error ? error.message : "Unable to parse worktree config.worktree.",
+      error instanceof Error ? error.message : "Unable to read active worktree configuration.",
     );
   }
   const expectedExact = new Map<string, string>([

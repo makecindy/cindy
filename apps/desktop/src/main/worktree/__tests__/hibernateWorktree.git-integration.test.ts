@@ -1449,5 +1449,15 @@ describe('hibernateWorktreeCore real-Git integration', () => {
       expect(await runHibernate(meta)).toMatchObject(failure);
       expect(await fs.readFile(path.join(meta.path, 'docs', 'sub', 'deep', 'doc.txt'), 'utf8')).toBe('doc\n');
     }
+
+    const disabledConfigMeta = await mkSparse('sparse-disabled-worktree-config');
+    expect(await preflightHibernateManagedWorktree(disabledConfigMeta, OWNER_ID, fs)).toEqual({ ok: true });
+    git(repoDir, 'config', 'extensions.worktreeConfig', 'false');
+    const inactiveConfigFailure = { ok: false, code: 'WORKTREE_UNSUPPORTED_STATE', reason: 'uncaptured-git-state' };
+    expect(await preflightHibernateManagedWorktree(disabledConfigMeta, OWNER_ID, fs)).toMatchObject(inactiveConfigFailure);
+    expect(await runHibernate(disabledConfigMeta)).toMatchObject(inactiveConfigFailure);
+    expect(await fs.readFile(path.join(disabledConfigMeta.path, 'docs', 'sub', 'deep', 'doc.txt'), 'utf8')).toBe('doc\n');
+    git(repoDir, 'config', 'extensions.worktreeConfig', 'true');
+    expect(await preflightHibernateManagedWorktree(disabledConfigMeta, OWNER_ID, fs)).toEqual({ ok: true });
   }, 20_000);
 });
