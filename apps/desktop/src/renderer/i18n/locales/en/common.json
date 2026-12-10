@@ -457,6 +457,8 @@
     "connectionFailed": "Cannot connect to the sharing service or the host computer. Check your network and try again.",
     "requestTimedOut": "The request timed out. Check your network and the host computer’s connection, then try again.",
     "retry": "The action could not be completed. Try again later, or reopen the shared session if it keeps failing.",
+    "hostRemoteControlOff": "Remote control is turned off on the host’s computer, so this shared session can’t be opened right now. Turn on remote control in Settings > Remote Connection on that computer, then try again.",
+    "hostControlOffHere": "Control of the host’s computer is turned off on this computer. Allow it again in Settings > Remote Connection, then try again.",
     "upgrade": "Sharing requires updated clients and server.",
     "open": "Start Sharing",
     "host": "Host",
@@ -505,7 +507,11 @@
     "managementIntro": "Manage the sessions you share and join.",
     "returnToTasks": "Back to Sessions",
     "closeAllLabel": "Stop All Sharing",
-    "closeAllDescription": "Guests will lose access. Session history is kept."
+    "closeAllDescription": "Guests will lose access. Session history is kept.",
+    "guestDelegation": "Let Guests Delegate to Other Sessions",
+    "guestDelegationHint": "When on, while handling a guest’s message in a shared session, the Agent can also create sessions on this computer or message your existing sessions here and on your other devices. Applies only to sessions shared from this computer. Your own messages and scheduled runs aren’t affected.",
+    "guestDelegationSaveError": "Couldn’t save. Try again.",
+    "guestDelegationLoadError": "Couldn’t load this setting. Try again."
   },
   "providerShare": {
     "officialRelayNote": "Agent-Net shares use the relay specified in the invitation; legacy shares still use the Cindy relay.",

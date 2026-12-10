@@ -463,6 +463,8 @@
     "connectionFailed": "Não é possível ligar ao serviço de partilha ou ao computador anfitrião. Verifique a rede e tente novamente.",
     "requestTimedOut": "O pedido excedeu o tempo limite. Verifique a rede e a ligação do computador anfitrião e tente novamente.",
     "retry": "Não foi possível concluir a ação. Tente mais tarde ou reabra a tarefa partilhada se o problema persistir.",
+    "hostRemoteControlOff": "O controlo remoto está desativado no computador do anfitrião, por isso não é possível abrir esta tarefa partilhada agora. Ative o controlo remoto em Definições > Ligação remota nesse computador e tente novamente.",
+    "hostControlOffHere": "O controlo do computador do anfitrião está desativado neste computador. Permita-o novamente em Definições > Ligação remota e tente novamente.",
     "upgrade": "A partilha requer clientes e servidor atualizados.",
     "open": "Iniciar partilha",
     "host": "Anfitrião",
@@ -511,7 +513,11 @@
     "managementIntro": "Faça a gestão das tarefas que partilha e a que adere.",
     "returnToTasks": "Voltar às tarefas",
     "closeAllLabel": "Parar todas as partilhas",
-    "closeAllDescription": "Os convidados perderão o acesso. O histórico das tarefas é mantido."
+    "closeAllDescription": "Os convidados perderão o acesso. O histórico das tarefas é mantido.",
+    "guestDelegation": "Permitir que os convidados deleguem trabalho a outras tarefas",
+    "guestDelegationHint": "Quando ativado, ao processar mensagens enviadas por convidados numa tarefa partilhada, o Agent também pode criar tarefas neste computador ou enviar mensagens para as suas tarefas existentes neste computador e nos seus outros dispositivos. Aplica-se apenas a tarefas partilhadas a partir deste computador. As suas próprias mensagens e as tarefas agendadas não são afetadas.",
+    "guestDelegationSaveError": "Não foi possível guardar. Tente novamente.",
+    "guestDelegationLoadError": "Não foi possível carregar esta definição. Tente novamente."
   },
   "providerShare": {
     "officialRelayNote": "O Agent-Net usa o relay indicado no convite; as partilhas antigas continuam a usar o relay da Cindy.",

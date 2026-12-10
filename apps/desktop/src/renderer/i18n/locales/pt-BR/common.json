@@ -463,6 +463,8 @@
     "connectionFailed": "Não foi possível conectar ao serviço de compartilhamento ou ao computador do anfitrião. Verifique sua rede e tente novamente.",
     "requestTimedOut": "O tempo da solicitação esgotou. Verifique sua rede e a conexão do computador do anfitrião e tente novamente.",
     "retry": "Não foi possível concluir a ação. Tente novamente mais tarde ou reabra a tarefa compartilhada se o problema persistir.",
+    "hostRemoteControlOff": "O controle remoto está desativado no computador do anfitrião, então não é possível abrir esta tarefa compartilhada agora. Ative o controle remoto em Configurações > Conexão remota nesse computador e tente novamente.",
+    "hostControlOffHere": "O controle do computador do anfitrião está desativado neste computador. Permita-o novamente em Configurações > Conexão remota e tente novamente.",
     "upgrade": "O compartilhamento exige clientes e servidor atualizados.",
     "open": "Iniciar compartilhamento",
     "host": "Anfitrião",
@@ -511,7 +513,11 @@
     "managementIntro": "Gerencie as tarefas que você compartilha e das quais participa.",
     "returnToTasks": "Voltar às tarefas",
     "closeAllLabel": "Parar todos os compartilhamentos",
-    "closeAllDescription": "Os convidados perderão o acesso. O histórico das tarefas será mantido."
+    "closeAllDescription": "Os convidados perderão o acesso. O histórico das tarefas será mantido.",
+    "guestDelegation": "Permitir que convidados deleguem trabalho a outras tarefas",
+    "guestDelegationHint": "Quando ativado, ao processar mensagens enviadas por convidados em uma tarefa compartilhada, o Agent também pode criar tarefas neste computador ou enviar mensagens para suas tarefas existentes neste computador e em seus outros dispositivos. Vale apenas para tarefas compartilhadas a partir deste computador. Suas próprias mensagens e as tarefas agendadas não são afetadas.",
+    "guestDelegationSaveError": "Não foi possível salvar. Tente novamente.",
+    "guestDelegationLoadError": "Não foi possível carregar esta configuração. Tente novamente."
   },
   "providerShare": {
     "officialRelayNote": "O Agent-Net usa o relay indicado no convite; os compartilhamentos antigos continuam usando o relay da Cindy.",

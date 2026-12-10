@@ -457,6 +457,8 @@
     "connectionFailed": "Keine Verbindung zum Freigabedienst oder zum Computer des Hosts möglich. Prüfe dein Netzwerk und versuche es erneut.",
     "requestTimedOut": "Zeitüberschreitung bei der Anfrage. Prüfe dein Netzwerk und die Verbindung des Host-Computers und versuche es erneut.",
     "retry": "Die Aktion konnte nicht abgeschlossen werden. Versuche es später erneut oder öffne die geteilte Aufgabe erneut, falls der Fehler weiterhin auftritt.",
+    "hostRemoteControlOff": "Auf dem Computer, auf dem diese geteilte Aufgabe läuft, ist die Fernsteuerung ausgeschaltet, daher lässt sie sich gerade nicht öffnen. Schalte die Fernsteuerung dort unter Einstellungen > Remote-Verbindung ein und versuche es dann erneut.",
+    "hostControlOffHere": "Die Steuerung des Computers, auf dem diese geteilte Aufgabe läuft, ist auf diesem Computer deaktiviert. Erlaube sie unter Einstellungen > Remote-Verbindung wieder und versuche es dann erneut.",
     "upgrade": "Zum Teilen müssen Clients und Server aktualisiert sein.",
     "open": "Freigabe starten",
     "host": "Host",
@@ -505,7 +507,11 @@
     "managementIntro": "Verwalte Aufgaben, die du teilst und denen du beitrittst.",
     "returnToTasks": "Zurück zu Aufgaben",
     "closeAllLabel": "Alle Freigaben beenden",
-    "closeAllDescription": "Gäste verlieren den Zugriff. Der Aufgabenverlauf bleibt erhalten."
+    "closeAllDescription": "Gäste verlieren den Zugriff. Der Aufgabenverlauf bleibt erhalten.",
+    "guestDelegation": "Gästen erlauben, Arbeit an andere Aufgaben zu delegieren",
+    "guestDelegationHint": "Wenn aktiviert, kann der Agent bei Nachrichten, die Gäste in einer geteilten Aufgabe senden, auch auf diesem Computer neue Aufgaben erstellen oder deinen bestehenden Aufgaben auf diesem Computer und deinen anderen Geräten Nachrichten senden. Gilt nur für Aufgaben, die von diesem Computer aus geteilt werden. Deine eigenen Nachrichten und geplanten Aufgaben sind nicht betroffen.",
+    "guestDelegationSaveError": "Speichern fehlgeschlagen. Versuche es erneut.",
+    "guestDelegationLoadError": "Einstellung konnte nicht geladen werden. Versuche es erneut."
   },
   "providerShare": {
     "officialRelayNote": "Agent-Net-Freigaben verwenden das Relay der Einladung; ältere Freigaben verwenden weiterhin das Cindy-Relay.",
