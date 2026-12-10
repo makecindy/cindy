@@ -169,7 +169,6 @@ describe('openBotGlanceTab', () => {
     const ensurePromise = ensureBotGlanceOverviewTab({
       sessionId: 'partner-race',
       bot,
-      cloudHome: false,
     });
 
     await openBotGlanceTab({
@@ -196,7 +195,6 @@ describe('openBotGlanceTab', () => {
     const createdId = await ensureBotGlanceOverviewTab({
       sessionId: 'partner-empty',
       bot,
-      cloudHome: false,
     });
 
     expect(createdId).toBe('bot-glance-partner-empty');
@@ -207,6 +205,18 @@ describe('openBotGlanceTab', () => {
     });
     expect(mocks.setActiveGlobalTabId).not.toHaveBeenCalled();
     expect(mocks.requestRightSidebarVisibility).not.toHaveBeenCalled();
+  });
+
+  it('leaves cloudHome unset on automatic overview creation so the live snapshot can resolve it', async () => {
+    mocks.buckets.set('partner-cloud', { hydrated: true, tabs: [], activeTabId: null });
+
+    const createdId = await ensureBotGlanceOverviewTab({
+      sessionId: 'partner-cloud',
+      bot,
+    });
+
+    expect(createdId).toBe('bot-glance-partner-cloud');
+    expect(mocks.buckets.get('partner-cloud')?.tabs[0]?.state).not.toHaveProperty('cloudHome');
   });
 
   it('preserves existing tabs when ensureBotGlanceOverviewTab runs for a partner with tabs', async () => {
@@ -246,7 +256,6 @@ describe('openBotGlanceTab', () => {
     const poppedCreated = await ensureBotGlanceOverviewTab({
       sessionId: 'partner-popped',
       bot,
-      cloudHome: false,
     });
     expect(poppedCreated).toBe('bot-glance-partner-popped');
     expect(
@@ -265,7 +274,6 @@ describe('openBotGlanceTab', () => {
     const unavailableCreated = await ensureBotGlanceOverviewTab({
       sessionId: 'partner-unavailable',
       bot,
-      cloudHome: false,
       availabilityInput: {
         remoteHostId: null,
         deviceLinkDeviceId: null,

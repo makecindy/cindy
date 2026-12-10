@@ -507,8 +507,8 @@ export function BotGlanceButton({
     () => null,
   );
   const ensuredSessionRef = useRef<string | null>(null);
-  const botIdentityRef = useRef({ bot, cloudHome });
-  botIdentityRef.current = { bot, cloudHome };
+  const botIdentityRef = useRef(bot);
+  botIdentityRef.current = bot;
   useEffect(() => {
     if (!rightSidebarHost || rightSidebarDetached || rightSidebarCollapsed || !sessionId) {
       if (rightSidebarCollapsed || rightSidebarDetached) ensuredSessionRef.current = null;
@@ -516,12 +516,11 @@ export function BotGlanceButton({
     }
     if (ensuredSessionRef.current === sessionId) return;
     ensuredSessionRef.current = sessionId;
-    const { bot: currentBot, cloudHome: currentCloudHome } = botIdentityRef.current;
+    const currentBot = botIdentityRef.current;
     const availabilityInput = rightSidebarHost.getTabAvailabilityInput?.(sessionId) ?? undefined;
     void ensureBotGlanceOverviewTab({
       sessionId,
       bot: currentBot,
-      cloudHome: currentCloudHome,
       ...(availabilityInput ? { availabilityInput } : {}),
     });
   }, [rightSidebarCollapsed, rightSidebarDetached, rightSidebarHost, sessionId]);

@@ -231,7 +231,6 @@ describe('BotGlanceButton', () => {
       await waitFor(() => expect(ensureSpy).toHaveBeenCalledExactlyOnceWith({
         sessionId: 'chat-a',
         bot: partnerA,
-        cloudHome: false,
       }));
 
       view.rerender(<BotGlanceButton bot={partnerB} cloudHome={false} rightSidebarHost={host} />);
@@ -239,7 +238,6 @@ describe('BotGlanceButton', () => {
       expect(ensureSpy).toHaveBeenLastCalledWith({
         sessionId: 'chat-b',
         bot: partnerB,
-        cloudHome: false,
       });
 
       detached = true;

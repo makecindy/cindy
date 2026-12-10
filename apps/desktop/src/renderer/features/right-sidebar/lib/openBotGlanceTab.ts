@@ -193,7 +193,10 @@ function hasRenderableAttachedSessionTab(
 }
 
 export interface EnsureBotGlanceOverviewTabOptions
-  extends Omit<OpenBotGlanceTabOptions, 'selectedTaskId' | 'selectedTaskDeviceId' | 'userInitiated'> {
+  extends Omit<
+    OpenBotGlanceTabOptions,
+    'selectedTaskId' | 'selectedTaskDeviceId' | 'userInitiated' | 'cloudHome'
+  > {
   availabilityInput?: {
     remoteHostId: string | null;
     deviceLinkDeviceId?: string | null;
@@ -204,7 +207,7 @@ export interface EnsureBotGlanceOverviewTabOptions
 export async function ensureBotGlanceOverviewTab(
   opts: EnsureBotGlanceOverviewTabOptions,
 ): Promise<string | null> {
-  const { sessionId, bot, cloudHome, availabilityInput } = opts;
+  const { sessionId, bot, availabilityInput } = opts;
   if (!sessionId) return null;
   const bucketBefore = getBucket(sessionId);
   if (!bucketBefore.hydrated) {
@@ -229,7 +232,6 @@ export async function ensureBotGlanceOverviewTab(
     deviceName: bot.deviceName,
     avatar: bot.avatar,
     avatarColor: bot.avatarColor,
-    ...(cloudHome !== undefined ? { cloudHome } : {}),
     activeSubTab: 'overview',
     selectedTaskId: null,
     selectedTaskDeviceId: null,
