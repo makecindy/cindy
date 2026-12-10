@@ -15,13 +15,27 @@ const Context = createContext<{
   release(owner: string): void;
 } | null>(null);
 
+function sameFloatingProps(left: FloatingProps, right: FloatingProps): boolean {
+  const leftKeys = Object.keys(left) as Array<keyof FloatingProps>;
+  const rightKeys = Object.keys(right) as Array<keyof FloatingProps>;
+  if (leftKeys.length !== rightKeys.length) return false;
+  for (const key of leftKeys) {
+    if (!Object.prototype.hasOwnProperty.call(right, key) || !Object.is(left[key], right[key])) return false;
+  }
+  return true;
+}
+
 export function SessionTaskDrawerProvider({ enabled, focused, windowHeight, topInset, floatingWidth, column, children }: {
   enabled: boolean; focused: boolean; windowHeight: number; topInset: number; floatingWidth: number;
   column: ReactElement<DrawerProps>; children: ReactNode;
 }) {
   const shared = enabled && !!NativeTaskDrawerHost && !!NativeHistorySlot;
   const [entry, setEntry] = useState<Entry | null>(null);
-  const publish = useCallback((next: Entry) => setEntry(next), []);
+  const publish = useCallback((next: Entry) => setEntry(current => (
+    current && current.owner === next.owner && sameFloatingProps(current.props, next.props)
+      ? current
+      : next
+  )), []);
   const release = useCallback((owner: string) => setEntry(current => current?.owner === owner ? null : current), []);
   const context = useMemo(() => ({ publish, release }), [publish, release]);
   const floating = shared && entry && !column.props.persistent
