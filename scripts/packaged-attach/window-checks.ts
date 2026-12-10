@@ -1,14 +1,60 @@
 import assert from 'node:assert/strict';
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { until } from './run-dir.mts';
 import type { Message, Projection } from './renderer.ts';
 
-export function samePath(actual: string, expected: string) {
-  const canonical = (value: string) => { try { return realpathSync.native(value); } catch { return path.resolve(value); } };
+export function samePath(actual: string, expected: string, platform: NodeJS.Platform = process.platform) {
+  const isWin = platform === 'win32';
+  const pathApi = isWin ? path.win32 : path.posix;
+  const canonical = (value: string) => {
+    if (platform === process.platform) {
+      try { return { real: true, value: realpathSync.native(value) }; } catch {}
+    }
+    return { real: false, value: pathApi.resolve(value) };
+  };
   const left = canonical(actual);
   const right = canonical(expected);
-  return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right;
+  if (left.real !== right.real) return false;
+  return isWin ? left.value.toLowerCase() === right.value.toLowerCase() : left.value === right.value;
+}
+
+const PACKAGED_MAIN_RENDERER_SEGMENTS = ['.vite', 'renderer', 'main_window', 'index.html'] as const;
+
+export function isPackagedMainRendererUrl(
+  rawUrl: string,
+  resourcesDir: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (!resourcesDir) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'file:' || parsed.search || rawUrl.split('#', 1)[0].includes('?')) {
+    return false;
+  }
+  const isWin = platform === 'win32';
+  let filePath: string;
+  try {
+    filePath = fileURLToPath(parsed, { windows: isWin });
+  } catch {
+    return false;
+  }
+  const pathApi = isWin ? path.win32 : path.posix;
+  const entrySuffix = pathApi.sep + PACKAGED_MAIN_RENDERER_SEGMENTS.join(pathApi.sep);
+  const matched = isWin
+    ? filePath.toLowerCase().endsWith(entrySuffix.toLowerCase())
+    : filePath.endsWith(entrySuffix);
+  if (!matched) return false;
+  const candidateAsar = filePath.slice(0, filePath.length - entrySuffix.length);
+  if (!candidateAsar || candidateAsar.endsWith(pathApi.sep) || candidateAsar.endsWith('/')) {
+    return false;
+  }
+  return samePath(candidateAsar, pathApi.join(resourcesDir, 'app.asar'), platform);
 }
 
 type SseFrame = { type?: string; sessionId?: string; id?: string; patch?: { title?: string };

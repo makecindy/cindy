@@ -6,14 +6,13 @@ import { copyFile, mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import path from 'node:path';
 import { once } from 'node:events';
 import { createServer, type AddressInfo } from 'node:net';
-import { fileURLToPath } from 'node:url';
 import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
 import { closeAttachedWindow, closeBrowser, DEFAULT_BROWSER_CLOSE_MS, readBrowserProcessPid, type PendingDesktop } from './pending-desktop.ts';
 import { chromium } from 'playwright-core';
 import { verifyDesktopPackage } from '../../apps/desktop/scripts/desktop-package-ci.mts';
 import { listProcesses, readProcessIdentity } from '../../apps/host/scripts/host-package-launch.ts';
 import { handoffElectronArgs } from '../shared/desktop-handoff-test.mjs';
-import { checkWriterFiles, samePath, writerDescendants } from './window-checks.ts';
+import { checkWriterFiles, isPackagedMainRendererUrl, samePath, writerDescendants } from './window-checks.ts';
 import { appendTimeline, assertRunAllowed, fail, until } from './run-dir.mts';
 
 export function windowPreflight(env: NodeJS.ProcessEnv) {
@@ -82,12 +81,8 @@ export async function launchWindow(pkg: Awaited<ReturnType<typeof prepareWindow>
       assert.ok(pid && pid === child.pid, 'A1 CDP belongs to the launched Desktop');
       const identity = readProcessIdentity(pid);
       assert.ok(identity && samePath(identity.executable, pkg.executable), 'A1 verified Desktop executable');
-      const rendererEntry = path.join(pkg.root, 'main_window', 'index.html');
-      const page = await running(until('packaged main renderer', deadline, () => browser.contexts().flatMap(c => c.pages()).find(page => {
-        if (!page.url().startsWith('file:')) return false;
-        const file = fileURLToPath(page.url());
-        return samePath(file, rendererEntry) && !new URL(page.url()).search;
-      })));
+      const page = await running(until('packaged main renderer', deadline, () =>
+        browser.contexts().flatMap(c => c.pages()).find(page => isPackagedMainRendererUrl(page.url(), pkg.resources))));
       await page.waitForFunction(() => !!window.electronAPI?.hostClientMode, undefined, { timeout: Math.max(1, deadline - Date.now()) });
       await page.evaluate(() => {
         window.attachEvents = [];

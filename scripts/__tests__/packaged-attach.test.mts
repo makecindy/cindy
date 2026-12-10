@@ -4,11 +4,11 @@ import { once } from 'node:events';
 import { closeAttachedWindow, closeBrowser, DEFAULT_BROWSER_CLOSE_MS, PendingDesktop, readBrowserProcessPid } from '../packaged-attach/pending-desktop.ts';
 import { request } from 'node:https';
 import { realpathSync } from 'node:fs';
-import { mkdtemp, readdir, readFile, realpath, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { pickArchive } from '../packaged-attach/artifacts.mts';
 import { parseDriverArgs } from '../packaged-attach/driver.mts';
@@ -16,7 +16,7 @@ import { latestTurn, startAuthFixture, startModelFixture, writeEndpointManifest,
 import { readEventFrames, spawnWithHostLog } from '../packaged-attach/host.mts';
 import { checkCounts, countReplies, Latch, replyText, taskInput } from '../packaged-attach/latch.mts';
 import { assertRunAllowed, claimRunDir, EXIT, exitCodeOf, settleExit, until, writeJsonAtomic } from '../packaged-attach/run-dir.mts';
-import { checkHostIdentity, checkRetainedMessages, checkStaleSubscription, checkWriterFiles, compareSnapshot, privateTerminalExit, samePath, triggerPrivateTerminal, windowCoverage, writerDescendants } from '../packaged-attach/window-checks.ts';
+import { checkHostIdentity, checkRetainedMessages, checkStaleSubscription, checkWriterFiles, compareSnapshot, isPackagedMainRendererUrl, privateTerminalExit, samePath, triggerPrivateTerminal, windowCoverage, writerDescendants } from '../packaged-attach/window-checks.ts';
 import { listProcesses, parsePosixProcessList, readProcessIdentity } from '../../apps/host/scripts/host-package-launch.ts';
 import { isolatedEnv } from '../shared/packaged-env.mts';
 
@@ -261,11 +261,99 @@ test('non-JSON and keepalive SSE frames are skipped instead of failing the wait'
   assert.ok(!privateTerminalExit('id: 38\ndata: [DONE]\n\n', 'a', 'x', 2, 37));
 });
 
-test('window path comparison canonicalizes redundant segments and rejects foreign files', () => {
-  const entry = path.join(os.tmpdir(), 'cindy-window-entry.html');
-  assert.ok(samePath(path.join(os.tmpdir(), 'nested', '..', 'cindy-window-entry.html'), entry));
-  assert.ok(samePath(entry, entry));
-  assert.ok(!samePath(path.join(os.tmpdir(), 'cindy-window-entry.html.other'), entry));
+test('window path comparison canonicalizes symlinks, rejects real-vs-missing and foreign files, and handles Windows case', async () => {
+  await withTemp(async dir => {
+    const realRoot = path.join(dir, 'real root');
+    const aliasRoot = path.join(dir, 'alias root');
+    await mkdir(realRoot, { recursive: true });
+    await symlink(realRoot, aliasRoot, process.platform === 'win32' ? 'junction' : 'dir');
+    const target = path.join(realRoot, 'Cindy');
+    const foreign = path.join(realRoot, 'Other');
+    await writeFile(target, 'exe');
+    await writeFile(foreign, 'other');
+
+    assert.ok(samePath(path.join(aliasRoot, 'Cindy'), target));
+    assert.ok(samePath(target, path.join(aliasRoot, 'Cindy')));
+    assert.ok(!samePath(foreign, target));
+    assert.ok(!samePath(path.join(realRoot, 'missing-exe'), target));
+    if (process.platform !== 'win32') {
+      assert.ok(!samePath(`${realRoot}/missing/../Cindy`, target));
+    }
+    assert.ok(!samePath(path.join(realRoot, 'Cindy.other'), target));
+
+    const nonexistent = path.join(realRoot, 'absent.html');
+    assert.ok(samePath(`${realRoot}${path.sep}nested${path.sep}..${path.sep}absent.html`, nonexistent));
+    assert.ok(!samePath(path.join(realRoot, 'absent.html.other'), nonexistent));
+  });
+
+  assert.ok(samePath('c:/Users/Runner/Cindy.exe', 'C:\\users\\runner\\cindy.exe', 'win32'));
+  assert.ok(!samePath('c:\\Users\\Runner\\Cindy.exe', 'D:\\Users\\Runner\\Cindy.exe', 'win32'));
+});
+
+test('packaged main renderer URL matches verified app.asar entry across platforms, symlinks, and hash routes', async () => {
+  await withTemp(async dir => {
+    const realBase = path.join(dir, 'desktop package real');
+    const aliasBase = path.join(dir, 'desktop package alias');
+    const foreignBase = path.join(dir, 'desktop package foreign');
+    const foreignAlias = path.join(dir, 'desktop package foreign alias');
+    await mkdir(realBase, { recursive: true });
+    await mkdir(foreignBase, { recursive: true });
+    await symlink(realBase, aliasBase, process.platform === 'win32' ? 'junction' : 'dir');
+    await symlink(foreignBase, foreignAlias, process.platform === 'win32' ? 'junction' : 'dir');
+
+    for (const resourcesRel of [
+      ['cindy-desktop-0.0.1-darwin-arm64-global', 'Cindy.app', 'Contents', 'Resources'],
+      ['cindy-desktop-0.0.1-linux-x64-global', 'resources'],
+    ]) {
+      const pkgRoot = path.join(realBase, resourcesRel[0]);
+      const realResources = path.join(realBase, ...resourcesRel);
+      const aliasResources = path.join(aliasBase, ...resourcesRel);
+      const foreignResources = path.join(foreignBase, ...resourcesRel);
+      const foreignAliasResources = path.join(foreignAlias, ...resourcesRel);
+      await mkdir(realResources, { recursive: true });
+      await mkdir(foreignResources, { recursive: true });
+      await writeFile(path.join(realResources, 'app.asar'), 'asar');
+      await writeFile(path.join(foreignResources, 'app.asar'), 'foreign-asar');
+
+      const entryUrl = (baseDir: string, ...segments: string[]) =>
+        pathToFileURL(path.join(baseDir, ...segments)).href;
+      const realEntry = entryUrl(realResources, 'app.asar', '.vite', 'renderer', 'main_window', 'index.html');
+      const aliasEntry = entryUrl(aliasResources, 'app.asar', '.vite', 'renderer', 'main_window', 'index.html');
+
+      assert.ok(isPackagedMainRendererUrl(realEntry, realResources));
+      assert.ok(isPackagedMainRendererUrl(realEntry, aliasResources));
+      assert.ok(isPackagedMainRendererUrl(aliasEntry, realResources));
+      assert.ok(isPackagedMainRendererUrl(`${realEntry}#/`, aliasResources));
+      assert.ok(isPackagedMainRendererUrl(`${aliasEntry}#/sessions/42?tab=files`, realResources));
+
+      assert.ok(!isPackagedMainRendererUrl(`${realEntry}?view=voice-input-overlay`, realResources));
+      assert.ok(!isPackagedMainRendererUrl(`${realEntry}?view=right-sidebar#/panel`, realResources));
+      assert.ok(!isPackagedMainRendererUrl(`${realEntry}?`, realResources));
+      assert.ok(!isPackagedMainRendererUrl(entryUrl(pkgRoot, 'main_window', 'index.html'), realResources));
+      assert.ok(!isPackagedMainRendererUrl(entryUrl(realResources, '.vite', 'renderer', 'main_window', 'index.html'), realResources));
+      assert.ok(!isPackagedMainRendererUrl(entryUrl(realResources, 'app.asar.unpacked', '.vite', 'renderer', 'main_window', 'index.html'), realResources));
+      assert.ok(!isPackagedMainRendererUrl(entryUrl(realResources, 'app.asar', '.vite', 'renderer', 'desktop_capture', 'index.html'), realResources));
+      assert.ok(!isPackagedMainRendererUrl(entryUrl(realResources, 'app.asar', '.vite', 'renderer', 'main_window', 'index.html.other'), realResources));
+      assert.ok(!isPackagedMainRendererUrl(entryUrl(realResources, 'app.asar', 'extra', '.vite', 'renderer', 'main_window', 'index.html'), realResources));
+      assert.ok(!isPackagedMainRendererUrl(realEntry.replace('/app.asar/.vite/', '/app.asar//.vite/'), realResources));
+      assert.ok(!isPackagedMainRendererUrl(entryUrl(foreignResources, 'app.asar', '.vite', 'renderer', 'main_window', 'index.html'), realResources));
+      assert.ok(!isPackagedMainRendererUrl(entryUrl(foreignAliasResources, 'app.asar', '.vite', 'renderer', 'main_window', 'index.html'), realResources));
+      assert.ok(!isPackagedMainRendererUrl('http://127.0.0.1:5173/index.html', realResources));
+      assert.ok(!isPackagedMainRendererUrl('devtools://devtools/bundled/inspector.html', realResources));
+      assert.ok(!isPackagedMainRendererUrl('about:blank', realResources));
+      assert.ok(!isPackagedMainRendererUrl('not-a-url', realResources));
+      assert.ok(!isPackagedMainRendererUrl(realEntry, ''));
+    }
+  });
+
+  const winResources = 'D:\\a\\_temp\\desktop package 1\\cindy-desktop-0.0.1-win32-x64-global\\resources';
+  const winEntry = 'file:///d:/a/_temp/desktop%20package%201/cindy-desktop-0.0.1-win32-x64-global/Resources/APP.ASAR/.vite/renderer/main_window/index.html';
+  assert.ok(isPackagedMainRendererUrl(winEntry, winResources, 'win32'));
+  assert.ok(isPackagedMainRendererUrl(`${winEntry}#/sessions/9`, winResources, 'win32'));
+  assert.ok(!isPackagedMainRendererUrl(`${winEntry}?view=overlay`, winResources, 'win32'));
+  assert.ok(!isPackagedMainRendererUrl('file:///d:/a/_temp/desktop%20package%201/cindy-desktop-0.0.1-win32-x64-global/main_window/index.html', winResources, 'win32'));
+  assert.ok(!isPackagedMainRendererUrl('file:///e:/a/_temp/desktop%20package%201/cindy-desktop-0.0.1-win32-x64-global/resources/app.asar/.vite/renderer/main_window/index.html', winResources, 'win32'));
+  assert.ok(!isPackagedMainRendererUrl('file:///d:/a/_temp/desktop%20package%201/cindy-desktop-0.0.1-win32-x64-global/resources/app.asar/.vite/renderer/other/index.html', winResources, 'win32'));
 });
 
 test('an early EOF on the stale subscription cannot authorize the private terminal trigger', async () => {
