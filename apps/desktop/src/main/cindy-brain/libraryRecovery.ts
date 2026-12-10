@@ -389,8 +389,7 @@ async function executeLocked(deps: RecoveryPorts, view: View, ownerScopeKey: str
       };
       await planStaging('displaced',newStaging,stagingTrash,to,displacedIdentity,next,saved);
       await planStaging('source',oldStaging,newStaging,from,sourceIdentity,old,next);
-      if (next && !equal(next,sourceIdentity) && !equal(next,displacedIdentity) &&
-        (sourceIdentity || !displacedIdentity || !previous)) {
+      if (next && !equal(next,sourceIdentity) && !equal(next,displacedIdentity)) {
         throw occupiedRecoveryDestination();
       }
       if (stagingMoves.length) {

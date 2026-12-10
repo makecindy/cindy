@@ -587,6 +587,20 @@ test('a failed staging close keeps the actual store and both gates for retry', a
   assert.throws(() => hold.release(), /expired/);
 });
 
+test('a retired same-generation hold releases its slot for the next maintenance', async t => {
+  const f = await installation(t);
+  const desktop = createLibraryDrainEndpoint(f.deps, atGeneration);
+  const host = createLibraryDrainEndpoint(f.deps, atGeneration);
+  const operationHere = { ...operation, ids: [f.id] };
+  const first = holdBothLibrarySlots(operationHere, desktop, host);
+  await first.drain();
+  first.retire();
+  assert.equal((await desktop.library(f.id, { op: 'staging.list' })).ok, true);
+  const next = holdBothLibrarySlots(operationHere, desktop, host);
+  await next.drain();
+  next.release();
+});
+
 test('a failed strict close of an active upload blocks both drain and writes until retry', async t => {
   const f = await routed(t);
   const started = await f.endpoint.library(f.id, { op: 'writeBegin', path: 'stream.bin', totalBytes: 1 });
@@ -1629,6 +1643,41 @@ for (const mode of ['local','cloud']) {
       assert.deepEqual(fs.readFileSync(path.join(destination,'tasks',stagingId,'blob.bin')),content);
     });
   }
+}
+
+for (const mode of ['local','cloud'] as const) {
+  test('recovery rejects a foreign staging root after a prior receipt: ' + mode, async t => {
+    const { deps, fixture, destination, displaced, displacedId, exactSource, request, operationId, write } =
+      await stagedDefaultRecovery(t,mode,'displaced');
+    assert.ok(displacedId);
+    assert.equal(deps.operations.accept(operationId,request),'execute');
+    write(exactSource);
+    const rename = fs.promises.rename;
+    let failPublish = true;
+    const failure = Object.assign(new Error('fixture publication failure'),{ code: 'EACCES' });
+    const replace = t.mock.method(fs.promises,'rename',async (...args: Parameters<typeof rename>) => {
+      if (failPublish && args[1] === displaced) { failPublish = false; throw failure; }
+      return rename(...args);
+    });
+    const finish = async () => beginLibraryRecovery(deps,await discoverLibraryRecovery(deps))!.finish();
+    try {
+      await assert.rejects(finish(),error => (error as NodeJS.ErrnoException).code === 'EACCES');
+    } finally { replace.mock.restore(); }
+    const view = await discoverLibraryRecovery(deps);
+    assert.ok(deps.operations.recovery(view.reattachStamp!),'prior recovery row must survive the failed publication');
+    fs.mkdirSync(destination,{ recursive: true });
+    fs.writeFileSync(path.join(destination,'foreign.bin'),content);
+    const before = recoveryDiskSnapshot(fixture.root);
+    await assert.rejects(finish(),/destination already exists/);
+    assert.deepEqual(recoveryDiskSnapshot(fixture.root),before);
+    assert.equal(deps.operations.getOutcome(operationId,request),'unknown');
+    assert.ok(fs.existsSync(deps.reattachFile));
+    assert.deepEqual(fs.readFileSync(path.join(destination,'foreign.bin')),content);
+    fs.rmSync(destination,{ recursive: true, force: true });
+    assert.equal(await finish(),operationId);
+    assert.equal(fs.existsSync(destination),false);
+    assert.deepEqual(fs.readFileSync(path.join(displaced,'tasks',displacedId,'blob.bin')),content);
+  });
 }
 
 test('recovery refuses blob-only staging without changing the profile', async t => {

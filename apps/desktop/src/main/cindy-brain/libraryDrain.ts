@@ -22,8 +22,12 @@ export function createLibraryDrainEndpoint(deps: GhostLibrarySlotDeps & { window
   const issuer = windows ?? deps.windowManager;
   const held = new Map<string, { generation: number; retired: boolean; barrier?: Promise<void> }>();
   const pending = new Map<string, Set<Promise<unknown>>>();
+  const liveHold = (id: string) => {
+    const entry = held.get(id);
+    return entry && !entry.retired ? entry : undefined;
+  };
   const assertAdmitted = (id: string) => {
-    if (held.has(id)) throw new Error('Library is held for maintenance');
+    if (liveHold(id)) throw new Error('Library is held for maintenance');
   };
   const slot = new GhostLibrarySlot({ ...deps, assertAdmitted, routedWindows: true,
     invalidateLibraryReadonly: issuer ? sessionId => {
@@ -46,14 +50,11 @@ export function createLibraryDrainEndpoint(deps: GhostLibrarySlotDeps & { window
   }
   function checkAvailable(op: LibraryMaintenance) {
     if (!op.operationId || !op.ids.length || !isCurrent(op.generation)) throw new Error('Invalid library maintenance');
-    for (const id of op.ids) {
-      const existing = held.get(id);
-      if (existing && (!existing.retired || existing.generation === op.generation)) assertAdmitted(id);
-    }
+    for (const id of op.ids) if (liveHold(id)) assertAdmitted(id);
   }
   return {
     async library(id: string, payload: unknown, window?: AuthorizedLibraryWindow) {
-      if (held.has(id)) return { ok: false as const, errorCode: 'LIBRARY_UNAVAILABLE' as const, message: '资料库正在维护' };
+      if (liveHold(id)) return { ok: false as const, errorCode: 'LIBRARY_UNAVAILABLE' as const, message: '资料库正在维护' };
       return run(id, () => slot.handleLibraryRequest(id, payload, issuer && window?.isIssuedBy(issuer) ? window : undefined));
     },
     async importStream(id: string, input: Parameters<GhostLibrarySlot['importStream']>[1]) {
@@ -100,6 +101,9 @@ export function createLibraryDrainEndpoint(deps: GhostLibrarySlotDeps & { window
         retire() {
           token.retired = true;
           token.barrier = closing?.catch(() => {}) ?? inheritedClose;
+          const barrier = token.barrier;
+          const settle = () => { for (const id of ids) if (held.get(id) === token) held.delete(id); };
+          if (barrier) void Promise.resolve(barrier).then(settle, settle); else settle();
         },
         assertDrained() {
           assertHeld();
