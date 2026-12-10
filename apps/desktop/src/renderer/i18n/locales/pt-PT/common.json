@@ -5160,7 +5160,14 @@
           "writeFailed": "Não foi possível guardar onde este fornecedor é executado. Tente novamente."
         },
         "sameAccountConnections": "Ligações guardadas desta conta",
-        "sameAccountConnectionsHint": "A conta aparece apenas uma vez. Escolher uma ligação altera apenas as definições a gerir; as tarefas existentes mantêm a sua ligação."
+        "sameAccountConnectionsHint": "A conta aparece apenas uma vez. Escolher uma ligação altera apenas as definições a gerir; as tarefas existentes mantêm a sua ligação.",
+        "googleAiPlan": {
+          "title": "Créditos mensais de API Google AI Pro / Ultra",
+          "description": "Resgate $10/mês (Pro) ou $40–$100/mês (Ultra) no AI Studio para chaves de API Gemini pagas; consulte o saldo restante no Google Cloud Billing.",
+          "viewBilling": "Ver faturação e saldo",
+          "openAntigravity": "Abrir Antigravity",
+          "connectAntigravity": "Ligar subscrição Antigravity"
+        }
       },
       "detect": {
         "groupLabel": "Detetado neste dispositivo",
@@ -5269,7 +5276,48 @@
           "signInWithGoogle": "Iniciar sessão com a Google",
           "addAnotherAccount": "Iniciar sessão noutra conta Google",
           "signingInHint": "Conclua o início de sessão Google na janela do navegador aberta.",
-          "cliSetupHint": "Instale a CLI local do Antigravity abaixo para avançar automaticamente para o início de sessão Google."
+          "cliSetupHint": "Instale a CLI local do Antigravity abaixo para avançar automaticamente para o início de sessão Google.",
+          "planSubtitle": "Escolha como ligar a sua subscrição Google AI Pro ou Ultra.",
+          "pathGroupLabel": "Método de ligação da subscrição Google AI",
+          "recommendedBadge": "Recomendado",
+          "perMonth": "/ mês",
+          "pathAntigravity": {
+            "title": "Plugin Antigravity",
+            "desc": "Utilize diretamente a cota semanal da sua subscrição Google AI com várias contas.",
+            "point1": "Cota semanal mais alta · Sem religação a cada 7 dias",
+            "point2": "Inclui pesquisa na web e geração de imagens"
+          },
+          "pathApiCredits": {
+            "title": "Créditos mensais de API",
+            "desc": "Resgate os créditos mensais Google Cloud do plano Pro ou Ultra numa chave de API paga.",
+            "point1": "Pro $10 · Ultra $40 / $100 por mês",
+            "point2": "Sem instalar CLI · Compatível com todos os motores integrados"
+          },
+          "setupSteps": {
+            "plugin": "Instalar plugin oficial",
+            "cli": "Verificar CLI local",
+            "signIn": "Iniciar sessão com Google"
+          },
+          "creditsTier": {
+            "pro": "Google AI Pro",
+            "ultra5x": "AI Ultra (5x)",
+            "ultra20x": "AI Ultra (20x)"
+          },
+          "creditsSteps": {
+            "claimTitle": "Resgate os créditos mensais Google Cloud no AI Studio",
+            "claimDesc": "Associe uma conta Cloud Billing (pré-pagamento desde $5; cada crédito mensal dura 12 meses e aplica-se primeiro).",
+            "keyTitle": "Crie ou copie uma chave de API Gemini paga",
+            "keyDesc": "Utilize uma chave do mesmo projeto associado a essa conta de faturação.",
+            "connectTitle": "Cole a sua chave de API no Cindy",
+            "connectDesc": "Execute o Gemini 4 no Pi, Claude Code e Codex com pesquisa e geração de imagens."
+          },
+          "claimCreditsAction": "Resgatar créditos mensais",
+          "continueApiKey": "Continuar para introduzir chave de API"
+        },
+        "googleGeminiApi": {
+          "planHintTitle": "Tem um plano Google AI Pro ou Ultra?",
+          "planHintDesc": "Os planos pessoais incluem $10/mês (Pro) ou $40–$100/mês (Ultra) em créditos de API Gemini (válidos por 12 meses). Introduza uma chave de API paga para todos os motores integrados.",
+          "switchToAntigravity": "Usar plugin Antigravity"
         }
       },
       "local": {

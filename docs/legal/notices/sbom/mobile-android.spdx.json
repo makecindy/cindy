@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-mobile-android",
-  "documentNamespace": "https://cindy.app/spdx/mobile-android/119abe22b79475b19232273349a4e1e0e95815bafc2fb9971f0b13952701a99a",
+  "documentNamespace": "https://cindy.app/spdx/mobile-android/8ace4bfbcd69724499a99f72073638a225cc8ef55a5110ddf3b88f5db8ea628b",
   "creationInfo": {
-    "created": "2026-12-08T02:38:09Z",
+    "created": "2026-12-10T12:06:45Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -4142,8 +4142,8 @@
     },
     {
       "name": "cross-spawn",
-      "SPDXID": "SPDXRef-Package-44a20a0036920785",
-      "versionInfo": "7.0.6",
+      "SPDXID": "SPDXRef-Package-2546f4dcde1a80cb",
+      "versionInfo": "7.1.2",
       "downloadLocation": "https://github.com/moxystudio/node-cross-spawn",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -4153,7 +4153,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/cross-spawn@7.0.6"
+          "referenceLocator": "pkg:npm/cross-spawn@7.1.2"
         }
       ]
     },
@@ -11636,7 +11636,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-44a20a0036920785"
+      "relatedSpdxElement": "SPDXRef-Package-2546f4dcde1a80cb"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
