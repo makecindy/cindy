@@ -3,11 +3,30 @@ import path from 'node:path';
 import type { AgentKind, ContextUsageData, ScanAtResourcesOptions, ScanAtResourcesResult } from '@cindy/maker-core';
 import { assertProjectRoot, scanProjectAtResources, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { findAtResourceWorktree } from '../worktree/atResourceWorktreeCore.js';
 
-type AtResourceRoot = ProjectRootIdentity & { prepareReply?: (check: () => void) => Promise<() => void> };
+type AtResourceRoot = ProjectRootIdentity & {
+  managedWorktree?: true;
+  prepareReply?: (check: () => void) => Promise<() => void>;
+};
+type AtResourceRoots = (requested: string, check: () => void) => Promise<AtResourceRoot[]>;
 type AtResourceReply = { check: () => void; register: (prepare: () => Promise<() => void>) => void };
 
-export async function scanAtResourceCatalog(kind: unknown, input: unknown, registeredRoots: (requested: string, check: () => void) => Promise<AtResourceRoot[]>,
+export function withManagedWorktreeAtResourceRoots(registeredRoots: AtResourceRoots, options: {
+  profileDir: string;
+  ownerId: string;
+  readSession: Parameters<typeof findAtResourceWorktree>[3];
+  check: () => void;
+}): AtResourceRoots {
+  return async (requested, check) => {
+    const projects = await registeredRoots(requested, check);
+    if (projects.length) return projects;
+    const grant = await findAtResourceWorktree(options.profileDir, requested, options.ownerId, options.readSession, options.check);
+    return grant ? [{ ...grant.root, managedWorktree: true, prepareReply: () => grant.prepareReply(options.check) }] : [];
+  };
+}
+
+export async function scanAtResourceCatalog(kind: unknown, input: unknown, registeredRoots: AtResourceRoots,
   check: () => void, prepareSkillLinks?: (root: ProjectRootIdentity, check: () => void) => Promise<unknown>, reply?: AtResourceReply) {
   check();
   let result: ScanAtResourcesResult;
@@ -22,7 +41,7 @@ export async function scanAtResourceCatalog(kind: unknown, input: unknown, regis
     const root = roots.find(candidate => path.relative(candidate.path, workingDir) === '');
     if (!root) throw new Error('Register this project directory to scan resources');
     await assertProjectRoot(root);
-    if (prepareSkillLinks && await hasLocalSkillDirectories(root.canonical)) {
+    if (!root.managedWorktree && prepareSkillLinks && await hasLocalSkillDirectories(root.canonical)) {
       await assertProjectRoot(root);
       check();
       await prepareSkillLinks(root, check);
