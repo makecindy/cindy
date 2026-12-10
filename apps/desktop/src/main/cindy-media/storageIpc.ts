@@ -59,6 +59,7 @@ export interface StorageCleanupResult {
   cacheEvicted: recycler.DeleteResult;
   deadDirs: legacyDeadDirs.DeadDirCleanResult;
   tmpFilesRemoved: number;
+  tmpFilesSkipped: number;
   freedBytes: number;
 }
 
@@ -255,7 +256,7 @@ export function createStorageIpcHandlers(deps: StorageIpcDeps) {
             }, db) : emptyDeletes(params.evictCacheHashes?.length ?? 0);
             assertCurrent();
             return { protectionComplete: complete, zeroRef: { deleted: 0, freedBytes: 0, skipped: 0 }, cacheEvicted,
-              deadDirs: { removed: [], skipped: [], freedBytes: 0 }, tmpFilesRemoved: 0,
+              deadDirs: { removed: [], skipped: [], freedBytes: 0 }, tmpFilesRemoved: 0, tmpFilesSkipped: 0,
               freedBytes: cacheEvicted.freedBytes };
           } finally {
             finishCleanup();
@@ -271,12 +272,14 @@ export function createStorageIpcHandlers(deps: StorageIpcDeps) {
           { hashes: params.evictCacheHashes ?? [], live },
           deps.db,
         ) : emptyDeletes(params.evictCacheHashes?.length ?? 0);
-        const deadDirs = await legacyDeadDirs.cleanDeadDirs(
-          params.deadDirNames ?? [],
-          legacyRoot(),
-        );
-        const tmpFilesRemoved = params.cleanTmpFiles
+        const deadDirs = complete
+          ? await legacyDeadDirs.cleanDeadDirs(params.deadDirNames ?? [], legacyRoot())
+          : { removed: [], skipped: params.deadDirNames ?? [], freedBytes: 0 };
+        const tmpFilesRemoved = complete && params.cleanTmpFiles
           ? await blobStore.cleanupTmpFiles(recycler.TMP_FILE_MAX_AGE_MS)
+          : 0;
+        const tmpFilesSkipped = !complete && params.cleanTmpFiles
+          ? (await blobStore.listStaleTmpFiles(recycler.TMP_FILE_MAX_AGE_MS)).length
           : 0;
         const result: StorageCleanupResult = {
           protectionComplete: complete,
@@ -284,6 +287,7 @@ export function createStorageIpcHandlers(deps: StorageIpcDeps) {
           cacheEvicted,
           deadDirs,
           tmpFilesRemoved,
+          tmpFilesSkipped,
           freedBytes: zeroRef.freedBytes + cacheEvicted.freedBytes + deadDirs.freedBytes,
         };
         log.info('storage cleanup done', {

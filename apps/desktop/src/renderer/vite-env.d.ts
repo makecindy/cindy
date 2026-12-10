@@ -4620,10 +4620,12 @@ interface ElectronAPI {
       deadDirNames: string[];
       cleanTmpFiles: boolean;
     }) => Promise<{
+      protectionComplete?: boolean;
       zeroRef: { deleted: number; freedBytes: number; skipped: number };
       cacheEvicted: { deleted: number; freedBytes: number; skipped: number };
       deadDirs: { removed: string[]; skipped: string[]; freedBytes: number };
       tmpFilesRemoved: number;
+      tmpFilesSkipped?: number;
       freedBytes: number;
     }>;
     reconcile: () => Promise<{
