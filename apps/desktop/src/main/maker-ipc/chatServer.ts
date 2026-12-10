@@ -171,7 +171,7 @@ export function isRetiredGroupWelcomeInput(item: { clientId: string; retrySource
   return Boolean(groupInput) && extractPlainText(item.persistedContent).startsWith(
     `${UI_ACTION_TRIGGER_PREFIX}You are participating as yourself in a Cindy group chat. The host has validated a server-issued event confirming that a real human joined this group.`);
 }
-const CHATTER_CHANGES = new Set(['message.created', 'message.updated', 'reaction.changed', 'pin.changed', 'read.changed']);
+const CHATTER_CHANGES = new Set(['message.created', 'message.system.created', 'message.updated', 'reaction.changed', 'pin.changed', 'read.changed']);
 const attachmentName = (block: Message['content'][number]) => chatAttachmentName(block, () => t('bots.groupChat.files.untitled'));
 const mediaNames = (message: Message) => chatMediaNames(message, attachmentName);
 const CHAT_MESSAGE_TEXT_MAX = 8000;

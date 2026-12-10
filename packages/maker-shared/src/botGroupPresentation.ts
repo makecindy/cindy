@@ -356,12 +356,17 @@ export function botGroupListMessage<T extends BotGroupListCandidate>(messages: r
   return latest;
 }
 
+const BOT_GROUP_LIST_PAGE_LIMIT = 20;
+const BOT_GROUP_LIST_MAX_PAGES = 10;
+
 export async function readBotGroupListMessagePage<T extends BotGroupListCandidate>(
   read: (query: URLSearchParams) => Promise<T[]>,
+  maxPages = BOT_GROUP_LIST_MAX_PAGES,
 ): Promise<T[]> {
-  const limit = 20;
+  const limit = BOT_GROUP_LIST_PAGE_LIMIT;
+  const pages = Math.max(1, Math.trunc(maxPages));
   const query = new URLSearchParams({ limit: String(limit) });
-  for (;;) {
+  for (let page = 0; page < pages; page++) {
     const messages = await read(query);
     if (!Array.isArray(messages)) throw new Error('INVALID_CHAT_RESPONSE');
     if (botGroupListMessage(messages)) return messages;
@@ -371,6 +376,7 @@ export async function readBotGroupListMessagePage<T extends BotGroupListCandidat
     if (!next || !/^\d+$/.test(next) || (before !== null && BigInt(next) >= BigInt(before))) throw new Error('CHAT_PAGINATION_STALLED');
     query.set('before', next);
   }
+  return [];
 }
 
 export function botGroupListTaskTitle(message: Pick<BotGroupListCandidate, 'author' | 'content'>): string | undefined {

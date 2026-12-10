@@ -31,6 +31,7 @@ import {
   botGroupActivityAt,
   collapseBotGroupMemberJoined,
   botGroupListMessage,
+  readBotGroupListMessagePage,
   botGroupListTaskTitle,
   botGroupCodeRefLabel,
   describeBotGroupThreadRootFallback,
@@ -156,6 +157,31 @@ describe('group list activity', () => {
     expect(botGroupListMessage([joined])).toBeUndefined();
     expect(botGroupListMessage(Object.values(notSaid))).toBeUndefined();
     expect(botGroupListMessage([])).toBeUndefined();
+  });
+
+  it('pages past consecutive join notices and stops after the bounded page cap', async () => {
+    const joinedAt = (seq: number) => ({
+      seq: String(seq), deleted: false, threadRootId: null, origin: 'system', author: { kind: 'system' },
+      content: [{ type: 'card', namespace: 'cindy.membership', schemaRevision: 1, fallback: 'Taylor joined', data: { type: 'member.joined' } }],
+    });
+    const spoken = { seq: '10', deleted: false, threadRootId: null, author: { kind: 'human' }, content: [{ type: 'text', text: '早安' }] };
+    const calls: string[] = [];
+    const found = await readBotGroupListMessagePage(async query => {
+      calls.push(query.toString());
+      if (!query.get('before')) return Array.from({ length: 20 }, (_, i) => joinedAt(100 - i));
+      return [spoken];
+    });
+    expect(calls).toEqual(['limit=20', 'limit=20&before=81']);
+    expect(found).toEqual([spoken]);
+
+    let pagesRead = 0;
+    const capped = await readBotGroupListMessagePage(async query => {
+      pagesRead += 1;
+      const start = query.get('before') ? Number(query.get('before')) - 1 : 300;
+      return Array.from({ length: 20 }, (_, i) => joinedAt(start - i));
+    });
+    expect(pagesRead).toBe(10);
+    expect(capped).toEqual([]);
   });
 });
 
