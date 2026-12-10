@@ -701,6 +701,24 @@ describe('installQuitHandler render-process-gone', () => {
     }
   });
 
+  it('tracked quota panel crash (e.g. OOM) does NOT shut the app down', async () => {
+    const { handler, app, restore } = await installAndGrabHandler();
+    try {
+      const lifecycle = await import('../lifecycle');
+      const contents = { id: 47, isDestroyed: () => false, getType: () => 'window' };
+      lifecycle.trackIsolatedRenderer(contents as unknown as Electron.WebContents, 'Windows quota panel');
+      handler(undefined, contents, { reason: 'oom', exitCode: 1 });
+      expect(app.exit).not.toHaveBeenCalled();
+      expect(mocks.spawn).not.toHaveBeenCalled();
+      expect(mocks.logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('Windows quota panel render-process-gone (isolated, no shutdown)'),
+      );
+      expect(mocks.logger.error).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
+
   it('main-owned popup crash does NOT shut the app down', async () => {
     nativePopupWebContentsIds.add(43);
     const { handler, app, restore } = await installAndGrabHandler();

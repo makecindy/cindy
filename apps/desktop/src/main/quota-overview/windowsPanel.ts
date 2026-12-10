@@ -4,6 +4,7 @@ import type { MenubarView } from '../../shared/menubarQuota.js';
 import { focusMainWindow } from '../deepLink.js';
 import { ResourceUsageWindowController } from '../resource-usage-window/controller.js';
 import { createResourceUsageWindow } from '../resource-usage-window/window.js';
+import { trackIsolatedRenderer } from '../lifecycle.js';
 import { isTrustedAppRendererEvent, isTrustedAppRendererWindow } from '../security/trustedAppRenderer.js';
 import { QuotaPanelController } from './panelController.js';
 import { QUOTA_PANEL_DESIGN, quotaPanelWidth } from '../../shared/quotaPanelDesign.js';
@@ -240,6 +241,7 @@ export class WindowsQuotaPanel {
       title: 'Cindy', preload: 'quotaTrayPreload.js', query: 'quotaTray', hash: '/quota-tray',
       width: 360, height: 516, minWidth: 1, minHeight: 1, transparent: true, register: () => {},
     });
+    trackIsolatedRenderer(win.webContents, 'Windows quota panel');
     this.window = win;
     win.setSkipTaskbar(true);
     win.setAlwaysOnTop(true, 'pop-up-menu');
