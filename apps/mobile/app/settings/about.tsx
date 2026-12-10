@@ -33,6 +33,7 @@ import {
   resolveMobileDownloadPageUrl,
   shouldShowIosBetaWebsiteHint,
 } from '@/settings/betaPreviewHint';
+import { AutoDiagnosticsGroup } from '@/settings/AutoDiagnosticsGroup';
 import { SettingsSubpage } from '@/settings/SettingsSubpage';
 import {
   ActionInfoRow,
@@ -431,6 +432,8 @@ export default function AboutSettingsScreen() {
           />
         </SettingsGroup>
       ) : null}
+
+      <AutoDiagnosticsGroup />
 
       <SettingsGroup testID="settings.debugGroup">
         <ActionInfoRow

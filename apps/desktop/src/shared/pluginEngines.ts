@@ -100,7 +100,7 @@ export interface PluginEngineView {
   accountProviderOf?: string;
   byokModelRelay?: true;
   hostModelRouting?: {
-    protocols: Array<'openai-responses' | 'openai-chat' | 'anthropic-messages'>;
+    protocols: Array<'openai-responses' | 'openai-chat' | 'anthropic-messages' | 'google-generative-ai'>;
     providers?: string[];
   };
   hostModelRoutingDeclared?: true;
@@ -147,8 +147,8 @@ export function parseOfferedPluginEngines(raw: unknown): PluginEngineView[] {
       : [];
     const rawRouting = view.hostModelRouting;
     const validProtocols = Array.isArray(rawRouting?.protocols)
-      ? rawRouting.protocols.filter((p): p is 'openai-responses' | 'openai-chat' | 'anthropic-messages' =>
-          p === 'openai-responses' || p === 'openai-chat' || p === 'anthropic-messages')
+      ? rawRouting.protocols.filter((p): p is 'openai-responses' | 'openai-chat' | 'anthropic-messages' | 'google-generative-ai' =>
+          p === 'openai-responses' || p === 'openai-chat' || p === 'anthropic-messages' || p === 'google-generative-ai')
       : [];
     const validProviders = Array.isArray(rawRouting?.providers)
       ? rawRouting.providers.filter((s): s is string => typeof s === 'string' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(s))
