@@ -27,6 +27,24 @@ function isInsideRoot(root, target) {
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
+function sameOrInside(parent, target) {
+  const rel = path.relative(parent, target);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function findProtectedReason(directory, protectedDirs) {
+  const resolvedDir = path.resolve(directory);
+  const realDir = canonicalPath(directory);
+  for (const [protectedPath, reason] of protectedDirs) {
+    const resolvedProtected = path.resolve(protectedPath);
+    const realProtected = canonicalPath(protectedPath);
+    if (sameOrInside(resolvedDir, resolvedProtected) || sameOrInside(realDir, realProtected)) {
+      return reason;
+    }
+  }
+  return null;
+}
+
 function expandHomeReferences(content, homeDir) {
   if (!homeDir) return content;
   return content
@@ -94,6 +112,11 @@ export function retentionPlan(c) {
   const state = c.runtime.stateDir, roots = [state, path.join(state, 'automatic', 'versions')];
   const protectedDirs = new Map([[path.resolve(c.app.checkout), 'source']]);
   if (c.plugins?.checkout) protectedDirs.set(path.resolve(c.plugins.checkout), 'plugins source');
+  for (const source of Object.values(c.localPlugins || {})) {
+    if (typeof source === 'string' && source.length) {
+      protectedDirs.set(path.resolve(source), 'local plugin source');
+    }
+  }
   if (c.runtime.clientDir) protectedDirs.set(path.resolve(c.runtime.clientDir), 'configured client');
   if (c.runtime.stagingDir) protectedDirs.set(path.resolve(c.runtime.stagingDir), 'configured staging');
   const issues = [], entries = [];
@@ -127,7 +150,7 @@ export function retentionPlan(c) {
         }
         entries.push({
           directory, checkout, createdAt: report.createdAt, state: report.state, keep: true,
-          reason: protectedDirs.get(path.resolve(checkout)) || 'pending retention evaluation',
+          reason: findProtectedReason(directory, protectedDirs) || 'pending retention evaluation',
         });
       } catch { entries.push({ directory, keep: true, reason: 'unreadable receipt' }); }
     }
@@ -138,7 +161,7 @@ export function retentionPlan(c) {
   const recent = new Set(recognized.slice(0, 2).map(e => e.directory));
   const checked = recognized.find(e => e.state === 'checked');
   for (const entry of recognized) {
-    if (protectedDirs.has(path.resolve(entry.checkout))) continue;
+    if (findProtectedReason(entry.directory, protectedDirs)) continue;
     const launcherReason = launcherScan.refs.get(path.resolve(entry.directory));
     if (launcherReason) { entry.reason = launcherReason; continue; }
     if (issues.length) entry.reason = 'blocked by incomplete lifecycle evidence';

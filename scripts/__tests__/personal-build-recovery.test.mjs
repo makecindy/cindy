@@ -198,6 +198,12 @@ test('guarded prune validates plugins worktrees and fails closed on symlinked or
   assert.equal(skipped.get('p3'), 'plugins worktree is not detached');
 
   const cleanExtra = makeBuild('p0', '2025-12-31T00:00:00Z');
+  const pluginsSourceConfig = { ...cfg, plugins: { ...cfg.plugins, checkout: cleanExtra.pluginsDir } };
+  const protectedPluginsSource = prunePersonalBuilds(pluginsSourceConfig, { apply: true, listProcesses: () => [] });
+  assert.equal(protectedPluginsSource.removed.length, 0);
+  assert.equal(protectedPluginsSource.kept.find(e => path.basename(e.directory) === 'p0')?.reason, 'plugins source');
+  assert.equal(fs.existsSync(cleanExtra.pluginsDir), true);
+
   fs.symlinkSync(path.join(f.dir, 'does-not-exist.zsh'), path.join(state, 'broken.command'));
   const blocked = prunePersonalBuilds(cfg, { apply: true, listProcesses: () => [] });
   assert.equal(blocked.removed.length, 0);
