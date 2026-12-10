@@ -1995,6 +1995,46 @@ describe('Session provider-initiated turns (harness wake-ups)', () => {
     await session.close();
   });
 
+  it('treats an adopted Codex providerInitiatedTurn wake as an unsettled turn for closeAfterCurrentTurn and settleUnfinishedTurn', async () => {
+    const h1 = createControllableHandle({ agentKind: 'codex' });
+    const session1 = makeSession(h1.handle, 'codex');
+
+    await session1.send('spawn child then finish parent turn');
+    await h1.emit({ type: 'done', data: {} });
+    expect(session1.getObservedCurrentTurnTerminal()).toMatchObject({ kind: 'done', generation: 1 });
+
+    h1.setTurnRunning(true);
+    await h1.emit(
+      { type: 'status', source: 'codex', data: { status: 'Thinking', isRunning: true, providerInitiatedTurn: true } },
+      { keepRunning: true },
+    );
+    expect(session1.getObservedCurrentTurnTerminal()).toEqual({ kind: 'none' });
+    await expect(session1.closeAfterCurrentTurn()).resolves.toBe('deferred');
+    expect(session1.getStatus()).toBe('active');
+
+    await h1.emit({ type: 'done', data: {} });
+    await vi.waitFor(() => expect(session1.getStatus()).toBe('closed'));
+
+    const h2 = createControllableHandle({ agentKind: 'codex' });
+    const session2 = makeSession(h2.handle, 'codex');
+    const seen2: AgentEvent[] = [];
+    session2.onEvent((event) => seen2.push(event));
+
+    await session2.send('spawn child then close mid-wake');
+    await h2.emit({ type: 'done', data: {} });
+    h2.setTurnRunning(true);
+    await h2.emit(
+      { type: 'status', source: 'codex', data: { status: 'Thinking', isRunning: true, providerInitiatedTurn: true } },
+      { keepRunning: true },
+    );
+
+    await session2.close();
+    expect(seen2.some((event) =>
+      event.type === 'error'
+      && (event.data as { reason?: string } | null)?.reason === 'session_closed_mid_turn',
+    )).toBe(true);
+  });
+
   it('adds a wire-only steer note, keeping attachments and raw review intent intact', async () => {
     const h = createControllableHandle({ agentKind: 'claude-code' });
     const session = makeSteerableSession(h.handle);

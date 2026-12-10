@@ -383,6 +383,7 @@ export function createTurnExecutor(deps) {
     history.preserveTurnPersistStateForBackground(sessionId);
     history.resetTurnPersistState(sessionId);
     turn.settlement = history.drain().then(async () => {
+      if (turn.markStartedPromise) await turn.markStartedPromise;
       if (!history.hasFailedWrites() && !turn.persistenceError && !turn.interruptedByShutdown
         && !turn.withdrawnOnBoundary && deps.isCurrent()
         && (!turn.assertMarkerCurrent || !deps.isProfileHeld?.())) {
@@ -688,7 +689,7 @@ export function createTurnExecutor(deps) {
           return;
         }
       }
-      const turn = turns.get(sessionId);
+      let turn = turns.get(sessionId);
       if (!turn || turn.session !== session || !deps.isCurrent()) return;
       const contextSnapshot = event.type === 'status' && event.data
         ? contextSnapshotForStatus(isContextCompactionSnapshot(session, event, event.data), event.data)
@@ -704,6 +705,18 @@ export function createTurnExecutor(deps) {
           return;
         }
         if (turn.assertMarkerCurrent && !turn.exclusiveReservation) return;
+        const providerRevision = session.getProviderInitiatedTurnRevision?.() ?? 0;
+        if (
+          turn.terminal
+          && !turn.assertMarkerCurrent
+          && !turn.exclusiveKind
+          && providerRevision > (turn.providerInitiatedTurnRevision ?? 0)
+          && (event.sessionInstanceId === undefined || event.sessionInstanceId === session.instanceId)
+          && (event.sessionTurnGeneration === undefined || event.sessionTurnGeneration === turn.generation)
+          && !deps.isStoppingRuntime?.()
+        ) {
+          turn = adoptProviderInitiatedTurn(sessionId, turn, session, history, providerRevision);
+        }
         if (turn.exclusiveKind === 'Learn' && turn.terminal && !isTurnContinuationBoundaryEvent(event)
           && (event.type === 'done' || isTerminalTurnErrorEvent(event) || (event.type === 'status' && event.data?.isRunning === false))
           && event.sessionInstanceId === session.instanceId && event.sessionTurnGeneration === turn.generation) {
@@ -999,8 +1012,42 @@ export function createTurnExecutor(deps) {
   function bindTurnSession(id, session) {
     const turn = turns.get(id);
     turn?.check();
-    if (turn) { turn.session = session; turn.dbKind = dbKind(session.agentKind); }
+    if (turn) {
+      turn.session = session;
+      turn.dbKind = dbKind(session.agentKind);
+      turn.providerInitiatedTurnRevision = session.getProviderInitiatedTurnRevision?.() ?? 0;
+    }
     listen(id, session);
+  }
+
+  function adoptProviderInitiatedTurn(sessionId, previousTurn, session, history, revision) {
+    const adopted = {
+      session,
+      generation: previousTurn.generation,
+      previousGeneration: previousTurn.previousGeneration,
+      running: true,
+      terminal: false,
+      direct: previousTurn.direct,
+      dbKind: dbKind(session.agentKind ?? previousTurn.dbKind),
+      createOpts: previousTurn.createOpts,
+      sendOpts: previousTurn.sendOpts,
+      providerInitiatedTurnRevision: revision,
+      providerInitiated: true,
+    };
+    turns.set(sessionId, adopted);
+    history.noteTurnStarted(sessionId);
+    deps.onProviderInitiatedTurn?.(sessionId, adopted.generation);
+    if (deps.markStarted) {
+      adopted.markStartedPromise = Promise.resolve(previousTurn.settlement).then(async () => {
+        if (turns.get(sessionId) !== adopted || adopted.interruptedByShutdown || !deps.isCurrent() || deps.isStoppingRuntime?.()) return;
+        try {
+          await deps.markStarted(sessionId);
+        } catch (error) {
+          log.warn('provider-initiated turn markStarted failed', { sessionId, error: errorText(error) });
+        }
+      }, () => {});
+    }
+    return adopted;
   }
 
   function behindDurableWrites(id, label, fn) {
@@ -1543,7 +1590,8 @@ export function createTurnExecutor(deps) {
         throw new Error('Host turn is already running');
       }
       const turn = { session, generation, direct: true, running: true, terminal: false,
-        dbKind: dbKind(session.agentKind), assertMarkerCurrent, exclusiveKind };
+        dbKind: dbKind(session.agentKind), assertMarkerCurrent, exclusiveKind,
+        providerInitiatedTurnRevision: session.getProviderInitiatedTurnRevision?.() ?? 0 };
       turns.get(id)?.learnTerminal?.resolve(false);
       turns.get(id)?.learnEnd?.resolve(false);
       turns.set(id, turn);

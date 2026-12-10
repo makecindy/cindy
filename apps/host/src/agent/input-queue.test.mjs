@@ -9458,6 +9458,54 @@ test('owner boundary: a silent-stop continuation that is running counts as a run
   assert.equal(await b.interruptedAtNextStart(), false);
 });
 
+test('host executor adopts provider-initiated Codex wake turns and persists and publishes their output', { timeout: 30_000 }, async t => {
+  const lifecycle = [];
+  const h = createHarness({
+    readSession: async sessionId => ({
+      id: sessionId,
+      status: 'active',
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      workingDir: '/tmp',
+      providerId: 'openai',
+      permissionMode: 'ask',
+      planModeEnabled: false,
+    }),
+    markStarted: async () => { lifecycle.push('started'); },
+    markEnded: async () => { lifecycle.push('ended'); },
+  });
+  t.after(() => h.queue.dispose());
+  const id = 'codex-provider-wake';
+  await enqueue(h, id, { clientId: 'turn-1-input', text: 'run subagent' });
+  const runtime = h.maker.getSession(id);
+  let providerRevision = 0;
+  runtime.getProviderInitiatedTurnRevision = () => providerRevision;
+  const stamp = { sessionTurnGeneration: runtime.generation, sessionInstanceId: runtime.instanceId };
+
+  runtime.emit({ type: 'status', source: 'codex', data: { isRunning: true }, ...stamp });
+  runtime.emit({ type: 'text', source: 'codex', data: { text: 'started child', isFinal: true }, ...stamp });
+  runtime.emit({ type: 'done', source: 'codex', data: {}, ...stamp });
+  await settleUntil(() => !h.queue.projection(id).turnInProgress, 'first turn settles');
+  await settleUntil(() => lifecycle.length === 2, 'first turn markers written');
+  assert.deepEqual(lifecycle, ['started', 'ended']);
+
+  providerRevision = 1;
+  runtime.emit({ type: 'status', source: 'codex', data: { isRunning: true, providerInitiatedTurn: true }, ...stamp });
+  assert.equal(h.queue.projection(id).turnInProgress, true);
+  runtime.emit({ type: 'tool_use', source: 'codex', data: { toolUseId: 'wake-tool-1', toolName: 'Bash', input: {} }, ...stamp });
+  runtime.emit({ type: 'text', source: 'codex', data: { text: 'subagent done answer', isFinal: true }, ...stamp });
+  runtime.emit({ type: 'done', source: 'codex', data: {}, ...stamp });
+
+  await settleUntil(() => !h.queue.projection(id).turnInProgress, 'adopted wake settles');
+  await settleUntil(() => lifecycle.length === 4, 'adopted wake markers written');
+
+  assert.deepEqual(lifecycle, ['started', 'ended', 'started', 'ended']);
+  assert.ok(h.events.some(e => e.sessionId === id && e.type === 'tool_use' && e.event?.data?.toolUseId === 'wake-tool-1'));
+  assert.ok(h.events.some(e => e.sessionId === id && e.type === 'text' && e.event?.data?.text === 'subagent done answer'));
+  assert.equal(h.events.filter(e => e.sessionId === id && e.type === 'done').length, 2);
+  assert.ok(h.persisted.some(row => row.sessionId === id && row.role === 'assistant' && row.content === 'subagent done answer'));
+});
+
 for (const [path, steps] of [
   ['session invalidation', session => ({ beforeDispose: () => failRunningTurn(session) })],
   ['shutdown', session => ({ beforeDispose: () => failRunningTurn(session) })],
