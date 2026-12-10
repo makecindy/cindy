@@ -681,7 +681,13 @@ it('enumerates multi-interface local candidates with OTA fallback and wires Fake
   fake.nativeResolveHost = async (host) => (host === 'fake.example.test' ? '198.18.0.42' : '203.0.113.55');
   const fetchMock = vi.fn(async (url: string) => {
     if (url.startsWith('https://1.1.1.1/')) {
-      return new Response(JSON.stringify({ Status: 0, Answer: [{ type: 1, data: '198.51.100.88' }] }), { status: 200 });
+      return new Response(JSON.stringify({
+        Status: 0,
+        Answer: [
+          { type: 1, data: '198.51.100.88' },
+          { type: 1, data: '203.0.113.99' },
+        ],
+      }), { status: 200 });
     }
     return new Response('err', { status: 500 });
   });
@@ -690,10 +696,14 @@ it('enumerates multi-interface local candidates with OTA fallback and wires Fake
     await expect(openMobileAgentNetSocket({ deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => 'unit-only' })).resolves.toBe(socket);
     expect(await captured.readAddresses?.()).toEqual(['192.168.68.59', '100.64.0.12', '2406:e000:1234::5']);
     const resolveUdpServer = captured.options?.resolveUdpServer as ((server: string) => Promise<string>) | undefined;
+    const resolveUdpServerCandidates = captured.options?.resolveUdpServerCandidates as ((server: string) => Promise<readonly string[]>) | undefined;
     expect(typeof resolveUdpServer).toBe('function');
+    expect(typeof resolveUdpServerCandidates).toBe('function');
     expect(await resolveUdpServer?.('normal.example.test:3478')).toBe('203.0.113.55:3478');
+    expect(await resolveUdpServerCandidates?.('normal.example.test:3478')).toEqual(['203.0.113.55:3478']);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(await resolveUdpServer?.('fake.example.test:3478')).toBe('198.51.100.88:3478');
+    expect(await resolveUdpServerCandidates?.('fake.example.test:3478')).toEqual(['198.51.100.88:3478', '203.0.113.99:3478']);
     expect(fetchMock).toHaveBeenCalled();
   } finally {
     stopMobileAgentNetRuntime();
@@ -708,6 +718,7 @@ it('enumerates multi-interface local candidates with OTA fallback and wires Fake
     await expect(openMobileAgentNetSocket({ deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => 'unit-only' })).resolves.toBe(socket);
     expect(await captured.readAddresses?.()).toEqual(['192.168.1.77']);
     expect(captured.options?.resolveUdpServer).toBeUndefined();
+    expect(captured.options?.resolveUdpServerCandidates).toBeUndefined();
     expect(captured.options?.webrtcRuntime).toBeUndefined();
   } finally {
     stopMobileAgentNetRuntime();

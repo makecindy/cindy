@@ -229,7 +229,7 @@ it('hands a retained input to the host timeline without retrying delivery or che
   expect(store.getSnapshot()).toEqual([]);
 });
 
-it.each(['missing', 'existing', 'archived', 'deleted'] as const)('resumes an interrupted dialogue after restart: %s', async state => {
+it.each(['missing', 'confirmed-missing', 'existing', 'archived', 'deleted'] as const)('resumes an interrupted dialogue after restart: %s', async state => {
   const { store, storage, deps } = await setup();
   const record = message();
   record.creation = {
@@ -243,12 +243,15 @@ it.each(['missing', 'existing', 'archived', 'deleted'] as const)('resumes an int
   const onHostSessionReady = vi.fn();
   await createDurableOutboxDelivery({
     ...deps, store: cold, createMissingDialogue, onHostSessionReady,
+    confirmMissingCreationSession: async (entry, error) =>
+      entry.item.sessionId === record.item.sessionId && error instanceof Error && error.message === 'session not found',
     session: async () => {
+      if (state === 'confirmed-missing') throw new Error('session not found');
       if (state === 'missing') throw Object.assign(new Error('Session absent'), { code: 'NOT_FOUND' });
       return { id: record.item.sessionId, status: state === 'existing' ? 'active' : state };
     },
   }).run();
-  expect(createMissingDialogue).toHaveBeenCalledTimes(state === 'missing' ? 1 : 0);
+  expect(createMissingDialogue).toHaveBeenCalledTimes(state === 'missing' || state === 'confirmed-missing' ? 1 : 0);
   expect(onHostSessionReady).toHaveBeenCalledTimes(state === 'existing' || state === 'archived' ? 1 : 0);
   if (state === 'deleted') {
     expect(deps.enqueue).not.toHaveBeenCalled();

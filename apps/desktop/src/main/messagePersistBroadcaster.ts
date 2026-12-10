@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { materializeToolProcessMedia } from './cindy-media/toolProcessMedia.js';
+import { taskMediaFromBytes } from './cindy-media/taskMediaProvenance.js';
 import {
   withToolProcessMedia,
   type ProcessMediaRef,
@@ -86,15 +87,17 @@ export interface MessagePersistencePorts {
   patchMessageAgentMetaWithResult: typeof patchMessageAgentMetaWithResult;
   updateDbMessageContent: typeof updateDbMessageContent;
   materializeToolProcessMedia: typeof materializeToolProcessMedia;
+  onTurnErrorQueued?: (sessionId: string, persistId: string, errorInstanceId: string) => void;
   onErrorPersisted: (
     sessionId: string,
     persistId: string,
     ownerScope: ReturnType<typeof broadcastTap.captureDataOwnerBroadcastScope> | null,
+    errorInstanceId?: string,
   ) => void;
 }
 
 type TurnErrorData = Partial<Record<
-  | 'message' | 'reason' | 'sdkError' | 'toolLoop' | 'outputLimit' | 'reconnectHandoff'
+  | 'message' | 'reason' | 'sdkError' | 'toolLoop' | 'outputLimit' | 'reconnectHandoff' | 'errorInstanceId'
   | keyof TurnStallDiagnostics,
   unknown
 >>;
@@ -402,24 +405,24 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   function noteSessionClearBoundary(
     sessionId: string,
     clearedAt: string | number | null | undefined,
-  ): void {
+  ): boolean {
     if (clearedAt === null || clearedAt === undefined) {
       clearBoundaryBySession.delete(sessionId);
-      return;
+      return false;
     }
     const parsed = typeof clearedAt === 'number' ? clearedAt : new Date(clearedAt).getTime();
-    if (!Number.isFinite(parsed)) return;
+    if (!Number.isFinite(parsed)) return false;
     const current = clearBoundaryBySession.get(sessionId);
-    if (current === undefined || parsed > current) {
-      assistantItemPersistIds.delete(sessionId);
-      pendingSamplingItems.delete(sessionId);
-      clearSessionThinkingSnapshots(sessionId);
-      clearBoundaryBySession.set(sessionId, parsed);
-      sealedAssistantLateFinalBySession.delete(sessionId);
-      lastBoundaryFlushedAssistantBySession.delete(sessionId);
-      clearPluginProgressState(sessionId);
-      clearAgentTaskPersistState(sessionId);
-    }
+    if (current !== undefined && parsed <= current) return false;
+    assistantItemPersistIds.delete(sessionId);
+    pendingSamplingItems.delete(sessionId);
+    clearSessionThinkingSnapshots(sessionId);
+    clearBoundaryBySession.set(sessionId, parsed);
+    sealedAssistantLateFinalBySession.delete(sessionId);
+    lastBoundaryFlushedAssistantBySession.delete(sessionId);
+    clearPluginProgressState(sessionId);
+    clearAgentTaskPersistState(sessionId);
+    return true;
   }
 
   function backgroundTurnPredatesSessionClear(sessionId: string, turnStartedAt: unknown): boolean {
@@ -1982,7 +1985,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     try {
       assertStillValid();
       const db = getDbClient().drizzle;
-      const media = await materializeToolProcessMedia(items, db, assertStillValid, origin);
+      const media = await materializeToolProcessMedia(items, db, assertStillValid, origin, (url) =>
+        taskMediaFromBytes.remember(sessionId, url));
       assertStillValid();
       if (!media.length) return;
       let mediaMap = processMediaByContentMap.get(contentMap);
@@ -2127,6 +2131,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       kind?: unknown;
       requestId?: unknown;
       questions?: unknown;
+      delivery?: unknown;
       plan?: unknown;
       planFilePath?: unknown;
     },
@@ -2146,7 +2151,10 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       enqueueVisibleDbMessage(`ask_user:${sessionId}:${persistId}`, sessionId, {
         clientId: persistId,
         role: 'ask_user',
-        content: { requestId, questions: req.questions ?? [], status: 'pending', answers: null },
+        content: {
+          requestId, questions: req.questions ?? [], status: 'pending', answers: null,
+          ...(req.delivery === 'async' ? { delivery: 'async' } : {}),
+        },
         agentMeta: meta,
         createdAt,
       });
@@ -2189,7 +2197,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     sessionId: string,
     persistId: string | undefined,
     kind: 'ask_user_question' | 'plan_review',
-    request: { requestId?: unknown; questions?: unknown; plan?: unknown; planFilePath?: unknown },
+    request: { requestId?: unknown; questions?: unknown; delivery?: unknown; plan?: unknown; planFilePath?: unknown },
     decision: Record<string, unknown>,
     replyClientId?: string,
   ): void {
@@ -2244,6 +2252,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
             requestId,
             questions: request.questions ?? [],
             status: cancelled ? 'cancelled' : 'answered',
+            ...(request.delivery === 'async' ? { delivery: 'async' } : {}),
             ...(cancelled && typeof decision.withdrawalReason === 'string' ? { withdrawalReason: decision.withdrawalReason } : {}),
             answers,
             ...(!cancelled && skippedKeys?.length ? { skippedKeys } : {}),
@@ -2961,12 +2970,25 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     agentMeta: AgentMeta | null = null,
     reservedPersistId?: string,
   ): string | undefined {
+    return persistTurnError(sessionId, data, agentMeta, { reservedPersistId });
+  }
+
+  function recordStartupError(sessionId: string, message: string, requestId: string, category?: { source: string; reason: string }): void {
+    persistTurnError(sessionId, { message }, { requestId }, { standalone: true, category });
+  }
+
+  function persistTurnError(
+    sessionId: string,
+    data: TurnErrorData | null | undefined,
+    agentMeta: AgentMeta | null,
+    { reservedPersistId, standalone = false, category }: { reservedPersistId?: string; standalone?: boolean; category?: { source: string; reason: string } },
+  ): string | undefined {
     const message = typeof data?.message === 'string' ? redactSensitiveText(data.message) : '';
     if (!message) return undefined;
     const capturedAt = Date.now();
     const recordedTurnStartedAt =
       _turnStartedAtBySession.get(sessionId) ?? _savedTurnStartedAtForDeferred.get(sessionId);
-    const turnStartedAtSnapshot = recordedTurnStartedAt ?? capturedAt;
+    const turnStartedAtSnapshot = standalone ? capturedAt : recordedTurnStartedAt ?? capturedAt;
 
     let persistId: string;
     if (reservedPersistId) {
@@ -2987,17 +3009,19 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       createTurnErrorWaiter(sessionId, persistId);
     }
 
-    const blockCreatedAt = assistantBlocks.get(sessionId)?.createdAt;
-    flushAssistantBlock(sessionId, agentMeta);
+    const blockCreatedAt = standalone ? undefined : assistantBlocks.get(sessionId)?.createdAt;
+    if (!standalone) flushAssistantBlock(sessionId, agentMeta);
     enqueueTurnErrorRow(sessionId, persistId, {
-      content: buildTurnErrorContent(sessionId, data, message),
+      content: { ...buildTurnErrorContent(sessionId, data, message), ...category },
+      errorInstanceId: typeof data?.errorInstanceId === 'string' ? data.errorInstanceId : undefined,
       agentMeta: agentMeta ?? lastAgentMetaBySession.get(sessionId) ?? null,
       agentKind: getSessionDbAgentKind(sessionId) ?? undefined,
       orderedAt: capturedAt,
       turnStartedAt: turnStartedAtSnapshot,
       blockCreatedAt,
+      standalone,
     });
-    notePersistedMessage(sessionId, 'error', persistId);
+    if (!standalone) notePersistedMessage(sessionId, 'error', persistId);
     return persistId;
   }
 
@@ -3032,10 +3056,15 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       agentMeta: AgentMeta | null;
       agentKind: 'cc' | 'codex' | 'pi' | 'acp' | undefined;
       orderedAt: number;
+      errorInstanceId?: string;
       turnStartedAt: number;
       blockCreatedAt?: number;
+      standalone?: boolean;
     },
   ): void {
+    if (row.errorInstanceId && !row.standalone) {
+      deps.onTurnErrorQueued?.(sessionId, persistId, row.errorInstanceId);
+    }
     const {
       content,
       agentMeta: meta,
@@ -3063,10 +3092,11 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
           agentKind: dbAgentKindSnapshot,
           createdAt,
         },
-        { shouldBroadcast: () => false },
+        { shouldBroadcast: () => row.standalone === true && isOwnerScopeCurrent(ownerScope) },
       );
-      if (!isOwnerScopeCurrent(ownerScope)) return;
-      deps.onErrorPersisted(sessionId, persistId, ownerScope);
+      if (row.standalone || !isOwnerScopeCurrent(ownerScope)) return;
+      if (row.errorInstanceId) deps.onErrorPersisted(sessionId, persistId, ownerScope, row.errorInstanceId);
+      else deps.onErrorPersisted(sessionId, persistId, ownerScope);
     });
   }
 
@@ -3197,6 +3227,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     releaseReservedTurnErrorPersistId,
     whenTurnErrorPersisted,
     onTurnErrorEvent,
+    recordStartupError,
     captureDeferredTurnError,
     persistDeferredTurnError,
     clearCodexPlanRowsForSession,

@@ -1608,6 +1608,16 @@ describe('createContextOverflowRollover', () => {
       expect(deps.replayUserMessage).not.toHaveBeenCalled();
     });
 
+    it('leaves a Responses cache-options rejection to native recovery without persisting a legacy override', async () => {
+      const deps = makePiDeps([msg('user', 'Reply OK', 'u1', 1)]);
+      const rollover = createContextOverflowRollover(deps);
+      rollover.claim('s1');
+      const message = '400: {"error":{"param":"prompt_cache_options","message":"Unsupported parameter: prompt_cache_options"}}';
+      expect(await rollover.tryRecover('s1', { ...receipt, message })).toBe(false);
+      expect(deps.recordPiNativeCompatOverride).not.toHaveBeenCalled();
+      expect(deps.replayUserMessage).not.toHaveBeenCalled();
+    });
+
     it.each([
       rejection,
       ...['prompt_cache_key', 'prompt_cache_retention'].map(field => '400: ' + JSON.stringify({

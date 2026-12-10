@@ -132,6 +132,7 @@ export {
 export {
   MakerMemoryManager,
   MEMORY_STORAGE_MIGRATION_RECEIPT,
+  SUBSCOPE_MERGE_RECEIPT,
   type MakerMemoryManagerDeps,
   type MakerMemoryState,
   type SetEnabledResult,

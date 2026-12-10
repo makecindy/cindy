@@ -24,6 +24,7 @@ import {
   projectLiteralUserText,
   readAgentInputReferences,
   type AgentInputReference,
+  type AgentInputTailRecovery,
   type AgentSendToSessionHint,
   type AgentSessionReadHint,
   type ModelRecoveryAction,
@@ -293,6 +294,8 @@ export interface AgentInputQueuedMessage {
         senderMessageClientId?: string;
         autoBridge?: true;
         autoBridgeBatchCount?: number;
+        reportSummary?: string;
+        reportOutcome?: 'done' | 'failed' | 'blocked';
       }
     | {
         kind: 'scheduler';
@@ -354,6 +357,7 @@ export function normalizeAgentInputClearBoundaryMs(value: unknown): number | nul
 }
 
 export interface AgentInputProjection extends InputDeliveryProjection {
+  hostProjectionVersion?: { host: string; sequence: number };
   sessionId: string;
   unsentInputs?: UnsentInput<AgentInputQueuedMessage>[];
   withdrawnQueueClientIds?: string[];
@@ -371,6 +375,7 @@ export interface AgentInputProjection extends InputDeliveryProjection {
   queueEditLocks: string[];
   queueAbortPending: boolean;
   error: string | null;
+  errorInstanceId?: string;
   errorPersistId?: string | null;
   errorReason?: string | null;
   reconnectHandoff?: ReconnectHandoff;
@@ -379,6 +384,7 @@ export interface AgentInputProjection extends InputDeliveryProjection {
   recovery: AgentInputRecovery;
   errorRetryText: string | null;
   errorCanContinue?: boolean;
+  tailRecovery?: AgentInputTailRecovery;
   credentialSwitchWait: { clientId?: string; blockedBySessionIds: string[] } | null;
   autoResumePending?: AutoResumeInfo;
   usageLimitWait?: AgentInputUsageLimitWait | null;
@@ -601,6 +607,7 @@ export function updateQueuedMessageContent(
   } else {
     delete merged.agentReferences;
   }
+  if (next.voiceDictation === true) merged.voiceDictation = true;
   const nextMentions = next.mentions ?? entry.mentions;
   if (nextMentions && nextMentions.length > 0) merged.mentions = nextMentions;
   else delete merged.mentions;

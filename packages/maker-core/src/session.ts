@@ -162,7 +162,7 @@ function redactEventForListeners(event: AgentEvent): AgentEvent {
   const data = event.data as Record<string, unknown>;
   const safeData = { ...data };
   let changed = false;
-  if (event.type === 'error' && typeof safeData.message === 'string') {
+  if (event.type === 'error' && !safeData.processExit && typeof safeData.message === 'string') {
     const signals = extractNonSecretErrorSignals(safeData.message);
     if (safeData.errorStatus == null && signals.errorStatus !== undefined) {
       safeData.errorStatus = signals.errorStatus;
@@ -434,6 +434,7 @@ export class Session {
   private interactionListener: InteractionRequestListener | null = null;
   private turnLifecycleObserver: SessionTurnLifecycleObserver | null = null;
   private unsolicitedTurnGeneration: number | null = null;
+  private providerInitiatedTurnRevision = 0;
   private steerAcceptedGeneration: number | null = null;
   private status: SessionStatus = 'active';
   private closePromise: Promise<void> | null = null;
@@ -609,6 +610,10 @@ export class Session {
 
   getTurnGeneration(): number {
     return this.turnGeneration;
+  }
+
+  getProviderInitiatedTurnRevision(): number {
+    return this.providerInitiatedTurnRevision;
   }
 
   getObservedCurrentTurnTerminal(): {
@@ -2768,6 +2773,7 @@ export class Session {
       this.clearTerminalErrorDrain();
     }
     if (this.isProviderInitiatedTurnStart(event, isBackgroundEvent, isCurrentGeneration)) {
+      this.providerInitiatedTurnRevision++;
       try {
         this.turnLifecycleObserver?.onProviderInitiatedTurn?.(resolvedGeneration);
       } catch (error) {

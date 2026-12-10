@@ -10,6 +10,8 @@ import { createLogger } from '../../logger';
 import { getManagedWorktreeBasePath } from '../../../shared/managedWorktreePaths';
 import { normalizeWorkingDirForGrouping } from '../../../shared/workingDir';
 import { emitProjectCatalogChanged } from '../../projectCatalogEvents';
+import { loadSidebarSettingsSnapshot } from '../../sidebarSettingsStoreCore.js';
+import { projectKeyComparisonKey } from '../../../shared/projectKeys.js';
 
 const log = createLogger('recentWorkdirs');
 
@@ -39,11 +41,13 @@ export async function touchRecentWorkdir(raw: string | null | undefined, at = Da
   const dir = normalizeRecentWorkdirPath(raw, platform);
   if (!dir) return false;
   try {
-    const rows = await drizzleForWrite(client, preSend).update(recentWorkdirs)
+    const update = drizzleForWrite(client, preSend).update(recentWorkdirs)
       .set({ lastUsedAt: sql`MAX(${recentWorkdirs.lastUsedAt}, ${at})` })
       .where(isCaseInsensitiveWindowsPath(dir, platform)
         ? sql`lower(${recentWorkdirs.path}) = lower(${dir})` : eq(recentWorkdirs.path, dir))
       .returning({ path: recentWorkdirs.path });
+    preSend?.();
+    const rows = await update.all();
     if (rows.length) emitProjectCatalogChanged();
     return rows.length > 0;
   } catch (error) {
@@ -109,6 +113,8 @@ function recentWorkdirProjectIdentity(path: string, localPlatform: NodeJS.Platfo
 }
 
 export async function listRecentWorkdirs(client: DbClient = getDbClient()) {
+  const hiddenProjects = new Set(loadSidebarSettingsSnapshot().hiddenProjectKeys
+    .map(key => projectKeyComparisonKey(key, process.platform)));
   const db = client.drizzle;
   const rows = await db.select().from(recentWorkdirs).orderBy(desc(recentWorkdirs.lastUsedAt));
   const sessionRows = await db
@@ -145,6 +151,8 @@ export async function listRecentWorkdirs(client: DbClient = getDbClient()) {
       path: r.path,
       lastUsedAt: new Date(r.lastUsedAt).toISOString(),
       exists: exists[i],
+      ...(hiddenProjects.has(projectKeyComparisonKey(`local:${r.path}`, process.platform))
+        ? { hidden: true as const } : {}),
       knownAgentKinds: Array.from((identity && knownKindsByPath.get(identity)) ?? []).sort(),
     };
   });

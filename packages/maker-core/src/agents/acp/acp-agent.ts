@@ -42,6 +42,7 @@ import {
   AcpModelCatalogUnavailableError,
   AcpNetworkError,
   AcpRequiredMcpUnavailableError,
+  AcpResumeUnavailableError,
   requiredOrcaMcpServers,
   openAcpSession,
   type AcpClientInfo,
@@ -137,6 +138,7 @@ export interface AcpAgentDeps extends AgentDeps {
   verificationForTask?(key: string, sessionId: string): AcpVerificationRecovery | undefined;
   clientInfo: AcpClientInfo;
   onSessionCapabilities?: (harnessKey: string, capabilities: Capabilities) => void;
+  observeResumeSupport?: (harnessKey: string, supported: boolean) => void;
   observeModelDetails?: (providerId: string) => (details: AcpReportedModelDetails | undefined) => void;
   observeContextWindow?: (providerId: string) => (modelId: string, size: number) => void;
   observeTurnStart?: (harnessKey: string, sessionId?: string) => OpenAcpSessionOptions['onPromptSent'];
@@ -596,11 +598,18 @@ export class AcpAgent extends BaseAgent {
     try {
       const session = await open();
       if (observeDetails) session.observeReportedModelDetails(observeDetails);
+      this.acpDeps.observeResumeSupport?.(harnessKey, session.canResumeAfterClose());
       this.acpDeps.onSessionCapabilities?.(harnessKey, session.capabilities);
       session.onCapabilitiesChange((capabilities) => this.acpDeps.onSessionCapabilities?.(harnessKey, capabilities));
       return session;
     } catch (error) {
       disposeBridge();
+      const cause = error instanceof AgentStartupCleanupPendingError || error instanceof AgentStartupStoppedError
+        ? error.cause
+        : error;
+      if (cause instanceof AcpResumeUnavailableError && cause.why === 'unsupported') {
+        this.acpDeps.observeResumeSupport?.(harnessKey, false);
+      }
       throw error;
     }
   }

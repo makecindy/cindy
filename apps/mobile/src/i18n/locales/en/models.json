@@ -1,5 +1,6 @@
 {
   "picker": {
+    "windowUnverified": "Context window unverified",
     "nativePermissions": "Local app · Full Access",
     "clientPermissions": "Local app · App tools only",
     "adjust": "Adjust",
@@ -54,21 +55,21 @@
   },
   "contextWindowSwitch": {
     "condensedToast": "Earlier parts of the conversation will be condensed for the new model. Your full conversation history stays available.",
-    "remoteTitle": "This remote task can't switch models safely",
-    "remoteDescription": "This remote task already uses {{used}} / {{total}} of the smaller model's context (about {{pct}}%), so Cindy cannot switch safely. Keep the current model or start a new task before choosing this model.",
+    "remoteTitle": "This remote session can't switch models safely",
+    "remoteDescription": "This remote session already uses {{used}} / {{total}} of the smaller model's context (about {{pct}}%), so Cindy cannot switch safely. Keep the current model or start a new session before choosing this model.",
     "cancel": "Keep this model"
   },
   "switchOutcome": {
     "applied": "Model provider switch is now in effect.",
     "failed": "Model provider switch failed. Choose the model again.",
-    "previousSettingsRetained": "The switch didn’t complete. The task will keep using its previous settings."
+    "previousSettingsRetained": "The switch didn’t complete. The session will keep using its previous settings."
   },
   "agentSwitch": {
     "browseAccessibility": "Browse {{agent}} models"
   },
   "unified": {
     "remoteCopyUnavailableOn": "“{{device}}” can’t use {{provider}} right now.",
-    "remoteCopyUnavailableOnTaskComputer": "The task’s computer can’t use {{provider}} right now.",
+    "remoteCopyUnavailableOnTaskComputer": "The session’s computer can’t use {{provider}} right now.",
     "accountCount_one": "{{count}} account",
     "accountCount_other": "{{count}} accounts",
     "accountFallback": "Account {{index}}",
@@ -147,10 +148,10 @@
     "hostRoutedHarness": "Run via plugin harness",
     "catalogDevice": "Catalog from {{device}}",
     "followDefault": "Follow default",
-    "followTask": "Follow task",
+    "followTask": "Follow session",
     "currentlyUsing": "Currently {{model}}",
-    "draftSourceUnavailable": "The selected source is unavailable. Choose a model for this task.",
-    "draftModelUnavailable": "The selected model is unavailable. Choose a model for this task.",
+    "draftSourceUnavailable": "The selected source is unavailable. Choose a model for this session.",
+    "draftModelUnavailable": "The selected model is unavailable. Choose a model for this session.",
     "moreSettings": "More settings…",
     "subTabAll": "All"
   },
@@ -197,18 +198,18 @@
       "usageHabitQuota": "Picked first based on your usual usage ({{left}}% quota left)",
       "autoBalance": "Taking load while other sources are tight or busy",
       "autoBalanceQuota": "Balanced by quota headroom and load ({{left}}% quota left)",
-      "lessBusy": "Other sources are running tasks, so this idle one goes first",
+      "lessBusy": "Other sources are running sessions, so this idle one goes first",
       "paygFallback": "Primary and backup sources are unavailable, using a pay-as-you-go fallback",
       "secondaryFallback": "Primary sources are unavailable or tight, using backup source",
       "tierFallback": "Primary and backup sources are unavailable, using fallback source"
     },
     "picker": {
-      "switched": "“{{name}}” switched this task to {{model}}",
-      "switchUnavailable": "“{{name}}” has no source this task can use right now. The model was not changed.",
-      "switchUnavailableWhy": "“{{name}}” has no source this task can use right now. The model was not changed. {{reasons}}.",
+      "switched": "“{{name}}” switched this session to {{model}}",
+      "switchUnavailable": "“{{name}}” has no source this session can use right now. The model was not changed.",
+      "switchUnavailableWhy": "“{{name}}” has no source this session can use right now. The model was not changed. {{reasons}}.",
       "skippedSource": "{{source}}: {{reason}}",
       "switchFailedWhy": "Couldn't switch to “{{name}}”: {{reason}}",
-      "taskGone": "This task can't be found. It may have been deleted or archived.",
+      "taskGone": "This session can't be found. It may have been deleted or archived.",
       "selectedRouteUnavailable": "The selected route has no available sources right now. The message was not sent.",
       "chooseUnavailable": "“{{name}}” has no source that can be used right now, so it was not selected.",
       "managedBy": "Managed by “{{name}}”",
@@ -217,8 +218,8 @@
       "autoTab": "Smart models",
       "routeDefault": "Route default",
       "followRoute": "Follow route",
-      "taskEffortHint": "This task only",
-      "draftEffortHint": "This task only",
+      "taskEffortHint": "This session only",
+      "draftEffortHint": "This session only",
       "allRoutes": "All",
       "customRoutes": "Smart models"
     },

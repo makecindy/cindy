@@ -39,6 +39,7 @@ import { SKILLHUB_RESULT_FIELDS, skillhubIpcBindings, type SkillhubIpcDeps } fro
 
 type HostBindingContext = HostIpcHandlerContext & {
   readonly uiLocale?: SupportedLocale;
+  readonly paging?: { connection: string; sequence: number; clientVersion: string };
   readonly registerReplyCheck?: (check: () => boolean) => void;
 };
 export type { HostBindingContext as HostIpcHandlerContext };

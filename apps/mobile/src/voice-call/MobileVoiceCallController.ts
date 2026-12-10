@@ -87,7 +87,7 @@ export type MobileVoiceCallControllerDeps = {
     playbackSampleRate: number;
     canStart?: () => boolean;
     onChunk: (chunk: MobileRealtimeAudioChunk) => void;
-    onError: (error: Error, recovery?: { canRetry: boolean }) => void;
+    onError: (error: Error, recovery?: { canRetry: boolean; playbackFailed?: boolean }) => void;
     onPlaybackLevel: (event: { itemId: string; level: number; playedMs: number }) => void;
     onPlaybackFinished: (event: { itemId: string; playedMs: number }) => void;
   }): Promise<MobileVoiceCallAudioHandle>;
@@ -463,6 +463,7 @@ export class MobileVoiceCallController {
   private async openNativeAudio(epoch: number): Promise<void> {
     const isCurrent = () => this.epoch === epoch;
     let failed = false;
+    let playbackFailed = false;
     let receivedAudio = false;
     let handleReady = false;
     const handle = await this.deps.startAudio({
@@ -503,14 +504,15 @@ export class MobileVoiceCallController {
           this.fail('microphone');
           return;
         }
-        if (this.snapshot.muted) return;
+        playbackFailed = recovery?.playbackFailed === true;
+        if (this.snapshot.muted && !playbackFailed) return;
         failed = true;
         logMobileVoice('warn', 'voice call audio interrupted', {
           receivedAudio,
           reason: classifyMobileVoiceFailure(error),
           attempt: this.micRecoveryAttempts + 1,
         });
-        if (handleReady) this.scheduleMicRecovery(epoch);
+        if (handleReady) this.scheduleMicRecovery(epoch, playbackFailed);
       },
       onPlaybackLevel: ({ itemId, level, playedMs }) => {
         if (failed || !isCurrent()) return;
@@ -541,7 +543,7 @@ export class MobileVoiceCallController {
     this.audio = handle;
     handleReady = true;
     if (failed) {
-      this.scheduleMicRecovery(epoch);
+      this.scheduleMicRecovery(epoch, playbackFailed);
       return;
     }
     if (this.allowBackground !== null) {
@@ -564,8 +566,8 @@ export class MobileVoiceCallController {
     void this.audio?.setAllowBackground?.(allow)?.catch(() => undefined);
   }
 
-  private scheduleMicRecovery(epoch: number): void {
-    if (this.epoch !== epoch || this.snapshot.muted) return;
+  private scheduleMicRecovery(epoch: number, playbackFailed = false): void {
+    if (this.epoch !== epoch || (this.snapshot.muted && !playbackFailed)) return;
     if (this.micRecoveryAttempts >= MIC_RECOVERY_MAX_ATTEMPTS) {
       const id = this.callId;
       if (id) void this.sendEndBestEffort(id);
@@ -576,14 +578,19 @@ export class MobileVoiceCallController {
     this.micHealthySince = 0;
     const prevAudio = this.audio;
     this.audio = null;
+    this.activePlaybackItemId = null;
+    this.activePlaybackPlayedMs = 0;
+    if (this.snapshot.phase === 'speaking' || this.snapshot.phase === 'preparing') {
+      this.patch({ phase: this.pendingThinking ? 'thinking' : 'listening', level: 0 });
+    }
     void prevAudio?.stop().catch(() => undefined);
     const delayMs = this.deps.micRecoveryDelayMs ?? MIC_RECOVERY_DEFAULT_DELAY_MS;
     if (this.micRecoveryTimer) clearTimeout(this.micRecoveryTimer);
     this.micRecoveryTimer = setTimeout(() => {
       this.micRecoveryTimer = null;
-      if (this.epoch !== epoch || this.snapshot.muted) return;
+      if (this.epoch !== epoch || (this.snapshot.muted && !playbackFailed)) return;
       void this.openNativeAudio(epoch).catch(() => {
-        if (this.epoch === epoch) this.scheduleMicRecovery(epoch);
+        if (this.epoch === epoch) this.scheduleMicRecovery(epoch, playbackFailed);
       });
     }, delayMs);
   }
@@ -785,6 +792,7 @@ export class MobileVoiceCallController {
         return;
       case 'realtime-audio-chunk': {
         this.blockOpeningGreeting();
+        if (!this.audio) return;
         if (this.deps.isQuestionPending?.()) {
           void this.interrupt();
           return;

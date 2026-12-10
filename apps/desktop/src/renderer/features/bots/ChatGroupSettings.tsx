@@ -28,6 +28,8 @@ import { ChatGroupInviteMenu } from './ChatGroupInviteMenu';
 import { ACCESS_LABELS, ChatGroupMembersTab, type MemberActions } from './ChatGroupMembersTab';
 import { SETTINGS_HINT, SettingsCard, SettingsNotice, SettingsRow, SettingsRowIcon, SettingsSection } from '@/components/ui/settings-rows';
 import { useBotProfiles } from './botStore';
+import { withoutShadowedBots } from './companionCloudPresentation';
+import { useCompanionCloud } from './companionCloudStore';
 import { BotAvatar } from './BotAvatar';
 import { BotGroupSidebarAvatar } from './BotGroupAvatars';
 import { chatErrorKey } from './chatError';
@@ -73,6 +75,11 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
   const [searchParams, setSearchParams] = useSearchParams();
   const { confirm } = useConfirmDialog();
   const profiles = useBotProfiles();
+  const cloud = useCompanionCloud();
+  const localProfiles = useMemo(() => new Map(withoutShadowedBots(profiles, cloud).map(bot => [bot.id, bot])), [profiles, cloud]);
+  const selfDeviceId = cloud.selfDeviceId ?? group.assistantSelfDeviceId;
+  const profileForMember = (member: BotGroupMemberView) =>
+    !member.homeDeviceId || member.homeDeviceId === selfDeviceId ? localProfiles.get(member.botId) : undefined;
   const mask = useGroupMaskControls(group.id);
   const openMask = useOpenGroupMask();
   const companions = group.members.filter(member => member.actorKind === 'bot' && member.assistant !== true);
@@ -116,11 +123,19 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
     }
   }, [draft, group.revision]);
   useEffect(() => { if (page?.kind !== 'edit') setDraft(current => current && !current.saved ? null : current); }, [page?.kind]);
-  const [rules, setRules] = useState<{ replyMode: BotGroupSummary['replyMode']; speakingMode: BotGroupSummary['speakingMode']; revision: number } | null>(null);
+  const [rules, setRules] = useState<{
+    replyMode: BotGroupSummary['replyMode'];
+    speakingMode: BotGroupSummary['speakingMode'];
+    chatMode: NonNullable<BotGroupSummary['chatMode']>;
+    topicPostPermission: NonNullable<BotGroupSummary['topicPostPermission']>;
+    revision: number;
+  } | null>(null);
   const rulesPending = !!rules && group.revision! <= rules.revision;
   useEffect(() => { if (rules && group.revision! > rules.revision) setRules(current => current === rules ? null : current); }, [rules, group.revision]);
   const replyMode = rulesPending ? rules.replyMode : group.replyMode;
   const speakingMode = rulesPending ? rules.speakingMode : group.speakingMode;
+  const chatMode = rulesPending ? rules.chatMode : (group.chatMode ?? 'standard');
+  const topicPostPermission = rulesPending ? rules.topicPostPermission : (group.topicPostPermission ?? 'all');
   const [switches, setSwitches] = useState<(Partial<Record<GroupSwitch, boolean>> & { revision: number }) | null>(null);
   const switchesPending = !!switches && group.revision! <= switches.revision;
   useEffect(() => { if (switches && group.revision! > switches.revision) setSwitches(current => current === switches ? null : current); }, [switches, group.revision]);
@@ -179,13 +194,45 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
     if (await confirm({ title, description: note, confirmText,
       cancelText: t('bots.cancel'), confirmVariant: 'destructive' }) && mounted.current && isDataOwnerGenerationCurrent(owner)) await mutate(action, exit);
   }
-  async function saveRules(change: { replyMode?: BotGroupSummary['replyMode']; speakingMode?: BotGroupSummary['speakingMode'] }) {
+  async function saveRules(change: {
+    replyMode?: BotGroupSummary['replyMode'];
+    speakingMode?: BotGroupSummary['speakingMode'];
+    chatMode?: NonNullable<BotGroupSummary['chatMode']>;
+    topicPostPermission?: NonNullable<BotGroupSummary['topicPostPermission']>;
+  }) {
     if (busyRef.current || group.revision === undefined) return;
-    const next = { replyMode: change.replyMode ?? replyMode, speakingMode: change.speakingMode ?? speakingMode, revision: group.revision };
+    const next = {
+      replyMode: change.replyMode ?? replyMode,
+      speakingMode: change.speakingMode ?? speakingMode,
+      chatMode: change.chatMode ?? chatMode,
+      topicPostPermission: change.topicPostPermission ?? topicPostPermission,
+      revision: group.revision,
+    };
     setRules(next);
-    const ok = await mutate({ type: 'update', name: group.name, topic: group.topic ?? '', description: group.description ?? '',
-      responseMode: next.replyMode, speakingMode: next.speakingMode, expectedRevision: group.revision });
+    const ok = await mutate({
+      type: 'update', name: group.name, topic: group.topic ?? '', description: group.description ?? '',
+      responseMode: next.replyMode, speakingMode: next.speakingMode,
+      ...(change.chatMode !== undefined ? { chatMode: next.chatMode } : {}),
+      ...(change.topicPostPermission !== undefined ? { topicPostPermission: next.topicPostPermission } : {}),
+      expectedRevision: group.revision,
+    });
     if (!ok && mounted.current) setRules(current => current === next ? null : current);
+  }
+  async function toggleTopicMode(on: boolean) {
+    if (busyRef.current || group.revision === undefined) return;
+    if (on && replyMode === 'all') {
+      const ownerGen = getDataOwnerGeneration();
+      const accepted = await confirm({
+        title: t(key('topicModeSwitchTitle')),
+        description: t(key('topicModeSwitchHint')),
+        confirmText: t(key('topicModeSwitchConfirm')),
+        cancelText: t('bots.cancel'),
+      });
+      if (!accepted || !mounted.current || !isDataOwnerGenerationCurrent(ownerGen)) return;
+      await saveRules({ chatMode: 'topic', replyMode: 'mentioned' });
+      return;
+    }
+    await saveRules({ chatMode: on ? 'topic' : 'standard' });
   }
   async function saveSwitch(name: GroupSwitch, on: boolean) {
     if (busyRef.current || group.revision === undefined) return;
@@ -316,6 +363,21 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
     const assistantAnswers = group.supportsGroupAssistant === true && switchOn('assistantEnabled');
     body = <>
       {group.archived && <SettingsNotice>{t(key('archived'))}</SettingsNotice>}
+      {group.supportsTopicMode && <SettingsSection title={t(key('topicModeSection'))}>
+        <SettingsCard>
+          <SettingsRow wrap title={t(key('topicMode'))} hint={t(key('topicModeHint'))}
+            trailing={<Switch data-testid="bot-group-topic-mode" aria-label={t(key('topicMode'))} checked={chatMode === 'topic'}
+              disabled={busy || group.revision === undefined || group.archived} onCheckedChange={on => void toggleTopicMode(on)} />} />
+          {chatMode === 'topic' && <SettingsRow wrap title={t(key('topicPostPermission'))}
+            hint={t(key(topicPostPermission === 'managers' ? 'topicPostPermissionManagersHint' : 'topicPostPermissionAllHint'))}
+            trailing={<Select label={t(key('topicPostPermission'))} value={topicPostPermission} disabled={busy || group.archived} size="compact"
+              options={[
+                { value: 'all', label: t(key('topicPostPermissionAll')) },
+                { value: 'managers', label: t(key('topicPostPermissionManagers')) },
+              ]}
+              onValueChange={value => void saveRules({ topicPostPermission: value as typeof topicPostPermission })} />} />}
+        </SettingsCard>
+      </SettingsSection>}
       {(group.supportsMemberInvites || group.supportsMemberMentionAll) && <SettingsSection title={t(key('memberPermissions'))}>
         <SettingsCard>
           {group.supportsMemberInvites && <SettingsRow wrap title={t(shared('allowMemberInvites'))} hint={t(shared('allowMemberInvitesHint'))}
@@ -332,7 +394,7 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
             trailing={<Switch data-testid="bot-group-assistant" aria-label={t(key('assistant'))} checked={switchOn('assistantEnabled')}
               disabled={busy || group.revision === undefined} onCheckedChange={on => void saveSwitch('assistantEnabled', on)} />} />}
           <SettingsRow wrap title={t(shared('replyMode'))}
-            hint={t(replyMode === 'mentioned' ? key('replyModeMentionedNote') : assistantAnswers ? key('replyModeAssistantNote') : shared('replyModeNote'))}
+            hint={t(replyMode === 'mentioned' ? key('replyModeMentionedNote') : chatMode === 'topic' ? key('replyModeTopicAllNote') : assistantAnswers ? key('replyModeAssistantNote') : shared('replyModeNote'))}
             trailing={<Select label={t(shared('replyMode'))} value={replyMode} disabled={busy} size="compact"
               options={(['mentioned', 'all'] as const).map(value => ({ value,
                 label: t(value === 'all' && assistantAnswers ? key('replyModeAssistant') : REPLY_MODE_LABELS[value]) }))}
@@ -405,7 +467,7 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
     footer = <Button variant="cta" size="md" type="submit" form="chat-group-profile" disabled={busy}>{t(key('save'))}</Button>;
   } else if (page?.kind === 'companion') {
     const member = page.member;
-    const localProfile = profiles.find(bot => bot.id === member.botId);
+    const localProfile = profileForMember(member);
     const botProfileFallback: ChatGroupBotProfileFallback | undefined = localProfile ? (() => {
       const caps = localProfile.capabilities as unknown as Record<string, unknown>;
       const harness = caps.harness;
@@ -485,7 +547,7 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
             {!dissolved && !group.archived && ownBots.length > 0 && <SettingsSection title={t(key('myTeammates'))} caption={t(key('myTeammatesCaption'))}>
               <SettingsCard>
                 {ownBots.map(member => {
-                  const localEntry = botSettingsMap[member.botId];
+                  const localEntry = profileForMember(member) && botSettingsMap[member.botId];
                   const guestAccess = member.guestAccess ?? 'chat';
                   const statusValue = localEntry?.runtime.guestPaused && guestAccess !== 'none'
                     ? t(key('botControls.statusPaused'))

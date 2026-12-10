@@ -33,6 +33,8 @@ import {
 import { createTrustedBundledIdMatcher } from '../builtinGhostProvisioner.js';
 
 const productionIdentityDeps = {
+  isHostClientMode: () => false,
+  notifyHostRosterChanged: () => {},
   ghostInstallApprovalToken,
   isReusableSavedSecret,
   withPluginSchedulerApproval,

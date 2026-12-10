@@ -27,3 +27,10 @@ export function isPluginGroupMemberKey(groupProviderId: string, key: unknown): k
   const identity = pluginGroupIdentity(groupProviderId);
   return !!match && identity !== null && pluginGroupIdentity(match[2]) === identity;
 }
+
+export function isPluginGroupSwitchMemberKey(value: unknown): value is string {
+  if (value === 'local') return true;
+  if (typeof value !== 'string') return false;
+  const match = /^device:([A-Za-z0-9_.-]{1,128}):(.+)$/.exec(value);
+  return !!match && isPluginGroupMemberKey(match[2]!, value);
+}

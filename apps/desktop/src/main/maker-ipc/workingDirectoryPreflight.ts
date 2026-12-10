@@ -33,7 +33,7 @@ export function createWorkingDirectoryPreflight(deps: WorkingDirectoryPreflightD
     requestedWorkingDir: string | undefined | null,
     agentKind: EngineKind | undefined,
     remoteHostId?: string | null,
-    opts?: { suppressMissingBroadcast?: boolean },
+    opts?: { suppressMissingBroadcast?: boolean; preferFallbackOnMissing?: boolean },
   ): Promise<boolean> {
     if (remoteHostId) return true;
     if (!requestedWorkingDir?.trim()) return true;
@@ -115,8 +115,16 @@ export function createWorkingDirectoryPreflight(deps: WorkingDirectoryPreflightD
         return false;
       }
       if (!await ensureManagedWorktreeReady(true)) return false;
+      const preferFallbackOnMissing = opts?.preferFallbackOnMissing === true;
       if (!cindyMakeWorkspace && getManagedWorktreeBasePath(normalizedWorkingDir) === null) {
-        if (!await workingDirectoryRecovery.recover(sessionId, workingDir)) {
+        if (!await workingDirectoryRecovery.recover(
+          sessionId,
+          workingDir,
+          undefined,
+          [],
+          'ordinary',
+          preferFallbackOnMissing ? { preferFallbackOnMissing: true } : undefined,
+        )) {
           (suppress ? workdirLog.debug : workdirLog.warn)('workdir preflight rejected', { ...diagnosticContext, reason: 'recovery-failed-after-stat' });
           return false;
         }
@@ -176,17 +184,20 @@ export function createWorkingDirectoryPreflight(deps: WorkingDirectoryPreflightD
         getManagedWorktreeBasePath(path.resolve(workingDir).replace(/\\/g, '/')) !== null &&
         await workingDirectoryRecovery.recover(sessionId, workingDir, undefined, [], 'unrestored-worktree')
       ) return true;
+      const preferFallbackOnMissing = opts?.preferFallbackOnMissing === true;
       if (
         !suppress &&
         errorCode === 'ENOENT' &&
         getManagedWorktreeBasePath(path.resolve(workingDir).replace(/\\/g, '/')) === null &&
-        await workingDirectoryRecovery.recover(sessionId, workingDir, async () => {
-          similar = await findSimilarDirOnDisk(workingDir!);
-          return similar;
-        },
-          listActiveSessions()
-            .filter((session) => !session.remoteHostId)
-            .map((session) => ({ id: session.id, workingDir: session.workDir })))
+        await (preferFallbackOnMissing
+          ? workingDirectoryRecovery.recover(sessionId, workingDir, undefined, [], 'missing-directory')
+          : workingDirectoryRecovery.recover(sessionId, workingDir, async () => {
+              similar = await findSimilarDirOnDisk(workingDir!);
+              return similar;
+            },
+              listActiveSessions()
+                .filter((session) => !session.remoteHostId)
+                .map((session) => ({ id: session.id, workingDir: session.workDir }))))
       ) {
         const resolvedDir = workingDirectoryRecovery.resolve(sessionId, workingDir);
         workdirLog.debug('workdir preflight recovered', {

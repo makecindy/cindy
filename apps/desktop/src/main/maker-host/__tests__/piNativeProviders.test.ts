@@ -58,9 +58,33 @@ import {
 import * as gatewayModelCatalog from '../pi-gateway-model-catalog.js';
 import { getActiveCatalog, setActiveCatalog, setCustomProviderConfigs, setCustomProviders, setDiscoveredCodexModels, setXdGatewayModels, setXaiDiscoveredModels, setLocalCatalogOverrides } from '../active-catalog.js';
 import { EMPTY_MODEL_CATALOG_OVERRIDES, sanitizeModelCatalogOverrides } from '../model-plane/localCatalogOverrides.js';
-import { deriveAvailableModels } from '../catalog-to-descriptors.js';
+import { deriveAvailableModels, resolvePiRuntimeModelDescriptor } from '../catalog-to-descriptors.js';
 
 type Cfg = Parameters<typeof buildPiNativeProvidersFromConfigs>[0][number];
+
+it.each([false, true])('projects only same-protocol discovered capabilities into selection and Pi launch (same=%s)', same => {
+  const models = mergeDiscoveredRuntimeModels([], parseModelsListResponse({ data: [
+    { id: 'fixture-series-1', supported_endpoints: [same ? '/responses' : '/v1/messages'],
+      context_window: 77777, supports_image_input: false,
+      reasoning: { supportedEfforts: ['high'], defaultEffort: 'high' } },
+    { id: 'fixture-series-2', supported_endpoints: ['/responses'] },
+  ] }, 'https://api.individual.githubcopilot.com/models')!);
+  const config = { id: 'fixture-connection', name: 'Copilot fixture', runtimes: { pi: {
+    baseUrl: 'https://api.individual.githubcopilot.com', wireProtocol: 'openai-chat' as const,
+    catalogPresetId: 'github-copilot', models,
+  } } };
+  const provider = buildUserProvider(config, BUNDLED_CATALOG);
+  const catalog = { ...BUNDLED_CATALOG, providers: [provider] };
+  const descriptor = resolvePiRuntimeModelDescriptor(catalog, provider.id, 'fixture-series-2');
+  expect(descriptor).toMatchObject({ contextWindow: same ? 77777 : 500000, efforts: same ? ['high'] : [] });
+  expect(descriptor?.supportsImageInput).toBe(same ? false : undefined);
+  const native = buildPiNativeProvidersFromConfigs([config], () => 'fixture-invalid-key', undefined, undefined, catalog);
+  expect(native.providers[0]?.models[1]).toMatchObject({ id: 'fixture-series-2', api: 'openai-responses',
+    contextWindow: same ? 77777 : 500000, reasoning: same,
+    thinkingLevelMap: { high: same ? 'high' : null },
+  });
+  expect(native.providers[0]?.models[1].input).toEqual(same ? ['text'] : undefined);
+});
 
 it.each([
   ['minimax-cn', 'apiKey'], ['minimax-global', 'apiKey'],
@@ -1175,6 +1199,7 @@ describe('buildPiNativeProvidersFromConfigs', () => {
         ['amazon-ergo-1.0', 'openai-completions'],
         ['deepseek-v4.1-flash-ultra-fast', 'openai-completions'],
         ['tinsel-alpha-free', 'openai-responses'],
+        ['muse-ember-1.1-free', 'openai-responses'],
         ['subq-savant-1.4-free', 'openai-responses'],
       ] : [];
       expect(provider.models?.map(model => model.id), id).toEqual([

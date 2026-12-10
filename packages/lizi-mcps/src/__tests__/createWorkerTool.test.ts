@@ -45,6 +45,19 @@ function setupWorkerSession() {
 }
 
 describe('create_worker tool', () => {
+  it('confirms the normalized Worker label while keeping the existing receipt label', async () => {
+    const confirmMembers = vi.fn();
+    const registry = new XdtHelperToolRegistry();
+    registerCreateWorkerTool(registry, {
+      sessionId: 'lead-1',
+      createWorker: async () => ({ ok: true, workerId: 'worker-1', workerSessionId: 'worker-session-1' }),
+      captureRosterReceipt: async () => ({ confirmMembers, confirmRoster: vi.fn(), confirmRemoval: vi.fn() }),
+    });
+    const result = await registry.call('create_worker', { role: 'developer', agent: 'codex', label: 'Dev' });
+    expect(parse(result)).toMatchObject({ ok: true, worker_id: 'worker-1', label: 'Dev' });
+    expect(confirmMembers).toHaveBeenCalledExactlyOnceWith([{ workerId: 'worker-1', label: 'dev', role: 'developer' }]);
+  });
+
   it.each([{}, { source_branch: 'release' }])('passes new_worktree %j and returns the actual directory and owned checkout', async (request) => {
     const registry = new XdtHelperToolRegistry();
     const createWorker = vi.fn(async () => ({ ok: true as const, workerId: 'worker', workerSessionId: 'session',

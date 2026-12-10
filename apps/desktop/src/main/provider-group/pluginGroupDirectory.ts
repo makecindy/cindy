@@ -132,10 +132,13 @@ export function createPluginGroupDirectory(ports: PluginGroupDirectoryPorts) {
         const matches = result ? matchingEngines(result.engines, providerId) : [root];
         if (matches.length > 1) return { ...unavailable, pluginGroupReason: 'ambiguous-engine' as const };
         const engine = matches[0];
-        if (!engine || engine.providerId !== member.providerId || engine.suspended || engine.availability.state === 'unavailable'
+        if (!engine || engine.providerId !== member.providerId || engine.suspended
           || (device && !isPluginEngineOfferedRemotely(engine))) return { ...unavailable, pluginGroupReason: 'engine-unavailable' as const };
         const pluginQuota = skipUsage ? null : await bounded(ports.readQuota(member, engine), 1500);
         if (!current() || !link()) return offline;
+        if (engine.availability.state === 'unavailable') return {
+          ...unavailable, pluginGroupReason: 'engine-unavailable' as const, pluginEngine: engine, pluginQuota,
+        };
         return { ...base, state: 'ok' as const, pluginEngine: engine, pluginQuota };
       }));
       return resolved.map(row => current() && (row.state !== 'ok' || !row.member.agentDeviceId

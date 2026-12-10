@@ -8,10 +8,12 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { eq } from 'drizzle-orm';
 import { BOT_RESOURCES_IPC, findHostIpcEntry, HOST_INSTANCE_HEADER,
   HOST_IPC_CONTRACT_HEADER, hostIpcFingerprint, hostIpcPath } from '@cindy/maker-shared/host-ipc-registry';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
+import { withSecurityBoundaryLock } from '../../../desktop/src/main/device-link/crossProcessLock.js';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
@@ -161,6 +163,9 @@ async function fixture(t: TestContext) {
       setCurrentDbClient(client, dbOwnerId);
     },
     hold(value: boolean) { if (value) generation++; held = value; },
+    async setBotStatus(id: string, status: typeof botProfiles.$inferSelect.status) {
+      await client.drizzle.update(botProfiles).set({ status }).where(eq(botProfiles.id, id)).run();
+    },
     replaceDb() { setCurrentDbClient(client, ownerId); },
     switchOwner() { configureHostOwner({ userDataDir: profile, ownerId: 'fixture-companion-b' }); },
     lateReply(pause: () => Promise<void>) { pauseReply = pause; },
@@ -1173,5 +1178,67 @@ test('finalizeReply discards a previous owner or DB result at the HTTP write bou
     assert.equal(reply.status, 409);
     assert.equal((await reply.json()).error.code, 'owner_scope_changed');
   }
+  assert.deepEqual(h.refreshes, []);
+});
+
+function legacyMigrationLock(profile: string, botId: string) {
+  const directory = path.join(profile, '.cindy-bot-skills-locks');
+  return { directory, file: path.join(directory, createHash('sha256').update(JSON.stringify([ownerId, botId])).digest('hex') + '.lock') };
+}
+
+test('a Host skill write behind a Desktop migration lock publishes nothing and succeeds once the lock is released', { timeout: 60_000 }, async t => {
+  const h = await fixture(t);
+  await h.addBot(bot);
+  const source = await writeShelfSkill(path.join(h.root, 'bot-skills', bot), 'legacy-local', 'Existing skill');
+  const home = botProfileDir(h.root, bot);
+  const target = path.join(home, 'skills', 'legacy-local', 'SKILL.md');
+  const lock = legacyMigrationLock(h.profile, bot);
+  await fsp.mkdir(lock.directory, { recursive: true, mode: 0o700 });
+  let release!: () => void;
+  const released = new Promise<void>(resolve => { release = resolve; });
+  let holding!: () => void;
+  const held = new Promise<void>(resolve => { holding = resolve; });
+  const desktop = withSecurityBoundaryLock(lock.file, { label: 'fixture-desktop-skill-migration' }, async status => {
+    assert.equal(status.held, true);
+    holding();
+    await released;
+  });
+  await held;
+  try {
+    await assert.rejects(h.invoke('skills:save', bot, seedSkill), { code: 'PRECONDITION_FAILED', message: /being migrated/ });
+    assert.equal(fs.existsSync(target), false);
+    assert.equal(fs.existsSync(path.join(home, 'skills', seedSkill.slug)), false);
+    assert.match(await fsp.readFile(source, 'utf8'), /Existing skill/);
+    assert.deepEqual(h.refreshes, []);
+  } finally {
+    release();
+    await desktop;
+  }
+  await h.invoke('skills:save', bot, seedSkill);
+  assert.match(await fsp.readFile(target, 'utf8'), /Existing skill/);
+  assert.deepEqual((await h.invoke<BotSkillSummary[]>('skills:list', bot)).map(skill => skill.slug).sort(), ['legacy-local', seedSkill.slug].sort());
+});
+
+test('a buddy deleted while the Host takes the migration lock refuses the skill write as not found', { timeout: 60_000 }, async t => {
+  const h = await fixture(t);
+  await h.addBot(bot);
+  const source = await writeShelfSkill(path.join(h.root, 'bot-skills', bot), 'legacy-local', 'Existing skill');
+  const home = botProfileDir(h.root, bot);
+  const lock = legacyMigrationLock(h.profile, bot);
+  const mkdir = fsp.mkdir;
+  let deleted = false;
+  const deleteDuringLock = t.mock.method(fsp, 'mkdir', async (...args: Parameters<typeof mkdir>) => {
+    if (args[0] === lock.directory && !deleted) {
+      deleted = true;
+      await h.setBotStatus(bot, 'deleting');
+    }
+    return mkdir(...args);
+  });
+  try { await assert.rejects(h.invoke('skills:save', bot, seedSkill), { code: 'NOT_FOUND' }); }
+  finally { deleteDuringLock.mock.restore(); }
+  assert.ok(deleted);
+  assert.equal(fs.existsSync(path.join(home, 'skills', 'legacy-local')), false);
+  assert.equal(fs.existsSync(path.join(home, 'skills', seedSkill.slug)), false);
+  assert.match(await fsp.readFile(source, 'utf8'), /Existing skill/);
   assert.deepEqual(h.refreshes, []);
 });
