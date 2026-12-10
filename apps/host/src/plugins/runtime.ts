@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { setMaxListeners } from 'node:events';
 import type { GhostManager, GhostUninstallStateContext } from '../../../desktop/src/main/cindy-brain/GhostManager.js';
 import { createGhostUninstallDataCleanup } from '../../../desktop/src/main/cindy-brain/ghostUninstallDataCore.js';
+import { matchesGhostUninstallApproval } from '../../../desktop/src/main/cindy-brain/ghostUninstallCore.js';
 import { GhostBrowserExtensionSlot } from '../../../desktop/src/main/cindy-brain/browserExtensionSlot.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { GhostRuntime } from '../../../desktop/src/main/cindy-brain/runtime/GhostRuntime.js';
@@ -1251,9 +1252,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       ? findInstalledGhostByInstanceId(options.manager.readUninstallRoster() ?? [], id) : undefined;
     if (!ghost || installedGhostStoragePart(ghost) !== id ||
         (lockedTargetDir !== undefined && ghost.dir !== lockedTargetDir) ||
-        ghostInstallApprovalToken(ghost.approval) !== approval ||
-        (approval === 'invalid' &&
-          (fingerprint === undefined || ghost.approval.state !== 'invalid' || ghost.approval.fingerprint !== fingerprint)))
+        !matchesGhostUninstallApproval(ghost.approval, approval, fingerprint))
       throwIpcError('PRECONDITION_FAILED', 'Plugin installation changed');
     return ghost;
   }

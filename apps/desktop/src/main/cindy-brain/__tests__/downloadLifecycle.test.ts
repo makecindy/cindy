@@ -118,7 +118,7 @@ const createUninstall = createGhostProductionCallbacks<{
   uninstallGhostAndCleanupLocked(id: string, options: { skipMarketLedger: boolean },
     withMarketRemoval?: (remove: (commit: () => void) => Promise<void>) => Promise<void>,
     marketTarget?: InstalledGhost): Promise<void>;
-}>({ functions: ['matchesConfirmedGhost', 'uninstallGhostAndCleanupLocked'] });
+}>({ functions: ['uninstallGhostAndCleanupLocked'] });
 it.each([{ failed: false, market: false }, { failed: true, market: false },
   { failed: false, market: true }, { failed: true, market: true }])(
   'uninstall drains old work before removing files or committing the ledger ($failed/$market)', async ({ failed, market }) => {
@@ -198,7 +198,7 @@ const createDesktopUninstall = createGhostProductionCallbacks<{
   uninstall(event: unknown, id: string, confirmed?: ConfirmedGhostUninstall): Promise<{ ok: true }>;
   throwInstallError(rejection: InstallRejection): never;
 }>({
-  functions: ['getGhostManager', 'matchesConfirmedGhost', 'uninstallGhostAndCleanup', 'uninstallGhostAndCleanupLocked', 'throwUninstallError', 'throwInstallError'],
+  functions: ['getGhostManager', 'uninstallGhostAndCleanup', 'uninstallGhostAndCleanupLocked', 'throwUninstallError', 'throwInstallError'],
   variables: ['publishedModelsStore', 'publishedHarnessesStore', 'cleanupUninstalledGhostData'],
   callbacks: { uninstall: ['ipcMain.handle', 'ghosts:uninstall'] },
   initialize: 'let managerSingleton = null;',

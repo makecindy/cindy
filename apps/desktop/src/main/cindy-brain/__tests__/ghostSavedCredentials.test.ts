@@ -17,7 +17,7 @@ const createReuseLifecycle = createGhostProductionCallbacks<{
   relocateGhostUserData(from: string, to: string): Promise<void>;
   uninstallGhostAndCleanup(id: string, options?: { confirmed: ConfirmedGhostUninstall }): Promise<void>;
   relocateGhostAccountReuseReferences(from: string, to: string | null): Promise<void>;
-}>({ functions: ['relocateGhostUserData', 'matchesConfirmedGhost', 'uninstallGhostAndCleanup', 'relocateGhostAccountReuseReferences'] });
+}>({ functions: ['relocateGhostUserData', 'uninstallGhostAndCleanup', 'relocateGhostAccountReuseReferences'] });
 
 const createReuseIpc = createGhostProductionCallbacks<{
   list(event: { trusted: boolean }, id: string): unknown;
@@ -82,17 +82,14 @@ function lifecycle(h: ReturnType<typeof setup>) {
   return entry;
 }
 
-it('keeps the replacement when the confirmed plugin changes while uninstall waits for the install lock', async () => {
+it.each([false, true])('only uninstalls the approved revision confirmed before waiting for the install lock (changed=%s)', async changed => {
   const ghostId = 'confirmed-uninstall-fixture';
-  let ghost = { manifest: { version: '1.0.0' }, approval: { state: 'approved' as const, revision: 'first' } };
+  let ghost = { manifest: { id: ghostId, version: '1.0.0' }, approval: { state: 'approved' as const, revision: 'first' } };
   const remove = vi.fn(async () => {});
   const entry = createReuseLifecycle({
-    parsePluginInstanceId: () => ({ ghostId }),
     withGhostInstallLock,
     findGhostForInstanceId: () => ghost,
     assertConfirmedGhostUninstallOwner: () => {},
-    installedGhostPhysicalRelId: () => ghostId,
-    ghostInstallApprovalToken,
     throwIpcError,
     uninstallGhostAndCleanupLocked: remove,
     beginGhostMutation: () => () => {},
@@ -104,13 +101,14 @@ it('keeps the replacement when the confirmed plugin changes while uninstall wait
     version: ghost.manifest.version,
   };
   const replace = withGhostInstallLock(ghostId, async () => {
-    ghost = { ...ghost, approval: { state: 'approved', revision: 'replacement' } };
+    if (changed) ghost = { ...ghost, approval: { state: 'approved', revision: 'replacement' } };
   });
   const uninstall = entry.uninstallGhostAndCleanup(ghostId, { confirmed });
-  const rejected = expect(uninstall).rejects.toThrow('The confirmed plugin installation changed');
+  const result = changed ? expect(uninstall).rejects.toThrow('The confirmed plugin installation changed') :
+    expect(uninstall).resolves.toBeUndefined();
   await replace;
-  await rejected;
-  expect(remove).not.toHaveBeenCalled();
+  await result;
+  expect(remove).toHaveBeenCalledTimes(changed ? 0 : 1);
 });
 
 describe('saved credential references', () => {

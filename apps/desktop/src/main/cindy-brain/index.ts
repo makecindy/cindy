@@ -520,6 +520,7 @@ import {
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
 import { createGhostKvStore, type GhostKvStore } from './ghostKvStore.js';
 import { createDesktopGhostUninstallDataCleanup } from './ghostUninstallData.desktop.js';
+import { ghostUninstallPackageOptions, runGhostUninstall, runGhostUninstallInApprovalLock, type GhostUninstallLedgerCompletion, type GhostUninstallOptions } from './ghostUninstallCore.js';
 import { handleGhostModelsRequest } from './runtime/ghostModelsEndpoint.js';
 import { handleGhostHarnessesRequest } from './runtime/ghostHarnessesEndpoint.js';
 import { handleGhostEngineSettingsRequest } from './runtime/ghostEngineSettingsEndpoint.js';
@@ -9083,7 +9084,6 @@ async function installOrUpdateMarketGhostPackageLocked(
   }
 }
 
-type GhostUninstallLedgerCompletion = (remove: (commit: () => void) => Promise<void>) => Promise<void>;
 type GhostUninstallLedgerPreparer = (target: string | InstalledGhost) => GhostUninstallLedgerCompletion | null;
 
 let prepareGhostUninstallLedgerCompletion: GhostUninstallLedgerPreparer | null = null;
@@ -9092,41 +9092,17 @@ export function setGhostUninstallLedgerPreparer(preparer: GhostUninstallLedgerPr
   prepareGhostUninstallLedgerCompletion = preparer;
 }
 
-function matchesConfirmedGhost(current: InstalledGhost | undefined, confirmed: ConfirmedGhostUninstall): boolean {
-  return current !== undefined &&
-    installedGhostPhysicalRelId(current) === confirmed.physicalId &&
-    current.manifest.version === confirmed.version &&
-    ghostInstallApprovalToken(current.approval) === confirmed.approval &&
-    (confirmed.approval !== 'invalid' || (confirmed.fingerprint !== undefined &&
-      current.approval.state === 'invalid' && current.approval.fingerprint === confirmed.fingerprint));
-}
-
 export async function uninstallGhostAndCleanup(
   id: string,
-  options?: { skipMarketLedger?: boolean; assertCurrent?: () => void; confirmed?: ConfirmedGhostUninstall },
+  options?: GhostUninstallOptions,
   withMarketRemoval?: GhostUninstallLedgerCompletion,
 ): Promise<void> {
-  const identity = parsePluginInstanceId(id);
-  if (!identity) {
-    throwIpcError('INVALID_PARAMS', 'id must be a valid Ghost id');
-  }
-  return withGhostInstallLock(identity.ghostId, async () => {
-    options?.assertCurrent?.();
-    const { confirmed } = options ?? {};
-    if (confirmed) assertConfirmedGhostUninstallOwner(confirmed);
-    const roster = withMarketRemoval ? readInitializedGhostUninstallRoster() : undefined;
-    if (roster === null) throwIpcError('PRECONDITION_FAILED', 'Plugin installation roster is unavailable');
-    const ghost = roster
-      ? findInstalledGhostByInstanceId(availableGhostsIn(getGhostManager, { roster }), id)
-      : findGhostForInstanceId(id);
-    if (!ghost) throwIpcError('NOT_FOUND', '目标插件实例已不存在');
-    if (confirmed && !matchesConfirmedGhost(ghost, confirmed)) {
-      throwIpcError('PRECONDITION_FAILED', 'The confirmed plugin installation changed');
-    }
-    const release = beginGhostMutation();
-    try {
-      await uninstallGhostAndCleanupLocked(id, options, withMarketRemoval, roster ? ghost : undefined);
-    } finally { release(); }
+  return runGhostUninstall(id, options, withMarketRemoval, {
+    withInstallLock: withGhostInstallLock, assertOwner: assertConfirmedGhostUninstallOwner, reject: throwIpcError,
+    readMarketRoster: () => readInitializedGhostUninstallRoster(),
+    availableFromRoster: roster => availableGhostsIn(getGhostManager, { roster }),
+    findGhost: ghostId => findGhostForInstanceId(ghostId), beginMutation: beginGhostMutation,
+    uninstallLocked: uninstallGhostAndCleanupLocked,
   });
 }
 
@@ -9153,7 +9129,7 @@ const cleanupUninstalledGhostData = createDesktopGhostUninstallDataCleanup({
 
 async function uninstallGhostAndCleanupLocked(
   id: string,
-  options?: { skipMarketLedger?: boolean; assertCurrent?: () => void; confirmed?: ConfirmedGhostUninstall },
+  options?: GhostUninstallOptions,
   withMarketRemoval?: GhostUninstallLedgerCompletion,
   marketTarget?: InstalledGhost,
 ): Promise<void> {
@@ -9191,28 +9167,18 @@ async function uninstallGhostAndCleanupLocked(
         if (!uninstallTasks) throw new Error('Plugin task storage is not ready for uninstall');
         const pageSourceKey = getPluginSessionCleanupKey(ghost);
         await uninstallTasks(storagePart, async () => {
-          options?.assertCurrent?.();
-          const confirmedPackage = options?.confirmed
-            ? { approval: options.confirmed.approval, fingerprint: options.confirmed.fingerprint, assertCurrent: () => { assertConfirmedGhostUninstallOwner(options.confirmed!); options.assertCurrent?.(); } }
-            : undefined;
           const result = await mutation.uninstall(relId, {
-            notify: false, cleanupPrivateState: true, ...(confirmedPackage ? { confirmedPackage } : {}),
+            notify: false, cleanupPrivateState: true,
+            ...ghostUninstallPackageOptions(options, assertConfirmedGhostUninstallOwner),
           });
           if ('rejection' in result) throwUninstallError(result.rejection);
           packageRemoved = true;
           commitMarketRemoval?.();
         }, pageSourceKey);
       };
-      await manager.withInstallApprovalLock(relId, async () => {
-        options?.assertCurrent?.();
-        if (options?.confirmed) {
-          assertConfirmedGhostUninstallOwner(options.confirmed);
-          const current = findInstalledGhostByInstanceId(manager.readUninstallRoster() ?? [], id);
-          if (relId !== options.confirmed.physicalId || !matchesConfirmedGhost(current, options.confirmed))
-            throwIpcError('PRECONDITION_FAILED', 'The confirmed plugin installation changed');
-        }
-        return withLedger ? withLedger(remove) : remove();
-      });
+      await manager.withInstallApprovalLock(relId, () => runGhostUninstallInApprovalLock(id, relId, options, withLedger, remove, {
+        assertOwner: assertConfirmedGhostUninstallOwner, reject: throwIpcError, readUninstallRoster: () => manager.readUninstallRoster(),
+      }));
     }).catch((error: unknown) => {
       if (!packageRemoved) throw error;
       removalFailure = { error };
