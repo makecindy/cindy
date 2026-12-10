@@ -3,6 +3,8 @@ import { sha256 } from '@noble/hashes/sha256';
 import { i18n } from '@/i18n';
 
 const HASH_CHUNK_BYTES = 1024 * 1024;
+const NON_CANCELLABLE_NATIVE_HASH_MAX_BYTES = 16 * 1024 * 1024;
+let nativeHashTaskSeq = 0;
 const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const BASE64_DECODE_TABLE = (() => {
   const table = new Int8Array(128).fill(-1);
@@ -40,7 +42,7 @@ export async function sha256MobileAttachmentFile(
   assertExpectedSize(expectedSize);
   if (!options.readChunk && !options.openFile && uri.startsWith('file://')) {
     if (options.signal?.aborted) throw new Error(i18n.t('composer.upload.cancelled'));
-    const nativeResult = await trySha256FileNative(uri, expectedSize);
+    const nativeResult = await trySha256FileNative(uri, expectedSize, options.signal);
     if (options.signal?.aborted) throw new Error(i18n.t('composer.upload.cancelled'));
     if (nativeResult) {
       if (nativeResult.bytesRead !== expectedSize) {
@@ -131,18 +133,49 @@ export async function sha256MobileAttachmentBody(
   return toHex(hash.digest());
 }
 
+function matchesNativeErrorCode(error: unknown, expected: string): boolean {
+  const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return code === expected || message.includes(expected);
+}
+
 async function trySha256FileNative(
   uri: string,
   expectedSize: number,
+  signal?: AbortSignal,
 ): Promise<{ sha256: string; bytesRead: number } | null> {
   const { agentNetNative } = await import('../../modules/cindy-agent-net/src');
+  if (typeof agentNetNative?.sha256FileCancellable === 'function'
+    && typeof agentNetNative?.cancelSha256File === 'function') {
+    if (signal?.aborted) throw new Error(i18n.t('composer.upload.cancelled'));
+    const taskId = `sha256-${++nativeHashTaskSeq}`;
+    const onAbort = () => {
+      try {
+        agentNetNative.cancelSha256File?.(taskId);
+      } catch {
+      }
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      return await agentNetNative.sha256FileCancellable(taskId, uri, expectedSize);
+    } catch (error) {
+      if (signal?.aborted || matchesNativeErrorCode(error, 'AGENT_NET_HASH_CANCELLED')) {
+        throw new Error(i18n.t('composer.upload.cancelled'));
+      }
+      if (matchesNativeErrorCode(error, 'AGENT_NET_INVALID_FILE_SIZE')) {
+        return null;
+      }
+      throw error;
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+    }
+  }
   if (typeof agentNetNative?.sha256File !== 'function') return null;
+  if (signal && expectedSize > NON_CANCELLABLE_NATIVE_HASH_MAX_BYTES) return null;
   try {
     return await agentNetNative.sha256File(uri, expectedSize);
   } catch (error) {
-    const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
-    const message = error instanceof Error ? error.message : String(error ?? '');
-    if (code === 'AGENT_NET_INVALID_FILE_SIZE' || message.includes('AGENT_NET_INVALID_FILE_SIZE')) {
+    if (matchesNativeErrorCode(error, 'AGENT_NET_INVALID_FILE_SIZE')) {
       return null;
     }
     throw error;

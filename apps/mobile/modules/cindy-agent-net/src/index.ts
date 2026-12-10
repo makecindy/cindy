@@ -9,6 +9,8 @@ export interface AgentNetNativeModule {
   mediaEncryptBytes?(id: string, sessionId: number, data: Uint8Array): Promise<Uint8Array>;
   mediaEncryptFileChunk?(id: string, sessionId: number, uri: string, offset: number, length: number): Promise<Uint8Array>;
   sha256File?(uri: string, expectedSize: number): Promise<{ sha256: string; bytesRead: number }>;
+  sha256FileCancellable?(taskId: string, uri: string, expectedSize: number): Promise<{ sha256: string; bytesRead: number }>;
+  cancelSha256File?(taskId: string): void;
   sha256Bytes?(data: Uint8Array): Promise<Uint8Array>;
   md5Bytes?(data: Uint8Array): Promise<Uint8Array>;
   kick?(id: string): void;

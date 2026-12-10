@@ -6,6 +6,7 @@ import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.Promise
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -74,6 +75,7 @@ class CindyAgentNetModule : Module() {
     fun kick() = synchronized(signal) { work = true; signal.notifyAll() }
   }
   private val pumps = java.util.concurrent.ConcurrentHashMap<String, Pump>()
+  private val hashTasks = java.util.concurrent.ConcurrentHashMap<String, AtomicBoolean>()
   private val waitThreads = Executors.newCachedThreadPool()
   private fun waitForWork(id: String, maxMs: Int): Boolean {
     var ready = false
@@ -167,7 +169,12 @@ class CindyAgentNetModule : Module() {
       failure("INVALID_MEDIA_CHUNK")
     }
   }
-  private fun hashFileSha256(rawUri: String, expectedSize: Double): Map<String, Any> {
+  private fun hashFileSha256(
+    rawUri: String,
+    expectedSize: Double,
+    cancelled: AtomicBoolean? = null,
+  ): Map<String, Any> {
+    if (cancelled?.get() == true) failure("AGENT_NET_HASH_CANCELLED")
     if (!expectedSize.isFinite() || expectedSize <= 0.0 || Math.rint(expectedSize) != expectedSize
       || expectedSize > MAX_HASH_FILE_BYTES.toDouble()) {
       failure("AGENT_NET_INVALID_FILE_SIZE")
@@ -179,6 +186,7 @@ class CindyAgentNetModule : Module() {
     var totalRead = 0L
     FileInputStream(file).use { stream ->
       while (totalRead < targetSize) {
+        if (cancelled?.get() == true) failure("AGENT_NET_HASH_CANCELLED")
         val toRead = minOf(buffer.size.toLong(), targetSize - totalRead).toInt()
         val read = stream.read(buffer, 0, toRead)
         if (read <= 0) break
@@ -186,6 +194,7 @@ class CindyAgentNetModule : Module() {
         totalRead += read.toLong()
       }
     }
+    if (cancelled?.get() == true) failure("AGENT_NET_HASH_CANCELLED")
     val hex = bytesToHex(digest.digest())
     return mapOf("sha256" to hex, "bytesRead" to totalRead.toDouble())
   }
@@ -277,6 +286,36 @@ class CindyAgentNetModule : Module() {
     AsyncFunction("sha256File") { uri: String, expectedSize: Double, promise: Promise ->
       runAsync(promise) { hashFileSha256(uri, expectedSize) }
     }
+    AsyncFunction("sha256FileCancellable") { taskId: String, uri: String, expectedSize: Double, promise: Promise ->
+      val cancelled = synchronized(lock) {
+        if (destroyed) null
+        else AtomicBoolean(false).also { hashTasks[taskId] = it }
+      }
+      if (cancelled == null) {
+        promise.reject(CodedException("AGENT_NET_HASH_CANCELLED", "AGENT_NET_HASH_CANCELLED", null))
+      } else {
+        try {
+          waitThreads.execute {
+            try {
+              promise.resolve(hashFileSha256(uri, expectedSize, cancelled))
+            } catch (error: CodedException) {
+              promise.reject(error)
+            } catch (_: Throwable) {
+              promise.reject(CodedException("AGENT_NET_COMMAND_FAILED", "AGENT_NET_COMMAND_FAILED", null))
+            } finally {
+              hashTasks.remove(taskId, cancelled)
+            }
+          }
+        } catch (_: Throwable) {
+          hashTasks.remove(taskId, cancelled)
+          promise.reject(CodedException("AGENT_NET_ENGINE_CLOSED", "AGENT_NET_ENGINE_CLOSED", null))
+        }
+      }
+    }
+    Function("cancelSha256File") { taskId: String ->
+      hashTasks[taskId]?.set(true)
+      Unit
+    }
     AsyncFunction("sha256Bytes") { data: ByteArray, promise: Promise ->
       runAsync(promise) { digestBytes("SHA-256", data) }
     }
@@ -291,6 +330,8 @@ class CindyAgentNetModule : Module() {
       Handler(Looper.getMainLooper()).post { lan.values.forEach { it.close() }; lan.clear() }
       synchronized(lock) {
         destroyed = true
+        hashTasks.values.forEach { it.set(true) }
+        hashTasks.clear()
         pumps.values.forEach { it.closed = true }
         pumps.clear()
         handles.values.forEach { nativeDestroy(it) }

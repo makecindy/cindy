@@ -42,6 +42,15 @@ public final class CindyAgentNetModule: Module {
     }
     func kick() { condition.lock(); work = true; condition.broadcast(); condition.unlock() }
   }
+  private final class HashCancelFlag {
+    private let lock = NSLock()
+    private var cancelled = false
+    func cancel() { lock.lock(); cancelled = true; lock.unlock() }
+    var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return cancelled }
+  }
+  private var hashTasks: [String: HashCancelFlag] = [:]
+  private var hashTasksClosed = false
+  private let hashTasksLock = NSLock()
   private var pumps: [String: Pump] = [:]
   private let pumpLock = NSLock()
   private func pump(_ id: String) -> Pump? { pumpLock.lock(); defer { pumpLock.unlock() }; return pumps[id] }
@@ -135,6 +144,32 @@ public final class CindyAgentNetModule: Module {
         catch { promise.reject(error) }
       }
     }
+    AsyncFunction("sha256FileCancellable") { (taskId: String, uri: String, expectedSize: Double, promise: Promise) in
+      let flag = HashCancelFlag()
+      self.hashTasksLock.lock()
+      if self.hashTasksClosed {
+        self.hashTasksLock.unlock()
+        promise.reject(self.failure("AGENT_NET_HASH_CANCELLED"))
+        return
+      }
+      self.hashTasks[taskId] = flag
+      self.hashTasksLock.unlock()
+      self.waitQueue.async {
+        defer {
+          self.hashTasksLock.lock()
+          if self.hashTasks[taskId] === flag { self.hashTasks.removeValue(forKey: taskId) }
+          self.hashTasksLock.unlock()
+        }
+        do { promise.resolve(try self.hashFileSha256(uri, expectedSize: expectedSize, cancelFlag: flag)) }
+        catch { promise.reject(error) }
+      }
+    }
+    Function("cancelSha256File") { (taskId: String) -> Void in
+      self.hashTasksLock.lock()
+      let flag = self.hashTasks[taskId]
+      self.hashTasksLock.unlock()
+      flag?.cancel()
+    }
     AsyncFunction("sha256Bytes") { (data: Data, promise: Promise) in
       self.waitQueue.async {
         do { promise.resolve(try self.hashSha256Bytes(data)) }
@@ -158,6 +193,12 @@ public final class CindyAgentNetModule: Module {
       }
       self.queue.async {
         self.destroyed = true
+        self.hashTasksLock.lock()
+        self.hashTasksClosed = true
+        let activeHashes = Array(self.hashTasks.values)
+        self.hashTasks.removeAll()
+        self.hashTasksLock.unlock()
+        activeHashes.forEach { $0.cancel() }
         self.pumpLock.lock()
         let running = self.pumps.values
         self.pumps.removeAll()
@@ -278,7 +319,8 @@ public final class CindyAgentNetModule: Module {
     guard plain.count == length else { throw failure("MEDIA_SOURCE_CHANGED") }
     return plain
   }
-  private func hashFileSha256(_ rawUri: String, expectedSize: Double) throws -> [String: Any] {
+  private func hashFileSha256(_ rawUri: String, expectedSize: Double, cancelFlag: HashCancelFlag? = nil) throws -> [String: Any] {
+    if cancelFlag?.isCancelled == true { throw failure("AGENT_NET_HASH_CANCELLED") }
     guard expectedSize.isFinite, expectedSize > 0, expectedSize.rounded() == expectedSize,
           expectedSize <= Double(Self.maxHashFileBytes)
     else { throw failure("AGENT_NET_INVALID_FILE_SIZE") }
@@ -289,6 +331,7 @@ public final class CindyAgentNetModule: Module {
     var hasher = SHA256()
     var totalRead: Int64 = 0
     while totalRead < targetSize {
+      if cancelFlag?.isCancelled == true { throw failure("AGENT_NET_HASH_CANCELLED") }
       let toRead = Int(min(Int64(Self.sha256FileChunkBytes), targetSize - totalRead))
       let bytesRead: Int = try autoreleasepool {
         guard let chunk = try handle.read(upToCount: toRead), !chunk.isEmpty else { return 0 }
@@ -298,6 +341,7 @@ public final class CindyAgentNetModule: Module {
       if bytesRead == 0 { break }
       totalRead += Int64(bytesRead)
     }
+    if cancelFlag?.isCancelled == true { throw failure("AGENT_NET_HASH_CANCELLED") }
     let digest = hasher.finalize()
     let hex = digest.map { String(format: "%02x", $0) }.joined()
     return ["sha256": hex, "bytesRead": Double(totalRead)]

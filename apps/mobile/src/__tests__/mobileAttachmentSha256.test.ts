@@ -2,6 +2,8 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 const nativeMock = vi.hoisted(() => ({
   sha256File: undefined as undefined | ReturnType<typeof vi.fn>,
+  sha256FileCancellable: undefined as undefined | ReturnType<typeof vi.fn>,
+  cancelSha256File: undefined as undefined | ReturnType<typeof vi.fn>,
   expoFileBytes: new Uint8Array([97, 98, 99]),
   expoFileClosed: vi.fn(),
 }));
@@ -9,6 +11,8 @@ const nativeMock = vi.hoisted(() => ({
 vi.mock('../../modules/cindy-agent-net/src', () => ({
   agentNetNative: {
     get sha256File() { return nativeMock.sha256File; },
+    get sha256FileCancellable() { return nativeMock.sha256FileCancellable; },
+    get cancelSha256File() { return nativeMock.cancelSha256File; },
   },
 }));
 
@@ -42,6 +46,9 @@ beforeAll(async () => {
 
 afterEach(() => {
   nativeMock.sha256File = undefined;
+  nativeMock.sha256FileCancellable = undefined;
+  nativeMock.cancelSha256File = undefined;
+  nativeMock.expoFileBytes = new Uint8Array([97, 98, 99]);
 });
 
 const ABC_SHA256 = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
@@ -197,5 +204,49 @@ describe('mobile attachment SHA-256', () => {
     sha256File.mockRejectedValueOnce(Object.assign(new Error('AGENT_NET_INVALID_FILE_SIZE'), { code: 'AGENT_NET_INVALID_FILE_SIZE' }));
     await expect(sha256MobileAttachmentFile('file:///fallback.bin', 3)).resolves.toBe(ABC_SHA256);
     expect(nativeMock.expoFileClosed).toHaveBeenCalledOnce();
+  });
+
+  it('forwards AbortSignal to cancelSha256File while native whole-file hashing is in flight', async () => {
+    const controller = new AbortController();
+    let rejectHash: ((err: Error) => void) | undefined;
+    let markStarted: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    const cancelSha256File = vi.fn(() => {
+      rejectHash?.(Object.assign(new Error('AGENT_NET_HASH_CANCELLED'), { code: 'AGENT_NET_HASH_CANCELLED' }));
+    });
+    const sha256FileCancellable = vi.fn((_taskId: string) => {
+      markStarted?.();
+      return new Promise((_resolve, reject) => {
+        rejectHash = reject;
+      });
+    });
+    nativeMock.sha256FileCancellable = sha256FileCancellable;
+    nativeMock.cancelSha256File = cancelSha256File;
+
+    const pending = sha256MobileAttachmentFile('file:///huge.mov', 512 * 1024 * 1024, {
+      signal: controller.signal,
+    });
+    await started;
+    controller.abort();
+
+    await expect(pending).rejects.toThrow(/取消|cancel/i);
+    expect(sha256FileCancellable).toHaveBeenCalledOnce();
+    expect(cancelSha256File).toHaveBeenCalledExactlyOnceWith(sha256FileCancellable.mock.calls[0]?.[0]);
+  });
+
+  it('falls back to cancellable JS chunk hashing for large files when native build lacks sha256FileCancellable', async () => {
+    const sha256File = vi.fn(async () => ({ sha256: ABC_SHA256, bytesRead: 20 * 1024 * 1024 }));
+    nativeMock.sha256File = sha256File;
+    nativeMock.expoFileBytes = new Uint8Array(1024 * 1024);
+    const controller = new AbortController();
+    nativeMock.expoFileClosed.mockClear();
+
+    const pending = sha256MobileAttachmentFile('file:///large-legacy-native.bin', 20 * 1024 * 1024, {
+      signal: controller.signal,
+    });
+    controller.abort();
+
+    await expect(pending).rejects.toThrow(/取消|cancel/i);
+    expect(sha256File).not.toHaveBeenCalled();
   });
 });
