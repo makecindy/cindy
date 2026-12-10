@@ -539,7 +539,7 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
   const statusbar = trailingStatus || action.position === 'statusbar';
   const compactButton = header || statusbar;
   const buttonClass = header ? (iconOnly ? HEADER_ICON_BUTTON : HEADER_BUTTON) : statusbar
-    ? `rounded-md border-0 px-1.5 first:-ms-1.5 last:-me-1.5 font-normal [--button-face-outset:0px] ${action.fontSize === 14 ? 'text-14' : action.fontSize === 13 ? 'text-13' : 'text-12'}`
+    ? `rounded-lg border-0 px-1.5 first:-ms-1.5 last:-me-1.5 font-normal [--button-face-outset:0px] ${action.fontSize === 14 ? 'text-14' : action.fontSize === 13 ? 'text-13' : 'text-12'}`
     : undefined;
   const label = header ? <ComposerHeaderLabel title={title} icon={action.icon} /> : title;
   const Icon = MAIN_VIEW_ICONS[action.icon as keyof typeof MAIN_VIEW_ICONS] ?? Puzzle;

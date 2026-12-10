@@ -241,11 +241,7 @@ async function requestPluginHostToolCall(id: string, payload: unknown, current: 
   return handlePluginHostToolRequest(id, payload, current, withPluginSchedulerApproval(id, {
     getGhost: findGhostHostToolTargetForInstanceId, owner: getActiveDataOwnerPushStamp,
     modelRegistry: () => getActiveCatalog().modelRegistry ?? null,
-    modelPriceOverrides: {
-      read: () => readModelPriceOverridesSnapshot(),
-      displayProvider: (providerId) => displayPricingProvider(providerId),
-    },
-    providerInfo: (query) => readDesktopProviderInfo(query),
+    ...desktopPluginHostToolReaders,
     createRuntime: (server, caller, revision) => {
       const root = server === 'cindy_docs' || server === 'cindy_computer' ? ownerScopedUserDataPath('ghost-fs', caller.pluginId) : '';
       const runtime = createHostToolRuntime(
@@ -879,9 +875,6 @@ import {
   storeGhostSecret,
 } from '../secrets/providerSecretStore.js';
 import { getActiveCatalog, getXdGatewayModels } from '../maker-host/active-catalog.js';
-import { readModelPriceOverridesSnapshot } from '../usage/modelPriceOverrideStore.js';
-import { displayPricingProvider } from '../usage/referenceModelPricing.js';
-import { readDesktopProviderInfo } from './providerInfoDesktop.js';
 import {
   getGrokAccessToken,
   getGrokOAuthCredentialGeneration,
@@ -917,7 +910,7 @@ import {
   reconcilePluginHostTools,
 } from '../mcp-integrations/hostToolCaller.js';
 import { getDesktopHostTerminalService } from '../terminal/terminalService.desktop.js';
-import { handlePluginHostToolRequest, resolvePendingGhostCallSessionIds, type PluginHostToolGhost } from './hostToolSlot.js';
+import { handlePluginHostToolRequest, resolvePendingGhostCallSessionIds, type PluginHostToolGhost, type PluginHostToolPorts } from './hostToolSlot.js';
 import { withPluginSchedulerApproval } from './pluginSchedulerApproval.js';
 import { getSharedGhCliTokenSource, invalidateSharedGhCliTokenSource } from '../git-context/ghCliTokenSource.js';
 import { openGithubSignIn, readLocalGithubToken } from '../git-context/githubSetupIpc.js';
@@ -1774,6 +1767,8 @@ export async function suspendAllGhosts(): Promise<void> {
   }
 }
 let ipcRegistered = false;
+type DesktopPluginHostToolReaders = Pick<PluginHostToolPorts, 'modelPriceOverrides' | 'providerInfo'>;
+let desktopPluginHostToolReaders: DesktopPluginHostToolReaders = {};
 let panelGuestRegistrySingleton: GhostPanelGuestRegistry | null = null;
 function getGhostPanelGuestRegistry(): GhostPanelGuestRegistry {
   if (!panelGuestRegistrySingleton) {
@@ -9441,7 +9436,11 @@ const loadGitContextIpc = () => import('../git-context/ipc.js');
 
 export function registerGhostIpc(
   getHostComposerRead?: () => GhostComposerHostRead | undefined,
-  { sessionFocusDelegated = false, hostClientMode = false } = {},
+  { sessionFocusDelegated = false, hostClientMode = false, hostToolReaders = {} }: {
+    sessionFocusDelegated?: boolean;
+    hostClientMode?: boolean;
+    hostToolReaders?: DesktopPluginHostToolReaders;
+  } = {},
 ): void {
   warmRuntimePluginSettings();
   registerGhostCardRemoteProvider((id) => {
@@ -9467,6 +9466,7 @@ export function registerGhostIpc(
   }, readTaskArchiveStatus);
   if (ipcRegistered) return;
   ipcRegistered = true;
+  desktopPluginHostToolReaders = hostToolReaders;
   registerGhostPanelGuestRegistryIpc({
     ipcMain,
     assertTrustedSender: assertTrustedAppRendererEvent,

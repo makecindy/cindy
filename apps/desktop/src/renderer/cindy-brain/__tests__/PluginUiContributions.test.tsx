@@ -72,7 +72,7 @@ it.each(['composer.toolbar', 'composer.header', 'statusbar', 'statusbar.trailing
   const trigger = screen.getByRole('button', { name: 'Open here' });
   if (position === 'statusbar' || position === 'statusbar.trailing') {
     expect([...trigger.classList]).toEqual(expect.arrayContaining([
-      'h-6', 'rounded-md', 'border-0', 'px-1.5', 'first:-ms-1.5', 'last:-me-1.5', 'font-normal',
+      'h-6', 'rounded-lg', 'border-0', 'px-1.5', 'first:-ms-1.5', 'last:-me-1.5', 'font-normal',
     ]));
   }
   fireEvent.click(trigger);

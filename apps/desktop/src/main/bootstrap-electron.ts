@@ -1482,6 +1482,9 @@ import {
   peekLivePluginHarnessPids,
   resolveWindowGhostInstallConsent,
 } from './cindy-brain/index.js';
+import { readDesktopProviderInfo } from './cindy-brain/providerInfoDesktop.js';
+import { readModelPriceOverridesSnapshot } from './usage/modelPriceOverrideStore.js';
+import { displayPricingProvider } from './usage/referenceModelPricing.js';
 import { createCodexImageAuthAcquirer, setCodexImageAuthBinding } from './cindy-brain/codexImageAuthBinding.js';
 import { configureMailAttachmentHost } from './cindy-brain/mailAttachmentUpload.js';
 import { writeTempFile, materializeDirectSendOssAttachments } from './maker-ipc/normalizeAttachments.desktop.js';
@@ -3631,7 +3634,13 @@ setRemotePluginManagementServices({
     installedOperations: (items, controller, live) => getPluginMarketService().withInstalledOperationIds(items, controller, live),
   },
 });
-registerGhostIpc(() => hostGhostComposerRead, { sessionFocusDelegated: hostClientIpcInstalled, hostClientMode });
+registerGhostIpc(() => hostGhostComposerRead, {
+  sessionFocusDelegated: hostClientIpcInstalled, hostClientMode,
+  hostToolReaders: {
+    modelPriceOverrides: { read: () => readModelPriceOverridesSnapshot(), displayProvider: id => displayPricingProvider(id) },
+    providerInfo: query => readDesktopProviderInfo(query),
+  },
+});
 registerPluginMarketIpc({ hostAttached: hostClientMode });
 configurePluginIdleUpgradeGate({
   readSyncGlobalBusy: () =>

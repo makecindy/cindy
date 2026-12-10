@@ -7,6 +7,7 @@ const deps = vi.hoisted(() => ({
   session: vi.fn(), owner: vi.fn(), dbOwner: vi.fn(), boundary: vi.fn(), list: vi.fn(),
   latest: vi.fn(), shared: vi.fn(), share: vi.fn(), bound: vi.fn(), poolUsage: vi.fn(), codex: vi.fn(),
   claude: vi.fn(), metered: vi.fn(), engines: vi.fn(), enginePool: vi.fn(), engineTask: vi.fn(), modelGroups: vi.fn(),
+  poolRef: vi.fn(), poolSources: vi.fn(), poolConfig: vi.fn(),
 }));
 vi.mock('../../authManager.js', () => ({ getDeviceId: () => 'self' }));
 vi.mock('../../appSessionState.js', () => ({
@@ -28,11 +29,13 @@ vi.mock('../../quota-overview/service.js', () => ({
   getQuotaOverviewService: () => ({ latest: deps.latest, cachedSharedQuota: deps.shared }),
 }));
 vi.mock('../../subscription-accounts/placement.js', () => ({
-  resolveSubscriptionPoolProvider: () => null, pinnedOwnAccount: () => undefined,
+  resolveSubscriptionPoolProvider: deps.poolRef, pinnedOwnAccount: () => undefined,
 }));
 vi.mock('../../subscription-accounts/runtime.js', () => ({
   readSessionBoundSubscriptionAccount: deps.bound, readCachedSubscriptionPoolUsage: deps.poolUsage,
+  listSubscriptionPoolSources: deps.poolSources,
 }));
+vi.mock('../../subscription-accounts/store.js', () => ({ readPool: deps.poolConfig }));
 vi.mock('../../usageBroadcaster.js', () => ({
   readCodexAccountUsageSnapshot: deps.codex, readClaudeSubscriptionUsageSnapshot: deps.claude,
   readXaiSubscriptionUsageSnapshot: async () => null,
@@ -57,6 +60,9 @@ beforeEach(() => {
   deps.list.mockResolvedValue([provider('openai', 'subscription'), provider('anthropic', 'subscription'),
     provider('byok', 'api'), provider('xd', 'managed')]);
   deps.modelGroups.mockReturnValue({ routes: [] });
+  deps.poolRef.mockReturnValue(null);
+  deps.poolSources.mockReturnValue(null);
+  deps.poolConfig.mockReturnValue(null);
 });
 
 describe('provider-info Desktop cache readers', () => {
@@ -73,6 +79,7 @@ describe('provider-info Desktop cache readers', () => {
 
   it('keeps the bound account on its selected route and uses the preview provider default on a switch', async () => {
     deps.bound.mockReturnValue('bound-account');
+    deps.poolRef.mockImplementation(kind => ({ kind, providerId: kind, ownAccount: 'default' }));
     await expect(readDesktopProviderInfo({ providerId: 'openai', sessionId: 'owned-task' }))
       .resolves.toMatchObject({ connected: true, billingMode: 'subscription' });
     expect(deps.poolUsage).toHaveBeenCalledWith('openai', 'bound-account');
@@ -81,7 +88,36 @@ describe('provider-info Desktop cache readers', () => {
       .resolves.toMatchObject({ connected: true, billingMode: 'subscription', topology: 'local' });
     expect(deps.list).toHaveBeenCalledWith({ allowSideEffects: false, snapshotOnly: true });
     expect(deps.bound).toHaveBeenCalledTimes(1);
+    expect(deps.poolSources.mock.calls).toEqual([['anthropic']]);
     expect(deps.poolUsage).toHaveBeenCalledWith('anthropic', 'default');
+  });
+
+  it('uses the single serving subscription account of the inspected provider', async () => {
+    const providerId = 'openai-sub-12345678';
+    const now = Date.now();
+    deps.list.mockResolvedValue([provider(providerId, 'subscription')]);
+    deps.poolRef.mockReturnValue({ providerId, kind: 'openai', ownAccount: 'account-a', created: true });
+    deps.poolSources.mockReturnValue([{ id: 'account-a', usable: true }, { id: 'paused', usable: false }]);
+    deps.poolUsage.mockImplementation((_providerId, accountId) => accountId === 'account-a' ? { codex: {
+      buckets: { codex: { updatedAt: now, primary: { usedPercent: 27, windowMinutes: 300, resetsAt: now / 1000 + 3600 } } },
+    } } : undefined);
+
+    const reading = await readDesktopProviderInfo({ providerId });
+    expect(reading).toMatchObject({ connected: true, billingMode: 'subscription',
+      source: { windows: [{ usedPercent: 27 }] } });
+    expect(deps.poolUsage.mock.calls).toEqual([[providerId, 'account-a']]);
+    expect(deps.codex).not.toHaveBeenCalled();
+  });
+
+  it.each(['openai', 'openai-sub-12345678'])('keeps an unbound pool ambiguous for %s', async providerId => {
+    deps.list.mockResolvedValue([provider(providerId, 'subscription')]);
+    deps.poolRef.mockReturnValue({ providerId, kind: 'openai', ownAccount: 'default' });
+    deps.poolSources.mockReturnValue([{ id: 'default', usable: true }, { id: 'account-b', usable: true }]);
+
+    const reading = await readDesktopProviderInfo({ providerId });
+    expect(reading).toMatchObject({ connected: true, billingMode: 'subscription', source: undefined });
+    expect(deps.poolUsage).not.toHaveBeenCalled();
+    expect(deps.codex).not.toHaveBeenCalled();
   });
 
   it('projects metered and managed billing without invoking refresh', async () => {

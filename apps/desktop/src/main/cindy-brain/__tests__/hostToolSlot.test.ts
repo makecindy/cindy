@@ -1602,7 +1602,8 @@ describe('provider-info host tool', () => {
     const args = { providerId: 'openai', sessionId: 'owned-task', agentKind: 'codex' };
     const result = await call(f, args);
     expect(f.ports.providerInfo).toHaveBeenCalledWith(args);
-    expect(JSON.parse(result.content[0].text)).toMatchObject({ connected: true, billingMode: 'metered', quota: null });
+    const response = result.content[0];
+    expect(JSON.parse(response.type === 'text' ? response.text : '{}')).toMatchObject({ connected: true, billingMode: 'metered', quota: null });
     f.ports.providerInfo = vi.fn(async () => { throw new Error('PERMISSION_DENIED'); });
     expect(code(await call(f, args))).toBe('PERMISSION_DENIED');
   });

@@ -21,7 +21,8 @@ import { readModelGroupsConfigForSelected } from '../model-groups/store.js';
 import { readPluginEnginePoolSnapshot, readPluginEngineTaskAccount } from '../plugin-engine-accounts/runtime.js';
 import { getQuotaOverviewService, type QuotaOverviewBuild } from '../quota-overview/service.js';
 import { pinnedOwnAccount, resolveSubscriptionPoolProvider } from '../subscription-accounts/placement.js';
-import { readCachedSubscriptionPoolUsage, readSessionBoundSubscriptionAccount } from '../subscription-accounts/runtime.js';
+import { listSubscriptionPoolSources, readCachedSubscriptionPoolUsage, readSessionBoundSubscriptionAccount } from '../subscription-accounts/runtime.js';
+import { readPool } from '../subscription-accounts/store.js';
 import {
   readClaudeSubscriptionUsageSnapshot, readCodexAccountUsageSnapshot, readXaiSubscriptionUsageSnapshot,
 } from '../usageBroadcaster.js';
@@ -60,18 +61,18 @@ const routePlan = (provider: ProviderView, agent: AgentKind | undefined): boolea
     ));
 };
 
-async function readNative(provider: ProviderView, accountId: string | undefined, now: number): Promise<MenubarSubscriptionInput | undefined> {
-  const cached = readCachedSubscriptionPoolUsage(provider.id, accountId ?? 'default');
+async function readNative(provider: ProviderView, accountId: string, now: number): Promise<MenubarSubscriptionInput | undefined> {
+  const cached = readCachedSubscriptionPoolUsage(provider.id, accountId);
   if (cached?.codex) {
     const payload = codexPoolPayload(cached.codex);
     return { ...codexSource(provider, payload, now),
-      capacity: readCodexCapacityEstimates(accountId ?? 'default', payload, now, undefined, { includeShort: true }) };
+      capacity: readCodexCapacityEstimates(accountId, payload, now, undefined, { includeShort: true }) };
   }
   if (cached?.claude) {
     return { ...claudeSource(provider, cached.claude, now),
-      capacity: readClaudeCapacityEstimates(accountId ?? 'default', cached.claude, now, undefined, { includeShort: true }) };
+      capacity: readClaudeCapacityEstimates(accountId, cached.claude, now, undefined, { includeShort: true }) };
   }
-  if (accountId && accountId !== 'default') return undefined;
+  if (accountId !== 'default') return undefined;
   const kind = providerWeeklyQuotaSource(provider);
   if (kind === 'codex') {
     const payload = await readCodexAccountUsageSnapshot(provider.id);
@@ -194,10 +195,15 @@ export async function readDesktopProviderInfo(query: GhostProviderInfoRequest): 
   if (!provider) return null;
   const connected = provider.connected && !provider.suspended && !provider.removed;
   const ref = resolveSubscriptionPoolProvider(route.providerId);
-  const accountId = route.accountId ?? (query.sessionId && row?.providerId === route.providerId
+  const routedAccount = route.accountId ?? (query.sessionId && row?.providerId === route.providerId
     ? readSessionBoundSubscriptionAccount(query.sessionId, route.providerId) : undefined)
-    ?? (ref ? pinnedOwnAccount(ref) : undefined);
-  const cached = connected ? quotaSource(build, { ...route, accountId }, agent, source => {
+    ?? (ref && ref.providerId !== ref.kind ? pinnedOwnAccount(ref) : undefined);
+  const serving = connected && ref && !ref.apiKey && !routedAccount ? listSubscriptionPoolSources(route.providerId) : null;
+  const usable = serving?.filter(account => account.usable);
+  const selected = usable?.length === 1 ? usable[0] : undefined;
+  const accountId = routedAccount ?? selected?.id ??
+    (!ref || ref.providerId === ref.kind && serving === null && !readPool(ref.kind) ? 'default' : undefined);
+  const cached = connected && accountId ? quotaSource(build, { ...route, accountId }, agent, source => {
     if (!agent) return true;
     if (source.family === 'qianfan-personal') return isQianfanPersonalUsageRoute(provider.routing[agent]);
     if (source.family === 'bailian-personal') return isBailianPersonalUsageRoute(provider.routing[agent]);
@@ -205,7 +211,7 @@ export async function readDesktopProviderInfo(query: GhostProviderInfoRequest): 
     return true;
   }) : undefined;
   const pool = build?.routing?.pools.find(item => !item.deviceId && item.providerId === route.providerId);
-  const payAsYouGoAccount = ref?.apiKey || pool?.accounts.some(account => account.id === (accountId ?? 'default') && account.payAsYouGo);
+  const payAsYouGoAccount = ref?.apiKey || selected?.apiConnectionId || pool?.accounts.some(account => account.id === accountId && account.payAsYouGo);
   const managed = provider.access?.kind === 'managed' || provider.auth.method === 'managed' || provider.id === 'xd';
   if (managed) {
     const balance = connected && build?.input.sources.find(item => item.kind === 'balance' && item.id === 'cindy');
@@ -227,7 +233,7 @@ export async function readDesktopProviderInfo(query: GhostProviderInfoRequest): 
       })) } : {}),
     };
   }
-  const native = connected && (!cached || !cached.windows.length) ? await readNative(provider, accountId, now) : undefined;
+  const native = connected && accountId && (!cached || !cached.windows.length) ? await readNative(provider, accountId, now) : undefined;
   const source = cached?.windows.length ? cached : native?.windows.length ? native : cached ?? native;
   const capacity = source?.capacity ?? (source ? readMenubarCapacityEstimates(source, now) : []);
   return { connected, topology, accessKind: 'subscription', billingMode: 'subscription',
