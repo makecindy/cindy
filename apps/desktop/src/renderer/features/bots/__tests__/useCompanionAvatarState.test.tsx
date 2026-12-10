@@ -235,7 +235,7 @@ describe('useCompanionAvatarState remote terminal holds', () => {
     expect(bubble.result.current).toBe('idle');
   });
 
-  it('records the roster terminal when the live entry disappears and starts the next roster completion', () => {
+  it('continues the live hold through a source switch and starts the next roster completion', () => {
     pushLive({ phase: 'running', workingPhase: 'thinking', attention: false });
     const top = renderState(remoteCompanionAvatarActivity(remoteBot()));
     expect(top.result.current).toBe('thinking');
@@ -248,8 +248,14 @@ describe('useCompanionAvatarState remote terminal holds', () => {
       teammateActivity: { phase: 'completed' },
       lastReplyAt: NOW + 1_000,
     })) });
+    expect(top.result.current).toBe('done');
+    advance(COMPANION_AVATAR_DONE_MS + 1);
     expect(top.result.current).toBe('idle');
-    advance(COMPANION_AVATAR_DONE_MS);
+    top.rerender({ activity: remoteCompanionAvatarActivity(remoteBot({
+      teammateActivity: { phase: 'completed' },
+      lastReplyAt: NOW + 1_000,
+    })) });
+    expect(top.result.current).toBe('idle');
     top.rerender({ activity: remoteCompanionAvatarActivity(remoteBot({
       teammateActivity: { phase: 'completed' },
       lastReplyAt: NOW + 8_000,
@@ -257,6 +263,29 @@ describe('useCompanionAvatarState remote terminal holds', () => {
     expect(top.result.current).toBe('done');
     advance(COMPANION_AVATAR_DONE_MS + 1);
     expect(top.result.current).toBe('idle');
+  });
+
+  it('records the first live terminal after a device reset while mounted', () => {
+    pushLive({ phase: 'running', workingPhase: 'thinking', attention: false });
+    const top = renderState(remoteCompanionAvatarActivity(remoteBot()));
+    expect(top.result.current).toBe('thinking');
+    advance(1_000);
+    pushLive({ phase: 'completed', completionToken: 'turn-a', attention: true });
+    top.rerender({ activity: remoteCompanionAvatarActivity(remoteBot()) });
+    expect(top.result.current).toBe('done');
+    clearRemoteSessionActivity((deviceId) => deviceId === 'device-1');
+    top.rerender({ activity: remoteCompanionAvatarActivity(remoteBot({ teammateActivity: { phase: 'idle' } })) });
+    expect(top.result.current).toBe('idle');
+    advance(COMPANION_AVATAR_DONE_MS);
+    pushLive({ phase: 'completed', completionToken: 'turn-b', attention: true });
+    top.rerender({ activity: remoteCompanionAvatarActivity(remoteBot()) });
+    expect(top.result.current).toBe('idle');
+    pushLive({ phase: 'running', workingPhase: 'replying', attention: false });
+    top.rerender({ activity: remoteCompanionAvatarActivity(remoteBot()) });
+    expect(top.result.current).toBe('coding');
+    pushLive({ phase: 'completed', completionToken: 'turn-c', attention: true });
+    top.rerender({ activity: remoteCompanionAvatarActivity(remoteBot()) });
+    expect(top.result.current).toBe('done');
   });
 
   it('ends the top surface and the message bubble hold at the same moment', () => {

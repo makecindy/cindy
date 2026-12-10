@@ -18,6 +18,7 @@ export interface CompanionAvatarActivity {
   ownerId?: string | null;
   turnGeneration?: number | null;
   stream?: 'live' | 'snapshot';
+  liveGeneration?: number | null;
   eventId?: string | null;
 }
 
@@ -57,6 +58,7 @@ interface CompanionAvatarTerminalIdentity {
 interface CompanionAvatarSessionRecord {
   phase: string;
   source: CompanionAvatarActivitySource | null;
+  sourceGeneration: number;
   awaitingTerminal: boolean;
   terminal: CompanionAvatarTerminalIdentity | null;
   hold: CompanionAvatarHold | null;
@@ -111,8 +113,17 @@ function activitySource(activity: CompanionAvatarActivity): 'live' | 'snapshot' 
   return activity.stream === 'live' ? 'live' : 'snapshot';
 }
 
-function eventMarker(source: CompanionAvatarActivitySource, eventId: string | null, nowMs: number): string {
-  return `${source}:${eventId ?? '-'}:${nowMs}`;
+function activityGeneration(activity: CompanionAvatarActivity, source: 'live' | 'snapshot'): number {
+  return source === 'live' ? activity.liveGeneration ?? 0 : 0;
+}
+
+function eventMarker(
+  source: CompanionAvatarActivitySource,
+  generation: number,
+  eventId: string | null,
+  nowMs: number,
+): string {
+  return `${source}:${generation}:${eventId ?? '-'}:${nowMs}`;
 }
 
 function scopedHoldRecords(): Map<string, CompanionAvatarSessionRecord> {
@@ -146,6 +157,7 @@ function sessionRecord(
   const created: CompanionAvatarSessionRecord = {
     phase,
     source: null,
+    sourceGeneration: 0,
     awaitingTerminal: false,
     terminal: null,
     hold: null,
@@ -184,6 +196,7 @@ export function observeCompanionAvatarTerminal(
   if (!activity.deviceId) {
     if (state === null) {
       record.source = 'local';
+      record.sourceGeneration = 0;
       trimHoldRecords(records, nowMs);
       return previous;
     }
@@ -191,6 +204,7 @@ export function observeCompanionAvatarTerminal(
     const since = activitySinceMs(activity);
     const hold = marker === null || since === null ? null : terminalHold(scope, state, marker, Math.min(since, nowMs));
     record.source = 'local';
+    record.sourceGeneration = 0;
     record.terminal = marker === null ? null : { id: marker, state };
     record.hold = hold;
     record.awaitingTerminal = false;
@@ -198,12 +212,13 @@ export function observeCompanionAvatarTerminal(
     return activeHold(hold, nowMs);
   }
   const source = activitySource(activity);
-  const switched = record.source !== source;
+  const generation = activityGeneration(activity, source);
+  const switched = record.source !== source || record.sourceGeneration !== generation;
   if (switched) {
     record.source = source;
+    record.sourceGeneration = generation;
     record.awaitingTerminal = false;
     record.terminal = null;
-    record.hold = null;
   }
   if (state === null) {
     if (activity.phase === 'running') record.awaitingTerminal = true;
@@ -214,24 +229,25 @@ export function observeCompanionAvatarTerminal(
   if (switched) {
     record.terminal = { id: eventId, state };
     record.awaitingTerminal = false;
+    const continued = record.hold && record.hold.state === state ? activeHold(record.hold, nowMs) : null;
     trimHoldRecords(records, nowMs);
-    return null;
+    return continued;
   }
   const known = record.terminal;
   if (record.awaitingTerminal) {
     record.awaitingTerminal = false;
-    if (known !== null && eventId !== null && known.id === eventId) {
+    if (known !== null && eventId !== null && known.id === eventId && known.state === state) {
       record.terminal = { id: eventId, state };
       trimHoldRecords(records, nowMs);
       return activeHold(record.hold, nowMs);
     }
-    const hold = terminalHold(scope, state, eventMarker(source, eventId, nowMs), nowMs);
+    const hold = terminalHold(scope, state, eventMarker(source, generation, eventId, nowMs), nowMs);
     record.terminal = { id: eventId, state };
     record.hold = hold;
     trimHoldRecords(records, nowMs);
     return activeHold(hold, nowMs);
   }
-  if (known !== null && known.id === eventId && (eventId !== null || known.state === state)) {
+  if (known !== null && known.id === eventId && known.state === state) {
     record.terminal = { id: eventId, state };
     trimHoldRecords(records, nowMs);
     return activeHold(record.hold, nowMs);
@@ -241,7 +257,7 @@ export function observeCompanionAvatarTerminal(
     trimHoldRecords(records, nowMs);
     return activeHold(record.hold, nowMs);
   }
-  const hold = terminalHold(scope, state, eventMarker(source, eventId, nowMs), nowMs);
+  const hold = terminalHold(scope, state, eventMarker(source, generation, eventId, nowMs), nowMs);
   record.terminal = { id: eventId, state };
   record.hold = hold;
   trimHoldRecords(records, nowMs);
@@ -254,7 +270,8 @@ export function companionAvatarTerminalKey(activity: CompanionAvatarActivity | n
   const record = touchHoldRecord(scopedHoldRecords(), companionAvatarScope(activity));
   if (!record) return null;
   const source = activity.deviceId ? activitySource(activity) : 'local';
-  if (record.source !== source) return null;
+  const generation = activity.deviceId ? activityGeneration(activity, source === 'live' ? 'live' : 'snapshot') : 0;
+  if (record.source !== source || record.sourceGeneration !== generation) return null;
   return record.hold && record.hold.state === state ? record.hold.key : null;
 }
 

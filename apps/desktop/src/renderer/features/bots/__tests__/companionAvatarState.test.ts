@@ -181,20 +181,68 @@ describe('companion avatar shared terminal holds', () => {
     expect(second?.settlesAtMs).toBe(NOW + 4_100 + COMPANION_AVATAR_DONE_MS);
   });
 
-  it('records the first terminal of a new source without starting a hold', () => {
+  it('keeps an unfinished hold when the source switches and only records the new identity', () => {
+    observe(rosterRunning(), NOW);
+    const snapshotHold = observe(remoteActivity('completed', { eventId: 'r1' }), NOW + 100);
+    expect(snapshotHold?.settlesAtMs).toBe(NOW + 100 + COMPANION_AVATAR_DONE_MS);
+    const live = observe(liveTerminal('turn-1'), NOW + 1_000);
+    expect(live?.settlesAtMs).toBe(NOW + 100 + COMPANION_AVATAR_DONE_MS);
+    expect(resolveCompanionAvatarState(liveTerminal('turn-1'), NOW + 1_000, live)).toEqual({
+      state: 'done',
+      settlesAtMs: NOW + 100 + COMPANION_AVATAR_DONE_MS,
+    });
+    expect(observe(liveTerminal('turn-1'), NOW + 100 + COMPANION_AVATAR_DONE_MS)).toBeNull();
+    const fresh = observe(liveTerminal('turn-2'), NOW + 5_000);
+    expect(fresh?.settlesAtMs).toBe(NOW + 5_000 + COMPANION_AVATAR_DONE_MS);
+    observe(liveRunning(), NOW + 6_000);
+    expect(resolveCompanionAvatarState(liveRunning(), NOW + 6_000).state).toBe('thinking');
+    const snapshot = observe(remoteActivity('completed', { eventId: 'r2' }), NOW + 8_000);
+    expect(snapshot?.settlesAtMs).toBe(NOW + 5_000 + COMPANION_AVATAR_DONE_MS);
+    const next = observe(remoteActivity('completed', { eventId: 'r3' }), NOW + 9_000);
+    expect(next?.settlesAtMs).toBe(NOW + 9_000 + COMPANION_AVATAR_DONE_MS);
+  });
+
+  it('treats a new terminal type with the same event id as a new failure', () => {
+    observe(rosterRunning(), NOW);
+    const done = observe(remoteActivity('completed', { eventId: 'r1000' }), NOW);
+    expect(done?.state).toBe('done');
+    expect(done?.settlesAtMs).toBe(NOW + COMPANION_AVATAR_DONE_MS);
+    observe(rosterRunning(), NOW + 1_000);
+    const oops = observe(remoteActivity('error', { eventId: 'r1000' }), NOW + 1_100);
+    expect(oops?.state).toBe('oops');
+    expect(oops?.settlesAtMs).toBe(NOW + 1_100 + COMPANION_AVATAR_OOPS_MS);
+  });
+
+  it('shows a same-id failure even without an observed running', () => {
+    observe(remoteActivity('completed', { eventId: 'r1000' }), NOW);
+    const oops = observe(remoteActivity('error', { eventId: 'r1000' }), NOW + 500);
+    expect(oops?.state).toBe('oops');
+    expect(oops?.settlesAtMs).toBe(NOW + 500 + COMPANION_AVATAR_OOPS_MS);
+  });
+
+  it('does not replay the same terminal type and identity', () => {
+    observe(rosterRunning(), NOW);
+    const done = observe(remoteActivity('completed', { eventId: 'r1000' }), NOW);
+    observe(rosterRunning(), NOW + 500);
+    expect(observe(remoteActivity('completed', { eventId: 'r1000' }), NOW + 600)?.settlesAtMs)
+      .toBe(done?.settlesAtMs);
+  });
+
+  it('keeps an active roster hold when the live source shows a completion', () => {
+    observe(rosterRunning(), NOW);
+    const hold = observe(remoteActivity('completed', { eventId: 'r1' }), NOW + 100);
+    expect(hold?.settlesAtMs).toBe(NOW + 100 + COMPANION_AVATAR_DONE_MS);
+    const live = observe(liveTerminal('turn-T'), NOW + 1_100);
+    expect(live?.settlesAtMs).toBe(NOW + 100 + COMPANION_AVATAR_DONE_MS);
+    expect(observe(liveTerminal('turn-T'), NOW + 1_200)?.settlesAtMs).toBe(NOW + 100 + COMPANION_AVATAR_DONE_MS);
+    expect(resolveCompanionAvatarState(liveTerminal('turn-T'), NOW + 1_200, live).state).toBe('done');
+  });
+
+  it('shows a running first live entry immediately after a source switch', () => {
     observe(rosterRunning(), NOW);
     observe(remoteActivity('completed', { eventId: 'r1' }), NOW + 100);
-    const live = observe(liveTerminal('turn-1'), NOW + 1_000);
-    expect(live).toBeNull();
-    expect(resolveCompanionAvatarState(liveTerminal('turn-1'), NOW + 1_000)).toEqual({ state: 'idle', settlesAtMs: null });
-    observe(liveRunning(), NOW + 2_000);
-    const completed = observe(liveTerminal('turn-2'), NOW + 2_100);
-    expect(completed?.settlesAtMs).toBe(NOW + 2_100 + COMPANION_AVATAR_DONE_MS);
-    observe(remoteActivity('completed', { eventId: 'r1' }), NOW + 3_000);
-    const fallback = observe(remoteActivity('completed', { eventId: 'r1' }), NOW + 5_000);
-    expect(fallback).toBeNull();
-    const next = observe(remoteActivity('completed', { eventId: 'r2' }), NOW + 6_000);
-    expect(next?.settlesAtMs).toBe(NOW + 6_000 + COMPANION_AVATAR_DONE_MS);
+    expect(observe(liveRunning(), NOW + 1_100)).toBeNull();
+    expect(resolveCompanionAvatarState(liveRunning(), NOW + 1_100).state).toBe('thinking');
   });
 
   it('keeps a new live completion when a running reopens the same source', () => {
@@ -306,7 +354,7 @@ describe('companion avatar shared terminal holds', () => {
     expect(companionAvatarScope({ phase: 'completed', ownerId: 'bot-9' })).toBe('local|bot-9');
     expect(companionAvatarScope({ phase: 'completed' })).toBe('local|');
     expect(companionAvatarTerminalKey(remoteActivity('running'))).toBeNull();
-    expect(companionAvatarTerminalKey(liveTerminal('turn-1'))).toMatch(/^device:device-1\|sess-1\|done\|live:turn-1:/);
+    expect(companionAvatarTerminalKey(liveTerminal('turn-1'))).toMatch(/^device:device-1\|sess-1\|done\|live:0:turn-1:/);
     expect(companionAvatarTerminalKey(remoteActivity('completed', { eventId: 'r1' }))).toBeNull();
   });
 

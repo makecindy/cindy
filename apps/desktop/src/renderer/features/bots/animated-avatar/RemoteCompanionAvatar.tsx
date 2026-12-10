@@ -1,12 +1,15 @@
-import { BotAvatar, type BotAvatarProps, type BotAvatarSize } from '../BotAvatar';
-import type { RemoteBot } from '../remoteBotRoster';
-import type { RemoteCompanionAvatarIdentity } from '../teammateRosterStatus';
-import { useRemoteCompanionAvatarActivity } from './useRemoteCompanionAvatarActivity';
+import { memo } from 'react';
+
+import { BotAvatar, type BotAvatarSize } from '../BotAvatar';
+import { useRemoteCompanionAvatarActivity, useRemoteCompanionBot } from './useRemoteCompanionAvatarActivity';
 
 export interface RemoteCompanionAvatarProps {
-  bot: BotAvatarProps['bot'] & { id: string };
-  identity: RemoteCompanionAvatarIdentity;
-  snapshot: RemoteBot | null;
+  deviceId: string;
+  sessionId: string | null;
+  ownerId: string;
+  name: string;
+  avatar: string | null;
+  avatarColor: string | null;
   ownerKey: string;
   size?: BotAvatarSize;
   className?: string;
@@ -14,23 +17,27 @@ export interface RemoteCompanionAvatarProps {
   pokeOnClick?: boolean;
 }
 
-export function RemoteCompanionAvatar({
-  bot,
-  identity,
-  snapshot,
+export const RemoteCompanionAvatar = memo(function RemoteCompanionAvatar({
+  deviceId,
+  sessionId,
+  ownerId,
+  name,
+  avatar,
+  avatarColor,
   ownerKey,
   size,
   className,
   animateWhenIdle,
   pokeOnClick,
 }: RemoteCompanionAvatarProps) {
-  const activity = useRemoteCompanionAvatarActivity(identity, snapshot);
+  const snapshot = useRemoteCompanionBot(deviceId, ownerId);
+  const activity = useRemoteCompanionAvatarActivity({ deviceId, sessionId, ownerId }, snapshot);
   return (
     <BotAvatar
-      bot={bot}
+      bot={{ deviceId, name, avatar, avatarColor }}
       size={size}
       className={className}
       motion={{ ownerKey, activity, animateWhenIdle, pokeOnClick }}
     />
   );
-}
+});

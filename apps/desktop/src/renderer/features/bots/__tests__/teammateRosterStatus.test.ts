@@ -4,6 +4,8 @@ import { __testing as dataOwnerTesting } from '@/contexts/dataOwnerGeneration';
 import {
   applyRemoteSessionActivity,
   clearRemoteSessionActivity,
+  getRemoteLiveGeneration,
+  removeRemoteSessionActivityEntry,
 } from '@/features/device-link/remoteSessionActivityStore';
 
 import {
@@ -246,6 +248,79 @@ describe('remoteCompanionAvatarActivity', () => {
     }));
     const hold = observeCompanionAvatarTerminal(null, rosterB, NOW + 8_100);
     expect(hold?.settlesAtMs).toBe(NOW + 8_100 + COMPANION_AVATAR_DONE_MS);
+  });
+
+  it('f2: records the first live terminal after a device reset without replaying it', () => {
+    pushLive({ phase: 'running', workingPhase: 'thinking', attention: false });
+    const liveRunning = remoteCompanionAvatarActivity(remoteBot());
+    observeCompanionAvatarTerminal(null, liveRunning, NOW);
+    pushLive({ phase: 'completed', completionToken: 'turn-a', attention: true });
+    const doneA = remoteCompanionAvatarActivity(remoteBot());
+    const generation = doneA?.liveGeneration ?? 0;
+    expect(observeCompanionAvatarTerminal(null, doneA, NOW + 1_000)?.settlesAtMs)
+      .toBe(NOW + 1_000 + COMPANION_AVATAR_DONE_MS);
+    clearRemoteSessionActivity((deviceId) => deviceId === 'device-1');
+    expect(remoteCompanionAvatarActivity(remoteBot({ teammateActivity: { phase: 'idle' } }))).toBeNull();
+    pushLive({ phase: 'completed', completionToken: 'turn-b', attention: true });
+    const doneB = remoteCompanionAvatarActivity(remoteBot());
+    expect(doneB).toMatchObject({ stream: 'live', phase: 'completed', eventId: 'turn-b' });
+    expect(doneB?.liveGeneration).toBe(generation + 1);
+    expect(observeCompanionAvatarTerminal(null, doneB, NOW + 5_000)).toBeNull();
+    pushLive({ phase: 'running', workingPhase: 'replying', attention: false });
+    observeCompanionAvatarTerminal(null, remoteCompanionAvatarActivity(remoteBot()), NOW + 6_000);
+    pushLive({ phase: 'completed', completionToken: 'turn-c', attention: true });
+    const doneC = remoteCompanionAvatarActivity(remoteBot());
+    expect(observeCompanionAvatarTerminal(null, doneC, NOW + 7_000)?.settlesAtMs)
+      .toBe(NOW + 7_000 + COMPANION_AVATAR_DONE_MS);
+  });
+
+  it('f2: records the first live terminal after a disconnect that emptied the device map', () => {
+    pushLive({ phase: 'running', workingPhase: 'thinking', attention: false });
+    observeCompanionAvatarTerminal(null, remoteCompanionAvatarActivity(remoteBot()), NOW);
+    pushLive({ phase: 'completed', completionToken: 'turn-a', attention: true });
+    const doneA = remoteCompanionAvatarActivity(remoteBot());
+    const generation = doneA?.liveGeneration ?? 0;
+    expect(observeCompanionAvatarTerminal(null, doneA, NOW + 1_000)?.settlesAtMs)
+      .toBe(NOW + 1_000 + COMPANION_AVATAR_DONE_MS);
+    removeRemoteSessionActivityEntry('sess-1', 'device-1');
+    expect(remoteCompanionAvatarActivity(remoteBot({ teammateActivity: { phase: 'idle' } }))).toBeNull();
+    clearRemoteSessionActivity((deviceId) => deviceId === 'device-1');
+    expect(getRemoteLiveGeneration('device-1')).toBe(generation + 1);
+    pushLive({ phase: 'completed', completionToken: 'turn-b', attention: true });
+    const doneB = remoteCompanionAvatarActivity(remoteBot());
+    expect(doneB?.liveGeneration).toBe(generation + 1);
+    expect(observeCompanionAvatarTerminal(null, doneB, NOW + 5_000)).toBeNull();
+    pushLive({ phase: 'running', workingPhase: 'replying', attention: false });
+    observeCompanionAvatarTerminal(null, remoteCompanionAvatarActivity(remoteBot()), NOW + 6_000);
+    pushLive({ phase: 'completed', completionToken: 'turn-c', attention: true });
+    expect(observeCompanionAvatarTerminal(null, remoteCompanionAvatarActivity(remoteBot()), NOW + 7_000)?.settlesAtMs)
+      .toBe(NOW + 7_000 + COMPANION_AVATAR_DONE_MS);
+  });
+
+  it('f2: keeps a completion after needs-interaction within one live generation', () => {
+    pushLive({ phase: 'running', workingPhase: 'thinking', attention: false });
+    observeCompanionAvatarTerminal(null, remoteCompanionAvatarActivity(remoteBot()), NOW);
+    pushLive({ phase: 'needs-interaction', interactionKind: 'ask_user_question', attention: true });
+    expect(remoteCompanionAvatarActivity(remoteBot())).toBeNull();
+    pushLive({ phase: 'completed', completionToken: 'turn-next', attention: true });
+    const done = remoteCompanionAvatarActivity(remoteBot());
+    expect(observeCompanionAvatarTerminal(null, done, NOW + 2_000)?.settlesAtMs)
+      .toBe(NOW + 2_000 + COMPANION_AVATAR_DONE_MS);
+  });
+
+  it('f2: keeps the roster-only r1 to idle to r2 sequence', () => {
+    const first = remoteCompanionAvatarActivity(remoteBot({
+      teammateActivity: { phase: 'completed' },
+      lastReplyAt: NOW + 1_000,
+    }));
+    observeCompanionAvatarTerminal(null, first, NOW + 1_000);
+    expect(remoteCompanionAvatarActivity(remoteBot({ teammateActivity: { phase: 'idle' } }))).toBeNull();
+    const second = remoteCompanionAvatarActivity(remoteBot({
+      teammateActivity: { phase: 'completed' },
+      lastReplyAt: NOW + 9_000,
+    }));
+    expect(observeCompanionAvatarTerminal(null, second, NOW + 9_000)?.settlesAtMs)
+      .toBe(NOW + 9_000 + COMPANION_AVATAR_DONE_MS);
   });
 
   it('does not borrow the canonical session snapshot for another session', () => {

@@ -1,6 +1,7 @@
 import { useMemo, useSyncExternalStore } from 'react';
 
 import {
+  getRemoteLiveGeneration,
   getRemoteSessionLifecycle,
   subscribeRemoteSessionActivity,
 } from '@/features/device-link/remoteSessionActivityStore';
@@ -21,7 +22,8 @@ export function remoteCompanionLiveActivityKey(identity: RemoteCompanionAvatarId
   const activity = getRemoteSessionLifecycle(identity.sessionId, identity.deviceId);
   if (!activity) return '';
   const workingPhase = readWorkingPhase(activity.workingPhase) ?? '';
-  return `${activity.phase}${KEY_SEPARATOR}${workingPhase}${KEY_SEPARATOR}${activity.completionToken ?? ''}`;
+  const generation = getRemoteLiveGeneration(identity.deviceId);
+  return `${generation}${KEY_SEPARATOR}${activity.phase}${KEY_SEPARATOR}${workingPhase}${KEY_SEPARATOR}${activity.completionToken ?? ''}`;
 }
 
 export function remoteCompanionBotKey(bot: RemoteBot | null): string {

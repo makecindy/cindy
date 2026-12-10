@@ -1,5 +1,6 @@
 import { resolveTeammateStatus, teammateGroupActivity } from '@cindy/maker-shared/teammate-status';
 import {
+  getRemoteLiveGeneration,
   getRemoteSessionLifecycle,
   type RemoteSessionActivity,
 } from '@/features/device-link/remoteSessionActivityStore';
@@ -31,12 +32,13 @@ function liveCompanionAvatarActivity(
   entry: RemoteSessionActivity,
   identity: RemoteCompanionAvatarIdentity,
 ): CompanionAvatarActivity | null {
+  const liveGeneration = getRemoteLiveGeneration(identity.deviceId);
   if (entry.phase === 'running') {
     const workingPhase = readWorkingPhase(entry.workingPhase);
-    return { ...identity, stream: 'live', phase: 'running', ...(workingPhase ? { workingPhase } : {}) };
+    return { ...identity, stream: 'live', liveGeneration, phase: 'running', ...(workingPhase ? { workingPhase } : {}) };
   }
   if (entry.phase === 'completed' || entry.phase === 'error') {
-    return { ...identity, stream: 'live', phase: entry.phase, eventId: entry.completionToken ?? null };
+    return { ...identity, stream: 'live', liveGeneration, phase: entry.phase, eventId: entry.completionToken ?? null };
   }
   return null;
 }

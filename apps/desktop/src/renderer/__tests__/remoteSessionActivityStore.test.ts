@@ -4,6 +4,7 @@ import {
   applyRemoteSessionActivity,
   clearRemoteSessionActivity,
   dropStaleRemoteTerminalActivity,
+  getRemoteLiveGeneration,
   getRemoteSessionActivity,
   isRemoteSessionActivityActive,
   removeRemoteSessionActivityEntry,
@@ -154,6 +155,68 @@ describe('remoteSessionActivityStore', () => {
     applyRemoteSessionActivity('dev-1', { sessionId: 's1', phase: 'running', compactDetail: 'x' });
     expect(getRemoteSessionActivity('s1', 'dev-1')).toBe(first);
   });
+  it('bumps the live generation only when a device live data is dropped whole', () => {
+    const device = 'gen-dev';
+    const base = getRemoteLiveGeneration(device);
+    expect(getRemoteLiveGeneration(null)).toBe(0);
+    applyRemoteSessionActivity(device, { sessionId: 's1', phase: 'running' });
+    applyRemoteSessionActivity(device, { sessionId: 's1', phase: 'completed', attention: true });
+    expect(getRemoteLiveGeneration(device)).toBe(base);
+    removeRemoteSessionActivityEntry('s1', device);
+    expect(getRemoteLiveGeneration(device)).toBe(base);
+    applyRemoteSessionActivity(device, { sessionId: 's1', phase: 'error', attention: true });
+    dropStaleRemoteTerminalActivity('s1', device);
+    expect(getRemoteLiveGeneration(device)).toBe(base);
+    applyRemoteSessionActivity(device, { sessionId: 's1', phase: 'running' });
+    removeRemoteSessionActivityForDevice(device);
+    expect(getRemoteLiveGeneration(device)).toBe(base + 1);
+    applyRemoteSessionActivity(device, { sessionId: 's1', phase: 'running' });
+    clearRemoteSessionActivity((deviceId) => deviceId === device);
+    expect(getRemoteLiveGeneration(device)).toBe(base + 2);
+    applyRemoteSessionActivity(device, { sessionId: 's1', phase: 'running' });
+    clearRemoteSessionActivity();
+    expect(getRemoteLiveGeneration(device)).toBe(base + 3);
+    removeRemoteSessionActivityForDevice(device);
+    expect(getRemoteLiveGeneration(device)).toBe(base + 4);
+  });
+
+  it('bumps the generation for a registered device whose entries were already removed', () => {
+    const device = 'gen-empty-dev';
+    removeRemoteSessionActivityForDevice('gen-never-dev');
+    expect(getRemoteLiveGeneration('gen-never-dev')).toBe(0);
+    applyRemoteSessionActivity(device, { sessionId: 's', phase: 'running' });
+    removeRemoteSessionActivityEntry('s', device);
+    const base = getRemoteLiveGeneration(device);
+    removeRemoteSessionActivityForDevice(device);
+    expect(getRemoteLiveGeneration(device)).toBe(base + 1);
+    applyRemoteSessionActivity(device, { sessionId: 's', phase: 'running' });
+    removeRemoteSessionActivityEntry('s', device);
+    clearRemoteSessionActivity((deviceId) => deviceId === device);
+    expect(getRemoteLiveGeneration(device)).toBe(base + 2);
+    applyRemoteSessionActivity(device, { sessionId: 's', phase: 'running' });
+    removeRemoteSessionActivityEntry('s', device);
+    clearRemoteSessionActivity();
+    expect(getRemoteLiveGeneration(device)).toBe(base + 3);
+    clearRemoteSessionActivity();
+    expect(getRemoteLiveGeneration(device)).toBe(base + 4);
+    expect(getRemoteLiveGeneration('gen-never-dev')).toBe(0);
+  });
+
+  it('tracks live generations per device', () => {
+    const first = 'gen-a';
+    const second = 'gen-b';
+    const firstBase = getRemoteLiveGeneration(first);
+    const secondBase = getRemoteLiveGeneration(second);
+    applyRemoteSessionActivity(first, { sessionId: 's', phase: 'running' });
+    applyRemoteSessionActivity(second, { sessionId: 's', phase: 'running' });
+    removeRemoteSessionActivityForDevice(first);
+    expect(getRemoteLiveGeneration(first)).toBe(firstBase + 1);
+    expect(getRemoteLiveGeneration(second)).toBe(secondBase);
+    clearRemoteSessionActivity();
+    expect(getRemoteLiveGeneration(first)).toBe(firstBase + 2);
+    expect(getRemoteLiveGeneration(second)).toBe(secondBase + 1);
+  });
+
   it('isolates local tasks and identical session IDs on different devices', () => {
     applyRemoteSessionActivity('a', { sessionId: 'same', phase: 'running' });
     applyRemoteSessionActivity('b', { sessionId: 'same', phase: 'error', attention: true });

@@ -72,6 +72,7 @@ import { BotAvatar } from '../BotAvatar';
 import { AnimatedCompanionPortrait } from '../animated-avatar/AnimatedCompanionPortrait';
 import { LiveCompanionAvatar } from '../animated-avatar/LiveCompanionAvatar';
 import { RemoteCompanionAvatar } from '../animated-avatar/RemoteCompanionAvatar';
+import { TeammateAvatar } from '../TeammatesSection';
 import { PORTRAIT_PICKER_OWNER_KEY } from '../BotPortraitPicker';
 import {
   COMPANION_AVATAR_DONE_MS,
@@ -486,7 +487,19 @@ describe('live companion avatar remote terminal holds', () => {
       clearRemoteSessionActivity();
       setRemoteBotsSnapshot([rosterBot({ teammateActivity: { phase: 'completed' }, lastReplyAt: 1_000 })]);
     });
+    expect(portraitState()).toBe('done');
+    act(() => {
+      vi.advanceTimersByTime(COMPANION_AVATAR_DONE_MS + 1);
+    });
     expect(portraitState()).toBeNull();
+    act(() => {
+      setRemoteBotsSnapshot([rosterBot({ teammateActivity: { phase: 'completed' }, lastReplyAt: 1_000 })]);
+    });
+    expect(portraitState()).toBeNull();
+    act(() => {
+      setRemoteBotsSnapshot([rosterBot({ teammateActivity: { phase: 'completed' }, lastReplyAt: 8_000 })]);
+    });
+    expect(portraitState()).toBe('done');
   });
 
   it('keeps the row and header avatar in step with the bubble for the same live completion', async () => {
@@ -498,15 +511,17 @@ describe('live companion avatar remote terminal holds', () => {
       workingPhase: 'thinking',
       attention: false,
     });
-    const snapshot = rosterBot({ generation: { phase: 'thinking', startedAt: 1 } });
     const portraits = () => Array.from(document.querySelectorAll<HTMLElement>('[data-companion-portrait-state]'))
       .map((node) => node.getAttribute('data-companion-portrait-state'));
     render(<LiveCompanionAvatar companion={REMOTE_A} sessionId={SESSION} remoteDeviceId="device-a" />);
     render(
       <RemoteCompanionAvatar
-        bot={REMOTE_A}
-        identity={{ deviceId: 'device-a', sessionId: SESSION, ownerId: REMOTE_A.id }}
-        snapshot={snapshot}
+        deviceId="device-a"
+        sessionId={SESSION}
+        ownerId={REMOTE_A.id}
+        name={REMOTE_A.name}
+        avatar={REMOTE_A.avatar ?? null}
+        avatarColor=""
         ownerKey={companionAvatarOwnerKey(REMOTE_A)}
         animateWhenIdle
       />,
@@ -543,9 +558,12 @@ describe('live companion avatar remote terminal holds', () => {
     render(
       <Profiler id="row" onRender={() => { commits += 1; }}>
         <RemoteCompanionAvatar
-          bot={REMOTE_A}
-          identity={{ deviceId: 'device-a', sessionId: SESSION, ownerId: REMOTE_A.id }}
-          snapshot={rosterBot({ generation: { phase: 'thinking', startedAt: 1 } })}
+          deviceId="device-a"
+          sessionId={SESSION}
+          ownerId={REMOTE_A.id}
+          name={REMOTE_A.name}
+          avatar={REMOTE_A.avatar ?? null}
+          avatarColor=""
           ownerKey={companionAvatarOwnerKey(REMOTE_A)}
         />
       </Profiler>,
@@ -599,6 +617,74 @@ describe('live companion avatar remote terminal holds', () => {
       });
     });
     expect(commits).toBe(settled);
+  });
+
+  it('f5: plays a tokenless completion only when a running preceded it', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    const tokenless = 'tokenless-session';
+    const push = (phase: 'running' | 'completed', extra: Record<string, unknown> = {}) =>
+      applyRemoteSessionActivity('device-a', { sessionId: tokenless, phase, ...extra });
+    push('running', { workingPhase: 'thinking', attention: false });
+    render(<LiveCompanionAvatar companion={REMOTE_A} sessionId={tokenless} remoteDeviceId="device-a" />);
+    await flushPortraitSdk();
+    expect(portraitState()).toBe('thinking');
+    act(() => push('completed', { attention: true }));
+    expect(portraitState()).toBe('done');
+    act(() => {
+      vi.advanceTimersByTime(COMPANION_AVATAR_DONE_MS + 1);
+    });
+    expect(portraitState()).toBeNull();
+    act(() => push('completed', { attention: true }));
+    expect(portraitState()).toBeNull();
+    act(() => push('running', { workingPhase: 'replying', attention: false }));
+    expect(portraitState()).toBe('coding');
+    act(() => push('completed', { attention: true }));
+    expect(portraitState()).toBe('done');
+  });
+
+  it('s2: keeps the header, the row and the bubble in step for one live completion', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    applyRemoteSessionActivity('device-a', {
+      sessionId: SESSION,
+      phase: 'running',
+      workingPhase: 'thinking',
+      attention: false,
+    });
+    const portraits = () => Array.from(document.querySelectorAll<HTMLElement>('[data-companion-portrait-state]'))
+      .map((node) => node.getAttribute('data-companion-portrait-state'));
+    const avatarProps = {
+      deviceId: 'device-a',
+      sessionId: SESSION,
+      ownerId: REMOTE_A.id,
+      name: REMOTE_A.name,
+      avatar: REMOTE_A.avatar ?? '',
+      avatarColor: '',
+      ownerKey: companionAvatarOwnerKey(REMOTE_A),
+    };
+    render(<RemoteCompanionAvatar {...avatarProps} animateWhenIdle />);
+    render(<TeammateAvatar {...avatarProps} size="row" activity={null} />);
+    render(<LiveCompanionAvatar companion={REMOTE_A} sessionId={SESSION} remoteDeviceId="device-a" />);
+    await flushPortraitSdk();
+    expect(portraits()).toEqual(['thinking', 'thinking', 'thinking']);
+    act(() => {
+      applyRemoteSessionActivity('device-a', {
+        sessionId: SESSION,
+        phase: 'completed',
+        completionToken: 'turn-sync-1',
+        attention: true,
+      });
+    });
+    expect(portraits()).toEqual(['done', 'done', 'done']);
+    act(() => {
+      vi.advanceTimersByTime(COMPANION_AVATAR_DONE_MS - 1);
+    });
+    expect(portraits()).toEqual(['done', 'done', 'done']);
+    act(() => {
+      vi.advanceTimersByTime(2);
+    });
+    expect(portraits()).toEqual(['idle']);
   });
 
   it('does not borrow the canonical session snapshot for another session bubble', async () => {
