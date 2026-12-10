@@ -54,7 +54,16 @@ export async function* upgradeEvents(scope: Subscription, token: string, deadlin
       url.searchParams.set('runtime', runtime);
       url.searchParams.set('since', String(seq));
     }
-    const response = await fetch(url, { headers, signal, redirect: 'error' });
+    let response: Response;
+    try {
+      response = await fetch(url, { headers, signal, redirect: 'error' });
+    } catch (error) {
+      const code = error instanceof TypeError ? (error.cause as NodeJS.ErrnoException | undefined)?.code : undefined;
+      if (!runtime || !code || !['UND_ERR_SOCKET', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT'].includes(code)) throw error;
+      backoffMs = Math.min(500, backoffMs * 2);
+      await delay(backoffMs, undefined, { signal });
+      continue;
+    }
     assert.equal(response.status, 200, 'versioned subscription refused');
     assert.equal(response.headers.get('x-cindy-event-protocol'), '2');
     let start: Cursor | undefined;
