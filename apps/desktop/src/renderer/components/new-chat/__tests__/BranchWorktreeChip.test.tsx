@@ -774,9 +774,10 @@ it.each([
   expect(onSourceChange).not.toHaveBeenCalled();
   expect(branchName()).toBe(expectedLabel);
   expect(screen.getByTestId('create-agent-worktree-indicator')).toBeTruthy();
-  expect(screen.getByTestId('create-agent-branch-capsule').getAttribute('data-worktree-mode')).toBe(
+  expect(screen.getByTestId('create-agent-branch-chip').getAttribute('data-worktree-mode')).toBe(
     'oneoff',
   );
+  expect(screen.queryByTestId('create-agent-worktree-exit')).toBeNull();
   expect(mocks.info).toHaveBeenCalledWith(
     mocks.t('newChat.checkout.oneOffWorktreeEnabled', { branch: expectedLabel }),
     { duration: 3500 },
@@ -784,10 +785,14 @@ it.each([
   expect(mocks.toast).not.toHaveBeenCalled();
   expect(checkout.mock.calls.every(([req]) => req.action === 'status')).toBe(true);
 
+  await openPopover();
   await act(async () => {
-    fireEvent.click(screen.getByTestId('create-agent-worktree-exit'));
+    fireEvent.click(screen.getByTestId('worktree-cancel-oneoff-btn'));
   });
   expect(branchName()).toBe(overrides.current ?? 'main');
+  expect(screen.getByTestId('create-agent-branch-chip').getAttribute('data-worktree-mode')).toBe(
+    'main',
+  );
   expect(screen.queryByTestId('create-agent-worktree-indicator')).toBeNull();
   expect(onEnabledChange).not.toHaveBeenCalled();
 });
@@ -814,7 +819,7 @@ it('falls back to one-off worktree when fresh checkout preflight discovers busy,
     await waitFor(() => expect(branchName()).toBe('origin/main'));
     expect(onEnabledChange).not.toHaveBeenCalled();
     expect(onSourceChange).not.toHaveBeenCalled();
-    expect(screen.getByTestId('create-agent-branch-capsule').getAttribute('data-worktree-mode')).toBe(
+    expect(screen.getByTestId('create-agent-branch-chip').getAttribute('data-worktree-mode')).toBe(
       'oneoff',
     );
     expect(mocks.info).toHaveBeenCalledWith(
@@ -831,7 +836,7 @@ it('hides worktree controls when a project-mode draft has no selected project', 
   const onEnabledChange = vi.fn();
   render(<WorktreeChipsRow cwd="" folderPickerMode="project" enabled onEnabledChange={onEnabledChange}
     sourceBranch="main" onSourceBranchChange={vi.fn()} variant="advancedOnly" />);
-  expect(screen.queryByTestId('create-agent-branch-capsule')).toBeNull();
+  expect(screen.queryByTestId('create-agent-branch-chip')).toBeNull();
   expect(onEnabledChange).not.toHaveBeenCalled();
 });
 
@@ -2015,18 +2020,26 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
     });
     expect(onEnabledChange).not.toHaveBeenCalled();
     expect(branchName()).toBe('feature');
-    expect(screen.getByTestId('create-agent-branch-capsule').getAttribute('data-worktree-mode')).toBe(
+    expect(screen.getByTestId('create-agent-branch-chip').getAttribute('data-worktree-mode')).toBe(
       'existing',
     );
+    expect(screen.queryByTestId('create-agent-worktree-exit')).toBeNull();
 
+    await openPopover();
+    const activeBanner = screen.getByTestId('worktree-existing-active-banner');
+    expect(activeBanner.textContent).toContain('feature');
     await act(async () => {
-      fireEvent.click(screen.getByTestId('create-agent-worktree-exit'));
+      fireEvent.click(screen.getByTestId('worktree-return-to-main-btn'));
     });
     expect(branchName()).toBe('main');
+    expect(screen.getByTestId('create-agent-branch-chip').getAttribute('data-worktree-mode')).toBe(
+      'main',
+    );
+    expect(screen.queryByTestId('worktree-existing-active-banner')).toBeNull();
     expect(screen.queryByTestId('create-agent-worktree-indicator')).toBeNull();
   });
 
-  it.each(['exit', 'main branch'] as const)('uses the main directory for this draft after %s even when new copies are the default', async action => {
+  it.each(['return button', 'main branch'] as const)('uses the main directory for this draft after %s even when new copies are the default', async action => {
     const checkout = setupCheckout(true, {
       occupied: ['feature'],
       linkedWorktrees: [{
@@ -2038,12 +2051,15 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
     await waitFor(() => expect(branchName()).toBe('feature'));
     await openPopover();
     fireEvent.click(await screen.findByTestId('dirty-source-enter-existing-btn'));
-    await waitFor(() => expect(screen.getByTestId('create-agent-branch-capsule').getAttribute('data-worktree-mode')).toBe('existing'));
-    if (action === 'main branch') await openPopover();
-    fireEvent.click(action === 'exit'
-      ? screen.getByTestId('create-agent-worktree-exit')
-      : await screen.findByRole('option', { name: /^main/ }));
+    await waitFor(() => expect(screen.getByTestId('create-agent-branch-chip').getAttribute('data-worktree-mode')).toBe('existing'));
+    await openPopover();
+    await act(async () => {
+      fireEvent.click(action === 'return button'
+        ? screen.getByTestId('worktree-return-to-main-btn')
+        : await screen.findByRole('option', { name: /^main/ }));
+    });
     expect(branchName()).toBe('main');
+    expect(screen.getByTestId('create-agent-branch-chip').getAttribute('data-worktree-mode')).toBe('main');
     expect(screen.queryByTestId('create-agent-worktree-indicator')).toBeNull();
     expect(onEnabledChange).not.toHaveBeenCalled();
     expect(checkout.mock.calls.every(([req]) => req.action === 'status')).toBe(true);
@@ -2078,7 +2094,7 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
       fireEvent.click(screen.getByTestId('existing-wt-busy-new-copy'));
     });
     expect(onEnabledChange).not.toHaveBeenCalled();
-    expect(screen.getByTestId('create-agent-branch-capsule').getAttribute('data-worktree-mode')).toBe(
+    expect(screen.getByTestId('create-agent-branch-chip').getAttribute('data-worktree-mode')).toBe(
       'oneoff',
     );
 
@@ -2087,7 +2103,7 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
     await act(async () => {
       fireEvent.click(screen.getByTestId('dirty-source-enter-existing-btn'));
     });
-    expect(screen.getByTestId('create-agent-branch-capsule').getAttribute('data-worktree-mode')).toBe(
+    expect(screen.getByTestId('create-agent-branch-chip').getAttribute('data-worktree-mode')).toBe(
       'existing',
     );
     expect(branchName()).toBe('feature');
