@@ -1926,6 +1926,51 @@ describe('nodeRuntimeBroker · 启动瞬时失败重试(2026-07-24)', () => {
     expect(spawnProcess).not.toHaveBeenCalled();
   });
 
+  it.each(['stop', 'destroy'] as const)('settles a resident startup during backoff on %s without advancing the clock', async action => {
+    vi.useFakeTimers();
+    const ghost = fakeGhost({ lifecycle: 'resident' });
+    const child = new FakeNodeProcess(undefined, false);
+    const spawnProcess = vi.fn(() => child as unknown as NodeWorkerProcess);
+    const broker = new GhostNodeRuntimeBroker({ getGhost: () => ghost, spawnProcess });
+    const rejected = vi.fn();
+    void broker.startResident(ghost).catch(rejected);
+    await vi.advanceTimersByTimeAsync(0);
+    child.emit('error', new Error('fixture start failure'));
+    await vi.advanceTimersByTimeAsync(0);
+    if (action === 'stop') await broker.stopAndWait('node-ghost');
+    else broker.destroyAll();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(rejected).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringMatching(/取消/) }));
+    const diag = broker.getDiagnosticsSnapshot().byGhost['node-ghost'];
+    expect(diag?.startingWorkerEntries ?? []).toEqual([]);
+    expect(diag?.liveProcessCount ?? 0).toBe(0);
+    expect(child.killed).toBe(true);
+    expect(spawnProcess).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['starting', 'failed'] as const)('cancels a %s child before the next retry is registered', async stage => {
+    vi.useFakeTimers();
+    const child = new FakeNodeProcess(undefined, false);
+    const ghost = fakeGhost({ lifecycle: 'resident' });
+    const spawnProcess = vi.fn(() => child as unknown as NodeWorkerProcess);
+    const delays: number[] = [];
+    const broker = new GhostNodeRuntimeBroker({ getGhost: () => ghost, spawnProcess,
+      setTimer: (callback, delay) => { delays.push(delay); return setTimeout(callback, delay); } });
+    const rejected = vi.fn();
+    void broker.startResident(ghost).catch(rejected);
+    await vi.advanceTimersByTimeAsync(0);
+    if (stage === 'failed') child.emit('error', new Error('fixture start failure'));
+    broker.destroyAll();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(rejected).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringMatching(/取消/) }));
+    expect(delays).not.toContain(250);
+    const diag = broker.getDiagnosticsSnapshot().byGhost['node-ghost'];
+    expect(diag?.startingWorkerEntries ?? []).toEqual([]);
+    expect(diag?.liveProcessCount ?? 0).toBe(0);
+    expect(child.killed).toBe(true);
+    expect(spawnProcess).toHaveBeenCalledTimes(1);
+  });
+
   it('stop(ghostId) 取消在途重试:退避中不再拉新进程', async () => {
     vi.useFakeTimers();
     const ghost = fakeGhost();

@@ -419,7 +419,7 @@ export function findLatestRebuildableError(
 }
 
 export interface ContextOverflowRolloverDeps {
-  sendToSessionHint?(sessionId: string): AgentSendToSessionHint | undefined;
+  sendToSessionHint?(sessionId: string): AgentSendToSessionHint | undefined | Promise<AgentSendToSessionHint | undefined>;
   getSessionRow(sessionId: string): Promise<{
     status: string;
     source?: string | null;
@@ -688,7 +688,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     return deps.withCloseSuppressed(sessionId, async () => {
       const live = deps.getLiveSession(sessionId);
       const runtime = pluginEngine ? deps.getRuntimeSession?.(sessionId) : live;
-      const sendToSession = deps.sendToSessionHint?.(sessionId);
+      const sendToSession = await deps.sendToSessionHint?.(sessionId);
       if (runtime?.isTurnRunning() || (runtime?.listBackgroundTasks?.().length ?? 0) > 0) {
         deps.log.warn('context overflow rollover skipped: turn still running', { sessionId });
         return false;

@@ -24,7 +24,7 @@ export const parityRow = (shareId: string, memberId = 'member-' + shareId) => ({
   hostOnline: true, hostCapable: true,
 });
 
-export function createParityServer() {
+export function createParityServer(events?: string[]) {
   const queue: { reply: Reply; gate?: Promise<void> }[] = [];
   const releases: (() => void)[] = [];
   let hits = 0;
@@ -41,6 +41,7 @@ export function createParityServer() {
       const href = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
       if (href !== RECEIVED_URL || (init?.method ?? 'GET') !== 'GET') throw new Error('PARITY_UNEXPECTED_REQUEST ' + href);
       hits++;
+      events?.push('get');
       const next = queue.shift();
       if (!next) throw new Error('PARITY_REPLY_MISSING');
       await next.gate;
@@ -156,6 +157,75 @@ const scenarios: Record<string, (driver: ParityDriver, server: ParityServer, see
 };
 
 export const PARITY_SCENARIOS = Object.keys(scenarios);
+
+export interface AccessFailureDriver extends ParityDriver {
+  accessFailure(shareId?: string): void;
+  stopOnDenial?(): void;
+}
+
+const accessFailureScenarios: Record<string, (driver: AccessFailureDriver, server: ParityServer, seen: (label: string) => Promise<void>, baseline: () => Promise<void>) => Promise<void>> = {
+  async 'refusal of a listed share'(driver, server, seen, baseline) {
+    server.reply({ rows: ['a'] });
+    await driver.start(); await baseline();
+    server.reply({ rows: ['a'] });
+    driver.accessFailure('a'); await seen('refused a');
+  },
+  async 'refusal without a share id'(driver, server, seen, baseline) {
+    server.reply({ rows: ['a'] });
+    await driver.start(); await baseline();
+    server.reply({ rows: ['a'] });
+    driver.accessFailure(); await seen('refused without id');
+  },
+  async 'refusal of an unknown share id'(driver, server, seen, baseline) {
+    server.reply({ rows: ['a'] });
+    await driver.start(); await baseline();
+    server.reply({ rows: ['a'] });
+    driver.accessFailure('unknown'); await seen('refused unknown');
+  },
+  async 'two refusals within the refresh throttle'(driver, server, seen, baseline) {
+    server.reply({ rows: ['a', 'b'] });
+    await driver.start(); await baseline();
+    server.reply({ rows: ['a', 'b'] });
+    driver.accessFailure('a'); await seen('first refusal');
+    driver.advance(9_999);
+    driver.accessFailure('b'); await seen('second refusal inside the throttle');
+    driver.advance(1);
+    server.reply({ rows: ['b'] });
+    driver.accessFailure('a'); await seen('third refusal after the throttle');
+  },
+};
+
+const desktopAccessFailureScenarios: typeof accessFailureScenarios = {
+  async 'a denial listener that stops the guest before the refresh'(driver, server, seen, baseline) {
+    server.reply({ rows: ['a'] });
+    await driver.start(); await baseline();
+    driver.stopOnDenial!();
+    driver.accessFailure('a'); await seen('refused a, guest stopped by its denial listener');
+  },
+};
+
+export const ACCESS_FAILURE_SCENARIOS = Object.keys(accessFailureScenarios);
+export const DESKTOP_ACCESS_FAILURE_SCENARIOS = [...ACCESS_FAILURE_SCENARIOS, ...Object.keys(desktopAccessFailureScenarios)];
+
+export async function runAccessFailureScenario(name: string, driver: AccessFailureDriver, server: ParityServer, events: string[]) {
+  const trace: { label: string; hits: number; epochs: number[]; available: string[]; events: string[] }[] = [];
+  const epochOrder = new Map<number, number>();
+  const epoch = (value: number) => {
+    if (value === 0) return 0;
+    if (!epochOrder.has(value)) epochOrder.set(value, epochOrder.size + 1);
+    return epochOrder.get(value)!;
+  };
+  await (accessFailureScenarios[name] ?? desktopAccessFailureScenarios[name])!(driver, server, async label => {
+    await driver.settle();
+    trace.push({ label, hits: server.hits, epochs: ['a', 'b', 'unknown'].map(id => epoch(driver.accessEpoch(id))),
+      available: driver.list().map(share => share.shareId), events: events.splice(0) });
+  }, async () => {
+    await driver.settle();
+    for (const id of ['a', 'b', 'unknown']) epoch(driver.accessEpoch(id));
+    events.length = 0;
+  });
+  return trace;
+}
 
 export async function runParityScenario(name: string, driver: ParityDriver, server: ParityServer): Promise<ParityObservation[]> {
   const trace: ParityObservation[] = [];

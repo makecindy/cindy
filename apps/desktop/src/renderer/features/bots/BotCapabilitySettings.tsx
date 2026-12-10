@@ -71,7 +71,7 @@ export function BotCapabilitySettings({
   const [pendingSkill, setPendingSkill] = useState<string | null>(null);
   const selected = { skill: skills, mcp: capabilities.mcpServers, toolset: capabilities.toolsets };
   const target = useBotSettingsTarget();
-  const defaultChain = target.useDefaultModelChain();
+  const { modelChain: defaultChain } = target.useModelDefaults();
   const modelChain = capabilities.modelChainOverride === null ? defaultChain : capabilities.modelChain;
   const modelChainKey = JSON.stringify(modelChain);
   const catalogKey = JSON.stringify([

@@ -1,7 +1,8 @@
 import { supplementalConversationEstimates } from '@cindy/maker-shared/usage-cost-details';
 import type { ScheduleReplyOriginPersistence } from './replyOrigin';
 
-import { asc, eq, gte, lt, desc, and, isNull, isNotNull, inArray, notInArray, or, sql } from 'drizzle-orm';
+import { type SQL, asc, eq, gte, lt, desc, and, isNull, isNotNull, inArray, notInArray, or, sql, getTableColumns } from 'drizzle-orm';
+import { scheduledCompanionModelWarning } from '../../shared/scheduledCompanionModel';
 import { runAsBackgroundDbRpc } from '../localDb/client/rpcAdmission.js';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type { broadcastSessionPatched as BroadcastSessionPatched } from '../localDb/ipc/sessions.js';
@@ -19,6 +20,7 @@ import {
   PERSISTENT_PRECHECK_STDERR_TOKENS,
   TRANSIENT_PR_CHECK_DIAGNOSIS_KINDS,
   TRANSIENT_PRECHECK_ESCALATION_MS,
+  TRANSIENT_PRECHECK_SPAWN_ERROR_CODES,
   TRANSIENT_PRECHECK_STDERR_TOKENS,
 } from '@cindy/maker-scheduler/precheck-transient';
 
@@ -75,6 +77,9 @@ function missingPluginField(raw: string | null): { missingPlugin?: ScheduleMissi
 function transientPrecheckFailureSql(alias: 'failed' | 'schedule_runs') {
   const row = sql.raw(alias);
   const stderrExpr = sql`lower(COALESCE(json_extract(${row}.pre_run_hook_result, '$.stderr'), ''))`;
+  const spawnErrorExpr = sql`lower(COALESCE(json_extract(${row}.pre_run_hook_result, '$.spawnError'), ''))`;
+  const trimmedSpawnErrorExpr = sql`trim(${spawnErrorExpr}, ' ' || char(9) || char(10) || char(13))`;
+  const tailSpawnErrorExpr = sql`rtrim(${trimmedSpawnErrorExpr}, ' .)]')`;
   const decisiveKinds = sql.join(
     DECISIVE_PR_CHECK_DIAGNOSIS_KINDS.map((kind) => sql`${kind}`),
     sql`, `,
@@ -83,6 +88,27 @@ function transientPrecheckFailureSql(alias: 'failed' | 'schedule_runs') {
     TRANSIENT_PR_CHECK_DIAGNOSIS_KINDS.map((kind) => sql`${kind}`),
     sql`, `,
   );
+  const transientSpawnMatch = sql.join(
+    TRANSIENT_PRECHECK_SPAWN_ERROR_CODES.map((code) => {
+      const codeLen = code.length;
+      return sql`(
+        ${tailSpawnErrorExpr} = ${code}
+        OR substr(${trimmedSpawnErrorExpr}, 1, ${codeLen + 1}) = ${`${code}:`}
+        OR substr(${trimmedSpawnErrorExpr}, 1, ${codeLen + 8}) = ${`error: ${code}:`}
+        OR (
+          length(${tailSpawnErrorExpr}) > ${codeLen}
+          AND substr(${tailSpawnErrorExpr}, -${codeLen + 1}) IN (${` ${code}`}, ${`(${code}`}, ${`[${code}`}, ${`=${code}`}, ${`:${code}`})
+        )
+      )`;
+    }),
+    sql` OR `,
+  );
+  const workdirUnavailableSpawnMatch = sql`(
+    instr(${spawnErrorExpr}, 'working directory does not exist') > 0
+    OR instr(${spawnErrorExpr}, 'working directory is not a directory') > 0
+    OR instr(${spawnErrorExpr}, 'working directory is not accessible') > 0
+    OR ${spawnErrorExpr} LIKE '%cannot access %working directory%'
+  )`;
   const transientStderrMatch = sql.join(
     TRANSIENT_PRECHECK_STDERR_TOKENS.map((token) => sql`instr(${stderrExpr}, ${token}) > 0`),
     sql` OR `,
@@ -101,7 +127,10 @@ function transientPrecheckFailureSql(alias: 'failed' | 'schedule_runs') {
       WHEN json_type(${row}.pre_run_hook_result, '$.prCheckDiagnosis') = 'object'
         AND json_extract(${row}.pre_run_hook_result, '$.prCheckDiagnosis.kind') IN (${decisiveKinds})
       THEN json_extract(${row}.pre_run_hook_result, '$.prCheckDiagnosis.kind') IN (${transientKinds})
-      ELSE (NOT (${persistentStderrMatch}) AND (${transientStderrMatch}))
+      ELSE (
+        (NOT (${workdirUnavailableSpawnMatch}) AND (${transientSpawnMatch}))
+        OR (NOT (${persistentStderrMatch}) AND (${transientStderrMatch}))
+      )
     END
     ELSE 0 END
   )`;
@@ -240,6 +269,7 @@ interface LegacyScheduleSessionAlias {
 }
 
 const LEGACY_SCHEDULE_TITLE_PREFIX = '[Schedule] ';
+const LEGACY_TITLE_WHITESPACE = '\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
 const LEGACY_SESSION_RUN_ID_PREFIX = 'legacy-session:';
 
 function toScheduleSource(value: string | null): Schedule['source'] | undefined {
@@ -432,6 +462,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     readonly withReplanRequestLimit?: ScheduleStorage['withReplanRequestLimit'],
     private readonly assertWrite?: () => void,
     private readonly replyOrigins?: ScheduleReplyOriginPersistence,
+    private readonly modelGroupExists?: (groupId: string) => boolean,
   ) {}
 
   protected admitWrite(): void {
@@ -524,11 +555,13 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
 
   async list(filter?: ListFilter): Promise<Schedule[]> {
     const db = this.getDb();
-    const query = db.select().from(schedules);
+    const query = db.select({ ...getTableColumns(schedules), targetAgentKind: sessions.agentKind,
+      targetSource: sessions.source, targetStatus: sessions.status }).from(schedules)
+      .leftJoin(sessions, eq(schedules.targetSessionId, sessions.id));
     const rows = filter?.status
       ? await query.where(eq(schedules.status, filter.status))
       : await query;
-    return rows.map(scheduleToCamel);
+    return rows.map(row => this.withModelSelectionWarning(row));
   }
 
   async listActive(): Promise<Schedule[]> {
@@ -539,8 +572,20 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
 
   async get(id: string): Promise<Schedule | null> {
     const db = this.getDb();
-    const [row] = await db.select().from(schedules).where(eq(schedules.id, id)).limit(1);
-    return row ? scheduleToCamel(row) : null;
+    const [row] = await db.select({ ...getTableColumns(schedules), targetAgentKind: sessions.agentKind,
+      targetSource: sessions.source, targetStatus: sessions.status }).from(schedules)
+      .leftJoin(sessions, eq(schedules.targetSessionId, sessions.id)).where(eq(schedules.id, id)).limit(1);
+    return row ? this.withModelSelectionWarning(row) : null;
+  }
+
+  private withModelSelectionWarning(row: typeof schedules.$inferSelect & {
+    targetAgentKind: string | null; targetSource: string | null; targetStatus: string | null;
+  }): Schedule {
+    const schedule = scheduleToCamel(row);
+    const warning = scheduledCompanionModelWarning({ agentKind: row.targetAgentKind,
+      source: row.targetSource, status: row.targetStatus }, schedule,
+    !!schedule.modelGroup?.trim() && (this.modelGroupExists?.(schedule.modelGroup.trim()) ?? false));
+    return warning ? { ...schedule, modelSelectionWarning: warning } : schedule;
   }
 
   async insert(s: Schedule): Promise<Schedule> {
@@ -561,7 +606,9 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
   async update(id: string, patch: Partial<Schedule>, expected?: Schedule, mode?: 'replan' | 'pr-follow-expiry'): Promise<Schedule | null> {
     const db = this.getDb();
     const changesScheduling = ['status', 'recurring', 'manual', 'cronExpr', 'timezone',
-      'intervalMs', 'expireAt', 'lastFiredAt', 'nextFireAt'].some(key => Object.hasOwn(patch, key));
+      'intervalMs', 'expireAt', 'lastFiredAt', 'nextFireAt',
+      'preRunHook', 'preRunPlugin', 'workingDir', 'targetSessionId',
+      'prTrigger', 'webhookTrigger', 'executionMode', 'scriptConfig'].some(key => Object.hasOwn(patch, key));
     const commitReplyOrigin = await this.replyOrigins?.prepare(id, patch.targetSessionId, Object.hasOwn(patch, 'targetSessionId'));
     const setObj = {
       ...schedulePatchToRow(patch),
@@ -779,6 +826,32 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       firstUnrecoveredFiredAt: typeof row?.firstUnrecoveredFiredAt === 'number' ? row.firstUnrecoveredFiredAt : null,
       lastEscalatedFiredAt: typeof row?.lastEscalatedFiredAt === 'number' ? row.lastEscalatedFiredAt : null,
     };
+  }
+
+  async ownsPersistedPersistentBackoff(
+    scheduleId: string,
+    expectedNextFireAt: number,
+    excludeRunId?: string,
+  ): Promise<boolean> {
+    const [row] = await this.getDb()
+      .select({
+        persistentBackoffUntil: sql<number | null>`json_extract(${scheduleRuns.preRunHookResult}, '$.persistentBackoffUntil')`,
+      })
+      .from(scheduleRuns)
+      .where(sql`
+        ${scheduleRuns.scheduleId} = ${scheduleId}
+        ${excludeRunId ? sql`AND ${scheduleRuns.id} != ${excludeRunId}` : sql``}
+        AND ${scheduleRuns.preRunHookResult} IS NOT NULL
+        AND json_valid(${scheduleRuns.preRunHookResult})
+        AND COALESCE(json_extract(${scheduleRuns.preRunHookResult}, '$.automationHost.hostOnly'), 0) != 1
+        AND (
+          json_extract(${scheduleRuns.preRunHookResult}, '$.persistentBackoffUntil') IS NOT NULL
+          OR json_extract(${scheduleRuns.preRunHookResult}, '$.decision') IN ('run', 'skip')
+        )
+      `)
+      .orderBy(desc(scheduleRuns.firedAt), desc(scheduleRuns.id))
+      .limit(1);
+    return row?.persistentBackoffUntil === expectedNextFireAt;
   }
 
   async lastSuccessfulMrObservation(scheduleId: string) {
@@ -1223,7 +1296,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     const linkedSessionIds = new Set(
       indexedRuns.map((run) => run.sessionId).filter((id): id is string => Boolean(id)),
     );
-    const scheduleByLegacyKey = await this.listSchedulesByLegacyKey(db);
+    const scheduleByLegacyKey = await DrizzleScheduleStorage.listSchedulesByLegacyKey(db);
     const legacySessions =
       scheduleByLegacyKey.size === 0
         ? []
@@ -1305,7 +1378,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       if (row.sessionId) linkedSessionIds.add(row.sessionId);
     }
 
-    const scheduleByLegacyKey = await this.listSchedulesByLegacyKey(db);
+    const scheduleByLegacyKey = await DrizzleScheduleStorage.listSchedulesByLegacyKey(db);
 
     const legacySessions = await db
       .select({
@@ -1594,38 +1667,64 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
   async pruneOldSkippedRuns(olderThanMs: number, keepPerSchedule = 50): Promise<number> {
     const db = this.getDb();
     const keep = Math.max(0, Math.floor(keepPerSchedule));
-    this.admitWrite();
-    const result = await db
-      .delete(scheduleRuns)
-      .where(
-        and(
-          eq(scheduleRuns.status, 'skipped'),
-          lt(scheduleRuns.firedAt, olderThanMs),
-          sql`${scheduleRuns.id} IS NOT (
-            SELECT healthy.id FROM schedule_runs AS healthy
-            WHERE healthy.schedule_id = ${scheduleRuns.scheduleId}
-              AND healthy.status = 'skipped'
-              AND CASE WHEN json_valid(healthy.pre_run_hook_result)
-                THEN json_extract(healthy.pre_run_hook_result, '$.checkSucceeded') = 1 ELSE 0 END
-            ORDER BY healthy.fired_at DESC, healthy.id DESC LIMIT 1
-          )`,
-          sql`${scheduleRuns.id} NOT IN (
+    const batchSize = 256;
+    const rowId = sql<number>`schedule_runs.rowid`;
+    let removed = 0;
+    const scheduleIds = await db.select({ id: schedules.id }).from(schedules).where(sql`EXISTS (
+      SELECT 1 FROM schedule_runs WHERE schedule_id = ${schedules.id} AND fired_at < ${olderThanMs}
+    )`);
+    for (const { id: scheduleId } of scheduleIds) {
+      const readPage = (range: SQL | undefined, limit: number) => db
+        .select({ id: scheduleRuns.id, firedAt: scheduleRuns.firedAt, rowId, status: scheduleRuns.status })
+        .from(scheduleRuns)
+        .where(and(eq(scheduleRuns.scheduleId, scheduleId), range))
+        .orderBy(desc(scheduleRuns.firedAt), desc(rowId))
+        .limit(limit);
+      type Page = Awaited<ReturnType<typeof readPage>>;
+      let cursor: Page[number] | undefined;
+      let retained: string[] = [];
+      for (;;) {
+        const tied: Page = cursor ? await readPage(and(
+          eq(scheduleRuns.firedAt, cursor.firedAt), sql`${rowId} < ${cursor.rowId}`,
+        ), batchSize) : [];
+        const page: Page = tied.length === batchSize ? tied : tied.concat(await readPage(
+          cursor && lt(scheduleRuns.firedAt, cursor.firedAt), batchSize - tied.length,
+        ));
+        if (!page.length) break;
+        cursor = page[page.length - 1];
+        const skipped = page.filter(row => row.status === 'skipped');
+        if (skipped.length) {
+          const batchIds = JSON.stringify([...new Set([...retained, ...skipped.map(row => row.id)])]);
+          const batch = sql`
+            WITH batch AS MATERIALIZED (
+              SELECT r.id, r.fired_at, CASE WHEN json_valid(r.pre_run_hook_result)
+                THEN json_extract(r.pre_run_hook_result, '$.checkSucceeded') = 1 ELSE 0 END AS healthy
+              FROM json_each(${batchIds}) AS ids
+              CROSS JOIN schedule_runs AS r ON r.id = ids.value
+              WHERE r.schedule_id = ${scheduleId} AND r.status = 'skipped'
+            )`;
+          const protectedIds = sql`
+            SELECT id FROM (SELECT id FROM batch ORDER BY fired_at DESC, id DESC LIMIT ${keep})
+            UNION
             SELECT id FROM (
-              SELECT ${scheduleRuns.id} AS id,
-                ROW_NUMBER() OVER (
-                  PARTITION BY ${scheduleRuns.scheduleId}
-                  ORDER BY ${scheduleRuns.firedAt} DESC, ${scheduleRuns.id} DESC
-                ) AS rn
-              FROM ${scheduleRuns}
-              WHERE ${scheduleRuns.status} = 'skipped'
-            ) WHERE rn <= ${keep}
-          )`,
-        ),
-      )
-      .run();
-    const changes = (result as unknown as { changes?: number }).changes;
-    const removed = typeof changes === 'number' ? changes : 0;
-    if (removed > 0) this.bumpSidebarIndexCache();
+              SELECT id FROM batch WHERE healthy ORDER BY fired_at DESC, id DESC LIMIT 1
+            )`;
+          if (skipped.some(row => row.firedAt < olderThanMs)) {
+            this.admitWrite();
+            const result = await db.delete(scheduleRuns).where(sql`${scheduleRuns.id} IN (
+              ${batch} SELECT id FROM batch WHERE fired_at < ${olderThanMs} AND id NOT IN (${protectedIds})
+            )`).run();
+            if (result.changes) {
+              removed += result.changes;
+              this.bumpSidebarIndexCache();
+            }
+          }
+          retained = (await db.select({ id: scheduleRuns.id }).from(scheduleRuns)
+            .where(sql`${scheduleRuns.id} IN (${batch} ${protectedIds})`)).map(row => row.id);
+        }
+        if (page.length < batchSize) break;
+      }
+    }
     return removed;
   }
 
@@ -1642,6 +1741,15 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       )
       .limit(1);
     return Boolean(row);
+  }
+
+  async listRunningRunSessionIds(): Promise<Array<string | null>> {
+    const db = this.getDb();
+    const rows = await db
+      .select({ sessionId: scheduleRuns.sessionId })
+      .from(scheduleRuns)
+      .where(eq(scheduleRuns.status, 'running'));
+    return rows.map((row) => row.sessionId ?? null);
   }
 
   async hasFreshRunningRuns(scheduleId: string, staleBefore: number): Promise<boolean> {
@@ -1872,7 +1980,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       .limit(1);
     if (!fallbackState?.enabled) return new Map();
 
-    const directScheduleIdByLegacyKey = await this.listDirectScheduleIdsByLegacyKey(db);
+    const directScheduleIdByLegacyKey = await DrizzleScheduleStorage.listDirectScheduleIdsByLegacyKey(db);
     const aliases = new Map<string, LegacyScheduleSessionAlias>();
     const addAlias = (alias: LegacyScheduleSessionAlias) => {
       const key = legacyScheduleKey(alias);
@@ -1908,10 +2016,48 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return aliases;
   }
 
-  private async listSchedulesByLegacyKey(
+  static async archivedPageBindings(
     db: SchedulerDrizzleDb,
+    page: ReadonlyArray<Pick<typeof sessions.$inferSelect, 'id' | 'source' | 'title' | 'workspaceKind' | 'workingDir'>>,
+  ) {
+    const bindings = new Map<string, { id: string; name: string }>();
+    for (const ids of chunkArray(page.map(row => row.id), SQLITE_IN_CHUNK_SIZE)) {
+      const rows = await db.select({
+        sessionId: scheduleSessionLatestRuns.sessionId, id: schedules.id, name: schedules.name,
+      }).from(scheduleSessionLatestRuns)
+        .innerJoin(scheduleRuns, eq(scheduleRuns.id, scheduleSessionLatestRuns.runId))
+        .innerJoin(schedules, eq(schedules.id, scheduleRuns.scheduleId))
+        .where(and(inArray(scheduleSessionLatestRuns.sessionId, ids), publicSchedule));
+      for (const row of rows) bindings.set(row.sessionId, { id: row.id, name: row.name });
+    }
+    const unmatched = page.filter(row => !bindings.has(row.id) && row.source === 'scheduler'
+      && row.title?.startsWith(LEGACY_SCHEDULE_TITLE_PREFIX));
+    for (const batch of chunkArray(unmatched, 100)) {
+      const keys = batch.flatMap(row => {
+        const name = legacyScheduleNameFromSessionTitle(row.title ?? '');
+        return name ? [{ ...row, name }] : [];
+      });
+      if (!keys.length) continue;
+      const scope = (alias: boolean) => or(...keys.map(key => {
+        const table = alias ? sessions : schedules;
+        const name = alias ? sql`trim(substr(${sessions.title}, ${LEGACY_SCHEDULE_TITLE_PREFIX.length + 1}), ${LEGACY_TITLE_WHITESPACE})` : schedules.name;
+        return and(eq(table.workspaceKind, key.workspaceKind), sql`${name} = ${key.name}`,
+          key.workspaceKind === 'dialogue' ? undefined : sql`coalesce(${table.workingDir}, '__no_working_dir__') = ${key.workingDir ?? '__no_working_dir__'}`);
+      }));
+      const legacy = await DrizzleScheduleStorage.listSchedulesByLegacyKey(db, { direct: scope(false), alias: scope(true) });
+      for (const key of keys) {
+        const schedule = legacy.get(legacyScheduleKey(key));
+        if (schedule && schedule.source !== 'bot') bindings.set(key.id, { id: schedule.id, name: schedule.name });
+      }
+    }
+    return bindings;
+  }
+
+  private static async listSchedulesByLegacyKey(
+    db: SchedulerDrizzleDb,
+    scope?: { direct?: SQL; alias?: SQL },
   ): Promise<Map<string, LegacyScheduleLookupEntry>> {
-    const directScheduleIdByLegacyKey = await this.listDirectScheduleIdsByLegacyKey(db);
+    const directScheduleIdByLegacyKey = await DrizzleScheduleStorage.listDirectScheduleIdsByLegacyKey(db, scope?.direct);
     const scheduleRows = await db
       .select({
         id: schedules.id,
@@ -1926,6 +2072,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         updatedAt: schedules.updatedAt,
       })
       .from(schedules)
+      .where(scope?.direct)
       .orderBy(desc(schedules.updatedAt));
 
     const scheduleByLegacyKey = new Map<string, LegacyScheduleLookupEntry>();
@@ -1971,7 +2118,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       .innerJoin(scheduleRuns, eq(scheduleSessionLatestRuns.runId, scheduleRuns.id))
       .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
       .innerJoin(sessions, eq(scheduleSessionLatestRuns.sessionId, sessions.id))
-      .where(legacyTitleWhere())
+      .where(and(legacyTitleWhere(), scope?.alias))
       .orderBy(desc(scheduleSessionLatestRuns.firedAt), desc(schedules.updatedAt));
 
     const linkedKeys = new Set<string>();
@@ -2005,8 +2152,9 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return scheduleByLegacyKey;
   }
 
-  private async listDirectScheduleIdsByLegacyKey(
+  private static async listDirectScheduleIdsByLegacyKey(
     db: SchedulerDrizzleDb,
+    directScope?: SQL,
   ): Promise<Map<string, string>> {
     const scheduleRows = await db
       .select({
@@ -2018,6 +2166,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         updatedAt: schedules.updatedAt,
       })
       .from(schedules)
+      .where(directScope)
       .orderBy(desc(schedules.updatedAt));
 
     const directScheduleIdByLegacyKey = new Map<string, string>();

@@ -106,9 +106,9 @@ async function loadSharedCatalog(
   return next;
 }
 
-function useDefaultModelChain() {
+function useModelDefaults() {
   useSyncExternalStore(subscribeBotGlobalModel, () => JSON.stringify(getEffectiveBotModelChain()));
-  return getEffectiveBotModelChain();
+  return { modelChain: getEffectiveBotModelChain() };
 }
 
 function useHiddenVendors(): MakerVendor[] {
@@ -131,7 +131,7 @@ export const localBotSettingsTarget: BotSettingsTarget = {
     retryInvitation: (...args) => retryBotInvitation(...args),
   },
   lifecycle: { run: (request) => runBotLifecycleAction(request) },
-  useDefaultModelChain,
+  useModelDefaults,
   useHiddenVendors,
   useRoster: () => useBotProfiles(),
   memory: {

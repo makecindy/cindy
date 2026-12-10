@@ -96,7 +96,7 @@ function chatAccountSession(owner: string, auth: ChatAuth): ChatAccountSession {
       .finally(() => { if (discovering === pending) discovering = undefined; });
     return pending;
   };
-  const request: ChatRequest = async <T,>(path: string, method: 'GET' | 'POST' | 'PATCH' = 'GET', body?: unknown, actorId?: string, signal?: AbortSignal) => {
+  const request: ChatRequest = async <T,>(path: string, method: 'GET' | 'POST' | 'PATCH' | 'DELETE' = 'GET', body?: unknown, actorId?: string, signal?: AbortSignal) => {
     check();
     const url = await endpoint(); check();
     try {
@@ -226,7 +226,7 @@ export function useChatClient() {
     const check = () => { if (!current()) throw new Error('OWNER_CHANGED'); };
     const baseUrl = session.baseUrl;
     const endpoint = async () => { check(); const url = await session.endpoint(); check(); return url; };
-    const request: ChatRequest = async <T,>(path: string, method: 'GET' | 'POST' | 'PATCH' = 'GET', body?: unknown, actorId?: string, signal?: AbortSignal) => {
+    const request: ChatRequest = async <T,>(path: string, method: 'GET' | 'POST' | 'PATCH' | 'DELETE' = 'GET', body?: unknown, actorId?: string, signal?: AbortSignal) => {
       check();
       const result = await session.request<T>(path, method, body, actorId, signal);
       check();
@@ -734,7 +734,8 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     const withReads = effectiveSnapshot === next.snapshot ? next : { ...next, snapshot: effectiveSnapshot };
     const shown = history ? { ...withReads, cachedMessages: [...history.messages, ...(withReads.cachedMessages ?? [])],
       threadRoots: { ...history.roots, ...withReads.threadRoots } } : withReads;
-    return { ...chatGroupView(shown, self, actors, 'group'), ...api.client.lifecycleCapabilities(), ...api.client.groupAssistant(shown.snapshot.room, self) };
+    const capabilities = api.client.lifecycleCapabilities();
+    return { ...chatGroupView(shown, self, actors, 'group', capabilities), ...capabilities, ...api.client.groupAssistant(shown.snapshot.room, self) };
   }, [api, currentIndex, groupId]);
   const hydrate = useCallback(async (previous: NonNullable<typeof page.current>) => {
     const enriched = await api.client.hydrateThreads(groupId, previous.page);
@@ -1352,20 +1353,32 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       } finally { if (valid()) reload(); }
       return { effects: [] };
     }
+    if (action === 'deleteMessage') {
+      if (!enabled || !focused || !valid()) throw new Error('OWNER_CHANGED');
+      const messageId = typeof input?.messageId === 'string' ? input.messageId : '';
+      if (!messageId) throw new Error('INVALID_PARAMS');
+      const operationId = (await import('expo-crypto')).randomUUID();
+      try {
+        await api.client.manageGroup(groupId, undefined, { type: 'deleteMessage', messageId }, operationId);
+      } finally { if (valid()) reload(); }
+      return { effects: [] };
+    }
     if (action !== 'send' || !input || input.division) throw new Error('UNSUPPORTED_CHAT_ACTION');
     const latest = page.current;
     if (!latest || latest.identity !== identity) throw new Error('CHAT_READ_FAILED');
     const owner = getMobileAuthOwner();
     if (!valid() || owner.accountId !== api.userId || mobileDurableOutbox.getAccountId() !== owner.accountKey) throw new Error('OWNER_CHANGED');
     const mentions = input.mentions as import('@cindy/maker-shared/botGroupChat').BotGroupMention;
-    const inferAuthor = threadRootId && !mentions.all && !mentions.allBots && !mentions.botIds.length;
+    const topicMode = latest.page.snapshot.room.chat_mode === 'topic';
+    const inferAuthor = !topicMode && threadRootId && !mentions.all && !mentions.allBots && !mentions.botIds.length;
     const root = inferAuthor ? latest.page.messages.find(message => message.id === threadRootId) : undefined;
     const recipients = [...mentions.botIds];
     if (root && latest.page.snapshot.members.some(member => member.id === root.authorId && member.kind === 'bot' && member.state === 'joined')) recipients.push(root.authorId);
+    const title = !threadRootId && typeof input.title === 'string' && input.title.trim() ? input.title : undefined;
     await enqueueChatMessage(mobileDurableOutbox, owner.accountKey, groupId, {
       ...(latest.page.snapshot.room.kind === 'direct' ? { conversationKind: 'direct' as const } : {}),
-      clientId: String(input.clientId), text: String(input.text), threadRootId,
-      ...(threadRootId && input.alsoSendToMain === true ? { alsoSendToMain: true as const } : {}),
+      clientId: String(input.clientId), text: String(input.text), ...(title ? { title } : {}), threadRootId,
+      ...(threadRootId && !topicMode && input.alsoSendToMain === true ? { alsoSendToMain: true as const } : {}),
       attachments: input.attachments as RemoteSerializedAttachment[] | undefined,
       ...(input.quote && typeof input.quote === 'object' && 'messageId' in input.quote
         ? { quote: { messageId: String(input.quote.messageId) } } : {}),
@@ -1503,8 +1516,8 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     if (waitMs > 0) {
       throw Object.assign(new Error('RATE_LIMITED'), { status: 429, code: 'RATE_LIMITED', retryAt: Date.now() + waitMs });
     }
-    const members = page.current?.identity === identity ? page.current.page.snapshot.members : undefined;
-    return api.client.listThreads(groupId, { ...options, ...(members ? { members } : {}) }, signal);
+    const snapshot = page.current?.identity === identity ? page.current.page.snapshot : undefined;
+    return api.client.listThreads(groupId, { ...options, members: snapshot?.members, chatMode: snapshot?.room.chat_mode }, signal);
   }, [valid, enabled, identity, api, groupId]);
   const backfillThreads = useCallback((mentions: readonly ChatMessage[] = []) => {
     const current = page.current;

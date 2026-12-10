@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   acquireSendToSessionLock,
+  handOffSendToSessionLock,
   hasSendToSessionLock,
   trackSendToSessionLockRun,
   withSendToSessionLock,
@@ -51,6 +52,28 @@ describe('sendToSessionLock', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(hasSendToSessionLock(id)).toBe(false);
     expect(warnMock).not.toHaveBeenCalled();
+  });
+
+  it('releases the rejected call before acquiring its retry slot and preserves the final receipt', async () => {
+    const firstSettled = Promise.withResolvers<void>();
+    const retrySettled = Promise.withResolvers<string>();
+    const priorWaiting = vi.fn(async () => {});
+    const retry = vi.fn(() => retrySettled.promise);
+    const signal = new AbortController().signal;
+    const logicalSend = withSendToSessionLock('retry-handoff', async () => {
+      await firstSettled.promise;
+      return handOffSendToSessionLock('retry-handoff', retry, signal);
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const pending = withSendToSessionLock('retry-handoff', priorWaiting);
+    expect(priorWaiting).not.toHaveBeenCalled();
+    firstSettled.resolve();
+    await pending;
+    expect(priorWaiting).toHaveBeenCalledOnce();
+    retrySettled.resolve('dispatched');
+    await expect(logicalSend).resolves.toBe('dispatched');
+    expect(retry).toHaveBeenCalledOnce();
+    expect(priorWaiting.mock.invocationCallOrder[0]).toBeLessThan(retry.mock.invocationCallOrder[0]);
   });
 
   it('rejects an already cancelled acquisition without installing a queue entry', async () => {

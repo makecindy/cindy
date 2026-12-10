@@ -29,6 +29,14 @@ async function normalizeComparePath(value: string): Promise<string> {
 }
 
 const processToken = randomUUID();
+const managedTokenPrefix = 'maintenance-v1:';
+type MaintenanceReceiptIdentity = Pick<Receipt, 'id' | 'botId' | 'pid' | 'processIdentity' | 'processToken'>;
+export type WorkspaceMaintenanceCheck = (receipt: Readonly<MaintenanceReceiptIdentity>) => Promise<void>;
+
+function maintenanceIdentity(r: Receipt): MaintenanceReceiptIdentity {
+  return { id: r.id, botId: r.botId, pid: r.pid, processIdentity: r.processIdentity && { ...r.processIdentity }, processToken: r.processToken };
+}
+
 const startupWarnings = new Map<string, { id: string; code: string }>();
 type Phase =
   | 'pending'
@@ -55,6 +63,7 @@ interface Receipt {
   digest?: string;
   error?: string;
   backupRemaining?: boolean;
+  provisioned?: true;
 }
 const phases: Phase[] = [
   'pending',
@@ -107,9 +116,11 @@ async function save(
   assertCurrent?: () => void,
 ): Promise<void> {
   const { journal } = locations(ownerRoot, receipt.botId);
+  assertCurrent?.();
   await fs.mkdir(path.dirname(journal), { recursive: true, mode: 0o700 });
   const temporary = `${journal}.${randomUUID()}.tmp`;
   try {
+    assertCurrent?.();
     const handle = await fs.open(temporary, 'wx', 0o600);
     try {
       await handle.writeFile(`${JSON.stringify(receipt)}\n`);
@@ -126,12 +137,13 @@ async function save(
   }
 }
 
-async function locked<T>(ownerRoot: string, run: () => Promise<T>): Promise<T> {
+async function locked<T>(ownerRoot: string, run: () => Promise<T>, beforeAttempt?: () => void): Promise<T> {
   const directory = path.join(ownerRoot, 'workspace-migrations');
+  beforeAttempt?.();
   await fs.mkdir(directory, { recursive: true, mode: 0o700 });
   return withCrossProcessLock(
     path.join(directory, '.mutation.lock'),
-    { label: 'workspace-migration' },
+    { label: 'workspace-migration', beforeAttempt },
     async (status) => {
       if (!status.held) throw new Error('MIGRATION_BUSY');
       return run();
@@ -189,7 +201,7 @@ function isAlive(pid: number): boolean {
 }
 
 async function requesterIsActive(receipt: Receipt): Promise<boolean> {
-  if (receipt.processToken === processToken) return true;
+  if (receipt.processToken === processToken || receipt.processToken === managedTokenPrefix + processToken) return true;
   if (!isAlive(receipt.pid)) return false;
   if (!receipt.processIdentity) return true;
   const identity = await readDesktopProcessIdentity(receipt.pid);
@@ -225,7 +237,7 @@ async function validateTarget(
   return resolved;
 }
 
-async function assertBotHome(ownerRoot: string, botId: string) {
+export async function assertBotHome(ownerRoot: string, botId: string) {
   const { source } = locations(ownerRoot, botId);
   if (
     (await fs.realpath(path.dirname(source))) !==
@@ -303,7 +315,7 @@ export async function workspaceMoveStatus(ownerRoot: string, botId: string) {
   const workspaceAvailable =
     receipt && (receipt.previousTarget || !['pending', 'cancelled'].includes(receipt.phase))
       ? await usableWorkspace(ownerRoot, receipt).catch(() => false)
-      : await fs.stat(source).then(
+      : await fs.stat(source, { bigint: true }).then(
           (info) => info.isDirectory(),
           () => false,
         );
@@ -336,12 +348,13 @@ export async function requestWorkspaceMove(
   target: string,
   assertCurrent: () => void,
   signal?: AbortSignal,
+  bindMaintenance?: WorkspaceMaintenanceCheck,
 ) {
   const assertLive = () => {
     signal?.throwIfAborted();
     assertCurrent();
   };
-  return locked(ownerRoot, () => requestMove(ownerRoot, botId, target, assertLive, signal));
+  return locked(ownerRoot, () => requestMove(ownerRoot, botId, target, assertLive, signal, bindMaintenance));
 }
 
 async function requestMove(
@@ -350,11 +363,14 @@ async function requestMove(
   target: string,
   assertCurrent: () => void,
   signal?: AbortSignal,
+  bindMaintenance?: WorkspaceMaintenanceCheck,
 ) {
   const existing = await read(ownerRoot, botId);
   if (existing && !['failed', 'cancelled'].includes(existing.phase)) {
-    if ((await normalizeComparePath(target)) === (await normalizeComparePath(existing.target)))
+    if ((await normalizeComparePath(target)) === (await normalizeComparePath(existing.target))) {
+      if (bindMaintenance && !existing.processToken.startsWith(managedTokenPrefix)) throw new Error('MIGRATION_REGISTRAR_UNKNOWN');
       return workspaceMoveStatus(ownerRoot, botId);
+    }
     if (existing.phase !== 'completed') throw new Error('MIGRATION_ALREADY_REGISTERED');
   }
   const planned = await preflight(ownerRoot, botId, target, existing, signal);
@@ -390,24 +406,54 @@ async function requestMove(
     }
     await syncDirectory(history);
   }
-  await save(
-    ownerRoot,
-    {
-      version: 1,
-      id: randomUUID(),
-      botId,
-      target: planned.target,
-      sourceIdentity: planned.sourceIdentity,
-      previousTarget: planned.previousTarget,
-      parentIdentity: planned.parentIdentity,
-      processToken,
-      ...(identity ? { processIdentity: identity } : {}),
-      pid: process.pid,
-      phase: 'pending',
-    },
-    assertCurrent,
-  );
+  const receipt: Receipt = {
+    version: 1,
+    id: randomUUID(),
+    botId,
+    target: planned.target,
+    sourceIdentity: planned.sourceIdentity,
+    previousTarget: planned.previousTarget,
+    parentIdentity: planned.parentIdentity,
+    processToken: bindMaintenance ? managedTokenPrefix + processToken : processToken,
+    ...(identity ? { processIdentity: identity } : {}),
+    pid: process.pid,
+    phase: 'pending',
+  };
+  if (bindMaintenance) {
+    if (!identity) throw new Error('MIGRATION_REGISTRAR_UNKNOWN');
+    await bindMaintenance(maintenanceIdentity(receipt));
+  }
+  await save(ownerRoot, receipt, assertCurrent);
   return workspaceMoveStatus(ownerRoot, botId);
+}
+
+export async function withWorkspaceMaintenanceLaunch<T>(
+  ownerRoot: string, launch: (receipts: ReadonlyArray<MaintenanceReceiptIdentity>) => Promise<T>,
+): Promise<T> {
+  return locked(ownerRoot, async () => {
+    const directory = path.join(ownerRoot, 'workspace-migrations');
+    const receipts: MaintenanceReceiptIdentity[] = [];
+    for (const name of await fs.readdir(directory)) {
+      if (!name.endsWith('.json')) continue;
+      const receipt = await readJournal(ownerRoot, path.join(directory, name));
+      if (receipt && receipt.processToken.startsWith(managedTokenPrefix) && receipt.phase !== 'cancelled'
+        && receipt.phase !== 'failed' && (receipt.phase !== 'completed' || receipt.backupRemaining))
+        receipts.push(maintenanceIdentity(receipt));
+    }
+    return launch(receipts);
+  });
+}
+
+export async function withWorkspaceMaintenanceReceipt<T>(
+  ownerRoot: string, botId: string, expectedId: string,
+  visit: (identity: Readonly<MaintenanceReceiptIdentity>, phase: Phase) => Promise<T>,
+): Promise<T> {
+  return locked(ownerRoot, async () => {
+    const receipt = await read(ownerRoot, botId);
+    if (!receipt || receipt.id !== expectedId || !receipt.processToken.startsWith(managedTokenPrefix))
+      throw new Error('MIGRATION_RECEIPT_CHANGED');
+    return visit(maintenanceIdentity(receipt), receipt.phase);
+  });
 }
 
 export async function cancelWorkspaceMove(
@@ -693,6 +739,7 @@ export async function recoverWorkspaceMovesAtStartup(
   ownerRoot: string,
   exclusiveStartup: boolean,
   isBotDeleted?: (botId: string) => Promise<boolean>,
+  checkMaintenance?: WorkspaceMaintenanceCheck,
 ): Promise<void> {
   const directory = path.join(ownerRoot, 'workspace-migrations');
   const names = await fs.readdir(directory).catch((error: NodeJS.ErrnoException) => {
@@ -722,6 +769,11 @@ export async function recoverWorkspaceMovesAtStartup(
     let executedIndex = 0;
     try {
       for (const { journal, receipt } of receipts) {
+        if (exclusiveStartup && receipt.processToken.startsWith(managedTokenPrefix)
+          && (receipt.phase !== 'completed' || receipt.backupRemaining)) {
+          if (!checkMaintenance) throw new Error('MIGRATION_REQUIRES_MAINTENANCE_PROOF');
+          await checkMaintenance(maintenanceIdentity(receipt));
+        }
         try {
           if (receipt.phase === 'completed') {
             if (
@@ -819,7 +871,10 @@ async function canStartWithPreviousLocation(ownerRoot: string, receipt: Receipt)
 }
 
 export async function assertWorkspaceMoveReady(ownerRoot: string, botId: string): Promise<void> {
-  const receipt = await read(ownerRoot, botId);
+  await assertReceiptReady(ownerRoot, await read(ownerRoot, botId));
+}
+
+async function assertReceiptReady(ownerRoot: string, receipt: Receipt | null): Promise<void> {
   if (!receipt || (!receipt.previousTarget && ['cancelled', 'pending'].includes(receipt.phase))) return;
   if (await usableWorkspace(ownerRoot, receipt)) return;
   throw new Error(
@@ -872,17 +927,90 @@ export async function captureWorkspaceResources(ownerRoot: string, botId: string
   } catch { throw new WorkspaceResourceError(message); }
 }
 
+function isProvisionedTarget(receipt: Receipt | null, source: string): receipt is Receipt {
+  return receipt?.provisioned === true && receipt.phase === 'completed' && receipt.target !== source;
+}
+
+async function publishProvisionedWorkspace(
+  ownerRoot: string,
+  source: string,
+  receipt: Receipt,
+  assertWritable?: () => void,
+): Promise<void> {
+  await assertBotHome(ownerRoot, receipt.botId);
+  if (!(await sameDirectory(path.dirname(receipt.target), receipt.parentIdentity))
+    || !(await sameDirectory(receipt.target, receipt.targetIdentity))) {
+    throw new Error('MOVED_WORKSPACE_UNAVAILABLE');
+  }
+  assertWritable?.();
+  await fs.symlink(receipt.target, source, process.platform === 'win32' ? 'junction' : 'dir');
+  const published = await fs.lstat(source, { bigint: true }).catch(() => null);
+  const resolved = await syncDirectory(path.dirname(source))
+    .then(() => fs.realpath(source))
+    .catch(() => null);
+  if (!published?.isSymbolicLink() || !resolved || path.relative(receipt.target, resolved) !== ''
+    || !(await sameDirectory(path.dirname(resolved), receipt.parentIdentity))
+    || !(await sameDirectory(resolved, receipt.targetIdentity))) {
+    const target = await fs.readlink(source).catch(() => null);
+    if (published?.isSymbolicLink() && target && path.relative(
+      path.toNamespacedPath(receipt.target), path.toNamespacedPath(target),
+    ) === '') {
+      const current = await fs.lstat(source, { bigint: true }).catch(() => null);
+      if (current?.isSymbolicLink() && workspaceEntryIdentity(current) === workspaceEntryIdentity(published)) {
+        try {
+          await fs.unlink(source);
+          await syncDirectory(path.dirname(source));
+        } catch (cause) {
+          throw new Error('MOVED_WORKSPACE_UNAVAILABLE', { cause });
+        }
+      }
+    }
+    throw new Error('MOVED_WORKSPACE_UNAVAILABLE');
+  }
+}
+
+export async function recoverProvisionedWorkspace(
+  ownerRoot: string,
+  botId: string,
+  assertWritable?: () => void,
+): Promise<boolean> {
+  const { source } = locations(ownerRoot, botId);
+  const receipt = await read(ownerRoot, botId);
+  if (!isProvisionedTarget(receipt, source)) {
+    await assertReceiptReady(ownerRoot, receipt);
+    return false;
+  }
+  return locked(ownerRoot, async () => {
+    const current = await read(ownerRoot, botId);
+    if (await entry(source) || !isProvisionedTarget(current, source)) {
+      await assertReceiptReady(ownerRoot, current);
+      return !!(await entry(source));
+    }
+    await publishProvisionedWorkspace(ownerRoot, source, current, assertWritable);
+    return true;
+  }, assertWritable);
+}
+
 export async function provisionDecoupledWorkspace(
   ownerRoot: string,
   botId: string,
   customRoot: string,
+  assertWritable?: () => void,
 ): Promise<string> {
   const { source } = locations(ownerRoot, botId);
   return locked(ownerRoot, async () => {
-    await assertWorkspaceMoveReady(ownerRoot, botId);
-    if (await entry(source)) return source;
+    const existing = await read(ownerRoot, botId);
+    if (await entry(source)) {
+      await assertReceiptReady(ownerRoot, existing);
+      return source;
+    }
+    if (isProvisionedTarget(existing, source)) {
+      await publishProvisionedWorkspace(ownerRoot, source, existing, assertWritable);
+      return source;
+    }
+    await assertReceiptReady(ownerRoot, existing);
 
-    const rootInfo = await fs.stat(customRoot).catch(() => null);
+    const rootInfo = await fs.stat(customRoot, { bigint: true }).catch(() => null);
     if (!rootInfo?.isDirectory()) {
       throw new Error('BUDDY_WORKSPACE_ROOT_UNAVAILABLE');
     }
@@ -905,18 +1033,20 @@ export async function provisionDecoupledWorkspace(
       physicalTarget = path.join(physicalRoot, `${baseName}-${randomUUID().slice(0, 8)}`);
     }
 
+    assertWritable?.();
     await fs.mkdir(physicalTarget, { mode: 0o700 });
-    await syncDirectory(physicalRoot);
+    const targetIdentity = await directoryIdentity(physicalTarget);
+    const id = randomUUID();
     try {
+      await syncDirectory(physicalRoot);
+      assertWritable?.();
       await fs.mkdir(path.dirname(source), { recursive: true });
-      await fs.symlink(physicalTarget, source, process.platform === 'win32' ? 'junction' : 'dir');
-      await syncDirectory(path.dirname(source));
-      const targetIdentity = await directoryIdentity(physicalTarget);
+      await assertBotHome(ownerRoot, botId);
       const parentIdentity = await directoryIdentity(physicalRoot);
       const identity = await readDesktopProcessIdentity(process.pid);
-      await save(ownerRoot, {
+      const receipt: Receipt = {
         version: 1,
-        id: randomUUID(),
+        id,
         botId,
         target: physicalTarget,
         parentIdentity,
@@ -927,12 +1057,17 @@ export async function provisionDecoupledWorkspace(
         pid: process.pid,
         phase: 'completed',
         backupRemaining: false,
-      });
+        provisioned: true,
+      };
+      await save(ownerRoot, receipt, assertWritable);
+      await publishProvisionedWorkspace(ownerRoot, source, receipt, assertWritable);
       return source;
     } catch (error) {
-      await fs.unlink(source).catch(() => undefined);
-      await fs.rm(physicalTarget, { recursive: true, force: true }).catch(() => undefined);
+      await (async () => {
+        if ((await read(ownerRoot, botId))?.id === id || !(await sameDirectory(physicalTarget, targetIdentity))) return;
+        await fs.rmdir(physicalTarget);
+      })().catch(() => undefined);
       throw error;
     }
-  });
+  }, assertWritable);
 }

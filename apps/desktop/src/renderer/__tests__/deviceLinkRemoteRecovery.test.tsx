@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { RECENT_WORKDIRS_CHANGED_CHANNEL } from '@cindy/device-link';
 
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({
@@ -45,6 +46,7 @@ import { prefetchDeviceCapabilities, evictDeviceCapabilities } from '@/hooks/use
 import { prefetchDeviceGitSafetySettings } from '@/hooks/useGitSafetySettings';
 import { readCachedSessionList } from '@/features/device-link/mirrorCacheClient';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { resetRemoteDataOwnerPushFence } from '@/lib/remoteDataOwnerPushFence';
 import { useSelectedMachinePlaceholder } from '@/features/device-link/useMachineSwitcher';
 import { MACHINE_ALL, setSelectedMachineIdTransient } from '@/features/device-link/selectedMachineStore';
 
@@ -132,6 +134,125 @@ afterEach(() => {
 });
 
 describe('multi-device recovery lifecycle', () => {
+  it.each(['success', 'failure'])('settles the first project catalog on %s after the task list settles', async (outcome) => {
+    setDataOwnerGeneration('catalog-owner', 1);
+    onTestFinished(() => setDataOwnerGeneration(null));
+    const pending = deferred<unknown>();
+    invoke.mockImplementation(async (peer, channel) => {
+      if (channel === 'maker:schedule:list-sidebar-index-runs') return { runs: [] };
+      if (peer === 'slow' && channel === 'local-db:recent-workdirs:list') return pending.promise;
+      return [];
+    });
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    expect(remoteProjectsStore.getBootstrapLoadingDeviceIds().has('slow')).toBe(false);
+    expect(remoteProjectsStore.getRecentWorkdirs().has('slow')).toBe(false);
+    expect([...remoteProjectsStore.getInitialRecentWorkdirsLoading().keys()]).toEqual(['slow']);
+
+    if (outcome === 'success') {
+      pending.resolve([{ path: '/empty-project', lastUsedAt: '2026-12-01T00:00:00.000Z' }]);
+    } else {
+      pending.reject(new Error('catalog unavailable'));
+    }
+    await settle();
+    expect(remoteProjectsStore.getRecentWorkdirs().get('slow')?.[0]?.path)
+      .toBe(outcome === 'success' ? '/empty-project' : undefined);
+    expect(remoteProjectsStore.getInitialRecentWorkdirsLoading().size).toBe(0);
+  });
+  it('tracks empty projects through bootstrap, coalesced changes, and revocation', async () => {
+    setDataOwnerGeneration('test-owner', 1);
+    onTestFinished(() => {
+      resetRemoteDataOwnerPushFence('slow');
+      setDataOwnerGeneration(null);
+    });
+    const project = { path: '/projects/test', lastUsedAt: '2026-12-01T00:00:00.000Z' };
+    const reconnectedProject = { ...project, path: '/projects/while-offline' };
+    const pending = deferred<unknown>();
+    let nextRead: unknown = [];
+    const reads = vi.fn(() => nextRead);
+    invoke.mockImplementation(async (peer, channel) => {
+      if (channel === 'maker:schedule:list-sidebar-index-runs') return { runs: [] };
+      if (peer === 'slow' && channel === 'local-db:recent-workdirs:list') return reads();
+      return [];
+    });
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    expect(remoteProjectsStore.getDeviceSessions('slow')).toEqual([]);
+    expect(remoteProjectsStore.getRecentWorkdirs().get('slow')).toEqual([]);
+    expect(reads).toHaveBeenCalledTimes(1);
+
+    const publish = (dataOwnerId: string) => listeners.onRemotePush({
+      deviceId: 'slow', channel: RECENT_WORKDIRS_CHANGED_CHANNEL, payload: {},
+      ownerStamp: { dataOwnerId, ownerGeneration: 1 },
+    });
+    act(() => publish('other-owner'));
+    await settle();
+    expect(reads).toHaveBeenCalledTimes(1);
+
+    nextRead = [project];
+    act(() => publish('test-owner'));
+    await settle();
+    expect(reads).toHaveBeenCalledTimes(2);
+    expect(remoteProjectsStore.getRecentWorkdirs().get('slow')).toEqual([project]);
+
+    nextRead = pending.promise;
+    act(() => {
+      publish('test-owner');
+      publish('test-owner');
+      publish('test-owner');
+    });
+    expect(reads).toHaveBeenCalledTimes(3);
+    expect(remoteProjectsStore.getRecentWorkdirs().get('slow')).toEqual([project]);
+    nextRead = [];
+    pending.resolve([project]);
+    await settle();
+    expect(reads).toHaveBeenCalledTimes(4);
+    expect(remoteProjectsStore.getRecentWorkdirs().get('slow')).toEqual([]);
+
+    act(() => listeners.onPeerLinkReset({ deviceId: 'slow', offline: true }));
+    nextRead = [reconnectedProject];
+    act(() => listeners.onPeerLinkReopened({ deviceId: 'slow' }));
+    await settle();
+    expect(reads).toHaveBeenCalledTimes(5);
+    expect(remoteProjectsStore.getRecentWorkdirs().get('slow')).toEqual([reconnectedProject]);
+
+    const afterRevoke = deferred<unknown>();
+    nextRead = afterRevoke.promise;
+    act(() => {
+      publish('test-owner');
+      listeners.onAccessRevoked({ deviceId: 'slow' });
+    });
+    afterRevoke.resolve([project]);
+    await settle();
+    expect(remoteProjectsStore.getRecentWorkdirs().has('slow')).toBe(false);
+    expect(remoteProjectsStore.getRecentWorkdirs().has('healthy')).toBe(true);
+  });
+
+  it('refreshes the catalog after reopening a link that still appears connected', async () => {
+    setDataOwnerGeneration('test-owner', 1);
+    onTestFinished(() => setDataOwnerGeneration(null));
+    const project = { path: '/projects/after-reopen', lastUsedAt: '2026-12-01T00:00:00.000Z' };
+    let rows: typeof project[] = [];
+    invoke.mockImplementation(async (peer, channel) => {
+      if (channel === 'maker:schedule:list-sidebar-index-runs') return { runs: [] };
+      return peer === 'slow' && channel === 'local-db:recent-workdirs:list' ? rows : [];
+    });
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    expect(remoteProjectsStore.getRecentWorkdirs().get('slow')).toEqual([]);
+    invoke.mockClear();
+
+    act(() => listeners.onPeerLinkReset({ deviceId: 'slow' }));
+    rows = [project];
+    act(() => listeners.onPeerLinkReopened({ deviceId: 'slow' }));
+    await settle();
+
+    expect(remoteProjectsStore.getRecentWorkdirs().get('slow')).toEqual([project]);
+    expect(invoke.mock.calls.filter(([, channel]) => channel === 'local-db:recent-workdirs:list'))
+      .toEqual([['slow', 'local-db:recent-workdirs:list', []]]);
+    expect(invoke.mock.calls.some(([, channel]) => channel === 'local-db:sessions:list')).toBe(false);
+  });
+
   it.each([
     { taskCount: 0, offlinePlaceholder: 'offline' },
     { taskCount: 1, offlinePlaceholder: null },

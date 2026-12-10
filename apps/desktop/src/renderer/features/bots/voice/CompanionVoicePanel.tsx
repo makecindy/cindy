@@ -8,6 +8,7 @@ import {
   type RefObject,
 } from 'react';
 import { createPortal } from 'react-dom';
+import i18n from '@/i18n';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { getVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
 import type { ChatMessage } from '@/lib/makerChatStore';
@@ -66,7 +67,9 @@ export function CompanionVoicePanel(props: Props) {
   latest.current = props;
   const titleRef = useRef<HTMLHeadingElement>(null);
   const recordRef = useRef<import('@cindy/maker-core').VoiceCallRecord | undefined>(undefined);
+  const remoteDeviceId = props.bot.deviceId;
   const ownsQuestion = () => {
+    if (remoteDeviceId) return true;
     const input = latest.current.messages.findLast((message) => message.role === 'user');
     return (
       !window.electronAPI.voiceConversation.submitTurn ||
@@ -83,6 +86,8 @@ export function CompanionVoicePanel(props: Props) {
         api: window.electronAPI.voiceConversation,
         botId: effectiveBotId,
         sessionId: props.sessionId,
+        remoteDeviceId,
+        locale: i18n.language,
         isTaskBusy: () =>
           window.electronAPI.voiceConversation.submitTurn
             ? !!recordRef.current?.handoffs.some(
@@ -120,7 +125,7 @@ export function CompanionVoicePanel(props: Props) {
           return playVoiceInputStartCue().then(() => true);
         },
       }),
-    [effectiveBotId, props.sessionId],
+    [effectiveBotId, props.sessionId, remoteDeviceId],
   );
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   recordRef.current = state.callRecord;
@@ -130,6 +135,15 @@ export function CompanionVoicePanel(props: Props) {
     setLoading(true);
     setConfigurationError(false);
     try {
+      if (remoteDeviceId) {
+        if (version !== launchVersion.current || !latest.current.open || latest.current.blocked)
+          return;
+        controller.setBlocked(false);
+        await controller.startRemote();
+        if (version === launchVersion.current && latest.current.open && !latest.current.blocked)
+          controller.retryUnsent();
+        return;
+      }
       const { selection, sentencePlayback, openingGreeting } = await readVoiceCallConfiguration(
         window.electronAPI.voiceConversation,
         effectiveBotId,
@@ -149,7 +163,7 @@ export function CompanionVoicePanel(props: Props) {
     } finally {
       if (version === launchVersion.current) setLoading(false);
     }
-  }, [controller, effectiveBotId]);
+  }, [controller, effectiveBotId, remoteDeviceId]);
 
   useEffect(() => {
     if (!props.open) return;

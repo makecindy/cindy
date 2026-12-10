@@ -75,6 +75,7 @@ interface TransportBackoffControl {
   wakeRenew?: () => void;
 }
 interface ProviderListHealth {
+  directoryScope?: string;
   revision: number;
   evidenceRevision?: number;
   invalidatedRevision?: number;
@@ -1451,6 +1452,7 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
   }
   const selected = selectedAgentNetSharingRoute('provider-share');
   const selection = agentNetSelectionKey(), endpoint = getClientEndpoint('deviceLinkApiBaseUrl');
+  const directoryScope = JSON.stringify([selection, endpoint]);
   const assertListScope = () => {
     state.guard();
     if (session !== state || agentNetSelectionKey() !== selection || getClientEndpoint('deviceLinkApiBaseUrl') !== endpoint) {
@@ -1578,6 +1580,7 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
     values[i] = result;
     const health = { ...currentHealth };
     if (result.status === 'fulfilled') {
+      health.directoryScope = directoryScope;
       health.confirmed = { wall: requested.wall, mono: requested.mono }; health.failed = undefined; health.failures = 0;
       health.evidenceRevision = revisions[i];
     } else {
@@ -1618,7 +1621,11 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
         ...known.filter(route => source.route && listIdentityKey(route) === listIdentityKey(source.route)).map(route => route.resourceId),
       ]) };
       publishProviderShareAuthorityObservation({ received, shareIds: new Set(), incomplete: !remaining, isCurrent,
-        ...(received ? { receivedList: { ...snapshot, shares: result.value as ProviderShareReceived[] } }
+        ...(received ? { receivedList: { ...snapshot, shares: result.value as ProviderShareReceived[],
+          previouslyListedShareIds: currentHealth.directoryScope === directoryScope
+            ? new Set(previous.map(item => (item as ProviderShareReceived).shareId)) : undefined,
+          previousConfirmation: currentHealth.directoryScope === directoryScope && !currentHealth.failed
+            && (currentHealth.invalidatedRevision ?? 0) <= (currentHealth.evidenceRevision ?? 0) ? currentHealth.confirmed : undefined } }
           : { owned: { ...snapshot, shares: result.value as ProviderShareOwned[] } }),
       });
     }

@@ -200,7 +200,7 @@ export interface NetworkRecoveryAutoResumeDeps {
   random(): number;
   setTimer(fn: () => void, delayMs: number): unknown;
   clearTimer(handle: unknown): void;
-  isEligible(sessionId: string): Promise<boolean>;
+  isEligible(sessionId: string, waitToken?: number): Promise<boolean>;
   getAgentDeviceId?(sessionId: string): Promise<string | null>;
   resolveRemoteDevicePeer?(agentDeviceId: string): string | null;
   isLocallyOffline?(): boolean;
@@ -649,7 +649,7 @@ export class NetworkRecoveryAutoResume {
     const generation = this.generations.get(sessionId);
     wait.firing = true;
     try {
-      if (!(await this.deps.isEligible(sessionId))) {
+      if (!(await this.deps.isEligible(sessionId, token))) {
         this.clearSessionWait(sessionId, wait);
         this.deps.cancel(sessionId, token);
         return;

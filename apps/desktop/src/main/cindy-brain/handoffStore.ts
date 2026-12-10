@@ -144,8 +144,8 @@ export class GhostHandoffStore {
     return true;
   }
 
-  async list(instance: string): Promise<GhostHandoffFile[]> {
-    return this.listDir(this.instanceDir(instance));
+  async list(instance: string, root = this.currentRoot()): Promise<GhostHandoffFile[]> {
+    return this.listDir(this.instanceDir(instance, root));
   }
 
   private async listDir(dir: string): Promise<GhostHandoffFile[]> {
