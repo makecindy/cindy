@@ -981,19 +981,23 @@ describe('useSyncedComposerDraft', () => {
     expect(hostDraft.text).toBe('A');
   });
 
-  it.each(['same-device push', 'same-device GET', 'peer push', 'same-device push then attachment', 'peer push then attachment', 'same-device push then attachment and GET'] as const)(
-    'reconciles a failed edit with a higher revision from a %s', async (incoming) => {
+  it.each([
+    'same-device push', 'same-device GET', 'peer push', 'same-device push then attachment', 'peer push then attachment',
+    'same-device push then attachment and GET', 'attachment-only reconnect GET', 'peer text reconnect GET',
+  ] as const)(
+    'reconciles a failed edit with a higher revision (%s)', async (incoming) => {
       const deviceId = 'mac-mini';
       const localDeviceId = 'mobile';
       const sessionKey = 'failed-edit-late-record';
-      const initial = { sessionKey, text: 'initial', revision: 1, updatedAt: 1000, attachments: [] };
-      const isPeer = incoming.startsWith('peer');
-      const withAttachment = incoming.includes('attachment');
-      const delayedGet = incoming.endsWith('GET');
+      const initial = { sessionKey, text: 'initial', revision: 1, updatedAt: 1000, attachments: [] as ComposerDraftAttachment[] };
+      const reconnectGet = incoming.endsWith('reconnect GET');
+      const isPeer = incoming.startsWith('peer') && !reconnectGet;
+      const withAttachmentPush = incoming.includes('attachment') && !reconnectGet;
+      const delayedGet = incoming.endsWith('GET') && !reconnectGet;
       const sourceDeviceId = isPeer ? 'other-mobile' : localDeviceId;
       const older = { ...initial, text: 'A1', revision: 2, updatedAt: 2000 };
       const writes: Array<{ text: string; baseRevision: number }> = [];
-      let hostDraft = initial;
+      let hostDraft: typeof initial & { sourceDeviceId?: string } = initial;
       let recovered = false;
       let settleSecondWrite!: (result: unknown) => void;
       let text = initial.text;
@@ -1010,7 +1014,7 @@ describe('useSyncedComposerDraft', () => {
         const write = args[0] as { text: string; baseRevision: number };
         writes.push({ text: write.text, baseRevision: write.baseRevision });
         if (write.text === 'A1') hostDraft = older;
-        if (withAttachment && writes.length === 2) return new Promise<unknown>(resolve => { settleSecondWrite = resolve; });
+        if (withAttachmentPush && writes.length === 2) return new Promise<unknown>(resolve => { settleSecondWrite = resolve; });
         if (!recovered) return null;
         hostDraft = { ...hostDraft, text: write.text, revision: hostDraft.revision + 1 };
         return { applied: true, revision: hostDraft.revision, draft: hostDraft };
@@ -1037,8 +1041,8 @@ describe('useSyncedComposerDraft', () => {
         }
       });
 
-      const observedRevision = withAttachment ? 3 : 2;
-      if (withAttachment) {
+      const observedRevision = withAttachmentPush || reconnectGet ? 3 : 2;
+      if (withAttachmentPush) {
         hostDraft = { ...older, revision: 3, updatedAt: 3000 };
         act(() => emitPush(deviceId, { sessionKey, op: 'addAttachment', draft: hostDraft, revision: 3, updatedAt: 3000, sourceDeviceId: 'other-mobile' }));
         await act(async () => { settleSecondWrite(null); });
@@ -1046,16 +1050,31 @@ describe('useSyncedComposerDraft', () => {
           await act(async () => { resolveInitialGet({ ...hostDraft, sourceDeviceId: 'other-mobile' }); });
         }
       }
-      expect(text).toBe(isPeer ? 'A1' : 'A2');
+      const peerText = incoming === 'peer text reconnect GET' ? 'peer edit' : isPeer ? 'A1' : null;
+      if (reconnectGet) {
+        const attachment: ComposerDraftAttachment = { id: 'file', name: 'image.png', mimeType: 'image/png', size: 123, ext: '.png', category: 'image', addedAt: 3000 };
+        hostDraft = {
+          ...older, revision: 3, updatedAt: 3000, text: peerText ?? older.text, sourceDeviceId: 'other-mobile',
+          attachments: peerText ? [] : [attachment],
+        };
+        hook.rerender({ connected: false });
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+        hook.rerender({ connected: true });
+        await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+        expect(writes.slice(2)).toEqual([{ text: 'A2', baseRevision: 2 }]);
+        expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.attachments).toEqual(hostDraft.attachments);
+      }
+      expect(text).toBe(peerText ?? 'A2');
       expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({ text, revision: observedRevision });
-      expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBe(isPeer ? undefined : true);
+      expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBe(peerText ? undefined : true);
 
       recovered = true;
+      const writesBeforeRecovery = writes.length;
       hook.rerender({ connected: false });
       hook.rerender({ connected: true });
       await act(async () => { await vi.advanceTimersByTimeAsync(500); });
-      expect(writes.slice(2)).toEqual(isPeer ? [] : [{ text: 'A2', baseRevision: observedRevision }]);
-      expect(hostDraft.text).toBe(isPeer ? 'A1' : 'A2');
+      expect(writes.slice(writesBeforeRecovery)).toEqual(peerText ? [] : [{ text: 'A2', baseRevision: observedRevision }]);
+      expect(hostDraft.text).toBe(peerText ?? 'A2');
       expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBeUndefined();
     },
   );
@@ -2314,7 +2333,7 @@ describe('useSyncedComposerDraft', () => {
       },
       resolve: (value: unknown, index = clears.length - 1) => act(async () => { clears[index].resolve(value); }),
       resolveText: (value: unknown) => act(async () => { resolveText(value); }),
-      reject: () => act(async () => { clears.at(-1)!.reject(new Error('timeout')); }),
+      reject: (index = clears.length - 1) => act(async () => { clears[index].reject(new Error('timeout')); }),
     };
   }
 
@@ -3173,6 +3192,8 @@ describe('useSyncedComposerDraft', () => {
     ['mounted', 'conflict'], ['unmounted', 'conflict'],
     ['mounted', 'older success with peer'], ['unmounted', 'older success with peer'],
     ['mounted', 'older success without echo'], ['unmounted', 'older success without echo'],
+    ['mounted', 'timeout'], ['unmounted', 'timeout'],
+    ['mounted', 'missing receipt'], ['unmounted', 'missing receipt'],
   ] as const)('settles accepted text against a superseded clear (%s, %s)', async (writer, outcome) => {
     const race = mountSentDraftRace('mobile', true, 0);
     await race.beginClear();
@@ -3180,13 +3201,16 @@ describe('useSyncedComposerDraft', () => {
     race.type('NEXT');
     await race.resolve({ applied: true, revision: 2, draft: null, clearedAt: 2000 }, 1);
     await act(async () => { await vi.advanceTimersByTimeAsync(500); });
-    if (writer === 'unmounted' && outcome !== 'older success with peer') race.hook.rerender({ sessionKey: 'other' });
+    const peerBeforeCallback = outcome === 'older success with peer' || outcome === 'timeout' || outcome === 'missing receipt';
+    if (writer === 'unmounted' && !peerBeforeCallback) race.hook.rerender({ sessionKey: 'other' });
     await race.resolveText({ applied: true, revision: 3, draft: race.draft(3, 'NEXT') });
-    if (outcome === 'older success with peer' || (outcome === 'conflict' && writer === 'mounted')) {
+    if (peerBeforeCallback || (outcome === 'conflict' && writer === 'mounted')) {
       race.push(4, 'peer draft', 'peer');
     }
-    if (writer === 'unmounted' && outcome === 'older success with peer') race.hook.rerender({ sessionKey: 'other' });
-    await race.resolve(outcome === 'conflict'
+    if (writer === 'unmounted' && peerBeforeCallback) race.hook.rerender({ sessionKey: 'other' });
+    if (outcome === 'timeout') await race.reject(0);
+    else if (outcome === 'missing receipt') await race.resolve(null, 0);
+    else await race.resolve(outcome === 'conflict'
       ? { applied: false, revision: 4, draft: race.draft(4, 'peer draft') }
       : { applied: true, revision: 1, draft: null, clearedAt: 1000 }, 0);
     await act(async () => { await vi.advanceTimersByTimeAsync(500); });

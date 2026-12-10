@@ -63,7 +63,8 @@ function mergeBufferedDraftRecord(
     return {
       record: incoming.record,
       op: !incomingOrigin && (prev.op === 'hydrate' || prev.op === 'setText') ? 'hydrate' : incoming.op,
-      textOrigin: incomingOrigin ?? (incoming.record.text === prev.record.text ? previousOrigin : null),
+      textOrigin: incoming.op !== 'setText' && incoming.record.text === prev.record.text
+        ? previousOrigin : incomingOrigin,
     };
   }
   if (incoming.record.revision === prev.record.revision && incoming.op === 'setText' && incomingOrigin && !previousOrigin) {
@@ -915,8 +916,9 @@ export function useSyncedComposerDraft(
         } else if (revision !== undefined || !scope.outstanding) {
           const cached = readSyncedComposerDraftSync(targetDeviceId, targetSessionKey);
           const acceptedRevision = scope.textEdit?.acceptedRevision;
-          if ((revision !== undefined || conflict) && replay && !scope.outstanding && cached?.dirtyText && acceptedRevision !== undefined &&
+          if (replay && !scope.outstanding && cached?.dirtyText && acceptedRevision !== undefined &&
             acceptedRevision > (scope.clearRevision ?? 0) &&
+            (revision !== undefined || conflict || replay.record.revision > acceptedRevision) &&
             replay.record.revision >= Math.max(cached.revision, acceptedRevision)) {
             delete scope.handoffEdit;
             forgetLocalDraftTextEdit(targetDeviceId, targetSessionKey);
