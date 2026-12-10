@@ -28,6 +28,7 @@ export const PORTS_ONLY_CODEX_READS = {
   prepareCodexSkills: undefined,
   recordCodexThreadLocation: undefined,
   registerCodexChildThreadForParent: undefined,
+  registerCodexReviewerRouteContext: undefined,
   registerCodexMcpThreadContext: undefined,
   registerCodexSystemPromptForThread: undefined,
   registerCodexTextOnlyPolicy: undefined,

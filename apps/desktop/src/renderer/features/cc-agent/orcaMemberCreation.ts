@@ -157,6 +157,10 @@ interface OrcaMemberInput {
   shouldProceed?: () => boolean;
 }
 
+interface OrcaAppendMemberInput extends OrcaMemberInput {
+  confirmTeamAfterRemotePreflight?: () => Promise<boolean>;
+}
+
 function workerProjectAndModelFields(form: CreateWorkerForm) {
   return {
     role: form.role,
@@ -193,12 +197,17 @@ export function invokeCreateOrcaMember(
   });
 }
 
-export async function requestCreateOrcaMember(input: OrcaMemberInput): Promise<OrcaMemberCreationResult> {
+export async function requestCreateOrcaMember(input: OrcaAppendMemberInput): Promise<OrcaMemberCreationResult> {
   const { leadSessionId, form, label } = input;
   const deviceId = input.deviceId ?? getSessionDeviceId(leadSessionId);
   let stage: CreationStage = 'preflight';
   try {
-    if (deviceId) await assertRemoteWorkerCreationSupported(deviceId, form);
+    if (deviceId && await assertRemoteWorkerCreationSupported(deviceId, form) && input.confirmTeamAfterRemotePreflight) {
+      assertCreationMayProceed(input.shouldProceed);
+      if (!await input.confirmTeamAfterRemotePreflight()) {
+        throw new OrcaCreationCancelled('Could not confirm the active Orca team before writing');
+      }
+    }
     assertCreationMayProceed(input.shouldProceed);
     stage = deviceId ? 'remote-write' : 'local-write';
     return creationReceipt(await invokeCreateOrcaMember({ ...input, deviceId }, 'team'), leadSessionId, label);
