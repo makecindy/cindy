@@ -5,7 +5,7 @@ import { isBailianPersonalUsageRoute } from '../../shared/bailianPersonalUsage.j
 import { isDedicatedBailianCodingUsageConnection } from '../../shared/bailianCodingUsage.js';
 import { isQianfanPersonalUsageRoute } from '../../shared/qianfanPersonalUsage.js';
 import { isPayAsYouGoProvider, providerWeeklyQuotaSource, routingPlanReaders } from '../../shared/providerQuotaSource.js';
-import { findModelGroupRoute, isAutoModelGroupId, isExpandedModelGroupId, SOURCE_ROUTE_PROVIDER_PREFIX } from '../../shared/modelGroups.js';
+import { findModelGroupRoute, isAutoModelGroupId, isExpandedModelGroupId, SOURCE_ROUTE_PROVIDER_PREFIX, type ModelGroupAgentKind } from '../../shared/modelGroups.js';
 import { getDeviceId } from '../authManager.js';
 import { getActiveAppSession, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { findReceivedShare } from '../device-link/providerShareGuest.js';
@@ -30,12 +30,13 @@ import { readClaudeCapacityEstimates, readCodexCapacityEstimates, readMenubarCap
 import type { ProviderInfoReading } from './providerInfoSlot.js';
 
 type Topology = ProviderInfoReading['topology'];
-type Route = { providerId: string; deviceId?: string; accountId?: string; modelId?: string };
+type Route = { providerId: string; deviceId?: string; accountId?: string; modelId?: string; agentKind?: ModelGroupAgentKind };
 
 const unknown = (topology: Topology, connected = false): ProviderInfoReading =>
   ({ topology, connected, accessKind: 'unknown', billingMode: 'unknown' });
 
 function routeAgent(agentKind: string | undefined): AgentKind | undefined {
+  if (agentKind === 'cc') return 'claude-code';
   return agentKind === 'claude-code' || agentKind === 'codex' || agentKind === 'pi' ? agentKind : undefined;
 }
 
@@ -101,11 +102,14 @@ function groupRoute(build: QuotaOverviewBuild | null, { providerId: id, modelId,
   const members: Route[] = expanded?.parent
     ? expanded.candidates.filter(item => !item.off && (!groupAgent || item.agentKind === groupAgent)
       && (!modelId || modelId === expanded.parent?.model || modelId === id || modelId === item.model))
-      .map(item => ({ providerId: item.providerId, deviceId: item.agentDeviceId, accountId: item.accountId, modelId: item.model }))
+      .map(item => ({ providerId: item.providerId, deviceId: item.agentDeviceId, accountId: item.accountId,
+        modelId: item.model, agentKind: item.agentKind }))
     : group?.kind === 'custom'
-    ? group.sources.flatMap(source => source.members.flatMap(item => (item.models ?? [source.model])
+    ? group.sources.flatMap(source => source.members.filter(item => !groupAgent || item.agentKind === groupAgent)
+      .flatMap(item => (item.models ?? [source.model])
       .filter(model => !modelId || modelId === id || modelId === groupId || modelId === source.model.id || modelId === model.id)
-      .map(model => ({ providerId: item.providerId, deviceId: item.agentDeviceId, accountId: item.accountId, modelId: model.id }))))
+      .map(model => ({ providerId: item.providerId, deviceId: item.agentDeviceId, accountId: item.accountId,
+        modelId: model.id, agentKind: item.agentKind }))))
     : (group?.members ?? [])
       .filter(item => !modelId || !item.partial || item.models?.some(model => model.id === modelId))
       .map(item => ({ providerId: item.providerId, deviceId: item.agentDeviceId, accountId: item.accountId }));
@@ -151,7 +155,6 @@ export async function readDesktopProviderInfo(query: GhostProviderInfoRequest): 
   const row = await readOwnedTask(query.sessionId);
   const now = Date.now();
   const build = getQuotaOverviewService().latest();
-  const agent = routeAgent(query.agentKind);
   const device = /^device:([^:]+):(.+)$/.exec(query.providerId);
   const group = isExpandedModelGroupId(query.providerId) || isAutoModelGroupId(query.providerId)
     || query.providerId.startsWith(SOURCE_ROUTE_PROVIDER_PREFIX) || build?.input.routes?.some(item => item.id === query.providerId);
@@ -163,6 +166,7 @@ export async function readDesktopProviderInfo(query: GhostProviderInfoRequest): 
     route = result.route;
   }
   if (route.deviceId === getDeviceId()) delete route.deviceId;
+  const agent = routeAgent(route.agentKind ?? query.agentKind);
   const resolvedModel = route.modelId ? { resolvedModelId: route.modelId } : {};
   const directShareId = providerShareIdOfAgentDeviceId(route.providerId);
   const shareId = directShareId ?? providerShareIdOfAgentDeviceId(route.deviceId);

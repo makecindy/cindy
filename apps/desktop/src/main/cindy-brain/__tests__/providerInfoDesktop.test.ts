@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
+import type { ModelGroupsConfig, ModelGroupCandidate } from '../../../shared/modelGroups.js';
+import { menubarRouteInputs } from '../../menubar/routing.js';
 import { readDesktopProviderInfo } from '../providerInfoDesktop.js';
 import { projectProviderInfo } from '../providerInfoSlot.js';
 
@@ -335,6 +337,38 @@ describe('provider-info Desktop cache readers', () => {
     const snapshot = await inspect({ providerId: 'custom-group', ...(modelId ? { modelId } : {}) });
     expect(snapshot).toMatchObject({ topology: 'group', connected: true,
       quota: remaining === null ? null : { windows: [{ remainingPercent: remaining, windowMinutes: 300 }] } });
+  });
+
+  it.each(['direct', 'merged'] as const)('selects the requested engine for %s custom candidates', async (kind) => {
+    const codex: ModelGroupCandidate = { providerId: 'openai', agentKind: 'codex', model: 'code-model' };
+    const claude: ModelGroupCandidate = { providerId: 'anthropic', agentKind: 'cc', model: 'claude-model' };
+    const config: ModelGroupsConfig = {
+      sourceRoutes: [{ id: 'team', name: 'Team', strategy: 'order', sources: [codex, claude] }],
+      routes: [{
+        id: 'custom-group', name: 'Custom group', strategy: 'order',
+        candidates: kind === 'direct' ? [codex, claude] : [{ ...codex, merged: { id: 'team', model: 'model' } }],
+      }, {
+        id: 'src:engine-choice', name: 'Expanded', strategy: 'order',
+        parent: { id: 'team', name: 'Team', model: 'model' }, candidates: [codex, claude],
+      }],
+    };
+    const routes = menubarRouteInputs(config, { providers: [], pluginEngines: [], modelName: () => null });
+    deps.latest.mockReturnValue({ input: { routes, sources: [
+      { ...quotaSnapshot('openai', undefined, 'Pro', 27), routingAgent: 'codex' },
+      { ...quotaSnapshot('anthropic', undefined, 'Plus', 42), routingAgent: 'claude-code' },
+    ] } });
+    await expect(inspect({ providerId: 'custom-group', agentKind: 'codex' })).resolves.toMatchObject({
+      topology: 'group', plan: { label: 'Pro' }, quota: { windows: [{ remainingPercent: 73 }] },
+    });
+    await expect(inspect({ providerId: 'custom-group', agentKind: 'claude-code' })).resolves.toMatchObject({
+      topology: 'group', plan: { label: 'Plus' }, quota: { windows: [{ remainingPercent: 58 }] },
+    });
+    await expect(inspect({ providerId: 'custom-group' })).resolves.toMatchObject({
+      topology: 'group', connected: true, plan: null, quota: null,
+    });
+    await expect(inspect({ providerId: 'custom-group', agentKind: 'pi' })).resolves.toMatchObject({
+      topology: 'group', connected: false, quota: null,
+    });
   });
 
   it('uses the selected expanded route and its model-specific quota observation', async () => {
