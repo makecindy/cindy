@@ -19230,6 +19230,9 @@
         "directory": "目录：",
         "baseline": "基线分支：",
         "additionalDirectories": "另含：",
+        "deliverySent": "审阅结果已送达源任务。",
+        "deliveryNotSent": "审阅结果未转交给源任务。",
+        "deliveryUnknown": "交付情况不明。请先查看源任务，避免重复发送。",
         "unverifiedResult": "以下结论已生成，但未能验证是否仍然有效。"
       }
     },
@@ -24319,6 +24322,7 @@
     "toast": {
       "failed": "无法开始审查",
       "remoteUnsupported": "当前版本只支持审查本机任务",
+      "acceptanceUnconfirmed": "尚未确认审阅是否已开始。在当前页面重试可查询这次审阅。",
       "agentDeviceUnsupported": "Agent 在另一台电脑运行的任务暂不支持审查"
     },
     "externalArtifactConfirm": {

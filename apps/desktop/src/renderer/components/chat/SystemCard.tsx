@@ -1476,6 +1476,12 @@ function ReviewCard({ data, workingDir }: { data?: Record<string, unknown>; work
           {t('chat.systemCard.review.additionalDirectories')}{additionalDirs.join(', ')}
         </p>
       )}
+      {status === 'completed' && (data?.delivery === 'delivered' || data?.delivery === 'not-sent' || data?.delivery === 'unknown') && (
+        <p role="status" className="mt-1 pl-[23px] text-xs text-muted-foreground">
+          {t(data.delivery === 'delivered' ? 'chat.systemCard.review.deliverySent' :
+            data.delivery === 'not-sent' ? 'chat.systemCard.review.deliveryNotSent' : 'chat.systemCard.review.deliveryUnknown')}
+        </p>
+      )}
       {status === 'running' && (
         <p className="mt-1 pl-[23px] text-xs text-muted-foreground">
           {t('chat.systemCard.review.readOnlyHint')}

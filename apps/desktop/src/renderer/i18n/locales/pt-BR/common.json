@@ -19498,6 +19498,9 @@
         "directory": "Diretório: ",
         "baseline": "Branch base: ",
         "additionalDirectories": "Também: ",
+        "deliverySent": "Resultados entregues à tarefa de origem.",
+        "deliveryNotSent": "Os resultados não foram enviados à tarefa de origem.",
+        "deliveryUnknown": "A entrega é incerta. Verifique a tarefa de origem antes de reenviar.",
         "unverifiedResult": "O revisor produziu estes achados, mas não foi possível verificar sua validade."
       }
     },
@@ -24737,6 +24740,7 @@
     "toast": {
       "failed": "Não foi possível iniciar a revisão",
       "remoteUnsupported": "Esta versão só pode revisar tarefas locais",
+      "acceptanceUnconfirmed": "Ainda não foi possível confirmar se a revisão começou. Tente novamente nesta página para consultar a mesma revisão.",
       "agentDeviceUnsupported": "A revisão ainda não está disponível para tarefas cujo Agent é executado em outro computador"
     },
     "externalArtifactConfirm": {

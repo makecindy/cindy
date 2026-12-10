@@ -1255,9 +1255,15 @@ for (const facts of [{ remoteHostId: 'ssh-host' }, { agentDeviceId: 'another-dev
       },
     });
     t.after(() => h.queue.dispose());
-    await h.queue.enqueue('unsupported', { clientId: 'one', text: 'do work' });
-    await waitFor(() => Boolean(h.queue.projection('unsupported').error));
-    assert.match(h.queue.projection('unsupported').error, /\[UNSUPPORTED_CAPABILITY\]/);
+    const enqueue = h.queue.enqueue('unsupported', { clientId: 'one', text: 'do work' });
+    if (facts.source === 'review') {
+      await assert.rejects(enqueue, /\[UNSUPPORTED_CAPABILITY\]/);
+      assert.deepEqual(h.queue.projection('unsupported').pendingQueue, []);
+    } else {
+      await enqueue;
+      await waitFor(() => Boolean(h.queue.projection('unsupported').error));
+      assert.match(h.queue.projection('unsupported').error, /\[UNSUPPORTED_CAPABILITY\]/);
+    }
     assert.equal(h.maker.getSession('unsupported'), null);
     assert.equal(h.persisted.length, 0);
   });
