@@ -77,11 +77,13 @@ export { reconcilePendingSafeDirectoryCleanups } from './WorktreeManager';
 export { startMultiboxAutoUpdate, stopMultiboxAutoUpdate } from './multiboxAutoUpdate';
 export { configureWorktreeStoreDbSync } from './worktreeStoreCore.js';
 export {
+  ensureAttachedWorktreeReadyForSession,
   getWorktreeRestoreStatus,
   getManagedWorktreeReadinessForSession,
   restoreMissingManagedWorktreeForSession,
   restoreWorktreeForSession,
   setWorktreeFreshStartListener,
+  type AttachedWorktreeReadiness,
   type WorktreeRestoreStatus,
   type WorktreeRestoreResult,
 } from './restore';
@@ -340,6 +342,16 @@ export function registerWorktreeIpc(
     const remoteDefaultBranch = await readOriginDefaultBranch(req.baseRepo).catch(() => undefined);
     const remote = await readMobileWorktreeBranches(req.baseRepo);
     return { ...branches, remoteDefaultBranch, ...remote };
+  });
+
+  ipcMain.handle('worktree:list-sparse-profiles', async (event, input: unknown) => {
+    if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
+    const body = requireObject(input);
+    const baseRepo = requireString(body.baseRepo, 'baseRepo');
+    if (!path.isAbsolute(baseRepo) || baseRepo.length > 32768 || baseRepo.includes('\0')) {
+      throwIpcError('INVALID_PARAMS', 'Invalid repository path');
+    }
+    return WorktreeManager.listWorktreeSparseProfiles(baseRepo);
   });
 
   ipcMain.handle('worktree:removal-preview', (_e, sessionId: unknown) => {

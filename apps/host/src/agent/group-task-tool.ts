@@ -13,7 +13,12 @@ import { botProfiles, botSessionLinks } from '../../../desktop/src/main/localDb/
 import { setTaskResponsibility } from '../../../desktop/src/main/maker-ipc/botTaskResponsibility.js';
 import { captureAgentRequest } from '../../../desktop/src/main/maker-ipc/forwardedRequest.js';
 import { readSessionSenderMessageAnchor } from '../../../desktop/src/main/maker-ipc/senderMessageAnchor.js';
-import { assertTaskActionCurrent, captureTaskActionDeliveryGuard } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.js';
+import {
+  assertTaskActionCurrent,
+  captureTaskActionDeliveryGuard,
+  copyLocalTaskActionDeliveryBaseline,
+  type TaskActionDeliveryGuard,
+} from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.js';
 import { buildSessionCreatedBy } from '../../../desktop/src/shared/sessionOrigin.js';
 import { remoteSessionCreationSchema } from '../../../desktop/src/shared/remoteSessionCreation.js';
 import type { SessionHandoffSendParams } from '../../../desktop/src/main/maker-ipc/sessionHandoffCore.js';
@@ -50,12 +55,13 @@ export function createHostGroupTaskTool(ports: {
       proof.assertCurrent();
     };
     let lastVerified = Date.now();
-    const guard = async () => {
+    const guard: TaskActionDeliveryGuard = async () => {
       assertGroupCurrent();
       await taskAction?.();
       if (proof && Date.now() - lastVerified >= 2_000) { await proof.refresh(); lastVerified = Date.now(); }
       assertGroupCurrent();
     };
+    if (!proof && taskAction) copyLocalTaskActionDeliveryBaseline(guard, taskAction);
     const source = await ports.readSource(dispatcherSessionId);
     if (!source) return { ok: false, errorCode: 'NOT_FOUND', message: 'The group task is no longer available.' };
     if (returningResult) await assertTaskActionCurrent();

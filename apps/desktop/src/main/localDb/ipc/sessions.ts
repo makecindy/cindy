@@ -142,7 +142,10 @@ import {
   listInterruptedPendingRows,
   setOnSessionTurnEndedPersisted,
 } from '../sessionActiveTurn';
-import { listInterruptedResumeCandidateRows } from '../interruptedResumeCandidates';
+import {
+  listInterruptedAwaitingAnswer,
+  listInterruptedResumeCandidateRows,
+} from '../interruptedResumeCandidates';
 import { formatIslandToolDetail } from '../../agent-island/toolDetail';
 import { createLocalizedToolRowWording } from '../../agent-island/toolWording';
 import { dismissSessionAlerts } from '../sessionAlertActions.js';
@@ -165,7 +168,7 @@ import { noteSessionsRestoring } from '../sessionRestoreRetention.js';
 import { assertGenericSessionLifecycleAllowed, restoreArchivedTaskForSend } from '../archivedTaskRestore.js';
 import { applyAgentSwitchResumeFallbackAtomicallyWithPorts, applyAgentSwitchToSessionRowWithPorts, readLatestAgentSwitchAttribution, type AgentSwitchRowPatch } from '../agentSwitchRows.js';
 import { clearSessionRuntimeRouteChange } from '../../maker-ipc/sessionRuntimeControl.js';
-import { cleanupSessionRuntimeForTerminalStatus } from '../sessionRuntimeCleanup.js';
+import { cleanupSessionRuntimeForTerminalStatus, notifySessionTerminalStatusAdmitted } from '../sessionRuntimeCleanup.js';
 import { readRemoteSessionDeletionStatus } from '../remoteSessionDeletionStatus.js';
 import { SESSION_DELETE_STATUS_CHANNEL } from '@cindy/device-link';
 import { requestSessionArchiveSync } from '../sessionArchiveSync.js';
@@ -1232,6 +1235,12 @@ export function registerSessionIpc(
     return rows.filter(({ sessionId, startedAt }) => !isHostAutoContinuePending(sessionId, startedAt)).map(({ sessionId }) => sessionId);
   });
 
+  ipcMain.handle('local-db:sessions:interrupted-awaiting-answer', async (event) => {
+    assertTrustedAppRendererEvent(event);
+    const ownerScope = captureSessionReadOwner();
+    return settleSessionRead(ownerScope, listInterruptedAwaitingAnswer(getDbClient()));
+  });
+
   ipcMain.handle('local-db:sessions:interrupted-resume-candidates', async (event) => {
     assertTrustedAppRendererEvent(event);
     const listCandidates = () => listInterruptedResumeCandidateRows(
@@ -1543,6 +1552,7 @@ async function cancelValidatedCreation(
   assertCurrent();
   if (getDbClient() !== dbClient) throwIpcError('PRECONDITION_FAILED', 'Session owner changed');
   if (target.source === 'side-chat' && (status === 'deleted' || target.sideChatClosePending)) return;
+  notifySessionTerminalStatusAdmitted(sessionId);
   cancel();
 }
 
@@ -2326,6 +2336,9 @@ export async function setSessionsStatusInDb(
       if (status === 'active') {
         await noteSessionsRestoring(sessionIds, dbClient.drizzle);
         await beforeMutation?.();
+      }
+      if (status === 'archived') {
+        for (const id of sessionIds) notifySessionTerminalStatusAdmitted(id);
       }
       const rows = await dbClient.tx('sessions.setStatus', status === 'archived'
         ? { sessionIds, status, closeSharedTasks: true }

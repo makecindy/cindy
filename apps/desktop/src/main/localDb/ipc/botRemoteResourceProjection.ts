@@ -44,7 +44,7 @@ const STATUS_COPY: Readonly<Record<string, RemoteResourceStatus>> = {
   archived: {
     label: {
       fallback: 'Archived',
-      translations: { 'zh-CN': '已归档', 'zh-TW': '已封存', ja: 'アーカイブ済み', ko: '보관됨' , "es":"Archivado","fr":"Archivé","de":"Archiviert","pt-PT":"Arquivado","pt-BR":"Arquivado","id":"Diarsipkan","zh-Hant-x-lzh":"已封存","zh-Hans-x-lzh":"已归档"},
+      translations: { 'zh-CN': '已归档', 'zh-TW': '已歸檔', ja: 'アーカイブ済み', ko: '보관됨' , "es":"Archivado","fr":"Archivé","de":"Archiviert","pt-PT":"Arquivado","pt-BR":"Arquivado","id":"Diarsipkan","zh-Hant-x-lzh":"已封存","zh-Hans-x-lzh":"已归档"},
     },
     tone: 'neutral',
   },

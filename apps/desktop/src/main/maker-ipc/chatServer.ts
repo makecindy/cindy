@@ -1,3 +1,4 @@
+import { hiddenChatGroupsAction, runHiddenChatGroups } from './hiddenChatGroupsCore.js';
 import { importGroupPlans } from './chatGroupImportPlans.js';
 import type { BotGroupGetOptions } from '@cindy/maker-shared/botGroupChat';
 import {
@@ -74,7 +75,7 @@ import {
   isBotGroupAssistantWaitPrivate, isBotGroupAssistantDeviceWait, type BotGroupAssistantDeviceWait,
 } from '../../shared/botGroupChat.js';
 import type { BotGroupChatService, BotGroupChatServiceDeps, BotGroupPreparedAttachments, BotGroupStepSettledEvent } from './botGroupChatService.js';
-import { chatGroupManagementActor, chatGroupInvitationActor, botGroupListMessage, extractBotGroupThreadCodeRefsFromMessages, describeBotGroupThreadRootFallback } from '@cindy/maker-shared/botGroupPresentation';
+import { chatGroupManagementActor, chatGroupInvitationActor, botGroupListMessage, readBotGroupListMessagePage, extractBotGroupThreadCodeRefsFromMessages, describeBotGroupThreadRootFallback } from '@cindy/maker-shared/botGroupPresentation';
 import { createThreadProjection, isShareableThreadReply, threadPreviewAttachments, threadPreviewText } from './chatServerThreads.js';
 import { companionSnapshot, registerCompanionHomes } from '../companion-cloud/homes.js';
 import { publishCompanionActorProfile, readCompanionActorProfile } from '../companion-cloud/actorProfile.js';
@@ -170,7 +171,7 @@ export function isRetiredGroupWelcomeInput(item: { clientId: string; retrySource
   return Boolean(groupInput) && extractPlainText(item.persistedContent).startsWith(
     `${UI_ACTION_TRIGGER_PREFIX}You are participating as yourself in a Cindy group chat. The host has validated a server-issued event confirming that a real human joined this group.`);
 }
-const CHATTER_CHANGES = new Set(['message.created', 'message.updated', 'reaction.changed', 'pin.changed', 'read.changed']);
+const CHATTER_CHANGES = new Set(['message.created', 'message.system.created', 'message.updated', 'reaction.changed', 'pin.changed', 'read.changed']);
 const attachmentName = (block: Message['content'][number]) => chatAttachmentName(block, () => t('bots.groupChat.files.untitled'));
 const mediaNames = (message: Message) => chatMediaNames(message, attachmentName);
 const CHAT_MESSAGE_TEXT_MAX = 8000;
@@ -1398,7 +1399,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
                 if (change.type === 'reaction.changed' && typeof change.entityId === 'string') bumpMessageReactions(roomId, change.entityId);
               }
               const createdIds = new Set((event.changes ?? []).flatMap((change: { type?: string; entityId?: string }) =>
-                change.type === 'message.created' && change.entityId ? [change.entityId] : []));
+                (change.type === 'message.created' || change.type === 'message.system.created') && change.entityId ? [change.entityId] : []));
               const committed = history()?.committedSnapshot<Snapshot>(roomId);
               if (committed) void publishMessages(roomId, committed.messages.filter(message => createdIds.has(message.id)))
                 .catch(error => deps.log?.warn('Chat message presentation failed', chatErrorDiagnostic(error)));
@@ -2489,17 +2490,21 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       [...page, ...(projection?.messages ?? [])], s.messages, s.members, true, o.shownShares, rawSnapshot.messages.length < THREAD_BACKFILL_PAGE_SIZE);
     const loadedThreadIndex = await threadIndexRead;
     let mainChat: readonly Message[] = [];
-    if (!direct && !summaryOnly && !o.beforeSequence) {
+    const latestMainPage = !summaryOnly && latestPage;
+    const hasPreviewInPage = !direct && latestMainPage && !!botGroupListMessage(page);
+    if (!direct && latestMainPage && (hasPreviewInPage || fullPage.length < (o.limit ?? 100))) {
       mainChat = fullPage;
     } else if (!direct) {
-      const rowQuery = new URLSearchParams({ limit: '20' });
-      mainChat = await mainChatForRow(roomId, s, cacheGeneration, () => history()?.page<Message>(roomId, rowQuery) ?? readChatMessages(backgroundApi, roomId, rowQuery));
+      const row = await mainChatForRow(roomId, s, cacheGeneration, () => readBotGroupListMessagePage(
+        query => history()?.page<Message>(roomId, query) ?? readChatMessages(backgroundApi, roomId, query),
+      ));
+      mainChat = latestMainPage ? [...fullPage, ...row] : row;
     }
     if (cacheGeneration && history()?.generation(roomId) !== cacheGeneration) {
       if (attempt >= 2) throw new Error('CHAT_HISTORY_CHANGED');
       return detail(roomId, options, summaryOnly, attempt + 1, readFailureAcknowledgements);
     }
-    if (!direct && !summaryOnly && !o.beforeSequence && rowMainChat.has(roomId)) {
+    if (hasPreviewInPage && rowMainChat.has(roomId)) {
       rowMainChat.set(roomId, { historyGeneration: cacheGeneration, page: Promise.resolve(fullPage) });
     }
     const threadShareUpdates = shares?.updates;
@@ -2940,16 +2945,9 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   const commitThreadPost = (post: ThreadPost) => { post.prepared?.commit(); post.prepared = undefined; };
   const chatServer: ChatServerApi = {
     hiddenGroups: input => result(async () => {
-      const action = z.discriminatedUnion('type', [
-        z.object({ type: z.literal('list') }).strict(),
-        z.object({ type: z.literal('restore'), id, revision: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict(),
-      ]).parse(input);
+      const action = hiddenChatGroupsAction.parse(input);
       await ensureRegistered();
-      if (!supportsListRemoval) throw new Error('LIFECYCLE_UNAVAILABLE');
-      if (action.type === 'list') return { groups: await personalList.listHiddenGroups(api) };
-      await personalList.restoreHiddenGroup(api, action.id, action.revision, randomUUID());
-      changed(action.id);
-      return { groups: [] };
+      return runHiddenChatGroups(action, personalList, api, supportsListRemoval, changed);
     }),
     mask: input => result(async () => {
       await register('foreground');

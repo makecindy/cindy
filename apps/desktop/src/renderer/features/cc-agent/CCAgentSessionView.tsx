@@ -250,7 +250,7 @@ import {
   CONTINUE_AFTER_ERROR_PROMPT,
 } from '../../../shared/interruptedTurn';
 import { CLAUDE_SUBSCRIPTION_OPUS_PLAN_MISMATCH_REASON } from '../../../shared/claudeGatewayError';
-import { refreshPendingAlerts } from '@/hooks/usePendingAlertAttention';
+import { refreshPendingAlerts, useInterruptedAskClientId } from '@/hooks/usePendingAlertAttention';
 import { CredentialSwitchWaitBanner } from '@/components/chat/CredentialSwitchWaitBanner';
 import { UpgradeBanner } from '@/components/chat/UpgradeBanner';
 import { WorktreeRestoreBanner } from '@/components/chat/WorktreeRestoreBanner';
@@ -366,7 +366,6 @@ import {
 } from '@/lib/makerChatStore';
 import { openBackgroundTasksTab } from '@/features/right-sidebar/lib/openBackgroundTasksTab';
 import { openSubagentsTab } from '@/features/right-sidebar/lib/openSubagentsTab';
-import { teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
 import { BotAvatar } from '@/features/bots/BotAvatar';
 import { useBotProfiles } from '@/features/bots/botStore';
 import { BotSessionContentHeaderRegistration } from '@/features/bots/BotSessionContentHeader';
@@ -463,13 +462,13 @@ import {
   getDraftPresence as getComposerDraftPresence,
   plainTextToTiptapDoc,
   restoreRemoteOptimisticDraft,
-  syncRemoteComposerDraft,
+  watchRemoteComposerDraft,
   type BuiltInSkillDraftIntent,
   clearComposerVoiceDictation,
   hasComposerVoiceDictation,
 } from '@/lib/composerDraftStore';
 import { hasPendingRemoteCreation } from '@/lib/desktopRemoteOutbox';
-import { setLastWorkingDir } from '@/state/lastWorkingDir';
+import { useLastLocalWorkingDir } from '@/state/lastWorkingDir';
 import { consumeComposerMentionDrop, isComposerAttachmentDrag } from '@/lib/composerDrop';
 import { hasSplitGroupSessionType } from './splitGroupDnd';
 import { splitGroupStore } from './splitGroupStore';
@@ -483,10 +482,12 @@ import {
   getDroppedFileItems,
   type DroppedFileItems,
 } from '@/lib/fileDrop';
-import { getCollaborationStartErrorMessage, getWorkerCreationErrorMessage, hasWorkerProjectFields, remoteWorkerProjectFailure } from './collaborationErrors';
+import { getCollaborationStartErrorMessage, hasWorkerProjectFields } from './collaborationErrors';
 import { useCollabProjectPolicy } from './hooks/useCollabProjectPolicy';
 import { resolveCollabEntryPolicy } from './collabEntryPolicy';
-import { consumePendingRemoteCollab, enableRemoteCollabForSession } from './remoteCollabHandoff';
+import { consumePendingRemoteCollab } from './remoteCollabHandoff';
+import { createOrcaEnableRequest } from './orcaMemberCreation';
+import { submitSingleOrcaEnable } from './singleOrcaEnable';
 import {
   dispatchDeferredUiAssignment,
   getRecoverableDeferredUiAssignment,
@@ -517,7 +518,7 @@ import {
   shouldRevealOrcaWorkersAfterPaint,
   shouldRevealOrcaWorkersBeforeFirstPaint,
 } from './lib/orcaPassiveReveal';
-import { didOpenOrcaWorkersTab, revealOrcaWorkersWithRetry, withOrcaTabLifecycle } from './lib/orcaWorkersRevealRetry';
+import { revealOrcaWorkersWithRetry, withOrcaTabLifecycle } from './lib/orcaWorkersRevealRetry';
 import { nextCollabEnabledEdge, type CollabEnabledBaseline } from './lib/collabEnabledEdge';
 import {
   closeOrcaWorkersTabAfterTeamEnd,
@@ -1597,10 +1598,11 @@ function CCAgentSessionContent({
     files: readonly AttachedFile[];
   } | null>(null);
   const composerDraftKey = activeQueueComposerEdit?.draftKey ?? draftKeyProp ?? sessionId;
+  const { mode: authMode, user: authUser, dataOwnerId, dataOwnerGeneration, deviceId: selfDeviceId } = useAuth();
   useEffect(() => {
-    if (!remoteDeviceId || !sessionId || activeQueueComposerEdit || draftKeyProp) return;
-    void syncRemoteComposerDraft(remoteDeviceId, sessionId);
-  }, [remoteDeviceId, sessionId, activeQueueComposerEdit, draftKeyProp]);
+    if (!viewVisible || !remoteDeviceId || !sessionId || activeQueueComposerEdit || draftKeyProp) return;
+    return watchRemoteComposerDraft(remoteDeviceId, sessionId);
+  }, [remoteDeviceId, sessionId, activeQueueComposerEdit, draftKeyProp, viewVisible, dataOwnerGeneration]);
   const attachmentState = useAttachments(confirmedSessionId ?? sidebarTargetSessionId ?? sessionId, composerDraftKey);
   const queueComposerEditAttachmentsRef = useRef<readonly AttachedFile[]>([]);
   queueComposerEditAttachmentsRef.current = attachmentState.attachments;
@@ -1780,14 +1782,7 @@ function CCAgentSessionContent({
     };
   }, [awaitingCreation, session?.id, session?.agentKind, session?.agentDeviceId, session?.workingDir, isRemoteSession, remoteDeviceId]);
 
-  useEffect(() => {
-    if (!ownsRoute) return;
-    if (session?.workspaceKind === 'project' && session.workingDir && !isRemoteSession) {
-      setLastWorkingDir(session.workingDir);
-      return;
-    }
-    setLastWorkingDir(null);
-  }, [ownsRoute, session?.workingDir, session?.workspaceKind, isRemoteSession]);
+  useLastLocalWorkingDir(ownsRoute, session, remoteDeviceId);
 
   const pendingSendRef = useRef<{
     deliveryMode: MessageDeliveryMode;
@@ -2197,7 +2192,6 @@ function CCAgentSessionContent({
   isRunningRef.current = agentStatus.isRunning;
   useSessionRebalancePrefetch(sessionId, remoteDeviceId, !pluginEngineTask && !awaitingCreation && !agentStatus.isRunning && !readOnly);
   const { providers: localProviders, loading: localProvidersLoading, error: localProvidersError } = useProviders();
-  const { mode: authMode, user: authUser, dataOwnerId, dataOwnerGeneration, deviceId: selfDeviceId } = useAuth();
   const {
     begin: beginHistoryRecovery,
     invalidate: invalidateHistoryRecoveryNavigation,
@@ -2685,7 +2679,7 @@ function CCAgentSessionContent({
 
   const unreadFailedScheduleRunIds =
     scheduleSessionInfo?.unreadFailedRunIds ?? EMPTY_UNREAD_FAILED_RUN_IDS;
-  useReadFailedScheduleRuns(unreadFailedScheduleRunIds, viewVisible && historyLoaded, remoteDeviceId ?? undefined);
+  useReadFailedScheduleRuns(unreadFailedScheduleRunIds, viewVisible && historyLoaded, remoteDeviceId ?? undefined, sessionId);
   const currentUnreadFailedRunId =
     scheduleSessionInfo?.latestUnreadFailedRunId ?? unreadFailedScheduleRunIds[0];
   const markCurrentUnreadFailedScheduleRun = useCallback(async (): Promise<boolean> => {
@@ -3104,6 +3098,9 @@ function CCAgentSessionContent({
       mainTurnActiveForSession,
     ],
   );
+  const interruptedAwaitingAskClientId = useInterruptedAskClientId(
+    interruptedFromSession && !turnActiveDeviceId ? sessionId : undefined,
+  );
   useEffect(() => {
     if (sessionId && session && !interruptedFromSession) refreshPendingAlerts();
   }, [sessionId, session, interruptedFromSession]);
@@ -3283,6 +3280,7 @@ function CCAgentSessionContent({
 
   const [collabWorker, setCollabWorker] = useState<CollabWorkerKind>('codex');
   const [enableBusy, setEnableBusy] = useState(false);
+  const [requestEnableOrcaMember] = useState(createOrcaEnableRequest);
   const [createWorkerOpen, setCreateWorkerOpen] = useState(false);
   const collabEnabled = isOrcaLeadSessionView;
   const showOrcaLeadIdentityBar = ownsRoute && collabEnabled;
@@ -3534,155 +3532,77 @@ function CCAgentSessionContent({
   const requestEnableCollab = useCallback(
     async (form: CreateWorkerForm) => {
       if (!collabSessionId || enableBusy) return;
-      setEnableBusy(true);
       const previousWorker = collabWorker;
       const orcaDeviceId = getStickySessionDeviceId(collabSessionId);
       const remoteProject = !!orcaDeviceId && hasWorkerProjectFields(form);
-      let workersTabOpened = false;
-      const launchingFromBotChat = Boolean(botChatIdentity);
-      const revealWorkersTab = !isCompactRail && !launchingFromBotChat
-        ? revealOrcaWorkersWithRetry({
-            reveal: () => revealOrcaWorkersTab(collabSessionId),
-          })
-            .then((routeResult) => {
-              workersTabOpened = didOpenOrcaWorkersTab(routeResult);
-              if (routeResult === 'stale-context') {
-                log.warn('revealOrcaWorkersTab remained stale after bounded retries', {
-                  sessionId: collabSessionId,
-                });
-              }
-            })
-            .catch((err) => {
-              log.warn('revealOrcaWorkersTab failed before enableOrca', err);
-            })
-        : Promise.resolve();
-      try {
-        const workerAgent = form.agent;
-        const normalizedWorker = normalizeDbAgentKind(workerAgent);
-        setCollabWorker(normalizedWorker === 'cc' ? 'cc' : 'codex');
-        if (!remoteProject) setCreateWorkerOpen(false);
-        const enableOptions = {
-          workerAgent,
-          role: form.role,
+      const companion = botChatIdentity
+        ? {
+            botId: botChatIdentity.id,
+            defaultContinueTask: t('orca.createWorker.companionDefaultContinueTask', { name: botChatIdentity.name }),
+            fallbackTitle: t('orca.createWorker.companionLeadDefaultTitle', { name: botChatIdentity.name }),
+            latestTopic: companionLaunchContext?.latestTopic,
+            sourceSession: session,
+          }
+        : undefined;
+      await submitSingleOrcaEnable({
+        leadSessionId: collabSessionId,
+        form,
+        remoteProject,
+        remoteDevice: Boolean(remoteDeviceId),
+        t,
+        enable: beforeRequest => requestEnableOrcaMember({
+          leadSessionId: collabSessionId,
+          deviceId: orcaDeviceId,
+          form,
           label: createWorkerLabel(form.role, []),
-          ...(form.botId ? { botId: form.botId } : {}),
-          model: form.model,
-          ...(form.modelGroup ? { modelGroup: form.modelGroup } : {}),
-          effort: form.effort as
-            'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | undefined,
-          fast: form.fast,
-          providerId: form.providerId ?? undefined,
-          delegateTask: form.initialTask || undefined,
-          workerPermissionMode: form.workerPermissionMode,
-          ...(form.executionDeviceId
-            ? {
-                executionDeviceId: form.executionDeviceId,
-              }
-            : {}),
-          ...(form.workingDir !== undefined ? {workingDir: form.workingDir} : {}),
-          ...(form.worktree ? {worktree: form.worktree} : {}),
-          ...(form.projectPath ? {projectPath: form.projectPath} : {}),
-          ...(form.workerDialogue === true ? { workerDialogue: true as const } : {}),
-          ...(form.agentDeviceId !== undefined ? { agentDeviceId: form.agentDeviceId } : {}),
-        };
-        if (launchingFromBotChat && botChatIdentity) {
-          const defaultContinuePrompt = t('orca.createWorker.companionDefaultContinueTask', {
-            name: botChatIdentity.name,
-          });
-          const trimmedTask = form.initialTask.trim();
-          const leadTitle =
-            (trimmedTask && trimmedTask !== defaultContinuePrompt
-              ? trimmedTask.replace(/\s+/g, ' ').slice(0, 48)
-              : companionLaunchContext?.latestTopic)
-            || t('orca.createWorker.companionLeadDefaultTitle', { name: botChatIdentity.name });
-          const createdLead = await sessionService.create({
-            title: leadTitle,
-            ...(!form.executionDeviceId && form.workingDir ? { workingDir: form.workingDir, workspaceKind: 'project' as const } : {
-              ...(session?.workingDir ? { workingDir: session.workingDir } : {}),
-              workspaceKind:
-                session?.workspaceKind === 'project'
-                || Boolean(session?.workingDir && teammateFolderOfProjectPath(session.workingDir))
-                  ? 'project' as const
-                  : 'dialogue' as const,
-            }),
-            agentKind: session?.agentKind,
-            model: session?.model,
-            effort: session?.effort,
-            permissionMode: session?.permissionMode,
-            fastMode: session?.fastMode,
-            providerId: session?.providerId ?? undefined,
-            agentDeviceId: session?.agentDeviceId ?? undefined,
-          });
-          try {
-            await window.electronAPI.maker.enableOrca(createdLead.id, {
-              ...enableOptions,
-              leadBotId: botChatIdentity.id,
-              sourceSessionId: collabSessionId,
-              carrySourceContext: form.carrySourceContext !== false,
-            });
-          } catch (enableErr) {
-            await sessionService.setStatus(createdLead.id, 'archived').catch(() => undefined);
-            throw enableErr;
+          companion,
+        }, beforeRequest),
+        revealWorkers: !isCompactRail && !companion ? () => revealOrcaWorkersTab(collabSessionId) : undefined,
+        closeWorkers: () => closeOrcaWorkersTabAfterTeamEnd(collabSessionId),
+        setBusy: setEnableBusy,
+        selectWorker: () => {
+          const normalizedWorker = normalizeDbAgentKind(form.agent);
+          setCollabWorker(normalizedWorker === 'cc' ? 'cc' : 'codex');
+        },
+        restoreWorker: () => setCollabWorker(previousWorker),
+        closeDialog: () => setCreateWorkerOpen(false),
+        onEnabled: async createdLeadId => {
+          if (botChatIdentity) {
+            if (composerDraftKey && companionLaunchContext?.initialDraft) {
+              clearComposerDraftAndNotify(composerDraftKey, { reason: 'sent' });
+            }
+            void sessionsStore.forceRefresh('active');
+            if (!isCompactRail) {
+              void revealOrcaWorkersWithRetry({
+                reveal: () => revealOrcaWorkersTab(createdLeadId),
+              }).catch((err) => {
+                log.warn('revealOrcaWorkersTab failed after companion collab launch', err);
+              });
+            }
+            const carriedSource =
+              form.carrySourceContext !== false && companionLaunchContext && companionLaunchContext.messageCount > 0
+                ? {
+                    sessionId: collabSessionId,
+                    companionName: botChatIdentity.name,
+                    messageCount: companionLaunchContext.messageCount,
+                  }
+                : null;
+            if (carriedSource) {
+              rememberCarriedCompanionCollabSource(createdLeadId, carriedSource);
+            }
+            navigate(
+              `/cc-agent/${createdLeadId}`,
+              carriedSource ? { state: { carriedSourceContext: carriedSource } } : undefined,
+            );
+            return;
           }
-          if (composerDraftKey && companionLaunchContext?.initialDraft) {
-            clearComposerDraftAndNotify(composerDraftKey, { reason: 'sent' });
-          }
+          if (remoteProject) setCreateWorkerOpen(false);
           void sessionsStore.forceRefresh('active');
-          if (!isCompactRail) {
-            void revealOrcaWorkersWithRetry({
-              reveal: () => revealOrcaWorkersTab(createdLead.id),
-            }).catch((err) => {
-              log.warn('revealOrcaWorkersTab failed after companion collab launch', err);
-            });
-          }
-          const carriedSource =
-            form.carrySourceContext !== false && companionLaunchContext && companionLaunchContext.messageCount > 0
-              ? {
-                  sessionId: collabSessionId,
-                  companionName: botChatIdentity.name,
-                  messageCount: companionLaunchContext.messageCount,
-                }
-              : null;
-          if (carriedSource) {
-            rememberCarriedCompanionCollabSource(createdLead.id, carriedSource);
-          }
-          navigate(
-            `/cc-agent/${createdLead.id}`,
-            carriedSource ? { state: { carriedSourceContext: carriedSource } } : undefined,
-          );
-          return;
-        }
-        if (orcaDeviceId) {
-          await enableRemoteCollabForSession({
-            deviceId: orcaDeviceId,
-            leadSessionId: collabSessionId,
-            options: enableOptions,
-            logTag: 'session enable collab',
-          });
-        } else {
-          await window.electronAPI.maker.enableOrca(collabSessionId, enableOptions);
-        }
-        if (remoteProject) setCreateWorkerOpen(false);
-        void sessionsStore.forceRefresh('active');
-        if (orcaDeviceId) await refreshRemoteDeviceSessions(orcaDeviceId);
-        await revealWorkersTab;
-      } catch (err) {
-        await revealWorkersTab;
-        if (workersTabOpened) {
-          void closeOrcaWorkersTabAfterTeamEnd(collabSessionId).catch((closeErr) => {
-            log.warn('rollback closeOrcaWorkersTabAfterTeamEnd failed', closeErr);
-          });
-        }
-        setCollabWorker(previousWorker);
-        log.error('enableOrca failed', err);
-        if (remoteProject && remoteWorkerProjectFailure(err, form)) throw err;
-        if (remoteProject) setCreateWorkerOpen(false);
-        toast.error(getWorkerCreationErrorMessage(err, t, form, Boolean(remoteDeviceId)));
-      } finally {
-        setEnableBusy(false);
-      }
+          if (orcaDeviceId) await refreshRemoteDeviceSessions(orcaDeviceId);
+        },
+      });
     },
-    [botChatIdentity, collabSessionId, collabWorker, companionLaunchContext, composerDraftKey, enableBusy, isCompactRail, navigate, remoteDeviceId, session?.agentKind, session?.effort, session?.fastMode, session?.model, session?.permissionMode, session?.providerId, session?.workingDir, session?.workspaceKind, t],
+    [botChatIdentity, collabSessionId, collabWorker, companionLaunchContext, composerDraftKey, enableBusy, isCompactRail, navigate, remoteDeviceId, requestEnableOrcaMember, session, t],
   );
 
   const refreshServerSession = useCallback(async () => {
@@ -5945,7 +5865,7 @@ function CCAgentSessionContent({
     error, errorReason, isRecoverable: errorIsRecoverable, messages, continuationTurnClientId,
   });
   const liveBannerErrorClientId = showLiveErrorBanner
-    ? getLiveErrorMessageClientId({ error, errorPersistId, historyLoaded, messages, disposedErrorPersistId })
+    ? getLiveErrorMessageClientId({ error, errorPersistId, historyLoaded, messages, disposedErrorPersistId }, sessionId)
     : null;
   const providerGroupSwitch = usePluginGroupContinueOffer({
     sessionId,
@@ -6119,6 +6039,10 @@ function CCAgentSessionContent({
   ], [pendingQueue, unsentInputs]);
   const queueStopIndex = findStopIndex(visiblePendingQueue);
   const pendingQueueClientIds = useMemo(() => pendingQueue.map((entry) => entry.clientId), [pendingQueue]);
+  const pendingAskUserRequestIds = useMemo(() => {
+    if (!pendingAskUserQueue || pendingAskUserQueue.length === 0) return undefined;
+    return new Set(pendingAskUserQueue.map((question) => question.requestId));
+  }, [pendingAskUserQueue]);
   const pendingAskSourceTarget = useMemo(() => {
     if (!pendingAskUser) return null;
     return findAskQuestionContextTarget(toAskQuestionContextMessages(timelineMessages), {
@@ -6241,6 +6165,7 @@ function CCAgentSessionContent({
               !errorTailMsg &&
               interruptedFromSession &&
               !recoveryPending &&
+              !interruptedAwaitingAskClientId &&
               !error &&
               !credentialSwitchWait &&
               !isStreaming &&
@@ -6433,7 +6358,9 @@ function CCAgentSessionContent({
       focusMessageClientId={focusedMessageTarget?.clientId ?? null}
       focusMessageRequestId={focusedMessageTarget?.requestId ?? 0}
       onJumpToMessage={requestFocusMessage}
+      reopenAskClientId={interruptedAwaitingAskClientId}
       pendingQueueClientIds={pendingQueueClientIds}
+      pendingAskUserRequestIds={pendingAskUserRequestIds}
       forkOrigin={sideChatCreatedAt ? undefined : forkOrigin}
       onOpenForkOrigin={handleOpenForkOrigin}
       isLocalUserSend={isLocalUserSend}

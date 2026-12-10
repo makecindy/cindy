@@ -15,6 +15,7 @@ import {
   DEFAULT_WORKER_CREATION_PREFS,
   setWorkerPermissionModePreference,
   readWorkerCreationPrefs,
+  workerModelSelectionScope,
   workerPermissionOverride,
   writeWorkerCreationPrefs,
 } from '../../../src/renderer/state/workerCreationPrefs';
@@ -135,17 +136,6 @@ void mountPage({
     const owner = getDataOwnerGeneration();
     if (permissionDefault) localStorage.setItem('workerCreationPrefs', JSON.stringify({ workerPermissionMode: 'auto' }));
     const savedUnavailable = ctx.case === 'saved-unavailable';
-    if (savedUnavailable) {
-      writeWorkerCreationPrefs({
-        ...DEFAULT_WORKER_CREATION_PREFS,
-        modelSelectionByHost: {
-          [JSON.stringify([owner.dataOwnerId, 'local'])]: {
-            agent: 'codex', agentDeviceId: null, model: 'fixture-model',
-            providerId: 'fixture-saved', effort: 'high', fast: false,
-          },
-        },
-      });
-    }
     commitProvidersSnapshot(beginProvidersRefresh(), {
       dataOwnerId: owner.dataOwnerId,
       ownerGeneration: owner.generation,
@@ -227,5 +217,19 @@ void mountPage({
       worktreeListBranches: async () => ({ branches: ['main'] }),
     };
   },
-  render: (ctx) => <Fixture scenario={ctx.case} />,
+  render: (ctx) => {
+    if (ctx.case === 'saved-unavailable') {
+      const scope = workerModelSelectionScope(getDataOwnerGeneration().dataOwnerId, 'local');
+      writeWorkerCreationPrefs({
+        ...DEFAULT_WORKER_CREATION_PREFS,
+        modelSelectionByHost: {
+          [scope]: {
+            agent: 'codex', agentDeviceId: null, model: 'fixture-model',
+            providerId: 'fixture-saved', effort: 'high', fast: false,
+          },
+        },
+      });
+    }
+    return <Fixture scenario={ctx.case} />;
+  },
 });

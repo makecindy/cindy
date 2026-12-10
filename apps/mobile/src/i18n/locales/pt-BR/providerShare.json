@@ -69,8 +69,8 @@
       "pairingLabel": "Código de pareamento",
       "pairingAria": "Código de pareamento {{digits}}",
       "pairingHint": "Antes de aprovar, você pode perguntar pelo canal em que enviou o link: “Qual código de pareamento aparece para você?” Aprove se o código for igual.",
-      "callout": "Após a aprovação, {{name}} poderá usar os modelos de {{provider}} nas próprias sessões. O Agent é executado no computador que hospeda este provedor e o uso é contabilizado no seu {{provider}}. Você pode pausar ou remover o acesso a qualquer momento em “{{provider}} · Acesso remoto e compartilhamento”.",
-      "calloutGroup": "Após a aprovação, {{name}} poderá usar os modelos de {{provider}} nas próprias sessões. O grupo de provedores escolhe o computador que executa o Agent, e o uso é contabilizado no seu {{provider}}. Você pode pausar ou remover o acesso a qualquer momento em “{{provider}} · Acesso remoto e compartilhamento”.",
+      "callout": "Após a aprovação, {{name}} poderá usar os modelos de {{provider}} nas próprias tarefas. O Agent é executado no computador que hospeda este provedor e o uso é contabilizado no seu {{provider}}. Você pode pausar ou remover o acesso a qualquer momento em “{{provider}} · Acesso remoto e compartilhamento”.",
+      "calloutGroup": "Após a aprovação, {{name}} poderá usar os modelos de {{provider}} nas próprias tarefas. O grupo de provedores escolhe o computador que executa o Agent, e o uso é contabilizado no seu {{provider}}. Você pode pausar ou remover o acesso a qualquer momento em “{{provider}} · Acesso remoto e compartilhamento”.",
       "calloutClaudeEmail": "Enquanto {{name}} usa o provedor, o Agent pode ver o endereço de e-mail que você usa para entrar no Claude.",
       "calloutUnknown": "Se você não reconhece esta pessoa, recuse; o link para de funcionar após a recusa.",
       "approve": "Aprovar compartilhamento",
@@ -121,9 +121,9 @@
     "members": {
       "title": "Pessoas com quem você compartilha",
       "statusActive": "Ativo",
-      "statusRunning_one": "Ativo · {{count}} sessão em execução",
-      "statusRunning_many": "Ativo · {{count}} sessões em execução",
-      "statusRunning_other": "Ativo · {{count}} sessões em execução",
+      "statusRunning_one": "Ativo · {{count}} tarefa em execução",
+      "statusRunning_many": "Ativo · {{count}} tarefas em execução",
+      "statusRunning_other": "Ativo · {{count}} tarefas em execução",
       "statusPaused": "Em pausa",
       "empty": "Você ainda não compartilhou com ninguém. Crie um link de compartilhamento e envie-o; quando solicitarem acesso e você aprovar, aparecerão aqui.",
       "footer": "Para pausar ou remover um compartilhamento, ou alterar o grupo de provedores, use Configurações → Provedores em um computador."

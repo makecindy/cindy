@@ -1,3 +1,4 @@
+import { PluginLifecycleInvalidated } from './pluginRetirement.js';
 import { randomUUID } from 'node:crypto';
 
 import { GHOST_CONFIRM_TIMEOUT_MS } from '../../shared/ghost.js';
@@ -29,6 +30,7 @@ export interface GhostConfirmDialogBridgeDeps {
 }
 
 interface PendingConfirmEntry {
+  reject: (error: Error) => void;
   ghostId: string;
   windowId?: number;
   dismiss?: (requestId: string) => void;
@@ -65,7 +67,7 @@ export class GhostConfirmDialogBridge {
         windowId: delivery.windowId,
         dismiss: delivery.dismiss,
         stopWatching,
-        resolve,
+        resolve, reject,
         timeoutId,
       });
     });
@@ -90,6 +92,17 @@ export class GhostConfirmDialogBridge {
     for (const [requestId, entry] of Array.from(this.pending.entries())) {
       if (ghostId !== undefined && entry.ghostId !== ghostId) continue;
       this.settle(requestId, false, true);
+    }
+  }
+
+  invalidate(ghostId: string): void {
+    for (const [requestId, entry] of this.pending) {
+      if (entry.ghostId !== ghostId) continue;
+      this.pending.delete(requestId);
+      clearTimeout(entry.timeoutId);
+      entry.stopWatching?.();
+      try { entry.dismiss?.(requestId); } catch { }
+      entry.reject(new PluginLifecycleInvalidated());
     }
   }
 
