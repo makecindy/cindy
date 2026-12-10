@@ -5104,7 +5104,7 @@
           },
           "pathApiCredits": {
             "title": "每月 API credits",
-            "desc": "領取 Pro / Ultra 內含的每月 credits，綁定付費 API key 直連內建引擎。",
+            "desc": "領取 Pro / Ultra 內含的每月 credits，使用付費 API key 直連內建引擎。",
             "point1": "Pro $10 · Ultra $40 / $100 每月",
             "point2": "無需安裝 CLI · 支援全部內建引擎"
           },
