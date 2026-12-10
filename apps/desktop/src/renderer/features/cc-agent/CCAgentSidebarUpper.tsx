@@ -4009,6 +4009,7 @@ function ExpandedView({
         sortBy={filter.sortBy}
         unclassified={railUnclassified}
         dialogues={railDialogues}
+        inboxNow={inboxNow}
         activeSessionId={activeSessionId}
         viewedSessionId={viewedSessionId}
         runningSessionIds={displayRunningSessionIds}
@@ -4270,6 +4271,7 @@ interface RailPanelsProps {
   projects: ProjectNode[];
   unclassified: Session[];
   dialogues: Session[];
+  inboxNow?: number;
   activeSessionId: string | undefined;
   viewedSessionId: string | undefined;
   runningSessionIds: ReadonlySet<string>;
@@ -4294,6 +4296,7 @@ function RailPanels({
   projects: inputProjects,
   unclassified: inputUnclassified,
   dialogues: inputDialogues,
+  inboxNow,
   sortBy,
   activeSessionId,
   viewedSessionId,
@@ -4604,7 +4607,7 @@ function RailPanels({
         onLeave={() => railPanelStore.scheduleClose()}
       >
         {panelState.openSection === 'bots' && (
-          <RailBotsPanel onClose={() => railPanelStore.closeAll()} />
+          <RailBotsPanel inboxNow={inboxNow} onClose={() => railPanelStore.closeAll()} />
         )}
         {panelState.openSection === 'dialogues' && (
           <>

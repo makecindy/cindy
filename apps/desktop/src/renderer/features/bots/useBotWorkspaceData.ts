@@ -745,6 +745,8 @@ export function useTaskCreatorIndexWithGroupTasks(sessions: readonly Session[]) 
   );
 }
 
+const EMPTY_SNOOZE_SESSIONS: readonly Session[] = [];
+
 export function useGroupNestedTasksMap(
   groups: readonly BotGroupSummary[],
   nowMs?: number,
@@ -775,6 +777,8 @@ export function useGroupNestedTasksMap(
   const localActivityMap = useAgentIslandActivityMap();
   const remoteActivityRevision = useRemoteSessionActivityRevision();
   const inboxContext = useBotWorkspaceInboxContext(allSessions);
+  const snoozeNowMs = useTaskSnoozeClock(nowMs === undefined ? allSessions : EMPTY_SNOOZE_SESSIONS);
+  const effectiveNowMs = nowMs ?? snoozeNowMs;
 
   return useMemo(() => {
     void remoteActivityRevision;
@@ -797,14 +801,14 @@ export function useGroupNestedTasksMap(
         localRunningSnapshot,
         Infinity,
         inboxContext,
-        { groupAssistant: true, nowMs },
+        { groupAssistant: true, nowMs: effectiveNowMs },
       );
       result.set(groupId, summary);
     }
     return result;
   }, [
     groups,
-    nowMs,
+    effectiveNowMs,
     allSessions,
     creators,
     remoteGroupSessionKeys,

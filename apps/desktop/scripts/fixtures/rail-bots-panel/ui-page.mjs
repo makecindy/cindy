@@ -146,6 +146,9 @@ export default {
     'src/renderer/features/bots/useBotWorkspaceData': {
       partial: 'export const useBotNestedTasksMap = () => new Map(); export const useGroupNestedTasksMap = () => new Map();',
     },
+    'src/renderer/features/right-sidebar/lib/openBotGlanceTab': {
+      partial: 'export const resetBotGlanceToOverview = async () => {};',
+    },
   },
   cases: {
     default: {

@@ -73,6 +73,7 @@ import {
   readPinnedBotGroups,
 } from '@/features/bots/teammatesSectionPrefs';
 import { useRemoteBots } from '@/features/bots/useRemoteBots';
+import { resetBotGlanceToOverview } from '@/features/right-sidebar/lib/openBotGlanceTab';
 import { botRosterLabel } from '../../../../shared/botCreation';
 import type { BotGroupSummary } from '../../../../shared/botGroupChat';
 import { SIDEBAR_LIST_ROW_ACTIVE_CLASS } from './listRowStyle';
@@ -158,7 +159,13 @@ function RailBotStatusIndicator({
   return null;
 }
 
-export function RailBotsPanel({ onClose }: { onClose: () => void }) {
+export function RailBotsPanel({
+  onClose,
+  inboxNow,
+}: {
+  onClose: () => void;
+  inboxNow?: number;
+}) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { pathname } = useLocation();
@@ -306,7 +313,7 @@ export function RailBotsPanel({ onClose }: { onClose: () => void }) {
         .map((entry) => entry.group),
     [visibleChats],
   );
-  const nestedTasksByGroup = useGroupNestedTasksMap(visibleActiveGroups);
+  const nestedTasksByGroup = useGroupNestedTasksMap(visibleActiveGroups, inboxNow);
   const groupOwnedSessionKeys = useMemo(() => {
     const keys = new Set<string>();
     for (const summary of nestedTasksByGroup.values()) {
@@ -500,11 +507,15 @@ export function RailBotsPanel({ onClose }: { onClose: () => void }) {
       return;
     }
     if (row.kind === 'remote') {
+      const remoteSessionId = row.bot.sessionId ?? null;
+      if (remoteSessionId) void resetBotGlanceToOverview(remoteSessionId);
       navigate(
         `/bots/remote/${encodeURIComponent(row.bot.deviceId)}/${encodeURIComponent(row.bot.id)}`,
       );
       return;
     }
+    const localSessionId = canonicalBotSessionId(row.bot) ?? null;
+    if (localSessionId) void resetBotGlanceToOverview(localSessionId);
     const { to, state } = botOpenRoute(row.bot);
     if (state) navigate(to, { state });
     else navigate(to);

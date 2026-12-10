@@ -10,9 +10,14 @@ const mocks = vi.hoisted(() => ({
   pathname: '/bots/bot-a/session/sess-a',
   navigate: vi.fn(),
   openTargetInNewWindow: vi.fn(async (_route?: string) => undefined),
+  resetBotGlanceToOverview: vi.fn(async (_sessionId?: string) => undefined),
   ensureInitialMessages: vi.fn((_sessionId?: string) => undefined),
   preloadBotGroupDetail: vi.fn(async (_groupId?: string, _direct?: boolean) => undefined),
   preloadBotChatRoute: vi.fn((_kind?: string) => undefined),
+  useGroupNestedTasksMap: vi.fn(
+    (_groups?: readonly import('../../../../../shared/botGroupChat').BotGroupSummary[], _nowMs?: number) =>
+      new Map<string, import('@/features/bots/useBotWorkspaceData').BotWorkspaceTasksSummary>(),
+  ),
   profiles: [] as import('@/features/bots/botStore').BotProfile[],
   profileLoadState: 'ready' as 'idle' | 'pending' | 'ready' | 'error',
   profilesLoaded: true,
@@ -51,7 +56,14 @@ vi.mock('@/contexts/AuthContext', () => ({
 
 vi.mock('@/features/bots/useBotWorkspaceData', () => ({
   useBotNestedTasksMap: () => mocks.nestedTasksByPartner,
-  useGroupNestedTasksMap: () => mocks.nestedTasksByGroup,
+  useGroupNestedTasksMap: (
+    groups: readonly import('../../../../../shared/botGroupChat').BotGroupSummary[],
+    nowMs?: number,
+  ) => mocks.useGroupNestedTasksMap(groups, nowMs),
+}));
+
+vi.mock('@/features/right-sidebar/lib/openBotGlanceTab', () => ({
+  resetBotGlanceToOverview: (...args: [string]) => mocks.resetBotGlanceToOverview(...args),
 }));
 
 vi.mock('@/lib/makerChatStore', () => ({
@@ -124,6 +136,7 @@ import {
 } from '@/features/bots/botReadState';
 import { writePinnedBotGroups } from '@/features/bots/teammatesSectionPrefs';
 import { SidebarIconButton } from '@/components/sidebar/SidebarIconButton';
+import { resolveSidebarPlatform } from '@/lib/sidebarNewWindowActivation';
 import { RailBotsPanel } from '../RailBotsPanel';
 import { RailNav } from '../RailNav';
 import { RAIL_PANEL_CLOSE_GRACE_MS, railPanelStore } from '../railPanelStore';
@@ -269,9 +282,12 @@ beforeEach(() => {
   mocks.pathname = '/bots/bot-a/session/sess-bot-a';
   mocks.navigate.mockReset();
   mocks.openTargetInNewWindow.mockReset();
+  mocks.resetBotGlanceToOverview.mockReset();
   mocks.ensureInitialMessages.mockReset();
   mocks.preloadBotGroupDetail.mockReset();
   mocks.preloadBotChatRoute.mockReset();
+  mocks.useGroupNestedTasksMap.mockReset();
+  mocks.useGroupNestedTasksMap.mockImplementation(() => mocks.nestedTasksByGroup);
   mocks.profiles = [];
   mocks.profileLoadState = 'ready';
   mocks.profilesLoaded = true;
@@ -545,6 +561,75 @@ describe('RailBotsPanel', () => {
         .getByRole('menuitem', { name: /Design Room/ })
         .querySelector('[data-teammate-status="awaiting"]'),
     ).not.toBeNull();
+  });
+
+  it('forwards the snooze-aware inboxNow clock to useGroupNestedTasksMap', () => {
+    mocks.groups = [makeGroup({ id: 'grp-1', name: 'Design Room', createdAt: 2_000 })];
+
+    const { rerender } = render(<RailBotsPanel onClose={vi.fn()} inboxNow={123_456} />);
+
+    expect(mocks.useGroupNestedTasksMap).toHaveBeenLastCalledWith(
+      [expect.objectContaining({ id: 'grp-1' })],
+      123_456,
+    );
+
+    rerender(<RailBotsPanel onClose={vi.fn()} inboxNow={234_567} />);
+
+    expect(mocks.useGroupNestedTasksMap).toHaveBeenLastCalledWith(
+      [expect.objectContaining({ id: 'grp-1' })],
+      234_567,
+    );
+  });
+
+  it('resets the target buddy glance pane before normal navigation for local and remote rows only', () => {
+    mocks.pathname = '/bots/bot-a/session/sess-bot-a';
+    mocks.profiles = [makeLocalBot({ id: 'bot-a', name: 'Alpha', lastMessageAt: 3_000 })];
+    mocks.remoteBots = [
+      makeRemoteBot({
+        id: 'bot-r1',
+        deviceId: 'dev-mini',
+        deviceName: 'Mac mini',
+        name: 'Remote Helper',
+        sessionId: 'remote-sess-bot-r1',
+        activityAt: 2_500,
+      }),
+    ];
+    mocks.groups = [makeGroup({ id: 'grp-1', name: 'Design Room', createdAt: 2_000 })];
+
+    render(<RailBotsPanel onClose={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole('menuitem', { name: /Alpha/ }));
+    expect(mocks.resetBotGlanceToOverview).toHaveBeenCalledTimes(1);
+    expect(mocks.resetBotGlanceToOverview).toHaveBeenLastCalledWith('sess-bot-a');
+    expect(mocks.resetBotGlanceToOverview.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.navigate.mock.invocationCallOrder[0],
+    );
+
+    mocks.resetBotGlanceToOverview.mockClear();
+    mocks.navigate.mockClear();
+
+    fireEvent.click(screen.getByRole('menuitem', { name: /Remote Helper/ }));
+    expect(mocks.resetBotGlanceToOverview).toHaveBeenCalledTimes(1);
+    expect(mocks.resetBotGlanceToOverview).toHaveBeenLastCalledWith('remote-sess-bot-r1');
+    expect(mocks.resetBotGlanceToOverview.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.navigate.mock.invocationCallOrder[0],
+    );
+
+    mocks.resetBotGlanceToOverview.mockClear();
+    mocks.navigate.mockClear();
+
+    fireEvent.click(screen.getByRole('menuitem', { name: /Design Room/ }));
+    expect(mocks.resetBotGlanceToOverview).not.toHaveBeenCalled();
+    expect(mocks.navigate).toHaveBeenCalledWith('/bots/groups/grp-1');
+
+    const newWindowModifier = resolveSidebarPlatform() === 'darwin' ? { metaKey: true } : { ctrlKey: true };
+    fireEvent.click(screen.getByRole('menuitem', { name: /Alpha/ }), newWindowModifier);
+    fireEvent(
+      screen.getByRole('menuitem', { name: /Remote Helper/ }),
+      new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 }),
+    );
+    expect(mocks.resetBotGlanceToOverview).not.toHaveBeenCalled();
+    expect(mocks.openTargetInNewWindow).toHaveBeenCalledTimes(2);
   });
 
   it('opens on hover or click, only mounts when open, avoids hover flicker, and stays mutually exclusive with projects/dialogues', () => {
