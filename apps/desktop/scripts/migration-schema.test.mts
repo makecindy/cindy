@@ -59,3 +59,16 @@ test('all real migrations replay to current schema without snapshots', async () 
   try { assert.deepEqual(schemaDifferences(actual, expected), []); }
   finally { actual.close(); expected.close(); }
 });
+
+test('new columns can be applied to an existing row', async () => {
+  const before = await generateSQLiteDrizzleJson({ t: sqliteTable('t', { a: integer('a') }) });
+  const unsafe = await generateSQLiteDrizzleJson({ t: sqliteTable('t', { a: integer('a'), b: text('b').notNull() }) });
+  await assert.rejects(generateAdditiveStatements(before, unsafe), /without a non-NULL default/);
+  const safe = await generateSQLiteDrizzleJson({ t: sqliteTable('t', { a: integer('a'), b: text('b').notNull().default('ready'), c: text('c') }) });
+  const db = await createExpected(before);
+  try {
+    db.exec('INSERT INTO t (a) VALUES (1)');
+    for (const sql of await generateAdditiveStatements(before, safe)) db.exec(sql);
+    assert.deepEqual(db.prepare('SELECT b, c FROM t').get(), { b: 'ready', c: null });
+  } finally { db.close(); }
+});

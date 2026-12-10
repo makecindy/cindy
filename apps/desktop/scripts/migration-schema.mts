@@ -19,6 +19,12 @@ export async function generateAdditiveStatements(previous: Snapshot, target: Sna
     if (!target.tables[name] || Object.keys(table.columns).some(column => !target.tables[name].columns[column])) {
       throw new Error(`Table/column removal or rename in ${name}; write an explicit migration.`);
     }
+    for (const [columnName, column] of Object.entries(target.tables[name].columns)) {
+      if (!(columnName in table.columns) && column.notNull &&
+          (column.default == null || (typeof column.default === 'string' && column.default.trim().toUpperCase() === 'NULL'))) {
+        throw new Error(`Adding NOT NULL column ${name}.${columnName} without a non-NULL default requires an explicit migration.`);
+      }
+    }
   }
   if (Object.keys(previous.views).some(name => !target.views[name])) throw new Error('View removal or rename requires an explicit migration.');
   const statements = await generateSQLiteMigration(previous, target);
