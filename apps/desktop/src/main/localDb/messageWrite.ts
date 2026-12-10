@@ -23,6 +23,7 @@ export interface MessageWriteOptions {
   publicationGuard?: MessagePublicationGuard;
   requireNoUserMessage?: boolean;
   assertCommit?: () => void;
+  acceptInboxInput?: boolean;
 }
 
 export async function writeMessageRow(
@@ -77,6 +78,7 @@ export async function writeMessageRow(
     guarded,
     expectedClearBoundaryMs: guarded ? (expected ?? null) : undefined,
     ...(opts?.requireNoUserMessage ? { requireNoUserMessage: true } : {}),
+    ...(opts?.acceptInboxInput ? { acceptInboxInput: true } : {}),
   };
   try {
     const insert: MessageInsertArgs = {

@@ -192,6 +192,16 @@ describe('messageHandler early user-message persist', () => {
     expect(delivery.accept).not.toHaveBeenCalled();
     expect(h.sendText).toHaveBeenCalledOnce();
   });
+  it('leaves an uncertain durable receipt unresolved without scheduling another dispatch', async () => {
+    const h = wire({ withPrepare: false, channel: 'imessage' });
+    const delivery = { awaitPersistence: vi.fn(), defer: vi.fn(), accept: vi.fn() };
+    h.dispatchAgentTurn.mockResolvedValue({ kind: 'busy', reason: 'receipt_uncertain' });
+    await h.deliver(makeEvent({ channelName: 'imessage', delivery }));
+    expect(delivery.awaitPersistence).toHaveBeenCalledOnce();
+    expect(delivery.defer).not.toHaveBeenCalled();
+    expect(delivery.accept).not.toHaveBeenCalled();
+    expect(h.sendText).not.toHaveBeenCalled();
+  });
   it('skips non-idempotent early persistence for durable context retries', async () => {
     const h = wire({ withPrepare: true, channel: 'imessage' });
     const delivery = { awaitPersistence: vi.fn(), defer: vi.fn(), accept: vi.fn() };

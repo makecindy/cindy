@@ -13,6 +13,10 @@ export interface TextChannelIM {
   readonly name: string;
 
   onMessage(handler: (e: IMMessageEvent) => void): () => void;
+  installInboundAdmission?(admit: (event: IMMessageEvent) => Promise<boolean>): () => void;
+  restoreInboxInput?(event: IMMessageEvent): void;
+  releaseInboxInput?(event: IMMessageEvent): void;
+  inboxGroupAuthority?(event: IMMessageEvent): string | undefined;
   onStatusChange(handler: (s: IMStatus) => void): () => void;
 
   sendText(
@@ -69,7 +73,7 @@ export interface RichChannelIM extends TextChannelIM {
     opts?: { threadTs?: string; turn?: OutboundTurnToken; activeOnly?: boolean },
   ): Promise<StreamingTextHandle>;
 
-  beginOutboundTurn?(userId: string): OutboundTurnToken;
+  beginOutboundTurn?(userId: string, inputMessageId?: string): OutboundTurnToken;
   endOutboundTurn?(token: OutboundTurnToken): void;
 
   threadKeyForMessage?(messageId: string): string;

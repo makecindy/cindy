@@ -1689,6 +1689,8 @@ export class TelegramIM extends BaseIM implements ChannelIM {
               if (collected.length > 0) pairedSiblings = collected;
             }
             if (update.my_chat_member) await this.dispatchUpdate(update, generation);
+            else if (m && this.durableInputCandidate(m) && !pairedSiblings?.length)
+              await this.dispatchUpdate(update, generation, undefined, true);
             else void this.dispatchUpdate(update, generation, pairedSiblings);
           }
           if (abort.signal.aborted || this.configVersion !== generation) return;
@@ -1738,6 +1740,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     update: TgUpdate,
     generation: number,
     pairedSiblings?: PairedForwardedSibling[],
+    awaitAdmission = false,
   ): Promise<void> {
     const chatId =
       update.message?.chat.id ??
@@ -1752,9 +1755,9 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       .then(async () => {
         if (this.disposing || this.configVersion !== generation) return;
         try {
-          await this.handleUpdate(update, pairedSiblings);
+          await this.handleUpdate(update, pairedSiblings, awaitAdmission);
         } catch (err) {
-          if (err instanceof TelegramGroupAdmissionStorageError) throw err;
+          if (err instanceof TelegramGroupAdmissionStorageError || awaitAdmission) throw err;
           const msg = err instanceof Error ? err.message : String(err);
           this.log.warn(`telegram update handling failed: ${msg}`);
         }
@@ -1768,9 +1771,35 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     return next;
   }
 
+  inboxGroupAuthority(event: IMMessageEvent): string | undefined {
+    const lane = decodeLaneUserId(event.senderId);
+    if (!lane || lane.chatId !== event.chatId || event.contextId !== String(this.botId) ||
+        event.speaker?.id !== this.ownerUserId || !event.speaker.isOwner) return;
+    return this.groupAdmission().authorityStamp(lane.chatId);
+  }
+
+  restoreInboxInput(event: IMMessageEvent): void {
+    if (event.channelName !== 'telegram' || event.contextId !== String(this.botId) || this.status.kind !== 'connected' ||
+        (event.speaker ? !this.inboxGroupAuthority(event) : event.senderId !== this.ownerUserId || event.chatId !== event.senderId)) {
+      throw new Error('Telegram input binding changed');
+    }
+    const lane = decodeLaneUserId(event.senderId);
+    this.startTypingLoop(event.chatId, lane?.threadId ? Number(lane.threadId) : undefined);
+  }
+
+  private durableInputCandidate(m: TgMessage): boolean {
+    if (!this.hasInboundAdmission || String(m.from?.id) !== this.ownerUserId ||
+        !Boolean(m.text?.trim() || m.caption?.trim() || hasDownloadableMedia(m)) || m.media_group_id ||
+        isStandaloneForwardedMedia(m) || m.has_protected_content) return false;
+    if (m.chat.type === 'private') return !m.message_thread_id;
+    return (m.chat.type === 'group' || m.chat.type === 'supergroup') &&
+      Boolean(detectGroupTrigger(m, this.botId, this.botUsername, this.botDisplayName));
+  }
+
   private async handleUpdate(
     update: TgUpdate,
     pairedSiblings?: PairedForwardedSibling[],
+    awaitAdmission = false,
   ): Promise<void> {
     if (this.disposing) return;
     if (update.callback_query) {
@@ -1866,7 +1895,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       if (mergedSiblings.length > 0) {
         this.rememberMergedSiblings(String(m.chat.id), m.message_id, mergedSiblings);
       }
-      await this.processInboundMessage(m, mergedSiblings);
+      await this.processInboundMessage(m, mergedSiblings, { awaitAdmission });
     } finally {
       releaseAbsorbedBurst();
       if (overflowSiblings.length > 0 && !this.disposing && this.configVersion === generation) {
@@ -2095,7 +2124,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
   async collectGroupHistoryMedia(
     chatId: string,
     messageIds: readonly string[],
-    trigger?: Pick<TgMessage, 'message_id' | 'date' | 'media_group_id' | 'reply_to_message'>,
+    trigger?: IMMessageEvent['telegramHistoryTrigger'],
     options?: {
       attachmentMessageIds?: readonly string[];
       provided?: readonly IMAttachment[];
@@ -2212,7 +2241,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
   private async processInboundMessage(
     m: TgMessage,
     siblings: TgMessage[] = [],
-    opts: { skipGroupWindow?: boolean } = {},
+    opts: { skipGroupWindow?: boolean; awaitAdmission?: boolean } = {},
   ): Promise<void> {
     if (!m.from) return;
     const respondent = m.reply_to_message && this.questionRespondents.get(encodeMessageId(String(m.chat.id), String(m.reply_to_message.message_id)));
@@ -2254,6 +2283,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         await this.discardStagedMedia(stagedDiscards);
         return;
       }
+      if (opts.awaitAdmission && siblings.length === 0 && this.durableInputCandidate(m) && await this.admitInbound(event)) return;
       if (this.behaviorOf().replyQuoteDm === 'first') {
         this.queueReplyTarget(String(m.from.id), String(m.message_id));
       }
@@ -2294,7 +2324,8 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         if (isCommand && (!isOwner || ambient)) return;
       }
       const laneUserId = this.resolveGroupLane(m);
-      if (this.behaviorOf().replyQuoteGroup !== 'off') {
+      const durableCandidate = opts.awaitAdmission && siblings.length === 0 && this.durableInputCandidate(m);
+      if (!durableCandidate && this.behaviorOf().replyQuoteGroup !== 'off') {
         this.queueReplyTarget(laneUserId, String(m.message_id));
       }
       if (ambient) {
@@ -2327,7 +2358,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         await this.discardStagedMedia(stagedDiscards);
         return;
       }
-      this.emitMessage({
+      const normalized: IMMessageEvent = {
         ...event,
         invoked: !ambient,
         speaker: {
@@ -2338,7 +2369,14 @@ export class TelegramIM extends BaseIM implements ChannelIM {
           isOwner,
         },
         ...(ambient ? { ambient: true } : {}),
-      });
+        telegramHistoryTrigger: { message_id: m.message_id, date: m.date, media_group_id: m.media_group_id,
+          ...(m.reply_to_message ? { reply_to_message: { message_id: m.reply_to_message.message_id } } : {}) },
+      };
+      if (durableCandidate) {
+        if (await this.admitInbound(normalized)) return;
+        if (this.behaviorOf().replyQuoteGroup !== 'off') this.queueReplyTarget(laneUserId, String(m.message_id));
+      }
+      this.emitMessage(normalized);
     }
   }
 
@@ -2458,9 +2496,22 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     return (this.activeStreamRounds.get(userId) ?? 0) > 0;
   }
 
-  beginOutboundTurn(userId: string): string {
+  beginOutboundTurn(userId: string, inputMessageId?: string): string {
     const queue = this.pendingReplyTargets.get(userId);
-    if (queue && queue.length > 0) this.claimTurnReplyTarget(userId);
+    if (inputMessageId) {
+      const { chatId, messageId } = decodeMessageId(inputMessageId);
+      if (chatId !== this.targetOf(userId).chat_id) throw new Error('Telegram input reply route changed');
+      const group = decodeLaneUserId(userId) !== null;
+      const behavior = this.behaviorOf();
+      if ((group ? behavior.replyQuoteGroup : behavior.replyQuoteDm) !== 'off') {
+        this.turnReplyTargets.set(userId, messageId);
+      } else this.turnReplyTargets.delete(userId);
+      if (queue) {
+        const remaining = queue.filter(entry => entry.id !== messageId);
+        if (remaining.length) this.pendingReplyTargets.set(userId, remaining);
+        else this.pendingReplyTargets.delete(userId);
+      }
+    } else if (queue && queue.length > 0) this.claimTurnReplyTarget(userId);
     const token = randomUUID();
     this.outboundTurns.set(token, { userId, replyTargetId: this.turnReplyTargets.get(userId) ?? null });
     this.activeOutboundTurns.set(userId, (this.activeOutboundTurns.get(userId) ?? 0) + 1);

@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import type { InputDeliveryReceipt } from '@cindy/device-link';
 
@@ -335,11 +335,12 @@ export function saveAgentInputQueueSnapshot(
   });
 }
 
-export async function loadAllQueueSnapshotPayloads(): Promise<string[]> {
+export async function loadAllQueueSnapshotPayloads(onlyIngress = false): Promise<string[]> {
   const db = getDbClient().drizzle;
   const rows = await db
     .select({ payload: agentInputQueueSnapshots.payload })
-    .from(agentInputQueueSnapshots);
+    .from(agentInputQueueSnapshots).where(and(ne(agentInputQueueSnapshots.payload, '[]'),
+      onlyIngress ? isNotNull(agentInputQueueSnapshots.source) : undefined));
   return rows.map((r) => r.payload);
 }
 
@@ -347,7 +348,7 @@ export async function listQueuedOrcaReportSessionIds(): Promise<string[]> {
   const owner = queueOwner();
   const rows = await owner.client.query<{ sessionId: string }>(
     `SELECT session_id AS sessionId FROM agent_input_queue_snapshots
-     WHERE EXISTS (
+     WHERE session_id IS NOT NULL AND EXISTS (
        SELECT 1 FROM json_each(CASE WHEN json_valid(payload) THEN payload ELSE '[]' END) AS item
        WHERE CASE WHEN item.type = 'object' THEN
          json_type(item.value, '$.orcaReportDelivery.workerId') = 'text'

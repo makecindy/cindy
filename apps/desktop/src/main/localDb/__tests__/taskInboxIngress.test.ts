@@ -1,0 +1,433 @@
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { makeTaskDispatch } from '@cindy/slack-hook-protocol';
+import { hookInboxTicket, readHookInput, reconcileClaimedHookInput, recoverUnstartedHookInput, serializeHookInput } from '../../hook-control/inbox.js';
+import { loadAllQueueSnapshotPayloads, readInputDeliveryReceipts } from '../agentInputQueueSnapshots.js';
+import { createDurableImInbox } from '../../im/shared/durableImInbox.js';
+import type { IMMessageEvent } from '@cindy/im';
+import { prepareImInputReceipt } from '../../im/shared/inputReceipt.js';
+import { describe, expect, it, vi } from 'vitest';
+import type { DbClient } from '../client/DbClient.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../client/current.js';
+import { getTaskInboxIngress } from '../taskInboxIngress.js';
+
+const migration = readFileSync(new URL('../../../../drizzle/0178_task_inbox_ingress.sql', import.meta.url), 'utf8');
+function connect(file: string, initialize = false) {
+  const sqlite = new Database(file);
+  if (initialize) {
+    sqlite.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER); CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY REFERENCES sessions(id), payload TEXT NOT NULL, updated_at INTEGER NOT NULL);');
+    sqlite.exec(migration);
+    sqlite.exec('CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER, UNIQUE(session_id, client_id));');
+  }
+  const db = {
+    drizzle: drizzle(sqlite),
+    query: async (sql: string, params: unknown[] = []) => sqlite.prepare(sql).all(...params),
+    queryOne: async (sql: string, params: unknown[] = []) => sqlite.prepare(sql).get(...params),
+    exec: async (sql: string, params: unknown[] = [], preSend?: () => void) => {
+      preSend?.();
+      return sqlite.prepare(sql).run(...params);
+    },
+  } as unknown as DbClient;
+  setCurrentDbClient(db, 'test-account');
+  return { sqlite, close() { clearCurrentDbClient(db); sqlite.close(); } };
+}
+
+describe('persistent task inbox ingress', () => {
+  it('restores unbound messages without changing the legacy session snapshot', async () => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'task-inbox-test-'));
+    const file = path.join(folder, 'test.sqlite');
+    let db = connect(file, true);
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id) VALUES ('task'); INSERT INTO agent_input_queue_snapshots(session_id,payload,updated_at) VALUES ('task', '[{\"clientId\":\"old\"}]', 1);");
+      const first = getTaskInboxIngress();
+      const row = await first.retain('hook:channel', 'request', 'binding', '{"sessionId":null,"text":"hello"}');
+      expect(row.phase).toBe('pending');
+      expect(await first.retain('hook:channel', 'request', 'binding', 'different retry')).toEqual(row);
+      db.close();
+      db = connect(file);
+      const restored = getTaskInboxIngress();
+      expect(await restored.pending('hook:channel')).toEqual([row]);
+      await expect(first.pending('hook:channel')).rejects.toThrow('owner changed');
+      expect(db.sqlite.prepare('SELECT payload FROM agent_input_queue_snapshots WHERE session_id = ?').get('task')).toEqual({ payload: '[{"clientId":"old"}]' });
+      await expect(restored.retain('hook:channel', 'request', 'another-binding', 'different')).rejects.toThrow('authority changed');
+      await expect(restored.claim(row, () => { throw new Error('revoked'); })).rejects.toThrow('revoked');
+      expect(await restored.pending('hook:channel')).toEqual([row]);
+      expect(await Promise.all([restored.claim(row, () => {}), restored.claim(row, () => {})])).toEqual([true, false]);
+      db.close();
+      db = connect(file);
+      const afterClaim = getTaskInboxIngress();
+      expect(await afterClaim.pending('hook:channel')).toEqual([]);
+      expect(await afterClaim.read(row.source, row.messageId)).toMatchObject({ phase: 'claimed', payload: row.payload });
+      await afterClaim.settle(row.source, row.messageId, row.authority);
+      expect(await afterClaim.retain(row.source, row.messageId, row.authority, row.payload)).toMatchObject({ phase: 'settled', payload: '' });
+    } finally {
+      db.close();
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it.each([false, true])('transfers claimed ingress ownership to an admitted task snapshot (update=%s)', async update => {
+    const db = connect(':memory:', true);
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id) VALUES ('task');");
+      const inbox = getTaskInboxIngress();
+      const first = await inbox.retain('hook:channel', 'first', 'binding', 'first body');
+      const alias = await inbox.retain('hook:channel', 'alias', 'binding', 'alias body');
+      const unrelated = await inbox.retain('hook:channel', 'unrelated', 'binding', 'unrelated body');
+      await inbox.claim(first, () => {}, first.payload, { sessionId: 'task', clientId: 'first' });
+      await inbox.claim(alias, () => {}, alias.payload, { sessionId: 'task', clientId: 'alias' });
+      await inbox.claim(unrelated, () => {}, unrelated.payload, { sessionId: 'other', clientId: 'first' });
+      const write = db.sqlite.prepare('INSERT INTO agent_input_queue_snapshots(session_id,payload,updated_at) VALUES (?, ?, 1) ON CONFLICT(session_id) DO UPDATE SET payload=excluded.payload');
+      if (update) {
+        write.run('task', '{');
+        write.run('task', JSON.stringify([{ type: 'unsent-input', generation: 'g', item: 'invalid' }]));
+        write.run('task', JSON.stringify([{ type: 'queue-attachment-receipts', clientId: 'first', receipts: [] }]));
+        expect(await inbox.read(first.source, first.messageId)).toMatchObject({ phase: 'claimed' });
+      }
+      const item = { clientId: 'first', text: 'first body + alias body', persistedContent: 'combined', chatMessage: {}, createOpts: { agentKind: 'pi' }, mergedDeliveryClientIds: ['alias'] };
+      const previous = db.sqlite.prepare('SELECT payload FROM agent_input_queue_snapshots WHERE session_id = ?').get('task');
+      db.sqlite.exec("CREATE TRIGGER fail_receipt BEFORE UPDATE ON agent_input_queue_snapshots WHEN OLD.source IS NOT NULL BEGIN SELECT RAISE(ABORT, 'receipt failure'); END");
+      expect(() => write.run('task', JSON.stringify([item]))).toThrow('receipt failure');
+      expect(db.sqlite.prepare('SELECT payload FROM agent_input_queue_snapshots WHERE session_id = ?').get('task')).toEqual(previous);
+      expect(await inbox.read(first.source, first.messageId)).toMatchObject({ phase: 'claimed', payload: 'first body' });
+      db.sqlite.exec('DROP TRIGGER fail_receipt');
+      write.run('task', JSON.stringify([item]));
+      expect(await inbox.read(first.source, first.messageId)).toMatchObject({ phase: 'settled', payload: '' });
+      expect(await inbox.read(alias.source, alias.messageId)).toMatchObject({ phase: 'settled', payload: '' });
+      expect(await inbox.read(unrelated.source, unrelated.messageId)).toMatchObject({ phase: 'claimed', payload: 'unrelated body' });
+      expect(await loadAllQueueSnapshotPayloads()).toEqual(expect.arrayContaining([JSON.stringify([item]), JSON.stringify([{ type: 'task-inbox-ingress', value: 'unrelated body' }])]));
+      expect(await loadAllQueueSnapshotPayloads()).not.toContain('[]');
+      expect(await loadAllQueueSnapshotPayloads(true)).toEqual([JSON.stringify([{ type: 'task-inbox-ingress', value: 'unrelated body' }])]);
+      expect(await readInputDeliveryReceipts('task', ['first', 'alias'])).toEqual([
+        { clientId: 'first', state: 'pending' }, { clientId: 'alias', state: 'pending' },
+      ]);
+    } finally { db.close(); }
+  });
+
+  it('isolates ingress records from an already-open legacy snapshot writer', async () => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'task-inbox-legacy-'));
+    const file = path.join(folder, 'test.sqlite');
+    const legacy = new Database(file);
+    legacy.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY); CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY REFERENCES sessions(id), payload TEXT NOT NULL, updated_at INTEGER NOT NULL);');
+    legacy.exec("INSERT INTO sessions VALUES ('task')");
+    const prior = JSON.stringify([{ clientId: 'old' }, { type: 'orca-report-stop', version: 1 }, { type: 'queue-user-paused', version: 1 }]);
+    legacy.prepare("INSERT INTO agent_input_queue_snapshots(session_id,payload,updated_at) VALUES ('task', ?, 1)").run(prior);
+    const overwrite = legacy.prepare('INSERT INTO agent_input_queue_snapshots(session_id,payload,updated_at) VALUES (?, ?, 2) ON CONFLICT(session_id) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at');
+    const db = connect(file);
+    try {
+      db.sqlite.transaction(() => db.sqlite.exec(migration))();
+      expect(db.sqlite.prepare('SELECT payload FROM agent_input_queue_snapshots WHERE session_id = ?').get('task')).toEqual({ payload: prior });
+      const inbox = getTaskInboxIngress();
+      const row = await inbox.retain('hook:channel', 'unbound', 'binding', 'message');
+      overwrite.run('task', '[{"clientId":"legacy"}]');
+      expect(await inbox.pending(row.source)).toEqual([row]);
+      expect(db.sqlite.prepare('SELECT payload FROM agent_input_queue_snapshots WHERE session_id = ?').get('task')).toEqual({ payload: '[{"clientId":"legacy"}]' });
+      expect(db.sqlite.prepare("SELECT name FROM sqlite_master WHERE name = 'task_inbox_ingress'").get()).toBeUndefined();
+      expect(db.sqlite.prepare('SELECT count(*) AS total FROM agent_input_queue_snapshots').get()).toEqual({ total: 2 });
+      expect(db.sqlite.prepare('SELECT payload FROM agent_input_queue_snapshots WHERE source IS NOT NULL').get()).toEqual({ payload: JSON.stringify([{ type: 'task-inbox-ingress', value: 'message' }]) });
+      legacy.exec("DELETE FROM sessions WHERE id = 'task'");
+      expect(db.sqlite.prepare('SELECT count(*) AS total FROM agent_input_queue_snapshots').get()).toEqual({ total: 1 });
+      expect(await inbox.pending(row.source)).toEqual([row]);
+    } finally {
+      db.close(); legacy.close();
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a stale projection after another host changes the pending binding', async () => {
+    const db = connect(':memory:', true);
+    try {
+      const inbox = getTaskInboxIngress();
+      const row = await inbox.retain('hook:channel', 'request', 'binding', 'unbound');
+      expect(await inbox.updatePayload(row, 'bound', () => {})).toBe(true);
+      expect(await inbox.updatePayload(row, 'other-task', () => {})).toBe(false);
+      expect(await inbox.claim(row, () => {})).toBe(false);
+      await inbox.settleRecord(row);
+      const [current] = await inbox.pending(row.source);
+      expect(current.payload).toBe('bound');
+      expect(await inbox.claim(current, () => {})).toBe(true);
+      await inbox.settleRecord(current);
+      expect(await inbox.read(row.source, row.messageId)).toMatchObject({ phase: 'claimed' });
+    } finally { db.close(); }
+  });
+
+  it('reconciles a claimed Hook input using the same durable client ID across restart', async () => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'task-inbox-receipt-'));
+    const file = path.join(folder, 'test.sqlite');
+    let db = connect(file, true);
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id) VALUES ('task')");
+      const inbox = getTaskInboxIngress();
+      const frame = makeTaskDispatch({ requestId: 'external-id', externalKey: 'telegram:dm:bot:user:g0', workspace: 'chat', prompt: 'hello' });
+      const row = await inbox.retain('hook:channel', frame.payload.requestId, 'binding', serializeHookInput(frame));
+      const ticket = hookInboxTicket(inbox, row, readHookInput(row.payload), () => {});
+      expect(await ticket.bindTarget('task', false)).toBe(true);
+      const clientId = ticket.inputClientId!;
+      expect(clientId).not.toBe(frame.payload.requestId);
+      expect(await ticket.claim()).toBe(true);
+      db.close(); db = connect(file);
+      const restored = getTaskInboxIngress();
+      const [claimed] = await restored.pending(row.source, true);
+      expect(readHookInput(claimed.payload)?.target?.inputClientId).toBe(clientId);
+      const receipt = async (sessionId: string, id: string) => (await readInputDeliveryReceipts(sessionId, [id]))[0].state;
+      expect(await reconcileClaimedHookInput(restored, claimed, receipt, () => {})).toBe(false);
+      expect(await restored.pending(row.source, true)).toEqual([claimed]);
+      db.sqlite.prepare('INSERT INTO messages(id,session_id,client_id,role,created_at) VALUES (?,?,?,?,?)').run('user-message', 'task', clientId, 'user', 5);
+      let current = true;
+      await expect(reconcileClaimedHookInput(restored, claimed, async (sid, id) => {
+        const state = await receipt(sid, id); current = false; return state;
+      }, () => { if (!current) throw new Error('revoked'); })).rejects.toThrow('revoked');
+      expect(await restored.pending(row.source, true)).toEqual([claimed]);
+      expect(await reconcileClaimedHookInput(restored, claimed, receipt, () => {})).toBe(true);
+      expect(await restored.read(row.source, row.messageId)).toMatchObject({ phase: 'settled', payload: '' });
+      expect(await receipt('task', clientId)).toBe('accepted');
+    } finally { db.close(); rmSync(folder, { recursive: true, force: true }); }
+  });
+
+  it('reclaims only an unstarted reservation and fences the old provider attempt', async () => {
+    const db = connect(':memory:', true);
+    try {
+      const inbox = getTaskInboxIngress();
+      const frame = makeTaskDispatch({ requestId: 'reservation', externalKey: 'telegram:dm:bot:user:g0', workspace: 'chat', prompt: 'hello' });
+      const row = await inbox.retain('hook:channel', frame.payload.requestId, 'binding', serializeHookInput(frame));
+      const old = hookInboxTicket(inbox, row, readHookInput(row.payload), () => {}, 'previous-host');
+      expect(await old.bindTarget('task', true)).toBe(true);
+      const clientId = old.inputClientId;
+      expect(await old.claim()).toBe(true);
+      const [claimed] = await inbox.pending(row.source, true);
+      expect(await recoverUnstartedHookInput(inbox, claimed, 'previous-host', () => {})).toBeUndefined();
+      const pending = await recoverUnstartedHookInput(inbox, claimed, 'new-host', () => {});
+      expect(pending?.phase).toBe('pending');
+      expect(await old.sealClaim!()).toBe(false);
+      expect(await old.settle()).toBe(false);
+      const next = hookInboxTicket(inbox, pending!, readHookInput(pending!.payload), () => {}, 'new-host');
+      expect(await next.bindTarget('task', true)).toBe(true);
+      expect(next.inputClientId).toBe(clientId);
+      expect(await next.claim()).toBe(true);
+      expect(await next.sealClaim!()).toBe(true);
+      const [sealed] = await inbox.pending(row.source, true);
+      expect(await recoverUnstartedHookInput(inbox, sealed, 'third-host', () => {})).toBeUndefined();
+      expect(await next.settle()).toBe(true);
+    } finally { db.close(); }
+  });
+
+  it('recovers unbound owner DMs after restart, retaining the same receipt and never replaying unknown sends', async () => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'durable-im-'));
+    const file = path.join(folder, 'test.sqlite');
+    let db = connect(file, true);
+    const source = 'im:telegram', binding = { contextId: 'bot', ownerId: 'owner', authority: 'binding' };
+    const message: IMMessageEvent = { channelName: 'telegram', contextId: 'bot', chatId: 'owner',
+      senderId: 'owner', messageId: 'first', text: 'hello', attachments: [], unsupported: [] };
+    let enabled = false;
+    let clientId = '';
+    const process = vi.fn(async (event: IMMessageEvent, prepare: Parameters<Parameters<typeof createDurableImInbox>[0]['process']>[1]) => {
+      event.delivery!.awaitPersistence();
+      if (!enabled) { event.delivery!.defer(); return; }
+      const receipt = await prepare('task');
+      if (receipt.kind !== 'ready') throw new Error('expected ready');
+      clientId = receipt.clientId;
+      await receipt.beforeProviderStart();
+    });
+    const create = () => createDurableImInbox({ source, channel: 'telegram', binding: () => binding,
+      process, isInteractionReply: () => false });
+    let ingress = create();
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id) VALUES ('task')");
+      expect(await ingress.admit(message)).toBe(true);
+      await ingress.restore();
+      expect(await getTaskInboxIngress().read(source, JSON.stringify(['bot', 'first']))).toMatchObject({ phase: 'pending' });
+      expect(await ingress.admit({ ...message, text: 'duplicate' })).toBe(true);
+      ingress.close();
+      db.close();
+      db = connect(file);
+      enabled = true;
+      process.mockClear();
+      ingress = create();
+      await ingress.restore();
+      expect(process).toHaveBeenCalledTimes(1);
+      expect(process.mock.calls[0][0].text).toBe('hello');
+      expect(await getTaskInboxIngress().read(source, JSON.stringify(['bot', 'first']))).toMatchObject({ phase: 'claimed' });
+      ingress.close();
+      db.close();
+      db = connect(file);
+      ingress = create();
+      await ingress.restore();
+      expect(process).toHaveBeenCalledTimes(1);
+      db.sqlite.prepare('INSERT INTO messages(id,session_id,client_id,role,created_at) VALUES (?,?,?,?,?)').run('persisted','task',clientId,'user',1);
+      await ingress.restore();
+      expect(await getTaskInboxIngress().read(source, JSON.stringify(['bot', 'first']))).toMatchObject({ phase: 'settled', payload: '' });
+      expect(process).toHaveBeenCalledTimes(1);
+    } finally { ingress.close(); db.close(); rmSync(folder, { force: true, recursive: true }); }
+  });
+
+  it('invalidates pending IM messages after rebind and retains non-ordinary inputs on the legacy path', async () => {
+    const db = connect(':memory:', true);
+    const source = 'im:dingtalk';
+    const message: IMMessageEvent = { channelName: 'dingtalk', contextId: 'bot', chatId: 'dm',
+      senderId: 'owner', messageId: 'old', text: 'hello', attachments: [], unsupported: [] };
+    let authority = 'previous';
+    const process = vi.fn(async (event: IMMessageEvent) => { event.delivery!.awaitPersistence(); event.delivery!.defer(); });
+    const ingress = createDurableImInbox({ source, channel: 'dingtalk',
+      binding: () => ({ contextId: 'bot', ownerId: 'owner', authority }), process,
+      isInteractionReply: event => event.text === 'answer' });
+    try {
+      expect(await ingress.admit({ ...message, senderId: 'stranger' })).toBe(false);
+      expect(await ingress.admit({ ...message, text: '！stop' })).toBe(false);
+      expect(await ingress.admit({ ...message, text: 'answer' })).toBe(false);
+      expect(await ingress.admit({ ...message, text: '/session' })).toBe(false);
+      expect(await ingress.admit(message)).toBe(true);
+      await ingress.restore();
+      authority = 'new';
+      process.mockClear();
+      await ingress.restore();
+      expect(process).not.toHaveBeenCalled();
+      expect(await getTaskInboxIngress().read(source, JSON.stringify(['bot', 'old']))).toMatchObject({ phase: 'settled', payload: '' });
+    } finally { ingress.close(); db.close(); }
+  });
+
+  it('recovers group media and quoted context without blocking unrelated lanes or replaying revoked grants', async () => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'durable-im-group-'));
+    const file = path.join(folder, 'test.sqlite');
+    let db = connect(file, true);
+    const source = 'im:discord';
+    const binding = { contextId: 'bot', ownerId: 'owner', authority: 'binding' };
+    const group: IMMessageEvent = { channelName: 'discord', contextId: 'bot', chatId: 'channel',
+      senderId: 'g/guild/channel', speaker: { id: 'owner', name: 'Owner', isOwner: true }, invoked: true,
+      messageId: 'group', text: 'hello', attachments: [{ kind: 'file', absPath: '/staging/example.txt',
+        originalName: 'example.txt', mimeType: 'text/plain' }], unsupported: [],
+      replyContext: { messageId: 'quoted', author: 'Owner', text: 'previous' } };
+    const dm: IMMessageEvent = { channelName: 'discord', contextId: 'bot', chatId: 'dm',
+      senderId: 'owner', messageId: 'dm', text: 'other lane', attachments: [], unsupported: [] };
+    let grant = 'grant-1', busy = true;
+    const process = vi.fn(async (event: IMMessageEvent) => {
+      event.delivery!.awaitPersistence();
+      if (event.speaker && busy) event.delivery!.defer();
+      else event.delivery!.accept();
+    });
+    const create = () => createDurableImInbox({ source, channel: 'discord', binding: () => binding, process,
+      groupAuthority: () => grant, isInteractionReply: () => false });
+    let inbox = create();
+    const key = (id: string) => JSON.stringify(['bot', id]);
+    try {
+      expect(await inbox.admit(group)).toBe(true);
+      expect(await inbox.admit({ ...group, messageId: 'second', text: '', attachments: [], replyContext: undefined })).toBe(true);
+      expect(await inbox.admit(dm)).toBe(true);
+      await inbox.restore();
+      await vi.waitFor(async () => expect(await getTaskInboxIngress().read(source, key('dm'))).toMatchObject({ phase: 'settled' }));
+      expect(process.mock.calls.some(([event]) => event.messageId === 'second')).toBe(false);
+      inbox.close(); db.close(); db = connect(file);
+      busy = false; process.mockClear(); inbox = create();
+      await inbox.restore();
+      expect(process.mock.calls.map(([event]) => event.messageId)).toEqual(['group', 'second']);
+      expect(process.mock.calls[0][0]).toMatchObject({ attachments: group.attachments, replyContext: group.replyContext });
+      expect(process.mock.calls[1][0]).toMatchObject({ invoked: true, text: '', attachments: [] });
+      busy = true;
+      expect(await inbox.admit({ ...group, messageId: 'revoked' })).toBe(true);
+      await inbox.restore();
+      grant = 'grant-2'; process.mockClear();
+      await inbox.restore();
+      expect(process).not.toHaveBeenCalled();
+      expect(await getTaskInboxIngress().read(source, key('revoked'))).toMatchObject({ phase: 'settled', payload: '' });
+    } finally { inbox.close(); db.close(); rmSync(folder, { force: true, recursive: true }); }
+  });
+
+  it('preserves Feishu thread routes and logical aliases through restart and scoped cancellation', async () => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'durable-im-thread-'));
+    const file = path.join(folder, 'test.sqlite');
+    let db = connect(file, true);
+    const source = 'im:feishu';
+    const binding = { contextId: 'bot', ownerId: 'owner', authority: 'binding' };
+    const dm: IMMessageEvent = { channelName: 'feishu', contextId: 'bot', chatId: 'dm', senderId: 'owner',
+      messageId: 'direct', text: 'direct input', attachments: [], unsupported: [] };
+    const thread: IMMessageEvent = { ...dm, messageId: 'thread-one', scopeKey: 'feishu-topic:root:thread:dm',
+      replyThread: { rootMessageId: 'root', threadId: 'thread', parentMessageId: 'parent' } };
+    const alias = { ...thread, inboxIdentity: 'feishu-logical:alias' };
+    let busy = true;
+    const process = vi.fn(async (event: IMMessageEvent) => {
+      event.delivery!.awaitPersistence();
+      if (event.replyThread && busy) event.delivery!.defer();
+      else event.delivery!.accept();
+    });
+    const onRetained = vi.fn();
+    const create = () => createDurableImInbox({ source, channel: 'feishu', binding: () => binding, process,
+      onRetained, isInteractionReply: () => false });
+    let inbox = create();
+    try {
+      expect(await inbox.admit({ ...thread, scopeKey: 'wrong' })).toBe(false);
+      expect(await inbox.admit(alias)).toBe(true);
+      expect(await inbox.admit({ ...alias, messageId: 'duplicate' })).toBe(true);
+      expect(await inbox.admit(dm)).toBe(true);
+      expect(onRetained).toHaveBeenCalledTimes(2);
+      await inbox.restore();
+      await vi.waitFor(async () => expect(await getTaskInboxIngress().read(source, JSON.stringify(['bot', 'direct']))).toMatchObject({ phase: 'settled' }));
+      expect(await inbox.cancelPending({ ...dm, text: '!stop' })).toBe(0);
+      inbox.close(); db.close(); db = connect(file);
+      busy = false; process.mockClear(); inbox = create();
+      await inbox.restore();
+      expect(process.mock.calls).toHaveLength(1);
+      expect(onRetained).toHaveBeenCalledTimes(2);
+      expect(process.mock.calls[0][0]).toMatchObject({ messageId: 'thread-one', scopeKey: thread.scopeKey, replyThread: thread.replyThread });
+    } finally { inbox.close(); db.close(); rmSync(folder, { force: true, recursive: true }); }
+  });
+
+  it('hands an external IM input to the existing receipt without copying its message', async () => {
+    const db = connect(':memory:', true);
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id) VALUES ('task'), ('other')");
+      const identity = { source: 'imessage:connection', messageId: 'guid', authority: 'current-binding' };
+      const first = await prepareImInputReceipt(identity, 'task', () => {});
+      expect(first.kind).toBe('ready');
+      if (first.kind !== 'ready') throw new Error('expected receipt');
+      const retry = await prepareImInputReceipt(identity, 'task', () => {});
+      expect(retry).toMatchObject({ kind: 'ready', clientId: first.clientId });
+      await first.beforeProviderStart();
+      if (retry.kind !== 'ready') throw new Error('expected retry');
+      await expect(retry.beforeProviderStart()).rejects.toThrow('reservation no longer current');
+      expect(await prepareImInputReceipt(identity, 'task', () => {})).toEqual({ kind: 'uncertain' });
+      db.sqlite.prepare('INSERT INTO messages(id,session_id,client_id,role,created_at) VALUES (?,?,?,?,?)').run('user-message','task',first.clientId,'user',5);
+      expect(await prepareImInputReceipt(identity, 'other', () => {})).toEqual({ kind: 'received' });
+      expect(await getTaskInboxIngress().read(identity.source, identity.messageId)).toMatchObject({ phase: 'settled', payload: '' });
+      await expect(prepareImInputReceipt({ ...identity, authority: 'rebound' }, 'task', () => {})).rejects.toThrow('authority changed');
+    } finally { db.close(); }
+  });
+
+  it('releases an explicitly rejected IM input but not an unknown provider outcome', async () => {
+    const db = connect(':memory:', true);
+    try {
+      const identity = { source: 'imessage:connection', messageId: 'rejected', authority: 'current-binding' };
+      const first = await prepareImInputReceipt(identity, 'task', () => {});
+      if (first.kind !== 'ready') throw new Error('expected ready');
+      await first.beforeProviderStart();
+      expect(await prepareImInputReceipt(identity, 'task', () => {})).toEqual({ kind: 'uncertain' });
+      await first.notDispatched!();
+      expect(db.sqlite.prepare("SELECT target_session_id,target_client_id FROM agent_input_queue_snapshots WHERE source=? AND message_id=?").get(identity.source, identity.messageId))
+        .toEqual({ target_session_id: null, target_client_id: null });
+      const rerouted = await prepareImInputReceipt(identity, 'replacement', () => {});
+      expect(rerouted).toMatchObject({ kind: 'ready', clientId: first.clientId });
+      await expect(first.beforeProviderStart()).rejects.toThrow('reservation no longer current');
+      if (rerouted.kind !== 'ready') throw new Error('expected ready');
+      await rerouted.beforeProviderStart();
+      expect(db.sqlite.prepare("SELECT target_session_id,target_client_id FROM agent_input_queue_snapshots WHERE source=? AND message_id=?").get(identity.source, identity.messageId))
+        .toEqual({ target_session_id: 'replacement', target_client_id: first.clientId });
+      expect(await prepareImInputReceipt(identity, 'replacement', () => {})).toEqual({ kind: 'uncertain' });
+    } finally { db.close(); }
+  });
+
+  it('does not claim a cancelled entry or change another source authority', async () => {
+    const db = connect(':memory:', true);
+    try {
+      const inbox = getTaskInboxIngress();
+      const row = await inbox.retain('hook:a', 'request', 'binding-a', 'payload');
+      const other = await inbox.retain('hook:b', 'request', 'binding-b', 'payload');
+      await inbox.settle(row.source, row.messageId, 'incorrect-binding');
+      expect(await inbox.pending(row.source)).toEqual([row]);
+      await inbox.settle(row.source, row.messageId, row.authority);
+      expect(await inbox.claim(row, () => {})).toBe(false);
+      expect(await inbox.pending(other.source)).toEqual([other]);
+    } finally { db.close(); }
+  });
+});
+

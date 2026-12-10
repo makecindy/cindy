@@ -1171,7 +1171,7 @@ describe('sendToSession ordering', () => {
 
 function extractSendToSessionSource(): string {
   const block = source.match(
-    /async function sendToSessionInternal\([\s\S]*?\n  const welcomeDispatchReceipts/,
+    /async function sendToSessionInternal\([\s\S]*?\n  const dispatchBotSessionMessage/,
   )?.[0];
   expect(block).toBeTruthy();
   if (!block) throw new Error('sendToSessionInternal source block not found');

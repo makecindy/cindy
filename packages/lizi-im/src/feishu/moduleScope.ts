@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
-import type { IMHost } from '../types.js';
+import type { IMHost, IMMessageEvent } from '../types.js';
 import { defaultLogger, type Logger } from '../logger.js';
 import { FeishuEventBus } from './events.js';
 
@@ -24,6 +24,7 @@ export interface FeishuScope {
   readonly redactRestErrors?: boolean;
   readonly events: FeishuEventBus;
   readonly slots: Map<symbol, unknown>;
+  admitInbound?: (event: IMMessageEvent) => Promise<boolean>;
 }
 
 const als = new AsyncLocalStorage<FeishuScope>();

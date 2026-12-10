@@ -1,0 +1,91 @@
+CREATE TABLE `__new_agent_input_queue_snapshots` (
+	`session_id` text,
+	`payload` text NOT NULL,
+	`updated_at` integer NOT NULL,
+	`source` text,
+	`message_id` text,
+	`authority` text,
+	`phase` text,
+	`target_session_id` text,
+	`target_client_id` text,
+	FOREIGN KEY (`session_id`) REFERENCES `sessions`(`id`) ON UPDATE no action ON DELETE cascade,
+	CONSTRAINT "task_inbox_owner_check" CHECK((
+    "__new_agent_input_queue_snapshots"."session_id" IS NOT NULL AND "__new_agent_input_queue_snapshots"."source" IS NULL AND "__new_agent_input_queue_snapshots"."message_id" IS NULL AND "__new_agent_input_queue_snapshots"."authority" IS NULL AND "__new_agent_input_queue_snapshots"."phase" IS NULL AND "__new_agent_input_queue_snapshots"."target_session_id" IS NULL AND "__new_agent_input_queue_snapshots"."target_client_id" IS NULL
+  ) OR (
+    "__new_agent_input_queue_snapshots"."session_id" IS NULL AND "__new_agent_input_queue_snapshots"."source" IS NOT NULL AND "__new_agent_input_queue_snapshots"."message_id" IS NOT NULL AND "__new_agent_input_queue_snapshots"."authority" IS NOT NULL AND "__new_agent_input_queue_snapshots"."phase" IS NOT NULL
+    AND "__new_agent_input_queue_snapshots"."phase" IN ('pending', 'claimed', 'settled')
+    AND (("__new_agent_input_queue_snapshots"."target_session_id" IS NULL AND "__new_agent_input_queue_snapshots"."target_client_id" IS NULL) OR ("__new_agent_input_queue_snapshots"."phase" <> 'pending' AND "__new_agent_input_queue_snapshots"."target_session_id" IS NOT NULL AND "__new_agent_input_queue_snapshots"."target_client_id" IS NOT NULL))
+  ))
+);
+--> statement-breakpoint
+INSERT INTO `__new_agent_input_queue_snapshots`("session_id", "payload", "updated_at") SELECT "session_id", "payload", "updated_at" FROM `agent_input_queue_snapshots`;--> statement-breakpoint
+DROP TABLE `agent_input_queue_snapshots`;--> statement-breakpoint
+ALTER TABLE `__new_agent_input_queue_snapshots` RENAME TO `agent_input_queue_snapshots`;--> statement-breakpoint
+CREATE UNIQUE INDEX `agent_input_queue_snapshots_session_idx` ON `agent_input_queue_snapshots` (`session_id`);--> statement-breakpoint
+CREATE UNIQUE INDEX `task_inbox_ingress_key_idx` ON `agent_input_queue_snapshots` (`source`,`message_id`);--> statement-breakpoint
+CREATE INDEX `task_inbox_ingress_pending_idx` ON `agent_input_queue_snapshots` (`source`,`phase`,`updated_at`);--> statement-breakpoint
+CREATE UNIQUE INDEX `task_inbox_receipt_idx` ON `agent_input_queue_snapshots` (`target_session_id`,`target_client_id`);
+--> statement-breakpoint
+CREATE TRIGGER `task_inbox_snapshot_admit_insert` AFTER INSERT ON `agent_input_queue_snapshots`
+WHEN NEW.session_id IS NOT NULL AND EXISTS (
+  SELECT 1 FROM agent_input_queue_snapshots WHERE target_session_id = NEW.session_id AND phase = 'claimed'
+)
+BEGIN
+  UPDATE agent_input_queue_snapshots SET phase = 'settled', payload = '[]'
+  WHERE target_session_id = NEW.session_id AND phase = 'claimed' AND target_client_id IN (
+    WITH candidates(item) AS (
+      SELECT CASE WHEN json_extract(value, '$.type') = 'unsent-input'
+        AND json_type(value, '$.item') = 'object'
+        AND json_type(value, '$.generation') = 'text'
+        AND length(json_extract(value, '$.generation')) BETWEEN 1 AND 64
+        AND (SELECT count(*) FROM json_each(value)) = 3
+        THEN json_extract(value, '$.item') ELSE value END
+      FROM json_each(CASE WHEN json_valid(NEW.payload) AND json_type(CASE WHEN json_valid(NEW.payload) THEN NEW.payload ELSE '[]' END) = 'array' THEN NEW.payload ELSE '[]' END)
+      WHERE type = 'object'
+    ), admitted(item) AS (
+      SELECT item FROM candidates WHERE json_type(item, '$.clientId') = 'text'
+        AND length(json_extract(item, '$.clientId')) > 0
+        AND json_type(item, '$.text') = 'text'
+        AND json_type(item, '$.persistedContent') = 'text'
+        AND json_type(item, '$.chatMessage') IN ('object', 'array')
+        AND json_type(item, '$.createOpts') = 'object'
+        AND json_extract(item, '$.createOpts.agentKind') IN ('claude-code', 'codex', 'pi')
+    )
+    SELECT json_extract(item, '$.clientId') FROM admitted
+    UNION ALL
+    SELECT aliases.value FROM admitted, json_each(item, '$.mergedDeliveryClientIds') AS aliases
+    WHERE aliases.type = 'text' AND json_type(item, '$.mergedDeliveryClientIds') = 'array'
+  );
+END;
+--> statement-breakpoint
+CREATE TRIGGER `task_inbox_snapshot_admit_update` AFTER UPDATE OF payload ON `agent_input_queue_snapshots`
+WHEN NEW.session_id IS NOT NULL AND EXISTS (
+  SELECT 1 FROM agent_input_queue_snapshots WHERE target_session_id = NEW.session_id AND phase = 'claimed'
+)
+BEGIN
+  UPDATE agent_input_queue_snapshots SET phase = 'settled', payload = '[]'
+  WHERE target_session_id = NEW.session_id AND phase = 'claimed' AND target_client_id IN (
+    WITH candidates(item) AS (
+      SELECT CASE WHEN json_extract(value, '$.type') = 'unsent-input'
+        AND json_type(value, '$.item') = 'object'
+        AND json_type(value, '$.generation') = 'text'
+        AND length(json_extract(value, '$.generation')) BETWEEN 1 AND 64
+        AND (SELECT count(*) FROM json_each(value)) = 3
+        THEN json_extract(value, '$.item') ELSE value END
+      FROM json_each(CASE WHEN json_valid(NEW.payload) AND json_type(CASE WHEN json_valid(NEW.payload) THEN NEW.payload ELSE '[]' END) = 'array' THEN NEW.payload ELSE '[]' END)
+      WHERE type = 'object'
+    ), admitted(item) AS (
+      SELECT item FROM candidates WHERE json_type(item, '$.clientId') = 'text'
+        AND length(json_extract(item, '$.clientId')) > 0
+        AND json_type(item, '$.text') = 'text'
+        AND json_type(item, '$.persistedContent') = 'text'
+        AND json_type(item, '$.chatMessage') IN ('object', 'array')
+        AND json_type(item, '$.createOpts') = 'object'
+        AND json_extract(item, '$.createOpts.agentKind') IN ('claude-code', 'codex', 'pi')
+    )
+    SELECT json_extract(item, '$.clientId') FROM admitted
+    UNION ALL
+    SELECT aliases.value FROM admitted, json_each(item, '$.mergedDeliveryClientIds') AS aliases
+    WHERE aliases.type = 'text' AND json_type(item, '$.mergedDeliveryClientIds') = 'array'
+  );
+END;

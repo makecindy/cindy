@@ -13,10 +13,13 @@ export function imQuestionRespondent(event: Pick<Reply, 'speaker' | 'senderId'>)
 type Pending = { code: string; lane: string; respondent: string; scope?: string;
   messages: Set<string>; current(): boolean; answer(text: string): Promise<boolean> };
 const pending = new WeakMap<TextChannelIM, Set<Pending>>();
+const codedQuestionReply = /^\[?(Q[0-9a-f]{8})\]?\s+([\s\S]+)$/i;
+export function isExplicitImQuestionReply(text: string): boolean { return codedQuestionReply.test(text.trim()); }
+
 export function findImQuestionReply(im: TextChannelIM, event: Reply): (() => Promise<boolean>) | undefined {
   if (/^\s*[!/]/.test(event.text)) return;
   for (const entry of pending.get(im) ?? []) {
-    const coded = event.text.trim().match(/^\[?(Q[0-9a-f]{8})\]?\s+([\s\S]+)$/i);
+    const coded = event.text.trim().match(codedQuestionReply);
     const quoted = event.replyContext?.messageId && entry.messages.has(event.replyContext.messageId);
     if (!quoted && coded?.[1].toLowerCase() !== entry.code.toLowerCase()) continue;
     if (event.senderId !== entry.lane || imQuestionRespondent(event) !== entry.respondent

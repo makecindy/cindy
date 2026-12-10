@@ -811,6 +811,21 @@ test('removing a scheduled queue row notifies the runner once and never starts t
   assert.equal(h.persisted.some(row => row.clientId === result.clientId), false);
 });
 
+test('scheduler admission does not duplicate the scheduler run in the ordinary queue snapshot', async t => {
+  t = lifoCleanup(t);
+  const snapshots = [];
+  const h = createHarness({ persistQueueSnapshot: async (_id, items) => { snapshots.push(items); } });
+  t.after(() => h.queue.dispose());
+  await enqueue(h, 'scheduled-task', { clientId: 'user', text: 'user input' });
+  const accepted = t.mock.fn();
+  const receipt = await h.queue.schedulerQueue().enqueuePrompt(scheduledInput({ onAccepted: accepted }));
+  assert.ok(receipt.clientId);
+  assert.equal(h.queue.projection('scheduled-task').pendingQueue.some(item => item.clientId === receipt.clientId), true);
+  assert.ok(snapshots.length);
+  assert.equal(snapshots.flat().some(item => item.clientId === receipt.clientId), false);
+  assert.equal(accepted.mock.callCount(), 0);
+});
+
 test('scheduler preparation failure reaches the runner before any model or user-row write', async t => {
   t = lifoCleanup(t);
   const h = createHarness(); t.after(() => h.queue.dispose());

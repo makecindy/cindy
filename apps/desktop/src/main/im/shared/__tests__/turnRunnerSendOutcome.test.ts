@@ -1,3 +1,4 @@
+import { notifyTaskInboxAvailability } from '../../../maker-ipc/task-event-inbox.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -3098,7 +3099,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     expect(loggedPayload).not.toContain('ou_sensitive_openid');
   });
 
-  it('queues a SESSION_RUNNING race silently and retries via the backoff timer (no error reply, no raw text leak)', async () => {
+  it.each(['timer', 'signal'] as const)('queues a SESSION_RUNNING race silently and retries via %s (no error reply, no raw text leak)', async (wake) => {
     vi.useFakeTimers();
     try {
       const err = new Error('SESSION_RUNNING: PROMPT_SECRET TOKEN_VALUE file body') as Error & {
@@ -3120,7 +3121,12 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       expect(h.send).toHaveBeenCalledTimes(1);
       expect(mocks.persistUserMessage).not.toHaveBeenCalled();
 
-      await vi.advanceTimersByTimeAsync(600);
+      if (wake === 'signal') {
+        notifyTaskInboxAvailability(h.session.id);
+        await vi.advanceTimersByTimeAsync(1);
+      } else {
+        await vi.advanceTimersByTimeAsync(600);
+      }
       expect(h.send).toHaveBeenCalledTimes(2);
       expect(mocks.persistUserMessage).toHaveBeenCalledTimes(1);
 
@@ -3128,6 +3134,74 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       await vi.runOnlyPendingTimersAsync();
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('does not wake a pending IM message while the previous turn is still delivering its final reply', async () => {
+    vi.useFakeTimers();
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    const h = setupSession(async () => ({ accepted: true }));
+    const localRunner = createTurnRunner({
+      ...fakeAdapter,
+      output: {
+        kind: 'rich-card',
+        im: mocks.feishuIm as unknown as ChannelIM,
+        commitFinal: async () => {
+          entered.resolve();
+          await release.promise;
+        },
+      },
+    }, fakeRepo, fakeCards);
+    const send = (userMessageId: string) => localRunner.runAgentTurn({
+      botContextId: 'cli_test_bot', userId: 'ou_user',
+      userMessageId, text: userMessageId, attachments: [],
+    });
+    try {
+      await send('first');
+      await send('second');
+      expect(h.send).toHaveBeenCalledTimes(1);
+      h.emit({ type: 'done', data: {} });
+      await entered.promise;
+      notifyTaskInboxAvailability(h.session.id);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(h.send).toHaveBeenCalledTimes(1);
+      release.resolve();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(h.send).toHaveBeenCalledTimes(2);
+      h.emit({ type: 'done', data: {} });
+      await vi.advanceTimersByTimeAsync(1);
+    } finally {
+      release.resolve();
+      await localRunner.disposeAllSessions();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the first message ahead of a later arrival when its in-flight send returns SESSION_RUNNING', async () => {
+    const release = deferred<void>();
+    const h = setupSession(async () => ({ accepted: true }));
+    h.send.mockImplementationOnce(async () => {
+      await release.promise;
+      throw Object.assign(new Error('SESSION_RUNNING'), { code: 'SESSION_RUNNING' });
+    });
+    const { turnPromise } = await startDefaultTurn(vi.fn(), { userMessageId: 'first', text: 'first', agentText: 'first' });
+    try {
+      await waitForAssertion(() => expect(h.send).toHaveBeenCalledTimes(1));
+      await runDefaultTurn(vi.fn(), { userMessageId: 'second', text: 'second', agentText: 'second' });
+      expect(h.send).toHaveBeenCalledTimes(1);
+      release.resolve();
+      await turnPromise;
+      notifyTaskInboxAvailability(h.session.id);
+      await waitForAssertion(() => expect(h.send).toHaveBeenCalledTimes(2));
+      expect(h.send.mock.calls[1]?.[0]).toMatchObject({ content: 'first' });
+      h.emit({ type: 'done', data: {} });
+      await waitForAssertion(() => expect(h.send).toHaveBeenCalledTimes(3));
+      expect(h.send.mock.calls[2]?.[0]).toMatchObject({ content: 'second' });
+      h.emit({ type: 'done', data: {} });
+      await flushMicrotasks();
+    } finally {
+      release.resolve();
     }
   });
 
@@ -3553,6 +3627,70 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       kind: 'done',
       text: 'durable answer',
     });
+  });
+
+  it('uses the durable source input ID for the provider-accepted transcript', async () => {
+    const h = setupSession(async () => ({ accepted: true }));
+    const claim = vi.fn(async () => undefined);
+    const prepareInputReceipt = vi.fn(async () => ({ kind: 'ready' as const, clientId: 'durable-im-id', beforeProviderStart: claim }));
+    mocks.persistUserMessage.mockResolvedValue({ clientId: 'durable-im-id' });
+    const dispatch = await getRunner().dispatchAgentTurn({
+      botContextId: 'cli_test_bot', userId: 'ou_user', userMessageId: 'source-guid',
+      text: 'durable input', attachments: [], queueMode: 'external', beforeProviderStart: async () => {}, prepareInputReceipt,
+    });
+    expect(dispatch.kind).toBe('accepted');
+    expect(prepareInputReceipt).toHaveBeenCalledWith('feishu-session');
+    expect(claim).toHaveBeenCalledOnce();
+    expect(mocks.persistUserMessage).toHaveBeenCalledWith(expect.objectContaining({ inputClientId: 'durable-im-id', acceptInboxInput: true }));
+    expect(mocks.persistUserMessage.mock.invocationCallOrder[0]).toBeGreaterThan(claim.mock.invocationCallOrder[0]);
+    h.emit({ type: 'done', data: {} });
+    if (dispatch.kind === 'accepted') await dispatch.terminal;
+  });
+
+  it('persists the stable ID of a source that already owns a durable input', async () => {
+    const h = setupSession(async () => ({ accepted: true }));
+    mocks.persistUserMessage.mockResolvedValue({ clientId: 'durable-source-id' });
+    const dispatch = await getRunner().dispatchAgentTurn({
+      botContextId: 'cli_test_bot', userId: 'ou_user', userMessageId: 'durable-source-id',
+      text: 'durable input', attachments: [], queueMode: 'external', inputClientId: 'durable-source-id', beforeProviderStart: async () => {},
+    });
+    expect(dispatch.kind).toBe('accepted');
+    expect(mocks.persistUserMessage).toHaveBeenCalledWith(expect.objectContaining({ inputClientId: 'durable-source-id' }));
+    h.emit({ type: 'done', data: {} });
+    if (dispatch.kind === 'accepted') await dispatch.terminal;
+  });
+
+  it('releases the receipt only on a confirmed provider rejection before dispatch', async () => {
+    const h = setupSession(async () => ({ accepted: false, reason: 'provider-rejected-before-dispatch' }));
+    h.send.mockImplementation(async (_message, opts) => {
+      await opts?.afterTurnReserved?.();
+      await opts?.beforeProviderStart?.();
+      return { accepted: false, reason: 'provider-rejected-before-dispatch' };
+    });
+    const notDispatched = vi.fn(async () => undefined);
+    const claim = vi.fn(async () => undefined);
+    const dispatch = await getRunner().dispatchAgentTurn({
+      botContextId: 'cli_test_bot', userId: 'ou_user', userMessageId: 'source-guid',
+      text: 'durable input', attachments: [], queueMode: 'external', beforeProviderStart: async () => {},
+      prepareInputReceipt: async () => ({ kind: 'ready', clientId: 'durable-im-id', beforeProviderStart: claim,
+        notDispatched }),
+    });
+    expect(dispatch.kind).toBe('rejected');
+    expect(claim).toHaveBeenCalledOnce();
+    expect(notDispatched).toHaveBeenCalledOnce();
+  });
+
+  it.each(['received', 'uncertain'] as const)('does not invoke the provider for a %s durable source receipt', async kind => {
+    setupSession(async () => ({ accepted: true }));
+    const beforeProviderStart = vi.fn(async () => undefined);
+    const dispatch = await getRunner().dispatchAgentTurn({
+      botContextId: 'cli_test_bot', userId: 'ou_user', userMessageId: 'source-guid',
+      text: 'durable input', attachments: [], queueMode: 'external', beforeProviderStart,
+      prepareInputReceipt: async () => ({ kind }),
+    });
+    expect(dispatch).toMatchObject(kind === 'received' ? { kind: 'rejected', reason: 'aborted' } : { kind: 'busy', reason: 'receipt_uncertain' });
+    expect(beforeProviderStart).not.toHaveBeenCalled();
+    expect(mocks.persistUserMessage).not.toHaveBeenCalled();
   });
 
   it('reports the attached Desktop route only after provider startup is accepted', async () => {

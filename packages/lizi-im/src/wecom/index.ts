@@ -181,7 +181,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
   private readonly pendingFrames = new Map<string, PendingFrame[]>();
   private readonly pendingResponses = new Map<string, PendingResponse[]>();
   private readonly activeStreams = new Map<string, ActiveStreamState>();
-  private readonly outboundTurns = new Map<OutboundTurnToken, { userId: string; claimed: boolean }>();
+  private readonly outboundTurns = new Map<OutboundTurnToken, { userId: string; claimed: boolean; inputMessageId?: string }>();
   private readonly cardRegistry = new Map<string, CardRecord>();
   private readonly inboundTails = new Map<string, Promise<void>>();
   private readonly seenMessageIds = new Set<string>();
@@ -574,9 +574,9 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     return this.status;
   }
 
-  beginOutboundTurn(userId: string): OutboundTurnToken {
+  beginOutboundTurn(userId: string, inputMessageId?: string): OutboundTurnToken {
     const token = `turn:${randomUUID()}`;
-    this.outboundTurns.set(token, { userId, claimed: false });
+    this.outboundTurns.set(token, { userId, claimed: false, inputMessageId });
     return token;
   }
 
@@ -719,7 +719,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
           (activeTurn) => activeTurn.userId === userId,
         );
     if (turn && claimFrame) turn.claimed = true;
-    const frame = claimFrame && !opts?.activeOnly ? this.claimOldestFrame(userId) : null;
+    const frame = claimFrame && !opts?.activeOnly ? this.claimOldestFrame(userId, turn?.inputMessageId) : null;
     const streamId = randomUUID();
     const initialText = initial?.trim()
       ? stripXdtForStreaming(initial.trim())
@@ -1837,6 +1837,13 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     ) {
       return;
     }
+    try {
+      if (this.hasInboundAdmission && await this.admitInbound(event)) return;
+    } catch (error) {
+      this.seenMessageIds.delete(body.msgid);
+      this.updateFrameQueue(lane, this.liveFrames(lane).filter(item => item.frame !== frame));
+      throw error;
+    }
     for (const handler of this.messageHandlers) handler(event);
   }
 
@@ -2111,9 +2118,10 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     return found;
   }
 
-  private claimOldestFrame(lane: string): WecomFrame | null {
+  private claimOldestFrame(lane: string, inputMessageId?: string): WecomFrame | null {
     const queue = this.liveFrames(lane);
-    const found = queue.shift()?.frame ?? null;
+    const index = inputMessageId === undefined ? 0 : queue.findIndex(item => item.frame.body?.msgid === inputMessageId);
+    const found = index >= 0 ? queue.splice(index, 1)[0]?.frame ?? null : null;
     this.updateFrameQueue(lane, queue);
     return found;
   }

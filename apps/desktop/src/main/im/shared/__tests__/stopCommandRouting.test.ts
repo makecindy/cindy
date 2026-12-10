@@ -151,6 +151,14 @@ describe('messageHandler !stop routing', () => {
     wire(true);
   });
 
+  it('consumes an explicit reply to an expired question without starting a model turn', async () => {
+    const accept = vi.fn();
+    deliver(makeEvent({ text: '[Qdeadbeef] yes', delivery: { accept, awaitPersistence: vi.fn(), defer: vi.fn() } }));
+    await vi.waitFor(() => expect(accept).toHaveBeenCalledTimes(1));
+    expect(runAgentTurn).not.toHaveBeenCalled();
+    expect(handleSlashCommand).not.toHaveBeenCalled();
+  });
+
   it('routes topic !stop to the original session even while /ctr is open elsewhere', async () => {
     wire(false, 'original-session');
     enterControl('bot-ctx', 'U123456789');

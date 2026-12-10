@@ -10,10 +10,70 @@ import type { SharedPermission } from '../../../maker-ipc/sharedPermission';
 import { beginInteractionRoute, installDesktopInteractionHandler, requestHostInteraction } from '../../../maker-ipc/interactionRouter';
 import type { ImChannelAdapter } from '../../shared/types';
 import { wireIMessageOrchestrator } from '../adapter';
+import { authorizedIMessageRoute, readBotImConnection } from '../../shared/botImConnectionStore';
+import { prepareImInputReceipt } from '../../shared/inputReceipt';
 
 vi.mock('../../shared/orchestrator', () => ({ createImOrchestrator: (adapter: ImChannelAdapter) => adapter }));
 vi.mock('../../shared/channelGroupWindow', () => ({ IMESSAGE_GROUP_WINDOW: { record: vi.fn(), buildContextPrefix: vi.fn() }, sanitizeGroupWindowName: (name: string) => name }));
-vi.mock('../../shared/botImConnectionStore', () => ({ readBotImConnection: vi.fn() }));
+vi.mock('../../shared/botImConnectionStore', () => ({ readBotImConnection: vi.fn(), authorizedIMessageRoute: vi.fn() }));
+vi.mock('../../shared/inputReceipt', () => ({ prepareImInputReceipt: vi.fn() }));
+
+it('uses the current durable transport binding for receipt admission and refuses a replaced binding', async () => {
+  const record = { id: 'connection', channel: 'imessage' as const, botId: 'bot', createdAt: 1, botContextId: 'context' };
+  vi.mocked(readBotImConnection).mockReturnValue(record);
+  const transport = { getOwnerUserId: () => 'owner', isGroup: () => false, botContextId: 'context', connectedOrigin: 'http://localhost:1234' };
+  const adapter = wireIMessageOrchestrator(transport as never, {} as never,
+    { instanceKey: 'imessage', connectionId: record.id, companionBotId: record.botId }) as unknown as ImChannelAdapter;
+  const delivery = { awaitPersistence: vi.fn(), accept: vi.fn(), defer: vi.fn(), isCancelled: () => false };
+  const event: IMMessageEvent = { channelName: 'imessage', contextId: 'context', senderId: 'owner', chatId: 'owner', messageId: 'guid',
+    text: 'hello', speaker: { id: 'owner', name: 'Owner', isOwner: true }, attachments: [], unsupported: [], delivery };
+  let assertAuthorized!: () => void;
+  vi.mocked(prepareImInputReceipt).mockImplementation(async (_identity, _session, check) => {
+    assertAuthorized = check; check(); return { kind: 'received' };
+  });
+  try {
+    expect(await adapter.prepareInputReceipt!(event, 'task')).toEqual({ kind: 'received' });
+    expect(prepareImInputReceipt).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'guid', authority: expect.stringContaining('connection') }), 'task', expect.any(Function));
+    expect(delivery.awaitPersistence).toHaveBeenCalled();
+    vi.mocked(readBotImConnection).mockReturnValue({ ...record, createdAt: 2 });
+    expect(assertAuthorized).toThrow('authority changed');
+    expect(await adapter.prepareInputReceipt!({ ...event, speaker: { ...event.speaker!, isOwner: false } }, 'task')).toBeUndefined();
+  } finally {
+    vi.mocked(readBotImConnection).mockReset();
+    vi.mocked(prepareImInputReceipt).mockReset();
+  }
+});
+
+it('shares the durable receipt for an owner group only while its delegated route is current', async () => {
+  const route = { botId: 'delegate', revision: 'one', authorization: 'grant', replyMode: 'mention' as const };
+  const record = { id: 'connection', channel: 'imessage' as const, botId: 'bot', createdAt: 1, botContextId: 'context', iMessageGroupRoutes: { group: route } };
+  vi.mocked(readBotImConnection).mockReturnValue(record);
+  vi.mocked(authorizedIMessageRoute).mockImplementation((current, chat, grant) => {
+    const candidate = current?.iMessageGroupRoutes?.[chat];
+    return candidate?.authorization === grant ? candidate : undefined;
+  });
+  const transport = { getOwnerUserId: () => 'owner', isGroup: () => true, groupAuthorization: () => 'grant', botContextId: 'context', connectedOrigin: 'http://localhost:1234' };
+  const adapter = wireIMessageOrchestrator(transport as never, {} as never,
+    { instanceKey: 'imessage', connectionId: record.id, companionBotId: record.botId }) as unknown as ImChannelAdapter;
+  const event: IMMessageEvent = { channelName: 'imessage', contextId: 'context', senderId: 'group', chatId: 'group', messageId: 'guid',
+    text: 'hello', speaker: { id: 'owner-address', name: 'Owner', isOwner: true }, attachments: [], unsupported: [],
+    delivery: { awaitPersistence: vi.fn(), accept: vi.fn(), defer: vi.fn(), isCancelled: () => false } };
+  let assertAuthorized!: () => void;
+  vi.mocked(prepareImInputReceipt).mockImplementation(async (_identity, _session, check) => { assertAuthorized = check; check(); return { kind: 'received' }; });
+  try {
+    expect(await adapter.prepareInputReceipt!(event, 'task')).toEqual({ kind: 'received' });
+    expect(prepareImInputReceipt).toHaveBeenCalledWith(expect.objectContaining({ authority: expect.stringContaining('delegate') }), 'task', expect.any(Function));
+    expect(await adapter.prepareInputReceipt!({ ...event, protectedContent: true }, 'task')).toBeUndefined();
+    vi.mocked(readBotImConnection).mockReturnValue({ ...record, iMessageGroupRoutes: { group: { ...route, revision: 'two' } } });
+    expect(assertAuthorized).toThrow('authority changed');
+    vi.mocked(readBotImConnection).mockReturnValue({ ...record, iMessageGroupRoutes: {} });
+    expect(await adapter.prepareInputReceipt!(event, 'task')).toBeUndefined();
+  } finally {
+    vi.mocked(readBotImConnection).mockReset();
+    vi.mocked(authorizedIMessageRoute).mockReset();
+    vi.mocked(prepareImInputReceipt).mockReset();
+  }
+});
 
 it('passes selected iMessage media as model input on group mentions and inline DM replies', async () => {
   const { IMESSAGE_GROUP_WINDOW } = await import('../../shared/channelGroupWindow');

@@ -1,8 +1,11 @@
+import { hookInboxTicket, readHookInput, serializeHookInput, reconcileClaimedHookInput, recoverUnstartedHookInput } from './inbox.js';
+import type { InboxDeliveryReader, InboxIngressRecord, TaskInboxIngress } from '../localDb/taskInboxIngress.js';
 import { registerOfficialBoundTasks, registerScheduledOfficial, FEISHU_CARD_REPLY_FEATURE, createCardReplySender, createOfficialCardRequests, registerOfficialCardRoute } from './taskCards.js';
 import { receiveTaskCard, type CardCaller } from '../im/feishu/taskCards.js';
 import { HOOK_FEATURE_FEISHU_BOUND_CARD, HOOK_FEATURE_FEISHU_CARDS, makeFeishuCardReceipt } from '@cindy/slack-hook-protocol';
 
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { HOOK_STATUS_REACTIONS } from './statusReactions.js';
 
 import {
@@ -178,6 +181,8 @@ export interface HookControlManagerDeps {
   bindPendingTimeoutMs?: number;
   installWaitTimeoutMs?: number;
   dispatcher?: HookDispatcher;
+  durableInbox?: () => TaskInboxIngress;
+  readInboxDeliveryReceipt?: InboxDeliveryReader;
   listAgentModels?: () => AgentModelSource[] | Promise<AgentModelSource[]>;
   listRecentSessions?: () => QuerySessionEntry[] | Promise<QuerySessionEntry[]>;
   syncProjectWorkspaces?: () => Promise<void>;
@@ -862,6 +867,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
   >();
   let serverFeatures: string[] = [];
   let serverWelcomeReceived = false;
+  let slackInboxBindingConfirmed = false;
   let slackToolProviderEnabled = false;
   let disposed = false;
   let accountActive = accountInitiallyActive ?? true;
@@ -2124,10 +2130,75 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     return { assertCurrent, sendReply };
   }
 
+  const inboxOwner = randomUUID();
+
+  async function recoverClaimed(inbox: TaskInboxIngress, row: InboxIngressRecord, assertAuthorized: () => void): Promise<InboxIngressRecord | undefined> {
+    if (readHookInput(row.payload)?.reservation?.owner === inboxOwner) return;
+    if (deps.readInboxDeliveryReceipt && await reconcileClaimedHookInput(inbox, row, deps.readInboxDeliveryReceipt, assertAuthorized)) return;
+    return recoverUnstartedHookInput(inbox, row, inboxOwner, assertAuthorized);
+  }
+
+  function inboxAuthority(provider: HookProvider, payload: Extract<HookMessage, { type: 'task.dispatch' }>['payload']): string | undefined {
+    const lane = neutralLaneFor(provider);
+    if (provider === 'slack') {
+      if (!slackInboxBindingConfirmed || !store.get().enabled) return;
+      const teams = activeBindings();
+      const teamId = payload.source?.teamId ?? (teams.length === 1 ? teams[0].teamId : undefined);
+      if (teamId && pendingSlackUnlinks.has(teamId)) return;
+      const team = teams.find(b => b.teamId === teamId);
+      const principalId = team?.slackUserId ?? (!serverMultiTeam() && binding?.state === 'confirmed' ? binding.slackUserId : null);
+      // Old servers prove only the current principal, not that a binding survived a restart.
+      // Retain on authenticated transport delivery; never passively replay this authority.
+      if (principalId) return JSON.stringify(['transport-only', provider, teamId ?? null, principalId]);
+      return;
+    }
+    if (!lane || !lane.config.isEnabled() || lane.awaitingStateSnapshot || lane.bindRequest?.kind === 'revoke') return;
+    const feishu = provider === 'feishu' ? feishuLaneIdentityOf(payload.externalKey) : null;
+    const discord = provider === 'discord' ? discordLaneIdentityOf(payload.externalKey) : null;
+    const group = provider === 'telegram' ? groupLaneOf(payload.externalKey) : null;
+    const telegram = provider === 'telegram' ? payload.externalKey.split(':') : null;
+    const matched = confirmedLaneBindings(lane).find(b => (!feishu || b.scopeId === feishu.appId && b.principalId === feishu.openId)
+      && (!discord || b.scopeId === discord.appId && b.principalId === discord.userId)
+      && (!telegram || b.scopeId === telegram[2] && b.principalId === (group?.principalId ?? telegram[3])));
+    if (matched?.principalId && matched.scopeId) return matched.bindingId
+      ? JSON.stringify([provider, matched.bindingId, matched.scopeId, matched.principalId])
+      : JSON.stringify(['transport-only', provider, matched.scopeId, matched.principalId]);
+  }
+
+  function inboxTransport(provider: HookProvider): HookTransport | null {
+    return provider === 'slack' ? transport : (neutralLaneFor(provider)?.transport ?? null);
+  }
+
+  function restoreInbox(provider: HookProvider, send: (m: HookMessage) => boolean): void {
+    if (!deps.durableInbox || !accountActive || disposed) return;
+    const generation = accountGeneration;
+    const source = dispatchId(provider);
+    const connection = inboxTransport(provider);
+    trackAccountOp((async () => {
+      const inbox = deps.durableInbox!();
+      for (let row of await inbox.pending(source, true)) {
+        if (disposed || !accountActive || generation !== accountGeneration || inboxTransport(provider) !== connection || dispatchId(provider) !== source) return;
+        if (row.authority.startsWith('["transport-only",')) continue;
+        const input = readHookInput(row.payload);
+        if (!input || input.frame.payload.requestId !== row.messageId || row.authority !== inboxAuthority(provider, input.frame.payload)) continue;
+        if (row.phase === 'claimed') {
+          const restored = await recoverClaimed(inbox, row, () => {
+            if (disposed || !accountActive || generation !== accountGeneration || inboxTransport(provider) !== connection
+              || dispatchId(provider) !== source || row.authority !== inboxAuthority(provider, input.frame.payload)) throw new Error('Hook inbox authority changed');
+          });
+          if (!restored) continue;
+          row = restored;
+        }
+        handleBusinessMessage(provider, input.frame, send, { inbox, row });
+      }
+    })());
+  }
+
   function handleBusinessMessage(
     expectedProvider: HookProvider,
     msg: HookMessage,
     send: (m: HookMessage) => boolean,
+    retained?: { inbox: TaskInboxIngress; row: InboxIngressRecord } | null,
   ): void {
     if (!accountActive) {
       if (msg.type === 'task.dispatch') {
@@ -2240,10 +2311,12 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
             assertCurrent(); return cardRequests.send(req, frame => lane.transport?.send(frame) ?? false);
           } };
         });
+        if (!lane.awaitingStateSnapshot) restoreInbox(expectedProvider, send);
       }
       return;
     }
     if (msg.type === 'bind.state') {
+      slackInboxBindingConfirmed = true;
       const snap = msg.payload.bindings;
       const communications = serverFeatures.includes('slack-communications') ? msg.payload.communications ?? [] : [];
       const grants = new Map(communications.map((e) => [e.teamId, e]));
@@ -2456,6 +2529,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         log.info(`bind.update(multi): ${msg.payload.state}`);
         return;
       }
+      slackInboxBindingConfirmed = msg.payload.state === 'confirmed';
       const authorizeUrl = msg.payload.authorizeUrl ?? null;
       binding = {
         state: msg.payload.state,
@@ -2613,7 +2687,16 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     if (msg.type === 'task.cancel') {
       log.info(`task.cancel received: requestId=${msg.payload.requestId}`);
       if (dispatcher) {
-        dispatcher.cancel(dispatchId(expectedProvider), msg.payload.requestId);
+        const source = dispatchId(expectedProvider);
+        const requestId = msg.payload.requestId;
+        if (deps.durableInbox) {
+          const generation = accountGeneration;
+          trackAccountOp((async () => {
+            await deps.durableInbox!().settle(source, requestId);
+            if (accountActive && generation === accountGeneration) dispatcher.cancel(source, requestId);
+          })());
+        }
+        dispatcher.cancel(source, requestId);
       } else {
         log.warn('task.cancel ignored (no dispatcher)');
       }
@@ -2715,6 +2798,43 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         return;
       }
       if (dispatcher) {
+        const authority = inboxAuthority(provider, msg.payload);
+        const generation = accountGeneration;
+        const source = dispatchId(provider);
+        const assertAuthorized = () => {
+          if (disposed || !accountActive || generation !== accountGeneration || source !== dispatchId(provider)
+            || !authority || authority !== inboxAuthority(provider, msg.payload)) throw new Error('Hook inbox authority changed');
+        };
+        if (deps.durableInbox && retained === undefined) {
+          const connection = inboxTransport(provider);
+          trackAccountOp((async () => {
+            const inbox = deps.durableInbox!();
+            if (!authority) {
+              const existing = await inbox.read(source, msg.payload.requestId);
+              if (disposed || !accountActive || generation !== accountGeneration || source !== dispatchId(provider)
+                || inboxTransport(provider) !== connection) return;
+              if (existing) return;
+              // Legacy transports lacking a stable binding retain their original live-only path.
+              if (!inboxAuthority(provider, msg.payload)) {
+                handleBusinessMessage(provider, msg, send, null);
+              } else handleBusinessMessage(provider, msg, send);
+              return;
+            }
+            assertAuthorized();
+            let row = await inbox.retain(source, msg.payload.requestId, authority, serializeHookInput(msg));
+            assertAuthorized();
+            if (inboxTransport(provider) !== connection) return;
+            const input = readHookInput(row.payload);
+            if (row.phase === 'pending' && (!input || input.frame.payload.requestId !== row.messageId)) throw new Error('Invalid stored Hook input');
+            if (row.authority.startsWith('["transport-only",') && input && !isDeepStrictEqual(input.frame.payload, msg.payload)) return;
+            if (row.phase === 'claimed') row = await recoverClaimed(inbox, row, assertAuthorized) ?? row;
+            handleBusinessMessage(provider, input?.frame ?? msg, send, { inbox, row });
+          })());
+          return;
+        }
+        if (retained && (retained.row.authority !== authority || retained.row.source !== source || retained.row.messageId !== msg.payload.requestId)) return;
+        const input = retained ? readHookInput(retained.row.payload) : undefined;
+        const ticket = retained ? hookInboxTicket(retained.inbox, retained.row, input, assertAuthorized, inboxOwner) : undefined;
         let cardCaller: CardCaller | undefined;
         let sendQuestionReply: ((text: string, key: string) => Promise<void>) | undefined;
         if (provider === 'feishu' && feishuLane && lane) {
@@ -2734,7 +2854,11 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
             };
           }
         }
-        dispatcher.handleDispatch(dispatchId(provider), msg.payload, send, cardCaller, sendQuestionReply);
+        if (ticket) {
+          const payload = input?.target
+            ? { ...msg.payload, sessionId: input.target.sessionId } : msg.payload;
+          dispatcher.handleDispatch(source, payload, send, cardCaller, sendQuestionReply, ticket);
+        } else dispatcher.handleDispatch(source, msg.payload, send, cardCaller, sendQuestionReply);
         return;
       }
       log.info(`dispatch received (requestId=${msg.payload.requestId}) — no dispatcher, rejecting`);
@@ -2776,6 +2900,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
   }
 
   function stopSlack(): void {
+    slackInboxBindingConfirmed = false;
     clearBindWatchdog();
     clearInstallWatchdog();
     clearAutoBindDefer();
@@ -2859,6 +2984,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         if (created === null || transport !== created) return;
         serverFeatures = [...payload.features];
         serverWelcomeReceived = true;
+        slackInboxBindingConfirmed = false;
         if (serverFeatures.includes(HOOK_FEATURE_LIFECYCLE_ANNOUNCEMENT)) {
           created.send(
             makeLifecyclePreference({
@@ -2882,6 +3008,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         lastError = err;
         if (s !== 'connected') {
           serverWelcomeReceived = false;
+          slackInboxBindingConfirmed = false;
           dispatcher?.onDisconnected(dispatchId('slack'));
           drainPendingPrefs();
           drainPendingTools();

@@ -1,4 +1,6 @@
 
+import { randomUUID } from 'node:crypto';
+import { decodeLaneUserId } from './codec.js';
 import { ConnectionRetry } from '../connectionRetry.js';
 import type { FileDeliveryPayload } from './fileDeliveryLedger.js';
 import { BaseIM } from '../BaseIM.js';
@@ -393,6 +395,34 @@ export class FeishuIM extends BaseIM implements ChannelIM {
 
   clearCredentials(assertWritable?: () => void): Promise<void> {
     return clearAndDisconnect(assertWritable);
+  }
+
+  restoreInboxInput(event: IMMessageEvent): void {
+    const status = this.getStatus();
+    if (status.kind !== 'connected' || status.appId !== event.contextId || event.channelName !== 'feishu' ||
+        (event.speaker ? !event.speaker.isOwner || event.speaker.id !== this.getOwnerOpenId() ||
+          decodeLaneUserId(event.senderId)?.chatId !== event.chatId : event.senderId !== this.getOwnerOpenId())) {
+      throw new Error('Feishu input binding changed');
+    }
+    if (event.speaker) outbound.pushReplyAnchor(event.senderId, event.messageId);
+  }
+
+  releaseInboxInput(event: IMMessageEvent): void {
+    if (event.speaker) outbound.removePendingReplyAnchor(event.senderId, event.messageId);
+  }
+
+  beginOutboundTurn(userId: string, inputMessageId?: string): string {
+    const token = randomUUID();
+    if (inputMessageId && decodeLaneUserId(userId)) outbound.selectInboxReplyAnchor(userId, inputMessageId, token);
+    return token;
+  }
+
+  endOutboundTurn(token: string): void { outbound.releaseInboxReplyAnchor(token); }
+
+  override installInboundAdmission(admit: (event: IMMessageEvent) => Promise<boolean>): () => void {
+    const off = super.installInboundAdmission(admit);
+    this.scope.admitInbound = event => this.admitInbound(event);
+    return () => { off(); delete this.scope.admitInbound; };
   }
 
   onMessage(handler: (e: IMMessageEvent) => void): () => void {

@@ -1623,7 +1623,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
           const bridge = schedulerBridge = createSchedulerQueueBridge({
             coordinator, isSessionBusy: () => coordinator.shouldQueueNewTurn(task),
             getSessionMeta: async () => ({ ...row, agentKind: 'claude-code' as const, workDir: project }),
-            getSessionRowSnapshot, createId: () => clientId, discardWatchers: new Map(), preparations: new Map(),
+            getSessionRowSnapshot, createId: () => clientId,
             enqueue: async req => {
               accepted.register(req.clientId, () => req.onAccepted({ permissionMode: modes.permissionMode, planMode: false }), req.onAcceptedRollback);
               coordinator.enqueue(req.targetSessionId, {

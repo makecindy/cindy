@@ -452,6 +452,40 @@ describe('TelegramIM', () => {
     await rebooted.dispose();
   });
 
+  it('does not advance the server poll offset before owner text is durably admitted', async () => {
+    let finish!: (accepted: boolean) => void;
+    const admit = vi.fn(() => new Promise<boolean>(resolve => { finish = resolve; }));
+    const legacy = vi.fn();
+    im.installInboundAdmission(admit);
+    im.onMessage(legacy);
+    await connect();
+    api.pushUpdates([privateMessage('durable message', 111, 80)]);
+    await vi.waitFor(() => expect(admit).toHaveBeenCalledTimes(1));
+    expect(api.calls.filter(call => call.method === 'getUpdates').every(call => Number(call.params.offset) <= 80)).toBe(true);
+    expect(legacy).not.toHaveBeenCalled();
+    finish(true);
+    await vi.waitFor(() => expect(api.calls.some(call => call.method === 'getUpdates' && Number(call.params.offset) === 81)).toBe(true));
+    expect(legacy).not.toHaveBeenCalled();
+  });
+
+  it('admits a single forwarded text with its normalized origin', async () => {
+    const admit = vi.fn(async (_event: IMMessageEvent) => true);
+    const legacy = vi.fn();
+    im.installInboundAdmission(admit);
+    im.onMessage(legacy);
+    await connect();
+    const update = privateMessage('forwarded text', 111, 81);
+    update.message!.forward_origin = {
+      type: 'channel', date: Math.floor(Date.now() / 1000),
+      chat: { id: -100888, type: 'channel', title: 'DailyTech' }, message_id: 901,
+    };
+    api.pushUpdates([update]);
+    await vi.waitFor(() => expect(admit).toHaveBeenCalledTimes(1));
+    expect(admit.mock.calls[0][0].text).toContain('DailyTech');
+    expect(admit.mock.calls[0][0].text).toContain('forwarded text');
+    expect(legacy).not.toHaveBeenCalled();
+  });
+
   it('私聊: 非 owner 忽略, owner 消息进 onMessage', async () => {
     const events: IMMessageEvent[] = [];
     im.onMessage((e) => events.push(e));
@@ -2386,6 +2420,32 @@ describe('TelegramIM', () => {
     await connect();
     return { events };
   }
+
+  it('durably admits owner group input before advancing offset and selects its original quote', async () => {
+    const { events } = await connectAllQuoteGroup();
+    let finish!: (accepted: boolean) => void;
+    const admit = vi.fn((event: IMMessageEvent) => new Promise<boolean>(resolve => { finish = resolve; }));
+    im.installInboundAdmission(admit);
+    api.pushUpdates([groupMessage({ text: 'owner group', fromId: 111, messageId: 80, mentionBot: true })]);
+    try {
+      await vi.waitFor(() => expect(admit).toHaveBeenCalledTimes(1));
+      const event = admit.mock.calls[0][0];
+      expect(event.speaker?.isOwner).toBe(true);
+      expect(event.telegramHistoryTrigger?.message_id).toBe(80);
+      expect(im.inboxGroupAuthority(event)).toBeTruthy();
+      expect(api.calls.filter(call => call.method === 'getUpdates').every(call => Number(call.params.offset) <= 80)).toBe(true);
+      expect(events).toHaveLength(0);
+      finish(true);
+      await vi.waitFor(() => expect(api.calls.some(call => call.method === 'getUpdates' && Number(call.params.offset) === 81)).toBe(true));
+      const turn = im.beginOutboundTurn(event.senderId, event.messageId);
+      const mark = api.calls.length;
+      const stream = await im.startStreamingText(event.senderId, undefined, { turn });
+      await stream.finalize('original reply');
+      expect(groupQuotedSince(mark)).toContain(80);
+      im.endOutboundTurn(turn);
+      expect(events).toHaveLength(0);
+    } finally { finish?.(true); }
+  });
 
   it("issue #1558 群 'all' 档: 交互卡前收口后 B 的排队提示挂回 B 自己, A 续流仍挂回 A, B 的 turn 领到 B", async () => {
     const { events } = await connectAllQuoteGroup();

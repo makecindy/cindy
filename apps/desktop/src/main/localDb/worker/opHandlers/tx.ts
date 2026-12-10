@@ -1770,6 +1770,10 @@ function messageInsert(db: Database.Database, args: unknown): { changes: number 
         .run(id, clientId, sessionId, role, content, toolUseId, agentMeta, agentKind, createdAt)
         .changes;
     }
+    if (changes > 0 && payload.acceptInboxInput === true && role === 'user' && !payload.publication) {
+      db.prepare(`UPDATE agent_input_queue_snapshots SET phase = 'settled', payload = '[]'
+        WHERE target_session_id = ? AND target_client_id = ? AND phase = 'claimed'`).run(sessionId, clientId);
+    }
     if (changes > 0 && (!payload.publication || payload.publication === 'publish' || payload.publication === 'rollback')) {
       if (role === 'user' || role === 'assistant') {
         db.prepare(
