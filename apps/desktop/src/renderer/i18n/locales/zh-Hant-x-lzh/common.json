@@ -17468,6 +17468,7 @@
         "openSettings": "往規制"
       },
       "permissionSwitchFailed": "權柄模式切換未成，原設仍留",
+      "permissionSwitched": "權柄模式已易為「{{mode}}」",
       "retryPluginWriteAccess": "重確認法器寫入權柄",
       "fullAccessConfirmation": {
         "title": "開 Full access？",
