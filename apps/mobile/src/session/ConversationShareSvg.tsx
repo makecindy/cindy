@@ -60,11 +60,11 @@ const shareLogoLightAsset = require("../../assets/login/login-wordmark.png");
 const shareLogoDarkAsset = require("../../assets/login/login-wordmark-dark.png");
 const shareAvatarPresetAssets: Readonly<Record<ConversationShareAvatarPreset, number>> = {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  cindy: require("../../assets/bot-presets/cindy.png"),
+  cindy: require("../../assets/bot-presets/cindy.webp"),
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  dash: require("../../assets/bot-presets/dash.png"),
+  dash: require("../../assets/bot-presets/dash.webp"),
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  lizi: require("../../assets/bot-presets/lizi.png"),
+  lizi: require("../../assets/bot-presets/lizi.webp"),
 };
 const SHARE_CHARACTER_SIZE = 22;
 const SHARE_LOGO_HEIGHT = 18;
