@@ -17700,6 +17700,7 @@
       "inputNotSupported": "Este ordenador no permite enviar este tipo de mensaje a la tarea.",
       "taskClearedBeforeSend": "La tarea se ha vaciado o se está vaciando. El mensaje sigue guardado en este dispositivo.",
       "invalidInput": "El ordenador ha rechazado el mensaje porque contiene datos no válidos.",
+      "maintenanceRetry": "El equipo se está preparando para el mantenimiento. Se ha conservado tu borrador. Vuelve a intentarlo más tarde.",
       "profileInUseByDesktop": "La aplicación de escritorio de Cindy, que se está ejecutando por su cuenta, está usando estos datos. Ciérrala y vuelve a enviar.",
       "other": "Esta acción no terminó. Inténtalo de nuevo en un momento.",
       "deleteConfirmTitle": "¿Eliminar este mensaje?",

@@ -78,6 +78,7 @@ export interface MobilePendingSendItem {
   fileNames?: string[];
   attachmentCount: number;
   uploadedCount: number;
+  maintenanceDraft?: MobileOutboxDisplayItem['maintenanceDraft'];
   errorText: string | null;
   hideFailureNotice?: boolean;
   canCancel?: boolean;
@@ -551,6 +552,7 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
       attachmentCount: item.attachmentCount,
       uploadedCount: item.uploadedCount,
       errorText: item.errorText,
+      ...(item.maintenanceDraft && { maintenanceDraft: item.maintenanceDraft }),
       ...(item.hideFailureNotice ? { hideFailureNotice: true } : {}),
       canCancel: item.historyConfirmation ? false : item.canCancel,
       pendingDelivery: item.pendingDelivery,
