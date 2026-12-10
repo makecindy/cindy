@@ -117,7 +117,7 @@ function withPluginHarnessActivityTracking(
             ? managed.configDir
             : undefined;
           const handle = await target.startSession(options);
-          if (!ref) return handle;
+          if (!ref || ref.hostProviderId) return handle;
           onActivity(ref.engineKey, accountDir);
           return wrapHandle(handle, ref.engineKey, accountDir);
         };

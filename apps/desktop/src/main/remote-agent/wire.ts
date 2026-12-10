@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import {
   ASYNC_QUESTION_ANSWER,
   LOCAL_AGENT_CLIENT,
+  isolatedBotProfile,
   AUTO_REVIEW_DELEGATED_CONTINUATION,
   AUTO_REVIEW_SOURCE_CONTENT,
   AUTO_REVIEW_USER_INTENT,
@@ -18,7 +19,7 @@ import {
   projectAutoReviewUserReferences,
   type AutoReviewUserIntent,
 } from '@cindy/maker-shared/auto-review-intent';
-import { REMOTE_AGENT_RELAY_KEY_PATTERN, type RemoteAgentKind } from '@cindy/device-link';
+import { REMOTE_AGENT_PLUGIN_ENGINE_KIND, REMOTE_AGENT_RELAY_KEY_PATTERN, type RemoteAgentEngineKind, type RemoteAgentKind } from '@cindy/device-link';
 
 import {
   channelForceConfirmMutatingToolCall,
@@ -89,6 +90,7 @@ export interface RemoteAgentWireFile {
 }
 
 export interface RemoteAgentWireStartOptions {
+  acpSkillsAllowed?: true;
   localApplication?: { mcpName: string; hostToolsOnly: boolean; storageKey: string };
   model: string;
   providerId?: string | null;
@@ -253,9 +255,12 @@ const START_BOOL_FIELDS = [
 
 const VENDOR_OPTION_KEYS = new Set(['source', 'resumeSessionAt', 'forkSession']);
 
-export function encodeStartOptions(opts: StartSessionOptions): RemoteAgentWireStartOptions {
+export function encodeStartOptions(opts: StartSessionOptions, kind?: RemoteAgentEngineKind): RemoteAgentWireStartOptions {
   const record = opts as unknown as Record<string, unknown>;
   const wire: RemoteAgentWireStartOptions = { model: opts.model };
+  if (kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND && !isolatedBotProfile(opts.botRuntimeProfile) && !opts.reviewMode && !opts[LOCAL_AGENT_CLIENT]) {
+    wire.acpSkillsAllowed = true;
+  }
   const client = opts[LOCAL_AGENT_CLIENT];
   if (client) wire.localApplication = {
     mcpName: client.mcpName ?? 'client', hostToolsOnly: client.hostToolsOnly,
@@ -288,6 +293,7 @@ export function decodeStartOptions(value: unknown): RemoteAgentWireStartOptions 
     throw new Error('REMOTE_AGENT_INVALID');
   }
   const wire: RemoteAgentWireStartOptions = { model: value.model };
+  if (value.acpSkillsAllowed === true) wire.acpSkillsAllowed = true;
   if (value.localApplication !== undefined) {
     const client = value.localApplication;
     if (!isRecord(client) || typeof client.mcpName !== 'string' || !/^[a-z0-9_-]{1,64}$/i.test(client.mcpName)
