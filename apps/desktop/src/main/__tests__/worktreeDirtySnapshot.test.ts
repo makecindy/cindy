@@ -88,6 +88,11 @@ describe('ignored file protection', () => {
       await expect(
         listNonReproducibleIgnoredFiles(baseRepo, worktree),
       ).resolves.toEqual(['.settings', '.secret']);
+      expect(gitExecMock).toHaveBeenCalledWith(
+        ['ls-files', '--others', '--ignored', '--exclude-standard', '-z'],
+        worktree,
+        expect.objectContaining({ disableFsMonitor: true }),
+      );
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
@@ -344,9 +349,14 @@ describe('getSnapshotSha / snapshotRefForSession', () => {
         .mockResolvedValueOnce({ stdout: ' D README.md\0 D libs/sub\0', stderr: '' });
 
       await expect(isIncompleteCheckoutWorktreeDirty(tmpWt)).resolves.toBe(false);
+      const cachedCall = gitExecMock.mock.calls[0];
       const readTreeCall = gitExecMock.mock.calls[1];
+      const stageCall = gitExecMock.mock.calls[3];
       const statusCall = gitExecMock.mock.calls[4];
+      expect((cachedCall?.[2] as { disableFsMonitor?: boolean })?.disableFsMonitor).toBe(true);
       expect(readTreeCall?.[0]).toEqual(['read-tree', 'HEAD']);
+      expect((readTreeCall?.[2] as { disableFsMonitor?: boolean })?.disableFsMonitor).toBe(true);
+      expect((stageCall?.[2] as { disableFsMonitor?: boolean })?.disableFsMonitor).toBe(true);
       expect(statusCall?.[0]).toEqual([
         'status',
         '--porcelain=v1',
@@ -357,6 +367,7 @@ describe('getSnapshotSha / snapshotRefForSession', () => {
       const indexPath = (readTreeCall?.[2] as { extraEnv?: Record<string, string> })?.extraEnv?.GIT_INDEX_FILE;
       expect(indexPath).toBeTruthy();
       expect((statusCall?.[2] as { extraEnv?: Record<string, string> })?.extraEnv?.GIT_INDEX_FILE).toBe(indexPath);
+      expect((statusCall?.[2] as { disableFsMonitor?: boolean })?.disableFsMonitor).toBe(true);
       expect(fs.existsSync(path.dirname(indexPath!))).toBe(false);
     } finally {
       fs.rmSync(tmpWt, { recursive: true, force: true });
@@ -437,6 +448,7 @@ describe('inspectWorktreeStatus and Git operation state classification', () => {
       WT,
       expect.objectContaining({
         repairSafeDirectory: false,
+        disableFsMonitor: true,
         extraEnv: { GIT_OPTIONAL_LOCKS: '0' },
       }),
     );

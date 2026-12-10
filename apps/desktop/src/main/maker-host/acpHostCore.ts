@@ -117,7 +117,7 @@ function withPluginHarnessActivityTracking(
             ? managed.configDir
             : undefined;
           const handle = await target.startSession(options);
-          if (!ref) return handle;
+          if (!ref || ref.hostProviderId) return handle;
           onActivity(ref.engineKey, accountDir);
           return wrapHandle(handle, ref.engineKey, accountDir);
         };
@@ -162,7 +162,7 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
             throw new AgentStartupStoppedError(new Error('Enterprise BYOK model relay is not supported on this host'));
           }
           try {
-            modelProxy = options.hostModelRoute.providerId.startsWith('byok-')
+            modelProxy = options.sessionId
               ? await opts.openHostModelProxy(key, options.hostModelRoute, options.sessionId)
               : await opts.openHostModelProxy(key, options.hostModelRoute);
           } catch (error) {
@@ -183,6 +183,7 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
                 token: modelProxy.token,
                 protocol: modelProxy.protocol,
                 modelId: modelProxy.modelId,
+                ...(modelProxy.profileDir ? { profileDir: modelProxy.profileDir } : {}),
                 ...(modelProxy.contextWindow !== undefined ? { contextWindow: modelProxy.contextWindow } : {}),
                 ...(modelProxy.maxOutputTokens !== undefined ? { maxOutputTokens: modelProxy.maxOutputTokens } : {}),
                 ...(modelProxy.byokRelay ? { byokRelay: modelProxy.byokRelay } : {}),

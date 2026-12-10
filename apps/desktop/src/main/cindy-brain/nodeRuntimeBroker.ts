@@ -41,6 +41,7 @@ import {
   GHOST_HARNESS_HOST_MODEL_CONTEXT_WINDOW_ENV,
   GHOST_HARNESS_HOST_MODEL_MAX_OUTPUT_TOKENS_ENV,
   GHOST_HARNESS_HOST_MODEL_PROTOCOL_ENV,
+  GHOST_HARNESS_HOST_MODEL_PROFILE_DIR_ENV,
   GHOST_HARNESS_HOST_MODEL_PROXY_TOKEN_ENV,
   GHOST_HARNESS_HOST_MODEL_PROXY_URL_ENV,
   GHOST_HARNESS_REMOTE_WORKSPACE_ARG,
@@ -1344,6 +1345,7 @@ export class GhostNodeRuntimeBroker {
   private readonly harnessSpawnBlocked = new Set<string>();
 
   resumeHarnesses(ghostId: string): void {
+    if (this.deps.startBlockedReason?.(ghostId)) return;
     this.harnessSpawnBlocked.delete(ghostId);
     this.cancelProcessDrainWaiters(ghostId);
   }
@@ -1420,6 +1422,8 @@ export class GhostNodeRuntimeBroker {
       hostModelProxy?: import('./pluginHarnesses.js').PluginHarnessHostModelProxyConfig;
     },
   ): Promise<NodeWorkerProcess> {
+    const blocked = this.deps.startBlockedReason?.(ghostId);
+    if (blocked) throw new AgentStartupStoppedError(new Error(blocked));
     const readGhostSafely = (): InstalledGhost | null => {
       try {
         return this.deps.getGhost(ghostId);
@@ -1495,7 +1499,8 @@ export class GhostNodeRuntimeBroker {
       return !this.destroyed && !this.harnessSpawnBlocked.has(ghostId)
         && (this.stopGeneration.get(ghostId)?.value ?? 0) === generation
         && this.ownerScopeUsable(ghostId, ownerScopeSnapshot)
-        && !!current && harnessIdentity(current) === identity && !!this.resolveHarness(current, harnessId);
+        && !!current && harnessIdentity(current) === identity && !!this.resolveHarness(current, harnessId)
+        && !this.deps.startBlockedReason?.(ghostId);
     };
     let proc: NodeWorkerProcess;
     try {
@@ -1538,6 +1543,7 @@ export class GhostNodeRuntimeBroker {
         [GHOST_HARNESS_HOST_MODEL_PROXY_TOKEN_ENV]: hostModelProxy.token,
         [GHOST_HARNESS_HOST_MODEL_PROTOCOL_ENV]: hostModelProxy.protocol,
         [GHOST_HARNESS_HOST_MODEL_ID_ENV]: hostModelProxy.modelId,
+        ...(hostModelProxy.profileDir ? { [GHOST_HARNESS_HOST_MODEL_PROFILE_DIR_ENV]: hostModelProxy.profileDir } : {}),
         ...(hostModelProxy.contextWindow !== undefined
           ? { [GHOST_HARNESS_HOST_MODEL_CONTEXT_WINDOW_ENV]: String(hostModelProxy.contextWindow) } : {}),
         ...(hostModelProxy.maxOutputTokens !== undefined
@@ -1985,6 +1991,8 @@ export class GhostNodeRuntimeBroker {
     const ghostId = GhostNodeRuntimeBroker.instanceId(ghost);
     const installIdentity = nodeInstallIdentity(ghost);
     const assertInstall = (entry?: WorkerEntry) => {
+      const blocked = this.deps.startBlockedReason?.(ghostId);
+      if (blocked) throw new WorkerStartError(blocked, false, true);
       if (this.hasDifferentWorkerInstall(ghostId, installIdentity) ||
         (entry && entry.installIdentity !== installIdentity)) {
         throw new WorkerStartError('插件正在切换版本，请稍后重试', false, true);

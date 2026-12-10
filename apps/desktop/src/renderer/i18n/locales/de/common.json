@@ -6,6 +6,8 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "Plugins für die Hauptunterhaltung",
+    "companionDelegationPayloadTitle": "Plugins für delegierte Aufgaben",
+    "companionDelegationPayloadDescription": "Ausgewählte Plugins dürfen Modellanfragen in Aufgaben lesen und optimieren, die dieser Freund delegiert.",
     "companionPayloadDescription": "Erlaube ausgewählten Plugins, den Inhalt der Modellanfragen in der Hauptunterhaltung dieses Freundes zu lesen und zu ändern, wenn auf diesem Computer eine unterstützte Modellverbindung verwendet wird.",
     "save": "Speichern",
     "promptUnsupported": "Dieser Pi-Ausführungsort unterstützt keine Systemanweisungsfragmente.",
@@ -10767,7 +10769,10 @@
       "modelPicker": {
         "useConfiguration": "Diese Konfiguration verwenden",
         "title": "Modell für Plugin „{{name}}“ auswählen",
-        "unavailable": "Diese Modellkonfiguration ist nicht verfügbar. Wähle erneut und bestätige."
+        "unavailable": "Diese Modellkonfiguration ist nicht verfügbar. Wähle erneut und bestätige.",
+        "otherOptions": "Weitere Optionen",
+        "loadingRemote": "Remote- & geteilte Anbieter werden geladen…",
+        "remoteSearchResults": "Remote- & geteilte Anbieter"
       },
       "workspace": {
         "dialogTitle": "Projektordner auswählen",
@@ -17555,6 +17560,7 @@
         "openSettings": "Einstellungen öffnen"
       },
       "permissionSwitchFailed": "Berechtigungsmodus konnte nicht geändert werden; die bisherige Einstellung wurde beibehalten",
+      "permissionSwitched": "Berechtigungsmodus auf {{mode}} umgestellt",
       "retryPluginWriteAccess": "Schreibberechtigung für Plugin erneut bestätigen",
       "fullAccessConfirmation": {
         "title": "Vollzugriff aktivieren?",
@@ -17979,7 +17985,16 @@
       "enterAnyway": "Trotzdem öffnen",
       "enteredExistingToast": "Vorhandenes Worktree für {{branch}} gewählt",
       "enteredExistingDirtyToast": "Vorhandenes Worktree für {{branch}} gewählt ({{count}} uncommittet)",
-      "returnedToMainToast": "Zurück zum Hauptordner ({{branch}})"
+      "returnedToMainToast": "Zurück zum Hauptordner ({{branch}})",
+      "sparseScopeLabel": "Checkout-Umfang",
+      "sparseScopeFastBadge": "Schlank",
+      "sparseScopeFullLabel": "Vollständiger Arbeitsbereich",
+      "sparseScopeFullDesc": "Alle Dateien und lokalen Caches auschecken",
+      "sparsePathCount": "{{count}} Verzeichnisse",
+      "sparseScopeLoadFailed": "Die Checkout-Umfänge dieses Repositorys konnten nicht gelesen werden. Erneut versuchen oder mit dem vollständigen Arbeitsbereich fortfahren.",
+      "sparseScopeRetry": "Erneut versuchen",
+      "tooltipNewSparse": "Startet in einem schlanken Worktree ({{profile}})",
+      "tooltipOneOffSparse": "Erstellt nur für diese Aufgabe ein schlankes Worktree ({{profile}}); Projektstandard bleibt aus"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "Inaktive Worktrees & Branches bereinigen",
@@ -19715,6 +19730,8 @@
       "retryIn": "Automatischer Versuch in {{seconds}} s"
     },
     "subscriptionAccountError": {
+      "poolCooling": "Die Konten für dieses Modell befinden sich in einer Wartezeit. Versuche es danach erneut.",
+      "poolVerification": "Öffne auf dem Computer, auf dem die Aufgabe läuft, die Modellanbieter-Einstellungen. Schließe die Kontoverifizierung ab und versuche es erneut.",
       "unreachable": "Der Codex-Kontodienst ist vorübergehend nicht erreichbar.",
       "rechecking": "Der Codex-Kontodienst ist vorübergehend nicht erreichbar. Neuer Versuch um {{resetAt}}.",
       "poolModelLimited": "Das Nutzungslimit des Abos für dieses Modell ist erreicht. Sie können das Modell wechseln.",
@@ -27128,6 +27145,7 @@
       "invalidKey": "Ungültiger API-Schlüssel",
       "temporarilyUnavailable": "Vorübergehend nicht verfügbar",
       "billingRecovery": "Guthaben aufgebraucht. Ein erfolgreicher Verbindungstest aktiviert die Verteilung wieder.",
+      "quotaResetOn": "Kontingent erschöpft, Zurücksetzung: {{time}}",
       "quotaResetTime": "Kontingent erschöpft, wird um {{time}} zurückgesetzt",
       "weightHint": "Bei „Nach Verhältnis aufteilen“ erhält ein höherer Wert mehr neue Aufgaben. 1–1000.",
       "sources": "Nutzbare Quellen",
@@ -27216,7 +27234,9 @@
         "paygNote": "Abrechnung nach Verbrauch, kein Abo-Kontingent",
         "unreadable": "Kontingent nicht lesbar",
         "off": "Nicht in Verwendung",
-        "memberNote": "{{name}}: {{note}}"
+        "memberNote": "{{name}}: {{note}}",
+        "creditsLeft": "{{left}}% · {{credits}} Credits",
+        "creditsUnlimited": "{{left}}% · Credits unbegrenzt"
       },
       "recentTitle": "Letzte Auswahl",
       "recentEmpty": "Noch keine Aufgabe hat eine Route verwendet.",

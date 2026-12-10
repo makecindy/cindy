@@ -1,7 +1,8 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
+import fsSync from 'node:fs';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DESKTOP_REMOTE_OUTBOX_TTL_MS,
   createDesktopRemoteOutboxStore,
@@ -122,6 +123,36 @@ describe('remoteOutboxStoreCore', () => {
     expect((await restarted.list()).map((r) => r.clientId)).toEqual(['c2']);
     expect(await restarted.removeSession('s1')).toBe(1);
     expect(await restarted.list()).toEqual([]);
+  });
+
+  it('keeps committed records and sequences on read or rename failure, including TTL normalization', async () => {
+    const store = makeStore();
+    const file = path.join(tmpDir, owner, 'desktop-remote-outbox.json');
+    const message = (id: string, url: string) => ({
+      kind: 'message', sessionId: 's', deviceId: 'd', clientId: id, createdAt: clock,
+      queued: { clientId: id, content: '', createdAt: 'now', attachments: [{ id: 'a', name: 'a', category: 'image', url }] },
+    });
+    await store.upsert(message('expired', BLOB_B));
+    clock += DESKTOP_REMOTE_OUTBOX_TTL_MS;
+    await store.upsert(message('current', BLOB_A));
+    clock++;
+    const bytes = await fs.readFile(file);
+    for (const operation of [
+      () => store.removeSession('s'), () => store.remove({ sessionId: 's', clientId: 'current' }),
+      () => store.upsert(message('current', BLOB_B)), () => store.upsert(message('new', BLOB_B)),
+      () => store.list(),
+    ]) {
+      const rename = vi.spyOn(fsSync, 'renameSync').mockImplementation(() => { throw new Error('rename failed'); });
+      try { await expect(operation()).rejects.toThrow('rename failed'); }
+      finally { rename.mockRestore(); }
+      expect(await fs.readFile(file)).toEqual(bytes);
+      for (const reader of [store, makeStore()]) expect(reader.getAllProtectedMediaUrlsSync().sort()).toEqual([BLOB_A, BLOB_B]);
+    }
+    const read = vi.spyOn(fs, 'readFile').mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'EACCES' }));
+    try { await expect(store.upsert(message('new', BLOB_A))).rejects.toThrow('denied'); }
+    finally { read.mockRestore(); }
+    expect(await fs.readFile(file)).toEqual(bytes);
+    expect((await store.list()).map(row => row.clientId)).toEqual(['current']);
   });
 
   it('isolates records per owner and expires records past TTL', async () => {
