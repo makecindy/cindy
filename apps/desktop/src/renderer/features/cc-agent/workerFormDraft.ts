@@ -64,6 +64,7 @@ export interface WorkerDraftValues {
 export interface WorkerFavoriteProjectIssue {
   field: 'project' | 'directoryUnchecked' | 'worktree';
   value: string;
+  source?: 'save';
 }
 
 export interface WorkerMemberDraft {

@@ -361,13 +361,14 @@ describe('team favorites', () => {
     expect(submit).not.toHaveBeenCalled();
   });
 
-  it('rechecks an unsaved team directory after a transient failure when saving', async () => {
+  it.each(['capabilities', 'closed panel'])('rechecks an unsaved team directory after a save failure and resetting %s', async (reset) => {
     setUpFavoriteStorage();
     const invoke = vi.fn().mockRejectedValueOnce(new Error('Unavailable')).mockResolvedValueOnce({ kind: 'dir' });
     Object.assign(window.electronAPI, { deviceLink: { invoke } });
     const device = { deviceId: 'remote', name: 'Remote', platform: null, supported: true, online: true };
     const directory = '/remote/project';
-    const { submit } = openFavorites(localFavoriteContext, { devices: [device], directory, directoryDeviceId: device.deviceId });
+    const options = { devices: [device], directory, directoryDeviceId: device.deviceId };
+    const { result, submit } = openFavorites(localFavoriteContext, options);
     const save = () => screen.getByRole('button', { name: 'orca.teamView.favorites.save' });
     const start = () => screen.getByRole('button', { name: 'orca.teamView.start 2' }) as HTMLButtonElement;
 
@@ -375,6 +376,18 @@ describe('team favorites', () => {
     expect(invoke).toHaveBeenCalledTimes(1);
     expect(listOrcaTeamFavorites(ownerId)).toHaveLength(0);
     expect(start().disabled).toBe(true);
+
+    if (reset === 'capabilities') {
+      result.rerender(<Planner onSubmit={submit} limits={limitsWithRoom}
+        favoritesContext={{ ...localFavoriteContext, capabilities: null }} {...options} />);
+      expect(start().disabled).toBe(true);
+      result.rerender(<Planner onSubmit={submit} limits={limitsWithRoom} favoritesContext={localFavoriteContext} {...options} />);
+    } else {
+      fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.close' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+    }
+    expect(start().disabled).toBe(true);
+    expect(invoke).toHaveBeenCalledTimes(1);
 
     await act(async () => fireEvent.click(save()));
     expect(invoke).toHaveBeenCalledTimes(2);

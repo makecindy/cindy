@@ -130,6 +130,10 @@ export function WorkerTeamView({
     open,
     context: favoritesContext,
     members: draft.members,
+    updateMembers: (update) => onDraftChange((current) => {
+      const members = update(current.members);
+      return members === current.members ? current : { ...current, members };
+    }),
     setupName: (members) => members.map(memberName).join(' + '),
     validateMember: ({ id, values }) => validateMember(values, id),
     memberAvailable: ({ values }) => unavailableFavoriteMemberFields(values, devices, companions).length === 0,

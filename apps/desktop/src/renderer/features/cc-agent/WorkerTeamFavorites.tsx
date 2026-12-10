@@ -47,11 +47,12 @@ const draftSignature = (members: Members) => JSON.stringify(members.map(({ id, v
 ]));
 
 export function useWorkerTeamFavorites({
-  open, context, members, setupName, deviceAvailable, memberAvailable, validateMember,
+  open, context, members, updateMembers, setupName, deviceAvailable, memberAvailable, validateMember,
 }: {
   open: boolean;
   context?: WorkerTeamFavoritesContext;
   members: Members;
+  updateMembers: (update: (members: Members) => Members) => void;
   setupName: (members: Members) => string;
   deviceAvailable: (id: string) => boolean;
   memberAvailable: (member: WorkerMemberDraft) => boolean;
@@ -66,7 +67,6 @@ export function useWorkerTeamFavorites({
   const [list, setList] = useState<{ scope: string; entries: OrcaTeamFavorite[] }>();
   const [selection, setSelection] = useState<Selection>();
   const [scratch, setScratch] = useState<FavoriteDraft>();
-  const [issues, setIssues] = useState<ReadonlyMap<string, readonly WorkerFavoriteProjectIssue[]>>(new Map());
   const [marked, setMarked] = useState<ReadonlySet<string>>(new Set());
   const [failure, setFailure] = useState<Failure>();
   const [pending, setPending] = useState(false);
@@ -84,7 +84,6 @@ export function useWorkerTeamFavorites({
   useEffect(() => {
     operation.current = null;
     setSelection(undefined);
-    setIssues(new Map());
     setMarked(new Set());
     setFailure(undefined);
     setPending(false);
@@ -144,10 +143,6 @@ export function useWorkerTeamFavorites({
   const keepScratch = (members: Members) => {
     const validated = members.every(validateMember);
     setScratch((previous) => previous?.editing ? { members, editing: false, validated } : previous);
-    setIssues((previous) => new Map((scratch?.members ?? []).flatMap(({ id }) => {
-      const remaining = previous.get(id);
-      return remaining ? [[id, remaining] as const] : [];
-    })));
   };
 
   const markTemplate = (next: Members, settledMembers: Members) => {
@@ -155,10 +150,9 @@ export function useWorkerTeamFavorites({
     setSelection({ favoriteId: null, signature: teamSignature(next) });
   };
 
-  const getIssues = ({ id, values, favoriteProjectIssues }: WorkerMemberDraft, includeSaveFailures = true): FavoriteMemberField[] => [
-    ...(favoriteProjectIssues ?? []),
-    ...(scope && includeSaveFailures ? issues.get(id) ?? [] : []),
-  ].filter(({ field, value }) => favoriteFieldValue(values, field) === value).map(({ field }) => field);
+  const getIssues = ({ values, favoriteProjectIssues }: WorkerMemberDraft, includeSaveFailures = true): FavoriteMemberField[] =>
+    (favoriteProjectIssues ?? []).filter(({ field, value, source }) => (includeSaveFailures || source !== 'save')
+      && favoriteFieldValue(values, field) === value).map(({ field }) => field);
 
   const canSave = (target: Members) => {
     const validated = scratch?.members === target && !scratch.editing
@@ -217,18 +211,33 @@ export function useWorkerTeamFavorites({
         return check(snapshot, !snapshot.executionDeviceId || deviceAvailable(snapshot.executionDeviceId), true);
       }));
       if (!transaction.current()) return;
-      const invalid = checked.some(({ fields }) => fields.length);
-      setIssues((previous) => {
-        if (!invalid && !previous.size) return previous;
-        const next = new Map(previous);
-        checked.forEach(({ fields }, index) => {
-          const { id, values } = target[index];
-          if (fields.length) next.set(id, fields.map((field) => ({ field, value: favoriteFieldValue(values, field) })));
-          else next.delete(id);
+      const byId = new Map(target.map(({ id, values }, index) => [id, { values, fields: checked[index].fields }]));
+      const updateSaveIssues = (members: Members): Members => {
+        if (latest.current.draftScope !== draftScope || !isDataOwnerGenerationCurrent(owner)) return members;
+        const next = members.map((member) => {
+          const checked = byId.get(member.id);
+          if (!checked) return member;
+          const previous = member.favoriteProjectIssues ?? [];
+          const remaining = previous.filter(({ field, source, value }) =>
+            source !== 'save' || favoriteFieldValue(checked.values, field) !== value);
+          const added: WorkerFavoriteProjectIssue[] = checked.fields.flatMap((field) => {
+            const value = favoriteFieldValue(checked.values, field);
+            return favoriteFieldValue(member.values, field) === value ? [{ field, value, source: 'save' }] : [];
+          });
+          return remaining.length === previous.length && !added.length ? member
+            : { ...member, favoriteProjectIssues: [...remaining, ...added] };
         });
-        return next;
-      });
+        return next.some((member, index) => member !== members[index]) ? next : members;
+      };
+      const refreshScratch = (previous: FavoriteDraft | undefined) => {
+        if (!previous) return previous;
+        const members = updateSaveIssues(previous.members);
+        return members === previous.members ? previous : { ...previous, members };
+      };
+      updateMembers(updateSaveIssues);
+      const invalid = checked.some(({ fields }) => fields.length);
       if (invalid) {
+        setScratch(refreshScratch);
         setFailure('invalid-input');
         return;
       }
@@ -238,6 +247,7 @@ export function useWorkerTeamFavorites({
       });
       if (!transaction.current()) return;
       if (!result.ok) {
+        setScratch(refreshScratch);
         setFailure(result.reason);
         return;
       }
@@ -246,7 +256,7 @@ export function useWorkerTeamFavorites({
       if (savedCurrentSetup) setSelection({ favoriteId: result.value.id, signature: savedSignature });
       const targetHasTasks = target.some(({ values }) => values.initialTask.trim());
       setScratch((previous) => (!targetHasTasks && previous?.members === target) || (savedCurrentSetup && previous?.editing)
-        ? undefined : previous);
+        ? undefined : refreshScratch(previous));
     } finally {
       transaction.finish();
     }
