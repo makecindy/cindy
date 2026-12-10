@@ -15278,6 +15278,28 @@
           "always": "Selalu"
         }
       },
+      "plugin": {
+        "disabled": "Plugin dinonaktifkan",
+        "uninstalled": "Plugin dicopot",
+        "settings": "Pengaturan plugin",
+        "find": "Cari plugin",
+        "removeDescription": "Ini akan memutus hubungan plugin dengan {{name}}. Riwayat percakapan tetap tersimpan.",
+        "bind": {
+          "action": "Hubungkan",
+          "aria": "Hubungkan {{platform}}",
+          "title": "Hubungkan {{platform}} ke {{name}}?",
+          "description": "Plugin dapat membuat tugas untuk {{name}} dan meneruskan pesan ke tugas itu.",
+          "privateAccess": "Opsional. Isi kedua nilai hanya untuk chat langsung yang sudah diverifikasi. Ini mengizinkan akses privat bagi {{name}} di chat tersebut. Chat lain tetap dibatasi.",
+          "senderLabel": "ID pengirim",
+          "senderPlaceholder": "ID pengirim Anda",
+          "routeLabel": "Kunci rute chat langsung",
+          "routePlaceholder": "Kunci rute persis dari plugin",
+          "pairRequired": "Isi kedua kolom atau kosongkan keduanya.",
+          "invalid": "Periksa ID pengirim dan kunci rute.",
+          "failed": "Tidak dapat menghubungkan {{platform}}.",
+          "unavailable": "Plugin ini tidak lagi tersedia untuk dihubungkan."
+        }
+      },
       "lanes": {
         "title": "Tugas {{platform}}",
         "expand": "Bentangkan tugas {{platform}}",

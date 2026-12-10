@@ -15440,6 +15440,28 @@
           "always": "Toujours"
         }
       },
+      "plugin": {
+        "disabled": "Extension désactivée",
+        "uninstalled": "Extension désinstallée",
+        "settings": "Paramètres de l’extension",
+        "find": "Trouver l’extension",
+        "removeDescription": "Cela déconnectera l’extension de {{name}}. L’historique des conversations est conservé.",
+        "bind": {
+          "action": "Connecter",
+          "aria": "Connecter {{platform}}",
+          "title": "Connecter {{platform}} à {{name}} ?",
+          "description": "Le plugin peut créer des tâches pour {{name}} et y transférer des messages.",
+          "privateAccess": "Facultatif. Renseignez les deux valeurs uniquement pour une conversation directe vérifiée. Cela autorise l’accès privé pour {{name}} dans cette conversation. Les autres conversations restent restreintes.",
+          "senderLabel": "ID de l’expéditeur",
+          "senderPlaceholder": "Votre ID d’expéditeur",
+          "routeLabel": "Clé de routage de la conversation directe",
+          "routePlaceholder": "Clé de routage exacte fournie par l’extension",
+          "pairRequired": "Renseignez les deux champs ou laissez-les vides.",
+          "invalid": "Vérifiez l’ID de l’expéditeur et la clé de routage.",
+          "failed": "Impossible de connecter {{platform}}.",
+          "unavailable": "Cette extension ne peut plus être connectée."
+        }
+      },
       "lanes": {
         "title": "Tâches {{platform}}",
         "expand": "Développer les tâches {{platform}}",

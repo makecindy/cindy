@@ -15440,6 +15440,28 @@
           "always": "Sempre"
         }
       },
+      "plugin": {
+        "disabled": "Plugin desativado",
+        "uninstalled": "Plugin desinstalado",
+        "settings": "Definições do plugin",
+        "find": "Encontrar plugin",
+        "removeDescription": "O plugin será desligado de {{name}}. O histórico das conversas será mantido.",
+        "bind": {
+          "action": "Ligar",
+          "aria": "Ligar {{platform}}",
+          "title": "Ligar {{platform}} a {{name}}?",
+          "description": "O plugin pode criar tarefas para {{name}} e reencaminhar-lhes mensagens.",
+          "privateAccess": "Opcional. Preenche os dois campos apenas para uma conversa direta verificada. Isto permite o acesso privado para {{name}} nessa conversa. As restantes conversas continuarão restritas.",
+          "senderLabel": "ID do remetente",
+          "senderPlaceholder": "O teu ID de remetente",
+          "routeLabel": "Chave de rota da conversa direta",
+          "routePlaceholder": "Chave de rota exata fornecida pelo plugin",
+          "pairRequired": "Preenche os dois campos ou deixa ambos em branco.",
+          "invalid": "Verifica o ID do remetente e a chave de rota.",
+          "failed": "Não foi possível ligar {{platform}}.",
+          "unavailable": "Este plugin já não está disponível para ligação."
+        }
+      },
       "lanes": {
         "title": "Tarefas de {{platform}}",
         "expand": "Expandir tarefas de {{platform}}",

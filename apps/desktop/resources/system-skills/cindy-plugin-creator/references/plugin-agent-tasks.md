@@ -304,15 +304,15 @@ autoTitle 与 title 互斥，task/bot
 
 ### 转发 IM 消息的出处（可选）
 
-插件把它代管的 IM 消息（如微信群里的提问）转进任务时，先检查 `tasks.capabilities().messageRelay === true`，
+插件把它代管的 IM 消息转进任务时，先检查 `tasks.capabilities().messageRelay === true`，
 再给 `tasks.send` 另传 `relay`，Cindy 会把这条消息显示成与自带 IM 渠道相同的卡片：
 
 ```js
 await cindy.tasks.send({ taskId, requestKey, expectedRevision, text, context, relay: {
-  platform: 'wechat',            // 1–32 字符（去首尾空白后），不含换行等控制字符
+  platform: 'example-chat',      // 1–32 字符（去首尾空白后），不含换行等控制字符
   chatType: 'group',             // 'group' | 'direct'
   chatName: '产品群',            // 可选，≤100 字符
-  sender: { id: 'wxid_xxx', name: 'Chris', isOwner: false }, // id ≤128，name ≤64，isOwner 必须是布尔值
+  sender: { id: 'sender-42', name: 'Chris', isOwner: false }, // id ≤128，name ≤64，isOwner 必须是布尔值
 } });
 ```
 
@@ -320,15 +320,67 @@ await cindy.tasks.send({ taskId, requestKey, expectedRevision, text, context, re
 - `text` 只放发言人的原话，卡片正文只显示它。群聊背景放进 `context`：Cindy 只把其中第一个
   `<group_chat_context>\n[群里最近的消息]（或 [自你上次请求后群里新增的消息]）\n…\n</group_chat_context>` 块显示为
   「群聊背景」，块外的说明（例如给 Agent 的回复方式说明）照常交给 Agent，但不显示。
-- 平台 id 用 Cindy 已知的写法（`wechat`、`wecom`、`dingtalk`、`feishu`、`lark`、`slack`、`telegram`、`discord`、
-  `imessage`、`x`）才显示平台名和手机端卡片；其它值在电脑端原样显示、手机端保持普通插件消息。
-- `isOwner: true` 时卡头为「Cindy · 来自 微信」，否则写出发言人与群名。手机端对所有 IM 都只显示「Cindy · 来自 X」。
-- **来源标签不变**：卡片上方仍显示「由插件「你的插件名」发送」，Agent 收到的 `[消息来源]` 写明是本插件转发、
-  发言人是谁、是否由插件标明为用户本人。`relay` 只是展示上下文：不改变权限、Auto 审阅或任务归属，也不让消息变成
-  用户本人在 Cindy 里的输入。共享任务的访客看不到 `relay`。
+- 桌面和手机都为任意有效的 `platform` 显示转发卡片。优先使用宿主提供的插件名称，桌面可用本机安装记录里的
+  `imEntranceMetadata.name` 更新显示。历史记录缺少宿主名称时回退到 `relay.platform`。
+- 卡片显示宿主认定的来源、发言人和会话。插件来源标签仍可见，Agent 也会收到插件转发来源和发言人信息。
+  普通任务的 `relay` 提供展示上下文，权限和任务归属由宿主决定。共享任务的访客看不到 `relay`。
 - 宿主会清洗这些字符串（去换行、限长、替换书名号）后保存；`relay` 参与幂等摘要，同键重试必须带相同的 `relay`。
   不带 `relay` 的请求与旧版完全一样，已有 requestKey 照常重放。
 - 旧 Host 没有 `messageRelay` 时不要传 `relay`（会被当作未知字段拒绝）；照旧只发 `text` 和 `context`，消息显示为普通插件消息。
+
+### 伙伴消息平台
+
+在插件清单里声明 `imEntrance: true`、`agent.tasks: true` 和 `agent.targets: true`。用户在插件页配置平台账号后，在本机 Desktop 的
+「伙伴 → 消息平台」明确连接插件和伙伴。启用插件或获得安装批准只会让它具备被连接的条件。调用前检查
+`(await cindy.tasks.capabilities()).companionImLanes === true`，能力缺失时提示改用支持的宿主。
+
+插件负责登录、平台消息接收、确认外部身份，以及把结果发回原会话。宿主按已批准的插件实例、伙伴 ID 和 `routeKey` 持久化消息会话任务。为每个外部会话或话题选择一个稳定路由键，在该账号下保留它的完整值。用户可以同时填写已验证私聊的发送者 ID 和路由键，授予这条私聊使用伙伴的私有权限。这里的路由键必须与 `ensureLane` 的 `routeKey` 完全一致，发送时也要提供匹配的 `relay.sender.id`。其他私聊和群聊始终按受限访客处理，访客权限为 `ask`。
+
+下面的方法在 `cindy.tasks` 下，参数均为单个对象。
+
+| 方法 | 参数 | 返回值 |
+| --- | --- | --- |
+| `reportStatus` | `{botId, status, detail?}`，状态为 `idle`、`connecting`、`connected`、`offline` 或 `error` | `{reported: true}` |
+| `ensureLane` | `{botId, routeKey, chatType, title?, target?, routeOverride?, permissionMode?}` | 会话任务 |
+| `listLanes` | `{botId}` | 会话任务数组 |
+| `archiveLane` | `{botId, routeKey, expectedRevision}` | 更新后的会话任务 |
+| `resetLane` | `{botId, routeKey, expectedRevision}` | 更新后的会话任务 |
+| `setLaneModel` | `{botId, routeKey, expectedRevision, route}` | 更新后的会话任务 |
+
+会话任务包含 `{botId, routeKey, sessionId, title, target, chatType, isOwnerLane, revision, routeOverride?, permissionMode?}`。
+`chatType` 为 `direct` 或 `group`。`target` 默认是独立任务 `channel`。配对私聊可在第一次解析路由时选择
+`canonical`，继续伙伴的主任务并沿用其配置。插件只可投递并读取自己的轮次结果，主任务的历史和会话管理保留给用户。
+已有路由按原目标和会话类型接续。
+
+独立任务可在 `ensureLane` 提交 `routeOverride: {route?, permissionMode?}`。权限字段只设置上限。如果同时传
+顶层和 `routeOverride.permissionMode`，两值必须一致。已有 IM 项目的 `permissionGrant` 无法用于伙伴连接。
+`setLaneModel` 使用统一模型选择器返回的完整 `route`，传 `'plugin-default'` 清除覆盖。
+管理操作用最新会话任务的 `revision`，遇到 `PRECONDITION_FAILED` 且消息为 `STALE_REVISION` 时重新读取再决定是否重试。
+归档收起列表条目，有新消息时可重现。重置保留记录，后续输入从干净上下文开始。状态的 `detail` 会向用户展示，应使用简短说明，避免放入凭证或平台原始报错。
+
+```js
+const lane = { botId, routeKey };
+const session = await cindy.tasks.ensureLane({ ...lane, chatType: 'group', title: 'Design room' });
+const run = await cindy.tasks.send({
+  taskId: session.sessionId,
+  lane,
+  requestKey,
+  expectedRevision: session.revision,
+  text,
+  relay: {
+    platform: 'example-chat',
+    chatType: 'group',
+    chatName: 'Design room',
+    sender: { id: senderId, name: senderName, isOwner: false },
+  },
+});
+const status = await cindy.tasks.getRun({ runId: run.runId, lane });
+```
+
+沿用这一份 `lane: {botId, routeKey}` 调用 `getRun`、`listRuns`、`readMessages` 或 `cancel`。宿主按绑定和路由限制查询和控制，主任务结果按插件轮次读取。
+发送用 `ensureLane` 返回的 `sessionId` 和 `revision`。受理不确定时沿用原请求和 `requestKey` 核对结果，收到明确的
+`REVISION_CONFLICT` 再读取最新视图。配对私聊必须带 `relay`，宿主按真正的路由类型和配对结果写入 `sender.isOwner`。
+绑定取消、插件停用或卸载后，宿主撤销插件的会话访问，已有记录保留。恢复入口在伙伴的「消息平台」，插件应重新检查绑定再继续投递。
 
 ### 后续轮次：它开出的任务发回结果（可选）
 
@@ -398,8 +450,8 @@ PROJECT_MISMATCH 表示换了项目、任务被移动，或归档任务的工作
 不能改投插件默认模型。权限收紧与项目移除会在派发时再检查，插件不能绕过。项目属于插件宿主电脑，
 远程模型来源不把项目搬到另一台电脑。
 
-IM 入口插件在 ghost.json 顶层声明 `imEntrance: true`，「设置 → IM 机器人」会列出它，并在用户没开官方
-机器人时也显示「项目与模型」，让用户能改这份共用配置。声明只影响展示，不授予能力。
+IM 入口插件在 ghost.json 顶层声明 `imEntrance: true`。「设置 → IM 机器人」会列出它，并在用户没开官方
+机器人时也显示「项目与模型」，让用户能改这份共用配置。伙伴连接的独立授权见[伙伴消息平台](#伙伴消息平台)。
 
 **按群聊/私聊单独设置**：`capabilities().imProjectOverrides === true` 时，插件可以让某个群聊或私聊
 不跟随项目的模型与权限，目录始终跟随项目。`imProjectConfig({imProject})` 返回此刻「跟随 IM」的

@@ -15225,6 +15225,28 @@
           "always": "全响应"
         }
       },
+      "plugin": {
+        "disabled": "插件已停用",
+        "uninstalled": "插件已卸载",
+        "settings": "插件设置",
+        "find": "查找插件",
+        "removeDescription": "这会断开插件与 {{name}} 的连接。已有对话记录会保留。",
+        "bind": {
+          "action": "连接",
+          "aria": "连接{{platform}}",
+          "title": "将{{platform}}连接到 {{name}}？",
+          "description": "插件可以为 {{name}} 创建任务并转发消息。",
+          "privateAccess": "可选。仅为已确认的私聊填写这两项。该私聊可使用 {{name}} 的私有访问权限，其他对话仍受限。",
+          "senderLabel": "发送者 ID",
+          "senderPlaceholder": "你的发送者 ID",
+          "routeLabel": "私聊路由键",
+          "routePlaceholder": "插件提供的完整路由键",
+          "pairRequired": "请同时填写或同时清空这两项。",
+          "invalid": "请检查发送者 ID 和路由键。",
+          "failed": "无法连接{{platform}}。",
+          "unavailable": "此插件已无法连接。"
+        }
+      },
       "lanes": {
         "title": "{{platform}}任务",
         "expand": "展开{{platform}}任务",

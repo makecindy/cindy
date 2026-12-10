@@ -90,8 +90,8 @@ export function MyQuestionsList({ model, currentId, scrollProps }: {
           : source?.sessionOrigin ? [{ label: sessionOriginLabel(source.sessionOrigin),
             Icon: source.sessionOrigin.groupRequest || source.sessionOrigin.groupThread ? MessageSquare : Send }] : []),
         ...(source?.hookSource ? [{
-          label: [item.imSenderName, imSourceHeaderTitle(source.hookSource.im), source.hookSource.channelName].filter(Boolean).join(' · '),
-          Icon: source.hookSource.im === 'telegram' ? Send : MessageSquare,
+          label: [item.imSenderName, imSourceHeaderTitle(source.hookSource.im, source.hookSource), source.hookSource.channelName].filter(Boolean).join(' · '),
+          Icon: source.hookSource.im === 'telegram' && !source.hookSource.platformName ? Send : MessageSquare,
         }] : []),
       ];
       return (

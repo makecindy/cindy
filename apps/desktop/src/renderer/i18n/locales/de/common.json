@@ -15304,6 +15304,28 @@
           "always": "Immer"
         }
       },
+      "plugin": {
+        "disabled": "Plugin deaktiviert",
+        "uninstalled": "Plugin deinstalliert",
+        "settings": "Plugin-Einstellungen",
+        "find": "Plugin suchen",
+        "removeDescription": "Dadurch wird das Plugin von {{name}} getrennt. Der Gesprächsverlauf bleibt erhalten.",
+        "bind": {
+          "action": "Verbinden",
+          "aria": "{{platform}} verbinden",
+          "title": "{{platform}} mit {{name}} verbinden?",
+          "description": "Das Plugin kann Aufgaben für {{name}} erstellen und Nachrichten dorthin weiterleiten.",
+          "privateAccess": "Optional. Gib beide Werte nur für einen verifizierten Direktchat an. Das erlaubt den privaten Zugriff für {{name}} in diesem Chat. Alle anderen Chats bleiben eingeschränkt.",
+          "senderLabel": "Absender-ID",
+          "senderPlaceholder": "Deine Absender-ID",
+          "routeLabel": "Routenschlüssel des Direktchats",
+          "routePlaceholder": "Exakter Routenschlüssel aus dem Plugin",
+          "pairRequired": "Fülle beide Felder aus oder lasse beide leer.",
+          "invalid": "Prüfe die Absender-ID und den Routenschlüssel.",
+          "failed": "{{platform}} konnte nicht verbunden werden.",
+          "unavailable": "Dieses Plugin kann nicht mehr verbunden werden."
+        }
+      },
       "lanes": {
         "title": "{{platform}}-Aufgaben",
         "expand": "{{platform}}-Aufgaben aufklappen",

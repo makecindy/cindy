@@ -15234,6 +15234,28 @@
           "always": "常時"
         }
       },
+      "plugin": {
+        "disabled": "プラグインは無効です",
+        "uninstalled": "プラグインはアンインストール済みです",
+        "settings": "プラグイン設定",
+        "find": "プラグインを探す",
+        "removeDescription": "プラグインと {{name}} の接続を解除します。これまでの会話履歴は残ります。",
+        "bind": {
+          "action": "接続",
+          "aria": "{{platform}} を接続",
+          "title": "{{platform}} を {{name}} に接続しますか？",
+          "description": "プラグインは {{name}} のタスクを作成し、メッセージを転送できます。",
+          "privateAccess": "任意。確認済みのダイレクトチャットに限り、両方の値を入力してください。そのチャットで {{name}} のプライベートアクセスが可能になります。他のチャットは制限されたままです。",
+          "senderLabel": "送信者 ID",
+          "senderPlaceholder": "自分の送信者 ID",
+          "routeLabel": "ダイレクトチャットのルートキー",
+          "routePlaceholder": "プラグインが示す正確なルートキー",
+          "pairRequired": "両方を入力するか、両方を空欄にしてください。",
+          "invalid": "送信者 ID とルートキーを確認してください。",
+          "failed": "{{platform}} を接続できませんでした。",
+          "unavailable": "このプラグインは接続できなくなりました。"
+        }
+      },
       "lanes": {
         "title": "{{platform}}のタスク",
         "expand": "{{platform}}のタスクを展開",

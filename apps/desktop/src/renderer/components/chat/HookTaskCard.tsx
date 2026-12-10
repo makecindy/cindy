@@ -3,6 +3,10 @@ import { useId, useState } from 'react';
 import { ChevronRight, MessageSquare, Send } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
+import type { MessageSourcePlugin } from '@cindy/maker-shared/message-source';
+import { useInstalledGhostByInstance } from '@/cindy-brain/useInstalledGhosts';
+import { imEntrancePluginName } from '@/components/settings/ImPluginEntrances';
+import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { SHARE_SOURCE_ATTR } from '@/lib/shareConversationImage';
 import { cn } from '@/lib/utils';
 import { Collapse } from '@/components/ui/collapse';
@@ -20,6 +24,7 @@ type ThreadContextEntry = NonNullable<ImMessageSource['threadContext']>[number];
 
 interface HookTaskCardProps {
   im: string;
+  platformName?: string;
   origin?: ImMessageOrigin;
   userText: string;
   collapseUserText?: boolean;
@@ -83,8 +88,9 @@ export function hookTaskCardHeading(
   im: string,
   origin: ImMessageOrigin | undefined,
   t: TFunction,
+  platformName?: string,
 ): { label: string; title?: string } {
-  const platform = imLabel(im, t);
+  const platform = platformName ?? imLabel(im, t);
   const sender = origin?.sender;
   if (isOwnImSender(origin)) return { label: t('chat.threadContext.cindyFrom', { platform }) };
   const name = sender?.name?.trim() || sender?.id || t('chat.threadContext.unknownSender');
@@ -101,8 +107,19 @@ export function hookTaskCardHeading(
   };
 }
 
+export function usePluginRelayPlatformName(
+  im: string | undefined,
+  source: MessageSourcePlugin | undefined,
+  sessionId: string | undefined,
+): string | undefined {
+  const relaySource = source?.relay && source.relay.platform === im ? source : undefined;
+  const installed = useInstalledGhostByInstance(!getStickySessionDeviceId(sessionId) ? relaySource?.pluginId : undefined);
+  return installed ? imEntrancePluginName(installed) : relaySource?.name;
+}
+
 export default function HookTaskCard({
   im,
+  platformName,
   origin,
   userText,
   collapseUserText = false,
@@ -146,9 +163,9 @@ export default function HookTaskCard({
         {...{ [SHARE_SOURCE_ATTR]: '' }}
         className="flex items-center gap-2 px-3.5 pb-1.5"
       >
-        <ImIcon im={im} />
+        <ImIcon im={platformName ? '' : im} />
         {(() => {
-          const heading = hookTaskCardHeading(im, origin, t);
+          const heading = hookTaskCardHeading(im, origin, t, platformName);
           return (
             <span
               className="min-w-0 truncate text-13 font-medium text-[var(--text-primary)]"

@@ -15440,6 +15440,28 @@
           "always": "Siempre"
         }
       },
+      "plugin": {
+        "disabled": "Complemento desactivado",
+        "uninstalled": "Complemento desinstalado",
+        "settings": "Ajustes del complemento",
+        "find": "Buscar complemento",
+        "removeDescription": "Se desconectará el complemento de {{name}}. Se conservará el historial de conversaciones.",
+        "bind": {
+          "action": "Conectar",
+          "aria": "Conectar {{platform}}",
+          "title": "¿Conectar {{platform}} con {{name}}?",
+          "description": "El complemento puede crear tareas para {{name}} y reenviarles mensajes.",
+          "privateAccess": "Opcional. Introduce ambos datos solo para un chat directo verificado. Así se permite el acceso privado para {{name}} en ese chat. Los demás chats seguirán restringidos.",
+          "senderLabel": "ID del remitente",
+          "senderPlaceholder": "Tu ID de remitente",
+          "routeLabel": "Clave de ruta del chat directo",
+          "routePlaceholder": "Clave de ruta exacta del complemento",
+          "pairRequired": "Completa ambos campos o deja ambos vacíos.",
+          "invalid": "Revisa el ID del remitente y la clave de ruta.",
+          "failed": "No se pudo conectar {{platform}}.",
+          "unavailable": "Este complemento ya no está disponible para conectarlo."
+        }
+      },
       "lanes": {
         "title": "Tareas de {{platform}}",
         "expand": "Expandir tareas de {{platform}}",

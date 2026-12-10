@@ -15225,6 +15225,28 @@
           "always": "全回應"
         }
       },
+      "plugin": {
+        "disabled": "插件已停用",
+        "uninstalled": "插件已解除安裝",
+        "settings": "插件設定",
+        "find": "尋找插件",
+        "removeDescription": "這會中斷插件與 {{name}} 的連線。現有對話記錄會保留。",
+        "bind": {
+          "action": "連線",
+          "aria": "連線至{{platform}}",
+          "title": "將{{platform}}連線至 {{name}}？",
+          "description": "插件可以為 {{name}} 建立任務並轉送訊息。",
+          "privateAccess": "選填。僅為已確認的私聊填寫這兩項。該私聊可使用 {{name}} 的私有存取權限，其他對話仍受限。",
+          "senderLabel": "傳送者 ID",
+          "senderPlaceholder": "你的傳送者 ID",
+          "routeLabel": "私聊路由鍵",
+          "routePlaceholder": "插件提供的完整路由鍵",
+          "pairRequired": "請同時填寫或清除這兩項。",
+          "invalid": "請檢查傳送者 ID 和路由鍵。",
+          "failed": "無法連線至{{platform}}。",
+          "unavailable": "此插件已無法連線。"
+        }
+      },
       "lanes": {
         "title": "{{platform}}任務",
         "expand": "展開{{platform}}任務",

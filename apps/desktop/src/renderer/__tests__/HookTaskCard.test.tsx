@@ -381,11 +381,11 @@ describe('HookTaskCard attached context', () => {
   });
 
   it.each([
-    [false, 'Chris · 来自 微信 群「产品群」'],
-    [true, 'Cindy · 来自 微信'],
-  ])('keeps the plugin label above a relayed WeChat card (owner=%s)', async (isOwner, heading) => {
-    const relay = { platform: 'wechat', chatType: 'group' as const, chatName: '产品群', sender: { id: 'wxid_a', name: 'Chris', isOwner } };
-    const context = '[渠道说明] 回复会发回微信群。\n\n<group_chat_context>\n[群里最近的消息]\n[10:01] Dana: 今天发版吗\n</group_chat_context>\n';
+    [false, 'Chris · 来自 Acme Chat 群「产品群」'],
+    [true, 'Cindy · 来自 Acme Chat'],
+  ])('keeps the plugin label above a relayed card (owner=%s)', async (isOwner, heading) => {
+    const relay = { platform: 'relay-provided-label', chatType: 'group' as const, chatName: '产品群', sender: { id: 'sender-a', name: 'Chris', isOwner } };
+    const context = '[渠道说明] 回复会发回原群。\n\n<group_chat_context>\n[群里最近的消息]\n[10:01] Dana: 今天发版吗\n</group_chat_context>\n';
     await act(async () => { render(
       <MemoryRouter>
         <ConfirmDialogProvider>
@@ -396,19 +396,19 @@ describe('HookTaskCard attached context', () => {
               sessionId="relay-session"
               messageClientId="relay-message"
               isFirstUserMessage={false}
-              sourcePlugin={{ pluginId: 'cindy-wechat-groups', name: '微信群里的 Cindy', relay }}
+              sourcePlugin={{ pluginId: 'acme-chat', name: 'Acme Chat', relay }}
               hookSource={createPluginRelayImSource(relay, { text: '发布时间定了吗？', context })}
             />
           </Tooltip.Provider>
         </ConfirmDialogProvider>
       </MemoryRouter>,
     ); });
-    expect(screen.getByText('由插件「微信群里的 Cindy」发送')).toBeTruthy();
+    expect(screen.getByText('由插件「Acme Chat」发送')).toBeTruthy();
     expect(screen.getByText(heading)).toBeTruthy();
     expect(screen.getByText('发布时间定了吗？')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '本条附带的上下文' }));
     expect(screen.getByText('[10:01] Dana: 今天发版吗')).toBeTruthy();
-    expect(screen.queryByText(/渠道说明|Plugin-provided/)).toBeNull();
+    expect(screen.queryByText(/渠道说明|Plugin-provided|relay-provided-label/)).toBeNull();
   });
 });
 

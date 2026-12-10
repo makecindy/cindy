@@ -15234,6 +15234,28 @@
           "always": "尽应"
         }
       },
+      "plugin": {
+        "disabled": "法器已停",
+        "uninstalled": "法器已卸",
+        "settings": "法器设定",
+        "find": "寻法器",
+        "removeDescription": "此举断法器与 {{name}} 之联，旧谈悉存。",
+        "bind": {
+          "action": "联接",
+          "aria": "联接{{platform}}",
+          "title": "可将{{platform}}联于 {{name}}？",
+          "description": "法器可为 {{name}} 创差事并转传讯息。",
+          "privateAccess": "可不填。唯已核实之私谈填此两项。此谈可用 {{name}} 之私权，余谈仍有限。",
+          "senderLabel": "发讯者 ID",
+          "senderPlaceholder": "汝之发讯者 ID",
+          "routeLabel": "私谈路由键",
+          "routePlaceholder": "法器所示之全路由键",
+          "pairRequired": "两项须同填或同空。",
+          "invalid": "请核发讯者 ID 与路由键。",
+          "failed": "未能联接{{platform}}。",
+          "unavailable": "此法器已不可联。"
+        }
+      },
       "lanes": {
         "title": "{{platform}}差事",
         "expand": "展{{platform}}差事",

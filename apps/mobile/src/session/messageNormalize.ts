@@ -77,7 +77,7 @@ import {
   buildOrcaDispatchCard,
   type OrcaCollabCard,
 } from '@/session/orcaCollab';
-import { isMobileImPlatform, orcaAutoBridgeBatchCount, type MobileImPlatform } from '@/session/messageSourceLabels';
+import { isMobileImPlatform, orcaAutoBridgeBatchCount } from '@/session/messageSourceLabels';
 import { isOrcaMessageSender, readMessageSender, type MessageSender } from '@cindy/maker-shared/message-sender';
 import {
   parseMobilePersistedSessionReferenceMetadata,
@@ -191,7 +191,9 @@ export interface NormalizedAutomationOrigin {
 }
 
 export interface NormalizedHookSource {
-  im: MobileImPlatform;
+  im: string;
+  platformName?: string;
+  senderName?: string;
   channelName?: string;
   userText: string;
   userTextContent: boolean;
@@ -1241,11 +1243,19 @@ function readPluginRelayHookSource(
   rawBody: string,
   pastedTextRanges: Array<{ start: number; end: number }> | undefined,
 ): { hookSource: NormalizedHookSource; body: string } | undefined {
-  const relay = readMessageSourcePlugin(message.agentMeta)?.relay;
-  if (!relay || !isMobileImPlatform(relay.platform)) return undefined;
+  const plugin = readMessageSourcePlugin(message.agentMeta);
+  const relay = plugin?.relay;
+  if (!relay) return undefined;
   const { text } = splitPluginMessage(rawBody, pastedTextRanges);
   return {
-    hookSource: { im: relay.platform, userText: text.slice(0, 20_000), userTextContent: true },
+    hookSource: {
+      im: relay.platform,
+      ...(plugin?.name ? { platformName: plugin.name } : {}),
+      ...(!relay.sender.isOwner ? { senderName: relay.sender.name } : {}),
+      ...(relay.chatName ? { channelName: relay.chatName } : {}),
+      userText: text.slice(0, 20_000),
+      userTextContent: true,
+    },
     body: text,
   };
 }

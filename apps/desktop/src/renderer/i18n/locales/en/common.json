@@ -15294,6 +15294,28 @@
           "always": "Always"
         }
       },
+      "plugin": {
+        "disabled": "Plugin disabled",
+        "uninstalled": "Plugin uninstalled",
+        "settings": "Plugin settings",
+        "find": "Find plugin",
+        "removeDescription": "This disconnects the plugin from {{name}}. Existing conversation history is kept.",
+        "bind": {
+          "action": "Connect",
+          "aria": "Connect {{platform}}",
+          "title": "Connect {{platform}} to {{name}}?",
+          "description": "The plugin can create sessions for {{name}} and relay messages to them.",
+          "privateAccess": "Optional. Enter both values only for a verified direct chat. This allows private access for {{name}} in that chat. All other chats stay restricted.",
+          "senderLabel": "Sender ID",
+          "senderPlaceholder": "Your sender ID",
+          "routeLabel": "Direct chat route key",
+          "routePlaceholder": "Exact route key from the plugin",
+          "pairRequired": "Enter both values or clear both.",
+          "invalid": "Check the sender ID and route key.",
+          "failed": "Couldn’t connect {{platform}}.",
+          "unavailable": "This plugin is no longer available to connect."
+        }
+      },
       "lanes": {
         "title": "{{platform}} sessions",
         "expand": "Expand {{platform}} sessions",

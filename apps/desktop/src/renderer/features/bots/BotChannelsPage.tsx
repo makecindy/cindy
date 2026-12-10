@@ -7,6 +7,7 @@ import { Archive, Briefcase, ChevronRight, ChevronUp, Gamepad2, MessageSquare, P
 import { useNavigate } from 'react-router-dom';
 
 import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
+import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import { Button } from '@/components/ui/button';
 import { Collapse } from '@/components/ui/collapse';
@@ -17,8 +18,10 @@ import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Spinner } from '@/components/ui/spinner';
 import { DiscordChannelAccessSection } from '@/components/settings/DiscordChannelAccessSection';
 import { FeishuBotQrConfig } from '@/components/settings/FeishuBotQrConfig';
+import { imEntrancePluginName, imEntrancePluginSettingsRoute, isImEntrancePlugin } from '@/components/settings/ImPluginEntrances';
 import { WecomBotQrConfig } from '@/components/settings/WecomBotQrConfig';
 import { WechatBotSection } from '@/components/settings/WechatBotSection';
+import { GhostPluginIcon } from '@/features/plugin/GhostPluginIcon';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { type FeishuBotRegistrationTransport } from '@/hooks/useFeishuBotRegistration';
@@ -34,10 +37,13 @@ import type {
   BotImConnectionLane,
   BotImConnectionListPayload,
   BotImConnectionView,
+  BotImPluginConnectionView,
   BotImFeishuService,
   BotImGroupActivationMode,
 } from '../../../shared/botImConnection';
 import { BOT_IM_CONNECT_TIMEOUT_REASON } from '../../../shared/botImConnection';
+import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
+import { BotImPluginBindDialog } from './BotImPluginBindDialog';
 import { useBotTranslation } from './botPronounContext';
 import { useBotSettingsTarget } from './useBotSettingsTarget';
 import { RemoteOfficialXCard } from './RemoteOfficialXCard';
@@ -51,6 +57,7 @@ import {
   botImConnectionGroupsSupported,
   discordChannelAccessSourceFor,
   botImConnectionLanesSupported,
+  botImPluginBindingSupported,
   listBotImConnectionGroups,
   listBotImConnectionLanes,
   listAdoptablePersonalBots,
@@ -82,20 +89,21 @@ function ChannelIcon({ channel }: { channel: BotImChannel }) {
 
 type StatusTone = 'connected' | 'pending' | 'off' | 'error';
 
-function statusPresentation(view: BotImConnectionView): { key: string; tone: StatusTone; detail?: string } {
-  switch (view.status.kind) {
+function statusPresentation(status: BotImConnectionView['status'] | BotImPluginConnectionView['status']): { key: string; tone: StatusTone; detail?: string } {
+  const detail = 'detail' in status ? status.detail : undefined;
+  switch (status.kind) {
     case 'connected':
-      return { key: 'connected', tone: 'connected' };
+      return { key: 'connected', tone: 'connected', detail };
     case 'connecting':
-      return { key: 'connecting', tone: 'pending' };
+      return { key: 'connecting', tone: 'pending', detail };
     case 'offline':
-      return { key: 'offline', tone: 'off' };
+      return { key: 'offline', tone: 'off', detail };
     case 'conflict':
       return { key: 'conflict', tone: 'error' };
     case 'error':
-      return { key: 'error', tone: 'error', detail: view.status.reason };
+      return { key: 'error', tone: 'error', detail: 'reason' in status ? status.reason : detail };
     default:
-      return { key: 'idle', tone: 'off' };
+      return { key: 'idle', tone: 'off', detail };
   }
 }
 
@@ -114,11 +122,20 @@ const STATUS_TEXT: Record<StatusTone, string> = {
 
 export function BotChannelsPage({ bot }: { bot: BotProfile }) {
   const { t } = useBotTranslation();
+  const navigate = useNavigate();
   const target = useBotSettingsTarget();
   const { im, wechat, x: remoteX } = target.channels;
-  const { payload, loading, apply } = useBotImConnections(im, target);
+  const pluginBindingSupported = target.kind === 'local' && botImPluginBindingSupported(im);
+  const installedPlugins = useInstalledGhosts(pluginBindingSupported);
+  const { payload, loading, apply } = useBotImConnections(im, target, installedPlugins);
+  const pluginConnections = target.kind === 'local' ? (payload?.pluginConnections ?? []).filter((item) => item.botId === bot.id) : [];
+  const pluginRoster = installedPlugins.map((plugin) => ({ id: installedGhostStoragePart(plugin), plugin }));
+  const candidates = pluginBindingSupported
+    ? pluginRoster.filter(({ id, plugin }) => isImEntrancePlugin(plugin) && !pluginConnections.some((item) => item.pluginId === id))
+    : [];
   const { confirm } = useConfirmDialog();
   const [adding, setAdding] = useState(false);
+  const [bindingPlugin, setBindingPlugin] = useState<{ botId: string; id: string; name: string } | null>(null);
   const [editing, setEditing] = useState<{ id: string; config: BotIMessageConfig } | null>(null);
   const [groupVersions, setGroupVersions] = useState<Record<string, number>>({});
   const [loadingEdit, setLoadingEdit] = useState<string | null>(null);
@@ -131,6 +148,7 @@ export function BotChannelsPage({ bot }: { bot: BotProfile }) {
   };
   const [wechatExpanded, setWechatExpanded] = useState(false);
   const [removingId, setRemovingId] = useState<string | null>(null);
+  const removing = useRef(false);
 
   const mine = (payload?.connections ?? []).filter((item) => item.botId === bot.id);
 
@@ -146,19 +164,20 @@ export function BotChannelsPage({ bot }: { bot: BotProfile }) {
     return view.botContextId ? maskBotImContextId(view.botContextId) : '';
   };
 
-  const remove = async (view: BotImConnectionView) => {
-    if (removingId) return;
-    const ok = await confirm({
-      title: t('bots.channels.removeConfirm.title', { platform: platformName(view) }),
-      description: t('bots.channels.removeConfirm.description', { name: bot.name }),
-      confirmText: t('bots.channels.removeConfirm.confirm'),
-      cancelText: t('bots.channels.removeConfirm.cancel'),
-      confirmVariant: 'destructive',
-    });
-    if (!ok) return;
-    setRemovingId(view.id);
+  const remove = async (id: string, platform: string, plugin = false) => {
+    if (removing.current) return;
+    removing.current = true;
     try {
-      apply(await removeBotImConnection(im, view.id));
+      const ok = await confirm({
+        title: t('bots.channels.removeConfirm.title', { platform }),
+        description: t(plugin ? 'bots.channels.plugin.removeDescription' : 'bots.channels.removeConfirm.description', { name: bot.name }),
+        confirmText: t('bots.channels.removeConfirm.confirm'),
+        cancelText: t('bots.channels.removeConfirm.cancel'),
+        confirmVariant: 'destructive',
+      });
+      if (!ok) return;
+      setRemovingId(id);
+      apply(await removeBotImConnection(im, id));
     } catch {
       await confirm({
         title: t('bots.channels.removeConfirm.failed'),
@@ -166,6 +185,7 @@ export function BotChannelsPage({ bot }: { bot: BotProfile }) {
         showCancel: false,
       });
     } finally {
+      removing.current = false;
       setRemovingId(null);
     }
   };
@@ -179,10 +199,10 @@ export function BotChannelsPage({ bot }: { bot: BotProfile }) {
         <div className="flex justify-center py-6 text-[var(--text-tertiary)]">
           <Spinner size={16} />
         </div>
-      ) : mine.length > 0 ? (
+      ) : mine.length > 0 || pluginConnections.length > 0 || candidates.length > 0 ? (
         <ul className="overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]">
           {mine.map((view) => {
-            const status = statusPresentation(view);
+            const status = statusPresentation(view.status);
             const identity = identityLabel(view);
             return (
               <li
@@ -233,7 +253,7 @@ export function BotChannelsPage({ bot }: { bot: BotProfile }) {
                   loading={removingId === view.id}
                   disabled={removingId !== null && removingId !== view.id}
                   aria-label={t('bots.channels.removeAria', { platform: platformName(view) })}
-                  onClick={() => void remove(view)}
+                  onClick={() => void remove(view.id, platformName(view))}
                 >
                   {t('bots.channels.remove')}
                 </Button>
@@ -256,6 +276,64 @@ export function BotChannelsPage({ bot }: { bot: BotProfile }) {
                   <ConnectionLanes api={im} connectionId={view.id} botName={bot.name}
                     platform={platformName(view)} deviceId={target.deviceId} />
                 ) : null}
+              </li>
+            );
+          })}
+          {pluginConnections.map((view) => {
+            const plugin = pluginRoster.find(({ id }) => id === view.pluginId)?.plugin;
+            const name = plugin ? imEntrancePluginName(plugin) : view.name;
+            const status = statusPresentation(view.status);
+            return (
+              <li key={`plugin:${view.id}`} className="border-b border-[var(--border-default)] px-4 py-3 last:border-b-0">
+                <div className="flex min-h-8 flex-wrap items-center gap-2.5">
+                  <div className="flex min-w-0 flex-[1_1_140px] items-center gap-3">
+                    <GhostPluginIcon iconId={view.pluginId} iconName={name} iconDataUrl={plugin?.iconDataUrl} size="sm" />
+                    <div className="min-w-0">
+                      <p className="truncate text-14 text-[var(--text-primary)]" title={name}>{name}</p>
+                      {view.availability === 'enabled' ? (
+                        <p className="flex items-center gap-1.5 text-12" style={{ color: STATUS_TEXT[status.tone] }}>
+                          <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: STATUS_DOT[status.tone] }} />
+                          {t(`bots.channels.status.${status.key}`)}
+                        </p>
+                      ) : (
+                        <p className="text-12 text-[var(--text-secondary)]">{t(`bots.channels.plugin.${view.availability}`)}</p>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <Button type="button" variant="secondary" tone="quiet" size="sm" compact
+                      onClick={() => navigate(view.availability === 'uninstalled' ? '/plugins' : imEntrancePluginSettingsRoute(view.pluginId))}>
+                      {t(view.availability === 'uninstalled' ? 'bots.channels.plugin.find' : 'bots.channels.plugin.settings')}
+                    </Button>
+                    <Button type="button" variant="secondary" tone="quiet" size="sm" compact
+                      loading={removingId === view.id} disabled={removingId !== null && removingId !== view.id}
+                      aria-label={t('bots.channels.removeAria', { platform: name })}
+                      onClick={() => void remove(view.id, name, true)}>
+                      {t('bots.channels.remove')}
+                    </Button>
+                  </div>
+                </div>
+                {view.availability === 'enabled' && status.detail ? (
+                  <p className="mt-1.5 break-words text-12 text-[var(--text-secondary)]">{status.detail}</p>
+                ) : null}
+                {botImConnectionLanesSupported(im) ? (
+                  <ConnectionLanes api={im} connectionId={view.id} botName={bot.name} platform={name}
+                    pluginCanonicalSessionId={bot.canonicalSessionId ?? null} />
+                ) : null}
+              </li>
+            );
+          })}
+          {candidates.map(({ id, plugin }) => {
+            const name = imEntrancePluginName(plugin);
+            return (
+              <li key={`candidate:${id}`} className="flex min-h-8 items-center gap-3 border-b border-[var(--border-default)] px-4 py-3 last:border-b-0">
+                <GhostPluginIcon iconId={id} iconName={name} iconDataUrl={plugin.iconDataUrl} size="sm" />
+                <p className="min-w-0 flex-1 truncate text-14 text-[var(--text-primary)]" title={name}>{name}</p>
+                <Button type="button" variant="secondary" size="sm" compact
+                  aria-label={t('bots.channels.plugin.bind.aria', { platform: name })}
+                  onClick={() => setBindingPlugin({ botId: bot.id, id, name })}>
+                  {t('bots.channels.plugin.bind.action')}
+                </Button>
               </li>
             );
           })}
@@ -294,6 +372,11 @@ export function BotChannelsPage({ bot }: { bot: BotProfile }) {
       ) : null}
       {adding ? (
         <BotChannelAddDialog bot={bot} api={im} remoteName={target.channels.canEnterCredentials ? undefined : target.deviceName} onApplied={apply} onOpenChange={setAdding} />
+      ) : null}
+      {bindingPlugin?.botId === bot.id && pluginBindingSupported ? (
+        <BotImPluginBindDialog api={im} botId={bot.id} botName={bot.name} pluginId={bindingPlugin.id} platform={bindingPlugin.name}
+          available={candidates.some(({ id }) => id === bindingPlugin.id)}
+          onApplied={apply} onClose={() => setBindingPlugin(null)} />
       ) : null}
     </section>
   );
@@ -461,9 +544,10 @@ const LANE_KIND_KEY: Record<BotImConnectionLane['kind'], string> = {
   'guest-dm': 'guestDm',
 };
 
-function ConnectionLanes({ api, connectionId, botName, platform, deviceId }: {
+function ConnectionLanes({ api, connectionId, botName, platform, deviceId, pluginCanonicalSessionId }: {
   api: BotImConnectionApi | null; connectionId: string; botName: string; platform: string;
   deviceId?: string;
+  pluginCanonicalSessionId?: string | null;
 }) {
   const { t } = useBotTranslation();
   const navigate = useNavigate();
@@ -542,7 +626,7 @@ function ConnectionLanes({ api, connectionId, botName, platform, deviceId }: {
         const ok = await confirm({
           title: t('bots.channels.lanes.resetConfirm.title', { lane: name }),
           description: t(
-            lane.kind === 'owner-dm'
+              lane.kind === 'owner-dm' && (pluginCanonicalSessionId === undefined || lane.sessionId === pluginCanonicalSessionId)
               ? 'bots.channels.lanes.resetConfirm.ownerDescription'
               : 'bots.channels.lanes.resetConfirm.description',
             { name: botName },
@@ -610,10 +694,13 @@ function ConnectionLanes({ api, connectionId, botName, platform, deviceId }: {
       ) : null}
       {(lanes ?? []).map((lane) => {
         const name = laneName(lane);
+        const canonicalPluginLane = lane.sessionId === pluginCanonicalSessionId;
+        const laneKind = lane.kind === 'owner-dm' && pluginCanonicalSessionId !== undefined && !canonicalPluginLane
+          ? 'guest-dm' : lane.kind;
         const meta = [
           lane.kind === 'topic' && lane.threadId
             ? `${t('bots.channels.lanes.kind.topic')} ${lane.threadId.slice(-6)}`
-            : t(`bots.channels.lanes.kind.${LANE_KIND_KEY[lane.kind]}`),
+            : t(`bots.channels.lanes.kind.${LANE_KIND_KEY[laneKind]}`),
           lane.state === 'running'
             ? t('bots.channels.lanes.state.running')
             : lane.state === 'failed'
@@ -645,7 +732,7 @@ function ConnectionLanes({ api, connectionId, botName, platform, deviceId }: {
                 </span>
                 <span className="block text-11 leading-[1.5] text-[var(--text-tertiary)]">{meta.join(' · ')}</span>
             </button>
-            <div className="flex shrink-0 items-center gap-1">
+            {!canonicalPluginLane ? <div className="flex shrink-0 items-center gap-1">
             {botImConnectionLaneArchiveSupported(api) ? (
               <div className="relative flex h-7 w-7 shrink-0 items-center justify-end">
               {archivePendingId === lane.sessionId ? (
@@ -688,7 +775,7 @@ function ConnectionLanes({ api, connectionId, botName, platform, deviceId }: {
             >
               {t('bots.channels.lanes.reset')}
             </Button>
-            </div>
+            </div> : null}
           </div>
         );
       })}
