@@ -10676,7 +10676,9 @@
         "browserActivated": "Browsererweiterung ausgewählt",
         "browserActivationFailed": "Die Erweiterung konnte nicht ausgewählt werden. Prüfe, ob sie aktiviert ist, und bestätige gegebenenfalls den Verbindungswechsel.",
         "automationHostSelect": "Diesen Computer für die automatischen Aufgaben von {{name}} verwenden?",
+        "automationHostSelectOther": "{{device}} für die automatischen Aufgaben von {{name}} verwenden?",
         "automationHostClear": "Die Zuordnung dieses Computers für die automatischen Aufgaben von {{name}} aufheben?",
+        "automationHostClearCurrent": "Den aktuell ausgewählten Computer für die automatischen Aufgaben von {{name}} entfernen?",
         "browserSwitchTitle": "Verbindung der Browsererweiterung wechseln?",
         "browserSwitchMessage": "„{{name}}“ für diese Verbindung verwenden?",
         "browserSwitchDetail": "Instanz: {{instance}}\nRegistrierung: {{host}}\nDies ersetzt die aktuelle Registrierung. Die Erweiterung verbindet sich mit diesem Plugin.",
@@ -14880,12 +14882,7 @@
       },
       "failureHint": {
         "title": "Fehlgeschlagene Antworten",
-        "one": "{{name}} konnte nicht antworten",
-        "oneAnonymous": "1 fehlgeschlagene Antwort",
-        "many_one": "{{count}} fehlgeschlagene Antwort",
-        "many_other": "{{count}} fehlgeschlagene Antworten",
-        "inlineMany": "{{names}} und {{count}} Freunde konnten nicht antworten",
-        "dismissAll": "Alle löschen"
+        "inlineMany": "{{names}} und {{count}} Freunde konnten nicht antworten"
       },
       "topicCard": {
         "replyTopic": "Auf Thema antworten",
@@ -18893,6 +18890,24 @@
       "zoomIn": "Vergrößern",
       "close": "Schließen"
     },
+    "svg": {
+      "viewSource": "Quelltext anzeigen",
+      "viewImage": "Bild anzeigen",
+      "copy": "Kopieren",
+      "copied": "Kopiert",
+      "viewOriginal": "Original anzeigen",
+      "lossyHint": "Einige Effekte werden nicht angezeigt. Original anzeigen.",
+      "unsupported": "Kann nicht als Bild angezeigt werden",
+      "background": "Hintergrund",
+      "backgroundLight": "Hell",
+      "backgroundDark": "Dunkel",
+      "backgroundChecker": "Schachbrett",
+      "fit": "An Fenster anpassen",
+      "actualSize": "1:1",
+      "download": "Herunterladen",
+      "zoomIn": "Vergrößern",
+      "zoomOut": "Verkleinern"
+    },
     "lightbox": {
       "pathCopied": "Pfad kopiert",
       "copied": "Kopiert",
@@ -20769,7 +20784,15 @@
       "deepLink": {
         "copied": "Link kopiert",
         "copyFailed": "Kopieren fehlgeschlagen, bitte manuell kopieren",
-        "projectNotFound": "Projekt nicht gefunden – es wurde möglicherweise archiviert oder existiert nicht auf diesem Gerät"
+        "projectNotFound": "Projekt nicht gefunden – es wurde möglicherweise archiviert oder existiert nicht auf diesem Gerät",
+        "pluginNotFound": "Plugin „{{plugin}}“ ist nicht installiert. Installiere es zuerst unter Plugins.",
+        "pluginAmbiguous": "Mehrere Instanzen des Plugins „{{plugin}}“ sind installiert. Wähle eine unter Plugins aus.",
+        "pluginUnavailable": "Plugin „{{name}}“ ist derzeit nicht verfügbar. Prüfe den Status unter Plugins.",
+        "pluginNeedsSetup": "Plugin „{{name}}“ muss vor der Nutzung eingerichtet werden. Schließe die Einrichtung unter Plugins ab.",
+        "replaceDraftTitle": "Aktuellen Entwurf ersetzen?",
+        "replaceDraftDescription": "Im Eingabefeld für neue Aufgaben gibt es bereits einen ungesendeten Entwurf. Durch die Frage aus diesem Link ersetzen?",
+        "replaceDraftConfirm": "Entwurf ersetzen",
+        "replaceDraftCancel": "Aktuellen Entwurf behalten"
       },
       "railUnreadHint": "Neue Nachricht wartet auf Antwort",
       "railNav": {
@@ -24057,6 +24080,46 @@
     }
   },
   "orca": {
+    "teamMode": {
+      "label": "Zusammenarbeitsmodus",
+      "single": "Einzeln",
+      "team": "Team",
+      "newHint": "Neu: mehrere Mitglieder auf verschiedene Computer verteilen"
+    },
+    "teamProgress": {
+      "title": "Fortschritt der Teamerstellung",
+      "summary": "{{created}} von {{total}} Mitgliedern erstellt",
+      "initialInstructionNotSent": "Erste Aufgabe wurde nicht gesendet",
+      "initialInstructionUnconfirmed": "Versand der ersten Aufgabe konnte nicht bestätigt werden",
+      "rosterCandidate": "Gleicher Name in der Liste: {{name}}",
+      "retry": "Erneut versuchen",
+      "retryFailed": "Fehlgeschlagene Mitglieder erneut versuchen",
+      "reconcile": "Mitgliederliste prüfen",
+      "edit": "Team bearbeiten",
+      "background": "Im Hintergrund fortsetzen",
+      "done": "Fertig",
+      "softLimitExceeded": "Das Team überschreitet die empfohlene Größe.",
+      "rosterUnavailable": "Die Mitgliederliste konnte nicht bestätigt werden.",
+      "noCandidates": "Keine Mitglieder mit passendem Namen gefunden.",
+      "status": {
+        "pending": "In der Warteschlange",
+        "creating": "Wird erstellt",
+        "created": "Erstellt",
+        "not-created": "Nicht erstellt",
+        "uncertain": "Ungewiss",
+        "not-started": "Nicht begonnen"
+      },
+      "reason": {
+        "owner-changed": "Das Konto wurde gewechselt.",
+        "team-changed": "Das aktive Team hat sich geändert.",
+        "device-unavailable": "Der Zugriff auf den Computer hat sich geändert.",
+        "stopped": "Die Erstellung wurde gestoppt.",
+        "state-unavailable": "Aktives Team oder freie Plätze konnten nicht bestätigt werden.",
+        "capacity": "Das Team hat die maximale Mitgliederzahl erreicht.",
+        "first-member-failed": "Das erste Mitglied wurde nicht erstellt.",
+        "first-member-uncertain": "Das Ergebnis für das erste Mitglied ist ungewiss."
+      }
+    },
     "teamView": {
       "templates": "Vorlagen",
       "developmentReview": "Entwicklung + Prüfung",
@@ -24078,6 +24141,7 @@
       "startsImmediately": "Startet sofort",
       "companionUnavailable": "Begleiter nicht verfügbar",
       "invalidMember": "Prüfe die Einstellungen des markierten Mitglieds.",
+      "permissionConflict": "Die Auswahl für andere Mitglieder in diesem Team kann diese Berechtigung ändern. Wähle die Berechtigung für dieses Mitglied aus.",
       "limitsUnavailable": "Die Teamgrenze ist nicht verfügbar.",
       "hardLimit": "Teamgrenze erreicht ({{count}}).",
       "lead": "Lead · {{name}}",

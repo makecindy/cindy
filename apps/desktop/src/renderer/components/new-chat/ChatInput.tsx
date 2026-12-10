@@ -199,6 +199,7 @@ import {
   armDetachedVoiceDraftPersist,
   editorOwnsSourceDraft,
   mergeDetachedVoiceTextIntoDocument,
+  registerPendingComposerSend,
   resolveSourceOwnedComposerExtras,
   voiceLocksCurrentComposer,
 } from './composerSendOwnership';
@@ -3792,6 +3793,8 @@ export function ChatInput({
     editor.commands.focus();
   }, [editor, focusRequest]);
 
+  const [pendingDraftSyncVersion, setPendingDraftSyncVersion] = useState(0);
+
   useEffect(() => {
     if (!editor || !storageKey) return;
     const dataOwnerAtSubscription = editorDataOwnerRef.current;
@@ -3809,6 +3812,9 @@ export function ChatInput({
         JSON.stringify(normalizedDraftText) ===
         JSON.stringify(composerDocIsEmpty(editor.state.doc) ? null : editor.getJSON());
       if (textUnchanged) {
+        if (source === 'local' && (draft.pendingGhostId || draft.focusAtEnd)) {
+          setPendingDraftSyncVersion((version) => version + 1);
+        }
         if (source === 'local' && !editor.isFocused) editor.commands.focus();
         return;
       }
@@ -3823,11 +3829,14 @@ export function ChatInput({
       } finally {
         isRestoringRef.current = false;
       }
+      if (source === 'local' && (draft.pendingGhostId || draft.focusAtEnd)) {
+        setPendingDraftSyncVersion((version) => version + 1);
+      }
     });
   }, [editor, storageKey]);
 
   useEffect(() => {
-    if (!editor || !storageKey || !hasHydratedRef.current) return;
+    if (!editor || !storageKey || !hasHydratedRef.current || composerTypingLocked || !editor.isEditable) return;
     const draft = getComposerDraft(storageKey);
     if (!draft) return;
 
@@ -3857,7 +3866,7 @@ export function ChatInput({
       { silent: true },
     );
     focusComposerEndNextFrame(editor);
-  }, [editor, ghostsForCommand, storageKey, deviceLinkDeviceId, remoteHostId]);
+  }, [editor, ghostsForCommand, storageKey, deviceLinkDeviceId, remoteHostId, composerTypingLocked, pendingDraftSyncVersion]);
 
   useEffect(() => {
     if (!storageKey) {
@@ -4319,6 +4328,13 @@ export function ChatInput({
       });
     }
     if (collaboration) {
+      if (collaboration.onOpenTeamProgress) {
+        actions.push({
+          id: 'collaboration-team-progress',
+          label: t('orca.teamProgress.title'),
+          run: collaboration.onOpenTeamProgress,
+        });
+      }
       const policyDisabled = collaboration.disabled === true;
       const retryable = policyDisabled && !!collaboration.onDisabledActivate;
       actions.push({
@@ -5838,37 +5854,41 @@ export function ChatInput({
 
   const handleClickSend = useCallback(
     async (deliveryMode: MessageDeliveryMode = 'queue') => {
-      if (queueEditActive) {
-        await submitQueueEdit();
-        return;
-      }
-      if (voiceBusyOnCurrentComposer) {
-        const currentCanSend = !isEditorEmpty(editor) || hasPreparedOrPendingAttachments;
-        if (!voiceInput.isListening && !currentCanSend && voiceInput.draftText.trim().length === 0)
-          return;
-        if (voiceInputStopAndSendPromiseRef.current) {
-          await voiceInputStopAndSendPromiseRef.current;
+      const sendRun = (async () => {
+        if (queueEditActive) {
+          await submitQueueEdit();
           return;
         }
-        const reviewActionId = captureReviewAction(true);
-        const stopAndSend = (async () => {
-          try {
-            await handleVoiceInputStop({ waitForRefinement: true });
-          } catch {
+        if (voiceBusyOnCurrentComposer) {
+          const currentCanSend = !isEditorEmpty(editor) || hasPreparedOrPendingAttachments;
+          if (!voiceInput.isListening && !currentCanSend && voiceInput.draftText.trim().length === 0)
+            return;
+          if (voiceInputStopAndSendPromiseRef.current) {
+            await voiceInputStopAndSendPromiseRef.current;
             return;
           }
-          await dispatchSend(deliveryMode, reviewActionId);
-        })().finally(() => {
-          if (voiceInputStopAndSendPromiseRef.current === stopAndSend) {
-            voiceInputStopAndSendPromiseRef.current = null;
-          }
-        });
-        voiceInputStopAndSendPromiseRef.current = stopAndSend;
-        await stopAndSend;
-        return;
-      }
-      acceptPromptRecommendation();
-      await dispatchSend(deliveryMode);
+          const reviewActionId = captureReviewAction(true);
+          const stopAndSend = (async () => {
+            try {
+              await handleVoiceInputStop({ waitForRefinement: true });
+            } catch {
+              return;
+            }
+            await dispatchSend(deliveryMode, reviewActionId);
+          })().finally(() => {
+            if (voiceInputStopAndSendPromiseRef.current === stopAndSend) {
+              voiceInputStopAndSendPromiseRef.current = null;
+            }
+          });
+          voiceInputStopAndSendPromiseRef.current = stopAndSend;
+          await stopAndSend;
+          return;
+        }
+        acceptPromptRecommendation();
+        await dispatchSend(deliveryMode);
+      })();
+      if (storageKey) registerPendingComposerSend(storageKey, sendRun);
+      await sendRun;
     },
     [
       acceptPromptRecommendation,
@@ -5878,6 +5898,7 @@ export function ChatInput({
       handleVoiceInputStop,
       hasPreparedOrPendingAttachments,
       queueEditActive,
+      storageKey,
       submitQueueEdit,
       voiceBusyOnCurrentComposer,
       voiceInput.draftText,

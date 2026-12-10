@@ -10613,7 +10613,9 @@
         "browserActivated": "ブラウザー拡張機能を選択しました",
         "browserActivationFailed": "選択できませんでした。プラグインを有効にし、接続の切り替えを確認してください。",
         "automationHostSelect": "このコンピュータで「{{name}}」の自動タスクを実行しますか？",
+        "automationHostSelectOther": "「{{device}}」で「{{name}}」の自動タスクを実行しますか？",
         "automationHostClear": "「{{name}}」の自動タスク用コンピュータの指定を解除しますか？",
+        "automationHostClearCurrent": "「{{name}}」の自動タスクに現在指定されているコンピュータを解除しますか？",
         "browserSwitchTitle": "ブラウザー拡張機能の接続を切り替えますか？",
         "browserSwitchMessage": "この接続で「{{name}}」を使用しますか？",
         "browserSwitchDetail": "インスタンス: {{instance}}\n登録名: {{host}}\n現在の登録を置き換え、拡張機能をこのプラグインに接続します。",
@@ -14811,12 +14813,7 @@
       },
       "failureHint": {
         "title": "返信に失敗",
-        "one": "{{name}} の返信に失敗",
-        "oneAnonymous": "1 件の返信に失敗",
-        "many_one": "{{count}} 件の返信に失敗",
-        "many_other": "{{count}} 件の返信に失敗",
-        "inlineMany": "{{names}}ほか{{count}}人の仲間が返信できませんでした",
-        "dismissAll": "すべてクリア"
+        "inlineMany": "{{names}}ほか{{count}}人の仲間が返信できませんでした"
       },
       "topicCard": {
         "replyTopic": "トピックに返信",
@@ -18828,6 +18825,24 @@
       "zoomIn": "拡大",
       "close": "閉じる"
     },
+    "svg": {
+      "viewSource": "ソースを表示",
+      "viewImage": "画像を表示",
+      "copy": "コピー",
+      "copied": "コピー済み",
+      "viewOriginal": "元の画像を表示",
+      "lossyHint": "一部の効果は表示されていません。元の画像で確認できます",
+      "unsupported": "画像として表示できません",
+      "background": "背景",
+      "backgroundLight": "ライト",
+      "backgroundDark": "ダーク",
+      "backgroundChecker": "市松模様",
+      "fit": "ウインドウに合わせる",
+      "actualSize": "1:1",
+      "download": "ダウンロード",
+      "zoomIn": "拡大",
+      "zoomOut": "縮小"
+    },
     "lightbox": {
       "pathCopied": "パスをコピーしました",
       "copied": "コピーしました",
@@ -20658,7 +20673,15 @@
       "deepLink": {
         "copied": "リンクをコピーしました",
         "copyFailed": "コピーに失敗しました。手動でコピーしてください",
-        "projectNotFound": "対応するプロジェクトが見つかりません。アーカイブされたか、このデバイスに存在しない可能性があります"
+        "projectNotFound": "対応するプロジェクトが見つかりません。アーカイブされたか、このデバイスに存在しない可能性があります",
+        "pluginNotFound": "プラグイン「{{plugin}}」がインストールされていません。プラグインページからインストールしてください",
+        "pluginAmbiguous": "同名のプラグイン「{{plugin}}」が複数あります。プラグインページから使用するインスタンスを選択してください",
+        "pluginUnavailable": "プラグイン「{{name}}」は現在利用できません。プラグインページで状態を確認してください",
+        "pluginNeedsSetup": "プラグイン「{{name}}」の設定が完了していません。プラグインページで設定を完了してください",
+        "replaceDraftTitle": "現在の新規タスク下書きを置き換えますか？",
+        "replaceDraftDescription": "新規タスクの入力欄に未送信の下書きがあります。外部リンクからの質問で置き換えますか？",
+        "replaceDraftConfirm": "下書きを置き換える",
+        "replaceDraftCancel": "元の下書きを残す"
       },
       "railUnreadHint": "返信待ちの新着メッセージ",
       "railNav": {
@@ -23919,6 +23942,46 @@
     }
   },
   "orca": {
+    "teamMode": {
+      "label": "コラボレーションモード",
+      "single": "単独",
+      "team": "チーム",
+      "newHint": "新機能：複数のメンバーを複数のコンピューターに配置できます"
+    },
+    "teamProgress": {
+      "title": "チーム作成の進行状況",
+      "summary": "{{total}} 人中 {{created}} 人を作成しました",
+      "initialInstructionNotSent": "最初のタスクは送信されませんでした",
+      "initialInstructionUnconfirmed": "最初のタスクが送信されたか確認できません",
+      "rosterCandidate": "メンバー一覧に同名のメンバーがいます：{{name}}",
+      "retry": "再試行",
+      "retryFailed": "作成できなかったメンバーを再試行",
+      "reconcile": "メンバー一覧を確認",
+      "edit": "チームを編集",
+      "background": "バックグラウンドで続行",
+      "done": "完了",
+      "softLimitExceeded": "チームの人数が推奨上限を超えています。",
+      "rosterUnavailable": "メンバー一覧を確認できませんでした。",
+      "noCandidates": "同名のメンバーは見つかりませんでした。",
+      "status": {
+        "pending": "待機中",
+        "creating": "作成中",
+        "created": "作成済み",
+        "not-created": "未作成",
+        "uncertain": "確認待ち",
+        "not-started": "未開始"
+      },
+      "reason": {
+        "owner-changed": "アカウントが切り替わりました。",
+        "team-changed": "アクティブなチームが変更されました。",
+        "device-unavailable": "コンピューターへのアクセス権が変更されました。",
+        "stopped": "作成を停止しました。",
+        "state-unavailable": "アクティブなチームまたは空き枠を確認できませんでした。",
+        "capacity": "メンバー数の上限に達しました。",
+        "first-member-failed": "最初のメンバーは作成されませんでした。",
+        "first-member-uncertain": "最初のメンバーの結果を確認できません。"
+      }
+    },
     "teamView": {
       "templates": "共通テンプレート",
       "developmentReview": "開発とレビュー",
@@ -23940,6 +24003,7 @@
       "startsImmediately": "すぐに開始",
       "companionUnavailable": "仲間は利用できません",
       "invalidMember": "マークされたメンバーの設定を確認してください。",
+      "permissionConflict": "同じチームのほかのメンバーの権限設定が、このメンバーの権限に影響することがあります。このメンバーの権限を選択してください。",
       "limitsUnavailable": "チームの上限を取得できません。",
       "hardLimit": "チームの上限（{{count}} 人）に達しました。",
       "lead": "Lead · {{name}}",

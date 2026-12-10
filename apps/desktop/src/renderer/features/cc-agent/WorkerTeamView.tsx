@@ -1,6 +1,6 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { Bot, ChevronDown, Laptop, Monitor, MousePointer2, Plus, TriangleAlert, Users, X } from 'lucide-react';
-import { useCallback, useEffect, useId, useRef, useState, type ComponentType, type Dispatch, type SetStateAction } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type ComponentType, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { Button } from '@/components/ui/button';
@@ -61,10 +61,14 @@ export interface WorkerTeamViewProps {
   limits: WorkerTeamLimits | null;
   restoreMember: (seed: WorkerTeamMemberSeed) => WorkerDraftValues;
   changeRole: (draft: WorkerDraftValues, role: string) => WorkerDraftValues;
-  validateMember: (draft: WorkerDraftValues) => boolean;
-  modelLabel: (draft: WorkerDraftValues) => string | undefined;
+  validateMember: (draft: WorkerDraftValues, id: string) => boolean;
+  memberError?: (id: string) => string | undefined;
+  modelLabel: (draft: WorkerDraftValues, id: string) => string | undefined;
   Editor: ComponentType<WorkerTeamEditorProps>;
   onSubmit: (members: readonly WorkerMemberDraft[]) => void;
+  title?: string;
+  headerControls?: (afterVoice: (action: () => void) => void) => ReactNode;
+  prepareAllMembers?: boolean;
 }
 
 interface TeamMemberCard {
@@ -73,11 +77,13 @@ interface TeamMemberCard {
   model?: string;
   companion: SelectableCompanion | null;
   valid: boolean;
+  error?: string;
 }
 
 export function WorkerTeamView({
   open, onClose, lead, draft, onDraftChange, devices, roles, companions, limits,
-  restoreMember, changeRole, validateMember, modelLabel, Editor, onSubmit,
+  restoreMember, changeRole, validateMember, memberError, modelLabel, Editor, onSubmit, title, headerControls,
+  prepareAllMembers = false,
 }: WorkerTeamViewProps) {
   const { t } = useTranslation();
   const idPrefix = useId();
@@ -110,7 +116,7 @@ export function WorkerTeamView({
       companion?.supported === true && companion.deviceId === values.executionDeviceId
       && (companion.kind === 'local' || device?.supportsCompanionWorker === true)
     );
-    const validDraft = validateMember(values);
+    const validDraft = validateMember(values, member.id);
     const name = names[index];
     const repeated = !values.selectedBotKey && names.filter((label, i) => label === name && !draft.members[i].values.selectedBotKey).length > 1;
     const number = repeated
@@ -119,17 +125,20 @@ export function WorkerTeamView({
     return {
       member,
       name: number === null ? name : `${name} ${number}`,
-      model: modelLabel(values),
+      model: modelLabel(values, member.id),
       companion,
       valid: validDraft && available && companionAvailable,
+      error: memberError?.(member.id),
     };
   });
   const selected = cards.find(({ member }) => member.id === selectedId);
   const count = draft.members.length;
   const total = (limits?.activeCount ?? 0) + count;
   const full = limits !== null && total >= limits.hardLimit;
+  const softLimit = limits?.softLimit;
+  const aboveSoftLimit = softLimit !== undefined && total > softLimit;
   const invalidMember = cards.some((card) => !card.valid);
-  const canSubmit = limits !== null && count > 0 && total <= limits.hardLimit && !invalidMember;
+  const canSubmit = limits !== null && count > 0 && total <= limits.hardLimit && !invalidMember && !cards.some(card => card.error);
   const latestView = useRef({ draft, limits, canSubmit, open, onSubmit, validateMember });
   latestView.current = { draft, limits, canSubmit, open, onSubmit, validateMember };
   const canAdd = fitsTeamSize(limits, count + 1);
@@ -208,16 +217,21 @@ export function WorkerTeamView({
     });
   });
 
-  const updateSelectedMember = useCallback((update: SetStateAction<WorkerDraftValues>) => {
+  const updateMember = useCallback((id: string, update: SetStateAction<WorkerDraftValues>) => {
+    onDraftChange((current) => {
+      const target = current.members.find(member => member.id === id);
+      if (!target) return current;
+      const values = typeof update === 'function' ? update(target.values) : update;
+      return values === target.values ? current : {
+        ...current, members: current.members.map(member => member.id === id ? { ...member, values } : member),
+      };
+    });
+  }, [onDraftChange]);
+  const updateSelectedMember = (update: SetStateAction<WorkerDraftValues>) => {
     if (selectedId === null) return;
     setTemplateId(null);
-    onDraftChange((current) => ({
-      ...current,
-      members: current.members.map((member) => member.id === selectedId
-        ? { ...member, values: typeof update === 'function' ? update(member.values) : update }
-        : member),
-    }));
-  }, [onDraftChange, selectedId]);
+    updateMember(selectedId, update);
+  };
 
   const replaceMemberRole = (id: string, role: string, customRole: boolean) => {
     const values = selected?.member.values;
@@ -259,7 +273,7 @@ export function WorkerTeamView({
         type="button"
         aria-pressed={selectedId === card.member.id}
         aria-label={card.name || t('orca.teamView.invalidMember')}
-        aria-describedby={card.valid ? undefined : `${card.member.id}-error`}
+        aria-describedby={card.valid && !card.error ? undefined : `${card.member.id}-error`}
         className={cn(
           'grid w-full gap-1 rounded-lg border p-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
           selectedId === card.member.id
@@ -272,14 +286,15 @@ export function WorkerTeamView({
         <span className="flex min-w-0 items-center gap-1.5 pr-8 text-13 font-medium">
           <TeamMemberAvatar companion={card.companion} />
           <span title={card.companion ? card.name : undefined} className={cn('min-w-0', card.companion ? '[overflow-wrap:anywhere]' : 'truncate')}>{card.name}</span>
-          {!card.valid && <TriangleAlert size={13} className="shrink-0 text-[var(--warning-fg)]" aria-hidden />}
+          {(!card.valid || card.error) && <TriangleAlert size={13} className="shrink-0 text-[var(--warning-fg)]" aria-hidden />}
         </span>
         {card.model && <span className="truncate text-11 text-[var(--text-secondary)]">{card.model}</span>}
         {card.member.values.initialTask.trim() && (
           <span className="text-11 text-[var(--text-secondary)]">{t('orca.teamView.startsImmediately')}</span>
         )}
       </button>
-      {!card.valid && <span id={`${card.member.id}-error`} className="sr-only">{t('orca.teamView.invalidMember')}</span>}
+      {card.error ? <p id={`${card.member.id}-error`} role="status" className="mt-1 break-words text-12 text-[var(--warning-fg)]">{card.error}</p>
+        : !card.valid && <span id={`${card.member.id}-error`} className="sr-only">{t('orca.teamView.invalidMember')}</span>}
       {count > 1 && (
         <Button
           type="button"
@@ -366,7 +381,12 @@ export function WorkerTeamView({
             style={WINDOW_NO_DRAG_STYLE}
           >
             <header className="flex min-w-0 items-center justify-between gap-3 border-b border-[var(--border-default)] px-4 py-3">
-              <Dialog.Title className="min-w-0 truncate text-16 font-medium">{t('orca.createWorker.enableCollabTitle')}</Dialog.Title>
+              <Dialog.Title className="min-w-0 truncate text-16 font-medium">{title ?? t('orca.createWorker.enableCollabTitle')}</Dialog.Title>
+              {headerControls && (
+                <div className="ml-auto flex shrink-0 items-center">
+                  {headerControls(action => void afterVoiceSettles(() => action()))}
+                </div>
+              )}
               <Button
                 size="sm"
                 variant="secondary"
@@ -496,7 +516,7 @@ export function WorkerTeamView({
                           onClick={() => removeMember(selected.member.id)}
                         ><X size={14} aria-hidden /></Button>}
                       </div>
-                      <Editor key={selected.member.id} member={selected.member} onChange={updateSelectedMember} voiceRef={voiceRef} settlingVoice={settlingVoice} />
+                      {!prepareAllMembers && <Editor key={selected.member.id} member={selected.member} onChange={updateSelectedMember} voiceRef={voiceRef} settlingVoice={settlingVoice} />}
                     </>
                   ) : (
                     <div className="flex h-full min-h-[120px] flex-col items-center justify-center gap-2 text-center">
@@ -507,17 +527,27 @@ export function WorkerTeamView({
                       <p className="max-w-[230px] text-12 text-[var(--text-secondary)]">{t('orca.teamView.selectMemberHint')}</p>
                     </div>
                   )}
+                  {prepareAllMembers && cards.map(({ member }) => (
+                    <Editor
+                      key={member.id}
+                      member={member}
+                      inactive={member.id !== selectedId}
+                      onChange={member.id === selectedId ? updateSelectedMember : (update) => updateMember(member.id, update)}
+                      voiceRef={member.id === selectedId ? voiceRef : null}
+                      settlingVoice={settlingVoice}
+                    />
+                  ))}
                 </aside>
               </div>
             </div>
             <footer className="flex flex-wrap items-center justify-end gap-3 border-t border-[var(--border-default)] px-4 py-3">
-              {(!limits || full || invalidMember || total > limits.softLimit) && (
+              {(!limits || full || invalidMember || aboveSoftLimit) && (
                 <p role="status" className="mr-auto flex items-center gap-1.5 text-12 text-[var(--warning-fg)]">
                   <TriangleAlert size={14} className="shrink-0" aria-hidden />
                   {!limits ? t('orca.teamView.limitsUnavailable')
                     : invalidMember && total <= limits.hardLimit ? t('orca.teamView.invalidMember')
                       : full ? t('orca.teamView.hardLimit', { count: limits.hardLimit })
-                        : t('orca.rolePill.softLimitHint', { count: limits.softLimit })}
+                        : t('orca.rolePill.softLimitHint', { count: softLimit })}
                 </p>
               )}
               <Button size="md" variant="cta" palette="confirmation" disabled={!canSubmit || settlingVoice} onClick={() => {
@@ -526,7 +556,7 @@ export function WorkerTeamView({
                   const latest = latestView.current;
                   if (!latest.canSubmit) return;
                   const members = updateStoppedTask(latest.draft.members, stopped);
-                  if (!stopped || members.some((member) => member.id === stopped.id && latest.validateMember(member.values))) {
+                  if (!stopped || members.some((member) => member.id === stopped.id && latest.validateMember(member.values, member.id))) {
                     latest.onSubmit(members);
                   }
                 });
