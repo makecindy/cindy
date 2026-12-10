@@ -6,6 +6,8 @@
   },
   "runtimePlugins": {
     "companionPayloadTitle": "Plugins de la conversation principale",
+    "companionDelegationPayloadTitle": "Plugins des tâches déléguées",
+    "companionDelegationPayloadDescription": "Autorisez les plugins sélectionnés à lire et à optimiser les requêtes au modèle dans les tâches déléguées par cet ami.",
     "companionPayloadDescription": "Avec une connexion à un modèle prise en charge sur cet ordinateur, autorisez les plugins sélectionnés à lire et à modifier le contenu des requêtes au modèle pour la conversation principale de cet ami.",
     "save": "Enregistrer",
     "promptUnsupported": "Cet emplacement d’exécution de Pi ne prend pas en charge les fragments d’instructions système.",

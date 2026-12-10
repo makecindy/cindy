@@ -17,12 +17,12 @@ it('validates the author example and structural invalid variants in both readers
   const setup = { requires: [{ anyOf: ['connection:service', { kv: 'endpoint', label: 'Endpoint' }] }] };
   const harness = {
     id: 'fixture-engine', name: 'Fixture engine', protocol: 'acp', entry: 'engine.js',
-    byokModelRelay: { protocol: 'anthropic-messages' },
   };
+  const relayHarness = { ...harness, byokModelRelay: { protocol: 'anthropic-messages' } };
   const relayManifest = {
     ...example,
     node: { entry: 'worker.js', protocol: 'json-rpc-stdio', entries: ['engine.js'] },
-    harnesses: [harness],
+    harnesses: [relayHarness],
   };
   const bundledPage = (assetRoot: string, browserFeatures?: string[]) => ({
     ...example, minCindyVersion: '0.1.122-beta',
@@ -30,8 +30,11 @@ it('validates the author example and structural invalid variants in both readers
   });
   const samples = [
     [true, relayManifest],
+    [true, { ...relayManifest, harnesses: [{
+      ...harness, hostModelRouting: { protocols: ['google-generative-ai'] },
+    }] }],
     [false, { ...relayManifest, harnesses: [{
-      ...harness, byokModelRelay: { ...harness.byokModelRelay, enabled: true },
+      ...relayHarness, byokModelRelay: { ...relayHarness.byokModelRelay, enabled: true },
     }] }],
 
     [true, bundledPage('ui')],

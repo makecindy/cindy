@@ -99,6 +99,7 @@
     "check:dev-docs": "node --test scripts/__tests__/dev-docs-contract.test.mjs",
     "check:engineering-guards": "node scripts/check-engineering-guards.mjs",
     "check:host-channels": "node scripts/host-channel-coverage.mjs --check",
+    "check:host-migration-direction": "node scripts/check-host-migration-direction.mjs",
     "check:settings-search": "node scripts/check-settings-search.mjs",
     "check:built-in-skills": "node scripts/check-built-in-skills.mjs",
     "check:test-hygiene": "node scripts/check-test-hygiene.mjs",
