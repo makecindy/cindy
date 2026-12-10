@@ -8,7 +8,9 @@ import { defaultDecisionForPending, handleInteractionDismissedEvent, submittedPl
 import { buildPlanDenyDecision } from '../../../im/shared/interactionCardModel';
 import { publishMigratedCard } from '../../../im/shared/migratedInteractionCard';
 import { findImQuestionReply, presentImQuestion } from '../../../im/shared/questionPresentation';
-import type { ImOutputDriver, TextChannelIM } from '@cindy/im';
+import { TelegramIM, type IMHost, type IMMessageEvent, type ImOutputDriver, type TextChannelIM } from '@cindy/im';
+import { createMessageHandler } from '../../../im/shared/messageHandler';
+import type { ImRunAgentTurnArgs } from '../../../im/shared/turnRunner';
 import type { InteractionDecision } from '@cindy/maker-core';
 import { resolvePending } from '../../../im/shared/pendingInteractions';
 import { resolveMigratedTextInteraction } from '../../../im/shared/textInteractionSettlement';
@@ -461,30 +463,56 @@ describe('local-db:messages:list cursor', () => {
     } finally { sqlite.close(); }
   });
 
-  it.each([true, false, undefined])('retains only verified IM question answers after persistence (owner: %s)', async respondentIsOwner => {
+  it.each(['telegram-dm', 'guest', 'unknown'] as const)('retains only verified IM question answers after persistence (%s)', async source => {
     const sqlite = createDb();
     try {
       const { previous, latest } = seedHandoffRows(sqlite);
-      const id = 'question-' + respondentIsOwner;
+      const id = 'question-' + source;
       const request = { kind: 'ask_user_question' as const, requestId: id, questions: [{ id: 'choice', question: 'Which?' }] };
       insertCostMessage(sqlite, { id, role: 'ask_user', createdAt: 2 });
-      const im = { sendText: async () => ({ messageId: 'card' }) } as unknown as TextChannelIM;
+      const onMessage = vi.fn<TextChannelIM['onMessage']>(() => () => {});
+      const im = { onMessage, sendText: async () => ({ messageId: 'card' }) } as unknown as TextChannelIM;
       const output = { kind: 'chunked-text', im } as ImOutputDriver;
       const { promise: settled, resolve } = Promise.withResolvers<InteractionDecision>();
-      await presentImQuestion({ request, output, lane: 'chat', respondent: 'speaker', respondentIsOwner,
-        current: () => true, warn: vi.fn(), controls: { settled, answer: resolve } });
-      const reply = findImQuestionReply(im, { senderId: 'chat', speaker: { id: 'speaker', name: 'Speaker', isOwner: respondentIsOwner === true },
-        text: latest, replyContext: { messageId: 'card', author: 'Cindy', text: '', isBot: true } });
+      const runAgentTurn = vi.fn((turn: ImRunAgentTurnArgs) => presentImQuestion({ request, output, lane: turn.userId,
+        respondent: turn.questionRespondentId!, respondentIsOwner: turn.questionRespondentIsOwner,
+        current: () => true, warn: vi.fn(), controls: { settled, answer: resolve } }));
+      const adapter = { channel: 'telegram', output, ui: {}, turnPermissionPolicyFor: () => source === 'unknown'
+        ? { autoReviewContext: { requesterAuthority: 'unknown' } } : undefined };
+      createMessageHandler(adapter as unknown as Parameters<typeof createMessageHandler>[0], {} as Parameters<typeof createMessageHandler>[1],
+        { runAgentTurn } as unknown as Parameters<typeof createMessageHandler>[2])(im);
+      const deliver = onMessage.mock.calls[0]![0];
+      let event: IMMessageEvent = { channelName: 'telegram', senderId: '111', chatId: '111', contextId: '999',
+        messageId: 'input', text: 'Question please', attachments: [], unsupported: [],
+        ...(source === 'guest' ? { speaker: { id: '111', name: 'Guest', isOwner: false } } : {}) };
+      if (source === 'telegram-dm') {
+        const telegram = new TelegramIM({} as IMHost);
+        Object.assign(telegram, { ownerUserId: '111', botId: 999, api: { call: vi.fn(async () => true) } });
+        const received = vi.fn<(event: IMMessageEvent) => void>();
+        telegram.onMessage(received);
+        try {
+          await telegram['processInboundMessage']({ message_id: 7, chat: { id: 111, type: 'private' },
+            from: { id: 111, is_bot: false, first_name: 'User' }, text: event.text, date: Math.floor(Date.now() / 1000) });
+          event = received.mock.calls[0]![0];
+          expect(event.speaker).toBeUndefined();
+        } finally { telegram['clearAllTypingLoops'](); }
+      }
+      await deliver(event);
+      expect(runAgentTurn).toHaveBeenCalledTimes(1);
+      const reply = findImQuestionReply(im, { ...event, text: latest, replyContext: { messageId: 'card', author: 'Cindy', text: '', isBot: true } });
       expect(await reply?.()).toBe(true);
       onInteractionResolved('s1', id, request.kind, request, await settled);
       await drainPersistQueue();
       const { messages: rows } = await readAgentHandoffHistoryPage('s1', { limit: null, role: 'replay' });
       const card = rows.find(row => row.clientId === id)?.content;
       expect(card).toMatchObject({ status: 'answered', answers: { choice: latest } });
-      if (respondentIsOwner === undefined) expect(card).not.toHaveProperty('answeredBy');
-      else expect(card).toHaveProperty('answeredBy.kind', respondentIsOwner ? 'owner' : 'im_guest');
+      if (source === 'unknown') expect(card).not.toHaveProperty('answeredBy');
+      else expect(card).toHaveProperty('answeredBy.kind', source === 'telegram-dm' ? 'owner' : 'im_guest');
       const replay = boundedReplay(rows, 8000);
-      expect(replay).toContain(respondentIsOwner ? latest : previous);
+      expect(replay).toContain(source === 'telegram-dm' ? latest : previous);
+      expect(replay).not.toContain(source === 'telegram-dm' ? previous : latest);
+      expect(replay.indexOf(source === 'telegram-dm' ? latest : previous)).toBeLessThan(replay.indexOf('Latest report'));
+      expect(buildHandoffText(rows.filter(row => row.clientId === id), { fromLabel: 'Pi', toLabel: 'Codex' })).toContain(latest);
     } finally { sqlite.close(); }
   });
 

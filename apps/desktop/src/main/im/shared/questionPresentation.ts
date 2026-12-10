@@ -10,6 +10,13 @@ type Reply = Pick<IMMessageEvent, 'senderId' | 'text'> & Partial<IMMessageEvent>
 export function imQuestionRespondent(event: Pick<Reply, 'speaker' | 'senderId'>) {
   return event.speaker?.id ?? event.senderId;
 }
+export function imQuestionRespondentIsOwner(event: Pick<Reply, 'speaker' | 'senderId' | 'verifiedOwnerRespondentId'>,
+  authority?: 'owner' | 'guest' | 'unknown'): boolean | undefined {
+  if (event.speaker?.isOwner === false || authority === 'guest') return false;
+  if (event.speaker?.isOwner === true || authority === 'owner'
+    || (event.verifiedOwnerRespondentId && event.verifiedOwnerRespondentId === imQuestionRespondent(event))) return true;
+  return undefined;
+}
 type Pending = { code: string; lane: string; respondent: string; scope?: string;
   messages: Set<string>; current(): boolean; answer(text: string): Promise<boolean> };
 const pending = new WeakMap<TextChannelIM, Set<Pending>>();

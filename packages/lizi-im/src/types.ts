@@ -136,6 +136,7 @@ export interface IMMessageEvent {
   text: string;
   invoked?: boolean;
   speaker?: { id: string; name: string; username?: string; isOwner: boolean };
+  verifiedOwnerRespondentId?: string;
   ambient?: boolean;
   protectedContent?: boolean;
   attachments: IMAttachment[];
