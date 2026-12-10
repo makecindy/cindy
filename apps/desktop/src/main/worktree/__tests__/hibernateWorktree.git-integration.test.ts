@@ -1133,4 +1133,70 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     activeIno = bumpedIno;
     expect(await verifyDiskInventoryUnchanged(worktreeRoot, baseline, mockFs)).toBe(false);
   });
+
+  it('never spawns fsmonitor daemon or executes core.fsmonitor hook during hibernation preflight', async () => {
+    const fixture = await createWorktreeFixture('fsmonitor-preflight');
+    const markerPath = path.join(root, `hibernate-fsmonitor-${++sequence}.marker`);
+    const hookScriptPath = path.join(root, `hibernate-fsmonitor-${sequence}.cjs`);
+    const fsOps: HibernateFsOps = {
+      lstat: fs.lstat,
+      readdir: fs.readdir,
+      readlink: fs.readlink,
+      open: fs.open,
+      link: fs.link,
+      rm: fs.rm,
+    };
+
+    const isDaemonRunning = (cwd: string): boolean => {
+      try {
+        git(cwd, 'fsmonitor--daemon', 'status');
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const stopDaemonQuietly = (cwd: string): void => {
+      try {
+        git(cwd, 'fsmonitor--daemon', 'stop');
+      } catch {
+      }
+    };
+
+    try {
+      git(fixture.repoDir, 'config', 'core.fsmonitor', 'true');
+      const resultWithDaemonConfig = await preflightHibernateManagedWorktree(
+        fixture.meta,
+        OWNER_ID,
+        fsOps,
+        { requireClean: true },
+      );
+      expect(resultWithDaemonConfig).toEqual({ ok: true });
+      expect(isDaemonRunning(fixture.worktreePath)).toBe(false);
+
+      await fs.writeFile(
+        hookScriptPath,
+        `require('node:fs').writeFileSync(${JSON.stringify(markerPath)}, 'ran');\n`,
+      );
+      git(
+        fixture.repoDir,
+        'config',
+        'core.fsmonitor',
+        `${JSON.stringify(process.execPath)} ${JSON.stringify(hookScriptPath)}`,
+      );
+
+      const resultWithHook = await preflightHibernateManagedWorktree(
+        fixture.meta,
+        OWNER_ID,
+        fsOps,
+        { requireClean: true },
+      );
+      expect(resultWithHook).toEqual({ ok: true });
+      const markerExists = await fs.access(markerPath).then(() => true, () => false);
+      expect(markerExists).toBe(false);
+      expect(isDaemonRunning(fixture.worktreePath)).toBe(false);
+    } finally {
+      stopDaemonQuietly(fixture.worktreePath);
+      stopDaemonQuietly(fixture.repoDir);
+    }
+  });
 });

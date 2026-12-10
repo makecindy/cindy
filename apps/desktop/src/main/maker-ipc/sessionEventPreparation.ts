@@ -88,6 +88,7 @@ export interface PrepareSessionEventDeps extends InteractionDismissedDeps {
   > & Partial<Pick<InterruptedTurnAutoResumeGuard, 'hasObservedProgress'>>;
   readonly usageLimitAutoResume?: Pick<UsageLimitAutoResume, 'noteProgress'>;
   readonly networkRecoveryAutoResume?: Pick<NetworkRecoveryAutoResume, 'noteProgress'>;
+  readonly clearHeldTurnEndForAutoResume?: (sessionId: string) => void;
   readonly redactEventForRenderer: (event: AgentEvent) => AgentEvent;
   readonly deliverCodexGeneratedImage: (sessionId: string, event: AgentEvent) => Promise<readonly AgentEvent[]>;
   readonly autoResumeBookkeeping: Pick<
@@ -324,6 +325,7 @@ export function prepareSessionEvent(
           await deps.orcaTeamServiceForEvents?.handleWorkerTurnStarted(session.id);
         });
         clearPromptPredictionSessionStopped(session.id);
+        deps.clearHeldTurnEndForAutoResume?.(session.id);
         markSessionTurnStarted(session.id);
       }
       if (

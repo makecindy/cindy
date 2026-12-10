@@ -17715,6 +17715,7 @@
         "openSettings": "Ouvrir les paramètres"
       },
       "permissionSwitchFailed": "Échec du changement de mode d'autorisation ; le paramètre précédent a été conservé",
+      "permissionSwitched": "Mode d'autorisation basculé sur {{mode}}",
       "retryPluginWriteAccess": "Confirmer à nouveau l'autorisation d'écriture du plugin",
       "fullAccessConfirmation": {
         "title": "Activer l'accès complet ?",

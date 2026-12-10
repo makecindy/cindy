@@ -57,7 +57,7 @@ import { RemoteAccountReadUnavailable } from '../../subscription-accounts/remote
 import { canRecoverUndeliveredOrcaReport } from '../../../shared/sharedTaskRecovery.js';
 import { AutoResumeBookkeeping } from '../autoResumeBookkeeping.js';
 import { createInterruptedTurnAutoResumeHooks } from '../interruptedTurnAutoResumeHooks.js';
-import { ProviderGroupUsageLimitError, providerGroupSwitchCause } from '../../provider-group/failurePolicy.js';
+import { ProviderGroupMemberBlockedError, ProviderGroupUsageLimitError, providerGroupSwitchCause } from '../../provider-group/failurePolicy.js';
 import { Session, SUPERSEDE_ASYNC_QUESTIONS } from '@cindy/maker-core';
 import { readTerminalTurnErrorSignals } from '../terminalTurnErrorSignals.js';
 import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
@@ -110,7 +110,7 @@ import type {
   AgentInputProjection,
   AgentInputQueuedMessage,
 } from '../../../shared/agentInputQueue.js';
-import { HOST_ONLY_AGENT_PREFIX, USAGE_LIMIT_RESET_AUTO_RESUME_REASON, isAutomaticInputOriginKind, sanitizeSessionRefDevices } from '../../../shared/agentInputQueue.js';
+import { HOST_ONLY_AGENT_PREFIX, NETWORK_RECOVERY_AUTO_RESUME_REASON, USAGE_LIMIT_RESET_AUTO_RESUME_REASON, isAutomaticInputOriginKind, sanitizeSessionRefDevices } from '../../../shared/agentInputQueue.js';
 import { buildRemoteWorkerQueuedMessage, createOrcaRemoteWorkerRuntime, type RemoteWorkerTurnEnd } from '../orcaRemoteWorkerRuntime.js';
 import { stampMobileClientOrigin } from '../mobileClientPromptNote.js';
 import {
@@ -16946,7 +16946,7 @@ describe('Bot subscription startup admission', () => {
   });
 
   function startupHarness(bot = true, opaque = false, rehydrate = false, quota = false,
-    routed?: { failure: string | Error; failingSources?: number; byokRelay?: boolean; restoreBeforeSend?: () => Promise<void>; beforeProviderStart?: () => Promise<void> }) {
+    routed?: { failure?: string | Error; failingSources?: number; byokRelay?: boolean; modelGroup?: boolean; restoreBeforeSend?: () => Promise<void>; beforeProviderStart?: () => Promise<void>; applyPendingAgentSwitch?: () => Promise<void> }) {
     const scheduledQuotaInputs = new WeakSet<object>();
     const modelGroupOpts = new WeakSet<object>();
     const networkRecovery = vi.fn();
@@ -16975,7 +16975,7 @@ describe('Bot subscription startup admission', () => {
       ? routed.failure : new Error(routed?.failure ?? '[SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset\nresetAtMs=9000000');
     let routedStarts = 0;
     const bootstrap = vi.fn(async () => {
-      if (routed && (routedStarts += 1) <= (routed.failingSources ?? 1)) throw failure;
+      if (routed?.failure !== undefined && (routedStarts += 1) <= (routed.failingSources ?? 1)) throw failure;
       if (!routed && !backup) throw opaque ? failure : new AgentStartupStoppedError(failure);
       return { session, didInjectOrcaInstructions: false, didInjectProjectContext: false };
     });
@@ -16993,6 +16993,7 @@ describe('Bot subscription startup admission', () => {
       readWorkingDirectoryRecoveryCreateOpts: async () => ({ agentKind: 'claude-code', workingDir: '/repo', model: 'claude-opus-5-5' }),
       withRehydrateCloseSuppressed: async (_id, fn) => fn(), bootstrapSession: bootstrap,
       restoreArchivedSessionForSend: routed?.restoreBeforeSend,
+      applyPendingAgentSwitch: routed?.applyPendingAgentSwitch,
       beforeProviderStart: routed?.beforeProviderStart,
       markOrcaRoleIfNeeded: async () => {}, broadcastSessionCreated: () => {},
       prepareSendUserMessage: async (_id, message) => message as string,
@@ -17038,7 +17039,7 @@ describe('Bot subscription startup admission', () => {
       agentKind: routed?.byokRelay ? 'acp' : 'claude-code', model: 'claude-opus-5-5', workingDir: '/repo', planMode: true,
     } });
     if (bot) botFallbackInputs.add(item.createOpts);
-    if (routed && !routed.byokRelay) modelGroupOpts.add(item.createOpts);
+    if (routed && !routed.byokRelay && routed.modelGroup !== false) modelGroupOpts.add(item.createOpts);
     if (quota) {
       item.origin = { kind: 'scheduler', scheduleId: 'daily', scheduleName: 'Daily', runId: 'daily-run' };
       scheduledQuotaInputs.add(item.createOpts);
@@ -17308,6 +17309,45 @@ describe('Bot subscription startup admission', () => {
       usageLimit: true, providerGroupUsageLimit: { resetAtMs: 9_000_000 }, usageResetAt: 9_000_000,
     }), expect.objectContaining({ clientId: 'original' }), expect.any(Number));
     expect(h.onRejectedUserTurn).toHaveBeenCalledOnce();
+  });
+
+  it('switches a routed task when its assigned provider group member is paused before dispatch', async () => {
+    vi.useFakeTimers();
+    try {
+      const applyPendingAgentSwitch = vi.fn<() => Promise<void>>()
+        .mockRejectedValueOnce(new ProviderGroupMemberBlockedError('paused'))
+        .mockResolvedValue(undefined);
+      const h = startupHarness(false, true, false, false, { applyPendingAgentSwitch });
+      h.coordinator.enqueue(h.sid, h.item);
+      await flush();
+      await h.sendToAgent.mock.results[0].value.catch(() => undefined);
+      await flush();
+      expect(h.coordinator.getProjection(h.sid)).toMatchObject({ error: null, autoResumePending: { attempt: 1 } });
+      await vi.advanceTimersByTimeAsync(0);
+      await flush();
+      expect(h.fallback).toHaveBeenCalledWith(h.sid, 1, expect.any(Number), true, expect.any(Function),
+        expect.objectContaining({ retrySameSource: false, accountUnavailable: true, providerGroupMemberBlocked: true }), 'failed');
+      expect(h.session.send).toHaveBeenCalledOnce();
+      expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId)).toEqual(['original', 'original']);
+      expect(h.onRejectedUserTurn).not.toHaveBeenCalled();
+      expect(h.coordinator.getProjection(h.sid)).toMatchObject({ error: null, pendingQueue: [] });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('rejects a task without a route when its assigned provider group member is paused before dispatch', async () => {
+    const applyPendingAgentSwitch = vi.fn<() => Promise<void>>()
+      .mockRejectedValue(new ProviderGroupMemberBlockedError('paused'));
+    const h = startupHarness(false, true, false, false, { applyPendingAgentSwitch, modelGroup: false });
+    h.coordinator.enqueue(h.sid, h.item);
+    await flush();
+    await h.sendToAgent.mock.results[0].value.catch(() => undefined);
+    await flush();
+    expect(h.fallback).not.toHaveBeenCalled();
+    expect(h.onRejectedUserTurn).toHaveBeenCalledOnce();
+    expect(h.coordinator.getProjection(h.sid)).toMatchObject({
+      error: expect.stringContaining('SUBSCRIPTION_ACCOUNT_UNAVAILABLE'),
+    });
+    expect(h.coordinator.getProjection(h.sid).autoResumePending).toBeUndefined();
   });
 
   it('keeps switching a routed task when the next source also fails at startup', async () => {
@@ -24790,5 +24830,82 @@ describe('tail recovery', () => {
     expect((await h.coordinator.retryLastErrorWithOutcome('worker', undefined, undefined, { expectedTailRecoveryId: id })).outcome)
       .toBe('superseded');
     expect(h.coordinator.getProjection('worker').tailRecovery).toEqual({ id, action: 'continue' });
+  });
+});
+
+describe('in-memory auto-resume turn-end hold helpers', () => {
+  it('distinguishes in-memory auto-resume retries from persisted usage-limit and network-recovery waits', async () => {
+    const { coordinator, sendToAgent } = createHarness();
+    sendToAgent.mockImplementation(() => new Promise<AgentInputSendResult>(() => {}));
+    const sessionId = 'in-memory-auto-resume-helper';
+    coordinator.setExecutionPaused(sessionId, true);
+
+    const inMemoryItem: AgentInputQueuedMessage = {
+      ...makeItem('retry-in-memory', 'continue'),
+      autoResume: true,
+      autoResumeInfo: { reason: 'interrupted', attempt: 1, maxAttempts: 5, sessionTotal: 1 },
+    };
+    coordinator.enqueue(sessionId, inMemoryItem);
+    expect(coordinator.hasQueuedAutoResume(sessionId)).toBe(true);
+    expect(coordinator.hasQueuedInMemoryAutoResume(sessionId)).toBe(true);
+    coordinator.remove(sessionId, inMemoryItem.clientId);
+    expect(coordinator.hasQueuedInMemoryAutoResume(sessionId)).toBe(false);
+
+    for (const persistedReason of [USAGE_LIMIT_RESET_AUTO_RESUME_REASON, NETWORK_RECOVERY_AUTO_RESUME_REASON] as const) {
+      const persistedItem: AgentInputQueuedMessage = {
+        ...makeItem(`retry-${persistedReason}`, 'continue'),
+        autoResume: true,
+        autoResumeInfo: { reason: persistedReason, attempt: 1, maxAttempts: 3, sessionTotal: 0 },
+      };
+      coordinator.enqueue(sessionId, persistedItem);
+      expect(coordinator.hasQueuedAutoResume(sessionId)).toBe(true);
+      expect(coordinator.hasQueuedInMemoryAutoResume(sessionId)).toBe(false);
+      coordinator.remove(sessionId, persistedItem.clientId);
+    }
+
+    coordinator.setExecutionPaused(sessionId, false);
+    const inFlightInMemory: AgentInputQueuedMessage = {
+      ...makeItem('in-flight-in-memory', 'continue'),
+      autoResume: true,
+      autoResumeInfo: { reason: 'interrupted', attempt: 1, maxAttempts: 5, sessionTotal: 2 },
+    };
+    coordinator.enqueue(sessionId, inFlightInMemory);
+    await flush();
+    expect(coordinator.hasInFlightPreSendAutoResume(sessionId)).toBe(true);
+    expect(coordinator.hasInFlightPreSendInMemoryAutoResume(sessionId)).toBe(true);
+
+    const persistedSession = 'persisted-pre-send-helper';
+    const inFlightPersisted: AgentInputQueuedMessage = {
+      ...makeItem('in-flight-persisted', 'continue'),
+      autoResume: true,
+      autoResumeInfo: { reason: USAGE_LIMIT_RESET_AUTO_RESUME_REASON, attempt: 1, maxAttempts: 3, sessionTotal: 0 },
+    };
+    coordinator.enqueue(persistedSession, inFlightPersisted);
+    await flush();
+    expect(coordinator.hasInFlightPreSendAutoResume(persistedSession)).toBe(true);
+    expect(coordinator.hasInFlightPreSendInMemoryAutoResume(persistedSession)).toBe(false);
+  });
+
+  it('reports hasActiveDispatchedTurn as true once sendToAgent dispatches until the turn ends', async () => {
+    const { coordinator, sendToAgent } = createHarness();
+    let resolveSend!: (result: AgentInputSendResult) => void;
+    sendToAgent.mockImplementation(() => new Promise<AgentInputSendResult>((resolve) => { resolveSend = resolve; }));
+    const sessionId = 'dispatched-turn-hold-helper';
+    coordinator.enqueue(sessionId, {
+      ...makeItem('dispatched-retry', 'continue'),
+      autoResume: true,
+      autoResumeInfo: { reason: 'interrupted', attempt: 1, maxAttempts: 5, sessionTotal: 1 },
+    });
+    await flush();
+    expect(coordinator.hasActiveDispatchedTurn(sessionId)).toBe(false);
+    expect(coordinator.hasQueuedInMemoryAutoResume(sessionId)).toBe(true);
+
+    resolveSend({ kind: 'session-dispatch', source: 'test', dispatched: true });
+    await flush();
+    expect(coordinator.hasActiveDispatchedTurn(sessionId)).toBe(true);
+    expect(coordinator.hasQueuedInMemoryAutoResume(sessionId)).toBe(false);
+
+    coordinator.onTurnEvent(sessionId, 'done');
+    expect(coordinator.hasActiveDispatchedTurn(sessionId)).toBe(false);
   });
 });
