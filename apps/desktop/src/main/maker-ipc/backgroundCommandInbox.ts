@@ -12,6 +12,7 @@ export function createBackgroundCommandInbox(options: {
   assertCurrent(): void;
   enqueue(req: SchedulerQueuedPromptRequest): Promise<SchedulerEnqueueResult>;
   persist(sessionId: string): Promise<void>;
+  restoreArchived(sessionId: string, beforeWrite: () => void): Promise<void>;
   log: { warn(message: string, data?: Record<string, unknown>): void };
 }) {
   const inbox = getTaskInboxIngress();
@@ -54,6 +55,7 @@ export function createBackgroundCommandInbox(options: {
           }
           if (await inbox.settleIfDelivered(row, target, check) ||
               (targetRow.clientId && await inbox.settleIfDelivered(row, { ...target, clientId: targetRow.clientId }, check))) return { ok: true };
+          if (targetRow.status === 'archived') await options.restoreArchived(target.sessionId, check);
           check();
           const result = await options.enqueue({ ...report, clientId: target.clientId, onAccepted: () => {}, assertDispatchCurrent: check,
             findDeliveredClientId: async () => (await inbox.backgroundReportTarget(target.sessionId, target.clientId))?.clientId });

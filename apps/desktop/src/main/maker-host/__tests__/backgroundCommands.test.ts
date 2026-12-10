@@ -184,7 +184,7 @@ it.each(['before retry', 'during retry lookup'] as const)('committed delivery ca
     },
     isSessionBusy: () => true, getSessionMeta,
     getSessionRowSnapshot: async () => ({ status: 'active', title: null, userSendAt: null, workingDir: logDir, workspaceKind: null, providerId: null }),
-    createId: () => 'report-client', discardWatchers: new Map(), preparations: new Map(), enqueue,
+    createId: () => 'report-client', enqueue,
   });
   const capture = vi.fn(async (request: BackgroundCommandReportRequest) => {
     await bridge.enqueuePrompt(request);

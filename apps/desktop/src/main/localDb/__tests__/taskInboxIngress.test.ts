@@ -95,12 +95,12 @@ describe('persistent task inbox ingress', () => {
   it('restores after a transient read failure and recognizes legacy report identity without replay', async () => {
     const db = connect(':memory:', true);
     const enqueue = vi.fn(async () => ({ clientId: 'unexpected' }));
-    const options = { authority: 'owner', assertCurrent: () => {}, enqueue, persist: async () => {}, log: { warn: vi.fn() } };
+    const options = { authority: 'owner', assertCurrent: () => {}, enqueue, persist: async () => {}, restoreArchived: vi.fn(async () => {}), log: { warn: vi.fn() } };
     const ingress = getTaskInboxIngress();
     const pending = vi.spyOn(Object.getPrototypeOf(ingress), 'pending').mockRejectedValueOnce(new Error('temporary read failure'));
     let adapter: ReturnType<typeof createBackgroundCommandInbox> | undefined;
     try {
-      db.sqlite.exec("INSERT INTO sessions(id) VALUES ('task')");
+      db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','archived')");
       const origin = { kind: 'scheduler', scheduleId: 'bgcmd:legacy', scheduleName: 'command' };
       db.sqlite.prepare('INSERT INTO messages(id,session_id,client_id,role,agent_meta,created_at) VALUES (?,?,?,?,?,?)')
         .run('history', 'task', 'old-random-id', 'user', JSON.stringify({ origin }), 1);
@@ -112,8 +112,53 @@ describe('persistent task inbox ingress', () => {
         expect(await ingress.read('background-command', 'bgcmd:deleted')).toMatchObject({ phase: 'settled' });
       }, { timeout: 5_000 });
       expect(enqueue).not.toHaveBeenCalled();
+      expect(options.restoreArchived).not.toHaveBeenCalled();
       expect(options.log.warn).toHaveBeenCalledWith('Background command inbox restoration failed');
     } finally { adapter?.close(); pending.mockRestore(); db.close(); }
+  });
+
+  it('restores an archived report target before delivering and retains a failed restoration for retry', async () => {
+    const db = connect(':memory:', true);
+    db.sqlite.exec(`
+      ALTER TABLE sessions ADD COLUMN title TEXT;
+      ALTER TABLE sessions ADD COLUMN summary TEXT;
+      ALTER TABLE sessions ADD COLUMN list_preview TEXT;
+      ALTER TABLE sessions ADD COLUMN list_preview_role TEXT;
+      ALTER TABLE sessions ADD COLUMN list_message_count INTEGER;
+      ALTER TABLE sessions ADD COLUMN codex_plan_json TEXT;
+      ALTER TABLE sessions ADD COLUMN sdk_session_id TEXT;
+      CREATE TABLE embedding_jobs (source TEXT, source_id TEXT);
+      CREATE TABLE deleted_chat_vector_rows (rowid INTEGER);
+      CREATE TABLE auto_review_projections (session_id TEXT, lead_id TEXT);
+      CREATE TABLE mcp_app_view_states (session_id TEXT);
+      CREATE TABLE subagent_runs (session_id TEXT);
+      CREATE TABLE session_goals (session_id TEXT);
+    `);
+    const source = 'background-command', clientId = 'bgcmd:archived';
+    const restoreArchived = vi.fn(async (sessionId: string, beforeWrite: () => void) => {
+      beforeWrite();
+      db.sqlite.prepare("UPDATE sessions SET status = 'active' WHERE id = ?").run(sessionId);
+    }).mockRejectedValueOnce(new Error('temporary restoration failure'));
+    const enqueue = vi.fn(async () => {
+      expect(db.sqlite.prepare('SELECT status FROM sessions WHERE id = ?').pluck().get('task')).toBe('active');
+      db.sqlite.prepare('INSERT INTO messages(id,session_id,client_id,role,created_at) VALUES (?,?,?,?,?)').run('message', 'task', clientId, 'user', 1);
+      return { clientId };
+    });
+    const adapter = createBackgroundCommandInbox({ authority: 'owner', assertCurrent: () => {}, enqueue,
+      persist: async () => {}, restoreArchived, log: { warn: vi.fn() } });
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','archived')");
+      const origin = { kind: 'scheduler' as const, scheduleId: clientId, scheduleName: 'command' };
+      await adapter.retain({ sessionId: 'task', text: 'result', persistedContent: 'summary', origin, onAccepted: () => {} });
+      await vi.waitFor(() => expect(adapter.status()).toMatchObject([{ state: 'failed' }]));
+      expect(restoreArchived).toHaveBeenCalledOnce();
+      expect(enqueue).not.toHaveBeenCalled();
+      expect(await getTaskInboxIngress().read(source, clientId)).toMatchObject({ phase: 'claimed' });
+      notifyTaskInboxAvailability('task');
+      await vi.waitFor(async () => expect(await getTaskInboxIngress().read(source, clientId)).toMatchObject({ phase: 'settled' }));
+      expect(restoreArchived).toHaveBeenCalledTimes(2);
+      expect(enqueue).toHaveBeenCalledOnce();
+    } finally { adapter.close(); db.close(); }
   });
 
   it('hands off background reports durably while paused and restores with the same delivery identity', async () => {
@@ -126,7 +171,7 @@ describe('persistent task inbox ingress', () => {
       db.sqlite.prepare('INSERT INTO messages(id,session_id,client_id,role,created_at) VALUES (?, ?, ?, ?, ?)').run('message', 'task', clientId, 'user', 1);
       return { clientId };
     });
-    const options = { authority: 'owner', assertCurrent: () => {}, enqueue, persist: async () => {}, log: { warn: vi.fn() } };
+    const options = { authority: 'owner', assertCurrent: () => {}, enqueue, persist: async () => {}, restoreArchived: vi.fn(async () => {}), log: { warn: vi.fn() } };
     let adapter = createBackgroundCommandInbox(options);
     try {
       db.sqlite.exec("INSERT INTO sessions(id) VALUES ('task')");

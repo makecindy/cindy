@@ -126,8 +126,6 @@ it.runIf(process.platform === 'win32')('kills an actual command tree on host cra
         status: 'active', title: null, userSendAt: null, workingDir: logDir, workspaceKind: null, providerId: null,
       }),
       createId: () => 'crash-report',
-      discardWatchers: new Map(),
-      preparations: new Map(),
       enqueue: async req => {
         const settings = { model: 'test', effort: 'medium', permissionMode: 'default', workingDir: logDir };
         coordinator.enqueue(req.targetSessionId, {
@@ -141,7 +139,7 @@ it.runIf(process.platform === 'win32')('kills an actual command tree on host cra
         });
       },
     });
-    inbox = createBackgroundCommandInbox({ authority: 'test', assertCurrent: () => {},
+    inbox = createBackgroundCommandInbox({ authority: 'test', assertCurrent: () => {}, restoreArchived: async () => {},
       enqueue: queue.enqueuePrompt, persist: async session => {
         coordinator.retryQueueSnapshotPersistence(session);
         await awaitAgentInputQueueSnapshotPersistence(session);

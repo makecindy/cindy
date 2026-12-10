@@ -226,6 +226,7 @@ import {
 import {
   getSessionRowSnapshot,
   getSessionRowSnapshotStrict,
+  restoreArchivedSessionForSend,
   autoRenameSessionTitleInDb,
   patchSessionMetaInDb,
   renameSessionTitlesInDb,
@@ -352,6 +353,7 @@ function getBackgroundCommandService(): BackgroundCommandService {
       assertCurrent,
       enqueue: enqueueSchedulerPrompt,
       persist: awaitSchedulerQueueSnapshotPersistence,
+      restoreArchived: (sessionId, beforeWrite) => restoreArchivedSessionForSend(sessionId, { beforeWrite }),
       log: createLogger('mcp/background-commands'),
     });
     backgroundCommandService = createBackgroundCommandService({

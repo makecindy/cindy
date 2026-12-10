@@ -90,7 +90,7 @@ function fixture() {
 
 const serviceGroups = ['scheduler', 'browser', 'computer', 'ssh', 'docs'] as const;
 const noEffect = async () => {};
-const schedule = { id: 'fixture', name: 'Fixture', status: 'active', executionMode: 'agent' } as const;
+const schedule = { id: 'fixture', name: 'Fixture', status: 'active', executionMode: 'agent', lifecycle: 'resident' } as const;
 const sshHost: SshHostSnapshotLike = {
   config: { id: 'x', hostname: 'fixture.test', user: 'fixture', port: 22, authMethod: 'agent', source: 'manual' },
   status: 'ready', statusChangedAt: 0,
@@ -102,6 +102,7 @@ function createServiceFixture(group: (typeof serviceGroups)[number], root: strin
   const factories = {
     scheduler: caller => createSchedulerMcpServer({
       authorizeCall: authorizePluginHostToolCall,
+      residentExecutor: { statusFor: () => ({ state: 'running', restartCount: 0 }), restart: async () => {} },
       getScheduler: () => ({
         get: async () => schedule, list: async () => [schedule], create: async () => schedule,
         updateFromCurrent: async () => schedule, pause: async () => schedule, resume: async () => schedule,

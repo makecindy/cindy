@@ -224,10 +224,12 @@ it('preserves natural completion when a concurrent shutdown handoff fails', asyn
 it('投递责任凭证：settle 定格报告进 meta，队列受理后才删；崩溃窗口内重启补投真实结果', async () => {
   const capture = vi.fn();
   let calls = 0;
+  const handoff = Promise.withResolvers<void>();
   capture.mockImplementation(async (request: { onSnapshotPersisted?: () => void }) => {
     calls += 1;
     if (calls <= 1) return { retry: true } as const;
-    queueMicrotask(() => request.onSnapshotPersisted?.());
+    await handoff.promise;
+    request.onSnapshotPersisted?.();
     return { clientId: 'c1' };
   });
   const service = buildService(capture, logDir, {
@@ -241,21 +243,20 @@ it('投递责任凭证：settle 定格报告进 meta，队列受理后才删；�
   });
   if (!started.ok) throw new Error('start should succeed');
   const metaPath = `${started.logPath}.meta.json`;
-  await vi.waitFor(
-    async () => {
-      const raw = await readFile(metaPath, 'utf8');
-      expect(raw).toContain('"settled"');
-    },
-    { timeout: 10_000 },
-  );
-  const settled = JSON.parse(await readFile(metaPath, 'utf8')) as {
-    state?: string;
-    report?: { text?: string; persistedContent?: string };
-  };
-  expect(settled.state).toBe('settled');
-  expect(settled.report?.text).toContain('exit 7');
-  expect(settled.report?.text).toContain('ledger-tail-line');
-  expect(settled.report?.persistedContent).toContain('后台命令完成');
+  try {
+    await vi.waitFor(async () => {
+      const settled = JSON.parse(await readFile(metaPath, 'utf8')) as {
+        state?: string;
+        report?: { text?: string; persistedContent?: string };
+      };
+      expect(settled.state).toBe('settled');
+      expect(settled.report?.text).toContain('exit 7');
+      expect(settled.report?.text).toContain('ledger-tail-line');
+      expect(settled.report?.persistedContent).toContain('后台命令完成');
+    }, { timeout: 10_000 });
+  } finally {
+    handoff.resolve();
+  }
   await vi.waitFor(() => expect(access(metaPath)).rejects.toThrow(), { timeout: 10_000 });
   await service.dispose();
 

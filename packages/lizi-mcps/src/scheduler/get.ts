@@ -33,14 +33,22 @@ export function registerScheduleGetTool(
               ...(deferred.lastReason ? { lastReason: deferred.lastReason } : {}),
             }
           : undefined;
-        const resident = buildResidentView(schedule, deps);
-        if (!webhookStatus && !deferral && !resident) return schedule;
+        if (!webhookStatus && !deferral) return schedule;
         return {
           ...schedule,
           ...(webhookStatus ? { webhookStatus } : {}),
           ...(deferral ? { deferral } : {}),
-          ...(resident ? { resident } : {}),
         };
-      }, { op: 'get', args: [id] }),
+      }, {
+        op: 'get',
+        args: [id],
+        map: (data, deviceIds) => {
+          if (!data || typeof data !== 'object' || Array.isArray(data)) return data;
+          const resident = buildResidentView(data as Parameters<typeof buildResidentView>[0], deps, {
+            local: deviceIds.includes('local'),
+          });
+          return resident ? { ...data, resident } : data;
+        },
+      }),
   });
 }

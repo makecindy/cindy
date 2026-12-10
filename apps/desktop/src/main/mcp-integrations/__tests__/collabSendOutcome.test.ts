@@ -237,6 +237,13 @@ it('runs background commands only from the current local task through Desktop pr
   try {
     commitVolatileAppSession('local');
     setCurrentDbClient(db, 'local');
+    await db.exec("CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT DEFAULT 'active', cleared_at INTEGER)");
+    await db.exec('CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY REFERENCES sessions(id), payload TEXT NOT NULL, updated_at INTEGER NOT NULL)');
+    await db.exec('CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, agent_meta TEXT, rewind_at INTEGER, created_at INTEGER, UNIQUE(session_id, client_id))');
+    for (const sql of fs.readFileSync(new URL('../../../../drizzle/0178_task_inbox_ingress.sql', import.meta.url), 'utf8').split('--> statement-breakpoint')) {
+      if (sql.trim()) await db.exec(sql);
+    }
+    await db.exec("INSERT INTO sessions(id) VALUES ('task')");
     let current = false;
     createDesktopMcpProviders({ botCapabilities, getMakerMemoryManager: vi.fn(), lspPool: {} as never,
       pluginRegistry: { isEnabled: () => false, getPlugins: () => [] } as never, invokeRemote: vi.fn(),
@@ -255,12 +262,18 @@ it('runs background commands only from the current local task through Desktop pr
     current = true;
     expect(JSON.stringify(await call())).toContain('background-provider-ok');
     const { enqueueSchedulerPrompt } = await import('../../maker-ipc/register.js');
+    vi.mocked(enqueueSchedulerPrompt).mockImplementationOnce(async req => {
+      const clientId = req.clientId!;
+      await db.exec('INSERT INTO messages(id,session_id,client_id,role,created_at) VALUES (?,?,?,?,?)', [clientId, req.sessionId, clientId, 'user', Date.now()]);
+      return { clientId };
+    });
     const started = await client.callTool({ name: 'call_tool', arguments: { name: 'run_command_background',
       args: { command: `${JSON.stringify(process.execPath)} -e "setTimeout(() => console.log('background-report-ok'), 4100)"` } } });
     expect(JSON.stringify(started)).toContain('run_id');
     await vi.waitFor(() => expect(enqueueSchedulerPrompt).toHaveBeenCalledWith(expect.objectContaining({
       sessionId: 'task', text: expect.stringContaining('background-report-ok'),
     })), { timeout: 8_000 });
+    await vi.waitFor(async () => expect(await db.queryOne("SELECT phase FROM agent_input_queue_snapshots WHERE source = 'background-command'")).toEqual({ phase: 'settled' }));
   } finally {
     await client.close();
     await server?.close();
