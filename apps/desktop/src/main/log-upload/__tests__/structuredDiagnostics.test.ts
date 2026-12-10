@@ -96,7 +96,7 @@ const RENDERER_ERROR = {
   level: 'error',
   category: 'runtime-error',
   code: 'RENDERER_UNCAUGHT_ERROR',
-  message: 'boom at /Users/alice/project/file.ts token=sk-abcdefghijklmnopqrstu',
+  message: 'boom at /Users/alice/project/file.ts token=test-fixture-value',
   route: '/chat/0f8fad5b-d9cb-469f-a165-70867728950e',
   meta: { handled: false, filePath: '/Users/alice/secret.txt', fooCount: 2 },
 };
@@ -159,7 +159,7 @@ describe('createStructuredDiagnosticsService', () => {
     expect(tags.uploadCode).toMatch(/^CN-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
     const serialized = JSON.stringify(body);
     expect(serialized).not.toContain('/Users/alice');
-    expect(serialized).not.toContain('sk-abcdefghijklmnopqrstu');
+    expect(serialized).not.toContain('test-fixture-value');
     expect(serialized).not.toContain('filePath');
     expect(serialized).not.toContain('0f8fad5b-d9cb-469f-a165-70867728950e');
     expect(serialized).toContain('fooCount');
