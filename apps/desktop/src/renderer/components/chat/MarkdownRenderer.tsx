@@ -32,6 +32,7 @@ import { normalizeDisplayMathFences } from './normalizeDisplayMath';
 import { normalizeMathDelimiters } from '@cindy/maker-shared/math-markdown';
 import remarkLocalPathLinks, { BARE_PATH_ATTR } from './remarkLocalPathLinks';
 import remarkHtmlImages from './remarkHtmlImages';
+import remarkHtmlText from './remarkHtmlText';
 import remarkBareSpaceLocalImages from './remarkBareSpaceLocalImages';
 import remarkPreserveRawLocalDestinations, {
   RAW_IMAGE_TARGET_PROP,
@@ -198,6 +199,7 @@ export const REMARK_PLUGINS: PluggableList = [
   remarkBareSpaceLocalImages,
   remarkLocalPathLinks,
   remarkPreserveRawLocalDestinations,
+  remarkHtmlText,
 ];
 export const REMARK_PLUGINS_PRIVILEGED: PluggableList = [
   remarkUnicodeListMarkers,
@@ -211,6 +213,7 @@ export const REMARK_PLUGINS_PRIVILEGED: PluggableList = [
   remarkSessionLinks,
   remarkLocalPathLinks,
   remarkPreserveRawLocalDestinations,
+  remarkHtmlText,
 ];
 const REHYPE_PLUGINS: PluggableList = [
   rehypeSlug,
