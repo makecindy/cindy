@@ -128,6 +128,44 @@ describe('plugin harness registry', () => {
     await Promise.all([background, settings]);
   });
 
+  it.each([
+    { failure: PLUGIN_USAGE_TIMEOUT, hasPrevious: true },
+    { failure: PLUGIN_USAGE_WORKER_FAILURE, hasPrevious: true },
+    { failure: PLUGIN_USAGE_TIMEOUT, hasPrevious: false },
+    { failure: PLUGIN_USAGE_WORKER_FAILURE, hasPrevious: false },
+  ])('keeps a preview display-only after $failure when hasPrevious=$hasPrevious', async ({ failure, hasPrevious }) => {
+    const { registry, deps, publish } = setup([ghost()]);
+    publish({ harnesses: [{ id: 'dsh', available: true, reportsUsage: true }] });
+    const key = 'dsh-plugin:dsh';
+    let now = 1_000_000;
+    deps.now = () => now;
+    const previous = hasPrevious
+      ? { updatedAt: now, windows: [{ label: 'Weekly', remainingPercent: 0, models: ['gemini'] }] }
+      : null;
+    if (previous) {
+      deps.readUsage = async () => previous;
+      await registry.readUsage(key);
+      now += 60_000;
+    }
+    const window = { label: 'Weekly', remainingPercent: 0 };
+    const preview = { updatedAt: now, windows: [failure === PLUGIN_USAGE_TIMEOUT ? { ...window, models: [] } : window] };
+    const result = Promise.withResolvers<typeof failure>();
+    deps.readUsage = vi.fn<NonNullable<PluginHarnessRegistryDeps['readUsage']>>(async (_id, _harness, _dir, feedback) => {
+      feedback!.onPreview(preview);
+      return result.promise;
+    });
+    const onPreview = vi.fn();
+    const onTimeout = vi.fn();
+    const settings = registry.readUsage(key, undefined, { force: true, onPreview, onTimeout });
+    const scheduling = registry.readUsage(key);
+    expect(onPreview).toHaveBeenCalledExactlyOnceWith(preview);
+    result.resolve(failure);
+    expect(await Promise.all([settings, scheduling])).toEqual([previous, previous]);
+    expect(onTimeout).toHaveBeenCalledTimes(failure === PLUGIN_USAGE_TIMEOUT ? 1 : 0);
+    expect(await registry.readUsage(key)).toEqual(previous);
+    expect(deps.readUsage).toHaveBeenCalledOnce();
+  });
+
   it('keeps the last reading and allows a manual retry immediately after a timeout', async () => {
     const { registry, deps, publish } = setup([ghost()]);
     publish({ harnesses: [{ id: 'dsh', available: true, reportsUsage: true }] });

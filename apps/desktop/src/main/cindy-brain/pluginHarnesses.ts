@@ -461,13 +461,13 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
       const startGen = usageGenerations.get(cacheKey) ?? 0;
       const firstReading = Promise.withResolvers<GhostHarnessUsage>();
       const flight: Promise<UsageFlightOutcome> = (async () => {
-        let preview: GhostHarnessUsage | null = null;
+        let previewSent = false;
         const feedback: UsageReadFeedback = {
           onPreview: raw => {
-            if (!isCurrent()) return;
+            if (previewSent || !isCurrent()) return;
             const parsed = parseGhostHarnessUsage(raw);
-            if (!parsed || preview) return;
-            preview = parsed;
+            if (!parsed) return;
+            previewSent = true;
             firstReading.resolve(parsed);
             options?.onPreview?.(parsed);
           },
@@ -480,12 +480,8 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
           return { kind: 'value', value: null };
         }
         if (raw === PLUGIN_USAGE_WORKER_FAILURE || raw === PLUGIN_USAGE_TIMEOUT) {
-          if (preview) {
-            target.value = preview;
-            target.hasValue = true;
-          }
           target.lastAttemptAt = settledAt;
-          target.workerFailure = raw === PLUGIN_USAGE_TIMEOUT && !preview ? 'timeout' : true;
+          target.workerFailure = raw === PLUGIN_USAGE_TIMEOUT ? 'timeout' : true;
           target.backoffMs = nextExponentialBackoffMs(target.backoffMs, timing);
           target.backoffUntil = settledAt + target.backoffMs;
           if (target.backoffMs === 0) target.lastRefreshAt = settledAt;
