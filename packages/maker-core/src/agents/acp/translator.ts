@@ -12,7 +12,7 @@ import {
   type NativeToolMedia,
 } from '@cindy/maker-shared/tool-process-media';
 import type { AgentEvent } from '../../types/events.js';
-import type { TakeMcpToolResult } from '../base-agent.js';
+import type { McpToolResultReceipt, TakeMcpToolResult } from '../base-agent.js';
 import {
   clipMcpToolResultText,
   isPortableAcpToolMedia,
@@ -60,18 +60,56 @@ export type AcpTurnOutcome =
 
 const CONFIRMED_WORKER_WAKE_KINDS = new Set(['resumed', 'already-active', 'queued']);
 
-function confirmsWorkerDispatch(toolName: string, text: string): boolean {
-  if (toolName !== 'send_to_worker' && toolName !== 'interrupt_worker' && toolName !== 'create_worker') {
-    return false;
+function parseJsonRecord(text: string): AcpRecord | null {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? parsed as AcpRecord
+      : null;
+  } catch {
+    return null;
   }
+}
+
+function extractMcpTextBlocks(blocks: readonly unknown[]): string {
+  const parts: string[] = [];
+  for (const entry of blocks) {
+    const item = asRecord(entry);
+    const text = item.type === 'content'
+      ? contentBlockText(asRecord(item.content))
+      : contentBlockText(item);
+    if (text) parts.push(text);
+  }
+  return parts.join('\n');
+}
+
+function unwrapWorkerDispatchReceipt(text: string): AcpRecord | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch {
+    return null;
+  }
+  if (Array.isArray(parsed)) {
+    const inner = extractMcpTextBlocks(parsed);
+    return inner ? parseJsonRecord(inner) : null;
+  }
+  const record = asRecord(parsed);
+  if (typeof record.ok === 'boolean') return record;
+  if (record.isError === true) return null;
+  if (Array.isArray(record.content)) {
+    const inner = extractMcpTextBlocks(record.content);
+    return inner ? parseJsonRecord(inner) : null;
+  }
+  return null;
+}
+
+function confirmsWorkerDispatch(toolName: string, text: string): boolean {
+  if (toolName !== 'send_to_worker' && toolName !== 'interrupt_worker' && toolName !== 'create_worker') {
     return false;
   }
-  const receipt = asRecord(parsed);
-  if (receipt.ok !== true) return false;
+  const receipt = unwrapWorkerDispatchReceipt(text);
+  if (!receipt || receipt.ok !== true) return false;
   switch (toolName) {
     case 'send_to_worker':
       return typeof receipt.wake_kind === 'string' && CONFIRMED_WORKER_WAKE_KINDS.has(receipt.wake_kind);
@@ -558,23 +596,24 @@ export class AcpUpdateTranslator {
     let isError = result !== 'done';
     let rendered = renderAcpToolContent(tool.content, tool.rawOutput);
     let processMedia = collectAcpToolProcessMedia(tool.content, tool.rawOutput);
+    let hostReceipt: McpToolResultReceipt | undefined;
     if (this.options.takeMcpToolResult) {
       const parsed = (tool.name ? parseAcpMcpToolName(tool.name, this.options.mcpServerNames) : null)
         ?? (tool.title ? parseAcpMcpToolName(tool.title, this.options.mcpServerNames) : null);
       if (parsed) {
-        const receipt = this.options.takeMcpToolResult({
+        hostReceipt = this.options.takeMcpToolResult({
           serverName: parsed.serverName,
           toolName: parsed.toolName,
           input: tool.rawInput,
           requireExactInput: result !== 'done' || rendered.length > 0,
         });
-        if (receipt) {
-          if (shouldUseHostMcpReceipt(rendered, receipt, result)) {
-            rendered = clip(receipt.fullText);
-            if (receipt.isError) isError = true;
+        if (hostReceipt) {
+          if (shouldUseHostMcpReceipt(rendered, hostReceipt, result)) {
+            rendered = clip(hostReceipt.fullText);
+            if (hostReceipt.isError) isError = true;
           }
-          if (shouldAttachHostMcpProcessMedia(processMedia.length, receipt, result)) {
-            processMedia = receipt.processMedia!;
+          if (shouldAttachHostMcpProcessMedia(processMedia.length, hostReceipt, result)) {
+            processMedia = hostReceipt.processMedia!;
           }
         }
       }
@@ -586,8 +625,11 @@ export class AcpUpdateTranslator {
       }
       if (!isError) {
         const mcp = this.mountedMcpTool(tool);
-        if (mcp?.serverName === 'cindy_orca' && confirmsWorkerDispatch(mcp.toolName, rendered)) {
-          this.workerDispatched = true;
+        if (mcp?.serverName === 'cindy_orca') {
+          const dispatchConfirmed = hostReceipt
+            ? !hostReceipt.isError && confirmsWorkerDispatch(mcp.toolName, hostReceipt.fullText)
+            : confirmsWorkerDispatch(mcp.toolName, rendered);
+          if (dispatchConfirmed) this.workerDispatched = true;
         }
       }
     }

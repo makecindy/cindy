@@ -1,15 +1,21 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { AgentEvent } from '../../types/events.js';
+import { Session } from '../../session.js';
+import type { AgentEvent, InteractionRequest } from '../../types/events.js';
+import type { McpToolResultReceipt } from '../base-agent.js';
 import type { AcpLineTransport, AcpTransportClosed } from './line-transport.js';
 import type { AcpRecord, AcpStopReason } from './protocol.js';
 import { openAcpSession } from './session.js';
 import { AcpUpdateTranslator } from './translator.js';
 
-function createTranslator(mcpServerNames?: readonly string[]) {
+function createTranslator(
+  mcpServerNames?: readonly string[],
+  takeMcpToolResult?: () => McpToolResultReceipt | undefined,
+) {
   return new AcpUpdateTranslator({
     blockIdPrefix: 'acp-test',
     now: () => 1_000,
     ...(mcpServerNames ? { mcpServerNames } : {}),
+    ...(takeMcpToolResult ? { takeMcpToolResult } : {}),
   });
 }
 
@@ -18,10 +24,12 @@ function doneData(events: readonly AgentEvent[]): AcpRecord | undefined {
   return done?.data as AcpRecord | undefined;
 }
 
-function createFakeAcpTransport(model = 'gemini-4-neon-high') {
+function createFakeAcpTransport(model = 'gemini-4-neon-high', options?: { permissionGate?: boolean }) {
   const lineListeners = new Set<(line: string) => void>();
   const closeListeners = new Set<(info: AcpTransportClosed) => void>();
-  const prompts: Array<{ id: number | string; settle: (result: AcpRecord) => void }> = [];
+  const prompts: Array<{ id: number | string; params: AcpRecord; settle: (result: AcpRecord) => void }> = [];
+  const pendingRpcResponses = new Map<number, (result: AcpRecord) => void>();
+  let nextServerRpcId = 1000;
   let closed = false;
 
   const send = (payload: AcpRecord) => {
@@ -39,6 +47,7 @@ function createFakeAcpTransport(model = 'gemini-4-neon-high') {
           result: {
             protocolVersion: 1,
             agentCapabilities: { promptCapabilities: {}, sessionCapabilities: {} },
+            ...(options?.permissionGate ? { _meta: { permissionGate: { supported: true } } } : {}),
           },
         });
       } else if (msg.method === 'session/new') {
@@ -59,10 +68,16 @@ function createFakeAcpTransport(model = 'gemini-4-neon-high') {
         });
       } else if (msg.method === 'session/prompt') {
         const id = msg.id as number | string;
+        const params = (msg.params ?? {}) as AcpRecord;
         prompts.push({
           id,
+          params,
           settle: (result) => send({ jsonrpc: '2.0', id, result }),
         });
+      } else if (typeof msg.id === 'number' && pendingRpcResponses.has(msg.id)) {
+        const resolve = pendingRpcResponses.get(msg.id)!;
+        pendingRpcResponses.delete(msg.id);
+        resolve((msg.result ?? {}) as AcpRecord);
       }
     },
     onLine(listener) {
@@ -85,6 +100,18 @@ function createFakeAcpTransport(model = 'gemini-4-neon-high') {
     prompts,
     update(update: AcpRecord, sessionId = 'sess-silent') {
       send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update } });
+    },
+    requestPermission(params: AcpRecord): Promise<AcpRecord> {
+      const id = nextServerRpcId++;
+      return new Promise((resolve) => {
+        pendingRpcResponses.set(id, resolve);
+        send({
+          jsonrpc: '2.0',
+          id,
+          method: 'session/request_permission',
+          params: { sessionId: 'sess-silent', ...params },
+        });
+      });
     },
   };
 }
@@ -361,6 +388,98 @@ describe('AcpUpdateTranslator silent-stop detection', () => {
     expect(done?.silentStop).toBe(expectedSilentStop);
   });
 
+  it.each([
+    [
+      'send_to_worker',
+      'rawOutput MCP envelope',
+      { content: [{ type: 'text', text: JSON.stringify({ ok: true, wake_kind: 'resumed' }) }] },
+      undefined,
+    ],
+    [
+      'create_worker',
+      'rawOutput MCP envelope',
+      { content: [{ type: 'text', text: JSON.stringify({ ok: true, worker_id: 'w1', dispatched: true }) }] },
+      undefined,
+    ],
+    [
+      'interrupt_worker',
+      'rawOutput MCP envelope',
+      { content: [{ type: 'text', text: JSON.stringify({ ok: true, queued_message_id: 'qm-1', stop_outcome: 'requested' }) }] },
+      undefined,
+    ],
+    [
+      'send_to_worker',
+      'rawOutput MCP block array',
+      [{ type: 'text', text: JSON.stringify({ ok: true, wake_kind: 'queued' }) }],
+      undefined,
+    ],
+    [
+      'send_to_worker',
+      'rawOutput MCP error envelope',
+      { content: [{ type: 'text', text: JSON.stringify({ ok: true, wake_kind: 'resumed' }) }], isError: true },
+      true,
+    ],
+  ] as const)('unwraps cindy_orca %s (%s) for silentStop', (toolName, _label, rawOutput, expectedSilentStop) => {
+    const translator = createTranslator(['cindy_orca']);
+    translator.beginPrompt();
+    translator.handleUpdate({
+      sessionUpdate: 'tool_call',
+      toolCallId: `orca-raw-${toolName}`,
+      name: `cindy_orca___${toolName}`,
+      status: 'in_progress',
+    });
+    translator.handleUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `orca-raw-${toolName}`,
+      status: 'completed',
+      rawOutput,
+    });
+
+    const done = doneData(translator.finish({ stopReason: 'end_turn' }));
+    expect(done).toMatchObject({ status: 'completed', result: '' });
+    expect(done?.silentStop).toBe(expectedSilentStop);
+  });
+
+  it('uses authoritative host MCP receipts when engine supplies non-empty rawOutput for cindy_orca dispatches', () => {
+    const confirmed = createTranslator(['cindy_orca'], () => ({
+      fullText: JSON.stringify({ ok: true, wake_kind: 'resumed' }),
+      isError: false,
+    }));
+    confirmed.beginPrompt();
+    confirmed.handleUpdate({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'orca-host-1',
+      name: 'cindy_orca___send_to_worker',
+      status: 'in_progress',
+    });
+    confirmed.handleUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'orca-host-1',
+      status: 'completed',
+      rawOutput: { content: [{ type: 'text', text: 'dispatched' }] },
+    });
+    expect(doneData(confirmed.finish({ stopReason: 'end_turn' }))).not.toHaveProperty('silentStop');
+
+    const failed = createTranslator(['cindy_orca'], () => ({
+      fullText: JSON.stringify({ ok: false, errorCode: 'HOST_NOT_READY' }),
+      isError: true,
+    }));
+    failed.beginPrompt();
+    failed.handleUpdate({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'orca-host-2',
+      name: 'cindy_orca___send_to_worker',
+      status: 'in_progress',
+    });
+    failed.handleUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'orca-host-2',
+      status: 'completed',
+      rawOutput: { content: [{ type: 'text', text: JSON.stringify({ ok: true, wake_kind: 'resumed' }) }] },
+    });
+    expect(doneData(failed.finish({ stopReason: 'end_turn' }))).toMatchObject({ silentStop: true });
+  });
+
   it('resets stray background text on beginPrompt so it cannot hide the next turn silent stop', () => {
     const translator = createTranslator();
     translator.handleUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Background update.' } });
@@ -536,6 +655,159 @@ describe('AcpSession silent-stop integration', () => {
       await vi.waitFor(() => expect(events.filter((event) => event.type === 'done')).toHaveLength(1));
 
       expect(doneData(events)).not.toHaveProperty('silentStop');
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('preserves toolsDisabled across Session.sendHostTurnContinuation after a silent-stop turn under bypassPermissions', async () => {
+    const logger = {
+      trace: vi.fn(),
+      debug: vi.fn(),
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+      fatal: vi.fn(),
+      child: () => logger,
+    };
+    const permissionOptions = [
+      { optionId: 'yes', name: 'Allow', kind: 'allow_once' },
+      { optionId: 'no', name: 'Reject', kind: 'reject_once' },
+    ];
+    const agent = createFakeAcpTransport('gemini-4-neon-high', { permissionGate: true });
+    const handle = await openAcpSession({
+      transport: agent.transport,
+      cwd: '/tmp',
+      permissionMode: 'bypassPermissions',
+      clientInfo: { name: 'cindy', version: 'test' },
+      logger,
+    });
+    const session = new Session({
+      id: 'acp-silent-tools-disabled',
+      agentKind: 'acp',
+      workDir: '/tmp',
+      permissionMode: 'bypassPermissions',
+      handle,
+      capabilities: handle.capabilities,
+      logger,
+      turnStallMs: 0,
+    });
+    const events: AgentEvent[] = [];
+    session.onEvent((event) => events.push(event));
+
+    try {
+      await session.send({ type: 'user', content: 'Say hello without tools' }, { toolsDisabled: true });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      const turn1Meta = agent.prompts[0]!.params._meta as AcpRecord;
+      const firstDecision = await agent.requestPermission({
+        toolCall: { toolCallId: 'exec-1', kind: 'execute' },
+        options: permissionOptions,
+        _meta: turn1Meta,
+      });
+      expect(firstDecision).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+      agent.prompts[0]!.settle({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.filter((event) => event.type === 'done')).toHaveLength(1));
+      expect(doneData(events)).toMatchObject({ silentStop: true });
+
+      await session.sendHostTurnContinuation({ type: 'user', content: '继续' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+      const turn2Meta = agent.prompts[1]!.params._meta as AcpRecord;
+      const continuationDecision = await agent.requestPermission({
+        toolCall: { toolCallId: 'exec-2', kind: 'execute' },
+        options: permissionOptions,
+        _meta: turn2Meta,
+      });
+      expect(continuationDecision).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+      agent.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Hello!' } });
+      agent.prompts[1]!.settle({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.filter((event) => event.type === 'done')).toHaveLength(2));
+
+      await session.send({ type: 'user', content: 'Run the command now' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(3));
+      const turn3Meta = agent.prompts[2]!.params._meta as AcpRecord;
+      const normalTurnDecision = await agent.requestPermission({
+        toolCall: { toolCallId: 'exec-3', kind: 'execute' },
+        options: permissionOptions,
+        _meta: turn3Meta,
+      });
+      expect(normalTurnDecision).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+      agent.prompts[2]!.settle({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.filter((event) => event.type === 'done')).toHaveLength(3));
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('preserves turnPermissionPolicy across Session.sendHostTurnContinuation after a silent-stop turn', async () => {
+    const logger = {
+      trace: vi.fn(),
+      debug: vi.fn(),
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+      fatal: vi.fn(),
+      child: () => logger,
+    };
+    const permissionOptions = [
+      { optionId: 'yes', name: 'Allow', kind: 'allow_once' },
+      { optionId: 'no', name: 'Reject', kind: 'reject_once' },
+    ];
+    const asked: InteractionRequest[] = [];
+    const forceConfirmToolCall = vi.fn(() => true);
+    const agent = createFakeAcpTransport('gemini-4-neon-high', { permissionGate: true });
+    const handle = await openAcpSession({
+      transport: agent.transport,
+      cwd: '/tmp',
+      permissionMode: 'ask',
+      clientInfo: { name: 'cindy', version: 'test' },
+      logger,
+    });
+    const session = new Session({
+      id: 'acp-silent-policy',
+      agentKind: 'acp',
+      workDir: '/tmp',
+      permissionMode: 'ask',
+      handle,
+      capabilities: handle.capabilities,
+      logger,
+      turnStallMs: 0,
+    });
+    session.setInteractionListener(async (request) => {
+      asked.push(request);
+      return { kind: 'permission', behavior: 'deny' };
+    });
+    const events: AgentEvent[] = [];
+    session.onEvent((event) => events.push(event));
+
+    try {
+      await session.send(
+        { type: 'user', content: 'Channel message' },
+        {
+          turnPermissionPolicy: {
+            origin: { kind: 'im', channel: 'telegram' },
+            confirmationSurface: 'channel',
+            forceConfirmToolCall,
+          },
+        },
+      );
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      agent.prompts[0]!.settle({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.filter((event) => event.type === 'done')).toHaveLength(1));
+      expect(doneData(events)).toMatchObject({ silentStop: true });
+
+      await session.sendHostTurnContinuation({ type: 'user', content: '继续' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+      const turn2Gate = (agent.prompts[1]!.params._meta as AcpRecord).permissionGate as AcpRecord;
+      const continuationDecision = await agent.requestPermission({
+        toolCall: { toolCallId: 'read-1', kind: 'read', rawInput: { path: 'a.ts' } },
+        options: permissionOptions,
+        _meta: { permissionGate: { ...turn2Gate, routine: true } },
+      });
+      expect(continuationDecision).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+      expect(forceConfirmToolCall).toHaveBeenCalled();
+      expect(asked).toHaveLength(1);
+      agent.prompts[1]!.settle({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.filter((event) => event.type === 'done')).toHaveLength(2));
     } finally {
       await session.close();
     }

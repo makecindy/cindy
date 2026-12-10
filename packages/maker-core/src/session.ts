@@ -68,6 +68,7 @@ import type {
   StartSessionOptions,
   TurnContinuationState,
   TurnContinuationCancellationReason,
+  TurnPermissionPolicy,
 } from './agents/base-agent.js';
 import {
   AUTO_REVIEW_SOURCE_CONTENT,
@@ -387,6 +388,43 @@ function capabilitiesForRemoteHandle(base: Capabilities, handle: AgentSessionHan
   return changed ? { ...base, ...overrides } : base;
 }
 
+interface TurnGateState {
+  generation: number;
+  toolsDisabled: boolean;
+  turnPermissionPolicy: TurnPermissionPolicy | null;
+}
+
+function stricterAutoReviewContext(
+  prior: TurnPermissionPolicy['autoReviewContext'],
+  next: TurnPermissionPolicy['autoReviewContext'],
+): TurnPermissionPolicy['autoReviewContext'] {
+  if (!prior) return next;
+  if (!next) return prior;
+  const rank = (authority: 'owner' | 'guest' | 'unknown'): number =>
+    authority === 'owner' ? 2 : authority === 'guest' ? 1 : 0;
+  return {
+    requesterAuthority: rank(prior.requesterAuthority) <= rank(next.requesterAuthority)
+      ? prior.requesterAuthority
+      : next.requesterAuthority,
+    source: prior.source === 'group' || next.source === 'group' ? 'group' : 'direct',
+  };
+}
+
+function mergeTurnPermissionPolicy(
+  prior: TurnPermissionPolicy | null,
+  next: TurnPermissionPolicy | null,
+): TurnPermissionPolicy | null {
+  if (prior && next && prior !== next) {
+    return {
+      ...next,
+      autoReviewContext: stricterAutoReviewContext(prior.autoReviewContext, next.autoReviewContext),
+      forceConfirmToolCall: (name: string, input: unknown) =>
+        prior.forceConfirmToolCall(name, input) || next.forceConfirmToolCall(name, input),
+    };
+  }
+  return next ?? prior;
+}
+
 export class Session {
   readonly hostStartupPreferences?: SessionStartupPreferences;
   readonly id: string;
@@ -485,6 +523,7 @@ export class Session {
   private sawCurrentTurnRunningGeneration: number | null = null;
   private currentTurnOrigin: SendOrigin | null = null;
   private currentTurnAttemptToken: number | null = null;
+  private lastTurnGate: TurnGateState | null = null;
   private readonly turnStallMs: number;
   private readonly projectImportWaits = new Set<{ generation: number; deadline: number }>();
   private armedTurnStallMs = 0;
@@ -900,6 +939,19 @@ export class Session {
     let dispatchUnconfirmed = false;
     let previousTurnOrigin: SendOrigin | null = null;
     let previousTurnAttemptToken: number | null = null;
+    let previousTurnGate: TurnGateState | null = null;
+    const inheritedGate = allowRetirementContinuation
+      && this.lastTurnGate?.generation === previousTurnGeneration
+      ? this.lastTurnGate
+      : null;
+    if (inheritedGate) {
+      if (handleOpts.toolsDisabled === undefined && inheritedGate.toolsDisabled) {
+        handleOpts.toolsDisabled = true;
+      }
+      if (handleOpts.turnPermissionPolicy === undefined && inheritedGate.turnPermissionPolicy) {
+        handleOpts.turnPermissionPolicy = inheritedGate.turnPermissionPolicy;
+      }
+    }
     const turnLifecycleObserver = this.turnLifecycleObserver;
     let turnLifecyclePrepared = false;
     const finishCancelledBeforeDispatch = (): SessionSendResult | null => {
@@ -960,6 +1012,16 @@ export class Session {
       reservation.phase = 'dispatching';
       previousTurnOrigin = this.currentTurnOrigin;
       this.currentTurnOrigin = handleOpts.origin ?? null;
+      previousTurnGate = this.lastTurnGate;
+      const nextToolsDisabled = handleOpts.toolsDisabled === true;
+      const nextTurnPermissionPolicy = handleOpts.turnPermissionPolicy ?? null;
+      this.lastTurnGate = nextToolsDisabled || nextTurnPermissionPolicy
+        ? {
+            generation: reservedTurnGeneration,
+            toolsDisabled: nextToolsDisabled,
+            turnPermissionPolicy: nextTurnPermissionPolicy,
+          }
+        : null;
       if (this.terminalErrorDrainGeneration === null) {
         this.terminalEventObservedGeneration = null;
         this.terminalEventObservedKind = null;
@@ -1040,6 +1102,7 @@ export class Session {
         if (originInstalled && !turnDispatched) {
           this.currentTurnOrigin = previousTurnOrigin;
           this.currentTurnAttemptToken = previousTurnAttemptToken;
+          this.lastTurnGate = previousTurnGate;
           this.turnGeneration = previousTurnGeneration;
           this.pendingPriorGeneration = null;
           originInstalled = false;
@@ -1059,6 +1122,7 @@ export class Session {
         if (originInstalled) {
           this.currentTurnOrigin = previousTurnOrigin;
           this.currentTurnAttemptToken = previousTurnAttemptToken;
+          this.lastTurnGate = previousTurnGate;
           originInstalled = false;
           if (!dispatchConfirmedUndispatched) {
             this.armTerminalErrorDrain(previousTurnGeneration);
@@ -1158,13 +1222,32 @@ export class Session {
     this.steerAcceptedGeneration = steerTurnGeneration;
     const previousLoopIntent = this.toolLoopUserIntent;
     const loopIntent = appendAutoReviewUserIntent(previousLoopIntent, autoReviewSourceContent, handleOpts);
+    const previousTurnGate = this.lastTurnGate;
+    const incomingSteerGate = handleOpts.toolsDisabled === true || handleOpts.turnPermissionPolicy !== undefined;
+    const nextTurnGate = incomingSteerGate
+      ? (() => {
+          const prior = this.lastTurnGate?.generation === steerTurnGeneration ? this.lastTurnGate : null;
+          return {
+            generation: steerTurnGeneration,
+            toolsDisabled: (prior?.toolsDisabled ?? false) || handleOpts.toolsDisabled === true,
+            turnPermissionPolicy: mergeTurnPermissionPolicy(
+              prior?.turnPermissionPolicy ?? null,
+              handleOpts.turnPermissionPolicy ?? null,
+            ),
+          };
+        })()
+      : previousTurnGate;
     try {
       this.toolLoopUserIntent = loopIntent;
+      this.lastTurnGate = nextTurnGate;
       await this.handle.steer(withSteerContextNote(msg, this.handle), { ...handleOpts, [AUTO_REVIEW_SOURCE_CONTENT]: autoReviewSourceContent });
       if (opts?.[SUPERSEDE_ASYNC_QUESTIONS] && !opts[ASYNC_QUESTION_ANSWER]) this.asyncUserQuestions.expire('superseded', pendingQuestions);
     } catch (error) {
       if (this.getTurnGeneration() === steerTurnGeneration && this.toolLoopUserIntent === loopIntent) {
         this.toolLoopUserIntent = previousLoopIntent;
+      }
+      if (this.getTurnGeneration() === steerTurnGeneration && this.lastTurnGate === nextTurnGate) {
+        this.lastTurnGate = previousTurnGate;
       }
       if (this.steerAcceptedGeneration === steerTurnGeneration) {
         this.steerAcceptedGeneration = previousSteerGeneration;
@@ -1544,6 +1627,7 @@ export class Session {
       this.unacceptedSendGeneration = null;
       this.currentTurnOrigin = null;
       this.currentTurnAttemptToken = null;
+      this.lastTurnGate = null;
       this.turnControlState?.toolLoopMonitor?.dispose();
       this.turnControlState = null;
       this.eventListeners.clear();
@@ -1613,6 +1697,7 @@ export class Session {
       this.unacceptedSendGeneration = null;
       this.currentTurnOrigin = null;
       this.currentTurnAttemptToken = null;
+      this.lastTurnGate = null;
       this.turnControlState?.toolLoopMonitor?.dispose();
       this.turnControlState = null;
       this.clearTerminalErrorDrain();
@@ -3363,6 +3448,7 @@ export class Session {
     this.unacceptedSendGeneration = null;
     this.currentTurnOrigin = null;
     this.currentTurnAttemptToken = null;
+    this.lastTurnGate = null;
     this.turnControlState?.toolLoopMonitor?.dispose();
     this.turnControlState = null;
     this.setStatus('closed');
