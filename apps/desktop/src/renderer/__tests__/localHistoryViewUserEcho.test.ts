@@ -312,6 +312,78 @@ it('keeps retained team cards in place around folded work while the Lead streams
   }
 });
 
+it('moves only the team card ahead of folded work and keeps it below the user message', async () => {
+  const sessionId = sid();
+  persist(dbMessage(sessionId, 'lead-prompt', 'Continue the task', '2026-09-28T00:00:00.000Z', 'user'));
+  const leave = makerChatStore.enterView(sessionId);
+  try {
+    makerChatStore.ensureInitialMessages(sessionId);
+    await vi.waitFor(() => expect(getRemoteHistoryView(sessionId)?.getSnapshot().ready).toBe(true));
+    const cardId = makerChatStore.insertSystemCard(sessionId, 'orca-team-enable', { runId: 'run' }, {
+      clientId: 'before-read', createdAt: '2026-09-28T00:00:01.000Z',
+    });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-09-28T00:00:01.250Z'));
+    const statusId = makerChatStore.insertSystemCard(sessionId, 'status');
+    vi.setSystemTime(new Date('2026-09-28T00:00:01.500Z'));
+    const costId = makerChatStore.insertSystemCard(sessionId, 'cost');
+
+    completedWork(sessionId, 8);
+    await getRemoteHistoryView(sessionId)!.refresh();
+    await flush();
+    const handoff = new HistoryViewHandoff<HistoryChatMessage>(row => row.isStreaming === true);
+    const folded = messageStreamTimeline(sessionId, handoff);
+    expect(folded[0]).toBe('lead-prompt');
+    expect(folded).toEqual(['lead-prompt', cardId, 'work', statusId, costId, 'finished']);
+  } finally {
+    leave();
+    makerChatStore.purgeSession(sessionId);
+    vi.useRealTimers();
+  }
+});
+
+it('puts a team card before overlapping folded work and restores the tool order when expanded', async () => {
+  const sessionId = sid();
+  persist(dbMessage(sessionId, 'lead-prompt', 'Read two files', '2026-09-28T00:00:00.000Z', 'user'));
+  const leave = makerChatStore.enterView(sessionId);
+  try {
+    makerChatStore.ensureInitialMessages(sessionId);
+    await vi.waitFor(() => expect(getRemoteHistoryView(sessionId)?.getSnapshot().ready).toBe(true));
+    const view = getRemoteHistoryView(sessionId)!;
+    const firstTool = {
+      ...dbMessage(sessionId, 'first-read', '', '2026-09-28T00:00:00.500Z', 'tool_use'),
+      content: { toolName: 'Read', input: { file_path: 'first.txt' }, toolUseId: 'tool-first' },
+      toolUseId: 'tool-first',
+    };
+    const firstResult = {
+      ...dbMessage(sessionId, 'first-result', 'first file', '2026-09-28T00:00:00.800Z', 'tool_result'),
+      toolUseId: 'tool-first',
+    };
+    persist(firstTool);
+    persist(firstResult);
+    const cardId = makerChatStore.insertSystemCard(sessionId, 'orca-team-enable', { runId: 'run' }, {
+      clientId: 'between-reads', createdAt: '2026-09-28T00:00:01.000Z',
+    });
+    const { tool, result } = completedWork(sessionId, 8);
+    await view.refresh();
+    await flush();
+    const summary = historyWorkSummaries(view.getSnapshot().items)[0];
+    const handoff = new HistoryViewHandoff<HistoryChatMessage>(row => row.isStreaming === true);
+    expect(messageStreamTimeline(sessionId, handoff)).toEqual(['lead-prompt', cardId, 'work', 'finished']);
+
+    vi.mocked(window.electronAPI.localDb.messages.workDetails).mockResolvedValue({
+      version: 1, messages: [firstTool, firstResult, tool, result], hasMore: false, nextCursor: null,
+    });
+    view.setExpanded(summary.key, true);
+    await view.loadDetails(summary);
+    await flush();
+    expect(messageStreamTimeline(sessionId, handoff)).toEqual(['lead-prompt', 'work', cardId, 'work', 'finished']);
+  } finally {
+    leave();
+    makerChatStore.purgeSession(sessionId);
+  }
+});
+
 describe('local history view retires completed bodies', () => {
   it.each(['file_change', 'NotebookEdit', 'Bash'])('keeps %s consumer metadata after history retirement', async toolName => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });

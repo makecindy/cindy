@@ -164,7 +164,7 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
       const beforeWork = rows.findIndex((item, index) => {
         if (index >= current || !placeholders.has(item.clientId)) return false;
         const summary = references.get(item.clientId);
-        return summary && !snapshot.expanded.has(summary.key) && time < summary.startedAtMs;
+        return summary && !snapshot.expanded.has(summary.key) && time < summary.endedAtMs;
       });
       if (beforeWork >= 0) {
         const [moved] = rows.splice(current, 1);
