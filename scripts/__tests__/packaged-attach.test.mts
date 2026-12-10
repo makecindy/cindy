@@ -10,7 +10,7 @@ import { promisify } from 'node:util';
 import { pickArchive } from '../packaged-attach/artifacts.mts';
 import { parseDriverArgs } from '../packaged-attach/driver.mts';
 import { latestTurn, startAuthFixture, startModelFixture, writeEndpointManifest, writeFakeSecretTool } from '../packaged-attach/fixtures.mts';
-import { readEventFrames } from '../packaged-attach/host.mts';
+import { readEventFrames, spawnWithHostLog } from '../packaged-attach/host.mts';
 import { checkCounts, countReplies, Latch, replyText, taskInput } from '../packaged-attach/latch.mts';
 import { assertRunAllowed, claimRunDir, EXIT, exitCodeOf, settleExit, until, writeJsonAtomic } from '../packaged-attach/run-dir.mts';
 import { isolatedEnv } from '../shared/packaged-env.mts';
@@ -55,6 +55,18 @@ test('committed replies are counted per turn from either message list shape', ()
   assert.equal(countReplies({ messages: rows }, 'queued'), 1);
   assert.equal(countReplies([], 'first'), 0);
   assert.throws(() => countReplies({ items: rows }, 'first'), (error: unknown) => exitCodeOf(error) === EXIT.assertion);
+});
+
+test('Host log keeps stderr after stdout closes and appends across launches', async () => {
+  await withTemp(async dir => {
+    const log = path.join(dir, 'host.log');
+    const script = "const { closeSync, writeSync } = require('node:fs'); writeSync(1, 'stdout;'); closeSync(1); writeSync(2, 'stderr;');";
+    for (const launch of [1, 2]) {
+      const { exit } = await spawnWithHostLog(process.execPath, ['-e', script], { cwd: dir }, log);
+      assert.equal(await exit, 0);
+      assert.equal(await readFile(log, 'utf8'), 'stdout;stderr;'.repeat(launch));
+    }
+  });
 });
 
 test('runs need CI and the GUI flag, and run-dirs are claimed exactly once', async () => {

@@ -1,6 +1,6 @@
-import { spawn, type ChildProcess } from 'node:child_process';
-import { createWriteStream } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
+import { once } from 'node:events';
+import { open, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { releaseLauncher, verifyPackagedHost } from '../../apps/host/scripts/host-package-launch.ts';
 import { readHostEndpoint, readHostProcessStatus, requestHostStop } from '../../apps/host/src/control.mjs';
@@ -13,14 +13,22 @@ type Status = { running: boolean; pid?: number; instanceId?: string; runtime?: {
 export const readStatus = (profile: string) => readHostProcessStatus(profile) as Promise<Status>;
 export const readEndpoint = (profile: string) => readHostEndpoint(profile) as Endpoint | null;
 
+export async function spawnWithHostLog(command: string, args: string[], options: SpawnOptions, log: string) {
+  const output = await open(log, 'a');
+  try {
+    const child = spawn(command, args, { ...options, stdio: ['ignore', output.fd, output.fd] });
+    const exit = new Promise<number | null>(resolve => child.once('close', code => resolve(code)));
+    await once(child, 'spawn');
+    return { child, exit };
+  } finally {
+    await output.close();
+  }
+}
+
 export async function startHost(root: string, profile: string, env: NodeJS.ProcessEnv, log: string, deadline: number): Promise<HostRun> {
   const entry = releaseLauncher(root, ['serve']);
-  const child = spawn(entry.command, entry.args, { cwd: profile, env, windowsVerbatimArguments: entry.windowsVerbatimArguments,
-    windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-  const out = createWriteStream(log, { flags: 'a' });
-  child.stdout.pipe(out);
-  child.stderr.pipe(out);
-  const exit = new Promise<number | null>(resolve => child.once('close', code => resolve(code)));
+  const { child, exit } = await spawnWithHostLog(entry.command, entry.args, { cwd: profile, env,
+    windowsVerbatimArguments: entry.windowsVerbatimArguments, windowsHide: true }, log);
   try {
     const endpoint = await until('the Host endpoint', deadline, () => {
       if (child.exitCode !== null) fail('assertion', `A1 Host exited with ${child.exitCode} before listening; see host.log`);
