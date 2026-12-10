@@ -432,12 +432,13 @@ async function readChangedPathsAgainstBaselines(
   baseRepo: string,
   baselines: readonly string[],
   snapshotTree: string,
+  diffFilter: 'ACMRT' | 'D' = 'ACMRT',
 ): Promise<Set<string>> {
   const changed = new Set<string>();
   for (const baseline of new Set(baselines)) {
     const { stdout } = await gitExec([
       "diff-tree", "-r", "-z", "--no-commit-id", "--name-only", "--no-renames",
-      "--ignore-submodules=all", "--diff-filter=ACMRT", baseline, snapshotTree,
+      "--ignore-submodules=all", '--diff-filter=' + diffFilter, baseline, snapshotTree,
     ], baseRepo, { maxBuffer: GIT_LISTING_MAX_BUFFER });
     for (const file of stdout.split("\0")) if (file) changed.add(file);
   }
@@ -802,7 +803,7 @@ async function verifyLosslessWorktreeCoverageInternal(
     platform?: NodeJS.Platform;
     checkPermissions?: boolean;
     sparseProfile?: Pick<SparseWorktreeCheckoutProfile, 'sparsePaths' | 'ignoreCase'>;
-    sparseBaselines?: readonly string[];
+    sparseBaselines?: readonly [head: string, indexTree: string];
   },
 ): Promise<{ ok: true; diskEntries: Map<string, DiskEntry> } | HibernateFailureResult> {
   const oidAlgorithm: 'sha1' | 'sha256' = oidLength === 64 ? 'sha256' : 'sha1';
@@ -845,6 +846,21 @@ async function verifyLosslessWorktreeCoverageInternal(
     : null;
   const skipWorktreePaths = sparseProfile && !isRestore ? await readSkipWorktreePaths(worktreePath) : null;
   const sparseMatcher = sparseProfile ? createConeSparsePathMatcher(sparseProfile.sparsePaths, ignoreCase) : null;
+  if (sparseMatcher && !isRestore && options?.sparseBaselines) {
+    const [head, indexTree] = options.sparseBaselines;
+    for (const [baseline, target, stage] of [[head, indexTree, 'Staged'], [indexTree, snapshotTree, 'Unstaged']]) {
+      const deletions = await readChangedPathsAgainstBaselines(baseRepo, [baseline], target, 'D');
+      for (const relPath of deletions) {
+        if (!isPathCoveredByConeSparsePathMatcher(relPath, sparseMatcher)) {
+          return fail(
+            'WORKTREE_UNSUPPORTED_STATE',
+            'uncovered-files',
+            stage + ' deletion "' + relPath + '" is outside the sparse profile and cannot be guaranteed lossless on restore.',
+          );
+        }
+      }
+    }
+  }
   for (const relPath of treeEntries.keys()) {
     const present = diskEntries.has(relPath);
     const outsideCone = sparseMatcher && !isPathCoveredByConeSparsePathMatcher(relPath, sparseMatcher);
@@ -1005,7 +1021,7 @@ export async function verifyLosslessWorktreeCoverage(
     platform?: NodeJS.Platform;
     checkPermissions?: boolean;
     sparseProfile?: Pick<SparseWorktreeCheckoutProfile, 'sparsePaths' | 'ignoreCase'>;
-    sparseBaselines?: readonly string[];
+    sparseBaselines?: readonly [head: string, indexTree: string];
   },
 ): Promise<LosslessCoverageCheckResult> {
   const result = await verifyLosslessWorktreeCoverageInternal(
@@ -1583,7 +1599,7 @@ export async function hibernateManagedWorktreeWith(
               platform: ports.platform,
               checkPermissions,
               sparseProfile: expectedSparseProfile,
-              sparseBaselines: [snapshot.head, snapshot.indexTree],
+              sparseBaselines: [snapshot.head, snapshot.indexTree] as const,
             };
             const coverage = await verifyLosslessWorktreeCoverage(
               meta.path,

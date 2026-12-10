@@ -1291,9 +1291,17 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     git(sparsePath, 'checkout-index', '--ignore-skip-worktree-bits', '--', 'assets/heavy/texture.bin');
     expect(await runHibernate(sparseMeta)).toMatchObject({ ok: false, reason: 'uncovered-files' });
     expect(await fs.readFile(materializedPath)).toEqual(Buffer.alloc(4096, 0x5a));
+    git(sparsePath, 'update-index', '--no-skip-worktree', '--', 'assets/heavy/texture.bin');
     await fs.unlink(materializedPath);
     await fs.rmdir(path.dirname(materializedPath));
     await fs.rmdir(path.join(sparsePath, 'assets'));
+    expect(git(sparsePath, 'diff', '--name-status', '--', 'assets/heavy/texture.bin')).toBe('D\tassets/heavy/texture.bin');
+    expect(await runHibernate(sparseMeta)).toMatchObject({
+      ok: false,
+      reason: 'uncovered-files',
+      message: expect.stringContaining('Unstaged deletion'),
+    });
+    expect(git(sparsePath, 'diff', '--name-status', '--', 'assets/heavy/texture.bin')).toBe('D\tassets/heavy/texture.bin');
     git(sparsePath, 'update-index', '--skip-worktree', '--', 'assets/heavy/texture.bin');
 
     const originalOid = git(sparsePath, 'rev-parse', 'HEAD:assets/staged.txt');
@@ -1304,9 +1312,21 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     expect(git(sparsePath, 'rev-parse', ':assets/staged.txt')).toBe(stagedOid);
     git(sparsePath, 'update-index', '--cacheinfo', '100644,' + originalOid + ',assets/staged.txt');
     git(sparsePath, 'update-index', '--skip-worktree', '--', 'assets/staged.txt');
+    git(sparsePath, 'rm', '--cached', '--sparse', '--', 'assets/staged-source.txt');
+    expect(git(sparsePath, 'diff', '--cached', '--name-status', '--', 'assets/staged-source.txt')).toBe('D\tassets/staged-source.txt');
+    expect(await runHibernate(sparseMeta)).toMatchObject({
+      ok: false,
+      reason: 'uncovered-files',
+      message: expect.stringContaining('Staged deletion'),
+    });
+    expect(git(sparsePath, 'diff', '--cached', '--name-status', '--', 'assets/staged-source.txt')).toBe('D\tassets/staged-source.txt');
+    git(sparsePath, 'update-index', '--add', '--cacheinfo', '100644,' + stagedOid + ',assets/staged-source.txt');
+    git(sparsePath, 'update-index', '--skip-worktree', '--', 'assets/staged-source.txt');
+    await fs.unlink(path.join(sparsePath, 'docs', 'sub', 'details.md'));
+    await fs.rmdir(path.join(sparsePath, 'docs', 'sub'));
 
     const hibernated = await runHibernate(sparseMeta);
-    expect(hibernated).toMatchObject({
+    expect(hibernated, JSON.stringify(hibernated)).toMatchObject({
       ok: true,
       worktreePath: sparsePath,
       branch: 'cindy/sparse-task',
@@ -1327,7 +1347,7 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     await expect(fs.access(sparseSibling)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(await fs.readFile(path.join(sparsePath, 'docs', 'guide.md'), 'utf8')).toBe('initial guide\nuncommitted sparse edit\n');
     expect(await fs.readFile(path.join(sparsePath, 'docs', 'other', 'unchanged.md'), 'utf8')).toBe('unchanged guide\n');
-    expect(await fs.readFile(path.join(sparsePath, 'docs', 'sub', 'details.md'), 'utf8')).toBe('nested guide\n');
+    expect(git(sparsePath, 'diff', '--name-status', '--', 'docs/sub/details.md')).toBe('D\tdocs/sub/details.md');
     expect(git(sparsePath, 'config', '--worktree', '--type=bool', '--get', 'core.ignoreCase')).toBe('true');
     expect(git(fullPath, 'config', '--type=bool', '--get', 'core.ignoreCase')).toBe('false');
     expect(await fs.readFile(path.join(sparsePath, 'scripts', 'check.txt'), 'utf8')).toBe('ok\n');
@@ -1336,7 +1356,7 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     expect(await fs.access(path.join(fullPath, 'assets', 'heavy', 'texture.bin')).then(() => true, () => false)).toBe(true);
     expect(() => git(repoDir, 'config', '--local', '--get', 'core.sparseCheckout')).toThrow();
     expect(store.get(sparseSessionId)?.sparseProfile).toBe('docs-only');
-  });
+  }, 40_000);
 
   it('rejects hibernating a sparse-profile worktree when config.worktree has uncaptured settings or sparse-checkout rules diverge', async () => {
     const repoDir = path.join(root, 'repo-sparse-tampered');
