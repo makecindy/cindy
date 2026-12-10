@@ -280,7 +280,7 @@ it('displays the reason for a rejected send in the current language', async () =
   try {
     for (const [language, copy] of [
       ['zh-CN', '这个任务当前无法接收消息。'],
-      ['en', 'This task cannot receive messages right now.'],
+      ['en', 'This session cannot receive messages right now.'],
     ]) {
       await i18n.changeLanguage(language);
       show({ actions: null, phase: 'failed', queueIndex: null, errorText: 'session is not active' });

@@ -366,6 +366,44 @@ describe('sessionActiveTurn', () => {
     expect((await readMarks(client, 's-barrier-frozen'))?.last_turn_ended_at).toBeNull();
   });
 
+  it('markSessionTurnEndedAfterBarrier ignores a stale barrier when a newer turn starts before it resolves', async () => {
+    const {
+      markSessionTurnStarted,
+      markSessionTurnEndedAfterBarrier,
+      drainSessionActiveTurnWrites,
+    } = await import('../sessionActiveTurn.js');
+    const client = createTestDbClient();
+    await seedSession(client, 's-barrier-superseded');
+    await seedSession(client, 's-barrier-restored', { startedAt: 40_000 });
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(50_000);
+    try {
+      markSessionTurnStarted('s-barrier-superseded');
+      let releaseBarrier!: () => void;
+      const barrier = new Promise<void>((resolve) => { releaseBarrier = resolve; });
+      markSessionTurnEndedAfterBarrier('s-barrier-superseded', barrier);
+      markSessionTurnStarted('s-barrier-superseded');
+      releaseBarrier();
+      await barrier;
+      await drainSessionActiveTurnWrites('s-barrier-superseded');
+      const row = await readMarks(client, 's-barrier-superseded');
+      expect(row?.active_turn_started_at).toBe(50_000);
+      expect(row?.last_turn_ended_at).toBeNull();
+
+      let releaseRestoredBarrier!: () => void;
+      const restoredBarrier = new Promise<void>((resolve) => { releaseRestoredBarrier = resolve; });
+      markSessionTurnEndedAfterBarrier('s-barrier-restored', restoredBarrier);
+      markSessionTurnStarted('s-barrier-restored');
+      releaseRestoredBarrier();
+      await restoredBarrier;
+      await drainSessionActiveTurnWrites('s-barrier-restored');
+      const restoredRow = await readMarks(client, 's-barrier-restored');
+      expect(restoredRow?.active_turn_started_at).toBe(50_000);
+      expect(restoredRow?.last_turn_ended_at).toBeNull();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('quit freeze blocks new ended writes so a graceful quit mid-turn still counts as interrupted', async () => {
     const { markSessionTurnStarted, markSessionTurnEnded, freezeSessionActiveTurnMarkers } =
       await import('../sessionActiveTurn.js');

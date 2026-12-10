@@ -14,6 +14,7 @@ import { readRelaySecrets, writeRelaySecrets, relayDataPath, secureStorageAvaila
 import { activeSelfHostedRelay } from './selfHostedRelayRouting.js';
 import { withCrossProcessLock } from './crossProcessLock.js';
 import { isTemporaryProviderMetadataFailure } from './providerMetadataContinuity.js';
+import { desktopAgentNetMediaRoute } from './agentNetMediaRouteStore.js';
 
 export const OFFICIAL_AGENT_NET_RENEWAL_MARGIN_MS = 24 * 60 * 60_000;
 const inflight = new Map<string, Promise<AgentNetClient>>();
@@ -48,6 +49,7 @@ function client(base: string, secrets: RelaySecrets): AgentNetClient | null {
   if (!stored || stored.certificate.expiresAt <= Date.now()) return null;
   return new AgentNetClient(base, keys, stored.certificate, stored.rootPublicKey, undefined, {
     fetch: outboundFetch, createWebSocket: (url, options) => openLinkWebSocket('agent-net', url, options),
+    mediaRoute: desktopAgentNetMediaRoute(base),
   });
 }
 export function officialAgentNetStatementIdentity(): Identity | null {

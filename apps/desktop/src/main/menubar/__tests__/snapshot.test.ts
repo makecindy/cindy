@@ -974,7 +974,7 @@ describe('plugin engine menubar and widget projection', () => {
     expect(view.manage[0]?.title).toBe('主力订阅');
     expect(view.details.openai).toMatchObject({
       title: '主力订阅',
-      actionLabel: 'Start a task with 主力订阅',
+      actionLabel: 'Start a session with 主力订阅',
     });
     expect(view.details.openai.facts).toContainEqual(expect.objectContaining({ value: 'pricky@gmail.com' }));
     expect(buildUsageWidgetSnapshot(view, NOW, () => null)?.sources[0]?.name).toBe('主力订阅');
