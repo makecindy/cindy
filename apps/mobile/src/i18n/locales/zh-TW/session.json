@@ -564,6 +564,9 @@
     "removeRecentDirConfirm": "從這台電腦的最近目錄清單中移除「{{name}}」？不會刪除既有任務或磁碟檔案。",
     "removeRecentDirAction": "移除",
     "removeRecentDirFailed": "移除最近目錄失敗",
+    "projectListIncomplete": "專案列表可能不完整",
+    "projectListRetry": "重試",
+    "projectListRetryLabel": "重新讀取專案列表",
     "recentDirRemoved": "已從最近目錄移除"
   },
   "menu": {

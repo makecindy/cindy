@@ -1,4 +1,6 @@
+import path from 'node:path';
 import { checkSshDispatch, requireSshTaskDispatch } from '../ssh/task-dispatch.ts';
+import { getManagedWorktreeBasePath } from '../../../desktop/src/shared/managedWorktreePaths.ts';
 import { createExclusiveTurnReceipt } from './exclusive-turn-dispatch.js';
 import { EventEmitter, addAbortListener } from 'node:events';
 import { getActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
@@ -1015,6 +1017,16 @@ export function createTurnExecutor(deps) {
     isCurrent: () => deps.isCurrent?.() !== false && !deps.isStoppingRuntime?.(),
     isProfileHeld: deps.isProfileHeld,
     restoreManagedWorktree: deps.restoreManagedWorktree,
+    ensureAttachedWorktreeReady: async (id, dir) => {
+      if (deps.ensureAttachedWorktreeReady) {
+        return deps.ensureAttachedWorktreeReady(id, dir);
+      }
+      const row = await readExecutionSession(id).catch(() => null);
+      if (!row?.worktreePath || !getManagedWorktreeBasePath(path.resolve(row.worktreePath).replace(/\\/g, '/'))) {
+        return { status: 'ready' };
+      }
+      return { status: 'retry', worktreePath: row.worktreePath };
+    },
     log,
   });
   const statDirectory = workingDirectory.statDirectory;

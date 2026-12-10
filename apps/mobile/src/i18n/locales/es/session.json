@@ -567,6 +567,9 @@
     "removeRecentDirConfirm": "¿Quitar «{{name}}» de la lista de carpetas recientes de este equipo? No se eliminarán tareas ni archivos.",
     "removeRecentDirAction": "Quitar",
     "removeRecentDirFailed": "No se pudo quitar la carpeta reciente",
+    "projectListIncomplete": "Es posible que la lista de proyectos esté incompleta",
+    "projectListRetry": "Reintentar",
+    "projectListRetryLabel": "Volver a cargar la lista de proyectos",
     "recentDirRemoved": "Quitada de carpetas recientes"
   },
   "menu": {

@@ -564,6 +564,9 @@
     "removeRecentDirConfirm": "„{{name}}“ aus der Liste der letzten Ordner dieses Computers entfernen? Bestehende Aufgaben und Dateien werden nicht gelöscht.",
     "removeRecentDirAction": "Entfernen",
     "removeRecentDirFailed": "Letzter Ordner konnte nicht entfernt werden",
+    "projectListIncomplete": "Die Projektliste ist möglicherweise unvollständig",
+    "projectListRetry": "Erneut versuchen",
+    "projectListRetryLabel": "Projektliste neu laden",
     "recentDirRemoved": "Aus letzten Ordnern entfernt"
   },
   "menu": {

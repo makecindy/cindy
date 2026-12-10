@@ -564,6 +564,9 @@
     "removeRecentDirConfirm": "Hapus “{{name}}” dari daftar folder terbaru komputer ini? Tugas dan file yang ada di disk tidak akan dihapus.",
     "removeRecentDirAction": "Hapus",
     "removeRecentDirFailed": "Gagal menghapus folder terbaru",
+    "projectListIncomplete": "Daftar proyek mungkin tidak lengkap",
+    "projectListRetry": "Coba lagi",
+    "projectListRetryLabel": "Muat ulang daftar proyek",
     "recentDirRemoved": "Dihapus dari folder terbaru"
   },
   "menu": {
