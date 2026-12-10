@@ -1584,7 +1584,19 @@
     "description": "绘此界面时遇阻。君可重载一试；若屡见之，请将错误详情回报开发团队。",
     "reload": "重载",
     "backHome": "归主界面",
-    "details": "谬误详情"
+    "details": "谬误详情",
+    "diagnostics": {
+      "autoSending": "方自送错误诊断…",
+      "autoSent": "错误诊断已自送 #{{batchId}}",
+      "autoQueued": "错误诊断已录，联网则自送",
+      "summarySending": "方送错误摘要…",
+      "summarySent": "错误摘要已送，编号 {{code}}",
+      "summaryConsentRequired": "须先于设置中允《隐私政策》，方可送之",
+      "summaryUnavailable": "今不能送错误摘要，请稍后再试",
+      "summaryFailed": "错误摘要送之未成",
+      "sendSummaryHint": "可将脱敏之错误摘要送予吾等，以助速修",
+      "sendSummary": "送错误摘要"
+    }
   },
   "localDbFatal": {
     "runtimeCorrupt": {
@@ -3144,10 +3156,11 @@
       "openLogsDir": "启",
       "openLogsDirTooltip": "于系统文件管理器中启日志目录",
       "logUpload": {
-        "crashAutoLabel": "崩溃则自上日志",
-        "crashAutoDescription": "启之，则 Cindy 崩溃时，自将崩溃前后之运行记录送至吾等后台，君不必亲为上呈。预设为阖，随时可阖；阖之则已列队待上呈之崩溃记录即时清除。",
-        "crashAutoEnabledToast": "已启崩溃自上日志",
-        "crashAutoDisabledToast": "已阖崩溃自上日志",
+        "crashAutoLabel": "崩溃与异常则自送诊断",
+        "crashAutoDescription": "启之，则 Cindy 崩溃或遇异常时，自将崩溃前后之运行记录与脱敏之错误摘要（错误码、错误类型、出错之界面所在）送至吾等后台，君不必亲为上呈。不含对话、文件内容、提示词与路径。正式版预设为阖，随时可阖；阖之或登出，则列队之诊断即时清除。",
+        "crashAutoPrereleaseDefault": "君所用乃测试版，故预设为启：Cindy 崩溃或遇异常时，自将崩溃前后之运行记录与脱敏之错误摘要送至吾等后台，以助速修。不含对话、文件内容、提示词与路径。随时可阖；阖之或登出，则列队之诊断即时清除。",
+        "crashAutoEnabledToast": "已启崩溃与异常自送诊断",
+        "crashAutoDisabledToast": "已阖崩溃与异常自送诊断，列队之诊断已清",
         "saveFailed": "日志上呈之设未能存",
         "uploadLabel": "上呈日志",
         "uploadButton": "上呈",
@@ -3194,7 +3207,31 @@
           "filterWarn": "警 ({{count}})",
           "filterError": "误 ({{count}})",
           "noMatches": "无所合之记录。",
-          "showMore": "再览余者（尚余 {{count}} 条）"
+          "showMore": "再览余者（尚余 {{count}} 条）",
+          "tabLogs": "运行日志",
+          "tabEvents": "结构化事件",
+          "tabsAria": "择所先览",
+          "eventsDescription": "自动诊断将送之脱敏结构化事件（主题 {{topic}}），兼待送与近已送者。本机先览不发任何网络请求。",
+          "eventsContextNote": "每批上传，并附应用之版、系统之版与设备之识；登录之后，并附账号之识。",
+          "eventsEmpty": "今无结构化诊断事件。",
+          "eventsDisabledNotice": "崩溃与异常自送诊断已阖，不复记新结构化事件。",
+          "eventsLoadFailed": "结构化事件载入失败",
+          "eventSent": "已送",
+          "eventPending": "待送",
+          "eventRepeat": "重复 {{count}} 次"
+        },
+        "status": {
+          "pending": "待送 {{count}} 条",
+          "uploading": "送之中…",
+          "awaitingNetwork": "待网络复通而再试",
+          "lastUploaded": "前次送于 {{time}} #{{batchId}}",
+          "noUploads": "未尝送",
+          "snapshotButton": "送今时状态快照",
+          "snapshotTooltip": "唯送计数之状（待送之数、窗数、运行时长、网络之状、系统平台），不含内容",
+          "snapshotSent": "状态快照已送 #{{batchId}}",
+          "snapshotQueued": "暂不能连，快照已列队，联网则自送",
+          "snapshotUnavailable": "暂不能送状态快照",
+          "aria": "自动诊断送达之状"
         }
       },
       "openLogsDirError": "日志目录未能启",

@@ -1616,7 +1616,19 @@
     "description": "Não foi possível apresentar esta vista. Tente recarregar — se o problema persistir, partilhe os detalhes do erro abaixo com a equipa.",
     "reload": "Recarregar",
     "backHome": "Voltar ao início",
-    "details": "Detalhes do erro"
+    "details": "Detalhes do erro",
+    "diagnostics": {
+      "autoSending": "A enviar o diagnóstico do erro automaticamente…",
+      "autoSent": "Diagnóstico do erro enviado automaticamente #{{batchId}}",
+      "autoQueued": "Diagnóstico do erro guardado. Será enviado quando estiver online",
+      "summarySending": "A enviar o resumo do erro…",
+      "summarySent": "Resumo do erro enviado. Código de envio {{code}}",
+      "summaryConsentRequired": "Aceite a Política de Privacidade nas Definições antes de enviar",
+      "summaryUnavailable": "Não é possível enviar o resumo do erro agora. Tente novamente mais tarde",
+      "summaryFailed": "Falha ao enviar o resumo do erro",
+      "sendSummaryHint": "Envie-nos um resumo do erro anonimizado para nos ajudar a corrigir mais depressa",
+      "sendSummary": "Enviar resumo do erro"
+    }
   },
   "localDbFatal": {
     "runtimeCorrupt": {
@@ -3230,10 +3242,11 @@
       "openLogsDir": "Abrir",
       "openLogsDirTooltip": "Abrir o diretório de registos no gestor de ficheiros do sistema",
       "logUpload": {
-        "crashAutoLabel": "Enviar registos automaticamente em caso de falha",
-        "crashAutoDescription": "Quando ativado, o Cindy envia automaticamente para o nosso backend os registos de execução próximos de uma falha, para que não tenha de os enviar manualmente. Está desativado por predefinição e pode ser desativado a qualquer momento; ao fazê-lo, todos os registos de falhas ainda em fila para envio são imediatamente eliminados.",
-        "crashAutoEnabledToast": "Envio automático de registos em caso de falha ativado",
-        "crashAutoDisabledToast": "Envio automático de registos em caso de falha desativado",
+        "crashAutoLabel": "Enviar diagnósticos de falhas e erros automaticamente",
+        "crashAutoDescription": "Quando ativado, o Cindy envia automaticamente para o nosso backend os registos de execução próximos de uma falha e um resumo do erro anonimizado (código, tipo de erro e local da app onde ocorreu), para que não tenha de enviar nada manualmente. Conversas, conteúdo de ficheiros, prompts e caminhos nunca são incluídos. Desativado por predefinição nas versões estáveis e pode ser desativado a qualquer momento; ao desativar ou terminar sessão, os diagnósticos em fila são imediatamente eliminados.",
+        "crashAutoPrereleaseDefault": "Ativado por predefinição porque está a utilizar uma versão de pré-lançamento: quando o Cindy falha ou encontra um erro, os registos de execução próximos do ocorrido e um resumo do erro anonimizado são enviados automaticamente para o nosso backend para corrigirmos mais depressa. Conversas, conteúdo de ficheiros, prompts e caminhos nunca são incluídos. Pode ser desativado a qualquer momento; ao desativar ou terminar sessão, os diagnósticos em fila são imediatamente eliminados.",
+        "crashAutoEnabledToast": "Envio automático de diagnósticos de falhas e erros ativado",
+        "crashAutoDisabledToast": "Envio automático de diagnósticos de falhas e erros desativado. Os diagnósticos em fila foram eliminados",
         "saveFailed": "Não foi possível guardar as definições de envio de registos",
         "uploadLabel": "Enviar registos",
         "uploadButton": "Enviar",
@@ -3280,7 +3293,31 @@
           "filterWarn": "Avisos ({{count}})",
           "filterError": "Erros ({{count}})",
           "noMatches": "Sem registos correspondentes.",
-          "showMore": "Mostrar mais ({{count}} restantes)"
+          "showMore": "Mostrar mais ({{count}} restantes)",
+          "tabLogs": "Registos de execução",
+          "tabEvents": "Eventos estruturados",
+          "tabsAria": "Escolha o que pré-visualizar",
+          "eventsDescription": "Eventos estruturados anonimizados enviados pelos diagnósticos automáticos (tópico {{topic}}), incluindo os pendentes e os enviados recentemente. A pré-visualização é local e não envia nada.",
+          "eventsContextNote": "Cada lote enviado inclui também a versão da app, a versão do sistema e o ID do dispositivo, bem como o ID da sua conta quando tem sessão iniciada.",
+          "eventsEmpty": "Nenhum evento de diagnóstico estruturado de momento.",
+          "eventsDisabledNotice": "O envio automático de diagnósticos de falhas e erros está desativado, pelo que nenhum novo evento estruturado é registado.",
+          "eventsLoadFailed": "Falha ao carregar os eventos estruturados",
+          "eventSent": "Enviado",
+          "eventPending": "Pendente",
+          "eventRepeat": "×{{count}}"
+        },
+        "status": {
+          "pending": "{{count}} pendentes",
+          "uploading": "A enviar…",
+          "awaitingNetwork": "Nova tentativa quando a ligação voltar",
+          "lastUploaded": "Último envio {{time}} #{{batchId}}",
+          "noUploads": "Ainda nada enviado",
+          "snapshotButton": "Enviar resumo de estado",
+          "snapshotTooltip": "Envia apenas contagens (itens pendentes, janelas, tempo de execução, estado da rede, plataforma). Nenhum conteúdo é incluído.",
+          "snapshotSent": "Resumo de estado enviado #{{batchId}}",
+          "snapshotQueued": "Sem ligação de momento. O resumo ficou em fila e será enviado quando estiver online",
+          "snapshotUnavailable": "Não foi possível enviar o resumo de estado agora",
+          "aria": "Estado dos diagnósticos automáticos"
         }
       },
       "openLogsDirError": "Não foi possível abrir o diretório de registos",
