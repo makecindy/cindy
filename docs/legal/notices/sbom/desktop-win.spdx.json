@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-win",
-  "documentNamespace": "https://cindy.app/spdx/desktop-win/050904bb98a4c28d3f5378c349de091400a4a8129a717aedeafc7899fb0a769b",
+  "documentNamespace": "https://cindy.app/spdx/desktop-win/b2a68a8bc90ae6f0635b4c985e493696b138256107097a15ccbc05be73edfd75",
   "creationInfo": {
-    "created": "2026-12-10T09:49:23Z",
+    "created": "2026-12-10T11:09:54Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -11238,8 +11238,8 @@
     },
     {
       "name": "cross-spawn",
-      "SPDXID": "SPDXRef-Package-44a20a0036920785",
-      "versionInfo": "7.0.6",
+      "SPDXID": "SPDXRef-Package-2546f4dcde1a80cb",
+      "versionInfo": "7.1.2",
       "downloadLocation": "https://github.com/moxystudio/node-cross-spawn",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -11249,7 +11249,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/cross-spawn@7.0.6"
+          "referenceLocator": "pkg:npm/cross-spawn@7.1.2"
         }
       ]
     },
@@ -24694,7 +24694,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-44a20a0036920785"
+      "relatedSpdxElement": "SPDXRef-Package-2546f4dcde1a80cb"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
