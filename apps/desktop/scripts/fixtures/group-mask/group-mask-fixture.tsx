@@ -42,6 +42,9 @@ let group = {
     })],
   hasMoreBefore: false, round: { status: 'idle', speakers: [], canContinue: false },
 };
+if (ctx.data.single) {
+  group.messages = [message('single-nana', 'nana', '@Alex 这条是群里的第一条与唯一一条消息。', 1)];
+}
 if (ctx.case === 'human-direct') {
   group.name = 'Nana';
   group.members = group.members.filter(member => ['self', 'nana'].includes(member.botId));
@@ -117,6 +120,7 @@ void mountPage({
           mentions: async ({ readIds, history }: { readIds?: string[]; history?: boolean }) => {
             if (readIds && ctx.case === 'mention-read-error' && failMentionRead) {
               failMentionRead = false;
+              for (const marker of document.querySelectorAll('[data-testid=mention-read-attempt]')) marker.textContent = 'failed';
               return { ok: false, errorCode: 'SERVER_ERROR' };
             }
             if (readIds) {
@@ -143,7 +147,7 @@ void mountPage({
     deviceLink: { getState: async () => ({ controlledBy: [] }), onControlledState: subscription('controlledState') },
   }),
   render: () => mentionVisibility ? <MentionVisibilityFixture /> : ctx.case === 'mention-read-error'
-    ? <GroupMaskProvider groupId={groupId}><AppFrame><FadeSwitcher><Routes>
+    ? <GroupMaskProvider groupId={groupId}><span data-testid="mention-read-attempt" data-ui-page-control hidden>pending</span><AppFrame><FadeSwitcher><Routes>
         <Route path="/bots/groups/:groupId" element={<BotGroupChatView />} />
       </Routes></FadeSwitcher></AppFrame></GroupMaskProvider>
     : <Fixture />,
@@ -195,10 +199,11 @@ function Fixture() {
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
   const generation = useRef(0), startedAt = useRef(Date.now());
   const [attributions, setAttributions] = useState<GroupMaskPresentation['attributions']>({ answer: { self, companion: companions[0] }, 'reply-1': { self, companion: companions[0] } });
-  const [unreadMentions, setUnreadMentions] = useState<GroupMaskMention[]>([
+  const [unreadMentions, setUnreadMentions] = useState<GroupMaskMention[]>(ctx.data.single ? [{ messageId: 'single-nana', authorName: 'Nana', text: group.messages[0]!.content }] : ctx.data.mentionOnly ? [] : [
     { messageId: 'question', authorName: 'Nana', text: root.content,
       reply: { companion: companions[0], text: group.messages.find(m => m.id === 'answer')!.content } },
     { messageId: 'reply-2', threadRootId: 'question', authorName: 'Nana', text: threadReplies[1].content },
+    ...(ctx.case === 'mention-history' ? [{ messageId: 'older-mention', authorName: 'Nana', text: '@Alex 旧群聊记录' }] : []),
   ]);
   const status = groupMaskStatus(settings, { online, lastParticipation, manualRunning, now });
   const liveStatus = useRef(status); liveStatus.current = status;

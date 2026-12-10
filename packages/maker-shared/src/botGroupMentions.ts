@@ -457,3 +457,36 @@ export function splitBotGroupMentionSegments(
   if (cursor < text.length) segments.push({ text: text.slice(cursor), mention: false });
   return segments;
 }
+
+export const GROUP_MENTION_READ_MS = 800;
+export const GROUP_MENTION_VISIBLE_FRACTION = 0.6;
+export const GROUP_MENTION_HINT_MS = 4000;
+
+export function hasReadableGroupMention(visibleHeight: number, messageHeight: number, viewportHeight: number): boolean {
+  return messageHeight > 0 && viewportHeight > 0
+    && visibleHeight >= GROUP_MENTION_VISIBLE_FRACTION * Math.min(messageHeight, viewportHeight);
+}
+
+const NO_DISMISSED_MENTIONS: ReadonlySet<string> = new Set();
+
+export function createGroupMentionDismissals(maxGroups = 200) {
+  const groups = new Map<string, ReadonlySet<string>>();
+  const listeners = new Set<() => void>();
+  return {
+    get(scope: string): ReadonlySet<string> {
+      return groups.get(scope) ?? NO_DISMISSED_MENTIONS;
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    dismiss(scope: string, messageIds: readonly string[]) {
+      const previous = groups.get(scope) ?? NO_DISMISSED_MENTIONS;
+      if (messageIds.every(id => previous.has(id))) return;
+      groups.delete(scope);
+      groups.set(scope, new Set([...previous, ...messageIds]));
+      if (groups.size > maxGroups) groups.delete(groups.keys().next().value!);
+      for (const listener of listeners) listener();
+    },
+  };
+}

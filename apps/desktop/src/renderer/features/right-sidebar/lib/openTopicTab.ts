@@ -71,11 +71,12 @@ export async function openGroupThreadTab(opts: {
   rootId: string;
   title?: string;
   focusMessageId?: string;
+  focusPersonalMention?: boolean;
 }): Promise<string> {
   const sessionId = botGroupSidebarSessionId(opts.groupId);
   const topicKey = groupThreadTopicKey(opts.groupId, opts.rootId);
   const focusPatch = opts.focusMessageId
-    ? { focusMessageId: opts.focusMessageId, focusNonce: nextFocusNonce() }
+    ? { focusMessageId: opts.focusMessageId, focusNonce: nextFocusNonce(), focusPersonalMention: opts.focusPersonalMention === true }
     : undefined;
 
   await ensureSidebarTabWindowsStateReady();

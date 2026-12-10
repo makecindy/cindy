@@ -11,17 +11,15 @@ export default {
     'src/renderer/features/cc-agent/workdir-browse/PdfPreview': 'export const PdfPreview = () => null;',
   },
   cases: {
-    default: { about: 'Locate the newest @ in a short conversation without moving the composer', data: { maskEnabled: false, history: 0 } },
-    history: { about: 'Locate a recent @ after scrolling history without moving the composer', data: { maskEnabled: false, history: 30 } },
+    default: { about: 'Two consecutive new mentions while drafting; locate the continued bubble from the bottom hint', data: { maskEnabled: false, history: 1, mentionOnly: true } },
+    history: { about: 'Locate a new original using the unread list after scrolling away', data: { maskEnabled: false, history: 30, mentionOnly: true } },
+    single: { about: 'A short group with just one Nana message, highlighting author, avatar, time and body', data: { maskEnabled: false, history: 0, single: true } },
   },
   async check(page, ui) {
     const timeline = page.getByTestId('bot-group-timeline');
     const composer = page.locator('[data-chat-composer-stack]').first();
-    await page.locator('[data-ui-frame="content"]').evaluate(element => {
-      const overflow = document.createElement('div');
-      overflow.style.cssText = 'position:absolute;top:100%;height:400px;width:1px;pointer-events:none';
-      element.append(overflow);
-    });
+    const input = composer.locator('textarea,[contenteditable="true"]').last();
+    await input.fill('保持正在编辑的草稿');
     const initialComposer = await composer.boundingBox();
     const initialTimeline = await timeline.boundingBox();
     const outerScroll = () => timeline.evaluate(element => {
@@ -33,44 +31,56 @@ export default {
     });
     const initialScroll = await outerScroll();
     const sameGeometry = async () => {
-      assert.deepEqual(await composer.boundingBox(), initialComposer, 'locating @ must not move the composer');
-      assert.deepEqual(await timeline.boundingBox(), initialTimeline, 'locating @ must not move or resize the timeline');
+      assert.deepEqual(await composer.boundingBox(), initialComposer, 'locating must not move or resize the composer');
+      assert.deepEqual(await timeline.boundingBox(), initialTimeline, 'locating must not move or resize the timeline');
       assert.deepEqual(await outerScroll(), initialScroll, 'only the message list may scroll');
+      assert.equal(await input.evaluate(el => el instanceof HTMLTextAreaElement ? el.value : el.innerText), '保持正在编辑的草稿');
     };
     const request = page.getByRole('button', { name: '模拟 @ 我', exact: true });
-    for (let index = 0; index <= ui.data.history; index++) await request.click();
-    const messageId = `incoming-${11 + ui.data.history}`;
+    if (!ui.data.single) for (let index = 0; index <= ui.data.history; index++) await request.click();
+    const messageId = ui.data.single ? 'single-nana' : `incoming-${11 + ui.data.history}`;
     const target = page.locator(`[data-bot-group-message-id="${messageId}"]`);
     await target.waitFor();
     await page.bringToFront();
-    await timeline.evaluate(element => {
-      element.scrollTop = element.scrollHeight;
-      element.dispatchEvent(new Event('scroll', { bubbles: true }));
-      window.dispatchEvent(new Event('focus'));
-    });
-    if (ui.data.history) await timeline.evaluate(element => { element.scrollTop = 0; });
-    await page.getByTestId('group-attention-hint').click();
-    await page.locator(`[data-mention-message="${messageId}"]`).click();
-    await page.waitForFunction(id => document.activeElement?.getAttribute('data-bot-group-message-id') === id, messageId);
-    await ui.capture('latest-mention-located');
-    await sameGeometry();
-    assert.equal(await target.evaluate(element => {
-      const row = element.getBoundingClientRect();
-      const view = element.closest('[data-testid="bot-group-timeline"]').getBoundingClientRect();
-      return row.bottom > view.top && row.top < view.bottom;
-    }), true, 'the located message must remain visible');
-    const original = page.locator('[data-bot-group-message-id="question"]');
-    const originalVisible = () => original.evaluate(element => {
-      const row = element.getBoundingClientRect();
-      const view = element.closest('[data-testid="bot-group-timeline"]').getBoundingClientRect();
-      return row.bottom > view.top && row.top < view.bottom;
-    });
     await timeline.evaluate(element => { element.scrollTop = element.scrollHeight; });
-    if (ui.data.history) assert.equal(await originalVisible(), false, 'the original must start outside the timeline viewport');
-    await page.getByTestId('bot-group-quote').evaluate(element => element.click());
-    await page.waitForFunction(() => document.activeElement?.getAttribute('data-bot-group-message-id') === 'question');
+    const before = await target.locator('[data-group-locate-part]').last().boundingBox();
+    const dot = page.getByTestId('bot-group-mentions-unread-dot');
+    await dot.waitFor();
+    if (ui.case === 'default') {
+      assert.equal(await page.getByTestId('group-mention-hint').getAttribute('data-count'), '2');
+      await ui.capture('two-unread-during-draft');
+      await page.getByTestId('group-mention-hint').click();
+    } else {
+      if (ui.case === 'history') await timeline.evaluate(element => { element.scrollTop = 0; });
+      await page.getByTestId('bot-group-mentions-button').click();
+      await page.locator(`[data-mention-message="${messageId}"]`).click();
+    }
+    await target.locator('[data-group-locate-highlight]').waitFor({ state: 'visible' });
+    const measurement = await target.evaluate(element => {
+      const parts = [...element.querySelectorAll('[data-group-locate-part]')].filter(part => part.getClientRects().length > 0)
+        .map(part => part.getBoundingClientRect()).filter(rect => rect.width > 0 && rect.height > 0);
+      const highlight = element.querySelector('[data-group-locate-highlight]').getBoundingClientRect();
+      const scroller = element.closest('[data-testid="bot-group-timeline"]');
+      const viewTop = scroller.getBoundingClientRect().top + scroller.clientTop;
+      const top = Math.min(...parts.map(rect => rect.top));
+      const bottom = Math.max(...parts.map(rect => rect.bottom));
+      return { parts: parts.length, topPadding: top - highlight.top, bottomPadding: highlight.bottom - bottom,
+        centerDelta: (top + bottom) / 2 - (viewTop + scroller.clientHeight / 2),
+        x: parts.at(-1).x, width: parts.at(-1).width };
+    });
+    assert.ok(Math.abs(measurement.topPadding - 4) <= 1 && Math.abs(measurement.bottomPadding - 4) <= 1, JSON.stringify(measurement));
+    assert.ok(Math.abs(measurement.centerDelta) <= 2, JSON.stringify(measurement));
+    assert.equal(measurement.parts, ui.data.single ? 3 : 1, 'the highlighted region must include the visible author header only when it exists');
+    assert.ok(Math.abs(measurement.x - before.x) <= 1 && Math.abs(measurement.width - before.width) <= 1, JSON.stringify({ before, measurement }));
     await sameGeometry();
-    assert.equal(await originalVisible(), true, 'the quoted original must become visible');
-    await ui.capture('quoted-message-located');
+    await ui.capture(`centered-${measurement.parts}-parts`);
+    if (!ui.data.single) {
+      await timeline.evaluate(element => { element.scrollTop = element.scrollHeight; });
+      const original = page.locator('[data-bot-group-message-id="question"]');
+      await page.getByTestId('bot-group-quote').evaluate(element => element.click());
+      await page.waitForFunction(() => document.querySelector('[data-bot-group-message-id=question]')?.className.includes('surface-hover'));
+      await sameGeometry();
+      await ui.capture('quoted-message-located');
+    }
   },
 };

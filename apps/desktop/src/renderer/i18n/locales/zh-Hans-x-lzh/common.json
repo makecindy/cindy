@@ -13900,6 +13900,7 @@
       "mask": {
         "toolAccess": "工具权柄",
         "catchup": {
+          "mentionedYou": "提及君",
           "title": "@ 我之讯",
           "me": "我",
           "markAll": "尽标已读",

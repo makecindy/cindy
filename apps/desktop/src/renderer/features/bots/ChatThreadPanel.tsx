@@ -13,7 +13,7 @@ import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { flashThreadTarget } from './BotGroupThreadViews';
-import { useGroupMask } from './groupMaskPresentation';
+import { useGroupMask, useGroupMentionHistory } from './groupMaskPresentation';
 import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Tip } from '@/components/ui/tooltip';
@@ -49,6 +49,7 @@ import { messageReactionRevision } from './ChatServerControls';
 import { ThreadPanel, ThreadPanelRoot } from './ThreadPanel';
 import type { ThreadPanelResize } from './useThreadPanelResize';
 import { ThreadMessageWindow } from './ThreadMessageWindow';
+import { locateGroupMessage } from './groupMessageLocate';
 import { Checkbox } from '@/components/ui/checkbox';
 const key = (name: string) => `bots.groupChat.server.${name}`;
 const api = () => window.electronAPI.maker.chatServer;
@@ -165,7 +166,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   stopping?: boolean;
   group: BotGroupDetail; rootId: string; quoteSources?: readonly BotGroupMessageView[];
   timelineDay?: number;
-  focus?: { messageId: string; nonce: number } | null;
+  focus?: { messageId: string; nonce: number; personalMention?: boolean } | null;
   sharedReplies?: BotGroupSharedReplies;
   onPostPending?: (source: BotGroupMessageView) => (messageId: string | null) => void;
   onRevealShare?: (messageId: string) => boolean;
@@ -185,6 +186,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const locale = i18n.language;
   const shareScope = `bot-group:${group.id}:thread:${rootId}`;
   const mask = useGroupMask(group.id);
+  const mentionHistory = useGroupMentionHistory(group.id);
   const paneFocused = useSplitPaneFocus();
   const sharing = useShareSelectionActive(shareScope);
   const topicMode = group.chatMode === 'topic';
@@ -197,6 +199,21 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const panelRef = useRef<HTMLElement>(null);
   const threadFailurePaneFocused = useGroupFailurePaneFocus(panelRef, 'aside', visible ? rootId : null);
   const composerRef = useRef<BotGroupComposerHandle>(null);
+  const [mentionReading, setMentionReading] = useState(false);
+  useEffect(() => {
+    const panel = panelRef.current;
+    if (!panel) return;
+    const pause = (event: Event) => {
+      if ((event.target as HTMLElement | null)?.closest('input,textarea,[contenteditable="true"]')) setMentionReading(false);
+    };
+    panel.addEventListener('focusin', pause);
+    panel.addEventListener('input', pause);
+    return () => {
+      panel.removeEventListener('focusin', pause);
+      panel.removeEventListener('input', pause);
+    };
+  }, []);
+
   const [memberContextMenu, setMemberContextMenu] = useState<BotGroupMemberContextMenuState | null>(null);
   const closeMemberContextMenu = useCallback(() => setMemberContextMenu(null), []);
   const onMentionMember = useCallback((memberId: string) => {
@@ -609,10 +626,12 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     }
     void readRef.current(pageBefore ?? replies[0]?.sequence, false, () => { search.pages += 1; });
   }, [visible, focus, replies, hasMore, pageBefore, root, error, hasRead, t]);
-  const onLocated = useCallback((_messageId: string, target: HTMLElement) => {
+  const onLocated = useCallback((messageId: string, target: HTMLElement) => {
     stickToBottomRef.current = false;
-    flashThreadTarget(target);
-  }, []);
+    const personalMention = focus?.personalMention || mentionHistory?.unreadMentions.some(entry => entry.messageId === messageId && entry.threadRootId === rootId);
+    if (!personalMention || !scrollRef.current || !locateGroupMessage(scrollRef.current, target)) flashThreadTarget(target);
+    setMentionReading(true);
+  }, [focus?.personalMention, mentionHistory, rootId]);
 
   async function postToMain(messageId: string, fromComposer: boolean, acceptedSource?: BotGroupMessageView) {
     if (readOnly || postingRef.current.has(messageId)) return false;
@@ -761,7 +780,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     const rowMenuActions = [postAction, deleteAction].filter((item): item is NonNullable<typeof item> => Boolean(item));
     return (
       <BotGroupTimelineItem
-        mentionReadGroupId={paneFocused && visible && threadFailurePaneFocused && hasRead && !sharing && isDataOwnerGenerationCurrent(windowOwner.current) ? group.id : undefined}
+        mentionReadGroupId={mentionReading && !editingMessageId && paneFocused && visible && threadFailurePaneFocused && hasRead && !sharing && isDataOwnerGenerationCurrent(windowOwner.current) ? group.id : undefined}
         mentionReadThreadRootId={isRoot ? undefined : rootId}
         failureReadGroupId={paneFocused && visible && threadFailurePaneFocused && hasRead && !sharing && isDataOwnerGenerationCurrent(windowOwner.current) ? group.id : undefined}
         firstRow={isRoot}
@@ -867,10 +886,13 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
         </Button>
       </Tip>
     ) : undefined}>
-        <div ref={scrollRef} onCopy={copyChatSelection} className="min-h-0 flex-1 overflow-y-auto px-5 pb-4 pt-3"
+        <div ref={scrollRef} data-group-mention-viewport="" onCopy={copyChatSelection}
+          onPointerDownCapture={event => {
+            if (!(event.target as HTMLElement).closest('input,textarea,[contenteditable="true"]')) setMentionReading(true);
+          }} className="min-h-0 flex-1 overflow-y-auto px-5 pb-4 pt-3"
           onClickCapture={processScroll.onClickCapture}
-          onWheel={event => navigateTimeline(() => processScroll.onWheel(event))}
-          onKeyDown={event => navigateTimeline(() => processScroll.onKeyDown(event))}
+          onWheel={event => { if (!(event.target as HTMLElement).closest('input,textarea,[contenteditable="true"]')) setMentionReading(true); navigateTimeline(() => processScroll.onWheel(event)); }}
+          onKeyDown={event => { if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key) && !(event.target as HTMLElement).closest('input,textarea,[contenteditable="true"]')) setMentionReading(true); navigateTimeline(() => processScroll.onKeyDown(event)); }}
           onPointerDown={processScroll.onPointerDown}
           onPointerUp={processScroll.onPointerUp}
           onPointerCancel={processScroll.onPointerUp}

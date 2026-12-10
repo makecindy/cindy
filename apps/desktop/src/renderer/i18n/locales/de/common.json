@@ -13969,6 +13969,7 @@
       "mask": {
         "toolAccess": "Tool-Zugriff",
         "catchup": {
+          "mentionedYou": "Du wurdest erwähnt",
           "title": "Erwähnungen von mir",
           "me": "Ich",
           "markAll": "Alle als gelesen markieren",

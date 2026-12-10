@@ -34,7 +34,6 @@ import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { ChatBubble, CHAT_BUBBLE_COLUMN_CLASS } from '@/components/chat/ChatBubble';
 import { SessionQuickSendProvider } from '@/components/chat/SessionQuickSendContext';
 import { ShareMessageCheckbox } from '@/components/chat/ShareMessageCheckbox';
-import { CHAT_MESSAGE_LOCATE_TRANSITION_CLASS, CHAT_MESSAGE_LOCATE_HIGHLIGHT_CLASS } from '@/components/chat/chatChrome';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
@@ -60,6 +59,7 @@ import type {
 } from '../../../shared/botGroupChat';
 import { isBotGroupCapabilityNoticeCode, isBotGroupRuntimeFailureCode } from '../../../shared/botGroupChat';
 import { GroupMaskMessageAvatar } from './GroupMaskControls';
+import { CHAT_MESSAGE_LOCATE_TRANSITION_CLASS, CHAT_MESSAGE_LOCATE_HIGHLIGHT_CLASS } from '@/components/chat/chatChrome';
 import { useGroupMask, maskIdentity, useReadVisibleMention } from './groupMaskPresentation';
 import { BotAvatar } from './BotAvatar';
 import { BotGroupExternalBadge } from './BotGroupExternalBadge';
@@ -443,13 +443,13 @@ function Row({ message, highlighted, focusable, entering, block, children, first
       data-bot-group-message-id={message.id}
       tabIndex={focusable ? -1 : undefined}
       className={cn(
-        'rounded-lg outline-none', firstRow && 'first:mt-0',
-        CHAT_MESSAGE_LOCATE_TRANSITION_CLASS,
+        'relative isolate rounded-lg outline-none', firstRow && 'first:mt-0',
+        CHAT_MESSAGE_LOCATE_TRANSITION_CLASS, highlighted && CHAT_MESSAGE_LOCATE_HIGHLIGHT_CLASS,
         topicCard ? 'mt-5' : block === 'continued' ? (thread ? 'mt-1' : 'mt-0.5') : block === 'author' ? (thread ? 'mt-4' : 'mt-3.5') : 'mt-3',
         entering && 'animate-fade-in motion-reduce:animate-none',
-        highlighted && CHAT_MESSAGE_LOCATE_HIGHLIGHT_CLASS,
       )}
     >
+      <div data-group-locate-highlight hidden aria-hidden className="pointer-events-none absolute inset-x-0 -z-10 rounded-lg bg-[var(--surface-hover)]" />
       {children}
     </div>
   );
@@ -722,7 +722,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
           <div className={cn('mb-1 flex justify-end', attribution && 'pr-10')}>
             <time
               dateTime={dateTime}
-              data-testid="bot-group-self-inline-time"
+              data-group-locate-part="" data-testid="bot-group-self-inline-time"
               className="select-none whitespace-nowrap text-11 leading-[1.455] tabular-nums text-[var(--text-tertiary)]"
             >
               {headerTime}
@@ -763,7 +763,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
               {!share && !inlineEdit && (hasText || hasAttachments || taskEntries) ? (
                 <div className={cn("flex min-w-0 max-w-full flex-col", threadPreview ? "w-full" : "w-fit")}>
                   <div className="relative min-w-0 max-w-full">
-                    <ChatBubble ref={mentionTarget} speaker="user"
+                    <ChatBubble ref={mentionTarget} data-group-locate-part="" speaker="user"
                       data-testid="bot-group-self-bubble"
                       className="flex flex-col gap-2"
                     >
@@ -947,18 +947,18 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
           className={cn('group/message relative flex min-w-0 items-start gap-2.5 rounded-lg py-0.5', sharing && 'ml-8')}
         >
           {sharing && shareable ? <ShareMessageCheckbox clientId={message.id} /> : null}
-          <div className="flex w-7 shrink-0 justify-end pt-0.5">
+          <div data-group-locate-part="" className="flex w-7 shrink-0 justify-end pt-0.5">
             {authorAvatarNode}
           </div>
           <div className={cn('flex min-w-0 flex-1 flex-col items-start gap-1.5', sending && message.outbox?.status !== 'failed' && 'opacity-60 transition-opacity')}>
-            <span {...(exportHeader ? { [SHARE_EXCLUDE_ATTR]: '' } : {})} className="flex min-w-0 max-w-full select-none items-center gap-1.5">
+            <span data-group-locate-part="" {...(exportHeader ? { [SHARE_EXCLUDE_ATTR]: '' } : {})} className="flex min-w-0 max-w-full select-none items-center gap-1.5">
               {authorHeaderContent}
             </span>
             {exportHeader}
             <div data-reaction-anchor="" className="relative w-full min-w-0">
               {actions}
               <div
-                data-testid="bot-group-topic-card"
+                data-testid="bot-group-topic-card" data-group-locate-part="" ref={mentionTarget}
                 className="w-full min-w-0 overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]"
               >
                 <div className="flex min-w-0 flex-col gap-2 px-4 pt-3.5 pb-3.5 sm:px-5 sm:pt-4 sm:pb-4">
@@ -1038,7 +1038,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
         className={cn('group/message relative flex min-w-0 items-start gap-2.5 rounded-lg py-0.5', sharing && 'ml-8')}
       >
         {sharing && shareable ? <ShareMessageCheckbox clientId={message.id} /> : null}
-        <div className="flex w-7 shrink-0 justify-end">
+        <div data-group-locate-part={continued ? undefined : ""} className="flex w-7 shrink-0 justify-end">
           {continued ? (
             <>
               <time
@@ -1059,7 +1059,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
           )}
         </div>
         <div className={cn('chat-bubble-layout flex min-w-0 flex-1 flex-col items-start gap-1', thread && sending && message.outbox?.status !== 'failed' && 'opacity-60 transition-opacity')}>
-          {!continued && <span {...(exportHeader ? { [SHARE_EXCLUDE_ATTR]: '' } : {})} className={cn('flex min-w-0 max-w-full select-none gap-1.5', thread ? 'chat-thread-author items-center' : 'items-baseline')}>
+          {!continued && <span data-group-locate-part="" {...(exportHeader ? { [SHARE_EXCLUDE_ATTR]: '' } : {})} className={cn('flex min-w-0 max-w-full select-none gap-1.5', thread ? 'chat-thread-author items-center' : 'items-baseline')}>
             {authorHeaderContent}
           </span>}
           {exportHeader}
@@ -1075,7 +1075,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                 attachments={hasAttachments ? <BotGroupMessageAttachments attachments={message.attachments ?? []} align="start" onRetryAttachment={retryAttachment} /> : undefined}
               />
             ) : (
-              <ChatBubble ref={mentionTarget} bare={thread} data-reaction-anchor={thread ? undefined : ''} data-thread-bare={thread ? '' : undefined} data-testid={self ? 'bot-group-self-bubble' : 'bot-group-bubble'} className="flex flex-col gap-2">
+              <ChatBubble ref={mentionTarget} data-group-locate-part="" bare={thread} data-reaction-anchor={thread ? undefined : ''} data-thread-bare={thread ? '' : undefined} data-testid={self ? 'bot-group-self-bubble' : 'bot-group-bubble'} className="flex flex-col gap-2">
                 {isPlanCard ? (
                   <div>
                     <BotGroupPlanCard

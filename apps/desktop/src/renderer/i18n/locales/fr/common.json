@@ -14090,6 +14090,7 @@
       "mask": {
         "toolAccess": "Accès aux outils",
         "catchup": {
+          "mentionedYou": "Vous ont mentionné",
           "title": "Mentions me concernant",
           "me": "Moi",
           "markAll": "Tout marquer comme lu",

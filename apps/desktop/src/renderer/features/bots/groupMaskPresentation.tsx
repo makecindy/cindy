@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useRef, type RefObject } from 'react';
+import { GROUP_MENTION_READ_MS, GROUP_MENTION_VISIBLE_FRACTION, hasReadableGroupMention } from '@cindy/maker-shared/botGroupMentions';
 import { BOT_GROUP_PERSONAL_REPLIES_ENABLED } from '@cindy/maker-shared/botGroupChat';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { isWindowHidden } from '@/lib/hiddenAnimationGate';
@@ -86,24 +87,42 @@ export function useReadVisibleMention(groupId: string | undefined, threadRootId:
     let hidden = isWindowHidden();
     let active = true, done = false;
     let observer: IntersectionObserver | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const cancel = () => { if (timer !== undefined) clearTimeout(timer); timer = undefined; };
+    const viewport = element.closest<HTMLElement>('[data-group-mention-viewport]');
+    const viewHeight = () => viewport?.clientHeight || document.documentElement.clientHeight || window.innerHeight;
     const foreground = () => active && !hidden && document.visibilityState === 'visible' && document.hasFocus()
       && isDataOwnerGenerationCurrent(owner);
-    const exposed = () => element.isConnected && !element.closest('[aria-hidden="true"], [inert], [hidden]');
+    const exposed = () => element.isConnected && !element.closest('[aria-hidden="true"], [inert], [hidden]')
+      && getComputedStyle(element).visibility === 'visible';
     const observe = () => {
+      cancel();
       observer?.disconnect();
       observer = undefined;
       if (done || !foreground() || !exposed()) return;
+      const height = element.getBoundingClientRect().height;
+      const threshold = height > 0 ? GROUP_MENTION_VISIBLE_FRACTION * Math.min(height, viewHeight()) / height : GROUP_MENTION_VISIBLE_FRACTION;
       const next = new IntersectionObserver(entries => {
-        if (observer !== next || done || !foreground() || !exposed() || !latest.current.unread) return;
-        if (!entries.some(entry => entry.target === element && entry.isIntersecting && entry.intersectionRect.height > 0 && entry.intersectionRect.width > 0)
-          || getComputedStyle(element).visibility !== 'visible') return;
-        done = true;
-        next.disconnect();
-        latest.current.history?.markMentionsRead([messageId]);
-      }, { threshold: [0, 0.01] });
+        if (observer !== next || done) return;
+        const entry = entries.find(value => value.target === element);
+        if (!entry || !entry.isIntersecting || entry.intersectionRect.width <= 0
+          || !hasReadableGroupMention(entry.intersectionRect.height, entry.boundingClientRect.height, entry.rootBounds?.height || viewHeight())
+          || !foreground() || !exposed() || !latest.current.unread) { cancel(); return; }
+        if (timer !== undefined) return;
+        timer = setTimeout(() => {
+          timer = undefined;
+          if (!foreground() || !exposed() || !latest.current.unread) return;
+          done = true;
+          next.disconnect();
+          latest.current.history?.markMentionsRead([messageId]);
+        }, GROUP_MENTION_READ_MS);
+      }, { root: viewport, threshold: [0, threshold] });
       observer = next;
       next.observe(element);
     };
+    const geometry = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(observe) : undefined;
+    geometry?.observe(element);
+    if (viewport) geometry?.observe(viewport);
     const visibility = new MutationObserver(observe);
     for (let ancestor: HTMLElement | null = element; ancestor; ancestor = ancestor.parentElement) {
       visibility.observe(ancestor, { attributes: true, attributeFilter: ['aria-hidden', 'inert', 'hidden'] });
@@ -115,6 +134,8 @@ export function useReadVisibleMention(groupId: string | undefined, threadRootId:
     observe();
     return () => {
       active = false;
+      cancel();
+      geometry?.disconnect();
       observer?.disconnect();
       visibility.disconnect();
       offHidden?.();

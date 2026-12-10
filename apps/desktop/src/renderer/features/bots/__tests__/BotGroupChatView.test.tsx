@@ -719,10 +719,11 @@ describe('BotGroupChatView', () => {
       scrollHeight: { configurable: true, value: 2000 },
       clientHeight: { configurable: true, value: 500 },
     });
-    fireEvent.click(screen.getByTestId('group-attention-hint'));
+    fireEvent.click(screen.getByTestId('bot-group-mentions-button'));
     expect(screen.getByRole('dialog')).toBeTruthy();
     vi.useFakeTimers();
     try {
+      fireEvent.wheel(scroll, { deltaY: 100 });
       scroll.scrollTop = 100; fireEvent.scroll(scroll);
       expect(screen.queryByRole('dialog')).toBeNull();
       const jump = screen.getByRole('button', { name: 'chat.jumpToBottom' });
