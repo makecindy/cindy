@@ -197,6 +197,32 @@ afterEach(() => {
   dataOwnerTesting.reset();
 });
 
+it('renders a background team card in its original place when the local HistoryView first loads it', async () => {
+  const sessionId = sid();
+  const clientId = makerChatStore.insertSystemCard(sessionId, 'orca-team-enable', { runId: 'run' }, {
+    clientId: 'team-creation', createdAt: '2026-09-28T00:00:00.500Z',
+  });
+  persist(dbMessage(sessionId, 'older', 'Before creation', '2026-09-28T00:00:00.000Z', 'assistant'));
+  for (let index = 1; index <= 11; index += 1) {
+    persist(dbMessage(sessionId, `newer-${index}`, 'After creation',
+      new Date(Date.parse('2026-09-28T00:00:00Z') + index * 1000).toISOString(), 'assistant'));
+  }
+  expect(makerChatStore.getSnapshot(sessionId).messages.some(row => row.clientId === clientId)).toBe(false);
+
+  const leave = makerChatStore.enterView(sessionId);
+  try {
+    makerChatStore.ensureInitialMessages(sessionId);
+    await vi.waitFor(() => expect(getRemoteHistoryView(sessionId)?.getSnapshot().ready).toBe(true));
+    expect(renderedClientIds(sessionId).slice(0, 3)).toEqual(['older', clientId, 'newer-1']);
+    await getRemoteHistoryView(sessionId)?.refresh();
+    await flush();
+    expect(renderedClientIds(sessionId).filter(id => id === clientId)).toHaveLength(1);
+  } finally {
+    leave();
+    makerChatStore.purgeSession(sessionId);
+  }
+});
+
 describe('local history view retires completed bodies', () => {
   it.each(['file_change', 'NotebookEdit', 'Bash'])('keeps %s consumer metadata after history retirement', async toolName => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });

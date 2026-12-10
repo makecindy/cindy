@@ -2454,32 +2454,51 @@ const EMPTY_WINDOW_ISLANDS: readonly LoadedWindowIsland[] = [];
 
 const windowSystemCards = new Map<string, Map<string, ChatMessage>>();
 
-function getWindowSystemCards(sessionId: string): ChatMessage[] {
-  return [...(windowSystemCards.get(sessionId)?.values() ?? [])];
-}
-
-function restoreWindowSystemCards(
+function projectWindowSystemCards(
   sessionId: string,
   messages: ChatMessage[],
-  oldestLoadedAt: string | undefined,
-  hasMore: boolean,
+  rows: readonly { createdAt?: string }[],
+  { atBeginning, atEnd, before, replace, work = [] }: {
+    atBeginning?: boolean;
+    atEnd?: boolean;
+    before?: string;
+    replace?: boolean;
+    work?: readonly { startedAtMs: number; endedAtMs: number }[];
+  } = {},
 ): ChatMessage[] {
   const cards = windowSystemCards.get(sessionId);
   if (!cards?.size) return messages;
-  const present = new Set(messages.map(message => message.clientId));
-  const floor = oldestLoadedAt ? Date.parse(oldestLoadedAt) : Number.NaN;
-  const missing = [...cards.values()].filter(card => !present.has(card.clientId)
-    && (!hasMore || (card.createdAt && Date.parse(card.createdAt) >= floor)));
-  return missing.length > 0 ? mergeMessages(missing, messages) : messages;
+  const boundary = Date.parse(before ?? '');
+  let start = atBeginning ? -Infinity : Infinity;
+  let end = atEnd ? Infinity : Number.isFinite(boundary) ? boundary : -Infinity;
+  for (const row of rows) {
+    const time = Date.parse(row.createdAt ?? '');
+    if (!Number.isFinite(time)) continue;
+    start = Math.min(start, time);
+    end = Math.max(end, time);
+  }
+  for (const summary of work) {
+    start = Math.min(start, summary.startedAtMs);
+    end = Math.max(end, summary.endedAtMs);
+  }
+  const eligible = new Map<string, ChatMessage>();
+  for (const [id, card] of cards) {
+    const time = Date.parse(card.createdAt ?? '');
+    if (time >= start && time <= end) eligible.set(id, card);
+  }
+  const outsideRange = (message: ChatMessage) => cards.has(message.clientId) && !eligible.has(message.clientId);
+  const retained = replace && messages.some(outsideRange) ? messages.filter(message => !outsideRange(message)) : messages;
+  for (const message of retained) eligible.delete(message.clientId);
+  return eligible.size > 0 ? mergeMessages([...eligible.values()], retained) : retained;
 }
 
-function createInitialState(sessionId: string): SessionChatState {
+function createInitialState(): SessionChatState {
   return {
     agentKind: 'claude-code',
     agentSwitchIntent: null,
     agentSwitchIntentRev: 0,
     remoteHostId: null,
-    messages: getWindowSystemCards(sessionId),
+    messages: [],
     taskUpdates: EMPTY_TASK_UPDATES,
     isStreaming: false,
     agentStatus: {
@@ -3199,6 +3218,13 @@ function oldestMessageOfMainContiguousRun(
   islands: readonly LoadedWindowIsland[],
 ): ChatMessage | null {
   return messages[mainContiguousRunStartIndex(messages, islands)] ?? null;
+}
+
+function historyPageBoundaryTime(state: SessionChatState): string | undefined {
+  const cursor = state.oldestMessageId;
+  const boundary = cursor ? state.messages.find(row => messageMatchesHistoryCursor(row, cursor))
+    : oldestMessageOfMainContiguousRun(state.messages, state.historyWindowIslands);
+  return boundary?.createdAt;
 }
 
 function absorbIslandsCrossedByPaging(
@@ -4223,7 +4249,7 @@ function _softEvictSession(sessionId: string): void {
   invalidateMessageHistoryWindow(sessionId);
   setState(sessionId, (s) => ({
     ...s,
-    messages: getWindowSystemCards(sessionId),
+    messages: [],
     taskUpdates: new Map(),
     historyLoaded: false,
     oldestMessageId: null,
@@ -4251,7 +4277,7 @@ function _stopSoftEvictionTimer(): void {
 function getOrCreateState(sessionId: string): SessionChatState {
   let state = sessions.get(sessionId);
   if (!state) {
-    state = createInitialState(sessionId);
+    state = createInitialState();
     sessionIncarnations.set(sessionId, nextSessionIncarnation++);
     sessions.set(sessionId, state);
     _touchSession(sessionId);
@@ -4268,7 +4294,7 @@ function setState(
   opts: { deferNotification?: boolean; fromInputProjection?: boolean } = {},
 ): void {
   const existing = sessions.get(sessionId);
-  const prev = existing ?? createInitialState(sessionId);
+  const prev = existing ?? createInitialState();
   let next = updater(prev);
   if (next === prev) return;
   if (next.errorCanContinue && (!next.error || (!opts.fromInputProjection
@@ -11765,6 +11791,10 @@ function createRemoteHistoryView(sessionId: string) {
         new Set(available.filter((message) => message.role === 'user').map((message) => message.clientId)),
         new Set(available.map(message => message.clientId)),
       );
+      const work = windowSystemCards.has(sessionId) ? historyWorkSummaries(snapshot.items) : [];
+      messages = projectWindowSystemCards(sessionId, messages, available, {
+        atBeginning: !snapshot.hasMore, atEnd: true, replace: true, work,
+      });
       if (!snapshot.stale && !snapshot.error) {
         const availableIds = new Set(available.map(row => row.clientId));
         const running = historyWorkSummaries(snapshot.items).some(summary => summary.isStreaming);
@@ -12066,9 +12096,9 @@ function ensureInitialMessages(sessionId: string): void {
         if (!isCurrentHistoryLoad()) return;
         setState(sessionId, (s) => ({
           ...s,
-          messages: restoreWindowSystemCards(sessionId, s.messages.some((m) => m.cacheHydrated === true)
+          messages: projectWindowSystemCards(sessionId, s.messages.some((m) => m.cacheHydrated === true)
             ? s.messages.filter((m) => m.cacheHydrated !== true)
-            : s.messages, undefined, false),
+            : s.messages, [], { atBeginning: true, atEnd: true }),
           historyLoaded: true,
           historyReadSource: confirmRawHistory(s.historyReadSource),
           hasMoreMessages: false,
@@ -12120,12 +12150,11 @@ function ensureInitialMessages(sessionId: string): void {
       if (initialHasVisibleAnchor) {
         const initialMapped = mapServerMessages(existing);
         const initialOldestId = oldestRow.id;
-        const initialOldestAt = oldestRow.createdAt;
         settleCacheHydration(sessionId);
         setState(sessionId, (s) => ({
           ...s,
           historyLoaded: false,
-          messages: restoreWindowSystemCards(
+          messages: projectWindowSystemCards(
             sessionId,
             mergeMessages(
               initialMapped,
@@ -12135,8 +12164,8 @@ function ensureInitialMessages(sessionId: string): void {
               {},
               'newest-first',
             ),
-            initialOldestAt,
-            hasMore,
+            existing,
+            { atBeginning: !hasMore, atEnd: true, replace: s.historyWindowIslands.length === 0 },
           ),
           isFirstMessage: false,
           oldestMessageId:
@@ -12222,11 +12251,10 @@ function ensureInitialMessages(sessionId: string): void {
       }
       const mapped = mapServerMessages(merged);
       const oldestId = oldestRow.id;
-      const oldestAt = oldestRow.createdAt;
       settleCacheHydration(sessionId);
       if (!isCurrentHistoryLoad()) return;
       setState(sessionId, (s) => {
-        const messages = restoreWindowSystemCards(
+        const messages = projectWindowSystemCards(
           sessionId,
           mergeMessages(
             mapped,
@@ -12236,8 +12264,8 @@ function ensureInitialMessages(sessionId: string): void {
             {},
             'newest-first',
           ),
-          oldestAt,
-          hasMore,
+          merged,
+          { atBeginning: !hasMore, atEnd: true, replace: s.historyWindowIslands.length === 0 },
         );
         return {
           ...s,
@@ -12999,6 +13027,7 @@ function loadOlderMessages(
   } else {
     return Promise.resolve(false);
   }
+  const before = historyPageBoundaryTime(state);
 
   setState(sessionId, (s) => ({ ...s, isLoadingMore: true }));
 
@@ -13040,7 +13069,7 @@ function loadOlderMessages(
       if (collected.length === 0) {
         setState(sessionId, (s) => ({
           ...s,
-          messages: restoreWindowSystemCards(sessionId, s.messages, undefined, hasMore),
+          messages: projectWindowSystemCards(sessionId, s.messages, [], { atBeginning: !hasMore, before }),
           hasMoreMessages: hasMore ? s.hasMoreMessages : false,
           isLoadingMore: false,
         }));
@@ -13048,11 +13077,10 @@ function loadOlderMessages(
       }
 
       const mapped = mapServerMessages(collected);
-      const oldestLoadedAt = oldestMessageRow(collected, 'newest-first')?.createdAt;
       let didAdvanceWindow = false;
       setState(sessionId, (s) => {
-        const messages = restoreWindowSystemCards(
-          sessionId, mergeMessages(mapped, s.messages, {}, 'newest-first'), oldestLoadedAt, hasMore,
+        const messages = projectWindowSystemCards(
+          sessionId, mergeMessages(mapped, s.messages, {}, 'newest-first'), collected, { atBeginning: !hasMore, before },
         );
         const nextOldestMessageId = oldestId ?? s.oldestMessageId;
         didAdvanceWindow =
@@ -13117,13 +13145,16 @@ async function backfillHistoryUntil(
   const collected: Message[] = [];
   const collectedIds = new Set<string>();
   let cursorId: string | null = getOrCreateState(sessionId).oldestMessageId;
+  const before = cursorId ? historyPageBoundaryTime(stateBeforeFetch) : undefined;
   let hasMoreAtEnd = true;
 
   const publishCollected = (): void => {
     if (collected.length === 0) return;
     const mapped = mapServerMessages(collected);
     setState(sessionId, (s) => {
-      const messages = mergeMessages(mapped, s.messages, { addOnly: true }, 'newest-first');
+      const messages = projectWindowSystemCards(
+        sessionId, mergeMessages(mapped, s.messages, { addOnly: true }, 'newest-first'), collected, { before },
+      );
       return {
         ...s,
         messages,
@@ -13215,7 +13246,7 @@ function commitAroundWindow(
   hydrateClientId: string | null,
 ): void {
   setState(sessionId, (s) => {
-    const messages = mergeMessages(
+    const merged = mergeMessages(
       mapped,
       s.messages,
       {
@@ -13224,6 +13255,7 @@ function commitAroundWindow(
       },
       'oldest-first',
     );
+    const messages = projectWindowSystemCards(sessionId, merged, rows);
     if (!ownsPagingLock) {
       if (outcome === 'covered') {
         return messages === s.messages ? s : { ...s, messages };

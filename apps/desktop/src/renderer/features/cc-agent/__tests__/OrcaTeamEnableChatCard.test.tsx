@@ -139,8 +139,11 @@ it('rebuilds the Lead timeline with the original card after eviction and leaves 
     errorRetryText: null, credentialSwitchWait: null,
   }));
   vi.stubGlobal('electronAPI', {
-    maker: { send, input: { clearSession }, closeSession: async () => undefined },
-    localDb: { messages: { create: persist }, sessions: { update: async () => ({ id: lead }) } },
+    maker: { send, input: { clearSession }, closeSession: async () => undefined, getPendingInteractions: async () => [] },
+    localDb: {
+      messages: { create: persist, list: async () => [] },
+      sessions: { get: async () => ({ id: lead, agentKind: 'cc' }), update: async () => ({ id: lead }) },
+    },
   });
   const run = orcaTeamEnableRuns.start({
     leadSessionId: lead, members: members.slice(0, 1), enableFirst: async () => created(lead, 1, true),
@@ -156,11 +159,12 @@ it('rebuilds the Lead timeline with the original card after eviction and leaves 
   for (let index = 0; index < 24; index++) makerChatStore.getSnapshot(`other-session-${index}`);
   const restored = makerChatStore.getSnapshot(lead);
   expect(restored).not.toBe(initialSnapshot);
-  expect(restored.messages).toHaveLength(1);
-  expect(restored.messages[0]).toBe(card);
+  expect(restored.messages).toEqual([]);
 
   const timeline = render(<LeadTimeline sessionId={lead} />);
+  await act(async () => makerChatStore.ensureInitialMessages(lead));
   expect(screen.getAllByRole('region', { name: '团队全部建好' })).toHaveLength(1);
+  expect(makerChatStore.getSnapshot(lead).messages).toEqual([card]);
   await act(async () => makerChatStore.clearSession(lead));
   expect(clearSession).toHaveBeenCalledExactlyOnceWith(lead, expect.any(String));
   expect(screen.queryByRole('region')).toBeNull();
