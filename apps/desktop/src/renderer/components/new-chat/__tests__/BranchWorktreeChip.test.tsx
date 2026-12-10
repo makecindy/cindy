@@ -15,6 +15,7 @@ import {
   clearRemoteSessionActivity,
 } from '@/features/device-link/remoteSessionActivityStore';
 import { Tooltip } from '@/components/ui/tooltip';
+import { writeWorktreeSparseProfilePref } from '@/lib/worktreeSparseProfilePref';
 const render = (element: React.ReactElement) =>
   rtlRender(element, {
     wrapper: ({ children }) => <Tooltip.Provider>{children}</Tooltip.Provider>,
@@ -2178,5 +2179,161 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
         deleteMergedBranches: true,
       }),
     );
+  });
+
+  it('shows sparse checkout scope picker only when worktree mode is on and repo declares profiles', async () => {
+    window.localStorage.clear();
+    setupCheckout();
+    Object.assign(window.electronAPI, {
+      worktreeListSparseProfiles: vi.fn().mockResolvedValue({
+        profiles: [
+          { id: 'docs-tools', summary: 'Docs & scripts', pathCount: 3 },
+          { id: 'ugc-code', summary: 'Code only', pathCount: 12 },
+        ],
+        defaultProfile: 'docs-tools',
+      }),
+    });
+    const onEffectiveSparseProfileChange = vi.fn();
+
+    render(
+      <WorktreeChipsRow
+        cwd="/repo"
+        enabled
+        onEnabledChange={vi.fn()}
+        sourceBranch="main"
+        onSourceBranchChange={vi.fn()}
+        onEffectiveSparseProfileChange={onEffectiveSparseProfileChange}
+        variant="advancedOnly"
+      />,
+    );
+
+    await waitFor(() => expect(onEffectiveSparseProfileChange).toHaveBeenLastCalledWith('docs-tools'));
+    expect(screen.getByTestId('create-agent-worktree-sparse-badge').textContent).toContain('docs-tools');
+
+    await openPopover();
+    expect(screen.getByTestId('worktree-sparse-profile-picker')).toBeTruthy();
+
+    cleanup();
+    Object.assign(window.electronAPI, {
+      worktreeListSparseProfiles: vi.fn().mockResolvedValue({ profiles: [] }),
+    });
+    render(
+      <WorktreeChipsRow
+        cwd="/repo"
+        enabled
+        onEnabledChange={vi.fn()}
+        sourceBranch="main"
+        onSourceBranchChange={vi.fn()}
+        variant="advancedOnly"
+      />,
+    );
+    await waitFor(() => expect(branchName()).toBe('main'));
+    expect(screen.queryByTestId('create-agent-worktree-sparse-badge')).toBeNull();
+    await openPopover();
+    expect(screen.queryByTestId('worktree-sparse-profile-picker')).toBeNull();
+  });
+
+  it('reports pending sparse discovery separately from a resolved full checkout', async () => {
+    window.localStorage.clear();
+    setupCheckout();
+    let resolveProfiles: (result: { profiles: [] }) => void = () => {};
+    const pendingProfiles = new Promise<{ profiles: [] }>((resolve) => { resolveProfiles = resolve; });
+    const listProfiles = vi.fn().mockReturnValue(pendingProfiles);
+    Object.assign(window.electronAPI, { worktreeListSparseProfiles: listProfiles });
+    const onEffectiveSparseProfileChange = vi.fn();
+
+    render(
+      <WorktreeChipsRow
+        cwd="/repo"
+        enabled
+        onEnabledChange={vi.fn()}
+        sourceBranch="main"
+        onSourceBranchChange={vi.fn()}
+        onEffectiveSparseProfileChange={onEffectiveSparseProfileChange}
+        variant="advancedOnly"
+      />,
+    );
+
+    await waitFor(() => expect(listProfiles).toHaveBeenCalled());
+    expect(onEffectiveSparseProfileChange).toHaveBeenLastCalledWith(undefined);
+    resolveProfiles({ profiles: [] });
+    await waitFor(() => expect(onEffectiveSparseProfileChange).toHaveBeenLastCalledWith(null));
+  });
+
+  it('blocks submission state on transient sparse discovery failure and offers recovery actions', async () => {
+    window.localStorage.clear();
+    setupCheckout();
+    const listProfiles = vi.fn().mockRejectedValue(new Error('temporary failure'));
+    Object.assign(window.electronAPI, { worktreeListSparseProfiles: listProfiles });
+    const onEffectiveSparseProfileChange = vi.fn();
+    render(
+      <WorktreeChipsRow
+        cwd="/repo"
+        enabled
+        onEnabledChange={vi.fn()}
+        sourceBranch="main"
+        onSourceBranchChange={vi.fn()}
+        onEffectiveSparseProfileChange={onEffectiveSparseProfileChange}
+        variant="advancedOnly"
+      />,
+    );
+
+    await openPopover();
+    await waitFor(() => expect(screen.getByTestId('worktree-sparse-profile-error')).toBeTruthy());
+    expect(onEffectiveSparseProfileChange).toHaveBeenLastCalledWith(undefined);
+    fireEvent.click(screen.getByTestId('worktree-sparse-retry-btn'));
+    await waitFor(() => expect(listProfiles).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByTestId('worktree-sparse-use-full-btn'));
+    await waitFor(() => expect(onEffectiveSparseProfileChange).toHaveBeenLastCalledWith(null));
+    expect(screen.queryByTestId('worktree-sparse-profile-error')).toBeNull();
+  });
+
+  it('keeps a saved sparse choice when discovery fails instead of falling back to full checkout', async () => {
+    window.localStorage.clear();
+    writeWorktreeSparseProfilePref(null, '/repo', 'ugc-code');
+    setupCheckout();
+    Object.assign(window.electronAPI, {
+      worktreeListSparseProfiles: vi.fn().mockRejectedValue(new Error('temporary failure')),
+    });
+    const onEffectiveSparseProfileChange = vi.fn();
+    render(
+      <WorktreeChipsRow
+        cwd="/repo"
+        enabled
+        onEnabledChange={vi.fn()}
+        sourceBranch="main"
+        onSourceBranchChange={vi.fn()}
+        onEffectiveSparseProfileChange={onEffectiveSparseProfileChange}
+        variant="advancedOnly"
+      />,
+    );
+
+    await waitFor(() => expect(onEffectiveSparseProfileChange).toHaveBeenLastCalledWith('ugc-code'));
+    expect(screen.queryByTestId('worktree-sparse-profile-error')).toBeNull();
+  });
+
+  it('keeps a saved full-workspace choice usable when discovery fails', async () => {
+    window.localStorage.clear();
+    writeWorktreeSparseProfilePref(null, '/repo', null);
+    setupCheckout();
+    Object.assign(window.electronAPI, {
+      worktreeListSparseProfiles: vi.fn().mockRejectedValue(new Error('temporary failure')),
+    });
+    const onEffectiveSparseProfileChange = vi.fn();
+    render(
+      <WorktreeChipsRow
+        cwd="/repo"
+        enabled
+        onEnabledChange={vi.fn()}
+        sourceBranch="main"
+        onSourceBranchChange={vi.fn()}
+        onEffectiveSparseProfileChange={onEffectiveSparseProfileChange}
+        variant="advancedOnly"
+      />,
+    );
+
+    await waitFor(() => expect(onEffectiveSparseProfileChange).toHaveBeenLastCalledWith(null));
+    await openPopover();
+    expect(screen.queryByTestId('worktree-sparse-profile-error')).toBeNull();
   });
 });

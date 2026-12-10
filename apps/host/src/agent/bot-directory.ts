@@ -1,4 +1,4 @@
-import { desc } from 'drizzle-orm';
+import { desc, eq } from 'drizzle-orm';
 import type { ProviderView } from '@cindy/model-providers';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
@@ -12,7 +12,7 @@ import { resolveBotCanonicalSession } from '../../../desktop/src/main/maker-ipc/
 import { defaultBotWasOffered, provisionDefaultBot } from '../../../desktop/src/main/maker-ipc/botDefaultProvisioning.js';
 import { readBotReadStateSnapshotAt } from '../../../desktop/src/main/maker-ipc/botReadStateStoreCore.js';
 import { BOT_TEMPLATE_PRESET_AVATARS, CINDY_DEFAULT_IDENTITY } from '../../../desktop/src/shared/botTemplatePreset.js';
-import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { throwIpcError, requireString } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createHostCompanionProfileWriter, type HostCompanionProfilePorts } from './companion-local.js';
 
 function captureOwner(signal?: AbortSignal): BotDirectoryOwner {
@@ -111,6 +111,24 @@ export function createHostBotDirectory(ports: HostCompanionProfilePorts & {
       }
       owner.assertCurrent();
       return profiles;
+    },
+    async get(raw: unknown, ctx: HostIpcHandlerContext) {
+      const owner = captureOwner(ctx.signal);
+      const botId = requireString(raw, 'botId');
+      const [row] = await owner.client.drizzle.select().from(botProfiles)
+        .where(eq(botProfiles.id, botId)).limit(1);
+      owner.assertCurrent();
+      if (!row) throwIpcError('NOT_FOUND', 'Bot 不存在');
+      const canonical = await resolveBotCanonicalSession(row.id, owner.client);
+      let providerViews: Promise<ProviderView[]> | undefined;
+      const readProviders = () => providerViews ??= (ports.readProviderViews?.() ?? Promise.resolve([])).then((views) => {
+        owner.assertCurrent();
+        return views;
+      });
+      return readBotProfileProjection(owner, row, canonical.sessionId, null, {
+        isTurnRunning: ports.isTurnRunning,
+        readModelChain: (config: Record<string, unknown>) => ports.modelProjection(config, { readProviders }),
+      });
     },
     followScopes(ctx: HostIpcHandlerContext) {
       return listBotFollowScopes(captureOwner(ctx.signal));

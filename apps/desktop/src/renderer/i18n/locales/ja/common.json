@@ -17887,7 +17887,16 @@
       "enterAnyway": "このまま入る",
       "enteredExistingToast": "{{branch}} の既存 worktree を選択しました",
       "enteredExistingDirtyToast": "{{branch}} の既存 worktree を選択（未コミット {{count}} 件）",
-      "returnedToMainToast": "メインディレクトリ（{{branch}}）に戻りました"
+      "returnedToMainToast": "メインディレクトリ（{{branch}}）に戻りました",
+      "sparseScopeLabel": "チェックアウト範囲",
+      "sparseScopeFastBadge": "軽量",
+      "sparseScopeFullLabel": "フルワークスペース",
+      "sparseScopeFullDesc": "すべてのファイルとローカルキャッシュをチェックアウト",
+      "sparsePathCount": "{{count}} ディレクトリ",
+      "sparseScopeLoadFailed": "このリポジトリのチェックアウト範囲を読み取れませんでした。再試行するか、フルワークスペースで続行してください。",
+      "sparseScopeRetry": "再試行",
+      "tooltipNewSparse": "軽量 worktree（{{profile}}）を新規作成して開始します",
+      "tooltipOneOffSparse": "今回のみ軽量 worktree（{{profile}}）を作成します（プロジェクト既定は変更されません）"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "未使用の worktree とブランチを整理",

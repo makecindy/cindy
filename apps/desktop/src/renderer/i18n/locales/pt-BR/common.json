@@ -18151,7 +18151,16 @@
       "enterAnyway": "Entrar mesmo assim",
       "enteredExistingToast": "Worktree existente selecionado para {{branch}}",
       "enteredExistingDirtyToast": "Worktree existente selecionado para {{branch}} ({{count}} não commitadas)",
-      "returnedToMainToast": "De volta à pasta principal ({{branch}})"
+      "returnedToMainToast": "De volta à pasta principal ({{branch}})",
+      "sparseScopeLabel": "Escopo do checkout",
+      "sparseScopeFastBadge": "Leve",
+      "sparseScopeFullLabel": "Workspace completo",
+      "sparseScopeFullDesc": "Fazer checkout de todos os arquivos e caches locais",
+      "sparsePathCount": "{{count}} pastas",
+      "sparseScopeLoadFailed": "Não foi possível ler os escopos de checkout deste repositório. Tente novamente ou continue com o espaço de trabalho completo.",
+      "sparseScopeRetry": "Tentar novamente",
+      "tooltipNewSparse": "Inicia em um worktree leve ({{profile}})",
+      "tooltipOneOffSparse": "Cria um Worktree leve ({{profile}}) só para esta tarefa; o padrão do projeto não muda"
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "Limpar Worktrees e branches inativos",
