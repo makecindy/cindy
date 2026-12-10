@@ -19310,6 +19310,9 @@
         "directory": "Directory: ",
         "baseline": "Base branch: ",
         "additionalDirectories": "Also: ",
+        "deliverySent": "Findings delivered to the source task.",
+        "deliveryNotSent": "Findings were not sent to the source task.",
+        "deliveryUnknown": "Delivery is uncertain. Check the source task before sending again.",
         "unverifiedResult": "The reviewer produced these findings, but their validity could not be verified."
       }
     },
@@ -24369,6 +24372,7 @@
     "toast": {
       "failed": "Couldn't start review",
       "remoteUnsupported": "This version can only review local sessions",
+      "acceptanceUnconfirmed": "Review status is unconfirmed. Retry here to check the same review.",
       "agentDeviceUnsupported": "Review isn't available yet for sessions whose Agent runs on another computer"
     },
     "externalArtifactConfirm": {

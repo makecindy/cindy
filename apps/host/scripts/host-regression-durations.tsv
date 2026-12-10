@@ -45,6 +45,7 @@ src/agent/provider-credentials.test.mjs	1944
 src/agent/provider-group-cores.test.ts	48099
 src/agent/provider-mutation-core.test.ts	12771
 src/agent/remote-draft-preferences.test.mjs	1016
+src/agent/review-live-delivery.test.ts	60000
 src/agent/scheduler-call-context.test.mjs	2935
 src/agent/session-status-activity.test.mjs	2451
 src/agent/session-update.test.mjs	17997

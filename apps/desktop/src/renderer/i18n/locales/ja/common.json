@@ -19210,6 +19210,9 @@
         "directory": "ディレクトリ：",
         "baseline": "基準ブランチ：",
         "additionalDirectories": "ほかに：",
+        "deliverySent": "レビュー結果が元のタスクに届きました。",
+        "deliveryNotSent": "レビュー結果は元のタスクに送信されませんでした。",
+        "deliveryUnknown": "届いたかどうか確認できません。再送する前に元のタスクを確認してください。",
         "unverifiedResult": "以下の指摘は生成されましたが、現在も有効か確認できませんでした。"
       }
     },
@@ -24232,6 +24235,7 @@
     "toast": {
       "failed": "レビューを開始できませんでした",
       "remoteUnsupported": "このバージョンではローカルタスクのみレビューできます",
+      "acceptanceUnconfirmed": "レビューが開始されたか確認できません。この画面で再試行すると、同じレビューの状態を確認できます。",
       "agentDeviceUnsupported": "Agent を別のパソコンで実行しているタスクは、まだレビューできません"
     },
     "externalArtifactConfirm": {

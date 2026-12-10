@@ -12295,7 +12295,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         sourceAgentKind: source.agentKind as 'cc' | 'codex' | 'pi' | 'acp',
         prompt: builtPrompt.prompt,
         replyLanguage: builtPrompt.replyLanguage,
-        inputSummary: buildReviewInputSummary({
+        inputSummary: buildReviewInputSummary(t, {
           ...reviewWorkspaceMeta,
           uncoveredWorkingDirs: skippedRepositories.map((repo) => repo.root),
           uncheckedTaskDirs,

@@ -1,6 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
+import type { IpcMain, IpcMainInvokeEvent } from 'electron';
+import { createHostIpcProxy } from '../../../../main/host-ipc-proxy';
+import { findHostIpcEntry, hostIpcFingerprint, HOST_IPC_MANIFEST_PATH, HOST_IPC_PROTOCOL } from '@cindy/maker-shared/host-ipc-registry';
+import { registerClientDesktopCommands } from '../../../../main/commands/clientIpc';
+import { matchWindowSlashCommandName } from '../../../lib/navigationCommands';
+import { startReviewOnDevice } from '../../../lib/startReviewOnDevice';
 import { afterEach, expect, it, vi } from 'vitest';
 import * as slash from '../../../lib/slashCommands';
 import { rebaseQueueComposerEditContentAfterSlashCommandRewrite } from '../../../lib/queueComposerEdit';
@@ -254,4 +260,47 @@ it.each([undefined, 'controlled-device'])('resumes directory selection with the 
   expect(h.create.mock.calls[0]).toEqual(remoteDeviceId
     ? [remoteDeviceId, 'maker:session:prewarm', ['cold', createOpts]]
     : ['cold', createOpts]);
+});
+
+it.each([true, false])('routes /review on the same page across Host reconnections (offered=%s)', async offered => {
+  const handlers = new Map<string, Parameters<IpcMain['handle']>[1]>();
+  let available: boolean | null = offered ? null : true;
+  const entry = findHostIpcEntry('maker:review:start')!;
+  const proxy = createHostIpcProxy({ baseUrl: 'http://127.0.0.1', token: 'fixture', instanceId: 'host', applyAuthState() {},
+    readOwner: () => ({ dataOwnerId: 'fixture', ownerGeneration: 1, canEnterApp: true }), fetch: async url => {
+      expect(new URL(String(url)).pathname).toBe(HOST_IPC_MANIFEST_PATH);
+      if (available === null) return new Response(null, { status: 503 });
+      return Response.json({ protocol: HOST_IPC_PROTOCOL, instanceId: 'host',
+        entries: available ? [{ channel: entry.channel, fingerprint: hostIpcFingerprint(entry) }] : [] });
+    } });
+  registerClientDesktopCommands({ handle: (key, fn) => { handlers.set(key, fn); } },
+    () => null, () => {}, () => proxy.supports(entry));
+  const h = harness('codex');
+  const review = vi.fn().mockResolvedValue(undefined);
+  const api = { hostClientMode: true, maker: { startReview: review, listDesktopCommands: async () =>
+    handlers.get('maker:list-desktop-commands')!({} as IpcMainInvokeEvent) } };
+  vi.stubGlobal('window', { electronAPI: api });
+  const read = (agent: 'codex', dir: string, options: Parameters<typeof slash.loadAllCommands>[2]) =>
+    slash.loadAllCommands(agent, dir, { ...options, skipAgentCommands: true, skipAgentSkills: true });
+  const catalog = await read('codex', '/project', {});
+  expect(catalog.some(cmd => cmd.name === 'review')).toBe(!offered);
+  Object.assign(h.environment, { window, allCommandsRef: { current: catalog }, startReviewOnDevice, matchWindowSlashCommandName,
+    loadAllCommands: read, getDataOwnerGeneration: () => 1, isDataOwnerGenerationCurrent: () => true,
+    reviewPageRef: { current: { connected: true } }, agentDeviceId: null, rightSidebarDeviceLinkDeviceId: null, dispatchDeferredUiAssignment: async () => {} });
+  const submit = () => h.handleSend('/review', 'chosen-model', 'medium', 'ask', [], [], { reviewActionId: 'original-click' });
+  available = offered;
+  proxy.invalidate();
+  await submit();
+  await submit();
+  expect(h.send.mock.calls.map(call => call[0])).toEqual(offered ? [] : ['/review', '/review']);
+  expect(h.environment.setAllCommands.mock.lastCall[0].some((cmd: slash.UnifiedCommand) => cmd.name === 'review')).toBe(offered);
+  expect(review.mock.calls).toEqual(offered ? Array(2).fill([{ sourceSessionId: 'cold', reviewActionId: 'original-click' }]) : []);
+  available = null;
+  proxy.invalidate();
+  await expect(submit()).resolves.toBe(false);
+  available = offered;
+  h.environment.isDataOwnerGenerationCurrent = () => false;
+  await expect(submit()).resolves.toBe(false);
+  expect(h.send).toHaveBeenCalledTimes(offered ? 0 : 2);
+  expect(review).toHaveBeenCalledTimes(offered ? 2 : 0);
 });

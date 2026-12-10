@@ -14,11 +14,12 @@ import { stampTrustedDeviceLinkQueuedOrigin, stampTrustedDesktopQueuedOrigin } f
 import { stampMobileClientOrigin } from '../../../desktop/src/main/maker-ipc/mobileClientPromptNote.ts';
 import { nextHostProjectionVersion } from './turn-error-receipts.ts';
 import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { notePrivateReviewerStop } from './private-review-run.ts';
 import { createTurnExecutor } from './turn-executor.mjs';
 import { dismissHostErrorMessage } from './history.ts';
 import { prepareLocalQueueMove } from './queue-move.ts';
 import { assertTaskAcceptsInput } from '../../../desktop/src/main/task-migration/moveFence.ts';
-import { assertHostTaskExecutionSupported, isScheduledDeviceAgentTask } from './send-preflight.ts';
+import { assertHostProductTaskSupported, assertHostTaskExecutionSupported, isScheduledDeviceAgentTask } from './send-preflight.ts';
 import { hostCoordinatorDeps } from './coordinator-deps.ts';
 import { createHostAutoResume } from './auto-resume.ts';
 import { createHostProductTurn } from './product-turn.ts';
@@ -743,6 +744,7 @@ export function createInputQueue(deps) {
       await coordinator.ensureQueueRestored(id);
       assertAuthority?.();
       holdIfHeld(id);
+      if (lifecycle !== 'service-shutdown') notePrivateReviewerStop(id);
       coordinator.stop(id, options, lifecycle, stopRuntime);
       await state.aborting;
       await goalPause;
@@ -897,6 +899,23 @@ export function createInputQueue(deps) {
     }
     const api = {
       goalInputBlocked: exclusiveTurnBlocked,
+      sendPrivateReviewer: (session, message, options, assertAuthority) =>
+        commandWithRouteLock(session.id, async (_state, _admission, signal) => {
+          const check = () => {
+            signal.throwIfAborted(); assertCurrent(); refuseWhileHeld(); assertAuthority();
+            if (deps.getMaker().getSession(session.id) !== session) throw new Error('Reviewer runtime replaced');
+          };
+          check();
+          const abandon = await executor.beginHostTurn(session.id, check, check, 'Review');
+          let accepted = false;
+          try {
+            check();
+            const sent = await session.send(message, { ...options, signal,
+              onTurnReserved(generation) { check(); executor.reserveExclusiveTurn(session.id, session, generation, () => {}, 'Review'); } });
+            accepted = sent.accepted;
+            return sent;
+          } finally { if (!accepted) await abandon?.(); }
+        }, options.signal, { restoreQueue: false }),
       withReviewTurn: (session, signal, assertAuthority, dispatch) =>
         withExclusiveTurn(session.id, signal, assertAuthority, dispatch, 'Review', session),
       withGoalTurn: (id, signal, assertAuthority, dispatch) =>
@@ -1415,6 +1434,7 @@ export function createInputQueue(deps) {
             await deps.getOrca?.()?.assertLocalExecution(id, stored);
             if (!scheduledDeviceAgent) deps.assertProviderExecutionSupported?.(id, stored.providerId, stored.sdkSessionId);
           }
+          assertHostProductTaskSupported(stored.source);
           const queued = composeInput(item, stored, handoff, remoteAssignment);
           if (assertCompanionInput || (stored.orcaRemoteLead && assertDeliveryAccess && item.durableDelivery === true)) {
             if (item.clientId.length > 256) throwIpcError('INVALID_PARAMS', 'Invalid clientId');

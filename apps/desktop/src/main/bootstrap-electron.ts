@@ -1114,6 +1114,7 @@ import {
   createProjectsRootSettingsHandlers,
 } from './createProjectFromTaskHost.js';
 import { createTaskExportDirectoryHandlers } from './task-export-settings.js';
+import { windowReviewStart } from './reviewer/windowReviewStart.js';
 import { cleanupActiveReviewArtifactSnapshots } from './reviewer/reviewArtifactSnapshot.js';
 import { MAKER_INVOKE as MAKER_IPC_INVOKE, MAKER_PUSH, MAKER_SEND } from './maker-ipc/channels.js';
 import { registerDesktopMemoryBootstrap } from './maker-host/memory-settings-bootstrap.js';
@@ -1820,6 +1821,11 @@ function installHostClientMode(): boolean {
         return deliverPluginRead(document.signal, () =>
           isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending ? null : projectWindowOwnerStamp(),
         () => ipcProxy.invoke(entry, args, document));
+      }
+      if (entry.channel === 'maker:review:start') {
+        const peer = platformClient?.id;
+        if (!peer) throw new Error('[PRECONDITION_FAILED] Review window unavailable');
+        return windowReviewStart(event, document, readMemberOwner, args[0], request => ipcProxy.invoke(entry, [{ ...request, peer }], document), () => platformClient?.id);
       }
       if (entry.channel === 'ghosts:handoff-folder') {
         if (!isGhostInstanceId(args[0])) throwIpcError('INVALID_PARAMS', '非法插件 id');
@@ -7511,7 +7517,8 @@ const registerIpcHandlers = () => {
       registerAtContextListIpc(() => isAppSessionBoundaryPending() ? null : projectWindowOwnerStamp());
       registerChatDisplayCacheIpc(projectWindowOwnerStamp);
       registerClientDesktopCommands(ipcMain, () =>
-        isAppSessionBoundaryPending() ? null : projectWindowOwnerStamp());
+        isAppSessionBoundaryPending() ? null : projectWindowOwnerStamp(), undefined,
+        () => hostManagementIpcProxy?.supports(findHostIpcEntry('maker:review:start')!) ?? Promise.resolve(null));
       try {
         registerComputerUseIpc();
       } catch (err) {

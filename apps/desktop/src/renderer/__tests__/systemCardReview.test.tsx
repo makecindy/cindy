@@ -63,6 +63,19 @@ function renderCard(data: Record<string, unknown>, workingDir = '/project') {
 afterEach(cleanup);
 
 describe('SystemCard Review', () => {
+  it.each([['delivered', 'deliverySent'], ['not-sent', 'deliveryNotSent'], ['unknown', 'deliveryUnknown']])(
+    'keeps the completed findings visible when delivery is %s', (delivery, label) => {
+      for (const theme of ['light', 'dark']) {
+        const view = renderCard({ status: 'completed', delivery, result: 'P2 finding' });
+        view.container.classList.add(theme);
+        expect(screen.getByRole('status').textContent).toBe('chat.systemCard.review.' + label);
+        expect(screen.getByText('chat.systemCard.review.completed')).toBeTruthy();
+        expect(screen.getByTestId('review-markdown').textContent).toContain('P2 finding');
+        view.unmount();
+      }
+    },
+  );
+
   it('shows the read-only running state', () => {
     renderCard({ status: 'running', reviewerSessionId: 'review-task' });
 

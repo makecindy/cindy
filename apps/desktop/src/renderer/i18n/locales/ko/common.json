@@ -19210,6 +19210,9 @@
         "directory": "폴더: ",
         "baseline": "기준 브랜치: ",
         "additionalDirectories": "추가: ",
+        "deliverySent": "검토 결과가 원래 작업에 전달되었습니다.",
+        "deliveryNotSent": "검토 결과를 원래 작업으로 보내지 않았습니다.",
+        "deliveryUnknown": "전달 여부가 확인되지 않았습니다. 다시 보내기 전에 원래 작업을 확인하세요.",
         "unverifiedResult": "아래 결과가 생성되었지만 현재도 유효한지 확인하지 못했습니다."
       }
     },
@@ -24232,6 +24235,7 @@
     "toast": {
       "failed": "검토를 시작할 수 없습니다",
       "remoteUnsupported": "이 버전에서는 로컬 작업만 검토할 수 있습니다",
+      "acceptanceUnconfirmed": "검토가 시작되었는지 확인되지 않았습니다. 이 화면에서 다시 시도하면 같은 검토의 상태를 확인할 수 있습니다.",
       "agentDeviceUnsupported": "Agent를 다른 컴퓨터에서 실행하는 작업은 아직 검토할 수 없습니다"
     },
     "externalArtifactConfirm": {

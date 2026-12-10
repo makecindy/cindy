@@ -1224,7 +1224,7 @@
 | `maker:resolve-interaction` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:resolve-session-workspace-kind` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `maker:retry-plugin-write-access` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
-| `maker:review:start` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/reviewStartHandler.ts` |
+| `maker:review:start` | invoke | contract | — | 0 | `maker-ipc/reviewStartHandler.ts` 等 2 个文件 |
 | `maker:rewind:commit` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/rewind.ts` |
 | `maker:rewind:preview` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/rewind.ts` |
 | `maker:rsb-window:close` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `right-sidebar-window/ipc.ts` |

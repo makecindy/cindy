@@ -19275,6 +19275,9 @@
         "directory": "Verzeichnis: ",
         "baseline": "Basis-Branch: ",
         "additionalDirectories": "Außerdem: ",
+        "deliverySent": "Die Ergebnisse wurden der ursprünglichen Aufgabe zugestellt.",
+        "deliveryNotSent": "Die Ergebnisse wurden nicht an die ursprüngliche Aufgabe gesendet.",
+        "deliveryUnknown": "Die Zustellung ist ungewiss. Prüfe vor erneutem Senden die ursprüngliche Aufgabe.",
         "unverifiedResult": "Die Überprüfung ergab diese Befunde, deren Gültigkeit jedoch nicht bestätigt werden konnte."
       }
     },
@@ -24371,6 +24374,7 @@
     "toast": {
       "failed": "Review konnte nicht gestartet werden",
       "remoteUnsupported": "Diese Version kann nur lokale Aufgaben prüfen",
+      "acceptanceUnconfirmed": "Es ist unklar, ob die Prüfung begonnen hat. Versuche es hier erneut, um dieselbe Prüfung abzufragen.",
       "agentDeviceUnsupported": "Für Aufgaben, deren Agent auf einem anderen Computer läuft, ist noch kein Review verfügbar"
     },
     "externalArtifactConfirm": {

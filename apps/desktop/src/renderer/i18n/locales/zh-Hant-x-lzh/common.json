@@ -19201,6 +19201,9 @@
         "directory": "目錄：",
         "baseline": "基準分支：",
         "additionalDirectories": "兼有：",
+        "deliverySent": "審議之所得，已達原務。",
+        "deliveryNotSent": "審議之所得，未傳原務。",
+        "deliveryUnknown": "未審其達否。重傳之前，請先察原務。",
         "unverifiedResult": "以下之論已生，然未能驗其是否仍有效。"
       }
     },
@@ -24232,6 +24235,7 @@
     "toast": {
       "failed": "無從起審",
       "remoteUnsupported": "今版唯能審此機之差事",
+      "acceptanceUnconfirmed": "審閱始否未明。於此頁再試，可察前議。",
       "agentDeviceUnsupported": "Agent 行於他機之差事，暫不可審"
     },
     "externalArtifactConfirm": {

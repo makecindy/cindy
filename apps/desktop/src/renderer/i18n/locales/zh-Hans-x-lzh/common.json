@@ -19201,6 +19201,9 @@
         "directory": "目录：",
         "baseline": "基准分支：",
         "additionalDirectories": "兼有：",
+        "deliverySent": "审议之所得，已达原务。",
+        "deliveryNotSent": "审议之所得，未传原务。",
+        "deliveryUnknown": "未审其达否。重传之前，请先察原务。",
         "unverifiedResult": "以下之论已生，然未能验其是否仍有效。"
       }
     },
@@ -24232,6 +24235,7 @@
     "toast": {
       "failed": "无从起审",
       "remoteUnsupported": "今版唯能审此机之差事",
+      "acceptanceUnconfirmed": "审阅始否未明。于此页再试，可察前议。",
       "agentDeviceUnsupported": "Agent 行于他机之差事，暂不可审"
     },
     "externalArtifactConfirm": {
