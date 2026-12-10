@@ -8,8 +8,11 @@ const mocks = vi.hoisted(() => ({
   access: { disabledModels: {} as Record<string, boolean>, disabledProviders: {} as Record<string, boolean> },
   gateway: true, generation: 1, utility: vi.fn(),
   own: [] as Array<{ id: string; provider_id: string; name: string; source: 'own'; subscription: boolean; agentKind: string }>,
+  remoteList: vi.fn(async () => [] as Array<Record<string, unknown>>),
+  remoteCall: vi.fn(async () => ({ ok: true, model: 'remote-chat', provider_id: 'openai', agent_device_id: 'dev-mac', source: 'remote', answers: { ask: { type: 'noul', noul: 0.8 } }, usage: null, estimated_cost: null })),
 }));
 vi.mock('../ownModels.js', () => ({ listOwnDecisionModels: () => mocks.own }));
+vi.mock('../remoteDecisions.js', () => ({ listRemoteDecisionModels: mocks.remoteList, callRemoteDecisions: mocks.remoteCall }));
 vi.mock('../../utility-model/oneShotCandidates.js', () => ({ requestUtilityText: mocks.utility }));
 vi.mock('../../maker-host/index.js', () => ({ getMaker: () => ({}) }));
 vi.mock('../../appCapabilities.js', () => ({ getAppCapabilities: () => ({ canUseCindyGateway: mocks.gateway }) }));
@@ -44,6 +47,8 @@ beforeEach(() => {
   mocks.models[0].id = 'example-decision';
   mocks.models.forEach(model => { model.availability = 'available'; });
   mocks.own = []; mocks.utility.mockReset();
+  mocks.remoteList.mockReset().mockResolvedValue([]);
+  mocks.remoteCall.mockReset().mockResolvedValue({ ok: true, model: 'remote-chat', provider_id: 'openai', agent_device_id: 'dev-mac', source: 'remote', answers: { ask: { type: 'noul', noul: 0.8 } }, usage: null, estimated_cost: null });
 });
 const subscription = { id: 'example-chat', provider_id: 'example-subscription', name: 'Example Chat · Example Plan', source: 'own' as const, subscription: true, agentKind: 'codex' };
 const replyWith = (text: string) => mocks.utility.mockImplementation(async (_maker: unknown, _prompt: string, opts: { validateResponse(text: string): boolean }) =>
@@ -139,6 +144,28 @@ describe('decisions with the user\'s own models', () => {
       mocks.utility.mockResolvedValue({ ok: false, ...failure });
       expect(await callEvaluate(request, context)).toMatchObject({ ok: false, errorCode: 'SUBMISSION_OUTCOME_UNKNOWN', retryable: false, outcomeKnown: false });
     }
+  });
+  it('lists remote decision models only when include_remote is true and routes agent_device_id requests remotely', async () => {
+    const remoteEntry = {
+      id: 'remote-chat', provider_id: 'openai', agent_device_id: 'dev-mac', device_name: 'XDMacS',
+      name: 'Remote Chat · OpenAI', source: 'remote', subscription: true, shared: false,
+    };
+    mocks.remoteList.mockResolvedValue([remoteEntry]);
+    const localOnly = await callEvaluate({ action: 'list_models', api: 'decisions' }, context);
+    expect(mocks.remoteList).not.toHaveBeenCalled();
+    expect(localOnly).toMatchObject({ ok: true, models: [{ id: 'example-decision', source: 'cindy' }] });
+    const withRemote = await callEvaluate({ action: 'list_models', api: 'decisions', include_remote: true }, context);
+    expect(mocks.remoteList).toHaveBeenCalledOnce();
+    expect(withRemote).toMatchObject({ ok: true, models: [{ id: 'example-decision', source: 'cindy' }, remoteEntry] });
+    const answered = await callEvaluate({
+      action: 'decisions', agent_device_id: 'dev-mac', provider_id: 'openai', model_id: 'remote-chat',
+      questions: { ask: questions.ask }, state: 'hello',
+    }, context);
+    expect(answered).toMatchObject({ ok: true, agent_device_id: 'dev-mac', source: 'remote', answers: { ask: { noul: 0.8 } } });
+    expect(mocks.remoteCall).toHaveBeenCalledOnce();
+    expect(mocks.fetch).not.toHaveBeenCalled();
+    expect(await callEvaluate({ action: 'rerank', agent_device_id: 'dev-mac', query: 'q', documents: ['d'] }, context))
+      .toMatchObject({ ok: false, errorCode: 'INVALID_INPUT', outcomeKnown: true });
   });
 });
 describe('evaluate', () => {

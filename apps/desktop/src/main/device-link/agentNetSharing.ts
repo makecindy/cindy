@@ -20,6 +20,7 @@ import { serverApiFetch } from '../serverApiClient.desktop.js';
 import { agentNetClientForRelay, agentNetPeerSnapshot, agentNetRelayConnected, agentNetRelayRoute, currentAgentNetClient, currentAgentNetScopedTarget, isAgentNetActive, openScopedAgentNetAppSocket,
   outgoingAgentNetClient, outgoingAgentNetClientForRelay, setAgentNetScopedSessionRoute } from './agentNetRuntime.js';
 import { currentOfficialAgentNetClient, officialAgentNetBase, outgoingOfficialAgentNetClient } from './agentNetOfficial.js';
+import { desktopAgentNetMediaRoute } from './agentNetMediaRouteStore.js';
 import type { DeviceLinkPeerLinkView, DeviceLinkProviderShareRouteView } from '../../shared/deviceLinkIpc.js';
 import { relayDataPath, secureStorageAvailable, readRelayConfig } from './selfHostedRelayConfig.js';
 import { activeSelfHostedRelay } from './selfHostedRelayRouting.js';
@@ -1918,7 +1919,8 @@ function installRoute(state: Session, route: AgentNetSharingRoute): void {
               if (control) { control.failures = 0; control.retryAt = 0; control.serverRetryAt = 0; }
               diagnostic({ stage, outcome: 'ok', grant: delegation, startedAt });
               api = new AgentNetClient(route.server, identity, delegation.issuerCertificate, route.rootPublicKey, delegation, { fetch: outboundFetch,
-                createWebSocket: (url, options) => openLinkWebSocket('agent-net', url, options) });
+                createWebSocket: (url, options) => openLinkWebSocket('agent-net', url, options),
+                mediaRoute: desktopAgentNetMediaRoute(route.server) });
             }
             if (!api) throw new Error('AGENT_NET_SHARING_HOST_UNAVAILABLE');
             stage = 'connect'; startedAt = Date.now();

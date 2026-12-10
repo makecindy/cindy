@@ -3,7 +3,7 @@ import { AgentNetWorkerSocket, type AgentNetAppSocket, type SessionConfig, type 
 import { identityFromSeed, publicBytes, verifyCertificate, type DeviceCertificate, type Identity } from '@cindy/agent-net-relay';
 import { AgentNetClient, acceptEnrollment, createEnrollmentRequest, createTransportModeProof } from '@cindy/agent-net-relay/client';
 import { evaluateTransportStatement } from './agentNetTransportStatement.js';
-import { agentNetStunServer } from '@cindy/agent-net-protocol';
+import { DirectMediaRouteState, agentNetStunServer, stripTrailingSlashes } from '@cindy/agent-net-protocol';
 import { AgentNetMembership } from '@cindy/agent-net';
 import { normalizeAgentNetReportedName } from '@cindy/device-link';
 import { readAgentNetDirectoryCache, writeAgentNetDirectoryCache } from './agentNetDirectoryCache.js';
@@ -61,6 +61,15 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
   let openAttempt = 0;
   const connectedAt = new Map<string, number>();
   const attestationLogAt = new Map<string, number>();
+  const mediaRoutes = new Map<string, DirectMediaRouteState>();
+  const mediaRouteFor = (base: string): DirectMediaRouteState => {
+    const key = `${ports.subject() ?? ''}\0${stripTrailingSlashes(base.trim())}`;
+    const existing = mediaRoutes.get(key);
+    if (existing) return existing;
+    const route = new DirectMediaRouteState();
+    mediaRoutes.set(key, route);
+    return route;
+  };
   const assertCurrent = () => { if (!ports.current()) throw new Error('AGENT_NET_OWNER_CHANGED'); };
   let membershipKey: string | null = null;
   const membership = ports.deviceLinkDeviceIds ? new AgentNetMembership({
@@ -101,7 +110,8 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
     const enrolled = stored.agentNet;
     if (!enrolled || enrolled.certificate.expiresAt <= Date.now()) return null;
     return new AgentNetClient(base, identity(slot, stored), enrolled.certificate, enrolled.rootPublicKey, undefined, {
-      fetch: ports.fetch, createWebSocket: (url, options) => ports.createWebSocket(url, options) as never });
+      fetch: ports.fetch, createWebSocket: (url, options) => ports.createWebSocket(url, options) as never,
+      mediaRoute: mediaRouteFor(base) });
   };
 
   function ensureClient(options: { rejoin?: boolean } = {}): Promise<AgentNetClient> {
@@ -181,9 +191,9 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
   async function openSocket(userId: string): Promise<AgentNetAppSocket | null> {
     try { return await openNodeSocket(userId); }
     catch (error) {
-      const message = error instanceof Error ? error.message : '';
-      if (!/^AGENT_NET_UPGRADE_(401|403)$/.test(message) && (error as { code?: unknown } | null)?.code !== 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL') throw error;
-      noteIdentityRefused(message || 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL');
+      const code = (error as { code?: unknown } | null)?.code;
+      if (code !== 'DEVICE_REVOKED' && code !== 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL') throw error;
+      noteIdentityRefused(error instanceof Error && error.message ? error.message : code);
       throw new Error('AGENT_NET_IDENTITY_REFUSED');
     }
   }
@@ -229,9 +239,9 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
     const initialPeerStun = allowPeerStun ? getCachedPeerOfficialStunServer(peerOfficialBase) : null;
     const stunServers = mergeStunServers(primaryStun, initialPeerStun);
     const bindPort = ports.bindPort?.();
-    const opened = await AgentNetWorkerSocket.open({ workerFile, client: api, assertCurrent, module, userId, stunServers, relayUdpServer,
+    const opened = await AgentNetWorkerSocket.open({ workerFile, client: api, assertCurrent: assertLatest, module, userId, stunServers, relayUdpServer,
       ...(bindPort !== undefined ? { bindPort } : {}),
-      cachedDirectory: cache.devices, directoryExpiresAt: cache.expiresAt,
+      cachedDirectory: cache.devices, directoryExpiresAt: cache.expiresAt, verifyUpgradeRefusal: true,
       ...(members ? { peerRule: members.rule() } : {}),
       onDirectory(directory) {
         liveMembers()?.noteDirectory(directory.map((view) => ({ deviceId: view.certificate.deviceId, online: view.online })));
