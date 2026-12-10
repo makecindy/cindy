@@ -1,15 +1,18 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
+import path from 'node:path';
 import JSZip from 'jszip';
 import { PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES, PLUGIN_MEMBER_UPLOAD_MAX_ZIP_ENTRIES } from '@cindy/plugin-protocol';
+import { buildSystemPathBlocklist, isPathAllowedAgainst } from '../filePathPolicy';
 import {
-  CINDY_PACKAGE_MANIFEST, CindyFileError, isCindyPackagePath,
-  parseCindyPackageManifest, type CindyThemePackageManifest,
+  CINDY_PACKAGE_MANIFEST, CindyFileError, isCindyPackageFilePath, isCindyPackagePath,
+  parseCindyPackageManifest, type CindyFileOpenResult, type CindyThemePackageManifest,
 } from '../../shared/cindyFile';
 import { readBoundedFileFollowLinks } from '../utils/readBoundedFile';
 import { isZipSymbolicLinkMode } from '../cindy-brain/ghostZipPermissions';
 
 export const CINDY_MANIFEST_MAX_BYTES = 256 * 1024;
+const SYSTEM_PATH_BLOCKLIST = buildSystemPathBlocklist();
 
 export type InspectedCindyFile = { type: 'plugin' } | {
   type: 'theme';
@@ -18,6 +21,48 @@ export type InspectedCindyFile = { type: 'plugin' } | {
   zip: JSZip;
   prefix: string;
 };
+
+export interface CindyFileOpenPorts {
+  claimPendingInstall(senderId: number, id: string): string | null;
+  readOwnerScope(): string | null;
+  installTheme(inspected: Extract<InspectedCindyFile, { type: 'theme' }>, assertCurrent: () => void): Promise<string[]>;
+  broadcastThemes(): Promise<void>;
+  reportFailure(): void;
+}
+
+export async function openCindyFile(
+  request: unknown,
+  senderId: number,
+  ports: CindyFileOpenPorts,
+): Promise<CindyFileOpenResult> {
+  let filePath = request;
+  if (request && typeof request === 'object' && 'pendingInstallId' in request
+    && typeof request.pendingInstallId === 'string') {
+    filePath = ports.claimPendingInstall(senderId, request.pendingInstallId);
+    if (!filePath) return { type: 'cancelled' };
+  }
+  if (typeof filePath !== 'string' || filePath.length > 4096 || filePath.includes('\0')
+    || !path.isAbsolute(filePath) || !isCindyPackageFilePath(filePath)) return { type: 'invalid' };
+  const owner = ports.readOwnerScope();
+  const assertCurrent = () => {
+    if (owner === null || ports.readOwnerScope() !== owner) throw new Error('Application session changed');
+  };
+  try {
+    assertCurrent();
+    const inspected = await inspectCindyFile(filePath);
+    assertCurrent();
+    if (inspected.type === 'plugin') return { type: 'plugin' };
+    const names = await ports.installTheme(inspected, assertCurrent);
+    assertCurrent();
+    await ports.broadcastThemes();
+    assertCurrent();
+    return { type: 'theme', names };
+  } catch (error) {
+    if (error instanceof CindyFileError) return { type: error.code };
+    ports.reportFailure();
+    return { type: 'failed' };
+  }
+}
 
 export async function readCindyZipEntry(entry: JSZip.JSZipObject, maxBytes: number): Promise<Buffer> {
   return new Promise((resolve, reject) => {
@@ -52,7 +97,9 @@ function topFolderPrefix(names: string[]): string {
 }
 
 export async function inspectCindyFile(filePath: string): Promise<InspectedCindyFile> {
+  if (!isPathAllowedAgainst(filePath, SYSTEM_PATH_BLOCKLIST)) throw new CindyFileError('invalid');
   const source = await fs.realpath(filePath);
+  if (!isPathAllowedAgainst(source, SYSTEM_PATH_BLOCKLIST)) throw new CindyFileError('invalid');
   const bytes = await readBoundedFileFollowLinks(source, PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES);
   if (!bytes) throw new CindyFileError('invalid');
   let zip: JSZip;

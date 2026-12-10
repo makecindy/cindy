@@ -10328,6 +10328,8 @@
         "subscribeToolExecutionDetail": "Menerima nama alat, input, hasil, dan error; hanya mengamati, tidak mengubah eksekusi.",
         "subscribeNativeRecovery": "Peristiwa pemulihan native",
         "subscribeNativeRecoveryDetail": "Menerima status Engine untuk retry, kompresi konteks, dan penghentian tugas.",
+        "subscribeComposerState": "Peristiwa draf masukan",
+        "subscribeComposerStateDetail": "Menerima teks yang belum dikirim, metadata lampiran, pengaturan runtime berikutnya, dan jumlah token konteks untuk tugas lokal yang terbuka.",
         "subscribeTaskState": "Peristiwa status tugas",
         "subscribeTaskStateDetail": "Menerima perubahan status berjalan, menunggu, selesai, diarsipkan, dan disembunyikan pada tugas.",
         "subscribeActivity": "Mengamati kapan AI berpikir dan kapan menunggumu",
@@ -10483,6 +10485,7 @@
             "composer_toolbar": "toolbar input",
             "session_header": "header tugas",
             "statusbar": "bar status",
+            "statusbar_trailing": "sisi kanan bilah status",
             "message_actions": "bar aksi pesan",
             "message_menu": "menu lainnya pesan",
             "turn_footer": "footer balasan",
@@ -17520,6 +17523,7 @@
       "inputNotSupported": "Komputer ini tidak mendukung pengiriman jenis pesan ini ke tugas.",
       "taskClearedBeforeSend": "Tugas dibersihkan atau sedang dibersihkan. Pesan tetap tersimpan di perangkat ini.",
       "invalidInput": "Komputer menolak pesan karena isinya tidak valid.",
+      "maintenanceRetry": "Layanan latar belakang Cindy sedang bersiap untuk pemeliharaan. Draf Anda tetap tersimpan. Coba lagi nanti.",
       "profileInUseByDesktop": "Data ini sedang dipakai aplikasi Cindy desktop yang berjalan sendiri. Tutup aplikasi itu, lalu kirim lagi.",
       "other": "Tindakan ini tidak selesai. Coba lagi sebentar.",
       "deleteConfirmTitle": "Hapus pesan ini?",
@@ -27124,7 +27128,9 @@
     "invalid": "Berkas Cindy ini tidak valid atau rusak. Ambil lagi berkasnya.",
     "failed": "Berkas ini gagal diimpor. Coba lagi.",
     "themeInstalled": "Tema sudah ditambahkan ke daftar. Pilih di pengaturan Tampilan.",
-    "refreshFailed": "Tema sudah terpasang, tetapi daftarnya gagal dimuat ulang. Muat ulang di pengaturan Tampilan."
+    "refreshFailed": "Tema sudah terpasang, tetapi daftarnya gagal dimuat ulang. Muat ulang di pengaturan Tampilan.",
+    "installInCindy": "Pasang di Cindy",
+    "packageReadyHint": "Paket plugin atau tema Cindy, siap dipasang."
   },
   "modelGroups": {
     "title": "Grup model",

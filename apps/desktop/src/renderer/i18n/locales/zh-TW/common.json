@@ -10281,6 +10281,8 @@
         "subscribeToolExecutionDetail": "接收工具名稱、輸入、結果與錯誤；僅旁聽，不改變執行。",
         "subscribeNativeRecovery": "原生恢復事件",
         "subscribeNativeRecoveryDetail": "接收重試、上下文壓縮與任務停止的引擎狀態。",
+        "subscribeComposerState": "輸入區快照",
+        "subscribeComposerStateDetail": "接收目前本機任務的未傳送草稿、附件中繼資料、待生效執行設定及上下文 token 數。",
         "subscribeTaskState": "任務狀態事件",
         "subscribeTaskStateDetail": "接收任務的執行、等待、完成、歸檔與隱藏狀態變更。",
         "subscribeActivity": "旁聽 AI 何時在思考、何時在等你",
@@ -10436,6 +10438,7 @@
             "composer_toolbar": "輸入框工具列",
             "session_header": "任務標題列",
             "statusbar": "狀態列",
+            "statusbar_trailing": "狀態列右側",
             "message_actions": "訊息操作列",
             "message_menu": "訊息更多選單",
             "turn_footer": "回覆底部",
@@ -17452,6 +17455,7 @@
       "inputNotSupported": "這部電腦暫不支援向這個任務傳送這類訊息。",
       "taskClearedBeforeSend": "任務已清空或正在清空，訊息仍儲存在這部裝置上。",
       "invalidInput": "這則訊息包含無效內容，電腦未接收。",
+      "maintenanceRetry": "Cindy 背景服務正在準備維護。草稿已保留，請稍後再試。",
       "profileInUseByDesktop": "這份資料正被單獨執行的 Cindy 電腦端使用。請先結束它，再傳送。",
       "other": "這個操作沒有完成。請稍後重試。",
       "deleteConfirmTitle": "刪除這則訊息？",
@@ -27007,7 +27011,9 @@
     "invalid": "此 Cindy 檔案無效或已損毀，請重新取得檔案",
     "failed": "無法匯入此檔案，請重試",
     "themeInstalled": "主題已加入清單，請在外觀設定中選擇",
-    "refreshFailed": "主題已載入，但清單無法重新整理，請在外觀設定中重新整理"
+    "refreshFailed": "主題已載入，但清單無法重新整理，請在外觀設定中重新整理",
+    "installInCindy": "在 Cindy 中安裝",
+    "packageReadyHint": "Cindy 插件或主題套件，可直接安裝"
   },
   "modelGroups": {
     "title": "智慧路由",

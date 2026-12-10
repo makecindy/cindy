@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-macos",
-  "documentNamespace": "https://cindy.app/spdx/desktop-macos/bd9e503fe867b11b81c3a1ff45d70b059fb5229f2e2ad2f05d95af546ddbc573",
+  "documentNamespace": "https://cindy.app/spdx/desktop-macos/60620a78c0b10c997eb7a9904fba74d49d69114cdb1eabaf42c420910e3996cd",
   "creationInfo": {
-    "created": "2026-12-10T11:58:35Z",
+    "created": "2026-12-10T15:12:52Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -223,8 +223,8 @@
     },
     {
       "name": "pi coding agent (runtime-downloaded binary)",
-      "SPDXID": "SPDXRef-Package-47d74db32d1e3e49",
-      "versionInfo": "1.8.0",
+      "SPDXID": "SPDXRef-Package-c1ceca2f2838f34b",
+      "versionInfo": "1.9.0",
       "downloadLocation": "https://github.com/earendil-works/pi",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -12305,8 +12305,8 @@
     },
     {
       "name": "nanoid",
-      "SPDXID": "SPDXRef-Package-80ad184a0e4c0576",
-      "versionInfo": "3.3.16",
+      "SPDXID": "SPDXRef-Package-f1f7e9b95d53e9e2",
+      "versionInfo": "3.3.18",
       "downloadLocation": "https://github.com/ai/nanoid",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -12316,7 +12316,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/nanoid@3.3.16"
+          "referenceLocator": "pkg:npm/nanoid@3.3.18"
         }
       ]
     },
@@ -13155,8 +13155,8 @@
     },
     {
       "name": "postcss",
-      "SPDXID": "SPDXRef-Package-de2734fc17053fb9",
-      "versionInfo": "8.5.19",
+      "SPDXID": "SPDXRef-Package-1434cfbc120afcc9",
+      "versionInfo": "8.5.28",
       "downloadLocation": "https://github.com/postcss/postcss",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -13166,7 +13166,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/postcss@8.5.19"
+          "referenceLocator": "pkg:npm/postcss@8.5.28"
         }
       ]
     },
@@ -15535,8 +15535,8 @@
     },
     {
       "name": "undici",
-      "SPDXID": "SPDXRef-Package-ab79753110170e63",
-      "versionInfo": "6.27.0",
+      "SPDXID": "SPDXRef-Package-e0cb1e98be52cad1",
+      "versionInfo": "6.29.2",
       "downloadLocation": "https://github.com/nodejs/undici",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -15546,14 +15546,14 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/undici@6.27.0"
+          "referenceLocator": "pkg:npm/undici@6.29.2"
         }
       ]
     },
     {
       "name": "undici",
-      "SPDXID": "SPDXRef-Package-8f4c1bd21defbf50",
-      "versionInfo": "7.29.1",
+      "SPDXID": "SPDXRef-Package-cb3e962a6b758754",
+      "versionInfo": "7.30.5",
       "downloadLocation": "https://github.com/nodejs/undici",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -15563,14 +15563,14 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/undici@7.29.1"
+          "referenceLocator": "pkg:npm/undici@7.30.5"
         }
       ]
     },
     {
       "name": "undici",
-      "SPDXID": "SPDXRef-Package-938332292472b8fb",
-      "versionInfo": "8.7.0",
+      "SPDXID": "SPDXRef-Package-c4911ae2f19b2ff2",
+      "versionInfo": "8.14.1",
       "downloadLocation": "https://github.com/nodejs/undici",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -15580,7 +15580,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/undici@8.7.0"
+          "referenceLocator": "pkg:npm/undici@8.14.1"
         }
       ]
     },
@@ -16527,7 +16527,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-47d74db32d1e3e49"
+      "relatedSpdxElement": "SPDXRef-Package-c1ceca2f2838f34b"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -20097,7 +20097,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-80ad184a0e4c0576"
+      "relatedSpdxElement": "SPDXRef-Package-f1f7e9b95d53e9e2"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -20347,7 +20347,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-de2734fc17053fb9"
+      "relatedSpdxElement": "SPDXRef-Package-1434cfbc120afcc9"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -21047,17 +21047,17 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-ab79753110170e63"
+      "relatedSpdxElement": "SPDXRef-Package-e0cb1e98be52cad1"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-8f4c1bd21defbf50"
+      "relatedSpdxElement": "SPDXRef-Package-cb3e962a6b758754"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-938332292472b8fb"
+      "relatedSpdxElement": "SPDXRef-Package-c4911ae2f19b2ff2"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

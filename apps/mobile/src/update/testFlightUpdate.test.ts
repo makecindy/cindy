@@ -87,6 +87,25 @@ describe('URL whitelist and release parsing', () => {
     });
     expect(parsed?.testflightUrl).toBe(TESTFLIGHT_FALLBACK_URL);
   });
+
+  it('parses optional runtimeVersion and minBuildNumber and rejects malformed minBuildNumber', () => {
+    const parsed = parseTestFlightRelease({
+      tfVersion: '0.999.0',
+      buildNumber: '2026120901',
+      runtimeVersion: 'ios-rt-2',
+      minBuildNumber: '2026120501',
+      testflightUrl: 'https://testflight.apple.com/join/Nt5eWFqx',
+    });
+    expect(parsed?.runtimeVersion).toBe('ios-rt-2');
+    expect(parsed?.minBuildNumber).toBe('2026120501');
+
+    expect(parseTestFlightRelease({
+      tfVersion: '0.999.0',
+      buildNumber: '2026120901',
+      minBuildNumber: 'not-a-build',
+      testflightUrl: 'https://testflight.apple.com/join/Nt5eWFqx',
+    })).toBeNull();
+  });
 });
 
 describe('evaluateTestFlightUpdate', () => {
@@ -201,6 +220,60 @@ describe('evaluateTestFlightUpdate', () => {
       latest: sampleLatest,
     }).needsUpdate).toBe(false);
   });
+
+  it('classifies updates into silent, recommended, and forced tiers based on runtimeVersion and minBuildNumber', () => {
+    const silentEval = evaluateTestFlightUpdate({
+      currentVersion: '0.999.0',
+      currentBuildNumber: '2026120202',
+      currentRuntimeVersion: 'rt-1',
+      latest: { ...sampleLatest, runtimeVersion: 'rt-1' },
+    });
+    expect(silentEval.needsUpdate).toBe(true);
+    expect(silentEval.forced).toBe(false);
+    expect(silentEval.tier).toBe('silent');
+    expect(silentEval.nativeShellChanged).toBe(false);
+    expect(silentEval.target?.nativeShellChanged).toBe(false);
+
+    const nativeEval = evaluateTestFlightUpdate({
+      currentVersion: '0.999.0',
+      currentBuildNumber: '2026120202',
+      currentRuntimeVersion: 'rt-1',
+      latest: { ...sampleLatest, runtimeVersion: 'rt-2' },
+    });
+    expect(nativeEval.needsUpdate).toBe(true);
+    expect(nativeEval.forced).toBe(false);
+    expect(nativeEval.tier).toBe('recommended');
+    expect(nativeEval.nativeShellChanged).toBe(true);
+    expect(nativeEval.target?.nativeShellChanged).toBe(true);
+
+    const legacyEval = evaluateTestFlightUpdate({
+      currentVersion: '0.999.0',
+      currentBuildNumber: '2026120202',
+      currentRuntimeVersion: 'rt-1',
+      latest: sampleLatest,
+    });
+    expect(legacyEval.tier).toBe('recommended');
+    expect(legacyEval.nativeShellChanged).toBe(false);
+
+    const forcedEval = evaluateTestFlightUpdate({
+      currentVersion: '0.999.0',
+      currentBuildNumber: '2026120202',
+      currentRuntimeVersion: 'rt-1',
+      latest: { ...sampleLatest, runtimeVersion: 'rt-1', minBuildNumber: '2026120301' },
+    });
+    expect(forcedEval.needsUpdate).toBe(true);
+    expect(forcedEval.forced).toBe(true);
+    expect(forcedEval.tier).toBe('forced');
+
+    const unreachableMinEval = evaluateTestFlightUpdate({
+      currentVersion: '0.999.0',
+      currentBuildNumber: '2026120202',
+      currentRuntimeVersion: 'rt-1',
+      latest: { ...sampleLatest, minBuildNumber: '2026129999' },
+    });
+    expect(unreachableMinEval.forced).toBe(false);
+    expect(unreachableMinEval.tier).toBe('recommended');
+  });
 });
 
 describe('fetchTestFlightRelease & coordinator', () => {
@@ -215,22 +288,43 @@ describe('fetchTestFlightRelease & coordinator', () => {
     expect(requestedUrl).toMatch(/^https:\/\/hotfix\.cindy\.com\.cn\/cindy\/mobile-ota\/ios\/tf-release\.json\?t=\d+$/);
   });
 
-  it('suppresses repeat prompts after dismiss for same build, respects resume cooldown, and prompts on newer build or manual check', async () => {
+  it('does not auto-popup on startup/resume, persists dismissal across restarts, and still prompts on manual check or forced tier', async () => {
     let currentTime = 100_000;
     let remoteBuild = '2026120401';
+    let remoteMinBuild: string | undefined;
+    let persistedDismissed: string | null = null;
     const prompted: string[] = [];
+    const forced: string[] = [];
+    const states: Array<{ build: string | null; dismissed: string | null }> = [];
     let dismissLast: (() => void) | null = null;
 
-    const coordinator = createTestFlightUpdateCoordinator({
+    const makeCoordinator = () => createTestFlightUpdateCoordinator({
       enabled: true,
       fetchLatest: async () => ({
         tfVersion: '0.999.0',
         buildNumber: remoteBuild,
+        runtimeVersion: 'rt-2',
+        ...(remoteMinBuild ? { minBuildNumber: remoteMinBuild } : {}),
         testflightUrl: 'https://testflight.apple.com/join/Nt5eWFqx',
       }),
       getCurrentVersion: () => '0.999.0',
       getCurrentBuildNumber: () => '2026120202',
+      getCurrentRuntimeVersion: () => 'rt-1',
       getLocale: () => 'zh-CN',
+      readDismissedBuildNumber: async () => persistedDismissed,
+      writeDismissedBuildNumber: async (buildNumber) => {
+        persistedDismissed = buildNumber;
+        return true;
+      },
+      onStateChange: ({ evaluation, dismissedBuildNumber }) => {
+        states.push({
+          build: evaluation.target?.buildNumber ?? null,
+          dismissed: dismissedBuildNumber,
+        });
+      },
+      onForcedUpdate: (target) => {
+        forced.push(target.buildNumber);
+      },
       onUpdateAvailable: (target, markDismissed) => {
         prompted.push(target.buildNumber);
         dismissLast = markDismissed;
@@ -238,27 +332,43 @@ describe('fetchTestFlightRelease & coordinator', () => {
       now: () => currentTime,
     });
 
+    const coordinator = makeCoordinator();
     expect(await coordinator.runCheck('startup')).toBe('update-available');
-    expect(prompted).toEqual(['2026120401']);
-    dismissLast!();
+    expect(prompted).toEqual([]);
+    expect(states.at(-1)).toEqual({ build: '2026120401', dismissed: null });
+
+    coordinator.markDismissed('2026120401');
+    expect(persistedDismissed).toBe('2026120401');
 
     currentTime += 60_000;
     expect(await coordinator.runCheck('resume')).toBe('skipped');
 
     currentTime += TESTFLIGHT_RESUME_COOLDOWN_MS + 1000;
     expect(await coordinator.runCheck('resume')).toBe('up-to-date');
-    expect(prompted).toEqual(['2026120401']);
+    expect(prompted).toEqual([]);
 
-    expect(await coordinator.runCheck('manual')).toBe('update-available');
-    expect(prompted).toEqual(['2026120401', '2026120401']);
+    const coldRestarted = makeCoordinator();
+    expect(await coldRestarted.runCheck('startup')).toBe('up-to-date');
+    expect(prompted).toEqual([]);
+    expect(states.at(-1)).toEqual({ build: '2026120401', dismissed: '2026120401' });
+
+    expect(await coldRestarted.runCheck('manual')).toBe('update-available');
+    expect(prompted).toEqual(['2026120401']);
+    dismissLast!();
 
     remoteBuild = '2026120501';
     currentTime += TESTFLIGHT_RESUME_COOLDOWN_MS + 1000;
-    expect(await coordinator.runCheck('resume')).toBe('update-available');
-    expect(prompted).toEqual(['2026120401', '2026120401', '2026120501']);
+    expect(await coldRestarted.runCheck('resume')).toBe('update-available');
+    expect(prompted).toEqual(['2026120401']);
+    expect(states.at(-1)).toEqual({ build: '2026120501', dismissed: '2026120401' });
+
+    remoteMinBuild = '2026120400';
+    currentTime += TESTFLIGHT_RESUME_COOLDOWN_MS + 1000;
+    expect(await coldRestarted.runCheck('resume')).toBe('update-available');
+    expect(forced).toEqual(['2026120501']);
   });
 
-  it('shares an in-flight request across auto and manual checks and prompts only once', async () => {
+  it('shares an in-flight request across auto and manual checks and prompts only once when manual joins', async () => {
     let resolveFetch: ((value: unknown) => void) | null = null;
     const fetchLatest = vi.fn(() => new Promise<unknown>((resolve) => {
       resolveFetch = resolve;
