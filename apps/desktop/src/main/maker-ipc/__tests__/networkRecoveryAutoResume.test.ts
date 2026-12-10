@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -24,7 +25,7 @@ import {
 import { AgentInputCoordinator, markManualSchedulerContinuation } from '../agent-input-coordinator.js';
 import { isStartupResumableBotSession } from '../automaticContinueEligibility.js';
 import { readHostAutoContinueInterruption } from '../../localDb/sessionInterruptionBoot.js';
-import { isLocalSleepExecution } from '../../sleepAware.js';
+import { createSleepAware, isLocalSleepExecution } from '../../sleepAware.js';
 import type { SchedulerQueuedPromptRequest } from '../schedulerQueueBridge.js';
 import {
   NETWORK_RECOVERY_AUTO_RESUME_REASON,
@@ -829,7 +830,133 @@ function createStartupNetworkWake(bindings: Record<string, unknown>): NetworkRec
   return new Function(...Object.keys(bindings), wakeBody)(...Object.values(bindings)) as NetworkRecoveryAutoResumeDeps['continueSession'];
 }
 
+function loadNetworkRecoverySettingsWiring(bindings: Record<string, unknown>): {
+  isEligible: NetworkRecoveryAutoResumeDeps['isEligible'];
+  cancel: NetworkRecoveryAutoResumeDeps['cancel'];
+  restoreSavedNetworkRecoveryWait(sessionId: string): Promise<void>;
+} {
+  const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
+  const eligibleStart = source.indexOf('async function isNetworkRecoveryAutoResumeEligible(');
+  const restoreStart = source.indexOf('async function restoreSavedNetworkRecoveryWait(');
+  const cancelStart = source.indexOf('  cancel: (sessionId, token)', source.indexOf('const networkRecoveryAutoResume ='));
+  const cancelEnd = source.indexOf('  continueSession:', cancelStart);
+  if (Math.min(eligibleStart, restoreStart, cancelStart, cancelEnd) < 0) throw new Error('Network recovery settings wiring not found');
+  const program = transpileModule(
+    source.slice(eligibleStart, source.indexOf('type SessionRowSnapshot', eligibleStart)) +
+    source.slice(restoreStart, source.indexOf('export async function restoreNetworkRecoveryWaits(', restoreStart)) +
+    'return {isEligible: isNetworkRecoveryAutoResumeEligible, restoreSavedNetworkRecoveryWait,' +
+    source.slice(cancelStart, cancelEnd) + '};',
+    { compilerOptions: { target: ScriptTarget.ES2022 } },
+  ).outputText;
+  return new Function(...Object.keys(bindings), program)(...Object.values(bindings));
+}
+
 describe('AgentInputCoordinator networkRecoveryWait integration', () => {
+  it.each([
+    { at: 'arm', message: 'ECONNREFUSED' },
+    { at: 'wake', message: 'Overloaded', errorStatus: 529 },
+    { at: 'restart', message: 'Quota exceeded', errorStatus: 429 },
+  ])('honors disabled interrupted-turn recovery at sleep recovery $at', async ({ at, message, errorStatus }) => {
+    const sessionId = 'local-sleep-session';
+    const item = makeQueuedItem('failed-input');
+    const events = new EventEmitter();
+    const tracker = createSleepAware({
+      platform: 'darwin', mode: 'enforce', now: () => Date.now(), getSystemIdleTime: () => 600,
+      startSampling: () => () => {}, log: () => {},
+      subscribe(event, listener) {
+        events.on(event, listener);
+        return () => { events.off(event, listener); };
+      },
+    });
+    const send = vi.fn();
+    const surfaceSuppressedError = vi.fn();
+    const saveWait = vi.fn(async () => true);
+    const saved: SavedNetworkRecoveryWait[] = [];
+    const activeWaits = new Map<string, { token: number; record: SavedNetworkRecoveryWait }>();
+    let enabled = at === 'wake';
+    let armed: Promise<boolean> | undefined;
+    const coordinator = new AgentInputCoordinator(createCoordinatorDeps({
+      shouldHoldTurnForSleep: () => tracker.isHeld(),
+      onNetworkRecoverableError: (id, signals, _item, token, sleepHeld) => {
+        armed = h.service.onRecoverableError(id, signals, token, sleepHeld);
+      },
+      sendToAgent: async (_id, wire, _opts, opts) => {
+        await opts.persistUserMessage?.onPersisted?.(opts.signal);
+        send(wire);
+        return { kind: 'session-dispatch', source: 'test', dispatched: true };
+      },
+    }));
+    const h = createHarness({
+      sleepGate: { isHeld: tracker.isHeld, subscribeAwake: () => () => {} },
+      isEligible: (...args) => wiring.isEligible(...args),
+      isCurrent: (id, token) => coordinator.isNetworkRecoveryWaitCurrent(id, token),
+      arm: vi.fn((id, token, expiresAt, reason) => coordinator.armNetworkRecoveryWait(id, token, expiresAt, reason)),
+      cancel: (...args) => wiring.cancel(...args),
+      probeConnectivity: vi.fn(async () => true),
+      saveWait,
+    });
+    const wiring = loadNetworkRecoverySettingsWiring({
+      readInterruptedTurnAutoResumeSettings: () => ({ enabled }),
+      savedNetworkRecoveryWaits: activeWaits,
+      activeOwnerScopeKey: () => 'owner',
+      agentInputCoordinatorHolder: coordinator,
+      getSessionRowSnapshot: async () => ({ status: 'active' }),
+      parseOrcaRemoteLead: () => null,
+      isSessionSharedTaskActive: () => false,
+      isLocalSleepExecution,
+      getSelfDeviceId: () => null,
+      goalOwnsUsageLimitProbe: undefined,
+      app: { isPackaged: true },
+      networkRecoverySuspended: false,
+      networkRecoveryStore: { readAll: () => saved },
+      isSavedNetworkRecoveryWaitValid: async () => true,
+      networkRecoveryAutoResume: h.service,
+      autoResumeBookkeeping: { surfaceSuppressedError },
+    });
+    const restore = vi.spyOn(h.service, 'restore');
+    try {
+      if (at === 'restart') {
+        const now = h.getNow();
+        saved.push({
+          id: 'persisted-wait', sessionId, kind: 'active-turn', item, error: message, sleepHeld: true,
+          route: 'local', reason: 'network', agentDeviceId: null, savedAt: now, firstFailedAt: now,
+          expiresAt: now + NETWORK_RECOVERY_MAX_WAIT_MS, onlineAttempts: 0,
+        });
+        await wiring.restoreSavedNetworkRecoveryWait(sessionId);
+        expect(restore).not.toHaveBeenCalled();
+      } else {
+        await coordinator.enqueue(sessionId, item);
+        await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+        events.emit('suspend');
+        expect(tracker.isHeld()).toBe(true);
+        coordinator.onTurnEvent(sessionId, 'error', message, { errorStatus });
+        expect(armed).toBeDefined();
+        expect(await armed).toBe(at === 'wake');
+        if (at === 'arm') {
+          expect(h.deps.arm).not.toHaveBeenCalled();
+          expect(saveWait).not.toHaveBeenCalled();
+        } else {
+          expect(h.service.waitingCount).toBe(1);
+          enabled = false;
+        }
+      }
+      events.emit('resume');
+      events.emit('unlock-screen');
+      expect(tracker.isHeld()).toBe(false);
+      h.service.notifyNetworkChanged('system-resume');
+      await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS + NETWORK_RECOVERY_STAGGER_STEP_MS);
+      expect(h.service.waitingCount).toBe(0);
+      expect(h.deps.continueSession).not.toHaveBeenCalled();
+      expect(send).toHaveBeenCalledTimes(at === 'restart' ? 0 : 1);
+      expect(coordinator.isSleepRecoveryPending(sessionId)).toBe(false);
+      expect(coordinator.getProjection(sessionId)).toMatchObject({ error: message, networkRecoveryWait: null });
+      if (at !== 'restart') expect(surfaceSuppressedError).toHaveBeenCalledExactlyOnceWith(sessionId, { force: true });
+    } finally {
+      tracker.dispose();
+      h.service.dispose();
+    }
+  });
+
   it.each([
     ['online', 'restore'], ['offline', 'restore'],
     ['online', 'stop'], ['offline', 'stop'],

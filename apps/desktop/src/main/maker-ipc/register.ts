@@ -2566,7 +2566,8 @@ const pendingNetworkRecoveryQuitSnapshots = new Set<Promise<unknown>>();
 let networkRecoverySuspended = false;
 
 async function isNetworkRecoveryAutoResumeEligible(sessionId: string, waitToken?: number, sleepHeld = false): Promise<boolean> {
-  if (!sleepHeld && !readInterruptedTurnAutoResumeSettings().enabled) {
+  if (!readInterruptedTurnAutoResumeSettings().enabled) {
+    if (sleepHeld) return false;
     const pending = waitToken === undefined ? undefined : savedNetworkRecoveryWaits.get(sessionId);
     if (!pending || pending.token !== waitToken || pending.record.startupInterruptedAt === undefined
       || !latchStartupInterruptedResumeMarker(app.getPath('userData'))) return false;
