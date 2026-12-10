@@ -5,6 +5,7 @@ sidebar:
   order: 1
 sources:
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
+  - "apps/desktop/src/main/maker-host/pi-google-ai-ultra.desktop.ts"
   - "apps/desktop/src/renderer/components/settings/ProviderConnectionDialog.tsx"
   - "packages/model-providers/src/providerPresetOAuth.ts"
   - "apps/desktop/src/main/local-model-runtime/localConnectDetect.ts"
@@ -16,8 +17,8 @@ sources:
   - "apps/desktop/src/renderer/i18n/locales/zh-CN/common.json"
   - "packages/maker-core/src/agents/codex/env-builder.ts"
   - "packages/maker-core/src/agents/codex/index.ts"
-verified: 2026-12-05
-verifiedRevision: fa2df5c3dbcf90b2db7ef52b13ebbc13d68885d7
+verified: 2026-12-10
+verifiedRevision: 46b36fb97c88ba54429bb0e3878bd33a87965070
 ---
 
 Open **Settings → Model Providers** and choose a source you have access to.
@@ -28,6 +29,12 @@ Open **Settings → Model Providers** and choose a source you have access to.
 - **Local or self-hosted service** — Start the service and load a model first. Choose the detected service or add a custom connection using the endpoint and model ID it actually serves.
 
 Return to a new task, pick a model from this connection and send “Reply with OK.” If the connection is saved but the model is missing, check that the model is enabled and supported by the task's selected engine. [Troubleshoot model errors](/docs/en/troubleshooting/overview/)
+
+## Use Google AI Ultra with Pi
+
+In **Settings → Model Providers**, select **Add provider**, then **Google AI Ultra (Pi)**. If Cindy detects an existing Ultra login in your local Pi configuration, choose **Use local Pi sign-in**. Otherwise, choose **Sign in** and finish Google authorization in your browser. In a new Pi task, pick one of the Ultra models.
+
+Cindy reads the Ultra login from the Pi directory specified by `PI_CODING_AGENT_DIR`, or from `~/.pi/agent` by default. It stores a separate copy for the current Cindy profile. Cindy's Pi runtime refreshes that copy independently. If the authorization expires or you switch accounts in the CLI, open the connection again and import the intended login.
 
 ## Reuse an existing Codex login
 
