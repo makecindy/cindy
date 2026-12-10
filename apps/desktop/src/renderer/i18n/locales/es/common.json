@@ -22031,6 +22031,7 @@
         "menu": "Convertir en automatización del proyecto",
         "noWorkingDir": "No se puede convertir una programación sin directorio de trabajo",
         "pluginEngine": "Los motores de complemento solo funcionan en este equipo; esta programación no se puede convertir en automatización del proyecto",
+        "script": "Las automatizaciones del proyecto no admiten el modo «Solo script»",
         "success": "Se convirtió en automatización del proyecto"
       },
       "editProject": {

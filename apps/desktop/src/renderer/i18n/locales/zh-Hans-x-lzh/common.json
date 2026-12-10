@@ -21637,6 +21637,7 @@
         "menu": "升为案之自运",
         "noWorkingDir": "无 workingDir 之差事，不可升",
         "pluginEngine": "法器引擎唯行于此机，不可升为项目之差事",
+        "script": "案之自运，不可用「唯行脚本」之法",
         "success": "已升为案之自运"
       },
       "editProject": {

@@ -21773,6 +21773,7 @@
         "menu": "In Projektautomatisierung umwandeln",
         "noWorkingDir": "Zeitplan kann ohne Arbeitsverzeichnis nicht zur Projektautomatisierung gemacht werden",
         "pluginEngine": "Plugin-Engines laufen nur auf diesem Computer und können nicht zur Projektautomatisierung gemacht werden",
+        "script": "Projektautomatisierungen unterstützen den Modus „Nur Skript“ nicht",
         "success": "Zur Projektautomatisierung gemacht"
       },
       "editProject": {

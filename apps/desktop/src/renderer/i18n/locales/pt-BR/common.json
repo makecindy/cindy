@@ -22031,6 +22031,7 @@
         "menu": "Promover a automação de projeto",
         "noWorkingDir": "Não é possível promover um agendamento sem diretório de trabalho",
         "pluginEngine": "Mecanismos de plugin só funcionam neste computador; não é possível promover este agendamento a automação do projeto",
+        "script": "As automações de projeto não oferecem suporte ao modo “Somente script”",
         "success": "Promovido a automação de projeto"
       },
       "editProject": {

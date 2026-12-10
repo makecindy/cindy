@@ -22031,6 +22031,7 @@
         "menu": "Convertir en automatisation de projet",
         "noWorkingDir": "Impossible de convertir une planification sans répertoire de travail",
         "pluginEngine": "Les moteurs de plugin ne fonctionnent que sur cet ordinateur : impossible de convertir cette planification en automatisation de projet",
+        "script": "Les automatisations de projet ne prennent pas en charge le mode « Script uniquement »",
         "success": "Convertie en automatisation de projet"
       },
       "editProject": {

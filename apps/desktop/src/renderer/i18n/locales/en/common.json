@@ -21771,6 +21771,7 @@
         "menu": "Promote to project automation",
         "noWorkingDir": "Can’t promote an automation without a working directory",
         "pluginEngine": "Plugin engines only run on this computer, so this automation can’t become a project automation",
+        "script": "Project automations don’t support “Script only” mode",
         "success": "Promoted to project automation"
       },
       "editProject": {
