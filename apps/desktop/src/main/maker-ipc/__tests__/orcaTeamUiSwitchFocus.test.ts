@@ -151,6 +151,7 @@ describe('embedded maker:worker:switch-focus member authority on idle worker res
     'revoked-after-last-resume-check',
     'revoked-via-sql-fence-detached-als',
     'authorized-detached-als',
+    'notification-refresh-throws-after-commit',
     'missing-fence-detached-als',
   ] as const)(
     'routes switch-focus worker resume role marking through fenced orca.markMemberRole (%s)',
@@ -244,7 +245,9 @@ describe('embedded maker:worker:switch-focus member authority on idle worker res
         memberWriter,
         createEmbeddedMemberRoleWriter,
         markKnownOrcaWorkerSession,
-        getAgentIslandService: () => undefined,
+        getAgentIslandService: () => (scenario === 'notification-refresh-throws-after-commit'
+          ? { handleNotificationMuteChanged: () => { throw new Error('notification refresh failed'); } }
+          : undefined),
         broadcastSessionPatched,
         broadcastToAllWindows,
         MAKER_PUSH,
@@ -336,7 +339,7 @@ describe('embedded maker:worker:switch-focus member authority on idle worker res
         );
         await resumeSettled.promise;
         await vi.waitFor(() => {
-          if (scenario === 'authorized-detached-als') {
+          if (scenario === 'authorized-detached-als' || scenario === 'notification-refresh-throws-after-commit') {
             expect(txSpy).toHaveBeenCalledWith('orca.markMemberRole', { sessionId: 'worker-session-1', role: 'worker' }, [], expect.any(Function));
           } else {
             expect(resumeErrors).toHaveLength(1);
@@ -345,21 +348,37 @@ describe('embedded maker:worker:switch-focus member authority on idle worker res
         expect(setSessionOrcaRole).not.toHaveBeenCalled();
         if (detachedAls) expect(sawDetachedAls).toBe(true);
         const storedRole = (db.prepare('SELECT orca_role FROM sessions WHERE id = ?').pluck().get('worker-session-1') as string | null);
-        if (scenario === 'authorized-detached-als') {
+        if (scenario === 'authorized-detached-als' || scenario === 'notification-refresh-throws-after-commit') {
           expect(resumeErrors).toEqual([]);
           expect(observedFences).toEqual([fence]);
           expect(storedRole).toBe('worker');
           expect(closeSession).not.toHaveBeenCalled();
+          expect(markKnownOrcaWorkerSession).toHaveBeenCalledTimes(1);
+          expect(markKnownOrcaWorkerSession).toHaveBeenCalledWith('worker-session-1');
+          expect(broadcastSessionPatched).toHaveBeenCalledTimes(1);
+          expect(broadcastSessionPatched).toHaveBeenCalledWith('worker-session-1', { orcaRole: 'worker' }, expect.any(Object));
+          expect(broadcastToAllWindows).toHaveBeenCalledTimes(1);
+          expect(broadcastToAllWindows).toHaveBeenCalledWith(
+            MAKER_PUSH.ORCA_WORKER_CHANGED,
+            { leadSessionId: 'lead-1' },
+            expect.any(Object),
+          );
         } else if (scenario === 'missing-fence-detached-als') {
           expect(String(resumeErrors[0])).toContain('ACCESS_REVOKED');
           expect(txSpy).not.toHaveBeenCalled();
           expect(observedFences).toEqual([]);
           expect(storedRole).toBeNull();
           expect(closeSession).toHaveBeenCalledWith('worker-session-1');
+          expect(markKnownOrcaWorkerSession).not.toHaveBeenCalled();
+          expect(broadcastSessionPatched).not.toHaveBeenCalled();
+          expect(broadcastToAllWindows).not.toHaveBeenCalled();
         } else {
           expect(String(resumeErrors[0])).toContain('PERMISSION_DENIED');
           expect(storedRole).toBeNull();
           expect(closeSession).toHaveBeenCalledWith('worker-session-1');
+          expect(markKnownOrcaWorkerSession).not.toHaveBeenCalled();
+          expect(broadcastSessionPatched).not.toHaveBeenCalled();
+          expect(broadcastToAllWindows).not.toHaveBeenCalled();
           if (scenario === 'revoked-via-sql-fence-detached-als') {
             expect(txSpy).toHaveBeenCalledWith('orca.markMemberRole', { sessionId: 'worker-session-1', role: 'worker' }, [], expect.any(Function));
             expect(observedFences).toEqual([fence]);

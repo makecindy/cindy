@@ -1,15 +1,30 @@
+import {
+  captureDataOwnerBroadcastScope,
+  isDataOwnerBroadcastScopeCurrent,
+  type DataOwnerBroadcastScope,
+} from '../device-link/broadcast-tap.js';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { memberWriter, type MemberFence } from '../device-link/memberWriteFence.js';
 import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { createLogger } from '../logger.js';
+
+const log = createLogger('maker-ipc/orca-member-role');
 
 export interface EmbeddedMemberRoleBoundary {
   memberAccess?: () => void;
   memberFence?: MemberFence;
+  memberNotification?: { scope: DataOwnerBroadcastScope; current(): boolean };
 }
 
 export interface EmbeddedMemberRoleCallbacks {
   onWorkerCommitted: (sessionId: string) => void;
-  onRoleChanged: (sessionId: string, role: 'lead' | 'worker', leadSessionId: string) => void;
+  onWorkerNotificationRefresh?: () => void;
+  onRoleChanged: (
+    sessionId: string,
+    role: 'lead' | 'worker',
+    leadSessionId: string,
+    ownerScope: DataOwnerBroadcastScope,
+  ) => void;
 }
 
 export async function persistEmbeddedMemberRole(
@@ -36,7 +51,16 @@ export function createEmbeddedMemberRoleWriter(
     callbacks: EmbeddedMemberRoleCallbacks,
   ) => Promise<void> | null;
 } {
-  const memberAccess = boundary?.memberAccess ?? getDeviceLinkInvokeContext()?.assertOrcaMemberAccess;
+  const invokeContext = getDeviceLinkInvokeContext();
+  const memberAccess = boundary?.memberAccess ?? invokeContext?.assertOrcaMemberAccess;
+  const memberNotification = boundary?.memberNotification ?? invokeContext?.memberNotification;
+  const ownerScope = memberAccess ? (memberNotification?.scope ?? captureDataOwnerBroadcastScope()) : undefined;
+  const isOwnerScopeCurrent = () =>
+    !!owner &&
+    owner === getCurrentDbClientSnapshot() &&
+    (memberNotification
+      ? memberNotification.current()
+      : ownerScope !== undefined && isDataOwnerBroadcastScopeCurrent(ownerScope));
   const assertCurrent = () => {
     memberAccess?.();
     assertLocalCurrent();
@@ -53,8 +77,23 @@ export function createEmbeddedMemberRoleWriter(
         return Promise.reject(new Error('[ACCESS_REVOKED] Member write fence unavailable'));
       }
       return memberWriter.run(activeFence, () => persistEmbeddedMemberRole(owner!, sessionId, role, assertCurrent, result => {
-        if (role === 'worker') callbacks.onWorkerCommitted(sessionId);
-        if (result.changed) callbacks.onRoleChanged(sessionId, role, result.lead);
+        if (!isOwnerScopeCurrent()) return;
+        if (role === 'worker') {
+          callbacks.onWorkerCommitted(sessionId);
+          if (callbacks.onWorkerNotificationRefresh) {
+            try {
+              callbacks.onWorkerNotificationRefresh();
+            } catch (error) {
+              log.warn('Agent Island Worker notification refresh failed after member role persistence', {
+                sessionId,
+                error: error instanceof Error ? error.message : String(error),
+              });
+            }
+          }
+        }
+        if (result.changed && isOwnerScopeCurrent()) {
+          callbacks.onRoleChanged(sessionId, role, result.lead, ownerScope!);
+        }
       }));
     },
   };

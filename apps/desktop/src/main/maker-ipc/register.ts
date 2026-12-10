@@ -10102,13 +10102,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     await assertReviewSettingsUnlocked(sessionId);
     assertCurrent();
     const memberPersist = persistIfMember(sessionId, orcaRole, {
-      onWorkerCommitted: id => {
-        markKnownOrcaWorkerSession(id);
-        getAgentIslandService()?.handleNotificationMuteChanged();
-      },
-      onRoleChanged: (id, role, leadSessionId) => {
-        broadcastSessionPatched(id, { orcaRole: role });
-        broadcastToAllWindows(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId });
+      onWorkerCommitted: markKnownOrcaWorkerSession,
+      onWorkerNotificationRefresh: () => getAgentIslandService()?.handleNotificationMuteChanged(),
+      onRoleChanged: (id, role, leadSessionId, ownerScope) => {
+        broadcastSessionPatched(id, { orcaRole: role }, ownerScope);
+        broadcastToAllWindows(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId }, ownerScope);
       },
     });
     if (memberPersist) return await memberPersist;

@@ -1,5 +1,6 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -12,6 +13,9 @@ import {
   markKnownOrcaWorkerSession,
 } from '../maker-ipc/orcaManualInterrupt.js';
 
+import { commitVolatileAppSession } from '../appSessionState.js';
+import { captureDataOwnerBroadcastScope } from '../device-link/broadcast-tap.js';
+import { runDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import {
   clearCurrentDbClient,
   getCurrentDbClientSnapshot,
@@ -21,6 +25,7 @@ import {
 import { createDbClientForHandle } from '../localDb/client/createDbClientForHandle.js';
 import { setSessionOrcaRole } from '../localDb/orcaTeamStore.js';
 import * as schema from '../localDb/schema.js';
+import { configureUserDataDir } from '../userDataPath.js';
 import { memberWriter } from '../device-link/memberWriteFence.js';
 import { createEmbeddedMemberRoleWriter } from '../maker-ipc/orcaEmbeddedMemberRoleCore.js';
 import { createSetSessionThinkingEnabled } from '../maker-ipc/sessionRuntimeAxisSettings';
@@ -233,9 +238,134 @@ describe('maker Orca role marking IPC boundary', () => {
       expect(onWorkerCommitted).toHaveBeenCalledTimes(1);
       expect(onWorkerCommitted).toHaveBeenCalledWith('worker-1');
       expect(onRoleChanged).toHaveBeenCalledTimes(1);
-      expect(onRoleChanged).toHaveBeenCalledWith('worker-1', 'worker', 'lead-1');
+      expect(onRoleChanged).toHaveBeenCalledWith('worker-1', 'worker', 'lead-1', expect.any(Object));
     } finally {
       clearCurrentDbClient(ownerClient);
+    }
+  });
+
+  it('scopes member role broadcasts to the original owner and tolerates post-commit notification refresh errors', async () => {
+    const source = registerSource.match(/  async function markOrcaRoleIfNeeded\([\s\S]*?\n  \}/)?.[0];
+    if (!source) throw new Error('Orca role marking boundary missing');
+    const dir = mkdtempSync(join(tmpdir(), 'orca-member-role-scope-'));
+    configureUserDataDir(dir);
+    commitVolatileAppSession('cloud', 'owner-a', true);
+    const fence = { peerKey: 'orca-member:controller:phone', version: 'v1' };
+    let switchOwnerDuringTx = false;
+    let throwOnNotificationRefresh = false;
+    const tx = vi.fn(async (_name: string, _args: unknown, _transfer: unknown[], check?: () => void) => {
+      check?.();
+      if (switchOwnerDuringTx) {
+        commitVolatileAppSession('cloud', 'owner-b', true);
+      }
+      return { changed: true, lead: 'lead-1' };
+    });
+    const ownerClient = { tx } as unknown as Parameters<typeof setCurrentDbClient>[0];
+    setCurrentDbClient(ownerClient, 'owner-a');
+    const broadcastSessionPatched = vi.fn();
+    const broadcastToAllWindows = vi.fn();
+    const refresh = vi.fn(() => {
+      if (throwOnNotificationRefresh) throw new Error('notification refresh failed');
+    });
+    const markRole = new Function('getCurrentDbClientSnapshot', 'assertSessionCreationCurrent',
+      'assertReviewSettingsUnlocked', 'createEmbeddedMemberRoleWriter', 'markKnownOrcaWorkerSession',
+      'getAgentIslandService', 'broadcastSessionPatched', 'broadcastToAllWindows', 'MAKER_PUSH',
+      'setSessionOrcaRole', 'log',
+      transpileModule(`${source}\nreturn markOrcaRoleIfNeeded;`, {
+        compilerOptions: { target: ScriptTarget.ES2022 },
+      }).outputText,
+    )(
+      getCurrentDbClientSnapshot,
+      () => {},
+      async () => {},
+      createEmbeddedMemberRoleWriter,
+      markKnownOrcaWorkerSession,
+      () => ({ handleNotificationMuteChanged: refresh }),
+      broadcastSessionPatched,
+      broadcastToAllWindows,
+      { ORCA_WORKER_CHANGED: 'maker:orca-worker-changed' },
+      vi.fn(async () => {}),
+      { warn: vi.fn() },
+    ) as (id: string, role: 'worker', memberAccess?: () => void, memberFence?: typeof fence) => Promise<void>;
+    try {
+      const capturedScope = captureDataOwnerBroadcastScope();
+      let alsScopeCurrent = true;
+      throwOnNotificationRefresh = true;
+      await expect(
+        runDeviceLinkInvokeContext(
+          {
+            controllerDeviceId: 'phone',
+            channel: 'maker:mark-orca-role',
+            assertOrcaMemberAccess: () => {},
+            memberNotification: { scope: capturedScope, current: () => alsScopeCurrent },
+          },
+          () => memberWriter.run(fence, () => markRole('member-worker-1', 'worker')),
+        ),
+      ).resolves.toBeUndefined();
+      expect(isKnownOrcaWorkerSession('member-worker-1')).toBe(true);
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(broadcastSessionPatched).toHaveBeenCalledTimes(1);
+      expect(broadcastSessionPatched).toHaveBeenCalledWith('member-worker-1', { orcaRole: 'worker' }, capturedScope);
+      expect(broadcastToAllWindows).toHaveBeenCalledTimes(1);
+      expect(broadcastToAllWindows).toHaveBeenCalledWith(
+        'maker:orca-worker-changed',
+        { leadSessionId: 'lead-1' },
+        capturedScope,
+      );
+
+      broadcastSessionPatched.mockClear();
+      broadcastToAllWindows.mockClear();
+      refresh.mockClear();
+      forgetWorkerIdentity('member-worker-1');
+      throwOnNotificationRefresh = false;
+      alsScopeCurrent = false;
+      await expect(
+        runDeviceLinkInvokeContext(
+          {
+            controllerDeviceId: 'phone',
+            channel: 'maker:mark-orca-role',
+            assertOrcaMemberAccess: () => {},
+            memberNotification: { scope: capturedScope, current: () => alsScopeCurrent },
+          },
+          () => memberWriter.run(fence, () => markRole('member-worker-1', 'worker')),
+        ),
+      ).resolves.toBeUndefined();
+      expect(isKnownOrcaWorkerSession('member-worker-1')).toBe(false);
+      expect(refresh).not.toHaveBeenCalled();
+      expect(broadcastSessionPatched).not.toHaveBeenCalled();
+      expect(broadcastToAllWindows).not.toHaveBeenCalled();
+
+      broadcastSessionPatched.mockClear();
+      broadcastToAllWindows.mockClear();
+      refresh.mockClear();
+      switchOwnerDuringTx = true;
+      await expect(
+        markRole('member-worker-2', 'worker', () => {}, fence),
+      ).resolves.toBeUndefined();
+      expect(isKnownOrcaWorkerSession('member-worker-2')).toBe(false);
+      expect(refresh).not.toHaveBeenCalled();
+      expect(broadcastSessionPatched).not.toHaveBeenCalled();
+      expect(broadcastToAllWindows).not.toHaveBeenCalled();
+
+      broadcastSessionPatched.mockClear();
+      broadcastToAllWindows.mockClear();
+      refresh.mockClear();
+      switchOwnerDuringTx = false;
+      tx.mockRejectedValueOnce(new Error('SQLITE_BUSY'));
+      await expect(
+        markRole('member-worker-3', 'worker', () => {}, fence),
+      ).rejects.toThrow('SQLITE_BUSY');
+      expect(isKnownOrcaWorkerSession('member-worker-3')).toBe(false);
+      expect(refresh).not.toHaveBeenCalled();
+      expect(broadcastSessionPatched).not.toHaveBeenCalled();
+      expect(broadcastToAllWindows).not.toHaveBeenCalled();
+    } finally {
+      clearCurrentDbClient(ownerClient);
+      forgetWorkerIdentity('member-worker-1');
+      forgetWorkerIdentity('member-worker-2');
+      forgetWorkerIdentity('member-worker-3');
+      commitVolatileAppSession('signed-out', null, true);
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 
